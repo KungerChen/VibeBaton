@@ -939,7 +939,8 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
         ) : null}
         {/* The wizard stays mounted: it owns what readiness is read from, and only shows when needed or asked for. */}
         {setupMounted ? (
-          <div ref={setupPanel} className="guided-workbench__panel guided-workbench__setup" hidden={!setupShown}>
+          <div ref={setupPanel} hidden={!setupShown}
+            className={`guided-workbench__panel guided-workbench__setup${shownStep === 'brainstorm' ? ' guided-workbench__panel--wide' : ''}`}>
             {setupOpen && shownStep !== 'setup' ? (
               <div className="guided-workbench__setup-head">
                 <h2>{copy.m3.readiness.panelTitle}</h2>
