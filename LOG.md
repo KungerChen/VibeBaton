@@ -803,3 +803,34 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - Python 全量里有两个偶发失败的现有测试，都与本期改动无关，单独重跑都通过：`tests.test_guided_api.TestBrainstormApi.test_multi_turn_chat_accepts_history`（等待回应超时）和 `tests.test_allocation.TestAllocationReport.test_report_without_allocation_events_matches_legacy_bytes`（把耗时断言为 `0.0s`，偶尔得到 `0.1s`）。
   - 引擎写的运行总结在没有门禁命令时仍是"passed mechanical gates and AI reviews"，显示在顶部提醒条和战报里（Phase 1 记过，不在本期范围）；本期的证据矩阵、交接卡和底坞在同一页上如实显示"没有门禁回执"，两处说法并存。
 - 状态：自检通过，已交付。Phase 2 四个里程碑全部交付，按授权到此停下，不开始 Phase 3。代码提交 `1bac2fa`；回退标签 `pre-p2-m4-20261128` 指向 `2e49ccb`；随本条所在提交快进合并到 `main`，`dev` 指到同一提交，重建前端并更新 `.bootstrap-runner`，推送 `main`、`dev` 和标签。
+
+## 20261128-engine-decision-pause-stop
+
+- 时间：2026-11-28（本机时间）。目标及授权：用户在 Phase 2 汇报后要求"修复第 2、3、4 条引擎问题"（任务级决策批准后重入等待；暂停后马上继续会丢、刚进入等待就批准会失败；已暂停的运行停止不了），修完后同意"提交并写 LOG"。合并到 `main` 和推送没有授权，本条只在分支上提交。本条由本会话（Fable 5.2）直接施工，没有用子代理。分支 `fix/engine-decision-pause-stop`，基线 `6bba2ec`。
+- 改动：
+  - `src/vibebaton/db.py`：
+    - `record_human_decision`：决定为批准且运行状态更新成功时，同一事务里把等待人工的任务改回待执行。带任务 ID 的只改那一个，不带的改该运行全部等待中的任务；拒绝不动任务。
+    - `release_run_execution`：执行者释放租约时，如果运行是 PAUSED 且没有停止请求，把它名下仍标着运行中、门禁检查中、评审中、冷却中的任务改回待执行。
+    - 新增只读方法 `has_run_executor`。
+  - `src/vibebaton/web_server.py`：新增 `_await_executor_exit`（最多等 `_EXECUTOR_EXIT_WAIT_SEC` = 10 秒，每 0.1 秒看一次，有停止请求时不等）。`/control` 的继续在运行为 PAUSED 时先等；`/resolve` 的批准在运行为 WAITING_HUMAN 时先等，等完执行者还在就返回 409 `RUN_BUSY`，不记录决策。
+  - 测试：`tests/test_engine_lineage.py` 新增 3 项（暂停后执行者离开、任务回到待执行、停止能完成；批准等待中的任务后它被重新派发并走到待终审，拒绝不动任务；不带任务 ID 的批准放开全部等待任务）。`tests/test_guided_lineage_api.py` 新增 3 项（继续等到暂停中的执行者离开再发守护进程；批准同理；执行者一直不走时两者都是 409 `RUN_BUSY`，状态不变，不记录决策，不发守护进程）。
+- 原因（先复现后改）：
+  - 任务级重入等待：批准只把运行改回 RUNNING，任务仍是 WAITING_HUMAN，`_execute_milestone` 一进来就再次发起同一个决策。
+  - 暂停后继续会丢：接口级复现显示，暂停 0.3 秒后的继续被 `resume_run` 以 409 `RUN_BUSY` 拒绝，因为前一个执行者的租约还在。`20261128-p2-m3-dock-migration` 里写的"请求被接受，但运行仍停在 PAUSED"不准确，实际是被拒绝。
+  - 刚进入等待就批准会失败：`_request_human_decision` 先把运行写成 WAITING_HUMAN 再发通知，执行者回到 `_execute_run_claimed` 时按当时的运行状态判断；这期间批准把状态改成了 RUNNING，旧执行者就把它记成"Milestone failed"，新守护进程也因租约还在而接不上。这一条是读代码得出的，修复前没有在演示环境里复现出来（见验证）。
+  - 已暂停的运行停止不了：暂停会取消在途任务，但任务状态留在 RUNNING；停止请求发现没有执行者却有在途任务，按"无法确认写入已停止"处理，`run_stop_settled` 永远为假。
+- 决策：
+  - 批准的语义定为"重做该任务并重新评审"，与里程碑级批准后重新过门禁和评审一致。没有做成"原样接受并合并"：合并冲突引起的等待无法原样接受，而且那等于绕过评审。人写的备注仍然不会传给执行者，这一点没有改。
+  - 时序窗口在 HTTP 接口里等，而不是改引擎让新旧执行者交接：等待只有一处，旧执行者完全退出后再记录决策和发守护进程，两条路径（继续、批准）用同一个办法。上限 10 秒，超时沿用现有的 `RUN_BUSY`，不伪造状态。
+  - 暂停时把任务改回待执行只在租约持有者释放时做：它在释放前已取消并等完自己的子任务，所以"没有在途写入"是它自己能担保的。有停止请求时不改，那条路径仍由 `complete_run_stop` 把在途任务记为"Stopped for replan"。
+  - 没有改的入口：`baton resolve --resume`、MCP 的 `baton_resolve` 和 `baton_control` 有同样的窗口，这次只修了 Studio 使用的 HTTP 接口，留给用户决定。
+- 验证：
+  - 已验证：新增 6 项测试在修复前失败（4 项断言失败、2 项因缺少新方法报错），修复后通过。Python 全量 `python -m unittest discover -s tests`：1060 项通过，跳过 6 项（修复前 1054 项）。
+  - 已验证（替身 CLI，隔离的演示仓库 `eng1`，接口级，没有开浏览器，没有调用真实模型）：
+    - 暂停 0.5 秒后继续：修复前 409、运行停在 PAUSED；修复后 200，任务回到待执行后重跑，运行到 READY_FOR_FINAL_GATE。
+    - 里程碑级决策出现 0.3 秒后批准（当时租约还在）：200，重新过门禁和评审，到 READY_FOR_FINAL_GATE。
+    - 任务级决策出现 0.2 秒后批准：200，任务 M1T1 回到待执行、重做并通过逐任务评审，到 READY_FOR_FINAL_GATE，没有再次进入等待。
+    - 暂停 8 秒后停止并重新规划：修复前 `STOP_PENDING`（任务仍是 RUNNING）；修复后 200，运行为 SUPERSEDED。
+  - 未验证：没有在浏览器里点这几个按钮；前端代码没有改，前端测试、类型检查和构建没有重跑。两个批准场景修复前在演示环境里没有复现出来（当时演示运行一直被下面的环境问题打断）。规划阶段暂停后立刻继续：规划调用不会被取消，可能超过 10 秒，仍会得到 `RUN_BUSY`。修复前就已暂停、任务仍标着运行中的旧运行不会自动恢复，要先继续再暂停一次才能停止。
+- 实测环境记录：本机上产品默认以 `DETACHED_PROCESS` 启动的守护进程，其 git 子进程这次连续 5 次以退出码 3221225786 结束，演示运行一开始就失败。测试工具里另加了一个用 `CREATE_NO_WINDOW` 启动守护进程的服务端脚本（仓库外的 `serve_isolated_nowin.py`、`serve_nowin.ps1`），之后 4 个场景没有再被打断。产品代码没有为此改动；用户自己用 `vibebaton ui` 时是否也会遇到，没有验证。
+- 提交：代码与测试 `b56fbe2`。回退：`git revert b56fbe2`，或直接弃用分支 `fix/engine-decision-pause-stop`；`main`、`dev` 和远端都没有动。
