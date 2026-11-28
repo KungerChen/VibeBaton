@@ -861,3 +861,11 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 已验证：新增 4 项测试修复前失败（3 项断言失败：发守护进程时租约还在；1 项因缺少常量报错），修复后通过。Python 全量 `python -m unittest discover -s tests`：1064 项通过，跳过 6 项（修复前 1060 项）。
   - 未验证：没有用替身 CLI 在演示仓库里实跑 `baton resolve` 和 MCP 这两个入口；只有单元级测试（租约用定时器释放来模拟执行者退出）。前端没有改，没有重跑前端测试和构建。
 - 提交：代码与测试 `cd42cc3`。回退：`git revert cd42cc3`，或直接弃用分支 `fix/cli-mcp-executor-exit-wait`；`main`、`dev` 和远端都没有动。
+
+## 20261128-cli-mcp-fix-delivery
+
+- 时间：2026-11-28（本机时间）。目标及授权：用户看过 `20261128-cli-mcp-executor-exit-wait` 的汇报后答复"合并并推送"。这是对这一次合并和推送的单独同意，不延伸到之后的工作。
+- 改动：没有新的代码改动。本条只记录交付动作，并更正上一条索引行里"未合并未推送"的状态（旧行按规范不改写）。
+- 交付：回退标签 `pre-cli-mcp-fix-20261128` 指向 `aac2406`；随本条所在提交快进合并到 `main`，`dev` 指到同一提交，重建前端并更新 `.bootstrap-runner`，推送 `main`、`dev` 和标签。
+- 验证：合并前 Python 全量 1064 项通过、跳过 6 项（在与 `cd42cc3` 相同的代码上跑的，之后只有 LOG 改动）。合并后在 `main` 上重跑新测试文件和 `tests/test_graph_cli_mcp.py`。前端代码没有改，只重新构建。没有用替身 CLI 实跑这两个入口，这一点与上一条相同。
+- 回退：`git revert cd42cc3`；或把 `main` 退回标签 `pre-cli-mcp-fix-20261128`（已推送，需要用户决定是否改写远端历史）。

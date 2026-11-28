@@ -43,3 +43,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261128-engine-decision-pause-stop | 2026-11-28 | 修复三处引擎问题：批准等待中的任务后它会重跑而不是再次等待；继续和批准先等前一个执行者退出（最多 10 秒）；暂停后执行者离开时任务回到待执行，已暂停的运行可以停止。仅在分支上提交 | [LOG.md](LOG.md#20261128-engine-decision-pause-stop) | 已自测，未合并未推送，待用户验收
 20261128-engine-fix-delivery | 2026-11-28 | 交付引擎修复：用户同意后把 `fix/engine-decision-pause-stop` 快进合并到 `main`，`dev` 同步，推送；没有新的代码改动 | [LOG.md](LOG.md#20261128-engine-fix-delivery) | 已合并并推送，待用户验收
 20261128-cli-mcp-executor-exit-wait | 2026-11-28 | CLI 的 `baton resolve` 与 MCP 的 `baton_resolve`、`baton_control` 在批准和继续前先等前一个执行者退出（最多 10 秒），等不到就拒绝。仅在分支上提交 | [LOG.md](LOG.md#20261128-cli-mcp-executor-exit-wait) | 已自测，未合并未推送，待用户验收
+20261128-cli-mcp-fix-delivery | 2026-11-28 | 交付 CLI 与 MCP 入口的修复：用户同意后把 `fix/cli-mcp-executor-exit-wait` 快进合并到 `main`，`dev` 同步，推送；没有新的代码改动 | [LOG.md](LOG.md#20261128-cli-mcp-fix-delivery) | 已合并并推送，待用户验收
