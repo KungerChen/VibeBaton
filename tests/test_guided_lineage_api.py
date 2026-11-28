@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPMessage
 from pathlib import Path
@@ -366,6 +367,51 @@ class TestGuidedLineageApi(GuidedApiTestCase):
         status, body = self._post(f"/api/runs/{first}/finalize", {"action": "revise", "note": "Wait"})
         self.assertEqual((status, body.get("code")), (409, "RUN_BUSY"), body)
         self.assertFalse((self.repo / ".baton" / "runs" / first / "revisions.md").exists())
+
+    def _release_later(self, run_id: str, token: str, seen: list[bool]) -> threading.Timer:
+        """Let a held executor lease go shortly; record at spawn time whether it was still held."""
+        self.server.daemon_spawner = lambda *args: seen.append(self.store.has_run_executor(run_id)) or 4242
+        timer = threading.Timer(0.4, self.store.release_run_execution, (run_id, token))
+        timer.start()
+        self.addCleanup(timer.cancel)
+        return timer
+
+    def test_resume_waits_for_the_pausing_executor_to_leave(self) -> None:
+        first = self.launch()
+        token = self.store.claim_run_execution(first)
+        self.assertEqual(self._post(f"/api/runs/{first}/control", {"action": "pause"})[0], 200)
+        seen: list[bool] = []
+        self._release_later(first, token, seen)
+        status, body = self._post(f"/api/runs/{first}/control", {"action": "resume"})
+        self.assertEqual((status, body.get("status")), (200, "RUNNING"), body)
+        self.assertEqual(seen, [False])
+
+    def test_approval_waits_for_the_executor_that_asked_to_leave(self) -> None:
+        first = self.launch()
+        token = self.store.claim_run_execution(first)
+        self.store.update_run_status(first, RunStatus.WAITING_HUMAN, human_prompt="Decide")
+        seen: list[bool] = []
+        self._release_later(first, token, seen)
+        status, body = self._post(f"/api/runs/{first}/resolve", {"decision": "approve"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(seen, [False])
+        self.assertEqual(self.store.get_run(first)["status"], "RUNNING")
+
+    def test_resume_and_approval_stay_busy_while_the_executor_remains(self) -> None:
+        first = self.launch()
+        self.store.claim_run_execution(first)
+        self.spawn_calls.clear()
+        with patch.object(web_server, "_EXECUTOR_EXIT_WAIT_SEC", 0.2):
+            self.store.update_run_status(first, RunStatus.WAITING_HUMAN, human_prompt="Decide")
+            status, body = self._post(f"/api/runs/{first}/resolve", {"decision": "approve"})
+            self.assertEqual((status, body.get("code")), (409, "RUN_BUSY"), body)
+            self.assertEqual(self.store.get_run(first)["status"], "WAITING_HUMAN")
+            self.assertIsNone(self.store.get_run(first)["human_decision"])
+            self.store.update_run_status(first, RunStatus.PAUSED)
+            status, body = self._post(f"/api/runs/{first}/control", {"action": "resume"})
+            self.assertEqual((status, body.get("code")), (409, "RUN_BUSY"), body)
+        self.assertEqual(self.store.get_run(first)["status"], "PAUSED")
+        self.assertEqual(self.spawn_calls, [])
 
     def test_changed_run_branch_is_rejected_as_stale(self) -> None:
         first = self.launch()

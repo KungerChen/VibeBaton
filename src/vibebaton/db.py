@@ -369,7 +369,18 @@ class StateStore:
                     (TaskStatus.FAILED.value, run["summary"] or "Run failed", time.time(), run_id,
                      *(s.value for s in _BUSY_TASK_STATUSES)),
                 )
+            elif (owner and owner["token"] == token and run and run["status"] == RunStatus.PAUSED
+                  and not conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()):
+                # The owner cancelled and awaited its workers before leaving a paused run, so
+                # nothing is in flight; a later stop must not wait for these tasks forever.
+                busy = ", ".join("?" for _ in _BUSY_TASK_STATUSES)
+                conn.execute(f"UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND status IN ({busy})",
+                             (TaskStatus.PENDING.value, time.time(), run_id, *(s.value for s in _BUSY_TASK_STATUSES)))
             conn.execute("DELETE FROM run_execution_locks WHERE run_id = ? AND token = ?", (run_id, token))
+
+    def has_run_executor(self, run_id: str) -> bool:
+        with self._connect() as conn:
+            return bool(conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone())
 
     def try_dispatch_task(self, run_id: str, task_id: str) -> bool:
         """Order task dispatch against a cross-process stop request."""
@@ -646,6 +657,12 @@ class StateStore:
                     raise RunTerminalError(run_id, row["status"])
                 if row and conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone():
                     raise ActiveRunError(f"Run {run_id} is stopping for replan")
+            elif decision == "approve":
+                # An approved task runs again; left waiting, the resumed run would ask the same question.
+                conn.execute(
+                    "UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND status = ? AND (? IS NULL OR id = ?)",
+                    (TaskStatus.PENDING.value, now, run_id, TaskStatus.WAITING_HUMAN.value, task_id, task_id),
+                )
         self.log_event(
             run_id,
             "human_decision",

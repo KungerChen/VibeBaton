@@ -611,6 +611,7 @@ def _text_field(payload: Mapping[str, Any], key: str, *, default: str | None = N
 
 
 _GIT_TIMEOUT_SEC = 30.0
+_EXECUTOR_EXIT_WAIT_SEC = 10.0
 # Client-supplied command fields are never executed; they are only logged as ignored.
 _IGNORED_INSTALL_FIELDS = ("argv", "command", "install_cmd")
 
@@ -2566,6 +2567,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 raise _SessionIOError(str(exc), run_id=run_id) from exc
             self._send_json(201, {"run_id": run_id, "daemon_pid": pid, "status": "STARTED"})
 
+    def _await_executor_exit(self, run_id: str) -> None:
+        """Give an executor that is leaving a paused or waiting run a moment to finish."""
+        store = self.server.store
+        deadline = time.monotonic() + _EXECUTOR_EXIT_WAIT_SEC
+        while (store.has_run_executor(run_id) and not store.is_stop_requested(run_id)
+               and time.monotonic() < deadline):
+            time.sleep(0.1)
+
     def _post_run_control(self, run_id: str) -> None:
         store = self.server.store
         run = store.get_run(run_id)
@@ -2581,6 +2590,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             status, kind = RunStatus.PAUSED, "run_paused"
         else:
             status, kind = RunStatus.RUNNING, "run_resumed"
+        if action == "resume" and run["status"] == RunStatus.PAUSED.value:
+            # A resume right after a pause arrives while the old executor is still leaving.
+            self._await_executor_exit(run_id)
         if action == "resume" and run["start_sha"]:
             self._validate_run_branch(run)
             store.resume_run(run_id)
@@ -2624,6 +2636,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if store.get_task(run_id, task_id) is None:
                 self._send_json(404, {"error": f"Unknown task {task_id!r} in run {run_id!r}"})
                 return
+        if decision == "approve" and run["status"] == RunStatus.WAITING_HUMAN.value:
+            # The executor that asked is still leaving; a daemon spawned now could not take over,
+            # and the old one would read the approved run as a failed milestone.
+            self._await_executor_exit(run_id)
+            if store.has_run_executor(run_id):
+                raise ActiveRunError(f"Run {run_id} still has an executor")
         store.record_human_decision(run_id, decision, note, task_id=task_id if guided else None)
         pid = None
         if decision == "approve":

@@ -473,6 +473,63 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(context["current_sha"], self.fixture.initial_sha)
         self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.SUPERSEDED)
 
+    async def test_paused_run_can_be_stopped_after_its_executor_left(self) -> None:
+        run_id = self.create()
+        entered = asyncio.Event()
+
+        async def worker(**kwargs: object) -> bool:
+            entered.set()
+            await asyncio.Event().wait()
+            return True
+
+        with patch.object(self.engine, "_execute_task", side_effect=worker):
+            runner = asyncio.create_task(self.engine.execute_run(run_id))
+            await asyncio.wait_for(entered.wait(), 5)
+            self.assertEqual(self.store.get_task(run_id, "T1")["status"], TaskStatus.RUNNING)
+            self.store.update_run_status(run_id, RunStatus.PAUSED)
+            self.assertEqual(await asyncio.wait_for(runner, 5), RunStatus.PAUSED)
+        # The executor cancelled its worker and left; nothing is in flight any more.
+        self.assertEqual(self.store.get_task(run_id, "T1")["status"], TaskStatus.PENDING)
+        context = await self.engine.stop_run_for_replan(run_id, timeout_sec=1)
+        self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.SUPERSEDED)
+        self.assertEqual(context["current_sha"], self.fixture.initial_sha)
+
+    async def test_approving_a_waiting_task_runs_it_again(self) -> None:
+        run_id = self.create()
+        calls: list[str] = []
+
+        async def worker(**kwargs: object) -> bool:
+            task_id = kwargs["spec"].id
+            calls.append(task_id)
+            if calls == ["T1"]:
+                self.store.update_task(run_id, task_id, status=TaskStatus.WAITING_HUMAN, last_error="needs a decision")
+                return False
+            self.store.update_task(run_id, task_id, status=TaskStatus.PASSED)
+            return True
+
+        with patch.object(self.engine, "_execute_task", side_effect=worker),              patch.object(self.engine, "_run_milestone_gate_and_review", AsyncMock(return_value=True)):
+            self.assertEqual(await self.engine.execute_run(run_id), RunStatus.WAITING_HUMAN)
+            self.store.record_human_decision(run_id, "reject", task_id="T1")
+            self.assertEqual(self.store.get_task(run_id, "T1")["status"], TaskStatus.WAITING_HUMAN)
+            self.store.update_run_status(run_id, RunStatus.WAITING_HUMAN)
+            self.store.record_human_decision(run_id, "approve", task_id="T1")
+            self.assertEqual(self.store.get_task(run_id, "T1")["status"], TaskStatus.PENDING)
+            self.assertEqual(await self.engine.execute_run(run_id), RunStatus.READY_FOR_FINAL_GATE)
+        self.assertEqual(calls, ["T1", "T1", "T2"])
+
+    async def test_approval_without_a_task_releases_every_waiting_task(self) -> None:
+        run_id = self.create()
+        self.store.register_plan(run_id, PlanDAG.from_dict(PLAN))
+        for task_id in ("T1", "T2"):
+            self.store.update_task(run_id, task_id, status=TaskStatus.WAITING_HUMAN)
+        self.store.update_run_status(run_id, RunStatus.WAITING_HUMAN)
+        self.store.record_human_decision(run_id, "approve", task_id="T1")
+        self.assertEqual([task["status"] for task in self.store.get_tasks(run_id)],
+                         [TaskStatus.PENDING, TaskStatus.WAITING_HUMAN])
+        self.store.record_human_decision(run_id, "approve")
+        self.assertEqual([task["status"] for task in self.store.get_tasks(run_id)],
+                         [TaskStatus.PENDING, TaskStatus.PENDING])
+
 
 if __name__ == "__main__":
     unittest.main()
