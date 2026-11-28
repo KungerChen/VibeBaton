@@ -1047,3 +1047,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - 补做（本条）：在仓库外另开一份 `main`（`5ac6808`）的检出，前端 `npx vitest run` 1050 项通过，`npx tsc --noEmit` 通过，`npm run build -- --configLoader runner` 通过；从这份检出执行 `promote-seed`，目标是主仓库的 `.bootstrap-runner`，更新后其 `src` 与 `main` 的 `src` 逐文件一致。临时检出已删除。
 - 没有做：主工作区的 `web/dist` 没有重建。工作区此时在未合并的分支 `fix/node-cost-and-signoff-summary` 上，`web/dist` 保持那条分支留下的样子，没有碰。
 - 提交位置：本条提交在 `fix/node-cost-and-signoff-summary` 上（接在 `8d9b690` 之后），而不是 `main` 上，为的是不和那条分支在 `LOG.md` 末尾追加的条目冲突；它会随那条分支一起合并。
+
+## 20261128-node-cost-signoff-delivery
+
+- 时间：2026-11-28（本机时间）。目标及授权：用户答复"合并，并开始第二步：自定义专家小组"。这里的"合并"按本地合并处理：用户这次没有说推送，所以没有推送。
+- 改动：没有新的代码改动。本条只记录交付动作，并更正 `20261128-node-cost-and-signoff-summary`、`20261128-panel-auto-team-delivery-correction` 两条索引行里"未合并"的状态（旧行按规范不改写）。
+- 交付：分支 `fix/node-cost-and-signoff-summary` 的两个提交：`8d9b690`（另一个对话做的节点成本、精简流程规划节点状态和签收摘要，本会话没有参与施工）和 `775d3e9`（专家小组交付记录的更正）。回退标签 `pre-node-cost-signoff-20261128` 指向 `5ac6808`，只在本地；随本条所在提交快进合并到 `main`，`dev` 指到同一提交，在 `main` 上重建前端并更新 `.bootstrap-runner`。
+- 验证：合并前在分支上（代码与 `8d9b690` 相同，工作区没有别的未提交代码改动）跑 Python 全量 `python -m unittest discover -s tests`，1093 项通过、跳过 6 项；前端 `npx vitest run` 1052 项通过，`npx tsc --noEmit` 通过。`8d9b690` 的功能本身本会话没有在浏览器里看过，验证情况以它自己的条目为准。
+- 未做：没有推送，`origin/main`、`origin/dev` 仍在 `5ac6808`。
+- 回退：`git revert 8d9b690`；或把本地 `main`、`dev` 退回标签 `pre-node-cost-signoff-20261128`（尚未推送，不涉及远端历史）。
