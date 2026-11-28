@@ -869,3 +869,25 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - 交付：回退标签 `pre-cli-mcp-fix-20261128` 指向 `aac2406`；随本条所在提交快进合并到 `main`，`dev` 指到同一提交，重建前端并更新 `.bootstrap-runner`，推送 `main`、`dev` 和标签。
 - 验证：合并前 Python 全量 1064 项通过、跳过 6 项（在与 `cd42cc3` 相同的代码上跑的，之后只有 LOG 改动）。合并后在 `main` 上重跑新测试文件和 `tests/test_graph_cli_mcp.py`。前端代码没有改，只重新构建。没有用替身 CLI 实跑这两个入口，这一点与上一条相同。
 - 回退：`git revert cd42cc3`；或把 `main` 退回标签 `pre-cli-mcp-fix-20261128`（已推送，需要用户决定是否改写远端历史）。
+
+## 20261128-lean-team-and-blueprint-width
+
+- 时间：2026-11-28（本机时间）。目标及授权：用户发来蓝图页截图并指出两点：小项目推荐了精简流程，但"调整团队"仍按完整流程列出全部角色；蓝图有效区域太窄，集中在中间，两边留白太多。改完后用户同意"提交并写 LOG"。合并到 `main` 和推送没有授权，本条只在分支上提交。本会话（Fable 5.2）直接施工，没有用子代理。分支 `fix/lean-team-and-blueprint-width`，基线 `072d6dd`。
+- 改动：
+  - `web/src/components/guided/GuidedLaunchBar.tsx`：新增 `shownLineup(lineup, lean)`，精简流程时只保留 `milestone_reviewer` 和 `critical_executor` 两个角色用于显示；团队里一个都对不上（自定义角色名）时原样显示。发车卡新增属性 `leanTeam`，为真时推荐表和"调整团队"用过滤后的团队，并多显示一句说明。`launchConfirmation` 在该请求的流程为精简时同样过滤。
+  - `web/src/components/guided/GuidedBrainstormStep.tsx`：把"本次运行是精简流程"传给发车卡。
+  - `web/src/i18n/messages.ts`：中英文各加一句 `leanNote`。
+  - `web/src/components/guided/GuidedWorkbench.css`、`GuidedWorkbench.tsx`：新增 `guided-workbench__panel--wide`（最大宽度 90rem），只用在蓝图面板上。
+  - 测试：`GuidedLaunchBar.test.ts` 新增 3 项（精简时卡片和编辑器只列两个角色并有说明；完整流程列出全部；确认框在精简时列两个角色、关掉精简后列全部、自定义角色名的团队原样显示）。
+- 原因：精简运行由 `engine._lean_flow_plan` 生成计划，只调用 `critical_executor`（施工、修复）和 `milestone_reviewer`（里程碑审查），不调用规划、逐任务审校和批量执行。界面原来不看流程，一律列出团队里的全部角色，于是出现用户可以调整、但本次运行根本不会用到的角色。蓝图面板原来与其他阶段共用 56rem 的最大宽度，而蓝图是对话加文档两栏，宽屏上两边空着。
+- 决策：
+  - 只在显示时过滤，发给后端的团队仍是完整的：用户关掉精简流程后要用到其余角色；保存的团队方案也应该是完整的。
+  - 两个角色名写在前端常量里，注释指向 `engine._lean_flow_plan`。后端没有提供"本流程用到哪些角色"的接口，为两个名字加接口不值得；引擎改了精简流程的角色时这里要跟着改。
+  - L0（头脑风暴与终审）在精简时也不显示：施工期间不调用它。蓝图对话用哪个模型由对话区自己的切换器决定，不在这张表里。
+  - 宽度只放宽蓝图一页，验收页和设置向导不动。90rem 是施工时定的值，用户还没有确认是否合适。
+- 验证：
+  - 已验证：新增 3 项测试修复前 2 项失败、修复后通过；前端全量 `npx vitest run` 1042 项通过；`npx tsc --noEmit` 通过；`npm run build` 通过。
+  - 已验证（无头 Chrome，隔离的演示仓库 `ui1`，替身 CLI，窗口 2000×1088，英文界面，没有发车）：粘贴小 RFC 后，精简开关打开时推荐表两行、编辑器两个角色并显示说明；关掉后编辑器六个角色、说明消失；再打开并点开始，确认框列两个角色。蓝图面板宽 1440 像素（内容区 1760 像素）。截图在仓库外 `D:\Projects\VibeBaton-evidence\lean-team\`。
+  - 未验证：没有在中文界面下截图；没有在用户自己的自定义团队上实测；窄窗口下的两栏布局没有重新截图（断点规则没有改）。Python 代码没有改，没有重跑 Python 测试。
+- 实测记录：新建的演示仓库只有 README 时被判为"从空目录开始"，规模是中型，不出现精简流程；加一个源文件并提交后才是小型。这是现有规则，不是本次改动。
+- 提交：代码与测试 `caf6cad`。回退：`git revert caf6cad`，或直接弃用分支 `fix/lean-team-and-blueprint-width`；`main`、`dev` 和远端都没有动。
