@@ -403,6 +403,21 @@ export interface LaunchRequest {
 }
 export type LaunchPayload = LaunchRequest & { launch_request_id: string };
 
+/** A saved chat recommendation predates facts reported later: a small project's flow, or the panel specialists. */
+export function isStaleRecommendation(recommendation: WorkflowRecommendation): boolean {
+  return (recommendation.size === 'small' && !recommendation.flow) || recommendation.panelists === undefined;
+}
+
+/**
+ * A recommendation without a flow is replaced as before. One that only lacks the panel specialists keeps
+ * everything else and takes just them (an empty list when the server reports none, so it is asked once).
+ */
+export function refreshedRecommendation(current: WorkflowRecommendation | null,
+  next: WorkflowRecommendation): WorkflowRecommendation {
+  if (!current || (current.size === 'small' && !current.flow)) return { ...next, panelists: next.panelists ?? [] };
+  return { ...current, panelists: next.panelists ?? [] };
+}
+
 /** The request for the current choices: `lean_flow: false` only when the switch is off and the run would be lean. */
 export function launchRequest(rfcMarkdown: string, lineup: WorkflowLineup, mode: WorkflowMode, preset: string | null,
   leanFlow: boolean, recommendation: Pick<WorkflowRecommendation, 'size' | 'flow'> | null): LaunchRequest {
@@ -756,7 +771,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   // The fast lane asks for a recommendation once its text is checked; a chat recommendation saved before
   // flows were reported is asked for again, so a flow on the card is never a guess.
   const recommendFor = pasting ? (rfc.readiness ? rfc.markdown : null)
-    : !revisionLaunch && recommendation?.size === 'small' && !recommendation.flow ? turn?.rfc_markdown ?? null : null;
+    : !revisionLaunch && recommendation && isStaleRecommendation(recommendation) ? turn?.rfc_markdown ?? null : null;
   const recommending = !recommendError && (pasting ? !!rfc.markdown.trim() && !pastedCurrent : recommendFor !== null);
   const skip = pasting && rfc.readiness ? decideRfcSkip(rfc.readiness) : null;
   const confirmation = confirming ? launchConfirmation(request, catalog, activeRecommendation, {
@@ -774,7 +789,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     void services.recommendBlueprint(recommendFor).then(({ recommendation: next }) => {
       if (!active) return;
       if (pasting) adoptPasted(recommendFor, next);
-      else setRecommendation(next);
+      else setRecommendation((current) => refreshedRecommendation(current, next));
     }, (failure: unknown) => { if (active) setRecommendError(localizeGuidedError(failure, locale)); });
     return () => { active = false; };
   }, [recommendFor, pasting, recommendAttempt]);

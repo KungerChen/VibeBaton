@@ -7,7 +7,7 @@ import {
   flowLine, GuidedLaunchBar, launchConfirmation, mergeTeamRows, panelistRows, panelToggleState, recommendationHeadline,
   recommendationReasons, requestFlow, rfcTitle, teamRows, type GuidedLaunchBarProps,
 } from './GuidedLaunchBar';
-import { initialWorkflow, launchRequest } from './GuidedBrainstormStep';
+import { initialWorkflow, isStaleRecommendation, launchRequest, refreshedRecommendation } from './GuidedBrainstormStep';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 
 const lineup: RecommendedLineup = {
@@ -356,5 +356,29 @@ describe('lean flow team', () => {
     const custom = launchConfirmation({ ...request, lineup: { ...request.lineup, roles: { planner: 'codex_sub' } } },
       BUILTIN_MODEL_CATALOG, { size: 'small', flow: 'lean' }, context);
     expect(custom.team.map((row) => row.role)).toEqual(['planner']);
+  });
+});
+
+describe('a blueprint saved before the specialists were reported', () => {
+  const panelists = [{ id: 'ux', perspective: 'UX & Copy', provider: 'codex_sub', model: 'gpt-6.2-sol' }];
+  const fresh: WorkflowRecommendation = { ...recommendation, size: 'medium', reason_code: 'medium_relay', panelists };
+
+  test('is asked for again, and only once', () => {
+    expect(isStaleRecommendation(recommendation)).toBe(true);
+    expect(isStaleRecommendation({ ...recommendation, panelists: [] })).toBe(false);
+    expect(isStaleRecommendation({ ...recommendation, size: 'small', panelists })).toBe(true);
+    expect(isStaleRecommendation({ ...recommendation, size: 'small', flow: 'lean', panelists })).toBe(false);
+    // A server that reports no specialists still ends the asking.
+    expect(isStaleRecommendation(refreshedRecommendation(recommendation, { ...fresh, panelists: undefined }))).toBe(false);
+  });
+
+  test('keeps its size and team and takes only the specialists', () => {
+    expect(refreshedRecommendation(recommendation, fresh)).toEqual({ ...recommendation, panelists });
+  });
+
+  test('a small one without a flow is still replaced whole', () => {
+    const small: WorkflowRecommendation = { ...recommendation, size: 'small' };
+    expect(refreshedRecommendation(small, { ...fresh, flow: 'full' })).toEqual({ ...fresh, flow: 'full' });
+    expect(refreshedRecommendation(null, fresh)).toEqual(fresh);
   });
 });
