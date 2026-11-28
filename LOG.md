@@ -903,3 +903,26 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 已验证（无头 Chrome，隔离的演示仓库 `ui1`，窗口 2000×1088，英文界面）：在蓝图页点开就绪胶囊，设置面板和蓝图面板都是左边缘 395、宽 1440 像素。截图在仓库外 `D:\Projects\VibeBaton-evidence\lean-team\04-setup-open-on-blueprint.png`。
   - 未验证：没有为这处宽度加自动化测试；没有在中文界面下截图；施工和验收阶段点开胶囊时的样子没有看。
 - 提交：代码 `6584e40`。回退：`git revert 6584e40`；`main`、`dev` 和远端都没有动。
+
+## 20261128-panel-specialists-and-document-height
+
+- 时间：2026-11-28（本机时间）。目标及授权：用户指出蓝图页两个小问题：勾选"专家小组"后看不到有哪些 AI 专家；点"查看技术文档"后，弹出的文档应该与左侧窗口的最底部对齐。改完后用户同意"提交并写 LOG"。合并到 `main` 和推送没有授权。本会话（Fable 5.2）直接施工。分支 `fix/lean-team-and-blueprint-width`，接在 `6b9b63d` 之后。
+- 改动：
+  - `src/vibebaton/workflow_recommend.py`：`ReadinessSnapshot` 新增 `panel_members`（每位专家的 `id`、`perspective`、`provider`、`model`，取自 `[panel]` 成员，没有配置时取 `build_default_panel_settings` 推导的那一组）；`DetailedWorkflowRecommendation` 新增 `panelists`，原样带出。
+  - `web/src/api/client.ts`：新增类型 `PanelSpecialist`，推荐结果加可选字段 `panelists`。
+  - `web/src/components/guided/GuidedLaunchBar.tsx`：新增 `panelistRows`；专家小组开关勾选且有专家时，在说明下面列出每位专家的视角、工具、型号和思考强度。
+  - `web/src/i18n/messages.ts`：中英文各加 `panelMembers` 和 `panelPerspectives`（自带三个视角的译名，按视角的英文原文查）。
+  - `web/src/components/guided/GuidedBrainstormStep.tsx`、`GuidedBrainstormStep.css`：技术文档打开时右栏卡片加 `guided-brainstorm__card--fill`，卡片拉伸到与左栏等高，文档框占满剩余高度（最小 20rem，不再限制最大高度）。
+  - 测试：`tests/test_workflow_recommend.py` 新增 1 项；`GuidedLaunchBar.test.ts` 新增 3 项。
+- 原因：专家小组的成员只存在于后端配置里，推荐结果以前只带"哪些专家没就绪"，界面没有数据可列。技术文档框原来固定最高 20rem，右栏按内容高度排在顶部，左栏较长时文档下面空着一大块。
+- 决策：
+  - 专家名单走推荐结果，不另开接口：发车卡已经拿着这份结果，而且就绪快照里本来就在算专家的工具。新字段是追加的，旧会话里没有它时界面不显示这一段。
+  - 只在勾选后显示，只在开关下面显示。发车确认框没有加，负责汇总的模型没有列；用户没有要求。
+  - 视角译名按英文原文查而不是按成员编号查：示例配置里的编号是 `ux_copy` 这一类，和 `panel.py` 里默认的 `ux` 不一样，按编号查会对不上（施工中先按编号写，实测发现后改掉）。自定义视角原样显示。
+  - 型号显示沿用 `teamRows` 的规则，配置里写别名的型号（如 `opus`）会原样显示，没有另做别名解析。
+  - 对齐用纯样式实现，不量高度、不写脚本：右栏内容本身比左栏长时不缩短。只在技术文档打开时拉伸，收起后右栏恢复按内容高度。粘贴 RFC 时的预览框没有动。
+- 验证：
+  - 已验证：前端全量 `npx vitest run` 1045 项通过（改动前 1042 项）；`npx tsc --noEmit` 通过；`npm run build` 通过。后端跑了 `tests.test_workflow_recommend`、`tests.test_workflow_recommend_tiers`、`tests.test_guided_api`、`tests.test_guided_lineage_api`，139 项通过。
+  - 已验证（无头 Chrome，隔离的演示仓库 `ui1`，替身 CLI，窗口 2000×1088，英文界面，对话路径，没有发车）：勾选专家小组后列出三位专家（UX & Copy、Visual & Structure、Source & Safety 及各自的工具、型号、强度），取消后消失；打开技术文档后右栏底边与左栏底边同为 1351 像素，收起后右栏回到 879 像素。截图在仓库外 `D:\Projects\VibeBaton-evidence\lean-team\`。
+  - 未验证：Python 全量没有重跑；中文界面没有截图；窄窗口单栏布局下打开技术文档的样子没有看；新增的后端测试是和实现一起写的，没有先单独跑出失败。
+- 提交：代码与测试 `547230f`。回退：`git revert 547230f`；`main`、`dev` 和远端都没有动。
