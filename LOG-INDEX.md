@@ -48,3 +48,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261128-setup-panel-width-on-blueprint | 2026-11-28 | 在蓝图页点开就绪胶囊时，设置面板与加宽后的蓝图同宽。仅在分支上提交 | [LOG.md](LOG.md#20261128-setup-panel-width-on-blueprint) | 已自测，未合并未推送，待用户验收
 20261128-panel-specialists-and-document-height | 2026-11-28 | 勾选专家小组后列出每位专家的视角、工具和型号（推荐结果新增 `panelists`）；打开技术文档后右栏延伸到与左栏底部对齐。仅在分支上提交 | [LOG.md](LOG.md#20261128-panel-specialists-and-document-height) | 已自测，未合并未推送，待用户验收
 20261128-blueprint-ui-fixes-delivery | 2026-11-28 | 交付三组蓝图页改动（精简团队显示与加宽、设置面板同宽、专家列表与技术文档对齐）：用户同意后把 `fix/lean-team-and-blueprint-width` 快进合并到 `main`，`dev` 同步，推送；没有新的代码改动 | [LOG.md](LOG.md#20261128-blueprint-ui-fixes-delivery) | 已合并并推送，待用户验收
+20261128-panelists-for-saved-blueprints | 2026-11-28 | 改动前保存的蓝图缺专家名单时补取一次，只补名单、不动原推荐，勾选专家小组后能列出专家。仅在分支上提交 | [LOG.md](LOG.md#20261128-panelists-for-saved-blueprints) | 已自测，未合并未推送，待用户验收

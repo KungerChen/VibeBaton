@@ -934,3 +934,21 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - 交付：分支 `fix/lean-team-and-blueprint-width` 的三组蓝图页改动（代码提交 `caf6cad`、`6584e40`、`547230f`）。回退标签 `pre-blueprint-ui-fixes-20261128` 指向 `072d6dd`；随本条所在提交快进合并到 `main`，`dev` 指到同一提交，重建前端并更新 `.bootstrap-runner`，推送 `main`、`dev` 和标签。
 - 验证：合并前在分支上跑 Python 全量 `python -m unittest discover -s tests`，1065 项通过、跳过 6 项（代码与 `547230f` 相同）。前端全量 1045 项、类型检查和构建在 `547230f` 的代码上通过。合并后在 `main` 上重跑前端全量并重新构建。三组改动各自的浏览器实测见各条；中文界面和窄窗口单栏布局都没有截图，这一点没有变。
 - 回退：逐个 `git revert 547230f 6584e40 caf6cad`；或把 `main` 退回标签 `pre-blueprint-ui-fixes-20261128`（已推送，需要用户决定是否改写远端历史）。
+
+## 20261128-panelists-for-saved-blueprints
+
+- 时间：2026-11-28（本机时间）。目标及授权：`20261128-panel-specialists-and-document-height` 交付后，用户反馈"专家小组还是没有显示哪些 AI 专家"。改完后用户同意"提交并写 LOG"。合并到 `main` 和推送没有授权。本会话（Fable 5.2）直接施工。分支 `fix/panelists-for-saved-blueprints`，基线 `c412f11`。
+- 改动：
+  - `web/src/components/guided/GuidedBrainstormStep.tsx`：新增 `isStaleRecommendation`（小项目没有流程字段，或没有 `panelists` 字段）和 `refreshedRecommendation`。对话路径下保存的推荐结果是旧的就向 `/api/guided/recommend` 再要一次：缺流程的照旧整份替换；只缺专家名单的保留原结果，只补 `panelists`（后端没给时补空列表，保证只问一次）。
+  - 测试：`GuidedLaunchBar.test.ts` 新增 3 项。`GuidedBrainstormStep.test.ts` 里一个已有测试的推荐结果样例补了 `panelists: []`。
+- 原因：上一条只在新生成的蓝图上验证。蓝图一旦生成，推荐结果随对话快照存在会话文件里，页面重开时直接用保存的那份；改动之前保存的那份没有 `panelists`，所以勾选后什么也不显示。另一个会造成同样现象的情况是服务端没有重启，仍在用旧的 Python 代码，这种情况界面无法补救。
+- 决策：
+  - 只补专家名单，不整份替换：重新请求时后端按 RFC 文本估算规模，可能与当初模型判断的规模不同，整份替换会让用户已经看到的推荐悄悄变掉。缺流程字段的小项目沿用原来的整份替换，那是既有行为。
+  - 沿用已有的"保存的推荐缺字段就再问一次"的机制，没有新开接口，也没有改会话文件格式。
+  - 修改轮次（基于上一次运行重新规划）不补取：那条路径原来就不重新请求推荐，这次不扩大范围。
+  - 已有测试的样例补字段而不是放宽断言：现在的后端总会返回 `panelists`，样例缺这个字段等于模拟旧会话，会触发补取并调用测试替身里没有的方法。断言没有改。
+- 验证：
+  - 已验证：新增 3 项测试通过；前端全量 `npx vitest run` 1048 项通过；`npx tsc --noEmit` 通过；`npm run build` 通过。
+  - 已验证（无头 Chrome，隔离的演示仓库 `ui1`，窗口 2000×1088，英文界面）：把已保存对话快照里推荐结果的 `panelists` 删掉来模拟旧蓝图，重启服务端并重开页面，勾选专家小组后三位专家正常列出，推荐标题仍是原来的小项目结论。截图在仓库外 `D:\Projects\VibeBaton-evidence\lean-team\07-old-blueprint-lists-specialists.png`。
+  - 未验证：没有在用户自己的那份蓝图上试；中文界面没有截图；Python 代码没有改，没有重跑 Python 测试。施工记录：第一次模拟时删字段的脚本没有进到对话快照（它是一段字符串形式的 JSON），那次结果不算数，第二次才真正删掉后验证。
+- 提交：代码与测试 `56dcc09`。回退：`git revert 56dcc09`；`main`、`dev` 和远端都没有动。
