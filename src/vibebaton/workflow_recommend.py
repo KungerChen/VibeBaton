@@ -20,16 +20,16 @@ changed it by hand) is always kept.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, NotRequired, TypedDict, cast
+from typing import Any, Literal, NotRequired, TypedDict, cast
 from urllib.parse import urlsplit
 
 from . import cli_registry, credentials, model_catalog
 from .config import BatonConfig, ProviderConfig
-from .panel import build_default_panel_settings
+from .panel import resolve_panel
 from .rfc_checker import extract_verification_commands
 
 ProjectSize = Literal["small", "medium", "large"]
@@ -90,6 +90,10 @@ class ReadinessSnapshot:
     catalog: tuple[model_catalog.ModelCatalogEntry, ...] | None = None
     # The specialists a panel run consults, in order: {id, perspective, provider, model}.
     panel_members: tuple[dict[str, str], ...] = ()
+    # Why no panel can be formed (``panel_needs_two_models``); None when one can.
+    panel_error: str | None = None
+    # The panel as a launch records it (``panel.panel_plan``); None when there is none.
+    panel_plan: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -129,6 +133,10 @@ class DetailedWorkflowRecommendation(WorkflowRecommendation):
     effort_changes: tuple[dict[str, str], ...] = ()
     # The specialists a panel run consults: {id, perspective, provider, model}.
     panelists: tuple[dict[str, str], ...] = ()
+    # Why the panel cannot be chosen at any project size; None when it can.
+    panel_blocked: str | None = None
+    # Date of the Arena boards the specialists were picked by; None when no ranking was used.
+    panel_ranking_as_of: str | None = None
 
 
 class LaunchSelectionError(ValueError):
@@ -195,6 +203,8 @@ def _missing_panelists(snapshot: ReadinessSnapshot) -> tuple[str, ...]:
 
 def _panel_errors(snapshot: ReadinessSnapshot) -> tuple[str, ...]:
     """Launch preflight: the engine skips failed specialists, so one ready panelist suffices."""
+    if snapshot.panel_error:
+        return (snapshot.panel_error,)
     ready = set(_ready_providers(snapshot))
     errors: list[str] = []
     synth_id = snapshot.synthesizer_provider
@@ -444,6 +454,8 @@ def recommend_workflow(
         reason_code=arrangement, explanation_key=f"workflow.{arrangement}", fallback=bool(notes),
         size_changed=size_changed, explanation_codes=reasons, substitutions=tuple(substitutions),
         missing_panelists=missing, effort_changes=effort_changes, panelists=readiness.panel_members,
+        panel_blocked=readiness.panel_error,
+        panel_ranking_as_of=(readiness.panel_plan or {}).get("ranking_as_of"),
     )
 
 
@@ -572,6 +584,7 @@ def build_readiness_snapshot(
     *,
     scan_result: cli_registry.CliScanResult | None = None,
     models: Sequence[model_catalog.ModelCatalogEntry] | None = None,
+    panel_ranking: Mapping[str, Any] | None = None,
 ) -> ReadinessSnapshot:
     """Read config, local credential/CLI scan, presets, and effective panel settings.
 
@@ -579,6 +592,8 @@ def build_readiness_snapshot(
     CLI providers use the existing bounded provider probe. These checks do not
     install or log in. Snapshot contents never include credential values.
     ``models`` is the model catalog the setup step shows; the bundled one by default.
+    ``panel_ranking`` is the cached Arena ranking (``panel_ranking.read_panel_ranking``); None picks the
+    panel in catalog order.
     """
     registry = cli_registry.load_cli_registry()
     scan = scan_result if scan_result is not None else cli_registry.scan_host_clis(
@@ -607,7 +622,9 @@ def build_readiness_snapshot(
             providers.append(ProviderReadiness(name, "cli", installed, authenticated))
     provider_tuple = tuple(providers)
     catalog = model_catalog.ensure_resolved(list(models) if models is not None else list(model_catalog.BUNDLED_MODELS))
-    settings = cfg.panel if cfg.panel.members else build_default_panel_settings(cfg)
+    settings, panel_error, plan = resolve_panel(
+        cfg, [p.provider_id for p in provider_tuple if p.provider_ready and p.credential_ready], catalog, panel_ranking,
+    )
     panelists = tuple(dict.fromkeys(
         member.provider for member in settings.members if member.provider and member.model.strip()
     ))
@@ -616,10 +633,12 @@ def build_readiness_snapshot(
         providers=provider_tuple,
         default_lineup=_tiered_lineup(cfg, provider_tuple, catalog) or _host_lineup(cfg, scan, provider_tuple),
         panelist_providers=panelists,
-        panel_members=tuple(
+        panel_members=() if panel_error else tuple(
             {"id": member.id, "perspective": member.perspective, "provider": member.provider, "model": member.model}
             for member in settings.members if member.provider and member.model.strip()
         ),
+        panel_error=panel_error,
+        panel_plan=plan,
         synthesizer_provider=settings.synthesizer_provider if settings.synthesizer_model.strip() else None,
         eco_lineup=_tiered_lineup(cfg, provider_tuple, catalog, lean=True),
         preferred_lineup=preferred,

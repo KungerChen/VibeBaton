@@ -30,7 +30,10 @@ from time import monotonic
 from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol, Sequence, TypedDict
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import __version__, case_export, cli_registry, credentials, evidence, guided_session, model_catalog, presets, pricing
+from . import (
+    __version__, case_export, cli_registry, credentials, evidence, guided_session, model_catalog, panel_ranking,
+    presets, pricing,
+)
 from .brainstorm import RFC_RELATIVE_PATH, auto_select_l0_model, brainstorm_turn, confirm_blueprint
 from .config import (
     ALLOWED_BUDGET_PROFILES,
@@ -1831,10 +1834,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 repo = repo or self.server.repo_path
         try:
             # The setup step recommends from this catalog; the workflow recommendation must match it.
-            models = model_catalog.get_model_catalog(
-                cache_path=_model_catalog_cache_path(self.server.credentials_path))["models"]
+            cache = _model_catalog_cache_path(self.server.credentials_path)
+            models = model_catalog.get_model_catalog(cache_path=cache)["models"]
+            ranking = panel_ranking.read_panel_ranking(panel_ranking.resolve_ranking_cache_path(cache))
             return build_readiness_snapshot(repo or self.server.repo_path, config, self.server.credentials_path,
-                                            models=models)
+                                            models=models, panel_ranking=ranking)
         except (OSError, ValueError) as exc:
             raise _SessionIOError(f"Provider readiness could not be checked: {exc}",
                                   code="READINESS_UNAVAILABLE") from exc
@@ -2370,7 +2374,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _BadRequest("lineup model overrides must match their role providers")
         return {**deepcopy(value), **effective}
 
-    def _preflight(self, mode: str, lineup: dict[str, Any] | None = None) -> None:
+    def _preflight(self, mode: str, lineup: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """Refuse a launch that cannot run; for a panel launch, return the panel it will run with."""
         # Legacy non-panel launches have no provider selection to check. A selected
         # lineup and every panel launch require a fresh host/credential snapshot.
         snapshot = self._readiness() if mode == "panel" or lineup is not None else ReadinessSnapshot(())
@@ -2386,6 +2391,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 details["effort_changes"] = list(exc.effort_changes)
                 details["suggested_lineup"] = exc.suggested_lineup
             raise _LineageError("LAUNCH_PREFLIGHT", str(exc), **details) from exc
+        return snapshot.panel_plan if mode == "panel" else None
 
     def _run_selection(self, run: dict[str, Any]) -> tuple[dict[str, Any], bool, str | None, bool | None]:
         """``(lineup, managed, preset, lean_flow)``; ``lean_flow`` is None unless the launch chose it."""
@@ -2496,7 +2502,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if selected_lineup is None:
                 raise _BadRequest("lean_flow requires a lineup")
         overrides = selected_lineup["model_overrides"] if selected_lineup is not None else self._lineup_overrides(payload)
-        self._preflight(mode, selected_lineup)
+        panel = self._preflight(mode, selected_lineup)
         markdown = payload.get("rfc_markdown", "")
         if not isinstance(markdown, str):
             raise _BadRequest("rfc_markdown must be a string")
@@ -2553,10 +2559,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._existing_launch(request_id, deterministic_id)
         run = store.get_run(run_id)
         effective_lineup = selected_lineup or self._effective_lineup(overrides)
-        if selected_lineup is not None:
-            selection = {"lineup": effective_lineup, "preset": preset}
+        if selected_lineup is not None or panel is not None:
+            selection: dict[str, Any] = {"lineup": effective_lineup, "preset": preset} if selected_lineup is not None else {}
             if "lean_flow" in payload:
                 selection["lean_flow"] = payload["lean_flow"]
+            if panel is not None:
+                selection["panel"] = panel  # the specialists shown on the card are the ones the engine runs
             store.log_event(run_id, "guided_launch_selection", payload=selection)
         pid = self._spawn_run_daemon(run_id, RunStatus.FAILED)
         if pid is not None:
@@ -2757,7 +2765,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if not run["result_sha"]:
             raise _LineageError("RUN_STALE", "A revision requires a recorded result commit")
         lineup, managed, preset, lean_flow = self._run_selection(run)
-        self._preflight(run["mode"], lineup if managed else None)
+        panel = self._preflight(run["mode"], lineup if managed else None)
         source = Path(run["rfc_snapshot_path"] or run["rfc_path"])
         try:
             original = source.read_text(encoding="utf-8")
@@ -2793,10 +2801,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 temporary.unlink(missing_ok=True)
             store.log_event(run_id, "revision_requested", actor="human", message=note,
                             payload={"revision_run_id": child})
-            if managed:
-                selection = {"lineup": lineup, "preset": preset}
+            if managed or panel is not None:
+                selection = {"lineup": lineup, "preset": preset} if managed else {}
                 if lean_flow is not None:
                     selection["lean_flow"] = lean_flow  # the revision keeps the parent's choice
+                if panel is not None:
+                    selection["panel"] = panel
                 store.log_event(child, "guided_launch_selection", payload=selection)
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise _LineageError("REVISION_FAILED", f"Could not create revision: {exc}") from exc
@@ -3266,9 +3276,10 @@ class VibeBatonWebServer:
         self.url = f"http://{host}:{self.server.server_address[1]}"
 
     def serve_forever(self) -> None:
-        model_catalog.start_daily_sync(
-            cache_path=_model_catalog_cache_path(self.server.credentials_path),
-            stop_event=self.server.shutdown_event,
+        cache = _model_catalog_cache_path(self.server.credentials_path)
+        model_catalog.start_daily_sync(cache_path=cache, stop_event=self.server.shutdown_event)
+        panel_ranking.start_daily_sync(
+            cache_path=panel_ranking.resolve_ranking_cache_path(cache), stop_event=self.server.shutdown_event,
         )
         self.server.serve_forever()
 

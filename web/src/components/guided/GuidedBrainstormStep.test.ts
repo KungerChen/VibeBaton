@@ -582,7 +582,7 @@ test('mounted step preserves, restores, launches once, and replans with failure 
   const recommendation = { mode: 'overnight' as const, preset: null, size: 'medium' as const,
     lineup: { roles: LINEUP.roles, model_overrides: {}, size: 'medium' as const }, reason_code: 'medium_relay',
     explanation_key: 'workflow.medium_relay', fallback: false, size_changed: null,
-    explanation_codes: ['medium_relay'], substitutions: [], panelists: [] };
+    explanation_codes: ['medium_relay'], substitutions: [], panelists: [], panel_blocked: null };
   const first = turnResult('First response', true, { offline: false, provider_used: 'one', responding_model: 'first-model', recommendation });
   const failed = turnResult('Please retry', true, { ...first, reply: 'Please retry', error: 'timeout', retryable: true,
     responding_model: null, blueprint: { ...first.blueprint, title: 'Incorrect replacement' } });

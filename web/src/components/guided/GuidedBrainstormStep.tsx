@@ -403,19 +403,22 @@ export interface LaunchRequest {
 }
 export type LaunchPayload = LaunchRequest & { launch_request_id: string };
 
-/** A saved chat recommendation predates facts reported later: a small project's flow, or the panel specialists. */
+/** A saved chat recommendation predates facts reported later: a small project's flow, or who is on the panel. */
 export function isStaleRecommendation(recommendation: WorkflowRecommendation): boolean {
-  return (recommendation.size === 'small' && !recommendation.flow) || recommendation.panelists === undefined;
+  return (recommendation.size === 'small' && !recommendation.flow)
+    || recommendation.panelists === undefined || recommendation.panel_blocked === undefined;
 }
 
 /**
- * A recommendation without a flow is replaced as before. One that only lacks the panel specialists keeps
- * everything else and takes just them (an empty list when the server reports none, so it is asked once).
+ * A recommendation without a flow is replaced as before. One that only lacks the panel facts keeps
+ * everything else and takes just them (empty values when the server reports none, so it is asked once).
  */
 export function refreshedRecommendation(current: WorkflowRecommendation | null,
   next: WorkflowRecommendation): WorkflowRecommendation {
-  if (!current || (current.size === 'small' && !current.flow)) return { ...next, panelists: next.panelists ?? [] };
-  return { ...current, panelists: next.panelists ?? [] };
+  const panel = { panelists: next.panelists ?? [], panel_blocked: next.panel_blocked ?? null,
+    panel_ranking_as_of: next.panel_ranking_as_of ?? null };
+  if (!current || (current.size === 'small' && !current.flow)) return { ...next, ...panel };
+  return { ...current, ...panel };
 }
 
 /** The request for the current choices: `lean_flow: false` only when the switch is off and the run would be lean. */
@@ -427,12 +430,13 @@ export function launchRequest(rfcMarkdown: string, lineup: WorkflowLineup, mode:
 
 const PANEL_FAILURE_CODES = new Set([
   'synthesizer_not_configured', 'synthesizer_provider_unavailable',
-  'synthesizer_credentials_missing', 'panelist_unavailable',
+  'synthesizer_credentials_missing', 'panelist_unavailable', 'panel_needs_two_models',
 ]);
 
 function panelFailureCode(recommendation: WorkflowRecommendation | null): string | null {
   if (!recommendation) return null;
-  return [...recommendation.explanation_codes, recommendation.reason_code]
+  // `panel_blocked` holds at every project size; the other codes are only reported for a large one.
+  return [recommendation.panel_blocked ?? '', ...recommendation.explanation_codes, recommendation.reason_code]
     .find((code) => PANEL_FAILURE_CODES.has(code)) ?? null;
 }
 
@@ -789,7 +793,14 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     void services.recommendBlueprint(recommendFor).then(({ recommendation: next }) => {
       if (!active) return;
       if (pasting) adoptPasted(recommendFor, next);
-      else setRecommendation((current) => refreshedRecommendation(current, next));
+      else {
+        setRecommendation((current) => refreshedRecommendation(current, next));
+        // A blueprint saved earlier learns here that no panel can be formed: switch it off and say why.
+        if (next.panel_blocked && PANEL_FAILURE_CODES.has(next.panel_blocked)) {
+          setPanelError(m3.recommendation.reasons[next.panel_blocked as keyof typeof m3.recommendation.reasons]);
+          setMode((current) => (current === 'panel' ? 'overnight' : current));
+        }
+      }
     }, (failure: unknown) => { if (active) setRecommendError(localizeGuidedError(failure, locale)); });
     return () => { active = false; };
   }, [recommendFor, pasting, recommendAttempt]);

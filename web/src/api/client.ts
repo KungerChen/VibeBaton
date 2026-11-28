@@ -386,6 +386,10 @@ export interface WorkflowRecommendation {
   missing_panelists?: string[];
   /** The specialists a panel run consults, in order (absent in older sessions). */
   panelists?: PanelSpecialist[];
+  /** Why the panel cannot be chosen at any project size (`panel_needs_two_models`); null when it can. */
+  panel_blocked?: string | null;
+  /** Date of the Arena boards the specialists were picked by; null when no ranking was used. */
+  panel_ranking_as_of?: string | null;
   /** Saved team settings whose effort was not offered and was changed. */
   effort_changes?: EffortCorrection[];
   /** The plan flow for this RFC when launched as recommended with the lean switch on (absent in older sessions). */

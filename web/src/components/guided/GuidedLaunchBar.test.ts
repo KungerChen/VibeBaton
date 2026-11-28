@@ -359,26 +359,53 @@ describe('lean flow team', () => {
   });
 });
 
-describe('a blueprint saved before the specialists were reported', () => {
+describe('a blueprint saved before the panel facts were reported', () => {
   const panelists = [{ id: 'ux', perspective: 'UX & Copy', provider: 'codex_sub', model: 'gpt-6.2-sol' }];
-  const fresh: WorkflowRecommendation = { ...recommendation, size: 'medium', reason_code: 'medium_relay', panelists };
+  const panel = { panelists, panel_blocked: null, panel_ranking_as_of: '2026-11-23' };
+  const fresh: WorkflowRecommendation = { ...recommendation, size: 'medium', reason_code: 'medium_relay', ...panel };
 
   test('is asked for again, and only once', () => {
     expect(isStaleRecommendation(recommendation)).toBe(true);
-    expect(isStaleRecommendation({ ...recommendation, panelists: [] })).toBe(false);
-    expect(isStaleRecommendation({ ...recommendation, size: 'small', panelists })).toBe(true);
-    expect(isStaleRecommendation({ ...recommendation, size: 'small', flow: 'lean', panelists })).toBe(false);
-    // A server that reports no specialists still ends the asking.
-    expect(isStaleRecommendation(refreshedRecommendation(recommendation, { ...fresh, panelists: undefined }))).toBe(false);
+    // Saved with the specialists but before the picked panel: its list is the old fixed one.
+    expect(isStaleRecommendation({ ...recommendation, panelists })).toBe(true);
+    expect(isStaleRecommendation({ ...recommendation, panelists: [], panel_blocked: null })).toBe(false);
+    expect(isStaleRecommendation({ ...recommendation, size: 'small', ...panel })).toBe(true);
+    expect(isStaleRecommendation({ ...recommendation, size: 'small', flow: 'lean', ...panel })).toBe(false);
+    // A server that reports nothing about the panel still ends the asking.
+    const older: WorkflowRecommendation = { ...recommendation, size: 'medium' };
+    expect(isStaleRecommendation(refreshedRecommendation(recommendation, older))).toBe(false);
   });
 
-  test('keeps its size and team and takes only the specialists', () => {
-    expect(refreshedRecommendation(recommendation, fresh)).toEqual({ ...recommendation, panelists });
+  test('keeps its size and team and takes only the panel facts', () => {
+    expect(refreshedRecommendation(recommendation, fresh)).toEqual({ ...recommendation, ...panel });
+    expect(refreshedRecommendation(recommendation, { ...fresh, panelists: [], panel_blocked: 'panel_needs_two_models' }))
+      .toEqual({ ...recommendation, panelists: [], panel_blocked: 'panel_needs_two_models', panel_ranking_as_of: '2026-11-23' });
   });
 
   test('a small one without a flow is still replaced whole', () => {
     const small: WorkflowRecommendation = { ...recommendation, size: 'small' };
     expect(refreshedRecommendation(small, { ...fresh, flow: 'full' })).toEqual({ ...fresh, flow: 'full' });
     expect(refreshedRecommendation(null, fresh)).toEqual(fresh);
+  });
+});
+
+describe('a panel that cannot be formed', () => {
+  const blocked: WorkflowRecommendation = { ...recommendation, size: 'small', explanation_codes: ['small_eco'],
+    reason_code: 'small_eco', panelists: [], panel_blocked: 'panel_needs_two_models' };
+
+  test('falls back to the automatic build at any project size', () => {
+    const workflow = initialWorkflow(blocked, { ...session, workflow: { ...session.workflow, mode: 'panel' } }, lineup);
+    expect(workflow.mode).toBe('overnight');
+  });
+
+  test('the switch is off and says why; the picked specialists show where their ranks came from', () => {
+    const reason = MESSAGES.en.guided.m3.recommendation.reasons.panel_needs_two_models;
+    const off = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ recommendation: blocked, panelFailure: reason })));
+    expect(off).toMatch(/type="checkbox" role="switch"[^>]*disabled=""/);
+    expect(off).toContain(reason);
+    const on = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ mode: 'panel', panelFailure: null,
+      recommendation: { ...recommendation, panelists: [{ id: 'ux', perspective: 'UX & Copy', provider: 'codex_sub', model: 'gpt-6.2-sol' }],
+        panel_blocked: null, panel_ranking_as_of: '2026-11-23' } })));
+    expect(on).toContain('Picked by Arena leaderboard ranks as of 2026-11-23 (Arena, CC BY 4.0).');
   });
 });

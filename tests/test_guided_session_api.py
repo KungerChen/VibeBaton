@@ -124,6 +124,13 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertIsNotNone(self.store.get_run(run_id))
 
     def test_panel_missing_synthesizer_credentials_creates_nothing(self) -> None:
+        # A panel the user wrote is used as written, so its unready synthesizer still refuses the launch.
+        # (The shipped members are no longer used as written; see the next test.)
+        text = self.config_path.read_text(encoding="utf-8")
+        self.assertEqual(text.count('perspective = "UX & Copy"'), 1)
+        self.config_path.write_text(text.replace('perspective = "UX & Copy"', 'perspective = "UX and Copy"'),
+                                    encoding="utf-8")
+        self.server.loader.reload(force=True)
         claude = next(item for item in self.scan["drivers"] if item["id"] == "claude")
         claude["status"] = "installed_unauthenticated"
         status, body = self._post("/api/runs/start", {"mode": "panel", "rfc_markdown": self.RFC})
@@ -134,6 +141,19 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertEqual(self.spawn_calls, [])
         self.assertFalse((self.repo / ".baton" / "ui_rfcs").exists())
         self.assertIsNone(self.get_session()["active_run_id"])
+
+    def test_shipped_panel_with_an_unready_synthesizer_picks_ready_models_instead(self) -> None:
+        claude = next(item for item in self.scan["drivers"] if item["id"] == "claude")
+        claude["status"] = "installed_unauthenticated"
+        status, body = self._post("/api/runs/start", {"mode": "panel", "rfc_markdown": self.RFC})
+        self.assertEqual(status, 201, body)
+        recorded = [json.loads(e["payload_json"]) for e in self.store.get_events(body["run_id"], limit=-1)
+                    if e["kind"] == "guided_launch_selection"]
+        panel = recorded[0]["panel"]
+        self.assertEqual(panel["source"], "auto")
+        used = {panel["synthesizer_provider"], *(m["provider"] for m in panel["members"])}
+        self.assertNotIn("claude_sub", used)
+        self.assertEqual(len(panel["members"]), 3)
 
     def test_custom_cli_panel_uses_a_real_local_provider_probe(self) -> None:
         config_path = self.repo / ".baton" / "custom-config.json"

@@ -449,6 +449,8 @@ export function GuidedLaunchBar({
                   <li key={row.role}>{row.roleLabel}: {[row.tool, row.model, row.effort].filter(Boolean).join(' · ')}</li>
                 ))}
               </ul>
+              {recommendation.panel_ranking_as_of
+                ? fill(copy.recommendation.panelRanking, { date: recommendation.panel_ranking_as_of }) : null}
             </div>
           ) : null}
           {panel.reason ? (

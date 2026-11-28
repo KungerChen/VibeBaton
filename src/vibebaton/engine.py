@@ -52,7 +52,7 @@ from .git_ops import (
     revert_disallowed_files,
 )
 from .notifier import AttentionEvent, AttentionNotifier, ChannelResult, should_notify
-from .panel import STAGE_PANEL, build_default_panel_settings, run_panel_phase
+from .panel import STAGE_PANEL, build_default_panel_settings, panel_settings_from_plan, run_panel_phase
 from .rfc_checker import extract_verification_commands
 from .schemas import (
     PlanDAG,
@@ -880,7 +880,10 @@ class OrchestrationEngine:
             return master_spec.read_text(encoding="utf-8")
 
         cfg = self.cfg
-        settings = cfg.panel if cfg.panel.members else build_default_panel_settings(cfg)
+        # A Studio launch records the panel its card showed; CLI and older runs read the config as before.
+        settings = panel_settings_from_plan(cfg.panel, self._guided_launch_selection(run_id).get("panel")) or (
+            cfg.panel if cfg.panel.members else build_default_panel_settings(cfg)
+        )
         self.store.update_run_status(run_id, RunStatus.PLANNING)
         started = time.monotonic()
         result = await run_panel_phase(

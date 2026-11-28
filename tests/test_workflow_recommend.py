@@ -336,11 +336,11 @@ class SnapshotAndLaunchTests(unittest.TestCase):
         cfg = example_config()
         cfg.panel.members.clear()
         snapshot = build_readiness_snapshot(Path("."), cfg, scan_result=example_scan(("claude", "dsh")))
-        self.assertTrue(snapshot.panelist_providers)
-        self.assertEqual(snapshot.synthesizer_provider, "dsh_opencode")
-        # The default panel also lists unready providers, so it is not recommended, yet launching
-        # it is allowed because the engine skips the specialists that fail.
-        self.assertEqual(recommend_workflow("large", snapshot).mode, "overnight")
+        # Without members of the user's own, the panel is picked from the ready providers only
+        # (it used to list unready ones too), and the unready configured synthesizer is replaced.
+        self.assertEqual(set(snapshot.panelist_providers), {"claude_sub", "dsh_opencode"})
+        self.assertEqual(snapshot.synthesizer_provider, "claude_sub")
+        self.assertEqual(recommend_workflow("large", snapshot).mode, "panel")
         validate_launch_selection("panel", snapshot)
 
         cfg = example_config()

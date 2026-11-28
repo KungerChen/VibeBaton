@@ -177,6 +177,40 @@ class TestPanelEngine(PanelEngineTestCase):
                 self.assertFalse((self.repo / ".baton" / "runs" / run_id / "panel").exists())
 
 
+class TestRecordedPanel(PanelEngineTestCase):
+    PLAN = {
+        "source": "auto", "ranking_as_of": "2026-11-23",
+        "synthesizer_provider": "codex_sub", "synthesizer_model": "gpt-5.5-mini",
+        "members": [
+            {"id": "ux_copy", "perspective": "UX & Copy", "provider": "claude_sub", "model": "opus@medium",
+             "prompt_file": "prompts/panel_specialist.md", "fallback": [{"provider": "codex_sub", "model": "gpt-5.5"}]},
+            {"id": "source_safety", "perspective": "Source & Safety", "provider": "codex_sub", "model": "gpt-5.5",
+             "prompt_file": "prompts/panel_specialist.md", "fallback": []},
+        ],
+    }
+
+    def _panel_events(self, run_id: str) -> list[dict[str, Any]]:
+        return [json.loads(e["payload_json"]) for e in self.store.get_events(run_id, limit=-1)
+                if e["kind"] in ("panel_member_completed", "panel_synthesized")]
+
+    def test_the_engine_runs_the_panel_the_launch_recorded(self) -> None:
+        run_id = self.store.create_run(repo_path=self.repo, rfc_path=self.rfc, mode="panel")
+        self.store.log_event(run_id, "guided_launch_selection", payload={"panel": self.PLAN})
+        self.assertEqual(self._resume(run_id), RunStatus.READY_FOR_FINAL_GATE)
+        events = self._panel_events(run_id)
+        members = sorted((e["member_id"], e["provider"], e["model"]) for e in events if "member_id" in e)
+        self.assertEqual(members, [("source_safety", "codex_sub", "gpt-5.5"), ("ux_copy", "claude_sub", "opus@medium")])
+        synthesized = next(e for e in events if "member_id" not in e)
+        self.assertEqual((synthesized["provider"], synthesized["model"]), ("codex_sub", "gpt-5.5-mini"))
+
+    def test_a_malformed_record_falls_back_to_the_config(self) -> None:
+        run_id = self.store.create_run(repo_path=self.repo, rfc_path=self.rfc, mode="panel")
+        self.store.log_event(run_id, "guided_launch_selection", payload={"panel": {"members": "nonsense"}})
+        self.assertEqual(self._resume(run_id), RunStatus.READY_FOR_FINAL_GATE)
+        members = sorted(e["member_id"] for e in self._panel_events(run_id) if "member_id" in e)
+        self.assertEqual(members, ["safety", "ux", "visual"])
+
+
 class TestPanelCli(unittest.TestCase):
     def test_run_parser_accepts_panel_mode(self) -> None:
         parser = cli.build_parser()
@@ -194,6 +228,14 @@ class TestPanelRunApi(WebServerTestCase):
         self.assertEqual(status, 201, result)
         _, _, snapshot = self.get(f"/api/runs/{result['run_id']}")
         self.assertEqual(snapshot["run"]["mode"], "panel")
+        # The launch records the panel it checked, so the engine runs the specialists the card listed.
+        recorded = [json.loads(e["payload_json"]) for e in self.server.store.get_events(result["run_id"], limit=-1)
+                    if e["kind"] == "guided_launch_selection"]
+        self.assertEqual(len(recorded), 1)
+        panel = recorded[0]["panel"]
+        self.assertEqual(len(panel["members"]), 3)
+        self.assertTrue({m["provider"] for m in panel["members"]} <= {"claude_sub", "codex_sub"})
+        self.assertTrue(panel["synthesizer_provider"] and panel["synthesizer_model"])
 
     def test_start_rejects_unknown_mode(self) -> None:
         status, _, body = self.send_json("/api/runs/start", {"rfc_markdown": "# RFC\n", "mode": "bogus"})

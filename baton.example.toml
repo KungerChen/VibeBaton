@@ -167,6 +167,9 @@ synthesizer_model = "sonnet@high"
 # synthesizer_prompt_file = "prompts/panel_synthesizer.md"
 # arbitration_rules = ["code truth over opinion", "simplest change that meets the RFC"]
 
+# While the three members below are left exactly as shipped, Studio does not use them: it picks the
+# specialists from the providers that are ready (by Arena leaderboard ranks when available). Change
+# any of them and Studio uses your list as written. `baton run --mode panel` always uses this list.
 [[panel.members]]
 id = "ux_copy"
 perspective = "UX & Copy"

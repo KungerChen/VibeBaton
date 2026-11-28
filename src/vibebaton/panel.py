@@ -49,7 +49,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -57,6 +57,8 @@ from typing import Any
 from .cli_runner import CLIResult
 from .config import BatonConfig, FallbackTarget, PanelMemberConfig, PanelSettings, build_model_catalog
 from .db import StateStore
+from .model_catalog import EFFORT_LEVELS, TIER_RECOMMENDATIONS, ModelCatalogEntry, allowed_efforts
+from .panel_ranking import model_rank
 
 
 PANEL_STARTED = "panel_started"
@@ -314,3 +316,161 @@ async def run_panel_phase(
         member_count=len(members), succeeded_count=len(succeeded), elapsed_sec=elapsed,
         master_spec_path=str(master_spec), master_spec_text=res.text, members=results,
     )
+
+
+# ---- Panel picked from the providers that are ready (Studio launches) ---------------------------------
+
+# The members ``baton.example.toml`` ships. A config that still lists exactly these was not written
+# by the user, so the panel is picked from the ready providers instead.
+SHIPPED_DEFAULT_MEMBERS: tuple[tuple[str, str, str, str], ...] = (
+    ("ux_copy", "UX & Copy", "claude_sub", "opus@high"),
+    ("visual_structure", "Visual & Structure", "gemini_http", "gemini-4-neon@high"),
+    ("source_safety", "Source & Safety", "codex_sub", "gpt-6.2-sol@max"),
+)
+PANEL_NEEDS_TWO_MODELS = "panel_needs_two_models"
+_UNRANKED = 10**6
+
+
+def panel_is_customized(cfg: BatonConfig) -> bool:
+    """True when ``[panel]`` lists members other than the shipped defaults."""
+    members = tuple((m.id, m.perspective, m.provider, m.model) for m in cfg.panel.members)
+    return bool(members) and members != SHIPPED_DEFAULT_MEMBERS
+
+
+def panel_effort(allowed: Sequence[str]) -> str:
+    """Medium when the tool offers it, else the nearest level above it, else the nearest below ("" when none)."""
+    order = [level["id"] for level in EFFORT_LEVELS]
+    known = sorted((effort for effort in allowed if effort in order), key=order.index)
+    if not known:
+        return ""
+    middle = order.index("medium")
+    return next((effort for effort in known if order.index(effort) >= middle), known[-1])
+
+
+def _spec(entry: ModelCatalogEntry, provider: str) -> str:
+    effort = panel_effort(allowed_efforts(entry, provider))
+    return f"{entry['id']}@{effort}" if effort else entry["id"]
+
+
+def build_auto_panel_settings(
+    cfg: BatonConfig,
+    ready_providers: Sequence[str],
+    models: Sequence[ModelCatalogEntry],
+    ranking: Mapping[str, Any] | None = None,
+) -> PanelSettings | None:
+    """A panel from the ready providers; None when they offer fewer than two different models.
+
+    Each perspective takes the best model on its Arena board (``panel_ranking``) from a model family no
+    earlier perspective used; once every family is used, the best model not picked yet; with only two
+    models, the best one again. A model without a rank comes after the ranked ones, in catalog order
+    (providers as the L1 recommendations list them, then each family's own rank). Deterministic for the
+    same inputs. The configured synthesizer is kept while its provider is ready; otherwise the cheapest
+    tier a ready provider offers is used.
+    """
+    ready = list(dict.fromkeys(ready_providers))
+    preferred = [pid for rec in TIER_RECOMMENDATIONS["L1"] for pid in rec["providers"]]
+    provider_order = {pid: index for index, pid in enumerate(dict.fromkeys([*preferred, *ready]))}
+    candidates = [
+        (provider, entry) for provider in ready for entry in models
+        if provider in entry["providers"] and entry["status"] == "latest"
+    ]
+    if len({entry["id"] for _, entry in candidates}) < 2:
+        return None
+
+    def catalog_order(candidate: tuple[str, ModelCatalogEntry]) -> tuple[int, int, str]:
+        provider, entry = candidate
+        return provider_order[provider], entry["rank"], entry["id"]
+
+    perspectives = [(m.id, m.perspective, m.prompt_file) for m in cfg.panel.members] or [
+        (member_id, perspective, PanelMemberConfig.prompt_file) for member_id, perspective in DEFAULT_PERSPECTIVES
+    ]
+    picks: list[tuple[str, ModelCatalogEntry]] = []
+    for _, perspective, _ in perspectives:
+        pool = sorted(candidates, key=lambda c: (model_rank(ranking, perspective, c[1]) or _UNRANKED, catalog_order(c)))
+        families = {entry["family"] for _, entry in picks}
+        chosen = {entry["id"] for _, entry in picks}
+        picks.append(
+            next((c for c in pool if c[1]["family"] not in families), None)
+            or next((c for c in pool if c[1]["id"] not in chosen), None)
+            or pool[0]
+        )
+    targets = list(dict.fromkeys((provider, _spec(entry, provider)) for provider, entry in picks))
+    members = [
+        PanelMemberConfig(
+            member_id, perspective, provider, _spec(entry, provider), prompt_file,
+            # A specialist that fails falls back to the other picks.
+            fallback=[FallbackTarget(*target) for target in targets if target != (provider, _spec(entry, provider))],
+        )
+        for (member_id, perspective, prompt_file), (provider, entry) in zip(perspectives, picks)
+    ]
+
+    synth_provider, synth_model = cfg.panel.synthesizer_provider, cfg.panel.synthesizer_model
+    if synth_provider not in ready or not synth_model.strip():
+        cost = {"eco": 0, "standard": 1, "flagship": 2}
+        provider, entry = min(candidates, key=lambda c: (cost[c[1]["cost_tier"]], catalog_order(c)))
+        synth_provider, synth_model = provider, _spec(entry, provider)
+    return replace(
+        cfg.panel, enabled=True, synthesizer_provider=synth_provider, synthesizer_model=synth_model, members=members,
+    )
+
+
+def resolve_panel(
+    cfg: BatonConfig,
+    ready_providers: Sequence[str],
+    models: Sequence[ModelCatalogEntry],
+    ranking: Mapping[str, Any] | None = None,
+) -> tuple[PanelSettings, str | None, dict[str, Any] | None]:
+    """``(settings, error, plan)`` for a Studio launch.
+
+    Members the user wrote in ``[panel]`` are used as written. Otherwise the panel is picked from the
+    ready providers; with fewer than two models to pick from, ``error`` is ``PANEL_NEEDS_TWO_MODELS``
+    and there is no plan. ``plan`` is what the launch records and the engine then runs.
+    """
+    if panel_is_customized(cfg):
+        return cfg.panel, None, panel_plan(cfg.panel, "config", None)
+    auto = build_auto_panel_settings(cfg, ready_providers, models, ranking)
+    if auto is None:
+        return (cfg.panel if cfg.panel.members else build_default_panel_settings(cfg)), PANEL_NEEDS_TWO_MODELS, None
+    ranked = bool(ranking) and any(
+        model_rank(ranking, member.perspective, entry) is not None
+        for member in auto.members for entry in models if entry["id"] == member.model.partition("@")[0]
+    )
+    return auto, None, panel_plan(auto, "auto", str(ranking.get("as_of") or "") if ranked and ranking else None)
+
+
+def panel_plan(settings: PanelSettings, source: str, ranking_as_of: str | None) -> dict[str, Any]:
+    """The panel as a launch records it (JSON-safe)."""
+    return {
+        "source": source,
+        "ranking_as_of": ranking_as_of or None,
+        "synthesizer_provider": settings.synthesizer_provider,
+        "synthesizer_model": settings.synthesizer_model,
+        "members": [
+            {
+                "id": m.id, "perspective": m.perspective, "provider": m.provider, "model": m.model,
+                "prompt_file": m.prompt_file,
+                "fallback": [{"provider": t.provider, "model": t.model} for t in m.fallback],
+            }
+            for m in settings.members if m.provider and m.model.strip()
+        ],
+    }
+
+
+def panel_settings_from_plan(base: PanelSettings, plan: Any) -> PanelSettings | None:
+    """The settings a recorded plan describes; None when the record is missing or malformed."""
+    try:
+        members = [
+            PanelMemberConfig(
+                str(m["id"]), str(m["perspective"]), str(m["provider"]), str(m["model"]),
+                str(m.get("prompt_file") or PanelMemberConfig.prompt_file),
+                fallback=[FallbackTarget(str(t["provider"]), str(t["model"])) for t in m.get("fallback") or []],
+            )
+            for m in plan["members"]
+        ]
+        synthesizer = str(plan["synthesizer_provider"]), str(plan["synthesizer_model"])
+    except (KeyError, TypeError, AttributeError):
+        return None
+    if not members or not all(synthesizer):
+        return None
+    return replace(base, enabled=True, synthesizer_provider=synthesizer[0], synthesizer_model=synthesizer[1],
+                   members=members)
