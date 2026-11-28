@@ -27,6 +27,7 @@ from unittest.mock import patch
 
 from vibebaton import cli_registry
 from vibebaton.config import parse_config_dict
+from vibebaton.panel import build_default_panel_settings
 from vibebaton.workflow_recommend import (
     LaunchSelectionError,
     ProviderReadiness,
@@ -268,6 +269,19 @@ class SnapshotAndLaunchTests(unittest.TestCase):
         self.assertEqual(snapshot.synthesizer_provider, "gemini_http")
         self.assertEqual(snapshot.panelist_providers, ("claude_sub", "codex_sub"))
         self.assertNotIn("scanned_at", repr(snapshot))
+
+    def test_recommendation_names_the_panel_specialists(self) -> None:
+        cfg = example_config()
+        scan = example_scan(("agy", "gemini", "claude", "codex", "dsh"), http_key=True)
+        snapshot = build_readiness_snapshot(Path("."), cfg, scan_result=scan)
+        members = build_default_panel_settings(cfg).members if not cfg.panel.members else cfg.panel.members
+        expected = tuple(
+            {"id": m.id, "perspective": m.perspective, "provider": m.provider, "model": m.model} for m in members
+        )
+        self.assertTrue(expected)
+        self.assertEqual(snapshot.panel_members, expected)
+        for size in ("small", "large"):
+            self.assertEqual(recommend_workflow(size, snapshot).panelists, expected)
 
     def test_ready_driver_must_match_configured_binary_and_cli_auth_status(self) -> None:
         cfg = example_config()

@@ -1358,7 +1358,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
           )}
         </aside>
       ) : (
-        <aside className="guided-brainstorm__card" aria-label={labels.blueprintTitle}>
+        <aside className={`guided-brainstorm__card${showRfc ? ' guided-brainstorm__card--fill' : ''}`} aria-label={labels.blueprintTitle}>
           <h3 className="guided-brainstorm__heading">{labels.blueprintTitle}</h3>
           {shownTurn?.offline && !shownTurn.error ? (
             <p className="guided-brainstorm__offline" role="note">{labels.offlineNotice}</p>

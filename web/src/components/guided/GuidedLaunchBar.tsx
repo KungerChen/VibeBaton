@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import type {
-  ModelCatalogResponse, ProjectSize, RecommendedLineup, SavedLineupProfile,
+  PanelSpecialist, ModelCatalogResponse, ProjectSize, RecommendedLineup, SavedLineupProfile,
   WorkflowLineup, WorkflowMode, WorkflowRecommendation,
 } from '../../api/client';
 import { useI18n } from '../../i18n';
@@ -55,6 +55,16 @@ export function teamRows(lineup: Pick<RecommendedLineup, 'roles' | 'model_overri
       effort,
     };
   });
+}
+
+/** One row per panel specialist: the perspective (the shipped ones translated), tool, model and effort as display names. */
+export function panelistRows(panelists: readonly PanelSpecialist[], catalog: Catalog, locale: Locale,
+  copy: GuidedM3Messages): TeamRow[] {
+  return panelists.map((member) => ({
+    ...teamRows({ roles: { [member.id]: member.provider }, model_overrides: { [member.id]: `${member.provider}:${member.model}` } },
+      catalog, locale, copy.lineup.defaultModel)[0],
+    roleLabel: copy.recommendation.panelPerspectives[member.perspective] ?? member.perspective,
+  }));
 }
 
 /** The only roles a lean run calls: one reviews the milestone, one builds (`engine._lean_flow_plan`). */
@@ -431,6 +441,16 @@ export function GuidedLaunchBar({
             {thisRunOnly}
           </label>
           <p id={panelHelp} className="guided-launch-bar__panel-help">{copy.recommendation.panelHelp}</p>
+          {mode === 'panel' && recommendation.panelists?.length ? (
+            <div className="guided-launch-bar__panel-help">
+              {copy.recommendation.panelMembers}
+              <ul className="guided-launch-bar__confirm-team">
+                {panelistRows(recommendation.panelists, catalog, locale, copy).map((row) => (
+                  <li key={row.role}>{row.roleLabel}: {[row.tool, row.model, row.effort].filter(Boolean).join(' · ')}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           {panel.reason ? (
             <p id={panelHint} className="guided-launch-bar__panel-hint">
               {copy.recommendation.panelUnavailable}{panel.reason}

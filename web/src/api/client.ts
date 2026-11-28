@@ -363,6 +363,14 @@ export interface WorkflowLineup {
   customized?: boolean;
 }
 
+export interface PanelSpecialist {
+  id: string;
+  perspective: string;
+  provider: string;
+  /** `model` or `model@effort`. */
+  model: string;
+}
+
 export interface WorkflowRecommendation {
   mode: WorkflowMode;
   preset: string | null;
@@ -376,6 +384,8 @@ export interface WorkflowRecommendation {
   substitutions: { role: string; preferred_provider: string; chosen_provider: string }[];
   /** Panelist providers that are not ready (a large project then skips the panel recommendation). */
   missing_panelists?: string[];
+  /** The specialists a panel run consults, in order (absent in older sessions). */
+  panelists?: PanelSpecialist[];
   /** Saved team settings whose effort was not offered and was changed. */
   effort_changes?: EffortCorrection[];
   /** The plan flow for this RFC when launched as recommended with the lean switch on (absent in older sessions). */

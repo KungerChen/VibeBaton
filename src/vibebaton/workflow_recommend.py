@@ -88,6 +88,8 @@ class ReadinessSnapshot:
     implicit_model_targets: tuple[tuple[str, str], ...] | None = None
     # The resolved model catalog (per-provider allowed efforts); None means efforts are not checked.
     catalog: tuple[model_catalog.ModelCatalogEntry, ...] | None = None
+    # The specialists a panel run consults, in order: {id, perspective, provider, model}.
+    panel_members: tuple[dict[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -125,6 +127,8 @@ class DetailedWorkflowRecommendation(WorkflowRecommendation):
     missing_panelists: tuple[str, ...] = ()
     # Saved team settings that were not legal and were changed: {role, before, after, reason}.
     effort_changes: tuple[dict[str, str], ...] = ()
+    # The specialists a panel run consults: {id, perspective, provider, model}.
+    panelists: tuple[dict[str, str], ...] = ()
 
 
 class LaunchSelectionError(ValueError):
@@ -439,7 +443,7 @@ def recommend_workflow(
         mode=mode, preset=None, lineup=lineup, size=normalized,
         reason_code=arrangement, explanation_key=f"workflow.{arrangement}", fallback=bool(notes),
         size_changed=size_changed, explanation_codes=reasons, substitutions=tuple(substitutions),
-        missing_panelists=missing, effort_changes=effort_changes,
+        missing_panelists=missing, effort_changes=effort_changes, panelists=readiness.panel_members,
     )
 
 
@@ -612,6 +616,10 @@ def build_readiness_snapshot(
         providers=provider_tuple,
         default_lineup=_tiered_lineup(cfg, provider_tuple, catalog) or _host_lineup(cfg, scan, provider_tuple),
         panelist_providers=panelists,
+        panel_members=tuple(
+            {"id": member.id, "perspective": member.perspective, "provider": member.provider, "model": member.model}
+            for member in settings.members if member.provider and member.model.strip()
+        ),
         synthesizer_provider=settings.synthesizer_provider if settings.synthesizer_model.strip() else None,
         eco_lineup=_tiered_lineup(cfg, provider_tuple, catalog, lean=True),
         preferred_lineup=preferred,

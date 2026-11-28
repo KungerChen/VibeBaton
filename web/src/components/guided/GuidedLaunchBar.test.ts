@@ -4,7 +4,7 @@ import { describe, expect, test, vi } from 'vitest';
 import type { GuidedSession, ModelCatalogEntry, RecommendedLineup, WorkflowRecommendation } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import {
-  flowLine, GuidedLaunchBar, launchConfirmation, mergeTeamRows, panelToggleState, recommendationHeadline,
+  flowLine, GuidedLaunchBar, launchConfirmation, mergeTeamRows, panelistRows, panelToggleState, recommendationHeadline,
   recommendationReasons, requestFlow, rfcTitle, teamRows, type GuidedLaunchBarProps,
 } from './GuidedLaunchBar';
 import { initialWorkflow, launchRequest } from './GuidedBrainstormStep';
@@ -289,6 +289,37 @@ describe('workflow restoration', () => {
     expect(result.lineup.roles).toEqual({ planner: 'gemini_sub' });
     expect(result.showSwitch).toBe(false);
     expect(initialWorkflow(recommendation, { ...session, active_run_id: null }, lineup).showSwitch).toBe(false);
+  });
+});
+
+describe('panel specialists', () => {
+  const panelists = [
+    { id: 'ux', perspective: 'UX & Copy', provider: 'codex_sub', model: 'gpt-6.2-sol@high' },
+    { id: 'legal', perspective: 'Licensing', provider: 'codex_sub', model: 'gpt-6.2-sol' },
+  ];
+  const model = BUILTIN_MODEL_CATALOG.models.find((entry) => entry.id === 'gpt-6.2-sol')!.label;
+
+  test('a checked panel lists each specialist by perspective, tool and model', () => {
+    const html = renderToStaticMarkup(createElement(GuidedLaunchBar,
+      props({ mode: 'panel', panelFailure: null, recommendation: { ...recommendation, panelists } })));
+    expect(html).toContain(copy.panelMembers);
+    expect(html).toContain(`UX &amp; Copy: OpenAI Codex · ${model}`);
+    expect(html).toContain(`Licensing: OpenAI Codex · ${model}`);
+    // The option values of the team editor carry raw ids; the list itself must not.
+    expect(/guided-launch-bar__confirm-team">(.*?)<\/ul>/.exec(html)![1]).not.toMatch(/codex_sub|gpt-6\.2-sol/);
+  });
+
+  test('the list is absent while the panel is off or the specialists are unknown', () => {
+    expect(renderToStaticMarkup(createElement(GuidedLaunchBar,
+      props({ panelFailure: null, recommendation: { ...recommendation, panelists } })))).not.toContain(copy.panelMembers);
+    expect(renderToStaticMarkup(createElement(GuidedLaunchBar, props({ mode: 'panel', panelFailure: null }))))
+      .not.toContain(copy.panelMembers);
+  });
+
+  test('the built-in perspectives are translated; custom ones are shown as written', () => {
+    const zh = MESSAGES.zh.guided.m3.recommendation;
+    expect(panelistRows(panelists, BUILTIN_MODEL_CATALOG, 'zh', MESSAGES.zh.guided.m3).map((row) => row.roleLabel))
+      .toEqual([zh.panelPerspectives['UX & Copy'], 'Licensing']);
   });
 });
 
