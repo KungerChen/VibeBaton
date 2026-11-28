@@ -1308,6 +1308,10 @@ export interface Messages {
         kinds: Record<string, string>;
         status: string;
         role: string;
+        cost: string;
+        skippedInLean: string;
+        notCalled: string;
+        noModelCall: string;
       };
       handoff: {
         eyebrow: string;
@@ -2301,6 +2305,10 @@ export const MESSAGES: Record<Locale, Messages> = {
           },
           status: 'Status',
           role: 'Role',
+          cost: 'Cost',
+          skippedInLean: 'Skipped in lean flow (no planner call)',
+          notCalled: 'Not called',
+          noModelCall: 'No model call',
         },
         handoff: {
           eyebrow: 'Handoff',
@@ -3297,6 +3305,10 @@ export const MESSAGES: Record<Locale, Messages> = {
           },
           status: '状态',
           role: '角色',
+          cost: '成本',
+          skippedInLean: '精简流程已跳过（未调用规划模型）',
+          notCalled: '未调用',
+          noModelCall: '无模型调用',
         },
         handoff: {
           eyebrow: '交接',

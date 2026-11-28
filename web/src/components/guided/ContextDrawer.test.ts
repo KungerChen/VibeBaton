@@ -159,8 +159,48 @@ describe('node and overview panels', () => {
     const gate = renderToStaticMarkup(createElement(RelayNodePanel, { node: node('live-final-gate'), state: 'idle', locale: 'zh' }));
     expect(gate).toContain(MESSAGES.zh.guided.relay.node.kinds.human_gate_node);
     expect(gate).toContain(MESSAGES.zh.guided.relay.node.states.idle);
+    expect(gate).toContain(`<dd data-field="cost">${MESSAGES.zh.guided.relay.node.noModelCall}</dd>`);
     // No timing was reported for the gate.
     expect(gate).toContain(`<dd data-field="elapsed">${MESSAGES.zh.guided.relay.unknown}</dd>`);
+  });
+
+  test('planner node shows skipped in lean flow, reported cost when billed, and "Not reported" when unbilled', () => {
+    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {}, localStorage: memoryStorage() });
+    const leanSnap: LiveRunSnapshot = {
+      run: { id: 'r-lean', status: 'RUNNING' },
+      milestones: [{ id: 'M1', title: 'Small', status: 'RUNNING' }],
+      tasks: [{ id: 'T1', milestone_id: 'M1', title: 'Small', status: 'RUNNING' }],
+      events: [{ id: 1, kind: 'plan_flow_selected', payload_json: JSON.stringify({ flow: 'lean', reason: 'small_rfc_has_verification' }) }],
+      quotas: [],
+      telemetry: { elapsed_sec: 1, server_now: 2, models: [], stages: [] },
+    };
+    const leanView = buildLiveRunGraph(leanSnap, 'zh');
+    const leanPlanner = leanView.graph.nodes.find((item) => item.id === 'live-planner');
+    assert(leanPlanner);
+    const leanHtml = renderToStaticMarkup(createElement(RelayNodePanel, {
+      node: leanPlanner, state: 'passed', locale: 'zh', models: [], leanFlow: true,
+    }));
+    expect(leanHtml).toContain(`<dd data-field="model">${MESSAGES.zh.guided.relay.node.skippedInLean}</dd>`);
+    expect(leanHtml).toContain(`<dd data-field="cost">${MESSAGES.zh.guided.relay.node.notCalled}</dd>`);
+
+    const billedHtml = renderToStaticMarkup(createElement(RelayNodePanel, {
+      node: node('live-planner'), state: 'passed', locale: 'en',
+      models: [{
+        actor: 'tactical_planner:sonnet', role: 'tactical_planner', provider: 'claude_sub', display_provider: 'Claude Code', model: 'sonnet',
+        calls: 1, duration_sec: 90, avg_sec: 90, share_pct: 100, estimated: false, cost_usd: 0.125,
+      }],
+    }));
+    expect(billedHtml).toContain('<dd data-field="cost">$0.1250</dd>');
+
+    const unbilledHtml = renderToStaticMarkup(createElement(RelayNodePanel, {
+      node: node('live-planner'), state: 'passed', locale: 'zh',
+      models: [{
+        actor: 'tactical_planner:sonnet', role: 'tactical_planner', provider: 'claude_sub', display_provider: 'Claude Code', model: 'sonnet',
+        calls: 1, duration_sec: 90, avg_sec: 90, share_pct: 100, estimated: false, cost_usd: null,
+      }],
+    }));
+    expect(unbilledHtml).toContain(`<dd data-field="cost">${MESSAGES.zh.inspector.billingNotReported}</dd>`);
+    expect(unbilledHtml).not.toContain('$0.00');
   });
 
   test('the overview says how the run is doing, how many tasks are done and who works now', () => {

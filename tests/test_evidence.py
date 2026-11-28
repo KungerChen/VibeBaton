@@ -256,6 +256,29 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual((len(prompt["text"]), prompt["truncated"], prompt["bytes"]),
                          (evidence.ARTIFACT_MAX_BYTES, True, evidence.ARTIFACT_MAX_BYTES + 10))
 
+    def test_task_deliverable_summaries_prefer_task_passed_payload_and_fall_back_to_executor_output(self) -> None:
+        (self.run_dir / "out" / "T1_exec_1.json").write_text("Added health endpoint and CLI check.\n\nAll tests pass.", encoding="utf-8")
+        (self.run_dir / "out" / "T1_review_1.json").write_text('{"summary": "Reviewer note"}', encoding="utf-8")
+        (self.run_dir / "out" / "T2_exec_1.json").write_text('{"summary": "Built JSON summary extractor"}', encoding="utf-8")
+        events = [
+            event(1, "role_invoked", {"artifact_key": "T1_exec_1"}, actor="critical_executor:gpt", task_id="T1"),
+            event(2, "role_completed", {"status": "ok"}, actor="critical_executor:gpt", task_id="T1"),
+            event(3, "role_invoked", {"artifact_key": "T1_review_1"}, actor="micro_reviewer:opus", task_id="T1"),
+            event(4, "role_completed", {"status": "ok"}, actor="micro_reviewer:opus", task_id="T1"),
+            event(5, "task_passed", {"escalated": False}, task_id="T1", message="Task T1 merged into baton/r1"),
+            event(6, "role_invoked", {"artifact_key": "T2_exec_1"}, actor="bulk_worker:dsh", task_id="T2"),
+            event(7, "role_completed", {"status": "ok"}, actor="bulk_worker:dsh", task_id="T2"),
+            event(8, "task_passed", {"summary": "Recorded passed summary"}, task_id="T2"),
+        ]
+        table = evidence.derive_evidence(RFC, events, run_dir=self.run_dir)
+        self.assertEqual(table["task_summaries"], {
+            "T1": "Added health endpoint and CLI check.\nAll tests pass.",
+            "T2": "Recorded passed summary",
+        })
+        self.assertEqual(evidence.summarize_output_text('{"summary": "Built JSON summary extractor"}'),
+                         "Built JSON summary extractor")
+        self.assertTrue(evidence.summarize_output_text("x" * 600, max_chars=20).endswith("..."))
+
 
 if __name__ == "__main__":
     unittest.main()

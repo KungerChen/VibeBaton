@@ -31,7 +31,7 @@ from .config import (
     build_model_catalog,
 )
 from .db import ActiveRunError, RunTerminalError, StateStore
-from .evidence import record_gate_receipts
+from .evidence import record_gate_receipts, summarize_output_text
 from .gates import GateSuiteResult, run_gate_suite
 from .git_ops import (
     GitError,
@@ -1591,6 +1591,14 @@ class OrchestrationEngine:
                     escalated=1 if escalated else 0,
                     duration_sec=time.monotonic() - start_time,
                 )
+                passed_payload: dict[str, Any] = {
+                    "escalated": escalated,
+                    "self_heals": self_heal_count,
+                    "rejects": review_reject_count,
+                }
+                task_summary = summarize_output_text(res.text)
+                if task_summary:
+                    passed_payload["summary"] = task_summary
                 self.store.log_event(
                     run_id,
                     "task_passed",
@@ -1598,7 +1606,7 @@ class OrchestrationEngine:
                     task_id=spec.id,
                     milestone_id=milestone_id,
                     message=f"Task {spec.id} merged into {milestone_branch}",
-                    payload={"escalated": escalated, "self_heals": self_heal_count, "rejects": review_reject_count},
+                    payload=passed_payload,
                 )
                 return True
 

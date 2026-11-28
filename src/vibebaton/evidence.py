@@ -16,10 +16,75 @@ from .rfc_checker import _parse_document
 
 OUTPUT_TAIL_CHARS = 4000
 ARTIFACT_MAX_BYTES = 200_000
+SUMMARY_MAX_CHARS = 500
 
 _NUMBERED = re.compile(r"^[ \t]*(?P<index>\d+)[.)][ \t]+(?P<text>\S.*)$")
 _INLINE_CODE = re.compile(r"`([^`\n]+)`")
 _ARTIFACT_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_REVIEWER_ROLES = frozenset({"micro_reviewer", "milestone_reviewer"})
+
+
+def summarize_output_text(text: str, *, max_chars: int = SUMMARY_MAX_CHARS) -> str:
+    """Extract a concise, human-readable summary from a model's output text or JSON payload."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ""
+    if cleaned.startswith("{"):
+        try:
+            parsed = json.loads(cleaned)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, dict):
+            for key in ("summary", "result", "message", "text"):
+                val = parsed.get(key)
+                if isinstance(val, str) and val.strip():
+                    cleaned = val.strip()
+                    break
+    lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
+    joined = "\n".join(lines)
+    if len(joined) <= max_chars:
+        return joined
+    return joined[: max_chars - 3].rstrip() + "..."
+
+
+def task_deliverable_summaries(run_dir: Path | None, events: list[dict[str, Any]]) -> dict[str, str]:
+    """Per-task deliverable summaries from ``task_passed`` payloads, falling back to execution output files."""
+    summaries: dict[str, str] = {}
+    for event in events:
+        if event.get("kind") != "task_passed":
+            continue
+        task_id = event.get("task_id")
+        if not isinstance(task_id, str) or not task_id:
+            continue
+        raw = _payload(event).get("summary")
+        if isinstance(raw, str) and raw.strip():
+            summaries[task_id] = summarize_output_text(raw)
+
+    if run_dir is not None:
+        calls = _invocations(events)
+        # Prefer the latest non-reviewer call per task (ideally one that completed ok).
+        latest_key: dict[str, str] = {}
+        latest_ok_key: dict[str, str] = {}
+        for call in calls:
+            task_id = call.get("task_id")
+            artifact_key = call.get("artifact_key")
+            role = call.get("role")
+            if not isinstance(task_id, str) or not task_id or task_id in summaries:
+                continue
+            if not isinstance(artifact_key, str) or not artifact_key or not _ARTIFACT_KEY.fullmatch(artifact_key):
+                continue
+            if role in _REVIEWER_ROLES:
+                continue
+            latest_key[task_id] = artifact_key
+            if call.get("status") == "ok":
+                latest_ok_key[task_id] = artifact_key
+        for task_id, artifact_key in {**latest_key, **latest_ok_key}.items():
+            blob = _read_bounded(run_dir / "out" / f"{artifact_key}.json")
+            if blob and blob.get("text"):
+                summary = summarize_output_text(str(blob["text"]))
+                if summary:
+                    summaries[task_id] = summary
+    return summaries
 
 
 def _payload(event: dict[str, Any]) -> dict[str, Any]:
@@ -322,7 +387,9 @@ def _cites_path(text: str, path: str) -> bool:
     return re.search(rf"(?<![\w./\\-]){re.escape(path)}(?![\w/\\-])", text) is not None
 
 
-def derive_evidence(rfc_text: str | None, events: list[dict[str, Any]]) -> dict[str, Any]:
+def derive_evidence(
+    rfc_text: str | None, events: list[dict[str, Any]], *, run_dir: Path | None = None,
+) -> dict[str, Any]:
     """Acceptance criteria against gate receipts and changed files; three states, never inferred.
 
     ``receipt``: the criterion's text cites the command of a receipt; its result is the recorded one
@@ -367,4 +434,5 @@ def derive_evidence(rfc_text: str | None, events: list[dict[str, Any]]) -> dict[
             "not_linked": sum(row["state"] == "not_linked" for row in rows),
             "receipts": len(receipts),
         },
+        "task_summaries": task_deliverable_summaries(run_dir, events),
     }

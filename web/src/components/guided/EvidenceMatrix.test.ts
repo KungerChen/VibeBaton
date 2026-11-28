@@ -166,7 +166,7 @@ describe('loading the matrix', () => {
   });
 
   test('Sign-Off shows the matrix through the evidence endpoint of the shown run', () => {
-    expect(signOffSource).toContain('<EvidenceMatrix runId={runId} runStatus={runStatus} locale={locale} loader={evidenceLoader} />');
+    expect(signOffSource).toContain('<EvidenceMatrix runId={runId} runStatus={runStatus} locale={locale} loader={evidenceLoader}');
     expect(workbenchSource).toContain('client.getRunEvidence(id)');
     expect(workbenchSource).toContain('evidenceLoader={evidenceLoader}');
   });

@@ -1,5 +1,5 @@
 import './GuidedSignOffPanel.css';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ExternalLink, FolderOpen } from 'lucide-react';
 import {
   ApiError,
@@ -270,6 +270,12 @@ export function useGuidedSignOffView({
   const [reportError, setReportError] = useState(false);
   const [reportExpanded, setReportExpanded] = useState(true);
   const [copiedReport, setCopiedReport] = useState(false);
+  const [evidenceSummaries, setEvidenceSummaries] = useState<{ runId: string; byTask: Record<string, string> } | null>(null);
+  const handleEvidenceLoaded = useCallback((evidence: { run_id?: string; task_summaries?: Record<string, string> }) => {
+    if (evidence.task_summaries && Object.keys(evidence.task_summaries).length > 0) {
+      setEvidenceSummaries({ runId: evidence.run_id || runId, byTask: evidence.task_summaries });
+    }
+  }, [runId]);
   const inFlight = useRef<string | null>(null);
   const currentRun = useRef(runId);
   currentRun.current = runId;
@@ -301,7 +307,11 @@ export function useGuidedSignOffView({
   const reportHref = digest.reportUrl.trim() || `/api/runs/${encodeURIComponent(runId)}/report`;
   const costDisplay = formatReportedUsd(summary.totalCostUsd, locale);
   const costCoverage = usageCoverage(summary.usage, locale);
-  const deliverables = summary.deliverables ?? [];
+  const taskSummaryMap = evidenceSummaries?.runId === runId ? evidenceSummaries.byTask : undefined;
+  const deliverables = (summary.deliverables ?? []).map((item) => {
+    const resolvedSummary = taskSummaryMap?.[item.id] || item.summary;
+    return resolvedSummary ? { ...item, summary: resolvedSummary } : item;
+  });
 
   useEffect(() => {
     setConfirmation(null);
@@ -579,7 +589,7 @@ export function useGuidedSignOffView({
           <span>{digest.tests}</span>
         </div>
 
-        {evidenceLoader ? <EvidenceMatrix runId={runId} runStatus={runStatus} locale={locale} loader={evidenceLoader} /> : null}
+        {evidenceLoader ? <EvidenceMatrix runId={runId} runStatus={runStatus} locale={locale} loader={evidenceLoader} onEvidenceLoaded={handleEvidenceLoaded} /> : null}
 
         {summary.workspacePath && (
           <div className="guided-sign-off__workspace-bar">

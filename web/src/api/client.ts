@@ -649,6 +649,7 @@ export interface RunEvidenceResponse {
   criteria: EvidenceCriterion[];
   run_level_receipts: GateReceipt[];
   summary: { criteria: number; passed: number; failed: number; files_only: number; not_linked: number; receipts: number };
+  task_summaries?: Record<string, string>;
 }
 
 export type RevisionResult = FinalizeResult & {

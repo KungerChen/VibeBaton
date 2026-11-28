@@ -1016,3 +1016,22 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - 仍未验证：只有一个型号时开关禁用的样子没有在浏览器里看到；中文界面没有截图；每日排行同步线程没有实跑；用户自己的环境没有试。
 - 遗留、等用户决定："来源与安全"这个角度的本意和中文名；命令行 `--mode panel` 是否也按新规则组队；《Studio 总体方案书》标准 3 是否跟着改；README 和教程里 `[panel]` 的说明；约定的第二步（自定义专家小组）尚未开始。
 - 回退：逐个 `git revert 12b4817 94e5ac1 56dcc09`；或把 `main` 退回标签 `pre-panel-auto-team-20261128`（需要用户决定是否改写远端历史）。
+
+
+## 20261128-node-cost-and-signoff-summary
+
+- 时间：2026-11-28（本机时间）。目标及授权：用户验收 Phase 1/2 时反馈两处问题——（1）「01_PLAN · 战术规划」的技术细节中模型显示「未知」、且缺少成本显示；（2）最终验收页「最终交付成果」未显示实现了什么功能。用户审批方案后同意顺手修复。
+- 改动：
+  - `src/vibebaton/evidence.py`：新增 `summarize_output_text`（清洗纯文本或提取 JSON 的 `summary`/`result`/`message`/`text` 并截断）与 `task_deliverable_summaries`（优先取 `task_passed.payload.summary`，无则回退读该任务最新执行模型落盘输出 `out/<artifact_key>.json`，跳过评审角色）；`derive_evidence` 新增可选 `run_dir` 参数并返回 `task_summaries`。
+  - `src/vibebaton/engine.py`：`_execute_task` 写入 `task_passed` 事件时在 `payload` 中附加执行模型输出摘要 `summary`（纯增量，不改数据库结构）。
+  - `src/vibebaton/web_server.py`：`GET /api/runs/{run_id}/evidence` 传入 `run_dir`，让已跑完的历史运行也能提取执行模型输出摘要。
+  - `web/src/components/guided/ContextDrawer.tsx`、`web/src/components/guided/GuidedWorkbench.tsx`、`web/src/i18n/messages.ts`：
+    - `RelayNodePanel` 新增「成本」字段，按 `node.role` 从 `snapshot.telemetry.models` 汇总费用（有上报则显示金额与必要覆盖率，未上报则显示「未上报」，人工终审节点显示「无模型调用」）。
+    - 当运行走精简流程（`plan_flow_selected.flow === 'lean'`）且 `live-planner` 无调用记录时，模型显示「精简流程已跳过（未调用规划模型）」，成本显示「未调用」。
+    - 修复 `signOffDeliverablesFromSnapshot`：过滤掉机械系统日志（`Task ... merged into ...`、`Invoking ...`、`Completed ...`、`N file(s) changed` 等），按 `task_passed.payload.summary` > 任务评审总结 > 单任务里程碑评审总结 > 任务规格说明首段 提取可读摘要。
+  - `web/src/api/client.ts`、`web/src/components/guided/EvidenceMatrix.tsx`、`web/src/components/guided/GuidedSignOffPanel.tsx`：`RunEvidenceResponse` 新增可选 `task_summaries`，验收页加载证据后优先用它补充每个任务的「最终交付成果」摘要。
+  - 测试：`tests/test_evidence.py` 新增 1 项、`web/src/components/guided/ContextDrawer.test.ts` 新增 1 项、`web/src/components/guided/GuidedSignOffPanel.test.ts` 新增 1 项、`web/src/components/guided/EvidenceMatrix.test.ts` 调整 1 处源码片段匹配。
+- 验证：
+  - 前端：`npm.cmd --prefix web test`（83 个文件、1052 项通过）、`npm.cmd --prefix web run typecheck`（通过）、`npm.cmd --prefix web run build`（生产构建成功）。
+  - Python：受影响的 6 个测试模块（`test_evidence`、`test_evidence_api`、`test_engine_lean_flow`、`test_gate_receipts`、`test_stdlib_only`、`test_guided_lineage_api`）共 57 项全部通过（此前合并执行全量前端+Python 时因超时被中止，受影响模块已单独跑通）。
+- 状态：已在分支 `fix/node-cost-and-signoff-summary`（基线 `5ac6808`）上提交，已重新构建 `web/dist`，未合并未推送，待用户验收确认。

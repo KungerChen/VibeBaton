@@ -166,25 +166,84 @@ export function signOffSummaryFromSnapshot(snapshot: LiveRunSnapshot): SignOffSu
   };
 }
 
+const MECHANICAL_TASK_LOG = /^(?:Task\s+\S+\s+merged\s+into\s+|Invoking\s+|Completed\s+|\d+\s+file\(s\)\s+changed\b|Gate\s+`|Mechanical\s+(?:verification\s+)?gate\b)/i;
+const LEAN_TASK_DESC_PREFIX = /^Implement everything the Master RFC below asks for/i;
+
+function parseJsonObject(value: unknown): Record<string, unknown> | null {
+  if (typeof value === 'string') {
+    try { return parseJsonObject(JSON.parse(value)); } catch { return null; }
+  }
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown> : null;
+}
+
+function isLeanFlowRun(events: readonly Record<string, unknown>[]): boolean {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    if (events[i]?.kind !== 'plan_flow_selected') continue;
+    return eventPayload(events[i])?.flow === 'lean';
+  }
+  return false;
+}
+
+function cleanDeliverableNote(value: unknown, maxLen = 500): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || MECHANICAL_TASK_LOG.test(trimmed)) return null;
+  return trimmed.length <= maxLen ? trimmed : `${trimmed.slice(0, maxLen - 3).trimEnd()}...`;
+}
+
 /** Extract concise task deliverable rows from a live run snapshot for beginner-friendly sign-off review. */
 export function signOffDeliverablesFromSnapshot(snapshot: LiveRunSnapshot): SignOffDeliverable[] {
-  const taskSummaries = new Map<string, string>();
+  const passedSummaries = new Map<string, string>();
+  const eventSummaries = new Map<string, string>();
   for (const event of snapshot.events) {
     const taskId = typeof event.task_id === 'string' ? event.task_id : '';
+    if (!taskId) continue;
     const payload = eventPayload(event);
-    const note = [payload?.summary, payload?.result, event.message]
-      .find((item) => typeof item === 'string' && item.trim());
-    if (taskId && typeof note === 'string') {
-      taskSummaries.set(taskId, note.trim().slice(0, 220));
+    if (event.kind === 'task_passed') {
+      const fromPassed = cleanDeliverableNote(payload?.summary);
+      if (fromPassed) passedSummaries.set(taskId, fromPassed);
+      continue;
     }
+    const note = cleanDeliverableNote(payload?.summary)
+      ?? cleanDeliverableNote(payload?.result)
+      ?? cleanDeliverableNote(event.message);
+    if (note) eventSummaries.set(taskId, note);
   }
+
+  const tasksPerMilestone = new Map<string, number>();
+  for (const task of snapshot.tasks) {
+    const mid = typeof task.milestone_id === 'string' ? task.milestone_id : '';
+    if (mid) tasksPerMilestone.set(mid, (tasksPerMilestone.get(mid) ?? 0) + 1);
+  }
+  const milestoneReviewSummary = new Map<string, string>();
+  for (const ms of snapshot.milestones) {
+    const mid = typeof ms.id === 'string' ? ms.id : '';
+    const review = parseJsonObject(ms.review_json);
+    const note = cleanDeliverableNote(review?.summary);
+    if (mid && note) milestoneReviewSummary.set(mid, note);
+  }
+
   return snapshot.tasks.map((task, idx) => {
     const id = typeof task.id === 'string' && task.id ? task.id : `task-${idx + 1}`;
     const title = typeof task.title === 'string' && task.title.trim() ? task.title.trim() : id;
     const status = typeof task.status === 'string' && task.status ? task.status : 'PENDING';
-    const rawSummary = typeof task.summary === 'string' && task.summary.trim()
-      ? task.summary.trim()
-      : taskSummaries.get(id);
+    const mid = typeof task.milestone_id === 'string' ? task.milestone_id : '';
+    const taskReview = parseJsonObject(task.last_review_json);
+    const spec = parseJsonObject(task.spec_json);
+    const rawDesc = typeof spec?.description === 'string' ? spec.description.trim() : '';
+    const specDesc = rawDesc && !LEAN_TASK_DESC_PREFIX.test(rawDesc)
+      ? cleanDeliverableNote(rawDesc.split(/\n\s*\n/)[0], 260) : null;
+    const singleTaskMilestoneNote = mid && tasksPerMilestone.get(mid) === 1
+      ? milestoneReviewSummary.get(mid) ?? null : null;
+
+    const rawSummary = cleanDeliverableNote(task.summary)
+      ?? passedSummaries.get(id)
+      ?? cleanDeliverableNote(taskReview?.summary)
+      ?? singleTaskMilestoneNote
+      ?? specDesc
+      ?? eventSummaries.get(id)
+      ?? null;
     return rawSummary ? { id, title, status, summary: rawSummary } : { id, title, status };
   });
 }
@@ -1154,7 +1213,13 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                   </DrawerPanel>
                   {owner === 'node' && selectedNode ? (
                     <DrawerPanel panel="node" owner={owner}>
-                      <RelayNodePanel node={selectedNode} state={relayView.nodeStates[selectedNode.id] ?? 'idle'} locale={locale} />
+                      <RelayNodePanel
+                        node={selectedNode}
+                        state={relayView.nodeStates[selectedNode.id] ?? 'idle'}
+                        locale={locale}
+                        models={snapshot.telemetry?.models}
+                        leanFlow={isLeanFlowRun(snapshot.events)}
+                      />
                     </DrawerPanel>
                   ) : null}
                   {owner === 'handoff' && selectedEdge ? (

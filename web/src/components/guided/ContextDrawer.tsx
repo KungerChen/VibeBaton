@@ -6,7 +6,7 @@ import type { LiveRunGraphView } from '../../engine/liveRunGraph';
 import { translateTier } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderModel, translateRole } from '../../i18n/presets';
-import type { ExecutionState, LiveRunSnapshot, RunListItem, WorkflowNode } from '../../types/graph';
+import type { ExecutionState, LiveRunSnapshot, ModelTelemetry, RunListItem, WorkflowNode } from '../../types/graph';
 import { BattleReportModal, useBattleReport } from '../inspector/BattleReportModal';
 import { formatReportedUsd, formatTokenCount, usageCoverage } from '../inspector/billingFormat';
 import { PricingModal } from '../inspector/PricingModal';
@@ -72,12 +72,51 @@ export function DrawerDetails({ panel, locale, children }: { panel: DrawerOwner;
   );
 }
 
+/** Summarize reported cost for one node role; never fabricates $0.00 when usage is unreported. */
+function formatNodeRoleCost(
+  node: WorkflowNode,
+  state: ExecutionState,
+  models: readonly ModelTelemetry[] | undefined,
+  skippedPlanner: boolean,
+  hasModelRecord: boolean,
+  locale: Locale,
+): string {
+  const relay = MESSAGES[locale].guided.relay;
+  if (skippedPlanner) return relay.node.notCalled;
+  if (!node.role || node.type === 'human_gate_node') return relay.node.noModelCall;
+  const matched = (models ?? []).filter((item) => item.role === node.role);
+  if (matched.length === 0) {
+    return hasModelRecord ? formatReportedUsd(null, locale) : (state === 'idle' ? relay.node.notCalled : relay.unknown);
+  }
+  const reported = matched.filter((item) => typeof item.cost_usd === 'number' && Number.isFinite(item.cost_usd));
+  if (reported.length === 0) return formatReportedUsd(null, locale);
+  const totalCost = reported.reduce((sum, item) => sum + (item.cost_usd ?? 0), 0);
+  const formatted = formatReportedUsd(totalCost, locale);
+  if (reported.length < matched.length) {
+    const reportedCalls = reported.reduce((sum, item) => sum + item.calls, 0);
+    const totalCalls = matched.reduce((sum, item) => sum + item.calls, 0);
+    const cov = usageCoverage({ reported_calls: reportedCalls, total_calls: totalCalls }, locale);
+    return cov ? `${formatted} · ${cov}` : formatted;
+  }
+  return formatted;
+}
+
 /** Planner, milestone review, final gate and panel nodes. */
-export function RelayNodePanel({ node, state, locale }: { node: WorkflowNode; state: ExecutionState; locale: Locale }) {
+export function RelayNodePanel({
+  node, state, locale, models, leanFlow = false,
+}: {
+  node: WorkflowNode;
+  state: ExecutionState;
+  locale: Locale;
+  models?: readonly ModelTelemetry[];
+  leanFlow?: boolean;
+}) {
   const copy = MESSAGES[locale].guided;
   const relay = copy.relay;
   const { provider, model, duration_sec: duration } = node.config ?? {};
   const modelText = formatProviderModel(typeof provider === 'string' ? provider : null, typeof model === 'string' ? model : null);
+  const skippedPlanner = leanFlow && node.id === 'live-planner' && !modelText;
+  const costText = formatNodeRoleCost(node, state, models, skippedPlanner, Boolean(modelText), locale);
   return (
     <>
       <header className="context-drawer__head">
@@ -92,7 +131,9 @@ export function RelayNodePanel({ node, state, locale }: { node: WorkflowNode; st
           <dt>{relay.node.role}</dt>
           <dd data-field="role">{node.role ? translateRole(node.role, locale) : relay.unknown}</dd>
           <dt>{copy.nodeDetail.model}</dt>
-          <dd data-field="model">{modelText || relay.unknown}</dd>
+          <dd data-field="model">{skippedPlanner ? relay.node.skippedInLean : (modelText || relay.unknown)}</dd>
+          <dt>{relay.node.cost}</dt>
+          <dd data-field="cost">{costText}</dd>
           <dt>{copy.nodeDetail.elapsed}</dt>
           <dd data-field="elapsed">{typeof duration === 'number' ? formatDurationSec(duration, locale) : relay.unknown}</dd>
         </dl>

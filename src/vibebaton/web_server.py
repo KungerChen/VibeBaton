@@ -2217,7 +2217,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             rfc_text = snapshot.read_text(encoding="utf-8")
         except OSError:
             rfc_text = None
-        self._send_json(200, {"run_id": run_id, **evidence.derive_evidence(rfc_text, store.get_events(run_id, limit=-1))})
+        run_dir = self.server.repo_path / ".baton" / "runs" / run_id
+        self._send_json(200, {
+            "run_id": run_id,
+            **evidence.derive_evidence(rfc_text, store.get_events(run_id, limit=-1), run_dir=run_dir),
+        })
 
     def _get_run_case_export(self, run_id: str) -> None:
         query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)

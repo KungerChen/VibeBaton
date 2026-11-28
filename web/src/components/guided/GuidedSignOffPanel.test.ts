@@ -25,6 +25,7 @@ import {
   type SignOffLineage,
   type SignOffSummary,
 } from './GuidedSignOffPanel';
+import { signOffDeliverablesFromSnapshot } from './GuidedWorkbench';
 
 const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);
@@ -179,6 +180,57 @@ describe('sign-off summary', () => {
     expect(zero).toContain('$0.0000');
     expect(zero).toContain('2 次调用中 2 次上报了用量');
     expect(zero).not.toContain(MESSAGES.zh.inspector.billingNotReported);
+  });
+
+  test('deliverables drop mechanical merge logs and show real implementation summaries from events or evidence', async () => {
+    const deliverables = signOffDeliverablesFromSnapshot({
+      run: { id: 'run-42', status: 'READY_FOR_FINAL_GATE' },
+      milestones: [{ id: 'M1', status: 'PASSED', review_json: JSON.stringify({ summary: 'Milestone verified: hello script works.' }) }],
+      tasks: [
+        { id: 'T1', milestone_id: 'M1', title: 'Hello script', status: 'PASSED' },
+      ],
+      events: [
+        { id: 1, kind: 'role_invoked', task_id: 'T1', message: 'Invoking critical_executor (codex/gpt)' },
+        { id: 2, kind: 'task_changes', task_id: 'T1', message: '1 file(s) changed on attempt 1' },
+        { id: 3, kind: 'task_passed', task_id: 'T1', message: 'Task T1 merged into baton/run-42' },
+      ],
+      quotas: [],
+    });
+    expect(deliverables).toEqual([
+      { id: 'T1', title: 'Hello script', status: 'PASSED', summary: 'Milestone verified: hello script works.' },
+    ]);
+
+    const fromPassed = signOffDeliverablesFromSnapshot({
+      run: { id: 'run-43', status: 'READY_FOR_FINAL_GATE' },
+      milestones: [{ id: 'M1', status: 'PASSED' }],
+      tasks: [{ id: 'T1', milestone_id: 'M1', title: 'CLI', status: 'PASSED' }],
+      events: [
+        {
+          id: 1, kind: 'task_passed', task_id: 'T1', message: 'Task T1 merged into baton/run-43',
+          payload_json: JSON.stringify({ summary: 'Implemented hello.py greeting CLI with --name flag.' }),
+        },
+      ],
+      quotas: [],
+    });
+    expect(fromPassed[0]?.summary).toBe('Implemented hello.py greeting CLI with --name flag.');
+
+    const evidenceLoader = vi.fn(async () => ({
+      run_id: 'run-42',
+      rfc_available: true,
+      criteria: [],
+      run_level_receipts: [],
+      summary: { criteria: 0, passed: 0, failed: 0, files_only: 0, not_linked: 0, receipts: 0 },
+      task_summaries: { T1: 'Created hello.py and added unit tests.' },
+    }));
+    await mount({
+      summary: { ...summary, deliverables: [{ id: 'T1', title: 'Hello script', status: 'PASSED' }] },
+      evidenceLoader,
+    });
+    const matrix = elements(view).find((node) => typeof node.props.onEvidenceLoaded === 'function');
+    assert(matrix, 'Expected EvidenceMatrix with onEvidenceLoaded');
+    const loaded = await evidenceLoader();
+    await act(async () => { (matrix.props.onEvidenceLoaded as (value: unknown) => void)(loaded); });
+    expect(html()).toContain('Created hello.py and added unit tests.');
   });
 });
 

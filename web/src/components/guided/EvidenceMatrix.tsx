@@ -117,12 +117,13 @@ type LoadState =
  * Sign-Off evidence matrix: the acceptance criteria of the run's own blueprint against its gate receipts.
  * It repeats recorded facts only; a link exists only where the criterion names the command or the file itself.
  */
-export function EvidenceMatrix({ runId, runStatus, locale, loader }: {
+export function EvidenceMatrix({ runId, runStatus, locale, loader, onEvidenceLoaded }: {
   runId: string;
   /** Read again when the run's status changes (an approval can add final-gate receipts). */
   runStatus?: string;
   locale: Locale;
   loader: EvidenceLoader;
+  onEvidenceLoaded?: (evidence: RunEvidenceResponse) => void;
 }) {
   const copy = MESSAGES[locale].guided.evidence;
   const [state, setState] = useState<LoadState | null>(null);
@@ -131,11 +132,15 @@ export function EvidenceMatrix({ runId, runStatus, locale, loader }: {
   useEffect(() => {
     let active = true;
     loader(runId).then(
-      (evidence) => { if (active) setState({ runId, phase: 'ready', evidence }); },
+      (evidence) => {
+        if (!active) return;
+        setState({ runId, phase: 'ready', evidence });
+        onEvidenceLoaded?.(evidence);
+      },
       () => { if (active) setState({ runId, phase: 'error' }); },
     );
     return () => { active = false; };
-  }, [loader, runId, runStatus, attempt]);
+  }, [loader, runId, runStatus, attempt, onEvidenceLoaded]);
 
   const current = state?.runId === runId ? state : null;
   return (
