@@ -19,9 +19,10 @@ from .config import HotReloadConfig, find_config_path, parse_config_dict
 from .credentials import default_credentials_path
 from .db import StateStore
 from .engine import OrchestrationEngine
-from .mcp_server import VibeBatonMCPServer, _spawn_detached_daemon
+from .mcp_server import VibeBatonMCPServer, _await_executor_exit, _spawn_detached_daemon
 from .notifier import AttentionEvent, AttentionNotifier, mask_webhook_url
 from .report import generate_battle_report
+from .schemas import RunStatus
 
 
 def _package_root() -> Path:
@@ -241,6 +242,9 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
     _, store = _resolve_store(repo, cfg_path)
+    run = store.get_run(args.run_id)
+    if args.decision == "approve" and run and run["status"] == RunStatus.WAITING_HUMAN.value:
+        _await_executor_exit(store, args.run_id)
     store.record_human_decision(args.run_id, args.decision, args.note)
     print(f"[ok] Recorded '{args.decision}' for run {args.run_id}")
     if args.decision == "approve" and args.resume:

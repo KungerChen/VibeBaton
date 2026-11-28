@@ -5,16 +5,28 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 from . import __version__
 from .cli_runner import check_provider_binary
 from .config import HotReloadConfig, find_config_path
-from .db import StateStore
+from .db import ActiveRunError, StateStore
 from .git_ops import get_diff_against
 from .report import generate_battle_report
 from .schemas import RunStatus, TaskStatus
+
+_EXECUTOR_EXIT_WAIT_SEC = 10.0
+
+
+def _await_executor_exit(store: StateStore, run_id: str) -> None:
+    """Wait for an executor that is leaving a paused or waiting run; refuse while it stays."""
+    deadline = time.monotonic() + _EXECUTOR_EXIT_WAIT_SEC
+    while store.has_run_executor(run_id):
+        if store.is_stop_requested(run_id) or time.monotonic() >= deadline:
+            raise ActiveRunError(f"Run {run_id} still has an executor")
+        time.sleep(0.1)
 
 
 def _spawn_detached_daemon(repo_path: Path, config_path: Path, run_id: str) -> int:
@@ -315,6 +327,9 @@ class VibeBatonMCPServer:
             rid = str(args["run_id"])
             decision = str(args["decision"])
             note = str(args.get("note", ""))
+            run = store.get_run(rid)
+            if decision == "approve" and run and run["status"] == RunStatus.WAITING_HUMAN.value:
+                _await_executor_exit(store, rid)
             store.record_human_decision(rid, decision, note)
             pid = None
             if decision == "approve":
@@ -328,6 +343,9 @@ class VibeBatonMCPServer:
                 store.update_run_status(rid, RunStatus.PAUSED, summary="Paused by user/host")
                 return {"run_id": rid, "status": "PAUSED"}
             if action == "resume":
+                run = store.get_run(rid)
+                if run and run["status"] == RunStatus.PAUSED.value:
+                    _await_executor_exit(store, rid)
                 store.update_run_status(rid, RunStatus.RUNNING)
                 pid = _spawn_detached_daemon(repo, cfg_path, rid)
                 return {"run_id": rid, "status": "RESUMED", "daemon_pid": pid}
