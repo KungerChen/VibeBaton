@@ -1006,3 +1006,13 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 已验证（真实排行，按函数直接计算，没有开浏览器）：就绪供应方为 Antigravity、Claude、Codex、DSH 时名单与换榜前相同（Gemini 4 Carbon、Claude Fable 5.2、DeepSeek V4.1 Flash）；第三位里 DeepSeek V4.1 Flash 排第 43，GPT 系列最好的是第 45，差距很小，榜单日常波动就可能换人。另算了 Claude 加 Codex、Codex 加 DSH、只有 Claude 三种组合，结果都是三位不同的型号。
   - 未验证：Python 全量没有重跑（只改了抓取模块和它的测试）；前端没有改，没有重跑；没有在浏览器里再看；每日同步线程仍没有实跑。
 - 提交：代码与测试 `12b4817`。回退：`git revert 12b4817`；`main`、`dev` 和远端都没有动。
+
+## 20261128-panel-auto-team-delivery
+
+- 时间：2026-11-28（本机时间）。目标及授权：用户看过 `20261128-panel-factuality-board` 的汇报后答复"合并并推送"。这是对这一次合并和推送的单独同意，不延伸到之后的工作。
+- 改动：没有新的代码改动。本条只记录交付动作，并更正 `20261128-panelists-for-saved-blueprints`、`20261128-panel-auto-team`、`20261128-panel-factuality-board` 三条索引行里"未合并未推送"的状态（旧行按规范不改写）。
+- 交付：分支 `feat/panel-auto-team`（含它所基于的 `fix/panelists-for-saved-blueprints`）的三组改动，代码提交 `56dcc09`、`94e5ac1`、`12b4817`。回退标签 `pre-panel-auto-team-20261128` 指向 `c412f11`；随本条所在提交快进合并到 `main`，`dev` 指到同一提交，重建前端并更新 `.bootstrap-runner`，推送 `main`、`dev` 和标签。
+- 验证：合并前在分支上（代码与 `12b4817` 相同）跑 Python 全量 `python -m unittest discover -s tests`，1092 项通过、跳过 6 项；前端 `npx vitest run` 1050 项通过，`npx tsc --noEmit` 和 `npm run build` 通过。合并后在 `main` 上重跑前端全量并重新构建。浏览器实测见 `20261128-panel-auto-team`；换成事实性榜之后没有再开浏览器。
+- 仍未验证：只有一个型号时开关禁用的样子没有在浏览器里看到；中文界面没有截图；每日排行同步线程没有实跑；用户自己的环境没有试。
+- 遗留、等用户决定："来源与安全"这个角度的本意和中文名；命令行 `--mode panel` 是否也按新规则组队；《Studio 总体方案书》标准 3 是否跟着改；README 和教程里 `[panel]` 的说明；约定的第二步（自定义专家小组）尚未开始。
+- 回退：逐个 `git revert 12b4817 94e5ac1 56dcc09`；或把 `main` 退回标签 `pre-panel-auto-team-20261128`（需要用户决定是否改写远端历史）。

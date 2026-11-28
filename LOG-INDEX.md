@@ -51,3 +51,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261128-panelists-for-saved-blueprints | 2026-11-28 | 改动前保存的蓝图缺专家名单时补取一次，只补名单、不动原推荐，勾选专家小组后能列出专家。仅在分支上提交 | [LOG.md](LOG.md#20261128-panelists-for-saved-blueprints) | 已自测，未合并未推送，待用户验收
 20261128-panel-auto-team | 2026-11-28 | 专家小组按就绪的供应方自动组队：每天抓 Arena 榜单按三个角度选型号，家族不重复，强度取中等或其上最近一档；不同型号不足两个时禁用；发车记录名单、引擎照记录运行。命令行模式未改。仅在分支上提交 | [LOG.md](LOG.md#20261128-panel-auto-team) | 已自测，未合并未推送，待用户验收
 20261128-panel-factuality-board | 2026-11-28 | 专家小组"来源与安全"角度改按 Arena 文字事实性总榜排名；抓取对偶发 503 重试，单个榜失败时保留其余并在下次补齐。仅在分支上提交 | [LOG.md](LOG.md#20261128-panel-factuality-board) | 已自测，未合并未推送，待用户验收
+20261128-panel-auto-team-delivery | 2026-11-28 | 交付专家小组三组改动（旧蓝图补取专家名单、按就绪供应方和 Arena 榜单自动组队、来源与安全改用事实性榜）：用户同意后把 `feat/panel-auto-team` 快进合并到 `main`，`dev` 同步，推送；没有新的代码改动 | [LOG.md](LOG.md#20261128-panel-auto-team-delivery) | 已合并并推送，待用户验收
