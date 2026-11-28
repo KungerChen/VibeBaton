@@ -952,3 +952,38 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 已验证（无头 Chrome，隔离的演示仓库 `ui1`，窗口 2000×1088，英文界面）：把已保存对话快照里推荐结果的 `panelists` 删掉来模拟旧蓝图，重启服务端并重开页面，勾选专家小组后三位专家正常列出，推荐标题仍是原来的小项目结论。截图在仓库外 `D:\Projects\VibeBaton-evidence\lean-team\07-old-blueprint-lists-specialists.png`。
   - 未验证：没有在用户自己的那份蓝图上试；中文界面没有截图；Python 代码没有改，没有重跑 Python 测试。施工记录：第一次模拟时删字段的脚本没有进到对话快照（它是一段字符串形式的 JSON），那次结果不算数，第二次才真正删掉后验证。
 - 提交：代码与测试 `56dcc09`。回退：`git revert 56dcc09`；`main`、`dev` 和远端都没有动。
+
+## 20261128-panel-auto-team
+
+- 时间：2026-11-28（本机时间）。目标及授权：用户提出专家小组应按用户现有的供应方组队，并给出三轮建议（没有中等强度时选 high；每天抓一次权威排行，按三个角度的排名选；之后开放自定义，单个模型时禁用）。经过方案确认和数据源调查，用户答复"并入第一步"，即自动组队与排行抓取一起做；做完后同意"提交并写 LOG"。合并到 `main` 和推送没有授权。自定义专家小组是约定的第二步，本条不含。本会话（Fable 5.2）直接施工，没有用子代理。分支 `feat/panel-auto-team`，开在 `fix/panelists-for-saved-blueprints`（`52282cb`，尚未合并）之上。
+- 改动：
+  - 新增 `src/vibebaton/panel_ranking.py`：从 Arena 官方榜单数据集（Hugging Face `lmarena-ai/leaderboard-dataset`，CC BY 4.0）经公开的 datasets-server 接口抓三个分榜，缓存到型号目录缓存旁边的 `panel_ranking_cache.json`；满 24 小时才重抓，失败时保留旧数据并记下原因；`VIBEBATON_DISABLE_MODEL_SYNC=1` 时不启动。名称匹配去掉括号里的强度说明、日期后缀和标点。请求只带数据集、分榜、类别和分页参数。
+  - `src/vibebaton/panel.py`：新增 `SHIPPED_DEFAULT_MEMBERS`、`panel_is_customized`、`panel_effort`、`build_auto_panel_settings`、`resolve_panel`、`panel_plan`、`panel_settings_from_plan`。
+  - `src/vibebaton/workflow_recommend.py`：就绪快照改用 `resolve_panel`，新增 `panel_error`、`panel_plan`；推荐结果新增 `panel_blocked`、`panel_ranking_as_of`；发车预检在无法组队时只返回 `panel_needs_two_models`。
+  - `src/vibebaton/web_server.py`：建快照时读排行缓存；专家小组发车把名单写进 `guided_launch_selection` 事件的 `panel` 字段（修改轮次同样）；服务启动时一并启动排行同步。
+  - `src/vibebaton/engine.py`：专家阶段优先用发车事件里记录的名单，没有或格式不对时照旧读配置。
+  - 前端：`client.ts` 加两个字段；`GuidedBrainstormStep.tsx` 把 `panel_needs_two_models` 计入不可用原因并在任何规模下生效，旧蓝图补取时一并取这两个字段，补取到不可用时关掉开关；`GuidedLaunchBar.tsx` 在专家列表下显示来源和日期；`messages.ts` 中英文各加两条文案。
+  - `baton.example.toml`：只加注释，说明三位出厂专家保持原样时 Studio 不使用它们。
+  - 测试：新增 `tests/test_panel_ranking.py`（7 项）、`tests/test_panel_auto_team.py`（15 项）；`tests/test_panel_engine.py` 新增 2 项并给一项加断言；`tests/test_guided_session_api.py` 新增 1 项；前端新增 2 项。
+- 规则（现行）：
+  - 配置里的专家与出厂三位完全相同或为空时，视为用户没有手写，由 Studio 组队；否则照配置。
+  - 候选是已就绪供应方在型号目录里状态为现行的型号。每个角度按它对应的分榜排序，取家族还没被用过的最好的一个；家族用完后取还没被选过的最好型号；只有两个型号时重复较好的那个。榜上没有的型号排在有排名的之后，按目录顺序。
+  - 角度与分榜：UX & Copy 对应文字榜 `creative_writing`；Visual & Structure 对应网页开发榜 `overall`；Source & Safety 对应文字榜 `coding`。这是施工时定的，不是 Arena 给的对应关系。自定义的角度没有分榜，按目录顺序。
+  - 思考强度：有 medium 用 medium，否则取其上最近的一档，再否则取其下最近的一档。
+  - 汇总模型：配置的那个就绪就保留，否则取就绪供应方里最低价档的型号。
+  - 可选的不同型号不足两个时不能组队，开关禁用。
+- 决策：
+  - 排行抓取并入而不是只留接口：调查发现 Arena 的数据集免登录、近几天更新、许可允许使用，按名称匹配项目现行 14 个型号在这三个分榜上全部命中，原先担心的名称对不上和数据源不确定都不成立。放弃的来源：Artificial Analysis（要每个用户注册密钥，免费档限内部使用）、OpenRouter 排行（要密钥，排的是用量）、LiveBench（查到的最近更新是 2025 年 4 月，许可不明）。事实性子榜实测持续返回 503，所以来源与安全用了文字榜的编程类。
+  - 按家族而不是按供应方算多样性：Antigravity CLI 同时提供 Gemini 和 Claude 的型号，按供应方算会让同一个模型出现两次。禁用条件按用户的说法定为"不同型号不足两个"。
+  - 与方案不一致、已向用户说明：命令行 `--mode panel` 没有改，仍按配置。原方案是现场推导，但那要在引擎里探测本机工具，会让现有的引擎测试依赖机器环境。
+  - 示例配置保留三位专家、只加注释：这样已有项目和 `init` 都不用动，靠"与出厂默认相同"的判断生效。代价是配置里写着三位却不被 Studio 使用，注释说明了这一点；新增一项测试保证常量与示例配置一致。
+  - 名单在发车时记录、引擎照记录运行：否则卡片上显示的和运行时用的可能不同。事件内容是 JSON，没有改 SQLite 结构。
+  - 与《Studio 总体方案书》标准 3 的出入：该标准要求汇总模型或专家未就绪时不推荐专家小组、强行启动被拦住。现在这只对手写的专家配置成立，出厂配置会换成就绪的模型后正常发车。方案书没有改，等用户决定。
+  - 改了三处已有测试的预期，原因都是行为按方案变了：`test_effective_default_panel_and_unready_primary_member_are_checked` 前半段（没有配置专家时名单只含就绪的供应方，大项目因此会推荐专家小组）；`test_panel_missing_synthesizer_credentials_creates_nothing`（原场景改为针对手写配置，断言不变，另加一项测试覆盖出厂配置的新行为）；前端一处推荐结果样例补了新字段，`i18n.test.ts` 的原因码清单加了新码。
+- 验证：
+  - 已验证：前端 `npx vitest run` 1050 项通过，`npx tsc --noEmit` 和 `npm run build` 通过。Python 全量 `python -m unittest discover -s tests` 1090 项，1 项报错、跳过 6 项；报错的是已记录的偶发超时项 `test_multi_turn_chat_accepts_history`，单独重跑其所在文件 90 项通过。
+  - 已验证（真实接口）：手动调用 `sync_panel_ranking` 抓取一次，32 秒，三个分榜各 369、140、366 个型号，项目现行 14 个型号全部有排名。
+  - 已验证（无头 Chrome，隔离的演示仓库 `ui1`，替身 CLI，用上一步抓到的真实排行，英文界面）：勾选专家小组后卡片列出 Antigravity CLI 的 Gemini 4 Carbon（Medium）、Claude Code 的 Claude Fable 5.2（Medium）、DSH 的 DeepSeek V4.1 Flash（High），下方显示排行日期 2026-11-23。发车后运行到待终审；发车事件里记录的三位专家和汇总模型，与三条 `panel_member_completed` 和 `panel_synthesized` 事件里的供应方、型号逐项一致，三位全部成功。截图在仓库外 `D:\Projects\VibeBaton-evidence\panel-auto\`。
+  - 未验证：只有一个型号时开关禁用的样子没有在浏览器里看到（演示环境凑不出，只有单元测试和快照层测试）；每日同步线程没有实跑；中文界面没有截图；匿名访问接口的频率上限没有查到具体数字；用户自己的环境没有试。
+- 已知局限：这次结果里 GPT 没有入选，因为文字榜编程类里 GPT-6.2 Sol 排第 109、DeepSeek V4.1 Flash 排第 23，角度与分榜的对应一变结果就会变。卡片显示的是蓝图生成或补取时的名单，之后供应方就绪情况变了，发车时会按当时的情况重新组队并记录，可能与卡片不同。预算档位没有接入。README 和教程里关于 `[panel]` 的说明还没有更新，等用户确认后再改。
+- 提交：代码与测试 `94e5ac1`。回退：`git revert 94e5ac1`；`main`、`dev` 和远端都没有动。

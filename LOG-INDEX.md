@@ -49,3 +49,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261128-panel-specialists-and-document-height | 2026-11-28 | 勾选专家小组后列出每位专家的视角、工具和型号（推荐结果新增 `panelists`）；打开技术文档后右栏延伸到与左栏底部对齐。仅在分支上提交 | [LOG.md](LOG.md#20261128-panel-specialists-and-document-height) | 已自测，未合并未推送，待用户验收
 20261128-blueprint-ui-fixes-delivery | 2026-11-28 | 交付三组蓝图页改动（精简团队显示与加宽、设置面板同宽、专家列表与技术文档对齐）：用户同意后把 `fix/lean-team-and-blueprint-width` 快进合并到 `main`，`dev` 同步，推送；没有新的代码改动 | [LOG.md](LOG.md#20261128-blueprint-ui-fixes-delivery) | 已合并并推送，待用户验收
 20261128-panelists-for-saved-blueprints | 2026-11-28 | 改动前保存的蓝图缺专家名单时补取一次，只补名单、不动原推荐，勾选专家小组后能列出专家。仅在分支上提交 | [LOG.md](LOG.md#20261128-panelists-for-saved-blueprints) | 已自测，未合并未推送，待用户验收
+20261128-panel-auto-team | 2026-11-28 | 专家小组按就绪的供应方自动组队：每天抓 Arena 榜单按三个角度选型号，家族不重复，强度取中等或其上最近一档；不同型号不足两个时禁用；发车记录名单、引擎照记录运行。命令行模式未改。仅在分支上提交 | [LOG.md](LOG.md#20261128-panel-auto-team) | 已自测，未合并未推送，待用户验收
