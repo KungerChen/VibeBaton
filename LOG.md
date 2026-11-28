@@ -891,3 +891,15 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 未验证：没有在中文界面下截图；没有在用户自己的自定义团队上实测；窄窗口下的两栏布局没有重新截图（断点规则没有改）。Python 代码没有改，没有重跑 Python 测试。
 - 实测记录：新建的演示仓库只有 README 时被判为"从空目录开始"，规模是中型，不出现精简流程；加一个源文件并提交后才是小型。这是现有规则，不是本次改动。
 - 提交：代码与测试 `caf6cad`。回退：`git revert caf6cad`，或直接弃用分支 `fix/lean-team-and-blueprint-width`；`main`、`dev` 和远端都没有动。
+
+## 20261128-setup-panel-width-on-blueprint
+
+- 时间：2026-11-28（本机时间）。目标及授权：用户发来截图指出，在蓝图页点左上角"已就绪"胶囊后，上方弹出的"工作区与工具"面板与下方蓝图宽度不一致。改完后用户同意"提交并写 LOG"。合并到 `main` 和推送没有授权。本会话（Fable 5.2）直接施工。分支 `fix/lean-team-and-blueprint-width`，接在 `0c271d6` 之后。
+- 改动：`web/src/components/guided/GuidedWorkbench.tsx`：设置面板在当前显示的阶段是蓝图时加上 `guided-workbench__panel--wide`。没有改样式文件。
+- 原因：这是 `20261128-lean-team-and-blueprint-width` 带出来的。那一条只把蓝图面板放宽到 90rem，设置面板仍是 56rem，两者上下叠在一起时宽度不一致。
+- 决策：只在蓝图页放宽设置面板。它作为独立的设置步骤显示，或在施工、验收阶段被点开时，仍是 56rem；那些场景这次没有看，不顺手改。
+- 验证：
+  - 已验证：前端全量 `npx vitest run` 1042 项通过；`npx tsc --noEmit` 通过；`npm run build` 通过。
+  - 已验证（无头 Chrome，隔离的演示仓库 `ui1`，窗口 2000×1088，英文界面）：在蓝图页点开就绪胶囊，设置面板和蓝图面板都是左边缘 395、宽 1440 像素。截图在仓库外 `D:\Projects\VibeBaton-evidence\lean-team\04-setup-open-on-blueprint.png`。
+  - 未验证：没有为这处宽度加自动化测试；没有在中文界面下截图；施工和验收阶段点开胶囊时的样子没有看。
+- 提交：代码 `6584e40`。回退：`git revert 6584e40`；`main`、`dev` 和远端都没有动。
