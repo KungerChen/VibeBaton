@@ -842,3 +842,22 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - 交付：回退标签 `pre-engine-fix-20261128` 指向 `6bba2ec`；随本条所在提交快进合并到 `main`，`dev` 指到同一提交，重建前端并更新 `.bootstrap-runner`，推送 `main`、`dev` 和标签。
 - 验证：合并前 Python 全量 1060 项通过、跳过 6 项（在 `b56fbe2` 上跑的，之后只有 LOG 改动）。合并后在 `main` 上重跑改动涉及的两个测试文件。前端代码没有改，只重新构建。浏览器里没有点过这几个按钮，这一点与上一条相同。
 - 回退：`git revert b56fbe2`；或把 `main` 退回标签 `pre-engine-fix-20261128`（已推送，需要用户决定是否改写远端历史）。
+
+## 20261128-cli-mcp-executor-exit-wait
+
+- 时间：2026-11-28（本机时间）。目标及授权：`20261128-engine-decision-pause-stop` 只修了 Studio 用的 HTTP 接口，留下 CLI 和 MCP 入口的同一个时序窗口。用户要求"把 CLI 和 MCP 入口的同类窗口也修掉"，修完后同意"提交并写 LOG"。合并到 `main` 和推送没有授权，本条只在分支上提交。本会话（Fable 5.2）直接施工，没有用子代理。分支 `fix/cli-mcp-executor-exit-wait`，基线 `aac2406`。
+- 改动：
+  - `src/vibebaton/mcp_server.py`：新增 `_EXECUTOR_EXIT_WAIT_SEC`（10 秒）和 `_await_executor_exit(store, run_id)`：每 0.1 秒看一次执行者租约，租约没了就返回；到时间还在，或运行有停止请求，就抛 `ActiveRunError`。`baton_resolve` 在决定为批准且运行是 WAITING_HUMAN 时先调用它；`baton_control` 的 resume 在运行是 PAUSED 时先调用它。
+  - `src/vibebaton/cli.py`：`baton resolve` 在决定为批准且运行是 WAITING_HUMAN 时先调用同一个函数（带不带 `--resume` 都等）；为此导入 `RunStatus`。
+  - 测试：新增 `tests/test_cli_mcp_executor_wait.py` 4 项（MCP 继续、MCP 批准、CLI 批准各自等到租约释放后才发守护进程；执行者一直不走时三者都抛 `ActiveRunError`，状态不变，不发守护进程）。
+- 原因：与上一条相同。前一个执行者还没释放租约时，批准会让它把运行读成"Milestone failed"，新守护进程也接不上；MCP 的 resume 直接把状态写成 RUNNING 再发守护进程，同样接不上。
+- 决策：
+  - 沿用 HTTP 接口的办法（在入口处等，上限 10 秒，超时拒绝），没有改引擎。
+  - 等待函数放在 `mcp_server.py`，CLI 复用（CLI 本来就从这里导入 `_spawn_detached_daemon`）。`web_server.py` 里那份 4 行的轮询没有合并过来：它的超时判断留在调用处，合并要动上一条刚交付的代码和测试，这次不做。两处重复是已知的。
+  - CLI 不带 `--resume` 的批准也等：旧执行者把已批准的运行读成失败，与之后是否发守护进程无关。
+  - 行为变化：MCP 的 resume 以前无条件写 RUNNING 并发守护进程；现在运行是 PAUSED 且执行者 10 秒内不走时返回错误，不改状态。MCP 的 resume 仍然用 `update_run_status` 而不是 `resume_run`，这一点没有动。
+  - CLI 被拒绝时是 Python 回溯，与 `baton resolve` 现有的其他错误形式一致，没有另加提示。
+- 验证：
+  - 已验证：新增 4 项测试修复前失败（3 项断言失败：发守护进程时租约还在；1 项因缺少常量报错），修复后通过。Python 全量 `python -m unittest discover -s tests`：1064 项通过，跳过 6 项（修复前 1060 项）。
+  - 未验证：没有用替身 CLI 在演示仓库里实跑 `baton resolve` 和 MCP 这两个入口；只有单元级测试（租约用定时器释放来模拟执行者退出）。前端没有改，没有重跑前端测试和构建。
+- 提交：代码与测试 `cd42cc3`。回退：`git revert cd42cc3`，或直接弃用分支 `fix/cli-mcp-executor-exit-wait`；`main`、`dev` 和远端都没有动。

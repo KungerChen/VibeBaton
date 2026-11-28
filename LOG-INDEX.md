@@ -42,3 +42,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261128-p2-m4-evidence-matrix | 2026-11-28 | Phase 2 里程碑 4 与收尾：验收页证据矩阵（三态，只有退出码为 0 的门禁回执算通过，另列运行级回执）；旅程 1 与旅程 4 的对象绑定部分在浏览器走通；十条验收标准逐条证据；README 与教程按现状更新 | [LOG.md](LOG.md#20261128-p2-m4-evidence-matrix) | Phase 2 已交付，待用户验收
 20261128-engine-decision-pause-stop | 2026-11-28 | 修复三处引擎问题：批准等待中的任务后它会重跑而不是再次等待；继续和批准先等前一个执行者退出（最多 10 秒）；暂停后执行者离开时任务回到待执行，已暂停的运行可以停止。仅在分支上提交 | [LOG.md](LOG.md#20261128-engine-decision-pause-stop) | 已自测，未合并未推送，待用户验收
 20261128-engine-fix-delivery | 2026-11-28 | 交付引擎修复：用户同意后把 `fix/engine-decision-pause-stop` 快进合并到 `main`，`dev` 同步，推送；没有新的代码改动 | [LOG.md](LOG.md#20261128-engine-fix-delivery) | 已合并并推送，待用户验收
+20261128-cli-mcp-executor-exit-wait | 2026-11-28 | CLI 的 `baton resolve` 与 MCP 的 `baton_resolve`、`baton_control` 在批准和继续前先等前一个执行者退出（最多 10 秒），等不到就拒绝。仅在分支上提交 | [LOG.md](LOG.md#20261128-cli-mcp-executor-exit-wait) | 已自测，未合并未推送，待用户验收
