@@ -54,3 +54,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261128-panel-auto-team-delivery | 2026-11-28 | 交付专家小组三组改动（旧蓝图补取专家名单、按就绪供应方和 Arena 榜单自动组队、来源与安全改用事实性榜）：用户同意后把 `feat/panel-auto-team` 快进合并到 `main`，`dev` 同步，推送；没有新的代码改动 | [LOG.md](LOG.md#20261128-panel-auto-team-delivery) | 已合并并推送，待用户验收
 
 20261128-node-cost-and-signoff-summary | 2026-11-28 | 规划节点在精简流程标明已跳过并补齐非任务节点成本显示；最终验收「最终交付成果」过滤机械合并日志并展示真实执行/评审摘要（兼容旧运行）。仅在分支上提交 | [LOG.md](LOG.md#20261128-node-cost-and-signoff-summary) | 已自测，未合并未推送，待用户验收
+20261128-panel-auto-team-delivery-correction | 2026-11-28 | 更正专家小组交付记录：实际是不切换分支只移指针后推送，Python 全量在仓库外的干净检出里重跑；补做 `main` 上的前端全量、构建和 `.bootstrap-runner` 更新。没有代码改动 | [LOG.md](LOG.md#20261128-panel-auto-team-delivery-correction) | 已补做并验证，本条未合并未推送

@@ -1035,3 +1035,15 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 前端：`npm.cmd --prefix web test`（83 个文件、1052 项通过）、`npm.cmd --prefix web run typecheck`（通过）、`npm.cmd --prefix web run build`（生产构建成功）。
   - Python：受影响的 6 个测试模块（`test_evidence`、`test_evidence_api`、`test_engine_lean_flow`、`test_gate_receipts`、`test_stdlib_only`、`test_guided_lineage_api`）共 57 项全部通过（此前合并执行全量前端+Python 时因超时被中止，受影响模块已单独跑通）。
 - 状态：已在分支 `fix/node-cost-and-signoff-summary`（基线 `5ac6808`）上提交，已重新构建 `web/dist`，未合并未推送，待用户验收确认。
+
+## 20261128-panel-auto-team-delivery-correction
+
+- 时间：2026-11-28（本机时间）。目标及授权：`20261128-panel-auto-team-delivery` 是在发现工作区有别的对话留下的未提交改动之前写的，其中几句与实际做法不符。用户先答复"提交后叫你补"，那组改动提交（`8d9b690`）后答复"补 LOG 并更新运行副本"。本条不含推送，推送没有授权。
+- 改动：没有代码改动。只追加本条和索引行；索引文件上一行末尾缺换行，补上了换行，内容没有改。
+- 更正（以本条为准）：
+  - 合并方式：当时 `git checkout main` 因工作区有重叠的未提交改动被拒绝，经用户同意"只移指针并推送"，没有切换分支，用 `git fetch . feat/panel-auto-team:main feat/panel-auto-team:dev` 把两个分支快进到 `5ac6808` 后推送。第一次用提交号的写法失败，那一次只推上去了回退标签；随后改用分支名重做成功。
+  - Python 全量：那条记录的"1092 项通过、跳过 6 项"是在主工作区跑的，运行期间工作区文件被别的对话改动，不能算干净验证。推送前在仓库外的干净检出（`5ac6808`）里重跑：1092 项，1090 项通过、跳过 7 项，另 2 项（`test_web_fullstack` 里现场构建前端的两项）因检出里没有 `node_modules` 报错；把主仓库的 `node_modules` 以目录联接接上后单独重跑该文件，5 项通过。多跳过的 1 项没有查是哪一项。
+  - 那条记录说"重建前端并更新 `.bootstrap-runner`""合并后在 `main` 上重跑前端全量并重新构建"，推送当时都没有做，原因是会把未提交的外来改动带进去。
+- 补做（本条）：在仓库外另开一份 `main`（`5ac6808`）的检出，前端 `npx vitest run` 1050 项通过，`npx tsc --noEmit` 通过，`npm run build -- --configLoader runner` 通过；从这份检出执行 `promote-seed`，目标是主仓库的 `.bootstrap-runner`，更新后其 `src` 与 `main` 的 `src` 逐文件一致。临时检出已删除。
+- 没有做：主工作区的 `web/dist` 没有重建。工作区此时在未合并的分支 `fix/node-cost-and-signoff-summary` 上，`web/dist` 保持那条分支留下的样子，没有碰。
+- 提交位置：本条提交在 `fix/node-cost-and-signoff-summary` 上（接在 `8d9b690` 之后），而不是 `main` 上，为的是不和那条分支在 `LOG.md` 末尾追加的条目冲突；它会随那条分支一起合并。
