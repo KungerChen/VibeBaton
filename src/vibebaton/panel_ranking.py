@@ -32,12 +32,16 @@ RANKING_DATASET = "lmarena-ai/leaderboard-dataset"
 _FILTER_URL = "https://datasets-server.huggingface.co/filter"
 _PAGE = 100
 _MAX_PAGES = 20
+# The API answers 503 now and then and works a few seconds later.
+_ATTEMPTS = 3
+_RETRY_PAUSE_SEC = 4.0
 # The board each shipped panel perspective is ranked by: (dataset config, category). This mapping is
 # VibeBaton's own choice; Arena publishes no board for these review angles.
 PERSPECTIVE_BOARDS: dict[str, tuple[str, str]] = {
     "UX & Copy": ("text", "creative_writing"),
     "Visual & Structure": ("webdev", "overall"),
-    "Source & Safety": ("text", "coding"),
+    # Whether claims hold up. No Arena board measures security review, so "Safety" has no rank of its own.
+    "Source & Safety": ("text_factuality", "overall"),
 }
 _LOCK = threading.Lock()
 
@@ -63,7 +67,18 @@ def model_rank(ranking: Mapping[str, Any] | None, perspective: str, entry: Model
     return rank if isinstance(rank, int) else None
 
 
-def _fetch_board(config: str, category: str, fetcher: CatalogFetcher, timeout_sec: float) -> dict[str, Any]:
+def _fetch_page(url: str, fetcher: CatalogFetcher, timeout_sec: float, pause: Callable[[float], Any]) -> Any:
+    for attempt in range(_ATTEMPTS):
+        try:
+            return fetcher(url, timeout_sec)
+        except OSError:
+            if attempt == _ATTEMPTS - 1:
+                raise
+            pause(_RETRY_PAUSE_SEC)
+
+
+def _fetch_board(config: str, category: str, fetcher: CatalogFetcher, timeout_sec: float,
+                 pause: Callable[[float], Any] = time.sleep) -> dict[str, Any]:
     ranks: dict[str, int] = {}
     as_of = ""
     offset = 0
@@ -72,7 +87,7 @@ def _fetch_board(config: str, category: str, fetcher: CatalogFetcher, timeout_se
             "dataset": RANKING_DATASET, "config": config, "split": "latest",
             "where": f"\"category\"='{category}'", "offset": offset, "length": _PAGE,
         })
-        raw = fetcher(f"{_FILTER_URL}?{query}", timeout_sec)
+        raw = _fetch_page(f"{_FILTER_URL}?{query}", fetcher, timeout_sec, pause)
         payload = raw if isinstance(raw, Mapping) else json.loads(raw)
         rows = payload["rows"]
         for item in rows:
@@ -119,8 +134,13 @@ def sync_panel_ranking(
     fetcher: CatalogFetcher = _default_fetcher,
     now_fn: Callable[[], float] = time.time,
     timeout_sec: float = DEFAULT_SYNC_TIMEOUT_SEC,
+    pause: Callable[[float], Any] = time.sleep,
 ) -> dict[str, Any]:
-    """Fetch the boards when the cache is a day old; a failure keeps the previous ranks and records why."""
+    """Fetch the boards when the cache is a day old.
+
+    A board that cannot be fetched keeps its previous ranks and the reason is recorded; the cache is
+    stamped as fetched only when every board came through, so the hourly check tries the rest again.
+    """
     path = Path(cache_path)
     with _LOCK:
         cache = _read_cache(path)
@@ -128,15 +148,16 @@ def sync_panel_ranking(
         now = now_fn()
         if isinstance(fetched_at, (int, float)) and now - fetched_at < DAILY_SYNC_INTERVAL_SEC:
             return cache
-        try:
-            boards = {
-                perspective: _fetch_board(config, category, fetcher, timeout_sec)
-                for perspective, (config, category) in PERSPECTIVE_BOARDS.items()
-            }
-            cache = {"fetched_at": now, "boards": boards, "last_error": None}
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            # Not stamped as fetched: the hourly check tries again.
-            cache = {**cache, "last_error": f"{type(exc).__name__}: {exc}"[:300]}
+        previous = cache.get("boards") if isinstance(cache.get("boards"), dict) else {}
+        boards = {name: board for name, board in previous.items() if name in PERSPECTIVE_BOARDS}
+        errors: list[str] = []
+        for perspective, (config, category) in PERSPECTIVE_BOARDS.items():
+            try:
+                boards[perspective] = _fetch_board(config, category, fetcher, timeout_sec, pause)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                errors.append(f"{config}/{category}: {type(exc).__name__}: {exc}"[:200])
+        cache = {"fetched_at": fetched_at if errors else now, "boards": boards,
+                 "last_error": "; ".join(errors)[:600] or None}
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")

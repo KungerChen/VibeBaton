@@ -40,7 +40,7 @@ class FakeArena:
 ALL_BOARDS = {
     ("text", "creative_writing"): board_rows("Gemini 4 Carbon (High)", "Claude Opus 5.5 (Max)", "Claude Opus 5.5 (High)"),
     ("webdev", "overall"): board_rows("Claude Fable 5.2 (xHigh)", "DeepSeek-V4.1-Flash-20261017 (Max)", date="2026-11-23"),
-    ("text", "coding"): board_rows("GPT-6.2 Sol (Max)", "Claude Opus 5.5 (High)"),
+    ("text_factuality", "overall"): board_rows("GPT-6.2 Sol (Max)", "Claude Opus 5.5 (High)"),
 }
 
 
@@ -98,10 +98,45 @@ class SyncTests(unittest.TestCase):
         def broken(url: str, timeout_sec: float) -> bytes:
             raise OSError("HTTP Error 503: Service Unavailable")
 
-        result = panel_ranking.sync_panel_ranking(cache_path=self.cache, fetcher=broken, now_fn=lambda: 200_000.0)
+        result = panel_ranking.sync_panel_ranking(cache_path=self.cache, fetcher=broken, now_fn=lambda: 200_000.0,
+                                                  pause=lambda seconds: None)
         self.assertIn("503", result["last_error"])
         ranking = panel_ranking.read_panel_ranking(self.cache)
         self.assertEqual(panel_ranking.model_rank(ranking, "UX & Copy", entry("gemini-4-carbon")), 1)
+
+    def test_a_request_that_fails_once_is_tried_again(self) -> None:
+        arena, failed, pauses = FakeArena(ALL_BOARDS), [], []
+
+        def flaky(url: str, timeout_sec: float) -> bytes:
+            if url not in failed:
+                failed.append(url)
+                raise OSError("HTTP Error 503: Service Unavailable")
+            return arena(url, timeout_sec)
+
+        result = panel_ranking.sync_panel_ranking(cache_path=self.cache, fetcher=flaky, now_fn=lambda: 1000.0,
+                                                  pause=pauses.append)
+        self.assertIsNone(result["last_error"])
+        self.assertTrue(pauses)
+        self.assertEqual(panel_ranking.model_rank(panel_ranking.read_panel_ranking(self.cache), "Source & Safety",
+                                                  entry("gpt-6.2-sol")), 1)
+
+    def test_one_board_failing_keeps_the_others_and_is_tried_again_soon(self) -> None:
+        arena = FakeArena(ALL_BOARDS)
+
+        def no_factuality(url: str, timeout_sec: float) -> bytes:
+            if "text_factuality" in url:
+                raise OSError("HTTP Error 503: Service Unavailable")
+            return arena(url, timeout_sec)
+
+        result = panel_ranking.sync_panel_ranking(cache_path=self.cache, fetcher=no_factuality, now_fn=lambda: 1000.0,
+                                                  pause=lambda seconds: None)
+        self.assertIn("text_factuality/overall", result["last_error"])
+        ranking = panel_ranking.read_panel_ranking(self.cache)
+        self.assertEqual(set(ranking["boards"]), {"UX & Copy", "Visual & Structure"})
+        self.assertIsNone(panel_ranking.model_rank(ranking, "Source & Safety", entry("gpt-6.2-sol")))
+        # Not stamped as fetched, so the next hourly check asks again and fills the gap.
+        panel_ranking.sync_panel_ranking(cache_path=self.cache, fetcher=arena, now_fn=lambda: 1000.0 + 3600)
+        self.assertEqual(set(panel_ranking.read_panel_ranking(self.cache)["boards"]), set(panel_ranking.PERSPECTIVE_BOARDS))
 
     def test_no_cache_or_a_malformed_one_means_no_ranking(self) -> None:
         self.assertIsNone(panel_ranking.read_panel_ranking(self.cache))
@@ -112,7 +147,8 @@ class SyncTests(unittest.TestCase):
 
     def test_a_malformed_answer_is_an_error_not_a_crash(self) -> None:
         result = panel_ranking.sync_panel_ranking(
-            cache_path=self.cache, fetcher=lambda url, timeout: b'{"unexpected": true}', now_fn=lambda: 1000.0)
+            cache_path=self.cache, fetcher=lambda url, timeout: b'{"unexpected": true}', now_fn=lambda: 1000.0,
+            pause=lambda seconds: None)
         self.assertTrue(result["last_error"])
         self.assertIsNone(panel_ranking.read_panel_ranking(self.cache))
 
