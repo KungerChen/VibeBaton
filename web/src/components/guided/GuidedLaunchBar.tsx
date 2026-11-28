@@ -57,6 +57,17 @@ export function teamRows(lineup: Pick<RecommendedLineup, 'roles' | 'model_overri
   });
 }
 
+/** The only roles a lean run calls: one reviews the milestone, one builds (`engine._lean_flow_plan`). */
+const LEAN_FLOW_ROLES = ['milestone_reviewer', 'critical_executor'];
+
+/** The lineup as shown for this run's flow: a lean run lists only the roles it calls. Nothing is removed from the request. */
+export function shownLineup<T extends Pick<RecommendedLineup, 'roles' | 'model_overrides'>>(lineup: T, lean: boolean): T {
+  if (!lean) return lineup;
+  const roles = Object.fromEntries(Object.entries(lineup.roles).filter(([role]) => LEAN_FLOW_ROLES.includes(role)));
+  // A team that names its roles differently is shown whole.
+  return Object.keys(roles).length ? { ...lineup, roles } : lineup;
+}
+
 /** Adjacent roles on the same tool, model and effort share one row (a small team shows as two or three rows). */
 export function mergeTeamRows(rows: readonly TeamRow[], separator: string): TeamRow[] {
   const merged: TeamRow[] = [];
@@ -169,11 +180,13 @@ export function launchConfirmation(
 ): LaunchConfirmation {
   const { locale, copy } = context;
   const separator = locale === 'zh' ? '、' : ', ';
+  const flow = context.inherited ? 'inherited' : requestFlow(request, recommendation);
+  const lean = flow !== 'inherited' && flow?.flow === 'lean';
   return {
     title: rfcTitle(request.rfc_markdown) ?? copy.launch.untitled,
-    team: mergeTeamRows(teamRows(request.lineup, catalog, locale, copy.lineup.defaultModel), separator),
+    team: mergeTeamRows(teamRows(shownLineup(request.lineup, lean), catalog, locale, copy.lineup.defaultModel), separator),
     mode: request.mode === 'panel' ? copy.launch.modePanel : copy.recommendation.overnight,
-    flow: flowLine(context.inherited ? 'inherited' : requestFlow(request, recommendation), request.lineup.size, copy),
+    flow: flowLine(flow, request.lineup.size, copy),
     budget: context.budget,
     missingSections: context.missingSections.length
       ? fill(copy.launch.missingSections, { sections: context.missingSections.join(separator) }) : null,
@@ -220,6 +233,8 @@ export interface GuidedLaunchBarProps {
   flow?: FlowLine;
   /** The switch back to the full flow, given only while this run may switch. */
   leanFlow?: { checked: boolean; onChange(checked: boolean): void } | null;
+  /** This run uses the lean flow: the team table and editor list only the roles it calls. */
+  leanTeam?: boolean;
   /** When set, the card lists what will take effect and asks to confirm in place of the start button. */
   confirmation?: LaunchConfirmation | null;
   onConfirm?(): void;
@@ -233,7 +248,7 @@ export function GuidedLaunchBar({
   recommendation, lineup, mode, previousSize, showSwitch, panelFailure, providers, catalog,
   profiles, pending, disabled, locked = false, profileError, onLineupChange, onModeChange,
   onSwitch, onDismissSwitch, onSaveProfile, onDeleteProfile, onLaunch,
-  flow, leanFlow, confirmation, onConfirm, onCancelConfirm, onOpenBudget,
+  flow, leanFlow, leanTeam = false, confirmation, onConfirm, onCancelConfirm, onOpenBudget,
 }: GuidedLaunchBarProps) {
   const { locale, messages } = useI18n();
   const copy = messages.guided.m3;
@@ -245,7 +260,8 @@ export function GuidedLaunchBar({
   const [savingProfile, setSavingProfile] = useState(false);
   const controlsDisabled = pending || locked;
   const reasons = recommendationReasons(recommendation, copy.recommendation);
-  const rows = mergeTeamRows(teamRows(lineup, catalog, locale, copy.lineup.defaultModel), locale === 'zh' ? '、' : ', ');
+  const shown = shownLineup(lineup, leanTeam);
+  const rows = mergeTeamRows(teamRows(shown, catalog, locale, copy.lineup.defaultModel), locale === 'zh' ? '、' : ', ');
   const panel = panelToggleState(panelFailure, controlsDisabled);
   const choices = [...new Set([...providers, ...Object.values(lineup.roles)])];
   const thisRunOnly = <span className="guided-launch-bar__scope">{copy.launch.thisRunOnly}</span>;
@@ -303,7 +319,8 @@ export function GuidedLaunchBar({
       <details className="guided-launch-bar__drawer">
         <summary>{copy.lineup.open}{thisRunOnly}</summary>
         <p className="guided-launch-bar__drawer-note">{copy.lineup.description}</p>
-        {Object.entries(lineup.roles).map(([role, provider]) => {
+        {shown !== lineup ? <p className="guided-launch-bar__drawer-note">{copy.lineup.leanNote}</p> : null}
+        {Object.entries(shown.roles).map(([role, provider]) => {
           const parsed = parseRoleSpec(lineup.model_overrides?.[role] ?? '', provider);
           const models = modelsForProvider(catalog.models, provider);
           const selectedModel = models.find((model) => model.id === parsed.model);

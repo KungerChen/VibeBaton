@@ -107,6 +107,7 @@ const GUIDED_M3_EN = {
   lineup: {
     title: 'Team lineup',
     description: 'Pick a tool, model and thinking effort for each role. Changes here apply to this run only; save the team below to reuse it.',
+    leanNote: 'The lean flow calls only these two roles. Turn the lean flow off below to change the others.',
     open: 'Change team',
     close: 'Close team lineup',
     role: 'Role',
@@ -428,6 +429,7 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
   lineup: {
     title: '团队阵容',
     description: '为每个角色选择工具、型号和思考强度。这里的改动只用于本次运行；想以后再用，可以在下面保存团队。',
+    leanNote: '精简流程只用到这两个角色。要调整其他角色，先在下面关掉精简流程。',
     open: '调整团队',
     close: '关闭团队阵容',
     role: '角色',

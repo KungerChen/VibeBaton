@@ -986,7 +986,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
         ) : null}
 
         {shownStep === 'brainstorm' && lineup && (
-          <div className="guided-workbench__panel">
+          <div className="guided-workbench__panel guided-workbench__panel--wide">
             <GuidedBrainstormStep
               locale={locale}
               lineup={lineup}

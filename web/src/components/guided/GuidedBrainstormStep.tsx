@@ -1332,6 +1332,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
             flow={flowLine(flow, request.lineup.size, m3)}
             leanFlow={flow !== 'inherited' && flow?.switchable
               ? { checked: request.lean_flow !== false, onChange: changeLeanFlow } : null}
+            leanTeam={flow !== 'inherited' && flow?.flow === 'lean'}
             confirmation={confirmation} onConfirm={launch} onCancelConfirm={() => setConfirming(false)}
             onOpenBudget={onOpenBudget} />
         ) : null}

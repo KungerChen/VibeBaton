@@ -120,6 +120,11 @@
   padding: 1.25rem;
 }
 
+/* The blueprint has two columns (conversation and document), so it uses more of a wide window. */
+.guided-workbench__panel--wide {
+  max-width: 90rem;
+}
+
 .guided-workbench__live {
   display: flex;
   flex-direction: column;

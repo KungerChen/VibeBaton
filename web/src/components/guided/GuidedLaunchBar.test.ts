@@ -291,3 +291,39 @@ describe('workflow restoration', () => {
     expect(initialWorkflow(recommendation, { ...session, active_run_id: null }, lineup).showSwitch).toBe(false);
   });
 });
+
+describe('lean flow team', () => {
+  const m3 = MESSAGES.en.guided.m3;
+  const roles = { tactical_planner: 'codex_sub', milestone_reviewer: 'codex_sub', critical_executor: 'dsh_opencode',
+    bulk_worker: 'dsh_opencode' };
+  const team: RecommendedLineup = { ...lineup, roles, model_overrides: {} };
+
+  test('the card and the team editor list only the roles a lean run calls', () => {
+    const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ lineup: team, leanTeam: true })));
+    expect(html).toContain('L1 Milestone Reviewer');
+    expect(html).toContain('L2 Critical Executor');
+    expect(html).not.toContain('L1 Tactical Planner');
+    expect(html).not.toContain('L3 ');
+    expect(html.match(/<fieldset/g)).toHaveLength(2);
+    expect(html).toContain(m3.lineup.leanNote);
+  });
+
+  test('a full run still lists every role', () => {
+    const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ lineup: team })));
+    expect(html.match(/<fieldset/g)).toHaveLength(4);
+    expect(html).not.toContain(m3.lineup.leanNote);
+  });
+
+  test('the confirmation of a lean run lists the same two roles; a team without them is shown whole', () => {
+    const context = { locale: 'en' as const, copy: m3, inherited: false, budget: 'Balanced', missingSections: [] };
+    const request = { rfc_markdown: '# T', mode: 'overnight' as const,
+      lineup: { roles, model_overrides: {}, size: 'small' as const } };
+    const lean = launchConfirmation(request, BUILTIN_MODEL_CATALOG, { size: 'small', flow: 'lean' }, context);
+    expect(lean.team.map((row) => row.role)).toEqual(['milestone_reviewer', 'critical_executor']);
+    const full = launchConfirmation({ ...request, lean_flow: false }, BUILTIN_MODEL_CATALOG, { size: 'small', flow: 'lean' }, context);
+    expect(full.team.flatMap((row) => row.role.split('+'))).toHaveLength(4);
+    const custom = launchConfirmation({ ...request, lineup: { ...request.lineup, roles: { planner: 'codex_sub' } } },
+      BUILTIN_MODEL_CATALOG, { size: 'small', flow: 'lean' }, context);
+    expect(custom.team.map((row) => row.role)).toEqual(['planner']);
+  });
+});
