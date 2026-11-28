@@ -926,3 +926,11 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 已验证（无头 Chrome，隔离的演示仓库 `ui1`，替身 CLI，窗口 2000×1088，英文界面，对话路径，没有发车）：勾选专家小组后列出三位专家（UX & Copy、Visual & Structure、Source & Safety 及各自的工具、型号、强度），取消后消失；打开技术文档后右栏底边与左栏底边同为 1351 像素，收起后右栏回到 879 像素。截图在仓库外 `D:\Projects\VibeBaton-evidence\lean-team\`。
   - 未验证：Python 全量没有重跑；中文界面没有截图；窄窗口单栏布局下打开技术文档的样子没有看；新增的后端测试是和实现一起写的，没有先单独跑出失败。
 - 提交：代码与测试 `547230f`。回退：`git revert 547230f`；`main`、`dev` 和远端都没有动。
+
+## 20261128-blueprint-ui-fixes-delivery
+
+- 时间：2026-11-28（本机时间）。目标及授权：用户看过 `20261128-panel-specialists-and-document-height` 的汇报后答复"合并并推送"。这是对这一次合并和推送的单独同意，不延伸到之后的工作。
+- 改动：没有新的代码改动。本条只记录交付动作，并更正 `20261128-lean-team-and-blueprint-width`、`20261128-setup-panel-width-on-blueprint`、`20261128-panel-specialists-and-document-height` 三条索引行里"未合并未推送"的状态（旧行按规范不改写）。
+- 交付：分支 `fix/lean-team-and-blueprint-width` 的三组蓝图页改动（代码提交 `caf6cad`、`6584e40`、`547230f`）。回退标签 `pre-blueprint-ui-fixes-20261128` 指向 `072d6dd`；随本条所在提交快进合并到 `main`，`dev` 指到同一提交，重建前端并更新 `.bootstrap-runner`，推送 `main`、`dev` 和标签。
+- 验证：合并前在分支上跑 Python 全量 `python -m unittest discover -s tests`，1065 项通过、跳过 6 项（代码与 `547230f` 相同）。前端全量 1045 项、类型检查和构建在 `547230f` 的代码上通过。合并后在 `main` 上重跑前端全量并重新构建。三组改动各自的浏览器实测见各条；中文界面和窄窗口单栏布局都没有截图，这一点没有变。
+- 回退：逐个 `git revert 547230f 6584e40 caf6cad`；或把 `main` 退回标签 `pre-blueprint-ui-fixes-20261128`（已推送，需要用户决定是否改写远端历史）。
