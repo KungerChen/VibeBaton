@@ -14,6 +14,7 @@ vi.mock('./ui/button', () => ({
 type HeaderBarTestProps = {
   mode?: 'local' | 'demo';
   inLab?: boolean;
+  replayActive?: boolean;
   inbox?: ComponentProps<typeof HeaderBar>['inbox'];
   onOpenLab?: () => void;
   onBackToWorkbench?: () => void;
@@ -50,19 +51,11 @@ describe('HeaderBar route & Lab controls', () => {
     expect(render('en', { inbox, inLab: true }).html).not.toContain('data-test="decision-inbox"');
   });
 
-  test('never renders legacy toProMode or toGuidedMode labels in either locale', () => {
+  test('shows the replay badge while a Lab case is active', () => {
     for (const locale of ['en', 'zh'] as const) {
-      for (const inLab of [false, true]) {
-        vi.mocked(Button).mockClear();
-        const { html } = render(locale, {
-          inLab,
-          onOpenLab: vi.fn(),
-          onBackToWorkbench: vi.fn(),
-          onOpenProjectDefaults: vi.fn(),
-        });
-        expect(html).not.toContain(MESSAGES[locale].header.toProMode);
-        expect(html).not.toContain(MESSAGES[locale].header.toGuidedMode);
-      }
+      const badge = MESSAGES[locale].header.modeReplay;
+      expect(render(locale, { inLab: true, replayActive: true }).html).toContain(badge);
+      expect(render(locale, { inLab: true, replayActive: false }).html).not.toContain(badge);
     }
   });
 

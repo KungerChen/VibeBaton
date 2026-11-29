@@ -6,7 +6,6 @@ import { formatLiveEventMessage, translateEventKind } from '../../i18n/liveEvent
 import type { Locale } from '../../i18n/messages';
 import { MESSAGES } from '../../i18n/messages';
 import { formatProviderModel } from '../../i18n/presets';
-import { parseAllowedFiles } from '../inspector/LiveRunPanel';
 import { DrawerDetails } from './ContextDrawer';
 import { GlossaryTerm, useGlossaryHighlights } from './GlossaryTerm';
 import { localizeGuidedError } from './guidedErrors';
@@ -28,11 +27,33 @@ export interface NodeDetailDrawerProps {
   audit?: { task: Record<string, unknown> | null; events: readonly Record<string, unknown>[] };
 }
 
+function parseAllowedFiles(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((item): item is string => typeof item === 'string' && item.trim() !== '');
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((item): item is string => typeof item === 'string' && item.trim() !== '');
+        }
+      } catch {
+        // Fall through to plain splitting.
+      }
+    }
+    return trimmed.split(',').map((item) => item.trim()).filter(Boolean);
+  }
+  return [];
+}
+
 function count(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
-/** The task's counters, latest error, allowed files and events, as the Pro task accordion lists them. */
+/** The task's counters, latest error, allowed files and events. */
 function TaskAudit({ audit, locale }: { audit: NonNullable<NodeDetailDrawerProps['audit']>; locale: Locale }) {
   const copy = MESSAGES[locale].inspector;
   const { task, events } = audit;

@@ -11,8 +11,6 @@ export interface ExportRecipeModalProps {
   open: boolean;
   onClose(): void;
   graph: WorkflowGraph;
-  liveViewActive: boolean;
-  onSwitchToCaseExport(): void;
   buildShareUrl(graph: WorkflowGraph): string;
   onToast?(message: string): void;
 }
@@ -48,7 +46,7 @@ export function ExportRecipeModal({ open, onClose, ...props }: ExportRecipeModal
 
 type ExportRecipeContentProps = Omit<ExportRecipeModalProps, 'open' | 'onClose'>;
 
-function ExportRecipeContent({ graph, liveViewActive, onSwitchToCaseExport, buildShareUrl, onToast }: ExportRecipeContentProps) {
+function ExportRecipeContent({ graph, buildShareUrl, onToast }: ExportRecipeContentProps) {
   const { messages } = useI18n();
   const labels = messages.transfer.exportRecipeModal;
   const contentRef = useRef<HTMLDivElement>(null);
@@ -126,15 +124,6 @@ function ExportRecipeContent({ graph, liveViewActive, onSwitchToCaseExport, buil
           {labels.assurance}
         </Badge>
       </header>
-
-      {liveViewActive && (
-        <aside className="transfer-export-recipe-advisory">
-          <p className="transfer-export-recipe-advisory-text">{labels.liveAdvisory}</p>
-          <Button className="transfer-export-recipe-action" onClick={onSwitchToCaseExport}>
-            {labels.switchToCase}
-          </Button>
-        </aside>
-      )}
 
       <details className="transfer-export-recipe-details">
         <summary className="transfer-export-recipe-toggle">{labels.previewToggle}</summary>

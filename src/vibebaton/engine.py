@@ -227,9 +227,10 @@ class OrchestrationEngine:
         def prepare(parent: dict[str, Any] | None) -> tuple[Path, str]:
             nonlocal made_snapshot, branch_target
             start_sha = resolve_ref_sha(self.repo_path, parent["result_sha"] if parent else "main")
+            win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
             existing = subprocess.run(
                 ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
-                cwd=self.repo_path, capture_output=True, check=False,
+                cwd=self.repo_path, capture_output=True, check=False, **win_no_window,
             )
             if existing.returncode == 0:
                 raise ValueError(f"Run branch {branch} already exists")
@@ -252,8 +253,9 @@ class OrchestrationEngine:
         except BaseException:
             if branch_target is not None:
                 # Only remove the ref we created, and only if it still points at our starting SHA.
+                win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
                 subprocess.run(["git", "update-ref", "-d", f"refs/heads/{branch}", branch_target],
-                               cwd=self.repo_path, capture_output=True, check=False)
+                               cwd=self.repo_path, capture_output=True, check=False, **win_no_window)
             if made_snapshot:
                 snapshot.unlink(missing_ok=True)
                 with suppress(OSError):
@@ -848,9 +850,10 @@ class OrchestrationEngine:
                     # Legacy callers can supply a fully mocked Git backend in
                     # a non-repository directory. Real repos and all lineage
                     # runs must resolve a result commit before becoming ready.
+                    win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
                     probe = subprocess.run(
                         ["git", "rev-parse", "--is-inside-work-tree"], cwd=self.repo_path,
-                        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+                        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, **win_no_window,
                     )
                     if run["start_sha"] or probe.returncode == 0 or "not a git repository" not in probe.stderr.lower():
                         raise

@@ -215,9 +215,9 @@ describe('i18n guarantees', () => {
     }
   });
 
-  test('guided messages expose the Guided/Pro mode entries and the three numbered stages in both locales', () => {
-    expect([MESSAGES.en.header.toProMode, MESSAGES.en.header.toGuidedMode]).toEqual(['Switch to Pro mode', 'Back to Guided mode']);
-    expect([MESSAGES.zh.header.toProMode, MESSAGES.zh.header.toGuidedMode]).toEqual(['切换到专业模式', '回到引导模式']);
+  test('guided messages expose the Lab and workbench entries and the three numbered stages in both locales', () => {
+    expect([MESSAGES.en.header.lab, MESSAGES.en.header.backToWorkbench]).toEqual(['Workflow Lab', 'Back to workbench']);
+    expect([MESSAGES.zh.header.lab, MESSAGES.zh.header.backToWorkbench]).toEqual(['工作流实验室', '返回工作台']);
     expect(MESSAGES.en.guided.steps.map(({ title }) => title)).toEqual(['Blueprint', 'Build', 'Sign-Off']);
     expect(MESSAGES.zh.guided.steps.map(({ title }) => title)).toEqual(['蓝图', '施工', '验收']);
   });

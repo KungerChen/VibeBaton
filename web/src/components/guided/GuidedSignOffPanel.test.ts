@@ -96,8 +96,32 @@ async function mount(overrides: Partial<GuidedSignOffPanelProps> = {}) {
   };
 }
 
+function machine() {
+  const node = elements(view).find((item) => item.type === LineageTimeMachine);
+  assert(isValidElement<LineageTimeMachineProps>(node), 'Expected LineageTimeMachine');
+  return node.props;
+}
+
+// Inspect the actual rail buttons and preview actions rendered by the selected panel.
+function machineElements() {
+  return elements(LineageTimeMachine(machine()));
+}
+
+function targetButton(key: string) {
+  const node = machineElements().find((item) => item.type === 'button' && item.props['data-target'] === key);
+  assert(node, `Expected time machine target ${key}`);
+  return node;
+}
+
+async function selectMode(mode: RollbackMode) {
+  const node = machineElements().find((item) => item.type === 'button' && item.props['data-mode'] === mode);
+  assert(node, `Expected time machine mode ${mode}`);
+  expect(node.props.disabled).toBe(false);
+  await act(async () => { (node.props.onClick as () => void)(); });
+}
+
 function findButton(label: string) {
-  return elements(view).find((node) => node.type === Button && node.props.children === label);
+  return [...elements(view), ...machineElements()].find((node) => node.type === Button && node.props.children === label);
 }
 
 function button(label: string) {
@@ -115,7 +139,7 @@ async function click(label: string) {
 function html() { return renderToStaticMarkup(view); }
 
 function confirmationHtml() {
-  const group = elements(view).find((node) => node.props.role === 'group' && node.props['aria-label'] === en.m3.rollback.confirm);
+  const group = machineElements().find((node) => node.props.role === 'group' && node.props['aria-label'] === en.m3.rollback.confirm);
   assert(group, 'Expected rollback confirmation');
   return renderToStaticMarkup(group);
 }
@@ -426,15 +450,15 @@ describe('revision and lifecycle', () => {
     await click(en.signOff.approve);
     expect(button(en.signOff.approve).props.disabled).toBe(true);
     expect(button(en.signOff.revise).props.disabled).toBe(true);
-    expect(button(en.m3.rollback.abandonAll).props.disabled).toBe(true);
-    expect(button(en.m3.rollback.revertRevision).props.disabled).toBe(true);
+    expect(targetButton('base').props.disabled).toBe(true);
+    expect(targetButton('run:run-parent').props.disabled).toBe(true);
     expect(html()).toContain(code === 'RUN_STALE' ? en.m3.errors.RUN_STALE : en.m3.errors.RUN_SUPERSEDED);
   });
 
   test('SUPERSEDED and explicitly stale runs are read-only immediately', async () => {
     const rerender = await mount({ runStatus: 'SUPERSEDED' });
     expect(button(en.signOff.approve).props.disabled).toBe(true);
-    expect(button(en.m3.rollback.abandonAll).props.disabled).toBe(true);
+    expect(targetButton('base').props.disabled).toBe(true);
     await rerender({ runStatus: 'READY_FOR_FINAL_GATE', stale: true });
     expect(button(en.signOff.revise).props.disabled).toBe(true);
     expect(html()).toContain(en.m3.errors.RUN_STALE);
@@ -445,19 +469,19 @@ describe('rollback', () => {
   test('only a run with a parent offers revision rollback; root still offers abandon', async () => {
     const rootLineage = { ...lineage, lineage: { ...lineage.lineage, parent_run_id: null, start_sha: A } };
     await mount({ lineage: rootLineage });
-    expect(findButton(en.m3.rollback.revertRevision)).toBeUndefined();
-    expect(button(en.m3.rollback.abandonAll).props.disabled).toBe(false);
+    expect(machineElements().some((node) => node.props['data-mode'] === 'revert_revision')).toBe(false);
+    expect(targetButton('base').props.disabled).toBe(false);
   });
 
   test.each([
-    ['revert_revision', en.m3.rollback.revertRevision, B],
-    ['abandon_all', en.m3.rollback.abandonAll, A],
-  ] as const)('%s requires an explicit confirmation naming its full target SHA', async (mode, label, target) => {
+    ['revert_revision', B],
+    ['abandon_all', A],
+  ] as const)('%s requires an explicit confirmation naming its full target SHA', async (mode, target) => {
     const rollbacker = vi.fn(async (runId: string, selected: RollbackMode) => ({ ok: true as const, run_id: runId,
       mode: selected, status: 'PAUSED' as const, restored_to: target, base_branch: 'main', base_head: A }));
     const finalized = vi.fn();
     await mount({ rollbacker, onFinalized: finalized });
-    await click(label);
+    await selectMode(mode);
     expect(rollbacker).not.toHaveBeenCalled();
     expect(confirmationHtml()).toContain(target);
     await click(en.m3.rollback.confirm);
@@ -468,15 +492,15 @@ describe('rollback', () => {
 
   test('a missing target disables abandon instead of confirming a guessed SHA', async () => {
     await mount({ lineage: { ...lineage, rootStartSha: null } });
-    expect(button(en.m3.rollback.abandonAll).props.disabled).toBe(true);
-    expect(button(en.m3.rollback.revertRevision).props.disabled).toBe(false);
+    expect(targetButton('base').props.disabled).toBe(true);
+    expect(targetButton('run:run-parent').props.disabled).toBe(false);
   });
 
   test('merged undo is offered only with reported matching HEAD and confirms the pre-merge SHA', async () => {
     const rollbacker = vi.fn(async (runId: string, mode: RollbackMode) => ({ ok: true as const, run_id: runId,
       mode, status: 'PAUSED' as const, restored_to: B, base_branch: 'main', base_head: B }));
     await mount({ runStatus: 'COMPLETED', lineage: mergedLineage, rollbacker });
-    await click(en.m3.rollback.undo);
+    await selectMode('undo');
     expect(confirmationHtml()).toContain(B);
     expect(rollbacker).not.toHaveBeenCalled();
     await click(en.m3.rollback.confirm);
@@ -491,7 +515,7 @@ describe('rollback', () => {
     await mount({ rollbacker, lineageLoader: vi.fn(async () => mergedLineage) });
     await click(en.signOff.approve);
     expect(html()).toContain('data-outcome="merged"');
-    await click(en.m3.rollback.undo);
+    await selectMode('undo');
     await click(en.m3.rollback.confirm);
     expect(html()).not.toContain('data-outcome="merged"');
     expect(html()).not.toContain('data-merged="true"');
@@ -504,7 +528,7 @@ describe('rollback', () => {
       status: 'PAUSED', backup_tag: 'baton-backup/run-42', restored_to: B, base_branch: 'main', base_head: B }));
     const rollbacker = vi.fn();
     await mount({ runStatus: 'COMPLETED', lineage: legacy, finalizer, rollbacker });
-    await click(en.m3.rollback.undo);
+    await selectMode('undo');
     expect(confirmationHtml()).toContain(B);
     await click(en.m3.rollback.confirm);
     expect(finalizer).toHaveBeenCalledExactlyOnceWith('run-42', { action: 'rollback' });
@@ -513,11 +537,12 @@ describe('rollback', () => {
 
   test('an unknown HEAD uses the server guard; a known advanced HEAD shows guidance', async () => {
     const rerender = await mount({ runStatus: 'COMPLETED', lineage: { ...mergedLineage, currentBaseSha: null } });
-    expect(button(en.m3.rollback.undo).props.disabled).not.toBe(true);
-    expect(html()).toContain(en.m3.rollback.serverChecksHead);
+    expect(targetButton('pre_merge').props.disabled).not.toBe(true);
+    await selectMode('undo');
+    expect(confirmationHtml()).toContain(en.m3.rollback.serverChecksHead);
     await rerender({ lineage: { ...mergedLineage, currentBaseSha: LATER,
       guidance: 'Review the later commits before reverting.', revertCommand: 'git revert -m 1 <merge-commit>' } });
-    expect(findButton(en.m3.rollback.undo)).toBeUndefined();
+    expect(targetButton('pre_merge').props.disabled).toBe(true);
     expect(html()).toContain('Review the later commits before reverting.');
     expect(html()).toContain('git revert -m 1 &lt;merge-commit&gt;');
   });
@@ -529,9 +554,9 @@ describe('rollback', () => {
     const writeText = vi.fn(async () => {});
     vi.stubGlobal('navigator', { clipboard: { writeText } });
     await mount({ runStatus: 'COMPLETED', lineage: mergedLineage, rollbacker });
-    await click(en.m3.rollback.undo);
+    await selectMode('undo');
     await click(en.m3.rollback.confirm);
-    expect(findButton(en.m3.rollback.undo)).toBeUndefined();
+    expect(targetButton('pre_merge').props.disabled).toBe(true);
     expect(findButton(en.m3.rollback.confirm)).toBeUndefined();
     expect(html()).toContain('preserve later commits.');
     await click('Copy command template');
@@ -543,7 +568,7 @@ describe('rollback', () => {
     const rollbacker = vi.fn(async (runId: string, mode: RollbackMode) => ({ ok: true as const, run_id: runId,
       mode, status: 'PAUSED' as const, restored_to: LATER, base_branch: 'main', base_head: A }));
     await mount({ rollbacker, onFinalized: finalized });
-    await click(en.m3.rollback.abandonAll);
+    await selectMode('abandon_all');
     await click(en.m3.rollback.confirm);
     expect(finalized).not.toHaveBeenCalled();
     expect(html()).toContain('did not match the confirmed target');
@@ -555,10 +580,10 @@ describe('rollback', () => {
       base_branch: string; base_head: string }>();
     const rollbacker = vi.fn(() => pending.promise);
     await mount({ rollbacker });
-    await click(en.m3.rollback.abandonAll);
+    await selectMode('abandon_all');
     await click(en.m3.rollback.cancel);
     expect(rollbacker).not.toHaveBeenCalled();
-    await click(en.m3.rollback.abandonAll);
+    await selectMode('abandon_all');
     const confirm = button(en.m3.rollback.confirm);
     await act(async () => {
       (confirm.props.onClick as () => void)();
@@ -572,10 +597,11 @@ describe('rollback', () => {
   test('a changed target invalidates an already displayed confirmation', async () => {
     const rollbacker = vi.fn();
     const rerender = await mount({ rollbacker });
-    await click(en.m3.rollback.abandonAll);
+    await selectMode('abandon_all');
     expect(confirmationHtml()).toContain(A);
     await rerender({ lineage: { ...lineage, rootStartSha: LATER } });
-    expect(button(en.m3.rollback.confirm).props.disabled).toBe(true);
+    expect(findButton(en.m3.rollback.confirm)).toBeUndefined();
+    expect(machine().canConfirm).toBe(false);
     expect(rollbacker).not.toHaveBeenCalled();
   });
 
@@ -583,7 +609,7 @@ describe('rollback', () => {
     const rollbacker = vi.fn();
     const lineageLoader = vi.fn(async () => ({ ...lineage, rootStartSha: LATER }));
     await mount({ rollbacker, lineageLoader });
-    await click(en.m3.rollback.abandonAll);
+    await selectMode('abandon_all');
     expect(confirmationHtml()).toContain(A);
     await click(en.m3.rollback.confirm);
     expect(lineageLoader).toHaveBeenCalledExactlyOnceWith('run-42');
@@ -594,12 +620,6 @@ describe('rollback', () => {
 });
 
 describe('lineage time machine', () => {
-  function machine() {
-    const node = elements(view).find((item) => item.type === LineageTimeMachine);
-    assert(isValidElement<LineageTimeMachineProps>(node), 'Expected LineageTimeMachine');
-    return node.props;
-  }
-
   async function select(key: string) {
     const { targets, onSelect } = machine();
     const target = targets.find((item) => item.key === key);
@@ -623,7 +643,7 @@ describe('lineage time machine', () => {
     const parentRfc = deferred<ArtifactText>();
     const rfcLoader = vi.fn(async (id: string) => id === 'run-parent' ? parentRfc.promise
       : { text: '# Child', truncated: false, bytes: 7 });
-    await mount({ rollbackUi: 'time_machine', lineage: undefined, childRunIds: ['run-child'], rfcLoader,
+    await mount({ lineage: undefined, childRunIds: ['run-child'], rfcLoader,
       lineageLoader: (id) => loadSignOffLineage({ getLineageRun }, id) });
     expect(getLineageRun.mock.calls).toEqual([['run-42'], ['run-parent']]);
     expect(machine().targets.map((target) => target.key)).toEqual(['base', 'run:run-parent', 'run:run-42', 'run:run-child']);
@@ -649,7 +669,7 @@ describe('lineage time machine', () => {
 
   test('abandons all revisions to the original base with a single confirmation', async () => {
     const rfcLoader = vi.fn();
-    await mount({ rollbackUi: 'time_machine', rfcLoader });
+    await mount({ rfcLoader });
     await select('base');
     expect(machine().preview).toMatchObject({ toSha: A, dropped: ['run-parent', 'run-42'], kept: [] });
     expect(rfcLoader).not.toHaveBeenCalled();
@@ -660,7 +680,7 @@ describe('lineage time machine', () => {
   });
 
   test('undoes a merge to the pre-merge head and keeps the run result', async () => {
-    await mount({ rollbackUi: 'time_machine', runStatus: 'COMPLETED', lineage: { ...mergedLineage, currentBaseSha: null } });
+    await mount({ runStatus: 'COMPLETED', lineage: { ...mergedLineage, currentBaseSha: null } });
     await select('pre_merge');
     expect(machine().serverChecksHead).toBe(true);
     expect(machine().preview).toMatchObject({ branch: 'main', fromSha: M, toSha: B, kept: ['run-42'] });
@@ -675,13 +695,13 @@ describe('lineage time machine', () => {
     const rollbacker = vi.fn(async () => { throw new ApiError(409, 'advanced', {
       code: 'MERGE_NOT_HEAD', base_head: LATER, guidance: 'Review the newer commits before reverting.',
     }); });
-    const rerender = await mount({ rollbackUi: 'time_machine', rollbacker });
+    const rerender = await mount({ rollbacker });
     expect(findButton(en.m3.rollback.revertRevision)).toBeUndefined();
     expect(findButton(en.m3.rollback.abandonAll)).toBeUndefined();
     await rerender({ runStatus: 'COMPLETED', lineage: mergedLineage });
     expect(findButton(en.m3.rollback.undo)).toBeUndefined();
     await select('pre_merge');
-    expect(findButton(en.m3.rollback.confirm)).toBeUndefined();
+    expect(machineElements().filter((node) => node.type === Button && node.props.children === en.m3.rollback.confirm)).toHaveLength(1);
     await confirm();
     expect(machine().preview).toBeNull();
     expect(machine().targets.find((target) => target.key === 'pre_merge')).toMatchObject({
@@ -692,7 +712,7 @@ describe('lineage time machine', () => {
 
   test('rejects stale lineage on confirmation before sending a rollback', async () => {
     const lineageLoader = vi.fn(async () => ({ ...lineage, lineage: { ...lineage.lineage, result_sha: LATER } }));
-    await mount({ rollbackUi: 'time_machine', lineageLoader });
+    await mount({ lineageLoader });
     await select('run:run-parent');
     await confirm();
     expect(lineageLoader).toHaveBeenCalledExactlyOnceWith('run-42');
@@ -714,7 +734,7 @@ describe('lineage loading', () => {
     await mount({ lineage: undefined, lineageLoader: undefined });
     expect(getRun).toHaveBeenCalledTimes(2);
     expect(html()).toContain(`title="${A}"`);
-    await click(en.m3.rollback.abandonAll);
+    await selectMode('abandon_all');
     expect(confirmationHtml()).toContain(A);
   });
 
@@ -727,7 +747,7 @@ describe('lineage loading', () => {
     await mount({ lineage: undefined, lineageLoader: undefined });
     expect(html()).toContain('Could not load run lineage');
     expect(button(en.signOff.approve).props.disabled).toBe(true);
-    expect(button(en.m3.rollback.abandonAll).props.disabled).toBe(true);
+    expect(targetButton('base').props.disabled).toBe(true);
   });
 });
 

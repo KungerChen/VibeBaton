@@ -165,15 +165,13 @@ const FORBIDDEN_LAB_METHODS = [
 ];
 
 describe('Lab static isolation & read-only client boundary', () => {
-  test('LabHost runtime closure excludes runStore, LiveRunPanel, studioMode, ExportCaseModal, and guided/*', () => {
+  test('LabHost runtime closure excludes runStore, ExportCaseModal, and guided/*', () => {
     expect(LabHost).toBeDefined();
     expect(files.has('components/lab/LabHost.tsx')).toBe(true);
 
     const closure = walkRuntimeClosure('components/lab/LabHost.tsx');
 
     expect(closure.has('state/runStore.ts')).toBe(false);
-    expect(closure.has('components/inspector/LiveRunPanel.tsx')).toBe(false);
-    expect(closure.has('lib/studioMode.ts')).toBe(false);
     expect(closure.has('components/transfer/ExportCaseModal.tsx')).toBe(false);
     expect([...closure].filter((path) => path.startsWith('components/guided/'))).toEqual([]);
   });

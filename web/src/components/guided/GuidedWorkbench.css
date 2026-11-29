@@ -3,18 +3,12 @@
   display: none;
 }
 
-/* App-level shell used when Guided Mode replaces the Pro grid layout. */
 .guided-app {
   display: flex;
   flex-direction: column;
   height: 100vh;
   overflow: hidden;
   background: var(--background);
-}
-
-.guided-app__attention {
-  flex-shrink: 0;
-  padding: 0.5rem 0.85rem 0;
 }
 
 .guided-app > .guided-workbench {

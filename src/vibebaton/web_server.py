@@ -742,10 +742,11 @@ _IGNORED_INSTALL_FIELDS = ("argv", "command", "install_cmd")
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
     """Run git in ``repo``; ``None`` when git itself cannot be started."""
+    win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
     try:
         return subprocess.run(
             ["git", "-C", str(repo), *args], shell=False, stdin=subprocess.DEVNULL, capture_output=True,
-            text=True, encoding="utf-8", errors="replace", timeout=_GIT_TIMEOUT_SEC, check=False,
+            text=True, encoding="utf-8", errors="replace", timeout=_GIT_TIMEOUT_SEC, check=False, **win_no_window,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -830,9 +831,10 @@ def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
                 _git_stdout(repo, "check-ref-format", run_ref)
                 transaction = (f"start\nverify {run_ref} {run_sha}\n"
                                f"update refs/heads/{branch} {target} {expected}\nprepare\ncommit\n")
+                win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
                 result = subprocess.run(["git", "-C", str(repo), "update-ref", "--stdin"],
                                         input=transaction.encode("utf-8"), capture_output=True,
-                                        timeout=_GIT_TIMEOUT_SEC, check=False)
+                                        timeout=_GIT_TIMEOUT_SEC, check=False, **win_no_window)
                 if result.returncode:
                     raise GitError((result.stderr or result.stdout).decode("utf-8", errors="replace").strip())
         except GitError as exc:

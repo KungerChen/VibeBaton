@@ -12,9 +12,6 @@ function renderBar(overrides: Partial<PlaybackBarProps> = {}): string {
     replayActive: false,
     onToggleReplay: vi.fn(),
     onExitReplay: vi.fn(),
-    liveViewActive: false,
-    liveRunId: null,
-    onExitLiveView: vi.fn(),
     activeCaseId: 'official-stage1',
     activeCaseTitle: 'Stage 1',
     isCustomCaseActive: false,
@@ -56,15 +53,9 @@ describe('PlaybackBar mode clarity and transport controls', () => {
     expect(replayMarkup).toContain(MESSAGES.en.playback.exitReplay);
   });
 
-  test('renders Live Sync banner and Back to Blueprint with clickable scenarios during liveViewActive', () => {
-    const liveMarkup = renderBar({
-      liveViewActive: true,
-      liveRunId: 'run-live-1',
-      disabled: true,
-    });
-    expect(liveMarkup).toContain('Live Sync · run-live-1');
-    expect(liveMarkup).toContain(MESSAGES.en.playback.backToBlueprint);
-    // Scenario buttons stay enabled during Live View so users are never trapped.
-    expect(liveMarkup).not.toMatch(/<button[^>]*disabled=""[^>]*>Happy Path<\/button>/);
+  test('disables simulation scenarios and transport when playback is disabled', () => {
+    const html = renderBar({ disabled: true });
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Happy Path<\/button>/);
+    expect(html).toMatch(/<button(?=[^>]*disabled="")(?=[^>]*aria-label="Play")[^>]*>/);
   });
 });

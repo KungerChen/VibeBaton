@@ -659,6 +659,13 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
     [client, shownRunId],
   );
 
+  const liveSnapshotRunId = runIdOf(liveSnapshot);
+  useEffect(() => {
+    if (!shownRunId || !liveSnapshotRunId || liveSnapshotRunId === shownRunId) return;
+    if (syncStatus === 'loading' || syncStatus === 'error' || pendingRouteRunRef.current !== null) return;
+    onSelectRun?.(shownRunId);
+  }, [shownRunId, liveSnapshotRunId, syncStatus, onSelectRun]);
+
   // Read the handoffs (and with them the run's gate receipts for the dock) again whenever the run, its latest
   // event or its status changes; late answers are dropped.
   useEffect(() => {
@@ -1363,7 +1370,6 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                 priorRfc={session?.brainstorm.latest_rfc_draft}
                 lineageLoader={lineageLoader}
                 rollbacker={(id, mode) => client.rollbackRun(id, mode)}
-                rollbackUi="time_machine"
                 rfcLoader={typeof client.getRunRfc === 'function' ? (id) => client.getRunRfc(id).then((r) => r.rfc) : undefined}
                 childRunIds={recentRuns?.filter((r) => r.parent_run_id === shownRunId).map((r) => r.id)}
                 onBusyChange={setChildBusy}

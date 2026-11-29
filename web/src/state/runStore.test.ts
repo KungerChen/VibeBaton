@@ -469,7 +469,7 @@ describe('one stream for the Studio', () => {
       .filter(([path, text]) => !path.endsWith('.test.ts') && text.includes('new EventSource'))
       .map(([path]) => path);
     expect(Object.keys(sources)).toContain('../App.tsx');
-    expect(Object.keys(sources)).toContain('../components/inspector/LiveRunPanel.tsx');
+    expect(Object.keys(sources)).toContain('../components/guided/GuidedWorkbench.tsx');
     expect(openers).toEqual(['./runStore.ts']);
   });
 });

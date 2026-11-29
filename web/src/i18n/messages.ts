@@ -269,11 +269,8 @@ const GUIDED_M3_EN = {
     title: 'Roll back changes',
     mode: 'Choose what to restore',
     revertRevision: 'Undo latest revision',
-    revertRevisionHint: 'Move the unmerged run branch to the previous revision result.',
     abandonAll: 'Abandon all revisions',
-    abandonAllHint: 'Move the unmerged run branch to the original starting commit.',
     undo: 'Undo merged changes',
-    undoHint: 'Restore the base to its pre-merge commit while the merge remains at its head.',
     serverChecksHead: 'The server checks the current branch head before undoing the merge.',
     confirm: 'Confirm rollback',
     cancel: 'Cancel',
@@ -611,11 +608,8 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     title: '回退改动',
     mode: '选择恢复范围',
     revertRevision: '撤销最近一次修改',
-    revertRevisionHint: '将未合并的运行分支移回上一次修改的结果。',
     abandonAll: '放弃全部修改',
-    abandonAllHint: '将未合并的运行分支移回最初的起始提交。',
     undo: '撤销已合并改动',
-    undoHint: '当合并提交仍为分支头时，将基准分支恢复到合并前的提交。',
     serverChecksHead: '撤销合并前，服务端会检查当前分支头。',
     confirm: '确认回退',
     cancel: '取消',
@@ -715,11 +709,8 @@ export interface Messages {
     soundPreview: string;
     soundOn: string;
     soundOff: string;
-    modeLive: string;
     modeReplay: string;
-    /** The quiet top-bar entry from the workbench (Guided mode) into Pro mode, and the way back. */
-    toProMode: string;
-    toGuidedMode: string;
+    /** Navigation between the workbench and the offline workflow lab. */
     lab: string;
     backToWorkbench: string;
     projectDefaults: string;
@@ -785,8 +776,6 @@ export interface Messages {
     exportRecipeModal: {
       title: string;
       assurance: string;
-      liveAdvisory: string;
-      switchToCase: string;
       download: string;
       copyJson: string;
       copyLink: string;
@@ -830,7 +819,6 @@ export interface Messages {
         options?: { separator?: string; clean?: boolean },
       ): string;
     };
-    liveRun: { shareCase: string };
   };
   nodeTypes: Record<NodeType, string>;
   nodeStates: Partial<Record<ExecutionState, string>>;
@@ -862,8 +850,6 @@ export interface Messages {
     replayButton: string;
     replayTitle: string;
     exitReplay: string;
-    backToBlueprint: string;
-    liveBanner(runId: string): string;
     play: string;
     pause: string;
     stepBack: string;
@@ -963,7 +949,7 @@ export interface Messages {
     noEvents: string;
     originalNote: string;
     planningStageLabel: string;
-    /** LiveRunPanel stage label for the 00_PANEL phase. */
+    /** Stage timing label for the 00_PANEL phase. */
     panelStageLabel: string;
     /** Live-graph node labels for panel-mode runs. */
     liveGraphNodes: {
@@ -1591,10 +1577,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       soundPreview: 'Preview',
       soundOn: 'On',
       soundOff: 'Off',
-      modeLive: 'Live',
       modeReplay: 'Replay',
-      toProMode: 'Switch to Pro mode',
-      toGuidedMode: 'Back to Guided mode',
       lab: 'Workflow Lab',
       backToWorkbench: 'Back to workbench',
       projectDefaults: 'Project defaults',
@@ -1675,8 +1658,6 @@ export const MESSAGES: Record<Locale, Messages> = {
       exportRecipeModal: {
         title: 'Export Recipe',
         assurance: 'Recipes save workflow structure and model routing.',
-        liveAdvisory: 'To share a replay of this run, export a run case.',
-        switchToCase: 'Export Run Case',
         download: 'Download .baton.json',
         copyJson: 'Copy JSON',
         copyLink: 'Copy Recipe Link',
@@ -1716,7 +1697,6 @@ export const MESSAGES: Record<Locale, Messages> = {
         summaryPill: (elapsed, passed, total, { separator = ' | ', clean = true } = {}) =>
           [elapsed, `${passed}/${total} tasks`, clean ? 'sanitized replay' : 'review redaction'].join(separator),
       },
-      liveRun: { shareCase: 'Share Case' },
     },
     nodeTypes: {
       planner_node: 'Planner',
@@ -1783,8 +1763,6 @@ export const MESSAGES: Record<Locale, Messages> = {
       replayButton: 'Tutorial: Stage 1 (60×)',
       replayTitle: 'Replay real Stage 1 self-hosting run (run-20261121-044454-3b1845 · 107m @ 60×)',
       exitReplay: 'Exit Replay',
-      backToBlueprint: 'Back to Blueprint',
-      liveBanner: (runId) => `Live Sync · ${runId}`,
       play: 'Play',
       pause: 'Pause',
       stepBack: 'Step back',
@@ -2703,10 +2681,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       soundPreview: '试听',
       soundOn: '已开启',
       soundOff: '默认关闭',
-      modeLive: '实时运行',
       modeReplay: '案例回放',
-      toProMode: '切换到专业模式',
-      toGuidedMode: '回到引导模式',
       lab: '工作流实验室',
       backToWorkbench: '返回工作台',
       projectDefaults: '项目默认配置',
@@ -2787,8 +2762,6 @@ export const MESSAGES: Record<Locale, Messages> = {
       exportRecipeModal: {
         title: '导出配方',
         assurance: '配方保存工作流结构和模型路由。',
-        liveAdvisory: '如需分享本次运行的回放，请导出运行案例。',
-        switchToCase: '导出运行案例',
         download: '下载 .baton.json',
         copyJson: '复制 JSON',
         copyLink: '复制配方链接',
@@ -2828,7 +2801,6 @@ export const MESSAGES: Record<Locale, Messages> = {
         summaryPill: (elapsed, passed, total, { separator = ' · ', clean = true } = {}) =>
           [elapsed, `${passed}/${total} 项任务`, clean ? '脱敏回放' : '请检查脱敏结果'].join(separator),
       },
-      liveRun: { shareCase: '分享案例' },
     },
     nodeTypes: {
       planner_node: '规划',
@@ -2895,8 +2867,6 @@ export const MESSAGES: Record<Locale, Messages> = {
       replayButton: '示范教程：一期真跑',
       replayTitle: '回放真实一期自举记录（run-20261121-044454-3b1845 · 107 分钟 @ 60×）',
       exitReplay: '退出回放',
-      backToBlueprint: '返回工作流蓝图',
-      liveBanner: (runId) => `实时同步 · ${runId}`,
       play: '播放',
       pause: '暂停',
       stepBack: '单步后退',

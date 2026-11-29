@@ -23,7 +23,7 @@ import { Textarea } from '../ui/input';
 import { MarkdownView } from '../ui/MarkdownView';
 import { criteriaChangeNote, EvidenceMatrix, type ConfirmBinding, type EvidenceLoader } from './EvidenceMatrix';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
-import { LineageSummary, type LineageSummaryProps } from './LineageSummary';
+import type { LineageSummaryProps } from './LineageSummary';
 import { LineageTimeMachine, type RfcSide } from './LineageTimeMachine';
 import { lineageTargets, rollbackPreview, type LineageRevision, type LineageTargetInput, type TimeMachineTarget } from './lineageTargets';
 
@@ -217,7 +217,6 @@ export interface GuidedSignOffPanelProps {
   lineage?: SignOffLineage;
   lineageLoader?: SignOffLineageLoader;
   rollbacker?: SignOffRollback;
-  rollbackUi?: 'buttons' | 'time_machine';
   rfcLoader?: (runId: string) => Promise<ArtifactText | null>;
   childRunIds?: readonly string[];
   /** The RFC for this run and a host-provided Step 2 transition are both required for revision. */
@@ -251,7 +250,6 @@ export function useGuidedSignOffView({
   lineage: suppliedLineage,
   lineageLoader = loadLineage,
   rollbacker = rollbackRun,
-  rollbackUi = 'buttons',
   rfcLoader,
   childRunIds = [],
   priorRfc,
@@ -345,7 +343,7 @@ export function useGuidedSignOffView({
     readOnly: isStale,
     baseMoved: Boolean(currentGuidance || context?.guidance),
   };
-  const targets = rollbackUi === 'time_machine' ? lineageTargets(targetInput) : [];
+  const targets = lineageTargets(targetInput);
   const selected = confirmation && targets.find((target) => target.mode === confirmation.mode && target.toSha === confirmation.target);
   const preview = selected ? rollbackPreview(selected, targetInput) : null;
   const pendingRfc: RfcSide = { state: rfcLoader ? 'loading' : 'missing' };
@@ -404,12 +402,6 @@ export function useGuidedSignOffView({
     return () => { active = false; };
   }, [runId, locale, reportFetcher]);
 
-  function openRollbackConfirmation(mode: RollbackMode, target: string) {
-    setReviseOpen(false);
-    setError(null);
-    setConfirmation({ runId, mode, target });
-  }
-
   async function loadRfc(id: string) {
     if (!rfcLoader || requestedRfcs.current.has(id)) return;
     requestedRfcs.current.add(id);
@@ -429,7 +421,9 @@ export function useGuidedSignOffView({
   function selectTimeMachineTarget(target: TimeMachineTarget) {
     const next = rollbackPreview(target, targetInput);
     if (!next || busy) return;
-    openRollbackConfirmation(next.mode, next.toSha);
+    setReviseOpen(false);
+    setError(null);
+    setConfirmation({ runId, mode: next.mode, target: next.toSha });
     if (next.rfcCompareRunId) {
       void loadRfc(runId);
       void loadRfc(next.rfcCompareRunId);
@@ -634,13 +628,11 @@ export function useGuidedSignOffView({
         </div>
       </header>
 
-      {rollbackUi === 'time_machine' ? (
-        <LineageTimeMachine locale={locale} summary={lineageSummary} targets={targets}
-          selectedKey={selected?.key ?? null} onSelect={selectTimeMachineTarget}
-          preview={preview} rfc={rfc} busy={busy} canConfirm={canConfirm}
-          onConfirm={() => void rollback()} onCancel={() => setConfirmation(null)}
-          serverChecksHead={preview?.mode === 'undo' && !context?.currentBaseSha} />
-      ) : <LineageSummary {...lineageSummary} />}
+      <LineageTimeMachine locale={locale} summary={lineageSummary} targets={targets}
+        selectedKey={selected?.key ?? null} onSelect={selectTimeMachineTarget}
+        preview={preview} rfc={rfc} busy={busy} canConfirm={canConfirm}
+        onConfirm={() => void rollback()} onCancel={() => setConfirmation(null)}
+        serverChecksHead={preview?.mode === 'undo' && !context?.currentBaseSha} />
       {lineageError ? (
         <p className="guided-sign-off__error" role="alert">
           {locale === 'zh' ? '无法读取运行历史；回退操作不可用。' : 'Could not load run lineage; rollback is unavailable.'}
@@ -889,38 +881,6 @@ export function useGuidedSignOffView({
         </p>
       ) : null}
 
-      {rollbackUi === 'buttons' && (!isApproved ? (
-        <div className="guided-sign-off__rollback" aria-label={m3.rollback.title}>
-          {context?.lineage.parent_run_id ? (
-            <Button variant="destructive" size="sm" disabled={!canRollback || !context.lineage.start_sha}
-              title={m3.rollback.revertRevisionHint}
-              onClick={() => openRollbackConfirmation('revert_revision', context.lineage.start_sha!)}>
-              {m3.rollback.revertRevision}
-            </Button>
-          ) : null}
-          <Button variant="destructive" size="sm" disabled={!canRollback || !context?.rootStartSha}
-            title={m3.rollback.abandonAllHint}
-            onClick={() => { if (context?.rootStartSha) openRollbackConfirmation('abandon_all', context.rootStartSha); }}>
-            {m3.rollback.abandonAll}
-          </Button>
-        </div>
-      ) : canUndo ? (
-        <div className="guided-sign-off__rollback">
-          {!context?.currentBaseSha ? <p>{m3.rollback.serverChecksHead}</p> : null}
-          <Button variant="destructive" size="sm" title={m3.rollback.undoHint}
-            onClick={() => { if (context?.preMergeSha) openRollbackConfirmation('undo', context.preMergeSha); }}>
-            {m3.rollback.undo}
-          </Button>
-        </div>
-      ) : null)}
-
-      {rollbackUi === 'buttons' && isApproved && !isStale && !busy && !canUndo && !currentGuidance && !context?.guidance ? (
-        <p className="guided-sign-off__report-state">
-          {context?.mergedSha && context.currentBaseSha && context.mergedSha.toLowerCase() !== context.currentBaseSha.toLowerCase()
-            ? (locale === 'zh' ? '基准分支已有新提交，尚未取得后端的撤销建议。' : 'The base has advanced; backend revert guidance is not available.')
-            : (locale === 'zh' ? '尚未取得当前分支头的确认；无法提供撤销合并。' : 'The current base head has not been verified; undo is unavailable.')}
-        </p>
-      ) : null}
       {currentGuidance || context?.guidance ? (
         <div className="guided-sign-off__confirm" role="alert">
           <strong>{m3.rollback.moved}</strong>
@@ -938,17 +898,6 @@ export function useGuidedSignOffView({
                   : (locale === 'zh' ? '复制命令' : 'Copy command')}</Button>
             </div>
           ) : null}
-        </div>
-      ) : null}
-      {rollbackUi === 'buttons' && confirmation && !isStale ? (
-        <div className="guided-sign-off__confirm" role="group" aria-label={m3.rollback.confirm}>
-          <p>{m3.rollback.confirm}: <code>{confirmation.target}</code></p>
-          <Button variant="destructive" size="sm" disabled={!canConfirm} onClick={() => void rollback()}>
-            {busy ? m3.rollback.working : m3.rollback.confirm}
-          </Button>
-          <Button variant="secondary" size="sm" disabled={busy} onClick={() => setConfirmation(null)}>
-            {m3.rollback.cancel}
-          </Button>
         </div>
       ) : null}
     </section>

@@ -62,6 +62,7 @@ class WhitelistCheckResult:
 
 
 def _run_git(repo: Path, args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+    win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
     proc = subprocess.run(
         ["git", *args],
         cwd=str(repo),
@@ -70,6 +71,7 @@ def _run_git(repo: Path, args: list[str], check: bool = True) -> subprocess.Comp
         encoding="utf-8",
         errors="replace",
         check=False,
+        **win_no_window,
     )
     if check and proc.returncode != 0:
         raise GitError(f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}")
@@ -275,6 +277,7 @@ def _attach_shared_node_modules(repo: Path, worktree_dir: Path) -> None:
             ["cmd", "/c", "mklink", "/J", str(wt_nm), str(repo_nm)],
             capture_output=True,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     else:
         os.symlink(repo_nm, wt_nm, target_is_directory=True)

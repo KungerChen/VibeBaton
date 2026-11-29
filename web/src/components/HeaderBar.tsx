@@ -19,7 +19,6 @@ export function HeaderBar({
   version,
   graphName,
   replayActive = false,
-  liveViewActive = false,
   onOpenGuide,
   inLab,
   inbox,
@@ -84,12 +83,12 @@ export function HeaderBar({
         {localizedGraphName}
       </span>
 
-      {(liveViewActive || replayActive) && (
+      {replayActive && (
         <Badge
-          variant={liveViewActive ? 'info' : 'violet'}
+          variant="violet"
           className="header-bar__mode shrink-0 px-2 py-0.5 text-[10.5px]"
         >
-          {liveViewActive ? messages.header.modeLive : messages.header.modeReplay}
+          {messages.header.modeReplay}
         </Badge>
       )}
 

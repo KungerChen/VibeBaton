@@ -25,7 +25,7 @@ Write a short RFC, assign Claude, Codex, DSH, or OpenAI-compatible HTTP models b
 
 ## What VibeBaton Does
 
-VibeBaton connects Studio on `127.0.0.1` and the `baton` CLI directly to the coding subscriptions and APIs you already use, with **zero runtime Python dependencies (`dependencies = []`)**. Design and simulate workflows on Studio's canvas, save role mappings to `.baton/baton.toml`, and launch RFC-driven runs (`PlanDAG` compiled from `.baton/00_RFC.md` or `--plan`) from Studio or your terminal.
+VibeBaton connects Studio on `127.0.0.1` and the `baton` CLI directly to the coding subscriptions and APIs you already use, with **zero runtime Python dependencies (`dependencies = []`)**. Launch RFC-driven runs from the Studio workbench or your terminal (`PlanDAG` compiled from `.baton/00_RFC.md` or `--plan`). Use **Project defaults** in the workbench top bar to save project-wide role mappings and the budget profile to `.baton/baton.toml`.
 
 | Everyday Multi-Agent Pain | Without VibeBaton | With VibeBaton (`baton`) |
 | :--- | :--- | :--- |
@@ -68,13 +68,19 @@ For open-ended reviews instead of one fixed spec, `00_PANEL` runs first: read-on
 
 - **Run it:** `baton run --repo . --rfc .baton/00_RFC.md --mode panel` (or `mode: "panel"` on `POST /api/runs/start`); per-specialist transcripts and the master spec land under `.baton/runs/<run_id>/panel/`.
 - **Try the preset:** `specialist_panel` is the 8th Recipe Plaza preset — three specialists (UX & Copy, Visual & Structure, Source & Safety — focused on factual grounding and code rigor) feed a Synthesizer, then isolated workers, a mechanical gate, AI review, and human sign-off.
-- **Auto-assembled or custom lineups:** in Guided Mode, VibeBaton automatically picks three distinct-family specialists from your ready providers using daily Arena rankings (disabling panel mode when fewer than two distinct models are ready) and lets you customize each specialist per run. For CLI `--mode panel` or fixed lineups, configure `[panel]` / `[[panel.members]]` (see [baton.example.toml](baton.example.toml)); upper-mid models cover thinking and review while `eco` models synthesize and execute bulk work (set `[policies].budget_profile = "max_quality"` to escalate toward flagship).
+- **Auto-assembled or custom lineups:** on the workbench launch card, VibeBaton automatically picks three distinct-family specialists from your ready providers using daily Arena rankings (disabling panel mode when fewer than two distinct models are ready) and lets you customize each specialist per run. For CLI `--mode panel` or fixed lineups, configure `[panel]` / `[[panel.members]]` (see [baton.example.toml](baton.example.toml)); upper-mid models cover thinking and review while `eco` models synthesize and execute bulk work (set `[policies].budget_profile = "max_quality"` to escalate toward flagship).
 
 ## Guided Mode & CLI Registry (v1.2.0)
 
 `v1.2.0` turns Studio into a single guided path from an empty folder to a signed-off run, scans the coding CLIs already on your machine, and explains each term in place.
 
-- **Guided Mode:** the default Studio view, a closed loop in three numbered stages — **Blueprint** (chat about your idea until VibeBaton produces a Blueprint Card, or paste a finished RFC; then check the launch confirmation and start), **Build** (a read-only live relay graph: click a step or the line between two steps and the drawer on the right says what happened there, including a handoff card with the prompt, output, changed files, gate commands and exit codes that were recorded, or "Unknown" where nothing was; the same drawer holds the run overview with pause and resume, the run history and the decisions that wait for you, and a dock at the bottom has the Timeline, Terminal and Gates tabs), and **Sign-Off** (an evidence matrix lists each numbered acceptance criterion of the run's RFC with one of three states — gate receipt, changed files only, not linked — and only a recorded gate receipt with exit code 0 counts as passed; then Approve & Merge, Request Changes, or Roll Back after approval). A readiness capsule above the stages checks the project folder and your coding tools, and opens the **Workspace & Tools** wizard (pick a project folder, initialize Git if needed, sign in to tools) only when something is missing. A small project whose RFC carries a verification command runs a lean flow: one model builds and another reviews, with no separate planning call; a switch on the launch card turns it off for that run. Pro mode (canvas, simulator, case replay) stays one click away in the top bar. Rollback reverts only this run's approved merge (while it is still the base head) to the base commit recorded at approval; the `baton-backup/<run_id>` tag stays as a manual recovery point.
+Studio opens on a three-stage workbench. Each stage has a shareable address.
+
+- **Blueprint** (`#/blueprint`). Chat through the idea or paste a finished RFC. The readiness capsule checks the project folder and coding tools and opens **Workspace & Tools** when setup is needed. Review the team, workflow and criterion-to-gate bindings before launch. Small projects with a verification command can use one builder and one reviewer, with a per-run switch for the full planning flow.
+- **Build** (`#/run/<id>/build`). Select a node for task details or an edge for the recorded handoff, including prompts, output, files, gate commands and exit codes. Unrecorded fields show “Unknown”. The run overview offers pause, resume, history, the Battle Report and case export. The top-bar **Decision Inbox** opens the relevant run when you select an item. The bottom dock has four tabs, **Timeline**, **Terminal**, **Gates** and **Relay**.
+- **Sign-Off** (`#/run/<id>/signoff`). The Evidence Matrix lists the RFC’s numbered criteria. For a confirmed binding, every bound command’s latest receipt must exit 0 to pass. A nonzero exit fails the row. Otherwise a missing receipt leaves it “bound, not run”. Unbound rows can cite a gate receipt or a changed file, or remain unlinked. Open a changed file’s associated task to inspect the work. A gateless run’s summary and Battle Report say that no mechanical gate ran. You can approve the merge or request changes.
+- **Lineage Time Machine** is the rollback control in Sign-Off. Preview the branch and commits before confirming. `revert_revision` drops the latest revision and compares its immutable RFC with its parent’s via `GET /api/runs/{id}/rfc`. `abandon_all` returns the run branch to its original base. After merge, `undo` restores the base commit recorded at approval if the approved merge is still at the branch head. The `baton-backup/<run_id>` tag remains a manual recovery point.
+- **Workflow Lab** (`#/lab`) opens from the top bar for offline presets, simulation, `#recipe=` sharing and `.baton-case.json` replay. Lab never runs live tasks or writes `.baton/baton.toml`. To use a Lab lineup for a run, take it to Blueprint and confirm the launch there.
 - **Universal CLI Registry:** `presets/cli_registry.json` describes 8 coding-CLI drivers (`claude`, `codex`, `dsh`, `gemini`, `opencode`, `aider`, `qwen`, `copilot`). Studio scans which CLIs are installed and usable, recommends a lineup, and only installs a CLI or starts its login flow after you authorize it.
 - **Tech Glossary:** 220+ `EN | 中文` terms across AI, engineering, errors, Git, web/HTTP, and VibeBaton concepts, shown as inline term hints and in a searchable glossary drawer.
 - **New REST endpoints:** `GET /api/cli-registry`, `POST /api/cli-registry/scan`, `POST /api/cli-registry/install`, `POST /api/cli-registry/login`, `GET /api/workspace/info`, `POST /api/workspace/select`, `POST /api/workspace/init-git`, `POST /api/brainstorm/chat`, `POST /api/brainstorm/confirm`, `GET /api/runs/{id}/tasks/{task_id}`, and `POST /api/runs/{id}/finalize`.
@@ -87,7 +93,7 @@ For open-ended reviews instead of one fixed spec, `00_PANEL` runs first: read-on
 | The task takes under 5 minutes of tight interactive editing. | Mixing flagship planning/review models with fast parallel coding workers. |
 | Your repo has no automated build, lint, or test commands yet. | Running overnight or background work resilient to `429` limits, branch collisions, and scope drift. |
 
-*Zero-key preview: launch Studio (`baton ui`) and switch to Pro mode in the top bar to simulate `happy_path`, `gate_retry`, and `escalate` offline and explore **8 Ready-on-Host Recipe Presets**.*
+*Zero-key preview: launch Studio (`baton ui`) and open **Workflow Lab** from the top bar to simulate `happy_path`, `gate_retry`, and `escalate` offline and explore **8 recipe presets with a Ready-on-Host filter**.*
 
 ## Self-Hosting Evolution (`v0.1-seed` → `v1.2.0`)
 
@@ -144,7 +150,7 @@ Export with `baton export-case --repo . --run-id <id>` (add `--no-reviews` to om
 1. **Install** — Python 3.11+ (`dependencies = []` for `baton` CLI/server) and Git; Studio frontend requires `Node 20+`:
    - **Windows** ([`scripts/install.ps1`](scripts/install.ps1)): `.\scripts\install.ps1` then `.\.venv\Scripts\Activate.ps1` · **Linux / macOS**: `python -m pip install -e .`
    - **Studio UI build**: `npm --prefix web ci && npm --prefix web run build`
-2. **Inspect & Launch Studio (Zero-Key Tour Ready)** — Run `baton ui` immediately (or `baton ui --app` for a chromeless standalone desktop window, or double-click [`VibeBaton-Studio.bat`](VibeBaton-Studio.bat) on Windows) even before keys. Studio opens on the Guided workbench; the Stage 1 tutorial replay and the offline simulator are in Pro mode, one click away in the top bar:
+2. **Inspect & Launch Studio (Zero-Key Tour Ready)** — Run `baton ui` immediately (or `baton ui --app` for a chromeless standalone desktop window, or double-click [`VibeBaton-Studio.bat`](VibeBaton-Studio.bat) on Windows) even before keys. Studio opens on the workbench. Select **Workflow Lab** in the top bar for the Stage 1 tutorial replay and offline simulator.
    ```sh
    baton init --repo . && baton doctor --repo .
    baton ui --app
@@ -184,7 +190,7 @@ Rates resolve in `custom > official_cache > builtin` order with a 24h official f
 <details>
 <summary>Overnight Webhook &amp; Desktop Alerts (<code>baton notify-test</code>)</summary>
 
-Configure `[notifications]` in `.baton/baton.toml` for Feishu, WeCom, DingTalk, Slack, Discord, generic webhooks, Windows Toast, and terminal bell (`AttentionBanner` surfaces 6 attention states in Studio). Test delivery with `baton notify-test --repo .` (see [baton.example.toml](baton.example.toml)).
+Configure `[notifications]` in `.baton/baton.toml` for Feishu, WeCom, DingTalk, Slack, Discord, generic webhooks, Windows Toast, and terminal bell. In Studio, the top-bar **Decision Inbox** lists runs that need attention. Test delivery with `baton notify-test --repo .` (see [baton.example.toml](baton.example.toml)).
 </details>
 <details>
 <summary>Antigravity MCP Server (<code>baton mcp</code>)</summary>

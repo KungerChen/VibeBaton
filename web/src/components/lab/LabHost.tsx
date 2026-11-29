@@ -171,8 +171,6 @@ export function LabHost({ client, active, apiMode, sharedRecipeHash, onToast, on
         open={active && lab.transferModal === 'export-recipe'}
         onClose={lab.closeTransfer}
         graph={lab.graph}
-        liveViewActive={false}
-        onSwitchToCaseExport={lab.closeTransfer}
         buildShareUrl={(recipe) => buildShareUrl(recipe, window.location.href)}
         onToast={onToast}
       />

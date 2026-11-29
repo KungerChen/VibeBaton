@@ -18,7 +18,6 @@ import {
 import { isRunStatusActive, useLiveClock } from './engine/liveClock';
 import { I18nProvider, useI18n } from './i18n';
 import { useHashRoute, type Route } from './lib/hashRoute';
-import type { StudioMode } from './lib/studioMode';
 import { createRunStore, useRunStore, type RunStore } from './state/runStore';
 import { ThemeProvider, useTheme } from './theme';
 import type { LiveRunSnapshot } from './types/graph';
@@ -50,7 +49,6 @@ function AppContent() {
   const [mode, setMode] = useState<ApiMode | null>(null);
   const { route, navigate } = useHashRoute();
   const inLab = route.view === 'lab';
-  const studioMode: StudioMode = inLab ? 'pro' : 'guided';
   const [hasOpenedGuided, setHasOpenedGuided] = useState(!inLab);
   const [hasOpenedLab, setHasOpenedLab] = useState(inLab);
   const lastWorkbenchRouteRef = useRef<Exclude<Route, { view: 'none' | 'lab' }>>({ view: 'blueprint' });
@@ -115,7 +113,6 @@ function AppContent() {
   const baseTitle = messages.docTitle;
   const isSelectedRunActive = isRunStatusActive(liveSnapshot?.run?.status);
   const liveNowSec = useLiveClock(isSelectedRunActive, liveSnapshot?.telemetry?.server_now);
-  const [liveViewActive, setLiveViewActive] = useState(false);
   const liveRunStatus = run?.status;
   const lastLiveEventId = liveSnapshot?.events.at(-1)?.id;
 
@@ -210,7 +207,6 @@ function AppContent() {
   useEffect(() => {
     if (mode !== 'local') {
       runStore.reset();
-      setLiveViewActive(false);
       initialSnapshotHydratedRef.current = false;
       return;
     }
@@ -238,10 +234,10 @@ function AppContent() {
   return (
     <>
       {hasOpenedGuided && (
-        <div className="guided-app" hidden={studioMode !== 'guided'}>
+        <div className="guided-app" hidden={inLab}>
           {!inLab && (
             <HeaderBar mode={mode ?? 'demo'} version={typeof version === 'string' ? version : undefined}
-              graphName={route.view === 'run' ? route.runId : messages.guided.steps[0].title} liveViewActive={!inLab && liveViewActive}
+              graphName={route.view === 'run' ? route.runId : messages.guided.steps[0].title}
               inbox={mode === 'local' ? (
                 <DecisionInbox locale={locale} items={inboxState.items} window={inboxState.window}
                   onOpen={(item) => navigate({ view: 'run', runId: item.run_id, stage: item.target.stage })} />
@@ -255,10 +251,7 @@ function AppContent() {
             client={client}
             apiMode={mode}
             liveSnapshot={liveSnapshot}
-            onFollowRun={(followRunId) => {
-              setLiveViewActive(true);
-              void runStore.followRun(followRunId);
-            }}
+            onFollowRun={(id) => void runStore.followRun(id)}
             onResetSession={dismissCurrentAttention}
             recentRuns={recentRuns}
             syncStatus={runSyncStatus}

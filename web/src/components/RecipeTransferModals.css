@@ -148,24 +148,6 @@
   white-space: normal;
 }
 
-.transfer-export-recipe-advisory {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.625rem;
-  padding: 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 0.625rem;
-  background: var(--sky-soft);
-}
-
-.transfer-export-recipe-advisory-text {
-  margin: 0;
-  font-size: 0.8125rem;
-  line-height: 1.5;
-}
-
 .transfer-export-recipe-details {
   min-width: 0;
   border: 1px solid var(--border);

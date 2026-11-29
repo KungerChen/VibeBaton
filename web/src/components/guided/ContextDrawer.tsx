@@ -231,7 +231,7 @@ export function RunOverviewPanel({
   const working = view.graph.nodes.filter((node) => view.nodeStates[node.id] === 'active').map((node) => node.label);
   const telemetry = snapshot.telemetry ?? null;
   const serverNow = telemetry?.server_now;
-  // As in LiveRunPanel: the telemetry already counts up to server_now, so the clock adds only the time since then.
+  // The telemetry already counts up to server_now, so the clock adds only the time since then.
   const isActive = isRunStatusActive(status) && liveNowSec !== undefined && Number.isFinite(serverNow);
   const now = liveNowSec ?? 0;
   const elapsed = computeLiveSeconds(telemetry?.elapsed_sec ?? 0, serverNow, isActive, now);

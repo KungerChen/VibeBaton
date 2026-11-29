@@ -7,6 +7,7 @@ import locale
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -136,6 +137,7 @@ async def run_gate_command(command: str, workdir: Path, timeout_sec: int = 600) 
             inline_python = _WINDOWS_INLINE_PYTHON_GATE.fullmatch(exec_cmd)
             if inline_python:
                 exec_cmd = f'{inline_python["prefix"]}"{inline_python["source"]}"'
+    win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
     if bash_path is not None:
         proc = await asyncio.create_subprocess_exec(
             bash_path,
@@ -145,6 +147,7 @@ async def run_gate_command(command: str, workdir: Path, timeout_sec: int = 600) 
             env=env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            **win_no_window,
         )
     else:
         proc = await asyncio.create_subprocess_shell(
@@ -153,6 +156,7 @@ async def run_gate_command(command: str, workdir: Path, timeout_sec: int = 600) 
             env=env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            **win_no_window,
         )
     try:
         stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_sec)

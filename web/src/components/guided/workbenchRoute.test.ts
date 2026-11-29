@@ -264,6 +264,19 @@ describe('GuidedWorkbench hash route integration', () => {
     );
   });
 
+  test('pins the active session run when another run arrives in the live snapshot', async () => {
+    const { client } = stubClient(buildSession('run-a'));
+    const onSelectRun = vi.fn();
+    const { rerender } = await mountWorkbench({
+      client, onSelectRun, syncStatus: 'synced', liveSnapshot: snap('run-a', 'RUNNING'),
+      route: { view: 'run', runId: 'run-a', stage: 'build' },
+    });
+    onSelectRun.mockClear();
+
+    await rerender({ liveSnapshot: snap('run-b', 'RUNNING') });
+    expect(onSelectRun).toHaveBeenCalledExactlyOnceWith('run-a');
+  });
+
   test('replaces Blueprint on Back while a run stays active and follows the current run on Forward', async () => {
     const current: Route = { view: 'run', runId: 'run-cur-111111', stage: 'build' };
     const older: Route = { view: 'run', runId: 'run-old-222222', stage: 'signoff' };

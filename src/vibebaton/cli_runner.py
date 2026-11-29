@@ -371,6 +371,7 @@ def kill_process_tree(pid: int) -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     else:
         try:
@@ -544,6 +545,7 @@ async def run_provider_cli(
     hard_limit = provider.hard_timeout_sec or default_hard_timeout
     start = time.monotonic()
 
+    win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -552,6 +554,7 @@ async def run_provider_cli(
             stdin=asyncio.subprocess.PIPE if provider.prompt_via == "stdin" else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            **win_no_window,
         )
     except FileNotFoundError as exc:
         return CLIResult(

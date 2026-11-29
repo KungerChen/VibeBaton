@@ -410,15 +410,6 @@
   min-width: 0;
 }
 
-.guided-sign-off__rollback {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.45rem;
-  min-width: 0;
-  margin-inline-start: auto;
-}
-
 .guided-sign-off__confirm {
   flex: 1 1 16rem;
   margin: 0;
@@ -457,10 +448,6 @@
 
   .guided-sign-off__actions {
     align-items: stretch;
-  }
-
-  .guided-sign-off__rollback {
-    margin-inline-start: 0;
   }
 
   .guided-sign-off__report {

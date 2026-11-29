@@ -1,0 +1,101 @@
+"""Regression tests ensuring Windows background daemons and subprocesses never flash visible console windows."""
+
+from __future__ import annotations
+
+import asyncio
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from vibebaton import cli_runner, gates, git_ops, mcp_server
+from vibebaton.config import ProviderConfig
+
+FAKE_NO_WINDOW = 0x08000000
+FAKE_NEW_GROUP = 0x00000200
+FAKE_DETACHED = 0x00000008
+
+
+class Win32NoWindowTests(unittest.TestCase):
+    def test_spawn_detached_daemon_uses_create_no_window_not_detached_process(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            cfg = repo / ".baton" / "baton.toml"
+            cfg.parent.mkdir(parents=True, exist_ok=True)
+            cfg.write_text("", encoding="utf-8")
+            fake_proc = MagicMock(pid=43210)
+            with (
+                patch.object(mcp_server.sys, "platform", "win32"),
+                patch.object(mcp_server.subprocess, "CREATE_NO_WINDOW", FAKE_NO_WINDOW, create=True),
+                patch.object(mcp_server.subprocess, "CREATE_NEW_PROCESS_GROUP", FAKE_NEW_GROUP, create=True),
+                patch.object(mcp_server.subprocess, "DETACHED_PROCESS", FAKE_DETACHED, create=True),
+                patch.object(mcp_server.subprocess, "Popen", return_value=fake_proc) as popen,
+            ):
+                pid = mcp_server._spawn_detached_daemon(repo, cfg, "run-win32-test")
+
+            self.assertEqual(pid, 43210)
+            flags = popen.call_args.kwargs.get("creationflags", 0)
+            self.assertTrue(flags & FAKE_NO_WINDOW)
+            self.assertTrue(flags & FAKE_NEW_GROUP)
+            self.assertFalse(flags & FAKE_DETACHED)
+
+    def test_run_git_passes_create_no_window_on_win32(self) -> None:
+        completed = subprocess.CompletedProcess(["git", "status"], 0, stdout="", stderr="")
+        with (
+            patch.object(git_ops.sys, "platform", "win32"),
+            patch.object(git_ops.subprocess, "CREATE_NO_WINDOW", FAKE_NO_WINDOW, create=True),
+            patch.object(git_ops.subprocess, "run", return_value=completed) as run_mock,
+        ):
+            git_ops._run_git(Path("."), ["status"])
+        self.assertEqual(run_mock.call_args.kwargs.get("creationflags"), FAKE_NO_WINDOW)
+
+    def test_gate_and_cli_runner_pass_create_no_window_on_win32(self) -> None:
+        fake_proc = MagicMock()
+        fake_proc.returncode = 0
+        fake_proc.stdin = None
+        fake_proc.stdout = AsyncMock()
+        fake_proc.stdout.read = AsyncMock(return_value=b"")
+        fake_proc.stdout.readline = AsyncMock(return_value=b"")
+        fake_proc.stderr = AsyncMock()
+        fake_proc.stderr.read = AsyncMock(return_value=b"")
+        fake_proc.stderr.readline = AsyncMock(return_value=b"")
+        fake_proc.communicate = AsyncMock(return_value=(b"ok\n", b""))
+        fake_proc.wait = AsyncMock(return_value=0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp)
+            with (
+                patch.object(gates.sys, "platform", "win32"),
+                patch.object(gates.subprocess, "CREATE_NO_WINDOW", FAKE_NO_WINDOW, create=True),
+                patch.object(gates, "_looks_like_posix_shell", return_value=False),
+                patch.object(gates.asyncio, "create_subprocess_shell", AsyncMock(return_value=fake_proc)) as shell_mock,
+            ):
+                asyncio.run(gates.run_gate_command("python -V", workdir))
+            self.assertEqual(shell_mock.call_args.kwargs.get("creationflags"), FAKE_NO_WINDOW)
+
+            provider = ProviderConfig(
+                name="stub",
+                command=["python", "-V"],
+                prompt_via="arg",
+            )
+            with (
+                patch.object(cli_runner.sys, "platform", "win32"),
+                patch.object(cli_runner.subprocess, "CREATE_NO_WINDOW", FAKE_NO_WINDOW, create=True),
+                patch.object(cli_runner.asyncio, "create_subprocess_exec", AsyncMock(return_value=fake_proc)) as exec_mock,
+            ):
+                asyncio.run(
+                    cli_runner.run_provider_cli(
+                        provider,
+                        model="test",
+                        prompt="hi",
+                        workdir=workdir,
+                        prompt_file=workdir / "p.md",
+                        output_file=workdir / "o.txt",
+                    )
+                )
+            self.assertEqual(exec_mock.call_args.kwargs.get("creationflags"), FAKE_NO_WINDOW)
+
+
+if __name__ == "__main__":
+    unittest.main()

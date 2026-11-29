@@ -1,7 +1,4 @@
-/**
- * Every field and control of the Pro `LiveRunPanel`, the place the workbench shows it now, and an assertion that
- * it is there (RFC Phase 2, acceptance criterion 5). Read it next to `LiveRunPanel.tsx`, top to bottom.
- */
+/** Workbench destinations for the retired inspector fields and controls (Phase 3, AC 13). */
 import { act, createElement, Fragment, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -11,8 +8,6 @@ import { buildLiveRunGraph } from '../../engine/liveRunGraph';
 import { MESSAGES } from '../../i18n/messages';
 import type { LiveRunSnapshot, RunListItem } from '../../types/graph';
 import { BattleReportModal } from '../inspector/BattleReportModal';
-import liveRunPanelSource from '../inspector/LiveRunPanel.tsx?raw';
-import reportModalSource from '../inspector/BattleReportModal.tsx?raw';
 import { BottomDock, DOCK_OPEN_KEY, DOCK_TAB_KEY, type BottomDockProps } from './BottomDock';
 import { RunDecisionPanel, RunOverviewPanel, shortRunId } from './ContextDrawer';
 import contextDrawerSource from './ContextDrawer.tsx?raw';
@@ -153,11 +148,11 @@ beforeAll(async () => {
 afterAll(() => vi.unstubAllGlobals());
 
 interface InventoryItem {
-  /** What LiveRunPanel shows. */
+  /** Field or control under test. */
   field: string;
   /** Where the workbench shows it now. */
   to: string;
-  /** The `messages.inspector` keys LiveRunPanel uses for this field. */
+  /** Original inspector message keys for this field. */
   keys: string[];
   check(): void;
 }
@@ -197,6 +192,19 @@ const inventory: InventoryItem[] = [
     to: 'RunOverviewPanel upper part, actions',
     keys: ['battleReport'],
     check: () => expect(places.overview).toContain(en.guided.signOff.battleReport),
+  },
+  {
+    field: 'Share Case',
+    to: 'RunOverviewPanel export action opens ExportCaseModal for the selected run',
+    keys: [],
+    check: () => {
+      expect(overview(snapshot, { onExportCase: vi.fn() })).toContain(relay.overview.exportCase);
+      expect(places.overview).not.toContain(relay.overview.exportCase);
+      expect(contextDrawerSource).toContain('onClick={() => onExportCase(runId)}');
+      expect(workbenchSource).toContain('onExportCase={(id) => setCaseExportRunId(id)}');
+      expect(workbenchSource).toMatch(/<ExportCaseModal\b[^>]*?open=\{route !== null && caseExportRunId !== null\}/);
+      expect(workbenchSource).toContain('runId={caseExportRunId}');
+    },
   },
   {
     field: 'Run status badge',
@@ -242,7 +250,7 @@ const inventory: InventoryItem[] = [
     },
   },
   {
-    field: 'Stop (named by the RFC; LiveRunPanel itself has no stop)',
+    field: 'Stop',
     to: 'RunOverviewPanel upper part, actions, through the workbench stop confirmation',
     keys: [],
     check: () => {
@@ -373,20 +381,18 @@ const inventory: InventoryItem[] = [
   },
   {
     field: 'Battle report: rendered or raw, and copy',
-    to: 'BattleReportModal, opened from RunOverviewPanel; the same component LiveRunPanel opens',
+    to: 'BattleReportModal, opened from RunOverviewPanel',
     keys: ['modalReportTitle', 'reportRendered', 'reportRaw', 'reportCopy', 'copiedInline'],
     check: () => {
       for (const text of [inspector.modalReportTitle, inspector.reportRendered, inspector.reportRaw, inspector.reportCopy]) {
         expect(places.report, text).toContain(text);
       }
-      expect(liveRunPanelSource).toContain('<BattleReportModal');
       expect(contextDrawerSource).toContain('<BattleReportModal');
-      expect(liveRunPanelSource).not.toContain('<Modal');
     },
   },
 ];
 
-/** LiveRunPanel copy that does not move, and why. */
+/** Retired inspector copy, and why. */
 const notMigrated: Record<string, string> = {
   liveSectionAria: 'The Pro panel\'s own section label; the drawer and the dock have their own labels.',
   liveTitle: 'The Pro panel\'s own heading.',
@@ -394,31 +400,28 @@ const notMigrated: Record<string, string> = {
   noRuns: 'The workbench has no Build stage without a run; it stays on the blueprint.',
 };
 
-/** Pro-only controls that are not in the RFC list and stay in the Pro view. */
-const notMigratedFields = [
-  { field: 'Share Case', reason: 'Not in the RFC list of fields; the Pro view keeps it.', source: 'messages.transfer.liveRun.shareCase' },
-];
+// Original inspector and Battle Report message keys, captured before shell removal.
+const MIGRATED_INSPECTOR_KEYS = new Set([
+  'approve', 'avgDuration', 'battleReport', 'billingPerModel', 'billingTokens', 'billingTotalCost',
+  'callCount', 'copiedInline', 'decisionNote', 'estimatedTag', 'eventLogAria', 'eventLogTitle',
+  'liveSectionAria', 'liveTitle', 'modalReportTitle', 'modelRuntimeTitle', 'noEvents', 'noRuns',
+  'noTasks', 'originalNote', 'panelStageLabel', 'pauseRun', 'planningStageLabel', 'reconnecting',
+  'reject', 'reportCopy', 'reportRaw', 'reportRendered', 'resumeRun', 'runHistoryLabel',
+  'runHistoryOption', 'runStatuses', 'runSyncFailed', 'runSyncing', 'stageTimingTitle', 'startRealRun',
+  'taskDetailCounters', 'taskDetailDuration', 'taskDetailEvents', 'taskDetailFiles', 'taskDetailLastError',
+  'taskDetailModel', 'taskDetailNoEvents', 'taskDetailTitle', 'tasksAria', 'totalElapsed',
+]);
 
-describe('LiveRunPanel field inventory', () => {
+describe('workbench field inventory', () => {
   test.each(inventory)('$field -> $to', ({ check }) => check());
 
-  test('every messages.inspector key LiveRunPanel uses is migrated or listed with a reason', () => {
-    const source = liveRunPanelSource + reportModalSource;
-    const used = new Set([...source.matchAll(/messages\.inspector\.(\w+)/g)].map((match) => match[1]));
-    const migrated = new Set(inventory.flatMap((item) => item.keys));
-    expect(used.size).toBeGreaterThan(30);
-    const unaccounted = [...used].filter((key) => !migrated.has(key) && !Object.hasOwn(notMigrated, key));
-    expect(unaccounted).toEqual([]);
-    // The inventory names only keys the panel really uses, and no key is on both lists.
-    expect([...migrated, ...Object.keys(notMigrated)].filter((key) => !used.has(key))).toEqual([]);
-    expect([...migrated].filter((key) => Object.hasOwn(notMigrated, key))).toEqual([]);
-    for (const reason of Object.values(notMigrated)) expect(reason.length).toBeGreaterThan(10);
-  });
-
-  test('Share Case stays in the Pro view and is not in the workbench', () => {
-    for (const { source } of notMigratedFields) {
-      expect(liveRunPanelSource).toContain(source);
-      expect(contextDrawerSource).not.toContain(source);
+  test('accounts for all original inspector keys and exercises all 22 field groups', () => {
+    expect(new Set(inventory.map(({ field }) => field)).size).toBe(22);
+    const migrated = new Set(inventory.flatMap(({ keys }) => keys));
+    expect(new Set([...migrated, ...Object.keys(notMigrated)])).toEqual(MIGRATED_INSPECTOR_KEYS);
+    for (const [key, reason] of Object.entries(notMigrated)) {
+      expect(migrated.has(key)).toBe(false);
+      expect(reason.length).toBeGreaterThan(10);
     }
   });
 });

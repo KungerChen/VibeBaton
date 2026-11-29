@@ -4,10 +4,8 @@ import type {
   DoctorRoleResult,
   GraphTraceEvent,
   GraphValidationResult,
-  LiveRunSnapshot,
   NodeType,
   PresetItem,
-  RunListItem,
   Scenario,
   WorkflowGraph,
 } from '../types/graph';
@@ -30,9 +28,6 @@ export interface PlaybackBarProps {
   replayActive?: boolean;
   onToggleReplay?: () => void;
   onExitReplay?: () => void;
-  liveViewActive?: boolean;
-  liveRunId?: string | null;
-  onExitLiveView?: () => void;
   activeCaseId: string;
   activeCaseTitle: string;
   isCustomCaseActive: boolean;
@@ -83,21 +78,6 @@ export interface LabInspectorProps {
   onToast(msg: string, kind?: 'ok' | 'err'): void;
 }
 
-/** The retained LiveRunPanel imports this type by its original name until Milestone 5. */
-export interface RightInspectorProps extends Omit<LabInspectorProps, 'client'> {
-  client: BatonApiClient;
-  liveSnapshot?: LiveRunSnapshot | null;
-  recentRuns?: RunListItem[];
-  selectedRunId?: string | null;
-  runSynced?: boolean;
-  runSyncStatus?: 'synced' | 'loading' | 'error';
-  liveReconnecting?: boolean;
-  onSelectRunId?: (runId: string) => void;
-  onRefreshLiveRun?: () => Promise<void> | void;
-  onOpenStartRun?: () => void;
-  openBattleReportToken?: number;
-}
-
 export type NodeDoctorProps = {
   doctorTargets?: DoctorTargets;
   onDoctorResult(result: DoctorRoleResult, sequence: number, fallbackRole?: string): void;
@@ -108,7 +88,6 @@ export interface HeaderBarProps {
   version?: string;
   graphName: string;
   replayActive?: boolean;
-  liveViewActive?: boolean;
   inLab?: boolean;
   inbox?: ReactNode;
   onOpenLab?: () => void;

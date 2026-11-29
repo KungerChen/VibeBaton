@@ -53,8 +53,6 @@ describe('recipe export', () => {
         open: true,
         onClose: () => {},
         graph,
-        liveViewActive: false,
-        onSwitchToCaseExport: () => {},
         buildShareUrl: encode,
         onToast,
       }));
