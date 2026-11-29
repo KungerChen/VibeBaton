@@ -1207,3 +1207,26 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 隔离浏览器实测（临时演示仓 `s0`、`serve_isolated.py`、`stub_cli.py`、全新无头 Chrome profile，中英双语）：自动组队开关、手配后保存提醒、方案保存、恢复推荐后一键恢复上次手配专家及中文「下次自动组队」「事实与严谨性」均核验无误，控制台 0 报错；截图 4 张存于 `D:\Projects\VibeBaton-evidence\phase3\stage0\`。
 - 未验证：真实模型下的 CLI `--mode panel --no-auto-panel` 未跑付费调用；按约定暂未 `git push` 远端。
 - 交付：回退标签 `pre-stage0-20261129` 指向原 `main`（`2d13c13`）；快进更新本地 `main` 与 `dev`，`promote-seed` 同步 `.bootstrap-runner`。
+
+
+## 20261129-p3-m1-criterion-bindings
+
+- 时间：2026-11-29（本机时间）。目标及授权：现行 RFC《Studio Workbench, Phase 3》里程碑 1（已确认的验收条件绑定与诚实运行总结），对应验收标准 1、2、3、4、14。
+- 四厂商异构跨模型接力分工：
+  - `L1` 契约预检：**Claude Fable 5.2（`medium`）** 产出 M1 接口与 46 项红转绿清单。
+  - `L3` 先红单测与双语文案：首调 DSH 9 文件批量超时后，自动切换备选 **Gemini 4 Hydrogen（`high`）** 完成 3 个新 Python 测试文件、5 组 Vitest 测试扩充与 `messages.ts` 双语键位，确认先红（Python 7 失败 3 导入错误、Vitest 16 失败，`i18n.test.ts` 通过）。
+  - `L2` 并行实现与补齐：**OpenAI Codex · GPT-6.2 Sol（`max`）** 实现后端与修订链路透传，**OpenAI Codex · GPT-6.2 Astra（`xhigh`）** 实现前端组件与抽屉联动。
+  - `L1` 里程碑独立盲审：**Claude Opus 5.5（`medium`）** 两轮只读盲审。初审抓出重规划发车漏显绑定表与 RFC 快照读取缺字节上限 2 项阻塞问题；结合 L0 发现的运行级回执归属与 L2 自检发现的 `request-changes` 绑定透传一并修复后，二次盲审结果为 **PASS**。
+  - `L0` 核验与本地合入：**Gemini 4 Carbon（`medium`）** 逐行通读 diff、执行 3 处关键不变量变异抽检、跑全量四门禁与仓库外隔离无头 Chrome 端到端实测。
+- 改动：
+  - `src/vibebaton/schemas.py`、`prompts/l1_planner.md`：新增 `CriterionBinding` 与可选 `PlanDAG.criterion_bindings`，计划解析强制 `source="model_proposed"`、`confirmed=False`。
+  - `src/vibebaton/brainstorm.py`、`src/vibebaton/web_server.py`：新增 `POST /api/guided/propose-bindings`（走归一化 L0 模型路径，离线/失败返回空绑定且不拦发车）、`POST /api/runs/start` 与 `POST /api/runs/{id}/request-changes` 的 `criterion_bindings` 命令白名单校验及写入 `guided_launch_selection`、`POST /api/runs/{id}/criterion-bindings/confirm`（校验快照匹配与 RFC/计划门禁白名单，superseded 运行返回 409 `RUN_SUPERSEDED`）；RFC 快照读取限制在 `ARTIFACT_MAX_BYTES`（200,000 字节）以内。
+  - `src/vibebaton/evidence.py`：`derive_evidence` 按「已确认绑定（编号+原文双匹配）→ 字面引用」判定，新增 `bound_not_run` 中性态、改动文件反查任务 `file_tasks` 与未引用改动文件 `run_level_files`。
+  - `src/vibebaton/engine.py`、`src/vibebaton/report.py`、`web/src/i18n/liveEvents.ts`、`web/src/components/AttentionBanner.tsx`：无 `gate_receipt` 时终审总结写明未运行任何机械门禁，横幅、时间线与战报在中英文下一致呈现，旧运行总结原样保留。
+  - `web/src/api/client.ts`、`GuidedLaunchBar.tsx`、`GuidedBrainstormStep.tsx`、`EvidenceMatrix.tsx`、`GuidedSignOffPanel.tsx`、`GuidedWorkbench.tsx`：发车确认默认展开验收检查绑定表（可编辑、清空，修订发车保持可勾选）；证据矩阵展示已确认绑定、待确认提议按钮、非通过项勾选预填返工说明，以及点击改动文件弹出记录该改动的任务详情抽屉。
+- 验证（已验证，对应 AC 1、2、3、4、14）：
+  - 变异抽检：临时篡改 `schemas.py`（模型提议伪造为已确认）、`evidence.py`（跳过 `bound_not_run`）和 `EvidenceMatrix.tsx`（把 `bound_not_run` 当作 `receipt_passed`），单测均立即捕获失败（退出码 `1`）。
+  - 全量四门禁：Python 全量 1,146 项通过（跳过 6 项）；前端 `vitest` 83 文件 1,090 项通过；`tsc --noEmit` 零报错；生产 `npm run build` 成功。
+  - 隔离浏览器实测（临时演示仓 `m1`、`serve_isolated.py`、扩展替身 `stub_cli.py`、全新无头 Chrome，中英双语）：核验发车确认默认展开绑定表、模型提议未确认前不计通过、人工点击确认后生效转绿、未引用文件归入运行级改动文件、点击文件打开对应任务抽屉、勾选未通过条件预填返工备注、以及无门禁运行的横幅与战报中英文诚实总结，控制台 0 报错；截图 7 张存于 `D:\Projects\VibeBaton-evidence\phase3\m1\`。
+- 未验证：未对付费真实大模型跑在线绑定提议调用；按约定暂未推送远端。
+- 交付：回退标签 `pre-p3-m1-20261129` 指向合并前的 `main`（`fb7060f`）；快进更新本地 `main` 与 `dev`，`promote-seed` 同步 `.bootstrap-runner`。
