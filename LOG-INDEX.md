@@ -77,3 +77,8 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261129-p3-m3-lineage-time-machine | 2026-11-29 | Phase 3 里程碑 3：谱系时间机器（目标映射与行内禁用原因、回退预览、双栏不可变蓝图快照对比及单一确认回退） | [LOG.md](LOG.md#20261129-p3-m3-lineage-time-machine) | 已本地合并，未推送，待用户终验
 20261129-p3-m4-inbox-and-swimlanes | 2026-11-29 | Phase 3 里程碑 4：顶栏纯导航决策收件箱（`/api/inbox`）与底坞全事件模型接力泳道（`/api/runs/{id}/relay-timeline`） | [LOG.md](LOG.md#20261129-p3-m4-inbox-and-swimlanes) | 已本地合并，未推送，待用户终验
 20261129-p3-m5-journeys-and-cleanup | 2026-11-29 | Phase 3 里程碑 5：四条端到端放行旅程与三类时间机器回退实测、撤除 `studioMode`/`liveViewActive`/`LiveRunPanel` 旧壳及双语文档同步 | [LOG.md](LOG.md#20261129-p3-m5-journeys-and-cleanup) | 已本地合并，未推送，待用户终验
+
+20261129-rfc-studio-workbench-p4-draft | 2026-11-29 | 起草 Phase 4 RFC 草稿（字号与状态色令牌、统一设置中心、术语透视镜、键盘/触屏/窄屏走查；四个里程碑、十五条验收标准）；仓库里没有 Phase 4 记录，经用户确认起草 Phase 4；只写草稿，未换代 | [LOG.md](LOG.md#20261129-rfc-studio-workbench-p4-draft) | 草稿待用户审阅，未提交
+
+20261129-rfc-studio-workbench-p4 | 2026-11-29 | 新 RFC 立项：Studio Workbench Phase 4（字号与状态色令牌、统一设置中心、术语透视镜、键盘/触屏/窄屏走查）；Phase 3 RFC 归档；`AGENTS.md` 索引更新 | [LOG.md](LOG.md#20261129-rfc-studio-workbench-p4) | RFC 已立项，未施工，未提交
+20261129-stage0-p4-rfc-merge | 2026-11-29 | 阶段 0：提交 Phase 4 RFC 换代与 Phase 3 RFC 归档，本地快进合入 `main`/`dev` 作为 Phase 4 干净起点 | [LOG.md](LOG.md#20261129-stage0-p4-rfc-merge) | 已本地合并，未推送，待用户终验

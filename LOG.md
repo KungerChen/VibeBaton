@@ -1315,3 +1315,43 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - Step 5C 清理后复验：变异抽检全部捕获失败；Python 全量 1,164 项通过（跳过 6 项，含 `test_stdlib_only.py` 与 `test_win32_no_window.py`）；前端 `vitest` 93 文件 1,112 项通过（含 `oldShellRemoval.test.ts`、`liveRunPanelInventory.test.ts` 全部 22 组 46 键盘点与 `guidedLoop.test.ts`）；`tsc --noEmit` 零报错；生产 `npm run build` 成功；清理后生产包无头 Chrome 冒烟实测 0 报错；全部 14 张截图存于 `D:\Projects\VibeBaton-evidence\phase3\m5\`。
 - 未验证：真实付费在线多模型长跑（本轮浏览器验收按 RFC 使用隔离桩 CLI，跨模型自举由真实 Claude / Codex / Gemini 4 CLI 完成）；按约定暂未执行 `git push`。
 - 交付：回退标签 `pre-p3-m5-20261129` 指向合并前的 `main`（`4981740`）；快进更新本地 `main` 与 `dev`，`promote-seed` 同步 `.bootstrap-runner`。
+
+## 20261129-rfc-studio-workbench-p4-draft
+
+- 时间：2026-11-29（本机时间）。目标及授权：用户说"已完成 phase4，起草下一步的 RFC"。核对后发现仓库里没有 Phase 4 的任何记录（`main` 停在 Phase 3 里程碑 5 的 `eea03d4`，现行 RFC 仍是 Phase 3，LOG 和所有分支都没有 Phase 4 的立项或施工），向用户确认后，用户选择"起草 Phase 4"。本条只起草，不换代：没有改 `.baton/00_RFC.md`，没有归档 Phase 3 RFC，没有改 `AGENTS.md`，没有代码改动，没有提交。
+- 改动：新增 `docs/RFC_STUDIO_WORKBENCH_P4_DRAFT.md`（英文，五个固定章节、末尾四条验证命令的 bash 块和一节"仅作信息"的路线图）。标题《VibeBaton Studio Workbench, Phase 4: Tokens, Settings Centre and Term Lens》，四个里程碑、十五条验收标准：里程碑 1 字号与颜色令牌（标准 1 至 3）；里程碑 2 设置中心（标准 4 至 7）；里程碑 3 术语透视镜（标准 8 至 11）；里程碑 4 键盘、触屏、窄屏走查与文档同步（标准 12、13）；标准 14（控件去向清单）和 15（全部测试、类型检查、构建）贯穿各里程碑。
+- 范围依据：方案书第 6、7 节和第 9 节 Phase 4，以及 Phase 3 RFC 末尾路线图的 Phase 4 一行。
+- 写草稿前只读核对到的现状：样式表里约有 30 种 rem 字号和 2 种 px 字号，其中 10px、0.65rem、0.68rem 小于 11 px；字重有 400、500、600、650、700 五种；组件代码里另有约 80 处行内或工具类字号；`--primary` 是蓝色，与"进行中"的蓝色同色系；个人偏好现存于浏览器的 `vibebaton.theme`、`vibebaton.locale`、`vibebaton.soundEnabled`、`vibebaton.soundVolume`、`vibebaton.guided.typewriter` 等键；词条已有 `oneLiner`、`aliases`、`matchCase`，没有 `autoMatch`；服务端没有通知测试的路由，也没有录入 API Key 的路由。
+- 草稿里自行定下、需要用户过目的取舍：
+  - 方案书第 13 节的两项待定按建议写进了草稿：术语镜对新用户默认开，用户改过一次后记住；主按钮与选中态用中性的深色，不用状态色（现在的 `--primary` 是蓝色，会和"进行中"撞色）。
+  - 预算不做"仅本次运行"：方案书第 9 节写的是"预算拆成项目默认和仅本次运行"，但"不做单次运行的预算覆盖"是已拍板的决定，所以按方案书 7.5 的退路写：预算只有项目默认，发车卡显示继承值并链接到设置。
+  - 设置中心不录入也不显示 API Key 和 Webhook 地址，只按环境变量名显示"已设置 / 未设置"；方案书 7.5 把 API Key 列在供应方一栏，草稿收窄为只读状态，录入写进了 Non-Goals。
+  - 唯一的后端新增是 `POST /api/notifications/test`（经现有通知器发一次测试，逐通道返回结果，不返回地址或密钥），用来落实方案书里的"Webhook 测试"。其余约束同前：不改数据库结构、PlanDAG、会话文件格式、阶段枚举和 `baton.toml` 的格式。
+  - 个人偏好沿用现有的浏览器存储键，保证用户已保存的主题、语言、音效不丢。
+  - 术语镜的中文自动匹配只认审核过、至少三个字的别名；每屏上限 8 个沿用方案书的设计建议。旧的 `GlossaryTerm` 和 `findFirstOccurrences` 被替换并删除。
+  - 方案书 7.3 里"带边框的卡片只表示可操作对象"没有写成验收标准，因为没有可机械判定的口径；"每屏一个主按钮"写成了按阶段判定的标准。
+  - 新增一份"控件去向清单"测试，做法同 Phase 2 的 `LiveRunPanel` 清单：凡是搬进设置中心的控件逐项断言新位置，保证不丢功能。
+  - 路线图一节把二期四项按方案书 8.3 的顺序列出：`Ctrl+K`、隔夜晨报、硬指标熔断、会诊溯源完整版。
+- 验证：`rfc_checker.check_rfc_readiness` 评分 100，`safe_for_overnight` 为真，无缺失章节，无警告；`extract_verification_commands` 取到四条命令；`evidence.acceptance_criteria` 解析出 15 条。
+- 未验证：没有用真实规划模型对草稿做规划调用；上面的现状数字来自对 `web/src` 的文本检索，没有在浏览器里量过实际渲染字号；假设 8（触屏与窄屏下术语镜可用）要到里程碑 4 的走查才能核实，草稿写明走查用浏览器模拟，实机另报。工期没有估。
+- 状态：草稿待用户审阅。换代、提交、合并和推送都需要用户另行同意。
+
+## 20261129-rfc-studio-workbench-p4
+
+- 时间：2026-11-29（本机时间）。目标及授权：用户看过上一条的草稿后回复"确认并换代"。本条只换代文档，没有代码改动；提交、合并和推送没有授权，本条未提交。
+- 改动：
+  - 现行 RFC《Studio Workbench, Phase 3》原样归档到 `docs/RFC_STUDIO_WORKBENCH_P3.md`，开头加了一行归档说明，其余逐字节不变（已比对）。
+  - `.baton/00_RFC.md` 换成《VibeBaton Studio Workbench, Phase 4: Tokens, Settings Centre and Term Lens》，内容与上一条的草稿一致，只把换行统一成 CRLF。草稿文件 `docs/RFC_STUDIO_WORKBENCH_P4_DRAFT.md` 已删除，它是上一条新建的未跟踪文件。
+  - `AGENTS.md`：现行 RFC 的说明改为 Phase 4，"历史设计"里加上 Phase 3 RFC 的归档。
+- 决策：上一条列出的取舍用户没有提出修改，按草稿原样立项，其中包括方案书第 13 节的两项待定：术语镜对新用户默认开；主按钮与选中态用中性深色。
+- 验证：`rfc_checker.check_rfc_readiness` 对写入后的 `.baton/00_RFC.md` 评分 100，`safe_for_overnight` 为真，无缺失章节，无警告，取到四条验证命令，解析出 15 条验收标准；`tests.test_rfc_checker` 与 `tests.test_desktop_app` 共 46 项通过。没有重跑全量（本条没有代码改动）。
+- 未验证：没有用真实规划模型对这份 RFC 做规划调用；工期没有估。
+- 状态：RFC 已立项，未施工，未提交。
+
+
+## 20261129-stage0-p4-rfc-merge
+
+- 时间：2026-11-29（本机时间）。目标及授权：用户要求接续上一轮会话（`0b8a9dd7-538c-4166-8bfe-262d7dd3755b`）的工作，读取 Phase 4 RFC 并沿用与 Phase 3 一致的四厂商异构接力与六步自检工作流。本条完成阶段 0 基线对齐：把 Phase 3 已推送远端的收尾落账与 Phase 4 RFC 换代文档提交并快进合入本地 `main` / `dev`。
+- 改动：无业务代码改动；仅提交 `.baton/00_RFC.md`（Phase 4 正式立项）、`docs/RFC_STUDIO_WORKBENCH_P3.md`（Phase 3 原样归档）、`AGENTS.md` 索引更新，以及 `LOG.md`、`LOG-INDEX.md`。本地保留文件（`.baton/baton.toml`、`.baton/guided/`、`HANDOFF_PHASE2.md`）保持原样未触碰。
+- 验证：`rfc_checker.check_rfc_readiness` 评分 100、`safe_for_overnight = True`、提取 4 条门禁命令与 15 条验收标准；`docs/RFC_STUDIO_WORKBENCH_P3.md` 逐字节包含原 `HEAD:.baton/00_RFC.md`；`tests.test_rfc_checker` 与 `tests.test_desktop_app` 共 46 项通过。
+- 交付：回退标签 `pre-p4-rfc-20261129` 指向 `eea03d4`；提交分支 `docs/rfc-studio-workbench-p4` 并快进更新本地 `main` 与 `dev`，暂不推送远端。
