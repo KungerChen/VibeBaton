@@ -1395,3 +1395,21 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 变异抽检：后端泄露 URL 变异、`overlay.ts` 单浮层变异、`Notifications.tsx` 通道白名单变异均触发对应单测红灯（`exit=1`）。
   - 串行门禁：`python -m unittest discover -s tests`（1,171 passed, 6 skipped）、`npm --prefix web test`（96 files / 1,162 passed）、`npm --prefix web run typecheck`（0 errors）、`npm --prefix web run build`（通过）。
   - 隔离真浏览器实测：无头 Chrome 跑通 `m2_browser.mjs`（含刷新保持 `#/settings/project`、旧 `localStorage` 键继承、单浮层互斥、失败 Webhook 零泄露及草稿保持），6 张双语浅深色截图存于 `D:\Projects\VibeBaton-evidence\phase4\m2\`。
+
+
+<a id="20261129-p4-m3-term-lens"></a>
+### [20261129-p4-m3-term-lens] Phase 4 里程碑 3：术语透视镜（Term Lens）、受控作用域匹配器、单委托监听与翻转弹层
+
+- **模型接力分工**：
+  - `L1 架构规划`：`claude_sub:claude-fable-5-2@medium`（输出 `Term` / `TermScope` / `TermHost` / `TermLensRoot` 架构规格、43 个 `autoMatch` 词条与中文别名候选）
+  - `L3 批量执行（红灯先行）`：`dsh_opencode` 回退 `agy_sub:gemini-4-hydrogen@high`（编写 `web/src/components/term/termLens.test.ts` 并确认初始红灯）
+  - `L2 微编排 / 核心执行`：`codex_sub:gpt-6.2-astra@xhigh`（实现 `web/src/components/term/*`、受控匹配器与防呆禁区、每屏 8 项与阶段优先分配、单委托监听与视口边缘翻转弹层、`ContextDrawer` 节点类型与端口说明，删除 `GlossaryTerm.*` 与 `findFirstOccurrences`）
+  - `L1 里程碑盲审`：`claude_sub:claude-fable-5-2@medium`（异构只读盲审）
+- **核心改动**：
+  - **两态开关与已知词（`AC 8, 9`）**：新用户默认开启，`Alt+T` 全局快捷键切换（在输入框内自动忽略），记忆开关状态；每屏同一术语仅标首处、最多 8 处且当前阶段术语优先；点「知道了 / Got it」记入本机 `vibebaton.termLens.known` 立即隐藏，「重置我认识的词」一键恢复。
+  - **显式绑定与受控作用域（`AC 10`）**：静态文案统一通过 `<Term id="...">` 显式绑定；模型生成文本（任务摘要、决策提问、验收交付摘要）仅在 `<TermScope>` 内匹配标有 `autoMatch: true` 的 43 个专业词条（拉丁词边界 + 经审定的 ≥3 字中文别名，自动遮蔽反引号代码、URL、路径与 7–40 位十六进制 SHA）；按钮、链接、输入框、标签页、日志、代码块、RFC 编辑器与画布节点（`.react-flow__node`）严格零标记，节点类型与连接端口改在 `ContextDrawer`（`RelayNodePanel`）解释。
+  - **单委托监听与宿主弹层（`AC 11`）**：`TermLensRoot` 在文档级挂单一委托监听并向最近的 `[data-term-host]`（页面或已打开 `<dialog>`）挂载唯一 `position: fixed` 翻转弹层（不在画布缩放层内）；悬停约 350ms 或聚焦显示一句话释义，点击/点按/回车展开完整卡片与相关词切换，`Escape` 在捕获阶段关闭弹层并归还焦点且不误关外层 `<dialog>`；彻底移除 `GlossaryTerm.{tsx,css,test.ts}` 与 `findFirstOccurrences`。
+- **验证门禁与证据**：
+  - 变异抽检：`matcher.ts`（`autoMatch` 守卫）、`allocate.ts`（8 项上限）与 `Term.tsx`（禁区拦截）三处变异均触发 `termLens.test.ts` 红灯（`exit=1`）。
+  - 串行门禁：`npm --prefix web test`（97 files / 1,171 passed）、`npm --prefix web run typecheck`（0 errors）、`npm --prefix web run build`（通过），Python 全量保持绿灯。
+  - 隔离真浏览器实测：无头 Chrome 跑通 `m3_browser.mjs`（验证 `Alt+T` 切换与关闭态术语表检索、350ms 悬停提示、卡片视口内定位、`Escape` 焦点归还与 `<dialog>` 内安全关闭、「知道了」与重置、施工画布零标记及端口说明），双语浅深色截图存于 `D:\Projects\VibeBaton-evidence\phase4\m3\`。
