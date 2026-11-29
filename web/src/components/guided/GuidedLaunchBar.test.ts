@@ -4,7 +4,8 @@ import { describe, expect, test, vi } from 'vitest';
 import type { GuidedSession, ModelCatalogEntry, RecommendedLineup, WorkflowRecommendation } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import {
-  flowLine, GuidedLaunchBar, launchConfirmation, mergeTeamRows, panelistRows, panelToggleState, recommendationHeadline,
+  assignPanelist, flowLine, GuidedLaunchBar, launchConfirmation, mergeTeamRows, panelEffort, panelistRows,
+  panelistsShareOneModel, panelToggleState, recommendationHeadline,
   recommendationReasons, requestFlow, rfcTitle, teamRows, type GuidedLaunchBarProps,
 } from './GuidedLaunchBar';
 import { initialWorkflow, isStaleRecommendation, launchRequest, refreshedRecommendation } from './GuidedBrainstormStep';
@@ -320,6 +321,75 @@ describe('panel specialists', () => {
     const zh = MESSAGES.zh.guided.m3.recommendation;
     expect(panelistRows(panelists, BUILTIN_MODEL_CATALOG, 'zh', MESSAGES.zh.guided.m3).map((row) => row.roleLabel))
       .toEqual([zh.panelPerspectives['UX & Copy'], 'Licensing']);
+  });
+});
+
+describe('specialists the user chooses', () => {
+  const planned = [
+    { id: 'ux_copy', perspective: 'UX & Copy', provider: 'claude_sub', model: 'claude-opus-5-5@medium' },
+    { id: 'visual_structure', perspective: 'Visual & Structure', provider: 'codex_sub', model: 'gpt-6.2-sol@medium' },
+    { id: 'source_safety', perspective: 'Source & Safety', provider: 'codex_sub', model: 'gpt-6.2-astra@medium' },
+  ];
+  const panelProps = (overrides: Partial<GuidedLaunchBarProps> = {}) => props({
+    mode: 'panel', panelFailure: null, providers: ['claude_sub', 'codex_sub', 'dsh_opencode'],
+    recommendation: { ...recommendation, panelists: planned, panel_ranking_as_of: '2026-11-23' },
+    onPanelistsChange: vi.fn(), ...overrides,
+  });
+
+  test('effort is medium, else the next level up, else the nearest below', () => {
+    const order = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+    expect(panelEffort(['low', 'medium', 'high'], order)).toBe('medium');
+    expect(panelEffort(['low', 'high', 'max'], order)).toBe('high');
+    expect(panelEffort(['minimal', 'low'], order)).toBe('low');
+    expect(panelEffort([], order)).toBe('');
+  });
+
+  test('another tool takes its first model and an effort it accepts; the others are untouched', () => {
+    const next = assignPanelist(planned, 'ux_copy', { provider: 'dsh_opencode' }, BUILTIN_MODEL_CATALOG);
+    expect(next[0]).toEqual({ ...planned[0], provider: 'dsh_opencode', model: 'deepseek-v4.1-flash@high' });
+    expect(next.slice(1)).toEqual(planned.slice(1));
+    expect(assignPanelist(planned, 'ux_copy', { model: 'claude-fable-5-2' }, BUILTIN_MODEL_CATALOG)[0].model)
+      .toBe('claude-fable-5-2@medium');
+    expect(assignPanelist(planned, 'ux_copy', { effort: 'high' }, BUILTIN_MODEL_CATALOG)[0].model)
+      .toBe('claude-opus-5-5@high');
+  });
+
+  test('all on one model is told apart from two sharing one', () => {
+    const opus = { provider: 'claude_sub', model: 'claude-opus-5-5@high' };
+    expect(panelistsShareOneModel(planned)).toBe(false);
+    expect(panelistsShareOneModel([planned[0], { ...planned[1], ...opus }, planned[2]])).toBe(false);
+    expect(panelistsShareOneModel(planned.map((member) => ({ ...member, ...opus, model: 'claude-opus-5-5@low' })))).toBe(true);
+  });
+
+  test('the editor is offered for a checked panel and names the source of the list', () => {
+    const html = renderToStaticMarkup(createElement(GuidedLaunchBar, panelProps()));
+    expect(html).toContain(copy.panelEdit);
+    expect(html).toContain('Picked by Arena leaderboard ranks as of 2026-11-23');
+    expect(html).not.toContain(copy.panelCustom);
+    expect(html).not.toContain(copy.panelReset);
+    expect(renderToStaticMarkup(createElement(GuidedLaunchBar, panelProps({ mode: 'overnight' })))).not.toContain(copy.panelEdit);
+    expect(renderToStaticMarkup(createElement(GuidedLaunchBar, panelProps({ onPanelistsChange: undefined }))))
+      .not.toContain(copy.panelEdit);
+  });
+
+  test('chosen specialists replace the recommended ones on the card, with a way back', () => {
+    const chosen = assignPanelist(planned, 'ux_copy', { provider: 'dsh_opencode' }, BUILTIN_MODEL_CATALOG);
+    const html = renderToStaticMarkup(createElement(GuidedLaunchBar, panelProps({ panelists: chosen })));
+    const flash = BUILTIN_MODEL_CATALOG.models.find((entry) => entry.id === 'deepseek-v4.1-flash')!.label;
+    expect(/guided-launch-bar__confirm-team">(.*?)<\/ul>/.exec(html)![1]).toContain(`UX &amp; Copy: DSH · ${flash}`);
+    expect(html).toContain(copy.panelCustom);
+    expect(html).not.toContain('Picked by Arena');
+    expect(html).toContain(copy.panelReset);
+    expect(html).not.toContain(copy.panelSameModel);
+    const same = planned.map((member) => ({ ...member, provider: 'claude_sub', model: 'claude-opus-5-5@medium' }));
+    expect(renderToStaticMarkup(createElement(GuidedLaunchBar, panelProps({ panelists: same })))).toContain(copy.panelSameModel);
+  });
+
+  test('the request carries the chosen specialists only for a panel run', () => {
+    const chosenLineup = { roles: lineup.roles, model_overrides: lineup.model_overrides!, size: 'medium' as const };
+    expect(launchRequest('# RFC', chosenLineup, 'panel', null, true, recommendation, planned).panelists).toEqual(planned);
+    expect(launchRequest('# RFC', chosenLineup, 'panel', null, true, recommendation)).not.toHaveProperty('panelists');
+    expect(launchRequest('# RFC', chosenLineup, 'overnight', null, true, recommendation, planned)).not.toHaveProperty('panelists');
   });
 });
 

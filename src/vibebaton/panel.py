@@ -328,6 +328,8 @@ SHIPPED_DEFAULT_MEMBERS: tuple[tuple[str, str, str, str], ...] = (
     ("source_safety", "Source & Safety", "codex_sub", "gpt-6.2-sol@max"),
 )
 PANEL_NEEDS_TWO_MODELS = "panel_needs_two_models"
+PANEL_CUSTOM_UNAVAILABLE = "panel_custom_unavailable"
+PANEL_CUSTOM_SAME_MODEL = "panel_custom_same_model"
 _UNRANKED = 10**6
 
 
@@ -474,3 +476,49 @@ def panel_settings_from_plan(base: PanelSettings, plan: Any) -> PanelSettings | 
         return None
     return replace(base, enabled=True, synthesizer_provider=synthesizer[0], synthesizer_model=synthesizer[1],
                    members=members)
+
+
+def customize_panel_plan(
+    plan: Mapping[str, Any],
+    choices: Any,
+    ready_providers: Sequence[str],
+    models: Sequence[ModelCatalogEntry],
+) -> tuple[dict[str, Any] | None, str | None]:
+    """``plan`` with the specialists the user chose for this run: ``(plan, error)``.
+
+    ``choices`` names every specialist of ``plan`` once as ``{"id", "provider", "model"}``; the perspectives,
+    prompts and synthesizer stay as planned. A choice must be a ready provider with a catalog model it
+    offers (and an effort that tool takes), else ``PANEL_CUSTOM_UNAVAILABLE``; the specialists must not all
+    be the same model, else ``PANEL_CUSTOM_SAME_MODEL``. A malformed ``choices`` raises ``ValueError``.
+    """
+    if not isinstance(choices, list) or not all(
+        isinstance(choice, dict) and all(isinstance(choice.get(key), str) for key in ("id", "provider", "model"))
+        for choice in choices
+    ):
+        raise ValueError("panelists must be a list of {id, provider, model}")
+    chosen = {choice["id"]: (choice["provider"], choice["model"].strip()) for choice in choices}
+    members = plan["members"]
+    if len(chosen) != len(choices) or set(chosen) != {member["id"] for member in members}:
+        raise ValueError("panelists must name each specialist of this panel once")
+    catalog = {entry["id"]: entry for entry in models}
+    for provider, spec in chosen.values():
+        model_id, _, effort = spec.partition("@")
+        entry = catalog.get(model_id)
+        if (provider not in ready_providers or entry is None or provider not in entry["providers"]
+                or (effort and effort not in allowed_efforts(entry, provider))):
+            return None, PANEL_CUSTOM_UNAVAILABLE
+    if len(members) > 1 and len({spec.partition("@")[0] for _, spec in chosen.values()}) < 2:
+        return None, PANEL_CUSTOM_SAME_MODEL
+    targets = list(dict.fromkeys(chosen[member["id"]] for member in members))
+    return {
+        **plan, "source": "custom", "ranking_as_of": None,
+        "members": [
+            {
+                **member, "provider": chosen[member["id"]][0], "model": chosen[member["id"]][1],
+                # A specialist that fails falls back to the other choices.
+                "fallback": [{"provider": provider, "model": spec} for provider, spec in targets
+                             if (provider, spec) != chosen[member["id"]]],
+            }
+            for member in members
+        ],
+    }, None

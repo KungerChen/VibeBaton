@@ -155,6 +155,51 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertNotIn("claude_sub", used)
         self.assertEqual(len(panel["members"]), 3)
 
+    def _planned_specialists(self) -> list[dict]:
+        snapshot = build_readiness_snapshot(self.repo, self.server.loader.current, self.credentials_path)
+        return [dict(member) for member in snapshot.panel_members]
+
+    def _recorded_panel(self, run_id: str) -> dict:
+        recorded = [json.loads(e["payload_json"]) for e in self.store.get_events(run_id, limit=-1)
+                    if e["kind"] == "guided_launch_selection"]
+        return recorded[-1]["panel"]
+
+    def test_a_panel_launch_records_the_specialists_the_user_chose(self) -> None:
+        planned = self._planned_specialists()
+        self.assertEqual(len(planned), 3)
+        # The second specialist takes the first one's tool and model; the third stays as planned.
+        chosen = [planned[0], {**planned[1], "provider": planned[0]["provider"], "model": planned[0]["model"]}, planned[2]]
+        status, body = self._post("/api/runs/start", {"mode": "panel", "rfc_markdown": self.RFC, "panelists": chosen})
+        self.assertEqual(status, 201, body)
+        panel = self._recorded_panel(body["run_id"])
+        self.assertEqual(panel["source"], "custom")
+        self.assertEqual([(m["id"], m["provider"], m["model"]) for m in panel["members"]],
+                         [(m["id"], m["provider"], m["model"]) for m in chosen])
+        self.assertEqual([m["perspective"] for m in panel["members"]], [m["perspective"] for m in planned])
+        # A revision keeps them.
+        self.settle(body["run_id"])
+        status, revised = self._post(f"/api/runs/{body['run_id']}/request-changes", {"note": "Make it shorter."})
+        self.assertEqual(status, 200, revised)
+        self.assertEqual(self._recorded_panel(revised["revision_run_id"]), panel)
+
+    def test_specialists_that_are_all_one_model_or_cannot_run_create_nothing(self) -> None:
+        planned = self._planned_specialists()
+        same = [{**member, "provider": planned[0]["provider"], "model": planned[0]["model"]} for member in planned]
+        unknown = [planned[0], planned[1], {**planned[2], "model": "no-such-model"}]
+        for chosen, code in ((same, "panel_custom_same_model"), (unknown, "panel_custom_unavailable")):
+            status, body = self._post("/api/runs/start", {"mode": "panel", "rfc_markdown": self.RFC, "panelists": chosen})
+            self.assertEqual(status, 409, body)
+            self.assertEqual(body["codes"], [code])
+            # The panel itself can still run, so no other arrangement is suggested.
+            self.assertNotIn("fallback", body)
+        for payload in ({"mode": "panel", "panelists": planned[:2]}, {"mode": "panel", "panelists": "ux_copy"},
+                        {"mode": "overnight", "panelists": planned}):
+            status, body = self._post("/api/runs/start", {"rfc_markdown": self.RFC, **payload})
+            self.assertEqual(status, 400, body)
+        self.assertEqual(self.store.list_runs(), [])
+        self.assertEqual(self.spawn_calls, [])
+        self.assertFalse((self.repo / ".baton" / "ui_rfcs").exists())
+
     def test_custom_cli_panel_uses_a_real_local_provider_probe(self) -> None:
         config_path = self.repo / ".baton" / "custom-config.json"
         config_path.write_text(json.dumps({

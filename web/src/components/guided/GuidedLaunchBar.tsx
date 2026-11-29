@@ -67,6 +67,37 @@ export function panelistRows(panelists: readonly PanelSpecialist[], catalog: Cat
   }));
 }
 
+/** Medium when the tool offers it, else the nearest level above it, else the nearest below (`panel.panel_effort`). */
+export function panelEffort(allowed: readonly string[], order: readonly string[]): string {
+  const known = allowed.filter((id) => order.includes(id)).sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  const middle = order.indexOf('medium');
+  return known.find((id) => order.indexOf(id) >= middle) ?? known[known.length - 1] ?? '';
+}
+
+/**
+ * One specialist moved to another tool, model or effort. A tool that does not offer the current model takes
+ * its first one; an effort the new choice does not take is replaced by the panel's rule.
+ */
+export function assignPanelist(panelists: readonly PanelSpecialist[], id: string,
+  change: { provider?: string; model?: string; effort?: string }, catalog: Catalog): PanelSpecialist[] {
+  return panelists.map((member) => {
+    if (member.id !== id) return member;
+    const current = parseRoleSpec(`${member.provider}:${member.model}`, member.provider);
+    const provider = change.provider ?? member.provider;
+    const models = modelsForProvider(catalog.models, provider);
+    const model = change.model ?? (models.some((entry) => entry.id === current.model) ? current.model : models[0]?.id ?? '');
+    const allowed = effortOptionsFor(models.find((entry) => entry.id === model), provider, catalog.efforts).map((option) => option.id);
+    const wanted = change.effort ?? current.effort;
+    const effort = allowed.includes(wanted) ? wanted : panelEffort(allowed, catalog.efforts.map((option) => option.id));
+    return { ...member, provider, model: effort ? `${model}@${effort}` : model };
+  });
+}
+
+/** Every specialist on the same model (whatever the tool or effort): the server refuses such a panel. */
+export function panelistsShareOneModel(panelists: readonly PanelSpecialist[]): boolean {
+  return panelists.length > 1 && new Set(panelists.map((member) => member.model.split('@')[0])).size < 2;
+}
+
 /** The only roles a lean run calls: one reviews the milestone, one builds (`engine._lean_flow_plan`). */
 const LEAN_FLOW_ROLES = ['milestone_reviewer', 'critical_executor'];
 
@@ -225,6 +256,10 @@ export interface GuidedLaunchBarProps {
   showSwitch: boolean;
   /** A real panel preflight failure, if one was reported by the server. */
   panelFailure?: string | null;
+  /** The specialists the user chose for this run; absent while the recommended ones are used. */
+  panelists?: readonly PanelSpecialist[] | null;
+  /** Given while the specialists may be changed; null goes back to the recommended ones. */
+  onPanelistsChange?(panelists: PanelSpecialist[] | null): void;
   providers: readonly string[];
   catalog: Catalog;
   profiles: readonly SavedLineupProfile[];
@@ -255,7 +290,7 @@ export interface GuidedLaunchBarProps {
 
 /** The parent owns API calls, readiness, persisted choices, and launch idempotency. */
 export function GuidedLaunchBar({
-  recommendation, lineup, mode, previousSize, showSwitch, panelFailure, providers, catalog,
+  recommendation, lineup, mode, previousSize, showSwitch, panelFailure, panelists, onPanelistsChange, providers, catalog,
   profiles, pending, disabled, locked = false, profileError, onLineupChange, onModeChange,
   onSwitch, onDismissSwitch, onSaveProfile, onDeleteProfile, onLaunch,
   flow, leanFlow, leanTeam = false, confirmation, onConfirm, onCancelConfirm, onOpenBudget,
@@ -274,6 +309,10 @@ export function GuidedLaunchBar({
   const rows = mergeTeamRows(teamRows(shown, catalog, locale, copy.lineup.defaultModel), locale === 'zh' ? '、' : ', ');
   const panel = panelToggleState(panelFailure, controlsDisabled);
   const choices = [...new Set([...providers, ...Object.values(lineup.roles)])];
+  const specialists = panelists ?? recommendation.panelists ?? [];
+  // A specialist needs a named model, so only tools the catalog lists models for can be chosen.
+  const panelChoices = [...new Set([...providers, ...specialists.map((member) => member.provider)])]
+    .filter((choice) => modelsForProvider(catalog.models, choice).length > 0);
   const thisRunOnly = <span className="guided-launch-bar__scope">{copy.launch.thisRunOnly}</span>;
 
   // The card appears once the blueprint is first ready; bring it into view.
@@ -441,17 +480,65 @@ export function GuidedLaunchBar({
             {thisRunOnly}
           </label>
           <p id={panelHelp} className="guided-launch-bar__panel-help">{copy.recommendation.panelHelp}</p>
-          {mode === 'panel' && recommendation.panelists?.length ? (
+          {mode === 'panel' && specialists.length ? (
             <div className="guided-launch-bar__panel-help">
               {copy.recommendation.panelMembers}
               <ul className="guided-launch-bar__confirm-team">
-                {panelistRows(recommendation.panelists, catalog, locale, copy).map((row) => (
+                {panelistRows(specialists, catalog, locale, copy).map((row) => (
                   <li key={row.role}>{row.roleLabel}: {[row.tool, row.model, row.effort].filter(Boolean).join(' · ')}</li>
                 ))}
               </ul>
-              {recommendation.panel_ranking_as_of
+              {panelists ? copy.recommendation.panelCustom : recommendation.panel_ranking_as_of
                 ? fill(copy.recommendation.panelRanking, { date: recommendation.panel_ranking_as_of }) : null}
             </div>
+          ) : null}
+          {mode === 'panel' && specialists.length && onPanelistsChange ? (
+            <details className="guided-launch-bar__drawer guided-launch-bar__panel-editor">
+              <summary>{copy.recommendation.panelEdit}{thisRunOnly}</summary>
+              <p className="guided-launch-bar__drawer-note">{copy.recommendation.panelEditNote}</p>
+              {specialists.map((member) => {
+                const parsed = parseRoleSpec(`${member.provider}:${member.model}`, member.provider);
+                const models = modelsForProvider(catalog.models, member.provider);
+                const efforts = effortOptionsFor(models.find((entry) => entry.id === parsed.model), member.provider, catalog.efforts);
+                const label = copy.recommendation.panelPerspectives[member.perspective] ?? member.perspective;
+                const change = (next: { provider?: string; model?: string; effort?: string }) =>
+                  onPanelistsChange(assignPanelist(specialists, member.id, next, catalog));
+                return (
+                  <fieldset key={member.id} disabled={controlsDisabled} className="guided-launch-bar__role" aria-label={label}>
+                    <span className="guided-launch-bar__role-name">{label}</span>
+                    <label>{copy.lineup.provider}
+                      <select className="guided-setup__input" value={member.provider}
+                        onChange={(event) => change({ provider: event.currentTarget.value })}>
+                        {panelChoices.map((choice) => <option key={choice} value={choice}>{formatProviderDisplay(choice)}</option>)}
+                      </select>
+                    </label>
+                    <label>{copy.lineup.model}
+                      <select className="guided-setup__input" value={parsed.model}
+                        onChange={(event) => change({ model: event.currentTarget.value })}>
+                        {models.some((entry) => entry.id === parsed.model) ? null : <option value={parsed.model}>{parsed.model}</option>}
+                        {models.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+                      </select>
+                    </label>
+                    {efforts.length ? (
+                      <label>{copy.lineup.effort}
+                        <select className="guided-setup__input" value={parsed.effort}
+                          onChange={(event) => change({ effort: event.currentTarget.value })}>
+                          {efforts.some((effort) => effort.id === parsed.effort) ? null : <option value={parsed.effort}>{parsed.effort || '—'}</option>}
+                          {efforts.map((effort) => <option key={effort.id} value={effort.id}>{effort.label}</option>)}
+                        </select>
+                      </label>
+                    ) : <p className="guided-launch-bar__effort-none">{setup.effortUnsupported}</p>}
+                  </fieldset>
+                );
+              })}
+              {panelistsShareOneModel(specialists) ? (
+                <p role="alert" className="guided-launch-bar__panel-hint">{copy.recommendation.panelSameModel}</p>
+              ) : null}
+              {panelists ? (
+                <button type="button" className="guided-setup__button" disabled={controlsDisabled}
+                  onClick={() => onPanelistsChange(null)}>{copy.recommendation.panelReset}</button>
+              ) : null}
+            </details>
           ) : null}
           {panel.reason ? (
             <p id={panelHint} className="guided-launch-bar__panel-hint">

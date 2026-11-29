@@ -12,6 +12,7 @@ import {
   type GuidedSession,
   type L0ModelsResult,
   type ModelCatalogResponse,
+  type PanelSpecialist,
   type ProjectSize,
   type RecommendedLineup,
   type SavedLineupProfile,
@@ -28,7 +29,7 @@ import { RfcStep, useRfcDraft } from '../inspector/wizard/RfcStep';
 import { localizeGuidedError } from './guidedErrors';
 import scenarioList from './brainstormScenarios.json';
 import { MarkdownView } from '../ui/MarkdownView';
-import { flowLine, GuidedLaunchBar, launchConfirmation, requestFlow } from './GuidedLaunchBar';
+import { flowLine, GuidedLaunchBar, launchConfirmation, panelistsShareOneModel, requestFlow } from './GuidedLaunchBar';
 import { BUILTIN_MODEL_CATALOG, matchSavedProfile } from './GuidedSetupStep';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
 import { useGuidedSession, type GuidedSessionApi, type GuidedSessionState } from './useGuidedSession';
@@ -400,6 +401,8 @@ export interface LaunchRequest {
   preset: string | null;
   /** Present only when this run would otherwise use the lean flow. */
   lean_flow?: false;
+  /** Present only when the user chose the panel's specialists for this run. */
+  panelists?: PanelSpecialist[];
 }
 export type LaunchPayload = LaunchRequest & { launch_request_id: string };
 
@@ -423,8 +426,10 @@ export function refreshedRecommendation(current: WorkflowRecommendation | null,
 
 /** The request for the current choices: `lean_flow: false` only when the switch is off and the run would be lean. */
 export function launchRequest(rfcMarkdown: string, lineup: WorkflowLineup, mode: WorkflowMode, preset: string | null,
-  leanFlow: boolean, recommendation: Pick<WorkflowRecommendation, 'size' | 'flow'> | null): LaunchRequest {
-  const request: LaunchRequest = { rfc_markdown: rfcMarkdown, mode, lineup, preset };
+  leanFlow: boolean, recommendation: Pick<WorkflowRecommendation, 'size' | 'flow'> | null,
+  panelists: PanelSpecialist[] | null = null): LaunchRequest {
+  const request: LaunchRequest = { rfc_markdown: rfcMarkdown, mode, lineup, preset,
+    ...(mode === 'panel' && panelists ? { panelists } : {}) };
   return !leanFlow && requestFlow(request, recommendation)?.flow === 'lean' ? { ...request, lean_flow: false } : request;
 }
 
@@ -635,6 +640,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const [revisionPending, setRevisionPending] = useState(false);
   const revisionPrior = useRef('');
   const [pendingLaunch, setPendingLaunch] = useState<LaunchPayload | null>(null);
+  /** The panel's specialists as the user changed them for this run; kept only while this page stays open. */
+  const [customPanelists, setCustomPanelists] = useState<PanelSpecialist[] | null>(null);
   // The fast lane: the RFC is pasted instead of drafted in the chat (not offered while revising a run).
   const [entry, setEntry] = useState<'chat' | 'paste'>('chat');
   const pasteOffered = !hasReplanParent(session);
@@ -766,12 +773,13 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   };
   // The launch sends exactly this request (or the saved pending one), and the card and its confirmation show it.
   const request = pendingLaunch ?? launchRequest(pasting ? rfc.markdown : turn?.rfc_markdown ?? '', chosen, mode, preset,
-    leanFlow, activeRecommendation);
+    leanFlow, activeRecommendation, customPanelists);
   const flow = revisionLaunch ? 'inherited' : requestFlow(request, activeRecommendation);
   const launchable = (pasting
     ? !!rfc.markdown.trim() && !!rfc.readiness && pastedCurrent
     : canLaunch(card) && !!recommendation && !typing && !revisionPending && !retryError && !replanLaunchBlocked)
-    && selectedLineup.ready && !busy && sessionReady && flow !== null && !launchBlock;
+    && selectedLineup.ready && !busy && sessionReady && flow !== null && !launchBlock
+    && !(request.panelists && panelistsShareOneModel(request.panelists));
   // The fast lane asks for a recommendation once its text is checked; a chat recommendation saved before
   // flows were reported is asked for again, so a flow on the card is never a guess.
   const recommendFor = pasting ? (rfc.readiness ? rfc.markdown : null)
@@ -1324,6 +1332,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
         {shownRecommendation ? (
           <GuidedLaunchBar recommendation={shownRecommendation} lineup={selectedLineup} mode={mode}
             previousSize={previousSize} showSwitch={showSwitch} panelFailure={panelError}
+            panelists={request.panelists} onPanelistsChange={setCustomPanelists}
             providers={[...new Set(models.models.map((model) => model.provider))]} catalog={catalog} profiles={profiles}
             pending={busyAction === 'launch'} disabled={!launchable && !pendingLaunch}
             locked={!!pendingLaunch || (allowReplanLaunch && hasReplanParent(session))}

@@ -46,6 +46,7 @@ from .config import (
 from .db import ActiveRunError, RunTerminalError, StateStore
 from .engine import OrchestrationEngine, StopRunTimeoutError
 from .gates import run_gate_suite
+from .panel import customize_panel_plan
 from .git_ops import (
     GitError,
     _attach_shared_node_modules,
@@ -2378,8 +2379,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _BadRequest("lineup model overrides must match their role providers")
         return {**deepcopy(value), **effective}
 
-    def _preflight(self, mode: str, lineup: dict[str, Any] | None = None) -> dict[str, Any] | None:
-        """Refuse a launch that cannot run; for a panel launch, return the panel it will run with."""
+    def _preflight(self, mode: str, lineup: dict[str, Any] | None = None,
+                   panelists: Any = None) -> dict[str, Any] | None:
+        """Refuse a launch that cannot run; for a panel launch, return the panel it will run with.
+
+        ``panelists`` are the specialists the user chose for this run in place of the planned ones.
+        """
         # Legacy non-panel launches have no provider selection to check. A selected
         # lineup and every panel launch require a fresh host/credential snapshot.
         snapshot = self._readiness() if mode == "panel" or lineup is not None else ReadinessSnapshot(())
@@ -2395,7 +2400,31 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 details["effort_changes"] = list(exc.effort_changes)
                 details["suggested_lineup"] = exc.suggested_lineup
             raise _LineageError("LAUNCH_PREFLIGHT", str(exc), **details) from exc
-        return snapshot.panel_plan if mode == "panel" else None
+        if mode != "panel":
+            return None
+        if panelists is None or snapshot.panel_plan is None:
+            return snapshot.panel_plan
+        cache = _model_catalog_cache_path(self.server.credentials_path)
+        models = model_catalog.ensure_resolved(model_catalog.get_model_catalog(cache_path=cache)["models"])
+        ready = [p.provider_id for p in snapshot.providers if p.provider_ready and p.credential_ready]
+        try:
+            plan, code = customize_panel_plan(snapshot.panel_plan, panelists, ready, models)
+        except ValueError as exc:
+            raise _BadRequest(str(exc)) from exc
+        if code:
+            # No fallback: the panel itself can still run, only these choices cannot.
+            raise _LineageError("LAUNCH_PREFLIGHT", f"The chosen specialists cannot run: {code}", codes=[code])
+        return plan
+
+    def _custom_panelists(self, run: dict[str, Any]) -> list[dict[str, Any]] | None:
+        """The specialists the user chose when this run was launched; None when the panel was not theirs."""
+        for event in reversed(self.server.store.get_events(run["id"], limit=-1)):
+            if event["kind"] == "guided_launch_selection":
+                panel = _json_object(event["payload_json"]).get("panel")
+                if isinstance(panel, dict) and panel.get("source") == "custom" and isinstance(panel.get("members"), list):
+                    return panel["members"]
+                return None
+        return None
 
     def _run_selection(self, run: dict[str, Any]) -> tuple[dict[str, Any], bool, str | None, bool | None]:
         """``(lineup, managed, preset, lean_flow)``; ``lean_flow`` is None unless the launch chose it."""
@@ -2506,7 +2535,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if selected_lineup is None:
                 raise _BadRequest("lean_flow requires a lineup")
         overrides = selected_lineup["model_overrides"] if selected_lineup is not None else self._lineup_overrides(payload)
-        panel = self._preflight(mode, selected_lineup)
+        if "panelists" in payload and mode != "panel":
+            raise _BadRequest("panelists requires panel mode")
+        panel = self._preflight(mode, selected_lineup, payload.get("panelists"))
         markdown = payload.get("rfc_markdown", "")
         if not isinstance(markdown, str):
             raise _BadRequest("rfc_markdown must be a string")
@@ -2769,7 +2800,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if not run["result_sha"]:
             raise _LineageError("RUN_STALE", "A revision requires a recorded result commit")
         lineup, managed, preset, lean_flow = self._run_selection(run)
-        panel = self._preflight(run["mode"], lineup if managed else None)
+        custom = self._custom_panelists(run)
+        try:
+            # The revision keeps the specialists the user chose, while they can still run.
+            panel = self._preflight(run["mode"], lineup if managed else None, custom)
+        except (_BadRequest, _LineageError) as exc:
+            if custom is None or (isinstance(exc, _LineageError) and "fallback" in exc.details):
+                raise  # not about the chosen specialists
+            panel = self._preflight(run["mode"], lineup if managed else None)
         source = Path(run["rfc_snapshot_path"] or run["rfc_path"])
         try:
             original = source.read_text(encoding="utf-8")
