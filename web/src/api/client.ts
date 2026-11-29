@@ -147,6 +147,7 @@ export interface SavedLineupProfile {
   name: string;
   roles: Record<string, string>;
   model_overrides: Record<string, string>;
+  panelists?: PanelSpecialist[];
   updated_at: number;
 }
 
@@ -155,6 +156,8 @@ export interface LastUsedLineup {
   model_overrides: Record<string, string>;
   profile_id: string | null;
   profile_name: string | null;
+  panelists?: PanelSpecialist[];
+  panel_auto_team?: boolean;
   updated_at: number;
 }
 
@@ -1097,6 +1100,7 @@ export class BatonApiClient {
     name: string;
     roles: Record<string, string>;
     model_overrides?: Record<string, string>;
+    panelists?: PanelSpecialist[];
   }): Promise<SaveLineupProfileResponse> {
     if (this.mode === 'demo') {
       const profile: SavedLineupProfile = {
@@ -1104,6 +1108,7 @@ export class BatonApiClient {
         name: payload.name,
         roles: payload.roles,
         model_overrides: payload.model_overrides ?? {},
+        ...(payload.panelists?.length ? { panelists: payload.panelists } : {}),
         updated_at: Date.now() / 1000,
       };
       return Promise.resolve({ profile, profiles: [profile], last_used: null });
@@ -1121,6 +1126,8 @@ export class BatonApiClient {
     model_overrides?: Record<string, string>;
     profile_id?: string | null;
     profile_name?: string | null;
+    panelists?: PanelSpecialist[];
+    panel_auto_team?: boolean;
   }): Promise<LineupProfilesResponse> {
     if (this.mode === 'demo') return Promise.resolve({ profiles: [], last_used: null });
     return this.requestJson('/api/lineup-profiles/last-used', { method: 'POST', body: payload });

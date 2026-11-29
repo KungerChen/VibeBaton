@@ -98,6 +98,24 @@ export function panelistsShareOneModel(panelists: readonly PanelSpecialist[]): b
   return panelists.length > 1 && new Set(panelists.map((member) => member.model.split('@')[0])).size < 2;
 }
 
+/** Restore saved choices against the current plan's perspectives and the host's ready models. */
+export function applySavedPanelists(saved: readonly PanelSpecialist[] | null | undefined,
+  template: readonly PanelSpecialist[] | null | undefined, providers: readonly string[], catalog: Catalog): PanelSpecialist[] | null {
+  if (!saved?.length || !template?.length || saved.length !== template.length) return null;
+  const savedById = new Map(saved.map((member) => [member.id, member]));
+  const result: PanelSpecialist[] = [];
+  for (const member of template) {
+    const choice = savedById.get(member.id);
+    if (!choice || !providers.includes(choice.provider)) return null;
+    const parsed = parseRoleSpec(`${choice.provider}:${choice.model}`, choice.provider);
+    if (!modelsForProvider(catalog.models, choice.provider).some((model) => model.id === parsed.model)) return null;
+    result.push(assignPanelist([member], member.id, {
+      provider: choice.provider, model: parsed.model, effort: parsed.effort || undefined,
+    }, catalog)[0]);
+  }
+  return panelistsShareOneModel(result) ? null : result;
+}
+
 /** The only roles a lean run calls: one reviews the milestone, one builds (`engine._lean_flow_plan`). */
 const LEAN_FLOW_ROLES = ['milestone_reviewer', 'critical_executor'];
 
@@ -260,6 +278,12 @@ export interface GuidedLaunchBarProps {
   panelists?: readonly PanelSpecialist[] | null;
   /** Given while the specialists may be changed; null goes back to the recommended ones. */
   onPanelistsChange?(panelists: PanelSpecialist[] | null): void;
+  /** Whether the next run defaults to auto-assembling specialists (true by default). */
+  panelAutoTeam?: boolean;
+  onPanelAutoTeamChange?(autoTeam: boolean): void;
+  /** Last custom specialist lineup saved by the user, offered for one-click restore. */
+  savedPanelists?: readonly PanelSpecialist[] | null;
+  onRestoreSavedPanelists?(): void;
   providers: readonly string[];
   catalog: Catalog;
   profiles: readonly SavedLineupProfile[];
@@ -290,8 +314,9 @@ export interface GuidedLaunchBarProps {
 
 /** The parent owns API calls, readiness, persisted choices, and launch idempotency. */
 export function GuidedLaunchBar({
-  recommendation, lineup, mode, previousSize, showSwitch, panelFailure, panelists, onPanelistsChange, providers, catalog,
-  profiles, pending, disabled, locked = false, profileError, onLineupChange, onModeChange,
+  recommendation, lineup, mode, previousSize, showSwitch, panelFailure, panelists, onPanelistsChange,
+  panelAutoTeam = true, onPanelAutoTeamChange, savedPanelists, onRestoreSavedPanelists,
+  providers, catalog, profiles, pending, disabled, locked = false, profileError, onLineupChange, onModeChange,
   onSwitch, onDismissSwitch, onSaveProfile, onDeleteProfile, onLaunch,
   flow, leanFlow, leanTeam = false, confirmation, onConfirm, onCancelConfirm, onOpenBudget,
 }: GuidedLaunchBarProps) {
@@ -429,7 +454,11 @@ export function GuidedLaunchBar({
             <label>{setup.savedProfilesTitle}
               <select className="guided-setup__input" disabled={controlsDisabled} value="" onChange={(event) => {
                 const profile = profiles.find((item) => item.id === event.currentTarget.value);
-                if (profile) onLineupChange(applySavedLineup(lineup, profile, choices, catalog));
+                if (profile) {
+                  onLineupChange(applySavedLineup(lineup, profile, choices, catalog));
+                  const applied = applySavedPanelists(profile.panelists, recommendation.panelists, providers, catalog);
+                  if (applied) onPanelistsChange?.(applied);
+                }
               }}>
                 <option value="">—</option>
                 {profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
@@ -480,6 +509,16 @@ export function GuidedLaunchBar({
             {thisRunOnly}
           </label>
           <p id={panelHelp} className="guided-launch-bar__panel-help">{copy.recommendation.panelHelp}</p>
+          {mode === 'panel' && onPanelAutoTeamChange ? (
+            <div className="guided-launch-bar__panel-help">
+              <label className="guided-launch-bar__panel-switch">
+                <input type="checkbox" role="switch" checked={panelAutoTeam} disabled={controlsDisabled}
+                  onChange={(event) => onPanelAutoTeamChange(event.currentTarget.checked)} />
+                <span className="guided-launch-bar__panel-title">{copy.recommendation.panelAutoTeam}</span>
+              </label>
+              <p className="guided-launch-bar__panel-help">{copy.recommendation.panelAutoTeamHint}</p>
+            </div>
+          ) : null}
           {mode === 'panel' && specialists.length ? (
             <div className="guided-launch-bar__panel-help">
               {copy.recommendation.panelMembers}
@@ -490,6 +529,12 @@ export function GuidedLaunchBar({
               </ul>
               {panelists ? copy.recommendation.panelCustom : recommendation.panel_ranking_as_of
                 ? fill(copy.recommendation.panelRanking, { date: recommendation.panel_ranking_as_of }) : null}
+              {!panelists && onRestoreSavedPanelists && applySavedPanelists(savedPanelists, recommendation.panelists, providers, catalog) ? (
+                <div>
+                  <button type="button" className="guided-setup__button" disabled={controlsDisabled}
+                    onClick={onRestoreSavedPanelists}>{copy.recommendation.panelRestoreLast}</button>
+                </div>
+              ) : null}
             </div>
           ) : null}
           {mode === 'panel' && specialists.length && onPanelistsChange ? (
@@ -535,8 +580,11 @@ export function GuidedLaunchBar({
                 <p role="alert" className="guided-launch-bar__panel-hint">{copy.recommendation.panelSameModel}</p>
               ) : null}
               {panelists ? (
-                <button type="button" className="guided-setup__button" disabled={controlsDisabled}
-                  onClick={() => onPanelistsChange(null)}>{copy.recommendation.panelReset}</button>
+                <>
+                  <p role="status" className="guided-launch-bar__panel-hint">{copy.recommendation.panelSaveReminder}</p>
+                  <button type="button" className="guided-setup__button" disabled={controlsDisabled}
+                    onClick={() => onPanelistsChange(null)}>{copy.recommendation.panelReset}</button>
+                </>
               ) : null}
             </details>
           ) : null}

@@ -12,6 +12,7 @@ import sys
 import webbrowser
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from . import __version__, case_export, pricing
 from .cli_runner import check_provider_binary, invoke_provider, run_provider_cli
@@ -162,6 +163,16 @@ def _parse_overrides(pairs: list[str] | None) -> dict[str, str]:
     return overrides
 
 
+def _read_last_used_panelists(path: Path) -> list[dict[str, Any]] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    last_used = data.get("last_used") if isinstance(data, dict) else None
+    panelists = last_used.get("panelists") if isinstance(last_used, dict) else None
+    return panelists if isinstance(panelists, list) and all(isinstance(m, dict) for m in panelists) else None
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
@@ -173,6 +184,31 @@ def cmd_run(args: argparse.Namespace) -> int:
     plan_path = Path(args.plan).resolve() if args.plan else None
 
     overrides = _parse_overrides(args.override)
+    cli_panel_plan: dict[str, Any] | None = None
+    if args.mode == "panel":
+        from . import model_catalog, workflow_recommend
+        from .panel import PanelPhaseError, resolve_cli_panel_settings
+
+        cfg_now = loader.reload()
+        credentials_path = default_credentials_path()
+        snapshot = workflow_recommend.build_readiness_snapshot(
+            repo, cfg_now, credentials_path, models=model_catalog.get_model_catalog()["models"],
+        )
+        last_used_panelists = _read_last_used_panelists(credentials_path.with_name("lineup_profiles.json"))
+        try:
+            panel_settings, cli_panel_plan = resolve_cli_panel_settings(
+                cfg_now,
+                auto_team_override=getattr(args, "auto_panel", None),
+                ready_providers=[p.provider_id for p in snapshot.providers if p.provider_ready and p.credential_ready],
+                models=snapshot.catalog,
+                last_used_panelists=last_used_panelists,
+            )
+        except PanelPhaseError as exc:
+            print(f"[error] {exc}")
+            return 1
+        members_desc = ", ".join(f"{m.perspective}={m.provider}:{m.model}" for m in panel_settings.members)
+        print(f"[panel] source={cli_panel_plan.get('source')} {members_desc}")
+
     run_id = store.create_run(
         repo_path=repo,
         rfc_path=rfc_path,
@@ -180,6 +216,14 @@ def cmd_run(args: argparse.Namespace) -> int:
         mode=args.mode,
         model_overrides=overrides,
     )
+    if cli_panel_plan is not None:
+        store.log_event(
+            run_id,
+            "panel_team_selected",
+            actor="cli",
+            message=f"Panel team selected ({cli_panel_plan.get('source')})",
+            payload=cli_panel_plan,
+        )
 
     if args.detach:
         pid = _spawn_detached_daemon(repo, cfg_path, run_id)
@@ -659,6 +703,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--rfc", required=True, help="Path to Master RFC markdown file")
     p_run.add_argument("--plan", default=None, help="Optional pre-generated 01_PLAN.dag.json")
     p_run.add_argument("--mode", choices=["interactive", "overnight", "panel"], default="overnight")
+    panel_auto_group = p_run.add_mutually_exclusive_group()
+    panel_auto_group.add_argument("--auto-panel", dest="auto_panel", action="store_true", default=None,
+                                  help="Auto-assemble panel specialists from ready providers for this run")
+    panel_auto_group.add_argument("--no-auto-panel", dest="auto_panel", action="store_false",
+                                  help="Use configured panel members, the last saved team, or provider defaults")
     p_run.add_argument("--override", action="append", help="Override role model: role=model or role=provider:model")
     p_run.add_argument("--detach", action="store_true", help="Run asynchronously in a detached background daemon")
     p_run.set_defaults(func=cmd_run)

@@ -4,7 +4,7 @@ import { describe, expect, test, vi } from 'vitest';
 import type { GuidedSession, ModelCatalogEntry, RecommendedLineup, WorkflowRecommendation } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import {
-  assignPanelist, flowLine, GuidedLaunchBar, launchConfirmation, mergeTeamRows, panelEffort, panelistRows,
+  applySavedPanelists, assignPanelist, flowLine, GuidedLaunchBar, launchConfirmation, mergeTeamRows, panelEffort, panelistRows,
   panelistsShareOneModel, panelToggleState, recommendationHeadline,
   recommendationReasons, requestFlow, rfcTitle, teamRows, type GuidedLaunchBarProps,
 } from './GuidedLaunchBar';
@@ -68,7 +68,7 @@ describe('GuidedLaunchBar', () => {
 
   test('offers role, tool, model, effort and saved lineup controls in the drawer', () => {
     const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props()));
-    for (const value of ['Change team', 'Tool', 'Model', 'Thinking effort', 'My team', 'codex_sub']) expect(html).toContain(value);
+    for (const value of ['Adjust team', 'Tool', 'Model', 'Thinking effort', 'My team', 'codex_sub']) expect(html).toContain(value);
     expect(html).toContain('<details');
     expect(html).toContain('class="guided-setup__input"');
     expect(html).not.toMatch(/#[0-9a-f]{6}/i);
@@ -335,6 +335,32 @@ describe('specialists the user chooses', () => {
     recommendation: { ...recommendation, panelists: planned, panel_ranking_as_of: '2026-11-23' },
     onPanelistsChange: vi.fn(), ...overrides,
   });
+  const readyProviders = ['claude_sub', 'codex_sub'];
+
+  test('a saved team uses current perspectives and coerces an illegal effort', () => {
+    const saved = [{ ...planned[0], perspective: 'Old perspective', model: 'claude-opus-5-5@invalid' }, ...planned.slice(1)];
+    expect(applySavedPanelists([...saved].reverse(), planned, readyProviders, BUILTIN_MODEL_CATALOG)).toEqual(planned);
+    expect(saved[0].model).toBe('claude-opus-5-5@invalid');
+  });
+
+  test.each([
+    { reason: 'ids differ', saved: [{ ...planned[0], id: 'unknown' }, ...planned.slice(1)], providers: readyProviders },
+    { reason: 'an extra id is present', saved: [...planned, { ...planned[0], id: 'extra' }], providers: readyProviders },
+    { reason: 'a provider is unready', saved: planned, providers: ['claude_sub'] },
+    { reason: 'a model is unavailable', saved: [{ ...planned[0], model: 'retired-model' }, ...planned.slice(1)], providers: readyProviders },
+    { reason: 'all specialists use the same model', saved: planned.map((member) => ({
+      ...member, provider: 'codex_sub', model: 'gpt-6.2-sol@high',
+    })), providers: readyProviders },
+  ])('rejects saved specialists when $reason', ({ saved, providers }) => {
+    expect(applySavedPanelists(saved, planned, providers, BUILTIN_MODEL_CATALOG)).toBeNull();
+  });
+
+  test('the restore button is hidden for a saved team with an unready provider', () => {
+    const html = renderToStaticMarkup(createElement(GuidedLaunchBar, panelProps({
+      providers: ['codex_sub'], savedPanelists: planned, onRestoreSavedPanelists: vi.fn(),
+    })));
+    expect(html).not.toContain(copy.panelRestoreLast);
+  });
 
   test('effort is medium, else the next level up, else the nearest below', () => {
     const order = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -477,5 +503,48 @@ describe('a panel that cannot be formed', () => {
       recommendation: { ...recommendation, panelists: [{ id: 'ux', perspective: 'UX & Copy', provider: 'codex_sub', model: 'gpt-6.2-sol' }],
         panel_blocked: null, panel_ranking_as_of: '2026-11-23' } })));
     expect(on).toContain('Picked by Arena leaderboard ranks as of 2026-11-23 (Arena, CC BY 4.0).');
+  });
+
+  test('auto-team switch, save reminder after manual edit, and one-click restore render in panel mode', () => {
+    const recPanelists = [
+      { id: 'ux', perspective: 'UX & Copy', provider: 'codex_sub', model: 'gpt-6.2-sol' },
+      { id: 'safety', perspective: 'Source & Safety', provider: 'claude_sub', model: 'claude-opus-5-5' },
+    ];
+    const customPanelists = [
+      { id: 'ux', perspective: 'UX & Copy', provider: 'claude_sub', model: 'claude-opus-5-5' },
+      { id: 'safety', perspective: 'Source & Safety', provider: 'codex_sub', model: 'gpt-6.2-sol' },
+    ];
+    const autoWithSaved = renderToStaticMarkup(createElement(GuidedLaunchBar, props({
+      mode: 'panel',
+      panelFailure: null,
+      providers: ['claude_sub', 'codex_sub'],
+      panelAutoTeam: true,
+      onPanelAutoTeamChange: vi.fn(),
+      savedPanelists: customPanelists,
+      onRestoreSavedPanelists: vi.fn(),
+      recommendation: { ...recommendation, panelists: recPanelists, panel_blocked: null, panel_ranking_as_of: '2026-11-23' },
+    })));
+    expect(autoWithSaved).toContain(MESSAGES.en.guided.m3.recommendation.panelAutoTeam);
+    expect(autoWithSaved).toContain(MESSAGES.en.guided.m3.recommendation.panelRestoreLast);
+
+    const edited = renderToStaticMarkup(createElement(GuidedLaunchBar, props({
+      mode: 'panel',
+      panelFailure: null,
+      panelists: customPanelists,
+      onPanelistsChange: vi.fn(),
+      panelAutoTeam: false,
+      onPanelAutoTeamChange: vi.fn(),
+      recommendation: { ...recommendation, panelists: recPanelists, panel_blocked: null, panel_ranking_as_of: '2026-11-23' },
+    })));
+    expect(edited).toContain(copy.panelSaveReminder.replaceAll('"', '&quot;'));
+    expect(edited).not.toContain(MESSAGES.en.guided.m3.recommendation.panelRestoreLast);
+  });
+
+  test('the English panel save reminder names the team editor and uses ASCII', () => {
+    expect(copy.panelSaveReminder).toContain('"Adjust team"');
+    expect(copy.panelSaveReminder).toContain(MESSAGES.en.guided.m3.lineup.open);
+    for (const label of [copy.panelAutoTeam, copy.panelAutoTeamHint, copy.panelSaveReminder, copy.panelRestoreLast]) {
+      expect(label).toMatch(/^[\x20-\x7e]+$/);
+    }
   });
 });

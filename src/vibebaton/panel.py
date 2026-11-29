@@ -57,8 +57,10 @@ from typing import Any
 from .cli_runner import CLIResult
 from .config import BatonConfig, FallbackTarget, PanelMemberConfig, PanelSettings, build_model_catalog
 from .db import StateStore
-from .model_catalog import EFFORT_LEVELS, TIER_RECOMMENDATIONS, ModelCatalogEntry, allowed_efforts
-from .panel_ranking import model_rank
+from .model_catalog import (
+    EFFORT_LEVELS, TIER_RECOMMENDATIONS, ModelCatalogEntry, allowed_efforts, get_model_catalog, normalize_spec_string,
+)
+from .panel_ranking import model_rank, read_panel_ranking, resolve_ranking_cache_path
 
 
 PANEL_STARTED = "panel_started"
@@ -438,6 +440,74 @@ def resolve_panel(
         for member in auto.members for entry in models if entry["id"] == member.model.partition("@")[0]
     )
     return auto, None, panel_plan(auto, "auto", str(ranking.get("as_of") or "") if ranked and ranking else None)
+
+
+def resolve_cli_panel_settings(
+    cfg: BatonConfig,
+    *,
+    auto_team_override: bool | None = None,
+    ready_providers: Sequence[str] | None = None,
+    models: Sequence[ModelCatalogEntry] | None = None,
+    ranking: Mapping[str, Any] | None = None,
+    last_used_panelists: Sequence[Mapping[str, Any]] | None = None,
+) -> tuple[PanelSettings, dict[str, Any]]:
+    """Resolve panel specialists for a CLI ``--mode panel`` run.
+
+    Priority: ``auto_team_override`` (--auto-panel / --no-auto-panel) > ``cfg.panel.auto_team`` (default True).
+    When auto-team is off, prefer configured members, then a valid saved lineup, then provider-derived defaults.
+    """
+    use_auto = cfg.panel.auto_team if auto_team_override is None else auto_team_override
+    if not use_auto and cfg.panel.members:
+        return cfg.panel, panel_plan(cfg.panel, "config", None)
+
+    providers = list(ready_providers) if ready_providers is not None else list(cfg.providers.keys())
+    catalog_models = list(models) if models is not None else list(get_model_catalog()["models"])
+    if not use_auto:
+        settings = build_default_panel_settings(cfg)
+        if last_used_panelists:
+            restored = _restore_cli_panel(settings, last_used_panelists, providers, catalog_models)
+            if restored is not None:
+                return restored
+        return settings, panel_plan(settings, "config", None)
+
+    board = ranking if ranking is not None else read_panel_ranking(resolve_ranking_cache_path())
+    auto = build_auto_panel_settings(cfg, providers, catalog_models, board)
+    if auto is None:
+        if auto_team_override is True or not cfg.panel.members:
+            raise PanelPhaseError(
+                "Panel auto-team requires at least two distinct ready models. "
+                "Configure [[panel.members]] with auto_team = false (or pass --no-auto-panel), "
+                "or run without --mode panel."
+            )
+        return cfg.panel, panel_plan(cfg.panel, "config", None)
+
+    ranked = bool(board) and any(
+        model_rank(board, member.perspective, entry) is not None
+        for member in auto.members for entry in catalog_models if entry["id"] == member.model.partition("@")[0]
+    )
+    as_of = str(board.get("as_of") or "") if ranked and board else None
+    return auto, panel_plan(auto, "auto", as_of)
+
+
+def _restore_cli_panel(
+    base: PanelSettings,
+    saved: Sequence[Mapping[str, Any]],
+    providers: Sequence[str],
+    models: Sequence[ModelCatalogEntry],
+) -> tuple[PanelSettings, dict[str, Any]] | None:
+    choices = []
+    for member in saved:
+        norm = normalize_spec_string(str(member.get("model", "")), models, str(member.get("provider", "")))
+        choices.append({"id": member.get("id"), "provider": norm["provider"], "model": norm["spec"]})
+    try:
+        plan, error = customize_panel_plan(panel_plan(base, "last_used", None), choices, providers, models)
+    except ValueError:
+        # A saved lineup may belong to a different set of perspectives.
+        return None
+    if error is not None or plan is None:
+        return None
+    settings = panel_settings_from_plan(base, plan)
+    return (settings, {**plan, "source": "last_used"}) if settings is not None else None
 
 
 def panel_plan(settings: PanelSettings, source: str, ranking_as_of: str | None) -> dict[str, Any]:

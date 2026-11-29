@@ -29,7 +29,7 @@ import { RfcStep, useRfcDraft } from '../inspector/wizard/RfcStep';
 import { localizeGuidedError } from './guidedErrors';
 import scenarioList from './brainstormScenarios.json';
 import { MarkdownView } from '../ui/MarkdownView';
-import { flowLine, GuidedLaunchBar, launchConfirmation, panelistsShareOneModel, requestFlow } from './GuidedLaunchBar';
+import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, panelistsShareOneModel, requestFlow } from './GuidedLaunchBar';
 import { BUILTIN_MODEL_CATALOG, matchSavedProfile } from './GuidedSetupStep';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
 import { useGuidedSession, type GuidedSessionApi, type GuidedSessionState } from './useGuidedSession';
@@ -641,7 +641,11 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const revisionPrior = useRef('');
   const [pendingLaunch, setPendingLaunch] = useState<LaunchPayload | null>(null);
   /** The panel's specialists as the user changed them for this run; kept only while this page stays open. */
-  const [customPanelists, setCustomPanelists] = useState<PanelSpecialist[] | null>(null);
+  // Undefined allows automatic reuse. Null is the user's choice to use the recommendation.
+  const [customPanelists, setCustomPanelists] = useState<PanelSpecialist[] | null>();
+  /** Default on: next new blueprint starts from auto-assembled specialists; off reuses the last custom ones. */
+  const [panelAutoTeam, setPanelAutoTeam] = useState<boolean>(true);
+  const [lastCustomPanelists, setLastCustomPanelists] = useState<PanelSpecialist[] | null>(null);
   // The fast lane: the RFC is pasted instead of drafted in the chat (not offered while revising a run).
   const [entry, setEntry] = useState<'chat' | 'paste'>('chat');
   const pasteOffered = !hasReplanParent(session);
@@ -671,7 +675,14 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   useEffect(() => {
     let active = true;
     void services.getModelCatalog().then((result) => { if (active) setCatalog(result); }).catch(() => {});
-    void services.getLineupProfiles().then((result) => { if (active) setProfiles(result.profiles); }).catch(() => {});
+    void services.getLineupProfiles().then((result) => {
+      if (!active) return;
+      setProfiles(result.profiles);
+      const autoTeam = result.last_used?.panel_auto_team !== false;
+      const saved = result.last_used?.panelists?.length ? result.last_used.panelists : null;
+      setPanelAutoTeam(autoTeam);
+      setLastCustomPanelists(saved);
+    }).catch(() => {});
     return () => { active = false; };
   }, [services]);
 
@@ -766,6 +777,11 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   // A revision keeps its parent's workflow, team and flow setting.
   const revisionLaunch = allowReplanLaunch && hasReplanParent(session);
   const activeRecommendation = pasting ? pasted?.recommendation ?? null : recommendation;
+  const shownRecommendation = (pasting ? !!pasted && !!rfc.markdown.trim() : canLaunch(card) && !revisionPending)
+    ? activeRecommendation : null;
+  const readyProviders = [...new Set(models.models.map((model) => model.provider))];
+  const restorablePanelists = applySavedPanelists(lastCustomPanelists, shownRecommendation?.panelists, readyProviders, catalog);
+  const panelistsForRun = customPanelists === undefined && !panelAutoTeam ? restorablePanelists : customPanelists;
   const pastedCurrent = !!pasted && pasted.text === rfc.markdown;
   const chosen: WorkflowLineup = {
     roles: { ...selectedLineup.roles }, model_overrides: { ...(selectedLineup.model_overrides ?? {}) },
@@ -773,7 +789,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   };
   // The launch sends exactly this request (or the saved pending one), and the card and its confirmation show it.
   const request = pendingLaunch ?? launchRequest(pasting ? rfc.markdown : turn?.rfc_markdown ?? '', chosen, mode, preset,
-    leanFlow, activeRecommendation, customPanelists);
+    leanFlow, activeRecommendation, panelistsForRun);
   const flow = revisionLaunch ? 'inherited' : requestFlow(request, activeRecommendation);
   const launchable = (pasting
     ? !!rfc.markdown.trim() && !!rfc.readiness && pastedCurrent
@@ -1109,8 +1125,15 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
         const launchedLineup = request.lineup;
         const profile = matchSavedProfile(profiles, { ...selectedLineup, roles: launchedLineup.roles,
           model_overrides: launchedLineup.model_overrides });
-        void services.saveLastUsedLineup({ roles: launchedLineup.roles, model_overrides: launchedLineup.model_overrides,
-          profile_id: profile?.id ?? null, profile_name: profile?.name ?? null }).catch(() => {});
+        void services.saveLastUsedLineup({
+          roles: launchedLineup.roles,
+          model_overrides: launchedLineup.model_overrides,
+          profile_id: profile?.id ?? null,
+          profile_name: profile?.name ?? null,
+          ...(request.panelists?.length ? { panelists: request.panelists } : {}),
+          panel_auto_team: panelAutoTeam,
+        }).catch(() => {});
+        if (request.panelists?.length) setLastCustomPanelists(request.panelists);
         setPendingLaunch(null);
         setLeanFlow(true);
         setConfirming(false);
@@ -1164,8 +1187,6 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
       {zh ? item.title_zh : item.title_en}
     </button>
   );
-  const shownRecommendation = (pasting ? !!pasted && !!rfc.markdown.trim() : canLaunch(card) && !revisionPending)
-    ? activeRecommendation : null;
 
   return (
     <div className="guided-brainstorm">
@@ -1333,7 +1354,24 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
           <GuidedLaunchBar recommendation={shownRecommendation} lineup={selectedLineup} mode={mode}
             previousSize={previousSize} showSwitch={showSwitch} panelFailure={panelError}
             panelists={request.panelists} onPanelistsChange={setCustomPanelists}
-            providers={[...new Set(models.models.map((model) => model.provider))]} catalog={catalog} profiles={profiles}
+            panelAutoTeam={panelAutoTeam}
+            onPanelAutoTeamChange={(nextAuto) => {
+              setPanelAutoTeam(nextAuto);
+              if (Object.keys(selectedLineup.roles).length) {
+                const matchedProfile = matchSavedProfile(profiles, selectedLineup);
+                void services.saveLastUsedLineup({
+                  roles: selectedLineup.roles,
+                  model_overrides: selectedLineup.model_overrides ?? {},
+                  profile_id: matchedProfile?.id ?? null,
+                  profile_name: matchedProfile?.name ?? null,
+                  ...(customPanelists?.length ? { panelists: customPanelists } : {}),
+                  panel_auto_team: nextAuto,
+                }).catch(() => {});
+              }
+            }}
+            savedPanelists={restorablePanelists}
+            onRestoreSavedPanelists={restorablePanelists ? () => setCustomPanelists(restorablePanelists) : undefined}
+            providers={readyProviders} catalog={catalog} profiles={profiles}
             pending={busyAction === 'launch'} disabled={!launchable && !pendingLaunch}
             locked={!!pendingLaunch || (allowReplanLaunch && hasReplanParent(session))}
             profileError={profileError} onLineupChange={changeLineup} onModeChange={changeMode}
@@ -1347,9 +1385,14 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
             onSaveProfile={async (name) => {
               setProfileError(null);
               try {
-                const result = await services.saveLineupProfile({ name, roles: selectedLineup.roles,
-                  model_overrides: selectedLineup.model_overrides ?? {} });
+                const result = await services.saveLineupProfile({
+                  name,
+                  roles: selectedLineup.roles,
+                  model_overrides: selectedLineup.model_overrides ?? {},
+                  ...(panelistsForRun?.length ? { panelists: panelistsForRun } : {}),
+                });
                 setProfiles(result.profiles);
+                if (panelistsForRun?.length) setLastCustomPanelists(panelistsForRun);
               } catch (failure) {
                 setProfileError(localizeGuidedError(failure, locale));
                 throw failure;

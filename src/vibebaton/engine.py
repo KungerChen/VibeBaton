@@ -880,8 +880,18 @@ class OrchestrationEngine:
             return master_spec.read_text(encoding="utf-8")
 
         cfg = self.cfg
-        # A Studio launch records the panel its card showed; CLI and older runs read the config as before.
-        settings = panel_settings_from_plan(cfg.panel, self._guided_launch_selection(run_id).get("panel")) or (
+        # A Studio launch records its panel under guided_launch_selection; CLI panel runs record panel_team_selected.
+        recorded_panel = self._guided_launch_selection(run_id).get("panel")
+        if recorded_panel is None:
+            for ev in reversed(self.store.get_events(run_id, limit=-1)):
+                if ev.get("kind") != "panel_team_selected":
+                    continue
+                try:
+                    recorded_panel = json.loads(ev.get("payload_json") or "{}")
+                except (TypeError, ValueError):
+                    recorded_panel = None
+                break
+        settings = panel_settings_from_plan(cfg.panel, recorded_panel) or (
             cfg.panel if cfg.panel.members else build_default_panel_settings(cfg)
         )
         self.store.update_run_status(run_id, RunStatus.PLANNING)

@@ -156,6 +156,7 @@ class PanelSettings:
     """Optional [panel] section. Omitted means a disabled panel with no members."""
 
     enabled: bool = False
+    auto_team: bool = True
     max_concurrency: int = 3
     synthesizer_provider: str = "claude_sub"
     synthesizer_model: str = "sonnet@high"
@@ -350,6 +351,7 @@ def _parse_panel(raw: object, providers: Mapping[str, ProviderConfig]) -> PanelS
 
     return PanelSettings(
         enabled=bool(raw.get("enabled", PanelSettings.enabled)),
+        auto_team=bool(raw.get("auto_team", PanelSettings.auto_team)),
         max_concurrency=max(1, int(raw.get("max_concurrency", PanelSettings.max_concurrency))),
         synthesizer_provider=str(raw.get("synthesizer_provider", PanelSettings.synthesizer_provider)),
         synthesizer_model=str(raw.get("synthesizer_model", PanelSettings.synthesizer_model)),
