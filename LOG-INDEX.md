@@ -57,3 +57,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261128-panel-auto-team-delivery-correction | 2026-11-28 | 更正专家小组交付记录：实际是不切换分支只移指针后推送，Python 全量在仓库外的干净检出里重跑；补做 `main` 上的前端全量、构建和 `.bootstrap-runner` 更新。没有代码改动 | [LOG.md](LOG.md#20261128-panel-auto-team-delivery-correction) | 已补做并验证，本条未合并未推送
 20261128-node-cost-signoff-delivery | 2026-11-28 | 用户同意后把 `fix/node-cost-and-signoff-summary`（节点成本与签收摘要、专家小组交付记录更正）快进合并到本地 `main`，`dev` 同步，重建前端并更新运行副本；没有新的代码改动 | [LOG.md](LOG.md#20261128-node-cost-signoff-delivery) | 已本地合并，未推送，待用户验收
 20261128-panel-custom-team | 2026-11-28 | 专家小组可由用户为本次运行自选：三个固定角度各自改工具、模型和思考强度，三位全是同一个模型时不能开始；服务端重新校验并把名单记进运行记录，修订轮沿用。仅在分支 `feat/panel-custom-team` 上提交 | [LOG.md](LOG.md#20261128-panel-custom-team) | 已自测，未合并未推送，待用户验收
+20261128-panel-custom-team-delivery | 2026-11-28 | 用户同意后把 `feat/panel-custom-team`（自选专家小组）快进合并到本地 `main`，`dev` 同步，更新运行副本；没有新的代码改动 | [LOG.md](LOG.md#20261128-panel-custom-team-delivery) | 已本地合并，未推送，待用户验收
