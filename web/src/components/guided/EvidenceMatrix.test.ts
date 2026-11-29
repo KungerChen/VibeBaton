@@ -1,10 +1,10 @@
-import { act, createElement } from 'react';
+import { act, createElement, type ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test, vi } from 'vitest';
 import type { EvidenceCriterion, GateReceipt, RunEvidenceResponse } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
-import { EvidenceMatrix, EvidenceTable, evidenceCell } from './EvidenceMatrix';
+import { EvidenceMatrix, EvidenceTable, criteriaChangeNote, evidenceCell } from './EvidenceMatrix';
 import signOffSource from './GuidedSignOffPanel.tsx?raw';
 import workbenchSource from './GuidedWorkbench.tsx?raw';
 
@@ -60,7 +60,7 @@ describe('the Sign-Off evidence matrix', () => {
     const copy = MESSAGES.en.guided.evidence;
     const shown = text(html);
     expect(shown).toContain('1 of 4 criteria have a gate receipt that passed; 1 have a gate receipt that failed');
-    for (const state of Object.values(copy.states)) expect(shown).toContain(state);
+    for (const state of [copy.states.receipt_passed, copy.states.receipt_failed, copy.states.files_only, copy.states.not_linked]) expect(shown).toContain(state);
     // Changed files and a missing link say so in words and carry no pass mark.
     expect(shown).toContain(copy.filesOnlyNote);
     expect(shown).toContain(copy.notLinkedNote);
@@ -169,5 +169,201 @@ describe('loading the matrix', () => {
     expect(signOffSource).toContain('<EvidenceMatrix runId={runId} runStatus={runStatus} locale={locale} loader={evidenceLoader}');
     expect(workbenchSource).toContain('client.getRunEvidence(id)');
     expect(workbenchSource).toContain('evidenceLoader={evidenceLoader}');
+  });
+});
+
+const CHECK = 'python -m unittest discover -s tests';
+const copy = MESSAGES.en.guided.evidence;
+
+type Listener = (event: Record<string, unknown>) => void;
+
+class MatrixNode {
+  readonly nodeType: number;
+  readonly children: MatrixNode[] = [];
+  readonly style: Record<string, string> = {};
+  parentNode: MatrixNode | null = null;
+  checked = false;
+  value = '';
+
+  constructor(readonly tagName: string, public textContent: string, readonly ownerDocument: Record<string, unknown>) {
+    this.nodeType = tagName === '#text' ? 3 : 1;
+  }
+
+  setAttribute() {}
+  removeAttribute() {}
+  addEventListener(_type: string, _callback: Listener, _capture = false) {}
+  removeEventListener() {}
+  focus() {}
+  appendChild(child: MatrixNode) { this.insertBefore(child, null); }
+  insertBefore(child: MatrixNode, before: MatrixNode | null) {
+    const index = before ? this.children.indexOf(before) : this.children.length;
+    this.children.splice(index, 0, child);
+    child.parentNode = this;
+  }
+  removeChild(child: MatrixNode) {
+    this.children.splice(this.children.indexOf(child), 1);
+    child.parentNode = null;
+  }
+  findAll(tag: string, predicate: (node: MatrixNode) => boolean = () => true, out: MatrixNode[] = []): MatrixNode[] {
+    if (this.tagName === tag && predicate(this)) out.push(this);
+    for (const child of this.children) child.findAll(tag, predicate, out);
+    return out;
+  }
+  find(tag: string, predicate?: (node: MatrixNode) => boolean): MatrixNode | undefined {
+    return this.findAll(tag, predicate)[0];
+  }
+  get text(): string { return this.textContent + this.children.map((child) => child.text).join(''); }
+}
+
+async function mountMatrix(element: ReactElement) {
+  const listeners = new Map<string, Listener>();
+  const document: Record<string, unknown> = { addEventListener() {} };
+  class BoundNode extends MatrixNode {
+    override addEventListener(type: string, callback: Listener, capture = false) {
+      if (!capture) listeners.set(type, callback);
+    }
+  }
+  document.createElement = (tag: string) => new BoundNode(tag, '', document);
+  document.createElementNS = (_: string, tag: string) => new BoundNode(tag, '', document);
+  document.createTextNode = (value: string) => new BoundNode('#text', value, document);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('window', {
+    HTMLIFrameElement: class {}, localStorage: { getItem: () => 'en' },
+    matchMedia: () => ({ matches: false }),
+  });
+  const container = new BoundNode('DIV', '', document);
+  const root = createRoot(container as unknown as HTMLElement);
+  await act(async () => root.render(element));
+  const click = async (label: string) => {
+    const target = container.find('button', (node) => node.text.trim() === label);
+    expect(target, `button ${label}`).toBeDefined();
+    await act(async () => {
+      listeners.get('click')?.({ type: 'click', target, button: 0, preventDefault() {}, stopPropagation() {} });
+      await Promise.resolve();
+    });
+  };
+  return {
+    container,
+    root,
+    click,
+    async dispose() {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+describe('confirmed bindings and rework controls', () => {
+  test('a bound but unrun criterion is neutral and is never counted as passed', () => {
+    const row = criterion(1, 'The import works.', {
+      state: 'bound_not_run',
+      result: null,
+      source: 'binding',
+      binding: { gate_commands: [CHECK], source: 'human_confirmed', confirmed: true, via: 'launch' },
+      proposal: null,
+      missing_commands: [CHECK],
+    });
+    expect(evidenceCell(row)).toBe('bound_not_run');
+    expect(evidenceCell(criterion(1, 'x', { state: 'bound_not_run', result: 'passed' }))).toBe('bound_not_run');
+
+    const html = draw(evidence({ criteria: [row] }));
+    expect(cells(html)).toEqual(['1:bound_not_run']);
+    expect(html).not.toContain('evidence-matrix__pass');
+    const shown = text(html);
+    expect(shown).toContain(copy.states.bound_not_run);
+    expect(shown).toContain(copy.boundNotRunNote);
+    expect(shown).toContain(copy.boundCommands);
+    expect(shown).toContain('0 of 1 criteria have a gate receipt that passed');
+  });
+
+  test('a model proposal awaits confirmation, and confirming it calls the host and reloads the evidence', async () => {
+    const row = criterion(1, 'The import works.', {
+      proposal: { gate_commands: [CHECK], source: 'model_proposed' },
+    });
+    const loader = vi.fn(async () => evidence({ criteria: [row] }));
+    const onConfirmBinding = vi.fn(async () => {});
+    const view = await mountMatrix(createElement(EvidenceMatrix, {
+      runId: 'r1', locale: 'en', loader, onConfirmBinding,
+    }));
+    try {
+      expect(view.container.text).toContain(copy.proposalAwaiting);
+      expect(view.container.text).toContain(CHECK);
+      await view.click(copy.confirmBinding);
+      expect(onConfirmBinding).toHaveBeenCalledWith({
+        criterion_index: 1, criterion_text: 'The import works.', gate_commands: [CHECK],
+      });
+      expect(loader).toHaveBeenCalledTimes(2);
+    } finally {
+      await view.dispose();
+    }
+  });
+
+  test('only a row that did not pass offers a tick, and the rework action waits for a tick', () => {
+    const html = renderToStaticMarkup(createElement(EvidenceTable, {
+      evidence: evidence({ criteria: ROWS }), locale: 'en', canRevise: true, onRequestChanges: vi.fn(),
+    }));
+    const row = (index: number) => html.split('<tr data-criterion=')[index].split('</tr>')[0];
+    expect(row(1)).not.toContain('type="checkbox"');
+    for (const index of [2, 3, 4]) {
+      expect(row(index)).toContain('type="checkbox"');
+      expect(row(index)).toContain(`aria-label="${copy.tickRow(ROWS[index - 1].index)}"`);
+    }
+    expect(text(html)).toContain(copy.requestChangesForTicked);
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Request changes for the ticked criteria<\/button>/);
+
+    const readOnly = renderToStaticMarkup(createElement(EvidenceTable, {
+      evidence: evidence({ criteria: ROWS }), locale: 'en', canRevise: false, onRequestChanges: vi.fn(),
+    }));
+    expect(text(readOnly)).not.toContain(copy.requestChangesForTicked);
+  });
+
+  test('the rework note contains exactly the numbers and texts of the ticked rows', () => {
+    expect(criteriaChangeNote([ROWS[1], ROWS[3]], copy.changeNoteHeader))
+      .toBe(`${copy.changeNoteHeader}\n2. ${ROWS[1].text}\n4. ${ROWS[3].text}`);
+    expect(criteriaChangeNote([ROWS[2]], copy.changeNoteHeader))
+      .toBe(`${copy.changeNoteHeader}\n3. ${ROWS[2].text}`);
+  });
+
+  test('each changed file opens the task that recorded it', async () => {
+    const onOpenTask = vi.fn();
+    const view = await mountMatrix(createElement(EvidenceTable, {
+      evidence: evidence({
+        criteria: [criterion(2, 'greeting.txt holds one friendly line.', { state: 'files_only', files: ['greeting.txt'] })],
+        file_tasks: { 'greeting.txt': ['T1', 'T2'] },
+      }),
+      locale: 'en',
+      onOpenTask,
+    }));
+    try {
+      expect(view.container.text).toContain(copy.openTask('T1'));
+      expect(view.container.text).toContain(copy.openTask('T2'));
+      await view.click(copy.openTask('T1'));
+      expect(onOpenTask).toHaveBeenCalledWith('T1');
+    } finally {
+      await view.dispose();
+    }
+  });
+
+  test('changed files no criterion cites are listed as run-level changed files', () => {
+    const html = draw(evidence({
+      criteria: [ROWS[2]],
+      run_level_files: ['docs/notes.md', 'src/app.ts'],
+    }));
+    const shown = text(html);
+    expect(shown).toContain(copy.runLevelFiles);
+    expect(shown).toContain(copy.runLevelFilesNote);
+    expect(shown).toContain('docs/notes.md');
+    expect(shown).toContain('src/app.ts');
+
+    const empty = text(draw(evidence({ criteria: [ROWS[2]], run_level_files: [] })));
+    expect(empty).toContain(copy.noRunLevelFiles);
+  });
+
+  test('an older response without the new fields renders as Phase 2 did', () => {
+    const html = draw(evidence({ criteria: ROWS, run_level_receipts: [receipt(7, 'git status --short', 0)] }));
+    expect(cells(html)).toEqual(['1:receipt_passed', '2:files_only', '3:not_linked', '4:receipt_failed']);
+    expect(text(html)).toContain(copy.runLevel);
+    expect(text(html)).toContain('git status --short');
+    expect(html).not.toContain('data-cell="bound_not_run"');
   });
 });

@@ -1,6 +1,7 @@
 import './AttentionBanner.css';
 import { useState } from 'react';
 import { ATTENTION_TITLE_KEYS, MESSAGES, type Locale } from '../i18n/messages';
+import { localizeFinalGateSummary } from '../i18n/liveEvents';
 import type { AttentionCategory, RunAttentionState } from '../types/graph';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -59,7 +60,7 @@ export function AttentionBanner({
 
   const copy = MESSAGES[locale].attention;
   const title = copy[ATTENTION_TITLE_KEYS[alert.category]];
-  const detail = alert.message.trim() || copy.fallbackDetails[alert.category];
+  const detail = localizeFinalGateSummary(alert.message.trim(), locale) || copy.fallbackDetails[alert.category];
   const actions = attentionActionsFor(alert.category);
   const actionsDisabled = busy || controlsDisabled;
 

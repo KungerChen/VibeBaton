@@ -51,6 +51,44 @@ function jsonRequest(method: 'POST' | 'PUT', body: object): RequestInit {
   return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
 }
 
+test('proposeBindings posts the exact RFC with the supplied cancellation signal', async () => {
+  const markdown = '# Checks\n1. Import works.\n';
+  const response = {
+    criteria: [{ index: 1, text: 'Import works.' }], commands: ['npm test'],
+    bindings: [{ criterion_index: 1, criterion_text: 'Import works.', gate_commands: ['npm test'], source: 'model_proposed' }],
+    status: 'proposed', model: 'test:model', error: null,
+  };
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(response));
+  const client = new BatonApiClient('http://localhost', fetchImpl);
+  await client.init();
+  const { signal } = new AbortController();
+
+  await expect(client.proposeBindings(markdown, signal)).resolves.toEqual(response);
+  expect(fetchImpl).toHaveBeenLastCalledWith('http://localhost/api/guided/propose-bindings',
+    { ...jsonRequest('POST', { rfc_markdown: markdown }), signal });
+});
+
+test('proposeBindings returns an unavailable proposal offline without fetching', async () => {
+  const fetchImpl = vi.fn<typeof fetch>();
+  const client = new BatonApiClient('', fetchImpl);
+  await expect(client.proposeBindings('# Draft')).resolves.toEqual({
+    criteria: [], commands: [], bindings: [], status: 'unavailable', model: null, error: null,
+  });
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+test('confirmCriterionBinding posts to the encoded run and returns the recorded binding', async () => {
+  const body = { criterion_index: 2, criterion_text: 'Import works.', gate_commands: ['npm test'] };
+  const response = { ok: true, run_id: 'r/2', binding: { ...body, criterion_id: 'AC-2', confirmed: true, source: 'human_confirmed' } };
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(response))
+    .mockResolvedValueOnce(Response.json({ code: 'RUN_SUPERSEDED' }, { status: 409 }));
+  const client = new BatonApiClient('http://localhost', fetchImpl);
+  await client.init();
+  await expect(client.confirmCriterionBinding('r/2', body)).resolves.toEqual(response);
+  expect(fetchImpl).toHaveBeenLastCalledWith('http://localhost/api/runs/r%2F2/criterion-bindings/confirm', jsonRequest('POST', body));
+  await expect(client.confirmCriterionBinding('r/2', body)).rejects.toMatchObject({ status: 409, code: 'RUN_SUPERSEDED' });
+});
+
 // Golden example of probing a server and using its preset catalog.
 test('probes the configured local server and loads its presets', async () => {
   const baseUrl = 'http://127.0.0.1:7860';

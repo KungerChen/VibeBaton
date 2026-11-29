@@ -92,6 +92,14 @@ _PLAN_FLOW_MESSAGES = {
 }
 
 
+def _final_gate_summary(count: int, dev_branch: str, base_branch: str, *, has_gate_receipts: bool) -> str:
+    checks = "mechanical gates and AI reviews" if has_gate_receipts else "AI reviews"
+    summary = f"All {count} milestone(s) passed {checks} and are merged into '{dev_branch}'. "
+    if not has_gate_receipts:
+        summary += "No mechanical gate ran in this run. "
+    return summary + f"Ready for L0 final gate review before merging to '{base_branch}'."
+
+
 def _lean_flow_plan(rfc_text: str) -> PlanDAG:
     """The plan of a lean small run, built from its RFC without a model call.
 
@@ -828,9 +836,11 @@ class OrchestrationEngine:
                 # Stage 3: Ready for L0 Final Gate
                 if await self._stop_if_paused(self.store.get_run(run_id)):
                     return RunStatus.PAUSED
-                summary = (
-                    f"All {len(plan.milestones)} milestone(s) passed mechanical gates and AI reviews "
-                    f"and are merged into '{dev_branch}'. Ready for L0 final gate review before merging to '{base_branch}'."
+                has_gate_receipts = any(
+                    event.get("kind") == "gate_receipt" for event in self.store.get_events(run_id, limit=-1)
+                )
+                summary = _final_gate_summary(
+                    len(plan.milestones), dev_branch, base_branch, has_gate_receipts=has_gate_receipts,
                 )
                 try:
                     result_sha = resolve_ref_sha(self.repo_path, dev_branch)

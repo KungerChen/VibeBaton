@@ -1,8 +1,8 @@
 """Recorded evidence of a run, derived on read from its events, plan rows and RFC snapshot.
 
-Nothing here is inferred. A gate result exists only as a ``gate_receipt`` event, a handoff only
-when an event backs it, and an acceptance criterion is linked to a receipt or a changed file only
-when its own text contains the command or the path verbatim.
+A gate result comes from a ``gate_receipt`` event and a handoff comes from its backing event.
+Criteria link to commands through a confirmed binding or a literal citation, and to changed files
+through literal path citations.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .rfc_checker import _parse_document
+from .schemas import CriterionBinding
 
 OUTPUT_TAIL_CHARS = 4000
 ARTIFACT_MAX_BYTES = 200_000
@@ -131,7 +132,7 @@ def gate_receipts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if event.get("kind") != "gate_receipt":
             continue
         payload = _payload(event)
-        if not isinstance(payload.get("command"), str) or not isinstance(payload.get("exit_code"), int):
+        if not isinstance(payload.get("command"), str) or type(payload.get("exit_code")) is not int:
             continue
         receipts.append({
             "event_id": event["id"],
@@ -387,51 +388,109 @@ def _cites_path(text: str, path: str) -> bool:
     return re.search(rf"(?<![\w./\\-]){re.escape(path)}(?![\w/\\-])", text) is not None
 
 
+def _confirmed_bindings(events: list[dict[str, Any]]) -> dict[tuple[int, str], dict[str, Any]]:
+    launched: dict[tuple[int, str], dict[str, Any]] = {}
+    confirmed: dict[tuple[int, str], dict[str, Any]] = {}
+    for event in events:
+        kind = event.get("kind")
+        if kind == "guided_launch_selection":
+            launched.clear()
+            bindings = _payload(event).get("criterion_bindings")
+            target, via = launched, "launch"
+        elif kind == "criterion_binding_confirmed":
+            bindings = [_payload(event)]
+            target, via = confirmed, "event"
+        else:
+            continue
+        if not isinstance(bindings, list):
+            continue
+        for binding in bindings:
+            if not isinstance(binding, dict) or (via == "launch" and binding.get("confirmed") is not True):
+                continue
+            index, text = binding.get("criterion_index"), binding.get("criterion_text")
+            commands, source = binding.get("gate_commands"), binding.get("source")
+            if (type(index) is not int or index < 1 or not isinstance(text, str) or not text.strip()
+                    or source not in ("human_confirmed", "human_edited")
+                    or not isinstance(commands, list) or not commands
+                    or any(not isinstance(command, str) or not command.strip() for command in commands)):
+                continue
+            target[index, text] = {"gate_commands": list(dict.fromkeys(commands)), "source": source,
+                                   "confirmed": True, "via": via}
+    return launched | confirmed
+
+
 def derive_evidence(
     rfc_text: str | None, events: list[dict[str, Any]], *, run_dir: Path | None = None,
+    plan_bindings: Iterable[CriterionBinding] | None = None,
 ) -> dict[str, Any]:
-    """Acceptance criteria against gate receipts and changed files; three states, never inferred.
-
-    ``receipt``: the criterion's text cites the command of a receipt; its result is the recorded one
-    (the latest receipt of each cited command, all of them exit code 0 to count as passed).
-    ``files_only``: it cites a changed file and no receipt. ``not_linked``: neither.
-    """
+    """Project criteria against recorded commands and files, with human bindings taking precedence."""
     receipts = gate_receipts(events)
-    changed: list[str] = []
+    latest = {receipt["command"]: receipt for receipt in receipts}
+    bindings = _confirmed_bindings(events)
+    proposals = {(binding.criterion_index, binding.criterion_text): binding for binding in plan_bindings or ()
+                 if binding.gate_commands}
+    file_tasks: dict[str, list[str]] = {}
     for event in events:
-        files = _payload(event).get("changed_files") if event.get("kind") == "task_changes" else None
-        if isinstance(files, list):
-            changed.extend(str(item) for item in files)
-    changed = list(dict.fromkeys(changed))
+        if event.get("kind") != "task_changes":
+            continue
+        files = _payload(event).get("changed_files")
+        if not isinstance(files, list):
+            continue
+        task_id = event.get("task_id")
+        for path in files:
+            task_ids = file_tasks.setdefault(str(path), [])
+            if isinstance(task_id, str) and task_id and task_id not in task_ids:
+                task_ids.append(task_id)
 
-    cited_commands: set[str] = set()
+    attributed_commands: set[str] = set()
+    cited_files: set[str] = set()
     rows: list[dict[str, Any]] = []
     for criterion in acceptance_criteria(rfc_text or ""):
         text = criterion["text"]
-        linked = [receipt for receipt in receipts if _cites_command(text, receipt["command"])]
-        files = [path for path in changed if _cites_path(text, path)]
+        key = criterion["index"], text
+        binding = bindings.get(key)
+        proposed = proposals.get(key) if binding is None else None
+        cited_commands = {command for command in latest if _cites_command(text, command)}
+        commands = set(binding["gate_commands"]) if binding else cited_commands
+        attributed_commands.update(commands)
+        missing = [command for command in binding["gate_commands"] if command not in latest] if binding else []
+        linked = [receipt for receipt in receipts if receipt["command"] in commands]
+        files = [path for path in file_tasks if _cites_path(text, path)]
+        cited_files.update(files)
         result = None
-        if linked:
-            cited_commands.update(receipt["command"] for receipt in linked)
-            latest = {receipt["command"]: receipt for receipt in linked}
-            result = "passed" if all(receipt["exit_code"] == 0 for receipt in latest.values()) else "failed"
+        if any(latest[command]["exit_code"] != 0 for command in commands if command in latest):
+            state, result = "receipt", "failed"
+        elif missing:
+            state = "bound_not_run"
+        elif linked:
+            state, result = "receipt", "passed"
+        else:
+            state = "files_only" if files else "not_linked"
         rows.append({
             **criterion,
-            "state": "receipt" if linked else "files_only" if files else "not_linked",
+            "state": state,
             "result": result,
             "receipts": linked,
             "files": files,
+            "source": "binding" if binding else "citation" if linked or files else None,
+            "binding": binding,
+            "proposal": {"gate_commands": list(proposed.gate_commands), "source": "model_proposed"} if proposed else None,
+            "missing_commands": missing,
         })
     return {
         "rfc_available": rfc_text is not None,
         "criteria": rows,
-        "run_level_receipts": [receipt for receipt in receipts if receipt["command"] not in cited_commands],
+        "run_level_receipts": [receipt for receipt in receipts if receipt["command"] not in attributed_commands],
+        "file_tasks": file_tasks,
+        "run_level_files": [path for path in file_tasks if path not in cited_files],
         "summary": {
             "criteria": len(rows),
             "passed": sum(row["result"] == "passed" for row in rows),
             "failed": sum(row["result"] == "failed" for row in rows),
             "files_only": sum(row["state"] == "files_only" for row in rows),
             "not_linked": sum(row["state"] == "not_linked" for row in rows),
+            "bound_not_run": sum(row["state"] == "bound_not_run" for row in rows),
+            "proposals": sum(row["proposal"] is not None for row in rows),
             "receipts": len(receipts),
         },
         "task_summaries": task_deliverable_summaries(run_dir, events),

@@ -27,6 +27,7 @@ const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   milestone_rejected: { en: 'Milestone Rejected', zh: '里程碑退回' },
   milestone_fix_applied: { en: 'Fix Applied', zh: '应用修复' },
   ready_for_final_gate: { en: 'Ready for Sign-Off', zh: '待终审合入' },
+  criterion_binding_confirmed: { en: 'Criterion Binding Confirmed', zh: '已确认验收条件绑定' },
   run_paused: { en: 'Run Paused', zh: '运行暂停' },
   run_resumed: { en: 'Run Resumed', zh: '运行恢复' },
   human_resolved: { en: 'Human Resolved', zh: '人工裁决' },
@@ -163,6 +164,24 @@ function formatProviderReferences(message: string): string {
   );
 }
 
+function finalGateSummary(message: string, locale: Locale): string | null {
+  const noGate = /^All\s+(\d+)\s+milestone\(s\)\s+passed AI reviews and are merged into\s+'([^']+)'\.\s*No mechanical gate ran in this run\.\s*Ready for L0 final gate review before merging to\s+'([^']+)'\.?$/i.exec(message);
+  if (noGate) {
+    const [, count, devBranch, baseBranch] = noGate;
+    return locale === 'en' ? message
+      : `全部 ${count} 个里程碑已通过 AI 审校并合入 '${devBranch}'。本次运行没有运行任何机械门禁。等待 L0 终审合入 '${baseBranch}'`;
+  }
+  const passed = /^All\s+(\d+)\s+milestone\(s\)\s+passed mechanical gates and AI reviews and are merged into\s+'([^']+)'\.\s*Ready for L0 final gate review before merging to\s+'([^']+)'\.?$/i.exec(message);
+  if (!passed) return null;
+  const [, count, devBranch, baseBranch] = passed;
+  return locale === 'en' ? message
+    : `全部 ${count} 个里程碑已通过机械门禁与 AI 审校并合入 '${devBranch}'，等待 L0 终审合入 '${baseBranch}'`;
+}
+
+export function localizeFinalGateSummary(message: string, locale: Locale): string {
+  return finalGateSummary(message, locale) ?? message;
+}
+
 /** Structured events accept a decoded payload or the snapshot's payload_json string. */
 export function formatLiveEventMessage(
   kind: string,
@@ -266,15 +285,8 @@ export function formatLiveEventMessage(
     };
   }
 
-  match = /^All\s+(\d+)\s+milestone\(s\)\s+passed mechanical gates and AI reviews and are merged into\s+'([^']+)'\.\s*Ready for L0 final gate review before merging to\s+'([^']+)'\.?$/i.exec(trimmed);
-  if (match) {
-    const [, count, devBranch, baseBranch] = match;
-    return {
-      summary: locale === 'en'
-        ? trimmed
-        : `全部 ${count} 个里程碑已通过机械门禁与 AI 审校并合入 '${devBranch}'，等待 L0 终审合入 '${baseBranch}'`,
-    };
-  }
+  const finalSummary = finalGateSummary(trimmed, locale);
+  if (finalSummary !== null) return { summary: finalSummary };
 
   match = /^CLI execution failed\s*\(([^)]+)\)(?::\s*([\s\S]*))?$/i.exec(trimmed);
   if (match) {

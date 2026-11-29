@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import type {
-  PanelSpecialist, ModelCatalogResponse, ProjectSize, RecommendedLineup, SavedLineupProfile,
+  CriterionBindingInput, PanelSpecialist, ModelCatalogResponse, ProjectSize, RecommendedLineup, SavedLineupProfile,
   WorkflowLineup, WorkflowMode, WorkflowRecommendation,
 } from '../../api/client';
 import { useI18n } from '../../i18n';
@@ -228,6 +228,18 @@ export interface LaunchConfirmation {
   flow: FlowLine;
   budget: string;
   missingSections: string | null;
+  bindings?: LaunchBindings;
+}
+
+export interface LaunchBindings {
+  status: 'loading' | 'ready' | 'unavailable' | 'none';
+  commands: readonly string[];
+  rows: readonly {
+    criterion_index: number;
+    criterion_text: string;
+    gate_commands: readonly string[];
+    source: CriterionBindingInput['source'] | 'none';
+  }[];
 }
 
 /** What the confirmation lists, rendered from the request the launch sends (or the saved pending one). */
@@ -235,13 +247,15 @@ export function launchConfirmation(
   request: FlowRequest & { rfc_markdown: string; lineup: Pick<WorkflowLineup, 'roles' | 'model_overrides' | 'size'> },
   catalog: Catalog,
   recommendation: Pick<WorkflowRecommendation, 'size' | 'flow'> | null,
-  context: { locale: Locale; copy: GuidedM3Messages; inherited: boolean; budget: string; missingSections: readonly string[] },
+  context: { locale: Locale; copy: GuidedM3Messages; inherited: boolean; budget: string; missingSections: readonly string[];
+    bindings?: LaunchBindings },
 ): LaunchConfirmation {
   const { locale, copy } = context;
   const separator = locale === 'zh' ? '、' : ', ';
   const flow = context.inherited ? 'inherited' : requestFlow(request, recommendation);
   const lean = flow !== 'inherited' && flow?.flow === 'lean';
   return {
+    ...(context.bindings ? { bindings: context.bindings } : {}),
     title: rfcTitle(request.rfc_markdown) ?? copy.launch.untitled,
     team: mergeTeamRows(teamRows(shownLineup(request.lineup, lean), catalog, locale, copy.lineup.defaultModel), separator),
     mode: request.mode === 'panel' ? copy.launch.modePanel : copy.recommendation.overnight,
@@ -306,6 +320,7 @@ export interface GuidedLaunchBarProps {
   leanTeam?: boolean;
   /** When set, the card lists what will take effect and asks to confirm in place of the start button. */
   confirmation?: LaunchConfirmation | null;
+  onBindingRowChange?(criterionIndex: number, commands: string[], criterionText?: string): void;
   onConfirm?(): void;
   onCancelConfirm?(): void;
   /** Opens the place where the project budget is changed. */
@@ -318,7 +333,7 @@ export function GuidedLaunchBar({
   panelAutoTeam = true, onPanelAutoTeamChange, savedPanelists, onRestoreSavedPanelists,
   providers, catalog, profiles, pending, disabled, locked = false, profileError, onLineupChange, onModeChange,
   onSwitch, onDismissSwitch, onSaveProfile, onDeleteProfile, onLaunch,
-  flow, leanFlow, leanTeam = false, confirmation, onConfirm, onCancelConfirm, onOpenBudget,
+  flow, leanFlow, leanTeam = false, confirmation, onConfirm, onCancelConfirm, onOpenBudget, onBindingRowChange,
 }: GuidedLaunchBarProps) {
   const { locale, messages } = useI18n();
   const copy = messages.guided.m3;
@@ -329,6 +344,7 @@ export function GuidedLaunchBar({
   const [profileName, setProfileName] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
   const controlsDisabled = pending || locked;
+  const bindings = confirmation?.bindings;
   const reasons = recommendationReasons(recommendation, copy.recommendation);
   const shown = shownLineup(lineup, leanTeam);
   const rows = mergeTeamRows(teamRows(shown, catalog, locale, copy.lineup.defaultModel), locale === 'zh' ? '、' : ', ');
@@ -636,6 +652,40 @@ export function GuidedLaunchBar({
               ) : null}
             </dd>
           </dl>
+          {bindings ? (
+            <section className="guided-launch-bar__bindings" aria-label={copy.launch.bindingsTitle}>
+              <h4>{copy.launch.bindingsTitle}</h4>
+              <p>{copy.launch.bindingsNote}</p>
+              {bindings.status !== 'ready' ? <p role="status">{{
+                loading: copy.launch.bindingsLoading, unavailable: copy.launch.bindingsUnavailable, none: copy.launch.bindingsNone,
+              }[bindings.status]}</p> : null}
+              {bindings.status === 'ready' && !bindings.rows.length ? <p>{copy.launch.bindingsNoBinding}</p> : null}
+              {bindings.rows.length > 0 ? <table aria-label={copy.launch.bindingsTitle}><tbody>
+                {bindings.rows.map((row, position) => {
+                  const change = (commands: string[]) => {
+                    if (bindings.rows.some((other) => other !== row && other.criterion_index === row.criterion_index)) {
+                      onBindingRowChange?.(row.criterion_index, commands, row.criterion_text);
+                    } else onBindingRowChange?.(row.criterion_index, commands);
+                  };
+                  const readOnly = pending || !onBindingRowChange;
+                  return <tr key={`${row.criterion_index}-${position}`}>
+                    <th scope="row">{row.criterion_index}. {row.criterion_text}</th>
+                    <td>
+                      {bindings.commands.map((command) => (
+                        <label key={command}><input type="checkbox" checked={row.gate_commands.includes(command)}
+                          disabled={readOnly} onChange={(event) => change(event.currentTarget.checked
+                            ? [...row.gate_commands, command] : row.gate_commands.filter((entry) => entry !== command))} />
+                          <code>{command}</code></label>
+                      ))}
+                      {row.gate_commands.length === 0 ? <p>{copy.launch.bindingsNoBinding}</p> : null}
+                      <button type="button" className="guided-launch-bar__link" disabled={readOnly || !row.gate_commands.length}
+                        onClick={() => change([])}>{copy.launch.bindingsClear}</button>
+                    </td>
+                  </tr>;
+                })}
+              </tbody></table> : null}
+            </section>
+          ) : null}
           {confirmation.missingSections ? (
             <p className="guided-launch-bar__confirm-warning" role="alert">{confirmation.missingSections}</p>
           ) : null}

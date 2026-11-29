@@ -846,6 +846,29 @@ def _panel_section(events: list[dict[str, Any]], *, lang: str) -> list[str]:
     return lines
 
 
+def _localized_summary(summary: str, lang: str) -> str:
+    if lang != "zh":
+        return summary
+    final_gate = r"Ready for L0 final gate review before merging to '(\S+)'\."
+    match = re.fullmatch(
+        r"All ([0-9]+) milestone\(s\) passed AI reviews and are merged into '(\S+)'\. "
+        r"No mechanical gate ran in this run\. " + final_gate,
+        summary,
+    )
+    if match:
+        count, dev, base = match.groups()
+        return f"全部 {count} 个里程碑已通过 AI 审校并合入 '{dev}'。本次运行没有运行任何机械门禁。等待 L0 终审合入 '{base}'"
+    match = re.fullmatch(
+        r"All ([0-9]+) milestone\(s\) passed mechanical gates and AI reviews and are merged into '(\S+)'\. "
+        + final_gate,
+        summary,
+    )
+    if match:
+        count, dev, base = match.groups()
+        return f"全部 {count} 个里程碑已通过机械门禁与 AI 审校并合入 '{dev}'，等待 L0 终审合入 '{base}'"
+    return summary
+
+
 def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> str:
     """Compile structured run telemetry into a shareable Markdown battle report."""
     run = store.get_run(run_id)
@@ -917,13 +940,17 @@ def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> 
             panel_lines=panel_lines,
         )
 
+    summary_index = len(lines) - 1 if run.get("summary") else None
     lines.extend(_smart_allocation_summary(events, lang=locale))
     lines.extend(_token_cost_section(telemetry["billing"], telemetry["models"], lang=locale))
     lines.extend(_conflict_section(telemetry.get("conflicts"), lang=locale))
     # Event summaries can include bare IDs and historical provider/model or provider:model references.
-    return _DSH_PROVIDER_REFERENCE_RE.sub(
-        lambda match: display_provider_name(match[0], locale), "\n".join(lines) + "\n",
-    )
+    return "\n".join(
+        line if index == summary_index else _DSH_PROVIDER_REFERENCE_RE.sub(
+            lambda match: display_provider_name(match[0], locale), line,
+        )
+        for index, line in enumerate(lines)
+    ) + "\n"
 
 
 def _build_en_report(
@@ -1122,7 +1149,7 @@ def _build_zh_report(
         )
 
     if run.get("summary"):
-        lines.extend(["", "## 运行总结", "", str(run["summary"])])
+        lines.extend(["", "## 运行总结", "", _localized_summary(str(run["summary"]), "zh")])
     return lines
 
 

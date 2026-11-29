@@ -320,7 +320,9 @@ export async function startReplannedRevision(client: BatonApiClient, parentId: s
   }
   const note = revisionNote(latest);
   try {
-    const result = await client.requestChanges(parentId, note);
+    const result = await (payload.criterion_bindings !== undefined
+      ? client.requestChanges(parentId, note, payload.criterion_bindings)
+      : client.requestChanges(parentId, note));
     if (result.run_id !== parentId || result.status !== 'SUPERSEDED' || !result.revision_run_id) {
       throw new ApiError(409, 'The revision response did not identify the parent and child runs.', { code: 'RUN_STALE' });
     }
@@ -491,6 +493,8 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
   const [viewedRunId, setViewedRunId] = useState<string | null>(null);
   const viewingOther = viewedRunId !== null;
   const shownRunId = viewedRunId ?? runId;
+  const [signOffTask, setSignOffTask] = useState<{ runId: string; taskId: string } | null>(null);
+  const signOffTaskId = signOffTask && signOffTask.runId === shownRunId ? signOffTask.taskId : null;
   const [selection, setSelection] = useState<RelaySelection | null>(null);
   const detailTaskId = selection?.kind === 'node' ? taskIdFromNodeId(selection.id) : null;
   const [handoffs, setHandoffs] = useState<{ runId: string; list: RunHandoff[]; receipts: GateReceipt[] } | null>(null);
@@ -711,7 +715,8 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
         throw new ApiError(409, 'The revision launch is missing its saved intent.', { code: 'RUN_STALE' });
       }
       const revisionPayload: LaunchPayload = { launch_request_id: payload.launch_request_id, lineup: payload.lineup,
-        rfc_markdown: payload.rfc_markdown, mode: payload.mode, preset: payload.preset };
+        rfc_markdown: payload.rfc_markdown, mode: payload.mode, preset: payload.preset,
+        criterion_bindings: payload.criterion_bindings };
       return startReplannedRevision(client, replanContext.run_id, revisionPayload).then((run_id) => ({ run_id }));
     },
   }), [client, replanContext, copy.m3.brainstorm.stale]);
@@ -1289,12 +1294,18 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                 }}
                 reportFetcher={typeof client.getRunReport === 'function' ? (id, lang) => client.getRunReport(id, lang) : undefined}
                 evidenceLoader={evidenceLoader}
+                onConfirmBinding={(body) => client.confirmCriterionBinding(shownRunId, body).then(() => {})}
+                onOpenTask={(taskId) => setSignOffTask({ runId: shownRunId, taskId })}
                 onOpenPath={typeof client.openWorkspacePath === 'function' ? (opts) => client.openWorkspacePath(opts) : undefined}
                 onFinalized={(result) => {
                   setLastSignOff({ runId: shownRunId, action: result.action });
                   refreshShownRun();
                 }}
               />
+              <NodeDetailDrawer runId={shownRunId} taskId={signOffTaskId} locale={locale}
+                costReported={signOffTaskId ? taskCostReported(snapshot.events, signOffTaskId) : undefined}
+                fetcher={(id, tid) => client.getRunTaskDetail(id, tid, locale)}
+                onClose={() => setSignOffTask(null)} />
               {!viewingOther && snapshot.run?.status === 'PAUSED' && !stale && !stopBusy && !stopPending ? (
                 <div className="guided-workbench__paused" role="status">
                   <span>{pausedBannerText}</span>

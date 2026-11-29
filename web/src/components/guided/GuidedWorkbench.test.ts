@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import {
-  ApiError, type ApiMode, type BatonApiClient, type CliDriver, type GuidedSession, type GuidedSessionPatch,
+  ApiError, BatonApiClient, type ApiMode, type CliDriver, type GuidedSession, type GuidedSessionPatch,
   type RecommendedLineup, type RunHandoff, type RunHandoffsResponse, type StopAndReplanResult, type WorkflowLineup,
   type WorkspaceInfo,
 } from '../../api/client';
@@ -18,7 +18,7 @@ import {
 import { GuidedDecisionDrawer } from './GuidedDecisionDrawer';
 import { HandoffCard } from './HandoffCard';
 import { GuidedFailedBanner } from './GuidedFailedBanner';
-import { GuidedBrainstormStep, type GuidedBrainstormApi } from './GuidedBrainstormStep';
+import { GuidedBrainstormStep, type GuidedBrainstormApi, type LaunchPayload } from './GuidedBrainstormStep';
 import { GuidedSetupStep, type SetupReadinessInput, type SetupReadinessReport } from './GuidedSetupStep';
 import { GuidedSignOffPanel } from './GuidedSignOffPanel';
 import { NodeDetailDrawer } from './NodeDetailDrawer';
@@ -401,6 +401,38 @@ describe('GuidedWorkbench live interactions', () => {
         .rejects.toThrow(MESSAGES.en.guided.m3.brainstorm.stale);
     });
     expect(api.brainstormChat).toHaveBeenCalledTimes(2);
+  });
+
+  test('forwards replan bindings through requestChanges to the revision endpoint', async () => {
+    setup(snapshot({ id: 'r1', status: 'SUPERSEDED' }));
+    const context: StopAndReplanResult = { ok: true, status: 'SUPERSEDED', run_id: 'r1',
+      failed_tasks: [], last_errors: {}, current_sha: 'abc', run_summary: 'Build failed' };
+    const payload: LaunchPayload = {
+      launch_request_id: 'revision-key', rfc_markdown: '# Revised RFC', mode: 'overnight', preset: null,
+      lineup: { roles: readyTeam.roles, model_overrides: {} },
+      criterion_bindings: [{ criterion_index: 1, criterion_text: 'The revised check passes.',
+        gate_commands: ['npm test'], source: 'human_edited' }],
+    };
+    stored.active_stage = 'blueprint';
+    stored.brainstorm.replan_contexts = { r1: JSON.stringify(context) };
+    stored.workflow.guided_pending_launch = payload;
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+      run_id: 'r1', status: 'SUPERSEDED', revision_run_id: 'r2',
+    }));
+    const wireClient = new BatonApiClient('', fetchImpl);
+    wireClient.mode = 'local';
+    const requestChanges = vi.spyOn(wireClient, 'requestChanges');
+    api.requestChanges = wireClient.requestChanges.bind(wireClient);
+
+    await mount();
+    const brainstormApi = find((node) => node.type === GuidedBrainstormStep).props.api as GuidedBrainstormApi;
+    await expect(brainstormApi.startRun(payload)).resolves.toEqual({ run_id: 'r2' });
+    const note = `Revised blueprint:\n\n${payload.rfc_markdown}`;
+    expect(requestChanges).toHaveBeenCalledWith('r1', note, payload.criterion_bindings);
+    expect(fetchImpl).toHaveBeenCalledWith('/api/runs/r1/request-changes', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ note, criterion_bindings: payload.criterion_bindings }),
+    });
   });
 
   test('a superseded 409 removes actions and returns to the current run', async () => {

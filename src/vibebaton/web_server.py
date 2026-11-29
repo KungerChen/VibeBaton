@@ -22,7 +22,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,8 +31,8 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol, Sequenc
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import (
-    __version__, case_export, cli_registry, credentials, evidence, guided_session, model_catalog, panel_ranking,
-    presets, pricing,
+    __version__, brainstorm, case_export, cli_registry, credentials, evidence, guided_session, model_catalog,
+    panel_ranking, presets, pricing,
 )
 from .brainstorm import RFC_RELATIVE_PATH, auto_select_l0_model, brainstorm_turn, confirm_blueprint
 from .config import (
@@ -64,8 +64,8 @@ from .graph_engine import SCENARIOS, simulate_graph
 from .graph_schema import GraphValidationResult, WorkflowGraph, validate_graph
 from .mcp_server import _spawn_detached_daemon
 from .report import compute_run_telemetry, generate_battle_report
-from .rfc_checker import check_rfc_readiness, generate_structured_rfc
-from .schemas import RunStatus
+from .rfc_checker import check_rfc_readiness, extract_verification_commands, generate_structured_rfc
+from .schemas import CriterionBinding, PlanDAG, RunStatus
 from .workflow_recommend import (
     LaunchSelectionError, ReadinessSnapshot, build_readiness_snapshot, estimate_project_size, normalize_lineup,
     plan_flow, recommend_workflow, validate_launch_selection,
@@ -112,6 +112,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/guided/session/reset"), "_post_guided_session_reset"),
     ("GET", re.compile(r"/api/guided/l0-models"), "_get_guided_l0_models"),
     ("POST", re.compile(r"/api/guided/recommend"), "_post_guided_recommend"),
+    ("POST", re.compile(r"/api/guided/propose-bindings"), "_post_guided_propose_bindings"),
     ("POST", re.compile(r"/api/brainstorm/chat"), "_post_brainstorm_chat"),
     ("POST", re.compile(r"/api/brainstorm/confirm"), "_post_brainstorm_confirm"),
     ("GET", re.compile(r"/api/runs"), "_get_runs"),
@@ -129,6 +130,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/runs/([^/]+)/resolve"), "_post_run_resolve"),
     ("POST", re.compile(r"/api/runs/([^/]+)/finalize"), "_post_run_finalize"),
     ("POST", re.compile(r"/api/runs/([^/]+)/request-changes"), "_post_run_request_changes"),
+    ("POST", re.compile(r"/api/runs/([^/]+)/criterion-bindings/confirm"), "_post_run_confirm_criterion_binding"),
     ("POST", re.compile(r"/api/runs/([^/]+)/rollback"), "_post_run_rollback"),
     ("POST", re.compile(r"/api/runs/([^/]+)/stop-and-replan"), "_post_run_stop_and_replan"),
 ]
@@ -144,6 +146,7 @@ _SESSION_LOCKS_LOCK = threading.Lock()
 _SESSION_LOCKS: dict[Path, threading.RLock] = {}
 _SESSION_RESET_EPOCHS: dict[Path, int] = {}
 _MAX_DISMISSED_ALERTS = 50
+_RUN_PLAN_MAX_BYTES = 2 * 1024 * 1024
 
 
 def _dismissed_alerts_path(credentials_path: Path | None) -> Path:
@@ -683,6 +686,51 @@ def _text_field(payload: Mapping[str, Any], key: str, *, default: str | None = N
     return value
 
 
+def _criterion_binding_fields(row: object, label: str) -> tuple[int, str, list[str]]:
+    if not isinstance(row, dict):
+        raise _BadRequest(f"{label} must be an object")
+    index, text, commands = row.get("criterion_index"), row.get("criterion_text"), row.get("gate_commands")
+    if type(index) is not int or index < 1:
+        raise _BadRequest(f"{label}.criterion_index must be a positive integer")
+    if not isinstance(text, str) or not text.strip() or len(text) > 4000:
+        raise _BadRequest(f"{label}.criterion_text must be a non-empty string of at most 4000 characters")
+    if (not isinstance(commands, list) or not commands
+            or any(not isinstance(command, str) or not command.strip() for command in commands)):
+        raise _BadRequest(f"{label}.gate_commands must be a non-empty list of non-empty strings")
+    try:
+        text.encode("utf-8")
+        for command in commands:
+            command.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise _BadRequest(f"{label} must contain valid UTF-8 text") from exc
+    return index, text, commands
+
+
+_OMITTED_CRITERION_BINDINGS = object()
+
+
+def _launch_criterion_bindings(rows: object, rfc_text: str) -> list[dict[str, Any]]:
+    if not isinstance(rows, list) or len(rows) > 200:
+        raise _BadRequest("criterion_bindings must be a list of at most 200 bindings")
+    allowed = set(extract_verification_commands(rfc_text))
+    bindings = []
+    seen: set[tuple[int, str]] = set()
+    for offset, row in enumerate(rows):
+        label = f"criterion_bindings[{offset}]"
+        index, text, commands = _criterion_binding_fields(row, label)
+        source = row.get("source")
+        if source not in ("human_confirmed", "human_edited"):
+            raise _BadRequest(f"{label}.source must be human_confirmed or human_edited")
+        if (index, text) in seen:
+            raise _BadRequest(f"{label} duplicates a criterion binding")
+        for command in commands:
+            if command not in allowed:
+                raise _BadRequest(f"{label} names a command that is not a verification command of the RFC: {command}")
+        seen.add((index, text))
+        bindings.append(CriterionBinding(f"AC-{index}", index, text, commands, source, confirmed=True).to_dict())
+    return bindings
+
+
 _GIT_TIMEOUT_SEC = 30.0
 _EXECUTOR_EXIT_WAIT_SEC = 10.0
 # Client-supplied command fields are never executed; they are only logged as ignored.
@@ -1163,6 +1211,37 @@ def _resolve_rfc_path(repo: Path, supplied_path: str) -> Path:
     raise _BadRequest("rfc_path must point to an existing file inside the repository")
 
 
+def _read_run_rfc_snapshot(run: Mapping[str, Any], run_dir: Path) -> str | None:
+    snapshot = Path(run.get("rfc_snapshot_path") or run_dir / "00_RFC.md")
+    try:
+        if not snapshot.is_file():
+            return None
+        with snapshot.open("rb") as handle:
+            data = handle.read(evidence.ARTIFACT_MAX_BYTES + 1)
+        if len(data) > evidence.ARTIFACT_MAX_BYTES:
+            return None
+        return data.decode("utf-8")
+    except (OSError, ValueError):
+        return None
+
+
+def _read_run_plan(run: Mapping[str, Any]) -> PlanDAG | None:
+    plan_path = run.get("plan_path")
+    if not plan_path:
+        return None
+    try:
+        path = Path(plan_path)
+        if not path.is_file():
+            return None
+        with path.open("rb") as handle:
+            data = handle.read(_RUN_PLAN_MAX_BYTES + 1)
+        if len(data) > _RUN_PLAN_MAX_BYTES:
+            return None
+        return PlanDAG.from_dict(_load_json(data))
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+        return None
+
+
 def _save_ui_rfc(repo: Path, markdown: str) -> Path:
     try:
         contents = markdown.encode("utf-8")
@@ -1364,9 +1443,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             match = pattern.fullmatch(path)
             if match is not None:
                 try:
-                    if handler_name in ("_post_run_finalize", "_post_run_request_changes",
-                                        "_post_run_rollback", "_post_run_stop_and_replan"):
-                        # Keep the selected workspace stable throughout a lineage mutation.
+                    if handler_name in ("_post_run_finalize", "_post_run_request_changes", "_post_run_rollback",
+                                        "_post_run_stop_and_replan", "_post_run_confirm_criterion_binding"):
+                        # Keep the selected workspace stable throughout the run mutation.
                         with self.server._launch_lock:
                             getattr(self, handler_name)(*match.groups())
                     else:
@@ -2201,6 +2280,27 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         )
         self._send_json(200, {"recommendation": recommendation, "readiness": check_rfc_readiness(markdown)})
 
+    def _post_guided_propose_bindings(self) -> None:
+        markdown = _text_field(self._read_json_body(), "rfc_markdown")
+        with self.server.config_lock:
+            repo, config = self.server.repo_path, self.server.loader.current
+
+        def dispatch(prompt: str) -> tuple[str, str] | tuple[str, str, str] | None:
+            with _session_lock(repo):
+                selected = _load_guided_session(repo)["brainstorm"].get("selected_l0_model")
+            overrides = None
+            if isinstance(selected, str) and selected:
+                normalized = model_catalog.normalize_spec_string(selected, self._catalog_models())
+                if normalized["provider"] in config.providers and normalized["reason"] != "unverifiable":
+                    overrides = {"brainstorm_and_final_gate": normalized["spec"]}
+            runner = brainstorm._provider_dispatch(
+                config, overrides, credentials_path=self.server.credentials_path,
+                provider_ready=lambda name: self.server.provider_checks(config, (name,))[name]["ok"],
+            )
+            return runner(prompt) if runner is not None else None
+
+        self._send_json(200, brainstorm.propose_criterion_bindings(config, markdown, dispatch=dispatch))
+
     def _post_brainstorm_confirm(self) -> None:
         markdown = _text_field(self._read_json_body(), "rfc_markdown")
         try:
@@ -2294,17 +2394,63 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if run is None:
             self._send_run_not_found(run_id)
             return
-        # Only the run's own snapshot counts; the live RFC file may have changed since.
-        snapshot = Path(run["rfc_snapshot_path"] or self.server.repo_path / ".baton" / "runs" / run_id / "00_RFC.md")
-        try:
-            rfc_text = snapshot.read_text(encoding="utf-8")
-        except OSError:
-            rfc_text = None
         run_dir = self.server.repo_path / ".baton" / "runs" / run_id
-        self._send_json(200, {
-            "run_id": run_id,
-            **evidence.derive_evidence(rfc_text, store.get_events(run_id, limit=-1), run_dir=run_dir),
-        })
+        rfc_text = _read_run_rfc_snapshot(run, run_dir)
+        events = store.get_events(run_id, limit=-1)
+        plan = _read_run_plan(run)
+        plan_bindings: list[CriterionBinding] = []
+        if plan and plan.criterion_bindings:
+            allowed = (
+                set(extract_verification_commands(rfc_text or ""))
+                | {command for milestone in plan.milestones for command in milestone.gate_commands}
+                | {task.verify_cmd for milestone in plan.milestones for task in milestone.tasks if task.verify_cmd}
+            )
+            for binding in plan.criterion_bindings:
+                commands = [command for command in binding.gate_commands if command in allowed]
+                if commands:
+                    plan_bindings.append(replace(binding, gate_commands=commands))
+        table = evidence.derive_evidence(rfc_text, events, run_dir=run_dir, plan_bindings=plan_bindings)
+        if not plan_bindings and not any(event["kind"] in ("guided_launch_selection", "criterion_binding_confirmed")
+                                         for event in events):
+            # Keep the existing summary shape for runs outside the binding workflow.
+            del table["summary"]["bound_not_run"]
+            del table["summary"]["proposals"]
+        self._send_json(200, {"run_id": run_id, **table})
+
+    def _post_run_confirm_criterion_binding(self, run_id: str) -> None:
+        store = self.server.store
+        run = store.get_run(run_id)
+        if run is None:
+            self._send_run_not_found(run_id)
+            return
+        if run["status"] == RunStatus.SUPERSEDED.value:
+            raise RunTerminalError(run_id, run["status"])
+        index, text, commands = _criterion_binding_fields(self._read_json_body(), "binding")
+        run_dir = self.server.repo_path / ".baton" / "runs" / run_id
+        rfc_text = _read_run_rfc_snapshot(run, run_dir) or ""
+        if not any((criterion["index"], criterion["text"]) == (index, text)
+                   for criterion in evidence.acceptance_criteria(rfc_text)):
+            raise _BadRequest("The criterion index and text must match the run's RFC snapshot")
+
+        allowed = set(extract_verification_commands(rfc_text))
+        plan = _read_run_plan(run)
+        proposal = None
+        if plan is not None:
+            for milestone in plan.milestones:
+                allowed.update(milestone.gate_commands)
+                allowed.update(task.verify_cmd for task in milestone.tasks if task.verify_cmd)
+            proposal = next((binding for binding in reversed(plan.criterion_bindings)
+                             if (binding.criterion_index, binding.criterion_text) == (index, text)), None)
+        for command in commands:
+            if command not in allowed:
+                raise _BadRequest(f"Binding names a command that is not a verification command of the RFC or plan: {command}")
+
+        commands = list(dict.fromkeys(commands))
+        source = "human_confirmed" if proposal and (set(proposal.gate_commands) & allowed) == set(commands) else "human_edited"
+        saved = CriterionBinding(f"AC-{index}", index, text, commands, source, confirmed=True).to_dict()
+        store.log_event(run_id, "criterion_binding_confirmed", actor="human",
+                        message=f"Criterion {index} bound to {len(commands)} gate command(s)", payload=saved)
+        self._send_json(200, {"ok": True, "run_id": run_id, "binding": saved})
 
     def _get_run_case_export(self, run_id: str) -> None:
         query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
@@ -2616,15 +2762,33 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 raise _BadRequest("lean_flow must be a boolean")
             if selected_lineup is None:
                 raise _BadRequest("lean_flow requires a lineup")
+        if "criterion_bindings" in payload and selected_lineup is None:
+            raise _BadRequest("criterion_bindings requires a lineup")
         overrides = selected_lineup["model_overrides"] if selected_lineup is not None else self._lineup_overrides(payload)
         if "panelists" in payload and mode != "panel":
             raise _BadRequest("panelists requires panel mode")
-        panel = self._preflight(mode, selected_lineup, payload.get("panelists"))
         markdown = payload.get("rfc_markdown", "")
         if not isinstance(markdown, str):
             raise _BadRequest("rfc_markdown must be a string")
 
         repo = self.server.repo_path
+        rfc_path = None
+        if not markdown.strip():
+            supplied_path = payload.get("rfc_path")
+            if not isinstance(supplied_path, str) or not supplied_path.strip():
+                raise _BadRequest("Provide rfc_markdown or rfc_path")
+            rfc_path = _resolve_rfc_path(repo, supplied_path)
+        bindings = None
+        if "criterion_bindings" in payload:
+            raw_bindings = payload["criterion_bindings"]
+            if raw_bindings and rfc_path is not None:
+                try:
+                    markdown = rfc_path.read_bytes().decode("utf-8")
+                except (OSError, UnicodeError) as exc:
+                    raise _BadRequest("Cannot read rfc_path as UTF-8 text") from exc
+            bindings = _launch_criterion_bindings(raw_bindings, markdown)
+
+        panel = self._preflight(mode, selected_lineup, payload.get("panelists"))
         info = _workspace_info(repo)
         if info["is_git_repo"] and not info["has_commits"]:
             # The engine branches off the base branch's head; without a commit it would fail right away.
@@ -2633,19 +2797,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 "(Guided Workspace: Turn On Version History) before starting a run."
             )
         created_rfc = False
-        if markdown.strip():
+        # For a launch with bindings, freeze the same RFC text that validated its commands.
+        if rfc_path is None or bindings:
             try:
                 rfc_path = _save_ui_rfc(repo, markdown)
                 created_rfc = True
             except OSError as exc:
                 self._send_json(500, {"error": f"Cannot save RFC markdown ({exc})"})
                 return
-        else:
-            supplied_path = payload.get("rfc_path")
-            if not isinstance(supplied_path, str) or not supplied_path.strip():
-                raise _BadRequest("Provide rfc_markdown or rfc_path")
-            rfc_path = _resolve_rfc_path(repo, supplied_path)
-
         store = self.server.store
         creation_store = (_KeyedLaunchStore(store, deterministic_id, request_id)
                           if request_id is not None and deterministic_id is not None else store)
@@ -2680,6 +2839,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             selection: dict[str, Any] = {"lineup": effective_lineup, "preset": preset} if selected_lineup is not None else {}
             if "lean_flow" in payload:
                 selection["lean_flow"] = payload["lean_flow"]
+            if bindings is not None:
+                selection["criterion_bindings"] = bindings
             if panel is not None:
                 selection["panel"] = panel  # the specialists shown on the card are the ones the engine runs
             store.log_event(run_id, "guided_launch_selection", payload=selection)
@@ -2873,7 +3034,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._validate_run_branch(run)
         return chain
 
-    def _request_changes(self, run: dict[str, Any], note: str, *, allow_stopped: bool = False) -> None:
+    def _request_changes(self, run: dict[str, Any], note: str, *, allow_stopped: bool = False,
+                         raw_bindings: object = _OMITTED_CRITERION_BINDINGS) -> None:
         store, repo = self.server.store, self.server.repo_path
         run_id = run["id"]
         if run["status"] == RunStatus.SUPERSEDED.value and not (allow_stopped and store.is_stop_requested(run_id)):
@@ -2881,6 +3043,15 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._lineage_chain(run)
         if not run["result_sha"]:
             raise _LineageError("RUN_STALE", "A revision requires a recorded result commit")
+        source = Path(run["rfc_snapshot_path"] or run["rfc_path"])
+        try:
+            original = source.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            raise _LineageError("REVISION_FAILED", f"Could not create revision: {exc}") from exc
+        combined_rfc = original.rstrip() + "\n\n## Requested changes\n\n" + note.strip() + "\n"
+        child_bindings = None
+        if raw_bindings is not _OMITTED_CRITERION_BINDINGS:
+            child_bindings = _launch_criterion_bindings(raw_bindings, combined_rfc)
         lineup, managed, preset, lean_flow = self._run_selection(run)
         custom = self._custom_panelists(run)
         try:
@@ -2890,9 +3061,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if custom is None or (isinstance(exc, _LineageError) and "fallback" in exc.details):
                 raise  # not about the chosen specialists
             panel = self._preflight(run["mode"], lineup if managed else None)
-        source = Path(run["rfc_snapshot_path"] or run["rfc_path"])
         try:
-            original = source.read_text(encoding="utf-8")
             overrides = lineup["model_overrides"] if managed else json.loads(run["model_overrides_json"] or "{}")
             if not isinstance(overrides, dict):
                 raise ValueError("Run model overrides are not an object")
@@ -2901,7 +3070,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".md", dir=directory,
                                              delete=False) as temp:
                 temporary = Path(temp.name)
-                temp.write(original.rstrip() + "\n\n## Requested changes\n\n" + note.strip() + "\n")
+                temp.write(combined_rfc)
             child = f"run-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex}"
             revisions = repo / ".baton" / "runs" / child / "revisions.md"
             made_directory = False
@@ -2925,10 +3094,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 temporary.unlink(missing_ok=True)
             store.log_event(run_id, "revision_requested", actor="human", message=note,
                             payload={"revision_run_id": child})
-            if managed or panel is not None:
+            if managed or panel is not None or child_bindings is not None:
                 selection = {"lineup": lineup, "preset": preset} if managed else {}
                 if lean_flow is not None:
                     selection["lean_flow"] = lean_flow  # the revision keeps the parent's choice
+                if child_bindings is not None:
+                    selection["criterion_bindings"] = child_bindings
                 if panel is not None:
                     selection["panel"] = panel
                 store.log_event(child, "guided_launch_selection", payload=selection)
@@ -2958,12 +3129,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if run is None:
             self._send_run_not_found(run_id)
             return
-        note = self._read_json_body().get("note")
+        payload = self._read_json_body()
+        note = payload.get("note")
         if not isinstance(note, str) or not note.strip():
             raise _BadRequest("note must be a non-empty string")
         if not run["start_sha"]:
             raise _LineageError("RUN_STALE", "Request Changes requires a lineage run")
-        self._request_changes(run, note, allow_stopped=True)
+        self._request_changes(run, note, allow_stopped=True,
+                              raw_bindings=payload.get("criterion_bindings", _OMITTED_CRITERION_BINDINGS))
 
     def _approve_lineage(self, run: dict[str, Any], note: str) -> None:
         store, repo, run_id = self.server.store, self.server.repo_path, run["id"]

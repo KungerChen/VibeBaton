@@ -103,6 +103,13 @@ const GUIDED_M3_EN = {
     changeBudget: 'Change it in Pro mode',
     missingSections: 'The document is missing these sections: {sections}. You can still start the build.',
     back: 'Back',
+    bindingsTitle: 'Acceptance checks',
+    bindingsNote: 'Confirm which gate commands check each numbered criterion, or clear a row to check it yourself.',
+    bindingsLoading: 'Proposing gate bindings...',
+    bindingsUnavailable: 'No binding proposal available. You can still launch or bind commands yourself.',
+    bindingsNone: 'No numbered criteria or verification commands in this RFC.',
+    bindingsClear: 'Clear',
+    bindingsNoBinding: 'No binding, checked by a person',
   },
   lineup: {
     title: 'Team lineup',
@@ -438,6 +445,13 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     changeBudget: '去专业模式修改',
     missingSections: '文档还缺这些章节：{sections}。仍可以开始施工。',
     back: '返回',
+    bindingsTitle: '验收检查绑定',
+    bindingsNote: '确认每条编号验收条件由哪些门禁命令检查，或清空该行改由人工核查。',
+    bindingsLoading: '正在提议门禁绑定...',
+    bindingsUnavailable: '暂无可用的绑定提议，你仍可直接发车或手动勾选命令。',
+    bindingsNone: '当前 RFC 中没有编号验收条件或验证命令。',
+    bindingsClear: '清空',
+    bindingsNoBinding: '无绑定，由人工核查',
   },
   lineup: {
     title: '团队阵容',
@@ -1369,9 +1383,21 @@ export interface Messages {
       summary(passed: number, failed: number, total: number): string;
       criterion: string;
       evidenceColumn: string;
-      states: Record<'receipt_passed' | 'receipt_failed' | 'files_only' | 'not_linked', string>;
+      states: Record<'receipt_passed' | 'receipt_failed' | 'files_only' | 'not_linked' | 'bound_not_run', string>;
       filesOnlyNote: string;
       notLinkedNote: string;
+      boundNotRunNote: string;
+      boundCommands: string;
+      proposalAwaiting: string;
+      confirmBinding: string;
+      confirmFailed: string;
+      tickRow(index: number): string;
+      requestChangesForTicked: string;
+      changeNoteHeader: string;
+      runLevelFiles: string;
+      runLevelFilesNote: string;
+      noRunLevelFiles: string;
+      openTask(taskId: string): string;
       receipts(count: number): string;
       files: string;
       runLevel: string;
@@ -2371,9 +2397,22 @@ export const MESSAGES: Record<Locale, Messages> = {
           receipt_failed: 'Gate receipt: failed',
           files_only: 'Changed files only',
           not_linked: 'Not linked',
+          bound_not_run: 'Bound, not run',
         },
         filesOnlyNote: 'This run changed a file the criterion names. A changed file is not a check, so it does not count as passed.',
         notLinkedNote: 'This criterion names no gate command and no changed file.',
+        boundNotRunNote: 'Bound gate commands have not run yet, so this is not counted as passed.',
+        boundCommands: 'Bound commands:',
+        proposalAwaiting: 'Model proposal, awaiting confirmation',
+        confirmBinding: 'Confirm this binding',
+        confirmFailed: 'Could not confirm this binding.',
+        tickRow: (index) => `Select criterion ${index} for rework`,
+        requestChangesForTicked: 'Request changes for the ticked criteria',
+        changeNoteHeader: 'Criteria to address:',
+        runLevelFiles: 'Run-level changed files',
+        runLevelFilesNote: 'Files changed in this run that no acceptance criterion cites.',
+        noRunLevelFiles: 'None.',
+        openTask: (taskId) => `Task ${taskId}`,
         receipts: (count) => `Receipts (${count})`,
         files: 'Files:',
         runLevel: 'Run-level receipts',
@@ -3371,9 +3410,22 @@ export const MESSAGES: Record<Locale, Messages> = {
           receipt_failed: '有门禁回执：失败',
           files_only: '仅有改动文件',
           not_linked: '未关联',
+          bound_not_run: '已绑定但未运行',
         },
         filesOnlyNote: '这次运行改动了这条条件提到的文件。改了文件不等于检查过，所以不计入通过。',
         notLinkedNote: '这条条件里没有写任何门禁命令，也没有写改动的文件。',
+        boundNotRunNote: '绑定的门禁命令尚未运行，因此不计入通过。',
+        boundCommands: '已绑定命令：',
+        proposalAwaiting: '模型提议，等待确认',
+        confirmBinding: '确认此绑定',
+        confirmFailed: '无法确认此绑定。',
+        tickRow: (index) => `勾选第 ${index} 条发起返工`,
+        requestChangesForTicked: '针对勾选条件要求修改',
+        changeNoteHeader: '需处理的验收条件：',
+        runLevelFiles: '运行级改动文件',
+        runLevelFilesNote: '本次运行中改动但未被任何验收条件提及的文件。',
+        noRunLevelFiles: '无。',
+        openTask: (taskId) => `任务 ${taskId}`,
         receipts: (count) => `回执（${count}）`,
         files: '文件：',
         runLevel: '运行级回执',

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { formatLiveEventMessage, translateEventKind, translateTier } from './liveEvents';
+import { formatLiveEventMessage, localizeFinalGateSummary, translateEventKind, translateTier } from './liveEvents';
 
 const CJK_REGEX = /[\u4e00-\u9fff]/;
 
@@ -190,5 +190,30 @@ describe('human_attention_required', () => {
       summary: '需要人工处理',
       rawDetail: detail,
     });
+  });
+});
+
+describe('final gate summaries', () => {
+  const noGate = "All 2 milestone(s) passed AI reviews and are merged into 'dev'. "
+    + "No mechanical gate ran in this run. Ready for L0 final gate review before merging to 'main'.";
+  const noGateZh = "全部 2 个里程碑已通过 AI 审校并合入 'dev'。本次运行没有运行任何机械门禁。等待 L0 终审合入 'main'";
+  const withGates = "All 2 milestone(s) passed mechanical gates and AI reviews and are merged into 'dev'. "
+    + "Ready for L0 final gate review before merging to 'main'.";
+
+  test('localizes the no-mechanical-gate summary in both languages', () => {
+    expect(localizeFinalGateSummary(noGate, 'en')).toBe(noGate);
+    expect(localizeFinalGateSummary(noGate, 'zh')).toBe(noGateZh);
+  });
+
+  test('still recognizes the older wording that says the gates passed', () => {
+    expect(localizeFinalGateSummary(withGates, 'en')).toBe(withGates);
+    expect(localizeFinalGateSummary(withGates, 'zh'))
+      .toBe("全部 2 个里程碑已通过机械门禁与 AI 审校并合入 'dev'，等待 L0 终审合入 'main'");
+  });
+
+  test('leaves every other message as written', () => {
+    const other = 'Milestone M1 merged into dev';
+    expect(localizeFinalGateSummary(other, 'en')).toBe(other);
+    expect(localizeFinalGateSummary(other, 'zh')).toBe(other);
   });
 });

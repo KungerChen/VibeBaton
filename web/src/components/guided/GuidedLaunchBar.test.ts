@@ -548,3 +548,85 @@ describe('a panel that cannot be formed', () => {
     }
   });
 });
+
+describe('acceptance checks in the launch confirmation', () => {
+  const m3 = MESSAGES.en.guided.m3;
+  const CHECK = 'python -m unittest discover -s tests';
+  const WEB = 'npm --prefix web test';
+  const pair = { planner: 'codex_sub:gpt-6.2-sol@high', coder: 'codex_sub:gpt-6.2-sol@high' };
+  const saved = {
+    launch_request_id: 'saved-key', rfc_markdown: '\n# Health endpoint\n\n## Goals\n- Add it.\n', mode: 'overnight' as const,
+    lineup: { roles: { planner: 'codex_sub', coder: 'codex_sub' }, model_overrides: pair, size: 'small' as const }, preset: null,
+  };
+  const context = { locale: 'en' as const, copy: m3, inherited: false, budget: 'Balanced', missingSections: [] };
+  const rows = [
+    { criterion_index: 1, criterion_text: 'The check command passes.', gate_commands: [CHECK], source: 'human_confirmed' as const },
+    { criterion_index: 2, criterion_text: 'A person reads it.', gate_commands: [], source: 'none' as const },
+  ];
+  const bindings = { status: 'ready' as const, commands: [CHECK, WEB], rows };
+  const card = (bindingsView: unknown, overrides: Partial<GuidedLaunchBarProps> = {}) => {
+    const view = launchConfirmation(saved, BUILTIN_MODEL_CATALOG, { size: 'small', flow: 'lean' }, context);
+    return renderToStaticMarkup(createElement(GuidedLaunchBar, props({
+      confirmation: { ...view, bindings: bindingsView } as never,
+      onConfirm: vi.fn(), onCancelConfirm: vi.fn(), onBindingRowChange: vi.fn(),
+      ...overrides,
+    })));
+  };
+  const confirmSection = (html: string) => html.slice(html.indexOf('guided-launch-bar__confirm'));
+
+  test('shows one row per criterion with every command, expanded, and a way to clear a row', () => {
+    const section = confirmSection(card(bindings));
+    expect(section).toContain(m3.launch.bindingsTitle);
+    expect(section).toContain(m3.launch.bindingsNote);
+    expect(section).toContain(rows[0].criterion_text);
+    expect(section).toContain(rows[1].criterion_text);
+    expect(section).toContain(CHECK);
+    expect(section).toContain(WEB);
+    expect(section).toContain(m3.launch.bindingsNoBinding);
+    expect(section).toContain(m3.launch.bindingsClear);
+    // The table is visible when the confirmation opens, not inside a closed <details>.
+    expect(section.slice(0, section.indexOf(m3.launch.bindingsTitle)))
+      .not.toMatch(/<details(?![^>]*\bopen\b)/);
+    expect(section).toContain(m3.launch.confirm);
+  });
+
+  test('keeps revision binding checkboxes and Clear enabled until pending or read-only', () => {
+    const locked = { locked: true, panelFailure: null };
+    const editable = card(bindings, locked);
+    expect(editable).toMatch(/<fieldset disabled="" class="guided-launch-bar__role"/);
+    expect(editable).toMatch(/role="switch"[^>]*disabled=""/);
+
+    for (const [html, disabled] of [
+      [editable, false],
+      [card(bindings, { ...locked, onBindingRowChange: undefined }), true],
+      [card(bindings, { ...locked, pending: true }), true],
+    ] as const) {
+      const row = html.slice(html.indexOf('guided-launch-bar__bindings')).split('</tr>')[0];
+      const controls = row.match(/<(?:input|button)\b[^>]*>/g) ?? [];
+      expect(controls).toHaveLength(bindings.commands.length + 1);
+      for (const control of controls) expect(control.includes(' disabled=""'), control).toBe(disabled);
+    }
+  });
+
+  test('an edited row shows exactly its commands, so the parent records human_edited', () => {
+    const edited = [{ ...rows[0], gate_commands: [WEB], source: 'human_edited' as const }, rows[1]];
+    const section = confirmSection(card({ ...bindings, rows: edited }));
+    const row = section.slice(section.indexOf(rows[0].criterion_text)).split('</tr>')[0];
+    expect(row).toContain(WEB);
+    expect(row).toContain('checked=""');
+    expect(section).toContain(m3.launch.bindingsNoBinding);
+  });
+
+  test('a failed or unavailable proposal leaves the table empty and never blocks the start', () => {
+    for (const [status, label] of [
+      ['loading', m3.launch.bindingsLoading],
+      ['unavailable', m3.launch.bindingsUnavailable],
+      ['none', m3.launch.bindingsNone],
+    ] as const) {
+      const section = confirmSection(card({ status, commands: [], rows: [] }));
+      expect(section).toContain(label);
+      const start = section.slice(section.indexOf('guided-launch-bar__confirm-start'));
+      expect(start.slice(0, start.indexOf('>') + 1)).not.toContain('disabled');
+    }
+  });
+});

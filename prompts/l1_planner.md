@@ -12,3 +12,4 @@ Rules:
 7. Every `critical` task MUST set `reviewer_role: null` so the milestone reviewer (Claude Opus) serves as the gatekeeper.
 8. Parallel `routine` tasks MUST never edit the same shared file; shared wiring belongs in a dedicated `critical` integration task.
 9. Every command in `gate_commands` and `verify_cmd` MUST be cross-platform (compatible with both Windows `cmd.exe` and POSIX shells, such as `python -m unittest ...`, `npm test`, `node --test ...`, or a `python -c "..."` script). Never emit POSIX-only shell syntax such as `if [ ... ]; then ... fi`, `test -z "$(...)"`, `grep`, `ls -la`, or `VAR=val cmd`.
+10. Optionally include `criterion_bindings[{criterion_index, criterion_text, gate_commands}]` for numbered RFC acceptance criteria with relevant checks. Copy each criterion's text verbatim. Use actual RFC verification commands or this plan's `gate_commands` or `verify_cmd`. These are proposals awaiting human confirmation.

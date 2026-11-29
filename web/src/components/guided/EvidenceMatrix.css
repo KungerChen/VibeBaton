@@ -107,8 +107,30 @@
   margin: 0.2rem 0 0;
 }
 
-.evidence-matrix__files code {
-  margin-inline-start: 0.3rem;
+.evidence-matrix__files {
+  padding: 0;
+  list-style: none;
+}
+
+.evidence-matrix__files li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem;
+  overflow-wrap: anywhere;
+}
+
+.evidence-matrix__proposal,
+.evidence-matrix__commands {
+  display: grid;
+  justify-items: start;
+  gap: 0.2rem;
+  margin-block: 0.4rem;
+}
+
+.evidence-matrix__table input[type='checkbox'] {
+  margin-inline-end: 0.4rem;
+  vertical-align: middle;
 }
 
 .evidence-matrix code,

@@ -170,11 +170,44 @@ class MilestoneSpec:
 
 
 @dataclass
+class CriterionBinding:
+    criterion_id: str
+    criterion_index: int
+    criterion_text: str
+    gate_commands: list[str]
+    source: str
+    confirmed: bool = False
+
+    @classmethod
+    def from_plan_dict(cls, data: Any) -> CriterionBinding | None:
+        """Parse an optional proposal and set its server-owned identity and confirmation status."""
+        if not isinstance(data, dict):
+            return None
+        index = data.get("criterion_index")
+        text = data.get("criterion_text")
+        commands = data.get("gate_commands")
+        if type(index) is not int or index < 1 or not isinstance(text, str) or not text.strip():
+            return None
+        if not isinstance(commands, list):
+            return None
+        gate_commands = list(dict.fromkeys(
+            command.strip() for command in commands if isinstance(command, str) and command.strip()
+        ))
+        if not gate_commands:
+            return None
+        return cls(f"AC-{index}", index, text.strip(), gate_commands, "model_proposed")
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
 class PlanDAG:
     rfc_version: str
     complexity_tier: str
     milestones: list[MilestoneSpec]
     summary: str = ""
+    criterion_bindings: list[CriterionBinding] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PlanDAG:
@@ -185,11 +218,18 @@ class PlanDAG:
             raise SchemaValidationError("PlanDAG must contain at least one milestone")
 
         milestones = [MilestoneSpec.from_dict(m) for m in raw_milestones]
+        raw_bindings = data.get("criterion_bindings")
+        bindings = []
+        if isinstance(raw_bindings, list):
+            bindings = [
+                binding for item in raw_bindings if (binding := CriterionBinding.from_plan_dict(item)) is not None
+            ]
         plan = cls(
             rfc_version=str(data.get("rfc_version", "v1.0")),
             complexity_tier=str(data.get("complexity_tier", "M")).upper(),
             milestones=milestones,
             summary=str(data.get("summary", "")),
+            criterion_bindings=bindings,
         )
         plan.validate_graph()
         return plan
@@ -232,12 +272,15 @@ class PlanDAG:
                 dfs(tid)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "rfc_version": self.rfc_version,
             "complexity_tier": self.complexity_tier,
             "summary": self.summary,
             "milestones": [m.to_dict() for m in self.milestones],
         }
+        if self.criterion_bindings:
+            payload["criterion_bindings"] = [binding.to_dict() for binding in self.criterion_bindings]
+        return payload
 
 
 @dataclass

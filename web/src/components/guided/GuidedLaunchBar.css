@@ -353,6 +353,37 @@
   gap: 0.5rem;
 }
 
+.guided-launch-bar__bindings {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.guided-launch-bar__bindings h4,
+.guided-launch-bar__bindings p {
+  margin: 0;
+}
+
+.guided-launch-bar__bindings table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.guided-launch-bar__bindings th,
+.guided-launch-bar__bindings td {
+  padding: 0.45rem;
+  border-top: 1px solid var(--border);
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.guided-launch-bar__bindings label {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+}
+
 .guided-launch-bar__link {
   margin-left: 0.5rem;
   padding: 0;

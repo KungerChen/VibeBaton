@@ -1,18 +1,32 @@
 import './EvidenceMatrix.css';
 import { useEffect, useState } from 'react';
-import type { EvidenceCriterion, GateReceipt, RunEvidenceResponse } from '../../api/client';
+import { ApiError, type CriterionBindingInput, type EvidenceCriterion, type GateReceipt, type RunEvidenceResponse } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import { isStaleRunError } from './guidedErrors';
 
 export type EvidenceLoader = (runId: string) => Promise<RunEvidenceResponse>;
 
-/** The four ways a cell reads; only a receipt whose latest result has exit code 0 is "passed". */
-export type EvidenceCell = 'receipt_passed' | 'receipt_failed' | 'files_only' | 'not_linked';
+export type EvidenceCell = 'receipt_passed' | 'receipt_failed' | 'files_only' | 'not_linked' | 'bound_not_run';
+
+export type ConfirmBinding = (body: Omit<CriterionBindingInput, 'source'>) => Promise<void>;
+
+interface EvidenceActions {
+  onConfirmBinding?: ConfirmBinding;
+  canRevise?: boolean;
+  onRequestChanges?(rows: EvidenceCriterion[]): void;
+  onOpenTask?(taskId: string): void;
+}
+
+export function criteriaChangeNote(rows: readonly Pick<EvidenceCriterion, 'index' | 'text'>[], header: string): string {
+  return [header, ...rows.map((row) => `${row.index}. ${row.text}`)].join('\n');
+}
 
 /**
  * What a criterion's cell shows. A row counts as passed only with a receipt and a recorded pass;
  * changed files alone and rows without a link stay neutral.
  */
 export function evidenceCell(criterion: Pick<EvidenceCriterion, 'state' | 'result' | 'receipts'>): EvidenceCell {
+  if (criterion.state === 'bound_not_run') return 'bound_not_run';
   if (criterion.state === 'receipt' && criterion.receipts.length > 0) {
     return criterion.result === 'passed' && latestReceipts(criterion.receipts).every((receipt) => receipt.exit_code === 0)
       ? 'receipt_passed' : 'receipt_failed';
@@ -54,13 +68,59 @@ function ReceiptList({ receipts, locale }: { receipts: readonly GateReceipt[]; l
   );
 }
 
-/** The matrix itself: one row per criterion with one evidence cell, the summary, and the run-level receipts. */
-export function EvidenceTable({ evidence, locale }: { evidence: RunEvidenceResponse; locale: Locale }) {
+function BindingProposal({ row, commands, locale, onConfirmBinding }: {
+  row: EvidenceCriterion; commands: string[]; locale: Locale; onConfirmBinding?: ConfirmBinding;
+}) {
+  const { evidence: copy, m3 } = MESSAGES[locale].guided;
+  const [submitted, setSubmitted] = useState(false);
+  const [error, setError] = useState<'confirmFailed' | 'RUN_SUPERSEDED' | 'RUN_STALE' | null>(null);
+  async function confirm() {
+    if (!onConfirmBinding || submitted) return;
+    setSubmitted(true);
+    setError(null);
+    try {
+      await onConfirmBinding({ criterion_index: row.index, criterion_text: row.text, gate_commands: commands });
+    } catch (failure) {
+      setError(isStaleRunError(failure)
+        ? (failure instanceof ApiError && failure.code === 'RUN_SUPERSEDED' ? 'RUN_SUPERSEDED' : 'RUN_STALE') : 'confirmFailed');
+      setSubmitted(false);
+    }
+  }
+  return (
+    <div className="evidence-matrix__proposal">
+      <span>{copy.proposalAwaiting}</span>
+      {commands.map((command) => <code key={command}>{command}</code>)}
+      {onConfirmBinding ? <button type="button" className="evidence-matrix__retry"
+        disabled={submitted || error === 'RUN_SUPERSEDED'} onClick={() => void confirm()}>{copy.confirmBinding}</button> : null}
+      {error ? <p role="alert">{error === 'confirmFailed' ? copy.confirmFailed : m3.errors[error]}</p> : null}
+    </div>
+  );
+}
+
+export function EvidenceTable({ evidence, locale, canRevise, onRequestChanges, onConfirmBinding, onOpenTask }:
+  { evidence: RunEvidenceResponse; locale: Locale } & EvidenceActions) {
   const copy = MESSAGES[locale].guided.evidence;
   const cells = evidence.criteria.map(evidenceCell);
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
+  const rowKey = (row: EvidenceCriterion) => `${row.index}:${row.text}`;
+  const selected = evidence.criteria.filter((row, index) => cells[index] !== 'receipt_passed' && ticked.has(rowKey(row)));
   const passed = cells.filter((cell) => cell === 'receipt_passed').length;
   const failed = cells.filter((cell) => cell === 'receipt_failed').length;
   const anyReceipt = evidence.run_level_receipts.length > 0 || evidence.criteria.some((row) => row.receipts.length > 0);
+  function fileList(files: string[]) {
+    return <ul className="evidence-matrix__files">{files.map((file) => {
+      const tasks = evidence.file_tasks?.[file];
+      return (
+        <li key={file}><code>{file}</code>
+          {onOpenTask && Array.isArray(tasks) ? tasks.map((taskId) => (
+            <button key={taskId} type="button" className="evidence-matrix__retry" onClick={() => onOpenTask(taskId)}>
+              {copy.openTask(taskId)}
+            </button>
+          )) : null}
+        </li>
+      );
+    })}</ul>;
+  }
   return (
     <>
       {evidence.criteria.length > 0 ? (
@@ -74,12 +134,32 @@ export function EvidenceTable({ evidence, locale }: { evidence: RunEvidenceRespo
               {evidence.criteria.map((row, index) => {
                 const cell = cells[index];
                 return (
-                  <tr key={`${row.index}-${index}`} data-criterion={row.index} data-cell={cell}>
-                    <th scope="row"><span className="evidence-matrix__index">{row.index}.</span> {row.text}</th>
+                  <tr key={`${rowKey(row)}-${index}`} data-criterion={row.index} data-cell={cell}>
+                    <th scope="row">
+                      {canRevise && cell !== 'receipt_passed' ? (
+                        <input type="checkbox" aria-label={copy.tickRow(row.index)} checked={ticked.has(rowKey(row))}
+                          onChange={(event) => {
+                            const checked = event.currentTarget.checked;
+                            setTicked((previous) => {
+                              const next = new Set(previous);
+                              if (checked) next.add(rowKey(row));
+                              else next.delete(rowKey(row));
+                              return next;
+                            });
+                          }} />
+                      ) : null}
+                      <span className="evidence-matrix__index">{row.index}.</span> {row.text}
+                    </th>
                     <td>
                       <span className="evidence-matrix__state" data-cell={cell}>{copy.states[cell]}</span>
                       {cell === 'files_only' ? <p className="evidence-matrix__note">{copy.filesOnlyNote}</p> : null}
                       {cell === 'not_linked' ? <p className="evidence-matrix__note">{copy.notLinkedNote}</p> : null}
+                      {cell === 'bound_not_run' ? <p className="evidence-matrix__note">{copy.boundNotRunNote}{' '}
+                        {row.missing_commands?.map((command) => <code key={command}>{command} </code>)}</p> : null}
+                      {row.binding?.confirmed ? <div className="evidence-matrix__commands">{copy.boundCommands}
+                        {row.binding.gate_commands.map((command) => <code key={command}>{command}</code>)}</div> : null}
+                      {row.proposal ? <BindingProposal row={row} commands={row.proposal.gate_commands}
+                        locale={locale} onConfirmBinding={onConfirmBinding} /> : null}
                       {row.receipts.length > 0 ? (
                         <details>
                           <summary>{copy.receipts(row.receipts.length)}</summary>
@@ -87,7 +167,7 @@ export function EvidenceTable({ evidence, locale }: { evidence: RunEvidenceRespo
                         </details>
                       ) : null}
                       {row.files.length > 0 ? (
-                        <p className="evidence-matrix__files">{copy.files} {row.files.map((file) => <code key={file}>{file}</code>)}</p>
+                        <div>{copy.files}{fileList(row.files)}</div>
                       ) : null}
                     </td>
                   </tr>
@@ -95,6 +175,8 @@ export function EvidenceTable({ evidence, locale }: { evidence: RunEvidenceRespo
               })}
             </tbody>
           </table>
+          {canRevise ? <button type="button" className="guided-setup__button" disabled={!selected.length}
+            onClick={() => onRequestChanges?.(selected)}>{copy.requestChangesForTicked}</button> : null}
         </>
       ) : <p className="evidence-matrix__note" data-field="no-criteria">{evidence.rfc_available ? copy.noCriteria : copy.noRfc}</p>}
       {anyReceipt ? null : <p className="evidence-matrix__note" data-field="no-receipts">{copy.noReceiptsAtAll}</p>}
@@ -105,6 +187,12 @@ export function EvidenceTable({ evidence, locale }: { evidence: RunEvidenceRespo
           ? <ReceiptList receipts={evidence.run_level_receipts} locale={locale} />
           : <p className="evidence-matrix__note">{copy.noRunLevel}</p>}
       </div>
+      {evidence.run_level_files ? <div className="evidence-matrix__run-level">
+        <h4>{copy.runLevelFiles}</h4>
+        <p className="evidence-matrix__note">{copy.runLevelFilesNote}</p>
+        {evidence.run_level_files.length ? fileList(evidence.run_level_files)
+          : <p className="evidence-matrix__note">{copy.noRunLevelFiles}</p>}
+      </div> : null}
     </>
   );
 }
@@ -115,16 +203,16 @@ type LoadState =
 
 /**
  * Sign-Off evidence matrix: the acceptance criteria of the run's own blueprint against its gate receipts.
- * It repeats recorded facts only; a link exists only where the criterion names the command or the file itself.
+ * Receipts can be linked by a literal citation or a confirmed binding.
  */
-export function EvidenceMatrix({ runId, runStatus, locale, loader, onEvidenceLoaded }: {
+export function EvidenceMatrix({ runId, runStatus, locale, loader, onEvidenceLoaded, onConfirmBinding, ...actions }: {
   runId: string;
   /** Read again when the run's status changes (an approval can add final-gate receipts). */
   runStatus?: string;
   locale: Locale;
   loader: EvidenceLoader;
   onEvidenceLoaded?: (evidence: RunEvidenceResponse) => void;
-}) {
+} & EvidenceActions) {
   const copy = MESSAGES[locale].guided.evidence;
   const [state, setState] = useState<LoadState | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -146,14 +234,19 @@ export function EvidenceMatrix({ runId, runStatus, locale, loader, onEvidenceLoa
   return (
     <section className="evidence-matrix" aria-label={copy.title}>
       <h3 className="evidence-matrix__title">{copy.title}</h3>
-      <p className="evidence-matrix__note">{copy.note}</p>
+      {current?.phase === 'ready' && current.evidence.criteria.some((row) => row.binding) ? null
+        : <p className="evidence-matrix__note">{copy.note}</p>}
       {current === null ? <p className="evidence-matrix__note" role="status">{copy.loading}</p>
         : current.phase === 'error' ? (
           <p className="evidence-matrix__note" role="alert">
             {copy.failed}{' '}
             <button type="button" className="evidence-matrix__retry" onClick={() => setAttempt((count) => count + 1)}>{copy.retry}</button>
           </p>
-        ) : <EvidenceTable evidence={current.evidence} locale={locale} />}
+        ) : <EvidenceTable key={runId} evidence={current.evidence} locale={locale} {...actions}
+          onConfirmBinding={onConfirmBinding && (async (body) => {
+            await onConfirmBinding(body);
+            setAttempt((count) => count + 1);
+          })} />}
     </section>
   );
 }

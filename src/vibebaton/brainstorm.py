@@ -11,15 +11,19 @@ import json
 import os
 import re
 import tempfile
+from collections import Counter
 from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
-from typing import Literal, NotRequired, TypedDict, cast
+from typing import Any, Literal, NotRequired, TypedDict, cast
 
 from .config import BatonConfig, FallbackTarget, ProviderConfig
+from .evidence import acceptance_criteria
 from .model_catalog import (
     BUNDLED_MODELS, TIER_RECOMMENDATIONS, ModelCatalogEntry, normalize_spec, recommend_role_assignment,
 )
-from .rfc_checker import RFCReadiness, check_rfc_readiness
+from .rfc_checker import RFCReadiness, check_rfc_readiness, extract_verification_commands
+from .schemas import CriterionBinding, SchemaValidationError, extract_json_object
 from .workflow_recommend import ProjectSize, ReadinessSnapshot
 
 RFC_RELATIVE_PATH = Path(".baton") / "00_RFC.md"
@@ -951,7 +955,10 @@ def _safe_error(exc: BaseException) -> str:
     return _clip(text, _ERROR_MAX)
 
 
-def _provider_dispatch(cfg: BatonConfig, model_overrides: dict[str, str] | None = None) -> BrainstormDispatch | None:
+def _provider_dispatch(
+    cfg: BatonConfig, model_overrides: dict[str, str] | None = None, *,
+    provider_ready: Callable[[str], bool] | None = None, credentials_path: Path | None = None,
+) -> BrainstormDispatch | None:
     """Choose a ready role and report the actual target after its configured fallbacks."""
     from .credentials import probe_role_or_provider
 
@@ -986,10 +993,13 @@ def _provider_dispatch(cfg: BatonConfig, model_overrides: dict[str, str] | None 
             add_group(cfg.providers.get(role.provider), role.model, role.fallback)
 
     readiness: dict[str, bool] = {}
+    invoke = partial(_invoke, credentials_path=credentials_path) if credentials_path is not None else _invoke
 
     def ready(provider: ProviderConfig) -> bool:
         if provider.name not in readiness:
-            readiness[provider.name] = bool(probe_role_or_provider(cfg, provider=provider.name)["ok"])
+            readiness[provider.name] = provider_ready(provider.name) if provider_ready is not None else bool(
+                probe_role_or_provider(cfg, provider=provider.name, credentials_path=credentials_path)["ok"]
+            )
         return readiness[provider.name]
 
     for targets in groups:
@@ -1003,7 +1013,7 @@ def _provider_dispatch(cfg: BatonConfig, model_overrides: dict[str, str] | None 
                     if not ready(target):
                         continue
                     try:
-                        provider_used, text = _invoke(cfg, target, model, prompt)
+                        provider_used, text = invoke(cfg, target, model, prompt)
                         return provider_used, model, text
                     except Exception as exc:  # noqa: BLE001 - try the role's explicitly configured fallbacks
                         last_error = exc
@@ -1014,7 +1024,9 @@ def _provider_dispatch(cfg: BatonConfig, model_overrides: dict[str, str] | None 
     return None
 
 
-def _invoke(cfg: BatonConfig, provider: ProviderConfig, model: str, prompt: str) -> tuple[str, str]:
+def _invoke(
+    cfg: BatonConfig, provider: ProviderConfig, model: str, prompt: str, *, credentials_path: Path | None = None,
+) -> tuple[str, str]:
     """Run one prompt through the engine's provider path inside a throwaway directory.
 
     Coding-agent CLIs run with write permissions in their ``cwd``, so the repository is never
@@ -1037,6 +1049,7 @@ def _invoke(cfg: BatonConfig, provider: ProviderConfig, model: str, prompt: str)
             cwd=workspace,
             prompt_file=Path(tmp) / "prompt.md",
             output_file=Path(tmp) / "out.json",
+            credentials_path=credentials_path,
             pricing_settings=cfg.pricing,
             default_stall_timeout=cfg.daemon.default_stall_timeout_sec,
             default_hard_timeout=cfg.daemon.default_hard_timeout_sec,
@@ -1044,6 +1057,72 @@ def _invoke(cfg: BatonConfig, provider: ProviderConfig, model: str, prompt: str)
     if result.status != "ok":
         raise RuntimeError(f"{provider.name} returned {result.status}: {(result.stderr or result.stdout)[:200]}")
     return provider.name, result.text
+
+
+def propose_criterion_bindings(
+    cfg: BatonConfig | None, rfc_text: str, *, model_overrides: dict[str, str] | None = None,
+    dispatch: Callable[[str], tuple[str, str] | tuple[str, str, str] | None] | None = None,
+) -> dict[str, Any]:
+    """Suggest RFC verification commands for numbered criteria and return the manual choices in every outcome."""
+    criteria = acceptance_criteria(rfc_text)
+    commands = extract_verification_commands(rfc_text)
+    result: dict[str, Any] = {
+        "criteria": criteria, "commands": commands, "bindings": [],
+        "status": "unavailable", "model": None, "error": None,
+    }
+    if not criteria:
+        return {**result, "status": "no_criteria"}
+    if not commands:
+        return {**result, "status": "no_commands"}
+    if _offline_requested() or cfg is None:
+        return result
+
+    try:
+        runner = dispatch if dispatch is not None else _provider_dispatch(cfg, model_overrides)
+        if runner is None:
+            return result
+        prompt = (
+            "Suggest bindings between numbered acceptance criteria and the verification commands that check them.\n"
+            'Return only JSON of the form {"bindings":[{"criterion_index":1,"gate_commands":["command"]}]}.\n'
+            "Copy commands exactly from the verification commands below. Omit a criterion without a relevant command.\n\n"
+            f"Acceptance criteria:\n{json.dumps(criteria, ensure_ascii=False)}\n\n"
+            f"Verification commands:\n{json.dumps(commands, ensure_ascii=False)}\n"
+        )
+        response = runner(prompt)
+        if response is None:
+            return result
+        if len(response) == 2:
+            _, text = response
+        else:
+            provider, model, text = response
+            result["model"] = f"{provider}:{model}"
+        try:
+            raw = extract_json_object(text).get("bindings")
+        except SchemaValidationError as exc:
+            raise ValueError("The provider did not return a valid JSON binding object.") from exc
+        if not isinstance(raw, list):
+            raise ValueError("The provider response must include a bindings list.")
+
+        counts = Counter(criterion["index"] for criterion in criteria)
+        unique = {criterion["index"]: criterion["text"] for criterion in criteria if counts[criterion["index"]] == 1}
+        allowed = set(commands)
+        bindings = []
+        for row in raw:
+            if not isinstance(row, dict):
+                continue
+            index = row.get("criterion_index")
+            if type(index) is not int or index not in unique:
+                continue
+            proposal = CriterionBinding.from_plan_dict({**row, "criterion_text": unique[index]})
+            if proposal is None:
+                continue
+            matched = [command for command in proposal.gate_commands if command in allowed]
+            if matched:
+                bindings.append({"criterion_index": index, "criterion_text": unique.pop(index),
+                                 "gate_commands": matched, "source": "model_proposed"})
+        return {**result, "status": "proposed", "bindings": bindings}
+    except Exception as exc:
+        return {**result, "status": "failed", "error": _safe_error(exc)}
 
 
 def brainstorm_turn(

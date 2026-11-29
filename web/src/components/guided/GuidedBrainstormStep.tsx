@@ -9,11 +9,13 @@ import {
   type BrainstormTurnResult,
   type ChecklistId,
   type ChecklistItem,
+  type CriterionBindingInput,
   type GuidedSession,
   type L0ModelsResult,
   type ModelCatalogResponse,
   type PanelSpecialist,
   type ProjectSize,
+  type ProposeBindingsResponse,
   type RecommendedLineup,
   type SavedLineupProfile,
   type WorkflowLineup,
@@ -29,7 +31,7 @@ import { RfcStep, useRfcDraft } from '../inspector/wizard/RfcStep';
 import { localizeGuidedError } from './guidedErrors';
 import scenarioList from './brainstormScenarios.json';
 import { MarkdownView } from '../ui/MarkdownView';
-import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, panelistsShareOneModel, requestFlow } from './GuidedLaunchBar';
+import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, panelistsShareOneModel, requestFlow } from './GuidedLaunchBar';
 import { BUILTIN_MODEL_CATALOG, matchSavedProfile } from './GuidedSetupStep';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
 import { useGuidedSession, type GuidedSessionApi, type GuidedSessionState } from './useGuidedSession';
@@ -384,7 +386,7 @@ export interface GuidedBrainstormStepProps {
 
 export type GuidedBrainstormServices = GuidedSessionApi & Pick<BatonApiClient,
   'getL0Models' | 'getModelCatalog' | 'getLineupProfiles' | 'saveLineupProfile' | 'deleteLineupProfile' | 'saveLastUsedLineup'
-  | 'checkRfc' | 'recommendBlueprint' | 'getRolesConfig'>;
+  | 'checkRfc' | 'recommendBlueprint' | 'getRolesConfig'> & Partial<Pick<BatonApiClient, 'proposeBindings'>>;
 
 function defaultServices(): GuidedBrainstormServices {
   defaultApi();
@@ -403,6 +405,7 @@ export interface LaunchRequest {
   lean_flow?: false;
   /** Present only when the user chose the panel's specialists for this run. */
   panelists?: PanelSpecialist[];
+  criterion_bindings?: CriterionBindingInput[];
 }
 export type LaunchPayload = LaunchRequest & { launch_request_id: string };
 
@@ -427,10 +430,69 @@ export function refreshedRecommendation(current: WorkflowRecommendation | null,
 /** The request for the current choices: `lean_flow: false` only when the switch is off and the run would be lean. */
 export function launchRequest(rfcMarkdown: string, lineup: WorkflowLineup, mode: WorkflowMode, preset: string | null,
   leanFlow: boolean, recommendation: Pick<WorkflowRecommendation, 'size' | 'flow'> | null,
-  panelists: PanelSpecialist[] | null = null): LaunchRequest {
+  panelists: PanelSpecialist[] | null = null, bindings?: LaunchBindings): LaunchRequest {
+  const boundRows = bindings?.rows.flatMap(({ criterion_index, criterion_text, gate_commands, source }) =>
+    source !== 'none' && gate_commands.length ? [{ criterion_index, criterion_text, gate_commands: [...gate_commands], source }] : []);
   const request: LaunchRequest = { rfc_markdown: rfcMarkdown, mode, lineup, preset,
+    ...(boundRows?.length ? { criterion_bindings: boundRows } : {}),
     ...(mode === 'panel' && panelists ? { panelists } : {}) };
   return !leanFlow && requestFlow(request, recommendation)?.flow === 'lean' ? { ...request, lean_flow: false } : request;
+}
+
+interface BindingDraft extends LaunchBindings {
+  rows: (LaunchBindings['rows'][number] & { proposed: readonly string[] })[];
+}
+
+function bindingDraft(response?: ProposeBindingsResponse): BindingDraft {
+  if (response?.status !== 'proposed') {
+    const status = response?.status === 'no_criteria' || response?.status === 'no_commands' ? 'none' : 'unavailable';
+    return { status, commands: [], rows: [] };
+  }
+  const { commands } = response;
+  const rows = response.criteria.map(({ index, text }) => {
+    const proposal = response.bindings.find((row) => row.criterion_index === index && row.criterion_text === text);
+    const proposed = commands.filter((command) => proposal?.gate_commands.includes(command));
+    return { criterion_index: index, criterion_text: text, gate_commands: proposed, proposed,
+      source: proposed.length ? 'human_confirmed' as const : 'none' as const };
+  });
+  return { status: 'ready', commands, rows };
+}
+
+function useBindingDraft(rfc: string | null, services: GuidedBrainstormServices) {
+  const [cache, setCache] = useState(() => new Map<string, BindingDraft>());
+  const draft = rfc === null ? undefined : cache.get(rfc);
+  useEffect(() => {
+    if (rfc === null || draft) return;
+    const controller = new AbortController();
+    const save = (response?: ProposeBindingsResponse) => {
+      if (!controller.signal.aborted) setCache((previous) => new Map(previous).set(rfc, bindingDraft(response)));
+    };
+    const timer = setTimeout(() => { save(); controller.abort(); }, 60_000);
+    async function load(markdown: string) {
+      try { save(await services.proposeBindings?.(markdown, controller.signal)); }
+      catch { save(); }
+      finally { clearTimeout(timer); }
+    }
+    void load(rfc);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [rfc, services, draft]);
+
+  function changeRow(index: number, commands: string[], text?: string) {
+    if (rfc === null) return;
+    setCache((previous) => {
+      const current = previous.get(rfc);
+      if (!current) return previous;
+      const rows = current.rows.map((row) => {
+        if (row.criterion_index !== index || (text !== undefined && row.criterion_text !== text)) return row;
+        const selected = current.commands.filter((command) => commands.includes(command));
+        const unchanged = selected.length === row.proposed.length && selected.every((cmd) => row.proposed.includes(cmd));
+        const source: typeof row.source = !selected.length ? 'none' : unchanged ? 'human_confirmed' : 'human_edited';
+        return { ...row, gate_commands: selected, source };
+      });
+      return new Map(previous).set(rfc, { ...current, rows });
+    });
+  }
+  return { bindings: draft ?? { status: 'loading' as const, commands: [], rows: [] }, changeRow };
 }
 
 const PANEL_FAILURE_CODES = new Set([
@@ -655,7 +717,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const [recommendError, setRecommendError] = useState<string | null>(null);
   const [recommendAttempt, setRecommendAttempt] = useState(0);
   const [leanFlow, setLeanFlow] = useState(true);
-  const [confirming, setConfirming] = useState(false);
+  const [confirmationState, setConfirmationState] = useState<{ rfc: string; open: boolean } | null>(null);
   const [budget, setBudget] = useState<BudgetProfile | 'unavailable' | null>(null);
   const launchFlight = useRef(createLaunchFlight());
   const initializedSelection = useRef(false);
@@ -788,8 +850,12 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     ...(activeRecommendation?.size ? { size: activeRecommendation.size } : {}),
   };
   // The launch sends exactly this request (or the saved pending one), and the card and its confirmation show it.
-  const request = pendingLaunch ?? launchRequest(pasting ? rfc.markdown : turn?.rfc_markdown ?? '', chosen, mode, preset,
-    leanFlow, activeRecommendation, panelistsForRun);
+  const markdown = pendingLaunch?.rfc_markdown ?? (pasting ? rfc.markdown : turn?.rfc_markdown ?? '');
+  const reviewedRfc = confirmationState?.rfc === markdown;
+  const confirming = reviewedRfc && confirmationState.open;
+  const { bindings, changeRow } = useBindingDraft(reviewedRfc && !pendingLaunch ? markdown : null, services);
+  const request = pendingLaunch ?? launchRequest(markdown, chosen, mode, preset,
+    leanFlow, activeRecommendation, panelistsForRun, bindings);
   const flow = revisionLaunch ? 'inherited' : requestFlow(request, activeRecommendation);
   const launchable = (pasting
     ? !!rfc.markdown.trim() && !!rfc.readiness && pastedCurrent
@@ -802,8 +868,13 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     : !revisionLaunch && recommendation && isStaleRecommendation(recommendation) ? turn?.rfc_markdown ?? null : null;
   const recommending = !recommendError && (pasting ? !!rfc.markdown.trim() && !pastedCurrent : recommendFor !== null);
   const skip = pasting && rfc.readiness ? decideRfcSkip(rfc.readiness) : null;
+  const savedRows = pendingLaunch?.criterion_bindings ?? [];
+  const confirmationBindings: LaunchBindings = pendingLaunch
+    ? { status: 'ready', rows: savedRows, commands: [...new Set(savedRows.flatMap((row) => row.gate_commands))] }
+    : bindings;
   const confirmation = confirming ? launchConfirmation(request, catalog, activeRecommendation, {
     locale, copy: m3, inherited: revisionLaunch,
+    bindings: confirmationBindings,
     budget: budget === null ? m3.launch.budgetLoading : budget === 'unavailable' ? m3.launch.budgetUnavailable
       : MESSAGES[locale].budgetProfile.options[budget].label,
     missingSections: skip?.kind === 'confirm'
@@ -919,7 +990,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
 
   function changeEntry(next: 'chat' | 'paste') {
     setEntry(next);
-    setConfirming(false);
+    closeConfirmation();
     setRecommendError(null);
     if (sessionReady) guidedSession.save({ brainstorm: { guided_entry: next } });
   }
@@ -934,9 +1005,13 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
 
   function openConfirmation() {
     if (!launchable && !pendingLaunch) return;
-    setConfirming(true);
+    setConfirmationState({ rfc: markdown, open: true });
     setBudget(null);
     void services.getRolesConfig().then((config) => setBudget(config.budget_profile), () => setBudget('unavailable'));
+  }
+
+  function closeConfirmation() {
+    setConfirmationState((current) => current && { ...current, open: false });
   }
 
   function saveWorkflow(nextLineup: RecommendedLineup, nextMode: WorkflowMode, nextPreset: string | null, size?: ProjectSize) {
@@ -1088,7 +1163,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     setRetryError(null);
     setRecommendation(null);
     setRevisionPending(false);
-    setConfirming(false);
+    closeConfirmation();
     revisionPrior.current = '';
     initializedSelection.current = false;
     if (session) {
@@ -1112,7 +1187,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
         // A new launch checks the workspace and tools again first; a saved pending request is only replayed.
         // The server's own check before starting still follows.
         if (!pendingLaunch && checkReadiness && !(await checkReadiness(request.lineup))) {
-          setConfirming(false);
+          closeConfirmation();
           return ''; // Nothing was saved or sent; the reason shows next to the launch card.
         }
         // A pasted RFC becomes this run's blueprint draft, so a later revision or replan starts from it.
@@ -1136,7 +1211,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
         if (request.panelists?.length) setLastCustomPanelists(request.panelists);
         setPendingLaunch(null);
         setLeanFlow(true);
-        setConfirming(false);
+        closeConfirmation();
         onLaunched(runId);
         return runId;
       } catch (failure) {
@@ -1154,7 +1229,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
             }
           }
           setPendingLaunch(null);
-          setConfirming(false);
+          closeConfirmation();
           guidedSession.save({ workflow: { guided_pending_launch: null } });
           void guidedSession.flush().catch(() => {});
           setError(m3.launch.preflightFailed);
@@ -1411,7 +1486,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
             leanFlow={flow !== 'inherited' && flow?.switchable
               ? { checked: request.lean_flow !== false, onChange: changeLeanFlow } : null}
             leanTeam={flow !== 'inherited' && flow?.flow === 'lean'}
-            confirmation={confirmation} onConfirm={launch} onCancelConfirm={() => setConfirming(false)}
+            confirmation={confirmation} onConfirm={launch} onCancelConfirm={closeConfirmation}
+            onBindingRowChange={pendingLaunch ? undefined : changeRow}
             onOpenBudget={onOpenBudget} />
         ) : null}
         {shownRecommendation && launchBlock ? (

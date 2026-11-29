@@ -485,11 +485,13 @@ export type GuidedLaunchRunRequest = Omit<LaunchRunRequest, 'role_providers' | '
   model_overrides?: never;
   /** False switches a small run back to the full flow for this run only; absent means on. */
   lean_flow?: boolean;
+  criterion_bindings?: CriterionBindingInput[];
 } | {
   lineup?: never;
   role_providers?: Record<string, string>;
   model_overrides?: Record<string, string>;
   lean_flow?: never;
+  criterion_bindings?: never;
 }) & {
   launch_request_id?: string;
   preset?: string | null;
@@ -637,10 +639,36 @@ export interface RunArtifactResponse {
   output: ArtifactText | null;
 }
 
+export interface CriterionBindingInput {
+  criterion_index: number;
+  criterion_text: string;
+  gate_commands: string[];
+  source: 'human_confirmed' | 'human_edited';
+}
+
+export interface ProposeBindingsResponse {
+  criteria: { index: number; text: string }[];
+  commands: string[];
+  bindings: (Omit<CriterionBindingInput, 'source'> & { source: 'model_proposed' })[];
+  status: 'proposed' | 'no_criteria' | 'no_commands' | 'unavailable' | 'failed';
+  model: string | null;
+  error: string | null;
+}
+
+export interface ConfirmCriterionBindingResponse {
+  ok: true;
+  run_id: string;
+  binding: CriterionBindingInput & { criterion_id: string; confirmed: true };
+}
+
 export interface EvidenceCriterion {
   index: number;
   text: string;
-  state: 'receipt' | 'files_only' | 'not_linked';
+  state: 'receipt' | 'files_only' | 'not_linked' | 'bound_not_run';
+  source?: 'binding' | 'citation' | null;
+  binding?: { gate_commands: string[]; source: string; confirmed: boolean; via: 'launch' | 'event' } | null;
+  proposal?: { gate_commands: string[]; source: 'model_proposed' } | null;
+  missing_commands?: string[];
   result: 'passed' | 'failed' | null;
   receipts: GateReceipt[];
   files: string[];
@@ -651,7 +679,12 @@ export interface RunEvidenceResponse {
   rfc_available: boolean;
   criteria: EvidenceCriterion[];
   run_level_receipts: GateReceipt[];
-  summary: { criteria: number; passed: number; failed: number; files_only: number; not_linked: number; receipts: number };
+  file_tasks?: Record<string, string[]>;
+  run_level_files?: string[];
+  summary: {
+    criteria: number; passed: number; failed: number; files_only: number; not_linked: number; receipts: number;
+    bound_not_run?: number; proposals?: number;
+  };
   task_summaries?: Record<string, string>;
 }
 
@@ -1164,6 +1197,13 @@ export class BatonApiClient {
     return this.requestJson('/api/guided/recommend', { method: 'POST', body: { rfc_markdown: rfcMarkdown } });
   }
 
+  async proposeBindings(rfcMarkdown: string, signal?: AbortSignal): Promise<ProposeBindingsResponse> {
+    if (this.mode === 'demo') {
+      return { criteria: [], commands: [], bindings: [], status: 'unavailable', model: null, error: null };
+    }
+    return this.requestJson('/api/guided/propose-bindings', { method: 'POST', body: { rfc_markdown: rfcMarkdown } }, signal);
+  }
+
   async getDismissedAttention(): Promise<string[]> {
     if (this.mode === 'demo') return [];
     const { fingerprints } = await this.requestJson<{ fingerprints: string[] }>('/api/attention/dismissed');
@@ -1208,6 +1248,10 @@ export class BatonApiClient {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/evidence`);
   }
 
+  confirmCriterionBinding(runId: string, body: Omit<CriterionBindingInput, 'source'>): Promise<ConfirmCriterionBindingResponse> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/criterion-bindings/confirm`, { method: 'POST', body });
+  }
+
   resolveRunTask(runId: string, { taskId, choice, note = '' }: ResolveRunTaskRequest): Promise<ResolveRunTaskResult> {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/resolve`, {
       method: 'POST', body: { task_id: taskId, choice, note },
@@ -1220,9 +1264,9 @@ export class BatonApiClient {
     });
   }
 
-  requestChanges(runId: string, note: string): Promise<RevisionResult> {
+  requestChanges(runId: string, note: string, criterionBindings?: CriterionBindingInput[]): Promise<RevisionResult> {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/request-changes`, {
-      method: 'POST', body: { note },
+      method: 'POST', body: { note, ...(criterionBindings?.length ? { criterion_bindings: criterionBindings } : {}) },
     });
   }
 

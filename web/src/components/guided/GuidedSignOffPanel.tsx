@@ -20,7 +20,7 @@ import { formatReportedUsd, usageCoverage } from '../inspector/billingFormat';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/input';
 import { MarkdownView } from '../ui/MarkdownView';
-import { EvidenceMatrix, type EvidenceLoader } from './EvidenceMatrix';
+import { criteriaChangeNote, EvidenceMatrix, type ConfirmBinding, type EvidenceLoader } from './EvidenceMatrix';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import { LineageSummary } from './LineageSummary';
 
@@ -223,6 +223,8 @@ export interface GuidedSignOffPanelProps {
   onBusyChange?(busy: boolean): void;
   /** Reads the run's evidence table; the matrix of criteria against gate receipts shows only when given. */
   evidenceLoader?: EvidenceLoader;
+  onConfirmBinding?: ConfirmBinding;
+  onOpenTask?(taskId: string): void;
 }
 
 /**
@@ -244,6 +246,8 @@ export function useGuidedSignOffView({
   stale = false,
   reportFetcher,
   evidenceLoader,
+  onConfirmBinding,
+  onOpenTask,
   onOpenPath,
   initialReportMarkdown = null,
   onBusyChange,
@@ -589,7 +593,17 @@ export function useGuidedSignOffView({
           <span>{digest.tests}</span>
         </div>
 
-        {evidenceLoader ? <EvidenceMatrix runId={runId} runStatus={runStatus} locale={locale} loader={evidenceLoader} onEvidenceLoaded={handleEvidenceLoaded} /> : null}
+        {evidenceLoader ? <EvidenceMatrix runId={runId} runStatus={runStatus} locale={locale} loader={evidenceLoader}
+          key={runId} onEvidenceLoaded={handleEvidenceLoaded} onOpenTask={onOpenTask}
+          onConfirmBinding={isStale || busy ? undefined : onConfirmBinding} canRevise={canRevise}
+          onRequestChanges={(rows) => {
+            if (!canRevise || !rows.length) return;
+            const addition = criteriaChangeNote(rows, MESSAGES[locale].guided.evidence.changeNoteHeader);
+            setNote((previous) => previous.trim() ? `${previous}\n\n${addition}` : addition);
+            setConfirmation(null);
+            setError(null);
+            setReviseOpen(true);
+          }} /> : null}
 
         {summary.workspacePath && (
           <div className="guided-sign-off__workspace-bar">

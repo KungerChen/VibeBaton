@@ -2,7 +2,8 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { ApiError, type BlueprintCard, type BrainstormTurnResult, type ChecklistItem, type GuidedSession, type RecommendedLineup } from '../../api/client';
+import { ApiError, type BlueprintCard, type BrainstormTurnResult, type ChecklistItem, type GuidedSession,
+  type ProposeBindingsResponse, type RecommendedLineup } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import type { RfcReadinessResult } from '../../types/graph';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
@@ -786,6 +787,7 @@ describe('paste RFC fast lane', () => {
       checkRfc: vi.fn(async () => readiness),
       recommendBlueprint: vi.fn(async () => ({ recommendation: structuredClone(small), readiness })),
       getRolesConfig: vi.fn(async () => ({ budget_profile: 'eco' })),
+      proposeBindings: vi.fn<() => Promise<ProposeBindingsResponse>>(),
     };
     const api = fakeApi([]);
     const onLaunched = vi.fn();
@@ -817,6 +819,55 @@ describe('paste RFC fast lane', () => {
   }
 
   afterEach(() => vi.useRealTimers());
+
+  test('a replan confirms its own RFC bindings and a failed proposal leaves no rows', async () => {
+    const command = 'python -m unittest';
+    const criterion = { index: 1, text: 'The revised tests pass.' };
+    const revisedRfc = RFC.replace('The tests pass.', criterion.text);
+    const parentRunId = 'run-parent';
+    const revised = blankSession();
+    revised.active_run_id = parentRunId;
+    revised.brainstorm = { ...revised.brainstorm, latest_rfc_draft: revisedRfc,
+      guided_draft_parent_run_id: parentRunId,
+      replan_contexts: { [parentRunId]: JSON.stringify({ run_id: parentRunId, run_summary: 'Build failed' }) },
+      guided_turn_snapshot: JSON.stringify(turnResult('Revised blueprint', true, {
+        rfc_markdown: revisedRfc, recommendation: small,
+      })),
+    };
+    revised.workflow = { ...revised.workflow, mode: small.mode, lineup: small.lineup };
+    const proposed = { criterion_index: criterion.index, criterion_text: criterion.text, gate_commands: [command] };
+    const bindingTable = (lane: Awaited<ReturnType<typeof mount>>) => findNode(lane.container,
+      (node, props) => node.nodeName === 'TABLE' && props['aria-label'] === launchCopy.bindingsTitle);
+    const replan = await mount(revised, { allowReplanLaunch: true });
+    replan.services.proposeBindings.mockResolvedValue({ status: 'proposed', criteria: [criterion], commands: [command],
+      bindings: [{ ...proposed, source: 'model_proposed' }], model: 'test:model', error: null });
+    await replan.call('guided-launch-bar__launch', 'onClick');
+    expect.soft(replan.services.proposeBindings).toHaveBeenCalledExactlyOnceWith(revisedRfc, expect.any(AbortSignal));
+    expect.soft(bindingTable(replan)?.textContent ?? '').toContain(`1. ${criterion.text}`);
+    await replan.call('guided-launch-bar__confirm-start', 'onClick');
+    await replan.settle();
+    expect.soft(replan.api.startRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      rfc_markdown: revisedRfc, criterion_bindings: [{ ...proposed, source: 'human_confirmed' }],
+    }));
+    await act(async () => replan.root.unmount());
+
+    const failed = await mount(blankSession());
+    failed.services.proposeBindings.mockResolvedValue({ status: 'failed', criteria: [{ index: 1, text: 'The tests pass.' }],
+      commands: [command], bindings: [], model: null, error: 'Proposal failed' });
+    await failed.type(RFC);
+    await failed.settle();
+    await failed.settle();
+    await failed.call('guided-launch-bar__launch', 'onClick');
+    expect(failed.container.textContent).toContain(launchCopy.bindingsUnavailable);
+    expect.soft(Boolean(bindingTable(failed)), 'failed proposals render no table rows').toBe(false);
+    await failed.call('guided-launch-bar__confirm-start', 'onClick');
+    await failed.settle();
+    expect(failed.api.startRun).toHaveBeenCalledExactlyOnceWith(expect.not.objectContaining({
+      criterion_bindings: expect.anything(),
+    }));
+    expect(failed.onLaunched).toHaveBeenCalledWith('run-42');
+    await act(async () => failed.root.unmount());
+  });
 
   test('the first screen takes a pasted or dropped RFC and launches it after one confirmation', async () => {
     const lane = await mount(blankSession());

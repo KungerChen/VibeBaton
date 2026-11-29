@@ -187,6 +187,18 @@ describe('AttentionBanner', () => {
     expect(markup).toContain(MESSAGES.en.attention.fallbackDetails.waiting_human);
   });
 
+  test('shows the no-mechanical-gate final summary in the language of the page', () => {
+    const summary = "All 3 milestone(s) passed AI reviews and are merged into 'dev'. "
+      + "No mechanical gate ran in this run. Ready for L0 final gate review before merging to 'main'.";
+    const alert: RunAttentionState = { ...baseAlert, category: 'ready_for_final_gate', message: summary };
+    const decode = (html: string) => html.replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+
+    expect(decode(render({ alert }))).toContain(summary);
+    const zh = decode(render({ locale: 'zh', alert }));
+    expect(zh).toContain("全部 3 个里程碑已通过 AI 审校并合入 'dev'。本次运行没有运行任何机械门禁。等待 L0 终审合入 'main'");
+    expect(zh).not.toContain('No mechanical gate ran');
+  });
+
   test('omits the run code when no run id is available', () => {
     const markup = render({ runId: null });
 

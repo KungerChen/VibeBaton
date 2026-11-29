@@ -11,7 +11,7 @@ import { act, Children, createElement, isValidElement, type ReactElement, type R
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
-import { ApiError, BatonApiClient, type FinalizeResult, type GateCommandResult, type RollbackMode } from '../../api/client';
+import { ApiError, BatonApiClient, type EvidenceCriterion, type FinalizeResult, type GateCommandResult, type RollbackMode } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/input';
@@ -25,6 +25,7 @@ import {
   type SignOffLineage,
   type SignOffSummary,
 } from './GuidedSignOffPanel';
+import { EvidenceMatrix, criteriaChangeNote } from './EvidenceMatrix';
 import { signOffDeliverablesFromSnapshot } from './GuidedWorkbench';
 
 const A = 'a'.repeat(40);
@@ -613,5 +614,57 @@ describe('lineage loading', () => {
     expect(html()).toContain('Could not load run lineage');
     expect(button(en.signOff.approve).props.disabled).toBe(true);
     expect(button(en.m3.rollback.abandonAll).props.disabled).toBe(true);
+  });
+});
+
+describe('rework from the evidence matrix', () => {
+  const rows: EvidenceCriterion[] = [
+    { index: 1, text: 'The check command passes.', state: 'not_linked', result: null, receipts: [], files: [] },
+    { index: 3, text: 'A person reads it.', state: 'files_only', result: null, receipts: [], files: ['notes.md'] },
+  ];
+  const evidenceLoader = () => vi.fn(async () => ({
+    run_id: 'run-42', rfc_available: true, criteria: [], run_level_receipts: [],
+    summary: { criteria: 0, passed: 0, failed: 0, files_only: 0, not_linked: 0, receipts: 0 },
+  }));
+  const matrix = () => {
+    const node = elements(view).find((item) => item.type === EvidenceMatrix);
+    assert(node, 'Expected EvidenceMatrix');
+    return node;
+  };
+
+  test('ticking rows opens the change note prefilled with exactly their numbers and texts', async () => {
+    await mount({ evidenceLoader: evidenceLoader() });
+    expect(matrix().props.onRequestChanges).toBeTypeOf('function');
+    await act(async () => {
+      (matrix().props.onRequestChanges as (value: EvidenceCriterion[]) => void)(rows);
+    });
+    const textarea = elements(view).find((node) => node.type === Textarea);
+    assert(textarea);
+    expect(textarea.props.value).toBe(criteriaChangeNote(rows, en.evidence.changeNoteHeader));
+  });
+
+  test('an existing note is kept and the ticked rows are appended after a blank line', async () => {
+    await mount({ evidenceLoader: evidenceLoader() });
+    await click(en.signOff.revise);
+    const opened = elements(view).find((node) => node.type === Textarea);
+    assert(opened);
+    await act(async () => {
+      (opened.props.onChange as (event: unknown) => void)({ currentTarget: { value: 'Keep the tone.' } });
+    });
+    await act(async () => {
+      (matrix().props.onRequestChanges as (value: EvidenceCriterion[]) => void)(rows);
+    });
+    const textarea = elements(view).find((node) => node.type === Textarea);
+    assert(textarea);
+    expect(textarea.props.value)
+      .toBe(`Keep the tone.\n\n${criteriaChangeNote(rows, en.evidence.changeNoteHeader)}`);
+  });
+
+  test('forwards binding confirmation and task opening to the evidence matrix', async () => {
+    const onConfirmBinding = vi.fn();
+    const onOpenTask = vi.fn();
+    await mount({ evidenceLoader: evidenceLoader(), onConfirmBinding, onOpenTask });
+    expect(matrix().props.onConfirmBinding).toBe(onConfirmBinding);
+    expect(matrix().props.onOpenTask).toBe(onOpenTask);
   });
 });
