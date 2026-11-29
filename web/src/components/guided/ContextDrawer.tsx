@@ -9,7 +9,7 @@ import { formatProviderModel, translateRole } from '../../i18n/presets';
 import type { ExecutionState, LiveRunSnapshot, ModelTelemetry, RunListItem, WorkflowNode } from '../../types/graph';
 import { BattleReportModal, useBattleReport } from '../inspector/BattleReportModal';
 import { formatReportedUsd, formatTokenCount, usageCoverage } from '../inspector/billingFormat';
-import { PricingModal } from '../inspector/PricingModal';
+import { closeAllOverlays } from '../../lib/overlay';
 
 /** Who the drawer shows, in priority order: a pending decision, the selected object, the run overview. */
 export type DrawerOwner = 'decision' | 'task' | 'node' | 'handoff' | 'overview';
@@ -157,15 +157,15 @@ function count(value: unknown): number {
 }
 
 /** The battle report and the model prices; both open as dialogs over the workbench. */
-function RunReportActions({ client, runId, locale, onToast, primary }: {
+function RunReportActions({ client, runId, locale, onToast, primary, onOpenPricing }: {
   client: Pick<BatonApiClient, 'getRunReport' | 'getPricing' | 'syncPricing' | 'saveCustomPricing'>;
   runId: string;
   locale: Locale;
   onToast: ReportToast;
   primary: boolean;
+  onOpenPricing?: () => void;
 }) {
   const messages = MESSAGES[locale];
-  const [pricingOpen, setPricingOpen] = useState(false);
   const reports = useBattleReport(client, locale, onToast);
   return (
     <>
@@ -173,16 +173,16 @@ function RunReportActions({ client, runId, locale, onToast, primary }: {
         data-primary={primary ? 'true' : undefined}
         onClick={() => void reports.show(runId)}>{messages.guided.signOff.battleReport}</button>
       <button type="button" className="context-drawer__button" aria-haspopup="dialog"
-        onClick={() => setPricingOpen(true)}>{messages.pricing.openButton}</button>
+        onClick={onOpenPricing}>{messages.pricing.openButton}</button>
       {reports.report ? (
         <BattleReportModal report={reports.report} locale={locale} onClose={reports.close} onToast={onToast} />
       ) : null}
-      <PricingModal open={pricingOpen} client={client} onClose={() => setPricingOpen(false)} />
     </>
   );
 }
 
 export interface RunOverviewPanelProps {
+  onOpenPricing?: () => void;
   onExportCase?: (runId: string) => void;
   snapshot: LiveRunSnapshot;
   view: LiveRunGraphView;
@@ -210,7 +210,7 @@ export function RunHistorySelect({ runs, value, locale, onSelect }: {
   return (
     <label className="context-drawer__field">
       <span className="context-drawer__label">{inspector.runHistoryLabel}</span>
-      <select className="context-drawer__select" value={value} onChange={(event) => onSelect(event.currentTarget.value)}>
+      <select onMouseDown={closeAllOverlays} onFocus={closeAllOverlays} className="context-drawer__select" value={value} onChange={(event) => onSelect(event.currentTarget.value)}>
         {/* No run is shown yet (Blueprint): an empty choice, so that picking any run is a change. */}
         {runs.some((item) => item.id === value) ? null : <option value="">-</option>}
         {runs.map((item) => (
@@ -226,7 +226,7 @@ export function RunHistorySelect({ runs, value, locale, onSelect }: {
 
 /** Nothing selected and nothing to decide: how the run is doing, which step is working and what can be done now. */
 export function RunOverviewPanel({
-  snapshot, view, locale, liveNowSec, controls, onStop, client, onToast, history, onSelectTask, onExportCase, primaryAction = false,
+  snapshot, view, locale, liveNowSec, controls, onStop, client, onToast, history, onSelectTask, onExportCase, onOpenPricing, primaryAction = false,
 }: RunOverviewPanelProps) {
   const messages = MESSAGES[locale];
   const inspector = messages.inspector;
@@ -297,7 +297,7 @@ export function RunOverviewPanel({
                 {copy.overview.exportCase}
               </button>
             )}
-            {client && onToast ? <RunReportActions client={client} runId={runId} locale={locale} onToast={onToast}
+            {client && onToast ? <RunReportActions onOpenPricing={onOpenPricing} client={client} runId={runId} locale={locale} onToast={onToast}
               primary={primaryTarget === 'report'} /> : null}
           </div>
         ) : null}

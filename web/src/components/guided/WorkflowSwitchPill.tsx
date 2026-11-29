@@ -50,6 +50,7 @@ export function WorkflowSwitchPill({
     >
       <p className="workflow-switch-pill__message">
         <strong id={labelId} className="workflow-switch-pill__label">{copy.label}</strong>
+        <span className="guided-launch-bar__scope">{messages.guided.m3.launch.thisRunOnly}</span>
         <span>{recommendation.sizeChanged}</span>
         <span className="workflow-switch-pill__sizes">
           {recommendation[currentSize]} → {recommendation[recommendedSize]}

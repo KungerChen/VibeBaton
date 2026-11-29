@@ -11,6 +11,7 @@ export interface CaseReplayState {
 }
 
 export type CaseReplayAction =
+  | { type: 'saved_cases_changed'; cases: BatonCaseBundle[] }
   | { type: 'load_case'; bundle: BatonCaseBundle }
   | { type: 'select_case'; caseId: string }
   | { type: 'reset_tutorial' }
@@ -30,6 +31,9 @@ export function createCaseReplayState(savedCases: BatonCaseBundle[]): CaseReplay
 
 export function caseReplayReducer(state: CaseReplayState, action: CaseReplayAction): CaseReplayState {
   switch (action.type) {
+    case 'saved_cases_changed':
+      return state.activeCaseId !== OFFICIAL_STAGE1_CASE_ID && !action.cases.some((item) => item.case_id === state.activeCaseId)
+        ? createCaseReplayState(action.cases) : { ...state, savedCases: action.cases };
     case 'load_case':
       return {
         activeCaseId: action.bundle.case_id,

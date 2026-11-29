@@ -1,3 +1,4 @@
+import { useExclusiveOverlay } from '../../lib/overlay';
 import './DecisionInbox.css';
 import { Inbox } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
@@ -21,6 +22,7 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen }: Deci
   const container = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const popoverId = useId();
+  useExclusiveOverlay(popoverId, open, () => setOpen(false));
 
   useEffect(() => {
     if (!open) return;

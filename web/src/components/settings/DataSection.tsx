@@ -1,0 +1,67 @@
+import { version as studioVersion } from '../../../package.json';
+import { useEffect, useState } from 'react';
+import type { ApiMode, BatonApiClient } from '../../api/client';
+import { readSavedCases, writeSavedCases, SAVED_CASES_KEY } from '../../engine/caseReplay';
+import { useI18n } from '../../i18n';
+import { browserStorage, clearBrainstorm } from '../guided/GuidedBrainstormStep';
+import { ScopeBadge } from './ScopeBadge';
+
+export function DataSection({ client, mode, resetSession }: {
+  client: BatonApiClient; mode: ApiMode | null; resetSession?: () => Promise<boolean>;
+}) {
+  const { messages } = useI18n();
+  const copy = messages.settings;
+  const session = messages.guided.m3.session;
+  const [cases, setCases] = useState(() => readSavedCases());
+  const [workspace, setWorkspace] = useState('');
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    if (mode === 'local') void client.getWorkspaceInfo().then((info) => { if (active) setWorkspace(info.path); }, () => {});
+    return () => { active = false; };
+  }, [client, mode]);
+  function remove(id: string) {
+    writeSavedCases(readSavedCases().filter((item) => item.case_id !== id));
+    const saved = readSavedCases();
+    setCases(saved);
+    if (!saved.some((item) => item.case_id === id)) {
+      window.dispatchEvent(new StorageEvent('storage', { key: SAVED_CASES_KEY }));
+    }
+  }
+  async function reset() {
+    setBusy(true); setFailed(false);
+    try {
+      if (resetSession) {
+        if (!await resetSession()) { setFailed(true); return; }
+      } else {
+        const current = await client.getWorkspaceInfo();
+        await client.resetGuidedSession();
+        clearBrainstorm(browserStorage(), current.path);
+      }
+      setConfirm(false);
+    } catch { setFailed(true); }
+    finally { setBusy(false); }
+  }
+  return <>
+    <section><h3>{copy.cases} <ScopeBadge scope="device" /></h3>
+      {!cases.length && <p>{copy.emptyCases}</p>}
+      <ul>{cases.map((item) => <li className="settings-row" key={item.case_id}><span>{item.title}</span>
+        <button type="button" aria-label={copy.remove + ' ' + item.title} onClick={() => remove(item.case_id)}>{copy.remove}</button>
+      </li>)}</ul>
+    </section>
+    <section><h3>{session.reset}</h3>
+      {confirm ? <><p>{session.resetConfirm}</p><div className="settings-row">
+        <button type="button" disabled={busy} onClick={reset}>{session.confirmReset}</button>
+        <button type="button" disabled={busy} onClick={() => setConfirm(false)}>{session.cancel}</button>
+      </div></> : <button type="button" disabled={mode !== 'local'} onClick={() => setConfirm(true)}>{session.reset}</button>}
+      {failed && <p role="alert">{session.saveFailed}</p>}
+    </section>
+    <dl className="settings-facts">
+      <dt>{copy.version}</dt><dd>{typeof client.health?.version === 'string' ? client.health.version : studioVersion}</dd>
+      <dt>{copy.connection}</dt><dd>{mode === 'local' ? messages.header.localConnected : mode === 'demo' ? messages.header.standaloneDemo : copy.unknown}</dd>
+      <dt>{copy.workspace}</dt><dd><code>{workspace || copy.unknown}</code></dd>
+    </dl>
+  </>;
+}

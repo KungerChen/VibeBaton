@@ -1,22 +1,17 @@
 import './HeaderBar.css';
 import './ui/ui.css';
-import { BookOpen, BookText, Moon, Sun, Volume2, VolumeX } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { BookOpen, BookText, Settings, ToggleLeft, ToggleRight } from 'lucide-react';
+import { toggleTermLens, useTermLensStore } from './term/termStore';
 import { useI18n } from '../i18n';
 import { translatePresetText } from '../i18n/presets';
-import { cn } from '../lib/utils';
-import { useTheme } from '../theme';
 import type { HeaderBarProps } from './types';
 import { Badge } from './ui/badge';
 import { BrandMark } from './ui/BrandMark';
 import { Button } from './ui/button';
-import { Switch } from './ui/switch';
 
 export type HeaderBarStudioProps = HeaderBarProps;
 
 export function HeaderBar({
-  mode,
-  version,
   graphName,
   replayActive = false,
   onOpenGuide,
@@ -24,44 +19,13 @@ export function HeaderBar({
   inbox,
   onOpenLab,
   onBackToWorkbench,
-  onOpenProjectDefaults,
+  onOpenSettings,
   onOpenGlossary,
-  onEnableDesktopAlerts,
 }: HeaderBarStudioProps) {
-  const { locale, setLocale, messages } = useI18n();
-  const {
-    theme,
-    toggleTheme,
-    soundEnabled,
-    setSoundEnabled,
-    soundVolume,
-    setSoundVolume,
-    previewSound,
-  } = useTheme();
-  const [soundOpen, setSoundOpen] = useState(false);
-  const soundWrapRef = useRef<HTMLDivElement>(null);
-  const connected = mode === 'local';
+  const { locale, messages } = useI18n();
+  const { on } = useTermLensStore();
+  const LensIcon = on ? ToggleRight : ToggleLeft;
   const localizedGraphName = translatePresetText(graphName, locale);
-  const themeTooltip = theme === 'dark' ? messages.header.switchToLight : messages.header.switchToDark;
-  const audible = soundEnabled && soundVolume > 0;
-
-  useEffect(() => {
-    if (!soundOpen) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (soundWrapRef.current && !soundWrapRef.current.contains(event.target as Node)) {
-        setSoundOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setSoundOpen(false);
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [soundOpen]);
 
   return (
     <header className="header-bar border-b border-border bg-card">
@@ -102,15 +66,7 @@ export function HeaderBar({
             <span className="header-bar__divider" aria-hidden="true" />
           </>
         )}
-        {!inLab && connected && onOpenProjectDefaults && (
-          <>
-            <Button variant="ghost" size="sm" className="header-bar__project-defaults" onClick={onOpenProjectDefaults}>
-              {messages.header.projectDefaults}
-            </Button>
-            <span className="header-bar__divider" aria-hidden="true" />
-          </>
-        )}
-        {onOpenGuide && (
+        {inLab && onOpenGuide && (
           <>
             <Button
               variant="ghost"
@@ -140,145 +96,18 @@ export function HeaderBar({
           </>
         )}
 
-        <div className="header-bar__sound-wrap" ref={soundWrapRef}>
-          <Button
-            variant="outline"
-            size="icon-sm"
-            className={cn(
-              'header-bar__icon-btn',
-              audible && 'border-primary/40 bg-[var(--accent-soft)] text-primary hover:bg-[var(--accent-soft)]',
-            )}
-            aria-label={messages.header.soundButtonAria}
-            aria-expanded={soundOpen}
-            title={messages.header.soundTitle}
-            onClick={() => setSoundOpen((open) => !open)}
-          >
-            {audible ? <Volume2 size={14} aria-hidden="true" /> : <VolumeX size={14} aria-hidden="true" />}
-          </Button>
-
-          {soundOpen && (
-            <div
-              className="header-bar__sound-popover rounded-xl border border-border-strong bg-popover text-popover-foreground shadow-[var(--shadow-lg)]"
-              role="dialog"
-              aria-label={messages.header.soundTitle}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-text-strong">
-                  {messages.header.soundToggleLabel}
-                </span>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-medium text-muted-foreground">
-                    {soundEnabled ? messages.header.soundOn : messages.header.soundOff}
-                  </span>
-                  <Switch
-                    checked={soundEnabled}
-                    onCheckedChange={setSoundEnabled}
-                    aria-label={messages.header.soundToggleLabel}
-                  />
-                </div>
-              </div>
-
-              <label className="header-bar__sound-vol flex flex-col gap-1.5">
-                <span className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-text-strong">
-                    {messages.header.soundVolumeLabel}
-                  </span>
-                  <span className="text-xs tabular-nums text-muted-foreground">
-                    {Math.round(soundVolume * 100)}%
-                  </span>
-                </span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={Math.round(soundVolume * 100)}
-                  onChange={(event) => setSoundVolume(event.currentTarget.valueAsNumber / 100)}
-                />
-              </label>
-
-              <Button
-                variant="secondary"
-                size="sm"
-                className="w-full"
-                onClick={previewSound}
-              >
-                <Volume2 size={13} aria-hidden="true" />
-                <span>{messages.header.soundPreview}</span>
-              </Button>
-              {!inLab && onEnableDesktopAlerts && (
-                <Button variant="outline" size="sm" onClick={onEnableDesktopAlerts}>
-                  {messages.attention.enableDesktopAlerts}
-                </Button>
-              )}
-            </div>
-          )}
-        </div>
-
-        <Button
-          variant="outline"
-          size="icon-sm"
-          className="header-bar__theme-btn"
-          aria-label={themeTooltip}
-          title={themeTooltip}
-          onClick={(event) => toggleTheme(event.currentTarget)}
-        >
-          {theme === 'dark' ? (
-            <Sun className="header-bar__theme-icon" size={14} aria-hidden="true" />
-          ) : (
-            <Moon className="header-bar__theme-icon" size={14} aria-hidden="true" />
-          )}
+        <Button variant="outline" size="sm" role="switch" aria-checked={on} data-term-lens-toggle="true"
+          title={messages.settings.lens + ' (Alt+T)'} aria-keyshortcuts="Alt+T" onClick={toggleTermLens}>
+          <LensIcon size={18} aria-hidden="true" />{messages.settings.lens}
         </Button>
-
-        <div
-          className="header-bar__lang inline-flex items-center rounded-lg border border-border bg-muted p-0.5"
-          role="group"
-          aria-label={messages.header.languageAria}
-        >
-          <button
-            className={cn(
-              'rounded-md px-2 py-0.5 text-xs font-semibold transition-all cursor-pointer',
-              locale === 'en'
-                ? 'bg-[var(--selected-bg)] text-[var(--selected-fg)] shadow-xs'
-                : 'text-muted-foreground hover:text-text-strong',
-            )}
-            type="button"
-            aria-pressed={locale === 'en'}
-            onClick={() => setLocale('en')}
-          >
-            EN
-          </button>
-          <button
-            className={cn(
-              'rounded-md px-2 py-0.5 text-xs font-semibold transition-all cursor-pointer',
-              locale === 'zh'
-                ? 'bg-[var(--selected-bg)] text-[var(--selected-fg)] shadow-xs'
-                : 'text-muted-foreground hover:text-text-strong',
-            )}
-            type="button"
-            aria-pressed={locale === 'zh'}
-            onClick={() => setLocale('zh')}
-          >
-            中文
-          </button>
-        </div>
-
-        <Badge
-          variant="outline"
-          className="header-bar__status shrink-0 px-2.5 py-1 text-2xs"
-          role="status"
-        >
-          <span
-            className={cn('h-1.5 w-1.5 rounded-full bg-current', connected && 'animate-pulse')}
-            aria-hidden="true"
-          />
-          <span>{connected ? messages.header.localConnected : messages.header.standaloneDemo}</span>
-          {connected && version && <span className="opacity-70">{version}</span>}
-        </Badge>
         {!inLab && onOpenLab && (
           <Button variant="ghost" size="sm" className="header-bar__lab-btn" onClick={onOpenLab}>
             {messages.header.lab}
           </Button>
         )}
+        <Button variant="outline" size="sm" className="header-bar__settings-btn" data-settings-trigger="true" onClick={onOpenSettings}>
+          <Settings size={14} aria-hidden="true" />{messages.settings.title}
+        </Button>
       </div>
     </header>
   );

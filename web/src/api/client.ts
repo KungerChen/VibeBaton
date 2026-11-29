@@ -822,6 +822,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+export interface NotificationChannelTestResult {
+  channel: string;
+  status: 'sent' | 'failed' | 'skipped';
+  reason: string | null;
+}
+
+export interface NotificationsTestResponse {
+  configured: boolean;
+  reason?: string | null;
+  channels: NotificationChannelTestResult[];
+}
+
 export class BatonApiClient {
   mode: ApiMode = 'demo';
   health: Record<string, unknown> | null = null;
@@ -918,6 +930,10 @@ export class BatonApiClient {
     }
     this.demoBudgetProfile = profile;
     return { budget_profile: profile, model_catalog: structuredClone(DEMO_ROLES_CONFIG.model_catalog) };
+  }
+
+  testNotifications(): Promise<NotificationsTestResponse> {
+    return this.requestJson('/api/notifications/test', { method: 'POST', body: {} });
   }
 
   async getPricing(): Promise<PricingStatusResponse> {

@@ -306,7 +306,7 @@ describe('App decision inbox', () => {
     expect(appSource).toContain('<DecisionInbox');
     expect(appSource).not.toContain('guided-app__attention');
     expect(appSource).toContain('dispatchBrowserNotification(visibleAttentionAlert');
-    expect(appSource).toContain('onEnableDesktopAlerts=');
+    expect(appSource).toContain('requestPermission={onEnableNotifications}');
     expect(appSource).toContain('playAttentionChime(visibleAttentionAlert.category');
     expect(appSource).toContain('formatAttentionDocumentTitle(baseTitle, visibleAttentionAlert');
     expect(appSource).toContain('window.setInterval(tick, 1000)');

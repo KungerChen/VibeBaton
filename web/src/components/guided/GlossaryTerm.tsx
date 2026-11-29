@@ -1,6 +1,8 @@
 import './GlossaryTerm.css';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { GLOSSARY_BY_ID, findFirstOccurrences } from '../../data/glossary';
+import { useExclusiveOverlay } from '../../lib/overlay';
+import { useTermLensStore } from '../term/termStore';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 
@@ -68,13 +70,20 @@ export interface GlossaryTermProps {
  * explanations. Related terms are clickable and swap the popover content in place.
  * Render it only for segments that `useGlossaryHighlights` marked (first occurrence per paragraph).
  */
-export function GlossaryTerm({ termId, children, defaultOpen = false }: GlossaryTermProps) {
+export function GlossaryTerm(props: GlossaryTermProps) {
+  const { on, knownTermIds } = useTermLensStore();
+  return on && !knownTermIds.includes(props.termId) ? <ActiveTerm {...props} /> : <>{props.children}</>;
+}
+
+function ActiveTerm({ termId, children, defaultOpen = false }: GlossaryTermProps) {
   const { locale } = useI18n();
   const labels = MESSAGES[locale].glossary;
   const [open, setOpen] = useState(defaultOpen);
   const [activeId, setActiveId] = useState(termId);
   const rootRef = useRef<HTMLSpanElement>(null);
   const popoverId = useId();
+  // A card in a dialog belongs to that dialog. Page-level cards participate in overlay handoff.
+  useExclusiveOverlay(popoverId, open && !rootRef.current?.closest?.('dialog'), () => setOpen(false));
   const card = glossaryCardContent(activeId, locale);
 
   useEffect(() => {

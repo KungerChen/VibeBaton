@@ -1,0 +1,98 @@
+import { useState, type ReactNode } from 'react';
+import type { BatonApiClient } from '../../api/client';
+import { MESSAGES, type Locale } from '../../i18n/messages';
+import type { DriverFilter } from '../guided/GuidedSetupStep';
+
+type Doctor = BatonApiClient['doctorRole'];
+function DoctorCheck({ provider, check, locale }: { provider: string; check: Doctor; locale: Locale }) {
+  const copy = MESSAGES[locale].settings;
+  const [status, setStatus] = useState<'working' | 'doctorOk' | 'doctorFailed' | null>(null);
+  async function run() {
+    setStatus('working');
+    try { setStatus((await check({ provider })).ok ? 'doctorOk' : 'doctorFailed'); }
+    catch { setStatus('doctorFailed'); }
+  }
+  return <li className="settings-row"><span>{provider}</span>
+    <button type="button" disabled={status === 'working'} aria-label={copy.doctor + ' ' + provider} onClick={run}>{copy.doctor}</button>
+    {status && <span role="status">{copy[status]}</span>}
+  </li>;
+}
+
+interface ProviderToolsProps {
+  locale: Locale;
+  showDrivers: boolean;
+  readyCount: number;
+  total: number;
+  isBusy: boolean;
+  scanning: boolean;
+  onScan(): void;
+  onCollapse(): void;
+  providersOnly: boolean;
+  driverFilter: DriverFilter;
+  setDriverFilter(filter: DriverFilter): void;
+  envKeys: string[];
+  present: string[] | null;
+  doctorProviders?: string[];
+  doctorRole?: Doctor;
+  children: ReactNode;
+}
+
+export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, scanning, onScan, onCollapse,
+  providersOnly, driverFilter, setDriverFilter, envKeys, present, doctorProviders, doctorRole, children }: ProviderToolsProps) {
+  const copy = MESSAGES[locale].guided.setup;
+  const settings = MESSAGES[locale].settings;
+  const keys = new Set(['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'DEEPSEEK_API_KEY', 'OPENCODE_API_KEY', ...envKeys]);
+  return <>
+      {showDrivers ? (
+        <section className="guided-setup__card">
+          <div className="guided-setup__row guided-setup__row--spread guided-setup__row--wrap">
+            <div className="guided-setup__title-group">
+              <h3 className="guided-setup__title">{copy.scanClis}</h3>
+              {total > 0 ? <span className="guided-setup__count" data-ready={readyCount > 0}>
+                {copy.scanSummary(readyCount, total)}
+              </span> : null}
+            </div>
+            <div className="guided-setup__actions">
+              <button type="button" className="guided-setup__button" disabled={isBusy} onClick={onScan}>
+                {scanning ? copy.scanning : copy.scanClis}
+              </button>
+              {!providersOnly && readyCount > 0 ? <button type="button" className="guided-setup__button"
+                onClick={onCollapse}>
+                {MESSAGES[locale].glossary.close}
+              </button> : null}
+            </div>
+          </div>
+          {total > 0 ? (
+            <div className="guided-setup__filters" role="group" aria-label={copy.scanClis}>
+              {([
+                ['all', copy.filterAll], ['ready', copy.filterReady], ['needs_setup', copy.filterNeedsSetup],
+              ] as const).map(([key, label]) => (
+                <button key={key} type="button" className="guided-setup__chip" aria-pressed={driverFilter === key}
+                  onClick={() => setDriverFilter(key)}>{label}</button>
+              ))}
+            </div>
+          ) : null}
+          {scanning ? (
+            <div className="guided-setup__progress-wrap" role="status" aria-live="polite">
+              <div className="guided-setup__progress" aria-hidden="true"><div className="guided-setup__progress-bar" /></div>
+              <span className="guided-setup__progress-text">{copy.scanning}</span>
+            </div>
+          ) : null}
+          <ul className="guided-setup__drivers">{children}</ul>
+        </section>
+      ) : null}
+      <section className="guided-setup__card">
+        <h3 className="guided-setup__title">{settings.env}</h3>
+        <p>{settings.envHelp}</p>
+        <ul>{[...keys].map((key) => {
+          const configured = present?.includes(key);
+          return <li key={key} className="settings-row"><code>{key}</code>
+            <span>{configured === undefined ? settings.unknown : configured ? settings.set : settings.unset}</span></li>;
+        })}</ul>
+      </section>
+      {doctorRole && !!doctorProviders?.length && <section className="guided-setup__card">
+        <h3 className="guided-setup__title">{settings.doctor}</h3>
+        <ul>{doctorProviders.map((provider) => <DoctorCheck key={provider} provider={provider} check={doctorRole} locale={locale} />)}</ul>
+      </section>}
+    </>;
+}

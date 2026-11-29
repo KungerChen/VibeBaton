@@ -4,12 +4,13 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { formatRoute, parseHash, useHashRoute, type Route } from './hashRoute';
 
 describe('hashRoute parseHash and formatRoute', () => {
-  test('round-trips all 4 supported routes', () => {
+  test('round-trips workbench, Lab, and settings routes', () => {
     const cases: [string, Exclude<Route, { view: 'none' }>][] = [
       ['#/blueprint', { view: 'blueprint' }],
       ['#/run/run-20261129-abc123/build', { view: 'run', runId: 'run-20261129-abc123', stage: 'build' }],
       ['#/run/run-20261129-abc123/signoff', { view: 'run', runId: 'run-20261129-abc123', stage: 'signoff' }],
       ['#/lab', { view: 'lab' }],
+      ['#/settings/providers', { view: 'settings', section: 'providers' }],
     ];
 
     for (const [hash, route] of cases) {
@@ -161,6 +162,13 @@ describe('useHashRoute', () => {
       expect(replaceState).toHaveBeenCalledWith(null, '', '#/blueprint');
       expect(pushCount).toBe(pushesBeforeReplace);
       expect(snapshot?.route).toEqual({ view: 'blueprint' });
+      for (const hash of ['#/settings', '#/settings/', '#/settings/unknown']) {
+        currentHash = hash;
+        await act(async () => { for (const listener of hashchangeListeners) listener(); });
+        expect(snapshot.route).toEqual({ view: 'settings', section: 'preferences' });
+        expect(currentHash).toBe('#/settings/preferences');
+        expect(pushCount).toBe(pushesBeforeReplace);
+      }
     } finally {
       await act(async () => {
         root.unmount();

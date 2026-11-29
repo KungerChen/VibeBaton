@@ -1,3 +1,4 @@
+import { deviceReducesMotion } from '../../lib/motion';
 import './GuidedBrainstormStep.css';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
@@ -270,7 +271,7 @@ export function brainstormStorageKey(projectPath: string): string {
   return STORAGE_PREFIX + projectPath;
 }
 
-function browserStorage(): KeyValueStore | null {
+export function browserStorage(): KeyValueStore | null {
   try {
     return typeof window !== 'undefined' ? window.localStorage : null;
   } catch {
@@ -332,17 +333,20 @@ export function loadTypewriterPref(storage: KeyValueStore | null): boolean {
   }
 }
 
+export const TYPEWRITER_CHANGE = 'vibebaton:typewriter-change';
+
 export function saveTypewriterPref(storage: KeyValueStore | null, enabled: boolean): void {
   try {
     storage?.setItem(TYPEWRITER_STORAGE_KEY, enabled ? 'on' : 'off');
   } catch {
     // Preference just is not remembered.
   }
+  if (typeof window !== 'undefined') window.dispatchEvent?.(new CustomEvent(TYPEWRITER_CHANGE, { detail: enabled }));
 }
 
 function prefersReducedMotion(): boolean {
   try {
-    return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+    return deviceReducesMotion() || typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
   } catch {
     return false;
   }
@@ -362,6 +366,8 @@ function defaultApi(): GuidedBrainstormApi {
 }
 
 type BrainstormLabels = (typeof MESSAGES)['en']['guided']['brainstorm'];
+
+export type LineupDraft = Pick<SavedLineupProfile, 'roles' | 'model_overrides' | 'panelists'>;
 
 export interface GuidedBrainstormStepProps {
   labLineup?: (LabLineupHandoff & { token: number }) | null;
@@ -383,6 +389,9 @@ export interface GuidedBrainstormStepProps {
   allowReplanLaunch?: boolean;
   /** Opens the place where the project budget is changed (linked from the launch confirmation). */
   onOpenBudget?(): void;
+  onOpenProviders?(): void;
+  launchBlockCode?: string;
+  lineupDraftRef?: React.RefObject<LineupDraft | null>;
   /** Why the workspace cannot build right now (readiness is blocked); starting stays disabled while set. */
   launchBlock?: string | null;
   /** Opens the Workspace & Tools wizard, where `launchBlock` is fixed. */
@@ -664,7 +673,7 @@ function GuidedBrainstormWithSession(props: GuidedBrainstormStepProps & { servic
 
 function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, services, guidedSession, onBusyChange,
   labLineup, onLabLineupApplied, defaultsVersion, allowReplanLaunch = false, onOpenBudget, launchBlock = null,
-  onOpenSetup, checkReadiness, suppressPrimary = false }:
+  onOpenSetup, onOpenProviders, launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false }:
   GuidedBrainstormStepProps & { services: GuidedBrainstormServices; guidedSession: GuidedSessionState }) {
   const labels = MESSAGES[locale].guided.brainstorm;
   const m3 = MESSAGES[locale].guided.m3;
@@ -684,7 +693,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   // While a reply is typing, the blueprint and options still show the previous turn.
   const [previousTurn, setPreviousTurn] = useState<BrainstormTurnResult | null>(null);
   const [typing, setTyping] = useState<Typing | null>(null);
-  const [typewriterOn, setTypewriterOn] = useState(() => loadTypewriterPref(browserStorage()));
+  const typewriterOn = useRef<boolean | null>(null);
+  if (typewriterOn.current === null) typewriterOn.current = loadTypewriterPref(browserStorage());
   const [showRfc, setShowRfc] = useState(false);
   const [busyAction, setBusyAction] = useState<'send' | 'launch' | null>(null);
   const [pendingText, setPendingText] = useState<string | null>(null);
@@ -699,7 +709,6 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const [modelsAttempt, setModelsAttempt] = useState(0);
   const [catalog, setCatalog] = useState<Catalog>(BUILTIN_MODEL_CATALOG);
   const [profiles, setProfiles] = useState<SavedLineupProfile[]>([]);
-  const [profileError, setProfileError] = useState<string | null>(null);
   const [selectedLineup, setSelectedLineup] = useState<RecommendedLineup>(lineup);
   const [mode, setMode] = useState<WorkflowMode>('overnight');
   const [preset, setPreset] = useState<string | null>(null);
@@ -750,6 +759,11 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     setCatalogLoaded(false);
     void services.getModelCatalog().then((result) => { if (active) setCatalog(result); }).catch(() => {})
       .finally(() => { if (active) setCatalogLoaded(true); });
+    return () => { active = false; };
+  }, [services]);
+
+  useEffect(() => {
+    let active = true;
     void services.getLineupProfiles().then((result) => {
       if (!active) return;
       setProfiles(result.profiles);
@@ -759,7 +773,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
       setLastCustomPanelists(saved);
     }).catch(() => {});
     return () => { active = false; };
-  }, [services]);
+  }, [services, defaultsVersion]);
 
   // The server is authoritative; the legacy per-project copy is only a migration fallback.
   useEffect(() => {
@@ -854,10 +868,20 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const activeRecommendation = pasting ? pasted?.recommendation ?? null : recommendation;
   const shownRecommendation = (pasting ? !!pasted && !!rfc.markdown.trim() : canLaunch(card) && !revisionPending)
     ? activeRecommendation : null;
+  const showLaunchCard = shownRecommendation !== null;
   const composerPrimary = !suppressPrimary && !shownRecommendation;
   const readyProviders = useMemo(() => [...new Set(models.models.map((model) => model.provider))], [models]);
   const restorablePanelists = applySavedPanelists(lastCustomPanelists, shownRecommendation?.panelists, readyProviders, catalog);
   const panelistsForRun = customPanelists === undefined && !panelAutoTeam ? restorablePanelists : customPanelists;
+  useEffect(() => {
+    if (!lineupDraftRef) return;
+    lineupDraftRef.current = {
+      roles: selectedLineup.roles, model_overrides: selectedLineup.model_overrides ?? {},
+      ...(panelistsForRun?.length ? { panelists: panelistsForRun } : {}),
+    };
+    return () => { lineupDraftRef.current = null; };
+  }, [lineupDraftRef, selectedLineup, panelistsForRun]);
+
   const pastedCurrent = !!pasted && pasted.text === rfc.markdown;
   const chosen: WorkflowLineup = {
     roles: { ...selectedLineup.roles }, model_overrides: { ...(selectedLineup.model_overrides ?? {}) },
@@ -868,7 +892,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const reviewedRfc = confirmationState?.rfc === markdown;
   const confirming = reviewedRfc && confirmationState.open;
   useEffect(() => {
-    if (!confirming) return;
+    if (!showLaunchCard) return;
     let current = true;
     setBudget(null);
     void services.getRolesConfig().then(
@@ -876,7 +900,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
       () => { if (current) setBudget('unavailable'); },
     );
     return () => { current = false; };
-  }, [confirming, defaultsVersion, services]);
+  }, [showLaunchCard, defaultsVersion, services]);
 
   useEffect(() => {
     if (!labLineup || !sessionReady || modelsLoading || !catalogLoaded || appliedLabTokenRef.current === labLineup.token) return;
@@ -912,11 +936,14 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const confirmationBindings: LaunchBindings = pendingLaunch
     ? { status: 'ready', rows: savedRows, commands: [...new Set(savedRows.flatMap((row) => row.gate_commands))] }
     : bindings;
+  const budgetLabel = budget === null ? m3.launch.budgetLoading : budget === 'unavailable' ? m3.launch.budgetUnavailable
+      : MESSAGES[locale].budgetProfile.options[budget].label;
+  const providerBlock = ['no_team', 'tools_unavailable'].includes(launchBlockCode ?? launchBlock ?? '');
+  const openBlock = providerBlock ? onOpenProviders : onOpenSetup;
   const confirmation = confirming ? launchConfirmation(request, catalog, activeRecommendation, {
     locale, copy: m3, inherited: revisionLaunch,
     bindings: confirmationBindings,
-    budget: budget === null ? m3.launch.budgetLoading : budget === 'unavailable' ? m3.launch.budgetUnavailable
-      : MESSAGES[locale].budgetProfile.options[budget].label,
+    budget: budgetLabel,
     missingSections: skip?.kind === 'confirm'
       ? skip.missingSections.map((section) => translateRfcSection(section, locale, MESSAGES[locale].wizard)) : [],
   }) : null;
@@ -984,7 +1011,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     }
     if (selected.retryError) { setTyping(null); return; }
     const { frames, intervalMs } = typewriterFrames(result.turn.reply);
-    setTyping(typewriterOn && !prefersReducedMotion() && frames.length > 1
+    setTyping(typewriterOn.current && !prefersReducedMotion() && frames.length > 1
       ? { index: result.messages.length - 1, frames, intervalMs, step: 0 }
       : null);
   }
@@ -1183,12 +1210,16 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     }
   }
 
-  function toggleTypewriter() {
-    const next = !typewriterOn;
-    setTypewriterOn(next);
-    saveTypewriterPref(browserStorage(), next);
-    if (!next) setTyping(null);
-  }
+  useEffect(() => {
+    function onPreference(event: Event) {
+      const enabled = (event as CustomEvent<boolean>).detail;
+      typewriterOn.current = enabled;
+      if (!enabled) setTyping(null);
+    }
+    if (typeof window === 'undefined') return;
+    window.addEventListener?.(TYPEWRITER_CHANGE, onPreference);
+    return () => window.removeEventListener?.(TYPEWRITER_CHANGE, onPreference);
+  }, []);
 
   function restart() {
     if (busy || pendingLaunch || !sessionReady) return;
@@ -1250,7 +1281,6 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
           profile_id: profile?.id ?? null,
           profile_name: profile?.name ?? null,
           ...(request.panelists?.length ? { panelists: request.panelists } : {}),
-          panel_auto_team: panelAutoTeam,
         }).catch(() => {});
         if (request.panelists?.length) setLastCustomPanelists(request.panelists);
         setPendingLaunch(null);
@@ -1317,10 +1347,6 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
                 <L0ModelSwitcher models={models.models} selected={modelChoice} autoSelected={models.auto_selected}
                   loading={modelsLoading} error={modelError} catalog={catalog} onChange={changeModel} onRetry={() => setModelsAttempt((value) => value + 1)} />
               </fieldset>
-              <label className="guided-brainstorm__switch">
-                <input type="checkbox" checked={typewriterOn} onChange={toggleTypewriter} />
-                {labels.typewriter}
-              </label>
               {started ? (
                 <button type="button" className="guided-brainstorm__restart" onClick={restart} disabled={busy || !!pendingLaunch}>
                   {labels.restart}
@@ -1486,26 +1512,12 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
             previousSize={previousSize} showSwitch={showSwitch} panelFailure={panelError}
             panelists={request.panelists} onPanelistsChange={setCustomPanelists}
             panelAutoTeam={panelAutoTeam}
-            onPanelAutoTeamChange={(nextAuto) => {
-              setPanelAutoTeam(nextAuto);
-              if (Object.keys(selectedLineup.roles).length) {
-                const matchedProfile = matchSavedProfile(profiles, selectedLineup);
-                void services.saveLastUsedLineup({
-                  roles: selectedLineup.roles,
-                  model_overrides: selectedLineup.model_overrides ?? {},
-                  profile_id: matchedProfile?.id ?? null,
-                  profile_name: matchedProfile?.name ?? null,
-                  ...(customPanelists?.length ? { panelists: customPanelists } : {}),
-                  panel_auto_team: nextAuto,
-                }).catch(() => {});
-              }
-            }}
             savedPanelists={restorablePanelists}
             onRestoreSavedPanelists={restorablePanelists ? () => setCustomPanelists(restorablePanelists) : undefined}
             providers={readyProviders} catalog={catalog} profiles={profiles}
             pending={busyAction === 'launch'} disabled={!launchable && !pendingLaunch}
             locked={!!pendingLaunch || (allowReplanLaunch && hasReplanParent(session))}
-            profileError={profileError} onLineupChange={changeLineup} onModeChange={changeMode}
+            onLineupChange={changeLineup} onModeChange={changeMode}
             onSwitch={() => {
               setMode(shownRecommendation.mode);
               saveWorkflow(selectedLineup, shownRecommendation.mode, shownRecommendation.preset, shownRecommendation.size ?? undefined);
@@ -1513,45 +1525,21 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
               setShowSwitch(false);
             }}
             onDismissSwitch={() => setShowSwitch(false)}
-            onSaveProfile={async (name) => {
-              setProfileError(null);
-              try {
-                const result = await services.saveLineupProfile({
-                  name,
-                  roles: selectedLineup.roles,
-                  model_overrides: selectedLineup.model_overrides ?? {},
-                  ...(panelistsForRun?.length ? { panelists: panelistsForRun } : {}),
-                });
-                setProfiles(result.profiles);
-                if (panelistsForRun?.length) setLastCustomPanelists(panelistsForRun);
-              } catch (failure) {
-                setProfileError(localizeGuidedError(failure, locale));
-                throw failure;
-              }
-            }} onDeleteProfile={async (profileId) => {
-              setProfileError(null);
-              try {
-                const result = await services.deleteLineupProfile(profileId);
-                setProfiles(result.profiles);
-              } catch (failure) {
-                setProfileError(localizeGuidedError(failure, locale));
-                throw failure;
-              }
-            }} onLaunch={openConfirmation}
+            onLaunch={openConfirmation}
             flow={flowLine(flow, request.lineup.size, m3)}
             leanFlow={flow !== 'inherited' && flow?.switchable
               ? { checked: request.lean_flow !== false, onChange: changeLeanFlow } : null}
             leanTeam={flow !== 'inherited' && flow?.flow === 'lean'}
             confirmation={confirmation} onConfirm={launch} onCancelConfirm={closeConfirmation}
             onBindingRowChange={pendingLaunch ? undefined : changeRow}
-            onOpenBudget={onOpenBudget} />
+            budget={budgetLabel} onOpenBudget={onOpenBudget} />
         ) : null}
         {shownRecommendation && launchBlock ? (
           <div className="guided-brainstorm__failure guided-brainstorm__failure--launch-blocked" role="alert">
             <p>{m3.readiness.launchBlocked.replace('{reason}', launchBlock)}</p>
-            {onOpenSetup ? (
-              <button type="button" className="guided-brainstorm__retry guided-brainstorm__open-setup" onClick={onOpenSetup}>
-                {m3.readiness.openSetup}
+            {openBlock ? (
+              <button type="button" className="guided-brainstorm__retry guided-brainstorm__open-setup" onClick={openBlock}>
+                {providerBlock ? MESSAGES[locale].settings.providers : m3.readiness.openSetup}
               </button>
             ) : null}
           </div>

@@ -234,16 +234,16 @@ describe('GuidedDriverRow', () => {
     expect(html).not.toMatch(/opencode/i);
   });
 
-  test('renders API key guidance and button when needsApiKey is provided on a ready driver', () => {
+  test('renders read-only host environment guidance when needsApiKey is provided on a ready driver', () => {
     const geminiDriver: CliDriver = { ...dsh, id: 'gemini', name: 'Gemini CLI', binary: 'gemini', provider_ids: ['gemini_http'], env_keys: ['GEMINI_API_KEY'] };
     const html = renderRow({
       driver: geminiDriver,
       entry: entry('ready', 'gemini'),
       needsApiKey: 'GEMINI_API_KEY',
-      onConfigureApiKey: () => {},
     });
     expect(html).toContain('GEMINI_API_KEY');
-    expect(html).toContain('Set API Key');
+    expect(html).toContain('host machine');
+    expect(html).not.toContain('type="password"');
   });
 });
 

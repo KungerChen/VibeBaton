@@ -1,5 +1,5 @@
 import './GuidedWorkbench.css';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { useNodesState } from '@xyflow/react';
 import {
   ApiError, type ApiMode, type BatonApiClient, type FinalizeAction, type GateReceipt, type GuidedSession,
@@ -22,7 +22,7 @@ import {
   ContextDrawer, DrawerPanel, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
   type DrawerOwner,
 } from './ContextDrawer';
-import { clearBrainstorm, GuidedBrainstormStep, type GuidedBrainstormApi, type LaunchPayload } from './GuidedBrainstormStep';
+import { clearBrainstorm, GuidedBrainstormStep, type GuidedBrainstormApi, type LaunchPayload, type LineupDraft } from './GuidedBrainstormStep';
 import { GuidedDecisionDrawer } from './GuidedDecisionDrawer';
 import { optionsFromEvent, type GuidedDecisionOption } from './GuidedDecisionModal';
 import { GuidedFailedBanner } from './GuidedFailedBanner';
@@ -457,11 +457,15 @@ export function GuidedLiveCanvas({
 }
 
 export interface GuidedWorkbenchProps {
-  route?: Route | null;
-  onRouteChange?: (next: Exclude<Route, { view: 'none' }>, opts: { replace: boolean }) => void;
+  route?: Exclude<Route, { view: 'settings' }> | null;
+  onRouteChange?: (next: Exclude<Route, { view: 'none' | 'settings' }>, opts: { replace: boolean }) => void;
   labLineup?: (LabLineupHandoff & { token: number }) | null;
   onLabLineupDone?: () => void;
   defaultsVersion?: number;
+  providersVersion?: number;
+  onOpenProviders?: () => void;
+  resetActionRef?: React.RefObject<(() => Promise<boolean>) | null>;
+  lineupDraftRef?: React.RefObject<LineupDraft | null>;
   locale: Locale;
   /** The app's local API client; every guided step talks to the Studio server through it. */
   client: BatonApiClient;
@@ -492,7 +496,7 @@ export interface GuidedWorkbenchProps {
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
 export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, onFollowRun, onResetSession,
   onOpenBudget, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
-  onToast, route, onRouteChange, labLineup, onLabLineupDone, defaultsVersion }: GuidedWorkbenchProps) {
+  onToast, route, onRouteChange, labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0, onOpenProviders, resetActionRef, lineupDraftRef }: GuidedWorkbenchProps) {
   const copy = MESSAGES[locale].guided;
   const [step, setStep] = useState<GuidedStep>('setup');
   const [lineup, setLineup] = useState<RecommendedLineup | null>(null);
@@ -547,6 +551,12 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
   const [recheckFailed, setRecheckFailed] = useState(false);
   const entryChecked = useRef(false);
   const setupPanel = useRef<HTMLDivElement>(null);
+  const checkedVersion = useRef(providersVersion);
+  useEffect(() => {
+    if (!setupReport || checkedVersion.current === providersVersion) return;
+    checkedVersion.current = providersVersion;
+    void setupReport.recheck().then((fresh) => setRecheckFailed(fresh === null));
+  }, [providersVersion, setupReport]);
   const reportSetup = useCallback((report: SetupReadinessReport) => setSetupReport(report), []);
 
   // Only the shown run's own snapshot is shown; another run's snapshot never stands in for it.
@@ -629,7 +639,8 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
     if (entryChecked.current || (readiness === null && !checkFailed)) return;
     entryChecked.current = true;
     // Entering with something missing opens the wizard, but never over a run; on setup it shows anyway.
-    if (!runId && shownStep !== 'setup' && (checkFailed || readiness?.state === 'blocked')) setSetupOpen(true);
+    const workspaceIssue = readiness?.reasons.some(({ code }) => code === 'no_git' || code === 'no_commits');
+    if (!runId && shownStep !== 'setup' && (checkFailed || workspaceIssue)) setSetupOpen(true);
   }, [readiness?.state, checkFailed, runId, shownStep]);
 
   useEffect(() => {
@@ -728,7 +739,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
     if (pendingRouteRunRef.current === viewedRunId) pendingRouteRunRef.current = null;
     if (!onRouteChange || !restoredSession.current || pendingRouteRunRef.current !== null) return;
 
-    const desired: Exclude<Route, { view: 'lab' | 'none' }> = shownRunId && (shownStep === 'live' || shownStep === 'signoff')
+    const desired: Exclude<Route, { view: 'lab' | 'none' | 'settings' }> = shownRunId && (shownStep === 'live' || shownStep === 'signoff')
       ? { view: 'run', runId: shownRunId, stage: shownStep === 'signoff' ? 'signoff' : 'build' }
       : { view: 'blueprint' };
     const prevShownRunId = prevShownRunIdRef.current;
@@ -974,8 +985,10 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
     }
   }
 
+  useImperativeHandle(resetActionRef, () => resetSession);
+
   async function resetSession() {
-    if (resetBusy || childBusy || stopBusy || stopPending) return;
+    if (!session || resetBusy || childBusy || stopBusy || stopPending) return false;
     setResetBusy(true);
     setResetError(null);
     try {
@@ -994,8 +1007,10 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
       setSetupOpen(false);
       setConfirmReset(false);
       onResetSession?.();
+      return true;
     } catch (failure) {
       setResetError(localizeGuidedError(failure, locale));
+      return false;
     } finally { setResetBusy(false); }
   }
 
@@ -1179,6 +1194,9 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
               onLabLineupApplied={onLabLineupDone}
               defaultsVersion={defaultsVersion}
               onOpenBudget={onOpenBudget}
+              lineupDraftRef={lineupDraftRef}
+              onOpenProviders={onOpenProviders}
+              launchBlockCode={readiness?.reasons[0]?.code}
               projectPath={workspacePath}
               launchBlock={launchBlock}
               onOpenSetup={() => setSetupOpen(true)}
@@ -1364,7 +1382,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                   ) : null}
                   {owner === 'overview' ? (
                     <DrawerPanel panel="overview" owner={owner}>
-                      <RunOverviewPanel
+                      <RunOverviewPanel onOpenPricing={onOpenBudget}
                         primaryAction={primaryTarget === 'overview'}
                         onExportCase={(id) => setCaseExportRunId(id)}
                         snapshot={snapshot}

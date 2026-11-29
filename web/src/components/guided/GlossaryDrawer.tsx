@@ -1,3 +1,4 @@
+import { useExclusiveOverlay } from '../../lib/overlay';
 import './GlossaryDrawer.css';
 import '../ui/ui.css';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -64,6 +65,7 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
   const searchRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
   const detailId = useId();
+  useExclusiveOverlay(titleId, open, onClose);
 
   const results = useMemo(
     () => filterGlossary(query, category, locale),
@@ -102,7 +104,7 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
   }, [open]);
 
   return (
-    <dialog
+    <dialog data-term-host="true"
       ref={dialogRef}
       className="glossary-drawer"
       aria-labelledby={titleId}

@@ -1,6 +1,9 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { BatonApiClient, type ApiMode, type InboxResponse } from './api/client';
-import { DecisionInbox, GlossaryDrawer, GuidedWorkbench, ProjectDefaultsModal } from './components/guided';
+import { DecisionInbox, GlossaryDrawer, GuidedWorkbench } from './components/guided';
+import { SettingsCentre } from './components/settings/SettingsCentre';
+import type { LineupDraft } from './components/guided/GuidedBrainstormStep';
+import { toggleTermLens } from './components/term/termStore';
 import { HeaderBar } from './components/HeaderBar';
 import { LabHost } from './components/lab/LabHost';
 import type { LabLineupHandoff } from './components/lab/labLineup';
@@ -17,7 +20,7 @@ import {
 } from './engine/attentionAlerts';
 import { isRunStatusActive, useLiveClock } from './engine/liveClock';
 import { I18nProvider, useI18n } from './i18n';
-import { useHashRoute, type Route } from './lib/hashRoute';
+import { formatRoute, parseHash, useHashRoute, type Route, type SettingsSection } from './lib/hashRoute';
 import { createRunStore, useRunStore, type RunStore } from './state/runStore';
 import { ThemeProvider, useTheme } from './theme';
 import type { LiveRunSnapshot } from './types/graph';
@@ -48,12 +51,25 @@ function AppContent() {
   const initialization = useRef<Promise<ApiMode> | null>(null);
   const [mode, setMode] = useState<ApiMode | null>(null);
   const { route, navigate } = useHashRoute();
-  const inLab = route.view === 'lab';
+  type BaseRoute = Exclude<Route, { view: 'settings' }>;
+  const [baseRoute, setBaseRoute] = useState<BaseRoute>(() => {
+    if (route.view !== 'settings') return route;
+    const savedHash = window.history?.state?.settingsBase;
+    const saved = parseHash(typeof savedHash === 'string' ? savedHash : '');
+    return saved.view === 'settings' ? { view: 'none' } : saved;
+  });
+  const baseRouteRef = useRef(baseRoute);
+  const effectiveRoute = route.view === 'settings' ? baseRoute : route;
+  const inLab = effectiveRoute.view === 'lab';
   const [hasOpenedGuided, setHasOpenedGuided] = useState(!inLab);
   const [hasOpenedLab, setHasOpenedLab] = useState(inLab);
-  const lastWorkbenchRouteRef = useRef<Exclude<Route, { view: 'none' | 'lab' }>>({ view: 'blueprint' });
+  const lastWorkbenchRouteRef = useRef<Exclude<Route, { view: 'none' | 'lab' | 'settings' }>>({ view: 'blueprint' });
   const [glossaryOpen, setGlossaryOpen] = useState(false);
-  const [projectDefaultsOpen, setProjectDefaultsOpen] = useState(false);
+  const [providersVersion, setProvidersVersion] = useState(0);
+  const wasInSettings = useRef(route.view === 'settings');
+  const resetActionRef = useRef<(() => Promise<boolean>) | null>(null);
+  const lineupDraftRef = useRef<LineupDraft | null>(null);
+  const pricingWrite = useRef<Promise<void> | null>(null);
   const [defaultsVersion, setDefaultsVersion] = useState(0);
   const [labLineup, setLabLineup] = useState<(LabLineupHandoff & { token: number }) | null>(null);
   const [inboxState, setInboxState] = useState<InboxResponse>({ window: 20, items: [] });
@@ -63,8 +79,50 @@ function AppContent() {
   useEffect(() => {
     if (inLab) setHasOpenedLab(true);
     else setHasOpenedGuided(true);
-    if (route.view === 'blueprint' || route.view === 'run') lastWorkbenchRouteRef.current = route;
-  }, [route, inLab]);
+    if (effectiveRoute.view === 'blueprint' || effectiveRoute.view === 'run') lastWorkbenchRouteRef.current = effectiveRoute;
+    if (route.view !== 'settings') {
+      baseRouteRef.current = route;
+      setBaseRoute(route);
+      if (wasInSettings.current) {
+        setDefaultsVersion((v) => v + 1);
+        setProvidersVersion((v) => v + 1);
+      }
+    }
+    wasInSettings.current = route.view === 'settings';
+  }, [route, effectiveRoute, inLab]);
+
+  function openSettings(section: SettingsSection) {
+    const switching = route.view === 'settings';
+    const base = switching ? baseRouteRef.current : route;
+    baseRouteRef.current = base;
+    setBaseRoute(base);
+    const baseHash = base.view === 'none' ? '' : formatRoute(base);
+    navigate({ view: 'settings', section }, {
+      replace: switching,
+      state: { settingsBase: baseHash, settingsFrom: switching ? window.history.state?.settingsFrom : baseHash },
+    });
+  }
+
+  function closeSettings() {
+    const base = baseRouteRef.current;
+    const target = base.view === 'none' ? { view: 'blueprint' } as const : base;
+    if (window.history.state?.settingsFrom === formatRoute(target)) {
+      window.history.back();
+    } else {
+      navigate(target, { replace: true });
+    }
+  }
+
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.repeat && (event.code === 'KeyT' || event.key?.toLowerCase() === 't')) {
+        event.preventDefault();
+        toggleTermLens();
+      }
+    };
+    window.addEventListener?.('keydown', shortcut);
+    return () => window.removeEventListener?.('keydown', shortcut);
+  }, []);
 
   useEffect(() => {
     if (mode === 'demo' && route.view === 'none') navigate({ view: 'lab' }, { replace: true });
@@ -224,7 +282,6 @@ function AppContent() {
     }
   }
 
-  const version = client.health?.version;
   const dismissCurrentAttention = () => {
     if (fingerprint) {
       setDismissedFingerprints((current) => recordDismissedFingerprint(fingerprint, current));
@@ -236,14 +293,13 @@ function AppContent() {
       {hasOpenedGuided && (
         <div className="guided-app" hidden={inLab}>
           {!inLab && (
-            <HeaderBar mode={mode ?? 'demo'} version={typeof version === 'string' ? version : undefined}
-              graphName={route.view === 'run' ? route.runId : messages.guided.steps[0].title}
+            <HeaderBar mode={mode ?? 'demo'}
+              graphName={effectiveRoute.view === 'run' ? effectiveRoute.runId : messages.guided.steps[0].title}
               inbox={mode === 'local' ? (
                 <DecisionInbox locale={locale} items={inboxState.items} window={inboxState.window}
                   onOpen={(item) => navigate({ view: 'run', runId: item.run_id, stage: item.target.stage })} />
               ) : undefined}
-              onEnableDesktopAlerts={mode === 'local' && notificationPermission === 'default' ? onEnableNotifications : undefined}
-              onOpenProjectDefaults={() => setProjectDefaultsOpen(true)} onOpenLab={() => navigate({ view: 'lab' })}
+              onOpenSettings={() => openSettings('preferences')} onOpenLab={() => navigate({ view: 'lab' })}
               onOpenGlossary={() => setGlossaryOpen(true)} />
           )}
           <GuidedWorkbench
@@ -261,11 +317,20 @@ function AppContent() {
             onSelectRun={(id) => void runStore.selectRun(id)}
             onChangeRun={runStore.changeRun}
             onToast={push}
-            route={inLab ? null : route}
-            onRouteChange={navigate}
+            route={inLab ? null : effectiveRoute}
+            onRouteChange={(next, opts) => {
+              if (route.view === 'settings') {
+                baseRouteRef.current = next;
+                setBaseRoute(next);
+              } else navigate(next, opts);
+            }}
             labLineup={labLineup}
             onLabLineupDone={() => setLabLineup(null)}
-            onOpenBudget={() => setProjectDefaultsOpen(true)}
+            onOpenBudget={() => openSettings('project')}
+            onOpenProviders={() => openSettings('providers')}
+            resetActionRef={resetActionRef}
+            lineupDraftRef={lineupDraftRef}
+            providersVersion={providersVersion}
             defaultsVersion={defaultsVersion}
           />
         </div>
@@ -275,22 +340,24 @@ function AppContent() {
           client={client}
           apiMode={mode}
           active={inLab}
-          sharedRecipeHash={route.view === 'lab' ? route.recipeHash : undefined}
+          sharedRecipeHash={effectiveRoute.view === 'lab' ? effectiveRoute.recipeHash : undefined}
           onLaunchWithLineup={mode === 'local' ? (handoff) => {
             setLabLineup({ ...handoff, token: Date.now() });
             navigate({ view: 'blueprint' });
           } : undefined}
           onToast={push}
           renderHeader={(lab) => (
-            <HeaderBar mode={mode ?? 'demo'} version={typeof version === 'string' ? version : undefined}
+            <HeaderBar mode={mode ?? 'demo'}
               graphName={lab.graphName} replayActive={lab.replayActive} inLab
               onBackToWorkbench={() => navigate(lastWorkbenchRouteRef.current)}
-              onOpenGuide={lab.onOpenGuide} onOpenGlossary={() => setGlossaryOpen(true)} />
+              onOpenSettings={() => openSettings('preferences')} onOpenGuide={lab.onOpenGuide} onOpenGlossary={() => setGlossaryOpen(true)} />
           )}
         />
       )}
-      <ProjectDefaultsModal open={!inLab && projectDefaultsOpen} onClose={() => setProjectDefaultsOpen(false)}
-        locale={locale} client={client} onToast={push} onSaved={() => setDefaultsVersion((v) => v + 1)} />
+      {route.view === 'settings' && <SettingsCentre section={route.section} onNavigate={openSettings} onClose={closeSettings}
+        client={client} mode={mode} permission={notificationPermission} requestPermission={onEnableNotifications}
+        onDefaultsSaved={() => setDefaultsVersion((v) => v + 1)} onToast={push} pricingWrite={pricingWrite} lineup={lineupDraftRef.current}
+        resetSession={hasOpenedGuided ? () => resetActionRef.current?.() ?? Promise.resolve(false) : undefined} />}
       <GlossaryDrawer open={glossaryOpen} onClose={() => setGlossaryOpen(false)} locale={locale} />
       <ToastHost toasts={toasts} />
     </>

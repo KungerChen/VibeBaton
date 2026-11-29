@@ -237,30 +237,6 @@
   margin-top: 0.75rem;
 }
 
-.guided-launch-bar__profile {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-top: 0.75rem;
-}
-
-.guided-launch-bar__profiles {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  margin: 0.5rem 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.guided-launch-bar__profiles li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  font-size: var(--fs-body);
-}
-
 .guided-launch-bar__flow {
   display: flex;
   flex-direction: column;

@@ -63,6 +63,7 @@ from .git_ops import (
 from .graph_engine import SCENARIOS, simulate_graph
 from .graph_schema import GraphValidationResult, WorkflowGraph, validate_graph
 from .mcp_server import _spawn_detached_daemon
+from .notifier import AttentionEvent, AttentionNotifier
 from .report import compute_run_telemetry, derive_inbox, generate_battle_report
 from .rfc_checker import check_rfc_readiness, extract_verification_commands, generate_structured_rfc
 from .schemas import CriterionBinding, PlanDAG, RunStatus
@@ -92,6 +93,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/credentials"), "_post_credentials"),
     ("GET", re.compile(r"/api/attention/dismissed"), "_get_attention_dismissed"),
     ("POST", re.compile(r"/api/attention/dismiss"), "_post_attention_dismiss"),
+    ("POST", re.compile(r"^/api/notifications/test$"), "_post_notifications_test"),
     ("GET", re.compile(r"/api/lineup-profiles"), "_get_lineup_profiles"),
     ("POST", re.compile(r"/api/lineup-profiles/last-used"), "_post_lineup_last_used"),
     ("POST", re.compile(r"/api/lineup-profiles"), "_post_lineup_profile"),
@@ -1280,6 +1282,7 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
     static_dir: Path
     daemon_spawner: Callable[[Path, Path, str], int] | None
     credentials_path: Path
+    notifier: AttentionNotifier
     provider_probe: _ProviderProbe
     provider_probe_cache: _ProviderProbeCache
     pricing_fetcher: pricing.PricingFetcher | None
@@ -1814,6 +1817,71 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._send_json(500, {"error": "Dismissed notifications could not be saved"})
             return
         self._send_json(200, {"fingerprints": fingerprints})
+
+    def _post_notifications_test(self) -> None:
+        self._read_json_body()
+        with self.server.config_lock:
+            settings = self.server.loader.current.notifications
+
+        event = AttentionEvent(
+            run_id="test",
+            category="test",
+            severity="info",
+            title="VibeBaton Notification Test",
+            message="Test notification from VibeBaton Studio.",
+            action_hint="No action required.",
+        )
+        try:
+            result = self.server.notifier.notify(event, settings)
+        except Exception:
+            self._send_json(200, {"configured": False, "reason": "failed", "channels": []})
+            return
+
+        if not result.dispatched and (not settings.enabled or not result.channels):
+            reason = result.skipped_reason
+            if reason not in ("disabled", "category_disabled", "no_channels"):
+                reason = "no_channels"
+            self._send_json(200, {"configured": False, "reason": reason, "channels": []})
+            return
+
+        # Notifier details can contain webhook addresses. Expose only fixed codes.
+        skipped_reasons = (
+            ("URL not configured", "not_configured"),
+            ("not windows", "not_windows"),
+            ("not a TTY", "not_a_tty"),
+        )
+        failure_reasons = (
+            ("invalid HTTP(S)", "invalid_url"),
+            ("delivery failed", "delivery_failed"),
+            ("could not resolve", "unresolved"),
+            ("could not start toast", "toast_failed"),
+            ("could not write terminal bell", "bell_failed"),
+        )
+        channels = []
+        for entry in result.channels:
+            channel = entry["channel"]
+            if channel not in ("webhook", "desktop_toast", "terminal_bell"):
+                continue
+            detail = entry["detail"]
+            if detail.startswith("skipped:"):
+                status = "skipped"
+                reason = next((code for text, code in skipped_reasons if text in detail), "skipped")
+            elif entry["ok"]:
+                status = "sent"
+                reason = None
+            else:
+                status = "failed"
+                reason = next((code for text, code in failure_reasons if text in detail), "failed")
+            channels.append({"channel": channel, "status": status, "reason": reason})
+
+        self._send_json(
+            200,
+            {
+                "configured": result.dispatched,
+                "reason": None if result.dispatched else "no_channels",
+                "channels": channels,
+            },
+        )
 
     def _catalog_models(self) -> list[Any]:
         """The resolved model catalog (per-provider allowed efforts) every saved or launched spec is checked against."""
@@ -3551,6 +3619,7 @@ def create_server(
     provider_probe: _ProviderProbe | None = None,
     pricing_fetcher: pricing.PricingFetcher | None = None,
     folder_picker: Callable[[Path], str | None] | None = None,
+    notifier: AttentionNotifier | None = None,
 ) -> ThreadingHTTPServer:
     """Bind a server for the repository and initialize its shared context."""
     repo_path = repo_path.resolve()
@@ -3569,6 +3638,7 @@ def create_server(
     server.static_dir = static_dir
     server.daemon_spawner = daemon_spawner
     server.credentials_path = local_credentials_path
+    server.notifier = notifier if notifier is not None else AttentionNotifier(credentials_path=server.credentials_path)
     server.provider_probe = credentials.probe_role_or_provider if provider_probe is None else provider_probe
     server.provider_probe_cache = _PROCESS_PROVIDER_PROBES if provider_probe is None else _ProviderProbeCache()
     server.pricing_fetcher = pricing_fetcher

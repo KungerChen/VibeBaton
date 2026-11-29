@@ -20,6 +20,8 @@ import {
   type LiquidThemeController,
 } from '../liquid-theme';
 
+import { MOTION_STORAGE_KEY, deviceReducesMotion, readMotionPreference, type MotionPreference } from '../lib/motion';
+
 export type Theme = LiquidTheme;
 
 export const THEME_STORAGE_KEY = 'vibebaton.theme';
@@ -36,13 +38,15 @@ export function readStoredTheme(): Theme {
 export function shouldRespectReducedMotion(): boolean {
   if (typeof window === 'undefined') return true;
   try {
-    return new URLSearchParams(window.location.search).get('motion') !== 'full';
+    return deviceReducesMotion() || new URLSearchParams(window.location.search).get('motion') !== 'full';
   } catch {
     return true;
   }
 }
 
 export interface ThemeContextValue {
+  motionPreference: MotionPreference;
+  setMotionPreference(next: MotionPreference): void;
   theme: Theme;
   setTheme(next: Theme, origin?: LiquidOrigin): void;
   toggleTheme(origin?: LiquidOrigin): void;
@@ -55,6 +59,8 @@ export interface ThemeContextValue {
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
+  motionPreference: 'system',
+  setMotionPreference: () => {},
   theme: 'dark',
   setTheme: () => {},
   toggleTheme: () => {},
@@ -116,6 +122,14 @@ function commitThemeSync(next: Theme) {
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
+  const [motionPreference, setMotion] = useState(readMotionPreference);
+  const setMotionPreference = useCallback((next: MotionPreference) => {
+    setMotion(next);
+    try { window.localStorage.setItem(MOTION_STORAGE_KEY, next); } catch { /* Storage may be unavailable. */ }
+  }, []);
+  useEffect(() => {
+    document.documentElement.dataset.motion = motionPreference;
+  }, [motionPreference]);
   const [theme, setThemeState] = useState<Theme>(() => readStoredTheme());
   const [isTransitioning, setIsTransitioning] = useState(false);
   const [soundEnabled, setSoundEnabledState] = useState<boolean>(() => readStoredSoundEnabled());
@@ -269,6 +283,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       theme,
       setTheme,
       toggleTheme,
+      motionPreference,
+      setMotionPreference,
       isTransitioning,
       soundEnabled,
       setSoundEnabled,
@@ -280,6 +296,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       theme,
       setTheme,
       toggleTheme,
+      motionPreference,
+      setMotionPreference,
       isTransitioning,
       soundEnabled,
       setSoundEnabled,

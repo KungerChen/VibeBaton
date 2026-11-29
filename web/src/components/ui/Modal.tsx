@@ -1,3 +1,4 @@
+import { useExclusiveOverlay } from '../../lib/overlay';
 import './ui.css';
 import { X } from 'lucide-react';
 import { useEffect, useId, useRef } from 'react';
@@ -17,6 +18,7 @@ export function Modal({ open, title, wide = false, onClose, children }: ModalPro
   const { messages } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  useExclusiveOverlay(titleId, open, onClose);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -29,7 +31,7 @@ export function Modal({ open, title, wide = false, onClose, children }: ModalPro
   }, [open]);
 
   return (
-    <dialog
+    <dialog data-term-host="true"
       className="modal"
       ref={dialogRef}
       aria-labelledby={titleId}

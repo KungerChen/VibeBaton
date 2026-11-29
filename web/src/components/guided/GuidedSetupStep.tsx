@@ -18,7 +18,7 @@ import {
 } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay, formatProviderIdsInText, translateRole } from '../../i18n/presets';
-import type { CredentialStatus } from '../../types/graph';
+import { ProviderTools } from '../settings/ProviderTools';
 import { localizeGuidedError } from './guidedErrors';
 import { CliSummaryBar } from './CliSummaryBar';
 import { InstallConfirmPopover } from './InstallConfirmPopover';
@@ -30,7 +30,7 @@ export type GuidedSetupApi = Pick<
   'getWorkspaceInfo' | 'selectWorkspace' | 'initGitWorkspace' | 'getCliRegistry' | 'scanCliRegistry' | 'installCli' | 'loginCli'
 > & Partial<Pick<
   BatonApiClient,
-  'browseWorkspace' | 'getRoles' | 'listCredentials' | 'saveCredentials' | 'getModelCatalog' | 'syncModelCatalog'
+  'browseWorkspace' | 'getRoles' | 'doctorRole' | 'getModelCatalog' | 'syncModelCatalog'
   | 'getLineupProfiles' | 'saveLineupProfile' | 'deleteLineupProfile' | 'saveLastUsedLineup'
   | 'getGuidedSession' | 'saveGuidedSession' | 'resetGuidedSession'
 >>;
@@ -66,14 +66,6 @@ export function filterDrivers(
   if (filter === 'ready') return drivers.filter((driver) => entries[driver.id]?.status === 'ready');
   return drivers.filter((driver) => entries[driver.id]?.status !== 'ready');
 }
-
-const API_KEY_ORDER = [
-  'GEMINI_API_KEY',
-  'DEEPSEEK_API_KEY',
-  'OPENAI_API_KEY',
-  'ANTHROPIC_API_KEY',
-  'OPENCODE_API_KEY',
-] as const;
 
 /** Ready CLI drivers whose providers are all HTTP-backed and missing their required API key. */
 export function driversNeedingApiKey(
@@ -697,14 +689,13 @@ export interface GuidedDriverRowProps {
   onCancelInstall?(): void;
   onInstall(): void;
   onLogin(): void;
-  onConfigureApiKey?: (envKey: string) => void;
 }
 
 /** One toolkit row: name, tier badge, status pill, diagnostics, and action. */
 export function GuidedDriverRow({
   locale, driver, entry, busy, activeAction = null, feedback = null, needsApiKey = null, login,
   installOpen = false, installError = null, highlightSignIn = false, primary = false,
-  onOpenInstall, onCancelInstall, onInstall, onLogin, onConfigureApiKey,
+  onOpenInstall, onCancelInstall, onInstall, onLogin,
 }: GuidedDriverRowProps) {
   const copy = MESSAGES[locale].guided.setup;
   const status = entry?.status ?? 'missing';
@@ -733,16 +724,6 @@ export function GuidedDriverRow({
       {status === 'ready' && needsApiKey ? (
         <div className="guided-setup__api-hint" role="note">
           <span>{copy.needsApiKeyForTeam(needsApiKey)}</span>
-          {onConfigureApiKey ? (
-            <button
-              type="button"
-              className="guided-setup__button"
-              disabled={busy}
-              onClick={() => onConfigureApiKey(needsApiKey)}
-            >
-              {copy.configureApiKeyAction}
-            </button>
-          ) : null}
         </div>
       ) : null}
       {status !== 'ready' && reason ? <p className="guided-setup__reason">{reason}</p> : null}
@@ -803,6 +784,7 @@ export interface GuidedSetupStepProps {
   /** Replaces "Continue to Blueprint" on the button when the wizard is opened over a stage. */
   continueLabel?: string;
   activePrimary?: boolean;
+  providersOnly?: boolean;
 }
 
 function hasSessionApi(api: GuidedSetupApi): api is GuidedSetupApi & GuidedSessionApi {
@@ -813,6 +795,7 @@ function hasSessionApi(api: GuidedSetupApi): api is GuidedSetupApi & GuidedSessi
 /** Guided step 1: choose a workspace, prepare Git and inspect the available coding tools. */
 export function GuidedSetupStep(props: GuidedSetupStepProps) {
   const api = props.api ?? getDefaultApi();
+  if (props.providersOnly) return <GuidedSetupBody {...props} api={api} guidedSession={null} />;
   if (props.guidedSession) return <GuidedSetupBody {...props} api={api} guidedSession={props.guidedSession} />;
   if (props.apiMode !== null && hasSessionApi(api)) {
     return <GuidedSetupWithSession {...props} api={api} />;
@@ -827,11 +810,9 @@ function GuidedSetupWithSession(props: GuidedSetupStepProps & { api: GuidedSetup
 
 function GuidedSetupBody({
   locale, onReady, apiMode, initialRoles = null, initialModelOverrides = null, api, guidedSession, onWorkspaceChanged,
-  onReadiness, autoContinue = false, continueLabel, activePrimary = true,
+  onReadiness, autoContinue = false, continueLabel, activePrimary = true, providersOnly = false,
 }: Omit<GuidedSetupStepProps, 'api' | 'guidedSession'> & { api: GuidedSetupApi; guidedSession: GuidedSessionState | null }) {
   const copy = MESSAGES[locale].guided.setup;
-  const credentialLabels = MESSAGES[locale].credentials;
-  const apiKeysCardRef = useRef<HTMLElement>(null);
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   const [pathInput, setPathInput] = useState('');
   const [drivers, setDrivers] = useState<CliDriver[]>([]);
@@ -843,11 +824,6 @@ function GuidedSetupBody({
     () => BUILTIN_MODEL_CATALOG,
   );
   const cancelCatalogRefetch = useRef<(() => void) | null>(null);
-  const [credentials, setCredentials] = useState<CredentialStatus[]>([]);
-  const [apiKeysOpen, setApiKeysOpen] = useState(false);
-  const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
-  const [apiKeyFeedback, setApiKeyFeedback] = useState<string | null>(null);
-  const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [customRoles, setCustomRoles] = useState<Record<string, string> | null>(() => initialRoles);
   const [customModelOverrides, setCustomModelOverrides] = useState<Record<string, string> | null>(() => initialModelOverrides);
   // Saved settings the server just corrected (shown once; the server already saved the fix).
@@ -949,20 +925,18 @@ function GuidedSetupBody({
     if (apiMode === null) return;
     let active = true;
     void run('load', async () => {
-      const [info, registry, rolesCfg, creds, remoteCatalog, lineupStore] = await Promise.all([
+      const [info, registry, rolesCfg, remoteCatalog, lineupStore] = await Promise.all([
         api.getWorkspaceInfo(),
         api.getCliRegistry(),
         api.getRoles ? api.getRoles().catch(() => null) : Promise.resolve(null),
-        api.listCredentials ? api.listCredentials().catch(() => []) : Promise.resolve([]),
-        api.getModelCatalog ? api.getModelCatalog().catch(() => null) : Promise.resolve(null),
-        api.getLineupProfiles ? api.getLineupProfiles().catch(() => null) : Promise.resolve(null),
+        !providersOnly && api.getModelCatalog ? api.getModelCatalog().catch(() => null) : Promise.resolve(null),
+        !providersOnly && api.getLineupProfiles ? api.getLineupProfiles().catch(() => null) : Promise.resolve(null),
       ]);
       if (!active) return;
       setWorkspace(info);
       setPathInput(info.path);
       setDrivers(registry.drivers);
       setConfiguredProviders(rolesCfg ? Object.keys(rolesCfg.providers) : undefined);
-      setCredentials(creds);
       if (lineupStore) {
         setSavedProfiles(lineupStore.profiles);
         setSavedCorrections(lineupStore.corrections ?? []);
@@ -986,31 +960,9 @@ function GuidedSetupBody({
       await scanRegistry(info.path);
     });
     return () => { active = false; };
-  }, [api, apiMode, initialModelOverrides, initialRoles, run, scanRegistry, applyRemoteCatalog]);
+  }, [api, apiMode, initialModelOverrides, initialRoles, run, scanRegistry, applyRemoteCatalog, providersOnly]);
 
   useEffect(() => () => cancelCatalogRefetch.current?.(), []);
-
-  const openApiKeyEditor = (envKey?: string) => {
-    setApiKeysOpen(true);
-    if (envKey) setFocusedKey(envKey);
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => {
-        apiKeysCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      });
-    }
-  };
-
-  const saveApiKey = (key: string, value: string) => {
-    if (!api.saveCredentials) return;
-    void run(`apikey:${key}`, async () => {
-      setApiKeyFeedback(null);
-      const updated = await api.saveCredentials!({ [key]: value });
-      setCredentials(updated);
-      setKeyDrafts((current) => ({ ...current, [key]: '' }));
-      await scanRegistry(workspace?.path);
-      setApiKeyFeedback(copy.apiKeySaved);
-    });
-  };
 
   const refreshRolesConfig = useCallback(async () => {
     if (!api.getRoles) return;
@@ -1132,17 +1084,6 @@ function GuidedSetupBody({
     () => Object.fromEntries(pendingApiDrivers.map(({ driver, envKey }) => [driver.id, envKey])),
     [pendingApiDrivers],
   );
-  const credentialsByKey = useMemo(
-    () => Object.fromEntries(credentials.map((status) => [status.provider_key, status])),
-    [credentials],
-  );
-  const orderedKeys = useMemo(() => {
-    const known = new Set<string>(API_KEY_ORDER);
-    const extras = credentials.map((c) => c.provider_key).filter((key) => !known.has(key));
-    return [...API_KEY_ORDER, ...extras];
-  }, [credentials]);
-  const configuredKeyCount = credentials.filter((status) => status.configured).length;
-
   const baselineLineup = useMemo<RecommendedLineup | null>(
     () => (lineup && lineup.ready ? buildTieredLineup(lineup, selectableProviders, modelCatalog) : lineup),
     [lineup, modelCatalog, selectableProviders],
@@ -1250,7 +1191,7 @@ function GuidedSetupBody({
 
   const historyState = workspaceHistoryState(workspace);
   const needsGit = historyState === 'missing' || historyState === 'no-commits';
-  const showDrivers = readyCount === 0 || detailsOpen;
+  const showDrivers = providersOnly || readyCount === 0 || detailsOpen;
   const lineupReady = effectiveLineup?.ready && canContinue && workspaceSaved;
   const primaryDriver = showDrivers && historyState === 'ready' ? visibleDrivers.find((driver) => {
     const status = entries[driver.id]?.status;
@@ -1270,7 +1211,7 @@ function GuidedSetupBody({
 
   return (
     <div className="guided-setup">
-      <section className="guided-setup__card">
+      {!providersOnly && <section className="guided-setup__card">
         <div className="guided-setup__row guided-setup__row--spread">
           <h3 className="guided-setup__title">{copy.currentFolder}</h3>
           <button
@@ -1327,48 +1268,19 @@ function GuidedSetupBody({
               : (busy === 'git' ? copy.initializingGit : copy.initGit)}
           </button>
         ) : null}
-      </section>
+      </section>}
 
-      {readyCount > 0 ? (
+      {!providersOnly && readyCount > 0 ? (
         <CliSummaryBar scan={scanResult} scanning={isBusy} onScan={() => void scan(workspace?.path)}
           onOpenDetails={() => setDetailsOpen(true)} />
       ) : null}
-      {showDrivers ? (
-        <section className="guided-setup__card">
-          <div className="guided-setup__row guided-setup__row--spread guided-setup__row--wrap">
-            <div className="guided-setup__title-group">
-              <h3 className="guided-setup__title">{copy.scanClis}</h3>
-              {drivers.length > 0 ? <span className="guided-setup__count" data-ready={readyCount > 0}>
-                {copy.scanSummary(readyCount, drivers.length)}
-              </span> : null}
-            </div>
-            <div className="guided-setup__actions">
-              <button type="button" className="guided-setup__button" disabled={isBusy} onClick={() => void scan(workspace?.path)}>
-                {scanning || busy === 'load' ? copy.scanning : copy.scanClis}
-              </button>
-              {readyCount > 0 ? <button type="button" className="guided-setup__button"
-                onClick={() => { setDetailsOpen(false); setInstallOpen(null); }}>
-                {MESSAGES[locale].glossary.close}
-              </button> : null}
-            </div>
-          </div>
-          {drivers.length > 0 ? (
-            <div className="guided-setup__filters" role="group" aria-label={copy.scanClis}>
-              {([
-                ['all', copy.filterAll], ['ready', copy.filterReady], ['needs_setup', copy.filterNeedsSetup],
-              ] as const).map(([key, label]) => (
-                <button key={key} type="button" className="guided-setup__chip" aria-pressed={driverFilter === key}
-                  onClick={() => setDriverFilter(key)}>{label}</button>
-              ))}
-            </div>
-          ) : null}
-          {scanning || busy === 'load' ? (
-            <div className="guided-setup__progress-wrap" role="status" aria-live="polite">
-              <div className="guided-setup__progress" aria-hidden="true"><div className="guided-setup__progress-bar" /></div>
-              <span className="guided-setup__progress-text">{copy.scanning}</span>
-            </div>
-          ) : null}
-          <ul className="guided-setup__drivers">
+      <ProviderTools locale={locale} showDrivers={showDrivers} readyCount={readyCount} total={drivers.length}
+        isBusy={isBusy} scanning={scanning || busy === 'load'} onScan={() => void scan(workspace?.path)}
+        onCollapse={() => { setDetailsOpen(false); setInstallOpen(null); }} providersOnly={providersOnly}
+        driverFilter={driverFilter} setDriverFilter={setDriverFilter}
+        envKeys={drivers.flatMap((driver) => driver.env_keys)} present={scanResult ? httpApiKeysPresent : null}
+        doctorProviders={providersOnly ? configuredProviders?.filter((provider) => !provider.endsWith('_http')) : undefined}
+        doctorRole={api.doctorRole?.bind(api)}>
             {visibleDrivers.map((driver) => (
               <GuidedDriverRow key={driver.id} locale={locale} driver={driver} entry={entries[driver.id]}
                 primary={primaryTarget === 'provider' && driver.id === primaryDriver?.id}
@@ -1378,110 +1290,10 @@ function GuidedSetupBody({
                 highlightSignIn={highlightSignIn[driver.id] === true}
                 onOpenInstall={() => { setInstallError(null); setInstallOpen(driver.id); }}
                 onCancelInstall={() => { if (!installInFlight.current) setInstallOpen(null); }}
-                onInstall={() => install(driver)} onLogin={() => void login(driver)}
-                onConfigureApiKey={api.listCredentials ? (envKey) => openApiKeyEditor(envKey) : undefined} />
+                onInstall={() => install(driver)} onLogin={() => void login(driver)} />
             ))}
-          </ul>
-        </section>
-      ) : null}
-
-      {api.listCredentials ? (
-        <section className="guided-setup__card" ref={apiKeysCardRef}>
-          <div className="guided-setup__row guided-setup__row--spread guided-setup__row--wrap">
-            <div className="guided-setup__title-group">
-              <h3 className="guided-setup__title">{copy.apiKeysTitle}</h3>
-              {credentials.length > 0 ? (
-                <span className="guided-setup__count" data-ready={configuredKeyCount > 0}>
-                  {copy.apiKeysSummary(configuredKeyCount, orderedKeys.length)}
-                </span>
-              ) : null}
-            </div>
-            <button
-              type="button"
-              className="guided-setup__button"
-              aria-expanded={apiKeysOpen}
-              onClick={() => setApiKeysOpen((open) => !open)}
-            >
-              {apiKeysOpen ? copy.apiKeysHide : copy.apiKeysShow}
-            </button>
-          </div>
-          <p className="guided-setup__reason">{copy.apiKeysNote}</p>
-          {busy?.startsWith('apikey:') ? (
-            <div className="guided-setup__progress-wrap" role="status" aria-live="polite">
-              <div className="guided-setup__progress" aria-hidden="true"><div className="guided-setup__progress-bar" /></div>
-              <span className="guided-setup__progress-text">{copy.apiKeySaving}</span>
-            </div>
-          ) : null}
-          {apiKeyFeedback ? <p className="guided-setup__done-note" role="status">{apiKeyFeedback}</p> : null}
-          {apiKeysOpen ? (
-            <ul className="guided-setup__api-list">
-              {orderedKeys.map((key) => {
-                const status = credentialsByKey[key];
-                const label = credentialLabels.keyLabels[key as keyof typeof credentialLabels.keyLabels] ?? key;
-                const draft = keyDrafts[key] ?? '';
-                const isSavingThis = busy === `apikey:${key}`;
-                const badgeText = status?.configured
-                  ? (status.source === 'env' ? `${copy.apiKeyEnvSource} · ${status.masked}` : status.masked)
-                  : copy.apiKeyMissing;
-                return (
-                  <li
-                    key={key}
-                    className={`guided-setup__api-row${focusedKey === key ? ' guided-setup__api-row--highlight' : ''}`}
-                    data-configured={status?.configured === true}
-                  >
-                    <div className="guided-setup__row guided-setup__row--spread guided-setup__row--wrap">
-                      <label className="guided-setup__role-label" htmlFor={`guided-key-${key}`}>
-                        {label} <code>{key}</code>
-                      </label>
-                      <span className="guided-setup__pill" data-status={status?.configured ? 'ready' : 'missing'}>
-                        {badgeText}
-                      </span>
-                    </div>
-                    <form
-                      className="guided-setup__row"
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        if (draft.trim() && busy === null) saveApiKey(key, draft.trim());
-                      }}
-                    >
-                      <input
-                        id={`guided-key-${key}`}
-                        type="password"
-                        autoComplete="new-password"
-                        spellCheck={false}
-                        className="guided-setup__input"
-                        value={draft}
-                        placeholder={copy.apiKeyPlaceholder}
-                        disabled={isBusy || sessionUnavailable}
-                        onChange={(event) => setKeyDrafts((current) => ({ ...current, [key]: event.target.value }))}
-                      />
-                      <button
-                        type="submit"
-                        className="guided-setup__button guided-setup__button--primary"
-                        disabled={busy !== null || !draft.trim()}
-                      >
-                        {isSavingThis ? copy.apiKeySaving : credentialLabels.save}
-                      </button>
-                      {status?.source === 'local_file' ? (
-                        <button
-                          type="button"
-                          className="guided-setup__button"
-                          disabled={isBusy || sessionUnavailable}
-                          onClick={() => saveApiKey(key, '')}
-                        >
-                          {credentialLabels.clear}
-                        </button>
-                      ) : null}
-                    </form>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : null}
-        </section>
-      ) : null}
-
-      {effectiveLineup ? (
+      </ProviderTools>
+      {!providersOnly && effectiveLineup ? (
         <section className="guided-setup__card" data-ready={effectiveLineup.ready}>
           {effectiveLineup.ready ? (
             <>
@@ -1513,8 +1325,6 @@ function GuidedSetupBody({
                 pendingApiDrivers.map(({ driver }) => driverDisplayName(driver)).join(locale === 'zh' ? '、' : ', '),
                 [...new Set(pendingApiDrivers.map(({ envKey }) => envKey))].join(locale === 'zh' ? '、' : ', '),
               )}</span>
-              {api.listCredentials ? <button type="button" className="guided-setup__button" disabled={isBusy}
-                onClick={() => openApiKeyEditor(pendingApiDrivers[0]?.envKey)}>{copy.configureApiKeyAction}</button> : null}
             </div>
           ) : null}
         </section>

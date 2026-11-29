@@ -9,6 +9,8 @@ import type {
   LiquidThemeController,
 } from './types';
 
+import { deviceReducesMotion } from '../lib/motion';
+
 const DEFAULT_DURATION_MS = 1150;
 
 let nextInstanceSeq = 0;
@@ -114,7 +116,7 @@ export function createLiquidThemeController(options: LiquidRevealOptions): Liqui
 
     const direction: LiquidDirection = nextTheme === 'dark' ? 'to-dark' : 'to-light';
 
-    if (options.respectReducedMotion !== false && prefersReducedMotion()) {
+    if (deviceReducesMotion() || (options.respectReducedMotion !== false && prefersReducedMotion())) {
       interrupt(false);
       void options.audio?.unlock();
       options.onCommitTheme(nextTheme);

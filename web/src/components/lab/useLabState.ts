@@ -2,7 +2,7 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useReducer, useRef, us
 import { addEdge, useEdgesState, useNodesState, type OnConnect } from '@xyflow/react';
 import type { BatonApiClient, ApiMode } from '../../api/client';
 import { starter_2tier } from '../../data/presets';
-import { buildOfficialStage1Case, caseSummaryPill, OFFICIAL_STAGE1_CASE_ID, readSavedCases, writeSavedCases } from '../../engine/caseReplay';
+import { buildOfficialStage1Case, caseSummaryPill, OFFICIAL_STAGE1_CASE_ID, SAVED_CASES_KEY, readSavedCases, writeSavedCases } from '../../engine/caseReplay';
 import { caseReplayReducer, createCaseReplayState } from '../../engine/caseReplayState';
 import { flowToGraph, graphToFlow } from '../../engine/flowAdapter';
 import { deriveStates, stepIntervalMs } from '../../engine/playback';
@@ -89,6 +89,16 @@ export function useLabState({ client, apiMode, active, locale, sharedRecipeHash,
   const savedCase = savedCases.find(({ case_id }) => case_id === activeCaseId);
   const activeCase = useMemo(() => savedCase ?? buildOfficialStage1Case(locale), [savedCase, locale]);
   const lastSavedCases = useRef(savedCases);
+  useEffect(() => {
+    const reload = (event: StorageEvent) => {
+      if (event.key !== SAVED_CASES_KEY) return;
+      const cases = readSavedCases();
+      lastSavedCases.current = cases;
+      dispatchCaseReplay({ type: 'saved_cases_changed', cases });
+    };
+    window.addEventListener?.('storage', reload);
+    return () => window.removeEventListener?.('storage', reload);
+  }, []);
   const canvasBeforeReplay = useRef<WorkflowGraph | null>(null);
   const pendingAutoPlayRef = useRef(false);
   const [dontShowGuide, setDontShowGuide] = useState(readGuideDismissed);

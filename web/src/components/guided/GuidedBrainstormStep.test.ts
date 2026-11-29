@@ -441,7 +441,7 @@ describe('GuidedBrainstormStep render', () => {
     const en = render('en');
     for (const label of Object.values(MESSAGES.en.guided.brainstorm.items)) expect(en).toContain(label);
     expect(en.match(/guided-brainstorm__item--open/g)).toHaveLength(5);
-    expect(en).toContain('Typing effect');
+    expect(en).not.toContain('Typing effect');
   });
 
   test('scenario openers are one natural sentence', () => {

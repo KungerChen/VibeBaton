@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { deviceReducesMotion } from '../../lib/motion';
+import { useEffect, useId, useRef } from 'react';
 import type {
   CriterionBindingInput, PanelSpecialist, ModelCatalogResponse, ProjectSize, RecommendedLineup, SavedLineupProfile,
   WorkflowLineup, WorkflowMode, WorkflowRecommendation,
@@ -274,7 +275,7 @@ export function panelToggleState(panelFailure: string | null | undefined, locked
 
 function prefersReducedMotion(): boolean {
   try {
-    return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+    return deviceReducesMotion() || typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
   } catch {
     return false;
   }
@@ -304,13 +305,10 @@ export interface GuidedLaunchBarProps {
   pending: boolean;
   disabled: boolean;
   locked?: boolean;
-  profileError?: string | null;
   onLineupChange(lineup: RecommendedLineup): void;
   onModeChange(mode: WorkflowMode): void;
   onSwitch(): void;
   onDismissSwitch(): void;
-  onSaveProfile(name: string): Promise<void>;
-  onDeleteProfile(profileId: string): Promise<void>;
   onLaunch(): void;
   primary?: boolean;
   /** This run's flow in plain words (`requestFlow`, then `flowLine`). */
@@ -324,7 +322,8 @@ export interface GuidedLaunchBarProps {
   onBindingRowChange?(criterionIndex: number, commands: string[], criterionText?: string): void;
   onConfirm?(): void;
   onCancelConfirm?(): void;
-  /** Opens the place where the project budget is changed. */
+  /** Read-only project budget reported by the server. */
+  budget?: string;
   onOpenBudget?(): void;
 }
 
@@ -332,9 +331,9 @@ export interface GuidedLaunchBarProps {
 export function GuidedLaunchBar({
   recommendation, lineup, mode, previousSize, showSwitch, panelFailure, panelists, onPanelistsChange,
   panelAutoTeam = true, onPanelAutoTeamChange, savedPanelists, onRestoreSavedPanelists,
-  providers, catalog, profiles, pending, disabled, locked = false, profileError, onLineupChange, onModeChange,
-  onSwitch, onDismissSwitch, onSaveProfile, onDeleteProfile, onLaunch, primary = true,
-  flow, leanFlow, leanTeam = false, confirmation, onConfirm, onCancelConfirm, onOpenBudget, onBindingRowChange,
+  providers, catalog, profiles, pending, disabled, locked = false, onLineupChange, onModeChange,
+  onSwitch, onDismissSwitch, onLaunch, primary = true,
+  flow, leanFlow, leanTeam = false, confirmation, onConfirm, onCancelConfirm, budget, onOpenBudget, onBindingRowChange,
 }: GuidedLaunchBarProps) {
   const { locale, messages } = useI18n();
   const copy = messages.guided.m3;
@@ -342,8 +341,6 @@ export function GuidedLaunchBar({
   const panelHint = useId();
   const panelHelp = useId();
   const cardRef = useRef<HTMLElement>(null);
-  const [profileName, setProfileName] = useState('');
-  const [savingProfile, setSavingProfile] = useState(false);
   const controlsDisabled = pending || locked;
   const bindings = confirmation?.bindings;
   const reasons = recommendationReasons(recommendation, copy.recommendation);
@@ -362,18 +359,6 @@ export function GuidedLaunchBar({
     cardRef.current?.scrollIntoView?.({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
   }, []);
 
-  async function saveProfile(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!profileName.trim() || savingProfile || controlsDisabled) return;
-    setSavingProfile(true);
-    try {
-      await onSaveProfile(profileName.trim());
-      setProfileName('');
-    } finally {
-      setSavingProfile(false);
-    }
-  }
-
   return (
     <section ref={cardRef} className="guided-launch-bar" aria-label={copy.launch.title}>
       <div className="guided-launch-bar__recommendation">
@@ -381,6 +366,12 @@ export function GuidedLaunchBar({
         <p className="guided-launch-bar__headline">{recommendationHeadline(recommendation, copy.recommendation)}</p>
         <ul className="guided-launch-bar__reasons">{reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
       </div>
+
+      {!confirmation && (
+        <p>{copy.launch.confirmBudget}: {budget ?? copy.launch.budgetLoading} &middot; <span className="guided-launch-bar__scope">{copy.launch.projectDefault}</span>
+          {onOpenBudget && <button type="button" data-open-budget className="guided-launch-bar__link" onClick={onOpenBudget}>{copy.launch.changeBudget}</button>}
+        </p>
+      )}
 
       {rows.length ? (
         <div className="guided-launch-bar__team" role="table" aria-label={copy.lineup.title}>
@@ -468,7 +459,7 @@ export function GuidedLaunchBar({
         })}
         {profiles.length ? (
           <div className="guided-launch-bar__saved">
-            <label>{setup.savedProfilesTitle}
+            <label>{setup.savedProfilesTitle}{thisRunOnly}
               <select className="guided-setup__input" disabled={controlsDisabled} value="" onChange={(event) => {
                 const profile = profiles.find((item) => item.id === event.currentTarget.value);
                 if (profile) {
@@ -481,24 +472,8 @@ export function GuidedLaunchBar({
                 {profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
               </select>
             </label>
-            <ul className="guided-launch-bar__profiles">
-              {profiles.map((profile) => <li key={profile.id}>
-                <span>{profile.name}</span>
-                <button type="button" className="guided-setup__button" disabled={controlsDisabled}
-                  aria-label={setup.deleteProfileAria(profile.name)}
-                  onClick={() => { void onDeleteProfile(profile.id).catch(() => {}); }}>×</button>
-              </li>)}
-            </ul>
           </div>
         ) : null}
-        <form className="guided-launch-bar__profile" onSubmit={(event) => { void saveProfile(event).catch(() => {}); }}>
-          <input className="guided-setup__input" aria-label={setup.saveProfilePlaceholder} placeholder={setup.saveProfilePlaceholder}
-            value={profileName} disabled={controlsDisabled} onChange={(event) => setProfileName(event.currentTarget.value)} />
-          <button type="submit" className="guided-setup__button" disabled={controlsDisabled || savingProfile || !profileName.trim()}>
-            {savingProfile ? setup.savingProfile : setup.saveProfileButton}
-          </button>
-        </form>
-        {profileError ? <p role="alert" className="guided-launch-bar__panel-hint">{profileError}</p> : null}
       </details>
 
       {flow ? (
@@ -650,7 +625,7 @@ export function GuidedLaunchBar({
             <dd>
               {confirmation.budget}
               {onOpenBudget ? (
-                <button type="button" className="guided-launch-bar__link" onClick={onOpenBudget}>{copy.launch.changeBudget}</button>
+                <button type="button" data-open-budget className="guided-launch-bar__link" onClick={onOpenBudget}>{copy.launch.changeBudget}</button>
               ) : null}
             </dd>
           </dl>

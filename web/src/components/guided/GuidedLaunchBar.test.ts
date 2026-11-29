@@ -37,7 +37,7 @@ function props(overrides: Partial<GuidedLaunchBarProps> = {}): GuidedLaunchBarPr
     providers: ['codex_sub'], catalog: BUILTIN_MODEL_CATALOG,
     profiles: [{ id: 'one', name: 'My team', roles: lineup.roles, model_overrides: lineup.model_overrides!, updated_at: 1 }],
     pending: false, disabled: false, onLineupChange: vi.fn(), onModeChange: vi.fn(),
-    onSwitch: vi.fn(), onDismissSwitch: vi.fn(), onSaveProfile: vi.fn(), onDeleteProfile: vi.fn(), onLaunch: vi.fn(),
+    onSwitch: vi.fn(), onDismissSwitch: vi.fn(), onLaunch: vi.fn(),
     ...overrides,
   };
 }
@@ -259,8 +259,8 @@ describe('launch confirmation', () => {
     expect(html).toContain('Why not lean.');
     expect(html).toContain(m3.launch.leanSwitch);
     expect(html.match(/type="checkbox" role="switch"/g)).toHaveLength(2);
-    // Team change, panel switch and lean switch are per-run choices; saved teams are not labelled.
-    expect(html.match(/guided-launch-bar__scope">This run only</g)).toHaveLength(6);
+    // Both the suggested workflow switch and loading a saved team affect only this run.
+    expect(html.match(/guided-launch-bar__scope">This run only</g)).toHaveLength(8);
     expect(html).not.toContain('class="guided-launch-bar__launch"');
     for (const text of ['Health endpoint', 'OpenAI Codex', m3.launch.modePanel, m3.launch.flowFullSmall,
       m3.launch.flowWhy.panel_mode, 'Balanced', m3.launch.projectDefault, m3.launch.changeBudget, m3.launch.confirm,
@@ -270,7 +270,7 @@ describe('launch confirmation', () => {
     const closed = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ flow: { text: 'Flow sentence.', reason: null } })));
     expect(closed).toContain('class="guided-launch-bar__launch"');
     expect(closed).not.toContain('Use the lean flow');
-    expect(closed.match(/guided-launch-bar__scope">This run only</g)).toHaveLength(2);
+    expect(closed.match(/guided-launch-bar__scope">This run only</g)).toHaveLength(4);
   });
 });
 
@@ -540,9 +540,8 @@ describe('a panel that cannot be formed', () => {
     expect(edited).not.toContain(MESSAGES.en.guided.m3.recommendation.panelRestoreLast);
   });
 
-  test('the English panel save reminder names the team editor and uses ASCII', () => {
-    expect(copy.panelSaveReminder).toContain('"Adjust team"');
-    expect(copy.panelSaveReminder).toContain(MESSAGES.en.guided.m3.lineup.open);
+  test('the English panel save reminder names project settings and uses ASCII', () => {
+    expect(copy.panelSaveReminder).toContain('project settings');
     for (const label of [copy.panelAutoTeam, copy.panelAutoTeamHint, copy.panelSaveReminder, copy.panelRestoreLast]) {
       expect(label).toMatch(/^[\x20-\x7e]+$/);
     }

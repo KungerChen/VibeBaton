@@ -92,10 +92,9 @@ export interface HeaderBarProps {
   inbox?: ReactNode;
   onOpenLab?: () => void;
   onBackToWorkbench?: () => void;
-  onOpenProjectDefaults?: () => void;
+  onOpenSettings?: () => void;
   onOpenGlossary?: () => void;
   onOpenGuide?: () => void;
-  onEnableDesktopAlerts?: () => void;
 }
 
 export interface ModalProps {

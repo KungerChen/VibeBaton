@@ -1,0 +1,84 @@
+.settings-centre {
+  width: min(55rem, calc(100% - 1.5rem));
+  max-width: none;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 0.85rem;
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: var(--shadow-lg);
+  font-size: var(--fs-body);
+}
+.settings-centre::backdrop { background: var(--backdrop); }
+.settings-shell {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(9rem, 1fr) minmax(0, 4fr);
+  height: min(42rem, 86dvh);
+}
+.settings-header {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
+  padding: 0.75rem 1rem;
+}
+.settings-header h2 { font-size: var(--fs-stage); font-weight: var(--fw-strong); }
+.settings-centre nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.75rem;
+  border-inline-end: 1px solid var(--border);
+}
+.settings-centre button:not([class]), .settings-centre form > input:not([class]) {
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 0.4rem;
+  background: var(--card);
+}
+.settings-centre nav button:not([class]) { border-color: transparent; text-align: start; }
+.settings-centre button:is([aria-current='page'], [aria-pressed='true'], [aria-checked='true']):not([class]) {
+  background: var(--selected-bg);
+  border-color: var(--selected-border);
+  color: var(--selected-fg);
+}
+.settings-centre button:disabled { opacity: 0.6; }
+.settings-centre :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.settings-content {
+  display: grid;
+  align-content: start;
+  justify-items: stretch;
+  gap: 1rem;
+  overflow: auto;
+  min-width: 0;
+  padding: 1rem 1.25rem;
+}
+.settings-content h2, .settings-content h3, .settings-pref legend {
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
+  color: var(--text-strong);
+}
+.settings-content h3, .settings-pref legend { margin-bottom: 0.4rem; }
+.settings-content section, .settings-pref { min-width: 0; }
+.settings-pref { border-bottom: 1px solid var(--border); padding-bottom: 0.75rem; }
+.settings-scope-badge {
+  display: inline-block;
+  margin-inline-start: 0.25rem;
+  padding: 0.05rem 0.4rem;
+  border-radius: 0.4rem;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: var(--fs-badge);
+  font-weight: var(--fw-medium);
+}
+.settings-row { display: flex; align-items: center; flex-wrap: wrap; gap: 0.55rem; margin-block: 0.25rem; }
+.settings-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.5rem 1rem; }
+.settings-facts dd, .settings-content code { overflow-wrap: anywhere; }
+.settings-content input { max-width: 100%; }
+@media (max-width: 40rem) {
+  .settings-shell { grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr); height: 90dvh; }
+  .settings-centre nav { flex-direction: row; flex-wrap: wrap; border-inline-end: 0; border-bottom: 1px solid var(--border); }
+  .settings-content { padding: 0.85rem; }
+}

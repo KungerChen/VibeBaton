@@ -1,0 +1,494 @@
+/** Red-first moved-controls inventory and settings-centre contract tests (Phase 4, Milestone 2). */
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, assert, describe, expect, test, vi } from 'vitest';
+import { BatonApiClient, type NotificationsTestResponse } from '../../api/client';
+import { I18nProvider } from '../../i18n';
+import App from '../../App';
+import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
+import { SettingsCentre, type SettingsCentreProps } from './SettingsCentre';
+import { TestDocument, type TestElement, collectElements, propsOf } from '../../testSupport/reactDom';
+import { markTermKnown, getKnownTermIds } from '../term/termStore';
+import { readStoredTheme } from '../../theme';
+import { readStoredSoundEnabled, readStoredSoundVolume } from '../../liquid-theme';
+import { SAVED_CASES_KEY } from '../../engine/caseReplay';
+import goldenCase from '../../engine/__fixtures__/goldenCase.json';
+import { MESSAGES } from '../../i18n/messages';
+import { formatRoute, parseHash } from '../../lib/hashRoute';
+
+const sources = import.meta.glob<string>('../../**/*.{ts,tsx}', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+});
+
+const productionSources = Object.entries(sources).filter(
+  ([path]) => !/\.test\.tsx?$/.test(path),
+);
+
+const settingsFiles = productionSources.filter(([path]) => path.startsWith('./'));
+const settingsBundle = settingsFiles.map(([, source]) => source).join('\n');
+
+function sectionSource(section: string): string {
+  const dedicated = settingsFiles
+    .filter(([path]) => new RegExp(section, 'i').test(path))
+    .map(([, source]) => source)
+    .join('\n');
+  return dedicated || settingsBundle;
+}
+
+function resolveRelativeImports(fromPath: string, source: string): string[] {
+  const fromDir = fromPath.slice(0, fromPath.lastIndexOf('/'));
+  const results: string[] = [];
+  const pattern = /from\s+['"](\.[^'"]+)['"]/g;
+  for (const match of source.matchAll(pattern)) {
+    const spec = match[1];
+    const parts = `${fromDir}/${spec}`.split('/');
+    const stack: string[] = [];
+    for (const part of parts) {
+      if (!part || part === '.') continue;
+      if (part === '..') {
+        if (stack.length && stack[stack.length - 1] !== '..') stack.pop();
+        else stack.push('..');
+      } else {
+        stack.push(part);
+      }
+    }
+    const normalized = (stack[0] === '..' ? '' : './') + stack.join('/');
+    results.push(normalized.replace(/\.(tsx?|jsx?)$/, ''));
+  }
+  return results;
+}
+
+const SETTINGS_SECTIONS = ['preferences', 'notifications', 'providers', 'project', 'data'] as const;
+
+describe('settings hash routes (#/settings/<section>)', () => {
+  test('parses and formats all five settings sections', () => {
+    for (const section of SETTINGS_SECTIONS) {
+      const hash = `#/settings/${section}`;
+      expect(parseHash(hash) as unknown).toEqual({ view: 'settings', section });
+      expect(formatRoute({ view: 'settings', section } as unknown as Parameters<typeof formatRoute>[0])).toBe(hash);
+    }
+  });
+
+  test('normalizes bare #/settings and unknown sections to preferences', () => {
+    expect(parseHash('#/settings') as unknown).toEqual({ view: 'settings', section: 'preferences' });
+    expect(parseHash('#/settings/unknown-tab') as unknown).toEqual({ view: 'settings', section: 'preferences' });
+  });
+});
+
+describe('HeaderBar cleanup', () => {
+  const headerBar = sources['../HeaderBar.tsx'] ?? '';
+
+  test('removes scattered theme, locale, and sound controls from HeaderBar', () => {
+    expect(headerBar).not.toMatch(/\btoggleTheme\b/);
+    expect(headerBar).not.toMatch(/\bsetLocale\b/);
+    expect(headerBar).not.toMatch(/\bsetSoundEnabled\b/);
+    expect(headerBar).not.toMatch(/\bsetSoundVolume\b/);
+  });
+
+  test('exposes the Settings trigger and Term Lens switch in HeaderBar', () => {
+    expect(headerBar).toMatch(/\bonOpenSettings\b/);
+    expect(headerBar).toContain('header-bar__settings-btn');
+    expect(headerBar).toContain('data-term-lens-toggle');
+  });
+});
+
+describe('Settings Centre sections, scope labels, and moved-controls inventory', () => {
+  test('SettingsCentre.tsx exists and declares all five sections', () => {
+    expect(Object.keys(sources)).toContain('./SettingsCentre.tsx');
+    const centre = sources['./SettingsCentre.tsx'] ?? '';
+    for (const section of SETTINGS_SECTIONS) {
+      expect(centre, `missing section ${section}`).toContain(section);
+    }
+  });
+
+  test('preferences section hosts personal controls with device scope label', () => {
+    const prefs = sectionSource('preferences');
+    const allProd = productionSources.map(([, source]) => source).join('\n');
+    const serializedMessages = JSON.stringify(MESSAGES);
+
+    expect(serializedMessages).toContain('This device only');
+    expect(serializedMessages).toContain('仅此设备');
+
+    // Theme, language, sound & volume, motion, typewriter, Term Lens switch, reset known words
+    expect(prefs).toMatch(/\buseTheme\b/);
+    expect(prefs).toMatch(/\b(useI18n|setLocale)\b/);
+    expect(prefs).toMatch(/\bsetSoundEnabled\b/);
+    expect(prefs).toMatch(/\bsetSoundVolume\b/);
+    expect(prefs).toMatch(/vibebaton\.motion/);
+    expect(prefs).toMatch(/vibebaton\.guided\.typewriter|TYPEWRITER_STORAGE_KEY/);
+    expect(prefs).toMatch(/vibebaton\.termLens/);
+    expect(prefs).toMatch(/vibebaton\.termLens\.known/);
+    expect(prefs).toMatch(/scope|This device only|仅此设备/);
+
+    expect(allProd).toContain('vibebaton.motion');
+    expect(allProd).toContain('vibebaton.termLens');
+    expect(allProd).toContain('vibebaton.termLens.known');
+  });
+
+  test('notifications section hosts browser permission, sound preview, and channel test', () => {
+    const notifs = sectionSource('notifications');
+    expect(notifs).toMatch(/Notification|requestPermission/);
+    expect(notifs).toMatch(/\bpreviewSound\b/);
+    expect(notifs).toMatch(/\btestNotifications\b|\/api\/notifications\/test/);
+  });
+
+  test('providers section shares provider tools component with GuidedSetupStep, runs doctorRole, and shows read-only env status', () => {
+    const providers = sectionSource('providers');
+    const setupSource = sources['../guided/GuidedSetupStep.tsx'] ?? '';
+
+    const setupImports = new Set(resolveRelativeImports('../guided/GuidedSetupStep.tsx', setupSource));
+    const settingsImports = new Set(
+      settingsFiles.flatMap(([path, src]) => resolveRelativeImports(path, src)),
+    );
+    const sharedModules = [...settingsImports].filter(
+      (mod) =>
+        setupImports.has(mod) &&
+        !mod.startsWith('./ui/') &&
+        !mod.startsWith('../ui/') &&
+        !mod.startsWith('../../i18n') &&
+        !mod.startsWith('../../api/'),
+    );
+    const importsSetupDirectly = settingsImports.has('../guided/GuidedSetupStep');
+    const setupImportsSettingsProvider = [...setupImports].some((mod) => mod.startsWith('../settings/'));
+
+    expect(sharedModules.length > 0 || importsSetupDirectly || setupImportsSettingsProvider).toBe(true);
+    expect(providers).toMatch(/\bdoctorRole\b/);
+    expect(providers).toMatch(/\b(listCredentials|configured)\b/);
+    expect(providers).not.toContain('type="password"');
+    expect(providers).not.toMatch(/\bsaveCredentials?\s*\(/);
+    expect(providers).not.toContain('.masked');
+  });
+
+  test('project section hosts budget, role defaults, saved lineups, and API pricing with project scope label', () => {
+    const project = sectionSource('project');
+    const serializedMessages = JSON.stringify(MESSAGES);
+
+    expect(serializedMessages).toContain('Project default');
+    expect(serializedMessages).toContain('项目默认');
+
+    expect(project).toMatch(/\b(setBudgetProfile|updateBudgetProfile)\b/);
+    expect(project).toMatch(/\b(updateRole|updateRolesConfig)\b/);
+    expect(project).toMatch(/scope|projectDefault|Project default|项目默认/);
+    expect(project).toMatch(/\bsaveLineupProfile\b/);
+    expect(project).toMatch(/\bdeleteLineupProfile\b/);
+    expect(project).toMatch(/\bsaveLastUsedLineup\b/);
+    expect(project).toMatch(/\bpanel_auto_team\b/);
+    expect(project).toMatch(/\bgetPricing\b/);
+    expect(project).toMatch(/\bsyncPricing\b/);
+    expect(project).toMatch(/\bsaveCustomPricing\b/);
+  });
+
+  test('data section hosts imported cases, guided session reset, and version/connection/workspace info', () => {
+    const data = sectionSource('data');
+    expect(data).toMatch(/vibebaton\.importedCases\.v1|SAVED_CASES_KEY/);
+    expect(data).toMatch(/\bresetGuidedSession\b/);
+    expect(data).toMatch(/\bversion\b/);
+    expect(data).toMatch(/\bgetWorkspaceInfo\b|workspace/);
+  });
+});
+
+describe('launch card, API key, single-overlay, and storage key invariants', () => {
+  test('GuidedLaunchBar keeps only this-run choices, shows read-only inherited budget, and drops lineup save/delete forms', () => {
+    const launchBar = sources['../guided/GuidedLaunchBar.tsx'] ?? '';
+    expect(launchBar).toContain('thisRunOnly');
+    expect(launchBar).toContain('projectDefault');
+    expect(launchBar).toMatch(/\bonOpenBudget\b/);
+    expect(launchBar).not.toMatch(/\bsaveLineupProfile\b/);
+    expect(launchBar).not.toMatch(/\bdeleteLineupProfile\b/);
+    expect(launchBar).not.toMatch(/\bonSaveProfile\b/);
+    expect(launchBar).not.toMatch(/\bonDeleteProfile\b/);
+    expect(launchBar).not.toContain('guided-launch-bar__profile');
+  });
+
+  test('GuidedBrainstormStep links tool/provider launch blocks to settings providers', () => {
+    const brainstorm = sources['../guided/GuidedBrainstormStep.tsx'] ?? '';
+    expect(brainstorm).toMatch(/\bonOpenProviders\b|#\/settings\/providers/);
+    expect(brainstorm).not.toMatch(/\bonPanelAutoTeamChange=/);
+  });
+
+  test('neither GuidedSetupStep nor any settings file allows API key input or saving', () => {
+    const setupSource = sources['../guided/GuidedSetupStep.tsx'] ?? '';
+    for (const [label, source] of [['../guided/GuidedSetupStep.tsx', setupSource], ...settingsFiles]) {
+      expect(source, label).not.toContain('type="password"');
+      expect(source, label).not.toMatch(/\bsaveCredentials?\s*\(/);
+    }
+  });
+
+  test('lib/overlay.ts exists and is wired into Modal, GlossaryDrawer, DecisionInbox, and SettingsCentre', () => {
+    expect(Object.keys(sources)).toContain('../../lib/overlay.ts');
+    for (const path of [
+      '../ui/Modal.tsx',
+      '../guided/GlossaryDrawer.tsx',
+      '../guided/DecisionInbox.tsx',
+      './SettingsCentre.tsx',
+    ]) {
+      const source = sources[path] ?? '';
+      expect(source, `${path} must wire lib/overlay`).toMatch(/overlay/);
+    }
+  });
+
+  test('preserves all existing browser storage keys intact in production sources', () => {
+    const allProd = productionSources.map(([, source]) => source).join('\n');
+    for (const key of [
+      'vibebaton.theme',
+      'vibebaton.locale',
+      'vibebaton.soundEnabled',
+      'vibebaton.soundVolume',
+      'vibebaton.guided.typewriter',
+      'vibebaton.importedCases.v1',
+    ]) {
+      expect(allProd, `missing storage key ${key}`).toContain(key);
+    }
+  });
+});
+
+describe('mounted Settings Centre', () => {
+  let root: Root;
+  let container: TestElement;
+  let client: BatonApiClient;
+  let props: SettingsCentreProps;
+  let storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+  function find(predicate: (el: TestElement) => boolean) {
+    const node = collectElements(container, predicate)[0];
+    assert(node, 'Control missing in ' + container.textContent);
+    return node;
+  }
+  function button(text: string) {
+    return find((el) => el.tagName === 'BUTTON' && el.textContent === text);
+  }
+  async function click(node: TestElement) {
+    expect(propsOf(node).disabled).not.toBe(true);
+    await act(async () => { await (propsOf(node).onClick as () => void)(); });
+  }
+  function renderSection(section: SettingsCentreProps['section']) {
+    return act(async () => root.render(createElement(I18nProvider, {
+      children: createElement(SettingsCentre, { ...props, section }),
+    })));
+  }
+  function setup(locale = 'en') {
+    const document = new TestDocument();
+    const stored = new Map<string, string>([['vibebaton.locale', locale]]);
+    storage = { getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value), removeItem: (key: string) => stored.delete(key) };
+    const win = Object.assign(new EventTarget(), { localStorage: storage, HTMLIFrameElement: class {}, document });
+    vi.stubGlobal('window', win);
+    vi.stubGlobal('localStorage', storage);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('StorageEvent', class extends Event { constructor(type: string, init: StorageEventInit) { super(type); Object.assign(this, init); } });
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    container = document.createElement('div');
+    root = createRoot(container as unknown as HTMLElement);
+    client = new BatonApiClient();
+    props = { section: 'preferences', client, mode: 'local', onNavigate: vi.fn(), onClose: vi.fn(),
+      onToast: vi.fn(), permission: 'default', requestPermission: vi.fn(), lineup: null, pricingWrite: { current: null } };
+  }
+  afterEach(async () => { await act(async () => root?.unmount()); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  test.each(['en', 'zh'] as const)('renders all seven device preferences and all section destinations in %s', async (locale) => {
+    setup(locale);
+    const msg = MESSAGES[locale];
+    storage.setItem('vibebaton.theme', 'light');
+    storage.setItem('vibebaton.soundEnabled', 'true');
+    storage.setItem('vibebaton.soundVolume', '0.65');
+    storage.setItem('vibebaton.guided.typewriter', 'off');
+    markTermKnown('rfc');
+    expect([readStoredTheme(), readStoredSoundEnabled(), readStoredSoundVolume()]).toEqual(['light', true, 0.65]);
+    await renderSection('preferences');
+    const dialog = find((el) => el.tagName === 'DIALOG');
+    expect(dialog.open).toBe(true);
+    expect(dialog.attributes['data-term-host']).toBe('true');
+    expect(dialog.attributes['aria-modal']).toBe('true');
+    for (const section of SETTINGS_SECTIONS) {
+      await click(find((el) => el.attributes['data-settings-nav'] === section));
+      expect(props.onNavigate).toHaveBeenLastCalledWith(section);
+    }
+    const fields = collectElements(container, (el) => el.tagName === 'FIELDSET');
+    expect(collectElements(container, (el) => el.attributes['data-scope'] === 'device')).toHaveLength(7);
+    expect(fields.map((field) => collectElements(field, (el) => el.attributes['data-scope'] === 'device').length)).toEqual([1, 1, 1, 1, 1, 1]);
+    for (const text of [msg.settings.theme, msg.settings.language, msg.header.soundTitle, msg.settings.motion,
+      msg.guided.brainstorm.typewriter, msg.settings.lens, msg.settings.resetWords]) expect(container.textContent).toContain(text);
+    const typewriter = find((el) => propsOf(el)['aria-label'] === msg.guided.brainstorm.typewriter);
+    expect(typewriter.attributes['aria-checked']).toBe('false');
+    await click(typewriter);
+    expect(storage.getItem('vibebaton.guided.typewriter')).toBe('on');
+    const lens = find((el) => propsOf(el)['aria-label'] === msg.settings.lens);
+    expect(lens.attributes['aria-checked']).toBe('true');
+    expect(storage.getItem('vibebaton.termLens')).toBeNull();
+    await click(lens);
+    expect(storage.getItem('vibebaton.termLens')).toBe('off');
+    await click(button(msg.settings.resetWords + ' (1)'));
+    expect(getKnownTermIds()).toEqual([]);
+    await click(find((el) => 'data-settings-close' in el.attributes));
+    expect(props.onClose).toHaveBeenCalledOnce();
+    expect(collectElements(dialog, (el) => el.attributes['data-primary'] === 'true')).toHaveLength(0);
+  });
+
+  test('permission and channel tests display only the allowed names, statuses and reason codes, including all-skipped channels', async () => {
+    setup();
+    const testChannels = vi.spyOn(client, 'testNotifications')
+      .mockResolvedValueOnce({ configured: false, channels: [] })
+      .mockResolvedValueOnce({ configured: false, channels: [
+        { channel: 'webhook', status: 'skipped', reason: 'not_configured' },
+      ] })
+      .mockResolvedValueOnce({ configured: true, channels: [
+        { channel: 'webhook', status: 'failed', reason: 'delivery_failed' },
+        { channel: 'terminal_bell', status: 'skipped', reason: 'not_a_tty' },
+        { channel: 'desktop_toast', status: 'sent', reason: null },
+        { channel: 'https://private.invalid/test', status: 'failed', reason: 'private-token' },
+      ] });
+    await renderSection('notifications');
+    await click(button(MESSAGES.en.attention.enableDesktopAlerts));
+    expect(props.requestPermission).toHaveBeenCalledOnce();
+    const action = button(MESSAGES.en.settings.test);
+    await click(action);
+    expect(container.textContent).toContain(MESSAGES.en.settings.noChannels);
+    await click(action);
+    expect(container.textContent).not.toContain(MESSAGES.en.settings.noChannels);
+    for (const text of ['webhook', 'Skipped', 'not_configured']) expect(container.textContent).toContain(text);
+    await click(action);
+    expect(testChannels).toHaveBeenCalledTimes(3);
+    for (const text of ['webhook', 'Failed', 'delivery_failed', 'Skipped', 'not_a_tty', 'desktop_toast', 'Sent']) expect(container.textContent).toContain(text);
+    expect(container.textContent).not.toMatch(/private|https:/);
+  });
+
+  test('the shared provider panel scans, shows name-only environment status, and checks each configured CLI', async () => {
+    setup();
+    vi.spyOn(client, 'getWorkspaceInfo').mockResolvedValue({ path: '/repo' } as never);
+    vi.spyOn(client, 'getCliRegistry').mockResolvedValue({ drivers: [] } as never);
+    vi.spyOn(client, 'getRoles').mockResolvedValue({ providers: { codex_sub: {}, openai_http: {} } } as never);
+    const scan = vi.spyOn(client, 'scanCliRegistry').mockResolvedValue({ scan: { drivers: [], http_api_keys_present: ['OPENAI_API_KEY'] }, lineup: null } as never);
+    const doctor = vi.spyOn(client, 'doctorRole').mockResolvedValue({ ok: true } as never);
+    await renderSection('providers');
+    expect(container.textContent).toContain('OPENAI_API_KEYSet');
+    expect(container.textContent).toContain('ANTHROPIC_API_KEYNot set');
+    expect(collectElements(container, (el) => el.attributes.type === 'password')).toHaveLength(0);
+    await click(find((el) => el.tagName === 'BUTTON' && propsOf(el)['aria-label'] === 'Doctor check codex_sub'));
+    expect(doctor).toHaveBeenCalledWith({ provider: 'codex_sub' });
+    expect(container.textContent).toContain(MESSAGES.en.settings.doctorOk);
+    await click(button(MESSAGES.en.guided.setup.scanClis));
+    expect(scan).toHaveBeenCalledTimes(2);
+  });
+
+  test('project budget, role defaults, profiles and custom prices show their storage scope', async () => {
+    setup();
+    vi.spyOn(client, 'getModelCatalog').mockRejectedValue(new Error());
+    props.lineup = { roles: { critical_executor: 'codex_sub' }, model_overrides: { critical_executor: 'codex_sub:gpt-6@high' } };
+    const save = vi.spyOn(client, 'saveLineupProfile');
+    const remove = vi.spyOn(client, 'deleteLineupProfile');
+    const saveLastUsed = vi.spyOn(client, 'saveLastUsedLineup').mockResolvedValue({
+      profiles: [], last_used: { ...props.lineup, profile_id: null, profile_name: null, panel_auto_team: false, updated_at: 1 },
+    });
+    await renderSection('project');
+    for (const key of ['eco', 'balanced', 'performance']) find((el) => el.attributes['data-budget-option'] === key);
+    expect(container.textContent).toContain(MESSAGES.en.projectDefaults.rolesTitle);
+    for (const title of [MESSAGES.en.guided.setup.savedProfilesTitle, MESSAGES.en.pricing.title]) {
+      expect(find((el) => el.tagName === 'H3' && el.textContent.includes(title)).textContent).toContain('This device only');
+    }
+    const autoTeamSwitch = find((el) => el.attributes.role === 'switch'
+      && propsOf(el)['aria-label'] === MESSAGES.en.guided.m3.recommendation.panelAutoTeam);
+    expect(autoTeamSwitch.attributes['aria-checked']).toBe('true');
+    await click(autoTeamSwitch);
+    expect(saveLastUsed).toHaveBeenCalledWith(expect.objectContaining({ ...props.lineup, panel_auto_team: false }));
+    expect(autoTeamSwitch.attributes['aria-checked']).toBe('false');
+    const name = find((el) => el.attributes.placeholder === MESSAGES.en.guided.setup.saveProfilePlaceholder);
+    await act(async () => { (propsOf(name).onChange as Function)({ target: { value: 'My team' } }); });
+    const form = find((el) => el.tagName === 'FORM' && el.textContent.includes(MESSAGES.en.settings.saveCurrent));
+    await act(async () => { (propsOf(form).onSubmit as Function)({ preventDefault() {} }); });
+    expect(save).toHaveBeenCalledWith({ name: 'My team', ...props.lineup });
+    await click(find((el) => el.tagName === 'BUTTON' && el.attributes['aria-label'] === MESSAGES.en.guided.setup.deleteProfileAria('My team')));
+    expect(remove).toHaveBeenCalledWith('demo-profile');
+    expect(collectElements(container, (el) => el.attributes['data-primary'] === 'true')).toHaveLength(0);
+  });
+
+  test('a settings deep link survives workbench hydration; fixing a blocked launch preserves the mounted Blueprint draft', async () => {
+    setup();
+    const location = { hash: '#/settings/unknown', search: '' };
+    let previousHash = '';
+    const history = {
+      state: null as unknown,
+      replaceState(state: unknown, _: string, next: string) { this.state = state; location.hash = next; },
+      pushState(state: unknown, _: string, next: string) { previousHash = location.hash; this.replaceState(state, _, next); },
+      back() { location.hash = previousHash; this.state = null; window.dispatchEvent(new Event('popstate')); },
+    };
+    Object.assign(window, { location, history, setInterval, clearInterval, matchMedia: () => ({ matches: true }) });
+    vi.stubGlobal('EventSource', class extends EventTarget { close() {} });
+    const api = BatonApiClient.prototype;
+    vi.spyOn(api, 'init').mockResolvedValue('local');
+    vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);
+    vi.spyOn(api, 'getInbox').mockResolvedValue({ items: [], window: 20 });
+    vi.spyOn(api, 'listRuns').mockResolvedValue([]);
+    vi.spyOn(api, 'getWorkspaceInfo').mockResolvedValue({ path: '/repo', is_git_repo: true, has_commits: true } as never);
+    vi.spyOn(api, 'getCliRegistry').mockResolvedValue({ schema_version: 1, drivers: [], tags: [] });
+    vi.spyOn(api, 'getL0Models').mockResolvedValue({ models: [], auto_selected: null });
+    vi.spyOn(api, 'getModelCatalog').mockResolvedValue({ ...BUILTIN_MODEL_CATALOG, cache: {} } as never);
+    const team = { ready: true, source: 'cli' as const, roles: { brainstorm_and_final_gate: 'codex_sub' }, notes_en: '', notes_zh: '' };
+    const readiness = { drivers: [], http_api_keys_present: [], scanned_at: 1 };
+    const scan = vi.spyOn(api, 'scanCliRegistry').mockResolvedValue({ scan: readiness, lineup: { ...team, ready: false } });
+    const recommendation = { mode: 'overnight', size: 'medium', preset: null,
+      lineup: { roles: team.roles, model_overrides: {} }, flow: 'full', reason_code: 'medium_relay',
+      explanation_key: 'workflow.medium_relay', fallback: false, size_changed: null, explanation_codes: [],
+      substitutions: [], panelists: [], panel_blocked: null };
+    const session = { schema_version: 1, active_stage: 'blueprint', workspace_path: '/repo', active_run_id: null,
+      open_human_gate: null, open_drawer: null,
+      brainstorm: { messages: [{ role: 'assistant', content: 'Draft ready' }], checklist: [], latest_rfc_draft: '# Draft',
+        selected_l0_model: null, has_online_draft: true, guided_turn_snapshot: JSON.stringify({ reply: 'Draft ready', offline: false,
+          rfc_markdown: '# Draft', blueprint: { title: 'Draft', summary: '', deliverables: [], touched_areas: [],
+          verification_plan: [], ready_to_launch: true, readiness_score: 100 }, guide: { checklist: [], options: [], question: '' }, recommendation }) },
+      workflow: { mode: 'overnight', lineup: recommendation.lineup, preset: null, panel_enabled: false,
+        launch_request_id: null, guided_selected_lineup: JSON.stringify(team) } } as const;
+    vi.spyOn(api, 'getGuidedSession').mockResolvedValue(structuredClone(session) as never);
+    vi.spyOn(api, 'saveGuidedSession').mockResolvedValue(structuredClone(session) as never);
+    await act(async () => root.render(createElement(App)));
+    expect(location.hash).toBe('#/settings/preferences');
+    await click(button(MESSAGES.en.settings.reduced));
+    expect(storage.getItem('vibebaton.motion')).toBe('reduced');
+    expect(document.documentElement.dataset.motion).toBe('reduced');
+    await act(async () => {
+      window.dispatchEvent(Object.assign(new Event('keydown'), { key: 't', code: 'KeyT', altKey: true }));
+    });
+    expect(storage.getItem('vibebaton.termLens')).toBe('off');
+    expect(find((el) => 'data-term-lens-toggle' in el.attributes).attributes['aria-checked']).toBe('false');
+    await click(find((el) => 'data-settings-close' in el.attributes));
+    expect(location.hash).toBe('#/blueprint');
+    const composer = find((el) => propsOf(el).className === 'guided-brainstorm__input');
+    const draft = 'Keep these unsent changes while I check my tools.';
+    await act(async () => { (propsOf(composer).onChange as Function)({ currentTarget: { value: draft }, target: { value: draft } }); });
+    await click(find((el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.settings.providers));
+    expect(location.hash).toBe('#/settings/providers');
+    const scansBeforeClose = scan.mock.calls.length;
+    scan.mockResolvedValue({ scan: readiness, lineup: team });
+    await click(find((el) => 'data-settings-close' in el.attributes));
+    expect(location.hash).toBe('#/blueprint');
+    expect(scan.mock.calls.length).toBeGreaterThan(scansBeforeClose);
+    expect(find((el) => propsOf(el).className === 'guided-brainstorm__input')).toBe(composer);
+    expect(propsOf(composer).value).toBe(draft);
+    expect(collectElements(container, (el) => el.attributes.class?.includes('failure--launch-blocked'))).toHaveLength(0);
+  });
+
+  test('data lists device cases, confirms session reset, and shows workspace and version', async () => {
+    setup();
+    storage.setItem(SAVED_CASES_KEY, JSON.stringify([goldenCase]));
+    vi.spyOn(client, 'getWorkspaceInfo').mockResolvedValue({ path: '/sample' } as never);
+    const reset = vi.spyOn(client, 'resetGuidedSession').mockResolvedValue({} as never);
+    client.health = { version: '4.2.1' };
+    await renderSection('data');
+    for (const text of [goldenCase.title, 'This device only', '/sample', '4.2.1', MESSAGES.en.header.localConnected]) expect(container.textContent).toContain(text);
+    await click(button(MESSAGES.en.settings.remove));
+    expect(JSON.parse(storage.getItem(SAVED_CASES_KEY)!)).toEqual([]);
+    await click(button(MESSAGES.en.guided.m3.session.reset));
+    expect(reset).not.toHaveBeenCalled();
+    await click(button(MESSAGES.en.guided.m3.session.confirmReset));
+    expect(reset).toHaveBeenCalledOnce();
+  });
+});
+
+test('client posts an empty JSON object to the notification test endpoint', async () => {
+  const result: NotificationsTestResponse = { configured: false, channels: [], reason: 'disabled' };
+  const fetchImpl = vi.fn(async () => Response.json(result));
+  const client = new BatonApiClient('', fetchImpl);
+  client.mode = 'local';
+  await expect(client.testNotifications()).resolves.toEqual(result);
+  expect(fetchImpl).toHaveBeenCalledWith('/api/notifications/test', expect.objectContaining({ method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } }));
+});

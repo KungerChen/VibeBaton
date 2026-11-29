@@ -18,7 +18,7 @@ type HeaderBarTestProps = {
   inbox?: ComponentProps<typeof HeaderBar>['inbox'];
   onOpenLab?: () => void;
   onBackToWorkbench?: () => void;
-  onOpenProjectDefaults?: () => void;
+  onOpenSettings?: () => void;
 };
 
 function render(locale: Locale, props: HeaderBarTestProps = {}) {
@@ -46,7 +46,7 @@ afterEach(() => {
 describe('HeaderBar route & Lab controls', () => {
   test('puts the inbox first in the workbench controls and leaves it out of Lab', () => {
     const inbox = createElement('span', { 'data-test': 'decision-inbox' }, 'Inbox');
-    const { html } = render('en', { inbox, onOpenProjectDefaults: vi.fn() });
+    const { html } = render('en', { inbox, onOpenSettings: vi.fn() });
     expect(html).toContain('class="header-bar__right" data-tour-id="header-controls"><span data-test="decision-inbox">');
     expect(render('en', { inbox, inLab: true }).html).not.toContain('data-test="decision-inbox"');
   });
@@ -70,7 +70,7 @@ describe('HeaderBar route & Lab controls', () => {
         mode: 'local',
         inLab: false,
         onOpenLab,
-        onOpenProjectDefaults: vi.fn(),
+        onOpenSettings: vi.fn(),
       });
       const labLabel = MESSAGES[locale].header.lab;
       const entry = buttonProps(labLabel);
@@ -80,11 +80,7 @@ describe('HeaderBar route & Lab controls', () => {
       const rightStart = html.indexOf('class="header-bar__right"');
       expect(rightStart).toBeGreaterThan(-1);
       const rightHtml = html.slice(rightStart);
-      expect(rightHtml.indexOf(labLabel)).toBeGreaterThan(
-        rightHtml.indexOf(MESSAGES[locale].header.localConnected),
-      );
-      expect(rightHtml.slice(rightHtml.indexOf(labLabel))).not.toContain('<button');
-
+      expect(rightHtml.indexOf(labLabel)).toBeLessThan(rightHtml.indexOf('data-settings-trigger'));
       entry?.onClick?.({} as never);
       expect(onOpenLab).toHaveBeenCalledOnce();
     }
@@ -111,27 +107,16 @@ describe('HeaderBar route & Lab controls', () => {
     }
   });
 
-  test('renders Project Defaults only when mode is local, !inLab, and onOpenProjectDefaults is passed', () => {
-    for (const locale of ['en', 'zh'] as const) {
+  test.each(['en', 'zh'] as const)('opens settings from the workbench and Lab in %s', (locale) => {
+    for (const inLab of [false, true]) {
       vi.mocked(Button).mockClear();
-      const onOpenProjectDefaults = vi.fn();
-      const { html } = render(locale, {
-        mode: 'local',
-        inLab: false,
-        onOpenProjectDefaults,
-      });
-      const defaultsLabel = MESSAGES[locale].header.projectDefaults;
-      expect(html).toContain(defaultsLabel);
-      buttonProps(defaultsLabel)?.onClick?.({} as never);
-      expect(onOpenProjectDefaults).toHaveBeenCalledOnce();
-
-      vi.mocked(Button).mockClear();
-      const demoRender = render(locale, { mode: 'demo', inLab: false, onOpenProjectDefaults: vi.fn() });
-      expect(demoRender.html).not.toContain(defaultsLabel);
-
-      vi.mocked(Button).mockClear();
-      const labRender = render(locale, { mode: 'local', inLab: true, onOpenProjectDefaults: vi.fn() });
-      expect(labRender.html).not.toContain(defaultsLabel);
+      const onOpenSettings = vi.fn();
+      const { html } = render(locale, { inLab, onOpenSettings });
+      expect(html.match(/data-settings-trigger/g)).toHaveLength(1);
+      expect(html).toContain('data-term-lens-toggle');
+      expect(html).not.toContain(MESSAGES[locale].header.projectDefaults);
+      vi.mocked(Button).mock.calls.find(([props]) => props.className === 'header-bar__settings-btn')?.[0].onClick?.({} as never);
+      expect(onOpenSettings).toHaveBeenCalledOnce();
     }
   });
 });
