@@ -1,11 +1,11 @@
 import './GuidedDecisionModal.css';
-import { Fragment, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { BatonApiClient, type RunDecision } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { Button } from '../ui/button';
 import { Label, Textarea } from '../ui/input';
 import { Modal } from '../ui/Modal';
-import { GlossaryTerm, useGlossaryHighlights } from './GlossaryTerm';
+import { TermScope } from '../term/TermScope';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 
 export interface GuidedDecisionOption {
@@ -177,7 +177,6 @@ export function useGuidedDecisionContent({
   const questionId = useId();
   const noteId = useId();
   const groupName = useId();
-  const questionSegments = useGlossaryHighlights(question, locale);
   const [choice, setChoice] = useState<RunDecision | null>(null);
   const [note, setNote] = useState('');
   const [error, setError] = useState<string>();
@@ -219,11 +218,7 @@ export function useGuidedDecisionContent({
       <div className="guided-decision">
         <p className="guided-decision__intro">{copy.intro}</p>
         <p className="guided-decision__question" id={questionId}>
-          {questionSegments.map((segment, index) => (
-            <Fragment key={`${segment.termId ?? 'text'}-${index}`}>
-              {segment.termId ? <GlossaryTerm termId={segment.termId}>{segment.text}</GlossaryTerm> : segment.text}
-            </Fragment>
-          ))}
+          <TermScope text={question} locale={locale} />
         </p>
 
         <div className="guided-decision__options" role="radiogroup" aria-labelledby={questionId}>

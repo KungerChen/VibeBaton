@@ -42,7 +42,7 @@ export function ReadinessCapsule({
         <Icon className="readiness-capsule__icon" size={14} aria-hidden="true" />
         <span className="readiness-capsule__label">{copy[state]}</span>
         {reasons ? <span className="readiness-capsule__reason">{reasons}</span> : null}
-        {workspacePath ? <code className="readiness-capsule__path">{workspacePath}</code> : null}
+        {workspacePath ? <code data-term-skip="true" className="readiness-capsule__path">{workspacePath}</code> : null}
       </button>
       <button type="button" className="readiness-capsule__refresh" aria-label={copy.refresh} title={copy.refresh}
         disabled={checking} onClick={onRefresh}>

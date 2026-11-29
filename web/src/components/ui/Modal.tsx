@@ -1,3 +1,4 @@
+import { TermHostProvider } from '../term/TermHost';
 import { useExclusiveOverlay } from '../../lib/overlay';
 import './ui.css';
 import { X } from 'lucide-react';
@@ -31,7 +32,7 @@ export function Modal({ open, title, wide = false, onClose, children }: ModalPro
   }, [open]);
 
   return (
-    <dialog data-term-host="true"
+    <TermHostProvider><dialog data-term-host="true"
       className="modal"
       ref={dialogRef}
       aria-labelledby={titleId}
@@ -58,6 +59,6 @@ export function Modal({ open, title, wide = false, onClose, children }: ModalPro
         </div>
         {children}
       </div>
-    </dialog>
+    </dialog></TermHostProvider>
   );
 }

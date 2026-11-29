@@ -1,5 +1,4 @@
 export * from './GlossaryDrawer';
-export * from './GlossaryTerm';
 export * from './CliSummaryBar';
 export * from './DecisionInbox';
 export * from './GuidedBrainstormStep';

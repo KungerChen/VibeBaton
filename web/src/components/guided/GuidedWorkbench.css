@@ -108,6 +108,8 @@
   line-height: 1.35;
 }
 
+.guided-workbench__terms { display: contents; }
+
 .guided-workbench__body {
   min-width: 0;
   min-height: 0;
@@ -142,7 +144,7 @@
   flex-direction: column;
 }
 
-.guided-workbench__body[data-step='live'] > .guided-workbench__live,
+.guided-workbench__body[data-step='live'] > .guided-workbench__terms > .guided-workbench__live,
 .guided-workbench__stage {
   flex: 1 1 0;
   min-height: 22rem;
@@ -295,7 +297,7 @@
   }
 
   /* The drawer sits under the graph here, so Build grows with it and the body scrolls; the dock follows. */
-  .guided-workbench__body[data-step='live'] > .guided-workbench__live {
+  .guided-workbench__body[data-step='live'] > .guided-workbench__terms > .guided-workbench__live {
     flex: none;
   }
 }

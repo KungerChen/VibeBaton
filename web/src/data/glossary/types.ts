@@ -16,6 +16,8 @@ export interface GlossaryEntry {
   aliases?: readonly string[];
   /** When true, require exact casing for inline matching so common lowercase words do not mis-trigger. */
   matchCase?: boolean;
+  /** Reviewed for automatic matching in model-written text. */
+  autoMatch?: boolean;
   category: GlossaryCategory;
   oneLiner_en: string;
   oneLiner_zh: string;

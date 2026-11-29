@@ -295,7 +295,7 @@ export function BottomDock({
 
   const latestItem = latest ? describe(latest) : null;
   return (
-    <section className="bottom-dock" data-dock-open={open} data-run={runId} aria-label={copy.aria}>
+    <section className="bottom-dock" data-term-skip="true" data-dock-open={open} data-run={runId} aria-label={copy.aria}>
       <div className="bottom-dock__bar">
         <p className="bottom-dock__latest" data-field="latest"
           title={latestItem ? [latestItem.time, latestItem.kind, latestItem.taskId, latestItem.summary].filter(Boolean).join(' · ') : undefined}>

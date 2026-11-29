@@ -5,6 +5,7 @@ export const GIT_TERMS: GlossaryEntry[] = [
     id: 'repository',
     term: 'Repository',
     aliases: ['version history', '版本记录'],
+    autoMatch: true,
     category: 'git',
     oneLiner_en: 'A project folder whose complete change history is tracked by Git.',
     oneLiner_zh: '一个由 Git 记录完整修改历史的项目文件夹。',
@@ -21,6 +22,7 @@ export const GIT_TERMS: GlossaryEntry[] = [
   {
     id: 'commit',
     term: 'Commit',
+    autoMatch: true,
     category: 'git',
     oneLiner_en: 'A saved snapshot of the project with a short message explaining the change.',
     oneLiner_zh: '项目的一次存档快照，附带一句说明本次修改的话。',
@@ -37,6 +39,7 @@ export const GIT_TERMS: GlossaryEntry[] = [
   {
     id: 'branch',
     term: 'Branch',
+    autoMatch: true,
     category: 'git',
     oneLiner_en: 'A separate line of development that lets work continue without disturbing the main version.',
     oneLiner_zh: '一条独立的开发路线，让工作在不打扰主版本的情况下继续推进。',
@@ -53,6 +56,7 @@ export const GIT_TERMS: GlossaryEntry[] = [
   {
     id: 'merge',
     term: 'Merge',
+    autoMatch: true,
     category: 'git',
     oneLiner_en: 'The operation that joins the history of one branch into another.',
     oneLiner_zh: '把一个分支的历史接入另一个分支的操作。',
@@ -69,6 +73,7 @@ export const GIT_TERMS: GlossaryEntry[] = [
   {
     id: 'rebase',
     term: 'Rebase',
+    autoMatch: true,
     category: 'git',
     oneLiner_en: 'Replaying your commits on top of another branch so the history appears as one straight line.',
     oneLiner_zh: '把你的提交重新应用到另一个分支之上，让历史看起来是一条直线。',
@@ -85,6 +90,8 @@ export const GIT_TERMS: GlossaryEntry[] = [
   {
     id: 'worktree',
     term: 'Worktree',
+    aliases: ['工作树'],
+    autoMatch: true,
     category: 'git',
     oneLiner_en: 'A working directory attached to the same repository as another, with its own checked-out branch.',
     oneLiner_zh: '附加在同一仓库上的额外工作目录，拥有自己检出的分支。',
@@ -134,6 +141,7 @@ export const GIT_TERMS: GlossaryEntry[] = [
   {
     id: 'diff',
     term: 'Diff',
+    autoMatch: true,
     category: 'git',
     oneLiner_en: 'A line-by-line comparison showing exactly what changed between two versions of files.',
     oneLiner_zh: '逐行比较两个文件版本，准确显示改动内容的差异。',
@@ -538,6 +546,8 @@ export const GIT_TERMS: GlossaryEntry[] = [
   {
     id: 'pull-request',
     term: 'Pull Request',
+    aliases: ['拉取请求'],
+    autoMatch: true,
     category: 'git',
     oneLiner_en: 'A request to review and merge one branch into another, hosted by a collaboration platform.',
     oneLiner_zh: '在协作平台上请求审阅并把一个分支合并进另一个分支。',

@@ -711,6 +711,8 @@ const SETTINGS_EN = {
   reduced: 'Reduce motion',
   lens: 'Term Lens',
   resetWords: 'Reset the words I know',
+  knownWordsHelp: 'This browser keeps the words you know in',
+  browserStorage: 'local storage',
   permission: 'Browser notifications',
   granted: 'Allowed',
   denied: 'Blocked',
@@ -762,6 +764,8 @@ const SETTINGS_ZH: StringShape<typeof SETTINGS_EN> = {
   reduced: '减少动效',
   lens: '术语透镜',
   resetWords: '重置我认识的词',
+  knownWordsHelp: '你认识的词保存在浏览器的',
+  browserStorage: '本地存储',
   permission: '浏览器通知',
   granted: '已允许',
   denied: '已阻止',
@@ -1432,6 +1436,8 @@ export interface Messages {
       node: {
         states: Record<ExecutionState, string>;
         kinds: Record<string, string>;
+        portsTitle: string;
+        ports: Record<string, string>;
         status: string;
         role: string;
         cost: string;
@@ -1660,6 +1666,7 @@ export interface Messages {
     plain: string;
     pro: string;
     related: string;
+    gotIt: string;
     empty: string;
   };
 }
@@ -2521,6 +2528,8 @@ export const MESSAGES: Record<Locale, Messages> = {
             failed: 'Failed',
           },
           kinds: {
+            router_node: 'This step sends each task to the worker for its tier.',
+            gate_node: 'This step runs checks before work continues.',
             planner_node: 'This step turns the blueprint into tasks.',
             reviewer_node: 'This step reviews the finished tasks of one milestone before the work moves on.',
             human_gate_node: 'This is the last check before the result lands on your main branch.',
@@ -2530,6 +2539,15 @@ export const MESSAGES: Record<Locale, Messages> = {
           status: 'Status',
           role: 'Role',
           cost: 'Cost',
+          portsTitle: 'Connections',
+          ports: {
+            in: 'Receives work from the previous step.', fix: 'Receives work sent back for changes.',
+            dag: 'Sends the task map.', critical: 'Sends a critical task.', routine: 'Sends a routine task.',
+            rfc: 'Sends the written plan.', out: 'Sends the result to the next step.',
+            pass: 'Checks passed. Work can continue.', approve: 'The review accepted the work.',
+            fail: 'A check failed. The work needs attention.', reject: 'The review declined the work.',
+            minor_fix: 'Sends the work back for a small change.', escalate: 'Asks for a higher-level review.',
+          },
           skippedInLean: 'Skipped in lean flow (no planner call)',
           notCalled: 'Not called',
           noModelCall: 'No model call',
@@ -2767,6 +2785,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       plain: 'In plain words',
       pro: 'Technical detail',
       related: 'Related terms',
+      gotIt: 'Got it',
       empty: 'No matching terms.',
     },
   },
@@ -3626,6 +3645,8 @@ export const MESSAGES: Record<Locale, Messages> = {
             failed: '失败',
           },
           kinds: {
+            router_node: '这一步按任务级别分派给相应的执行者。',
+            gate_node: '这一步运行检查，决定工作能否继续。',
             planner_node: '这一步把蓝图拆成任务。',
             reviewer_node: '这一步在工作继续之前，评审一个里程碑里做完的任务。',
             human_gate_node: '这是结果合入主分支前的最后一道检查。',
@@ -3635,6 +3656,15 @@ export const MESSAGES: Record<Locale, Messages> = {
           status: '状态',
           role: '角色',
           cost: '成本',
+          portsTitle: '连接端口',
+          ports: {
+            in: '接收上一步的工作。', fix: '接收退回修改的工作。',
+            dag: '传出任务地图。', critical: '分派关键任务。', routine: '分派常规任务。',
+            rfc: '传出书面方案。', out: '把结果传给下一步。',
+            pass: '检查通过，可以继续。', approve: '评审接受了这项工作。',
+            fail: '检查失败，需要处理。', reject: '评审拒绝了这项工作。',
+            minor_fix: '退回做小幅修改。', escalate: '交给更高层级评审。',
+          },
           skippedInLean: '精简流程已跳过（未调用规划模型）',
           notCalled: '未调用',
           noModelCall: '无模型调用',
@@ -3872,6 +3902,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       plain: '通俗解读',
       pro: '技术定义',
       related: '相关术语',
+      gotIt: '我认识了',
       empty: '没有匹配的术语。',
     },
   },

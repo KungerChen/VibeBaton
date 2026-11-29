@@ -12,6 +12,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
   {
     id: 'rfc',
     term: 'RFC',
+    autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'The written plan that describes what you want built and how to prove it is done.',
     oneLiner_zh: '一份书面方案，写清楚你想做出什么，以及如何证明它已经完成。',
@@ -29,6 +30,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     id: 'plan-dag',
     term: 'Plan DAG',
     aliases: ['task map', '任务地图'],
+    autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'The task map the planner builds from your RFC, showing which steps depend on which.',
     oneLiner_zh: '规划者根据 RFC 生成的任务地图，标明每一步依赖哪些前置步骤。',
@@ -45,6 +47,8 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
   {
     id: 'milestone',
     term: 'Milestone',
+    aliases: ['里程碑'],
+    autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'A checkpoint-sized group of tasks that are reviewed and merged as one unit.',
     oneLiner_zh: '一组围绕同一目标的任务，作为一个整体接受评审并合入集成分支。',
@@ -61,6 +65,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
   {
     id: 'gate',
     term: 'Gate',
+    autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'A checkpoint that must pass before the work behind it can move forward.',
     oneLiner_zh: '一道必须通过的检查点，工作成果只有通过它才能继续向前。',
@@ -77,6 +82,8 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
   {
     id: 'critical-task',
     term: 'Critical Task',
+    aliases: ['关键任务'],
+    autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'A high-stakes task that needs the strongest model and specialist attention.',
     oneLiner_zh: '需要最强模型与专家介入的高风险任务。',
@@ -93,6 +100,8 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
   {
     id: 'routine-task',
     term: 'Routine Task',
+    aliases: ['常规任务'],
+    autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'Standard, well-scoped work that parallel bulk workers can complete quickly.',
     oneLiner_zh: '边界清晰、可由多个批量执行者并行完成的常规工作。',
@@ -126,6 +135,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     id: 'waiting-human',
     term: 'Waiting Human',
     aliases: ['Awaiting Your Decision', '等待你的决定', '需要你的决定'],
+    autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'The paused run status that asks you to make a decision before work continues.',
     oneLiner_zh: '一种暂停状态：运行停下来，等你做出决定后再继续。',
@@ -158,6 +168,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
   {
     id: 'allowed-paths',
     term: 'Allowed Paths',
+    autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'The file whitelist that bounds where one task may write.',
     oneLiner_zh: '限定单个任务可写文件范围的白名单。',
@@ -399,6 +410,8 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
   {
     id: 'mechanical-gate',
     term: 'Mechanical Gate',
+    aliases: ['机械关卡'],
+    autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'A deterministic command that proves the code builds or passes tests before review.',
     oneLiner_zh: '在评审之前，用确定性命令证明代码能构建或测试通过的门禁。',
@@ -415,6 +428,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
   {
     id: 'ai-review',
     term: 'AI Review',
+    autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'An independent model review of the diff against the acceptance criteria.',
     oneLiner_zh: '由独立模型依据验收标准审查代码差异的环节。',
@@ -431,6 +445,8 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
   {
     id: 'final-gate',
     term: 'Final Gate',
+    aliases: ['最终关卡'],
+    autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'The human approval that lets a completed run merge from dev into main.',
     oneLiner_zh: '让已完成的运行从 dev 合入 main 的最终人工批准。',
@@ -447,6 +463,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
   {
     id: 'sign-off',
     term: 'Sign-Off',
+    autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'Your recorded decision to approve, revise, or roll back a finished run.',
     oneLiner_zh: '你对已完成运行做出的批准、修改或回滚决定，并被记录在案。',
@@ -463,6 +480,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
   {
     id: 'rollback',
     term: 'Rollback',
+    autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'Restoring the base branch to the commit captured before a merge or run.',
     oneLiner_zh: '把主分支恢复到合并或运行之前所记录提交的操作。',
@@ -479,6 +497,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
   {
     id: 'circuit-breaker',
     term: 'Circuit Breaker',
+    autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'The escalation rule that stops retrying a failing task and hands it to a specialist.',
     oneLiner_zh: '停止反复重试失败任务、把它交给更强专家的升级规则。',
@@ -495,6 +514,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
   {
     id: 'quota-cooldown',
     term: 'Quota Cooldown',
+    autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'A timed pause for one rate-limited provider while other workers keep running.',
     oneLiner_zh: '让某个被限流的供应方定时冷却，同时其他执行者继续工作。',
@@ -511,6 +531,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
   {
     id: 'fallback-chain',
     term: 'Fallback Chain',
+    autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'The ordered backup providers a role tries when its primary target is unavailable.',
     oneLiner_zh: '主供应方不可用时，角色按顺序尝试的备用供应方列表。',
@@ -559,6 +580,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
   {
     id: 'dev-branch',
     term: 'Dev Branch',
+    autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'The integration branch where milestones collect before the final gate.',
     oneLiner_zh: '各里程碑在终审之前汇总的集成分支。',

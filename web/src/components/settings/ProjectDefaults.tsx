@@ -1,3 +1,4 @@
+import { Term } from '../term/Term';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { BatonApiClient, ModelCatalogEntry } from '../../api/client';
 import { useI18n } from '../../i18n';
@@ -72,7 +73,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
         {config && (
           <fieldset className="grid min-w-0 gap-4" disabled={saving !== null}>
             <fieldset className="flex flex-wrap gap-3">
-              <legend className="mb-2 text-lg font-semibold text-text-strong">{copy.budget}</legend>
+              <legend className="mb-2 text-lg font-semibold text-text-strong"><Term id="budget-profile">{copy.budget}</Term></legend>
               {profiles.map((profile) => (
                 <label key={profile} className="flex items-center gap-1.5">
                   <input type="radio" data-budget-option={profile === 'max_quality' ? 'performance' : profile} name={providerListId + '-budget'} value={profile}
@@ -85,7 +86,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
                 </label>
               ))}
             </fieldset>
-            <h3 className="text-lg font-semibold text-text-strong">{copy.rolesTitle}</h3>
+            <h3 className="text-lg font-semibold text-text-strong"><Term id="role">{copy.rolesTitle}</Term></h3>
             <datalist id={providerListId}>
               {Object.keys(config.providers).map((provider) => <option key={provider} value={provider} />)}
             </datalist>

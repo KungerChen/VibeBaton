@@ -333,8 +333,9 @@ describe('NodeDetailDrawer', () => {
       .toEqual(detail.changed_files);
     expect(container.text).toContain(detail.summary);
 
-    const highlight = container.findByAttr('class', 'glossary-term__trigger');
+    const highlight = container.findByAttr('data-term-id', 'plan-dag');
     expect(highlight?.text).toBe('Plan DAG');
+    expect(highlight?.attrs.get('class')).toBe('term-mark');
   });
 
   test('inside the context drawer it is a plain panel: no scrim, no dialog, no Escape handler, facts under the details', async () => {
@@ -366,7 +367,7 @@ describe('NodeDetailDrawer', () => {
     const alert = container.find('div', (node) => node.attrs.get('role') === 'alert');
     expect(alert?.text).toContain('detail endpoint unavailable');
     expect(field(container, 'cost')).toBeUndefined();
-    expect(container.findByAttr('class', 'glossary-term__trigger')).toBeUndefined();
+    expect(container.findByAttr('data-term-id', 'plan-dag')).toBeUndefined();
     expect(container.text).toContain(MESSAGES.en.guided.nodeDetail.close);
   });
 });

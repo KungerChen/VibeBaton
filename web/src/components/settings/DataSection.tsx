@@ -61,7 +61,7 @@ export function DataSection({ client, mode, resetSession }: {
     <dl className="settings-facts">
       <dt>{copy.version}</dt><dd>{typeof client.health?.version === 'string' ? client.health.version : studioVersion}</dd>
       <dt>{copy.connection}</dt><dd>{mode === 'local' ? messages.header.localConnected : mode === 'demo' ? messages.header.standaloneDemo : copy.unknown}</dd>
-      <dt>{copy.workspace}</dt><dd><code>{workspace || copy.unknown}</code></dd>
+      <dt>{copy.workspace}</dt><dd data-term-skip="true"><code>{workspace || copy.unknown}</code></dd>
     </dl>
   </>;
 }

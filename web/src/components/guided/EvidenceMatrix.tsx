@@ -1,3 +1,4 @@
+import { Term } from '../term/Term';
 import './EvidenceMatrix.css';
 import { useEffect, useState } from 'react';
 import { ApiError, type CriterionBindingInput, type EvidenceCriterion, type GateReceipt, type RunEvidenceResponse } from '../../api/client';
@@ -111,7 +112,7 @@ export function EvidenceTable({ evidence, locale, canRevise, onRequestChanges, o
     return <ul className="evidence-matrix__files">{files.map((file) => {
       const tasks = evidence.file_tasks?.[file];
       return (
-        <li key={file}><code>{file}</code>
+        <li key={file} data-term-skip="true"><code>{file}</code>
           {onOpenTask && Array.isArray(tasks) ? tasks.map((taskId) => (
             <button key={taskId} type="button" className="evidence-matrix__retry" onClick={() => onOpenTask(taskId)}>
               {copy.openTask(taskId)}
@@ -128,7 +129,7 @@ export function EvidenceTable({ evidence, locale, canRevise, onRequestChanges, o
           <p className="evidence-matrix__summary" data-field="summary">{copy.summary(passed, failed, evidence.criteria.length)}</p>
           <table className="evidence-matrix__table">
             <thead>
-              <tr><th scope="col">{copy.criterion}</th><th scope="col">{copy.evidenceColumn}</th></tr>
+              <tr><th scope="col"><Term id="acceptance-criteria">{copy.criterion}</Term></th><th scope="col">{copy.evidenceColumn}</th></tr>
             </thead>
             <tbody>
               {evidence.criteria.map((row, index) => {

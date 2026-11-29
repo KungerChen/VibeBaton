@@ -17,6 +17,7 @@ import { ExportCaseModal } from '../transfer/ExportCaseModal';
 import { cn } from '../../lib/utils';
 import { CanvasWorkspace } from '../CanvasWorkspace';
 import type { BatonFlowNode } from '../nodes/BatonNode';
+import { TermHost } from '../term/TermHost';
 import { BottomDock } from './BottomDock';
 import {
   ContextDrawer, DrawerPanel, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
@@ -38,6 +39,12 @@ export const GUIDED_STEPS = ['setup', 'brainstorm', 'live', 'signoff'] as const;
 export type GuidedStep = (typeof GUIDED_STEPS)[number];
 /** The numbered stages on the rail; `setup` is the readiness capsule and its wizard, not a stage. */
 export const RAIL_STEPS = ['brainstorm', 'live', 'signoff'] as const satisfies readonly GuidedStep[];
+
+const STAGE_TERMS = {
+  blueprint: ['rfc', 'blueprint-card', 'plan-dag', 'specialist-panel', 'budget-profile'],
+  live: ['milestone', 'gate', 'waiting-human', 'worktree', 'mechanical-gate', 'ai-review'],
+  signoff: ['sign-off', 'final-gate', 'acceptance-criteria', 'battle-report', 'merge', 'rollback'],
+} as const;
 
 /** Sign-off is only actionable once the backend accepts `/finalize` (or the run already landed). */
 const SIGNOFF_RUN_STATUSES = new Set(['READY_FOR_FINAL_GATE', 'COMPLETED']);
@@ -1065,6 +1072,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
       </ol>
 
       <section className="guided-workbench__body" data-step={shownStep}>
+        <TermHost className="guided-workbench__terms" stageTerms={STAGE_TERMS[shownStep === 'setup' || shownStep === 'brainstorm' ? 'blueprint' : shownStep]}>
         {setupMounted || labLineup ? <div className="guided-workbench__notice guided-workbench__session-bar">
           {labLineup && (shownStep !== 'brainstorm' || !lineup) && (
             <div role="status">{copy.labLineup.waiting}{' '}
@@ -1498,6 +1506,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
             loadRelayTimeline={loadRelayTimeline}
           />
         ) : null}
+        </TermHost>
       </section>
     </div>
   );

@@ -36,6 +36,7 @@ export const ERRORS_TERMS: GlossaryEntry[] = [
   {
     id: 'timeout',
     term: 'Timeout',
+    autoMatch: true,
     category: 'errors',
     oneLiner_en: 'An operation was stopped because it did not finish within the allowed time.',
     oneLiner_zh: '某个操作在规定时间内没有完成，因此被停止。',
@@ -84,6 +85,8 @@ export const ERRORS_TERMS: GlossaryEntry[] = [
   {
     id: 'merge-conflict',
     term: 'Merge Conflict',
+    aliases: ['合并冲突'],
+    autoMatch: true,
     category: 'errors',
     oneLiner_en: 'Git could not combine two sets of changes automatically because they touch the same lines.',
     oneLiner_zh: 'Git 无法自动合并两组改动，因为它们修改了相同的行。',
@@ -132,6 +135,7 @@ export const ERRORS_TERMS: GlossaryEntry[] = [
   {
     id: 'rate-limit',
     term: 'Rate Limit',
+    autoMatch: true,
     category: 'errors',
     oneLiner_en: 'A service is refusing extra requests because too many arrived in a short time.',
     oneLiner_zh: '服务因为短时间内收到太多请求而拒绝额外的请求。',
@@ -308,6 +312,7 @@ export const ERRORS_TERMS: GlossaryEntry[] = [
   {
     id: 'stack-trace',
     term: 'Stack Trace',
+    autoMatch: true,
     category: 'errors',
     oneLiner_en: 'The list of function calls that were active when an error happened, from outermost to innermost.',
     oneLiner_zh: '出错时处于活动状态的函数调用列表，按层层调用的顺序排列。',
@@ -324,6 +329,8 @@ export const ERRORS_TERMS: GlossaryEntry[] = [
   {
     id: 'exit-code',
     term: 'Exit Code',
+    aliases: ['退出码'],
+    autoMatch: true,
     category: 'errors',
     oneLiner_en: 'The number a program returns when it finishes; zero means success, anything else signals a problem.',
     oneLiner_zh: '程序结束时返回的数字；0 表示成功，其他值表示出了问题。',
@@ -500,6 +507,7 @@ export const ERRORS_TERMS: GlossaryEntry[] = [
   {
     id: 'dirty-working-tree',
     term: 'Dirty Working Tree',
+    autoMatch: true,
     category: 'errors',
     oneLiner_en: 'Git refuses an action because there are uncommitted changes that it could overwrite.',
     oneLiner_zh: 'Git 拒绝执行某个操作，因为存在可能被覆盖的未提交改动。',
@@ -532,6 +540,7 @@ export const ERRORS_TERMS: GlossaryEntry[] = [
   {
     id: 'test-failure',
     term: 'Test Failure',
+    autoMatch: true,
     category: 'errors',
     oneLiner_en: 'An automated test found that the code did not behave as expected.',
     oneLiner_zh: '自动化测试发现代码的行为不符合预期。',
@@ -548,6 +557,7 @@ export const ERRORS_TERMS: GlossaryEntry[] = [
   {
     id: 'flaky-test',
     term: 'Flaky Test',
+    autoMatch: true,
     category: 'errors',
     oneLiner_en: 'A test that sometimes passes and sometimes fails without any code change.',
     oneLiner_zh: '在代码没有任何改动的情况下，时而通过、时而失败的测试。',

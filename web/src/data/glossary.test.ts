@@ -8,7 +8,6 @@ import {
   GLOSSARY_CATEGORIES,
   GLOSSARY_TERM_IDS,
   GLOSSARY_TEXT_FIELDS,
-  findFirstOccurrences,
   searchGlossary,
 } from './glossary';
 
@@ -108,29 +107,23 @@ describe('glossary helpers', () => {
     expect(searchGlossary('zzz-no-such-term', 'en')).toEqual([]);
   });
 
-  test('findFirstOccurrences marks each term once per paragraph and prefers longer terms', () => {
-    const text = 'The Plan DAG comes from the RFC. Edit the RFC first.\n\nEvery RFC is a commit away.';
-    const hits = findFirstOccurrences(text, 'en');
-    expect(hits.map(({ id }) => id)).toEqual(['plan-dag', 'rfc', 'rfc', 'commit']);
-    expect(hits.map(({ start, end }) => text.slice(start, end))).toEqual(['Plan DAG', 'RFC', 'RFC', 'commit']);
-    expect(hits[1].start).toBe(text.indexOf('RFC'));
+  test('only reviewed technical entries opt into automatic matching', () => {
+    const reviewed = [
+      'rfc', 'plan-dag', 'milestone', 'gate', 'critical-task', 'routine-task',
+      'allowed-paths', 'mechanical-gate', 'ai-review', 'final-gate', 'sign-off', 'rollback',
+      'circuit-breaker', 'quota-cooldown', 'fallback-chain', 'dev-branch', 'waiting-human',
+      'commit', 'branch', 'merge', 'rebase', 'worktree', 'diff',
+      'pull-request', 'repository',
+      'unit-test', 'integration-test', 'end-to-end-test', 'regression', 'lint', 'type-check',
+      'ci', 'refactor', 'lockfile', 'acceptance-criteria',
+      'merge-conflict', 'rate-limit', 'timeout', 'exit-code', 'stack-trace', 'test-failure',
+      'flaky-test', 'dirty-working-tree',
+    ];
+    expect(GLOSSARY.filter((entry) => entry.autoMatch).map((entry) => entry.id).sort()).toEqual(reviewed.sort());
   });
 
-  test('findFirstOccurrences respects word boundaries, English plurals, and Chinese text', () => {
-    expect(findFirstOccurrences('recommit tokenizer', 'en')).toEqual([]);
-    expect(findFirstOccurrences('the rest of the rfc', 'en')).toEqual([]);
-    expect(findFirstOccurrences('A REST API and two RFCs', 'en').map(({ id }) => id)).toEqual(['rest', 'api', 'rfc']);
-    const plural = 'Two Commits landed.';
-    expect(findFirstOccurrences(plural, 'en').map(({ start, end }) => plural.slice(start, end))).toEqual(['Commits']);
-    const zh = '先写好RFC，再提交 Commit。';
-    expect(findFirstOccurrences(zh, 'zh').map(({ start, end }) => zh.slice(start, end))).toEqual(['RFC', 'Commit']);
-  });
-
-  test('findFirstOccurrences skips lowercase ambiguous words and matches guided aliases', () => {
-    expect(findFirstOccurrences('You can switch to another request or build a model later.', 'en')).toEqual([]);
-    expect(findFirstOccurrences('查看任务地图与版本记录。', 'zh').map(({ id }) => id)).toEqual([
-      'plan-dag',
-      'repository',
-    ]);
+  test('search includes unflagged terms and reviewed Chinese aliases', () => {
+    expect(searchGlossary('build', 'en')[0].id).toBe('build');
+    expect(searchGlossary('合并冲突', 'zh')[0].id).toBe('merge-conflict');
   });
 });

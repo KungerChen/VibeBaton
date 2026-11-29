@@ -4,6 +4,8 @@ export const ENGINEERING_TERMS: GlossaryEntry[] = [
   {
     id: 'unit-test',
     term: 'Unit Test',
+    aliases: ['单元测试'],
+    autoMatch: true,
     category: 'engineering',
     oneLiner_en: 'A small automated check that one piece of code behaves exactly as intended.',
     oneLiner_zh: '一段小型自动化检查，确认某一小块代码的行为完全符合预期。',
@@ -20,6 +22,8 @@ export const ENGINEERING_TERMS: GlossaryEntry[] = [
   {
     id: 'integration-test',
     term: 'Integration Test',
+    aliases: ['集成测试'],
+    autoMatch: true,
     category: 'engineering',
     oneLiner_en: 'An automated check that several parts of the system work correctly together.',
     oneLiner_zh: '一种自动化检查，确认系统的多个部分能够正确地协同工作。',
@@ -36,6 +40,7 @@ export const ENGINEERING_TERMS: GlossaryEntry[] = [
   {
     id: 'ci',
     term: 'CI',
+    autoMatch: true,
     category: 'engineering',
     oneLiner_en: 'Automated checks that run on every change so broken code is caught before it merges.',
     oneLiner_zh: '每次改动都会自动运行的检查，在代码合并前发现破坏。',
@@ -52,6 +57,7 @@ export const ENGINEERING_TERMS: GlossaryEntry[] = [
   {
     id: 'lint',
     term: 'Lint',
+    autoMatch: true,
     category: 'engineering',
     oneLiner_en: 'A tool that flags suspicious code patterns and style violations without running the code.',
     oneLiner_zh: '一种不运行代码、只检查可疑写法和风格问题的工具。',
@@ -68,6 +74,8 @@ export const ENGINEERING_TERMS: GlossaryEntry[] = [
   {
     id: 'type-check',
     term: 'Type Check',
+    aliases: ['类型检查'],
+    autoMatch: true,
     category: 'engineering',
     oneLiner_en: 'A compiler pass that verifies values are used consistently with their declared types.',
     oneLiner_zh: '编译器的一次检查，确认每个值都按声明的类型被一致地使用。',
@@ -84,6 +92,7 @@ export const ENGINEERING_TERMS: GlossaryEntry[] = [
   {
     id: 'refactor',
     term: 'Refactor',
+    autoMatch: true,
     category: 'engineering',
     oneLiner_en: 'A change that improves code structure without changing what the code does.',
     oneLiner_zh: '在不改变代码行为的前提下改进其结构的改动。',
@@ -164,6 +173,7 @@ export const ENGINEERING_TERMS: GlossaryEntry[] = [
   {
     id: 'end-to-end-test',
     term: 'End-to-End Test',
+    autoMatch: true,
     category: 'engineering',
     oneLiner_en: 'An automated check that drives the whole product the way a real user would.',
     oneLiner_zh: '像真实用户一样驱动整个产品的自动化检查。',
@@ -180,6 +190,8 @@ export const ENGINEERING_TERMS: GlossaryEntry[] = [
   {
     id: 'regression',
     term: 'Regression',
+    aliases: ['回归测试'],
+    autoMatch: true,
     category: 'engineering',
     oneLiner_en: 'A bug where a change breaks something that used to work.',
     oneLiner_zh: '某次改动破坏了原本正常的功能而引入的缺陷。',
@@ -310,6 +322,7 @@ export const ENGINEERING_TERMS: GlossaryEntry[] = [
   {
     id: 'lockfile',
     term: 'Lockfile',
+    autoMatch: true,
     category: 'engineering',
     oneLiner_en: 'A generated file that pins the exact version of every installed dependency.',
     oneLiner_zh: '自动生成、锁定每个已安装依赖确切版本的文件。',
@@ -423,6 +436,8 @@ export const ENGINEERING_TERMS: GlossaryEntry[] = [
   {
     id: 'acceptance-criteria',
     term: 'Acceptance Criteria',
+    aliases: ['验收标准'],
+    autoMatch: true,
     category: 'engineering',
     oneLiner_en: 'The concrete conditions a deliverable must satisfy to be considered done.',
     oneLiner_zh: '交付物必须满足才算完成的具体条件。',

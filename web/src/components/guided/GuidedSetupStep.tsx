@@ -718,7 +718,7 @@ export function GuidedDriverRow({
       {status === 'ready' && (entry?.binary_path || summary) ? (
         <div className="guided-setup__meta">
           {summary ? <p className="guided-setup__reason">{summary}</p> : null}
-          {entry?.binary_path ? <code className="guided-setup__binary">{entry.binary_path}</code> : null}
+          {entry?.binary_path ? <code data-term-skip="true" className="guided-setup__binary">{entry.binary_path}</code> : null}
         </div>
       ) : null}
       {status === 'ready' && needsApiKey ? (
@@ -1224,7 +1224,7 @@ function GuidedSetupBody({
             {busy === 'browse' ? copy.browsing : copy.pickFolder}
           </button>
         </div>
-        {workspace ? <p className="guided-setup__path"><code>{workspace.path}</code></p> : null}
+        {workspace ? <p className="guided-setup__path" data-term-skip="true"><code>{workspace.path}</code></p> : null}
         <div className="guided-setup__row">
           <input
             className="guided-setup__input"

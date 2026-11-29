@@ -3,6 +3,7 @@ import type { ComponentProps, ReactElement, ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
+import { TestDocument, collectElements } from '../../testSupport/reactDom';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { Button } from '../ui/button';
@@ -176,7 +177,15 @@ describe('GuidedDecisionModal', () => {
     expect(html).toContain(copy.submit);
     expect(html).toContain('role="radiogroup"');
     expect(html).toContain('type="radio"');
-    expect(html).toContain('class="glossary-term__trigger"');
+    const doc = new TestDocument();
+    const questionRoot = createRoot(doc.body as unknown as HTMLElement);
+    try {
+      await act(async () => { questionRoot.render(modalContent()); });
+      const marks = collectElements(doc.body, (el) => el.className === 'term-mark');
+      expect(marks.map((el) => [el.getAttribute('data-term-id'), el.textContent])).toEqual([['rfc', 'RFC']]);
+    } finally {
+      act(() => questionRoot.unmount());
+    }
     expect(html).toContain(OPTIONS[0].label_en);
     expect(html).toContain(OPTIONS[0].hint_en);
     const submitButton = elements(modalContent()).find((node) => node.type === Button && node.props.type === 'submit');

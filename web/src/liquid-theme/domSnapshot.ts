@@ -99,6 +99,8 @@ export function createRevealOverlay(
   for (let i = 0; i < count; i += 1) {
     const src = sourceElements[i];
     const dst = cloneElements[i];
+    dst.removeAttribute?.('data-term-id');
+    dst.removeAttribute?.('data-primary');
 
     if (src instanceof HTMLInputElement && dst instanceof HTMLInputElement) {
       dst.value = src.value;

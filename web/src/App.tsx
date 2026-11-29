@@ -3,6 +3,7 @@ import { BatonApiClient, type ApiMode, type InboxResponse } from './api/client';
 import { DecisionInbox, GlossaryDrawer, GuidedWorkbench } from './components/guided';
 import { SettingsCentre } from './components/settings/SettingsCentre';
 import type { LineupDraft } from './components/guided/GuidedBrainstormStep';
+import { TermLensRoot } from './components/term/TermLensRoot';
 import { toggleTermLens } from './components/term/termStore';
 import { HeaderBar } from './components/HeaderBar';
 import { LabHost } from './components/lab/LabHost';
@@ -115,6 +116,7 @@ function AppContent() {
 
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
+      if ((event.target as Element | null)?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
       if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.repeat && (event.code === 'KeyT' || event.key?.toLowerCase() === 't')) {
         event.preventDefault();
         toggleTermLens();
@@ -369,6 +371,7 @@ export default function App() {
     <ThemeProvider>
       <I18nProvider>
         <AppContent />
+        <TermLensRoot />
       </I18nProvider>
     </ThemeProvider>
   );

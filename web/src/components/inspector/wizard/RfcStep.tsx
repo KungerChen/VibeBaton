@@ -81,7 +81,7 @@ export function RfcStep({ rfc, onChange, readOnly = false, placeholder }: RfcSte
 
   return (
     <div className="grid gap-3">
-      <div className="rfc-step__field">
+      <div className="rfc-step__field" data-term-skip="true">
         <Label htmlFor={`${id}-markdown`}>{inspector.rfcMarkdownOption}</Label>
         <Textarea
           id={`${id}-markdown`}

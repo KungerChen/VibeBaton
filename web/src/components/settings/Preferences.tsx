@@ -1,3 +1,4 @@
+import { Term } from '../term/Term';
 import { useState, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import { useTheme } from '../../theme';
@@ -48,5 +49,6 @@ export function Preferences() {
       <button type="button" disabled={!knownTermIds.length} onClick={resetKnownTerms}>{copy.resetWords} ({knownTermIds.length})</button>
       <ScopeBadge scope="device" />
     </div>
+    <p>{copy.knownWordsHelp}{locale === 'en' && ' '}<Term id="local-storage">{copy.browserStorage}</Term>{locale === 'zh' ? '。' : '.'}</p>
   </>;
 }

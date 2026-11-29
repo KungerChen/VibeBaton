@@ -1,3 +1,5 @@
+import { TermScope } from '../term/TermScope';
+import { Term } from '../term/Term';
 import './GuidedSignOffPanel.css';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ExternalLink, FolderOpen } from 'lucide-react';
@@ -608,7 +610,7 @@ export function useGuidedSignOffView({
     <section className="guided-sign-off" aria-label={copy.title} aria-busy={busy || undefined}>
       <header className="guided-sign-off__header">
         <div className="guided-sign-off__heading">
-          <h2 className="guided-sign-off__title">{copy.title}</h2>
+          <h2 className="guided-sign-off__title"><Term id="sign-off">{copy.title}</Term></h2>
           <code className="guided-sign-off__run" title={runId}>{runId}</code>
         </div>
         <div className="guided-sign-off__header-actions">
@@ -682,7 +684,7 @@ export function useGuidedSignOffView({
         {summary.workspacePath && (
           <div className="guided-sign-off__workspace-bar">
             <span className="guided-sign-off__workspace-label">{copy.workspaceLocation}</span>
-            <code className="guided-sign-off__workspace-path">{summary.workspacePath}</code>
+            <code data-term-skip="true" className="guided-sign-off__workspace-path">{summary.workspacePath}</code>
             {onOpenPath && (
               <Button
                 variant="ghost"
@@ -710,7 +712,7 @@ export function useGuidedSignOffView({
                     </span>
                   </div>
                   {item.summary && (
-                    <p className="guided-sign-off__deliverable-summary">{item.summary}</p>
+                    <p className="guided-sign-off__deliverable-summary"><TermScope text={item.summary} locale={locale} /></p>
                   )}
                 </li>
               ))}
@@ -725,7 +727,7 @@ export function useGuidedSignOffView({
             <ul className="guided-sign-off__file-list">
               {summary.changedFiles.map((file) => (
                 <li key={file} className="guided-sign-off__file">
-                  <code>{file}</code>
+                  <code data-term-skip="true">{file}</code>
                   {onOpenPath && (
                     <div className="guided-sign-off__file-actions">
                       <Button
@@ -792,7 +794,7 @@ export function useGuidedSignOffView({
             {currentOutcome.kind === 'merged' || currentOutcome.kind === 'reintegrated' ? (
               <>
                 <strong>{currentOutcome.kind === 'merged' ? m3.signOff.merged : m3.signOff.reintegrated}</strong>
-                <p>{m3.signOff.mergedSha}: <code>{currentOutcome.result.merged_commit}</code></p>
+                <p>{m3.signOff.mergedSha}: <code data-term-skip="true">{currentOutcome.result.merged_commit}</code></p>
                 {currentOutcome.kind === 'reintegrated' ? (
                   <p>{locale === 'zh' ? '基准分支在运行期间发生变化；本次结果已与新基准整合。'
                     : 'The base branch advanced during this run; the result was integrated with the updated base.'}</p>
@@ -802,8 +804,8 @@ export function useGuidedSignOffView({
               <>
                 <strong>{m3.signOff.conflict}</strong>
                 <p>{locale === 'zh' ? '没有合并任何改动。' : 'Nothing was merged.'} {m3.drift.conflict}</p>
-                <p>{m3.signOff.currentBaseSha}: <code>{currentOutcome.base_head}</code></p>
-                <ul>{currentOutcome.conflicts.map((path) => <li key={path}><code>{path}</code></li>)}</ul>
+                <p>{m3.signOff.currentBaseSha}: <code data-term-skip="true">{currentOutcome.base_head}</code></p>
+                <ul>{currentOutcome.conflicts.map((path) => <li key={path}><code data-term-skip="true">{path}</code></li>)}</ul>
               </>
             ) : (
               <>
@@ -817,7 +819,7 @@ export function useGuidedSignOffView({
         </>
       ) : isApproved ? <p className="guided-sign-off__done" role="status">{m3.signOff.merged}</p> : null}
       {completedResult?.action === 'rollback' ? (
-        <p className="guided-sign-off__done" role="status">{m3.rollback.restored}: <code>{completedResult.restored_to}</code></p>
+        <p className="guided-sign-off__done" role="status">{m3.rollback.restored}: <code data-term-skip="true">{completedResult.restored_to}</code></p>
       ) : null}
       {isStale ? (
         <p className="guided-sign-off__error" role="status">{isSuperseded ? m3.errors.RUN_SUPERSEDED : m3.errors.RUN_STALE}</p>

@@ -1,3 +1,4 @@
+import { TermHostProvider } from '../term/TermHost';
 import { useExclusiveOverlay } from '../../lib/overlay';
 import './GlossaryDrawer.css';
 import '../ui/ui.css';
@@ -104,7 +105,7 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
   }, [open]);
 
   return (
-    <dialog data-term-host="true"
+    <TermHostProvider><dialog data-term-host="true"
       ref={dialogRef}
       className="glossary-drawer"
       aria-labelledby={titleId}
@@ -268,6 +269,6 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
           ) : null}
         </div>
       </div>
-    </dialog>
+    </dialog></TermHostProvider>
   );
 }

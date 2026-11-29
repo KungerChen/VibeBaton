@@ -116,7 +116,7 @@ export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact,
           <h3>{card.changedFiles}</h3>
           {files === null ? <p data-field="changed-files">{relay.unknown}</p>
             : files.length === 0 ? <p data-field="changed-files">{card.noChangedFiles}</p>
-              : <ul className="handoff-card__list" data-field="changed-files">{files.map((file) => <li key={file}><code>{file}</code></li>)}</ul>}
+              : <ul className="handoff-card__list" data-field="changed-files" data-term-skip="true">{files.map((file) => <li key={file}><code>{file}</code></li>)}</ul>}
         </section>
 
         <section className="handoff-card__section">

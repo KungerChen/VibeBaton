@@ -1,3 +1,4 @@
+import { Term } from '../term/Term';
 import { deviceReducesMotion } from '../../lib/motion';
 import { useEffect, useId, useRef } from 'react';
 import type {
@@ -368,7 +369,7 @@ export function GuidedLaunchBar({
       </div>
 
       {!confirmation && (
-        <p>{copy.launch.confirmBudget}: {budget ?? copy.launch.budgetLoading} &middot; <span className="guided-launch-bar__scope">{copy.launch.projectDefault}</span>
+        <p><Term id="budget-profile">{copy.launch.confirmBudget}</Term>: {budget ?? copy.launch.budgetLoading} &middot; <span className="guided-launch-bar__scope">{copy.launch.projectDefault}</span>
           {onOpenBudget && <button type="button" data-open-budget className="guided-launch-bar__link" onClick={onOpenBudget}>{copy.launch.changeBudget}</button>}
         </p>
       )}
@@ -500,7 +501,7 @@ export function GuidedLaunchBar({
             <span className="guided-launch-bar__panel-title">{copy.recommendation.panel}</span>
             {thisRunOnly}
           </label>
-          <p id={panelHelp} className="guided-launch-bar__panel-help">{copy.recommendation.panelHelp}</p>
+          <p id={panelHelp} className="guided-launch-bar__panel-help"><Term id="specialist-panel">{copy.recommendation.panel}</Term>{locale === 'zh' ? '：' : ': '}{copy.recommendation.panelHelp}</p>
           {mode === 'panel' && onPanelAutoTeamChange ? (
             <div className="guided-launch-bar__panel-help">
               <label className="guided-launch-bar__panel-switch">
@@ -621,7 +622,7 @@ export function GuidedLaunchBar({
               <p>{confirmation.flow.text}</p>
               {confirmation.flow.reason ? <p>{confirmation.flow.reason}</p> : null}
             </dd>
-            <dt>{copy.launch.confirmBudget}<span className="guided-launch-bar__scope">{copy.launch.projectDefault}</span></dt>
+            <dt><Term id="budget-profile">{copy.launch.confirmBudget}</Term><span className="guided-launch-bar__scope">{copy.launch.projectDefault}</span></dt>
             <dd>
               {confirmation.budget}
               {onOpenBudget ? (

@@ -27,7 +27,7 @@ export interface LineageTimeMachineProps {
 type TimeMachineCopy = (typeof MESSAGES)[Locale]['guided']['timeMachine'];
 
 function CommitSha({ sha }: { sha: string | null }) {
-  return <code className="lineage-time-machine__sha" title={sha ?? undefined}>{sha ? sha.slice(0, 7) : '—'}</code>;
+  return <code data-term-skip="true" className="lineage-time-machine__sha" title={sha ?? undefined}>{sha ? sha.slice(0, 7) : '—'}</code>;
 }
 
 function RfcColumn({ side, label, difference, differenceLabel, copy }: {

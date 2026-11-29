@@ -7,7 +7,7 @@ import type { Locale } from '../../i18n/messages';
 import { MESSAGES } from '../../i18n/messages';
 import { formatProviderModel } from '../../i18n/presets';
 import { DrawerDetails } from './ContextDrawer';
-import { GlossaryTerm, useGlossaryHighlights } from './GlossaryTerm';
+import { TermScope } from '../term/TermScope';
 import { localizeGuidedError } from './guidedErrors';
 
 export type NodeDetailFetcher = (runId: string, taskId: string) => Promise<RunTaskDetail>;
@@ -77,7 +77,7 @@ function TaskAudit({ audit, locale }: { audit: NonNullable<NodeDetailDrawerProps
         <>
           <h3>{copy.taskDetailFiles}</h3>
           <ul className="node-detail-drawer__files" data-field="allowed-files">
-            {files.map((file) => <li key={file}><code>{file}</code></li>)}
+            {files.map((file) => <li key={file} data-term-skip="true"><code>{file}</code></li>)}
           </ul>
         </>
       ) : null}
@@ -242,7 +242,6 @@ export function NodeDetailDrawer({
   const errorMessage = current !== null && current.phase === 'error' ? current.message : null;
   const hasError = current !== null && current.phase === 'error';
   const summary = detail ? summarizeDetail(detail, locale, costReported) : null;
-  const segments = useGlossaryHighlights(summary?.summary ?? '', locale);
 
   if (!taskId) return null;
 
@@ -274,7 +273,7 @@ export function NodeDetailDrawer({
       <section className="node-detail-drawer__section">
         <h3>{copy.changedFiles}</h3>
         {summary.changedFiles.length > 0 ? (
-          <ul className="node-detail-drawer__files" data-field="changed-files">
+          <ul className="node-detail-drawer__files" data-field="changed-files" data-term-skip="true">
             {summary.changedFiles.map((file, index) => (
               <li key={`${file}-${index}`}><code>{file}</code></li>
             ))}
@@ -316,13 +315,7 @@ export function NodeDetailDrawer({
             <section className="node-detail-drawer__section">
               <h3>{copy.summary}</h3>
               <p className="node-detail-drawer__summary">
-                {segments.map((segment, index) => (
-                  segment.termId ? (
-                    <GlossaryTerm key={`${segment.termId}-${index}`} termId={segment.termId}>
-                      {segment.text}
-                    </GlossaryTerm>
-                  ) : segment.text
-                ))}
+                <TermScope text={summary.summary} locale={locale} />
               </p>
             </section>
 
@@ -344,7 +337,7 @@ export function NodeDetailDrawer({
   if (inline) return <div className="node-detail-drawer node-detail-drawer--inline">{content}</div>;
 
   return (
-    <div className="node-detail-drawer__root">
+    <div className="node-detail-drawer__root" data-term-host="true">
       <div className="node-detail-drawer__scrim" onClick={onClose} aria-hidden="true" />
       <aside
         className="node-detail-drawer"

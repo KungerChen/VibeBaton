@@ -52,7 +52,7 @@ export function LineageSummary({
         {showBase ? (
           <li className="guided-lineage-summary__node" data-node="base">
             <span className="guided-lineage-summary__label">{copy.baseSha}</span>
-            <code className="guided-lineage-summary__sha" title={baseSha ?? undefined}>
+            <code data-term-skip="true" className="guided-lineage-summary__sha" title={baseSha ?? undefined}>
               {shortSha(baseSha) ?? MISSING_SHA}
             </code>
             {baseRef ? (
@@ -68,7 +68,7 @@ export function LineageSummary({
             <span className="guided-lineage-summary__label">{copy.parentRun}</span>
             <code className="guided-lineage-summary__run" title={parentRunId}>{parentRunId}</code>
             <span className="guided-lineage-summary__label">{copy.resultSha}</span>
-            <code className="guided-lineage-summary__sha" title={startSha ?? undefined}>
+            <code data-term-skip="true" className="guided-lineage-summary__sha" title={startSha ?? undefined}>
               {shortSha(startSha) ?? MISSING_SHA}
             </code>
           </li>
@@ -79,7 +79,7 @@ export function LineageSummary({
           <code className="guided-lineage-summary__run" title={runId}>{runId}</code>
           <span className="guided-lineage-summary__status" data-status={status}>{status}</span>
           <span className="guided-lineage-summary__label">{copy.resultSha}</span>
-          <code className="guided-lineage-summary__sha" title={resultSha ?? undefined}>
+          <code data-term-skip="true" className="guided-lineage-summary__sha" title={resultSha ?? undefined}>
             {shortSha(resultSha) ?? MISSING_SHA}
           </code>
         </li>
@@ -88,7 +88,7 @@ export function LineageSummary({
       {merged ? (
         <p className="guided-lineage-summary__merged" data-merged="true">
           <span className="guided-lineage-summary__label">{copy.mergedSha}</span>
-          <code className="guided-lineage-summary__sha" title={merged}>{shortSha(merged)}</code>
+          <code data-term-skip="true" className="guided-lineage-summary__sha" title={merged}>{shortSha(merged)}</code>
         </p>
       ) : null}
 
@@ -98,7 +98,7 @@ export function LineageSummary({
           <p>{driftCopy.description}</p>
           <p className="guided-lineage-summary__current-base">
             <span className="guided-lineage-summary__label">{copy.currentBaseSha}</span>
-            <code className="guided-lineage-summary__sha" title={currentBase ?? undefined}>
+            <code data-term-skip="true" className="guided-lineage-summary__sha" title={currentBase ?? undefined}>
               {shortSha(currentBase) ?? MISSING_SHA}
             </code>
           </p>

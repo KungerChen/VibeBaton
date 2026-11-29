@@ -1,3 +1,4 @@
+import { Term } from '../term/Term';
 import { deviceReducesMotion } from '../../lib/motion';
 import './GuidedBrainstormStep.css';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
@@ -678,6 +679,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const labels = MESSAGES[locale].guided.brainstorm;
   const m3 = MESSAGES[locale].guided.m3;
   const paste = MESSAGES[locale].guided.pasteRfc;
+  const [beforeRfc, afterRfc] = paste.title.split('RFC');
   const zh = locale === 'zh';
   const session = guidedSession.session;
   const sessionReady = !!session && (!projectPath || !session.workspace_path || sameWorkspace(projectPath, session.workspace_path));
@@ -1468,7 +1470,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
         {/* The fast lane keeps this slot on the first screen and in the lane, so typing never loses focus. */}
         {pasteOffered && (pasting || !started) ? (
           <div className={pasting ? 'guided-brainstorm__paste' : 'guided-brainstorm__paste guided-brainstorm__paste--entry'}>
-            <h3 className="guided-brainstorm__heading">{paste.title}</h3>
+            <h3 className="guided-brainstorm__heading">{beforeRfc}<Term id="rfc">RFC</Term>{afterRfc}</h3>
             <RfcStep rfc={rfc} onChange={editPasted} readOnly={!!pendingLaunch || !sessionReady} placeholder={paste.hint} />
             {pasting ? (
               <button type="button" className="guided-brainstorm__entry-switch" disabled={busy || !!pendingLaunch}
@@ -1557,7 +1559,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
         </aside>
       ) : (
         <aside className={`guided-brainstorm__card${showRfc ? ' guided-brainstorm__card--fill' : ''}`} aria-label={labels.blueprintTitle}>
-          <h3 className="guided-brainstorm__heading">{labels.blueprintTitle}</h3>
+          <h3 className="guided-brainstorm__heading"><Term id="blueprint-card">{labels.blueprintTitle}</Term></h3>
           {shownTurn?.offline && !shownTurn.error ? (
             <p className="guided-brainstorm__offline" role="note">{labels.offlineNotice}</p>
           ) : null}

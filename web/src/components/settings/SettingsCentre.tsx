@@ -1,3 +1,4 @@
+import { TermHostProvider } from '../term/TermHost';
 import './SettingsCentre.css';
 import { useEffect, useId, useRef, type RefObject } from 'react';
 import { X } from 'lucide-react';
@@ -42,7 +43,7 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
     dialog?.showModal();
     return () => { if (dialog?.open) dialog.close(); };
   }, []);
-  return <dialog ref={ref} role="dialog" aria-modal="true" aria-labelledby={title} className="settings-centre"
+  return <TermHostProvider><dialog ref={ref} role="dialog" aria-modal="true" aria-labelledby={title} className="settings-centre"
     data-settings-centre="true" data-term-host="true"
     onCancel={(event) => { event.preventDefault(); onClose(); }}
     onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
@@ -67,5 +68,5 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
         {section === 'data' && <DataSection client={client} mode={mode} resetSession={resetSession} />}
       </section>
     </div>
-  </dialog>;
+  </dialog></TermHostProvider>;
 }

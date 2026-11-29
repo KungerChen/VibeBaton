@@ -2,7 +2,9 @@ export class TestNode {
   childNodes: TestNode[] = [];
   parentNode: TestNode | null = null;
   nodeValue: string | null = null;
-  constructor(public nodeType: number, public nodeName: string, public ownerDocument: TestDocument) {}
+  private listeners = new Map<string, { listener: EventListenerOrEventListenerObject; capture: boolean }[]>();
+  constructor(public nodeType: number, public nodeName: string, private document?: TestDocument) {}
+  get ownerDocument(): TestDocument { return this.document ?? (this as unknown as TestDocument); }
   appendChild(node: TestNode) {
     node.parentNode?.removeChild(node);
     this.childNodes.push(node);
@@ -25,14 +27,53 @@ export class TestNode {
     return this.nodeValue ?? this.childNodes.map((child) => child.textContent).join('');
   }
   set textContent(value: string) {
+    for (const child of this.childNodes) child.parentNode = null;
     this.childNodes = [];
     this.nodeValue = this.nodeType === 3 ? value : null;
     if (this.nodeType !== 3 && value) {
       this.appendChild(this.ownerDocument.createTextNode(value));
     }
   }
-  addEventListener() {}
-  removeEventListener() {}
+  addEventListener(type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) {
+    if (!listener) return;
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    const entries = this.listeners.get(type) ?? [];
+    if (!entries.some((e) => e.listener === listener && e.capture === capture)) {
+      entries.push({ listener, capture });
+      this.listeners.set(type, entries);
+    }
+  }
+  removeEventListener(type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | EventListenerOptions) {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    const entries = this.listeners.get(type);
+    if (entries) this.listeners.set(type, entries.filter((e) => e.listener !== listener || e.capture !== capture));
+  }
+  dispatchEvent(event: Event): boolean {
+    const path: TestNode[] = [];
+    for (let n: TestNode | null = this; n; n = n.parentNode) path.push(n);
+    Object.defineProperty(event, 'target', { value: this, configurable: true });
+    const invoke = (node: TestNode, capture: boolean, phase: number) => {
+      Object.defineProperties(event, {
+        currentTarget: { value: node, configurable: true },
+        eventPhase: { value: phase, configurable: true },
+      });
+      for (const entry of [...node.listeners.get(event.type) ?? []]) {
+        if (entry.capture !== capture) continue;
+        if (typeof entry.listener === 'function') entry.listener.call(node, event);
+        else entry.listener.handleEvent(event);
+      }
+    };
+    for (let i = path.length - 1; i > 0 && !event.cancelBubble; i--) invoke(path[i], true, 1);
+    if (!event.cancelBubble) {
+      invoke(this, true, 2);
+      invoke(this, false, 2);
+    }
+    for (let i = 1; event.bubbles && i < path.length && !event.cancelBubble; i++) invoke(path[i], false, 3);
+    Object.defineProperties(event, {
+      currentTarget: { value: null, configurable: true }, eventPhase: { value: 0, configurable: true },
+    });
+    return !event.defaultPrevented;
+  }
 }
 
 export class TestElement extends TestNode {
@@ -56,17 +97,58 @@ export class TestElement extends TestNode {
   setAttributeNS(_namespace: string, name: string, value: string) { this.setAttribute(name, value); }
   showModal() { this.open = true; }
   close() { this.open = false; }
+  get isConnected(): boolean {
+    for (let node: TestNode | null = this; node; node = node.parentNode) {
+      if (node === this.ownerDocument) return true;
+    }
+    return false;
+  }
+  get className() { return this.attributes.class ?? ''; }
+  set className(value: string) { this.setAttribute('class', value); }
+  getAttribute(name: string): string | null { return this.attributes[name] ?? null; }
+  hasAttribute(name: string): boolean { return name in this.attributes; }
+  contains(other: TestNode | null): boolean {
+    for (let node = other; node; node = node.parentNode) if (node === this) return true;
+    return false;
+  }
+  private matchesCompound(selector: string): boolean {
+    const tokens = selector.match(/^[\w-]+|\.[\w-]+|\[[\w-]+(?:=(?:"[^"]*"|'[^']*'|[^\]]+))?\]/g);
+    if (!tokens || tokens.join('') !== selector) return false;
+    return tokens.every((token) => {
+      if (token.startsWith('.')) return this.className.split(/\s+/).includes(token.slice(1));
+      if (!token.startsWith('[')) return token.toUpperCase() === this.tagName;
+      const [name, value] = token.slice(1, -1).split('=');
+      return name in this.attributes && (value === undefined || this.attributes[name] === value.replace(/^['"]|['"]$/g, ''));
+    });
+  }
   closest(selector: string): TestElement | null {
-    if (selector === '[hidden]') {
-      let cur: TestNode | null = this;
-      while (cur instanceof TestElement) {
-        if ('hidden' in cur.attributes) return cur;
-        cur = cur.parentNode;
-      }
-      return null;
+    const selectors = selector.split(',').map((part) => part.trim());
+    let el: TestNode | null = this;
+    while (el instanceof TestElement) {
+      const current = el;
+      if (selectors.some((part) => current.matchesCompound(part))) return current;
+      el = el.parentNode;
     }
     return null;
   }
+  compareDocumentPosition(other: TestNode): number {
+    if (other === this) return 0;
+    const ancestors = (node: TestNode) => {
+      const path: TestNode[] = [];
+      for (let n: TestNode | null = node; n; n = n.parentNode) path.push(n);
+      return path.reverse();
+    };
+    const left = ancestors(this), right = ancestors(other);
+    if (left[0] !== right[0]) return 1;
+    let i = 1;
+    while (i < left.length && left[i] === right[i]) i++;
+    if (i === left.length) return 4;
+    if (i === right.length) return 2;
+    const siblings = left[i - 1].childNodes;
+    return siblings.indexOf(left[i]) < siblings.indexOf(right[i]) ? 4 : 2;
+  }
+  rect = { top: 100, left: 100, right: 160, bottom: 120, width: 60, height: 20 };
+  getBoundingClientRect() { return this.rect; }
   get options(): TestElement[] {
     return this.childNodes.flatMap((child) =>
       child instanceof TestElement ? (child.tagName === 'OPTION' ? [child] : child.options) : [],
@@ -75,11 +157,16 @@ export class TestElement extends TestNode {
   focus() { this.ownerDocument.activeElement = this; }
 }
 
-export class TestDocument {
-  nodeType = 9;
+export class TestDocument extends TestNode {
+  readonly defaultView = { document: this, HTMLIFrameElement: class extends TestElement {} };
   documentElement = new TestElement('html', this);
   body = new TestElement('body', this);
   activeElement: TestElement | null = this.body;
+  constructor() {
+    super(9, '#document');
+    this.appendChild(this.documentElement);
+    this.documentElement.appendChild(this.body);
+  }
   createElement(tag: string) { return new TestElement(tag, this); }
   createElementNS(_namespace: string, tag: string) { return this.createElement(tag); }
   createTextNode(value: string) {
@@ -87,8 +174,6 @@ export class TestDocument {
     node.nodeValue = value;
     return node;
   }
-  addEventListener() {}
-  removeEventListener() {}
 }
 
 export function propsOf(node: TestNode): Record<string, unknown> {

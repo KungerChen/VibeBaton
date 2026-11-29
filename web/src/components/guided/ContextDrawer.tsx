@@ -1,5 +1,5 @@
 import './ContextDrawer.css';
-import { useId, useState, type ReactNode } from 'react';
+import { Fragment, useId, useLayoutEffect, useState, type ReactNode } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import { computeLiveSeconds, formatDurationSec, isRunStatusActive } from '../../engine/liveClock';
 import type { LiveRunGraphView } from '../../engine/liveRunGraph';
@@ -9,6 +9,9 @@ import { formatProviderModel, translateRole } from '../../i18n/presets';
 import type { ExecutionState, LiveRunSnapshot, ModelTelemetry, RunListItem, WorkflowNode } from '../../types/graph';
 import { BattleReportModal, useBattleReport } from '../inspector/BattleReportModal';
 import { formatReportedUsd, formatTokenCount, usageCoverage } from '../inspector/billingFormat';
+import { NODE_HANDLES } from '../nodes/BatonNode';
+import { useTermRegistry } from '../term/TermHost';
+import { TermScope } from '../term/TermScope';
 import { closeAllOverlays } from '../../lib/overlay';
 
 /** Who the drawer shows, in priority order: a pending decision, the selected object, the run overview. */
@@ -54,7 +57,10 @@ export function ContextDrawer({ locale, owner, children }: { locale: Locale; own
 
 /** One panel of the drawer; a panel that is not the owner stays mounted, hidden and out of reach. */
 export function DrawerPanel({ panel, owner, children }: { panel: DrawerOwner; owner: DrawerOwner; children?: ReactNode }) {
-  return <section className="context-drawer__panel" data-panel={panel} hidden={panel !== owner}>{children}</section>;
+  const termRegistry = useTermRegistry();
+  const isHidden = panel !== owner;
+  useLayoutEffect(() => { termRegistry.refresh(); }, [termRegistry, isHidden]);
+  return <section className="context-drawer__panel" data-panel={panel} hidden={isHidden}>{children}</section>;
 }
 
 /** Technical details, collapsed by default; only the user's own toggle is remembered, per panel type. */
@@ -63,6 +69,8 @@ export function DrawerDetails({ panel, locale, children, primary = false }: {
 }) {
   const bodyId = useId();
   const [open, setOpen] = useState(() => readDrawerDetails(browserStorage(), panel));
+  const termRegistry = useTermRegistry();
+  useLayoutEffect(() => { termRegistry.refresh(); }, [termRegistry, open]);
   return (
     <div className="context-drawer__details">
       <button type="button" className="context-drawer__details-toggle" aria-expanded={open} aria-controls={bodyId}
@@ -120,6 +128,7 @@ export function RelayNodePanel({
   const { provider, model, duration_sec: duration } = node.config ?? {};
   const modelText = formatProviderModel(typeof provider === 'string' ? provider : null, typeof model === 'string' ? model : null);
   const skippedPlanner = leanFlow && node.id === 'live-planner' && !modelText;
+  const handles = NODE_HANDLES[node.type];
   const costText = formatNodeRoleCost(node, state, models, skippedPlanner, Boolean(modelText), locale);
   return (
     <>
@@ -128,6 +137,13 @@ export function RelayNodePanel({
       </header>
       <div className="context-drawer__upper">
         {relay.node.kinds[node.type] ? <p>{relay.node.kinds[node.type]}</p> : null}
+        <details><summary>{relay.node.portsTitle}</summary>
+          <dl className="context-drawer__facts">
+            {[...handles.targets, ...handles.sources].map((port) => <Fragment key={port}>
+              <dt><code>{port}</code></dt><dd>{relay.node.ports[port]}</dd>
+            </Fragment>)}
+          </dl>
+        </details>
         <p><span className="context-drawer__label">{relay.node.status}</span> <strong data-field="state">{relay.node.states[state]}</strong></p>
       </div>
       <DrawerDetails panel="node" locale={locale} primary={primary}>
@@ -446,7 +462,7 @@ export function RunDecisionPanel({ runId, question, milestoneId, locale, busy, d
       </header>
       <div className="context-drawer__upper">
         {milestoneId ? <p>{copy.runDecisionMilestone(milestoneId)}</p> : null}
-        {question ? <p className="run-decision__question">{question}</p> : null}
+        {question ? <p className="run-decision__question"><TermScope text={question} locale={locale} /></p> : null}
         <p className="context-drawer__hint">{copy.runDecisionHint}</p>
         <label className="context-drawer__label" htmlFor={noteId}>{messages.inspector.decisionNote}</label>
         <textarea id={noteId} className="run-decision__note" rows={3} value={note} disabled={blocked}

@@ -20,11 +20,11 @@ function write(key: string, value: string) {
   notify();
 }
 function subscribe(listener: () => void) {
+  if (listeners.size === 0) window.addEventListener?.('storage', notify);
   listeners.add(listener);
-  window.addEventListener?.('storage', listener);
   return () => {
     listeners.delete(listener);
-    window.removeEventListener?.('storage', listener);
+    if (listeners.size === 0) window.removeEventListener?.('storage', notify);
   };
 }
 export function isTermLensOn() { return read(LENS) !== 'off'; }
@@ -50,6 +50,10 @@ export function markTermKnown(id: string) {
   if (!ids.includes(id)) write(KNOWN, JSON.stringify([...ids, id]));
 }
 export function resetKnownTerms() { write(KNOWN, '[]'); }
+// A server render has no DOM anchor. Keep the original prose until the client mounts.
+export function useUnknownTerm(id: string) {
+  return useSyncExternalStore(subscribe, () => isTermLensOn() && !getKnownTermIds().includes(id), () => false);
+}
 export function useTermLensStore() {
   const on = useSyncExternalStore(subscribe, isTermLensOn, isTermLensOn);
   const knownTermIds = useSyncExternalStore(subscribe, getKnownTermIds, getKnownTermIds);
