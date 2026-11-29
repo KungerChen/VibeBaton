@@ -1056,3 +1056,27 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - 验证：合并前在分支上（代码与 `8d9b690` 相同，工作区没有别的未提交代码改动）跑 Python 全量 `python -m unittest discover -s tests`，1093 项通过、跳过 6 项；前端 `npx vitest run` 1052 项通过，`npx tsc --noEmit` 通过。`8d9b690` 的功能本身本会话没有在浏览器里看过，验证情况以它自己的条目为准。
 - 未做：没有推送，`origin/main`、`origin/dev` 仍在 `5ac6808`。
 - 回退：`git revert 8d9b690`；或把本地 `main`、`dev` 退回标签 `pre-node-cost-signoff-20261128`（尚未推送，不涉及远端历史）。
+
+## 20261128-panel-custom-team
+
+- 时间：2026-11-28（本机时间）。目标及授权：用户答复"合并，并开始第二步：自定义专家小组"，做完后答复"提交并写 LOG"。只在分支 `feat/panel-custom-team` 上提交，没有合并，没有推送。
+- 目的：专家小组的三位专家原来只能由系统按就绪工具和排行榜自动选。现在用户可以在启动卡片上为本次运行改每个角度用哪个工具、哪个模型、多大思考强度。
+- 改动（代码提交 `4064ee4`）：
+  - `src/vibebaton/panel.py`：新增 `customize_panel_plan` 和两个错误码 `panel_custom_unavailable`、`panel_custom_same_model`。在自动方案的基础上替换成员的工具和模型，来源记为 `custom`，不带排行榜日期，备选改为其余两位所选的目标。
+  - `src/vibebaton/web_server.py`：启动接口接受 `panelists`（只在专家小组模式下允许，否则 400）；启动前检查里重新校验（工具就绪、工具提供该模型、强度合法、不能全是同一个模型），不通过则 409 且不创建任何运行；"要求修改"产生的新一轮沿用上一轮的自选名单，名单不再可用时退回自动组队。
+  - `web/src/components/guided/GuidedLaunchBar.tsx`、`GuidedBrainstormStep.tsx`、`web/src/i18n/messages.ts`：专家名单下新增"调整专家 · 仅本次运行"，每个角度一行三个下拉；全是同一个模型时给出提示并禁用"开始构建"；可一键恢复推荐名单。
+  - 测试：新增 `tests/test_panel_custom_team.py`（4 项），`tests/test_guided_session_api.py` 加 2 项，`GuidedLaunchBar.test.ts` 加 6 项。
+- 决策原因：
+  - 三个角度固定、不能自定义角度名称，不做保存的预设：用户在方案里已定，只做"仅本次运行"。
+  - 自选名单只放在页面状态里，发车前刷新页面会回到推荐名单。放弃的做法是写进引导会话文件，那要改会话文件格式，而格式不许动。发车后名单随 `guided_launch_selection` 事件记录，引擎和修订轮都读这份记录。
+  - 界面先拦、服务端再校验一遍：界面的判断不能当作唯一防线，直接调接口也必须被拒绝。
+  - 允许两位用同一个模型，只拒绝三位全同：与自动组队"至少两个不同模型"的门槛一致。
+  - 换工具后强度不合法时按"中等，否则上一档，否则下一档"补，与后端 `panel_effort` 的规则相同。
+  - 汇总模型不开放修改：不在这次的需求里。
+- 验证（已验证）：
+  - Python 全量 `python -m unittest discover -s tests`：1099 项通过，跳过 6 项。
+  - 前端 `npx vitest run`：1058 项通过；`npx tsc --noEmit` 和 `npm run build` 通过。
+  - 浏览器实测（无头 Chrome、演示仓库 `ui1`、替身 CLI、`serve_isolated.py`、英文界面）：未开专家小组时没有编辑入口；改一位后卡片名单和来源说明随之变化；三位全选 Claude Opus 5.5 时出现提示且"开始构建"禁用；恢复推荐后回到原名单和排行榜说明；最终选 DSH DeepSeek V4.1 Flash（该工具没有中等强度，自动取高）、Claude Fable 5.2 中等、Claude Sonnet 5.5 高后发车，运行记录里的三位专家与三条 `panel_member_completed` 逐项一致，`panel_synthesized` 为 3/3，运行已收尾为 COMPLETED，控制台无报错。截图在仓库外 `D:\Projects\VibeBaton-evidence\panel-custom\`。
+- 未验证：中文界面没有截图；只有一个型号时整个开关禁用的样子没有在浏览器里看到；"要求修改"沿用名单只有接口测试，没有在浏览器里走。
+- 已知局限：发车前刷新页面会丢掉自选名单；模型下拉包含旧型号（与"调整团队"一致），自动组队只挑现行型号；服务端拒绝自选名单时界面只显示通用的启动前检查失败文案；发车确认清单不列专家名单；修订轮的卡片不显示沿用的自选名单；手写的 `[panel]` 配置同样可以被本次运行的自选名单覆盖；README、TUTORIAL 没有更新。
+- 回退：`git revert 4064ee4`。
