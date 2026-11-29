@@ -1355,3 +1355,24 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - 改动：无业务代码改动；仅提交 `.baton/00_RFC.md`（Phase 4 正式立项）、`docs/RFC_STUDIO_WORKBENCH_P3.md`（Phase 3 原样归档）、`AGENTS.md` 索引更新，以及 `LOG.md`、`LOG-INDEX.md`。本地保留文件（`.baton/baton.toml`、`.baton/guided/`、`HANDOFF_PHASE2.md`）保持原样未触碰。
 - 验证：`rfc_checker.check_rfc_readiness` 评分 100、`safe_for_overnight = True`、提取 4 条门禁命令与 15 条验收标准；`docs/RFC_STUDIO_WORKBENCH_P3.md` 逐字节包含原 `HEAD:.baton/00_RFC.md`；`tests.test_rfc_checker` 与 `tests.test_desktop_app` 共 46 项通过。
 - 交付：回退标签 `pre-p4-rfc-20261129` 指向 `eea03d4`；提交分支 `docs/rfc-studio-workbench-p4` 并快进更新本地 `main` 与 `dev`，暂不推送远端。
+
+
+## 20261129-p4-m1-tokens
+
+- 时间：2026-11-29（本机时间）。目标及授权：现行 RFC《Studio Workbench, Phase 4》里程碑 1（字号与状态色令牌），对应验收标准 1、2、3、15。
+- 四厂商异构跨模型接力分工：
+  - `L1` 契约预检：**Claude Fable 5.2（`medium`）** 完成全仓 40 个 CSS 与全部 TS/TSX 扫描，产出五级字号、三级字重、五种专有状态色与对比度矩阵及每阶段单一主按钮规范。
+  - `L3` 先红单测：首调 DSH 90 秒超时后自动切换备选 **Gemini 4 Hydrogen（`high`）** 产出 `web/src/styles/tokensContract.test.ts`（首轮先红捕获 21 项违规）。
+  - `L2` 并行实现：**OpenAI Codex · GPT-6.2 Astra（`xhigh`）** 迁移 `index.css`、基础 UI 原语与工作流实验室/非 Guided 组件；**OpenAI Codex · GPT-6.2 Sol（`max`）** 迁移全部 24 个 Guided 样式表与三阶段唯一主按钮状态机。
+  - `L1` 里程碑独立盲审：**Claude Opus 5.5（`medium`）** 三轮只读挑刺盲审（修正熔断升级与配额冷却误用琥珀色、脱敏警告与就绪向导推荐说明改中性色、快速入门图例同步真实边标签并移除误导虚线样例、补强 `--status-waiting` 与 `font:` 简写/SVG 属性契约守卫），终轮核对无阻塞项（**PASS**）。
+  - `L0` 核验与本地合入：**Gemini 4 Carbon（`medium`）** 修复 `liquid-theme/domSnapshot.ts` 描边字面量与外层 `NodeStatusBadge` 变异锚点，执行 3 处关键不变量变异抽检、全量串行四门禁与隔离无头 Chrome 双主题双语走查后本地合入。
+- 改动：
+  - `web/src/index.css`、`web/src/components/ui/{button.tsx,badge.tsx,ui.css,...}`：集中定义五级字号令牌（`--fs-stage` 20px、`--fs-title` 15px、`--fs-body` 13px、`--fs-meta` 12px、`--fs-badge` 11px 仅徽标）与三级字重（`400/500/600`），`@theme inline` 清空默认尺度并重映射；定义浅色/深色五类专有状态色（`progress` 蓝、`passed` 绿、`waiting` 琥珀、`failed` 红、`idle` 灰）及中性深墨主按钮与选中态令牌（`--primary`、`--selected-*`、`--ring`）和非状态层级侧条装饰色 `--decor-tier`，彻底移除旧色板变量。
+  - 全仓 `web/src/**/*.css` 与 `*.tsx`：消除全部字面量字号/字重、小于 11px 字号与 `uppercase` 小号灰字标题（区块标题统一 15px 强字色）；等宽字体仅保留于运行 ID、SHA、路径、命令与原始日志，数值列启用 `tabular-nums` 与右对齐；移除 `TIER_COLORS` 八色表、难度与就绪预设的状态色，节点就绪圆点补齐可见图标，无门禁回执的节点 `passed` 与签收任务计数统一改用中性墨色加勾号，绿色严格限定于 `exit_code === 0` 的门禁回执；`GuidedWorkbench` / `GuidedBrainstormStep` / `GuidedLaunchBar` / `GuidedSignOffPanel` 建立互斥 `primaryTarget` 链，确保蓝图、施工、验收每阶段同一时刻仅渲染一个 `data-primary="true"` 主按钮；`messages.ts` 快速入门图例同步真实边标签。
+  - `web/src/styles/tokensContract.test.ts`（新增，24 项测试）：静态源码扫描字号/字重/大写/旧色板/硬编码色值/`--status-passed` 与 `--status-waiting` 专属白名单、WCAG 2.1 双主题对比度计算，以及各阶段唯一主按钮与状态图标渲染断言。
+- 验证（已验证，对应 AC 1、2、3、15）：
+  - 变异抽检：临时篡改 `index.css`（11px 徽标字号降至 10px）、`BatonNode.tsx`（无回执节点伪造 `passed` 绿标）与 `GuidedBrainstormStep.tsx`（蓝图双主按钮），`tokensContract.test.ts` 均立即捕获失败（退出码 `1`）。
+  - 全量四门禁：Python 全量 `unittest discover -s tests` 1,164 项通过（跳过 6 项，含 `test_stdlib_only`）；前端 `vitest` 94 文件 1,136 项通过；`tsc --noEmit` 零报错；生产 `npm run build` 成功。
+  - 隔离浏览器实测（临时演示仓 `m1_final`、`serve_isolated.py`、`stub_cli.py`、无头 Chrome，浅色/深色 × 中英双语）：逐节点审计 `getComputedStyle` 确认全屏可见文字均在 `{11, 12, 13, 15, 20}px` 与 `{400, 500, 600}` 字重内、三阶段均恰好 1 个中性墨色主按钮、含门禁回执运行准确亮绿且零门禁运行全页零绿色，控制台 0 报错；截图 6 张存于 `D:\Projects\VibeBaton-evidence\phase4\m1\`。
+- 未验证：375px 窄屏与触屏模拟走查归属里程碑 4 统一实测；按约定暂未推送远端。
+- 交付：回退标签 `pre-p4-m1-20261129` 指向合并前的 `main`（`42a33fb`）；快进更新本地 `main` 与 `dev`，`promote-seed` 同步 `.bootstrap-runner`。
