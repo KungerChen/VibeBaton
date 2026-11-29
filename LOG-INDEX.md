@@ -76,3 +76,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261129-p3-m2-routes-and-lab | 2026-11-29 | Phase 3 里程碑 2：哈希路由（含 `#recipe=` 离线分享与后退/前进恢复）、工作流实验室只读隔离、项目默认配置弹窗与单向阵容发车桥 | [LOG.md](LOG.md#20261129-p3-m2-routes-and-lab) | 已本地合并，未推送，待用户终验
 20261129-p3-m3-lineage-time-machine | 2026-11-29 | Phase 3 里程碑 3：谱系时间机器（目标映射与行内禁用原因、回退预览、双栏不可变蓝图快照对比及单一确认回退） | [LOG.md](LOG.md#20261129-p3-m3-lineage-time-machine) | 已本地合并，未推送，待用户终验
 20261129-p3-m4-inbox-and-swimlanes | 2026-11-29 | Phase 3 里程碑 4：顶栏纯导航决策收件箱（`/api/inbox`）与底坞全事件模型接力泳道（`/api/runs/{id}/relay-timeline`） | [LOG.md](LOG.md#20261129-p3-m4-inbox-and-swimlanes) | 已本地合并，未推送，待用户终验
+20261129-p3-m5-journeys-and-cleanup | 2026-11-29 | Phase 3 里程碑 5：四条端到端放行旅程与三类时间机器回退实测、撤除 `studioMode`/`liveViewActive`/`LiveRunPanel` 旧壳及双语文档同步 | [LOG.md](LOG.md#20261129-p3-m5-journeys-and-cleanup) | 已本地合并，未推送，待用户终验

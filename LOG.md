@@ -1295,3 +1295,23 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 隔离浏览器实测（临时演示仓 `m4`、`serve_isolated.py`、`stub_cli.py`、全新无头 Chrome，中英双语）：只读查看已合并运行 A 时后台启动带 `stub:ask-human` 的运行 B，验证页面留在运行 A、收件箱浮层保持关闭且角标增至 `1`；中英双语展开浮层核验运行短 ID、目标位置与无审批按钮，点击条目跳至 `#/run/<runB>/build`；展开底坞第 4 标签 `Relay / 接力泳道` 核验模型泳道渲染，控制台 0 报错；截图 4 张存于 `D:\Projects\VibeBaton-evidence\phase3\m4\`。
 - 未验证：按约定暂未推送远端。
 - 交付：回退标签 `pre-p3-m4-20261129` 指向合并前的 `main`（`bd0bf07`）；快进更新本地 `main` 与 `dev`，`promote-seed` 同步 `.bootstrap-runner`。
+
+
+## 20261129-p3-m5-journeys-and-cleanup
+
+- 时间：2026-11-29（本机时间）。目标及授权：现行 RFC《Studio Workbench, Phase 3》里程碑 5（四条放行旅程与三类回退实测、旧壳代码彻底撤除及文档事实同步），对应验收标准 12、13、15（全阶段 AC 1–15 收官）。
+- 四厂商异构跨模型接力分工：
+  - `L0` 放行前实测（Step 5A）：**Gemini 4 Carbon（`medium`）** 严格按 RFC 顺序，在删除任何旧壳文件前，在独立临时仓库与无头 Chrome 中完整跑通《Studio 总体方案书》第 10 节全部 4 条放行旅程、离线静态包 `#recipe=` 分享链接加载，以及时间机器全部 3 类回退路径（逐一核验 Git 分支 SHA）。
+  - `L2` 旧壳撤除与文档同步（Step 5B）：**OpenAI Codex · GPT-6.2 Astra（`xhigh`）** 移除 `studioMode`、`liveViewActive`、`LiveRunPanel`、`AttentionBanner` 与旧三回滚按钮分支，保留并升级 `liveRunPanelInventory.test.ts`、新增 `oldShellRemoval.test.ts` 源码扫描守卫，并同步更新 `README.md`、`README.zh-CN.md` 与 `docs/TUTORIAL.md`。
+  - `L1` 里程碑独立盲审（Step 5C）：**Claude Opus 5.5（`medium`）** 只读独立盲审通过。
+  - `L0` 终审核验与本地合入：**Gemini 4 Carbon（`medium`）** 逐行通读 diff、执行变异抽检、重跑清理后生产包无头 Chrome 冒烟实测与全量串行四门禁，本地合入 `main`/`dev` 并同步 `.bootstrap-runner`。
+- 改动：
+  - Windows 后台防弹窗修复（用户授权）：`src/vibebaton/{mcp_server,cli_runner,gates,git_ops,engine,web_server}.py` 与 `tests/test_win32_no_window.py` 将 Windows 后台守护进程由无控制台 `DETACHED_PROCESS` 改为隐藏控制台 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`，并为 `git`、编码 CLI 与门禁命令子进程统一补齐 `CREATE_NO_WINDOW`，彻底消除桌面 `cmd`/`conhost` 弹窗与卡顿。
+  - 旧壳代码删除：移除 `web/src/lib/studioMode.ts`（及 `studioMode.test.ts`）、`web/src/components/inspector/LiveRunPanel.tsx`（及 `LiveRunPanel.test.ts`）、`web/src/components/AttentionBanner.{tsx,css,test.ts}`，清理 `App.tsx`、`HeaderBar.tsx`、`PlaybackBar.tsx`、`LabHost.tsx`、`ExportRecipeModal.tsx`、`types.ts` 中全部 `studioMode`/`liveViewActive` 残留，并移除 `GuidedSignOffPanel.tsx` 的 `rollbackUi === 'buttons'` 旧分支（统一使用 `LineageTimeMachine`）。
+  - 守卫与盘点测试：将 `parseAllowedFiles` 迁入 `NodeDetailDrawer.tsx`；更新 `liveRunPanelInventory.test.ts` 继续逐项断言原 `LiveRunPanel` 全部 22 项能力在工作台可达；新增 `oldShellRemoval.test.ts` 扫描全量前端源码确保已删符号与文件零残留。
+  - 文档事实同步：更新 `README.md`、`README.zh-CN.md` 与 `docs/TUTORIAL.md` 中关于默认三幕工作台与哈希路由、`Workflow Lab` 只读隔离与离线 `#recipe=`、`Project defaults`、顶栏 `Decision Inbox`、底坞第 4 标签 `Relay`、确认验收条件绑定、无门禁诚实总结及 `Lineage Time Machine` 的事实描述。
+- 验证（已验证，对应 AC 12、13、15）：
+  - Step 5A 放行旅程实测（删除旧壳前）：隔离无头 Chrome 完整跑通旅程 1（一句话对话→引导单选→发车→门禁返修+人工决策→验收矩阵→提出修改→子修订验收→父运行只读访问→批准合并→无门禁运行零假绿灯诚实提示）、旅程 2（首屏粘贴 RFC→角色覆盖→发车确认条件绑定→模拟 `/api/runs/start` 丢失响应后幂等重试仅生成 1 个运行 `reused: true`）、旅程 3（活跃施工中进出 `#/lab` 改预设/改节点/模拟/回放案例后 `git status --short` 与 `.baton/baton.toml` 字节级不变且草稿保留 + 无后端静态服务离线打开 `#recipe=` 链接）、旅程 4（查看历史运行 A 时后台运行 B 触发 `M1T1` 任务级决策→页面留在 A 且收件箱角标升为 1→逐行查看 A 证据→从收件箱进入 B 并在抽屉精确向 B 的 `M1T1` 提交答复）及时间机器全部 3 类回退（`revert_revision`、`abandon_all`、`undo` 均核对 Git SHA），控制台 0 报错。
+  - Step 5C 清理后复验：变异抽检全部捕获失败；Python 全量 1,164 项通过（跳过 6 项，含 `test_stdlib_only.py` 与 `test_win32_no_window.py`）；前端 `vitest` 93 文件 1,112 项通过（含 `oldShellRemoval.test.ts`、`liveRunPanelInventory.test.ts` 全部 22 组 46 键盘点与 `guidedLoop.test.ts`）；`tsc --noEmit` 零报错；生产 `npm run build` 成功；清理后生产包无头 Chrome 冒烟实测 0 报错；全部 14 张截图存于 `D:\Projects\VibeBaton-evidence\phase3\m5\`。
+- 未验证：真实付费在线多模型长跑（本轮浏览器验收按 RFC 使用隔离桩 CLI，跨模型自举由真实 Claude / Codex / Gemini 4 CLI 完成）；按约定暂未执行 `git push`。
+- 交付：回退标签 `pre-p3-m5-20261129` 指向合并前的 `main`（`4981740`）；快进更新本地 `main` 与 `dev`，`promote-seed` 同步 `.bootstrap-runner`。
