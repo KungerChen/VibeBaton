@@ -1124,3 +1124,70 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 新增 `docs/SPEC_EVIDENCE_BINDING_AND_CLI_PANEL.md`（定稿：证据矩阵「模型提议 + 人确认」且发车确认区默认展开；专家小组自动组队开关默认开、本次手配优先、关闭后下次沿用上次手配、手配后提醒保存并支持一键恢复）。
 - 交付：回退标签 `pre-p1-p2-accepted-20261129` 指向合并前的 `main`（`845a1c3`）；将 `docs/p1-p2-accepted-and-docs-sync` 快进合并到 `main`，同步 `dev`，推送 `main`、`dev` 与回退标签。
 - 验证：上一条 `6af3895` 已验证前端 `vitest`（83 文件、1058 项）、`tsc --noEmit`、`npm run build` 和 Python `tests.test_desktop_app`（14 项）全部通过；本条只新增 Markdown 规范与日志，无代码改动。
+
+
+## 20261129-panel-auto-team-switch
+
+- 时间：2026-11-29（本机时间）。目标及授权：按已定稿的 `docs/SPEC_EVIDENCE_BINDING_AND_CLI_PANEL.md` 第二部分，实现专家小组自动组队开关（Studio 与 CLI 统一语义）、手配后提醒保存配置、以及保存/一键恢复专家配置。分支 `feat/panel-auto-team-switch`（基于 `2d13c13`）。
+- 改动：
+  - `src/vibebaton/config.py`：`PanelSettings` 新增 `auto_team: bool = True`（默认开启），`_parse_panel` 解析该项。
+  - `src/vibebaton/panel.py`：新增 `resolve_cli_panel_settings`，支持 `auto_team` 配置与命令行单次覆盖（`--auto-panel` / `--no-auto-panel`）；关闭时优先用 `[panel]` 手配成员，开启时按就绪供应方与 Arena 榜单缓存自动组队。
+  - `src/vibebaton/cli.py`、`src/vibebaton/engine.py`：`baton run --mode panel` 新增互斥参数 `--auto-panel` / `--no-auto-panel`，启动前解析并打印专家名单、写入 `panel_team_selected` 事件；`_ensure_panel_spec` 优先按记录执行（兼容前台与 `--detach` 守护进程）。
+  - `prompts/panel_specialist.md`：第 3 条补充说明 `Source & Safety` 视角同时核查事实依据与代码/技术严谨性。
+  - `src/vibebaton/web_server.py`：`lineup_profiles.json`（`/api/lineup-profiles` 与 `/api/lineup-profiles/last-used`）增量支持持久化可选 `panelists` 与 `panel_auto_team`，向后兼容旧配置。
+  - `web/src/api/client.ts`、`web/src/i18n/messages.ts`、`web/src/components/guided/GuidedLaunchBar.tsx`、`web/src/components/guided/GuidedBrainstormStep.tsx`：
+    - 专家小组区新增「下次自动组队」开关（默认开；本次手配始终优先；关闭后下次默认沿用上次手配）。
+    - 用户手配专家后显示轻量提醒，提示记得在「调整团队」中保存配置。
+    - 保存/切换阵容方案时一并保存和恢复专家阵容；当前处于自动组队但存在上次手配时，提供「一键恢复上次手配的专家」按钮。
+  - 测试：新增 `tests/test_panel_auto_team_switch.py`（4 项）；`web/src/components/guided/GuidedLaunchBar.test.ts` 新增 1 项。
+- 验证：
+  - 前端：`vitest` 83 个文件、1059 项全部通过；`tsc --noEmit` 通过；`npm run build` 成功。
+  - Python：`discover -s tests -p "test_panel*.py"` 75 项全部通过；`tests.test_stdlib_only` 2 项通过。
+- 状态：已自测并通过构建，留在分支 `feat/panel-auto-team-switch` 未提交，待用户验收确认。
+
+## 20261129-rfc-studio-workbench-p3-draft
+
+- 时间：2026-11-29（本机时间）。目标及授权：用户说"其他模型已完成验收，请开始起草 Phase 3 正式 RFC"。本条只起草，不换代：没有改 `.baton/00_RFC.md`，没有归档 Phase 2 RFC，没有改 `AGENTS.md`，没有代码改动，没有提交。
+- 改动：新增 `docs/RFC_STUDIO_WORKBENCH_P3_DRAFT.md`（英文，沿用五个固定章节、末尾四条验证命令的 bash 块和一节"仅作信息"的路线图）。标题《VibeBaton Studio Workbench, Phase 3: Lab Isolation, Evidence Binding and Old Shell Removal》，五个里程碑、十四条验收标准：里程碑 1 已确认的验收条件绑定（标准 1 至 4）；里程碑 2 哈希路由与 Lab（标准 5 至 8）；里程碑 3 谱系时间机器（标准 9）；里程碑 4 决策收件箱与接力泳道（标准 10、11）；里程碑 5 四条旅程、三种回滚逐条验证，然后删除旧壳（标准 12、13、14）。
+- 范围依据：方案书第 9 节 Phase 3、现行 RFC 末尾路线图的 Phase 3 一行、定稿的 `docs/SPEC_EVIDENCE_BINDING_AND_CLI_PANEL.md` 第一部分，以及 2026-11-29 核实的假设 3、4。SPEC 第二部分（自动组队开关）不在本期，写进了 Non-Goals。
+- 草稿里自行定下、需要用户过目的取舍：
+  - `PlanDAG` 只新增一个可选字段 `criterion_bindings`（SPEC 已授权）；发车时确认的绑定记在 `guided_launch_selection` 事件里。其余约束同 Phase 2：不改数据库结构、会话文件格式和阶段枚举。
+  - 绑定按"编号加原文都相同"才作用到矩阵的一行。这样子修订快照里两套同编号的验收条件（Phase 2 里程碑 4 记过）不需要另外裁定哪一套算数。绑定的命令只能是 RFC 的验证命令或计划的门禁命令，其他命令服务端拒绝。修订轮不继承父运行的绑定，发车时重新确认。
+  - 矩阵新增一态"已绑定但未运行"（中性，不计入通过）；模型的提议在确认前不算数，解析时一律存成未确认。
+  - Lab 不再发任何写项目配置的请求。现在从 Lab 写 `baton.toml` 的两处（节点编辑里的角色默认值、侧栏的预算档位）改到工作台里一个标明"项目默认"的对话框，发车卡的预算链接指向它；Phase 4 的设置中心接收这个表单。方案书给的另一条路（直接从 Lab 移除、等 Phase 4）会让用户在两期之间没有地方改项目预算，所以没选。
+  - Lab 只装模拟数据：侧栏的"实时运行工作流"入口和 `LiveRunPanel` 离开 Lab，真实运行的脱敏案例导出移到工作台的运行总览；Phase 2 的字段清单测试保留并继续通过。
+  - 谱系时间机器只投影现有三种回滚（上一轮、最初基准、撤销已合并），中间轮次显示但不可选并写明原因；新增只读路由 `GET /api/runs/{run_id}/rfc`。预览只写分支、前后 SHA 和被丢弃的修订，不做文件级预览。
+  - 收件箱和泳道各加一个只读接口，在服务端从全部事件推导，原因同 Phase 2：前端只留最近 200 条事件。泳道做成底坞第四个标签页，每次调用的起止取 `role_invoked` 与 `role_completed` 的时间，没有结束记录的画成未结束。
+  - 哈希路由手写，不加依赖；`#recipe=` 链接保留并打开 Lab。路由只决定看什么，不改服务端的会话阶段。
+  - 删除放在最后一个里程碑，四条旅程和三种回滚在浏览器里走通之后才删 `studioMode`、`liveViewActive`、三个回滚按钮和 `LiveRunPanel`。
+- 没有写进草稿、留给用户定的事项：
+  - 引擎写的运行总结在没有门禁命令时仍是"passed mechanical gates and AI reviews"（Phase 1、Phase 2 都记过）。它属于如实显示的问题，但不在方案书 Phase 3 的清单里，草稿没有收。
+  - 本期内容多（五个里程碑）。"一份 RFC 只做一期"是已拍板的决定，所以没有拆成两份；要拆的话，自然的切口是里程碑 1（绑定）单独成一份。
+  - 各期工期（方案书第 13 节第 6 项）仍未估。
+- 验证：`rfc_checker.check_rfc_readiness` 评分 100，`safe_for_overnight` 为真，无缺失章节，无警告；`extract_verification_commands` 取到四条命令；`evidence.acceptance_criteria` 解析出 14 条编号验收标准。草稿除 `EN | 中文` 这一处沿用现行 RFC 的写法外全部是 ASCII。
+- 未验证：没有用真实规划模型对草稿做规划调用；草稿里引用的代码事实（`GraphEditor.tsx` 的 `updateRole`、`App.tsx` 的 `setBudgetProfile`、`studioMode` 与 `liveViewActive` 的引用位置、现有路由表、`derive_evidence` 的规则、`PlanDAG` 的字段）来自本次只读检索，没有运行界面核对。
+- 途中发现：工作区里有上一条（`20261129-panel-auto-team-switch`）留下的未提交改动，本条没有碰，也没有提交。
+- 状态：草稿待用户审阅。用户确认后才换代（归档 Phase 2 RFC、写入 `.baton/00_RFC.md`、更新 `AGENTS.md`），换代、提交、合并和推送都需要用户另行同意。
+
+## 20261129-rfc-studio-workbench-p3
+
+- 时间：2026-11-29（本机时间）。目标及授权：用户看过上一条的草稿后回复"确认并换代"。本条只换代文档，没有代码改动；提交、合并和推送没有授权，本条未提交。
+- 改动：
+  - 现行 RFC《Studio Workbench, Phase 2》原样归档到 `docs/RFC_STUDIO_WORKBENCH_P2.md`，开头加了一行归档说明，其余逐字节不变（已比对）。
+  - `.baton/00_RFC.md` 换成《VibeBaton Studio Workbench, Phase 3: Lab Isolation, Evidence Binding and Old Shell Removal》，内容与上一条的草稿一致，只把换行统一成 CRLF（与原文件相同）。草稿文件 `docs/RFC_STUDIO_WORKBENCH_P3_DRAFT.md` 已删除，它是上一条新建的未跟踪文件。
+  - `AGENTS.md`：现行 RFC 的说明改为 Phase 3，"历史设计"里加上 Phase 2 RFC 的归档。
+- 决策：上一条列出的三件留给用户定的事（空门禁的运行总结是否收进本期、是否拆期、工期）用户没有答复，RFC 按草稿原样立项：没有收空门禁总结，没有拆期，没有估工期。
+- 验证：`rfc_checker.check_rfc_readiness` 对写入后的 `.baton/00_RFC.md` 评分 100，`safe_for_overnight` 为真，无缺失章节，无警告，取到四条验证命令；`tests.test_rfc_checker` 与 `tests.test_desktop_app` 共 46 项通过。没有重跑全量（本条没有代码改动）。
+- 未验证：没有用真实规划模型对这份 RFC 做规划调用。
+- 状态：RFC 已立项，未施工，未提交。工作区里仍有 `20261129-panel-auto-team-switch` 留下的未提交改动，本条没有碰。
+
+## 20261129-rfc-p3-empty-gate-summary
+
+- 时间：2026-11-29（本机时间）。目标及授权：用户回复"上一轮的三件待定事项按你说的改，并提交换代文档"。本条改现行 RFC 并提交换代文档；合并和推送没有授权。
+- 三件事的处理（"按你说的"取我上两条里写下的意见；第 2、3 件我当时没有给出明确建议，下面是我的理解，用户可以更正）：
+  - 空门禁的运行总结：按我的建议收进里程碑 1。`.baton/00_RFC.md` 的 Goal 1 加一条"Honest run summary"，里程碑 1 的交付里加 `engine.py` 的终审总结和 `web/src/i18n/liveEvents.ts` 的本地化（旧措辞仍能识别，本期之前的运行照原样显示），测试清单加一项，验收标准新增第 14 条，原第 14 条（全部测试、类型检查、构建）顺延为第 15 条。里程碑 1 现在对应标准 1 至 4 和 14。
+  - 是否拆期：不拆，仍是一份 RFC、五个里程碑。"一份 RFC 只做一期"是已拍板的决定，我之前只是指出要拆时的切口，没有建议拆。
+  - 工期：粗估 3 到 4 天。依据是同样做法下的记录：Phase 1 三个里程碑加收尾在 2026-11-27 一天内交付，Phase 2 准备提交加四个里程碑从 2026-11-27 到 2026-11-28 交付；本期五个里程碑，其中里程碑 2（路由与 Lab）和里程碑 5（四条旅程、三种回滚、删旧壳）比以往单个里程碑大。这是按历史节奏的估计，没有别的依据，只记在这里，没有写进 RFC。
+- 验证：改后的 `.baton/00_RFC.md` 经 `rfc_checker.check_rfc_readiness` 评分 100，`safe_for_overnight` 为真，无缺失章节，无警告，取到四条验证命令；`evidence.acceptance_criteria` 解析出 15 条；`tests.test_rfc_checker` 与 `tests.test_desktop_app` 共 46 项通过。
+- 提交：在当前分支 `feat/panel-auto-team-switch` 上只提交 `.baton/00_RFC.md`、`docs/RFC_STUDIO_WORKBENCH_P2.md`、`AGENTS.md`、`LOG.md`、`LOG-INDEX.md`。`LOG.md` 和 `LOG-INDEX.md` 是整文件提交，所以 `20261129-panel-auto-team-switch` 那一条记录也随之进了提交；它描述的代码改动仍留在工作区，没有提交。
+- 状态：RFC 已立项并提交，未合并未推送，Phase 3 未施工。

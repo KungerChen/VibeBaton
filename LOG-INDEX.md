@@ -63,3 +63,11 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261129-p1-p2-accepted-and-docs-sync | 2026-11-29 | 用户确认 Phase 1 与 Phase 2 验收通过并拍板 Phase 3 前置决策（证据矩阵「模型提议 + 人确认」、命令行自动组队开关默认开、核实假设 3 与 4）；专家中文名改为「事实与严谨性」，同步更新 README、教程与方案书标准 3。仅在分支上提交 | [LOG.md](LOG.md#20261129-p1-p2-accepted-and-docs-sync) | 已自测，未合并未推送
 
 20261129-p1-p2-accepted-delivery | 2026-11-29 | 交付 Phase 1/2 验收落账、文档同步、专家中文名更新与定稿 SPEC（证据矩阵绑定与自动组队开关）：快进合并到 `main`，同步 `dev` 并推送 | [LOG.md](LOG.md#20261129-p1-p2-accepted-delivery) | 已合并并推送
+
+20261129-panel-auto-team-switch | 2026-11-29 | 实现专家小组自动组队开关（`[panel].auto_team` 默认开、CLI `--auto-panel`/`--no-auto-panel`、Studio 开关与持久化）、手配后提醒保存配置及一键恢复上次手配专家 | [LOG.md](LOG.md#20261129-panel-auto-team-switch) | 已自测，未提交，待用户验收
+
+20261129-rfc-studio-workbench-p3-draft | 2026-11-29 | 起草 Phase 3 RFC 草稿（已确认的验收条件绑定、哈希路由与 Lab 隔离、谱系时间机器、决策收件箱与接力泳道、最后删除旧壳；五个里程碑、十四条验收标准）；只写草稿，未换代 | [LOG.md](LOG.md#20261129-rfc-studio-workbench-p3-draft) | 草稿待用户审阅，未提交
+
+20261129-rfc-studio-workbench-p3 | 2026-11-29 | 新 RFC 立项：Studio Workbench Phase 3（已确认的验收条件绑定、哈希路由与 Lab 隔离、谱系时间机器、决策收件箱与接力泳道、最后删除旧壳）；Phase 2 RFC 归档；`AGENTS.md` 索引更新 | [LOG.md](LOG.md#20261129-rfc-studio-workbench-p3) | RFC 已立项，未施工，未提交
+
+20261129-rfc-p3-empty-gate-summary | 2026-11-29 | 现行 RFC（Phase 3）把空门禁的运行总结收进里程碑 1（新增验收标准 14，共 15 条）；不拆期；工期粗估 3 到 4 天；提交换代文档 | [LOG.md](LOG.md#20261129-rfc-p3-empty-gate-summary) | 已提交在分支，未合并未推送
