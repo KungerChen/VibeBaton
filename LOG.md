@@ -1413,3 +1413,20 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 变异抽检：`matcher.ts`（`autoMatch` 守卫）、`allocate.ts`（8 项上限）与 `Term.tsx`（禁区拦截）三处变异均触发 `termLens.test.ts` 红灯（`exit=1`）。
   - 串行门禁：`npm --prefix web test`（97 files / 1,171 passed）、`npm --prefix web run typecheck`（0 errors）、`npm --prefix web run build`（通过），Python 全量保持绿灯。
   - 隔离真浏览器实测：无头 Chrome 跑通 `m3_browser.mjs`（验证 `Alt+T` 切换与关闭态术语表检索、350ms 悬停提示、卡片视口内定位、`Escape` 焦点归还与 `<dialog>` 内安全关闭、「知道了」与重置、施工画布零标记及端口说明），双语浅深色截图存于 `D:\Projects\VibeBaton-evidence\phase4\m3\`。
+
+
+<a id="20261129-p4-m4-walkthroughs-and-docs"></a>
+### [20261129-p4-m4-walkthroughs-and-docs] Phase 4 里程碑 4 与整期收尾：全键盘、触屏与 `375px` 窄屏放行走查、`<dialog>` 连续 Escape 修复与双语文档同步
+
+- **模型接力分工**：
+  - `L0 总控与真浏览器走查`：`gemini-4-carbon@medium`（编写并执行 `m4_keyboard.mjs` 纯键盘端到端走查与 `m4_touch_narrow.mjs` 触屏/`375px` 窄屏走查，修复走查暴露的问题并同步 `README.md`、`README.zh-CN.md`、`docs/TUTORIAL.md`）
+  - `L1 终审盲审`：`claude_sub:claude-opus-5-5@medium`（只读终审）
+- **走查发现与修复（`AC 12, 13`）**：
+  - **纯键盘连续 `Escape` 可靠关闭对话框（`AC 12`）**：纯键盘走查发现 Chromium `CloseWatcher` 在连续无鼠标激活的场景下（如先按 `Escape` 关掉对话框内的术语卡片、紧接着再按 `Escape` 关对话框，或纯键盘连续开关设置中心）会吞掉第二次 `<dialog>` `cancel` 事件。已在 `SettingsCentre.tsx`、`Modal.tsx` 与 `GlossaryDrawer.tsx` 补齐冒泡阶段 `Escape` `onKeyDown` 兜底（术语卡打开时由 `TermLensRoot` 捕获阶段拦截，不会误关对话框；`GlossaryDrawer` 搜索框非空时优先清空关键词），并补充单测与变异抽检。
+  - **窄屏 `375px` 画布可读性优化（`AC 13`）**：`375px` 走查截图显示 `.react-flow__minimap` 在窄屏占去近六成画布宽度；在 `web/src/index.css` `@media (max-width: 40rem)` 下隐藏缩略图，使窄屏接力图与实验室画布清爽可触控，全站各阶段、设置中心五分区、实验室与术语弹层均确认 `scrollWidth <= 375`（零页面横向滚动）。
+  - **文档按现状更新**：同步 `README.md`、`README.zh-CN.md` 与 `docs/TUTORIAL.md`（统一设置中心 `#/settings/<section>` 与作用域徽章、`POST /api/notifications/test`、环境变量密钥只读展示及术语透镜 `Alt+T` / 已知词重置说明，测试总数更新为 2,343 项）。
+- **整期 15 条验收标准（`AC 1–15`）证据汇总**：
+  - `AC 1–3`：`tokensContract.test.ts`（24 项）+ `D:\Projects\VibeBaton-evidence\phase4\m1\`（6 张截图）。
+  - `AC 4–7, 14`：`tests/test_notifications_test_api.py`（9 项）+ `movedControlsInventory.test.ts`（23 项）+ `D:\Projects\VibeBaton-evidence\phase4\m2\`（6 张截图）。
+  - `AC 8–11`：`termLens.test.ts`（14 项）+ `termIntegration.test.ts`（3 项）+ `D:\Projects\VibeBaton-evidence\phase4\m3\`（4 张截图）。
+  - `AC 12, 13, 15`：`m4_keyboard.mjs`（4 张纯键盘焦点截图，含对话框术语卡片与术语表搜索框双重 `Escape` 实测）+ `m4_touch_narrow.mjs`（8 张 `375px` 触屏双语浅深色截图，共 12 张截图存于 `D:\Projects\VibeBaton-evidence\phase4\m4\`）+ 四道串行门禁全绿（Python `1,171 passed, 6 skipped`；Vitest `97 files / 1,172 passed`；`tsc --noEmit` 0 错误；`vite build` 通过）。

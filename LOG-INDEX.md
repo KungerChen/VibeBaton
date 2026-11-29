@@ -85,3 +85,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261129-p4-m1-tokens | 2026-11-29 | Phase 4 里程碑 1：五级字号与三级字重令牌、五种专有状态色与中性主按钮、每阶段单一主按钮及全仓源码/对比度守卫 | [LOG.md](LOG.md#20261129-p4-m1-tokens) | 已本地合并，未推送，待用户终验
 20261129-p4-m2-settings-centre | 2026-11-29 | Phase 4 里程碑 2：五分区设置中心（`#/settings/<section>` 刷新保持）、诚实作用域徽章、单浮层互斥、只读环境变量状态与 `POST /api/notifications/test` | [LOG.md](LOG.md#20261129-p4-m2-settings-centre) | 已本地合并，未推送，待用户终验
 20261129-p4-m3-term-lens | 2026-11-29 | Phase 4 里程碑 3：术语透视镜（`Alt+T` 开关、每屏 ≤8 处去重、`<Term>`/`<TermScope>` 禁区防呆、单委托翻转弹层与节点端口说明，移除 `GlossaryTerm`） | [LOG.md](LOG.md#20261129-p4-m3-term-lens) | 已本地合并，未推送，待用户终验
+20261129-p4-m4-walkthroughs-and-docs | 2026-11-29 | Phase 4 里程碑 4 与收尾：纯键盘、触屏与 `375px` 窄屏双语浅深色走查、`<dialog>` 连续 Escape 修复及双语 README/教程同步（15 条验收标准全绿） | [LOG.md](LOG.md#20261129-p4-m4-walkthroughs-and-docs) | 已本地合并，未推送，待用户终验
