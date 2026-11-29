@@ -12,6 +12,8 @@ export * from './GuidedWorkbench';
 export * from './InstallConfirmPopover';
 export * from './L0ModelSwitcher';
 export * from './LineageSummary';
+export * from './LineageTimeMachine';
+export * from './lineageTargets';
 export * from './NodeDetailDrawer';
 export * from './WorkflowSwitchPill';
 export * from './useGuidedSession';

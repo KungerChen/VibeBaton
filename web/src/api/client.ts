@@ -1248,6 +1248,11 @@ export class BatonApiClient {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/evidence`);
   }
 
+  getRunRfc(runId: string): Promise<{ run_id: string; rfc: ArtifactText | null }> {
+    if (this.mode === 'demo') return Promise.resolve({ run_id: runId, rfc: null });
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/rfc`);
+  }
+
   confirmCriterionBinding(runId: string, body: Omit<CriterionBindingInput, 'source'>): Promise<ConfirmCriterionBindingResponse> {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/criterion-bindings/confirm`, { method: 'POST', body });
   }

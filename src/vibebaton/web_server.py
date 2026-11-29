@@ -124,6 +124,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/runs/([^/]+)/handoffs"), "_get_run_handoffs"),
     ("GET", re.compile(r"/api/runs/([^/]+)/artifacts/([^/]+)"), "_get_run_artifact"),
     ("GET", re.compile(r"/api/runs/([^/]+)/evidence"), "_get_run_evidence"),
+    ("GET", re.compile(r"/api/runs/([^/]+)/rfc"), "_get_run_rfc"),
     ("GET", re.compile(r"/api/runs/([^/]+)"), "_get_run"),
     ("POST", re.compile(r"/api/runs/start"), "_post_run_start"),
     ("POST", re.compile(r"/api/runs/([^/]+)/control"), "_post_run_control"),
@@ -2387,6 +2388,15 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": f"Run {run_id!r} recorded no artifact {artifact_key!r}"})
             return
         self._send_json(200, {"run_id": run_id, **artifact})
+
+    def _get_run_rfc(self, run_id: str) -> None:
+        run = self.server.store.get_run(run_id)
+        if run is None:
+            self._send_run_not_found(run_id)
+            return
+        run_dir = self.server.repo_path / ".baton" / "runs" / run_id
+        snapshot_path = run.get("rfc_snapshot_path") or run_dir / "00_RFC.md"
+        self._send_json(200, {"run_id": run_id, "rfc": evidence.read_rfc_snapshot(snapshot_path)})
 
     def _get_run_evidence(self, run_id: str) -> None:
         store = self.server.store

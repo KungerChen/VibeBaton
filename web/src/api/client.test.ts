@@ -1001,6 +1001,22 @@ test('the run evidence reads surface a missing artifact and stay unavailable in 
   expect(demoFetch).not.toHaveBeenCalled();
 });
 
+test('getRunRfc reads the encoded run snapshot and returns null without fetching in demo mode', async () => {
+  const runId = 'run with/#';
+  const snapshot = { run_id: runId, rfc: { text: '# RFC', truncated: false, bytes: 5 } };
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(snapshot));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  await expect(client.getRunRfc(runId)).resolves.toEqual(snapshot);
+  expect(fetchImpl).toHaveBeenLastCalledWith('/api/runs/run%20with%2F%23/rfc', { method: 'GET' });
+
+  const demoFetch = vi.fn<typeof fetch>();
+  const demo = new BatonApiClient('', demoFetch);
+  await expect(demo.getRunRfc(runId)).resolves.toEqual({ run_id: runId, rfc: null });
+  expect(demoFetch).not.toHaveBeenCalled();
+});
+
 test('installCli sends only the chosen cliId with confirmed: true, even if extra fields are passed', async () => {
   const fetchImpl = healthyFetch().mockResolvedValueOnce(
     Response.json({ id: 'gemini', ok: true, command: ['npm'], returncode: 0, output: '' }),

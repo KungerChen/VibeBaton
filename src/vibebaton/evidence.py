@@ -170,6 +170,22 @@ def _read_bounded(path: Path) -> dict[str, Any] | None:
     }
 
 
+def read_rfc_snapshot(
+    run: dict[str, Any] | str | Path | None, run_dir: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """Read the immutable RFC snapshot saved for a run."""
+    if isinstance(run, dict):
+        path = run.get("rfc_snapshot_path")
+        if not path and run_dir is not None:
+            path = Path(run_dir) / "00_RFC.md"
+    else:
+        path = run
+    try:
+        return _read_bounded(Path(path)) if path else None
+    except ValueError:
+        return None
+
+
 def read_artifact(run_dir: Path, events: list[dict[str, Any]], artifact_key: str) -> dict[str, Any] | None:
     """Prompt and output behind a key this run recorded; ``None`` for any other key.
 

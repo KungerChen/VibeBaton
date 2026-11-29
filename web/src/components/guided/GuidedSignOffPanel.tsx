@@ -4,6 +4,7 @@ import { ExternalLink, FolderOpen } from 'lucide-react';
 import {
   ApiError,
   BatonApiClient,
+  type ArtifactText,
   type ApprovalSuccessResult,
   type ApproveAndMergeResult,
   type FinalizeAction,
@@ -22,7 +23,9 @@ import { Textarea } from '../ui/input';
 import { MarkdownView } from '../ui/MarkdownView';
 import { criteriaChangeNote, EvidenceMatrix, type ConfirmBinding, type EvidenceLoader } from './EvidenceMatrix';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
-import { LineageSummary } from './LineageSummary';
+import { LineageSummary, type LineageSummaryProps } from './LineageSummary';
+import { LineageTimeMachine, type RfcSide } from './LineageTimeMachine';
+import { lineageTargets, rollbackPreview, type LineageRevision, type LineageTargetInput, type TimeMachineTarget } from './lineageTargets';
 
 /** One finished deliverable/task summary shown clearly to users at sign-off. */
 export interface SignOffDeliverable {
@@ -105,6 +108,7 @@ export interface SignOffLineage {
   currentBaseSha: string | null;
   mergedSha: string | null;
   preMergeSha: string | null;
+  chain?: LineageRevision[];
   /** A backend response may provide these when the base has advanced. */
   guidance?: string;
   revertCommand?: string;
@@ -148,6 +152,8 @@ export async function loadSignOffLineage(client: Pick<BatonApiClient, 'getLineag
     parent_run_id: stringField(run.parent_run_id), base_ref: stringField(run.base_ref),
     start_sha: stringField(run.start_sha), result_sha: stringField(run.result_sha),
   };
+  const status = stringField(run.status) ?? '';
+  const chain: LineageRevision[] = [{ runId, status, startSha: lineage.start_sha, resultSha: lineage.result_sha }];
   let rootStartSha = lineage.start_sha;
   let parentId = lineage.parent_run_id;
   let childStart = lineage.start_sha;
@@ -161,6 +167,7 @@ export async function loadSignOffLineage(client: Pick<BatonApiClient, 'getLineag
       throw new Error('Run lineage does not match its parent.');
     }
     rootStartSha = stringField(parent.start_sha);
+    chain.push({ runId: parentId, status: stringField(parent.status) ?? '', startSha: rootStartSha, resultSha: childStart });
     childStart = rootStartSha;
     parentId = stringField(parent.parent_run_id);
   }
@@ -169,7 +176,7 @@ export async function loadSignOffLineage(client: Pick<BatonApiClient, 'getLineag
   const payload = approval?.kind === 'final_gate_approved'
     ? eventPayload(approval.payload) ?? eventPayload(approval.payload_json) : null;
   return {
-    status: stringField(run.status) ?? '', lineage, rootStartSha,
+    status, lineage, rootStartSha, chain: chain.reverse(),
     // GET /runs/{id} contains historical events, but does not report the live base head.
     currentBaseSha: null,
     mergedSha: stringField(payload?.merged_commit),
@@ -210,6 +217,9 @@ export interface GuidedSignOffPanelProps {
   lineage?: SignOffLineage;
   lineageLoader?: SignOffLineageLoader;
   rollbacker?: SignOffRollback;
+  rollbackUi?: 'buttons' | 'time_machine';
+  rfcLoader?: (runId: string) => Promise<ArtifactText | null>;
+  childRunIds?: readonly string[];
   /** The RFC for this run and a host-provided Step 2 transition are both required for revision. */
   priorRfc?: string | null;
   onRequestRevision?: SignOffRevisionHandler;
@@ -241,6 +251,9 @@ export function useGuidedSignOffView({
   lineage: suppliedLineage,
   lineageLoader = loadLineage,
   rollbacker = rollbackRun,
+  rollbackUi = 'buttons',
+  rfcLoader,
+  childRunIds = [],
   priorRfc,
   onRequestRevision,
   stale = false,
@@ -257,7 +270,9 @@ export function useGuidedSignOffView({
   const digest = summarizeSignOff(summary, locale);
   const [note, setNote] = useState('');
   const [reviseOpen, setReviseOpen] = useState(false);
-  const [confirmation, setConfirmation] = useState<{ mode: RollbackMode; target: string } | null>(null);
+  const [pendingConfirmation, setConfirmation] = useState<{ runId: string; mode: RollbackMode; target: string } | null>(null);
+  const [rfcByRun, setRfcByRun] = useState(() => new Map<string, RfcSide>());
+  const requestedRfcs = useRef(new Set<string>());
   const [busy, setBusy] = useState(false);
   const [completed, setCompleted] = useState<{ runId: string; result: FinalizeResult } | null>(null);
   const [outcome, setOutcome] = useState<{ runId: string; result: ApproveAndMergeResult } | null>(null);
@@ -284,6 +299,7 @@ export function useGuidedSignOffView({
   const currentRun = useRef(runId);
   currentRun.current = runId;
   const context = loaded?.runId === runId ? loaded.value : suppliedLineage;
+  const confirmation = pendingConfirmation?.runId === runId ? pendingConfirmation : null;
   const completedResult = completed?.runId === runId ? completed.result : null;
   const currentOutcome = outcome?.runId === runId ? outcome.result : null;
   const currentGuidance = guidance?.runId === runId ? guidance : null;
@@ -308,6 +324,35 @@ export function useGuidedSignOffView({
   const canConfirm = Boolean(confirmation && confirmation.target === confirmationTarget
     && (confirmation.mode === 'undo' ? canUndo : canRollback)
     && (confirmation.mode !== 'revert_revision' || context?.lineage.parent_run_id));
+  const lineageSummary: LineageSummaryProps = {
+    runId,
+    status: isSuperseded ? 'SUPERSEDED' : effectiveStatus || 'UNKNOWN',
+    lineage: context?.lineage ?? { parent_run_id: null, base_ref: null, start_sha: null, result_sha: null },
+    rootStartSha: context?.rootStartSha ?? null,
+    currentBaseSha: context?.currentBaseSha ?? null,
+    mergedSha: context?.mergedSha ?? null,
+  };
+  const { parent_run_id: parentId, start_sha: startSha, result_sha: resultSha, base_ref: baseRef } = lineageSummary.lineage;
+  const ancestors = context?.chain?.slice(0, -1) ?? (parentId
+    ? [{ runId: parentId, status: '', startSha: null, resultSha: startSha }] : []);
+  const targetInput: LineageTargetInput = {
+    runId, status: lineageSummary.status, baseRef, children: childRunIds,
+    chain: [...ancestors, { runId, status: lineageSummary.status, startSha, resultSha }],
+    rootStartSha: lineageSummary.rootStartSha,
+    currentBaseSha: lineageSummary.currentBaseSha,
+    mergedSha: lineageSummary.mergedSha ?? null,
+    preMergeSha: context?.preMergeSha ?? null,
+    readOnly: isStale,
+    baseMoved: Boolean(currentGuidance || context?.guidance),
+  };
+  const targets = rollbackUi === 'time_machine' ? lineageTargets(targetInput) : [];
+  const selected = confirmation && targets.find((target) => target.mode === confirmation.mode && target.toSha === confirmation.target);
+  const preview = selected ? rollbackPreview(selected, targetInput) : null;
+  const pendingRfc: RfcSide = { state: rfcLoader ? 'loading' : 'missing' };
+  const rfc = preview?.rfcCompareRunId ? {
+    current: rfcByRun.get(runId) ?? pendingRfc,
+    target: rfcByRun.get(preview.rfcCompareRunId) ?? pendingRfc,
+  } : null;
   const reportHref = digest.reportUrl.trim() || `/api/runs/${encodeURIComponent(runId)}/report`;
   const costDisplay = formatReportedUsd(summary.totalCostUsd, locale);
   const costCoverage = usageCoverage(summary.usage, locale);
@@ -358,6 +403,38 @@ export function useGuidedSignOffView({
       });
     return () => { active = false; };
   }, [runId, locale, reportFetcher]);
+
+  function openRollbackConfirmation(mode: RollbackMode, target: string) {
+    setReviseOpen(false);
+    setError(null);
+    setConfirmation({ runId, mode, target });
+  }
+
+  async function loadRfc(id: string) {
+    if (!rfcLoader || requestedRfcs.current.has(id)) return;
+    requestedRfcs.current.add(id);
+    function record(side: RfcSide) {
+      setRfcByRun((previous) => new Map(previous).set(id, side));
+    }
+    record({ state: 'loading' });
+    try {
+      const artifact = await rfcLoader(id);
+      record(artifact ? { state: 'ready', text: artifact.text, truncated: artifact.truncated } : { state: 'missing' });
+    } catch {
+      requestedRfcs.current.delete(id);
+      record({ state: 'error' });
+    }
+  }
+
+  function selectTimeMachineTarget(target: TimeMachineTarget) {
+    const next = rollbackPreview(target, targetInput);
+    if (!next || busy) return;
+    openRollbackConfirmation(next.mode, next.toSha);
+    if (next.rfcCompareRunId) {
+      void loadRfc(runId);
+      void loadRfc(next.rfcCompareRunId);
+    }
+  }
 
   async function triggerOpen(key: string, options: { path?: string; reveal?: boolean }) {
     if (!onOpenPath || openingKey !== null) return;
@@ -557,14 +634,13 @@ export function useGuidedSignOffView({
         </div>
       </header>
 
-      <LineageSummary
-        runId={runId}
-        status={isSuperseded ? 'SUPERSEDED' : effectiveStatus || 'UNKNOWN'}
-        lineage={context?.lineage ?? { parent_run_id: null, base_ref: null, start_sha: null, result_sha: null }}
-        rootStartSha={context?.rootStartSha ?? null}
-        currentBaseSha={context?.currentBaseSha ?? null}
-        mergedSha={context?.mergedSha ?? null}
-      />
+      {rollbackUi === 'time_machine' ? (
+        <LineageTimeMachine locale={locale} summary={lineageSummary} targets={targets}
+          selectedKey={selected?.key ?? null} onSelect={selectTimeMachineTarget}
+          preview={preview} rfc={rfc} busy={busy} canConfirm={canConfirm}
+          onConfirm={() => void rollback()} onCancel={() => setConfirmation(null)}
+          serverChecksHead={preview?.mode === 'undo' && !context?.currentBaseSha} />
+      ) : <LineageSummary {...lineageSummary} />}
       {lineageError ? (
         <p className="guided-sign-off__error" role="alert">
           {locale === 'zh' ? '无法读取运行历史；回退操作不可用。' : 'Could not load run lineage; rollback is unavailable.'}
@@ -813,20 +889,18 @@ export function useGuidedSignOffView({
         </p>
       ) : null}
 
-      {!isApproved ? (
+      {rollbackUi === 'buttons' && (!isApproved ? (
         <div className="guided-sign-off__rollback" aria-label={m3.rollback.title}>
           {context?.lineage.parent_run_id ? (
             <Button variant="destructive" size="sm" disabled={!canRollback || !context.lineage.start_sha}
               title={m3.rollback.revertRevisionHint}
-              onClick={() => { setReviseOpen(false); setError(null);
-                setConfirmation({ mode: 'revert_revision', target: context.lineage.start_sha! }); }}>
+              onClick={() => openRollbackConfirmation('revert_revision', context.lineage.start_sha!)}>
               {m3.rollback.revertRevision}
             </Button>
           ) : null}
           <Button variant="destructive" size="sm" disabled={!canRollback || !context?.rootStartSha}
             title={m3.rollback.abandonAllHint}
-            onClick={() => { if (!context?.rootStartSha) return; setReviseOpen(false); setError(null);
-              setConfirmation({ mode: 'abandon_all', target: context.rootStartSha }); }}>
+            onClick={() => { if (context?.rootStartSha) openRollbackConfirmation('abandon_all', context.rootStartSha); }}>
             {m3.rollback.abandonAll}
           </Button>
         </div>
@@ -834,14 +908,13 @@ export function useGuidedSignOffView({
         <div className="guided-sign-off__rollback">
           {!context?.currentBaseSha ? <p>{m3.rollback.serverChecksHead}</p> : null}
           <Button variant="destructive" size="sm" title={m3.rollback.undoHint}
-            onClick={() => { if (!context?.preMergeSha) return; setError(null);
-              setConfirmation({ mode: 'undo', target: context.preMergeSha }); }}>
+            onClick={() => { if (context?.preMergeSha) openRollbackConfirmation('undo', context.preMergeSha); }}>
             {m3.rollback.undo}
           </Button>
         </div>
-      ) : null}
+      ) : null)}
 
-      {isApproved && !isStale && !busy && !canUndo && !currentGuidance && !context?.guidance ? (
+      {rollbackUi === 'buttons' && isApproved && !isStale && !busy && !canUndo && !currentGuidance && !context?.guidance ? (
         <p className="guided-sign-off__report-state">
           {context?.mergedSha && context.currentBaseSha && context.mergedSha.toLowerCase() !== context.currentBaseSha.toLowerCase()
             ? (locale === 'zh' ? '基准分支已有新提交，尚未取得后端的撤销建议。' : 'The base has advanced; backend revert guidance is not available.')
@@ -867,7 +940,7 @@ export function useGuidedSignOffView({
           ) : null}
         </div>
       ) : null}
-      {confirmation && !isStale ? (
+      {rollbackUi === 'buttons' && confirmation && !isStale ? (
         <div className="guided-sign-off__confirm" role="group" aria-label={m3.rollback.confirm}>
           <p>{m3.rollback.confirm}: <code>{confirmation.target}</code></p>
           <Button variant="destructive" size="sm" disabled={!canConfirm} onClick={() => void rollback()}>

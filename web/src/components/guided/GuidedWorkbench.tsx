@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNodesState } from '@xyflow/react';
 import {
   ApiError, type ApiMode, type BatonApiClient, type FinalizeAction, type GateReceipt, type GuidedSession,
-  type RecommendedLineup, type RunHandoff, type StopAndReplanResult, type WorkflowLineup,
+  type RecommendedLineup, type RunHandoff, type RunLineageFields, type StopAndReplanResult, type WorkflowLineup,
 } from '../../api/client';
 import { graphToFlow } from '../../engine/flowAdapter';
 import { buildLiveRunGraph, projectLiveRunCanvas, type LiveRunGraphView } from '../../engine/liveRunGraph';
@@ -476,7 +476,7 @@ export interface GuidedWorkbenchProps {
   /** Opens the place where the project budget is changed (linked from the launch confirmation). */
   onOpenBudget?: () => void;
   /** From the run store; each control below shows only when its value or callback is given. */
-  recentRuns?: readonly RunListItem[];
+  recentRuns?: readonly (RunListItem & Partial<Pick<RunLineageFields, 'parent_run_id'>>)[];
   syncStatus?: RunSyncStatus;
   reconnecting?: boolean;
   /** The ticking clock of an active run (seconds, server time). */
@@ -1355,6 +1355,9 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                 priorRfc={session?.brainstorm.latest_rfc_draft}
                 lineageLoader={lineageLoader}
                 rollbacker={(id, mode) => client.rollbackRun(id, mode)}
+                rollbackUi="time_machine"
+                rfcLoader={typeof client.getRunRfc === 'function' ? (id) => client.getRunRfc(id).then((r) => r.rfc) : undefined}
+                childRunIds={recentRuns?.filter((r) => r.parent_run_id === shownRunId).map((r) => r.id)}
                 onBusyChange={setChildBusy}
                 onRequestRevision={async ({ runId: id, prior_rfc, requested_changes }) => {
                   // Only the current run can be revised; an older run shown here gets no new abilities.

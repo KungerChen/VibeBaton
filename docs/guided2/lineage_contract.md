@@ -174,6 +174,7 @@ outside a Git repository retain the legacy canvas behavior.
 | --- | --- | --- |
 | `POST /api/runs/start` | Existing launch fields; optional `launch_request_id: string` | `201 {run_id, daemon_pid, status: "STARTED"}`. A replay returns `200 {run_id, daemon_pid: null, status, reused: true}`. |
 | `GET /api/runs`, `/api/runs/latest`, `/api/runs/{id}` | Existing query | Existing shapes; each run includes `parent_run_id`, `base_ref`, `start_sha`, and `result_sha`, each `string` or `null`. |
+| `GET /api/runs/{run_id}/rfc` | Run ID | `200 {run_id, rfc}` with the immutable RFC snapshot saved for that run. |
 | `POST /api/runs/{id}/finalize` | `{action: "revise", note: string}` | The revision response below; the parent is `SUPERSEDED`. |
 | `POST /api/runs/{id}/request-changes` | `{note: string}` | Same revision response; also accepts a settled run stopped for replan. |
 | `POST /api/runs/{id}/finalize` | `{action: "approve", note?: string}` | The approval response below; requires `READY_FOR_FINAL_GATE`. |
@@ -234,6 +235,14 @@ is refused. Without drift, the previously gated result is advanced directly.
 Git ref movement and the SQLite completion event are separate commits. If the
 server stops or an I/O error occurs between them, inspect the base reflog, run
 branch, and events before retrying finalization.
+
+`GET /api/runs/{run_id}/rfc` reads the recorded `rfc_snapshot_path` or the
+run's `.baton/runs/{run_id}/00_RFC.md` when that field is empty. `rfc` is
+`{text: string, truncated: boolean, bytes: number}` for a readable snapshot
+and `null` otherwise. `bytes` is the full file size. `text` contains at most
+the first 200,000 input bytes decoded as UTF-8, and `truncated` tells whether
+the snapshot exceeded that limit. Unknown runs return `404` with
+`{"error": string}`. The run ID selects the snapshot.
 
 For unmerged `revert_revision`, the current run branch moves from its recorded
 result to the immediate parent's result (`C -> B`). `abandon_all` moves it to

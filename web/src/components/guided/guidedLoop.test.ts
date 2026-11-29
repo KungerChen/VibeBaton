@@ -483,8 +483,12 @@ describe('mounted four-stage loop', () => {
     child.run!.status = 'READY_FOR_FINAL_GATE';
     await unmount(); await mount();
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('signoff');
-    await click(button(label));
-    expect(container.textContent).toContain(target);
+    const targetBtn = findNode(container, (node, props) => node.nodeName === 'BUTTON' && props['data-mode'] === mode);
+    assert(targetBtn, `Expected time machine target for ${mode}`);
+    expect(targetBtn.textContent).toContain(mode === 'revert_revision' ? 'Previous revision result' : 'Original base before all revisions');
+    await click(targetBtn);
+    expect(container.textContent).toContain(target.slice(0, 7));
+    expect(findNode(container, (_node, props) => props.title === target)).toBeDefined();
     await click(button('Confirm rollback'));
     expect(server.calls.rollbackRun).toHaveBeenCalledWith('run-2', mode);
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('signoff');
@@ -508,7 +512,9 @@ describe('mounted four-stage loop', () => {
     expect(server.calls.finalizeRun).toHaveBeenCalledOnce();
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('signoff');
     await unmount(); await mount();
-    await click(button('Undo merged changes'));
+    const undoTarget = findNode(container, (node, props) => node.nodeName === 'BUTTON' && props['data-mode'] === 'undo');
+    assert(undoTarget, 'Expected time machine undo target');
+    await click(undoTarget);
     await click(button('Confirm rollback'));
     expect(server.calls.rollbackRun).toHaveBeenCalledWith('run-1', 'undo');
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('signoff');

@@ -1480,6 +1480,50 @@ export interface Messages {
       discard: string;
       kept(roles: string): string;
     };
+    timeMachine: {
+      title: string;
+      railAria: string;
+      kinds: {
+        original_base: string;
+        previous_revision: string;
+        pre_merge: string;
+        middle: string;
+        current: string;
+        child: string;
+      };
+      reasons: {
+        middle: string;
+        current: string;
+        newer: string;
+        merged: string;
+        not_settled: string;
+        base_moved: string;
+        read_only: string;
+        sha_missing: string;
+      };
+      previewTitle: string;
+      branch: string;
+      fromSha: string;
+      toSha: string;
+      dropped: string;
+      kept: string;
+      droppedMergeOnly: string;
+      keptBranchAndResult: string;
+      keptParentChain: string;
+      keptBaseCommit: string;
+      rfcTitle: string;
+      currentRfc: string;
+      targetRfc: string;
+      rfcLoading: string;
+      rfcIdentical: string;
+      rfcMissing: string;
+      rfcNoneForBase: string;
+      rfcSameRevision: string;
+      rfcError: string;
+      rfcTruncated: string;
+      onlyInCurrent: string;
+      onlyInTarget: string;
+    };
   };
   lab: {
     banner: string;
@@ -2524,6 +2568,50 @@ export const MESSAGES: Record<Locale, Messages> = {
         discard: 'Discard Lab lineup',
         kept: (roles) => `Kept current selection for unavailable roles: ${roles}.`,
       },
+      timeMachine: {
+        title: 'Lineage time machine',
+        railAria: 'Run lineage targets',
+        kinds: {
+          original_base: 'Original base before all revisions',
+          previous_revision: 'Previous revision result',
+          pre_merge: 'Base branch before merge',
+          middle: 'Earlier ancestor revision',
+          current: 'Current revision',
+          child: 'Newer child revision',
+        },
+        reasons: {
+          middle: 'Only the immediate parent revision or the original base can be restored directly.',
+          current: 'This is the revision currently shown.',
+          newer: 'This is a newer child revision.',
+          merged: 'Already merged; only undoing the merge on the base branch is available.',
+          not_settled: 'Wait until this run settles at Sign-Off or Paused before rolling back.',
+          base_moved: 'The base branch has new commits past this merge; automatic undo is disabled.',
+          read_only: 'This run is read-only and cannot be rolled back here.',
+          sha_missing: 'Commit SHA was not recorded for this target.',
+        },
+        previewTitle: 'Rollback preview',
+        branch: 'Branch to move',
+        fromSha: 'Current commit',
+        toSha: 'Restore to commit',
+        dropped: 'Dropped',
+        kept: 'Kept',
+        droppedMergeOnly: 'Merge commit on the base branch only',
+        keptBranchAndResult: 'Run branch and its result commit',
+        keptParentChain: 'Parent revision result and earlier commits',
+        keptBaseCommit: 'Original base commit',
+        rfcTitle: 'Blueprint comparison',
+        currentRfc: 'Current revision blueprint',
+        targetRfc: 'Target revision blueprint',
+        rfcLoading: 'Loading saved blueprint snapshots...',
+        rfcIdentical: 'Both revisions saved the same blueprint text.',
+        rfcMissing: 'No saved blueprint snapshot was found for this run.',
+        rfcNoneForBase: 'The original base predates this run chain and has no blueprint snapshot.',
+        rfcSameRevision: 'Undoing the merge keeps the same revision blueprint.',
+        rfcError: 'Could not load the blueprint snapshot.',
+        rfcTruncated: 'Snapshot truncated to the maximum preview size.',
+        onlyInCurrent: 'Lines only in current revision',
+        onlyInTarget: 'Lines only in target revision',
+      },
     },
     lab: {
       banner: 'Simulation & Recipe Lab - nothing here runs on or writes to your project',
@@ -3565,6 +3653,50 @@ export const MESSAGES: Record<Locale, Messages> = {
         waiting: '已准备来自工作流实验室的阵容，将在下一个蓝图中应用。',
         discard: '丢弃实验室阵容',
         kept: (roles) => `以下不可用角色保留了当前选择：${roles}。`,
+      },
+      timeMachine: {
+        title: '谱系时间机器',
+        railAria: '运行谱系回退目标',
+        kinds: {
+          original_base: '全部修订前的原始基线',
+          previous_revision: '上一版修订结果',
+          pre_merge: '合并前的基准分支',
+          middle: '更早的祖先修订',
+          current: '当前修订',
+          child: '更新的子修订',
+        },
+        reasons: {
+          middle: '仅支持直接回退到紧邻的上一版修订或最初的原始基线。',
+          current: '这是当前正在查看的修订。',
+          newer: '这是后续产生的新修订。',
+          merged: '改动已合并；此时只能撤销基准分支上的合并提交。',
+          not_settled: '请等待运行进入待验收或已暂停状态后再执行回退。',
+          base_moved: '基准分支已有更新的提交，自动撤销合并已停用。',
+          read_only: '此运行为只读状态，不能在此执行回退。',
+          sha_missing: '该目标未记录提交哈希，无法回退。',
+        },
+        previewTitle: '回退预览',
+        branch: '将移动的分支',
+        fromSha: '当前提交',
+        toSha: '恢复到提交',
+        dropped: '将被丢弃',
+        kept: '将被保留',
+        droppedMergeOnly: '仅丢弃基准分支上的合并提交',
+        keptBranchAndResult: '保留运行分支及其结果提交',
+        keptParentChain: '保留上一版修订结果及更早提交',
+        keptBaseCommit: '保留最初的原始基线提交',
+        rfcTitle: '蓝图快照对比',
+        currentRfc: '当前修订蓝图',
+        targetRfc: '目标修订蓝图',
+        rfcLoading: '正在加载已保存的蓝图快照...',
+        rfcIdentical: '两版修订保存的蓝图内容完全相同。',
+        rfcMissing: '未找到该运行保存的蓝图快照。',
+        rfcNoneForBase: '原始基线早于本条运行链，没有对应的蓝图快照。',
+        rfcSameRevision: '撤销合并仍处于同一版修订，蓝图无变化。',
+        rfcError: '无法读取蓝图快照。',
+        rfcTruncated: '快照超出预览上限，已截断显示。',
+        onlyInCurrent: '仅当前修订包含的行',
+        onlyInTarget: '仅目标修订包含的行',
       },
     },
     lab: {
