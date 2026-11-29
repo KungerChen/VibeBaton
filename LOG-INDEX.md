@@ -83,3 +83,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261129-rfc-studio-workbench-p4 | 2026-11-29 | 新 RFC 立项：Studio Workbench Phase 4（字号与状态色令牌、统一设置中心、术语透视镜、键盘/触屏/窄屏走查）；Phase 3 RFC 归档；`AGENTS.md` 索引更新 | [LOG.md](LOG.md#20261129-rfc-studio-workbench-p4) | RFC 已立项，未施工，未提交
 20261129-stage0-p4-rfc-merge | 2026-11-29 | 阶段 0：提交 Phase 4 RFC 换代与 Phase 3 RFC 归档，本地快进合入 `main`/`dev` 作为 Phase 4 干净起点 | [LOG.md](LOG.md#20261129-stage0-p4-rfc-merge) | 已本地合并，未推送，待用户终验
 20261129-p4-m1-tokens | 2026-11-29 | Phase 4 里程碑 1：五级字号与三级字重令牌、五种专有状态色与中性主按钮、每阶段单一主按钮及全仓源码/对比度守卫 | [LOG.md](LOG.md#20261129-p4-m1-tokens) | 已本地合并，未推送，待用户终验
+20261129-p4-m2-settings-centre | 2026-11-29 | Phase 4 里程碑 2：五分区设置中心（`#/settings/<section>` 刷新保持）、诚实作用域徽章、单浮层互斥、只读环境变量状态与 `POST /api/notifications/test` | [LOG.md](LOG.md#20261129-p4-m2-settings-centre) | 已本地合并，未推送，待用户终验

@@ -1376,3 +1376,22 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 隔离浏览器实测（临时演示仓 `m1_final`、`serve_isolated.py`、`stub_cli.py`、无头 Chrome，浅色/深色 × 中英双语）：逐节点审计 `getComputedStyle` 确认全屏可见文字均在 `{11, 12, 13, 15, 20}px` 与 `{400, 500, 600}` 字重内、三阶段均恰好 1 个中性墨色主按钮、含门禁回执运行准确亮绿且零门禁运行全页零绿色，控制台 0 报错；截图 6 张存于 `D:\Projects\VibeBaton-evidence\phase4\m1\`。
 - 未验证：375px 窄屏与触屏模拟走查归属里程碑 4 统一实测；按约定暂未推送远端。
 - 交付：回退标签 `pre-p4-m1-20261129` 指向合并前的 `main`（`42a33fb`）；快进更新本地 `main` 与 `dev`，`promote-seed` 同步 `.bootstrap-runner`。
+
+
+<a id="20261129-p4-m2-settings-centre"></a>
+### [20261129-p4-m2-settings-centre] Phase 4 里程碑 2：统一设置中心（`#/settings/<section>`）、诚实作用域徽章、单浮层协调与通知通道测试接口
+
+- **模型接力分工**：
+  - `L1 架构规划`：`claude_sub:claude-fable-5-2@medium`（输出设置中心五分区迁移清单、哈希路由与单浮层协调规格）
+  - `L3 批量执行（红灯先行）`：`dsh_opencode` 回退 `agy_sub:gemini-4-hydrogen@high`（编写 `tests/test_notifications_test_api.py` 与 `web/src/components/settings/movedControlsInventory.test.ts` 并确认初始红灯）
+  - `L2 核心执行 / 微编排`：`codex_sub:gpt-6.2-sol@max`（后端 `POST /api/notifications/test` 与零密钥泄露回归测试）、`codex_sub:gpt-6.2-astra@xhigh`（前端五分区设置中心、顶栏瘦身、发车卡仅保留当次运行项、`overlay.ts` 单浮层排他协调）
+  - `L1 里程碑盲审`：`claude_sub:claude-opus-5-5@medium`（只读盲审 + 修复 B1/B2 后复审 `PASS`）
+- **核心改动与设计记录**：
+  - **后端通知测试（`AC 7`）**：新增唯一后端路由 `POST /api/notifications/test`（`src/vibebaton/web_server.py`），逐通道返回固定白名单状态码与原因码，绝不透传 Webhook URL、掩码或异常文本；全部通道被跳过（如 `configured: false` 且 `channels` 非空）时前端仍逐条展示跳过原因。
+  - **诚实作用域标签（`AC 4`）**：`#/settings/project` 中写入仓库 `.baton/baton.toml` 的预算档位与角色默认标 `Project default` / `项目默认`；写入本机 `~/.vibebaton/`（`lineup_profiles.json`、`custom_pricing.json`）的已保存阵容、「下次自动组队」（`panel_auto_team`）与自定义价格按实际落盘位置诚实标 `This device only` / `仅此设备`（不改动后端存储路径，符合 RFC 约束）。
+  - **API 密钥只读展示（`AC 7` / Non-Goals）**：按现行 RFC 要求撤除 `GuidedSetupStep` 旧密码框与密钥写入表单，与 `#/settings/providers` 共用 `ProviderTools` 组件，仅展示环境变量名及只读 `Set` / `Not set` 状态与 CLI 诊断检查。
+  - **发车卡与蓝图草稿保持（`AC 6`）**：`GuidedLaunchBar` 仅保留本次运行项（团队、精简流程、专家小组手配/恢复），项目预算改为只读摘要并链向 `#/settings/project`；缺工具阻塞发车链向 `#/settings/providers`，关闭设置后原蓝图草稿原封保留。
+- **验证门禁与证据**：
+  - 变异抽检：后端泄露 URL 变异、`overlay.ts` 单浮层变异、`Notifications.tsx` 通道白名单变异均触发对应单测红灯（`exit=1`）。
+  - 串行门禁：`python -m unittest discover -s tests`（1,171 passed, 6 skipped）、`npm --prefix web test`（96 files / 1,162 passed）、`npm --prefix web run typecheck`（0 errors）、`npm --prefix web run build`（通过）。
+  - 隔离真浏览器实测：无头 Chrome 跑通 `m2_browser.mjs`（含刷新保持 `#/settings/project`、旧 `localStorage` 键继承、单浮层互斥、失败 Webhook 零泄露及草稿保持），6 张双语浅深色截图存于 `D:\Projects\VibeBaton-evidence\phase4\m2\`。
