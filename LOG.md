@@ -1273,3 +1273,25 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 隔离浏览器实测（临时演示仓 `m3`、`serve_isolated.py`、`stub_cli.py`、全新无头 Chrome，中英双语）：完整走通首轮发车→提出修改→二轮修订发车→时间机器预览 `revert_revision` 双栏蓝图差异（含中文截图）→确认 `abandon_all` 回退并核验运行分支 Git SHA 恢复至初始基线→继续运行并合并后通过时间机器预览确认 `undo` 撤销合并并核验 `main` 分支 Git SHA 恢复至合并前提交，控制台 0 报错；截图 4 张存于 `D:\Projects\VibeBaton-evidence\phase3\m3\`。
 - 未验证：按约定暂未推送远端。
 - 交付：回退标签 `pre-p3-m3-20261129` 指向合并前的 `main`（`1f3b54a`）；快进更新本地 `main` 与 `dev`，`promote-seed` 同步 `.bootstrap-runner`。
+
+
+## 20261129-p3-m4-inbox-and-swimlanes
+
+- 时间：2026-11-29（本机时间）。目标及授权：现行 RFC《Studio Workbench, Phase 3》里程碑 4（决策收件箱与模型接力泳道），对应验收标准 10、11。
+- 四厂商异构跨模型接力分工：
+  - `L1` 契约预检：**Claude Fable 5.2（`medium`）** 产出 M4 后端 `/api/inbox`、`/api/runs/{id}/relay-timeline` 契约与组件职责边界。
+  - `L3` 先红单测与双语文案：首调 DSH 超时后自动切换备选 **Gemini 4 Hydrogen（`high`）** 完成 `messages.ts`（`guided.inbox`、`guided.swimlanes` 及 `guided.dock` 第 4 标签双语文案）与先红单测 `tests/test_inbox_and_relay_api.py`、`DecisionInbox.test.ts`、`RelaySwimlanes.test.ts`（`i18n.test.ts` 14 项全绿，前后端新单测按预期先红）。
+  - `L2` 核心实现：**OpenAI Codex · GPT-6.2 Sol（`max`）** 实现 `report.derive_inbox`、`evidence.derive_relay_timeline`、`GET /api/inbox`、`GET /api/runs/{id}/relay-timeline`、`DecisionInbox.tsx/.css`、`RelaySwimlanes.tsx/.css`、`BottomDock.tsx` 第 4 标签 `Relay` 及 `HeaderBar.tsx` / `App.tsx` 顶栏收件箱接线。
+  - `L1` 里程碑独立盲审：**Claude Opus 5.5（`medium`）** 只读独立盲审通过。
+  - `L0` 核验与本地合入：**Gemini 4 Carbon（`medium`）** 逐行复核 diff、执行 3 处关键不变量变异抽检、跑全量串行四门禁与仓库外隔离无头 Chrome 端到端实测。
+- 改动：
+  - `src/vibebaton/report.py`、`src/vibebaton/web_server.py`、`web/src/api/client.ts`：新增 `derive_inbox` 与 `GET /api/inbox`，从最近 20 次运行推导 5 类待处理事项（`waiting_human`、`ready_for_final_gate`、`failed`、`paused`、`long_cooldown`），排除 `SUPERSEDED`/`COMPLETED`/`PENDING` 与已过期冷却，运行推进后条目自动消失。
+  - `src/vibebaton/evidence.py`、`src/vibebaton/web_server.py`：在 `_invocations` 配对记录 `completed_at`（保持 `_side` 与 `derive_handoffs` 输出不变），新增 `derive_relay_timeline` 与 `GET /api/runs/{run_id}/relay-timeline`（调用 `store.get_events(run_id, limit=-1)` 覆盖超过 200 条事件的全量历史调用，未配对调用标记 `open: true`）。
+  - `web/src/components/guided/{DecisionInbox.tsx,DecisionInbox.css}`、`web/src/components/HeaderBar.tsx`、`web/src/App.tsx`：顶栏挂载纯导航 `DecisionInbox`（不含任何批准/拒绝/合并动作按钮），替换工作台 `AttentionBanner` 挂载（保留桌面通知、提示音与标题闪烁，组件文件留至里程碑 5 统一移除）；查看运行 A 时运行 B 产生待决策仅更新角标，不自动展开浮层、不抢焦点、不切走当前运行。
+  - `web/src/components/guided/{RelaySwimlanes.tsx,RelaySwimlanes.css,BottomDock.tsx,GuidedWorkbench.tsx}`：`BottomDock` 新增第 4 个标签页 `Relay / 接力泳道`（默认仍收起在时间线），按模型分泳道渲染全部调用条，并对 `open: true` 调用行内显式标注「未记录结束时间 / End not recorded」。
+- 验证（已验证，对应 AC 10、11）：
+  - 变异抽检：临时篡改 `report.py`（将收件箱 `signoff` 阶段路由误改为 `build`）、`web_server.py`（将 `/relay-timeline` 改为 `limit=200`）与 `RelaySwimlanes.tsx`（隐藏 `openEnded` 行内可见文字），对应单测均立即捕获失败（退出码 `1`）。
+  - 全量四门禁：Python 全量 1,161 项通过（跳过 6 项）；前端 `vitest` 95 文件 1,149 项通过；`tsc --noEmit` 零报错；生产 `npm run build` 成功。
+  - 隔离浏览器实测（临时演示仓 `m4`、`serve_isolated.py`、`stub_cli.py`、全新无头 Chrome，中英双语）：只读查看已合并运行 A 时后台启动带 `stub:ask-human` 的运行 B，验证页面留在运行 A、收件箱浮层保持关闭且角标增至 `1`；中英双语展开浮层核验运行短 ID、目标位置与无审批按钮，点击条目跳至 `#/run/<runB>/build`；展开底坞第 4 标签 `Relay / 接力泳道` 核验模型泳道渲染，控制台 0 报错；截图 4 张存于 `D:\Projects\VibeBaton-evidence\phase3\m4\`。
+- 未验证：按约定暂未推送远端。
+- 交付：回退标签 `pre-p3-m4-20261129` 指向合并前的 `main`（`bd0bf07`）；快进更新本地 `main` 与 `dev`，`promote-seed` 同步 `.bootstrap-runner`。
