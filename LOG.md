@@ -1230,3 +1230,25 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 隔离浏览器实测（临时演示仓 `m1`、`serve_isolated.py`、扩展替身 `stub_cli.py`、全新无头 Chrome，中英双语）：核验发车确认默认展开绑定表、模型提议未确认前不计通过、人工点击确认后生效转绿、未引用文件归入运行级改动文件、点击文件打开对应任务抽屉、勾选未通过条件预填返工备注、以及无门禁运行的横幅与战报中英文诚实总结，控制台 0 报错；截图 7 张存于 `D:\Projects\VibeBaton-evidence\phase3\m1\`。
 - 未验证：未对付费真实大模型跑在线绑定提议调用；按约定暂未推送远端。
 - 交付：回退标签 `pre-p3-m1-20261129` 指向合并前的 `main`（`fb7060f`）；快进更新本地 `main` 与 `dev`，`promote-seed` 同步 `.bootstrap-runner`。
+
+
+## 20261129-p3-m2-routes-and-lab
+
+- 时间：2026-11-29（本机时间）。目标及授权：现行 RFC《Studio Workbench, Phase 3》里程碑 2（哈希路由、工作流实验室 Lab 隔离、项目默认配置与阵容发车桥），对应验收标准 5、6、7、8。
+- 四厂商异构跨模型接力分工：
+  - `L1` 契约预检：**Claude Fable 5.2（`medium`）** 产出 M2 模块布局、路由同步矩阵与 21 组红转绿清单。
+  - `L3` 先红单测与双语文案：首调 DSH 因上游响应拥塞触发超时后，自动切换备选 **Gemini 4 Hydrogen（`high`）** 分三批完成 `messages.ts` 双语键位、8 个新单测文件与 8 个旧壳层单测对齐（`i18n.test.ts` 14 项全绿，新断言按预期先红）。
+  - `L2` 实现与补强：**OpenAI Codex · GPT-6.2 Astra（`xhigh`）** 实现哈希路由、隔离 `LabHost` / `useLabState`、`ProjectDefaultsModal`、案例导出与阵容发车桥，并修复盲审发现的后退归一化问题。
+  - `L1` 里程碑独立盲审：**Claude Opus 5.5（`medium`）** 两轮只读盲审。初审抓出 1 项阻塞问题（`B1`：活跃运行期间点击浏览器后退回到 `#/blueprint` 时未使用 `replace`，会抹掉前进历史并形成后退死循环）及 1 项测试增强建议；`Codex · GPT-6.2 Astra` 修复并补齐回归单测后，二次盲审结果为 **PASS**。
+  - `L0` 核验与本地合入：**Gemini 4 Carbon（`medium`）** 逐行通读 diff、执行 3 处关键不变量变异抽检、跑全量四门禁与仓库外隔离无头 Chrome 端到端实测。
+- 改动：
+  - `web/src/lib/hashRoute.ts`、`web/src/App.tsx`、`web/src/components/HeaderBar.tsx`：新增 `#/blueprint`、`#/run/<id>/build`、`#/run/<id>/signoff`、`#/lab` 及 `#recipe=...` 哈希路由解析与同步；移除旧 `Guided | Pro` 模式切换入口，改为顶栏右侧次级入口「工作流实验室 / Workflow Lab」与实验室内的「返回工作台」入口；无服务端 `demo` 空哈希自动替换进入 `#/lab`。
+  - `web/src/components/lab/{LabHost.tsx,LabHost.css,useLabState.ts,labLineup.ts}`、`LeftSidebar.tsx`、`RightInspector.tsx`、`inspector/GraphEditor.tsx`：抽离只读工作流实验室，静态导入闭包与 props 完全不含 `runStore`、`LiveRunPanel`、`ExportCaseModal` 及任何 `guided/*` 模块；顶部常驻不可关闭隔离横幅；摘除侧栏预算单选与节点编辑器热重载保存控件；隐藏时停止快捷键、轮播与弹窗且保留画布草图。
+  - `web/src/components/guided/ProjectDefaultsModal.tsx`、`ContextDrawer.tsx`、`transfer/ExportCaseModal.tsx`：工作台新增「项目默认配置」弹窗（预算档位与角色默认提供方/模型，每个控件显式标注「项目默认 / Project default」，保存后同步刷新发车确认预算展示）；施工总览抽屉接入真实运行脱敏案例导出（隐藏回放器预览入口以防数据反向流入实验室）。
+  - `web/src/components/guided/labLineupBridge.ts`、`GuidedBrainstormStep.tsx`、`GuidedWorkbench.tsx`：实现「用这套阵容去工作台发车」单向桥，仅提取 `{roles, model_overrides, mode}`（零拓扑节点与连线），经模型目录归一化后只写入当前引导会话并标注「仅用于本次运行」；按约定保留 `studioMode.ts`、`LiveRunPanel.tsx` 与旧回退三按钮至里程碑 5 终验后再移除。
+- 验证（已验证，对应 AC 5、6、7、8）：
+  - 变异抽检：临时篡改 `hashRoute.ts`（破坏 `#recipe=` 保留）、`labLineup.ts`（泄露图拓扑字段）与 `GuidedWorkbench.tsx`（移除 `prevShownRunId === shownRunId` 的 `replace` 保护），对应单测均立即捕获失败（退出码 `1`）。
+  - 全量四门禁：Python 全量 1,146 项通过（跳过 6 项）；前端 `vitest` 91 文件 1,120 项通过；`tsc --noEmit` 零报错；生产 `npm run build` 成功。
+  - 隔离浏览器实测（临时演示仓 `m2`、`serve_isolated.py`、`stub_cli.py`、全新无头 Chrome，中英双语）：核验项目默认配置修改生效、活跃施工运行（`WAITING_HUMAN`）期间进入实验室操作预设/节点/回放后演示仓 `git status --short` 与 `.baton/baton.toml` 字节级零变化、浏览器后退/前进与 `#/run/<id>/signoff` 刷新深链恢复、实验室阵容一键带回蓝图且不改 `baton.toml`、以及未知运行路由恢复提示，控制台 0 报错；截图 6 张存于 `D:\Projects\VibeBaton-evidence\phase3\m2\`。
+- 未验证：按约定暂未推送远端。
+- 交付：回退标签 `pre-p3-m2-20261129` 指向合并前的 `main`（`abe0b28`）；快进更新本地 `main` 与 `dev`，`promote-seed` 同步 `.bootstrap-runner`。
