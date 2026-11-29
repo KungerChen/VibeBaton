@@ -71,3 +71,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261129-rfc-studio-workbench-p3 | 2026-11-29 | 新 RFC 立项：Studio Workbench Phase 3（已确认的验收条件绑定、哈希路由与 Lab 隔离、谱系时间机器、决策收件箱与接力泳道、最后删除旧壳）；Phase 2 RFC 归档；`AGENTS.md` 索引更新 | [LOG.md](LOG.md#20261129-rfc-studio-workbench-p3) | RFC 已立项，未施工，未提交
 
 20261129-rfc-p3-empty-gate-summary | 2026-11-29 | 现行 RFC（Phase 3）把空门禁的运行总结收进里程碑 1（新增验收标准 14，共 15 条）；不拆期；工期粗估 3 到 4 天；提交换代文档 | [LOG.md](LOG.md#20261129-rfc-p3-empty-gate-summary) | 已提交在分支，未合并未推送
+20261129-stage0-panel-switch-and-p3-rfc-merge | 2026-11-29 | 阶段 0：异构盲审修复专家自动组队开关遗留改动（三级回退、全链路目录归一化、就绪探测），连同 Phase 3 RFC 换代本地合入 `main`/`dev` 并同步运行副本 | [LOG.md](LOG.md#20261129-stage0-panel-switch-and-p3-rfc-merge) | 已本地合并，未推送，待用户终验

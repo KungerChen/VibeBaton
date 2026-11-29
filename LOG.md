@@ -1191,3 +1191,19 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - 验证：改后的 `.baton/00_RFC.md` 经 `rfc_checker.check_rfc_readiness` 评分 100，`safe_for_overnight` 为真，无缺失章节，无警告，取到四条验证命令；`evidence.acceptance_criteria` 解析出 15 条；`tests.test_rfc_checker` 与 `tests.test_desktop_app` 共 46 项通过。
 - 提交：在当前分支 `feat/panel-auto-team-switch` 上只提交 `.baton/00_RFC.md`、`docs/RFC_STUDIO_WORKBENCH_P2.md`、`AGENTS.md`、`LOG.md`、`LOG-INDEX.md`。`LOG.md` 和 `LOG-INDEX.md` 是整文件提交，所以 `20261129-panel-auto-team-switch` 那一条记录也随之进了提交；它描述的代码改动仍留在工作区，没有提交。
 - 状态：RFC 已立项并提交，未合并未推送，Phase 3 未施工。
+
+## 20261129-stage0-panel-switch-and-p3-rfc-merge
+
+- 时间：2026-11-29（本机时间）。目标及授权：用户批准四厂商异构跨模型工作流与六步自检闭环后启动阶段 0——复核修复 `feat/panel-auto-team-switch` 遗留改动，连同 Phase 3 正式 RFC 换代提交（`8d42391`）一并本地合入 `main`/`dev` 并更新 `.bootstrap-runner`（暂不推送远端）。
+- 异构跨模型分工：
+  - `L1` 初审与复审：**Claude Opus 5.5（`medium`）** 只读盲审。初审抓出 4 项阻塞缺陷（CLI 关闭自动组队未读 `last_used.panelists`、保存与恢复专家未走 `model_catalog.normalize_spec_string` 归一化、恢复时未校验当前面板成员 ID 与就绪供应方、CLI 自动组队未过滤未就绪供应方）；二次盲审结果为 **PASS**。
+  - `L2` 修复与先红后绿：**OpenAI Codex · GPT-6.2 Sol（`max`）** 先补红测确认失败（Python 6 失败 5 错误、Vitest 9 失败），再完成修复并通过全部单测。
+  - `L0` 核验与交付：**Gemini 4 Carbon（`medium`）** 逐行复核 diff、执行变异抽检、全量四门禁与隔离无头 Chrome 双语实测后本地合入。
+- 改动：
+  - 交付完整的专家小组自动组队开关与阵容持久化（`prompts/panel_specialist.md`、`src/vibebaton/config.py`、`src/vibebaton/panel.py`、`src/vibebaton/cli.py`、`src/vibebaton/engine.py`、`src/vibebaton/web_server.py`、`web/src/api/client.ts`、`web/src/components/guided/GuidedLaunchBar.tsx`、`web/src/components/guided/GuidedBrainstormStep.tsx`、`web/src/i18n/messages.ts`），新增及扩充 `tests/test_panel_auto_team_switch.py`（11 项）与 `GuidedLaunchBar.test.ts`（46 项）。
+- 验证（已验证）：
+  - 变异抽检：临时破坏 `web_server.py` 的专家归一化与 `panel.py` 的 `last_used_panelists` 回退，单测均捕获失败（退出码 `1`），恢复后通过。
+  - 全量四门禁：Python `unittest discover -s tests` 1,110 项通过（跳过 6 项）；前端 `vitest` 83 文件 1,067 项通过；`tsc --noEmit` 通过；`npm run build` 成功。
+  - 隔离浏览器实测（临时演示仓 `s0`、`serve_isolated.py`、`stub_cli.py`、全新无头 Chrome profile，中英双语）：自动组队开关、手配后保存提醒、方案保存、恢复推荐后一键恢复上次手配专家及中文「下次自动组队」「事实与严谨性」均核验无误，控制台 0 报错；截图 4 张存于 `D:\Projects\VibeBaton-evidence\phase3\stage0\`。
+- 未验证：真实模型下的 CLI `--mode panel --no-auto-panel` 未跑付费调用；按约定暂未 `git push` 远端。
+- 交付：回退标签 `pre-stage0-20261129` 指向原 `main`（`2d13c13`）；快进更新本地 `main` 与 `dev`，`promote-seed` 同步 `.bootstrap-runner`。
