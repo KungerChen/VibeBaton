@@ -74,3 +74,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261129-stage0-panel-switch-and-p3-rfc-merge | 2026-11-29 | 阶段 0：异构盲审修复专家自动组队开关遗留改动（三级回退、全链路目录归一化、就绪探测），连同 Phase 3 RFC 换代本地合入 `main`/`dev` 并同步运行副本 | [LOG.md](LOG.md#20261129-stage0-panel-switch-and-p3-rfc-merge) | 已本地合并，未推送，待用户终验
 20261129-p3-m1-criterion-bindings | 2026-11-29 | Phase 3 里程碑 1：已确认的验收条件绑定（发车默认展开确认、模型提议待确认、已绑定未运行态、勾选返工预填、文件反查任务）与无门禁双语诚实运行总结 | [LOG.md](LOG.md#20261129-p3-m1-criterion-bindings) | 已本地合并，未推送，待用户终验
 20261129-p3-m2-routes-and-lab | 2026-11-29 | Phase 3 里程碑 2：哈希路由（含 `#recipe=` 离线分享与后退/前进恢复）、工作流实验室只读隔离、项目默认配置弹窗与单向阵容发车桥 | [LOG.md](LOG.md#20261129-p3-m2-routes-and-lab) | 已本地合并，未推送，待用户终验
+20261129-p3-m3-lineage-time-machine | 2026-11-29 | Phase 3 里程碑 3：谱系时间机器（目标映射与行内禁用原因、回退预览、双栏不可变蓝图快照对比及单一确认回退） | [LOG.md](LOG.md#20261129-p3-m3-lineage-time-machine) | 已本地合并，未推送，待用户终验

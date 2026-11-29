@@ -1252,3 +1252,24 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 隔离浏览器实测（临时演示仓 `m2`、`serve_isolated.py`、`stub_cli.py`、全新无头 Chrome，中英双语）：核验项目默认配置修改生效、活跃施工运行（`WAITING_HUMAN`）期间进入实验室操作预设/节点/回放后演示仓 `git status --short` 与 `.baton/baton.toml` 字节级零变化、浏览器后退/前进与 `#/run/<id>/signoff` 刷新深链恢复、实验室阵容一键带回蓝图且不改 `baton.toml`、以及未知运行路由恢复提示，控制台 0 报错；截图 6 张存于 `D:\Projects\VibeBaton-evidence\phase3\m2\`。
 - 未验证：按约定暂未推送远端。
 - 交付：回退标签 `pre-p3-m2-20261129` 指向合并前的 `main`（`abe0b28`）；快进更新本地 `main` 与 `dev`，`promote-seed` 同步 `.bootstrap-runner`。
+
+
+## 20261129-p3-m3-lineage-time-machine
+
+- 时间：2026-11-29（本机时间）。目标及授权：现行 RFC《Studio Workbench, Phase 3》里程碑 3（谱系时间机器与不可变运行蓝图快照对比），对应验收标准 9。
+- 四厂商异构跨模型接力分工：
+  - `L1` 契约预检：**Claude Fable 5.2（`medium`）** 产出 M3 后端 `/rfc` 路由契约、`lineageTargets` 映射表与测试清单。
+  - `L3` 先红单测与双语文案：首调 DSH 超时后自动切换备选 **Gemini 4 Hydrogen（`high`）** 完成 `messages.ts` `guided.timeMachine` 双语文案、`tests/test_lineage_rfc_api.py`、`lineageTargets.test.ts` 与 `LineageTimeMachine.test.ts`（`i18n.test.ts` 14 项全绿，新单测按预期先红）。
+  - `L2` 核心实现：**OpenAI Codex · GPT-6.2 Sol（`max`）** 实现后端 `read_rfc_snapshot` 与 `GET /api/runs/{id}/rfc`、前端 `lineageTargets.ts`、`LineageTimeMachine.tsx/.css`、`GuidedSignOffPanel.tsx` 与 `GuidedWorkbench.tsx` 接线，并更新 `docs/guided2/lineage_contract.md`。
+  - `L1` 里程碑独立盲审：**Claude Opus 5.5（`medium`）** 首轮只读盲审即 **PASS**（零阻塞缺陷），并据此清理了契约文档末尾临时施工备注。
+  - `L0` 核验与本地合入：**Gemini 4 Carbon（`medium`）** 逐行通读 diff、执行 3 处关键不变量变异抽检、跑全量串行四门禁与仓库外隔离无头 Chrome 端到端实测。
+- 改动：
+  - `src/vibebaton/evidence.py`、`src/vibebaton/web_server.py`、`web/src/api/client.ts`、`docs/guided2/lineage_contract.md`：新增 `read_rfc_snapshot`（上限 `ARTIFACT_MAX_BYTES = 200,000` 字节，如实报告 `truncated` 与原始 `bytes`）与 `GET /api/runs/{run_id}/rfc`，仅读取运行创建时固化的不可变快照（`rfc_snapshot_path` 或 `.baton/runs/<id>/00_RFC.md`），绝不回退到现行 `00_RFC.md` 亦不读取查询参数。
+  - `web/src/components/guided/{lineageTargets.ts,LineageTimeMachine.tsx,LineageTimeMachine.css}`：顶部保留 `<LineageSummary />`，将谱系链映射为可选择回退目标（`original_base -> abandon_all`、`previous_revision -> revert_revision`、`pre_merge -> undo`），中间祖先、当前修订、子修订、已合并或基线前移等不可恢复目标显式禁用并在按钮旁展示原因文案；点选目标后展示分支、起止提交（悬停显示完整 40 位 SHA）、保留/丢弃修订及双栏不可变蓝图差异预览，仅保留单一「确认回退」入口。
+  - `web/src/components/guided/{GuidedSignOffPanel.tsx,GuidedWorkbench.tsx,guidedLoop.test.ts}`：工作台签收页接入 `rollbackUi="time_machine"` 并复用确认前谱系新鲜度重检与 `MERGE_NOT_HEAD` 提示；默认 `rollbackUi="buttons"` 分支按约定保留至里程碑 5 放行旅程全部实测通过后再移除。
+- 验证（已验证，对应 AC 9）：
+  - 变异抽检：临时篡改 `web_server.py`（使 `/rfc` 回退读取现行 `rfc_path`）、`lineageTargets.ts`（放开中间祖先 `middle` 为可选）与 `LineageTimeMachine.tsx`（隐藏禁用原因行内文字），对应单测均立即捕获失败（退出码 `1`）。
+  - 全量四门禁：Python 全量 1,152 项通过（跳过 6 项）；前端 `vitest` 93 文件 1,136 项通过；`tsc --noEmit` 零报错；生产 `npm run build` 成功。
+  - 隔离浏览器实测（临时演示仓 `m3`、`serve_isolated.py`、`stub_cli.py`、全新无头 Chrome，中英双语）：完整走通首轮发车→提出修改→二轮修订发车→时间机器预览 `revert_revision` 双栏蓝图差异（含中文截图）→确认 `abandon_all` 回退并核验运行分支 Git SHA 恢复至初始基线→继续运行并合并后通过时间机器预览确认 `undo` 撤销合并并核验 `main` 分支 Git SHA 恢复至合并前提交，控制台 0 报错；截图 4 张存于 `D:\Projects\VibeBaton-evidence\phase3\m3\`。
+- 未验证：按约定暂未推送远端。
+- 交付：回退标签 `pre-p3-m3-20261129` 指向合并前的 `main`（`1f3b54a`）；快进更新本地 `main` 与 `dev`，`promote-seed` 同步 `.bootstrap-runner`。
