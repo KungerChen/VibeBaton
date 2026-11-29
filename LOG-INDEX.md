@@ -61,3 +61,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261128-node-cost-and-custom-team-push | 2026-11-28 | 用户同意后把本地 `main`、`dev`（节点成本与签收摘要、自选专家小组）和两个回退标签推送到远端；没有代码改动 | [LOG.md](LOG.md#20261128-node-cost-and-custom-team-push) | 已推送，待用户验收
 
 20261129-p1-p2-accepted-and-docs-sync | 2026-11-29 | 用户确认 Phase 1 与 Phase 2 验收通过并拍板 Phase 3 前置决策（证据矩阵「模型提议 + 人确认」、命令行自动组队开关默认开、核实假设 3 与 4）；专家中文名改为「事实与严谨性」，同步更新 README、教程与方案书标准 3。仅在分支上提交 | [LOG.md](LOG.md#20261129-p1-p2-accepted-and-docs-sync) | 已自测，未合并未推送
+
+20261129-p1-p2-accepted-delivery | 2026-11-29 | 交付 Phase 1/2 验收落账、文档同步、专家中文名更新与定稿 SPEC（证据矩阵绑定与自动组队开关）：快进合并到 `main`，同步 `dev` 并推送 | [LOG.md](LOG.md#20261129-p1-p2-accepted-delivery) | 已合并并推送

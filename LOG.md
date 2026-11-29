@@ -1115,3 +1115,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - `docs/STUDIO_MASTER_PLAN.md`：更新标准 3、12.3 节假设 3/4 核实结论与 13 节第 1 项拍板状态。
   - `LOG-INDEX.md`：将 Phase 1 与 Phase 2 条目标记为「用户已验收（2026-11-29）」。
 - 验证：前端 `vitest`（83 个文件、1058 项通过）、`tsc --noEmit`（通过）、`npm run build`（成功）；Python `tests.test_desktop_app`（14 项通过）。已在分支 `docs/p1-p2-accepted-and-docs-sync` 上提交，未合并未推送。
+
+
+## 20261129-p1-p2-accepted-delivery
+
+- 时间：2026-11-29（本机时间）。目标及授权：用户定稿 `docs/SPEC_EVIDENCE_BINDING_AND_CLI_PANEL.md`（补充「每次手配后提醒保存配置」）并授权合并推送当前分支 `docs/p1-p2-accepted-and-docs-sync`。
+- 改动：
+  - 新增 `docs/SPEC_EVIDENCE_BINDING_AND_CLI_PANEL.md`（定稿：证据矩阵「模型提议 + 人确认」且发车确认区默认展开；专家小组自动组队开关默认开、本次手配优先、关闭后下次沿用上次手配、手配后提醒保存并支持一键恢复）。
+- 交付：回退标签 `pre-p1-p2-accepted-20261129` 指向合并前的 `main`（`845a1c3`）；将 `docs/p1-p2-accepted-and-docs-sync` 快进合并到 `main`，同步 `dev`，推送 `main`、`dev` 与回退标签。
+- 验证：上一条 `6af3895` 已验证前端 `vitest`（83 文件、1058 项）、`tsc --noEmit`、`npm run build` 和 Python `tests.test_desktop_app`（14 项）全部通过；本条只新增 Markdown 规范与日志，无代码改动。
