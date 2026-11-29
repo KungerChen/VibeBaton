@@ -22,10 +22,12 @@ export function HeaderBar({
   liveViewActive = false,
   onOpenGuide,
   inLab,
+  inbox,
   onOpenLab,
   onBackToWorkbench,
   onOpenProjectDefaults,
   onOpenGlossary,
+  onEnableDesktopAlerts,
 }: HeaderBarStudioProps) {
   const { locale, setLocale, messages } = useI18n();
   const {
@@ -92,6 +94,7 @@ export function HeaderBar({
       )}
 
       <div className="header-bar__right" data-tour-id="header-controls">
+        {!inLab && inbox}
         {inLab && onBackToWorkbench && (
           <>
             <Button variant="default" size="sm" className="header-bar__back-workbench" onClick={onBackToWorkbench}>
@@ -203,6 +206,11 @@ export function HeaderBar({
                 <Volume2 size={13} aria-hidden="true" />
                 <span>{messages.header.soundPreview}</span>
               </Button>
+              {!inLab && onEnableDesktopAlerts && (
+                <Button variant="outline" size="sm" onClick={onEnableDesktopAlerts}>
+                  {messages.attention.enableDesktopAlerts}
+                </Button>
+              )}
             </div>
           )}
         </div>

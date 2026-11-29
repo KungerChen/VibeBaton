@@ -1,16 +1,34 @@
-import { act, createElement } from 'react';
+import { act, createElement, isValidElement, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, test, vi } from 'vitest';
+import { assert, describe, expect, test, vi } from 'vitest';
+import App from '../App';
 import appSource from '../App.tsx?raw';
+import type { InboxItem } from '../api/client';
 import { MESSAGES } from '../i18n/messages';
-import type { AttentionCategory, RunAttentionState } from '../types/graph';
+import { createRunStore, type RunStore } from '../state/runStore';
+import type { AttentionCategory, LiveRunSnapshot, RunAttentionState } from '../types/graph';
 import {
   AttentionBanner,
   attentionActionsFor,
   attentionBadgeLabel,
   type AttentionBannerProps,
 } from './AttentionBanner';
+import { DecisionInbox } from './guided/DecisionInbox';
+import { HeaderBar } from './HeaderBar';
+import type { HeaderBarProps } from './types';
+
+vi.mock('./guided', async (importOriginal) => ({
+  DecisionInbox: (await importOriginal<typeof import('./guided')>()).DecisionInbox,
+  GuidedWorkbench: () => null,
+  GlossaryDrawer: () => null,
+  ProjectDefaultsModal: () => null,
+}));
+vi.mock('./HeaderBar', () => ({ HeaderBar: vi.fn((_props: HeaderBarProps) => null) }));
+vi.mock('../state/runStore', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../state/runStore')>();
+  return { ...original, createRunStore: vi.fn(original.createRunStore) };
+});
 
 const RUN_ID = 'run-20261121-044454-3b1845';
 
@@ -319,13 +337,107 @@ describe('AttentionBanner', () => {
     }
   });
 
-  test('is wired in App for the workbench only and opens BattleReportModal directly without switching to Pro', () => {
-    expect(appSource).toContain('className="guided-app__attention">{attentionBanner}');
-    expect(appSource).not.toContain("studioMode === 'pro' ? attentionBanner : null");
-    expect(appSource).not.toContain("onStudioModeChange('pro')");
-    expect(appSource).toContain('useBattleReport');
-    expect(appSource).toContain('BattleReportModal');
+});
+
+describe('App decision inbox', () => {
+  test('replaces the workbench banner and preserves desktop notifications, sound and title blinking', () => {
+    expect(appSource).toContain('<DecisionInbox');
+    expect(appSource).not.toContain('<AttentionBanner');
+    expect(appSource).not.toContain('guided-app__attention');
+    expect(appSource).toContain('dispatchBrowserNotification(visibleAttentionAlert');
+    expect(appSource).toContain('onEnableDesktopAlerts=');
+    expect(appSource).toContain('playAttentionChime(visibleAttentionAlert.category');
+    expect(appSource).toContain('formatAttentionDocumentTitle(baseTitle, visibleAttentionAlert');
+    expect(appSource).toContain('window.setInterval(tick, 1000)');
     const labHostSection = /<LabHost[\s\S]*?\/>/.exec(appSource)?.[0] ?? '';
-    expect(labHostSection).not.toContain('attentionBanner');
+    expect(labHostSection).not.toContain('inbox=');
+  });
+
+  test('polling a decision for run B increments the badge while run A stays selected and viewed', async () => {
+    const runB = 'run-20261129-aabbcc';
+    const item: InboxItem = {
+      id: `${runB}|waiting_human|M1|T1`, run_id: runB, kind: 'waiting_human', severity: 'warning',
+      title: 'Human decision required', message: 'Confirm the build step.', created_at: 100,
+      target: { stage: 'build', milestone_id: 'M1', task_id: 'T1' },
+    };
+    const runA: LiveRunSnapshot = {
+      run: { id: RUN_ID, status: 'RUNNING' }, milestones: [], tasks: [], events: [], quotas: [],
+    };
+    let items: InboxItem[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (path) => {
+      switch (path) {
+        case '/api/health': return Response.json({ status: 'ok' });
+        case '/api/attention/dismissed': return Response.json({ fingerprints: [] });
+        case '/api/runs': return Response.json({ runs: [] });
+        case `/api/runs/${RUN_ID}`: return Response.json(runA);
+        case '/api/inbox': return Response.json({ window: 20, items });
+        default: throw new Error(`Unexpected request ${path}`);
+      }
+    });
+
+    const location = { hash: `#/run/${RUN_ID}/build` };
+    const documentObj = {
+      documentElement: { dataset: {} },
+      addEventListener: noop,
+      removeEventListener: noop,
+      createElement: (tag: string) => new AppNode(tag),
+    };
+    class AppNode {
+      readonly nodeType = 1;
+      readonly ownerDocument = documentObj;
+      constructor(readonly tagName: string) {}
+      addEventListener() {}
+      appendChild() {}
+      removeChild() {}
+      setAttribute() {}
+      removeAttribute() {}
+    }
+
+    vi.useFakeTimers();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('fetch', fetchImpl);
+    vi.stubGlobal('document', documentObj);
+    vi.stubGlobal('window', {
+      location, setInterval, clearInterval, HTMLIFrameElement: class HTMLIFrameElement {},
+      addEventListener: noop, removeEventListener: noop, localStorage: { getItem: () => null },
+    });
+    vi.stubGlobal('EventSource', class {
+      addEventListener() {}
+      removeEventListener() {}
+      close() {}
+    });
+
+    const root = createRoot(new AppNode('DIV') as unknown as HTMLElement);
+    const header = () => vi.mocked(HeaderBar).mock.lastCall?.[0];
+    const renderInbox = () => renderToStaticMarkup(header()?.inbox);
+    try {
+      await act(async () => root.render(createElement(App)));
+      const store: RunStore = vi.mocked(createRunStore).mock.results.at(-1)?.value;
+      assert(store);
+      await act(async () => { await store.selectRun(RUN_ID); });
+      const selected = store.getState();
+      expect(selected.selectedRunId).toBe(RUN_ID);
+      expect(renderInbox()).toContain(MESSAGES.en.guided.inbox.buttonAria(0));
+
+      items = [item];
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+
+      const inbox = renderInbox();
+      expect(inbox).toContain(MESSAGES.en.guided.inbox.buttonAria(1));
+      expect(inbox).toContain('class="decision-inbox__count" aria-hidden="true">1</span>');
+      expect(inbox).toContain('aria-expanded="false"');
+      expect(store.getState()).toBe(selected);
+      expect(location.hash).toBe(`#/run/${RUN_ID}/build`);
+      expect(header()?.graphName).toBe(RUN_ID);
+
+      const slot = header()?.inbox;
+      assert(isValidElement<ComponentProps<typeof DecisionInbox>>(slot));
+      await act(async () => slot.props.onOpen(item));
+      expect(location.hash).toBe(`#/run/${runB}/build`);
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 });

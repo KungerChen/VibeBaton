@@ -32,7 +32,9 @@ import {
   type GateReceipt,
   type GuidedSession,
   type WorkflowRecommendation,
+  type InboxResponse,
   type InitGitResult,
+  type RelayTimelineResponse,
   type ResolveRunTaskResult,
   type RunArtifactResponse,
   type RunEvidenceResponse,
@@ -999,6 +1001,42 @@ test('the run evidence reads surface a missing artifact and stay unavailable in 
     name: 'ApiError', status: 0, message: 'Not available in standalone demo',
   })));
   expect(demoFetch).not.toHaveBeenCalled();
+});
+
+test('reads the inbox and relay timeline from their local GET endpoints', async () => {
+  const runId = 'run #7/child';
+  const inbox: InboxResponse = { window: 20, items: [{
+    id: `${runId}|waiting_human|M1|T1`, run_id: runId, kind: 'waiting_human', severity: 'warning',
+    title: 'Human decision required', message: 'Review the blocked task.', created_at: 101,
+    target: { stage: 'build', milestone_id: 'M1', task_id: 'T1' },
+  }] };
+  const timeline: RelayTimelineResponse = {
+    run_id: runId, calls: 1, range: { start: 100, end: 100 },
+    lanes: [{ model: 'gpt-6.2-sol@max', bars: [{
+      event_id: 10, artifact_key: 'k1', model: 'gpt-6.2-sol@max', role: 'critical_executor',
+      milestone_id: 'M1', task_id: 'T1', start: 100, end: null, duration_sec: null, open: true, status: null,
+    }] }],
+  };
+  const fetchImpl = healthyFetch()
+    .mockResolvedValueOnce(Response.json(inbox))
+    .mockResolvedValueOnce(Response.json(timeline));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  await expect(client.getInbox()).resolves.toEqual(inbox);
+  await expect(client.getRelayTimeline(runId)).resolves.toEqual(timeline);
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([
+    ['/api/inbox', { method: 'GET' }],
+    ['/api/runs/run%20%237%2Fchild/relay-timeline', { method: 'GET' }],
+  ]);
+});
+
+test('returns empty inbox and relay timeline responses without fetching in demo mode', async () => {
+  const fetchImpl = vi.fn<typeof fetch>();
+  const demo = new BatonApiClient('', fetchImpl);
+  await expect(demo.getInbox()).resolves.toEqual({ window: 20, items: [] });
+  await expect(demo.getRelayTimeline('run-1')).resolves.toEqual({ run_id: 'run-1', calls: 0, range: null, lanes: [] });
+  expect(fetchImpl).not.toHaveBeenCalled();
 });
 
 test('getRunRfc reads the encoded run snapshot and returns null without fetching in demo mode', async () => {

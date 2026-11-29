@@ -1,0 +1,279 @@
+import { act, createElement, type ReactElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, assert, describe, expect, test, vi } from 'vitest';
+import { MESSAGES } from '../../i18n/messages';
+import { DecisionInbox, type InboxItem } from './DecisionInbox';
+import decisionInboxSource from './DecisionInbox.tsx?raw';
+
+type Listener = (event: Record<string, unknown>) => void;
+
+function makeItem(
+  kind: InboxItem['kind'],
+  runId: string,
+  target: InboxItem['target'],
+  overrides: Partial<InboxItem> = {},
+): InboxItem {
+  return {
+    id: `${runId}:${kind}`,
+    run_id: runId,
+    kind,
+    severity: kind === 'failed' ? 'error' : 'warning',
+    title: `${kind} title`,
+    message: `${kind} message`,
+    target,
+    created_at: 1_700_000_000,
+    ...overrides,
+  };
+}
+
+const FIVE_ITEMS: InboxItem[] = [
+  makeItem('waiting_human', 'run-20261129-aa1122', { stage: 'build', milestone_id: 'M1', task_id: 'T2' }),
+  makeItem('ready_for_final_gate', 'run-20261129-bb3344', { stage: 'signoff', milestone_id: null, task_id: null }),
+  makeItem('failed', 'run-20261129-cc5566', { stage: 'build', milestone_id: 'M1', task_id: null }),
+  makeItem('paused', 'run-20261129-dd7788', { stage: 'build', milestone_id: null, task_id: null }),
+  makeItem('long_cooldown', 'run-20261129-ee9900', { stage: 'build', milestone_id: 'M2', task_id: 'T5' }),
+];
+
+async function mountInbox(element: ReactElement) {
+  const containerListeners = new Map<string, Listener>();
+  const documentListeners = new Map<string, Listener[]>();
+
+  class TestNode {
+    readonly nodeType: number;
+    readonly ownerDocument: Record<string, unknown>;
+    readonly children: TestNode[] = [];
+    readonly style: Record<string, string> = {};
+    readonly attrs = new Map<string, string>();
+    parentNode: TestNode | null = null;
+    disabled = false;
+
+    constructor(readonly tagName: string, public textContent = '', doc?: Record<string, unknown>) {
+      this.nodeType = tagName === '#text' ? 3 : 1;
+      this.ownerDocument = doc ?? documentObj;
+    }
+
+    addEventListener(type: string, cb: Listener, capture = false) {
+      if (!capture) containerListeners.set(type, cb);
+    }
+    removeEventListener() {}
+    setAttribute(k: string, v: string) {
+      this.attrs.set(k, v);
+      if (k === 'disabled') this.disabled = true;
+    }
+    removeAttribute(k: string) {
+      this.attrs.delete(k);
+      if (k === 'disabled') this.disabled = false;
+    }
+    appendChild(c: TestNode) {
+      this.insertBefore(c, null);
+    }
+    insertBefore(c: TestNode, s: TestNode | null) {
+      const idx = s ? this.children.indexOf(s) : this.children.length;
+      this.children.splice(idx, 0, c);
+      c.parentNode = this;
+    }
+    removeChild(c: TestNode) {
+      this.children.splice(this.children.indexOf(c), 1);
+      c.parentNode = null;
+    }
+    contains(other: TestNode | null): boolean {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    focus() {
+      documentObj.activeElement = this;
+    }
+    get text(): string {
+      return this.textContent + this.children.map((c) => c.text).join('');
+    }
+    findAll(tag: string, pred: (n: TestNode) => boolean = () => true, out: TestNode[] = []): TestNode[] {
+      if (this.tagName === tag && pred(this)) out.push(this);
+      for (const c of this.children) c.findAll(tag, pred, out);
+      return out;
+    }
+    find(tag: string, pred?: (n: TestNode) => boolean): TestNode | undefined {
+      return this.findAll(tag, pred)[0];
+    }
+  }
+
+  const documentObj: Record<string, unknown> = {
+    activeElement: null as TestNode | null,
+    createElement: (tag: string) => new TestNode(tag.toUpperCase()),
+    createElementNS: (_ns: string, tag: string) => new TestNode(tag),
+    createTextNode: (text: string) => new TestNode('#text', text),
+    addEventListener(type: string, cb: Listener) {
+      const list = documentListeners.get(type) ?? [];
+      list.push(cb);
+      documentListeners.set(type, list);
+    },
+    removeEventListener(type: string, cb: Listener) {
+      const list = documentListeners.get(type);
+      if (list) {
+        documentListeners.set(type, list.filter((item) => item !== cb));
+      }
+    },
+  };
+
+  const externalInput = new TestNode('INPUT');
+  documentObj.activeElement = externalInput;
+
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('document', documentObj);
+  vi.stubGlobal('window', {
+    HTMLIFrameElement: class HTMLIFrameElement {},
+    localStorage: { getItem: () => 'en' },
+    addEventListener() {},
+    removeEventListener() {},
+  });
+
+  const container = new TestNode('DIV');
+  const root = createRoot(container as unknown as HTMLElement);
+  await act(async () => {
+    root.render(element);
+  });
+
+  const click = async (target: TestNode) => {
+    await act(async () => {
+      containerListeners.get('click')?.({
+        type: 'click',
+        target,
+        button: 0,
+        preventDefault() {},
+        stopPropagation() {},
+      });
+    });
+  };
+
+  return {
+    container,
+    documentObj,
+    externalInput,
+    click,
+    trigger(): TestNode {
+      const btn = container.find('BUTTON', (node) => node.attrs.has('aria-expanded'));
+      assert(btn, 'Expected DecisionInbox trigger button with aria-expanded');
+      return btn;
+    },
+    async rerender(next: ReactElement) {
+      await act(async () => {
+        root.render(next);
+      });
+    },
+    async dispose() {
+      try {
+        await act(async () => root.unmount());
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  };
+}
+
+let activeMount: Awaited<ReturnType<typeof mountInbox>> | undefined;
+afterEach(async () => {
+  await activeMount?.dispose();
+  activeMount = undefined;
+});
+
+describe('DecisionInbox', () => {
+  test('renders count badge hidden at 0, closed by default, and lists all 5 kinds with short run IDs and localized targets on open', async () => {
+    const empty = await mountInbox(
+      createElement(DecisionInbox, { items: [], locale: 'en', onOpen: vi.fn() }),
+    );
+    activeMount = empty;
+
+    const emptyTrigger = empty.trigger();
+    expect(emptyTrigger.attrs.get('aria-expanded')).toBe('false');
+    expect(emptyTrigger.attrs.get('aria-label')).toBe(MESSAGES.en.guided.inbox.buttonAria(0));
+    expect(emptyTrigger.text).not.toContain('0');
+    await empty.dispose();
+    activeMount = undefined;
+
+    const loaded = await mountInbox(
+      createElement(DecisionInbox, { items: FIVE_ITEMS, locale: 'en', onOpen: vi.fn() }),
+    );
+    activeMount = loaded;
+
+    const trigger = loaded.trigger();
+    expect(trigger.attrs.get('aria-expanded')).toBe('false');
+    expect(trigger.attrs.get('aria-label')).toBe(MESSAGES.en.guided.inbox.buttonAria(5));
+    expect(trigger.text).toContain('5');
+    expect(loaded.container.text).not.toContain('aa1122');
+
+    await loaded.click(trigger);
+    expect(trigger.attrs.get('aria-expanded')).toBe('true');
+
+    const text = loaded.container.text;
+    for (const item of FIVE_ITEMS) {
+      expect(text).toContain(MESSAGES.en.guided.inbox.kinds[item.kind]);
+      expect(text).toContain(item.run_id.slice(-6));
+    }
+    expect(text).toContain(MESSAGES.en.guided.inbox.targetTask('T2'));
+    expect(text).toContain(MESSAGES.en.guided.inbox.targetSignOff);
+    expect(text).toContain(MESSAGES.en.guided.inbox.targetMilestone('M1'));
+    expect(text).toContain(MESSAGES.en.guided.inbox.targetRun);
+  });
+
+  test('updates badge non-intrusively without opening popover or stealing focus', async () => {
+    const onOpen = vi.fn();
+    const mounted = await mountInbox(
+      createElement(DecisionInbox, { items: FIVE_ITEMS.slice(0, 1), locale: 'en', onOpen }),
+    );
+    activeMount = mounted;
+
+    expect(mounted.trigger().text).toContain('1');
+    expect(mounted.trigger().attrs.get('aria-expanded')).toBe('false');
+    expect(mounted.documentObj.activeElement).toBe(mounted.externalInput);
+
+    await mounted.rerender(
+      createElement(DecisionInbox, { items: FIVE_ITEMS.slice(0, 2), locale: 'en', onOpen }),
+    );
+
+    expect(mounted.trigger().text).toContain('2');
+    expect(mounted.trigger().attrs.get('aria-expanded')).toBe('false');
+    expect(mounted.documentObj.activeElement).toBe(mounted.externalInput);
+  });
+
+  test('clicking an inbox row calls onOpen(item) and closes the popover', async () => {
+    const onOpen = vi.fn();
+    const mounted = await mountInbox(
+      createElement(DecisionInbox, { items: FIVE_ITEMS.slice(0, 2), locale: 'en', onOpen }),
+    );
+    activeMount = mounted;
+
+    await mounted.click(mounted.trigger());
+    expect(mounted.trigger().attrs.get('aria-expanded')).toBe('true');
+
+    const targetItem = FIVE_ITEMS[1];
+    const rowButton = mounted.container.find(
+      'BUTTON',
+      (node) => !node.attrs.has('aria-expanded') && node.text.includes(targetItem.run_id.slice(-6)),
+    );
+    assert(rowButton, 'Expected an inbox row button matching the target run short ID');
+
+    await mounted.click(rowButton);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onOpen).toHaveBeenCalledWith(targetItem);
+    expect(mounted.trigger().attrs.get('aria-expanded')).toBe('false');
+  });
+
+  test('contains no mutating action imports or handlers (source-level action-free guarantee)', () => {
+    const forbidden = [
+      'finalizeRun',
+      'resolveRun',
+      'controlRun',
+      'rollbackRun',
+      'onApprove',
+      'onReject',
+      'onMerge',
+    ];
+    for (const identifier of forbidden) {
+      expect(decisionInboxSource, `Unexpected action identifier ${identifier}`).not.toContain(identifier);
+    }
+    expect(decisionInboxSource).not.toMatch(/\b(approve|reject|merge)\b/i);
+  });
+});

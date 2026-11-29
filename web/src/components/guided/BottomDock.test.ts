@@ -2,7 +2,7 @@ import { act, Children, createElement, isValidElement, type ReactElement, type R
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
-import { ApiError, type GateReceipt, type RunArtifactResponse } from '../../api/client';
+import { ApiError, type GateReceipt, type RelayTimelineResponse, type RunArtifactResponse } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import type { LiveRunSnapshot } from '../../types/graph';
 import { BottomDock, DOCK_OPEN_KEY, DOCK_TAB_KEY, modelCalls, type BottomDockProps } from './BottomDock';
@@ -88,12 +88,13 @@ describe('collapsed dock', () => {
 });
 
 describe('expanded dock', () => {
-  test('offers Timeline, Terminal and Gates; the timeline says it covers the latest 200 events, oldest first', () => {
+  test('offers Timeline, Terminal, Gates and Relay in that order and explains the 200-event timeline', () => {
     useStorage({ [DOCK_OPEN_KEY]: 'open' });
     const html = render();
     expect(html).toContain('data-dock-open="true"');
     expect(html).toContain('role="tablist"');
-    expect(html.match(/role="tab"/g)).toHaveLength(3);
+    const tabs = [...html.matchAll(/role="tab"[^>]*data-tab="([^"]+)"/g)].map((match) => match[1]);
+    expect(tabs).toEqual(['timeline', 'terminal', 'gates', 'relay']);
     for (const label of Object.values(copy.tabs)) expect(html).toContain(label);
     const tabTag = (tab: string) => new RegExp(`<button[^>]*role="tab"[^>]*data-tab="${tab}"[^>]*>`).exec(html)?.[0] ?? '';
     expect(tabTag('timeline')).toContain('aria-selected="true"');
@@ -162,7 +163,7 @@ describe('dock interactions', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
     root = createRoot(container as unknown as HTMLElement);
-    const dockProps = props(extra);
+    let dockProps = props(extra);
     function Probe() { view = BottomDock(dockProps); return null; }
     await act(async () => { root!.render(createElement(Probe)); });
     const find = (predicate: (node: ReactElement<Record<string, unknown>>) => boolean) => {
@@ -174,7 +175,11 @@ describe('dock interactions', () => {
       await act(async () => { (node.props.onClick as () => void)(); });
     };
     const text = () => renderToStaticMarkup(createElement('div', null, view));
-    return { find, click, text, dockProps };
+    const rerender = async (next: Partial<BottomDockProps>) => {
+      dockProps = { ...dockProps, ...next };
+      await act(async () => { root!.render(createElement(Probe)); });
+    };
+    return { find, click, text, rerender };
   }
 
   test('only the user\'s own expand and tab choice are stored; collapsed and Timeline by default', async () => {
@@ -191,6 +196,46 @@ describe('dock interactions', () => {
     expect(dock.find((node) => node.props.role === 'tabpanel').props['data-tab']).toBe('gates');
     await dock.click(dock.find((node) => node.props.className === 'bottom-dock__toggle'));
     expect(storage.values.get(DOCK_OPEN_KEY)).toBe('closed');
+  });
+
+  test('loads the Relay tab on selection and refreshes it when the latest event or run status changes', async () => {
+    useStorage();
+    const emptyTimeline: RelayTimelineResponse = { run_id: 'run-abc123', calls: 0, lanes: [], range: null };
+    let finishFirst!: (value: RelayTimelineResponse) => void;
+    const first = new Promise<RelayTimelineResponse>((resolve) => { finishFirst = resolve; });
+    const loadRelayTimeline = vi.fn<() => Promise<RelayTimelineResponse>>()
+      .mockReturnValueOnce(first)
+      .mockRejectedValueOnce(new Error('Read failed'))
+      .mockResolvedValue(emptyTimeline);
+    const dock = await mount({ loadRelayTimeline });
+    const toggle = () => dock.find((node) => node.props.className === 'bottom-dock__toggle');
+    const tab = (name: string) => dock.find((node) => node.props.role === 'tab' && node.props['data-tab'] === name);
+
+    expect(toggle().props['aria-expanded']).toBe(false);
+    expect(loadRelayTimeline).not.toHaveBeenCalled();
+    await dock.click(toggle());
+    expect(tab('timeline').props['aria-selected']).toBe(true);
+    expect(loadRelayTimeline).not.toHaveBeenCalled();
+    await dock.click(tab('relay'));
+    expect(loadRelayTimeline).toHaveBeenCalledOnce();
+    expect(dock.text()).toContain(copy.relayNote);
+    expect(dock.text()).toContain(relay.handoff.loading);
+    await act(async () => finishFirst(emptyTimeline));
+    expect(dock.text()).toContain(copy.noCalls);
+
+    await dock.rerender({ snapshot: { ...snapshot, events: [...snapshot.events] } });
+    expect(loadRelayTimeline).toHaveBeenCalledOnce();
+    const events = [...snapshot.events, { id: 5, kind: 'task_progress' }];
+    await dock.rerender({ snapshot: { ...snapshot, events } });
+    expect(loadRelayTimeline).toHaveBeenCalledTimes(2);
+    expect(dock.text()).toContain(copy.relayFailed);
+    await dock.rerender({ snapshot: { ...snapshot, events, run: { ...snapshot.run, status: 'PAUSED' } } });
+    expect(loadRelayTimeline).toHaveBeenCalledTimes(3);
+    expect(dock.text()).toContain(copy.noCalls);
+
+    await dock.click(toggle());
+    await dock.rerender({ snapshot });
+    expect(loadRelayTimeline).toHaveBeenCalledTimes(3);
   });
 
   test('a call without an artifact key, a 404 and a missing part all read "Not recorded"; a cut text says so', async () => {

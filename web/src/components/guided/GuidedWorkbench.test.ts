@@ -11,7 +11,7 @@ import { MESSAGES } from '../../i18n/messages';
 import type { LiveRunSnapshot } from '../../types/graph';
 import type { RunListItem } from '../../types/graph';
 import workbenchSource from './GuidedWorkbench.tsx?raw';
-import { BottomDock } from './BottomDock';
+import { BottomDock, type BottomDockProps } from './BottomDock';
 import {
   ContextDrawer, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
 } from './ContextDrawer';
@@ -312,6 +312,7 @@ describe('GuidedWorkbench live interactions', () => {
       getWorkspaceInfo: vi.fn(async () => ({ path: '/repo' })),
       getRun: vi.fn(async () => current),
       getLatestRun: vi.fn(async () => snapshot({ id: 'r2', status: 'RUNNING' })),
+      getRelayTimeline: vi.fn(async (id: string) => ({ run_id: id, calls: 0, lanes: [], range: null })),
       brainstormChat: vi.fn(async () => ({})),
       brainstormConfirm: vi.fn(), startRun: vi.fn(), resolveRunTask: vi.fn(),
     } as unknown as BatonApiClient;
@@ -984,6 +985,29 @@ describe('GuidedWorkbench live interactions', () => {
     expect(body().props['data-step']).toBe('signoff');
     expect(find((node) => node.type === GuidedSignOffPanel)).toBeTruthy();
     expect(find((node) => node.type === BottomDock).props).toMatchObject({ runId: 'r1', receipts: [] });
+  });
+
+  test('a paused run linked at Sign-Off keeps that stage and the dock reads that run', async () => {
+    setup(relaySnapshot());
+    const onRouteChange = vi.fn();
+    const store = useStore({
+      route: { view: 'run', runId: OLD, stage: 'signoff' },
+      recentRuns: recentRuns.map((row) => row.id === OLD ? { ...row, status: 'PAUSED' } : row),
+      onRouteChange,
+    });
+    const rerender = await mount();
+    expect(store.onSelectRun).toHaveBeenCalledWith(OLD);
+
+    current = snapshot({ id: OLD, status: 'PAUSED' });
+    await rerender();
+    expect(body().props['data-step']).toBe('signoff');
+    expect(find((node) => node.type === GuidedSignOffPanel).props.runId).toBe(OLD);
+    expect(onRouteChange).not.toHaveBeenCalled();
+    const { loadRelayTimeline } = find((node) => node.type === BottomDock).props as Pick<BottomDockProps, 'loadRelayTimeline'>;
+    expect(api.getRelayTimeline).not.toHaveBeenCalled();
+    assert(loadRelayTimeline);
+    await expect(loadRelayTimeline()).resolves.toMatchObject({ run_id: OLD });
+    expect(api.getRelayTimeline).toHaveBeenCalledExactlyOnceWith(OLD);
   });
 
   test('viewing an older run shows its short ID and the way back, writes nothing and is not moved by another run', async () => {

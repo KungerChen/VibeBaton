@@ -1,9 +1,7 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
-import { BatonApiClient, type ApiMode } from './api/client';
-import { AttentionBanner } from './components/AttentionBanner';
-import { GlossaryDrawer, GuidedWorkbench, ProjectDefaultsModal } from './components/guided';
+import { BatonApiClient, type ApiMode, type InboxResponse } from './api/client';
+import { DecisionInbox, GlossaryDrawer, GuidedWorkbench, ProjectDefaultsModal } from './components/guided';
 import { HeaderBar } from './components/HeaderBar';
-import { BattleReportModal, useBattleReport } from './components/inspector/BattleReportModal';
 import { LabHost } from './components/lab/LabHost';
 import type { LabLineupHandoff } from './components/lab/labLineup';
 import { ToastHost, useToasts } from './components/ui/Toast';
@@ -60,8 +58,9 @@ function AppContent() {
   const [projectDefaultsOpen, setProjectDefaultsOpen] = useState(false);
   const [defaultsVersion, setDefaultsVersion] = useState(0);
   const [labLineup, setLabLineup] = useState<(LabLineupHandoff & { token: number }) | null>(null);
+  const [inboxState, setInboxState] = useState<InboxResponse>({ window: 20, items: [] });
+  const inboxRequests = useRef({ sent: 0, applied: 0 });
   const { toasts, push } = useToasts();
-  const reports = useBattleReport(client, locale, push);
 
   useEffect(() => {
     if (inLab) setHasOpenedLab(true);
@@ -93,7 +92,6 @@ function AppContent() {
   const {
     snapshot: liveSnapshot,
     recentRuns,
-    selectedRunId,
     syncStatus: runSyncStatus,
     reconnecting: liveReconnecting,
     controlsBusy,
@@ -118,8 +116,32 @@ function AppContent() {
   const isSelectedRunActive = isRunStatusActive(liveSnapshot?.run?.status);
   const liveNowSec = useLiveClock(isSelectedRunActive, liveSnapshot?.telemetry?.server_now);
   const [liveViewActive, setLiveViewActive] = useState(false);
-  const snapshotRunId = typeof liveSnapshot?.run?.id === 'string' ? liveSnapshot.run.id : null;
-  const runSynced = runSyncStatus === 'synced' && (!selectedRunId || selectedRunId === snapshotRunId);
+  const liveRunStatus = run?.status;
+  const lastLiveEventId = liveSnapshot?.events.at(-1)?.id;
+
+  const refreshInbox = useEffectEvent(() => {
+    const requests = inboxRequests.current;
+    const requestId = ++requests.sent;
+    void client.getInbox().then((response) => {
+      if (requestId <= requests.applied) return;
+      requests.applied = requestId;
+      setInboxState(response);
+    }, () => {});
+  });
+
+  useEffect(() => {
+    if (mode === 'local') refreshInbox();
+  }, [mode, recentRuns, liveRunStatus, lastLiveEventId]);
+
+  useEffect(() => {
+    if (mode !== 'local') return;
+    const requests = inboxRequests.current;
+    const timer = window.setInterval(() => refreshInbox(), 5000);
+    return () => {
+      window.clearInterval(timer);
+      requests.applied = requests.sent;
+    };
+  }, [mode]);
 
   const announceAttention = useEffectEvent((episode: string) => {
     if (!visibleAttentionAlert || !shouldAnnounceAttentionEpisode(episode, announcedFingerprints.current, initialSnapshotHydratedRef.current)) {
@@ -197,11 +219,6 @@ function AppContent() {
     return () => runStore.disconnect();
   }, [mode, runStore, hasOpenedGuided]);
 
-  function onAttentionRunAction(action: 'approve' | 'reject' | 'resume', note?: string) {
-    if (!runSynced || !runId) return;
-    void runStore.changeRun(runId, action, note);
-  }
-
   async function onEnableNotifications() {
     if (typeof window.Notification === 'undefined') return;
     try {
@@ -218,24 +235,6 @@ function AppContent() {
       void client.dismissAttention(fingerprint).catch(() => {});
     }
   };
-  const attentionBanner = (
-    <AttentionBanner
-      key={visibleFingerprint}
-      alert={visibleAttentionAlert}
-      runId={runId}
-      locale={locale}
-      notificationPermission={notificationPermission}
-      busy={controlsBusy}
-      controlsDisabled={!runSynced}
-      onApprove={() => onAttentionRunAction('approve')}
-      onReject={(note) => onAttentionRunAction('reject', note)}
-      onResume={() => onAttentionRunAction('resume')}
-      onOpenBattleReport={() => { if (runId) void reports.show(runId); }}
-      onEnableNotifications={() => void onEnableNotifications()}
-      onDismiss={dismissCurrentAttention}
-    />
-  );
-
   return (
     <>
       {hasOpenedGuided && (
@@ -243,12 +242,14 @@ function AppContent() {
           {!inLab && (
             <HeaderBar mode={mode ?? 'demo'} version={typeof version === 'string' ? version : undefined}
               graphName={route.view === 'run' ? route.runId : messages.guided.steps[0].title} liveViewActive={!inLab && liveViewActive}
+              inbox={mode === 'local' ? (
+                <DecisionInbox locale={locale} items={inboxState.items} window={inboxState.window}
+                  onOpen={(item) => navigate({ view: 'run', runId: item.run_id, stage: item.target.stage })} />
+              ) : undefined}
+              onEnableDesktopAlerts={mode === 'local' && notificationPermission === 'default' ? onEnableNotifications : undefined}
               onOpenProjectDefaults={() => setProjectDefaultsOpen(true)} onOpenLab={() => navigate({ view: 'lab' })}
               onOpenGlossary={() => setGlossaryOpen(true)} />
           )}
-          {!inLab && visibleAttentionAlert ? (
-            <div className="guided-app__attention">{attentionBanner}</div>
-          ) : null}
           <GuidedWorkbench
             locale={locale}
             client={client}
@@ -297,7 +298,6 @@ function AppContent() {
       )}
       <ProjectDefaultsModal open={!inLab && projectDefaultsOpen} onClose={() => setProjectDefaultsOpen(false)}
         locale={locale} client={client} onToast={push} onSaved={() => setDefaultsVersion((v) => v + 1)} />
-      {!inLab && reports.report && <BattleReportModal report={reports.report} locale={locale} onClose={reports.close} onToast={push} />}
       <GlossaryDrawer open={glossaryOpen} onClose={() => setGlossaryOpen(false)} locale={locale} />
       <ToastHost toasts={toasts} />
     </>

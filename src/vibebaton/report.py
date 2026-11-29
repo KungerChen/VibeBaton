@@ -706,6 +706,45 @@ def compute_run_telemetry(
     return telemetry
 
 
+def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None) -> dict[str, Any]:
+    """List current attention items from the most recent runs, newest attention first."""
+    items: list[dict[str, Any]] = []
+    for run in store.list_runs(limit=limit):
+        if str(run.get("status") or "").upper() in {"SUPERSEDED", "COMPLETED", "PENDING"}:
+            continue
+        run_id = str(run["id"])
+        attention = compute_run_telemetry(store, run_id, now_ts=now).get("attention")
+        if not attention:
+            continue
+
+        kind = attention.get("category") or attention.get("kind")
+        stage = "build"
+        if kind == "ready_for_final_gate" or (
+            kind == "paused" and any(
+                event.get("kind") == "ready_for_final_gate" for event in store.get_events(run_id, limit=-1)
+            )
+        ):
+            stage = "signoff"
+        milestone_id = attention.get("milestone_id") or None
+        task_id = attention.get("task_id") or None
+        created_at = float(
+            attention.get("created_at") or attention.get("since") or run.get("updated_at") or run.get("created_at") or 0.0
+        )
+        items.append({
+            "id": f"{run_id}|{kind}|{milestone_id or ''}|{task_id or ''}",
+            "run_id": run_id,
+            "kind": kind,
+            "severity": attention.get("severity", "warning"),
+            "title": attention.get("title", ""),
+            "message": attention.get("message", ""),
+            "target": {"stage": stage, "milestone_id": milestone_id, "task_id": task_id},
+            "created_at": created_at,
+        })
+
+    items.sort(key=lambda item: item["created_at"], reverse=True)
+    return {"window": limit, "items": items}
+
+
 def _escape_cell(value: str) -> str:
     return " ".join(str(value).splitlines()).replace("|", r"\|")
 

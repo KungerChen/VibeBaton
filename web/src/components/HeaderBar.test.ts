@@ -14,6 +14,7 @@ vi.mock('./ui/button', () => ({
 type HeaderBarTestProps = {
   mode?: 'local' | 'demo';
   inLab?: boolean;
+  inbox?: ComponentProps<typeof HeaderBar>['inbox'];
   onOpenLab?: () => void;
   onBackToWorkbench?: () => void;
   onOpenProjectDefaults?: () => void;
@@ -42,6 +43,13 @@ afterEach(() => {
 });
 
 describe('HeaderBar route & Lab controls', () => {
+  test('puts the inbox first in the workbench controls and leaves it out of Lab', () => {
+    const inbox = createElement('span', { 'data-test': 'decision-inbox' }, 'Inbox');
+    const { html } = render('en', { inbox, onOpenProjectDefaults: vi.fn() });
+    expect(html).toContain('class="header-bar__right" data-tour-id="header-controls"><span data-test="decision-inbox">');
+    expect(render('en', { inbox, inLab: true }).html).not.toContain('data-test="decision-inbox"');
+  });
+
   test('never renders legacy toProMode or toGuidedMode labels in either locale', () => {
     for (const locale of ['en', 'zh'] as const) {
       for (const inLab of [false, true]) {

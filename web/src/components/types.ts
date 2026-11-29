@@ -110,11 +110,13 @@ export interface HeaderBarProps {
   replayActive?: boolean;
   liveViewActive?: boolean;
   inLab?: boolean;
+  inbox?: ReactNode;
   onOpenLab?: () => void;
   onBackToWorkbench?: () => void;
   onOpenProjectDefaults?: () => void;
   onOpenGlossary?: () => void;
   onOpenGuide?: () => void;
+  onEnableDesktopAlerts?: () => void;
 }
 
 export interface ModalProps {

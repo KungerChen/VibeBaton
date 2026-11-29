@@ -200,6 +200,10 @@ def read_artifact(run_dir: Path, events: list[dict[str, Any]], artifact_key: str
     }
 
 
+def _float(value: Any) -> float | None:
+    return float(value) if isinstance(value, (int, float)) else None
+
+
 def _invocations(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Each ``role_invoked`` event with the outcome of the ``role_completed`` event that follows it."""
     calls: list[dict[str, Any]] = []
@@ -221,6 +225,7 @@ def _invocations(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "task_id": event.get("task_id"),
                 "milestone_id": event.get("milestone_id"),
                 "created_at": event["created_at"],
+                "completed_at": None,
                 "status": None,
                 "duration_sec": None,
             }
@@ -229,9 +234,9 @@ def _invocations(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         elif key in open_calls:
             payload = _payload(event)
             call = open_calls.pop(key)
+            call["completed_at"] = _float(event.get("created_at"))
             call["status"] = payload.get("status") if isinstance(payload.get("status"), str) else None
-            duration = payload.get("duration_sec")
-            call["duration_sec"] = float(duration) if isinstance(duration, (int, float)) else None
+            call["duration_sec"] = _float(payload.get("duration_sec"))
     return calls
 
 
@@ -241,6 +246,39 @@ def _side(calls: list[dict[str, Any]], side: str) -> list[dict[str, Any]]:
                                     "duration_sec")} | {"side": side}
         for call in calls
     ]
+
+
+def derive_relay_timeline(events: list[dict[str, Any]], *, run_id: str | None = None) -> dict[str, Any]:
+    """Group recorded role calls by model, in the order each model first appears."""
+    calls = _invocations(events)
+    by_model: dict[str, list[dict[str, Any]]] = {}
+    for call in calls:
+        start = float(call["created_at"])
+        end = call["completed_at"]
+        bar = {
+            key: call[key]
+            for key in ("event_id", "artifact_key", "role", "model", "task_id", "milestone_id", "duration_sec", "status")
+        }
+        bar.update(start=start, end=end, open=end is None)
+        by_model.setdefault(call["model"], []).append(bar)
+
+    time_range = None
+    if calls:
+        bars = [bar for lane in by_model.values() for bar in lane]
+        last_start = max(bar["start"] for bar in bars)
+        last_end = max((bar["end"] for bar in bars if bar["end"] is not None), default=last_start)
+        time_range = {
+            "start": min(bar["start"] for bar in bars),
+            "end": max(last_start, last_end),
+        }
+    result: dict[str, Any] = {
+        "calls": len(calls),
+        "lanes": [{"model": model, "bars": bars} for model, bars in by_model.items()],
+        "range": time_range,
+    }
+    if run_id is not None:
+        result["run_id"] = run_id
+    return result
 
 
 def _review(events: list[dict[str, Any]], passed: str, rejected: str, **match: str) -> dict[str, Any] | None:

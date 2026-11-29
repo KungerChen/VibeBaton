@@ -3,6 +3,8 @@ import { PRESET_REGISTRY, findPreset, presetToItem } from '../data/presets';
 import { buildOfficialStage1Case, parseAndValidateCaseBundle } from '../engine/caseReplay';
 import { simulateGraph, validateGraph } from '../engine/localSimulator';
 import type {
+  AttentionCategory,
+  AttentionSeverity,
   BatonCaseBundle,
   BudgetConfigResponse,
   BudgetProfile,
@@ -626,6 +628,52 @@ export interface RunHandoffsResponse {
   receipts?: GateReceipt[];
 }
 
+export interface InboxItem {
+  id: string;
+  run_id: string;
+  kind: AttentionCategory;
+  severity: AttentionSeverity;
+  title: string;
+  message: string;
+  target: {
+    stage: 'build' | 'signoff';
+    milestone_id: string | null;
+    task_id: string | null;
+  };
+  created_at: number;
+}
+
+export interface InboxResponse {
+  window: number;
+  items: InboxItem[];
+}
+
+export interface RelayTimelineCall {
+  event_id: number;
+  artifact_key: string | null;
+  role: string;
+  model: string;
+  task_id: string | null;
+  milestone_id: string | null;
+  start: number;
+  end: number | null;
+  duration_sec: number | null;
+  open: boolean;
+  status: string | null;
+}
+
+export interface RelayTimelineLane {
+  model: string;
+  bars: RelayTimelineCall[];
+}
+
+export interface RelayTimelineResponse {
+  run_id?: string;
+  calls: number;
+  lanes: RelayTimelineLane[];
+  range: { start: number; end: number } | null;
+}
+
 export interface ArtifactText {
   text: string;
   truncated: boolean;
@@ -985,6 +1033,11 @@ export class BatonApiClient {
     return runs;
   }
 
+  getInbox(): Promise<InboxResponse> {
+    if (this.mode === 'demo') return Promise.resolve({ window: 20, items: [] });
+    return this.requestJson('/api/inbox');
+  }
+
   async getLatestRun(): Promise<LiveRunSnapshot> {
     if (this.mode === 'demo') return { run: null, milestones: [], tasks: [], events: [], quotas: [], telemetry: null };
     return this.requestJson('/api/runs/latest');
@@ -1237,6 +1290,11 @@ export class BatonApiClient {
 
   getRunHandoffs(runId: string): Promise<RunHandoffsResponse> {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/handoffs`);
+  }
+
+  getRelayTimeline(runId: string): Promise<RelayTimelineResponse> {
+    if (this.mode === 'demo') return Promise.resolve({ run_id: runId, calls: 0, range: null, lanes: [] });
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/relay-timeline`);
   }
 
   /** The server answers 404 for a key this run did not record. */

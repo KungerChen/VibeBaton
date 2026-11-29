@@ -1,0 +1,80 @@
+import './DecisionInbox.css';
+import { Inbox } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import type { InboxItem } from '../../api/client';
+import { MESSAGES, type Locale } from '../../i18n/messages';
+import { Button } from '../ui/button';
+import { ShortRunId } from './ContextDrawer';
+
+export type { InboxItem } from '../../api/client';
+
+interface DecisionInboxProps {
+  locale: Locale;
+  items: readonly InboxItem[];
+  window?: number;
+  onOpen(item: InboxItem): void;
+}
+
+export function DecisionInbox({ locale, items, window: runWindow, onOpen }: DecisionInboxProps) {
+  const copy = MESSAGES[locale].guided.inbox;
+  const [open, setOpen] = useState(false);
+  const container = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const popoverId = useId();
+
+  useEffect(() => {
+    if (!open) return;
+    function onOutside(event: MouseEvent) {
+      if (!container.current?.contains(event.target as Node)) setOpen(false);
+    }
+    function onEscape(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      if (container.current?.contains(document.activeElement)) trigger.current?.focus();
+      setOpen(false);
+    }
+    document.addEventListener('mousedown', onOutside);
+    document.addEventListener('keydown', onEscape);
+    return () => {
+      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('keydown', onEscape);
+    };
+  }, [open]);
+
+  return (
+    <div className="decision-inbox" ref={container}>
+      <Button ref={trigger} size="sm" aria-expanded={open ? 'true' : 'false'} aria-controls={open ? popoverId : undefined}
+        aria-label={copy.buttonAria(items.length)} onClick={() => setOpen((current) => !current)}>
+        <Inbox size={14} aria-hidden="true" />
+        {copy.label}
+        {items.length > 0 && <span className="decision-inbox__count" aria-hidden="true">{items.length}</span>}
+      </Button>
+      {open && (
+        <section id={popoverId} aria-label={copy.label} className="decision-inbox__popover" data-decision-inbox-popover="true">
+          {items.length > 0 ? (
+            <ul className="decision-inbox__list">
+              {items.map((item) => {
+                const { task_id, milestone_id, stage } = item.target;
+                const target = task_id ? copy.targetTask(task_id) : milestone_id ? copy.targetMilestone(milestone_id)
+                  : stage === 'signoff' ? copy.targetSignOff : copy.targetRun;
+                return (
+                  <li key={item.id}>
+                    <button type="button" className="decision-inbox__item" data-inbox-run={item.run_id}
+                      onClick={() => { setOpen(false); onOpen(item); }}>
+                      <span className="decision-inbox__item-heading">
+                        <ShortRunId runId={item.run_id} />
+                        <span className="decision-inbox__kind" data-severity={item.severity}>{copy.kinds[item.kind]}</span>
+                        <span>{target}</span>
+                      </span>
+                      <span className="decision-inbox__message">{item.message}</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : <p className="decision-inbox__note">{copy.empty}</p>}
+          {runWindow !== undefined && <p className="decision-inbox__note">{copy.windowNote(runWindow)}</p>}
+        </section>
+      )}
+    </div>
+  );
+}

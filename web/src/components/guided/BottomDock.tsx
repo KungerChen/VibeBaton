@@ -1,6 +1,6 @@
 import './BottomDock.css';
 import { useEffect, useId, useRef, useState } from 'react';
-import { ApiError, type GateReceipt, type RunArtifactResponse } from '../../api/client';
+import { ApiError, type GateReceipt, type RelayTimelineResponse, type RunArtifactResponse } from '../../api/client';
 import { formatDurationSec } from '../../engine/liveClock';
 import { formatLiveEventMessage, translateEventKind } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
@@ -9,9 +9,10 @@ import { LIVE_EVENT_LIMIT, type RunSyncStatus } from '../../state/runStore';
 import type { LiveRunSnapshot } from '../../types/graph';
 import { browserStorage } from './ContextDrawer';
 import { localizeGuidedError } from './guidedErrors';
+import { RelaySwimlanes } from './RelaySwimlanes';
 
-export type DockTab = 'timeline' | 'terminal' | 'gates';
-const DOCK_TABS: readonly DockTab[] = ['timeline', 'terminal', 'gates'];
+export type DockTab = 'timeline' | 'terminal' | 'gates' | 'relay';
+const DOCK_TABS: readonly DockTab[] = ['timeline', 'terminal', 'gates', 'relay'];
 export const DOCK_OPEN_KEY = 'vibebaton.dock.open';
 export const DOCK_TAB_KEY = 'vibebaton.dock.tab';
 
@@ -82,6 +83,8 @@ type ArtifactState =
   | { phase: 'missing' }
   | { phase: 'error'; message: string };
 
+type RelayState = { runId: string; timeline: RelayTimelineResponse | null };
+
 export interface BottomDockProps {
   runId: string;
   snapshot: LiveRunSnapshot;
@@ -92,14 +95,15 @@ export interface BottomDockProps {
   syncStatus?: RunSyncStatus;
   reconnecting?: boolean;
   loadArtifact(artifactKey: string): Promise<RunArtifactResponse>;
+  loadRelayTimeline?: () => Promise<RelayTimelineResponse>;
 }
 
 /**
- * The dock under Build and Sign-Off: one line with the latest event, or the Timeline, Terminal and Gates
+ * The dock under Build and Sign-Off: one line with the latest event, or the Timeline, Terminal, Gates and Relay
  * tabs. Only the user's own expand and tab choice are remembered.
  */
 export function BottomDock({
-  runId, snapshot, receipts, receiptsFailed = false, locale, syncStatus, reconnecting, loadArtifact,
+  runId, snapshot, receipts, receiptsFailed = false, locale, syncStatus, reconnecting, loadArtifact, loadRelayTimeline,
 }: BottomDockProps) {
   const messages = MESSAGES[locale];
   const copy = messages.guided.dock;
@@ -108,15 +112,29 @@ export function BottomDock({
   const [{ open, tab }, setDock] = useState(readDock);
   const [shownCall, setShownCall] = useState<number | null>(null);
   const [artifacts, setArtifacts] = useState<Record<string, ArtifactState>>({});
+  const [relayState, setRelayState] = useState<RelayState | null>(null);
   const timeline = useRef<HTMLOListElement>(null);
   const events = snapshot.events;
   const latest = events.at(-1);
+  const latestId = latest?.id;
+  const runStatus = snapshot.run?.status;
   const calls = modelCalls(events);
 
   // Keep the newest event in view while the timeline is open.
   useEffect(() => {
     if (open && tab === 'timeline' && timeline.current) timeline.current.scrollTop = timeline.current.scrollHeight;
   }, [open, tab, events]);
+
+  useEffect(() => {
+    if (!open || tab !== 'relay' || !loadRelayTimeline) return;
+    let active = true;
+    setRelayState((current) => current?.timeline && current.runId === runId ? current : null);
+    void loadRelayTimeline().then(
+      (response) => { if (active) setRelayState({ runId, timeline: response }); },
+      () => { if (active) setRelayState({ runId, timeline: null }); },
+    );
+    return () => { active = false; };
+  }, [open, tab, runId, latestId, runStatus, loadRelayTimeline]);
 
   function toggle() {
     setDock({ open: !open, tab });
@@ -263,6 +281,18 @@ export function BottomDock({
     );
   }
 
+  function relayPanel() {
+    const current = relayState?.runId === runId ? relayState : null;
+    return (
+      <>
+        <p className="bottom-dock__note">{copy.relayNote}</p>
+        {current?.timeline ? <RelaySwimlanes locale={locale} timeline={current.timeline} />
+          : !loadRelayTimeline || current ? <p className="bottom-dock__error" role="alert">{copy.relayFailed}</p>
+            : <p className="bottom-dock__muted" role="status">{relay.handoff.loading}</p>}
+      </>
+    );
+  }
+
   const latestItem = latest ? describe(latest) : null;
   return (
     <section className="bottom-dock" data-dock-open={open} data-run={runId} aria-label={copy.aria}>
@@ -302,7 +332,8 @@ export function BottomDock({
             ))}
           </div>
           <div id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-tab-${tab}`} data-tab={tab} className="bottom-dock__panel">
-            {tab === 'timeline' ? timelinePanel() : tab === 'terminal' ? terminalPanel() : gatesPanel()}
+            {tab === 'timeline' ? timelinePanel() : tab === 'terminal' ? terminalPanel()
+              : tab === 'gates' ? gatesPanel() : relayPanel()}
           </div>
         </div>
       ) : null}

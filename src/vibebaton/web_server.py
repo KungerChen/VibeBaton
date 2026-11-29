@@ -63,7 +63,7 @@ from .git_ops import (
 from .graph_engine import SCENARIOS, simulate_graph
 from .graph_schema import GraphValidationResult, WorkflowGraph, validate_graph
 from .mcp_server import _spawn_detached_daemon
-from .report import compute_run_telemetry, generate_battle_report
+from .report import compute_run_telemetry, derive_inbox, generate_battle_report
 from .rfc_checker import check_rfc_readiness, extract_verification_commands, generate_structured_rfc
 from .schemas import CriterionBinding, PlanDAG, RunStatus
 from .workflow_recommend import (
@@ -115,6 +115,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/guided/propose-bindings"), "_post_guided_propose_bindings"),
     ("POST", re.compile(r"/api/brainstorm/chat"), "_post_brainstorm_chat"),
     ("POST", re.compile(r"/api/brainstorm/confirm"), "_post_brainstorm_confirm"),
+    ("GET", re.compile(r"/api/inbox"), "_get_inbox"),
     ("GET", re.compile(r"/api/runs"), "_get_runs"),
     ("GET", re.compile(r"/api/runs/latest"), "_get_latest_run"),
     ("GET", re.compile(r"/api/runs/stream"), "_get_run_stream"),
@@ -122,6 +123,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/runs/([^/]+)/case-export"), "_get_run_case_export"),
     ("GET", re.compile(r"/api/runs/([^/]+)/tasks/([^/]+)"), "_get_run_task"),
     ("GET", re.compile(r"/api/runs/([^/]+)/handoffs"), "_get_run_handoffs"),
+    ("GET", re.compile(r"/api/runs/([^/]+)/relay-timeline"), "_get_run_relay_timeline"),
     ("GET", re.compile(r"/api/runs/([^/]+)/artifacts/([^/]+)"), "_get_run_artifact"),
     ("GET", re.compile(r"/api/runs/([^/]+)/evidence"), "_get_run_evidence"),
     ("GET", re.compile(r"/api/runs/([^/]+)/rfc"), "_get_run_rfc"),
@@ -2313,6 +2315,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return
         self._send_json(200, result)
 
+    def _get_inbox(self) -> None:
+        self._send_json(200, derive_inbox(self.server.store))
+
     def _get_runs(self) -> None:
         store = self.server.store
         raw_runs = store.list_runs(limit=20)
@@ -2376,6 +2381,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         handoffs = evidence.derive_handoffs(events, store.get_milestones(run_id), store.get_tasks(run_id))
         # Every receipt of the run once, oldest first; a handoff repeats the ones that belong to it.
         self._send_json(200, {"run_id": run_id, "handoffs": handoffs, "receipts": evidence.gate_receipts(events)})
+
+    def _get_run_relay_timeline(self, run_id: str) -> None:
+        store = self.server.store
+        if store.get_run(run_id) is None:
+            self._send_run_not_found(run_id)
+            return
+        events = store.get_events(run_id, limit=-1)
+        self._send_json(200, evidence.derive_relay_timeline(events, run_id=run_id))
 
     def _get_run_artifact(self, run_id: str, artifact_key: str) -> None:
         store = self.server.store

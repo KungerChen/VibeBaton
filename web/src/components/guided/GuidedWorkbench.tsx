@@ -555,11 +555,15 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
     && (staleRunId === runId || (snapshot?.run?.status === 'SUPERSEDED' && !stopBusy && !stopPending)));
   // Once a run exists its status decides between Build and Sign-Off (a revision re-enters Build).
   const shownStatus = snapshot?.run?.status ?? recentRuns?.find((item) => item.id === shownRunId)?.status;
+  const pausedAtSignOff = shownStatus === 'PAUSED' && (
+    (route?.view === 'run' && route.runId === shownRunId && route.stage === 'signoff')
+    || (!viewingOther && session?.active_stage === 'signoff')
+  );
+  const statusStep = pausedAtSignOff ? 'signoff' : stepFromRun(shownStatus);
   const shownStep: GuidedStep = viewingOther
-    ? stepFromRun(shownStatus) ?? 'live'
+    ? statusStep ?? 'live'
     : runId ? (stopBusy || stopPending || stale ? 'live'
-      : snapshot?.run?.status === 'PAUSED' && session?.active_stage === 'signoff' ? 'signoff'
-        : stepFromRun(shownStatus) ?? (session?.active_stage === 'signoff' ? 'signoff' : 'live')) : step;
+      : statusStep ?? (session?.active_stage === 'signoff' ? 'signoff' : 'live')) : step;
   // Readiness is shown on the capsule and only ever blocks launching; it never changes the stage.
   const team = session && Object.keys(session.workflow.lineup.roles).length ? session.workflow.lineup.roles : lineup?.roles ?? null;
   const readiness = setupReport ? workspaceReadiness(setupReport.input, team) : null;
@@ -650,6 +654,10 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
   const lastEventId = snapshot?.events[snapshot.events.length - 1]?.id;
   const runStatus = snapshot?.run?.status;
   const runSynced = (syncStatus ?? 'synced') === 'synced';
+  const loadRelayTimeline = useMemo(
+    () => shownRunId ? () => client.getRelayTimeline(shownRunId) : undefined,
+    [client, shownRunId],
+  );
 
   // Read the handoffs (and with them the run's gate receipts for the dock) again whenever the run, its latest
   // event or its status changes; late answers are dropped.
@@ -1421,6 +1429,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
             syncStatus={syncStatus}
             reconnecting={reconnecting}
             loadArtifact={(key) => client.getRunArtifact(shownRunId, key)}
+            loadRelayTimeline={loadRelayTimeline}
           />
         ) : null}
       </section>

@@ -1420,7 +1420,7 @@ export interface Messages {
       collapse: string;
       noEvents: string;
       tabsAria: string;
-      tabs: Record<'timeline' | 'terminal' | 'gates', string>;
+      tabs: Record<'timeline' | 'terminal' | 'gates' | 'relay', string>;
       timelineLimit(limit: number): string;
       terminalNote(limit: number): string;
       noCalls: string;
@@ -1428,6 +1428,8 @@ export interface Messages {
       prompt: string;
       gatesNote: string;
       gatesFailed: string;
+      relayNote: string;
+      relayFailed: string;
     };
     signOff: {
       title: string;
@@ -1523,6 +1525,24 @@ export interface Messages {
       rfcTruncated: string;
       onlyInCurrent: string;
       onlyInTarget: string;
+    };
+    inbox: {
+      label: string;
+      buttonAria(count: number): string;
+      empty: string;
+      windowNote(window: number): string;
+      kinds: Record<'waiting_human' | 'ready_for_final_gate' | 'failed' | 'paused' | 'long_cooldown', string>;
+      targetTask(taskId: string): string;
+      targetMilestone(milestoneId: string): string;
+      targetSignOff: string;
+      targetRun: string;
+    };
+    swimlanes: {
+      aria: string;
+      unknownModel: string;
+      openEnded: string;
+      duration(sec: string): string;
+      callsSummary(calls: number, models: number): string;
     };
   };
   lab: {
@@ -2508,7 +2528,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         collapse: 'Collapse',
         noEvents: 'No events yet',
         tabsAria: 'Run activity views',
-        tabs: { timeline: 'Timeline', terminal: 'Terminal', gates: 'Gates' },
+        tabs: { timeline: 'Timeline', terminal: 'Terminal', gates: 'Gates', relay: 'Relay' },
         timelineLimit: (limit) => `Shows the latest ${limit} events only`,
         terminalNote: (limit) => `The prompt and output saved for each model call, not a live stream. Only calls among the latest ${limit} events are listed.`,
         noCalls: 'No model calls among these events',
@@ -2516,6 +2536,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         prompt: 'Prompt',
         gatesNote: 'Every gate receipt recorded for this run',
         gatesFailed: 'Could not load the gate receipts.',
+        relayNote: 'Every model call recorded across all events of this run',
+        relayFailed: 'Could not load the relay timeline.',
       },
       signOff: {
         title: 'Final Sign-Off',
@@ -2611,6 +2633,30 @@ export const MESSAGES: Record<Locale, Messages> = {
         rfcTruncated: 'Snapshot truncated to the maximum preview size.',
         onlyInCurrent: 'Lines only in current revision',
         onlyInTarget: 'Lines only in target revision',
+      },
+      inbox: {
+        label: 'Inbox',
+        buttonAria: (count) => (count > 0 ? `Decision inbox (${count} open)` : 'Decision inbox (empty)'),
+        empty: 'No runs currently need your input.',
+        windowNote: (window) => `Derived from the latest ${window} runs`,
+        kinds: {
+          waiting_human: 'Human decision',
+          ready_for_final_gate: 'Ready for sign-off',
+          failed: 'Run failed',
+          paused: 'Run paused',
+          long_cooldown: 'Provider cooldown',
+        },
+        targetTask: (taskId) => `Task ${taskId}`,
+        targetMilestone: (milestoneId) => `Milestone ${milestoneId}`,
+        targetSignOff: 'Final sign-off',
+        targetRun: 'Run overview',
+      },
+      swimlanes: {
+        aria: 'Model relay swimlanes',
+        unknownModel: 'Unknown model',
+        openEnded: 'End not recorded',
+        duration: (sec) => `Duration: ${sec}`,
+        callsSummary: (calls, models) => `${calls} call(s) across ${models} model lane(s)`,
       },
     },
     lab: {
@@ -3594,7 +3640,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         collapse: '收起',
         noEvents: '还没有事件',
         tabsAria: '运行动态视图',
-        tabs: { timeline: '时间线', terminal: '终端', gates: '门禁' },
+        tabs: { timeline: '时间线', terminal: '终端', gates: '门禁', relay: '接力泳道' },
         timelineLimit: (limit) => `只显示最近 ${limit} 条事件`,
         terminalNote: (limit) => `这里是每次模型调用落盘的提示词和输出，不是实时滚动的输出；只覆盖最近 ${limit} 条事件里的调用`,
         noCalls: '这些事件里没有模型调用',
@@ -3602,6 +3648,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         prompt: '提示词',
         gatesNote: '该运行记录的全部门禁回执',
         gatesFailed: '没能读取门禁回执。',
+        relayNote: '本次运行全部事件中记录的每一次模型调用',
+        relayFailed: '无法加载接力泳道时间线。',
       },
       signOff: {
         title: '最终验收',
@@ -3697,6 +3745,30 @@ export const MESSAGES: Record<Locale, Messages> = {
         rfcTruncated: '快照超出预览上限，已截断显示。',
         onlyInCurrent: '仅当前修订包含的行',
         onlyInTarget: '仅目标修订包含的行',
+      },
+      inbox: {
+        label: '决策收件箱',
+        buttonAria: (count) => (count > 0 ? `决策收件箱（${count} 项待处理）` : '决策收件箱（空）'),
+        empty: '当前没有需要你处理的运行。',
+        windowNote: (window) => `按最近 ${window} 次运行推导`,
+        kinds: {
+          waiting_human: '待人工决策',
+          ready_for_final_gate: '待最终验收',
+          failed: '运行失败',
+          paused: '运行已暂停',
+          long_cooldown: '提供方冷却中',
+        },
+        targetTask: (taskId) => `任务 ${taskId}`,
+        targetMilestone: (milestoneId) => `里程碑 ${milestoneId}`,
+        targetSignOff: '最终验收',
+        targetRun: '运行总览',
+      },
+      swimlanes: {
+        aria: '模型接力泳道',
+        unknownModel: '未知模型',
+        openEnded: '未记录结束时间',
+        duration: (sec) => `耗时：${sec}`,
+        callsSummary: (calls, models) => `共 ${models} 条模型泳道、${calls} 次调用`,
       },
     },
     lab: {

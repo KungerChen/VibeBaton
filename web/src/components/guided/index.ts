@@ -1,6 +1,7 @@
 export * from './GlossaryDrawer';
 export * from './GlossaryTerm';
 export * from './CliSummaryBar';
+export * from './DecisionInbox';
 export * from './GuidedBrainstormStep';
 export * from './GuidedDecisionDrawer';
 export * from './GuidedDecisionModal';
@@ -15,6 +16,7 @@ export * from './LineageSummary';
 export * from './LineageTimeMachine';
 export * from './lineageTargets';
 export * from './NodeDetailDrawer';
+export * from './RelaySwimlanes';
 export * from './WorkflowSwitchPill';
 export * from './useGuidedSession';
 export { ProjectDefaultsModal } from './ProjectDefaultsModal';
