@@ -1090,3 +1090,11 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - 验证：沿用 `20261128-panel-custom-team` 的结果（Python 全量 1099 项、前端 1058 项、类型检查、构建、浏览器实测），那之后只追加了 LOG，代码没有变化，合并是快进，所以没有重跑。
 - 未做：没有推送，`origin/main`、`origin/dev` 仍在 `5ac6808`，本地比远端多出节点成本与签收摘要、自选专家小组两批提交。
 - 回退：`git revert 4064ee4`；或把本地 `main`、`dev` 退回标签 `pre-panel-custom-team-20261128`（尚未推送，不涉及远端历史）。
+
+## 20261128-node-cost-and-custom-team-push
+
+- 时间：2026-11-28（本机时间）。目标及授权：用户答复"推送"，随后答复"补 LOG 并推送"。
+- 改动：没有代码改动。本条只记录推送，并更正 `20261128-node-cost-signoff-delivery`、`20261128-panel-custom-team-delivery` 两条里"未推送"的状态（旧条目按规范不改写）。
+- 交付：把本地 `main`、`dev` 推送到远端，两者从 `5ac6808` 快进到 `cb75cab`，共 6 个提交：`8d9b690`、`775d3e9`、`a758a45`（节点成本与签收摘要及其记录）和 `4064ee4`、`f103861`、`cb75cab`（自选专家小组及其记录）。回退标签 `pre-node-cost-signoff-20261128`（指向 `5ac6808`）和 `pre-panel-custom-team-20261128`（指向 `a758a45`）一并推送。没有强制推送。本条所在提交随后同样快进推送到 `main` 和 `dev`。
+- 验证：推送前 `git fetch` 后确认远端两个分支都是本地的祖先；工作区只有用户自己的未提交内容；待推送差异里没有搜到邮箱或密钥。推送后 `origin/main`、`origin/dev` 与本地一致，`git ls-remote --tags` 能看到两个标签。测试没有重跑，代码与 `20261128-panel-custom-team` 验证时相同。
+- 回退：`git revert` 对应提交后再推送；不改写已推送的历史。
