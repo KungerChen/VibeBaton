@@ -15,3 +15,5 @@ export * from './LineageSummary';
 export * from './NodeDetailDrawer';
 export * from './WorkflowSwitchPill';
 export * from './useGuidedSession';
+export { ProjectDefaultsModal } from './ProjectDefaultsModal';
+export { applyLabLineup } from './labLineupBridge';

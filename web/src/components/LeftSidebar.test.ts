@@ -20,9 +20,6 @@ describe('LeftSidebar provider display masking', () => {
 
     const markup = renderToStaticMarkup(createElement(LeftSidebar, {
       presets: [preset],
-      budgetProfile: 'balanced',
-      budgetProfileSaving: false,
-      onBudgetProfileChange: vi.fn(),
       currentGraphId: starter_2tier.id,
       onSelectPreset: vi.fn(),
       onAddNode: vi.fn(),
@@ -47,9 +44,6 @@ describe('LeftSidebar recipe plaza filters', () => {
       const markup = renderToStaticMarkup(createElement(I18nProvider, {
         children: createElement(LeftSidebar, {
           presets: [],
-          budgetProfile: 'balanced',
-          budgetProfileSaving: false,
-          onBudgetProfileChange: vi.fn(),
           currentGraphId: starter_2tier.id,
           onSelectPreset: vi.fn(),
           onAddNode: vi.fn(),
@@ -66,5 +60,22 @@ describe('LeftSidebar recipe plaza filters', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('LeftSidebar Lab simplification', () => {
+  test('contains zero budget radio inputs and zero live-run section', () => {
+    const markup = renderToStaticMarkup(createElement(LeftSidebar, {
+      presets: [],
+      currentGraphId: starter_2tier.id,
+      onSelectPreset: vi.fn(),
+      onAddNode: vi.fn(),
+      onOpenTransfer: vi.fn(),
+      caseExportAvailable: false,
+      validation: null,
+    }));
+
+    expect(markup).not.toContain('type="radio"');
+    expect(markup).not.toContain(MESSAGES.en.sidebar.liveRunTitle);
   });
 });

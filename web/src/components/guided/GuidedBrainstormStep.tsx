@@ -1,5 +1,5 @@
 import './GuidedBrainstormStep.css';
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
   ApiError,
   BatonApiClient,
@@ -23,6 +23,9 @@ import {
   type WorkflowRecommendation,
 } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import { translateRole } from '../../i18n/presets';
+import type { LabLineupHandoff } from '../lab/labLineup';
+import { applyLabLineup } from './labLineupBridge';
 import { checkRfcReadiness } from '../../api/offlineRfc';
 import type { BudgetProfile } from '../../types/graph';
 import { decideRfcSkip } from '../inspector/launchWizard';
@@ -361,6 +364,9 @@ function defaultApi(): GuidedBrainstormApi {
 type BrainstormLabels = (typeof MESSAGES)['en']['guided']['brainstorm'];
 
 export interface GuidedBrainstormStepProps {
+  labLineup?: (LabLineupHandoff & { token: number }) | null;
+  onLabLineupApplied?: (kept: string[]) => void;
+  defaultsVersion?: number;
   locale: Locale;
   lineup: RecommendedLineup;
   onLaunched(runId: string): void;
@@ -656,7 +662,7 @@ function GuidedBrainstormWithSession(props: GuidedBrainstormStepProps & { servic
 }
 
 function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, services, guidedSession, onBusyChange,
-  allowReplanLaunch = false, onOpenBudget, launchBlock = null, onOpenSetup, checkReadiness }:
+  labLineup, onLabLineupApplied, defaultsVersion, allowReplanLaunch = false, onOpenBudget, launchBlock = null, onOpenSetup, checkReadiness }:
   GuidedBrainstormStepProps & { services: GuidedBrainstormServices; guidedSession: GuidedSessionState }) {
   const labels = MESSAGES[locale].guided.brainstorm;
   const m3 = MESSAGES[locale].guided.m3;
@@ -720,6 +726,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const [confirmationState, setConfirmationState] = useState<{ rfc: string; open: boolean } | null>(null);
   const [budget, setBudget] = useState<BudgetProfile | 'unavailable' | null>(null);
   const launchFlight = useRef(createLaunchFlight());
+  const appliedLabTokenRef = useRef<number | null>(null);
+  const [labLineupApplied, setLabLineupApplied] = useState<{ kept: string[] } | null>(null);
+  const [catalogLoaded, setCatalogLoaded] = useState(false);
   const initializedSelection = useRef(false);
   const restoredSession = useRef(false);
   const busy = busyAction !== null;
@@ -736,7 +745,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
 
   useEffect(() => {
     let active = true;
-    void services.getModelCatalog().then((result) => { if (active) setCatalog(result); }).catch(() => {});
+    setCatalogLoaded(false);
+    void services.getModelCatalog().then((result) => { if (active) setCatalog(result); }).catch(() => {})
+      .finally(() => { if (active) setCatalogLoaded(true); });
     void services.getLineupProfiles().then((result) => {
       if (!active) return;
       setProfiles(result.profiles);
@@ -841,7 +852,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const activeRecommendation = pasting ? pasted?.recommendation ?? null : recommendation;
   const shownRecommendation = (pasting ? !!pasted && !!rfc.markdown.trim() : canLaunch(card) && !revisionPending)
     ? activeRecommendation : null;
-  const readyProviders = [...new Set(models.models.map((model) => model.provider))];
+  const readyProviders = useMemo(() => [...new Set(models.models.map((model) => model.provider))], [models]);
   const restorablePanelists = applySavedPanelists(lastCustomPanelists, shownRecommendation?.panelists, readyProviders, catalog);
   const panelistsForRun = customPanelists === undefined && !panelAutoTeam ? restorablePanelists : customPanelists;
   const pastedCurrent = !!pasted && pasted.text === rfc.markdown;
@@ -853,6 +864,32 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const markdown = pendingLaunch?.rfc_markdown ?? (pasting ? rfc.markdown : turn?.rfc_markdown ?? '');
   const reviewedRfc = confirmationState?.rfc === markdown;
   const confirming = reviewedRfc && confirmationState.open;
+  useEffect(() => {
+    if (!confirming) return;
+    let current = true;
+    setBudget(null);
+    void services.getRolesConfig().then(
+      (config) => { if (current) setBudget(config.budget_profile); },
+      () => { if (current) setBudget('unavailable'); },
+    );
+    return () => { current = false; };
+  }, [confirming, defaultsVersion, services]);
+
+  useEffect(() => {
+    if (!labLineup || !sessionReady || modelsLoading || !catalogLoaded || appliedLabTokenRef.current === labLineup.token) return;
+    appliedLabTokenRef.current = labLineup.token;
+    initializedSelection.current = true;
+    const providers = readyProviders.length > 0 ? readyProviders : Object.values(lineup.roles);
+    const { lineup: nextLineup, kept } = applyLabLineup(selectedLineup, labLineup, providers, catalog);
+    const nextMode = labLineup.mode === 'panel' && panelFailureCode(activeRecommendation) ? mode : labLineup.mode;
+    setSelectedLineup(nextLineup);
+    setMode(nextMode);
+    saveWorkflow(nextLineup, nextMode, preset);
+    setLabLineupApplied({ kept });
+    onLabLineupApplied?.(kept);
+  }, [labLineup, sessionReady, modelsLoading, catalogLoaded, readyProviders, lineup, selectedLineup, catalog,
+    activeRecommendation, mode, preset, onLabLineupApplied]);
+
   const { bindings, changeRow } = useBindingDraft(reviewedRfc && !pendingLaunch ? markdown : null, services);
   const request = pendingLaunch ?? launchRequest(markdown, chosen, mode, preset,
     leanFlow, activeRecommendation, panelistsForRun, bindings);
@@ -953,6 +990,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   function adoptRecommendation(next: WorkflowRecommendation) {
     const code = panelFailureCode(next);
     setPanelError(code ? m3.recommendation.reasons[code as keyof typeof m3.recommendation.reasons] : null);
+    if (appliedLabTokenRef.current !== null) {
+      // A recommendation determines readiness even when the user already supplied the team.
+      setSelectedLineup((current) => ({ ...current, ready: !!next.lineup }));
+    }
     if (!initializedSelection.current) {
       const initial = initialWorkflow(next, session, lineup);
       const inherited = allowReplanLaunch && hasReplanParent(session) && session
@@ -1006,8 +1047,6 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   function openConfirmation() {
     if (!launchable && !pendingLaunch) return;
     setConfirmationState({ rfc: markdown, open: true });
-    setBudget(null);
-    void services.getRolesConfig().then((config) => setBudget(config.budget_profile), () => setBudget('unavailable'));
   }
 
   function closeConfirmation() {
@@ -1166,6 +1205,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     closeConfirmation();
     revisionPrior.current = '';
     initializedSelection.current = false;
+    appliedLabTokenRef.current = null;
+    setLabLineupApplied(null);
     if (session) {
       guidedSession.save({ brainstorm: {
         messages: [], checklist: [], latest_rfc_draft: '', has_online_draft: false,
@@ -1425,6 +1466,14 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
             ? '当前启动接口无法连接已停止的上一轮，修订蓝图已保留，暂不能安全启动。'
             : 'The start endpoint cannot attach the stopped run. The revised blueprint is saved until it can be started safely.'}</p>
         ) : null}
+        {labLineupApplied && (
+          <p className="guided-launch__lab-notice" data-lab-lineup="true" role="status">
+            {MESSAGES[locale].guided.labLineup.notice}
+            {labLineupApplied.kept.length > 0 && ` · ${MESSAGES[locale].guided.labLineup.kept(
+              labLineupApplied.kept.map((role) => translateRole(role, locale)).join(', '),
+            )}`}
+          </p>
+        )}
         {shownRecommendation ? (
           <GuidedLaunchBar recommendation={shownRecommendation} lineup={selectedLineup} mode={mode}
             previousSize={previousSize} showSwitch={showSwitch} panelFailure={panelError}

@@ -369,3 +369,11 @@
 .guided-workbench__history .context-drawer__label {
   flex: none;
 }
+
+.guided-launch__lab-notice {
+  padding: 0.5rem 0.75rem;
+  border-inline-start: 3px solid var(--primary);
+  background: var(--accent-soft);
+  color: var(--text-strong);
+  font-size: 0.875rem;
+}

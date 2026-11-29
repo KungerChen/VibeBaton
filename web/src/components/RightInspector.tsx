@@ -2,18 +2,18 @@ import './RightInspector.css';
 import './ui/ui.css';
 import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import { DEMO_ROLES_CONFIG } from '../data/demoConfig';
-import { isRunStatusActive } from '../engine/liveClock';
 import { useI18n } from '../i18n';
 import { translateHandle, translatePresetText } from '../i18n/presets';
 import { cn } from '../lib/utils';
 import { updateWorkspaceReadiness, useWorkspaceReadiness } from './CanvasWorkspace';
 import { EdgeEditor, NodeEditor } from './inspector/GraphEditor';
-import { LiveRunPanel } from './inspector/LiveRunPanel';
 import { getPresetProviderHealth } from './nodes/readiness';
-import type { NodeDoctorProps, RightInspectorProps } from './types';
+import type { NodeDoctorProps, LabInspectorProps } from './types';
 import { Badge, type BadgeProps } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
+
+export type RightInspectorProps = LabInspectorProps;
 
 type InspectorTab = 'inspector' | 'trace';
 
@@ -27,11 +27,9 @@ const DIFFICULTY_BADGE: Record<string, BadgeProps['variant']> = {
 
 function GraphDetails({
   graph,
-  mode,
   liveRunning,
   onOpenTrace,
-  onOpenStartRun,
-}: Pick<RightInspectorProps, 'graph' | 'mode' | 'onOpenStartRun'> & {
+}: Pick<LabInspectorProps, 'graph'> & {
   liveRunning: boolean;
   onOpenTrace(): void;
 }) {
@@ -97,11 +95,6 @@ function GraphDetails({
             )}
             <span>{messages.inspector.openTraceLive}</span>
           </Button>
-          {mode === 'local' && onOpenStartRun && (
-            <Button variant="default" size="sm" onClick={onOpenStartRun}>
-              {messages.inspector.startRealRun}
-            </Button>
-          )}
         </div>
       </div>
     </div>
@@ -111,9 +104,6 @@ function GraphDetails({
 export function RightInspector({
   mode, client, graph, selectedNodeId, selectedEdgeId, onUpdateNode, onUpdateEdge,
   trace, stepIndex, onJumpToStep, onToast,
-  liveSnapshot, recentRuns, selectedRunId, runSynced = true, runSyncStatus = 'synced',
-  liveReconnecting, onSelectRunId, onRefreshLiveRun, onOpenStartRun,
-  liveNowSec, openBattleReportToken,
 }: RightInspectorProps) {
   const { locale, messages } = useI18n();
   const tabs: readonly { id: InspectorTab; label: string }[] = [
@@ -138,7 +128,7 @@ export function RightInspector({
   }, [selectedNodeId, selectedEdgeId]);
   const { doctorTargets } = useWorkspaceReadiness();
   const providers = Object.keys(doctorTargets?.providers ?? {}).sort();
-  const activeWorkspace = useRef<(Pick<RightInspectorProps, 'client' | 'mode'> & {
+  const activeWorkspace = useRef<(Pick<LabInspectorProps, 'client' | 'mode'> & {
     doctorSequenceByProvider: Map<string, number>;
   }) | null>(null);
   const id = useId();
@@ -318,10 +308,8 @@ export function RightInspector({
         ) : (
           <GraphDetails
             graph={graph}
-            mode={mode}
-            liveRunning={isRunStatusActive(liveSnapshot?.run?.status)}
+            liveRunning={false}
             onOpenTrace={() => setTab('trace')}
-            onOpenStartRun={onOpenStartRun}
           />
         )}
       </section>
@@ -389,24 +377,6 @@ export function RightInspector({
             </ol>
           )}
         </section>
-        {mode === 'local' && (
-          <LiveRunPanel
-            client={client}
-            onToast={onToast}
-            visible={tab === 'trace'}
-            liveSnapshot={liveSnapshot}
-            recentRuns={recentRuns}
-            selectedRunId={selectedRunId}
-            runSynced={runSynced}
-            runSyncStatus={runSyncStatus}
-            liveReconnecting={liveReconnecting}
-            onSelectRunId={onSelectRunId}
-            onRefreshLiveRun={onRefreshLiveRun}
-            onOpenStartRun={onOpenStartRun}
-            liveNowSec={liveNowSec}
-            openBattleReportToken={openBattleReportToken}
-          />
-        )}
       </section>
     </aside>
   );

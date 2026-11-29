@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import appSource from '../../App.tsx?raw';
+import labHostSource from '../lab/LabHost.tsx?raw';
 import { canOpenModalDialog } from './Modal';
 
 type FakeDialog = Pick<HTMLDialogElement, 'open'> & Partial<Pick<HTMLDialogElement, 'closest'>>;
@@ -24,12 +24,11 @@ describe('canOpenModalDialog', () => {
   });
 });
 
-describe('App Pro overlay gating', () => {
-  test('gates Pro modals and tour behind studioMode === "pro" so Guided Mode never becomes inert', () => {
-    expect(appSource).toContain("open={studioMode === 'pro' && guideOpen}");
-    expect(appSource).toContain("open={studioMode === 'pro' && transferModal === 'import'}");
-    expect(appSource).toContain("open={studioMode === 'pro' && transferModal === 'export-recipe'}");
-    expect(appSource).toContain("open={studioMode === 'pro' && transferModal === 'export-case'}");
-    expect(appSource).toContain("{studioMode === 'pro' && tourState.open && (");
+describe('LabHost overlay gating', () => {
+  test('gates Lab modals and tour behind active so hidden Lab never opens a modal over the workbench', () => {
+    expect(labHostSource).toMatch(/<QuickStartModal\b[\s\S]*?open=\{active\s*&&/);
+    expect(labHostSource).toMatch(/<ImportTransferModal\b[\s\S]*?open=\{active\s*&&/);
+    expect(labHostSource).toMatch(/<ExportRecipeModal\b[\s\S]*?open=\{active\s*&&/);
+    expect(labHostSource).toMatch(/\{active\s*&&[\s\S]*?<GuidedTourOverlay\b/);
   });
 });

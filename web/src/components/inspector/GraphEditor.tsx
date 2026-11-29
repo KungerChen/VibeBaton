@@ -1,11 +1,11 @@
 import { LoaderCircle } from 'lucide-react';
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import type { DoctorRoleRequest, DoctorRoleResult, WorkflowEdge, WorkflowNode } from '../../types/graph';
 import { resolveDoctorTarget, serializeModelPin } from '../nodes/readiness';
-import type { NodeDoctorProps, RightInspectorProps } from '../types';
+import type { NodeDoctorProps, LabInspectorProps } from '../types';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
 import { Input, Label } from '../ui/input';
@@ -93,7 +93,7 @@ function formatDoctorInstallHint(result: DoctorRoleResult, dshHint: string): str
 }
 
 function DoctorControl({ client, request, onDoctorResult }: Pick<NodeDoctorProps, 'onDoctorResult'> & {
-  client: BatonApiClient;
+  client: Pick<BatonApiClient, 'doctorRole'>;
   request: DoctorRoleRequest;
 }) {
   const { messages: { nodeReadiness } } = useI18n();
@@ -155,16 +155,16 @@ function DoctorControl({ client, request, onDoctorResult }: Pick<NodeDoctorProps
   );
 }
 
-type NodeEditorProps = Pick<RightInspectorProps, 'mode' | 'client' | 'onUpdateNode' | 'onToast'> & NodeDoctorProps & {
+type NodeEditorProps = Pick<LabInspectorProps, 'mode' | 'onUpdateNode' | 'onToast'> & NodeDoctorProps & {
+  client: Pick<BatonApiClient, 'doctorRole'>;
   node: WorkflowNode;
   providerListId: string;
 };
 
 export function NodeEditor({
-  node, mode, client, providerListId, onUpdateNode, onToast, doctorTargets, onDoctorResult,
+  node, mode, client, providerListId, onUpdateNode, doctorTargets, onDoctorResult,
 }: NodeEditorProps) {
   const { messages } = useI18n();
-  const [saving, setSaving] = useState(false);
   const pinId = useId();
   const { id, type, label, role, config } = node;
   const { provider, model, max_loops: maxLoops, pinned, assigned_model } = config ?? {};
@@ -189,26 +189,6 @@ export function NodeEditor({
     onUpdateNode(id, { ...patch, ...pin });
   }
 
-  async function saveRole(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (mode !== 'local' || !role || saving) return;
-    const fields = new FormData(event.currentTarget);
-    const roleName = String(fields.get('role') ?? '');
-    const providerName = String(fields.get('provider') ?? '') || undefined;
-    const modelName = String(fields.get('model') ?? '');
-    if (!roleName) return;
-
-    setSaving(true);
-    try {
-      await client.updateRole(roleName, { provider: providerName, model: modelName });
-      onToast(messages.toasts.savedRole(roleName, modelName), 'ok');
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : String(error), 'err');
-    } finally {
-      setSaving(false);
-    }
-  }
-
   return (
     <Card>
       <CardHeader className="pb-2">
@@ -218,7 +198,7 @@ export function NodeEditor({
         </CardTitle>
       </CardHeader>
       <CardContent>
-        <form className="right-inspector__section" onSubmit={(event) => void saveRole(event)}>
+        <div className="right-inspector__section">
           <EditableField
             name="label"
             label={messages.inspector.fields.label}
@@ -282,26 +262,13 @@ export function NodeEditor({
           <p className="m-0 text-[11px] leading-snug text-muted-foreground">
             {messages.inspector.canvasImmediateNote}
           </p>
-          {mode === 'local' && role && (
-            <Button variant="default" size="default" type="submit" disabled={saving} aria-busy={saving} className="mt-1">
-              {saving && <LoaderCircle size={14} className="motion-safe:animate-spin" aria-hidden="true" />}
-              {messages.inspector.saveHotReload}
-            </Button>
-          )}
-          {mode === 'demo' && (
-            <p className="m-0 rounded-lg border border-border bg-muted/50 p-2.5 text-xs text-muted-foreground">
-              {messages.inspector.demoHotSwapHintPrefix}
-              <code className="font-mono text-text-strong">baton ui</code>
-              {messages.inspector.demoHotSwapHintSuffix}
-            </p>
-          )}
-        </form>
+        </div>
       </CardContent>
     </Card>
   );
 }
 
-export function EdgeEditor({ edge, onUpdateEdge }: Pick<RightInspectorProps, 'onUpdateEdge'> & { edge: WorkflowEdge }) {
+export function EdgeEditor({ edge, onUpdateEdge }: Pick<LabInspectorProps, 'onUpdateEdge'> & { edge: WorkflowEdge }) {
   const { messages } = useI18n();
   const { id, sourceHandle, targetHandle, max_loops: maxLoops } = edge;
   return (

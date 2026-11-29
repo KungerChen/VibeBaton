@@ -177,6 +177,7 @@ function RunReportActions({ client, runId, locale, onToast }: {
 }
 
 export interface RunOverviewPanelProps {
+  onExportCase?: (runId: string) => void;
   snapshot: LiveRunSnapshot;
   view: LiveRunGraphView;
   locale: Locale;
@@ -218,7 +219,7 @@ export function RunHistorySelect({ runs, value, locale, onSelect }: {
 
 /** Nothing selected and nothing to decide: how the run is doing, which step is working and what can be done now. */
 export function RunOverviewPanel({
-  snapshot, view, locale, liveNowSec, controls, onStop, client, onToast, history, onSelectTask,
+  snapshot, view, locale, liveNowSec, controls, onStop, client, onToast, history, onSelectTask, onExportCase,
 }: RunOverviewPanelProps) {
   const messages = MESSAGES[locale];
   const inspector = messages.inspector;
@@ -270,7 +271,7 @@ export function RunOverviewPanel({
         ) : null}
         <p data-field="holder">{working.length
           ? copy.overview.holder(working.join(locale === 'zh' ? '、' : ', ')) : copy.overview.noHolder}</p>
-        {pauseOrResume || onStop || (client && onToast) ? (
+        {pauseOrResume || onStop || (onExportCase && runId) || (client && onToast) ? (
           <div className="context-drawer__actions">
             {pauseOrResume ? (
               <button type="button" className="context-drawer__button" disabled={pauseOrResume.busy || !pauseOrResume.synced}
@@ -281,6 +282,11 @@ export function RunOverviewPanel({
             {onStop ? (
               <button type="button" className="context-drawer__button" onClick={onStop}>{copy.overview.stopRun(short)}</button>
             ) : null}
+            {onExportCase && runId && (
+              <button type="button" className="context-drawer__button" onClick={() => onExportCase(runId)}>
+                {copy.overview.exportCase}
+              </button>
+            )}
             {client && onToast ? <RunReportActions client={client} runId={runId} locale={locale} onToast={onToast} /> : null}
           </div>
         ) : null}

@@ -319,10 +319,13 @@ describe('AttentionBanner', () => {
     }
   });
 
-  test('is wired in App for both Guided and Pro modes and switches to Pro for battle report', () => {
-    expect(appSource).toContain("studioMode === 'guided' && visibleAttentionAlert");
+  test('is wired in App for the workbench only and opens BattleReportModal directly without switching to Pro', () => {
     expect(appSource).toContain('className="guided-app__attention">{attentionBanner}');
-    expect(appSource).toContain("studioMode === 'pro' ? attentionBanner : null");
-    expect(appSource).toContain("if (studioMode !== 'pro') onStudioModeChange('pro');");
+    expect(appSource).not.toContain("studioMode === 'pro' ? attentionBanner : null");
+    expect(appSource).not.toContain("onStudioModeChange('pro')");
+    expect(appSource).toContain('useBattleReport');
+    expect(appSource).toContain('BattleReportModal');
+    const labHostSection = /<LabHost[\s\S]*?\/>/.exec(appSource)?.[0] ?? '';
+    expect(labHostSection).not.toContain('attentionBanner');
   });
 });

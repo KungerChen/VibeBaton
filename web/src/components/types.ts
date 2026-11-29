@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react';
 import type { ApiMode, BatonApiClient } from '../api/client';
 import type {
-  BudgetProfile,
   DoctorRoleResult,
   GraphTraceEvent,
   GraphValidationResult,
@@ -17,20 +16,12 @@ import type { TransferModalKind } from './RecipeTransferModals';
 
 export interface LeftSidebarProps {
   presets: PresetItem[];
-  budgetProfile: BudgetProfile | null;
-  budgetProfileSaving: boolean;
-  onBudgetProfileChange(profile: BudgetProfile): void;
   currentGraphId: string;
   onSelectPreset(id: string): void;
   onAddNode(type: NodeType): void;
   onOpenTransfer(kind: TransferModalKind): void;
   caseExportAvailable: boolean;
   validation: GraphValidationResult | null;
-  liveSnapshot?: LiveRunSnapshot | null;
-  /** Workspace clock in epoch seconds. */
-  liveNowSec?: number;
-  liveViewActive?: boolean;
-  onSelectLiveRun?: () => void;
 }
 
 export interface PlaybackBarProps {
@@ -78,9 +69,9 @@ export type EdgePatch = {
   max_loops?: number;
 };
 
-export interface RightInspectorProps {
+export interface LabInspectorProps {
   mode: ApiMode;
-  client: BatonApiClient;
+  client: Pick<BatonApiClient, 'health' | 'listPresets' | 'getRoles' | 'doctorRole'>;
   graph: WorkflowGraph;
   selectedNodeId: string | null;
   selectedEdgeId: string | null;
@@ -90,9 +81,12 @@ export interface RightInspectorProps {
   stepIndex: number;
   onJumpToStep(i: number): void;
   onToast(msg: string, kind?: 'ok' | 'err'): void;
+}
+
+/** The retained LiveRunPanel imports this type by its original name until Milestone 5. */
+export interface RightInspectorProps extends Omit<LabInspectorProps, 'client'> {
+  client: BatonApiClient;
   liveSnapshot?: LiveRunSnapshot | null;
-  /** Workspace clock in epoch seconds. */
-  liveNowSec?: number;
   recentRuns?: RunListItem[];
   selectedRunId?: string | null;
   runSynced?: boolean;
@@ -115,7 +109,11 @@ export interface HeaderBarProps {
   graphName: string;
   replayActive?: boolean;
   liveViewActive?: boolean;
-  onOpenStartRun?: () => void;
+  inLab?: boolean;
+  onOpenLab?: () => void;
+  onBackToWorkbench?: () => void;
+  onOpenProjectDefaults?: () => void;
+  onOpenGlossary?: () => void;
   onOpenGuide?: () => void;
 }
 

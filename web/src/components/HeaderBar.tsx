@@ -4,7 +4,6 @@ import { BookOpen, BookText, Moon, Sun, Volume2, VolumeX } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import { translatePresetText } from '../i18n/presets';
-import type { StudioMode } from '../lib/studioMode';
 import { cn } from '../lib/utils';
 import { useTheme } from '../theme';
 import type { HeaderBarProps } from './types';
@@ -13,11 +12,7 @@ import { BrandMark } from './ui/BrandMark';
 import { Button } from './ui/button';
 import { Switch } from './ui/switch';
 
-export type HeaderBarStudioProps = HeaderBarProps & {
-  studioMode?: StudioMode;
-  onStudioModeChange?: (mode: StudioMode) => void;
-  onOpenGlossary?: () => void;
-};
+export type HeaderBarStudioProps = HeaderBarProps;
 
 export function HeaderBar({
   mode,
@@ -25,10 +20,11 @@ export function HeaderBar({
   graphName,
   replayActive = false,
   liveViewActive = false,
-  onOpenStartRun,
   onOpenGuide,
-  studioMode,
-  onStudioModeChange,
+  inLab,
+  onOpenLab,
+  onBackToWorkbench,
+  onOpenProjectDefaults,
   onOpenGlossary,
 }: HeaderBarStudioProps) {
   const { locale, setLocale, messages } = useI18n();
@@ -96,28 +92,18 @@ export function HeaderBar({
       )}
 
       <div className="header-bar__right" data-tour-id="header-controls">
-        {studioMode && onStudioModeChange && (
+        {inLab && onBackToWorkbench && (
           <>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="header-bar__studio-mode"
-              onClick={() => onStudioModeChange(studioMode === 'guided' ? 'pro' : 'guided')}
-            >
-              {studioMode === 'guided' ? messages.header.toProMode : messages.header.toGuidedMode}
+            <Button variant="default" size="sm" className="header-bar__back-workbench" onClick={onBackToWorkbench}>
+              {messages.header.backToWorkbench}
             </Button>
             <span className="header-bar__divider" aria-hidden="true" />
           </>
         )}
-        {connected && onOpenStartRun && (
+        {!inLab && connected && onOpenProjectDefaults && (
           <>
-            <Button
-              variant="default"
-              size="sm"
-              className="header-bar__start-btn shrink-0"
-              onClick={onOpenStartRun}
-            >
-              {messages.inspector.startRealRun}
+            <Button variant="ghost" size="sm" className="header-bar__project-defaults" onClick={onOpenProjectDefaults}>
+              {messages.header.projectDefaults}
             </Button>
             <span className="header-bar__divider" aria-hidden="true" />
           </>
@@ -281,6 +267,11 @@ export function HeaderBar({
           <span>{connected ? messages.header.localConnected : messages.header.standaloneDemo}</span>
           {connected && version && <span className="opacity-70 font-mono">{version}</span>}
         </Badge>
+        {!inLab && onOpenLab && (
+          <Button variant="ghost" size="sm" className="header-bar__lab-btn" onClick={onOpenLab}>
+            {messages.header.lab}
+          </Button>
+        )}
       </div>
     </header>
   );

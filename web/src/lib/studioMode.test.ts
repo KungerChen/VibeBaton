@@ -47,20 +47,22 @@ describe('studioMode store', () => {
     expect(() => saveStudioMode('guided', throwingStorage())).not.toThrow();
   });
 
-  test('a shared recipe link still opens in Pro, without replacing the saved choice', () => {
-    expect(appSource).toContain(
-      "useState<StudioMode>(() => (typeof window !== 'undefined' && window.location.hash.startsWith('#recipe=') ? 'pro' : loadStudioMode()))",
-    );
+  test('App derives view from useHashRoute rather than loadStudioMode or saveStudioMode', () => {
+    expect(appSource).toContain('useHashRoute');
+    expect(appSource).toContain("route.view === 'lab'");
+    expect(appSource).not.toContain('loadStudioMode(');
+    expect(appSource).not.toContain('saveStudioMode(');
   });
 
-  test('without a local server a first visit shows the Pro canvas, unless a mode was chosen before', () => {
+  test('without a local server, demo mode navigates empty routes to Workflow Lab with replace: true', () => {
     expect(hasSavedStudioMode(memoryStorage())).toBe(false);
     expect(hasSavedStudioMode(memoryStorage({ [STUDIO_MODE_STORAGE_KEY]: 'lab' }))).toBe(false);
     expect(hasSavedStudioMode(null)).toBe(false);
     expect(hasSavedStudioMode(throwingStorage())).toBe(false);
     expect(hasSavedStudioMode(memoryStorage({ [STUDIO_MODE_STORAGE_KEY]: 'guided' }))).toBe(true);
     expect(hasSavedStudioMode(memoryStorage({ [STUDIO_MODE_STORAGE_KEY]: 'pro' }))).toBe(true);
-    // The workbench needs the local server; the standalone demo only has the canvas to show.
-    expect(appSource).toContain("if (nextMode === 'demo' && !hasSavedStudioMode()) setStudioMode('pro');");
+    // The workbench needs the local server; the standalone demo navigates empty routes to Lab.
+    expect(appSource).toMatch(/demo[\s\S]*view:\s*'lab'/);
+    expect(appSource).toMatch(/route\.view\s*===\s*'none'[\s\S]*replace:\s*true/);
   });
 });

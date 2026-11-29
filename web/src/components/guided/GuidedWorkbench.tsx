@@ -11,6 +11,9 @@ import { handoffForEdge, relayEdges } from '../../engine/relayHandoffs';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import type { RunAction, RunSyncStatus } from '../../state/runStore';
 import type { LiveRunSnapshot, RunListItem } from '../../types/graph';
+import { formatRoute, type Route } from '../../lib/hashRoute';
+import type { LabLineupHandoff } from '../lab/labLineup';
+import { ExportCaseModal } from '../transfer/ExportCaseModal';
 import { cn } from '../../lib/utils';
 import { CanvasWorkspace } from '../CanvasWorkspace';
 import type { BatonFlowNode } from '../nodes/BatonNode';
@@ -454,6 +457,11 @@ export function GuidedLiveCanvas({
 }
 
 export interface GuidedWorkbenchProps {
+  route?: Route | null;
+  onRouteChange?: (next: Exclude<Route, { view: 'none' }>, opts: { replace: boolean }) => void;
+  labLineup?: (LabLineupHandoff & { token: number }) | null;
+  onLabLineupDone?: () => void;
+  defaultsVersion?: number;
   locale: Locale;
   /** The app's local API client; every guided step talks to the Studio server through it. */
   client: BatonApiClient;
@@ -484,13 +492,18 @@ export interface GuidedWorkbenchProps {
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
 export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, onFollowRun, onResetSession,
   onOpenBudget, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
-  onToast }: GuidedWorkbenchProps) {
+  onToast, route, onRouteChange, labLineup, onLabLineupDone, defaultsVersion }: GuidedWorkbenchProps) {
   const copy = MESSAGES[locale].guided;
   const [step, setStep] = useState<GuidedStep>('setup');
   const [lineup, setLineup] = useState<RecommendedLineup | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
   // An older run opened from the run history; the current run stays the session's `active_run_id` (runId).
   const [viewedRunId, setViewedRunId] = useState<string | null>(null);
+  const pendingRouteRunRef = useRef<string | null>(null);
+  const handledRouteKey = useRef<string | null>(null);
+  // Undefined until the first hydrated route. A later launch from Blueprint (null) pushes a history entry.
+  const prevShownRunIdRef = useRef<string | null | undefined>(undefined);
+  const [caseExportRunId, setCaseExportRunId] = useState<string | null>(null);
   const viewingOther = viewedRunId !== null;
   const shownRunId = viewedRunId ?? runId;
   const [signOffTask, setSignOffTask] = useState<{ runId: string; taskId: string } | null>(null);
@@ -541,11 +554,12 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
   const stale = Boolean(!viewingOther && runId
     && (staleRunId === runId || (snapshot?.run?.status === 'SUPERSEDED' && !stopBusy && !stopPending)));
   // Once a run exists its status decides between Build and Sign-Off (a revision re-enters Build).
+  const shownStatus = snapshot?.run?.status ?? recentRuns?.find((item) => item.id === shownRunId)?.status;
   const shownStep: GuidedStep = viewingOther
-    ? stepFromRun(snapshot?.run?.status ?? recentRuns?.find((item) => item.id === viewedRunId)?.status) ?? 'live'
+    ? stepFromRun(shownStatus) ?? 'live'
     : runId ? (stopBusy || stopPending || stale ? 'live'
       : snapshot?.run?.status === 'PAUSED' && session?.active_stage === 'signoff' ? 'signoff'
-        : stepFromRun(snapshot?.run?.status) ?? 'live') : step;
+        : stepFromRun(shownStatus) ?? (session?.active_stage === 'signoff' ? 'signoff' : 'live')) : step;
   // Readiness is shown on the capsule and only ever blocks launching; it never changes the stage.
   const team = session && Object.keys(session.workflow.lineup.roles).length ? session.workflow.lineup.roles : lineup?.roles ?? null;
   const readiness = setupReport ? workspaceReadiness(setupReport.input, team) : null;
@@ -563,6 +577,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
     return verdict !== null && verdict.state !== 'blocked';
   } : undefined;
 
+  const hydratingSession = Boolean(session && !restoredSession.current);
   useEffect(() => {
     if (!session) { restoredSession.current = false; return; }
     if (restoredSession.current) return;
@@ -579,13 +594,13 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
         setStopBusy(true);
         setSettling(pending.result);
       }
-      onFollowRun(pending.runId);
+      if (route?.view !== 'run' || !onSelectRun) onFollowRun(pending.runId);
     } else if ((session.active_stage === 'build' || session.active_stage === 'signoff') && session.active_run_id) {
       setRunId(session.active_run_id);
       if (session.open_drawer?.run_id === session.active_run_id) {
         setSelection({ kind: 'node', id: `${LIVE_TASK_NODE_PREFIX}${session.open_drawer.task_id}` });
       }
-      onFollowRun(session.active_run_id);
+      if (route?.view !== 'run' || !onSelectRun) onFollowRun(session.active_run_id);
     } else {
       setStep(session.active_stage === 'blueprint' && restoredLineup ? 'brainstorm' : 'setup');
     }
@@ -665,6 +680,56 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
     setSelection(null);
     if (runId) onFollowRun(runId);
   }
+
+  const routeKey = route ? (route.view === 'none' ? 'none' : formatRoute(route)) : null;
+  useEffect(() => {
+    if (!route || route.view === 'lab') {
+      handledRouteKey.current = null;
+      return;
+    }
+    if (!restoredSession.current && apiMode !== 'demo') return;
+    // Restoration schedules setRunId. Wait for its render before comparing an incoming URL with the session.
+    if (hydratingSession && session?.active_run_id &&
+      (session.active_stage !== 'blueprint' || pendingReplanFromSession(session))) return;
+
+    if (handledRouteKey.current !== routeKey) {
+      handledRouteKey.current = routeKey;
+      pendingRouteRunRef.current = null;
+      if (route.view === 'run' && route.runId !== runId && route.runId !== viewedRunId) {
+        pendingRouteRunRef.current = route.runId;
+        setViewedRunId(route.runId);
+        setSelection(null);
+        onSelectRun?.(route.runId);
+        return;
+      }
+      if (viewedRunId && (route.view === 'blueprint' || (route.view === 'run' && route.runId === runId))) {
+        backToCurrent();
+        return;
+      }
+      if (route.view === 'run' && route.runId === runId && prevShownRunIdRef.current === undefined) {
+        onSelectRun?.(route.runId);
+      }
+    }
+    if (pendingRouteRunRef.current === viewedRunId) pendingRouteRunRef.current = null;
+    if (!onRouteChange || !restoredSession.current || pendingRouteRunRef.current !== null) return;
+
+    const desired: Exclude<Route, { view: 'lab' | 'none' }> = shownRunId && (shownStep === 'live' || shownStep === 'signoff')
+      ? { view: 'run', runId: shownRunId, stage: shownStep === 'signoff' ? 'signoff' : 'build' }
+      : { view: 'blueprint' };
+    const prevShownRunId = prevShownRunIdRef.current;
+    const initial = prevShownRunId === undefined;
+    prevShownRunIdRef.current = shownRunId;
+    if (routeKey === formatRoute(desired)) return;
+    const sameRun = route.view === 'run' && desired.view === 'run' && route.runId === desired.runId;
+    // A loading or missing run has no stage to normalize yet.
+    if (sameRun && !snapshot && !recentRuns?.some((item) => item.id === shownRunId)) return;
+    const replace = route.view === 'none'
+      || sameRun
+      || prevShownRunId === shownRunId
+      || (initial && route.view === 'blueprint' && desired.view === 'run');
+    onRouteChange(desired, { replace });
+  }, [route, routeKey, onRouteChange, apiMode, hydratingSession, session, runId, viewedRunId, shownRunId,
+    shownStep, snapshot, recentRuns, onSelectRun, onFollowRun]);
 
   /** After an answer or a sign-off, read the shown run again: the current run is followed, an older one is not. */
   function refreshShownRun() {
@@ -944,7 +1009,12 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
       </ol>
 
       <section className="guided-workbench__body" data-step={shownStep}>
-        {setupMounted ? <div className="guided-workbench__notice guided-workbench__session-bar">
+        {setupMounted || labLineup ? <div className="guided-workbench__notice guided-workbench__session-bar">
+          {labLineup && (shownStep !== 'brainstorm' || !lineup) && (
+            <div role="status">{copy.labLineup.waiting}{' '}
+              <button type="button" className="guided-workbench__button" onClick={onLabLineupDone}>{copy.labLineup.discard}</button>
+            </div>
+          )}
           {viewedRunId ? (
             <div className="guided-workbench__viewing" data-viewing-run={viewedRunId}>
               <span>{copy.relay.viewingRun}</span> <ShortRunId runId={viewedRunId} />
@@ -975,7 +1045,8 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
         </div> : null}
         {viewedRunId && !snapshot ? (syncStatus === 'error' ? (
           <div className="guided-workbench__notice" role="alert">
-            <span className="guided-workbench__error">{copy.relay.loadRunFailed(shortRunId(viewedRunId))}</span>
+            <span className="guided-workbench__error">{recentRuns && !recentRuns.some((item) => item.id === viewedRunId)
+              ? copy.route.unknownRun(shortRunId(viewedRunId)) : copy.relay.loadRunFailed(shortRunId(viewedRunId))}</span>
             <button type="button" className="guided-workbench__button" onClick={() => onSelectRun?.(viewedRunId)}>
               {copy.relay.retry}
             </button>
@@ -1060,6 +1131,9 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
               guidedSession={guidedSession}
               onBusyChange={setChildBusy}
               allowReplanLaunch
+              labLineup={labLineup}
+              onLabLineupApplied={onLabLineupDone}
+              defaultsVersion={defaultsVersion}
               onOpenBudget={onOpenBudget}
               projectPath={workspacePath}
               launchBlock={launchBlock}
@@ -1237,6 +1311,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                   {owner === 'overview' ? (
                     <DrawerPanel panel="overview" owner={owner}>
                       <RunOverviewPanel
+                        onExportCase={(id) => setCaseExportRunId(id)}
                         snapshot={snapshot}
                         view={relayView}
                         locale={locale}
@@ -1326,6 +1401,10 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
             </div>
           </div>
         )}
+
+        <ExportCaseModal open={route !== null && caseExportRunId !== null} onClose={() => setCaseExportRunId(null)}
+          client={client} runId={caseExportRunId} anonymizeRunIdByDefault defaultTitle={MESSAGES[locale].transfer.exportCaseModal.defaultTitle}
+          onToast={onToast} />
 
         {/* The dock belongs to Build and Sign-Off only, under the stage. */}
         {(shownStep === 'live' || shownStep === 'signoff') && shownRunId && snapshot ? (

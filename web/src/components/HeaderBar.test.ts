@@ -3,7 +3,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import { MESSAGES, type Locale } from '../i18n/messages';
-import type { StudioMode } from '../lib/studioMode';
 import { HeaderBar } from './HeaderBar';
 import { Button } from './ui/button';
 
@@ -12,12 +11,25 @@ vi.mock('./ui/button', () => ({
     createElement('button', props, children)),
 }));
 
-function render(locale: Locale, studioMode?: StudioMode, onStudioModeChange = vi.fn()) {
+type HeaderBarTestProps = {
+  mode?: 'local' | 'demo';
+  inLab?: boolean;
+  onOpenLab?: () => void;
+  onBackToWorkbench?: () => void;
+  onOpenProjectDefaults?: () => void;
+};
+
+function render(locale: Locale, props: HeaderBarTestProps = {}) {
   vi.stubGlobal('window', { localStorage: { getItem: () => locale } });
+  const headerProps: ComponentProps<typeof HeaderBar> & HeaderBarTestProps = {
+    mode: props.mode ?? 'local',
+    graphName: 'Starter',
+    ...props,
+  };
   const html = renderToStaticMarkup(createElement(I18nProvider, {
-    children: createElement(HeaderBar, { mode: 'local', graphName: 'Starter', studioMode, onStudioModeChange }),
+    children: createElement(HeaderBar, headerProps),
   }));
-  return { html, onStudioModeChange };
+  return { html };
 }
 
 function buttonProps(label: string) {
@@ -29,34 +41,96 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('HeaderBar mode entry', () => {
-  test('the workbench shows one quiet entry into Pro mode instead of a Guided | Pro switch', () => {
-    const { html, onStudioModeChange } = render('en', 'guided');
-    const entry = buttonProps(MESSAGES.en.header.toProMode);
-    expect(MESSAGES.en.header.toProMode).toBe('Switch to Pro mode');
-    expect(entry?.variant).toBe('ghost');
-    expect(html).not.toContain('aria-pressed="true">Guided');
-    expect(html).not.toContain(MESSAGES.en.header.toGuidedMode);
-    entry?.onClick?.({} as never);
-    expect(onStudioModeChange).toHaveBeenCalledExactlyOnceWith('pro');
+describe('HeaderBar route & Lab controls', () => {
+  test('never renders legacy toProMode or toGuidedMode labels in either locale', () => {
+    for (const locale of ['en', 'zh'] as const) {
+      for (const inLab of [false, true]) {
+        vi.mocked(Button).mockClear();
+        const { html } = render(locale, {
+          inLab,
+          onOpenLab: vi.fn(),
+          onBackToWorkbench: vi.fn(),
+          onOpenProjectDefaults: vi.fn(),
+        });
+        expect(html).not.toContain(MESSAGES[locale].header.toProMode);
+        expect(html).not.toContain(MESSAGES[locale].header.toGuidedMode);
+      }
+    }
   });
 
-  test('Pro mode offers the way back to the workbench, in both languages', () => {
+  test('when !inLab and onOpenLab is passed, renders Workflow Lab as the last ghost button in .header-bar__right', () => {
+    expect(MESSAGES.en.header.lab).toBe('Workflow Lab');
+    expect(MESSAGES.zh.header.lab).toBe('工作流实验室');
+
     for (const locale of ['en', 'zh'] as const) {
       vi.mocked(Button).mockClear();
-      const { html, onStudioModeChange } = render(locale, 'pro');
-      expect(html).toContain(MESSAGES[locale].header.toGuidedMode);
-      expect(html).not.toContain(MESSAGES[locale].header.toProMode);
-      buttonProps(MESSAGES[locale].header.toGuidedMode)?.onClick?.({} as never);
-      expect(onStudioModeChange).toHaveBeenCalledExactlyOnceWith('guided');
+      const onOpenLab = vi.fn();
+      const { html } = render(locale, {
+        mode: 'local',
+        inLab: false,
+        onOpenLab,
+        onOpenProjectDefaults: vi.fn(),
+      });
+      const labLabel = MESSAGES[locale].header.lab;
+      const entry = buttonProps(labLabel);
+      expect(entry?.variant).toBe('ghost');
+      expect(html).toContain(labLabel);
+
+      const rightStart = html.indexOf('class="header-bar__right"');
+      expect(rightStart).toBeGreaterThan(-1);
+      const rightHtml = html.slice(rightStart);
+      expect(rightHtml.indexOf(labLabel)).toBeGreaterThan(
+        rightHtml.indexOf(MESSAGES[locale].header.localConnected),
+      );
+      expect(rightHtml.slice(rightHtml.indexOf(labLabel))).not.toContain('<button');
+
+      entry?.onClick?.({} as never);
+      expect(onOpenLab).toHaveBeenCalledOnce();
     }
-    expect(MESSAGES.zh.header.toGuidedMode).toBe('回到引导模式');
-    expect(MESSAGES.zh.header.toProMode).toBe('切换到专业模式');
   });
 
-  test('without a studio mode there is no mode entry', () => {
-    const { html } = render('en');
-    expect(html).not.toContain(MESSAGES.en.header.toProMode);
-    expect(html).not.toContain(MESSAGES.en.header.toGuidedMode);
+  test('when inLab is true and onBackToWorkbench is passed, renders Back to workbench and hides Lab entry', () => {
+    expect(MESSAGES.en.header.backToWorkbench).toBe('Back to workbench');
+    expect(MESSAGES.zh.header.backToWorkbench).toBe('返回工作台');
+
+    for (const locale of ['en', 'zh'] as const) {
+      vi.mocked(Button).mockClear();
+      const onBackToWorkbench = vi.fn();
+      const { html } = render(locale, {
+        mode: 'local',
+        inLab: true,
+        onOpenLab: vi.fn(),
+        onBackToWorkbench,
+      });
+      const backLabel = MESSAGES[locale].header.backToWorkbench;
+      expect(html).toContain(backLabel);
+      expect(html).not.toContain(MESSAGES[locale].header.lab);
+      buttonProps(backLabel)?.onClick?.({} as never);
+      expect(onBackToWorkbench).toHaveBeenCalledOnce();
+    }
+  });
+
+  test('renders Project Defaults only when mode is local, !inLab, and onOpenProjectDefaults is passed', () => {
+    for (const locale of ['en', 'zh'] as const) {
+      vi.mocked(Button).mockClear();
+      const onOpenProjectDefaults = vi.fn();
+      const { html } = render(locale, {
+        mode: 'local',
+        inLab: false,
+        onOpenProjectDefaults,
+      });
+      const defaultsLabel = MESSAGES[locale].header.projectDefaults;
+      expect(html).toContain(defaultsLabel);
+      buttonProps(defaultsLabel)?.onClick?.({} as never);
+      expect(onOpenProjectDefaults).toHaveBeenCalledOnce();
+
+      vi.mocked(Button).mockClear();
+      const demoRender = render(locale, { mode: 'demo', inLab: false, onOpenProjectDefaults: vi.fn() });
+      expect(demoRender.html).not.toContain(defaultsLabel);
+
+      vi.mocked(Button).mockClear();
+      const labRender = render(locale, { mode: 'local', inLab: true, onOpenProjectDefaults: vi.fn() });
+      expect(labRender.html).not.toContain(defaultsLabel);
+    }
   });
 });

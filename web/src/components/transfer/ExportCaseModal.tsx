@@ -16,7 +16,8 @@ export interface ExportCaseModalProps {
   client: BatonApiClient;
   runId: string | null;
   defaultTitle: string;
-  onPreviewInPlayer(bundle: BatonCaseBundle): void;
+  anonymizeRunIdByDefault?: boolean;
+  onPreviewInPlayer?(bundle: BatonCaseBundle): void;
   onToast?(msg: string): void;
 }
 
@@ -45,7 +46,7 @@ export function ExportCaseModal({ open, ...props }: ExportCaseModalProps) {
 }
 
 function ExportCaseDialog({
-  client, runId, defaultTitle, onClose, onPreviewInPlayer, onToast,
+  client, runId, defaultTitle, anonymizeRunIdByDefault = false, onClose, onPreviewInPlayer, onToast,
 }: Omit<ExportCaseModalProps, 'open'>) {
   const { locale, messages } = useI18n();
   const copy = messages.transfer.exportCaseModal;
@@ -55,7 +56,7 @@ function ExportCaseDialog({
   const [copied, setCopied] = useState(false);
   const [title, setTitle] = useState(defaultTitle);
   const [includeReviews, setIncludeReviews] = useState(true);
-  const [anonymize, setAnonymize] = useState(false);
+  const [anonymize, setAnonymize] = useState(anonymizeRunIdByDefault);
 
   const request = useMemo(
     () => runId === null ? null : { client, runId, options: { title, includeReviews, anonymize } },
@@ -137,7 +138,7 @@ function ExportCaseDialog({
 
   function preview() {
     if (!cleanBundle) return;
-    onPreviewInPlayer(cleanBundle);
+    onPreviewInPlayer?.(cleanBundle);
     onClose();
   }
 
@@ -217,9 +218,11 @@ function ExportCaseDialog({
               </>
             ) : copy.copyJson}
           </Button>
-          <Button className="transfer-export-case-action" disabled={!cleanBundle} onClick={preview}>
-            {copy.previewReplay}
-          </Button>
+          {onPreviewInPlayer && (
+            <Button className="transfer-export-case-action" disabled={!cleanBundle} onClick={preview}>
+              {copy.previewReplay}
+            </Button>
+          )}
         </div>
       </div>
     </Modal>

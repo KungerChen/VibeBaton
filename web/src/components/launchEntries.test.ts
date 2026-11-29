@@ -6,7 +6,6 @@ import appSource from '../App.tsx?raw';
 import { BatonApiClient } from '../api/client';
 import { starter_2tier } from '../data/presets';
 import { MESSAGES } from '../i18n/messages';
-import { HeaderBar } from './HeaderBar';
 import { LiveRunPanel } from './inspector/LiveRunPanel';
 import { RightInspector } from './RightInspector';
 
@@ -69,22 +68,20 @@ function mountHost() {
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe('the former Start Real Run buttons', () => {
-  test('all three open the workbench through the one handler App provides', () => {
-    expect(appSource).toContain("const openLaunchBar = () => onStudioModeChange('guided');");
-    expect(appSource.match(/onOpenStartRun=\{[^}]*\}/g)).toEqual([
-      "onOpenStartRun={studioMode === 'pro' && mode === 'local' ? openLaunchBar : undefined}",
-      "onOpenStartRun={mode === 'local' ? openLaunchBar : undefined}",
-    ]);
-    // RightInspector hands the same handler to the live run panel.
-    expect(source('RightInspector.tsx')).toContain('onOpenStartRun={onOpenStartRun}');
+describe('Phase 3 launch & defaults entries', () => {
+  test('App wires onOpenBudget on GuidedWorkbench to open ProjectDefaultsModal without switching to Pro', () => {
+    expect(appSource).toContain('ProjectDefaultsModal');
+    expect(appSource).toMatch(/<GuidedWorkbench[\s\S]*?onOpenBudget=\{/);
+    const handler = /onOpenBudget=\{([^}]*)\}/.exec(appSource)?.[1] ?? '';
+    expect(handler).not.toContain('studioMode');
+    expect(handler).not.toContain("'pro'");
+    expect(appSource).not.toContain("onStudioModeChange('pro')");
   });
 
-  test('the budget link opens the Pro sidebar with the first-run guide out of the way', () => {
-    const handler = /onOpenBudget=\{\(\) => \{([\s\S]*?)\n\s*\}\}/.exec(appSource)?.[1] ?? '';
-    for (const call of ["onStudioModeChange('pro');", "setPane('sidebar');", 'setGuideOpen(false);']) {
-      expect(handler).toContain(call);
-    }
+  test('App mounts LabHost with onLaunchWithLineup when mode === local and navigates back to blueprint', () => {
+    expect(appSource).toContain('<LabHost');
+    expect(appSource).toMatch(/<LabHost[\s\S]*?onLaunchWithLineup=\{mode\s*===\s*'local'/);
+    expect(appSource).toMatch(/view:\s*'blueprint'/);
   });
 
   test('the old start dialog is gone from the source tree', () => {
@@ -95,34 +92,43 @@ describe('the former Start Real Run buttons', () => {
     expect(source('App.tsx')).toContain('GuidedWorkbench');
   });
 
-  test('each button calls the handler and names where it goes', async () => {
-    expect(label).toBe('Go to Guided mode to start a run');
-    expect(MESSAGES.zh.inspector.startRealRun).toBe('去引导模式开始运行');
+  test('LiveRunPanel renders startRealRun only when onOpenStartRun is passed, while RightInspector in Lab omits it', async () => {
     const client = new BatonApiClient();
     const onOpenStartRun = vi.fn();
     const host = mountHost();
     try {
-      await host.render(createElement(HeaderBar, { mode: 'local', graphName: 'Starter', onOpenStartRun }));
-      await host.clickButton(label);
-      await host.render(createElement(RightInspector, {
-        mode: 'local', client, graph: starter_2tier, selectedNodeId: null, selectedEdgeId: null,
-        onUpdateNode: vi.fn(), onUpdateEdge: vi.fn(), trace: [], stepIndex: 0, onJumpToStep: vi.fn(), onToast: vi.fn(),
-        onSelectRunId: vi.fn(), onOpenStartRun,
+      await host.render(createElement(LiveRunPanel, {
+        client,
+        onToast: vi.fn(),
+        visible: true,
+        onSelectRunId: vi.fn(),
+        onOpenStartRun,
       }));
       await host.clickButton(label);
-      await host.render(createElement(LiveRunPanel, { client, onToast: vi.fn(), visible: true, onSelectRunId: vi.fn(), onOpenStartRun }));
-      await host.clickButton(label);
-      expect(onOpenStartRun).toHaveBeenCalledTimes(3);
+      expect(onOpenStartRun).toHaveBeenCalledOnce();
     } finally {
-      host.unmount();
+      await host.unmount();
     }
-  });
 
-  test('stay hidden without a local server, and the live panel has no start button of its own', () => {
-    expect(renderToStaticMarkup(createElement(HeaderBar, { mode: 'demo', graphName: 'Starter', onOpenStartRun: vi.fn() })))
-      .not.toContain(label);
     expect(renderToStaticMarkup(createElement(LiveRunPanel, {
-      client: new BatonApiClient(), onToast: vi.fn(), visible: true, onSelectRunId: vi.fn(),
+      client: new BatonApiClient(),
+      onToast: vi.fn(),
+      visible: true,
+      onSelectRunId: vi.fn(),
+    }))).not.toContain(label);
+
+    expect(renderToStaticMarkup(createElement(RightInspector, {
+      mode: 'local',
+      client: new BatonApiClient(),
+      graph: starter_2tier,
+      selectedNodeId: null,
+      selectedEdgeId: null,
+      onUpdateNode: vi.fn(),
+      onUpdateEdge: vi.fn(),
+      trace: [],
+      stepIndex: 0,
+      onJumpToStep: vi.fn(),
+      onToast: vi.fn(),
     }))).not.toContain(label);
   });
 });

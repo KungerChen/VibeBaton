@@ -22,12 +22,11 @@ describe('RightInspector guidance and auto-tab switching', () => {
       stepIndex: 0,
       onJumpToStep: vi.fn(),
       onToast: vi.fn(),
-      onOpenStartRun: vi.fn(),
     }));
 
     expect(markup).toContain(MESSAGES.en.inspector.emptyHint);
     expect(markup).toContain('Open Trace &amp; Live Run');
-    expect(markup).toContain(MESSAGES.en.inspector.startRealRun);
+    expect(markup).not.toContain(MESSAGES.en.inspector.startRealRun);
   });
 
   test('auto-switches back to Inspector tab when a node is selected while viewing Trace', async () => {

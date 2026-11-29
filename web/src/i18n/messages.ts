@@ -100,7 +100,7 @@ const GUIDED_M3_EN = {
     confirmBudget: 'Budget',
     budgetLoading: 'Loading...',
     budgetUnavailable: 'Could not read the project budget.',
-    changeBudget: 'Change it in Pro mode',
+    changeBudget: 'Change project defaults',
     missingSections: 'The document is missing these sections: {sections}. You can still start the build.',
     back: 'Back',
     bindingsTitle: 'Acceptance checks',
@@ -442,7 +442,7 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     confirmBudget: '预算',
     budgetLoading: '正在读取……',
     budgetUnavailable: '读不到项目预算。',
-    changeBudget: '去专业模式修改',
+    changeBudget: '修改项目默认配置',
     missingSections: '文档还缺这些章节：{sections}。仍可以开始施工。',
     back: '返回',
     bindingsTitle: '验收检查绑定',
@@ -720,6 +720,9 @@ export interface Messages {
     /** The quiet top-bar entry from the workbench (Guided mode) into Pro mode, and the way back. */
     toProMode: string;
     toGuidedMode: string;
+    lab: string;
+    backToWorkbench: string;
+    projectDefaults: string;
   };
   tabs: {
     ariaLabel: string;
@@ -1334,6 +1337,7 @@ export interface Messages {
         pauseRun(shortId: string): string;
         resumeRun(shortId: string): string;
         stopRun(shortId: string): string;
+        exportCase: string;
       };
       node: {
         states: Record<ExecutionState, string>;
@@ -1467,6 +1471,31 @@ export interface Messages {
       emptyReviseNote: string;
       requestTimedOut: string;
     };
+    route: {
+      unknownRun(shortId: string): string;
+    };
+    labLineup: {
+      notice: string;
+      waiting: string;
+      discard: string;
+      kept(roles: string): string;
+    };
+  };
+  lab: {
+    banner: string;
+    launchWithLineup: string;
+  };
+  projectDefaults: {
+    title: string;
+    scope: string;
+    description: string;
+    budget: string;
+    rolesTitle: string;
+    provider: string;
+    model: string;
+    save: string;
+    saving: string;
+    loadFailed: string;
   };
   glossary: {
     open: string;
@@ -1502,6 +1531,9 @@ export const MESSAGES: Record<Locale, Messages> = {
       modeReplay: 'Replay',
       toProMode: 'Switch to Pro mode',
       toGuidedMode: 'Back to Guided mode',
+      lab: 'Workflow Lab',
+      backToWorkbench: 'Back to workbench',
+      projectDefaults: 'Project defaults',
     },
     tabs: {
       ariaLabel: 'Workspace views',
@@ -1732,7 +1764,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         targetHandle: 'Target Handle',
       },
       saveHotReload: 'Save to baton.toml (Hot-Reload)',
-      canvasImmediateNote: 'Field edits update the canvas recipe immediately. Saving writes global role defaults to baton.toml.',
+      canvasImmediateNote: 'Field edits update this Lab recipe only. Change role defaults in Project defaults in the workbench.',
       demoHotSwapHintPrefix: 'Run ',
       demoHotSwapHintSuffix: ' locally to hot-swap models',
       traceTitle: 'Trace',
@@ -2330,6 +2362,7 @@ export const MESSAGES: Record<Locale, Messages> = {
           pauseRun: (shortId) => `Pause run ${shortId}`,
           resumeRun: (shortId) => `Resume run ${shortId}`,
           stopRun: (shortId) => `Stop run ${shortId} and return to the blueprint`,
+          exportCase: 'Export anonymized case',
         },
         node: {
           states: {
@@ -2482,6 +2515,31 @@ export const MESSAGES: Record<Locale, Messages> = {
         emptyReviseNote: 'Please write a short note telling the team what to change.',
         requestTimedOut: 'The request got no answer in time.',
       },
+      route: {
+        unknownRun: (shortId) => `Run ${shortId} was not found in this workspace.`,
+      },
+      labLineup: {
+        notice: 'Lineup from the Lab - this run only',
+        waiting: 'A Lab lineup is ready and will apply to your next blueprint.',
+        discard: 'Discard Lab lineup',
+        kept: (roles) => `Kept current selection for unavailable roles: ${roles}.`,
+      },
+    },
+    lab: {
+      banner: 'Simulation & Recipe Lab - nothing here runs on or writes to your project',
+      launchWithLineup: 'Launch with this lineup',
+    },
+    projectDefaults: {
+      title: 'Project defaults',
+      scope: 'Project default',
+      description: 'Changes here write to .baton/baton.toml for future runs in this repository.',
+      budget: 'Budget profile',
+      rolesTitle: 'Role defaults',
+      provider: 'Provider',
+      model: 'Model',
+      save: 'Save default',
+      saving: 'Saving...',
+      loadFailed: 'Could not load project defaults.',
     },
     glossary: {
       open: 'Glossary',
@@ -2515,6 +2573,9 @@ export const MESSAGES: Record<Locale, Messages> = {
       modeReplay: '案例回放',
       toProMode: '切换到专业模式',
       toGuidedMode: '回到引导模式',
+      lab: '工作流实验室',
+      backToWorkbench: '返回工作台',
+      projectDefaults: '项目默认配置',
     },
     tabs: {
       ariaLabel: '工作区视图',
@@ -2745,7 +2806,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         targetHandle: '目标端口',
       },
       saveHotReload: '保存到 baton.toml（热重载）',
-      canvasImmediateNote: '字段修改会立即更新画布配方；保存则将全局角色默认配置写入 baton.toml。',
+      canvasImmediateNote: '修改字段只会更新当前工作流实验室配方；角色默认配置请在工作台的「项目默认配置」中修改。',
       demoHotSwapHintPrefix: '本地运行 ',
       demoHotSwapHintSuffix: ' 即可实时热切换模型',
       traceTitle: '执行轨迹',
@@ -3343,6 +3404,7 @@ export const MESSAGES: Record<Locale, Messages> = {
           pauseRun: (shortId) => `暂停运行 ${shortId}`,
           resumeRun: (shortId) => `继续运行 ${shortId}`,
           stopRun: (shortId) => `停止运行 ${shortId} 并回到蓝图`,
+          exportCase: '导出脱敏案例',
         },
         node: {
           states: {
@@ -3495,6 +3557,31 @@ export const MESSAGES: Record<Locale, Messages> = {
         emptyReviseNote: '请先填写需要团队修改的内容。',
         requestTimedOut: '请求超时，没有等到回应。',
       },
+      route: {
+        unknownRun: (shortId) => `当前工作区未找到运行 ${shortId}。`,
+      },
+      labLineup: {
+        notice: '来自工作流实验室的阵容 —— 仅用于本次运行',
+        waiting: '已准备来自工作流实验室的阵容，将在下一个蓝图中应用。',
+        discard: '丢弃实验室阵容',
+        kept: (roles) => `以下不可用角色保留了当前选择：${roles}。`,
+      },
+    },
+    lab: {
+      banner: '工作流推演与配方实验室 —— 这里的任何操作都不会在项目中运行或写入项目文件',
+      launchWithLineup: '用这套阵容去工作台发车',
+    },
+    projectDefaults: {
+      title: '项目默认配置',
+      scope: '项目默认',
+      description: '这里的修改会写入当前仓库的 .baton/baton.toml，作为后续运行的默认配置。',
+      budget: '预算档位',
+      rolesTitle: '角色默认配置',
+      provider: '提供方',
+      model: '模型',
+      save: '保存默认',
+      saving: '保存中...',
+      loadFailed: '无法加载项目默认配置。',
     },
     glossary: {
       open: '术语表',

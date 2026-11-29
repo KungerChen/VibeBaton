@@ -5,6 +5,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { BatonApiClient } from '../../api/client';
 import { demoProviderHealth } from '../../data/demoConfig';
 import { I18nProvider } from '../../i18n';
+import { MESSAGES } from '../../i18n/messages';
 import type { WorkflowNode } from '../../types/graph';
 import { NodeEditor } from './GraphEditor';
 
@@ -228,6 +229,8 @@ describe('GraphEditor DSH hints and DoctorControl stability', () => {
       onToast: () => {},
       onDoctorResult: () => {},
     }));
-    expect(markup).toContain('Field edits update the canvas recipe immediately.');
+    expect(markup).toContain(MESSAGES.en.inspector.canvasImmediateNote);
+    expect(markup).not.toContain(MESSAGES.en.inspector.saveHotReload);
+    expect(markup).not.toContain('<form');
   });
 });

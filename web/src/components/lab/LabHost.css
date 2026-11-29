@@ -1,0 +1,27 @@
+.app.lab-host {
+  grid-template-rows: minmax(54px, auto) auto minmax(0, 1fr);
+}
+
+.lab-host[hidden] {
+  display: none;
+}
+
+.lab-banner {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--accent-soft);
+  color: var(--text-strong);
+  font-size: 0.85rem;
+}
+
+@media (width < 960px) {
+  .app.lab-host {
+    grid-template-rows: minmax(54px, auto) auto auto minmax(0, 1fr);
+  }
+}
