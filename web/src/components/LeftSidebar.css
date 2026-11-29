@@ -22,11 +22,9 @@
 
 .left-sidebar__title {
   margin: 0;
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 [aria-busy='true'] .left-sidebar__budget-segment {
@@ -55,8 +53,6 @@
 }
 
 .left-sidebar__node {
-  --node-accent: var(--slate);
-
   display: flex;
   align-items: center;
   gap: 0.5rem;
@@ -75,14 +71,14 @@
 }
 
 .left-sidebar__node-squircle {
-  background: color-mix(in srgb, var(--node-accent) 14%, var(--muted));
-  color: color-mix(in srgb, var(--node-accent) 88%, var(--text-strong));
-  border: 1px solid color-mix(in srgb, var(--node-accent) 26%, transparent);
+  background: var(--muted);
+  color: var(--text-strong);
+  border: 1px solid var(--border);
 }
 
 .left-sidebar__validation-toggle {
   font: inherit;
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
   cursor: pointer;
 }
 
@@ -106,7 +102,7 @@
 .sidebar-transfer-subtitle {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
   line-height: 1.45;
 }
 
@@ -162,13 +158,13 @@
 }
 
 .sidebar-transfer-card-title {
-  font-size: 0.75rem;
-  font-weight: 600;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
   color: var(--text-strong);
 }
 
 .sidebar-transfer-card-desc {
-  font-size: 0.6875rem;
+  font-size: var(--fs-meta);
   line-height: 1.35;
   color: var(--muted-foreground);
 }

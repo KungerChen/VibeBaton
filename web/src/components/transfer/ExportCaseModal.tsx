@@ -180,7 +180,7 @@ function ExportCaseDialog({
           <div className="transfer-export-case-checklist-header">
             <h3 id={`${id}-checklist`} className="transfer-export-case-checklist-title">{copy.checklistTitle}</h3>
             {checklist && (
-              <Badge variant={checklist.verifiedClean ? 'success' : 'destructive'} role="status">
+              <Badge variant={checklist.verifiedClean ? 'secondary' : 'failed'} role="status">
                 {checklist.verifiedClean ? copy.verifiedClean : copy.notClean}
               </Badge>
             )}

@@ -23,7 +23,7 @@
 }
 
 .glossary-term__trigger:focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
   border-radius: 0.2rem;
 }
@@ -44,8 +44,8 @@
   background: var(--card);
   box-shadow: var(--shadow-sm);
   color: var(--foreground);
-  font-size: 0.85rem;
-  font-weight: 400;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-regular);
   line-height: 1.5;
   text-align: start;
   white-space: normal;
@@ -53,8 +53,8 @@
 
 .glossary-term__title {
   color: var(--text-strong);
-  font-size: 0.95rem;
-  font-weight: 600;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .glossary-term__one-liner {
@@ -63,11 +63,9 @@
 
 .glossary-term__label {
   margin-top: 0.25rem;
-  color: var(--muted-foreground);
-  font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .glossary-term__text--pro {
@@ -87,7 +85,7 @@
   background: var(--muted);
   color: var(--foreground);
   font: inherit;
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
   cursor: pointer;
 }
 

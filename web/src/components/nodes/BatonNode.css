@@ -1,5 +1,4 @@
 .baton-node {
-  --tier-color: var(--border-strong);
   border-color: var(--border-strong);
 }
 
@@ -10,16 +9,16 @@
   inset-inline-start: 0;
   width: 3px;
   border-radius: 0 3px 3px 0;
-  background: var(--tier-color);
+  background: var(--decor-tier);
   content: '';
   pointer-events: none;
   opacity: 0.85;
 }
 
 .baton-node__squircle {
-  background: color-mix(in srgb, var(--tier-color) 13%, var(--card));
-  color: color-mix(in srgb, var(--tier-color) 86%, var(--text-strong));
-  border: 1px solid color-mix(in srgb, var(--tier-color) 28%, transparent);
+  background: var(--muted);
+  color: var(--text-strong);
+  border: 1px solid var(--border);
 }
 
 .baton-node__tier {
@@ -29,40 +28,31 @@
   overflow: hidden;
   padding: 1px 6px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--tier-color) 12%, transparent);
-  color: color-mix(in srgb, var(--tier-color) 85%, var(--text-strong));
-  font-size: 10px;
-  font-weight: 700;
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
   letter-spacing: 0.02em;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-[data-theme='light'] .baton-node__tier,
-[data-theme='light'] .baton-node__squircle {
-  color: color-mix(in srgb, var(--tier-color) 58%, var(--text-strong));
-}
-
 .baton-node__readiness {
-  flex: 0 0 7px;
-  width: 7px;
-  height: 7px;
-  margin-top: 5px;
-  border-radius: 50%;
-  background: currentColor;
-  box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 14%, transparent);
+  display: inline-flex;
+  flex: none;
+  margin-top: 3px;
 }
 
 .baton-node__readiness--ready {
-  color: var(--emerald);
+  color: var(--muted-foreground);
 }
 
 .baton-node__readiness--cooldown {
-  color: var(--amber);
+  color: var(--status-idle);
 }
 
 .baton-node__readiness--missing {
-  color: var(--rose);
+  color: var(--status-failed);
 }
 
 .baton-node__badge--active {
@@ -89,19 +79,17 @@
   border-radius: 999px;
   background: var(--card);
   color: var(--muted-foreground);
-  font-family: ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace;
-  font-size: 10px;
+  font-size: var(--fs-meta);
   font-variant-numeric: tabular-nums;
-  font-weight: 600;
+  font-weight: var(--fw-strong);
   letter-spacing: 0.01em;
   line-height: 1.4;
 }
 
 .baton-node-timing[data-active='true'] {
-  border-color: color-mix(in srgb, var(--emerald) 45%, var(--border));
-  background: color-mix(in srgb, var(--emerald) 10%, var(--card));
-  color: var(--emerald);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--sky) 22%, transparent);
+  border-color: var(--status-progress-border);
+  background: var(--status-progress-soft);
+  color: var(--status-progress);
   animation: baton-node-timing-pulse 1.2s ease-in-out infinite;
 }
 
@@ -122,28 +110,9 @@
   background: color-mix(in srgb, var(--card) 85%, transparent);
   border: 1px solid var(--border);
   color: var(--muted-foreground);
-  font-family: ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace;
-  font-size: 10px;
-  font-weight: 500;
+  font-size: var(--fs-badge);
+  font-weight: var(--fw-medium);
   line-height: 1.3;
-}
-
-.baton-node__port-tag--ok {
-  color: var(--emerald);
-  border-color: color-mix(in srgb, var(--emerald) 28%, transparent);
-  background: color-mix(in srgb, var(--emerald) 8%, var(--card));
-}
-
-.baton-node__port-tag--warn {
-  color: var(--amber);
-  border-color: color-mix(in srgb, var(--amber) 28%, transparent);
-  background: color-mix(in srgb, var(--amber) 8%, var(--card));
-}
-
-.baton-node__port-tag--err {
-  color: var(--rose);
-  border-color: color-mix(in srgb, var(--rose) 28%, transparent);
-  background: color-mix(in srgb, var(--rose) 8%, var(--card));
 }
 
 .react-flow__handle.baton-node__handle {
@@ -151,10 +120,10 @@
   height: 9px;
   min-width: 0;
   min-height: 0;
-  background: var(--tier-color);
+  background: var(--muted-foreground);
   border: 2px solid var(--node-bg);
   border-radius: 999px;
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--tier-color) 40%, transparent);
+  box-shadow: 0 0 0 1px var(--border-strong);
   transition: transform 0.15s ease;
 }
 
@@ -163,11 +132,11 @@
 }
 
 .baton-node--idle:hover {
-  border-color: color-mix(in srgb, var(--tier-color) 55%, var(--border-strong));
+  border-color: var(--muted-foreground);
 }
 
 .baton-node--active {
-  border-color: var(--sky);
+  border-color: var(--status-progress);
   animation: baton-node-active-pulse 1.5s ease-in-out infinite;
 }
 
@@ -175,26 +144,23 @@
   0%,
   100% {
     box-shadow:
-      0 0 0 1px color-mix(in srgb, var(--sky) 30%, transparent),
-      0 0 14px color-mix(in srgb, var(--sky) 22%, transparent);
+      0 0 0 1px color-mix(in srgb, var(--status-progress) 30%, transparent),
+      0 0 14px color-mix(in srgb, var(--status-progress) 22%, transparent);
   }
 
   50% {
     box-shadow:
-      0 0 0 2.5px color-mix(in srgb, var(--sky) 50%, transparent),
-      0 0 24px color-mix(in srgb, var(--sky) 36%, transparent);
+      0 0 0 2.5px color-mix(in srgb, var(--status-progress) 50%, transparent),
+      0 0 24px color-mix(in srgb, var(--status-progress) 36%, transparent);
   }
 }
 
 .baton-node--passed {
-  border-color: var(--emerald);
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--emerald) 25%, transparent),
-    var(--node-shadow);
+  border-color: var(--border-strong);
 }
 
 .baton-node--retrying {
-  border-color: var(--amber);
+  border-color: var(--status-progress);
   animation: baton-node-retry-pulse 2.2s ease-in-out infinite;
 }
 
@@ -202,29 +168,27 @@
   0%,
   100% {
     box-shadow:
-      0 0 0 1px color-mix(in srgb, var(--amber) 20%, transparent),
+      0 0 0 1px color-mix(in srgb, var(--status-progress) 20%, transparent),
       var(--node-shadow);
   }
 
   50% {
     box-shadow:
-      0 0 0 2px color-mix(in srgb, var(--amber) 35%, transparent),
-      0 0 16px color-mix(in srgb, var(--amber) 22%, transparent);
+      0 0 0 2px color-mix(in srgb, var(--status-progress) 35%, transparent),
+      0 0 16px color-mix(in srgb, var(--status-progress) 22%, transparent);
   }
 }
 
-.baton-node--escalated,
-.baton-node--failed {
-  border-color: var(--rose);
+.baton-node--escalated {
+  border-color: var(--status-progress);
 }
 
 .baton-node--failed {
-  filter: saturate(0.5);
-  opacity: 0.85;
+  border-color: var(--status-failed);
 }
 
 .baton-node--selected {
-  border-color: var(--primary);
+  border-color: var(--selected-border);
   box-shadow:
     0 0 0 2.5px var(--ring),
     var(--shadow-md);

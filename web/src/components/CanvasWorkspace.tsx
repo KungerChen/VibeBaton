@@ -16,9 +16,9 @@ import {
   type OnSelectionChangeFunc,
 } from '@xyflow/react';
 import { useTheme } from '../theme';
-import { tierForNodeType, type NodeTimingConfig } from '../types/graph';
+import type { NodeTimingConfig } from '../types/graph';
 import { BatonEdge, EDGE_TONE_COLORS, edgeSemanticTone } from './edges/BatonEdge';
-import { BatonNode, TIER_COLORS, type BatonFlowNode, type BatonNodeData } from './nodes/BatonNode';
+import { BatonNode, type BatonFlowNode, type BatonNodeData } from './nodes/BatonNode';
 import { resolveDoctorTarget, type DoctorTargets, type ProviderHealthMap } from './nodes/readiness';
 
 const NODE_TYPES_MAP = { baton: BatonNode };
@@ -161,7 +161,7 @@ export function CanvasWorkspace({
       },
       style: {
         ...edge.style,
-        stroke: active ? palette.active : traversed ? palette.traversed : 'var(--slate)',
+        stroke: active ? palette.active : traversed ? palette.traversed : 'var(--muted-foreground)',
         strokeWidth: active ? 3 : traversed ? 2 : 1.5,
       },
     };
@@ -213,7 +213,7 @@ export function CanvasWorkspace({
           <Background variant={BackgroundVariant.Dots} gap={22} size={1.5} color="var(--canvas-dot)" />
           <Controls showInteractive={!readOnly} />
           <MiniMap<BatonFlowNode>
-            nodeColor={(node) => TIER_COLORS[tierForNodeType(node.data.nodeType, node.data.role)]}
+            nodeColor="var(--muted-foreground)"
             nodeBorderRadius={8}
           />
           {children}

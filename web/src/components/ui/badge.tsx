@@ -3,18 +3,18 @@ import type { ComponentProps } from 'react';
 import { cn } from '../../lib/utils';
 
 export const badgeVariants = cva(
-  'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight transition-colors',
+  'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-2xs font-semibold leading-tight transition-colors',
   {
     variants: {
       variant: {
-        default: 'border-primary/25 bg-[var(--accent-soft)] text-accent-foreground',
+        default: 'border-[var(--selected-border)] bg-[var(--selected-bg)] text-[var(--selected-fg)]',
         secondary: 'border-border bg-secondary text-secondary-foreground',
         outline: 'border-border-strong bg-transparent text-muted-foreground',
-        success: 'border-emerald-500/30 bg-[var(--emerald-soft)] text-[var(--emerald)]',
-        warning: 'border-amber-500/35 bg-[var(--amber-soft)] text-[var(--amber)]',
-        destructive: 'border-rose-500/35 bg-[var(--rose-soft)] text-[var(--rose)]',
-        info: 'border-sky-500/30 bg-[var(--sky-soft)] text-[var(--sky)]',
-        violet: 'border-violet-500/30 bg-violet-500/12 text-[var(--violet)]',
+        progress: 'border-[var(--status-progress-border)] bg-[var(--status-progress-soft)] text-[var(--status-progress)]',
+        passed: 'border-[var(--status-passed-border)] bg-[var(--status-passed-soft)] text-[var(--status-passed)]',
+        waiting: 'border-[var(--status-waiting-border)] bg-[var(--status-waiting-soft)] text-[var(--status-waiting)]',
+        failed: 'border-[var(--status-failed-border)] bg-[var(--status-failed-soft)] text-[var(--status-failed)]',
+        idle: 'border-[var(--status-idle-border)] bg-[var(--status-idle-soft)] text-[var(--status-idle)]',
       },
     },
     defaultVariants: {

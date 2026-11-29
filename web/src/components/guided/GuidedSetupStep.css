@@ -15,13 +15,14 @@
 }
 
 .guided-setup__card[data-ready='true'] {
-  border-color: var(--emerald);
+  border-color: var(--border-strong);
 }
 
 .guided-setup__title {
   margin: 0;
-  font-size: 0.95rem;
-  font-weight: 600;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .guided-setup__row {
@@ -49,14 +50,16 @@
   padding: 0.1rem 0.5rem;
   border: 1px solid var(--border);
   border-radius: 999px;
-  font-size: 0.72rem;
-  font-weight: 600;
+  font-size: var(--fs-badge);
+  font-weight: var(--fw-strong);
+  font-variant-numeric: tabular-nums;
   color: var(--muted-foreground);
 }
 
 .guided-setup__count[data-ready='true'] {
-  color: var(--emerald);
-  border-color: color-mix(in srgb, var(--emerald) 35%, var(--border));
+  border-color: var(--border-strong);
+  background: var(--card);
+  color: var(--text-strong);
 }
 
 .guided-setup__filters,
@@ -74,15 +77,15 @@
   background: transparent;
   color: var(--muted-foreground);
   font: inherit;
-  font-size: 0.78rem;
+  font-size: var(--fs-meta);
   cursor: pointer;
 }
 
 .guided-setup__chip[aria-pressed='true'] {
-  border-color: var(--primary);
-  background: var(--accent-soft);
-  color: var(--text-strong);
-  font-weight: 600;
+  border-color: var(--selected-border);
+  background: var(--selected-bg);
+  color: var(--selected-fg);
+  font-weight: var(--fw-strong);
 }
 
 .guided-setup__version {
@@ -90,8 +93,8 @@
   border-radius: 0.375rem;
   background: var(--muted);
   color: var(--muted-foreground);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.7rem;
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums;
 }
 
 .guided-setup__meta {
@@ -106,12 +109,13 @@
   border-radius: 0.35rem;
   background: var(--muted);
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
   overflow-wrap: anywhere;
 }
 
 .guided-setup__role-label {
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text-strong);
 }
 
@@ -139,17 +143,21 @@
 
 .guided-setup__button--primary {
   align-self: flex-start;
-  border-color: var(--primary);
-  background: var(--primary);
-  color: var(--primary-foreground);
 }
 
 .guided-setup__button--sign-in {
+  border-color: var(--selected-border);
+  background: var(--selected-bg);
+  color: var(--selected-fg);
+  box-shadow: 0 0 0 2px var(--ring);
+  font-weight: var(--fw-strong);
+}
+
+.guided-setup__button[data-primary='true'] {
   border-color: var(--primary);
   background: var(--primary);
   color: var(--primary-foreground);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 22%, transparent);
-  font-weight: 600;
+  font-weight: var(--fw-strong);
 }
 
 .guided-setup__button:disabled {
@@ -165,16 +173,19 @@
 .guided-setup__next,
 .guided-setup__error {
   margin: 0;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
-.guided-setup__git[data-git='false'],
+.guided-setup__git[data-git='false'] {
+  color: var(--status-waiting);
+}
+
 .guided-setup__next {
-  color: var(--amber);
+  color: var(--muted-foreground);
 }
 
 .guided-setup__error {
-  color: var(--rose);
+  color: var(--status-failed);
 }
 
 .guided-setup__drivers {
@@ -204,7 +215,7 @@
 }
 
 .guided-setup__driver-name {
-  font-weight: 600;
+  font-weight: var(--fw-strong);
 }
 
 .guided-setup__tier,
@@ -212,25 +223,28 @@
   padding: 0.05rem 0.5rem;
   border: 1px solid var(--border);
   border-radius: 999px;
-  font-size: 0.7rem;
-  font-weight: 600;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
 }
 
 .guided-setup__tier[data-tier='official'] {
-  color: var(--sky);
+  border-color: var(--border-strong);
+  background: var(--secondary);
+  color: var(--text-strong);
 }
 
 .guided-setup__pill[data-status='ready'] {
-  color: var(--emerald);
+  border-color: var(--border-strong);
+  background: var(--card);
+  color: var(--text-strong);
 }
 
-.guided-setup__pill[data-status='installed_unauthenticated'] {
-  color: var(--amber);
-}
-
-.guided-setup__pill[data-status='missing'],
-.guided-setup__pill[data-status='prereq_missing'] {
-  color: var(--rose);
+.guided-setup__driver .guided-setup__pill[data-status='installed_unauthenticated'],
+.guided-setup__driver .guided-setup__pill[data-status='missing'],
+.guided-setup__driver .guided-setup__pill[data-status='prereq_missing'] {
+  border-color: var(--status-waiting-border);
+  background: var(--status-waiting-soft);
+  color: var(--status-waiting);
 }
 
 .guided-setup__reason {
@@ -238,7 +252,8 @@
 }
 
 .guided-setup__path code {
-  font-size: 0.8rem;
+  font-family: var(--font-mono);
+  font-size: var(--fs-body);
   overflow-wrap: anywhere;
 }
 
@@ -260,21 +275,21 @@
   inset: 0 auto 0 0;
   width: 42%;
   border-radius: 999px;
-  background: var(--primary);
+  background: var(--status-progress);
   animation: guided-indeterminate 1.15s ease-in-out infinite;
 }
 
 .guided-setup__progress-text {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 0.78rem;
+  font-size: var(--fs-meta);
 }
 
 .guided-setup__done-note {
   margin: 0;
-  color: var(--emerald);
-  font-size: 0.8rem;
-  font-weight: 500;
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
 }
 
 @keyframes guided-indeterminate {
@@ -293,11 +308,11 @@
   justify-content: space-between;
   gap: 0.5rem;
   padding: 0.5rem 0.7rem;
-  border: 1px solid color-mix(in srgb, var(--amber) 38%, var(--border));
+  border: 1px solid var(--border-strong);
   border-radius: 0.5rem;
-  background: var(--amber-soft);
-  color: var(--text-strong);
-  font-size: 0.8rem;
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: var(--fs-body);
 }
 
 .guided-setup__api-list {
@@ -320,11 +335,12 @@
 }
 
 .guided-setup__api-row--highlight {
-  border-color: var(--primary);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 22%, transparent);
+  border-color: var(--selected-border);
+  box-shadow: 0 0 0 2px var(--ring);
 }
 
 .guided-setup__api-row code {
-  font-size: 0.74rem;
+  font-family: inherit;
+  font-size: var(--fs-meta);
   color: var(--muted-foreground);
 }

@@ -39,6 +39,7 @@ export interface GuidedDecisionModalProps {
   onStale?(): void;
   /** Submit button text naming the target, for example "Reply to task T3". */
   submitLabel?: string;
+  primary?: boolean;
 }
 
 const DEFAULT_OPTIONS: readonly GuidedDecisionOption[] = [
@@ -170,6 +171,7 @@ export function useGuidedDecisionContent({
   resolver = defaultResolver,
   onStale,
   submitLabel,
+  primary = true,
 }: GuidedDecisionModalProps) {
   const copy = MESSAGES[locale].guided.decision;
   const questionId = useId();
@@ -274,7 +276,7 @@ export function useGuidedDecisionContent({
           </div>
           {error ? <p className="guided-decision__error" role="alert">{error}</p> : null}
           <div className="guided-decision__actions">
-            <Button type="submit" variant="default" disabled={!canSubmit || submitting}>
+            <Button type="submit" variant="default" primary={primary} disabled={!canSubmit || submitting}>
               {submitting ? copy.submitting : submitLabel ?? copy.submit}
             </Button>
           </div>

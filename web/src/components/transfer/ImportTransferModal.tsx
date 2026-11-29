@@ -112,13 +112,13 @@ function ImportTransferDialog({
               <div className="transfer-import-preview">
                 <div className="transfer-import-badges">
                   {preview.validationOk && (
-                    <Badge variant="info">{isCase ? copy.detectCase : copy.detectRecipe}</Badge>
+                    <Badge variant="outline">{isCase ? copy.detectCase : copy.detectRecipe}</Badge>
                   )}
-                  <Badge variant={preview.validationOk ? 'success' : 'destructive'}>
+                  <Badge variant={preview.validationOk ? 'secondary' : 'failed'}>
                     {preview.validationOk ? copy.validationOk : copy.validationFail}
                   </Badge>
                   {preview.redactionClean !== undefined && (
-                    <Badge variant={preview.redactionClean ? 'success' : 'warning'}>
+                    <Badge variant={preview.redactionClean ? 'secondary' : 'outline'}>
                       {preview.redactionClean ? copy.redactionClean : copy.redactionWarn}
                     </Badge>
                   )}

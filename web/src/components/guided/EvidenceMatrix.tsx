@@ -53,7 +53,7 @@ function ReceiptList({ receipts, locale }: { receipts: readonly GateReceipt[]; l
             <p>
               <strong className={passed ? 'evidence-matrix__pass' : 'evidence-matrix__fail'}>
                 {passed ? card.receiptPassed : card.receiptFailed}
-              </strong>{' · '}{card.exitCode(receipt.exit_code)}{' · '}{card.scopes[receipt.scope]} <code>{receipt.target_id}</code>
+              </strong>{' · '}{card.exitCode(receipt.exit_code)}{' · '}{card.scopes[receipt.scope]} {receipt.target_id}
             </p>
             {receipt.output_tail ? (
               <details>

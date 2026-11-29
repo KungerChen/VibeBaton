@@ -62,11 +62,15 @@ export interface SignOffDigest {
 
 export type VerificationState = 'passed' | 'failed' | 'not_configured' | 'not_returned';
 
+function gatePassed(gate: Partial<GateCommandResult> | null | undefined): boolean {
+  return gate?.passed === true && gate.exit_code === 0;
+}
+
 /** What the checks of a merge step showed. An empty list is "not configured" and never counts as passed. */
 export function verificationState(gates: unknown): VerificationState {
   if (!Array.isArray(gates)) return 'not_returned';
   if (gates.length === 0) return 'not_configured';
-  return gates.every((gate) => (gate as Partial<GateCommandResult> | null)?.passed === true) ? 'passed' : 'failed';
+  return gates.every(gatePassed) ? 'passed' : 'failed';
 }
 
 /** Map a sign-off action and note to the exact payload the finalize endpoint expects. */
@@ -223,6 +227,7 @@ export interface GuidedSignOffPanelProps {
   priorRfc?: string | null;
   onRequestRevision?: SignOffRevisionHandler;
   stale?: boolean;
+  primary?: boolean;
   /** Fetches markdown Battle Report inline so users can read it directly inside Guided Mode. */
   reportFetcher?: (runId: string, locale: Locale) => Promise<string>;
   /** Opens the project folder or a changed file / reveals it in Explorer/Finder. */
@@ -255,6 +260,7 @@ export function useGuidedSignOffView({
   priorRfc,
   onRequestRevision,
   stale = false,
+  primary = true,
   reportFetcher,
   evidenceLoader,
   onConfirmBinding,
@@ -824,6 +830,7 @@ export function useGuidedSignOffView({
       <div className="guided-sign-off__actions">
         <Button
           variant="default"
+          primary={primary}
           size="sm"
           disabled={!canApprove}
           onClick={() => void approve()}
@@ -919,7 +926,7 @@ function VerificationResult({ gates, locale }: { gates: unknown; locale: Locale 
       {state === 'not_returned' ? <p>{copy.verificationNotReturnedHint}</p> : null}
       {listed.length ? <ul>{listed.map((gate, index) => (
         <li key={`${gate.command}-${index}`}>
-          <code>{gate.command}</code> — {gate.passed ? 'PASS' : 'FAIL'} ({gate.exit_code})
+          <code>{gate.command}</code> — {gatePassed(gate) ? 'PASS' : 'FAIL'} ({gate.exit_code})
           {(gate.stderr || gate.stdout) ? <pre>{gate.stderr || gate.stdout}</pre> : null}
         </li>
       ))}</ul> : null}

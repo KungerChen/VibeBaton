@@ -3,6 +3,18 @@
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] :not([data-theme="light"], [data-theme="light"] *)));
 
+:root {
+  --fs-stage: 1.25rem;
+  --fs-title: 0.9375rem;
+  --fs-body: 0.8125rem;
+  --fs-meta: 0.75rem;
+  --fs-badge: 0.6875rem;
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-strong: 600;
+  --font-mono: ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace;
+}
+
 :root,
 [data-theme='light'] {
   --background: #f3f5f9;
@@ -12,20 +24,41 @@
   --card-foreground: #0f172a;
   --popover: #ffffff;
   --popover-foreground: #0f172a;
-  --primary: #2563eb;
+  --primary: #0f172a;
   --primary-foreground: #ffffff;
   --secondary: #eef2f7;
   --secondary-foreground: #1e293b;
   --muted: #f1f5f9;
   --muted-foreground: #64748b;
-  --accent: #eff6ff;
-  --accent-foreground: #1d4ed8;
-  --destructive: #e11d48;
+
+  --selected-bg: #e2e8f0;
+  --selected-fg: #0f172a;
+  --selected-border: #0f172a;
+  --decor-tier: #7c3aed;
+  --status-progress: #1d4ed8;
+  --status-progress-soft: #eff6ff;
+  --status-progress-border: #bfdbfe;
+  --status-passed: #047857;
+  --status-passed-soft: #ecfdf5;
+  --status-passed-border: #a7f3d0;
+  --status-waiting: #b45309;
+  --status-waiting-soft: #fffbeb;
+  --status-waiting-border: #fcd34d;
+  --status-failed: #be123c;
+  --status-failed-soft: #fff1f2;
+  --status-failed-border: #fecdd3;
+  --status-idle: #475569;
+  --status-idle-soft: #f1f5f9;
+  --status-idle-border: #cbd5e1;
+
+  --accent: var(--selected-bg);
+  --accent-foreground: var(--selected-fg);
+  --destructive: var(--status-failed);
   --destructive-foreground: #ffffff;
   --border: #e2e8f0;
   --border-strong: #cbd5e1;
   --input: #cbd5e1;
-  --ring: rgba(37, 99, 235, 0.34);
+  --ring: #334155;
 
   --canvas-bg: #f1f4f9;
   --canvas-dot: rgba(100, 116, 139, 0.32);
@@ -42,20 +75,8 @@
   --panel-subtle: var(--muted);
   --panel-hover: #e8eef5;
   --text: var(--foreground);
-  --accent-soft: rgba(37, 99, 235, 0.1);
-  --accent-ring: rgba(37, 99, 235, 0.35);
-  --violet: #7c3aed;
-  --sky: #0284c7;
-  --sky-soft: rgba(2, 132, 199, 0.1);
-  --emerald: #059669;
-  --emerald-soft: rgba(5, 150, 105, 0.1);
-  --amber: #d97706;
-  --amber-soft: rgba(217, 119, 6, 0.11);
-  --rose: #e11d48;
-  --rose-soft: rgba(225, 29, 72, 0.1);
-  --indigo: #4f46e5;
-  --teal: #0d9488;
-  --slate: #64748b;
+  --accent-soft: var(--selected-bg);
+  --accent-ring: var(--ring);
   --glass-bg: rgba(255, 255, 255, 0.88);
   --node-bg: #ffffff;
   --node-head: #f8fafc;
@@ -64,12 +85,12 @@
   --scroll-thumb-hover: rgba(15, 23, 42, 0.28);
   --backdrop: rgba(15, 23, 42, 0.32);
 
-  --edge-normal-active: #0284c7;
-  --edge-normal-traversed: #059669;
-  --edge-retry-active: #d97706;
-  --edge-retry-traversed: #b45309;
-  --edge-escalate-active: #e11d48;
-  --edge-escalate-traversed: #be123c;
+  --edge-normal-active: var(--status-progress);
+  --edge-normal-traversed: var(--border-strong);
+  --edge-retry-active: var(--status-progress);
+  --edge-retry-traversed: var(--border-strong);
+  --edge-escalate-active: var(--status-progress);
+  --edge-escalate-traversed: var(--border-strong);
 
   font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   color: var(--foreground);
@@ -85,20 +106,41 @@
   --card-foreground: #f8fafc;
   --popover: #171d2a;
   --popover-foreground: #f8fafc;
-  --primary: #3b82f6;
-  --primary-foreground: #ffffff;
+  --primary: #f8fafc;
+  --primary-foreground: #0f172a;
   --secondary: #1b2333;
   --secondary-foreground: #e2e8f0;
   --muted: #182030;
   --muted-foreground: #94a3b8;
-  --accent: rgba(59, 130, 246, 0.16);
-  --accent-foreground: #93c5fd;
-  --destructive: #f43f5e;
+
+  --selected-bg: #263042;
+  --selected-fg: #f8fafc;
+  --selected-border: #f8fafc;
+  --decor-tier: #a78bfa;
+  --status-progress: #60a5fa;
+  --status-progress-soft: #14233f;
+  --status-progress-border: #1d4ed8;
+  --status-passed: #34d399;
+  --status-passed-soft: #0f2a22;
+  --status-passed-border: #047857;
+  --status-waiting: #fbbf24;
+  --status-waiting-soft: #2e2410;
+  --status-waiting-border: #92400e;
+  --status-failed: #fb7185;
+  --status-failed-soft: #33151c;
+  --status-failed-border: #9f1239;
+  --status-idle: #94a3b8;
+  --status-idle-soft: #1b2333;
+  --status-idle-border: #475569;
+
+  --accent: var(--selected-bg);
+  --accent-foreground: var(--selected-fg);
+  --destructive: var(--status-failed);
   --destructive-foreground: #ffffff;
   --border: rgba(148, 163, 184, 0.15);
   --border-strong: rgba(148, 163, 184, 0.26);
   --input: rgba(148, 163, 184, 0.24);
-  --ring: rgba(59, 130, 246, 0.45);
+  --ring: #cbd5e1;
 
   --canvas-bg: #0c1018;
   --canvas-dot: rgba(148, 163, 184, 0.18);
@@ -114,20 +156,8 @@
   --panel-subtle: var(--muted);
   --panel-hover: #212b40;
   --text: var(--foreground);
-  --accent-soft: rgba(59, 130, 246, 0.15);
-  --accent-ring: rgba(59, 130, 246, 0.45);
-  --violet: #a78bfa;
-  --sky: #38bdf8;
-  --sky-soft: rgba(56, 189, 248, 0.14);
-  --emerald: #34d399;
-  --emerald-soft: rgba(52, 211, 153, 0.14);
-  --amber: #fbbf24;
-  --amber-soft: rgba(251, 191, 36, 0.14);
-  --rose: #fb7185;
-  --rose-soft: rgba(251, 113, 133, 0.14);
-  --indigo: #818cf8;
-  --teal: #2dd4bf;
-  --slate: #64748b;
+  --accent-soft: var(--selected-bg);
+  --accent-ring: var(--ring);
   --glass-bg: rgba(19, 24, 35, 0.86);
   --node-bg: #151b27;
   --node-head: #1a2232;
@@ -136,12 +166,12 @@
   --scroll-thumb-hover: rgba(148, 163, 184, 0.38);
   --backdrop: rgba(2, 6, 23, 0.62);
 
-  --edge-normal-active: #38bdf8;
-  --edge-normal-traversed: #34d399;
-  --edge-retry-active: #fbbf24;
-  --edge-retry-traversed: #d97706;
-  --edge-escalate-active: #fb7185;
-  --edge-escalate-traversed: #e11d48;
+  --edge-normal-active: var(--status-progress);
+  --edge-normal-traversed: var(--border-strong);
+  --edge-retry-active: var(--status-progress);
+  --edge-retry-traversed: var(--border-strong);
+  --edge-escalate-active: var(--status-progress);
+  --edge-escalate-traversed: var(--border-strong);
 
   color: var(--foreground);
   background-color: var(--background);
@@ -149,6 +179,16 @@
 }
 
 @theme inline {
+  --text-*: initial;
+  --font-weight-*: initial;
+  --text-2xs: var(--fs-badge);
+  --text-xs: var(--fs-meta);
+  --text-sm: var(--fs-body);
+  --text-lg: var(--fs-title);
+  --text-xl: var(--fs-stage);
+  --font-weight-normal: var(--fw-regular);
+  --font-weight-medium: var(--fw-medium);
+  --font-weight-semibold: var(--fw-strong);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -166,6 +206,7 @@
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-text-strong: var(--text-strong);
@@ -201,6 +242,15 @@
 
   *::-webkit-scrollbar-thumb:hover {
     background-color: var(--scroll-thumb-hover);
+  }
+
+  body {
+    font-size: var(--fs-body);
+    font-weight: var(--fw-regular);
+  }
+
+  strong, b, th {
+    font-weight: var(--fw-strong);
   }
 
   html,

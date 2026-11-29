@@ -19,7 +19,7 @@
   background: var(--card);
   color: var(--text-strong);
   font: inherit;
-  font-size: 0.78rem;
+  font-size: var(--fs-meta);
   cursor: pointer;
 }
 
@@ -30,7 +30,7 @@
 
 .readiness-capsule__label {
   flex: none;
-  font-weight: 600;
+  font-weight: var(--fw-strong);
 }
 
 .readiness-capsule__reason,
@@ -45,7 +45,8 @@
 .readiness-capsule__path {
   flex-shrink: 100;
   color: var(--muted-foreground);
-  font-size: 0.72rem;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
 }
 
 @media (max-width: 900px) {
@@ -55,32 +56,33 @@
 }
 
 .readiness-capsule[data-state='ready'] .readiness-capsule__pill {
-  border-color: color-mix(in srgb, var(--emerald) 45%, var(--border));
+  border-color: var(--border-strong);
 }
 
 .readiness-capsule[data-state='ready'] .readiness-capsule__icon {
-  color: var(--emerald);
+  color: var(--text-strong);
 }
 
-.readiness-capsule[data-state='partial'] .readiness-capsule__pill {
-  border-color: color-mix(in srgb, var(--amber) 45%, var(--border));
-  background: var(--amber-soft);
+.readiness-capsule:is([data-state='partial'], [data-state='blocked']) .readiness-capsule__pill {
+  border-color: var(--status-waiting-border);
+  background: var(--status-waiting-soft);
 }
 
-.readiness-capsule[data-state='partial'] .readiness-capsule__icon {
-  color: var(--amber);
+.readiness-capsule:is([data-state='partial'], [data-state='blocked']) .readiness-capsule__icon {
+  color: var(--status-waiting);
 }
 
-.readiness-capsule[data-state='blocked'] .readiness-capsule__pill {
-  border-color: color-mix(in srgb, var(--rose) 45%, var(--border));
-  background: var(--rose-soft);
+.readiness-capsule[data-failed='true'] .readiness-capsule__pill {
+  border-color: var(--status-failed-border);
+  background: var(--status-failed-soft);
 }
 
-.readiness-capsule[data-state='blocked'] .readiness-capsule__icon {
-  color: var(--rose);
+.readiness-capsule[data-failed='true'] .readiness-capsule__icon {
+  color: var(--status-failed);
 }
 
 .readiness-capsule[data-state='checking'] .readiness-capsule__icon {
+  color: var(--status-progress);
   animation: readiness-capsule-spin 1s linear infinite;
 }
 
@@ -106,7 +108,7 @@
 
 .readiness-capsule__pill:focus-visible,
 .readiness-capsule__refresh:focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 

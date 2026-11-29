@@ -1,19 +1,19 @@
 import './LeftSidebar.css';
 import './ui/ui.css';
-import { useId, useState, type CSSProperties } from 'react';
-import { ChevronDown, Coins, FileArchive, FileJson, Upload } from 'lucide-react';
+import { useId, useState } from 'react';
+import { Check, ChevronDown, CircleAlert, Coins, FileArchive, FileJson, Upload } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { formatProviderDisplay, translatePresetText } from '../i18n/presets';
 import { cn } from '../lib/utils';
-import { NODE_TYPES, tierForNodeType } from '../types/graph';
-import { NODE_ICONS, TIER_COLORS } from './nodes/BatonNode';
+import { NODE_TYPES } from '../types/graph';
+import { NODE_ICONS } from './nodes/BatonNode';
 import { filterPresets, getPresetBadges, RECIPE_FILTERS, type RecipeFilter } from './recipePlaza';
 import {
   transferCards,
   type TransferCardKind,
 } from './sidebarTransfer';
 import type { LeftSidebarProps } from './types';
-import { Badge, type BadgeProps } from './ui/badge';
+import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card } from './ui/card';
 
@@ -22,13 +22,6 @@ const TRANSFER_ICONS: Record<TransferCardKind, typeof Upload> = {
   'export-recipe': FileJson,
   'export-case': FileArchive,
 };
-
-const difficultyVariants = new Map<string, BadgeProps['variant']>([
-  ['beginner', 'success'],
-  ['intermediate', 'info'],
-  ['pro', 'violet'],
-  ['expert', 'warning'],
-]);
 
 export function LeftSidebar({
   presets,
@@ -53,7 +46,7 @@ export function LeftSidebar({
       <section className="left-sidebar__section" data-tour-id="recipe-plaza">
         <div className="flex items-center justify-between gap-2">
           <h2 className="left-sidebar__title">{plaza.title}</h2>
-          <output className="text-[11px] font-mono text-muted-foreground" aria-label={plaza.title}>
+          <output className="text-xs tabular-nums text-muted-foreground" aria-label={plaza.title}>
             {visiblePresets.length.toLocaleString(locale)}
           </output>
         </div>
@@ -61,7 +54,7 @@ export function LeftSidebar({
           {RECIPE_FILTERS.map((item) => (
             <Button
               key={item}
-              variant={item === filter ? 'default' : 'outline'}
+              variant={item === filter ? 'selected' : 'outline'}
               size="xs"
               className="rounded-full"
               aria-pressed={item === filter}
@@ -75,7 +68,6 @@ export function LeftSidebar({
         <div className="left-sidebar__presets" id={listId}>
           {visiblePresets.map((preset) => {
             const active = preset.id === currentGraphId;
-            const badgeVariant = difficultyVariants.get(preset.difficulty) ?? 'outline';
             const difficultyLabel = messages.sidebar.difficulty[preset.difficulty] ?? preset.difficulty;
             const presetName = translatePresetText(preset.name, locale);
             const { readiness, cost } = getPresetBadges(preset);
@@ -101,21 +93,23 @@ export function LeftSidebar({
                   className="left-sidebar__preset cursor-pointer rounded-xl p-2.5 text-start"
                 >
                   <span className="flex w-full min-w-0 items-center justify-between gap-2">
-                    <span className="truncate text-[13px] font-semibold text-text-strong" title={presetName}>
+                    <span className="truncate text-sm font-semibold text-text-strong" title={presetName}>
                       {presetName}
                     </span>
-                    <Badge variant={badgeVariant} className="shrink-0 px-1.5 py-0 text-[9.5px] uppercase tracking-wide">
+                    <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-2xs">
                       {difficultyLabel}
                     </Badge>
                   </span>
-                  <span className="text-[11px] font-mono text-muted-foreground">
+                  <span className="text-xs tabular-nums text-muted-foreground">
                     {messages.sidebar.presetCounts(preset.node_count, preset.edge_count)}
                   </span>
                   {(readiness || cost) && (
                     <span className="flex flex-wrap gap-1.5">
                       {readiness && (
                         <Badge variant={readiness.variant} title={missingProviders} className="px-1.5">
-                          <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
+                          {readiness.label === 'hostReady'
+                            ? <Check size={11} aria-hidden="true" />
+                            : <CircleAlert size={11} aria-hidden="true" />}
                           {plaza[readiness.label]}
                         </Badge>
                       )}
@@ -139,7 +133,6 @@ export function LeftSidebar({
         <div className="left-sidebar__palette">
           {NODE_TYPES.map((type) => {
             const Icon = NODE_ICONS[type];
-            const accent = TIER_COLORS[tierForNodeType(type)];
             const label = messages.nodeTypes[type];
 
             return (
@@ -148,7 +141,6 @@ export function LeftSidebar({
                 className="left-sidebar__node rounded-xl border border-border bg-card px-2.5 py-2 text-xs font-medium text-text-strong shadow-xs transition-all hover:border-border-strong hover:bg-[var(--panel-hover)] hover:shadow-sm hover:-translate-y-0.5 active:translate-y-0"
                 type="button"
                 draggable
-                style={{ '--node-accent': accent } as CSSProperties}
                 onClick={() => onAddNode(type)}
                 onDragStart={(event) => {
                   event.dataTransfer.setData('application/vibebaton-node', type);
@@ -202,23 +194,23 @@ export function LeftSidebar({
           </Badge>
         ) : !validation.valid ? (
           <div className="flex flex-col items-start gap-2 min-w-0">
-            <Badge variant="destructive" role="status">
+            <Badge variant="failed" role="status">
               {messages.sidebar.invalidWithErrors(validation.errors.length)}
             </Badge>
-            <ul className="m-0 grid gap-1 ps-4 text-xs text-[var(--rose)]">
+            <ul className="m-0 grid gap-1 ps-4 text-xs text-[var(--status-failed)]">
               {validation.errors.map((error, index) => (
                 <li key={`${index}-${error}`}>{error}</li>
               ))}
             </ul>
           </div>
         ) : validation.warnings.length === 0 ? (
-          <Badge variant="success" className="self-start" role="status">
+          <Badge variant="secondary" className="self-start" role="status">
             {messages.sidebar.valid}
           </Badge>
         ) : (
           <div className="flex flex-col items-start gap-2 min-w-0">
             <button
-              className="pill pill--warn left-sidebar__validation-toggle"
+              className="pill left-sidebar__validation-toggle"
               type="button"
               aria-expanded={warningsOpen}
               onClick={() => setWarningsOpen((open) => !open)}
@@ -227,7 +219,7 @@ export function LeftSidebar({
               <ChevronDown className="left-sidebar__validation-chevron transition-transform" size={14} aria-hidden="true" />
             </button>
             {warningsOpen && (
-              <ul className="m-0 grid gap-1 ps-4 text-xs text-[var(--amber)]">
+              <ul className="m-0 grid gap-1 ps-4 text-xs text-[var(--muted-foreground)]">
                 {validation.warnings.map((warning, index) => (
                   <li key={`${index}-${warning}`}>{warning}</li>
                 ))}

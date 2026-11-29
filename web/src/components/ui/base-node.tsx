@@ -28,7 +28,7 @@ export function BaseNodeHeaderTitle({ className, ...props }: ComponentProps<'h3'
   return (
     <h3
       className={cn(
-        'm-0 text-[13px] font-semibold leading-snug text-text-strong line-clamp-2',
+        'm-0 text-lg font-semibold leading-snug text-text-strong line-clamp-2',
         className,
       )}
       {...props}
@@ -65,7 +65,7 @@ export function NodeStatusBadge({
   return (
     <Badge
       variant={variant}
-      className={cn('px-1.5 py-0 text-[10px] font-mono', className)}
+      className={cn('px-1.5 py-0', className)}
       {...props}
     />
   );

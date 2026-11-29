@@ -15,8 +15,8 @@
   border-radius: 0.5rem;
   background: var(--card);
   color: var(--foreground);
-  font-size: 0.8125rem;
-  font-weight: 500;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
   box-shadow: var(--shadow-xs);
   cursor: pointer;
   transition:
@@ -30,7 +30,7 @@
   border-color: transparent;
   background: var(--primary);
   color: var(--primary-foreground);
-  font-weight: 600;
+  font-weight: var(--fw-strong);
 }
 
 .btn--primary:not(:disabled):hover {
@@ -52,9 +52,9 @@
 }
 
 .btn--danger {
-  border-color: color-mix(in srgb, var(--rose) 35%, transparent);
-  background: var(--rose-soft);
-  color: var(--rose);
+  border-color: var(--status-failed-border);
+  background: var(--status-failed-soft);
+  color: var(--status-failed);
   box-shadow: none;
 }
 
@@ -83,28 +83,28 @@
   border-radius: 999px;
   background: var(--muted);
   color: var(--foreground);
-  font-size: 0.72rem;
-  font-weight: 600;
+  font-size: var(--fs-badge);
+  font-weight: var(--fw-strong);
   line-height: 1.35;
   white-space: nowrap;
 }
 
 .pill--ok {
-  border-color: color-mix(in srgb, var(--emerald) 30%, transparent);
-  background: var(--emerald-soft);
-  color: var(--emerald);
+  border-color: var(--border);
+  background: var(--secondary);
+  color: var(--secondary-foreground);
 }
 
 .pill--warn {
-  border-color: color-mix(in srgb, var(--amber) 32%, transparent);
-  background: var(--amber-soft);
-  color: var(--amber);
+  border-color: var(--border-strong);
+  background: var(--secondary);
+  color: var(--secondary-foreground);
 }
 
 .pill--err {
-  border-color: color-mix(in srgb, var(--rose) 32%, transparent);
-  background: var(--rose-soft);
-  color: var(--rose);
+  border-color: var(--status-failed-border);
+  background: var(--status-failed-soft);
+  color: var(--status-failed);
 }
 
 .pill--muted {
@@ -123,8 +123,8 @@
 .panel__title {
   margin: 0;
   color: var(--text-strong);
-  font-size: 0.95rem;
-  font-weight: 650;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
   letter-spacing: -0.01em;
 }
 
@@ -139,7 +139,7 @@
   background: var(--card);
   color: var(--text-strong);
   color-scheme: inherit;
-  font-size: 0.84rem;
+  font-size: var(--fs-body);
   box-shadow: var(--shadow-xs);
 }
 
@@ -150,7 +150,7 @@
 .table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.8rem;
+  font-size: var(--fs-body);
 }
 
 .table :is(th, td) {
@@ -163,10 +163,8 @@
 .table th {
   background: var(--muted);
   color: var(--muted-foreground);
-  font-size: 0.7rem;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
 }
 
 .table tbody tr:last-child td {
@@ -186,8 +184,8 @@
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
-  font-weight: 500;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
   cursor: pointer;
 }
 
@@ -198,7 +196,7 @@
 
 .tab--active {
   border-bottom-color: var(--primary);
-  font-weight: 600;
+  font-weight: var(--fw-strong);
 }
 
 .modal {
@@ -297,17 +295,17 @@
   background: var(--popover);
   box-shadow: var(--shadow-md);
   color: var(--text-strong);
-  font-size: 0.82rem;
-  font-weight: 500;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
   overflow-wrap: anywhere;
 }
 
 .toast-host__item--ok .toast-host__icon {
-  color: var(--emerald);
+  color: var(--muted-foreground);
 }
 
 .toast-host__item--err .toast-host__icon {
-  color: var(--rose);
+  color: var(--status-failed);
 }
 
 .toast-host__icon {

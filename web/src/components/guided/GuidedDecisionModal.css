@@ -13,16 +13,16 @@
 
 .guided-decision__intro {
   margin: 0;
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  color: var(--status-waiting);
+  font-size: var(--fs-body);
   line-height: 1.55;
 }
 
 .guided-decision__question {
   margin: 0;
   color: var(--text-strong);
-  font-size: 0.9375rem;
-  font-weight: 600;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
   line-height: 1.6;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -51,13 +51,14 @@
 }
 
 .guided-decision__option:focus-within {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
 .guided-decision__option--selected {
-  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
-  background: var(--accent-soft);
+  border-color: var(--selected-border);
+  background: var(--selected-bg);
+  color: var(--selected-fg);
 }
 
 .guided-decision__radio {
@@ -76,14 +77,14 @@
 
 .guided-decision__option-label {
   color: var(--text-strong);
-  font-size: 0.875rem;
-  font-weight: 600;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
   line-height: 1.4;
 }
 
 .guided-decision__option-hint {
   color: var(--muted-foreground);
-  font-size: 0.78rem;
+  font-size: var(--fs-meta);
   line-height: 1.45;
 }
 
@@ -99,8 +100,8 @@
 
 .guided-decision__error {
   margin: 0;
-  color: var(--rose);
-  font-size: 0.78rem;
+  color: var(--status-failed);
+  font-size: var(--fs-meta);
   line-height: 1.45;
 }
 

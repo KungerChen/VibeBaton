@@ -8,6 +8,7 @@ export interface InstallConfirmPopoverProps {
   driver: CliDriver;
   open: boolean;
   busy: boolean;
+  primary?: boolean;
   error?: string | null;
   onConfirm(): void;
   onCancel(): void;
@@ -21,6 +22,7 @@ export function InstallConfirmPopover({
   driver,
   open,
   busy,
+  primary = true,
   error,
   onConfirm,
   onCancel,
@@ -73,7 +75,7 @@ export function InstallConfirmPopover({
           <Button variant="ghost" size="sm" onClick={onCancel}>
             {copy.cancel}
           </Button>
-          <Button variant="default" size="sm" disabled={busy} onClick={onConfirm}>
+          <Button variant="default" primary={primary} size="sm" disabled={busy} onClick={onConfirm}>
             {busy ? copy.installing : copy.confirm}
           </Button>
         </div>

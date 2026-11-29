@@ -27,7 +27,7 @@ export interface LineageTimeMachineProps {
 type TimeMachineCopy = (typeof MESSAGES)[Locale]['guided']['timeMachine'];
 
 function CommitSha({ sha }: { sha: string | null }) {
-  return <code title={sha ?? undefined}>{sha ? sha.slice(0, 7) : '—'}</code>;
+  return <code className="lineage-time-machine__sha" title={sha ?? undefined}>{sha ? sha.slice(0, 7) : '—'}</code>;
 }
 
 function RfcColumn({ side, label, difference, differenceLabel, copy }: {
@@ -120,7 +120,7 @@ export function LineageTimeMachine({
         <div className="lineage-time-machine__preview guided-sign-off__confirm" role="group" aria-label={m3.rollback.confirm}>
           <h4>{copy.previewTitle}</h4>
           <dl className="lineage-time-machine__changes">
-            <dt>{copy.branch}</dt><dd><code>{preview.branch}</code></dd>
+            <dt>{copy.branch}</dt><dd>{preview.branch}</dd>
             <dt>{copy.fromSha} → {copy.toSha}</dt>
             <dd><CommitSha sha={preview.fromSha} /> → <CommitSha sha={preview.toSha} /></dd>
             <dt>{copy.dropped}</dt>

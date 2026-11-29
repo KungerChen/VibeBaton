@@ -1,17 +1,7 @@
-import { type CSSProperties, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 
 const DIAGRAM_VIEW_BOX = '0 0 720 200';
-const SVG_LAYOUT: CSSProperties = { display: 'block', height: 'auto' };
-
-type DiagramTone = 'primary' | 'emerald' | 'amber';
-type DiagramTextAnchor = 'start' | 'middle' | 'end';
-
-const TONE_COLOR: Record<DiagramTone, string> = {
-  primary: 'var(--primary)',
-  emerald: 'var(--emerald)',
-  amber: 'var(--amber)',
-};
 
 function splitLabel(label: string, maxChars: number): string[] {
   if (label.length <= maxChars) return [label];
@@ -46,10 +36,6 @@ interface SvgLabelProps {
   y: number;
   lines: readonly string[];
   fill: string;
-  fontSize?: number;
-  fontWeight?: number;
-  lineHeight?: number;
-  anchor?: DiagramTextAnchor;
 }
 
 function SvgLabel({
@@ -57,21 +43,17 @@ function SvgLabel({
   y,
   lines,
   fill,
-  fontSize = 10.5,
-  fontWeight = 600,
-  lineHeight = 13,
-  anchor = 'middle',
 }: SvgLabelProps) {
+  const lineHeight = 15;
   const startY = y - ((lines.length - 1) * lineHeight) / 2;
 
   return (
     <text
+      className="text-xs font-semibold"
       x={x}
       y={startY}
       fill={fill}
-      fontSize={fontSize}
-      fontWeight={fontWeight}
-      textAnchor={anchor}
+      textAnchor="middle"
       dominantBaseline="middle"
     >
       {lines.map((line, index) => (
@@ -83,7 +65,7 @@ function SvgLabel({
   );
 }
 
-function ArrowMarker({ id, tone = 'primary' }: { id: string; tone?: DiagramTone }) {
+function ArrowMarker({ id }: { id: string }) {
   return (
     <defs>
       <marker
@@ -95,7 +77,7 @@ function ArrowMarker({ id, tone = 'primary' }: { id: string; tone?: DiagramTone 
         markerHeight="6"
         orient="auto-start-reverse"
       >
-        <path d="M 0 0 L 10 5 L 0 10 Z" fill={TONE_COLOR[tone]} />
+        <path d="M 0 0 L 10 5 L 0 10 Z" fill="var(--foreground)" />
       </marker>
     </defs>
   );
@@ -107,7 +89,6 @@ interface DiagramArrowProps {
   x2: number;
   y2: number;
   markerId: string;
-  tone?: DiagramTone;
   both?: boolean;
   dashed?: boolean;
 }
@@ -118,7 +99,6 @@ function DiagramArrow({
   x2,
   y2,
   markerId,
-  tone = 'primary',
   both = false,
   dashed = false,
 }: DiagramArrowProps) {
@@ -128,7 +108,7 @@ function DiagramArrow({
       y1={y1}
       x2={x2}
       y2={y2}
-      stroke={TONE_COLOR[tone]}
+      stroke="var(--foreground)"
       strokeWidth="2"
       strokeLinecap="round"
       strokeDasharray={dashed ? '5 4' : undefined}
@@ -144,11 +124,10 @@ interface DiagramBoxProps {
   width: number;
   height: number;
   label: string;
-  tone?: DiagramTone;
   maxChars: number;
 }
 
-function DiagramBox({ x, y, width, height, label, tone = 'primary', maxChars }: DiagramBoxProps) {
+function DiagramBox({ x, y, width, height, label, maxChars }: DiagramBoxProps) {
   return (
     <g>
       <rect
@@ -161,7 +140,7 @@ function DiagramBox({ x, y, width, height, label, tone = 'primary', maxChars }: 
         stroke="var(--border)"
         strokeWidth="1.5"
       />
-      <rect x={x} y={y + 10} width="4" height={height - 20} rx="2" fill={TONE_COLOR[tone]} />
+      <rect x={x} y={y + 10} width="3" height={height - 20} rx="2" fill="var(--foreground)" />
       <SvgLabel
         x={x + width / 2}
         y={y + height / 2}
@@ -200,7 +179,7 @@ function LiveSyncStage({ x, y, width, height, label }: LiveSyncStageProps) {
         stroke="var(--border)"
         strokeWidth="1.5"
       />
-      <rect x={x} y={y + 10} width="4" height={height - 20} rx="2" fill="var(--primary)" />
+      <rect x={x} y={y + 10} width="3" height={height - 20} rx="2" fill="var(--primary)" />
 
       <rect
         x={leftX}
@@ -224,12 +203,12 @@ function LiveSyncStage({ x, y, width, height, label }: LiveSyncStageProps) {
         height={cardHeight}
         rx="6"
         fill="var(--card)"
-        stroke="var(--emerald)"
+        stroke="var(--foreground)"
         strokeWidth="1.2"
       />
       <rect x={rightX + 17} y={cardY + 8} width="5" height="5" rx="1" fill="var(--primary)" />
-      <rect x={rightX + 24} y={cardY + 8} width="5" height="5" rx="1" fill="var(--emerald)" />
-      <rect x={rightX + 17} y={cardY + 15} width="5" height="5" rx="1" fill="var(--emerald)" />
+      <rect x={rightX + 24} y={cardY + 8} width="5" height="5" rx="1" fill="var(--foreground)" />
+      <rect x={rightX + 17} y={cardY + 15} width="5" height="5" rx="1" fill="var(--foreground)" />
       <rect x={rightX + 24} y={cardY + 15} width="5" height="5" rx="1" fill="var(--primary)" />
 
       <DiagramArrow
@@ -246,8 +225,6 @@ function LiveSyncStage({ x, y, width, height, label }: LiveSyncStageProps) {
         y={y + height - 16}
         lines={splitLabel(label, 24)}
         fill="var(--foreground)"
-        fontSize={10}
-        lineHeight={12}
       />
     </g>
   );
@@ -269,21 +246,12 @@ export function DiagramFigure({ caption, children }: DiagramFigureProps) {
       >
         {children}
       </div>
-      <figcaption style={{ color: 'var(--muted-foreground)', fontSize: '0.75rem', lineHeight: 1.5 }}>
+      <figcaption className="text-xs leading-normal text-muted-foreground">
         {caption}
       </figcaption>
     </figure>
   );
 }
-
-const RELAY_TONES: readonly DiagramTone[] = [
-  'primary',
-  'primary',
-  'primary',
-  'emerald',
-  'primary',
-  'emerald',
-];
 
 export function RelayPipelineDiagram() {
   const { messages } = useI18n();
@@ -310,7 +278,7 @@ export function RelayPipelineDiagram() {
         width="100%"
         role="img"
         aria-label={copy.relayAria}
-        style={SVG_LAYOUT}
+        className="block h-auto"
       >
         <title>{copy.relayCaption}</title>
         <ArrowMarker id="relay-arrowhead" />
@@ -325,8 +293,7 @@ export function RelayPipelineDiagram() {
                 width={boxWidth}
                 height={boxHeight}
                 label={label}
-                tone={RELAY_TONES[index]}
-                maxChars={15}
+                maxChars={12}
               />
               {index < labels.length - 1 ? (
                 <DiagramArrow
@@ -344,8 +311,6 @@ export function RelayPipelineDiagram() {
     </DiagramFigure>
   );
 }
-
-const GUIDED_TONES: readonly DiagramTone[] = ['primary', 'amber', 'primary', 'emerald'];
 
 export function GuidedFlowDiagram() {
   const { messages } = useI18n();
@@ -365,7 +330,7 @@ export function GuidedFlowDiagram() {
         width="100%"
         role="img"
         aria-label={copy.guidedFlowAria}
-        style={SVG_LAYOUT}
+        className="block h-auto"
       >
         <title>{copy.guidedFlowCaption}</title>
         <ArrowMarker id="guided-arrowhead" />
@@ -383,7 +348,6 @@ export function GuidedFlowDiagram() {
                   width={boxWidth}
                   height={boxHeight}
                   label={label}
-                  tone={GUIDED_TONES[index]}
                   maxChars={18}
                 />
               )}
@@ -420,18 +384,17 @@ export function SandboxGuardDiagram() {
         width="100%"
         role="img"
         aria-label={copy.sandboxAria}
-        style={SVG_LAYOUT}
+        className="block h-auto"
       >
         <title>{copy.sandboxCaption}</title>
         <ArrowMarker id="sandbox-arrowhead" />
-        <ArrowMarker id="sandbox-blocked-arrowhead" tone="amber" />
+        <ArrowMarker id="sandbox-blocked-arrowhead" />
 
         <SvgLabel
           x={stackX + stackWidth / 2}
           y={22}
           lines={splitLabel(copy.worktrees, 24)}
           fill="var(--muted-foreground)"
-          fontWeight={700}
         />
 
         {[0, 1, 2].map((slot) => {
@@ -463,14 +426,14 @@ export function SandboxGuardDiagram() {
         <path
           d="M 252 38 L 280 48 V 78 C 280 98 269 108 252 114 C 235 108 224 98 224 78 V 48 Z"
           fill="var(--card)"
-          stroke="var(--amber)"
+          stroke="var(--foreground)"
           strokeWidth="2.5"
           strokeLinejoin="round"
         />
         <path
           d="M 240 76 L 248 84 L 265 66"
           fill="none"
-          stroke="var(--amber)"
+          stroke="var(--foreground)"
           strokeWidth="2.5"
           strokeLinecap="round"
           strokeLinejoin="round"
@@ -489,7 +452,7 @@ export function SandboxGuardDiagram() {
           height={64}
           rx="10"
           fill="var(--card)"
-          stroke="var(--emerald)"
+          stroke="var(--foreground)"
           strokeWidth="2"
         />
         <SvgLabel
@@ -506,7 +469,7 @@ export function SandboxGuardDiagram() {
           height={88}
           rx="12"
           fill="var(--card)"
-          stroke="var(--emerald)"
+          stroke="var(--foreground)"
           strokeWidth="2"
         />
         <rect
@@ -516,23 +479,21 @@ export function SandboxGuardDiagram() {
           height={12}
           rx="3"
           fill="none"
-          stroke="var(--emerald)"
+          stroke="var(--foreground)"
           strokeWidth="1.8"
         />
         <path
           d="M 490 78 V 73 a 5 5 0 0 1 10 0 V 78"
           fill="none"
-          stroke="var(--emerald)"
+          stroke="var(--foreground)"
           strokeWidth="1.8"
         />
-        <circle cx="494" cy="84" r="1.5" fill="var(--emerald)" />
+        <circle cx="494" cy="84" r="1.5" fill="var(--foreground)" />
         <SvgLabel
           x={584}
           y={84}
           lines={splitLabel(copy.mainBranch, 22)}
           fill="var(--foreground)"
-          fontSize={11.5}
-          fontWeight={700}
         />
 
         <DiagramArrow x1={202} y1={84} x2={220} y2={84} markerId="sandbox-arrowhead" />
@@ -542,7 +503,7 @@ export function SandboxGuardDiagram() {
         <path
           d="M 198 134 C 248 184, 368 184, 436 154"
           fill="none"
-          stroke="var(--amber)"
+          stroke="var(--foreground)"
           strokeWidth="1.8"
           strokeDasharray="5 4"
           strokeLinecap="round"
@@ -553,12 +514,12 @@ export function SandboxGuardDiagram() {
           cy={154}
           r={8}
           fill="var(--card)"
-          stroke="var(--amber)"
+          stroke="var(--foreground)"
           strokeWidth="1.5"
         />
         <path
           d="M 440 150 L 448 158 M 448 150 L 440 158"
-          stroke="var(--amber)"
+          stroke="var(--foreground)"
           strokeWidth="1.5"
           strokeLinecap="round"
         />

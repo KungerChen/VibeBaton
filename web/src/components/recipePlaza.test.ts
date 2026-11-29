@@ -47,7 +47,7 @@ describe('Recipe Plaza badges', () => {
   test('maps ready and missing hosts and only lists providers reported missing', () => {
     expect(getPresetBadges({ host_ready: true }).readiness).toEqual({
       label: 'hostReady',
-      variant: 'success',
+      variant: 'secondary',
       missingProviders: [],
     });
     expect(getPresetBadges({
@@ -55,7 +55,7 @@ describe('Recipe Plaza badges', () => {
       missing_providers: ['codex_sub', 'dsh_opencode'],
     }).readiness).toEqual({
       label: 'hostMissing',
-      variant: 'warning',
+      variant: 'outline',
       missingProviders: ['codex_sub', 'dsh_opencode'],
     });
     expect(getPresetBadges({ host_ready: false }).readiness?.missingProviders).toEqual([]);
@@ -63,8 +63,8 @@ describe('Recipe Plaza badges', () => {
 
   test('maps each cost tier to its badge and handles summaries without catalog metadata', () => {
     expect(getPresetBadges({ cost_tier: 'low' }).cost).toEqual({ tier: 'low', variant: 'secondary' });
-    expect(getPresetBadges({ cost_tier: 'medium' }).cost).toEqual({ tier: 'medium', variant: 'info' });
-    expect(getPresetBadges({ cost_tier: 'high' }).cost).toEqual({ tier: 'high', variant: 'violet' });
+    expect(getPresetBadges({ cost_tier: 'medium' }).cost).toEqual({ tier: 'medium', variant: 'secondary' });
+    expect(getPresetBadges({ cost_tier: 'high' }).cost).toEqual({ tier: 'high', variant: 'secondary' });
     expect(getPresetBadges({})).toEqual({ readiness: null, cost: null });
   });
 });

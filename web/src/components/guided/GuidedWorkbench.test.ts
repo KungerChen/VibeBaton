@@ -813,7 +813,7 @@ describe('GuidedWorkbench live interactions', () => {
     api.getRunHandoffs = vi.fn(async () => ({ run_id: 'r1', handoffs }));
     await mount();
     expect(drawer().props.owner).toBe('overview');
-    expect(find((node) => node.type === RunOverviewPanel)).toBeTruthy();
+    expect(find((node) => node.type === RunOverviewPanel).props.primaryAction).toBe(true);
     expect(relay().props.handoffs).toEqual(handoffs);
     const graph = relay().props.view;
     const followed = follow.mock.calls.length;
@@ -822,16 +822,17 @@ describe('GuidedWorkbench live interactions', () => {
     await select({ kind: 'node', id: 'live-ms-M1' });
     expect(drawer().props.owner).toBe('node');
     expect(find((node) => node.type === RelayNodePanel).props.node).toMatchObject({ id: 'live-ms-M1' });
+    expect(find((node) => node.type === RelayNodePanel).props.primary).toBe(true);
     await select({ kind: 'edge', id: 'live-edge-live-planner-to-live-task-T1' });
     expect(drawer().props.owner).toBe('handoff');
     expect(find((node) => node.type === HandoffCard).props).toMatchObject({
-      handoff: handoffs[0], fromLabel: '01_PLAN · Tactical Plan', toLabel: 'T1 · Write',
+      handoff: handoffs[0], fromLabel: '01_PLAN · Tactical Plan', toLabel: 'T1 · Write', primary: true,
     });
     await select({ kind: 'edge', id: 'live-edge-live-task-T2-to-live-ms-M1' });
     expect(find((node) => node.type === HandoffCard).props.handoff).toBeNull();
     await select({ kind: 'node', id: 'live-task-T1' });
     expect(drawer().props.owner).toBe('task');
-    expect(find((node) => node.type === NodeDetailDrawer).props.taskId).toBe('T1');
+    expect(find((node) => node.type === NodeDetailDrawer).props).toMatchObject({ taskId: 'T1', primary: true });
     await select(null);
     expect(drawer().props.owner).toBe('overview');
     expect(find((node) => node.type === NodeDetailDrawer).props.taskId).toBeNull();
@@ -854,7 +855,7 @@ describe('GuidedWorkbench live interactions', () => {
     await select({ kind: 'edge', id: 'live-edge-live-planner-to-live-task-T1' });
     expect(drawer().props.owner).toBe('decision');
     const gate = find((node) => node.type === GuidedDecisionDrawer);
-    expect(gate.props).toMatchObject({ open: true, taskId: 'T1',
+    expect(gate.props).toMatchObject({ open: true, taskId: 'T1', primary: true,
       title: 'Task T1 needs a decision from you', submitLabel: 'Reply to task T1' });
     expect(elements(view).some((node) => node.type === HandoffCard)).toBe(false);
     await act(async () => { (gate.props.onResolved as () => void)(); });

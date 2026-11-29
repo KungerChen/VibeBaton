@@ -102,7 +102,7 @@ export function BattleReportModal({ report, locale, onClose, onToast }: {
         <code className="text-xs font-mono text-muted-foreground">{report.runId}</code>
         <div className="flex flex-wrap items-center gap-2">
           <Button
-            variant={!rawMode ? 'default' : 'outline'}
+            variant={!rawMode ? 'selected' : 'outline'}
             size="sm"
             aria-pressed={!rawMode}
             onClick={() => setRawMode(false)}
@@ -110,7 +110,7 @@ export function BattleReportModal({ report, locale, onClose, onToast }: {
             {messages.inspector.reportRendered}
           </Button>
           <Button
-            variant={rawMode ? 'default' : 'outline'}
+            variant={rawMode ? 'selected' : 'outline'}
             size="sm"
             aria-pressed={rawMode}
             onClick={() => setRawMode(true)}
@@ -128,7 +128,7 @@ export function BattleReportModal({ report, locale, onClose, onToast }: {
         </div>
       </div>
       {rawMode ? (
-        <pre className="right-inspector__report right-inspector__mono">{report.markdown}</pre>
+        <pre className="right-inspector__report">{report.markdown}</pre>
       ) : (
         <div className="right-inspector__report-body">
           <MarkdownView markdown={report.markdown} />

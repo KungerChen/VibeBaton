@@ -85,7 +85,7 @@ export function RfcStep({ rfc, onChange, readOnly = false, placeholder }: RfcSte
         <Label htmlFor={`${id}-markdown`}>{inspector.rfcMarkdownOption}</Label>
         <Textarea
           id={`${id}-markdown`}
-          className="rfc-step__markdown font-mono"
+          className="rfc-step__markdown"
           value={rfc.markdown}
           spellCheck={false}
           readOnly={readOnly}
@@ -109,10 +109,10 @@ export function RfcStep({ rfc, onChange, readOnly = false, placeholder }: RfcSte
         {readiness && (
           <>
             <div className="flex flex-wrap items-center gap-2">
-              <Badge variant={readiness.score >= 70 ? 'success' : readiness.score >= 40 ? 'warning' : 'destructive'}>
+              <Badge variant="secondary">
                 {wizard.readinessScore(readiness.score)}
               </Badge>
-              <Badge variant={readiness.safe_for_overnight ? 'success' : 'outline'}>
+              <Badge variant="outline">
                 {readiness.safe_for_overnight ? copy.safeForOvernight : copy.unsafeForOvernight}
               </Badge>
             </div>
@@ -136,7 +136,7 @@ function RfcWarnings({ readiness }: { readiness: RfcReadinessResult }) {
 
   return (
     <div className="text-xs text-muted-foreground">
-      <p className="mb-1 mt-0 font-semibold text-foreground">{wizard.warnings.title}</p>
+      <p className="mb-1 mt-0 text-lg font-semibold text-text-strong">{wizard.warnings.title}</p>
       <ul className="rfc-step__warnings">
         {warnings.map((warning) => <li key={warning}>{warning}</li>)}
       </ul>

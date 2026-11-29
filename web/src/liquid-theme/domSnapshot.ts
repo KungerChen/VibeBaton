@@ -164,6 +164,7 @@ export function createRevealOverlay(
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('aria-hidden', 'true');
   svg.dataset.liquidRevealSvg = 'true';
+  svg.dataset.theme = targetTheme;
   svg.style.cssText = [
     'position: fixed',
     'inset: 0',
@@ -187,7 +188,7 @@ export function createRevealOverlay(
 
   const rimPathEl = document.createElementNS(SVG_NS, 'path');
   rimPathEl.setAttribute('fill', 'none');
-  rimPathEl.setAttribute('stroke', targetTheme === 'light' ? 'rgba(37, 99, 235, 0.32)' : 'rgba(59, 130, 246, 0.38)');
+  rimPathEl.setAttribute('stroke', 'var(--border-strong)');
   rimPathEl.setAttribute('stroke-width', '2');
   rimPathEl.setAttribute('stroke-linecap', 'round');
   svg.append(rimPathEl);

@@ -9,8 +9,8 @@ import { Button } from '../ui/button';
 import { InstallConfirmPopover, type InstallConfirmPopoverProps } from './InstallConfirmPopover';
 
 vi.mock('../ui/button', () => ({
-  Button: vi.fn(({ children, variant: _variant, size: _size, ...props }: ComponentProps<typeof Button>) =>
-    createElement('button', props, children)),
+  Button: vi.fn(({ children, variant, primary = variant === 'default', size: _size, ...props }: ComponentProps<typeof Button>) =>
+    createElement('button', { ...props, 'data-primary': primary ? 'true' : undefined }, children)),
 }));
 
 const driver: CliDriver = {

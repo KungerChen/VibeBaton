@@ -151,8 +151,8 @@ function PricingDialog({ client, onClose, pendingChange }: PricingDialogProps) {
     ? date.toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })
     : null;
   const sourceBadges = {
-    custom: { variant: 'default', children: copy.sourceCustom },
-    official_cache: { variant: 'info', children: copy.sourceOfficialCache },
+    custom: { variant: 'secondary', children: copy.sourceCustom },
+    official_cache: { variant: 'outline', children: copy.sourceOfficialCache },
     builtin: { variant: 'outline', children: copy.sourceBuiltin },
   } as const satisfies Record<PricingModelEntry['source'], BadgeProps>;
   const normalizedQuery = query.trim().toLowerCase();
@@ -169,7 +169,7 @@ function PricingDialog({ client, onClose, pendingChange }: PricingDialogProps) {
         <div className="pricing-modal__sync" aria-busy={loading}>
           {cache && (
             <div className="pricing-modal__sync-status">
-              <Badge variant={cache.stale ? 'warning' : 'outline'} role="status">
+              <Badge variant="outline" role="status">
                 {lastSynced ? (
                   <>
                     {copy.lastSynced}{' '}
@@ -180,7 +180,7 @@ function PricingDialog({ client, onClose, pendingChange }: PricingDialogProps) {
               {cache.auto_sync && cache.refresh_interval_hours === 24 && (
                 <span className="pricing-modal__interval">{copy.autoSyncEvery24h}</span>
               )}
-              {cache.stale && <Badge variant="warning">{copy.stale}</Badge>}
+              {cache.stale && <Badge variant="outline">{copy.stale}</Badge>}
             </div>
           )}
           <Button size="sm" onClick={syncPrices} disabled={busy} aria-busy={syncing}>
@@ -190,7 +190,7 @@ function PricingDialog({ client, onClose, pendingChange }: PricingDialogProps) {
         </div>
         {feedback === 'syncFailed' && <p className="pricing-modal__error" role="alert">{copy.syncFailed}</p>}
         {feedback === 'saveFailed' && <p className="pricing-modal__error" role="alert">{copy.saveFailed}</p>}
-        {feedback === 'saved' && <Badge variant="success" role="status" className="pricing-modal__saved">{copy.saved}</Badge>}
+        {feedback === 'saved' && <Badge variant="secondary" role="status" className="pricing-modal__saved">{copy.saved}</Badge>}
 
         {!loading && catalog && (
           <>
@@ -272,7 +272,7 @@ function PricingDialog({ client, onClose, pendingChange }: PricingDialogProps) {
                         <div className="pricing-modal__row-actions">
                           {editing ? (
                             <>
-                              <Button size="xs" variant="default" disabled={busy} onClick={saveDraft}>{copy.save}</Button>
+                              <Button size="xs" variant="default" primary={false} disabled={busy} onClick={saveDraft}>{copy.save}</Button>
                               <Button size="xs" variant="ghost" disabled={busy} onClick={() => setDraft(null)}>{copy.cancel}</Button>
                             </>
                           ) : (

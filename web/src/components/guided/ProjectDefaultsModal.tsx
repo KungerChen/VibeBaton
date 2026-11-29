@@ -74,7 +74,7 @@ function DefaultsForm({ open, onClose, locale: requestedLocale, client, onToast,
         {config && (
           <fieldset className="grid min-w-0 gap-4" disabled={saving !== null}>
             <fieldset className="flex flex-wrap gap-3">
-              <legend className="mb-2 font-semibold">{copy.budget}</legend>
+              <legend className="mb-2 text-lg font-semibold text-text-strong">{copy.budget}</legend>
               {profiles.map((profile) => (
                 <label key={profile} className="flex items-center gap-1.5">
                   <input type="radio" name={providerListId + '-budget'} value={profile}
@@ -87,7 +87,7 @@ function DefaultsForm({ open, onClose, locale: requestedLocale, client, onToast,
                 </label>
               ))}
             </fieldset>
-            <h3 className="font-semibold">{copy.rolesTitle}</h3>
+            <h3 className="text-lg font-semibold text-text-strong">{copy.rolesTitle}</h3>
             <datalist id={providerListId}>
               {Object.keys(config.providers).map((provider) => <option key={provider} value={provider} />)}
             </datalist>
@@ -110,7 +110,7 @@ function DefaultsForm({ open, onClose, locale: requestedLocale, client, onToast,
                   <Input name="model" value={draft.model}
                     onChange={(event) => editRole(role, { model: event.currentTarget.value })} />
                 </label>
-                <Button type="submit" size="sm">{saving === role ? copy.saving : copy.save}</Button>
+                <Button type="submit" variant="outline" size="sm">{saving === role ? copy.saving : copy.save}</Button>
               </form>
             ))}
           </fieldset>

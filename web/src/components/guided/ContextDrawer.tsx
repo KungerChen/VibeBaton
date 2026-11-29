@@ -58,12 +58,15 @@ export function DrawerPanel({ panel, owner, children }: { panel: DrawerOwner; ow
 }
 
 /** Technical details, collapsed by default; only the user's own toggle is remembered, per panel type. */
-export function DrawerDetails({ panel, locale, children }: { panel: DrawerOwner; locale: Locale; children?: ReactNode }) {
+export function DrawerDetails({ panel, locale, children, primary = false }: {
+  panel: DrawerOwner; locale: Locale; children?: ReactNode; primary?: boolean;
+}) {
   const bodyId = useId();
   const [open, setOpen] = useState(() => readDrawerDetails(browserStorage(), panel));
   return (
     <div className="context-drawer__details">
       <button type="button" className="context-drawer__details-toggle" aria-expanded={open} aria-controls={bodyId}
+        data-primary={primary ? 'true' : undefined}
         onClick={() => { setOpen(!open); writeDrawerDetails(browserStorage(), panel, !open); }}>
         {MESSAGES[locale].guided.relay.details}
       </button>
@@ -103,13 +106,14 @@ function formatNodeRoleCost(
 
 /** Planner, milestone review, final gate and panel nodes. */
 export function RelayNodePanel({
-  node, state, locale, models, leanFlow = false,
+  node, state, locale, models, leanFlow = false, primary = false,
 }: {
   node: WorkflowNode;
   state: ExecutionState;
   locale: Locale;
   models?: readonly ModelTelemetry[];
   leanFlow?: boolean;
+  primary?: boolean;
 }) {
   const copy = MESSAGES[locale].guided;
   const relay = copy.relay;
@@ -126,7 +130,7 @@ export function RelayNodePanel({
         {relay.node.kinds[node.type] ? <p>{relay.node.kinds[node.type]}</p> : null}
         <p><span className="context-drawer__label">{relay.node.status}</span> <strong data-field="state">{relay.node.states[state]}</strong></p>
       </div>
-      <DrawerDetails panel="node" locale={locale}>
+      <DrawerDetails panel="node" locale={locale} primary={primary}>
         <dl className="context-drawer__facts">
           <dt>{relay.node.role}</dt>
           <dd data-field="role">{node.role ? translateRole(node.role, locale) : relay.unknown}</dd>
@@ -153,11 +157,12 @@ function count(value: unknown): number {
 }
 
 /** The battle report and the model prices; both open as dialogs over the workbench. */
-function RunReportActions({ client, runId, locale, onToast }: {
+function RunReportActions({ client, runId, locale, onToast, primary }: {
   client: Pick<BatonApiClient, 'getRunReport' | 'getPricing' | 'syncPricing' | 'saveCustomPricing'>;
   runId: string;
   locale: Locale;
   onToast: ReportToast;
+  primary: boolean;
 }) {
   const messages = MESSAGES[locale];
   const [pricingOpen, setPricingOpen] = useState(false);
@@ -165,6 +170,7 @@ function RunReportActions({ client, runId, locale, onToast }: {
   return (
     <>
       <button type="button" className="context-drawer__button" aria-haspopup="dialog" disabled={reports.loading}
+        data-primary={primary ? 'true' : undefined}
         onClick={() => void reports.show(runId)}>{messages.guided.signOff.battleReport}</button>
       <button type="button" className="context-drawer__button" aria-haspopup="dialog"
         onClick={() => setPricingOpen(true)}>{messages.pricing.openButton}</button>
@@ -183,6 +189,7 @@ export interface RunOverviewPanelProps {
   locale: Locale;
   /** The ticking clock of an active run (seconds, server time). */
   liveNowSec?: number;
+  primaryAction?: boolean;
   /** Pause and resume; without them the panel offers neither. */
   controls?: { busy: boolean; synced: boolean; changeRun(runId: string, action: 'pause' | 'resume'): void };
   /** Given only while the workbench's stop and replan flow allows stopping this run. */
@@ -219,7 +226,7 @@ export function RunHistorySelect({ runs, value, locale, onSelect }: {
 
 /** Nothing selected and nothing to decide: how the run is doing, which step is working and what can be done now. */
 export function RunOverviewPanel({
-  snapshot, view, locale, liveNowSec, controls, onStop, client, onToast, history, onSelectTask, onExportCase,
+  snapshot, view, locale, liveNowSec, controls, onStop, client, onToast, history, onSelectTask, onExportCase, primaryAction = false,
 }: RunOverviewPanelProps) {
   const messages = MESSAGES[locale];
   const inspector = messages.inspector;
@@ -247,6 +254,7 @@ export function RunOverviewPanel({
   });
   const modelLiveTotal = modelTimings.reduce((sum, { durationSec }) => sum + durationSec, 0);
   const pauseOrResume = controls && runId && (status === 'RUNNING' || status === 'PAUSED') ? controls : null;
+  const primaryTarget = !primaryAction ? null : pauseOrResume ? 'control' : client && onToast ? 'report' : 'export';
   return (
     <>
       <header className="context-drawer__head">
@@ -275,6 +283,7 @@ export function RunOverviewPanel({
           <div className="context-drawer__actions">
             {pauseOrResume ? (
               <button type="button" className="context-drawer__button" disabled={pauseOrResume.busy || !pauseOrResume.synced}
+                data-primary={primaryTarget === 'control' ? 'true' : undefined}
                 onClick={() => pauseOrResume.changeRun(runId, status === 'RUNNING' ? 'pause' : 'resume')}>
                 {status === 'RUNNING' ? copy.overview.pauseRun(short) : copy.overview.resumeRun(short)}
               </button>
@@ -283,11 +292,13 @@ export function RunOverviewPanel({
               <button type="button" className="context-drawer__button" onClick={onStop}>{copy.overview.stopRun(short)}</button>
             ) : null}
             {onExportCase && runId && (
-              <button type="button" className="context-drawer__button" onClick={() => onExportCase(runId)}>
+              <button type="button" className="context-drawer__button" onClick={() => onExportCase(runId)}
+                data-primary={primaryTarget === 'export' ? 'true' : undefined}>
                 {copy.overview.exportCase}
               </button>
             )}
-            {client && onToast ? <RunReportActions client={client} runId={runId} locale={locale} onToast={onToast} /> : null}
+            {client && onToast ? <RunReportActions client={client} runId={runId} locale={locale} onToast={onToast}
+              primary={primaryTarget === 'report'} /> : null}
           </div>
         ) : null}
         {history && history.runs.length > 0 ? (
@@ -338,7 +349,7 @@ export function RunOverviewPanel({
                 return (
                   <li key={item.actor} className="context-drawer__row">
                     <span className="context-drawer__row-main">
-                      <strong><code>{formatProviderModel(item.display_provider || item.provider, item.model)}</code></strong>
+                      <strong>{formatProviderModel(item.display_provider || item.provider, item.model)}</strong>
                       <span className="context-drawer__label">{translateRole(item.role, locale)}</span>
                       <span className="context-drawer__label">
                         {`${inspector.callCount(item.calls)} · ${inspector.avgDuration(formatDurationSec(item.avg_sec, locale))} · ${share.toFixed(1)}%`}
@@ -376,7 +387,7 @@ export function RunOverviewPanel({
                     <button type="button" className="context-drawer__task" data-task={taskId}
                       onClick={onSelectTask ? () => onSelectTask(taskId) : undefined}>
                       <span className="context-drawer__row-main">
-                        <strong><code>{taskId}</code> {text(task.title)}</strong>
+                        <strong>{taskId} {text(task.title)}</strong>
                         <span className="context-drawer__label">
                           {[inspector.runStatuses[taskStatus] ?? taskStatus, task.tier ? translateTier(text(task.tier), locale) : '',
                             role ? translateRole(role, locale) : ''].filter(Boolean).join(' · ')}
@@ -392,9 +403,9 @@ export function RunOverviewPanel({
         </section>
         <dl className="context-drawer__facts">
           <dt>{copy.overview.runId}</dt>
-          <dd><code>{String(snapshot.run?.id ?? copy.unknown)}</code></dd>
+          <dd className="context-drawer__run-id"><code>{String(snapshot.run?.id ?? copy.unknown)}</code></dd>
           <dt>{copy.overview.runStatus}</dt>
-          <dd><code>{status || copy.unknown}</code></dd>
+          <dd>{status || copy.unknown}</dd>
         </dl>
       </DrawerDetails>
     </>
@@ -409,12 +420,13 @@ export interface RunDecisionPanelProps {
   busy: boolean;
   /** While the shown snapshot is not the synced one. */
   disabled?: boolean;
+  primary?: boolean;
   /** Approve lets the run continue, reject pauses it; resolves true once the server took the answer. */
   onDecide(runId: string, action: 'approve' | 'reject', note: string): Promise<boolean>;
 }
 
 /** A decision of the whole run that names no task, for example a milestone review asking to change the plan. */
-export function RunDecisionPanel({ runId, question, milestoneId, locale, busy, disabled = false, onDecide }: RunDecisionPanelProps) {
+export function RunDecisionPanel({ runId, question, milestoneId, locale, busy, disabled = false, primary = true, onDecide }: RunDecisionPanelProps) {
   const messages = MESSAGES[locale];
   const copy = messages.guided.relay;
   const noteId = useId();
@@ -441,6 +453,7 @@ export function RunDecisionPanel({ runId, question, milestoneId, locale, busy, d
           onChange={(event) => setNote(event.currentTarget.value)} />
         <div className="context-drawer__actions">
           <button type="button" className="context-drawer__button context-drawer__button--primary" disabled={blocked}
+            data-primary={primary ? 'true' : undefined}
             onClick={() => decide('approve')}>{copy.approveRun(short)}</button>
           <button type="button" className="context-drawer__button" disabled={blocked}
             onClick={() => decide('reject')}>{copy.rejectRun(short)}</button>

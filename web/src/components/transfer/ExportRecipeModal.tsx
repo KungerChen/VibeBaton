@@ -119,7 +119,7 @@ function ExportRecipeContent({ graph, buildShareUrl, onToast }: ExportRecipeCont
       <header className="transfer-export-recipe-summary">
         <h3 className="transfer-export-recipe-name">{name}</h3>
         <p className="transfer-export-recipe-counts">{counts}</p>
-        <Badge variant="success" className="transfer-export-recipe-assurance">
+        <Badge variant="secondary" className="transfer-export-recipe-assurance">
           <ShieldCheck size={14} aria-hidden="true" />
           {labels.assurance}
         </Badge>

@@ -881,6 +881,32 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
         : copy.workbench.pausedBanner)
     : null;
 
+  // Setup and drawer panels can stay mounted when hidden, so only the active action gets the marker.
+  let primaryTarget: 'export_case' | 'setup' | 'brainstorm' | 'back_to_current' | 'go_current' | 'confirm_stop'
+    | 'retry_stop' | 'task_decision' | 'run_decision' | 'resume_banner' | 'failed_banner'
+    | 'overview' | 'task' | 'drawer_details' | 'signoff' | 'signoff_resume' | null = null;
+  if (route !== null && caseExportRunId !== null) primaryTarget = 'export_case';
+  else if (setupShown) primaryTarget = 'setup';
+  else if (shownStep === 'brainstorm') primaryTarget = 'brainstorm';
+  else if (shownStep === 'live') {
+    if (viewedRunId) primaryTarget = 'back_to_current';
+    else if (stale) primaryTarget = 'go_current';
+    else if (confirmingStop && !stopBusy) primaryTarget = 'confirm_stop';
+    else if (stopPending && !stopBusy) primaryTarget = 'retry_stop';
+    else if (owner === 'decision' && decision && decisionOpen) primaryTarget = 'task_decision';
+    else if (owner === 'decision' && runDecision && runDecisionOpen && onChangeRun) primaryTarget = 'run_decision';
+    else if (pausedBannerText && !stopBusy && !stopPending) primaryTarget = 'resume_banner';
+    else if (snapshot?.run?.status === 'FAILED' && session && (!stopPending || stopBusy)) primaryTarget = 'failed_banner';
+    else if (snapshot && relayView) {
+      if (owner === 'overview' || owner === 'task') primaryTarget = owner;
+      else if (owner === 'node' || owner === 'handoff') primaryTarget = 'drawer_details';
+    }
+  } else if (shownStep === 'signoff') {
+    if (!viewingOther && snapshot?.run?.status === 'PAUSED' && !stale && !stopBusy && !stopPending) primaryTarget = 'signoff_resume';
+    else if (snapshot) primaryTarget = 'signoff';
+    else if (viewedRunId) primaryTarget = 'back_to_current';
+  }
+
   async function resumeRun() {
     if (!runId || resumeBusy) return;
     setResumeBusy(true);
@@ -1033,7 +1059,8 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
           {viewedRunId ? (
             <div className="guided-workbench__viewing" data-viewing-run={viewedRunId}>
               <span>{copy.relay.viewingRun}</span> <ShortRunId runId={viewedRunId} />
-              <button type="button" className="guided-workbench__button" onClick={backToCurrent}>
+              <button type="button" className="guided-workbench__button" onClick={backToCurrent}
+                data-primary={primaryTarget === 'back_to_current' ? 'true' : undefined}>
                 {runId ? copy.relay.backToCurrent : copy.relay.backToBlueprint}
               </button>
             </div>
@@ -1101,6 +1128,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
             ) : null}
             <GuidedSetupStep
               locale={locale}
+              activePrimary={primaryTarget === 'setup'}
               api={client}
               apiMode={apiMode}
               guidedSession={session ? guidedSession : undefined}
@@ -1140,6 +1168,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
           <div className="guided-workbench__panel guided-workbench__panel--wide">
             <GuidedBrainstormStep
               locale={locale}
+              suppressPrimary={primaryTarget !== 'brainstorm'}
               lineup={lineup}
               api={brainstormApi}
               services={client}
@@ -1177,13 +1206,15 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
             {stale ? (
               <div className="guided-workbench__notice" role="status">
                 <span>{locale === 'zh' ? '此运行已被替代或已过期，只能查看。' : 'This run has been superseded or is stale and is read-only.'}</span>
-                <button type="button" className="guided-workbench__button" disabled={findingCurrent} onClick={() => void followCurrentRun()}>
+                <button type="button" className="guided-workbench__button" data-primary={primaryTarget === 'go_current' ? 'true' : undefined}
+                  disabled={findingCurrent} onClick={() => void followCurrentRun()}>
                   {locale === 'zh' ? '返回当前运行' : 'Go to current run'}
                 </button>
               </div>
             ) : null}
             {!viewingOther && snapshot?.run?.status === 'FAILED' && !stale && (!stopPending || stopBusy) ? (
               <GuidedFailedBanner detail={failureDetail(snapshot)} busy={stopBusy}
+                primary={primaryTarget === 'failed_banner'}
                 onStopAndReplan={session ? () => setConfirmingStop(true) : undefined} />
             ) : null}
             {!viewingOther && stopBusy && (snapshot?.run?.status !== 'FAILED' || stopPending) ? (
@@ -1192,7 +1223,8 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
             {!viewingOther && stopPending && !stopBusy && !stale ? (
               <div className="guided-workbench__notice" role="status">
                 <span>{locale === 'zh' ? '停止请求已提交，需确认运行完成停止后才能重新规划。' : 'The stop was requested. Confirm it has settled before replanning.'}</span>
-                <button type="button" className="guided-workbench__button" onClick={() => void stopAndReplan()}>
+                <button type="button" className="guided-workbench__button" data-primary={primaryTarget === 'retry_stop' ? 'true' : undefined}
+                  onClick={() => void stopAndReplan()}>
                   {locale === 'zh' ? '重试确认停止' : 'Retry stop'}
                 </button>
               </div>
@@ -1200,7 +1232,8 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
             {!viewingOther && confirmingStop && !stale && !stopBusy ? (
               <div className="guided-workbench__notice" role="group" aria-label={copy.m3.failed.replan}>
                 <span>{locale === 'zh' ? '确认停止此运行并返回蓝图？' : 'Stop this run and return to the blueprint?'}</span>
-                <button type="button" className="guided-workbench__button guided-workbench__button--primary" onClick={() => void stopAndReplan()}>
+                <button type="button" className="guided-workbench__button guided-workbench__button--primary"
+                  data-primary={primaryTarget === 'confirm_stop' ? 'true' : undefined} onClick={() => void stopAndReplan()}>
                   {copy.m3.failed.replan}
                 </button>
                 <button type="button" className="guided-workbench__button" onClick={() => setConfirmingStop(false)}>
@@ -1216,6 +1249,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                   <button
                     type="button"
                     className="guided-workbench__button guided-workbench__button--primary"
+                    data-primary={primaryTarget === 'resume_banner' ? 'true' : undefined}
                     disabled={resumeBusy}
                     onClick={() => void resumeRun()}
                   >
@@ -1256,6 +1290,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                       <GuidedDecisionDrawer
                         key={decision.key}
                         open
+                        primary={primaryTarget === 'task_decision'}
                         runId={shownRunId}
                         taskId={decision.taskId}
                         question={decision.question}
@@ -1276,6 +1311,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                     {runDecision && runDecisionOpen && onChangeRun ? (
                       <RunDecisionPanel
                         key={runDecision.key}
+                        primary={primaryTarget === 'run_decision'}
                         runId={shownRunId}
                         question={runDecision.question}
                         milestoneId={runDecision.milestoneId}
@@ -1293,6 +1329,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                   <DrawerPanel panel="task" owner={owner}>
                     <NodeDetailDrawer
                       inline
+                      primary={primaryTarget === 'task'}
                       runId={shownRunId}
                       taskId={detailTaskId}
                       locale={locale}
@@ -1309,6 +1346,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                     <DrawerPanel panel="node" owner={owner}>
                       <RelayNodePanel
                         node={selectedNode}
+                        primary={primaryTarget === 'drawer_details'}
                         state={relayView.nodeStates[selectedNode.id] ?? 'idle'}
                         locale={locale}
                         models={snapshot.telemetry?.models}
@@ -1319,6 +1357,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                   {owner === 'handoff' && selectedEdge ? (
                     <DrawerPanel panel="handoff" owner={owner}>
                       <HandoffCard key={selectedEdge.id} runId={shownRunId} handoff={handoffForEdge(selectedEdge, handoffList)}
+                        primary={primaryTarget === 'drawer_details'}
                         fromLabel={nodeLabel(selectedEdge.source)} toLabel={nodeLabel(selectedEdge.target)} locale={locale}
                         loadArtifact={(key) => client.getRunArtifact(shownRunId, key)} />
                     </DrawerPanel>
@@ -1326,6 +1365,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                   {owner === 'overview' ? (
                     <DrawerPanel panel="overview" owner={owner}>
                       <RunOverviewPanel
+                        primaryAction={primaryTarget === 'overview'}
                         onExportCase={(id) => setCaseExportRunId(id)}
                         snapshot={snapshot}
                         view={relayView}
@@ -1358,6 +1398,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
             <div className="guided-workbench__panel">
               <GuidedSignOffPanel
                 runId={shownRunId}
+                primary={primaryTarget === 'signoff'}
                 runStatus={typeof snapshot.run?.status === 'string' ? snapshot.run.status : undefined}
                 summary={{
                   ...signOffSummaryFromSnapshot(snapshot),
@@ -1403,6 +1444,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                   <span>{pausedBannerText}</span>
                   <div className="guided-workbench__paused-actions">
                     <button type="button" className="guided-workbench__button guided-workbench__button--primary"
+                      data-primary={primaryTarget === 'signoff_resume' ? 'true' : undefined}
                       disabled={resumeBusy || childBusy} onClick={() => void resumeRun()}>{copy.workbench.resumeRun}</button>
                     <button type="button" className="guided-workbench__button" disabled={resumeBusy || childBusy}
                       onClick={() => setConfirmingStop(true)}>{copy.m3.failed.replan}</button>

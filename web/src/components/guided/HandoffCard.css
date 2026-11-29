@@ -11,7 +11,7 @@
   border-radius: 0.45rem;
   background: var(--muted);
   color: var(--text-strong);
-  font-weight: 600;
+  font-weight: var(--fw-strong);
 }
 
 .handoff-card__status--recorded {
@@ -26,11 +26,9 @@
 
 .handoff-card__section h3 {
   margin: 0;
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .handoff-card__section p {
@@ -63,16 +61,21 @@
 }
 
 .handoff-card__error {
-  color: var(--rose);
+  color: var(--status-failed);
 }
 
 /* Green only for a receipt whose exit code is 0. */
 .handoff-card__pass {
-  color: var(--emerald);
+  color: var(--status-passed);
 }
 
 .handoff-card__fail {
-  color: var(--rose);
+  color: var(--status-failed);
+}
+
+.handoff-card [data-field='changed-files'] code,
+.handoff-card [data-field='receipt'] > code {
+  font-family: var(--font-mono);
 }
 
 .handoff-card__text {
@@ -83,8 +86,8 @@
   border: 1px solid var(--border);
   border-radius: 0.4rem;
   background: var(--muted);
-  font-family: ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace;
-  font-size: 0.72rem;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

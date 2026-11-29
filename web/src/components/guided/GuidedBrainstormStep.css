@@ -29,8 +29,8 @@
 .guided-brainstorm__heading {
   margin: 0;
   color: var(--text-strong);
-  font-size: 1rem;
-  font-weight: 600;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .guided-brainstorm__scenarios {
@@ -50,11 +50,15 @@
   cursor: pointer;
 }
 
-.guided-brainstorm__scenario:hover,
+.guided-brainstorm__scenario:hover {
+  border-color: var(--border-strong);
+  background: var(--panel-hover);
+}
+
 .guided-brainstorm__scenario[aria-pressed='true'] {
-  border-color: var(--primary);
-  background: var(--accent);
-  color: var(--accent-foreground);
+  border-color: var(--selected-border);
+  background: var(--selected-bg);
+  color: var(--selected-fg);
 }
 
 .guided-brainstorm__transcript {
@@ -77,8 +81,8 @@
 
 .guided-brainstorm__turn--user {
   align-self: flex-end;
-  background: var(--primary);
-  color: var(--primary-foreground);
+  background: var(--secondary);
+  color: var(--text-strong);
   white-space: pre-wrap;
 }
 
@@ -90,7 +94,7 @@
 
 .guided-brainstorm__model {
   display: block;
-  font-size: .75rem;
+  font-size: var(--fs-meta);
   opacity: .75;
   margin-bottom: .3rem;
   overflow-wrap: anywhere;
@@ -141,7 +145,7 @@
 .guided-brainstorm__input-hint {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 .guided-brainstorm__input {
@@ -171,9 +175,10 @@
 
 .guided-brainstorm__send,
 .guided-brainstorm__launch {
-  background: var(--primary);
-  color: var(--primary-foreground);
-  font-weight: 600;
+  border-color: var(--border);
+  background: var(--secondary);
+  color: var(--foreground);
+  font-weight: var(--fw-strong);
 }
 
 .guided-brainstorm__send:disabled,
@@ -188,6 +193,14 @@
   border-color: var(--border);
   background: none;
   color: var(--muted-foreground);
+}
+
+.guided-brainstorm :is(.guided-brainstorm__send, .guided-brainstorm__launch,
+  .guided-brainstorm__entry-switch, .guided-brainstorm__retry)[data-primary='true'] {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: var(--fw-strong);
 }
 
 .guided-brainstorm__entry-switch:disabled {
@@ -221,23 +234,22 @@
 .guided-brainstorm__send:focus-visible,
 .guided-brainstorm__launch:focus-visible,
 .guided-brainstorm__rfc-toggle:focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
 .guided-brainstorm__title {
   margin: 0;
   color: var(--text-strong);
-  font-weight: 600;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .guided-brainstorm__label {
   margin: 0.25rem 0 0;
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .guided-brainstorm__text,
@@ -249,17 +261,17 @@
 .guided-brainstorm__empty,
 .guided-brainstorm__hint {
   color: var(--muted-foreground);
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 .guided-brainstorm__offline {
   margin: 0;
   padding: 0.45rem 0.65rem;
-  border: 1px solid color-mix(in srgb, var(--amber) 35%, var(--border));
+  border: 1px solid var(--border-strong);
   border-radius: 0.5rem;
-  background: var(--amber-soft);
-  color: var(--text-strong);
-  font-size: 0.8rem;
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: var(--fs-body);
   line-height: 1.45;
 }
 
@@ -271,7 +283,7 @@
   border: 1px solid var(--border);
   border-radius: 0.5rem;
   background: var(--muted);
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 /* An open technical document reaches down to the bottom of the conversation column. */
@@ -301,7 +313,7 @@
   align-items: center;
   gap: 0.5rem;
   color: var(--muted-foreground);
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 .guided-brainstorm__model-controls {
@@ -328,7 +340,7 @@
 .guided-brainstorm__restart {
   margin-left: auto;
   padding: 0.3rem 0.7rem;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 .guided-brainstorm__opening {
@@ -338,7 +350,7 @@
 }
 
 .guided-brainstorm__opening .guided-brainstorm__heading {
-  font-size: 1.15rem;
+  font-size: var(--fs-stage);
 }
 
 .guided-brainstorm__examples {
@@ -349,7 +361,7 @@
 
 .guided-brainstorm__more summary {
   color: var(--muted-foreground);
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   cursor: pointer;
 }
 
@@ -374,13 +386,12 @@
   background: var(--card);
   color: var(--text-strong);
   font: inherit;
-  font-size: 0.9rem;
+  font-size: var(--fs-title);
   cursor: pointer;
 }
 
 .guided-brainstorm__option:hover {
-  background: var(--accent);
-  color: var(--accent-foreground);
+  background: var(--panel-hover);
 }
 
 .guided-brainstorm__option--unsure {
@@ -391,8 +402,8 @@
 
 .guided-brainstorm__waiting {
   margin: 0;
-  color: var(--muted-foreground);
-  font-size: 0.85rem;
+  color: var(--status-progress);
+  font-size: var(--fs-body);
 }
 
 .guided-brainstorm__failure {
@@ -401,10 +412,17 @@
   align-items: center;
   gap: 0.5rem;
   padding: 0.5rem 0.65rem;
-  border: 1px solid color-mix(in srgb, var(--destructive) 40%, var(--border));
+  border: 1px solid var(--status-failed-border);
   border-radius: 0.5rem;
-  color: var(--text-strong);
-  font-size: 0.85rem;
+  background: var(--status-failed-soft);
+  color: var(--status-failed);
+  font-size: var(--fs-body);
+}
+
+.guided-brainstorm__failure--launch-blocked {
+  border-color: var(--border-strong);
+  background: var(--secondary);
+  color: var(--foreground);
 }
 
 .guided-brainstorm__failure p {
@@ -415,8 +433,9 @@
 .guided-brainstorm__progress-text {
   margin: 0;
   color: var(--text-strong);
-  font-size: 0.9rem;
-  font-weight: 600;
+  font-size: var(--fs-stage);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--fw-strong);
 }
 
 .guided-brainstorm__checklist {
@@ -438,14 +457,14 @@
 }
 
 .guided-brainstorm__item--clear {
-  border-left-color: var(--primary);
-  background: var(--accent);
+  border-left-color: var(--border-strong);
+  background: var(--secondary);
 }
 
 .guided-brainstorm__item--assumed {
-  border-left-color: var(--amber);
+  border-left-color: var(--border-strong);
   border-left-style: dashed;
-  background: var(--amber-soft);
+  background: var(--secondary);
 }
 
 .guided-brainstorm__item--open {
@@ -458,28 +477,28 @@
   display: flex;
   justify-content: space-between;
   gap: 0.5rem;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 .guided-brainstorm__item-label {
   color: var(--text-strong);
-  font-weight: 600;
+  font-weight: var(--fw-strong);
 }
 
 .guided-brainstorm__item--open .guided-brainstorm__item-label {
   color: inherit;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
 }
 
 .guided-brainstorm__item-status {
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
   white-space: nowrap;
 }
 
 .guided-brainstorm__item-value {
   margin: 0.25rem 0 0;
-  font-size: 0.9rem;
+  font-size: var(--fs-title);
   overflow-wrap: anywhere;
 }
 
@@ -490,7 +509,7 @@
   background: none;
   color: var(--primary);
   font: inherit;
-  font-size: 0.8rem;
+  font-size: var(--fs-body);
   cursor: pointer;
 }
 
@@ -501,10 +520,11 @@
 
 .guided-brainstorm__assumptions {
   padding: 0.5rem 0.65rem;
-  border: 1px solid color-mix(in srgb, var(--amber) 35%, var(--border));
+  border: 1px solid var(--border-strong);
   border-radius: 0.5rem;
-  background: var(--amber-soft);
-  font-size: 0.85rem;
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: var(--fs-body);
 }
 
 .guided-brainstorm__assumptions p,

@@ -239,7 +239,7 @@ export function MarkdownView({ markdown }: { markdown: string }) {
             return <hr key={index} />;
           case 'code':
             return (
-              <pre key={index}>
+              <pre key={index} data-command={/^(?:sh|bash|zsh|powershell|pwsh|cmd)$/i.test(block.language) || undefined}>
                 <code>{block.code}</code>
               </pre>
             );
@@ -253,14 +253,24 @@ export function MarkdownView({ markdown }: { markdown: string }) {
               </ListTag>
             );
           }
-          case 'table':
+          case 'table': {
+            // Report tables mix counts, rates and durations with missing-value placeholders.
+            const alignments = block.alignments.map((alignment, column) => {
+              const values = block.rows
+                .map((row) => row[column].replace(/^[*`]+|[*`]+$/g, ''))
+                .filter((value) => value && !['—', 'N/A', '暂无'].includes(value));
+              const numeric = values.length > 0 && values.every((value) =>
+                /^[+-]?\d[\d,]*(?:\.\d+)?(?:%|ms|s|\/\d+)?$/.test(value),
+              );
+              return numeric ? 'right' : alignment;
+            });
             return (
               <div className="markdown-view__table-wrap" key={index}>
                 <table className="markdown-view__table">
                   <thead>
                     <tr>
                       {block.headers.map((header, colIdx) => (
-                        <th key={colIdx} style={{ textAlign: block.alignments[colIdx] }}>
+                        <th key={colIdx} style={{ textAlign: alignments[colIdx] }}>
                           {renderInline(header)}
                         </th>
                       ))}
@@ -270,7 +280,7 @@ export function MarkdownView({ markdown }: { markdown: string }) {
                     {block.rows.map((row, rowIdx) => (
                       <tr key={rowIdx}>
                         {row.map((cell, colIdx) => (
-                          <td key={colIdx} style={{ textAlign: block.alignments[colIdx] }}>
+                          <td key={colIdx} style={{ textAlign: alignments[colIdx] }}>
                             {renderInline(cell)}
                           </td>
                         ))}
@@ -280,6 +290,7 @@ export function MarkdownView({ markdown }: { markdown: string }) {
                 </table>
               </div>
             );
+          }
         }
       })}
     </div>

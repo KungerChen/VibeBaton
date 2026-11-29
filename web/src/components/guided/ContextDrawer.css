@@ -11,7 +11,7 @@
   border-inline-start: 1px solid var(--border);
   background: var(--card);
   color: var(--foreground);
-  font-size: 0.82rem;
+  font-size: var(--fs-body);
   line-height: 1.5;
 }
 
@@ -33,17 +33,15 @@
 .context-drawer__eyebrow {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
 }
 
 .context-drawer__title {
   margin: 0;
   color: var(--text-strong);
-  font-size: 1rem;
-  font-weight: 650;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
@@ -72,9 +70,9 @@
   gap: 0.5rem;
   margin: 0;
   padding: 0.5rem 0.65rem;
-  border: 1px solid color-mix(in srgb, var(--amber) 35%, var(--border));
+  border: 1px solid var(--border-strong);
   border-radius: 0.5rem;
-  background: var(--amber-soft);
+  background: var(--secondary);
 }
 
 .context-drawer__button,
@@ -85,7 +83,7 @@
   background: var(--secondary);
   color: inherit;
   font: inherit;
-  font-size: 0.78rem;
+  font-size: var(--fs-meta);
   cursor: pointer;
 }
 
@@ -135,9 +133,16 @@
   overflow-wrap: anywhere;
 }
 
-.run-short-id {
-  font-family: var(--font-mono, monospace);
-  font-size: 0.92em;
+.context-drawer__facts dd[data-field='cost'],
+.context-drawer__facts dd[data-field='elapsed'] {
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+.run-short-id,
+.context-drawer__run-id code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
 }
 
 .context-drawer__status-row {
@@ -152,8 +157,42 @@
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--secondary);
-  font-size: 0.75rem;
-  font-weight: 600;
+  color: var(--text-strong);
+  font-size: var(--fs-badge);
+  font-weight: var(--fw-strong);
+}
+
+.context-drawer__badge[data-status='PLANNING'],
+.context-drawer__badge[data-status='RUNNING'] {
+  border-color: var(--status-progress-border);
+  background: var(--status-progress-soft);
+  color: var(--status-progress);
+}
+
+.context-drawer__badge[data-status='WAITING_HUMAN'],
+.context-drawer__badge[data-status='PAUSED'] {
+  border-color: var(--status-waiting-border);
+  background: var(--status-waiting-soft);
+  color: var(--status-waiting);
+}
+
+.context-drawer__badge[data-status='FAILED'] {
+  border-color: var(--status-failed-border);
+  background: var(--status-failed-soft);
+  color: var(--status-failed);
+}
+
+.context-drawer__badge[data-status='SUPERSEDED'],
+.context-drawer__badge[data-status='PENDING'],
+.context-drawer__badge[data-status='IDLE'] {
+  border-color: var(--status-idle-border);
+  background: var(--status-idle-soft);
+  color: var(--status-idle);
+}
+
+.context-drawer__upper > :is([data-field='tasks-done'], [data-field='cost']),
+.context-drawer__status-row [data-field='elapsed'] {
+  font-variant-numeric: tabular-nums;
 }
 
 .context-drawer__attention {
@@ -169,11 +208,12 @@
   gap: 0.4rem;
 }
 
-.context-drawer__button--primary {
+.context-drawer__button[data-primary='true'],
+.context-drawer__details-toggle[data-primary='true'] {
   border-color: var(--primary);
   background: var(--primary);
   color: var(--primary-foreground);
-  font-weight: 600;
+  font-weight: var(--fw-strong);
 }
 
 .context-drawer__button:disabled {
@@ -197,11 +237,7 @@
   background: var(--background);
   color: inherit;
   font: inherit;
-  font-size: 0.78rem;
-}
-
-.context-drawer__select {
-  font-family: var(--font-mono, monospace);
+  font-size: var(--fs-meta);
 }
 
 .context-drawer__section {
@@ -211,11 +247,9 @@
 
 .context-drawer__section h3 {
   margin: 0;
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .context-drawer__section p {
@@ -268,15 +302,15 @@
   flex-shrink: 0;
   align-items: center;
   gap: 0.3rem;
-  font-family: var(--font-mono, monospace);
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
 }
 
 .context-drawer__live {
-  color: var(--emerald);
-  font-size: 0.65rem;
-  font-weight: 700;
-  text-transform: uppercase;
+  color: var(--status-progress);
+  font-size: var(--fs-badge);
+  font-weight: var(--fw-strong);
 }
 
 .run-decision {
@@ -286,9 +320,9 @@
 
 .run-decision__question {
   padding: 0.5rem 0.65rem;
-  border: 1px solid var(--border);
+  border: 1px solid var(--status-waiting-border);
   border-radius: 0.5rem;
-  background: var(--muted);
+  background: var(--status-waiting-soft);
   white-space: pre-wrap;
 }
 

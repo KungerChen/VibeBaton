@@ -57,17 +57,15 @@
 .node-detail-drawer__eyebrow {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
 }
 
 .node-detail-drawer__title {
   margin: 0;
   color: var(--text-strong);
-  font-size: 1rem;
-  font-weight: 650;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
@@ -80,8 +78,8 @@
   border-radius: 0.4rem;
   background: var(--muted);
   color: var(--foreground);
-  font-family: ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace;
-  font-size: 0.72rem;
+  font-family: inherit;
+  font-size: var(--fs-meta);
   overflow-wrap: anywhere;
 }
 
@@ -91,43 +89,42 @@
   padding: 0.12rem 0.5rem;
   border: 1px solid var(--border-strong);
   border-radius: 999px;
-  background: var(--muted);
+  background: var(--secondary);
   color: var(--text-strong);
-  font-size: 0.69rem;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-}
-
-.node-detail-drawer__status-pill[data-status='PASSED'],
-.node-detail-drawer__status-pill[data-status='COMPLETED'] {
-  border-color: color-mix(in srgb, var(--emerald) 35%, var(--border));
-  background: var(--emerald-soft);
-  color: var(--emerald);
+  font-size: var(--fs-badge);
+  font-weight: var(--fw-strong);
 }
 
 .node-detail-drawer__status-pill[data-status='FAILED'],
 .node-detail-drawer__status-pill[data-status='REJECTED'],
 .node-detail-drawer__status-pill[data-status='HALTED'] {
-  border-color: color-mix(in srgb, var(--rose) 35%, var(--border));
-  background: var(--rose-soft);
-  color: var(--rose);
+  border-color: var(--status-failed-border);
+  background: var(--status-failed-soft);
+  color: var(--status-failed);
 }
 
 .node-detail-drawer__status-pill[data-status='RUNNING'],
 .node-detail-drawer__status-pill[data-status='IN_PROGRESS'],
 .node-detail-drawer__status-pill[data-status='REVIEWING'],
 .node-detail-drawer__status-pill[data-status='GATE_CHECKING'] {
-  border-color: color-mix(in srgb, var(--sky) 35%, var(--border));
-  background: var(--sky-soft);
-  color: var(--sky);
+  border-color: var(--status-progress-border);
+  background: var(--status-progress-soft);
+  color: var(--status-progress);
 }
 
 .node-detail-drawer__status-pill[data-status='WAITING_HUMAN'],
-.node-detail-drawer__status-pill[data-status='PAUSED'],
-.node-detail-drawer__status-pill[data-status='COOLDOWN'] {
-  border-color: color-mix(in srgb, var(--amber) 35%, var(--border));
-  background: var(--amber-soft);
-  color: var(--amber);
+.node-detail-drawer__status-pill[data-status='PAUSED'] {
+  border-color: var(--status-waiting-border);
+  background: var(--status-waiting-soft);
+  color: var(--status-waiting);
+}
+
+.node-detail-drawer__status-pill[data-status='IDLE'],
+.node-detail-drawer__status-pill[data-status='PENDING'],
+.node-detail-drawer__status-pill[data-status='SUPERSEDED'] {
+  border-color: var(--status-idle-border);
+  background: var(--status-idle-soft);
+  color: var(--status-idle);
 }
 
 .node-detail-drawer__close {
@@ -138,7 +135,7 @@
   background: var(--card);
   color: var(--foreground);
   font: inherit;
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
   cursor: pointer;
 }
 
@@ -149,8 +146,15 @@
 }
 
 .node-detail-drawer__close:focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
+}
+
+.node-detail-drawer__close[data-primary='true'] {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: var(--fw-strong);
 }
 
 .node-detail-drawer__section {
@@ -160,16 +164,14 @@
 
 .node-detail-drawer__section h3 {
   margin: 0;
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .node-detail-drawer__summary {
   margin: 0;
-  font-size: 0.82rem;
+  font-size: var(--fs-body);
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
@@ -189,7 +191,7 @@
   grid-template-columns: minmax(6rem, auto) minmax(0, 1fr);
   align-items: baseline;
   gap: 0.5rem;
-  font-size: 0.78rem;
+  font-size: var(--fs-meta);
 }
 
 .node-detail-drawer__fact dt {
@@ -203,8 +205,8 @@
 }
 
 .node-detail-drawer__fact code {
-  font-family: ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace;
-  font-size: 0.75rem;
+  font-family: inherit;
+  font-size: var(--fs-meta);
 }
 
 .node-detail-drawer__files {
@@ -226,15 +228,15 @@
   border: 1px solid var(--border);
   border-radius: 0.4rem;
   background: var(--muted);
-  font-family: ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace;
-  font-size: 0.72rem;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
   overflow-wrap: anywhere;
 }
 
 .node-detail-drawer__empty {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 0.78rem;
+  font-size: var(--fs-meta);
 }
 
 .node-detail-drawer__section p {
@@ -249,8 +251,8 @@
   border: 1px solid var(--border);
   border-radius: 0.4rem;
   background: var(--muted);
-  font-family: ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace;
-  font-size: 0.72rem;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -261,7 +263,7 @@
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
 }
 
 .node-detail-drawer__loading {
@@ -274,18 +276,18 @@
   width: 1rem;
   height: 1rem;
   border: 2px solid var(--border);
-  border-top-color: var(--primary);
+  border-top-color: var(--status-progress);
   border-radius: 999px;
   animation: node-detail-drawer-spin 0.8s linear infinite;
 }
 
 .node-detail-drawer__error {
   padding: 0.65rem 0.75rem;
-  border: 1px solid color-mix(in srgb, var(--rose) 40%, var(--border));
+  border: 1px solid var(--status-failed-border);
   border-radius: 0.6rem;
-  background: var(--rose-soft);
-  color: var(--rose);
-  font-size: 0.78rem;
+  background: var(--status-failed-soft);
+  color: var(--status-failed);
+  font-size: var(--fs-meta);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -296,7 +298,7 @@
 
 .node-detail-drawer__error p.node-detail-drawer__error-label {
   margin: 0 0 0.25rem;
-  font-weight: 600;
+  font-weight: var(--fw-strong);
 }
 
 @keyframes node-detail-drawer-spin {

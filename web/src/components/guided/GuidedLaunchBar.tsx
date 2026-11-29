@@ -312,6 +312,7 @@ export interface GuidedLaunchBarProps {
   onSaveProfile(name: string): Promise<void>;
   onDeleteProfile(profileId: string): Promise<void>;
   onLaunch(): void;
+  primary?: boolean;
   /** This run's flow in plain words (`requestFlow`, then `flowLine`). */
   flow?: FlowLine;
   /** The switch back to the full flow, given only while this run may switch. */
@@ -332,7 +333,7 @@ export function GuidedLaunchBar({
   recommendation, lineup, mode, previousSize, showSwitch, panelFailure, panelists, onPanelistsChange,
   panelAutoTeam = true, onPanelAutoTeamChange, savedPanelists, onRestoreSavedPanelists,
   providers, catalog, profiles, pending, disabled, locked = false, profileError, onLineupChange, onModeChange,
-  onSwitch, onDismissSwitch, onSaveProfile, onDeleteProfile, onLaunch,
+  onSwitch, onDismissSwitch, onSaveProfile, onDeleteProfile, onLaunch, primary = true,
   flow, leanFlow, leanTeam = false, confirmation, onConfirm, onCancelConfirm, onOpenBudget, onBindingRowChange,
 }: GuidedLaunchBarProps) {
   const { locale, messages } = useI18n();
@@ -617,7 +618,8 @@ export function GuidedLaunchBar({
           ) : null}
         </div>
         {confirmation ? null : (
-          <button type="button" className="guided-launch-bar__launch" disabled={disabled || pending} onClick={onLaunch}>
+          <button type="button" className="guided-launch-bar__launch" disabled={disabled || pending}
+            data-primary={primary ? 'true' : undefined} onClick={onLaunch}>
             {pending ? copy.launch.launching : copy.launch.action}
           </button>
         )}
@@ -693,7 +695,8 @@ export function GuidedLaunchBar({
             <button type="button" className="guided-setup__button" disabled={pending} onClick={onCancelConfirm}>
               {copy.launch.back}
             </button>
-            <button type="button" className="guided-launch-bar__confirm-start" autoFocus disabled={disabled || pending}
+            <button type="button" className="guided-launch-bar__confirm-start" data-primary={primary ? 'true' : undefined}
+              autoFocus disabled={disabled || pending}
               onClick={onConfirm}>
               {pending ? copy.launch.launching : copy.launch.confirm}
             </button>

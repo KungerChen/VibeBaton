@@ -1974,7 +1974,7 @@ export const MESSAGES: Record<Locale, Messages> = {
           ],
         },
       ],
-      legendTiersTitle: 'Tier Colors & Roles',
+      legendTiersTitle: 'Tier Roles & Responsibilities',
       legendTiers: [
         { key: 'L0', name: 'L0 · Brainstorm & Sign-Off', desc: 'Interactive specification alignment and final human gate.' },
         { key: 'L1', name: 'L1 · Planner & Milestone Gate', desc: 'Decomposes RFC into a milestone DAG and audits final delivery.' },
@@ -1985,9 +1985,9 @@ export const MESSAGES: Record<Locale, Messages> = {
       ],
       legendEdgesTitle: 'Baton Flow Edge Semantics',
       legendEdges: [
-        { tone: 'normal', name: 'Forward / Pass', desc: 'Cyan-emerald animated pulse on normal handoffs and passed gates.' },
-        { tone: 'retry', name: 'Self-Heal / Minor Fix', desc: 'Amber loop bounded by max_loops for automated retry or review fixes.' },
-        { tone: 'escalate', name: 'Circuit-Breaker Escalate', desc: 'Magenta escalation path handing stuck L3 tasks to L2 specialists.' },
+        { tone: 'normal', name: 'Forward / Pass', desc: 'Normal forward handoff (labeled pass or approve; blue pulse while active, neutral once traversed).' },
+        { tone: 'retry', name: 'Self-Heal / Minor Fix', desc: 'Feedback loop (labeled fail, reject, or minor_fix) bounded by max_loops for automated retry or review fixes.' },
+        { tone: 'escalate', name: 'Circuit-Breaker Escalate', desc: 'Escalation handoff path (labeled escalate) handing stuck L3 tasks to L2 specialists.' },
       ],
       shortcutsTitle: 'Shortcuts & Tips',
       shortcuts: [
@@ -3078,7 +3078,7 @@ export const MESSAGES: Record<Locale, Messages> = {
           ],
         },
       ],
-      legendTiersTitle: '层级配色与职责说明',
+      legendTiersTitle: '层级与职责说明',
       legendTiers: [
         { key: 'L0', name: 'L0 · 头脑风暴与终审', desc: '在开工前对齐规格需求，并在最终合并前由用户签字把关。' },
         { key: 'L1', name: 'L1 · 规划与里程碑评审', desc: '将主规格拆解为无环任务图，并在里程碑合入前把关质量。' },
@@ -3087,11 +3087,11 @@ export const MESSAGES: Record<Locale, Messages> = {
         { key: 'GATE', name: '机械测试门禁', desc: '先运行本地单测与静态检查拦截低级缺陷，节省上层审校额度。' },
         { key: 'MERGE', name: '里程碑分支合入', desc: '自动校验文件改动白名单并执行工作树压缩合并。' },
       ],
-      legendEdgesTitle: '语义流转边颜色说明',
+      legendEdgesTitle: '语义流转边说明',
       legendEdges: [
-        { tone: 'normal', name: '正常推进 / 校验通过', desc: '青蓝脉冲与翠绿实线代表正常任务接力与门禁/审校通过。' },
-        { tone: 'retry', name: '本地自愈 / 退回修改', desc: '琥珀金回环在 max_loops 次数限制内驱动自动修 bug 与复检。' },
-        { tone: 'escalate', name: '熔断升级专家接管', desc: '品红色升级边在低成本节点连续阻塞时自动转交专家级模型。' },
+        { tone: 'normal', name: '正常推进 / 校验通过', desc: '正常推进交接边（标有「通过」或「批准」；进行中为蓝色脉冲，已走过为中性实线）。' },
+        { tone: 'retry', name: '本地自愈 / 退回修改', desc: '回环修复路径（标有「失败」「驳回」或「返修」），在 max_loops 次数限制内驱动自动修 bug 与复检。' },
+        { tone: 'escalate', name: '熔断升级专家接管', desc: '升级交接路径（标有「升级」），在低成本节点连续阻塞时自动转交专家级模型。' },
       ],
       shortcutsTitle: '常用快捷键',
       shortcuts: [

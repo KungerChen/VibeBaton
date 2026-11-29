@@ -14,6 +14,7 @@ export interface HandoffCardProps {
   fromLabel: string;
   toLabel: string;
   locale: Locale;
+  primary?: boolean;
   loadArtifact(artifactKey: string): Promise<RunArtifactResponse>;
 }
 
@@ -28,7 +29,7 @@ type ArtifactState =
  * One relay line: who handed over to whom and what the events recorded of it. Every value is the
  * recorded one or says so; nothing is filled in from the plan.
  */
-export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact }: HandoffCardProps) {
+export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact, primary = false }: HandoffCardProps) {
   const copy = MESSAGES[locale].guided;
   const relay = copy.relay;
   const card = relay.handoff;
@@ -85,7 +86,7 @@ export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact 
         </p>
         <p>{recorded ? card.recordedSummary(fromLabel, toLabel) : card.unknownSummary}</p>
       </div>
-      <DrawerDetails panel="handoff" locale={locale}>
+      <DrawerDetails panel="handoff" locale={locale} primary={primary}>
         <section className="handoff-card__section">
           <h3>{card.deliverables}</h3>
           {invocations.length ? (
@@ -94,7 +95,7 @@ export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact 
                 <li key={call.event_id} data-field="invocation">
                   <p><span className="context-drawer__label">{card.sides[call.side]}</span> <strong>{translateRole(call.role, locale)}</strong></p>
                   <p className="handoff-card__muted">
-                    {copy.nodeDetail.model}: <code>{call.model || relay.unknown}</code>{' · '}
+                    {copy.nodeDetail.model}: {call.model || relay.unknown}{' · '}
                     {card.callStatus}: {call.status ?? relay.unknown}{' · '}
                     {copy.nodeDetail.elapsed}: {call.duration_sec != null ? formatDurationSec(call.duration_sec, locale) : relay.unknown}
                   </p>
@@ -130,7 +131,7 @@ export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact 
                     <p>
                       <strong className={passed ? 'handoff-card__pass' : 'handoff-card__fail'}>
                         {passed ? card.receiptPassed : card.receiptFailed}
-                      </strong>{' · '}{card.exitCode(receipt.exit_code)}{' · '}{card.scopes[receipt.scope]} <code>{receipt.target_id}</code>
+                      </strong>{' · '}{card.exitCode(receipt.exit_code)}{' · '}{card.scopes[receipt.scope]} {receipt.target_id}
                     </p>
                     {receipt.output_tail ? (
                       <details>
@@ -149,7 +150,7 @@ export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact 
           <h3>{card.review}</h3>
           {review ? (
             <div data-field="review">
-              <p><strong>{copy.nodeDetail.verdicts[review.verdict] ?? review.verdict}</strong>{' · '}{card.reviewer} <code>{review.reviewer || relay.unknown}</code></p>
+              <p><strong>{copy.nodeDetail.verdicts[review.verdict] ?? review.verdict}</strong>{' · '}{card.reviewer} {review.reviewer || relay.unknown}</p>
               {review.summary ? <p>{review.summary}</p> : null}
             </div>
           ) : <p data-field="review">{relay.unknown}</p>}

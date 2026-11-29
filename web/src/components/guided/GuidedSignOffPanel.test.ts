@@ -285,6 +285,8 @@ describe('verification result', () => {
     expect(verificationState([])).toBe('not_configured');
     expect(verificationState([passing, passing])).toBe('passed');
     expect(verificationState([passing, gate])).toBe('failed');
+    expect(verificationState([{ ...passing, exit_code: 1 }])).toBe('failed');
+    expect(verificationState([{ passed: true }])).toBe('failed');
     expect(verificationState([{ command: 'npm test' }])).toBe('failed');
   });
 
@@ -302,7 +304,7 @@ describe('verification result', () => {
     // The frontend dependencies omit @types/node, so type only the Node API used here.
     const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
     const signOffCss = readFileSync(new URL('./GuidedSignOffPanel.css', import.meta.url), 'utf8');
-    expect(signOffCss).toMatch(/\[data-verification='passed'\]\s*\{[^}]*--emerald/);
+    expect(signOffCss).toMatch(/\[data-verification='passed'\]\s*\{[^}]*color: var\(--status-passed\)/);
     expect(signOffCss).not.toMatch(/not_configured|not_returned/);
     expect(verification.markup).not.toContain(en.m3.signOff.verificationPassed);
     // The merge result says only what happened to the branch.

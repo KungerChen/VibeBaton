@@ -62,7 +62,7 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen }: Deci
                       onClick={() => { setOpen(false); onOpen(item); }}>
                       <span className="decision-inbox__item-heading">
                         <ShortRunId runId={item.run_id} />
-                        <span className="decision-inbox__kind" data-severity={item.severity}>{copy.kinds[item.kind]}</span>
+                        <span className="decision-inbox__kind" data-kind={item.kind} data-severity={item.severity}>{copy.kinds[item.kind]}</span>
                         <span>{target}</span>
                       </span>
                       <span className="decision-inbox__message">{item.message}</span>

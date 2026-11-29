@@ -53,12 +53,14 @@
 
 .guided-workbench__setup-head h2 {
   margin: 0;
-  font-size: 1rem;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .guided-workbench__step--current {
-  background: var(--accent-soft);
-  color: var(--text-strong);
+  background: var(--selected-bg);
+  color: var(--selected-fg);
 }
 
 .guided-workbench__step-index {
@@ -70,19 +72,19 @@
   height: 1.5rem;
   border: 1px solid var(--border-strong);
   border-radius: 999px;
-  font-size: 0.75rem;
-  font-weight: 600;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  font-variant-numeric: tabular-nums;
 }
 
 .guided-workbench__step--current .guided-workbench__step-index {
-  border-color: var(--primary);
-  background: var(--primary);
-  color: var(--primary-foreground);
+  border-color: var(--selected-border);
 }
 
 .guided-workbench__step--done .guided-workbench__step-index {
-  border-color: var(--emerald);
-  color: var(--emerald);
+  border-color: var(--selected-border);
+  background: var(--selected-bg);
+  color: var(--text-strong);
 }
 
 .guided-workbench__step-text {
@@ -93,12 +95,16 @@
 }
 
 .guided-workbench__step-title {
-  font-size: 0.85rem;
-  font-weight: 600;
+  font-size: var(--fs-stage);
+  font-weight: var(--fw-strong);
+}
+
+.guided-workbench__step--done .guided-workbench__step-title {
+  color: var(--text-strong);
 }
 
 .guided-workbench__step-hint {
-  font-size: 0.72rem;
+  font-size: var(--fs-meta);
   line-height: 1.35;
 }
 
@@ -155,7 +161,7 @@
   gap: 0.4rem;
   margin-inline-end: auto;
   color: var(--text-strong);
-  font-size: 0.8rem;
+  font-size: var(--fs-body);
 }
 
 .guided-workbench__hint {
@@ -163,7 +169,7 @@
   padding: 0.6rem 1rem;
   border-bottom: 1px solid var(--border);
   color: var(--muted-foreground);
-  font-size: 0.8rem;
+  font-size: var(--fs-body);
 }
 
 .guided-workbench__paused {
@@ -173,10 +179,10 @@
   justify-content: space-between;
   gap: 0.5rem 0.75rem;
   padding: 0.65rem 1rem;
-  border-bottom: 1px solid color-mix(in srgb, var(--amber) 35%, var(--border));
-  background: var(--amber-soft);
-  color: var(--text-strong);
-  font-size: 0.85rem;
+  border-bottom: 1px solid var(--status-waiting-border);
+  background: var(--status-waiting-soft);
+  color: var(--status-waiting);
+  font-size: var(--fs-body);
 }
 
 .guided-workbench__paused-actions {
@@ -190,17 +196,17 @@
   border: 1px solid var(--border);
   border-radius: 0.45rem;
   background: var(--secondary);
-  color: inherit;
+  color: var(--foreground);
   font: inherit;
-  font-size: 0.8rem;
+  font-size: var(--fs-body);
   cursor: pointer;
 }
 
-.guided-workbench__button--primary {
+.guided-workbench__button[data-primary='true'] {
   border-color: var(--primary);
   background: var(--primary);
   color: var(--primary-foreground);
-  font-weight: 600;
+  font-weight: var(--fw-strong);
 }
 
 .guided-workbench__button:disabled {
@@ -211,8 +217,8 @@
 .guided-workbench__error {
   flex: 1 0 100%;
   margin: 0;
-  color: var(--rose);
-  font-size: 0.8rem;
+  color: var(--status-failed);
+  font-size: var(--fs-body);
 }
 
 .guided-workbench__canvas {
@@ -248,7 +254,7 @@
   border-radius: 0.5rem;
   background: color-mix(in srgb, var(--card) 92%, transparent);
   color: var(--muted-foreground);
-  font-size: 0.72rem;
+  font-size: var(--fs-meta);
   pointer-events: none;
 }
 
@@ -261,23 +267,23 @@
 .guided-relay__swatch {
   flex: none;
   width: 1.6rem;
-  border-top: 2px solid var(--slate);
+  border-top: 2px solid var(--muted-foreground);
 }
 
 .guided-relay__swatch--planned {
-  border-top: 2px dashed var(--slate);
+  border-top: 2px dashed var(--muted-foreground);
   opacity: 0.7;
 }
 
 .guided-workbench__canvas .react-flow__node.guided-relay__node--selected {
   border-radius: 0.75rem;
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--selected-border);
   outline-offset: 4px;
 }
 
 /* BatonEdge sets the stroke inline, so the selected mark has to win over it. */
 .guided-workbench__canvas .react-flow__edge.guided-relay__edge--selected .react-flow__edge-path {
-  stroke: var(--primary) !important;
+  stroke: var(--selected-fg) !important;
   stroke-width: 3.5px !important;
 }
 
@@ -321,7 +327,9 @@
 
 .guided-workbench__replan-context h2 {
   margin: 0 0 0.5rem;
-  font-size: 0.9rem;
+  font-size: var(--fs-title);
+  color: var(--text-strong);
+  font-weight: var(--fw-strong);
 }
 
 .guided-workbench__replan-context pre {
@@ -351,7 +359,7 @@
 
 .guided-workbench__history {
   width: min(24rem, 100%);
-  font-size: 0.8rem;
+  font-size: var(--fs-body);
 }
 
 .guided-workbench__history .context-drawer__field {
@@ -366,8 +374,8 @@
 
 .guided-launch__lab-notice {
   padding: 0.5rem 0.75rem;
-  border-inline-start: 3px solid var(--primary);
-  background: var(--accent-soft);
+  border-inline-start: 3px solid var(--border-strong);
+  background: var(--secondary);
   color: var(--text-strong);
-  font-size: 0.875rem;
+  font-size: var(--fs-body);
 }

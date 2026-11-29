@@ -3,8 +3,8 @@ import { ArrowRight, Check, Target } from 'lucide-react';
 import { useState } from 'react';
 import { useI18n } from '../i18n';
 import { cn } from '../lib/utils';
-import type { TierKey } from '../types/graph';
-import { TIER_COLORS } from './nodes/BatonNode';
+import { EDGE_TONE_COLORS } from './edges/BatonEdge';
+import { NODE_ICONS } from './nodes/BatonNode';
 import { GuidedFlowDiagram, RelayPipelineDiagram, SandboxGuardDiagram } from './tutorial/TutorialDiagrams';
 import { Button } from './ui/button';
 import { Modal } from './ui/Modal';
@@ -25,10 +25,13 @@ export interface QuickStartModalProps {
 
 const TUTORIAL_DIAGRAMS = [RelayPipelineDiagram, GuidedFlowDiagram, SandboxGuardDiagram] as const;
 
-const EDGE_SAMPLE_COLOR: Record<'normal' | 'retry' | 'escalate', string> = {
-  normal: 'var(--emerald)',
-  retry: 'var(--amber)',
-  escalate: 'var(--rose)',
+const TIER_ICONS = {
+  L0: NODE_ICONS.human_gate_node,
+  L1: NODE_ICONS.planner_node,
+  L2: NODE_ICONS.reviewer_node,
+  L3: NODE_ICONS.worker_node,
+  GATE: NODE_ICONS.gate_node,
+  MERGE: NODE_ICONS.merge_node,
 };
 
 export function QuickStartModal({
@@ -48,7 +51,7 @@ export function QuickStartModal({
   const caseReplayTutorial = `${messages.transfer.sectionSubtitle} ${messages.transfer.playback.tutorialTooltip}`;
   const startTourButton = onStartTour && (
     <Button
-      variant="default"
+      variant="outline"
       className="h-auto min-h-8 max-w-full whitespace-normal text-start"
       onClick={onStartTour}
     >
@@ -92,11 +95,11 @@ export function QuickStartModal({
       <div className="quick-start">
         {startTourButton && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/35 bg-[var(--accent-soft)] p-3.5">
-            <p className="m-0 text-[13px] font-medium text-text-strong">{messages.tour.startTourBanner}</p>
+            <p className="m-0 text-sm font-medium text-text-strong">{messages.tour.startTourBanner}</p>
             {startTourButton}
           </div>
         )}
-        <p className="m-0 text-[13px] leading-relaxed text-muted-foreground">{q.subtitle}</p>
+        <p className="m-0 text-sm leading-relaxed text-muted-foreground">{q.subtitle}</p>
 
         <div
           className="inline-flex flex-wrap self-start rounded-xl border border-border bg-muted/85 p-1"
@@ -107,7 +110,7 @@ export function QuickStartModal({
             className={cn(
               'rounded-lg px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer',
               tab === 'quickstart'
-                ? 'bg-card text-text-strong shadow-xs'
+                ? 'bg-[var(--selected-bg)] text-[var(--selected-fg)] shadow-xs'
                 : 'text-muted-foreground hover:text-text-strong',
             )}
             type="button"
@@ -121,7 +124,7 @@ export function QuickStartModal({
             className={cn(
               'rounded-lg px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer',
               tab === 'legend'
-                ? 'bg-card text-text-strong shadow-xs'
+                ? 'bg-[var(--selected-bg)] text-[var(--selected-fg)] shadow-xs'
                 : 'text-muted-foreground hover:text-text-strong',
             )}
             type="button"
@@ -135,7 +138,7 @@ export function QuickStartModal({
             className={cn(
               'rounded-lg px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer',
               tab === 'tutorial'
-                ? 'bg-card text-text-strong shadow-xs'
+                ? 'bg-[var(--selected-bg)] text-[var(--selected-fg)] shadow-xs'
                 : 'text-muted-foreground hover:text-text-strong',
             )}
             type="button"
@@ -160,16 +163,16 @@ export function QuickStartModal({
                 >
                   <span
                     className={cn(
-                      'inline-flex h-7 w-7 items-center justify-center rounded-full text-xs font-bold',
+                      'inline-flex h-7 w-7 items-center justify-center rounded-full text-xs font-semibold',
                       done
-                        ? 'bg-[var(--emerald-soft)] text-[var(--emerald)]'
+                        ? 'bg-[var(--selected-bg)] text-[var(--selected-fg)]'
                         : 'bg-[var(--accent-soft)] text-primary',
                     )}
                   >
                     {done ? <Check size={14} aria-hidden="true" /> : num}
                   </span>
                   <span className="grid gap-0.5 min-w-0">
-                    <span className="text-[13.5px] font-semibold text-text-strong">{title}</span>
+                    <span className="text-sm font-semibold text-text-strong">{title}</span>
                     <span className="text-xs leading-relaxed text-muted-foreground">{desc}</span>
                   </span>
                   <ArrowRight className="quick-start__arrow text-muted-foreground transition-transform" size={16} aria-hidden="true" />
@@ -180,28 +183,27 @@ export function QuickStartModal({
         ) : tab === 'legend' ? (
           <div className="quick-start__legend-grid">
             <div className="grid content-start gap-2.5">
-              <h3 className="m-0 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+              <h3 className="m-0 text-lg font-semibold text-text-strong">
                 {q.legendTiersTitle}
               </h3>
               <ul className="m-0 grid gap-2 p-0 list-none">
-                {q.legendTiers.map((tier) => (
-                  <li key={tier.key} className="grid gap-0.5 rounded-xl border border-border bg-muted/40 p-2.5">
-                    <span className="flex items-center gap-2 text-xs font-semibold text-text-strong">
-                      <span
-                        className="h-2.5 w-2.5 shrink-0 rounded-sm"
-                        style={{ background: TIER_COLORS[tier.key as TierKey] ?? 'var(--primary)' }}
-                        aria-hidden="true"
-                      />
-                      <span>{tier.name}</span>
-                    </span>
-                    <span className="text-[11.5px] leading-snug text-muted-foreground">{tier.desc}</span>
-                  </li>
-                ))}
+                {q.legendTiers.map((tier) => {
+                  const Icon = TIER_ICONS[tier.key as keyof typeof TIER_ICONS];
+                  return (
+                    <li key={tier.key} className="grid gap-0.5 rounded-xl border border-border bg-muted/40 p-2.5">
+                      <span className="flex items-center gap-2 text-xs font-semibold text-text-strong">
+                        {Icon && <Icon size={13} aria-hidden="true" />}
+                        <span>{tier.name}</span>
+                      </span>
+                      <span className="text-xs leading-snug text-muted-foreground">{tier.desc}</span>
+                    </li>
+                  );
+                })}
               </ul>
             </div>
 
             <div className="grid content-start gap-2.5">
-              <h3 className="m-0 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+              <h3 className="m-0 text-lg font-semibold text-text-strong">
                 {q.legendEdgesTitle}
               </h3>
               <ul className="m-0 grid gap-2 p-0 list-none">
@@ -214,20 +216,19 @@ export function QuickStartModal({
                           y1="5"
                           x2="24"
                           y2="5"
-                          stroke={EDGE_SAMPLE_COLOR[edge.tone]}
+                          stroke={EDGE_TONE_COLORS[edge.tone].active}
                           strokeWidth="2.5"
-                          strokeDasharray={edge.tone === 'retry' ? '4 3' : undefined}
                         />
-                        <circle cx="24" cy="5" r="3" fill={EDGE_SAMPLE_COLOR[edge.tone]} />
+                        <circle cx="24" cy="5" r="3" fill={EDGE_TONE_COLORS[edge.tone].active} />
                       </svg>
                       <span>{edge.name}</span>
                     </span>
-                    <span className="text-[11.5px] leading-snug text-muted-foreground">{edge.desc}</span>
+                    <span className="text-xs leading-snug text-muted-foreground">{edge.desc}</span>
                   </li>
                 ))}
               </ul>
 
-              <h3 className="m-0 mt-1 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+              <h3 className="m-0 mt-1 text-lg font-semibold text-text-strong">
                 {q.shortcutsTitle}
               </h3>
               <div className="grid gap-1.5">
@@ -236,7 +237,7 @@ export function QuickStartModal({
                     key={shortcut.keys}
                     className="flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/40 px-2.5 py-1.5 text-xs"
                   >
-                    <kbd className="rounded border border-border-strong bg-card px-1.5 py-0.5 font-mono text-[11px] text-text-strong whitespace-nowrap shadow-xs">
+                    <kbd className="rounded border border-border-strong bg-card px-1.5 py-0.5 font-sans text-2xs text-text-strong whitespace-nowrap shadow-xs">
                       {shortcut.keys}
                     </kbd>
                     <span className="text-muted-foreground">{shortcut.desc}</span>
@@ -251,7 +252,7 @@ export function QuickStartModal({
               const Diagram = TUTORIAL_DIAGRAMS[index];
               return (
                 <section key={chapter.title} className="quick-start__tutorial-card">
-                  <h3 className="m-0 text-sm font-semibold text-text-strong">{chapter.title}</h3>
+                  <h3 className="m-0 text-lg font-semibold text-text-strong">{chapter.title}</h3>
                   <p className="m-0 text-xs leading-relaxed text-muted-foreground">{chapter.summary}</p>
                   {Diagram && <Diagram />}
                   <ul className="quick-start__tutorial-points">

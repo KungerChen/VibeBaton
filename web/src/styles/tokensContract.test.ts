@@ -1,0 +1,1259 @@
+import { ReactFlowProvider, type NodeProps } from '@xyflow/react';
+import { act, createElement, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import type {
+  BatonApiClient,
+  BlueprintCard,
+  BrainstormTurnResult,
+  ChecklistItem,
+  GuidedSession,
+  GuidedSessionPatch,
+  RecommendedLineup,
+  WorkflowRecommendation,
+} from '../api/client';
+import { MESSAGES } from '../i18n/messages';
+import type { LiveRunSnapshot, RunListItem } from '../types/graph';
+import {
+  GuidedBrainstormStep,
+  type GuidedBrainstormApi,
+} from '../components/guided/GuidedBrainstormStep';
+import { BUILTIN_MODEL_CATALOG } from '../components/guided/GuidedSetupStep';
+import {
+  GuidedSignOffPanel,
+  type GuidedSignOffPanelProps,
+  type SignOffLineage,
+  type SignOffSummary,
+} from '../components/guided/GuidedSignOffPanel';
+import {
+  useGuidedWorkbenchView,
+  type GuidedWorkbenchProps,
+} from '../components/guided/GuidedWorkbench';
+import { BatonNode, type BatonFlowNode } from '../components/nodes/BatonNode';
+import type { ProviderHealth, ReadinessState } from '../components/nodes/readiness';
+
+const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+
+const allSources = import.meta.glob<string>(['../**/*.ts', '../**/*.tsx', '../**/*.css'], {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+});
+
+function normalizeRelPath(rawPath: string): string {
+  return rawPath.replace(/\\/g, '/').replace(/^\.\.\//, '');
+}
+
+const nonTestSources: ReadonlyArray<readonly [string, string]> = Object.entries(allSources)
+  .map(([rawPath, content]) => {
+    const relPath = normalizeRelPath(rawPath);
+    // Vitest's default `css: false` stubs `.css?raw` as empty strings in Node; read real CSS text from disk.
+    const text = relPath.endsWith('.css') && !content
+      ? readFileSync(new URL(`../${relPath}`, import.meta.url), 'utf8')
+      : content;
+    return [relPath, text] as const;
+  })
+  .filter(([path]) => !/\.test\.tsx?$/.test(path))
+  .sort(([a], [b]) => a.localeCompare(b));
+
+const cssSources = nonTestSources.filter(([path]) => path.endsWith('.css'));
+const tsSources = nonTestSources.filter(([path]) => path.endsWith('.ts') || path.endsWith('.tsx'));
+const indexCssRaw = nonTestSources.find(([path]) => path === 'index.css')?.[1] ?? '';
+
+// ---------------------------------------------------------------------------
+// CSS & TS parsing helpers
+// ---------------------------------------------------------------------------
+
+interface CssRule {
+  selector: string;
+  body: string;
+}
+
+function stripCssComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//g, '');
+}
+
+/**
+ * Strip JS/TS comments without mangling string/template literals or URLs (`https://`).
+ */
+function stripTsComments(code: string): string {
+  let out = '';
+  let i = 0;
+  const len = code.length;
+  while (i < len) {
+    const ch = code[i];
+    const next = code[i + 1];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      out += ch;
+      i += 1;
+      while (i < len) {
+        const c = code[i];
+        out += c;
+        if (c === '\\') {
+          i += 1;
+          if (i < len) out += code[i];
+          i += 1;
+          continue;
+        }
+        if (c === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < len && code[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < len && !(code[i] === '*' && code[i + 1] === '/')) i += 1;
+      i += 2;
+      out += ' ';
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+/**
+ * Parse top-level CSS blocks `{ selector, body }` with balanced braces.
+ */
+function parseTopLevelCssBlocks(css: string): CssRule[] {
+  const clean = stripCssComments(css);
+  const blocks: CssRule[] = [];
+  let i = 0;
+  const len = clean.length;
+  while (i < len) {
+    const open = clean.indexOf('{', i);
+    if (open === -1) break;
+    let selector = clean.slice(i, open).trim();
+    // Skip leading at-statements like `@import "...";` or `@custom-variant ...;`
+    const lastSemi = selector.lastIndexOf(';');
+    if (lastSemi !== -1) selector = selector.slice(lastSemi + 1).trim();
+
+    let depth = 1;
+    let j = open + 1;
+    while (j < len && depth > 0) {
+      if (clean[j] === '{') depth += 1;
+      else if (clean[j] === '}') depth -= 1;
+      j += 1;
+    }
+    const body = clean.slice(open + 1, j - 1);
+    if (selector) blocks.push({ selector, body });
+    i = j;
+  }
+  return blocks;
+}
+
+/**
+ * Flatten CSS into leaf rule blocks (unwrapping `@media`, `@layer`, `@supports`, skipping `@keyframes`).
+ */
+function parseLeafCssRules(css: string): CssRule[] {
+  const result: CssRule[] = [];
+  for (const block of parseTopLevelCssBlocks(css)) {
+    const sel = block.selector.trim();
+    if (/^@(?:keyframes|-webkit-keyframes)\b/i.test(sel)) continue;
+    if (sel.startsWith('@') && block.body.includes('{')) {
+      result.push(...parseLeafCssRules(block.body));
+    } else if (block.body.includes('{')) {
+      // Nested CSS rules: collect inner rules plus own top-level declarations
+      const inner = parseLeafCssRules(block.body);
+      const strippedInner = block.body.replace(/[^{}]*\{[^{}]*\}/g, '');
+      if (strippedInner.trim()) result.push({ selector: sel, body: strippedInner });
+      result.push(...inner);
+    } else {
+      result.push(block);
+    }
+  }
+  return result;
+}
+
+function parseDeclarations(body: string): Array<readonly [string, string]> {
+  const pairs: Array<readonly [string, string]> = [];
+  for (const raw of body.split(';')) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const colon = trimmed.indexOf(':');
+    if (colon === -1) continue;
+    const prop = trimmed.slice(0, colon).trim();
+    const val = trimmed.slice(colon + 1).trim();
+    pairs.push([prop, val]);
+  }
+  return pairs;
+}
+
+function selectorMatchesToken(selector: string, target: string): boolean {
+  return selector
+    .split(',')
+    .map((part) => part.trim())
+    .some((part) => part === target || part.replace(/"/g, "'") === target);
+}
+
+function extractTokenMaps(css: string) {
+  const blocks = parseTopLevelCssBlocks(css);
+  const rootVars: Record<string, string> = {};
+  const lightVars: Record<string, string> = {};
+  const darkVars: Record<string, string> = {};
+  const themeInlineVars: Record<string, string> = {};
+
+  for (const block of blocks) {
+    if (selectorMatchesToken(block.selector, ':root')) {
+      for (const [prop, val] of parseDeclarations(block.body)) {
+        if (prop.startsWith('--')) rootVars[prop] = val;
+      }
+    }
+    if (selectorMatchesToken(block.selector, "[data-theme='light']")) {
+      for (const [prop, val] of parseDeclarations(block.body)) {
+        if (prop.startsWith('--')) lightVars[prop] = val;
+      }
+    }
+    if (selectorMatchesToken(block.selector, "[data-theme='dark']")) {
+      for (const [prop, val] of parseDeclarations(block.body)) {
+        if (prop.startsWith('--')) darkVars[prop] = val;
+      }
+    }
+    if (/^@theme\s+inline$/i.test(block.selector.trim())) {
+      for (const [prop, val] of parseDeclarations(block.body)) {
+        if (prop.startsWith('--')) themeInlineVars[prop] = val;
+      }
+    }
+  }
+
+  return { rootVars, lightVars, darkVars, themeInlineVars };
+}
+
+function resolveColorHex(vars: Record<string, string>, tokenName: string, depth = 0): string {
+  if (depth > 8) throw new Error(`Cyclic CSS variable reference at ${tokenName}`);
+  const raw = vars[tokenName];
+  if (!raw) throw new Error(`Missing CSS token: ${tokenName}`);
+  const varMatch = /^var\(\s*(--[a-zA-Z0-9_-]+)\s*\)$/.exec(raw.trim());
+  if (varMatch) return resolveColorHex(vars, varMatch[1], depth + 1);
+  return raw.trim();
+}
+
+function parseHexRgb(hex: string): readonly [number, number, number] {
+  const m = /^#([0-9a-fA-F]{6})$/.exec(hex.trim());
+  if (!m) throw new Error(`Expected 6-digit hex colour, got "${hex}"`);
+  const value = m[1];
+  return [
+    parseInt(value.slice(0, 2), 16),
+    parseInt(value.slice(2, 4), 16),
+    parseInt(value.slice(4, 6), 16),
+  ];
+}
+
+function relativeLuminance(hex: string): number {
+  const [r, g, b] = parseHexRgb(hex).map((channel) => {
+    const srgb = channel / 255;
+    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrastRatio(hexA: string, hexB: string): number {
+  const lumA = relativeLuminance(hexA);
+  const lumB = relativeLuminance(hexB);
+  const lighter = Math.max(lumA, lumB);
+  const darker = Math.min(lumA, lumB);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+// ---------------------------------------------------------------------------
+// 1. Token definitions in web/src/index.css
+// ---------------------------------------------------------------------------
+
+const STATUS_NAMES = ['progress', 'passed', 'waiting', 'failed', 'idle'] as const;
+const NEUTRAL_AND_DECOR_TOKENS = [
+  '--primary',
+  '--selected-bg',
+  '--selected-fg',
+  '--selected-border',
+  '--ring',
+  '--decor-tier',
+] as const;
+
+describe('Token definitions in web/src/index.css', () => {
+  const { rootVars, lightVars, darkVars, themeInlineVars } = extractTokenMaps(indexCssRaw);
+
+  test(':root defines the five type-size tokens and none is smaller than 11px', () => {
+    expect(rootVars['--fs-stage']).toBe('1.25rem');
+    expect(rootVars['--fs-title']).toBe('0.9375rem');
+    expect(rootVars['--fs-body']).toBe('0.8125rem');
+    expect(rootVars['--fs-meta']).toBe('0.75rem');
+    expect(rootVars['--fs-badge']).toBe('0.6875rem');
+
+    const fsEntries = Object.entries(rootVars).filter(([name]) => name.startsWith('--fs-'));
+    expect(fsEntries.length).toBeGreaterThanOrEqual(5);
+    for (const [name, value] of fsEntries) {
+      const remMatch = /^(\d+(?:\.\d+)?)rem$/.exec(value);
+      expect(remMatch, `${name} should use rem units, got ${value}`).not.toBeNull();
+      const px = Number.parseFloat(remMatch![1]) * 16;
+      expect(px, `${name} (${value}) must be >= 11px`).toBeGreaterThanOrEqual(11);
+    }
+  });
+
+  test(':root defines the three font-weight tokens (400, 500, 600)', () => {
+    expect(rootVars['--fw-regular']).toBe('400');
+    expect(rootVars['--fw-medium']).toBe('500');
+    expect(rootVars['--fw-strong']).toBe('600');
+  });
+
+  test('@theme inline resets default scales and maps only the five sizes and three weights', () => {
+    expect(themeInlineVars['--text-*']).toBe('initial');
+    expect(themeInlineVars['--font-weight-*']).toBe('initial');
+
+    const textMappings = Object.fromEntries(
+      Object.entries(themeInlineVars).filter(([name]) => name.startsWith('--text-') && name !== '--text-*'),
+    );
+    expect(textMappings).toEqual({
+      '--text-2xs': 'var(--fs-badge)',
+      '--text-xs': 'var(--fs-meta)',
+      '--text-sm': 'var(--fs-body)',
+      '--text-lg': 'var(--fs-title)',
+      '--text-xl': 'var(--fs-stage)',
+    });
+
+    const weightMappings = Object.fromEntries(
+      Object.entries(themeInlineVars).filter(
+        ([name]) => name.startsWith('--font-weight-') && name !== '--font-weight-*',
+      ),
+    );
+    expect(weightMappings).toEqual({
+      '--font-weight-normal': 'var(--fw-regular)',
+      '--font-weight-medium': 'var(--fw-medium)',
+      '--font-weight-semibold': 'var(--fw-strong)',
+    });
+  });
+
+  test.each([
+    ['light', lightVars],
+    ['dark', darkVars],
+  ] as const)('%s theme defines all status hex tokens and distinct neutral/decor tokens', (themeName, vars) => {
+    const statusHexSet = new Set<string>();
+    for (const status of STATUS_NAMES) {
+      for (const suffix of ['', '-soft', '-border'] as const) {
+        const key = `--status-${status}${suffix}`;
+        const value = vars[key];
+        expect(value, `${themeName} missing ${key}`).toBeDefined();
+        expect(value, `${themeName} ${key} must be 6-digit #rrggbb hex`).toMatch(/^#[0-9a-fA-F]{6}$/);
+        statusHexSet.add(value.toLowerCase());
+      }
+    }
+
+    for (const token of [...NEUTRAL_AND_DECOR_TOKENS, '--primary-foreground']) {
+      expect(vars[token], `${themeName} missing ${token}`).toBeDefined();
+    }
+
+    for (const token of NEUTRAL_AND_DECOR_TOKENS) {
+      const resolved = resolveColorHex(vars, token);
+      expect(resolved, `${themeName} ${token} must resolve to a 6-digit hex`).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(
+        statusHexSet.has(resolved.toLowerCase()),
+        `${themeName} ${token} (${resolved}) must not equal any --status-* token`,
+      ).toBe(false);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 2. WCAG 2.1 contrast ratios in both light and dark themes
+// ---------------------------------------------------------------------------
+
+describe('WCAG 2.1 contrast ratios in light and dark themes', () => {
+  const { lightVars, darkVars } = extractTokenMaps(indexCssRaw);
+
+  test.each([
+    ['light', lightVars],
+    ['dark', darkVars],
+  ] as const)('%s theme status, primary, selected and ring tokens satisfy WCAG contrast', (themeName, vars) => {
+    const background = resolveColorHex(vars, '--background');
+    const card = resolveColorHex(vars, '--card');
+
+    for (const status of STATUS_NAMES) {
+      const fg = resolveColorHex(vars, `--status-${status}`);
+      const soft = resolveColorHex(vars, `--status-${status}-soft`);
+      expect(
+        contrastRatio(fg, background),
+        `${themeName} --status-${status} (${fg}) vs --background (${background})`,
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(fg, card),
+        `${themeName} --status-${status} (${fg}) vs --card (${card})`,
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(fg, soft),
+        `${themeName} --status-${status} (${fg}) vs --status-${status}-soft (${soft})`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+
+    const primary = resolveColorHex(vars, '--primary');
+    const primaryFg = resolveColorHex(vars, '--primary-foreground');
+    expect(
+      contrastRatio(primaryFg, primary),
+      `${themeName} --primary-foreground vs --primary`,
+    ).toBeGreaterThanOrEqual(4.5);
+
+    const selectedBg = resolveColorHex(vars, '--selected-bg');
+    const selectedFg = resolveColorHex(vars, '--selected-fg');
+    expect(
+      contrastRatio(selectedFg, selectedBg),
+      `${themeName} --selected-fg vs --selected-bg`,
+    ).toBeGreaterThanOrEqual(4.5);
+
+    const ring = resolveColorHex(vars, '--ring');
+    expect(
+      contrastRatio(ring, background),
+      `${themeName} --ring vs --background`,
+    ).toBeGreaterThanOrEqual(3.0);
+    expect(
+      contrastRatio(ring, card),
+      `${themeName} --ring vs --card`,
+    ).toBeGreaterThanOrEqual(3.0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 3. Source scan across all non-test .css, .ts, .tsx files under web/src
+// ---------------------------------------------------------------------------
+
+const ALLOWED_CSS_FONT_SIZES = new Set([
+  'var(--fs-stage)',
+  'var(--fs-title)',
+  'var(--fs-body)',
+  'var(--fs-meta)',
+  'var(--fs-badge)',
+  'inherit',
+]);
+
+const ALLOWED_CSS_FONT_WEIGHTS = new Set([
+  'var(--fw-regular)',
+  'var(--fw-medium)',
+  'var(--fw-strong)',
+  'inherit',
+]);
+
+const BADGE_SELECTOR_RE = /badge|pill|count|tag|chip|status|kbd|live|shortcut/i;
+const FORBIDDEN_STATUS_SELECTOR_RE =
+  /tier|squircle|port-tag|handle|difficulty|preset|readiness--ready|data-all-done|data-passed/;
+const STATUS_PASSED_ALLOWED_FILES = new Set([
+  'index.css',
+  'components/ui/badge.tsx',
+  'components/guided/BottomDock.css',
+  'components/guided/HandoffCard.css',
+  'components/guided/EvidenceMatrix.css',
+  'components/guided/GuidedSignOffPanel.css',
+]);
+
+describe('Source scan across web/src', () => {
+  test('CSS font-size and font-weight declarations use only the five size tokens and three weight tokens', () => {
+    const violations: string[] = [];
+
+    for (const [path, raw] of cssSources) {
+      const rules = parseLeafCssRules(raw);
+      for (const rule of rules) {
+        if (
+          path === 'index.css'
+          && (selectorMatchesToken(rule.selector, ':root')
+            || selectorMatchesToken(rule.selector, "[data-theme='light']")
+            || selectorMatchesToken(rule.selector, "[data-theme='dark']")
+            || /^@theme\s+inline$/i.test(rule.selector.trim()))
+        ) {
+          continue;
+        }
+
+        const decls = parseDeclarations(rule.body);
+        for (const [prop, rawVal] of decls) {
+          const val = rawVal.replace(/\s*!important\s*$/i, '').trim();
+          if (prop === 'font-size' && !ALLOWED_CSS_FONT_SIZES.has(val)) {
+            violations.push(`${path} (${rule.selector}): font-size: ${val}`);
+          }
+          if (prop === 'font-weight' && !ALLOWED_CSS_FONT_WEIGHTS.has(val)) {
+            violations.push(`${path} (${rule.selector}): font-weight: ${val}`);
+          }
+          if (prop === 'font' && val !== 'inherit') {
+            violations.push(`${path} (${rule.selector}): font shorthand: ${val}`);
+          }
+          if (rawVal.includes('--fs-badge') && !BADGE_SELECTOR_RE.test(rule.selector)) {
+            violations.push(`${path} (${rule.selector}): --fs-badge used outside badge/pill/status selector`);
+          }
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  test('no text-transform: uppercase in any CSS file', () => {
+    const violations: string[] = [];
+    for (const [path, raw] of cssSources) {
+      const clean = stripCssComments(raw);
+      if (/text-transform\s*:\s*uppercase\b/i.test(clean)) {
+        violations.push(path);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  test('TS/TSX files contain no inline fontSize/fontWeight, arbitrary/unmapped Tailwind sizes, forbidden weights, or uppercase classes', () => {
+    const violations: string[] = [];
+
+    for (const [path, raw] of tsSources) {
+      const code = stripTsComments(raw);
+      if (/\b(?:fontSize|fontWeight)\b/.test(code)) {
+        violations.push(`${path}: fontSize/fontWeight identifier`);
+      }
+      if (/['"]font-(?:size|weight)['"]/.test(code) || /\bfont-(?:size|weight)\s*=/.test(code)) {
+        violations.push(`${path}: inline font-size/font-weight style key or attribute`);
+      }
+      if (/\btext-\[[^\]]*(?:px|rem|em)\]/.test(code)) {
+        violations.push(`${path}: arbitrary Tailwind text-[...] font size`);
+      }
+      if (/\btext-(?:base|md|[2-9]xl)\b/.test(code)) {
+        violations.push(`${path}: unmapped Tailwind text size class`);
+      }
+      if (/\bfont-(?:thin|extralight|light|bold|extrabold|black)\b/.test(code) || /\bfont-\[[^\]]+\]/.test(code)) {
+        violations.push(`${path}: forbidden Tailwind font weight class`);
+      }
+      if (/\buppercase\b/.test(code)) {
+        violations.push(`${path}: uppercase utility class`);
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  test('zero legacy palette CSS variables and zero Tailwind palette colour utilities', () => {
+    const legacyVarHits: string[] = [];
+    const tailwindPaletteHits: string[] = [];
+
+    for (const [path, raw] of nonTestSources) {
+      const clean = path.endsWith('.css') ? stripCssComments(raw) : stripTsComments(raw);
+      const legacyMatch = clean.match(/var\(--(?:sky|emerald|amber|rose|violet|indigo|teal|slate)\b/g);
+      if (legacyMatch) {
+        legacyVarHits.push(`${path}: ${[...new Set(legacyMatch)].join(', ')}`);
+      }
+      const twMatch = clean.match(
+        /\b(?:text|bg|border|ring|fill|stroke)-(?:red|green|blue|sky|emerald|amber|rose|yellow|orange|violet|indigo|teal|slate)-\d+\b/g,
+      );
+      if (twMatch) {
+        tailwindPaletteHits.push(`${path}: ${[...new Set(twMatch)].join(', ')}`);
+      }
+    }
+
+    expect(legacyVarHits).toEqual([]);
+    expect(tailwindPaletteHits).toEqual([]);
+  });
+
+  test('zero raw hex or rgb/rgba colour literals outside index.css and BrandMark.tsx', () => {
+    const colourHits: string[] = [];
+
+    for (const [path, raw] of nonTestSources) {
+      if (path === 'index.css' || path === 'components/ui/BrandMark.tsx') continue;
+      const clean = path.endsWith('.css') ? stripCssComments(raw) : stripTsComments(raw);
+      const hexMatches = clean.match(/(?:^|[:\s,'"(])#[0-9a-fA-F]{3,8}\b/gm);
+      if (hexMatches) {
+        colourHits.push(`${path}: ${hexMatches.map((s) => s.trim()).join(', ')}`);
+      }
+      const rgbMatches = clean.match(/\brgba?\(/g);
+      if (rgbMatches) {
+        colourHits.push(`${path}: ${rgbMatches.join(', ')}`);
+      }
+    }
+
+    expect(colourHits).toEqual([]);
+  });
+
+  test('no non-status CSS rule (tier, squircle, port-tag, handle, difficulty, preset, readiness--ready, data-all-done, data-passed) references --status-', () => {
+    const violations: string[] = [];
+
+    for (const [path, raw] of cssSources) {
+      for (const rule of parseLeafCssRules(raw)) {
+        if (FORBIDDEN_STATUS_SELECTOR_RE.test(rule.selector) && rule.body.includes('--status-')) {
+          violations.push(`${path} (${rule.selector})`);
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  test('--status-passed is restricted to the allowed files and only [data-verification="passed"] in GuidedSignOffPanel.css', () => {
+    const disallowedFiles: string[] = [];
+    const signOffViolations: string[] = [];
+
+    for (const [path, raw] of nonTestSources) {
+      const clean = path.endsWith('.css') ? stripCssComments(raw) : stripTsComments(raw);
+      if (!clean.includes('--status-passed')) continue;
+
+      if (!STATUS_PASSED_ALLOWED_FILES.has(path)) {
+        disallowedFiles.push(path);
+      }
+
+      if (path === 'components/guided/GuidedSignOffPanel.css') {
+        for (const rule of parseLeafCssRules(raw)) {
+          if (
+            rule.body.includes('--status-passed')
+            && !/\[data-verification=['"]passed['"]\]/.test(rule.selector)
+          ) {
+            signOffViolations.push(rule.selector);
+          }
+        }
+      }
+    }
+
+    expect(disallowedFiles).toEqual([]);
+    expect(signOffViolations).toEqual([]);
+  });
+
+  test('--status-waiting is restricted to waiting-for-person surfaces (never escalation, cooldown, or import warnings)', () => {
+    const allowedWaitingFiles = new Set([
+      'index.css',
+      'components/ui/badge.tsx',
+      'components/guided/CliSummaryBar.css',
+      'components/guided/ContextDrawer.css',
+      'components/guided/DecisionInbox.css',
+      'components/guided/GuidedDecisionModal.css',
+      'components/guided/GuidedSetupStep.css',
+      'components/guided/GuidedWorkbench.css',
+      'components/guided/LineageSummary.css',
+      'components/guided/NodeDetailDrawer.css',
+      'components/guided/ReadinessCapsule.css',
+    ]);
+    const disallowedWaitingFiles: string[] = [];
+    const selectorOrVarViolations: string[] = [];
+
+    for (const [path, raw] of nonTestSources) {
+      const clean = path.endsWith('.css') ? stripCssComments(raw) : stripTsComments(raw);
+      if (clean.includes('--status-waiting') && !allowedWaitingFiles.has(path)) {
+        disallowedWaitingFiles.push(path);
+      }
+      if (path.endsWith('.css')) {
+        for (const rule of parseLeafCssRules(raw)) {
+          if (rule.body.includes('--status-waiting') && /escalat|cooldown|guided-setup__next/i.test(rule.selector)) {
+            selectorOrVarViolations.push(`${path} (${rule.selector})`);
+          }
+          for (const [prop, val] of parseDeclarations(rule.body)) {
+            if (val.includes('--status-waiting') && /escalat|cooldown/i.test(prop)) {
+              selectorOrVarViolations.push(`${path} (${prop}: ${val})`);
+            }
+          }
+        }
+      } else if (/escalated?\s*:\s*['"]waiting['"]/.test(clean) || /redactionClean\s*\?\s*['"][^'"]+['"]\s*:\s*['"]waiting['"]/.test(clean)) {
+        selectorOrVarViolations.push(`${path}: non-human 'waiting' badge variant`);
+      }
+    }
+
+    expect(disallowedWaitingFiles).toEqual([]);
+    expect(selectorOrVarViolations).toEqual([]);
+  });
+
+  test('BatonNode, recipePlaza, LeftSidebar and RightInspector do not assign multi-colour tier hexes or status badge variants to difficulty/ready presets', () => {
+    const batonNodeSrc = stripTsComments(
+      nonTestSources.find(([path]) => path === 'components/nodes/BatonNode.tsx')?.[1] ?? '',
+    );
+    expect(batonNodeSrc).not.toMatch(/\bTIER_COLORS\b/);
+    expect(batonNodeSrc).not.toMatch(/['"]#[0-9a-fA-F]{3,8}['"]/);
+
+    const statusBadgeVariantRe =
+      /\b(?:progress|passed|waiting|failed|idle|success|warning|info|destructive)\b/;
+
+    const recipePlazaSrc = stripTsComments(
+      nonTestSources.find(([path]) => path === 'components/recipePlaza.ts')?.[1] ?? '',
+    );
+    const getPresetBadgesBody =
+      /export function getPresetBadges[\s\S]*?\n\}/.exec(recipePlazaSrc)?.[0] ?? recipePlazaSrc;
+    expect(getPresetBadgesBody).not.toMatch(statusBadgeVariantRe);
+
+    const leftSidebarSrc = stripTsComments(
+      nonTestSources.find(([path]) => path === 'components/LeftSidebar.tsx')?.[1] ?? '',
+    );
+    const difficultyMapBlock =
+      /difficultyVariants\s*=[\s\S]*?;/.exec(leftSidebarSrc)?.[0] ?? '';
+    expect(difficultyMapBlock).not.toMatch(statusBadgeVariantRe);
+
+    const rightInspectorSrc = stripTsComments(
+      nonTestSources.find(([path]) => path === 'components/RightInspector.tsx')?.[1] ?? '',
+    );
+    const difficultyBadgeBlock =
+      /DIFFICULTY_BADGE\b[\s\S]*?;/.exec(rightInspectorSrc)?.[0] ?? '';
+    expect(difficultyBadgeBlock).not.toMatch(statusBadgeVariantRe);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 4. One primary button per stage & status marks have text or icon
+// ---------------------------------------------------------------------------
+
+class TestNode {
+  childNodes: TestNode[] = [];
+  parentNode: TestNode | null = null;
+  nodeValue: string | null = null;
+  constructor(
+    public nodeType: number,
+    public nodeName: string,
+    public ownerDocument: TestDocument,
+  ) {}
+  appendChild(node: TestNode) {
+    node.parentNode?.removeChild(node);
+    this.childNodes.push(node);
+    node.parentNode = this;
+    return node;
+  }
+  removeChild(node: TestNode) {
+    this.childNodes.splice(this.childNodes.indexOf(node), 1);
+    node.parentNode = null;
+    return node;
+  }
+  insertBefore(node: TestNode, before: TestNode) {
+    node.parentNode?.removeChild(node);
+    this.childNodes.splice(this.childNodes.indexOf(before), 0, node);
+    node.parentNode = this;
+    return node;
+  }
+  get firstChild() {
+    return this.childNodes[0] ?? null;
+  }
+  get textContent(): string {
+    return this.nodeValue ?? this.childNodes.map((child) => child.textContent).join('');
+  }
+  set textContent(value: string) {
+    this.childNodes = [];
+    this.nodeValue = this.nodeType === 3 ? value : null;
+    if (this.nodeType !== 3 && value) this.appendChild(this.ownerDocument.createTextNode(value));
+  }
+  addEventListener() {}
+  removeEventListener() {}
+}
+
+class TestElement extends TestNode {
+  tagName: string;
+  namespaceURI = 'http://www.w3.org/1999/xhtml';
+  style: Record<string, string> = {};
+  attributes: Record<string, string> = {};
+  value = '';
+  checked = false;
+  selected = false;
+  disabled = false;
+  multiple = false;
+  constructor(tag: string, document: TestDocument) {
+    super(1, tag.toUpperCase(), document);
+    this.tagName = this.nodeName;
+  }
+  setAttribute(name: string, value: string) {
+    this.attributes[name] = String(value);
+  }
+  removeAttribute(name: string) {
+    delete this.attributes[name];
+  }
+  setAttributeNS(_namespace: string, name: string, value: string) {
+    this.setAttribute(name, value);
+  }
+  get options(): TestElement[] {
+    return this.childNodes.flatMap((child) =>
+      child instanceof TestElement ? (child.tagName === 'OPTION' ? [child] : child.options) : [],
+    );
+  }
+  focus() {
+    this.ownerDocument.activeElement = this;
+  }
+}
+
+class TestDocument {
+  nodeType = 9;
+  documentElement = new TestElement('html', this);
+  body = new TestElement('body', this);
+  activeElement: TestElement | null = this.body;
+  createElement(tag: string) {
+    return new TestElement(tag, this);
+  }
+  createElementNS(_namespace: string, tag: string) {
+    return this.createElement(tag);
+  }
+  createTextNode(value: string) {
+    const node = new TestNode(3, '#text', this);
+    node.nodeValue = value;
+    return node;
+  }
+  addEventListener() {}
+  removeEventListener() {}
+}
+
+function reactProps(node: TestNode): Record<string, unknown> {
+  const key = Object.keys(node).find((name) => name.startsWith('__reactProps$'));
+  return key ? (node as unknown as Record<string, Record<string, unknown>>)[key] : {};
+}
+
+function findTestNode(
+  root: TestNode,
+  predicate: (node: TestNode, props: Record<string, unknown>) => boolean,
+): TestNode | undefined {
+  if (predicate(root, reactProps(root))) return root;
+  for (const child of root.childNodes) {
+    const found = findTestNode(child, predicate);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function serializeTestNode(node: TestNode): string {
+  if (node.nodeType === 3) return node.nodeValue ?? '';
+  if (!(node instanceof TestElement)) return node.childNodes.map(serializeTestNode).join('');
+  const tag = node.tagName.toLowerCase();
+  const attrs = Object.entries(node.attributes)
+    .map(([k, v]) => ` ${k}="${String(v).replace(/"/g, '&quot;')}"`)
+    .join('');
+  return `<${tag}${attrs}>${node.childNodes.map(serializeTestNode).join('')}</${tag}>`;
+}
+
+function countPrimaryButtons(html: string): number {
+  return (html.match(/data-primary="true"/g) ?? []).length;
+}
+
+const LINEUP: RecommendedLineup = {
+  ready: true,
+  roles: { brainstorm_and_final_gate: 'codex_sub' },
+  source: 'cli',
+  notes_en: 'OK',
+  notes_zh: 'OK zh',
+};
+
+function readyBlueprintCard(): BlueprintCard {
+  return {
+    title: 'Todo app',
+    summary: 'A small todo app.',
+    deliverables: ['web/index.html'],
+    touched_areas: ['web/'],
+    verification_plan: ['npm test'],
+    readiness_score: 95,
+    ready_to_launch: true,
+  };
+}
+
+function clearChecklist(): ChecklistItem[] {
+  return (['what', 'who', 'scope', 'limits', 'done'] as const).map((id) => ({
+    id,
+    status: 'clear',
+    value: `${id} value`,
+  }));
+}
+
+function readyTurnResult(): BrainstormTurnResult {
+  const recommendation: WorkflowRecommendation = {
+    mode: 'overnight',
+    preset: null,
+    size: 'medium',
+    lineup: { roles: LINEUP.roles, model_overrides: {}, size: 'medium' },
+    reason_code: 'medium_relay',
+    explanation_key: 'workflow.medium_relay',
+    fallback: false,
+    size_changed: null,
+    explanation_codes: ['medium_relay'],
+    substitutions: [],
+    panelists: [],
+    panel_blocked: null,
+  };
+  return {
+    reply: 'Ready to launch.',
+    rfc_markdown: '# Todo\n\n## Verification & Acceptance Criteria\n- `npm test`\n',
+    blueprint: readyBlueprintCard(),
+    provider_used: 'codex_sub',
+    offline: false,
+    guide: { question: '', options: [], checklist: clearChecklist() },
+    error: null,
+    recommendation,
+  };
+}
+
+function extractSpanByClass(html: string, classToken: string): string | null {
+  const idx = html.indexOf(classToken);
+  if (idx === -1) return null;
+  const openStart = html.lastIndexOf('<span', idx);
+  if (openStart === -1) return null;
+  let depth = 0;
+  let pos = openStart;
+  while (pos < html.length) {
+    const nextOpen = html.indexOf('<span', pos);
+    const nextClose = html.indexOf('</span>', pos);
+    if (nextClose === -1) return null;
+    if (nextOpen !== -1 && nextOpen < nextClose) {
+      depth += 1;
+      pos = nextOpen + 5;
+    } else {
+      depth -= 1;
+      pos = nextClose + 7;
+      if (depth === 0) return html.slice(openStart, pos);
+    }
+  }
+  return null;
+}
+
+describe('One primary button per stage and accessible status marks', () => {
+  let root: Root | undefined;
+
+  afterEach(() => {
+    if (root) act(() => root!.unmount());
+    root = undefined;
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  test('GuidedBrainstormStep shows exactly one data-primary="true" button across initial, ready recommendation and launch confirmation states', async () => {
+    const emptyApi: GuidedBrainstormApi = {
+      brainstormChat: vi.fn(),
+      startRun: vi.fn(async () => ({ run_id: 'run-1' })),
+    };
+
+    const initialHtml = renderToStaticMarkup(
+      createElement(GuidedBrainstormStep, {
+        locale: 'en',
+        lineup: LINEUP,
+        onLaunched: vi.fn(),
+        api: emptyApi,
+      }),
+    );
+    expect(countPrimaryButtons(initialHtml)).toBe(1);
+
+    const document = new TestDocument();
+    const storageData = new Map<string, string>();
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('window', {
+      document,
+      HTMLIFrameElement: class {},
+      matchMedia: () => ({ matches: true }),
+      localStorage: {
+        getItem: (k: string) => storageData.get(k) ?? null,
+        setItem: (k: string, v: string) => void storageData.set(k, v),
+        removeItem: (k: string) => void storageData.delete(k),
+      },
+    });
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+
+    const turn = readyTurnResult();
+    const session: GuidedSession = {
+      schema_version: 1,
+      active_stage: 'blueprint',
+      workspace_path: '/repo',
+      active_run_id: null,
+      brainstorm: {
+        messages: [
+          { role: 'user', content: 'Build a todo app' },
+          { role: 'assistant', content: turn.reply },
+        ],
+        checklist: clearChecklist(),
+        latest_rfc_draft: turn.rfc_markdown,
+        selected_l0_model: null,
+        has_online_draft: true,
+        guided_turn_snapshot: JSON.stringify(turn),
+      },
+      workflow: {
+        mode: 'overnight',
+        lineup: { roles: LINEUP.roles, model_overrides: {}, size: 'medium' },
+        preset: null,
+        panel_enabled: false,
+        launch_request_id: null,
+      },
+      open_human_gate: null,
+      open_drawer: null,
+    };
+
+    const services = {
+      getGuidedSession: vi.fn(async () => structuredClone(session)),
+      saveGuidedSession: vi.fn(async () => structuredClone(session)),
+      resetGuidedSession: vi.fn(async () => structuredClone(session)),
+      getL0Models: vi.fn(async () => ({
+        models: [{ provider: 'codex_sub', model: 'gpt-6', effort: 'high', spec: 'codex_sub:gpt-6@high', label: 'GPT-6' }],
+        auto_selected: 'codex_sub:gpt-6@high',
+      })),
+      getModelCatalog: vi.fn(async () => ({ ...BUILTIN_MODEL_CATALOG, cache: {} })),
+      getLineupProfiles: vi.fn(async () => ({ profiles: [], last_used: null })),
+      saveLineupProfile: vi.fn(),
+      deleteLineupProfile: vi.fn(),
+      saveLastUsedLineup: vi.fn(async () => ({ profiles: [], last_used: null })),
+      checkRfc: vi.fn(),
+      recommendBlueprint: vi.fn(),
+      getRolesConfig: vi.fn(async () => ({ budget_profile: 'balanced' as const })),
+      proposeBindings: vi.fn(async () => ({
+        status: 'none' as const,
+        criteria: [],
+        commands: [],
+        bindings: [],
+        model: null,
+        error: null,
+      })),
+    };
+
+    const container = document.createElement('div');
+    root = createRoot(container as unknown as HTMLElement);
+    await act(async () => {
+      root!.render(
+        createElement(GuidedBrainstormStep, {
+          locale: 'en',
+          lineup: LINEUP,
+          onLaunched: vi.fn(),
+          api: emptyApi,
+          projectPath: '/repo',
+          services: services as never,
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const launchBtn = findTestNode(
+      container,
+      (_node, props) => typeof props.className === 'string' && props.className.split(' ').includes('guided-launch-bar__launch'),
+    );
+    expect(launchBtn).toBeDefined();
+    expect(countPrimaryButtons(serializeTestNode(container))).toBe(1);
+
+    await act(async () => {
+      (reactProps(launchBtn!).onClick as () => void)();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const confirmBtn = findTestNode(
+      container,
+      (_node, props) => typeof props.className === 'string' && props.className.split(' ').includes('guided-launch-bar__confirm-start'),
+    );
+    expect(confirmBtn).toBeDefined();
+    expect(countPrimaryButtons(serializeTestNode(container))).toBe(1);
+  });
+
+  test('GuidedSignOffPanel shows exactly one data-primary="true" button when ready for final gate', () => {
+    const A = 'a'.repeat(40);
+    const B = 'b'.repeat(40);
+    const summary: SignOffSummary = {
+      testsPassed: 4,
+      testsTotal: 4,
+      changedFiles: ['src/app.ts'],
+      reportUrl: '/api/runs/run-1/report',
+    };
+    const lineage: SignOffLineage = {
+      status: 'READY_FOR_FINAL_GATE',
+      lineage: { parent_run_id: null, base_ref: 'main', start_sha: A, result_sha: B },
+      rootStartSha: A,
+      currentBaseSha: A,
+      mergedSha: null,
+      preMergeSha: null,
+    };
+    const props: GuidedSignOffPanelProps = {
+      runId: 'run-1',
+      runStatus: 'READY_FOR_FINAL_GATE',
+      summary,
+      lineage,
+      locale: 'en',
+      onFinalized: vi.fn(),
+      finalizer: vi.fn(),
+      lineageLoader: vi.fn(async () => lineage),
+      priorRfc: '# Spec',
+      onRequestRevision: vi.fn(),
+    };
+    const html = renderToStaticMarkup(createElement(GuidedSignOffPanel, props));
+    expect(countPrimaryButtons(html)).toBe(1);
+  });
+
+  test.each([
+    ['build', 'RUNNING'],
+    ['build', 'PAUSED'],
+    ['build', 'FAILED'],
+    ['signoff', 'PAUSED'],
+    ['signoff', 'READY_FOR_FINAL_GATE'],
+  ] as const)('GuidedWorkbench in %s (%s) shows exactly one data-primary="true" button', async (stage, runStatus) => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {} });
+
+    const stored: GuidedSession = {
+      schema_version: 1,
+      active_stage: stage,
+      workspace_path: '/repo',
+      active_run_id: 'r1',
+      brainstorm: {
+        messages: [],
+        checklist: [],
+        latest_rfc_draft: '# Spec',
+        selected_l0_model: null,
+        has_online_draft: true,
+      },
+      workflow: {
+        mode: 'overnight',
+        lineup: { roles: { brainstorm_and_final_gate: 'codex_sub' }, model_overrides: {} },
+        preset: null,
+        panel_enabled: false,
+        launch_request_id: null,
+        guided_selected_lineup: LINEUP,
+      },
+      open_human_gate: null,
+      open_drawer: null,
+    };
+
+    const current: LiveRunSnapshot = {
+      run: {
+        id: 'r1',
+        status: runStatus,
+        summary: runStatus === 'FAILED' ? 'Tests failed' : undefined,
+      },
+      milestones: [{ id: 'M1', title: 'Milestone 1', status: runStatus === 'READY_FOR_FINAL_GATE' ? 'PASSED' : 'RUNNING' }],
+      tasks: [{ id: 'T1', milestone_id: 'M1', title: 'Implement', status: runStatus === 'FAILED' ? 'FAILED' : 'PASSED' }],
+      events: [],
+      quotas: [],
+    };
+
+    const recentRuns: RunListItem[] = [
+      {
+        id: 'r1',
+        status: runStatus,
+        mode: 'overnight',
+        created_at: 1,
+        updated_at: 1,
+        finished_at: null,
+        elapsed_sec: 5,
+        passed_tasks: 1,
+        total_tasks: 1,
+        passed_milestones: 0,
+        total_milestones: 1,
+      },
+    ];
+
+    const client = {
+      getGuidedSession: vi.fn(async () => structuredClone(stored)),
+      saveGuidedSession: vi.fn(async (patch: GuidedSessionPatch) => ({
+        ...stored,
+        ...(patch as Partial<GuidedSession>),
+      })),
+      resetGuidedSession: vi.fn(async () => structuredClone(stored)),
+      getWorkspaceInfo: vi.fn(async () => ({ path: '/repo' })),
+      getRun: vi.fn(async () => current),
+      getLatestRun: vi.fn(async () => current),
+      getRelayTimeline: vi.fn(async (id: string) => ({ run_id: id, calls: 0, lanes: [], range: null })),
+      getRunHandoffs: vi.fn(async (id: string) => ({ run_id: id, handoffs: [], receipts: [] })),
+      getLineageRun: vi.fn(async (id: string) => ({
+        run: { id, status: runStatus, parent_run_id: null, base_ref: 'main', start_sha: 'a'.repeat(40), result_sha: 'b'.repeat(40) },
+        events: [],
+        milestones: [],
+        tasks: [],
+        quotas: [],
+      })),
+      getRunEvidence: vi.fn(async (id: string) => ({
+        run_id: id,
+        rfc_available: true,
+        criteria: [],
+        run_level_receipts: [],
+        summary: { criteria: 0, passed: 0, failed: 0, files_only: 0, not_linked: 0, receipts: 0 },
+      })),
+      brainstormChat: vi.fn(),
+      brainstormConfirm: vi.fn(),
+      startRun: vi.fn(),
+      resolveRunTask: vi.fn(),
+      finalizeRun: vi.fn(),
+      rollbackRun: vi.fn(),
+    } as unknown as BatonApiClient;
+
+    let view: ReactNode = null;
+    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
+    root = createRoot(container as unknown as HTMLElement);
+
+    function Probe(props: GuidedWorkbenchProps) {
+      view = useGuidedWorkbenchView(props);
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(
+        createElement(Probe, {
+          locale: 'en',
+          client,
+          apiMode: 'local',
+          liveSnapshot: current,
+          onFollowRun: vi.fn(),
+          recentRuns,
+          syncStatus: 'synced',
+          controlsBusy: false,
+          onSelectRun: vi.fn(),
+          onChangeRun: vi.fn(async () => true),
+        }),
+      );
+    });
+
+    const html = renderToStaticMarkup(view);
+    expect(countPrimaryButtons(html), `${stage} (${runStatus}) primary button count`).toBe(1);
+  });
+
+  test('BatonNode readiness mark always includes an icon or text, and passed state does not render green passed/success badge', () => {
+    const baseProps: Omit<NodeProps<BatonFlowNode>, 'data'> = {
+      id: 'build',
+      type: 'baton',
+      dragging: false,
+      zIndex: 0,
+      selectable: true,
+      deletable: true,
+      selected: false,
+      draggable: true,
+      isConnectable: true,
+      positionAbsoluteX: 0,
+      positionAbsoluteY: 0,
+    };
+
+    const readinessCases: Array<readonly [ReadinessState, ProviderHealth]> = [
+      ['ready', { provider: 'codex_sub', ok: true, detail: 'Ready' }],
+      ['cooldown', { provider: 'codex_sub', ok: true, detail: 'Cooling down', cooldown_until: Date.now() + 60_000 }],
+      ['missing', { provider: 'codex_sub', ok: false, detail: 'Missing' }],
+    ];
+
+    const states = ['idle', 'active', 'retrying', 'escalated', 'passed', 'failed'] as const;
+
+    for (const state of states) {
+      for (const [readiness, health] of readinessCases) {
+        const node = createElement(BatonNode, {
+          ...baseProps,
+          data: {
+            nodeType: 'worker_node',
+            label: 'Build',
+            provider: health.provider,
+            state,
+            providerHealth: new Map([[health.provider, health]]),
+            readinessTime: Date.now(),
+          },
+        });
+        const markup = renderToStaticMarkup(createElement(ReactFlowProvider, null, node));
+        const readinessSpan = extractSpanByClass(markup, `baton-node__readiness--${readiness}`);
+        expect(readinessSpan, `missing .baton-node__readiness--${readiness} for state=${state}`).not.toBeNull();
+        const inner = readinessSpan!.replace(/^<span[^>]*>/, '').replace(/<\/span>$/, '');
+        const hasSvg = /<svg\b/i.test(inner);
+        const visibleText = inner.replace(/<[^>]+>/g, '').trim();
+        expect(
+          hasSvg || visibleText.length > 0,
+          `state=${state}, readiness=${readiness}: .baton-node__readiness must contain <svg or text, got "${readinessSpan}"`,
+        ).toBe(true);
+      }
+    }
+
+    const passedMarkup = renderToStaticMarkup(
+      createElement(
+        ReactFlowProvider,
+        null,
+        createElement(BatonNode, {
+          ...baseProps,
+          data: {
+            nodeType: 'worker_node',
+            label: 'Build',
+            provider: 'codex_sub',
+            state: 'passed',
+            providerHealth: new Map([['codex_sub', { provider: 'codex_sub', ok: false, detail: 'Missing' }]]),
+            readinessTime: Date.now(),
+          },
+        }),
+      ),
+    );
+    const passedBadgeLabel = MESSAGES.en.nodeStates.passed;
+    const passedBadgeMatch = new RegExp(`<span[^>]*>${passedBadgeLabel}</span>`).exec(passedMarkup);
+    expect(passedBadgeMatch, 'expected passed state badge in markup').not.toBeNull();
+    expect(passedMarkup).not.toMatch(/status-passed|emerald|variant="(?:passed|success)"/i);
+  });
+});

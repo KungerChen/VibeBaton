@@ -1,7 +1,10 @@
 import './BatonNode.css';
-import { memo, type CSSProperties } from 'react';
+import { memo } from 'react';
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
 import {
+  CircleAlert,
+  Check,
+  Clock,
   Compass,
   Eye,
   GitFork,
@@ -20,7 +23,6 @@ import {
   type ExecutionState,
   type NodeTimingConfig,
   type NodeType,
-  type TierKey,
 } from '../../types/graph';
 import {
   BaseNode,
@@ -50,17 +52,6 @@ export type BatonNodeData = ModelPinFields & NodeTimingConfig & {
 
 export type BatonFlowNode = Node<BatonNodeData, 'baton'>;
 
-export const TIER_COLORS: Record<TierKey, string> = {
-  L0: '#f59e0b',
-  L1: '#7c3aed',
-  L2: '#0ea5e9',
-  L3: '#10b981',
-  GATE: '#6366f1',
-  MERGE: '#64748b',
-  ROUTER: '#14b8a6',
-  HUMAN: '#f43f5e',
-};
-
 export const NODE_ICONS: Record<NodeType, LucideIcon> = {
   planner_node: Compass,
   router_node: GitFork,
@@ -82,29 +73,20 @@ export const NODE_HANDLES: Record<NodeType, { targets: string[]; sources: string
   human_gate_node: { targets: ['in'], sources: ['approve', 'reject'] },
 };
 
-const STATE_BADGE_VARIANT: Record<
-  Exclude<ExecutionState, 'idle'>,
-  'info' | 'warning' | 'destructive' | 'success'
-> = {
-  active: 'info',
-  retrying: 'warning',
-  escalated: 'destructive',
-  passed: 'success',
-  failed: 'destructive',
-};
+const STATE_BADGE_VARIANT = {
+  active: 'progress',
+  retrying: 'progress',
+  escalated: 'progress',
+  passed: 'secondary',
+  failed: 'failed',
+} as const satisfies Record<Exclude<ExecutionState, 'idle'>, string>;
 
-function portToneClass(portId: string): string {
-  if (portId === 'pass' || portId === 'approve') return 'baton-node__port-tag--ok';
-  if (portId === 'fail' || portId === 'minor_fix' || portId === 'reject') return 'baton-node__port-tag--warn';
-  if (portId === 'escalate') return 'baton-node__port-tag--err';
-  return '';
-}
+const READINESS_ICONS = { ready: Check, cooldown: Clock, missing: CircleAlert };
 
 export const BatonNode = memo(function BatonNode({ data, isConnectable, selected }: NodeProps<BatonFlowNode>) {
   const { locale, messages } = useI18n();
   const { label, nodeType, role, provider, model, max_loops: maxLoops, concurrency, state = 'idle' } = data;
   const tier = tierForNodeType(nodeType, role);
-  const tierColor = TIER_COLORS[tier];
   const Icon = NODE_ICONS[nodeType];
   const { targets, sources } = NODE_HANDLES[nodeType];
   const pinnedModel = data.pinned ? data.assigned_model?.trim() : undefined;
@@ -119,6 +101,7 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
   const readiness = requiresProvider
     ? getReadinessState(data.providerHealth?.get(readinessProvider ?? ''), data.readinessTime ?? Date.now())
     : 'ready';
+  const ReadinessIcon = READINESS_ICONS[readiness];
   const readinessLabel = messages.nodeReadiness.statuses[readiness];
   const { duration_sec: durationSec, server_now: serverNow, now_epoch_sec: nowEpochSec } = data;
   const timingActive = Boolean(data.is_timing_active);
@@ -128,13 +111,8 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
   const displaySec = computeLiveSeconds(durationSec ?? 0, serverNow, tickActive, nowEpochSec ?? 0);
   const showTiming = durationSec !== undefined || timingActive;
 
-  const style = {
-    '--tier-color': tierColor,
-  } as CSSProperties;
-
   return (
     <BaseNode
-      style={style}
       className={cn(
         'baton-node w-[272px]',
         `baton-node--${state}`,
@@ -171,7 +149,8 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
                 variant={STATE_BADGE_VARIANT[state]}
                 className={state === 'active' ? 'baton-node__badge--active' : undefined}
               >
-                {stateText}
+                {state === 'passed' && <Check size={11} aria-hidden="true" />}
+                <span>{stateText}</span>
               </NodeStatusBadge>
             )}
           </div>
@@ -184,13 +163,15 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
           role="img"
           aria-label={readinessLabel}
           title={readinessLabel}
-        />
+        >
+          <ReadinessIcon size={11} aria-hidden="true" />
+        </span>
       </BaseNodeHeader>
 
       {(localizedRole || modelLabel || maxLoops !== undefined || parallelCount !== undefined || showTiming) && (
         <BaseNodeContent>
           {localizedRole && (
-            <p className="m-0 text-[11.5px] leading-snug text-muted-foreground">
+            <p className="m-0 text-xs leading-snug text-muted-foreground">
               {localizedRole}
             </p>
           )}
@@ -198,19 +179,19 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
             <div className="flex flex-wrap items-center gap-1.5">
               {modelLabel && (
                 <span
-                  className="max-w-full truncate rounded-md border border-border bg-muted/75 px-2 py-0.5 font-mono text-[10px] text-foreground"
+                  className="max-w-full truncate rounded-md border border-border bg-muted/75 px-2 py-0.5 text-2xs text-foreground"
                   title={modelLabel}
                 >
                   {modelLabel}
                 </span>
               )}
               {parallelCount !== undefined && (
-                <NodeStatusBadge variant="success" title={messages.nodeCard.parallelWorkersTitle}>
+                <NodeStatusBadge variant="secondary" title={messages.nodeCard.parallelWorkersTitle}>
                   ⚡ ×{parallelCount}
                 </NodeStatusBadge>
               )}
               {maxLoops !== undefined && (
-                <NodeStatusBadge variant="warning">
+                <NodeStatusBadge variant="secondary">
                   ↻ ×{maxLoops}
                 </NodeStatusBadge>
               )}
@@ -233,7 +214,7 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
               key={id}
               className="relative flex items-center justify-end px-3.5 py-0.5"
             >
-              <span className={cn('baton-node__port-tag', portToneClass(id))}>
+              <span className="baton-node__port-tag">
                 {translateHandle(id, locale)}
               </span>
               <Handle

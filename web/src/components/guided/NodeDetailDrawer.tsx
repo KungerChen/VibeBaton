@@ -23,6 +23,7 @@ export interface NodeDetailDrawerProps {
   costReported?: boolean;
   /** Inside the context drawer: no scrim, no dialog, no Escape handler; the facts go under technical details. */
   inline?: boolean;
+  primary?: boolean;
   /** Inline only: what the run snapshot recorded for this task, shown with the technical details. */
   audit?: { task: Record<string, unknown> | null; events: readonly Record<string, unknown>[] };
 }
@@ -197,6 +198,7 @@ export function NodeDetailDrawer({
   costReported,
   inline,
   audit,
+  primary = false,
 }: NodeDetailDrawerProps) {
   const copy = MESSAGES[locale].guided.nodeDetail;
   const headingId = useId();
@@ -299,7 +301,7 @@ export function NodeDetailDrawer({
               </span>
             )}
           </div>
-          <button type="button" className="node-detail-drawer__close" onClick={onClose}>
+          <button type="button" className="node-detail-drawer__close" data-primary={primary ? 'true' : undefined} onClick={onClose}>
             {copy.close}
           </button>
         </header>

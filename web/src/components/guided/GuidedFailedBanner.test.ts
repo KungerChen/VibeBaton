@@ -7,8 +7,8 @@ import { Button } from '../ui/button';
 import { GuidedFailedBanner, type GuidedFailedBannerProps } from './GuidedFailedBanner';
 
 vi.mock('../ui/button', () => ({
-  Button: vi.fn(({ children, variant: _variant, ...props }: ComponentProps<typeof Button>) =>
-    createElement('button', props, children)),
+  Button: vi.fn(({ children, variant, primary = variant === 'default', ...props }: ComponentProps<typeof Button>) =>
+    createElement('button', { ...props, 'data-primary': primary ? 'true' : undefined }, children)),
 }));
 
 function renderBanner(locale: 'en' | 'zh', props: GuidedFailedBannerProps = {}): string {
@@ -41,6 +41,7 @@ describe('GuidedFailedBanner', () => {
     const html = renderBanner('en', { onStopAndReplan });
     expect(html).toContain(MESSAGES.en.guided.m3.failed.noDetails);
     expect(html).toContain(MESSAGES.en.guided.m3.failed.replan.replaceAll('&', '&amp;'));
+    expect(html).toContain('data-primary="true"');
     const props = vi.mocked(Button).mock.calls[0][0];
     expect(props.disabled).toBe(false);
     props.onClick?.({} as never);
@@ -49,8 +50,9 @@ describe('GuidedFailedBanner', () => {
   });
 
   test('shows progress and disables the action while stopping', () => {
-    const html = renderBanner('zh', { busy: true, onStopAndReplan: () => {} });
+    const html = renderBanner('zh', { busy: true, primary: false, onStopAndReplan: () => {} });
     expect(html).toContain(MESSAGES.zh.guided.m3.failed.stopping);
     expect(html).toContain('disabled=""');
+    expect(html).not.toContain('data-primary');
   });
 });

@@ -2,6 +2,7 @@ import { act, createElement, useCallback, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type { BatonApiClient, CliDriver, GuidedSession, GuidedSessionPatch, WorkspaceInfo } from '../../api/client';
+import { MESSAGES } from '../../i18n/messages';
 import type { LiveRunSnapshot } from '../../types/graph';
 import { GuidedWorkbench } from './GuidedWorkbench';
 
@@ -163,8 +164,16 @@ describe('the workbench with its real Workspace & Tools wizard', () => {
     expect(server.saved().active_stage).toBe('blueprint');
     expect(capsuleState()).toBe('ready');
     expect(wizardHidden()).toBe(true);
+    expect(propsOf(byClass('guided-setup__button--primary'))['data-primary']).toBeUndefined();
+    expect(propsOf(byClass('guided-brainstorm__send'))['data-primary']).toBe('true');
     expect(server.calls.saveLastUsedLineup).toHaveBeenCalledOnce();
     expect(container.textContent).toContain('/repo');
+
+    await act(async () => { (propsOf(byClass('readiness-capsule__pill')).onClick as () => void)(); });
+    expect(wizardHidden()).toBe(false);
+    expect(propsOf(byClass('guided-brainstorm__send'))['data-primary']).toBeUndefined();
+    const primary = findNode(container, (_node, props) => props['data-primary'] === 'true');
+    expect(primary?.textContent).toBe(MESSAGES.en.guided.m3.readiness.done);
   });
 
   test('a workspace without Git stays on the wizard with the reason on the capsule', async () => {
@@ -174,6 +183,8 @@ describe('the workbench with its real Workspace & Tools wizard', () => {
     expect(server.saved().active_stage).toBe('setup');
     expect(capsuleState()).toBe('blocked');
     expect(wizardHidden()).toBe(false);
+    const primary = findNode(container, (_node, props) => props['data-primary'] === 'true');
+    expect(primary?.textContent).toBe(MESSAGES.en.guided.setup.initGit);
     expect(propsOf(byClass('readiness-capsule__pill'))['aria-expanded']).toBe(true);
     expect(byClass('readiness-capsule__reason').textContent).toContain('Version history is off for this folder');
     expect(server.calls.saveLastUsedLineup).not.toHaveBeenCalled();
@@ -188,5 +199,9 @@ describe('the workbench with its real Workspace & Tools wizard', () => {
     expect(server.saved().active_stage).toBe('build');
     expect(server.saved().active_run_id).toBe('run-1');
     expect(server.calls.saveGuidedSession).not.toHaveBeenCalledWith(expect.objectContaining({ active_stage: expect.anything() }));
+
+    await act(async () => { (propsOf(byClass('readiness-capsule__pill')).onClick as () => void)(); });
+    const primary = findNode(container, (_node, props) => props['data-primary'] === 'true');
+    expect(primary?.textContent).toBe(MESSAGES.en.guided.setup.install);
   });
 });

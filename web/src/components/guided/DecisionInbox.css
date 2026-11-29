@@ -11,10 +11,11 @@
   padding-inline: 0.25rem;
   place-items: center;
   border-radius: 999px;
-  background: var(--primary);
-  color: var(--primary-foreground);
-  font-size: 0.6875rem;
+  background: var(--selected-bg);
+  color: var(--selected-fg);
+  font-size: var(--fs-badge);
   font-variant-numeric: tabular-nums;
+  text-align: end;
 }
 
 .decision-inbox__popover {
@@ -72,31 +73,33 @@
   flex-wrap: wrap;
   align-items: baseline;
   gap: 0.25rem 0.45rem;
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
 }
 
 .decision-inbox__kind {
   padding: 0.1rem 0.375rem;
   border-radius: 999px;
-  background: var(--accent-soft);
-  font-size: 0.6875rem;
-  font-weight: 600;
+  background: var(--secondary);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
 }
 
-.decision-inbox__kind[data-severity='warning'] {
-  background: var(--amber-soft);
-  color: var(--amber);
+.decision-inbox__kind[data-kind='waiting_human'],
+.decision-inbox__kind[data-kind='paused'],
+.decision-inbox__kind[data-kind='ready_for_final_gate'] {
+  background: var(--status-waiting-soft);
+  color: var(--status-waiting);
 }
 
 .decision-inbox__kind[data-severity='error'] {
-  background: var(--rose-soft);
-  color: var(--rose);
+  background: var(--status-failed-soft);
+  color: var(--status-failed);
 }
 
 .decision-inbox__message,
 .decision-inbox__note {
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
   overflow-wrap: anywhere;
 }
 

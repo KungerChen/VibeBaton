@@ -7,7 +7,7 @@
   border-top: 1px solid var(--border);
   background: var(--card);
   color: var(--foreground);
-  font-size: 0.78rem;
+  font-size: var(--fs-meta);
 }
 
 /* Collapsed, the dock is this one 32px line. */
@@ -39,19 +39,21 @@
 }
 
 .bottom-dock__time {
+  min-inline-size: 10ch;
   color: var(--muted-foreground);
-  font-family: var(--font-mono, monospace);
-  font-size: 0.72rem;
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
 }
 
 .bottom-dock__kind {
   color: var(--primary);
-  font-weight: 600;
+  font-weight: var(--fw-strong);
 }
 
 .bottom-dock code {
-  font-family: var(--font-mono, monospace);
-  font-size: 0.72rem;
+  font-family: inherit;
+  font-size: var(--fs-meta);
 }
 
 .bottom-dock__status {
@@ -68,18 +70,21 @@
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--secondary);
+  font-size: var(--fs-badge);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.bottom-dock__badge--warn {
-  border-color: color-mix(in srgb, var(--amber) 45%, var(--border));
-  background: var(--amber-soft);
+.bottom-dock__badge--progress {
+  border-color: var(--status-progress-border);
+  background: var(--status-progress-soft);
+  color: var(--status-progress);
 }
 
 .bottom-dock__badge--error {
-  border-color: color-mix(in srgb, var(--rose) 45%, var(--border));
-  color: var(--rose);
+  border-color: var(--status-failed-border);
+  background: var(--status-failed-soft);
+  color: var(--status-failed);
 }
 
 .bottom-dock__toggle,
@@ -120,9 +125,10 @@
 }
 
 .bottom-dock__tab[aria-selected='true'] {
-  border-color: var(--primary);
-  color: var(--text-strong);
-  font-weight: 600;
+  border-color: var(--selected-border);
+  background: var(--selected-bg);
+  color: var(--selected-fg);
+  font-weight: var(--fw-strong);
 }
 
 .bottom-dock__panel {
@@ -146,7 +152,7 @@
 
 .bottom-dock__error {
   margin: 0;
-  color: var(--rose);
+  color: var(--status-failed);
 }
 
 .bottom-dock__scroll {
@@ -185,8 +191,8 @@
   border: 1px solid var(--border);
   border-radius: 0.4rem;
   background: var(--muted);
-  font-family: var(--font-mono, monospace);
-  font-size: 0.72rem;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -209,16 +215,16 @@
 }
 
 .bottom-dock__call[aria-pressed='true'] {
-  border-color: var(--primary);
+  border-color: var(--selected-border);
+  background: var(--selected-bg);
+  color: var(--selected-fg);
 }
 
 .bottom-dock__part h4 {
   margin: 0.25rem 0 0;
-  color: var(--muted-foreground);
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .bottom-dock__receipt {
@@ -227,23 +233,25 @@
   padding: 0.35rem 0.5rem;
   border: 1px solid var(--border);
   border-radius: 0.45rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .bottom-dock__receipt p {
   margin: 0;
 }
 
-.bottom-dock__command {
+.bottom-dock code.bottom-dock__command {
+  font-family: var(--font-mono);
   overflow-wrap: anywhere;
 }
 
 /* Only a receipt with exit code 0 is green; everything else that is not a failure stays neutral. */
 .bottom-dock__pass {
-  color: var(--emerald);
+  color: var(--status-passed);
 }
 
 .bottom-dock__fail {
-  color: var(--rose);
+  color: var(--status-failed);
 }
 
 @media (max-width: 1099px) {

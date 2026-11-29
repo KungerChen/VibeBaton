@@ -22,6 +22,11 @@
   --xy-minimap-mask-background-color: color-mix(in srgb, var(--canvas-bg) 72%, transparent);
 }
 
+.canvas-workspace .react-flow__attribution,
+.canvas-workspace .react-flow__edge-text {
+  font-size: var(--fs-meta);
+}
+
 .canvas-workspace .react-flow__controls {
   border: 1px solid var(--border-strong);
   border-radius: 0.75rem;

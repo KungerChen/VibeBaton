@@ -29,14 +29,14 @@
 
 .pricing-modal__interval {
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
   line-height: 1.45;
 }
 
 .pricing-modal__error {
   margin: 0;
-  color: var(--rose);
-  font-size: 0.75rem;
+  color: var(--status-failed);
+  font-size: var(--fs-meta);
   line-height: 1.45;
 }
 
@@ -96,19 +96,17 @@
   min-width: 44rem;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 0.8125rem;
+  font-size: var(--fs-body);
 }
 
 .pricing-modal__table caption {
   padding: 0.625rem 0.75rem;
   border-bottom: 1px solid var(--border);
   background: var(--muted);
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
   text-align: left;
-  text-transform: uppercase;
 }
 
 .pricing-modal__table th,
@@ -125,10 +123,8 @@
   z-index: 1;
   background: var(--card);
   color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
   white-space: nowrap;
 }
 
@@ -137,9 +133,9 @@
 }
 
 .pricing-modal__model code {
+  font-family: inherit;
   color: var(--text-strong);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
   overflow-wrap: anywhere;
 }
 
@@ -163,6 +159,8 @@
 
 .pricing-modal__table input {
   min-width: 5.5rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .pricing-modal__footer {

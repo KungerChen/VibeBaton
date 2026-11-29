@@ -14,13 +14,13 @@ import { Badge, type BadgeProps } from './ui/badge';
 import { Button } from './ui/button';
 
 const BADGE_BY_OUTCOME: Record<string, BadgeProps['variant']> = {
-  pass: 'success',
-  approve: 'success',
-  completed: 'success',
-  fail: 'warning',
-  minor_fix: 'warning',
-  escalate: 'destructive',
-  reject: 'destructive',
+  pass: 'secondary',
+  approve: 'secondary',
+  completed: 'secondary',
+  fail: 'failed',
+  minor_fix: 'outline',
+  escalate: 'outline',
+  reject: 'failed',
 };
 
 export function PlaybackBar({
@@ -136,7 +136,7 @@ export function PlaybackBar({
               className={cn(
                 'rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed',
                 isActive
-                  ? 'bg-card font-semibold text-text-strong shadow-xs'
+                  ? 'bg-[var(--selected-bg)] font-semibold text-[var(--selected-fg)] shadow-xs'
                   : 'text-muted-foreground hover:text-text-strong',
               )}
             >
@@ -156,8 +156,8 @@ export function PlaybackBar({
               className={cn(
                 'inline-flex max-w-64 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-all cursor-pointer',
                 replayActive
-                  ? 'bg-[var(--sky-soft)] text-[var(--sky)] shadow-xs'
-                  : 'text-[var(--sky)] hover:bg-[var(--sky-soft)]/60',
+                  ? 'bg-[var(--selected-bg)] text-[var(--selected-fg)] shadow-xs'
+                  : 'text-[var(--selected-fg)] hover:bg-[var(--selected-bg)]/60',
               )}
             >
               <Film size={12} aria-hidden="true" className="shrink-0" />
@@ -195,7 +195,7 @@ export function PlaybackBar({
 
       <div className="flex flex-none items-center gap-1">
         <Button
-          variant="default"
+          variant="outline"
           size="icon-sm"
           disabled={disabled}
           aria-label={playing ? messages.playback.pause : messages.playback.play}
@@ -239,14 +239,14 @@ export function PlaybackBar({
           disabled={disabled}
           aria-label={messages.playback.speedAria(speed)}
           onClick={() => onSpeedChange(nextSpeed)}
-          className="min-w-11 font-mono tabular-nums"
+          className="min-w-11 tabular-nums"
         >
           {speed}x
         </Button>
       </div>
 
       <div className="flex flex-none flex-col gap-1 w-28">
-        <span className="text-[11px] font-medium font-mono tabular-nums text-muted-foreground whitespace-nowrap">
+        <span className="text-xs font-medium tabular-nums text-muted-foreground whitespace-nowrap">
           {messages.playback.stepCount(stepIndex, stepCount)}
         </span>
         <div className="h-1 overflow-hidden rounded-full bg-border-strong" aria-hidden="true">

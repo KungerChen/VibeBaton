@@ -47,9 +47,8 @@
 .glossary-drawer__title {
   margin: 0;
   color: var(--text-strong);
-  font-size: 1rem;
-  font-weight: 650;
-  letter-spacing: -0.01em;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .glossary-drawer__body {
@@ -110,19 +109,20 @@
 }
 
 .glossary-drawer__result[aria-current='true'] {
-  border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
-  background: var(--accent-soft);
+  border-color: var(--selected-border);
+  background: var(--selected-bg);
+  color: var(--selected-fg);
 }
 
 .glossary-drawer__result-term {
   color: var(--text-strong);
-  font-size: 0.84rem;
-  font-weight: 600;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
 }
 
 .glossary-drawer__result-one-liner {
   color: var(--muted-foreground);
-  font-size: 0.72rem;
+  font-size: var(--fs-meta);
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
@@ -134,7 +134,7 @@
   border-radius: 0.65rem;
   background: color-mix(in srgb, var(--muted) 45%, transparent);
   color: var(--muted-foreground);
-  font-size: 0.8rem;
+  font-size: var(--fs-body);
 }
 
 .glossary-drawer__detail {
@@ -158,14 +158,14 @@
 .glossary-drawer__term {
   margin: 0;
   color: var(--text-strong);
-  font-size: 1.1rem;
-  font-weight: 650;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .glossary-drawer__one-liner {
   margin: 0;
   color: var(--foreground);
-  font-size: 0.86rem;
+  font-size: var(--fs-body);
   line-height: 1.5;
 }
 
@@ -183,8 +183,8 @@
   background: transparent;
   color: var(--muted-foreground);
   font: inherit;
-  font-size: 0.8rem;
-  font-weight: 500;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
   cursor: pointer;
 }
 
@@ -193,9 +193,9 @@
 }
 
 .glossary-drawer__tab[aria-selected='true'] {
-  border-bottom-color: var(--primary);
-  color: var(--text-strong);
-  font-weight: 600;
+  border-bottom-color: var(--selected-border);
+  color: var(--selected-fg);
+  font-weight: var(--fw-strong);
 }
 
 .glossary-drawer__tab:focus-visible {
@@ -206,7 +206,7 @@
 .glossary-drawer__explain {
   margin: 0;
   color: var(--foreground);
-  font-size: 0.86rem;
+  font-size: var(--fs-body);
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
@@ -220,11 +220,9 @@
 
 .glossary-drawer__label {
   margin: 0;
-  color: var(--muted-foreground);
-  font-size: 0.7rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .glossary-drawer__chips {

@@ -147,7 +147,7 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
             <div className="glossary-drawer__filters" role="group" aria-label={labels.title}>
               <Button
                 type="button"
-                variant={category === 'all' ? 'default' : 'outline'}
+                variant={category === 'all' ? 'selected' : 'ghost'}
                 size="xs"
                 aria-pressed={category === 'all'}
                 onClick={() => setCategory('all')}
@@ -158,7 +158,7 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
                 <Button
                   key={item}
                   type="button"
-                  variant={category === item ? 'default' : 'outline'}
+                  variant={category === item ? 'selected' : 'ghost'}
                   size="xs"
                   aria-pressed={category === item}
                   onClick={() => setCategory(item)}

@@ -18,7 +18,7 @@
   background: var(--card);
   box-shadow: var(--shadow-sm);
   color: var(--foreground);
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   line-height: 1.5;
 }
 
@@ -32,8 +32,8 @@
 
 .guided-install-confirm__title {
   color: var(--text-strong);
-  font-size: 0.95rem;
-  font-weight: 600;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .guided-install-confirm__description {
@@ -41,11 +41,9 @@
 }
 
 .guided-install-confirm__command-label {
-  color: var(--muted-foreground);
-  font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .guided-install-confirm__command {
@@ -56,8 +54,8 @@
   background: var(--muted);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.78rem;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
 }
 
 .guided-install-confirm__command code {
@@ -65,8 +63,8 @@
 }
 
 .guided-install-confirm__error {
-  color: var(--rose);
-  font-size: 0.78rem;
+  color: var(--status-failed);
+  font-size: var(--fs-meta);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }

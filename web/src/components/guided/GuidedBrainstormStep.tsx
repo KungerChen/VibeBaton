@@ -378,6 +378,7 @@ export interface GuidedBrainstormStepProps {
   /** Share the workspace session owner with the workbench. */
   guidedSession?: GuidedSessionState;
   onBusyChange?(busy: boolean): void;
+  suppressPrimary?: boolean;
   /** The host routes a stopped parent's launch through the lineage revision API. */
   allowReplanLaunch?: boolean;
   /** Opens the place where the project budget is changed (linked from the launch confirmation). */
@@ -662,7 +663,8 @@ function GuidedBrainstormWithSession(props: GuidedBrainstormStepProps & { servic
 }
 
 function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, services, guidedSession, onBusyChange,
-  labLineup, onLabLineupApplied, defaultsVersion, allowReplanLaunch = false, onOpenBudget, launchBlock = null, onOpenSetup, checkReadiness }:
+  labLineup, onLabLineupApplied, defaultsVersion, allowReplanLaunch = false, onOpenBudget, launchBlock = null,
+  onOpenSetup, checkReadiness, suppressPrimary = false }:
   GuidedBrainstormStepProps & { services: GuidedBrainstormServices; guidedSession: GuidedSessionState }) {
   const labels = MESSAGES[locale].guided.brainstorm;
   const m3 = MESSAGES[locale].guided.m3;
@@ -852,6 +854,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const activeRecommendation = pasting ? pasted?.recommendation ?? null : recommendation;
   const shownRecommendation = (pasting ? !!pasted && !!rfc.markdown.trim() : canLaunch(card) && !revisionPending)
     ? activeRecommendation : null;
+  const composerPrimary = !suppressPrimary && !shownRecommendation;
   const readyProviders = useMemo(() => [...new Set(models.models.map((model) => model.provider))], [models]);
   const restorablePanelists = applySavedPanelists(lastCustomPanelists, shownRecommendation?.panelists, readyProviders, catalog);
   const panelistsForRun = customPanelists === undefined && !panelAutoTeam ? restorablePanelists : customPanelists;
@@ -1418,7 +1421,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
                 }}
                 onKeyDown={onKeyDown}
               />
-              <button type="submit" className="guided-brainstorm__send" disabled={busy || !!pendingLaunch || !sessionReady || modelsLoading || !input.trim()}>
+              <button type="submit" className="guided-brainstorm__send" data-primary={composerPrimary ? 'true' : undefined}
+                disabled={busy || !!pendingLaunch || !sessionReady || modelsLoading || !input.trim()}>
                 {labels.send}
               </button>
             </form>
@@ -1442,6 +1446,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
             <RfcStep rfc={rfc} onChange={editPasted} readOnly={!!pendingLaunch || !sessionReady} placeholder={paste.hint} />
             {pasting ? (
               <button type="button" className="guided-brainstorm__entry-switch" disabled={busy || !!pendingLaunch}
+                data-primary={composerPrimary && !recommendError ? 'true' : undefined}
                 onClick={() => changeEntry('chat')}>{paste.switchToChat}</button>
             ) : null}
           </div>
@@ -1454,6 +1459,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
           <div className="guided-brainstorm__failure" role="alert">
             <p>{paste.recommendFailed} {recommendError}</p>
             <button type="button" className="guided-brainstorm__retry"
+              data-primary={composerPrimary && pasting ? 'true' : undefined}
               onClick={() => { setRecommendError(null); setRecommendAttempt((value) => value + 1); }}>{paste.retry}</button>
           </div>
         ) : null}
@@ -1476,6 +1482,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
         )}
         {shownRecommendation ? (
           <GuidedLaunchBar recommendation={shownRecommendation} lineup={selectedLineup} mode={mode}
+            primary={!suppressPrimary}
             previousSize={previousSize} showSwitch={showSwitch} panelFailure={panelError}
             panelists={request.panelists} onPanelistsChange={setCustomPanelists}
             panelAutoTeam={panelAutoTeam}
@@ -1540,7 +1547,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
             onOpenBudget={onOpenBudget} />
         ) : null}
         {shownRecommendation && launchBlock ? (
-          <div className="guided-brainstorm__failure" role="alert">
+          <div className="guided-brainstorm__failure guided-brainstorm__failure--launch-blocked" role="alert">
             <p>{m3.readiness.launchBlocked.replace('{reason}', launchBlock)}</p>
             {onOpenSetup ? (
               <button type="button" className="guided-brainstorm__retry guided-brainstorm__open-setup" onClick={onOpenSetup}>

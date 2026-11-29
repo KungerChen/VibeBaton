@@ -11,7 +11,7 @@ export function Label({ className, ...props }: ComponentProps<'label'>) {
 }
 
 const fieldBaseClass =
-  'flex w-full min-w-0 rounded-lg border border-input bg-card px-2.5 py-1.5 text-[13px] text-text-strong shadow-xs transition-colors placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
+  'flex w-full min-w-0 rounded-lg border border-input bg-card px-2.5 py-1.5 text-sm text-text-strong shadow-xs transition-colors placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
 
 export function Input({ className, ...props }: ComponentProps<'input'>) {
   return <input className={cn(fieldBaseClass, 'h-8.5', className)} {...props} />;

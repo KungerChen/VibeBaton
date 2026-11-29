@@ -5,27 +5,27 @@
   border: 1px solid var(--border);
   border-radius: 0.75rem;
   background: var(--card);
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 .evidence-matrix__title,
 .evidence-matrix__run-level h4 {
   margin: 0;
   color: var(--text-strong);
-  font-size: 0.95rem;
-  font-weight: 600;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .evidence-matrix__note {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 0.8rem;
+  font-size: var(--fs-body);
 }
 
 .evidence-matrix__summary {
   margin: 0;
   color: var(--text-strong);
-  font-weight: 600;
+  font-weight: var(--fw-strong);
 }
 
 .evidence-matrix__table {
@@ -46,19 +46,22 @@
 .evidence-matrix__table thead th {
   border-top: 0;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
-  font-weight: 600;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
 }
 
 .evidence-matrix__table tbody th {
   width: 55%;
   color: var(--foreground);
-  font-weight: 400;
+  font-weight: var(--fw-regular);
 }
 
 .evidence-matrix__index {
+  display: inline-block;
+  min-inline-size: 3ch;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
+  text-align: end;
 }
 
 /* Green belongs to a recorded pass only; changed files and missing links stay neutral. */
@@ -69,24 +72,24 @@
   border-radius: 999px;
   background: var(--muted);
   color: var(--foreground);
-  font-size: 0.78rem;
-  font-weight: 600;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
 }
 
 .evidence-matrix__state[data-cell='receipt_passed'] {
-  border-color: color-mix(in srgb, var(--emerald) 55%, transparent);
-  background: color-mix(in srgb, var(--emerald) 14%, transparent);
-  color: var(--emerald);
+  border-color: var(--status-passed-border);
+  background: var(--status-passed-soft);
+  color: var(--status-passed);
 }
 
 .evidence-matrix__state[data-cell='receipt_failed'] {
-  border-color: color-mix(in srgb, var(--rose) 55%, transparent);
-  background: color-mix(in srgb, var(--rose) 14%, transparent);
-  color: var(--rose);
+  border-color: var(--status-failed-border);
+  background: var(--status-failed-soft);
+  color: var(--status-failed);
 }
 
-.evidence-matrix__pass { color: var(--emerald); }
-.evidence-matrix__fail { color: var(--rose); }
+.evidence-matrix__pass { color: var(--text-strong); }
+.evidence-matrix__fail { color: var(--status-failed); }
 
 .evidence-matrix__receipts {
   display: grid;
@@ -100,6 +103,7 @@
   padding: 0.4rem 0.55rem;
   border: 1px solid var(--border);
   border-radius: 0.5rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .evidence-matrix__receipts p,
@@ -135,8 +139,8 @@
 
 .evidence-matrix code,
 .evidence-matrix__output {
-  font-family: var(--font-mono, monospace);
-  font-size: 0.78rem;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
 }
 
 .evidence-matrix__output {

@@ -40,24 +40,22 @@
 .guided-tour__progress {
   margin: 0;
   color: var(--primary);
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
 }
 
 .guided-tour__title {
   margin: 0.35rem 0 0;
-  color: var(--foreground);
-  font-size: 0.95rem;
-  font-weight: 650;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
   line-height: 1.35;
 }
 
 .guided-tour__description {
   margin: 0.45rem 0 0;
   color: var(--foreground);
-  font-size: 0.78rem;
+  font-size: var(--fs-body);
   line-height: 1.55;
 }
 
@@ -66,14 +64,14 @@
   padding-inline-start: 0.6rem;
   border-inline-start: 2px solid var(--primary);
   color: var(--foreground);
-  font-size: 0.76rem;
+  font-size: var(--fs-meta);
   line-height: 1.5;
 }
 
 .guided-tour__click-hint {
   margin: 0.45rem 0 0;
   color: color-mix(in srgb, var(--foreground) 65%, transparent);
-  font-size: 0.72rem;
+  font-size: var(--fs-meta);
   line-height: 1.45;
 }
 

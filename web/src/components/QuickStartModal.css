@@ -51,7 +51,7 @@
   gap: 0.35rem;
   margin: 0;
   padding-inline-start: 1.15rem;
-  font-size: 0.775rem;
+  font-size: var(--fs-body);
   line-height: 1.55;
   color: var(--foreground);
 }

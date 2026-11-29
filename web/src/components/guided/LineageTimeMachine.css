@@ -7,11 +7,9 @@
 .lineage-time-machine h3,
 .lineage-time-machine h4 {
   margin: 0;
-  font-weight: 700;
-}
-
-.lineage-time-machine h3 {
-  font-size: 0.9rem;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .lineage-time-machine__rail {
@@ -38,21 +36,25 @@
   padding: 0.55rem 0.65rem;
   border: 1px solid var(--border-strong);
   border-radius: 0.5rem;
-  background: var(--panel);
+  background: var(--card);
   color: var(--text-strong);
-  font-size: 0.8rem;
+  font-size: var(--fs-body);
   text-align: start;
   cursor: pointer;
 }
 
-.lineage-time-machine__target:not(:disabled):hover,
+.lineage-time-machine__target:not(:disabled):hover {
+  background: var(--panel-hover);
+}
+
 .lineage-time-machine__target[aria-pressed='true'] {
-  border-color: var(--primary);
-  background: var(--sky-soft);
+  border-color: var(--selected-border);
+  background: var(--selected-bg);
+  color: var(--selected-fg);
 }
 
 .lineage-time-machine__target:focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
@@ -69,9 +71,13 @@
   gap: 0.35rem;
 }
 
+.lineage-time-machine__sha {
+  font-family: var(--font-mono);
+}
+
 .lineage-time-machine__reason {
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
 }
 
 .lineage-time-machine__preview,
@@ -90,7 +96,7 @@
 }
 
 .lineage-time-machine__changes dt {
-  font-weight: 600;
+  font-weight: var(--fw-strong);
 }
 
 .lineage-time-machine__changes dd {
@@ -108,7 +114,7 @@
   padding: 0.55rem;
   border: 1px solid var(--border);
   border-radius: 0.5rem;
-  background: var(--panel);
+  background: var(--card);
 }
 
 .lineage-time-machine__rfc pre {
@@ -117,13 +123,15 @@
   padding: 0.35rem;
   overflow: auto;
   overflow-wrap: anywhere;
+  font-family: inherit;
   white-space: pre-wrap;
 }
 
 .lineage-time-machine__truncated {
   justify-self: start;
   padding: 0.1rem 0.4rem;
+  border: 1px solid var(--border-strong);
   border-radius: 0.3rem;
-  background: var(--amber-soft);
-  color: var(--amber);
+  background: var(--secondary);
+  color: var(--foreground);
 }

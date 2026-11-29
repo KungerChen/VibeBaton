@@ -12,10 +12,8 @@
 
 .l0-model-switcher__label {
   color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
 }
 
 .l0-model-switcher__select {
@@ -33,20 +31,20 @@
   gap: 0.25rem;
   min-width: 0;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
 }
 
 .l0-model-switcher__current strong {
   overflow: hidden;
   color: var(--text-strong);
-  font-weight: 600;
+  font-weight: var(--fw-strong);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .l0-model-switcher__status {
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
 }
 
 .l0-model-switcher__error {
@@ -55,8 +53,8 @@
   align-items: center;
   gap: 0.375rem;
   min-width: 0;
-  color: var(--rose);
-  font-size: 0.75rem;
+  color: var(--status-failed);
+  font-size: var(--fs-meta);
   overflow-wrap: anywhere;
 }
 

@@ -23,7 +23,7 @@
 }
 
 .transfer-import-textarea {
-  font-family: var(--font-mono, monospace);
+  font-family: inherit;
   resize: vertical;
 }
 
@@ -47,8 +47,8 @@
 .transfer-import-name {
   margin: 0;
   color: var(--text-strong);
-  font-size: 0.9375rem;
-  font-weight: 650;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .transfer-import-metrics {
@@ -60,14 +60,15 @@
 
 .transfer-import-metrics dt {
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
 }
 
 .transfer-import-metrics dd {
   margin: 0;
   color: var(--text-strong);
-  font-size: 0.875rem;
-  font-weight: 600;
+  text-align: right;
+  font-size: var(--fs-stage);
+  font-weight: var(--fw-strong);
   font-variant-numeric: tabular-nums;
 }
 
@@ -75,13 +76,13 @@
 .transfer-import-errors,
 .transfer-import-warnings {
   margin: 0;
-  font-size: 0.8125rem;
+  font-size: var(--fs-body);
   line-height: 1.45;
 }
 
 .transfer-import-error,
 .transfer-import-errors {
-  color: var(--rose);
+  color: var(--status-failed);
 }
 
 .transfer-import-errors,
@@ -92,7 +93,7 @@
 
 .transfer-import-warnings,
 .transfer-import-overwrite {
-  color: var(--amber);
+  color: var(--foreground);
 }
 
 .transfer-import-footer {
@@ -111,7 +112,7 @@
   align-items: center;
   gap: 0.5rem;
   margin: 0;
-  font-size: 0.8125rem;
+  font-size: var(--fs-body);
 }
 
 .transfer-import-overwrite svg {
@@ -130,16 +131,16 @@
 
 .transfer-export-recipe-name {
   margin: 0;
-  color: var(--foreground);
-  font-size: 1.125rem;
-  font-weight: 650;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
   overflow-wrap: anywhere;
 }
 
 .transfer-export-recipe-counts {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  font-size: var(--fs-body);
 }
 
 .transfer-export-recipe-assurance {
@@ -158,8 +159,8 @@
 .transfer-export-recipe-toggle {
   padding: 0.625rem 0.75rem;
   border-radius: inherit;
-  font-size: 0.8125rem;
-  font-weight: 600;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
   cursor: pointer;
 }
 
@@ -169,8 +170,8 @@
   overflow: auto;
   padding: 0.75rem;
   border-top: 1px solid var(--border);
-  font-family: var(--font-mono, monospace);
-  font-size: 0.75rem;
+  font-family: inherit;
+  font-size: var(--fs-meta);
 }
 
 .transfer-export-recipe-actions,
@@ -194,7 +195,7 @@
 .transfer-export-recipe-status:not(:empty) {
   margin-top: 0.5rem;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  font-size: var(--fs-body);
   overflow-wrap: anywhere;
 }
 
@@ -216,8 +217,8 @@
   border-radius: 0.5rem;
   background: var(--card);
   color: var(--foreground);
-  font-family: var(--font-mono, monospace);
-  font-size: 0.75rem;
+  font-family: inherit;
+  font-size: var(--fs-meta);
   resize: vertical;
 }
 
@@ -253,8 +254,8 @@
 .transfer-export-case-checklist-title {
   margin: 0;
   color: var(--text-strong);
-  font-size: 0.875rem;
-  font-weight: 650;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .transfer-export-case-counts {
@@ -264,7 +265,7 @@
   padding: 0;
   list-style: none;
   color: var(--foreground);
-  font-size: 0.8125rem;
+  font-size: var(--fs-body);
   font-variant-numeric: tabular-nums;
 }
 
@@ -272,11 +273,11 @@
 .transfer-export-case-error {
   margin: 0.5rem 0 0;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  font-size: var(--fs-body);
 }
 
 .transfer-export-case-error {
-  color: var(--rose);
+  color: var(--status-failed);
 }
 
 .transfer-export-case-action {

@@ -20,18 +20,16 @@
 }
 
 .guided-launch-bar__eyebrow {
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
 }
 
 .guided-launch-bar__headline {
   margin: 0;
   color: var(--text-strong);
-  font-size: 1rem;
-  font-weight: 600;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
   line-height: 1.45;
 }
 
@@ -39,7 +37,7 @@
   margin: 0;
   padding-left: 1.1rem;
   color: var(--muted-foreground);
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   line-height: 1.5;
 }
 
@@ -49,7 +47,7 @@
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 0.5rem;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 .guided-launch-bar__team-row {
@@ -68,13 +66,13 @@
 .guided-launch-bar__team-row--head {
   background: var(--muted);
   color: var(--muted-foreground);
-  font-size: 0.75rem;
-  font-weight: 600;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
 }
 
 .guided-launch-bar__team-role {
   color: var(--text-strong);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
 }
 
 /* Narrow column: each role becomes two lines (role, then tool / model / effort). */
@@ -160,7 +158,7 @@
 
 .guided-launch-bar__panel-title {
   color: var(--text-strong);
-  font-weight: 600;
+  font-weight: var(--fw-strong);
 }
 
 .guided-launch-bar__panel-help,
@@ -168,7 +166,7 @@
 .guided-launch-bar__drawer-note {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 0.8rem;
+  font-size: var(--fs-body);
   line-height: 1.45;
 }
 
@@ -184,7 +182,8 @@
 
 .guided-launch-bar__drawer summary {
   color: var(--text-strong);
-  font-weight: 600;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
   cursor: pointer;
 }
 
@@ -207,8 +206,8 @@
 .guided-launch-bar__role-name {
   align-self: center;
   color: var(--text-strong);
-  font-size: 0.85rem;
-  font-weight: 600;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
   overflow-wrap: anywhere;
 }
 
@@ -225,7 +224,7 @@
   gap: 0.25rem;
   min-width: 0;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
 }
 
 .guided-launch-bar__role select,
@@ -259,7 +258,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
 }
 
 .guided-launch-bar__flow {
@@ -275,7 +274,7 @@
 .guided-launch-bar__flow-text {
   margin: 0;
   color: var(--text-strong);
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   line-height: 1.45;
 }
 
@@ -286,8 +285,8 @@
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--muted-foreground);
-  font-size: 0.7rem;
-  font-weight: 500;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-medium);
   white-space: nowrap;
 }
 
@@ -305,13 +304,13 @@
   grid-template-columns: minmax(6rem, auto) minmax(0, 1fr);
   gap: 0.45rem 0.75rem;
   margin: 0;
-  font-size: 0.85rem;
+  font-size: var(--fs-body);
   line-height: 1.45;
 }
 
 .guided-launch-bar__facts dt {
   color: var(--muted-foreground);
-  font-weight: 600;
+  font-weight: var(--fw-strong);
 }
 
 .guided-launch-bar__facts dd {
@@ -339,11 +338,11 @@
 .guided-launch-bar__confirm-warning {
   margin: 0;
   padding: 0.45rem 0.6rem;
-  border: 1px solid color-mix(in srgb, var(--amber) 40%, var(--border));
+  border: 1px solid var(--border-strong);
   border-radius: 0.5rem;
-  background: var(--amber-soft);
-  color: var(--text-strong);
-  font-size: 0.85rem;
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: var(--fs-body);
 }
 
 .guided-launch-bar__confirm-actions {
@@ -361,6 +360,16 @@
 .guided-launch-bar__bindings h4,
 .guided-launch-bar__bindings p {
   margin: 0;
+}
+
+.guided-launch-bar__bindings h4 {
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
+}
+
+.guided-launch-bar__bindings code {
+  font-family: var(--font-mono);
 }
 
 .guided-launch-bar__bindings table {
@@ -399,13 +408,20 @@
 .guided-launch-bar__confirm-start {
   flex: none;
   padding: 0.6rem 1.25rem;
-  border: 1px solid transparent;
+  border: 1px solid var(--border);
   border-radius: 0.5rem;
+  background: var(--secondary);
+  color: var(--foreground);
+  font: inherit;
+  font-weight: var(--fw-strong);
+  cursor: pointer;
+}
+
+.guided-launch-bar__launch[data-primary='true'],
+.guided-launch-bar__confirm-start[data-primary='true'] {
+  border-color: var(--primary);
   background: var(--primary);
   color: var(--primary-foreground);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
 }
 
 .guided-launch-bar__launch:disabled,
@@ -419,7 +435,7 @@
 .guided-launch-bar__link:focus-visible,
 .guided-launch-bar__drawer summary:focus-visible,
 .guided-launch-bar__panel-switch input:focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
@@ -428,7 +444,7 @@
   margin: 0;
   padding-bottom: 0.4rem;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--fs-meta);
 }
 
 .guided-launch-bar__unverified {
@@ -437,5 +453,5 @@
   border: 1px dashed var(--border);
   border-radius: 0.25rem;
   color: var(--muted-foreground);
-  font-size: 0.65rem;
+  font-size: var(--fs-meta);
 }

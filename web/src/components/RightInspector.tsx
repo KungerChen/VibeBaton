@@ -9,21 +9,13 @@ import { updateWorkspaceReadiness, useWorkspaceReadiness } from './CanvasWorkspa
 import { EdgeEditor, NodeEditor } from './inspector/GraphEditor';
 import { getPresetProviderHealth } from './nodes/readiness';
 import type { NodeDoctorProps, LabInspectorProps } from './types';
-import { Badge, type BadgeProps } from './ui/badge';
+import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
 
 export type RightInspectorProps = LabInspectorProps;
 
 type InspectorTab = 'inspector' | 'trace';
-
-const DIFFICULTY_BADGE: Record<string, BadgeProps['variant']> = {
-  beginner: 'success',
-  intermediate: 'info',
-  pro: 'violet',
-  expert: 'warning',
-  live: 'info',
-};
 
 function GraphDetails({
   graph,
@@ -37,7 +29,6 @@ function GraphDetails({
   const difficultyLabel = graph.difficulty
     ? messages.sidebar.difficulty[graph.difficulty] ?? graph.difficulty
     : '—';
-  const badgeVariant = graph.difficulty ? (DIFFICULTY_BADGE[graph.difficulty] ?? 'secondary') : 'secondary';
 
   return (
     <div className="grid gap-3">
@@ -46,16 +37,16 @@ function GraphDetails({
           <div className="flex items-start justify-between gap-2">
             <CardTitle>{translatePresetText(graph.name, locale)}</CardTitle>
             {graph.difficulty && (
-              <Badge variant={badgeVariant} className="shrink-0 uppercase text-[10px]">
+              <Badge variant="outline" className="shrink-0">
                 {difficultyLabel}
               </Badge>
             )}
           </div>
           <div className="flex items-center gap-1.5 pt-0.5">
-            <span className="text-[11px] text-muted-foreground">{messages.inspector.detailsId}:</span>
-            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-text-strong">
+            <span className="text-xs text-muted-foreground">{messages.inspector.detailsId}:</span>
+            <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-text-strong">
               {graph.id}
-            </code>
+            </span>
           </div>
         </CardHeader>
         <CardContent>
@@ -67,18 +58,18 @@ function GraphDetails({
 
       <div className="grid grid-cols-2 gap-2.5">
         <div className="rounded-xl border border-border bg-muted/45 p-3">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          <div className="text-lg font-semibold text-text-strong">
             {messages.inspector.detailsNodes}
           </div>
-          <div className="mt-1 text-xl font-bold font-mono tabular-nums text-text-strong">
+          <div className="mt-1 text-xl font-semibold tabular-nums text-right text-text-strong">
             {graph.nodes.length}
           </div>
         </div>
         <div className="rounded-xl border border-border bg-muted/45 p-3">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          <div className="text-lg font-semibold text-text-strong">
             {messages.inspector.detailsEdges}
           </div>
-          <div className="mt-1 text-xl font-bold font-mono tabular-nums text-text-strong">
+          <div className="mt-1 text-xl font-semibold tabular-nums text-right text-text-strong">
             {graph.edges.length}
           </div>
         </div>
@@ -91,7 +82,7 @@ function GraphDetails({
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onClick={onOpenTrace}>
             {liveRunning && (
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--emerald)] animate-pulse" aria-hidden="true" />
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-progress)] animate-pulse" aria-hidden="true" />
             )}
             <span>{messages.inspector.openTraceLive}</span>
           </Button>
@@ -267,7 +258,7 @@ export function RightInspector({
                 className={cn(
                   'rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                   isSelected
-                    ? 'bg-card text-text-strong shadow-xs'
+                    ? 'bg-[var(--selected-bg)] text-[var(--selected-fg)] shadow-xs'
                     : 'text-muted-foreground hover:text-text-strong',
                 )}
               >
@@ -323,7 +314,7 @@ export function RightInspector({
         hidden={tab !== 'trace'}
       >
         <section className="right-inspector__section" aria-label={messages.inspector.traceAria}>
-          <h2 className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground m-0">
+          <h2 className="text-lg font-semibold text-text-strong m-0">
             {messages.inspector.traceTitle}
           </h2>
           {trace.length === 0 ? (
@@ -351,7 +342,7 @@ export function RightInspector({
                     >
                       <span
                         className={cn(
-                          'flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-[10.5px] font-bold',
+                          'flex h-5 w-5 shrink-0 items-center justify-center rounded-full tabular-nums text-2xs font-semibold',
                           active
                             ? 'bg-primary text-primary-foreground'
                             : 'bg-card border border-border text-muted-foreground',
@@ -364,7 +355,7 @@ export function RightInspector({
                           {messages.playback.traceKinds[row.kind] ?? row.kind}
                         </strong>
                         {(row.node_id || row.edge_id || localizedOutcome) && (
-                          <span className="font-mono text-[11px] text-muted-foreground">
+                          <span className="text-xs text-muted-foreground">
                             {[row.node_id, row.edge_id, localizedOutcome].filter(Boolean).join(' · ')}
                           </span>
                         )}

@@ -692,6 +692,7 @@ export interface GuidedDriverRowProps {
   installOpen?: boolean;
   installError?: string | null;
   highlightSignIn?: boolean;
+  primary?: boolean;
   onOpenInstall?(): void;
   onCancelInstall?(): void;
   onInstall(): void;
@@ -702,7 +703,7 @@ export interface GuidedDriverRowProps {
 /** One toolkit row: name, tier badge, status pill, diagnostics, and action. */
 export function GuidedDriverRow({
   locale, driver, entry, busy, activeAction = null, feedback = null, needsApiKey = null, login,
-  installOpen = false, installError = null, highlightSignIn = false,
+  installOpen = false, installError = null, highlightSignIn = false, primary = false,
   onOpenInstall, onCancelInstall, onInstall, onLogin, onConfigureApiKey,
 }: GuidedDriverRowProps) {
   const copy = MESSAGES[locale].guided.setup;
@@ -747,16 +748,18 @@ export function GuidedDriverRow({
       {status !== 'ready' && reason ? <p className="guided-setup__reason">{reason}</p> : null}
       {status === 'missing' ? (
         <div className="guided-setup__actions">
-          <button type="button" className="guided-setup__button" disabled={busy || !entry} onClick={onOpenInstall}>
+          <button type="button" className="guided-setup__button" data-primary={primary && !installOpen ? 'true' : undefined}
+            disabled={busy || !entry} onClick={onOpenInstall}>
             {isInstalling ? copy.installing : copy.install}
           </button>
-          <InstallConfirmPopover driver={driver} open={installOpen} busy={busy} error={installError}
+          <InstallConfirmPopover driver={driver} open={installOpen} primary={primary} busy={busy} error={installError}
             onConfirm={onInstall} onCancel={() => onCancelInstall?.()} />
         </div>
       ) : null}
       {status === 'installed_unauthenticated' ? (
         <div className="guided-setup__actions">
-          <button type="button" className={`guided-setup__button${highlightSignIn ? ' guided-setup__button--sign-in' : ''}`} disabled={busy} onClick={onLogin}>
+          <button type="button" className={`guided-setup__button${highlightSignIn ? ' guided-setup__button--sign-in' : ''}`}
+            data-primary={primary ? 'true' : undefined} disabled={busy} onClick={onLogin}>
             {isLoggingIn ? copy.openingLogin : copy.login}
           </button>
         </div>
@@ -799,6 +802,7 @@ export interface GuidedSetupStepProps {
   autoContinue?: boolean;
   /** Replaces "Continue to Blueprint" on the button when the wizard is opened over a stage. */
   continueLabel?: string;
+  activePrimary?: boolean;
 }
 
 function hasSessionApi(api: GuidedSetupApi): api is GuidedSetupApi & GuidedSessionApi {
@@ -823,7 +827,7 @@ function GuidedSetupWithSession(props: GuidedSetupStepProps & { api: GuidedSetup
 
 function GuidedSetupBody({
   locale, onReady, apiMode, initialRoles = null, initialModelOverrides = null, api, guidedSession, onWorkspaceChanged,
-  onReadiness, autoContinue = false, continueLabel,
+  onReadiness, autoContinue = false, continueLabel, activePrimary = true,
 }: Omit<GuidedSetupStepProps, 'api' | 'guidedSession'> & { api: GuidedSetupApi; guidedSession: GuidedSessionState | null }) {
   const copy = MESSAGES[locale].guided.setup;
   const credentialLabels = MESSAGES[locale].credentials;
@@ -1245,6 +1249,17 @@ function GuidedSetupBody({
   }, [autoContinue, readiness?.state, isBusy, sessionUnavailable, workspaceSaved]);
 
   const historyState = workspaceHistoryState(workspace);
+  const needsGit = historyState === 'missing' || historyState === 'no-commits';
+  const showDrivers = readyCount === 0 || detailsOpen;
+  const lineupReady = effectiveLineup?.ready && canContinue && workspaceSaved;
+  const primaryDriver = showDrivers && historyState === 'ready' ? visibleDrivers.find((driver) => {
+    const status = entries[driver.id]?.status;
+    return status === 'missing' || status === 'installed_unauthenticated';
+  }) : undefined;
+  const primaryTarget = !activePrimary ? null
+    : needsGit ? 'git'
+      : lineupReady ? 'continue'
+        : primaryDriver ? 'provider' : 'workspace';
   const workspaceBusyLabel = busy === 'browse'
     ? copy.browsing
     : busy === 'workspace'
@@ -1261,6 +1276,7 @@ function GuidedSetupBody({
           <button
             type="button"
             className="guided-setup__button guided-setup__button--primary"
+            data-primary={primaryTarget === 'workspace' ? 'true' : undefined}
             disabled={isBusy || sessionUnavailable}
             onClick={() => void browseFolder()}
           >
@@ -1302,8 +1318,10 @@ function GuidedSetupBody({
             {historyState === 'ready' ? copy.gitReady : historyState === 'no-commits' ? copy.firstCommitMissing : copy.gitMissing}
           </p>
         ) : null}
-        {historyState === 'missing' || historyState === 'no-commits' ? (
-          <button type="button" className="guided-setup__button guided-setup__button--primary" disabled={isBusy || sessionUnavailable} onClick={() => void initGit()}>
+        {needsGit ? (
+          <button type="button" className="guided-setup__button guided-setup__button--primary"
+            data-primary={primaryTarget === 'git' ? 'true' : undefined} disabled={isBusy || sessionUnavailable}
+            onClick={() => void initGit()}>
             {historyState === 'no-commits'
               ? (busy === 'git' ? copy.creatingFirstCommit : copy.createFirstCommit)
               : (busy === 'git' ? copy.initializingGit : copy.initGit)}
@@ -1315,7 +1333,7 @@ function GuidedSetupBody({
         <CliSummaryBar scan={scanResult} scanning={isBusy} onScan={() => void scan(workspace?.path)}
           onOpenDetails={() => setDetailsOpen(true)} />
       ) : null}
-      {readyCount === 0 || detailsOpen ? (
+      {showDrivers ? (
         <section className="guided-setup__card">
           <div className="guided-setup__row guided-setup__row--spread guided-setup__row--wrap">
             <div className="guided-setup__title-group">
@@ -1353,6 +1371,7 @@ function GuidedSetupBody({
           <ul className="guided-setup__drivers">
             {visibleDrivers.map((driver) => (
               <GuidedDriverRow key={driver.id} locale={locale} driver={driver} entry={entries[driver.id]}
+                primary={primaryTarget === 'provider' && driver.id === primaryDriver?.id}
                 busy={isBusy} activeAction={busy}
                 needsApiKey={pendingApiKeyByDriver[driver.id] ?? null} login={logins[driver.id] ?? null}
                 installOpen={installOpen === driver.id} installError={installOpen === driver.id ? installError : null}
@@ -1479,6 +1498,7 @@ function GuidedSetupBody({
               </p>
               <div className="guided-setup__team-actions">
                 <button type="button" className="guided-setup__button guided-setup__button--primary"
+                  data-primary={primaryTarget === 'continue' ? 'true' : undefined}
                   disabled={isBusy || sessionUnavailable || !workspaceSaved || !canContinue}
                   onClick={handleConfirmLineup}>
                   {continueLabel ?? copy.useLineup}

@@ -8,10 +8,11 @@ export interface GuidedFailedBannerProps {
   /** Supply only when the current run can be stopped for replan. */
   onStopAndReplan?: () => void;
   busy?: boolean;
+  primary?: boolean;
 }
 
 /** A presentational leaf: its parent owns the run state and all API calls. */
-export function GuidedFailedBanner({ detail, onStopAndReplan, busy = false }: GuidedFailedBannerProps) {
+export function GuidedFailedBanner({ detail, onStopAndReplan, busy = false, primary = true }: GuidedFailedBannerProps) {
   const { messages } = useI18n();
   const copy = messages.guided.m3.failed;
   const titleId = useId();
@@ -25,7 +26,7 @@ export function GuidedFailedBanner({ detail, onStopAndReplan, busy = false }: Gu
         {onStopAndReplan ? <p>{copy.replanHint}</p> : null}
       </div>
       {onStopAndReplan ? (
-        <Button variant="destructive" disabled={busy} onClick={onStopAndReplan}>
+        <Button variant="default" primary={primary} disabled={busy} onClick={onStopAndReplan}>
           {busy ? copy.stopping : copy.replan}
         </Button>
       ) : null}

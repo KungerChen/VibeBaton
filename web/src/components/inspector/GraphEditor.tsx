@@ -194,7 +194,7 @@ export function NodeEditor({
       <CardHeader className="pb-2">
         <CardTitle className="flex items-center gap-1.5 flex-wrap">
           <span>{messages.inspector.nodeHeadingPrefix}</span>
-          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-primary">{id}</code>
+          <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-primary">{id}</span>
         </CardTitle>
       </CardHeader>
       <CardContent>
@@ -229,9 +229,9 @@ export function NodeEditor({
             <div className="grid min-w-0 gap-0.5">
               <Label htmlFor={pinId}>{messages.nodeReadiness.pinModelOverride}</Label>
               {isPinned && assignedModel && (
-                <code className="truncate text-[11px] text-muted-foreground" title={assignedModel}>
+                <span className="truncate text-xs text-muted-foreground" title={assignedModel}>
                   {assignedModel}
-                </code>
+                </span>
               )}
             </div>
             <Switch
@@ -259,7 +259,7 @@ export function NodeEditor({
               onCommit={(value) => onUpdateNode(id, { max_loops: value })}
             />
           )}
-          <p className="m-0 text-[11px] leading-snug text-muted-foreground">
+          <p className="m-0 text-xs leading-snug text-muted-foreground">
             {messages.inspector.canvasImmediateNote}
           </p>
         </div>
@@ -276,7 +276,7 @@ export function EdgeEditor({ edge, onUpdateEdge }: Pick<LabInspectorProps, 'onUp
       <CardHeader className="pb-2">
         <CardTitle className="flex items-center gap-1.5 flex-wrap">
           <span>{messages.inspector.edgeHeadingPrefix}</span>
-          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-primary">{id}</code>
+          <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-primary">{id}</span>
         </CardTitle>
       </CardHeader>
       <CardContent>

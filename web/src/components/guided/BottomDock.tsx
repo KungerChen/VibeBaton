@@ -309,8 +309,8 @@ export function BottomDock({
           ) : <span className="bottom-dock__muted">{copy.noEvents}</span>}
         </p>
         <span className="bottom-dock__status">
-          {reconnecting ? <span className="bottom-dock__badge bottom-dock__badge--warn" role="status">{messages.inspector.reconnecting}</span> : null}
-          {syncStatus === 'loading' ? <span className="bottom-dock__badge" role="status">{messages.inspector.runSyncing}</span> : null}
+          {reconnecting ? <span className="bottom-dock__badge bottom-dock__badge--progress" role="status">{messages.inspector.reconnecting}</span> : null}
+          {syncStatus === 'loading' ? <span className="bottom-dock__badge bottom-dock__badge--progress" role="status">{messages.inspector.runSyncing}</span> : null}
           {syncStatus === 'error' ? (
             <span className="bottom-dock__badge bottom-dock__badge--error" role="status" title={messages.inspector.runSyncFailed}>
               {messages.inspector.runSyncFailed}

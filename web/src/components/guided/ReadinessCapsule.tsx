@@ -37,7 +37,7 @@ export function ReadinessCapsule({
   const Icon = ICONS[state];
   const reasons = readinessReasonTexts(readiness, failed, locale).join(locale === 'zh' ? '；' : '; ');
   return (
-    <div className="readiness-capsule" data-state={state}>
+    <div className="readiness-capsule" data-state={state} data-failed={failed || undefined}>
       <button type="button" className="readiness-capsule__pill" aria-expanded={expanded} title={copy.panelTitle} onClick={onToggle}>
         <Icon className="readiness-capsule__icon" size={14} aria-hidden="true" />
         <span className="readiness-capsule__label">{copy[state]}</span>
