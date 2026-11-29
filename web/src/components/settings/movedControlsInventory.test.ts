@@ -322,6 +322,12 @@ describe('mounted Settings Centre', () => {
     expect(getKnownTermIds()).toEqual([]);
     await click(find((el) => 'data-settings-close' in el.attributes));
     expect(props.onClose).toHaveBeenCalledOnce();
+    await act(async () => {
+      (propsOf(dialog).onKeyDown as (event: { key: string; defaultPrevented: boolean; preventDefault(): void }) => void)({
+        key: 'Escape', defaultPrevented: false, preventDefault() {},
+      });
+    });
+    expect(props.onClose).toHaveBeenCalledTimes(2);
     expect(collectElements(dialog, (el) => el.attributes['data-primary'] === 'true')).toHaveLength(0);
   });
 

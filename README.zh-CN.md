@@ -14,7 +14,7 @@
 *从 `v0.2.0` 到 `v1.2.0`，每个版本都是 VibeBaton 在自身仓库上这样接力构建并由人类把关发布的。*
 
 [![Release](https://img.shields.io/github/v/release/KungerChen/VibeBaton?display_name=tag&style=flat-square&color=2563eb)](https://github.com/KungerChen/VibeBaton/releases)
-[![测试：1,378 项（674 UI + 704 Py）](https://img.shields.io/badge/tests-1%2C378%20%28674%20UI%20%2B%20704%20Py%29-0e7490?style=flat-square)](#参与贡献与许可证)
+[![测试：2,343 项（1,172 UI + 1,171 Py）](https://img.shields.io/badge/tests-2%2C343%20%281%2C172%20UI%20%2B%201%2C171%20Py%29-0e7490?style=flat-square)](#参与贡献与许可证)
 [![License](https://img.shields.io/github/license/KungerChen/VibeBaton?style=flat-square&color=6d28d9)](LICENSE)
 [![Python 3.11+ 标准库核心](https://img.shields.io/badge/Python%203.11%2B-stdlib%20core-1d4ed8?style=flat-square)](pyproject.toml)
 [![Windows · Linux · Docker](https://img.shields.io/badge/platform-Windows%20%C2%B7%20Linux%20%C2%B7%20Docker-475569?style=flat-square)](#快速开始)
@@ -25,7 +25,7 @@
 
 ## VibeBaton 能为你解决什么问题
 
-VibeBaton 将本机 `127.0.0.1` 的可视化 Studio 与 `baton` 命令行直接连接到你已有的编程订阅与 API，且**Python 运行时零第三方依赖（`dependencies = []`）**。你可以从 Studio 工作台或终端发起由 RFC 驱动的真实运行（由 `.baton/00_RFC.md` 或 `--plan` 编译生成 `PlanDAG`）。工作台顶栏的**项目默认配置**可将项目级角色映射与预算档位保存到 `.baton/baton.toml`。
+VibeBaton 将本机 `127.0.0.1` 的可视化 Studio 与 `baton` 命令行直接连接到你已有的编程订阅与 API，且**Python 运行时零第三方依赖（`dependencies = []`）**。你可以从 Studio 工作台或终端发起由 RFC 驱动的真实运行（由 `.baton/00_RFC.md` 或 `--plan` 编译生成 `PlanDAG`）。顶栏的**设置**（`#/settings/<section>`）统一管理本机个人偏好（标明`仅此设备`）、通知通道测试、供应方 CLI 诊断与只读环境变量状态（Studio 从不存储或显示 API 密钥值），以及写入 `.baton/baton.toml` 的项目级角色映射与预算档位（标明`项目默认`）。
 
 | 常见多模型开发痛点 | 没有 VibeBaton 时 | 使用 VibeBaton（`baton`）后 |
 | :--- | :--- | :--- |
@@ -82,8 +82,8 @@ Studio 默认打开三阶段工作台，每个阶段都有可分享的地址。
 - 验收页的**谱系时间机器**可预览受影响的分支与提交，再确认回退。`revert_revision` 撤销本次修订，通过 `GET /api/runs/{id}/rfc` 对比当前运行与父运行各自的不可变 RFC 快照。`abandon_all` 把运行分支退回最初的基准提交。合并后，若本次合并仍是基准分支的最新提交，`undo` 可恢复到批准前记录的基准提交。`baton-backup/<run_id>` 标签保留作手动恢复锚点。
 - 从顶栏进入**工作流实验室**（`#/lab`），可离线选择预设、模拟工作流、通过 `#recipe=` 分享配方，并回放 `.baton-case.json`。实验室不会执行真实任务或写入 `.baton/baton.toml`。选好阵容后，可带到蓝图页确认发车。
 - **通用 CLI 注册表：** `presets/cli_registry.json` 描述 8 种编码 CLI 驱动（`claude`、`codex`、`dsh`、`gemini`、`opencode`、`aider`、`qwen`、`copilot`）。Studio 扫描本机已安装且可用的 CLI，为当前环境推荐一套阵容，并且只有在你授权后才执行安装或启动登录流程。
-- **双语技术术语表：** 覆盖 AI、工程、错误、Git、Web/HTTP 与 VibeBaton 概念的 220+ 条 `EN | 中文` 术语，以行内术语提示与可搜索的术语抽屉呈现。
-- **新增 REST 接口：** `GET /api/cli-registry`、`POST /api/cli-registry/scan`、`POST /api/cli-registry/install`、`POST /api/cli-registry/login`、`GET /api/workspace/info`、`POST /api/workspace/select`、`POST /api/workspace/init-git`、`POST /api/brainstorm/chat`、`POST /api/brainstorm/confirm`、`GET /api/runs/{id}/tasks/{task_id}` 与 `POST /api/runs/{id}/finalize`。
+- **双语技术术语表与术语透镜（Term Lens）：** 覆盖 AI、工程、错误、Git、Web/HTTP 与 VibeBaton 概念的 220+ 条 `EN | 中文` 术语。可通过顶栏**术语透镜**开关（`Alt+T`）按需开启行内术语标记（每屏最多 8 处不重复未知词；悬停或聚焦显示一句话释义，点击、轻触或按回车展开通俗解读、技术定义、相关术语与「知道了」，并在 `#/settings/preferences` 支持「重置我认识的词」），也可随时打开可搜索的**术语表**抽屉。
+- **新增 REST 接口：** `GET /api/cli-registry`、`POST /api/cli-registry/scan`、`POST /api/cli-registry/install`、`POST /api/cli-registry/login`、`GET /api/workspace/info`、`POST /api/workspace/select`、`POST /api/workspace/init-git`、`POST /api/brainstorm/chat`、`POST /api/brainstorm/confirm`、`GET /api/runs/{id}/tasks/{task_id}`、`POST /api/runs/{id}/finalize` 与 `POST /api/notifications/test`。
 
 ## 什么时候该用 VibeBaton？
 
@@ -190,7 +190,7 @@ api_key_env = "DEEPSEEK_API_KEY"
 <details>
 <summary>通宵 Webhook 与桌面提醒（<code>baton notify-test</code>）</summary>
 
-在 `.baton/baton.toml` 中配置 `[notifications]`，支持飞书、企业微信、钉钉、Slack、Discord、通用 Webhook、Windows 桌面通知与终端响铃。Studio 顶栏的**决策收件箱**列出需要关注的运行。使用 `baton notify-test --repo .` 测试渠道投递（参见 [baton.example.toml](baton.example.toml)）。
+在 `.baton/baton.toml` 中配置 `[notifications]`，支持飞书、企业微信、钉钉、Slack、Discord、通用 Webhook、Windows 桌面通知与终端响铃。Studio 顶栏的**决策收件箱**列出需要关注的运行，**设置 → 通知**（`#/settings/notifications`）可在不暴露 Webhook 地址或密钥的前提下测试已配置通道。命令行下可使用 `baton notify-test --repo .` 测试投递（参见 [baton.example.toml](baton.example.toml)）。
 </details>
 <details>
 <summary>Antigravity MCP 服务（<code>baton mcp</code>）</summary>

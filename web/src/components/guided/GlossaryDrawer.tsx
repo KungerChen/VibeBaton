@@ -113,6 +113,13 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
         event.preventDefault();
         onClose();
       }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.defaultPrevented) return;
+        const target = event.target as HTMLInputElement | null;
+        if (target?.tagName === 'INPUT' && target.type === 'search' && target.value) return;
+        event.preventDefault();
+        onClose();
+      }}
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}

@@ -46,6 +46,7 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
   return <TermHostProvider><dialog ref={ref} role="dialog" aria-modal="true" aria-labelledby={title} className="settings-centre"
     data-settings-centre="true" data-term-host="true"
     onCancel={(event) => { event.preventDefault(); onClose(); }}
+    onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); onClose(); } }}
     onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <div className="settings-shell">
       <header className="settings-header"><h2 id={title}>{copy.title}</h2>

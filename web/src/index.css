@@ -387,6 +387,12 @@ body:has(.split-handle[data-dragging='true']) {
   }
 }
 
+@media (max-width: 40rem) {
+  .react-flow__minimap {
+    display: none;
+  }
+}
+
 /* Freeze CSS transitions atomically during theme commits and inside static liquid reveal clones. */
 [data-theme-switching='true'],
 [data-theme-switching='true'] *,

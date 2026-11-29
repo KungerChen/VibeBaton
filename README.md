@@ -14,7 +14,7 @@ Write a short RFC, assign Claude, Codex, DSH, or OpenAI-compatible HTTP models b
 *Every release from `v0.2.0` to `v1.2.0` was built this way on its own repo — orchestrated by VibeBaton with human direction and final sign-off.*
 
 [![Release](https://img.shields.io/github/v/release/KungerChen/VibeBaton?display_name=tag&style=flat-square&color=2563eb)](https://github.com/KungerChen/VibeBaton/releases)
-[![Tests: 1,378 (674 UI + 704 Py)](https://img.shields.io/badge/tests-1%2C378%20%28674%20UI%20%2B%20704%20Py%29-0e7490?style=flat-square)](#contributing--license)
+[![Tests: 2,343 (1,172 UI + 1,171 Py)](https://img.shields.io/badge/tests-2%2C343%20%281%2C172%20UI%20%2B%201%2C171%20Py%29-0e7490?style=flat-square)](#contributing--license)
 [![License](https://img.shields.io/github/license/KungerChen/VibeBaton?style=flat-square&color=6d28d9)](LICENSE)
 [![Python 3.11+ stdlib core](https://img.shields.io/badge/Python%203.11%2B-stdlib%20core-1d4ed8?style=flat-square)](pyproject.toml)
 [![Windows · Linux · Docker](https://img.shields.io/badge/platform-Windows%20%C2%B7%20Linux%20%C2%B7%20Docker-475569?style=flat-square)](#quickstart)
@@ -25,7 +25,7 @@ Write a short RFC, assign Claude, Codex, DSH, or OpenAI-compatible HTTP models b
 
 ## What VibeBaton Does
 
-VibeBaton connects Studio on `127.0.0.1` and the `baton` CLI directly to the coding subscriptions and APIs you already use, with **zero runtime Python dependencies (`dependencies = []`)**. Launch RFC-driven runs from the Studio workbench or your terminal (`PlanDAG` compiled from `.baton/00_RFC.md` or `--plan`). Use **Project defaults** in the workbench top bar to save project-wide role mappings and the budget profile to `.baton/baton.toml`.
+VibeBaton connects Studio on `127.0.0.1` and the `baton` CLI directly to the coding subscriptions and APIs you already use, with **zero runtime Python dependencies (`dependencies = []`)**. Launch RFC-driven runs from the Studio workbench or your terminal (`PlanDAG` compiled from `.baton/00_RFC.md` or `--plan`). Open **Settings** (`#/settings/<section>`) in the top bar to manage device preferences (`This device only`), test notification channels, inspect provider CLIs and read-only environment variable status (Studio never stores or displays API key values), or save project-wide role mappings and the budget profile (`Project default`) to `.baton/baton.toml`.
 
 | Everyday Multi-Agent Pain | Without VibeBaton | With VibeBaton (`baton`) |
 | :--- | :--- | :--- |
@@ -82,8 +82,8 @@ Studio opens on a three-stage workbench. Each stage has a shareable address.
 - **Lineage Time Machine** is the rollback control in Sign-Off. Preview the branch and commits before confirming. `revert_revision` drops the latest revision and compares its immutable RFC with its parent’s via `GET /api/runs/{id}/rfc`. `abandon_all` returns the run branch to its original base. After merge, `undo` restores the base commit recorded at approval if the approved merge is still at the branch head. The `baton-backup/<run_id>` tag remains a manual recovery point.
 - **Workflow Lab** (`#/lab`) opens from the top bar for offline presets, simulation, `#recipe=` sharing and `.baton-case.json` replay. Lab never runs live tasks or writes `.baton/baton.toml`. To use a Lab lineup for a run, take it to Blueprint and confirm the launch there.
 - **Universal CLI Registry:** `presets/cli_registry.json` describes 8 coding-CLI drivers (`claude`, `codex`, `dsh`, `gemini`, `opencode`, `aider`, `qwen`, `copilot`). Studio scans which CLIs are installed and usable, recommends a lineup, and only installs a CLI or starts its login flow after you authorize it.
-- **Tech Glossary:** 220+ `EN | 中文` terms across AI, engineering, errors, Git, web/HTTP, and VibeBaton concepts, shown as inline term hints and in a searchable glossary drawer.
-- **New REST endpoints:** `GET /api/cli-registry`, `POST /api/cli-registry/scan`, `POST /api/cli-registry/install`, `POST /api/cli-registry/login`, `GET /api/workspace/info`, `POST /api/workspace/select`, `POST /api/workspace/init-git`, `POST /api/brainstorm/chat`, `POST /api/brainstorm/confirm`, `GET /api/runs/{id}/tasks/{task_id}`, and `POST /api/runs/{id}/finalize`.
+- **Tech Glossary & Term Lens:** 220+ `EN | 中文` terms across AI, engineering, errors, Git, web/HTTP, and VibeBaton concepts. Toggle **Term Lens** (`Alt+T`) in the top bar for up to 8 non-repeating inline term marks per screen (hover or focus for a one-line meaning; click, tap, or press `Enter` for plain and technical explanations, related terms, and **Got it**; reset known words in `#/settings/preferences`), alongside the searchable **Glossary** drawer.
+- **New REST endpoints:** `GET /api/cli-registry`, `POST /api/cli-registry/scan`, `POST /api/cli-registry/install`, `POST /api/cli-registry/login`, `GET /api/workspace/info`, `POST /api/workspace/select`, `POST /api/workspace/init-git`, `POST /api/brainstorm/chat`, `POST /api/brainstorm/confirm`, `GET /api/runs/{id}/tasks/{task_id}`, `POST /api/runs/{id}/finalize`, and `POST /api/notifications/test`.
 
 ## Right Tool for the Job
 
@@ -190,7 +190,7 @@ Rates resolve in `custom > official_cache > builtin` order with a 24h official f
 <details>
 <summary>Overnight Webhook &amp; Desktop Alerts (<code>baton notify-test</code>)</summary>
 
-Configure `[notifications]` in `.baton/baton.toml` for Feishu, WeCom, DingTalk, Slack, Discord, generic webhooks, Windows Toast, and terminal bell. In Studio, the top-bar **Decision Inbox** lists runs that need attention. Test delivery with `baton notify-test --repo .` (see [baton.example.toml](baton.example.toml)).
+Configure `[notifications]` in `.baton/baton.toml` for Feishu, WeCom, DingTalk, Slack, Discord, generic webhooks, Windows Toast, and terminal bell. In Studio, the top-bar **Decision Inbox** lists runs that need attention, and **Settings → Notifications** (`#/settings/notifications`) tests configured channels without exposing webhook URLs or secrets. Test delivery from the CLI with `baton notify-test --repo .` (see [baton.example.toml](baton.example.toml)).
 </details>
 <details>
 <summary>Antigravity MCP Server (<code>baton mcp</code>)</summary>
