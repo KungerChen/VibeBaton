@@ -67,8 +67,8 @@ flowchart LR
 For open-ended reviews instead of one fixed spec, `00_PANEL` runs first: read-only specialists audit the RFC in parallel, a Synthesizer merges their reports into one master spec, and `01_PLAN` plans from it. Specialists never edit the working tree — every change still passes the downstream gates.
 
 - **Run it:** `baton run --repo . --rfc .baton/00_RFC.md --mode panel` (or `mode: "panel"` on `POST /api/runs/start`); per-specialist transcripts and the master spec land under `.baton/runs/<run_id>/panel/`.
-- **Try the preset:** `specialist_panel` is the 8th Recipe Plaza preset — three specialists (UX & Copy, Visual & Structure, Source & Safety) feed a Synthesizer, then isolated workers, a mechanical gate, AI review, and human sign-off.
-- **Cost-balanced defaults:** upper-mid models cover thinking and review while `eco` models synthesize and execute bulk work; set `[policies].budget_profile = "max_quality"` to escalate toward flagship. Configure lineups under `[panel]` / `[[panel.members]]` (see [baton.example.toml](baton.example.toml)).
+- **Try the preset:** `specialist_panel` is the 8th Recipe Plaza preset — three specialists (UX & Copy, Visual & Structure, Source & Safety — focused on factual grounding and code rigor) feed a Synthesizer, then isolated workers, a mechanical gate, AI review, and human sign-off.
+- **Auto-assembled or custom lineups:** in Guided Mode, VibeBaton automatically picks three distinct-family specialists from your ready providers using daily Arena rankings (disabling panel mode when fewer than two distinct models are ready) and lets you customize each specialist per run. For CLI `--mode panel` or fixed lineups, configure `[panel]` / `[[panel.members]]` (see [baton.example.toml](baton.example.toml)); upper-mid models cover thinking and review while `eco` models synthesize and execute bulk work (set `[policies].budget_profile = "max_quality"` to escalate toward flagship).
 
 ## Guided Mode & CLI Registry (v1.2.0)
 

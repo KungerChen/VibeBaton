@@ -1098,3 +1098,20 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - 交付：把本地 `main`、`dev` 推送到远端，两者从 `5ac6808` 快进到 `cb75cab`，共 6 个提交：`8d9b690`、`775d3e9`、`a758a45`（节点成本与签收摘要及其记录）和 `4064ee4`、`f103861`、`cb75cab`（自选专家小组及其记录）。回退标签 `pre-node-cost-signoff-20261128`（指向 `5ac6808`）和 `pre-panel-custom-team-20261128`（指向 `a758a45`）一并推送。没有强制推送。本条所在提交随后同样快进推送到 `main` 和 `dev`。
 - 验证：推送前 `git fetch` 后确认远端两个分支都是本地的祖先；工作区只有用户自己的未提交内容；待推送差异里没有搜到邮箱或密钥。推送后 `origin/main`、`origin/dev` 与本地一致，`git ls-remote --tags` 能看到两个标签。测试没有重跑，代码与 `20261128-panel-custom-team` 验证时相同。
 - 回退：`git revert` 对应提交后再推送；不改写已推送的历史。
+
+
+## 20261129-p1-p2-accepted-and-docs-sync
+
+- 时间：2026-11-29（本机时间）。目标及授权：记录用户确认 Studio Workbench Phase 1 与 Phase 2 验收通过、拍板 Phase 3 立项前的关键决策，并按用户要求同步更新专家小组中文名与相关文档。
+- 用户已拍板的决策与假设核实：
+  - **证据矩阵绑定关系**：采用「模型提议 + 人确认」，在 Phase 3 立项前单走一份小 SPEC（涉及 `schemas.py` / `PlanDAG` 验收项 ID 与绑定字段）。
+  - **假设 3（谱系时间机器）**：核实成立——`POST /api/runs/{id}/rollback` 的三种模式（`undo` / `revert_revision` / `abandon_all`）可由「是否已合并 + 目标节点」唯一确定；边界是超过 2 轮修订时不支持跳级退到中间轮次，仅允许退到直接上一轮或最初基准。
+  - **假设 4（修订对比）**：核实不成立——`web_server.py` 目前无按 `run_id` 读取 RFC 快照的路由，Phase 3 需新增只读路由 `GET /api/runs/{id}/rfc`。
+  - **专家小组 `Source & Safety` 本意**：审事实依据与代码严谨性，中文显示名更新为「事实与严谨性」。
+  - **命令行 `--mode panel` 自动组队**：用户拍板设为开关（默认打开），关闭后优先手配 `baton.toml`（留待后续实现）。
+- 改动：
+  - `web/src/i18n/messages.ts`：`panelPerspectives['Source & Safety']` 中文改为 `'事实与严谨性'`。
+  - `README.md`、`README.zh-CN.md`、`docs/TUTORIAL.md`：按现状更新专家小组自动组队、按次自选及「事实与严谨性」角度说明。
+  - `docs/STUDIO_MASTER_PLAN.md`：更新标准 3、12.3 节假设 3/4 核实结论与 13 节第 1 项拍板状态。
+  - `LOG-INDEX.md`：将 Phase 1 与 Phase 2 条目标记为「用户已验收（2026-11-29）」。
+- 验证：前端 `vitest`（83 个文件、1058 项通过）、`tsc --noEmit`（通过）、`npm run build`（成功）；Python `tests.test_desktop_app`（14 项通过）。已在分支 `docs/p1-p2-accepted-and-docs-sync` 上提交，未合并未推送。

@@ -478,7 +478,7 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     panelEditNote: '为每个角度选择工具、模型和思考强度。三个角度本身不变。',
     panelSameModel: '几位专家用的是同一个模型。请至少给其中一位换一个模型，否则无法开始。',
     panelReset: '恢复推荐的专家',
-    panelPerspectives: { 'UX & Copy': '体验与文案', 'Visual & Structure': '视觉与结构', 'Source & Safety': '来源与安全' } as Record<string, string>,
+    panelPerspectives: { 'UX & Copy': '体验与文案', 'Visual & Structure': '视觉与结构', 'Source & Safety': '事实与严谨性' } as Record<string, string>,
     substitutions: '供应方替换',
     previousTeam: '已保留原团队',
     sizeChanged: '项目规模已变化',

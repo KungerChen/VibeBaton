@@ -29,17 +29,17 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261127-m3-accepted | 2026-11-27 | 用户确认 M3 验收通过；立项前核实假设 1、5、7 | [LOG.md](LOG.md#20261127-m3-accepted) | M3 已验收
 20261127-rfc-studio-workbench-p1 | 2026-11-27 | 新 RFC 立项：Studio Workbench Phase 1 + 小任务精简流程；Guided 2.0 RFC 归档 | [LOG.md](LOG.md#20261127-rfc-studio-workbench-p1) | RFC 已立项，未施工
 20261127-rfc-roadmap-section | 2026-11-27 | 现行 RFC 末尾加后续各期路线图（仅信息，不进本期范围） | [LOG.md](LOG.md#20261127-rfc-roadmap-section) | 已写入
-20261127-p1-m1-lean-flow | 2026-11-27 | Phase 1 里程碑 1：小任务精简流程（跳过规划、一做一审）、单次运行开关、推荐里的流程字段；真实规划模型未把路线图拆进计划 | [LOG.md](LOG.md#20261127-p1-m1-lean-flow) | 已自测并交付，待用户验收
-20261127-p1-m2-one-launch-path | 2026-11-27 | Phase 1 里程碑 2：蓝图"粘贴 RFC"快车道、发车卡内确认（团队、模式、流程、项目预算）、精简流程开关；删除 StartRunModal，三处入口统一进工作台；浏览器走通旅程 2（超时重试只得到一个运行） | [LOG.md](LOG.md#20261127-p1-m2-one-launch-path) | 已自测并交付，待用户验收
-20261127-p1-m3-three-act-shell | 2026-11-27 | Phase 1 里程碑 3：默认进工作台、阶段轨只编号蓝图/施工/验收、setup 降为就绪胶囊（缺什么才展开向导，只拦发车不改阶段）；验收页合并结果与验证结果分开、空门禁显示"无门禁记录"；费用显示"未上报"并给出覆盖率 | [LOG.md](LOG.md#20261127-p1-m3-three-act-shell) | 已自测并交付，待用户验收
-20261127-windows-posix-gate-fix | 2026-11-27 | Windows 下 POSIX 门禁命令改由 Git Bash 执行、修复 GBK 输出解码乱码，并约束头脑风暴/规划提示词只生成跨平台验证命令 | [LOG.md](LOG.md#20261127-windows-posix-gate-fix) | 已自测通过
-20261127-p1-wrapup | 2026-11-27 | Phase 1 收尾：八条验收标准逐条证据；最终外壳上重走旅程 2（零点击到蓝图、超时重试只得到一个运行）；README 与教程按现状更新；假设 7 成立 | [LOG.md](LOG.md#20261127-p1-wrapup) | Phase 1 已交付，待用户验收
-20261127-p2-prep-artifact-key | 2026-11-27 | Phase 2 准备：`role_invoked` 事件补 `artifact_key`（纯增量）；方案书假设 1 补上后成立（三处边界），假设 2 在遥测里不成立、可由事件推出，只影响 Phase 3 | [LOG.md](LOG.md#20261127-p2-prep-artifact-key) | 已自测并交付
-20261127-rfc-studio-workbench-p2 | 2026-11-27 | 新 RFC 立项：Studio Workbench Phase 2（运行存储、只读接力图、情境抽屉与底坞、LiveRunPanel 字段迁移、交接卡、证据矩阵三态）；Phase 1 RFC 归档；与方案书的差异：门禁回执事件、三个只读接口、字面引用规则 | [LOG.md](LOG.md#20261127-rfc-studio-workbench-p2) | RFC 已立项，未施工
-20261127-p2-m1-run-store | 2026-11-27 | Phase 2 里程碑 1：运行存储（一条事件流、显式跟随最新运行、运行控制）；四处门禁留 `gate_receipt` 回执；证据模块与三个只读接口（交接、交接物、证据表三态）；浏览器确认工作台与专业界面同一运行、只开一条流 | [LOG.md](LOG.md#20261127-p2-m1-run-store) | 已自测并交付，待用户验收
-20261127-p2-m2-relay-drawer | 2026-11-27 | Phase 2 里程碑 2：施工阶段的只读接力图（有记录的交接实线、仅按计划的虚线）、情境抽屉（决策 > 选中 > 总览，技术细节按面板类型记忆）、交接卡（逐项记录值或"未知"）；浏览器实测含失败与通过的门禁回执 | [LOG.md](LOG.md#20261127-p2-m2-relay-drawer) | 已自测并交付，待用户验收
-20261128-p2-m3-dock-migration | 2026-11-28 | Phase 2 里程碑 3：底坞（时间线写明最近 200 条、终端、门禁）；`LiveRunPanel` 字段迁入运行总览、任务面板和底坞并有清单测试；运行级决策进抽屉、按钮写明运行短 ID；查看旧运行不被别的运行带走、可回到当前运行 | [LOG.md](LOG.md#20261128-p2-m3-dock-migration) | 已自测并交付，待用户验收
-20261128-p2-m4-evidence-matrix | 2026-11-28 | Phase 2 里程碑 4 与收尾：验收页证据矩阵（三态，只有退出码为 0 的门禁回执算通过，另列运行级回执）；旅程 1 与旅程 4 的对象绑定部分在浏览器走通；十条验收标准逐条证据；README 与教程按现状更新 | [LOG.md](LOG.md#20261128-p2-m4-evidence-matrix) | Phase 2 已交付，待用户验收
+20261127-p1-m1-lean-flow | 2026-11-27 | Phase 1 里程碑 1：小任务精简流程（跳过规划、一做一审）、单次运行开关、推荐里的流程字段；真实规划模型未把路线图拆进计划 | [LOG.md](LOG.md#20261127-p1-m1-lean-flow) | 用户已验收（2026-11-29）
+20261127-p1-m2-one-launch-path | 2026-11-27 | Phase 1 里程碑 2：蓝图"粘贴 RFC"快车道、发车卡内确认（团队、模式、流程、项目预算）、精简流程开关；删除 StartRunModal，三处入口统一进工作台；浏览器走通旅程 2（超时重试只得到一个运行） | [LOG.md](LOG.md#20261127-p1-m2-one-launch-path) | 用户已验收（2026-11-29）
+20261127-p1-m3-three-act-shell | 2026-11-27 | Phase 1 里程碑 3：默认进工作台、阶段轨只编号蓝图/施工/验收、setup 降为就绪胶囊（缺什么才展开向导，只拦发车不改阶段）；验收页合并结果与验证结果分开、空门禁显示"无门禁记录"；费用显示"未上报"并给出覆盖率 | [LOG.md](LOG.md#20261127-p1-m3-three-act-shell) | 用户已验收（2026-11-29）
+20261127-windows-posix-gate-fix | 2026-11-27 | Windows 下 POSIX 门禁命令改由 Git Bash 执行、修复 GBK 输出解码乱码，并约束头脑风暴/规划提示词只生成跨平台验证命令 | [LOG.md](LOG.md#20261127-windows-posix-gate-fix) | 用户已验收（2026-11-29）
+20261127-p1-wrapup | 2026-11-27 | Phase 1 收尾：八条验收标准逐条证据；最终外壳上重走旅程 2（零点击到蓝图、超时重试只得到一个运行）；README 与教程按现状更新；假设 7 成立 | [LOG.md](LOG.md#20261127-p1-wrapup) | Phase 1 用户已验收（2026-11-29）
+20261127-p2-prep-artifact-key | 2026-11-27 | Phase 2 准备：`role_invoked` 事件补 `artifact_key`（纯增量）；方案书假设 1 补上后成立（三处边界），假设 2 在遥测里不成立、可由事件推出，只影响 Phase 3 | [LOG.md](LOG.md#20261127-p2-prep-artifact-key) | 用户已验收（2026-11-29）
+20261127-rfc-studio-workbench-p2 | 2026-11-27 | 新 RFC 立项：Studio Workbench Phase 2（运行存储、只读接力图、情境抽屉与底坞、LiveRunPanel 字段迁移、交接卡、证据矩阵三态）；Phase 1 RFC 归档；与方案书的差异：门禁回执事件、三个只读接口、字面引用规则 | [LOG.md](LOG.md#20261127-rfc-studio-workbench-p2) | RFC 已验收
+20261127-p2-m1-run-store | 2026-11-27 | Phase 2 里程碑 1：运行存储（一条事件流、显式跟随最新运行、运行控制）；四处门禁留 `gate_receipt` 回执；证据模块与三个只读接口（交接、交接物、证据表三态）；浏览器确认工作台与专业界面同一运行、只开一条流 | [LOG.md](LOG.md#20261127-p2-m1-run-store) | 用户已验收（2026-11-29）
+20261127-p2-m2-relay-drawer | 2026-11-27 | Phase 2 里程碑 2：施工阶段的只读接力图（有记录的交接实线、仅按计划的虚线）、情境抽屉（决策 > 选中 > 总览，技术细节按面板类型记忆）、交接卡（逐项记录值或"未知"）；浏览器实测含失败与通过的门禁回执 | [LOG.md](LOG.md#20261127-p2-m2-relay-drawer) | 用户已验收（2026-11-29）
+20261128-p2-m3-dock-migration | 2026-11-28 | Phase 2 里程碑 3：底坞（时间线写明最近 200 条、终端、门禁）；`LiveRunPanel` 字段迁入运行总览、任务面板和底坞并有清单测试；运行级决策进抽屉、按钮写明运行短 ID；查看旧运行不被别的运行带走、可回到当前运行 | [LOG.md](LOG.md#20261128-p2-m3-dock-migration) | 用户已验收（2026-11-29）
+20261128-p2-m4-evidence-matrix | 2026-11-28 | Phase 2 里程碑 4 与收尾：验收页证据矩阵（三态，只有退出码为 0 的门禁回执算通过，另列运行级回执）；旅程 1 与旅程 4 的对象绑定部分在浏览器走通；十条验收标准逐条证据；README 与教程按现状更新 | [LOG.md](LOG.md#20261128-p2-m4-evidence-matrix) | Phase 2 用户已验收（2026-11-29）
 20261128-engine-decision-pause-stop | 2026-11-28 | 修复三处引擎问题：批准等待中的任务后它会重跑而不是再次等待；继续和批准先等前一个执行者退出（最多 10 秒）；暂停后执行者离开时任务回到待执行，已暂停的运行可以停止。仅在分支上提交 | [LOG.md](LOG.md#20261128-engine-decision-pause-stop) | 已自测，未合并未推送，待用户验收
 20261128-engine-fix-delivery | 2026-11-28 | 交付引擎修复：用户同意后把 `fix/engine-decision-pause-stop` 快进合并到 `main`，`dev` 同步，推送；没有新的代码改动 | [LOG.md](LOG.md#20261128-engine-fix-delivery) | 已合并并推送，待用户验收
 20261128-cli-mcp-executor-exit-wait | 2026-11-28 | CLI 的 `baton resolve` 与 MCP 的 `baton_resolve`、`baton_control` 在批准和继续前先等前一个执行者退出（最多 10 秒），等不到就拒绝。仅在分支上提交 | [LOG.md](LOG.md#20261128-cli-mcp-executor-exit-wait) | 已自测，未合并未推送，待用户验收
@@ -59,3 +59,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261128-panel-custom-team | 2026-11-28 | 专家小组可由用户为本次运行自选：三个固定角度各自改工具、模型和思考强度，三位全是同一个模型时不能开始；服务端重新校验并把名单记进运行记录，修订轮沿用。仅在分支 `feat/panel-custom-team` 上提交 | [LOG.md](LOG.md#20261128-panel-custom-team) | 已自测，未合并未推送，待用户验收
 20261128-panel-custom-team-delivery | 2026-11-28 | 用户同意后把 `feat/panel-custom-team`（自选专家小组）快进合并到本地 `main`，`dev` 同步，更新运行副本；没有新的代码改动 | [LOG.md](LOG.md#20261128-panel-custom-team-delivery) | 已本地合并，未推送，待用户验收
 20261128-node-cost-and-custom-team-push | 2026-11-28 | 用户同意后把本地 `main`、`dev`（节点成本与签收摘要、自选专家小组）和两个回退标签推送到远端；没有代码改动 | [LOG.md](LOG.md#20261128-node-cost-and-custom-team-push) | 已推送，待用户验收
+
+20261129-p1-p2-accepted-and-docs-sync | 2026-11-29 | 用户确认 Phase 1 与 Phase 2 验收通过并拍板 Phase 3 前置决策（证据矩阵「模型提议 + 人确认」、命令行自动组队开关默认开、核实假设 3 与 4）；专家中文名改为「事实与严谨性」，同步更新 README、教程与方案书标准 3。仅在分支上提交 | [LOG.md](LOG.md#20261129-p1-p2-accepted-and-docs-sync) | 已自测，未合并未推送

@@ -263,7 +263,7 @@ model = "gpt-6.2-sol@max"
 fallback = [{ provider = "claude_sub", model = "opus@high" }]
 ```
 
-> 未配置 `[panel]` 时，`--mode panel` 会根据当前 `[providers]` 自动推导三位专家（UX / Visual / Safety）和合成器；`max_concurrency` 控制同时审查的专家数，单个专家失败会被跳过，全部失败或合成失败才会让本次运行失败。
+> 在 Studio 引导模式中，勾选「专家小组」后会按本机就绪供应方与每日 Arena 榜单自动组队（可用不同型号不足 2 个时禁用），也支持在发车前按三个固定角度（体验与文案、视觉与结构、事实与严谨性）自选每位专家。命令行 `--mode panel` 优先读取 `baton.toml` 中的 `[panel]`；未配置 `[panel]` 时会根据当前 `[providers]` 自动推导三位专家与合成器。`max_concurrency` 控制同时审查的专家数，单个专家失败会被跳过，全部失败或合成失败才会让本次运行失败。
 
 ### 2. 启动会诊运行
 

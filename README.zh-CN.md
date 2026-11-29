@@ -67,8 +67,8 @@ flowchart LR
 当任务是开放式评审而非单一既定规格时，先由 `00_PANEL` 开场：只读专家并行审阅 RFC，Synthesizer 将各路报告合并为一份 master spec，再交给 `01_PLAN` 据此规划。专家全程不修改工作树，所有改动仍要经过下游门禁。
 
 - **运行方式：** `baton run --repo . --rfc .baton/00_RFC.md --mode panel`（REST 侧传 `mode: "panel"`）；各专家转录与 master spec 落在 `.baton/runs/<run_id>/panel/` 下。
-- **体验预设：** `specialist_panel` 是配方广场第 8 套预设——三位专家（UX 与文案、视觉与结构、源码与安全）接入 Synthesizer，随后是隔离工人、机械门禁、AI 审校与人类签核。
-- **默认档位成本均衡：** 思考与审校使用中高端模型，合成与批量执行使用 `eco` 档模型；将 `[policies].budget_profile` 设为 `"max_quality"` 即可整体向旗舰升档。会诊阵容在 `[panel]` / `[[panel.members]]` 中配置（见 [baton.example.toml](baton.example.toml)）。
+- **体验预设：** `specialist_panel` 是配方广场第 8 套预设——三位专家（体验与文案、视觉与结构、事实与严谨性）接入 Synthesizer，随后是隔离工人、机械门禁、AI 审校与人类签核。
+- **自动组队与按次自选：** 在引导模式中，VibeBaton 会根据本机就绪的供应方和每日同步的 Arena 榜单自动为三个角度选出不同家族的模型（可用不同型号不足 2 个时禁用专家小组），并支持在发车前为本次运行自选每位专家的工具、型号与思考强度。命令行 `--mode panel` 或固定阵容可在 `[panel]` / `[[panel.members]]` 中配置（见 [baton.example.toml](baton.example.toml)）；默认档位思考与审校使用中高端模型、合成与批量执行使用 `eco` 档，将 `[policies].budget_profile` 设为 `"max_quality"` 即可向旗舰升档。
 
 ## 引导模式与 CLI 注册表（v1.2.0）
 
