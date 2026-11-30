@@ -64,7 +64,7 @@ from .graph_engine import SCENARIOS, simulate_graph
 from .graph_schema import GraphValidationResult, WorkflowGraph, validate_graph
 from .mcp_server import _spawn_detached_daemon
 from .notifier import AttentionEvent, AttentionNotifier
-from .report import compute_run_telemetry, derive_inbox, generate_battle_report
+from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report
 from .rfc_checker import check_rfc_readiness, extract_verification_commands, generate_structured_rfc
 from .schemas import CriterionBinding, PlanDAG, RunStatus
 from .workflow_recommend import (
@@ -118,6 +118,8 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/brainstorm/chat"), "_post_brainstorm_chat"),
     ("POST", re.compile(r"/api/brainstorm/confirm"), "_post_brainstorm_confirm"),
     ("GET", re.compile(r"/api/inbox"), "_get_inbox"),
+    ("GET", re.compile(r"/api/briefing"), "_get_briefing"),
+    ("POST", re.compile(r"/api/briefing/seen"), "_post_briefing_seen"),
     ("GET", re.compile(r"/api/runs"), "_get_runs"),
     ("GET", re.compile(r"/api/runs/latest"), "_get_latest_run"),
     ("GET", re.compile(r"/api/runs/stream"), "_get_run_stream"),
@@ -147,16 +149,24 @@ _TOML_STRING_KEY_LINE = re.compile(
 )
 _PROBE_TTL_SEC = 60.0
 _DISMISSED_ALERTS_LOCK = threading.Lock()
+_BRIEFING_CURSORS_LOCK = threading.Lock()
 _SESSION_LOCKS_LOCK = threading.Lock()
 _SESSION_LOCKS: dict[Path, threading.RLock] = {}
 _SESSION_RESET_EPOCHS: dict[Path, int] = {}
 _MAX_DISMISSED_ALERTS = 50
+_MAX_BRIEFING_WORKSPACES = 50
+_MAX_BRIEFING_RUNS = 50
 _RUN_PLAN_MAX_BYTES = 2 * 1024 * 1024
 
 
 def _dismissed_alerts_path(credentials_path: Path | None) -> Path:
     base = credentials.default_credentials_path(credentials_path)
     return base.parent / "dismissed_alerts.json"
+
+
+def _briefing_cursors_path(credentials_path: Path | None) -> Path:
+    base = credentials.default_credentials_path(credentials_path)
+    return base.parent / "briefing_cursors.json"
 
 
 def _model_catalog_cache_path(credentials_path: Path | None) -> Path:
@@ -491,6 +501,121 @@ def _record_dismissed_alert(path: Path, fingerprint: str, limit: int = _MAX_DISM
         finally:
             temp_path.unlink(missing_ok=True)
         return items
+
+
+def _read_briefing_cursors(path: Path) -> dict[str, dict[str, Any]]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, ValueError, RecursionError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+
+    def valid_at(value: object) -> bool:
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return False
+        try:
+            return math.isfinite(value) and value > 0
+        except (OverflowError, TypeError):
+            return False
+
+    cursors: dict[str, dict[str, Any]] = {}
+    for workspace, entry in raw.items():
+        if not isinstance(workspace, str) or not workspace or not isinstance(entry, dict):
+            continue
+        event_id = entry.get("event_id")
+        at = entry.get("at")
+        if type(event_id) is not int or event_id < 0 or not valid_at(at):
+            continue
+
+        raw_runs = entry.get("runs", {})
+        if not isinstance(raw_runs, dict):
+            raw_runs = {}
+        runs: dict[str, dict[str, Any]] = {}
+        for run_id, run_entry in raw_runs.items():
+            if not isinstance(run_id, str) or not run_id or not isinstance(run_entry, dict):
+                continue
+            run_event_id = run_entry.get("event_id")
+            run_at = run_entry.get("at")
+            if type(run_event_id) is not int or run_event_id < 0 or not valid_at(run_at):
+                continue
+            runs[run_id] = {"event_id": run_event_id, "at": float(run_at)}
+        cursors[workspace] = {"event_id": event_id, "at": float(at), "runs": runs}
+    return cursors
+
+
+def _record_briefing_seen(
+    path: Path,
+    workspace: str,
+    newest_event_id: int,
+    now: float,
+    *,
+    run_id: str | None = None,
+) -> dict[str, Any] | None:
+    with _BRIEFING_CURSORS_LOCK:
+        cursors = _read_briefing_cursors(path)
+        if run_id is None:
+            prev = cursors.get(workspace)
+            next_event_id = max(prev["event_id"], newest_event_id) if prev else newest_event_id
+            next_at = max(prev["at"], now) if prev else now
+            ahead_runs = (
+                {rid: r for rid, r in prev["runs"].items() if r["event_id"] > next_event_id}
+                if prev
+                else {}
+            )
+            entry = {"event_id": next_event_id, "at": float(next_at), "runs": ahead_runs}
+        else:
+            prev = cursors.get(workspace)
+            if prev is None:
+                return None
+            runs = dict(prev["runs"])
+            prev_run = runs.get(run_id)
+            run_event_id = max(
+                prev_run["event_id"] if prev_run else 0,
+                prev["event_id"],
+                newest_event_id,
+            )
+            run_at = max(prev_run["at"] if prev_run else 0.0, now)
+            runs[run_id] = {"event_id": run_event_id, "at": float(run_at)}
+
+            pruned_runs = {run_id: runs[run_id]}
+            remaining_runs = [
+                (candidate_id, candidate)
+                for candidate_id, candidate in runs.items()
+                if candidate_id != run_id and candidate["event_id"] > prev["event_id"]
+            ]
+            remaining_runs.sort(
+                key=lambda item: (item[1]["event_id"] > prev["event_id"], item[1]["at"]),
+                reverse=True,
+            )
+            for candidate_id, candidate in remaining_runs[: _MAX_BRIEFING_RUNS - 1]:
+                pruned_runs[candidate_id] = candidate
+            entry = {"event_id": prev["event_id"], "at": prev["at"], "runs": pruned_runs}
+
+        cursors[workspace] = entry
+        bounded_cursors = {workspace: entry}
+        other_workspaces = sorted(
+            ((key, value) for key, value in cursors.items() if key != workspace),
+            key=lambda item: item[1]["at"],
+            reverse=True,
+        )
+        for key, value in other_workspaces[: _MAX_BRIEFING_WORKSPACES - 1]:
+            bounded_cursors[key] = value
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp_file = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+        temp_path = Path(temp_file.name)
+        try:
+            with temp_file:
+                json.dump(bounded_cursors, temp_file, indent=2)
+                temp_file.write("\n")
+                temp_file.flush()
+                os.fsync(temp_file.fileno())
+            os.replace(temp_path, path)
+        finally:
+            temp_path.unlink(missing_ok=True)
+        return entry
+
 
 _STATIC_MIME_TYPES = {
     ".html": "text/html",
@@ -2387,6 +2512,58 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_inbox(self) -> None:
         self._send_json(200, derive_inbox(self.server.store))
+
+    def _get_briefing(self) -> None:
+        with self.server.config_lock:
+            repo_path = self.server.repo_path
+            store = self.server.store
+        workspace = str(repo_path.resolve())
+        cursors = _read_briefing_cursors(_briefing_cursors_path(self.server.credentials_path))
+        self._send_json(200, derive_briefing(store, cursors.get(workspace)))
+
+    def _post_briefing_seen(self) -> None:
+        payload = self._read_json_body(optional=True)
+        if set(payload) - {"run_id"}:
+            raise _BadRequest("Only run_id is accepted")
+
+        run_id: str | None = None
+        if "run_id" in payload:
+            raw_run_id = payload["run_id"]
+            if (
+                not isinstance(raw_run_id, str)
+                or not 1 <= len(raw_run_id.strip()) <= 256
+                or raw_run_id != raw_run_id.strip()
+            ):
+                raise _BadRequest("run_id must be a non-empty string")
+            run_id = raw_run_id
+
+        with self.server.config_lock:
+            repo_path = self.server.repo_path
+            store = self.server.store
+        if run_id is not None and store.get_run(run_id) is None:
+            self._send_run_not_found(run_id)
+            return
+
+        with store._connect() as conn:
+            newest_id = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0])
+        try:
+            entry = _record_briefing_seen(
+                _briefing_cursors_path(self.server.credentials_path),
+                str(repo_path.resolve()),
+                newest_id,
+                time.time(),
+                run_id=run_id,
+            )
+        except OSError:
+            self._send_json(500, {"error": "The reading position could not be saved"})
+            return
+        if entry is None:
+            self._send_json(409, {"error": "No earlier visit is recorded", "code": "NO_CURSOR"})
+            return
+        self._send_json(
+            200,
+            {"cursor": {"event_id": entry["event_id"], "at": entry["at"]}, "run_id": run_id},
+        )
 
     def _get_runs(self) -> None:
         store = self.server.store

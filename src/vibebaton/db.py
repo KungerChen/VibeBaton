@@ -6,6 +6,7 @@ import json
 import sqlite3
 import time
 import uuid
+from collections.abc import Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -931,3 +932,24 @@ class StateStore:
                     (run_id, limit),
                 ).fetchall()
             return [dict(r) for r in reversed(rows)]
+
+    def get_events_after(
+        self,
+        after_id: int,
+        run_ids: Sequence[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        if run_ids is not None and len(run_ids) == 0:
+            return []
+        with self._connect() as conn:
+            if run_ids is None:
+                rows = conn.execute(
+                    "SELECT * FROM events WHERE id > ? ORDER BY id ASC",
+                    (after_id,),
+                ).fetchall()
+            else:
+                placeholders = ", ".join("?" for _ in run_ids)
+                rows = conn.execute(
+                    f"SELECT * FROM events WHERE id > ? AND run_id IN ({placeholders}) ORDER BY id ASC",
+                    (after_id, *run_ids),
+                ).fetchall()
+            return [dict(r) for r in rows]

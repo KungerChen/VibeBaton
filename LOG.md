@@ -1584,3 +1584,22 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - `AGENTS.md`：现行 RFC 改为 Phase 6，历史设计加上 Phase 5 归档。
 - **验证情况**：已验证：写入后的 `.baton/00_RFC.md` 就绪检查评分 100，无缺失章节、无警告，取到四条验证命令，解析出 16 条验收标准；`tests.test_rfc_checker` 与 `tests.test_desktop_app` 通过。未验证：没有重跑全量测试（没有代码改动）；没有用真实规划模型做规划调用；工期未估。
 - **状态**：RFC 已立项，未施工，未提交。提交、合并、推送和开工都需用户另行同意。
+
+
+<a id="20261130-p6-m1-server-briefing"></a>
+### [20261130-p6-m1-server-briefing] Phase 6 里程碑 1：服务端阅读游标与确定性隔夜晨报摘要
+
+- **模型接力分工**：
+  - `L1 架构契约预检`：`claude_sub:claude-fable-5-2@medium`（只读核查全仓事件 `kind` 实际落库映射、单只读查询约束、`briefing_cursors.json` 键集合纯度与 HTTP 接口契约）
+  - `L3 批量执行（先红单测）`：`agy_sub:gemini-4-hydrogen@high`（产出 `tests/test_briefing_api.py` 共 14 项单测与 HTTP 集成测试，确认初始红灯 `failures=6, errors=8`）
+  - `L2 核心执行`：`codex_sub:gpt-5.6-sol@max`（因当前账号目录 `gpt-6.2-sol` 不可用按目录切换；实现 `db.py`、`report.py`、`web_server.py`）
+  - `L1 里程碑独立盲审`：`claude_sub:claude-opus-5-5@medium`（只读盲审结论 **PASS**，0 阻塞项；顺手合入全量标已读保留超前单运行游标与 `message` 字符串兜底两项非阻塞建议）
+  - `L0 核验与本地合入`：`gemini-4-carbon@medium`（执行 3 处关键不变量变异抽检与四道串行全量门禁后本地快进合入）
+- **改动要点与取舍记录**：
+  - **单只读查询辅助（`AC 2, 15`）**：`src/vibebaton/db.py` 新增唯一只读辅助方法 `StateStore.get_events_after(after_id, run_ids=None)`，按 `id ASC` 返回游标后全量事件（无 200 条上限），不改 SQLite 表结构与 `schemas.py`。
+  - **纯函数精确摘要（`AC 2, 3, 4, 5, 11, 12`）**：`src/vibebaton/report.py` 新增 `derive_briefing(store, cursor, limit=20, now=None)`，与 `derive_inbox` 共享最近运行窗口与待办项，将游标后每条事件精确归入 13 个互斥计数分组（含 `final_gate_approved` 计入 `run_completed`、`category == "failed"` 的 `human_attention_required` 计入 `run_failed`、`type(exit_code) is int` 严格布尔防呆门禁回执及未知/畸形事件归入 `other`），按时间升序截取前 20 条重要事件并附真实总数 `notable_total`，零模型调用、零费用/Token 字段。
+  - **用户级原子游标与双接口（`AC 1, 6, 7, 8`）**：`src/vibebaton/web_server.py` 在 `dismissed_alerts.json` 同目录维护 `briefing_cursors.json`（仅保存工作区路径、运行 ID、事件 ID 与时间戳，50×50 容量上限，临时文件 `fsync` + `os.replace` 原子落盘，缺失/损坏文件按无游标返回 `200`）；新增 `GET /api/briefing` 与 `POST /api/briefing/seen`（服务端自行读取 `MAX(id)`，拒绝浏览器传入 `event_id`/`at`，支持空请求体 `sendBeacon` 离开记录与单运行/全量已读且游标永不回退，零事件写入、零运行改动）。
+- **验证与交付**：
+  - 变异抽检：`report.py`（门禁回执 `bool` 类型守卫旁路、200 条截断篡改）与 `web_server.py`（放行客户端 `event_id` 参数）三处变异均触发 `tests.test_briefing_api` 红灯（`exit=1`）。
+  - 四道串行全量门禁：`git diff HEAD --stat -- src/vibebaton/schemas.py web/package-lock.json` 为空；`python -m unittest discover -s tests`（1,185 passed, 6 skipped）；`npm --prefix web test`（98 files / 1,205 passed）；`npm --prefix web run typecheck`（0 errors）；`npm --prefix web run build`（通过）。
+  - 交付：回退标签 `pre-p6-m1-20261130` 指向 `2eddfda`；提交分支 `feat/p6-m1-server-briefing` 并快进更新本地 `main` 与 `dev`，暂不推送远端。

@@ -745,6 +745,177 @@ def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None
     return {"window": limit, "items": items}
 
 
+def derive_briefing(
+    store: StateStore,
+    cursor: dict[str, Any] | None,
+    *,
+    limit: int = 20,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Derive an exact event digest for the recent-runs window after a reading cursor."""
+    if cursor is None:
+        return {"window": limit, "cursor": None, "has_attention": False, "runs": []}
+
+    ws_event_id = int(cursor["event_id"])
+    ws_at = float(cursor["at"])
+    cursor_runs = cursor.get("runs")
+    raw_runs_map = cursor_runs if isinstance(cursor_runs, dict) else {}
+
+    recent_runs = store.list_runs(limit=limit)
+    run_ids = [str(run["id"]) for run in recent_runs]
+    all_events = store.get_events_after(ws_event_id, run_ids=run_ids)
+    events_by_run: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for event in all_events:
+        events_by_run[str(event["run_id"])].append(event)
+
+    inbox_items = derive_inbox(store, limit=limit, now=now)["items"]
+    inbox_by_run: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for item in inbox_items:
+        inbox_by_run[str(item["run_id"])].append(item)
+
+    runs: list[dict[str, Any]] = []
+    for run in recent_runs:
+        run_id = str(run["id"])
+        run_cursor = raw_runs_map.get(run_id)
+        if isinstance(run_cursor, dict) and int(run_cursor["event_id"]) > ws_event_id:
+            since = {
+                "event_id": int(run_cursor["event_id"]),
+                "at": float(run_cursor["at"]),
+            }
+        else:
+            since = {"event_id": ws_event_id, "at": ws_at}
+
+        events = [event for event in events_by_run.get(run_id, []) if int(event["id"]) > since["event_id"]]
+        if not events:
+            continue
+
+        counts = {
+            "run_completed": 0,
+            "run_failed": 0,
+            "run_paused": 0,
+            "run_resumed": 0,
+            "milestones_passed": 0,
+            "milestones_rejected": 0,
+            "tasks_passed": 0,
+            "tasks_failed": 0,
+            "tasks_escalated": 0,
+            "gate_passed": 0,
+            "gate_failed": 0,
+            "decisions_resolved": 0,
+            "other": 0,
+        }
+        all_notables: list[dict[str, Any]] = []
+        for event in events:
+            kind = str(event["kind"])
+            payload = _parse_json_payload(event.get("payload_json"))
+            notable_type: str | None = None
+            notable_exit_code: int | None = None
+
+            if kind in ("run_completed", "final_gate_approved"):
+                counts["run_completed"] += 1
+                notable_type = "run_completed"
+            elif kind == "run_failed" or (
+                kind == "human_attention_required" and payload.get("category") == "failed"
+            ):
+                counts["run_failed"] += 1
+                notable_type = "run_failed"
+            elif kind == "run_paused":
+                counts["run_paused"] += 1
+                notable_type = "run_paused"
+            elif kind == "run_resumed":
+                counts["run_resumed"] += 1
+            elif kind == "milestone_passed":
+                counts["milestones_passed"] += 1
+            elif kind == "milestone_rejected":
+                counts["milestones_rejected"] += 1
+                notable_type = "milestone_rejected"
+            elif kind == "task_passed":
+                counts["tasks_passed"] += 1
+            elif kind == "task_failed":
+                counts["tasks_failed"] += 1
+                notable_type = "task_failed"
+            elif kind in ("task_escalated", "manual_escalation"):
+                counts["tasks_escalated"] += 1
+                notable_type = "task_escalated"
+            elif kind == "gate_receipt" and type(payload.get("exit_code")) is int:
+                exit_code = payload["exit_code"]
+                if exit_code == 0:
+                    counts["gate_passed"] += 1
+                else:
+                    counts["gate_failed"] += 1
+                    notable_type = "gate_failed"
+                    notable_exit_code = exit_code
+            elif kind in (
+                "human_decision",
+                "human_resolved",
+                "final_gate_rolled_back",
+                "revision_requested",
+                "criterion_binding_confirmed",
+                "lineage_rolled_back",
+            ):
+                counts["decisions_resolved"] += 1
+            else:
+                counts["other"] += 1
+
+            if notable_type is not None:
+                all_notables.append(
+                    {
+                        "event_id": int(event["id"]),
+                        "type": notable_type,
+                        "kind": kind,
+                        "created_at": float(event["created_at"]),
+                        "milestone_id": event.get("milestone_id"),
+                        "task_id": event.get("task_id"),
+                        "message": str(event.get("message") or ""),
+                        "exit_code": notable_exit_code,
+                    }
+                )
+
+        waiting = inbox_by_run.get(run_id, [])
+        status_str = str(run["status"])
+        has_failure = status_str.upper() == "FAILED" or (
+            counts["run_failed"]
+            + counts["milestones_rejected"]
+            + counts["tasks_failed"]
+            + counts["gate_failed"]
+        ) > 0
+        has_waiting = len(waiting) > 0
+        if waiting:
+            target_stage = waiting[0]["target"]["stage"]
+        elif status_str.upper() in ("READY_FOR_FINAL_GATE", "COMPLETED"):
+            target_stage = "signoff"
+        else:
+            target_stage = "build"
+
+        runs.append(
+            {
+                "run_id": run_id,
+                "status": status_str,
+                "since": since,
+                "event_count": len(events),
+                "first_event_id": int(events[0]["id"]),
+                "last_event_id": int(events[-1]["id"]),
+                "first_event_at": float(events[0]["created_at"]),
+                "last_event_at": float(events[-1]["created_at"]),
+                "counts": counts,
+                "notable_total": len(all_notables),
+                "notable": all_notables[:20],
+                "waiting": waiting,
+                "has_failure": has_failure,
+                "has_waiting": has_waiting,
+                "target": {"stage": target_stage},
+            }
+        )
+
+    runs.sort(key=lambda run: (not (run["has_failure"] or run["has_waiting"]), -run["last_event_id"]))
+    return {
+        "window": limit,
+        "cursor": {"event_id": ws_event_id, "at": ws_at},
+        "has_attention": any(run["notable_total"] > 0 or run["has_waiting"] for run in runs),
+        "runs": runs,
+    }
+
+
 def _escape_cell(value: str) -> str:
     return " ".join(str(value).splitlines()).replace("|", r"\|")
 
