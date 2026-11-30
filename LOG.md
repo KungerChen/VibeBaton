@@ -1659,3 +1659,37 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 ### [20261130-p6-delivery-push] 交付 Studio Workbench Phase 6：用户确认后推送 `main`、`dev` 与回退标签
 
 - **执行动作**：经用户确认，将本地已合入的 Studio Workbench Phase 6 全部提交（里程碑 1–3 代码、真浏览器放行走查与无模型文本加固、双语文档与方案书假设 6 同步及施工日志）从本地 `main`、`dev` 及三个阶段回退标签（`pre-p6-m1-20261130`、`pre-p6-m2-20261130`、`pre-p6-m3-20261130`）一并推送至远端 `origin`；本条无代码改动。
+
+
+<a id="20261130-rfc-studio-workbench-p7-draft"></a>
+### [20261130-rfc-studio-workbench-p7-draft] 起草 Studio Workbench Phase 7 RFC 草稿：硬指标熔断
+
+- **目的**：用户告知 Phase 6 已完成并推送（`main` = `origin/main` = `9736537`，已核对），要求起草下一份 RFC。按路线图下一项是硬指标熔断。草稿在 `docs/RFC_STUDIO_WORKBENCH_P7_DRAFT.md`，**尚未换代**：`.baton/00_RFC.md` 仍是 Phase 6，`AGENTS.md` 未动。用户本轮只说 Phase 6 已完成推送，没有明说验收通过；换代前需确认。
+- **前置条件核实（路线图要求「核实计量来源和引擎的实际停止行为」，只读核对）**：
+  - 轮次：`role_invoked` 事件逐次落盘，`report.compute_run_telemetry` 的 `total_calls` 即其计数，精确。
+  - 费用：`engine.py` 只在调用结果带 `cost_usd` 时写进 `role_completed` 的 payload；遥测另有 `reported_calls` 区分上报与未上报。只能对已上报部分设上限。
+  - 时长：遥测的 `elapsed_sec` 是从创建到现在的墙上时间，包含暂停、等人和冷却，不适合作上限。精确可得的是 `role_completed` 里上报的 `duration_sec` 之和（模型工作时间）。
+  - 停止行为：暂停是把运行状态置为 `PAUSED`（`web_server.py` 的 pause 动作），引擎在 16 处检查点经 `_stop_if_paused` 退出；非重新规划的暂停会取消在飞的任务协程。恢复经 `store.resume_run`，拒绝终态、正在停止或仍有执行者的运行。单次调用另有停滞与硬超时（默认 300 秒与 1800 秒），超时会杀进程树。
+  - 现有配置里没有任何运行级上限；`budget_profile` 只是 eco / balanced / max_quality 三档。
+- **决策与原因**：
+  - 三个上限分别是调用次数、模型工作时间、已上报费用。「时长」取模型工作时间而不是墙上时间。原因：墙上时间含等人时间，过夜等待会误触发；模型工作时间有逐次落盘的来源。放弃的方案：墙上时间或定点截止，列入 Non-Goals。
+  - 上限是项目默认，放在 `baton.toml` 新增的可选 `[limits]` 表；缺省或 0 表示不设限，默认行为与今天完全一致。这是对 `baton.toml` 格式的一次纯增量扩展，需用户知情。不做单次运行覆盖，与此前「预算只做项目默认」的决定一致。
+  - 熔断在引擎派发每次模型调用之前检查，触发后走现有暂停路径，不新增运行状态，只新增两种事件（生效上限、触及上限）。原因：硬性约束不改阶段枚举和表结构；放在引擎里才能同时管住 Studio、CLI 和 MCP 发起的运行。
+  - 调用次数上限保证不超；时间与费用只在调用完成时才知道，所以可能超出在飞调用上报的那部分，RFC 里如实写明。
+  - 触限后只能由人恢复；一次恢复再给同样大小的一份额度，从该次恢复起重新计数，基线由事件推导。原因：不引入单次运行配置也能继续，且各处读数一致。放弃的方案：自动恢复、自动中止、到额降级到更便宜的模型。
+  - 触限暂停用琥珀色（等人处理），不用红色，不显示为失败。
+- **验证情况**：已验证：`rfc_checker.check_rfc_readiness` 评分 100，无缺失章节、无警告；`extract_verification_commands` 取到四条命令；`evidence.acceptance_criteria` 解析出 17 条。未验证：没有用真实规划模型做规划调用；暂停时在飞调用的子进程是否确实被终止，只读了协程取消的代码，没有实测；各家模型 CLI 实际上报 `duration_sec` 与 `cost_usd` 的比例没有统计；引擎是否每次恢复都会重新读配置没有核对，草稿把「恢复时读取上限」写成了要求；工期未估。
+- **提交**：未提交。
+
+
+<a id="20261130-rfc-studio-workbench-p7"></a>
+### [20261130-rfc-studio-workbench-p7] 用户确认 Phase 6 验收通过；新 RFC 立项：Studio Workbench Phase 7（硬指标熔断）；Phase 6 RFC 归档
+
+- **目的**：我在上一轮问的是「Phase 6 验收通过、草稿确认后换代吗」，用户回复「确认并换代」。据此记为 Phase 6 验收通过（只有总体结论，逐条证据见 `20261130-p6-m3-walkthroughs-and-docs`），并把硬指标熔断的 RFC 立为现行 RFC。草稿里的四个取舍（时长取模型工作时间、上限写进 `baton.toml` 新增的可选 `[limits]` 表且只做项目默认、触限后只能由人恢复且每次恢复再给一份额度、时间与费用可能超出在飞调用上报的部分）用户未提异议，按草稿立项。
+- **改动文件**：
+  - `.baton/00_RFC.md`：换成《VibeBaton Studio Workbench, Phase 7: Hard-Limit Circuit Breaker》，内容与草稿一致，换行统一为 CRLF。
+  - `docs/RFC_STUDIO_WORKBENCH_P6.md`（新）：Phase 6 RFC 原样归档，开头加一行归档说明，其余与换代前工作区里的文件逐字节相同。
+  - `docs/RFC_STUDIO_WORKBENCH_P7_DRAFT.md`：已删除（从未提交）。
+  - `AGENTS.md`：现行 RFC 改为 Phase 7，历史设计加上 Phase 6 归档。
+- **验证情况**：已验证：写入后的 `.baton/00_RFC.md` 就绪检查评分 100，无缺失章节、无警告，取到四条验证命令，解析出 17 条验收标准；`tests.test_rfc_checker` 与 `tests.test_desktop_app` 通过。未验证：没有重跑全量测试（没有代码改动）；没有用真实规划模型做规划调用；起草时列出的几项未核实前提（暂停时在飞进程是否终止、各家 CLI 上报时长与费用的比例、恢复时是否重读配置）仍未核实，留给施工；工期未估。
+- **状态**：RFC 已立项，未施工，未提交。提交、合并、推送和开工都需用户另行同意。
