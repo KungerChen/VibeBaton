@@ -1430,3 +1430,9 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - `AC 4–7, 14`：`tests/test_notifications_test_api.py`（9 项）+ `movedControlsInventory.test.ts`（23 项）+ `D:\Projects\VibeBaton-evidence\phase4\m2\`（6 张截图）。
   - `AC 8–11`：`termLens.test.ts`（14 项）+ `termIntegration.test.ts`（3 项）+ `D:\Projects\VibeBaton-evidence\phase4\m3\`（4 张截图）。
   - `AC 12, 13, 15`：`m4_keyboard.mjs`（4 张纯键盘焦点截图，含对话框术语卡片与术语表搜索框双重 `Escape` 实测）+ `m4_touch_narrow.mjs`（8 张 `375px` 触屏双语浅深色截图，共 12 张截图存于 `D:\Projects\VibeBaton-evidence\phase4\m4\`）+ 四道串行门禁全绿（Python `1,171 passed, 6 skipped`；Vitest `97 files / 1,172 passed`；`tsc --noEmit` 0 错误；`vite build` 通过）。
+
+
+<a id="20261129-p4-delivery-push"></a>
+### [20261129-p4-delivery-push] 交付 Studio Workbench Phase 4：用户确认后推送 `main`、`dev` 与回退标签
+
+- **执行动作**：经用户确认，将本地已合入的 Studio Workbench Phase 4 全部提交（阶段 0 RFC 换代 + 里程碑 1–4 代码、走查修复、文档同步与施工日志）从本地 `main`、`dev` 及五个阶段回退标签（`pre-p4-rfc-20261129`、`pre-p4-m1-20261129`、`pre-p4-m2-20261129`、`pre-p4-m3-20261129`、`pre-p4-m4-20261129`）一并推送至远端 `origin`，并同步 `.bootstrap-runner`；本条无代码改动。
