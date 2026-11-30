@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import math
 import os
 import re
 import tomllib
@@ -166,6 +167,17 @@ class PanelSettings:
 
 
 @dataclass
+class LimitSettings:
+    max_invocations: int = 0
+    max_model_minutes: float = 0.0
+    max_reported_cost_usd: float = 0.0
+
+    @property
+    def has_any_limit(self) -> bool:
+        return self.max_invocations > 0 or self.max_model_minutes > 0 or self.max_reported_cost_usd > 0
+
+
+@dataclass
 class BatonConfig:
     daemon: DaemonSettings
     policies: PolicySettings
@@ -175,6 +187,7 @@ class BatonConfig:
     notifications: NotificationSettings = field(default_factory=NotificationSettings)
     pricing: PricingSettings = field(default_factory=PricingSettings)
     panel: PanelSettings = field(default_factory=PanelSettings)
+    limits: LimitSettings = field(default_factory=LimitSettings)
 
     def resolve_role_name(self, preferred: str, *fallbacks: str) -> str:
         """Return the first configured role in preference order."""
@@ -363,6 +376,52 @@ def _parse_panel(raw: object, providers: Mapping[str, ProviderConfig]) -> PanelS
     )
 
 
+def _parse_limits(raw: object) -> LimitSettings:
+    if raw is None:
+        return LimitSettings()
+    if not isinstance(raw, Mapping):
+        raise ValueError("Invalid limits. Expected a table.")
+
+    allowed_keys = {
+        "max_invocations",
+        "max_model_minutes",
+        "max_reported_cost_usd",
+    }
+    for key in raw:
+        if key not in allowed_keys:
+            raise ValueError(
+                f"Invalid limits.{key}: unknown limit key. Expected one of "
+                "max_invocations, max_model_minutes, max_reported_cost_usd."
+            )
+
+    max_invocations = raw.get("max_invocations", 0)
+    if type(max_invocations) is not int or max_invocations < 0:
+        raise ValueError(
+            f"Invalid limits.max_invocations {max_invocations!r}. Expected a whole number >= 0."
+        )
+
+    parsed_floats: dict[str, float] = {}
+    for key in ("max_model_minutes", "max_reported_cost_usd"):
+        value = raw.get(key, 0.0)
+        parsed_value: float | None = None
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            try:
+                parsed_value = float(value)
+            except (OverflowError, ValueError):
+                pass
+        if parsed_value is None or not math.isfinite(parsed_value) or parsed_value < 0.0:
+            raise ValueError(
+                f"Invalid limits.{key} {value!r}. Expected a finite number >= 0."
+            )
+        parsed_floats[key] = parsed_value
+
+    return LimitSettings(
+        max_invocations=max_invocations,
+        max_model_minutes=parsed_floats["max_model_minutes"],
+        max_reported_cost_usd=parsed_floats["max_reported_cost_usd"],
+    )
+
+
 def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> BatonConfig:
     d_raw = raw.get("daemon", {})
     daemon = DaemonSettings(
@@ -492,6 +551,7 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
         notifications=notifications,
         pricing=pricing,
         panel=_parse_panel(raw.get("panel"), providers),
+        limits=_parse_limits(raw.get("limits")),
     )
 
 

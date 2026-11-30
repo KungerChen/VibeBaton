@@ -123,6 +123,7 @@ class _RunAttention(TypedDict):
     milestone_id: str | None
     task_id: str | None
     created_at: float
+    limit: NotRequired[dict[str, Any]]
 
 
 _BLOCKING_RUN_STATUSES = {"WAITING_HUMAN", "READY_FOR_FINAL_GATE", "FAILED", "PAUSED"}
@@ -175,10 +176,36 @@ def _compute_run_attention(
 ) -> _RunAttention | None:
     if run_status in _BLOCKING_RUN_STATUSES:
         category = run_status.lower()
+        if run_status == "PAUSED":
+            limit_state = compute_run_limit_state(events)
+            limit_pause = limit_state["limit_pause"]
+            if limit_pause is not None:
+                return {
+                    "category": "paused",
+                    "severity": "warning",
+                    "title": "Run limit reached",
+                    "message": limit_pause["message"],
+                    "action_hint": (
+                        "Resume the run to grant one more allowance, or change the limit in Settings."
+                    ),
+                    "milestone_id": None,
+                    "task_id": None,
+                    "created_at": float(limit_pause["created_at"]),
+                    "limit": {
+                        "limit": limit_pause["limit"],
+                        "limit_value": limit_pause["limit_value"],
+                        "measured_value": limit_pause["measured_value"],
+                        "unit": limit_pause["unit"],
+                        "usage": limit_pause["usage"],
+                        "event_id": limit_pause["event_id"],
+                    },
+                }
         for event in reversed(events):
             if event["kind"] == "human_attention_required":
                 payload = _parse_json_payload(event.get("payload_json"))
                 if payload.get("category") == category:
+                    if run_status == "PAUSED" and "limit" in payload:
+                        continue
                     return _attention_from_event(category, event, payload)
                 # A prior cooldown or blocker can precede the current status transition.
                 break
@@ -252,6 +279,154 @@ def _parse_cost_usd(value: object) -> float | None:
     except OverflowError:
         return None
     return cost if math.isfinite(cost) else None
+
+
+def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Derive active run limits, metered usage, and limit-pause state from events."""
+    had_limits_event = False
+    latest_limits_raw: dict[str, Any] | None = None
+    limits_event_id = 0
+    baseline_event_id = 0
+    pending_limit_pause = False
+    last_limit_reached_event: dict[str, Any] | None = None
+    pause_superseded_after_limit = False
+
+    for event in events:
+        ev_id = int(event["id"])
+        kind = str(event.get("kind") or "")
+        if kind == "limit_reached":
+            pending_limit_pause = True
+            last_limit_reached_event = event
+            pause_superseded_after_limit = False
+        elif kind == "limits_in_force":
+            had_limits_event = True
+            limits_event_id = ev_id
+            payload = _parse_json_payload(event.get("payload_json"))
+
+            max_inv_raw = payload.get("max_invocations")
+            max_invocations = (
+                max_inv_raw if type(max_inv_raw) is int and max_inv_raw >= 0 else 0
+            )
+            parsed_float_limits: dict[str, float] = {}
+            for key in ("max_model_minutes", "max_reported_cost_usd"):
+                value = payload.get(key)
+                parsed = _parse_cost_usd(value)
+                parsed_float_limits[key] = parsed if parsed is not None and parsed >= 0.0 else 0.0
+            latest_limits_raw = {
+                "max_invocations": max_invocations,
+                "max_model_minutes": parsed_float_limits["max_model_minutes"],
+                "max_reported_cost_usd": parsed_float_limits["max_reported_cost_usd"],
+            }
+            if pending_limit_pause:
+                baseline_event_id = ev_id
+                pending_limit_pause = False
+                last_limit_reached_event = None
+                pause_superseded_after_limit = False
+        elif kind in ("run_paused", "run_resumed") and pending_limit_pause:
+            pause_superseded_after_limit = True
+
+    limits = (
+        latest_limits_raw
+        if latest_limits_raw is not None and any(value > 0 for value in latest_limits_raw.values())
+        else None
+    )
+
+    invocations = 0
+    raw_duration_sec = 0.0
+    raw_cost_usd = 0.0
+    unreported_cost_invocations = 0
+    for event in events:
+        if int(event["id"]) <= baseline_event_id:
+            continue
+        kind = str(event.get("kind") or "")
+        payload = _parse_json_payload(event.get("payload_json"))
+        if kind == "role_invoked":
+            invocations += 1
+        elif kind == "role_completed":
+            duration = payload.get("duration_sec")
+            if isinstance(duration, (int, float)) and not isinstance(duration, bool):
+                try:
+                    parsed_duration = float(duration)
+                except (OverflowError, ValueError):
+                    pass
+                else:
+                    if math.isfinite(parsed_duration):
+                        raw_duration_sec += max(0.0, parsed_duration)
+
+        if kind in ("role_completed", "panel_member_completed", "panel_synthesized"):
+            cost_val = _parse_cost_usd(payload.get("cost_usd"))
+            if cost_val is not None and cost_val >= 0.0:
+                raw_cost_usd += cost_val
+            else:
+                unreported_cost_invocations += 1
+
+    usage = {
+        "invocations": invocations,
+        "model_duration_sec": round(raw_duration_sec, 3),
+        "model_minutes": round(raw_duration_sec / 60.0, 4),
+        "reported_cost_usd": round(raw_cost_usd, 6),
+        "unreported_cost_invocations": unreported_cost_invocations,
+    }
+
+    reached: dict[str, Any] | None = None
+    if limits is not None:
+        if limits["max_invocations"] > 0 and invocations >= limits["max_invocations"]:
+            reached = {
+                "limit": "max_invocations",
+                "limit_value": limits["max_invocations"],
+                "measured_value": invocations,
+                "unit": "invocations",
+            }
+        elif (
+            limits["max_model_minutes"] > 0
+            and raw_duration_sec >= limits["max_model_minutes"] * 60.0
+        ):
+            reached = {
+                "limit": "max_model_minutes",
+                "limit_value": limits["max_model_minutes"],
+                "measured_value": usage["model_minutes"],
+                "unit": "minutes",
+            }
+        elif (
+            limits["max_reported_cost_usd"] > 0
+            and raw_cost_usd >= limits["max_reported_cost_usd"]
+        ):
+            reached = {
+                "limit": "max_reported_cost_usd",
+                "limit_value": limits["max_reported_cost_usd"],
+                "measured_value": usage["reported_cost_usd"],
+                "unit": "usd",
+            }
+
+    limit_pause: dict[str, Any] | None = None
+    if (
+        pending_limit_pause
+        and not pause_superseded_after_limit
+        and last_limit_reached_event is not None
+    ):
+        payload = _parse_json_payload(last_limit_reached_event.get("payload_json"))
+        limit_pause = {
+            "event_id": int(last_limit_reached_event["id"]),
+            "created_at": float(last_limit_reached_event["created_at"]),
+            "message": str(last_limit_reached_event.get("message") or ""),
+            "limit": payload.get("limit"),
+            "limit_value": payload.get("limit_value"),
+            "measured_value": payload.get("measured_value"),
+            "unit": payload.get("unit"),
+            "limits": payload.get("limits"),
+            "usage": payload.get("usage"),
+            "baseline_event_id": payload.get("baseline_event_id"),
+        }
+
+    return {
+        "had_limits_event": had_limits_event,
+        "limits": limits,
+        "limits_event_id": limits_event_id,
+        "baseline_event_id": baseline_event_id,
+        "usage": usage,
+        "reached": reached,
+        "limit_pause": limit_pause,
+    }
 
 
 def _record_billing(entry: dict[str, Any], billing: _BillingTelemetry, payload: dict[str, Any]) -> bool:
@@ -730,7 +905,7 @@ def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None
         created_at = float(
             attention.get("created_at") or attention.get("since") or run.get("updated_at") or run.get("created_at") or 0.0
         )
-        items.append({
+        item = {
             "id": f"{run_id}|{kind}|{milestone_id or ''}|{task_id or ''}",
             "run_id": run_id,
             "kind": kind,
@@ -739,7 +914,10 @@ def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None
             "message": attention.get("message", ""),
             "target": {"stage": stage, "milestone_id": milestone_id, "task_id": task_id},
             "created_at": created_at,
-        })
+        }
+        if isinstance(attention.get("limit"), dict):
+            item["limit"] = attention["limit"]
+        items.append(item)
 
     items.sort(key=lambda item: item["created_at"], reverse=True)
     return {"window": limit, "items": items}
@@ -822,6 +1000,9 @@ def derive_briefing(
             elif kind == "run_paused":
                 counts["run_paused"] += 1
                 notable_type = "run_paused"
+            elif kind == "limit_reached":
+                counts["run_paused"] += 1
+                notable_type = "limit_reached"
             elif kind == "run_resumed":
                 counts["run_resumed"] += 1
             elif kind == "milestone_passed":
@@ -863,18 +1044,24 @@ def derive_briefing(
                     notable_type == "milestone_rejected"
                     or actor_str not in ("engine", "human", "")
                 )
-                all_notables.append(
-                    {
-                        "event_id": int(event["id"]),
-                        "type": notable_type,
-                        "kind": kind,
-                        "created_at": float(event["created_at"]),
-                        "milestone_id": event.get("milestone_id"),
-                        "task_id": event.get("task_id"),
-                        "message": "" if is_model_authored else str(event.get("message") or ""),
-                        "exit_code": notable_exit_code,
+                notable = {
+                    "event_id": int(event["id"]),
+                    "type": notable_type,
+                    "kind": kind,
+                    "created_at": float(event["created_at"]),
+                    "milestone_id": event.get("milestone_id"),
+                    "task_id": event.get("task_id"),
+                    "message": "" if is_model_authored else str(event.get("message") or ""),
+                    "exit_code": notable_exit_code,
+                }
+                if notable_type == "limit_reached":
+                    notable["limit"] = {
+                        "limit": payload.get("limit"),
+                        "limit_value": payload.get("limit_value"),
+                        "measured_value": payload.get("measured_value"),
+                        "unit": payload.get("unit"),
                     }
-                )
+                all_notables.append(notable)
 
         waiting = inbox_by_run.get(run_id, [])
         status_str = str(run["status"])

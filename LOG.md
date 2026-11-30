@@ -1693,3 +1693,22 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - `AGENTS.md`：现行 RFC 改为 Phase 7，历史设计加上 Phase 6 归档。
 - **验证情况**：已验证：写入后的 `.baton/00_RFC.md` 就绪检查评分 100，无缺失章节、无警告，取到四条验证命令，解析出 17 条验收标准；`tests.test_rfc_checker` 与 `tests.test_desktop_app` 通过。未验证：没有重跑全量测试（没有代码改动）；没有用真实规划模型做规划调用；起草时列出的几项未核实前提（暂停时在飞进程是否终止、各家 CLI 上报时长与费用的比例、恢复时是否重读配置）仍未核实，留给施工；工期未估。
 - **状态**：RFC 已立项，未施工，未提交。提交、合并、推送和开工都需用户另行同意。
+
+
+<a id="20261130-p7-m1-metering-and-breaker"></a>
+### [20261130-p7-m1-metering-and-breaker] Phase 7 里程碑 1：配置 `[limits]` 校验、纯函数计量与引擎硬指标熔断器
+
+- **模型接力分工**：
+  - `L1 契约冻结`：`claude_sub:claude-fable-5-2@medium`（核定 `[limits]` 严格类型/未知键拒绝规则、`limits_in_force` 与 `limit_reached` 双事件契约、仅在 `limit_reached` 后恢复才推进基线的状态机，以及 `_invoke_role` 全部 6 类调用点的 `_LimitPause` 无损穿透边界）
+  - `L3 红灯先行测试`：`agy_sub:gemini-4-hydrogen@high`（产出 `tests/test_limit_circuit_breaker.py` 共 21 条契约用例，确认初始红灯 `failures=39, errors=7`）
+  - `L2 核心实现`：`codex_sub:gpt-5.6-sol@max`（实现 `config.py`、`report.py`、`engine.py`）
+  - `L1 里程碑独立盲审`：`claude_sub:claude-opus-5-5@medium`（只读盲审结论 **PASS**，0 阻塞项；采纳其非阻塞建议将 `_invoke_role` 提前退出严格限定在 `state["reached"] is not None` 分支，确保设限运行的 `stop-for-replan` 在途排空行为与原有一致）
+  - `L0 核验与本地合入`：`gemini-4-carbon@medium`（执行 3 处关键不变量变异抽检与门禁后本地快进合入）
+- **改动要点与设计记录**：
+  - **可选 `[limits]` 表与严格校验（`AC 1, 10`）**：`src/vibebaton/config.py` 新增 `LimitSettings`（`max_invocations: int = 0`、`max_model_minutes: float = 0.0`、`max_reported_cost_usd: float = 0.0` 及 `has_any_limit`）并挂载于 `BatonConfig.limits`；缺省或全 0 视为不设限，负数、`bool`、非数值、`NaN`/`inf`、浮点型 `max_invocations` 及未知键均抛出点名 `limits.<key>` 的 `ValueError`。
+  - **纯函数计量与待办/晨报联动（`AC 2, 3, 4, 6, 7, 13, 14`）**：`src/vibebaton/report.py` 新增纯函数 `compute_run_limit_state(events)`，仅依赖升序事件计算基线后 `invocations`（`role_invoked`）、`model_duration_sec` / `model_minutes`（已完成 `role_completed.duration_sec`，排除暂停/等人/冷却时间）、`reported_cost_usd` 与 `unreported_cost_invocations`（严格读取已上报 `cost_usd`，零价目表猜测）；基线仅在 `limit_reached` 之后的首次恢复（`limits_in_force`）时推进，人工暂停恢复不重置额度；`_compute_run_attention`、`derive_inbox` 与 `derive_briefing` 准确区分触限暂停与人工暂停（琥珀色 `warning`，`derive_briefing` 保持 13 项计数键不变并将 `limit_reached` 列入 `notable`）。
+  - **引擎派发前熔断（`AC 1, 2, 5, 7, 8, 9`）**：`src/vibebaton/engine.py` 在启动与每次恢复时强制热重载配置，按需记录 `limits_in_force`（从未设限时零新增事件）；在 `_invoke_role` 信号量内、`role_invoked` 落盘前无 `await` 同步比对，保证并发任务下调用次数上限绝不超出，触限时置 `PAUSED`、写单条 `limit_reached` 与单条待办提醒，经 `_LimitPause` 无损退出规划、任务、自愈、评审、里程碑修复与合并冲突解决路径，绝不将任务/里程碑/运行标为失败或自动恢复。
+- **验证与交付**：
+  - 变异抽检：`report.py`（`max_invocations` 改为 `>` 放行第 `N+1` 次调用）、`report.py`（人工恢复误推进基线）与 `engine.py`（未设限误写 `limits_in_force`）三处变异均被 `tests.test_limit_circuit_breaker` 红灯拦截（`exit=1`）。
+  - 门禁：`schemas.py`、SQLite 表结构、`cli.py`、`mcp_server.py` 与 `web/package-lock.json` 零改动；`tests.test_limit_circuit_breaker`、`tests.test_stdlib_only`、`tests.test_briefing_api`、`tests.test_allocation`、`tests.test_engine_lean_flow` 全绿。
+  - 交付：回退标签 `pre-p7-m1-20261130` 指向 `249f84b`；提交分支 `feat/p7-m1-metering-and-breaker` 并快进更新本地 `main` 与 `dev`，暂不推送远端。

@@ -53,6 +53,7 @@ from .git_ops import (
 )
 from .notifier import AttentionEvent, AttentionNotifier, ChannelResult, should_notify
 from .panel import STAGE_PANEL, build_default_panel_settings, panel_settings_from_plan, run_panel_phase
+from .report import compute_run_limit_state
 from .rfc_checker import extract_verification_commands
 from .schemas import (
     PlanDAG,
@@ -90,6 +91,27 @@ _PLAN_FLOW_MESSAGES = {
     "lean_flow_off": "Full flow: the lean flow is switched off for this run.",
     "no_verification_command": "Full flow: the RFC has no verification command the gate can run as written.",
 }
+
+
+class _LimitPause(Exception):
+    pass
+
+
+def _caused_by_limit_pause(exc: BaseException) -> bool:
+    pending: list[BaseException] = [exc]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, _LimitPause):
+            return True
+        if current.__cause__ is not None:
+            pending.append(current.__cause__)
+        if current.__context__ is not None:
+            pending.append(current.__context__)
+    return False
 
 
 def _final_gate_summary(count: int, dev_branch: str, base_branch: str, *, has_gate_receipts: bool) -> str:
@@ -193,6 +215,7 @@ class OrchestrationEngine:
         self._semaphores: dict[str, tuple[int, asyncio.Semaphore]] = {}
         self._merge_lock = asyncio.Lock()
         self._run_children: dict[str, set[asyncio.Task[bool]]] = {}
+        self._limited_runs: set[str] = set()
 
     @property
     def cfg(self) -> BatonConfig:
@@ -334,6 +357,8 @@ class OrchestrationEngine:
         milestone_id: str | None = None,
         task_id: str | None = None,
         wait_sec: float | None = None,
+        *,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         """Record an attention episode and the outcomes of any enabled deliveries."""
         if self._attention_run_id != run_id:
@@ -367,6 +392,7 @@ class OrchestrationEngine:
                     "message": message,
                     "action_hint": action_hint,
                     "channels": channels,
+                    **(extra or {}),
                 },
             )
 
@@ -391,6 +417,84 @@ class OrchestrationEngine:
             "Resume the run in Studio when ready.",
         )
         return True
+
+    async def _pause_for_limit(
+        self,
+        run_id: str,
+        state: dict[str, Any],
+        *,
+        role_name: str,
+        task_id: str | None,
+        milestone_id: str | None,
+    ) -> None:
+        current_run = self.store.get_run(run_id)
+        if (
+            not current_run
+            or current_run["status"] not in (
+                RunStatus.PENDING.value,
+                RunStatus.PLANNING.value,
+                RunStatus.RUNNING.value,
+            )
+            or self.store.is_stop_requested(run_id)
+        ):
+            raise _LimitPause()
+
+        state = compute_run_limit_state(self.store.get_events(run_id, limit=-1))
+        reached = state["reached"]
+        if reached is None:
+            return
+
+        if reached["limit"] == "max_invocations":
+            message = (
+                f"Run limit reached: {reached['measured_value']} of "
+                f"{reached['limit_value']} model invocations used."
+            )
+        elif reached["limit"] == "max_model_minutes":
+            message = (
+                f"Run limit reached: {reached['measured_value']:.1f} of "
+                f"{reached['limit_value']:g} model minutes used."
+            )
+        else:
+            message = (
+                f"Run limit reached: ${reached['measured_value']:.4f} of "
+                f"${reached['limit_value']:g} reported cost used."
+            )
+
+        self.store.update_run_status(run_id, RunStatus.PAUSED, summary=message)
+        self.store.log_event(
+            run_id,
+            "limit_reached",
+            actor="engine",
+            message=message,
+            payload={
+                "limit": reached["limit"],
+                "limit_value": reached["limit_value"],
+                "measured_value": reached["measured_value"],
+                "unit": reached["unit"],
+                "limits": state["limits"],
+                "usage": state["usage"],
+                "baseline_event_id": state["baseline_event_id"],
+                "role": role_name,
+                "task_id": task_id,
+                "milestone_id": milestone_id,
+            },
+        )
+
+        await self._emit_attention(
+            run_id,
+            "paused",
+            "warning",
+            "Run limit reached",
+            message,
+            "Resume the run to grant one more allowance, or change the limit in Settings.",
+            extra={
+                "limit": reached["limit"],
+                "limit_value": reached["limit_value"],
+                "measured_value": reached["measured_value"],
+                "unit": reached["unit"],
+            },
+        )
+        raise _LimitPause()
 
     async def _request_human_decision(
         self, run_id: str, milestone_id: str, human_prompt: str, *, task_ids: Iterable[str | None] = (None,),
@@ -498,6 +602,16 @@ class OrchestrationEngine:
 
             sem = self._get_semaphore(active_provider)
             async with sem:
+                if run_id in self._limited_runs:
+                    state = compute_run_limit_state(self.store.get_events(run_id, limit=-1))
+                    if state["reached"] is not None:
+                        await self._pause_for_limit(
+                            run_id,
+                            state,
+                            role_name=role_name,
+                            task_id=task_id,
+                            milestone_id=milestone_id,
+                        )
                 self.store.log_event(
                     run_id,
                     "role_invoked",
@@ -688,6 +802,8 @@ class OrchestrationEngine:
             try:
                 result = await asyncio.shield(merge)
             except MergeConflictError as exc:
+                if _caused_by_limit_pause(exc):
+                    raise _LimitPause() from exc
                 self.store.log_event(
                     run_id, "merge_conflict_failed", message=str(exc),
                     payload={"conflicted_files": exc.conflicted_files, "reason": exc.reason or str(exc)},
@@ -728,6 +844,7 @@ class OrchestrationEngine:
             children = self._run_children.pop(run_id, set())
             if children:
                 await asyncio.gather(*children, return_exceptions=True)
+            self._limited_runs.discard(run_id)
             self.store.release_run_execution(run_id, token)
 
     async def _execute_run_claimed(self, run_id: str) -> RunStatus:
@@ -738,12 +855,53 @@ class OrchestrationEngine:
                 return RunStatus.PAUSED
             if run["status"] == RunStatus.WAITING_HUMAN:
                 return RunStatus.WAITING_HUMAN
+
+            cfg = self.config_loader.reload(force=True)
+            events = self.store.get_events(run_id, limit=-1)
+            prior_state = compute_run_limit_state(events)
+            is_resume = (
+                run["status"] != RunStatus.PENDING.value
+                or prior_state["had_limits_event"]
+                or any(
+                    event.get("kind") in (
+                        "run_resumed",
+                        "role_invoked",
+                        "plan_registered",
+                        "panel_started",
+                        "human_decision",
+                    )
+                    for event in events
+                )
+            )
+            reason = "resume" if is_resume else "start"
+            if cfg.limits.has_any_limit or prior_state["had_limits_event"]:
+                self.store.log_event(
+                    run_id,
+                    "limits_in_force",
+                    actor="engine",
+                    message=(
+                        "Run limits in force: "
+                        f"max_invocations={cfg.limits.max_invocations}, "
+                        f"max_model_minutes={cfg.limits.max_model_minutes:g}, "
+                        f"max_reported_cost_usd={cfg.limits.max_reported_cost_usd:g}"
+                    ),
+                    payload={
+                        "max_invocations": cfg.limits.max_invocations,
+                        "max_model_minutes": cfg.limits.max_model_minutes,
+                        "max_reported_cost_usd": cfg.limits.max_reported_cost_usd,
+                        "reason": reason,
+                    },
+                )
+            if cfg.limits.has_any_limit:
+                self._limited_runs.add(run_id)
+            else:
+                self._limited_runs.discard(run_id)
+
             if self._attention_run_id == run_id:
                 self._notified_episodes.difference_update(
                     {episode for episode in self._notified_episodes if episode[0] in ("waiting_human", "paused")}
                 )
 
-            cfg = self.cfg
             with suppress(Exception):
                 pricing.trigger_background_pricing_sync(cfg.pricing)
 
@@ -867,6 +1025,9 @@ class OrchestrationEngine:
                 )
                 return RunStatus.READY_FOR_FINAL_GATE
 
+        except _LimitPause:
+            await self._stop_if_paused(self.store.get_run(run_id))
+            return RunStatus.PAUSED
         except Exception as exc:
             current = self.store.get_run(run_id)
             if current and current["status"] == RunStatus.PAUSED and self.store.is_stop_requested(run_id):
@@ -1633,6 +1794,8 @@ class OrchestrationEngine:
                 )
                 return True
 
+        except _LimitPause:
+            return False
         except GitError as exc:
             conflict = isinstance(exc, MergeConflictError) or isinstance(exc.__cause__, MergeConflictError)
             status = TaskStatus.WAITING_HUMAN if conflict else TaskStatus.FAILED
