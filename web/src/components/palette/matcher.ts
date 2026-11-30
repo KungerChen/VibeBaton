@@ -1,19 +1,49 @@
-import { PALETTE_GROUP_ORDER, type PaletteCommand } from './registry';
+import { PALETTE_GROUP_ORDER, PALETTE_LIST_CAP, type PaletteCommand, type PaletteGroup } from './registry';
+
+function capGroup(group: PaletteGroup, items: PaletteCommand[]): PaletteCommand[] {
+  return group === 'runs' || group === 'terms' ? items.slice(0, PALETTE_LIST_CAP) : items;
+}
 
 export function matchPaletteCommands(commands: readonly PaletteCommand[], query: string): PaletteCommand[] {
   const text = query.trim().toLowerCase();
-  const ordered = [...commands].sort((a, b) => PALETTE_GROUP_ORDER.indexOf(a.group) - PALETTE_GROUP_ORDER.indexOf(b.group));
-  if (!text) return ordered.filter(({ group }) => group !== 'runs' && group !== 'terms');
-
-  const prefixes: PaletteCommand[] = [];
-  const matches: PaletteCommand[] = [];
-  for (const command of ordered) {
-    const labels = [command.label.en.toLowerCase(), command.label.zh.toLowerCase()];
-    if (labels.some((label) => label.startsWith(text))) {
-      prefixes.push(command);
-    } else if (labels.some((label) => label.includes(text)) || command.keywords.some((keyword) => keyword.toLowerCase().includes(text))) {
-      matches.push(command);
-    }
+  const buckets = new Map<PaletteGroup, { prefixes: PaletteCommand[]; matches: PaletteCommand[]; hasPrefix: boolean }>();
+  for (const group of PALETTE_GROUP_ORDER) {
+    buckets.set(group, { prefixes: [], matches: [], hasPrefix: false });
   }
-  return [...prefixes, ...matches];
+
+  if (!text) {
+    for (const command of commands) {
+      if (command.group !== 'terms') buckets.get(command.group)?.matches.push(command);
+    }
+    return PALETTE_GROUP_ORDER.flatMap((group) => capGroup(group, buckets.get(group)!.matches));
+  }
+
+  for (const command of commands) {
+    const labels = [command.label.en.toLowerCase(), command.label.zh.toLowerCase()];
+    const isPrefix = labels.some((label) => label.startsWith(text));
+    const isMatch = isPrefix
+      || labels.some((label) => label.includes(text))
+      || command.keywords.some((keyword) => keyword.toLowerCase().includes(text));
+    if (!isMatch) continue;
+    const bucket = buckets.get(command.group)!;
+    if (isPrefix) bucket.hasPrefix = true;
+    // Terms already arrive in searchGlossary relevance order (exact alias/id before mere label prefix).
+    if (command.group === 'terms' || !isPrefix) bucket.matches.push(command);
+    else bucket.prefixes.push(command);
+  }
+
+  const activeGroups = PALETTE_GROUP_ORDER.filter((group) => {
+    const b = buckets.get(group)!;
+    return b.prefixes.length > 0 || b.matches.length > 0;
+  });
+  activeGroups.sort((a, b) => {
+    const aRank = buckets.get(a)!.hasPrefix ? 0 : 1;
+    const bRank = buckets.get(b)!.hasPrefix ? 0 : 1;
+    return aRank - bRank || PALETTE_GROUP_ORDER.indexOf(a) - PALETTE_GROUP_ORDER.indexOf(b);
+  });
+
+  return activeGroups.flatMap((group) => {
+    const b = buckets.get(group)!;
+    return capGroup(group, [...b.prefixes, ...b.matches]);
+  });
 }

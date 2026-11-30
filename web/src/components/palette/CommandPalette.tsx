@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { useExclusiveOverlay } from '../../lib/overlay';
 import { matchPaletteCommands } from './matcher';
-import type { PaletteCommand, PaletteGroup } from './registry';
+import { buildTermCommands, type PaletteCommand, type PaletteGroup } from './registry';
 import { PALETTE_OVERLAY_ID } from './shortcut';
 
 export interface CommandPaletteProps {
@@ -11,6 +11,7 @@ export interface CommandPaletteProps {
   exclusive?: boolean;
   locale: Locale;
   commands: readonly PaletteCommand[];
+  onOpenTerm?(termId: string): void;
   onClose(): void;
 }
 
@@ -74,7 +75,7 @@ function findVisibleTrigger(node: Node | null | undefined): HTMLElement | null {
   return null;
 }
 
-export function CommandPalette({ open, exclusive = true, locale, commands, onClose }: CommandPaletteProps) {
+export function CommandPalette({ open, exclusive = true, locale, commands, onClose, onOpenTerm }: CommandPaletteProps) {
   const copy = MESSAGES[locale].palette;
   const id = useId();
   const titleId = `${id}-title`;
@@ -85,7 +86,8 @@ export function CommandPalette({ open, exclusive = true, locale, commands, onClo
   const composingRef = useRef(false);
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const matches = open ? matchPaletteCommands(commands, query) : [];
+  const allCommands = open && onOpenTerm && query.trim() ? [...commands, ...buildTermCommands(query, onOpenTerm, locale)] : commands;
+  const matches = open ? matchPaletteCommands(allCommands, query) : [];
   const activeIndex = Math.min(selectedIndex, matches.length - 1);
   const active = matches[activeIndex];
   const optionId = (command: PaletteCommand) => `${id}-option-${encodeURIComponent(command.id)}`;
@@ -250,9 +252,12 @@ export function CommandPalette({ open, exclusive = true, locale, commands, onClo
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => choose(command)}
                     >
-                      <span className="command-palette__label">{command.label[locale]}</span>
+                      {command.mono
+                        ? <code className="command-palette__label command-palette__code" data-palette-code="true">{command.label[locale]}</code>
+                        : <span className="command-palette__label">{command.label[locale]}</span>}
                       {command.value && <span className="command-palette__value" data-palette-value="true">{command.value[locale]}</span>}
                       {command.shortcut && <kbd className="command-palette__shortcut" data-palette-shortcut="true">{command.shortcut}</kbd>}
+                      {command.description && <span className="command-palette__meta" data-palette-meta="true">{command.description[locale]}</span>}
                     </div>
                   );
                 })}

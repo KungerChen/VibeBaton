@@ -1497,3 +1497,23 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 四道串行全量门禁：`git diff HEAD --stat -- src tests web/package-lock.json` 为空；`python -m unittest discover -s tests`（1,171 passed, 6 skipped）；`npm --prefix web test`（98 files / 1,194 passed）；`npm --prefix web run typecheck`（0 errors）；`npm --prefix web run build`（通过）。
   - 隔离真浏览器实测：无头 Chrome（CDP `rawKeyDown` 真实发送 `Ctrl+K`）跑通 `m1_browser.mjs`（确认页面先于 Chromium 地址栏截获 `Ctrl+K`、蓝图输入框 `Escape` 焦点归还、设置中心叠加呼出、主题/语言切换、Lab 往返及 `375px` 窄屏 `scrollWidth <= 375` 零横向溢出，控制台 0 报错），4 张截图存于 `D:\Projects\VibeBaton-evidence\phase5\m1\`。
   - 交付：回退标签 `pre-p5-m1-20261129` 指向 `3d5e383`；提交分支 `feat/p5-m1-palette-shell` 并快进更新本地 `main` 与 `dev`，暂不推送远端。
+
+
+<a id="20261129-p5-m2-dynamic-groups"></a>
+### [20261129-p5-m2-dynamic-groups] Phase 5 里程碑 2：运行列表、收件箱待办与双语术语查询
+
+- **模型接力分工**：
+  - `L1 架构契约预检`：`claude_sub:claude-fable-5-2@medium`（核定 `inbox`/`runs`/`terms` 动态注册契约、离线隐藏条件、上限与诚实状态文案边界）
+  - `L3 批量执行（先红单测）`：`dsh_opencode` 超时后自动回退 `agy_sub:gemini-4-hydrogen@high`（在 `web/src/components/palette/palette.test.ts` 追加套件 9、10、11 并确认初始红灯）
+  - `L2 核心执行`：`codex_sub:gpt-6.2-astra@xhigh`（实现 `registry.ts`、`matcher.ts`、`CommandPalette.tsx`、`CommandPalette.css`、`App.tsx` 动态条目及 `GlossaryDrawer` `initialTermId` 联动）
+  - `L1 里程碑独立盲审`：`claude_sub:claude-opus-5-5@medium` 两轮只读盲审（修复宽泛查询下的重复分组标题、保留 `searchGlossary` 精确别名排序优先级、活跃界面语言优先检索、无指定词条时重置 `GlossaryDrawer` 默认项、查看其他运行时已暂停跟随运行的 `signoff` 阶段保持以及收件箱未知类型回退），终轮复审确认无阻塞项（**PASS**）
+  - `L0 核验与本地合入`：`gemini-4-carbon@medium`（完成 3 项变异抽检、四道串行全量门禁与隔离无头 Chrome 走查后本地快进合入）
+- **改动要点与取舍记录**：
+  - **收件箱待办与最近运行导航（`AC 5, 10`）**：`buildPaletteCommands` 在连接本机服务（`serverConnected === true`）时由已有内存态生成 `inbox.<id>` 与 `run.<id>`，离线/演示模式不列出；运行行使用等宽字体展示运行 ID 与记录状态文本（无无字状态色、无未经回执的 `--status-passed` 绿色）；跳转哈希与顶栏 `DecisionInbox` 及 `RunHistorySelect` 严格一致，绝不直接调用任何变更运行状态的接口；空查询及过滤结果中 `runs` 均最多展示 8 条（先匹配再截断，输入更早运行 ID 仍可命中）。
+  - **双语及别名术语查询（`AC 7, 8`）**：`buildTermCommands` 仅在非空查询时调用 `searchGlossary` 合并当前语言与另一语言的匹配（含别名），最多展示 8 条，不受术语透镜开关或「我认识的词」隐藏状态影响；选中词条后关闭面板并通过 `GlossaryDrawer` 的 `initialTermId` 直接定位到对应词条（从 `nav.glossary` 打开时则重置为默认首词条）。
+  - **分组连续性与前缀排序取舍（`AC 8`）**：为保证任意查询下每个分组最多只渲染一次分组标题，`matcher.ts` 采用「含前缀匹配的分组整体排在仅含子串/关键词匹配的分组之前，组内非术语项前缀排前，术语组保持 `searchGlossary` 相关度顺序」的规则。
+- **验证与交付**：
+  - 变异抽检：`registry.ts`（`PALETTE_LIST_CAP` 上限篡改、`serverConnected` 离线守卫旁路）与 `matcher.ts`（术语精确别名排序破坏）三处变异均被 `palette.test.ts` 红灯拦截（`exit=1`）。
+  - 四道串行全量门禁：`git diff HEAD --stat -- src tests web/package-lock.json` 为空；`python -m unittest discover -s tests`（1,171 passed, 6 skipped）；`npm --prefix web test`（98 files / 1,204 passed）；`npm --prefix web run typecheck`（0 errors）；`npm --prefix web run build`（通过）。
+  - 隔离真浏览器实测：在预置 12 条 SQLite 运行（含 `READY_FOR_FINAL_GATE` 与 `WAITING_HUMAN` 收件箱条目）的无头 Chrome 环境中跑通 `m2_browser.mjs`（确认收件箱置顶、最近运行截断 8 条且输入深层运行 ID 可检索、跳转终审页不改运行状态、关闭术语透镜且词条标为已掌握时仍可按英文别名 `task map` 与中文名 `里程碑` 查词并直达 `GlossaryDrawer` 对应词条，控制台 0 报错），4 张截图存于 `D:\Projects\VibeBaton-evidence\phase5\m2\`。
+  - 交付：回退标签 `pre-p5-m2-20261129` 指向 `9282ac0`；提交分支 `feat/p5-m2-dynamic-groups` 并快进更新本地 `main` 与 `dev`，暂不推送远端。

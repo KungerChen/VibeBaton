@@ -1,25 +1,30 @@
-/** Red-first contract tests for Studio Workbench Phase 5, Milestone 1 (Ctrl+K Navigation Palette). */
+/** Red-first contract tests for Studio Workbench Phase 5, Milestones 1 & 2 (Ctrl+K Navigation Palette). */
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import App from '../../App';
-import { BatonApiClient, type GuidedSession } from '../../api/client';
+import { BatonApiClient, type GuidedSession, type InboxItem } from '../../api/client';
+import { GLOSSARY_BY_ID } from '../../data/glossary';
 import { I18nProvider, useI18n } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { closeAllOverlays, openExclusiveOverlay } from '../../lib/overlay';
 import { TestDocument, type TestElement, TestNode, collectElements, propsOf } from '../../testSupport/reactDom';
 import { ThemeProvider, useTheme } from '../../theme';
+import type { RunListItem } from '../../types/graph';
 import { isDockMounted, openDockTab } from '../guided/BottomDock';
+import { stepFromRun } from '../guided/GuidedWorkbench';
 import { isTypewriterOn, setTypewriterOn, useTypewriterPref } from '../guided/typewriterStore';
 import { Preferences } from '../settings/Preferences';
-import { isTermLensOn, setTermLensOn, useTermLensStore } from '../term/termStore';
+import { isTermLensOn, markTermKnown, resetKnownTerms, setTermLensOn, useTermLensStore } from '../term/termStore';
 import {
   CONFIRM_OPEN_ATTR,
   CommandPalette,
   PALETTE_COMMAND_DEFS,
   PALETTE_GROUP_ORDER,
+  PALETTE_LIST_CAP,
   PALETTE_OVERLAY_ID,
   buildPaletteCommands,
+  buildTermCommands,
   isPaletteBlocked,
   isPaletteShortcut,
   matchPaletteCommands,
@@ -28,7 +33,11 @@ import {
   type PaletteCommand,
   type PaletteContext,
   type PaletteHandlers,
+  type PaletteInboxItem,
+  type PaletteRunItem,
 } from './index';
+
+const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
 
 // The canvas needs browser layout. Keep the surrounding run page and its dock mounted.
 vi.mock('../CanvasWorkspace', () => ({ CanvasWorkspace: () => null }));
@@ -1069,5 +1078,623 @@ describe('App navigation palette', () => {
     expect(palette()).toHaveLength(0);
     expect(settings.open).toBe(true);
     expect(doc.activeElement).toBe(find('button[data-settings-nav="preferences"]', settings));
+  });
+});
+
+describe('9. Recent-run & inbox commands (unit + route parity + cap + offline guard)', () => {
+  const sampleRuns: readonly PaletteRunItem[] = [
+    { id: 'run-running', status: 'RUNNING' },
+    { id: 'run-gate', status: 'READY_FOR_FINAL_GATE' },
+    { id: 'run-done', status: 'COMPLETED' },
+    { id: 'run-paused-default', status: 'PAUSED' },
+    { id: 'run-paused-shown', status: 'PAUSED' },
+    { id: 'run-paused-followed', status: 'PAUSED' },
+    { id: 'run-custom', status: 'CUSTOM_STATE' },
+  ];
+
+  const sampleInbox: readonly PaletteInboxItem[] = [
+    {
+      id: 'inb-waiting',
+      run_id: 'run-running',
+      kind: 'waiting_human',
+      target: { stage: 'build' },
+    },
+    {
+      id: 'inb-signoff',
+      run_id: 'run-gate',
+      kind: 'ready_for_final_gate',
+      target: { stage: 'signoff' },
+    },
+  ];
+
+  test('emits zero run.* and zero inbox.* commands when serverConnected is false', () => {
+    const handlers = makeHandlers();
+    const cmds = buildPaletteCommands(
+      makeContext({
+        serverConnected: false,
+        recentRuns: sampleRuns,
+        inboxItems: sampleInbox,
+      }),
+      handlers,
+    );
+
+    expect(cmds.filter((c) => c.id.startsWith('run.') || c.group === 'runs')).toEqual([]);
+    expect(cmds.filter((c) => c.id.startsWith('inbox.') || c.group === 'inbox')).toEqual([]);
+  });
+
+  test('builds run.* commands with mono: true, localized status values, and route parity with RunHistorySelect', () => {
+    const handlers = makeHandlers();
+    const cmds = buildPaletteCommands(
+      makeContext({
+        serverConnected: true,
+        shownRun: { runId: 'run-paused-shown', stage: 'signoff' },
+        followedRun: { runId: 'run-paused-followed', stage: 'signoff' },
+        recentRuns: sampleRuns,
+      }),
+      handlers,
+    );
+    const byId = Object.fromEntries(cmds.map((c) => [c.id, c]));
+
+    const expectedRoutes: readonly [string, string, 'build' | 'signoff'][] = [
+      ['run-running', 'RUNNING', 'build'],
+      ['run-gate', 'READY_FOR_FINAL_GATE', 'signoff'],
+      ['run-done', 'COMPLETED', 'signoff'],
+      ['run-paused-default', 'PAUSED', 'build'],
+      ['run-paused-shown', 'PAUSED', 'signoff'],
+      ['run-paused-followed', 'PAUSED', 'signoff'],
+    ];
+
+    expect(stepFromRun('RUNNING')).toBe('live');
+    expect(stepFromRun('READY_FOR_FINAL_GATE')).toBe('signoff');
+    expect(stepFromRun('COMPLETED')).toBe('signoff');
+    expect(stepFromRun('PAUSED')).toBe('live');
+
+    for (const [runId, status, stage] of expectedRoutes) {
+      const cmd = byId[`run.${runId}`];
+      assert(cmd, `Missing command run.${runId}`);
+      expect(cmd.group).toBe('runs');
+      expect(cmd.mono).toBe(true);
+      expect(cmd.label).toEqual({ en: runId, zh: runId });
+      expect(cmd.value).toEqual({
+        en: MESSAGES.en.inspector.runStatuses[status],
+        zh: MESSAGES.zh.inspector.runStatuses[status],
+      });
+      expect(cmd.keywords).toEqual(
+        expect.arrayContaining([
+          'run',
+          'runs',
+          status,
+          MESSAGES.en.inspector.runStatuses[status],
+          MESSAGES.zh.inspector.runStatuses[status],
+        ]),
+      );
+      cmd.run();
+      expect(handlers.navigate).toHaveBeenLastCalledWith({ view: 'run', runId, stage });
+    }
+
+    const customCmd = byId['run.run-custom'];
+    assert(customCmd, 'Missing command run.run-custom');
+    expect(customCmd.value).toEqual({ en: 'CUSTOM_STATE', zh: 'CUSTOM_STATE' });
+  });
+
+  test('builds inbox.* commands with mono: true, localized kind values, first group order, and target route', () => {
+    const handlers = makeHandlers();
+    const cmds = buildPaletteCommands(
+      makeContext({
+        serverConnected: true,
+        recentRuns: sampleRuns,
+        inboxItems: sampleInbox,
+      }),
+      handlers,
+    );
+
+    const ordered = matchPaletteCommands(cmds, '');
+    expect(ordered.slice(0, 2).map((c) => c.id)).toEqual(['inbox.inb-waiting', 'inbox.inb-signoff']);
+    expect(ordered[0].group).toBe('inbox');
+    expect(ordered[1].group).toBe('inbox');
+
+    const waitingCmd = ordered[0];
+    expect(waitingCmd.mono).toBe(true);
+    expect(waitingCmd.label).toEqual({ en: 'run-running', zh: 'run-running' });
+    expect(waitingCmd.value).toEqual({
+      en: MESSAGES.en.guided.inbox.kinds.waiting_human,
+      zh: MESSAGES.zh.guided.inbox.kinds.waiting_human,
+    });
+    expect(waitingCmd.keywords).toEqual(
+      expect.arrayContaining([
+        'inbox',
+        'waiting',
+        'waiting_human',
+        MESSAGES.en.guided.inbox.kinds.waiting_human,
+        MESSAGES.zh.guided.inbox.kinds.waiting_human,
+      ]),
+    );
+    waitingCmd.run();
+    expect(handlers.navigate).toHaveBeenCalledWith({ view: 'run', runId: 'run-running', stage: 'build' });
+
+    const signoffCmd = ordered[1];
+    expect(signoffCmd.mono).toBe(true);
+    expect(signoffCmd.value).toEqual({
+      en: MESSAGES.en.guided.inbox.kinds.ready_for_final_gate,
+      zh: MESSAGES.zh.guided.inbox.kinds.ready_for_final_gate,
+    });
+    signoffCmd.run();
+    expect(handlers.navigate).toHaveBeenCalledWith({ view: 'run', runId: 'run-gate', stage: 'signoff' });
+
+    // Querying by inbox keyword / ZH kind label finds the inbox item
+    expect(matchPaletteCommands(cmds, 'waiting').map((c) => c.id)).toContain('inbox.inb-waiting');
+    expect(matchPaletteCommands(cmds, MESSAGES.zh.guided.inbox.kinds.ready_for_final_gate).map((c) => c.id)).toContain(
+      'inbox.inb-signoff',
+    );
+  });
+
+  test('caps recent runs at PALETTE_LIST_CAP (8) on empty and broad queries while still finding run-12 when typed', () => {
+    expect(PALETTE_LIST_CAP).toBe(8);
+    const twelveRuns: PaletteRunItem[] = Array.from({ length: 12 }, (_, idx) => ({
+      id: `run-${String(idx + 1).padStart(2, '0')}`,
+      status: 'RUNNING',
+    }));
+    const cmds = buildPaletteCommands(
+      makeContext({ serverConnected: true, recentRuns: twelveRuns }),
+      makeHandlers(),
+    );
+
+    const emptyRuns = matchPaletteCommands(cmds, '').filter((c) => c.group === 'runs');
+    expect(emptyRuns).toHaveLength(PALETTE_LIST_CAP);
+
+    const broadRuns = matchPaletteCommands(cmds, 'run').filter((c) => c.group === 'runs');
+    expect(broadRuns).toHaveLength(PALETTE_LIST_CAP);
+
+    const targeted = matchPaletteCommands(cmds, 'run-12');
+    expect(targeted.map((c) => c.id)).toEqual(['run.run-12']);
+  });
+});
+
+describe('10. Term lookup (bilingual, alias, cap at 8, independent of Term Lens & known words)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  test('returns [] for empty or whitespace queries', () => {
+    const openTerm = vi.fn();
+    expect(buildTermCommands('', openTerm)).toEqual([]);
+    expect(buildTermCommands('   ', openTerm)).toEqual([]);
+    expect(openTerm).not.toHaveBeenCalled();
+  });
+
+  test('finds terms in English, Chinese, and by alias, capped at 8 with one-line descriptions', () => {
+    const openTerm = vi.fn();
+
+    const rfcCmds = buildTermCommands('rfc', openTerm);
+    expect(rfcCmds.length).toBeGreaterThan(0);
+    expect(rfcCmds[0].id).toBe('term.rfc');
+    expect(rfcCmds[0].group).toBe('terms');
+    expect(rfcCmds[0].label).toEqual({ en: 'RFC', zh: 'RFC' });
+    expect(rfcCmds[0].description).toEqual({
+      en: GLOSSARY_BY_ID.rfc!.oneLiner_en,
+      zh: GLOSSARY_BY_ID.rfc!.oneLiner_zh,
+    });
+    rfcCmds[0].run();
+    expect(openTerm).toHaveBeenCalledWith('rfc');
+
+    const milestoneZh = buildTermCommands('里程碑', openTerm);
+    expect(milestoneZh[0]?.id).toBe('term.milestone');
+    expect(milestoneZh[0]?.description?.zh).toBe(GLOSSARY_BY_ID.milestone!.oneLiner_zh);
+    milestoneZh[0]?.run();
+    expect(openTerm).toHaveBeenCalledWith('milestone');
+
+    const briefZh = buildTermCommands('任务书', openTerm);
+    expect(briefZh.map((c) => c.id)).toContain('term.rfc');
+
+    const aliasMatches = buildTermCommands('task map', openTerm);
+    expect(aliasMatches[0]?.id).toBe('term.plan-dag');
+
+    // Exact alias match in searchGlossary stays ahead of mere label-prefix terms through matchPaletteCommands (B2)
+    const prTerms = matchPaletteCommands(
+      [
+        {
+          id: 'term.pull-request',
+          group: 'terms',
+          label: { en: 'Pull Request', zh: '合并请求' },
+          keywords: ['pull-request', 'pr'],
+          run: () => {},
+        },
+        {
+          id: 'term.provider',
+          group: 'terms',
+          label: { en: 'Provider', zh: '模型提供方' },
+          keywords: ['provider'],
+          run: () => {},
+        },
+      ],
+      'pr',
+    );
+    expect(prTerms.map((c) => c.id)).toEqual(['term.pull-request', 'term.provider']);
+
+    // Broad single-letter queries keep every group contiguous (at most one heading per group, B1)
+    const fullCmds = [
+      ...buildPaletteCommands(
+        makeContext({
+          serverConnected: true,
+          recentRuns: [
+            { id: 'run-alpha', status: 'RUNNING' },
+            { id: 'other-m-run', status: 'COMPLETED' },
+          ],
+          inboxItems: [{ id: 'inb-m', run_id: 'run-alpha', kind: 'waiting_human', target: { stage: 'build' } }],
+        }),
+        makeHandlers(),
+      ),
+      ...buildTermCommands('m', openTerm),
+    ];
+    for (const q of ['m', 'r', 'e']) {
+      const matched = matchPaletteCommands(
+        [...fullCmds.filter((c) => c.group !== 'terms'), ...buildTermCommands(q, openTerm)],
+        q,
+      );
+      const groupTransitions: string[] = [];
+      for (const item of matched) {
+        if (groupTransitions.at(-1) !== item.group) groupTransitions.push(item.group);
+      }
+      expect(new Set(groupTransitions).size, `duplicate group heading for query "${q}"`).toBe(groupTransitions.length);
+    }
+
+    const broadMatches = buildTermCommands('e', openTerm);
+    expect(broadMatches).toHaveLength(PALETTE_LIST_CAP);
+
+    // matchPaletteCommands excludes terms when empty and caps terms at 8 after matching
+    const manyTerms: PaletteCommand[] = Array.from({ length: 12 }, (_, idx) => ({
+      id: `term.item-${idx + 1}`,
+      group: 'terms',
+      label: { en: `Term ${idx + 1}`, zh: `术语 ${idx + 1}` },
+      keywords: ['shared-term-key'],
+      run: () => {},
+    }));
+    expect(matchPaletteCommands(manyTerms, '')).toEqual([]);
+    expect(matchPaletteCommands(manyTerms, 'shared-term-key')).toHaveLength(PALETTE_LIST_CAP);
+  });
+
+  test('works identically when Term Lens is off and terms are marked known', () => {
+    setupDomEnv();
+    const openTermDefault = vi.fn();
+    const openTermHidden = vi.fn();
+
+    const baselineEn = buildTermCommands('rfc', openTermDefault).map((c) => ({
+      id: c.id,
+      label: c.label,
+      description: c.description,
+    }));
+    const baselineZh = buildTermCommands('里程碑', openTermDefault).map((c) => ({
+      id: c.id,
+      label: c.label,
+      description: c.description,
+    }));
+
+    setTermLensOn(false);
+    markTermKnown('rfc');
+    markTermKnown('milestone');
+    expect(isTermLensOn()).toBe(false);
+
+    const hiddenEn = buildTermCommands('rfc', openTermHidden);
+    const hiddenZh = buildTermCommands('里程碑', openTermHidden);
+
+    expect(hiddenEn.map((c) => ({ id: c.id, label: c.label, description: c.description }))).toEqual(baselineEn);
+    expect(hiddenZh.map((c) => ({ id: c.id, label: c.label, description: c.description }))).toEqual(baselineZh);
+
+    hiddenEn[0]?.run();
+    expect(openTermHidden).toHaveBeenCalledWith('rfc');
+
+    setTermLensOn(true);
+    resetKnownTerms();
+  });
+});
+
+describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
+  let root: Root | undefined;
+
+  async function mountAppM2(options: {
+    hash?: string;
+    runs?: RunListItem[];
+    inboxItems?: InboxItem[];
+    storage?: Record<string, string>;
+  } = {}) {
+    const { hash = '#/blueprint', runs = [], inboxItems = [], storage = {} } = options;
+    const env = setupDomEnv({ 'vibebaton.locale': 'en', 'vibebaton.motion': 'system', ...storage });
+    root = env.root;
+    const location = { hash, search: '' };
+    Object.assign(window, {
+      location,
+      setInterval,
+      clearInterval,
+      history: {
+        state: null as unknown,
+        replaceState(state: unknown, _: string, next: string) {
+          this.state = state;
+          location.hash = next;
+        },
+      },
+    });
+    vi.stubGlobal('EventSource', class extends EventTarget { close() {} });
+    const session: GuidedSession = {
+      schema_version: 1,
+      active_stage: 'blueprint',
+      active_run_id: null,
+      workspace_path: '/repo',
+      open_human_gate: null,
+      open_drawer: null,
+      brainstorm: { messages: [], checklist: [], latest_rfc_draft: '', selected_l0_model: null, has_online_draft: false },
+      workflow: {
+        mode: 'overnight',
+        lineup: { roles: { brainstorm_and_final_gate: 'codex' }, model_overrides: {} },
+        preset: null,
+        panel_enabled: false,
+        launch_request_id: null,
+      },
+    };
+    const api = BatonApiClient.prototype;
+    vi.spyOn(api, 'init').mockResolvedValue('local');
+    vi.spyOn(api, 'getGuidedSession').mockResolvedValue(session);
+    vi.spyOn(api, 'saveGuidedSession').mockResolvedValue(session);
+    vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);
+    vi.spyOn(api, 'getInbox').mockResolvedValue({ items: inboxItems, window: 20 });
+    vi.spyOn(api, 'listRuns').mockResolvedValue(runs);
+    vi.spyOn(api, 'getWorkspaceInfo').mockResolvedValue({
+      path: '/repo',
+      is_git_repo: true,
+      branch: 'main',
+      has_commits: true,
+      has_rfc: true,
+    });
+    vi.spyOn(api, 'getCliRegistry').mockResolvedValue({ schema_version: 1, drivers: [], tags: [] });
+    vi.spyOn(api, 'scanCliRegistry').mockResolvedValue({
+      scan: { drivers: [], http_api_keys_present: [], scanned_at: 1 },
+      lineup: { ready: false, source: 'cli', roles: {}, notes_en: '', notes_zh: '' },
+    });
+    vi.spyOn(api, 'getL0Models').mockResolvedValue({ models: [], auto_selected: null });
+    vi.spyOn(api, 'getRun').mockImplementation(async (id) => ({
+      run: {
+        id,
+        status: runs.find((item) => item.id === id)?.status ?? 'RUNNING',
+        parent_run_id: null,
+        base_ref: null,
+        start_sha: null,
+        result_sha: null,
+      },
+      milestones: [],
+      tasks: [],
+      events: [],
+      quotas: [],
+    }));
+    vi.spyOn(api, 'getRunHandoffs').mockImplementation(async (id) => ({ run_id: id, handoffs: [], receipts: [] }));
+    await act(async () => env.root.render(createElement(App)));
+    const find = (selector: string, within = env.container) => {
+      const element = collectElements(within, (el) => el.closest(selector) === el)[0];
+      assert(element, 'Missing ' + selector);
+      return element;
+    };
+    const palette = () => collectElements(env.container, (el) => el.hasAttribute('data-command-palette'));
+    return { ...env, find, palette };
+  }
+
+  afterEach(async () => {
+    await act(async () => root?.unmount());
+    root = undefined;
+    closeAllOverlays();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  test('inbox.* and run.* commands navigate to the exact same hash as DecisionInbox and RunHistorySelect', async () => {
+    const runs: RunListItem[] = [
+      {
+        id: 'run-build-1',
+        status: 'RUNNING',
+        mode: 'overnight',
+        created_at: null,
+        updated_at: null,
+        finished_at: null,
+        elapsed_sec: 10,
+        passed_tasks: 1,
+        total_tasks: 2,
+        passed_milestones: 0,
+        total_milestones: 1,
+      },
+      {
+        id: 'run-signoff-2',
+        status: 'READY_FOR_FINAL_GATE',
+        mode: 'overnight',
+        created_at: null,
+        updated_at: null,
+        finished_at: null,
+        elapsed_sec: 42,
+        passed_tasks: 2,
+        total_tasks: 2,
+        passed_milestones: 1,
+        total_milestones: 1,
+      },
+    ];
+    const inboxItems: InboxItem[] = [
+      {
+        id: 'run-build-1:waiting_human',
+        run_id: 'run-build-1',
+        kind: 'waiting_human',
+        severity: 'warning',
+        title: 'Decision needed',
+        message: 'Check task',
+        target: { stage: 'build', milestone_id: 'M1', task_id: 'T1' },
+        created_at: 1700000000,
+      },
+      {
+        id: 'run-signoff-2:ready_for_final_gate',
+        run_id: 'run-signoff-2',
+        kind: 'ready_for_final_gate',
+        severity: 'warning',
+        title: 'Ready for final gate',
+        message: 'Approve merge',
+        target: { stage: 'signoff', milestone_id: null, task_id: null },
+        created_at: 1700000001,
+      },
+    ];
+
+    const first = await mountAppM2({ runs, inboxItems });
+
+    // Click inbox item via DecisionInbox UI
+    const inboxTrigger = first.find('button', first.find('.decision-inbox'));
+    clickElement(inboxTrigger);
+    clickElement(first.find('[data-inbox-run="run-signoff-2"]'));
+    const inboxUiHash = window.location.hash;
+    expect(inboxUiHash).toBe('#/run/run-signoff-2/signoff');
+
+    // Navigate away via another inbox.* palette command, then return via the matching inbox.* command
+    clickElement(first.find('button[data-palette-trigger="true"]'));
+    clickElement(first.find('[data-palette-option="inbox.run-build-1:waiting_human"]'));
+    expect(window.location.hash).toBe('#/run/run-build-1/build');
+
+    clickElement(first.find('button[data-palette-trigger="true"]'));
+    clickElement(first.find('[data-palette-option="inbox.run-signoff-2:ready_for_final_gate"]'));
+    expect(window.location.hash).toBe(inboxUiHash);
+
+    await act(async () => root?.unmount());
+    root = undefined;
+    closeAllOverlays();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+
+    // Fresh mount for RunHistorySelect vs run.* route parity
+    const second = await mountAppM2({ runs, inboxItems: [] });
+    const historySelect = second.find('select.context-drawer__select', second.find('.guided-workbench__history'));
+    await act(async () => {
+      (propsOf(historySelect).onChange as (e: { currentTarget: { value: string }; target: { value: string } }) => void)({
+        currentTarget: { value: 'run-signoff-2' },
+        target: { value: 'run-signoff-2' },
+      });
+    });
+    const historyUiHash = window.location.hash;
+    expect(historyUiHash).toBe('#/run/run-signoff-2/signoff');
+
+    clickElement(second.find('button[data-palette-trigger="true"]'));
+    clickElement(second.find('[data-palette-option="run.run-build-1"]'));
+    expect(window.location.hash).toBe('#/run/run-build-1/build');
+
+    clickElement(second.find('button[data-palette-trigger="true"]'));
+    clickElement(second.find('[data-palette-option="run.run-signoff-2"]'));
+    expect(window.location.hash).toBe(historyUiHash);
+  });
+
+  test('opens GlossaryDrawer directly to Milestone when term.milestone is chosen despite Term Lens off & known', async () => {
+    const { find, palette } = await mountAppM2({
+      storage: { 'vibebaton.termLens': 'off' },
+    });
+    markTermKnown('milestone');
+
+    clickElement(find('button[data-palette-trigger="true"]'));
+    const input = find('[role="combobox"]', palette()[0]);
+    await act(async () => {
+      (propsOf(input).onChange as (e: { target: { value: string }; currentTarget: { value: string } }) => void)({
+        target: { value: 'milestone' },
+        currentTarget: { value: 'milestone' },
+      });
+    });
+
+    clickElement(find('[data-palette-option="term.milestone"]', palette()[0]));
+    expect(palette()).toHaveLength(0);
+
+    const glossaryDialog = find('dialog.glossary-drawer');
+    expect(glossaryDialog.open).toBe(true);
+    expect(find('.glossary-drawer__term', glossaryDialog).textContent).toBe('Milestone');
+
+    // Close and verify Chinese query also lands on Milestone
+    dispatchKey(glossaryDialog, 'Escape');
+    expect(glossaryDialog.open).toBe(false);
+
+    clickElement(find('button[data-palette-trigger="true"]'));
+    const input2 = find('[role="combobox"]', palette()[0]);
+    await act(async () => {
+      (propsOf(input2).onChange as (e: { target: { value: string }; currentTarget: { value: string } }) => void)({
+        target: { value: '里程碑' },
+        currentTarget: { value: '里程碑' },
+      });
+    });
+    clickElement(find('[data-palette-option="term.milestone"]', palette()[0]));
+    expect(palette()).toHaveLength(0);
+    expect(glossaryDialog.open).toBe(true);
+    expect(find('.glossary-drawer__term', glossaryDialog).textContent).toBe('Milestone');
+
+    // Closing GlossaryDrawer and re-opening via nav.glossary (no termId) resets to the default first entry
+    dispatchKey(glossaryDialog, 'Escape');
+    expect(glossaryDialog.open).toBe(false);
+    clickElement(find('button[data-palette-trigger="true"]'));
+    clickElement(find('[data-palette-option="nav.glossary"]', palette()[0]));
+    expect(glossaryDialog.open).toBe(true);
+    expect(find('.glossary-drawer__term', glossaryDialog).textContent).toBe('RFC');
+  });
+
+  test('renders monospace codes, term one-liners, empty status with onOpenTerm, and zero --status-passed CSS', async () => {
+    const cssSource = readFileSync(new URL('./CommandPalette.css', import.meta.url), 'utf8');
+    expect(cssSource.length).toBeGreaterThan(0);
+    expect(cssSource).not.toContain('--status-passed');
+
+    const env = setupDomEnv();
+    root = env.root;
+    const cmds = buildPaletteCommands(
+      makeContext({
+        serverConnected: true,
+        recentRuns: [{ id: 'run-42', status: 'RUNNING' }],
+        inboxItems: [{ id: 'inb-42', run_id: 'run-42', kind: 'waiting_human', target: { stage: 'build' } }],
+      }),
+      makeHandlers(),
+    );
+    const onOpenTerm = vi.fn();
+
+    await act(async () => {
+      root!.render(
+        createElement(CommandPalette, {
+          open: true,
+          commands: cmds,
+          locale: 'en',
+          onOpenTerm,
+          onClose: vi.fn(),
+        }),
+      );
+    });
+
+    const dialog = collectElements(env.container, (el) => el.getAttribute('data-command-palette') === 'true')[0];
+    assert(dialog, 'palette dialog missing');
+
+    const inboxOption = collectElements(dialog, (el) => el.getAttribute('data-palette-option') === 'inbox.inb-42')[0];
+    assert(inboxOption, 'inbox.inb-42 option missing');
+    const inboxCode = collectElements(inboxOption, (el) => el.tagName === 'CODE' && el.getAttribute('data-palette-code') === 'true')[0];
+    expect(inboxCode?.textContent).toBe('run-42');
+
+    const runOption = collectElements(dialog, (el) => el.getAttribute('data-palette-option') === 'run.run-42')[0];
+    assert(runOption, 'run.run-42 option missing');
+    const runCode = collectElements(runOption, (el) => el.tagName === 'CODE' && el.getAttribute('data-palette-code') === 'true')[0];
+    expect(runCode?.textContent).toBe('run-42');
+
+    const input = collectElements(dialog, (el) => el.getAttribute('data-palette-input') === 'true')[0];
+    assert(input, 'palette input missing');
+
+    await act(async () => {
+      (propsOf(input).onChange as (e: { target: { value: string }; currentTarget: { value: string } }) => void)({
+        target: { value: 'rfc' },
+        currentTarget: { value: 'rfc' },
+      });
+    });
+
+    const termOption = collectElements(dialog, (el) => el.getAttribute('data-palette-option') === 'term.rfc')[0];
+    assert(termOption, 'term.rfc option missing');
+    const termMeta = collectElements(termOption, (el) => el.tagName === 'SPAN' && el.getAttribute('data-palette-meta') === 'true')[0];
+    expect(termMeta?.textContent).toBe(GLOSSARY_BY_ID.rfc!.oneLiner_en);
+
+    await act(async () => {
+      (propsOf(input).onChange as (e: { target: { value: string }; currentTarget: { value: string } }) => void)({
+        target: { value: 'zzz-no-match-anywhere' },
+        currentTarget: { value: 'zzz-no-match-anywhere' },
+      });
+    });
+
+    const emptyStatus = collectElements(dialog, (el) => el.getAttribute('data-palette-empty') === 'true');
+    expect(emptyStatus).toHaveLength(1);
+    expect(collectElements(dialog, (el) => el.hasAttribute('data-palette-option'))).toHaveLength(0);
   });
 });

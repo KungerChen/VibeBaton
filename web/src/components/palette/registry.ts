@@ -1,15 +1,27 @@
+import { searchGlossary } from '../../data/glossary';
 import { MESSAGES, type Locale, type Messages } from '../../i18n/messages';
 import type { Route, SettingsSection } from '../../lib/hashRoute';
 import type { MotionPreference } from '../../lib/motion';
 import type { Theme } from '../../theme';
+import type { AttentionCategory, RunListItem } from '../../types/graph';
 import type { DockTab } from '../guided/BottomDock';
+import { stepFromRun } from '../guided/GuidedWorkbench';
 
+export const PALETTE_LIST_CAP = 8;
 export const PALETTE_GROUP_ORDER = ['inbox', 'navigation', 'switches', 'runs', 'terms'] as const;
 export type PaletteGroup = (typeof PALETTE_GROUP_ORDER)[number];
 
 type PaletteText = Readonly<Record<Locale, string>>;
 type CommandId = keyof Messages['palette']['commands'];
 type RunRoute = Extract<Route, { view: 'run' }>;
+
+export type PaletteRunItem = Pick<RunListItem, 'id' | 'status'>;
+export interface PaletteInboxItem {
+  id: string;
+  run_id: string;
+  kind: AttentionCategory;
+  target: Pick<RunRoute, 'stage'>;
+}
 
 interface PalettePreferences {
   termLens: boolean;
@@ -24,6 +36,9 @@ export interface PaletteContext {
   serverConnected: boolean;
   inLab: boolean;
   followedRun: Pick<RunRoute, 'runId' | 'stage'> | null;
+  shownRun?: Pick<RunRoute, 'runId' | 'stage'> | null;
+  recentRuns?: readonly PaletteRunItem[];
+  inboxItems?: readonly PaletteInboxItem[];
   dockMounted: boolean;
   prefs: PalettePreferences;
 }
@@ -33,7 +48,7 @@ export interface PaletteHandlers {
   backToWorkbench(): void;
   openSettings(section: SettingsSection): void;
   openDockTab(tab: DockTab): void;
-  openGlossary(): void;
+  openGlossary(termId?: string): void;
   setTermLens(on: boolean): void;
   setTheme(theme: Theme): void;
   setLocale(locale: Locale): void;
@@ -46,6 +61,8 @@ export interface PaletteCommand {
   id: string;
   group: PaletteGroup;
   label: PaletteText;
+  mono?: boolean;
+  description?: PaletteText;
   keywords: readonly string[];
   value?: PaletteText;
   shortcut?: string;
@@ -195,7 +212,7 @@ export const PALETTE_COMMAND_DEFS: readonly PaletteCommandDef[] = [
 ];
 
 export function buildPaletteCommands(context: PaletteContext, handlers: PaletteHandlers): PaletteCommand[] {
-  return PALETTE_COMMAND_DEFS.filter((def) => def.available(context)).map((def) => ({
+  const commands: PaletteCommand[] = PALETTE_COMMAND_DEFS.filter((def) => def.available(context)).map((def) => ({
     id: def.id,
     group: def.group,
     keywords: def.keywords,
@@ -203,5 +220,64 @@ export function buildPaletteCommands(context: PaletteContext, handlers: PaletteH
     value: def.value?.(context.prefs),
     shortcut: def.shortcut,
     run: () => def.run(context, handlers),
+  }));
+  if (!context.serverConnected) return commands;
+
+  for (const item of context.inboxItems ?? []) {
+    const value = {
+      en: MESSAGES.en.guided.inbox.kinds[item.kind] ?? item.kind,
+      zh: MESSAGES.zh.guided.inbox.kinds[item.kind] ?? item.kind,
+    };
+    commands.push({
+      id: `inbox.${item.id}`,
+      group: 'inbox',
+      label: { en: item.run_id, zh: item.run_id },
+      mono: true,
+      value,
+      keywords: ['inbox', 'waiting', '待处理', item.kind, value.en, value.zh],
+      run: () => handlers.navigate({ view: 'run', runId: item.run_id, stage: item.target.stage }),
+    });
+  }
+
+  for (const run of context.recentRuns ?? []) {
+    const stage = run.id === context.shownRun?.runId ? context.shownRun.stage
+      : run.id === context.followedRun?.runId ? context.followedRun.stage
+      : stepFromRun(run.status) === 'signoff' ? 'signoff' : 'build';
+    const value = {
+      en: MESSAGES.en.inspector.runStatuses[run.status] ?? run.status,
+      zh: MESSAGES.zh.inspector.runStatuses[run.status] ?? run.status,
+    };
+    commands.push({
+      id: `run.${run.id}`,
+      group: 'runs',
+      label: { en: run.id, zh: run.id },
+      mono: true,
+      value,
+      keywords: ['run', 'runs', '运行', run.status, value.en, value.zh],
+      run: () => handlers.navigate({ view: 'run', runId: run.id, stage }),
+    });
+  }
+  return commands;
+}
+
+export function buildTermCommands(query: string, openTerm: (termId: string) => void, locale: Locale = 'en'): PaletteCommand[] {
+  if (!query.trim()) return [];
+
+  const secondary: Locale = locale === 'en' ? 'zh' : 'en';
+  const entries = searchGlossary(query, locale);
+  const seen = new Set(entries.map((entry) => entry.id));
+  for (const entry of searchGlossary(query, secondary)) {
+    if (!seen.has(entry.id)) {
+      entries.push(entry);
+      seen.add(entry.id);
+    }
+  }
+  return entries.slice(0, PALETTE_LIST_CAP).map((entry) => ({
+    id: `term.${entry.id}`,
+    group: 'terms',
+    label: { en: entry.term, zh: entry.term },
+    description: { en: entry.oneLiner_en, zh: entry.oneLiner_zh },
+    keywords: [entry.id, ...(entry.aliases ?? []), entry.oneLiner_en, entry.oneLiner_zh, entry.plainExplain_en, entry.plainExplain_zh],
+    run: () => openTerm(entry.id),
   }));
 }

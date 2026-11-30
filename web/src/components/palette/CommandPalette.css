@@ -101,13 +101,22 @@
   font-weight: var(--fw-medium);
 }
 
+.command-palette__code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+}
+
+.command-palette__meta { flex-basis: 100%; }
+
+.command-palette__meta,
 .command-palette__value,
 .command-palette__empty {
   color: var(--muted-foreground);
   font-size: var(--fs-meta);
 }
 
-.command-palette__option[aria-selected='true'] .command-palette__value { color: var(--selected-fg); }
+.command-palette__option[aria-selected='true'] .command-palette__value,
+.command-palette__option[aria-selected='true'] .command-palette__meta { color: var(--selected-fg); }
 
 .command-palette__shortcut {
   padding: 0.1rem 0.35rem;

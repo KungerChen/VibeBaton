@@ -70,7 +70,8 @@ function AppContent() {
   const [hasOpenedGuided, setHasOpenedGuided] = useState(!inLab);
   const [hasOpenedLab, setHasOpenedLab] = useState(inLab);
   const lastWorkbenchRouteRef = useRef<Exclude<Route, { view: 'none' | 'lab' | 'settings' }>>({ view: 'blueprint' });
-  const [glossaryOpen, setGlossaryOpen] = useState(false);
+  const [glossaryState, setGlossaryState] = useState<{ open: boolean; termId?: string }>({ open: false });
+  const openGlossary = (termId?: string) => setGlossaryState({ open: true, termId });
   const [paletteOpen, setPaletteOpen] = useState(false);
   const paletteOpenRef = useRef(paletteOpen);
   paletteOpenRef.current = paletteOpen;
@@ -325,6 +326,9 @@ function AppContent() {
   };
   const commands = paletteOpen ? buildPaletteCommands({
     serverConnected: mode === 'local', inLab, followedRun: followedRunRef.current, dockMounted: isDockMounted(),
+    shownRun: effectiveRoute.view === 'run' ? { runId: effectiveRoute.runId, stage: effectiveRoute.stage } : null,
+    recentRuns,
+    inboxItems: inboxState.items,
     prefs: { termLens, theme, locale, sound: soundEnabled, motion: motionPreference, typewriter },
   }, {
     navigate: (next) => navigate(next),
@@ -334,7 +338,7 @@ function AppContent() {
       if (route.view === 'settings') closeSettings();
       openDockTab(tab);
     },
-    openGlossary: () => setGlossaryOpen(true),
+    openGlossary,
     setTermLens: setTermLensOn,
     setTheme: (next) => setTheme(next),
     setLocale,
@@ -355,7 +359,7 @@ function AppContent() {
               ) : undefined}
               onOpenSettings={() => openSettings('preferences')} onOpenLab={() => navigate({ view: 'lab' })}
               onOpenPalette={openPalette}
-              onOpenGlossary={() => setGlossaryOpen(true)} />
+              onOpenGlossary={() => openGlossary()} />
           )}
           <GuidedWorkbench
             locale={locale}
@@ -408,7 +412,7 @@ function AppContent() {
               graphName={lab.graphName} replayActive={lab.replayActive} inLab
               onBackToWorkbench={() => navigate(lastWorkbenchRouteRef.current)}
               onOpenPalette={openPalette}
-              onOpenSettings={() => openSettings('preferences')} onOpenGuide={lab.onOpenGuide} onOpenGlossary={() => setGlossaryOpen(true)} />
+              onOpenSettings={() => openSettings('preferences')} onOpenGuide={lab.onOpenGuide} onOpenGlossary={() => openGlossary()} />
           )}
         />
       )}
@@ -417,9 +421,10 @@ function AppContent() {
         client={client} mode={mode} permission={notificationPermission} requestPermission={onEnableNotifications}
         onDefaultsSaved={() => setDefaultsVersion((v) => v + 1)} onToast={push} pricingWrite={pricingWrite} lineup={lineupDraftRef.current}
         resetSession={hasOpenedGuided ? () => resetActionRef.current?.() ?? Promise.resolve(false) : undefined} />}
-      <GlossaryDrawer open={glossaryOpen} onClose={() => setGlossaryOpen(false)} locale={locale} />
+      <GlossaryDrawer open={glossaryState.open} initialTermId={glossaryState.termId}
+        onClose={() => setGlossaryState({ open: false })} locale={locale} />
       <CommandPalette open={paletteOpen} commands={commands} locale={locale} exclusive={route.view !== 'settings'}
-        onClose={() => setPaletteOpen(false)} />
+        onOpenTerm={openGlossary} onClose={() => setPaletteOpen(false)} />
       <ToastHost toasts={toasts} />
     </>
   );

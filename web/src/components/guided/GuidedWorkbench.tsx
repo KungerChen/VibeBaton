@@ -584,8 +584,11 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
     ? statusStep ?? 'live'
     : runId ? (stopBusy || stopPending || stale ? 'live'
       : statusStep ?? (session?.active_stage === 'signoff' ? 'signoff' : 'live')) : step;
+  const followedStatus = recentRuns?.find((item) => item.id === runId)?.status;
   const followedStep = viewingOther && runId !== null
-    ? stepFromRun(recentRuns?.find((item) => item.id === runId)?.status) ?? (session?.active_stage === 'signoff' ? 'signoff' : 'live')
+    ? (followedStatus === 'PAUSED' && session?.active_stage === 'signoff'
+      ? 'signoff'
+      : stepFromRun(followedStatus) ?? (session?.active_stage === 'signoff' ? 'signoff' : 'live'))
     : shownStep;
   const followedStage = followedStep === 'signoff' ? 'signoff' : 'build';
   useLayoutEffect(() => {
