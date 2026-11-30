@@ -1770,3 +1770,9 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   16. **`AC 16`（`schemas.py`、SQLite 表结构、阶段枚举与 `web/package-lock.json` 零改动，前序清单扫描测试全绿）**：`git diff pre-p7-m1-20261130 --stat -- src/vibebaton/schemas.py web/package-lock.json` 为空；`tokensContract`、`movedControlsInventory`、`liveRunPanelInventory`、`oldShellRemoval`、`termLens`、`palette` 全部通过。
   17. **`AC 17`（四道门禁全绿）**：Python 全量 `1,212 passed, 6 skipped`；Vitest `100 files / 1,242 passed`；`tsc --noEmit` 0 错误；`vite build` 通过。
 - **交付状态**：回退标签 `pre-p7-m3-20261130` 指向 `cabba44`；提交分支 `feat/p7-m3-walkthroughs-and-docs` 并快进更新本地 `main` 与 `dev`，未推送远端 `origin`（待用户终验确认）。
+
+
+<a id="20261130-p7-delivery-push"></a>
+### [20261130-p7-delivery-push] 交付 Studio Workbench Phase 7：用户确认后推送 `main`、`dev` 与回退标签
+
+- **执行动作**：经用户确认，将本地已合入的 Studio Workbench Phase 7 全部提交（里程碑 1–3 代码、真浏览器放行走查与窄屏/本地化打磨、双语文档与方案书 8.3 节同步及施工日志）从本地 `main`、`dev` 及三个阶段回退标签（`pre-p7-m1-20261130`、`pre-p7-m2-20261130`、`pre-p7-m3-20261130`）一并推送至远端 `origin`；本条无代码改动。
