@@ -93,3 +93,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261129-p5-m1-palette-shell | 2026-11-29 | Phase 5 里程碑 1：`Ctrl+K` 导航面板外壳、21 条静态导航与设备开关、顶栏按钮、确认框守卫及单浮层焦点协调 | [LOG.md](LOG.md#20261129-p5-m1-palette-shell) | 已本地合并，未推送，待用户终验
 20261129-p5-m2-dynamic-groups | 2026-11-29 | Phase 5 里程碑 2：动态收件箱待办、最近运行（上限 8 条、离线隐藏、诚实状态文案）与双语别名术语查询（上限 8 条、直达术语表词条） | [LOG.md](LOG.md#20261129-p5-m2-dynamic-groups) | 已本地合并，未推送，待用户终验
 20261129-p5-m3-walkthroughs-and-docs | 2026-11-29 | Phase 5 里程碑 3 与整期收尾：纯键盘零点击与 `375px` 触屏双语浅深色走查、跨阶段导航焦点锚定修复、双语文档同步与 14 条验收标准逐条证据 | [LOG.md](LOG.md#20261129-p5-m3-walkthroughs-and-docs) | 已本地合并，未推送，待用户终验
+20261129-p5-delivery-push | 2026-11-29 | 用户确认后将 Studio Workbench Phase 5 本地 `main`、`dev` 与三个回退标签推送到远端；没有代码改动 | [LOG.md](LOG.md#20261129-p5-delivery-push) | 已推送，待用户验收

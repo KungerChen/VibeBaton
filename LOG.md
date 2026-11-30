@@ -1545,3 +1545,9 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   13. **`AC 13`（`375px` 窄屏与触屏双语浅深色走查）**：`m3_touch_narrow.mjs` 在 `375x812` 触屏模拟下走通工作台（蓝图、施工、验收）、工作流实验室与设置中心的浅色/深色及中/英文组合，全部断言 `document.documentElement.scrollWidth <= 375` 且控制台 0 报错（5 张截图存于 `D:\Projects\VibeBaton-evidence\phase5\m3\06..10-*.png`）。
   14. **`AC 14`（零后端改动、四道门禁全绿与文档同步）**：`git diff pre-p5-m1-20261129 --stat -- src tests web/package-lock.json` 为空；四道串行门禁全绿（Python `1,171 passed, 6 skipped`；Vitest `98 files / 1,205 passed`；`tsc --noEmit` 0 错误；`vite build` 通过）；`README.md`、`README.zh-CN.md`、`docs/TUTORIAL.md` 已同步。
 - **交付状态**：回退标签 `pre-p5-m3-20261129` 指向 `08ef916`；提交分支 `feat/p5-m3-walkthroughs-and-docs` 并快进更新本地 `main` 与 `dev`，切回 `main`，未推送远端 `origin`（待用户终验确认）。
+
+
+<a id="20261129-p5-delivery-push"></a>
+### [20261129-p5-delivery-push] 交付 Studio Workbench Phase 5：用户确认后推送 `main`、`dev` 与回退标签
+
+- **执行动作**：经用户确认，将本地已合入的 Studio Workbench Phase 5 全部提交（阶段 0 RFC 换代 + 里程碑 1–3 代码、走查焦点修复、双语文档同步与施工日志）从本地 `main`、`dev` 及三个阶段回退标签（`pre-p5-m1-20261129`、`pre-p5-m2-20261129`、`pre-p5-m3-20261129`）一并推送至远端 `origin`，并同步 `.bootstrap-runner`；本条无代码改动。
