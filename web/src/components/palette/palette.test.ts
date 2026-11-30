@@ -1697,4 +1697,43 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
     expect(emptyStatus).toHaveLength(1);
     expect(collectElements(dialog, (el) => el.hasAttribute('data-palette-option'))).toHaveLength(0);
   });
+
+  test('choosing a run navigation command from a Blueprint textarea anchors focus on the persistent palette trigger instead of dropping to body', async () => {
+    const runs: RunListItem[] = [
+      {
+        id: 'run-signoff-01',
+        status: 'READY_FOR_FINAL_GATE',
+        mode: 'overnight',
+        created_at: null,
+        updated_at: null,
+        finished_at: null,
+        elapsed_sec: 12,
+        passed_tasks: 1,
+        total_tasks: 1,
+        passed_milestones: 1,
+        total_milestones: 1,
+      },
+    ];
+    const env = await mountAppM2({ hash: '#/blueprint', runs });
+
+    const textarea = env.find('textarea.guided-brainstorm__input');
+    await act(async () => { textarea.focus(); });
+    expect(env.doc.activeElement).toBe(textarea);
+
+    await act(async () => { dispatchKey(textarea, 'k', { ctrlKey: true }); });
+    const dialog = env.find('dialog[data-command-palette="true"]');
+    const input = env.find('input[data-palette-input="true"]', dialog);
+
+    await act(async () => {
+      (propsOf(input).onChange as (e: { target: { value: string }; currentTarget: { value: string } }) => void)({
+        target: { value: 'run-signoff-01' },
+        currentTarget: { value: 'run-signoff-01' },
+      });
+    });
+    await act(async () => { dispatchKey(dialog, 'Enter'); });
+
+    expect(window.location.hash).toBe('#/run/run-signoff-01/signoff');
+    const trigger = env.find('button[data-palette-trigger="true"]');
+    expect(env.doc.activeElement).toBe(trigger);
+  });
 });

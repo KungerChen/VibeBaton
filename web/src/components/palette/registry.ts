@@ -277,6 +277,7 @@ export function buildTermCommands(query: string, openTerm: (termId: string) => v
     group: 'terms',
     label: { en: entry.term, zh: entry.term },
     description: { en: entry.oneLiner_en, zh: entry.oneLiner_zh },
+    // Include localized explanations in keywords so matchPaletteCommands retains every entry returned by searchGlossary.
     keywords: [entry.id, ...(entry.aliases ?? []), entry.oneLiner_en, entry.oneLiner_zh, entry.plainExplain_en, entry.plainExplain_zh],
     run: () => openTerm(entry.id),
   }));

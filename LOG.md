@@ -1517,3 +1517,31 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 四道串行全量门禁：`git diff HEAD --stat -- src tests web/package-lock.json` 为空；`python -m unittest discover -s tests`（1,171 passed, 6 skipped）；`npm --prefix web test`（98 files / 1,204 passed）；`npm --prefix web run typecheck`（0 errors）；`npm --prefix web run build`（通过）。
   - 隔离真浏览器实测：在预置 12 条 SQLite 运行（含 `READY_FOR_FINAL_GATE` 与 `WAITING_HUMAN` 收件箱条目）的无头 Chrome 环境中跑通 `m2_browser.mjs`（确认收件箱置顶、最近运行截断 8 条且输入深层运行 ID 可检索、跳转终审页不改运行状态、关闭术语透镜且词条标为已掌握时仍可按英文别名 `task map` 与中文名 `里程碑` 查词并直达 `GlossaryDrawer` 对应词条，控制台 0 报错），4 张截图存于 `D:\Projects\VibeBaton-evidence\phase5\m2\`。
   - 交付：回退标签 `pre-p5-m2-20261129` 指向 `9282ac0`；提交分支 `feat/p5-m2-dynamic-groups` 并快进更新本地 `main` 与 `dev`，暂不推送远端。
+
+
+<a id="20261129-p5-m3-walkthroughs-and-docs"></a>
+### [20261129-p5-m3-walkthroughs-and-docs] Phase 5 里程碑 3 与整期收尾：放行走查、文档同步与 14 条验收标准落账
+
+- **模型接力分工**：
+  - `L0 总控、真浏览器走查与全量门禁`：`gemini-4-carbon@medium`（编写并执行隔离无头 Chrome 下的 `m3_keyboard.mjs` 纯键盘零点击旅程与 `m3_touch_narrow.mjs` `375px` 触屏双语浅深色走查，修复跨阶段焦点归属，更新双语 README 与教程并串行复跑四道门禁）
+  - `L1 终审独立盲审`：`claude_sub:claude-opus-5-5@medium` 两轮全量盲审（首轮要求核实全仓其余弹窗与设置分区是否存在未标记的确认面；经逐文件清点 `GuidedSignOffPanel`、`ProjectDefaults`、`ProjectLineups` 及全部 `*Modal*.tsx` 后复审通过 **PASS**，0 阻塞项）
+- **走查发现、修复与核查记录**：
+  - **跨阶段导航焦点锚定修复（`AC 12`）**：纯键盘走查实测发现，当焦点位于蓝图输入框（`textarea.guided-brainstorm__input`）时按 `Ctrl+K` 跳往某次运行的终审页，旧阶段在路由生效后异步卸载会导致浏览器将 `document.activeElement` 落回 `document.body`。已在 `CommandPalette.tsx` 区分关闭方式：`Escape`/`Ctrl+K`/遮罩关闭及 `switches` 命令恢复原焦点；`dock.*` 命令聚焦对应底坞标签按钮；`settings.*`、`nav.glossary` 与 `terms` 交由目标对话框接管焦点；跨阶段/运行导航命令（`nav.blueprint`/`nav.build`/`nav.signoff`/`nav.lab`/`nav.workbench`/`inbox.*`/`run.*`）将焦点锚定到顶栏常驻面板按钮（`button[data-palette-trigger="true"]`），并新增挂载级回归单测。
+  - **全仓确认面清点核实（`AC 3`）**：逐一核对全仓 `*.tsx`：`GuidedSignOffPanel.tsx` 的 `Approve & Merge` 无二次确认弹窗，其回退确认由 `LineageTimeMachine.tsx`（已带 `data-confirm-open="true"`）承载，第 894 行 `guided-sign-off__confirm` 仅为 `MERGE_NOT_HEAD` 后的只读复制命令提示框，返工输入区 `reviseOpen` 为文本输入区（按 `AC 1` 保留 `Ctrl+K` 可用）；`ProjectDefaults.tsx` 与 `ProjectLineups.tsx` 均无确认对话框；`GuidedDecisionDrawer.tsx` 作为非模态侧栏按 `AC 3` 故意不标 `data-confirm-open` 以保持 `Ctrl+K` 可用；其余 `GuidedLaunchBar`、`GuidedWorkbench`（3 处停止/重置确认）、`GuidedDecisionModal`、`InstallConfirmPopover`、`DataSection` 与 `ImportTransferModal` 均已标注并由 `palette.test.ts` 源码扫描守卫。
+  - **双语文档按现状更新（`AC 14`）**：同步更新 `README.md`、`README.zh-CN.md` 与 `docs/TUTORIAL.md` 中的 `Ctrl+K` / `Cmd+K` 导航面板、双语/别名查词说明及全仓实测数量徽章（`2,376` = `1,205 UI + 1,171 Py`）。
+- **Phase 5 全部 14 条验收标准（`AC 1–14`）逐条证据**：
+  1. **`AC 1`（键盘呼出、关闭与输入框焦点归还）**：`palette.test.ts` 套件 4、6、App 集成测试 + 无头 Chrome `m1_browser.mjs` 与 `m3_keyboard.mjs` 通过 CDP `Input.dispatchKeyEvent` 真实发送 `Ctrl+K`，证实 Chromium 下页面先于浏览器地址栏捕获快捷键，文本框呼出后按 `Escape` 焦点回到同一输入框且草稿不变。
+  2. **`AC 2`（鼠标与触屏呼出及窄屏纯图标顶栏入口）**：`HeaderBar.tsx` / `HeaderBar.css` + `m3_touch_narrow.mjs`（`375x812` 触屏模拟，实测 `<= 40rem` 下文字与快捷键徽标隐藏、仅展示图标，触屏轻点正常呼出面板）。
+  3. **`AC 3`（单浮层互斥与确认/决策对话框守卫）**：`App.tsx`、`CommandPalette.tsx`、`shortcut.ts` + `palette.test.ts` 套件 4、7、8（确认打开面板收起其他浮层、打开其他浮层收起面板、设置中心之上叠加打开并收起内部术语卡、确认/决策弹窗激活及 IME 组字期间拦截 `Ctrl+K`、非模态侧栏决策页保持 `Ctrl+K` 可用）。
+  4. **`AC 4`（静态导航与顶栏/侧栏路由一致性）**：`registry.ts` + `palette.test.ts` 套件 1、2、App 集成测试 + `m1_browser.mjs`（覆盖蓝图、跟随运行当前施工/验收阶段、工作流实验室往返、设置中心五分区、底坞四标签页与术语表抽屉，目标不存在时不列出）。
+  5. **`AC 5`（最近运行与收件箱待办）**：`registry.ts`、`CommandPalette.tsx` + `palette.test.ts` 套件 9、11 + `m2_browser.mjs`（收件箱置顶、运行上限 8 条、离线/演示模式隐藏、等宽运行 ID + 记录状态文本、零 `--status-passed` 无回执绿色，跳转路由与 `DecisionInbox` / `RunHistorySelect` 完全一致）。
+  6. **`AC 6`（6 项仅此设备开关即时双向同步）**：`registry.ts`、`typewriterStore.ts`、`Preferences.tsx` + `palette.test.ts` 套件 7 + `m1_browser.mjs` / `m3_touch_narrow.mjs`（覆盖术语透镜、主题、语言、音效、动效与打字效果，显示当前值且与设置中心 `Preferences` 共享同一存储键即时同步）。
+  7. **`AC 7`（双语及别名术语查询）**：`registry.ts`（`buildTermCommands` 复用 `searchGlossary`）+ `palette.test.ts` 套件 10、11 + `m2_browser.mjs` / `m3_keyboard.mjs`（支持中英文名与别名如 `task map`、`里程碑`，上限 8 条，关闭术语透镜且词条已标为认识时照常可查，回车关闭面板并在 `GlossaryDrawer` 直接打开该词条）。
+  8. **`AC 8`（可预测匹配、前缀优先与空结果提示）**：`matcher.ts` + `palette.test.ts` 套件 3、10、11（大小写不敏感子串与审定关键词匹配；含前缀匹配的分组整体靠前且组内前缀排前以保证每组标题连续唯一，术语组保留 `searchGlossary` 精确别名相关度顺序；无命中时显示本地化空状态文案）。
+  9. **`AC 9`（面板内部零术语透镜打标）**：`CommandPalette.tsx` 根节点 `data-term-skip="true"` + `palette.test.ts` 套件 6 + `m1_browser.mjs`（开启术语透镜时实测 `.term-mark` 数量为 `0`）。
+  10. **`AC 10`（零网络请求与零变更类操作）**：`palette.test.ts` 套件 8 静态源码扫描守卫（`web/src/components/palette/` 零 `fetch`/`XMLHttpRequest`/`EventSource`/`WebSocket`/`BatonApiClient`/`runStore`/浏览器存储直写，零启动/暂停/恢复/中止/合并/回退/答复决策/保存项目配置/发通知/重置会话/删除命令）。
+  11. **`AC 11`（复用 Phase 4 排版与色彩令牌）**：`CommandPalette.css` + `tokensContract.test.ts`（24 项全绿）+ `palette.test.ts` 套件 6 ARIA `combobox`/`listbox`/`option` 结构断言。
+  12. **`AC 12`（纯键盘零点击完整旅程）**：`m3_keyboard.mjs` 在隔离无头 Chrome 中全程禁用鼠标点击跑通「`Ctrl+K` 打开面板 → 跳到运行终审页 → `Ctrl+K` 切换主题 → `Ctrl+K` 打开设置通知分区 → `Ctrl+K` 查询术语并定位打开术语表」，每一步均校验可见焦点（5 张截图存于 `D:\Projects\VibeBaton-evidence\phase5\m3\01..05-*.png`）。
+  13. **`AC 13`（`375px` 窄屏与触屏双语浅深色走查）**：`m3_touch_narrow.mjs` 在 `375x812` 触屏模拟下走通工作台（蓝图、施工、验收）、工作流实验室与设置中心的浅色/深色及中/英文组合，全部断言 `document.documentElement.scrollWidth <= 375` 且控制台 0 报错（5 张截图存于 `D:\Projects\VibeBaton-evidence\phase5\m3\06..10-*.png`）。
+  14. **`AC 14`（零后端改动、四道门禁全绿与文档同步）**：`git diff pre-p5-m1-20261129 --stat -- src tests web/package-lock.json` 为空；四道串行门禁全绿（Python `1,171 passed, 6 skipped`；Vitest `98 files / 1,205 passed`；`tsc --noEmit` 0 错误；`vite build` 通过）；`README.md`、`README.zh-CN.md`、`docs/TUTORIAL.md` 已同步。
+- **交付状态**：回退标签 `pre-p5-m3-20261129` 指向 `08ef916`；提交分支 `feat/p5-m3-walkthroughs-and-docs` 并快进更新本地 `main` 与 `dev`，切回 `main`，未推送远端 `origin`（待用户终验确认）。

@@ -75,6 +75,22 @@ function findVisibleTrigger(node: Node | null | undefined): HTMLElement | null {
   return null;
 }
 
+function findDockTab(node: Node | null | undefined, tab: string): HTMLElement | null {
+  if (!node) return null;
+  if (node.nodeType === 1) {
+    const el = node as HTMLElement;
+    if (el.hasAttribute('hidden')) return null;
+    if (el.tagName === 'BUTTON' && el.getAttribute('role') === 'tab' && el.getAttribute('data-tab') === tab) return el;
+  }
+  for (const child of node.childNodes) {
+    if (child.nodeType === 1) {
+      const found = findDockTab(child, tab);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 export function CommandPalette({ open, exclusive = true, locale, commands, onClose, onOpenTerm }: CommandPaletteProps) {
   const copy = MESSAGES[locale].palette;
   const id = useId();
@@ -84,6 +100,7 @@ export function CommandPalette({ open, exclusive = true, locale, commands, onClo
   const inputRef = useRef<HTMLInputElement>(null);
   const activeOptionRef = useRef<HTMLDivElement>(null);
   const composingRef = useRef(false);
+  const choseCommandRef = useRef<PaletteCommand | null>(null);
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const allCommands = open && onOpenTerm && query.trim() ? [...commands, ...buildTermCommands(query, onOpenTerm, locale)] : commands;
@@ -100,11 +117,14 @@ export function CommandPalette({ open, exclusive = true, locale, commands, onClo
     const doc = dialog.ownerDocument;
     const prevActive = doc.activeElement as HTMLElement | null;
     composingRef.current = false;
+    choseCommandRef.current = null;
     setQuery('');
     setSelectedIndex(0);
     if (!dialog.open) dialog.showModal();
     inputRef.current?.focus();
     return () => {
+      const chose = choseCommandRef.current;
+      choseCommandRef.current = null;
       if (dialog.open) dialog.close();
       const openDialog = findOpenDialog(doc.body, dialog);
       const canRestore = Boolean(
@@ -115,7 +135,18 @@ export function CommandPalette({ open, exclusive = true, locale, commands, onClo
         && (!openDialog || openDialog.contains(prevActive))
         && typeof prevActive.focus === 'function',
       );
-      if (canRestore && prevActive) prevActive.focus();
+      if (chose?.id.startsWith('dock.')) {
+        findDockTab(doc.body, chose.id.slice('dock.'.length))?.focus?.();
+      } else if (chose && (chose.id === 'nav.glossary' || chose.group === 'terms' || chose.id.startsWith('settings.'))) {
+        // Leave focus to the newly opened or switched modal dialog (GlossaryDrawer / SettingsCentre).
+      } else if (chose && chose.group !== 'switches') {
+        // Stage/run navigation unmounts outgoing stage controls asynchronously; anchor focus on the persistent header trigger.
+        const trigger = findVisibleTrigger(doc.body);
+        if (trigger && (!openDialog || openDialog.contains(trigger))) trigger.focus();
+        else if (canRestore && prevActive) prevActive.focus();
+      } else if (canRestore && prevActive) {
+        prevActive.focus();
+      }
       const afterActive = doc.activeElement as HTMLElement | null;
       const validAfter = Boolean(
         afterActive
@@ -140,6 +171,7 @@ export function CommandPalette({ open, exclusive = true, locale, commands, onClo
   }, [open, active?.id, query]);
 
   function choose(command: PaletteCommand) {
+    choseCommandRef.current = command;
     onClose();
     command.run();
   }

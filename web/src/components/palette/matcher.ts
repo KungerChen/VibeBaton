@@ -36,6 +36,7 @@ export function matchPaletteCommands(commands: readonly PaletteCommand[], query:
     const b = buckets.get(group)!;
     return b.prefixes.length > 0 || b.matches.length > 0;
   });
+  // Rank groups with at least one prefix match ahead of non-prefix groups so each group renders under a single contiguous heading.
   activeGroups.sort((a, b) => {
     const aRank = buckets.get(a)!.hasPrefix ? 0 : 1;
     const bRank = buckets.get(b)!.hasPrefix ? 0 : 1;
