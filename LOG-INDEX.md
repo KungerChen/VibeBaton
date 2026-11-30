@@ -99,3 +99,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261130-p6-m1-server-briefing | 2026-11-30 | Phase 6 里程碑 1：服务端阅读游标（`briefing_cursors.json`）与确定性晨报摘要（`derive_briefing`、`/api/briefing`、`/api/briefing/seen`） | [LOG.md](LOG.md#20261130-p6-m1-server-briefing) | 已本地合并，未推送，待用户终验
 20261130-p6-m2-briefing-view | 2026-11-30 | Phase 6 里程碑 2：「离开期间」晨报对话框、收件箱文字标记与入口、`Ctrl+K` 命令及页面隐藏/关闭游标记录 | [LOG.md](LOG.md#20261130-p6-m2-briefing-view) | 已本地合并，未推送，待用户终验
 20261130-p6-m3-walkthroughs-and-docs | 2026-11-30 | Phase 6 里程碑 3 与整期收尾：超 200 事件真守护进程 + 无头 Chrome 纯键盘与 `375px` 触屏双语浅深色走查、零模型文本加固、双语文档及方案书假设 6 落账（16 条验收标准全绿） | [LOG.md](LOG.md#20261130-p6-m3-walkthroughs-and-docs) | 已本地合并，未推送，待用户终验
+20261130-p6-delivery-push | 2026-11-30 | 用户确认后将 Studio Workbench Phase 6 本地 `main`、`dev` 与三个回退标签推送到远端；没有代码改动 | [LOG.md](LOG.md#20261130-p6-delivery-push) | 已推送，待用户验收

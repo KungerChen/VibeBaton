@@ -1653,3 +1653,9 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   15. **`AC 15`（`schemas.py`、SQLite 表结构与 `web/package-lock.json` 零改动）**：`git diff pre-p6-m1-20261130 --stat -- src/vibebaton/schemas.py web/package-lock.json` 为空，`tests/test_briefing_api.py` 表结构快照一致。
   16. **`AC 16`（四道门禁全绿）**：Python 全量 `1,185 passed, 6 skipped`；Vitest `99 files / 1,218 passed`；`tsc --noEmit` 0 错误；`vite build` 通过。
 - **交付状态**：回退标签 `pre-p6-m3-20261130` 指向 `95db2a2`；提交分支 `feat/p6-m3-walkthroughs-and-docs` 并快进更新本地 `main` 与 `dev`，未推送远端 `origin`（待用户终验确认）。
+
+
+<a id="20261130-p6-delivery-push"></a>
+### [20261130-p6-delivery-push] 交付 Studio Workbench Phase 6：用户确认后推送 `main`、`dev` 与回退标签
+
+- **执行动作**：经用户确认，将本地已合入的 Studio Workbench Phase 6 全部提交（里程碑 1–3 代码、真浏览器放行走查与无模型文本加固、双语文档与方案书假设 6 同步及施工日志）从本地 `main`、`dev` 及三个阶段回退标签（`pre-p6-m1-20261130`、`pre-p6-m2-20261130`、`pre-p6-m3-20261130`）一并推送至远端 `origin`；本条无代码改动。
