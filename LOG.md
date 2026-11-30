@@ -1870,3 +1870,9 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - `AC 16`（禁改边界）：`git diff pre-p8-m1-20261130` 核验 `src/vibebaton/schemas.py`、SQLite 表结构、阶段枚举与 `web/package-lock.json` 零改动。
   - `AC 17`（四条验证命令全绿）：Python `1,262` 项（`OK (skipped=7)`）、Vitest `101` 文件全绿（本分支已提交 `1,262` 项）、`npm run typecheck`（`tsc --noEmit` 零错误）、`npm run build`（`vite build` 零错误）全部通过。
 - **交付状态**：回退标签 `pre-p8-m3-20261130` 指向 `dd25e5e`；提交分支 `feat/p8-m3-walkthroughs-and-docs` 并快进更新本地 `main` 与 `dev`，等待用户终验确认后再推送远端。
+
+
+<a id="20261130-p8-delivery-push"></a>
+### [20261130-p8-delivery-push] 远端推送：Studio Workbench Phase 8（会诊溯源完整版）
+
+- **动作**：经用户确认（`可以`），将本地 `main`、`dev`（含 Phase 8 里程碑 1–3 提交 `34d35cc`、`dd25e5e`、`5984f5f` 及本条推送日志提交）与三个回退标签（`pre-p8-m1-20261130`、`pre-p8-m2-20261130`、`pre-p8-m3-20261130`）推送到远端 `origin`；无代码改动，工作树中无关未提交改动保持不动。
