@@ -1436,3 +1436,44 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 ### [20261129-p4-delivery-push] 交付 Studio Workbench Phase 4：用户确认后推送 `main`、`dev` 与回退标签
 
 - **执行动作**：经用户确认，将本地已合入的 Studio Workbench Phase 4 全部提交（阶段 0 RFC 换代 + 里程碑 1–4 代码、走查修复、文档同步与施工日志）从本地 `main`、`dev` 及五个阶段回退标签（`pre-p4-rfc-20261129`、`pre-p4-m1-20261129`、`pre-p4-m2-20261129`、`pre-p4-m3-20261129`、`pre-p4-m4-20261129`）一并推送至远端 `origin`，并同步 `.bootstrap-runner`；本条无代码改动。
+
+
+<a id="20261129-p4-acceptance"></a>
+### [20261129-p4-acceptance] 用户确认 Studio Workbench Phase 4 验收通过
+
+- **结论**：用户于 2026-11-29 在会话中确认 Phase 4（字号与状态色令牌、统一设置中心、术语透视镜、键盘/触屏/窄屏走查）验收通过。用户只给了总体结论，没有逐条给出 15 条验收标准的结果；逐条证据见 `20261129-p4-m4-walkthroughs-and-docs`。
+- **影响**：方案书界定的一期（Phase 1–4）全部交付并验收。后续进入方案书 8.3 的二期，第一项是 `Ctrl+K` 导航面板。
+- **改动文件**：仅 `LOG.md`、`LOG-INDEX.md`；无代码改动，本条未做额外验证。
+
+
+<a id="20261129-rfc-studio-workbench-p5-draft"></a>
+### [20261129-rfc-studio-workbench-p5-draft] 起草 Studio Workbench Phase 5 RFC 草稿：`Ctrl+K` 导航面板
+
+- **目的**：按用户指示起草二期第一份 RFC。草稿在 `docs/RFC_STUDIO_WORKBENCH_P5_DRAFT.md`，**尚未换代**：`.baton/00_RFC.md` 仍是 Phase 4，`AGENTS.md` 未动。
+- **命令盘点（路线图要求的前置条件）**：只读核对 `App.tsx`、`HeaderBar.tsx`、`lib/hashRoute.ts`、`lib/overlay.ts`、`settings/Preferences.tsx`、`guided/BottomDock.tsx`、`data/glossary.ts`、`term/termStore.ts` 后收录三类：
+  - 导航：蓝图、当前运行的施工与验收、演练场及返回、设置中心五个分区、底坞四个标签、术语表、最近运行列表中的每次运行、收件箱里每个待办。
+  - 开关：术语镜、主题、语言、声音、动效、打字机效果，全部是「仅本设备」偏好，写现有存储键。
+  - 术语查询：复用 `searchGlossary`，选中后用 `GlossaryDrawer` 已有的 `initialTermId` 打开对应词条。
+- **决策与原因**：
+  - 面板不发任何请求、不含任何改动运行或项目数据的命令（发车、暂停、恢复、中止、合并、回退、答复决策、保存项目配置、发通知、重置会话、删除），并用源码扫描守住。原因：方案书 8.3 把它界定为「导航、开关、术语查询，不接 AI」；带后果的操作留在原处，有各自的确认流程。
+  - 整期不改后端：验收标准写明 `src/`、`tests/` 无改动。
+  - 匹配用不区分大小写的子串加人工审过的关键词，前缀优先，其余按固定顺序；不做模糊匹配、不记使用频率。原因：结果可预测，不引入依赖，不新增本机数据。
+  - 顶栏新增一个面板按钮，让鼠标和触屏用户也能打开。这改变了 Phase 4「顶栏只保留六项」的清单，需用户知情。
+  - 输入法组字期间、确认或决策对话框打开期间，快捷键不生效；其余场合沿用 `lib/overlay.ts` 的单浮层互斥。
+  - 放弃的方案：把运行控制放进面板（有误触风险）、每条命令配快捷键、最近使用排序。均列入 Non-Goals。
+  - 文件与标题沿用 Phase 编号（Phase 5），方案书里它属于「二期」第一项。
+- **验证情况**：已验证：`rfc_checker.check_rfc_readiness` 评分 100，无缺失章节、无警告；`extract_verification_commands` 取到四条命令；`evidence.acceptance_criteria` 解析出 14 条。未验证：没有用真实规划模型做规划调用；`Ctrl+K` 在 Chromium 里能否被页面先于浏览器截获，留到施工时实测；工期未估。
+- **提交**：未提交。
+
+
+<a id="20261129-rfc-studio-workbench-p5"></a>
+### [20261129-rfc-studio-workbench-p5] 新 RFC 立项：Studio Workbench Phase 5（`Ctrl+K` 导航面板）；Phase 4 RFC 归档
+
+- **目的**：用户看过草稿后回复「确认并换代」，把 `Ctrl+K` 导航面板的 RFC 立为现行 RFC。草稿里的四个取舍（不放改动运行或项目的命令、顶栏新增面板按钮、子串加关键词匹配、沿用 Phase 5 编号）用户未提异议，按草稿立项。
+- **改动文件**：
+  - `.baton/00_RFC.md`：换成《VibeBaton Studio Workbench, Phase 5: Ctrl+K Navigation Palette》，内容与草稿一致，换行统一为 CRLF。
+  - `docs/RFC_STUDIO_WORKBENCH_P4.md`（新）：Phase 4 RFC 原样归档，开头加一行归档说明，其余与换代前工作区里的文件逐字节相同。
+  - `docs/RFC_STUDIO_WORKBENCH_P5_DRAFT.md`：已删除（从未提交）。
+  - `AGENTS.md`：现行 RFC 改为 Phase 5，历史设计加上 Phase 4 归档。
+- **验证情况**：已验证：写入后的 `.baton/00_RFC.md` 就绪检查评分 100，无缺失章节、无警告，取到四条验证命令，解析出 14 条验收标准；归档文件去掉说明行后与换代前的工作区文件逐字节相同，与 `HEAD` 版本只差换行符（仓库内为 LF，工作区为 CRLF）；`tests.test_rfc_checker` 与 `tests.test_desktop_app` 通过。未验证：没有重跑全量测试（没有代码改动）；没有用真实规划模型做规划调用；工期未估。
+- **状态**：RFC 已立项，未施工，未提交。提交、合并、推送和开工都需用户另行同意。

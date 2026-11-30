@@ -87,3 +87,6 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261129-p4-m3-term-lens | 2026-11-29 | Phase 4 里程碑 3：术语透视镜（`Alt+T` 开关、每屏 ≤8 处去重、`<Term>`/`<TermScope>` 禁区防呆、单委托翻转弹层与节点端口说明，移除 `GlossaryTerm`） | [LOG.md](LOG.md#20261129-p4-m3-term-lens) | 已本地合并，未推送，待用户终验
 20261129-p4-m4-walkthroughs-and-docs | 2026-11-29 | Phase 4 里程碑 4 与收尾：纯键盘、触屏与 `375px` 窄屏双语浅深色走查、`<dialog>` 连续 Escape 修复及双语 README/教程同步（15 条验收标准全绿） | [LOG.md](LOG.md#20261129-p4-m4-walkthroughs-and-docs) | 已本地合并，未推送，待用户终验
 20261129-p4-delivery-push | 2026-11-29 | 用户确认后将 Studio Workbench Phase 4 本地 `main`、`dev` 与五个回退标签推送到远端；没有代码改动 | [LOG.md](LOG.md#20261129-p4-delivery-push) | 已推送，待用户验收
+20261129-p4-acceptance | 2026-11-29 | 用户确认 Studio Workbench Phase 4 验收通过，一期（Phase 1–4）全部交付并验收 | [LOG.md](LOG.md#20261129-p4-acceptance) | 已验收，未提交
+20261129-rfc-studio-workbench-p5-draft | 2026-11-29 | 起草 Phase 5 RFC 草稿（`Ctrl+K` 导航面板：导航、开关、术语查询，不接 AI，不改后端），含命令盘点；未换代 | [LOG.md](LOG.md#20261129-rfc-studio-workbench-p5-draft) | 草稿待用户确认，未提交
+20261129-rfc-studio-workbench-p5 | 2026-11-29 | 新 RFC 立项：Studio Workbench Phase 5（`Ctrl+K` 导航面板：导航、开关、术语查询，不接 AI，不改后端）；Phase 4 RFC 归档；`AGENTS.md` 索引更新 | [LOG.md](LOG.md#20261129-rfc-studio-workbench-p5) | RFC 已立项，未施工，未提交

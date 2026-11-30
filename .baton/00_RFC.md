@@ -1,99 +1,89 @@
-# VibeBaton Studio Workbench, Phase 4: Tokens, Settings Centre and Term Lens
+# VibeBaton Studio Workbench, Phase 5: Ctrl+K Navigation Palette
 
 ## Goals
 
-Make the one workbench calm to read and to configure: five type sizes, three weights and status colours that each mean one thing, on the workbench and in the Lab; one settings centre where every control that saves something says where it saves; and a Term Lens that explains words on any page without breaking buttons, the canvas or narrow panels.
+Give the finished workbench one keyboard entry that reaches any place, any personal switch and any glossary term in a few keystrokes. The palette only navigates, flips switches that already exist, and looks up terms. It uses no AI, sends no request and changes no run.
 
-1. **Type tokens**: five sizes and three weights, defined once and used everywhere.
-   - Sizes: 20 px (stage titles and key numbers such as elapsed time, cost and progress), 15 px (panel and section titles), 13 px (body), 12 px (secondary text and metadata), 11 px (badges only). Weights: 400, 500 and 600.
-   - Every font size and font weight in `web/src`, in style sheets and in component code, comes from these tokens. Nothing is smaller than 11 px. Today the style sheets hold about thirty different sizes, some below 11 px, and five weights.
-   - Section titles use the 15 px size in the strong text colour, not small grey capitals. The monospace font is used only for identifiers: run IDs, SHAs, paths and commands. Numbers shown in columns use tabular figures and align right.
-2. **Status colours that mean one thing**:
-   - Blue: in progress. Green: passed, and only where a receipt backs it. Amber: waiting for a person. Red: failed, or a destructive action. Grey: idle or superseded.
-   - Status tokens are separate from every other colour token. Tiers L0 to L3, node types, difficulty labels and the ready state of a preset no longer use a status colour; a tier is shown by its label and icon, with at most one 3 px side bar in a non-status colour.
-   - Primary buttons and the selected state use the neutral strong ink, not a status colour, so blue keeps its single meaning.
-   - Each stage of the workbench shows one primary button at a time.
-   - Status is never shown by colour alone: every status mark also carries text or an icon.
-3. **Settings centre**: one overlay, opened from the top bar and addressed as `#/settings/<section>`, replaces the scattered controls. Every control that saves something carries a scope label that states where the value is stored.
-   - Personal preferences, labelled "This device only": theme, language, sounds and volume, motion, the typewriter effect, the Term Lens switch and "Reset the words I know".
-   - Notifications: browser permission, alert sound, and a test of the channels configured in `baton.toml`, which is sent through the existing notifier and reports the result per channel.
-   - Providers: the scan, install and sign-in of coding tools and the doctor check. This is the same component as the readiness wizard in a second form; when something blocks a launch, the reason links to this section and closing it returns to the unchanged draft. API keys are shown only as "set" or "not set" by environment variable name; the Studio does not store keys.
-   - Project configuration, labelled "Project default": the budget profile, role defaults, saved lineups and API pricing. It absorbs the "Project defaults" dialog and the pricing dialog; the old entries open this section.
-   - Data: imported cases, resetting the guided session, and version and connection information.
-   - The launch card keeps only this-run choices, each labelled "This run only". The budget is shown there as the inherited project value with a link to the settings centre.
-   - The top bar keeps the workspace switcher, the readiness capsule, the inbox, the Term Lens switch, the Lab entry and one settings button. The theme, language and sound controls leave the top bar.
-   - At most one overlay is open at a time: opening the settings centre, a term popover, the battle report or the run history closes the one that was open.
-4. **Term Lens**: a two-state switch, off or on.
-   - Off: no marks on the page. The glossary search in the top bar still finds terms in both languages and by alias.
-   - On: only terms the user has not marked as known are marked, and each term is marked once per screen, with at most eight marks per screen; when there are more, terms of the current stage come first. A term stops being marked only after the user chooses "Got it" in its popover. "Reset the words I know" brings all marks back. A new user starts with the switch on; the choice is remembered once the user changes it. One keyboard shortcut, shown in the switch's tooltip, toggles it.
-   - Static interface copy binds terms explicitly with a `Term` component and a term ID; no pattern matching runs over it.
-   - Dynamic text written by models (task summaries, decision questions, sign-off summaries) is matched only inside containers marked as a term scope, only for glossary entries flagged `autoMatch`, with word boundaries for Latin terms and, for Chinese, only reviewed aliases of at least three characters.
-   - Never marked: the text of buttons, links, inputs and tabs; logs, code, paths, SHAs and the RFC editor; anything inside a canvas node. A control that needs an explanation gets a separate help mark next to it, and node types and ports are explained in the context drawer.
-   - A mark is a focusable inline element with a dotted underline and no colour of its own. One popover serves the whole page: it is positioned against the viewport, flips at the edges, mounts in the nearest term host (the page, or the dialog that contains the mark) and is never inside the canvas transform layer. One delegated listener handles all marks; a mark holds no state.
-   - Pointer: resting on a mark for about 350 ms shows the one-line meaning; a click opens the plain and precise explanations, related terms and "Got it". Touch: a tap opens it. Keyboard: focus shows the one-line meaning, Enter opens it, Escape closes it and returns focus to the mark. An element taken over by `Term` has no native `title`.
-5. **Release walkthroughs**: the workbench, the settings centre and the Term Lens are walked through with the keyboard only, with touch input, and on a narrow screen, in both themes and both languages.
+1. **One palette, opened the same way everywhere**:
+   - `Ctrl+K` (`Cmd+K` on macOS) opens it on the workbench, in the Lab and over the settings centre, including while the focus is in a text field. Pressing the shortcut again, or Escape, closes it and returns the focus to where it was.
+   - The top bar gains one palette button that shows the shortcut, so pointer and touch users can open it too. At narrow widths the button shows its icon only.
+   - The shortcut does nothing while text is being composed with an input method, and nothing while a dialog that asks for a confirmation or a decision is open.
+   - The palette follows the existing rule of at most one overlay at a time: opening it closes a term popover, the inbox list or the glossary; opening one of those closes the palette.
+2. **Navigation commands**, each shown only when its target exists:
+   - Blueprint; Build and Sign-Off of the run that is being followed; the Lab; "Back to the workbench" when in the Lab.
+   - The five settings sections: preferences, notifications, providers, project configuration and data.
+   - The four tabs of the bottom dock (timeline, terminal, gates, relay), on a run page.
+   - The glossary.
+   - Each run in the recent-runs list, shown with its run ID and recorded status, opening at the stage the run history opens it at today.
+   - Each item waiting in the inbox, shown with its run ID and kind, opening the same place the inbox opens.
+3. **Switch commands**, each showing its current value and acting on the same stored value as the control in the settings centre:
+   - Term Lens on or off (with its existing `Alt+T` shown beside it), light or dark theme, English or Chinese, sounds on or off, motion as the system asks or reduced, the typewriter effect on or off.
+   - These are all "This device only" preferences. The palette changes nothing that is stored in the project.
+4. **Term lookup**:
+   - Once something is typed, glossary terms are searched with the existing glossary search, in both languages and by alias. A result shows the term and its one-line meaning; choosing it opens the glossary on that entry.
+   - Terms are found whether the Term Lens is on or off, and whether or not the user has marked them as known.
+5. **Finding and choosing**:
+   - Matching is plain and predictable: case-insensitive, on the command label in both languages and on a short reviewed keyword list per command. A label that starts with the typed text ranks before one that only contains it; otherwise the fixed order holds. No usage tracking, no learned order.
+   - With nothing typed, the palette lists waiting inbox items first, then navigation, then switches. Results are grouped under plain headings; at most eight terms and eight runs are listed at a time.
+   - Arrow keys move the selection, Enter runs it, a click or tap runs it. Running a command closes the palette. When nothing matches, the palette says so and offers nothing else.
+   - The palette is a labelled dialog with a combobox and a listbox; the selection is announced to assistive technology, and the focus never leaves the palette while it is open.
 
 ## Constraints
 
-- Keep the Python core on the standard library only (Python 3.11+); `tests/test_stdlib_only.py` stays green.
-- No change to the SQLite schema, the PlanDAG schema, the guided session file format, the stage enum or the format of `baton.toml`. The only backend addition is one endpoint that sends a notification test through the existing notifier. Existing CLI commands, MCP tools and databases keep working.
-- No feature is removed. Every control that exists before this phase is reachable afterwards, in the workbench, the Lab or the settings centre; an inventory test lists the moved controls and asserts their new place. The `LiveRunPanel` inventory test, `oldShellRemoval.test.ts` and `guidedLoop.test.ts` keep passing.
-- Personal preferences stay in browser storage under their existing keys, so nobody's saved theme, language or sound setting is lost. Words marked as known are stored on this device only.
-- No per-run budget override: the budget is a project default, and the launch card only displays it.
-- The Studio never stores, displays or transmits an API key value.
-- Honest displays stay: green appears only with a receipt whose exit code is 0; an empty gate list is neutral; unreported cost shows "not reported"; an unrecorded handoff stays "unknown".
-- The Term Lens never runs a pattern over the whole page, never changes what a click on a control does, and never makes a model call. The glossary gains only the optional `autoMatch` flag and reviewed aliases; existing entries and IDs stay valid.
-- The Lab still writes nothing to the project and does not touch the run store; project configuration is changed only in the settings centre, under the "Project default" label.
-- Restyling changes appearance only: no control changes its behaviour, target or label meaning in the token milestones.
-- Every tool, model and effort shown goes through `model_catalog.normalize_spec`.
-- Keep `EN | 中文` key parity in `web/src/i18n/messages.ts`; EN copy stays ASCII; workbench and settings copy uses plain words.
-- Do not change `web/package-lock.json`; the popover, the overlay and the matcher are written with what the project already depends on.
+- No backend change of any kind: no Python file changes, no new endpoint, no change to the SQLite schema, the PlanDAG schema, the guided session file format, the stage enum or `baton.toml`. `tests/test_stdlib_only.py` stays green.
+- The palette makes no network request and no model call. It reads only what the Studio has already loaded: the current route, the followed run, the recent-runs list, the inbox items, the glossary and the device preferences.
+- The palette contains no command that starts, pauses, resumes, aborts, merges or reverts a run, answers a decision, launches from the Blueprint, saves project configuration, sends a notification, resets the guided session or deletes anything. A source scan enforces this.
+- All commands come from one registry. A command exists only if the same place or switch is reachable without the palette; the palette adds no capability.
+- Honest displays stay: a run is shown with its recorded status only; the palette shows no status colour without the text beside it, and never shows green for a run without a receipt-backed pass.
+- Switch commands write the existing browser storage keys through the existing stores, so the settings centre and the palette can never disagree.
+- The only new keyboard shortcut is `Ctrl+K` / `Cmd+K`. `Alt+T` and every existing key behaviour keep working, including Escape in dialogs, the Term Lens popover and the glossary search.
+- Type sizes, weights and colours come from the Phase 4 tokens; `tokensContract.test.ts` keeps passing. No text of a palette command is marked by the Term Lens.
+- The Lab still writes nothing to the project and does not touch the run store.
+- The `LiveRunPanel` inventory test, `movedControlsInventory.test.ts`, `oldShellRemoval.test.ts`, `guidedLoop.test.ts` and the Term Lens tests keep passing.
+- Keep `EN | 中文` key parity in `web/src/i18n/messages.ts`; EN copy stays ASCII; command labels use plain words.
+- Do not change `web/package-lock.json`; the palette is written with what the project already depends on.
 - One verifiable goal per round; each round appends a LOG entry and an index line.
 
 ## Non-Goals
 
-- Later work, each with its own RFC: the `Ctrl+K` palette, the overnight briefing, the hard-limit circuit breaker, and the full panel-consultation trace.
-- Per-run budget overrides, cost forecasts, and an always-on L0 copilot.
-- Entering, editing or saving API keys or webhook addresses in the Studio; editing `[notifications]` from the Studio.
-- A third Term Lens level, hold-a-key peeking, guessing which words a user knows, and syncing known words between devices.
-- New glossary entries beyond the aliases and flags the matcher needs; translating the glossary into more languages.
-- A redesign of layout, spacing or the canvas beyond what the tokens change; new themes; a user-chosen font size.
-- Reading events beyond the latest 200 in the timeline, and a stored reading cursor.
-- Letting the engine execute canvas topology, and showing real runs in the Lab.
+- Later work, each with its own RFC: the overnight briefing, the hard-limit circuit breaker, and the full panel-consultation trace.
+- Any AI in the palette: natural-language commands, model-written answers, suggestions.
+- Commands that act on a run or on project data, as listed in the constraints; confirmation flows inside the palette.
+- User-defined shortcuts, a shortcut per command, a shortcut cheat sheet, and command chaining.
+- Fuzzy or typo-tolerant matching, ranking by frequency or recency of use, and a search history.
+- Searching file contents, logs, events, the RFC text, tasks or model output; listing runs beyond the recent-runs list the Studio already holds.
+- Lab playback and recipe commands; editing the canvas from the palette.
+- New glossary entries; a third language.
 
 ## Architecture & Deliverables
 
-- **Milestone 1 - Type and colour tokens**:
-  - `web/src/index.css`: the five size tokens, three weight tokens, five status colour tokens with their soft variants for both themes, and the neutral primary and selected tokens.
-  - Every style sheet and component under `web/src` moves to the tokens; `nodes/BatonNode.tsx` and the preset and difficulty labels stop using status colours for tiers; each stage keeps one primary button.
-  - `vitest`: a source scan that finds no literal font size or weight outside the token definitions, no size below 11 px, no status colour used by a tier, node type or difficulty class, and one primary button per stage; contrast of each status colour on its background in both themes.
-- **Milestone 2 - Settings centre**:
-  - `web/src/components/settings/` (new): the overlay with its five sections and scope labels; the `#/settings/<section>` route in `web/src/lib/hashRoute.ts`; the providers section shares its component with `GuidedSetupStep.tsx`; `ProjectDefaultsModal.tsx` and `PricingModal.tsx` become sections; `HeaderBar.tsx` loses the theme, language and sound controls and gains the settings button.
-  - `src/vibebaton/web_server.py`: `POST /api/notifications/test`, which calls the existing notifier and returns one result per configured channel without returning any address or secret.
-  - `tests/` and `vitest`: the notification test with no channel, a passing and a failing channel; every moved control found in its section with its scope label; a blocked launch linking to the providers section and returning to the same draft; one overlay at a time; saved preferences read from their existing keys.
-- **Milestone 3 - Term Lens**:
-  - `web/src/data/glossary/`: the optional `autoMatch` flag and reviewed aliases; `web/src/components/term/` (new): `Term`, the term scope and term host markers, the controlled matcher, the single popover and the delegated listener; the known-words store; the switch in the top bar and in settings. `GlossaryTerm.tsx` and `findFirstOccurrences` are replaced and removed.
-  - `vitest`: off shows no marks; a known word is not marked and comes back after reset; one mark per term per screen and the cap of eight; the matcher ignores unflagged terms, short Chinese words and text outside a scope; no mark inside a button, link, input, tab, log, code block or canvas node; the popover flips at each viewport edge and mounts in a dialog's host; pointer, touch and keyboard behaviour; no `title` on a `Term` element.
-- **Milestone 4 - Release walkthroughs**:
-  - Browser walkthroughs with the keyboard only, with touch emulation and at a width of 375 px, in light and dark themes and in both languages, covering the three stages, the settings centre, the Lab and the Term Lens; fixes for what they find; README and tutorial facts brought up to date.
+- **Milestone 1 - Palette shell, navigation and switches**:
+  - `web/src/components/palette/` (new): the command registry (id, group, label key, keywords, a pure "available" test and a "run" action that receives navigation and preference handlers), the matcher, and the palette dialog with its combobox and listbox.
+  - `web/src/App.tsx`: the `Ctrl+K` / `Cmd+K` listener beside the existing `Alt+T` one, and the handlers the registry needs; `web/src/components/HeaderBar.tsx`: the palette button; `web/src/lib/overlay.ts` is used as is for the one-overlay rule.
+  - Commands in this milestone: Blueprint, Build, Sign-Off, Lab, back to the workbench, the five settings sections, the four dock tabs, the glossary, and the six switches.
+  - `vitest`: every command has a label in both languages and a unique id; availability per route and per mode; the matcher's order; open, toggle and close by keyboard with the focus restored; no opening during composition or over a confirmation dialog; one overlay at a time; a switch command and its settings control read and write the same key; a source scan that finds no client call and no forbidden action in the palette directory.
+- **Milestone 2 - Runs, inbox items and term lookup**:
+  - The registry gains the dynamic groups: recent runs, waiting inbox items and glossary terms, built from data passed in from `App.tsx` and from `searchGlossary`; `web/src/components/guided/GlossaryDrawer.tsx` is opened on the chosen entry through its existing `initialTermId`.
+  - `vitest`: a run command opens the same route as the run history; an inbox command opens the same route as the inbox; with no server, no run or inbox command exists; term results in both languages and by alias, capped at eight, independent of the Term Lens switch and of known words; choosing a term opens the glossary on that entry; the empty state.
+- **Milestone 3 - Release walkthrough and documents**:
+  - A keyboard-only browser walkthrough of the most used commands, a touch and 375 px check of the palette, in both themes and both languages; fixes for what they find; README and tutorial facts brought up to date.
 
 ## Verification & Acceptance Criteria
 
-1. Every font size in `web/src` is one of the five tokens and every font weight is 400, 500 or 600; no rendered text is smaller than 11 px on the workbench, in the Lab or in the settings centre.
-2. Blue, green, amber, red and grey each appear only for their one status; a tier, a node type, a difficulty label and a ready preset use no status colour; a primary button and a selected item use the neutral ink; every status mark has text or an icon beside its colour.
-3. Each of Blueprint, Build and Sign-Off shows exactly one primary button at a time, and green never appears on a result without a gate receipt whose exit code is 0.
-4. The settings centre opens from the top bar and from `#/settings/<section>`, survives a refresh on that address, and holds every control named in Goal 3; each control that saves something shows "This device only" or "Project default" and saves where the label says.
-5. The theme, language and sound settings a user saved before this phase are still in effect after it; the "Project defaults" and pricing entries open the matching settings section.
-6. When a launch is blocked by a missing tool or sign-in, the reason opens the providers section, and closing it returns to the same Blueprint draft with nothing lost; the launch card shows the budget as the inherited project value with a link to settings and offers no way to change it for one run.
-7. The notification test reports one result per configured channel, reports "no channel configured" when there is none, and never shows an address or a key; no settings section shows or accepts an API key value.
-8. With the Term Lens off, no term is marked and the glossary search still works; a new user starts with it on; switching it changes the page at once and is remembered; the shortcut toggles it.
-9. With the Term Lens on, each unknown term is marked once per screen and no screen has more than eight marks; choosing "Got it" removes that term's marks everywhere and "Reset the words I know" brings them back.
-10. No mark appears inside a button, link, input, tab, log, code block, path, SHA, the RFC editor or a canvas node, and clicking any control does what it did before; model-written text is marked only inside a term scope and only for flagged terms.
-11. The popover is fully visible at every edge of the viewport and inside a dialog, keeps a readable size at any canvas zoom, shows the one-line meaning on hover and focus, opens on click, tap and Enter, and closes on Escape with focus back on the mark.
-12. With the keyboard only, a user can go from Blueprint to a launch, answer a decision, reach Sign-Off, open the settings centre and read a term, with visible focus at each step.
-13. At a width of 375 px and with touch input, the three stages, the settings centre and a term popover are usable without horizontal scrolling of the page, in both themes and both languages.
-14. Every control listed in the moved-controls inventory test is reachable in its new place, and the `LiveRunPanel` inventory, the old-shell scan and the guided loop test still pass.
-15. All Python tests and all Studio tests pass, the type check is clean, and the production build succeeds.
+1. `Ctrl+K` (or `Cmd+K`) opens the palette on the workbench, in the Lab and over the settings centre, also when the focus is in a text field; the same shortcut and Escape close it, and the focus returns to the element that had it.
+2. The palette button in the top bar opens the same palette and shows the shortcut; on a 375 px wide screen the palette and the top bar cause no horizontal scrolling of the page.
+3. The shortcut does nothing during input-method composition and while a confirmation or decision dialog is open; opening the palette closes any other open overlay, and opening another overlay closes the palette.
+4. From the palette a user can reach Blueprint, Build and Sign-Off of the followed run, the Lab and back, each of the five settings sections, each of the four dock tabs and the glossary; a command whose target does not exist is not listed.
+5. Each run in the recent-runs list and each waiting inbox item is listed with its run ID and its recorded status or kind, and opens the same place as the run history or the inbox does; with no server connected, no run or inbox command is listed.
+6. Each of the six switch commands shows its current value, changes it at once, and the settings centre shows the same value afterwards; a value changed in the settings centre is the one the palette shows.
+7. Typing finds glossary terms in English, in Chinese and by alias, with the one-line meaning shown; choosing a term opens the glossary on that entry; this works with the Term Lens off and for words marked as known.
+8. Typed text is matched case-insensitively against labels in both languages and the keyword list; a label starting with the text ranks first; with nothing typed, waiting inbox items come first; when nothing matches, the palette says so.
+9. Arrow keys, Enter, click and tap work as described; running a command closes the palette; the focus stays inside the palette while it is open, and the selected item is exposed to assistive technology.
+10. The palette directory contains no client call, and the registry contains no command that starts, pauses, resumes, aborts, merges or reverts a run, answers a decision, launches, saves project configuration, sends a notification, resets the session or deletes anything.
+11. `Alt+T`, Escape in dialogs, the Term Lens popover and the glossary search behave as before; no palette text carries a Term Lens mark; the token contract test passes with the palette included.
+12. With the keyboard only, a user opens the palette, goes to a run's Sign-Off, switches the theme, opens the notifications section and looks up a term, with visible focus at each step.
+13. No file under `src/` or `tests/` changes, and `web/package-lock.json` is unchanged.
+14. All Python tests and all Studio tests pass, the type check is clean, and the production build succeeds.
 
 ```bash
 python -m unittest discover -s tests
@@ -102,7 +92,7 @@ npm --prefix web run typecheck
 npm --prefix web run build
 ```
 
-Browser walkthroughs run against the real server and daemon in a throwaway repository with its user-level state kept apart; the model CLIs may be stand-ins, so no paid model run is needed to accept this phase. Touch and narrow-screen checks use browser emulation; a check on a physical touch device is reported separately if it is done.
+Browser walkthroughs run against the real server and daemon in a throwaway repository with its user-level state kept apart; the model CLIs may be stand-ins, so no paid model run is needed to accept this phase. The shortcut is checked in a Chromium browser, where the page must take `Ctrl+K` before the browser does; a check in another browser is reported separately if it is done. Touch and narrow-screen checks use browser emulation.
 
 ## Roadmap After This RFC (information only)
 
@@ -110,9 +100,8 @@ This section is not part of the scope above. Planners and executors must not pla
 
 | Order | Deliverable | Release gate | Must be settled first |
 | --- | --- | --- | --- |
-| 1 | `Ctrl+K` navigation palette: navigation, switches and term lookup, no AI | Keyboard walkthrough of the most used commands | A list of the commands worth including, taken from the finished workbench |
-| 2 | Overnight briefing: a view derived from the inbox and recorded events, no model-written summary | "Since you left" is exact for runs with more than 200 events | Reading cursor per run and history backfill for events (master plan assumption 6) |
-| 3 | Hard-limit circuit breaker: pause at a limit on duration, rounds or reported cost | A run pauses at each limit and says which one | A verified metering source and the engine's actual stop behaviour |
-| 4 | Full panel-consultation trace: structured proposals, sources and what was adopted | The trace shows only recorded items | The backend records the consultation in a structured form |
+| 1 | Overnight briefing: a view derived from the inbox and recorded events, no model-written summary | "Since you left" is exact for runs with more than 200 events | Reading cursor per run and history backfill for events (master plan assumption 6) |
+| 2 | Hard-limit circuit breaker: pause at a limit on duration, rounds or reported cost | A run pauses at each limit and says which one | A verified metering source and the engine's actual stop behaviour |
+| 3 | Full panel-consultation trace: structured proposals, sources and what was adopted | The trace shows only recorded items | The backend records the consultation in a structured form |
 
 Dropped for good (master plan section 8.4): pre-launch cost forecasts and an always-on L0 copilot.
