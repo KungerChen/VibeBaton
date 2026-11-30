@@ -1731,3 +1731,42 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 变异抽检：`runLimits.ts`（未设限伪造用量行）、`BriefingRunBlock.tsx`（`limit_reached` 误用 `failed` 红色徽章）与 `web_server.py`（跳过 `_parse_limits` 校验）三处变异均被单测红灯拦截（`exit=1`）。
   - 门禁：`schemas.py`、SQLite 表结构、`web/package-lock.json` 与 `palette/` 零改动；Python 相关套件（113 passed）、Vitest（100 files / 1,241 passed）、`tsc --noEmit`（0 errors）与 `vite build` 全部通过。
   - 交付：回退标签 `pre-p7-m2-20261130` 指向 `e2120d5`；提交分支 `feat/p7-m2-studio-limits` 并快进更新本地 `main` 与 `dev`，暂不推送远端。
+
+
+<a id="20261130-p7-m3-walkthroughs-and-docs"></a>
+### [20261130-p7-m3-walkthroughs-and-docs] Phase 7 里程碑 3 与整期收尾：三项硬指标真浏览器放行走查、窄屏布局与中文事件打磨、双语文档与方案书 8.3 节落账
+
+- **模型接力分工**：
+  - `L0 编排、真实守护进程浏览器走查与终审把关`：`gemini-4-carbon@medium`（编写隔离临时仓 + 固定耗时/成本替身 CLI + 真 HTTP/SSE 服务与分离守护进程的无头 Chrome CDP 走查流水线 `run_m3_walkthrough.py` / `m3_walkthrough.mjs`，逐张审查 8 张截图并修复走查发现的窄屏溢出与事件本地化细节，同步双语文档）
+  - `L1 整期发布独立盲审`：`claude_sub:claude-opus-5-5@medium`（对照 `.baton/00_RFC.md` 全部 17 条验收标准做全量 diff 只读盲审）
+- **真浏览器放行走查与问题修复**：
+  - **隔离临时仓 + 替身模型 CLI + 真服务/守护进程走查**：在系统临时目录新建独立 Git 仓库与隔离用户态目录（`dismissed_alerts.json`、`briefing_cursors.json`、`pricing_cache.json`、`custom_pricing.json` 全部与宿主机隔离），配置上报固定耗时与美元费用的 `claude_sub` / `codex_sub` 替身 CLI 及不上报费用的 `dsh_opencode` 替身 CLI，依次跑通三场真实运行并各恢复一次直至 `READY_FOR_FINAL_GATE`：
+    1. **`max_invocations = 3`（`1280px` 纯键盘零鼠标点击，Dark/EN → Light/ZH）**：`Ctrl+K` 进入 `#/settings/project` 键盘录入 `3` 并回车保存，`Escape` 返回蓝图核验发车卡只读继承显示且零输入控件；启动后精确在完成 3 次调用、第 4 次调用（`milestone_reviewer`）派发前暂停（SQLite 核验 `role_invoked == 3`）；`Ctrl+K` 切换浅色与中文，通过 `Shift+Tab` / `Tab` 检查决策收件箱与「离开期间」晨报中的琥珀色 `触及上限` 条目，再纯键盘触发主按钮「继续运行并再允许 3 次调用」完成里程碑审校进入 `READY_FOR_FINAL_GATE`（`limits_in_force == 2`、`limit_reached == 1`）。
+    2. **`max_model_minutes = 0.03`（`375px` 触屏仿真，Dark/ZH）**：触屏保存 `0.03` 分钟工作时间上限，运行在累计 `role_completed.duration_sec` 达标后于派发前暂停，核验琥珀色提示与单行用量展示，触屏点击「继续运行并再允许 0.03 分钟模型工作时间」直达 `READY_FOR_FINAL_GATE`。
+    3. **`max_reported_cost_usd = 0.6`（`375px` 触屏仿真，Light/EN）**：触屏保存 `0.6` 美元已上报费用上限；运行中 2 次调用上报共 `$1.00`、1 次 `dsh_opencode` 调用未上报费用（计 `0` 美元），核验施工页并列显示 `$1.00 of $0.6000 reported cost` 与 `1 invocation without reported cost` 且零红色失败样式，触屏点击 `Resume and allow $0.6000 more reported cost` 完成终审准备。
+  - **走查发现并修复的两处细节**：
+    1. **设置中心 `.settings-content` 内层横向溢出修复**：首轮截图审查发现 `#/settings/project` 内层 `.settings-content` 因未显式声明 `grid-template-columns: minmax(0, 1fr)` 且 `<fieldset>` 默认 `min-width: min-content`，在 `375px` 下被同页宽表格撑出横向滚动条。已在 `SettingsCentre.css` 与 `ProjectDefaults.tsx` 补齐 `minmax(0, 1fr)` 与 `min-w-0`，并在走查脚本同时断言页面与 `.settings-content` 零横向溢出（`692 <= 692`、`375 <= 375`）。
+    2. **底坞中文触限事件摘要本地化**：首轮中文截图发现 `human_attention_required` 事件在底坞折叠栏显示英文标题 `Run limit reached`；已在 `web/src/i18n/liveEvents.ts` 复用 `limitPauseNotice` 与 `formatRunLimitsSummary` 本地化触限提醒和 `limits_in_force` 事件，并补齐 `RunLimitsStudio.test.ts` 单测。
+- **文档与方案书更新**：
+  - `baton.example.toml`：补充注释版可选 `# [limits]` 示例块，说明 `0` 或缺省表示不设限、修改在下次启动或恢复生效、费用仅统计模型上报值。
+  - `README.md`、`README.zh-CN.md`、`docs/TUTORIAL.md`：更新测试徽章（`2,454 = 1,242 UI + 1,212 Py`），同步项目默认运行上限、发车卡只读继承、施工页实时用量与未上报次数、琥珀色触限暂停与单份续授额度恢复，以及 `PUT /api/config/limits`。
+  - `docs/STUDIO_MASTER_PLAN.md` 第 `8.3` 节：在「硬指标熔断」行落账本期实证核验的计量来源与引擎派发前暂停/人工续授恢复机制。
+- **Phase 7 十七条验收标准逐条证据（`AC 1–17`）**：
+  1. **`AC 1`（无 `[limits]` 或全 `0` 行为不变且零上限事件）**：`tests/test_limit_circuit_breaker.py` 断言缺省与全 `0` 运行完成且 `limits_in_force` / `limit_reached` 事件数为 `0`。
+  2. **`AC 2`（`max_invocations = N` 在第 `N+1` 次派发前暂停且基线后 `role_invoked <= N`）**：`engine.py` `_invoke_role` 信号量内同步拦截 + `tests/test_limit_circuit_breaker.py`（含并发 worker 抢槽测试）+ `run_m3_walkthrough.py` 真守护进程核验。
+  3. **`AC 3`（`max_model_minutes` 仅统计已完成 `duration_sec`，排除暂停/等人/冷却时间）**：`report.py` `compute_run_limit_state` + `tests/test_limit_circuit_breaker.py` + `07-touch-375-paused-minutes-dark-zh.png`。
+  4. **`AC 4`（`max_reported_cost_usd` 仅累加已上报 `cost_usd`，未上报计 `0` 且与施工页总额一致）**：`report.py` + `tests/test_limit_circuit_breaker.py`（遥测 `total_cost_usd` 对账）+ `08-touch-375-paused-cost-light-en.png`。
+  5. **`AC 5`（单条 `limit_reached`、复用 `PAUSED`、单条待办提醒、绝不标失败/中止/完成）**：`engine.py` `_pause_for_limit` / `_LimitPause` + `tests/test_limit_circuit_breaker.py`。
+  6. **`AC 6`（仅凭事件区分触限暂停与人工暂停并如实展示）**：`report.py` `_compute_run_attention` + `tests/test_limit_circuit_breaker.py` + `RunLimitsStudio.test.ts`。
+  7. **`AC 7`（仅人工恢复继续运行、每次恢复再授一份额度、用尽再次暂停）**：`report.py` 基线推进规则 + `tests/test_limit_circuit_breaker.py` 二次触限测试 + 真守护进程走查。
+  8. **`AC 8`（启动与每次恢复重读配置并记录 `limits_in_force`，修改或移除上限下次恢复即生效）**：`engine.py` `config_loader.reload()` + `tests/test_limit_circuit_breaker.py`。
+  9. **`AC 9`（Studio 与 CLI 发起的运行共享同一引擎熔断与事件记录）**：`engine.py` 引擎层统一检查 + `tests/test_limit_circuit_breaker.py` 双入口对账。
+  10. **`AC 10`（非法配置点名键拒绝，既有配置全部保持合法）**：`config.py` `_parse_limits` + `tests/test_limit_circuit_breaker.py` + `tests/test_limits_api.py`。
+  11. **`AC 11`（设置中心 `Project default` 读写 `baton.toml`，发车卡只读继承并附链接、零单次覆盖控件）**：`ProjectDefaults.tsx`、`GuidedLaunchBar.tsx` + `tests/test_limits_api.py` + `RunLimitsStudio.test.ts` + `01-kb-settings-limits-dark-en.png`、`02-kb-launch-card-inherited-dark-en.png`。
+  12. **`AC 12`（施工页展示生效上限实时用量、费用旁展示未上报次数、无上限零行）**：`ContextDrawer.tsx`、`runLimits.ts` + `RunLimitsStudio.test.ts` + `03`、`07`、`08` 实测截图。
+  13. **`AC 13`（施工页与收件箱琥珀色加文字写明上限与用量、恢复按钮写明续授额度、晨报列入重点事件）**：`GuidedWorkbench.tsx`、`ContextDrawer.tsx`、`DecisionInbox.tsx`、`BriefingRunBlock.tsx` + `RunLimitsStudio.test.ts` + `03`、`04`、`05` 实测截图。
+  14. **`AC 14`（纯函数确定性计量、零模型调用、零估算，引擎/API/Studio 数值一致）**：`report.py` `compute_run_limit_state` + `tests/test_limit_circuit_breaker.py` + `tests/test_limits_api.py`。
+  15. **`AC 15`（纯键盘与 `375px` 触屏在双主题双语下完成设限、触限暂停、查看原因与恢复）**：8 张实测截图存于 `D:\Projects\VibeBaton-evidence\phase7\m3\01..08-*.png`，全程断言零横向滚动与零控制台错误（注：走查使用上报固定耗时与费用的替身 CLI 完成验收，未另做付费真实模型 CLI 长跑）。
+  16. **`AC 16`（`schemas.py`、SQLite 表结构、阶段枚举与 `web/package-lock.json` 零改动，前序清单扫描测试全绿）**：`git diff pre-p7-m1-20261130 --stat -- src/vibebaton/schemas.py web/package-lock.json` 为空；`tokensContract`、`movedControlsInventory`、`liveRunPanelInventory`、`oldShellRemoval`、`termLens`、`palette` 全部通过。
+  17. **`AC 17`（四道门禁全绿）**：Python 全量 `1,212 passed, 6 skipped`；Vitest `100 files / 1,242 passed`；`tsc --noEmit` 0 错误；`vite build` 通过。
+- **交付状态**：回退标签 `pre-p7-m3-20261130` 指向 `cabba44`；提交分支 `feat/p7-m3-walkthroughs-and-docs` 并快进更新本地 `main` 与 `dev`，未推送远端 `origin`（待用户终验确认）。

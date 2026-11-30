@@ -18,6 +18,14 @@ max_review_rejects = 2
 require_human_approval_at = ["rfc_signoff", "plan_amendment", "final_merge"]
 # budget_profile = "balanced"  # eco | balanced | max_quality ("max_quality" escalates to flagship targets)
 
+# Optional project-default hard limits (0 or omitted means no limit).
+# When a limit is reached, the run pauses before the next invocation and waits for a person.
+# Changes take effect at the next start or resume; cost counts only reported model cost.
+# [limits]
+# max_invocations = 0
+# max_model_minutes = 0.0
+# max_reported_cost_usd = 0.0
+
 # [notifications]
 # enabled = true
 # desktop_toast = true  # Windows desktop sessions

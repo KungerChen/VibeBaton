@@ -1,7 +1,7 @@
 import type { AttentionCategory } from '../types/graph';
 import { ATTENTION_TITLE_KEYS, MESSAGES, type Locale } from './messages';
 import { formatProviderDisplay, translateRole } from './presets';
-import { limitPauseNotice } from './runLimits';
+import { formatRunLimitsSummary, limitPauseNotice } from './runLimits';
 
 const CJK_REGEX = /[\u4e00-\u9fff]/;
 
@@ -146,12 +146,20 @@ function formatMergeConflictMessage(
 }
 
 function formatAttentionMessage(message: string, locale: Locale, payload: unknown): FormattedLiveEvent {
-  const { category, title } = readEventPayload(payload);
+  const data = readEventPayload(payload);
+  const { category, title } = data;
   const attention = MESSAGES[locale].attention;
   const knownCategory = typeof category === 'string' && Object.hasOwn(ATTENTION_TITLE_KEYS, category)
     ? category as AttentionCategory
     : null;
   const badge = knownCategory ? attention.badges[knownCategory] : attention.humanAttentionRequired;
+  const limitNotice = limitPauseNotice(data, locale);
+  if (limitNotice) {
+    return {
+      summary: [badge, limitNotice].filter(Boolean).join(' · '),
+      ...(message ? { rawDetail: message } : {}),
+    };
+  }
   const fallbackTitle = knownCategory ? attention[ATTENTION_TITLE_KEYS[knownCategory]] : '';
   const payloadTitle = typeof title === 'string' ? title.trim() : '';
   return {
@@ -202,6 +210,20 @@ export function formatLiveEventMessage(
   if (kind === 'limit_reached') {
     const notice = limitPauseNotice(readEventPayload(payload), locale);
     if (notice) return { summary: notice };
+  }
+  if (kind === 'limits_in_force') {
+    const data = readEventPayload(payload);
+    if (typeof data.max_invocations === 'number'
+      && typeof data.max_model_minutes === 'number'
+      && typeof data.max_reported_cost_usd === 'number') {
+      return {
+        summary: `${MESSAGES[locale].guided.limits.title}: ${formatRunLimitsSummary({
+          max_invocations: data.max_invocations,
+          max_model_minutes: data.max_model_minutes,
+          max_reported_cost_usd: data.max_reported_cost_usd,
+        }, locale)}`,
+      };
+    }
   }
   if (!trimmed) {
     const fallback = FALLBACK_SUMMARY_BY_KIND[kind]?.[locale];

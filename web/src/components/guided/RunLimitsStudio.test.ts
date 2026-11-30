@@ -7,6 +7,7 @@ import { BatonApiClient, type GuidedSession, type InboxItem, type RecommendedLin
 import { buildLiveRunGraph } from '../../engine/liveRunGraph';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import { formatLiveEventMessage } from '../../i18n/liveEvents';
 import { formatUsd } from '../inspector/billingFormat';
 import { ProjectDefaults } from '../settings/ProjectDefaults';
 import { TestDocument, type TestElement, collectElements, propsOf } from '../../testSupport/reactDom';
@@ -1317,6 +1318,26 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
         expect(html).not.toContain('Run limit reached:');
       }
     }
+  });
+
+  test('formatLiveEventMessage localizes limit attention and limits_in_force events in both locales', () => {
+    const zhAttn = formatLiveEventMessage('human_attention_required', 'Run limit reached', 'zh', {
+      category: 'paused',
+      title: 'Run limit reached',
+      limit: 'max_invocations',
+      limit_value: 3,
+      measured_value: 3,
+    });
+    expect(zhAttn.summary).toContain('暂停');
+    expect(zhAttn.summary).not.toContain('Run limit reached');
+
+    const zhInForce = formatLiveEventMessage('limits_in_force', 'Run limits in force', 'zh', {
+      max_invocations: 3,
+      max_model_minutes: 0,
+      max_reported_cost_usd: 0,
+    });
+    expect(zhInForce.summary).toContain('运行上限');
+    expect(zhInForce.summary).toContain('3');
   });
 });
 

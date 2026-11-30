@@ -90,13 +90,13 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
 
   return (
     <section>
-      <div className="grid gap-4">
+      <div className="grid min-w-0 gap-4">
         <h3>{copy.title} <ScopeBadge scope="project" /></h3>
         <p>{copy.description}</p>
         {failed && <p role="alert">{copy.loadFailed}</p>}
         {config && (
           <fieldset className="grid min-w-0 gap-4" disabled={saving !== null}>
-            <fieldset className="flex flex-wrap gap-3">
+            <fieldset className="flex min-w-0 flex-wrap gap-3">
               <legend className="mb-2 text-lg font-semibold text-text-strong"><Term id="budget-profile">{copy.budget}</Term></legend>
               {profiles.map((profile) => (
                 <label key={profile} className="flex items-center gap-1.5">
@@ -111,7 +111,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
               ))}
             </fieldset>
             {config.limits ? (
-              <form data-run-limits className="grid gap-3" onSubmit={(event) => {
+              <form data-run-limits className="grid min-w-0 gap-3" onSubmit={(event) => {
                 event.preventDefault();
                 const parsed = {} as RunLimits;
                 for (const key of limitKeys) {

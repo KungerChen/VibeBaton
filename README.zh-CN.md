@@ -14,7 +14,7 @@
 *从 `v0.2.0` 到 `v1.2.0`，每个版本都是 VibeBaton 在自身仓库上这样接力构建并由人类把关发布的。*
 
 [![Release](https://img.shields.io/github/v/release/KungerChen/VibeBaton?display_name=tag&style=flat-square&color=2563eb)](https://github.com/KungerChen/VibeBaton/releases)
-[![测试：2,403 项（1,218 UI + 1,185 Py）](https://img.shields.io/badge/tests-2%2C403%20%281%2C218%20UI%20%2B%201%2C185%20Py%29-0e7490?style=flat-square)](#参与贡献与许可证)
+[![测试：2,454 项（1,242 UI + 1,212 Py）](https://img.shields.io/badge/tests-2%2C454%20%281%2C242%20UI%20%2B%201%2C212%20Py%29-0e7490?style=flat-square)](#参与贡献与许可证)
 [![License](https://img.shields.io/github/license/KungerChen/VibeBaton?style=flat-square&color=6d28d9)](LICENSE)
 [![Python 3.11+ 标准库核心](https://img.shields.io/badge/Python%203.11%2B-stdlib%20core-1d4ed8?style=flat-square)](pyproject.toml)
 [![Windows · Linux · Docker](https://img.shields.io/badge/platform-Windows%20%C2%B7%20Linux%20%C2%B7%20Docker-475569?style=flat-square)](#快速开始)
@@ -25,7 +25,7 @@
 
 ## VibeBaton 能为你解决什么问题
 
-VibeBaton 将本机 `127.0.0.1` 的可视化 Studio 与 `baton` 命令行直接连接到你已有的编程订阅与 API，且**Python 运行时零第三方依赖（`dependencies = []`）**。你可以从 Studio 工作台或终端发起由 RFC 驱动的真实运行（由 `.baton/00_RFC.md` 或 `--plan` 编译生成 `PlanDAG`）。顶栏的**设置**（`#/settings/<section>`）统一管理本机个人偏好（标明`仅此设备`）、通知通道测试、供应方 CLI 诊断与只读环境变量状态（Studio 从不存储或显示 API 密钥值），以及写入 `.baton/baton.toml` 的项目级角色映射与预算档位（标明`项目默认`）。按 **Ctrl+K**（macOS 为 **Cmd+K**）或点顶栏的**命令面板**即可在各阶段、最近运行、收件箱待办、底坞标签页、工作流实验室与设置分区之间跳转，即时切换 6 项仅此设备偏好，或检索任意双语术语（面板不发网络请求，也不包含任何改动运行或项目数据的操作）。
+VibeBaton 将本机 `127.0.0.1` 的可视化 Studio 与 `baton` 命令行直接连接到你已有的编程订阅与 API，且**Python 运行时零第三方依赖（`dependencies = []`）**。你可以从 Studio 工作台或终端发起由 RFC 驱动的真实运行（由 `.baton/00_RFC.md` 或 `--plan` 编译生成 `PlanDAG`）。顶栏的**设置**（`#/settings/<section>`）统一管理本机个人偏好（标明`仅此设备`）、通知通道测试、供应方 CLI 诊断与只读环境变量状态（Studio 从不存储或显示 API 密钥值），以及写入 `.baton/baton.toml` 的项目级角色映射、预算档位和可选硬性**运行上限**（调用次数、模型工作分钟数与已上报美元费用，均标明`项目默认`）。按 **Ctrl+K**（macOS 为 **Cmd+K**）或点顶栏的**命令面板**即可在各阶段、最近运行、收件箱待办、底坞标签页、工作流实验室与设置分区之间跳转，即时切换 6 项仅此设备偏好，或检索任意双语术语（面板不发网络请求，也不包含任何改动运行或项目数据的操作）。
 
 | 常见多模型开发痛点 | 没有 VibeBaton 时 | 使用 VibeBaton（`baton`）后 |
 | :--- | :--- | :--- |
@@ -76,14 +76,14 @@ flowchart LR
 
 Studio 默认打开三阶段工作台，每个阶段都有可分享的地址。
 
-- **蓝图**（`#/blueprint`）。围绕想法对话生成蓝图卡，或粘贴写好的 RFC。就绪胶囊检查项目文件夹和编程工具，缺少配置时打开**工作区与工具**向导。发车前核对团队、流程及验收条件绑定的门禁命令。小项目且 RFC 带检查命令时可由一个模型施工、另一个模型审查，发车卡上的开关可为本次运行恢复完整规划流程。
-- **施工**（`#/run/<id>/build`）。点接力图上的节点查看任务，点连线查看交接时记录的提示词、输出、改动文件、门禁命令与退出码，缺失的记录显示「未知」。运行总览提供暂停、继续、历史运行、战报与案例导出。点顶栏**决策收件箱**中的一项可打开对应运行；收件箱与 **Ctrl+K** 命令面板还提供**离开期间**隔夜晨报，由服务端按隐藏/关闭页面时记录的阅读游标确定性汇总全部新增事件（不调用模型、不改动运行历史）。底坞有**时间线**、**终端**、**门禁**、**接力泳道**四个标签页。
+- **蓝图**（`#/blueprint`）。围绕想法对话生成蓝图卡，或粘贴写好的 RFC。就绪胶囊检查项目文件夹和编程工具，缺少配置时打开**工作区与工具**向导。发车前核对团队、流程、只读继承的项目预算与运行上限（带 `#/settings/project` 跳转链接，无单次运行上限覆盖开关）及验收条件绑定的门禁命令。小项目且 RFC 带检查命令时可由一个模型施工、另一个模型审查，发车卡上的开关可为本次运行恢复完整规划流程。
+- **施工**（`#/run/<id>/build`）。点接力图上的节点查看任务，点连线查看交接时记录的提示词、输出、改动文件、门禁命令与退出码，缺失的记录显示「未知」。运行总览提供暂停、继续、历史运行、战报、案例导出，以及各项生效运行上限的实时用量（已上报费用上限旁始终展示未上报费用的调用次数；未设上限时不显示上限行）。触及硬性上限时，引擎在派发下一次调用前走既有暂停路径停机，在施工页、**决策收件箱**与**离开期间**晨报中以琥珀色加文字写明上限与实测用量（绝不标为失败），并由人工点击继续再授予一份额度。点顶栏**决策收件箱**中的一项可打开对应运行；收件箱与 **Ctrl+K** 命令面板还提供**离开期间**隔夜晨报，由服务端按隐藏/关闭页面时记录的阅读游标确定性汇总全部新增事件（不调用模型、不改动运行历史）。底坞有**时间线**、**终端**、**门禁**、**接力泳道**四个标签页。
 - **验收**（`#/run/<id>/signoff`）。证据矩阵逐行列出 RFC 的编号验收条件。人工确认绑定后，所有绑定命令的最新回执退出码均为 0 才算通过。任一命令失败则该行失败，其余情况下若缺少回执则显示「已绑定，未运行」。未绑定的条件仍可引用门禁回执、仅关联改动文件或保持未关联。可从改动文件打开记录它的任务。没有执行机械门禁时，运行总结和战报会明确说明。核对后可批准合并或要求修改。
 - 验收页的**谱系时间机器**可预览受影响的分支与提交，再确认回退。`revert_revision` 撤销本次修订，通过 `GET /api/runs/{id}/rfc` 对比当前运行与父运行各自的不可变 RFC 快照。`abandon_all` 把运行分支退回最初的基准提交。合并后，若本次合并仍是基准分支的最新提交，`undo` 可恢复到批准前记录的基准提交。`baton-backup/<run_id>` 标签保留作手动恢复锚点。
 - 从顶栏进入**工作流实验室**（`#/lab`），可离线选择预设、模拟工作流、通过 `#recipe=` 分享配方，并回放 `.baton-case.json`。实验室不会执行真实任务或写入 `.baton/baton.toml`。选好阵容后，可带到蓝图页确认发车。
 - **通用 CLI 注册表：** `presets/cli_registry.json` 描述 8 种编码 CLI 驱动（`claude`、`codex`、`dsh`、`gemini`、`opencode`、`aider`、`qwen`、`copilot`）。Studio 扫描本机已安装且可用的 CLI，为当前环境推荐一套阵容，并且只有在你授权后才执行安装或启动登录流程。
 - **双语技术术语表与术语透镜（Term Lens）：** 覆盖 AI、工程、错误、Git、Web/HTTP 与 VibeBaton 概念的 220+ 条 `EN | 中文` 术语。可通过顶栏**术语透镜**开关（`Alt+T`）按需开启行内术语标记（每屏最多 8 处不重复未知词；悬停或聚焦显示一句话释义，点击、轻触或按回车展开通俗解读、技术定义、相关术语与「知道了」，并在 `#/settings/preferences` 支持「重置我认识的词」），也可随时打开可搜索的**术语表**抽屉，或在 **Ctrl+K** 命令面板中按中英文名及别名直接查词（不受术语透镜开关或已掌握状态影响）。
-- **新增 REST 接口：** `GET /api/cli-registry`、`POST /api/cli-registry/scan`、`POST /api/cli-registry/install`、`POST /api/cli-registry/login`、`GET /api/workspace/info`、`POST /api/workspace/select`、`POST /api/workspace/init-git`、`POST /api/brainstorm/chat`、`POST /api/brainstorm/confirm`、`GET /api/runs/{id}/tasks/{task_id}`、`POST /api/runs/{id}/finalize`、`POST /api/notifications/test`、`GET /api/briefing` 与 `POST /api/briefing/seen`。
+- **新增 REST 接口：** `GET /api/cli-registry`、`POST /api/cli-registry/scan`、`POST /api/cli-registry/install`、`POST /api/cli-registry/login`、`GET /api/workspace/info`、`POST /api/workspace/select`、`POST /api/workspace/init-git`、`POST /api/brainstorm/chat`、`POST /api/brainstorm/confirm`、`GET /api/runs/{id}/tasks/{task_id}`、`POST /api/runs/{id}/finalize`、`POST /api/notifications/test`、`GET /api/briefing`、`POST /api/briefing/seen` 与 `PUT /api/config/limits`。
 
 ## 什么时候该用 VibeBaton？
 

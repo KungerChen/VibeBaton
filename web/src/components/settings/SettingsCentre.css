@@ -48,6 +48,7 @@
 .settings-centre :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .settings-content {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   justify-items: stretch;
   gap: 1rem;
@@ -61,7 +62,7 @@
   color: var(--text-strong);
 }
 .settings-content h3, .settings-pref legend { margin-bottom: 0.4rem; }
-.settings-content section, .settings-pref { min-width: 0; }
+.settings-content > *, .settings-content section, .settings-pref { min-width: 0; }
 .settings-pref { border-bottom: 1px solid var(--border); padding-bottom: 0.75rem; }
 .settings-scope-badge {
   display: inline-block;
