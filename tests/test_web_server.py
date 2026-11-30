@@ -520,7 +520,7 @@ class TestRoleConfigApi(WebServerTestCase):
         status, headers, body = self.get("/api/config/roles")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Access-Control-Allow-Origin"], self.DEV_ORIGIN)
-        self.assertEqual(set(body), {"config_path", "providers", "roles", "budget_profile", "model_catalog"})
+        self.assertEqual(set(body), {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits"})
         self.assertEqual(body["config_path"], str(self.config_path))
         self.assertEqual(set(body["providers"]["codex_sub"]), {"max_concurrency", "command"})
         self.assertEqual(set(body["roles"]["bulk_worker"]), {"provider", "model", "fallback"})

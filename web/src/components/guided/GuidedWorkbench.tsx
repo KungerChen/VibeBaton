@@ -9,8 +9,9 @@ import { graphToFlow } from '../../engine/flowAdapter';
 import { buildLiveRunGraph, projectLiveRunCanvas, type LiveRunGraphView } from '../../engine/liveRunGraph';
 import { handoffForEdge, relayEdges } from '../../engine/relayHandoffs';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import { isRunLimitKey, limitPauseNotice, resumeAllowanceLabel } from '../../i18n/runLimits';
 import type { RunAction, RunSyncStatus } from '../../state/runStore';
-import type { LiveRunSnapshot, RunListItem } from '../../types/graph';
+import type { LiveRunSnapshot, RunLimits, RunListItem } from '../../types/graph';
 import { formatRoute, type Route } from '../../lib/hashRoute';
 import type { LabLineupHandoff } from '../lab/labLineup';
 import { ExportCaseModal } from '../transfer/ExportCaseModal';
@@ -34,6 +35,7 @@ import { HandoffCard } from './HandoffCard';
 import { NodeDetailDrawer, taskCostReported } from './NodeDetailDrawer';
 import { ReadinessCapsule, readinessReasonTexts } from './ReadinessCapsule';
 import { useGuidedSession } from './useGuidedSession';
+import { Badge } from '../ui/badge';
 
 export const GUIDED_STEPS = ['setup', 'brainstorm', 'live', 'signoff'] as const;
 export type GuidedStep = (typeof GUIDED_STEPS)[number];
@@ -531,6 +533,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
   const [lastSignOff, setLastSignOff] = useState<{ runId: string; action: FinalizeAction } | null>(null);
   const [resumeBusy, setResumeBusy] = useState(false);
   const [resumeError, setResumeError] = useState<string | null>(null);
+  const [projectLimits, setProjectLimits] = useState<RunLimits | null>(null);
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
   const [workspaceGeneration, setWorkspaceGeneration] = useState(0);
   const [sessionAttempt, setSessionAttempt] = useState(0);
@@ -571,6 +574,24 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
 
   // Only the shown run's own snapshot is shown; another run's snapshot never stands in for it.
   const snapshot = shownRunId && runIdOf(liveSnapshot) === shownRunId ? liveSnapshot : null;
+  const limitPause = snapshot?.telemetry?.limit_state?.limit_pause ?? null;
+  const limitsCopy = copy.limits;
+  const limitNotice = limitPause ? limitPauseNotice(limitPause, locale) ?? limitPause.message : null;
+  const resumeLabel = limitPause && isRunLimitKey(limitPause.limit)
+    ? resumeAllowanceLabel(limitPause, projectLimits, locale)
+    : copy.workbench.resumeRun;
+
+  useEffect(() => {
+    let active = true;
+    setProjectLimits(null);
+    if (!limitPause || typeof client.getRolesConfig !== 'function') return () => { active = false; };
+    void client.getRolesConfig().then(
+      (config) => { if (active) setProjectLimits(config.limits ?? null); },
+      () => { if (active) setProjectLimits(null); },
+    );
+    return () => { active = false; };
+  }, [client, limitPause?.event_id, defaultsVersion]);
+
   const stale = Boolean(!viewingOther && runId
     && (staleRunId === runId || (snapshot?.run?.status === 'SUPERSEDED' && !stopBusy && !stopPending)));
   // Once a run exists its status decides between Build and Sign-Off (a revision re-enters Build).
@@ -908,11 +929,11 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
   }, [settling, runId, client, saveSession, flushSession, locale]);
   const railIndex = (RAIL_STEPS as readonly GuidedStep[]).indexOf(shownStep);
   const pausedBannerText = snapshot?.run?.status === 'PAUSED'
-    ? (lastSignOff?.runId === runId && lastSignOff.action === 'rollback'
+    ? (limitNotice ?? (lastSignOff?.runId === runId && lastSignOff.action === 'rollback'
       ? copy.m3.rollback.paused
       : lastSignOff?.runId === runId && lastSignOff.action === 'revise'
         ? copy.signOff.revisedDone
-        : copy.workbench.pausedBanner)
+        : copy.workbench.pausedBanner))
     : null;
 
   // Setup and drawer panels can stay mounted when hidden, so only the active action gets the marker.
@@ -1286,7 +1307,11 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
             {!viewingOther && stopError ? <p className="guided-workbench__error" role="alert">{stopError}</p> : null}
             {!viewingOther && pausedBannerText && !stale && !stopBusy && !stopPending ? (
               <div className="guided-workbench__paused" role="status">
-                <span>{pausedBannerText}</span>
+                {limitPause && limitNotice ? (
+                  <span data-limit-pause={limitPause.limit}>
+                    <Badge variant="waiting">{limitsCopy.badge}</Badge> {limitNotice}
+                  </span>
+                ) : <span>{pausedBannerText}</span>}
                 <div className="guided-workbench__paused-actions">
                   <button
                     type="button"
@@ -1295,7 +1320,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                     disabled={resumeBusy}
                     onClick={() => void resumeRun()}
                   >
-                    {copy.workbench.resumeRun}
+                    {resumeLabel}
                   </button>
                   <button
                     type="button"
@@ -1412,6 +1437,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                         snapshot={snapshot}
                         view={relayView}
                         locale={locale}
+                        projectLimits={projectLimits}
                         liveNowSec={liveNowSec}
                         controls={onChangeRun ? {
                           busy: Boolean(controlsBusy),
@@ -1483,11 +1509,15 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                 onClose={() => setSignOffTask(null)} />
               {!viewingOther && snapshot.run?.status === 'PAUSED' && !stale && !stopBusy && !stopPending ? (
                 <div className="guided-workbench__paused" role="status">
-                  <span>{pausedBannerText}</span>
+                  {limitPause && limitNotice ? (
+                    <span data-limit-pause={limitPause.limit}>
+                      <Badge variant="waiting">{limitsCopy.badge}</Badge> {limitNotice}
+                    </span>
+                  ) : <span>{pausedBannerText}</span>}
                   <div className="guided-workbench__paused-actions">
                     <button type="button" className="guided-workbench__button guided-workbench__button--primary"
                       data-primary={primaryTarget === 'signoff_resume' ? 'true' : undefined}
-                      disabled={resumeBusy || childBusy} onClick={() => void resumeRun()}>{copy.workbench.resumeRun}</button>
+                      disabled={resumeBusy || childBusy} onClick={() => void resumeRun()}>{resumeLabel}</button>
                     <button type="button" className="guided-workbench__button" disabled={resumeBusy || childBusy}
                       onClick={() => setConfirmingStop(true)}>{copy.m3.failed.replan}</button>
                   </div>

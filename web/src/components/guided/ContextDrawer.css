@@ -202,6 +202,11 @@
   white-space: nowrap;
 }
 
+.context-drawer__attention--limit {
+  overflow: visible;
+  white-space: normal;
+}
+
 .context-drawer__actions {
   display: flex;
   flex-wrap: wrap;

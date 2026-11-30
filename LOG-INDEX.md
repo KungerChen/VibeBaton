@@ -103,3 +103,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261130-rfc-studio-workbench-p7-draft | 2026-11-30 | 起草 Phase 7 RFC 草稿（硬指标熔断：调用次数、模型工作时间、已上报费用到额自动暂停）；核实计量来源与引擎停止行为；未换代 | [LOG.md](LOG.md#20261130-rfc-studio-workbench-p7-draft) | 草稿待用户确认，未提交
 20261130-rfc-studio-workbench-p7 | 2026-11-30 | 用户确认 Phase 6 验收通过；新 RFC 立项：Studio Workbench Phase 7（硬指标熔断）；Phase 6 RFC 归档；`AGENTS.md` 索引更新 | [LOG.md](LOG.md#20261130-rfc-studio-workbench-p7) | RFC 已立项，未施工，未提交
 20261130-p7-m1-metering-and-breaker | 2026-11-30 | Phase 7 里程碑 1：`baton.toml` `[limits]` 校验、纯函数计量（`compute_run_limit_state`）、引擎派发前硬指标熔断暂停与待办/晨报联动 | [LOG.md](LOG.md#20261130-p7-m1-metering-and-breaker) | 已本地合并，未推送，待用户终验
+20261130-p7-m2-studio-limits | 2026-11-30 | Phase 7 里程碑 2：`PUT /api/config/limits` 与遥测 `limit_state`、设置中心项目默认上限、发车卡继承值、施工页实时用量及琥珀色触限暂停与续授额度交互 | [LOG.md](LOG.md#20261130-p7-m2-studio-limits) | 已本地合并，未推送，待用户终验

@@ -14,6 +14,7 @@ import type {
   DoctorRoleResult,
   GraphValidationResult,
   LaunchRunRequest,
+  LimitsConfigResponse,
   LiveRunSnapshot,
   PresetItem,
   PricingCacheStatus,
@@ -23,6 +24,9 @@ import type {
   RfcReadinessResult,
   RoleConfig,
   RolesConfigResponse,
+  RunLimitAttention,
+  RunLimitReached,
+  RunLimits,
   RunListItem,
   Scenario,
   SimulationResult,
@@ -641,6 +645,7 @@ export interface InboxItem {
     task_id: string | null;
   };
   created_at: number;
+  limit?: RunLimitAttention;
 }
 
 export interface InboxResponse {
@@ -676,7 +681,8 @@ export type BriefingNotableType =
   | 'milestone_rejected'
   | 'task_failed'
   | 'task_escalated'
-  | 'gate_failed';
+  | 'gate_failed'
+  | 'limit_reached';
 
 export interface BriefingNotableEvent {
   event_id: number;
@@ -687,6 +693,7 @@ export interface BriefingNotableEvent {
   task_id: string | null;
   message: string;
   exit_code: number | null;
+  limit?: RunLimitReached;
 }
 
 export interface BriefingRunDigest {
@@ -910,6 +917,11 @@ export class BatonApiClient {
   health: Record<string, unknown> | null = null;
   private readonly baseUrl: string;
   private demoBudgetProfile: BudgetProfile = 'balanced';
+  private demoLimits: RunLimits = {
+    max_invocations: 0,
+    max_model_minutes: 0,
+    max_reported_cost_usd: 0,
+  };
   private readonly demoCredentials = new Map<string, string>();
   private demoCustomPricing = new Map<string, PricingModelEntry>();
 
@@ -986,7 +998,11 @@ export class BatonApiClient {
 
   async getRolesConfig(): Promise<RolesConfigResponse> {
     if (this.mode === 'demo') {
-      return { ...structuredClone(DEMO_ROLES_CONFIG), budget_profile: this.demoBudgetProfile };
+      return {
+        ...structuredClone(DEMO_ROLES_CONFIG),
+        budget_profile: this.demoBudgetProfile,
+        limits: { ...this.demoLimits },
+      };
     }
     const config = await this.requestJson<WireRolesConfigResponse>('/api/config/roles');
     return {
@@ -1001,6 +1017,14 @@ export class BatonApiClient {
     }
     this.demoBudgetProfile = profile;
     return { budget_profile: profile, model_catalog: structuredClone(DEMO_ROLES_CONFIG.model_catalog) };
+  }
+
+  async setRunLimits(limits: RunLimits): Promise<LimitsConfigResponse> {
+    if (this.mode === 'local') {
+      return this.requestJson('/api/config/limits', { method: 'PUT', body: limits });
+    }
+    this.demoLimits = { ...limits };
+    return { limits: { ...limits }, config_path: DEMO_ROLES_CONFIG.config_path };
   }
 
   testNotifications(): Promise<NotificationsTestResponse> {

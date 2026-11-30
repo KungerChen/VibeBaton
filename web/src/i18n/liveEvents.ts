@@ -1,6 +1,7 @@
 import type { AttentionCategory } from '../types/graph';
 import { ATTENTION_TITLE_KEYS, MESSAGES, type Locale } from './messages';
 import { formatProviderDisplay, translateRole } from './presets';
+import { limitPauseNotice } from './runLimits';
 
 const CJK_REGEX = /[\u4e00-\u9fff]/;
 
@@ -30,6 +31,8 @@ const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   criterion_binding_confirmed: { en: 'Criterion Binding Confirmed', zh: '已确认验收条件绑定' },
   run_paused: { en: 'Run Paused', zh: '运行暂停' },
   run_resumed: { en: 'Run Resumed', zh: '运行恢复' },
+  limit_reached: { en: 'Limit Reached', zh: '触及上限' },
+  limits_in_force: { en: 'Limits In Force', zh: '生效上限' },
   human_resolved: { en: 'Human Resolved', zh: '人工裁决' },
   human_decision: { en: 'Human Decision', zh: '人工决定' },
   gate_receipt: { en: 'Gate Receipt', zh: '门禁回执' },
@@ -195,6 +198,10 @@ export function formatLiveEventMessage(
   }
   if (kind === 'human_attention_required') {
     return formatAttentionMessage(trimmed, locale, payload);
+  }
+  if (kind === 'limit_reached') {
+    const notice = limitPauseNotice(readEventPayload(payload), locale);
+    if (notice) return { summary: notice };
   }
   if (!trimmed) {
     const fallback = FALLBACK_SUMMARY_BY_KIND[kind]?.[locale];

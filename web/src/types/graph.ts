@@ -214,10 +214,63 @@ export interface BudgetConfigResponse {
   model_catalog: ModelCapability[];
 }
 
+export type RunLimitKey = 'max_invocations' | 'max_model_minutes' | 'max_reported_cost_usd';
+
+export interface RunLimits {
+  max_invocations: number;
+  max_model_minutes: number;
+  max_reported_cost_usd: number;
+}
+
+export interface RunLimitUsage {
+  invocations: number;
+  model_duration_sec: number;
+  model_minutes: number;
+  reported_cost_usd: number;
+  unreported_cost_invocations: number;
+}
+
+export interface RunLimitReached {
+  limit: RunLimitKey;
+  limit_value: number;
+  measured_value: number;
+  unit: 'invocations' | 'minutes' | 'usd';
+}
+
+export interface RunLimitPause extends RunLimitReached {
+  event_id: number;
+  created_at: number;
+  message: string;
+  limits: RunLimits | null;
+  usage: RunLimitUsage | null;
+  baseline_event_id: number | null;
+}
+
+export interface RunLimitState {
+  had_limits_event: boolean;
+  limits: RunLimits | null;
+  limits_event_id: number;
+  baseline_event_id: number;
+  usage: RunLimitUsage;
+  reached: RunLimitReached | null;
+  limit_pause: RunLimitPause | null;
+}
+
+export interface RunLimitAttention extends RunLimitReached {
+  usage: RunLimitUsage | null;
+  event_id: number;
+}
+
+export interface LimitsConfigResponse {
+  limits: RunLimits;
+  config_path: string;
+}
+
 export interface RolesConfigResponse extends BudgetConfigResponse {
   config_path: string;
   providers: Record<string, { max_concurrency: number; command: string[] }>;
   roles: Record<string, RoleConfig>;
+  limits?: RunLimits;
 }
 
 /** Run modes accepted by POST /api/runs/start; 'panel' runs 00_PANEL before planning. */
@@ -308,6 +361,7 @@ export interface RunAttentionState {
   milestone_id: string | null;
   task_id: string | null;
   created_at: string | number | null;
+  limit?: RunLimitAttention;
 }
 
 export interface RunTelemetry {
@@ -324,6 +378,7 @@ export interface RunTelemetry {
   server_now?: number;
   task_timings?: Record<string, TaskTiming>;
   attention?: RunAttentionState | null;
+  limit_state?: RunLimitState | null;
 }
 
 export interface LiveRunSnapshot {

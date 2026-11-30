@@ -40,6 +40,7 @@ from .config import (
     BatonConfig,
     HotReloadConfig,
     RoleConfig,
+    _parse_limits,
     build_model_catalog,
     find_config_path,
 )
@@ -83,6 +84,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/config/roles"), "_get_config_roles"),
     ("PUT", re.compile(r"/api/config/roles/([^/]+)"), "_put_config_role"),
     ("PUT", re.compile(r"/api/config/budget"), "_put_config_budget"),
+    ("PUT", re.compile(r"/api/config/limits"), "_put_config_limits"),
     ("GET", re.compile(r"/api/pricing"), "_get_pricing"),
     ("POST", re.compile(r"/api/pricing/sync"), "_post_pricing_sync"),
     ("PUT", re.compile(r"/api/pricing/custom"), "_put_pricing_custom"),
@@ -1209,15 +1211,11 @@ def _config_roles_payload(config: BatonConfig, path: Path) -> dict[str, Any]:
     }
 
 
-def _set_toml_table_keys(
-    text: str, table: str, updates: dict[str, str], *, create: bool = False
+def _set_toml_table_literals(
+    text: str, table: str, literals: dict[str, str], *, create: bool = False
 ) -> str:
-    """Replace string values in a TOML table while retaining its formatting."""
-    # JSON basic string escapes also work in TOML. TOML additionally requires escaping DEL.
-    pending = {
-        key: json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
-        for key, value in updates.items()
-    }
+    """Replace literal values in a TOML table while retaining its formatting."""
+    pending = dict(literals)
     lines = text.split("\n")
     name = re.escape(table)
     if "." not in table:
@@ -1252,6 +1250,22 @@ def _set_toml_table_keys(
         f"{key} = {value}{carriage_return}" for key, value in pending.items()
     ]
     return "\n".join(lines)
+
+
+def _set_toml_table_keys(
+    text: str, table: str, updates: dict[str, str], *, create: bool = False
+) -> str:
+    """Replace string values in a TOML table while retaining its formatting."""
+    # JSON basic string escapes also work in TOML. TOML additionally requires escaping DEL.
+    return _set_toml_table_literals(
+        text,
+        table,
+        {
+            key: json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
+            for key, value in updates.items()
+        },
+        create=create,
+    )
 
 
 def _set_toml_role_keys(text: str, role: str, updates: dict[str, str]) -> str:
@@ -1721,7 +1735,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             loader = self.server.loader
             config = loader.current
             payload = _config_roles_payload(config, loader.path)
-        self._send_json(200, {**payload, **self._budget_config_payload(config)})
+        self._send_json(
+            200,
+            {**payload, **self._budget_config_payload(config), "limits": asdict(config.limits)},
+        )
 
     def _budget_config_payload(self, config: BatonConfig) -> dict[str, Any]:
         checks = self.server.provider_checks(config, config.providers)
@@ -1824,6 +1841,78 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 return
             self.server.loader = loader
         self._send_json(200, self._budget_config_payload(config))
+
+    def _put_config_limits(self) -> None:
+        payload = self._read_json_body()
+        for key in ("max_invocations", "max_model_minutes", "max_reported_cost_usd"):
+            if key not in payload:
+                raise _BadRequest(f"limits.{key} is required")
+        try:
+            settings = _parse_limits(payload)
+        except ValueError as exc:
+            raise _BadRequest(str(exc)) from exc
+
+        max_model_minutes = 0.0 if settings.max_model_minutes == 0 else settings.max_model_minutes
+        max_reported_cost_usd = (
+            0.0 if settings.max_reported_cost_usd == 0 else settings.max_reported_cost_usd
+        )
+        literals = {
+            "max_invocations": str(settings.max_invocations),
+            "max_model_minutes": repr(max_model_minutes),
+            "max_reported_cost_usd": repr(max_reported_cost_usd),
+        }
+
+        with self.server.config_lock:
+            loader = self.server.loader
+            if loader.path.suffix.lower() != ".toml":
+                raise _BadRequest("Limits editing requires a TOML configuration")
+            try:
+                config_path = _local_config_path(self.server.repo_path)
+                if loader.path != config_path and config_path.exists():
+                    self._send_json(409, {"error": "A different repo-local baton.toml already exists"})
+                    return
+
+                original = loader.path.read_bytes().decode("utf-8")
+                try:
+                    updated = _set_toml_table_literals(
+                        original, "limits", literals, create=True
+                    )
+                    expected = tomllib.loads(original, parse_float=str)
+                    expected_limits = expected.setdefault("limits", {})
+                    if not isinstance(expected_limits, dict):
+                        raise TypeError("limits is not a TOML table")
+                    expected_limits.update(
+                        {
+                            "max_invocations": settings.max_invocations,
+                            "max_model_minutes": repr(max_model_minutes),
+                            "max_reported_cost_usd": repr(max_reported_cost_usd),
+                        }
+                    )
+                    if tomllib.loads(updated, parse_float=str) != expected:
+                        raise ValueError("The edit did not change exactly the [limits] keys")
+                    contents = updated.encode("utf-8")
+                except (TypeError, ValueError) as exc:
+                    raise _BadRequest(f"Cannot edit limits ({exc})") from exc
+
+                _replace_config_file(config_path, contents)
+                if loader.path != config_path:
+                    loader = HotReloadConfig(config_path)
+                config = loader.reload(force=True)
+            except OSError as exc:
+                self._send_json(500, {"error": f"Cannot save the limits configuration ({exc})"})
+                return
+
+            if config.limits != settings:
+                self._send_json(
+                    500,
+                    {"error": "Reloaded limits did not match the requested limits"},
+                )
+                return
+            self.server.loader = loader
+        self._send_json(
+            200,
+            {"limits": asdict(config.limits), "config_path": str(loader.path)},
+        )
 
     def _get_pricing(self) -> None:
         with self.server.config_lock:

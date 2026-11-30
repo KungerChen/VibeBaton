@@ -9,6 +9,7 @@ import {
   translateEventKind,
 } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import { limitPauseNotice } from '../../i18n/runLimits';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { ShortRunId } from './ContextDrawer';
@@ -53,6 +54,7 @@ function countBadgeVariant(key: keyof BriefingCounts, value: number): BriefingBa
 }
 
 function notableBadgeVariant(type: BriefingRunDigest['notable'][number]['type']): BriefingBadgeVariant {
+  if (type === 'limit_reached') return 'waiting';
   return type === 'run_failed'
     || type === 'milestone_rejected'
     || type === 'task_failed'
@@ -87,6 +89,7 @@ export function BriefingRunBlock({
 }: BriefingRunBlockProps) {
   const copy = MESSAGES[locale].guided.briefing;
   const inboxCopy = MESSAGES[locale].guided.inbox;
+  const limitsCopy = MESSAGES[locale].guided.limits;
   const statusLabel = MESSAGES[locale].inspector.runStatuses[run.status] ?? run.status;
 
   return (
@@ -134,7 +137,7 @@ export function BriefingRunBlock({
               const rawTrimmed = event.message.trim();
               let message = '';
               if (rawTrimmed) {
-                const formatted = formatLiveEventMessage(event.kind, rawTrimmed, locale);
+                const formatted = formatLiveEventMessage(event.kind, rawTrimmed, locale, event.limit);
                 message = formatted.rawDetail
                   ? (formatted.summary === '事件详情（英文原文）' || formatted.summary === 'Original non-English note recorded'
                     ? formatted.rawDetail
@@ -193,11 +196,15 @@ export function BriefingRunBlock({
                   onClick={() => onOpenItem(item)}
                 >
                   <span className="overnight-briefing__waiting-heading">
-                    <Badge variant={waitingBadgeVariant(item)}>{inboxCopy.kinds[item.kind]}</Badge>
+                    <Badge variant={waitingBadgeVariant(item)}>
+                      {item.limit ? limitsCopy.badge : inboxCopy.kinds[item.kind]}
+                    </Badge>
                     <span>{target}</span>
                   </span>
                   <span className="overnight-briefing__waiting-message">
-                    {localizeFinalGateSummary(item.message, locale)}
+                    {item.limit
+                      ? limitPauseNotice(item.limit, locale) ?? item.message
+                      : localizeFinalGateSummary(item.message, locale)}
                   </span>
                 </Button>
               );

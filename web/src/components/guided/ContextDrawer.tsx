@@ -6,13 +6,15 @@ import type { LiveRunGraphView } from '../../engine/liveRunGraph';
 import { translateTier } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderModel, translateRole } from '../../i18n/presets';
-import type { ExecutionState, LiveRunSnapshot, ModelTelemetry, RunListItem, WorkflowNode } from '../../types/graph';
+import { isRunLimitKey, limitPauseNotice, limitUsageRows, resumeAllowanceLabel } from '../../i18n/runLimits';
+import type { ExecutionState, LiveRunSnapshot, ModelTelemetry, RunLimits, RunListItem, WorkflowNode } from '../../types/graph';
 import { BattleReportModal, useBattleReport } from '../inspector/BattleReportModal';
 import { formatReportedUsd, formatTokenCount, usageCoverage } from '../inspector/billingFormat';
 import { NODE_HANDLES } from '../nodes/BatonNode';
 import { useTermRegistry } from '../term/TermHost';
 import { TermScope } from '../term/TermScope';
 import { closeAllOverlays } from '../../lib/overlay';
+import { Badge } from '../ui/badge';
 
 /** Who the drawer shows, in priority order: a pending decision, the selected object, the run overview. */
 export type DrawerOwner = 'decision' | 'task' | 'node' | 'handoff' | 'overview';
@@ -216,6 +218,8 @@ export interface RunOverviewPanelProps {
   history?: { runs: readonly RunListItem[]; onSelect(runId: string): void };
   /** A task row selects that task on the graph, as a click on its node does. */
   onSelectTask?: (taskId: string) => void;
+  /** The latest project defaults, used to state the allowance a resume grants. */
+  projectLimits?: RunLimits | null;
 }
 
 /** The run history: choosing a run opens it. In Build it sits in the run overview, elsewhere in the top row. */
@@ -242,11 +246,13 @@ export function RunHistorySelect({ runs, value, locale, onSelect }: {
 
 /** Nothing selected and nothing to decide: how the run is doing, which step is working and what can be done now. */
 export function RunOverviewPanel({
-  snapshot, view, locale, liveNowSec, controls, onStop, client, onToast, history, onSelectTask, onExportCase, onOpenPricing, primaryAction = false,
+  snapshot, view, locale, liveNowSec, controls, onStop, client, onToast, history, onSelectTask, onExportCase,
+  onOpenPricing, projectLimits, primaryAction = false,
 }: RunOverviewPanelProps) {
   const messages = MESSAGES[locale];
   const inspector = messages.inspector;
   const copy = messages.guided.relay;
+  const limitsCopy = messages.guided.limits;
   const runId = text(snapshot.run?.id);
   const short = shortRunId(runId);
   const status = typeof snapshot.run?.status === 'string' ? snapshot.run.status : '';
@@ -263,6 +269,9 @@ export function RunOverviewPanel({
   const coverage = usageCoverage(billing, locale);
   const attention = telemetry?.attention;
   const attentionDetail = attention ? attention.message.trim() || messages.attention.fallbackDetails[attention.category] : '';
+  const limitRows = limitUsageRows(telemetry?.limit_state, locale);
+  const limitPause = status === 'PAUSED' ? telemetry?.limit_state?.limit_pause ?? null : null;
+  const limitNotice = limitPause ? limitPauseNotice(limitPause, locale) ?? limitPause.message : null;
   const models = telemetry?.models ?? [];
   const modelTimings = models.map((item) => {
     const active = isActive && Number.isFinite(item.active_started_at);
@@ -288,7 +297,21 @@ export function RunOverviewPanel({
         <p data-field="cost">
           {[inspector.billingTotalCost(formatReportedUsd(billing?.total_cost_usd, locale)), coverage].filter(Boolean).join(' · ')}
         </p>
-        {attention ? (
+        {limitRows.length > 0 ? (
+          <ul data-field="limit-usage" className="context-drawer__rows">
+            {limitRows.map((row) => (
+              <li key={row.key} data-limit={row.key}>
+                {row.text}{row.unreported ? ` · ${row.unreported}` : ''}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {limitPause && limitNotice ? (
+          <p data-field="attention" data-limit-pause={limitPause.limit}
+            className="context-drawer__attention context-drawer__attention--limit">
+            <Badge variant="waiting">{limitsCopy.badge}</Badge> {limitNotice}
+          </p>
+        ) : attention ? (
           <p data-field="attention" className="context-drawer__attention" title={attentionDetail}>
             <strong>{messages.attention.badges[attention.category]}</strong>{` · ${attentionDetail}`}
           </p>
@@ -301,7 +324,11 @@ export function RunOverviewPanel({
               <button type="button" className="context-drawer__button" disabled={pauseOrResume.busy || !pauseOrResume.synced}
                 data-primary={primaryTarget === 'control' ? 'true' : undefined}
                 onClick={() => pauseOrResume.changeRun(runId, status === 'RUNNING' ? 'pause' : 'resume')}>
-                {status === 'RUNNING' ? copy.overview.pauseRun(short) : copy.overview.resumeRun(short)}
+                {status === 'RUNNING'
+                  ? copy.overview.pauseRun(short)
+                  : limitPause && isRunLimitKey(limitPause.limit)
+                    ? resumeAllowanceLabel(limitPause, projectLimits, locale)
+                    : copy.overview.resumeRun(short)}
               </button>
             ) : null}
             {onStop ? (

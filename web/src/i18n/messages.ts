@@ -1310,6 +1310,41 @@ export interface Messages {
   };
   guided: {
     m3: GuidedM3Messages;
+    limits: {
+      title: string;
+      none: string;
+      unavailable: string;
+      description: string;
+      fields: Record<'max_invocations' | 'max_model_minutes' | 'max_reported_cost_usd', string>;
+      costHint: string;
+      save: string;
+      saved: string;
+      invalidWhole: (field: string) => string;
+      invalidNumber: (field: string) => string;
+      value: {
+        max_invocations: (n: number) => string;
+        max_model_minutes: (n: string) => string;
+        max_reported_cost_usd: (usd: string) => string;
+      };
+      usage: {
+        max_invocations: (used: string, max: string) => string;
+        max_model_minutes: (used: string, max: string) => string;
+        max_reported_cost_usd: (used: string, max: string) => string;
+      };
+      unreported: (n: number) => string;
+      badge: string;
+      pause: {
+        max_invocations: (used: string, max: string) => string;
+        max_model_minutes: (used: string, max: string) => string;
+        max_reported_cost_usd: (used: string, max: string) => string;
+      };
+      resume: {
+        max_invocations: (n: number) => string;
+        max_model_minutes: (n: string) => string;
+        max_reported_cost_usd: (usd: string) => string;
+      };
+      resumeRemoved: string;
+    };
     steps: readonly { title: string; hint: string }[];
     workbench: {
       stepsAria: string;
@@ -2397,6 +2432,45 @@ export const MESSAGES: Record<Locale, Messages> = {
     },
     guided: {
       m3: GUIDED_M3_EN,
+      limits: {
+        title: 'Run limits',
+        none: 'No limits',
+        unavailable: 'Could not read the project run limits.',
+        description: 'A run pauses and waits for you when it reaches a limit. Changes apply the next time a run starts or resumes. 0 or empty means no limit.',
+        fields: {
+          max_invocations: 'Model invocations',
+          max_model_minutes: 'Model working minutes',
+          max_reported_cost_usd: 'Reported cost (USD)',
+        },
+        costHint: 'Only cost that models report is counted. An invocation that reports no cost adds nothing.',
+        save: 'Save run limits',
+        saved: 'Run limits saved.',
+        invalidWhole: (field) => `${field} must be a whole number, 0 or more.`,
+        invalidNumber: (field) => `${field} must be a number, 0 or more.`,
+        value: {
+          max_invocations: (n) => `${n} ${n === 1 ? 'invocation' : 'invocations'}`,
+          max_model_minutes: (n) => `${n} model min`,
+          max_reported_cost_usd: (usd) => `${usd} reported cost`,
+        },
+        usage: {
+          max_invocations: (used, max) => `${used} of ${max} invocations`,
+          max_model_minutes: (used, max) => `${used} of ${max} model minutes`,
+          max_reported_cost_usd: (used, max) => `${used} of ${max} reported cost`,
+        },
+        unreported: (n) => `${n} ${n === 1 ? 'invocation' : 'invocations'} without reported cost`,
+        badge: 'Limit reached',
+        pause: {
+          max_invocations: (used, max) => `Paused at the invocation limit: ${used} of ${max} invocations used.`,
+          max_model_minutes: (used, max) => `Paused at the model time limit: ${used} of ${max} model minutes used.`,
+          max_reported_cost_usd: (used, max) => `Paused at the reported cost limit: ${used} of ${max} reported cost used.`,
+        },
+        resume: {
+          max_invocations: (n) => `Resume and allow ${n} more ${n === 1 ? 'invocation' : 'invocations'}`,
+          max_model_minutes: (n) => `Resume and allow ${n} more model minutes`,
+          max_reported_cost_usd: (usd) => `Resume and allow ${usd} more reported cost`,
+        },
+        resumeRemoved: 'Resume (limit removed)',
+      },
       workbench: {
         stepsAria: 'Guided steps',
         waitingForRun: 'Starting the build. The task map appears as soon as the plan is ready…',
@@ -3551,6 +3625,45 @@ export const MESSAGES: Record<Locale, Messages> = {
     },
     guided: {
       m3: GUIDED_M3_ZH,
+      limits: {
+        title: '运行上限',
+        none: '不设上限',
+        unavailable: '读不到项目的运行上限。',
+        description: '运行触及上限时会暂停并等你处理。修改在下次启动或继续运行时生效。填 0 或留空表示不设上限。',
+        fields: {
+          max_invocations: '模型调用次数',
+          max_model_minutes: '模型工作分钟数',
+          max_reported_cost_usd: '已上报费用（美元）',
+        },
+        costHint: '只统计模型上报的费用；未上报费用的调用不计入。',
+        save: '保存运行上限',
+        saved: '运行上限已保存。',
+        invalidWhole: (field) => `${field}必须是不小于 0 的整数。`,
+        invalidNumber: (field) => `${field}必须是不小于 0 的数字。`,
+        value: {
+          max_invocations: (n) => `${n} 次调用`,
+          max_model_minutes: (n) => `${n} 分钟模型工作时间`,
+          max_reported_cost_usd: (usd) => `${usd} 已上报费用`,
+        },
+        usage: {
+          max_invocations: (used, max) => `已用 ${used} / ${max} 次调用`,
+          max_model_minutes: (used, max) => `已用 ${used} / ${max} 分钟模型工作时间`,
+          max_reported_cost_usd: (used, max) => `已上报费用 ${used} / ${max}`,
+        },
+        unreported: (n) => `${n} 次调用未上报费用`,
+        badge: '触及上限',
+        pause: {
+          max_invocations: (used, max) => `已触及调用次数上限并暂停：已用 ${used} / ${max} 次调用。`,
+          max_model_minutes: (used, max) => `已触及模型工作时间上限并暂停：已用 ${used} / ${max} 分钟。`,
+          max_reported_cost_usd: (used, max) => `已触及已上报费用上限并暂停：已上报 ${used}，上限 ${max}。`,
+        },
+        resume: {
+          max_invocations: (n) => `继续运行并再允许 ${n} 次调用`,
+          max_model_minutes: (n) => `继续运行并再允许 ${n} 分钟模型工作时间`,
+          max_reported_cost_usd: (usd) => `继续运行并再允许 ${usd} 已上报费用`,
+        },
+        resumeRemoved: '继续运行（该上限已移除）',
+      },
       workbench: {
         stepsAria: '引导步骤',
         waitingForRun: '正在启动施工，计划就绪后这里会显示任务地图……',

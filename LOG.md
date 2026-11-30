@@ -1712,3 +1712,22 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 变异抽检：`report.py`（`max_invocations` 改为 `>` 放行第 `N+1` 次调用）、`report.py`（人工恢复误推进基线）与 `engine.py`（未设限误写 `limits_in_force`）三处变异均被 `tests.test_limit_circuit_breaker` 红灯拦截（`exit=1`）。
   - 门禁：`schemas.py`、SQLite 表结构、`cli.py`、`mcp_server.py` 与 `web/package-lock.json` 零改动；`tests.test_limit_circuit_breaker`、`tests.test_stdlib_only`、`tests.test_briefing_api`、`tests.test_allocation`、`tests.test_engine_lean_flow` 全绿。
   - 交付：回退标签 `pre-p7-m1-20261130` 指向 `249f84b`；提交分支 `feat/p7-m1-metering-and-breaker` 并快进更新本地 `main` 与 `dev`，暂不推送远端。
+
+
+<a id="20261130-p7-m2-studio-limits"></a>
+### [20261130-p7-m2-studio-limits] Phase 7 里程碑 2：项目默认运行上限接口、发车卡继承值、施工页实时用量与触限暂停交互
+
+- **模型接力分工**：
+  - `L1 契约冻结`：`claude_sub:claude-fable-5-2@medium`（核定 `GET /api/config/roles` 扩展 `limits`、`PUT /api/config/limits` 数字字面量 TOML 写回、`telemetry["limit_state"]` 复用 `compute_run_limit_state`、双语纯函数格式化器 `runLimits.ts` 及 Phase 4 令牌白名单守卫）
+  - `L3 红灯先行测试`：`dsh_opencode`（120s 超时后按阶梯回退）→ `agy_sub:gemini-4-hydrogen@high`（产出 `tests/test_limits_api.py` 与 `web/src/components/guided/RunLimitsStudio.test.ts`，确认初始红灯）
+  - `L2 核心实现`：`codex_sub:gpt-5.6-sol@max`（实现 `web_server.py`、`report.py`、类型/客户端、双语格式化及设置中心、发车卡、施工总览、暂停横幅、收件箱与晨报视图）
+  - `L1 里程碑独立盲审`：`claude_sub:claude-opus-5-5@medium`（只读盲审结论 **PASS**，0 阻塞项；采纳其非阻塞建议在 `RunOverviewPanel` 限定 `status === 'PAUSED'` 才展示触限提示并对恢复文案补齐 `isRunLimitKey` 守卫）
+  - `L0 核验与本地合入`：`gemini-4-carbon@medium`（执行 3 处关键不变量变异抽检与四道门禁后本地快进合入）
+- **改动要点与设计记录**：
+  - **项目默认读写与遥测快照（`AC 10, 11, 14`）**：`web_server.py` 在 `GET /api/config/roles` 返回 `limits`，新增 `PUT /api/config/limits` 经 `_parse_limits` 严格校验并以原生数字字面量原子写回 `.baton/baton.toml` `[limits]`（保留注释、缩进与换行，不改动 `PUT /api/config/budget` 响应形状）；`report.py` `compute_run_telemetry` 挂载 `limit_state = compute_run_limit_state(events)`，确保引擎、API 与 Studio 同源。
+  - **设置中心与发车卡边界（`AC 11`）**：`ProjectDefaults.tsx` 新增带 `Project default / 项目默认` 作用域标牌的「运行上限 / Run limits」分组（三项文本输入做整数/有限非负校验，留空或 `0` 表示不设限）；`GuidedBrainstormStep.tsx` 与 `GuidedLaunchBar.tsx` 在主卡片与发车确认列表只读展示项目继承值及跳往 `#/settings/project` 的链接，不提供任何单次运行覆盖控件。
+  - **施工页诚实用量与触限暂停（`AC 6, 12, 13`）**：`ContextDrawer.tsx` `RunOverviewPanel` 仅在 `limit_state.limits` 非空时按生效上限逐行展示实时用量（费用上限旁始终展示未上报费用的调用次数，含 `0` 次，并明确写为「已上报费用 / reported cost」；未设限时零行零占位）；触限暂停在 `GuidedWorkbench`（施工与验收横幅）、`RunOverviewPanel`、`DecisionInbox` 与 `BriefingRunBlock` 全部采用 Phase 4 琥珀色 `waiting` 徽章加文字写明触发项、上限值与实测用量（绝不用红色失败样式），恢复按钮根据当前项目默认动态写出续授额度（如再允许 N 次调用 / 已移除上限）。
+- **验证与交付**：
+  - 变异抽检：`runLimits.ts`（未设限伪造用量行）、`BriefingRunBlock.tsx`（`limit_reached` 误用 `failed` 红色徽章）与 `web_server.py`（跳过 `_parse_limits` 校验）三处变异均被单测红灯拦截（`exit=1`）。
+  - 门禁：`schemas.py`、SQLite 表结构、`web/package-lock.json` 与 `palette/` 零改动；Python 相关套件（113 passed）、Vitest（100 files / 1,241 passed）、`tsc --noEmit`（0 errors）与 `vite build` 全部通过。
+  - 交付：回退标签 `pre-p7-m2-20261130` 指向 `e2120d5`；提交分支 `feat/p7-m2-studio-limits` 并快进更新本地 `main` 与 `dev`，暂不推送远端。

@@ -4,6 +4,7 @@ import { Inbox } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { InboxItem } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import { limitPauseNotice } from '../../i18n/runLimits';
 import { Button } from '../ui/button';
 import { ShortRunId } from './ContextDrawer';
 
@@ -23,6 +24,7 @@ interface DecisionInboxProps {
 export function DecisionInbox({ locale, items, window: runWindow, onOpen, briefing }: DecisionInboxProps) {
   const copy = MESSAGES[locale].guided.inbox;
   const briefingCopy = MESSAGES[locale].guided.briefing;
+  const limitsCopy = MESSAGES[locale].guided.limits;
   const [open, setOpen] = useState(false);
   const container = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -73,10 +75,15 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, briefi
                       onClick={() => { setOpen(false); onOpen(item); }}>
                       <span className="decision-inbox__item-heading">
                         <ShortRunId runId={item.run_id} />
-                        <span className="decision-inbox__kind" data-kind={item.kind} data-severity={item.severity}>{copy.kinds[item.kind]}</span>
+                        <span className="decision-inbox__kind" data-kind={item.kind} data-severity={item.severity}
+                          data-limit={item.limit?.limit}>
+                          {item.limit ? limitsCopy.badge : copy.kinds[item.kind]}
+                        </span>
                         <span>{target}</span>
                       </span>
-                      <span className="decision-inbox__message">{item.message}</span>
+                      <span className="decision-inbox__message">
+                        {item.limit ? limitPauseNotice(item.limit, locale) ?? item.message : item.message}
+                      </span>
                     </button>
                   </li>
                 );

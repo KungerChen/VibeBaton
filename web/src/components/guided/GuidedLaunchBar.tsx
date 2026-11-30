@@ -229,6 +229,7 @@ export interface LaunchConfirmation {
   mode: string;
   flow: FlowLine;
   budget: string;
+  limits?: string;
   missingSections: string | null;
   bindings?: LaunchBindings;
 }
@@ -249,7 +250,7 @@ export function launchConfirmation(
   request: FlowRequest & { rfc_markdown: string; lineup: Pick<WorkflowLineup, 'roles' | 'model_overrides' | 'size'> },
   catalog: Catalog,
   recommendation: Pick<WorkflowRecommendation, 'size' | 'flow'> | null,
-  context: { locale: Locale; copy: GuidedM3Messages; inherited: boolean; budget: string; missingSections: readonly string[];
+  context: { locale: Locale; copy: GuidedM3Messages; inherited: boolean; budget: string; limits?: string; missingSections: readonly string[];
     bindings?: LaunchBindings },
 ): LaunchConfirmation {
   const { locale, copy } = context;
@@ -263,6 +264,7 @@ export function launchConfirmation(
     mode: request.mode === 'panel' ? copy.launch.modePanel : copy.recommendation.overnight,
     flow: flowLine(flow, request.lineup.size, copy),
     budget: context.budget,
+    ...(context.limits !== undefined ? { limits: context.limits } : {}),
     missingSections: context.missingSections.length
       ? fill(copy.launch.missingSections, { sections: context.missingSections.join(separator) }) : null,
   };
@@ -325,6 +327,8 @@ export interface GuidedLaunchBarProps {
   onCancelConfirm?(): void;
   /** Read-only project budget reported by the server. */
   budget?: string;
+  /** Read-only project run limits reported by the server. */
+  runLimits?: string;
   onOpenBudget?(): void;
 }
 
@@ -334,10 +338,12 @@ export function GuidedLaunchBar({
   panelAutoTeam = true, onPanelAutoTeamChange, savedPanelists, onRestoreSavedPanelists,
   providers, catalog, profiles, pending, disabled, locked = false, onLineupChange, onModeChange,
   onSwitch, onDismissSwitch, onLaunch, primary = true,
-  flow, leanFlow, leanTeam = false, confirmation, onConfirm, onCancelConfirm, budget, onOpenBudget, onBindingRowChange,
+  flow, leanFlow, leanTeam = false, confirmation, onConfirm, onCancelConfirm, budget, runLimits, onOpenBudget,
+  onBindingRowChange,
 }: GuidedLaunchBarProps) {
   const { locale, messages } = useI18n();
   const copy = messages.guided.m3;
+  const limitsCopy = messages.guided.limits;
   const setup = messages.guided.setup;
   const panelHint = useId();
   const panelHelp = useId();
@@ -373,6 +379,16 @@ export function GuidedLaunchBar({
           {onOpenBudget && <button type="button" data-open-budget className="guided-launch-bar__link" onClick={onOpenBudget}>{copy.launch.changeBudget}</button>}
         </p>
       )}
+      {!confirmation && runLimits !== undefined ? (
+        <p data-run-limits>
+          {limitsCopy.title}: {runLimits} &middot; <span className="guided-launch-bar__scope">{copy.launch.projectDefault}</span>
+          {onOpenBudget ? (
+            <button type="button" data-open-limits className="guided-launch-bar__link" onClick={onOpenBudget}>
+              {copy.launch.changeBudget}
+            </button>
+          ) : null}
+        </p>
+      ) : null}
 
       {rows.length ? (
         <div className="guided-launch-bar__team" role="table" aria-label={copy.lineup.title}>
@@ -629,6 +645,19 @@ export function GuidedLaunchBar({
                 <button type="button" data-open-budget className="guided-launch-bar__link" onClick={onOpenBudget}>{copy.launch.changeBudget}</button>
               ) : null}
             </dd>
+            {confirmation.limits !== undefined ? (
+              <>
+                <dt data-run-limits>{limitsCopy.title}<span className="guided-launch-bar__scope">{copy.launch.projectDefault}</span></dt>
+                <dd data-run-limits>
+                  {confirmation.limits}
+                  {onOpenBudget ? (
+                    <button type="button" data-open-limits className="guided-launch-bar__link" onClick={onOpenBudget}>
+                      {copy.launch.changeBudget}
+                    </button>
+                  ) : null}
+                </dd>
+              </>
+            ) : null}
           </dl>
           {bindings ? (
             <section className="guided-launch-bar__bindings" aria-label={copy.launch.bindingsTitle}>

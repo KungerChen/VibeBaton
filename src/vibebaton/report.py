@@ -878,6 +878,7 @@ def compute_run_telemetry(
         telemetry["server_now"] = round(now, 3)
         telemetry["task_timings"] = task_timings
         telemetry["attention"] = _compute_run_attention(run, run_status, milestones, task_map, events, now)
+        telemetry["limit_state"] = compute_run_limit_state(events)
     return telemetry
 
 

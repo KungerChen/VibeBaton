@@ -26,10 +26,11 @@ import {
 } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { translateRole } from '../../i18n/presets';
+import { formatRunLimitsSummary } from '../../i18n/runLimits';
 import type { LabLineupHandoff } from '../lab/labLineup';
 import { applyLabLineup } from './labLineupBridge';
 import { checkRfcReadiness } from '../../api/offlineRfc';
-import type { BudgetProfile } from '../../types/graph';
+import type { BudgetProfile, RunLimits } from '../../types/graph';
 import { decideRfcSkip } from '../inspector/launchWizard';
 import { translateRfcSection } from '../inspector/wizard/messages';
 import { RfcStep, useRfcDraft } from '../inspector/wizard/RfcStep';
@@ -717,6 +718,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const [leanFlow, setLeanFlow] = useState(true);
   const [confirmationState, setConfirmationState] = useState<{ rfc: string; open: boolean } | null>(null);
   const [budget, setBudget] = useState<BudgetProfile | 'unavailable' | null>(null);
+  const [runLimits, setRunLimits] = useState<RunLimits | null | undefined>(null);
   const launchFlight = useRef(createLaunchFlight());
   const appliedLabTokenRef = useRef<number | null>(null);
   const [labLineupApplied, setLabLineupApplied] = useState<{ kept: string[] } | null>(null);
@@ -876,9 +878,18 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     if (!showLaunchCard) return;
     let current = true;
     setBudget(null);
+    setRunLimits(null);
     void services.getRolesConfig().then(
-      (config) => { if (current) setBudget(config.budget_profile); },
-      () => { if (current) setBudget('unavailable'); },
+      (config) => {
+        if (!current) return;
+        setBudget(config.budget_profile);
+        setRunLimits(config.limits);
+      },
+      () => {
+        if (!current) return;
+        setBudget('unavailable');
+        setRunLimits(null);
+      },
     );
     return () => { current = false; };
   }, [showLaunchCard, defaultsVersion, services]);
@@ -919,12 +930,20 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     : bindings;
   const budgetLabel = budget === null ? m3.launch.budgetLoading : budget === 'unavailable' ? m3.launch.budgetUnavailable
       : MESSAGES[locale].budgetProfile.options[budget].label;
+  const limitsLabel: string | undefined = budget === null
+    ? m3.launch.budgetLoading
+    : budget === 'unavailable' || runLimits === null
+      ? MESSAGES[locale].guided.limits.unavailable
+      : runLimits === undefined
+        ? undefined
+        : formatRunLimitsSummary(runLimits, locale);
   const providerBlock = ['no_team', 'tools_unavailable'].includes(launchBlockCode ?? launchBlock ?? '');
   const openBlock = providerBlock ? onOpenProviders : onOpenSetup;
   const confirmation = confirming ? launchConfirmation(request, catalog, activeRecommendation, {
     locale, copy: m3, inherited: revisionLaunch,
     bindings: confirmationBindings,
     budget: budgetLabel,
+    limits: limitsLabel,
     missingSections: skip?.kind === 'confirm'
       ? skip.missingSections.map((section) => translateRfcSection(section, locale, MESSAGES[locale].wizard)) : [],
   }) : null;
@@ -1502,7 +1521,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
             leanTeam={flow !== 'inherited' && flow?.flow === 'lean'}
             confirmation={confirmation} onConfirm={launch} onCancelConfirm={closeConfirmation}
             onBindingRowChange={pendingLaunch ? undefined : changeRow}
-            budget={budgetLabel} onOpenBudget={onOpenBudget} />
+            budget={budgetLabel} runLimits={limitsLabel} onOpenBudget={onOpenBudget} />
         ) : null}
         {shownRecommendation && launchBlock ? (
           <div className="guided-brainstorm__failure guided-brainstorm__failure--launch-blocked" role="alert">

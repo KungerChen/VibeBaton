@@ -4,7 +4,7 @@ import type { BatonApiClient, ModelCatalogEntry } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { translateRole } from '../../i18n/presets';
-import type { BudgetProfile, RolesConfigResponse } from '../../types/graph';
+import type { BudgetProfile, RolesConfigResponse, RunLimitKey, RunLimits } from '../../types/graph';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { ScopeBadge } from './ScopeBadge';
@@ -12,23 +12,43 @@ import { coerceEffort, normalizeRoleEffort, parseRoleSpec, modelsForProvider } f
 
 export interface ProjectDefaultsProps {
   locale?: Locale;
-  client: Pick<BatonApiClient, 'getRolesConfig' | 'updateRole' | 'setBudgetProfile'> & Partial<Pick<BatonApiClient, 'getModelCatalog'>>;
+  client: Pick<BatonApiClient, 'getRolesConfig' | 'updateRole' | 'setBudgetProfile' | 'setRunLimits'> & Partial<Pick<BatonApiClient, 'getModelCatalog'>>;
   onToast(message: string, kind?: 'ok' | 'err'): void;
   onSaved?: () => void;
 }
 
 const profiles: readonly BudgetProfile[] = ['eco', 'balanced', 'max_quality'];
+const limitKeys: readonly RunLimitKey[] = [
+  'max_invocations',
+  'max_model_minutes',
+  'max_reported_cost_usd',
+];
+
+function limitDraft(limits: RunLimits): Record<RunLimitKey, string> {
+  return {
+    max_invocations: limits.max_invocations > 0 ? String(limits.max_invocations) : '',
+    max_model_minutes: limits.max_model_minutes > 0 ? String(limits.max_model_minutes) : '',
+    max_reported_cost_usd: limits.max_reported_cost_usd > 0 ? String(limits.max_reported_cost_usd) : '',
+  };
+}
 
 export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSaved }: ProjectDefaultsProps) {
   const context = useI18n();
   const locale = requestedLocale ?? context.locale;
   const messages = MESSAGES[locale];
   const copy = messages.projectDefaults;
+  const limitsCopy = messages.guided.limits;
   const providerListId = useId();
   const [config, setConfig] = useState<RolesConfigResponse | null>(null);
   const [models, setModels] = useState<ModelCatalogEntry[]>([]);
   const [failed, setFailed] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
+  const [limitsDraft, setLimitsDraft] = useState<Record<RunLimitKey, string>>({
+    max_invocations: '',
+    max_model_minutes: '',
+    max_reported_cost_usd: '',
+  });
+  const [limitsError, setLimitsError] = useState<string | null>(null);
   const inFlight = useRef(false);
 
   useEffect(() => {
@@ -37,7 +57,11 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
     setConfig(null);
     void client.getModelCatalog?.().then((catalog) => { if (current) setModels(catalog.models); }).catch(() => {});
     void client.getRolesConfig().then(
-      (result) => { if (current) setConfig(result); },
+      (result) => {
+        if (!current) return;
+        setConfig(result);
+        if (result.limits) setLimitsDraft(limitDraft(result.limits));
+      },
       () => { if (current) setFailed(true); },
     );
     return () => { current = false; };
@@ -86,6 +110,68 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
                 </label>
               ))}
             </fieldset>
+            {config.limits ? (
+              <form data-run-limits className="grid gap-3" onSubmit={(event) => {
+                event.preventDefault();
+                const parsed = {} as RunLimits;
+                for (const key of limitKeys) {
+                  const value = limitsDraft[key].trim();
+                  if (!value) {
+                    parsed[key] = 0;
+                    continue;
+                  }
+                  if (key === 'max_invocations') {
+                    const numeric = Number(value);
+                    if (!/^\d+$/.test(value) || !Number.isSafeInteger(numeric)) {
+                      setLimitsError(limitsCopy.invalidWhole(limitsCopy.fields[key]));
+                      return;
+                    }
+                    parsed[key] = numeric;
+                    continue;
+                  }
+                  const numeric = Number(value);
+                  if (!/^\d+(\.\d+)?$/.test(value) || !Number.isFinite(numeric)) {
+                    setLimitsError(limitsCopy.invalidNumber(limitsCopy.fields[key]));
+                    return;
+                  }
+                  parsed[key] = numeric;
+                }
+                setLimitsError(null);
+                void save('limits', async () => {
+                  const result = await client.setRunLimits(parsed);
+                  setConfig((current) => current && { ...current, limits: result.limits });
+                  setLimitsDraft(limitDraft(result.limits));
+                  onToast(limitsCopy.saved, 'ok');
+                });
+              }}>
+                <h3 className="text-lg font-semibold text-text-strong">
+                  {limitsCopy.title} <ScopeBadge scope="project" />
+                </h3>
+                <p>{limitsCopy.description}</p>
+                {limitKeys.map((key) => (
+                  <label key={key} className="grid gap-1 text-xs">
+                    {limitsCopy.fields[key]} ({copy.scope})
+                    <Input
+                      type="text"
+                      inputMode={key === 'max_invocations' ? 'numeric' : 'decimal'}
+                      name={key}
+                      data-limit-field={key}
+                      placeholder={limitsCopy.none}
+                      value={limitsDraft[key]}
+                      onChange={(event) => {
+                        setLimitsError(null);
+                        setLimitsDraft((current) => ({ ...current, [key]: event.currentTarget.value }));
+                      }}
+                    />
+                  </label>
+                ))}
+                <p>{limitsCopy.costHint}</p>
+                {limitsError ? <p role="alert">{limitsError}</p> : null}
+                <Button type="submit" variant="outline" size="sm">
+                  {saving === 'limits' ? copy.saving : limitsCopy.save}
+                </Button>
+              </form>
+            ) : null}
             <h3 className="text-lg font-semibold text-text-strong"><Term id="role">{copy.rolesTitle}</Term></h3>
             <datalist id={providerListId}>
               {Object.keys(config.providers).map((provider) => <option key={provider} value={provider} />)}
