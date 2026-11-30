@@ -159,7 +159,9 @@ def extract_citations(bullet_text: str) -> list[dict[str, str]]:
         for candidate in re.split(r"[\s,]+", tail):
             if not candidate:
                 continue
-            if "/" in candidate or "\\" in candidate or _BARE_FILENAME_RE.fullmatch(candidate):
+            cleaned = candidate.strip("`'\"()[]<>,;").rstrip(".:")
+            base = _CITATION_LINE_SUFFIX_RE.sub("", cleaned, count=1)
+            if "/" in cleaned or "\\" in cleaned or _BARE_FILENAME_RE.fullmatch(base):
                 candidates.append(candidate)
 
     citations: list[dict[str, str]] = []

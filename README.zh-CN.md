@@ -14,7 +14,7 @@
 *从 `v0.2.0` 到 `v1.2.0`，每个版本都是 VibeBaton 在自身仓库上这样接力构建并由人类把关发布的。*
 
 [![Release](https://img.shields.io/github/v/release/KungerChen/VibeBaton?display_name=tag&style=flat-square&color=2563eb)](https://github.com/KungerChen/VibeBaton/releases)
-[![测试：2,454 项（1,242 UI + 1,212 Py）](https://img.shields.io/badge/tests-2%2C454%20%281%2C242%20UI%20%2B%201%2C212%20Py%29-0e7490?style=flat-square)](#参与贡献与许可证)
+[![测试：2,524 项（1,262 UI + 1,262 Py）](https://img.shields.io/badge/tests-2%2C524%20%281%2C262%20UI%20%2B%201%2C262%20Py%29-0e7490?style=flat-square)](#参与贡献与许可证)
 [![License](https://img.shields.io/github/license/KungerChen/VibeBaton?style=flat-square&color=6d28d9)](LICENSE)
 [![Python 3.11+ 标准库核心](https://img.shields.io/badge/Python%203.11%2B-stdlib%20core-1d4ed8?style=flat-square)](pyproject.toml)
 [![Windows · Linux · Docker](https://img.shields.io/badge/platform-Windows%20%C2%B7%20Linux%20%C2%B7%20Docker-475569?style=flat-square)](#快速开始)
@@ -66,7 +66,7 @@ flowchart LR
 
 当任务是开放式评审而非单一既定规格时，先由 `00_PANEL` 开场：只读专家并行审阅 RFC，Synthesizer 将各路报告合并为一份 master spec，再交给 `01_PLAN` 据此规划。专家全程不修改工作树，所有改动仍要经过下游门禁。
 
-- **运行方式：** `baton run --repo . --rfc .baton/00_RFC.md --mode panel`（REST 侧传 `mode: "panel"`）；各专家转录与 master spec 落在 `.baton/runs/<run_id>/panel/` 下。
+- **运行方式：** `baton run --repo . --rfc .baton/00_RFC.md --mode panel`（REST 侧传 `mode: "panel"`）；各专家转录、传给 `01_PLAN` 的纯净 `master_spec.md`，以及确定性会诊溯源档案 `trace.json`（无需额外调用模型，在同一次调用中解析稳定提案编号 `<member_id>-F/R/Q<n>`、仓库内相对路径单次核验，并分离校验 `## Consultation Decisions`）均落在 `.baton/runs/<run_id>/panel/` 下。
 - **体验预设：** `specialist_panel` 是配方广场第 8 套预设——三位专家（体验与文案、视觉与结构、事实与严谨性）接入 Synthesizer，随后是隔离工人、机械门禁、AI 审校与人类签核。
 - **自动组队与按次自选：** 在工作台发车卡上，VibeBaton 会根据本机就绪的供应方和每日同步的 Arena 榜单自动为三个角度选出不同家族的模型（可用不同型号不足 2 个时禁用专家小组），并支持在发车前为本次运行自选每位专家的工具、型号与思考强度。命令行 `--mode panel` 或固定阵容可在 `[panel]` / `[[panel.members]]` 中配置（见 [baton.example.toml](baton.example.toml)）；默认档位思考与审校使用中高端模型、合成与批量执行使用 `eco` 档，将 `[policies].budget_profile` 设为 `"max_quality"` 即可向旗舰升档。
 
@@ -77,13 +77,13 @@ flowchart LR
 Studio 默认打开三阶段工作台，每个阶段都有可分享的地址。
 
 - **蓝图**（`#/blueprint`）。围绕想法对话生成蓝图卡，或粘贴写好的 RFC。就绪胶囊检查项目文件夹和编程工具，缺少配置时打开**工作区与工具**向导。发车前核对团队、流程、只读继承的项目预算与运行上限（带 `#/settings/project` 跳转链接，无单次运行上限覆盖开关）及验收条件绑定的门禁命令。小项目且 RFC 带检查命令时可由一个模型施工、另一个模型审查，发车卡上的开关可为本次运行恢复完整规划流程。
-- **施工**（`#/run/<id>/build`）。点接力图上的节点查看任务，点连线查看交接时记录的提示词、输出、改动文件、门禁命令与退出码，缺失的记录显示「未知」。运行总览提供暂停、继续、历史运行、战报、案例导出，以及各项生效运行上限的实时用量（已上报费用上限旁始终展示未上报费用的调用次数；未设上限时不显示上限行）。触及硬性上限时，引擎在派发下一次调用前走既有暂停路径停机，在施工页、**决策收件箱**与**离开期间**晨报中以琥珀色加文字写明上限与实测用量（绝不标为失败），并由人工点击继续再授予一份额度。点顶栏**决策收件箱**中的一项可打开对应运行；收件箱与 **Ctrl+K** 命令面板还提供**离开期间**隔夜晨报，由服务端按隐藏/关闭页面时记录的阅读游标确定性汇总全部新增事件（不调用模型、不改动运行历史）。底坞有**时间线**、**终端**、**门禁**、**接力泳道**四个标签页。
+- **施工**（`#/run/<id>/build`）。点接力图上的节点查看任务，点连线查看交接时记录的提示词、输出、改动文件、门禁命令与退出码，缺失的记录显示「未知」。在专家会诊运行中，点专家节点按发现、建议、风险与待定问题三栏列出带编号提案、引用仓库路径（缺失文件显式标出未找到）及冠名「综合裁决称：」的采纳或未采纳结果（完整报告收入技术细节）；点综合者节点首先列出真实会诊分歧（无分歧时仅展示一行说明，绝不伪造辩论卡片），随后列出已采纳与未采纳提案及直达对应专家提案并聚焦的跳转按钮。运行总览提供暂停、继续、历史运行、战报、案例导出，以及各项生效运行上限的实时用量（已上报费用上限旁始终展示未上报费用的调用次数；未设上限时不显示上限行）。触及硬性上限时，引擎在派发下一次调用前走既有暂停路径停机，在施工页、**决策收件箱**与**离开期间**晨报中以琥珀色加文字写明上限与实测用量（绝不标为失败），并由人工点击继续再授予一份额度。点顶栏**决策收件箱**中的一项可打开对应运行；收件箱与 **Ctrl+K** 命令面板还提供**离开期间**隔夜晨报，由服务端按隐藏/关闭页面时记录的阅读游标确定性汇总全部新增事件（不调用模型、不改动运行历史）。底坞有**时间线**、**终端**、**门禁**、**接力泳道**四个标签页。
 - **验收**（`#/run/<id>/signoff`）。证据矩阵逐行列出 RFC 的编号验收条件。人工确认绑定后，所有绑定命令的最新回执退出码均为 0 才算通过。任一命令失败则该行失败，其余情况下若缺少回执则显示「已绑定，未运行」。未绑定的条件仍可引用门禁回执、仅关联改动文件或保持未关联。可从改动文件打开记录它的任务。没有执行机械门禁时，运行总结和战报会明确说明。核对后可批准合并或要求修改。
 - 验收页的**谱系时间机器**可预览受影响的分支与提交，再确认回退。`revert_revision` 撤销本次修订，通过 `GET /api/runs/{id}/rfc` 对比当前运行与父运行各自的不可变 RFC 快照。`abandon_all` 把运行分支退回最初的基准提交。合并后，若本次合并仍是基准分支的最新提交，`undo` 可恢复到批准前记录的基准提交。`baton-backup/<run_id>` 标签保留作手动恢复锚点。
 - 从顶栏进入**工作流实验室**（`#/lab`），可离线选择预设、模拟工作流、通过 `#recipe=` 分享配方，并回放 `.baton-case.json`。实验室不会执行真实任务或写入 `.baton/baton.toml`。选好阵容后，可带到蓝图页确认发车。
 - **通用 CLI 注册表：** `presets/cli_registry.json` 描述 8 种编码 CLI 驱动（`claude`、`codex`、`dsh`、`gemini`、`opencode`、`aider`、`qwen`、`copilot`）。Studio 扫描本机已安装且可用的 CLI，为当前环境推荐一套阵容，并且只有在你授权后才执行安装或启动登录流程。
 - **双语技术术语表与术语透镜（Term Lens）：** 覆盖 AI、工程、错误、Git、Web/HTTP 与 VibeBaton 概念的 220+ 条 `EN | 中文` 术语。可通过顶栏**术语透镜**开关（`Alt+T`）按需开启行内术语标记（每屏最多 8 处不重复未知词；悬停或聚焦显示一句话释义，点击、轻触或按回车展开通俗解读、技术定义、相关术语与「知道了」，并在 `#/settings/preferences` 支持「重置我认识的词」），也可随时打开可搜索的**术语表**抽屉，或在 **Ctrl+K** 命令面板中按中英文名及别名直接查词（不受术语透镜开关或已掌握状态影响）。
-- **新增 REST 接口：** `GET /api/cli-registry`、`POST /api/cli-registry/scan`、`POST /api/cli-registry/install`、`POST /api/cli-registry/login`、`GET /api/workspace/info`、`POST /api/workspace/select`、`POST /api/workspace/init-git`、`POST /api/brainstorm/chat`、`POST /api/brainstorm/confirm`、`GET /api/runs/{id}/tasks/{task_id}`、`POST /api/runs/{id}/finalize`、`POST /api/notifications/test`、`GET /api/briefing`、`POST /api/briefing/seen` 与 `PUT /api/config/limits`。
+- **新增 REST 接口：** `GET /api/cli-registry`、`POST /api/cli-registry/scan`、`POST /api/cli-registry/install`、`POST /api/cli-registry/login`、`GET /api/workspace/info`、`POST /api/workspace/select`、`POST /api/workspace/init-git`、`POST /api/brainstorm/chat`、`POST /api/brainstorm/confirm`、`GET /api/runs/{id}/tasks/{task_id}`、`GET /api/runs/{id}/panel-trace`、`POST /api/runs/{id}/finalize`、`POST /api/notifications/test`、`GET /api/briefing`、`POST /api/briefing/seen` 与 `PUT /api/config/limits`。
 
 ## 什么时候该用 VibeBaton？
 

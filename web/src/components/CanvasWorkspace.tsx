@@ -1,5 +1,13 @@
 import './CanvasWorkspace.css';
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -80,6 +88,33 @@ export function canvasEditingProps(readOnly = false) {
   return readOnly
     ? { nodesDraggable: false, nodesConnectable: false, elementsSelectable: false, deleteKeyCode: null }
     : { deleteKeyCode: ['Backspace', 'Delete'] };
+}
+
+type KeyActivateTarget = {
+  tagName?: string;
+  getAttribute?: (name: string) => string | null;
+  closest?: (selector: string) => unknown;
+};
+
+/** Node ID activated when Enter or Space is pressed directly on a focused `.react-flow__node`. */
+export function resolveActivatedNodeId(event: {
+  key: string;
+  defaultPrevented?: boolean;
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  target: unknown;
+}): string | null {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return null;
+  if (event.key !== 'Enter' && event.key !== ' ') return null;
+  const target = event.target as KeyActivateTarget | null;
+  if (!target || typeof target.closest !== 'function') return null;
+  const tag = (target.tagName ?? '').toUpperCase();
+  if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'A') return null;
+  const nodeEl = target.closest('.react-flow__node') as KeyActivateTarget | null;
+  if (!nodeEl || nodeEl !== target || typeof nodeEl.getAttribute !== 'function') return null;
+  const nodeId = nodeEl.getAttribute('data-id');
+  return nodeId && nodeId.trim() ? nodeId : null;
 }
 
 export function useReadinessTime(providerHealth: ProviderHealthMap) {
@@ -189,9 +224,17 @@ export function CanvasWorkspace({
     onEdgeClick?.(edge.id);
   }, [onEdgeClick]);
 
+  const handleCanvasKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!onNodeClick) return;
+    const nodeId = resolveActivatedNodeId(event);
+    if (!nodeId) return;
+    event.preventDefault();
+    onNodeClick(nodeId);
+  }, [onNodeClick]);
+
   return (
     <ReactFlowProvider>
-      <div className="canvas-workspace" data-tour-id="canvas-workspace">
+      <div className="canvas-workspace" data-tour-id="canvas-workspace" onKeyDown={onNodeClick ? handleCanvasKeyDown : undefined}>
         <ReactFlow<BatonFlowNode>
           nodes={styledNodes}
           edges={styledEdges}

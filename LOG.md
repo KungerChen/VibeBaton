@@ -1845,3 +1845,28 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 变异抽检：`evidence.py`（移除 `completed_members` 事件核验）、`PanelTraceSection.tsx`（无分歧时仍渲染 `.panel-trace__sides` 辩论布局）与 `PanelTraceSection.css`（引入 `--status-passed` 绿色令牌）三处变异均被 `tests.test_panel_trace_api` 与 `PanelTraceStudio.test.ts` 红灯拦截（`ALL_P8_M2_MUTATIONS_CAUGHT`）。
   - 门禁：`schemas.py`、SQLite 表结构、阶段枚举与 `web/package-lock.json` 零改动；Python 与 Vitest 全量单测、`tsc --noEmit` 与 `vite build` 全绿。
   - 交付：回退标签 `pre-p8-m2-20261130` 指向 `34d35cc`；提交分支 `feat/p8-m2-studio-panel-trace` 并快进更新本地 `main` 与 `dev`，暂不推送远端。
+
+
+<a id="20261130-p8-m3-walkthroughs-and-docs"></a>
+### [20261130-p8-m3-walkthroughs-and-docs] Phase 8 里程碑 3 与整期收尾：四组真实运行放行走查、实测打磨、术语表/文档同步与 17 条验收标准落账
+
+- **模型接力分工**：
+  - `L0 端到端真机放行走查与实测修复`：`gemini-4-carbon@medium`（在独立临时 Git 仓库与隔离用户态目录下启动真实 `VibeBatonWebServer`、真实分离守护进程与无头 Chrome CDP，用固定输出替身 CLI 跑通四组会诊运行并采集 11 张截图至 `D:\Projects\VibeBaton-evidence\phase8\m3\`；修复实测发现的三处细节并同步双语文档、术语表与方案书）
+  - `L1 整期独立只读盲审`：`claude_sub:claude-opus-5-5@medium`（对照 `.baton/00_RFC.md` 全部约束、非目标与 `AC 1–17` 执行独立盲审，结论 `0` 阻塞项，并采纳其严谨性建议将双语术语表与教程中路径核验时机的表述统一对齐至写出 `panel/trace.json` 时的单次核验）
+- **四组真实运行走查与实测修复（`AC 15`）**：
+  - **四组真实会诊运行**：（1）含分歧运行（`p8:disagreement`：`D1` 精简优先采纳 `ux_copy-R1`、未采纳 `visual_structure-R1`，`D2` 无分歧采纳 `source_safety-F1`，且含根级存在路径 `README.md:1` 与缺失路径 `docs/missing_guide.md:12`）；（2）无分歧运行（`p8:no-disagreement`：验证单行 `No disagreement was recorded.`，零 `.panel-trace__sides` 辩论卡片）；（3）畸形决策清单运行（`p8:malformed`：验证规划与整次运行照常推进至 `READY_FOR_FINAL_GATE`，综合者抽屉提示无法解析并在技术细节展示 `not_json` 与纯净 `# Master Spec`）；（4）Phase 8 前历史运行（剥离 `trace.json` 与 `panel_trace_recorded` 后验证综合者与专家抽屉均诚实显示 `此运行没有结构化的会诊记录。` 且保留节点既有事实）。
+  - **全键盘 + `375px` 触屏 × 深浅色 × 中英双语核验**：在 `1280×860` 纯键盘模式（零鼠标/触屏事件）下于 `Dark/EN` 与 `Light/ZH`（通过 `Ctrl+K` 键盘切换）分别通过 `Tab` + `Enter` 打开综合者节点、阅读分歧 `D1`，并依次跳转到两位涉事专家（`ux_copy-R1`、`visual_structure-R1`）核验 `document.activeElement` 落点；在 `375×812` 触屏模拟模式下于 `Dark/ZH` 与 `Light/EN` 重复完整分歧阅读与双专家跳转，全程断言窗口与 `.context-drawer` 内部 `scrollWidth <= clientWidth` 且 `.panel-trace` 内零绿色样式。
+  - **走查发现并修复的三处问题**：（1）`CanvasWorkspace.tsx` / `CanvasWorkspace.css` 为只读接力图聚焦的 `.react-flow__node` 增加 `Enter`/`Space` 键盘激活与 `--ring` 焦点环（保持 `canvasEditingProps` 不变）；（2）`panel.py` `extract_citations` 在剥离 `:line` 后再匹配根级文件名，修复 `— README.md:1` 带行号根级文件引用未提取的问题并补单测；（3）`PanelTraceSection.css` 移除按视口宽度切双列的 `@media (min-width: 640px)`，避免桌面端右侧固定宽度抽屉内分歧卡片横向截断。
+- **文档、术语表与方案书同步**：
+  - `web/src/data/glossary/{manifest.ts,vibebaton.ts}`：新增 `consultation-trace`（`Consultation Trace` / `会诊溯源`，不启用 `autoMatch`）并更新 `specialist-panel` 与 `synthesizer`。
+  - 更新 `README.md`、`README.zh-CN.md`（含本分支已提交测试徽章 `2,524 = 1,262 UI + 1,262 Py` 及 `GET /api/runs/{id}/panel-trace`）、`docs/TUTORIAL.md` 与 `docs/STUDIO_MASTER_PLAN.md` 8.3 节最后一项「会诊溯源完整版」核验结论。
+- **17 条验收标准逐条证据（`AC 1–17`）**：
+  - `AC 1–3`（三段式解析、稳定编号、非结构化回退、仓库内单次路径核验）：`src/vibebaton/panel.py`（`parse_specialist_report`、`extract_citations`、`repo_path_checker`），单测 `tests/test_panel_trace.py`。
+  - `AC 4–7`（同次综合调用分离、分歧/采纳记录、无效与冲突引用隔离、缺失/畸形不影响运行与规划、零新增模型调用）：`src/vibebaton/panel.py`（`format_report_for_synthesizer`、`separate_master_spec_and_decisions`、`build_panel_trace`），`prompts/panel_{specialist,synthesizer}.md`，单测 `tests/test_panel_trace.py` 及第 3 组真跑实测。
+  - `AC 8–9`（先于 `master_spec.md` 写出 `panel/trace.json`、单条 `panel_trace_recorded`、恢复复用、既有三事件/战报/案例导出/遥测不变）：`src/vibebaton/panel.py`、`src/vibebaton/case_export.py`、`src/vibebaton/engine.py`，单测 `tests/test_panel_trace.py`。
+  - `AC 10, 14`（纯函数确定性构建、仅按 `run_id` 只读接口、事件交叉核验、`panel` 目录边界与 `200,000` 字节上限、读取零模型调用）：`src/vibebaton/evidence.py`（`read_panel_trace`）、`src/vibebaton/web_server.py`，单测 `tests/test_panel_trace_api.py`。
+  - `AC 11–13`（专家三栏提案/未找到标记/`Synthesizer:` 冠名/全文入技术细节，综合者分歧优先/无分歧单行说明无伪造辩论/跨节点聚焦跳转，旧运行/失败专家/非结构化/无效引用/非会诊运行诚实回退，全程零绿色）：`web/src/components/guided/{panelTrace.ts,PanelTraceSection.tsx,PanelTraceSection.css,ContextDrawer.tsx,GuidedWorkbench.tsx}`，单测 `PanelTraceStudio.test.ts` 及四组真跑截图 `01`–`11`。
+  - `AC 15`（纯键盘与 `375px` 触屏 × 深浅色 × 中英双语完整分歧到双专家跳转）：真跑证据 `D:\Projects\VibeBaton-evidence\phase8\m3\01`–`08`。
+  - `AC 16`（禁改边界）：`git diff pre-p8-m1-20261130` 核验 `src/vibebaton/schemas.py`、SQLite 表结构、阶段枚举与 `web/package-lock.json` 零改动。
+  - `AC 17`（四条验证命令全绿）：Python `1,262` 项（`OK (skipped=7)`）、Vitest `101` 文件全绿（本分支已提交 `1,262` 项）、`npm run typecheck`（`tsc --noEmit` 零错误）、`npm run build`（`vite build` 零错误）全部通过。
+- **交付状态**：回退标签 `pre-p8-m3-20261130` 指向 `dd25e5e`；提交分支 `feat/p8-m3-walkthroughs-and-docs` 并快进更新本地 `main` 与 `dev`，等待用户终验确认后再推送远端。

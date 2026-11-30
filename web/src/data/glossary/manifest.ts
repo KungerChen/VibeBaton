@@ -10,7 +10,7 @@ export const GLOSSARY_TERM_IDS = {
     'rfc', 'plan-dag', 'milestone', 'gate', 'critical-task', 'routine-task', 'battle-report',
     'waiting-human', 'golden-example', 'allowed-paths', 'baton-backup', 'guided-mode', 'pro-mode',
     'studio', 'canvas', 'preset', 'recipe', 'lineup', 'role', 'provider', 'cli-driver',
-    'budget-profile', 'specialist-panel', 'synthesizer', 'mechanical-gate', 'ai-review',
+    'budget-profile', 'specialist-panel', 'synthesizer', 'consultation-trace', 'mechanical-gate', 'ai-review',
     'final-gate', 'sign-off', 'rollback', 'circuit-breaker', 'quota-cooldown', 'fallback-chain',
     'daemon', 'overnight-run', 'dev-branch', 'blueprint-card', 'brainstorm', 'case-bundle',
   ],

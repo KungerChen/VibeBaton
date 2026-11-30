@@ -386,10 +386,10 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     plainExplain_zh:
       '开工前，让多位专家做一次设计评审很有价值：有人看可用性，有人看结构，有人看安全。专家会诊先收集这些独立意见，让方案在写第一行代码之前就接受质疑。',
     proExplain_en:
-      'Enabled by `--mode panel` or `mode: "panel"`, the run starts with stage `00_PANEL`. Up to `max_concurrency` members review the Master RFC concurrently and read-only; each writes `.baton/runs/<run_id>/panel/<member_id>.md`. Failed members are skipped, and the phase fails only when none succeed or synthesis fails.',
+      'Enabled by `--mode panel` or `mode: "panel"`, the run starts with stage `00_PANEL`. Up to `max_concurrency` members review the Master RFC concurrently and read-only; each writes `.baton/runs/<run_id>/panel/<member_id>.md`. Structured three-heading reports (`Findings`, `Recommendations`, `Risks & Open Questions`) are parsed deterministically into stable proposal IDs (`<member_id>-F/R/Q<n>`), with cited repository-relative paths checked once per consultation when `panel/trace.json` is written. Failed members are skipped, and the phase fails only when none succeed or synthesis fails.',
     proExplain_zh:
-      '通过 `--mode panel` 或 `mode: "panel"` 启用后，运行会先执行 `00_PANEL` 阶段。最多 `max_concurrency` 位成员以只读方式并发评审 Master RFC，各自写入 `.baton/runs/<run_id>/panel/<member_id>.md`。失败的成员会被跳过；只有全部失败或综合失败时，该阶段才会失败。',
-    related: ['synthesizer', 'ai-review', 'rfc', 'role'],
+      '通过 `--mode panel` 或 `mode: "panel"` 启用后，运行会先执行 `00_PANEL` 阶段。最多 `max_concurrency` 位成员以只读方式并发评审 Master RFC，各自写入 `.baton/runs/<run_id>/panel/<member_id>.md`。符合三段式标题（`Findings`、`Recommendations`、`Risks & Open Questions`）的报告会被确定性解析为稳定提案编号（`<member_id>-F/R/Q<n>`），并在每次会诊写出 `panel/trace.json` 时对引用的仓库内相对路径做单次存在性核验。失败的成员会被跳过；只有全部失败或综合失败时，该阶段才会失败。',
+    related: ['synthesizer', 'consultation-trace', 'ai-review', 'rfc'],
   },
   {
     id: 'synthesizer',
@@ -402,10 +402,27 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     plainExplain_zh:
       '几位顾问发言之后，需要有人把重复与冲突的意见整理成一个决定。综合者承担这个工作：把各方观点收敛成一份规格，并保留推理依据，而不是让规划者自行猜测。',
     proExplain_en:
-      'The panel role invoked after specialist reports complete, configured by `synthesizer_provider`, `synthesizer_model`, and `synthesizer_prompt_file`. It reads the original RFC plus every member report and writes `.baton/runs/<run_id>/panel/master_spec.md`, which the engine appends to the RFC as input to `01_PLAN`.',
+      'The panel role invoked after specialist reports complete, configured by `synthesizer_provider`, `synthesizer_model`, and `synthesizer_prompt_file`. In a single call it receives the RFC plus numbered specialist reports and returns the Master Spec followed by a `## Consultation Decisions` JSON list; the engine separates that trailing section so `.baton/runs/<run_id>/panel/master_spec.md` and `01_PLAN` receive only the clean Master Spec while validated decisions are written to `panel/trace.json`.',
     proExplain_zh:
-      '专家报告完成后调用的会诊角色，由 `synthesizer_provider`、`synthesizer_model` 和 `synthesizer_prompt_file` 配置。它读取原始 RFC 与全部成员报告，写出 `.baton/runs/<run_id>/panel/master_spec.md`；引擎会把该文件追加到 RFC 之后，作为 `01_PLAN` 的输入。',
-    related: ['specialist-panel', 'rfc', 'plan-dag', 'role'],
+      '专家报告完成后调用的会诊角色，由 `synthesizer_provider`、`synthesizer_model` 和 `synthesizer_prompt_file` 配置。它在同一次调用中接收原始 RFC 与带编号的专家报告，返回主规格与末尾的 `## Consultation Decisions` JSON 清单；引擎会将末尾决策清单分离校验后写入 `panel/trace.json`，确保 `.baton/runs/<run_id>/panel/master_spec.md` 与 `01_PLAN` 只接收纯净主规格。',
+    related: ['specialist-panel', 'consultation-trace', 'rfc', 'plan-dag'],
+  },
+  {
+    id: 'consultation-trace',
+    term: 'Consultation Trace',
+    aliases: ['Panel Trace', '会诊溯源'],
+    category: 'vibebaton',
+    oneLiner_en: 'The structured record of specialist proposals, cited paths, disagreements, and synthesizer decisions.',
+    oneLiner_zh: '记录专家提案编号、引用路径核验、分歧焦点与综合采纳理由的结构化会诊档案。',
+    plainExplain_en:
+      'When three specialists review a blueprint, reading four long essays makes it hard to see where they clashed and why one idea won. The consultation trace turns those notes into numbered proposals and a clear decision log, so you can open the synthesizer, read any real disagreement first, and jump straight to each specialist item involved.',
+    plainExplain_zh:
+      '三位专家审完蓝图后，直接翻读四篇长文很难看清分歧在哪里、为什么某条建议最终胜出。会诊溯源把意见拆成带编号的提案与清晰的裁决记录，让你点开综合者就能先看真实分歧，并一键跳回涉事专家的具体条目。',
+    proExplain_en:
+      'Written once per consultation to `.baton/runs/<run_id>/panel/trace.json` (`version: 1`) alongside a `panel_trace_recorded` event, without extra model calls. Code deterministically assigns `<member_id>-F/R/Q<n>` IDs, checks each cited repository-relative path once under `repo_path`, separates `## Consultation Decisions` from `master_spec.md`, and isolates unknown or conflicting proposal IDs into `invalid_references` so they are never shown as adopted. Studio reads it via `GET /api/runs/<id>/panel-trace` inside the specialist and synthesizer node drawers, showing a one-line note when no disagreement occurred.',
+    proExplain_zh:
+      '每次会诊无需额外调用模型，在写出主规格前一次性落盘 `.baton/runs/<run_id>/panel/trace.json`（`version: 1`）并记录 `panel_trace_recorded` 事件。代码确定性分配 `<member_id>-F/R/Q<n>` 提案编号、在仓库根目录内对去重相对路径做单次存在性核验、从 `master_spec.md` 分离 `## Consultation Decisions`，并将未知或同条自相矛盾的提案引用隔离进 `invalid_references`（绝不展示为已采纳）。Studio 通过只读接口 `GET /api/runs/<id>/panel-trace` 在专家与综合者节点抽屉展示该记录，无分歧时仅显示一行平实说明而不伪造辩论。',
+    related: ['specialist-panel', 'synthesizer', 'rfc', 'plan-dag'],
   },
   {
     id: 'mechanical-gate',

@@ -44,3 +44,9 @@
 .canvas-workspace .react-flow__edge.selected .react-flow__edge-path {
   filter: brightness(1.25);
 }
+
+.canvas-workspace .react-flow__node:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 0.75rem;
+}

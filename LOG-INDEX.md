@@ -110,3 +110,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261130-rfc-studio-workbench-p8 | 2026-11-30 | 用户确认 Phase 7 验收通过；新 RFC 立项：Studio Workbench Phase 8（会诊溯源完整版）；Phase 7 RFC 归档；`AGENTS.md` 索引更新 | [LOG.md](LOG.md#20261130-rfc-studio-workbench-p8) | RFC 已立项，未施工，未提交
 20261130-p8-m1-panel-trace-record | 2026-11-30 | Phase 8 里程碑 1：专家提案确定性解析与编号、路径单次校验、综合者同次调用决策分离与校验、`trace.json` 与 `panel_trace_recorded` 落盘 | [LOG.md](LOG.md#20261130-p8-m1-panel-trace-record) | 已本地合并，未推送，待用户终验
 20261130-p8-m2-studio-panel-trace | 2026-11-30 | Phase 8 里程碑 2：只读 `/api/runs/{id}/panel-trace` 事件授权接口、专家与综合者节点抽屉展示、无分歧单行回退与跨节点提案跳转 | [LOG.md](LOG.md#20261130-p8-m2-studio-panel-trace) | 已本地合并，未推送，待用户终验
+20261130-p8-m3-walkthroughs-and-docs | 2026-11-30 | Phase 8 里程碑 3 与整期收尾：四组真实守护进程 + 无头 Chrome 纯键盘与 `375px` 触屏双语深浅色走查、实测打磨、术语表/文档与方案书 8.3 节落账（17 条验收标准全绿） | [LOG.md](LOG.md#20261130-p8-m3-walkthroughs-and-docs) | 已本地合并，未推送，待用户终验

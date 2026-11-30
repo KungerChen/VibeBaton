@@ -175,6 +175,14 @@ class TestExtractCitations(unittest.TestCase):
                 [{"raw": "README.md", "path": "README.md"}, {"raw": "docs/x.md:3:7", "path": "docs/x.md"}],
             ),
             ("leading dot slash", "Look — ./src/a.py", [{"raw": "./src/a.py", "path": "src/a.py"}]),
+            (
+                "root-level filename with line suffix in tail",
+                "Check root docs — README.md:1, pyproject.toml:4-9",
+                [
+                    {"raw": "README.md:1", "path": "README.md"},
+                    {"raw": "pyproject.toml:4-9", "path": "pyproject.toml"},
+                ],
+            ),
             ("body slashless backticks ignored", "Use `res.text` and `foo()`", []),
             ("duplicate raw collapses", "Check `src/a.py:10` — src/a.py:10", [{"raw": "src/a.py:10", "path": "src/a.py"}]),
         ]

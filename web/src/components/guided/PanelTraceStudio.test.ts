@@ -1224,4 +1224,20 @@ describe('Phase 8 M2 color, client, i18n, and guardrails', () => {
     assert(nodePanel, 'Expected RelayNodePanel for selected synthesizer node');
     expect((nodePanel.props.node as WorkflowNode).id).toBe('live-panel-synthesizer');
   });
+
+  test('V20 — focused .react-flow__node activates on Enter and Space without intercepting inner buttons', async () => {
+    const { resolveActivatedNodeId } = await import('../CanvasWorkspace');
+    const doc = new FocusTestDocument();
+    const nodeDiv = doc.createElement('div');
+    nodeDiv.className = 'react-flow__node react-flow__node-baton';
+    nodeDiv.setAttribute('data-id', 'live-panel-synthesizer');
+    const innerBtn = doc.createElement('button');
+    nodeDiv.appendChild(innerBtn);
+
+    expect(resolveActivatedNodeId({ key: 'Enter', target: nodeDiv })).toBe('live-panel-synthesizer');
+    expect(resolveActivatedNodeId({ key: ' ', target: nodeDiv })).toBe('live-panel-synthesizer');
+    expect(resolveActivatedNodeId({ key: 'Tab', target: nodeDiv })).toBeNull();
+    expect(resolveActivatedNodeId({ key: 'Enter', ctrlKey: true, target: nodeDiv })).toBeNull();
+    expect(resolveActivatedNodeId({ key: 'Enter', target: innerBtn })).toBeNull();
+  });
 });
