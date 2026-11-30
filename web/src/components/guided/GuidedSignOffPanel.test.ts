@@ -804,3 +804,24 @@ describe('rework from the evidence matrix', () => {
     expect(matrix().props.onOpenTask).toBe(onOpenTask);
   });
 });
+
+describe('inline battle report', () => {
+  test('a parent re-render with a new fetcher identity does not reload the report', async () => {
+    const first = vi.fn(async () => '# Report');
+    const rerender = await mount({ reportFetcher: first });
+    expect(first).toHaveBeenCalledTimes(1);
+    const second = vi.fn(async () => '# Report');
+    await rerender({ reportFetcher: second });
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).not.toHaveBeenCalled();
+    expect(html()).not.toContain(en.signOff.battleReportLoading);
+  });
+
+  test('a locale change still reloads the report', async () => {
+    const fetcher = vi.fn(async () => '# Report');
+    const rerender = await mount({ reportFetcher: fetcher });
+    await rerender({ locale: 'zh' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenLastCalledWith('run-42', 'zh');
+  });
+});

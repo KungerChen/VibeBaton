@@ -1,4 +1,4 @@
-import { createRevealOverlay, supportsSvgClipPath, type LiquidOverlayHandle } from './domSnapshot';
+import { createRevealOverlay, supportsSvgClipPath, topModalDialog, type LiquidOverlayHandle } from './domSnapshot';
 import { computeLiquidFrame } from './liquidGeometry';
 import type {
   LiquidDirection,
@@ -125,7 +125,8 @@ export function createLiquidThemeController(options: LiquidRevealOptions): Liqui
     }
 
     const sourceRoot = options.getSourceRoot?.() ?? document.getElementById('root') ?? document.body;
-    const mountTarget = options.getMountTarget?.() ?? document.body;
+    // Mount inside an open modal dialog so the reveal is not hidden beneath the top layer.
+    const mountTarget = options.getMountTarget?.() ?? topModalDialog() ?? document.body;
     if (!sourceRoot || !mountTarget || !supportsSvgClipPath() || typeof requestAnimationFrame !== 'function') {
       interrupt(false);
       options.onCommitTheme(nextTheme);

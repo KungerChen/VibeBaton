@@ -498,3 +498,13 @@ test('client posts an empty JSON object to the notification test endpoint', asyn
   await expect(client.testNotifications()).resolves.toEqual(result);
   expect(fetchImpl).toHaveBeenCalledWith('/api/notifications/test', expect.objectContaining({ method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } }));
 });
+
+describe('settings content layout', () => {
+  test('rows never shrink below their content, so the embedded pricing table keeps its height', async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+    const css = readFileSync(new URL('./SettingsCentre.css', import.meta.url), 'utf8');
+    const rule = css.match(/\.settings-content\s*\{([^}]*)\}/)?.[1] ?? '';
+    // .pricing-modal sets min-height: 0; in an overflowing grid an auto row would collapse it to nothing.
+    expect(rule).toMatch(/grid-auto-rows:\s*max-content/);
+  });
+});

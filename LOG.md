@@ -1871,6 +1871,23 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - `AC 17`（四条验证命令全绿）：Python `1,262` 项（`OK (skipped=7)`）、Vitest `101` 文件全绿（本分支已提交 `1,262` 项）、`npm run typecheck`（`tsc --noEmit` 零错误）、`npm run build`（`vite build` 零错误）全部通过。
 - **交付状态**：回退标签 `pre-p8-m3-20261130` 指向 `dd25e5e`；提交分支 `feat/p8-m3-walkthroughs-and-docs` 并快进更新本地 `main` 与 `dev`，等待用户终验确认后再推送远端。
 
+<a id="20261130-studio-ui-regressions"></a>
+### [20261130-studio-ui-regressions] 修复 Studio 三处界面回归：设置里主题切换无动效、验收战报摘要周期性闪烁、模型单价表格空白
+
+- **目的**：用户反馈三处问题——设置里切换主题没有了液态动效；「验收」里的「战报摘要」几秒钟后会抖动闪烁；设置里的「模型单价」没有内容。
+- **改动文件**：`web/src/liquid-theme/domSnapshot.ts`、`web/src/liquid-theme/LiquidThemeEngine.ts`、`web/src/liquid-theme/LiquidThemeEngine.test.ts`、`web/src/components/guided/GuidedSignOffPanel.tsx`、`web/src/components/guided/GuidedSignOffPanel.test.ts`、`web/src/components/settings/SettingsCentre.css`、`web/src/components/settings/movedControlsInventory.test.ts`。
+- **原因与决策**：
+  - **主题动效**有两层原因，都来自 Phase 4。其一（`8d5e7c1`）：动效的 SVG 描边层带 `data-theme`，而 `index.css` 给所有 `[data-theme]` 元素铺页面底色，于是这张全屏层成了不透明色块，整个 1.15 秒只看到纯色，然后主题瞬间切换。修法：给这一层显式 `background: transparent`。其二（`bcda459`）：主题开关移进了用 `showModal()` 打开的设置中心，模态对话框处于浏览器顶层，挂在 `body` 上的动效层 z-index 再高也压不过。修法：有打开的模态对话框时，把动效层挂进最上层的对话框；在页面克隆里把对话框固定到真实对话框的位置，并补画一层 `var(--backdrop)` 遮罩，让新旧两层对齐。放弃的方案：用独立 `popover` 承载动效层（实测同样受上面的不透明色块影响，且多一层顶层元素）。
+  - **战报闪烁**：`GuidedWorkbench` 传给验收面板的 `reportFetcher` 是内联箭头函数，每次轮询重渲染都是新引用；面板的加载 effect 依赖它，于是隔几秒重拉一次战报并闪出「正在加载战报」。修法：在面板内用 ref 保存加载函数，只在运行或语言变化时重新加载。没有改 `GuidedWorkbench.tsx`，因为当时 M3 正在同一工作树里施工。
+  - **模型单价空白**：数据没有丢（缓存 4972 个模型，接口完整返回）。设置中心的 `.settings-content` 是会滚动的网格，内容超高时自动行会被压到条目的最小高度，而 `.pricing-modal` 设了 `min-height: 0`，整行被压成 0，表格区实测只剩 1.8px。修法：`.settings-content` 加 `grid-auto-rows: max-content`。
+- **同时查明、未修改**：设置里的「预算档位」保存正常（`baton.toml` 写入、界面回显都对），但从蓝图发车时会为每个角色带上阵容里的显式模型，引擎遇到显式模型直接采用（`engine.py` `_resolve_task_worker_model`），不走预算分配。用户本机真实运行里 `eco` 档下 37 次任务分配全部是「Applied explicit model override」。该改哪一方优先属于行为变更，等待用户拍板。
+- **验证**：
+  - 每处修复都先写出失败的测试再修（主题：模态对话框内挂载与克隆对齐；战报：父组件换函数引用不重拉、换语言仍重拉；单价：设置内容网格行不收缩），并确认去掉修复后测试变红。
+  - 前端全量 101 个测试文件、1266 条测试全绿；`tsc -b` 零错误；`vite build` 通过。均在 Phase 8 M3（`5984f5f`）之上重跑。
+  - 浏览器实测：隔离演示服务端 + 无头 Chrome，正常速度下截到设置里浅→深、深→浅两个方向的液态动效中间帧（证据在 `D:\Projects\VibeBaton-evidence\theme-fix\fixed2-fast-*.png`）；内置浏览器里单价表格区恢复到 448px、4972 行可滚动。
+  - 未验证：战报闪烁没有在真实运行的验收页上用肉眼复看，依据是单元测试。
+- **交付状态**：提交在分支 `fix/studio-ui-regressions`，未合入 `main`/`dev`，未推送。
+
 
 <a id="20261130-p8-delivery-push"></a>
 ### [20261130-p8-delivery-push] 远端推送：Studio Workbench Phase 8（会诊溯源完整版）

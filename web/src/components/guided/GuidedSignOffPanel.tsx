@@ -390,12 +390,17 @@ export function useGuidedSignOffView({
     return () => { active = false; };
   }, [runId, suppliedLineage, lineageLoader]);
 
+  // Hosts pass an inline fetcher; reload only when the run or language changes, not on every host render.
+  const reportFetcherRef = useRef(reportFetcher);
+  reportFetcherRef.current = reportFetcher;
+  const hasReportFetcher = Boolean(reportFetcher);
   useEffect(() => {
-    if (!reportFetcher) return;
+    const fetchReport = reportFetcherRef.current;
+    if (!fetchReport) return;
     let active = true;
     setReportLoading(true);
     setReportError(false);
-    reportFetcher(runId, locale)
+    fetchReport(runId, locale)
       .then((markdown) => {
         if (!active) return;
         setReportMarkdown(markdown);
@@ -408,7 +413,7 @@ export function useGuidedSignOffView({
         if (active) setReportLoading(false);
       });
     return () => { active = false; };
-  }, [runId, locale, reportFetcher]);
+  }, [runId, locale, hasReportFetcher]);
 
   async function loadRfc(id: string) {
     if (!rfcLoader || requestedRfcs.current.has(id)) return;

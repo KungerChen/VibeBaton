@@ -33,6 +33,13 @@ class FakeElement {
     }
   }
 
+  before(node: FakeElement): void {
+    if (!this.parentNode) return;
+    const siblings = this.parentNode.children;
+    node.parentNode = this.parentNode;
+    siblings.splice(siblings.indexOf(this), 0, node);
+  }
+
   remove(): void {
     if (!this.parentNode) return;
     const idx = this.parentNode.children.indexOf(this);
@@ -80,6 +87,26 @@ class FakeHTMLTextAreaElement extends FakeElement {}
 class FakeHTMLSelectElement extends FakeElement {}
 class FakeHTMLMediaElement extends FakeElement {}
 class FakeSVGClipPathElement extends FakeElement {}
+class FakeHTMLDialogElement extends FakeElement {
+  open = false;
+  modal = false;
+
+  constructor() {
+    super('dialog');
+  }
+
+  matches(selector: string): boolean {
+    return selector === ':modal' && this.modal;
+  }
+
+  cloneNode(deep = false): FakeElement {
+    const copy = super.cloneNode(deep);
+    const dialog = Object.assign(new FakeHTMLDialogElement(), copy);
+    dialog.children.forEach((child) => { child.parentNode = dialog; });
+    dialog.open = this.open;
+    return dialog;
+  }
+}
 
 function makeAudioSpy(): LiquidAudioAdapter & {
   stages: LiquidStage[];
@@ -127,6 +154,7 @@ const savedGlobals = {
   HTMLSelectElement: globalThis.HTMLSelectElement,
   HTMLMediaElement: globalThis.HTMLMediaElement,
   SVGClipPathElement: globalThis.SVGClipPathElement,
+  HTMLDialogElement: globalThis.HTMLDialogElement,
   requestAnimationFrame: globalThis.requestAnimationFrame,
   cancelAnimationFrame: globalThis.cancelAnimationFrame,
 };
@@ -157,6 +185,8 @@ function setupMockDom(opts: { reducedMotion: boolean; svgClipSupported: boolean 
     documentElement: { clientWidth: 1280, clientHeight: 720 },
     body,
     getElementById: (id: string) => (id === 'root' ? root : null),
+    querySelectorAll: (selector: string) => (selector === 'dialog'
+      ? body.querySelectorAll('*').filter((el) => el instanceof FakeHTMLDialogElement) : []),
     createElement: (tag: string) => new FakeElement(tag),
     createElementNS: (_ns: string, tag: string) => new FakeElement(tag),
     addEventListener: (type: string, fn: () => void) => {
@@ -195,6 +225,7 @@ function setupMockDom(opts: { reducedMotion: boolean; svgClipSupported: boolean 
     HTMLSelectElement: FakeHTMLSelectElement,
     HTMLMediaElement: FakeHTMLMediaElement,
     SVGClipPathElement: opts.svgClipSupported ? FakeSVGClipPathElement : undefined,
+    HTMLDialogElement: FakeHTMLDialogElement,
     requestAnimationFrame: (cb: FrameRequestCallback) => {
       const id = nextRafId++;
       rafQueue.set(id, cb);
@@ -218,7 +249,15 @@ function setupMockDom(opts: { reducedMotion: boolean; svgClipSupported: boolean 
     for (const fn of docListeners.get('visibilitychange') ?? []) fn();
   };
 
-  return { body, root, rafQueue, flushFrame, emitVisibilityHidden };
+  const openModal = () => {
+    const dialog = new FakeHTMLDialogElement();
+    dialog.open = true;
+    dialog.modal = true;
+    root.append(dialog);
+    return dialog;
+  };
+
+  return { body, root, rafQueue, flushFrame, emitVisibilityHidden, openModal };
 }
 
 afterEach(() => {
@@ -361,6 +400,34 @@ describe('createLiquidThemeController', () => {
     env.flushFrame(2032); // frame #2: post-commit paint settled -> overlay removed
     expect(controller.isAnimating()).toBe(false);
     expect(env.body.children).toHaveLength(1);
+  });
+
+  test('mounts inside an open modal dialog and pins its clone above a redrawn backdrop', () => {
+    const env = setupMockDom({ reducedMotion: false, svgClipSupported: true });
+    const dialog = env.openModal();
+    const controller = createLiquidThemeController({
+      durationMs: 1000,
+      respectReducedMotion: false,
+      onCommitTheme: () => {},
+    });
+
+    controller.trigger('dark', 'light', { x: 400, y: 200 });
+
+    // The top layer would hide anything mounted on body, so the overlay and the svg go inside the dialog.
+    expect(env.body.children).toHaveLength(1);
+    const [overlay, svg] = dialog.children;
+    expect(overlay.dataset.liquidRevealOverlay).toBe('true');
+    expect(svg.dataset.liquidRevealSvg).toBe('true');
+    expect(svg.style.cssText).toContain('background: transparent');
+
+    const cloneRoot = overlay.children[0].children[0];
+    const backdrop = cloneRoot.children[2];
+    const clonedDialog = cloneRoot.children[3];
+    expect(clonedDialog).toBeInstanceOf(FakeHTMLDialogElement);
+    expect(backdrop.style.cssText).toContain('background: var(--backdrop)');
+    expect(clonedDialog.style.cssText).toContain('position: fixed');
+    expect(clonedDialog.style.cssText).toContain('width: 1280px');
+    controller.dispose();
   });
 
   test('interrupts cleanly on visibility hide without firing false completion audio', () => {

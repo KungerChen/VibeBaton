@@ -10,6 +10,22 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const ID_LIST_ATTRS = ['for', 'list', 'aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns'] as const;
 const URL_REF_ATTRS = ['clip-path', 'marker-start', 'marker-mid', 'marker-end', 'fill', 'stroke', 'mask', 'filter', 'style'] as const;
 
+function isModalDialog(el: Element): el is HTMLDialogElement {
+  if (!(el instanceof HTMLDialogElement) || !el.open) return false;
+  try {
+    return el.matches(':modal');
+  } catch {
+    return false; // Older engines without :modal.
+  }
+}
+
+/** The most recently opened modal dialog sits in the top layer, above anything mounted on body. */
+export function topModalDialog(): HTMLDialogElement | null {
+  if (typeof document === 'undefined') return null;
+  const modals = Array.from(document.querySelectorAll('dialog')).filter(isModalDialog);
+  return modals[modals.length - 1] ?? null;
+}
+
 export function supportsSvgClipPath(): boolean {
   if (typeof window === 'undefined' || typeof document === 'undefined') return false;
   if (typeof SVGClipPathElement === 'undefined') return false;
@@ -84,12 +100,14 @@ export function createRevealOverlay(
   const rootRect = sourceRoot.getBoundingClientRect();
   const sourceElements: Element[] = [sourceRoot, ...Array.from(sourceRoot.querySelectorAll('*'))];
   const scrollSnapshots: { index: number; top: number; left: number }[] = [];
+  const modalSnapshots: { index: number; rect: DOMRect }[] = [];
 
   for (let i = 0; i < sourceElements.length; i += 1) {
     const el = sourceElements[i];
     if (el.scrollTop !== 0 || el.scrollLeft !== 0) {
       scrollSnapshots.push({ index: i, top: el.scrollTop, left: el.scrollLeft });
     }
+    if (isModalDialog(el)) modalSnapshots.push({ index: i, rect: el.getBoundingClientRect() });
   }
 
   const cloneRoot = sourceRoot.cloneNode(true) as HTMLElement;
@@ -122,6 +140,25 @@ export function createRevealOverlay(
         // Ignore paused/unloaded media errors.
       }
     }
+  }
+
+  // A cloned modal dialog loses the top layer; pin it where the live one sits and redraw its backdrop.
+  for (const { index, rect } of modalSnapshots) {
+    const dst = cloneElements[index];
+    if (!(dst instanceof HTMLElement)) continue;
+    const backdrop = document.createElement('div');
+    backdrop.style.cssText = 'position: fixed; inset: 0; background: var(--backdrop)';
+    dst.before(backdrop);
+    dst.style.cssText += [
+      ';position: fixed',
+      `left: ${rect.left}px`,
+      `top: ${rect.top}px`,
+      `width: ${rect.width}px`,
+      `height: ${rect.height}px`,
+      'margin: 0',
+      'max-width: none',
+      'max-height: none',
+    ].join(';');
   }
 
   remapIntraCloneReferences(cloneRoot, `${clipId}-`);
@@ -175,6 +212,8 @@ export function createRevealOverlay(
     'z-index: 2147483641',
     'pointer-events: none',
     'overflow: visible',
+    // [data-theme] paints the page background; this full-screen layer only carries the rim.
+    'background: transparent',
   ].join(';');
 
   const defs = document.createElementNS(SVG_NS, 'defs');

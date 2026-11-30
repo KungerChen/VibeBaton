@@ -49,6 +49,8 @@
 .settings-content {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  /* This pane scrolls; auto rows would shrink sections with min-height: 0 (the pricing table) to nothing. */
+  grid-auto-rows: max-content;
   align-content: start;
   justify-items: stretch;
   gap: 1rem;
