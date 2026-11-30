@@ -758,6 +758,85 @@ export interface ArtifactText {
   bytes: number;
 }
 
+export interface PanelTraceCitation {
+  raw: string;
+  path: string;
+  found: boolean;
+}
+
+export type PanelTraceProposalKind = 'finding' | 'recommendation' | 'risk';
+
+export interface PanelTraceProposal {
+  id: string;
+  kind: PanelTraceProposalKind;
+  text: string;
+  citations: PanelTraceCitation[];
+}
+
+export interface PanelTraceMember {
+  member_id: string;
+  perspective: string;
+  provider: string;
+  model: string;
+  ok: boolean;
+  error: string;
+  structured: boolean;
+  report_file: string;
+  proposals: PanelTraceProposal[];
+}
+
+export type PanelDecisionRule =
+  | 'code_truth_and_security'
+  | 'simplicity'
+  | 'ux_refinement'
+  | 'project_rule'
+  | 'unspecified';
+
+export interface PanelTraceTurnedDown {
+  proposal_id: string;
+  reason: string;
+}
+
+export interface PanelTraceInvalidReference {
+  proposal_id: string;
+  role: 'adopted' | 'turned_down' | 'conflict';
+}
+
+export interface PanelTraceDecision {
+  id: string;
+  topic: string;
+  decision: string;
+  rule: PanelDecisionRule;
+  rule_text: string;
+  adopted: string[];
+  turned_down: PanelTraceTurnedDown[];
+  invalid_references: PanelTraceInvalidReference[];
+  disagreement: boolean;
+}
+
+export type PanelTraceDecisionStatus = 'valid' | 'invalid_references' | 'missing' | 'malformed';
+
+export interface PanelTrace {
+  version: 1;
+  decisions_status: PanelTraceDecisionStatus;
+  decisions_valid: boolean;
+  decisions_error: string;
+  members: PanelTraceMember[];
+  decisions: PanelTraceDecision[];
+  proposal_count: number;
+  decision_count: number;
+  disagreement_count: number;
+}
+
+export interface RunPanelTraceResponse {
+  run_id: string;
+  has_panel: boolean;
+  has_trace: boolean;
+  trace: PanelTrace | null;
+  reports: Record<string, ArtifactText | null>;
+  master_spec: ArtifactText | null;
+}
+
 export interface RunArtifactResponse {
   run_id: string;
   artifact_key: string;
@@ -1447,6 +1526,21 @@ export class BatonApiClient {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/rfc`);
   }
 
+  /** Consultation record and bounded report texts, by run id only. */
+  getRunPanelTrace(runId: string): Promise<RunPanelTraceResponse> {
+    if (this.mode === 'demo') {
+      return Promise.resolve({
+        run_id: runId,
+        has_panel: false,
+        has_trace: false,
+        trace: null,
+        reports: {},
+        master_spec: null,
+      });
+    }
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/panel-trace`, undefined, undefined, true);
+  }
+
   confirmCriterionBinding(runId: string, body: Omit<CriterionBindingInput, 'source'>): Promise<ConfirmCriterionBindingResponse> {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/criterion-bindings/confirm`, { method: 'POST', body });
   }
@@ -1517,17 +1611,19 @@ export class BatonApiClient {
     path: string,
     write?: { method: 'POST' | 'PUT' | 'DELETE'; body?: object },
     signal?: AbortSignal,
+    plainGet = false,
   ): Promise<T> {
     if (this.mode === 'demo') throw new ApiError(0, 'Not available in standalone demo');
 
-    const response = await this.fetchImpl(`${this.baseUrl}${path}`, write ? {
+    const init = write ? {
       method: write.method,
       ...(write.body !== undefined ? {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(write.body),
       } : {}),
       ...(signal ? { signal } : {}),
-    } : { method: 'GET', ...(signal ? { signal } : {}) });
+    } : plainGet && !signal ? undefined : { method: 'GET' as const, ...(signal ? { signal } : {}) };
+    const response = await this.fetchImpl(`${this.baseUrl}${path}`, init);
 
     if (!response.ok) {
       const body: unknown = await response.json().catch(() => null);

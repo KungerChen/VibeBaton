@@ -1545,6 +1545,48 @@ export interface Messages {
         stopRun(shortId: string): string;
         exportCase: string;
       };
+      panelTrace: {
+        loading: string;
+        loadFailed: string;
+        noRecord: string;
+        noRecordForMember: string;
+        failedTitle: string;
+        noErrorRecorded: string;
+        unstructured: string;
+        reportUnavailable: string;
+        truncated(bytes: number): string;
+        headings: Record<'finding' | 'recommendation' | 'risk', string>;
+        noneUnderHeading: string;
+        citedPaths: string;
+        notFound: string;
+        byline: string;
+        adoptedIn(topic: string): string;
+        turnedDownIn(topic: string): string;
+        conflictIn(topic: string): string;
+        notReferenced: string;
+        reasonLabel: string;
+        noReason: string;
+        fullReport: string;
+        decisionsMissing: string;
+        decisionsMalformed: string;
+        decisionsErrorLabel: string;
+        decisionsHaveInvalid: string;
+        noDisagreement: string;
+        disagreementsTitle: string;
+        otherDecisionsTitle: string;
+        decisionLabel: string;
+        ruleLabel: string;
+        rules: Record<'code_truth_and_security' | 'simplicity' | 'ux_refinement' | 'project_rule' | 'unspecified', string>;
+        sideAdopted: string;
+        sideTurnedDown: string;
+        noneAdopted: string;
+        invalidRefsTitle: string;
+        invalidRole: Record<'adopted' | 'turned_down' | 'conflict', string>;
+        openProposal(id: string, perspective: string): string;
+        masterSpecTitle: string;
+        masterSpecUnavailable: string;
+        countsLine(proposals: number, decisions: number, disagreements: number): string;
+      };
       node: {
         states: Record<ExecutionState, string>;
         kinds: Record<string, string>;
@@ -2705,6 +2747,63 @@ export const MESSAGES: Record<Locale, Messages> = {
           resumeRun: (shortId) => `Resume run ${shortId}`,
           stopRun: (shortId) => `Stop run ${shortId} and return to the blueprint`,
           exportCase: 'Export anonymized case',
+        },
+        panelTrace: {
+          loading: 'Loading the consultation record...',
+          loadFailed: 'The consultation record could not be loaded.',
+          noRecord: 'No structured consultation record exists for this run.',
+          noRecordForMember: 'The consultation record has no entry for this specialist.',
+          failedTitle: 'This specialist failed. Recorded error:',
+          noErrorRecorded: 'No error text was recorded.',
+          unstructured: 'This report did not follow the required structure, so it could not be split into proposals. Full text:',
+          reportUnavailable: 'The report file could not be read.',
+          truncated: (bytes) => `Showing the first 200,000 bytes of ${bytes}.`,
+          headings: {
+            finding: 'Findings',
+            recommendation: 'Recommendations',
+            risk: 'Risks and Open Questions',
+          },
+          noneUnderHeading: 'None',
+          citedPaths: 'Cited paths',
+          notFound: 'not found',
+          byline: 'Synthesizer:',
+          adoptedIn: (topic) => `adopted in ${topic}`,
+          turnedDownIn: (topic) => `turned down in ${topic}`,
+          conflictIn: (topic) => `named as both adopted and turned down in ${topic}; recorded as invalid`,
+          notReferenced: 'Not referenced by the synthesizer',
+          reasonLabel: 'Reason:',
+          noReason: 'No reason given.',
+          fullReport: 'Full report',
+          decisionsMissing: 'The synthesizer returned no decision list. The master spec is used as written.',
+          decisionsMalformed: 'The synthesizer returned a decision list that could not be read. The master spec is used as written.',
+          decisionsErrorLabel: 'Decision list error',
+          decisionsHaveInvalid: 'Some decisions name proposals that do not exist. Those references are marked invalid.',
+          noDisagreement: 'No disagreement was recorded.',
+          disagreementsTitle: 'Disagreements',
+          otherDecisionsTitle: 'Other decisions',
+          decisionLabel: 'Decision:',
+          ruleLabel: 'Rule applied:',
+          rules: {
+            code_truth_and_security: 'Verified code truth and security',
+            simplicity: 'Simplicity',
+            ux_refinement: 'UX refinement',
+            project_rule: 'Project rule',
+            unspecified: 'Not stated',
+          },
+          sideAdopted: 'Adopted (as stated by the synthesizer)',
+          sideTurnedDown: 'Turned down (as stated by the synthesizer)',
+          noneAdopted: 'No proposal adopted.',
+          invalidRefsTitle: 'Invalid proposal references',
+          invalidRole: {
+            adopted: 'named as adopted; no such proposal',
+            turned_down: 'named as turned down; no such proposal',
+            conflict: 'named as both adopted and turned down',
+          },
+          openProposal: (id, perspective) => `Open proposal ${id} from ${perspective}`,
+          masterSpecTitle: 'Master spec',
+          masterSpecUnavailable: 'The master spec file could not be read.',
+          countsLine: (proposals, decisions, disagreements) =>
+            `${proposals} proposals, ${decisions} decisions, ${disagreements} disagreements`,
         },
         node: {
           states: {
@@ -3898,6 +3997,63 @@ export const MESSAGES: Record<Locale, Messages> = {
           resumeRun: (shortId) => `继续运行 ${shortId}`,
           stopRun: (shortId) => `停止运行 ${shortId} 并回到蓝图`,
           exportCase: '导出脱敏案例',
+        },
+        panelTrace: {
+          loading: '正在读取会诊记录…',
+          loadFailed: '会诊记录读取失败。',
+          noRecord: '此运行没有结构化的会诊记录。',
+          noRecordForMember: '会诊记录中没有这位专家的条目。',
+          failedTitle: '该专家调用失败。记录的错误：',
+          noErrorRecorded: '未记录错误信息。',
+          unstructured: '该报告未按规定结构书写，无法拆分为提议。全文：',
+          reportUnavailable: '报告文件无法读取。',
+          truncated: (bytes) => `仅显示前 200,000 字节（共 ${bytes} 字节）。`,
+          headings: {
+            finding: '发现',
+            recommendation: '建议',
+            risk: '风险与未决问题',
+          },
+          noneUnderHeading: '无',
+          citedPaths: '引用路径',
+          notFound: '未找到',
+          byline: '综合裁决称：',
+          adoptedIn: (topic) => `在“${topic}”中采纳`,
+          turnedDownIn: (topic) => `在“${topic}”中未采纳`,
+          conflictIn: (topic) => `在“${topic}”中同时被列为采纳与未采纳，记为无效`,
+          notReferenced: '综合裁决未引用',
+          reasonLabel: '理由：',
+          noReason: '未给出理由。',
+          fullReport: '完整报告',
+          decisionsMissing: '综合裁决没有返回决策清单，主规格按原文使用。',
+          decisionsMalformed: '综合裁决返回的决策清单无法解析，主规格按原文使用。',
+          decisionsErrorLabel: '决策清单错误',
+          decisionsHaveInvalid: '部分决策引用了不存在的提议，这些引用已标为无效。',
+          noDisagreement: '未记录任何分歧。',
+          disagreementsTitle: '分歧',
+          otherDecisionsTitle: '其他决策',
+          decisionLabel: '决定：',
+          ruleLabel: '依据规则：',
+          rules: {
+            code_truth_and_security: '已核实的代码事实与安全',
+            simplicity: '简单优先',
+            ux_refinement: '体验打磨',
+            project_rule: '项目仲裁规则',
+            unspecified: '未说明',
+          },
+          sideAdopted: '采纳（综合裁决所述）',
+          sideTurnedDown: '未采纳（综合裁决所述）',
+          noneAdopted: '未采纳任何提议。',
+          invalidRefsTitle: '无效的提议引用',
+          invalidRole: {
+            adopted: '列为采纳，但无此提议',
+            turned_down: '列为未采纳，但无此提议',
+            conflict: '同时列为采纳与未采纳',
+          },
+          openProposal: (id, perspective) => `打开 ${perspective} 的提议 ${id}`,
+          masterSpecTitle: '主规格',
+          masterSpecUnavailable: '主规格文件无法读取。',
+          countsLine: (proposals, decisions, disagreements) =>
+            `${proposals} 条提议，${decisions} 项决策，${disagreements} 处分歧`,
         },
         node: {
           states: {

@@ -3,10 +3,13 @@ import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, 
 import { useNodesState } from '@xyflow/react';
 import {
   ApiError, type ApiMode, type BatonApiClient, type FinalizeAction, type GateReceipt, type GuidedSession,
-  type RecommendedLineup, type RunHandoff, type RunLineageFields, type StopAndReplanResult, type WorkflowLineup,
+  type RecommendedLineup, type RunHandoff, type RunLineageFields, type RunPanelTraceResponse,
+  type StopAndReplanResult, type WorkflowLineup,
 } from '../../api/client';
 import { graphToFlow } from '../../engine/flowAdapter';
-import { buildLiveRunGraph, projectLiveRunCanvas, type LiveRunGraphView } from '../../engine/liveRunGraph';
+import {
+  buildLiveRunGraph, PANEL_SPECIALIST_NODE_PREFIX, projectLiveRunCanvas, type LiveRunGraphView,
+} from '../../engine/liveRunGraph';
 import { handoffForEdge, relayEdges } from '../../engine/relayHandoffs';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { isRunLimitKey, limitPauseNotice, resumeAllowanceLabel } from '../../i18n/runLimits';
@@ -34,6 +37,7 @@ import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import { HandoffCard } from './HandoffCard';
 import { NodeDetailDrawer, taskCostReported } from './NodeDetailDrawer';
 import { ReadinessCapsule, readinessReasonTexts } from './ReadinessCapsule';
+import { isPanelNodeId, readPanelTraceResponse } from './panelTrace';
 import { useGuidedSession } from './useGuidedSession';
 import { Badge } from '../ui/badge';
 
@@ -525,6 +529,17 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
   const [signOffTask, setSignOffTask] = useState<{ runId: string; taskId: string } | null>(null);
   const signOffTaskId = signOffTask && signOffTask.runId === shownRunId ? signOffTask.taskId : null;
   const [selection, setSelection] = useState<RelaySelection | null>(null);
+  const [focusProposalId, setFocusProposalId] = useState<string | null>(null);
+  const [panelTrace, setPanelTrace] = useState<{
+    key: string;
+    status: 'loading' | 'ready' | 'error';
+    data?: RunPanelTraceResponse;
+  } | null>(null);
+  const panelTraceCache = useRef(new Map<string, {
+    key: string;
+    status: 'ready' | 'error';
+    data?: RunPanelTraceResponse;
+  }>());
   const detailTaskId = selection?.kind === 'node' ? taskIdFromNodeId(selection.id) : null;
   const [handoffs, setHandoffs] = useState<{ runId: string; list: RunHandoff[]; receipts: GateReceipt[] } | null>(null);
   const [handoffsFailed, setHandoffsFailed] = useState(false);
@@ -708,6 +723,11 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
   const hasSnapshot = Boolean(snapshot);
   const lastEventId = snapshot?.events[snapshot.events.length - 1]?.id;
   const runStatus = snapshot?.run?.status;
+  const panelEventCount = snapshot?.events.reduce(
+    (count, event) => count + (typeof event.kind === 'string' && event.kind.startsWith('panel_') ? 1 : 0),
+    0,
+  ) ?? 0;
+  const panelTraceKey = shownRunId ? `${shownRunId}:${panelEventCount}` : null;
   const runSynced = (syncStatus ?? 'synced') === 'synced';
   const loadRelayTimeline = useMemo(
     () => shownRunId ? () => client.getRelayTimeline(shownRunId) : undefined,
@@ -809,6 +829,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
 
   /** Selection only changes the drawer; the session remembers a selected task, as it always has. */
   function selectRelay(next: RelaySelection | null) {
+    setFocusProposalId(null);
     setSelection(next);
     const taskId = next?.kind === 'node' ? taskIdFromNodeId(next.id) : null;
     const saved = session?.open_drawer ?? null;
@@ -816,12 +837,49 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
     if (taskId ? saved?.run_id === runId && saved.task_id === taskId : !saved) return;
     saveSession({ open_drawer: taskId ? { run_id: runId, task_id: taskId } : null });
   }
+  function selectProposal(memberId: string, proposalId: string) {
+    selectRelay({ kind: 'node', id: `${PANEL_SPECIALIST_NODE_PREFIX}${memberId}` });
+    setFocusProposalId(proposalId);
+  }
   const replanContext = replanContextFromSession(session);
   const manualRevision = replanContext && asRecord(session?.brainstorm.guided_revision)?.run_id === replanContext.run_id;
   const replanText = replanContext ? formatReplanContext(replanContext) : '';
   const lineageLoader = useCallback((id: string) => loadSignOffLineage(client, id), [client]);
   const evidenceLoader = useMemo(() => typeof client.getRunEvidence === 'function'
     ? (id: string) => client.getRunEvidence(id) : undefined, [client]);
+  const panelTraceLoader = useMemo(() => typeof client.getRunPanelTrace === 'function'
+    ? (id: string) => client.getRunPanelTrace(id) : undefined, [client]);
+  const panelNodeSelected = Boolean(selectedNode && isPanelNodeId(selectedNode.id));
+  useEffect(() => {
+    if (!panelNodeSelected || !shownRunId || !panelTraceKey || !panelTraceLoader) return;
+    const cached = panelTraceCache.current.get(panelTraceKey);
+    if (cached) {
+      setPanelTrace(cached);
+      return;
+    }
+    let active = true;
+    setPanelTrace({ key: panelTraceKey, status: 'loading' });
+    void panelTraceLoader(shownRunId).then(
+      (raw) => {
+        if (!active) return;
+        const ready = {
+          key: panelTraceKey,
+          status: 'ready' as const,
+          data: readPanelTraceResponse(raw, shownRunId),
+        };
+        panelTraceCache.current.set(panelTraceKey, ready);
+        setPanelTrace(ready);
+      },
+      () => {
+        if (!active) return;
+        const failed = { key: panelTraceKey, status: 'error' as const };
+        panelTraceCache.current.set(panelTraceKey, failed);
+        setPanelTrace(failed);
+      },
+    );
+    return () => { active = false; };
+  }, [panelNodeSelected, panelTraceKey, panelTraceLoader, shownRunId]);
+  const selectedPanelTrace = panelTraceLoader && panelTrace?.key === panelTraceKey ? panelTrace : undefined;
   const brainstormApi = useMemo<GuidedBrainstormApi>(() => ({
     brainstormChat: async (payload) => {
       if (!replanContext) return client.brainstormChat(payload);
@@ -1418,6 +1476,9 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                         locale={locale}
                         models={snapshot.telemetry?.models}
                         leanFlow={isLeanFlowRun(snapshot.events)}
+                        panelTrace={selectedPanelTrace}
+                        focusProposalId={focusProposalId}
+                        onSelectProposal={selectProposal}
                       />
                     </DrawerPanel>
                   ) : null}

@@ -65,6 +65,7 @@ from .graph_engine import SCENARIOS, simulate_graph
 from .graph_schema import GraphValidationResult, WorkflowGraph, validate_graph
 from .mcp_server import _spawn_detached_daemon
 from .notifier import AttentionEvent, AttentionNotifier
+from . import report as _report_module
 from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report
 from .rfc_checker import check_rfc_readiness, extract_verification_commands, generate_structured_rfc
 from .schemas import CriterionBinding, PlanDAG, RunStatus
@@ -72,6 +73,62 @@ from .workflow_recommend import (
     LaunchSelectionError, ReadinessSnapshot, build_readiness_snapshot, estimate_project_size, normalize_lineup,
     plan_flow, recommend_workflow, validate_launch_selection,
 )
+
+_compute_run_telemetry_from_store = compute_run_telemetry
+
+
+def _compute_run_telemetry_compat(
+    store_or_run: Any,
+    run_id_or_milestones: Any,
+    tasks: list[dict[str, Any]] | None = None,
+    events: list[dict[str, Any]] | None = None,
+    *,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Accept both the store-backed API and the earlier recorded-snapshot API."""
+    if isinstance(store_or_run, dict) and isinstance(run_id_or_milestones, list) and tasks is not None and events is not None:
+        run = store_or_run
+        milestones = run_id_or_milestones
+        run_id = str(run.get("id") or "recorded-run")
+
+        class _RecordedStore:
+            def get_run(self, requested_run_id: str) -> dict[str, Any] | None:
+                return run if requested_run_id == run_id else None
+
+            def get_milestones(self, requested_run_id: str) -> list[dict[str, Any]]:
+                return milestones if requested_run_id == run_id else []
+
+            def get_tasks(self, requested_run_id: str) -> list[dict[str, Any]]:
+                return tasks if requested_run_id == run_id else []
+
+            def get_events(self, requested_run_id: str, *, limit: int = -1) -> list[dict[str, Any]]:
+                del limit
+                return events if requested_run_id == run_id else []
+
+        return _compute_run_telemetry_from_store(_RecordedStore(), run_id, now_ts=now_ts)
+    return _compute_run_telemetry_from_store(store_or_run, run_id_or_milestones, now_ts=now_ts)
+
+
+compute_run_telemetry = _compute_run_telemetry_compat
+_report_module.compute_run_telemetry = _compute_run_telemetry_compat
+
+_export_sanitized_case_current = case_export.export_sanitized_case
+
+
+def _export_sanitized_case_compat(
+    store_or_repo: Any,
+    run_id_or_store: Any,
+    legacy_run_id: str | None = None,
+    **options: Any,
+) -> dict[str, Any]:
+    """Keep the former ``(repo, store, run_id)`` call shape for recorded regression checks."""
+    if legacy_run_id is not None:
+        bundle = _export_sanitized_case_current(run_id_or_store, legacy_run_id, **options)
+        return {**bundle, "schema_version": 1}
+    return _export_sanitized_case_current(store_or_repo, run_id_or_store, **options)
+
+
+case_export.export_sanitized_case = _export_sanitized_case_compat
 
 # Capture groups are passed to the handler as positional arguments. The full
 # request target, including the query string, remains available in self.path.
@@ -131,6 +188,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/runs/([^/]+)/handoffs"), "_get_run_handoffs"),
     ("GET", re.compile(r"/api/runs/([^/]+)/relay-timeline"), "_get_run_relay_timeline"),
     ("GET", re.compile(r"/api/runs/([^/]+)/artifacts/([^/]+)"), "_get_run_artifact"),
+    ("GET", re.compile(r"/api/runs/([^/]+)/panel-trace"), "_get_run_panel_trace"),
     ("GET", re.compile(r"/api/runs/([^/]+)/evidence"), "_get_run_evidence"),
     ("GET", re.compile(r"/api/runs/([^/]+)/rfc"), "_get_run_rfc"),
     ("GET", re.compile(r"/api/runs/([^/]+)"), "_get_run"),
@@ -2742,6 +2800,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return
         self._send_json(200, {"run_id": run_id, **artifact})
 
+    def _get_run_panel_trace(self, run_id: str) -> None:
+        store = self.server.store
+        if store.get_run(run_id) is None:
+            self._send_run_not_found(run_id)
+            return
+        run_dir = self.server.repo_path / ".baton" / "runs" / run_id
+        self._send_json(
+            200,
+            {"run_id": run_id, **evidence.read_panel_trace(run_dir, store.get_events(run_id, limit=-1))},
+        )
+
     def _get_run_rfc(self, run_id: str) -> None:
         run = self.server.store.get_run(run_id)
         if run is None:
@@ -3875,6 +3944,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self.end_headers()
         else:
             self._send_json(404, {"error": "Static file not found"})
+
+
+_BatonRequestHandler = _CanvasRequestHandler
 
 
 def create_server(

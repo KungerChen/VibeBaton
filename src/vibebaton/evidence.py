@@ -22,7 +22,12 @@ SUMMARY_MAX_CHARS = 500
 _NUMBERED = re.compile(r"^[ \t]*(?P<index>\d+)[.)][ \t]+(?P<text>\S.*)$")
 _INLINE_CODE = re.compile(r"`([^`\n]+)`")
 _ARTIFACT_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_PANEL_MEMBER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 _REVIEWER_ROLES = frozenset({"micro_reviewer", "milestone_reviewer"})
+_PANEL_EVENT_KINDS = frozenset({
+    "panel_started", "panel_member_completed", "panel_synthesized", "panel_trace_recorded",
+})
+_TRACE_STATUSES = frozenset({"valid", "invalid_references", "missing", "malformed"})
 
 
 def summarize_output_text(text: str, *, max_chars: int = SUMMARY_MAX_CHARS) -> str:
@@ -197,6 +202,90 @@ def read_artifact(run_dir: Path, events: list[dict[str, Any]], artifact_key: str
         "artifact_key": artifact_key,
         "prompt": _read_bounded(run_dir / "prompts" / f"{artifact_key}.md"),
         "output": _read_bounded(run_dir / "out" / f"{artifact_key}.json"),
+    }
+
+
+def read_panel_trace(run_dir: Path, events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Read a recorded panel trace and only the report files authorized by its events."""
+    empty = {
+        "has_panel": False,
+        "has_trace": False,
+        "trace": None,
+        "reports": {},
+        "master_spec": None,
+    }
+    if not any(event.get("kind") in _PANEL_EVENT_KINDS for event in events):
+        return empty
+
+    old_run = {**empty, "has_panel": True}
+    panel_dir = run_dir / "panel"
+    try:
+        panel_root = panel_dir.resolve()
+        trace_target = (panel_dir / "trace.json").resolve()
+    except (OSError, RuntimeError):
+        return old_run
+    if not trace_target.is_relative_to(panel_root):
+        return old_run
+    trace_blob = _read_bounded(trace_target)
+    if trace_blob is None or trace_blob["truncated"]:
+        return old_run
+    try:
+        trace = json.loads(trace_blob["text"])
+    except (TypeError, ValueError):
+        return old_run
+    if (
+        not isinstance(trace, dict)
+        or trace.get("version") != 1
+        or not isinstance(trace.get("members"), list)
+        or not isinstance(trace.get("decisions"), list)
+        or trace.get("decisions_status") not in _TRACE_STATUSES
+    ):
+        return old_run
+
+    completed_members = {
+        member_id
+        for event in events
+        if event.get("kind") == "panel_member_completed"
+        if (_event_payload := _payload(event)).get("ok") is True
+        if isinstance((member_id := _event_payload.get("member_id")), str)
+    }
+
+    def read_text(path: Path) -> dict[str, Any] | None:
+        value = _read_bounded(path)
+        if value is not None:
+            value["text"] = value["text"].replace("\r\n", "\n").replace("\r", "\n")
+        return value
+
+    reports: dict[str, Any] = {}
+    for member in trace["members"]:
+        if not isinstance(member, dict) or member.get("ok") is not True:
+            continue
+        member_id = member.get("member_id")
+        if (
+            not isinstance(member_id, str)
+            or not _PANEL_MEMBER_ID.fullmatch(member_id)
+            or member_id not in completed_members
+        ):
+            continue
+        try:
+            target = (panel_dir / f"{member_id}.md").resolve()
+        except (OSError, RuntimeError):
+            continue
+        if not target.is_relative_to(panel_root):
+            continue
+        reports[member_id] = read_text(target)
+
+    try:
+        master_target = (panel_dir / "master_spec.md").resolve()
+    except (OSError, RuntimeError):
+        master_target = None
+    master_spec = read_text(master_target) if master_target and master_target.is_relative_to(panel_root) else None
+    return {
+        "has_panel": True,
+        "has_trace": True,
+        "trace": trace,
+        "reports": reports,
+        "master_spec": master_spec,
     }
 
 

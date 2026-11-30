@@ -1827,3 +1827,21 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 变异抽检：`panel.py`（放行未知提案 ID 进入 `adopted`）、`panel.py`（未剥离 `## Consultation Decisions` 污染 `master_spec.md`）与 `case_export.py`（移除 `panel_trace_recorded` 过滤守卫）三处变异均被 `tests.test_panel_trace` 红灯拦截（`exit=1`）。
   - 门禁：`schemas.py`、SQLite 表结构、阶段枚举与 `web/package-lock.json` 零改动；8 套 Python 测试（111 passed）全绿。
   - 交付：回退标签 `pre-p8-m1-20261130` 指向 `d3f3f37`；提交分支 `feat/p8-m1-panel-trace-record` 并快进更新本地 `main` 与 `dev`，暂不推送远端。
+
+
+<a id="20261130-p8-m2-studio-panel-trace"></a>
+### [20261130-p8-m2-studio-panel-trace] Phase 8 里程碑 2：只读会诊溯源接口与 Studio 节点抽屉展示
+
+- **模型接力分工**：
+  - `L1 契约冻结`：`claude_sub:claude-opus-5-5@medium`（核定 `read_panel_trace` 事件授权与 `panel` 目录路径边界、`GET /api/runs/{id}/panel-trace` 只读契约、前端 `panelTrace.ts` 纯函数归一化与 `PanelTraceSection` 专家/综合者双视图、跨节点提案聚焦及无绿令牌约束）
+  - `L3 红灯先行测试`：`agy_sub:gemini-4-hydrogen@high`（产出后端 `tests/test_panel_trace_api.py` 共 15 条接口单测与前端 `web/src/components/guided/PanelTraceStudio.test.ts` 共 19 条契约单测，确认初始双红灯 `PY_RED_EXIT:1`、`UI_RED_EXIT:1`）
+  - `L2 核心实现`：`codex_sub:gpt-5.6-sol@max`（实现 `src/vibebaton/evidence.py`、`src/vibebaton/web_server.py`、`web/src/api/client.ts`、`web/src/i18n/messages.ts`、`web/src/components/guided/panelTrace.ts`、`PanelTraceSection.tsx`、`PanelTraceSection.css`、`ContextDrawer.tsx` 与 `GuidedWorkbench.tsx`）
+  - `L1 里程碑独立盲审`：`claude_sub:claude-opus-5-5@medium`（只读盲审结论 **PASS**，0 阻塞项；采纳两项小打磨：在 `evidence.py` 读取 `trace.json` 前补齐 `is_relative_to(panel_root)` 符号链接越界守卫，并移除 `PanelTraceSection.tsx` 冗余属性选择器插值回退）
+  - `L0 核验与本地合入`：`gemini-4-carbon@medium`（清理测试动态 `node:fs` 导入类型、执行 3 处关键不变量变异抽检并通过类型检查、单测与构建后本地快进合入）
+- **改动要点与设计记录**：
+  - **只读接口与事件授权边界（`AC 9, 10, 14`）**：`evidence.py` 新增 `read_panel_trace`，仅接受 `run_id`（`web_server.py` `GET /api/runs/([^/]+)/panel-trace` 忽略任意查询参数），与 `panel_member_completed`（`ok is True`）及 `panel_synthesized` 事件交叉核验，通过 `resolve()` + `is_relative_to(panel_root)` 阻断越界读取并按 `ARTIFACT_MAX_BYTES`（`200_000` 字节）有界读取；旧版无 `trace.json` 的会诊运行诚实返回 `has_panel: true, has_trace: false`。
+  - **专家与综合者节点抽屉（`AC 11, 12, 13, 14`）**：点击专家节点按 Findings / Recommendations / Risks & Open Questions 三栏列出带编号提案、引用路径（不存在路径显式标出未找到）及显式冠名「综合裁决称：/ Synthesizer:」的综合结果，完整原文收入技术细节；点击综合者节点首先列出真实分歧（双方立场、涉事专家、依据准则、裁决理由，且无分歧时仅展示一行无分歧说明，不伪造辩论卡片），随后列出已采纳与未采纳提案及一键跳转至对应专家提案并移动键盘焦点的按钮；非结构化报告、失败专家、缺失/畸形决策清单与无效提案引用均诚实分类展示且绝不标为已采纳；全程不使用绿色或通过徽章。
+- **验证与交付**：
+  - 变异抽检：`evidence.py`（移除 `completed_members` 事件核验）、`PanelTraceSection.tsx`（无分歧时仍渲染 `.panel-trace__sides` 辩论布局）与 `PanelTraceSection.css`（引入 `--status-passed` 绿色令牌）三处变异均被 `tests.test_panel_trace_api` 与 `PanelTraceStudio.test.ts` 红灯拦截（`ALL_P8_M2_MUTATIONS_CAUGHT`）。
+  - 门禁：`schemas.py`、SQLite 表结构、阶段枚举与 `web/package-lock.json` 零改动；Python 与 Vitest 全量单测、`tsc --noEmit` 与 `vite build` 全绿。
+  - 交付：回退标签 `pre-p8-m2-20261130` 指向 `34d35cc`；提交分支 `feat/p8-m2-studio-panel-trace` 并快进更新本地 `main` 与 `dev`，暂不推送远端。

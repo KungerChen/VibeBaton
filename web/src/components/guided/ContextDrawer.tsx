@@ -15,6 +15,8 @@ import { useTermRegistry } from '../term/TermHost';
 import { TermScope } from '../term/TermScope';
 import { closeAllOverlays } from '../../lib/overlay';
 import { Badge } from '../ui/badge';
+import { PanelTraceDetails, PanelTraceSection, type PanelTraceLoadState } from './PanelTraceSection';
+import { isPanelNodeId } from './panelTrace';
 
 /** Who the drawer shows, in priority order: a pending decision, the selected object, the run overview. */
 export type DrawerOwner = 'decision' | 'task' | 'node' | 'handoff' | 'overview';
@@ -116,7 +118,7 @@ function formatNodeRoleCost(
 
 /** Planner, milestone review, final gate and panel nodes. */
 export function RelayNodePanel({
-  node, state, locale, models, leanFlow = false, primary = false,
+  node, state, locale, models, leanFlow = false, primary = false, panelTrace, focusProposalId, onSelectProposal,
 }: {
   node: WorkflowNode;
   state: ExecutionState;
@@ -124,6 +126,9 @@ export function RelayNodePanel({
   models?: readonly ModelTelemetry[];
   leanFlow?: boolean;
   primary?: boolean;
+  panelTrace?: PanelTraceLoadState;
+  focusProposalId?: string | null;
+  onSelectProposal?: (memberId: string, proposalId: string) => void;
 }) {
   const copy = MESSAGES[locale].guided;
   const relay = copy.relay;
@@ -132,6 +137,7 @@ export function RelayNodePanel({
   const skippedPlanner = leanFlow && node.id === 'live-planner' && !modelText;
   const handles = NODE_HANDLES[node.type];
   const costText = formatNodeRoleCost(node, state, models, skippedPlanner, Boolean(modelText), locale);
+  const showPanelTrace = Boolean(panelTrace && isPanelNodeId(node.id));
   return (
     <>
       <header className="context-drawer__head">
@@ -148,6 +154,15 @@ export function RelayNodePanel({
         </details>
         <p><span className="context-drawer__label">{relay.node.status}</span> <strong data-field="state">{relay.node.states[state]}</strong></p>
       </div>
+      {showPanelTrace && panelTrace ? (
+        <PanelTraceSection
+          nodeId={node.id}
+          locale={locale}
+          panelTrace={panelTrace}
+          focusProposalId={focusProposalId}
+          onSelectProposal={onSelectProposal}
+        />
+      ) : null}
       <DrawerDetails panel="node" locale={locale} primary={primary}>
         <dl className="context-drawer__facts">
           <dt>{relay.node.role}</dt>
@@ -159,6 +174,9 @@ export function RelayNodePanel({
           <dt>{copy.nodeDetail.elapsed}</dt>
           <dd data-field="elapsed">{typeof duration === 'number' ? formatDurationSec(duration, locale) : relay.unknown}</dd>
         </dl>
+        {showPanelTrace && panelTrace ? (
+          <PanelTraceDetails nodeId={node.id} locale={locale} panelTrace={panelTrace} />
+        ) : null}
       </DrawerDetails>
     </>
   );
