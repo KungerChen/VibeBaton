@@ -106,3 +106,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261130-p7-m2-studio-limits | 2026-11-30 | Phase 7 里程碑 2：`PUT /api/config/limits` 与遥测 `limit_state`、设置中心项目默认上限、发车卡继承值、施工页实时用量及琥珀色触限暂停与续授额度交互 | [LOG.md](LOG.md#20261130-p7-m2-studio-limits) | 已本地合并，未推送，待用户终验
 20261130-p7-m3-walkthroughs-and-docs | 2026-11-30 | Phase 7 里程碑 3 与整期收尾：三项上限真守护进程 + 无头 Chrome 纯键盘与 `375px` 触屏双语浅深色走查、设置中心内层网格防溢出与底坞中文事件打磨、双语文档及方案书 8.3 节落账（17 条验收标准全绿） | [LOG.md](LOG.md#20261130-p7-m3-walkthroughs-and-docs) | 已本地合并，未推送，待用户终验
 20261130-p7-delivery-push | 2026-11-30 | 用户确认后将 Studio Workbench Phase 7 本地 `main`、`dev` 与三个回退标签推送到远端；没有代码改动 | [LOG.md](LOG.md#20261130-p7-delivery-push) | 已推送，待用户验收
+20261130-rfc-studio-workbench-p8-draft | 2026-11-30 | 起草 Phase 8 RFC 草稿（会诊溯源完整版：提案编号、综合者采纳记录、节点抽屉展示）；核实现有会诊落盘内容；未换代 | [LOG.md](LOG.md#20261130-rfc-studio-workbench-p8-draft) | 草稿待用户确认，未提交
+20261130-rfc-studio-workbench-p8 | 2026-11-30 | 用户确认 Phase 7 验收通过；新 RFC 立项：Studio Workbench Phase 8（会诊溯源完整版）；Phase 7 RFC 归档；`AGENTS.md` 索引更新 | [LOG.md](LOG.md#20261130-rfc-studio-workbench-p8) | RFC 已立项，未施工，未提交

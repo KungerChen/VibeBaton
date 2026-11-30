@@ -1776,3 +1776,35 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 ### [20261130-p7-delivery-push] 交付 Studio Workbench Phase 7：用户确认后推送 `main`、`dev` 与回退标签
 
 - **执行动作**：经用户确认，将本地已合入的 Studio Workbench Phase 7 全部提交（里程碑 1–3 代码、真浏览器放行走查与窄屏/本地化打磨、双语文档与方案书 8.3 节同步及施工日志）从本地 `main`、`dev` 及三个阶段回退标签（`pre-p7-m1-20261130`、`pre-p7-m2-20261130`、`pre-p7-m3-20261130`）一并推送至远端 `origin`；本条无代码改动。
+
+
+<a id="20261130-rfc-studio-workbench-p8-draft"></a>
+### [20261130-rfc-studio-workbench-p8-draft] 起草 Studio Workbench Phase 8 RFC 草稿：会诊溯源完整版
+
+- **目的**：用户告知 Phase 7 已完成并推送（`main` = `origin/main` = `f1c9544`，已核对；LOG-INDEX 有 M1–M3 与推送四条记录），要求起草下一份 RFC。路线图只剩会诊溯源完整版，这也是方案书 8.3 节的最后一项。草稿在 `docs/RFC_STUDIO_WORKBENCH_P8_DRAFT.md`，**尚未换代**：`.baton/00_RFC.md` 仍是 Phase 7，`AGENTS.md` 未动。用户本轮只说 Phase 7 已完成推送，没有明说验收通过；换代前需确认。
+- **前置条件核实（路线图要求「后端落盘结构化会诊记录」，只读核对）**：
+  - 现有记录只有三类事件（`panel_started`、`panel_member_completed`、`panel_synthesized`）和 `<run_dir>/panel/` 下的自由格式 Markdown。事件里的 `preview` 截断到 600 字符。没有任何「采纳了谁的哪条建议」的记录。
+  - 专家提示词要求三个标题（Findings / Recommendations / Risks & Open Questions），每条带文件路径；综合者提示词只输出 Master Spec 的五个标题，规则 5 明确不保留备选方案，所以分歧与取舍现在不落盘。
+  - Studio 读不到报告全文：`/api/runs/{id}/artifacts/{key}` 只认 `role_invoked` 事件登记过的键，会诊调用走 `_invoke_panel_provider`，不写 `role_invoked`。
+  - 实时图已有专家节点和综合节点（`liveRunGraph.ts`），可以直接挂抽屉内容。
+  - 顺带发现：会诊调用不写 `role_invoked`，`_invoke_panel_provider` 里也没有上限检查，所以 Phase 7 的调用次数上限不计也不拦会诊阶段的调用（费用会计入，`test_limit_circuit_breaker.py` 有对应用例）。本草稿把它列入 Non-Goals，没有顺手改；是否补上由用户决定。
+- **决策与原因**：
+  - 提案由引擎用确定性解析从专家报告的条目里切出来，编号形如 `ux_copy-R2`，不让模型自己编号。原因：编号稳定可复现，专家提示词只需把现有格式说严。不合格式的报告保留全文并标明「未结构化」，不补问、不修复。
+  - 采纳记录由综合者在同一次调用里、Master Spec 之后一并给出（决策列表：议题、结论、采纳的提案、未采纳的提案及理由、适用的裁决规则）。原因：不增加模型调用。放弃的方案：事后再调一次模型做归因（多花钱，而且是事后猜）；纯展示报告全文不记采纳（达不到方案书「采纳记录」的要求）。
+  - 引擎把决策列表从 Master Spec 里分离出来，`master_spec.md` 和交给规划者的文本保持今天的形态。决策列表缺失或格式不对不影响运行，记录里如实写明。
+  - 代码只校验能校验的：引用的提案编号必须存在；引用的文件路径在会诊时是否存在。行号和结论对错不校验，采纳与否一律标为「综合者所述」。
+  - 落盘为每次会诊一个 `trace.json` 加一种新事件；不改 SQLite 表结构、PlanDAG、阶段枚举，三类旧事件和旧文件不变，战报、案例导出、遥测不受影响。
+  - 界面按方案书并入节点抽屉：专家节点看自己的提案及去向，综合节点看决策，有分歧的排前面；没有分歧只说一句，不摆辩论版式。旧运行不从预览里重建记录。
+  - 路线图一节写明这是方案书最后一项，之后要先和用户商定新方案再起草 RFC。
+- **验证情况**：已验证：`rfc_checker.check_rfc_readiness` 评分 100，无缺失章节、无警告；`extract_verification_commands` 取到四条命令；`evidence.acceptance_criteria` 解析出 17 条。未验证：没有用真实规划模型做规划调用；真实模型按新提示词返回合格决策列表的比例无从得知，草稿已写明这不属于验收；节点抽屉现在对会诊节点显示什么没有在浏览器里看，只读了代码；工期未估。
+- **提交**：未提交。
+
+
+<a id="20261130-rfc-studio-workbench-p8"></a>
+### [20261130-rfc-studio-workbench-p8] 新 RFC 立项：Studio Workbench Phase 8（会诊溯源完整版）
+
+- **目的**：用户对「Phase 7 验收通过并用这份草稿换代吗」回答「确认并换代」，据此记为 Phase 7 验收通过（用户没有给分项结果），并把 Phase 8 草稿换为现行 RFC。
+- **改动文件**：`.baton/00_RFC.md`（换为 Phase 8，内容即上一条记录的草稿，未改动）；新增 `docs/RFC_STUDIO_WORKBENCH_P7.md`（Phase 7 RFC 归档，首行加归档说明，其余与换代前工作区文件一致）；删除 `docs/RFC_STUDIO_WORKBENCH_P8_DRAFT.md`；`AGENTS.md`（现行改为 Phase 8，历史设计加 Phase 7 归档链接）；`LOG.md`、`LOG-INDEX.md`。
+- **决策与原因**：沿用前几期的换代做法。Phase 7 调用次数上限不覆盖会诊调用的缺口仍在 Non-Goals 里，用户未要求处理。Phase 8 是方案书 8.3 节最后一项。
+- **验证情况**：已验证：新 RFC 检查器评分 100、四条验证命令、17 条验收标准；`tests.test_rfc_checker tests.test_desktop_app` 通过（结果见本轮汇报）。未验证：全量测试未跑（本轮只动文档）；未用真实规划模型试规划。
+- **提交**：未提交。未开工。
