@@ -15,8 +15,9 @@ Rules:
 6. Make the spec executable: goals measurable, constraints testable, deliverables mapped to concrete file paths or modules, and verification given as runnable commands with expected outcomes. Group deliverables so shared files are never assigned to parallel tasks.
 7. Record any residual uncertainty as an explicit assumption under `## Constraints` with the reversible default chosen; never ask questions, request confirmation, or wait for input.
 8. Never include secrets, credentials, tokens, or personal data.
+9. Each report item carries an identifier in square brackets, for example `[ux_copy-R2]`. After the Master Spec, list every decision you took between proposals under `## Consultation Decisions` as one JSON array. Use only identifiers that appear in the reports; never invent one. `rule` is one of `code_truth_and_security`, `simplicity`, `ux_refinement`, `project_rule`; for `project_rule`, quote the rule in `rule_text`. When the reports carry no identifiers, output `[]`. Do not wrap the whole response in a code fence.
 
-Output only the following Markdown structure, with all six headings in this order:
+Output only the following Markdown structure, with all seven headings in this order:
 
 ```markdown
 # Master Spec
@@ -35,4 +36,18 @@ Output only the following Markdown structure, with all six headings in this orde
 
 ## Verification
 - `<command>` — <expected result>
+```
+
+## Consultation Decisions
+```json
+[
+  {
+    "topic": "<what was decided about>",
+    "decision": "<the decision taken>",
+    "rule": "code_truth_and_security",
+    "rule_text": "",
+    "adopted": ["<proposal id>"],
+    "turned_down": [{"proposal_id": "<proposal id>", "reason": "<why>"}]
+  }
+]
 ```

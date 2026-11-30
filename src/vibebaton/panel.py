@@ -5,6 +5,7 @@ below are frozen so the engine, report, case export and tests can build on them.
 
 Artifacts
     ``<run_dir>/panel/<member_id>.md``  one transcript per specialist
+    ``<run_dir>/panel/trace.json``      structured proposals and decisions
     ``<run_dir>/panel/master_spec.md``  synthesizer output handed to 01_PLAN
     where ``run_dir`` is ``.baton/runs/<run_id>``.
 
@@ -32,6 +33,8 @@ Events (``store.log_event(run_id, kind, payload=...)``)
     PANEL_SYNTHESIZED      member_count, succeeded_count, provider, model,
                            tokens_in, tokens_out, cost_usd, elapsed_sec,
                            preview, master_spec_path
+    PANEL_TRACE_RECORDED   trace_path, proposal_count, decision_count,
+                           disagreement_count, decisions_valid
 
     ``preview`` is a truncated, display-safe excerpt; full text lives only in
     the artifact files. ``output_path`` and ``master_spec_path`` are strings
@@ -47,6 +50,7 @@ Failure policy
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -66,7 +70,19 @@ from .panel_ranking import model_rank, read_panel_ranking, resolve_ranking_cache
 PANEL_STARTED = "panel_started"
 PANEL_MEMBER_COMPLETED = "panel_member_completed"
 PANEL_SYNTHESIZED = "panel_synthesized"
+PANEL_TRACE_RECORDED = "panel_trace_recorded"
 STAGE_PANEL = "00_PANEL"
+
+TRACE_VERSION = 1
+TRACE_FILENAME = "trace.json"
+DECISIONS_HEADING = "## Consultation Decisions"
+REPORT_SECTIONS: tuple[tuple[str, str, str], ...] = (
+    ("Findings", "F", "finding"),
+    ("Recommendations", "R", "recommendation"),
+    ("Risks & Open Questions", "Q", "risk"),
+)
+DECISION_RULES = ("code_truth_and_security", "simplicity", "ux_refinement", "project_rule")
+RULE_UNSPECIFIED = "unspecified"
 
 InvokeProvider = Callable[..., Awaitable[CLIResult]]
 
@@ -77,6 +93,16 @@ DEFAULT_PERSPECTIVES: tuple[tuple[str, str], ...] = (
     ("safety", "Source & Safety"),
 )
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*(\w+)\s*\}\}")
+_REPORT_FENCE_OPEN_RE = re.compile(r"```[A-Za-z]*\s*$")
+_REPORT_FENCE_CLOSE_RE = re.compile(r"```\s*$")
+_REPORT_HEADING_RE = re.compile(r"##(?!#)[ \t]+(.+?)[ \t]*$")
+_REPORT_BULLET_RE = re.compile(r"[-*][ \t]+(\S.*)$")
+_BACKTICK_CITATION_RE = re.compile(r"`([^`\n]+)`")
+_BARE_FILENAME_RE = re.compile(r"[\w.\-]+\.[A-Za-z][A-Za-z0-9]{0,7}$")
+_CITATION_LINE_SUFFIX_RE = re.compile(r":(\d+)(-\d+)?(:\d+)?$|#L\d+(-L?\d+)?$")
+_CITATION_PATH_RE = re.compile(r"[A-Za-z0-9_.\-/~@+:]+$")
+_DECISIONS_MARKER_RE = re.compile(r"^##[ \t]+Consultation Decisions[ \t]*\r?$", re.MULTILINE)
+_DECISIONS_FENCE_RE = re.compile(r"\s*```\w*\s*$")
 _PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -119,6 +145,345 @@ def _preview(text: str, limit: int = PREVIEW_LIMIT) -> str:
 def _render(template: str, values: dict[str, str]) -> str:
     """Replace ``{{name}}`` placeholders in one pass; unknown names are left as-is."""
     return _PLACEHOLDER_RE.sub(lambda m: values.get(m.group(1), m.group(0)), template)
+
+
+def extract_citations(bullet_text: str) -> list[dict[str, str]]:
+    """Extract deterministic repository-path candidates from one proposal bullet."""
+    candidates = [
+        match.group(1)
+        for match in _BACKTICK_CITATION_RE.finditer(bullet_text)
+        if "/" in match.group(1) or "\\" in match.group(1)
+    ]
+    if "—" in bullet_text:
+        tail = bullet_text.rsplit("—", 1)[1].replace("`", "")
+        for candidate in re.split(r"[\s,]+", tail):
+            if not candidate:
+                continue
+            if "/" in candidate or "\\" in candidate or _BARE_FILENAME_RE.fullmatch(candidate):
+                candidates.append(candidate)
+
+    citations: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        raw = candidate.strip("`'\"()[]<>,;").rstrip(".:")
+        path = _CITATION_LINE_SUFFIX_RE.sub("", raw, count=1).replace("\\", "/")
+        while path.startswith("./"):
+            path = path[2:]
+        if not path or any(char.isspace() for char in path) or not _CITATION_PATH_RE.fullmatch(path):
+            continue
+        if raw in seen:
+            continue
+        seen.add(raw)
+        citations.append({"raw": raw, "path": path})
+    return citations
+
+
+def parse_specialist_report(member_id: str, text: str) -> dict[str, Any]:
+    """Parse the strict three-section specialist format into stable proposals."""
+    lines = text.splitlines()
+    nonblank = [index for index, line in enumerate(lines) if line.strip()]
+    if nonblank:
+        first, last = nonblank[0], nonblank[-1]
+        if (
+            first < last
+            and _REPORT_FENCE_OPEN_RE.fullmatch(lines[first])
+            and _REPORT_FENCE_CLOSE_RE.fullmatch(lines[last])
+        ):
+            lines = [*lines[:first], *lines[first + 1:last], *lines[last + 1:]]
+
+    section_bullets: list[list[list[str]]] = [[] for _ in REPORT_SECTIONS]
+    section_index = -1
+    heading_index = 0
+    current_bullet: list[str] | None = None
+    for line in lines:
+        if not line.strip():
+            continue
+        heading = _REPORT_HEADING_RE.fullmatch(line)
+        if heading is not None:
+            title = " ".join(heading.group(1).split())
+            if heading_index >= len(REPORT_SECTIONS) or title != REPORT_SECTIONS[heading_index][0]:
+                return {"structured": False, "proposals": []}
+            section_index = heading_index
+            heading_index += 1
+            current_bullet = None
+            continue
+        bullet = _REPORT_BULLET_RE.fullmatch(line)
+        if bullet is not None:
+            if section_index < 0:
+                return {"structured": False, "proposals": []}
+            current_bullet = [bullet.group(1).strip()]
+            section_bullets[section_index].append(current_bullet)
+            continue
+        if line[0] in " \t":
+            if section_index < 0 or current_bullet is None:
+                return {"structured": False, "proposals": []}
+            current_bullet.append(line.strip())
+            continue
+        return {"structured": False, "proposals": []}
+
+    if heading_index != len(REPORT_SECTIONS):
+        return {"structured": False, "proposals": []}
+
+    proposals: list[dict[str, Any]] = []
+    for (_, code, kind), bullets in zip(REPORT_SECTIONS, section_bullets):
+        number = 0
+        for parts in bullets:
+            bullet_text = "\n".join(parts)
+            if bullet_text.rstrip(".").strip().casefold() in {"none", "n/a"}:
+                continue
+            number += 1
+            proposals.append({
+                "id": f"{member_id}-{code}{number}",
+                "kind": kind,
+                "text": bullet_text,
+                "citations": extract_citations(bullet_text),
+            })
+    if not proposals:
+        return {"structured": False, "proposals": []}
+    return {"structured": True, "proposals": proposals}
+
+
+def format_report_for_synthesizer(member_id: str, text: str) -> str:
+    """Add stable proposal identifiers to structured reports for synthesis."""
+    parsed = parse_specialist_report(member_id, text)
+    if not parsed["structured"]:
+        return text.strip()
+
+    rendered: list[str] = []
+    for heading, _, kind in REPORT_SECTIONS:
+        lines = [f"## {heading}"]
+        for proposal in parsed["proposals"]:
+            if proposal["kind"] != kind:
+                continue
+            first, *continuations = proposal["text"].split("\n")
+            lines.append(f"- [{proposal['id']}] {first}")
+            lines.extend(f"  {continuation}" for continuation in continuations)
+        rendered.append("\n".join(lines))
+    return "\n\n".join(rendered)
+
+
+def separate_master_spec_and_decisions(raw_text: str) -> tuple[str, str | None]:
+    """Split the first consultation-decision block from the planner-facing spec."""
+    match = _DECISIONS_MARKER_RE.search(raw_text)
+    if match is None:
+        return raw_text, None
+    return raw_text[:match.start()].rstrip(), raw_text[match.end():]
+
+
+def repo_path_checker(repo_path: Path) -> Callable[[str], bool]:
+    """Return a repository-contained existence check that rejects symlink escapes."""
+    def check(rel: str) -> bool:
+        try:
+            root = repo_path.resolve()
+            target = (root / rel).resolve()
+            return target.is_relative_to(root) and target.exists()
+        except (OSError, ValueError):
+            return False
+
+    return check
+
+
+def _decision_entry_is_valid(entry: Any) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    if not isinstance(entry.get("topic"), str) or not entry["topic"].strip():
+        return False
+    if not isinstance(entry.get("decision"), str) or not entry["decision"].strip():
+        return False
+    if "rule" in entry and not isinstance(entry["rule"], str):
+        return False
+    if "rule_text" in entry and not isinstance(entry["rule_text"], str):
+        return False
+    adopted = entry.get("adopted", [])
+    if not isinstance(adopted, list) or not all(isinstance(item, str) for item in adopted):
+        return False
+    turned_down = entry.get("turned_down", [])
+    if not isinstance(turned_down, list):
+        return False
+    return all(
+        isinstance(item, dict)
+        and isinstance(item.get("proposal_id"), str)
+        and ("reason" not in item or isinstance(item["reason"], str))
+        for item in turned_down
+    )
+
+
+def _unique_ids(values: Sequence[str]) -> list[str]:
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        normalized = value.strip()
+        if normalized not in seen:
+            seen.add(normalized)
+            result.append(normalized)
+    return result
+
+
+def build_panel_trace(
+    *,
+    members: Sequence[Mapping[str, Any]],
+    raw_decisions: str | None,
+    path_exists: Callable[[str], bool],
+) -> dict[str, Any]:
+    """Build the deterministic version-1 panel trace record."""
+    found_by_path: dict[str, bool] = {}
+
+    def citation_found(path: str) -> bool:
+        if path not in found_by_path:
+            unsafe = (
+                path.startswith(("/", "~"))
+                or re.match(r"^[A-Za-z]:", path) is not None
+                or ":" in path
+                or any(part == ".." for part in path.split("/"))
+            )
+            if unsafe:
+                found_by_path[path] = False
+            else:
+                try:
+                    found_by_path[path] = bool(path_exists(path))
+                except Exception:  # noqa: BLE001 - path probes are non-fatal evidence
+                    found_by_path[path] = False
+        return found_by_path[path]
+
+    recorded_members: list[dict[str, Any]] = []
+    known_proposals: set[str] = set()
+    proposal_count = 0
+    for member in members:
+        member_id = member["member_id"]
+        ok = bool(member["ok"])
+        parsed = parse_specialist_report(member_id, member["text"]) if ok else {
+            "structured": False,
+            "proposals": [],
+        }
+        proposals: list[dict[str, Any]] = []
+        for proposal in parsed["proposals"]:
+            citations = [
+                {**citation, "found": citation_found(citation["path"])}
+                for citation in proposal["citations"]
+            ]
+            proposals.append({
+                "id": proposal["id"],
+                "kind": proposal["kind"],
+                "text": proposal["text"],
+                "citations": citations,
+            })
+            known_proposals.add(proposal["id"])
+        proposal_count += len(proposals)
+        recorded_members.append({
+            "member_id": member_id,
+            "perspective": member["perspective"],
+            "provider": member["provider"],
+            "model": member["model"],
+            "ok": ok,
+            "error": member["error"],
+            "structured": bool(parsed["structured"]),
+            "report_file": f"{member_id}.md" if ok else "",
+            "proposals": proposals,
+        })
+
+    decisions_status = "missing"
+    decisions_error = ""
+    decisions: list[dict[str, Any]] = []
+    parsed_decisions: Any = None
+    if raw_decisions is not None:
+        cleaned = "\n".join(
+            line for line in raw_decisions.splitlines() if not _DECISIONS_FENCE_RE.fullmatch(line)
+        ).strip()
+        try:
+            parsed_decisions = json.loads(cleaned)
+        except Exception:  # noqa: BLE001 - malformed model output is recorded, not raised
+            decisions_status = "malformed"
+            decisions_error = "not_json"
+        else:
+            if not isinstance(parsed_decisions, list):
+                decisions_status = "malformed"
+                decisions_error = "not_a_list"
+            else:
+                bad_index = next(
+                    (index for index, entry in enumerate(parsed_decisions) if not _decision_entry_is_valid(entry)),
+                    None,
+                )
+                if bad_index is not None:
+                    decisions_status = "malformed"
+                    decisions_error = f"bad_entry:{bad_index}"
+                else:
+                    decisions_status = "valid"
+
+    if decisions_status == "valid":
+        has_invalid_references = False
+        for number, entry in enumerate(parsed_decisions, 1):
+            adopted_ids = _unique_ids(entry.get("adopted", []))
+            turned_down: list[dict[str, str]] = []
+            turned_seen: set[str] = set()
+            for item in entry.get("turned_down", []):
+                proposal_id = item["proposal_id"].strip()
+                if proposal_id in turned_seen:
+                    continue
+                turned_seen.add(proposal_id)
+                turned_down.append({
+                    "proposal_id": proposal_id,
+                    "reason": item.get("reason", "").strip(),
+                })
+
+            turned_ids = {item["proposal_id"] for item in turned_down}
+            conflicts = [proposal_id for proposal_id in adopted_ids if proposal_id in turned_ids]
+            conflict_set = set(conflicts)
+            invalid_references = [
+                {"proposal_id": proposal_id, "role": "conflict"}
+                for proposal_id in conflicts
+            ]
+            invalid_references.extend(
+                {"proposal_id": proposal_id, "role": "adopted"}
+                for proposal_id in adopted_ids
+                if proposal_id not in conflict_set and proposal_id not in known_proposals
+            )
+            invalid_references.extend(
+                {"proposal_id": item["proposal_id"], "role": "turned_down"}
+                for item in turned_down
+                if item["proposal_id"] not in conflict_set and item["proposal_id"] not in known_proposals
+            )
+            if invalid_references:
+                has_invalid_references = True
+
+            adopted = [
+                proposal_id for proposal_id in adopted_ids
+                if proposal_id not in conflict_set and proposal_id in known_proposals
+            ]
+            filtered_turned_down = [
+                item for item in turned_down
+                if item["proposal_id"] not in conflict_set and item["proposal_id"] in known_proposals
+            ]
+            raw_rule = entry.get("rule", "").strip()
+            rule_text = entry.get("rule_text", "").strip()
+            rule = raw_rule if raw_rule in DECISION_RULES else RULE_UNSPECIFIED
+            if rule == RULE_UNSPECIFIED and not rule_text:
+                rule_text = raw_rule
+            decisions.append({
+                "id": f"D{number}",
+                "topic": entry["topic"].strip(),
+                "decision": entry["decision"].strip(),
+                "rule": rule,
+                "rule_text": rule_text,
+                "adopted": adopted,
+                "turned_down": filtered_turned_down,
+                "invalid_references": invalid_references,
+                "disagreement": len(filtered_turned_down) >= 1,
+            })
+        if has_invalid_references:
+            decisions_status = "invalid_references"
+
+    disagreement_count = sum(1 for decision in decisions if decision["disagreement"])
+    return {
+        "version": TRACE_VERSION,
+        "decisions_status": decisions_status,
+        "decisions_valid": decisions_status == "valid",
+        "decisions_error": decisions_error,
+        "members": recorded_members,
+        "decisions": decisions,
+        "proposal_count": proposal_count,
+        "decision_count": len(decisions),
+        "disagreement_count": disagreement_count,
+    }
 
 
 def _load_template(prompt_file: str, repo_path: Path) -> str:
@@ -276,9 +641,16 @@ async def run_panel_phase(
     if not succeeded:
         raise PanelPhaseError(f"No panel specialist succeeded ({len(members)} attempted)")
 
+    def _safe_synthesizer_report(member_id: str, path_str: str) -> str:
+        raw_report = Path(path_str).read_text(encoding="utf-8")
+        try:
+            return format_report_for_synthesizer(member_id, raw_report)
+        except Exception:  # noqa: BLE001 - trace formatting must never fail synthesis
+            return raw_report.strip()
+
     reports = "\n\n".join(
         f"### {r.perspective} ({r.member_id}, {r.provider}/{r.model})\n\n"
-        + Path(r.output_path).read_text(encoding="utf-8").strip()
+        + _safe_synthesizer_report(r.member_id, r.output_path)
         for r in succeeded
     )
     rules = "\n".join(f"- {rule}" for rule in settings.arbitration_rules)
@@ -301,8 +673,41 @@ async def run_panel_phase(
     if res.status != "ok":
         raise PanelPhaseError(f"Panel synthesizer {provider}/{model} failed: {_failure_reason(res)}")
 
+    try:
+        master_text, raw_decisions = separate_master_spec_and_decisions(res.text)
+    except Exception:  # noqa: BLE001 - trace separation must never fail synthesis
+        master_text, raw_decisions = res.text, None
+    trace_path = panel_dir / TRACE_FILENAME
+    trace_data: dict[str, Any] | None = None
+    try:
+        trace_members = [
+            {
+                "member_id": result.member_id,
+                "perspective": result.perspective,
+                "provider": result.provider,
+                "model": result.model,
+                "ok": result.ok,
+                "error": result.error,
+                "text": Path(result.output_path).read_text(encoding="utf-8") if result.ok else "",
+            }
+            for result in results
+        ]
+        trace_data = build_panel_trace(
+            members=trace_members,
+            raw_decisions=raw_decisions,
+            path_exists=repo_path_checker(repo_path),
+        )
+        trace_path.write_text(
+            json.dumps(trace_data, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+    except Exception as exc:  # noqa: BLE001 - the optional trace must not fail the panel
+        trace_data = None
+        _log(f"[panel] trace recording failed: {type(exc).__name__}: {exc}")
+
     master_spec = panel_dir / "master_spec.md"
-    master_spec.write_text(res.text, encoding="utf-8", newline="")
+    master_spec.write_text(master_text, encoding="utf-8", newline="")
     elapsed = round(time.monotonic() - started, 3)
     _log(f"[panel] synthesized master spec from {len(succeeded)}/{len(members)} reports")
     store.log_event(
@@ -310,13 +715,31 @@ async def run_panel_phase(
         message=f"Panel synthesized master spec from {len(succeeded)}/{len(members)} reports",
         payload={
             "member_count": len(members), "succeeded_count": len(succeeded), "provider": provider, "model": model,
-            **_usage(res), "elapsed_sec": elapsed, "preview": _preview(res.text),
+            **_usage(res), "elapsed_sec": elapsed, "preview": _preview(master_text),
             "master_spec_path": str(master_spec),
         },
     )
+    if trace_data is not None:
+        proposal_count = trace_data["proposal_count"]
+        decision_count = trace_data["decision_count"]
+        disagreement_count = trace_data["disagreement_count"]
+        store.log_event(
+            run_id, PANEL_TRACE_RECORDED, actor="panel",
+            message=(
+                f"Panel trace recorded: {proposal_count} proposals, {decision_count} decisions, "
+                f"{disagreement_count} disagreements"
+            ),
+            payload={
+                "trace_path": str(trace_path),
+                "proposal_count": proposal_count,
+                "decision_count": decision_count,
+                "disagreement_count": disagreement_count,
+                "decisions_valid": bool(trace_data["decisions_valid"]),
+            },
+        )
     return PanelPhaseResult(
         member_count=len(members), succeeded_count=len(succeeded), elapsed_sec=elapsed,
-        master_spec_path=str(master_spec), master_spec_text=res.text, members=results,
+        master_spec_path=str(master_spec), master_spec_text=master_text, members=results,
     )
 
 

@@ -14,6 +14,7 @@ Rules:
 5. Be concise and specific: no preamble, no RFC restatement, no generic advice.
 6. Never include secrets, credentials, tokens, or personal data; quote only the minimum code needed.
 7. Do not ask questions, request confirmation, or wait for input; deliver the complete report in one response.
+8. Format strictly: every item is one bullet that starts at the beginning of a line with `- `; indent any continuation line with two spaces; write nothing before `## Findings` and nothing outside the bullets; leave a heading with nothing to report empty; do not wrap the report in a code fence. Put the cited paths at the end of the bullet after ` — `, repository-relative with forward slashes.
 
 Output only the following Markdown structure, with all three headings in this order:
 

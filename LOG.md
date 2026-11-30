@@ -1808,3 +1808,22 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **决策与原因**：沿用前几期的换代做法。Phase 7 调用次数上限不覆盖会诊调用的缺口仍在 Non-Goals 里，用户未要求处理。Phase 8 是方案书 8.3 节最后一项。
 - **验证情况**：已验证：新 RFC 检查器评分 100、四条验证命令、17 条验收标准；`tests.test_rfc_checker tests.test_desktop_app` 通过（结果见本轮汇报）。未验证：全量测试未跑（本轮只动文档）；未用真实规划模型试规划。
 - **提交**：未提交。未开工。
+
+
+<a id="20261130-p8-m1-panel-trace-record"></a>
+### [20261130-p8-m1-panel-trace-record] Phase 8 里程碑 1：专家提案确定性解析、综合者决策分离与结构化会诊记录落盘
+
+- **模型接力分工**：
+  - `L1 契约冻结`：`claude_sub:claude-fable-5-2@medium`（核定三段式专家报告解析与稳定提案编号 `<member_id>-F/R/Q<n>`、仓库内单次安全路径校验、`## Consultation Decisions` 字节无损分离、纯函数 `build_panel_trace` 与 `trace.json` v1 结构，以及 `case_export.py` 忽略 `panel_trace_recorded` 事件的一行守卫）
+  - `L3 红灯先行测试`：`dsh_opencode`（无响应超时后按阶梯回退）→ `agy_sub:gemini-4-hydrogen@high`（产出 `tests/test_panel_trace.py` 共 35 条契约单测，确认初始红灯 `failures=2, errors=59`）
+  - `L2 核心实现`：`codex_sub:gpt-5.6-sol@max`（实现 `src/vibebaton/panel.py`、`prompts/panel_specialist.md`、`prompts/panel_synthesizer.md` 与 `src/vibebaton/case_export.py`）
+  - `L1 里程碑独立盲审`：`claude_sub:claude-opus-5-5@medium`（只读盲审结论 **PASS**，0 阻塞项；采纳其非阻塞建议为 `format_report_for_synthesizer` 与 `separate_master_spec_and_decisions` 补齐异常降级包裹，确保溯源逻辑绝不阻断会诊主流程）
+  - `L0 核验与本地合入`：`gemini-4-carbon@medium`（执行 3 处关键不变量变异抽检与 8 套回归测试后本地快进合入）
+- **改动要点与设计记录**：
+  - **提案解析、稳定编号与安全路径校验（`AC 1, 2, 3`）**：`panel.py` 新增纯函数 `parse_specialist_report` 与 `extract_citations`，对严格符合 `## Findings` / `## Recommendations` / `## Risks & Open Questions` 顺序的报告生成稳定编号提案（忽略 `None` / `N/A` 占位，不合格式保留全文并标 `structured: false`）；`repo_path_checker` 与 `build_panel_trace` 对每个去重相对路径仅在仓库内校验一次（拦截 `/`、`~`、`:`、`..` 与符号链接越界，行号原样保留不校验）。
+  - **同次综合调用分离与引用校验（`AC 4, 5, 6, 7`）**：结构化报告注入 `[<proposal_id>]` 传给综合者（非结构化报告原样保留）；`separate_master_spec_and_decisions` 按 `## Consultation Decisions` 切分，无该标题时字节级原样保留 `master_spec.md`；`build_panel_trace` 校验提案引用存在性（不存在或同条冲突引用记入 `invalid_references`，绝不进入 `adopted` 或有效 `turned_down`），缺失或畸形 JSON 仅记录状态（`missing` / `malformed`）而不影响运行或规划输入，模型调用次数保持不变。
+  - **单一记录落盘、事件与恢复复用（`AC 8, 9, 14, 16`）**：每次会诊在写入 `master_spec.md` 前写出确定性 `<run_dir>/panel/trace.json` 并在 `panel_synthesized` 后记录单条 `panel_trace_recorded` 事件；`engine.py` `_ensure_panel_spec` 恢复时命中既有 `master_spec.md` 直接复用，不重复会诊；`case_export.py` 跳过 `panel_trace_recorded`，确保既有三类事件、战报、脱敏案例导出与遥测输出完全不变。
+- **验证与交付**：
+  - 变异抽检：`panel.py`（放行未知提案 ID 进入 `adopted`）、`panel.py`（未剥离 `## Consultation Decisions` 污染 `master_spec.md`）与 `case_export.py`（移除 `panel_trace_recorded` 过滤守卫）三处变异均被 `tests.test_panel_trace` 红灯拦截（`exit=1`）。
+  - 门禁：`schemas.py`、SQLite 表结构、阶段枚举与 `web/package-lock.json` 零改动；8 套 Python 测试（111 passed）全绿。
+  - 交付：回退标签 `pre-p8-m1-20261130` 指向 `d3f3f37`；提交分支 `feat/p8-m1-panel-trace-record` 并快进更新本地 `main` 与 `dev`，暂不推送远端。

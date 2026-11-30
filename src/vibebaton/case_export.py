@@ -581,6 +581,8 @@ def build_case_trace(
 
     for event in _trace_history(run, events, milestones, tasks):
         event_kind = event["kind"]
+        if event_kind == "panel_trace_recorded":
+            continue
         if event_kind in _PANEL_KINDS:
             payload = _panel_payload(event)
             kind, outcome = _panel_transition(event_kind, payload)
