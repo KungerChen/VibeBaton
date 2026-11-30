@@ -1551,3 +1551,36 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 ### [20261129-p5-delivery-push] 交付 Studio Workbench Phase 5：用户确认后推送 `main`、`dev` 与回退标签
 
 - **执行动作**：经用户确认，将本地已合入的 Studio Workbench Phase 5 全部提交（阶段 0 RFC 换代 + 里程碑 1–3 代码、走查焦点修复、双语文档同步与施工日志）从本地 `main`、`dev` 及三个阶段回退标签（`pre-p5-m1-20261129`、`pre-p5-m2-20261129`、`pre-p5-m3-20261129`）一并推送至远端 `origin`，并同步 `.bootstrap-runner`；本条无代码改动。
+
+
+<a id="20261130-rfc-studio-workbench-p6-draft"></a>
+### [20261130-rfc-studio-workbench-p6-draft] 起草 Studio Workbench Phase 6 RFC 草稿：隔夜晨报
+
+- **目的**：用户告知 Phase 5 已完成并推送（`main` = `origin/main` = `4453b02`，已核对），要求起草下一份 RFC。按路线图下一项是隔夜晨报。草稿在 `docs/RFC_STUDIO_WORKBENCH_P6_DRAFT.md`，**尚未换代**：`.baton/00_RFC.md` 仍是 Phase 5，`AGENTS.md` 未动。用户本轮只说 Phase 5 已完成推送，没有明说验收通过；换代前需确认。
+- **前置条件核实（方案书假设 6，只读核对）**：
+  - 「后端能补取超过 200 条的历史事件」：成立。`web_server.py` 的运行快照用 `store.get_events(run_id, limit=-1)` 返回全部事件；200 条上限只在前端 `web/src/state/runStore.ts` 的 `LIVE_EVENT_LIMIT`。`events.id` 是自增主键，可作稳定游标。
+  - 「能保存阅读游标」：不成立，现无任何游标存储。现有可比照的用户级存储是 `dismissed_alerts.json`（与凭据文件同目录，上限 50 条）。
+  - `docs/STUDIO_MASTER_PLAN.md` 的假设 6 本轮未改，草稿把更新它列入里程碑 3。
+- **决策与原因**：
+  - 精确性靠服务端摘要，不靠把更多事件装进页面：时间线继续只留最近 200 条。原因：改动最小，且摘要可在后端用数据库直接对账。
+  - 游标存用户级文件（与 `dismissed_alerts.json` 并列，按工作区），不进 SQLite、不进项目、不写运行事件。原因：硬性约束不改表结构；「看过」不应改变运行历史。放弃的方案：存浏览器本地存储（服务端算不了摘要，且浏览器与桌面壳各记各的）。
+  - 游标只在两种情况下前移：页面隐藏或关闭（记为「离开」），以及用户点「标为已读」。浏览器不上传事件 ID，由服务端自己取最新 ID。原因：定义清楚、可验证；页面异常关闭时游标偏旧，晨报只会多报并写明起算时刻，不会漏报。
+  - 晨报不自动弹出，只在收件箱按钮上加带文字的标记，入口是收件箱和 `Ctrl+K` 面板的一条导航命令。原因：方案书否决常驻面板，且要求界面安静。
+  - 晨报不显示费用、不含任何改动运行的控件、不调模型；未识别的事件类型计入「其他事件」，不静默丢弃。
+  - 后端新增限定为两个接口、一个纯函数、一个游标文件，至多一个只读查询。
+- **验证情况**：已验证：`rfc_checker.check_rfc_readiness` 评分 100，无缺失章节、无警告；`extract_verification_commands` 取到四条命令；`evidence.acceptance_criteria` 解析出 16 条。未验证：没有用真实规划模型做规划调用；页面关闭时「离开」请求在 Chromium 和桌面壳里是否可靠送达，留到施工时实测；引擎实际写入的事件类型只对照了前端 `liveEvents.ts` 的标签表，没有逐一对照引擎代码；工期未估。
+- **附带发现（未处理）**：`LOG.md` 现在混有 LF 与 CRLF 两种换行（1,553 行中 55 行是 LF，来自 Phase 5 施工期间的条目）。旧条目按只追加规则未改，本条按 CRLF 追加。
+- **提交**：未提交。
+
+
+<a id="20261130-rfc-studio-workbench-p6"></a>
+### [20261130-rfc-studio-workbench-p6] 用户确认 Phase 5 验收通过；新 RFC 立项：Studio Workbench Phase 6（隔夜晨报）；Phase 5 RFC 归档
+
+- **目的**：我在上一轮问的是「Phase 5 验收通过、草稿确认后换代吗」，用户回复「确认并换代」。据此记为 Phase 5 验收通过（只有总体结论，逐条证据见 `20261129-p5-m3-walkthroughs-and-docs`），并把隔夜晨报的 RFC 立为现行 RFC。草稿里的四个取舍（游标存用户级文件、只在离开页面或标为已读时前移、晨报不自动弹出、不显示费用且不含改动运行的控件）用户未提异议，按草稿立项。
+- **改动文件**：
+  - `.baton/00_RFC.md`：换成《VibeBaton Studio Workbench, Phase 6: Overnight Briefing》，内容与草稿一致，换行统一为 CRLF。
+  - `docs/RFC_STUDIO_WORKBENCH_P5.md`（新）：Phase 5 RFC 原样归档，开头加一行归档说明，其余与换代前工作区里的文件逐字节相同。
+  - `docs/RFC_STUDIO_WORKBENCH_P6_DRAFT.md`：已删除（从未提交）。
+  - `AGENTS.md`：现行 RFC 改为 Phase 6，历史设计加上 Phase 5 归档。
+- **验证情况**：已验证：写入后的 `.baton/00_RFC.md` 就绪检查评分 100，无缺失章节、无警告，取到四条验证命令，解析出 16 条验收标准；`tests.test_rfc_checker` 与 `tests.test_desktop_app` 通过。未验证：没有重跑全量测试（没有代码改动）；没有用真实规划模型做规划调用；工期未估。
+- **状态**：RFC 已立项，未施工，未提交。提交、合并、推送和开工都需用户另行同意。

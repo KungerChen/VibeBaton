@@ -94,3 +94,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261129-p5-m2-dynamic-groups | 2026-11-29 | Phase 5 里程碑 2：动态收件箱待办、最近运行（上限 8 条、离线隐藏、诚实状态文案）与双语别名术语查询（上限 8 条、直达术语表词条） | [LOG.md](LOG.md#20261129-p5-m2-dynamic-groups) | 已本地合并，未推送，待用户终验
 20261129-p5-m3-walkthroughs-and-docs | 2026-11-29 | Phase 5 里程碑 3 与整期收尾：纯键盘零点击与 `375px` 触屏双语浅深色走查、跨阶段导航焦点锚定修复、双语文档同步与 14 条验收标准逐条证据 | [LOG.md](LOG.md#20261129-p5-m3-walkthroughs-and-docs) | 已本地合并，未推送，待用户终验
 20261129-p5-delivery-push | 2026-11-29 | 用户确认后将 Studio Workbench Phase 5 本地 `main`、`dev` 与三个回退标签推送到远端；没有代码改动 | [LOG.md](LOG.md#20261129-p5-delivery-push) | 已推送，待用户验收
+20261130-rfc-studio-workbench-p6-draft | 2026-11-30 | 起草 Phase 6 RFC 草稿（隔夜晨报：服务端按阅读游标确定性汇总事件，不调模型）；核实方案书假设 6；未换代 | [LOG.md](LOG.md#20261130-rfc-studio-workbench-p6-draft) | 草稿待用户确认，未提交
+20261130-rfc-studio-workbench-p6 | 2026-11-30 | 用户确认 Phase 5 验收通过；新 RFC 立项：Studio Workbench Phase 6（隔夜晨报）；Phase 5 RFC 归档；`AGENTS.md` 索引更新 | [LOG.md](LOG.md#20261130-rfc-studio-workbench-p6) | RFC 已立项，未施工，未提交
