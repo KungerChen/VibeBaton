@@ -36,6 +36,7 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
   const copy = messages.settings;
   const title = useId();
   const ref = useRef<HTMLDialogElement>(null);
+  const activeNavRef = useRef<HTMLButtonElement>(null);
   const local = mode === 'local';
   useExclusiveOverlay('settings', true, onClose);
   useEffect(() => {
@@ -43,6 +44,12 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
     dialog?.showModal();
     return () => { if (dialog?.open) dialog.close(); };
   }, []);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    const active = dialog.ownerDocument.activeElement;
+    if (!active || !dialog.contains(active)) activeNavRef.current?.focus();
+  }, [section]);
   return <TermHostProvider><dialog ref={ref} role="dialog" aria-modal="true" aria-labelledby={title} className="settings-centre"
     data-settings-centre="true" data-term-host="true"
     onCancel={(event) => { event.preventDefault(); onClose(); }}
@@ -53,7 +60,7 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
         <button type="button" data-settings-close aria-label={messages.glossary.close} onClick={onClose}><X size={16} /></button>
       </header>
       <nav aria-label={copy.title}>{SETTINGS_SECTIONS.map((item) =>
-        <button type="button" key={item} data-settings-nav={item} aria-current={section === item ? 'page' : undefined}
+        <button ref={section === item ? activeNavRef : undefined} type="button" key={item} data-settings-nav={item} aria-current={section === item ? 'page' : undefined}
           onClick={() => onNavigate(item)}>{copy[item]}</button>)}</nav>
       <section className="settings-content" key={section} aria-label={copy[section]}>
         <h2>{copy[section]}</h2>

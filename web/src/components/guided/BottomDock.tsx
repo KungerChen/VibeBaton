@@ -16,8 +16,11 @@ const DOCK_TABS: readonly DockTab[] = ['timeline', 'terminal', 'gates', 'relay']
 export const DOCK_OPEN_KEY = 'vibebaton.dock.open';
 export const DOCK_TAB_KEY = 'vibebaton.dock.tab';
 
+type DockState = { open: boolean; tab: DockTab };
+const listeners = new Set<(dock: DockState) => void>();
+
 /** What the user last chose; collapsed on the Timeline when nothing is stored. */
-function readDock(): { open: boolean; tab: DockTab } {
+function readDock(): DockState {
   try {
     const storage = browserStorage();
     const tab = storage?.getItem(DOCK_TAB_KEY);
@@ -29,6 +32,17 @@ function readDock(): { open: boolean; tab: DockTab } {
 
 function remember(key: string, value: string) {
   try { browserStorage()?.setItem(key, value); } catch { /* Storage may be unavailable. */ }
+}
+
+export function openDockTab(tab: DockTab): void {
+  remember(DOCK_OPEN_KEY, 'open');
+  remember(DOCK_TAB_KEY, tab);
+  const next = { open: true, tab };
+  listeners.forEach((listener) => listener(next));
+}
+
+export function isDockMounted(): boolean {
+  return listeners.size > 0;
 }
 
 function text(value: unknown): string {
@@ -119,6 +133,11 @@ export function BottomDock({
   const latestId = latest?.id;
   const runStatus = snapshot.run?.status;
   const calls = modelCalls(events);
+
+  useEffect(() => {
+    listeners.add(setDock);
+    return () => { listeners.delete(setDock); };
+  }, []);
 
   // Keep the newest event in view while the timeline is open.
   useEffect(() => {

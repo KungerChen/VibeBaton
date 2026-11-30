@@ -800,8 +800,83 @@ const SETTINGS_ZH: StringShape<typeof SETTINGS_EN> = {
   off: '已关闭',
 };
 
+const PALETTE_EN = {
+  open: 'Command palette',
+  placeholder: 'Type to find a place or a switch',
+  results: 'Results',
+  empty: 'Nothing matches.',
+  groups: {
+    inbox: 'Waiting for you',
+    navigation: 'Go to',
+    switches: 'Switches',
+    runs: 'Recent runs',
+    terms: 'Glossary terms',
+  },
+  commands: {
+    'nav.blueprint': 'Blueprint',
+    'nav.build': 'Build',
+    'nav.signoff': 'Sign-Off',
+    'nav.lab': 'Workflow Lab',
+    'nav.workbench': 'Back to workbench',
+    'settings.preferences': `${SETTINGS_EN.title}: ${SETTINGS_EN.preferences}`,
+    'settings.notifications': `${SETTINGS_EN.title}: ${SETTINGS_EN.notifications}`,
+    'settings.providers': `${SETTINGS_EN.title}: ${SETTINGS_EN.providers}`,
+    'settings.project': `${SETTINGS_EN.title}: ${SETTINGS_EN.project}`,
+    'settings.data': `${SETTINGS_EN.title}: ${SETTINGS_EN.data}`,
+    'dock.timeline': 'Dock: Timeline',
+    'dock.terminal': 'Dock: Terminal',
+    'dock.gates': 'Dock: Gates',
+    'dock.relay': 'Dock: Relay',
+    'nav.glossary': 'Glossary',
+    'switch.termLens': SETTINGS_EN.lens,
+    'switch.theme': SETTINGS_EN.theme,
+    'switch.language': SETTINGS_EN.language,
+    'switch.sound': 'Sounds',
+    'switch.motion': SETTINGS_EN.motion,
+    'switch.typewriter': 'Typewriter effect',
+  },
+};
+
+const PALETTE_ZH: StringShape<typeof PALETTE_EN> = {
+  open: '命令面板',
+  placeholder: '输入以查找页面或开关',
+  results: '结果',
+  empty: '没有匹配项。',
+  groups: {
+    inbox: '等你处理',
+    navigation: '前往',
+    switches: '开关',
+    runs: '最近运行',
+    terms: '术语',
+  },
+  commands: {
+    'nav.blueprint': '蓝图',
+    'nav.build': '施工',
+    'nav.signoff': '验收',
+    'nav.lab': '工作流实验室',
+    'nav.workbench': '返回工作台',
+    'settings.preferences': `${SETTINGS_ZH.title}：${SETTINGS_ZH.preferences}`,
+    'settings.notifications': `${SETTINGS_ZH.title}：${SETTINGS_ZH.notifications}`,
+    'settings.providers': `${SETTINGS_ZH.title}：${SETTINGS_ZH.providers}`,
+    'settings.project': `${SETTINGS_ZH.title}：${SETTINGS_ZH.project}`,
+    'settings.data': `${SETTINGS_ZH.title}：${SETTINGS_ZH.data}`,
+    'dock.timeline': '底栏：时间线',
+    'dock.terminal': '底栏：终端',
+    'dock.gates': '底栏：门禁',
+    'dock.relay': '底栏：接力泳道',
+    'nav.glossary': '术语表',
+    'switch.termLens': SETTINGS_ZH.lens,
+    'switch.theme': SETTINGS_ZH.theme,
+    'switch.language': SETTINGS_ZH.language,
+    'switch.sound': '声音',
+    'switch.motion': SETTINGS_ZH.motion,
+    'switch.typewriter': '打字机效果',
+  },
+};
+
 export interface Messages {
   settings: StringShape<typeof SETTINGS_EN>;
+  palette: StringShape<typeof PALETTE_EN>;
   docTitle: string;
   header: {
     localConnected: string;
@@ -1674,6 +1749,7 @@ export interface Messages {
 export const MESSAGES: Record<Locale, Messages> = {
   en: {
     settings: SETTINGS_EN,
+    palette: PALETTE_EN,
     docTitle: 'VibeBaton — Multi-Agent Workflow Canvas',
     header: {
       localConnected: 'Local Connected',
@@ -2791,6 +2867,7 @@ export const MESSAGES: Record<Locale, Messages> = {
   },
   zh: {
     settings: SETTINGS_ZH,
+    palette: PALETTE_ZH,
     docTitle: 'VibeBaton — 多智能体工作流画布',
     header: {
       localConnected: '已连接本地',

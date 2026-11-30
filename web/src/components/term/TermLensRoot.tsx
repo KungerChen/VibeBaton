@@ -9,6 +9,12 @@ import { getKnownTermIds, isTermLensOn, markTermKnown, useTermLensStore } from '
 
 type Popover = { anchor: HTMLElement; termId: string; activeId: string; level: 'hint' | 'card' };
 
+const closeListeners = new Set<() => void>();
+
+export function closeTermLensPopover() {
+  for (const listener of closeListeners) listener();
+}
+
 function markAt(target: EventTarget | null) {
   return (target as Element | null)?.closest?.<HTMLElement>('.term-mark[data-term-id]') ?? null;
 }
@@ -36,6 +42,11 @@ export function TermLensRoot() {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     function cancelTimer() { clearTimeout(timer); }
+    const closeNow = () => {
+      cancelTimer();
+      if (current.current) show(null);
+    };
+    closeListeners.add(closeNow);
     function activate(mark: HTMLElement | null, next: Popover['level']) {
       cancelTimer();
       const termId = mark?.getAttribute('data-term-id');
@@ -93,6 +104,7 @@ export function TermLensRoot() {
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('keydown', key, true);
     return () => {
+      closeListeners.delete(closeNow);
       cancelTimer();
       document.removeEventListener('pointerover', over);
       document.removeEventListener('pointerout', leave);

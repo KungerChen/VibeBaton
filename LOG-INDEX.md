@@ -90,3 +90,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261129-p4-acceptance | 2026-11-29 | 用户确认 Studio Workbench Phase 4 验收通过，一期（Phase 1–4）全部交付并验收 | [LOG.md](LOG.md#20261129-p4-acceptance) | 已验收，未提交
 20261129-rfc-studio-workbench-p5-draft | 2026-11-29 | 起草 Phase 5 RFC 草稿（`Ctrl+K` 导航面板：导航、开关、术语查询，不接 AI，不改后端），含命令盘点；未换代 | [LOG.md](LOG.md#20261129-rfc-studio-workbench-p5-draft) | 草稿待用户确认，未提交
 20261129-rfc-studio-workbench-p5 | 2026-11-29 | 新 RFC 立项：Studio Workbench Phase 5（`Ctrl+K` 导航面板：导航、开关、术语查询，不接 AI，不改后端）；Phase 4 RFC 归档；`AGENTS.md` 索引更新 | [LOG.md](LOG.md#20261129-rfc-studio-workbench-p5) | RFC 已立项，未施工，未提交
+20261129-p5-m1-palette-shell | 2026-11-29 | Phase 5 里程碑 1：`Ctrl+K` 导航面板外壳、21 条静态导航与设备开关、顶栏按钮、确认框守卫及单浮层焦点协调 | [LOG.md](LOG.md#20261129-p5-m1-palette-shell) | 已本地合并，未推送，待用户终验

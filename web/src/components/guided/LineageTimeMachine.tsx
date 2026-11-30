@@ -117,7 +117,7 @@ export function LineageTimeMachine({
         ))}
       </ol>
       {preview && (
-        <div className="lineage-time-machine__preview guided-sign-off__confirm" role="group" aria-label={m3.rollback.confirm}>
+        <div className="lineage-time-machine__preview guided-sign-off__confirm" data-confirm-open="true" role="group" aria-label={m3.rollback.confirm}>
           <h4>{copy.previewTitle}</h4>
           <dl className="lineage-time-machine__changes">
             <dt>{copy.branch}</dt><dd>{preview.branch}</dd>

@@ -93,6 +93,7 @@ export interface HeaderBarProps {
   onOpenLab?: () => void;
   onBackToWorkbench?: () => void;
   onOpenSettings?: () => void;
+  onOpenPalette?: () => void;
   onOpenGlossary?: () => void;
   onOpenGuide?: () => void;
 }

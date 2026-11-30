@@ -1,10 +1,13 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useMemo, useReducer, useRef, useState } from 'react';
 import { BatonApiClient, type ApiMode, type InboxResponse } from './api/client';
 import { DecisionInbox, GlossaryDrawer, GuidedWorkbench } from './components/guided';
 import { SettingsCentre } from './components/settings/SettingsCentre';
 import type { LineupDraft } from './components/guided/GuidedBrainstormStep';
-import { TermLensRoot } from './components/term/TermLensRoot';
-import { toggleTermLens } from './components/term/termStore';
+import { isDockMounted, openDockTab } from './components/guided/BottomDock';
+import { setTypewriterOn, useTypewriterPref } from './components/guided/typewriterStore';
+import { buildPaletteCommands, CommandPalette, isPaletteBlocked, paletteShortcutAction } from './components/palette';
+import { TermLensRoot, closeTermLensPopover } from './components/term/TermLensRoot';
+import { setTermLensOn, toggleTermLens, useTermLensStore } from './components/term/termStore';
 import { HeaderBar } from './components/HeaderBar';
 import { LabHost } from './components/lab/LabHost';
 import type { LabLineupHandoff } from './components/lab/labLineup';
@@ -46,8 +49,10 @@ function wasPausedByRejection(snapshot: LiveRunSnapshot | null): boolean {
 }
 
 function AppContent() {
-  const { locale, messages } = useI18n();
-  const { soundEnabled, soundVolume } = useTheme();
+  const { locale, messages, setLocale } = useI18n();
+  const { theme, setTheme, motionPreference, setMotionPreference, soundEnabled, setSoundEnabled, soundVolume } = useTheme();
+  const { on: termLens } = useTermLensStore();
+  const typewriter = useTypewriterPref();
   const [client] = useState(() => new BatonApiClient());
   const initialization = useRef<Promise<ApiMode> | null>(null);
   const [mode, setMode] = useState<ApiMode | null>(null);
@@ -66,6 +71,11 @@ function AppContent() {
   const [hasOpenedLab, setHasOpenedLab] = useState(inLab);
   const lastWorkbenchRouteRef = useRef<Exclude<Route, { view: 'none' | 'lab' | 'settings' }>>({ view: 'blueprint' });
   const [glossaryOpen, setGlossaryOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const paletteOpenRef = useRef(paletteOpen);
+  paletteOpenRef.current = paletteOpen;
+  const followedRunRef = useRef<{ runId: string; stage: 'build' | 'signoff' } | null>(null);
+  const [, refreshPaletteTargets] = useReducer((version: number) => version + 1, 0);
   const [providersVersion, setProvidersVersion] = useState(0);
   const wasInSettings = useRef(route.view === 'settings');
   const resetActionRef = useRef<(() => Promise<boolean>) | null>(null);
@@ -124,6 +134,29 @@ function AppContent() {
     };
     window.addEventListener?.('keydown', shortcut);
     return () => window.removeEventListener?.('keydown', shortcut);
+  }, []);
+
+  function openPalette() {
+    closeTermLensPopover();
+    setPaletteOpen(true);
+  }
+
+  useEffect(() => {
+    function onPaletteShortcut(event: KeyboardEvent) {
+      const action = paletteShortcutAction(event, paletteOpenRef.current,
+        () => isPaletteBlocked(typeof document !== 'undefined' ? document.body : null));
+      if (action !== 'none') {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      if (action === 'open') {
+        closeTermLensPopover();
+        setPaletteOpen(true);
+      }
+      if (action === 'close') setPaletteOpen(false);
+    }
+    window.addEventListener?.('keydown', onPaletteShortcut, true);
+    return () => window.removeEventListener?.('keydown', onPaletteShortcut, true);
   }, []);
 
   useEffect(() => {
@@ -290,6 +323,25 @@ function AppContent() {
       void client.dismissAttention(fingerprint).catch(() => {});
     }
   };
+  const commands = paletteOpen ? buildPaletteCommands({
+    serverConnected: mode === 'local', inLab, followedRun: followedRunRef.current, dockMounted: isDockMounted(),
+    prefs: { termLens, theme, locale, sound: soundEnabled, motion: motionPreference, typewriter },
+  }, {
+    navigate: (next) => navigate(next),
+    backToWorkbench: () => navigate(lastWorkbenchRouteRef.current),
+    openSettings,
+    openDockTab: (tab) => {
+      if (route.view === 'settings') closeSettings();
+      openDockTab(tab);
+    },
+    openGlossary: () => setGlossaryOpen(true),
+    setTermLens: setTermLensOn,
+    setTheme: (next) => setTheme(next),
+    setLocale,
+    setSound: setSoundEnabled,
+    setMotion: setMotionPreference,
+    setTypewriter: setTypewriterOn,
+  }) : [];
   return (
     <>
       {hasOpenedGuided && (
@@ -302,6 +354,7 @@ function AppContent() {
                   onOpen={(item) => navigate({ view: 'run', runId: item.run_id, stage: item.target.stage })} />
               ) : undefined}
               onOpenSettings={() => openSettings('preferences')} onOpenLab={() => navigate({ view: 'lab' })}
+              onOpenPalette={openPalette}
               onOpenGlossary={() => setGlossaryOpen(true)} />
           )}
           <GuidedWorkbench
@@ -332,6 +385,8 @@ function AppContent() {
             onOpenProviders={() => openSettings('providers')}
             resetActionRef={resetActionRef}
             lineupDraftRef={lineupDraftRef}
+            followedRunRef={followedRunRef}
+            onPaletteTargetsChange={paletteOpen ? refreshPaletteTargets : undefined}
             providersVersion={providersVersion}
             defaultsVersion={defaultsVersion}
           />
@@ -352,15 +407,19 @@ function AppContent() {
             <HeaderBar mode={mode ?? 'demo'}
               graphName={lab.graphName} replayActive={lab.replayActive} inLab
               onBackToWorkbench={() => navigate(lastWorkbenchRouteRef.current)}
+              onOpenPalette={openPalette}
               onOpenSettings={() => openSettings('preferences')} onOpenGuide={lab.onOpenGuide} onOpenGlossary={() => setGlossaryOpen(true)} />
           )}
         />
       )}
-      {route.view === 'settings' && <SettingsCentre section={route.section} onNavigate={openSettings} onClose={closeSettings}
+      {route.view === 'settings' && <SettingsCentre section={route.section} onNavigate={openSettings}
+        onClose={() => { setPaletteOpen(false); closeSettings(); }}
         client={client} mode={mode} permission={notificationPermission} requestPermission={onEnableNotifications}
         onDefaultsSaved={() => setDefaultsVersion((v) => v + 1)} onToast={push} pricingWrite={pricingWrite} lineup={lineupDraftRef.current}
         resetSession={hasOpenedGuided ? () => resetActionRef.current?.() ?? Promise.resolve(false) : undefined} />}
       <GlossaryDrawer open={glossaryOpen} onClose={() => setGlossaryOpen(false)} locale={locale} />
+      <CommandPalette open={paletteOpen} commands={commands} locale={locale} exclusive={route.view !== 'settings'}
+        onClose={() => setPaletteOpen(false)} />
       <ToastHost toasts={toasts} />
     </>
   );

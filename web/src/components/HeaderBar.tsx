@@ -1,6 +1,7 @@
 import './HeaderBar.css';
 import './ui/ui.css';
-import { BookOpen, BookText, Settings, ToggleLeft, ToggleRight } from 'lucide-react';
+import { BookOpen, BookText, Search, Settings, ToggleLeft, ToggleRight } from 'lucide-react';
+import { paletteShortcutLabel } from './palette/shortcut';
 import { toggleTermLens, useTermLensStore } from './term/termStore';
 import { useI18n } from '../i18n';
 import { translatePresetText } from '../i18n/presets';
@@ -20,6 +21,7 @@ export function HeaderBar({
   onOpenLab,
   onBackToWorkbench,
   onOpenSettings,
+  onOpenPalette,
   onOpenGlossary,
 }: HeaderBarStudioProps) {
   const { locale, messages } = useI18n();
@@ -96,6 +98,15 @@ export function HeaderBar({
           </>
         )}
 
+        {onOpenPalette && (
+          <Button variant="outline" size="sm" className="header-bar__palette-btn" data-palette-trigger="true"
+            aria-label={messages.palette.open} aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K"
+            title={`${messages.palette.open} (${paletteShortcutLabel()})`} onClick={onOpenPalette}>
+            <Search size={14} aria-hidden="true" />
+            <span className="header-bar__palette-label">{messages.palette.open}</span>
+            <kbd className="header-bar__palette-kbd">{paletteShortcutLabel()}</kbd>
+          </Button>
+        )}
         <Button variant="outline" size="sm" role="switch" aria-checked={on} data-term-lens-toggle="true"
           title={messages.settings.lens + ' (Alt+T)'} aria-keyshortcuts="Alt+T" onClick={toggleTermLens}>
           <LensIcon size={18} aria-hidden="true" />{messages.settings.lens}

@@ -54,7 +54,7 @@ export function InstallConfirmPopover({
   if (!open) return null;
 
   return (
-    <div className="guided-install-confirm" ref={rootRef}>
+    <div className="guided-install-confirm" data-confirm-open="true" ref={rootRef}>
       <div
         className="guided-install-confirm__panel"
         role="dialog"

@@ -602,7 +602,7 @@ export function GuidedLaunchBar({
       </div>
 
       {confirmation ? (
-        <section className="guided-launch-bar__confirm" aria-label={copy.launch.confirmTitle}>
+        <section className="guided-launch-bar__confirm" data-confirm-open="true" aria-label={copy.launch.confirmTitle}>
           <span className="guided-launch-bar__eyebrow">{copy.launch.confirmTitle}</span>
           <dl className="guided-launch-bar__facts">
             <dt>{copy.launch.confirmDocument}</dt>

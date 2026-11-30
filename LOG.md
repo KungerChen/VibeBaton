@@ -1477,3 +1477,23 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - `AGENTS.md`：现行 RFC 改为 Phase 5，历史设计加上 Phase 4 归档。
 - **验证情况**：已验证：写入后的 `.baton/00_RFC.md` 就绪检查评分 100，无缺失章节、无警告，取到四条验证命令，解析出 14 条验收标准；归档文件去掉说明行后与换代前的工作区文件逐字节相同，与 `HEAD` 版本只差换行符（仓库内为 LF，工作区为 CRLF）；`tests.test_rfc_checker` 与 `tests.test_desktop_app` 通过。未验证：没有重跑全量测试（没有代码改动）；没有用真实规划模型做规划调用；工期未估。
 - **状态**：RFC 已立项，未施工，未提交。提交、合并、推送和开工都需用户另行同意。
+
+
+<a id="20261129-p5-m1-palette-shell"></a>
+### [20261129-p5-m1-palette-shell] Phase 5 里程碑 1：`Ctrl+K` 导航面板外壳、静态导航与 6 项设备开关
+
+- **模型接力分工**：
+  - `L1 架构契约预检`：`claude_sub:claude-fable-5-2@medium`（盘点 21 条静态命令可用性谓词、`overlay.ts` 单浮层与设置中心并存机制、确认框守卫与源码禁区清单）
+  - `L3 批量执行（先红单测）`：`dsh_opencode` 180 秒超时后自动回退 `agy_sub:gemini-4-hydrogen@high`（产出 `web/src/components/palette/palette.test.ts` 并确认初始红灯）
+  - `L2 核心执行 / 微编排`：`codex_sub:gpt-6.2-sol@max`（实现 `web/src/components/palette/*`、`typewriterStore.ts`、`BottomDock` 桥接与双语词条）、`codex_sub:gpt-6.2-astra@xhigh`（接入 `App.tsx` 捕获监听、`HeaderBar` 按钮、确认面 `data-confirm-open` 守卫与 `<App />` 集成测试）
+  - `L1 里程碑独立盲审`：`claude_sub:claude-opus-5-5@medium` 三轮只读挑刺盲审（修复 Lab `ImportTransferModal` 确认守卫与全站确认面清单单测、面板内部非输入框点击保持 `combobox` 焦点、已关闭 `GlossaryDrawer` 与模态 `SettingsCentre` 下的 `Escape` 焦点归还回退链，以及消除 `typewriterStore` 循环引用），终轮复审确认无阻塞项（**PASS**）
+  - `L0 核验与本地合入`：`gemini-4-carbon@medium`（执行 3 处关键不变量变异抽检、四道串行全量门禁与隔离无头 Chrome 走查后本地快进合入）
+- **改动要点与设计记录**：
+  - **单一注册表与可用性边界（`AC 4, 6, 10`）**：`web/src/components/palette/{registry.ts,matcher.ts,shortcut.ts,CommandPalette.tsx,CommandPalette.css,index.ts}` 收录 15 条导航与 6 条仅此设备开关，完全通过外部注入上下文和处理器工作，`palette/` 目录零网络请求、零存储直写、零项目或运行写操作；`nav.blueprint` 仅在无跟随运行时列出，`nav.build` 与 `nav.signoff` 按跟随运行当前真实阶段互斥列出（与工作台路由规范化规则严格一致）。
+  - **全局快捷键、确认框守卫与单浮层互斥（`AC 1, 2, 3, 9, 11`）**：`App.tsx` 在捕获阶段处理 `Ctrl+K` / `Cmd+K`（支持输入框内呼出，跳过 IME 组字态及 `data-confirm-open="true"` 确认/决策对话框，保留非模态侧栏决策页快捷键可用）；复用 `overlay.ts` 实现单浮层互斥，在 `SettingsCentre` 之上打开时保持设置中心常驻并通过 `closeTermLensPopover()` 收起内部术语卡片；`HeaderBar` 新增带快捷键徽标的面板入口，在 `<= 40rem` 窄屏仅展示图标；面板根节点设 `data-term-skip="true"` 且样式全部复用 Phase 4 令牌。
+  - **偏好即时双向同步（`AC 6`）**：新增 `web/src/components/guided/typewriterStore.ts` 统一管理 `vibebaton.guided.typewriter`，使蓝图页、设置中心 `Preferences` 与面板六项设备开关共享同一组浏览器存储键并即时同步。
+- **验证与交付**：
+  - 变异抽检：`matcher.ts`（前缀优先反转）、`shortcut.ts`（确认框拦截旁路）、`registry.ts`（混入禁用调用词）三处变异均被 `palette.test.ts` 红灯拦截（`exit=1`）。
+  - 四道串行全量门禁：`git diff HEAD --stat -- src tests web/package-lock.json` 为空；`python -m unittest discover -s tests`（1,171 passed, 6 skipped）；`npm --prefix web test`（98 files / 1,194 passed）；`npm --prefix web run typecheck`（0 errors）；`npm --prefix web run build`（通过）。
+  - 隔离真浏览器实测：无头 Chrome（CDP `rawKeyDown` 真实发送 `Ctrl+K`）跑通 `m1_browser.mjs`（确认页面先于 Chromium 地址栏截获 `Ctrl+K`、蓝图输入框 `Escape` 焦点归还、设置中心叠加呼出、主题/语言切换、Lab 往返及 `375px` 窄屏 `scrollWidth <= 375` 零横向溢出，控制台 0 报错），4 张截图存于 `D:\Projects\VibeBaton-evidence\phase5\m1\`。
+  - 交付：回退标签 `pre-p5-m1-20261129` 指向 `3d5e383`；提交分支 `feat/p5-m1-palette-shell` 并快进更新本地 `main` 与 `dev`，暂不推送远端。

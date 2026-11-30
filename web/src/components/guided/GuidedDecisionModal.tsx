@@ -284,5 +284,7 @@ export function useGuidedDecisionContent({
 export function GuidedDecisionModal(props: GuidedDecisionModalProps) {
   const content = useGuidedDecisionContent(props);
   if (!props.open) return null;
-  return <Modal open={props.open} title={MESSAGES[props.locale].guided.decision.title} onClose={ignoreClose}>{content}</Modal>;
+  return <Modal open={props.open} title={MESSAGES[props.locale].guided.decision.title} onClose={ignoreClose}>
+    <div data-confirm-open="true">{content}</div>
+  </Modal>;
 }

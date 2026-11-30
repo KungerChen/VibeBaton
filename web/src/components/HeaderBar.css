@@ -29,6 +29,12 @@
   background: var(--border-strong);
 }
 
+.header-bar__palette-kbd {
+  color: var(--muted-foreground);
+  font-size: var(--fs-badge);
+  font-weight: var(--fw-medium);
+}
+
 @media (max-width: 40rem) {
   .header-bar {
     flex-wrap: wrap;
@@ -45,6 +51,8 @@
     gap: 0.35rem;
   }
 
+  .header-bar__palette-label,
+  .header-bar__palette-kbd,
   .header-bar__divider,
   .header-bar__sep {
     display: none;

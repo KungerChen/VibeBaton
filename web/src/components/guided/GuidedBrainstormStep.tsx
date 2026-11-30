@@ -40,6 +40,17 @@ import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, typ
 import { BUILTIN_MODEL_CATALOG, matchSavedProfile } from './GuidedSetupStep';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
 import { useGuidedSession, type GuidedSessionApi, type GuidedSessionState } from './useGuidedSession';
+import {
+  browserStorage,
+  isTypewriterOn,
+  loadTypewriterPref,
+  saveTypewriterPref,
+  TYPEWRITER_CHANGE,
+  TYPEWRITER_STORAGE_KEY,
+  useTypewriterPref,
+  type KeyValueStore,
+} from './typewriterStore';
+export { browserStorage, loadTypewriterPref, saveTypewriterPref, TYPEWRITER_CHANGE, TYPEWRITER_STORAGE_KEY };
 
 /** The two backend calls this step needs; inject a fake in tests or the App's shared client. */
 export interface GuidedBrainstormApi {
@@ -257,8 +268,6 @@ export function typewriterFrames(text: string): { frames: string[]; intervalMs: 
 
 // ---- Local persistence ------------------------------------------------------------------------
 
-type KeyValueStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
-
 export interface SavedBrainstorm {
   messages: BrainstormMessage[];
   scenario: string | null;
@@ -266,18 +275,9 @@ export interface SavedBrainstorm {
 }
 
 const STORAGE_PREFIX = 'vibebaton.guided.blueprint.v1:';
-export const TYPEWRITER_STORAGE_KEY = 'vibebaton.guided.typewriter';
 
 export function brainstormStorageKey(projectPath: string): string {
   return STORAGE_PREFIX + projectPath;
-}
-
-export function browserStorage(): KeyValueStore | null {
-  try {
-    return typeof window !== 'undefined' ? window.localStorage : null;
-  } catch {
-    return null;
-  }
 }
 
 function isMessage(value: unknown): value is BrainstormMessage {
@@ -323,26 +323,6 @@ export function clearBrainstorm(storage: KeyValueStore | null, projectPath: stri
   } catch {
     // Nothing to clean up when storage is unavailable.
   }
-}
-
-/** The typing effect is on unless the user turned it off. */
-export function loadTypewriterPref(storage: KeyValueStore | null): boolean {
-  try {
-    return storage?.getItem(TYPEWRITER_STORAGE_KEY) !== 'off';
-  } catch {
-    return true;
-  }
-}
-
-export const TYPEWRITER_CHANGE = 'vibebaton:typewriter-change';
-
-export function saveTypewriterPref(storage: KeyValueStore | null, enabled: boolean): void {
-  try {
-    storage?.setItem(TYPEWRITER_STORAGE_KEY, enabled ? 'on' : 'off');
-  } catch {
-    // Preference just is not remembered.
-  }
-  if (typeof window !== 'undefined') window.dispatchEvent?.(new CustomEvent(TYPEWRITER_CHANGE, { detail: enabled }));
 }
 
 function prefersReducedMotion(): boolean {
@@ -695,8 +675,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   // While a reply is typing, the blueprint and options still show the previous turn.
   const [previousTurn, setPreviousTurn] = useState<BrainstormTurnResult | null>(null);
   const [typing, setTyping] = useState<Typing | null>(null);
-  const typewriterOn = useRef<boolean | null>(null);
-  if (typewriterOn.current === null) typewriterOn.current = loadTypewriterPref(browserStorage());
+  const typewriterEnabled = useTypewriterPref();
   const [showRfc, setShowRfc] = useState(false);
   const [busyAction, setBusyAction] = useState<'send' | 'launch' | null>(null);
   const [pendingText, setPendingText] = useState<string | null>(null);
@@ -838,13 +817,13 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
 
   useEffect(() => {
     if (!typing) return undefined;
-    if (typing.step >= typing.frames.length - 1) {
+    if (!typewriterEnabled || typing.step >= typing.frames.length - 1) {
       setTyping(null);
       return undefined;
     }
     const timer = setTimeout(() => setTyping((current) => current && { ...current, step: current.step + 1 }), typing.intervalMs);
     return () => clearTimeout(timer);
-  }, [typing]);
+  }, [typing, typewriterEnabled]);
 
   useEffect(() => {
     if (busyAction !== 'send') return undefined;
@@ -1013,7 +992,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     }
     if (selected.retryError) { setTyping(null); return; }
     const { frames, intervalMs } = typewriterFrames(result.turn.reply);
-    setTyping(typewriterOn.current && !prefersReducedMotion() && frames.length > 1
+    setTyping(isTypewriterOn() && !prefersReducedMotion() && frames.length > 1
       ? { index: result.messages.length - 1, frames, intervalMs, step: 0 }
       : null);
   }
@@ -1211,17 +1190,6 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
       requestAnimationFrame(() => box.setSelectionRange(next.length, next.length));
     }
   }
-
-  useEffect(() => {
-    function onPreference(event: Event) {
-      const enabled = (event as CustomEvent<boolean>).detail;
-      typewriterOn.current = enabled;
-      if (!enabled) setTyping(null);
-    }
-    if (typeof window === 'undefined') return;
-    window.addEventListener?.(TYPEWRITER_CHANGE, onPreference);
-    return () => window.removeEventListener?.(TYPEWRITER_CHANGE, onPreference);
-  }, []);
 
   function restart() {
     if (busy || pendingLaunch || !sessionReady) return;

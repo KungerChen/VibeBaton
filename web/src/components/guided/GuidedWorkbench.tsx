@@ -1,5 +1,5 @@
 import './GuidedWorkbench.css';
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNodesState } from '@xyflow/react';
 import {
   ApiError, type ApiMode, type BatonApiClient, type FinalizeAction, type GateReceipt, type GuidedSession,
@@ -473,6 +473,8 @@ export interface GuidedWorkbenchProps {
   onOpenProviders?: () => void;
   resetActionRef?: React.RefObject<(() => Promise<boolean>) | null>;
   lineupDraftRef?: React.RefObject<LineupDraft | null>;
+  followedRunRef?: React.RefObject<{ runId: string; stage: 'build' | 'signoff' } | null>;
+  onPaletteTargetsChange?: () => void;
   locale: Locale;
   /** The app's local API client; every guided step talks to the Studio server through it. */
   client: BatonApiClient;
@@ -503,7 +505,8 @@ export interface GuidedWorkbenchProps {
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
 export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, onFollowRun, onResetSession,
   onOpenBudget, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
-  onToast, route, onRouteChange, labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0, onOpenProviders, resetActionRef, lineupDraftRef }: GuidedWorkbenchProps) {
+  onToast, route, onRouteChange, labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
+  onOpenProviders, resetActionRef, lineupDraftRef, followedRunRef, onPaletteTargetsChange }: GuidedWorkbenchProps) {
   const copy = MESSAGES[locale].guided;
   const [step, setStep] = useState<GuidedStep>('setup');
   const [lineup, setLineup] = useState<RecommendedLineup | null>(null);
@@ -581,6 +584,16 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
     ? statusStep ?? 'live'
     : runId ? (stopBusy || stopPending || stale ? 'live'
       : statusStep ?? (session?.active_stage === 'signoff' ? 'signoff' : 'live')) : step;
+  const followedStep = viewingOther && runId !== null
+    ? stepFromRun(recentRuns?.find((item) => item.id === runId)?.status) ?? (session?.active_stage === 'signoff' ? 'signoff' : 'live')
+    : shownStep;
+  const followedStage = followedStep === 'signoff' ? 'signoff' : 'build';
+  useLayoutEffect(() => {
+    if (followedRunRef) followedRunRef.current = runId === null ? null : { runId, stage: followedStage };
+  }, [followedRunRef, runId, followedStage]);
+  const hasDock = (shownStep === 'live' || shownStep === 'signoff') && !!shownRunId && !!snapshot;
+  // An already-open palette must also see changes that arrive after App rendered.
+  useEffect(() => { onPaletteTargetsChange?.(); }, [runId, followedStage, hasDock, onPaletteTargetsChange]);
   // Readiness is shown on the capsule and only ever blocks launching; it never changes the stage.
   const team = session && Object.keys(session.workflow.lineup.roles).length ? session.workflow.lineup.roles : lineup?.roles ?? null;
   const readiness = setupReport ? workspaceReadiness(setupReport.input, team) : null;
@@ -1098,7 +1111,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
             workspacePath={setupReport?.input.workspace?.path ?? workspacePath} expanded={setupShown}
             onToggle={() => setSetupOpen((open) => !open)}
             onRefresh={() => { if (setupReport) void setupReport.recheck().then((fresh) => setRecheckFailed(fresh === null)); }} />
-          {session ? (confirmReset ? <div role="group" aria-label={copy.m3.session.reset}>
+          {session ? (confirmReset ? <div role="group" data-confirm-open="true" aria-label={copy.m3.session.reset}>
             <span>{copy.m3.session.resetConfirm}</span>{' '}
             <button type="button" className="guided-workbench__button" disabled={resetBusy || childBusy || stopBusy || stopPending}
               onClick={() => void resetSession()}>{copy.m3.session.confirmReset}</button>{' '}
@@ -1256,7 +1269,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
               </div>
             ) : null}
             {!viewingOther && confirmingStop && !stale && !stopBusy ? (
-              <div className="guided-workbench__notice" role="group" aria-label={copy.m3.failed.replan}>
+              <div className="guided-workbench__notice" role="group" data-confirm-open="true" aria-label={copy.m3.failed.replan}>
                 <span>{locale === 'zh' ? '确认停止此运行并返回蓝图？' : 'Stop this run and return to the blueprint?'}</span>
                 <button type="button" className="guided-workbench__button guided-workbench__button--primary"
                   data-primary={primaryTarget === 'confirm_stop' ? 'true' : undefined} onClick={() => void stopAndReplan()}>
@@ -1475,7 +1488,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                     <button type="button" className="guided-workbench__button" disabled={resumeBusy || childBusy}
                       onClick={() => setConfirmingStop(true)}>{copy.m3.failed.replan}</button>
                   </div>
-                  {confirmingStop ? <div role="group" aria-label={copy.m3.failed.replan}>
+                  {confirmingStop ? <div role="group" data-confirm-open="true" aria-label={copy.m3.failed.replan}>
                     <span>{locale === 'zh' ? '确认停止此运行并返回蓝图？' : 'Stop this run and return to the blueprint?'}</span>{' '}
                     <button type="button" className="guided-workbench__button" onClick={() => void stopAndReplan()}>{copy.m3.failed.replan}</button>{' '}
                     <button type="button" className="guided-workbench__button" onClick={() => setConfirmingStop(false)}>{copy.m3.lineup.cancel}</button>
@@ -1492,7 +1505,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
           onToast={onToast} />
 
         {/* The dock belongs to Build and Sign-Off only, under the stage. */}
-        {(shownStep === 'live' || shownStep === 'signoff') && shownRunId && snapshot ? (
+        {hasDock ? (
           <BottomDock
             key={shownRunId}
             runId={shownRunId}

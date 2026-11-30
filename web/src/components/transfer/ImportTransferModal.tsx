@@ -65,7 +65,7 @@ function ImportTransferDialog({
 
   return (
     <Modal open title={copy.title} onClose={onClose}>
-      <div className="transfer-import-body">
+      <div className="transfer-import-body" data-confirm-open="true">
         <input
           ref={fileInput}
           type="file"

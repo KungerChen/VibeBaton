@@ -52,10 +52,15 @@ export function DataSection({ client, mode, resetSession }: {
       </li>)}</ul>
     </section>
     <section><h3>{session.reset}</h3>
-      {confirm ? <><p>{session.resetConfirm}</p><div className="settings-row">
-        <button type="button" disabled={busy} onClick={reset}>{session.confirmReset}</button>
-        <button type="button" disabled={busy} onClick={() => setConfirm(false)}>{session.cancel}</button>
-      </div></> : <button type="button" disabled={mode !== 'local'} onClick={() => setConfirm(true)}>{session.reset}</button>}
+      {confirm ? (
+        <div data-confirm-open="true">
+          <p>{session.resetConfirm}</p>
+          <div className="settings-row">
+            <button type="button" disabled={busy} onClick={reset}>{session.confirmReset}</button>
+            <button type="button" disabled={busy} onClick={() => setConfirm(false)}>{session.cancel}</button>
+          </div>
+        </div>
+      ) : <button type="button" disabled={mode !== 'local'} onClick={() => setConfirm(true)}>{session.reset}</button>}
       {failed && <p role="alert">{session.saveFailed}</p>}
     </section>
     <dl className="settings-facts">

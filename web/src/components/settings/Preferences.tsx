@@ -1,8 +1,8 @@
 import { Term } from '../term/Term';
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import { useTheme } from '../../theme';
-import { browserStorage, loadTypewriterPref, saveTypewriterPref } from '../guided/GuidedBrainstormStep';
+import { setTypewriterOn, useTypewriterPref } from '../guided/typewriterStore';
 import { useTermLensStore, setTermLensOn, resetKnownTerms } from '../term/termStore';
 import { ScopeBadge } from './ScopeBadge';
 
@@ -20,7 +20,7 @@ export function Preferences() {
   const { theme, setTheme, motionPreference, setMotionPreference, soundEnabled, setSoundEnabled,
     soundVolume, setSoundVolume, previewSound } = useTheme();
   const { on, knownTermIds } = useTermLensStore();
-  const [typewriter, setTypewriter] = useState(() => loadTypewriterPref(browserStorage()));
+  const typewriter = useTypewriterPref();
   const switchControl = (label: string, checked: boolean, change: (value: boolean) => void) =>
     <button type="button" role="switch" aria-label={label} aria-checked={checked} onClick={() => change(!checked)}>
       {checked ? copy.on : copy.off}
@@ -41,9 +41,9 @@ export function Preferences() {
     </Preference>
     <Preference title={copy.motion}>{(['system', 'reduced'] as const).map((value) =>
       <button key={value} type="button" aria-pressed={motionPreference === value} onClick={() => setMotionPreference(value)}>{copy[value]}</button>)}</Preference>
-    <Preference title={messages.guided.brainstorm.typewriter}>{switchControl(messages.guided.brainstorm.typewriter, typewriter, (enabled) => {
-      saveTypewriterPref(browserStorage(), enabled); setTypewriter(enabled);
-    })}</Preference>
+    <Preference title={messages.guided.brainstorm.typewriter}>
+      {switchControl(messages.guided.brainstorm.typewriter, typewriter, setTypewriterOn)}
+    </Preference>
     <Preference title={copy.lens}>{switchControl(copy.lens, on, setTermLensOn)}</Preference>
     <div className="settings-row">
       <button type="button" disabled={!knownTermIds.length} onClick={resetKnownTerms}>{copy.resetWords} ({knownTermIds.length})</button>
