@@ -648,6 +648,77 @@ export interface InboxResponse {
   items: InboxItem[];
 }
 
+export interface BriefingCursor {
+  event_id: number;
+  at: number;
+}
+
+export interface BriefingCounts {
+  run_completed: number;
+  run_failed: number;
+  run_paused: number;
+  run_resumed: number;
+  milestones_passed: number;
+  milestones_rejected: number;
+  tasks_passed: number;
+  tasks_failed: number;
+  tasks_escalated: number;
+  gate_passed: number;
+  gate_failed: number;
+  decisions_resolved: number;
+  other: number;
+}
+
+export type BriefingNotableType =
+  | 'run_completed'
+  | 'run_failed'
+  | 'run_paused'
+  | 'milestone_rejected'
+  | 'task_failed'
+  | 'task_escalated'
+  | 'gate_failed';
+
+export interface BriefingNotableEvent {
+  event_id: number;
+  type: BriefingNotableType | (string & {});
+  kind: string;
+  created_at: number;
+  milestone_id: string | null;
+  task_id: string | null;
+  message: string;
+  exit_code: number | null;
+}
+
+export interface BriefingRunDigest {
+  run_id: string;
+  status: string;
+  since: BriefingCursor;
+  event_count: number;
+  first_event_id: number;
+  last_event_id: number;
+  first_event_at: number;
+  last_event_at: number;
+  counts: BriefingCounts;
+  notable_total: number;
+  notable: BriefingNotableEvent[];
+  waiting: InboxItem[];
+  has_failure: boolean;
+  has_waiting: boolean;
+  target: { stage: 'build' | 'signoff' };
+}
+
+export interface BriefingResponse {
+  window: number;
+  cursor: BriefingCursor | null;
+  has_attention: boolean;
+  runs: BriefingRunDigest[];
+}
+
+export interface BriefingSeenResponse {
+  cursor: BriefingCursor;
+  run_id: string | null;
+}
+
 export interface RelayTimelineCall {
   event_id: number;
   artifact_key: string | null;
@@ -1052,6 +1123,31 @@ export class BatonApiClient {
   getInbox(): Promise<InboxResponse> {
     if (this.mode === 'demo') return Promise.resolve({ window: 20, items: [] });
     return this.requestJson('/api/inbox');
+  }
+
+  getBriefing(): Promise<BriefingResponse> {
+    if (this.mode === 'demo') {
+      return Promise.resolve({ window: 20, cursor: null, has_attention: false, runs: [] });
+    }
+    return this.requestJson<BriefingResponse>('/api/briefing');
+  }
+
+  markBriefingSeen(runId?: string): Promise<BriefingSeenResponse> {
+    if (this.mode === 'demo') {
+      return Promise.resolve({ cursor: { event_id: 0, at: 0 }, run_id: runId ?? null });
+    }
+    return this.requestJson<BriefingSeenResponse>('/api/briefing/seen', {
+      method: 'POST',
+      body: runId === undefined ? {} : { run_id: runId },
+    });
+  }
+
+  recordBriefingLeave(): void {
+    if (this.mode !== 'local') return;
+    void this.fetchImpl(`${this.baseUrl}/api/briefing/seen`, {
+      method: 'POST',
+      keepalive: true,
+    }).catch(() => {});
   }
 
   async getLatestRun(): Promise<LiveRunSnapshot> {

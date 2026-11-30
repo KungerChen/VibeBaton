@@ -18,6 +18,16 @@
   text-align: end;
 }
 
+.decision-inbox__since-badge {
+  padding: 0.1rem 0.375rem;
+  border-radius: 999px;
+  background: var(--selected-bg);
+  color: var(--selected-fg);
+  font-size: var(--fs-badge);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+}
+
 .decision-inbox__popover {
   position: absolute;
   z-index: 30;
@@ -110,6 +120,28 @@
 
 .decision-inbox__list + .decision-inbox__note {
   border-top: 1px solid var(--border);
+}
+
+.decision-inbox__briefing {
+  width: 100%;
+  padding: 0.625rem 0.875rem;
+  border-top: 1px solid var(--border);
+  color: var(--foreground);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.decision-inbox__briefing:hover,
+.decision-inbox__briefing:focus-visible {
+  background: var(--panel-hover);
+}
+
+.decision-inbox__briefing:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 
 @media (max-width: 40rem) {

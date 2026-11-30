@@ -97,3 +97,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261130-rfc-studio-workbench-p6-draft | 2026-11-30 | 起草 Phase 6 RFC 草稿（隔夜晨报：服务端按阅读游标确定性汇总事件，不调模型）；核实方案书假设 6；未换代 | [LOG.md](LOG.md#20261130-rfc-studio-workbench-p6-draft) | 草稿待用户确认，未提交
 20261130-rfc-studio-workbench-p6 | 2026-11-30 | 用户确认 Phase 5 验收通过；新 RFC 立项：Studio Workbench Phase 6（隔夜晨报）；Phase 5 RFC 归档；`AGENTS.md` 索引更新 | [LOG.md](LOG.md#20261130-rfc-studio-workbench-p6) | RFC 已立项，未施工，未提交
 20261130-p6-m1-server-briefing | 2026-11-30 | Phase 6 里程碑 1：服务端阅读游标（`briefing_cursors.json`）与确定性晨报摘要（`derive_briefing`、`/api/briefing`、`/api/briefing/seen`） | [LOG.md](LOG.md#20261130-p6-m1-server-briefing) | 已本地合并，未推送，待用户终验
+20261130-p6-m2-briefing-view | 2026-11-30 | Phase 6 里程碑 2：「离开期间」晨报对话框、收件箱文字标记与入口、`Ctrl+K` 命令及页面隐藏/关闭游标记录 | [LOG.md](LOG.md#20261130-p6-m2-briefing-view) | 已本地合并，未推送，待用户终验

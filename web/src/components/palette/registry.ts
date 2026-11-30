@@ -49,6 +49,7 @@ export interface PaletteHandlers {
   openSettings(section: SettingsSection): void;
   openDockTab(tab: DockTab): void;
   openGlossary(termId?: string): void;
+  openBriefing(): void;
   setTermLens(on: boolean): void;
   setTheme(theme: Theme): void;
   setLocale(locale: Locale): void;
@@ -156,6 +157,13 @@ export const PALETTE_COMMAND_DEFS: readonly PaletteCommandDef[] = [
     keywords: ['dictionary', 'terms', '词典'],
     available: alwaysAvailable,
     run: (_, { openGlossary }) => openGlossary(),
+  },
+  {
+    id: 'nav.briefing',
+    group: 'navigation',
+    keywords: ['briefing', 'overnight', 'digest', 'since you left', '晨报', '离开期间'],
+    available: ({ serverConnected }) => serverConnected,
+    run: (_, { openBriefing }) => openBriefing(),
   },
   {
     id: 'switch.termLens',

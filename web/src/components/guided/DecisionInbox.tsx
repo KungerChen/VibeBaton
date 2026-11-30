@@ -14,10 +14,15 @@ interface DecisionInboxProps {
   items: readonly InboxItem[];
   window?: number;
   onOpen(item: InboxItem): void;
+  briefing?: {
+    attention: boolean;
+    onOpen(): void;
+  };
 }
 
-export function DecisionInbox({ locale, items, window: runWindow, onOpen }: DecisionInboxProps) {
+export function DecisionInbox({ locale, items, window: runWindow, onOpen, briefing }: DecisionInboxProps) {
   const copy = MESSAGES[locale].guided.inbox;
+  const briefingCopy = MESSAGES[locale].guided.briefing;
   const [open, setOpen] = useState(false);
   const container = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -45,10 +50,14 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen }: Deci
   return (
     <div className="decision-inbox" ref={container}>
       <Button ref={trigger} size="sm" aria-expanded={open ? 'true' : 'false'} aria-controls={open ? popoverId : undefined}
-        aria-label={copy.buttonAria(items.length)} onClick={() => setOpen((current) => !current)}>
+        aria-label={briefing?.attention ? `${copy.buttonAria(items.length)}. ${briefingCopy.markAria}` : copy.buttonAria(items.length)}
+        onClick={() => setOpen((current) => !current)}>
         <Inbox size={14} aria-hidden="true" />
         {copy.label}
         {items.length > 0 && <span className="decision-inbox__count" aria-hidden="true">{items.length}</span>}
+        {briefing?.attention && (
+          <span className="decision-inbox__since-badge" data-briefing-mark="true">{briefingCopy.title}</span>
+        )}
       </Button>
       {open && (
         <section id={popoverId} aria-label={copy.label} className="decision-inbox__popover" data-decision-inbox-popover="true">
@@ -75,6 +84,12 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen }: Deci
             </ul>
           ) : <p className="decision-inbox__note">{copy.empty}</p>}
           {runWindow !== undefined && <p className="decision-inbox__note">{copy.windowNote(runWindow)}</p>}
+          {briefing && (
+            <button type="button" className="decision-inbox__briefing" data-briefing-entry="true"
+              onClick={() => { trigger.current?.focus(); setOpen(false); briefing.onOpen(); }}>
+              {briefingCopy.entryLabel}
+            </button>
+          )}
         </section>
       )}
     </div>

@@ -828,6 +828,7 @@ const PALETTE_EN = {
     'dock.gates': 'Dock: Gates',
     'dock.relay': 'Dock: Relay',
     'nav.glossary': 'Glossary',
+    'nav.briefing': 'Since you left',
     'switch.termLens': SETTINGS_EN.lens,
     'switch.theme': SETTINGS_EN.theme,
     'switch.language': SETTINGS_EN.language,
@@ -865,6 +866,7 @@ const PALETTE_ZH: StringShape<typeof PALETTE_EN> = {
     'dock.gates': '底栏：门禁',
     'dock.relay': '底栏：接力泳道',
     'nav.glossary': '术语表',
+    'nav.briefing': '离开期间',
     'switch.termLens': SETTINGS_ZH.lens,
     'switch.theme': SETTINGS_ZH.theme,
     'switch.language': SETTINGS_ZH.language,
@@ -1707,6 +1709,42 @@ export interface Messages {
       targetMilestone(milestoneId: string): string;
       targetSignOff: string;
       targetRun: string;
+    };
+    briefing: {
+      title: string;
+      markAria: string;
+      entryLabel: string;
+      loading: string;
+      noCursor: string;
+      empty: string;
+      since(when: string): string;
+      runSince(when: string): string;
+      markAll: string;
+      markRun: string;
+      openBuild: string;
+      openSignOff: string;
+      eventCount(count: number): string;
+      range(first: string, last: string): string;
+      counts: {
+        run_completed: string;
+        run_failed: string;
+        run_paused: string;
+        run_resumed: string;
+        milestones_passed: string;
+        milestones_rejected: string;
+        tasks_passed: string;
+        tasks_failed: string;
+        tasks_escalated: string;
+        gate_passed: string;
+        gate_failed: string;
+        decisions_resolved: string;
+        other: string;
+      };
+      notableTitle: string;
+      notableNone: string;
+      notableMore(shown: number, total: number): string;
+      exitCode(code: number): string;
+      waitingTitle: string;
     };
     swimlanes: {
       aria: string;
@@ -2828,6 +2866,42 @@ export const MESSAGES: Record<Locale, Messages> = {
         targetSignOff: 'Final sign-off',
         targetRun: 'Run overview',
       },
+      briefing: {
+        title: 'Since you left',
+        markAria: 'New activity since you left',
+        entryLabel: 'View since you left',
+        loading: 'Loading activity...',
+        noCursor: 'No earlier visit is recorded.',
+        empty: 'No new events since then.',
+        since: (when) => `Since ${when}`,
+        runSince: (when) => `For this run since ${when}`,
+        markAll: 'Mark all as read',
+        markRun: 'Mark as read',
+        openBuild: 'Open in Build',
+        openSignOff: 'Open in Sign-Off',
+        eventCount: (count) => `${count} ${count === 1 ? 'event' : 'events'}`,
+        range: (first, last) => `${first} to ${last}`,
+        counts: {
+          run_completed: 'Run completed',
+          run_failed: 'Run failed',
+          run_paused: 'Run paused',
+          run_resumed: 'Run resumed',
+          milestones_passed: 'Milestones passed',
+          milestones_rejected: 'Milestones rejected',
+          tasks_passed: 'Tasks passed',
+          tasks_failed: 'Tasks failed',
+          tasks_escalated: 'Tasks escalated',
+          gate_passed: 'Gate receipts passed',
+          gate_failed: 'Gate receipts failed',
+          decisions_resolved: 'Human decisions resolved',
+          other: 'Other events',
+        },
+        notableTitle: 'Notable events',
+        notableNone: 'No notable events',
+        notableMore: (shown, total) => `Showing ${shown} of ${total} notable events`,
+        exitCode: (code) => `Exit code ${code}`,
+        waitingTitle: 'Waiting now',
+      },
       swimlanes: {
         aria: 'Model relay swimlanes',
         unknownModel: 'Unknown model',
@@ -3945,6 +4019,42 @@ export const MESSAGES: Record<Locale, Messages> = {
         targetMilestone: (milestoneId) => `里程碑 ${milestoneId}`,
         targetSignOff: '最终验收',
         targetRun: '运行总览',
+      },
+      briefing: {
+        title: '离开期间',
+        markAria: '离开期间有新动态',
+        entryLabel: '查看离开期间动态',
+        loading: '正在加载动态……',
+        noCursor: '没有记录更早的访问。',
+        empty: '此后没有新事件。',
+        since: (when) => `起算时间：${when}`,
+        runSince: (when) => `此运行起算时间：${when}`,
+        markAll: '全部标为已读',
+        markRun: '标为已读',
+        openBuild: '在施工中打开',
+        openSignOff: '在验收中打开',
+        eventCount: (count) => `${count} 个事件`,
+        range: (first, last) => `从 ${first} 到 ${last}`,
+        counts: {
+          run_completed: '运行完成',
+          run_failed: '运行失败',
+          run_paused: '运行暂停',
+          run_resumed: '运行恢复',
+          milestones_passed: '里程碑通过',
+          milestones_rejected: '里程碑退回',
+          tasks_passed: '任务通过',
+          tasks_failed: '任务失败',
+          tasks_escalated: '任务升级',
+          gate_passed: '门禁回执通过',
+          gate_failed: '门禁回执失败',
+          decisions_resolved: '人工决定已解决',
+          other: '其他事件',
+        },
+        notableTitle: '重点事件',
+        notableNone: '没有重点事件',
+        notableMore: (shown, total) => `显示 ${shown} 条，共 ${total} 条重点事件`,
+        exitCode: (code) => `退出码 ${code}`,
+        waitingTitle: '当前等待事项',
       },
       swimlanes: {
         aria: '模型接力泳道',

@@ -1603,3 +1603,22 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 变异抽检：`report.py`（门禁回执 `bool` 类型守卫旁路、200 条截断篡改）与 `web_server.py`（放行客户端 `event_id` 参数）三处变异均触发 `tests.test_briefing_api` 红灯（`exit=1`）。
   - 四道串行全量门禁：`git diff HEAD --stat -- src/vibebaton/schemas.py web/package-lock.json` 为空；`python -m unittest discover -s tests`（1,185 passed, 6 skipped）；`npm --prefix web test`（98 files / 1,205 passed）；`npm --prefix web run typecheck`（0 errors）；`npm --prefix web run build`（通过）。
   - 交付：回退标签 `pre-p6-m1-20261130` 指向 `2eddfda`；提交分支 `feat/p6-m1-server-briefing` 并快进更新本地 `main` 与 `dev`，暂不推送远端。
+
+
+<a id="20261130-p6-m2-briefing-view"></a>
+### [20261130-p6-m2-briefing-view] Phase 6 里程碑 2：Studio 隔夜晨报对话框、收件箱入口标记、`Ctrl+K` 命令与页面离开记录
+
+- **模型接力分工**：
+  - `L1 架构契约预检`：`claude_sub:claude-fable-5-2@medium`（核定 Phase 4 `Badge` 状态令牌白名单复用、单浮层协调、焦点回退链、`palette.test.ts` 21→22 静态清单窄改与 14 项测试矩阵）
+  - `L3 批量执行（先红单测）`：`dsh_opencode` 150 秒超时后自动回退 `agy_sub:gemini-4-hydrogen@high`（产出 `web/src/components/guided/OvernightBriefingDialog.test.ts` 共 13 项单测与挂载集成测试，确认初始红灯）
+  - `L2 核心执行`：`codex_sub:gpt-5.6-sol@max`（实现 `client.ts`、`OvernightBriefingDialog.tsx`、`BriefingRunBlock.tsx`、`OvernightBriefingDialog.css`、`DecisionInbox.{tsx,css}`、`palette/registry.ts`、`messages.ts` 与 `App.tsx`）
+  - `L1 里程碑独立盲审`：`claude_sub:claude-opus-5-5@medium`（只读盲审结论 **PASS**，0 阻塞项；采纳其非阻塞建议还原 `liveEvents.ts` 保持时间线零改动，并优化从收件箱打开晨报后按 `Escape` 将焦点归还收件箱触发按钮）
+  - `L0 核验与本地合入`：`gemini-4-carbon@medium`（移除 `App.tsx` 多余测试边界并补齐单测 `LabHost` 桩，执行 3 处关键不变量变异抽检与门禁后本地快进合入）
+- **改动要点与设计记录**：
+  - **离开记录与去重（`AC 1, 9`）**：`web/src/api/client.ts` 新增 `getBriefing`、`markBriefingSeen` 与 `recordBriefingLeave`（`POST /api/briefing/seen`，`keepalive: true` 且无请求体/无额外头，免预检存活过页面关闭）；`App.tsx` 仅在连接本机服务（`mode === 'local'`）时监听 `visibilitychange`（`hidden`）与 `pagehide`，每次隐藏周期锁存只发 1 次请求，回到可见时复位并刷新摘要。
+  - **「离开期间」对话框与运行块（`AC 3, 4, 6, 7, 9, 11, 12`）**：新增 `OvernightBriefingDialog.tsx`、`BriefingRunBlock.tsx` 与 `OvernightBriefingDialog.css`；原生 `<dialog>` 设 `data-term-skip="true"`（无 `Term`/`TermScope` 自动匹配、无 `data-confirm-open` 以保持 `Ctrl+K` 可用），接入 `useExclusiveOverlay('briefing')` 单浮层互斥，区分 `loading`、`no-cursor`、`empty`、`digest` 四态；逐块展示状态、13 项互斥计数（0 如实显示为 `0`，未知事件归于「其他事件 / Other events」）、时间序最多 20 条重要事件（超出写明真实总数）与收件箱待办；状态色全部复用 Phase 4 `<Badge>` 令牌（绿色仅限 `gate_passed > 0`，`COMPLETED` 无门禁回执零绿色，零费用字段，零运行控制或决策提交按钮）。
+  - **收件箱标记与 `Ctrl+K` 命令（`AC 9, 10, 13`）**：`DecisionInbox` 在 `has_attention` 为真时于按钮渲染带文字标记「离开期间 / Since you left」并在弹层提供入口；`palette/registry.ts` 新增 `nav.briefing`（离线自动隐藏，`palette/` 目录保持零网络与零存储调用，`palette.test.ts` 静态清单同步更新为 22 条）。
+- **验证与交付**：
+  - 变异抽检：`BriefingRunBlock.tsx`（`COMPLETED` 伪造 `passed` 绿色）、`App.tsx`（移除离开去重锁存）与 `OvernightBriefingDialog.tsx`（移除 `data-term-skip`）三处变异均被 `OvernightBriefingDialog.test.ts` 红灯拦截（`exit=1`）。
+  - 门禁：`git diff HEAD --stat -- src tests web/package-lock.json` 为空；`tests.test_briefing_api` + `tests.test_stdlib_only`（16 passed）；`npm --prefix web test`（99 files / 1,218 passed）；`npm --prefix web run typecheck`（0 errors）；`npm --prefix web run build`（通过）。
+  - 交付：回退标签 `pre-p6-m2-20261130` 指向 `35101bd`；提交分支 `feat/p6-m2-briefing-view` 并快进更新本地 `main` 与 `dev`，暂不推送远端。

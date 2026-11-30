@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useMemo, useReducer, useRef, useState } from 'react';
-import { BatonApiClient, type ApiMode, type InboxResponse } from './api/client';
+import { BatonApiClient, type ApiMode, type BriefingResponse, type InboxResponse } from './api/client';
 import { DecisionInbox, GlossaryDrawer, GuidedWorkbench } from './components/guided';
+import { OvernightBriefingDialog } from './components/guided/OvernightBriefingDialog';
 import { SettingsCentre } from './components/settings/SettingsCentre';
 import type { LineupDraft } from './components/guided/GuidedBrainstormStep';
 import { isDockMounted, openDockTab } from './components/guided/BottomDock';
@@ -48,6 +49,7 @@ function wasPausedByRejection(snapshot: LiveRunSnapshot | null): boolean {
   }
 }
 
+
 function AppContent() {
   const { locale, messages, setLocale } = useI18n();
   const { theme, setTheme, motionPreference, setMotionPreference, soundEnabled, setSoundEnabled, soundVolume } = useTheme();
@@ -86,6 +88,9 @@ function AppContent() {
   const [labLineup, setLabLineup] = useState<(LabLineupHandoff & { token: number }) | null>(null);
   const [inboxState, setInboxState] = useState<InboxResponse>({ window: 20, items: [] });
   const inboxRequests = useRef({ sent: 0, applied: 0 });
+  const [briefing, setBriefing] = useState<BriefingResponse | null>(null);
+  const [briefingOpen, setBriefingOpen] = useState(false);
+  const briefingRequests = useRef({ sent: 0, applied: 0 });
   const { toasts, push } = useToasts();
 
   useEffect(() => {
@@ -220,19 +225,80 @@ function AppContent() {
     }, () => {});
   });
 
+  const refreshBriefing = useEffectEvent(async () => {
+    const requests = briefingRequests.current;
+    const requestId = ++requests.sent;
+    try {
+      const response = await client.getBriefing();
+      if (requestId <= requests.applied) return;
+      requests.applied = requestId;
+      setBriefing(response);
+    } catch {
+      // Briefing availability must not interrupt the rest of the workbench.
+    }
+  });
+
   useEffect(() => {
-    if (mode === 'local') refreshInbox();
+    if (mode === 'local') {
+      refreshInbox();
+      void refreshBriefing();
+    }
   }, [mode, recentRuns, liveRunStatus, lastLiveEventId]);
 
   useEffect(() => {
     if (mode !== 'local') return;
-    const requests = inboxRequests.current;
-    const timer = window.setInterval(() => refreshInbox(), 5000);
+    const inboxSequence = inboxRequests.current;
+    const briefingSequence = briefingRequests.current;
+    const timer = window.setInterval(() => {
+      refreshInbox();
+      void refreshBriefing();
+    }, 5000);
     return () => {
       window.clearInterval(timer);
-      requests.applied = requests.sent;
+      inboxSequence.applied = inboxSequence.sent;
+      briefingSequence.applied = briefingSequence.sent;
     };
   }, [mode]);
+
+  useEffect(() => {
+    if (mode !== 'local') return;
+    let sent = false;
+    const leave = () => {
+      if (sent) return;
+      sent = true;
+      client.recordBriefingLeave();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        leave();
+      } else {
+        sent = false;
+        void refreshBriefing();
+      }
+    };
+    document.addEventListener?.('visibilitychange', onVisibility);
+    window.addEventListener?.('pagehide', leave);
+    return () => {
+      document.removeEventListener?.('visibilitychange', onVisibility);
+      window.removeEventListener?.('pagehide', leave);
+    };
+  }, [client, mode]);
+
+  function openBriefing() {
+    closeTermLensPopover();
+    setBriefingOpen(true);
+    void refreshBriefing();
+  }
+
+  async function markBriefingRead(runId?: string) {
+    try {
+      if (runId === undefined) await client.markBriefingSeen();
+      else await client.markBriefingSeen(runId);
+      await refreshBriefing();
+    } catch (error) {
+      push(errorMessage(error), 'err');
+    }
+  }
 
   const announceAttention = useEffectEvent((episode: string) => {
     if (!visibleAttentionAlert || !shouldAnnounceAttentionEpisode(episode, announcedFingerprints.current, initialSnapshotHydratedRef.current)) {
@@ -339,6 +405,7 @@ function AppContent() {
       openDockTab(tab);
     },
     openGlossary,
+    openBriefing,
     setTermLens: setTermLensOn,
     setTheme: (next) => setTheme(next),
     setLocale,
@@ -355,6 +422,7 @@ function AppContent() {
               graphName={effectiveRoute.view === 'run' ? effectiveRoute.runId : messages.guided.steps[0].title}
               inbox={mode === 'local' ? (
                 <DecisionInbox locale={locale} items={inboxState.items} window={inboxState.window}
+                  briefing={{ attention: briefing?.has_attention ?? false, onOpen: openBriefing }}
                   onOpen={(item) => navigate({ view: 'run', runId: item.run_id, stage: item.target.stage })} />
               ) : undefined}
               onOpenSettings={() => openSettings('preferences')} onOpenLab={() => navigate({ view: 'lab' })}
@@ -423,6 +491,23 @@ function AppContent() {
         resetSession={hasOpenedGuided ? () => resetActionRef.current?.() ?? Promise.resolve(false) : undefined} />}
       <GlossaryDrawer open={glossaryState.open} initialTermId={glossaryState.termId}
         onClose={() => setGlossaryState({ open: false })} locale={locale} />
+      {mode === 'local' && (
+        <OvernightBriefingDialog
+          open={briefingOpen}
+          locale={locale}
+          briefing={briefing}
+          onClose={() => setBriefingOpen(false)}
+          onOpenRun={(nextRunId, stage) => {
+            setBriefingOpen(false);
+            navigate({ view: 'run', runId: nextRunId, stage });
+          }}
+          onOpenItem={(item) => {
+            setBriefingOpen(false);
+            navigate({ view: 'run', runId: item.run_id, stage: item.target.stage });
+          }}
+          onMarkRead={markBriefingRead}
+        />
+      )}
       <CommandPalette open={paletteOpen} commands={commands} locale={locale} exclusive={route.view !== 'settings'}
         onOpenTerm={openGlossary} onClose={() => setPaletteOpen(false)} />
       <ToastHost toasts={toasts} />

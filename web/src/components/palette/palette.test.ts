@@ -68,6 +68,7 @@ const EXPECTED_COMMAND_IDS = [
   'dock.gates',
   'dock.relay',
   'nav.glossary',
+  'nav.briefing',
   'switch.termLens',
   'switch.theme',
   'switch.language',
@@ -85,6 +86,7 @@ function makeHandlers(): PaletteHandlers {
     openSettings: vi.fn(),
     openDockTab: vi.fn(),
     openGlossary: vi.fn(),
+    openBriefing: vi.fn(),
     setTermLens: vi.fn(),
     setTheme: vi.fn(),
     setLocale: vi.fn(),
@@ -173,13 +175,13 @@ function clickElement(target: TestElement) {
 }
 
 describe('1. Command inventory & bilingual labels', () => {
-  test('declares all 21 unique static commands in fixed order with valid groups and bilingual labels', () => {
+  test('declares all 22 unique static commands in fixed order with valid groups and bilingual labels', () => {
     expect(PALETTE_GROUP_ORDER).toEqual(['inbox', 'navigation', 'switches', 'runs', 'terms']);
-    expect(PALETTE_COMMAND_DEFS).toHaveLength(21);
+    expect(PALETTE_COMMAND_DEFS).toHaveLength(22);
 
     const ids = PALETTE_COMMAND_DEFS.map((def) => def.id);
     expect(ids).toEqual([...EXPECTED_COMMAND_IDS]);
-    expect(new Set(ids).size).toBe(21);
+    expect(new Set(ids).size).toBe(22);
 
     const enCommands = (MESSAGES.en as unknown as { palette: { commands: Record<string, string> } }).palette.commands;
     const zhCommands = (MESSAGES.zh as unknown as { palette: { commands: Record<string, string> } }).palette.commands;
