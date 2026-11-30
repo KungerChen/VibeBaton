@@ -585,7 +585,7 @@ def _record_briefing_seen(
                 if candidate_id != run_id and candidate["event_id"] > prev["event_id"]
             ]
             remaining_runs.sort(
-                key=lambda item: (item[1]["event_id"] > prev["event_id"], item[1]["at"]),
+                key=lambda item: item[1]["at"],
                 reverse=True,
             )
             for candidate_id, candidate in remaining_runs[: _MAX_BRIEFING_RUNS - 1]:
@@ -2544,12 +2544,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._send_run_not_found(run_id)
             return
 
-        with store._connect() as conn:
-            newest_id = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0])
+        cursor_path = _briefing_cursors_path(self.server.credentials_path)
+        workspace = str(repo_path.resolve())
+        prev_ws = _read_briefing_cursors(cursor_path).get(workspace)
+        after_id = prev_ws["event_id"] if prev_ws else 0
+        tail_events = store.get_events_after(after_id)
+        newest_id = int(tail_events[-1]["id"]) if tail_events else after_id
         try:
             entry = _record_briefing_seen(
-                _briefing_cursors_path(self.server.credentials_path),
-                str(repo_path.resolve()),
+                cursor_path,
+                workspace,
                 newest_id,
                 time.time(),
                 run_id=run_id,

@@ -858,6 +858,11 @@ def derive_briefing(
                 counts["other"] += 1
 
             if notable_type is not None:
+                actor_str = str(event.get("actor") or "")
+                is_model_authored = (
+                    notable_type == "milestone_rejected"
+                    or actor_str not in ("engine", "human", "")
+                )
                 all_notables.append(
                     {
                         "event_id": int(event["id"]),
@@ -866,7 +871,7 @@ def derive_briefing(
                         "created_at": float(event["created_at"]),
                         "milestone_id": event.get("milestone_id"),
                         "task_id": event.get("task_id"),
-                        "message": str(event.get("message") or ""),
+                        "message": "" if is_model_authored else str(event.get("message") or ""),
                         "exit_code": notable_exit_code,
                     }
                 )

@@ -1622,3 +1622,34 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 变异抽检：`BriefingRunBlock.tsx`（`COMPLETED` 伪造 `passed` 绿色）、`App.tsx`（移除离开去重锁存）与 `OvernightBriefingDialog.tsx`（移除 `data-term-skip`）三处变异均被 `OvernightBriefingDialog.test.ts` 红灯拦截（`exit=1`）。
   - 门禁：`git diff HEAD --stat -- src tests web/package-lock.json` 为空；`tests.test_briefing_api` + `tests.test_stdlib_only`（16 passed）；`npm --prefix web test`（99 files / 1,218 passed）；`npm --prefix web run typecheck`（0 errors）；`npm --prefix web run build`（通过）。
   - 交付：回退标签 `pre-p6-m2-20261130` 指向 `35101bd`；提交分支 `feat/p6-m2-briefing-view` 并快进更新本地 `main` 与 `dev`，暂不推送远端。
+
+
+<a id="20261130-p6-m3-walkthroughs-and-docs"></a>
+### [20261130-p6-m3-walkthroughs-and-docs] Phase 6 里程碑 3 与整期收尾：真浏览器放行走查、无模型文本加固、双语文档与假设 6 落账
+
+- **模型接力分工**：
+  - `L0 总控、真服务/真守护进程/无头 Chrome 走查与全量门禁`：`gemini-4-carbon@medium`（搭建隔离临时仓库与独立用户态目录，驱动真实 `VibeBatonWebServer` + 独立守护进程跑出 244 条事件并与 SQLite 直接对账，执行纯键盘零点击及 `375px` 触屏双语浅深色走查，修复走查与终审发现的细节，更新双语 README、教程及方案书假设 6）
+  - `L1 终审独立盲审`：`claude_sub:claude-opus-5-5@medium` 两轮全量只读盲审（首轮指出 `milestone_rejected` 事件 `message` 含评审模型 `verdict.summary` 原文、`web_server.py` 存在 `db.py` 之外的 `MAX(id)` SQL 以及尚未追加 M3 日志；已全部修复后送复审确认 **PASS**，0 阻塞项）
+- **走查与盲审发现及修复记录**：
+  - **严格剔除模型生成文本（`AC 12`）**：`derive_briefing` 对 `milestone_rejected` 及非 `engine`/`human` 角色写入的重点事件统一清空 `message`（仅保留类型标签、时间、里程碑/任务 ID 与退出码），`BriefingRunBlock.tsx` 在空 `message` 时不渲染占位文案，确保晨报摘要零模型生成语句；并在 `tests/test_briefing_api.py` 补齐断言。
+  - **收口唯一事件查询辅助（`Constraints`）**：移除 `web_server.py` `_post_briefing_seen` 中的内联 `SELECT COALESCE(MAX(id), 0)`，统一复用 `db.py` 唯一只读辅助方法 `store.get_events_after(after_id)` 获取最新事件 ID，并清理单运行排序中的冗余布尔元组项。
+  - **中文事件原文与待终审摘要展示打磨（`AC 14`）**：首轮走查截图目视发现中文界面下英文门禁回执原文被占位词折叠、待终审等待项摘要未走本地化；已在 `BriefingRunBlock.tsx` 直接展示非模型回执详情并接入既有的 `localizeFinalGateSummary`。
+  - **文档与方案书假设 6 同步（Milestone 3）**：同步更新 `README.md`、`README.zh-CN.md`（含 `GET /api/briefing`、`POST /api/briefing/seen` 说明及实测徽章 `2,403` = `1,218 UI + 1,185 Py`）、`docs/TUTORIAL.md` 与 `docs/STUDIO_MASTER_PLAN.md` 第 12.3 节假设 6 核实结论。
+- **Phase 6 全部 16 条验收标准（`AC 1–16`）逐条证据**：
+  1. **`AC 1`（隐藏/关闭页面记录游标，重开展示起算日期时间）**：`App.tsx`、`client.ts` + `OvernightBriefingDialog.test.ts`（`visibilitychange(hidden)` 与 `pagehide` 去重断言）+ 无头 Chrome `m3_walkthrough.mjs`（实测关闭标签页触发 `keepalive` `POST /api/briefing/seen` 落盘 `briefing_cursors.json`，重开显示本地化起算日期时间）。
+  2. **`AC 2`（超 200 条事件精确计数与首尾时间对账）**：`tests/test_briefing_api.py`（>265 条事件 13 组全量对账）+ `run_m3_walkthrough.py`（真实守护进程 28 任务跑出 244 条事件，总数、关键分组及首尾 ID/时间与 SQLite 直接查询一致）。
+  3. **`AC 3`（13 个互斥分组覆盖全部事件，未知类型计入「其他事件」）**：`report.py` 单一 `if/elif/else` 链 + `tests/test_briefing_api.py`（`sum(counts) == event_count`，未知类型、畸形回执等归入 `other`）。
+  4. **`AC 4`（重点事件时间序最多 20 条、写出真实总数且均存在于库中）**：`tests/test_briefing_api.py`（25 条截取前 20 条、`notable_total == 25`）+ `OvernightBriefingDialog.test.ts` + `run_m3_walkthrough.py` SQLite ID 核验。
+  5. **`AC 5`（同收件箱窗口、仅含游标后有事件的运行、等待项与收件箱一致）**：`report.py` + `tests/test_briefing_api.py` + `OvernightBriefingDialog.test.ts` 路由一致性断言。
+  6. **`AC 6`（无游标与缺失/损坏游标文件诚实提示且零报错）**：`tests/test_briefing_api.py` + `OvernightBriefingDialog.test.ts` + `01-no-cursor-dark-en.png`。
+  7. **`AC 7`（单运行已读保留其余、全部已读清空摘要、游标永不回退）**：`web_server.py` + `tests/test_briefing_api.py` + `04-kb-after-single-mark-light-zh.png`、`09-touch-375-empty-after-mark-all-light-en.png`。
+  8. **`AC 8`（零事件/运行改动，游标文件与 `dismissed_alerts.json` 同目录且仅含四类字段）**：`tests/test_briefing_api.py` 键纯度与目录/数据库零副作用断言 + `run_m3_walkthrough.py` 实测。
+  9. **`AC 9`（仅从收件箱和 `Ctrl+K` 打开、从不自启、单浮层互斥、无服务端无入口）**：`App.tsx`、`OvernightBriefingDialog.tsx`、`palette/registry.ts` + `OvernightBriefingDialog.test.ts` + 键盘走查 Settings → `Ctrl+K` → `nav.briefing` 互斥实测。
+  10. **`AC 10`（收件箱按钮仅在有重点事件或等待项时显示带文字标记）**：`DecisionInbox.tsx` + `OvernightBriefingDialog.test.ts` + 真浏览器走查。
+  11. **`AC 11`（失败/等待优先排序、路由规则一致、仅 `exit_code === 0` 门禁回执亮绿、零费用显示）**：`report.py`、`BriefingRunBlock.tsx` + `OvernightBriefingDialog.test.ts` + `02-kb-digest-over200-dark-en.png`、`03-kb-digest-light-zh.png`。
+  12. **`AC 12`（零改动运行的控件、零模型生成文本）**：`report.py` 模型角色 `message` 剥离 + `OvernightBriefingDialog.test.ts` 静态源码扫描守卫。
+  13. **`AC 13`（收件箱、时间线 200 条窗口、命令面板、术语透镜与设置中心保持原行为，全部清单扫描测试通过）**：`liveRunPanelInventory.test.ts`、`movedControlsInventory.test.ts`、`oldShellRemoval.test.ts`、`guidedLoop.test.ts`、`termLens.test.ts`、`palette.test.ts`、`tokensContract.test.ts` 全绿。
+  14. **`AC 14`（纯键盘与 `375px` 触屏在双主题双语下完成打开、阅读、跳转等待项与标已读，零页面横向滚动）**：9 张实测截图存于 `D:\Projects\VibeBaton-evidence\phase6\m3\01..09-*.png`，全程断言 `scrollWidth <= innerWidth` 且控制台 0 报错（注：关闭页面记录离开在 Chromium 下实测通过，未另测桌面壳或其他浏览器内核）。
+  15. **`AC 15`（`schemas.py`、SQLite 表结构与 `web/package-lock.json` 零改动）**：`git diff pre-p6-m1-20261130 --stat -- src/vibebaton/schemas.py web/package-lock.json` 为空，`tests/test_briefing_api.py` 表结构快照一致。
+  16. **`AC 16`（四道门禁全绿）**：Python 全量 `1,185 passed, 6 skipped`；Vitest `99 files / 1,218 passed`；`tsc --noEmit` 0 错误；`vite build` 通过。
+- **交付状态**：回退标签 `pre-p6-m3-20261130` 指向 `95db2a2`；提交分支 `feat/p6-m3-walkthroughs-and-docs` 并快进更新本地 `main` 与 `dev`，未推送远端 `origin`（待用户终验确认）。

@@ -445,7 +445,8 @@ class TestDeriveBriefing(unittest.TestCase):
             self.assertEqual(item["created_at"], float(db_row["created_at"]))
             self.assertEqual(item["milestone_id"], db_row["milestone_id"])
             self.assertEqual(item["task_id"], db_row["task_id"])
-            self.assertEqual(item["message"], db_row["message"])
+            expected_msg = "" if item["type"] == "milestone_rejected" else db_row["message"]
+            self.assertEqual(item["message"], expected_msg)
             if item["type"] == "gate_failed":
                 self.assertEqual(item["kind"], "gate_receipt")
                 self.assertIs(type(item["exit_code"]), int)
@@ -465,8 +466,21 @@ class TestDeriveBriefing(unittest.TestCase):
             payload={"category": "failed"},
         )
         small_store.log_event("run-notable-types", "run_paused", message="rp")
-        small_store.log_event("run-notable-types", "milestone_rejected", milestone_id="M1", message="mr")
-        small_store.log_event("run-notable-types", "task_failed", milestone_id="M1", task_id="T1", message="tf")
+        small_store.log_event(
+            "run-notable-types",
+            "milestone_rejected",
+            actor="milestone_reviewer:claude-opus-5-5",
+            milestone_id="M1",
+            message="Model-written review summary that must never appear in briefing",
+        )
+        small_store.log_event(
+            "run-notable-types",
+            "task_failed",
+            actor="critical_executor:gpt-5.6-sol",
+            milestone_id="M1",
+            task_id="T1",
+            message="Model-written executor note that must never appear in briefing",
+        )
         small_store.log_event("run-notable-types", "manual_escalation", milestone_id="M1", task_id="T1", message="me")
         small_store.log_event(
             "run-notable-types",
@@ -479,15 +493,15 @@ class TestDeriveBriefing(unittest.TestCase):
         small_res = _derive_briefing(small_store, {"event_id": small_cursor, "at": 100.0})
         small_notable = small_res["runs"][0]["notable"]
         self.assertEqual(
-            [(item["type"], item["kind"], item["exit_code"]) for item in small_notable],
+            [(item["type"], item["kind"], item["exit_code"], item["message"]) for item in small_notable],
             [
-                ("run_completed", "final_gate_approved", None),
-                ("run_failed", "human_attention_required", None),
-                ("run_paused", "run_paused", None),
-                ("milestone_rejected", "milestone_rejected", None),
-                ("task_failed", "task_failed", None),
-                ("task_escalated", "manual_escalation", None),
-                ("gate_failed", "gate_receipt", 2),
+                ("run_completed", "final_gate_approved", None, "fg"),
+                ("run_failed", "human_attention_required", None, "att-fail"),
+                ("run_paused", "run_paused", None, "rp"),
+                ("milestone_rejected", "milestone_rejected", None, ""),
+                ("task_failed", "task_failed", None, ""),
+                ("task_escalated", "manual_escalation", None, "me"),
+                ("gate_failed", "gate_receipt", 2, "gf"),
             ],
         )
 

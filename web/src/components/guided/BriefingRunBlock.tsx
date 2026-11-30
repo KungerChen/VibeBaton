@@ -3,7 +3,11 @@ import type {
   BriefingRunDigest,
   InboxItem,
 } from '../../api/client';
-import { formatLiveEventMessage, translateEventKind } from '../../i18n/liveEvents';
+import {
+  formatLiveEventMessage,
+  localizeFinalGateSummary,
+  translateEventKind,
+} from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -127,7 +131,16 @@ export function BriefingRunBlock({
                 event.type === 'gate_failed' ? 'gate_receipt' : event.type,
                 locale,
               );
-              const message = formatLiveEventMessage(event.kind, event.message, locale).summary;
+              const rawTrimmed = event.message.trim();
+              let message = '';
+              if (rawTrimmed) {
+                const formatted = formatLiveEventMessage(event.kind, rawTrimmed, locale);
+                message = formatted.rawDetail
+                  ? (formatted.summary === '事件详情（英文原文）' || formatted.summary === 'Original non-English note recorded'
+                    ? formatted.rawDetail
+                    : `${formatted.summary} · ${formatted.rawDetail}`)
+                  : formatted.summary;
+              }
               return (
                 <li className="overnight-briefing__notable" key={event.event_id}>
                   <div className="overnight-briefing__notable-heading">
@@ -145,7 +158,7 @@ export function BriefingRunBlock({
                       {event.task_id && <code>{event.task_id}</code>}
                     </div>
                   )}
-                  <p className="overnight-briefing__message">{message}</p>
+                  {message && <p className="overnight-briefing__message">{message}</p>}
                 </li>
               );
             })}
@@ -183,7 +196,9 @@ export function BriefingRunBlock({
                     <Badge variant={waitingBadgeVariant(item)}>{inboxCopy.kinds[item.kind]}</Badge>
                     <span>{target}</span>
                   </span>
-                  <span className="overnight-briefing__waiting-message">{item.message}</span>
+                  <span className="overnight-briefing__waiting-message">
+                    {localizeFinalGateSummary(item.message, locale)}
+                  </span>
                 </Button>
               );
             })}
