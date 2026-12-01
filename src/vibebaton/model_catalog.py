@@ -982,6 +982,8 @@ def recommend_role_assignment(
     role_name: str,
     ready_providers: Sequence[str],
     models: Sequence[ModelCatalogEntry] = BUNDLED_MODELS,
+    *,
+    tier: RoleTier | None = None,
 ) -> dict[str, str] | None:
     """Pick the top-ranked {provider, model, effort} for ``role_name`` filtered to ``ready_providers``.
 
@@ -993,7 +995,7 @@ def recommend_role_assignment(
     if not ready_list:
         return None
     ready_set = set(ready_list)
-    tier = ROLE_TIERS.get(role_name, "L2")
+    tier = tier or ROLE_TIERS.get(role_name, "L2")
     models = ensure_resolved(models)
 
     for rec in TIER_RECOMMENDATIONS[tier]:

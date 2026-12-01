@@ -243,7 +243,8 @@
   margin: 0;
 }
 
-.node-detail-drawer__error-text {
+.node-detail-drawer__error-text,
+.node-detail-drawer__raw-text {
   max-height: 7rem;
   margin: 0;
   padding: 0.5rem;
@@ -264,6 +265,17 @@
   padding: 0;
   list-style: none;
   font-size: var(--fs-meta);
+  overflow-wrap: anywhere;
+}
+
+.node-detail-drawer__raw summary {
+  width: fit-content;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.node-detail-drawer__raw-text {
+  margin-block-start: 0.25rem;
 }
 
 .node-detail-drawer__loading {

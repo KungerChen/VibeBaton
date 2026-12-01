@@ -273,6 +273,18 @@ describe('task cost that may not have been reported', () => {
 });
 
 describe('NodeDetailDrawer', () => {
+  test('keeps the original event message available inside the Chinese audit list', async () => {
+    const original = 'Allocated a model for the selected task.\nProvider details follow.';
+    const { container } = await renderDrawer({ inline: true, locale: 'zh', fetcher: vi.fn().mockResolvedValue(detail),
+      audit: { task: null, events: [{ id: 7, kind: 'task_allocated', message: original }] } });
+    const events = container.findByAttr('data-field', 'task-events');
+    expect(events?.text).toContain('已为任务分配模型');
+    expect(events?.text).not.toContain('事件详情（英文原文）');
+    const raw = events?.find('details', (node) => node.className === 'node-detail-drawer__raw');
+    expect(raw?.find('summary')?.text).toBe(MESSAGES.zh.inspector.originalNote);
+    expect(raw?.find('pre')?.text).toBe(original);
+  });
+
   test('renders the loading state while the task is being fetched', () => {
     const html = renderToStaticMarkup(createElement(NodeDetailDrawer, {
       runId: RUN_ID,

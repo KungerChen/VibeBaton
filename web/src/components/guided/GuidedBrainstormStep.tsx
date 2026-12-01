@@ -1,7 +1,7 @@
 import { Term } from '../term/Term';
 import { deviceReducesMotion } from '../../lib/motion';
 import './GuidedBrainstormStep.css';
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
   ApiError,
   BatonApiClient,
@@ -592,6 +592,11 @@ export function brainstormRequestContext(
   };
 }
 
+function withWorkflowLineup(base: RecommendedLineup, selection: WorkflowLineup, ready: boolean): RecommendedLineup {
+  return { ...base, ready, roles: { ...selection.roles }, model_overrides: { ...selection.model_overrides },
+    customized: selection.customized, budget: selection.budget };
+}
+
 /** The recommendation has already revalidated and, where needed, repaired the previous team. */
 export function initialWorkflow(
   recommendation: WorkflowRecommendation,
@@ -600,9 +605,7 @@ export function initialWorkflow(
 ): { lineup: RecommendedLineup; mode: WorkflowMode; previousSize: ProjectSize | null; showSwitch: boolean } {
   const previous = session?.active_run_id ? session.workflow.lineup : null;
   const chosen = recommendation.lineup;
-  const lineup = chosen
-    ? { ...fallback, ready: true, roles: { ...chosen.roles }, model_overrides: { ...chosen.model_overrides } }
-    : { ...fallback, ready: false };
+  const lineup = chosen ? withWorkflowLineup(fallback, chosen, true) : { ...fallback, ready: false };
   let mode = previous && session?.workflow.mode ? session.workflow.mode : recommendation.mode;
   if (mode === 'panel' && panelFailureCode(recommendation)) mode = 'overnight';
   const previousSize = previous?.size ?? null;
@@ -715,6 +718,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const [pasted, setPasted] = useState<{ text: string; recommendation: WorkflowRecommendation } | null>(null);
   const [recommendError, setRecommendError] = useState<string | null>(null);
   const [recommendAttempt, setRecommendAttempt] = useState(0);
+  const [recommendedDefaultsVersion, setRecommendedDefaultsVersion] = useState(defaultsVersion);
   const [leanFlow, setLeanFlow] = useState(true);
   const [confirmationState, setConfirmationState] = useState<{ rfc: string; open: boolean } | null>(null);
   const [budget, setBudget] = useState<BudgetProfile | 'unavailable' | null>(null);
@@ -799,7 +803,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
       setShowSwitch(!inherited && previous.showSwitch);
       const stored = session.workflow.lineup;
       setSelectedLineup(Object.keys(stored.roles).length
-        ? { ...lineup, ready: inherited || !!restored.recommendation.lineup, roles: stored.roles, model_overrides: stored.model_overrides }
+        ? withWorkflowLineup(lineup, stored, inherited || !!restored.recommendation.lineup)
         : previous.lineup);
       setMode(!inherited && panelFailureCode(restored.recommendation) && session.workflow.mode === 'panel'
         ? 'overnight' : session.workflow.mode ?? previous.mode);
@@ -810,7 +814,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     } else if (draft.guided_entry === 'paste' && Object.keys(session.workflow.lineup.roles).length) {
       // A pasted draft keeps its team and mode; its recommendation is fetched again and decides readiness.
       const stored = session.workflow.lineup;
-      setSelectedLineup({ ...lineup, ready: false, roles: stored.roles, model_overrides: stored.model_overrides });
+      setSelectedLineup(withWorkflowLineup(lineup, stored, false));
       setMode(session.workflow.mode ?? 'overnight');
       setPreset(session.workflow.preset);
       initializedSelection.current = !needsRevision;
@@ -869,6 +873,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const chosen: WorkflowLineup = {
     roles: { ...selectedLineup.roles }, model_overrides: { ...(selectedLineup.model_overrides ?? {}) },
     ...(activeRecommendation?.size ? { size: activeRecommendation.size } : {}),
+    ...(selectedLineup.customized !== undefined ? { customized: selectedLineup.customized } : {}),
+    ...(selectedLineup.budget ? { budget: selectedLineup.budget } : {}),
   };
   // The launch sends exactly this request (or the saved pending one), and the card and its confirmation show it.
   const markdown = pendingLaunch?.rfc_markdown ?? (pasting ? rfc.markdown : turn?.rfc_markdown ?? '');
@@ -913,16 +919,26 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const request = pendingLaunch ?? launchRequest(markdown, chosen, mode, preset,
     leanFlow, activeRecommendation, panelistsForRun, bindings);
   const flow = revisionLaunch ? 'inherited' : requestFlow(request, activeRecommendation);
+  // A saved tagged lineup can also become stale while the blueprint is unmounted.
+  const budgetChanged = selectedLineup.ready && !selectedLineup.customized && selectedLineup.budget
+    && budget && budget !== 'unavailable' && selectedLineup.budget !== budget;
+  const refreshNeeded = !revisionLaunch && !pendingLaunch && (defaultsVersion !== recommendedDefaultsVersion || budgetChanged);
+  const pastedRfc = pasting && rfc.readiness ? rfc.markdown : null;
+  const chatRfc = !pasting && !revisionPending && turn?.rfc_markdown.trim() ? turn.rfc_markdown : null;
+  const refreshFor = refreshNeeded ? pastedRfc ?? chatRfc : null;
+  const refreshSize = refreshFor && !pasting ? turn?.guide?.size ?? undefined : undefined;
   const launchable = (pasting
     ? !!rfc.markdown.trim() && !!rfc.readiness && pastedCurrent
     : canLaunch(card) && !!recommendation && !typing && !revisionPending && !retryError && !replanLaunchBlocked)
     && selectedLineup.ready && !busy && sessionReady && flow !== null && !launchBlock
+    && (!refreshFor || selectedLineup.customized === true)
     && !(request.panelists && panelistsShareOneModel(request.panelists));
   // The fast lane asks for a recommendation once its text is checked; a chat recommendation saved before
   // flows were reported is asked for again, so a flow on the card is never a guess.
-  const recommendFor = pasting ? (rfc.readiness ? rfc.markdown : null)
-    : !revisionLaunch && recommendation && isStaleRecommendation(recommendation) ? turn?.rfc_markdown ?? null : null;
-  const recommending = !recommendError && (pasting ? !!rfc.markdown.trim() && !pastedCurrent : recommendFor !== null);
+  const recommendFor = refreshFor ?? (pasting ? pastedRfc
+    : !revisionLaunch && recommendation && isStaleRecommendation(recommendation) ? chatRfc : null);
+  const recommending = !recommendError && (refreshFor !== null
+    || (pasting ? !!rfc.markdown.trim() && !pastedCurrent : recommendFor !== null));
   const skip = pasting && rfc.readiness ? decideRfcSkip(rfc.readiness) : null;
   const savedRows = pendingLaunch?.criterion_bindings ?? [];
   const confirmationBindings: LaunchBindings = pendingLaunch
@@ -948,24 +964,35 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
       ? skip.missingSections.map((section) => translateRfcSection(section, locale, MESSAGES[locale].wizard)) : [],
   }) : null;
 
+  const receiveRecommendation = useEffectEvent((text: string, next: WorkflowRecommendation, refresh: boolean) => {
+    if (pasting) {
+      // A reopened pasted draft has a saved team before it has a fresh recommendation.
+      adoptPasted(text, next, refresh || (next.lineup?.budget !== undefined && next.lineup.budget !== selectedLineup.budget));
+    } else if (refresh) {
+      setRecommendation(next);
+      adoptRecommendation(next, true);
+    } else {
+      setRecommendation((current) => refreshedRecommendation(current, next));
+      // A restored blueprint can learn here that its panel is unavailable.
+      if (next.panel_blocked && PANEL_FAILURE_CODES.has(next.panel_blocked)) {
+        setPanelError(m3.recommendation.reasons[next.panel_blocked as keyof typeof m3.recommendation.reasons]);
+        setMode((current) => (current === 'panel' ? 'overnight' : current));
+      }
+    }
+  });
+
   useEffect(() => {
-    if (recommendFor === null || (pasting && pasted?.text === recommendFor)) return undefined;
+    if (!sessionReady || recommendFor === null || (!refreshFor && pasting && pastedCurrent)) return undefined;
     let active = true;
     setRecommendError(null);
-    void services.recommendBlueprint(recommendFor).then(({ recommendation: next }) => {
+    const pending = refreshSize ? services.recommendBlueprint(recommendFor, refreshSize) : services.recommendBlueprint(recommendFor);
+    void pending.then(({ recommendation: next }) => {
       if (!active) return;
-      if (pasting) adoptPasted(recommendFor, next);
-      else {
-        setRecommendation((current) => refreshedRecommendation(current, next));
-        // A blueprint saved earlier learns here that no panel can be formed: switch it off and say why.
-        if (next.panel_blocked && PANEL_FAILURE_CODES.has(next.panel_blocked)) {
-          setPanelError(m3.recommendation.reasons[next.panel_blocked as keyof typeof m3.recommendation.reasons]);
-          setMode((current) => (current === 'panel' ? 'overnight' : current));
-        }
-      }
+      receiveRecommendation(recommendFor, next, refreshFor !== null);
+      if (refreshFor !== null) setRecommendedDefaultsVersion(defaultsVersion);
     }, (failure: unknown) => { if (active) setRecommendError(localizeGuidedError(failure, locale)); });
     return () => { active = false; };
-  }, [recommendFor, pasting, recommendAttempt]);
+  }, [recommendFor, pasting, pastedCurrent, recommendAttempt, refreshFor, refreshSize, defaultsVersion, sessionReady, services]);
 
   const lastIndex = messages.length - 1;
   const question = !typing && !busy && messages[lastIndex]?.role === 'assistant' ? turn?.guide?.question ?? '' : '';
@@ -1016,8 +1043,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
       : null);
   }
 
-  /** The first recommendation (chat or pasted) sets the team and mode; later ones only drop an unavailable panel. */
-  function adoptRecommendation(next: WorkflowRecommendation) {
+  /** The first recommendation sets the team and mode; defaults refreshes update automatic teams. */
+  function adoptRecommendation(next: WorkflowRecommendation, refreshAutomatic = false) {
     const code = panelFailureCode(next);
     setPanelError(code ? m3.recommendation.reasons[code as keyof typeof m3.recommendation.reasons] : null);
     if (appliedLabTokenRef.current !== null) {
@@ -1026,9 +1053,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     }
     if (!initializedSelection.current) {
       const initial = initialWorkflow(next, session, lineup);
-      const inherited = allowReplanLaunch && hasReplanParent(session) && session
-        ? { ...lineup, ready: true, roles: { ...session.workflow.lineup.roles },
-          model_overrides: { ...session.workflow.lineup.model_overrides } } : null;
+      const inherited = revisionLaunch && session ? withWorkflowLineup(lineup, session.workflow.lineup, true) : null;
       setSelectedLineup(inherited ?? initial.lineup);
       setMode(inherited ? session!.workflow.mode ?? 'overnight' : initial.mode);
       const initialPreset = inherited ? session!.workflow.preset : session?.active_run_id && session.workflow.mode === initial.mode
@@ -1037,19 +1062,30 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
       setPreviousSize(initial.previousSize);
       setShowSwitch(!inherited && initial.showSwitch);
       initializedSelection.current = true;
-      if (!inherited) saveWorkflow(initial.lineup, initial.mode, initialPreset);
-    } else if (code && mode === 'panel' && !(allowReplanLaunch && hasReplanParent(session))) {
-      setMode('overnight');
-      saveWorkflow(selectedLineup, 'overnight', next.preset);
-      setPreset(next.preset);
+      if (!inherited) saveWorkflow(initial.lineup, initial.mode, initialPreset, next.size ?? undefined);
+    } else {
+      const panelUnavailable = !!code && mode === 'panel' && !revisionLaunch;
+      const refreshTeam = refreshAutomatic && !selectedLineup.customized;
+      const nextLineup = refreshTeam
+        ? next.lineup ? withWorkflowLineup(lineup, next.lineup, true) : { ...selectedLineup, ready: false }
+        : selectedLineup;
+      if (refreshTeam) setSelectedLineup(nextLineup);
+      if (panelUnavailable) {
+        setMode('overnight');
+        setPreset(next.preset);
+      }
+      if (panelUnavailable || (refreshTeam && next.lineup)) {
+        saveWorkflow(nextLineup, panelUnavailable ? 'overnight' : mode, panelUnavailable ? next.preset : preset,
+          refreshTeam ? next.size ?? undefined : undefined);
+      }
     }
     if (previousSize && next.size_changed === true && !(allowReplanLaunch && hasReplanParent(session))) setShowSwitch(true);
   }
 
   /** A pasted RFC's recommendation also decides whether its team is ready, every time the text changes. */
-  function adoptPasted(text: string, next: WorkflowRecommendation) {
+  function adoptPasted(text: string, next: WorkflowRecommendation, refreshAutomatic = false) {
     setPasted({ text, recommendation: next });
-    adoptRecommendation(next);
+    adoptRecommendation(next, refreshAutomatic);
     setSelectedLineup((current) => ({ ...current, ready: !!next.lineup }));
   }
 
@@ -1092,7 +1128,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
         roles: replacementMap(current.roles, nextLineup.roles),
         model_overrides: replacementMap(current.model_overrides, nextLineup.model_overrides ?? {}),
         ...(size ? { size } : {}),
-        ...(nextLineup.customized ? { customized: true } : {}),
+        ...(nextLineup.customized !== undefined || current.customized === true
+          ? { customized: nextLineup.customized === true } : {}),
+        ...(nextLineup.budget ? { budget: nextLineup.budget } : {}),
       },
     } });
     void guidedSession.flush().catch(() => {});
@@ -1262,15 +1300,20 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
         guidedSession.save({ workflow: { guided_pending_launch: null, guided_lean_flow: null } });
         await guidedSession.flush().catch(() => {});
         const launchedLineup = request.lineup;
-        const profile = matchSavedProfile(profiles, { ...selectedLineup, roles: launchedLineup.roles,
-          model_overrides: launchedLineup.model_overrides });
-        void services.saveLastUsedLineup({
-          roles: launchedLineup.roles,
-          model_overrides: launchedLineup.model_overrides,
-          profile_id: profile?.id ?? null,
-          profile_name: profile?.name ?? null,
-          ...(request.panelists?.length ? { panelists: request.panelists } : {}),
-        }).catch(() => {});
+        const automatic = launchedLineup.budget !== undefined && !launchedLineup.customized;
+        if (!revisionLaunch || !automatic) {
+          // Workspace reuses its confirmed team. The automatic budget pick belongs to the blueprint and run.
+          const reusable = automatic ? lineup : launchedLineup;
+          const modelOverrides = reusable.model_overrides ?? {};
+          const profile = matchSavedProfile(profiles, { ...selectedLineup, roles: reusable.roles, model_overrides: modelOverrides });
+          void services.saveLastUsedLineup({
+            roles: reusable.roles,
+            model_overrides: modelOverrides,
+            profile_id: profile?.id ?? null,
+            profile_name: profile?.name ?? null,
+            ...(request.panelists?.length ? { panelists: request.panelists } : {}),
+          }).catch(() => {});
+        }
         if (request.panelists?.length) setLastCustomPanelists(request.panelists);
         setPendingLaunch(null);
         setLeanFlow(true);

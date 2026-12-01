@@ -138,10 +138,8 @@ export function BriefingRunBlock({
               let message = '';
               if (rawTrimmed) {
                 const formatted = formatLiveEventMessage(event.kind, rawTrimmed, locale, event.limit);
-                message = formatted.rawDetail
-                  ? (formatted.summary === '事件详情（英文原文）' || formatted.summary === 'Original non-English note recorded'
-                    ? formatted.rawDetail
-                    : `${formatted.summary} · ${formatted.rawDetail}`)
+                message = formatted.rawDetail && formatted.rawDetail !== formatted.summary
+                  ? `${formatted.summary} · ${formatted.rawDetail}`
                   : formatted.summary;
               }
               return (

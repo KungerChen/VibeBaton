@@ -6,9 +6,10 @@ import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { translateRole } from '../../i18n/presets';
 import type { BudgetProfile, RoleConfig, RolesConfigResponse } from '../../types/graph';
+import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import { ProjectDefaultsModal } from './ProjectDefaultsModal';
 
-import { TestDocument, type TestElement, collectElements, propsOf, findAncestor, resolveControlLabelText } from '../../testSupport/reactDom';
+import { TestDocument, type TestElement, collectElements, propsOf, resolveControlLabelText } from '../../testSupport/reactDom';
 
 function buildRolesConfig(budget: BudgetProfile = 'balanced'): RolesConfigResponse {
   return {
@@ -43,7 +44,8 @@ describe('ProjectDefaultsModal', () => {
     open = true,
     locale = 'en' as Locale,
     config = buildRolesConfig(),
-  } = {}) {
+    getModelCatalog,
+  }: { open?: boolean; locale?: Locale; config?: RolesConfigResponse; getModelCatalog?: BatonApiClient['getModelCatalog'] } = {}) {
     const document = new TestDocument();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('document', document);
@@ -68,6 +70,7 @@ describe('ProjectDefaultsModal', () => {
       getRolesConfig,
       setBudgetProfile,
       updateRole,
+      getModelCatalog,
     } as unknown as Pick<BatonApiClient, 'getRolesConfig' | 'setBudgetProfile' | 'updateRole'>;
 
     const onClose = vi.fn();
@@ -114,6 +117,9 @@ describe('ProjectDefaultsModal', () => {
 
   test.each(['en', 'zh'] as const)('labels every interactive form control with projectDefaults.scope in %s', async (locale) => {
     await mountModal({ locale });
+    const model = collectElements(container, (el) => el.tagName === 'SELECT' && propsOf(el).name === 'model')[0];
+    assert(model, 'Expected a model selector');
+    await changeControl(model, '__custom__');
     const scope = MESSAGES[locale].projectDefaults.scope;
     const controls = collectElements(
       container,
@@ -128,6 +134,68 @@ describe('ProjectDefaultsModal', () => {
         `Control <${control.tagName.toLowerCase()}> missing scope "${scope}" in label "${labelText}"`,
       ).toContain(scope);
     }
+  });
+
+  const changeControl = (control: TestElement, value: string) => act(async () => {
+    (propsOf(control).onChange as (event: { currentTarget: { value: string } }) => void)({ currentTarget: { value } });
+  });
+
+  test('switches the ranked model choices and keeps the closest effort from each model', async () => {
+    const config = buildRolesConfig();
+    config.roles.critical_executor.model = 'gpt-6.2-sol@max';
+    const getModelCatalog = vi.fn<BatonApiClient['getModelCatalog']>().mockResolvedValue({
+      ...BUILTIN_MODEL_CATALOG,
+      models: [
+        { ...BUILTIN_MODEL_CATALOG.models.find((entry) => entry.id === 'gpt-6.2-sol')!,
+          provider_efforts: { codex_sub: ['low', 'high', 'max'] } },
+        { ...BUILTIN_MODEL_CATALOG.models.find((entry) => entry.id === 'gpt-6.2-astra')!,
+          provider_efforts: { codex_sub: ['low', 'high'] }, effort_sources: { codex_sub: 'default' } },
+        { ...BUILTIN_MODEL_CATALOG.models.find((entry) => entry.id === 'claude-fable-5-2')!,
+          provider_efforts: { claude_sub: [] } },
+      ],
+      cache: { path: '/test/catalog.json', fetched_at: null, age_sec: null, stale: false, refresh_interval_hours: 24 },
+    });
+    const { updateRole } = await mountModal({ config, getModelCatalog });
+    const forms = collectElements(container, (el) => el.tagName === 'FORM');
+    const row = forms.find((form) => form.textContent.includes(translateRole('critical_executor', 'en')))!;
+    const select = (name: string) => collectElements(row, (el) => el.tagName === 'SELECT' && propsOf(el).name === name)[0];
+    const options = (name: string) => collectElements(select(name), (el) => el.tagName === 'OPTION').map((el) => propsOf(el).value);
+
+    expect(getModelCatalog).toHaveBeenCalledOnce();
+    expect(propsOf(select('model')).value).toBe('gpt-6.2-sol');
+    expect(options('model')).toEqual(['gpt-6.2-astra', 'gpt-6.2-sol', '__custom__']);
+    expect(options('effort')).toEqual(['low', 'high', 'max']);
+    await changeControl(select('model'), 'gpt-6.2-astra');
+    expect(propsOf(select('effort')).value).toBe('high');
+    expect(row.textContent).toContain(MESSAGES.en.guided.setup.effortUnverified);
+    await changeControl(select('effort'), 'low');
+    await act(async () => { (propsOf(row).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
+    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { provider: 'codex_sub', model: 'gpt-6.2-astra@low' });
+    await changeControl(select('provider'), 'claude_sub');
+    expect(propsOf(select('model')).value).toBe('claude-fable-5-2');
+    expect(select('effort')).toBeUndefined();
+    expect(row.textContent).toContain(MESSAGES.en.guided.setup.effortUnsupported);
+    await act(async () => { (propsOf(row).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
+    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { provider: 'claude_sub', model: 'claude-fable-5-2' });
+  });
+
+  test('offers a bundled model catalog and preserves a typed custom spec and its custom effort', async () => {
+    const { updateRole } = await mountModal();
+    const row = collectElements(container, (el) => el.tagName === 'FORM')
+      .find((form) => form.textContent.includes(translateRole('tactical_planner', 'en')))!;
+    const model = collectElements(row, (el) => el.tagName === 'SELECT' && propsOf(el).name === 'model')[0];
+    const options = collectElements(model, (el) => el.tagName === 'OPTION');
+    expect(options.some((option) => propsOf(option).value === 'claude-opus-5-5')).toBe(true);
+    expect(options.find((option) => propsOf(option).value === 'sonnet')?.textContent).toBe('sonnet (Custom)');
+    await changeControl(model, '__custom__');
+    const input = collectElements(row, (el) => el.tagName === 'INPUT' && propsOf(el).name === 'customModel')[0];
+    await changeControl(input, 'local/custom@provider-specific');
+    const effort = collectElements(row, (el) => el.tagName === 'SELECT' && propsOf(el).name === 'effort')[0];
+    expect(propsOf(effort).value).toBe('provider-specific');
+    await act(async () => { (propsOf(row).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
+    expect(updateRole).toHaveBeenCalledWith('tactical_planner', {
+      provider: 'claude_sub', model: 'local/custom@provider-specific',
+    });
   });
 
   test('changing budget profile calls client.setBudgetProfile and invokes onSaved', async () => {
@@ -173,63 +241,16 @@ describe('ProjectDefaultsModal', () => {
 
   test('saving a role row calls client.updateRole(role, { provider, model }) and invokes onSaved + onToast', async () => {
     const { updateRole, onSaved, onToast } = await mountModal();
-
-    const saveButtons = collectElements(
-      container,
-      (el) => el.tagName === 'BUTTON' && el.textContent.trim() === MESSAGES.en.projectDefaults.save,
-    );
-    expect(saveButtons.length).toBeGreaterThanOrEqual(2);
-
-    const roleSaveBtn = saveButtons.find((btn) => {
-      const row = findAncestor(
-        btn,
-        (el) => el.textContent.includes('critical_executor') || el.textContent.includes(translateRole('critical_executor', 'en')),
-      );
-      return Boolean(row && !row.textContent.includes(translateRole('tactical_planner', 'en')));
-    }) ?? saveButtons[1];
-
-    const rowContainer = findAncestor(
-      roleSaveBtn,
-      (el) => el.tagName === 'FORM' || el.tagName === 'TR' || el.tagName === 'DIV' || el.tagName === 'SECTION',
-    );
-    assert(rowContainer, 'Expected a row container around the role save button');
-
-    const controlsInRow = collectElements(
-      rowContainer,
-      (el) => el.tagName === 'INPUT' || el.tagName === 'SELECT',
-    );
-    const modelControl = controlsInRow.find((el) => {
-      const val = String(propsOf(el).value ?? el.value ?? '');
-      const name = String(el.attributes.name ?? propsOf(el).name ?? '');
-      return val.includes('gpt-6.2-sol') || name.toLowerCase().includes('model');
-    });
-
-    if (modelControl) {
-      const onChange = propsOf(modelControl).onChange as ((event: unknown) => void) | undefined;
-      if (onChange) {
-        await act(async () => {
-          onChange({ currentTarget: { value: 'gpt-6.2-sol@max' }, target: { value: 'gpt-6.2-sol@max' } });
-        });
-      }
-    }
-
-    const saveOnClick = propsOf(roleSaveBtn).onClick as (() => void) | undefined;
-    const enclosingForm = findAncestor(roleSaveBtn, (el) => el.tagName === 'FORM');
-    const formOnSubmit = enclosingForm ? (propsOf(enclosingForm).onSubmit as ((event: unknown) => void) | undefined) : undefined;
-
-    await act(async () => {
-      if (saveOnClick) {
-        saveOnClick();
-      } else if (formOnSubmit) {
-        formOnSubmit({ preventDefault() {}, currentTarget: enclosingForm });
-      } else {
-        throw new Error('Expected either button onClick or form onSubmit on role save');
-      }
-    });
-
+    const row = collectElements(container, (el) => el.tagName === 'FORM')
+      .find((form) => form.textContent.includes(translateRole('critical_executor', 'en')));
+    assert(row, 'Expected the critical executor form');
+    const [effort] = collectElements(row, (el) => el.tagName === 'SELECT' && propsOf(el).name === 'effort');
+    assert(effort, 'Expected the critical executor effort selector');
+    await changeControl(effort, 'medium');
+    await act(async () => { (propsOf(row).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
     expect(updateRole).toHaveBeenCalledWith('critical_executor', {
       provider: 'codex_sub',
-      model: modelControl ? 'gpt-6.2-sol@max' : 'gpt-6.2-sol@high',
+      model: 'gpt-6.2-sol@medium',
     });
     expect(onSaved).toHaveBeenCalled();
     expect(onToast).toHaveBeenCalled();

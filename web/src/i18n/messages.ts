@@ -22,7 +22,7 @@ const GUIDED_M3_EN = {
     missing: 'Not installed',
     prerequisite: 'Prerequisite needed',
     scan: 'Scan tools',
-    scanning: 'Scanning tools…',
+    scanning: 'Scanning tools...',
     rescan: 'Scan again',
     details: 'Show tool details',
     empty: 'No coding tools found yet.',
@@ -33,7 +33,7 @@ const GUIDED_M3_EN = {
     command: 'Installation command',
     confirm: 'Install',
     cancel: 'Cancel',
-    installing: 'Installing…',
+    installing: 'Installing...',
     success: 'Installation finished. Scan again to check readiness.',
     failed: 'Installation failed.',
   },
@@ -41,7 +41,7 @@ const GUIDED_M3_EN = {
     title: 'Sign in to continue',
     description: 'Complete sign-in in the opened window, then scan again.',
     action: 'Open sign-in',
-    opening: 'Opening sign-in…',
+    opening: 'Opening sign-in...',
     highlight: 'Sign-in is required for this tool.',
     failed: 'Could not open sign-in.',
   },
@@ -50,7 +50,7 @@ const GUIDED_M3_EN = {
     auto: 'Automatic selection',
     selected: 'Selected model',
     unavailable: 'No ready models found.',
-    loading: 'Loading models…',
+    loading: 'Loading models...',
     failed: 'Could not load models.',
     retry: 'Retry loading models',
     change: 'Change model',
@@ -61,7 +61,7 @@ const GUIDED_M3_EN = {
     modelUnknown: 'Model not reported',
     offlineGuard: 'The online draft was preserved. The latest reply could not be generated online.',
     retry: 'Retry online',
-    retrying: 'Retrying…',
+    retrying: 'Retrying...',
     preservedDraft: 'Your current draft is preserved.',
     stale: 'The session changed during this turn. Reload it before retrying.',
     reload: 'Reload session',
@@ -69,7 +69,7 @@ const GUIDED_M3_EN = {
   launch: {
     title: 'Ready to build',
     action: 'Start build',
-    launching: 'Starting build…',
+    launching: 'Starting build...',
     retry: 'Retry start',
     confirm: 'Confirm and start',
     blocked: 'Complete the blueprint and select a ready team before starting.',
@@ -101,6 +101,8 @@ const GUIDED_M3_EN = {
     budgetLoading: 'Loading...',
     budgetUnavailable: 'Could not read the project budget.',
     changeBudget: 'Change project defaults',
+    lineupByBudget: (budget: string) => `Lineup recommended for "${budget}" budget`,
+    lineupCustomBudget: 'Custom lineup - does not change with the budget profile',
     missingSections: 'The document is missing these sections: {sections}. You can still start the build.',
     back: 'Back',
     bindingsTitle: 'Acceptance checks',
@@ -175,9 +177,9 @@ const GUIDED_M3_EN = {
       size_estimated: 'Judged a {size} project from what the blueprint lists.',
       size_defaulted_to_medium: 'No size was given, so it is treated as medium-sized.',
       small_eco: 'Planning and review keep strong models; the building work uses faster, cheaper ones.',
-      medium_relay: 'It uses the team from Workspace, with each role on its recommended model.',
+      medium_relay: 'Planning, implementation, and milestone review use dedicated roles.',
       large_panel: 'Every specialist is ready, so the panel can review the plan first.',
-      large_relay: 'The same team builds it without the specialist panel.',
+      large_relay: 'The tactical planner breaks down the work before implementation and milestone review.',
       effort_adjusted: 'A saved thinking-effort setting was not offered by its tool, so it was changed to one that is.',
       custom_lineup_kept: 'You changed the team yourself, so it is kept as it is.',
       eco_model_unavailable: 'No lighter model is ready, so the regular team is used.',
@@ -213,7 +215,7 @@ const GUIDED_M3_EN = {
     approve: 'Approve',
     reject: 'Request changes',
     submit: 'Submit decision',
-    submitting: 'Submitting…',
+    submitting: 'Submitting...',
     close: 'Close',
     stale: 'This decision is no longer available. Refresh the run.',
     failed: 'Could not submit the decision.',
@@ -225,7 +227,7 @@ const GUIDED_M3_EN = {
     noDetails: 'No failure details were reported.',
     retry: 'Retry failed work',
     replan: 'Stop & Replan',
-    stopping: 'Stopping…',
+    stopping: 'Stopping...',
     replanHint: 'Stop the run, then revise the blueprint using the failure context.',
   },
   signOff: {
@@ -239,7 +241,7 @@ const GUIDED_M3_EN = {
     parentRun: 'Previous run',
     currentRun: 'Current run',
     approve: 'Approve & Merge',
-    merging: 'Merging…',
+    merging: 'Merging...',
     merged: 'Changes merged.',
     reintegrated: 'Changes were integrated with the updated base and merged.',
     gateFailed: 'Not merged. The base branch was not updated.',
@@ -257,13 +259,13 @@ const GUIDED_M3_EN = {
     note: 'Describe the changes',
     placeholder: 'What should change?',
     submit: 'Start revision',
-    submitting: 'Starting revision…',
+    submitting: 'Starting revision...',
     required: 'Describe the requested changes.',
     created: 'Revision started.',
     context: 'Previous failure context',
     parent: 'Previous run',
     child: 'Revision run',
-    inheritedWorkflow: 'The revision uses the previous run’s workflow and team; the server checks their readiness again.',
+    inheritedWorkflow: 'The revision uses the previous run\'s workflow and team; the server checks their readiness again.',
   },
   rollback: {
     title: 'Roll back changes',
@@ -274,7 +276,7 @@ const GUIDED_M3_EN = {
     serverChecksHead: 'The server checks the current branch head before undoing the merge.',
     confirm: 'Confirm rollback',
     cancel: 'Cancel',
-    working: 'Rolling back…',
+    working: 'Rolling back...',
     restored: 'Restored to commit',
     paused: 'The run is paused after rollback. Resume it or replan the blueprint.',
     moved: 'The base has advanced. Review the suggested revert guidance.',
@@ -289,7 +291,7 @@ const GUIDED_M3_EN = {
     dirty: 'Commit or stash workspace changes before approval.',
   },
   session: {
-    loading: 'Loading session…',
+    loading: 'Loading session...',
     loadFailed: 'Could not load the session.',
     saveFailed: 'Could not save the session. Retry before continuing.',
     retrySave: 'Retry saving',
@@ -342,7 +344,9 @@ const GUIDED_M3_EN = {
   },
 };
 
-type StringShape<T> = { [K in keyof T]: T[K] extends string ? string : StringShape<T[K]> };
+type StringShape<T> = T extends string ? string
+  : T extends (...args: never[]) => string ? T
+  : { [K in keyof T]: StringShape<T[K]> };
 export type GuidedM3Messages = StringShape<typeof GUIDED_M3_EN>;
 const GUIDED_M3_ZH: GuidedM3Messages = {
   stepper: {
@@ -440,6 +444,8 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     budgetLoading: '正在读取……',
     budgetUnavailable: '读不到项目预算。',
     changeBudget: '修改项目默认配置',
+    lineupByBudget: (budget) => `阵容按「${budget}」档推荐`,
+    lineupCustomBudget: '手动调整的阵容，不随预算档位变化',
     missingSections: '文档还缺这些章节：{sections}。仍可以开始施工。',
     back: '返回',
     bindingsTitle: '验收检查绑定',
@@ -514,9 +520,9 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
       size_estimated: '根据蓝图里列出的内容，估计这是个{size}项目。',
       size_defaulted_to_medium: '没有给出规模，按中等规模处理。',
       small_eco: '规划和把关用强模型，动手干活用更快、更省的模型。',
-      medium_relay: '沿用「工作区」的团队，每个角色用它的推荐型号。',
+      medium_relay: '规划、施工和里程碑审校由各自的角色负责。',
       large_panel: '所有专家都已就绪，可以先审阅计划。',
-      large_relay: '由同一支团队施工，不经过专家小组。',
+      large_relay: '战术规划角色先拆解任务，执行和里程碑审校角色再接力。',
       effort_adjusted: '保存的团队里有工具不支持的思考强度，已换成它支持的档位。',
       custom_lineup_kept: '你亲手调整过团队，所以原样保留。',
       eco_model_unavailable: '没有就绪的轻量模型，改用常规团队。',
@@ -1032,6 +1038,8 @@ export interface Messages {
   playback: {
     scenarioAria: string;
     scenarios: Record<Scenario, string>;
+    scenarioModeBadge: string;
+    scenarioDescriptions: Record<Scenario, string>;
     replayButton: string;
     replayTitle: string;
     exitReplay: string;
@@ -1676,6 +1684,9 @@ export interface Messages {
       noCalls: string;
       output: string;
       prompt: string;
+      viewMarkdown: string;
+      viewRaw: string;
+      viewModeAria: string;
       gatesNote: string;
       gatesFailed: string;
       relayNote: string;
@@ -1843,6 +1854,10 @@ export interface Messages {
     rolesTitle: string;
     provider: string;
     model: string;
+    effort: string;
+    customModelOption: string;
+    customModelInput: string;
+    customModelTag: string;
     save: string;
     saving: string;
     loadFailed: string;
@@ -1865,7 +1880,7 @@ export const MESSAGES: Record<Locale, Messages> = {
   en: {
     settings: SETTINGS_EN,
     palette: PALETTE_EN,
-    docTitle: 'VibeBaton — Multi-Agent Workflow Canvas',
+    docTitle: 'VibeBaton - Multi-Agent Workflow Canvas',
     header: {
       localConnected: 'Local Connected',
       standaloneDemo: 'Standalone Demo',
@@ -1906,9 +1921,9 @@ export const MESSAGES: Record<Locale, Messages> = {
       validationTitle: 'Validation',
       notValidated: 'Not validated',
       valid: 'Valid',
-      validWithWarnings: (count) => `Valid · ${count} warnings`,
-      invalidWithErrors: (count) => `Invalid · ${count} errors`,
-      presetCounts: (nodes, edges) => `${nodes} nodes · ${edges} edges`,
+      validWithWarnings: (count) => `Valid - ${count} warnings`,
+      invalidWithErrors: (count) => `Invalid - ${count} errors`,
+      presetCounts: (nodes, edges) => `${nodes} nodes - ${edges} edges`,
       difficulty: {
         beginner: 'Beginner',
         intermediate: 'Intermediate',
@@ -1966,7 +1981,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         copyLink: 'Copy Recipe Link',
         copied: 'Copied to clipboard',
         previewToggle: 'JSON preview',
-        counts: (nodes, edges) => `${nodes} ${nodes === 1 ? 'node' : 'nodes'} · ${edges} ${edges === 1 ? 'edge' : 'edges'}`,
+        counts: (nodes, edges) => `${nodes} ${nodes === 1 ? 'node' : 'nodes'} - ${edges} ${edges === 1 ? 'edge' : 'edges'}`,
         manualCopyHint: 'Copy the selected text below.',
       },
       exportCaseModal: {
@@ -2011,11 +2026,11 @@ export const MESSAGES: Record<Locale, Messages> = {
       human_gate_node: 'Human Gate',
     },
     nodeStates: {
-      active: '● RUN',
-      retrying: '↻ RETRY',
-      escalated: '▲ ESC',
-      passed: '✓ OK',
-      failed: '✕ FAIL',
+      active: 'RUN',
+      retrying: 'RETRY',
+      escalated: 'ESC',
+      passed: 'OK',
+      failed: 'FAIL',
     },
     nodeCard: {
       parallelWorkersTitle: 'Parallel workers',
@@ -2047,7 +2062,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         paused: 'The run is paused.',
         long_cooldown: 'A task is waiting for its provider quota to recover.',
       },
-      docTitlePrefix: '[⚠ ',
+      docTitlePrefix: '[! ',
       badges: {
         waiting_human: 'Human decision',
         ready_for_final_gate: 'Final gate',
@@ -2063,8 +2078,14 @@ export const MESSAGES: Record<Locale, Messages> = {
         gate_retry: 'Gate Retry',
         escalate: 'Escalate',
       },
-      replayButton: 'Tutorial: Stage 1 (60×)',
-      replayTitle: 'Replay real Stage 1 self-hosting run (run-20261121-044454-3b1845 · 107m @ 60×)',
+      scenarioModeBadge: 'Dry-run script',
+      scenarioDescriptions: {
+        happy_path: 'Simulates a clean run where every node passes on the first try (read-only, does not affect real runs).',
+        gate_retry: 'Simulates a mechanical gate failing on attempt 1 so you can watch the self-heal retry loop.',
+        escalate: 'Simulates a reviewer escalating on attempt 1 to demonstrate circuit-breaker handoff to a higher tier.',
+      },
+      replayButton: 'Tutorial: Stage 1 (60x)',
+      replayTitle: 'Replay real Stage 1 self-hosting run (run-20261121-044454-3b1845 - 107m @ 60x)',
       exitReplay: 'Exit Replay',
       play: 'Play',
       pause: 'Pause',
@@ -2117,17 +2138,17 @@ export const MESSAGES: Record<Locale, Messages> = {
       noTrace: 'No trace yet.',
       liveSectionAria: 'Live run',
       liveTitle: 'Live Run',
-      reconnecting: 'reconnecting…',
-      runSyncing: 'Loading selected run…',
+      reconnecting: 'reconnecting...',
+      runSyncing: 'Loading selected run...',
       runSyncFailed: 'Selected run failed to load. Refresh or choose another run.',
       runHistoryLabel: 'Run History',
-      runHistoryOption: (id, status, passed, total, elapsed) => `${id} · ${status} (${passed}/${total} · ${elapsed})`,
+      runHistoryOption: (id, status, passed, total, elapsed) => `${id} - ${status} (${passed}/${total} - ${elapsed})`,
       stageTimingTitle: 'Stage Timing',
       modelRuntimeTitle: 'Model Runtime',
       billingTitle: 'Token Usage & Cost',
       billingTotalCost: (usd) => `Total cost ${usd}`,
-      billingTokens: (prompt, completion, cached) => `Prompt ${prompt} · Completion ${completion} · Cached ${cached}`,
-      billingPerModel: (prompt, completion) => `Prompt ${prompt} · Completion ${completion}`,
+      billingTokens: (prompt, completion, cached) => `Prompt ${prompt} - Completion ${completion} - Cached ${cached}`,
+      billingPerModel: (prompt, completion) => `Prompt ${prompt} - Completion ${completion}`,
       billingExactBadge: 'Exact billing',
       billingNotReported: 'Not reported',
       billingCoverage: (reported, total) => `${reported} of ${total} calls reported usage`,
@@ -2139,7 +2160,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       taskDetailTitle: 'Task Audit Details',
       taskDetailModel: 'Assigned Model',
       taskDetailDuration: 'Duration',
-      taskDetailCounters: (heal, reject, escalated) => `Self-heal ${heal} · Review fix ${reject} · Escalations ${escalated}`,
+      taskDetailCounters: (heal, reject, escalated) => `Self-heal ${heal} - Review fix ${reject} - Escalations ${escalated}`,
       taskDetailFiles: 'Allowed Files',
       taskDetailLastError: 'Latest Gate / Error Note',
       taskDetailEvents: 'Task Audit Events',
@@ -2224,14 +2245,14 @@ export const MESSAGES: Record<Locale, Messages> = {
       invalidShared: (reason) => `Invalid shared recipe link: ${reason}`,
       shareCopied: 'Shareable link copied to clipboard',
       shareUpdatedBar: 'Shareable URL updated in address bar',
-      replayLoaded: 'Stage 1 Real Run (v0.2.0 · 107m @ 60×) loaded',
+      replayLoaded: 'Stage 1 Real Run (v0.2.0 - 107m @ 60x) loaded',
       unknownPreset: (id) => `Unknown preset '${id}'`,
       savedRole: (role, model) => `Saved ${role} -> ${model} (hot-reloaded)`,
       reportCopied: 'Battle report copied to clipboard',
     },
     quickStart: {
       title: 'Quick Start & Tutorial',
-      subtitle: 'Orchestrate multiple AI models like a relay race — click any step below to try it live.',
+      subtitle: 'Orchestrate multiple AI models like a relay race - click any step below to try it live.',
       tablistAria: 'Guide sections',
       tabQuickStart: 'Quick Start',
       tabLegend: 'Legend & Shortcuts',
@@ -2239,7 +2260,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       steps: {
         tryStarterTitle: '1. Run Starter 2-Tier Flow Demo',
         tryStarterDesc: 'Load the minimal DSH starter workflow and animate Happy Path playback.',
-        watchReplayTitle: '2. Watch Stage 1 Real Run (60×)',
+        watchReplayTitle: '2. Watch Stage 1 Real Run (60x)',
         watchReplayDesc: 'Replay how VibeBaton built itself across 3 milestones, catching bugs and auto-escalating.',
         inspectNodeTitle: '3. Inspect & Hot-Swap Models',
         inspectNodeDesc: 'Select a worker card on the canvas to edit its provider/model or share via #recipe link.',
@@ -2259,11 +2280,11 @@ export const MESSAGES: Record<Locale, Messages> = {
           title: '2. Your First Real Run in 5 Steps',
           summary: 'Go from an idea to verified code cleanly from either the Studio UI or Windows PowerShell.',
           points: [
-            'Step 1 — Pick a Budget & Preset: Choose Eco, Balanced, or Max Quality and select a green "Ready on Host" workflow on the left.',
-            'Step 2 — Click "Go to Guided mode to start a run": Guided mode checks the workspace and your local tools, then you describe the project in a chat or paste a finished RFC.',
-            'Step 3 — Confirm Team, Flow & Budget: The launch card lists the document, each role\'s tool and model, the flow and the project budget; check them, then confirm to start.',
-            'Step 4 — Watch Live Canvas Sync: Click the top-left "Live Run Workflow" card to see live tasks glow in real time.',
-            'Step 5 — Inspect Battle Report & Sign Off: Check Stage Timing, Model Runtime, and approve L0 merge only when tests pass.',
+            'Step 1 - Pick a Budget & Preset: Choose Eco, Balanced, or Max Quality and select a green "Ready on Host" workflow on the left.',
+            'Step 2 - Click "Go to Guided mode to start a run": Guided mode checks the workspace and your local tools, then you describe the project in a chat or paste a finished RFC.',
+            'Step 3 - Confirm Team, Flow & Budget: The launch card lists the document, each role\'s tool and model, the flow and the project budget; check them, then confirm to start.',
+            'Step 4 - Watch Live Canvas Sync: Click the top-left "Live Run Workflow" card to see live tasks glow in real time.',
+            'Step 5 - Inspect Battle Report & Sign Off: Check Stage Timing, Model Runtime, and approve L0 merge only when tests pass.',
           ],
         },
         {
@@ -2273,16 +2294,16 @@ export const MESSAGES: Record<Locale, Messages> = {
             'Q: Why did the canvas show a static preset while running? Click the top-left "Live Run Workflow" card to switch the canvas to live task nodes.',
             'Q: How do I minimize API spend? Use "Starter 2-Tier Flow" or "DSH Bulk Factory" paired with the Eco budget profile.',
             'Q: What happens on 429 rate limits or timeouts? Only that provider pauses in cooldown while sibling workers continue and stuck tasks auto-escalate.',
-            'Q: Is my main branch safe overnight? Yes — work happens inside isolated Git worktrees on dev and awaits human final approval.',
+            'Q: Is my main branch safe overnight? Yes - work happens inside isolated Git worktrees on dev and awaits human final approval.',
           ],
         },
       ],
       legendTiersTitle: 'Tier Roles & Responsibilities',
       legendTiers: [
-        { key: 'L0', name: 'L0 · Brainstorm & Sign-Off', desc: 'Interactive specification alignment and final human gate.' },
-        { key: 'L1', name: 'L1 · Planner & Milestone Gate', desc: 'Decomposes RFC into a milestone DAG and audits final delivery.' },
-        { key: 'L2', name: 'L2 · Critical & Micro Review', desc: 'Handles core architecture tasks, escalations, and per-task code review.' },
-        { key: 'L3', name: 'L3 · Parallel Bulk Workers', desc: 'Runs high-concurrency routine implementation tasks via DSH.' },
+        { key: 'L0', name: 'L0 - Brainstorm & Sign-Off', desc: 'Interactive specification alignment and final human gate.' },
+        { key: 'L1', name: 'L1 - Planner & Milestone Gate', desc: 'Decomposes RFC into a milestone DAG and audits final delivery.' },
+        { key: 'L2', name: 'L2 - Critical & Micro Review', desc: 'Handles core architecture tasks, escalations, and per-task code review.' },
+        { key: 'L3', name: 'L3 - Parallel Bulk Workers', desc: 'Runs high-concurrency routine implementation tasks via DSH.' },
         { key: 'GATE', name: 'Mechanical Gate', desc: 'Runs deterministic unit tests & lint checks before spending review quota.' },
         { key: 'MERGE', name: 'Milestone Merge', desc: 'Verifies file whitelists and squash-merges completed worktrees.' },
       ],
@@ -2295,7 +2316,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       shortcutsTitle: 'Shortcuts & Tips',
       shortcuts: [
         { keys: 'Space', desc: 'Play or pause simulation playback' },
-        { keys: '← / →', desc: 'Step backward or forward one frame' },
+        { keys: 'Left / Right', desc: 'Step backward or forward one frame' },
         { keys: 'Delete / Backspace', desc: 'Remove selected canvas node or edge' },
       ],
       dontShowAgain: "Don't show automatically on startup",
@@ -2405,7 +2426,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       neverSynced: 'Never synced',
       autoSyncEvery24h: 'Auto-sync every 24 hours',
       stale: 'Cache is stale',
-      syncing: 'Syncing prices…',
+      syncing: 'Syncing prices...',
       syncFailed: 'Could not sync official prices',
       columns: {
         model: 'Model',
@@ -2459,7 +2480,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         goal: 'Goal',
         constraints: 'Constraints',
       },
-      readinessScore: (score) => `Readiness Score · ${score}/100`,
+      readinessScore: (score) => `Readiness Score - ${score}/100`,
       warnings: {
         title: 'Warnings',
         missingSections: 'Missing RFC sections',
@@ -2515,7 +2536,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       workbench: {
         stepsAria: 'Guided steps',
-        waitingForRun: 'Starting the build. The task map appears as soon as the plan is ready…',
+        waitingForRun: 'Starting the build. The task map appears as soon as the plan is ready...',
         nodeHint: 'Click any step on the map, or the line between two steps, to read what happened there in plain words. The map only shows the run; nothing here changes it.',
         pausedBanner: 'The run is paused. You can resume where it stopped or start a new blueprint.',
         resumeRun: 'Resume Run',
@@ -2531,9 +2552,9 @@ export const MESSAGES: Record<Locale, Messages> = {
         pickFolder: 'Choose Project Folder',
         applyPath: 'Apply Path',
         currentFolder: 'Current project folder',
-        browsing: 'Opening folder picker…',
-        switchingFolder: 'Switching project folder and scanning tools…',
-        initializingGit: 'Turning on version history…',
+        browsing: 'Opening folder picker...',
+        switchingFolder: 'Switching project folder and scanning tools...',
+        initializingGit: 'Turning on version history...',
         gitReady: 'Version history is on. Every change can be reviewed and undone.',
         gitMissing: 'This folder does not track version history yet. Turn it on so every change can be undone.',
         initGit: 'Turn On Version History',
@@ -2543,16 +2564,16 @@ export const MESSAGES: Record<Locale, Messages> = {
         firstCommitDone: 'First save point created.',
         continueNeedsHistory: 'Turn on version history above first; the build needs it to start.',
         scanClis: 'Scan AI Coding Tools',
-        scanning: 'Scanning this computer…',
+        scanning: 'Scanning this computer...',
         scanSummary: (ready, total) => `${ready}/${total} ready`,
         filterAll: 'All',
         filterReady: 'Ready',
         filterNeedsSetup: 'Needs Setup',
         install: 'Install',
-        installing: 'Installing…',
+        installing: 'Installing...',
         installConsent: 'Allow VibeBaton to run this install command:',
         login: 'Sign In',
-        openingLogin: 'Opening sign-in…',
+        openingLogin: 'Opening sign-in...',
         needsLogin: 'Sign-in needed',
         ready: 'Ready',
         missing: 'Not installed',
@@ -2698,7 +2719,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         title: 'Your Decision Is Needed',
         intro: 'The AI team paused here and needs your call. Read the question, pick an option, then submit.',
         submit: 'Submit Decision',
-        submitting: 'Submitting…',
+        submitting: 'Submitting...',
         noteLabel: 'Note for the team (optional)',
       },
       relay: {
@@ -2922,6 +2943,9 @@ export const MESSAGES: Record<Locale, Messages> = {
         noCalls: 'No model calls among these events',
         output: 'Output',
         prompt: 'Prompt',
+        viewMarkdown: 'Formatted',
+        viewRaw: 'Raw',
+        viewModeAria: 'Output display mode',
         gatesNote: 'Every gate receipt recorded for this run',
         gatesFailed: 'Could not load the gate receipts.',
         relayNote: 'Every model call recorded across all events of this run',
@@ -2937,7 +2961,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         revise: 'Request Changes',
         reviseNote: 'Tell the team what to change (required)',
         rollback: 'Roll Back',
-        working: 'Processing…',
+        working: 'Processing...',
         rollbackHint: 'Available after approval while no newer commits land on your main branch.',
         rollbackConfirm: 'Roll back this merge? Your main branch returns to where it was before approval. Click Roll Back again to confirm, or press Esc to cancel.',
         done: 'Merged into your main branch. You can roll back while no newer commits land on it; the backup tag from run start stays as a recovery point.',
@@ -3095,6 +3119,10 @@ export const MESSAGES: Record<Locale, Messages> = {
       rolesTitle: 'Role defaults',
       provider: 'Provider',
       model: 'Model',
+      effort: 'Effort',
+      customModelOption: 'Custom model...',
+      customModelInput: 'Custom model ID',
+      customModelTag: 'Custom',
       save: 'Save default',
       saving: 'Saving...',
       loadFailed: 'Could not load project defaults.',
@@ -3104,7 +3132,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       title: 'Glossary',
       all: 'All',
       close: 'Close',
-      search: 'Search terms…',
+      search: 'Search terms...',
       plain: 'In plain words',
       pro: 'Technical detail',
       related: 'Related terms',
@@ -3312,6 +3340,12 @@ export const MESSAGES: Record<Locale, Messages> = {
         happy_path: '正常流转',
         gate_retry: '门禁重试',
         escalate: '熔断升级',
+      },
+      scenarioModeBadge: '演练剧本（只读演示）',
+      scenarioDescriptions: {
+        happy_path: '只读推演所有节点首轮顺利通过的正常接力路径（不影响真实运行）。',
+        gate_retry: '模拟门禁首轮拦截失败，演示自动自愈修复并重跑门禁的闭环。',
+        escalate: '模拟审校节点首轮触发熔断升级，演示任务移交高阶角色处理。',
       },
       replayButton: '示范教程：一期真跑',
       replayTitle: '回放真实一期自举记录（run-20261121-044454-3b1845 · 107 分钟 @ 60×）',
@@ -4172,6 +4206,9 @@ export const MESSAGES: Record<Locale, Messages> = {
         noCalls: '这些事件里没有模型调用',
         output: '输出',
         prompt: '提示词',
+        viewMarkdown: '排版',
+        viewRaw: '原文',
+        viewModeAria: '输出显示模式',
         gatesNote: '该运行记录的全部门禁回执',
         gatesFailed: '没能读取门禁回执。',
         relayNote: '本次运行全部事件中记录的每一次模型调用',
@@ -4345,6 +4382,10 @@ export const MESSAGES: Record<Locale, Messages> = {
       rolesTitle: '角色默认配置',
       provider: '提供方',
       model: '模型',
+      effort: '思考强度',
+      customModelOption: '自定义模型…',
+      customModelInput: '自定义模型名',
+      customModelTag: '自定义',
       save: '保存默认',
       saving: '保存中...',
       loadFailed: '无法加载项目默认配置。',

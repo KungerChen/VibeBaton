@@ -143,6 +143,7 @@ export interface RecommendedLineup {
   model_overrides?: Record<string, string>;
   /** True when the user changed the recommended team by hand. */
   customized?: boolean;
+  budget?: BudgetProfile;
   source: 'cli' | 'http' | 'mixed';
   notes_en: string;
   notes_zh: string;
@@ -370,6 +371,7 @@ export interface WorkflowLineup {
   size?: ProjectSize;
   /** True once the user changed this team by hand; recommendations then keep it. */
   customized?: boolean;
+  budget?: BudgetProfile;
 }
 
 export interface PanelSpecialist {
@@ -450,7 +452,10 @@ export interface GuidedSessionPatch {
     preset?: string | null;
     panel_enabled?: boolean;
     launch_request_id?: string | null;
-    lineup?: { roles?: Record<string, string | null>; model_overrides?: Record<string, string | null>; size?: ProjectSize };
+    lineup?: {
+      roles?: Record<string, string | null>;
+      model_overrides?: Record<string, string | null>;
+    } & Pick<WorkflowLineup, 'size' | 'customized' | 'budget'>;
     [key: string]: unknown;
   };
   active_run_id?: string | null;
@@ -1461,8 +1466,8 @@ export class BatonApiClient {
     return this.requestJson('/api/guided/l0-models');
   }
 
-  recommendBlueprint(rfcMarkdown: string): Promise<GuidedRecommendResult> {
-    return this.requestJson('/api/guided/recommend', { method: 'POST', body: { rfc_markdown: rfcMarkdown } });
+  recommendBlueprint(rfcMarkdown: string, size?: ProjectSize): Promise<GuidedRecommendResult> {
+    return this.requestJson('/api/guided/recommend', { method: 'POST', body: { rfc_markdown: rfcMarkdown, size } });
   }
 
   async proposeBindings(rfcMarkdown: string, signal?: AbortSignal): Promise<ProposeBindingsResponse> {

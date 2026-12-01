@@ -37,6 +37,34 @@ const REAL_STAGE2_SAMPLES: readonly { kind: string; message: string }[] = [
 ];
 
 describe('liveEvents i18n', () => {
+  test.each([
+    ['task_model_allocated', '已为任务分配模型'],
+    ['task_allocated', '已为任务分配模型'],
+    ['task_started', '任务已开始'],
+    ['task_passed', '任务已通过'],
+    ['task_failed', '任务执行失败'],
+    ['task_step_up', '任务模型已升档'],
+    ['budget_profile_changed', '预算档位已更新'],
+    ['mechanical_gate_caught', '机械门禁拦截了本次结果'],
+    ['whitelist_violation', '超出白名单的改动已回滚'],
+    ['quota_rate_limited', '供应方触发限流，等待冷却'],
+    ['milestone_fix_applied', '已应用里程碑修复'],
+    ['criterion_binding_confirmed', '验收条件绑定已确认'],
+    ['run_paused', '运行已暂停'],
+    ['run_resumed', '运行已恢复'],
+    ['human_resolved', '已处理人工裁决'],
+    ['human_decision', '已记录人工决定'],
+    ['gate_receipt', '已记录门禁回执'],
+    ['plan_flow_selected', '已选择执行流程'],
+    ['run_completed', '运行已完成'],
+    ['run_failed', '运行失败'],
+    ['role_completed', '角色完成'],
+    ['future_external_event', '已记录系统事件'],
+  ])('uses a localized %s summary without losing the original note', (kind, summary) => {
+    const note = 'An unrecognized provider note.\nFull second line.';
+    expect(formatLiveEventMessage(kind, '  ' + note + '  ', 'zh')).toEqual({ summary, rawDetail: note });
+  });
+
   test('English mode produces zero CJK characters across all real Stage 2 events while preserving rawDetail', () => {
     for (const sample of REAL_STAGE2_SAMPLES) {
       const kindEn = translateEventKind(sample.kind, 'en');

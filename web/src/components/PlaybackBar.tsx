@@ -1,7 +1,7 @@
 import './PlaybackBar.css';
 import './ui/ui.css';
 import { Film, Pause, Play, RotateCcw, SkipBack, SkipForward, X } from 'lucide-react';
-import type { KeyboardEvent } from 'react';
+import { type KeyboardEvent, useId } from 'react';
 import { OFFICIAL_STAGE1_CASE_ID } from '../engine/caseReplay';
 import { SPEEDS } from '../engine/playback';
 import { useI18n } from '../i18n';
@@ -51,6 +51,7 @@ export function PlaybackBar({
   disabled = false,
 }: PlaybackBarProps) {
   const { locale, messages } = useI18n();
+  const scenarioHintId = useId();
   const copy = messages.transfer.playback;
   const replayLabel = replayToggleLabel({ isCustomCaseActive, activeCaseTitle }, messages);
   const caseOptions = switcherOptions(savedCases, OFFICIAL_STAGE1_CASE_ID, messages);
@@ -123,6 +124,7 @@ export function PlaybackBar({
         className="flex flex-none items-center gap-0.5 rounded-xl border border-border bg-muted/85 p-0.5"
         role="group"
         aria-label={messages.playback.scenarioAria}
+        aria-describedby={replayActive ? undefined : scenarioHintId}
       >
         {SCENARIOS.map((value) => {
           const isActive = !replayActive && scenario === value;
@@ -132,6 +134,7 @@ export function PlaybackBar({
               type="button"
               disabled={disabled}
               aria-pressed={isActive}
+              title={messages.playback.scenarioDescriptions[value]}
               onClick={() => onScenarioChange(value)}
               className={cn(
                 'rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed',
@@ -271,6 +274,13 @@ export function PlaybackBar({
       >
         <span className="truncate">{eventLabel}</span>
       </Badge>
+      {!replayActive && (
+        <p id={scenarioHintId} className="playback-bar__scenario-hint" data-scenario-hint={scenario}
+          role="status" aria-live="polite">
+          <span className="playback-bar__scenario-badge">{messages.playback.scenarioModeBadge}</span>
+          <span className="playback-bar__scenario-desc">{messages.playback.scenarioDescriptions[scenario]}</span>
+        </p>
+      )}
     </div>
   );
 }

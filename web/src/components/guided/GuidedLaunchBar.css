@@ -163,6 +163,7 @@
 
 .guided-launch-bar__panel-help,
 .guided-launch-bar__panel-hint,
+.guided-launch-bar__lineup-budget,
 .guided-launch-bar__drawer-note {
   margin: 0;
   color: var(--muted-foreground);

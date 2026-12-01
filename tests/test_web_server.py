@@ -580,6 +580,28 @@ class TestRoleConfigApi(WebServerTestCase):
         self.assertEqual(status, 404)
         self.assertIn("error", body)
 
+    def test_put_normalizes_effort_using_the_saved_or_updated_provider(self) -> None:
+        path = "/api/config/roles/bulk_worker"
+        for payload, provider, model in (
+            ({"model": " deepseek-v4.1-flash@medium "}, "dsh_opencode", "deepseek-v4.1-flash@low"),
+            ({"model": "gpt-6.2-sol@ultra", "provider": "codex_sub"}, "codex_sub", "gpt-6.2-sol@high"),
+            ({"model": "codex_sub:gpt-6.2-sol@ultra"}, "codex_sub", "codex_sub:gpt-6.2-sol@high"),
+        ):
+            with self.subTest(payload=payload):
+                status, _, result = self.send_json(path, payload, method="PUT")
+                self.assertEqual(status, 200)
+                self.assertEqual((result["role"]["provider"], result["role"]["model"]), (provider, model))
+                saved = HotReloadConfig(self.config_path).current.roles["bulk_worker"]
+                self.assertEqual((saved.provider, saved.model), (provider, model))
+
+    def test_put_keeps_a_custom_model_and_its_unverified_effort(self) -> None:
+        path = "/api/config/roles/bulk_worker"
+        model = "custom/model@provider-specific"
+        status, _, result = self.send_json(path, {"model": f" {model} "}, method="PUT")
+        self.assertEqual(status, 200)
+        self.assertEqual(result["role"]["model"], model)
+        self.assertEqual(HotReloadConfig(self.config_path).current.roles["bulk_worker"].model, model)
+
     def test_put_rejects_unknown_provider_and_missing_or_empty_model(self) -> None:
         original = self.config_path.read_bytes()
         for payload in (

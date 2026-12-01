@@ -188,7 +188,7 @@ class WorkflowRecommendationTests(unittest.TestCase):
         legacy = {"roles": dict(previous["roles"]), "model_overrides": dict(previous["model_overrides"])}
         legacy_result = recommend_workflow("large", self.snapshot, previous_lineup=legacy)
         self.assertIsNone(legacy_result.size_changed)
-        self.assertEqual(legacy_result.lineup, {**legacy, "size": "large"})
+        self.assertEqual(legacy_result.lineup, {**legacy, "size": "large", "budget": "balanced"})
         # For the following iteration, retain the assignments and associate the
         # immediately preceding recommendation's size with the supplied lineup.
         next_previous = deepcopy(result.lineup)
@@ -245,7 +245,7 @@ class WorkflowRecommendationTests(unittest.TestCase):
         # An explicit model for that ready provider remains a valid user choice.
         previous["model_overrides"]["bulk_worker"] = "gemini_http:gemini-explicit"
         self.assertEqual(recommend_workflow("medium", snapshot, previous_lineup=previous).lineup,
-                         {**previous, "size": "medium"})
+                         {**previous, "size": "medium", "budget": "balanced"})
 
     def test_missing_lean_team_is_reported(self) -> None:
         # With only Claude ready the lean team runs execution on Claude's standard model; the note appears

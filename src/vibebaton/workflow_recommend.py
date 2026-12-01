@@ -11,10 +11,9 @@ the next iteration, callers should set that tag to the preceding recommendation'
 ``size``.  Untagged legacy lineups have ``size_changed`` None: there is no basis
 for claiming either a change or no change.
 
-Teams follow the size: small gets a lean team (strong planning/review, light
-execution), medium and large reuse the team confirmed in setup (or the
-setup-equivalent tiered default). A lineup flagged ``customized`` (the user
-changed it by hand) is always kept.
+Small projects get a fixed lean team. Medium and large projects reuse a
+ready automatic team from the same budget or use the current tiered default.
+A ready team flagged ``customized`` is kept across sizes and budgets.
 """
 
 from __future__ import annotations
@@ -36,15 +35,27 @@ ProjectSize = Literal["small", "medium", "large"]
 WorkflowMode = Literal["interactive", "overnight", "panel"]
 ProviderKind = Literal["cli", "http"]
 PlanFlow = Literal["lean", "full"]
+BudgetProfile = Literal["eco", "balanced", "max_quality"]
+
+_BUDGET_TIER_SHIFT: dict[BudgetProfile, dict[model_catalog.RoleTier, model_catalog.RoleTier]] = {
+    "eco": {"L0": "L1", "L1": "L2", "L2": "L3"},
+    "balanced": {},
+    "max_quality": {"L3": "L2", "L2": "L1", "L1": "L0"},
+}
+
+
+def _normalize_budget(budget: str) -> BudgetProfile:
+    return cast(BudgetProfile, budget) if budget in _BUDGET_TIER_SHIFT else "balanced"
 
 
 class WorkflowLineup(TypedDict):
-    """Role-to-provider assignments, model choices, and optional previous size."""
+    """Role assignments, model choices, and optional recommendation size and budget."""
 
     roles: dict[str, str]
     model_overrides: dict[str, str]
     size: NotRequired[ProjectSize]
     customized: NotRequired[bool]  # True once the user changed the team by hand
+    budget: NotRequired[BudgetProfile]
 
 
 @dataclass(frozen=True)
@@ -70,9 +81,9 @@ class ReadinessSnapshot:
     fallbacks are not sufficient: the engine does not try them for every kind
     of primary failure. The synthesizer is checked separately because role
     overrides do not change it.
-    ``required_roles=None`` means unknown, not empty.  ``default_lineup`` follows
-    the setup step's tiered catalog picks (the host-derived relay when those cannot
-    be built); ``eco_lineup`` is the lean small-project team derived from them.
+    ``required_roles=None`` means unknown, not empty. ``default_lineup`` follows
+    the catalog tiers adjusted for the budget (or the host-derived relay as a
+    fallback). ``eco_lineup`` is the fixed lean small-project team.
     ``implicit_model_targets`` lists role/provider pairs for which the existing
     config can resolve a model without an explicit override; None means that
     information is unavailable.
@@ -94,6 +105,7 @@ class ReadinessSnapshot:
     panel_error: str | None = None
     # The panel as a launch records it (``panel.panel_plan``); None when there is none.
     panel_plan: dict[str, Any] | None = None
+    budget_profile: BudgetProfile = "balanced"
 
 
 @dataclass(frozen=True)
@@ -364,9 +376,9 @@ def estimate_project_size(rfc_markdown: str, *, repo_is_empty: bool) -> ProjectS
 def _base_lineup(
     previous: WorkflowLineup | None, readiness: ReadinessSnapshot,
 ) -> tuple[WorkflowLineup | None, bool]:
-    """The setup team when it is still ready, else the (repaired) tiered default; flag = repaired."""
-    if _lineup_valid(previous, readiness):
-        assert previous is not None
+    """Reuse a ready team from the same budget (legacy teams count as balanced)."""
+    if (isinstance(previous, dict) and previous.get("budget", "balanced") == readiness.budget_profile
+            and _lineup_valid(previous, readiness)):
         return {"roles": dict(previous["roles"]), "model_overrides": dict(previous["model_overrides"])}, False
     candidate = readiness.default_lineup
     if _lineup_valid(candidate, readiness):
@@ -385,8 +397,8 @@ def recommend_workflow(
 
     ``previous_lineup`` is the team confirmed in setup (or the last saved team). Flagged
     ``customized`` and still ready, it is kept as is; otherwise small projects get the lean
-    team and medium/large reuse it. Large recommends the panel only when the Synthesizer and
-    every panelist are ready. ``explanation_codes`` are ordered: size and its basis, the
+    team and medium/large select a team for the current budget. Large recommends the panel
+    only when the Synthesizer and every panelist are ready. ``explanation_codes`` are ordered: size and its basis, the
     arrangement (always present), then notes such as fallbacks or substitutions.
     ``preset`` is always None: presets never changed how a Guided run works.
     """
@@ -434,6 +446,7 @@ def recommend_workflow(
             arrangement = "large_relay" if normalized == "large" else "medium_relay"
         if lineup is not None:
             lineup["size"] = normalized
+            lineup["budget"] = readiness.budget_profile
 
     substitutions: list[ProviderSubstitution] = []
     preferred = readiness.preferred_lineup or readiness.default_lineup
@@ -546,9 +559,9 @@ def _lean_execution_effort(pick: dict[str, str], models: Sequence[model_catalog.
 
 def _tiered_lineup(
     cfg: BatonConfig, providers: tuple[ProviderReadiness, ...], models: Sequence[model_catalog.ModelCatalogEntry],
-    *, lean: bool = False,
+    *, lean: bool = False, budget: str = "balanced",
 ) -> WorkflowLineup | None:
-    """The setup step's per-role catalog picks over ready providers (``recommend_role_assignment``).
+    """Catalog picks over ready providers, shifting the role tiers by budget.
 
     ``lean`` (small projects) uses two models: every planning/review role (L0, L1) shares the L1 pick,
     and every execution role shares the standard-tier (L2) pick, because one worker carries more of the
@@ -558,12 +571,18 @@ def _tiered_lineup(
     if not ready or not cfg.roles:
         return None
     models = model_catalog.ensure_resolved(models)
+    normalized_budget = _normalize_budget(budget)
+    shift = _BUDGET_TIER_SHIFT[normalized_budget]
     roles: dict[str, str] = {}
     overrides: dict[str, str] = {}
     for name in cfg.roles:
-        execution = model_catalog.ROLE_TIERS.get(name, "L2") in ("L2", "L3")
-        role_for_pick = name if not lean else ("critical_executor" if execution else "tactical_planner")
-        pick = model_catalog.recommend_role_assignment(role_for_pick, ready, models)
+        tier = model_catalog.ROLE_TIERS.get(name, "L2")
+        execution = tier in ("L2", "L3")
+        if lean:
+            tier = "L2" if execution else "L1"
+        else:
+            tier = shift.get(tier, tier)
+        pick = model_catalog.recommend_role_assignment(name, ready, models, tier=tier)
         if pick is None:
             return None
         effort = _lean_execution_effort(pick, models) if lean and execution and pick["model"] else pick["effort"]
@@ -574,7 +593,10 @@ def _tiered_lineup(
         if spec is None:
             return None
         roles[name], overrides[name] = pick["provider"], spec
-    return {"roles": roles, "model_overrides": overrides}
+    lineup: WorkflowLineup = {"roles": roles, "model_overrides": overrides}
+    if not lean:
+        lineup["budget"] = normalized_budget
+    return lineup
 
 
 def build_readiness_snapshot(
@@ -629,9 +651,15 @@ def build_readiness_snapshot(
         member.provider for member in settings.members if member.provider and member.model.strip()
     ))
     preferred: WorkflowLineup = {"roles": {name: role.provider for name, role in cfg.roles.items()}, "model_overrides": {}}
+    budget = _normalize_budget(cfg.policies.budget_profile)
+    default_lineup = _tiered_lineup(cfg, provider_tuple, catalog, budget=budget)
+    if default_lineup is None:
+        default_lineup = _host_lineup(cfg, scan, provider_tuple)
+        if default_lineup is not None:
+            default_lineup["budget"] = budget
     return ReadinessSnapshot(
         providers=provider_tuple,
-        default_lineup=_tiered_lineup(cfg, provider_tuple, catalog) or _host_lineup(cfg, scan, provider_tuple),
+        default_lineup=default_lineup,
         panelist_providers=panelists,
         panel_members=() if panel_error else tuple(
             {"id": member.id, "perspective": member.perspective, "provider": member.provider, "model": member.model}
@@ -644,6 +672,7 @@ def build_readiness_snapshot(
         preferred_lineup=preferred,
         required_roles=tuple(cfg.roles),
         catalog=tuple(catalog),
+        budget_profile=budget,
         implicit_model_targets=tuple(
             (role, provider) for role in cfg.roles for provider in cfg.providers
             if _configured_override(cfg, role, provider) is not None

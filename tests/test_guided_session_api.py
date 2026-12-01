@@ -750,7 +750,8 @@ class TestGuidedSessionApi(GuidedApiTestCase):
 
     def test_pasted_rfc_recommendation_needs_text_and_changes_nothing(self) -> None:
         before = self.get_session()
-        for payload in ({}, {"rfc_markdown": "   "}, {"rfc_markdown": 42}, {"rfc_markdown": None}):
+        for payload in ({}, {"rfc_markdown": "   "}, {"rfc_markdown": 42}, {"rfc_markdown": None},
+                        {"rfc_markdown": self.RFC, "size": "unknown"}):
             with self.subTest(payload=payload):
                 status, body = self._post("/api/guided/recommend", payload)
                 self.assertEqual(status, 400, body)
@@ -761,6 +762,26 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         with patch("vibebaton.cli_registry.scan_host_clis", side_effect=OSError("scan failed")):
             status, body = self._post("/api/guided/recommend", {"rfc_markdown": self.RFC})
         self.assertEqual((status, body["code"]), (500, "READINESS_UNAVAILABLE"))
+
+    def test_budget_refresh_uses_the_saved_team_and_the_chat_size(self) -> None:
+        (self.repo / "app.py").write_text("print('hi')\n", encoding="utf-8")
+        setup = self.lineup()
+        setup.pop("size", None)
+        saved = {**setup, "model_overrides": dict(setup["model_overrides"])}
+        role = "tactical_planner"
+        saved["model_overrides"][role] = f"{saved['roles'][role]}:local-planner"
+        saved["budget"] = "balanced"
+        status, _ = self.put_session({"workflow": {
+            "lineup": saved, "guided_selected_lineup": json.dumps(setup),
+        }})
+        self.assertEqual(status, 200)
+
+        status, body = self._post("/api/guided/recommend", {"rfc_markdown": self.LEAN_RFC, "size": "medium"})
+        self.assertEqual(status, 200, body)
+        recommendation = body["recommendation"]
+        self.assertEqual((recommendation["size"], recommendation["flow"]), ("medium", "full"))
+        self.assertEqual(recommendation["explanation_codes"][0], "size_from_model")
+        self.assertEqual(recommendation["lineup"], {**saved, "size": "medium"})
 
     def test_fast_lane_choices_are_kept_in_the_session(self) -> None:
         status, body = self.put_session({

@@ -3,9 +3,9 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError, type BlueprintCard, type BrainstormTurnResult, type ChecklistItem, type GuidedSession,
-  type ProposeBindingsResponse, type RecommendedLineup } from '../../api/client';
+  type BatonApiClient, type ProposeBindingsResponse, type RecommendedLineup } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
-import type { RfcReadinessResult } from '../../types/graph';
+import type { BudgetProfile, RfcReadinessResult } from '../../types/graph';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import {
   appendTurn,
@@ -756,7 +756,7 @@ describe('paste RFC fast lane', () => {
     };
   }
 
-  async function mount(initial: GuidedSession, extra: Partial<GuidedBrainstormStepProps> = {}) {
+  async function mount(initial: GuidedSession, extra: Partial<GuidedBrainstormStepProps> = {}, initialBudget: BudgetProfile = 'eco') {
     const document = new TestDocument();
     vi.stubGlobal('document', document);
     vi.stubGlobal('window', { document, HTMLIFrameElement: class {}, matchMedia: () => ({ matches: true }),
@@ -785,8 +785,9 @@ describe('paste RFC fast lane', () => {
       deleteLineupProfile: vi.fn(),
       saveLastUsedLineup: vi.fn(async () => ({ profiles: [], last_used: null })),
       checkRfc: vi.fn(async () => readiness),
-      recommendBlueprint: vi.fn(async () => ({ recommendation: structuredClone(small), readiness })),
-      getRolesConfig: vi.fn(async () => ({ budget_profile: 'eco' })),
+      recommendBlueprint: vi.fn<BatonApiClient['recommendBlueprint']>()
+        .mockImplementation(async () => ({ recommendation: structuredClone(small), readiness })),
+      getRolesConfig: vi.fn(async () => ({ budget_profile: initialBudget })),
       proposeBindings: vi.fn<() => Promise<ProposeBindingsResponse>>(),
     };
     const api = fakeApi([]);
@@ -810,6 +811,10 @@ describe('paste RFC fast lane', () => {
     });
     const type = async (value: string) => call('rfc-step__markdown', 'onChange', { currentTarget: { value } });
     return { container, services, api, onLaunched, state, root, find, byClass, settle, call, type,
+      rerender: async (next: Partial<GuidedBrainstormStepProps>) => {
+        extra = { ...extra, ...next };
+        await act(async () => root.render(element()));
+      },
       remount: async () => {
         await act(async () => root.unmount());
         const next = createRoot(container as unknown as HTMLElement);
@@ -819,6 +824,67 @@ describe('paste RFC fast lane', () => {
   }
 
   afterEach(() => vi.useRealTimers());
+
+  const budgetRecommendation = (budget: BudgetProfile, model: string) => ({
+    ...small, size: 'medium' as const, flow: 'full' as const, flow_reason: 'size_not_small',
+    reason_code: 'medium_relay', panelists: [], panel_blocked: null,
+    lineup: { roles: LINEUP.roles, model_overrides: { planner: model }, size: 'medium' as const, budget },
+  });
+
+  test.each([false, true])('refreshes a pasted blueprint after saving defaults (customized=%s)', async (customized) => {
+    const before = budgetRecommendation('balanced', 'claude_sub:claude-opus-5-5@high');
+    const after = budgetRecommendation('eco', 'claude_sub:claude-sonnet-5-5@medium');
+    const saved = blankSession();
+    saved.brainstorm.guided_entry = 'paste';
+    saved.brainstorm.guided_pasted_rfc = RFC;
+    saved.workflow.lineup = { ...before.lineup, ...(customized ? { customized } : {}) };
+    const lane = await mount(saved, { defaultsVersion: 1 }, 'balanced');
+    lane.services.recommendBlueprint.mockResolvedValue({ recommendation: before, readiness });
+    await lane.settle();
+    expect(lane.services.recommendBlueprint).toHaveBeenCalledOnce();
+    expect(lane.byClass('guided-launch-bar__team').textContent).toContain('Claude Opus 5.5');
+    lane.services.getRolesConfig.mockResolvedValue({ budget_profile: 'eco' });
+    lane.services.recommendBlueprint.mockResolvedValue({ recommendation: after, readiness });
+    await lane.rerender({ defaultsVersion: 2 });
+    expect(lane.services.recommendBlueprint).toHaveBeenCalledTimes(2);
+    expect(lane.services.recommendBlueprint).toHaveBeenLastCalledWith(RFC);
+    const visible = lane.byClass('guided-launch-bar__team').textContent;
+    expect(visible).toContain(customized ? 'Claude Opus 5.5' : 'Claude Sonnet 5.5');
+    expect(lane.container.textContent).toContain(customized ? 'Custom lineup - does not change with the budget profile'
+      : 'Lineup recommended for "Eco" budget');
+    const expected = customized ? { ...before.lineup, customized: true } : after.lineup;
+    expect(lane.state.session.workflow.lineup).toEqual(expected);
+    await lane.call('guided-launch-bar__launch', 'onClick');
+    await lane.call('guided-launch-bar__confirm-start', 'onClick');
+    await lane.settle();
+    expect(lane.api.startRun).toHaveBeenCalledWith(expect.objectContaining({ lineup: expected }));
+    expect(lane.services.saveLastUsedLineup).toHaveBeenCalledWith(expect.objectContaining({
+      roles: LINEUP.roles,
+      model_overrides: customized ? before.lineup.model_overrides : {},
+    }));
+    await act(async () => lane.root.unmount());
+  });
+
+  test('refreshes the chat blueprint with its model-assessed size and persists the new automatic team', async () => {
+    const before = budgetRecommendation('balanced', 'claude_sub:claude-opus-5-5@high');
+    const after = budgetRecommendation('eco', 'claude_sub:claude-sonnet-5-5@medium');
+    const saved = blankSession();
+    saved.brainstorm.latest_rfc_draft = RFC;
+    saved.brainstorm.guided_turn_snapshot = JSON.stringify(turnResult('Ready', true, {
+      rfc_markdown: RFC, recommendation: before,
+      guide: { checklist: checklist(), question: '', options: [], size: 'medium' },
+    }));
+    saved.workflow.lineup = before.lineup;
+    const lane = await mount(saved, { defaultsVersion: 1 }, 'balanced');
+    expect(lane.services.recommendBlueprint).not.toHaveBeenCalled();
+    lane.services.getRolesConfig.mockResolvedValue({ budget_profile: 'eco' });
+    lane.services.recommendBlueprint.mockResolvedValue({ recommendation: after, readiness });
+    await lane.rerender({ defaultsVersion: 2 });
+    expect(lane.services.recommendBlueprint.mock.calls).toEqual([[RFC, 'medium']]);
+    expect(lane.byClass('guided-launch-bar__team').textContent).toContain('Claude Sonnet 5.5');
+    expect(lane.state.session.workflow.lineup).toEqual(after.lineup);
+    await act(async () => lane.root.unmount());
+  });
 
   test('a replan confirms its own RFC bindings and a failed proposal leaves no rows', async () => {
     const command = 'python -m unittest';
@@ -839,6 +905,8 @@ describe('paste RFC fast lane', () => {
     const bindingTable = (lane: Awaited<ReturnType<typeof mount>>) => findNode(lane.container,
       (node, props) => node.nodeName === 'TABLE' && props['aria-label'] === launchCopy.bindingsTitle);
     const replan = await mount(revised, { allowReplanLaunch: true });
+    await replan.rerender({ defaultsVersion: 1 });
+    expect(replan.services.recommendBlueprint).not.toHaveBeenCalled();
     replan.services.proposeBindings.mockResolvedValue({ status: 'proposed', criteria: [criterion], commands: [command],
       bindings: [{ ...proposed, source: 'model_proposed' }], model: 'test:model', error: null });
     await replan.call('guided-launch-bar__launch', 'onClick');
