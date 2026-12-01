@@ -1893,3 +1893,16 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 ### [20261130-p8-delivery-push] 远端推送：Studio Workbench Phase 8（会诊溯源完整版）
 
 - **动作**：经用户确认（`可以`），将本地 `main`、`dev`（含 Phase 8 里程碑 1–3 提交 `34d35cc`、`dd25e5e`、`5984f5f` 及本条推送日志提交）与三个回退标签（`pre-p8-m1-20261130`、`pre-p8-m2-20261130`、`pre-p8-m3-20261130`）推送到远端 `origin`；无代码改动，工作树中无关未提交改动保持不动。
+
+<a id="20261130-studio-ui-regressions-correction"></a>
+### [20261130-studio-ui-regressions-correction] 更正：三处界面回归修复实际随 `152447d` 提交并已推送到 `origin/dev`
+
+- **目的**：更正 `20261130-studio-ui-regressions` 条目里的交付状态。按只追加规则，不改写原条目。
+- **实际情况**：
+  - 原条目写的「提交在分支 `fix/studio-ui-regressions`，未合入 `main`/`dev`，未推送」与事实不符。
+  - 当时另一个对话在同一工作树里收尾 Phase 8 推送。我刚把修复文件和自己的 LOG 条目暂存、还没提交，它的提交 `152447d docs(log): record Studio Workbench Phase 8 remote push` 就把暂存区一并提交了，随后推送到 `origin/dev`。
+  - 所以 `152447d` 除了 Phase 8 推送记录外，还包含三处修复的全部 7 个代码与测试文件，以及 `20261130-studio-ui-regressions` 这条 LOG。提交说明没有提到这些修复。
+- **当前状态**：`dev`、`origin/dev` 和 `fix/studio-ui-regressions` 都指向 `152447d`（含修复）；`main`、`origin/main` 仍是 `5984f5f`（不含修复）。
+- **决策**：用户选择追加这条更正，不改写已推送的历史（拆分提交需要强推 `origin/dev`，可能打断另一个对话）。
+- **验证**：`git show --stat 152447d` 确认提交内容；`git branch -r --contains 152447d` 只有 `origin/dev`。修复本身的验证见原条目，提交内容与验证时一致。
+- **教训**：两个对话不要同时在同一工作树里提交；需要并行时各用独立 worktree。

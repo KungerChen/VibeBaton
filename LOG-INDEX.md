@@ -113,3 +113,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261130-p8-m3-walkthroughs-and-docs | 2026-11-30 | Phase 8 里程碑 3 与整期收尾：四组真实守护进程 + 无头 Chrome 纯键盘与 `375px` 触屏双语深浅色走查、实测打磨、术语表/文档与方案书 8.3 节落账（17 条验收标准全绿） | [LOG.md](LOG.md#20261130-p8-m3-walkthroughs-and-docs) | 已本地合并，未推送，待用户终验
 20261130-p8-delivery-push | 2026-11-30 | 用户确认后将 Studio Workbench Phase 8 本地 `main`、`dev` 与三个回退标签推送到远端；没有代码改动 | [LOG.md](LOG.md#20261130-p8-delivery-push) | 已推送，待用户验收
 20261130-studio-ui-regressions | 2026-11-30 | 修复设置里主题切换无动效（描边层被铺成不透明底色、动效层被模态对话框顶层压住）、验收战报摘要周期性重拉闪烁、设置里模型单价表格行被压成 0 高；查明预算档位被阵容显式模型覆盖，待用户拍板 | [LOG.md](LOG.md#20261130-studio-ui-regressions) | 已提交到 `fix/studio-ui-regressions`，未合并，未推送
+20261130-studio-ui-regressions-correction | 2026-11-30 | 更正交付状态：三处界面回归修复实际被另一对话的 `152447d`（Phase 8 推送记录）一并提交并推送到 `origin/dev`，`main` 未含；不改写历史 | [LOG.md](LOG.md#20261130-studio-ui-regressions-correction) | 已提交，未推送
