@@ -4,14 +4,20 @@ import { formatProviderDisplay, translateRole } from './presets';
 import { formatRunLimitsSummary, limitPauseNotice } from './runLimits';
 
 const CJK_REGEX = /[\u4e00-\u9fff]/;
+const MODEL_ALLOCATED_LABEL = { en: 'Model Allocated', zh: '模型配给' };
+const MODEL_ALLOCATED_SUMMARY = { en: 'Allocated a model for the task', zh: '已为任务分配模型' };
 
 const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   run_created: { en: 'Run Created', zh: '创建运行' },
+  guided_launch_selection: { en: 'Launch Selection', zh: '已记录发车配置' },
+  daemon_spawned: { en: 'Daemon Started', zh: '守护进程已启动' },
+  daemon_spawn_failed: { en: 'Daemon Start Failed', zh: '守护进程启动失败' },
   plan_generated: { en: 'Plan Generated', zh: '生成计划' },
   plan_registered: { en: 'Plan Registered', zh: '注册任务图' },
   role_invoked: { en: 'Role Invoked', zh: '调用角色' },
   role_completed: { en: 'Role Completed', zh: '角色完成' },
-  task_model_allocated: { en: 'Model Allocated', zh: '模型配给' },
+  task_allocated: MODEL_ALLOCATED_LABEL,
+  task_model_allocated: MODEL_ALLOCATED_LABEL,
   task_step_up: { en: 'Step-Up Escalation', zh: '智能升档' },
   budget_profile_changed: { en: 'Budget Profile', zh: '预算档位变更' },
   task_started: { en: 'Task Started', zh: '任务开始' },
@@ -19,15 +25,22 @@ const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   task_failed: { en: 'Task Failed', zh: '任务失败' },
   task_exec_error: { en: 'Execution Error', zh: '执行异常' },
   task_escalated: { en: 'Task Escalated', zh: '熔断升级' },
+  manual_escalation: { en: 'Manual Escalation', zh: '人工升级' },
+  task_changes: { en: 'Task Changes', zh: '任务改动' },
   task_review_passed: { en: 'Review Passed', zh: '审校通过' },
   task_review_rejected: { en: 'Review Rejected', zh: '审校退回' },
   mechanical_gate_caught: { en: 'Gate Caught', zh: '门禁拦截' },
   whitelist_violation: { en: 'Whitelist Reverted', zh: '越界回滚' },
   quota_rate_limited: { en: 'Quota Cooldown', zh: '限流冷却' },
+  quota_cooldown_wait: { en: 'Waiting for Quota', zh: '等待配额恢复' },
   milestone_passed: { en: 'Milestone Passed', zh: '里程碑通过' },
   milestone_rejected: { en: 'Milestone Rejected', zh: '里程碑退回' },
   milestone_fix_applied: { en: 'Fix Applied', zh: '应用修复' },
+  milestone_fix_error: { en: 'Milestone Fix Failed', zh: '里程碑修复失败' },
+  milestone_gate_failed: { en: 'Milestone Gate Failed', zh: '里程碑门禁未通过' },
   ready_for_final_gate: { en: 'Ready for Sign-Off', zh: '待终审合入' },
+  final_gate_approved: { en: 'Sign-Off Approved', zh: '终审已批准' },
+  final_gate_rolled_back: { en: 'Sign-Off Rolled Back', zh: '终审合入已回退' },
   criterion_binding_confirmed: { en: 'Criterion Binding Confirmed', zh: '已确认验收条件绑定' },
   run_paused: { en: 'Run Paused', zh: '运行暂停' },
   run_resumed: { en: 'Run Resumed', zh: '运行恢复' },
@@ -37,6 +50,18 @@ const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   human_decision: { en: 'Human Decision', zh: '人工决定' },
   gate_receipt: { en: 'Gate Receipt', zh: '门禁回执' },
   plan_flow_selected: { en: 'Flow Chosen', zh: '流程选择' },
+  plan_amendment_requested: { en: 'Plan Amendment Requested', zh: '已请求修改计划' },
+  plan_schema_error: { en: 'Invalid Execution Plan', zh: '执行计划结构无效' },
+  plan_size_exceeded: { en: 'Plan Size Exceeded', zh: '执行计划超出规模上限' },
+  panel_team_selected: { en: 'Panel Team Selected', zh: '已选定会诊阵容' },
+  panel_trace_recorded: { en: 'Panel Trace Recorded', zh: '已记录会诊溯源' },
+  revision_requested: { en: 'Revision Requested', zh: '已要求修订' },
+  role_fallback: { en: 'Role Fallback', zh: '启用角色后备配置' },
+  stage_completed: { en: 'Stage Completed', zh: '阶段已完成' },
+  run_exception: { en: 'Run Exception', zh: '运行发生异常' },
+  dag_deadlock: { en: 'Task Graph Deadlock', zh: '任务图出现死锁' },
+  git_error: { en: 'Git Error', zh: 'Git 操作失败' },
+  backup_tag_failed: { en: 'Backup Tag Failed', zh: '备份标签创建失败' },
   run_completed: { en: 'Run Completed', zh: '运行完成' },
   run_failed: { en: 'Run Failed', zh: '运行失败' },
   event: { en: 'Event', zh: '系统事件' },
@@ -67,10 +92,30 @@ const MODE_LABELS_ZH: Record<string, string> = {
 };
 
 const FALLBACK_SUMMARY_BY_KIND: Record<string, { en: string; zh: string }> = {
+  task_allocated: MODEL_ALLOCATED_SUMMARY,
+  task_model_allocated: MODEL_ALLOCATED_SUMMARY,
+  task_started: { en: 'Task has started', zh: '任务已开始' },
+  task_passed: { en: 'Task passed its checks', zh: '任务已通过' },
+  task_failed: { en: 'Task execution failed', zh: '任务执行失败' },
+  task_step_up: { en: 'Task model was stepped up', zh: '任务模型已升档' },
+  budget_profile_changed: { en: 'Budget profile updated', zh: '预算档位已更新' },
+  mechanical_gate_caught: { en: 'Mechanical gate rejected the result', zh: '机械门禁拦截了本次结果' },
+  whitelist_violation: { en: 'Changes outside the allowlist were reverted', zh: '超出白名单的改动已回滚' },
+  quota_rate_limited: { en: 'Provider rate limited; waiting for cooldown', zh: '供应方触发限流，等待冷却' },
   task_review_passed: { en: 'Micro-review passed', zh: '微观审校通过' },
   task_review_rejected: { en: 'Review requested fixes', zh: '微观审校退回修复' },
   milestone_passed: { en: 'Milestone review passed', zh: '里程碑审校通过' },
   milestone_rejected: { en: 'Milestone review requested fixes', zh: '里程碑审校退回（需修复）' },
+  milestone_fix_applied: { en: 'Milestone fix applied', zh: '已应用里程碑修复' },
+  criterion_binding_confirmed: { en: 'Acceptance criterion binding confirmed', zh: '验收条件绑定已确认' },
+  run_paused: { en: 'Run was paused', zh: '运行已暂停' },
+  run_resumed: { en: 'Run has resumed', zh: '运行已恢复' },
+  human_resolved: { en: 'Human decision applied', zh: '已处理人工裁决' },
+  human_decision: { en: 'Human decision recorded', zh: '已记录人工决定' },
+  gate_receipt: { en: 'Gate receipt recorded', zh: '已记录门禁回执' },
+  plan_flow_selected: { en: 'Execution flow selected', zh: '已选择执行流程' },
+  run_completed: { en: 'Run has completed', zh: '运行已完成' },
+  run_failed: { en: 'Run failed', zh: '运行失败' },
   plan_generated: { en: 'Execution plan saved', zh: '执行计划已生成' },
   plan_registered: { en: 'Execution plan registered', zh: '执行计划已注册' },
   run_created: { en: 'Run initialized', zh: '运行已初始化' },
@@ -363,7 +408,7 @@ export function formatLiveEventMessage(
       return { summary: displayMessage };
     }
     return {
-      summary: FALLBACK_SUMMARY_BY_KIND[kind]?.zh ?? '事件详情（英文原文）',
+      summary: FALLBACK_SUMMARY_BY_KIND[kind]?.zh ?? EVENT_KIND_LABELS[kind]?.zh ?? '已记录系统事件',
       rawDetail: trimmed,
     };
   }

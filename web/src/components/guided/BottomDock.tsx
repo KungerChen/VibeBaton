@@ -7,6 +7,7 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderModel, translateRole } from '../../i18n/presets';
 import { LIVE_EVENT_LIMIT, type RunSyncStatus } from '../../state/runStore';
 import type { LiveRunSnapshot } from '../../types/graph';
+import { MarkdownView } from '../ui/MarkdownView';
 import { browserStorage } from './ContextDrawer';
 import { localizeGuidedError } from './guidedErrors';
 import { RelaySwimlanes } from './RelaySwimlanes';
@@ -15,6 +16,24 @@ export type DockTab = 'timeline' | 'terminal' | 'gates' | 'relay';
 const DOCK_TABS: readonly DockTab[] = ['timeline', 'terminal', 'gates', 'relay'];
 export const DOCK_OPEN_KEY = 'vibebaton.dock.open';
 export const DOCK_TAB_KEY = 'vibebaton.dock.tab';
+
+type ArtifactViewMode = 'markdown' | 'raw';
+
+function toArtifactMarkdown(raw: string): string {
+  const text = raw.trim();
+  if (!text.startsWith('{') && !text.startsWith('[')) return raw;
+  try {
+    const value: unknown = JSON.parse(text);
+    if (!value || typeof value !== 'object') return raw;
+    const summary = Array.isArray(value) ? undefined : ['summary', 'result', 'message']
+      .map((key) => (value as Record<string, unknown>)[key])
+      .find((part): part is string => typeof part === 'string' && part.trim() !== '');
+    const jsonBlock = '```json\n' + JSON.stringify(value, null, 2) + '\n```';
+    return summary ? summary.trim() + '\n\n' + jsonBlock : jsonBlock;
+  } catch {
+    return raw;
+  }
+}
 
 type DockState = { open: boolean; tab: DockTab };
 const listeners = new Set<(dock: DockState) => void>();
@@ -125,6 +144,7 @@ export function BottomDock({
   const id = useId();
   const [{ open, tab }, setDock] = useState(readDock);
   const [shownCall, setShownCall] = useState<number | null>(null);
+  const [artifactViewMode, setArtifactViewMode] = useState<ArtifactViewMode>('markdown');
   const [artifacts, setArtifacts] = useState<Record<string, ArtifactState>>({});
   const [relayState, setRelayState] = useState<RelayState | null>(null);
   const timeline = useRef<HTMLOListElement>(null);
@@ -198,11 +218,25 @@ export function BottomDock({
       const value = state.response[part];
       return (
         <section key={part} className="bottom-dock__part">
-          <h4>{part === 'output' ? copy.output : copy.prompt}</h4>
+          <div className="bottom-dock__part-head">
+            <h4>{part === 'output' ? copy.output : copy.prompt}</h4>
+            {value && (
+              <div className="bottom-dock__view-mode" role="group" aria-label={copy.viewModeAria}>
+                <button type="button" aria-pressed={artifactViewMode === 'markdown'}
+                  onClick={() => setArtifactViewMode('markdown')}>{copy.viewMarkdown}</button>
+                <button type="button" aria-pressed={artifactViewMode === 'raw'}
+                  onClick={() => setArtifactViewMode('raw')}>{copy.viewRaw}</button>
+              </div>
+            )}
+          </div>
           {value ? (
             <>
               {value.truncated ? <p className="bottom-dock__muted">{relay.handoff.truncated}</p> : null}
-              <pre className="bottom-dock__text">{value.text}</pre>
+              {artifactViewMode === 'markdown' ? (
+                <div className="bottom-dock__markdown" data-artifact-view="markdown">
+                  <MarkdownView markdown={toArtifactMarkdown(value.text)} />
+                </div>
+              ) : <pre className="bottom-dock__text" data-artifact-view="raw">{value.text}</pre>}
             </>
           ) : <p className="bottom-dock__muted">{relay.notRecorded}</p>}
         </section>
@@ -313,17 +347,19 @@ export function BottomDock({
   }
 
   const latestItem = latest ? describe(latest) : null;
+  const latestSummary = latestItem?.rawDetail && latestItem.rawDetail !== latestItem.summary
+    ? `${latestItem.summary} · ${latestItem.rawDetail}` : latestItem?.summary;
   return (
     <section className="bottom-dock" data-term-skip="true" data-dock-open={open} data-run={runId} aria-label={copy.aria}>
       <div className="bottom-dock__bar">
         <p className="bottom-dock__latest" data-field="latest"
-          title={latestItem ? [latestItem.time, latestItem.kind, latestItem.taskId, latestItem.summary].filter(Boolean).join(' · ') : undefined}>
+          title={latestItem ? [latestItem.time, latestItem.kind, latestItem.taskId, latestSummary].filter(Boolean).join(' · ') : undefined}>
           {latestItem ? (
             <>
               {latestItem.time ? <time className="bottom-dock__time">{latestItem.time}</time> : null}
               <strong className="bottom-dock__kind">{latestItem.kind}</strong>
               {latestItem.taskId ? <code>{latestItem.taskId}</code> : null}
-              <span className="bottom-dock__summary">{latestItem.summary}</span>
+              <span className="bottom-dock__summary">{latestSummary}</span>
             </>
           ) : <span className="bottom-dock__muted">{copy.noEvents}</span>}
         </p>

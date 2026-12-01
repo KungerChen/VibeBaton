@@ -87,10 +87,18 @@ function TaskAudit({ audit, locale }: { audit: NonNullable<NodeDetailDrawerProps
           {events.map((event, index) => {
             const kind = typeof event.kind === 'string' ? event.kind : 'event';
             const message = typeof event.message === 'string' ? event.message : '';
+            const label = translateEventKind(kind, locale);
+            const formatted = formatLiveEventMessage(kind, message, locale, event.payload ?? event.payload_json);
             return (
               <li key={typeof event.id === 'number' ? event.id : `event-${index}`}>
-                <strong>{translateEventKind(kind, locale)}</strong>
-                {` · ${formatLiveEventMessage(kind, message, locale, event.payload ?? event.payload_json).summary}`}
+                <strong>{label}</strong>
+                {formatted.summary !== label && ` · ${formatted.summary}`}
+                {formatted.rawDetail && (
+                  <details className="node-detail-drawer__raw">
+                    <summary>{copy.originalNote}</summary>
+                    <pre className="node-detail-drawer__raw-text">{formatted.rawDetail}</pre>
+                  </details>
+                )}
               </li>
             );
           })}

@@ -353,6 +353,8 @@ export function GuidedLaunchBar({
   const reasons = recommendationReasons(recommendation, copy.recommendation);
   const shown = shownLineup(lineup, leanTeam);
   const rows = mergeTeamRows(teamRows(shown, catalog, locale, copy.lineup.defaultModel), locale === 'zh' ? '、' : ', ');
+  const lineupBudget = lineup.customized ? copy.launch.lineupCustomBudget : lineup.budget
+    ? copy.launch.lineupByBudget(messages.budgetProfile.options[lineup.budget].label) : null;
   const panel = panelToggleState(panelFailure, controlsDisabled);
   const choices = [...new Set([...providers, ...Object.values(lineup.roles)])];
   const specialists = panelists ?? recommendation.panelists ?? [];
@@ -390,6 +392,11 @@ export function GuidedLaunchBar({
         </p>
       ) : null}
 
+      {lineupBudget && (
+        <p className="guided-launch-bar__lineup-budget" data-lineup-budget={lineup.customized ? 'custom' : lineup.budget}>
+          {lineupBudget}
+        </p>
+      )}
       {rows.length ? (
         <div className="guided-launch-bar__team" role="table" aria-label={copy.lineup.title}>
           <div className="guided-launch-bar__team-row guided-launch-bar__team-row--head" role="row">

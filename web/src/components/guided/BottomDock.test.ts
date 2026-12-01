@@ -68,10 +68,23 @@ describe('collapsed dock', () => {
     const latest = /data-field="latest"[^>]*>([\s\S]*?)<\/p>/.exec(html)?.[1] ?? '';
     expect(latest).toContain('Task Failed');
     expect(latest).toContain('T1');
-    expect(latest).toContain('Original non-English note recorded');
+    expect(latest).toContain('Task execution failed');
+    expect(latest).toContain('测试失败');
     expect(latest).not.toContain('Run Created');
     expect(html).toContain(`aria-expanded="false"`);
     expect(html).toContain(copy.expand);
+  });
+
+  test('the collapsed summary and tooltip expose an unrecognized event note in Chinese', () => {
+    useStorage();
+    const raw = 'Verification stopped after checking the configured files';
+    const html = render({ locale: 'zh', snapshot: { ...snapshot, events: [
+      { id: 5, kind: 'task_failed', message: raw, created_at: 105 },
+    ] } });
+    const latest = /<p class="bottom-dock__latest"[^>]*>[\s\S]*?<\/p>/.exec(html)?.[0] ?? '';
+    expect(latest).toMatch(/title="[^"]*Verification stopped after checking the configured files/);
+    expect(latest).toContain('任务执行失败 · ' + raw);
+    expect(latest).not.toContain('事件详情（英文原文）');
   });
 
   test('says there are no events yet, and shows the reconnect and loading states', () => {
@@ -181,6 +194,37 @@ describe('dock interactions', () => {
     };
     return { find, click, text, rerender };
   }
+
+  test.each([
+    ['{"verdict":"PASS","summary":"**Checks passed**"}', '<strong>Checks passed</strong>', '  &quot;verdict&quot;: &quot;PASS&quot;'],
+    ['["first","second"]', '', '  &quot;second&quot;'],
+    ['{"summary":" ","result":"**Fallback summary**"}', '<strong>Fallback summary</strong>', '  &quot;result&quot;:'],
+  ])('formats JSON artifacts and Markdown prompts, and can return both to raw text', async (output, summary, indentedJson) => {
+    useStorage({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' });
+    const prompt = '## Instructions\n\n- One step\n\n<img src=x onerror=alert(1)> [bad](javascript:alert(1))';
+    const artifact: RunArtifactResponse = { run_id: 'run-abc123', artifact_key: 'plan_attempt_1',
+      output: { text: output, truncated: false, bytes: output.length },
+      prompt: { text: prompt, truncated: false, bytes: prompt.length } };
+    const dock = await mount({ loadArtifact: vi.fn().mockResolvedValue(artifact) });
+    await dock.click(dock.find((node) => node.props['data-call'] === 2));
+
+    const formatted = dock.text();
+    expect(formatted.match(/data-artifact-view="markdown"/g)).toHaveLength(2);
+    expect(formatted).toMatch(/<pre><code>[\s\S]*?<\/code><\/pre>/);
+    expect(formatted).toContain('\n' + indentedJson);
+    if (summary) expect(formatted).toContain(summary);
+    expect(formatted).toContain('<h2>Instructions</h2>');
+    expect(formatted).toContain('<li>One step</li>');
+    expect(formatted).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(formatted).not.toMatch(/<img|href="javascript:/);
+    expect(formatted.match(/aria-label="Output display mode"/g)).toHaveLength(2);
+    await dock.click(dock.find((node) => node.type === 'button' && node.props.children === 'Raw'));
+    expect(dock.text().match(/<pre[^>]*data-artifact-view="raw"/g)).toHaveLength(2);
+    expect(dock.text()).toContain('## Instructions');
+    expect(dock.text()).toContain(output.replaceAll('"', '&quot;'));
+    await dock.click(dock.find((node) => node.type === 'button' && node.props.children === 'Formatted'));
+    expect(dock.text()).toContain('<h2>Instructions</h2>');
+  });
 
   test('only the user\'s own expand and tab choice are stored; collapsed and Timeline by default', async () => {
     const storage = useStorage();

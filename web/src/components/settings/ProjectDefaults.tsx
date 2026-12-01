@@ -3,12 +3,15 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { BatonApiClient, ModelCatalogEntry } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { translateRole } from '../../i18n/presets';
+import { formatProviderDisplay, translateRole } from '../../i18n/presets';
 import type { BudgetProfile, RolesConfigResponse, RunLimitKey, RunLimits } from '../../types/graph';
 import { Button } from '../ui/button';
-import { Input } from '../ui/input';
+import { Input, Select } from '../ui/input';
 import { ScopeBadge } from './ScopeBadge';
-import { coerceEffort, normalizeRoleEffort, parseRoleSpec, modelsForProvider } from '../guided/GuidedSetupStep';
+import {
+  BUILTIN_MODEL_CATALOG, coerceEffort, effortOptionsFor, effortSourceFor, modelsForProvider,
+  normalizeRoleEffort, parseRoleSpec,
+} from '../guided/GuidedSetupStep';
 
 export interface ProjectDefaultsProps {
   locale?: Locale;
@@ -32,15 +35,22 @@ function limitDraft(limits: RunLimits): Record<RunLimitKey, string> {
   };
 }
 
+const CUSTOM_MODEL = '__custom__';
+
+function modelWithEffort(model: string, effort: string): string {
+  return model && effort ? model + '@' + effort : model;
+}
+
 export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSaved }: ProjectDefaultsProps) {
   const context = useI18n();
   const locale = requestedLocale ?? context.locale;
   const messages = MESSAGES[locale];
   const copy = messages.projectDefaults;
   const limitsCopy = messages.guided.limits;
-  const providerListId = useId();
+  const budgetGroupId = useId();
   const [config, setConfig] = useState<RolesConfigResponse | null>(null);
-  const [models, setModels] = useState<ModelCatalogEntry[]>([]);
+  const [catalog, setCatalog] = useState(BUILTIN_MODEL_CATALOG);
+  const [customMode, setCustomMode] = useState<Record<string, boolean>>({});
   const [failed, setFailed] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
   const [limitsDraft, setLimitsDraft] = useState<Record<RunLimitKey, string>>({
@@ -55,7 +65,11 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
     let current = true;
     setFailed(false);
     setConfig(null);
-    void client.getModelCatalog?.().then((catalog) => { if (current) setModels(catalog.models); }).catch(() => {});
+    setCustomMode({});
+    setCatalog(BUILTIN_MODEL_CATALOG);
+    void client.getModelCatalog?.().then((result) => {
+      if (current) setCatalog({ ...result, efforts: result.efforts ?? BUILTIN_MODEL_CATALOG.efforts });
+    }).catch(() => {});
     void client.getRolesConfig().then(
       (result) => {
         if (!current) return;
@@ -88,6 +102,12 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
     }));
   }
 
+  function catalogSpec(entry: ModelCatalogEntry, provider: string, effort: string): string {
+    const options = effortOptionsFor(entry, provider, catalog.efforts);
+    const fallback = entry.provider_defaults?.[provider] || entry.default_effort;
+    return modelWithEffort(entry.id, coerceEffort(effort, options, fallback));
+  }
+
   return (
     <section>
       <div className="grid min-w-0 gap-4">
@@ -100,7 +120,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
               <legend className="mb-2 text-lg font-semibold text-text-strong"><Term id="budget-profile">{copy.budget}</Term></legend>
               {profiles.map((profile) => (
                 <label key={profile} className="flex items-center gap-1.5">
-                  <input type="radio" data-budget-option={profile === 'max_quality' ? 'performance' : profile} name={providerListId + '-budget'} value={profile}
+                  <input type="radio" data-budget-option={profile === 'max_quality' ? 'performance' : profile} name={budgetGroupId + '-budget'} value={profile}
                     checked={config.budget_profile === profile}
                     onChange={() => void save('budget', async () => {
                       const result = await client.setBudgetProfile(profile);
@@ -173,39 +193,95 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
               </form>
             ) : null}
             <h3 className="text-lg font-semibold text-text-strong"><Term id="role">{copy.rolesTitle}</Term></h3>
-            <datalist id={providerListId}>
-              {Object.keys(config.providers).map((provider) => <option key={provider} value={provider} />)}
-            </datalist>
-            {Object.entries(config.roles).map(([role, draft]) => (
-              <form key={role} className="grid items-end gap-2 rounded-lg border border-border p-3 sm:grid-cols-[1fr_1fr_auto]"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const provider = draft.provider.trim();
-                  const parsed = parseRoleSpec(draft.model, provider);
-                  const capability = config.model_catalog.find((entry) =>
-                    entry.provider === provider && parseRoleSpec(entry.model, provider).model === parsed.model);
-                  const effort = !models.length && capability
-                    ? coerceEffort(parsed.effort, capability.efforts.map((id) => ({ id })), capability.efforts[0] ?? '')
-                    : normalizeRoleEffort(provider, parsed.model, parsed.effort, models);
-                  const model = parsed.model + (effort ? '@' + effort : '');
-                  void save(role, async () => {
-                    const result = await client.updateRole(role, { provider: provider || undefined, model });
-                    editRole(role, { provider: result.provider, model: result.model });
-                    onToast(messages.toasts.savedRole(role, result.model), 'ok');
-                  });
-                }}>
-                <label className="grid gap-1 text-xs">{translateRole(role, locale)} · {copy.provider} ({copy.scope})
-                  <Input list={providerListId} name="provider" value={draft.provider}
-                    onChange={(event) => editRole(role, { provider: event.currentTarget.value })} />
-                </label>
-                <label className="grid gap-1 text-xs">{translateRole(role, locale)} · {copy.model} ({copy.scope})
-                  <datalist id={providerListId + role}>{modelsForProvider(models, draft.provider).map((entry) => <option key={entry.id} value={entry.id} />)}</datalist>
-                  <Input list={providerListId + role} name="model" value={draft.model}
-                    onChange={(event) => editRole(role, { model: event.currentTarget.value })} />
-                </label>
-                <Button type="submit" variant="outline" size="sm">{saving === role ? copy.saving : copy.save}</Button>
-              </form>
-            ))}
+            {Object.entries(config.roles).map(([role, draft]) => {
+              const parsed = parseRoleSpec(draft.model, draft.provider);
+              const providers = [...new Set([...Object.keys(config.providers), draft.provider].filter(Boolean))];
+              const providerModels = modelsForProvider(catalog.models, draft.provider);
+              const selectedModel = providerModels.find((model) => model.id === parsed.model);
+              const efforts = effortOptionsFor(selectedModel, draft.provider, catalog.efforts);
+              const custom = customMode[role] === true;
+              const roleLabel = translateRole(role, locale);
+              return (
+                <form key={role} className="grid min-w-0 gap-2 rounded-lg border border-border p-3"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (!parsed.model.trim()) return;
+                    const effort = normalizeRoleEffort(draft.provider, parsed.model, parsed.effort, catalog.models);
+                    const model = modelWithEffort(parsed.model, effort);
+                    void save(role, async () => {
+                      const result = await client.updateRole(role, { provider: draft.provider || undefined, model });
+                      editRole(role, { provider: result.provider, model: result.model });
+                      onToast(messages.toasts.savedRole(role, result.model), 'ok');
+                    });
+                  }}>
+                  <p className="text-sm font-medium text-text-strong">{roleLabel}</p>
+                  <div className="grid min-w-0 items-start gap-2 sm:grid-cols-[repeat(3,minmax(0,1fr))_auto]">
+                    <label className="grid min-w-0 gap-1 text-xs">{copy.provider} ({copy.scope})
+                      <Select name="provider" value={draft.provider} onChange={(event) => {
+                        const provider = event.currentTarget.value;
+                        const models = modelsForProvider(catalog.models, provider);
+                        const target = models.find((model) => model.id === parsed.model) ?? models[0];
+                        setCustomMode((current) => ({ ...current, [role]: !target }));
+                        editRole(role, { provider, model: target ? catalogSpec(target, provider, parsed.effort) : '' });
+                      }}>
+                        {!draft.provider && <option value="">-</option>}
+                        {providers.map((provider) => <option key={provider} value={provider}>{formatProviderDisplay(provider)}</option>)}
+                      </Select>
+                    </label>
+                    <div className="grid min-w-0 gap-2">
+                      <label className="grid min-w-0 gap-1 text-xs">{copy.model} ({copy.scope})
+                        <Select name="model" value={custom ? CUSTOM_MODEL : parsed.model} onChange={(event) => {
+                          const value = event.currentTarget.value;
+                          setCustomMode((current) => ({ ...current, [role]: value === CUSTOM_MODEL }));
+                          if (value === CUSTOM_MODEL) return;
+                          const picked = parseRoleSpec(value, draft.provider);
+                          const effort = value.includes('@') ? picked.effort : parsed.effort;
+                          const entry = providerModels.find((model) => model.id === picked.model);
+                          editRole(role, { model: entry
+                            ? catalogSpec(entry, draft.provider, effort)
+                            : modelWithEffort(picked.model, effort) });
+                        }}>
+                          {!parsed.model && <option value="">-</option>}
+                          {providerModels.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
+                          {parsed.model && !selectedModel && parsed.model !== CUSTOM_MODEL
+                            && <option value={parsed.model}>{parsed.model} ({copy.customModelTag})</option>}
+                          <option value={CUSTOM_MODEL}>{copy.customModelOption}</option>
+                        </Select>
+                      </label>
+                      {custom && (
+                        <label className="grid min-w-0 gap-1 text-xs">{copy.customModelInput} ({copy.scope})
+                          <Input name="customModel" value={draft.model}
+                            onChange={(event) => editRole(role, { model: event.currentTarget.value })} />
+                        </label>
+                      )}
+                    </div>
+                    <div className="grid min-w-0 gap-1 text-xs">
+                      {selectedModel && !efforts.length ? <p>{messages.guided.setup.effortUnsupported}</p> : (
+                        <label className="grid min-w-0 gap-1">{copy.effort} ({copy.scope})
+                          <Select name="effort" value={parsed.effort} disabled={!parsed.model} onChange={(event) => {
+                            const effort = event.currentTarget.value;
+                            editRole(role, { model: selectedModel
+                              ? catalogSpec(selectedModel, draft.provider, effort)
+                              : modelWithEffort(parsed.model, effort) });
+                          }}>
+                            {(!selectedModel || !parsed.effort) && <option value="">—</option>}
+                            {efforts.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+                            {parsed.effort && !efforts.some(({ id }) => id === parsed.effort)
+                              && <option value={parsed.effort}>{parsed.effort}</option>}
+                          </Select>
+                        </label>
+                      )}
+                      {effortSourceFor(selectedModel, draft.provider) === 'default' && (
+                        <p className="text-muted-foreground">{messages.guided.setup.effortUnverified}</p>
+                      )}
+                    </div>
+                    <Button type="submit" variant="outline" size="sm" className="self-end" disabled={!parsed.model.trim()}>
+                      {saving === role ? copy.saving : copy.save}
+                    </Button>
+                  </div>
+                </form>
+              );
+            })}
           </fieldset>
         )}
       </div>

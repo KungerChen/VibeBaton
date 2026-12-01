@@ -61,3 +61,32 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.playback-bar__scenario-hint {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.5rem;
+  min-width: 0;
+  margin: 0;
+  padding-block-start: 0.4rem;
+  border-top: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+.playback-bar__scenario-badge {
+  padding: 0.1rem 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--text-strong);
+  font-size: var(--fs-badge);
+  font-weight: var(--fw-medium);
+}
+
+.playback-bar__scenario-desc {
+  flex: 1 1 18rem;
+  min-width: 0;
+}

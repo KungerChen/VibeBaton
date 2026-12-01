@@ -37,6 +37,24 @@ function renderBar(overrides: Partial<PlaybackBarProps> = {}): string {
 }
 
 describe('PlaybackBar mode clarity and transport controls', () => {
+  test.each([
+    ['happy_path', 'Simulates a clean run'],
+    ['gate_retry', 'Simulates a mechanical gate failing'],
+    ['escalate', 'Simulates a reviewer escalating'],
+  ] as const)('describes the %s script and associates the hint with the scenarios', (scenario, description) => {
+    const html = renderBar({ scenario });
+    expect(html).toMatch(new RegExp('<p id="([^"]+)"[^>]*data-scenario-hint="' + scenario + '"[^>]*aria-live="polite"[^>]*>'));
+    const hint = html.slice(html.indexOf('playback-bar__scenario-hint'));
+    expect(hint).toContain('Dry-run script');
+    expect(hint).toContain(description);
+    expect(html).toContain('title="' + description);
+    const hintId = /<p id="([^"]+)" class="playback-bar__scenario-hint"/.exec(html)?.[1];
+    expect(html).toContain('aria-describedby="' + hintId + '"');
+    const replay = renderBar({ scenario, replayActive: true });
+    expect(replay).not.toContain('data-scenario-hint');
+    expect(replay).not.toContain('aria-describedby');
+  });
+
   test('hides summaryPill and Exit Replay during normal simulation, and shows them during replay', () => {
     const simMarkup = renderBar({ replayActive: false, summaryPill: null });
     expect(simMarkup).not.toContain('playback-bar__summary-pill');

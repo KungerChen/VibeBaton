@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test, vi } from 'vitest';
 import type { GuidedSession, ModelCatalogEntry, RecommendedLineup, WorkflowRecommendation } from '../../api/client';
+import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import {
   applySavedPanelists, assignPanelist, flowLine, GuidedLaunchBar, launchConfirmation, mergeTeamRows, panelEffort, panelistRows,
@@ -45,6 +46,30 @@ function props(overrides: Partial<GuidedLaunchBarProps> = {}): GuidedLaunchBarPr
 const copy = MESSAGES.en.guided.m3.recommendation;
 
 describe('GuidedLaunchBar', () => {
+  test.each([
+    ['en', 'Lineup recommended for &quot;Eco&quot; budget', 'Custom lineup - does not change with the budget profile',
+      'Planning, implementation, and milestone review use dedicated roles.'],
+    ['zh', '阵容按「节省」档推荐', '手动调整的阵容，不随预算档位变化', '规划、施工和里程碑审校由各自的角色负责。'],
+  ] as const)('explains automatic and hand-edited lineups in %s', (locale, automatic, custom, relayReason) => {
+    vi.stubGlobal('window', { localStorage: { getItem: () => locale } });
+    try {
+      const render = (customized: boolean) => renderToStaticMarkup(createElement(I18nProvider, {
+        children: createElement(GuidedLaunchBar, props({
+          lineup: { ...lineup, budget: 'eco', customized },
+          recommendation: { ...recommendation, size: 'medium', reason_code: 'medium_relay',
+            explanation_codes: ['size_estimated', 'medium_relay'] },
+        })),
+      }));
+      expect(render(false)).toContain(automatic);
+      expect(render(false)).toContain(relayReason);
+      const edited = render(true);
+      expect(edited).toContain(custom);
+      expect(edited).not.toContain(automatic);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   test('shows one conclusion, the ordered reasons and the disabled panel reason', () => {
     const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props()));
     expect(html).toContain('Recommended plan');

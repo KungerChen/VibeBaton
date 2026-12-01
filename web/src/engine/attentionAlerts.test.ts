@@ -127,8 +127,8 @@ describe('formatAttentionDocumentTitle', () => {
   const base = 'VibeBaton Studio';
 
   test('alternates the full alert and the warning prefix', () => {
-    expect(formatAttentionDocumentTitle(base, alert, 'en', true)).toBe('[⚠ Resolve the merge blocker] · VibeBaton Studio');
-    expect(formatAttentionDocumentTitle(base, alert, 'en', false)).toBe('[⚠] · VibeBaton Studio');
+    expect(formatAttentionDocumentTitle(base, alert, 'en', true)).toBe('[! Resolve the merge blocker] · VibeBaton Studio');
+    expect(formatAttentionDocumentTitle(base, alert, 'en', false)).toBe('[!] · VibeBaton Studio');
     expect(formatAttentionDocumentTitle(base, { ...alert, title: '' }, 'zh', true)).toBe('[⚠ 提醒 等待人工裁决] · VibeBaton Studio');
   });
 

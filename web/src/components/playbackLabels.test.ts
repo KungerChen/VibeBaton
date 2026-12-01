@@ -14,7 +14,7 @@ describe('replayToggleLabel', () => {
   test('reads the tutorial label while the official tutorial is active', () => {
     const label = { isCustomCaseActive: false, activeCaseTitle: 'Ignored title' };
 
-    expect(replayToggleLabel(label, MESSAGES.en)).toBe('Tutorial: Stage 1 (60×)');
+    expect(replayToggleLabel(label, MESSAGES.en)).toBe('Tutorial: Stage 1 (60x)');
     expect(replayToggleLabel(label, MESSAGES.zh)).toBe('示范教程：一期真跑');
   });
 

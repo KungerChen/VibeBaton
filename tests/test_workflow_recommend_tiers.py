@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 
 from vibebaton import model_catalog
 from vibebaton.workflow_recommend import (
+    _tiered_lineup,
     build_readiness_snapshot,
     estimate_project_size,
     recommend_workflow,
@@ -111,6 +114,106 @@ class SizeTierTests(unittest.TestCase):
         self.assertNotIn("size_defaulted_to_medium", result.explanation_codes)
         model = recommend_workflow("medium", self.snapshot, size_basis="model")
         self.assertEqual(model.explanation_codes, ("size_from_model", "medium_relay"))
+
+
+class BudgetTierTests(unittest.TestCase):
+    BASELINE_OVERRIDES = {
+        "brainstorm_and_final_gate": "agy_sub:gemini-4-carbon@medium",
+        "tactical_planner": "claude_sub:claude-opus-5-5@medium",
+        "micro_orchestrator": "codex_sub:gpt-6.2-sol@high",
+        "bulk_worker": "dsh_opencode:deepseek-v4.1-flash@max",
+        "visual": "codex_sub:gpt-6.2-sol@high",
+        "research": "codex_sub:gpt-6.2-sol@high",
+    }
+
+    def setUp(self) -> None:
+        self.cfg = example_config()
+        self.scan = example_scan(ALL_READY, http_key=True)
+
+    def snapshot(self, budget: str):
+        cfg = replace(self.cfg, policies=replace(self.cfg.policies, budget_profile=budget))
+        return build_readiness_snapshot(Path("."), cfg, scan_result=self.scan)
+
+    def test_budget_moves_every_role_one_tier_with_l0_and_l3_bounds(self) -> None:
+        picks = {
+            "L0": self.BASELINE_OVERRIDES["brainstorm_and_final_gate"],
+            "L1": self.BASELINE_OVERRIDES["tactical_planner"],
+            "L2": self.BASELINE_OVERRIDES["micro_orchestrator"],
+            "L3": self.BASELINE_OVERRIDES["bulk_worker"],
+        }
+        for budget, tiers in {
+            "balanced": ("L0", "L1", "L2", "L3", "L2", "L2"),
+            "eco": ("L1", "L2", "L3", "L3", "L3", "L3"),
+            "max_quality": ("L0", "L0", "L1", "L2", "L1", "L1"),
+        }.items():
+            with self.subTest(budget=budget):
+                snapshot = self.snapshot(budget)
+                expected = {role: picks[tier] for role, tier in zip(self.cfg.roles, tiers, strict=True)}
+                self.assertEqual(snapshot.budget_profile, budget)
+                self.assertEqual(snapshot.default_lineup, {
+                    "roles": {role: spec.split(":")[0] for role, spec in expected.items()},
+                    "model_overrides": expected,
+                    "budget": budget,
+                })
+
+    def test_balanced_and_unknown_budgets_preserve_the_serialized_baseline(self) -> None:
+        baseline = json.dumps({
+            "roles": {role: spec.split(":")[0] for role, spec in self.BASELINE_OVERRIDES.items()},
+            "model_overrides": self.BASELINE_OVERRIDES,
+        })
+        for budget in ("balanced", "unknown"):
+            with self.subTest(budget=budget):
+                snapshot = self.snapshot(budget)
+                lineup = dict(snapshot.default_lineup)
+                self.assertEqual(lineup.pop("budget", None), "balanced")
+                self.assertEqual(json.dumps(lineup), baseline)
+
+    def test_lean_snapshot_team_is_independent_of_budget(self) -> None:
+        snapshot = self.snapshot("balanced")
+        baseline = {
+            "roles": {**{role: "claude_sub" for role in PLANNING_ROLES}, **dict.fromkeys(EXECUTION_ROLES, "codex_sub")},
+            "model_overrides": {
+                **dict.fromkeys(PLANNING_ROLES, "claude_sub:claude-opus-5-5@medium"),
+                **dict.fromkeys(EXECUTION_ROLES, "codex_sub:gpt-6.2-sol@high"),
+            },
+        }
+        self.assertEqual(snapshot.eco_lineup, baseline)
+        for budget in ("eco", "balanced", "max_quality"):
+            with self.subTest(budget=budget):
+                self.assertEqual(_tiered_lineup(self.cfg, snapshot.providers, snapshot.catalog, lean=True, budget=budget), baseline)
+                self.assertEqual(recommend_workflow("small", self.snapshot(budget)).lineup, {
+                    **baseline, "size": "small", "budget": budget,
+                })
+
+    def test_automatic_team_is_reused_only_when_its_budget_matches(self) -> None:
+        balanced = self.snapshot("balanced")
+        eco = self.snapshot("eco")
+        previous = deepcopy(balanced.default_lineup)
+        previous["budget"] = "balanced"
+        # A distinctive valid pick proves that the same-budget team is reused, not regenerated.
+        previous["model_overrides"]["bulk_worker"] = "dsh_opencode:local-worker@custom"
+        self.assertEqual(recommend_workflow("medium", balanced, previous_lineup=previous).lineup, {
+            **previous, "size": "medium",
+        })
+        self.assertEqual(recommend_workflow("medium", eco, previous_lineup=previous).lineup, {
+            **eco.default_lineup, "size": "medium", "budget": "eco",
+        })
+        previous.pop("budget")
+        self.assertEqual(recommend_workflow("medium", balanced, previous_lineup=previous).lineup, {
+            **previous, "size": "medium", "budget": "balanced",
+        })
+        self.assertEqual(recommend_workflow("medium", eco, previous_lineup=previous).lineup, {
+            **eco.default_lineup, "size": "medium", "budget": "eco",
+        })
+
+    def test_customized_team_is_kept_across_budgets(self) -> None:
+        previous = {**self.snapshot("balanced").default_lineup, "budget": "balanced", "customized": True, "size": "medium"}
+        previous["model_overrides"]["bulk_worker"] = "dsh_opencode:local-worker@custom"
+        for budget in ("eco", "balanced", "max_quality"):
+            with self.subTest(budget=budget):
+                result = recommend_workflow("medium", self.snapshot(budget), previous_lineup=previous)
+                self.assertEqual(result.lineup, previous)
+                self.assertEqual(result.reason_code, "custom_lineup_kept")
 
 
 class SizeEstimateTests(unittest.TestCase):

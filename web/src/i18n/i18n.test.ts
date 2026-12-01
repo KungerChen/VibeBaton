@@ -97,9 +97,9 @@ describe('i18n guarantees', () => {
     }
   });
 
-  test('English messages, canonical presets, and default Stage 1 trace contain zero CJK characters', () => {
+  test('English messages use ASCII and canonical presets and Stage 1 trace contain zero CJK characters', () => {
     for (const { path, text } of collectStrings(MESSAGES.en, 'MESSAGES.en')) {
-      expect(text, `Unexpected CJK at ${path}`).not.toMatch(CJK_PATTERN);
+      expect(text, `Non-ASCII copy at ${path}`).toMatch(/^[\x00-\x7f]*$/);
     }
 
     for (const preset of PRESETS) {

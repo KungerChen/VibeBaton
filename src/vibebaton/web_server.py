@@ -263,7 +263,7 @@ def _with_l0_choice(recommendation: dict[str, Any], selected: object, readiness:
 
 
 def _recommendation_base_lineup(session: dict[str, Any]) -> dict[str, Any] | None:
-    """The team to start from: a hand-edited saved team, else the team confirmed in setup."""
+    """Prefer hand-edited teams, then the last budget recommendation, then setup."""
     saved = session["workflow"]["lineup"]
     if saved.get("customized") is True and saved["roles"]:
         return saved
@@ -273,6 +273,8 @@ def _recommendation_base_lineup(session: dict[str, Any]) -> dict[str, Any] | Non
     except ValueError:
         setup = None
     if isinstance(setup, dict) and isinstance(setup.get("roles"), dict) and setup["roles"]:
+        if setup.get("customized") is not True and saved["roles"] and saved.get("budget") in ALLOWED_BUDGET_PROFILES:
+            return saved
         overrides = setup.get("model_overrides")
         return {"roles": setup["roles"], "model_overrides": overrides if isinstance(overrides, dict) else {},
                 **({"customized": True} if setup.get("customized") is True else {})}
@@ -1816,7 +1818,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             model = payload.get("model")
             if not isinstance(model, str) or not model.strip():
                 raise _BadRequest("model must be a non-empty string")
-            updates = {"model": model}
+            updates: dict[str, str] = {}
             if "provider" in payload:
                 provider = payload["provider"]
                 if not isinstance(provider, str) or (
@@ -1827,6 +1829,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
             if loader.path.suffix.lower() != ".toml":
                 raise _BadRequest("Role editing requires a TOML configuration")
+            effective_provider = updates.get("provider", config.roles[role_name].provider)
+            catalog = self._catalog_models() or model_catalog.BUNDLED_MODELS
+            updates["model"] = model_catalog.normalize_spec_string(
+                model.strip(), catalog, default_provider=effective_provider,
+            )["spec"]
             try:
                 config_path = _local_config_path(self.server.repo_path)
                 if loader.path != config_path and config_path.exists():
@@ -2613,14 +2620,18 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         return recommendation
 
     def _post_guided_recommend(self) -> None:
-        markdown = _text_field(self._read_json_body(), "rfc_markdown")
+        payload = self._read_json_body()
+        markdown = _text_field(payload, "rfc_markdown")
+        size = payload.get("size")
+        if size is not None and size not in ("small", "medium", "large"):
+            raise _BadRequest("size must be small, medium, large, or null")
         with self.server.config_lock:
             repo, config = self.server.repo_path, self.server.loader.current
         readiness = self._readiness(repo, config)
         with _session_lock(repo):
             session = _load_guided_session(repo)
         recommendation = self._blueprint_recommendation(
-            repo, readiness, markdown, None, _recommendation_base_lineup(session),
+            repo, readiness, markdown, size, _recommendation_base_lineup(session),
             session["brainstorm"].get("selected_l0_model"),
         )
         self._send_json(200, {"recommendation": recommendation, "readiness": check_rfc_readiness(markdown)})

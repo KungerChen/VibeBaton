@@ -220,11 +220,54 @@
   color: var(--selected-fg);
 }
 
-.bottom-dock__part h4 {
-  margin: 0.25rem 0 0;
+.bottom-dock__part-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 0.5rem;
+  margin-block-start: 0.25rem;
+}
+
+.bottom-dock__part-head h4 {
+  margin: 0;
   color: var(--text-strong);
   font-size: var(--fs-title);
   font-weight: var(--fw-strong);
+}
+
+.bottom-dock__view-mode {
+  display: inline-flex;
+  gap: 0.2rem;
+}
+
+.bottom-dock__view-mode button {
+  padding: 0.1rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  background: var(--secondary);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.bottom-dock__view-mode button[aria-pressed='true'] {
+  border-color: var(--selected-border);
+  background: var(--selected-bg);
+  color: var(--selected-fg);
+}
+
+.bottom-dock__markdown {
+  margin-block: 0.25rem 0.6rem;
+}
+
+.bottom-dock__markdown .markdown-view {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.45rem;
+}
+
+.bottom-dock__markdown pre code {
+  font-family: var(--font-mono);
 }
 
 .bottom-dock__receipt {
