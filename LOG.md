@@ -1942,3 +1942,22 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - 隔离 Chrome 用生产包在 `7881` 验证两种尺寸的原生和回退过渡、缓存首帧在四个请求延迟 900 ms 时分别为 66.5 ms 和 21.7 ms、两次均为零空白帧，演练走过 `l2_review → l2_specialist`。替身运行有一条实际通过的检查、两条待确认条件，375 px 无横向溢出，回退预览续用全宽。服务和 Chrome 已按 PID 关闭。
 - 证据存放于 `C:/Users/A/.gemini/antigravity/brain/54a37c3b-688b-4fec-b55e-f4b8c0b2c17f/` 的 `scratch/` 和 `screenshots/`。提交号、验证命令及回退参考见 `scratch/codex_round2_report.md`。主工作树文件指纹、原分支指针及 `7860` PID `28272` 前后一致，合并、推送与服务同步等待用户确认。
 - 隔离运行的进程和监听均已清理。执行策略拒绝对测试目录执行递归删除，因此 Git 忽略的 `.baton/out/round2-smoke/` 保留。工作树与前端目录均未生成 `tsconfig.tsbuildinfo`。
+
+
+<a id="20261201-071547-local-studio-7860-sync"></a>
+### [20261201-071547-local-studio-7860-sync] 同步主工作树并重启本地 Studio
+
+- **时间与范围** 2026-12-01 07:15:47 -08:00。按授权在主工作树的 `fix/studio-ui-regressions` 保存日志更正 `1f03f3f`，合入 `main` 的 `aee83f4`，合并提交为 `acf1156`。仅两个日志有冲突，保留两边的四条追加记录，工作区日志均为 CRLF。
+- **构建与部署** PowerShell 策略阻止 `npm.ps1`，使用 `npm.cmd run build -- --configLoader runner` 重建 `web/dist`。未生成 `web/tsconfig.tsbuildinfo`。`promote-seed` 刷新 `.bootstrap-runner`，其中的推荐模块与工作树哈希一致。
+- **服务切换** 停止旧 PID `111288` 并确认端口释放。首次 WMI 调用因参数名错误退出，更正为 `ProcessStartupInformation` 后以隐藏窗口启动。WMI 创建的 PowerShell PID 为 `58980`，新监听 PID 为 `28272`。Windows `IsProcessInJob` 对两个进程均返回未加入 Job Object。
+- **运行核验** `7860` 的首页、`/api/config/roles` 和 `/assets/index-BKKeQ48k.js` 均返回 HTTP 200。指定的 `/api/config` 返回 404，当前配置读取路由为 `/api/config/roles`。首页和脚本与 `web/dist` 逐字节一致，脚本通过三条新增文案及一条移除文案断言，SHA256 为 `4965a406af0ddf44dec41cd293cfafe4bdc794ded9ad2121e7766595aed3d77d`。工作树的 `_tiered_lineup` 签名含 `budget`，预算推荐定向测试 13 项通过。
+- **交接** 已自测，待用户验收。四个受保护路径的 Git 状态与操作前一致，`main`、`dev` 及其远端跟踪引用均为 `aee83f4`。合并前的回退参考为 `1f03f3f`。人工验收可在 Studio 的「工作流实验室」查看「演练剧本（只读演示）」。
+
+
+<a id="20261201-studio-ux-round2-delivery"></a>
+### [20261201-studio-ux-round2-delivery] Studio 第二轮交付与本地服务同步
+
+- **时间与授权** 2026-12-01T08:32:16-08:00。用户确认将 `feat/studio-ux-round2`（实现提交 `d6f3109`）快进合入 `main` 和 `dev`，推送至 `origin`，再同步主工作树并重启 `7860` 服务。
+- **合入前核验** `git fetch origin` 后，`main`、`dev`、`origin/main`、`origin/dev` 均指向 `aee83f4`，且该提交是 `d6f3109` 的祖先。已在该提交创建回退标签 `pre-studio-ux-round2-20261201`。两份日志在工作树按 CRLF 追加，收录[上一轮本地同步记录](#20261201-071547-local-studio-7860-sync)和本条交付记录。
+- **交付顺序** 快进 `main`，同步 `dev`，将两条分支与回退标签推送至 `origin` 并核对远端引用。解除临时 worktree 的依赖联接并移除 worktree 后，在 `D:\Projects\VibeBaton` 检出 `main`，重建 `web/dist`，刷新 `.bootstrap-runner`，以 WMI 隐藏启动 `7860` 服务。
+- **验证与状态** 本条记录随交付提交发布。部署后核验共享 `vitest`、四处受保护路径、监听进程，以及首页、`/api/config/roles` 和生产 JS/CSS 的 HTTP 响应与指定文案。实现自测见[第二轮施工记录](#20261201-081821-studio-ux-round2)。本地部署核验进行中，待用户验收。

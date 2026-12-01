@@ -117,3 +117,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261201-063526-budget-lineup-studio-fixes | 2026-12-01 | 预算档位推荐阵容与 Studio 角色配置、实验室剧本说明、验收终端 Markdown、事件原文，全量测试与 7881 五项隔离实测通过 | [LOG.md](LOG.md#20261201-063526-budget-lineup-studio-fixes) | 已自测，待用户验收（独立分支本地提交）
 20261201-budget-lineup-studio-fixes-delivery | 2026-12-01 | 用户确认预算档位推荐与 Studio 修复交付，记录回退标签及 `main`、`dev` 快进推送 | [LOG.md](LOG.md#20261201-budget-lineup-studio-fixes-delivery) | 已授权交付，推送后核验，功能待用户验收
 20261201-081821-studio-ux-round2 | 2026-12-01 | 第二轮体验升级，双轨主题切换、项目配置缓存、实验室预设演示和验收摘要 | [LOG.md](LOG.md#20261201-081821-studio-ux-round2) | 已自测，待用户验收
+20261201-071547-local-studio-7860-sync | 2026-12-01 | 主工作树合入 main，重建前端与 bootstrap runner，重启并核验 7860 | [LOG.md](LOG.md#20261201-071547-local-studio-7860-sync) | 已自测，待用户验收
+20261201-studio-ux-round2-delivery | 2026-12-01 | 用户确认 Studio 第二轮快进合入、推送两条分支与回退标签，再同步主工作树并重启 7860 | [LOG.md](LOG.md#20261201-studio-ux-round2-delivery) | 已授权交付，待部署核验
