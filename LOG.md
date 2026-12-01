@@ -1890,3 +1890,13 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **测试与修复证据** 后端新增用例先复现预算和强度保存问题，角色与推荐定向红灯为 7 个断言失败、6 个未实现接口错误。前端先行定向测试 41 个失败。复测还覆盖任务抽屉原文、预算理由和新会话保存来源。最终 Python 全量 1270 项，8 项跳过，标准库守卫 2 项通过。Vitest 101 文件、1299 项通过，`tsc --noEmit` 与生产构建通过。Vitest 关闭缓存以避免向联接目标写入缓存。
 - **7881 隔离实测** 无头 Chrome `1440×900`、临时演示 Git 仓库、独立用户状态和替身 CLI。节省档让核心执行从 `codex_sub:gpt-6.2-sol@high` 切至 `dsh_opencode:deepseek-v4.1-flash@max`。运行 `run-request-b39fce39f8c68911faa718f27bfbd2b70f378ba5731a8978f21630085b970d85` 的 `task_allocated` 事件 8 为 `M1T1` 记录相同规格，运行最终为 `COMPLETED`。同一蓝图和新会话均验证恢复均衡，另验证质量优先升层和手动阵容跨档保留。角色选择器、三剧本与回放、终端排版与原文切换、节点审计和时间线均经过实际交互检查。
 - **证据与交付** 15 张全窗口截图在 `C:\Users\A\.gemini\antigravity\brain\54a37c3b-688b-4fec-b55e-f4b8c0b2c17f\screenshots\`。同级 `scratch\budget-ui-browser.txt` 记录浏览器断言，`budget-ui-run-evidence.txt` 记录运行数据库核对。隔离服务与 Chrome 按记录 PID 结束，演示目录移入回收站。清理前后只读观察均显示 `7860` 的监听 PID 为 `103664`。交付仅落在本地独立分支，未合并、未推送。状态为已自测，待用户验收。线上模型服务与账户配额待实际环境验证。
+
+
+<a id="20261201-budget-lineup-studio-fixes-delivery"></a>
+### [20261201-budget-lineup-studio-fixes-delivery] 预算档位推荐与 Studio 修复交付
+
+- **时间与授权** 2026-12-01 06:53:06-08:00。经用户确认（`是的`），在 `D:\Projects\VibeBaton-wt-budget-ui` 交付独立分支 `feat/budget-lineup-and-studio-fixes`，包含实现提交 `6e0af70`、验证日志 `2dfed52` 和本条交付记录。
+- **核验与回退** `git fetch origin` 后核对 `main`、`dev`、`origin/main`、`origin/dev` 均为 `fb138f6`。独立 worktree 位于 `2dfed52` 且 Git 状态干净。已在 `fb138f6` 创建回退标签 `pre-budget-lineup-studio-fixes-20261201`。
+- **合并与推送** 提交 `LOG.md` 和 `LOG-INDEX.md` 的 CRLF 追加后，将独立分支快进合并到本地 `main`，同步本地 `dev`，向 `origin` 一并推送两条分支和回退标签。推送后核对本地分支、远端跟踪分支和服务端实际引用的哈希。
+- **主工作树核验** `D:\Projects\VibeBaton` 保持检出 `fix/studio-ui-regressions`（`6ab493f`），原有未提交文件保持原状。`7860` 端口未操作。清理独立 worktree 后，比对主工作树 Git 状态并核查 `web/node_modules/vitest`。
+- **状态** 本条记录先于合并和推送提交，远端交付随本轮推送核验。功能已自测，待用户验收。测试和隔离运行证据见 [实现记录](#20261201-063526-budget-lineup-studio-fixes)。

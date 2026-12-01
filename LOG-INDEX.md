@@ -113,3 +113,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261130-p8-m3-walkthroughs-and-docs | 2026-11-30 | Phase 8 里程碑 3 与整期收尾：四组真实守护进程 + 无头 Chrome 纯键盘与 `375px` 触屏双语深浅色走查、实测打磨、术语表/文档与方案书 8.3 节落账（17 条验收标准全绿） | [LOG.md](LOG.md#20261130-p8-m3-walkthroughs-and-docs) | 已本地合并，未推送，待用户终验
 20261130-p8-delivery-push | 2026-11-30 | 用户确认后将 Studio Workbench Phase 8 本地 `main`、`dev` 与三个回退标签推送到远端；没有代码改动 | [LOG.md](LOG.md#20261130-p8-delivery-push) | 已推送，待用户验收
 20261201-063526-budget-lineup-studio-fixes | 2026-12-01 | 预算档位推荐阵容与 Studio 角色配置、实验室剧本说明、验收终端 Markdown、事件原文，全量测试与 7881 五项隔离实测通过 | [LOG.md](LOG.md#20261201-063526-budget-lineup-studio-fixes) | 已自测，待用户验收（独立分支本地提交）
+20261201-budget-lineup-studio-fixes-delivery | 2026-12-01 | 用户确认预算档位推荐与 Studio 修复交付，记录回退标签及 `main`、`dev` 快进推送 | [LOG.md](LOG.md#20261201-budget-lineup-studio-fixes-delivery) | 已授权交付，推送后核验，功能待用户验收
