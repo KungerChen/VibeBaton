@@ -1974,3 +1974,13 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **四门禁** Python 移除 `PYTHONIOENCODING`，设置 `VIBEBATON_DISABLE_MODEL_SYNC=1` 及本工树 `PYTHONPATH`，发现 1273 项、跳过 8、其余 1265 项通过。Vitest 全量 105 个文件、1346 项通过；`tsc --noEmit`、生产构建通过。Vite 提示入口块超过 500 kB。未生成 `web/tsconfig.tsbuildinfo`。
 - **隔离实测** 本工树生产包、7881 独立 Studio、无头 Chrome。场景 A 复刻历史行和产物，27/0；场景 B 为构造中文数据，2 项完成、2 个待办任务与 2 条待核验条件。双语、双尺寸 10 组测量均为额外断层 0px、横向溢出 0px；验收面板可见中文正文无拉丁字母，英文正文无汉字（技术标识、命令及用户主动打开的原文单列）。1440×900 的顶卡均为 403.41×100px，历史对照卡折叠 355.69px、展开 494.73px；375×812 分别为 442.42px、581.47px。桌面两行间正常间距 12px。移动中文首屏的列表起点约 705px；英文历史列表起点约 826px，需要向下滚动。固定导航与底坞使用应用既有布局。
 - **证据与交接** 本机证据根目录为 `C:\Users\A\.gemini\antigravity\brain\54a37c3b-688b-4fec-b55e-f4b8c0b2c17f`。见 `scratch/round3-red.txt`、`round3-legacy-red.txt`、`round3-history.json`、`round3-python-full.txt`、`round3-{vitest,tsc,build}-verified.txt`、`round3-browser.json`、`round3-browser-verified.txt`，以及 `screenshots/round3-*.png` 共 18 张。7881 服务及 9327 测试 Chrome 已关闭；7860 操作前后均由 PID 110088 监听，主树七个文件的 SHA-256、时间戳、Git 状态和基线提交一致。回退基线为 `8c1dd2597713f32f939af2b9b1636bd403acea37`。已自测，待用户验收；本地分支与独立工树保留，合并、推送及 7860 部署待确认。
+
+
+<a id="20261201-091759-signoff-mobile-first-item"></a>
+### [20261201-091759-signoff-mobile-first-item] 窄屏验收首屏完整呈现首条记录
+
+- **时间、目标与授权** 2026-12-01 09:17:59（UTC−08:00）。延续[第三轮施工](#20261201-090742-signoff-layout-bilingual)，在同一隔离分支从 `c72b766` 修正 375×812 自然首屏。新增直接验收条件为首个非空分组计数和完整首条都在固定底坞之上，进入页面无需滚动。
+- **复现和原因** 旧版实际 Chrome 首屏中，历史英文首条底边为 887.11px，混合英文为 905.11px，底坞从 780px 开始。英文阶段栏从 145px 延伸到 267px，存在 16px 局部横向溢出。见 `scratch/round3-mobile-red.txt`、`round3-mobile-red.json` 和四张 `round3-mobile-*-red.png`。
+- **修改** 仅调整 `GuidedWorkbench.css`、`GuidedSignOffPanel.css`、`LineageSummary.css` 的窄屏规则。验收阶段的三步导航横向紧凑排列，阶段名使用现有标题令牌。减小工具栏、面板外边和卡片的间隔。当前运行的标识与状态分成两行，对照标题与表达风格入口并排；第一项的标题与说明可完整换行。保留动作、状态、语义顺序与键盘操作，无自动滚动。
+- **终测** 使用四个独立 Chrome 浏览器上下文自然进入目标运行，核对运行、就绪状态和条数后读取几何。固定底坞顶 780px。首条底边依次为历史中文 642.72px、历史英文 704.33px、构造中文 660.72px、构造英文 759.83px。所有滚动祖先初始位移、标题横向截断、阶段栏/页面/面板横向溢出及额外左侧断层均为 0。十组桌面/手机切换语言与展开收起实测重跑，桌面顶卡 403.41×100px、中文历史卡 355.69/494.73px。取得 18 张双屏走查截图和 4 张独立上下文原始首屏图，本轮最终截图共 22 张。
+- **门禁、隔离和交接** Vitest 全量 105 文件、1346 项通过，类型检查与生产构建成功，Python 标准库守卫 2 项通过。Python 全量结果沿用上条同轮记录，本次差异仅为三份 CSS。证据见 `scratch/round3-mobile-cold.txt`、`round3-mobile-green.json`、`round3-mobile-both-sizes.txt`、`round3-mobile-{vitest,tsc,build,stdlib}.txt`。无 `web/tsconfig.tsbuildinfo`。7881 与测试 Chrome 已按进程身份关闭，7860 仍为 PID 110088，七份主树受保护文件和 Git 状态与本轮最初快照一致。状态为已自测，待用户验收。定向修改的回退提交为 `c72b76673ea5d37d2340e228c6e990abb2187a9a`，整轮基线为 `8c1dd25`。保留工树，未合并或推送。

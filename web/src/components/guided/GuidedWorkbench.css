@@ -381,3 +381,32 @@
   color: var(--text-strong);
   font-size: var(--fs-body);
 }
+
+@media (max-width: 30rem) {
+  .guided-workbench:has(> [data-step='signoff']) > .guided-workbench__rail {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.15rem;
+    padding: 0.25rem 0.5rem;
+  }
+
+  .guided-workbench:has(> [data-step='signoff']) .guided-workbench__step {
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.25rem 0.4rem;
+  }
+
+  .guided-workbench:has(> [data-step='signoff']) .guided-workbench__step-title {
+    font-size: var(--fs-title);
+    white-space: nowrap;
+  }
+
+  .guided-workbench__body[data-step='signoff'] .guided-workbench__session-bar {
+    gap: 0.25rem 0.5rem;
+    padding: 0.35rem 0.5rem;
+  }
+
+  .guided-workbench__stage > .guided-workbench__panel {
+    padding: 0.5rem;
+  }
+}

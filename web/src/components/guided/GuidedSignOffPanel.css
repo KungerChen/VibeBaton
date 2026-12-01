@@ -629,9 +629,7 @@
 }
 
 @media (max-width: 30rem) {
-  .guided-sign-off {
-    padding: 0.85rem;
-  }
+  .guided-sign-off { gap: 0.5rem; padding: 0.55rem; }
 
   .guided-sign-off__header .guided-sign-off__run { display: none; }
   .guided-sign-off__header-actions .guided-sign-off__report { width: auto; }
@@ -643,5 +641,21 @@
   .guided-sign-off__report {
     justify-content: center;
     width: 100%;
+  }
+
+  .guided-sign-off__hero { gap: 0.375rem; }
+  .guided-sign-off__header { align-items: center; gap: 0.3rem; }
+  .guided-sign-off__header-actions { gap: 0.25rem; }
+
+  .guided-sign-off__outcome-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 0.45rem;
+  }
+
+  .guided-sign-off__outcome[data-expanded='false'] li:first-child .guided-sign-off__item-title,
+  .guided-sign-off__outcome[data-expanded='false'] li:first-child .guided-sign-off__outcome-note,
+  .guided-sign-off__outcome[data-expanded='false'] li:first-child .guided-sign-off__item-reason {
+    white-space: normal;
   }
 }

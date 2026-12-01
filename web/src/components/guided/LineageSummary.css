@@ -175,3 +175,29 @@
     justify-content: space-between;
   }
 }
+
+@media (max-width: 30rem) {
+  .guided-sign-off__hero .guided-lineage-summary__chain { gap: 0.35rem; }
+  .guided-sign-off__hero .guided-lineage-summary__node { padding: 0.4rem 0.55rem; }
+
+  .guided-sign-off__hero [data-node='current'] {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .guided-sign-off__hero [data-node='current'] > .guided-lineage-summary__run {
+    grid-column: 2 / -1;
+    grid-row: 1;
+    text-align: end;
+  }
+
+  .guided-sign-off__hero [data-node='current'] > .guided-lineage-summary__status {
+    grid-column: 1;
+    grid-row: 2;
+    justify-self: start;
+  }
+
+  .guided-sign-off__hero [data-node='current'] > .guided-lineage-summary__label:not(:first-child) {
+    grid-column: 2;
+    text-align: end;
+  }
+}
