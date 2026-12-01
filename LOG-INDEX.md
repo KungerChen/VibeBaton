@@ -119,3 +119,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261201-081821-studio-ux-round2 | 2026-12-01 | 第二轮体验升级，双轨主题切换、项目配置缓存、实验室预设演示和验收摘要 | [LOG.md](LOG.md#20261201-081821-studio-ux-round2) | 已自测，待用户验收
 20261201-071547-local-studio-7860-sync | 2026-12-01 | 主工作树合入 main，重建前端与 bootstrap runner，重启并核验 7860 | [LOG.md](LOG.md#20261201-071547-local-studio-7860-sync) | 已自测，待用户验收
 20261201-studio-ux-round2-delivery | 2026-12-01 | 用户确认 Studio 第二轮快进合入、推送两条分支与回退标签，再同步主工作树并重启 7860 | [LOG.md](LOG.md#20261201-studio-ux-round2-delivery) | 已授权交付，待部署核验
+20261201-090742-signoff-layout-bilingual | 2026-12-01 | 验收对照分栏预览、离线双向工程文案、旧运行缺失基准与双屏实测（历史 27/0、构造 2/4） | [LOG.md](LOG.md#20261201-090742-signoff-layout-bilingual) | 已自测，待用户验收（独立分支本地提交）

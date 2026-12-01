@@ -1,3 +1,4 @@
+import { isCrossLanguage } from './engineeringText';
 import type { ReactNode } from 'react';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { Button } from '../ui/button';
@@ -32,23 +33,29 @@ function CommitSha({ sha }: { sha: string | null }) {
   return <code data-term-skip="true" className="lineage-time-machine__sha" title={sha ?? undefined}>{sha ? sha.slice(0, 7) : '—'}</code>;
 }
 
-function RfcColumn({ side, label, difference, differenceLabel, copy }: {
+function RfcColumn({ side, label, difference, differenceLabel, copy, locale }: {
   side: RfcSide;
+  locale: Locale;
   label: string;
   difference?: string[];
   differenceLabel: string;
   copy: TimeMachineCopy;
 }) {
+  const original = (text: string, name: string) => {
+    const content = <pre tabIndex={0} aria-label={name}>{text}</pre>;
+    return isCrossLanguage(text, locale)
+      ? <details><summary>{MESSAGES[locale].guided.m3.signOff.outcome.originals}</summary>{content}</details> : content;
+  };
   return (
     <div className="lineage-time-machine__rfc-column">
       <strong>{label}</strong>
       {side.state === 'ready' ? (
         <>
           {side.truncated && <span className="lineage-time-machine__truncated">{copy.rfcTruncated}</span>}
-          <pre tabIndex={0} aria-label={label}>{side.text}</pre>
+          {original(side.text, label)}
           {difference?.length ? <>
             <strong>{differenceLabel}</strong>
-            <pre tabIndex={0} aria-label={differenceLabel}>{difference.join('\n')}</pre>
+            {original(difference.join('\n'), differenceLabel)}
           </> : null}
         </>
       ) : (
@@ -59,8 +66,8 @@ function RfcColumn({ side, label, difference, differenceLabel, copy }: {
   );
 }
 
-function RfcComparison({ mode, rfc, copy }: {
-  mode: RollbackPreview['mode']; rfc: LineageTimeMachineProps['rfc']; copy: TimeMachineCopy;
+function RfcComparison({ mode, rfc, copy, locale }: {
+  locale: Locale; mode: RollbackPreview['mode']; rfc: LineageTimeMachineProps['rfc']; copy: TimeMachineCopy;
 }) {
   if (mode !== 'revert_revision' || !rfc) {
     const message = mode === 'abandon_all' ? copy.rfcNoneForBase : mode === 'undo' ? copy.rfcSameRevision : copy.rfcMissing;
@@ -86,8 +93,8 @@ function RfcComparison({ mode, rfc, copy }: {
   }
   return (
     <div className="lineage-time-machine__rfc lineage-time-machine__rfc--columns">
-      <RfcColumn side={current} label={copy.currentRfc} difference={onlyInCurrent} differenceLabel={copy.onlyInCurrent} copy={copy} />
-      <RfcColumn side={target} label={copy.targetRfc} difference={onlyInTarget} differenceLabel={copy.onlyInTarget} copy={copy} />
+      <RfcColumn locale={locale} side={current} label={copy.currentRfc} difference={onlyInCurrent} differenceLabel={copy.onlyInCurrent} copy={copy} />
+      <RfcColumn locale={locale} side={target} label={copy.targetRfc} difference={onlyInTarget} differenceLabel={copy.onlyInTarget} copy={copy} />
     </div>
   );
 }
@@ -100,10 +107,10 @@ export function LineageTimeMachine({
     <div className="lineage-time-machine">
       {outcomeCard ? (
         <div className="guided-sign-off__hero" data-preview-open={Boolean(preview)}>
+          <LineageSummary {...summary} locale={locale} />
           {outcomeCard}
-          <LineageSummary {...summary} />
         </div>
-      ) : <LineageSummary {...summary} />}
+      ) : <LineageSummary {...summary} locale={locale} />}
       <h3>{copy.title}</h3>
       <ol className="lineage-time-machine__rail" aria-label={copy.railAria}>
         {targets.map((target) => (
@@ -127,7 +134,7 @@ export function LineageTimeMachine({
         <div className="lineage-time-machine__preview guided-sign-off__confirm" data-confirm-open="true" role="group" aria-label={m3.rollback.confirm}>
           <h4>{copy.previewTitle}</h4>
           <dl className="lineage-time-machine__changes">
-            <dt>{copy.branch}</dt><dd>{preview.branch}</dd>
+            <dt>{copy.branch}</dt><dd><code>{preview.branch}</code></dd>
             <dt>{copy.fromSha} → {copy.toSha}</dt>
             <dd><CommitSha sha={preview.fromSha} /> → <CommitSha sha={preview.toSha} /></dd>
             <dt>{copy.dropped}</dt>
@@ -139,7 +146,7 @@ export function LineageTimeMachine({
             </dd>
           </dl>
           <h4>{copy.rfcTitle}</h4>
-          <RfcComparison mode={preview.mode} rfc={rfc} copy={copy} />
+          <RfcComparison locale={locale} mode={preview.mode} rfc={rfc} copy={copy} />
           {serverChecksHead && <p>{m3.rollback.serverChecksHead}</p>}
           <div className="lineage-time-machine__actions">
             <Button variant="destructive" size="sm" disabled={!canConfirm || busy} onClick={onConfirm}>

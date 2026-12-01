@@ -82,7 +82,7 @@ describe('LineageSummary', () => {
     expect(html).not.toContain('data-state="drift"');
   });
 
-  test('renders a two-node root chain and a one-node legacy chain', () => {
+  test('renders the launch baseline even when a legacy run has no recorded commit', () => {
     const copy = MESSAGES.en.guided.m3.signOff;
     const root = renderLineage('en', lineageProps({
       lineage: { parent_run_id: null, base_ref: 'main', start_sha: ROOT_SHA, result_sha: RESULT_SHA },
@@ -95,9 +95,10 @@ describe('LineageSummary', () => {
     expect(visibleText(root)).toContain(RESULT_SHA.slice(0, 7));
 
     const single = renderLineage('en', lineageProps());
-    expect(nodeCount(single)).toBe(1);
+    expect(nodeCount(single)).toBe(2);
     expect(single).toContain('data-node="current"');
-    expect(visibleText(single)).not.toContain(copy.baseSha);
+    expect(visibleText(single)).toContain(copy.baseSha);
+    expect(visibleText(single)).toContain('Not recorded');
     expect(visibleText(single)).not.toContain(copy.parentRun);
     expect(visibleText(single)).toContain('—');
   });
@@ -111,7 +112,8 @@ describe('LineageSummary', () => {
     }));
     const text = visibleText(html);
     expect(nodeCount(html)).toBe(3);
-    expect((text.match(/—/g) ?? []).length).toBe(3);
+    expect(text).toContain(copy.baselineMissing);
+    expect((text.match(/—/g) ?? []).length).toBe(2);
     expect(text).not.toContain('null');
     expect(text).toContain(copy.baseBranch);
     expect(text).toContain('run-parent');
@@ -126,7 +128,7 @@ describe('LineageSummary', () => {
     const text = visibleText(html);
     expect(nodeCount(html)).toBe(3);
     expect((text.match(new RegExp(PARENT_SHA.slice(0, 7), 'g')) ?? []).length).toBe(1);
-    expect(text).toContain('—');
+    expect(text).toContain(MESSAGES.en.guided.m3.signOff.baselineMissing);
   });
 
   test('marks an externally advanced base and stays quiet when it matches', () => {

@@ -32,6 +32,7 @@ import {
 } from './GuidedSignOffPanel';
 import { EvidenceMatrix, criteriaChangeNote } from './EvidenceMatrix';
 import { signOffDeliverablesFromSnapshot } from './GuidedWorkbench';
+import { SignOffOutcomeCard } from './SignOffOutcomeCard';
 import { LineageTimeMachine, type LineageTimeMachineProps } from './LineageTimeMachine';
 
 const A = 'a'.repeat(40);
@@ -83,7 +84,7 @@ let root: Root | undefined;
 let view: ReactNode;
 let props: GuidedSignOffPanelProps;
 
-async function mount(overrides: Partial<GuidedSignOffPanelProps> = {}) {
+async function mount(overrides: Partial<GuidedSignOffPanelProps> = {}, probeCard = false) {
   props = defaultProps(overrides);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const stored = new Map<string, string>();
@@ -95,7 +96,13 @@ async function mount(overrides: Partial<GuidedSignOffPanelProps> = {}) {
   }));
   const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
   root = createRoot(container as unknown as HTMLElement);
-  function Probe() { view = useGuidedSignOffView(props); return null; }
+  function Probe() { view = useGuidedSignOffView(props);
+    if (probeCard) {
+      const card = machine().outcomeCard;
+      assert(isValidElement<Parameters<typeof SignOffOutcomeCard>[0]>(card));
+      view = SignOffOutcomeCard(card.props);
+    }
+    return null; }
   await act(async () => { root!.render(createElement(Probe)); });
   return async (next: Partial<GuidedSignOffPanelProps>) => {
     props = { ...props, ...next };
@@ -288,8 +295,9 @@ test('shows completed and pending work first and responds to all three device st
   function card() {
     const markup = html();
     const start = markup.indexOf('data-signoff-outcome-card="true"');
-    const end = markup.indexOf('class="guided-lineage-summary"');
+    const end = markup.indexOf('lineage-time-machine__rail', start);
     expect(start).toBeGreaterThan(markup.indexOf('guided-sign-off__header'));
+    expect(start).toBeGreaterThan(markup.indexOf('class="guided-lineage-summary"'));
     expect(start).toBeLessThan(end);
     return markup.slice(start, end);
   }
@@ -306,7 +314,8 @@ test('shows completed and pending work first and responds to all three device st
   const compact = card();
   expect(compact).toContain('data-outcome-structure="compact"');
   expect(compact).toContain('key.ts');
-  expect(compact).not.toContain('<ul');
+  expect(compact).toContain('guided-sign-off__outcome-groups');
+  expect(compact).toContain('<code>key.ts</code>');
   await act(async () => setExpressionStyle({ tone: 'strict', clarity: 'technical', structure: 'detailed' }));
   const details = card();
   expect(details).toContain('data-outcome-structure="detailed"');
@@ -875,4 +884,44 @@ describe('inline battle report', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(fetcher).toHaveBeenLastCalledWith('run-42', 'zh');
   });
+});
+
+test.each([[27, 0], [0, 30], [27, 15], [1, 0], [1, 1], [5, 5]])('previews four per group and toggles %i completed / %i pending', async (done, pending) => {
+  const deliverables = Array.from({ length: done + pending }, (_, i) => ({
+    id: String(i), title: 'Update task ' + i, status: i < done ? 'PASSED' : 'PENDING',
+  }));
+  await mount({ summary: { ...summary, deliverables } }, true);
+  const counts = () => [...html().matchAll(/<section class="guided-sign-off__outcome-group"[^>]*>([\s\S]*?)<\/section>/g)]
+    .map(match => (match[1].match(/<li\b/g) ?? []).length);
+  const toggle = () => elements(view).find(n => n.type === 'button' && 'aria-expanded' in n.props);
+  const preview = [Math.min(4, done), Math.min(4, pending)];
+  expect(counts()).toEqual(preview);
+  if (Math.max(done, pending) <= 4) { expect(toggle()).toBeUndefined(); return; }
+  expect(toggle()?.props['aria-expanded']).toBe(false);
+  await act(async () => { (toggle()!.props.onClick as () => void)(); });
+  expect(counts()).toEqual([done, pending]);
+  expect(toggle()?.props['aria-expanded']).toBe(true);
+  await act(async () => { (toggle()!.props.onClick as () => void)(); });
+  expect(counts()).toEqual(preview);
+});
+
+test.each(['READY_FOR_FINAL_GATE', 'COMPLETED', 'PAUSED', 'SUPERSEDED'])('localizes status %s in both languages', status => {
+  for (const locale of ['zh', 'en'] as const) {
+    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({ locale, runStatus: status, lineage: { ...lineage, status } })));
+    const visible = markup.match(/class="guided-lineage-summary__status"[^>]*>([^<]*)</)?.[1];
+    expect(visible).toBe(MESSAGES[locale].inspector.runStatuses[status]);
+    expect(visible).not.toBe(status);
+  }
+});
+
+test.each(['en', 'zh'] as const)('an actual approval shows localized pass and fail labels in %s', async locale => {
+  const copy = MESSAGES[locale].guided;
+  await mount({ locale, finalizer: vi.fn(async () => ({
+    ...approval(true), gates: [{ ...gate, passed: true, exit_code: 0 }, gate],
+  })) });
+  await click(copy.signOff.approve);
+  const markup = verificationBlock()?.markup;
+  expect(markup).toContain(copy.m3.signOff.verificationPassed + ' (0)');
+  expect(markup).toContain(copy.m3.signOff.verificationFailed + ' (1)');
+  expect(markup).not.toMatch(/\b(?:PASS|FAIL)\b/);
 });

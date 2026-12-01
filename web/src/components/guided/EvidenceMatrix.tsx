@@ -1,3 +1,4 @@
+import { engineeringText, isCrossLanguage } from './engineeringText';
 import { Term } from '../term/Term';
 import './EvidenceMatrix.css';
 import { useEffect, useState } from 'react';
@@ -54,7 +55,11 @@ function ReceiptList({ receipts, locale }: { receipts: readonly GateReceipt[]; l
             <p>
               <strong className={passed ? 'evidence-matrix__pass' : 'evidence-matrix__fail'}>
                 {passed ? card.receiptPassed : card.receiptFailed}
-              </strong>{' · '}{card.exitCode(receipt.exit_code)}{' · '}{card.scopes[receipt.scope]} {receipt.target_id}
+              </strong>{' · '}{card.exitCode(receipt.exit_code)}{' · '}
+              <span title={receipt.target_id}>{card.scopes[receipt.scope]}{' '}
+                {isCrossLanguage(receipt.target_id, locale)
+                  ? /^M(\d+)-T(\d+)$/i.exec(receipt.target_id)?.slice(1).join(' / ') : receipt.target_id}
+              </span>
             </p>
             {receipt.output_tail ? (
               <details>
@@ -108,14 +113,16 @@ export function EvidenceTable({ evidence, locale, canRevise, onRequestChanges, o
   const passed = cells.filter((cell) => cell === 'receipt_passed').length;
   const failed = cells.filter((cell) => cell === 'receipt_failed').length;
   const anyReceipt = evidence.run_level_receipts.length > 0 || evidence.criteria.some((row) => row.receipts.length > 0);
+  const taskNumbers = new Map([...new Set(Object.values(evidence.file_tasks ?? {}).flat())]
+    .map((id, index) => [id, String(index + 1)]));
   function fileList(files: string[]) {
     return <ul className="evidence-matrix__files">{files.map((file) => {
       const tasks = evidence.file_tasks?.[file];
       return (
         <li key={file} data-term-skip="true"><code>{file}</code>
           {onOpenTask && Array.isArray(tasks) ? tasks.map((taskId) => (
-            <button key={taskId} type="button" className="evidence-matrix__retry" onClick={() => onOpenTask(taskId)}>
-              {copy.openTask(taskId)}
+            <button key={taskId} type="button" title={taskId} className="evidence-matrix__retry" onClick={() => onOpenTask(taskId)}>
+              {copy.openTask(isCrossLanguage(taskId, locale) ? taskNumbers.get(taskId)! : taskId)}
             </button>
           )) : null}
         </li>
@@ -149,7 +156,7 @@ export function EvidenceTable({ evidence, locale, canRevise, onRequestChanges, o
                             });
                           }} />
                       ) : null}
-                      <span className="evidence-matrix__index">{row.index}.</span> {row.text}
+                      <span className="evidence-matrix__index">{row.index}.</span> {engineeringText(row.text, locale, 'criterion', row.files)}
                     </th>
                     <td>
                       <span className="evidence-matrix__state" data-cell={cell}>{copy.states[cell]}</span>

@@ -112,6 +112,8 @@
 }
 
 .evidence-matrix__files {
+  max-height: 14rem;
+  overflow: auto;
   padding: 0;
   list-style: none;
 }

@@ -30,12 +30,14 @@ import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import type { LineageSummaryProps } from './LineageSummary';
 import { LineageTimeMachine, type RfcSide } from './LineageTimeMachine';
 import { SignOffOutcomeCard } from './SignOffOutcomeCard';
+import { isCrossLanguage } from './engineeringText';
 import { buildSignOffOutcome } from './signOffOutcome';
 import { lineageTargets, rollbackPreview, type LineageRevision, type LineageTargetInput, type TimeMachineTarget } from './lineageTargets';
 
 /** One finished deliverable/task summary shown clearly to users at sign-off. */
 export interface SignOffDeliverable {
   id: string;
+  role?: string;
   title: string;
   status: string;
   summary?: string;
@@ -294,13 +296,18 @@ export function useGuidedSignOffView({
   const [staleRun, setStaleRun] = useState<{ runId: string; superseded: boolean } | null>(null);
   const [guidance, setGuidance] = useState<{ runId: string; text: string; command: string | null } | null>(null);
   const [copiedCommand, setCopiedCommand] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [openError, setOpenError] = useState<string | null>(null);
+  const [failure, setError] = useState<{ cause: unknown } | null>(null);
+  const cause = failure?.cause;
+  const error = failure && (cause instanceof ApiError && cause.code && cause.code in m3.errors
+    ? m3.errors[cause.code as keyof typeof m3.errors] : localizeGuidedError(cause, locale));
+  const [openError, setOpenError] = useState(false);
   const [openingKey, setOpeningKey] = useState<string | null>(null);
   const [reportMarkdown, setReportMarkdown] = useState<string | null>(initialReportMarkdown);
   const [reportLoading, setReportLoading] = useState(Boolean(reportFetcher && initialReportMarkdown === null));
   const [reportError, setReportError] = useState(false);
-  const [reportExpanded, setReportExpanded] = useState(true);
+  const [reportChoice, setReportExpanded] = useState<boolean | null>(null);
+  const reportExpanded = reportChoice ?? !isCrossLanguage(reportMarkdown ?? '', locale);
+  const [originalsOpen, setOriginalsOpen] = useState(false);
   const [copiedReport, setCopiedReport] = useState(false);
   const [evidenceState, setEvidenceState] = useState<{ runId: string; value: RunEvidenceResponse | null } | null>(null);
   const handleEvidenceLoaded = useCallback((value: RunEvidenceResponse) => {
@@ -369,13 +376,17 @@ export function useGuidedSignOffView({
   const costDisplay = formatReportedUsd(summary.totalCostUsd, locale);
   const costCoverage = usageCoverage(summary.usage, locale);
   const evidence = evidenceState?.runId === runId ? evidenceState.value ?? undefined : undefined;
-  const taskSummaryMap = evidence?.task_summaries;
   const signOffOutcome = buildSignOffOutcome({ summary, evidence, runStatus: lineageSummary.status, style: expressionStyle, locale });
   const evidenceStatus = evidence?.rfc_available ? 'ready' : !evidenceLoader || evidenceState?.runId === runId ? 'unavailable' : 'loading';
-  const deliverables = (summary.deliverables ?? []).map((item) => {
-    const resolvedSummary = taskSummaryMap?.[item.id] || item.summary;
-    return resolvedSummary ? { ...item, summary: resolvedSummary } : item;
-  });
+  const tasks = summary.deliverables ?? [];
+  const localizedItems = new Map([...signOffOutcome.completed, ...signOffOutcome.incomplete].map(item => [item.key, item]));
+  const statuses = MESSAGES[locale].inspector.runStatuses;
+  const originals = [
+    ...tasks.map(task => [task.title, evidence?.task_summaries?.[task.id] || task.summary].filter(Boolean).join('\n')),
+    ...(evidence?.criteria ?? []).map(criterion => criterion.text),
+  ];
+
+  useEffect(() => { setOriginalsOpen(false); setReportExpanded(null); }, [locale, runId]);
 
   useEffect(() => {
     setConfirmation(null);
@@ -455,11 +466,11 @@ export function useGuidedSignOffView({
   async function triggerOpen(key: string, options: { path?: string; reveal?: boolean }) {
     if (!onOpenPath || openingKey !== null) return;
     setOpeningKey(key);
-    setOpenError(null);
+    setOpenError(false);
     try {
       await onOpenPath(options);
     } catch {
-      setOpenError(copy.openFailed);
+      setOpenError(true);
     } finally {
       setOpeningKey(null);
     }
@@ -482,11 +493,7 @@ export function useGuidedSignOffView({
       setConfirmation(null);
       setReviseOpen(false);
     }
-    if (failure instanceof ApiError && failure.code && failure.code in m3.errors) {
-      setError(m3.errors[failure.code as keyof typeof m3.errors]);
-    } else {
-      setError(localizeGuidedError(failure, locale));
-    }
+    setError({ cause: failure });
   }
 
   async function approve() {
@@ -651,7 +658,7 @@ export function useGuidedSignOffView({
       </header>
 
       <LineageTimeMachine locale={locale} summary={lineageSummary} targets={targets}
-        outcomeCard={<SignOffOutcomeCard outcome={signOffOutcome} evidenceStatus={evidenceStatus}
+        outcomeCard={<SignOffOutcomeCard key={runId} outcome={signOffOutcome} evidenceStatus={evidenceStatus}
           structure={expressionStyle.structure} locale={locale} onOpenPreferences={onOpenExpressionStyle} />}
         selectedKey={selected?.key ?? null} onSelect={selectTimeMachineTarget}
         preview={preview} rfc={rfc} busy={busy} canConfirm={canConfirm}
@@ -715,30 +722,38 @@ export function useGuidedSignOffView({
           </div>
         )}
 
-        {deliverables.length > 0 && (
-          <div className="guided-sign-off__deliverables">
-            <h3 className="guided-sign-off__files-title">{copy.deliverablesTitle}</h3>
+        {tasks.length > 0 && (
+          <details className="guided-sign-off__deliverables">
+            <summary className="guided-sign-off__files-title">{copy.deliverablesTitle} ({tasks.length})</summary>
             <ul className="guided-sign-off__deliverable-list">
-              {deliverables.map((item) => (
-                <li key={item.id} className="guided-sign-off__deliverable">
-                  <div className="guided-sign-off__deliverable-head">
-                    <strong className="guided-sign-off__deliverable-title">{item.title}</strong>
-                    <span className="guided-sign-off__deliverable-status" data-status={item.status}>
-                      {item.status}
-                    </span>
-                  </div>
-                  {item.summary && (
-                    <p className="guided-sign-off__deliverable-summary"><TermScope text={item.summary} locale={locale} /></p>
-                  )}
-                </li>
-              ))}
+              {tasks.map(task => {
+                const item = localizedItems.get('task-' + task.id)!;
+                return (
+                  <li key={task.id} className="guided-sign-off__deliverable">
+                    <div className="guided-sign-off__deliverable-head">
+                      <strong className="guided-sign-off__deliverable-title">{item.title}</strong>
+                      <span className="guided-sign-off__deliverable-status" data-status={task.status}>
+                        {statuses[task.status] ?? statuses.UNKNOWN}
+                      </span>
+                    </div>
+                    {item.summary && (
+                      <p className="guided-sign-off__deliverable-summary"><TermScope text={item.summary} locale={locale} /></p>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
-          </div>
+          </details>
         )}
+        {originals.length > 0 && <details key={runId + locale} className="guided-sign-off__originals"
+          onToggle={event => setOriginalsOpen(event.currentTarget.open)}>
+          <summary>{m3.signOff.outcome.originals}</summary>
+          {originalsOpen && <ol>{originals.map((record, index) => <li key={index}>{record}</li>)}</ol>}
+        </details>}
 
         <div className="guided-sign-off__files">
           <h3 className="guided-sign-off__files-title">{digest.changedFiles}</h3>
-          {openError && <p className="guided-sign-off__error" role="alert">{openError}</p>}
+          {openError && <p className="guided-sign-off__error" role="alert">{copy.openFailed}</p>}
           {summary.changedFiles.length > 0 ? (
             <ul className="guided-sign-off__file-list">
               {summary.changedFiles.map((file) => (
@@ -783,7 +798,7 @@ export function useGuidedSignOffView({
                   </Button>
                 )}
                 {reportMarkdown && (
-                  <Button variant="ghost" size="xs" onClick={() => setReportExpanded((prev) => !prev)}>
+                  <Button variant="ghost" size="xs" onClick={() => setReportExpanded(!reportExpanded)}>
                     {reportExpanded ? copy.battleReportToggleHide : copy.battleReportToggleShow}
                   </Button>
                 )}
@@ -909,7 +924,8 @@ export function useGuidedSignOffView({
       {currentGuidance || context?.guidance ? (
         <div className="guided-sign-off__confirm" role="alert">
           <strong>{m3.rollback.moved}</strong>
-          <p>{currentGuidance?.text ?? context?.guidance}</p>
+          <p>{locale === 'zh' || /\p{Script=Han}/u.test(currentGuidance?.text ?? context?.guidance ?? '')
+            ? m3.signOff.revertGuidance : currentGuidance?.text ?? context?.guidance}</p>
           {(currentGuidance?.command ?? context?.revertCommand) ? (
             <div className="guided-sign-off__command">
               <code>{currentGuidance?.command ?? context?.revertCommand}</code>
@@ -944,8 +960,8 @@ function VerificationResult({ gates, locale }: { gates: unknown; locale: Locale 
       {state === 'not_returned' ? <p>{copy.verificationNotReturnedHint}</p> : null}
       {listed.length ? <ul>{listed.map((gate, index) => (
         <li key={`${gate.command}-${index}`}>
-          <code>{gate.command}</code> — {gatePassed(gate) ? 'PASS' : 'FAIL'} ({gate.exit_code})
-          {(gate.stderr || gate.stdout) ? <pre>{gate.stderr || gate.stdout}</pre> : null}
+          <code>{gate.command}</code> — {gatePassed(gate) ? copy.verificationPassed : copy.verificationFailed} ({gate.exit_code})
+          {(gate.stderr || gate.stdout) ? <details><summary>{copy.outcome.originals}</summary><pre>{gate.stderr || gate.stdout}</pre></details> : null}
         </li>
       ))}</ul> : null}
     </section>

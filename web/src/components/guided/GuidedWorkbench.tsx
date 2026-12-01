@@ -261,7 +261,8 @@ export function signOffDeliverablesFromSnapshot(snapshot: LiveRunSnapshot): Sign
       ?? specDesc
       ?? eventSummaries.get(id)
       ?? null;
-    return rawSummary ? { id, title, status, summary: rawSummary } : { id, title, status };
+    const role = typeof task.assignee_role === 'string' ? task.assignee_role : undefined;
+    return { id, title, status, ...(role && { role }), ...(rawSummary && { summary: rawSummary }) };
   });
 }
 
@@ -1605,6 +1606,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
         {hasDock ? (
           <BottomDock
             key={shownRunId}
+            signOff={shownStep === 'signoff'}
             runId={shownRunId}
             snapshot={snapshot}
             receipts={receipts}

@@ -65,3 +65,36 @@ test('expression settings expose only the evidence allowed by the requested leve
   expect(technical.incomplete[0].commands).toEqual(['npm test']);
   expect(technical.incomplete.find(({ title }) => title.endsWith('Search handles punctuation'))?.commands).toEqual(['npm run check-search']);
 });
+
+const historyTitle = 'Lineage contract: additive runs schema, SUPERSEDED status, git_ops signatures, test harness, golden test';
+const historyCriterion = 'Opening a pre-existing SQLite database without the new columns migrates it additively with no data loss; running the migration twice is a no-op';
+
+test.each(['plain', 'balanced', 'technical'] as const)('renders cross-language titles, notes and criteria in %s clarity', clarity => {
+  for (const locale of ['zh', 'en'] as const) {
+    const zh = locale === 'zh';
+    const task = { id: 'M1-T1', status: 'PENDING',
+      title: zh ? historyTitle : '修复设置里主题切换无动效与价格表高度',
+      summary: zh ? 'Verify the database migration and test harness.' : '修复主题切换动画并调整价格表高度。',
+    };
+    const result = buildSignOffOutcome({ ...input, locale, style: { ...input.style, clarity },
+      summary: { ...summary, deliverables: [task] }, evidence: { ...evidence, task_summaries: {},
+        criteria: [{ ...evidence.criteria[1], text: zh ? historyCriterion : '验收下方终端输出按排版显示' }] } });
+    for (const value of [result.intro, result.checks, ...result.incomplete.flatMap(i => [i.title, i.summary, i.reason])].filter(Boolean)) {
+      expect(value).not.toMatch(zh ? /[a-z]/i : /\p{Script=Han}/u);
+    }
+    expect(result.incomplete[0].title).toMatch(zh ? /溯源|沿革|谱系/ : /theme/i);
+    expect(result.incomplete[0].title).toMatch(zh ? /测试/ : /pric/i);
+    expect(result.incomplete[1].title).toMatch(zh ? /数据库/ : /terminal/i);
+    expect(result.incomplete[1].title).toMatch(zh ? /迁移/ : /format|layout/i);
+  }
+});
+
+test('counts 27 finished tasks and 15 unverified criteria separately', () => {
+  const result = buildSignOffOutcome({ ...input, locale: 'zh',
+    summary: { ...summary, deliverables: Array.from({ length: 27 }, (_, i) => ({ id: String(i), title: 'Verify tests', status: 'PASSED' })) },
+    evidence: { ...evidence, criteria: Array.from({ length: 15 }, (_, i) => ({ ...evidence.criteria[2], index: i + 1 })) },
+  });
+  expect(result.completed).toHaveLength(27);
+  expect(result.incomplete).toHaveLength(15);
+  expect(result.incomplete.every(item => item.reason)).toBe(true);
+});

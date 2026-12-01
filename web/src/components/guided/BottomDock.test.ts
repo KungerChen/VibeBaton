@@ -87,6 +87,18 @@ describe('collapsed dock', () => {
     expect(latest).not.toContain('事件详情（英文原文）');
   });
 
+  test('sign-off keeps the translated event on the status line and offers the source in the timeline', () => {
+    useStorage({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'timeline' });
+    const raw = 'Verification stopped after checking the configured files';
+    const html = render({ signOff: true, locale: 'zh', snapshot: { ...snapshot, events: [
+      { id: 5, kind: 'task_failed', message: raw, created_at: 105 },
+    ] } });
+    const latest = /<p class="bottom-dock__latest"[^>]*>[\s\S]*?<\/p>/.exec(html)?.[0] ?? '';
+    expect(latest).toContain('任务执行失败');
+    expect(latest).not.toContain(raw);
+    expect(html).toContain(raw);
+  });
+
   test('says there are no events yet, and shows the reconnect and loading states', () => {
     useStorage();
     const empty = render({ snapshot: { ...snapshot, events: [] } });

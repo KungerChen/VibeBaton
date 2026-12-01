@@ -125,6 +125,7 @@ export interface BottomDockProps {
   receipts: readonly GateReceipt[] | null;
   receiptsFailed?: boolean;
   locale: Locale;
+  signOff?: boolean;
   syncStatus?: RunSyncStatus;
   reconnecting?: boolean;
   loadArtifact(artifactKey: string): Promise<RunArtifactResponse>;
@@ -136,7 +137,7 @@ export interface BottomDockProps {
  * tabs. Only the user's own expand and tab choice are remembered.
  */
 export function BottomDock({
-  runId, snapshot, receipts, receiptsFailed = false, locale, syncStatus, reconnecting, loadArtifact, loadRelayTimeline,
+  runId, snapshot, receipts, receiptsFailed = false, locale, signOff = false, syncStatus, reconnecting, loadArtifact, loadRelayTimeline,
 }: BottomDockProps) {
   const messages = MESSAGES[locale];
   const copy = messages.guided.dock;
@@ -347,7 +348,7 @@ export function BottomDock({
   }
 
   const latestItem = latest ? describe(latest) : null;
-  const latestSummary = latestItem?.rawDetail && latestItem.rawDetail !== latestItem.summary
+  const latestSummary = !signOff && latestItem?.rawDetail && latestItem.rawDetail !== latestItem.summary
     ? `${latestItem.summary} · ${latestItem.rawDetail}` : latestItem?.summary;
   return (
     <section className="bottom-dock" data-term-skip="true" data-dock-open={open} data-run={runId} aria-label={copy.aria}>
@@ -359,7 +360,7 @@ export function BottomDock({
               {latestItem.time ? <time className="bottom-dock__time">{latestItem.time}</time> : null}
               <strong className="bottom-dock__kind">{latestItem.kind}</strong>
               {latestItem.taskId ? <code>{latestItem.taskId}</code> : null}
-              <span className="bottom-dock__summary">{latestSummary}</span>
+              {latestSummary !== latestItem.kind && <span className="bottom-dock__summary">{latestSummary}</span>}
             </>
           ) : <span className="bottom-dock__muted">{copy.noEvents}</span>}
         </p>

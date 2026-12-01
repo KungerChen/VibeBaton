@@ -1,6 +1,7 @@
 import type { EvidenceCriterion, RunEvidenceResponse } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import type { ExpressionStyle } from '../../lib/expressionStyle';
+import { engineeringText } from './engineeringText';
 import type { SignOffSummary } from './GuidedSignOffPanel';
 
 type OutcomeCopy = (typeof MESSAGES)[Locale]['guided']['m3']['signOff']['outcome'];
@@ -60,13 +61,12 @@ function criterionReason(criterion: EvidenceCriterion, copy: OutcomeCopy): strin
   return copy.unlinked;
 }
 
-function criterionTitle(criterion: EvidenceCriterion, technical: boolean, copy: OutcomeCopy): string {
-  const codeFence = /`([^`]+)`/g;
-  const commands = new Set([...criterion.receipts.map((receipt) => receipt.command), ...(criterion.binding?.gate_commands ?? [])]);
-  let title = criterion.text.replace(codeFence, (_, text: string) => !technical && commands.has(text) ? copy.automatedCheck : text);
-  if (technical) return '#' + criterion.index + ' ' + title;
-  for (const file of criterion.files) title = title.replace('（' + file + '）', '').replace(' (' + file + ')', '');
-  return plainText(title) || title;
+function criterionTitle(criterion: EvidenceCriterion, technical: boolean, copy: OutcomeCopy, locale: Locale): string {
+  const commands = new Set([...criterion.receipts.map(receipt => receipt.command), ...(criterion.binding?.gate_commands ?? [])]);
+  let prose = criterion.text.replace(/`([^`]+)`/g, (_, text: string) => commands.has(text) ? copy.automatedCheck : text);
+  for (const file of criterion.files) prose = prose.replace('（' + file + '）', '').replace(' (' + file + ')', '');
+  const title = engineeringText(plainText(prose), locale, 'criterion', criterion.files);
+  return technical ? '#' + criterion.index + ' ' + title : title;
 }
 
 function runProgress(status: string, copy: OutcomeCopy): string {
@@ -95,13 +95,11 @@ export function buildSignOffOutcome({ summary, evidence, runStatus, style, local
   const filesByTask = new Map<string, string[]>();
   const commandsByTask = new Map<string, Set<string>>();
 
-  if (style.clarity !== 'plain') {
-    for (const [file, taskIds] of Object.entries(evidence?.file_tasks ?? {})) {
-      for (const id of taskIds) {
-        const files = filesByTask.get(id) ?? [];
-        files.push(file);
-        filesByTask.set(id, files);
-      }
+  for (const [file, taskIds] of Object.entries(evidence?.file_tasks ?? {})) {
+    for (const id of taskIds) {
+      const files = filesByTask.get(id) ?? [];
+      files.push(file);
+      filesByTask.set(id, files);
     }
   }
   if (technical && evidence) {
@@ -127,14 +125,16 @@ export function buildSignOffOutcome({ summary, evidence, runStatus, style, local
     const done = isCompletedTask(task.status);
     const title = task.title.trim();
     const note = evidence?.task_summaries?.[task.id] || task.summary;
+    const files = filesByTask.get(task.id) ?? [];
+    const prose = plainText(title);
+    const localized = title === task.id || !prose ? copy.untitled : engineeringText(prose, locale, 'task', files, task.role);
     const item: OutcomeItem = {
       key: 'task-' + task.id,
-      title: technical
-        ? (title.startsWith('[' + task.id + ']') || title.startsWith(task.id) ? title : '[' + task.id + '] ' + title)
-        : (title === task.id ? copy.untitled : plainText(title) || copy.untitled),
-      summary: note && (technical ? note : plainText(note)),
+      title: technical && locale === 'en' && !/\p{Script=Han}/u.test(task.id)
+        ? '[' + task.id + '] ' + localized : localized,
+      summary: note && engineeringText(plainText(note), locale, 'note', files, task.role),
       reason: done ? undefined : taskReason(task.status, copy),
-      files: visibleFiles(filesByTask.get(task.id) ?? []),
+      files: visibleFiles(files),
       commands: [...(commandsByTask.get(task.id) ?? [])],
     };
     (done ? completed : incomplete).push(item);
@@ -148,7 +148,7 @@ export function buildSignOffOutcome({ summary, evidence, runStatus, style, local
     ])] : [];
     const item: OutcomeItem = {
       key: 'criterion-' + criterion.index + '-' + criterion.text,
-      title: criterionTitle(criterion, technical, copy),
+      title: criterionTitle(criterion, technical, copy, locale),
       reason,
       files: visibleFiles(criterion.files),
       commands,

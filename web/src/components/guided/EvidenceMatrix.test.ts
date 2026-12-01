@@ -324,20 +324,21 @@ describe('confirmed bindings and rework controls', () => {
       .toBe(`${copy.changeNoteHeader}\n3. ${ROWS[2].text}`);
   });
 
-  test('each changed file opens the task that recorded it', async () => {
+  test.each(['en', 'zh'] as const)('each changed file opens the task that recorded it in %s', async locale => {
     const onOpenTask = vi.fn();
     const view = await mountMatrix(createElement(EvidenceTable, {
       evidence: evidence({
         criteria: [criterion(2, 'greeting.txt holds one friendly line.', { state: 'files_only', files: ['greeting.txt'] })],
         file_tasks: { 'greeting.txt': ['T1', 'T2'] },
       }),
-      locale: 'en',
+      locale,
       onOpenTask,
     }));
     try {
-      expect(view.container.text).toContain(copy.openTask('T1'));
-      expect(view.container.text).toContain(copy.openTask('T2'));
-      await view.click(copy.openTask('T1'));
+      const label = MESSAGES[locale].guided.evidence.openTask;
+      expect(view.container.text).toContain(label(locale === 'en' ? 'T1' : '1'));
+      expect(view.container.text).toContain(label(locale === 'en' ? 'T2' : '2'));
+      await view.click(label(locale === 'en' ? 'T1' : '1'));
       expect(onOpenTask).toHaveBeenCalledWith('T1');
     } finally {
       await view.dispose();

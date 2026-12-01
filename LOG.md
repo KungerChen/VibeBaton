@@ -1961,3 +1961,16 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **合入前核验** `git fetch origin` 后，`main`、`dev`、`origin/main`、`origin/dev` 均指向 `aee83f4`，且该提交是 `d6f3109` 的祖先。已在该提交创建回退标签 `pre-studio-ux-round2-20261201`。两份日志在工作树按 CRLF 追加，收录[上一轮本地同步记录](#20261201-071547-local-studio-7860-sync)和本条交付记录。
 - **交付顺序** 快进 `main`，同步 `dev`，将两条分支与回退标签推送至 `origin` 并核对远端引用。解除临时 worktree 的依赖联接并移除 worktree 后，在 `D:\Projects\VibeBaton` 检出 `main`，重建 `web/dist`，刷新 `.bootstrap-runner`，以 WMI 隐藏启动 `7860` 服务。
 - **验证与状态** 本条记录随交付提交发布。部署后核验共享 `vitest`、四处受保护路径、监听进程，以及首页、`/api/config/roles` 和生产 JS/CSS 的 HTTP 响应与指定文案。实现自测见[第二轮施工记录](#20261201-081821-studio-ux-round2)。本地部署核验进行中，待用户验收。
+
+
+<a id="20261201-090742-signoff-layout-bilingual"></a>
+### [20261201-090742-signoff-layout-bilingual] 验收对照卡版式与运行记录双语呈现
+
+- **时间、授权与基线** 2026-12-01 09:07:42（UTC−08:00）。按第三轮施工单从本地 `main@8c1dd25` 建立 `feat/signoff-layout-and-bilingual` 工树。主树此前已有两份日志、配置、引导会话及两份文档的修改。
+- **现场依据** 只读打开主树 SQLite。历史运行 `run-20261126-051402-e33e97` 已结束，27 个任务全部通过，任务规格内共有 107 条验收原文。历史运行缺少基准分支、提交标识及独立蓝图快照，实际证据接口有 0 条运行级验收条件和 0 条回执。旧运行的基准卡显示「未记录基准提交」。
+- **版式与取舍** 选上下分层方案 A。两张溯源卡和下方对照使用各自的整行；方案 B 在左右并排和展开整行之间需要重排。每栏预览 4 项，溢出时可展开完整内容并在 16rem 内滚动。空组居中显示状态；手机堆叠，收紧重复标题与操作区。未完成原因独立一行。长交付列表和关联文件限制占高。关键文件为 `LineageSummary`、`SignOffOutcomeCard`、`GuidedSignOffPanel`、`EvidenceMatrix` 及对应样式。
+- **文本与证据** 新增前端纯函数 `engineeringText.ts`。已知工程动作、前缀、短语和条款翻译为目标语言；长句按涉及的主题归纳，识别不足时依次使用关联文件类别、已知执行角色和原文入口。任务状态及回执决定分组。验收和溯源状态、证据表正文、底坞验收摘要按语言呈现，原始记录、战报及快照仍可展开查看。未新增依赖、模型调用或后端字段。
+- **失败证据与修正** 首轮定向测试 65 项中 11 项失败；旧运行缺少基准卡另有红灯。首轮 Chrome 扫描发现证据表裸露任务编号，首轮展开高度 526.73px；据此本地化编号、缩短预览、将内滚高度从 288px 收紧到 256px。另修正测试样例的语言参数，并通过 7881 实测修正单次检查回执的目标编号。移动端保留自然首屏与滚动到列表的两套截图。
+- **四门禁** Python 移除 `PYTHONIOENCODING`，设置 `VIBEBATON_DISABLE_MODEL_SYNC=1` 及本工树 `PYTHONPATH`，发现 1273 项、跳过 8、其余 1265 项通过。Vitest 全量 105 个文件、1346 项通过；`tsc --noEmit`、生产构建通过。Vite 提示入口块超过 500 kB。未生成 `web/tsconfig.tsbuildinfo`。
+- **隔离实测** 本工树生产包、7881 独立 Studio、无头 Chrome。场景 A 复刻历史行和产物，27/0；场景 B 为构造中文数据，2 项完成、2 个待办任务与 2 条待核验条件。双语、双尺寸 10 组测量均为额外断层 0px、横向溢出 0px；验收面板可见中文正文无拉丁字母，英文正文无汉字（技术标识、命令及用户主动打开的原文单列）。1440×900 的顶卡均为 403.41×100px，历史对照卡折叠 355.69px、展开 494.73px；375×812 分别为 442.42px、581.47px。桌面两行间正常间距 12px。移动中文首屏的列表起点约 705px；英文历史列表起点约 826px，需要向下滚动。固定导航与底坞使用应用既有布局。
+- **证据与交接** 本机证据根目录为 `C:\Users\A\.gemini\antigravity\brain\54a37c3b-688b-4fec-b55e-f4b8c0b2c17f`。见 `scratch/round3-red.txt`、`round3-legacy-red.txt`、`round3-history.json`、`round3-python-full.txt`、`round3-{vitest,tsc,build}-verified.txt`、`round3-browser.json`、`round3-browser-verified.txt`，以及 `screenshots/round3-*.png` 共 18 张。7881 服务及 9327 测试 Chrome 已关闭；7860 操作前后均由 PID 110088 监听，主树七个文件的 SHA-256、时间戳、Git 状态和基线提交一致。回退基线为 `8c1dd2597713f32f939af2b9b1636bd403acea37`。已自测，待用户验收；本地分支与独立工树保留，合并、推送及 7860 部署待确认。

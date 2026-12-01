@@ -1,8 +1,10 @@
 import type { RunLineageFields, RunStatus } from '../../api/client';
+import { MESSAGES, type Locale } from '../../i18n/messages';
 import { useI18n } from '../../i18n';
 import './LineageSummary.css';
 
 export interface LineageSummaryProps {
+  locale?: Locale;
   runId: string;
   status: RunStatus | (string & {});
   lineage: RunLineageFields;
@@ -21,6 +23,7 @@ function shortSha(value: string | null): string | null {
 
 /** A presentational leaf: its parent owns the run state and all API calls. */
 export function LineageSummary({
+  locale,
   runId,
   status,
   lineage,
@@ -28,7 +31,8 @@ export function LineageSummary({
   currentBaseSha,
   mergedSha,
 }: LineageSummaryProps) {
-  const { messages } = useI18n();
+  const context = useI18n();
+  const messages = locale ? MESSAGES[locale] : context.messages;
   const copy = messages.guided.m3.signOff;
   const driftCopy = messages.guided.m3.drift;
 
@@ -40,7 +44,6 @@ export function LineageSummary({
   const currentBase = currentBaseSha?.trim() || null;
   // A revision's start SHA is the parent's result, not the base baseline.
   const baseSha = rootStartSha?.trim() || (parentRunId ? null : startSha);
-  const showBase = Boolean(baseSha || baseRef);
   // A merge advances the base to the merged commit; only a pre-merge head can drift.
   const drifted = Boolean(
     !merged && baseSha && currentBase && baseSha.toLowerCase() !== currentBase.toLowerCase(),
@@ -49,19 +52,17 @@ export function LineageSummary({
   return (
     <section className="guided-lineage-summary" aria-label={`${copy.currentRun}: ${runId}`}>
       <ol className="guided-lineage-summary__chain">
-        {showBase ? (
-          <li className="guided-lineage-summary__node" data-node="base">
-            <span className="guided-lineage-summary__label">{copy.baseSha}</span>
-            <code data-term-skip="true" className="guided-lineage-summary__sha" title={baseSha ?? undefined}>
-              {shortSha(baseSha) ?? MISSING_SHA}
-            </code>
-            {baseRef ? (
-              <span className="guided-lineage-summary__ref">
-                {copy.baseBranch}: <code>{baseRef}</code>
-              </span>
-            ) : null}
-          </li>
-        ) : null}
+        <li className="guided-lineage-summary__node" data-node="base">
+          <span className="guided-lineage-summary__label">{copy.baseSha}</span>
+          {baseSha ? <code data-term-skip="true" className="guided-lineage-summary__sha" title={baseSha}>
+            {shortSha(baseSha)}
+          </code> : <span className="guided-lineage-summary__ref">{copy.baselineMissing}</span>}
+          {baseRef ? (
+            <span className="guided-lineage-summary__ref">
+              {copy.baseBranch}: <code>{baseRef}</code>
+            </span>
+          ) : null}
+        </li>
 
         {parentRunId ? (
           <li className="guided-lineage-summary__node" data-node="parent">
@@ -77,7 +78,7 @@ export function LineageSummary({
         <li className="guided-lineage-summary__node" data-node="current">
           <span className="guided-lineage-summary__label">{copy.currentRun}</span>
           <code className="guided-lineage-summary__run" title={runId}>{runId}</code>
-          <span className="guided-lineage-summary__status" data-status={status}>{status}</span>
+          <span className="guided-lineage-summary__status" data-status={status}>{messages.inspector.runStatuses[status] ?? messages.inspector.runStatuses.UNKNOWN}</span>
           <span className="guided-lineage-summary__label">{copy.resultSha}</span>
           <code data-term-skip="true" className="guided-lineage-summary__sha" title={resultSha ?? undefined}>
             {shortSha(resultSha) ?? MISSING_SHA}
