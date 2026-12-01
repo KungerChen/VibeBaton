@@ -121,3 +121,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261201-studio-ux-round2-delivery | 2026-12-01 | 用户确认 Studio 第二轮快进合入、推送两条分支与回退标签，再同步主工作树并重启 7860 | [LOG.md](LOG.md#20261201-studio-ux-round2-delivery) | 已授权交付，待部署核验
 20261201-090742-signoff-layout-bilingual | 2026-12-01 | 验收对照分栏预览、离线双向工程文案、旧运行缺失基准与双屏实测（历史 27/0、构造 2/4） | [LOG.md](LOG.md#20261201-090742-signoff-layout-bilingual) | 已自测，待用户验收（独立分支本地提交）
 20261201-091759-signoff-mobile-first-item | 2026-12-01 | 375px 自然进入验收即可完整读到首组计数与首条，双语双场景首屏几何验证及双屏回归 | [LOG.md](LOG.md#20261201-091759-signoff-mobile-first-item) | 已自测，待用户验收（独立分支本地提交）
+20261201-studio-ux-round2-7860-verification | 2026-12-01 | 核验发布引用、服务切换、线上资源和保护路径 | [LOG.md](LOG.md#20261201-studio-ux-round2-7860-verification) | 已自测，待用户验收（本地记录）
+20261201-signoff-layout-bilingual-delivery | 2026-12-01 | 第三轮验收版式与双语呈现合入、分支与回退标签推送、本地 7860 重建重启 | [LOG.md](LOG.md#20261201-signoff-layout-bilingual-delivery) | 已授权交付，部署结果见本条实测证据

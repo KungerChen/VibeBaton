@@ -1984,3 +1984,24 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **修改** 仅调整 `GuidedWorkbench.css`、`GuidedSignOffPanel.css`、`LineageSummary.css` 的窄屏规则。验收阶段的三步导航横向紧凑排列，阶段名使用现有标题令牌。减小工具栏、面板外边和卡片的间隔。当前运行的标识与状态分成两行，对照标题与表达风格入口并排；第一项的标题与说明可完整换行。保留动作、状态、语义顺序与键盘操作，无自动滚动。
 - **终测** 使用四个独立 Chrome 浏览器上下文自然进入目标运行，核对运行、就绪状态和条数后读取几何。固定底坞顶 780px。首条底边依次为历史中文 642.72px、历史英文 704.33px、构造中文 660.72px、构造英文 759.83px。所有滚动祖先初始位移、标题横向截断、阶段栏/页面/面板横向溢出及额外左侧断层均为 0。十组桌面/手机切换语言与展开收起实测重跑，桌面顶卡 403.41×100px、中文历史卡 355.69/494.73px。取得 18 张双屏走查截图和 4 张独立上下文原始首屏图，本轮最终截图共 22 张。
 - **门禁、隔离和交接** Vitest 全量 105 文件、1346 项通过，类型检查与生产构建成功，Python 标准库守卫 2 项通过。Python 全量结果沿用上条同轮记录，本次差异仅为三份 CSS。证据见 `scratch/round3-mobile-cold.txt`、`round3-mobile-green.json`、`round3-mobile-both-sizes.txt`、`round3-mobile-{vitest,tsc,build,stdlib}.txt`。无 `web/tsconfig.tsbuildinfo`。7881 与测试 Chrome 已按进程身份关闭，7860 仍为 PID 110088，七份主树受保护文件和 Git 状态与本轮最初快照一致。状态为已自测，待用户验收。定向修改的回退提交为 `c72b76673ea5d37d2340e228c6e990abb2187a9a`，整轮基线为 `8c1dd25`。保留工树，未合并或推送。
+
+
+<a id="20261201-studio-ux-round2-7860-verification"></a>
+### [20261201-studio-ux-round2-7860-verification] Studio 第二轮发布与本地 `7860` 实测
+
+- **时间与状态** 2026-12-01T08:44:07-08:00。按[交付记录](#20261201-studio-ux-round2-delivery)完成推送和本地同步。已自测，待用户验收。本条实测记录于推送后在主工作树本地追加。
+- **Git 与工作树** `main`、`dev`、`origin/main`、`origin/dev` 和服务端两条分支均核验为 `8c1dd2597713f32f939af2b9b1636bd403acea37`。远端回退标签 `pre-studio-ux-round2-20261201` 指向 `aee83f4`。解除依赖联接后移除了临时 worktree，主工作树在 `main`，共享 `web/node_modules/vitest` 检查为 `True`。
+- **本地构建** `npm.cmd run build -- --configLoader runner` 通过。Vite 提示入口块超过 500 kB。含条件清理的复合命令被执行策略拦截，单独构建通过，未生成 `web/tsconfig.tsbuildinfo`。`.bootstrap-runner` 已刷新，`model_catalog.py` 与 `web_server.py` 的 SHA-256 与源码一致。
+- **进程切换** 停止 PID `28272` 并确认端口释放。WMI `Win32_Process.Create` 以 `ShowWindow=0` 启动 PowerShell PID `80320`，Python PID `78356` 开始监听。最终复核时，`launch-studio.ps1` 启动的 Python PID `8720` 已在 `127.0.0.1:7860` 监听，参数仍为主工作树和 `--app`。Windows `IsProcessInJob` 检查确认两次监听进程及其启动器均在 Job Object 之外。
+- **HTTP 实测** 最终监听的 `/api/config/roles`、`/`、`/assets/index-Cb_7AdoK.js` 和 `/assets/index-C6lLxQtf.css` 分别返回 `200`、`200`、`200` 和 `200`。首页和 JS/CSS 与 `web/dist` 逐字节一致。JS SHA-256 为 `1de65a0b787e8163481212a94c84aa98664cf89944b279f096b54401a9f10240`。CSS SHA-256 为 `a852ddef8012e726c10da9809ddd8277f817e3558d177688774bca13b74c048a`。
+- **内容与浏览器** CSS 包含 `liquid-vt-hold` 与 `::view-transition-new(root)`。JS 包含「看」「旗舰四层工业工厂」「本次完成与未完成」「基础风格和语气」。独立 Chrome 首次预设语言的探针未命中，重测打开 `/#/settings/preferences`，用中文按钮切换后确认「基础风格和语气」可见。
+- **交接** `.baton/baton.toml`、`.baton/guided/`、`HANDOFF_PHASE2.md` 和 `docs/budget_lineup_plan.md` 的指纹、写入时间及 Git 状态与操作前一致。人工验收可在 Studio 的「设置 → 偏好」查看表达风格，并在「工作流实验室」查看熔断升级演练。
+
+
+<a id="20261201-signoff-layout-bilingual-delivery"></a>
+### [20261201-signoff-layout-bilingual-delivery] 第三轮验收版式与双语呈现交付
+
+- **授权与回退** 2026-12-01T09:26:44-08:00。用户确认将 `feat/signoff-layout-and-bilingual` 快进合入 `main`、`dev`，推送至 `origin`，同步重建本地 Studio 并重启 `7860`。已执行 `git fetch origin`，四个引用同指 `8c1dd2597713f32f939af2b9b1636bd403acea37`。已确认该基线是 `7f78597` 的祖先，并在基线创建回退标签 `pre-signoff-layout-bilingual-20261201`。
+- **随提交收录** [第二轮本地服务实测](#20261201-studio-ux-round2-7860-verification)来自主工作树两份日志的 CRLF 追加内容。第三轮功能和窄屏验收分别见[版式与双语施工记录](#20261201-090742-signoff-layout-bilingual)和[首条记录实测](#20261201-091759-signoff-mobile-first-item)。
+- **发布与部署顺序** 本条日志先随功能分支提交。解除临时工作树的依赖联接并移除工作树，核对主树共享 Vitest 后，快进两条分支，推送分支及回退标签。在 `D:\Projects\VibeBaton` 重建 `web/dist` 并刷新 `.bootstrap-runner`，核对旧监听进程、释放端口，以隐藏窗口启动新服务。
+- **验收与交接** 推送后核对引用与标签，重启后核对监听进程、首页、角色配置接口、生产 JS/CSS 的响应、文件字节与双语文案，并复核四处受保护路径指纹和 Git 状态。签入本条时部署待执行。部署后的实测结果归档于本机 `C:\Users\A\.gemini\antigravity\brain\54a37c3b-688b-4fec-b55e-f4b8c0b2c17f\scratch\20261201-signoff-layout-bilingual-delivery.json`，界面体验待用户验收。
