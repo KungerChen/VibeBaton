@@ -97,6 +97,9 @@ export function LabHost({ client, active, apiMode, sharedRecipeHash, onToast, on
         >
           <PlaybackBar
             scenario={lab.scenario}
+            presetName={lab.graph.name}
+            scenarioSupport={lab.scenarioSupport}
+            onSwitchPresetScenario={lab.onSwitchPresetScenario}
             onScenarioChange={lab.onScenarioSelect}
             replayActive={lab.replayActive}
             onToggleReplay={lab.onToggleReplay}

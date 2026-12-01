@@ -19,7 +19,7 @@ import threading
 import time
 import tomllib
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict, replace
@@ -801,11 +801,36 @@ _ProviderProbeKey = tuple[Path, str, tuple[str, ...] | None]
 
 
 class _ProviderProbeCache:
-    """Share provider probes for the same credential store and CLI configuration."""
+    """Share provider probes and refresh an expired result off the request thread."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._entries: dict[_ProviderProbeKey, tuple[float, credentials.ProbeResult]] = {}
+        self._refreshing: dict[_ProviderProbeKey, Future[credentials.ProbeResult]] = {}
+
+    def _refresh(
+        self,
+        key: _ProviderProbeKey,
+        config: BatonConfig,
+        probe: _ProviderProbe,
+        pending: Future[credentials.ProbeResult],
+    ) -> None:
+        credentials_path, provider, _ = key
+        try:
+            result = probe(config, provider=provider, credentials_path=credentials_path)
+        except Exception as exc:
+            with self._lock:
+                if self._refreshing.get(key) is pending:
+                    del self._refreshing[key]
+            pending.set_exception(exc)
+            return
+
+        with self._lock:
+            # An invalidation can detach this probe while it is still running with old credentials.
+            if self._refreshing.get(key) is pending:
+                self._entries[key] = (monotonic() + _PROBE_TTL_SEC, result)
+                del self._refreshing[key]
+        pending.set_result(result)
 
     def check(
         self,
@@ -815,32 +840,37 @@ class _ProviderProbeCache:
         probe: _ProviderProbe,
     ) -> dict[str, credentials.ProbeResult]:
         checks: dict[str, credentials.ProbeResult] = {}
-        missing: dict[str, _ProviderProbeKey] = {}
+        cold: dict[str, Future[credentials.ProbeResult]] = {}
+        start: list[tuple[_ProviderProbeKey, Future[credentials.ProbeResult]]] = []
         with self._lock:
             now = monotonic()
-            self._entries = {key: entry for key, entry in self._entries.items() if entry[0] > now}
             for provider in providers:
                 provider_config = config.providers.get(provider)
                 command = tuple(provider_config.command) if provider_config is not None else None
                 key = (credentials_path, provider, command)
-                if key in self._entries:
-                    checks[provider] = self._entries[key][1]
-                else:
-                    missing[provider] = key
+                entry = self._entries.get(key)
+                if entry is not None:
+                    checks[provider] = entry[1]
+                    if entry[0] > now:
+                        continue
+                pending = self._refreshing.get(key)
+                if pending is None:
+                    pending = Future()
+                    self._refreshing[key] = pending
+                    start.append((key, pending))
+                if entry is None:
+                    cold[provider] = pending
 
-            if missing:
-                def run_probe(provider: str) -> credentials.ProbeResult:
-                    return probe(config, provider=provider, credentials_path=credentials_path)
-
-                with ThreadPoolExecutor() as pool:
-                    for (provider, key), result in zip(missing.items(), pool.map(run_probe, missing), strict=True):
-                        self._entries[key] = (monotonic() + _PROBE_TTL_SEC, result)
-                        checks[provider] = result
+        for key, pending in start:
+            threading.Thread(target=self._refresh, args=(key, config, probe, pending),
+                             name="vibebaton-provider-probe", daemon=True).start()
+        checks.update((provider, pending.result()) for provider, pending in cold.items())
         return checks
 
     def invalidate(self, credentials_path: Path) -> None:
         with self._lock:
             self._entries = {key: entry for key, entry in self._entries.items() if key[0] != credentials_path}
+            self._refreshing = {key: pending for key, pending in self._refreshing.items() if key[0] != credentials_path}
 
 
 _PROCESS_PROVIDER_PROBES = _ProviderProbeCache()

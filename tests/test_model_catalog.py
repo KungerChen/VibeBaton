@@ -136,6 +136,49 @@ def _sync(cache_path: Path, feed: dict[str, object], now: float = NOW_2026_11_25
         )
 
 
+
+class CatalogSnapshotTests(unittest.TestCase):
+    def test_unchanged_stat_reuses_ranked_snapshot_with_fresh_age_and_detects_replace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_path = Path(tmp) / "catalog.json"
+            clock = [1_000_000.0]
+            payload = {
+                "fetched_at": clock[0], "models": [], "retired_ids": [], "last_error": None,
+                "cli_models": {}, "cli_declared": {}, "feed_efforts": {},
+            }
+            cache_path.write_text(json.dumps(payload), encoding="utf-8")
+
+            def get_catalog():
+                return model_catalog.get_model_catalog(cache_path=cache_path, now_fn=lambda: clock[0])
+
+            with patch.object(model_catalog, "_read_catalog_cache", wraps=model_catalog._read_catalog_cache) as read:
+                first = get_catalog()
+                clock[0] += model_catalog.DAILY_SYNC_INTERVAL_SEC
+                second = get_catalog()
+                self.assertEqual(first["models"], second["models"])
+                self.assertFalse(first["cache"]["stale"])
+                self.assertTrue(second["cache"]["stale"])
+                self.assertEqual(second["cache"]["age_sec"], model_catalog.DAILY_SYNC_INTERVAL_SEC)
+                read.assert_called_once()
+
+                payload["fetched_at"] = clock[0]
+                payload["last_error"] = "Updated model feed status"
+                replacement = cache_path.with_suffix(".new")
+                replacement.write_text(json.dumps(payload), encoding="utf-8")
+                replacement.replace(cache_path)
+                third = get_catalog()
+                self.assertEqual(third["cache"]["last_error"], "Updated model feed status")
+                self.assertEqual(third["cache"]["age_sec"], 0)
+                self.assertEqual(read.call_count, 2)
+
+                cache_path.unlink()
+                missing = get_catalog()
+                self.assertIsNone(missing["cache"]["fetched_at"])
+                self.assertTrue(missing["cache"]["stale"])
+                self.assertEqual(get_catalog(), missing)
+                self.assertEqual(read.call_count, 3)
+
+
 class BundledIdTests(unittest.TestCase):
     def test_bundled_claude_ids_are_real_cli_model_ids(self) -> None:
         # `claude --model opus-5.5` is rejected as unrecognized; full IDs such as claude-opus-5-5 work.

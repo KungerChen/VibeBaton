@@ -1,26 +1,32 @@
 import { useEffect, useId, useState } from 'react';
-import type { BatonApiClient, LastUsedLineup, SavedLineupProfile } from '../../api/client';
+import type { BatonApiClient, LineupProfilesResponse } from '../../api/client';
 import { useI18n } from '../../i18n';
 import type { LineupDraft } from '../guided/GuidedBrainstormStep';
 import { ScopeBadge } from './ScopeBadge';
+import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 
 export function ProjectLineups({ client, draft, onSaved }: { client: BatonApiClient; draft: LineupDraft | null; onSaved?(): void }) {
   const { messages: { settings, guided: { setup, m3 } } } = useI18n();
-  const [profiles, setProfiles] = useState<SavedLineupProfile[] | null>(null);
-  const [lastUsed, setLastUsed] = useState<LastUsedLineup | null>(null);
+  const project = readProjectCache(client);
+  const [lineups, setLineups] = useState(() => project.lineupProfiles);
+  const { profiles, last_used: lastUsed } = lineups ?? {};
   const scopeId = useId();
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let active = true;
-    void client.getLineupProfiles().then((result) => {
-      if (!active) return;
-      setProfiles(result.profiles);
-      setLastUsed(result.last_used);
-    }, () => { if (active) setFailed(true); });
+    void refreshProjectCache(client, 'lineupProfiles', () => client.getLineupProfiles()).then(() => {
+      if (active) setLineups(readProjectCache(client).lineupProfiles);
+    }, () => { if (active && !readProjectCache(client).lineupProfiles) setFailed(true); });
     return () => { active = false; };
   }, [client]);
+
+  function applyLineups(result: LineupProfilesResponse) {
+    if (!writeProjectCache(client, project, 'lineupProfiles', result)) return;
+    setLineups(result);
+    onSaved?.();
+  }
 
   async function currentLineupSeed(): Promise<{ roles: Record<string, string>; model_overrides: Record<string, string> }> {
     if (draft && Object.keys(draft.roles).length > 0) {
@@ -44,9 +50,7 @@ export function ProjectLineups({ client, draft, onSaved }: { client: BatonApiCli
     setFailed(false);
     try {
       const result = id ? await client.deleteLineupProfile(id) : await save();
-      setProfiles(result.profiles);
-      setLastUsed(result.last_used);
-      onSaved?.();
+      applyLineups(result);
       if (!id) setName('');
     } catch { setFailed(true); }
     finally { setBusy(false); }
@@ -65,9 +69,7 @@ export function ProjectLineups({ client, draft, onSaved }: { client: BatonApiCli
         }
         : await currentLineupSeed();
       const result = await client.saveLastUsedLineup({ ...base, panel_auto_team: nextAuto });
-      setProfiles(result.profiles);
-      setLastUsed(result.last_used);
-      onSaved?.();
+      applyLineups(result);
     } catch { setFailed(true); }
     finally { setBusy(false); }
   }

@@ -90,3 +90,16 @@
   flex: 1 1 18rem;
   min-width: 0;
 }
+
+.playback-bar__scenario-unsupported {
+  display: block;
+  margin-block-start: 0.25rem;
+  color: var(--text-strong);
+  font-weight: var(--fw-strong);
+}
+
+.playback-bar__scenario-switch {
+  height: auto;
+  min-height: 1.5rem;
+  white-space: normal;
+}

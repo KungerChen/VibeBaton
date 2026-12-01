@@ -286,7 +286,7 @@ describe('mounted Settings Centre', () => {
   }
   afterEach(async () => { await act(async () => root?.unmount()); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-  test.each(['en', 'zh'] as const)('renders all seven device preferences and all section destinations in %s', async (locale) => {
+  test.each(['en', 'zh'] as const)('renders all eight device preference groups and all section destinations in %s', async (locale) => {
     setup(locale);
     const msg = MESSAGES[locale];
     storage.setItem('vibebaton.theme', 'light');
@@ -305,10 +305,26 @@ describe('mounted Settings Centre', () => {
       expect(props.onNavigate).toHaveBeenLastCalledWith(section);
     }
     const fields = collectElements(container, (el) => el.tagName === 'FIELDSET');
-    expect(collectElements(container, (el) => el.attributes['data-scope'] === 'device')).toHaveLength(7);
-    expect(fields.map((field) => collectElements(field, (el) => el.attributes['data-scope'] === 'device').length)).toEqual([1, 1, 1, 1, 1, 1]);
+    expect(collectElements(container, (el) => el.attributes['data-scope'] === 'device')).toHaveLength(8);
+    expect(fields).toHaveLength(7);
+    expect(fields.map((field) => collectElements(field, (el) => el.attributes['data-scope'] === 'device').length)).toEqual([1, 1, 1, 1, 1, 1, 1]);
     for (const text of [msg.settings.theme, msg.settings.language, msg.header.soundTitle, msg.settings.motion,
       msg.guided.brainstorm.typewriter, msg.settings.lens, msg.settings.resetWords]) expect(container.textContent).toContain(text);
+    const styleFields = collectElements(dialog, (el) => el.tagName === 'SELECT' && 'data-pref-expression' in el.attributes);
+    expect(styleFields.map((el) => el.attributes['data-pref-expression'])).toEqual(['tone', 'clarity', 'structure']);
+    expect(styleFields.map((el) => propsOf(el).value)).toEqual(['direct', 'plain', 'bullets']);
+    const styleReset = () => collectElements(dialog, (el) => 'data-reset-expression-style' in el.attributes);
+    expect(styleReset()).toHaveLength(0);
+    await act(async () => {
+      (propsOf(styleFields[0]).onChange as Function)({ currentTarget: { value: 'friendly' } });
+    });
+    expect(JSON.parse(storage.getItem('vibebaton.expressionStyle.v1')!)).toEqual({
+      tone: 'friendly', clarity: 'plain', structure: 'bullets',
+    });
+    expect(styleReset()).toHaveLength(1);
+    await click(styleReset()[0]);
+    expect(propsOf(styleFields[0]).value).toBe('direct');
+    expect(styleReset()).toHaveLength(0);
     const typewriter = find((el) => propsOf(el)['aria-label'] === msg.guided.brainstorm.typewriter);
     expect(typewriter.attributes['aria-checked']).toBe('false');
     await click(typewriter);

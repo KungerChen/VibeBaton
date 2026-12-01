@@ -16,8 +16,10 @@ import {
   type RollbackMode,
   type RollbackResult,
   type RunLineageFields,
+  type RunEvidenceResponse,
 } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import { useExpressionStyle } from '../../lib/expressionStyle';
 import type { BillingTelemetry } from '../../types/graph';
 import { formatReportedUsd, usageCoverage } from '../inspector/billingFormat';
 import { Button } from '../ui/button';
@@ -27,6 +29,8 @@ import { criteriaChangeNote, EvidenceMatrix, type ConfirmBinding, type EvidenceL
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import type { LineageSummaryProps } from './LineageSummary';
 import { LineageTimeMachine, type RfcSide } from './LineageTimeMachine';
+import { SignOffOutcomeCard } from './SignOffOutcomeCard';
+import { buildSignOffOutcome } from './signOffOutcome';
 import { lineageTargets, rollbackPreview, type LineageRevision, type LineageTargetInput, type TimeMachineTarget } from './lineageTargets';
 
 /** One finished deliverable/task summary shown clearly to users at sign-off. */
@@ -241,6 +245,7 @@ export interface GuidedSignOffPanelProps {
   evidenceLoader?: EvidenceLoader;
   onConfirmBinding?: ConfirmBinding;
   onOpenTask?(taskId: string): void;
+  onOpenExpressionStyle?(): void;
 }
 
 /**
@@ -267,6 +272,7 @@ export function useGuidedSignOffView({
   evidenceLoader,
   onConfirmBinding,
   onOpenTask,
+  onOpenExpressionStyle,
   onOpenPath,
   initialReportMarkdown = null,
   onBusyChange,
@@ -274,6 +280,7 @@ export function useGuidedSignOffView({
   const copy = MESSAGES[locale].guided.signOff;
   const m3 = MESSAGES[locale].guided.m3;
   const digest = summarizeSignOff(summary, locale);
+  const expressionStyle = useExpressionStyle();
   const [note, setNote] = useState('');
   const [reviseOpen, setReviseOpen] = useState(false);
   const [pendingConfirmation, setConfirmation] = useState<{ runId: string; mode: RollbackMode; target: string } | null>(null);
@@ -295,12 +302,11 @@ export function useGuidedSignOffView({
   const [reportError, setReportError] = useState(false);
   const [reportExpanded, setReportExpanded] = useState(true);
   const [copiedReport, setCopiedReport] = useState(false);
-  const [evidenceSummaries, setEvidenceSummaries] = useState<{ runId: string; byTask: Record<string, string> } | null>(null);
-  const handleEvidenceLoaded = useCallback((evidence: { run_id?: string; task_summaries?: Record<string, string> }) => {
-    if (evidence.task_summaries && Object.keys(evidence.task_summaries).length > 0) {
-      setEvidenceSummaries({ runId: evidence.run_id || runId, byTask: evidence.task_summaries });
-    }
+  const [evidenceState, setEvidenceState] = useState<{ runId: string; value: RunEvidenceResponse | null } | null>(null);
+  const handleEvidenceLoaded = useCallback((value: RunEvidenceResponse) => {
+    if (value.run_id === runId) setEvidenceState({ runId, value });
   }, [runId]);
+  const handleEvidenceError = useCallback(() => setEvidenceState({ runId, value: null }), [runId]);
   const inFlight = useRef<string | null>(null);
   const currentRun = useRef(runId);
   currentRun.current = runId;
@@ -362,7 +368,10 @@ export function useGuidedSignOffView({
   const reportHref = digest.reportUrl.trim() || `/api/runs/${encodeURIComponent(runId)}/report`;
   const costDisplay = formatReportedUsd(summary.totalCostUsd, locale);
   const costCoverage = usageCoverage(summary.usage, locale);
-  const taskSummaryMap = evidenceSummaries?.runId === runId ? evidenceSummaries.byTask : undefined;
+  const evidence = evidenceState?.runId === runId ? evidenceState.value ?? undefined : undefined;
+  const taskSummaryMap = evidence?.task_summaries;
+  const signOffOutcome = buildSignOffOutcome({ summary, evidence, runStatus: lineageSummary.status, style: expressionStyle, locale });
+  const evidenceStatus = evidence?.rfc_available ? 'ready' : !evidenceLoader || evidenceState?.runId === runId ? 'unavailable' : 'loading';
   const deliverables = (summary.deliverables ?? []).map((item) => {
     const resolvedSummary = taskSummaryMap?.[item.id] || item.summary;
     return resolvedSummary ? { ...item, summary: resolvedSummary } : item;
@@ -642,6 +651,8 @@ export function useGuidedSignOffView({
       </header>
 
       <LineageTimeMachine locale={locale} summary={lineageSummary} targets={targets}
+        outcomeCard={<SignOffOutcomeCard outcome={signOffOutcome} evidenceStatus={evidenceStatus}
+          structure={expressionStyle.structure} locale={locale} onOpenPreferences={onOpenExpressionStyle} />}
         selectedKey={selected?.key ?? null} onSelect={selectTimeMachineTarget}
         preview={preview} rfc={rfc} busy={busy} canConfirm={canConfirm}
         onConfirm={() => void rollback()} onCancel={() => setConfirmation(null)}
@@ -675,7 +686,7 @@ export function useGuidedSignOffView({
         </div>
 
         {evidenceLoader ? <EvidenceMatrix runId={runId} runStatus={runStatus} locale={locale} loader={evidenceLoader}
-          key={runId} onEvidenceLoaded={handleEvidenceLoaded} onOpenTask={onOpenTask}
+          key={runId} onEvidenceLoaded={handleEvidenceLoaded} onEvidenceError={handleEvidenceError} onOpenTask={onOpenTask}
           onConfirmBinding={isStale || busy ? undefined : onConfirmBinding} canRevise={canRevise}
           onRequestChanges={(rows) => {
             if (!canRevise || !rows.length) return;

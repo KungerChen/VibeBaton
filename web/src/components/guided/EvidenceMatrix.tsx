@@ -206,13 +206,14 @@ type LoadState =
  * Sign-Off evidence matrix: the acceptance criteria of the run's own blueprint against its gate receipts.
  * Receipts can be linked by a literal citation or a confirmed binding.
  */
-export function EvidenceMatrix({ runId, runStatus, locale, loader, onEvidenceLoaded, onConfirmBinding, ...actions }: {
+export function EvidenceMatrix({ runId, runStatus, locale, loader, onEvidenceLoaded, onEvidenceError, onConfirmBinding, ...actions }: {
   runId: string;
   /** Read again when the run's status changes (an approval can add final-gate receipts). */
   runStatus?: string;
   locale: Locale;
   loader: EvidenceLoader;
   onEvidenceLoaded?: (evidence: RunEvidenceResponse) => void;
+  onEvidenceError?(): void;
 } & EvidenceActions) {
   const copy = MESSAGES[locale].guided.evidence;
   const [state, setState] = useState<LoadState | null>(null);
@@ -226,10 +227,14 @@ export function EvidenceMatrix({ runId, runStatus, locale, loader, onEvidenceLoa
         setState({ runId, phase: 'ready', evidence });
         onEvidenceLoaded?.(evidence);
       },
-      () => { if (active) setState({ runId, phase: 'error' }); },
+      () => {
+        if (!active) return;
+        setState({ runId, phase: 'error' });
+        onEvidenceError?.();
+      },
     );
     return () => { active = false; };
-  }, [loader, runId, runStatus, attempt, onEvidenceLoaded]);
+  }, [loader, runId, runStatus, attempt, onEvidenceLoaded, onEvidenceError]);
 
   const current = state?.runId === runId ? state : null;
   return (

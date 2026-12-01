@@ -1,0 +1,178 @@
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, assert, expect, test, vi } from 'vitest';
+import { BatonApiClient, type LineupProfilesResponse } from '../../api/client';
+import { I18nProvider } from '../../i18n';
+import { MESSAGES } from '../../i18n/messages';
+import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import type { PricingStatusResponse, RolesConfigResponse } from '../../types/graph';
+import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
+import { SettingsCentre, type SettingsCentreProps } from './SettingsCentre';
+import { clearProjectCache, readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
+
+const initial: RolesConfigResponse = {
+  config_path: '/test/baton.toml', budget_profile: 'balanced', model_catalog: [],
+  providers: { codex_sub: { command: ['codex'], max_concurrency: 1 } },
+  roles: { critical_executor: { provider: 'codex_sub', model: 'gpt-6.2-sol', fallback: [] } },
+  limits: { max_invocations: 10, max_model_minutes: 0, max_reported_cost_usd: 0 },
+};
+
+const profile = (name: string): LineupProfilesResponse => ({
+  profiles: [{ id: 'profile-1', name, roles: { critical_executor: 'codex_sub' }, model_overrides: {},
+    updated_at: 1 }], last_used: null,
+});
+
+const pricing: PricingStatusResponse = {
+  models: [{ model: 'round2-pricing-model', source: 'builtin', input_per_1m: 1, cached_input_per_1m: 0.1, output_per_1m: 2 }],
+  cache: { path: '', fetched_at: null, age_sec: null, stale: false, refresh_interval_hours: 24, auto_sync: false, source_url: '' },
+  custom_path: '',
+};
+
+let root: Root | undefined;
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  root = undefined;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+function setup() {
+  const document = new TestDocument();
+  const window = Object.assign(new EventTarget(), { document, HTMLIFrameElement: class {},
+    localStorage: { getItem: () => 'en' },
+  });
+  vi.stubGlobal('document', document);
+  vi.stubGlobal('window', window);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const container = document.createElement('div');
+  root = createRoot(container as unknown as HTMLElement);
+  const client = new BatonApiClient();
+  const config = vi.spyOn(client, 'getRolesConfig').mockResolvedValue(initial);
+  const catalogs = vi.spyOn(client, 'getModelCatalog').mockResolvedValue({ ...BUILTIN_MODEL_CATALOG, cache: {} } as never);
+  const lineups = vi.spyOn(client, 'getLineupProfiles').mockResolvedValue(profile('First lineup'));
+  const prices = vi.spyOn(client, 'getPricing').mockResolvedValue(pricing);
+  const settings: SettingsCentreProps = {
+    section: 'project', client, mode: 'local', permission: 'default', lineup: null,
+    pricingWrite: { current: null }, onToast: vi.fn(), onNavigate: vi.fn(), onClose: vi.fn(), requestPermission: vi.fn(),
+  };
+  const render = (section?: SettingsCentreProps['section']) => act(async () => root!.render(
+    section ? createElement(I18nProvider, { children: createElement(SettingsCentre, { ...settings, section }) }) : null,
+  ));
+  function find(predicate: (element: TestElement) => boolean) {
+    const match = collectElements(container, predicate)[0];
+    assert(match, 'Expected a visible settings control');
+    return match;
+  }
+  const refreshPending = () => {
+    config.mockImplementation(() => new Promise(() => {}));
+    catalogs.mockImplementation(() => new Promise(() => {}));
+    lineups.mockImplementation(() => new Promise(() => {}));
+    prices.mockImplementation(() => new Promise(() => {}));
+  };
+  return { client, config, catalogs, lineups, prices, container, find, render, refreshPending };
+}
+
+test('opening Preferences warms all four resources and Project paints from cache while refresh is pending', async () => {
+  const fixture = setup();
+  await fixture.render('preferences');
+  for (const request of [fixture.config, fixture.catalogs, fixture.lineups, fixture.prices]) {
+    expect(request).toHaveBeenCalledOnce();
+  }
+  fixture.refreshPending();
+  await fixture.render('project');
+  fixture.find((element) => element.attributes['data-budget-option'] === 'balanced');
+  expect(fixture.container.textContent).toContain('First lineup');
+  expect(fixture.container.textContent).toContain('round2-pricing-model');
+
+  await fixture.render();
+  await fixture.render('project');
+  fixture.find((element) => element.attributes['data-limit-field'] === 'max_invocations');
+  expect(fixture.container.textContent).toContain('First lineup');
+  expect(fixture.container.textContent).toContain('round2-pricing-model');
+});
+
+test('saved budget, limits, role, lineup and pricing are rendered on reopen before the server can answer', async () => {
+  const { client, config, find, container, render, refreshPending } = setup();
+  vi.spyOn(client, 'setBudgetProfile').mockResolvedValue({ budget_profile: 'eco', model_catalog: [] });
+  vi.spyOn(client, 'setRunLimits').mockResolvedValue({ config_path: initial.config_path, limits: { ...initial.limits!, max_invocations: 27 } });
+  vi.spyOn(client, 'updateRole').mockResolvedValue({ provider: 'codex_sub', model: 'saved-role-model', fallback: [] });
+  vi.spyOn(client, 'deleteLineupProfile').mockResolvedValue(profile('Saved lineup'));
+  vi.spyOn(client, 'saveCustomPricing').mockResolvedValue({
+    ...pricing, models: [{ ...pricing.models[0], model: 'saved-price-model', source: 'custom' }],
+  });
+  await render('project');
+  await render();
+  refreshPending();
+  let deliverOldConfig!: (value: RolesConfigResponse) => void;
+  config.mockImplementationOnce(() => new Promise((resolve) => { deliverOldConfig = resolve; }));
+  await render('project');
+
+  const trigger = (element: TestElement, handler: string, event?: unknown) => act(async () => {
+    (propsOf(element)[handler] as (event?: unknown) => void)(event);
+  });
+  const button = (label: string) => find((element) => element.tagName === 'BUTTON' && element.textContent === label);
+  const submission = { preventDefault() {} };
+  await trigger(find((element) => element.attributes['data-budget-option'] === 'eco'), 'onChange');
+  await trigger(find((element) => 'data-run-limits' in element.attributes), 'onSubmit', submission);
+  const provider = find((element) => element.tagName === 'SELECT' && element.attributes.name === 'provider');
+  let roleForm = provider.parentNode;
+  while (roleForm && (roleForm as TestElement).tagName !== 'FORM') roleForm = roleForm.parentNode;
+  assert(roleForm);
+  await trigger(roleForm as TestElement, 'onSubmit', submission);
+  await trigger(find((element) => element.attributes['aria-label'] === MESSAGES.en.guided.setup.deleteProfileAria('First lineup')), 'onClick');
+  await trigger(button(MESSAGES.en.pricing.edit), 'onClick');
+  await trigger(button(MESSAGES.en.pricing.save), 'onClick');
+  await act(async () => deliverOldConfig(initial));
+  expect(propsOf(find((element) => element.attributes['data-budget-option'] === 'eco')).checked).toBe(true);
+
+  refreshPending();
+  await render();
+  await render('project');
+  expect(propsOf(find((element) => element.attributes['data-budget-option'] === 'eco')).checked).toBe(true);
+  expect(propsOf(find((element) => element.attributes['data-limit-field'] === 'max_invocations')).value).toBe('27');
+  expect(container.textContent).toContain('saved-role-model');
+  expect(container.textContent).toContain('Saved lineup');
+  expect(container.textContent).toContain('saved-price-model');
+});
+
+test('a workspace change discards late responses from the previous project for the same client', async () => {
+  const client = {};
+  const previous = readProjectCache(client);
+  let deliverOldConfig!: (value: RolesConfigResponse) => void;
+  const refresh = refreshProjectCache(client, 'rolesConfig', () => new Promise((resolve) => { deliverOldConfig = resolve; }));
+  await Promise.resolve();
+
+  clearProjectCache(client);
+  const current = readProjectCache(client);
+  const next = { ...initial, config_path: '/new/baton.toml' };
+  expect(writeProjectCache(client, current, 'rolesConfig', next)).toBe(true);
+  expect(writeProjectCache(client, previous, 'rolesConfig', initial)).toBe(false);
+  deliverOldConfig(initial);
+  await refresh;
+  expect(readProjectCache(client).rolesConfig).toEqual(next);
+});
+
+test('the first project paint bounds price rows while pagination and search reach the entire catalog', async () => {
+  const { container, find, prices, render } = setup();
+  const models = Array.from({ length: 200 }, (_, index) => ({
+    ...pricing.models[0], model: 'fixture-model-' + String(index).padStart(3, '0'),
+  }));
+  prices.mockResolvedValue({ ...pricing, models });
+  await render('project');
+
+  const rows = () => collectElements(container, (element) => element.tagName === 'TH' && element.attributes.scope === 'row');
+  expect(rows().length).toBeGreaterThan(0);
+  expect(rows().length).toBeLessThanOrEqual(50);
+  const initialRow = rows()[0].textContent;
+  const nextPage = find((element) => element.attributes['data-pricing-page-step'] === 'next');
+  await act(async () => (propsOf(nextPage).onClick as () => void)());
+  expect(rows()[0].textContent).not.toBe(initialRow);
+
+  const search = find((element) => propsOf(element).type === 'search');
+  await act(async () => {
+    (propsOf(search).onChange as (event: { currentTarget: { value: string } }) => void)({
+      currentTarget: { value: 'fixture-model-199' },
+    });
+  });
+  expect(rows().map((element) => element.textContent)).toEqual(['fixture-model-199']);
+});

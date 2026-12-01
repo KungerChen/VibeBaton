@@ -1,7 +1,8 @@
 import '../inspector/PricingModal.css';
 import { ScopeBadge } from './ScopeBadge';
+import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 import { RefreshCw, Search } from 'lucide-react';
-import { useEffect, useId, useMemo, useState, type RefObject } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import type { CustomPricingUpdate, PricingModelEntry, PricingStatusResponse } from '../../types/graph';
@@ -10,6 +11,8 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Modal } from '../ui/Modal';
 import { formatUsd } from '../inspector/billingFormat';
+
+const MODELS_PER_PAGE = 32;
 
 const rateColumns = [
   ['input_per_1m', 'input'],
@@ -37,44 +40,43 @@ export function ProjectPricing({ client, onClose, pendingChange }: {
   onClose?: () => void;
 }) {
   const { locale, messages: { pricing: copy } } = useI18n();
-  const [catalog, setCatalog] = useState<PricingStatusResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const project = readProjectCache(client);
+  const [catalog, setCatalog] = useState(() => project.pricing);
   const [operation, setOperation] = useState<'sync' | 'write' | null>(null);
   const [feedback, setFeedback] = useState<'syncFailed' | 'saved' | 'saveFailed' | null>(null);
   const [draft, setDraft] = useState<EditDraft | null>(null);
   const [query, setQuery] = useState('');
+  const [page, setPage] = useState(0);
+  const tableRef = useRef<HTMLDivElement>(null);
   const validationId = useId();
   const scopeId = useId();
+  const loading = !catalog && feedback === null;
   const syncing = operation === 'sync';
   const busy = loading || operation !== null;
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    setDraft(null);
-    setQuery('');
 
     async function load() {
-      // A reopened dialog reads the catalog after any previous write has settled.
+      // A reopened panel shows the cached table and picks up any save still completing.
       if (pendingChange.current) await pendingChange.current;
       if (!active) return;
-      setFeedback(null);
+      setCatalog(readProjectCache(client).pricing);
       try {
-        const next = await client.getPricing();
-        if (active) setCatalog(next);
+        await refreshProjectCache(client, 'pricing', () => client.getPricing());
+        if (active) setCatalog(readProjectCache(client).pricing);
       } catch {
-        if (active) {
-          setCatalog(null);
-          setFeedback('syncFailed');
-        }
-      } finally {
-        if (active) setLoading(false);
+        if (active && !readProjectCache(client).pricing) setFeedback('syncFailed');
       }
     }
 
     void load();
     return () => { active = false; };
   }, [client, pendingChange]);
+
+  function applyPricing(result: PricingStatusResponse) {
+    if (writeProjectCache(client, project, 'pricing', result)) setCatalog(result);
+  }
 
   function changePricing(kind: 'sync' | 'write', change: () => Promise<void>) {
     if (loading || pendingChange.current) return;
@@ -90,7 +92,7 @@ export function ProjectPricing({ client, onClose, pendingChange }: {
     changePricing('sync', async () => {
       try {
         const result = await client.syncPricing(true);
-        setCatalog(result.catalog);
+        applyPricing(result.catalog);
         if (!result.ok) setFeedback('syncFailed');
       } catch {
         setFeedback('syncFailed');
@@ -115,7 +117,7 @@ export function ProjectPricing({ client, onClose, pendingChange }: {
     changePricing('write', async () => {
       try {
         const next = await client.saveCustomPricing({ [model]: rates });
-        setCatalog(next);
+        applyPricing(next);
         setDraft((current) => current?.model === model ? null : current);
         setFeedback('saved');
       } catch {
@@ -152,6 +154,21 @@ export function ProjectPricing({ client, onClose, pendingChange }: {
     if (!normalizedQuery) return catalog.models;
     return catalog.models.filter((entry) => entry.model.toLowerCase().includes(normalizedQuery));
   }, [catalog, normalizedQuery]);
+  const pageCount = Math.ceil(filteredModels.length / MODELS_PER_PAGE);
+  const currentPage = Math.min(page, Math.max(0, pageCount - 1));
+  const pageStart = currentPage * MODELS_PER_PAGE;
+  const visibleModels = filteredModels.slice(pageStart, pageStart + MODELS_PER_PAGE);
+
+  function goToPage(next: number) {
+    setPage(next);
+    if (tableRef.current) tableRef.current.scrollTop = 0;
+  }
+
+  function searchModels(next: string) {
+    setQuery(next);
+    goToPage(0);
+  }
+
   const invalid = draft?.submitted && rateColumns.some(([field]) => parseRate(draft.rates[field]) === null);
 
   const content = (
@@ -194,11 +211,11 @@ export function ProjectPricing({ client, onClose, pendingChange }: {
                   aria-label={copy.searchLabel}
                   placeholder={copy.searchPlaceholder}
                   value={query}
-                  onChange={(event) => setQuery(event.currentTarget.value)}
+                  onChange={(event) => searchModels(event.currentTarget.value)}
                 />
               </div>
               {query.trim() && (
-                <Button size="xs" variant="ghost" onClick={() => setQuery('')}>
+                <Button size="xs" variant="ghost" onClick={() => searchModels('')}>
                   {copy.clearSearch}
                 </Button>
               )}
@@ -207,7 +224,17 @@ export function ProjectPricing({ client, onClose, pendingChange }: {
               </Badge>
             </div>
 
-            <div className="pricing-modal__table-wrap" tabIndex={0} role="region" aria-label={copy.unit}>
+            {pageCount > 1 && (
+              <div className="pricing-modal__pagination">
+                <Button size="xs" variant="secondary" data-pricing-page-step="previous"
+                  disabled={currentPage === 0} onClick={() => goToPage(currentPage - 1)}>{copy.previousPage}</Button>
+                <span role="status">{copy.pricePage(currentPage + 1, pageCount)}</span>
+                <Button size="xs" variant="secondary" data-pricing-page-step="next"
+                  disabled={currentPage === pageCount - 1} onClick={() => goToPage(currentPage + 1)}>{copy.nextPage}</Button>
+              </div>
+            )}
+
+            <div ref={tableRef} className="pricing-modal__table-wrap" tabIndex={0} role="region" aria-label={copy.unit}>
               <table className="pricing-modal__table">
                 <caption>{copy.unit}</caption>
                 <thead>
@@ -227,7 +254,7 @@ export function ProjectPricing({ client, onClose, pendingChange }: {
                         {copy.noMatches}
                       </td>
                     </tr>
-                  ) : filteredModels.map((entry) => {
+                  ) : visibleModels.map((entry) => {
                   const editing = draft?.model === entry.model ? draft : null;
                   return (
                     <tr key={entry.model}>

@@ -9,6 +9,7 @@ import type {
   Scenario,
   WorkflowGraph,
 } from '../types/graph';
+import type { ScenarioSupport } from '../engine/scenarioSupport';
 import type { DoctorTargets, ModelPinFields } from './nodes/readiness';
 import type { TransferModalKind } from './RecipeTransferModals';
 
@@ -25,6 +26,9 @@ export interface LeftSidebarProps {
 export interface PlaybackBarProps {
   scenario: Scenario;
   onScenarioChange(s: Scenario): void;
+  presetName?: string;
+  scenarioSupport?: ScenarioSupport;
+  onSwitchPresetScenario?(id: string, scenario: Scenario): void;
   replayActive?: boolean;
   onToggleReplay?: () => void;
   onExitReplay?: () => void;

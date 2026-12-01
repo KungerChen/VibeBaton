@@ -4,10 +4,11 @@ import type { BatonApiClient, ModelCatalogEntry } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay, translateRole } from '../../i18n/presets';
-import type { BudgetProfile, RolesConfigResponse, RunLimitKey, RunLimits } from '../../types/graph';
+import type { BudgetProfile, RoleConfig, RolesConfigResponse, RunLimitKey, RunLimits } from '../../types/graph';
 import { Button } from '../ui/button';
 import { Input, Select } from '../ui/input';
 import { ScopeBadge } from './ScopeBadge';
+import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 import {
   BUILTIN_MODEL_CATALOG, coerceEffort, effortOptionsFor, effortSourceFor, modelsForProvider,
   normalizeRoleEffort, parseRoleSpec,
@@ -27,11 +28,11 @@ const limitKeys: readonly RunLimitKey[] = [
   'max_reported_cost_usd',
 ];
 
-function limitDraft(limits: RunLimits): Record<RunLimitKey, string> {
+function limitDraft(limits?: RunLimits): Record<RunLimitKey, string> {
   return {
-    max_invocations: limits.max_invocations > 0 ? String(limits.max_invocations) : '',
-    max_model_minutes: limits.max_model_minutes > 0 ? String(limits.max_model_minutes) : '',
-    max_reported_cost_usd: limits.max_reported_cost_usd > 0 ? String(limits.max_reported_cost_usd) : '',
+    max_invocations: limits && limits.max_invocations > 0 ? String(limits.max_invocations) : '',
+    max_model_minutes: limits && limits.max_model_minutes > 0 ? String(limits.max_model_minutes) : '',
+    max_reported_cost_usd: limits && limits.max_reported_cost_usd > 0 ? String(limits.max_reported_cost_usd) : '',
   };
 }
 
@@ -48,38 +49,42 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
   const copy = messages.projectDefaults;
   const limitsCopy = messages.guided.limits;
   const budgetGroupId = useId();
-  const [config, setConfig] = useState<RolesConfigResponse | null>(null);
-  const [catalog, setCatalog] = useState(BUILTIN_MODEL_CATALOG);
+  const project = readProjectCache(client);
+  const [config, setConfig] = useState(() => project.rolesConfig);
+  const [remoteCatalog, setRemoteCatalog] = useState(() => project.modelCatalog);
+  const catalog = remoteCatalog
+    ? { ...remoteCatalog, efforts: remoteCatalog.efforts ?? BUILTIN_MODEL_CATALOG.efforts }
+    : BUILTIN_MODEL_CATALOG;
+  const [editedRoles, setEditedRoles] = useState<Record<string, RoleConfig>>({});
   const [customMode, setCustomMode] = useState<Record<string, boolean>>({});
   const [failed, setFailed] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
-  const [limitsDraft, setLimitsDraft] = useState<Record<RunLimitKey, string>>({
-    max_invocations: '',
-    max_model_minutes: '',
-    max_reported_cost_usd: '',
-  });
+  const [editedLimits, setEditedLimits] = useState<Partial<Record<RunLimitKey, string>>>({});
+  const limitsDraft = { ...limitDraft(config?.limits), ...editedLimits };
   const [limitsError, setLimitsError] = useState<string | null>(null);
   const inFlight = useRef(false);
 
   useEffect(() => {
     let current = true;
-    setFailed(false);
-    setConfig(null);
-    setCustomMode({});
-    setCatalog(BUILTIN_MODEL_CATALOG);
-    void client.getModelCatalog?.().then((result) => {
-      if (current) setCatalog({ ...result, efforts: result.efforts ?? BUILTIN_MODEL_CATALOG.efforts });
-    }).catch(() => {});
-    void client.getRolesConfig().then(
-      (result) => {
-        if (!current) return;
-        setConfig(result);
-        if (result.limits) setLimitsDraft(limitDraft(result.limits));
-      },
-      () => { if (current) setFailed(true); },
+    const getCatalog = client.getModelCatalog?.bind(client);
+    if (getCatalog) {
+      void refreshProjectCache(client, 'modelCatalog', getCatalog).then(() => {
+        if (current) setRemoteCatalog(readProjectCache(client).modelCatalog);
+      }).catch(() => {});
+    }
+    void refreshProjectCache(client, 'rolesConfig', () => client.getRolesConfig()).then(
+      () => { if (current) setConfig(readProjectCache(client).rolesConfig); },
+      () => { if (current && !readProjectCache(client).rolesConfig) setFailed(true); },
     );
     return () => { current = false; };
   }, [client]);
+
+  function applyConfig(change: (current: RolesConfigResponse) => RolesConfigResponse) {
+    const saved = project.rolesConfig;
+    if (!saved) return;
+    const next = change(saved);
+    if (writeProjectCache(client, project, 'rolesConfig', next)) setConfig(next);
+  }
 
   async function save(key: string, write: () => Promise<void>) {
     if (inFlight.current) return;
@@ -97,8 +102,8 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
   }
 
   function editRole(role: string, patch: { provider?: string; model?: string }) {
-    setConfig((current) => current && ({
-      ...current, roles: { ...current.roles, [role]: { ...current.roles[role], ...patch } },
+    setEditedRoles((current) => ({
+      ...current, [role]: { ...(current[role] ?? config!.roles[role]), ...patch },
     }));
   }
 
@@ -124,7 +129,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
                     checked={config.budget_profile === profile}
                     onChange={() => void save('budget', async () => {
                       const result = await client.setBudgetProfile(profile);
-                      setConfig((current) => current && { ...current, budget_profile: result.budget_profile });
+                      applyConfig((current) => ({ ...current, budget_profile: result.budget_profile, model_catalog: result.model_catalog }));
                     })} />
                   {copy.scope}: {messages.budgetProfile.options[profile].label}
                 </label>
@@ -159,8 +164,8 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
                 setLimitsError(null);
                 void save('limits', async () => {
                   const result = await client.setRunLimits(parsed);
-                  setConfig((current) => current && { ...current, limits: result.limits });
-                  setLimitsDraft(limitDraft(result.limits));
+                  applyConfig((current) => ({ ...current, limits: result.limits }));
+                  setEditedLimits({});
                   onToast(limitsCopy.saved, 'ok');
                 });
               }}>
@@ -180,7 +185,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
                       value={limitsDraft[key]}
                       onChange={(event) => {
                         setLimitsError(null);
-                        setLimitsDraft((current) => ({ ...current, [key]: event.currentTarget.value }));
+                        setEditedLimits((current) => ({ ...current, [key]: event.currentTarget.value }));
                       }}
                     />
                   </label>
@@ -193,7 +198,8 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
               </form>
             ) : null}
             <h3 className="text-lg font-semibold text-text-strong"><Term id="role">{copy.rolesTitle}</Term></h3>
-            {Object.entries(config.roles).map(([role, draft]) => {
+            {Object.entries(config.roles).map(([role, saved]) => {
+              const draft = editedRoles[role] ?? saved;
               const parsed = parseRoleSpec(draft.model, draft.provider);
               const providers = [...new Set([...Object.keys(config.providers), draft.provider].filter(Boolean))];
               const providerModels = modelsForProvider(catalog.models, draft.provider);
@@ -210,7 +216,12 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
                     const model = modelWithEffort(parsed.model, effort);
                     void save(role, async () => {
                       const result = await client.updateRole(role, { provider: draft.provider || undefined, model });
-                      editRole(role, { provider: result.provider, model: result.model });
+                      applyConfig((current) => ({ ...current, roles: { ...current.roles, [role]: result } }));
+                      setEditedRoles((current) => {
+                        const next = { ...current };
+                        delete next[role];
+                        return next;
+                      });
                       onToast(messages.toasts.savedRole(role, result.model), 'ok');
                     });
                   }}>

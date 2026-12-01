@@ -253,6 +253,39 @@ const GUIDED_M3_EN = {
     noGates: 'No gate records',
     verificationNotReturned: 'Not returned',
     verificationNotReturnedHint: 'The response did not include check results.',
+    outcome: {
+      title: 'What was completed and what remains',
+      completed: 'Completed',
+      incomplete: 'Incomplete or needs checking',
+      noCompleted: 'No completed items recorded.',
+      noIncomplete: 'No unfinished items recorded.',
+      evidencePending: 'Acceptance checks are still being read.',
+      evidenceUnavailable: 'Acceptance check records are unavailable.',
+      untitled: 'Untitled task',
+      files: 'Related files',
+      commands: 'Verification commands',
+      automatedCheck: 'the automated check',
+      fileCount: (count: number) => count === 1 ? '1 file changed' : count + ' files changed',
+      direct: (done: number, pending: number) => done + ' complete, ' + pending + ' to finish or check.',
+      friendly: (pending: number): string => pending ? 'Start with the items still to finish or check.' : 'Review the results below when you are ready.',
+      strict: 'Acceptance items require a recorded passing check.',
+      running: 'The run is in progress.',
+      ready: 'The run is ready for sign-off.',
+      paused: 'The run is paused.',
+      waiting: 'The run is waiting for your input.',
+      stopped: 'The run stopped after a failure.',
+      superseded: 'A newer run took over.',
+      merged: 'The run is complete.',
+      taskFailed: 'The task failed',
+      taskPending: 'Still to do',
+      taskRunning: 'Still running',
+      taskWaiting: 'Waiting for input',
+      taskSkipped: 'Skipped',
+      checkFailed: 'The check failed',
+      filesOnly: 'Related files changed. An automated check still needs to run.',
+      boundNotRun: 'The selected check has yet to run.',
+      unlinked: 'Still needs a check or manual review.',
+    },
   },
   revision: {
     title: 'Request changes',
@@ -596,6 +629,39 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     noGates: '无门禁记录',
     verificationNotReturned: '未返回',
     verificationNotReturnedHint: '响应里没有检查结果。',
+    outcome: {
+      title: '本次完成与未完成',
+      completed: '已完成',
+      incomplete: '未完成（待确认）',
+      noCompleted: '暂未记录已完成事项。',
+      noIncomplete: '暂未记录未完成事项。',
+      evidencePending: '正在读取验收检查记录。',
+      evidenceUnavailable: '目前无法读取验收检查记录。',
+      untitled: '未命名任务',
+      files: '相关文件',
+      commands: '验证命令',
+      automatedCheck: '自动检查',
+      fileCount: (count) => '改动 ' + count + ' 个文件',
+      direct: (done, pending) => '已完成 ' + done + ' 项，另有 ' + pending + ' 项待完成或核对。',
+      friendly: (pending) => pending ? '可以先看还需要完成或核对的事项。' : '可以查看下方记录，了解本次交付。',
+      strict: '验收条件以有记录的通过结果为准。',
+      running: '本次运行正在进行。',
+      ready: '本次运行等待最终验收。',
+      paused: '本次运行已暂停。',
+      waiting: '本次运行等待人工处理。',
+      stopped: '本次运行遇到问题后停止。',
+      superseded: '后续运行已接替本次运行。',
+      merged: '本次运行已结束。',
+      taskFailed: '任务执行失败',
+      taskPending: '尚未完成',
+      taskRunning: '仍在执行',
+      taskWaiting: '等待人工处理',
+      taskSkipped: '本次跳过',
+      checkFailed: '检查未通过',
+      filesOnly: '改了相关文件，还没跑自动检查命令确认。',
+      boundNotRun: '选好的检查命令还没运行。',
+      unlinked: '还需要检查命令或人工核对。',
+    },
   },
   revision: {
     title: '提出修改',
@@ -713,6 +779,19 @@ const SETTINGS_EN = {
   light: 'Light',
   language: 'Language',
   motion: 'Motion',
+  expression: {
+    title: 'Expression style',
+    reset: 'Restore defaults',
+    tone: { title: 'Base style and tone', help: 'Choose how the sign-off summary addresses you.', options: {
+      direct: 'Default (Direct)', friendly: 'Warm and guiding', strict: 'Strict review',
+    } },
+    clarity: { title: 'Plain language level', help: 'Choose how much technical detail to show.', options: {
+      plain: 'Default (Plain language)', balanced: 'Balanced (With key files)', technical: 'Technical (IDs and commands)',
+    } },
+    structure: { title: 'Headings and lists', help: 'Choose how the completed and pending items are laid out.', options: {
+      bullets: 'Default (Concise list)', compact: 'Compact paragraph', detailed: 'Detailed sections',
+    } },
+  },
   system: 'Follow system',
   reduced: 'Reduce motion',
   lens: 'Term Lens',
@@ -766,6 +845,19 @@ const SETTINGS_ZH: StringShape<typeof SETTINGS_EN> = {
   light: '浅色',
   language: '语言',
   motion: '动效',
+  expression: {
+    title: '表达风格',
+    reset: '恢复默认',
+    tone: { title: '基础风格和语气', help: '选择验收摘要汇报进度的口吻。', options: {
+      direct: '默认（干脆直接）', friendly: '温和引导', strict: '严谨审校',
+    } },
+    clarity: { title: '通俗程度', help: '选择验收摘要显示多少技术细节。', options: {
+      plain: '默认（大白话，少用术语）', balanced: '适中（带关键文件名）', technical: '专业（显示编号与命令）',
+    } },
+    structure: { title: '标题和列表', help: '选择完成事项和待核对事项的排版。', options: {
+      bullets: '默认（精简清单）', compact: '一句话段落', detailed: '展开分节详情',
+    } },
+  },
   system: '跟随系统',
   reduced: '减少动效',
   lens: '术语透镜',
@@ -1040,6 +1132,8 @@ export interface Messages {
     scenarios: Record<Scenario, string>;
     scenarioModeBadge: string;
     scenarioDescriptions: Record<Scenario, string>;
+    scenarioUnsupported: Record<Exclude<Scenario, 'happy_path'>, (presetName: string) => string>;
+    switchScenarioPreset(presetName: string, scriptLabel: string): string;
     replayButton: string;
     replayTitle: string;
     exitReplay: string;
@@ -1282,6 +1376,9 @@ export interface Messages {
     clearSearch: string;
     searchCount(shown: number, total: number): string;
     noMatches: string;
+    previousPage: string;
+    nextPage: string;
+    pricePage(page: number, total: number): string;
   };
   nodeReadiness: {
     statuses: Record<'ready' | 'cooldown' | 'missing', string>;
@@ -2080,10 +2177,15 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       scenarioModeBadge: 'Dry-run script',
       scenarioDescriptions: {
-        happy_path: 'Simulates a clean run where every node passes on the first try (read-only, does not affect real runs).',
-        gate_retry: 'Simulates a mechanical gate failing on attempt 1 so you can watch the self-heal retry loop.',
-        escalate: 'Simulates a reviewer escalating on attempt 1 to demonstrate circuit-breaker handoff to a higher tier.',
+        happy_path: 'Rehearses a smooth pass where coding and checks succeed on the first try (read-only preview, uses no quota).',
+        gate_retry: 'Rehearses a failed check on attempt 1 so you can see the automatic fix-and-retest loop.',
+        escalate: 'Rehearses a tough review finding on attempt 1 so you can see the task handed off to a stronger model.',
       },
+      scenarioUnsupported: {
+        gate_retry: (presetName) => `"${presetName}" has no failed-check retry loop, so it follows the same path as Happy Path.`,
+        escalate: (presetName) => `"${presetName}" has no reviewer escalation step, so it follows the same path as Happy Path.`,
+      },
+      switchScenarioPreset: (presetName, scriptLabel) => `Switch to "${presetName}" to preview ${scriptLabel}`,
       replayButton: 'Tutorial: Stage 1 (60x)',
       replayTitle: 'Replay real Stage 1 self-hosting run (run-20261121-044454-3b1845 - 107m @ 60x)',
       exitReplay: 'Exit Replay',
@@ -2453,6 +2555,9 @@ export const MESSAGES: Record<Locale, Messages> = {
       clearSearch: 'Clear',
       searchCount: (shown, total) => (shown === total ? `${total} models` : `Showing ${shown} of ${total}`),
       noMatches: 'No models match your search.',
+      previousPage: 'Previous page',
+      nextPage: 'Next page',
+      pricePage: (page, total) => 'Page ' + page + ' of ' + total,
     },
     nodeReadiness: {
       statuses: { ready: 'Ready', cooldown: 'Cooldown', missing: 'Missing' },
@@ -3343,10 +3448,15 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       scenarioModeBadge: '演练剧本（只读演示）',
       scenarioDescriptions: {
-        happy_path: '只读推演所有节点首轮顺利通过的正常接力路径（不影响真实运行）。',
-        gate_retry: '模拟门禁首轮拦截失败，演示自动自愈修复并重跑门禁的闭环。',
-        escalate: '模拟审校节点首轮触发熔断升级，演示任务移交高阶角色处理。',
+        happy_path: '排练「一路顺利」：假设写代码和自动测试一次通过，直接走到人工验收（只读排练，不花额度、不改文件）。',
+        gate_retry: '排练「测试报错返工」：假设自动测试第一次没过，看流程图如何打回让 AI 自动改好重测。',
+        escalate: '排练「搞不定换高手」：假设 AI 检查员发现问题棘手，看任务如何转交给更高级别的模型接手。',
       },
+      scenarioUnsupported: {
+        gate_retry: (presetName) => `当前「${presetName}」模板没有设测试失败打回环节，所以走法与「正常流转」相同。`,
+        escalate: (presetName) => `当前「${presetName}」模板没有设 AI 检查员升级环节，所以走法与「正常流转」相同。`,
+      },
+      switchScenarioPreset: (presetName, scriptLabel) => `切换到「${presetName}」看${scriptLabel}演示`,
       replayButton: '示范教程：一期真跑',
       replayTitle: '回放真实一期自举记录（run-20261121-044454-3b1845 · 107 分钟 @ 60×）',
       exitReplay: '退出回放',
@@ -3716,6 +3826,9 @@ export const MESSAGES: Record<Locale, Messages> = {
       clearSearch: '清空',
       searchCount: (shown, total) => (shown === total ? `共 ${total} 个模型` : `匹配 ${shown} / ${total} 个`),
       noMatches: '没有匹配该关键词的模型。',
+      previousPage: '上一页',
+      nextPage: '下一页',
+      pricePage: (page, total) => '第 ' + page + ' / ' + total + ' 页',
     },
     nodeReadiness: {
       statuses: { ready: '就绪', cooldown: '冷却中', missing: '缺失' },

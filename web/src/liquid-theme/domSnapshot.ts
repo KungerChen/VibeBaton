@@ -142,25 +142,6 @@ export function createRevealOverlay(
     }
   }
 
-  // A cloned modal dialog loses the top layer; pin it where the live one sits and redraw its backdrop.
-  for (const { index, rect } of modalSnapshots) {
-    const dst = cloneElements[index];
-    if (!(dst instanceof HTMLElement)) continue;
-    const backdrop = document.createElement('div');
-    backdrop.style.cssText = 'position: fixed; inset: 0; background: var(--backdrop)';
-    dst.before(backdrop);
-    dst.style.cssText += [
-      ';position: fixed',
-      `left: ${rect.left}px`,
-      `top: ${rect.top}px`,
-      `width: ${rect.width}px`,
-      `height: ${rect.height}px`,
-      'margin: 0',
-      'max-width: none',
-      'max-height: none',
-    ].join(';');
-  }
-
   remapIntraCloneReferences(cloneRoot, `${clipId}-`);
   prepareClone?.(cloneRoot, targetTheme);
 
@@ -178,7 +159,8 @@ export function createRevealOverlay(
     'z-index: 2147483640',
     'pointer-events: none',
     'overflow: hidden',
-    'contain: layout style paint',
+    // Keep viewport-aligned fixed children in the overlay's SVG clip.
+    'transform: translateZ(0)',
     `clip-path: url(#${clipId})`,
     `-webkit-clip-path: url(#${clipId})`,
   ].join(';');
@@ -192,6 +174,7 @@ export function createRevealOverlay(
     `height: ${rootRect.height}px`,
     'overflow: hidden',
     'pointer-events: none',
+    'z-index: 0',
   ].join(';');
 
   cloneRoot.style.margin = '0';
@@ -199,6 +182,31 @@ export function createRevealOverlay(
   cloneRoot.style.height = '100%';
   cloneViewportFrame.append(cloneRoot);
   overlay.append(cloneViewportFrame);
+
+  // Keep cloned top-layer content outside the workbench's stacking context.
+  for (const { index, rect } of modalSnapshots) {
+    const dialog = cloneElements[index];
+    if (!(dialog instanceof HTMLElement)) continue;
+    const backdrop = document.createElement('div');
+    backdrop.style.cssText = [
+      'position: fixed', 'inset: 0', 'z-index: 2147483638',
+      'background: var(--backdrop)', 'pointer-events: none',
+    ].join(';');
+    dialog.style.cssText += [
+      ';position: fixed',
+      'inset: auto',
+      'z-index: 2147483639',
+      `left: ${rect.left}px`,
+      `top: ${rect.top}px`,
+      `width: ${rect.width}px`,
+      `height: ${rect.height}px`,
+      'margin: 0',
+      'max-width: none',
+      'max-height: none',
+      'transform: none',
+    ].join(';');
+    overlay.append(backdrop, dialog);
+  }
 
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('aria-hidden', 'true');

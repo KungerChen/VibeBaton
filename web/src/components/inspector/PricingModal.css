@@ -74,6 +74,16 @@
   margin-left: auto;
 }
 
+.pricing-modal__pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
 .pricing-modal__empty {
   padding: 1.25rem;
   color: var(--muted-foreground);

@@ -1,3 +1,4 @@
+import { clearProjectCache } from '../settings/projectCache';
 import './GuidedSetupStep.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -977,6 +978,7 @@ function GuidedSetupBody({
   };
 
   const applyWorkspace = async (info: WorkspaceInfo) => {
+    if (workspacePath.current !== info.path) clearProjectCache(api);
     setWorkspaceSaved(false);
     scanGeneration.current += 1;
     workspacePath.current = info.path;

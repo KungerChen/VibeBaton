@@ -406,6 +406,30 @@ body:has(.split-handle[data-dragging='true']) {
   transition-delay: 0s !important;
 }
 
+@keyframes liquid-vt-hold {
+  from { opacity: 1; }
+  to { opacity: 1; }
+}
+
+html[data-liquid-vt='true']::view-transition-group(root) {
+  animation-duration: 0s;
+}
+html[data-liquid-vt='true']::view-transition-image-pair(root) {
+  isolation: auto;
+}
+html[data-liquid-vt='true']::view-transition-old(root),
+html[data-liquid-vt='true']::view-transition-new(root) {
+  animation: liquid-vt-hold calc(var(--liquid-duration, 1150ms) + 2000ms) linear both;
+  mix-blend-mode: normal;
+}
+html[data-liquid-vt='true']::view-transition-old(root) {
+  z-index: 1;
+}
+html[data-liquid-vt='true']::view-transition-new(root) {
+  z-index: 2;
+  clip-path: var(--liquid-clip-path, path('M 0 0 Z'));
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

@@ -33,6 +33,7 @@ import { optionsFromEvent, type GuidedDecisionOption } from './GuidedDecisionMod
 import { GuidedFailedBanner } from './GuidedFailedBanner';
 import { GuidedSetupStep, workspaceReadiness, type SetupReadinessReport } from './GuidedSetupStep';
 import { GuidedSignOffPanel, loadSignOffLineage, type SignOffDeliverable, type SignOffSummary } from './GuidedSignOffPanel';
+import { isCompletedTask } from './signOffOutcome';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import { HandoffCard } from './HandoffCard';
 import { NodeDetailDrawer, taskCostReported } from './NodeDetailDrawer';
@@ -175,7 +176,7 @@ export function signOffSummaryFromSnapshot(snapshot: LiveRunSnapshot): SignOffSu
     if (Array.isArray(files)) for (const file of files) changed.add(String(file));
   }
   return {
-    testsPassed: snapshot.tasks.filter((task) => task.status === 'PASSED').length,
+    testsPassed: snapshot.tasks.filter((task) => isCompletedTask(task.status)).length,
     testsTotal: snapshot.tasks.length,
     changedFiles: [...changed],
     reportUrl: '',
@@ -477,6 +478,7 @@ export interface GuidedWorkbenchProps {
   defaultsVersion?: number;
   providersVersion?: number;
   onOpenProviders?: () => void;
+  onOpenExpressionStyle?: () => void;
   resetActionRef?: React.RefObject<(() => Promise<boolean>) | null>;
   lineupDraftRef?: React.RefObject<LineupDraft | null>;
   followedRunRef?: React.RefObject<{ runId: string; stage: 'build' | 'signoff' } | null>;
@@ -512,7 +514,7 @@ export interface GuidedWorkbenchProps {
 export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, onFollowRun, onResetSession,
   onOpenBudget, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
   onToast, route, onRouteChange, labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
-  onOpenProviders, resetActionRef, lineupDraftRef, followedRunRef, onPaletteTargetsChange }: GuidedWorkbenchProps) {
+  onOpenProviders, onOpenExpressionStyle, resetActionRef, lineupDraftRef, followedRunRef, onPaletteTargetsChange }: GuidedWorkbenchProps) {
   const copy = MESSAGES[locale].guided;
   const [step, setStep] = useState<GuidedStep>('setup');
   const [lineup, setLineup] = useState<RecommendedLineup | null>(null);
@@ -1556,6 +1558,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                 }}
                 reportFetcher={typeof client.getRunReport === 'function' ? (id, lang) => client.getRunReport(id, lang) : undefined}
                 evidenceLoader={evidenceLoader}
+                onOpenExpressionStyle={onOpenExpressionStyle}
                 onConfirmBinding={(body) => client.confirmCriterionBinding(shownRunId, body).then(() => {})}
                 onOpenTask={(taskId) => setSignOffTask({ runId: shownRunId, taskId })}
                 onOpenPath={typeof client.openWorkspacePath === 'function' ? (opts) => client.openWorkspacePath(opts) : undefined}

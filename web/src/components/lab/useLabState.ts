@@ -6,6 +6,7 @@ import { buildOfficialStage1Case, caseSummaryPill, OFFICIAL_STAGE1_CASE_ID, SAVE
 import { caseReplayReducer, createCaseReplayState } from '../../engine/caseReplayState';
 import { flowToGraph, graphToFlow } from '../../engine/flowAdapter';
 import { deriveStates, stepIntervalMs } from '../../engine/playback';
+import { detectScenarioSupport } from '../../engine/scenarioSupport';
 import { decodeRecipeHash } from '../../engine/shareUrl';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { translatePresetText } from '../../i18n/presets';
@@ -123,6 +124,7 @@ export function useLabState({ client, apiMode, active, locale, sharedRecipeHash,
     trace: GraphTraceEvent[];
   } | null>(null);
   const graph = useMemo(() => flowToGraph(baseGraph, nodes, edges), [baseGraph, nodes, edges]);
+  const scenarioSupport = useMemo(() => detectScenarioSupport(graph), [graph]);
   const canvasDirty = transferModal === 'import'
     && JSON.stringify(canvasBeforeReplay.current ?? graph) !== initialCanvasJson;
   const isCustomCaseActive = activeCaseId !== OFFICIAL_STAGE1_CASE_ID;
@@ -319,11 +321,17 @@ export function useLabState({ client, apiMode, active, locale, sharedRecipeHash,
     dispatchCaseReplay({ type: 'reset_tutorial' });
   }
 
-  async function onSelectPreset(id: string) {
+  async function onSelectPreset(id: string, previewScenario?: Scenario) {
     const request = ++latestPresetRequest.current;
     try {
       const preset = await client.getPreset(id);
-      if (request === latestPresetRequest.current) leaveReplay(preset);
+      if (request !== latestPresetRequest.current) return;
+      leaveReplay(preset);
+      if (previewScenario) {
+        pendingAutoPlayRef.current = true;
+        setScenario(previewScenario);
+        setPane('canvas');
+      }
     } catch (error) {
       if (request === latestPresetRequest.current) onToast(errorMessage(error), 'err');
     }
@@ -523,6 +531,7 @@ export function useLabState({ client, apiMode, active, locale, sharedRecipeHash,
     graph, presets, nodes, edges, onNodesChange, onEdgesChange, onConnect, onSelectPreset, onAddNode,
     selection, setSelection, pane, setPane, paneWidths, setPaneWidths, canvasKey, onUpdateNode, onUpdateEdge,
     activeEdgeIds, traversedEdgeIds, currentEvent, validation, trace, scenario, onScenarioSelect,
+    scenarioSupport, onSwitchPresetScenario: onSelectPreset,
     replayActive, onToggleReplay, leaveReplay, activeCaseId, activeCase, savedCases, isCustomCaseActive,
     replayCaseLabel, summaryPill, handleSelectReplayCase, handleResetTutorialCase, handleLoadCase,
     playing, onPlayPause, stepIndex, stepCount, onJumpToStep, resetPlayback, speed, setSpeed,

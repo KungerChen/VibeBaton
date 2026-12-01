@@ -150,6 +150,30 @@ describe('useLabState isolation, persistence, and recipe hash loading', () => {
     }
   });
 
+  test('switches the unsupported escalation to the flagship graph and starts replaying the specialist handoff', async () => {
+    vi.useFakeTimers();
+    stubNodeGlobals();
+    const client = createSpyLabClient();
+    const onToast = vi.fn();
+    let lab!: ReturnType<typeof useLabState>;
+    function Probe() {
+      lab = useLabState({ client, onToast, apiMode: 'local', active: true, locale: 'en' });
+      return null;
+    }
+    root = createRoot(createTestContainer() as unknown as HTMLElement);
+    await act(async () => { root!.render(createElement(Probe)); });
+    expect(lab.graph.id).toBe('starter_2tier');
+    await act(async () => lab.onScenarioSelect('escalate'));
+    expect(lab.scenarioSupport.escalate.supported).toBe(false);
+    await act(async () => { await lab.onSwitchPresetScenario('flagship_4tier', 'escalate'); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(301); });
+    expect(lab.graph.id).toBe('flagship_4tier');
+    expect(lab.scenario).toBe('escalate');
+    expect(lab.playing).toBe(true);
+    expect(lab.stepIndex).toBeGreaterThan(0);
+    expect(lab.trace).toEqual(expect.arrayContaining([expect.objectContaining({ edge_id: 'e9' })]));
+  });
+
   test('preserves Lab sketch across active=false -> active=true and loads #recipe= hashes offline', async () => {
     stubNodeGlobals();
 

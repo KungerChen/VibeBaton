@@ -912,18 +912,10 @@ def sync_model_catalog(
         }
 
 
-def get_model_catalog(
-    *,
-    cache_path: str | Path | None = None,
-    now_fn: Callable[[], float] = time.time,
-) -> dict[str, Any]:
-    """Return full active+legacy model catalog, L0..L3 recommendations, efforts, and cache metadata."""
-    resolved_cache = resolve_catalog_cache_path(cache_path)
-    cached = _read_catalog_cache(resolved_cache)
-    fetched_at = cached["fetched_at"]
-    now = now_fn()
-    age_sec = None if fetched_at is None else round(max(0.0, now - fetched_at), 1)
-    stale = fetched_at is None or (age_sec is not None and age_sec >= DAILY_SYNC_INTERVAL_SEC)
+@functools.lru_cache(maxsize=8)
+def _catalog_snapshot(path: Path, _revision: tuple[int, int] | None) -> tuple[dict[str, Any], float | None, str | None]:
+    """Combine the bundled catalog and the current on-disk revision once."""
+    cached = _read_catalog_cache(path)
     models = resolve_catalog_efforts(
         _rank_catalog(
             _apply_cli_models(_merge_catalog(cached["models"], cached["retired_ids"]), cached["cli_models"]),
@@ -932,17 +924,42 @@ def get_model_catalog(
         cli_declared=cached.get("cli_declared", {}),
         feed_efforts=cached.get("feed_efforts", {}),
     )
-    return {
+    snapshot = {
         "models": models,
         "tier_recommendations": aligned_tier_recommendations(models),
         "role_tiers": dict(ROLE_TIERS),
         "efforts": list(EFFORT_LEVELS),
+    }
+    return snapshot, cached["fetched_at"], cached["last_error"]
+
+
+def get_model_catalog(
+    *,
+    cache_path: str | Path | None = None,
+    now_fn: Callable[[], float] = time.time,
+) -> dict[str, Any]:
+    """Return the ranked catalog with freshness metadata for the current request."""
+    requested_path = resolve_catalog_cache_path(cache_path)
+    resolved_cache = requested_path.resolve()
+    # Serialize with sync's atomic replacement and avoid duplicate builds on concurrent cold reads.
+    with _CACHE_LOCK:
+        try:
+            stat = resolved_cache.stat()
+            revision = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            revision = None
+        snapshot, fetched_at, last_error = _catalog_snapshot(resolved_cache, revision)
+
+    now = now_fn()
+    age_sec = None if fetched_at is None else round(max(0.0, now - fetched_at), 1)
+    return {
+        **snapshot,
         "cache": {
-            "path": str(resolved_cache),
+            "path": str(requested_path),
             "fetched_at": fetched_at,
             "age_sec": age_sec,
-            "stale": stale,
-            "last_error": cached["last_error"],
+            "stale": age_sec is None or age_sec >= DAILY_SYNC_INTERVAL_SEC,
+            "last_error": last_error,
             "refresh_interval_hours": 24,
         },
     }

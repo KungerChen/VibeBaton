@@ -80,8 +80,44 @@
 .settings-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.5rem 1rem; }
 .settings-facts dd, .settings-content code { overflow-wrap: anywhere; }
 .settings-content input { max-width: 100%; }
+.settings-expression-list {
+  display: grid;
+}
+.settings-expression-list__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding-block: 0.65rem;
+}
+.settings-expression-list__row + .settings-expression-list__row {
+  border-top: 1px solid var(--border);
+}
+.settings-expression-list__row label {
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+}
+.settings-expression-list__row p {
+  margin: 0.15rem 0 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+.settings-expression-list__select {
+  width: 12.5rem;
+  max-width: 100%;
+  border-radius: 0.55rem;
+}
+.settings-pref--expression > button {
+  margin-block-start: 0.45rem;
+}
+
 @media (max-width: 40rem) {
   .settings-shell { grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr); height: 90dvh; }
   .settings-centre nav { flex-direction: row; flex-wrap: wrap; border-inline-end: 0; border-bottom: 1px solid var(--border); }
   .settings-content { padding: 0.85rem; }
+}
+
+@media (max-width: 30rem) {
+  .settings-expression-list__row { grid-template-columns: minmax(0, 1fr); }
 }

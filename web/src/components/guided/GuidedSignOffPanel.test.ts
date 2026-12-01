@@ -16,6 +16,7 @@ import {
   type LineageRunSnapshot, type RollbackMode,
 } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
+import { setExpressionStyle } from '../../lib/expressionStyle';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/input';
 import {
@@ -85,7 +86,13 @@ let props: GuidedSignOffPanelProps;
 async function mount(overrides: Partial<GuidedSignOffPanelProps> = {}) {
   props = defaultProps(overrides);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {} });
+  const stored = new Map<string, string>();
+  vi.stubGlobal('window', Object.assign(new EventTarget(), {
+    HTMLIFrameElement: class HTMLIFrameElement {},
+    localStorage: { getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+      removeItem: (key: string) => stored.delete(key) },
+  }));
   const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
   root = createRoot(container as unknown as HTMLElement);
   function Probe() { view = useGuidedSignOffView(props); return null; }
@@ -262,6 +269,50 @@ describe('sign-off summary', () => {
     await act(async () => { (matrix.props.onEvidenceLoaded as (value: unknown) => void)(loaded); });
     expect(html()).toContain('Created hello.py and added unit tests.');
   });
+});
+
+test('shows completed and pending work first and responds to all three device style preferences', async () => {
+  await mount({ summary: { ...summary, deliverables: [
+    { id: 'M1-T1', title: '[M1-T1] Add search', status: 'PASSED' },
+    { id: 'M1-T2', title: '[M1-T2] Review layouts', status: 'PENDING' },
+  ] }, evidenceLoader: vi.fn() });
+  const matrix = elements(view).find((item) => item.type === EvidenceMatrix);
+  assert(matrix);
+  await act(async () => {
+    (matrix.props.onEvidenceLoaded as (evidence: unknown) => void)({
+      run_id: 'run-42', rfc_available: true, run_level_receipts: [],
+      criteria: [{ index: 0, text: 'Keyboard navigation', state: 'files_only', result: null, receipts: [], files: ['web/key.ts'] }],
+      summary: { criteria: 1, passed: 0, failed: 0, files_only: 1, not_linked: 0, receipts: 0 },
+    });
+  });
+  function card() {
+    const markup = html();
+    const start = markup.indexOf('data-signoff-outcome-card="true"');
+    const end = markup.indexOf('class="guided-lineage-summary"');
+    expect(start).toBeGreaterThan(markup.indexOf('guided-sign-off__header'));
+    expect(start).toBeLessThan(end);
+    return markup.slice(start, end);
+  }
+  const original = card();
+  expect(original).toContain('What was completed and what remains');
+  expect(original).toContain('href="#/settings/preferences"');
+  expect(original).toContain('Add search');
+  expect(original).toContain('Keyboard navigation');
+  expect(original).toContain('An automated check still needs to run');
+  expect(original).not.toContain('M1-T1');
+  expect(original).toContain('<ul');
+
+  await act(async () => setExpressionStyle({ tone: 'friendly', clarity: 'balanced', structure: 'compact' }));
+  const compact = card();
+  expect(compact).toContain('data-outcome-structure="compact"');
+  expect(compact).toContain('key.ts');
+  expect(compact).not.toContain('<ul');
+  await act(async () => setExpressionStyle({ tone: 'strict', clarity: 'technical', structure: 'detailed' }));
+  const details = card();
+  expect(details).toContain('data-outcome-structure="detailed"');
+  expect(details).toContain('[M1-T1] Add search');
+  expect(details).toContain('web/key.ts');
+  expect(details).not.toBe(original);
 });
 
 function outcomeBlock() {

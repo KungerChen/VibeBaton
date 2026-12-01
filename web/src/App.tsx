@@ -454,6 +454,7 @@ function AppContent() {
             labLineup={labLineup}
             onLabLineupDone={() => setLabLineup(null)}
             onOpenBudget={() => openSettings('project')}
+            onOpenExpressionStyle={() => openSettings('preferences')}
             onOpenProviders={() => openSettings('providers')}
             resetActionRef={resetActionRef}
             lineupDraftRef={lineupDraftRef}

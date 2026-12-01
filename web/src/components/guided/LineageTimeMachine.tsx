@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { Button } from '../ui/button';
 import { ShortRunId } from './ContextDrawer';
@@ -12,6 +13,7 @@ export type RfcSide =
 export interface LineageTimeMachineProps {
   locale: Locale;
   summary: LineageSummaryProps;
+  outcomeCard?: ReactNode;
   targets: readonly TimeMachineTarget[];
   selectedKey: string | null;
   onSelect: (target: TimeMachineTarget) => void;
@@ -91,12 +93,17 @@ function RfcComparison({ mode, rfc, copy }: {
 }
 
 export function LineageTimeMachine({
-  locale, summary, targets, selectedKey, onSelect, preview, rfc, busy, canConfirm, onConfirm, onCancel, serverChecksHead,
+  locale, summary, outcomeCard, targets, selectedKey, onSelect, preview, rfc, busy, canConfirm, onConfirm, onCancel, serverChecksHead,
 }: LineageTimeMachineProps) {
   const { timeMachine: copy, m3 } = MESSAGES[locale].guided;
   return (
     <div className="lineage-time-machine">
-      <LineageSummary {...summary} />
+      {outcomeCard ? (
+        <div className="guided-sign-off__hero" data-preview-open={Boolean(preview)}>
+          {outcomeCard}
+          <LineageSummary {...summary} />
+        </div>
+      ) : <LineageSummary {...summary} />}
       <h3>{copy.title}</h3>
       <ol className="lineage-time-machine__rail" aria-label={copy.railAria}>
         {targets.map((target) => (

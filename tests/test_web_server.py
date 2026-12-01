@@ -24,11 +24,11 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from vibebaton import __version__, cli, credentials
-from vibebaton.config import BatonConfig, HotReloadConfig
+from vibebaton.config import BatonConfig, DaemonSettings, HotReloadConfig, PolicySettings
 from vibebaton.db import StateStore
 from vibebaton.report import compute_run_telemetry
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
-from vibebaton.web_server import VibeBatonWebServer, _CanvasRequestHandler, _set_toml_role_keys, create_server
+from vibebaton.web_server import VibeBatonWebServer, _CanvasRequestHandler, _ProviderProbeCache, _set_toml_role_keys, create_server
 
 PRESET_IDS = (
     "claude_only_3tier",
@@ -171,6 +171,100 @@ class WebServerTestCase(unittest.TestCase):
         return self._request(request)
 
 
+
+class ProviderProbeCacheTests(unittest.TestCase):
+    def test_expired_probes_return_stale_without_waiting_and_refresh_once(self) -> None:
+        cache = _ProviderProbeCache()
+        path = Path("round2-credentials.toml")
+        config = BatonConfig(DaemonSettings(), PolicySettings(), {}, {})
+        requested = ["codex_sub"]
+        refreshing, release, returned = threading.Event(), threading.Event(), threading.Event()
+        stale_results = []
+
+        def probe(*args, **kwargs):
+            result = _fake_provider_probe(*args, **kwargs)
+            if clock.return_value != 100:
+                refreshing.set()
+                release.wait(5)
+                return {**result, "detail": "Refreshed"}
+            return result
+
+        with patch("vibebaton.web_server.monotonic", return_value=100) as clock:
+            fake_probe = Mock(side_effect=probe)
+            initial = cache.check(config, requested, path, fake_probe)
+            clock.return_value = 161
+
+            def check_expired():
+                stale_results.append(cache.check(config, requested, path, fake_probe))
+                returned.set()
+
+            reader = threading.Thread(target=check_expired, daemon=True)
+            reader.start()
+            try:
+                self.assertTrue(refreshing.wait(3))
+                self.assertTrue(returned.wait(0.5), "Stale settings waited for the CLI probe")
+                self.assertEqual(stale_results, [initial])
+                self.assertEqual(cache.check(config, requested, path, fake_probe), initial)
+                self.assertEqual(fake_probe.call_count, 2)
+            finally:
+                release.set()
+                reader.join(5)
+
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                result = cache.check(config, requested, path, fake_probe)
+                if result["codex_sub"]["detail"] == "Refreshed":
+                    break
+                time.sleep(0.01)
+            self.assertEqual(result["codex_sub"]["detail"], "Refreshed")
+            self.assertEqual(fake_probe.call_count, 2)
+
+    def test_invalidation_discards_a_refresh_started_before_the_credentials_change(self) -> None:
+        cache = _ProviderProbeCache()
+        path = Path("round2-credentials.toml")
+        config = BatonConfig(DaemonSettings(), PolicySettings(), {}, {})
+        requested = ["codex_sub"]
+        refreshing, release, entered, completed = (threading.Event() for _ in range(4))
+        stale_workers: list[threading.Thread] = []
+
+        def probe(*args, **kwargs):
+            result = _fake_provider_probe(*args, **kwargs)
+            if clock.return_value == 161:
+                stale_workers.append(threading.current_thread())
+                refreshing.set()
+                release.wait(5)
+                return {**result, "detail": "Old credentials"}
+            return result
+
+        with patch("vibebaton.web_server.monotonic", return_value=100) as clock:
+            initial = cache.check(config, requested, path, probe)
+            clock.return_value = 161
+            reader = threading.Thread(target=cache.check, args=(config, requested, path, probe), daemon=True)
+            reader.start()
+
+            def invalidate():
+                entered.set()
+                cache.invalidate(path)
+                completed.set()
+
+            invalidator = threading.Thread(target=invalidate, daemon=True)
+            try:
+                self.assertTrue(refreshing.wait(3))
+                invalidator.start()
+                self.assertTrue(entered.wait(1))
+                self.assertTrue(completed.wait(0.5), "Credential invalidation waited for a stale probe")
+                clock.return_value = 162
+                self.assertEqual(cache.check(config, requested, path, probe), initial)
+            finally:
+                release.set()
+                reader.join(5)
+                if invalidator.ident is not None:
+                    invalidator.join(5)
+                for worker in stale_workers:
+                    worker.join(5)
+            self.assertEqual(cache.check(config, requested, path, probe), initial)
+
+
 class TestWebApi(WebServerTestCase):
     def test_health(self) -> None:
         status, headers, body = self.get("/api/health")
@@ -268,6 +362,9 @@ class TestWebApi(WebServerTestCase):
 
             clock.return_value = 160.0
             self.assertEqual(self._request(Request(second + "/api/config/roles"))[0], 200)
+            deadline = time.monotonic() + 3
+            while probe.call_count < 12 and time.monotonic() < deadline:
+                time.sleep(0.01)
             self.assertEqual(probe.call_count, 12)
 
     def test_flagship_preset_details(self) -> None:

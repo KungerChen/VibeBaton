@@ -1,7 +1,8 @@
-import { createRevealOverlay, supportsSvgClipPath, topModalDialog, type LiquidOverlayHandle } from './domSnapshot';
+import { createRevealOverlay, supportsSvgClipPath, topModalDialog } from './domSnapshot';
 import { computeLiquidFrame } from './liquidGeometry';
 import type {
   LiquidDirection,
+  LiquidFrame,
   LiquidOrigin,
   LiquidRevealOptions,
   LiquidStage,
@@ -49,176 +50,182 @@ function resolveOriginCoords(origin: LiquidOrigin, width: number, height: number
   return fallback;
 }
 
+export function supportsViewTransition(): boolean {
+  return typeof globalThis.document?.startViewTransition === 'function'
+    && globalThis.CSS?.supports?.('clip-path', 'path("M 0 0 Z")') === true;
+}
+
+interface Reveal {
+  theme: LiquidTheme;
+  direction: LiquidDirection;
+  committed: boolean;
+  completed: boolean;
+  destroy(): void;
+}
+
 export function createLiquidThemeController(options: LiquidRevealOptions): LiquidThemeController {
   const durationMs = Math.max(200, options.durationMs ?? DEFAULT_DURATION_MS);
+  let active: Reveal | null = null;
   let rafId: number | null = null;
-  let postCommitRafId: number | null = null;
-  let postCommitRafId2: number | null = null;
-  let overlay: LiquidOverlayHandle | null = null;
-  let activeTargetTheme: LiquidTheme | null = null;
-  let activeDirection: LiquidDirection | null = null;
-  let lastStage: LiquidStage | null = null;
-  let listenersAttached = false;
   let disposed = false;
 
-  const detachWindowListeners = () => {
-    if (!listenersAttached || typeof window === 'undefined' || typeof document === 'undefined') return;
-    listenersAttached = false;
-    window.removeEventListener('resize', handleAbortEvent);
-    document.removeEventListener('visibilitychange', handleVisibilityChange);
-  };
-
-  const cleanupVisuals = () => {
+  function cleanup() {
+    const current = active;
+    if (!current) return;
+    active = null;
     if (rafId !== null) {
       cancelAnimationFrame(rafId);
       rafId = null;
     }
-    if (postCommitRafId !== null) {
-      cancelAnimationFrame(postCommitRafId);
-      postCommitRafId = null;
-    }
-    if (postCommitRafId2 !== null) {
-      cancelAnimationFrame(postCommitRafId2);
-      postCommitRafId2 = null;
-    }
-    detachWindowListeners();
-    overlay?.destroy();
-    overlay = null;
-    activeTargetTheme = null;
-    activeDirection = null;
-    lastStage = null;
-  };
+    window.removeEventListener('resize', commitAndInterrupt);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+    current.destroy();
+  }
 
-  const interrupt = (commitTarget = false) => {
-    const targetToCommit = activeTargetTheme;
-    const wasAnimating = rafId !== null || postCommitRafId !== null || overlay !== null;
-    cleanupVisuals();
-    if (wasAnimating) {
-      options.audio?.onInterrupt();
-    }
-    if (commitTarget && targetToCommit) {
-      options.onCommitTheme(targetToCommit);
-    }
-  };
+  function commit(reveal: Reveal) {
+    if (reveal.committed) return;
+    reveal.committed = true;
+    options.onCommitTheme(reveal.theme);
+  }
 
-  function handleAbortEvent() {
+  function interrupt(commitTarget = false) {
+    const reveal = active;
+    if (!reveal) return;
+    cleanup();
+    if (!reveal.completed) options.audio?.onInterrupt();
+    if (commitTarget) commit(reveal);
+  }
+
+  function commitAndInterrupt() {
     interrupt(true);
   }
 
   function handleVisibilityChange() {
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-      interrupt(true);
-    }
+    if (document.visibilityState === 'hidden') commitAndInterrupt();
   }
 
-  const trigger = (currentTheme: LiquidTheme, nextTheme: LiquidTheme, origin?: LiquidOrigin) => {
+  function trigger(currentTheme: LiquidTheme, nextTheme: LiquidTheme, origin?: LiquidOrigin) {
     if (disposed || currentTheme === nextTheme) return;
+    interrupt();
 
     const direction: LiquidDirection = nextTheme === 'dark' ? 'to-dark' : 'to-light';
-
     if (deviceReducesMotion() || (options.respectReducedMotion !== false && prefersReducedMotion())) {
-      interrupt(false);
       void options.audio?.unlock();
       options.onCommitTheme(nextTheme);
       options.audio?.playReducedMotionCue(direction);
       return;
     }
-
-    const sourceRoot = options.getSourceRoot?.() ?? document.getElementById('root') ?? document.body;
-    // Mount inside an open modal dialog so the reveal is not hidden beneath the top layer.
-    const mountTarget = options.getMountTarget?.() ?? topModalDialog() ?? document.body;
-    if (!sourceRoot || !mountTarget || !supportsSvgClipPath() || typeof requestAnimationFrame !== 'function') {
-      interrupt(false);
+    if (typeof document === 'undefined' || typeof requestAnimationFrame !== 'function') {
       options.onCommitTheme(nextTheme);
       return;
     }
 
-    // Cancel any previous in-flight transition cleanly without playing a false completion chime.
-    interrupt(false);
-    void options.audio?.unlock();
-
     const width = window.innerWidth || document.documentElement.clientWidth || 1280;
     const height = window.innerHeight || document.documentElement.clientHeight || 720;
-    const { x: originX, y: originY } = resolveOriginCoords(origin, width, height);
-    const clipId = `vibebaton-liquid-clip-${++nextInstanceSeq}`;
+    const { x, y } = resolveOriginCoords(origin, width, height);
+    const initialFrame = computeLiquidFrame(x, y, width, height, 0);
+    const reveal: Reveal = { theme: nextTheme, direction, committed: false, completed: false, destroy() {} };
 
-    overlay = createRevealOverlay(
-      sourceRoot,
-      mountTarget,
-      nextTheme,
-      clipId,
-      options.prepareClone,
-    );
-    activeTargetTheme = nextTheme;
-    activeDirection = direction;
-    lastStage = null;
+    function activate() {
+      active = reveal;
+      void options.audio?.unlock();
+      window.addEventListener('resize', commitAndInterrupt, { passive: true });
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
 
-    // Emit initial frame before the first browser paint so progress=0 starts cleanly at the origin button.
-    const initialFrame = computeLiquidFrame(originX, originY, width, height, 0);
-    overlay.clipPathEl.setAttribute('d', initialFrame.clipPathD);
-    overlay.rimPathEl.setAttribute('d', initialFrame.rimPathD);
+    function animate(paint: (frame: LiquidFrame) => void, native: boolean) {
+      let start: number | undefined;
+      let lastStage: LiquidStage | undefined;
+      const step = (now: number) => {
+        if (active !== reveal) return;
+        start ??= now;
+        const progress = Math.min(1, Math.max(0, (now - start) / durationMs));
+        const frame = computeLiquidFrame(x, y, width, height, progress);
+        paint(frame);
 
-    listenersAttached = true;
-    window.addEventListener('resize', handleAbortEvent, { passive: true });
-    document.addEventListener('visibilitychange', handleVisibilityChange);
+        if (frame.stage !== lastStage) {
+          lastStage = frame.stage;
+          options.audio?.onStage(frame.stage, reveal.direction, progress);
+        }
+        if (frame.stage === 'rise') options.audio?.onProgress(progress, reveal.direction);
+        if (progress < 1) {
+          rafId = requestAnimationFrame(step);
+          return;
+        }
 
-    let startTimestamp: number | null = null;
+        reveal.completed = true;
+        options.audio?.onComplete(reveal.direction);
+        commit(reveal);
+        if (active !== reveal) return;
+        // Keep the fully revealed view through a paint. The DOM clone also covers React's commit.
+        rafId = native ? requestAnimationFrame(cleanup) : requestAnimationFrame(() => {
+          rafId = requestAnimationFrame(cleanup);
+        });
+      };
+      rafId = requestAnimationFrame(step);
+    }
 
-    const step = (now: number) => {
-      if (disposed || !overlay || !activeDirection || !activeTargetTheme) return;
-      if (startTimestamp === null) startTimestamp = now;
+    if (options.preferViewTransition !== false && supportsViewTransition()) {
+      const root = document.documentElement;
+      const paint = (frame: LiquidFrame) => root.style.setProperty(
+        '--liquid-clip-path', frame.progress >= 1 ? 'none' : `path("${frame.clipPathD}")`,
+      );
+      root.dataset.liquidVt = 'true';
+      root.style.setProperty('--liquid-duration', `${durationMs}ms`);
+      paint(initialFrame);
 
-      const progress = Math.min(1, Math.max(0, (now - startTimestamp) / durationMs));
-      const frame = computeLiquidFrame(originX, originY, width, height, progress);
-
-      overlay.clipPathEl.setAttribute('d', frame.clipPathD);
-      overlay.rimPathEl.setAttribute('d', frame.rimPathD);
-
-      if (frame.stage !== lastStage) {
-        lastStage = frame.stage;
-        options.audio?.onStage(frame.stage, activeDirection, progress);
-      }
-      if (frame.stage === 'rise') {
-        options.audio?.onProgress(progress, activeDirection);
-      }
-
-      if (progress < 1) {
-        rafId = requestAnimationFrame(step);
+      let transition: ViewTransition | undefined;
+      reveal.destroy = () => {
+        transition?.skipTransition?.();
+        delete root.dataset.liquidVt;
+        root.style.removeProperty('--liquid-clip-path');
+        root.style.removeProperty('--liquid-duration');
+      };
+      activate();
+      try {
+        transition = document.startViewTransition(() => {
+          if (active === reveal) commit(reveal);
+        });
+      } catch {
+        commitAndInterrupt();
         return;
       }
-
-      rafId = null;
-      const finishedTheme = activeTargetTheme;
-      const finishedDirection = activeDirection;
-      detachWindowListeners();
-      options.audio?.onComplete(finishedDirection);
-      options.onCommitTheme(finishedTheme);
-
-      // Keep the covered overlay for 2 frames so React 19 commits and the browser paints the new theme underneath cleanly.
-      postCommitRafId = requestAnimationFrame(() => {
-        postCommitRafId = null;
-        if (disposed) return;
-        postCommitRafId2 = requestAnimationFrame(() => {
-          postCommitRafId2 = null;
-          overlay?.destroy();
-          overlay = null;
-          activeTargetTheme = null;
-          activeDirection = null;
-          lastStage = null;
-        });
+      void transition.updateCallbackDone.catch(() => {});
+      void transition.finished.catch(() => {});
+      void transition.ready.then(() => {
+        if (active === reveal) animate(paint, true);
+      }, () => {
+        if (active === reveal) commitAndInterrupt();
       });
-    };
+      return;
+    }
 
-    rafId = requestAnimationFrame(step);
-  };
+    const sourceRoot = options.getSourceRoot?.() ?? document.getElementById('root') ?? document.body;
+    const mountTarget = options.getMountTarget?.() ?? topModalDialog() ?? document.body;
+    if (!sourceRoot || !mountTarget || !supportsSvgClipPath()) {
+      options.onCommitTheme(nextTheme);
+      return;
+    }
+
+    const clipId = `vibebaton-liquid-clip-${++nextInstanceSeq}`;
+    const overlay = createRevealOverlay(sourceRoot, mountTarget, nextTheme, clipId, options.prepareClone);
+    const paint = (frame: LiquidFrame) => {
+      overlay.clipPathEl.setAttribute('d', frame.clipPathD);
+      overlay.rimPathEl.setAttribute('d', frame.rimPathD);
+    };
+    reveal.destroy = overlay.destroy;
+    paint(initialFrame);
+    activate();
+    animate(paint, false);
+  }
 
   return {
     trigger,
     interrupt,
-    isAnimating: () => rafId !== null || postCommitRafId !== null || postCommitRafId2 !== null || overlay !== null,
+    isAnimating: () => active !== null,
     dispose: () => {
       disposed = true;
-      interrupt(false);
+      interrupt();
       options.audio?.dispose();
     },
   };

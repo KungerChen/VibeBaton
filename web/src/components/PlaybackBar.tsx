@@ -2,10 +2,11 @@ import './PlaybackBar.css';
 import './ui/ui.css';
 import { Film, Pause, Play, RotateCcw, SkipBack, SkipForward, X } from 'lucide-react';
 import { type KeyboardEvent, useId } from 'react';
+import { findPreset } from '../data/presets';
 import { OFFICIAL_STAGE1_CASE_ID } from '../engine/caseReplay';
 import { SPEEDS } from '../engine/playback';
 import { useI18n } from '../i18n';
-import { translateHandle } from '../i18n/presets';
+import { translateHandle, translatePresetText } from '../i18n/presets';
 import { cn } from '../lib/utils';
 import { SCENARIOS } from '../types/graph';
 import { CASE_OPTION_PREFIX, replayToggleLabel, switcherOptions } from './playbackLabels';
@@ -26,6 +27,9 @@ const BADGE_BY_OUTCOME: Record<string, BadgeProps['variant']> = {
 export function PlaybackBar({
   scenario,
   onScenarioChange,
+  presetName,
+  scenarioSupport,
+  onSwitchPresetScenario,
   replayActive = false,
   onToggleReplay,
   onExitReplay,
@@ -53,6 +57,10 @@ export function PlaybackBar({
   const { locale, messages } = useI18n();
   const scenarioHintId = useId();
   const copy = messages.transfer.playback;
+  const playback = messages.playback;
+  const support = scenarioSupport?.[scenario];
+  const unsupported = !replayActive && scenario !== 'happy_path' && support?.supported === false ? scenario : null;
+  const recommended = support?.supported === false ? findPreset(support.recommendedPresetId) : undefined;
   const replayLabel = replayToggleLabel({ isCustomCaseActive, activeCaseTitle }, messages);
   const caseOptions = switcherOptions(savedCases, OFFICIAL_STAGE1_CASE_ID, messages);
   const progress = stepCount > 0 ? Math.min(100, Math.max(0, (stepIndex / stepCount) * 100)) : 0;
@@ -275,11 +283,21 @@ export function PlaybackBar({
         <span className="truncate">{eventLabel}</span>
       </Badge>
       {!replayActive && (
-        <p id={scenarioHintId} className="playback-bar__scenario-hint" data-scenario-hint={scenario}
-          role="status" aria-live="polite">
-          <span className="playback-bar__scenario-badge">{messages.playback.scenarioModeBadge}</span>
-          <span className="playback-bar__scenario-desc">{messages.playback.scenarioDescriptions[scenario]}</span>
-        </p>
+        <div id={scenarioHintId} className="playback-bar__scenario-hint" data-scenario-hint={scenario}>
+          <span className="playback-bar__scenario-badge">{playback.scenarioModeBadge}</span>
+          <span className="playback-bar__scenario-desc" role="status" aria-live="polite">
+            {playback.scenarioDescriptions[scenario]}
+            {unsupported && presetName && <strong className="playback-bar__scenario-unsupported">
+              {playback.scenarioUnsupported[unsupported](translatePresetText(presetName, locale))}
+            </strong>}
+          </span>
+          {unsupported && recommended && onSwitchPresetScenario && (
+            <Button variant="secondary" size="xs" className="playback-bar__scenario-switch"
+              data-switch-preset-scenario={recommended.id} onClick={() => onSwitchPresetScenario(recommended.id, unsupported)}>
+              {playback.switchScenarioPreset(translatePresetText(recommended.name, locale), playback.scenarios[unsupported])}
+            </Button>
+          )}
+        </div>
       )}
     </div>
   );

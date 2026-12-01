@@ -8,8 +8,8 @@
 }
 
 .guided-lineage-summary__chain {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
   gap: 0.75rem;
   margin: 0;
   padding: 0;
@@ -19,7 +19,7 @@
 .guided-lineage-summary__node {
   display: grid;
   gap: 0.25rem;
-  min-width: 10rem;
+  min-width: 0;
   padding: 0.625rem 0.75rem;
   border: 1px solid var(--border);
   border-radius: 0.5rem;
@@ -139,9 +139,4 @@
   display: flex;
   align-items: center;
   gap: 0.5rem;
-}
-
-@media (max-width: 35rem) {
-  .guided-lineage-summary__chain { flex-direction: column; }
-  .guided-lineage-summary__node { min-width: 0; }
 }

@@ -12,6 +12,7 @@ import { Preferences } from './Preferences';
 import { Notifications } from './Notifications';
 import { ProjectDefaults } from './ProjectDefaults';
 import { ProjectPricing } from './ProjectPricing';
+import { warmProjectCache } from './projectCache';
 import { ProjectLineups } from './ProjectLineups';
 import { DataSection } from './DataSection';
 
@@ -39,6 +40,9 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
   const activeNavRef = useRef<HTMLButtonElement>(null);
   const local = mode === 'local';
   useExclusiveOverlay('settings', true, onClose);
+  useEffect(() => {
+    if (local) warmProjectCache(client);
+  }, [client, local]);
   useEffect(() => {
     const dialog = ref.current;
     dialog?.showModal();

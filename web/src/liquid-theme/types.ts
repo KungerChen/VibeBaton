@@ -40,9 +40,11 @@ export interface LiquidRevealOptions {
   durationMs?: number;
   /** Respect OS `prefers-reduced-motion: reduce` (default `true`). */
   respectReducedMotion?: boolean;
+  /** Prefer native viewport snapshots when supported (default true). */
+  preferViewTransition?: boolean;
   /** Optional custom attribute/theme applicator inside the reveal overlay root. */
   prepareClone?: (cloneRoot: HTMLElement, targetTheme: LiquidTheme) => void;
-  /** Commit the active theme cleanly once liquid covers the viewport. */
+  /** Apply the new theme for native capture or once the fallback reveal covers the viewport. */
   onCommitTheme: (nextTheme: LiquidTheme) => void;
   /** Optional audio adapter driven directly by real animation stage & progress. */
   audio?: LiquidAudioAdapter | null;
