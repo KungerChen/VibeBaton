@@ -1876,3 +1876,17 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 ### [20261130-p8-delivery-push] 远端推送：Studio Workbench Phase 8（会诊溯源完整版）
 
 - **动作**：经用户确认（`可以`），将本地 `main`、`dev`（含 Phase 8 里程碑 1–3 提交 `34d35cc`、`dd25e5e`、`5984f5f` 及本条推送日志提交）与三个回退标签（`pre-p8-m1-20261130`、`pre-p8-m2-20261130`、`pre-p8-m3-20261130`）推送到远端 `origin`；无代码改动，工作树中无关未提交改动保持不动。
+
+
+<a id="20261201-063526-budget-lineup-studio-fixes"></a>
+### [20261201-063526-budget-lineup-studio-fixes] 预算档位推荐与 Studio 设置、实验室和验收改进
+
+- **时间与范围** 2026-12-01 06:35:26 -08:00。按用户施工单实现五项改动，在 `D:\Projects\VibeBaton-wt-budget-ui` 的 `feat/budget-lineup-and-studio-fixes` 分支开发，基线和回退参考为 `fb138f6`。实现提交为 `6e0af70`。
+- **角色默认配置** `ProjectDefaults.tsx` 按提供方列出目录模型和可用强度，支持目录外模型和自定义强度。每个控件保留项目作用域标签。`PUT /api/config/roles/<role>` 使用有效提供方和目录规范化强度，保存自定义规格并保留 TOML 其他行。
+- **实验室剧本** `PlaybackBar.tsx` 为正常流转、门禁重试、熔断升级提供随选择更新的只读说明和按钮提示。回放时收起说明条。
+- **验收终端** `BottomDock.tsx` 通过 `MarkdownView` 渲染输出和提示词，裸 JSON 展示摘要及缩进代码块，原文模式展示落盘文本。验收页的 shell 门禁输出继续使用 `<pre>`。
+- **事件原文** `liveEvents.ts` 为常见事件提供中文回退摘要，兼容引擎发出的 `task_allocated` 与界面旧名 `task_model_allocated`。底坞折叠条和提示带上原文，任务抽屉和时间线可展开原文，晨报使用同一格式化结果。
+- **预算推荐** `workflow_recommend.py` 为自动阵容记录预算档位，节省降一层、质量优先升一层，到边界时保留该层。均衡保留原角色分配，精简阵容沿用原规则。蓝图从设置保存后重推并保存自动阵容，有效手动阵容继续沿用。聊天蓝图重推保留模型判断的规模。实测发现自动发车阵容写入最近使用设置后会被新会话误判为手动，已在发车层保存工作区确认的阵容作为下次的起点。实际发车、运行和会话仍记录按预算计算出的阵容。
+- **测试与修复证据** 后端新增用例先复现预算和强度保存问题，角色与推荐定向红灯为 7 个断言失败、6 个未实现接口错误。前端先行定向测试 41 个失败。复测还覆盖任务抽屉原文、预算理由和新会话保存来源。最终 Python 全量 1270 项，8 项跳过，标准库守卫 2 项通过。Vitest 101 文件、1299 项通过，`tsc --noEmit` 与生产构建通过。Vitest 关闭缓存以避免向联接目标写入缓存。
+- **7881 隔离实测** 无头 Chrome `1440×900`、临时演示 Git 仓库、独立用户状态和替身 CLI。节省档让核心执行从 `codex_sub:gpt-6.2-sol@high` 切至 `dsh_opencode:deepseek-v4.1-flash@max`。运行 `run-request-b39fce39f8c68911faa718f27bfbd2b70f378ba5731a8978f21630085b970d85` 的 `task_allocated` 事件 8 为 `M1T1` 记录相同规格，运行最终为 `COMPLETED`。同一蓝图和新会话均验证恢复均衡，另验证质量优先升层和手动阵容跨档保留。角色选择器、三剧本与回放、终端排版与原文切换、节点审计和时间线均经过实际交互检查。
+- **证据与交付** 15 张全窗口截图在 `C:\Users\A\.gemini\antigravity\brain\54a37c3b-688b-4fec-b55e-f4b8c0b2c17f\screenshots\`。同级 `scratch\budget-ui-browser.txt` 记录浏览器断言，`budget-ui-run-evidence.txt` 记录运行数据库核对。隔离服务与 Chrome 按记录 PID 结束，演示目录移入回收站。清理前后只读观察均显示 `7860` 的监听 PID 为 `103664`。交付仅落在本地独立分支，未合并、未推送。状态为已自测，待用户验收。线上模型服务与账户配额待实际环境验证。
