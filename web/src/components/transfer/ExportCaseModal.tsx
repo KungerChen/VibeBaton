@@ -1,8 +1,9 @@
 import { Check } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { BatonApiClient } from '../../api/client';
+import { ApiError, type BatonApiClient } from '../../api/client';
+import { isRedactionReport } from '../../engine/caseReplay';
 import { useI18n } from '../../i18n';
-import type { BatonCaseBundle } from '../../types/graph';
+import type { BatonCaseBundle, CaseRedactionReport } from '../../types/graph';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Input, Label } from '../ui/input';
@@ -65,6 +66,7 @@ function ExportCaseDialog({
   type Request = NonNullable<typeof request>;
   const [result, setResult] = useState<
     { request: Request; status: 'ready'; bundle: BatonCaseBundle }
+    | { request: Request; status: 'blocked'; report: CaseRedactionReport }
     | { request: Request; status: 'error' }
     | null
   >(null);
@@ -81,8 +83,15 @@ function ExportCaseDialog({
       try {
         const next = await request.client.exportRunCase(request.runId, request.options);
         if (active) setResult({ request, status: 'ready', bundle: next });
-      } catch {
-        if (active) setResult({ request, status: 'error' });
+      } catch (error) {
+        if (!active) return;
+        const report = error instanceof ApiError && error.code === 'REDACTION_FAILED'
+          ? error.data?.redaction_report : undefined;
+        if (isRedactionReport(report) && !report.clean) {
+          setResult({ request, status: 'blocked', report });
+        } else {
+          setResult({ request, status: 'error' });
+        }
       }
     }, 300);
     return () => {
@@ -91,7 +100,8 @@ function ExportCaseDialog({
     };
   }, [request]);
 
-  const checklist = bundle ? checklistRows(bundle.redaction_report, locale) : null;
+  const report = current?.status === 'blocked' ? current.report : bundle?.redaction_report;
+  const checklist = report ? checklistRows(report, locale) : null;
   const cleanBundle = checklist?.verifiedClean ? bundle : null;
 
   function download() {

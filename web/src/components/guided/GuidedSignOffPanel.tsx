@@ -88,6 +88,21 @@ export function buildFinalizePayload(action: FinalizeAction, note: string): Fina
   return trimmed ? { action, note: trimmed } : { action };
 }
 
+/** Accept only same-origin root-relative paths (not protocol-relative) or http/https URLs. */
+export function sanitizeReportUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? trimmed : '';
+  } catch {
+    return '';
+  }
+}
+
 /** Localize the test result and file count without claiming more than the data supports. */
 export function summarizeSignOff(summary: SignOffSummary, locale: Locale): SignOffDigest {
   const copy = MESSAGES[locale].guided.signOff;
@@ -96,7 +111,7 @@ export function summarizeSignOff(summary: SignOffSummary, locale: Locale): SignO
   return {
     tests: allPassed ? `${testCount} · ${copy.testsPassed}` : copy.testsSummary(summary.testsPassed, summary.testsTotal),
     changedFiles: `${copy.changedFiles} (${summary.changedFiles.length})`,
-    reportUrl: summary.reportUrl,
+    reportUrl: sanitizeReportUrl(summary.reportUrl),
     allPassed,
   };
 }
@@ -320,6 +335,12 @@ export function useGuidedSignOffView({
   }, [runId]);
   const handleEvidenceError = useCallback(() => setEvidenceState({ runId, value: null }), [runId]);
   const inFlight = useRef<string | null>(null);
+  const opSeq = useRef(0);
+  const activeOp = useRef(0);
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+  const copiedReportTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const copiedCommandTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const currentRun = useRef(runId);
   currentRun.current = runId;
   const context = loaded?.runId === runId ? loaded.value : suppliedLineage;
@@ -377,7 +398,7 @@ export function useGuidedSignOffView({
     current: rfcByRun.get(runId) ?? pendingRfc,
     target: rfcByRun.get(preview.rfcCompareRunId) ?? pendingRfc,
   } : null;
-  const reportHref = digest.reportUrl.trim() || `/api/runs/${encodeURIComponent(runId)}/report`;
+  const reportHref = sanitizeReportUrl(digest.reportUrl) || `/api/runs/${encodeURIComponent(runId)}/report`;
   const costDisplay = formatReportedUsd(summary.totalCostUsd, locale);
   const costCoverage = usageCoverage(summary.usage, locale);
   const evidence = evidenceState?.runId === runId ? evidenceState.value ?? undefined : undefined;
@@ -433,7 +454,21 @@ export function useGuidedSignOffView({
     setNote('');
     setError(null);
     setBusy(false);
+    setCopiedReport(false);
+    setCopiedCommand(false);
+    clearTimeout(copiedReportTimer.current);
+    clearTimeout(copiedCommandTimer.current);
   }, [runId]);
+
+  useEffect(() => () => {
+    clearTimeout(copiedReportTimer.current);
+    clearTimeout(copiedCommandTimer.current);
+    if (activeOp.current !== 0) {
+      activeOp.current = 0;
+      inFlight.current = null;
+      onBusyChangeRef.current?.(false);
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -520,7 +555,8 @@ export function useGuidedSignOffView({
     try {
       await navigator.clipboard.writeText(reportMarkdown);
       setCopiedReport(true);
-      setTimeout(() => setCopiedReport(false), 2000);
+      clearTimeout(copiedReportTimer.current);
+      copiedReportTimer.current = setTimeout(() => setCopiedReport(false), 2000);
     } catch {
       // Ignore clipboard permission denials in non-secure contexts.
     }
@@ -538,8 +574,10 @@ export function useGuidedSignOffView({
   async function approve() {
     if (inFlight.current === runId || !canApprove) return;
     const operationRunId = runId;
+    const opId = ++opSeq.current;
+    activeOp.current = opId;
     inFlight.current = operationRunId;
-    onBusyChange?.(true);
+    onBusyChangeRef.current?.(true);
     setBusy(true);
     setError(null);
     setOutcome(null);
@@ -576,7 +614,10 @@ export function useGuidedSignOffView({
       else showFailure(failure);
     } finally {
       if (inFlight.current === operationRunId) inFlight.current = null;
-      onBusyChange?.(false);
+      if (activeOp.current === opId) {
+        activeOp.current = 0;
+        onBusyChangeRef.current?.(false);
+      }
       if (currentRun.current === operationRunId) setBusy(false);
     }
   }
@@ -584,8 +625,10 @@ export function useGuidedSignOffView({
   async function requestRevision() {
     if (inFlight.current === runId || !canRevise || !note.trim() || !priorRfc || !onRequestRevision) return;
     const operationRunId = runId;
+    const opId = ++opSeq.current;
+    activeOp.current = opId;
     inFlight.current = operationRunId;
-    onBusyChange?.(true);
+    onBusyChangeRef.current?.(true);
     setBusy(true);
     setError(null);
     try {
@@ -601,7 +644,10 @@ export function useGuidedSignOffView({
       if (currentRun.current === operationRunId) showFailure(failure);
     } finally {
       if (inFlight.current === operationRunId) inFlight.current = null;
-      onBusyChange?.(false);
+      if (activeOp.current === opId) {
+        activeOp.current = 0;
+        onBusyChangeRef.current?.(false);
+      }
       if (currentRun.current === operationRunId) setBusy(false);
     }
   }
@@ -614,8 +660,10 @@ export function useGuidedSignOffView({
     if (target !== currentTarget || (mode === 'undo' ? !canUndo : !canRollback)
       || (mode === 'revert_revision' && !context?.lineage.parent_run_id)) return;
     const operationRunId = runId;
+    const opId = ++opSeq.current;
+    activeOp.current = opId;
     inFlight.current = operationRunId;
-    onBusyChange?.(true);
+    onBusyChangeRef.current?.(true);
     setBusy(true);
     setError(null);
     try {
@@ -661,7 +709,10 @@ export function useGuidedSignOffView({
       } else showFailure(failure);
     } finally {
       if (inFlight.current === operationRunId) inFlight.current = null;
-      onBusyChange?.(false);
+      if (activeOp.current === opId) {
+        activeOp.current = 0;
+        onBusyChangeRef.current?.(false);
+      }
       if (currentRun.current === operationRunId) setBusy(false);
     }
   }
@@ -973,7 +1024,11 @@ export function useGuidedSignOffView({
               <Button variant="secondary" size="xs" onClick={() => {
                 const command = currentGuidance?.command ?? context?.revertCommand;
                 if (!command || typeof navigator === 'undefined' || !navigator.clipboard) return;
-                void navigator.clipboard.writeText(command).then(() => setCopiedCommand(true)).catch(() => {});
+                void navigator.clipboard.writeText(command).then(() => {
+                  setCopiedCommand(true);
+                  clearTimeout(copiedCommandTimer.current);
+                  copiedCommandTimer.current = setTimeout(() => setCopiedCommand(false), 2000);
+                }).catch(() => {});
               }}>{copiedCommand ? (locale === 'zh' ? '已复制' : 'Copied')
                 : (currentGuidance?.command ?? context?.revertCommand)?.includes('<')
                   ? (locale === 'zh' ? '复制命令模板' : 'Copy command template')

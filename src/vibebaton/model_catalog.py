@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -30,6 +31,16 @@ DAILY_SYNC_INTERVAL_SEC = 86_400.0
 DEFAULT_SYNC_TIMEOUT_SEC = 20.0
 HOURLY_CHECK_INTERVAL_SEC = 3_600.0
 _CACHE_LOCK = threading.Lock()
+_MAX_FEED_BYTES = 32 * 1024 * 1024
+_STDLIB_URLOPEN = urllib.request.urlopen
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        parts = urllib.parse.urlsplit(newurl)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("Model catalog redirected to an unsupported URL scheme.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 # Every effort level any source reports, weakest first (the order "closest lower level" relies on).
 EFFORT_LEVELS: tuple[dict[str, str], ...] = (
@@ -344,12 +355,30 @@ def resolve_catalog_cache_path(cache_path: str | Path | None = None) -> Path:
 
 
 def _default_fetcher(url: str, timeout_sec: float) -> bytes:
+    parts = urllib.parse.urlsplit(url.strip())
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("Model catalog source_url must be an HTTP(S) URL.")
     request = urllib.request.Request(
         url,
         headers={"Accept": "application/json", "User-Agent": "VibeBaton/1.2"},
     )
-    with urllib.request.urlopen(request, timeout=timeout_sec) as response:
-        return response.read()
+    if urllib.request.urlopen is _STDLIB_URLOPEN:
+        opener = urllib.request.build_opener(_SafeRedirectHandler()).open
+    else:
+        opener = urllib.request.urlopen
+    with opener(request, timeout=timeout_sec) as response:
+        final_url = getattr(response, "geturl", lambda: None)()
+        if isinstance(final_url, str) and final_url:
+            final_parts = urllib.parse.urlsplit(final_url)
+            if final_parts.scheme not in ("http", "https") or not final_parts.hostname:
+                raise ValueError("Model catalog redirected to an unsupported URL scheme.")
+        try:
+            raw = response.read(_MAX_FEED_BYTES + 1)
+        except TypeError:
+            raw = response.read()
+        if isinstance(raw, (bytes, bytearray)) and len(raw) > _MAX_FEED_BYTES:
+            raise ValueError(f"Model catalog feed exceeded {_MAX_FEED_BYTES} bytes.")
+        return raw
 
 
 # Only first-party rows describe what VibeBaton's providers can actually call.

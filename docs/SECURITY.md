@@ -35,6 +35,8 @@ VibeBaton is explicitly designed to **respect provider rate limits and terms of 
 
 ## 3. Local Web UI & Secret Hygiene
 
+- Studio accepts JSON request bodies up to 8 MiB and allows 30 seconds to receive each body. It returns HTTP 413 for a larger request and HTTP 408 when the body deadline expires.
+- When case export fails its redaction audit, the Studio API returns HTTP 422 with the redaction counts. The response omits the replay content.
 - **Localhost Only by Default**: `baton ui` binds strictly to `127.0.0.1` (do not expose it directly to untrusted public networks without authentication/reverse proxy).
 - **Path Traversal Guards**: Static asset serving, RFC path resolution (`/api/runs/start`), and graph validation reject path traversal outside the repository or static build directory.
 - **Zero-Secret Repo Policy**: Never store API keys or tokens in `.baton.json`, `baton.toml`, or `.patch.yml` overlays committed to Git. Credentials stay in OS environment variables or local credential stores (such as `~/.dsh/.credentials.yaml`), and runtime `.baton/state.sqlite*`, `.baton/logs/`, `.baton/runs/` are `.gitignore`d.

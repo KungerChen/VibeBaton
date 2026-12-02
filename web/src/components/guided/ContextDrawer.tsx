@@ -406,7 +406,8 @@ export function RunOverviewPanel({
               {models.map((item, index) => {
                 const { active, durationSec } = modelTimings[index];
                 // The server's share is of the total model time; recount it once active models have moved on.
-                const share = isActive ? (modelLiveTotal > 0 ? (durationSec / modelLiveTotal) * 100 : 0) : item.share_pct;
+                const rawShare = typeof item.share_pct === 'number' && Number.isFinite(item.share_pct) ? item.share_pct : 0;
+                const share = isActive ? (modelLiveTotal > 0 ? (durationSec / modelLiveTotal) * 100 : 0) : rawShare;
                 return (
                   <li key={item.actor} className="context-drawer__row">
                     <span className="context-drawer__row-main">

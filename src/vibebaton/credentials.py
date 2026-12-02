@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal, TypedDict
 from urllib.parse import urlparse
@@ -34,7 +35,7 @@ _SUBSCRIPTION_CLI: dict[str, tuple[tuple[str, ...], str]] = {
     "codex_sub": (("login", "status"), "codex login"),
     "claude_sub": (("auth", "status"), "claude auth login"),
 }
-_SAVE_LOCK = threading.Lock()
+_SAVE_LOCK = threading.RLock()
 _MASK = "••••"
 
 CredentialSource = Literal["env", "local_file", "none"]
@@ -71,30 +72,60 @@ def mask_secret(value: str | None, credentials_path: Path | None = None) -> str:
     return "****" if value in masked else masked
 
 
+def authentication_header_values(headers: Mapping[str, str]) -> set[str]:
+    values = set()
+    for name, value in headers.items():
+        if value and re.search(r"authorization|api[-_]?key|token|secret|password|cookie", name, re.I):
+            values.add(value)
+            if name.lower().endswith("authorization"):
+                scheme, _, credential = value.partition(" ")
+                if scheme.lower() in ("bearer", "basic") and credential.strip():
+                    values.add(credential.strip())
+    return values
+
+
+def _read_credential_document(path: Path) -> dict[str, object]:
+    with _SAVE_LOCK:
+        raw_text: str | None = None
+        max_attempts = 5 if os.name == "nt" else 1
+        for attempt in range(max_attempts):
+            try:
+                raw_text = path.read_text(encoding="utf-8")
+                break
+            except FileNotFoundError:
+                return {}
+            except PermissionError:
+                if attempt + 1 >= max_attempts:
+                    raise
+                time.sleep(0.005 * (attempt + 1))
+        try:
+            data = json.loads(raw_text or "")
+        except (ValueError, RecursionError):
+            raise ValueError("Invalid local credentials JSON.") from None
+        if not isinstance(data, dict):
+            raise ValueError("Local credentials must be a JSON object.")
+        return data
+
+
 def _read_local_credentials(path: Path, keys: tuple[str, ...] = SUPPORTED_KEYS) -> dict[str, str]:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except (ValueError, RecursionError):
-        raise ValueError("Invalid local credentials JSON.") from None
-    if not isinstance(data, dict):
-        raise ValueError("Local credentials must be a JSON object.")
+    data = _read_credential_document(path)
     return {
         key: value for key in keys
         if isinstance(value := data.get(key), str) and value and "\0" not in value
     }
 
 
-def _credential_value(key: str, local: dict[str, str]) -> tuple[str, CredentialSource]:
+def _credential_value(key: str, local: Mapping[str, object]) -> tuple[str, CredentialSource]:
     value = os.environ.get(key)
     if value is not None:
         return value, "env" if value else "none"
-    value = local.get(key, "")
-    return value, "local_file" if value else "none"
+    stored = local.get(key)
+    if isinstance(stored, str) and stored and "\0" not in stored:
+        return stored, "local_file"
+    return "", "none"
 
 
-def _credential_statuses(local: dict[str, str]) -> list[CredentialStatus]:
+def _credential_statuses(local: Mapping[str, object]) -> list[CredentialStatus]:
     statuses: list[CredentialStatus] = []
     for key in SUPPORTED_KEYS:
         value, source = _credential_value(key, local)
@@ -122,7 +153,7 @@ def list_present_provider_keys(keys: tuple[str, ...], credentials_path: Path | N
     return sorted({key for key in keys if _credential_value(key, local)[0]})
 
 
-def _replace_credentials(path: Path, local: dict[str, str]) -> None:
+def _replace_credentials(path: Path, local: dict[str, object]) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     temp_file = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
     temp_path = Path(temp_file.name)
@@ -154,8 +185,21 @@ def save_credentials(
     if any((parent / ".git").exists() for parent in path.parents):
         raise ValueError("Credentials must be stored outside the repository.")
 
-    with _SAVE_LOCK:
-        local = _read_local_credentials(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Replacing the credentials file changes its inode. A stable, empty lock
+    # file serializes read/merge/replace across Studio and CLI processes.
+    lock_path = path.with_name(f".{path.name}.lock")
+    with _SAVE_LOCK, lock_path.open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        local = _read_credential_document(path)
         for key, value in updates.items():
             if value:
                 local[key] = value
@@ -213,7 +257,7 @@ def _check_cli(provider: ProviderConfig, timeout_sec: float) -> tuple[bool, str]
     return True, "Provider CLI is available."
 
 
-def _http_endpoint_detail(base_url: str) -> tuple[str, str]:
+def http_endpoint_detail(base_url: str) -> tuple[str, str]:
     """Return a display endpoint stripped of user info, query, and fragment, or an error."""
     base_url = base_url.strip()
     invalid_url = "Provider base_url must be an HTTP(S) URL with a host."
@@ -249,7 +293,7 @@ def _check_http(
         ok = bool(api_key)
         detail = f"Set {key_name} in the environment or local credentials store."
 
-    endpoint, error = _http_endpoint_detail(provider.base_url)
+    endpoint, error = http_endpoint_detail(provider.base_url)
     if error:
         return False, error
     if not key_name:
@@ -352,10 +396,14 @@ def probe_role_or_provider(
                 ok, detail = _check_cli(provider_cfg, budget)
             if not isinstance(ok, bool) or not isinstance(detail, str):
                 return
-            for secret in sorted(secrets, key=lambda value: (-len(value), value)):
-                detail = detail.replace(secret, mask_secret(secret) if is_http else _MASK)
-            if any(secret in detail for secret in secrets):
-                detail = ""
+            if secrets and detail:
+                ordered_secrets = sorted(secrets, key=lambda value: (-len(value), value))
+                replacements = {
+                    secret: (mask_secret(secret) if is_http else _MASK)
+                    for secret in ordered_secrets
+                }
+                pattern = re.compile("|".join(re.escape(secret) for secret in ordered_secrets))
+                detail = pattern.sub(lambda match: replacements[match.group(0)], detail)
         except (TimeoutError, subprocess.TimeoutExpired):
             outcome = timed_out
         except Exception:
@@ -377,4 +425,4 @@ def probe_role_or_provider(
     except RuntimeError:
         return reply(*failed)
     worker.join(remaining())
-    return reply(*(timed_out if worker.is_alive() or not remaining() else outcome))
+    return reply(*(timed_out if worker.is_alive() else outcome))

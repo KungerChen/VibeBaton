@@ -271,6 +271,14 @@ def _parse_token_count(value: object) -> int:
     return value if type(value) is int and value > 0 else 0
 
 
+def panel_billing_usage(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Translate consultation billing when the provider attempt has no separate role receipt."""
+    if payload.get("metered_dispatch") is True:
+        return None
+    return {"prompt_tokens": payload.get("tokens_in"), "completion_tokens": payload.get("tokens_out"),
+            "cost_usd": payload.get("cost_usd")}
+
+
 def _parse_cost_usd(value: object) -> float | None:
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return None
@@ -354,6 +362,8 @@ def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
                         raw_duration_sec += max(0.0, parsed_duration)
 
         if kind in ("role_completed", "panel_member_completed", "panel_synthesized"):
+            if kind != "role_completed" and payload.get("metered_dispatch") is True:
+                continue
             cost_val = _parse_cost_usd(payload.get("cost_usd"))
             if cost_val is not None and cost_val >= 0.0:
                 raw_cost_usd += cost_val
@@ -808,16 +818,11 @@ def compute_run_telemetry(
         if event.get("kind") not in ("panel_member_completed", "panel_synthesized"):
             continue
         payload = _parse_json_payload(event.get("payload_json"))
+        usage = panel_billing_usage(payload)
+        if usage is None:
+            continue
         billing["total_calls"] += 1
-        if _record_billing(
-            panel_billing_entry,
-            billing,
-            {
-                "prompt_tokens": payload.get("tokens_in"),
-                "completion_tokens": payload.get("tokens_out"),
-                "cost_usd": payload.get("cost_usd"),
-            },
-        ):
+        if _record_billing(panel_billing_entry, billing, usage):
             billing["reported_calls"] += 1
 
     total_model_sec = sum(item["duration_sec"] for item in model_buckets.values())

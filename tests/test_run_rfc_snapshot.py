@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -53,6 +54,26 @@ class SnapshotTestCase(unittest.IsolatedAsyncioTestCase):
 
 
 class TestSnapshotCreation(SnapshotTestCase):
+    def test_redirected_snapshot_directory_is_rejected_before_writing(self) -> None:
+        sibling = self.fixture.root / "other-repo-runs"
+        sibling.mkdir()
+        runs = self.baton / "runs"
+        if os.name == "nt":
+            from _winapi import CreateJunction
+            CreateJunction(str(sibling), str(runs))
+        else:
+            runs.symlink_to(sibling, target_is_directory=True)
+        for create in (lambda: self.create("lineage-input"), lambda: self.store.create_run(self.repo, self.rfc, run_id="legacy-input")):
+            with self.assertRaises(ValueError):
+                create()
+            self.assertEqual(list(sibling.iterdir()), [])
+            self.assertEqual(self.store.list_runs(), [])
+
+    def test_nonportable_run_ids_are_rejected_even_for_missing_inputs(self) -> None:
+        for rid in ("AUX", "feature.lock", "run..invalid"):
+            with self.subTest(rid=rid), self.assertRaises(ValueError):
+                self.store.create_run(self.repo, self.repo / "missing.md", run_id=rid)
+
     def test_each_run_creation_writes_its_own_rfc_snapshot(self) -> None:
         run_id = self.create("snapshot-run")
         row = self.store.get_run(run_id)

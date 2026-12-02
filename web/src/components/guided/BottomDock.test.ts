@@ -324,4 +324,30 @@ describe('dock interactions', () => {
     // The prompt was not saved for this call.
     expect(html).toContain(relay.notRecorded);
   });
+
+  test.each(['toString', 'constructor', '__proto__'])('fetches and renders artifacts with prototype-colliding key %s without crashing', async (protoKey) => {
+    useStorage({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' });
+    let resolveArtifact!: (value: RunArtifactResponse) => void;
+    const loadArtifact = vi.fn(() => new Promise<RunArtifactResponse>((resolve) => { resolveArtifact = resolve; }));
+    const protoSnapshot: LiveRunSnapshot = {
+      ...snapshot,
+      events: [
+        { id: 10, kind: 'role_invoked', actor: 'tactical_planner:sonnet', message: 'Invoking tactical_planner',
+          payload: { artifact_key: protoKey }, created_at: 200 },
+      ],
+    };
+    const dock = await mount({ snapshot: protoSnapshot, loadArtifact });
+    await dock.click(dock.find((node) => node.props['data-call'] === 10));
+    expect(loadArtifact).toHaveBeenCalledWith(protoKey);
+    expect(dock.text()).toContain(relay.handoff.loading);
+
+    await act(async () => resolveArtifact({
+      run_id: 'run-abc123',
+      artifact_key: protoKey,
+      prompt: { text: `Prompt for ${protoKey}`, truncated: false, bytes: 20 },
+      output: { text: `Output for ${protoKey}`, truncated: false, bytes: 20 },
+    }));
+    expect(dock.text()).toContain(`Output for ${protoKey}`);
+    expect(dock.text()).toContain(`Prompt for ${protoKey}`);
+  });
 });

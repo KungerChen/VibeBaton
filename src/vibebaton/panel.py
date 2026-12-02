@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -65,6 +66,7 @@ from .model_catalog import (
     EFFORT_LEVELS, TIER_RECOMMENDATIONS, ModelCatalogEntry, allowed_efforts, get_model_catalog, normalize_spec_string,
 )
 from .panel_ranking import model_rank, read_panel_ranking, resolve_ranking_cache_path
+from .schemas import RunLimitPause
 
 
 PANEL_STARTED = "panel_started"
@@ -489,10 +491,30 @@ def build_panel_trace(
 
 
 def _load_template(prompt_file: str, repo_path: Path) -> str:
+    if not isinstance(prompt_file, str) or not prompt_file.strip() or "\0" in prompt_file:
+        raise ValueError(f"Invalid panel prompt template path: {prompt_file!r}")
+    rel = Path(prompt_file)
+    if (
+        rel.is_absolute()
+        or rel.drive
+        or prompt_file.startswith(("/", "\\", "~"))
+        or any(part == ".." for part in rel.parts)
+    ):
+        raise ValueError(f"Unsafe panel prompt template path: {prompt_file!r}")
     for base in (repo_path, _PACKAGE_ROOT):
-        path = base / prompt_file
-        if path.is_file():
-            return path.read_text(encoding="utf-8")
+        root = Path(base).resolve()
+        current = root
+        for part in rel.parts:
+            current = current / part
+            resolved_step = current.resolve()
+            if (
+                current.is_symlink()
+                or os.path.normcase(str(resolved_step)) != os.path.normcase(str(current))
+                or not resolved_step.is_relative_to(root)
+            ):
+                raise ValueError(f"Panel prompt template escapes allowed root or traverses symlinks: {prompt_file!r}")
+        if current.is_file():
+            return current.read_text(encoding="utf-8")
     raise FileNotFoundError(f"Panel prompt template not found: {prompt_file}")
 
 
@@ -565,6 +587,7 @@ async def run_panel_phase(
     invoke_provider: InvokeProvider,
     run_dir: Path,
     log: Callable[[str], Any] | None = None,
+    metered_dispatch: bool = False,
 ) -> PanelPhaseResult:
     """Consult every panel member concurrently, then synthesize ``master_spec.md``.
 
@@ -582,13 +605,35 @@ async def run_panel_phase(
     panel_dir = run_dir / "panel"
     panel_dir.mkdir(parents=True, exist_ok=True)
     members = list(settings.members)
-    store.log_event(
-        run_id, PANEL_STARTED, actor="panel", message=f"Panel started with {len(members)} specialists",
-        payload={"member_count": len(members), "run_id": run_id},
-    )
+    recorded: dict[str, PanelMemberResult] = {}
+    events = store.get_events(run_id, limit=-1)
+    if any(event["kind"] == "limit_reached" for event in events):
+        for event in events:
+            if event["kind"] != PANEL_MEMBER_COMPLETED:
+                continue
+            try:
+                data = json.loads(event.get("payload_json") or "{}")
+                if data.pop("metered_dispatch", False) and isinstance(data.get("ok"), bool):
+                    member = PanelMemberResult(**data)
+                    recorded[member.member_id] = member
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+    if not any(event["kind"] == PANEL_STARTED for event in events):
+        store.log_event(
+            run_id, PANEL_STARTED, actor="panel", message=f"Panel started with {len(members)} specialists",
+            payload={"member_count": len(members), "run_id": run_id},
+        )
     semaphore = asyncio.Semaphore(max(1, settings.max_concurrency))
+    metering = {"metered_dispatch": True} if metered_dispatch else {}
 
     async def consult(member: PanelMemberConfig) -> PanelMemberResult:
+        output = panel_dir / f"{member.id}.md"
+        previous = recorded.get(member.id)
+        if (previous and previous.perspective == member.perspective and previous.provider == member.provider
+                and previous.model == member.model):
+            if not previous.ok or (previous.output_path == str(output) and output.resolve() == output.absolute()
+                                   and output.is_file()):
+                return previous
         result = PanelMemberResult(member.id, member.perspective, member.provider, member.model, ok=False)
         t0 = time.monotonic()
         res: CLIResult | None = None
@@ -609,11 +654,12 @@ async def run_panel_phase(
             if res.status != "ok":
                 result.error = _failure_reason(res)
             else:
-                output = panel_dir / f"{member.id}.md"
                 output.write_text(res.text, encoding="utf-8", newline="")
                 result.ok = True
                 result.output_path = str(output)
                 result.preview = _preview(res.text)
+        except RunLimitPause:
+            raise
         except Exception as exc:  # noqa: BLE001 - one specialist must not sink the panel
             result.error = _preview(f"{type(exc).__name__}: {exc}", 300)
         result.elapsed_sec = round(time.monotonic() - t0, 3)
@@ -626,7 +672,7 @@ async def run_panel_phase(
             payload={
                 "member_id": member.id, "perspective": member.perspective, "provider": member.provider,
                 "model": member.model, "ok": result.ok, **usage, "elapsed_sec": result.elapsed_sec,
-                "preview": result.preview, "output_path": result.output_path, "error": result.error,
+                "preview": result.preview, "output_path": result.output_path, "error": result.error, **metering,
             },
         )
         return result
@@ -634,6 +680,8 @@ async def run_panel_phase(
     gathered = await asyncio.gather(*(consult(m) for m in members), return_exceptions=True)
     results: list[PanelMemberResult] = []
     for member, item in zip(members, gathered):
+        if isinstance(item, RunLimitPause):
+            raise item
         if isinstance(item, BaseException):  # consult() records Exceptions itself; this covers the rest
             item = PanelMemberResult(
                 member.id, member.perspective, member.provider, member.model, ok=False, error=_preview(repr(item), 300)
@@ -670,6 +718,8 @@ async def run_panel_phase(
             fallback=_role_fallback(cfg, provider, model),
             cwd=repo_path,
         )
+    except RunLimitPause:
+        raise
     except Exception as exc:
         raise PanelPhaseError(f"Panel synthesizer {provider}/{model} failed: {exc}") from exc
     if res.status != "ok":
@@ -718,7 +768,7 @@ async def run_panel_phase(
         payload={
             "member_count": len(members), "succeeded_count": len(succeeded), "provider": provider, "model": model,
             **_usage(res), "elapsed_sec": elapsed, "preview": _preview(master_text),
-            "master_spec_path": str(master_spec),
+            "master_spec_path": str(master_spec), **metering,
         },
     )
     if trace_data is not None:
@@ -965,12 +1015,12 @@ def panel_settings_from_plan(base: PanelSettings, plan: Any) -> PanelSettings | 
             for m in plan["members"]
         ]
         synthesizer = str(plan["synthesizer_provider"]), str(plan["synthesizer_model"])
-    except (KeyError, TypeError, AttributeError):
+        if not members or not all(synthesizer):
+            return None
+        return replace(base, enabled=True, synthesizer_provider=synthesizer[0], synthesizer_model=synthesizer[1],
+                       members=members)
+    except (KeyError, TypeError, AttributeError, ValueError):
         return None
-    if not members or not all(synthesizer):
-        return None
-    return replace(base, enabled=True, synthesizer_provider=synthesizer[0], synthesizer_model=synthesizer[1],
-                   members=members)
 
 
 def customize_panel_plan(

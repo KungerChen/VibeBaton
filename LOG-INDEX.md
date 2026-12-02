@@ -123,6 +123,8 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261201-091759-signoff-mobile-first-item | 2026-12-01 | 375px 自然进入验收即可完整读到首组计数与首条，双语双场景首屏几何验证及双屏回归 | [LOG.md](LOG.md#20261201-091759-signoff-mobile-first-item) | 已自测，待用户验收（独立分支本地提交）
 20261201-studio-ux-round2-7860-verification | 2026-12-01 | 核验发布引用、服务切换、线上资源和保护路径 | [LOG.md](LOG.md#20261201-studio-ux-round2-7860-verification) | 已自测，待用户验收（本地记录）
 20261201-signoff-layout-bilingual-delivery | 2026-12-01 | 第三轮验收版式与双语呈现合入、分支与回退标签推送、本地 7860 重建重启 | [LOG.md](LOG.md#20261201-signoff-layout-bilingual-delivery) | 已授权交付，部署结果见本条实测证据
+20261201-093317-repair-audit | 2026-12-01 | 项目缺陷排查与累计修复报告，含复现、代码与验证 | [LOG.md](LOG.md#20261201-093317-repair-audit) | 本轮收尾见下一条
+20261202-084100-repair-closeout | 2026-12-02 | 主分支缺陷修复收尾与全量复核 | [LOG.md](LOG.md#20261202-084100-repair-closeout) | 已自测，待用户验收
 20261202-unslop-studio-pass | 2026-12-02 | 按 Unslop 九遍规则去 AI 味：石墨灰阶与铜色强调、扁平 logo、句首大写与去拟人文案、去循环动画、间距吸附网格、签收页去嵌套 | [LOG.md](LOG.md#20261202-unslop-studio-pass) | 已自测，待用户验收（worktree unslop，未提交）
 20261202-unslop-studio-pass-2 | 2026-12-02 | Unslop 第二轮：Providers 去胶囊与卡套卡、修订历史接力线、示例按钮按内容宽度、ICO 补齐八个尺寸 | [LOG.md](LOG.md#20261202-unslop-studio-pass-2) | 已自测，待用户验收（worktree unslop，未提交）
 20261202-unslop-commit | 2026-12-02 | Unslop 两轮改动提交到 unslop 分支 | [LOG.md](LOG.md#20261202-unslop-commit) | 788d5e2

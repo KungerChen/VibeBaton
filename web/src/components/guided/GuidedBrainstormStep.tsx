@@ -666,7 +666,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const [beforeRfc, afterRfc] = paste.title.split('RFC');
   const zh = locale === 'zh';
   const session = guidedSession.session;
-  const sessionReady = !!session && (!projectPath || !session.workspace_path || sameWorkspace(projectPath, session.workspace_path));
+  const sessionReady = !!session && guidedSession.canSave !== false
+    && (!projectPath || !session.workspace_path || sameWorkspace(projectPath, session.workspace_path));
   const rfcId = useId();
   const hintId = useId();
   const inputRef = useRef<HTMLTextAreaElement>(null);

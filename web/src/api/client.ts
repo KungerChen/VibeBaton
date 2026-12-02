@@ -1262,6 +1262,8 @@ export class BatonApiClient {
     if (this.mode !== 'local') return;
     void this.fetchImpl(`${this.baseUrl}/api/briefing/seen`, {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
       keepalive: true,
     }).catch(() => {});
   }
@@ -1649,6 +1651,10 @@ export class BatonApiClient {
         : response.statusText || `HTTP ${response.status}`;
       throw new ApiError(response.status, message, isRecord(body) ? body : undefined);
     }
-    return response.json() as Promise<T>;
+    try {
+      return await response.json() as T;
+    } catch {
+      throw new ApiError(502, `Invalid JSON response from ${path}`);
+    }
   }
 }

@@ -255,3 +255,21 @@ test('reads legacy edge keys when validating and routing a retry', () => {
   expect(validateGraph(graph)).toEqual(validateGraph(workerAndGate));
   expect(simulateGraph(graph, 'gate_retry')).toEqual(simulateGraph(workerAndGate, 'gate_retry'));
 });
+
+test('validates node.position coordinates while treating null position as omitted', () => {
+  const withNullPos = {
+    ...starter_2tier,
+    nodes: starter_2tier.nodes.map((node, index) => (index === 0 ? { ...node, position: null } : node)),
+  };
+  expect(validateGraph(withNullPos as unknown as WorkflowGraph).valid).toBe(true);
+
+  for (const badPosition of [{ x: 'bad', y: 0 }, { x: Number.NaN, y: 0 }, { x: 0, y: Number.POSITIVE_INFINITY }, 'invalid', [0, 0]]) {
+    const badGraph = {
+      ...starter_2tier,
+      nodes: [{ ...starter_2tier.nodes[0], position: badPosition }, ...starter_2tier.nodes.slice(1)],
+    };
+    const result = validateGraph(badGraph as unknown as WorkflowGraph);
+    expect(result.valid).toBe(false);
+    expect(result.errors[0]).toMatch(/nodes\[0\]\.position/);
+  }
+});

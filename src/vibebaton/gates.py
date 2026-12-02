@@ -7,13 +7,17 @@ import locale
 import os
 import re
 import shutil
-import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .cli_runner import kill_process_tree
+from .cli_runner import (
+    MAX_CAPTURE_BYTES,
+    POST_KILL_WAIT_SEC,
+    subprocess_tree_options,
+    terminate_and_reap_process,
+)
 
 
 _WINDOWS_INLINE_PYTHON_GATE = re.compile(
@@ -116,6 +120,26 @@ class GateSuiteResult:
         return text[:max_chars]
 
 
+async def _drain_gate_stream(
+    stream: asyncio.StreamReader | None,
+    max_bytes: int = MAX_CAPTURE_BYTES,
+) -> bytes:
+    """Read a subprocess stream until EOF while bounding retained memory to ``max_bytes``."""
+    if stream is None:
+        return b""
+    chunks: list[bytes] = []
+    captured = 0
+    while True:
+        chunk = await stream.read(4096)
+        if not chunk:
+            break
+        if captured < max_bytes:
+            keep = chunk[: max_bytes - captured]
+            chunks.append(keep)
+            captured += len(keep)
+    return b"".join(chunks)
+
+
 async def run_gate_command(command: str, workdir: Path, timeout_sec: int = 600) -> GateCommandResult:
     """Execute a single shell verification command inside a worktree."""
     start = time.monotonic()
@@ -137,7 +161,6 @@ async def run_gate_command(command: str, workdir: Path, timeout_sec: int = 600) 
             inline_python = _WINDOWS_INLINE_PYTHON_GATE.fullmatch(exec_cmd)
             if inline_python:
                 exec_cmd = f'{inline_python["prefix"]}"{inline_python["source"]}"'
-    win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
     if bash_path is not None:
         proc = await asyncio.create_subprocess_exec(
             bash_path,
@@ -147,7 +170,7 @@ async def run_gate_command(command: str, workdir: Path, timeout_sec: int = 600) 
             env=env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            **win_no_window,
+            **subprocess_tree_options(),
         )
     else:
         proc = await asyncio.create_subprocess_shell(
@@ -156,15 +179,23 @@ async def run_gate_command(command: str, workdir: Path, timeout_sec: int = 600) 
             env=env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            **win_no_window,
+            **subprocess_tree_options(),
         )
+    finished = asyncio.gather(
+        _drain_gate_stream(proc.stdout),
+        _drain_gate_stream(proc.stderr),
+        proc.wait(),
+    )
     try:
-        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_sec)
+        stdout_b, stderr_b, _ = await asyncio.wait_for(asyncio.shield(finished), timeout=timeout_sec)
         exit_code = proc.returncode if proc.returncode is not None else -1
     except asyncio.TimeoutError:
-        kill_process_tree(proc.pid)
+        await terminate_and_reap_process(proc, finished, POST_KILL_WAIT_SEC)
         stdout_b, stderr_b = b"", f"Gate command timed out after {timeout_sec}s".encode("utf-8")
         exit_code = 124
+    except asyncio.CancelledError:
+        await terminate_and_reap_process(proc, finished, POST_KILL_WAIT_SEC)
+        raise
 
     duration = time.monotonic() - start
     return GateCommandResult(

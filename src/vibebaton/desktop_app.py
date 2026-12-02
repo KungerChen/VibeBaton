@@ -8,7 +8,10 @@ import shutil
 import subprocess
 import sys
 from typing import Callable, Mapping
+from urllib.parse import urlsplit
 import webbrowser
+
+from .cli_runner import _which_without_curdir
 
 
 _MACOS_APP_CANDIDATES = (
@@ -70,6 +73,18 @@ def _iter_windows_candidates(
     return candidates
 
 
+def _validate_studio_url(url: str) -> str:
+    """Ensure ``url`` uses http(s) with a host and no whitespace, quotes, or control characters."""
+    if not isinstance(url, str) or not url:
+        raise ValueError("Studio URL must be a non-empty http:// or https:// URL.")
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7F or ch in ('"', "'") for ch in url):
+        raise ValueError(f"Studio URL contains unsafe whitespace, quote, or control characters: {url!r}")
+    parsed = urlsplit(url)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"Studio URL must use http:// or https:// scheme with a host: {url!r}")
+    return url
+
+
 def find_app_mode_browser(
     platform: str | None = None,
     which: Callable[[str], str | None] = shutil.which,
@@ -80,9 +95,12 @@ def find_app_mode_browser(
     plat = (platform if platform is not None else sys.platform).lower()
     env_map = env if env is not None else os.environ
     exists_fn = path_exists if path_exists is not None else Path.is_file
+    which_fn: Callable[[str], str | None] = (
+        (lambda cmd: _which_without_curdir(cmd, env_map)) if which is shutil.which else which
+    )
 
     if plat.startswith("win"):
-        for candidate in _iter_windows_candidates(env_map, which):
+        for candidate in _iter_windows_candidates(env_map, which_fn):
             if exists_fn(candidate):
                 return candidate
         return None
@@ -95,7 +113,7 @@ def find_app_mode_browser(
         return None
 
     for name in _LINUX_BROWSER_NAMES:
-        resolved = which(name)
+        resolved = which_fn(name)
         if resolved:
             candidate = Path(resolved)
             if exists_fn(candidate):
@@ -113,6 +131,7 @@ def launch_studio_window(
     browser_path: Path | None = None,
 ) -> str:
     """Open VibeBaton Studio in standard browser mode or chromeless `--app` window."""
+    _validate_studio_url(url)
     if not app_mode:
         open_browser(url)
         return "browser"

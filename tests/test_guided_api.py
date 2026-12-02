@@ -149,7 +149,7 @@ class GuidedApiTestCase(WebServerTestCase):
         self.assertIsInstance(response[1], dict)
         self.assertIsInstance(response[1].get("error"), str)
 
-    def seed_run(self, status: RunStatus = RunStatus.RUNNING) -> str:
+    def seed_run(self, status: RunStatus = RunStatus.RUNNING, *, verify_cmd: str | None = None) -> str:
         rfc = self.repo / ".baton" / "00_RFC.md"
         rfc.write_text("# Seeded RFC\n", encoding="utf-8")
         run_id = self.store.create_run(self.repo, rfc)
@@ -160,7 +160,7 @@ class GuidedApiTestCase(WebServerTestCase):
                 MilestoneSpec(
                     id="M1",
                     title="Guided milestone",
-                    tasks=[TaskSpec(id="M1-T1", title="Write the greeting", description="Say hello")],
+                    tasks=[TaskSpec(id="M1-T1", title="Write the greeting", description="Say hello", verify_cmd=verify_cmd)],
                 )
             ],
         )
@@ -515,13 +515,15 @@ class TestWorkspaceFirstCommit(GuidedApiTestCase):
 
     def test_repo_without_commits_is_repaired_in_place(self) -> None:
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.target)], check=True, capture_output=True)
+        _git(self.target, "add", "notes.txt")
         self._select()
         self.assertIs(self._get("/api/workspace/info")[1]["has_commits"], False)
         status, body = self._post("/api/workspace/init-git")
         self.assertEqual(status, 200, body)
         self.assertEqual((body["created"], body["has_commits"], body["branch"]), (False, True, "main"))
         self.assertEqual(self._local("user.name"), "VibeBaton")
-        self.assertEqual(_git(self.target, "ls-files"), "")
+        self.assertEqual(_git(self.target, "ls-tree", "-r", "HEAD"), "")
+        self.assertEqual(_git(self.target, "diff", "--cached", "--name-only"), "notes.txt")
         # Idempotent once a commit exists.
         before = _git(self.target, "rev-parse", "HEAD")
         self.assertEqual(self._post("/api/workspace/init-git")[1]["created"], False)
@@ -651,6 +653,60 @@ class TestBrainstormApi(GuidedApiTestCase):
 
 
 class TestRunGuidedApi(GuidedApiTestCase):
+    def test_shared_database_history_and_controls_belong_to_the_selected_workspace(self) -> None:
+        own = self.seed_run()
+        other = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        document = other / "other.md"
+        document.write_text("# Other project\n", encoding="utf-8")
+        foreign = self.store.create_run(other, document)
+        self.assertEqual([row["id"] for row in self._get("/api/runs")[1]["runs"]], [own])
+        self.assertEqual(self._get("/api/runs/latest")[1]["run"]["id"], own)
+        for url in (f"/api/runs/{foreign}", f"/api/runs/{foreign}/rfc", f"/api/runs/{foreign}/case-export"):
+            self.assertEqual(self._get(url)[0], 404)
+        self.assertEqual(self._post(f"/api/runs/{foreign}/control", {"action": "pause"})[0], 404)
+        self.assertEqual(self.store.get_run(foreign)["status"], "PENDING")
+    def test_pause_cannot_reopen_a_terminal_run(self) -> None:
+        for status in (RunStatus.COMPLETED, RunStatus.FAILED):
+            run_id = self.seed_run(status)
+            response = self._post(f"/api/runs/{run_id}/control", {"action": "pause"})
+            self.assert_error(response, 409)
+            self.assertEqual(self.store.get_run(run_id)["status"], status.value)
+
+    def test_resume_and_approval_keep_the_workspace_reserved_until_spawn(self) -> None:
+        reserved = []
+
+        def spawn(repo, config, run_id):
+            lock = self.server._launch_lock
+            acquired = lock.acquire(blocking=False)
+            if acquired:
+                lock.release()
+            reserved.append(not acquired)
+            return self.fake_spawner(repo, config, run_id)
+
+        self.server.daemon_spawner = spawn
+        for status, route, payload in (
+            (RunStatus.PAUSED, "control", {"action": "resume"}),
+            (RunStatus.WAITING_HUMAN, "resolve", {"decision": "approve"}),
+        ):
+            run_id = self.seed_run(status)
+            self.assertEqual(self._post(f"/api/runs/{run_id}/{route}", payload)[0], 200)
+        self.assertEqual(reserved, [True, True])
+
+    def test_task_test_status_follows_its_command_receipt(self) -> None:
+        run_id = self.seed_run(verify_cmd="python -V")
+        task = "M1-T1"
+        url = f"/api/runs/{run_id}/tasks/{task}"
+        self.store.log_event(run_id, "task_passed", task_id=task)
+        self.assertEqual(self._get(url)[1]["test_status"], "not_run")
+        for code, expected in ((1, "failed"), (0, "passed")):
+            self.store.log_event(run_id, "gate_receipt", task_id=task,
+                                 payload={"scope": "task", "target_id": task, "command": "python -V", "exit_code": code})
+            self.store.log_event(run_id, "task_review_passed", task_id=task)
+            self.assertEqual(self._get(url)[1]["test_status"], expected)
+        self.store.update_task(run_id, task, status=TaskStatus.FAILED, last_error=" \n")
+        for lang in ("en", "zh"):
+            self.assertEqual(self._get(f"{url}?lang={lang}")[0], 200)
+
     def test_task_detail(self) -> None:
         run_id = self.seed_run()
         self.store.update_task(run_id, "M1-T1", status=TaskStatus.PASSED, duration_sec=12.5)
@@ -800,6 +856,32 @@ class TestRunGuidedApi(GuidedApiTestCase):
         self.assertEqual(_git(self.repo, "tag", "--list", "baton-backup/*"), "")
         self.assertEqual(self.store.get_run(run_id)["status"], "READY_FOR_FINAL_GATE")
 
+    def test_approval_keeps_an_ignored_local_file_that_the_result_would_replace(self) -> None:
+        run_id = self.seed_run(RunStatus.READY_FOR_FINAL_GATE)
+        before = _git(self.repo, "rev-parse", "main")
+        local = self.repo / "local-settings.txt"
+        (self.repo / ".git/info/exclude").write_text("local-settings.txt\n", encoding="utf-8")
+        _git(self.repo, "switch", "-c", "dev")
+        local.write_text("repository defaults", encoding="utf-8")
+        _git(self.repo, "add", "-f", local.name)
+        _git(self.repo, "commit", "-qm", "deliver defaults")
+        _git(self.repo, "switch", "main")
+        local.write_text("personal draft", encoding="utf-8")
+        status, _ = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve"})
+        self.assertEqual(status, 409)
+        self.assertEqual(local.read_text(encoding="utf-8"), "personal draft")
+        self.assertEqual(_git(self.repo, "rev-parse", "main"), before)
+        self.assertEqual(_git(self.repo, "symbolic-ref", "HEAD"), "refs/heads/main")
+
+    def test_legacy_approval_with_same_named_tag_uses_the_checked_out_branch(self) -> None:
+        run_id = self.seed_run(RunStatus.READY_FOR_FINAL_GATE)
+        initial, _ = self._prepare_dev_branch()
+        _git(self.repo, "tag", "main", initial)
+        status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(_git(self.repo, "rev-parse", "refs/tags/main"), initial)
+        self.assertNotEqual(body["merged_commit"], initial)
+
     def test_finalize_rollback_restores_backup(self) -> None:
         run_id = self.seed_run(RunStatus.READY_FOR_FINAL_GATE)
         base_head, _ = self._prepare_dev_branch()
@@ -834,6 +916,21 @@ class TestRunGuidedApi(GuidedApiTestCase):
         self.assertTrue((self.repo / "interim.txt").exists())
         self.assertFalse((self.repo / "feature.txt").exists())
         self.assertEqual(self.store.get_run(run_id)["status"], "PAUSED")
+
+    def test_rollback_uses_the_branch_recorded_at_approval(self) -> None:
+        run_id = self.seed_run(RunStatus.READY_FOR_FINAL_GATE)
+        initial, _ = self._prepare_dev_branch()
+        status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve"})
+        self.assertEqual(status, 200, body)
+        merged = body["merged_commit"]
+        _git(self.repo, "branch", "release", merged)
+        text = self.config_path.read_text(encoding="utf-8")
+        self.config_path.write_text(text.replace('base_branch = "main"', 'base_branch = "release"'), encoding="utf-8")
+        status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "rollback"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(_git(self.repo, "rev-parse", "release"), merged)
+        self.assertEqual(_git(self.repo, "rev-parse", "main"), initial)
+        self.assertEqual(body["base_branch"], "main")
 
     def test_finalize_rollback_of_noop_merge_leaves_base_untouched(self) -> None:
         run_id = self.seed_run(RunStatus.READY_FOR_FINAL_GATE)
@@ -967,6 +1064,37 @@ class TestBackupTags(unittest.TestCase):
         with self.assertRaisesRegex(GitError, "scratch.txt"):
             restore_backup_tag(self.repo, "run-1", "main")
         self.assertTrue((self.repo / "scratch.txt").exists())
+
+    def test_backup_restore_keeps_an_ignored_local_copy(self) -> None:
+        name = "local-settings.txt"
+        path = self.repo / name
+        (self.repo / ".git/info/exclude").write_text(name + "\n", encoding="utf-8")
+        path.write_text("old defaults", encoding="utf-8")
+        _git(self.repo, "add", "-f", name)
+        _git(self.repo, "commit", "-qm", "old defaults")
+        create_backup_tag(self.repo, "restore", "main")
+        _git(self.repo, "rm", name)
+        _git(self.repo, "commit", "-qm", "remove defaults")
+        head = _git(self.repo, "rev-parse", "main")
+        path.write_text("local draft", encoding="utf-8")
+        with self.assertRaises(GitError):
+            restore_backup_tag(self.repo, "restore", "main")
+        self.assertEqual(path.read_text(encoding="utf-8"), "local draft")
+        self.assertEqual(_git(self.repo, "rev-parse", "main"), head)
+
+    def test_restore_preserves_user_edits_to_tracked_project_configuration(self) -> None:
+        config = self.repo / ".baton" / "baton.toml"
+        config.parent.mkdir(exist_ok=True)
+        config.write_text("version = 1\n", encoding="utf-8")
+        _git(self.repo, "add", "-f", ".baton/baton.toml")
+        _git(self.repo, "commit", "-qm", "track project configuration")
+        create_backup_tag(self.repo, "config", "main")
+        self._commit_on_dev()
+        config.write_text("version = 2\n", encoding="utf-8")
+        with self.assertRaisesRegex(GitError, "baton.toml"):
+            restore_backup_tag(self.repo, "config", "dev")
+        self.assertEqual(config.read_text(encoding="utf-8"), "version = 2\n")
+
 
 
 class TestBrainstormModuleContract(unittest.TestCase):

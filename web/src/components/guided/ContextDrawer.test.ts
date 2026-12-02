@@ -218,6 +218,47 @@ describe('node and overview panels', () => {
     expect(zh).toContain(MESSAGES.zh.guided.relay.overview.statuses.PAUSED);
     expect(zh).toContain(MESSAGES.zh.guided.relay.overview.tasksDone(1, 1));
     expect(zh).toContain(MESSAGES.zh.guided.relay.overview.noHolder);
+
+    const historicalWithMissingShare: LiveRunSnapshot = {
+      ...idle,
+      run: { id: 'r1', status: 'COMPLETED' },
+      telemetry: {
+        elapsed_sec: 12,
+        stages: [],
+        models: [
+          {
+            actor: 'tactical_planner:sonnet',
+            role: 'tactical_planner',
+            provider: 'claude_sub',
+            display_provider: 'Claude Code',
+            model: 'sonnet',
+            calls: 2,
+            duration_sec: 12,
+            avg_sec: 6,
+            share_pct: undefined as unknown as number,
+            estimated: false,
+          },
+          {
+            actor: 'bulk_worker:flash',
+            role: 'bulk_worker',
+            provider: 'dsh_opencode',
+            display_provider: 'DSH',
+            model: 'flash',
+            calls: 1,
+            duration_sec: 4,
+            avg_sec: 4,
+            share_pct: Number.NaN,
+            estimated: false,
+          },
+        ],
+      },
+    };
+    const historicalHtml = renderToStaticMarkup(createElement(RunOverviewPanel, {
+      snapshot: historicalWithMissingShare,
+      view: buildLiveRunGraph(historicalWithMissingShare, 'en'),
+      locale: 'en',
+    }));
+    expect(historicalHtml).toContain('0.0%');
   });
 });
 

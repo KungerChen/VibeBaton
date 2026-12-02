@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,28 @@ from vibebaton.gates import (
 
 
 _REPO = Path(__file__).resolve().parents[1]
+
+
+class GateCancellationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancelled_gate_stops_its_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp)
+            (workdir / "worker.py").write_text(
+                "import time\nfrom pathlib import Path\n"
+                "Path('started').touch()\ntime.sleep(1)\nPath('finished').touch()\n",
+                encoding="utf-8",
+            )
+            gate = asyncio.create_task(run_gate_command(f'"{sys.executable}" worker.py', workdir))
+            async with asyncio.timeout(10):
+                while not (workdir / "started").exists():
+                    if gate.done():
+                        self.fail(str(gate.result()))
+                    await asyncio.sleep(0.02)
+            gate.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await gate
+            await asyncio.sleep(1.1)
+            self.assertFalse((workdir / "finished").exists())
 
 
 @unittest.skipUnless(sys.platform == "win32", "Requires cmd.exe")

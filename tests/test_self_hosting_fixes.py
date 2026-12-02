@@ -220,6 +220,33 @@ model = "deepseek-chat"
 
 
 class TestPromoteSeedSafetyGuard(unittest.TestCase):
+    def test_existing_non_runner_directory_is_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "working-notes"
+            dest.mkdir()
+            note = dest / "draft.md"
+            note.write_text("draft", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                code = cli.cmd_promote_seed(SimpleNamespace(dest=str(dest)))
+            self.assertEqual(code, 1)
+            self.assertEqual(note.read_text(encoding="utf-8"), "draft")
+
+    def test_copy_failure_leaves_previous_runner_intact(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "runner"
+            args = SimpleNamespace(dest=str(dest))
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.cmd_promote_seed(args), 0)
+                before = (dest / "src" / "vibebaton" / "cli.py").read_bytes()
+                with mock.patch.object(cli.shutil, "copytree", side_effect=OSError("disk full")):
+                    self.assertEqual(cli.cmd_promote_seed(args), 1)
+                self.assertEqual((dest / "src" / "vibebaton" / "cli.py").read_bytes(), before)
+                (dest / "src" / "local-note.txt").write_text("saved", encoding="utf-8")
+                self.assertEqual(cli.cmd_promote_seed(args), 0)
+                previous, = dest.parent.glob("runner.previous-*/runner")
+                self.assertEqual((previous / "src" / "local-note.txt").read_text(encoding="utf-8"), "saved")
+                self.assertFalse((dest / "src" / "local-note.txt").exists())
+
     def test_promote_seed_refuses_git_dir_repo_root_and_parent(self) -> None:
         package_root = cli._package_root().resolve()
         with tempfile.TemporaryDirectory() as tmp:

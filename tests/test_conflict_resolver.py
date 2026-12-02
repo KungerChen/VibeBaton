@@ -152,6 +152,22 @@ class TestMergeWithResolver(_GitRepoTestCase):
         self.assertEqual(self.git("diff", "--name-only", f"{self.target}^", self.target), f"{self.file}\n")
         self.assert_merge_cleanup()
 
+    def test_gate_output_is_not_committed_with_the_staged_resolution(self) -> None:
+        def resolver(worktree, files, context):
+            (worktree / self.file).write_text(self.both, encoding="utf-8")
+            return True
+
+        def gate(worktree):
+            self.assertEqual(self.git("show", f":{self.file}", cwd=worktree), self.both)
+            (worktree / "test-output.txt").write_text("diagnostics", encoding="utf-8")
+            return True
+
+        merge_branch_with_resolver(
+            self.repo, self.source, self.target, self.message, self.worktree_root,
+            resolver=resolver, gate_checker=gate,
+        )
+        self.assertEqual(self.git("diff", "--name-only", self.target_head.strip(), self.target), f"{self.file}\n")
+
     def test_merge_rejects_redirected_integration_worktree(self) -> None:
         self.worktree_root.mkdir()
         merge_worktree = self.worktree_root / "_merge_baton_integration"

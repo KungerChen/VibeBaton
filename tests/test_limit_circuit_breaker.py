@@ -545,6 +545,28 @@ class TestEngineLimitCircuitBreaker(unittest.IsolatedAsyncioTestCase):
         events = self.store.get_events(run_id, limit=-1)
         return events if kind is None else [e for e in events if e["kind"] == kind]
 
+    async def test_lowering_provider_concurrency_counts_calls_already_in_flight(self) -> None:
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def hold_first(*, call_index, **kwargs):
+            if call_index == 1:
+                entered.set()
+                await release.wait()
+        self.invoke_hook = hold_first
+        rid = self.store.create_run(self.repo, self.rfc)
+        args = dict(run_id=rid, role_name="tactical_planner", prompt="test", workdir=self.repo, model_overrides={})
+        first = asyncio.create_task(self.engine._invoke_role(**args, artifact_key="first"))
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        self.config_path.write_text(_format_toml_limits().replace("max_concurrency = 2", "max_concurrency = 1"), encoding="utf-8")
+        self.config_loader.reload(force=True)
+        second = asyncio.create_task(self.engine._invoke_role(**args, artifact_key="second"))
+        try:
+            await asyncio.sleep(0)
+            self.assertEqual(len(self.invocations), 1)
+        finally:
+            release.set()
+            await asyncio.wait_for(asyncio.gather(first, second), timeout=5)
+        self.assertEqual(len(self.invocations), 2)
+
     async def test_no_limits_and_zero_limits_record_no_limit_events_and_finish(self) -> None:
         for limits_kwargs in ({}, {"max_invocations": 0, "max_model_minutes": 0.0, "max_reported_cost_usd": 0.0}):
             with self.subTest(limits=limits_kwargs):
@@ -557,6 +579,42 @@ class TestEngineLimitCircuitBreaker(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self._events(run_id, "limit_reached"), [])
                 # Mark terminal so the next subTest can launch in the same repo.
                 self.store.update_run_status(run_id, RunStatus.COMPLETED)
+
+    async def test_panel_obeys_each_allowance_and_resumes_from_finished_reports(self) -> None:
+        self._write_limits(max_invocations=1)
+        run_id = self.engine.create_run(self.rfc, mode="panel")
+        for count in range(1, 5):
+            status = await (self.engine.execute_run(run_id) if count == 1 else self.engine.resume_run(run_id))
+            self.assertEqual(status, RunStatus.PAUSED)
+            self.assertEqual(len(self.invocations), count)
+            self.assertEqual(len(self._events(run_id, "limit_reached")), count)
+            state = _compute_run_limit_state(self._events(run_id))
+            self.assertEqual(state["usage"]["invocations"], 1)
+            self.assertEqual(state["usage"]["reported_cost_usd"], 0.05)
+            self.assertEqual(state["usage"]["model_duration_sec"], 0.1)
+        self.assertEqual(len({role for role, _ in self.invocations}), 4)
+        self.assertEqual(self.invocations[-1][0], "panel_synthesizer")
+        self.assertEqual(len(self._events(run_id, "panel_member_completed")), 3)
+        self.assertEqual(len(self._events(run_id, "panel_synthesized")), 1)
+        billing = compute_run_telemetry(self.store, run_id)["billing"]
+        self.assertEqual(billing["total_calls"], 4)
+        self.assertAlmostEqual(billing["total_cost_usd"], 0.20)
+
+    async def test_one_failed_specialist_does_not_consume_every_new_allowance(self) -> None:
+        self._write_limits(max_invocations=1)
+        run_id = self.engine.create_run(self.rfc, mode="panel")
+
+        async def fail_first(provider, **kwargs):
+            result = await self._fake_invoke_provider(provider, **kwargs)
+            if self.invocations[-1] == self.invocations[0]:
+                result.status = "error"
+                result.exit_code = 1
+            return result
+
+        with patch("vibebaton.engine.invoke_provider", side_effect=fail_first):
+            self.assertEqual(await self.engine.execute_run(run_id), RunStatus.PAUSED)
+            self.assertEqual(await self.engine.resume_run(run_id), RunStatus.PAUSED)
+        self.assertEqual(len(set(self.invocations)), 2)
 
     async def test_max_invocations_pauses_before_n_plus_1_and_emits_single_limit_attention(self) -> None:
         # Planner (#1) + task build (#2) succeed; task review (#3) is blocked before dispatch.

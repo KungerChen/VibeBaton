@@ -212,14 +212,18 @@ def _start_windows_toast(title: str, message: str) -> bool:
 
 
 def _post_webhook(url: str, payload: dict[str, Any], timeout: float) -> None:
+    if _webhook_parts(url) is None:
+        raise ValueError("Invalid HTTP(S) webhook URL.")
     request = urllib.request.Request(
         url,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=timeout):
-        pass
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        final_url = getattr(response, "geturl", lambda: None)()
+        if isinstance(final_url, str) and final_url and _webhook_parts(final_url) is None:
+            raise ValueError("Webhook redirected to an unsupported URL.")
 
 
 def _failed_channel(channel: str, detail: str) -> ChannelResult:

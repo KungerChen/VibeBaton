@@ -181,4 +181,38 @@ describe('HandoffCard', () => {
     expect(loadArtifact).toHaveBeenLastCalledWith('T1_gone');
     expect(text(calls()[2])).toContain(copy.notRecorded);
   });
+
+  test.each(['toString', 'constructor', '__proto__'])('fetches and renders handoff artifacts with prototype-colliding key %s without crashing', async (protoKey) => {
+    const copy = MESSAGES.en.guided.relay;
+    let view: ReactNode;
+    let finish!: (value: RunArtifactResponse) => void;
+    const loadArtifact = vi.fn(() => new Promise<RunArtifactResponse>((resolve) => { finish = resolve; }));
+    const handoff: RunHandoff = {
+      ...recorded,
+      invocations: [{ ...recorded.invocations[0], event_id: 99, artifact_key: protoKey }],
+    };
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
+    root = createRoot(container as unknown as HTMLElement);
+    function Probe() { view = HandoffCard(props({ handoff, loadArtifact })); return null; }
+    await act(async () => { root!.render(createElement(Probe)); });
+
+    const call = () => elements(view).find((node) => node.props['data-field'] === 'invocation')!;
+    const promptBtn = () => elements(call().props.children as ReactNode)
+      .find((node) => node.type === 'button' && text(node.props.children as ReactNode) === copy.handoff.viewPrompt)!;
+
+    await act(async () => { (promptBtn().props.onClick as () => void)(); });
+    expect(loadArtifact).toHaveBeenCalledWith(protoKey);
+    expect(text(call())).toContain(copy.handoff.loading);
+
+    await act(async () => {
+      finish({
+        run_id: 'r1',
+        artifact_key: protoKey,
+        prompt: { text: `Safe prompt ${protoKey}`, truncated: false, bytes: 16 },
+        output: null,
+      });
+    });
+    expect(text(call())).toContain(`Safe prompt ${protoKey}`);
+  });
 });

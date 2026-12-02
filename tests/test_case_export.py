@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import runpy
 import sqlite3
 import sys
@@ -855,6 +856,19 @@ class TestCliAndApi(WebServerTestCase):
         self.assertEqual(status, 404)
         self.assertEqual(headers.get_content_type(), "application/json")
         self.assertEqual(body, {"error": "Run not found"})
+
+    def test_api_withholds_the_bundle_when_its_redaction_audit_fails(self) -> None:
+        with patch("vibebaton.case_export.audit_serialized", return_value=False):
+            status, _, body = self.get(self.export_path)
+        self.assertEqual(status, 422)
+        self.assertEqual(set(body), {"error", "code", "redaction_report"})
+        self.assertIs(body["redaction_report"]["clean"], False)
+
+    def test_export_redacts_an_opaque_environment_credential(self) -> None:
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "opaque-fixture-credential"}):
+            status, _, bundle = self.get(self.export_path + "?title=opaque-fixture-credential")
+        self.assertEqual(status, 200)
+        self.assertEqual(bundle["title"], "[REDACTED]")
 
     def test_api_respects_title_and_flags(self) -> None:
         status, headers, default_bundle = self.get(self.export_path)

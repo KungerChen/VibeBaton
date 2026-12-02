@@ -224,3 +224,27 @@ test('writes canvas edits without exporting selection, playback, or undefined fi
     edges: [{ id: 'e_build_out_done', source: 'build', sourceHandle: 'out', target: 'done', max_loops: 1, condition: 'success' }],
   });
 });
+
+test('treats null or non-finite node.position as missing so layoutDepths runs and coordinates remain finite', () => {
+  const graph = {
+    schema_version: '1.0',
+    id: 'null-positions',
+    name: 'Null positions',
+    nodes: [
+      { id: 'plan', type: 'planner_node', label: 'Plan', position: null },
+      { id: 'work', type: 'worker_node', label: 'Work', position: { x: Number.NaN, y: 10 } },
+      { id: 'gate', type: 'human_gate_node', label: 'Gate', position: { x: 'bad', y: 20 } },
+    ],
+    edges: [
+      { id: 'e1', source: 'plan', target: 'work' },
+      { id: 'e2', source: 'work', target: 'gate' },
+    ],
+  } as unknown as WorkflowGraph;
+
+  const { nodes } = graphToFlow(graph);
+  expect(nodes.map(({ position }) => position)).toStrictEqual([
+    { x: 0, y: 0 },
+    { x: 300, y: 0 },
+    { x: 600, y: 0 },
+  ]);
+});

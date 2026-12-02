@@ -17,6 +17,7 @@ read as UTF-8; non-matching files such as ``.patch.yml`` are ignored.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, NoReturn
@@ -92,12 +93,36 @@ def list_presets(directory: str | Path | None = None) -> list[PresetSummary]:
     return summaries
 
 
+def _validate_preset_in_directory(candidate: Path, directory: str | Path) -> Path:
+    resolved_dir = Path(directory).resolve()
+    if candidate.is_symlink():
+        raise ValueError(f"Preset path must not be a symlink: {candidate}")
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(resolved_dir):
+        raise ValueError(f"Preset path {candidate} resolves outside {resolved_dir}")
+    # Also ensure no intermediate component under resolved_dir is a symlink/junction.
+    rel = resolved.relative_to(resolved_dir)
+    step = resolved_dir
+    for part in rel.parts:
+        step = step / part
+        if step.is_symlink() or os.path.normcase(str(step.resolve())) != os.path.normcase(str(step)):
+            raise ValueError(f"Preset path must not traverse symlinks: {candidate}")
+    return resolved
+
+
 def load_preset(id_or_path: str | Path, directory: str | Path | None = None) -> WorkflowGraph:
     """Load a preset by id, filename, or an existing path to a ``.baton.json`` file."""
     source = Path(id_or_path)
     target = Path(directory) if directory is not None else presets_dir()
 
     if _is_explicit_path(source):
+        if not source.name.endswith(PRESET_SUFFIX):
+            raise ValueError(f"Preset path must end with {PRESET_SUFFIX}: {id_or_path}")
+        if directory is not None:
+            checked = _validate_preset_in_directory(source, directory)
+            if checked.is_file():
+                return _load_graph(checked)
+            _raise_preset_not_found(id_or_path, target)
         if source.is_file():
             return _load_graph(source)
         _raise_preset_not_found(id_or_path, target)
@@ -106,11 +131,13 @@ def load_preset(id_or_path: str | Path, directory: str | Path | None = None) -> 
     if not filename.endswith(PRESET_SUFFIX):
         filename += PRESET_SUFFIX
     candidate = target / filename
+    if directory is not None:
+        candidate = _validate_preset_in_directory(candidate, directory)
     if candidate.is_file():
         return _load_graph(candidate)
 
-    # Only a bare *.baton.json filename may fall back to the working directory.
-    if source.name.endswith(PRESET_SUFFIX) and source.is_file():
+    # Only a bare *.baton.json filename may fall back to the working directory when no directory was specified.
+    if directory is None and source.name.endswith(PRESET_SUFFIX) and source.is_file():
         return _load_graph(source)
 
     presets = list_presets(target)
@@ -150,8 +177,13 @@ def _providers_from_nodes(graph: WorkflowGraph) -> list[str]:
 
 def _preset_paths(directory: str | Path | None = None) -> list[Path]:
     target = Path(directory) if directory is not None else presets_dir()
+    resolved_target = target.resolve()
     return sorted(
-        (path for path in target.glob(f"*{PRESET_SUFFIX}") if path.is_file()),
+        (
+            path
+            for path in target.glob(f"*{PRESET_SUFFIX}")
+            if not path.is_symlink() and path.resolve().is_relative_to(resolved_target) and path.is_file()
+        ),
         key=lambda path: path.name,
     )
 

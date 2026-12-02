@@ -63,10 +63,26 @@ newest inserted row. It returns `None` when none exists. It is a lookup, not an
 atomic single-active-run reservation; callers that share a store across
 repositories must account for that scope.
 
+Studio, CLI and MCP open a workspace-scoped store. Their run lookups, history,
+briefing and control commands use the selected repository even when its
+configuration points at a database shared with another project.
+
 `get_run_lineage_chain` reads one consistent snapshot and returns complete run
 rows ordered root first and requested run last. An unknown requested ID returns
 `[]`; a missing ancestor or cycle raises `ValueError`. A caller that creates a
 revision and supersedes its parent must arrange those writes in one transaction.
+
+### Plan inputs and task identity
+
+Task and milestone IDs must each form one portable filename and Git branch
+component. Task IDs are unique across the plan under case-insensitive comparison,
+as are milestone IDs within their own namespace. Unicode IDs are supported.
+`allowed_paths`, `depends_on`, `acceptance_criteria`, and `gate_commands` are
+arrays of strings. A task's golden example is read from its own worktree.
+
+A supplied plan file is required at launch and execution. Relative plan
+paths are resolved in the selected repository first, with an existing file
+relative to the caller's working directory accepted as a fallback.
 
 ## SHA vocabulary
 
@@ -124,8 +140,9 @@ is_head_commit(repo: Path, branch: str, commit: str) -> bool
   requires the current branch head to equal `from_sha` and `to_sha` to be an
   ancestor, then returns the full target SHA. It does not create a `git revert`
   commit. On a failed precondition it raises `GitError` without moving the ref.
-- `reset_branch_to` is the existing implementation: check out the branch and
-  hard reset it to `commit`, refusing uncommitted paths outside `.baton/`; it
+- `reset_branch_to` restores the branch and checkout together, asking Git to
+  preserve ignored files that would collide with the target. Tracked edits
+  anywhere and untracked work outside `.baton/` block rollback. It
   returns the supplied commit string. For merged undo, the caller must first
   verify that the merge commit remains the base head and protect against races.
 - `is_head_commit` compares the resolved commit to the current branch head.
@@ -243,6 +260,12 @@ and `null` otherwise. `bytes` is the full file size. `text` contains at most
 the first 200,000 input bytes decoded as UTF-8, and `truncated` tells whether
 the snapshot exceeded that limit. Unknown runs return `404` with
 `{"error": string}`. The run ID selects the snapshot.
+
+The recorded snapshot must belong to that run directory. An invalid or
+redirected snapshot yields `null` in the evidence API and prevents execution
+from substituting a different document. For a lineage run, the MCP final
+package compares the root run's starting commit with the selected revision's
+recorded result. A run still in progress uses its run branch.
 
 For unmerged `revert_revision`, the current run branch moves from its recorded
 result to the immediate parent's result (`C -> B`). `abandon_all` moves it to

@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import webbrowser
 from dataclasses import replace
 from pathlib import Path
@@ -18,7 +19,7 @@ from . import __version__, case_export, pricing
 from .cli_runner import check_provider_binary, invoke_provider, run_provider_cli
 from .config import HotReloadConfig, find_config_path, parse_config_dict
 from .credentials import default_credentials_path
-from .db import StateStore
+from .db import StateStore, resolve_plan_file
 from .engine import OrchestrationEngine
 from .mcp_server import VibeBatonMCPServer, _await_executor_exit, _spawn_detached_daemon
 from .notifier import AttentionEvent, AttentionNotifier, mask_webhook_url
@@ -34,7 +35,7 @@ def _resolve_store(repo: Path, config_path: Path) -> tuple[HotReloadConfig, Stat
     loader = HotReloadConfig(config_path)
     db_rel = Path(loader.current.daemon.db_path)
     db_path = db_rel if db_rel.is_absolute() else (repo / db_rel)
-    return loader, StateStore(db_path)
+    return loader, StateStore(db_path, workspace=repo)
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -181,7 +182,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     rfc_path = Path(args.rfc)
     if not rfc_path.is_absolute():
         rfc_path = (repo / rfc_path).resolve()
-    plan_path = Path(args.plan).resolve() if args.plan else None
+    try:
+        plan_path = resolve_plan_file(repo, Path(args.plan)) if args.plan else None
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
 
     overrides = _parse_overrides(args.override)
     cli_panel_plan: dict[str, Any] | None = None
@@ -226,7 +231,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         )
 
     if args.detach:
-        pid = _spawn_detached_daemon(repo, cfg_path, run_id)
+        with store.daemon_launch(run_id, RunStatus.FAILED):
+            pid = _spawn_detached_daemon(repo, cfg_path, run_id)
         print(f"[ok] Detached background run started: run_id={run_id} pid={pid}")
         return 0
 
@@ -292,7 +298,8 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     store.record_human_decision(args.run_id, args.decision, args.note)
     print(f"[ok] Recorded '{args.decision}' for run {args.run_id}")
     if args.decision == "approve" and args.resume:
-        pid = _spawn_detached_daemon(repo, cfg_path, args.run_id)
+        with store.daemon_launch(args.run_id, RunStatus.PAUSED):
+            pid = _spawn_detached_daemon(repo, cfg_path, args.run_id)
         print(f"[ok] Resumed detached daemon (pid={pid})")
     return 0
 
@@ -319,7 +326,7 @@ def cmd_report(args: argparse.Namespace) -> int:
 def cmd_export_case(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
-    _, store = _resolve_store(repo, cfg_path)
+    loader, store = _resolve_store(repo, cfg_path)
     try:
         bundle = case_export.export_sanitized_case(
             store,
@@ -327,6 +334,7 @@ def cmd_export_case(args: argparse.Namespace) -> int:
             title=args.title,
             include_review_summaries=not args.no_reviews,
             anonymize_run_id=args.anonymize,
+            config=loader.current,
         )
     except LookupError:
         print(f"Run not found: {args.run_id}", file=sys.stderr)
@@ -360,10 +368,15 @@ def cmd_mcp(args: argparse.Namespace) -> int:
 def cmd_promote_seed(args: argparse.Namespace) -> int:
     """Export an immutable snapshot of VibeBaton into a separate runner dir for safe self-hosting."""
     src_root = _package_root().resolve()
-    dest = Path(args.dest).resolve()
+    requested = Path(args.dest).absolute()
+    dest = requested.resolve()
+    items = ("src", "prompts", "presets", "pyproject.toml", "baton.example.toml", "LICENSE")
     if (
         dest == src_root
+        or requested != dest
         or dest in src_root.parents
+        or any(dest.is_relative_to(src_root / item) for item in items)
+        or ".git" in (part.lower() for part in dest.parts)
         or dest == Path(dest.anchor)
         or dest == Path.home().resolve()
         or (dest / ".git").exists()
@@ -374,20 +387,52 @@ def cmd_promote_seed(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
-    if dest.exists():
-        shutil.rmtree(dest)
-    dest.mkdir(parents=True, exist_ok=True)
-    for item in ("src", "prompts", "presets", "pyproject.toml", "baton.example.toml", "LICENSE"):
-        src_path = src_root / item
-        if src_path.is_dir():
-            shutil.copytree(
-                src_path,
-                dest / item,
-                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-            )
-        elif src_path.exists():
-            shutil.copy2(src_path, dest / item)
+    backup = None
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".baton-promote-", dir=dest.parent) as tmp:
+            fresh = Path(tmp) / "new"
+            fresh.mkdir()
+            for item in items:
+                src_path = src_root / item
+                if src_path.is_dir():
+                    shutil.copytree(src_path, fresh / item, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+                else:
+                    shutil.copy2(src_path, fresh / item)
+            if dest.exists():
+                if not dest.is_dir():
+                    raise ValueError("Destination is not a directory")
+                if any(dest.iterdir()):
+                    if not ((dest / "src/vibebaton/cli.py").is_file() and (dest / "baton.example.toml").is_file()
+                            and all(child.name in items for child in dest.iterdir())):
+                        raise ValueError("Destination contains files outside a bootstrap runner")
+                    # Keep the previous runner, including any local edits, outside the staging directory.
+                    backup = Path(tempfile.mkdtemp(prefix=f"{dest.name}.previous-", dir=dest.parent))
+                    try:
+                        (backup / ".gitignore").write_text("*\n", encoding="utf-8")
+                        dest.rename(backup / "runner")
+                    except OSError:
+                        (backup / ".gitignore").unlink(missing_ok=True)
+                        backup.rmdir()
+                        raise
+                else:
+                    dest.rmdir()
+            try:
+                fresh.rename(dest)
+            except OSError:
+                if backup is not None and not dest.exists():
+                    (backup / "runner").rename(dest)
+                    (backup / ".gitignore").unlink()
+                    backup.rmdir()
+                raise
+    except (OSError, ValueError) as exc:
+        print(f"Could not promote bootstrap runner to {dest}: {exc}", file=sys.stderr)
+        if backup is not None and (backup / "runner").is_dir():
+            print(f"Previous runner preserved at {backup / 'runner'}", file=sys.stderr)
+        return 1
     print(f"[ok] Immutable bootstrap runner promoted to: {dest}")
+    if backup is not None:
+        print(f"     Previous runner preserved at: {backup / 'runner'}")
     print(f"     Invoke safely via: PYTHONPATH=\"{dest / 'src'}\" python -m vibebaton ...")
     return 0
 
@@ -701,7 +746,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--repo", default=".")
     p_run.add_argument("--config", default=None)
     p_run.add_argument("--rfc", required=True, help="Path to Master RFC markdown file")
-    p_run.add_argument("--plan", default=None, help="Optional pre-generated 01_PLAN.dag.json")
+    p_run.add_argument("--plan", default=None, help="Pre-generated plan file (relative to --repo, then the current directory)")
     p_run.add_argument("--mode", choices=["interactive", "overnight", "panel"], default="overnight")
     panel_auto_group = p_run.add_mutually_exclusive_group()
     panel_auto_group.add_argument("--auto-panel", dest="auto_panel", action="store_true", default=None,

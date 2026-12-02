@@ -1100,3 +1100,25 @@ test('Guided endpoints surface backend errors and stay unavailable in demo mode'
   })));
   expect(demoFetch).not.toHaveBeenCalled();
 });
+
+test('requestJson converts 2xx non-JSON responses into ApiError instead of raw SyntaxError, and recordBriefingLeave sends JSON headers and empty object body', async () => {
+  const fetchImpl = healthyFetch()
+    .mockResolvedValueOnce(new Response('<html>Gateway Page</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }))
+    .mockResolvedValueOnce(Response.json({ cursor: { event_id: 1, at: 1 }, run_id: null }));
+  const client = new BatonApiClient('http://localhost', fetchImpl);
+  await client.init();
+
+  await expect(client.getWorkspaceInfo()).rejects.toMatchObject({
+    name: 'ApiError',
+    status: 502,
+    message: expect.stringContaining('/api/workspace/info'),
+  });
+
+  client.recordBriefingLeave();
+  expect(fetchImpl).toHaveBeenLastCalledWith('http://localhost/api/briefing/seen', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+    keepalive: true,
+  });
+});

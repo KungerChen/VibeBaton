@@ -8,12 +8,13 @@ through literal path citations.
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Iterable
 
 from .rfc_checker import _parse_document
-from .schemas import CriterionBinding
+from .schemas import CriterionBinding, is_panel_member_id, is_worktree_id
 
 OUTPUT_TAIL_CHARS = 4000
 ARTIFACT_MAX_BYTES = 200_000
@@ -21,8 +22,6 @@ SUMMARY_MAX_CHARS = 500
 
 _NUMBERED = re.compile(r"^[ \t]*(?P<index>\d+)[.)][ \t]+(?P<text>\S.*)$")
 _INLINE_CODE = re.compile(r"`([^`\n]+)`")
-_ARTIFACT_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-_PANEL_MEMBER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 _REVIEWER_ROLES = frozenset({"micro_reviewer", "milestone_reviewer"})
 _PANEL_EVENT_KINDS = frozenset({
     "panel_started", "panel_member_completed", "panel_synthesized", "panel_trace_recorded",
@@ -77,7 +76,7 @@ def task_deliverable_summaries(run_dir: Path | None, events: list[dict[str, Any]
             role = call.get("role")
             if not isinstance(task_id, str) or not task_id or task_id in summaries:
                 continue
-            if not isinstance(artifact_key, str) or not artifact_key or not _ARTIFACT_KEY.fullmatch(artifact_key):
+            if not isinstance(artifact_key, str) or not is_worktree_id(artifact_key):
                 continue
             if role in _REVIEWER_ROLES:
                 continue
@@ -163,10 +162,12 @@ def recorded_artifact_keys(events: list[dict[str, Any]]) -> set[str]:
 
 def _read_bounded(path: Path) -> dict[str, Any] | None:
     try:
+        if path.resolve() != path.absolute() or not path.is_file():
+            return None
         with path.open("rb") as handle:
             data = handle.read(ARTIFACT_MAX_BYTES + 1)
-        size = path.stat().st_size
-    except OSError:
+            size = os.fstat(handle.fileno()).st_size
+    except (OSError, RuntimeError, ValueError):
         return None
     return {
         "text": data[:ARTIFACT_MAX_BYTES].decode("utf-8", errors="replace"),
@@ -175,14 +176,24 @@ def _read_bounded(path: Path) -> dict[str, Any] | None:
     }
 
 
+def run_snapshot_path(run_dir: Path, recorded: str | None) -> Path | None:
+    """Resolve the frozen input only within the directory of its owning run."""
+    path = Path(recorded) if recorded else run_dir / "00_RFC.md"
+    try:
+        target = path.resolve()
+        return target if target == path.absolute() and target.is_relative_to(run_dir.absolute()) else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def read_rfc_snapshot(
     run: dict[str, Any] | str | Path | None, run_dir: str | Path | None = None,
 ) -> dict[str, Any] | None:
     """Read the immutable RFC snapshot saved for a run."""
     if isinstance(run, dict):
         path = run.get("rfc_snapshot_path")
-        if not path and run_dir is not None:
-            path = Path(run_dir) / "00_RFC.md"
+        if run_dir is not None:
+            path = run_snapshot_path(Path(run_dir), path)
     else:
         path = run
     try:
@@ -196,7 +207,7 @@ def read_artifact(run_dir: Path, events: list[dict[str, Any]], artifact_key: str
 
     The key is looked up among the run's ``role_invoked`` events, so a client can never name a path.
     """
-    if artifact_key not in recorded_artifact_keys(events) or not _ARTIFACT_KEY.fullmatch(artifact_key):
+    if artifact_key not in recorded_artifact_keys(events) or not is_worktree_id(artifact_key):
         return None
     return {
         "artifact_key": artifact_key,
@@ -224,21 +235,22 @@ def read_panel_trace(run_dir: Path, events: list[dict[str, Any]]) -> dict[str, A
         trace_target = (panel_dir / "trace.json").resolve()
     except (OSError, RuntimeError):
         return old_run
-    if not trace_target.is_relative_to(panel_root):
+    if panel_root != panel_dir.absolute() or trace_target != panel_root / "trace.json":
         return old_run
     trace_blob = _read_bounded(trace_target)
     if trace_blob is None or trace_blob["truncated"]:
         return old_run
     try:
         trace = json.loads(trace_blob["text"])
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return old_run
     if (
         not isinstance(trace, dict)
         or trace.get("version") != 1
         or not isinstance(trace.get("members"), list)
         or not isinstance(trace.get("decisions"), list)
-        or trace.get("decisions_status") not in _TRACE_STATUSES
+        or not isinstance(trace.get("decisions_status"), str)
+        or trace["decisions_status"] not in _TRACE_STATUSES
     ):
         return old_run
 
@@ -263,7 +275,7 @@ def read_panel_trace(run_dir: Path, events: list[dict[str, Any]]) -> dict[str, A
         member_id = member.get("member_id")
         if (
             not isinstance(member_id, str)
-            or not _PANEL_MEMBER_ID.fullmatch(member_id)
+            or not is_panel_member_id(member_id)
             or member_id not in completed_members
         ):
             continue
@@ -271,7 +283,7 @@ def read_panel_trace(run_dir: Path, events: list[dict[str, Any]]) -> dict[str, A
             target = (panel_dir / f"{member_id}.md").resolve()
         except (OSError, RuntimeError):
             continue
-        if not target.is_relative_to(panel_root):
+        if target != panel_root / f"{member_id}.md":
             continue
         reports[member_id] = read_text(target)
 
@@ -279,7 +291,7 @@ def read_panel_trace(run_dir: Path, events: list[dict[str, Any]]) -> dict[str, A
         master_target = (panel_dir / "master_spec.md").resolve()
     except (OSError, RuntimeError):
         master_target = None
-    master_spec = read_text(master_target) if master_target and master_target.is_relative_to(panel_root) else None
+    master_spec = read_text(master_target) if master_target == panel_root / "master_spec.md" else None
     return {
         "has_panel": True,
         "has_trace": True,

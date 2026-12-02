@@ -1,6 +1,6 @@
 import { TriangleAlert, Upload } from 'lucide-react';
 import { useId, useMemo, useRef, useState } from 'react';
-import { detectTransferInput } from '../../engine/caseReplay';
+import { detectTransferInput, MAX_TRANSFER_INPUT_BYTES } from '../../engine/caseReplay';
 import { useI18n } from '../../i18n';
 import type { BatonCaseBundle, WorkflowGraph } from '../../types/graph';
 import { Badge } from '../ui/badge';
@@ -41,6 +41,13 @@ function ImportTransferDialog({
     if (!file) return;
     const inputId = ++latestInput.current;
     setPasteText('');
+    if (file.size > MAX_TRANSFER_INPUT_BYTES) {
+      setResult({
+        kind: 'invalid',
+        errors: [locale === 'zh' ? '导入文件超过 4 MB 大小上限。' : 'Transfer file exceeds the 4 MB size limit.'],
+      });
+      return;
+    }
     setResult(null);
     try {
       const text = await file.text();
@@ -52,6 +59,14 @@ function ImportTransferDialog({
 
   function updatePaste(text: string) {
     latestInput.current += 1;
+    if (text.length > MAX_TRANSFER_INPUT_BYTES) {
+      setPasteText(text.slice(0, MAX_TRANSFER_INPUT_BYTES));
+      setResult({
+        kind: 'invalid',
+        errors: [locale === 'zh' ? '粘贴内容超过 4 MB 大小上限。' : 'Transfer payload exceeds the 4 MB size limit.'],
+      });
+      return;
+    }
     setPasteText(text);
     setResult(text.trim() ? detectTransferInput(text) : null);
   }

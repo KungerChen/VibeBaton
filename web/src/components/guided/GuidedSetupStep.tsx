@@ -692,6 +692,17 @@ export interface GuidedDriverRowProps {
   onLogin(): void;
 }
 
+function safeHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
 /** One toolkit row: name, tier badge, status pill, diagnostics, and action. */
 export function GuidedDriverRow({
   locale, driver, entry, busy, activeAction = null, feedback = null, needsApiKey = null, login,
@@ -705,6 +716,7 @@ export function GuidedDriverRow({
   const tierLabel = copy.tiers[driver.tier as keyof typeof copy.tiers] ?? driver.tier;
   const pill = status === 'ready' ? copy.ready : status === 'installed_unauthenticated' ? copy.needsLogin : copy.missing;
   const loginNote = login ? driverText(driver, locale === 'zh' ? login.message_zh : login.message_en) : '';
+  const officialHref = safeHttpUrl(driver.official_url);
   const isInstalling = activeAction === `install:${driver.id}`;
   const isLoggingIn = activeAction === `login:${driver.id}`;
 
@@ -756,7 +768,11 @@ export function GuidedDriverRow({
       {login ? (
         <p className="guided-setup__login-note">
           {loginNote}{' '}
-          <a href={driver.official_url} target="_blank" rel="noreferrer">{driver.official_url}</a>
+          {officialHref ? (
+            <a href={officialHref} target="_blank" rel="noreferrer">{driver.official_url}</a>
+          ) : driver.official_url ? (
+            <span>{driver.official_url}</span>
+          ) : null}
         </p>
       ) : null}
     </li>

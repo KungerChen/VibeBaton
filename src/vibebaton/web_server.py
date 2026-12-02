@@ -44,7 +44,7 @@ from .config import (
     build_model_catalog,
     find_config_path,
 )
-from .db import ActiveRunError, RunTerminalError, StateStore
+from .db import ActiveRunError, RunTerminalError, StateStore, run_directory
 from .engine import OrchestrationEngine, StopRunTimeoutError
 from .gates import run_gate_suite
 from .panel import customize_panel_plan
@@ -55,8 +55,7 @@ from .git_ops import (
     backup_tag_name,
     create_backup_tag,
     integrate_in_isolated_worktree,
-    merge_branch_into,
-    reset_branch_to,
+    squash_in_isolated_worktree,
     resolve_ref_sha,
     revert_range,
     uncommitted_paths,
@@ -210,7 +209,7 @@ _TOML_STRING_KEY_LINE = re.compile(
 )
 _PROBE_TTL_SEC = 60.0
 _DISMISSED_ALERTS_LOCK = threading.Lock()
-_BRIEFING_CURSORS_LOCK = threading.Lock()
+_BRIEFING_CURSORS_LOCK = threading.RLock()
 _SESSION_LOCKS_LOCK = threading.Lock()
 _SESSION_LOCKS: dict[Path, threading.RLock] = {}
 _SESSION_RESET_EPOCHS: dict[Path, int] = {}
@@ -218,6 +217,8 @@ _MAX_DISMISSED_ALERTS = 50
 _MAX_BRIEFING_WORKSPACES = 50
 _MAX_BRIEFING_RUNS = 50
 _RUN_PLAN_MAX_BYTES = 2 * 1024 * 1024
+_MAX_JSON_BODY_BYTES = 8 * 1024 * 1024
+_BODY_READ_TIMEOUT_SEC = 30.0
 
 
 def _dismissed_alerts_path(credentials_path: Path | None) -> Path:
@@ -342,25 +343,30 @@ def _normalize_panelists(
 
 def _read_lineup_store(path: Path) -> dict[str, Any]:
     empty: dict[str, Any] = {"profiles": [], "last_used": None}
+    invalid = _SessionIOError("Saved lineup profiles are malformed", code="LINEUP_STORE_INVALID")
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, OSError, ValueError, RecursionError):
+    except FileNotFoundError:
         return empty
-    if not isinstance(raw, dict):
-        return empty
+    except (ValueError, RecursionError) as exc:
+        raise invalid from exc
+    except OSError as exc:
+        raise _SessionIOError("Saved lineup profiles could not be read", code="LINEUP_STORE_IO_ERROR") from exc
+    if not isinstance(raw, dict) or not isinstance(raw.get("profiles", []), list):
+        raise invalid
     profiles: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    for item in raw.get("profiles") if isinstance(raw.get("profiles"), list) else []:
+    for item in raw.get("profiles", []):
         if not isinstance(item, dict):
-            continue
+            raise invalid
         pid = item.get("id")
         name = item.get("name")
         roles = _sanitize_str_map(item.get("roles"))
-        if not isinstance(pid, str) or not pid.strip() or pid in seen_ids:
-            continue
+        if not isinstance(pid, str) or not pid.strip() or pid.strip() in seen_ids:
+            raise invalid
         if not isinstance(name, str) or not name.strip() or not roles:
-            continue
-        seen_ids.add(pid)
+            raise invalid
+        seen_ids.add(pid.strip())
         updated_at = item.get("updated_at")
         entry: dict[str, Any] = {
             "id": pid.strip(),
@@ -375,24 +381,27 @@ def _read_lineup_store(path: Path) -> dict[str, Any]:
         profiles.append(entry)
     last_raw = raw.get("last_used")
     last_used: dict[str, Any] | None = None
-    if isinstance(last_raw, dict):
+    if last_raw is not None:
+        if not isinstance(last_raw, dict):
+            raise invalid
         roles = _sanitize_str_map(last_raw.get("roles"))
-        if roles:
-            pid = last_raw.get("profile_id")
-            pname = last_raw.get("profile_name")
-            updated_at = last_raw.get("updated_at")
-            last_used = {
-                "roles": roles,
-                "model_overrides": _sanitize_str_map(last_raw.get("model_overrides")),
-                "profile_id": pid.strip() if isinstance(pid, str) and pid.strip() else None,
-                "profile_name": pname.strip() if isinstance(pname, str) and pname.strip() else None,
-                "updated_at": float(updated_at) if isinstance(updated_at, (int, float)) and math.isfinite(updated_at) else 0.0,
-            }
-            panelists = _sanitize_panelists(last_raw.get("panelists"))
-            if panelists:
-                last_used["panelists"] = panelists
-            if isinstance(last_raw.get("panel_auto_team"), bool):
-                last_used["panel_auto_team"] = last_raw["panel_auto_team"]
+        if not roles:
+            raise invalid
+        pid = last_raw.get("profile_id")
+        pname = last_raw.get("profile_name")
+        updated_at = last_raw.get("updated_at")
+        last_used = {
+            "roles": roles,
+            "model_overrides": _sanitize_str_map(last_raw.get("model_overrides")),
+            "profile_id": pid.strip() if isinstance(pid, str) and pid.strip() else None,
+            "profile_name": pname.strip() if isinstance(pname, str) and pname.strip() else None,
+            "updated_at": float(updated_at) if isinstance(updated_at, (int, float)) and math.isfinite(updated_at) else 0.0,
+        }
+        panelists = _sanitize_panelists(last_raw.get("panelists"))
+        if panelists:
+            last_used["panelists"] = panelists
+        if isinstance(last_raw.get("panel_auto_team"), bool):
+            last_used["panel_auto_team"] = last_raw["panel_auto_team"]
     return {"profiles": profiles, "last_used": last_used}
 
 
@@ -407,8 +416,8 @@ def _normalize_store_entry(entry: dict[str, Any], catalog: Sequence[Any]) -> tup
     return normalized, changes
 
 
-def _correct_lineup_store(path: Path, catalog: Sequence[Any]) -> dict[str, Any]:
-    """Read the saved teams, put every effort its tool does not offer back in range, and save the fix.
+def _correct_lineup_store(path: Path, catalog: Sequence[Any], *, persist: bool = True) -> dict[str, Any]:
+    """Read the saved teams, put every effort its tool does not offer back in range, and optionally save the fix.
 
     The result carries ``corrections`` ({where, role, before, after, reason}) so the page can say once
     what changed; an unchanged store is not rewritten.
@@ -426,7 +435,7 @@ def _correct_lineup_store(path: Path, catalog: Sequence[Any]) -> dict[str, Any]:
             last_used, changes = _normalize_store_entry(last_used, catalog)
             corrections.extend({"where": "last_used", **change} for change in changes)
         next_store = {"profiles": profiles, "last_used": last_used}
-        if corrections:
+        if corrections and persist:
             _write_lineup_store(path, next_store)
     return {**next_store, "corrections": corrections}
 
@@ -464,10 +473,14 @@ def _save_lineup_profile(
     with _LINEUP_PROFILES_LOCK:
         store = _read_lineup_store(path)
         profiles: list[dict[str, Any]] = store["profiles"]
-        existing = next(
-            (p for p in profiles if (profile_id and p["id"] == profile_id) or p["name"].lower() == clean_name.lower()),
-            None,
-        )
+        named = next((p for p in profiles if p["name"].casefold() == clean_name.casefold()), None)
+        existing = named
+        if profile_id:
+            existing = next((p for p in profiles if p["id"] == profile_id), None)
+            if existing is None:
+                raise _LineageError("LINEUP_PROFILE_STALE", "The selected lineup profile no longer exists")
+            if named is not None and named["id"] != profile_id:
+                raise _LineageError("LINEUP_NAME_TAKEN", "Another lineup profile already uses this name")
         entry: dict[str, Any] = {
             "id": existing["id"] if existing is not None else f"profile-{uuid.uuid4().hex[:8]}",
             "name": clean_name,
@@ -706,6 +719,12 @@ class _BadRequest(ValueError):
     """A request error serialized by the dispatcher as a JSON 400."""
 
 
+class _BodyReadError(Exception):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
 class _SessionIOError(Exception):
     """The run or request could not persist its Guided session."""
 
@@ -724,6 +743,8 @@ def _session_lock(repo: Path) -> threading.RLock:
 def _load_guided_session(repo: Path) -> dict[str, Any]:
     try:
         return guided_session.load_session(repo)
+    except ValueError as exc:
+        raise _BadRequest(str(exc)) from exc
     except OSError as exc:
         raise _SessionIOError(f"Guided session could not be read: {exc}") from exc
 
@@ -774,13 +795,21 @@ def _is_loopback_hostname(hostname: str | None) -> bool:
     return hostname is not None and hostname.lower().rstrip(".") in _LOOPBACK_HOSTNAMES
 
 
-def _allowed_origin(origin: str | None) -> bool:
-    """Only browser pages served from a loopback origin (same server or a local dev server) may call the API."""
+def _allowed_origin(origin: str | None, bound_host: str | None = None) -> bool:
+    """Only browser pages served from a loopback origin (or the explicitly bound host) may call the API."""
     if not origin:
         return False
     try:
         parts = urlsplit(origin)
-        return parts.scheme in {"http", "https"} and _is_loopback_hostname(parts.hostname)
+        if parts.scheme not in {"http", "https"} or parts.hostname is None:
+            return False
+        if _is_loopback_hostname(parts.hostname):
+            return True
+        if bound_host:
+            normalized_bound = bound_host.strip().strip("[]").lower().rstrip(".")
+            if normalized_bound not in {"", "0.0.0.0", "::"}:
+                return parts.hostname.lower().rstrip(".") == normalized_bound
+        return False
     except ValueError:
         return False
 
@@ -999,6 +1028,7 @@ class _KeyedLaunchStore(StateStore):
 
     def __init__(self, store: StateStore, run_id: str, request_id: str) -> None:
         self.db_path = store.db_path
+        self.workspace = store.workspace
         self.run_id = run_id
         self.request_id = request_id
 
@@ -1036,12 +1066,10 @@ def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
         raise _LineageError("DIRTY_WORKTREE", f"Commit or stash uncommitted changes first: {', '.join(dirty)}")
     on_base = repo.resolve() in locations
     if on_base:
-        _git_stdout(repo, "checkout", "-q", "--detach")
+        # Materialize the exact target before publishing its ref. Git's normal
+        # checkout overwrites ignored files unless explicitly told to protect them.
+        _git_stdout(repo, "checkout", "-q", "--no-overwrite-ignore", "--detach", target)
     try:
-        if on_base:
-            # Detect checkout conflicts, including tracked .baton files, before
-            # moving the ref. The dry run leaves the index and worktree intact.
-            _git_stdout(repo, "read-tree", "--dry-run", "-m", "-u", expected, target)
         try:
             if verify_run is None:
                 _git_stdout(repo, "update-ref", f"refs/heads/{branch}", target, expected)
@@ -1068,7 +1096,7 @@ def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
             raise _LineageError("BASE_MOVED", f"{branch} changed during the operation; retry") from exc
     finally:
         if on_base:
-            _git_stdout(repo, "checkout", "-q", branch)
+            _git_stdout(repo, "checkout", "-q", "--no-overwrite-ignore", branch)
 
 
 def _lineage_gate_commands(store: StateStore, chain: list[dict[str, Any]]) -> list[str]:
@@ -1154,7 +1182,7 @@ def _make_first_commit(repo: Path) -> str | None:
             return "git is not available"
         if current.returncode != 0 or not current.stdout.strip():
             _git(repo, "config", "--local", key, value)
-    commit = _git(repo, "commit", "--allow-empty", "-q", "-m", "chore: initialize repository")
+    commit = _git(repo, "commit", "--allow-empty", "--only", "-q", "-m", "chore: initialize repository")
     if commit is None or commit.returncode != 0:
         detail = "git is not available" if commit is None else (commit.stderr or commit.stdout).strip()
         return f"The first commit failed: {detail[:300]}"
@@ -1200,19 +1228,19 @@ def _pick_workspace_directory(initial_dir: Path) -> str | None:
                 root.destroy()
             return chosen.strip() or None
         except Exception:
-            escaped = start.replace("'", "''")
             ps_script = (
                 "Add-Type -AssemblyName System.Windows.Forms; "
                 "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; "
                 "$dlg.Description = 'Choose Project Folder — VibeBaton Studio'; "
                 "$dlg.UseDescriptionForTitle = $true; "
-                f"$dlg.SelectedPath = '{escaped}'; "
+                "$dlg.SelectedPath = $env:VIBEBATON_INITIAL_DIR; "
                 "$owner = New-Object System.Windows.Forms.Form -Property @{TopMost=$true}; "
                 "if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { "
                 "Write-Output $dlg.SelectedPath }"
             )
             proc = subprocess.run(
                 ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+                env={**os.environ, "VIBEBATON_INITIAL_DIR": start},
                 capture_output=True,
                 text=True,
                 timeout=180,
@@ -1223,8 +1251,12 @@ def _pick_workspace_directory(initial_dir: Path) -> str | None:
                 return picked or None
             return None
     if sys.platform == "darwin":
-        script = f'POSIX path of (choose folder with prompt "Choose Project Folder" default location POSIX file "{start}")'
-        proc = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=180, check=False)
+        script = (
+            'on run argv\n'
+            'POSIX path of (choose folder with prompt "Choose Project Folder" default location POSIX file (item 1 of argv))\n'
+            'end run'
+        )
+        proc = subprocess.run(["osascript", "-e", script, start], capture_output=True, text=True, timeout=180, check=False)
         return proc.stdout.strip() or None if proc.returncode == 0 else None
     for cmd in (
         ["zenity", "--file-selection", "--directory", f"--filename={start}/"],
@@ -1291,11 +1323,34 @@ def _role_payload(role: RoleConfig) -> dict[str, Any]:
     }
 
 
-def _config_roles_payload(config: BatonConfig, path: Path) -> dict[str, Any]:
+_SECRET_OPTION = re.compile(r"--?(?:(?:api|access|auth|client|refresh|secret)[-_])*(?:key|token|secret|password|cookie)$", re.I)
+_SECRET_HEADER = re.compile(r"^(authorization|proxy-authorization|x-api-key|cookie):", re.I)
+
+
+def _display_command(command: list[str], literals: tuple[re.Pattern[str], ...]) -> list[str]:
+    shown = []
+    mask_next = False
+    for token in command:
+        option, equals, _ = token.partition("=")
+        if mask_next:
+            shown.append("[REDACTED]")
+            mask_next = False
+        elif _SECRET_OPTION.fullmatch(option):
+            shown.append(option + ("=[REDACTED]" if equals else ""))
+            mask_next = not equals
+        elif header := _SECRET_HEADER.match(token):
+            shown.append(f"{header[0]} [REDACTED]")
+        else:
+            shown.append(case_export._replace_secrets(token, literals)[0])
+    return shown
+
+
+def _config_roles_payload(config: BatonConfig, path: Path, credentials_path: Path | None = None) -> dict[str, Any]:
+    literals = case_export._literal_secret_patterns(None, credentials_path, config)
     return {
         "config_path": str(path),
         "providers": {
-            name: {"max_concurrency": provider.max_concurrency, "command": provider.command}
+            name: {"max_concurrency": provider.max_concurrency, "command": _display_command(provider.command, literals)}
             for name, provider in config.providers.items()
         },
         "roles": {name: _role_payload(role) for name, role in config.roles.items()},
@@ -1449,9 +1504,9 @@ def _resolve_rfc_path(repo: Path, supplied_path: str) -> Path:
 
 
 def _read_run_rfc_snapshot(run: Mapping[str, Any], run_dir: Path) -> str | None:
-    snapshot = Path(run.get("rfc_snapshot_path") or run_dir / "00_RFC.md")
+    snapshot = evidence.run_snapshot_path(run_dir, run.get("rfc_snapshot_path"))
     try:
-        if not snapshot.is_file():
+        if snapshot is None or not snapshot.is_file():
             return None
         with snapshot.open("rb") as handle:
             data = handle.read(evidence.ARTIFACT_MAX_BYTES + 1)
@@ -1462,15 +1517,31 @@ def _read_run_rfc_snapshot(run: Mapping[str, Any], run_dir: Path) -> str | None:
         return None
 
 
-def _read_run_plan(run: Mapping[str, Any]) -> PlanDAG | None:
+def _read_run_plan(run: Mapping[str, Any], repo: Path | None = None) -> PlanDAG | None:
     plan_path = run.get("plan_path")
-    if not plan_path:
+    raw_repo = repo if repo is not None else run.get("repo_path")
+    if not plan_path or not raw_repo:
         return None
     try:
-        path = Path(plan_path)
-        if not path.is_file():
+        repo_root = Path(raw_repo).resolve()
+        raw = Path(plan_path)
+        if not raw.is_absolute() and any(part == ".." for part in raw.parts):
             return None
-        with path.open("rb") as handle:
+        candidate = raw if raw.is_absolute() else (repo_root / raw)
+        if candidate.is_symlink():
+            return None
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(repo_root) or not resolved.is_file():
+            return None
+        rel = resolved.relative_to(repo_root)
+        step = repo_root
+        for part in rel.parts:
+            step = step / part
+            if step.is_symlink() or os.path.normcase(str(step.resolve())) != os.path.normcase(str(step)):
+                return None
+        if candidate.is_relative_to(repo_root) and os.path.normcase(str(resolved)) != os.path.normcase(str(candidate)):
+            return None
+        with resolved.open("rb") as handle:
             data = handle.read(_RUN_PLAN_MAX_BYTES + 1)
         if len(data) > _RUN_PLAN_MAX_BYTES:
             return None
@@ -1531,6 +1602,7 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
         self.config_lock = threading.Lock()
         self._launch_lock = threading.Lock()
         self._lifecycle_lock = threading.Lock()
+        self._shown_lineup_corrections: dict[Path, set[tuple[int, int, tuple[tuple[str, str, str, str, str], ...]]]] = {}
         self._serving = False
         super().__init__(address, _CanvasRequestHandler)
 
@@ -1563,10 +1635,16 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
 class _CanvasRequestHandler(BaseHTTPRequestHandler):
     server: _CanvasHTTPServer
 
+    def _bound_host(self) -> str:
+        configured = str(getattr(self.server, "bound_host", "")).strip()
+        if configured and configured not in {"0.0.0.0", "::"}:
+            return configured
+        return str(self.server.server_address[0])
+
     def _send_cors_headers(self) -> None:
-        # Never a wildcard: only loopback origins may read responses or pass a preflight.
+        # Never a wildcard: only loopback origins (or the explicitly bound host) may read responses or pass a preflight.
         origin = self.headers.get("Origin")
-        if not _allowed_origin(origin):
+        if not _allowed_origin(origin, self._bound_host()):
             return
         self.send_header("Access-Control-Allow-Origin", origin)
         self.send_header("Vary", "Origin")
@@ -1584,15 +1662,26 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return False
         if _is_loopback_hostname(hostname):
             return True
-        bound = str(self.server.server_address[0]).lower()
-        return hostname is not None and bound not in {"", "0.0.0.0", "::"} and hostname.lower() == bound
+        if hostname is None:
+            return False
+        normalized_host = hostname.lower().rstrip(".")
+        allowed_bounds = {
+            str(self.server.server_address[0]).strip().strip("[]").lower().rstrip("."),
+            str(getattr(self.server, "bound_host", "")).strip().strip("[]").lower().rstrip("."),
+        } - {"", "0.0.0.0", "::"}
+        return normalized_host in allowed_bounds
 
     def _forbidden_reason(self) -> str | None:
         if not self._host_allowed():
             return "Host header is not a loopback address"
         origin = self.headers.get("Origin")
-        if self.command in {"POST", "PUT", "DELETE", "OPTIONS"} and origin is not None and not _allowed_origin(origin):
-            return "Cross-origin requests are not allowed"
+        bound_host = self._bound_host()
+        if self.command in {"POST", "PUT", "DELETE", "OPTIONS"}:
+            if origin is not None and not _allowed_origin(origin, bound_host):
+                return "Cross-origin requests are not allowed"
+            sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if sec_fetch_site == "cross-site" and not (origin and _allowed_origin(origin, bound_host)):
+                return "Cross-origin requests are not allowed"
         return None
 
     def _send_bytes(
@@ -1631,8 +1720,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _BadRequest("Invalid Content-Length") from exc
         if length < 0:
             raise _BadRequest("Invalid Content-Length")
+        if length > _MAX_JSON_BODY_BYTES:
+            raise _BodyReadError(413, f"JSON request exceeds {_MAX_JSON_BODY_BYTES} bytes")
         if length == 0:
             if optional:
+                if self.headers.get("Content-Type") is not None and self.headers.get_content_type() != "application/json":
+                    raise _UnsupportedMediaType("Content-Type must be application/json")
                 return {}
             raise _BadRequest("A JSON request body is required")
         # Requiring application/json forces a CORS preflight for any browser-originated request.
@@ -1640,11 +1733,22 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _UnsupportedMediaType("Content-Type must be application/json")
 
         body = bytearray()
-        while len(body) < length:
-            chunk = self.rfile.read(min(length - len(body), 64 * 1024))
-            if not chunk:
-                raise _BadRequest("Incomplete JSON request body")
-            body.extend(chunk)
+        previous_timeout = self.connection.gettimeout()
+        deadline = time.monotonic() + _BODY_READ_TIMEOUT_SEC
+        try:
+            while len(body) < length:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError()
+                self.connection.settimeout(min(remaining, previous_timeout) if previous_timeout else remaining)
+                chunk = self.rfile.read1(min(length - len(body), 64 * 1024))
+                if not chunk:
+                    raise _BadRequest("Incomplete JSON request body")
+                body.extend(chunk)
+        except TimeoutError as exc:
+            raise _BodyReadError(408, "Timed out reading JSON request body") from exc
+        finally:
+            self.connection.settimeout(previous_timeout)
         try:
             payload = _load_json(body, parse_float=parse_float)
         except InvalidOperation as exc:
@@ -1681,13 +1785,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             match = pattern.fullmatch(path)
             if match is not None:
                 try:
-                    if handler_name in ("_post_run_finalize", "_post_run_request_changes", "_post_run_rollback",
+                    if handler_name in ("_post_run_control", "_post_run_resolve", "_post_run_finalize",
+                                        "_post_run_request_changes", "_post_run_rollback",
                                         "_post_run_stop_and_replan", "_post_run_confirm_criterion_binding"):
                         # Keep the selected workspace stable throughout the run mutation.
                         with self.server._launch_lock:
                             getattr(self, handler_name)(*match.groups())
                     else:
                         getattr(self, handler_name)(*match.groups())
+                except _BodyReadError as exc:
+                    self.close_connection = True
+                    self._send_json(exc.status, {"error": str(exc)})
                 except _UnsupportedMediaType as exc:
                     self._send_json(415, {"error": str(exc)})
                 except _BadRequest as exc:
@@ -1717,7 +1825,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _get_health(self) -> None:
         with self.server.config_lock:
             loader = self.server.loader
-            config = _config_roles_payload(loader.current, loader.path)
+            config = _config_roles_payload(loader.current, loader.path, self.server.credentials_path)
         self._send_json(
             200,
             {
@@ -1825,7 +1933,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         with self.server.config_lock:
             loader = self.server.loader
             config = loader.current
-            payload = _config_roles_payload(config, loader.path)
+            payload = _config_roles_payload(config, loader.path, self.server.credentials_path)
         self._send_json(
             200,
             {**payload, **self._budget_config_payload(config), "limits": asdict(config.limits)},
@@ -1842,7 +1950,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         payload = self._read_json_body()
         with self.server.config_lock:
             loader = self.server.loader
-            config = loader.current
+            try:
+                config = loader.current
+            except (KeyError, ValueError, TypeError, AttributeError) as exc:
+                raise _BadRequest(f"Invalid configuration ({exc})") from exc
             if role_name not in config.roles:
                 self._send_json(404, {"error": f"Unknown role {role_name!r}"})
                 return
@@ -1879,13 +1990,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     if tomllib.loads(updated_text, parse_float=str) != expected:
                         raise ValueError("The edit did not change exactly the requested role keys")
                     contents = updated_text.encode("utf-8")
-                except (KeyError, ValueError) as exc:
+                except (KeyError, ValueError, TypeError, AttributeError) as exc:
                     raise _BadRequest(f"Cannot edit role {role_name!r} ({exc})") from exc
 
                 _replace_config_file(config_path, contents)
                 if loader.path != config_path:
                     loader = HotReloadConfig(config_path)
-                role = loader.reload(force=True).roles[role_name]
+                try:
+                    role = loader.reload(force=True).roles[role_name]
+                except (KeyError, ValueError, TypeError, AttributeError) as exc:
+                    raise _BadRequest(f"Cannot reload role {role_name!r} ({exc})") from exc
             except OSError as exc:
                 self._send_json(500, {"error": f"Cannot save the role configuration ({exc})"})
                 return
@@ -2116,7 +2230,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_attention_dismissed(self) -> None:
         path = _dismissed_alerts_path(self.server.credentials_path)
-        self._send_json(200, {"fingerprints": _read_dismissed_alerts(path)})
+        with _DISMISSED_ALERTS_LOCK:
+            fingerprints = _read_dismissed_alerts(path)
+        self._send_json(200, {"fingerprints": fingerprints})
 
     def _post_attention_dismiss(self) -> None:
         fingerprint = _text_field(self._read_json_body(), "fingerprint")
@@ -2200,7 +2316,30 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_lineup_profiles(self) -> None:
         path = _lineup_profiles_path(self.server.credentials_path)
-        self._send_json(200, _correct_lineup_store(path, self._catalog_models()))
+        result = _correct_lineup_store(path, self._catalog_models(), persist=False)
+        corrections = result["corrections"]
+        if corrections:
+            try:
+                st = path.stat()
+                file_key = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                file_key = (0, 0)
+            sig = (
+                file_key[0],
+                file_key[1],
+                tuple((c["where"], c["role"], c["before"], c["after"], c["reason"]) for c in corrections),
+            )
+            with _LINEUP_PROFILES_LOCK:
+                shown_map = getattr(self.server, "_shown_lineup_corrections", None)
+                if isinstance(shown_map, dict):
+                    seen = shown_map.setdefault(path.resolve(), set())
+                    if sig in seen:
+                        result = {**result, "corrections": []}
+                    elif (self.headers.get("Sec-Fetch-Site") or "").strip().lower() != "cross-site" or _allowed_origin(
+                        self.headers.get("Origin"), self._bound_host()
+                    ):
+                        seen.add(sig)
+        self._send_json(200, result)
 
     def _post_lineup_profile(self) -> None:
         payload = self._read_json_body()
@@ -2222,6 +2361,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except OSError:
             self._send_json(500, {"error": "Lineup profiles could not be saved"})
             return
+        with _LINEUP_PROFILES_LOCK:
+            shown_map = getattr(self.server, "_shown_lineup_corrections", None)
+            if isinstance(shown_map, dict):
+                shown_map.pop(path.resolve(), None)
         self._send_json(200, result)
 
     def _post_lineup_last_used(self) -> None:
@@ -2248,6 +2391,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except OSError:
             self._send_json(500, {"error": "Last-used lineup could not be saved"})
             return
+        with _LINEUP_PROFILES_LOCK:
+            shown_map = getattr(self.server, "_shown_lineup_corrections", None)
+            if isinstance(shown_map, dict):
+                shown_map.pop(path.resolve(), None)
         self._send_json(200, result)
 
     def _delete_lineup_profile(self, profile_id: str) -> None:
@@ -2260,6 +2407,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if result is None:
             self._send_json(404, {"error": f"Unknown lineup profile: {profile_id}"})
             return
+        with _LINEUP_PROFILES_LOCK:
+            shown_map = getattr(self.server, "_shown_lineup_corrections", None)
+            if isinstance(shown_map, dict):
+                shown_map.pop(path.resolve(), None)
         self._send_json(200, result)
 
     def _post_rfc_check(self) -> None:
@@ -2428,7 +2579,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             try:
                 loader = HotReloadConfig(find_config_path(repo, explicit))
                 # Runs live in the workspace's own state DB, so the store and config follow the repo.
-                store = StateStore(repo / loader.current.daemon.db_path)
+                store = StateStore(repo / loader.current.daemon.db_path, workspace=repo)
             except (FileNotFoundError, OSError, sqlite3.Error, ValueError) as exc:
                 raise _BadRequest(f"Workspace state could not be opened: {exc}") from exc
             self.server.repo_path = repo
@@ -2473,7 +2624,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": f"Path not found: {label}"})
             return
         opener = getattr(self.server, "path_opener", None) or _open_local_path
-        opener(target, reveal=reveal)
+        try:
+            opener(target, reveal=reveal)
+        except OSError as exc:
+            self._send_json(500, {"error": f"Could not open path: {exc}"})
+            return
         self._send_json(200, {"ok": True, "path": str(target), "reveal": reveal})
 
     def _post_workspace_init_git(self) -> None:
@@ -2728,7 +2883,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             repo_path = self.server.repo_path
             store = self.server.store
         workspace = str(repo_path.resolve())
-        cursors = _read_briefing_cursors(_briefing_cursors_path(self.server.credentials_path))
+        with _BRIEFING_CURSORS_LOCK:
+            cursors = _read_briefing_cursors(_briefing_cursors_path(self.server.credentials_path))
         self._send_json(200, derive_briefing(store, cursors.get(workspace)))
 
     def _post_briefing_seen(self) -> None:
@@ -2756,18 +2912,19 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
         cursor_path = _briefing_cursors_path(self.server.credentials_path)
         workspace = str(repo_path.resolve())
-        prev_ws = _read_briefing_cursors(cursor_path).get(workspace)
-        after_id = prev_ws["event_id"] if prev_ws else 0
-        tail_events = store.get_events_after(after_id)
-        newest_id = int(tail_events[-1]["id"]) if tail_events else after_id
         try:
-            entry = _record_briefing_seen(
-                cursor_path,
-                workspace,
-                newest_id,
-                time.time(),
-                run_id=run_id,
-            )
+            with _BRIEFING_CURSORS_LOCK:
+                prev_ws = _read_briefing_cursors(cursor_path).get(workspace)
+                after_id = prev_ws["event_id"] if prev_ws else 0
+                tail_events = store.get_events_after(after_id)
+                newest_id = int(tail_events[-1]["id"]) if tail_events else after_id
+                entry = _record_briefing_seen(
+                    cursor_path,
+                    workspace,
+                    newest_id,
+                    time.time(),
+                    run_id=run_id,
+                )
         except OSError:
             self._send_json(500, {"error": "The reading position could not be saved"})
             return
@@ -2853,10 +3010,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_run_artifact(self, run_id: str, artifact_key: str) -> None:
         store = self.server.store
-        if store.get_run(run_id) is None:
+        run = store.get_run(run_id)
+        if run is None:
             self._send_run_not_found(run_id)
             return
-        run_dir = self.server.repo_path / ".baton" / "runs" / run_id
+        run_dir = Path(run["repo_path"]) / ".baton" / "runs" / run_id
         artifact = evidence.read_artifact(run_dir, store.get_events(run_id, limit=-1), artifact_key)
         if artifact is None:
             self._send_json(404, {"error": f"Run {run_id!r} recorded no artifact {artifact_key!r}"})
@@ -2865,10 +3023,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_run_panel_trace(self, run_id: str) -> None:
         store = self.server.store
-        if store.get_run(run_id) is None:
+        run = store.get_run(run_id)
+        if run is None:
             self._send_run_not_found(run_id)
             return
-        run_dir = self.server.repo_path / ".baton" / "runs" / run_id
+        run_dir = Path(run["repo_path"]) / ".baton" / "runs" / run_id
         self._send_json(
             200,
             {"run_id": run_id, **evidence.read_panel_trace(run_dir, store.get_events(run_id, limit=-1))},
@@ -2879,9 +3038,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if run is None:
             self._send_run_not_found(run_id)
             return
-        run_dir = self.server.repo_path / ".baton" / "runs" / run_id
-        snapshot_path = run.get("rfc_snapshot_path") or run_dir / "00_RFC.md"
-        self._send_json(200, {"run_id": run_id, "rfc": evidence.read_rfc_snapshot(snapshot_path)})
+        run_dir = Path(run["repo_path"]) / ".baton" / "runs" / run_id
+        self._send_json(200, {"run_id": run_id, "rfc": evidence.read_rfc_snapshot(run, run_dir)})
 
     def _get_run_evidence(self, run_id: str) -> None:
         store = self.server.store
@@ -2889,10 +3047,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if run is None:
             self._send_run_not_found(run_id)
             return
-        run_dir = self.server.repo_path / ".baton" / "runs" / run_id
+        run_dir = Path(run["repo_path"]) / ".baton" / "runs" / run_id
         rfc_text = _read_run_rfc_snapshot(run, run_dir)
         events = store.get_events(run_id, limit=-1)
-        plan = _read_run_plan(run)
+        plan = _read_run_plan(run, self.server.repo_path)
         plan_bindings: list[CriterionBinding] = []
         if plan and plan.criterion_bindings:
             allowed = (
@@ -2928,7 +3086,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _BadRequest("The criterion index and text must match the run's RFC snapshot")
 
         allowed = set(extract_verification_commands(rfc_text))
-        plan = _read_run_plan(run)
+        plan = _read_run_plan(run, self.server.repo_path)
         proposal = None
         if plan is not None:
             for milestone in plan.milestones:
@@ -2955,18 +3113,27 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if value not in {"0", "1"}:
                 raise _BadRequest(f"{name} must be 0 or 1")
         try:
+            with self.server.config_lock:
+                store, config = self.server.store, self.server.loader.current
             bundle = case_export.export_sanitized_case(
-                self.server.store,
+                store,
                 run_id,
                 title=query.get("title", [None])[0],
                 include_review_summaries=include_reviews == "1",
                 anonymize_run_id=anonymize == "1",
+                credentials_path=self.server.credentials_path,
+                config=config,
             )
         except LookupError:
             self._send_json(404, {"error": "Run not found"})
             return
         except ValueError as exc:
             raise _BadRequest(str(exc)) from exc
+        report = bundle["redaction_report"]
+        if report["clean"] is not True:
+            self._send_json(422, {"error": "Case export blocked by the redaction audit",
+                                  "code": "REDACTION_FAILED", "redaction_report": report})
+            return
         self._send_json(200, bundle)
 
     def _write_sse(self, event: str, payload: Mapping[str, Any]) -> None:
@@ -3056,11 +3223,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         server = self.server
         spawner = server.daemon_spawner or _spawn_detached_daemon
         try:
-            pid = spawner(server.repo_path, server.loader.path, run_id)
+            with server.store.daemon_launch(run_id, failure_status):
+                pid = spawner(server.repo_path, server.loader.path, run_id)
         except OSError as exc:
             message = f"Detached daemon failed to start ({exc})"
-            server.store.update_run_status(run_id, failure_status, summary=message)
-            server.store.log_event(run_id, "daemon_spawn_failed", message=message)
             self._send_json(500, {"run_id": run_id, "error": message})
             return None
         return pid
@@ -3374,11 +3540,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if action == "resume" and run["status"] == RunStatus.PAUSED.value:
             # A resume right after a pause arrives while the old executor is still leaving.
             self._await_executor_exit(run_id)
-        if action == "resume" and run["start_sha"]:
-            self._validate_run_branch(run)
+        if action == "resume":
+            if run["start_sha"]:
+                self._validate_run_branch(run)
             store.resume_run(run_id)
         else:
-            store.update_run_status(run_id, status)
+            store.pause_run(run_id)
         store.log_event(run_id, kind, actor="human", message=f"Run {action} requested from the canvas")
         response: dict[str, str | int] = {"run_id": run_id, "status": status.value}
         if action == "resume":
@@ -3423,7 +3590,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._await_executor_exit(run_id)
             if store.has_run_executor(run_id):
                 raise ActiveRunError(f"Run {run_id} still has an executor")
-        store.record_human_decision(run_id, decision, note, task_id=task_id if guided else None)
+        try:
+            store.record_human_decision(run_id, decision, note, task_id=task_id if guided else None)
+        except ValueError as exc:
+            self._send_json(409, {"error": str(exc), "code": "RUN_STATE_CONFLICT"})
+            return
         pid = None
         if decision == "approve":
             pid = self._spawn_run_daemon(run_id, RunStatus.PAUSED)
@@ -3449,15 +3620,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         provider = model = None
         cost = 0.0
         changed: list[str] = []
-        # The mechanical gate runs before AI review, so reaching review means the gate passed.
-        test_status = "not_run" if spec.get("verify_cmd") else "not_configured"
+        verify_cmd = spec.get("verify_cmd")
+        test_status = "not_run" if verify_cmd else "not_configured"
         for event in store.get_events(run_id, task_id=task_id, limit=-1):
-            if spec.get("verify_cmd"):
-                if event["kind"] == "mechanical_gate_caught":
-                    test_status = "failed"
-                elif event["kind"] in ("task_review_passed", "task_review_rejected", "task_passed"):
-                    test_status = "passed"
             payload = _json_object(event.get("payload_json"))
+            if verify_cmd and event["kind"] == "mechanical_gate_caught" and payload.get("command", verify_cmd) == verify_cmd:
+                test_status = "failed"
+            elif (event["kind"] == "gate_receipt" and payload.get("scope") == "task"
+                  and payload.get("target_id") == task_id and verify_cmd and payload.get("command") == verify_cmd
+                  and type(payload.get("exit_code")) is int):
+                test_status = "passed" if payload["exit_code"] == 0 else "failed"
             if isinstance(payload.get("provider"), str):
                 provider = payload["provider"]
             if isinstance(payload.get("model"), str):
@@ -3470,20 +3642,21 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         lang = parse_qs(urlsplit(self.path).query).get("lang", ["en"])[0]
         verdict = review.get("verdict")
         verdict = verdict if isinstance(verdict, str) else None
+        errors = str(task.get("last_error") or "").strip().splitlines()
         if lang == "zh":
             phrase = _TASK_STATUS_PHRASES_ZH.get(task["status"], f"当前状态：{task['status']}")
             summary = f"「{task['title']}」{phrase}。"
             if verdict:
                 verdict_label = _TASK_VERDICT_PHRASES_ZH.get(verdict, verdict)
                 summary += f" 评审结论：{verdict_label}。"
-            if task["status"] == "FAILED" and task.get("last_error"):
-                summary += f" 最近错误：{str(task['last_error']).strip().splitlines()[0]}"
+            if task["status"] == "FAILED" and errors:
+                summary += f" 最近错误：{errors[0]}"
         else:
             summary = f"“{task['title']}” {_TASK_STATUS_PHRASES.get(task['status'], 'is ' + task['status'].lower())}."
             if verdict:
                 summary += f" Reviewer verdict: {verdict}."
-            if task["status"] == "FAILED" and task.get("last_error"):
-                summary += f" Last error: {str(task['last_error']).strip().splitlines()[0]}"
+            if task["status"] == "FAILED" and errors:
+                summary += f" Last error: {errors[0]}"
         self._send_json(
             200,
             {
@@ -3509,7 +3682,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if not run["start_sha"]:
             return
         try:
-            actual = resolve_ref_sha(self.server.repo_path, OrchestrationEngine.run_branch(run["id"]))
+            actual = resolve_ref_sha(self.server.repo_path, f"refs/heads/{OrchestrationEngine.run_branch(run['id'])}")
             if run["result_sha"] and actual != resolve_ref_sha(self.server.repo_path, run["result_sha"]):
                 raise _LineageError("RUN_STALE", "Run branch no longer matches its recorded result")
         except GitError as exc:
@@ -3538,7 +3711,29 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._lineage_chain(run)
         if not run["result_sha"]:
             raise _LineageError("RUN_STALE", "A revision requires a recorded result commit")
-        source = Path(run["rfc_snapshot_path"] or run["rfc_path"])
+        repo_root = repo.resolve()
+        try:
+            run_dir = run_directory(repo_root, run_id)
+        except ValueError as exc:
+            raise _BadRequest(str(exc)) from exc
+        if run.get("rfc_snapshot_path"):
+            source = evidence.run_snapshot_path(run_dir, run["rfc_snapshot_path"])
+            if source is None or source.is_symlink() or not source.is_file():
+                raise _BadRequest("Run RFC snapshot path must be a regular file inside the run directory")
+        else:
+            raw_rfc = run.get("rfc_path")
+            if not isinstance(raw_rfc, str) or not raw_rfc.strip():
+                raise _BadRequest("Run has no valid RFC path")
+            candidate_rfc = Path(raw_rfc) if Path(raw_rfc).is_absolute() else (repo_root / raw_rfc)
+            if candidate_rfc.is_symlink():
+                raise _BadRequest("Run RFC path cannot be a symlink")
+            source = candidate_rfc.resolve()
+            if (
+                os.path.normcase(str(source)) != os.path.normcase(str(candidate_rfc.absolute()))
+                or not source.is_relative_to(repo_root)
+                or not source.is_file()
+            ):
+                raise _BadRequest("Run RFC path must be a regular file inside the repository")
         try:
             original = source.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
@@ -3615,7 +3810,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, {
             "ok": True, "run_id": run_id, "action": "revise", "status": "SUPERSEDED",
             "backup_tag": None, "base_branch": run["base_ref"],
-            "base_head": resolve_ref_sha(repo, run["base_ref"]), "revisions_path": str(revisions),
+            "base_head": resolve_ref_sha(repo, f"refs/heads/{run['base_ref']}"), "revisions_path": str(revisions),
             "revision_run_id": child, "revision_status": store.get_run(child)["status"], "daemon_pid": pid,
         })
 
@@ -3745,8 +3940,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 if run["status"] == RunStatus.COMPLETED.value:
                     self._send_json(409, {"error": "Completed runs cannot be sent back with revise; use rollback instead"})
                     return
-                revisions = repo / ".baton" / "runs" / run_id / "revisions.md"
-                revisions.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    run_dir = run_directory(repo, run_id)
+                except ValueError as exc:
+                    raise _BadRequest(str(exc)) from exc
+                revisions = run_dir / "revisions.md"
+                if revisions.is_symlink() or os.path.normcase(str(revisions.resolve())) != os.path.normcase(str(revisions)):
+                    raise _BadRequest("Revisions file cannot be a symlink")
+                run_dir.mkdir(parents=True, exist_ok=True)
+                if revisions.is_symlink() or os.path.normcase(str(revisions.resolve())) != os.path.normcase(str(revisions)):
+                    raise _BadRequest("Revisions file cannot be a symlink")
                 stamp = time.strftime("%Y-%m-%d %H:%M:%S")
                 with revisions.open("a", encoding="utf-8") as handle:
                     handle.write(f"## Revision request {stamp}\n\n{note.strip()}\n\n")
@@ -3763,25 +3966,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     return
                 backup_tag = create_backup_tag(repo, run_id, base_branch)
                 # The run-start tag may predate later base commits; rollback must return here instead.
-                pre_merge_head = _git_stdout(repo, "rev-parse", base_branch).strip()
-                # merge_branch_into needs a worktree on the base branch, which git refuses
-                # while the main checkout holds it; park the checkout on a detached HEAD meanwhile.
-                current = _git(repo, "symbolic-ref", "-q", "--short", "HEAD")
-                on_base = current is not None and current.returncode == 0 and current.stdout.strip() == base_branch
+                pre_merge_head = resolve_ref_sha(repo, f"refs/heads/{base_branch}")
                 worktree_root = Path(daemon_cfg.worktree_root)
                 if not worktree_root.is_absolute():
                     worktree_root = repo / worktree_root
-                if on_base:
-                    _git_stdout(repo, "checkout", "-q", "--detach")
-                try:
-                    merge_branch_into(
-                        repo, dev_branch, base_branch,
-                        f"VibeBaton run {run_id}: merge {dev_branch} into {base_branch}", worktree_root,
-                    )
-                finally:
-                    if on_base:
-                        _git_stdout(repo, "checkout", "-q", base_branch)
-                merged_commit = _git_stdout(repo, "rev-parse", base_branch).strip()
+                source_head = resolve_ref_sha(repo, f"refs/heads/{dev_branch}")
+                merged_commit = squash_in_isolated_worktree(
+                    repo, pre_merge_head, source_head, worktree_root,
+                    f"VibeBaton run {run_id}: merge {dev_branch} into {base_branch}",
+                )
+                _move_base_ref(repo, base_branch, pre_merge_head, merged_commit, verify_run=(dev_branch, source_head))
                 changed = _git_stdout(repo, "diff", "--name-only", pre_merge_head, merged_commit).splitlines()
                 extra.update(merged_commit=merged_commit, changed_files=changed)
                 status = RunStatus.COMPLETED
@@ -3804,10 +3998,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     self._send_json(409, {"error": "Run has no approved final-gate merge to roll back"})
                     return
                 approved = _json_object(gate_events[-1]["payload_json"])
+                base_branch = approved.get("base_branch")
+                if not isinstance(base_branch, str) or not base_branch:
+                    self._send_json(409, {"error": "Approval did not record a base branch"})
+                    return
                 merged_commit = approved.get("merged_commit")
                 pre_merge_head = approved.get("pre_merge_head")
-                head = _git(repo, "rev-parse", base_branch)
-                base_head = head.stdout.strip() if head is not None and head.returncode == 0 else None
+                base_head = resolve_ref_sha(repo, f"refs/heads/{base_branch}")
                 if not merged_commit or base_head != merged_commit:
                     self._send_json(
                         409,
@@ -3822,7 +4019,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 # run-start tag, which would also drop commits that landed on the base during the run.
                 # A no-op merge left merged_commit == pre_merge_head, so there is nothing to reset.
                 if merged_commit != pre_merge_head:
-                    reset_branch_to(repo, base_branch, pre_merge_head)
+                    _move_base_ref(repo, base_branch, merged_commit, pre_merge_head)
                 extra["restored_to"] = pre_merge_head
                 status = RunStatus.PAUSED
                 store.update_run_status(run_id, status)
@@ -3832,7 +4029,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except GitError as exc:
             self._send_json(409, {"error": str(exc)})
             return
-        head = _git(repo, "rev-parse", base_branch)
+        head = _git(repo, "rev-parse", "--verify", f"refs/heads/{base_branch}")
         self._set_session_stage(run_id, "signoff" if action != "revise" else "blueprint")
         self._send_json(
             200,
@@ -4029,13 +4226,14 @@ def create_server(
     """Bind a server for the repository and initialize its shared context."""
     repo_path = repo_path.resolve()
     loader = HotReloadConfig(find_config_path(repo_path, config_path))
-    store = StateStore(repo_path / loader.current.daemon.db_path)
+    store = StateStore(repo_path / loader.current.daemon.db_path, workspace=repo_path)
     if static_dir is None:
         static_dir = Path(__file__).resolve().parents[2] / "web" / "dist"
     static_dir = static_dir.resolve()
     local_credentials_path = credentials.default_credentials_path(credentials_path).resolve()
 
     server = _CanvasHTTPServer((host, port))
+    server.bound_host = host
     server.repo_path = repo_path
     server.explicit_config_path = config_path.resolve() if config_path is not None else None
     server.loader = loader
@@ -4070,7 +4268,17 @@ class VibeBatonWebServer:
             repo_path, host, port, static_dir, config_path, daemon_spawner,
             credentials_path=credentials_path, provider_probe=provider_probe,
         )
-        self.url = f"http://{host}:{self.server.server_address[1]}"
+        raw_host = host.strip()
+        unbracketed = raw_host[1:-1] if raw_host.startswith("[") and raw_host.endswith("]") else raw_host
+        if unbracketed in ("0.0.0.0", ""):
+            url_host = "127.0.0.1"
+        elif unbracketed == "::":
+            url_host = "[::1]"
+        elif ":" in unbracketed:
+            url_host = f"[{unbracketed}]"
+        else:
+            url_host = unbracketed
+        self.url = f"http://{url_host}:{self.server.server_address[1]}"
 
     def serve_forever(self) -> None:
         cache = _model_catalog_cache_path(self.server.credentials_path)

@@ -53,6 +53,19 @@ class TestCliMcpExecutorWait(unittest.TestCase):
         self.assertEqual(self.seen, [False])
         self.assertEqual(self._status(), "RUNNING")
 
+    def test_failed_daemon_launch_does_not_leave_an_unowned_running_or_pending_run(self) -> None:
+        self.store.release_run_execution(self.run_id, self.token)
+        self.store.pause_run(self.run_id)
+        with patch.object(mcp_server, "_spawn_detached_daemon", side_effect=OSError("fixture launch error")):
+            with self.assertRaises(OSError):
+                self.mcp.dispatch_tool("baton_control", {"run_id": self.run_id, "action": "resume"})
+            self.assertEqual(self._status(), "PAUSED")
+            with self.assertRaises(OSError):
+                self.mcp.dispatch_tool("baton_start", {"rfc_path": "00_RFC.md"})
+        latest = self.store.get_latest_run()
+        self.assertEqual(latest["status"], "FAILED")
+        self.assertEqual(self.store.get_events(latest["id"])[-1]["kind"], "daemon_spawn_failed")
+
     def test_mcp_approval_waits_for_the_executor_that_asked_to_leave(self) -> None:
         self.store.update_run_status(self.run_id, RunStatus.WAITING_HUMAN, human_prompt="Decide")
         self._release_later()
@@ -85,6 +98,33 @@ class TestCliMcpExecutorWait(unittest.TestCase):
                 self._cli_resolve()
             self.assertEqual(self._status(), "WAITING_HUMAN")
         self.assertEqual(self.seen, [])
+
+    def test_unknown_run_controls_do_not_claim_success_or_spawn(self) -> None:
+        cases = (("baton_control", {"action": "pause"}), ("baton_control", {"action": "resume"}),
+                 ("baton_resolve", {"decision": "approve"}))
+        with patch.object(mcp_server, "_spawn_detached_daemon", side_effect=self._spawn):
+            for name, args in cases:
+                with self.subTest(args=args), self.assertRaisesRegex(ValueError, "not found"):
+                    self.mcp.dispatch_tool(name, {"run_id": "missing", **args})
+        self.assertEqual(self.seen, [])
+
+    def test_other_project_run_in_shared_store_cannot_be_controlled(self) -> None:
+        other = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        foreign = self.store.create_run(other, other / "input.md")
+        with self.assertRaisesRegex(ValueError, "not found"):
+            self.mcp.dispatch_tool("baton_control", {"action": "pause", "run_id": foreign})
+        self.assertEqual(self.store.get_run(foreign)["status"], "PENDING")
+
+    def test_mcp_prebuilt_plan_is_resolved_in_the_selected_repo(self) -> None:
+        self.store.release_run_execution(self.run_id, self.token)
+        plan = self.repo / "scope-plan.json"
+        plan.write_text("{}", encoding="utf-8")
+        with patch.object(mcp_server, "_spawn_detached_daemon", side_effect=self._spawn):
+            result = self.mcp.dispatch_tool("baton_start", {"rfc_path": "00_RFC.md", "plan_path": plan.name})
+            self.assertEqual(Path(self.store.get_run(result["run_id"])["plan_path"]), plan)
+            with self.assertRaisesRegex(ValueError, "Plan file missing"):
+                self.mcp.dispatch_tool("baton_start", {"rfc_path": "00_RFC.md", "plan_path": "missing-plan.json"})
+        self.assertEqual(len(self.seen), 1)
 
 
 if __name__ == "__main__":

@@ -563,9 +563,10 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
     resetGuidedSession: () => client.resetGuidedSession(),
   }), [client, apiMode, sessionAttempt]);
   const guidedSession = useGuidedSession(sessionApi);
-  const { session, save: saveSession, flush: flushSession } = guidedSession;
+  const { session, save: rawSaveSession, flush: flushSession } = guidedSession;
   const restoredSession = useRef(false);
   const stopInFlight = useRef(false);
+  const resetInFlight = useRef(false);
   const [confirmingStop, setConfirmingStop] = useState(false);
   const [stopBusy, setStopBusy] = useState(false);
   const [stopPending, setStopPending] = useState(false);
@@ -575,6 +576,10 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
   const [findingCurrent, setFindingCurrent] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
+  const saveSession = useCallback((patch: Parameters<typeof rawSaveSession>[0]) => {
+    if (resetInFlight.current || guidedSession.canSave === false) return;
+    rawSaveSession(patch);
+  }, [rawSaveSession, guidedSession.canSave]);
   const [resetError, setResetError] = useState<string | null>(null);
   const [childBusy, setChildBusy] = useState(false);
   const [setupReport, setSetupReport] = useState<SetupReadinessReport | null>(null);
@@ -836,7 +841,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
     setSelection(next);
     const taskId = next?.kind === 'node' ? taskIdFromNodeId(next.id) : null;
     const saved = session?.open_drawer ?? null;
-    if (viewingOther || !runId || session?.active_run_id !== runId) return;
+    if (viewingOther || !runId || session?.active_run_id !== runId || resetBusy || resetInFlight.current) return;
     if (taskId ? saved?.run_id === runId && saved.task_id === taskId : !saved) return;
     saveSession({ open_drawer: taskId ? { run_id: runId, task_id: taskId } : null });
   }
@@ -921,20 +926,20 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
 
   // Viewing an older run never writes the session: these two effects only follow the current run.
   useEffect(() => {
-    if (viewingOther || !session || !runId || session.active_run_id !== runId || !snapshot || stopBusy || stopPending
-      || stale) return;
+    if (viewingOther || !session || !runId || session.active_run_id !== runId || !snapshot || resetBusy || resetInFlight.current
+      || stopBusy || stopPending || stale) return;
     const desired = decisionOpen && decision ? { run_id: runId, task_id: decision.taskId } : null;
     if (session.open_human_gate?.run_id !== desired?.run_id || session.open_human_gate?.task_id !== desired?.task_id) {
       saveSession({ open_human_gate: desired });
     }
-  }, [viewingOther, session, runId, snapshot, stopBusy, stopPending, stale, decisionOpen, decision?.taskId, saveSession]);
+  }, [viewingOther, session, runId, snapshot, resetBusy, stopBusy, stopPending, stale, decisionOpen, decision?.taskId, saveSession]);
 
   useEffect(() => {
     if (!viewingOther && runId && snapshot && session?.active_run_id === runId && session.active_stage === 'build'
-      && stepFromRun(snapshot.run?.status) === 'signoff' && !stopBusy && !stopPending && !stale) {
+      && stepFromRun(snapshot.run?.status) === 'signoff' && !resetBusy && !resetInFlight.current && !stopBusy && !stopPending && !stale) {
       saveSession({ active_stage: 'signoff' });
     }
-  }, [viewingOther, runId, snapshot, session, stopBusy, stopPending, stale, saveSession]);
+  }, [viewingOther, runId, snapshot, session, resetBusy, stopBusy, stopPending, stale, saveSession]);
 
   // The POST's success context is retained while the authoritative run read catches up.
   useEffect(() => {
@@ -1042,7 +1047,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
   }
 
   async function stopAndReplan(revision?: { prior_rfc: string; requested_changes: string }) {
-    if (!runId || stopInFlight.current || stale || !session) return;
+    if (!runId || stopInFlight.current || resetBusy || resetInFlight.current || stale || !session) return;
     stopInFlight.current = true;
     setConfirmingStop(false);
     setStopBusy(true);
@@ -1095,7 +1100,8 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
   useImperativeHandle(resetActionRef, () => resetSession);
 
   async function resetSession() {
-    if (!session || resetBusy || childBusy || stopBusy || stopPending) return false;
+    if (!session || resetBusy || resetInFlight.current || childBusy || stopBusy || stopPending) return false;
+    resetInFlight.current = true;
     setResetBusy(true);
     setResetError(null);
     try {
@@ -1118,11 +1124,14 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
     } catch (failure) {
       setResetError(localizeGuidedError(failure, locale));
       return false;
-    } finally { setResetBusy(false); }
+    } finally {
+      resetInFlight.current = false;
+      setResetBusy(false);
+    }
   }
 
   async function followCurrentRun() {
-    if (!runId || findingCurrent) return;
+    if (!runId || findingCurrent || resetBusy || resetInFlight.current) return;
     setFindingCurrent(true);
     setStopError(null);
     try {
@@ -1254,7 +1263,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
               activePrimary={primaryTarget === 'setup'}
               api={client}
               apiMode={apiMode}
-              guidedSession={session ? guidedSession : undefined}
+              guidedSession={session && !resetBusy ? guidedSession : undefined}
               onWorkspaceChanged={(info) => {
                 restoredSession.current = false;
                 entryChecked.current = false;
@@ -1268,15 +1277,15 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
               initialRoles={lineup?.roles ?? null}
               initialModelOverrides={lineup?.model_overrides ?? null}
               onReadiness={reportSetup}
-              autoContinue={shownStep === 'setup' && advancing && !setupOpen}
+              autoContinue={shownStep === 'setup' && advancing && !setupOpen && !resetBusy}
               continueLabel={shownStep === 'setup' ? undefined : copy.m3.readiness.done}
               onReady={(ready) => {
                 setSetupOpen(false);
                 // During a run the wizard only fixes the folder and tools; the stage stays with the run.
-                if (runId) return;
+                if (runId || resetBusy || resetInFlight.current) return;
                 setLineup(ready);
                 // A serialized value replaces the previous selection instead of recursively merging role maps.
-                if (session) {
+                if (session && guidedSession.canSave !== false) {
                   saveSession({ active_stage: 'blueprint', workflow: {
                     guided_selected_lineup: JSON.stringify(ready), guided_selected_run_id: session.active_run_id,
                   } });
