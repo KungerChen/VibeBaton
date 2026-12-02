@@ -2027,3 +2027,9 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **修改** `GuidedSetupStep.css`：工具列表改为细线分隔的行；Official/Community 与就绪状态由胶囊改为安静文字，状态前加 6px 圆点（就绪为正文强色，待处理为等待色）；版本号与路径去底色、用等宽；“5/9 ready”计数去胶囊；筛选按钮改为 8px 圆角、选中仅换表面色。`SettingsCentre.css`：设置面板内的分区卡片去框，消除卡套卡。`LineageTimeMachine.css`：修订历史可选项改为接力线上的站点（顶部 2px 线，选中为铜色加表面色），保留按钮语义与键盘焦点环。`GuidedBrainstormStep.css`：示例由等宽网格卡片改为按内容宽度换行的按钮。另把同一行内写法的 15 处 padding/margin/gap 补吸附到 4px 网格。
 - **图标尺寸** 上一轮重建的 `favicon.ico` 只含 4 个尺寸，导致 `test_desktop_app…test_multi_resolution_icons_and_manifest_exist` 与 `test_web_fullstack…test_serves_multi_resolution_favicon` 失败。改为由 SVG 渲染 16/24/32/40/48/64/128/256 八个 PNG 帧重建，两项单测通过。
 - **验证** Vitest 105 文件 1346 项通过；`tsc --noEmit` 通过；生产构建通过。Python 全量（修图标前）1273 项，仅上述 2 项失败、8 项跳过；首次全量另有 2 个 error，重跑消失，属已知偶发项。Providers、签收、蓝图明暗两套主题截图已对比。未提交、未合并、未推送，状态为已自测，待用户验收。
+
+
+<a id="20261202-unslop-commit"></a>
+### [20261202-unslop-commit] Unslop 两轮改动提交到 unslop 分支
+
+- 用户确认后，把[第一轮](#20261202-unslop-studio-pass)与[第二轮](#20261202-unslop-studio-pass-2)改动作为一次提交 `788d5e2` 落在 worktree `D:\Projects\VibeBaton-unslop` 的 `unslop` 分支（基线 `b22eee5`）。未合并到 main，未推送；主工作树的未提交改动未触碰。状态仍为待用户验收。
