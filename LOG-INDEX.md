@@ -126,3 +126,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261202-unslop-studio-pass | 2026-12-02 | 按 Unslop 九遍规则去 AI 味：石墨灰阶与铜色强调、扁平 logo、句首大写与去拟人文案、去循环动画、间距吸附网格、签收页去嵌套 | [LOG.md](LOG.md#20261202-unslop-studio-pass) | 已自测，待用户验收（worktree unslop，未提交）
 20261202-unslop-studio-pass-2 | 2026-12-02 | Unslop 第二轮：Providers 去胶囊与卡套卡、修订历史接力线、示例按钮按内容宽度、ICO 补齐八个尺寸 | [LOG.md](LOG.md#20261202-unslop-studio-pass-2) | 已自测，待用户验收（worktree unslop，未提交）
 20261202-unslop-commit | 2026-12-02 | Unslop 两轮改动提交到 unslop 分支 | [LOG.md](LOG.md#20261202-unslop-commit) | 788d5e2
+20261202-signoff-model-translation | 2026-12-02 | 验收页去掉“具体要求见原始记录”占位，改为模型翻译并按运行缓存，无模型时显示原文 | [LOG.md](LOG.md#20261202-signoff-model-translation) | 见 unslop 分支提交

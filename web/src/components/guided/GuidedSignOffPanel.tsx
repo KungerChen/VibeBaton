@@ -17,6 +17,7 @@ import {
   type RollbackResult,
   type RunLineageFields,
   type RunEvidenceResponse,
+  type RunTranslationsResponse,
 } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { useExpressionStyle } from '../../lib/expressionStyle';
@@ -30,7 +31,7 @@ import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import type { LineageSummaryProps } from './LineageSummary';
 import { LineageTimeMachine, type RfcSide } from './LineageTimeMachine';
 import { SignOffOutcomeCard } from './SignOffOutcomeCard';
-import { isCrossLanguage } from './engineeringText';
+import { isCrossLanguage, needsTranslation } from './engineeringText';
 import { buildSignOffOutcome } from './signOffOutcome';
 import { lineageTargets, rollbackPreview, type LineageRevision, type LineageTargetInput, type TimeMachineTarget } from './lineageTargets';
 
@@ -135,6 +136,7 @@ export interface SignOffRevisionContext {
 /** The host must supersede the run and navigate to Step 2 with this context. */
 export type SignOffRevisionHandler = (context: SignOffRevisionContext) => Promise<{ run_id: string; status: 'SUPERSEDED' }>;
 export type SignOffLineageLoader = (runId: string) => Promise<SignOffLineage>;
+export type TranslationLoader = (runId: string, locale: Locale, texts: string[]) => Promise<RunTranslationsResponse>;
 export type SignOffRollback = (runId: string, mode: RollbackMode) => Promise<RollbackResult>;
 
 function stringField(value: unknown): string | null {
@@ -245,6 +247,8 @@ export interface GuidedSignOffPanelProps {
   onBusyChange?(busy: boolean): void;
   /** Reads the run's evidence table; the matrix of criteria against gate receipts shows only when given. */
   evidenceLoader?: EvidenceLoader;
+  /** Translates task and criterion text the built-in dictionary cannot; without it the originals show. */
+  translationLoader?: TranslationLoader;
   onConfirmBinding?: ConfirmBinding;
   onOpenTask?(taskId: string): void;
   onOpenExpressionStyle?(): void;
@@ -272,6 +276,7 @@ export function useGuidedSignOffView({
   primary = true,
   reportFetcher,
   evidenceLoader,
+  translationLoader,
   onConfirmBinding,
   onOpenTask,
   onOpenExpressionStyle,
@@ -376,7 +381,41 @@ export function useGuidedSignOffView({
   const costDisplay = formatReportedUsd(summary.totalCostUsd, locale);
   const costCoverage = usageCoverage(summary.usage, locale);
   const evidence = evidenceState?.runId === runId ? evidenceState.value ?? undefined : undefined;
-  const signOffOutcome = buildSignOffOutcome({ summary, evidence, runStatus: lineageSummary.status, style: expressionStyle, locale });
+  const [translationState, setTranslationState] = useState<{
+    key: string; status: 'loading' | RunTranslationsResponse['status']; map: ReadonlyMap<string, string>;
+  } | null>(null);
+  const translationKey = runId + '\u0000' + locale;
+  const translations = translationState?.key === translationKey ? translationState.map : undefined;
+  const signOffOutcome = buildSignOffOutcome({
+    summary, evidence, runStatus: lineageSummary.status, style: expressionStyle, locale, translations,
+  });
+  const untranslated = [...new Set([
+    ...signOffOutcome.untranslated,
+    ...(evidence?.criteria ?? []).map(criterion => criterion.text.trim())
+      .filter(text => needsTranslation(text, locale) && !translations?.has(text)),
+  ])];
+  const untranslatedKey = untranslated.join('\u0000');
+  const requestedTranslations = useRef(new Set<string>());
+  useEffect(() => {
+    if (!translationLoader || !untranslated.length) return;
+    const request = translationKey + '\u0001' + untranslatedKey;
+    if (requestedTranslations.current.has(request)) return;
+    requestedTranslations.current.add(request);
+    const key = translationKey;
+    setTranslationState(previous => ({ key, status: 'loading', map: previous?.key === key ? previous.map : new Map() }));
+    translationLoader(runId, locale, untranslated).then(
+      result => setTranslationState(previous => ({
+        key, status: result.status,
+        map: new Map([...(previous?.key === key ? previous.map : []), ...Object.entries(result.translations)]),
+      })),
+      () => setTranslationState(previous => ({ key, status: 'failed', map: previous?.key === key ? previous.map : new Map() })),
+    );
+    // `untranslatedKey` stands for the list; a new list for the same run asks only for the new texts.
+  }, [translationLoader, translationKey, untranslatedKey]);
+  const translationStatus = translationState?.key === translationKey ? translationState.status : null;
+  const translationNote = !untranslated.length ? null
+    : translationStatus === 'loading' ? m3.signOff.outcome.translating(untranslated.length)
+      : translationLoader ? m3.signOff.outcome.translationUnavailable : null;
   const evidenceStatus = evidence?.rfc_available ? 'ready' : !evidenceLoader || evidenceState?.runId === runId ? 'unavailable' : 'loading';
   const tasks = summary.deliverables ?? [];
   const localizedItems = new Map([...signOffOutcome.completed, ...signOffOutcome.incomplete].map(item => [item.key, item]));
@@ -659,6 +698,7 @@ export function useGuidedSignOffView({
 
       <LineageTimeMachine locale={locale} summary={lineageSummary} targets={targets}
         outcomeCard={<SignOffOutcomeCard key={runId} outcome={signOffOutcome} evidenceStatus={evidenceStatus}
+          translationNote={translationNote}
           structure={expressionStyle.structure} locale={locale} onOpenPreferences={onOpenExpressionStyle} />}
         selectedKey={selected?.key ?? null} onSelect={selectTimeMachineTarget}
         preview={preview} rfc={rfc} busy={busy} canConfirm={canConfirm}
@@ -693,6 +733,7 @@ export function useGuidedSignOffView({
         </div>
 
         {evidenceLoader ? <EvidenceMatrix runId={runId} runStatus={runStatus} locale={locale} loader={evidenceLoader}
+          translations={translations}
           key={runId} onEvidenceLoaded={handleEvidenceLoaded} onEvidenceError={handleEvidenceError} onOpenTask={onOpenTask}
           onConfirmBinding={isStale || busy ? undefined : onConfirmBinding} canRevise={canRevise}
           onRequestChanges={(rows) => {

@@ -850,6 +850,8 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
   const lineageLoader = useCallback((id: string) => loadSignOffLineage(client, id), [client]);
   const evidenceLoader = useMemo(() => typeof client.getRunEvidence === 'function'
     ? (id: string) => client.getRunEvidence(id) : undefined, [client]);
+  const translationLoader = useMemo(() => typeof client.translateRunTexts === 'function'
+    ? (id: string, lang: Locale, texts: string[]) => client.translateRunTexts(id, lang, texts) : undefined, [client]);
   const panelTraceLoader = useMemo(() => typeof client.getRunPanelTrace === 'function'
     ? (id: string) => client.getRunPanelTrace(id) : undefined, [client]);
   const panelNodeSelected = Boolean(selectedNode && isPanelNodeId(selectedNode.id));
@@ -1559,6 +1561,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                 }}
                 reportFetcher={typeof client.getRunReport === 'function' ? (id, lang) => client.getRunReport(id, lang) : undefined}
                 evidenceLoader={evidenceLoader}
+                translationLoader={translationLoader}
                 onOpenExpressionStyle={onOpenExpressionStyle}
                 onConfirmBinding={(body) => client.confirmCriterionBinding(shownRunId, body).then(() => {})}
                 onOpenTask={(taskId) => setSignOffTask({ runId: shownRunId, taskId })}

@@ -1,7 +1,7 @@
 import type { EvidenceCriterion, RunEvidenceResponse } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import type { ExpressionStyle } from '../../lib/expressionStyle';
-import { engineeringText } from './engineeringText';
+import { engineeringText, needsTranslation, type Translations } from './engineeringText';
 import type { SignOffSummary } from './GuidedSignOffPanel';
 
 type OutcomeCopy = (typeof MESSAGES)[Locale]['guided']['m3']['signOff']['outcome'];
@@ -21,6 +21,8 @@ export interface SignOffOutcome {
   changedCount: number;
   completed: OutcomeItem[];
   incomplete: OutcomeItem[];
+  /** Original texts that still read in the other language and have no model translation yet. */
+  untranslated: string[];
 }
 
 export function isCompletedTask(status: unknown): boolean {
@@ -61,11 +63,26 @@ function criterionReason(criterion: EvidenceCriterion, copy: OutcomeCopy): strin
   return copy.unlinked;
 }
 
-function criterionTitle(criterion: EvidenceCriterion, technical: boolean, copy: OutcomeCopy, locale: Locale): string {
+function criterionTitle(criterion: EvidenceCriterion, technical: boolean, copy: OutcomeCopy, locale: Locale,
+  localize: (text: string) => string): string {
   const commands = new Set([...criterion.receipts.map(receipt => receipt.command), ...(criterion.binding?.gate_commands ?? [])]);
-  let prose = criterion.text.replace(/`([^`]+)`/g, (_, text: string) => commands.has(text) ? copy.automatedCheck : text);
-  for (const file of criterion.files) prose = prose.replace('（' + file + '）', '').replace(' (' + file + ')', '');
-  const title = engineeringText(plainText(prose), locale, 'criterion', criterion.files);
+  const clean = (text: string, swapCommands: boolean) => {
+    let prose = text.replace(/`([^`]+)`/g, (_, item: string) => swapCommands && commands.has(item) ? copy.automatedCheck : item);
+    for (const file of criterion.files) prose = prose.replace('（' + file + '）', '').replace(' (' + file + ')', '');
+    prose = plainText(prose);
+    // A swapped-in check name keeps the space the English command had; Chinese runs without one.
+    return locale === 'zh' ? prose.replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, '') : prose;
+  };
+  // The built-in dictionary reads the criterion with its commands already named as checks.
+  const swapped = clean(criterion.text, true);
+  let title: string;
+  if (!needsTranslation(swapped, locale)) title = engineeringText(swapped, locale);
+  else {
+    // Otherwise translate the whole criterion, the same text the evidence table shows, and name the
+    // commands only once it is translated; an untranslated original stays whole.
+    const localized = localize(criterion.text);
+    title = clean(localized, localized !== criterion.text.trim());
+  }
   return technical ? '#' + criterion.index + ' ' + title : title;
 }
 
@@ -83,14 +100,20 @@ function runProgress(status: string, copy: OutcomeCopy): string {
   }
 }
 
-export function buildSignOffOutcome({ summary, evidence, runStatus, style, locale }: {
+export function buildSignOffOutcome({ summary, evidence, runStatus, style, locale, translations }: {
   summary: SignOffSummary;
   evidence?: RunEvidenceResponse;
   runStatus: string;
   style: ExpressionStyle;
   locale: Locale;
+  translations?: Translations;
 }): SignOffOutcome {
   const copy = MESSAGES[locale].guided.m3.signOff.outcome;
+  const untranslated = new Set<string>();
+  const localize = (text: string) => {
+    if (needsTranslation(text, locale) && !translations?.has(text.trim())) untranslated.add(text.trim());
+    return engineeringText(text, locale, translations);
+  };
   const technical = style.clarity === 'technical';
   const filesByTask = new Map<string, string[]>();
   const commandsByTask = new Map<string, Set<string>>();
@@ -127,12 +150,12 @@ export function buildSignOffOutcome({ summary, evidence, runStatus, style, local
     const note = evidence?.task_summaries?.[task.id] || task.summary;
     const files = filesByTask.get(task.id) ?? [];
     const prose = plainText(title);
-    const localized = title === task.id || !prose ? copy.untitled : engineeringText(prose, locale, 'task', files, task.role);
+    const localized = title === task.id || !prose ? copy.untitled : localize(prose);
     const item: OutcomeItem = {
       key: 'task-' + task.id,
       title: technical && locale === 'en' && !/\p{Script=Han}/u.test(task.id)
         ? '[' + task.id + '] ' + localized : localized,
-      summary: note && engineeringText(plainText(note), locale, 'note', files, task.role),
+      summary: note && localize(plainText(note)),
       reason: done ? undefined : taskReason(task.status, copy),
       files: visibleFiles(files),
       commands: [...(commandsByTask.get(task.id) ?? [])],
@@ -148,7 +171,7 @@ export function buildSignOffOutcome({ summary, evidence, runStatus, style, local
     ])] : [];
     const item: OutcomeItem = {
       key: 'criterion-' + criterion.index + '-' + criterion.text,
-      title: criterionTitle(criterion, technical, copy, locale),
+      title: criterionTitle(criterion, technical, copy, locale, localize),
       reason,
       files: visibleFiles(criterion.files),
       commands,
@@ -164,5 +187,6 @@ export function buildSignOffOutcome({ summary, evidence, runStatus, style, local
     changedCount: summary.changedFiles.length,
     completed,
     incomplete,
+    untranslated: [...untranslated],
   };
 }

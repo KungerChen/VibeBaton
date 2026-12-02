@@ -13,7 +13,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import {
   ApiError, BatonApiClient, type ArtifactText, type EvidenceCriterion, type FinalizeResult, type GateCommandResult,
-  type LineageRunSnapshot, type RollbackMode,
+  type LineageRunSnapshot, type RollbackMode, type RunTranslationsResponse,
 } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { setExpressionStyle } from '../../lib/expressionStyle';
@@ -276,6 +276,41 @@ describe('sign-off summary', () => {
     await act(async () => { (matrix.props.onEvidenceLoaded as (value: unknown) => void)(loaded); });
     expect(html()).toContain('Created hello.py and added unit tests.');
   });
+});
+
+test('asks the model once for text the dictionary cannot translate and shows the result in Chinese', async () => {
+  let resolve!: (value: RunTranslationsResponse) => void;
+  const translationLoader = vi.fn((_runId: string, _locale: string, _texts: string[]) =>
+    new Promise<RunTranslationsResponse>((done) => { resolve = done; }));
+  await mount({
+    locale: 'zh',
+    summary: { ...summary, deliverables: [{ id: 'T1', title: 'Write the greeting script', status: 'PASSED' }] },
+    translationLoader,
+  });
+  expect(translationLoader).toHaveBeenCalledTimes(1);
+  expect(translationLoader.mock.calls[0][2]).toContain('Write the greeting script');
+  expect(html()).toContain('Write the greeting script');
+  expect(html()).toContain('正在翻译');
+  expect(html()).not.toMatch(/具体要求见原始记录|涉及/);
+
+  await act(async () => {
+    resolve({ status: 'complete', translations: { 'Write the greeting script': '编写问候脚本' }, model: 'p:m', error: null });
+  });
+  expect(html()).toContain('编写问候脚本');
+  expect(html()).not.toContain('正在翻译');
+  expect(translationLoader).toHaveBeenCalledTimes(1);
+});
+
+test('keeps the original text and says so when no model can translate', async () => {
+  const translationLoader = vi.fn(async () => ({ status: 'unavailable', translations: {}, model: null, error: null }) as RunTranslationsResponse);
+  await mount({
+    locale: 'zh',
+    summary: { ...summary, deliverables: [{ id: 'T1', title: 'Write the greeting script', status: 'PASSED' }] },
+    translationLoader,
+  });
+  await act(async () => {});
+  expect(html()).toContain('Write the greeting script');
+  expect(html()).toContain('暂时无法翻译');
 });
 
 test('shows completed and pending work first and responds to all three device style preferences', async () => {

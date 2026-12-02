@@ -1,4 +1,4 @@
-import { engineeringText, isCrossLanguage } from './engineeringText';
+import { engineeringText, isCrossLanguage, type Translations } from './engineeringText';
 import { Term } from '../term/Term';
 import './EvidenceMatrix.css';
 import { useEffect, useState } from 'react';
@@ -103,8 +103,8 @@ function BindingProposal({ row, commands, locale, onConfirmBinding }: {
   );
 }
 
-export function EvidenceTable({ evidence, locale, canRevise, onRequestChanges, onConfirmBinding, onOpenTask }:
-  { evidence: RunEvidenceResponse; locale: Locale } & EvidenceActions) {
+export function EvidenceTable({ evidence, locale, translations, canRevise, onRequestChanges, onConfirmBinding, onOpenTask }:
+  { evidence: RunEvidenceResponse; locale: Locale; translations?: Translations } & EvidenceActions) {
   const copy = MESSAGES[locale].guided.evidence;
   const cells = evidence.criteria.map(evidenceCell);
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
@@ -156,7 +156,7 @@ export function EvidenceTable({ evidence, locale, canRevise, onRequestChanges, o
                             });
                           }} />
                       ) : null}
-                      <span className="evidence-matrix__index">{row.index}.</span> {engineeringText(row.text, locale, 'criterion', row.files)}
+                      <span className="evidence-matrix__index">{row.index}.</span> {engineeringText(row.text, locale, translations)}
                     </th>
                     <td>
                       <span className="evidence-matrix__state" data-cell={cell}>{copy.states[cell]}</span>
@@ -213,8 +213,11 @@ type LoadState =
  * Sign-Off evidence matrix: the acceptance criteria of the run's own blueprint against its gate receipts.
  * Receipts can be linked by a literal citation or a confirmed binding.
  */
-export function EvidenceMatrix({ runId, runStatus, locale, loader, onEvidenceLoaded, onEvidenceError, onConfirmBinding, ...actions }: {
+export function EvidenceMatrix({ runId, runStatus, locale, loader, translations, onEvidenceLoaded, onEvidenceError, onConfirmBinding,
+  ...actions }: {
   runId: string;
+  /** Model translations of criterion text, keyed by the original. */
+  translations?: Translations;
   /** Read again when the run's status changes (an approval can add final-gate receipts). */
   runStatus?: string;
   locale: Locale;
@@ -255,7 +258,7 @@ export function EvidenceMatrix({ runId, runStatus, locale, loader, onEvidenceLoa
             {copy.failed}{' '}
             <button type="button" className="evidence-matrix__retry" onClick={() => setAttempt((count) => count + 1)}>{copy.retry}</button>
           </p>
-        ) : <EvidenceTable key={runId} evidence={current.evidence} locale={locale} {...actions}
+        ) : <EvidenceTable key={runId} evidence={current.evidence} locale={locale} translations={translations} {...actions}
           onConfirmBinding={onConfirmBinding && (async (body) => {
             await onConfirmBinding(body);
             setAttempt((count) => count + 1);

@@ -40,9 +40,11 @@ function OutcomeGroup({ label, items, empty, expanded, structure, copy }: {
   </section>;
 }
 
-export function SignOffOutcomeCard({ outcome, evidenceStatus, structure, locale, onOpenPreferences }: {
+export function SignOffOutcomeCard({ outcome, evidenceStatus, translationNote, structure, locale, onOpenPreferences }: {
   outcome: SignOffOutcome;
   evidenceStatus: 'ready' | 'loading' | 'unavailable';
+  /** Says that some items are being translated, or are shown as written. */
+  translationNote?: string | null;
   structure: ExpressionStyle['structure'];
   locale: Locale;
   onOpenPreferences?: () => void;
@@ -70,6 +72,7 @@ export function SignOffOutcomeCard({ outcome, evidenceStatus, structure, locale,
     </header>
     <p className="guided-sign-off__outcome-intro">{outcome.intro}</p>
     <p className="guided-sign-off__outcome-note">{outcome.checks}{' · '}{copy.fileCount(outcome.changedCount)}</p>
+    {translationNote ? <p className="guided-sign-off__outcome-note" role="status">{translationNote}</p> : null}
     <div className="guided-sign-off__outcome-groups" id={groupsId}>
       <OutcomeGroup label={copy.completed} items={completed} empty={copy.noCompleted} {...{ expanded, structure, copy }} />
       <OutcomeGroup label={copy.incomplete} items={incomplete} empty={copy.noIncomplete} {...{ expanded, structure, copy }} />

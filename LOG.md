@@ -2033,3 +2033,14 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 ### [20261202-unslop-commit] Unslop 两轮改动提交到 unslop 分支
 
 - 用户确认后，把[第一轮](#20261202-unslop-studio-pass)与[第二轮](#20261202-unslop-studio-pass-2)改动作为一次提交 `788d5e2` 落在 worktree `D:\Projects\VibeBaton-unslop` 的 `unslop` 分支（基线 `b22eee5`）。未合并到 main，未推送；主工作树的未提交改动未触碰。状态仍为待用户验收。
+
+
+<a id="20261202-signoff-model-translation"></a>
+### [20261202-signoff-model-translation] 验收页去掉“具体要求见原始记录”占位，改为模型翻译并按运行缓存
+
+- **目的** 用户反馈中文“验收”页出现大量“具体要求见原始记录”，易用性极差，要求修复并避免 AI 味。原因：`engineeringText` 只靠内置词典翻译，词典翻不了的英文条目一律换成占位句或“任务涉及……”的主题摘要（[20261201-090742-signoff-layout-bilingual](#20261201-090742-signoff-layout-bilingual) 为保证中文正文无拉丁字母所做的设计）。用户在“只显示原文 / 调模型翻译后缓存”中选了后者。
+- **后端** 新增 `src/vibebaton/translation.py`：`translate_texts` 去重、跳过超过 2000 字的文本、单次最多 400 条、每批 40 条调用模型，要求只返回 `{"translations":[{"id","text"}]}`；回复里没有目标语言文字的条目不算译文。结果按语言缓存到 `.baton/runs/<run>/translations.json`（已被 gitignore），原子写入、同一路径加锁；缓存命中不再调模型。`web_server.py` 新增 `POST /api/runs/<id>/translations`，无模型（离线开关或无就绪角色）返回 `unavailable`，模型报错返回 `failed` 并按 `_safe_error` 脱敏；把蓝图里“选定架构模型”的调度逻辑提成 `_l0_dispatch`，与建议绑定接口共用。
+- **前端** `engineeringText.ts` 删去占位句、主题摘要和文件主题推断，顺序改为：词典 → 模型译文 → 原文。`signOffOutcome.ts` 汇总未翻译条目；条件标题先整句翻译（与证据表共用同一条缓存），译好后才把门禁命令换成“自动检查”，未译时保持原句完整，避免出现“自动检查 prints …”这种半中半英；替换后去掉汉字之间多出的空格。`GuidedSignOffPanel.tsx` 每个运行、每种语言只请求一次，翻译中显示“正在翻译 N 条英文记录。”，翻译不可用时显示一行“暂时无法翻译，部分条目显示英文原文。”；`EvidenceMatrix.tsx`、`SignOffOutcomeCard.tsx`、`GuidedWorkbench.tsx`、`api/client.ts`、`messages.ts` 相应接线。
+- **放弃的方案** 未扩充词典来覆盖更多句子（覆盖不全，仍会落回占位）；未在启动运行时预先翻译全部文本（多出模型开销，且大多数运行不会以另一种语言查看）。
+- **测试** 新增 `tests/test_translation.py`（缓存复用、部分译文、无模型、模型报错、分批、非法语言、接口校验与 404）、`engineeringText.test.ts`，`signOffOutcome.test.ts` 与 `GuidedSignOffPanel.test.ts` 各补用例，断言不再出现占位句。
+- **验证** Vitest 1354 项全部通过，`tsc --noEmit` 与生产构建通过；Python 全量 1281 项通过（8 项跳过）。在 7891 演示服务上用无头 Chrome 查看中文验收页：演示桩模型未通过就绪检查时，页面显示英文原文并提示一行，无占位句；在运行目录预置缓存后，完成/未完成列表与证据表均显示中文，“自动检查打印问候语并成功退出。”拼接正确。真实模型调用只经单测覆盖（桩模型就绪检查失败），未在真实 CLI 上实测。

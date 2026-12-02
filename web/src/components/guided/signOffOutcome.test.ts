@@ -98,3 +98,29 @@ test('counts 27 finished tasks and 15 unverified criteria separately', () => {
   expect(result.incomplete).toHaveLength(15);
   expect(result.incomplete.every(item => item.reason)).toBe(true);
 });
+
+test('lists untranslated originals and uses model translations once they arrive', () => {
+  const zh = { ...input, locale: 'zh' as const, evidence: { ...evidence, criteria: [evidence.criteria[2]] } };
+  const before = buildSignOffOutcome(zh);
+  expect(before.untranslated).toEqual(expect.arrayContaining(['Export results', 'Works offline']));
+  expect(before.incomplete.map(item => item.title)).toContain('Export results');
+  expect([...before.completed, ...before.incomplete].map(item => item.title).join('\n')).not.toMatch(/原始记录|涉及/);
+
+  const after = buildSignOffOutcome({ ...zh, translations: new Map([['Export results', '导出结果'], ['Works offline', '离线可用']]) });
+  expect(after.incomplete.map(item => item.title)).toEqual(expect.arrayContaining(['导出结果', '离线可用']));
+  expect(after.untranslated).not.toContain('Export results');
+});
+
+test('a criterion naming its check is translated whole, never half swapped into Chinese', () => {
+  const text = '`python hello.py` prints the greeting and exits successfully.';
+  const criterion: EvidenceCriterion = { index: 0, text, state: 'receipt', result: 'passed', files: [],
+    receipts: [{ ...passed, command: 'python hello.py' }] };
+  const zh = { ...input, locale: 'zh' as const, evidence: { ...evidence, criteria: [criterion] } };
+  const before = buildSignOffOutcome(zh);
+  expect(before.completed.map(item => item.title)).toContain('python hello.py prints the greeting and exits successfully.');
+  expect(before.untranslated).toEqual(expect.arrayContaining([text]));
+  expect(before.untranslated.join(' | ')).not.toMatch(/自动检查/);
+
+  const after = buildSignOffOutcome({ ...zh, translations: new Map([[text, '`python hello.py` 打印问候语并成功退出。']]) });
+  expect(after.completed.map(item => item.title)).toContain('自动检查打印问候语并成功退出。');
+});

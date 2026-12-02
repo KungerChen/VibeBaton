@@ -865,6 +865,14 @@ export interface ProposeBindingsResponse {
   error: string | null;
 }
 
+/** Model translations of a run's task and criterion text, cached per run on the server. */
+export interface RunTranslationsResponse {
+  status: 'complete' | 'partial' | 'unavailable' | 'failed';
+  translations: Record<string, string>;
+  model: string | null;
+  error: string | null;
+}
+
 export interface ConfirmCriterionBindingResponse {
   ok: true;
   run_id: string;
@@ -1548,6 +1556,10 @@ export class BatonApiClient {
 
   confirmCriterionBinding(runId: string, body: Omit<CriterionBindingInput, 'source'>): Promise<ConfirmCriterionBindingResponse> {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/criterion-bindings/confirm`, { method: 'POST', body });
+  }
+
+  translateRunTexts(runId: string, locale: 'zh' | 'en', texts: string[]): Promise<RunTranslationsResponse> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/translations`, { method: 'POST', body: { locale, texts } });
   }
 
   resolveRunTask(runId: string, { taskId, choice, note = '' }: ResolveRunTaskRequest): Promise<ResolveRunTaskResult> {

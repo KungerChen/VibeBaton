@@ -1,7 +1,5 @@
-import { translateRole } from '../../i18n/presets';
 import type { Locale } from '../../i18n/messages';
 
-type Field = 'task' | 'note' | 'criterion';
 type Pair = readonly [en: string, zh: string];
 
 // Reusable engineering phrases. Match whole clauses before extracting topics so that
@@ -107,38 +105,12 @@ function scopeLabel(value: string): string | undefined {
   return scopes.find(([en]) => prefix === en)?.[1] ?? (/^engine\b/.test(prefix) ? '执行引擎' : undefined);
 }
 
-// For open-ended prose, name the topics the author mentioned. Topic descriptions
-// deliberately do not infer the outcome of a task, a check or a negated claim.
-function topics(value: string, locale: Locale): string[] {
-  let remaining = normalize(value);
-  const matches: string[] = [];
-  for (const [en, zh] of phrases) {
-    const needle = locale === 'zh' ? en : zh;
-    const at = remaining.indexOf(needle);
-    if (at < 0 || (locale === 'zh' && (/[a-z]/.test(remaining[at - 1] ?? '') || /[a-z]/.test(remaining[at + needle.length] ?? '')))) continue;
-    matches.push(locale === 'zh' ? zh : en);
-    remaining = remaining.replaceAll(needle, ' ');
-    if (matches.length === 4) break;
-  }
-  return [...new Set(matches)];
-}
-
-const fileTopics: [RegExp, Pair][] = [
-  [/(?:^|[/\\])(?:test[s_]|[^/\\]+\.test\.)/i, ['automated tests', '自动化测试']],
-  [/\.(?:css|scss|tsx|vue)$/i, ['the user interface', '界面呈现']],
-  [/\.(?:md|rst)$/i, ['the documentation', '项目文档']],
-  [/\.(?:sql|sqlite)$/i, ['database storage', '数据库存储']],
-  [/\.(?:toml|ya?ml|json)$/i, ['project configuration', '项目配置']],
-  [/\.(?:py|ts|js|go|rs)$/i, ['application logic', '程序逻辑']],
-];
-
 export function isCrossLanguage(value: string, locale: Locale): boolean {
   return (locale === 'zh' ? latin : han).test(value);
 }
 
-export function engineeringText(value: string, locale: Locale, field: Field, files: readonly string[] = [], role?: string): string {
-  const raw = value.trim();
-  if (!raw || !isCrossLanguage(raw, locale)) return raw;
+/** The whole-text dictionary translation, or undefined when the dictionary cannot translate all of it. */
+function dictionaryText(raw: string, locale: Locale): string | undefined {
   const prefix = locale === 'zh' ? /^([^:：]{1,45})[:：]\s*(.+)$/s.exec(raw) : null;
   const scope = prefix && scopeLabel(prefix[1]);
   const body = scope && prefix ? prefix[2] : raw;
@@ -154,23 +126,20 @@ export function engineeringText(value: string, locale: Locale, field: Field, fil
     const local = raw.replace(/[a-z][a-z_0-9.-]*/gi, word => english.get(normalize(word)) ?? word);
     if (!latin.test(local)) return local;
   }
-  const found = topics(body, locale);
-  if (!found.length) {
-    for (const [pattern, pair] of fileTopics) {
-      if (files.some(file => pattern.test(file))) found.push(pair[locale === 'zh' ? 1 : 0]);
-    }
-  }
-  if (!found.length && role) {
-    const name = translateRole(role, locale);
-    if (name !== role && !isCrossLanguage(name, locale)) return locale === 'zh'
-      ? '此项由' + name + '负责，具体要求见原始记录。'
-      : 'Assigned to the ' + name.toLowerCase() + '. See the original record for the requirements.';
-  }
-  const subject = joinWords(found, locale);
-  if (locale === 'zh') {
-    const label = scope || ({ task: '任务', criterion: '验收条件', note: '交付说明' }[field]);
-    return subject ? label + '涉及' + subject : label + '的具体要求见原始记录';
-  }
-  const label = { task: 'The task', criterion: 'The acceptance criterion', note: 'The delivery note' }[field];
-  return subject ? label + ' concerns ' + subject + '.' : label + ' is described in the original record.';
+}
+
+/** Model translations keyed by the trimmed original text. */
+export type Translations = ReadonlyMap<string, string>;
+
+/** Text in the reader's language: the dictionary first, then a model translation, otherwise the original. */
+export function engineeringText(value: string, locale: Locale, translations?: Translations): string {
+  const raw = value.trim();
+  if (!raw || !isCrossLanguage(raw, locale)) return raw;
+  return dictionaryText(raw, locale) ?? translations?.get(raw) ?? raw;
+}
+
+/** Whether the text can only be read in this locale after a model translation. */
+export function needsTranslation(value: string, locale: Locale): boolean {
+  const raw = value.trim();
+  return Boolean(raw) && isCrossLanguage(raw, locale) && dictionaryText(raw, locale) === undefined;
 }

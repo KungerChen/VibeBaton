@@ -32,7 +32,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import (
     __version__, brainstorm, case_export, cli_registry, credentials, evidence, guided_session, model_catalog,
-    panel_ranking, presets, pricing,
+    panel_ranking, presets, pricing, translation,
 )
 from .brainstorm import RFC_RELATIVE_PATH, auto_select_l0_model, brainstorm_turn, confirm_blueprint
 from .config import (
@@ -199,6 +199,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/runs/([^/]+)/request-changes"), "_post_run_request_changes"),
     ("POST", re.compile(r"/api/runs/([^/]+)/criterion-bindings/confirm"), "_post_run_confirm_criterion_binding"),
     ("POST", re.compile(r"/api/runs/([^/]+)/rollback"), "_post_run_rollback"),
+    ("POST", re.compile(r"/api/runs/([^/]+)/translations"), "_post_run_translations"),
     ("POST", re.compile(r"/api/runs/([^/]+)/stop-and-replan"), "_post_run_stop_and_replan"),
 ]
 
@@ -2670,6 +2671,27 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         markdown = _text_field(self._read_json_body(), "rfc_markdown")
         with self.server.config_lock:
             repo, config = self.server.repo_path, self.server.loader.current
+        self._send_json(200, brainstorm.propose_criterion_bindings(config, markdown, dispatch=self._l0_dispatch(repo, config)))
+
+    def _post_run_translations(self, run_id: str) -> None:
+        payload = self._read_json_body()
+        locale = payload.get("locale")
+        texts = payload.get("texts")
+        if locale not in ("zh", "en"):
+            raise _BadRequest("locale must be zh or en")
+        if not isinstance(texts, list) or not all(isinstance(text, str) for text in texts):
+            raise _BadRequest("texts must be a list of strings")
+        if self.server.store.get_run(run_id) is None:
+            self._send_run_not_found(run_id)
+            return
+        with self.server.config_lock:
+            repo, config = self.server.repo_path, self.server.loader.current
+        dispatch = None if brainstorm._offline_requested() else self._l0_dispatch(repo, config)
+        cache_path = repo / ".baton" / "runs" / run_id / translation.CACHE_FILE
+        self._send_json(200, translation.translate_texts(texts, locale, cache_path=cache_path, dispatch=dispatch))
+
+    def _l0_dispatch(self, repo: Path, config: Any) -> Callable[[str], tuple[str, str] | tuple[str, str, str] | None]:
+        """Run a prompt on the Blueprint's selected architect model, or the first ready role."""
 
         def dispatch(prompt: str) -> tuple[str, str] | tuple[str, str, str] | None:
             with _session_lock(repo):
@@ -2685,7 +2707,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             )
             return runner(prompt) if runner is not None else None
 
-        self._send_json(200, brainstorm.propose_criterion_bindings(config, markdown, dispatch=dispatch))
+        return dispatch
 
     def _post_brainstorm_confirm(self) -> None:
         markdown = _text_field(self._read_json_body(), "rfc_markdown")
