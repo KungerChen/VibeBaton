@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from .schemas import is_panel_member_id
 
 ALLOWED_BUDGET_PROFILES = ("eco", "balanced", "max_quality")
 _WEBHOOK_FORMATS = ("auto", "generic", "slack", "discord", "feishu", "wecom", "dingtalk")
@@ -151,6 +152,10 @@ class PanelMemberConfig:
     prompt_file: str = "prompts/panel_specialist.md"
     fallback: list[FallbackTarget] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        if not is_panel_member_id(self.id):
+            raise ValueError(f"Invalid panel member id for report and invocation files: {self.id!r}")
+
 
 @dataclass
 class PanelSettings:
@@ -164,6 +169,11 @@ class PanelSettings:
     synthesizer_prompt_file: str = "prompts/panel_synthesizer.md"
     arbitration_rules: list[str] = field(default_factory=list)
     members: list[PanelMemberConfig] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        ids = [member.id.casefold() for member in self.members]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Duplicate panel member ids would share a report file")
 
 
 @dataclass
@@ -336,14 +346,10 @@ def _parse_panel(raw: object, providers: Mapping[str, ProviderConfig]) -> PanelS
         raise ValueError("Invalid panel.members. Expected an array of tables.")
 
     members: list[PanelMemberConfig] = []
-    seen: set[str] = set()
     for index, item in enumerate(members_raw):
         member_id = str(item.get("id", "")).strip()
         if not member_id:
             raise ValueError(f"Invalid panel.members[{index}].id. Expected a non-empty string.")
-        if member_id in seen:
-            raise ValueError(f"Duplicate panel member id {member_id!r}.")
-        seen.add(member_id)
         perspective = str(item.get("perspective", "")).strip()
         if not perspective:
             raise ValueError(f"Panel member {member_id!r} needs a non-empty perspective.")

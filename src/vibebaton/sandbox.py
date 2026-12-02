@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from io import BytesIO
+import os
 from pathlib import Path
+import sys
 from zipfile import ZIP_DEFLATED, ZipFile
 
 SANDBOX_TEMPLATES: dict[str, str] = {
@@ -80,6 +82,49 @@ _RUNTIME_ARCHIVE = "sandbox/vibebaton-runtime.zip"
 SANDBOX_FILES = (*SANDBOX_TEMPLATES, _RUNTIME_ARCHIVE)
 
 
+def _is_reparse_or_symlink(path: Path) -> bool:
+    """Return True when ``path`` itself is a symlink, junction, or Windows reparse point."""
+    if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return bool(getattr(st, "st_reparse_tag", 0))
+
+
+def _is_regular_archive_source(base: Path, path: Path) -> bool:
+    """Return True when ``path`` and all components under ``base`` are regular non-symlink entries."""
+    if _is_reparse_or_symlink(path) or not path.is_file():
+        return False
+    cur = base
+    for part in path.relative_to(base).parts:
+        cur = cur / part
+        if _is_reparse_or_symlink(cur):
+            return False
+    return True
+
+
+def _validate_sandbox_target(repo_dir: Path, rel: str) -> Path:
+    """Validate that ``rel`` stays inside ``repo_dir`` without traversing symlinks or junctions."""
+    resolved_target = (repo_dir / rel).resolve()
+    if repo_dir not in resolved_target.parents:
+        raise ValueError(f"Sandbox template path is outside the repository: {rel}")
+    rel_path = Path(rel)
+    if rel_path.is_absolute() or ".." in rel_path.parts:
+        raise ValueError(f"Sandbox template path is outside the repository: {rel}")
+    candidate = repo_dir
+    for part in rel_path.parts:
+        candidate = candidate / part
+        if _is_reparse_or_symlink(candidate) or (
+            sys.platform == "win32" and candidate.exists() and candidate.resolve() != candidate
+        ):
+            raise ValueError(
+                f"Sandbox template path traverses a symlink or junction outside the designated sandbox path: {rel}"
+            )
+    return candidate
+
+
 def _runtime_archive() -> bytes:
     """Snapshot the running VibeBaton package and its bundled CLI resources."""
     package = Path(__file__).resolve().parent
@@ -87,10 +132,21 @@ def _runtime_archive() -> bytes:
     payload = BytesIO()
     with ZipFile(payload, "w", ZIP_DEFLATED, strict_timestamps=False) as archive:
         for path in sorted(package.rglob("*.py")):
+            if not _is_regular_archive_source(package, path):
+                continue
             name = path.relative_to(package).as_posix()
             archive.write(path, f"src/vibebaton/{name}")
-        for pattern in ("baton.example.toml", "LICENSE", "prompts/*.md", "presets/*.baton.json", "presets/*.patch.yml"):
+        for pattern in (
+            "baton.example.toml",
+            "LICENSE",
+            "prompts/*.md",
+            "presets/cli_registry.json",
+            "presets/*.baton.json",
+            "presets/*.patch.yml",
+        ):
             for path in sorted(root.glob(pattern)):
+                if not _is_regular_archive_source(root, path):
+                    continue
                 archive.write(path, path.relative_to(root).as_posix())
     return payload.getvalue()
 
@@ -104,9 +160,7 @@ def init_sandbox_files(repo_dir: Path, force: bool = False) -> list[Path]:
     repo_dir = repo_dir.resolve()
     targets: list[tuple[str, Path]] = []
     for rel in (*SANDBOX_TEMPLATES, _RUNTIME_ARCHIVE):
-        target = (repo_dir / rel).resolve()
-        if repo_dir not in target.parents:
-            raise ValueError(f"Sandbox template path is outside the repository: {rel}")
+        target = _validate_sandbox_target(repo_dir, rel)
         targets.append((rel, target))
 
     written: list[Path] = []
@@ -136,6 +190,10 @@ def sandbox_file_status(repo_dir: Path) -> dict[str, bool]:
     repo_dir = repo_dir.resolve()
     status: dict[str, bool] = {}
     for rel in SANDBOX_FILES:
-        target = (repo_dir / rel).resolve()
-        status[rel] = repo_dir in target.parents and target.is_file()
+        try:
+            target = _validate_sandbox_target(repo_dir, rel)
+        except ValueError:
+            status[rel] = False
+        else:
+            status[rel] = target.is_file() and not _is_reparse_or_symlink(target)
     return status

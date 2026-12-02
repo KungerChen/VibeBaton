@@ -389,6 +389,52 @@ describe('runStore requests', () => {
     expect(store.getState().syncStatus).toBe('error');
     expect(onError).toHaveBeenCalledOnce();
   });
+
+  test('invalidates a slow in-flight loadRun when SSE advances to a newer run while following latest', async () => {
+    const { store, source, client } = setup();
+    store.connect();
+    source().emit('snapshot', snapshot('run-1', 'RUNNING'));
+
+    const slowRun1 = deferred<LiveRunSnapshot>();
+    client.getRun.mockReturnValueOnce(slowRun1.promise);
+    const loadingRun1 = store.followRun('run-1');
+    expect(store.getState()).toMatchObject({ selectedRunId: 'run-1', followLatest: true, syncStatus: 'loading' });
+
+    // SSE moves the store forward to run-2 while loadRun('run-1') is still in flight.
+    source().emit('snapshot', snapshot('run-2', 'RUNNING'));
+    expect(store.getState()).toMatchObject({ selectedRunId: 'run-2', latestRunId: 'run-2', syncStatus: 'synced' });
+    expect(store.getState().snapshot?.run?.id).toBe('run-2');
+
+    // Resolving the stale loadRun('run-1') must not overwrite snapshot with run-1 while selectedRunId is run-2.
+    slowRun1.resolve(snapshot('run-1', 'COMPLETED'));
+    await loadingRun1;
+    expect(store.getState().selectedRunId).toBe('run-2');
+    expect(store.getState().snapshot?.run?.id).toBe('run-2');
+  });
+
+  test('refresh reads getRun(selectedRunId) when followLatest is false even if selectedRunId equals latestRunId', async () => {
+    const { store, source, client } = setup();
+    // Open run-1 via history/URL before stream reports it -> followLatest becomes false.
+    await store.selectRun('run-1');
+    expect(store.getState()).toMatchObject({ selectedRunId: 'run-1', followLatest: false });
+
+    // Stream connects and reports run-1 as latestRunId while keeping followLatest false.
+    store.connect();
+    source().emit('snapshot', snapshot('run-1', 'PAUSED'));
+    expect(store.getState()).toMatchObject({ selectedRunId: 'run-1', latestRunId: 'run-1', followLatest: false });
+
+    // Backend now starts run-2, so getLatestRun would return run-2 if called.
+    client.getRun.mockClear();
+    client.getLatestRun.mockClear();
+    client.getLatestRun.mockResolvedValueOnce(snapshot('run-2', 'RUNNING'));
+    client.getRun.mockResolvedValueOnce(snapshot('run-1', 'COMPLETED'));
+
+    await store.refresh();
+    expect(client.getRun).toHaveBeenCalledWith('run-1');
+    expect(client.getLatestRun).not.toHaveBeenCalled();
+    expect(store.getState().selectedRunId).toBe('run-1');
+    expect(store.getState().snapshot?.run?.id).toBe('run-1');
+  });
 });
 
 describe('runStore controls', () => {

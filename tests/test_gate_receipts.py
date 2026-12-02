@@ -19,7 +19,8 @@ from vibebaton.config import HotReloadConfig
 from vibebaton.db import StateStore
 from vibebaton.engine import OrchestrationEngine
 from vibebaton.evidence import derive_evidence, gate_receipts
-from vibebaton.schemas import RunStatus
+from vibebaton.mcp_server import VibeBatonMCPServer
+from vibebaton.schemas import PlanDAG, RunStatus, TaskStatus
 
 HAS_FILE = "git ls-files --error-unmatch greeting.txt"
 CLEAN = "git status --short"
@@ -81,6 +82,25 @@ class GateReceiptEngineTests(unittest.IsolatedAsyncioTestCase):
         self.store.log_event(run_id, "guided_launch_selection", payload={"lineup": lineup, "preset": None})
         return run_id
 
+    async def test_manual_task_escalation_survives_dispatch_and_preserves_attempt_numbers(self) -> None:
+        plan = PlanDAG.from_dict({"milestones": [{"id": "M1", "title": "Work", "tasks": [
+            {"id": "T1", "title": "Finish work", "reviewer_role": None}]}]})
+        saved = self.fixture.root / "input.json"
+        saved.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
+        run_id = self.engine.create_run(self.rfc, plan_path=saved)
+        self.store.register_plan(run_id, plan)
+        self.store.update_task(run_id, "T1", attempts=2)
+        control = VibeBatonMCPServer(default_repo=self.repo, explicit_config=self.engine.config_loader.path)
+        args = {"action": "escalate_task", "run_id": run_id, "task_id": "T1"}
+        self.assertEqual(control.dispatch_tool("baton_control", args)["escalated_to"], "critical_executor")
+        self.assertEqual(await self.engine.execute_run(run_id), RunStatus.READY_FOR_FINAL_GATE)
+        calls = [call.kwargs for call in self.engine._invoke_role.await_args_list if call.kwargs.get("task_id") == "T1"]
+        self.assertEqual([(call["role_name"], call["artifact_key"]) for call in calls], [("critical_executor", "T1_exec_3")])
+        self.store.update_run_status(run_id, RunStatus.COMPLETED)
+        with self.assertRaises(ValueError):
+            control.dispatch_tool("baton_control", args)
+        self.assertEqual(self.store.get_task(run_id, "T1")["status"], TaskStatus.PASSED)
+
     async def test_milestone_gate_commands_leave_one_receipt_each(self) -> None:
         run_id = self.lean_run()
         status = await self.engine.execute_run(run_id)
@@ -115,11 +135,12 @@ class GateReceiptEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((row["result"], len(row["receipts"])), ("passed", 2))
 
     async def test_a_task_check_leaves_a_task_receipt(self) -> None:
+        command = EXISTS + " && echo diagnostics > verify-output.txt"
         plan = {
             "rfc_version": "v1", "complexity_tier": "S", "summary": "Planned",
             "milestones": [{"id": "M1", "title": "Planned", "gate_commands": [], "tasks": [
                 {"id": "M1T1", "title": "Write the greeting", "reviewer_role": None, "assignee_role": "critical_executor",
-                 "allowed_paths": ["greeting.txt"], "verify_cmd": EXISTS},
+                 "allowed_paths": ["greeting.txt"], "verify_cmd": command},
             ]}],
         }
         plan_file = self.fixture.root / "plan.json"
@@ -129,7 +150,10 @@ class GateReceiptEngineTests(unittest.IsolatedAsyncioTestCase):
         status = await self.engine.execute_run(run_id)
         self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE, self.store.get_run(run_id)["summary"])
         self.assertEqual([(r["scope"], r["target_id"], r["command"], r["passed"]) for r in self.receipts(run_id)],
-                         [("task", "M1T1", EXISTS, True)])
+                         [("task", "M1T1", command, True)])
+        head = self.store.get_run(run_id)["result_sha"]
+        files = self.fixture.git("diff", "--name-only", self.fixture.initial_sha, head).splitlines()
+        self.assertEqual(files, ["greeting.txt"])
         (row,) = [event for event in self.store.get_events(run_id, limit=-1) if event["kind"] == "gate_receipt"]
         self.assertEqual((row["task_id"], row["milestone_id"]), ("M1T1", "M1"))
 

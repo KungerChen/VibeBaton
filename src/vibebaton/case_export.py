@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import time
 from collections import defaultdict
@@ -14,10 +15,10 @@ from typing import TYPE_CHECKING, Any, Iterable, Literal
 
 from . import credentials
 from .allocation import parse_model_spec
-from .config import HotReloadConfig, find_config_path
+from .config import BatonConfig, HotReloadConfig, find_config_path
 from .graph_engine import GraphTraceEvent, TraceKind
 from .graph_schema import EdgeSpec, NodeSpec, NodeType, WorkflowGraph, validate_graph
-from .report import _BillingTelemetry, _parse_json_payload, _parse_role_event_meta, _record_billing
+from .report import _BillingTelemetry, _parse_json_payload, _parse_role_event_meta, _record_billing, panel_billing_usage
 
 if TYPE_CHECKING:
     from .db import StateStore
@@ -38,19 +39,21 @@ _REDACTED_RE = re.escape(_REDACTED)
 _WEBHOOK_PATH_END = r"""\s?#<>"'`"""
 # Named groups capture the prefix to preserve.
 _SECRET_RE = re.compile(
-    r"sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}"
-    r"|AIza[A-Za-z0-9_-]{20,}|(?:xox[bap]|xapp)-[A-Za-z0-9-]{10,}"
+    r"sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{16,}|gh[ousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+    r"|AIza[0-9A-Za-z_-]{20,}|(?:xox[bap]|xapp)-[A-Za-z0-9-]{10,}"
     r"|(?P<bearer>(?i:\bBearer)\s+)[A-Za-z0-9._~+/=-]{8,}"
-    r"|(?P<webhook>(?<![\w.-])(?i:open\.feishu\.cn/open-apis/bot/v2/hook/"
-    r"|hooks\.slack\.com/services/|discord\.com/api/webhooks/))"
+    r"|(?P<webhook>(?<![\w.-])(?i:open\.(?:feishu\.cn|larksuite\.com)/open-apis/bot/v2/hook/"
+    r"|hooks\.slack\.com/services/|(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/webhooks/))"
     rf"(?!{_REDACTED_RE}(?=$|[{_WEBHOOK_PATH_END}]))[^{_WEBHOOK_PATH_END}]+"
     # The query rule also covers WeCom's key and DingTalk's access_token.
     r"|(?P<query>[?&](?i:token|key|access_token|api_key|secret)=)"
     rf"(?!{_REDACTED_RE}(?=$|[&\s]))[^&\s]+"
 )
+_PATH_END = r"""\s"'<>|;\x60"""
 _HOME_RE = re.compile(
     r"""(?:(?i:\b[A-Z]:[\\/]Users[\\/])|/(?:Users|home)/)"""
-    r"""(?:[^\\/\s"'<>|:,;]+(?: [^\\/\s"'<>|:,;]+)*(?=[\\/"'])|[^\\/\s"'<>|:,;]+)"""
+    r"""(?:[^\\/\s"'<>|:,;\x60]+(?: [^\\/\s"'<>|:,;\x60]+)*(?=[\\/"'])|[^\\/\s"'<>|:,;\x60]+)"""
+    rf"""|/root(?=[\\/]|$|[{_PATH_END}])"""
 )
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _SEMVER_IDENTIFIERS = r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*"
@@ -62,11 +65,15 @@ _IPV4_RE = re.compile(
 _RFC1918_NETWORKS = tuple(
     ipaddress.IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
-_DIFF_RE = re.compile(
-    r"^(?:diff --git\b[^\r\n]*|--- a/[^\r\n]+\r?\n\+\+\+ b/[^\r\n]+)"
-    r"(?:\r?\n(?:diff --git\b|index |(?:new file|deleted file|old|new) mode "
+_DIFF_BODY_LINE = (
+    r"(?:diff --git\b|index |(?:new file|deleted file|old|new) mode "
     r"|(?:dis)?similarity index |(?:rename|copy) (?:from|to) "
-    r"|@@|[ +\-]|\\ No newline at end of file)[^\r\n]*)*",
+    r"|@@|[ +\-]|\\ No newline at end of file)[^\r\n]*"
+)
+_DIFF_HUNK_LINE = r"(?:diff --git\b|@@|[ +\-]|\\ No newline at end of file)[^\r\n]*"
+_DIFF_RE = re.compile(
+    r"^(?:diff --git\b[^\r\n]*|--- (?:a/\S[^\r\n]*|/dev/null[ \t]*)\r?\n\+\+\+ (?:b/\S[^\r\n]*|/dev/null[ \t]*))"
+    rf"(?:\r?\n{_DIFF_BODY_LINE}|(?:\r?\n){{2,}}(?![\r\n]){_DIFF_HUNK_LINE})*",
     re.MULTILINE,
 )
 _PYTHON_EXCEPTION_LINE = r"\r?\n[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?::[^\r\n]*)?(?=\r?$)"
@@ -81,19 +88,21 @@ _STACK_RE = re.compile(
     rf"\r?\n\r?\n{_PYTHON_TRACEBACK})*",
     re.MULTILINE,
 )
-_JS_FRAME = r"[ \t]+at [^\r\n]+\([^\r\n]+:\d+:\d+\)[ \t]*"
+_JS_PAREN_LOC = r"\((?:<anonymous>|[^()\r\n]+?:\d+:\d+)\)"
+_JS_BARE_LOC = r"(?:async[ \t]+)?[^\s()\r\n][^()\r\n]*?:\d+:\d+"
+_JS_FRAME = rf"[ \t]+at (?:[^\r\n]+?{_JS_PAREN_LOC}|{_JS_BARE_LOC})[ \t]*"
 _JS_STACK_RE = re.compile(rf"^{_JS_FRAME}(?:\r?\n{_JS_FRAME})+(?=\r?$)", re.MULTILINE)
 _PATH_START = r"(?<![\w./\\-])"
-_PATH_END = r"""\s"'<>|\x60"""
 _PROTECTED_PATH_TEXT = (
-    r"(?P<protected>(?:(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://"
-    r"|#recipe=|<(?:repo|home|path)>[\\/])"
-    rf"[^{_PATH_END}]*)"
+    r"(?P<protected>(?:(?<![A-Za-z0-9+.-])(?!(?i:file)://)[A-Za-z][A-Za-z0-9+.-]*://"
+    rf"[^{_PATH_END}]*|#recipe=[^{_PATH_END}]*"
+    rf"|(?:(?<![A-Za-z0-9+.-])(?i:file):///?)?<(?:repo|home|path)>(?:[\\/][^{_PATH_END}]*|(?=$|[{_PATH_END}]))))"
 )
+_FILE_URI_PATTERN = rf"(?P<file_uri>(?<![A-Za-z0-9+.-])(?i:file)://[^{_PATH_END}]+)"
 _ABSOLUTE_PATH = (
     rf"[A-Za-z]:[\\/][^{_PATH_END}]+"
     rf"|\\\\[^{_PATH_END}\\/]+[\\/][^{_PATH_END}\\/][^{_PATH_END}]*"
-    rf"|/(?:var|opt|tmp|srv|mnt|etc|usr)/[^{_PATH_END}]*"
+    rf"|/(?:private/(?:tmp|var)|Volumes|var|opt|tmp|srv|mnt|etc|usr)/[^{_PATH_END}]*"
 )
 _LOCAL_PATH = rf"{_PATH_START}(?:(?P<home>{_HOME_RE.pattern})|(?P<absolute>{_ABSOLUTE_PATH}))"
 
@@ -126,12 +135,37 @@ class _RedactionContext:
     report: RedactionReport = field(default_factory=RedactionReport)
 
 
-def _literal_secret_patterns(extra_secrets: Iterable[str] | None) -> tuple[re.Pattern[str], ...]:
+def _literal_secret_patterns(extra_secrets: Iterable[str] | None, credentials_path: Path | None = None,
+                             config: BatonConfig | None = None) -> tuple[re.Pattern[str], ...]:
     if isinstance(extra_secrets, str):
         extra_secrets = (extra_secrets,)
     literals = {secret for secret in extra_secrets or () if isinstance(secret, str) and secret}
+    keys = set(credentials.SUPPORTED_KEYS)
+    if config:
+        for provider in config.providers.values():
+            if provider.type == "http":
+                if provider.api_key_env:
+                    keys.add(provider.api_key_env)
+                literals.update(credentials.authentication_header_values(provider.headers))
+        literals.update(value for provider in config.providers.values() for key, value in provider.env.items() if key in keys)
+        webhook_url = config.notifications.webhook_url.strip()
+        if webhook_url:
+            literals.add(webhook_url)
+        webhook_env = config.notifications.webhook_url_env.strip()
+        if webhook_env:
+            keys.add(webhook_env)
+        try:
+            from .notifier import resolve_webhook_url
+
+            resolved_webhook = resolve_webhook_url(config.notifications, credentials_path)
+            if resolved_webhook:
+                literals.add(resolved_webhook)
+        except Exception:
+            pass
+    literals.update(os.environ.get(key, "") for key in keys)
+    literals.discard("")
     try:
-        local = credentials._read_local_credentials(credentials.default_credentials_path())
+        local = credentials._read_local_credentials(credentials.default_credentials_path(credentials_path), tuple(keys))
     except (OSError, ValueError):
         local = {}
     ordered = sorted({*literals, *local.values()}, key=lambda secret: (-len(secret), secret))
@@ -177,6 +211,32 @@ def _known_path_pattern(path: str) -> str:
     return re.escape(path)
 
 
+def _anonymize_file_uri(
+    uri: str, repo_path: str | Path | None, *, rfc_path: str | None = None,
+) -> tuple[str, int]:
+    rest = uri[len("file://"):]
+    if rest.lower().startswith("localhost/"):
+        rest = rest[len("localhost"):]
+    if re.match(r"^/+[A-Za-z]:[\\/]", rest):
+        local = rest.lstrip("/")
+    elif re.match(r"^[A-Za-z]:[\\/]", rest):
+        local = rest
+    elif rest.startswith("/"):
+        local = "/" + rest.lstrip("/")
+    elif rest:
+        local = "\\\\" + rest.lstrip("/")
+    else:
+        return "file:///<path>", 1
+
+    redacted, hits = anonymize_paths(local, repo_path, rfc_path=rfc_path)
+    if hits > 0:
+        return (f"file:///{redacted}" if redacted.startswith("<") else redacted), hits
+    if re.match(r"^<(?:repo|home|path)>(?:$|[\\/])", local):
+        return f"file:///{local}", 0
+    leaf = _basename(local)
+    return (f"file:///<path>/{leaf}" if leaf else "file:///<path>"), 1
+
+
 def anonymize_paths(
     text: str, repo_path: str | Path | None, *, rfc_path: str | None = None,
 ) -> tuple[str, int]:
@@ -184,7 +244,7 @@ def anonymize_paths(
     repo = str(repo_path or "").rstrip("\\/")
     rfc = rfc_path or ""
     # Match the longest known reference first, before its parent repository or home.
-    patterns = [_PROTECTED_PATH_TEXT]
+    patterns = [_PROTECTED_PATH_TEXT, _FILE_URI_PATTERN]
     replacements = {"home": "<home>"}
     for kind, path, replacement in (("rfc", rfc, _basename(rfc)), ("repo", repo, "<repo>")):
         if not path or path == replacement or re.fullmatch(r"[A-Za-z]:", path):
@@ -199,6 +259,10 @@ def anonymize_paths(
         kind = match.lastgroup or ""
         if kind == "protected":
             return match[0]
+        if kind == "file_uri":
+            redacted_uri, uri_hits = _anonymize_file_uri(match[0], repo_path, rfc_path=rfc_path)
+            count += uri_hits
+            return redacted_uri
         count += 1
         if kind == "absolute":
             return f"<path>/{_basename(match[0])}"
@@ -494,7 +558,9 @@ def _panel_transition(event_kind: str, payload: dict[str, Any]) -> _TraceTransit
     return "node_completed", "passed" if ok else "failed"
 
 
-def _panel_trace_message(event_kind: str, payload: dict[str, Any], fallback: str) -> str:
+def _panel_trace_message(
+    event_kind: str, payload: dict[str, Any], fallback: str, *, include_preview: bool = True,
+) -> str:
     message = "" if fallback == event_kind else fallback
     if event_kind == "panel_started":
         count = _panel_count(payload.get("member_count"))
@@ -508,7 +574,10 @@ def _panel_trace_message(event_kind: str, payload: dict[str, Any], fallback: str
         head = f"{_panel_member_label(payload)} {'completed' if ok else 'failed'}"
         if route:
             head += f" via {route}"
-        detail = _panel_text(payload.get("preview" if ok else "error")) or message
+        if ok and not include_preview:
+            detail = ""
+        else:
+            detail = _panel_text(payload.get("preview" if ok else "error")) or message
     else:
         member_count = _panel_count(payload.get("member_count"))
         succeeded_count = _panel_count(payload.get("succeeded_count"))
@@ -518,11 +587,14 @@ def _panel_trace_message(event_kind: str, payload: dict[str, Any], fallback: str
         elapsed_sec = _panel_elapsed(payload.get("elapsed_sec"))
         if elapsed_sec is not None:
             head += f" in {elapsed_sec:g}s"
-        detail = (
-            _panel_text(payload.get("preview"))
-            or _panel_text(payload.get("master_spec_path"))
-            or message
-        )
+        if not include_preview:
+            detail = _panel_text(payload.get("master_spec_path")) or message
+        else:
+            detail = (
+                _panel_text(payload.get("preview"))
+                or _panel_text(payload.get("master_spec_path"))
+                or message
+            )
     return f"{head}: {detail}" if detail and detail not in head else head
 
 
@@ -586,7 +658,12 @@ def build_case_trace(
         if event_kind in _PANEL_KINDS:
             payload = _panel_payload(event)
             kind, outcome = _panel_transition(event_kind, payload)
-            message = _panel_trace_message(event_kind, payload, event.get("message") or event_kind)
+            message = _panel_trace_message(
+                event_kind,
+                payload,
+                event.get("message") or event_kind,
+                include_preview=ctx.include_review_summaries,
+            )
             emit(kind, _PANEL_STAGE, outcome, event["created_at"], sanitize_text(message, ctx))
             continue
         transition = _STATUS_ALIASES.get(event_kind, event_kind)
@@ -706,6 +783,10 @@ def build_case_meta(
                 recorded_models.add((provider, model))
         if kind == "role_completed":
             _record_billing(model_totals, billing, _parse_json_payload(event.get("payload_json")))
+        elif kind in ("panel_member_completed", "panel_synthesized"):
+            usage = panel_billing_usage(_parse_json_payload(event.get("payload_json")))
+            if usage is not None:
+                _record_billing(model_totals, billing, usage)
     models.update((sanitize_text(p, ctx), sanitize_text(m, ctx)) for p, m in sorted(recorded_models))
     billing["total_tokens"] = billing["total_prompt_tokens"] + billing["total_completion_tokens"]
     if billing["total_cost_usd"] is not None:
@@ -742,13 +823,13 @@ def build_case_meta(
     return meta
 
 
-def audit_serialized(bundle_json: str) -> bool:
+def audit_serialized(bundle_json: str, literal_secrets: tuple[re.Pattern[str], ...] = ()) -> bool:
     """Scan escaped JSON keys and values for any surviving supported patterns."""
     try:
         pending = [json.loads(bundle_json)]
     except json.JSONDecodeError:
         return False
-    patterns = (_SECRET_RE, _EMAIL_RE, _DIFF_RE, _STACK_RE, _JS_STACK_RE)
+    patterns = (_SECRET_RE, _EMAIL_RE, _DIFF_RE, _STACK_RE, _JS_STACK_RE, *literal_secrets)
     while pending:
         value = pending.pop()
         if isinstance(value, dict):
@@ -774,6 +855,8 @@ def export_sanitized_case(
     include_review_summaries: bool = True,
     anonymize_run_id: bool = False,
     extra_secrets: Iterable[str] | None = None,
+    credentials_path: Path | None = None,
+    config: BatonConfig | None = None,
 ) -> dict[str, Any]:
     """Export a run as baton-case/v1. Raise KeyError for an unknown run."""
     run = store.get_run(run_id)
@@ -783,9 +866,15 @@ def export_sanitized_case(
     tasks = store.get_tasks(run_id)
     milestones = store.get_milestones(run_id)
     events = store.get_events(run_id, limit=-1)
+    effective_config = config
+    if effective_config is None:
+        try:
+            effective_config = HotReloadConfig(find_config_path(Path(run["repo_path"]))).current
+        except (OSError, ValueError, KeyError, RuntimeError):
+            effective_config = None
     ctx = _RedactionContext(
         repo_path=run["repo_path"],
-        literal_secrets=_literal_secret_patterns(extra_secrets),
+        literal_secrets=_literal_secret_patterns(extra_secrets, credentials_path, effective_config),
         include_review_summaries=include_review_summaries,
         source_run_id=run_id if anonymize_run_id else None,
         rfc_path=run.get("rfc_path"),
@@ -809,6 +898,6 @@ def export_sanitized_case(
         "graph": graph,
         "trace": trace,
     }
-    ctx.report.clean = audit_serialized(json.dumps(bundle, ensure_ascii=False))
+    ctx.report.clean = audit_serialized(json.dumps(bundle, ensure_ascii=False), ctx.literal_secrets)
     bundle["redaction_report"]["clean"] = ctx.report.clean
     return bundle

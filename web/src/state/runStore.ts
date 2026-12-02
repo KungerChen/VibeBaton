@@ -156,6 +156,7 @@ export function createRunStore({
         // The viewed run changes with the stream only while it follows the latest run.
         const { selectedRunId, followLatest } = state;
         if (selectedRunId === null || selectedRunId === streamRunId || (followLatest && selectedRunId === previousLatestRunId)) {
+          if (selectedRunId !== streamRunId) requestSeq += 1;
           adopt(snapshot, { latestRunId: streamRunId, selectedRunId: streamRunId, reconnecting: false });
         } else {
           setState({ latestRunId: streamRunId, reconnecting: false });
@@ -219,11 +220,11 @@ export function createRunStore({
     setState({ selectedRunId: runId, followLatest, syncStatus: 'loading' });
     try {
       const snapshot = withRecentEvents(await client.getRun(runId));
-      if (req !== requestSeq) return;
+      if (req !== requestSeq || state.selectedRunId !== runId) return;
       adopt(snapshot);
       refreshRecentRuns(() => req === requestSeq);
     } catch (error) {
-      if (req === requestSeq) {
+      if (req === requestSeq && state.selectedRunId === runId) {
         setState({ syncStatus: 'error' });
         onError(error);
       }
@@ -254,11 +255,12 @@ export function createRunStore({
     const req = ++requestSeq;
     try {
       const targetId = state.selectedRunId;
-      const snapshot = withRecentEvents(targetId && targetId !== state.latestRunId
-        ? await client.getRun(targetId)
+      const useSelectedRun = Boolean(targetId && (!state.followLatest || targetId !== state.latestRunId));
+      const snapshot = withRecentEvents(useSelectedRun
+        ? await client.getRun(targetId!)
         : await client.getLatestRun());
       if (req !== requestSeq) return;
-      adopt(snapshot, targetId ? {} : { selectedRunId: runIdOf(snapshot) });
+      adopt(snapshot, useSelectedRun ? {} : { selectedRunId: runIdOf(snapshot) });
       refreshRecentRuns(() => req === requestSeq);
     } catch (error) {
       if (req === requestSeq) {

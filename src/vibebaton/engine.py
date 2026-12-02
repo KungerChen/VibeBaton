@@ -6,13 +6,14 @@ import asyncio
 import ctypes
 import json
 import logging
+import os
 import re
 import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Iterable
-from contextlib import contextmanager, suppress
+from collections.abc import AsyncIterator, Callable, Iterable
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import replace
 from itertools import count
 from pathlib import Path
@@ -30,17 +31,19 @@ from .config import (
     RoleConfig,
     build_model_catalog,
 )
-from .db import ActiveRunError, RunTerminalError, StateStore
-from .evidence import record_gate_receipts, summarize_output_text
+from .db import ActiveRunError, RunTerminalError, StateStore, run_directory
+from .evidence import record_gate_receipts, run_snapshot_path, summarize_output_text
 from .gates import GateSuiteResult, run_gate_suite
 from .git_ops import (
     GitError,
     MergeConflictError,
     MergeResult,
+    _is_link_or_reparse,
+    _run_git,
     check_path_whitelist,
     commit_worktree_changes,
     create_backup_tag,
-    create_run_branch_at,
+    create_fresh_branch,
     create_worktree,
     ensure_branch,
     ensure_git_ready,
@@ -58,6 +61,7 @@ from .rfc_checker import extract_verification_commands
 from .schemas import (
     PlanDAG,
     ReviewVerdict,
+    RunLimitPause,
     RunStatus,
     SchemaValidationError,
     TaskSpec,
@@ -93,10 +97,6 @@ _PLAN_FLOW_MESSAGES = {
 }
 
 
-class _LimitPause(Exception):
-    pass
-
-
 def _caused_by_limit_pause(exc: BaseException) -> bool:
     pending: list[BaseException] = [exc]
     seen: set[int] = set()
@@ -105,7 +105,7 @@ def _caused_by_limit_pause(exc: BaseException) -> bool:
         if id(current) in seen:
             continue
         seen.add(id(current))
-        if isinstance(current, _LimitPause):
+        if isinstance(current, RunLimitPause):
             return True
         if current.__cause__ is not None:
             pending.append(current.__cause__)
@@ -212,10 +212,11 @@ class OrchestrationEngine:
         self.notifier = notifier if notifier is not None else AttentionNotifier(credentials_path=self.credentials_path)
         self._attention_run_id: str | None = None
         self._notified_episodes: set[tuple[str, str, str]] = set()
-        self._semaphores: dict[str, tuple[int, asyncio.Semaphore]] = {}
+        self._provider_slots: dict[str, set[asyncio.Future[None]]] = {}
         self._merge_lock = asyncio.Lock()
         self._run_children: dict[str, set[asyncio.Task[bool]]] = {}
         self._limited_runs: set[str] = set()
+        self._validate_worktree_root(self.cfg.daemon.worktree_root)
 
     @property
     def cfg(self) -> BatonConfig:
@@ -242,43 +243,34 @@ class OrchestrationEngine:
         source = Path(rfc_path)
         if not source.is_absolute():
             source = self.repo_path / source
-        snapshot = self.repo_path / ".baton" / "runs" / rid / "00_RFC.md"
+        snapshot = run_directory(self.repo_path, rid) / "00_RFC.md"
         branch = self.run_branch(rid)
+        configured_base = self.cfg.daemon.base_branch
         made_snapshot = False
         branch_target: str | None = None
 
         def prepare(parent: dict[str, Any] | None) -> tuple[Path, str]:
             nonlocal made_snapshot, branch_target
-            start_sha = resolve_ref_sha(self.repo_path, parent["result_sha"] if parent else "main")
-            win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
-            existing = subprocess.run(
-                ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
-                cwd=self.repo_path, capture_output=True, check=False, **win_no_window,
-            )
-            if existing.returncode == 0:
-                raise ValueError(f"Run branch {branch} already exists")
-            if existing.returncode != 1:
-                raise GitError(f"Cannot check run branch {branch}: {existing.stderr.decode(errors='replace').strip()}")
+            target_base = (parent["base_ref"] if parent and parent.get("base_ref") else configured_base)
+            start_sha = resolve_ref_sha(self.repo_path, parent["result_sha"] if parent else f"refs/heads/{target_base}")
             content = source.read_bytes()
             snapshot.parent.mkdir(parents=True, exist_ok=True)
             with snapshot.open("xb") as handle:
                 made_snapshot = True
                 handle.write(content)
+            create_fresh_branch(self.repo_path, branch, start_sha)
             branch_target = start_sha
-            create_run_branch_at(self.repo_path, branch, start_sha)
             return snapshot, start_sha
 
         try:
             return self.store.create_lineage_run(
                 self.repo_path, rid, parent_run_id=parent_run_id, mode=mode, plan_path=plan_path,
-                model_overrides=model_overrides, prepare=prepare,
+                model_overrides=model_overrides, prepare=prepare, base_ref=configured_base,
             )
         except BaseException:
             if branch_target is not None:
                 # Only remove the ref we created, and only if it still points at our starting SHA.
-                win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
-                subprocess.run(["git", "update-ref", "-d", f"refs/heads/{branch}", branch_target],
-                               cwd=self.repo_path, capture_output=True, check=False, **win_no_window)
+                _run_git(self.repo_path, ["update-ref", "-d", f"refs/heads/{branch}", branch_target], check=False)
             if made_snapshot:
                 snapshot.unlink(missing_ok=True)
                 with suppress(OSError):
@@ -330,11 +322,14 @@ class OrchestrationEngine:
         else:
             branch = self.run_branch(run_id) if run["start_sha"] else self.cfg.daemon.dev_branch
             try:
-                sha = resolve_ref_sha(self.repo_path, branch)
+                sha = resolve_ref_sha(self.repo_path, f"refs/heads/{branch}")
             except GitError:
-                if run["start_sha"]:
+                fallback_ref = (run["result_sha"] or run["start_sha"]) if run["start_sha"] else "HEAD"
+                try:
+                    sha = resolve_ref_sha(self.repo_path, fallback_ref)
+                except GitError as exc:
+                    self.store.abort_run_stop(run_id, f"Stop failed to resolve branch '{branch}': {exc}")
                     raise
-                sha = resolve_ref_sha(self.repo_path, "HEAD")
             self.store.complete_run_stop(run_id, sha)
             sha = self.store.get_run(run_id)["result_sha"]
         tasks = self.store.get_tasks(run_id)
@@ -437,7 +432,7 @@ class OrchestrationEngine:
             )
             or self.store.is_stop_requested(run_id)
         ):
-            raise _LimitPause()
+            raise RunLimitPause()
 
         state = compute_run_limit_state(self.store.get_events(run_id, limit=-1))
         reached = state["reached"]
@@ -494,7 +489,7 @@ class OrchestrationEngine:
                 "unit": reached["unit"],
             },
         )
-        raise _LimitPause()
+        raise RunLimitPause()
 
     async def _request_human_decision(
         self, run_id: str, milestone_id: str, human_prompt: str, *, task_ids: Iterable[str | None] = (None,),
@@ -506,69 +501,100 @@ class OrchestrationEngine:
                 "Review and resolve the blocker in Studio.", milestone_id=milestone_id, task_id=task_id,
             )
 
+    def _validate_worktree_root(self, raw_root: str) -> Path:
+        if not raw_root or not raw_root.strip():
+            raise ValueError("worktree_root must not be empty")
+        root = Path(raw_root)
+        if ".." in root.parts:
+            raise ValueError(f"worktree_root must not contain '..' traversal: {raw_root!r}")
+        repo_resolved = self.repo_path.resolve()
+        if root.is_absolute():
+            if _is_link_or_reparse(root):
+                raise ValueError(f"worktree_root must not be a symlink or reparse point: {raw_root!r}")
+            candidate = root.resolve()
+        else:
+            cur = repo_resolved
+            for part in root.parts:
+                cur = cur / part
+                if os.path.lexists(cur) and _is_link_or_reparse(cur):
+                    if not cur.resolve().is_relative_to(repo_resolved):
+                        raise ValueError(f"worktree_root escapes repository via link: {raw_root!r}")
+            candidate = (repo_resolved / root).resolve()
+            if not candidate.is_relative_to(repo_resolved):
+                raise ValueError(f"Relative worktree_root escapes repository: {raw_root!r}")
+        if candidate == repo_resolved or repo_resolved.is_relative_to(candidate):
+            raise ValueError(f"worktree_root cannot be repository root or its ancestor: {raw_root!r}")
+        git_dir = repo_resolved / ".git"
+        if candidate == git_dir or candidate.is_relative_to(git_dir):
+            raise ValueError(f"worktree_root cannot be inside .git: {raw_root!r}")
+        return candidate
+
     def _worktree_root(self) -> Path:
-        root = Path(self.cfg.daemon.worktree_root)
-        return root if root.is_absolute() else (self.repo_path / root).resolve()
+        return self._validate_worktree_root(self.cfg.daemon.worktree_root)
 
     def _runtime_dir(self, run_id: str) -> Path:
-        path = self.repo_path / ".baton" / "runs" / run_id
+        path = run_directory(self.repo_path, run_id)
         path.mkdir(parents=True, exist_ok=True)
         return path
 
-    def _get_semaphore(self, provider: ProviderConfig) -> asyncio.Semaphore:
-        existing = self._semaphores.get(provider.name)
-        if existing is None or existing[0] != provider.max_concurrency:
-            sem = asyncio.Semaphore(provider.max_concurrency)
-            self._semaphores[provider.name] = (provider.max_concurrency, sem)
-            return sem
-        return existing[1]
+    @asynccontextmanager
+    async def _provider_slot(self, provider: ProviderConfig) -> AsyncIterator[None]:
+        """Count existing holders against the current limit, including after a configuration reload."""
+        active = self._provider_slots.setdefault(provider.name, set())
+        while len(active) >= self.cfg.providers.get(provider.name, provider).max_concurrency:
+            await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
+        released = asyncio.get_running_loop().create_future()
+        active.add(released)
+        try:
+            yield
+        finally:
+            active.remove(released)
+            released.set_result(None)
 
     def _load_prompt_template(self, role: RoleConfig) -> str:
         if not role.prompt_file:
             return ""
-        candidates = [
-            self.repo_path / role.prompt_file,
-            self.package_root / role.prompt_file,
-        ]
-        for path in candidates:
-            if path.exists():
-                return path.read_text(encoding="utf-8")
+        raw = role.prompt_file
+        rel = Path(raw)
+        if (
+            rel.is_absolute()
+            or rel.anchor
+            or raw.startswith(("/", "\\"))
+            or not rel.parts
+            or rel.parts == (".",)
+            or ".." in rel.parts
+        ):
+            raise ValueError(f"Invalid prompt_file path: {raw!r}")
+        for base in (self.repo_path.resolve(), self.package_root.resolve()):
+            cur = base
+            for part in rel.parts:
+                cur = cur / part
+                if os.path.lexists(cur) and _is_link_or_reparse(cur):
+                    resolved_part = cur.resolve()
+                    if not resolved_part.is_relative_to(base) or resolved_part.relative_to(base).parts[:1] == (".git",):
+                        raise ValueError(f"prompt_file escapes allowed root: {raw!r}")
+            candidate = base / rel
+            if os.path.lexists(candidate):
+                resolved = candidate.resolve()
+                if not resolved.is_relative_to(base) or resolved.relative_to(base).parts[:1] == (".git",):
+                    raise ValueError(f"prompt_file escapes allowed root: {raw!r}")
+                if not resolved.is_file():
+                    raise ValueError(f"prompt_file is not a regular file: {raw!r}")
+                return resolved.read_text(encoding="utf-8")
         return ""
 
-    async def _invoke_role(
-        self,
-        run_id: str,
-        role_name: str,
-        prompt: str,
-        workdir: Path,
-        artifact_key: str,
-        model_overrides: dict[str, str],
-        task_id: str | None = None,
-        milestone_id: str | None = None,
-        max_rate_limit_waits: int = 4,
-    ) -> tuple[CLIResult, str]:
-        """Dispatch a prompt to a logical role with hot-reload, concurrency slots & quota cooldown."""
-        cfg = self.cfg
-        role, provider = cfg.resolve_role(role_name, model_overrides=model_overrides)
-        if provider is None:
-            raise RuntimeError(f"Role '{role_name}' uses 'host_native' and cannot be invoked as a CLI subprocess.")
-
-        system_prefix = self._load_prompt_template(role)
-        full_prompt = f"{system_prefix.strip()}\n\n---\n\n{prompt}" if system_prefix.strip() else prompt
-
+    async def _dispatch_provider(
+        self, run_id: str, cfg: BatonConfig, role_name: str, active_provider: ProviderConfig,
+        active_model: str, full_prompt: str, workdir: Path, artifact_key: str, *,
+        record_role: bool, task_id: str | None = None, milestone_id: str | None = None,
+    ) -> CLIResult:
+        """Check limits, dispatch under the provider's slot and record the actual attempt."""
         rt_dir = self._runtime_dir(run_id)
         prompt_file = rt_dir / "prompts" / f"{artifact_key}.md"
         output_file = rt_dir / "out" / f"{artifact_key}.json"
-
-        attempts = 0
-        active_provider = provider
-        active_model = role.model
-        fallback_index = 0
-
-        while True:
-            # Respect subscription cooldown window before acquiring slot
-            cooldown = self.store.get_provider_cooldown(active_provider.name)
-            if cooldown > 0:
+        async with self._provider_slot(active_provider):
+            # Another in-flight request may set or extend the cooldown while this call waits.
+            while (cooldown := self.store.get_provider_cooldown(active_provider.name)) > 0:
                 task = self.store.get_task(run_id, task_id) if task_id else None
                 if task is not None:
                     self.store.update_task(run_id, task_id, status=TaskStatus.COOLDOWN)
@@ -600,18 +626,17 @@ class OrchestrationEngine:
                     if task is not None:
                         self.store.update_task(run_id, task["id"], status=task["status"])
 
-            sem = self._get_semaphore(active_provider)
-            async with sem:
-                if run_id in self._limited_runs:
-                    state = compute_run_limit_state(self.store.get_events(run_id, limit=-1))
-                    if state["reached"] is not None:
-                        await self._pause_for_limit(
-                            run_id,
-                            state,
-                            role_name=role_name,
-                            task_id=task_id,
-                            milestone_id=milestone_id,
-                        )
+            if run_id in self._limited_runs:
+                state = compute_run_limit_state(self.store.get_events(run_id, limit=-1))
+                if state["reached"] is not None:
+                    await self._pause_for_limit(
+                        run_id,
+                        state,
+                        role_name=role_name,
+                        task_id=task_id,
+                        milestone_id=milestone_id,
+                    )
+            if record_role:
                 self.store.log_event(
                     run_id,
                     "role_invoked",
@@ -622,31 +647,32 @@ class OrchestrationEngine:
                     # Names this call's prompt and output files under the run directory.
                     payload={"artifact_key": artifact_key},
                 )
-                transport_model = active_model
-                effort: str | None = None
-                if active_provider.type == "http":
-                    transport_model, _, effort_suffix = active_model.partition("@")
-                    effort = effort_suffix or None
-                res = await invoke_provider(
-                    active_provider,
-                    model=transport_model,
-                    effort=effort,
-                    prompt=full_prompt,
-                    cwd=workdir,
-                    prompt_file=prompt_file,
-                    output_file=output_file,
-                    credentials_path=self.credentials_path,
-                    cli_executor=run_provider_cli,
-                    pricing_settings=cfg.pricing,
-                    default_stall_timeout=cfg.daemon.default_stall_timeout_sec,
-                    default_hard_timeout=cfg.daemon.default_hard_timeout_sec,
-                    extra_env={
-                        "VIBEBATON_RUN_ID": run_id,
-                        "VIBEBATON_ROLE": role_name,
-                        "VIBEBATON_TASK_ID": task_id or "",
-                        "VIBEBATON_MILESTONE_ID": milestone_id or "",
-                    },
-                )
+            transport_model = active_model
+            effort: str | None = None
+            if active_provider.type == "http":
+                transport_model, _, effort_suffix = active_model.partition("@")
+                effort = effort_suffix or None
+            res = await invoke_provider(
+                active_provider,
+                model=transport_model,
+                effort=effort,
+                prompt=full_prompt,
+                cwd=workdir,
+                prompt_file=prompt_file,
+                output_file=output_file,
+                credentials_path=self.credentials_path,
+                cli_executor=run_provider_cli,
+                pricing_settings=cfg.pricing,
+                default_stall_timeout=cfg.daemon.default_stall_timeout_sec,
+                default_hard_timeout=cfg.daemon.default_hard_timeout_sec,
+                extra_env={
+                    "VIBEBATON_RUN_ID": run_id,
+                    "VIBEBATON_ROLE": role_name,
+                    "VIBEBATON_TASK_ID": task_id or "",
+                    "VIBEBATON_MILESTONE_ID": milestone_id or "",
+                },
+            )
+            if record_role:
                 payload: dict[str, str | int | float] = {
                     "role": role_name,
                     "provider": active_provider.name,
@@ -678,6 +704,39 @@ class OrchestrationEngine:
                     ),
                     payload=payload,
                 )
+            return res
+
+    async def _invoke_role(
+        self,
+        run_id: str,
+        role_name: str,
+        prompt: str,
+        workdir: Path,
+        artifact_key: str,
+        model_overrides: dict[str, str],
+        task_id: str | None = None,
+        milestone_id: str | None = None,
+        max_rate_limit_waits: int = 4,
+    ) -> tuple[CLIResult, str]:
+        """Dispatch a prompt to a logical role with hot-reload, concurrency slots & quota cooldown."""
+        cfg = self.cfg
+        role, provider = cfg.resolve_role(role_name, model_overrides=model_overrides)
+        if provider is None:
+            raise RuntimeError(f"Role '{role_name}' uses 'host_native' and cannot be invoked as a CLI subprocess.")
+
+        system_prefix = self._load_prompt_template(role)
+        full_prompt = f"{system_prefix.strip()}\n\n---\n\n{prompt}" if system_prefix.strip() else prompt
+
+        attempts = 0
+        active_provider = provider
+        active_model = role.model
+        fallback_index = 0
+
+        while True:
+            res = await self._dispatch_provider(
+                run_id, cfg, role_name, active_provider, active_model, full_prompt, workdir, artifact_key,
+                record_role=True, task_id=task_id, milestone_id=milestone_id,
+            )
 
             if res.status == "rate_limited":
                 wait_sec = self.store.trigger_provider_cooldown(
@@ -718,7 +777,7 @@ class OrchestrationEngine:
                 return res, f"{active_provider.name}:{active_model}"
 
             if res.status == "ok":
-                self.store.reset_provider_backoff(active_provider.name)
+                self.store.reset_provider_backoff(active_provider.name, only_if_expired=True)
             return res, f"{active_provider.name}:{active_model}"
 
     async def _run_gates(
@@ -740,6 +799,7 @@ class OrchestrationEngine:
         *,
         gate_commands: list[str] | None,
         scope_id: str,
+        on_merged: Callable[[], None] | None = None,
     ) -> MergeResult:
         """Serialize integration merges and dispatch callbacks on the engine event loop."""
         async with self._merge_lock:
@@ -747,6 +807,8 @@ class OrchestrationEngine:
             worktree_root = self._worktree_root()
             if not policies.auto_resolve_merge_conflicts:
                 merge_branch_into(self.repo_path, source_branch, target_branch, commit_message, worktree_root)
+                if on_merged is not None:
+                    on_merged()
                 return {"merged": True, "conflicts": [], "resolved_by_ai": False}
 
             loop = asyncio.get_running_loop()
@@ -799,20 +861,28 @@ class OrchestrationEngine:
                 max_attempts=policies.max_conflict_resolve_attempts,
                 squash_merge=merge_branch_into,
             ))
+            merged_ok = False
             try:
                 result = await asyncio.shield(merge)
+                merged_ok = True
             except MergeConflictError as exc:
                 if _caused_by_limit_pause(exc):
-                    raise _LimitPause() from exc
+                    raise RunLimitPause() from exc
                 self.store.log_event(
                     run_id, "merge_conflict_failed", message=str(exc),
                     payload={"conflicted_files": exc.conflicted_files, "reason": exc.reason or str(exc)},
                 )
                 raise GitError(str(exc)) from exc
             finally:
-                # A cancelled waiter must hold the lock until the Git thread finishes cleanup.
-                if not merge.done():
-                    await asyncio.gather(merge, return_exceptions=True)
+                try:
+                    # A cancelled waiter must hold the lock until the Git thread finishes cleanup.
+                    if not merge.done():
+                        await asyncio.gather(merge, return_exceptions=True)
+                finally:
+                    if not merged_ok and merge.done() and not merge.cancelled() and merge.exception() is None:
+                        merged_ok = True
+                    if merged_ok and on_merged is not None:
+                        on_merged()
 
             if result["resolved_by_ai"]:
                 self.store.log_event(
@@ -838,14 +908,31 @@ class OrchestrationEngine:
             raise RunTerminalError(run_id, run["status"])
         token = self.store.claim_run_execution(run_id)
         self._run_children[run_id] = set()
+        normal_exit = False
+        result_status: RunStatus | None = None
         try:
-            return await self._execute_run_claimed(run_id)
+            result_status = await self._execute_run_claimed(run_id)
+            normal_exit = True
+            return result_status
         finally:
-            children = self._run_children.pop(run_id, set())
-            if children:
-                await asyncio.gather(*children, return_exceptions=True)
-            self._limited_runs.discard(run_id)
-            self.store.release_run_execution(run_id, token)
+            try:
+                children = self._run_children.pop(run_id, set())
+                if children:
+                    replan = self.store.is_stop_requested(run_id)
+                    if not replan and (not normal_exit or result_status == RunStatus.PAUSED):
+                        for child in children:
+                            if not child.done():
+                                child.cancel()
+                    try:
+                        await asyncio.gather(*children, return_exceptions=True)
+                    except BaseException:
+                        for child in children:
+                            if not child.done():
+                                child.cancel()
+                        raise
+            finally:
+                self._limited_runs.discard(run_id)
+                self.store.release_run_execution(run_id, token)
 
     async def _execute_run_claimed(self, run_id: str) -> RunStatus:
         run = self.store.get_run(run_id)
@@ -906,10 +993,14 @@ class OrchestrationEngine:
                 pricing.trigger_background_pricing_sync(cfg.pricing)
 
             overrides: dict[str, str] = json.loads(run["model_overrides_json"] or "{}")
-            snapshot = self.repo_path / ".baton" / "runs" / run_id / "00_RFC.md"
+            snapshot = run_directory(self.repo_path, run_id) / "00_RFC.md"
             # Once recorded, a missing snapshot must not fall back to mutable input.
-            rfc_path = (Path(run["rfc_snapshot_path"]) if run["rfc_snapshot_path"]
-                        else snapshot if snapshot.exists() else Path(run["rfc_path"]))
+            if run["rfc_snapshot_path"] or snapshot.exists() or snapshot.is_symlink():
+                rfc_path = run_snapshot_path(snapshot.parent, run["rfc_snapshot_path"])
+                if rfc_path is None:
+                    raise ValueError("Invalid RFC snapshot path for this run")
+            else:
+                rfc_path = Path(run["rfc_path"])
             if not rfc_path.exists():
                 summary = f"RFC file missing: {rfc_path}"
                 self.store.update_run_status(run_id, RunStatus.FAILED, summary=summary)
@@ -918,13 +1009,15 @@ class OrchestrationEngine:
                 )
                 return RunStatus.FAILED
             rfc_text = rfc_path.read_text(encoding="utf-8")
+            if run["plan_path"] and not Path(run["plan_path"]).is_file():
+                raise ValueError(f"Plan file missing or not a file: {run['plan_path']}")
 
             with windows_wake_lock(cfg.daemon.prevent_sleep_windows):
                 dev_branch = self.run_branch(run_id) if run["start_sha"] else cfg.daemon.dev_branch
                 if run["start_sha"]:
                     # A deleted run branch must not be silently recreated at main.
-                    resolve_ref_sha(self.repo_path, dev_branch)
-                    resolve_ref_sha(self.repo_path, run["base_ref"])
+                    resolve_ref_sha(self.repo_path, f"refs/heads/{dev_branch}")
+                    resolve_ref_sha(self.repo_path, f"refs/heads/{run['base_ref']}")
                 base_branch = ensure_git_ready(
                     self.repo_path,
                     base_branch=run["base_ref"] or cfg.daemon.base_branch,
@@ -942,6 +1035,8 @@ class OrchestrationEngine:
                     if await self._stop_if_paused(self.store.get_run(run_id)):
                         return RunStatus.PAUSED
                     master_spec_text = await self._ensure_panel_spec(run_id, rfc_text)
+                    if await self._stop_if_paused(self.store.get_run(run_id)):
+                        return RunStatus.PAUSED
                     plan_input = f"{rfc_text}\n\n# Panel Master Spec\n\n{master_spec_text}"
 
                 # Stage 1: Planning (or load pre-supplied / already-registered plan)
@@ -957,6 +1052,8 @@ class OrchestrationEngine:
                 # The engine tracks quota cooldowns, which _invoke_role handles at dispatch.
                 catalog = build_model_catalog(self.cfg, None)
                 self.store.update_run_status(run_id, RunStatus.RUNNING)
+                if await self._stop_if_paused(self.store.get_run(run_id)):
+                    return RunStatus.PAUSED
 
                 # Stage 2: Milestones
                 for milestone in plan.milestones:
@@ -1003,16 +1100,12 @@ class OrchestrationEngine:
                     len(plan.milestones), dev_branch, base_branch, has_gate_receipts=has_gate_receipts,
                 )
                 try:
-                    result_sha = resolve_ref_sha(self.repo_path, dev_branch)
+                    result_sha = resolve_ref_sha(self.repo_path, f"refs/heads/{dev_branch}")
                 except GitError:
                     # Legacy callers can supply a fully mocked Git backend in
                     # a non-repository directory. Real repos and all lineage
                     # runs must resolve a result commit before becoming ready.
-                    win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
-                    probe = subprocess.run(
-                        ["git", "rev-parse", "--is-inside-work-tree"], cwd=self.repo_path,
-                        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, **win_no_window,
-                    )
+                    probe = _run_git(self.repo_path, ["rev-parse", "--is-inside-work-tree"], check=False)
                     if run["start_sha"] or probe.returncode == 0 or "not a git repository" not in probe.stderr.lower():
                         raise
                     result_sha = None
@@ -1025,8 +1118,8 @@ class OrchestrationEngine:
                 )
                 return RunStatus.READY_FOR_FINAL_GATE
 
-        except _LimitPause:
-            await self._stop_if_paused(self.store.get_run(run_id))
+        except RunLimitPause:
+            await self._stop_if_paused(self.store.get_run(run_id), self._run_children.get(run_id, ()))
             return RunStatus.PAUSED
         except Exception as exc:
             current = self.store.get_run(run_id)
@@ -1069,6 +1162,8 @@ class OrchestrationEngine:
             cfg.panel if cfg.panel.members else build_default_panel_settings(cfg)
         )
         self.store.update_run_status(run_id, RunStatus.PLANNING)
+        if self.store.get_run(run_id)["status"] == RunStatus.PAUSED:
+            return ""
         started = time.monotonic()
         result = await run_panel_phase(
             cfg=cfg,
@@ -1079,6 +1174,7 @@ class OrchestrationEngine:
             rfc_text=rfc_text,
             invoke_provider=lambda **kwargs: self._invoke_panel_provider(run_id, **kwargs),
             run_dir=run_dir,
+            metered_dispatch=run_id in self._limited_runs,
         )
         self.store.log_event(
             run_id, "stage_completed", actor="panel", message=f"Stage {STAGE_PANEL} completed",
@@ -1099,36 +1195,16 @@ class OrchestrationEngine:
     ) -> CLIResult:
         """panel.InvokeProvider adapter: cooldown waits, concurrency slots and fallback walking."""
         cfg = self.cfg
-        rt_dir = self._runtime_dir(run_id)
         targets = [(provider, model)] + [(fb.provider, fb.model) for fb in fallback]
         res: CLIResult | None = None
         for name, target_model in targets:
             if name not in cfg.providers:
                 continue
             active = cfg.providers[name]
-            cooldown = self.store.get_provider_cooldown(name)
-            if cooldown > 0:
-                await asyncio.sleep(cooldown)
-            transport_model, effort = target_model, None
-            if active.type == "http":
-                transport_model, _, effort_suffix = target_model.partition("@")
-                effort = effort_suffix or None
-            async with self._get_semaphore(active):
-                res = await invoke_provider(
-                    active,
-                    model=transport_model,
-                    effort=effort,
-                    prompt=prompt,
-                    cwd=cwd,
-                    prompt_file=rt_dir / "prompts" / f"{artifact_key}.md",
-                    output_file=rt_dir / "out" / f"{artifact_key}.json",
-                    credentials_path=self.credentials_path,
-                    cli_executor=run_provider_cli,
-                    pricing_settings=cfg.pricing,
-                    default_stall_timeout=cfg.daemon.default_stall_timeout_sec,
-                    default_hard_timeout=cfg.daemon.default_hard_timeout_sec,
-                    extra_env={"VIBEBATON_RUN_ID": run_id, "VIBEBATON_ROLE": artifact_key},
-                )
+            res = await self._dispatch_provider(
+                run_id, cfg, artifact_key, active, target_model, prompt, cwd, artifact_key,
+                record_role=run_id in self._limited_runs,
+            )
             if res.status == "rate_limited":
                 self.store.trigger_provider_cooldown(
                     name,
@@ -1138,7 +1214,7 @@ class OrchestrationEngine:
                 )
                 continue
             if res.status == "ok":
-                self.store.reset_provider_backoff(name)
+                self.store.reset_provider_backoff(name, only_if_expired=True)
             return res
         if res is None:
             raise RuntimeError(f"No configured provider for panel call {artifact_key} ({provider}/{model})")
@@ -1187,7 +1263,7 @@ class OrchestrationEngine:
     ) -> PlanDAG | None:
         # Resume from existing plan_path if present
         plan_path_str = run.get("plan_path")
-        if plan_path_str and Path(plan_path_str).exists():
+        if plan_path_str:
             raw = json.loads(Path(plan_path_str).read_text(encoding="utf-8"))
             plan = PlanDAG.from_dict(raw)
             if not self.store.get_milestones(run_id):
@@ -1195,6 +1271,8 @@ class OrchestrationEngine:
             return plan
 
         self.store.update_run_status(run_id, RunStatus.PLANNING)
+        if self.store.get_run(run_id)["status"] == RunStatus.PAUSED:
+            return None
         plan_out = self._runtime_dir(run_id) / "01_PLAN.dag.json"
 
         size = self._guided_project_size(run_id)
@@ -1276,84 +1354,106 @@ class OrchestrationEngine:
     ) -> bool:
         tasks_by_id: dict[str, TaskSpec] = {t.id: t for t in milestone.tasks}
         in_flight: dict[str, asyncio.Task[bool]] = {}
+        halted_ids: set[str] = set()
+        cancel_on_unwind = False
 
-        while True:
-            # Check for external pause
-            if await self._stop_if_paused(self.store.get_run(run_id), in_flight.values()):
-                return False
-
-            db_tasks = {r["id"]: r for r in self.store.get_tasks(run_id, milestone_id=milestone.id)}
-            done_ids = {tid for tid, r in db_tasks.items() if r["status"] == TaskStatus.PASSED.value}
-            failed_ids = {tid for tid, r in db_tasks.items() if r["status"] == TaskStatus.FAILED.value}
-            waiting_ids = {tid for tid, r in db_tasks.items() if r["status"] == TaskStatus.WAITING_HUMAN.value}
-
-            if failed_ids:
-                if in_flight:
-                    await asyncio.gather(*in_flight.values(), return_exceptions=True)
-                self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED)
-                return False
-
-            if waiting_ids and not in_flight:
-                task_ids = sorted(waiting_ids)
-                human_prompt = f"Task(s) {task_ids} in milestone {milestone.id} require human decision."
-                reasons = [f"{tid}: {db_tasks[tid]['last_error']}" for tid in task_ids if db_tasks[tid]["last_error"]]
-                if reasons:
-                    human_prompt += "\n" + "\n".join(reasons)
-                await self._request_human_decision(run_id, milestone.id, human_prompt, task_ids=task_ids)
-                return False
-
-            if len(done_ids) == len(tasks_by_id):
-                break
-
-            # Schedule all ready tasks whose dependencies are satisfied
-            for tid, spec in tasks_by_id.items():
-                if tid in done_ids or tid in in_flight or tid in waiting_ids:
-                    continue
-                if all(dep in done_ids or dep not in tasks_by_id for dep in spec.depends_on):
-                    if not self.store.try_dispatch_task(run_id, tid):
-                        break
-                    task = asyncio.create_task(
-                        self._execute_task(
-                            run_id=run_id,
-                            milestone_id=milestone.id,
-                            spec=spec,
-                            milestone_branch=milestone_branch,
-                            overrides=overrides,
-                            catalog=catalog,
-                        )
-                    )
-                    in_flight[tid] = task
-                    children = self._run_children.get(run_id)
-                    if children is not None:
-                        children.add(task)
-                        task.add_done_callback(children.discard)
-
-            if not in_flight:
-                if await self._stop_if_paused(self.store.get_run(run_id)):
+        try:
+            while True:
+                # Check for external pause
+                if await self._stop_if_paused(self.store.get_run(run_id), in_flight.values()):
                     return False
-                message = "No runnable tasks remaining before milestone completion."
-                self.store.log_event(
-                    run_id,
-                    "dag_deadlock",
-                    milestone_id=milestone.id,
-                    message=message,
-                )
-                self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED)
-                summary = f"Milestone {milestone.id}: {message}"
-                self.store.update_run_status(run_id, RunStatus.FAILED, summary=summary)
-                await self._emit_attention(
-                    run_id, "failed", "error", "Milestone DAG deadlock", summary,
-                    "Inspect task dependencies in the plan.", milestone_id=milestone.id,
-                )
-                return False
 
-            done_futures, _ = await asyncio.wait(
-                in_flight.values(), timeout=0.1, return_when=asyncio.FIRST_COMPLETED,
-            )
-            completed_keys = [k for k, fut in in_flight.items() if fut in done_futures]
-            for k in completed_keys:
-                fut = in_flight.pop(k)
-                fut.result()
+                db_tasks = {r["id"]: r for r in self.store.get_tasks(run_id, milestone_id=milestone.id)}
+                done_ids = {tid for tid, r in db_tasks.items() if r["status"] == TaskStatus.PASSED.value}
+                failed_ids = {tid for tid, r in db_tasks.items() if r["status"] == TaskStatus.FAILED.value}
+                waiting_ids = {tid for tid, r in db_tasks.items() if r["status"] == TaskStatus.WAITING_HUMAN.value}
+
+                if failed_ids:
+                    if in_flight:
+                        await asyncio.gather(*in_flight.values(), return_exceptions=True)
+                    self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED)
+                    return False
+
+                if waiting_ids and not in_flight:
+                    task_ids = sorted(waiting_ids)
+                    human_prompt = f"Task(s) {task_ids} in milestone {milestone.id} require human decision."
+                    reasons = [f"{tid}: {db_tasks[tid]['last_error']}" for tid in task_ids if db_tasks[tid]["last_error"]]
+                    if reasons:
+                        human_prompt += "\n" + "\n".join(reasons)
+                    await self._request_human_decision(run_id, milestone.id, human_prompt, task_ids=task_ids)
+                    return False
+
+                if len(done_ids) == len(tasks_by_id):
+                    break
+
+                # Schedule all ready tasks whose dependencies are satisfied
+                for tid, spec in tasks_by_id.items():
+                    if tid in done_ids or tid in in_flight or tid in waiting_ids or tid in halted_ids:
+                        continue
+                    if all(dep in done_ids or dep not in tasks_by_id for dep in spec.depends_on):
+                        if not self.store.try_dispatch_task(run_id, tid):
+                            break
+                        task = asyncio.create_task(
+                            self._execute_task(
+                                run_id=run_id,
+                                milestone_id=milestone.id,
+                                spec=spec,
+                                milestone_branch=milestone_branch,
+                                overrides=overrides,
+                                catalog=catalog,
+                            )
+                        )
+                        in_flight[tid] = task
+                        children = self._run_children.get(run_id)
+                        if children is not None:
+                            children.add(task)
+                            task.add_done_callback(children.discard)
+
+                if not in_flight:
+                    if await self._stop_if_paused(self.store.get_run(run_id)):
+                        return False
+                    if halted_ids:
+                        return False
+                    message = "No runnable tasks remaining before milestone completion."
+                    self.store.log_event(
+                        run_id,
+                        "dag_deadlock",
+                        milestone_id=milestone.id,
+                        message=message,
+                    )
+                    self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED)
+                    summary = f"Milestone {milestone.id}: {message}"
+                    self.store.update_run_status(run_id, RunStatus.FAILED, summary=summary)
+                    await self._emit_attention(
+                        run_id, "failed", "error", "Milestone DAG deadlock", summary,
+                        "Inspect task dependencies in the plan.", milestone_id=milestone.id,
+                    )
+                    return False
+
+                done_futures, _ = await asyncio.wait(
+                    in_flight.values(), timeout=0.1, return_when=asyncio.FIRST_COMPLETED,
+                )
+                completed_keys = [k for k, fut in in_flight.items() if fut in done_futures]
+                for k in completed_keys:
+                    fut = in_flight.pop(k)
+                    if not fut.result():
+                        halted_ids.add(k)
+        except BaseException as exc:
+            if (
+                isinstance(exc, (asyncio.CancelledError, RunLimitPause))
+                or not isinstance(exc, Exception)
+                or self._run_children.get(run_id) is None
+            ):
+                cancel_on_unwind = True
+            raise
+        finally:
+            if in_flight and cancel_on_unwind:
+                if not self.store.is_stop_requested(run_id):
+                    for remaining_task in in_flight.values():
+                        if not remaining_task.done():
+                            remaining_task.cancel()
+                if self._run_children.get(run_id) is None:
+                    await asyncio.gather(*in_flight.values(), return_exceptions=True)
 
         # Milestone Mechanical Gate
         gate_ok = await self._run_milestone_gate_and_review(
@@ -1429,10 +1529,11 @@ class OrchestrationEngine:
             else self.cfg.policies.max_review_rejects
         )
 
-        current_role = spec.assignee_role
-        self_heal_count = 0
-        review_reject_count = 0
-        escalated = False
+        previous = self.store.get_task(run_id, spec.id) or {}
+        escalated = bool(previous.get("escalated"))
+        current_role = previous["current_role"] if escalated else spec.assignee_role
+        self_heal_count = int(previous.get("self_heal_count") or 0)
+        review_reject_count = int(previous.get("review_reject_count") or 0)
         feedback_context = ""
         planned_task = replace(spec)
         step_up_target: tuple[str, str] | None = None
@@ -1473,7 +1574,7 @@ class OrchestrationEngine:
         )
 
         try:
-            attempt = 0
+            attempt = int(previous.get("attempts") or 0)
             while True:
                 attempt += 1
                 task_prompt = self._build_task_prompt(spec, worktree_dir, feedback_context)
@@ -1636,7 +1737,8 @@ class OrchestrationEngine:
                         return False
 
                 # Commit worktree changes before AI review / merge
-                commit_worktree_changes(worktree_dir, f"baton({spec.id}): {spec.title}")
+                commit_worktree_changes(worktree_dir, f"baton({spec.id}): {spec.title}",
+                                        base_ref=milestone_branch, allowed_paths=spec.allowed_paths)
 
                 # 3. Micro-Review (e.g. Codex Astra reviewing DSH output)
                 if spec.reviewer_role and not escalated:
@@ -1757,6 +1859,40 @@ class OrchestrationEngine:
                         return False
 
                 # 4. Merge verified branch into milestone branch
+                marked_passed = False
+
+                def _mark_task_passed() -> None:
+                    nonlocal marked_passed
+                    if marked_passed:
+                        return
+                    marked_passed = True
+                    self.store.update_task(
+                        run_id,
+                        spec.id,
+                        status=TaskStatus.PASSED,
+                        self_heal_count=self_heal_count,
+                        review_reject_count=review_reject_count,
+                        escalated=1 if escalated else 0,
+                        duration_sec=time.monotonic() - start_time,
+                    )
+                    passed_payload: dict[str, Any] = {
+                        "escalated": escalated,
+                        "self_heals": self_heal_count,
+                        "rejects": review_reject_count,
+                    }
+                    task_summary = summarize_output_text(res.text)
+                    if task_summary:
+                        passed_payload["summary"] = task_summary
+                    self.store.log_event(
+                        run_id,
+                        "task_passed",
+                        actor=current_role,
+                        task_id=spec.id,
+                        milestone_id=milestone_id,
+                        message=f"Task {spec.id} merged into {milestone_branch}",
+                        payload=passed_payload,
+                    )
+
                 await self._merge_with_conflict_resolution(
                     run_id=run_id,
                     source_branch=branch_name,
@@ -1764,37 +1900,20 @@ class OrchestrationEngine:
                     commit_message=f"feat({spec.id}): {spec.title}",
                     gate_commands=[spec.verify_cmd] if spec.verify_cmd else None,
                     scope_id=f"task_{spec.id}",
+                    on_merged=_mark_task_passed,
                 )
-
-                self.store.update_task(
-                    run_id,
-                    spec.id,
-                    status=TaskStatus.PASSED,
-                    self_heal_count=self_heal_count,
-                    review_reject_count=review_reject_count,
-                    escalated=1 if escalated else 0,
-                    duration_sec=time.monotonic() - start_time,
-                )
-                passed_payload: dict[str, Any] = {
-                    "escalated": escalated,
-                    "self_heals": self_heal_count,
-                    "rejects": review_reject_count,
-                }
-                task_summary = summarize_output_text(res.text)
-                if task_summary:
-                    passed_payload["summary"] = task_summary
-                self.store.log_event(
-                    run_id,
-                    "task_passed",
-                    actor=current_role,
-                    task_id=spec.id,
-                    milestone_id=milestone_id,
-                    message=f"Task {spec.id} merged into {milestone_branch}",
-                    payload=passed_payload,
-                )
+                _mark_task_passed()
                 return True
 
-        except _LimitPause:
+        except RunLimitPause:
+            current_run = self.store.get_run(run_id)
+            if current_run and current_run["status"] not in (
+                RunStatus.PAUSED.value,
+                RunStatus.COMPLETED.value,
+                RunStatus.FAILED.value,
+                RunStatus.SUPERSEDED.value,
+            ):
+                self.store.pause_run(run_id, summary="Run limit reached")
             return False
         except GitError as exc:
             conflict = isinstance(exc, MergeConflictError) or isinstance(exc.__cause__, MergeConflictError)
@@ -1826,11 +1945,17 @@ class OrchestrationEngine:
 
         m_rows = {m["id"]: m for m in self.store.get_milestones(run_id)}
         existing_rev_raw = m_rows.get(milestone.id, {}).get("review_json")
+        existing_rev_dict: dict[str, Any] | None = None
         if existing_rev_raw:
             try:
                 existing_rev = json.loads(existing_rev_raw)
-                if isinstance(existing_rev, dict) and existing_rev.get("verdict") in ("MINOR_FIX", "MAJOR_REWORK"):
-                    pending_fix_feedback = json.dumps(existing_rev, indent=2, ensure_ascii=False)
+                if isinstance(existing_rev, dict):
+                    existing_rev_dict = existing_rev
+                    if (
+                        existing_rev.get("verdict") in ("MINOR_FIX", "MAJOR_REWORK")
+                        and not existing_rev.get("fix_applied")
+                    ):
+                        pending_fix_feedback = json.dumps(existing_rev, indent=2, ensure_ascii=False)
             except (ValueError, TypeError):
                 pass
 
@@ -1873,7 +1998,28 @@ class OrchestrationEngine:
                     commit_worktree_changes(
                         review_wt,
                         f"fix({milestone.id}): address milestone review blocking issues (round {fix_round})",
+                        base_ref=milestone_branch,
                     )
+                    fix_recorded = False
+
+                    def _mark_fix_applied() -> None:
+                        nonlocal fix_recorded, pending_fix_feedback, existing_rev_dict
+                        if fix_recorded:
+                            return
+                        fix_recorded = True
+                        base_rev = dict(existing_rev_dict) if isinstance(existing_rev_dict, dict) else {}
+                        base_rev["fix_applied"] = True
+                        existing_rev_dict = base_rev
+                        self.store.update_milestone(run_id, milestone.id, TaskStatus.RUNNING, review_json=base_rev)
+                        self.store.log_event(
+                            run_id,
+                            "milestone_fix_applied",
+                            actor=fix_actor,
+                            milestone_id=milestone.id,
+                            message=f"Applied remediation round {fix_round} onto {milestone_branch}",
+                        )
+                        pending_fix_feedback = None
+
                     await self._merge_with_conflict_resolution(
                         run_id=run_id,
                         source_branch=fix_branch,
@@ -1881,15 +2027,9 @@ class OrchestrationEngine:
                         commit_message=f"fix({milestone.id}): address milestone review blocking issues (round {fix_round})",
                         gate_commands=milestone.gate_commands,
                         scope_id=f"milestone_{milestone.id}_fix_r{fix_round}",
+                        on_merged=_mark_fix_applied,
                     )
-                    self.store.log_event(
-                        run_id,
-                        "milestone_fix_applied",
-                        actor=fix_actor,
-                        milestone_id=milestone.id,
-                        message=f"Applied remediation round {fix_round} onto {milestone_branch}",
-                    )
-                    pending_fix_feedback = None
+                    _mark_fix_applied()
 
                 gate_report = "No milestone gate commands configured."
                 if milestone.gate_commands:
@@ -1957,7 +2097,8 @@ class OrchestrationEngine:
                     await self._request_human_decision(run_id, milestone.id, human_prompt)
                     return False
 
-                self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED, review_json=verdict.to_dict())
+                existing_rev_dict = verdict.to_dict()
+                self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED, review_json=existing_rev_dict)
                 self.store.log_event(
                     run_id,
                     "milestone_rejected",
@@ -2054,12 +2195,19 @@ class OrchestrationEngine:
         if spec.verify_cmd:
             parts.append(f"## Verification Command\n`{spec.verify_cmd}`")
         if spec.golden_example:
-            golden_path = worktree_dir / spec.golden_example
-            if golden_path.exists():
-                snippet = golden_path.read_text(encoding="utf-8", errors="replace")[:6000]
-                parts.append(f"## Golden Example (`{spec.golden_example}`)\n```\n{snippet}\n```")
-            else:
+            try:
+                root = worktree_dir.resolve()
+                golden_path = (root / spec.golden_example).resolve()
+                if not golden_path.is_relative_to(root) or (golden_path.exists() and not golden_path.is_file()):
+                    raise GitError("Golden example must be a regular file inside the task worktree")
+                with golden_path.open(encoding="utf-8", errors="replace") as stream:
+                    snippet = stream.read(6000)
+            except FileNotFoundError:
                 parts.append(f"## Golden Example Reference\nFollow the conventions in `{spec.golden_example}`.")
+            except (OSError, ValueError) as exc:
+                raise GitError("Cannot read the task's golden example") from exc
+            else:
+                parts.append(f"## Golden Example (`{spec.golden_example}`)\n```\n{snippet}\n```")
         if feedback:
             parts.append(f"## Required Fixes / Context from Previous Attempt\n{feedback}")
         return "\n\n".join(parts)

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
+import math
+import os
 import sqlite3
+import sys
 import time
 import uuid
 from collections.abc import Sequence
@@ -11,7 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from .schemas import PlanDAG, RunStatus, TaskStatus
+from .schemas import PlanDAG, RunStatus, TaskStatus, is_worktree_id
 
 _SCHEMA_SQL = """
 PRAGMA journal_mode = WAL;
@@ -118,6 +122,126 @@ _ACTIVE_RUN_STATUSES = (
 )
 _TERMINAL_RUN_STATUSES = (RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.SUPERSEDED)
 _BUSY_TASK_STATUSES = (TaskStatus.RUNNING, TaskStatus.GATE_CHECKING, TaskStatus.REVIEWING, TaskStatus.COOLDOWN)
+_UNTRACKED_EXECUTOR_GRACE_MS = 350
+
+
+if sys.platform == "win32":
+    class _FILETIME(ctypes.Structure):
+        _fields_ = [("dwLowDateTime", ctypes.c_uint32), ("dwHighDateTime", ctypes.c_uint32)]
+
+    _KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _KERNEL32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    _KERNEL32.OpenProcess.restype = ctypes.c_void_p
+    _KERNEL32.CloseHandle.argtypes = [ctypes.c_void_p]
+    _KERNEL32.CloseHandle.restype = ctypes.c_int
+    _KERNEL32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    _KERNEL32.GetExitCodeProcess.restype = ctypes.c_int
+    _KERNEL32.GetProcessTimes.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(_FILETIME),
+        ctypes.POINTER(_FILETIME),
+        ctypes.POINTER(_FILETIME),
+        ctypes.POINTER(_FILETIME),
+    ]
+    _KERNEL32.GetProcessTimes.restype = ctypes.c_int
+
+
+def _win32_inspect_process(pid: int) -> tuple[bool, int]:
+    """Return (is_alive, creation_ticks) for a local Windows PID."""
+    if pid <= 0:
+        return False, 0
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    ERROR_ACCESS_DENIED = 5
+    handle = _KERNEL32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+    if not handle:
+        return ctypes.get_last_error() == ERROR_ACCESS_DENIED, 0
+    try:
+        creation, exit_t, kernel_t, user_t = _FILETIME(), _FILETIME(), _FILETIME(), _FILETIME()
+        ctime = 0
+        if _KERNEL32.GetProcessTimes(
+            handle, ctypes.byref(creation), ctypes.byref(exit_t), ctypes.byref(kernel_t), ctypes.byref(user_t)
+        ):
+            ctime = (int(creation.dwHighDateTime) << 32) | int(creation.dwLowDateTime)
+            if exit_t.dwHighDateTime or exit_t.dwLowDateTime:
+                return False, ctime
+        exit_code = ctypes.c_uint32(0)
+        if not _KERNEL32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return False, ctime
+        return exit_code.value == STILL_ACTIVE, ctime
+    finally:
+        _KERNEL32.CloseHandle(handle)
+
+
+def _get_process_creation_marker(pid: int) -> int:
+    if pid <= 0:
+        return 0
+    if sys.platform == "win32":
+        _, ctime = _win32_inspect_process(pid)
+        return ctime
+    try:
+        stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        rparen = stat_text.rfind(")")
+        if rparen != -1:
+            fields = stat_text[rparen + 2:].split()
+            if len(fields) >= 20 and fields[19].isdigit():
+                return int(fields[19])
+    except OSError:
+        pass
+    return 0
+
+
+def _pid_is_alive(pid: int) -> bool:
+    """Return whether a local OS process is currently alive."""
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        alive, _ = _win32_inspect_process(pid)
+        return alive
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    try:
+        stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        rparen = stat_text.rfind(")")
+        if rparen != -1:
+            fields = stat_text[rparen + 2:].split()
+            if fields and fields[0] == "Z":
+                return False
+    except OSError:
+        pass
+    return True
+
+
+def _is_lock_token_alive(token: str) -> bool:
+    """Validate a lock token; synthetic non-pid tokens remain valid for unit tests."""
+    if not token.startswith("pid:"):
+        return True
+    parts = token.split(":")
+    if len(parts) < 3:
+        return True
+    try:
+        pid = int(parts[1])
+    except ValueError:
+        return True
+    if not _pid_is_alive(pid):
+        return False
+    if len(parts) >= 4 and parts[2].isdigit():
+        recorded_ctime = int(parts[2])
+        if recorded_ctime > 0:
+            actual_ctime = _get_process_creation_marker(pid)
+            if actual_ctime > 0 and actual_ctime != recorded_ctime:
+                return False
+    return True
+
+
+def _untracked_grace_expired(had_executor: int) -> bool:
+    return had_executor < -1 and int(time.time() * 1000) >= -had_executor
 
 
 class RunTerminalError(ValueError):
@@ -132,11 +256,31 @@ class ActiveRunError(ValueError):
     """A conflicting run, executor, or pending stop prevents this operation."""
 
 
+def resolve_plan_file(repo: Path, plan: Path) -> Path:
+    """Prefer a repo-relative plan, retaining existing paths supplied relative to the caller."""
+    candidate = repo / plan
+    if not plan.is_absolute() and not candidate.exists() and plan.is_file():
+        candidate = plan
+    if not candidate.is_file():
+        raise ValueError(f"Plan file missing or not a file: {candidate}")
+    return candidate.resolve()
+
+
+def run_directory(repo: Path, run_id: str) -> Path:
+    if not is_worktree_id(run_id):
+        raise ValueError(f"Invalid run ID: {run_id!r}")
+    directory = repo.resolve() / ".baton" / "runs" / run_id
+    if directory.resolve() != directory:
+        raise ValueError("Run storage is redirected outside its designated directory")
+    return directory
+
+
 class StateStore:
     """Cross-process safe SQLite WAL store shared by MCP Server and background Daemon."""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, *, workspace: Path | None = None) -> None:
         self.db_path = db_path.resolve()
+        self.workspace = str(workspace.resolve()) if workspace is not None else None
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
@@ -186,8 +330,57 @@ class StateStore:
     # ------------------------------------------------------------------
 
     @staticmethod
+    def _reap_stale_locks_in_conn(conn: sqlite3.Connection) -> bool:
+        """Clean up lock rows owned by dead OS processes and recover stranded state."""
+        rows = conn.execute("SELECT run_id, token FROM run_execution_locks").fetchall()
+        dead = [(r["run_id"], r["token"]) for r in rows if not _is_lock_token_alive(r["token"])]
+        if not dead:
+            return False
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        now = time.time()
+        reaped_any = False
+        busy_statuses = (*(s.value for s in _BUSY_TASK_STATUSES), "IN_PROGRESS")
+        busy_placeholders = ", ".join("?" for _ in busy_statuses)
+        for rid, tok in dead:
+            current_lock = conn.execute(
+                "SELECT token FROM run_execution_locks WHERE run_id = ?", (rid,)
+            ).fetchone()
+            if not current_lock or current_lock["token"] != tok:
+                continue
+            reaped_any = True
+            conn.execute("DELETE FROM run_execution_locks WHERE run_id = ? AND token = ?", (rid, tok))
+            run = conn.execute("SELECT status, summary FROM runs WHERE id = ?", (rid,)).fetchone()
+            stop = conn.execute("SELECT had_executor FROM run_stop_requests WHERE run_id = ?", (rid,)).fetchone()
+            if stop:
+                conn.execute("UPDATE run_stop_requests SET had_executor = 1 WHERE run_id = ?", (rid,))
+            elif run and run["status"] == RunStatus.FAILED.value:
+                conn.execute(
+                    f"UPDATE tasks SET status = ?, last_error = COALESCE(NULLIF(last_error, ''), ?), updated_at = ? "
+                    f"WHERE run_id = ? AND status IN ({busy_placeholders})",
+                    (TaskStatus.FAILED.value, run["summary"] or "Run failed", now, rid, *busy_statuses),
+                )
+            else:
+                conn.execute(
+                    f"UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND status IN ({busy_placeholders})",
+                    (TaskStatus.PENDING.value, now, rid, *busy_statuses),
+                )
+            if run and run["status"] in (RunStatus.RUNNING.value, RunStatus.PLANNING.value):
+                msg = "Recovered after unexpected executor exit"
+                conn.execute(
+                    "UPDATE runs SET status = ?, summary = ?, updated_at = ? WHERE id = ?",
+                    (RunStatus.PAUSED.value, run["summary"] if (stop and run["summary"]) else msg, now, rid),
+                )
+                conn.execute(
+                    "INSERT INTO events (run_id, kind, message, created_at) VALUES (?, 'executor_recovered', ?, ?)",
+                    (rid, msg, now),
+                )
+        return reaped_any
+
+    @staticmethod
     def _conflicting_run(conn: sqlite3.Connection, run: sqlite3.Row) -> str | None:
         """Find other reservations or executors in the same repository."""
+        StateStore._reap_stale_locks_in_conn(conn)
         placeholders = ", ".join("?" for _ in _ACTIVE_RUN_STATUSES)
         status_test = f"status IN ({placeholders})"
         if not run["start_sha"]:
@@ -211,15 +404,16 @@ class StateStore:
         model_overrides: dict[str, str] | None = None,
         run_id: str | None = None,
     ) -> str:
+        if plan_path is not None:
+            plan_path = resolve_plan_file(repo_path, plan_path)
         now = time.time()
         rid = run_id or f"run-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
-        if rid in ("", ".", "..") or "/" in rid or "\\" in rid:
-            raise ValueError("Invalid run ID")
-        snapshot = repo_path.resolve() / ".baton" / "runs" / rid / "00_RFC.md"
+        snapshot = run_directory(repo_path, rid) / "00_RFC.md"
         made_snapshot = False
         try:
             with self._connect() as conn:
                 conn.execute("BEGIN IMMEDIATE")
+                self._reap_stale_locks_in_conn(conn)
                 placeholders = ", ".join("?" for _ in _ACTIVE_RUN_STATUSES)
                 active = conn.execute(
                     f"SELECT id FROM runs WHERE repo_path = ? AND "
@@ -270,6 +464,7 @@ class StateStore:
         self, repo_path: Path, run_id: str, *, parent_run_id: str | None,
         mode: str, plan_path: Path | None, model_overrides: dict[str, str] | None,
         prepare: Callable[[dict[str, Any] | None], tuple[Path, str]],
+        base_ref: str = "main",
     ) -> str:
         """Reserve one repository run and supersede its settled parent atomically.
 
@@ -277,8 +472,11 @@ class StateStore:
         reservation; the caller cleans up its own artifacts if this fails.
         """
         repo = str(repo_path.resolve())
+        if plan_path is not None:
+            plan_path = resolve_plan_file(repo_path, plan_path)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            self._reap_stale_locks_in_conn(conn)
             placeholders = ", ".join("?" for _ in _ACTIVE_RUN_STATUSES)
             active = conn.execute(
                 f"SELECT id FROM runs WHERE repo_path = ? AND (status IN ({placeholders}) "
@@ -320,6 +518,7 @@ class StateStore:
                     raise ActiveRunError(f"Run {parent_run_id} still has work in flight")
                 if not parent["result_sha"]:
                     raise ValueError(f"Parent run {parent_run_id} has no result SHA")
+            effective_base_ref = (parent["base_ref"] if parent and parent.get("base_ref") else base_ref)
             snapshot, start_sha = prepare(parent)
             now = time.time()
             if parent and parent["status"] != RunStatus.SUPERSEDED:
@@ -331,17 +530,20 @@ class StateStore:
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (run_id, repo, str(snapshot), str(plan_path.resolve()) if plan_path else None, mode,
                  RunStatus.PENDING.value, json.dumps(model_overrides or {}, ensure_ascii=False), now, now,
-                 parent_run_id, "main", start_sha, str(snapshot)),
+                 parent_run_id, effective_base_ref, start_sha, str(snapshot)),
             )
             conn.execute("INSERT INTO events (run_id, kind, message, created_at) VALUES (?, ?, ?, ?)",
                          (run_id, "run_created", f"Run created in {mode} mode", now))
         return run_id
 
     def claim_run_execution(self, run_id: str) -> str:
-        """Claim an executor across processes; never steal an unconfirmed lock."""
-        token = uuid.uuid4().hex
+        """Claim an executor across processes; reap dead-process locks safely."""
+        pid = os.getpid()
+        ctime = _get_process_creation_marker(pid)
+        token = f"pid:{pid}:{ctime}:{uuid.uuid4().hex}"
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            self._reap_stale_locks_in_conn(conn)
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             if not row:
                 raise ValueError(f"Run '{run_id}' not found")
@@ -381,6 +583,7 @@ class StateStore:
 
     def has_run_executor(self, run_id: str) -> bool:
         with self._connect() as conn:
+            self._reap_stale_locks_in_conn(conn)
             return bool(conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone())
 
     def try_dispatch_task(self, run_id: str, task_id: str) -> bool:
@@ -402,6 +605,7 @@ class StateStore:
     def request_run_stop(self, run_id: str) -> None:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            self._reap_stale_locks_in_conn(conn)
             row = conn.execute("SELECT status FROM runs WHERE id = ?", (run_id,)).fetchone()
             if not row:
                 raise ValueError(f"Run '{run_id}' not found")
@@ -411,9 +615,12 @@ class StateStore:
             if existing:
                 return
             has_executor = bool(conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone())
-            # A pre-upgrade or orphaned RUNNING/PLANNING daemon has no lease;
-            # its absence is not evidence that external writes have stopped.
-            executor_state = 1 if has_executor else (-1 if row["status"] in (RunStatus.RUNNING, RunStatus.PLANNING) else 0)
+            # Give a just-spawning RUNNING/PLANNING daemon a brief grace window to claim or abort;
+            # after that grace expires with no executor lock, allow replan stop to settle cleanly.
+            grace_deadline_ms = max(2, int(time.time() * 1000) + _UNTRACKED_EXECUTOR_GRACE_MS)
+            executor_state = (
+                1 if has_executor else (-grace_deadline_ms if row["status"] in (RunStatus.RUNNING, RunStatus.PLANNING) else 0)
+            )
             conn.execute("INSERT INTO run_stop_requests (run_id, had_executor) VALUES (?, ?)", (run_id, executor_state))
             if row["status"] != RunStatus.FAILED:
                 conn.execute("UPDATE runs SET status = ?, updated_at = ? WHERE id = ?",
@@ -421,30 +628,44 @@ class StateStore:
 
     def run_stop_settled(self, run_id: str) -> bool:
         with self._connect() as conn:
+            self._reap_stale_locks_in_conn(conn)
             stop = conn.execute("SELECT had_executor FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
-            if (not stop or stop["had_executor"] < 0
-                or conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()):
+            if not stop or conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone():
                 return False
+            had_exec = int(stop["had_executor"])
+            if had_exec < 0:
+                if not _untracked_grace_expired(had_exec):
+                    return False
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                if conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone():
+                    return False
+                conn.execute("UPDATE run_stop_requests SET had_executor = 1 WHERE run_id = ?", (run_id,))
+                return True
             busy = ", ".join("?" for _ in _BUSY_TASK_STATUSES)
             task = conn.execute(f"SELECT 1 FROM tasks WHERE run_id = ? AND status IN ({busy}) LIMIT 1",
                                 (run_id, *(s.value for s in _BUSY_TASK_STATUSES))).fetchone()
-            return not task or bool(stop["had_executor"])
+            return not task or bool(had_exec)
 
     def complete_run_stop(self, run_id: str, sha: str) -> None:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            self._reap_stale_locks_in_conn(conn)
             row = conn.execute("SELECT status, summary FROM runs WHERE id = ?", (run_id,)).fetchone()
             stop = conn.execute("SELECT had_executor FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
             if not row or not stop:
                 raise ValueError(f"Run {run_id} has no stop request")
             if row["status"] == RunStatus.SUPERSEDED:
                 return
-            if stop["had_executor"] < 0:
-                raise ActiveRunError(f"Run {run_id} has an unverified executor")
             if conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone():
                 raise ActiveRunError(f"Run {run_id} still has an executor")
+            had_exec = int(stop["had_executor"])
+            if had_exec < 0:
+                if not _untracked_grace_expired(had_exec):
+                    raise ActiveRunError(f"Run {run_id} has an unverified executor")
+                had_exec = 1
             busy = ", ".join("?" for _ in _BUSY_TASK_STATUSES)
-            if not stop["had_executor"] and conn.execute(
+            if not had_exec and conn.execute(
                 f"SELECT 1 FROM tasks WHERE run_id = ? AND status IN ({busy}) LIMIT 1",
                 (run_id, *(s.value for s in _BUSY_TASK_STATUSES)),
             ).fetchone():
@@ -461,6 +682,18 @@ class StateStore:
             conn.execute("INSERT INTO events (run_id, kind, message, created_at) VALUES (?, ?, ?, ?)",
                          (run_id, "run_stopped_for_replan", "Stopped for replan", now))
 
+    def abort_run_stop(self, run_id: str, reason: str) -> None:
+        """Clear an uncompletable stop request and mark the run FAILED so the repository is not stranded."""
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM run_stop_requests WHERE run_id = ?", (run_id,))
+            conn.execute(
+                "UPDATE runs SET status = ?, summary = ?, updated_at = ?, finished_at = COALESCE(finished_at, ?) "
+                "WHERE id = ? AND status NOT IN (?, ?)",
+                (RunStatus.FAILED.value, reason, now, now, run_id, RunStatus.COMPLETED.value, RunStatus.SUPERSEDED.value),
+            )
+
     def mark_run_ready(self, run_id: str, sha: str | None, summary: str) -> bool:
         with self._connect() as conn:
             updated = conn.execute(
@@ -472,9 +705,13 @@ class StateStore:
             )
             return updated.rowcount == 1
 
+    def _find_run_row(self, conn: sqlite3.Connection, run_id: str) -> sqlite3.Row | None:
+        return conn.execute("SELECT * FROM runs WHERE id = ? AND (? IS NULL OR repo_path = ?)",
+                            (run_id, self.workspace, self.workspace)).fetchone()
+
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:
-            row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+            row = self._find_run_row(conn, run_id)
             return dict(row) if row else None
 
     def set_run_lineage(
@@ -507,8 +744,9 @@ class StateStore:
         placeholders = ", ".join("?" for _ in _ACTIVE_RUN_STATUSES)
         with self._connect() as conn:
             row = conn.execute(
-                f"SELECT * FROM runs WHERE status IN ({placeholders}) ORDER BY created_at DESC, rowid DESC LIMIT 1",
-                tuple(status.value for status in _ACTIVE_RUN_STATUSES),
+                f"SELECT * FROM runs WHERE status IN ({placeholders}) AND (? IS NULL OR repo_path = ?) "
+                "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (*(status.value for status in _ACTIVE_RUN_STATUSES), self.workspace, self.workspace),
             ).fetchone()
             return dict(row) if row else None
 
@@ -523,26 +761,28 @@ class StateStore:
                 if current in visited:
                     raise ValueError(f"Run lineage cycle at {current}")
                 visited.add(current)
-                row = conn.execute("SELECT * FROM runs WHERE id = ?", (current,)).fetchone()
+                row = self._find_run_row(conn, current)
                 if row is None:
                     if not chain:
                         return []
                     raise ValueError(f"Run lineage has missing parent {current}")
                 item = dict(row)
+                if chain and item["repo_path"] != chain[0]["repo_path"]:
+                    raise ValueError("Run lineage crosses repository boundaries")
                 chain.append(item)
                 current = item["parent_run_id"]
         chain.reverse()
         return chain
 
     def get_latest_run(self) -> dict[str, Any] | None:
-        with self._connect() as conn:
-            row = conn.execute("SELECT * FROM runs ORDER BY created_at DESC LIMIT 1").fetchone()
-            return dict(row) if row else None
+        rows = self.list_runs(limit=1)
+        return rows[0] if rows else None
 
     def list_runs(self, limit: int = 20) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM runs ORDER BY created_at DESC LIMIT ?", (limit,)
+                "SELECT * FROM runs WHERE (? IS NULL OR repo_path = ?) ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (self.workspace, self.workspace, limit),
             ).fetchall()
             return [dict(r) for r in rows]
 
@@ -572,8 +812,10 @@ class StateStore:
             values.append(finished_at)
         values.append(run_id)
         with self._connect() as conn:
-            if status == RunStatus.RUNNING:
+            if status in (RunStatus.RUNNING, RunStatus.SUPERSEDED):
                 conn.execute("BEGIN IMMEDIATE")
+                self._reap_stale_locks_in_conn(conn)
+            if status == RunStatus.RUNNING:
                 current = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
                 if current and current["status"] not in _TERMINAL_RUN_STATUSES:
                     conflict = self._conflicting_run(conn, current)
@@ -588,6 +830,9 @@ class StateStore:
             else:
                 where = "status != ?"
                 values.append(RunStatus.SUPERSEDED.value)
+                if status in (RunStatus.PLANNING, RunStatus.RUNNING):
+                    where += " AND status != ?"
+                    values.append(RunStatus.PAUSED.value)
                 if status == RunStatus.RUNNING:
                     where += " AND status NOT IN (?, ?)"
                     values.extend((RunStatus.COMPLETED.value, RunStatus.FAILED.value))
@@ -608,17 +853,59 @@ class StateStore:
                     if status in (RunStatus.RUNNING, RunStatus.SUPERSEDED):
                         raise ActiveRunError(f"Run {run_id} is stopping for replan")
                     return
+                if row and row["status"] == RunStatus.PAUSED.value and status in (RunStatus.PLANNING, RunStatus.RUNNING):
+                    if plan_path is not None:
+                        conn.execute(
+                            "UPDATE runs SET plan_path = ?, updated_at = ? WHERE id = ? AND status = ?",
+                            (plan_path, now, run_id, RunStatus.PAUSED.value),
+                        )
+                    return
                 if (row and status == RunStatus.SUPERSEDED
                     and conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()):
                     raise ActiveRunError(f"Run {run_id} still has an executor")
                 if row and status == RunStatus.SUPERSEDED:
                     raise ValueError(f"Run {run_id} cannot be superseded from {row['status']}")
 
+    def pause_run(self, run_id: str, summary: str | None = None) -> None:
+        """Pause a live run without reopening an approved, failed or superseded run."""
+        with self._connect() as conn:
+            updated = conn.execute(
+                "UPDATE runs SET status = ?, summary = COALESCE(?, summary), updated_at = ? WHERE id = ? "
+                "AND status NOT IN (?, ?, ?) AND (? IS NULL OR repo_path = ?)",
+                (RunStatus.PAUSED.value, summary, time.time(), run_id, *(s.value for s in _TERMINAL_RUN_STATUSES),
+                 self.workspace, self.workspace),
+            )
+            if updated.rowcount == 0:
+                row = self._find_run_row(conn, run_id)
+                if row is None:
+                    raise ValueError(f"Run '{run_id}' not found")
+                raise RunTerminalError(run_id, row["status"])
+
+    @contextmanager
+    def daemon_launch(self, run_id: str, failure_status: RunStatus) -> Iterator[None]:
+        """Record a failed spawn without changing a run another executor has already claimed."""
+        try:
+            yield
+        except Exception as exc:
+            now = time.time()
+            message = f"Detached daemon failed to start ({exc})"
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                self._reap_stale_locks_in_conn(conn)
+                conn.execute("UPDATE runs SET status = ?, summary = ?, updated_at = ?, finished_at = ? "
+                             "WHERE id = ? AND status IN ('PENDING','RUNNING') AND NOT EXISTS "
+                             "(SELECT 1 FROM run_execution_locks WHERE run_id = runs.id)",
+                             (failure_status.value, message, now, now if failure_status == RunStatus.FAILED else None, run_id))
+                conn.execute("INSERT INTO events (run_id, kind, message, created_at) VALUES (?, 'daemon_spawn_failed', ?, ?)",
+                             (run_id, message, now))
+            raise
+
     def resume_run(self, run_id: str) -> None:
         """Atomically reject terminal, stopping, or still-executing runs."""
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+            self._reap_stale_locks_in_conn(conn)
+            row = self._find_run_row(conn, run_id)
             if not row:
                 raise ValueError(f"Run '{run_id}' not found")
             if row["status"] in _TERMINAL_RUN_STATUSES:
@@ -635,43 +922,48 @@ class StateStore:
     def record_human_decision(
         self, run_id: str, decision: str, note: str = "", task_id: str | None = None
     ) -> None:
+        if decision not in ("approve", "reject", "revise"):
+            raise ValueError(f"Unknown human decision: {decision!r}")
         now = time.time()
         payload = json.dumps({"decision": decision, "note": note, "at": now, "task_id": task_id}, ensure_ascii=False)
         next_status = RunStatus.RUNNING if decision == "approve" else RunStatus.PAUSED
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._reap_stale_locks_in_conn(conn)
+            current = self._find_run_row(conn, run_id)
+            if current is None:
+                raise ValueError(f"Run '{run_id}' not found")
+            if current["status"] in _TERMINAL_RUN_STATUSES:
+                raise RunTerminalError(run_id, current["status"])
+            if conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone():
+                raise ActiveRunError(f"Run {run_id} is stopping for replan")
+            if conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone():
+                raise ActiveRunError(f"Run {run_id} still has an executor")
             if next_status == RunStatus.RUNNING:
-                conn.execute("BEGIN IMMEDIATE")
-                current = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
-                if current and current["status"] not in _TERMINAL_RUN_STATUSES:
-                    conflict = self._conflicting_run(conn, current)
-                    if conflict:
-                        raise ActiveRunError(f"Repository already has active run {conflict}")
-            updated = conn.execute(
-                "UPDATE runs SET human_decision = ?, status = ?, updated_at = ? WHERE id = ? "
-                "AND status NOT IN (?, ?, ?) "
-                "AND NOT EXISTS (SELECT 1 FROM run_stop_requests WHERE run_id = runs.id)",
-                (payload, next_status.value, now, run_id, *(s.value for s in _TERMINAL_RUN_STATUSES)),
-            )
-            if updated.rowcount == 0:
-                row = conn.execute("SELECT status FROM runs WHERE id = ?", (run_id,)).fetchone()
-                if row and row["status"] in _TERMINAL_RUN_STATUSES:
-                    raise RunTerminalError(run_id, row["status"])
-                if row and conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone():
-                    raise ActiveRunError(f"Run {run_id} is stopping for replan")
-            elif decision == "approve":
+                conflict = self._conflicting_run(conn, current)
+                if conflict:
+                    raise ActiveRunError(f"Repository already has active run {conflict}")
+            if decision != "revise" and current["status"] == RunStatus.READY_FOR_FINAL_GATE.value:
+                raise ValueError(f"Run {run_id} is {current['status']}; use finalize instead of resolve")
+            if decision == "approve":
                 # An approved task runs again; left waiting, the resumed run would ask the same question.
                 conn.execute(
                     "UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND status = ? AND (? IS NULL OR id = ?)",
                     (TaskStatus.PENDING.value, now, run_id, TaskStatus.WAITING_HUMAN.value, task_id, task_id),
                 )
-        self.log_event(
-            run_id,
-            "human_decision",
-            actor="human",
-            message=f"Human resolved with '{decision}': {note}",
-            payload={"decision": decision, "note": note},
-            task_id=task_id,
-        )
+                if task_id is not None and conn.execute(
+                    "SELECT 1 FROM tasks WHERE run_id = ? AND status = ? LIMIT 1",
+                    (run_id, TaskStatus.WAITING_HUMAN.value),
+                ).fetchone():
+                    next_status = RunStatus.WAITING_HUMAN
+            conn.execute(
+                "UPDATE runs SET human_decision = ?, status = ?, updated_at = ? WHERE id = ?",
+                (payload, next_status.value, now, run_id),
+            )
+            conn.execute("INSERT INTO events (run_id, task_id, kind, actor, message, payload_json, created_at) "
+                         "VALUES (?, ?, 'human_decision', 'human', ?, ?, ?)",
+                         (run_id, task_id, f"Human resolved with '{decision}': {note}",
+                          json.dumps({"decision": decision, "note": note}, ensure_ascii=False), now))
 
     # ------------------------------------------------------------------
     # Plan / Milestones / Tasks
@@ -802,6 +1094,32 @@ class StateStore:
                 values,
             )
 
+    def escalate_task(self, run_id: str, task_id: str) -> str:
+        """Assign a settled or pending task to its configured escalation role."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            run = self._find_run_row(conn, run_id)
+            if run is None:
+                raise ValueError(f"Run '{run_id}' not found")
+            if run["status"] in _TERMINAL_RUN_STATUSES:
+                raise RunTerminalError(run_id, run["status"])
+            if conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone():
+                raise ActiveRunError(f"Run {run_id} is stopping for replan")
+            task = conn.execute("SELECT status, spec_json, milestone_id FROM tasks WHERE run_id = ? AND id = ?",
+                                (run_id, task_id)).fetchone()
+            if task is None:
+                raise ValueError(f"Task '{task_id}' not found in run '{run_id}'")
+            if task["status"] not in (TaskStatus.PENDING, TaskStatus.WAITING_HUMAN, TaskStatus.FAILED):
+                raise ValueError(f"Cannot escalate task {task_id} while it is {task['status']}")
+            role = json.loads(task["spec_json"]).get("escalate_role") or "critical_executor"
+            now = time.time()
+            conn.execute("UPDATE tasks SET current_role = ?, escalated = 1, status = ?, updated_at = ? "
+                         "WHERE run_id = ? AND id = ?", (role, TaskStatus.PENDING, now, run_id, task_id))
+            conn.execute("INSERT INTO events (run_id, task_id, milestone_id, kind, actor, message, created_at) "
+                         "VALUES (?, ?, ?, 'manual_escalation', 'human', ?, ?)",
+                         (run_id, task_id, task["milestone_id"], f"Manually escalated to {role}", now))
+        return role
+
     # ------------------------------------------------------------------
     # Provider Subscription Quota Cooldowns
     # ------------------------------------------------------------------
@@ -836,19 +1154,22 @@ class StateStore:
         explicit_wait_sec: float | None = None,
     ) -> float:
         """Record a subscription rate-limit event and return applied wait seconds."""
-        now = time.time()
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            now = time.time()
             row = conn.execute(
-                "SELECT backoff_step, cooldown_hits FROM provider_quotas WHERE provider = ?",
+                "SELECT backoff_step, cooldown_hits, cooldown_until FROM provider_quotas WHERE provider = ?",
                 (provider,),
             ).fetchone()
             step = int(row["backoff_step"]) if row else 0
             hits = int(row["cooldown_hits"]) if row else 0
-            if explicit_wait_sec is not None and explicit_wait_sec > 0:
+            if explicit_wait_sec is not None and math.isfinite(explicit_wait_sec) and explicit_wait_sec > 0:
                 wait_sec = float(explicit_wait_sec)
             else:
                 schedule = backoff_schedule or [60, 300, 900]
                 wait_sec = float(schedule[min(step, len(schedule) - 1)])
+            if row and math.isfinite(row["cooldown_until"]):
+                wait_sec = max(wait_sec, row["cooldown_until"] - now)
             until = now + wait_sec
             conn.execute(
                 """
@@ -865,7 +1186,7 @@ class StateStore:
             )
         return wait_sec
 
-    def reset_provider_backoff(self, provider: str) -> None:
+    def reset_provider_backoff(self, provider: str, *, only_if_expired: bool = False) -> None:
         now = time.time()
         with self._connect() as conn:
             conn.execute(
@@ -876,8 +1197,9 @@ class StateStore:
                     cooldown_until = 0.0,
                     backoff_step = 0,
                     updated_at = excluded.updated_at
+                WHERE ? = 0 OR provider_quotas.cooldown_until <= excluded.updated_at
                 """,
-                (provider, now),
+                (provider, now, only_if_expired),
             )
 
     # ------------------------------------------------------------------
@@ -943,8 +1265,9 @@ class StateStore:
         with self._connect() as conn:
             if run_ids is None:
                 rows = conn.execute(
-                    "SELECT * FROM events WHERE id > ? ORDER BY id ASC",
-                    (after_id,),
+                    "SELECT * FROM events WHERE id > ? AND (? IS NULL OR run_id IN "
+                    "(SELECT id FROM runs WHERE repo_path = ?)) ORDER BY id ASC",
+                    (after_id, self.workspace, self.workspace),
                 ).fetchall()
             else:
                 placeholders = ", ".join("?" for _ in run_ids)

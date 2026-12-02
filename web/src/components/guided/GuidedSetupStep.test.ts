@@ -213,6 +213,30 @@ describe('GuidedDriverRow', () => {
     expect(html).toContain('in the new window');
   });
 
+  test('renders driver.official_url as an anchor only for http/https protocols and renders unsafe schemes as plain text', () => {
+    const login = {
+      id: 'dsh', launched: true, command: ['dsh'],
+      message_en: 'Finish signing in.', message_zh: 'zh',
+    };
+    for (const unsafeUrl of ['javascript:alert(1)', 'data:text/html,<script>alert(1)</script>', 'vbscript:msgbox(1)', '//evil.example/login']) {
+      const unsafeHtml = renderRow({
+        driver: { ...dsh, official_url: unsafeUrl },
+        entry: entry('installed_unauthenticated'),
+        login,
+      });
+      expect(unsafeHtml).not.toContain('<a ');
+      expect(unsafeHtml).not.toContain('href=');
+      expect(unsafeHtml).toContain('<span');
+    }
+
+    const httpHtml = renderRow({
+      driver: { ...dsh, official_url: 'http://localhost:8080/docs' },
+      entry: entry('installed_unauthenticated'),
+      login,
+    });
+    expect(httpHtml).toContain('href="http://localhost:8080/docs"');
+  });
+
   test('renders installing progress bar and localized feedback when activeAction matches', () => {
     const html = renderRow({ consent: true, busy: true, activeAction: 'install:dsh', feedback: null });
     expect(html).toContain('Installing...');

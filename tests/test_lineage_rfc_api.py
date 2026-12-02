@@ -93,6 +93,18 @@ class LineageRfcSnapshotApiTests(GuidedApiTestCase):
         response = self._get("/api/runs/no-such-run-id/rfc")
         self.assert_error(response, 404)
 
+    def test_stale_snapshot_pointer_cannot_substitute_another_runs_rfc(self) -> None:
+        path = self._write_live_rfc("# first\n")
+        first = self.store.create_run(self.repo, path)
+        self._write_live_rfc("# second\n")
+        second = self.store.create_run(self.repo, path)
+        with self.store._connect() as conn:
+            conn.execute("UPDATE runs SET rfc_snapshot_path = ? WHERE id = ?",
+                         (str(self._run_dir(second) / "00_RFC.md"), first))
+        status, body = self._get(f"/api/runs/{first}/rfc")
+        self.assertEqual(status, 200)
+        self.assertIsNone(body["rfc"])
+
     def test_oversized_snapshot_is_bounded_and_marked_truncated(self) -> None:
         oversized_text = "# Large RFC\n" + ("x" * (ARTIFACT_MAX_BYTES + 250))
         expected_bytes = len(oversized_text.encode("utf-8"))

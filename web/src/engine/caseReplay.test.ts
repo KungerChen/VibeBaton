@@ -101,6 +101,32 @@ describe('parseAndValidateCaseBundle', () => {
       warnings: [expect.stringMatching(/credential/i), expect.stringMatching(/email/i)],
     });
   });
+
+  test('strips unknown raw keys from parsed case bundles and normalizes null node positions', () => {
+    const withExtra = {
+      ...goldenCase,
+      unexpected_raw_blob: 'should-not-persist',
+      graph: {
+        ...goldenCase.graph,
+        nodes: goldenCase.graph.nodes.map((node, index) => (index === 0 ? { ...node, position: null } : node)),
+      },
+    };
+    const result = parseAndValidateCaseBundle(withExtra);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.errors.join(' '));
+    expect(Object.hasOwn(result.bundle, 'unexpected_raw_blob')).toBe(false);
+    expect(result.bundle.graph.nodes[0].position).toBeUndefined();
+
+    const storage = memoryStorage();
+    writeSavedCases([result.bundle], storage);
+    expect(storage.getItem(SAVED_CASES_KEY)).not.toContain('unexpected_raw_blob');
+  });
+
+  test('rejects transfer inputs exceeding the 4 MB size cap before JSON parsing', () => {
+    const oversized = 'x'.repeat(4 * 1024 * 1024 + 1);
+    const detected = detectTransferInput(oversized);
+    expect(detected).toEqual({ kind: 'invalid', errors: [expect.stringMatching(/4 MB/)] });
+  });
 });
 
 describe('detectTransferInput', () => {

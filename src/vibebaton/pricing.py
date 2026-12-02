@@ -6,6 +6,7 @@ import json
 import os
 import threading
 import time
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass
@@ -27,6 +28,16 @@ _PROVIDER_PREFIXES = {"anthropic", "openai", "deepseek", "opencode-go"}
 _DEFAULT_CACHE_PATH = "~/.vibebaton/pricing_cache.json"
 _DEFAULT_CUSTOM_PATH = "~/.vibebaton/custom_pricing.json"
 _CUSTOM_WRITE_LOCK = threading.Lock()
+_MAX_FEED_BYTES = 32 * 1024 * 1024
+_STDLIB_URLOPEN = urllib.request.urlopen
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        parts = urllib.parse.urlsplit(newurl)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("Pricing feed redirected to an unsupported URL scheme.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 # Pricing aliases used by VibeBaton's CLI model targets.
 _MODEL_ALIASES = {
@@ -372,8 +383,26 @@ def compute_token_cost_usd(
 
 
 def _fetch_pricing(url: str, timeout_sec: float) -> bytes:
-    with urllib.request.urlopen(url, timeout=timeout_sec) as response:
-        return response.read()
+    parts = urllib.parse.urlsplit(url.strip())
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("Pricing source_url must be an HTTP(S) URL.")
+    if urllib.request.urlopen is _STDLIB_URLOPEN:
+        opener = urllib.request.build_opener(_SafeRedirectHandler()).open
+    else:
+        opener = urllib.request.urlopen
+    with opener(url, timeout=timeout_sec) as response:
+        final_url = getattr(response, "geturl", lambda: None)()
+        if isinstance(final_url, str) and final_url:
+            final_parts = urllib.parse.urlsplit(final_url)
+            if final_parts.scheme not in ("http", "https") or not final_parts.hostname:
+                raise ValueError("Pricing feed redirected to an unsupported URL scheme.")
+        try:
+            raw = response.read(_MAX_FEED_BYTES + 1)
+        except TypeError:
+            raw = response.read()
+        if isinstance(raw, (bytes, bytearray)) and len(raw) > _MAX_FEED_BYTES:
+            raise ValueError(f"Pricing feed exceeded {_MAX_FEED_BYTES} bytes.")
+        return raw
 
 
 def _parse_official_payload(payload: bytes | str | Mapping[str, object]) -> dict[str, dict[str, float]]:

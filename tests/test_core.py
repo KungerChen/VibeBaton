@@ -13,6 +13,9 @@ from pathlib import Path
 from vibebaton.config import HotReloadConfig, parse_config_dict
 from vibebaton.db import StateStore
 from vibebaton.git_ops import (
+    GitError,
+    _attach_shared_node_modules,
+    _detach_shared_node_modules,
     check_path_whitelist,
     commit_worktree_changes,
     create_worktree,
@@ -42,6 +45,54 @@ def _init_temp_git_repo(repo_dir: Path) -> None:
 
 
 class TestConfigAndSchemas(unittest.TestCase):
+    def test_reviewer_result_must_belong_to_the_requested_target_and_serialize_as_json(self) -> None:
+        for invalid in (
+            {"target_id": "another-task"}, {"confidence": "NaN"}, {"confidence": "unknown"},
+            {"confidence": True}, {"blocking_issues": "missing details"}, {"blocking_issues": [None]},
+            {"blocking_issues": [{"line": "unknown"}]}, {"nitpicks": "one note"},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(SchemaValidationError):
+                ReviewVerdict.from_dict({"verdict": "PASS", **invalid}, default_target="T1")
+        verdict = ReviewVerdict.from_dict({"verdict": "PASS"}, default_target="T1")
+        self.assertEqual(verdict.target_id, "T1")
+        json.dumps(verdict.to_dict(), allow_nan=False)
+
+    def test_plan_list_fields_reject_a_single_string_or_mixed_items(self) -> None:
+        for field in ("allowed_paths", "depends_on", "acceptance_criteria", "gate_commands"):
+            for invalid in ("one entry", ["valid", False], None):
+                task = {"id": "T1", "title": "Task"}
+                phase = {"id": "M1", "title": "Phase", "tasks": [task]}
+                (phase if field == "gate_commands" else task)[field] = invalid
+                with self.subTest(field=field, value=invalid), self.assertRaisesRegex(SchemaValidationError, field):
+                    PlanDAG.from_dict({"milestones": [phase]})
+
+    def test_deep_plan_dependencies_are_checked_without_recursion(self) -> None:
+        tasks = [{"id": f"T{i}", "title": "Task", "depends_on": [f"T{i + 1}"]} for i in range(1800)]
+        tasks[-1]["depends_on"] = []
+        plan = {"milestones": [{"id": "phase", "title": "Phase", "tasks": tasks}]}
+        self.assertEqual(len(PlanDAG.from_dict(plan).milestones[0].tasks), len(tasks))
+        tasks[-1]["depends_on"] = ["T0"]
+        with self.assertRaisesRegex(SchemaValidationError, "cycle"):
+            PlanDAG.from_dict(plan)
+
+    def test_plan_ids_are_distinct_worktree_and_branch_components(self) -> None:
+        def milestone(mid, *tasks):
+            return {"id": mid, "title": mid, "tasks": [{"id": tid, "title": tid} for tid in tasks]}
+
+        for milestones in (
+            [milestone("M1", "T1", "t1")],
+            [milestone("M1", "T1"), milestone("m1", "T2")],
+            [milestone("M1", "T1"), milestone("M1", "T2")],
+            [milestone("M1", "feature/notes")],
+            [milestone("phase 1", "T1")],
+            [milestone("M1", "CON")],
+            [milestone("M1", "work.lock")],
+        ):
+            with self.subTest(milestones=milestones), self.assertRaises(SchemaValidationError):
+                PlanDAG.from_dict({"milestones": milestones})
+        plan = PlanDAG.from_dict({"milestones": [milestone("第一期", "修复-1.2", "T2")]})
+        self.assertEqual(plan.milestones[0].tasks[0].id, "修复-1.2")
+
     def test_legacy_claude_model_ids_in_overrides_are_migrated(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg_file = Path(tmp) / "baton.toml"
@@ -123,6 +174,16 @@ class TestConfigAndSchemas(unittest.TestCase):
 
 
 class TestDBAndQuotas(unittest.TestCase):
+    def test_later_short_retry_does_not_shorten_an_active_provider_cooldown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "state.sqlite")
+            store.trigger_provider_cooldown("p", [60], "first window")
+            wait = store.trigger_provider_cooldown("p", [1], "second response", explicit_wait_sec=1)
+            self.assertGreater(wait, 50)
+            store.reset_provider_backoff("p", only_if_expired=True)
+            self.assertGreater(store.get_provider_cooldown("p"), 50)
+            self.assertEqual(store.get_all_quotas()[0]["cooldown_hits"], 2)
+
     def test_quota_cooldown_and_reset(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = StateStore(Path(tmp) / "state.sqlite")
@@ -135,6 +196,112 @@ class TestDBAndQuotas(unittest.TestCase):
 
 
 class TestGitWorktreeAndWhitelist(unittest.TestCase):
+    def test_shared_mount_skips_a_redirected_web_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo, wt, other = root / "repo", root / "worktree", root / "other-project"
+            modules = repo / "web" / "node_modules"
+            modules.mkdir(parents=True)
+            wt.mkdir()
+            other.mkdir()
+            if os.name == "nt":
+                from _winapi import CreateJunction
+                CreateJunction(str(other), str(wt / "web"))
+            else:
+                (wt / "web").symlink_to(other, target_is_directory=True)
+            _attach_shared_node_modules(repo, wt)
+            self.assertFalse(os.path.lexists(other / "node_modules"))
+            if os.name == "nt":
+                CreateJunction(str(modules), str(other / "node_modules"))
+            else:
+                (other / "node_modules").symlink_to(modules, target_is_directory=True)
+            _detach_shared_node_modules(wt)
+            self.assertTrue((other / "node_modules").is_dir())
+
+    def test_tags_do_not_substitute_for_local_work_branches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            _init_temp_git_repo(repo)
+            subprocess.run(["git", "branch", "-m", "trunk"], cwd=repo, check=True)
+            for tag in ("main", "dev", "baton/t1"):
+                subprocess.run(["git", "tag", tag], cwd=repo, check=True)
+            self.assertEqual(ensure_git_ready(repo, "main", "dev"), "trunk")
+            subprocess.run(["git", "show-ref", "--verify", "--quiet", "refs/heads/dev"], cwd=repo, check=True)
+            wt = create_worktree(repo, repo / "scratch", "baton/t1", "dev")
+            head = subprocess.check_output(["git", "symbolic-ref", "HEAD"], cwd=wt, text=True)
+            self.assertEqual(head.strip(), "refs/heads/baton/t1")
+            remove_worktree(repo, wt, "baton/t1")
+
+    def test_renamed_and_committed_files_are_checked_against_final_contents(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            _init_temp_git_repo(repo)
+            subprocess.run(["git", "switch", "-qc", "task"], cwd=repo, check=True)
+            dest = "src/说明 [1].md"
+            subprocess.run(["git", "mv", "README.md", dest], cwd=repo, check=True)
+            for committed in (False, True):
+                if committed:
+                    subprocess.run(["git", "commit", "-qm", "move"], cwd=repo, check=True)
+                result = check_path_whitelist(repo, ["src/**"], "main")
+                self.assertEqual(result.changed_files, ["README.md", dest])
+                self.assertEqual(result.violations, ["README.md"])
+            revert_disallowed_files(repo, result.violations, "main")
+            self.assertTrue(check_path_whitelist(repo, ["src/**"], "main").ok)
+            self.assertEqual((repo / "README.md").read_text(encoding="utf-8"), "# Demo\n")
+
+    def test_dotfiles_and_runtime_files_keep_their_git_names(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            _init_temp_git_repo(repo)
+            (repo / ".settings").write_text("local", encoding="utf-8")
+            (repo / ".baton").mkdir()
+            (repo / ".baton" / "本地.txt").write_text("local", encoding="utf-8")
+            result = check_path_whitelist(repo, ["settings"])
+            self.assertEqual(result.changed_files, [".settings"])
+            self.assertEqual(result.violations, [".settings"])
+            self.assertTrue(commit_worktree_changes(repo, "settings"))
+            tree = subprocess.check_output(["git", "ls-tree", "-z", "--name-only", "HEAD"], cwd=repo)
+            self.assertNotIn(b".baton", tree.split(b"\0"))
+
+    def test_worker_commit_cannot_carry_runtime_state_into_the_squash_result(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            _init_temp_git_repo(repo)
+            subprocess.run(["git", "switch", "-qc", "task"], cwd=repo, check=True)
+            (repo / ".baton").mkdir()
+            (repo / ".baton" / "panel.txt").write_text("local", encoding="utf-8")
+            (repo / "src" / "core.py").write_text("VALUE = 2\n", encoding="utf-8")
+            subprocess.run(["git", "add", "-A"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-qm", "worker changes"], cwd=repo, check=True)
+            self.assertTrue(commit_worktree_changes(repo, "prepare result", base_ref="main"))
+            changed = subprocess.check_output(["git", "diff", "--name-only", "main", "HEAD"], cwd=repo, text=True)
+            self.assertEqual(changed.splitlines(), ["src/core.py"])
+            self.assertTrue((repo / ".baton" / "panel.txt").is_file())
+
+    def test_worktree_creation_preserves_an_occupied_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            _init_temp_git_repo(repo)
+            target = repo / "scratch"
+            target.mkdir()
+            note = target / "notes.txt"
+            note.write_text("draft", encoding="utf-8")
+            with self.assertRaises(GitError):
+                create_worktree(repo, target, "baton/t1", "main")
+            self.assertEqual(note.read_text(encoding="utf-8"), "draft")
+
+    def test_worktree_creation_preserves_a_different_checked_out_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            _init_temp_git_repo(repo)
+            target = create_worktree(repo, repo / "scratch", "local-edits", "main")
+            note = target / "notes.txt"
+            note.write_text("draft", encoding="utf-8")
+            with self.assertRaises(GitError):
+                create_worktree(repo, target, "baton/t1", "main")
+            self.assertEqual(note.read_text(encoding="utf-8"), "draft")
+            remove_worktree(repo, target, "local-edits")
+
     def test_whitelist_guard_and_squash_merge(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
@@ -180,6 +347,10 @@ class TestGitWorktreeAndWhitelist(unittest.TestCase):
             repo.mkdir()
             subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, capture_output=True)
             (repo / "notes.txt").write_text("keep untracked\n", encoding="utf-8")
+            (repo / "draft.txt").write_text("user-staged version\n", encoding="utf-8")
+            subprocess.run(["git", "add", "draft.txt"], cwd=repo, check=True, capture_output=True)
+            staged_draft = subprocess.check_output(["git", "show", ":draft.txt"], cwd=repo)
+            (repo / "draft.txt").write_text("newer working version\n", encoding="utf-8")
 
             env = {
                 k: v
@@ -220,7 +391,10 @@ class TestGitWorktreeAndWhitelist(unittest.TestCase):
                 text=True,
                 check=True,
             ).stdout.strip()
-            self.assertEqual(ls_files, "")
+            self.assertEqual(ls_files, "draft.txt")
+            self.assertEqual(subprocess.check_output(["git", "ls-tree", "-r", "HEAD"], cwd=repo), b"")
+            self.assertEqual(subprocess.check_output(["git", "show", ":draft.txt"], cwd=repo), staged_draft)
+            self.assertEqual((repo / "draft.txt").read_text(encoding="utf-8"), "newer working version\n")
 
 
 if __name__ == "__main__":

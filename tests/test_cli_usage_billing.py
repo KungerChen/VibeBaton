@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from vibebaton import pricing
-from vibebaton.cli_runner import ParsedCLIOutput, invoke_provider, parse_cli_output_and_usage
+from vibebaton.cli_runner import ParsedCLIOutput, invoke_provider, parse_cli_output_and_usage, run_provider_cli
 from vibebaton.config import HotReloadConfig, PricingSettings, ProviderConfig, parse_config_dict
 from vibebaton.db import StateStore
 from vibebaton.engine import OrchestrationEngine
@@ -241,6 +241,18 @@ class TestParseCLIOutput(unittest.TestCase):
 
 
 class TestCLIBilling(unittest.IsolatedAsyncioTestCase):
+    async def test_timeout_applies_while_cli_has_not_read_prompt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wd = Path(tmp)
+            script = "import time; from pathlib import Path; time.sleep(1.5); Path('finished').touch()"
+            provider = ProviderConfig(name="slow", command=[sys.executable, "-c", script], prompt_via="stdin")
+            result = await run_provider_cli(
+                provider, model="local", prompt="a" * 1_000_000, workdir=wd,
+                prompt_file=wd / "prompt.md", output_file=wd / "output.json", default_hard_timeout=1,
+            )
+            self.assertEqual(result.status, "timeout")
+            self.assertFalse((wd / "finished").exists())
+
     def setUp(self) -> None:
         self.enterContext(patch.dict(os.environ, {"VIBEBATON_DISABLE_PRICING_SYNC": "1"}))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()

@@ -169,6 +169,11 @@ class TestPanelConfig(unittest.TestCase):
         base = _panel_raw()["panel"]["members"]
         cases = {
             "duplicate id": [base[0], {**base[1], "id": "safety"}],
+            "case collision": [base[0], {**base[1], "id": "Safety"}],
+            "reserved report": [{**base[0], "id": "master_spec"}],
+            "reserved invocation": [{**base[0], "id": "synthesizer"}],
+            "device name": [{**base[0], "id": "aux"}],
+            "nested report": [{**base[0], "id": "design/review"}],
             "empty id": [{**base[0], "id": "  "}],
             "empty perspective": [{**base[0], "perspective": ""}],
             "unknown provider": [{**base[0], "provider": "missing"}],

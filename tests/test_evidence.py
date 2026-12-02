@@ -245,6 +245,15 @@ class ArtifactTests(unittest.TestCase):
         artifact = evidence.read_artifact(self.run_dir, self.events, "http_only")
         self.assertEqual((artifact["prompt"], artifact["output"]), (None, None))
 
+    def test_recorded_unicode_task_name_has_a_readable_artifact(self) -> None:
+        key = "修复-1.2_exec_1"
+        (self.run_dir / "out" / f"{key}.json").write_text("done", encoding="utf-8")
+        events = [event(1, "role_invoked", {"artifact_key": key}, actor="bulk_worker:m", task_id="修复-1.2")]
+        artifact = evidence.read_artifact(self.run_dir, events, key)
+        self.assertIsNotNone(artifact)
+        self.assertEqual(artifact["output"]["text"], "done")
+        self.assertEqual(evidence.task_deliverable_summaries(self.run_dir, events), {"修复-1.2": "done"})
+
     def test_unrecorded_keys_and_path_shaped_keys_are_never_read(self) -> None:
         (self.run_dir / "prompts" / "unlisted.md").write_text("exists but was never recorded", encoding="utf-8")
         for key in ("unlisted", "not_a_call", "../../secret", "..\\..\\secret", "", "T1_exec_1.md", "prompts/T1_exec_1"):

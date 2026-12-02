@@ -19,6 +19,7 @@ from tests.http_mock_server import MockChatCompletionsServer, MockResponse
 from vibebaton.cli_runner import CLIResult, invoke_provider
 from vibebaton.config import HotReloadConfig, ProviderConfig
 from vibebaton.http_provider import (
+    _post_chat_completions,
     build_chat_completions_request,
     compute_token_cost_usd,
     parse_chat_completions_response,
@@ -44,6 +45,16 @@ _COMPLETION = {
 
 
 class TestProviderConfig(unittest.TestCase):
+    def test_configured_request_headers_are_scoped_to_the_original_provider(self) -> None:
+        headers = {"Authorization": "Bearer fixture", "X-Provider-Credential": "fixture"}
+        with patch("urllib.request.urlopen") as send:
+            _post_chat_completions("https://example.invalid/v1/chat/completions", b"{}", headers, 1)
+        request = send.call_args.args[0]
+        self.assertEqual(dict(request.header_items())["Authorization"], "Bearer fixture")
+        self.assertEqual(dict(request.header_items())["X-provider-credential"], "fixture")
+        self.assertNotIn("Authorization", request.headers)
+        self.assertNotIn("X-provider-credential", request.headers)
+
     def test_loads_http_defaults_and_overrides_from_toml(self) -> None:
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         config_path = folder / "baton.toml"
@@ -256,6 +267,11 @@ class TestMockChatCompletionsServer(unittest.TestCase):
 
 
 class TestBuildChatCompletionsRequest(unittest.TestCase):
+    def test_path_is_appended_before_query_options(self) -> None:
+        provider = ProviderConfig("gateway", type="http", base_url="https://api.example.invalid/v1/?version=2#ref")
+        url, _, _ = build_chat_completions_request(provider, "model", "Hello", None)
+        self.assertEqual(url, "https://api.example.invalid/v1/chat/completions?version=2")
+
     def test_builds_url_body_and_configured_headers(self) -> None:
         provider = ProviderConfig(
             "gateway",
@@ -518,6 +534,17 @@ class TestRunHTTPProvider(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(accepted.output_file_text, accepted.stdout)
         self.assertEqual(self.output_file.read_text(encoding="utf-8"), accepted.stdout)
 
+    async def test_custom_authentication_headers_are_scrubbed_from_response_text(self) -> None:
+        header_key = "fixture-header-credential"
+        responses = [MockResponse(status=401, body=header_key.encode()),
+                     MockResponse.from_json({"choices": [{"message": {"content": header_key}}]})]
+        with MockChatCompletionsServer(responses) as server:
+            provider = replace(self._provider(server), headers={"X-Api-Key": header_key})
+            for _ in responses:
+                result = await self._run(provider, output_file=self.output_file)
+                self.assertNotIn(header_key, result.stderr + result.stdout)
+        self.assertNotIn(header_key, self.output_file.read_text(encoding="utf-8"))
+
     async def test_command_redacts_key_in_configured_url(self) -> None:
         os.environ[_KEY_ENV] = "v1"
         with MockChatCompletionsServer([MockResponse.from_json(_COMPLETION)]) as server:
@@ -561,6 +588,11 @@ class TestProbeHTTPProvider(unittest.TestCase):
 
         self.assertTrue(ok)
         self.assertEqual(detail, "http://127.0.0.1:8000/v1 key via env")
+
+    def test_probe_omits_userinfo_query_and_fragment(self) -> None:
+        os.environ[_KEY_ENV] = _SECRET
+        provider = replace(self.provider, base_url="https://example:fixture@example.invalid/v1?key=fixture#demo")
+        self.assertEqual(probe_http_provider(provider, self.credentials_path), (True, "https://example.invalid/v1 key via env"))
 
     def test_reports_local_credentials_key(self) -> None:
         self.credentials_path.write_text(

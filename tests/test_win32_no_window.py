@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import subprocess
 import tempfile
 import unittest
@@ -26,6 +27,7 @@ class Win32NoWindowTests(unittest.TestCase):
             cfg.write_text("", encoding="utf-8")
             fake_proc = MagicMock(pid=43210)
             with (
+                patch.dict(os.environ, {"PYTHONPATH": "support-src"}),
                 patch.object(mcp_server.sys, "platform", "win32"),
                 patch.object(mcp_server.subprocess, "CREATE_NO_WINDOW", FAKE_NO_WINDOW, create=True),
                 patch.object(mcp_server.subprocess, "CREATE_NEW_PROCESS_GROUP", FAKE_NEW_GROUP, create=True),
@@ -39,6 +41,11 @@ class Win32NoWindowTests(unittest.TestCase):
             self.assertTrue(flags & FAKE_NO_WINDOW)
             self.assertTrue(flags & FAKE_NEW_GROUP)
             self.assertFalse(flags & FAKE_DETACHED)
+            argv = popen.call_args.args[0]
+            self.assertEqual(argv[1:4], ["-P", "-m", "vibebaton"])
+            child_path = popen.call_args.kwargs["env"]["PYTHONPATH"].split(os.pathsep)
+            self.assertEqual(Path(child_path[0]), Path(mcp_server.__file__).resolve().parents[1])
+            self.assertEqual(Path(child_path[1]), (Path.cwd() / "support-src").resolve())
 
     def test_run_git_passes_create_no_window_on_win32(self) -> None:
         completed = subprocess.CompletedProcess(["git", "status"], 0, stdout="", stderr="")
@@ -67,7 +74,7 @@ class Win32NoWindowTests(unittest.TestCase):
             workdir = Path(tmp)
             with (
                 patch.object(gates.sys, "platform", "win32"),
-                patch.object(gates.subprocess, "CREATE_NO_WINDOW", FAKE_NO_WINDOW, create=True),
+                patch.object(subprocess, "CREATE_NO_WINDOW", FAKE_NO_WINDOW, create=True),
                 patch.object(gates, "_looks_like_posix_shell", return_value=False),
                 patch.object(gates.asyncio, "create_subprocess_shell", AsyncMock(return_value=fake_proc)) as shell_mock,
             ):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -13,11 +14,28 @@ from . import __version__
 from .cli_runner import check_provider_binary
 from .config import HotReloadConfig, find_config_path
 from .db import ActiveRunError, StateStore
-from .git_ops import get_diff_against
+from .engine import OrchestrationEngine
+from .git_ops import get_diff_against, resolve_ref_sha
 from .report import generate_battle_report
-from .schemas import RunStatus, TaskStatus
+from .schemas import RunStatus, is_worktree_id
 
 _EXECUTOR_EXIT_WAIT_SEC = 10.0
+
+
+def _has_symlink_or_reparse(path: Path, stop_at: Path | None = None) -> bool:
+    stop_norm = os.path.normcase(str(stop_at.resolve())) if stop_at is not None else None
+    cur = path.absolute()
+    while True:
+        cur_norm = os.path.normcase(str(cur))
+        if stop_norm is not None and cur_norm == stop_norm:
+            return False
+        if cur.is_symlink():
+            return True
+        if cur.exists() and os.path.normcase(str(cur.resolve())) != cur_norm:
+            return True
+        if cur.parent == cur:
+            return False
+        cur = cur.parent
 
 
 def _await_executor_exit(store: StateStore, run_id: str) -> None:
@@ -33,6 +51,7 @@ def _spawn_detached_daemon(repo_path: Path, config_path: Path, run_id: str) -> i
     """Launch `vibebaton daemon` completely detached from the MCP server lifecycle."""
     cmd = [
         sys.executable,
+        "-P",
         "-m",
         "vibebaton",
         "daemon",
@@ -43,24 +62,34 @@ def _spawn_detached_daemon(repo_path: Path, config_path: Path, run_id: str) -> i
         "--run-id",
         run_id,
     ]
-    log_dir = repo_path / ".baton" / "logs"
+    if not is_worktree_id(run_id):
+        raise ValueError("Invalid run ID for daemon launch")
+    log_dir = repo_path.resolve() / ".baton" / "logs"
+    log_path = log_dir / f"{run_id}.daemon.log"
+    if log_path.resolve() != log_path:
+        raise OSError("Daemon log path is redirected outside its designated location")
     log_dir.mkdir(parents=True, exist_ok=True)
-    log_file = open(log_dir / f"{run_id}.daemon.log", "a", encoding="utf-8")
 
     creationflags = 0
     if sys.platform == "win32":
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(repo_path),
-        stdin=subprocess.DEVNULL,
-        stdout=log_file,
-        stderr=log_file,
-        creationflags=creationflags,
-        start_new_session=(sys.platform != "win32"),
-    )
-    log_file.close()
+    env = os.environ.copy()
+    runtime_root = str(Path(__file__).resolve().parents[1])
+    roots = [runtime_root]
+    roots.extend(str(Path(entry).resolve()) for entry in env.get("PYTHONPATH", "").split(os.pathsep) if entry)
+    env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(roots))
+    with log_path.open("a", encoding="utf-8") as log_file:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(repo_path),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=log_file,
+            creationflags=creationflags,
+            start_new_session=(sys.platform != "win32"),
+        )
     return proc.pid
 
 
@@ -87,7 +116,7 @@ class VibeBatonMCPServer:
                     "repo_path": {"type": "string", "description": "Target git repository path."},
                     "rfc_path": {"type": "string", "description": "Path to 00_RFC.md."},
                     "plan_path": {"type": "string", "description": "Optional pre-built 01_PLAN.dag.json path."},
-                    "mode": {"type": "string", "enum": ["interactive", "overnight"], "default": "overnight"},
+                    "mode": {"type": "string", "enum": ["interactive", "overnight", "panel"], "default": "overnight"},
                     "model_overrides": {
                         "type": "object",
                         "description": "Optional per-role model overrides, e.g. {'bulk_worker': 'deepseek-flash-v5'}.",
@@ -197,15 +226,30 @@ class VibeBatonMCPServer:
         loader = HotReloadConfig(cfg_path)
         db_rel = Path(loader.current.daemon.db_path)
         db_path = db_rel if db_rel.is_absolute() else (repo / db_rel)
-        return repo, cfg_path, loader, StateStore(db_path)
+        return repo, cfg_path, loader, StateStore(db_path, workspace=repo)
 
     def dispatch_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "baton_list_presets":
-            from .presets import list_presets, validate_all_presets
+            from .presets import list_presets, presets_dir, validate_all_presets
 
             directory = args.get("directory")
-            summaries = list_presets(directory)
-            validation_by_id = validate_all_presets(directory)
+            target_dir: Path | None = None
+            if directory is not None:
+                if not isinstance(directory, str) or not directory.strip() or "\0" in directory:
+                    raise ValueError("Invalid presets directory")
+                raw_dir = Path(directory)
+                if not raw_dir.is_absolute():
+                    raw_dir = self.default_repo / raw_dir
+                resolved_dir = raw_dir.resolve()
+                default_presets = presets_dir().resolve()
+                if _has_symlink_or_reparse(raw_dir) or not (
+                    resolved_dir.is_relative_to(self.default_repo)
+                    or resolved_dir.is_relative_to(default_presets)
+                ):
+                    raise ValueError("Preset directory must resolve inside repository or default presets directory")
+                target_dir = resolved_dir
+            summaries = list_presets(target_dir)
+            validation_by_id = validate_all_presets(target_dir)
             presets: list[dict[str, Any]] = []
             for summary in summaries:
                 validation = validation_by_id[summary.id]
@@ -264,7 +308,24 @@ class VibeBatonMCPServer:
         cfg = loader.current
 
         if name == "baton_health":
-            checks = [check_provider_binary(p) for p in cfg.providers.values()]
+            from .http_provider import probe_http_provider
+
+            checks: list[dict[str, Any]] = []
+            for p in cfg.providers.values():
+                if p.type == "http":
+                    ok, detail = probe_http_provider(p)
+                    checks.append(
+                        {
+                            "provider": p.name,
+                            "type": "http",
+                            "ok": ok,
+                            "binary": "",
+                            "resolved": "",
+                            "detail": detail,
+                        }
+                    )
+                else:
+                    checks.append(check_provider_binary(p))
             return {
                 "version": __version__,
                 "repo": str(repo),
@@ -278,20 +339,59 @@ class VibeBatonMCPServer:
             }
 
         if name == "baton_start":
-            rfc = Path(args["rfc_path"])
-            if not rfc.is_absolute():
-                rfc = (repo / rfc).resolve()
+            raw_rfc_arg = args.get("rfc_path")
+            if not isinstance(raw_rfc_arg, str) or not raw_rfc_arg.strip() or "\0" in raw_rfc_arg:
+                raise ValueError("rfc_path must be a non-empty string")
+            raw_rfc = Path(raw_rfc_arg)
+            if not raw_rfc.is_absolute():
+                raw_rfc = repo / raw_rfc
+            rfc = raw_rfc.resolve()
+            if not rfc.is_relative_to(repo) or _has_symlink_or_reparse(raw_rfc, repo):
+                raise ValueError(f"RFC path must resolve inside repository without symlinks: {raw_rfc_arg}")
             if not rfc.exists():
                 raise FileNotFoundError(f"RFC file not found: {rfc}")
-            plan = Path(args["plan_path"]).resolve() if args.get("plan_path") else None
+            if not rfc.is_file():
+                raise ValueError(f"RFC path is not a regular file: {rfc}")
+
+            raw_plan_arg = args.get("plan_path")
+            plan: Path | None = None
+            if raw_plan_arg is not None and raw_plan_arg != "":
+                if not isinstance(raw_plan_arg, str) or "\0" in raw_plan_arg:
+                    raise ValueError("plan_path must be a string")
+                raw_plan = Path(raw_plan_arg)
+                if not raw_plan.is_absolute():
+                    raw_plan = repo / raw_plan
+                resolved_plan = raw_plan.resolve()
+                if not resolved_plan.is_relative_to(repo) or _has_symlink_or_reparse(raw_plan, repo):
+                    raise ValueError(f"Plan path must resolve inside repository without symlinks: {raw_plan_arg}")
+                if not resolved_plan.is_file():
+                    raise ValueError(f"Plan file missing: {resolved_plan}")
+                plan = resolved_plan
+
+            mode = args.get("mode", "overnight")
+            if not isinstance(mode, str) or mode not in ("interactive", "overnight", "panel"):
+                raise ValueError(f"Unsupported run mode: {mode!r}")
+
+            raw_overrides = args.get("model_overrides")
+            if raw_overrides is None:
+                model_overrides: dict[str, str] = {}
+            elif not isinstance(raw_overrides, dict) or any(
+                not isinstance(k, str) or not isinstance(v, str)
+                for k, v in raw_overrides.items()
+            ):
+                raise ValueError("model_overrides must be a dict[str, str]")
+            else:
+                model_overrides = dict(raw_overrides)
+
             run_id = store.create_run(
                 repo_path=repo,
                 rfc_path=rfc,
                 plan_path=plan,
-                mode=str(args.get("mode", "overnight")),
-                model_overrides=args.get("model_overrides") or {},
+                mode=mode,
+                model_overrides=model_overrides,
             )
-            pid = _spawn_detached_daemon(repo, cfg_path, run_id)
+            with store.daemon_launch(run_id, RunStatus.FAILED):
+                pid = _spawn_detached_daemon(repo, cfg_path, run_id)
             store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
             return {
                 "run_id": run_id,
@@ -333,31 +433,27 @@ class VibeBatonMCPServer:
             store.record_human_decision(rid, decision, note)
             pid = None
             if decision == "approve":
-                pid = _spawn_detached_daemon(repo, cfg_path, rid)
+                with store.daemon_launch(rid, RunStatus.PAUSED):
+                    pid = _spawn_detached_daemon(repo, cfg_path, rid)
             return {"run_id": rid, "decision": decision, "resumed_daemon_pid": pid}
 
         if name == "baton_control":
             rid = str(args["run_id"])
             action = str(args["action"])
             if action == "pause":
-                store.update_run_status(rid, RunStatus.PAUSED, summary="Paused by user/host")
+                store.pause_run(rid, summary="Paused by user/host")
                 return {"run_id": rid, "status": "PAUSED"}
             if action == "resume":
                 run = store.get_run(rid)
                 if run and run["status"] == RunStatus.PAUSED.value:
                     _await_executor_exit(store, rid)
-                store.update_run_status(rid, RunStatus.RUNNING)
-                pid = _spawn_detached_daemon(repo, cfg_path, rid)
+                store.resume_run(rid)
+                with store.daemon_launch(rid, RunStatus.PAUSED):
+                    pid = _spawn_detached_daemon(repo, cfg_path, rid)
                 return {"run_id": rid, "status": "RESUMED", "daemon_pid": pid}
             if action == "escalate_task":
                 tid = str(args.get("task_id", ""))
-                task = store.get_task(rid, tid)
-                if not task:
-                    raise ValueError(f"Task '{tid}' not found in run '{rid}'")
-                spec = json.loads(task["spec_json"])
-                target_role = spec.get("escalate_role", "critical_executor")
-                store.update_task(rid, tid, current_role=target_role, escalated=1, status=TaskStatus.PENDING)
-                store.log_event(rid, "manual_escalation", task_id=tid, message=f"Manually escalated to {target_role}")
+                target_role = store.escalate_task(rid, tid)
                 return {"run_id": rid, "task_id": tid, "escalated_to": target_role}
             raise ValueError(f"Unsupported control action: {action}")
 
@@ -367,10 +463,18 @@ class VibeBatonMCPServer:
                 return {"error": "No runs found."}
             rid = run["id"]
             report_md = generate_battle_report(store, rid)
+            if Path(run["repo_path"]).resolve() != repo:
+                raise ValueError(f"Run '{rid}' is not in this repository")
+            if run["start_sha"]:
+                base = store.get_run_lineage_chain(rid)[0]["start_sha"]
+                head = run["result_sha"] or f"refs/heads/{OrchestrationEngine.run_branch(rid)}"
+            else:
+                base = f"refs/heads/{cfg.daemon.base_branch}"
+                head = f"refs/heads/{cfg.daemon.dev_branch}"
             diff_text = get_diff_against(
                 repo,
-                base_ref=cfg.daemon.base_branch,
-                head_ref=cfg.daemon.dev_branch,
+                base_ref=resolve_ref_sha(repo, base),
+                head_ref=resolve_ref_sha(repo, head),
                 max_chars=30000,
             )
             return {
@@ -384,13 +488,40 @@ class VibeBatonMCPServer:
         raise ValueError(f"Unknown tool: {name}")
 
     def handle_request(self, req: dict[str, Any]) -> dict[str, Any] | None:
-        method = req.get("method", "")
-        req_id = req.get("id")
-        params = req.get("params") or {}
+        if not isinstance(req, dict):
+            return {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32600, "message": "Invalid Request"},
+            }
 
-        # JSON-RPC notifications have no id and expect no reply
-        if req_id is None:
+        has_id = "id" in req
+        req_id = req.get("id")
+        method = req.get("method")
+        if not isinstance(method, str) or not method:
+            if not has_id:
+                return None
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32600, "message": "Invalid Request"},
+            }
+
+        # JSON-RPC notifications omit "id" and expect no reply; explicit "id": None is a request.
+        if not has_id:
             return None
+
+        raw_params = req.get("params")
+        if raw_params is None:
+            params: dict[str, Any] = {}
+        elif not isinstance(raw_params, dict):
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": "Invalid params: expected object"},
+            }
+        else:
+            params = raw_params
 
         try:
             if method == "initialize":
@@ -408,9 +539,18 @@ class VibeBatonMCPServer:
             if method == "tools/list":
                 return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": self.TOOLS}}
             if method == "tools/call":
-                tool_name = str(params.get("name", ""))
-                tool_args = params.get("arguments") or {}
-                payload = self.dispatch_tool(tool_name, tool_args)
+                raw_name = params.get("name")
+                raw_args = params.get("arguments")
+                if not isinstance(raw_name, str) or not raw_name or (
+                    raw_args is not None and not isinstance(raw_args, dict)
+                ):
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {"code": -32602, "message": "Invalid params for tools/call"},
+                    }
+                tool_args = raw_args if raw_args is not None else {}
+                payload = self.dispatch_tool(raw_name, tool_args)
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
@@ -451,6 +591,13 @@ class VibeBatonMCPServer:
             try:
                 req = json.loads(line)
             except json.JSONDecodeError:
+                err_resp = {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": "Parse error"},
+                }
+                sys.stdout.write(json.dumps(err_resp, ensure_ascii=False) + "\n")
+                sys.stdout.flush()
                 continue
             resp = self.handle_request(req)
             if resp is not None:

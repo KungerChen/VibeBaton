@@ -379,9 +379,12 @@ describe('1. Exports, API client, DecisionInbox & palette contract', () => {
 
     const [leaveUrl, leaveInit] = localFetch.mock.calls[4];
     expect(leaveUrl).toBe('/api/briefing/seen');
-    expect(leaveInit).toEqual({ method: 'POST', keepalive: true });
-    expect('body' in (leaveInit ?? {})).toBe(false);
-    expect('headers' in (leaveInit ?? {})).toBe(false);
+    expect(leaveInit).toEqual({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+      keepalive: true,
+    });
 
     const demoFetch = vi.fn<typeof fetch>();
     const demoClient = new BatonApiClient('', demoFetch);
@@ -968,6 +971,44 @@ describe('3. Mounted <App /> briefing integration', () => {
       app.doc.dispatchEvent(new Event('visibilitychange'));
     });
     expect(app.recordLeaveSpy).toHaveBeenCalledTimes(2);
+  });
+
+  test('BriefingRunBlock renders historical runs with null or NaN created_at timestamps without RangeError', () => {
+    const doc = new TestDocument();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {}, document: doc });
+    const container = doc.createElement('div');
+    const testRoot = createRoot(container as unknown as HTMLElement);
+    const digest = makeDigestBriefing().runs[0];
+    const historicalDigest = {
+      ...digest,
+      first_event_at: null as unknown as number,
+      last_event_at: Number.NaN,
+      since: { event_id: 1, at: undefined as unknown as number },
+      notable: [
+        { ...digest.notable[0], event_id: 901, created_at: null as unknown as number },
+        { ...digest.notable[1], event_id: 902, created_at: Number.NaN },
+      ],
+    };
+
+    try {
+      expect(() => {
+        act(() => {
+          testRoot.render(createElement(BriefingRunBlock, {
+            run: historicalDigest,
+            cursorEventId: 100,
+            locale: 'en',
+            onOpenRun: vi.fn(),
+            onOpenItem: vi.fn(),
+            onMarkRead: vi.fn(),
+          }));
+        });
+      }).not.toThrow();
+      expect(container.textContent).toContain('Task T1 failed unit check');
+    } finally {
+      act(() => testRoot.unmount());
+    }
   });
 });
 

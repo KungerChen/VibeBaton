@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
+from graphlib import CycleError, TopologicalSorter
 from typing import Any
 
 
@@ -49,6 +51,32 @@ class SchemaValidationError(ValueError):
     """Raised when an agent artifact violates the expected JSON contract."""
 
 
+class RunLimitPause(Exception):
+    """Stop dispatch and leave the run paused for another allowance."""
+
+
+def is_worktree_id(value: str) -> bool:
+    """Whether the ID can name one file and one Git ref component on supported hosts."""
+    return bool(
+        value and not value.startswith(".") and not value.lower().endswith((".", ".lock"))
+        and ".." not in value and "@{" not in value
+        and not re.search(r'[\x00-\x20\x7f/\\:*?"<>|~^\[]', value)
+        and not re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]",
+                             value.partition(".")[0], re.IGNORECASE)
+    )
+
+
+def is_panel_member_id(value: str) -> bool:
+    return is_worktree_id(value) and value.casefold() not in {"master_spec", "synthesizer"}
+
+
+def _string_list(data: dict[str, Any], key: str) -> list[str]:
+    items = data.get(key, [])
+    if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+        raise SchemaValidationError(f"{key} must be a list of strings")
+    return list(items)
+
+
 @dataclass
 class TaskSpec:
     id: str
@@ -77,6 +105,8 @@ class TaskSpec:
         title = str(data.get("title", "")).strip()
         if not task_id or not title:
             raise SchemaValidationError("Task must include non-empty 'id' and 'title'")
+        if not is_worktree_id(task_id):
+            raise SchemaValidationError(f"Invalid task id for a worktree or Git branch: {task_id!r}")
 
         raw_tier = str(data.get("tier", "routine")).lower().strip()
         try:
@@ -110,10 +140,10 @@ class TaskSpec:
                 if (data.get("reviewer_role") or data.get("reviewer") or default_reviewer)
                 else None
             ),
-            depends_on=[str(x) for x in data.get("depends_on", [])],
-            allowed_paths=[str(x) for x in data.get("allowed_paths", [])],
+            depends_on=_string_list(data, "depends_on"),
+            allowed_paths=_string_list(data, "allowed_paths"),
             golden_example=str(data["golden_example"]) if data.get("golden_example") else None,
-            acceptance_criteria=[str(x) for x in data.get("acceptance_criteria", [])],
+            acceptance_criteria=_string_list(data, "acceptance_criteria"),
             verify_cmd=str(data["verify_cmd"]) if data.get("verify_cmd") else None,
             max_self_heal=int(data["max_self_heal"]) if data.get("max_self_heal") is not None else None,
             max_review_rejects=(
@@ -147,6 +177,8 @@ class MilestoneSpec:
         title = str(data.get("title", "")).strip()
         if not m_id or not title:
             raise SchemaValidationError("Milestone must include non-empty 'id' and 'title'")
+        if not is_worktree_id(m_id):
+            raise SchemaValidationError(f"Invalid milestone id for a Git branch: {m_id!r}")
         raw_tasks = data.get("tasks", [])
         if not isinstance(raw_tasks, list) or not raw_tasks:
             raise SchemaValidationError(f"Milestone {m_id} must contain at least one task")
@@ -155,7 +187,7 @@ class MilestoneSpec:
             id=m_id,
             title=title,
             reviewer_role=str(data.get("reviewer_role") or data.get("reviewer") or "milestone_reviewer"),
-            gate_commands=[str(c) for c in data.get("gate_commands", [])],
+            gate_commands=_string_list(data, "gate_commands"),
             tasks=tasks,
         )
 
@@ -237,13 +269,19 @@ class PlanDAG:
     def validate_graph(self) -> None:
         """Ensure unique task IDs and acyclic task dependencies within each milestone."""
         seen_ids: set[str] = set()
+        milestone_keys: set[str] = set()
+        task_keys: set[str] = set()
         for milestone in self.milestones:
-            local_ids: set[str] = set()
+            key = milestone.id.casefold()
+            if key in milestone_keys:
+                raise SchemaValidationError(f"Duplicate milestone id detected: '{milestone.id}'")
+            milestone_keys.add(key)
             for task in milestone.tasks:
-                if task.id in seen_ids:
+                key = task.id.casefold()
+                if key in task_keys:
                     raise SchemaValidationError(f"Duplicate task id detected: '{task.id}'")
+                task_keys.add(key)
                 seen_ids.add(task.id)
-                local_ids.add(task.id)
 
             # Topological cycle check inside milestone
             deps = {t.id: set(t.depends_on) for t in milestone.tasks}
@@ -253,23 +291,10 @@ class PlanDAG:
                     raise SchemaValidationError(
                         f"Task '{task_id}' depends on unknown task(s): {sorted(unknown)}"
                     )
-            visiting: set[str] = set()
-            visited: set[str] = set()
-
-            def dfs(node: str) -> None:
-                if node in visited:
-                    return
-                if node in visiting:
-                    raise SchemaValidationError(f"Dependency cycle detected involving task '{node}'")
-                visiting.add(node)
-                for dep in deps.get(node, ()):
-                    if dep in local_ids:
-                        dfs(dep)
-                visiting.remove(node)
-                visited.add(node)
-
-            for tid in local_ids:
-                dfs(tid)
+            try:
+                TopologicalSorter(deps).prepare()
+            except CycleError as exc:
+                raise SchemaValidationError(f"Dependency cycle detected involving task '{exc.args[1][0]}'") from exc
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -293,10 +318,14 @@ class BlockingIssue:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> BlockingIssue:
+        try:
+            line = int(data["line"]) if data.get("line") is not None else None
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise SchemaValidationError("blocking issue line must be an integer or null") from exc
         return cls(
             file=str(data.get("file", "")),
             message=str(data.get("message", "")),
-            line=int(data["line"]) if data.get("line") is not None else None,
+            line=line,
             category=str(data.get("category", "defect")),
             suggested_fix=str(data.get("suggested_fix", "")),
         )
@@ -323,19 +352,27 @@ class ReviewVerdict:
         except ValueError as exc:
             raise SchemaValidationError(f"Invalid review verdict '{raw_verdict}'") from exc
 
-        issues = [
-            BlockingIssue.from_dict(item)
-            for item in data.get("blocking_issues", [])
-            if isinstance(item, dict)
-        ]
+        target = str(data.get("target_id") or default_target)
+        if default_target and target != default_target:
+            raise SchemaValidationError(f"Review names target {target!r}, expected {default_target!r}")
+        issues = data.get("blocking_issues", [])
+        if not isinstance(issues, list) or not all(isinstance(item, dict) for item in issues):
+            raise SchemaValidationError("blocking_issues must be a list of objects")
+        raw_confidence = data.get("confidence", 0.85)
+        try:
+            confidence = float(raw_confidence)
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise SchemaValidationError("confidence must be a finite number") from exc
+        if isinstance(raw_confidence, bool) or not math.isfinite(confidence):
+            raise SchemaValidationError("confidence must be a finite number")
         return cls(
-            target_id=str(data.get("target_id") or default_target),
+            target_id=target,
             reviewer=str(data.get("reviewer") or default_reviewer),
             verdict=verdict,
             summary=str(data.get("summary", "")),
-            confidence=float(data.get("confidence", 0.85)),
-            blocking_issues=issues,
-            nitpicks=[str(n) for n in data.get("nitpicks", [])],
+            confidence=confidence,
+            blocking_issues=[BlockingIssue.from_dict(item) for item in issues],
+            nitpicks=_string_list(data, "nitpicks"),
             escalate_reason=str(data["escalate_reason"]) if data.get("escalate_reason") else None,
         )
 

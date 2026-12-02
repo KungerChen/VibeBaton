@@ -124,6 +124,9 @@ class PanelCaseExportTests(unittest.TestCase):
             "succeeded_count": 1,
             "elapsed_sec": 12.5,
         })
+        billing = bundle["meta"]["billing"]
+        self.assertEqual((billing["total_prompt_tokens"], billing["total_completion_tokens"]), (420, 280))
+        self.assertAlmostEqual(billing["total_cost_usd"], 0.014)
         report = bundle["redaction_report"]
         self.assertIs(report["clean"], True)
         self.assertGreaterEqual(report["secrets_redacted"], 3)

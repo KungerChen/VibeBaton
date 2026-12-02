@@ -118,6 +118,16 @@ type ArtifactState =
 
 type RelayState = { runId: string; timeline: RelayTimelineResponse | null };
 
+function setArtifactRecord(
+  current: Record<string, ArtifactState>,
+  key: string,
+  value: ArtifactState,
+): Record<string, ArtifactState> {
+  const next = Object.assign(Object.create(null) as Record<string, ArtifactState>, current);
+  next[key] = value;
+  return next;
+}
+
 export interface BottomDockProps {
   runId: string;
   snapshot: LiveRunSnapshot;
@@ -146,7 +156,9 @@ export function BottomDock({
   const [{ open, tab }, setDock] = useState(readDock);
   const [shownCall, setShownCall] = useState<number | null>(null);
   const [artifactViewMode, setArtifactViewMode] = useState<ArtifactViewMode>('markdown');
-  const [artifacts, setArtifacts] = useState<Record<string, ArtifactState>>({});
+  const [artifacts, setArtifacts] = useState<Record<string, ArtifactState>>(
+    () => Object.create(null) as Record<string, ArtifactState>,
+  );
   const [relayState, setRelayState] = useState<RelayState | null>(null);
   const timeline = useRef<HTMLOListElement>(null);
   const events = snapshot.events;
@@ -199,19 +211,22 @@ export function BottomDock({
   function openCall(call: ModelCall) {
     setShownCall(call.eventId);
     const key = call.artifactKey;
-    if (!key || (artifacts[key] && artifacts[key].phase !== 'error')) return;
-    setArtifacts((all) => ({ ...all, [key]: { phase: 'loading' } }));
+    const existing = key && Object.hasOwn(artifacts, key) ? artifacts[key] : undefined;
+    if (!key || (existing && existing.phase !== 'error')) return;
+    setArtifacts((all) => setArtifactRecord(all, key, { phase: 'loading' }));
     loadArtifact(key).then(
-      (response) => setArtifacts((all) => ({ ...all, [key]: { phase: 'ready', response } })),
-      (failure: unknown) => setArtifacts((all) => ({ ...all, [key]: failure instanceof ApiError && failure.status === 404
-        ? { phase: 'missing' } : { phase: 'error', message: localizeGuidedError(failure, locale) } })),
+      (response) => setArtifacts((all) => setArtifactRecord(all, key, { phase: 'ready', response })),
+      (failure: unknown) => setArtifacts((all) => setArtifactRecord(all, key, failure instanceof ApiError && failure.status === 404
+        ? { phase: 'missing' } : { phase: 'error', message: localizeGuidedError(failure, locale) })),
     );
   }
 
   function artifactView() {
     const call = calls.find((item) => item.eventId === shownCall);
     if (!call) return null;
-    const state = call.artifactKey ? artifacts[call.artifactKey] : { phase: 'missing' as const };
+    const state = call.artifactKey
+      ? (Object.hasOwn(artifacts, call.artifactKey) ? artifacts[call.artifactKey] : undefined)
+      : { phase: 'missing' as const };
     if (!state || state.phase === 'loading') return <p className="bottom-dock__muted">{relay.handoff.loading}</p>;
     if (state.phase === 'error') return <p className="bottom-dock__error" role="alert">{state.message}</p>;
     if (state.phase === 'missing') return <p className="bottom-dock__muted">{relay.notRecorded}</p>;

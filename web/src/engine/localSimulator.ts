@@ -48,6 +48,12 @@ function requiredFieldsError(
   }
 }
 
+function isValidPosition(value: unknown): value is { x: number; y: number } {
+  return isObject(value)
+    && typeof value.x === 'number' && Number.isFinite(value.x)
+    && typeof value.y === 'number' && Number.isFinite(value.y);
+}
+
 function parseGraphEdges(graph: WorkflowGraph): SimulationEdge[] | string {
   const error = requiredFieldsError(graph, 'Workflow graph', {
     schema_version: 'str', id: 'str', name: 'str', nodes: 'list', edges: 'list',
@@ -60,6 +66,10 @@ function parseGraphEdges(graph: WorkflowGraph): SimulationEdge[] | string {
     if (error) return error;
     if (!NODE_TYPES.includes(node.type)) return `Unknown node type '${node.type}' at ${path}.type`;
     if (node.config !== undefined && !isObject(node.config)) return `${path}.config must be a JSON object`;
+    const rawPosition = (node as WorkflowNode & { position?: unknown }).position;
+    if (rawPosition !== undefined && rawPosition !== null && !isValidPosition(rawPosition)) {
+      return `${path}.position must have finite numeric x and y`;
+    }
   }
 
   const edges: SimulationEdge[] = [];

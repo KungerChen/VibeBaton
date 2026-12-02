@@ -273,7 +273,10 @@ _UNSURE = re.compile(
 _GUIDE_VALUE_MAX = 200
 _ERROR_MAX = 200
 _SECRET_ENV_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE)
-_SECRET_TOKEN = re.compile(r"\b(?:sk|pk|rk|ghp|gho|xox[bp])[-_][A-Za-z0-9_-]{8,}")
+_SECRET_TOKEN = re.compile(
+    r"\b(?:(?:sk|pk|rk|gh[pousr]|xox[bap]|xapp)[-_][A-Za-z0-9_-]{8,}"
+    r"|AIza[0-9A-Za-z_-]{20,}|github_pat_[A-Za-z0-9_]{20,})"
+)
 
 # The blueprint's "Change" prefill (web/src/i18n/messages.ts guided.brainstorm.editPrefill and items).
 _EDIT_MESSAGE = re.compile(r'^(?:关于「(?P<zh>[^」]+)」，我想改成：|About "(?P<en>[^"]+)", I want to change it to:)(?P<value>.*)$', re.S)
@@ -945,12 +948,29 @@ def auto_select_l0_model(
     return normalize_spec(choice["provider"], choice["model"], choice["effort"], models)["spec"]
 
 
-def _safe_error(exc: BaseException) -> str:
+def _safe_error(exc: BaseException, credentials_path: Path | None = None) -> str:
     """A short, single-line reason for a live failure, with secret values masked."""
+    from . import credentials
+
     text = str(exc).strip() or type(exc).__name__
-    for name, value in os.environ.items():
-        if _SECRET_ENV_NAME.search(name) and len(value) >= 6:
-            text = text.replace(value, "***")
+    secrets: set[str] = {
+        value for name, value in os.environ.items()
+        if _SECRET_ENV_NAME.search(name) and len(value) >= 6
+    }
+    try:
+        cred_path = credentials.default_credentials_path(credentials_path)
+        local = credentials._read_local_credentials(cred_path)
+        secrets.update(value for value in local.values() if value)
+        doc = credentials._read_credential_document(cred_path)
+        secrets.update(
+            value for value in doc.values()
+            if isinstance(value, str) and value and "\0" not in value
+        )
+    except Exception:
+        pass
+    if secrets:
+        pattern = re.compile("|".join(re.escape(secret) for secret in sorted(secrets, key=len, reverse=True)))
+        text = pattern.sub("***", text)
     text = _SECRET_TOKEN.sub("***", text)
     return _clip(text, _ERROR_MAX)
 
@@ -1292,18 +1312,36 @@ def confirm_blueprint(
       ``readiness = check_rfc_readiness(rfc_markdown)`` and
       ``ready_to_launch = readiness["safe_for_overnight"]``.
     """
-    repo = Path(repo_path)
-    if not repo.is_dir():
-        raise ValueError(f"Repository path is not a directory: {repo}")
+    raw_repo = Path(repo_path)
+    if not raw_repo.is_dir():
+        raise ValueError(f"Repository path is not a directory: {raw_repo}")
     if not isinstance(rfc_markdown, str) or not rfc_markdown.strip():
         raise ValueError("rfc_markdown must be non-blank text.")
+    repo = raw_repo.resolve()
+    baton_dir = repo / ".baton"
+    if (
+        baton_dir.is_symlink()
+        or os.path.normcase(str(baton_dir.resolve())) != os.path.normcase(str(baton_dir))
+        or not baton_dir.resolve().is_relative_to(repo)
+    ):
+        raise ValueError("The .baton directory must stay inside the repository without symlinks.")
+    target = repo / RFC_RELATIVE_PATH
+    if (
+        target.is_symlink()
+        or os.path.normcase(str(target.resolve())) != os.path.normcase(str(target))
+        or not target.resolve().is_relative_to(repo)
+    ):
+        raise ValueError("The RFC target path must not be a symlink or escape the repository.")
     text = rfc_markdown.replace("\r\n", "\n").replace("\r", "\n")
-    target = (repo / RFC_RELATIVE_PATH).resolve()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".00_RFC.", suffix=".tmp", dir=target.parent)
+    baton_dir.mkdir(parents=True, exist_ok=True)
+    if baton_dir.is_symlink() or target.is_symlink():
+        raise ValueError("The RFC target path must not be a symlink.")
+    fd, tmp_name = tempfile.mkstemp(prefix=".00_RFC.", suffix=".tmp", dir=baton_dir)
     try:
         with open(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
+        if target.is_symlink() or os.path.normcase(str(target.resolve())) != os.path.normcase(str(target)):
+            raise ValueError("The RFC target path must not be a symlink.")
         os.replace(tmp_name, target)
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)

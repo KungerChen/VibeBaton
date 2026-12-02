@@ -32,8 +32,16 @@ const COUNT_KEYS: readonly (keyof BriefingCounts)[] = [
 
 type BriefingBadgeVariant = 'outline' | 'passed' | 'failed' | 'waiting';
 
-function formatBriefingTime(value: number, locale: Locale): string {
-  return new Date(value * 1000).toLocaleString(locale, {
+function validTimestampDate(value: unknown): Date | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  const parsed = new Date(value * 1000);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function formatBriefingTime(value: unknown, locale: Locale): string {
+  const parsed = validTimestampDate(value);
+  if (!parsed) return MESSAGES[locale].guided.relay.unknown;
+  return parsed.toLocaleString(locale, {
     dateStyle: 'medium',
     timeStyle: 'short',
   });
@@ -145,9 +153,14 @@ export function BriefingRunBlock({
               return (
                 <li className="overnight-briefing__notable" key={event.event_id}>
                   <div className="overnight-briefing__notable-heading">
-                    <time dateTime={new Date(event.created_at * 1000).toISOString()}>
-                      {formatBriefingTime(event.created_at, locale)}
-                    </time>
+                    {(() => {
+                      const eventDate = validTimestampDate(event.created_at);
+                      return (
+                        <time dateTime={eventDate ? eventDate.toISOString() : undefined}>
+                          {formatBriefingTime(event.created_at, locale)}
+                        </time>
+                      );
+                    })()}
                     <Badge variant={notableBadgeVariant(event.type)}>{eventLabel}</Badge>
                     {event.type === 'gate_failed' && event.exit_code !== null && (
                       <span>{copy.exitCode(event.exit_code)}</span>

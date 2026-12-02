@@ -45,10 +45,12 @@ from unittest.mock import AsyncMock, patch
 
 from tests.lineage_fixtures import LineageFixture
 from vibebaton.cli_runner import CLIResult
+from vibebaton.git_ops import GitError
 from vibebaton.config import HotReloadConfig
 from vibebaton.db import StateStore
 from vibebaton.engine import ActiveRunError, OrchestrationEngine, RunTerminalError, StopRunTimeoutError
-from vibebaton.schemas import PlanDAG, RunStatus, TaskStatus
+from vibebaton.mcp_server import VibeBatonMCPServer
+from vibebaton.schemas import PlanDAG, RunStatus, TaskSpec, TaskStatus
 
 
 PLAN = {
@@ -82,6 +84,18 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
 
     def create(self, **kwargs: object) -> str:
         return self.engine.create_run(self.rfc, plan_path=self.plan, **kwargs)
+
+    def test_task_prompt_reads_only_a_regular_example_in_its_own_worktree(self) -> None:
+        spec = TaskSpec("T1", "Write a greeting", golden_example="README.md")
+        example = self.repo / "README.md"
+        example.write_text("x" * 6000 + "end of file", encoding="utf-8")
+        prompt = self.engine._build_task_prompt(spec, self.repo, "")
+        self.assertIn("x" * 6000, prompt)
+        self.assertNotIn("end of file", prompt)
+        for invalid in (str(self.plan), ".baton"):
+            spec.golden_example = invalid
+            with self.subTest(example=invalid), self.assertRaises(GitError):
+                self.engine._build_task_prompt(spec, self.repo, "")
 
     async def ready(self, run_id: str) -> RunStatus:
         with patch.object(self.engine, "_execute_milestone", AsyncMock(return_value=True)):
@@ -185,12 +199,30 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
         first = self.create()
         self.assertEqual(await self.ready(first), RunStatus.READY_FOR_FINAL_GATE)
         before = self.store.get_run(first)
-        with patch("vibebaton.engine.create_run_branch_at", side_effect=RuntimeError("branch failed")):
+        with patch("vibebaton.engine.create_fresh_branch", side_effect=RuntimeError("branch failed")):
             with self.assertRaisesRegex(RuntimeError, "branch failed"):
                 self.create(parent_run_id=first)
         self.assertEqual(self.store.get_run(first), before)
         self.assertEqual(len(self.store.list_runs()), 1)
         self.assertEqual((self.baton / "runs" / first / "00_RFC.md").read_bytes(), self.rfc.read_bytes())
+
+    async def test_concurrent_branch_creation_preserves_the_other_owners_ref(self) -> None:
+        run_id = "concurrent-branch"
+        branch = self.engine.run_branch(run_id)
+        base = self.fixture.initial_sha
+        self.fixture.add_commit("new.txt", "new\n", "advance main")
+        read_bytes = Path.read_bytes
+
+        def read_after_other_owner_creates_branch(path):
+            if path == self.rfc:
+                self.fixture.git("branch", branch, base)
+            return read_bytes(path)
+
+        with patch.object(Path, "read_bytes", read_after_other_owner_creates_branch), self.assertRaises((ValueError, GitError)):
+            self.create(run_id=run_id)
+        self.assertIsNone(self.store.get_run(run_id))
+        self.assertEqual(self.fixture.git("rev-parse", branch), base)
+        self.assertFalse((self.baton / "runs" / run_id / "00_RFC.md").exists())
 
     async def test_revision_insert_failure_rolls_back_parent_and_new_artifacts(self) -> None:
         first = self.create()
@@ -228,12 +260,41 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
             self.create(run_id="existing")
         self.assertEqual(occupied.read_bytes(), b"Do not overwrite")
 
+    async def test_final_package_uses_the_recorded_revision_chain(self) -> None:
+        self.fixture.git("branch", "dev")
+        parent = self.create()
+        self.fixture.git("switch", self.engine.run_branch(parent))
+        self.fixture.add_commit("parent.txt", "parent contribution\n", "parent work")
+        self.fixture.git("switch", "main")
+        self.assertEqual(await self.ready(parent), RunStatus.READY_FOR_FINAL_GATE)
+        child = self.create(parent_run_id=parent)
+        self.fixture.git("switch", self.engine.run_branch(child))
+        self.fixture.add_commit("child.txt", "revision contribution\n", "revision work")
+        self.fixture.git("switch", "main")
+        self.assertEqual(await self.ready(child), RunStatus.READY_FOR_FINAL_GATE)
+        (self.repo / "README.md").write_text("uncommitted local draft\n", encoding="utf-8")
+        mcp = VibeBatonMCPServer(default_repo=self.repo, explicit_config=self.engine.config_loader.path)
+        diff = mcp.dispatch_tool("baton_final_package", {"run_id": child})["diff_dev_vs_base"]
+        self.assertIn("+parent contribution", diff)
+        self.assertIn("+revision contribution", diff)
+        self.assertNotIn("uncommitted local draft", diff)
+
     async def test_missing_lineage_snapshot_never_falls_back_to_mutable_rfc(self) -> None:
         run_id = self.create()
         (self.baton / "runs" / run_id / "00_RFC.md").unlink()
         self.rfc.write_text("# Changed global RFC\n", encoding="utf-8")
         self.assertEqual(await self.engine.execute_run(run_id), RunStatus.FAILED)
         self.assertIn("RFC file missing", self.store.get_run(run_id)["summary"])
+
+    async def test_missing_supplied_plan_never_dispatches_panel_or_planner(self) -> None:
+        run_id = self.create(mode="panel")
+        self.plan.unlink()
+        with patch.object(self.engine, "_ensure_panel_spec", AsyncMock(return_value="fixture panel")) as panel, \
+             patch.object(self.engine, "_invoke_role", AsyncMock(side_effect=AssertionError("unexpected dispatch"))) as role:
+            self.assertEqual(await self.engine.execute_run(run_id), RunStatus.FAILED)
+        panel.assert_not_awaited()
+        role.assert_not_awaited()
+        self.assertIn("plan", self.store.get_run(run_id)["summary"].lower())
 
     async def test_real_repo_missing_result_branch_cannot_be_marked_ready(self) -> None:
         run_id = self.store.create_run(self.repo, self.rfc, plan_path=self.plan)
@@ -245,6 +306,16 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
         run = self.store.get_run(run_id)
         self.assertIsNone(run["result_sha"])
         self.assertIn("git rev-parse", run["summary"])
+
+    async def test_tag_cannot_substitute_for_a_missing_run_branch(self) -> None:
+        run_id = self.create()
+        branch = self.engine.run_branch(run_id)
+        self.fixture.git("tag", branch, self.fixture.initial_sha)
+        self.fixture.git("branch", "-D", branch)
+        with patch.object(self.engine, "_execute_milestone", AsyncMock(return_value=True)) as worker:
+            self.assertEqual(await self.engine.execute_run(run_id), RunStatus.FAILED)
+        worker.assert_not_awaited()
+        self.assertEqual(self.fixture.git("tag", "--list", branch), branch)
 
     async def test_lineage_pipeline_really_merges_into_run_branch(self) -> None:
         config = self.fixture.root / "live-engine.json"

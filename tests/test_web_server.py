@@ -413,6 +413,18 @@ class TestWebApi(WebServerTestCase):
                 self.assertEqual(body["entry_nodes"], [])
                 self.assertIs(body["has_cycles"], False)
 
+    def test_json_body_limit_is_enforced_before_graph_validation(self) -> None:
+        with patch("vibebaton.web_server._MAX_JSON_BODY_BYTES", 32, create=True):
+            at_limit = b"{}" + b" " * 30
+            self.assertEqual(self._send_raw_json("/api/graph/validate", at_limit)[0], 200)
+            status, _, response = self._send_raw_json("/api/graph/validate", at_limit + b" ")
+            self.assertEqual(status, 413)
+            self.assertIn("error", response)
+        with patch("vibebaton.web_server._BODY_READ_TIMEOUT_SEC", 0):
+            status, _, response = self._send_raw_json("/api/graph/validate", b"{}")
+            self.assertEqual(status, 408)
+            self.assertIn("error", response)
+
     def test_validate_rejects_non_finite_json_numbers(self) -> None:
         for token in NON_FINITE_JSON_NUMBERS:
             graph_json = _cycle_json_with_loop_limit(token)
@@ -613,6 +625,19 @@ class TestUiCommand(unittest.TestCase):
 
 
 class TestRoleConfigApi(WebServerTestCase):
+    def test_health_and_config_mask_credentials_in_cli_templates(self) -> None:
+        provider = self.server.loader.current.providers["codex_sub"]
+        command = ["tool", "--api-key", "opaque-fixture", "--token=inline-fixture", "--model", "{model}",
+                   "-H", "Authorization: Basic fixture-value"]
+        provider.command = list(command)
+        for path in ("/api/health", "/api/config/roles"):
+            body = self.get(path)[2]
+            shown = body["providers"]["codex_sub"]["command"]
+            self.assertIn("{model}", shown)
+            for secret in ("opaque-fixture", "inline-fixture", "fixture-value"):
+                self.assertNotIn(secret, json.dumps(shown))
+        self.assertEqual(provider.command, command)
+
     def test_reads_providers_and_roles_from_current_config(self) -> None:
         status, headers, body = self.get("/api/config/roles")
         self.assertEqual(status, 200)
@@ -951,6 +976,26 @@ class TestCredentialsApi(WebServerTestCase):
         get_status, _, get_body = self._request(Request(self.base + "/api/attention/dismissed"))
         self.assertEqual(get_status, 200)
         self.assertEqual(get_body, {"fingerprints": [fp]})
+
+    def test_saving_a_lineup_preserves_a_damaged_store(self) -> None:
+        path = self.credentials_path.parent / "lineup_profiles.json"
+        original = b'{"profiles":['
+        path.write_bytes(original)
+        status, _, body = self.send_json("/api/lineup-profiles", {"name": "Draft", "roles": {"l0": "agy_sub"}})
+        self.assertEqual(status, 500)
+        self.assertEqual(body["code"], "LINEUP_STORE_INVALID")
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_renaming_an_explicit_lineup_never_replaces_a_different_profile(self) -> None:
+        route = "/api/lineup-profiles"
+        roles = {"l0": "agy_sub"}
+        first = self.send_json(route, {"name": "Alpha", "roles": roles})[2]["profile"]
+        second = self.send_json(route, {"name": "Beta", "roles": roles})[2]["profile"]
+        response = self.send_json(route, {"id": first["id"], "name": "Beta", "roles": {"l0": "changed"}})
+        self.assertEqual(response[0], 409)
+        profiles = self.get(route)[2]["profiles"]
+        self.assertEqual([(p["id"], p["name"], p["roles"]) for p in profiles],
+                         [(second["id"], "Beta", roles), (first["id"], "Alpha", roles)])
 
     def test_lineup_profiles_crud_and_last_used_round_trip(self) -> None:
         status, _, empty = self._request(Request(self.base + "/api/lineup-profiles"))

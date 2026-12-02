@@ -211,6 +211,29 @@ describe('sign-off summary', () => {
     expect(markup).toContain('Battle report');
   });
 
+  test('sanitizes unsafe summary.reportUrl schemes and falls back to the same-origin run report path', () => {
+    for (const unsafeUrl of ['javascript:alert(1)', '  JavaScript:alert(1) ', 'data:text/html,xss', 'vbscript:msgbox(1)', '//evil.example/report', 'relative/report']) {
+      const digest = summarizeSignOff({ ...summary, reportUrl: unsafeUrl }, 'en');
+      expect(digest.reportUrl).toBe('');
+      const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
+        runId: 'run-42/a',
+        summary: { ...summary, reportUrl: unsafeUrl },
+      })));
+      expect(markup).toContain('href="/api/runs/run-42%2Fa/report"');
+      expect(markup).not.toContain('javascript:');
+      expect(markup).not.toContain('vbscript:');
+      expect(markup).not.toContain('//evil.example');
+    }
+
+    for (const safeUrl of ['/api/runs/run-42/report', 'https://studio.example.test/report', 'http://localhost:8765/report']) {
+      expect(summarizeSignOff({ ...summary, reportUrl: safeUrl }, 'en').reportUrl).toBe(safeUrl);
+      const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
+        summary: { ...summary, reportUrl: safeUrl },
+      })));
+      expect(markup).toContain(`href="${safeUrl}"`);
+    }
+  });
+
   test('a total no call reported reads "Not reported", a real zero stays $0, and both name the coverage', () => {
     const notReported = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({ summary: {
       ...summary, totalCostUsd: null, usage: { reported_calls: 0, total_calls: 4 },
@@ -883,6 +906,56 @@ describe('inline battle report', () => {
     await rerender({ locale: 'zh' });
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(fetcher).toHaveBeenLastCalledWith('run-42', 'zh');
+  });
+
+  test('keeps onBusyChange(true) across overlapping run switches until the latest operation finishes, and clears busy + timers on unmount', async () => {
+    const opRun1 = deferred<FinalizeResult>();
+    const opRun2 = deferred<FinalizeResult>();
+    const finalizer = vi.fn<NonNullable<GuidedSignOffPanelProps['finalizer']>>()
+      .mockImplementationOnce(() => opRun1.promise)
+      .mockImplementationOnce(() => opRun2.promise);
+    const onBusyChange = vi.fn<(busy: boolean) => void>();
+
+    const rerender = await mount({
+      runId: 'run-1',
+      finalizer,
+      onBusyChange,
+      lineage: { ...lineage, status: 'READY_FOR_FINAL_GATE' },
+    });
+
+    await click(en.signOff.approve);
+    expect(onBusyChange).toHaveBeenLastCalledWith(true);
+
+    // Switch to run-2 while run-1's approve is still in flight, then start run-2's approve.
+    await rerender({
+      runId: 'run-2',
+      lineage: { ...lineage, status: 'READY_FOR_FINAL_GATE' },
+    });
+    await click(en.signOff.approve);
+    expect(finalizer).toHaveBeenCalledTimes(2);
+
+    // Finishing run-1 first must NOT emit a premature onBusyChange(false) while run-2 is still active.
+    onBusyChange.mockClear();
+    await act(async () => {
+      opRun1.resolve({ ...approval(), run_id: 'run-1' });
+    });
+    expect(onBusyChange).not.toHaveBeenCalledWith(false);
+
+    // Unmounting while run-2 is still in flight emits onBusyChange(false) once and clears copy timers.
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    act(() => {
+      root!.unmount();
+      root = undefined;
+    });
+    expect(onBusyChange).toHaveBeenCalledExactlyOnceWith(false);
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+
+    // Late completion of run-2 after unmount does not emit a duplicate onBusyChange(false).
+    onBusyChange.mockClear();
+    await act(async () => {
+      opRun2.resolve({ ...approval(), run_id: 'run-2' });
+    });
+    expect(onBusyChange).not.toHaveBeenCalled();
   });
 });
 

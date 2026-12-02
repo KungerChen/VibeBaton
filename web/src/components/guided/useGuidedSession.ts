@@ -8,6 +8,7 @@ export interface GuidedSessionState {
   loading: boolean;
   saving: boolean;
   error: unknown | null;
+  canSave?: boolean;
   /** Queue a partial server merge and update the local view immediately. */
   save(patch: GuidedSessionPatch): void;
   /** Wait for all queued writes; call before a workspace switch or launch. */
@@ -67,6 +68,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400): Guide
   const [session, setSession] = useState<GuidedSession | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
   const [error, setError] = useState<unknown | null>(null);
   const sessionRef = useRef<GuidedSession | null>(null);
   const queue = useRef<GuidedSessionPatch[]>([]);
@@ -85,6 +87,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400): Guide
     setSession(null);
     setLoading(true);
     setSaving(false);
+    setIsResetting(false);
     setError(null);
     void api.getGuidedSession().then((loaded) => {
       if (!current) return;
@@ -193,7 +196,10 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400): Guide
     const discarded = queue.current;
     let recoverable = discarded;
     queue.current = [];
-    if (mounted.current) setSaving(true);
+    if (mounted.current) {
+      setIsResetting(true);
+      setSaving(true);
+    }
     try {
       // A started write must finish before reset, or it could restore the discarded draft.
       if (inFlight.current) await inFlight.current.catch(() => {});
@@ -221,10 +227,13 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400): Guide
     } finally {
       if (generation.current === currentGeneration) {
         resetting.current = false;
-        if (mounted.current) setSaving(false);
+        if (mounted.current) {
+          setIsResetting(false);
+          setSaving(false);
+        }
       }
     }
   }, [api]);
 
-  return { session, loading, saving, error, save, flush, ensureLaunchRequestId, reset };
+  return { session, loading, saving, error, canSave: Boolean(session && !isResetting), save, flush, ensureLaunchRequestId, reset };
 }

@@ -407,6 +407,57 @@ describe('Phase 8 M2 pure helpers (panelTrace.ts)', () => {
     expect(proposalOwner(trace, 'safety-F1')?.member_id).toBe('safety');
     expect(proposalOwner(trace, 'ux-copy-lead-F99')).toBeNull();
   });
+
+  test('isolates reports map from Object.prototype keys (__proto__, toString, constructor) in readPanelTraceResponse and PanelTraceSection', () => {
+    const copy = MESSAGES.en.guided.relay.panelTrace;
+    const base = makeStructuredFixture();
+    const rawReports = JSON.parse(
+      '{"__proto__":{"text":"PROTO_REPORT_BODY","truncated":false,"bytes":17}}',
+    ) as Record<string, unknown>;
+    const rawPayload = {
+      ...base,
+      trace: {
+        ...base.trace!,
+        members: [
+          { ...base.trace!.members[0], member_id: '__proto__', structured: false, proposals: [] },
+          { ...base.trace!.members[1], member_id: 'toString', structured: false, proposals: [] },
+          { ...base.trace!.members[1], member_id: 'constructor', structured: true, proposals: [] },
+        ],
+      },
+      reports: rawReports,
+    };
+    const parsed = readPanelTraceResponse(rawPayload, 'run-proto');
+    expect(Object.getPrototypeOf(parsed.reports)).toBeNull();
+    expect(parsed.reports['__proto__']).toEqual({ text: 'PROTO_REPORT_BODY', truncated: false, bytes: 17 });
+    expect(parsed.reports.toString).toBeUndefined();
+    expect(parsed.reports.constructor).toBeUndefined();
+
+    // Also guard PanelTraceSection / PanelTraceDetails when passed a plain-object reports map directly.
+    const plainFixture: RunPanelTraceResponse = {
+      ...parsed,
+      reports: {},
+    };
+    const unstructuredHtml = renderToStaticMarkup(
+      createElement(RelayNodePanel, {
+        node: makeSpecialistNode('toString', 'Proto Check'),
+        state: 'passed',
+        locale: 'en',
+        panelTrace: { status: 'ready', data: plainFixture },
+      }),
+    );
+    expect(unstructuredHtml).toContain(copy.reportUnavailable);
+    expect(unstructuredHtml).not.toContain('function toString');
+
+    const structuredHtml = renderToStaticMarkup(
+      createElement(RelayNodePanel, {
+        node: makeSpecialistNode('constructor', 'Constructor Check'),
+        state: 'passed',
+        locale: 'en',
+        panelTrace: { status: 'ready', data: plainFixture },
+      }),
+    );
+    expect(structuredHtml).toContain(copy.reportUnavailable);
+  });
 });
 
 describe('Phase 8 M2 drawer views (PanelTraceSection via RelayNodePanel)', () => {

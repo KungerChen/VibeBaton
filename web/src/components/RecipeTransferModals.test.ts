@@ -87,10 +87,11 @@ test('previews an exported recipe and applies the same detected graph on confirm
 });
 
 test.each([
+  { audit: 'server withholds the payload', serverClean: false, withheld: true, summary: goldenCase.summary, verifiedClean: false },
   { audit: 'server audit fails', serverClean: false, summary: goldenCase.summary, verifiedClean: false },
   { audit: 'client finds a residual email', serverClean: true, summary: 'Contact replay-test@example.invalid', verifiedClean: false },
   { audit: 'both audits pass', serverClean: true, summary: goldenCase.summary, verifiedClean: true },
-])('gates all case export actions when $audit', async ({ serverClean, summary, verifiedClean }) => {
+])('gates all case export actions when $audit', async ({ serverClean, summary, verifiedClean, withheld }) => {
   const response = {
     ...goldenCase,
     summary,
@@ -98,7 +99,9 @@ test.each([
   };
   const fetchImpl = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(Response.json({ status: 'ok', version: 'test' }))
-    .mockResolvedValueOnce(Response.json(response));
+    .mockResolvedValueOnce(withheld
+      ? Response.json({ code: 'REDACTION_FAILED', redaction_report: response.redaction_report }, { status: 422 })
+      : Response.json(response));
   const client = new BatonApiClient('', fetchImpl);
   await expect(client.init()).resolves.toBe('local');
 
@@ -230,4 +233,37 @@ test('accepts the Python golden case bundle in the replay parser', async () => {
     bundle: { redaction_report: { clean: true } },
     warnings: [],
   });
+});
+
+test('ImportTransferModal rejects oversized dropped files before reading them into memory', async () => {
+  const root = createModalTestRoot();
+  const content = () => vi.mocked(Modal).mock.lastCall?.[0].children;
+  const textSpy = vi.fn(async () => '{}');
+  const hugeFile = { size: 4 * 1024 * 1024 + 10, text: textSpy } as unknown as File;
+
+  try {
+    await act(async () => root.render(createElement(ImportTransferModal, {
+      open: true,
+      canvasDirty: false,
+      onClose: vi.fn(),
+      onApplyRecipe: vi.fn(),
+      onLoadCase: vi.fn(),
+    })));
+
+    const dropZone = elements(content()).find((element) => element.type === Button);
+    assert(dropZone, 'Expected drop zone button');
+    const onDrop = (dropZone.props as ButtonProps).onDrop;
+    assert(onDrop, 'Expected onDrop handler');
+
+    await act(async () => onDrop({
+      preventDefault: vi.fn(),
+      dataTransfer: { files: [hugeFile] },
+    } as unknown as Parameters<typeof onDrop>[0]));
+
+    expect(textSpy).not.toHaveBeenCalled();
+    expect(renderToStaticMarkup(content())).toContain('4 MB');
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
 });

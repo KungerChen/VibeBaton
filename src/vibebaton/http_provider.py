@@ -18,10 +18,16 @@ from typing import Literal
 from . import pricing
 from .cli_runner import CLIResult, parse_retry_after_seconds
 from .config import PricingSettings, ProviderConfig
-from .credentials import default_credentials_path
+from .credentials import (
+    _read_local_credentials,
+    authentication_header_values,
+    default_credentials_path,
+    http_endpoint_detail,
+)
 
 
 _DEFAULT_HARD_TIMEOUT_SEC = 600
+_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 _REDACTED = "[redacted]"
 _INVALID_BASE_URL = "Provider base_url must be an http(s) URL"
 
@@ -45,13 +51,10 @@ def resolve_http_api_key(
         return value or None
 
     try:
-        local = json.loads(default_credentials_path(credentials_path).read_text(encoding="utf-8"))
+        local = _read_local_credentials(default_credentials_path(credentials_path), (key_name,))
     except (OSError, ValueError, RecursionError):
         return None
-    value = local.get(key_name) if isinstance(local, dict) else None
-    if isinstance(value, str) and value and "\0" not in value:
-        return value
-    return None
+    return local.get(key_name)
 
 
 def compute_token_cost_usd(
@@ -71,7 +74,8 @@ def build_chat_completions_request(
     provider: ProviderConfig, model: str, prompt: str, effort: str | None,
 ) -> tuple[str, bytes, dict[str, str]]:
     """Build the completion URL, JSON bytes, and configured request headers."""
-    url = f"{provider.base_url.rstrip('/')}/chat/completions"
+    base = urllib.parse.urlsplit(provider.base_url.strip())
+    url = base._replace(path=f"{base.path.rstrip('/')}/chat/completions", fragment="").geturl()
     payload: dict[str, object] = {
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
@@ -84,30 +88,26 @@ def build_chat_completions_request(
 
 
 def _missing_api_key_message(provider: ProviderConfig) -> str:
+    if not provider.api_key_env:
+        return "API key not configured (provider api_key_env is empty)"
     return (
         f"API key not configured (env {provider.api_key_env} "
         "or ~/.vibebaton/credentials.json)"
     )
 
 
-def _sanitize(message: str, secret: str | None) -> str:
-    if not secret:
+def _sanitize(message: str, provider: ProviderConfig, api_key: str | None) -> str:
+    if not message:
         return message
-    sanitized = message.replace(secret, _REDACTED)
-    return "" if secret in sanitized else sanitized
-
-
-def _is_http_url(base_url: str) -> bool:
-    try:
-        parsed = urllib.parse.urlsplit(base_url)
-        return (
-            parsed.scheme in ("http", "https")
-            and bool(parsed.hostname)
-            and parsed.port != 0
-            and not any(char.isspace() for char in parsed.netloc)
-        )
-    except ValueError:
-        return False
+    secrets = authentication_header_values(provider.headers)
+    if api_key:
+        secrets.add(api_key)
+    secrets.discard("")
+    if not secrets:
+        return message
+    ordered = sorted(secrets, key=lambda secret: (-len(secret), secret))
+    pattern = re.compile("|".join(re.escape(secret) for secret in ordered))
+    return pattern.sub(_REDACTED, message)
 
 
 def _is_rate_limited(provider: ProviderConfig, status: int, body_text: str) -> bool:
@@ -137,15 +137,30 @@ def _retry_after_sec(value: str | None, body_text: str) -> float | None:
 def _post_chat_completions(
     url: str, payload: bytes, headers: Mapping[str, str], timeout_sec: float,
 ) -> tuple[int, str | None, bytes]:
-    request = urllib.request.Request(url, data=payload, headers=dict(headers), method="POST")
+    request = urllib.request.Request(url, data=payload, method="POST")
+    # A provider may use any header name for authentication. Bind all configured
+    # values to this request so urllib never copies them to a redirect target.
+    for name, value in headers.items():
+        request.add_unredirected_header(name, value)
     try:
         response = urllib.request.urlopen(request, timeout=timeout_sec)
     except urllib.error.HTTPError as exc:
         response = exc
     with response:
+        final_url = getattr(response, "geturl", lambda: None)()
+        if isinstance(final_url, str) and final_url:
+            final_parts = urllib.parse.urlsplit(final_url)
+            if final_parts.scheme not in ("http", "https") or not final_parts.hostname:
+                raise ValueError("HTTP provider redirected to an unsupported URL.")
         response_headers = response.headers
         retry_after = response_headers.get("Retry-After") if response_headers is not None else None
-        return response.status, retry_after, response.read()
+        try:
+            raw = response.read(_MAX_RESPONSE_BYTES + 1)
+        except TypeError:
+            raw = response.read()
+        if isinstance(raw, (bytes, bytearray)) and len(raw) > _MAX_RESPONSE_BYTES:
+            raise ValueError(f"HTTP response exceeded {_MAX_RESPONSE_BYTES} bytes.")
+        return response.status, retry_after, raw
 
 
 def parse_chat_completions_response(body: bytes) -> tuple[str, int, int, int]:
@@ -211,7 +226,7 @@ async def run_http_provider(
             status=status,
             exit_code=exit_code,
             stdout="",
-            stderr=_sanitize(message, api_key)[:500],
+            stderr=_sanitize(message, provider, api_key)[:500],
             duration_sec=time.monotonic() - started,
             command=command,
             retry_after_sec=retry_after_sec,
@@ -219,12 +234,13 @@ async def run_http_provider(
 
     if not api_key:
         return failure("error", _missing_api_key_message(provider))
-    if not _is_http_url(provider.base_url):
+    endpoint, error = http_endpoint_detail(provider.base_url)
+    if error:
         return failure("error", _INVALID_BASE_URL)
 
     url, payload, headers = build_chat_completions_request(provider, model, prompt, effort)
     headers = {"Authorization": f"Bearer {api_key}", **headers}
-    command.append(_sanitize(f"POST {url}", api_key))
+    command.append(_sanitize(f"POST {endpoint.rstrip('/')}/chat/completions", provider, api_key))
     timeout_sec = hard_timeout_sec if hard_timeout_sec is not None else provider.hard_timeout_sec
     if timeout_sec is None:
         timeout_sec = _DEFAULT_HARD_TIMEOUT_SEC
@@ -267,7 +283,7 @@ async def run_http_provider(
         return failure("error", message, http_status)
 
     text, prompt_tokens, completion_tokens, cached_tokens = completion
-    text = _sanitize(text, api_key)
+    text = _sanitize(text, provider, api_key)
     if pricing_settings and (pricing_settings.custom or pricing_settings.cache_path or pricing_settings.custom_path):
         cost_usd = pricing.compute_token_cost_usd(
             model,
@@ -314,10 +330,11 @@ def probe_http_provider(
     provider: ProviderConfig, credentials_path: Path | None = None,
 ) -> tuple[bool, str]:
     """Check HTTP endpoint configuration and credentials and return readiness details."""
-    if not _is_http_url(provider.base_url):
+    endpoint, error = http_endpoint_detail(provider.base_url)
+    if error:
         return False, _INVALID_BASE_URL
     api_key = resolve_http_api_key(provider, credentials_path)
     if api_key is None:
         return False, _missing_api_key_message(provider)
     source = "env" if os.environ.get(provider.api_key_env) else "local_file"
-    return True, f"{_sanitize(provider.base_url, api_key)} key via {source}"
+    return True, f"{_sanitize(endpoint, provider, api_key)} key via {source}"

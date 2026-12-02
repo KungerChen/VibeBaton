@@ -163,8 +163,14 @@ def _valid_session(session: dict) -> bool:
     )
 
 
+_MAX_SESSION_BYTES = 2 * 1024 * 1024
+
+
 def _normalize_session(data: object) -> GuidedSession:
-    session = _with_defaults(data, default_session())
+    try:
+        session = _with_defaults(data, default_session())
+    except RecursionError as exc:
+        raise ValueError("Guided session nesting exceeds maximum depth") from exc
     if not _valid_session(session):
         raise ValueError("Invalid Guided session document")
     return cast(GuidedSession, session)
@@ -174,25 +180,47 @@ def _invalid_json_constant(value: str) -> None:
     raise ValueError(f"Invalid JSON constant: {value}")
 
 
+def _validated_session_path(repo_path: str | Path) -> Path:
+    repo = Path(repo_path).resolve()
+    baton_dir = repo / ".baton"
+    guided_dir = baton_dir / "guided"
+    path = guided_dir / "session.json"
+    for candidate in (baton_dir, guided_dir, path):
+        resolved = candidate.resolve()
+        if (
+            candidate.is_symlink()
+            or os.path.normcase(str(resolved)) != os.path.normcase(str(candidate))
+            or not resolved.is_relative_to(repo)
+        ):
+            raise ValueError("Guided session path must stay inside the repository without symlinks")
+    return path
+
+
 def load_session(repo_path: str | Path) -> GuidedSession:
     """Load a workspace session; missing or corrupt documents yield defaults.
 
     Other filesystem errors propagate so callers can distinguish unreadable
     storage from an absent session. Loading never writes or repairs the file.
     """
-    path = Path(repo_path) / SESSION_RELATIVE_PATH
+    path = _validated_session_path(repo_path)
     try:
-        with path.open(encoding="utf-8") as stream:
-            return _normalize_session(json.load(stream, parse_constant=_invalid_json_constant))
-    except (FileNotFoundError, UnicodeDecodeError, ValueError):
+        with path.open("rb") as stream:
+            raw = stream.read(_MAX_SESSION_BYTES + 1)
+        if len(raw) > _MAX_SESSION_BYTES:
+            raise ValueError("Guided session document exceeds maximum size")
+        return _normalize_session(
+            json.loads(raw.decode("utf-8"), parse_constant=_invalid_json_constant)
+        )
+    except (FileNotFoundError, UnicodeDecodeError, ValueError, RecursionError):
         return default_session()
 
 
 def save_session(repo_path: str | Path, session: GuidedSession) -> None:
     """Atomically replace the session with a complete, validated JSON document."""
     document = _normalize_session(session)
-    path = Path(repo_path) / SESSION_RELATIVE_PATH
+    path = _validated_session_path(repo_path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    path = _validated_session_path(repo_path)
     temp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
@@ -201,6 +229,7 @@ def save_session(repo_path: str | Path, session: GuidedSession) -> None:
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
+        path = _validated_session_path(repo_path)
         os.replace(temp_path, path)
     finally:
         if temp_path is not None:

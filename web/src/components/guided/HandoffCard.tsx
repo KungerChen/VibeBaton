@@ -25,6 +25,16 @@ type ArtifactState =
   | { phase: 'missing' }
   | { phase: 'error'; message: string };
 
+function setArtifactRecord(
+  current: Record<string, ArtifactState>,
+  key: string,
+  value: ArtifactState,
+): Record<string, ArtifactState> {
+  const next = Object.assign(Object.create(null) as Record<string, ArtifactState>, current);
+  next[key] = value;
+  return next;
+}
+
 /**
  * One relay line: who handed over to whom and what the events recorded of it. Every value is the
  * recorded one or says so; nothing is filled in from the plan.
@@ -34,7 +44,9 @@ export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact,
   const relay = copy.relay;
   const card = relay.handoff;
   const [shown, setShown] = useState<{ eventId: number; part: Part } | null>(null);
-  const [artifacts, setArtifacts] = useState<Record<string, ArtifactState>>({});
+  const [artifacts, setArtifacts] = useState<Record<string, ArtifactState>>(
+    () => Object.create(null) as Record<string, ArtifactState>,
+  );
   const recorded = handoff?.recorded === true;
 
   function open(call: HandoffInvocation, part: Part) {
@@ -42,18 +54,23 @@ export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact,
     if (!key) return;
     if (shown?.eventId === call.event_id && shown.part === part) { setShown(null); return; }
     setShown({ eventId: call.event_id, part });
-    if (artifacts[key] && artifacts[key].phase !== 'error') return;
-    setArtifacts((all) => ({ ...all, [key]: { phase: 'loading' } }));
+    const existing = Object.hasOwn(artifacts, key) ? artifacts[key] : undefined;
+    if (existing && existing.phase !== 'error') return;
+    setArtifacts((all) => setArtifactRecord(all, key, { phase: 'loading' }));
     loadArtifact(key).then(
-      (response) => setArtifacts((all) => ({ ...all, [key]: { phase: 'ready', response } })),
-      (failure: unknown) => setArtifacts((all) => ({ ...all, [key]: failure instanceof ApiError && failure.status === 404
-        ? { phase: 'missing' } : { phase: 'error', message: localizeGuidedError(failure, locale) } })),
+      (response) => setArtifactRecordResult(key, { phase: 'ready', response }),
+      (failure: unknown) => setArtifactRecordResult(key, failure instanceof ApiError && failure.status === 404
+        ? { phase: 'missing' } : { phase: 'error', message: localizeGuidedError(failure, locale) }),
     );
+  }
+
+  function setArtifactRecordResult(key: string, value: ArtifactState) {
+    setArtifacts((all) => setArtifactRecord(all, key, value));
   }
 
   function artifactText(call: HandoffInvocation) {
     if (!shown || shown.eventId !== call.event_id || !call.artifact_key) return null;
-    const state = artifacts[call.artifact_key];
+    const state = Object.hasOwn(artifacts, call.artifact_key) ? artifacts[call.artifact_key] : undefined;
     if (!state || state.phase === 'loading') return <p className="handoff-card__muted">{card.loading}</p>;
     if (state.phase === 'error') return <p className="handoff-card__error" role="alert">{state.message}</p>;
     const part: ArtifactText | null = state.phase === 'ready' ? state.response[shown.part] : null;

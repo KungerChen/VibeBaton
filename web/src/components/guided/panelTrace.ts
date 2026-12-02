@@ -66,7 +66,7 @@ export function readPanelTraceResponse(raw: unknown, runId: string): RunPanelTra
     return { ...empty, run_id: responseRunId, has_panel: hasPanel };
   }
 
-  const reports: Record<string, ArtifactText | null> = {};
+  const reports = Object.create(null) as Record<string, ArtifactText | null>;
   if (isRecord(raw.reports)) {
     for (const [memberId, value] of Object.entries(raw.reports)) {
       if (value === null) reports[memberId] = null;

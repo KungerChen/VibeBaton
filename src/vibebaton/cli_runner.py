@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Literal, cast
@@ -361,6 +364,12 @@ def parse_retry_after_seconds(text: str) -> float | None:
     return float(amount)
 
 
+def subprocess_tree_options() -> dict[str, int | bool]:
+    if sys.platform == "win32":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    return {"start_new_session": True}
+
+
 def kill_process_tree(pid: int) -> None:
     """Force-terminate a subprocess and all descendant processes (critical on Windows worktrees)."""
     if pid <= 0:
@@ -375,9 +384,103 @@ def kill_process_tree(pid: int) -> None:
         )
     else:
         try:
-            os.kill(pid, 9)
-        except OSError:
+            os.killpg(pid, getattr(signal, "SIGKILL", 9))
+        except (ProcessLookupError, PermissionError):
             pass
+
+
+_SAFE_MODEL_NAME_RE = re.compile(r"[A-Za-z0-9._:/+][A-Za-z0-9._:/+-]*")
+_SAFE_EFFORT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
+_UNSAFE_WIN_BATCH_CHARS = frozenset("\r\n\x00&|<>^%;!")
+_WHICH_LOCK = threading.RLock()
+MAX_CAPTURE_BYTES = 16 * 1024 * 1024
+POST_KILL_WAIT_SEC = 2.0
+
+
+def _windows_batch_arg_error(cmd: list[str]) -> str | None:
+    """Return an error string if ``cmd`` invokes a Windows .cmd/.bat file with unsafe arguments."""
+    if sys.platform != "win32" or not cmd or not cmd[0].lower().endswith((".cmd", ".bat")):
+        return None
+    for arg in cmd[1:]:
+        if any(ch in _UNSAFE_WIN_BATCH_CHARS for ch in arg):
+            return (
+                f"Refusing to pass unsafe batch metacharacter or newline to '{cmd[0]}'; "
+                'configure prompt_via = "stdin" instead.'
+            )
+        if '"' in arg:
+            if arg.count('"') % 2 != 0 or any(ch.isspace() or ch in ("(", ")") for ch in arg):
+                return (
+                    f"Refusing to pass unsafe quoted argument to Windows batch script '{cmd[0]}'; "
+                    'configure prompt_via = "stdin" instead.'
+                )
+        elif ("(" in arg or ")" in arg) and not any(ch in (" ", "\t") for ch in arg):
+            return (
+                f"Refusing to pass unquoted parenthesis to Windows batch script '{cmd[0]}'; "
+                'configure prompt_via = "stdin" instead.'
+            )
+    return None
+
+
+def _which_without_curdir(binary: str, env: Mapping[str, str] | None = None) -> str | None:
+    """Search absolute PATH directories for ``binary`` without checking the current working directory."""
+    env_map = env if env is not None else os.environ
+    raw_path = env_map.get("PATH", "")
+    if not raw_path:
+        return None
+    clean_dirs = [
+        entry
+        for entry in raw_path.split(os.pathsep)
+        if entry and os.path.isabs(entry.strip('"'))
+    ]
+    if not clean_dirs:
+        return None
+    joined_path = os.pathsep.join(clean_dirs)
+    if sys.platform != "win32":
+        return shutil.which(binary, path=joined_path)
+    with _WHICH_LOCK:
+        had_guard = "NoDefaultCurrentDirectoryInExePath" in os.environ
+        if not had_guard:
+            os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+        try:
+            return shutil.which(binary, path=joined_path)
+        finally:
+            if not had_guard:
+                os.environ.pop("NoDefaultCurrentDirectoryInExePath", None)
+
+
+async def terminate_and_reap_process(
+    proc: asyncio.subprocess.Process,
+    finished: asyncio.Future[object],
+    post_kill_wait_sec: float = POST_KILL_WAIT_SEC,
+) -> None:
+    """Kill subprocess tree and bound post-kill pipe draining so leaked grandchildren never hang."""
+    pid = getattr(proc, "pid", None)
+    if isinstance(pid, int) and pid > 0:
+        kill_process_tree(pid)
+    if not finished.done():
+        try:
+            await asyncio.wait_for(asyncio.shield(finished), timeout=post_kill_wait_sec)
+        except (asyncio.TimeoutError, Exception):
+            pass
+    if not finished.done() or getattr(proc, "returncode", None) is None:
+        stdin = getattr(proc, "stdin", None)
+        if stdin is not None:
+            try:
+                stdin.close()
+            except OSError:
+                pass
+        transport = getattr(proc, "_transport", None)
+        if transport is not None:
+            try:
+                transport.close()
+            except OSError:
+                pass
+        if not finished.done():
+            finished.cancel()
+            try:
+                await asyncio.wait_for(asyncio.gather(finished, return_exceptions=True), timeout=0.5)
+            except asyncio.TimeoutError:
+                pass
 
 
 def format_command_template(
@@ -391,8 +494,12 @@ def format_command_template(
 ) -> list[str]:
     if "@" in model:
         model_name, effort = model.split("@", 1)
+        if not effort or not _SAFE_EFFORT_RE.fullmatch(effort):
+            raise ValueError(f"Invalid effort '{effort}' in model spec '{model}'.")
     else:
         model_name, effort = model, ""
+    if not model_name or not _SAFE_MODEL_NAME_RE.fullmatch(model_name):
+        raise ValueError(f"Invalid model name '{model_name}' in model spec '{model}'.")
     prompt_arg = (
         prompt
         if len(prompt) <= 20_000
@@ -421,14 +528,24 @@ def format_command_template(
 
 def resolve_cli_binary(binary: str) -> str | None:
     """Resolve a CLI binary name/path; on Windows, prefer a newer Codex Desktop bundled CLI over a stale PATH binary."""
-    if Path(binary).exists():
-        return str(Path(binary).resolve())
-    found = shutil.which(binary)
+    if not binary:
+        return None
+    is_explicit_path = Path(binary).is_absolute() or "/" in binary or "\\" in binary
+    if is_explicit_path:
+        explicit = Path(binary)
+        if explicit.is_file():
+            return str(explicit.resolve())
+        found_explicit = shutil.which(binary)
+        if found_explicit and Path(found_explicit).is_file():
+            return str(Path(found_explicit).resolve())
+        return None
+
+    found = _which_without_curdir(binary)
     if sys.platform == "win32" and binary.lower() in ("codex", "codex.exe"):
         local_app = os.environ.get("LOCALAPPDATA")
         if local_app:
             codex_bins = sorted(
-                Path(local_app).glob("OpenAI/Codex/bin/*/codex.exe"),
+                (p for p in Path(local_app).glob("OpenAI/Codex/bin/*/codex.exe") if p.is_file()),
                 key=lambda p: p.stat().st_mtime,
                 reverse=True,
             )
@@ -446,7 +563,7 @@ def resolve_cli_binary(binary: str) -> str | None:
         else:
             candidates = [Path.home() / ".local" / "bin" / "agy"]
         for candidate in candidates:
-            if candidate.exists():
+            if candidate.is_file():
                 return str(candidate)
     return found
 
@@ -531,6 +648,17 @@ async def run_provider_cli(
     if resolved_exe:
         cmd[0] = resolved_exe
 
+    batch_err = _windows_batch_arg_error(cmd)
+    if batch_err:
+        return CLIResult(
+            status="error",
+            exit_code=2,
+            stdout="",
+            stderr=batch_err,
+            duration_sec=0.0,
+            command=cmd,
+        )
+
     env = os.environ.copy()
     env.update(provider.env)
     if extra_env:
@@ -545,7 +673,6 @@ async def run_provider_cli(
     hard_limit = provider.hard_timeout_sec or default_hard_timeout
     start = time.monotonic()
 
-    win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -554,9 +681,18 @@ async def run_provider_cli(
             stdin=asyncio.subprocess.PIPE if provider.prompt_via == "stdin" else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            **win_no_window,
+            **subprocess_tree_options(),
         )
     except FileNotFoundError as exc:
+        if getattr(exc, "winerror", None) == 206 or exc.errno == errno.ENAMETOOLONG:
+            return CLIResult(
+                status="error",
+                exit_code=126,
+                stdout="",
+                stderr=f'CLI command line or filename is too long (recommend prompt_via = "stdin"): {exc}',
+                duration_sec=time.monotonic() - start,
+                command=cmd,
+            )
         return CLIResult(
             status="error",
             exit_code=127,
@@ -565,17 +701,30 @@ async def run_provider_cli(
             duration_sec=time.monotonic() - start,
             command=cmd,
         )
+    except OSError as exc:
+        if exc.errno in (errno.E2BIG, errno.ENAMETOOLONG) or getattr(exc, "winerror", None) == 206:
+            return CLIResult(
+                status="error",
+                exit_code=126,
+                stdout="",
+                stderr=f'CLI command line or filename is too long (recommend prompt_via = "stdin"): {exc}',
+                duration_sec=time.monotonic() - start,
+                command=cmd,
+            )
+        raise
 
-    if provider.prompt_via == "stdin" and proc.stdin is not None:
+    async def send_prompt() -> None:
+        if provider.prompt_via != "stdin" or proc.stdin is None:
+            return
         try:
             proc.stdin.write(prompt.encode("utf-8"))
             await proc.stdin.drain()
-        except BrokenPipeError:
+        except OSError:
             pass
         finally:
             try:
                 proc.stdin.close()
-            except Exception:
+            except OSError:
                 pass
 
     stdout_chunks: list[bytes] = []
@@ -586,36 +735,44 @@ async def run_provider_cli(
         nonlocal last_activity
         if stream is None:
             return
+        captured = 0
         while True:
             chunk = await stream.read(4096)
             if not chunk:
                 break
-            bucket.append(chunk)
+            if captured < MAX_CAPTURE_BYTES:
+                keep = chunk[: MAX_CAPTURE_BYTES - captured]
+                bucket.append(keep)
+                captured += len(keep)
             last_activity = time.monotonic()
 
-    stdout_task = asyncio.create_task(_drain(proc.stdout, stdout_chunks))
-    stderr_task = asyncio.create_task(_drain(proc.stderr, stderr_chunks))
-    wait_task = asyncio.create_task(proc.wait())
+    finished = asyncio.gather(send_prompt(), _drain(proc.stdout, stdout_chunks),
+                              _drain(proc.stderr, stderr_chunks), proc.wait())
 
     timed_out = False
     stalled = False
+    reaped = False
 
     try:
-        while not wait_task.done():
+        while not finished.done():
             await asyncio.sleep(0.1)
+            if finished.done():
+                break
             now = time.monotonic()
             if now - start > hard_limit:
                 timed_out = True
-                kill_process_tree(proc.pid)
                 break
             if now - last_activity > stall_limit:
                 stalled = True
-                kill_process_tree(proc.pid)
                 break
-        await asyncio.gather(stdout_task, stderr_task, wait_task, return_exceptions=True)
+        if timed_out or stalled:
+            reaped = True
+            await terminate_and_reap_process(proc, finished)
+        else:
+            await asyncio.shield(finished)
     finally:
-        if proc.returncode is None:
-            kill_process_tree(proc.pid)
+        if not reaped and (not finished.done() or proc.returncode is None):
+            await terminate_and_reap_process(proc, finished)
 
     duration = time.monotonic() - start
     stdout_text = b"".join(stdout_chunks).decode("utf-8", errors="replace")

@@ -604,6 +604,49 @@ describe('GuidedWorkbench live interactions', () => {
     expect(resetSpy).toHaveBeenCalledTimes(1);
   });
 
+  test('guards session writes in effects, selectRelay, and onReady while resetSession is in flight', async () => {
+    setup(relaySnapshot());
+    const pendingReset = deferred<GuidedSession>();
+    api.resetGuidedSession = vi.fn(() => pendingReset.promise);
+    const rerender = await mount();
+    vi.mocked(api.saveGuidedSession).mockClear();
+
+    const startReset = find((node) => node.type === 'button' && node.props.children === MESSAGES.en.guided.m3.session.reset);
+    await act(async () => { (startReset.props.onClick as () => void)(); });
+    const confirm = find((node) => node.type === 'button' && node.props.children === MESSAGES.en.guided.m3.session.confirmReset);
+
+    let resetDone: Promise<unknown> | undefined;
+    await act(async () => {
+      resetDone = (confirm.props.onClick as () => unknown)() as Promise<unknown>;
+    });
+    expect(api.resetGuidedSession).toHaveBeenCalledTimes(1);
+
+    // Trigger selectRelay while reset is in flight: must not throw 'Session is not ready to save'.
+    await expect(select({ kind: 'node', id: 'live-task-T1' })).resolves.toBeUndefined();
+
+    // Trigger live WAITING_HUMAN and READY_FOR_FINAL_GATE effects while reset is in flight.
+    current = relaySnapshot(
+      { tasks: [{ id: 'T1', milestone_id: 'M1', title: 'Write', status: 'WAITING_HUMAN' }] },
+      { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'Approve?' },
+    );
+    await expect(rerender()).resolves.toBeUndefined();
+
+    current = relaySnapshot({}, { id: 'r1', status: 'READY_FOR_FINAL_GATE' });
+    await expect(rerender()).resolves.toBeUndefined();
+
+    expect(api.saveGuidedSession).not.toHaveBeenCalled();
+
+    const freshSession = buildSession();
+    freshSession.active_stage = 'setup';
+    freshSession.active_run_id = null;
+    await act(async () => {
+      pendingReset.resolve(freshSession);
+      await resetDone;
+    });
+    expect(resetSpy).toHaveBeenCalledTimes(1);
+    expect(body().props['data-step']).toBe('setup');
+  });
+
   const readinessCopy = MESSAGES.en.guided.m3.readiness;
   const body = () => find((node) => node.props.className === 'guided-workbench__body');
   const capsule = () => find((node) => node.type === ReadinessCapsule);

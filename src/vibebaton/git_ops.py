@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
-import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -61,21 +61,55 @@ class WhitelistCheckResult:
     violations: list[str]
 
 
-def _run_git(repo: Path, args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+_STRIPPED_GIT_ENV_VARS = frozenset({
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_PREFIX",
+})
+
+
+def _sanitized_git_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k.upper() not in _STRIPPED_GIT_ENV_VARS}
+
+
+def _run_git(repo: Path, args: list[str], check: bool = True, *, paths: list[str] | None = None) -> subprocess.CompletedProcess[str]:
     win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
+    input_bytes = None
+    if paths is not None:
+        args = ["--literal-pathspecs", *args, "--pathspec-from-file=-", "--pathspec-file-nul"]
+        input_bytes = ("\0".join(paths) + "\0").encode("utf-8")
+    text_options = {} if "-z" in args or paths is not None else {"text": True, "encoding": "utf-8", "errors": "replace"}
     proc = subprocess.run(
         ["git", *args],
         cwd=str(repo),
+        env=_sanitized_git_env(),
         capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        input=input_bytes,
+        **text_options,
         check=False,
         **win_no_window,
     )
+    if isinstance(proc.stdout, bytes):
+        try:
+            # Preserve CR and LF inside NUL-delimited Git filenames.
+            proc = subprocess.CompletedProcess(proc.args, proc.returncode, proc.stdout.decode("utf-8"),
+                                               proc.stderr.decode("utf-8", errors="replace"))
+        except UnicodeDecodeError as exc:
+            raise GitError("Git returned a path that cannot be represented as UTF-8") from exc
     if check and proc.returncode != 0:
         raise GitError(f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}")
     return proc
+
+
+def _branch_exists(repo: Path, branch: str) -> bool:
+    result = _run_git(repo, ["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], check=False)
+    if result.returncode not in (0, 1):
+        raise GitError(f"Could not check branch '{branch}': {result.stderr.strip()}")
+    return result.returncode == 0
 
 
 def ensure_git_ready(repo: Path, base_branch: str, dev_branch: str) -> str:
@@ -89,17 +123,14 @@ def ensure_git_ready(repo: Path, base_branch: str, dev_branch: str) -> str:
             current_cfg = _run_git(repo, ["config", key], check=False)
             if current_cfg.returncode != 0 or not current_cfg.stdout.strip():
                 _run_git(repo, ["config", "--local", key, value])
-        _run_git(repo, ["commit", "--allow-empty", "-q", "-m", "chore: initialize repository"])
+        _run_git(repo, ["commit", "--allow-empty", "--only", "-q", "-m", "chore: initialize repository"])
 
     # Resolve current branch if base_branch doesn't exist yet
-    base_check = _run_git(repo, ["rev-parse", "--verify", base_branch], check=False)
-    if base_check.returncode != 0:
-        current = _run_git(repo, ["rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
-        base_branch = current
+    if not _branch_exists(repo, base_branch):
+        current = _run_git(repo, ["symbolic-ref", "-q", "HEAD"], check=False)
+        base_branch = current.stdout.strip().removeprefix("refs/heads/") if current.returncode == 0 else "HEAD"
 
-    dev_check = _run_git(repo, ["rev-parse", "--verify", dev_branch], check=False)
-    if dev_check.returncode != 0:
-        _run_git(repo, ["branch", dev_branch, base_branch])
+    ensure_branch(repo, dev_branch, base_branch)
 
     return base_branch
 
@@ -113,29 +144,23 @@ def create_backup_tag(repo: Path, run_id: str, base_branch: str) -> str:
     tag = backup_tag_name(run_id)
     exists = _run_git(repo, ["rev-parse", "-q", "--verify", f"refs/tags/{tag}"], check=False)
     if exists.returncode != 0:
-        _run_git(repo, ["tag", tag, base_branch])
+        _run_git(repo, ["tag", tag, resolve_ref_sha(repo, base_branch)])
     return tag
 
 
 def uncommitted_paths(repo: Path) -> list[str]:
-    """Paths with uncommitted (staged, unstaged or untracked) changes, ignoring VibeBaton's ``.baton/`` state."""
-    out = _run_git(repo, ["status", "--porcelain", "-z"]).stdout
-    entries = [entry for entry in out.split("\0") if entry]
+    """Protect tracked project files and untracked work outside the runtime directory."""
+    entries = _git_paths(repo, ["status", "--porcelain", "--no-renames", "-z"])
     paths: list[str] = []
-    skip_next = False
     for entry in entries:
-        if skip_next:  # the original path of a rename/copy entry
-            skip_next = False
-            continue
         code, path = entry[:2], entry[3:]
-        skip_next = "R" in code or "C" in code
-        if not (path == ".baton" or path.startswith(".baton/")):
+        if code != "??" or not (path == ".baton" or path.startswith(".baton/")):
             paths.append(path)
     return paths
 
 
 def restore_backup_tag(repo: Path, run_id: str, base_branch: str) -> str:
-    """Check out base_branch and hard-reset it to ``baton-backup/<run_id>``; returns the restored commit."""
+    """Restore base_branch to its recorded backup tag and return the restored commit."""
     tag = backup_tag_name(run_id)
     target = _run_git(repo, ["rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}"], check=False)
     if target.returncode != 0:
@@ -144,12 +169,12 @@ def restore_backup_tag(repo: Path, run_id: str, base_branch: str) -> str:
 
 
 def reset_branch_to(repo: Path, branch: str, commit: str) -> str:
-    """Check out ``branch`` and hard-reset it to ``commit``; refuses on uncommitted changes outside ``.baton/``."""
+    """Check out the branch and restore the commit while protecting uncommitted project files."""
     dirty = uncommitted_paths(repo)
     if dirty:
         raise GitError(f"Refusing to roll back: uncommitted changes in {', '.join(dirty)}")
-    _run_git(repo, ["checkout", "-q", branch])
-    _run_git(repo, ["reset", "-q", "--hard", commit])
+    resolve_ref_sha(repo, f"refs/heads/{branch}")
+    _run_git(repo, ["checkout", "-q", "--no-overwrite-ignore", "-B", branch, resolve_ref_sha(repo, commit)])
     return commit
 
 
@@ -191,6 +216,19 @@ def integrate_in_isolated_worktree(
     Return an integrated commit SHA or conflicted paths, and always remove the
     worktree. Do not move the base ref or touch the user's working tree.
     """
+    return _integrate_commits(repo, base_ref, result_sha, worktree_root, squash_message=None)
+
+
+def squash_in_isolated_worktree(repo: Path, base: str, result: str, worktree_root: Path, message: str) -> str:
+    """Build the legacy approval commit without advancing the user's branch."""
+    outcome = _integrate_commits(repo, base, result, worktree_root, squash_message=message)
+    if outcome["integrated_sha"] is None:
+        raise GitError(f"Squash merge conflict in {', '.join(outcome['conflicts'])}")
+    return outcome["integrated_sha"]
+
+
+def _integrate_commits(repo: Path, base_ref: str, result_sha: str, worktree_root: Path | None,
+                       *, squash_message: str | None) -> LineageIntegrationResult:
     base = resolve_ref_sha(repo, base_ref)
     result = resolve_ref_sha(repo, result_sha)
     if worktree_root is not None:
@@ -201,10 +239,11 @@ def integrate_in_isolated_worktree(
         worktree = Path(temp_dir) / "worktree"
         try:
             _run_git(repo, ["worktree", "add", "--detach", "--", str(worktree), base])
+            mode = ["--squash"] if squash_message is not None else ["--no-edit", "--ff"]
             merge = _run_git(
                 worktree,
                 ["-c", "user.name=VibeBaton", "-c", "user.email=vibebaton@localhost",
-                 "-c", "commit.gpgsign=false", "merge", "--no-edit", "--ff", "--", result],
+                 "-c", "commit.gpgsign=false", "merge", *mode, "--", result],
                 check=False,
             )
             if merge.returncode != 0:
@@ -213,6 +252,8 @@ def integrate_in_isolated_worktree(
                     return {"integrated_sha": None, "conflicts": conflicts}
                 detail = merge.stderr.strip() or merge.stdout.strip()
                 raise GitError(f"git merge failed ({merge.returncode}): {detail}")
+            if squash_message is not None and _git_paths(worktree, ["diff", "--cached", "--name-only", "-z"]):
+                _run_git(worktree, ["commit", "-m", squash_message])
             return {"integrated_sha": resolve_ref_sha(worktree, "HEAD"), "conflicts": []}
         finally:
             removed = _run_git(repo, ["worktree", "remove", "--force", "--", str(worktree)], check=False)
@@ -259,37 +300,193 @@ def is_head_commit(repo: Path, branch: str, commit: str) -> bool:
 
 
 def ensure_branch(repo: Path, branch_name: str, start_point: str) -> None:
-    check = _run_git(repo, ["rev-parse", "--verify", branch_name], check=False)
-    if check.returncode != 0:
-        _run_git(repo, ["branch", branch_name, start_point])
+    if not _branch_exists(repo, branch_name):
+        create_fresh_branch(repo, branch_name, start_point)
+
+
+def create_fresh_branch(repo: Path, branch_name: str, start_point: str) -> None:
+    """Create a branch without replacing an existing ref."""
+    _run_git(repo, ["branch", "--", branch_name, resolve_ref_sha(repo, start_point)])
 
 
 def _attach_shared_node_modules(repo: Path, worktree_dir: Path) -> None:
     """Mount repo's pre-warmed web/node_modules into a worktree via junction/symlink so frontend gates run offline."""
     repo_nm = (repo / "web" / "node_modules").resolve()
-    wt_web = worktree_dir / "web"
+    wt_web = worktree_dir.resolve() / "web"
     wt_nm = wt_web / "node_modules"
-    is_junc = hasattr(os.path, "isjunction") and os.path.isjunction(wt_nm)
-    if not repo_nm.is_dir() or not wt_web.is_dir() or wt_nm.exists() or is_junc:
+    if not repo_nm.is_dir() or not wt_web.is_dir() or wt_web.resolve() != wt_web or os.path.lexists(wt_nm):
         return
     if sys.platform == "win32":
-        subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(wt_nm), str(repo_nm)],
-            capture_output=True,
-            check=False,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        from _winapi import CreateJunction
+
+        try:
+            CreateJunction(str(repo_nm), str(wt_nm))
+        except OSError:
+            return  # The shared dependency mount is optional.
     else:
         os.symlink(repo_nm, wt_nm, target_is_directory=True)
 
 
 def _detach_shared_node_modules(worktree_dir: Path) -> None:
     """Safely unlink any mounted web/node_modules junction/symlink without deleting the shared target."""
-    wt_nm = worktree_dir / "web" / "node_modules"
-    if sys.platform == "win32" and hasattr(os.path, "isjunction") and os.path.isjunction(wt_nm):
+    wt_web = worktree_dir.resolve() / "web"
+    if wt_web.resolve() != wt_web:
+        return
+    wt_nm = wt_web / "node_modules"
+    try:
+        info = wt_nm.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    if sys.platform == "win32" and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT:
         os.rmdir(wt_nm)
     elif wt_nm.is_symlink():
         wt_nm.unlink(missing_ok=True)
+
+
+def _is_link_or_reparse(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if sys.platform == "win32":
+        if getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+            return True
+        if getattr(st, "st_reparse_tag", 0) != 0:
+            return True
+    is_junc = getattr(path, "is_junction", None)
+    return bool(callable(is_junc) and is_junc())
+
+
+def _target_escapes_worktree(wt_resolved: Path, link_parent: Path, raw_target: str | Path) -> bool:
+    target_str = str(raw_target)
+    for prefix in ("\\\\?\\", "\\??\\"):
+        if target_str.startswith(prefix):
+            target_str = target_str[len(prefix):]
+            break
+    if not target_str:
+        return True
+    target_path = Path(target_str)
+    is_abs = (
+        target_path.is_absolute()
+        or target_str.startswith(("/", "\\"))
+        or (len(target_str) >= 2 and target_str[1] == ":")
+    )
+    lexical = Path(os.path.normpath(target_str)) if is_abs else Path(os.path.normpath(str(link_parent / target_path)))
+    if not lexical.is_relative_to(wt_resolved):
+        return True
+    rel_parts = lexical.relative_to(wt_resolved).parts
+    if not rel_parts or rel_parts[0] in (".git", ".baton") or ".git" in rel_parts:
+        return True
+    try:
+        resolved = lexical.resolve()
+    except OSError:
+        return True
+    if not resolved.is_relative_to(wt_resolved):
+        return True
+    res_parts = resolved.relative_to(wt_resolved).parts
+    return bool(not res_parts or res_parts[0] in (".git", ".baton") or ".git" in res_parts)
+
+
+def _git_symlink_entry_escapes(worktree_dir: Path, wt_resolved: Path, rel_posix: str) -> bool:
+    parent_dir = (wt_resolved / Path(rel_posix)).parent
+    staged = _run_git(worktree_dir, ["--literal-pathspecs", "ls-files", "--stage", "-z", "--", rel_posix], check=False)
+    if staged.returncode == 0 and staged.stdout:
+        for entry in staged.stdout.split("\0"):
+            if not entry:
+                continue
+            meta, _, _ = entry.partition("\t")
+            parts = meta.split()
+            if len(parts) >= 2 and parts[0] == "120000":
+                blob = _run_git(worktree_dir, ["cat-file", "blob", parts[1]], check=False)
+                if blob.returncode != 0 or _target_escapes_worktree(wt_resolved, parent_dir, blob.stdout):
+                    return True
+    head_tree = _run_git(worktree_dir, ["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", rel_posix], check=False)
+    if head_tree.returncode == 0 and head_tree.stdout:
+        for entry in head_tree.stdout.split("\0"):
+            if not entry:
+                continue
+            meta, _, _ = entry.partition("\t")
+            parts = meta.split()
+            if len(parts) >= 3 and parts[0] == "120000":
+                blob = _run_git(worktree_dir, ["cat-file", "blob", parts[2]], check=False)
+                if blob.returncode != 0 or _target_escapes_worktree(wt_resolved, parent_dir, blob.stdout):
+                    return True
+    return False
+
+
+def _has_symlink_or_reparse_escape(worktree_dir: Path, rel_path: str) -> bool:
+    wt_resolved = worktree_dir.resolve()
+    clean = rel_path.replace("\\", "/").removeprefix("./").rstrip("/")
+    norm = Path(clean)
+    if not clean or norm.is_absolute() or norm.anchor or ".." in norm.parts:
+        return True
+    cur = wt_resolved
+    for part in norm.parts:
+        cur = cur / part
+        try:
+            exists = os.path.lexists(cur)
+        except OSError:
+            exists = False
+        if exists and _is_link_or_reparse(cur):
+            try:
+                raw_target = os.readlink(cur)
+            except OSError:
+                raw_target = None
+            if raw_target is not None and _target_escapes_worktree(wt_resolved, cur.parent, raw_target):
+                return True
+            try:
+                resolved = cur.resolve()
+            except OSError:
+                return True
+            if not resolved.is_relative_to(wt_resolved):
+                return True
+            rel_parts = resolved.relative_to(wt_resolved).parts
+            if not rel_parts or rel_parts[0] in (".git", ".baton") or ".git" in rel_parts:
+                return True
+        elif exists:
+            try:
+                if not cur.resolve().is_relative_to(wt_resolved):
+                    return True
+            except OSError:
+                return True
+    return _git_symlink_entry_escapes(worktree_dir, wt_resolved, norm.as_posix())
+
+
+def _safe_remove_entry(path: Path) -> None:
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    if _is_link_or_reparse(path):
+        if sys.platform == "win32" and (stat.S_ISDIR(st.st_mode) or getattr(st, "st_reparse_tag", 0) == stat.IO_REPARSE_TAG_MOUNT_POINT):
+            try:
+                os.rmdir(path)
+                return
+            except OSError:
+                pass
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            os.rmdir(path)
+        return
+    if stat.S_ISDIR(st.st_mode):
+        with os.scandir(path) as it:
+            entries = list(it)
+        for entry in entries:
+            _safe_remove_entry(Path(entry.path))
+        try:
+            os.rmdir(path)
+        except PermissionError:
+            os.chmod(path, stat.S_IWRITE)
+            os.rmdir(path)
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except PermissionError:
+        os.chmod(path, stat.S_IWRITE)
+        path.unlink(missing_ok=True)
 
 
 def create_worktree(
@@ -299,29 +496,43 @@ def create_worktree(
     start_point: str,
 ) -> Path:
     """Create an isolated git worktree on a fresh branch."""
-    worktree_dir = worktree_dir.resolve()
-    if worktree_dir.exists():
-        remove_worktree(repo, worktree_dir, branch_name=None)
+    if worktree_dir.absolute() != worktree_dir.resolve() or _is_link_or_reparse(worktree_dir):
+        raise GitError(f"Refusing redirected worktree path '{worktree_dir}'")
+    if worktree_dir.exists() and (not worktree_dir.is_dir() or any(worktree_dir.iterdir())):
+        remove_worktree(repo, worktree_dir, expected_branch=branch_name)
 
     worktree_dir.parent.mkdir(parents=True, exist_ok=True)
-    # Remove stale branch if left behind by a crashed run
-    branch_exists = _run_git(repo, ["rev-parse", "--verify", branch_name], check=False).returncode == 0
-    if branch_exists:
-        _run_git(repo, ["worktree", "add", str(worktree_dir), branch_name])
-    else:
-        _run_git(repo, ["worktree", "add", "-b", branch_name, str(worktree_dir), start_point])
+    _run_git(repo, ["worktree", "prune"], check=False)
+    start_sha = resolve_ref_sha(repo, start_point)
+    # Reset stale branch left behind by a crashed run to start_point (-B refuses if checked out elsewhere).
+    _run_git(repo, ["worktree", "add", "-B", branch_name, "--", str(worktree_dir), start_sha])
     _attach_shared_node_modules(repo, worktree_dir)
     return worktree_dir
 
 
-def remove_worktree(repo: Path, worktree_dir: Path, branch_name: str | None = None) -> None:
+def remove_worktree(repo: Path, worktree_dir: Path, branch_name: str | None = None,
+                    *, expected_branch: str | None = None, allow_detached: bool = False) -> None:
     """Cleanly remove a git worktree and optionally delete its short-lived branch."""
-    worktree_dir = worktree_dir.resolve()
+    worktree_dir = worktree_dir.absolute()
+    if worktree_dir != worktree_dir.resolve() or _is_link_or_reparse(worktree_dir):
+        raise GitError(f"Refusing redirected worktree path '{worktree_dir}'")
+    records = _run_git(repo, ["worktree", "list", "--porcelain", "-z"]).stdout.split("\0\0")
+    # Git lists the main worktree first. Only a registered linked checkout is disposable.
+    expected = expected_branch or branch_name
+    for record in records[1:]:
+        path, *fields = record.split("\0")
+        if path.startswith("worktree ") and Path(path[9:]) == worktree_dir:
+            if expected and f"branch refs/heads/{expected}" not in fields and not (allow_detached and "detached" in fields):
+                raise GitError(f"Worktree '{worktree_dir}' is not on expected branch '{expected}'")
+            if any(field == "locked" or field.startswith("locked ") for field in fields):
+                raise GitError(f"Worktree '{worktree_dir}' is locked")
+            break
+    else:
+        if not worktree_dir.exists():
+            return
+        raise GitError(f"Refusing to remove unowned worktree directory '{worktree_dir}'")
     _detach_shared_node_modules(worktree_dir)
-    _run_git(repo, ["worktree", "remove", "--force", str(worktree_dir)], check=False)
-    if worktree_dir.exists():
-        shutil.rmtree(worktree_dir, ignore_errors=True)
-    _run_git(repo, ["worktree", "prune"], check=False)
+    _run_git(repo, ["worktree", "remove", "--force", "--", str(worktree_dir)])
     if branch_name:
         _run_git(repo, ["branch", "-D", branch_name], check=False)
 
@@ -332,7 +543,7 @@ _EPHEMERAL_DIR_NAMES = frozenset(
 
 
 def _is_ephemeral_artifact(rel_path: str) -> bool:
-    norm = rel_path.replace("\\", "/").lstrip("./")
+    norm = rel_path.removeprefix("./").rstrip("/")
     if norm == ".baton" or norm.startswith(".baton/"):
         return True
     if norm == "web/dist" or norm.startswith("web/dist/"):
@@ -343,34 +554,61 @@ def _is_ephemeral_artifact(rel_path: str) -> bool:
     return norm.endswith((".pyc", ".pyo"))
 
 
+def _scan_worktree_link_escapes(worktree_dir: Path) -> set[str]:
+    wt_resolved = worktree_dir.resolve()
+    escapes: set[str] = set()
+    stack: list[tuple[Path, str]] = [(wt_resolved, "")]
+    while stack:
+        current_dir, prefix = stack.pop()
+        try:
+            with os.scandir(current_dir) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for entry in entries:
+            name = entry.name
+            if not prefix and name == ".git":
+                continue
+            rel = f"{prefix}/{name}" if prefix else name
+            if _is_ephemeral_artifact(rel):
+                continue
+            entry_path = Path(entry.path)
+            if _is_link_or_reparse(entry_path):
+                if _has_symlink_or_reparse_escape(worktree_dir, rel):
+                    escapes.add(rel)
+                continue
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append((entry_path, rel))
+            except OSError:
+                continue
+    return escapes
+
+
 def list_changed_files(worktree_dir: Path, base_ref: str = "HEAD") -> list[str]:
     """Return all modified, staged, or untracked relative POSIX paths inside a worktree."""
-    files: set[str] = set()
-    # Uncommitted & untracked files
-    porcelain = _run_git(worktree_dir, ["status", "--porcelain", "-uall"]).stdout
-    for line in porcelain.splitlines():
-        if len(line) >= 4:
-            raw_path = line[3:].strip()
-            if " -> " in raw_path:
-                raw_path = raw_path.split(" -> ", 1)[1].strip()
-            files.add(raw_path.strip('"').replace("\\", "/"))
+    base = _audit_base(worktree_dir, base_ref)
+    diff = ["diff", "--no-renames", "--name-only", "-z"]
+    files = {f.rstrip("/") for f in _git_paths(worktree_dir, [*diff, base, "--"])}
+    files.update(f.rstrip("/") for f in _git_paths(worktree_dir, [*diff, "--cached", base, "--"]))
+    files.update(f.rstrip("/") for f in _git_paths(worktree_dir, ["ls-files", "--others", "--exclude-standard", "-z"]))
+    for entry in _git_paths(worktree_dir, ["status", "--porcelain", "--no-renames", "-z"]):
+        if entry.startswith("?? ") and entry.endswith("/"):
+            files.add(entry[3:].rstrip("/"))
+    files.update(_scan_worktree_link_escapes(worktree_dir))
+    return sorted(f for f in files if f and not _is_ephemeral_artifact(f))
 
-    # Committed files relative to merge-base with base_ref (immune to sibling merges advancing base_ref)
-    if base_ref != "HEAD":
-        diff_out = _run_git(worktree_dir, ["diff", "--name-only", f"{base_ref}...HEAD"], check=False).stdout
-        for line in diff_out.splitlines():
-            clean = line.strip().replace("\\", "/")
-            if clean:
-                files.add(clean)
 
-    # Ignore internal .baton runtime metadata and ephemeral tool/Python caches
-    return sorted(f for f in files if not _is_ephemeral_artifact(f))
+def _audit_base(worktree_dir: Path, base_ref: str) -> str:
+    if base_ref == "HEAD":
+        return "HEAD"
+    return _run_git(worktree_dir, ["merge-base", resolve_ref_sha(worktree_dir, base_ref), "HEAD"]).stdout.strip()
 
 
 def _matches_any_glob(rel_path: str, patterns: list[str]) -> bool:
-    norm = rel_path.replace("\\", "/").lstrip("./")
+    norm = rel_path
     for raw_pat in patterns:
-        pat = raw_pat.replace("\\", "/").lstrip("./")
+        pat = raw_pat.replace("\\", "/").removeprefix("./").lstrip("/")
         if fnmatch.fnmatch(norm, pat):
             return True
         # Handle directory prefix globs like "src/repos/**" matching nested files
@@ -390,47 +628,98 @@ def check_path_whitelist(
     allowed_paths: list[str],
     base_ref: str = "HEAD",
 ) -> WhitelistCheckResult:
-    """Enforce physical write-scope guard: reject edits outside allowed_paths."""
+    """Enforce physical write-scope guard: reject edits outside allowed_paths and escaping links."""
     changed = list_changed_files(worktree_dir, base_ref=base_ref)
-    if not allowed_paths:
-        return WhitelistCheckResult(ok=True, changed_files=changed, violations=[])
-    violations = [f for f in changed if not _matches_any_glob(f, allowed_paths)]
+    violations = [
+        f for f in changed
+        if _has_symlink_or_reparse_escape(worktree_dir, f)
+        or (bool(allowed_paths) and not _matches_any_glob(f, allowed_paths))
+    ]
     return WhitelistCheckResult(ok=len(violations) == 0, changed_files=changed, violations=violations)
 
 
 def revert_disallowed_files(worktree_dir: Path, violations: list[str], base_ref: str = "HEAD") -> None:
     """Restore or delete files that violated the allowed_paths whitelist."""
-    restore_ref = "HEAD"
-    if base_ref != "HEAD":
-        mb = _run_git(worktree_dir, ["merge-base", base_ref, "HEAD"], check=False).stdout.strip()
-        if mb:
-            restore_ref = mb
-    for rel in violations:
-        tracked = _run_git(worktree_dir, ["cat-file", "-e", f"{restore_ref}:{rel}"], check=False).returncode == 0
-        if tracked:
-            _run_git(worktree_dir, ["checkout", restore_ref, "--", rel], check=False)
-        else:
-            _run_git(worktree_dir, ["rm", "--cached", "--ignore-unmatch", "--", rel], check=False)
-            target = worktree_dir / rel
-            if target.exists():
-                if target.is_dir():
-                    shutil.rmtree(target, ignore_errors=True)
+    restore_ref = _audit_base(worktree_dir, base_ref)
+    root = worktree_dir.resolve()
+    for raw_rel in violations:
+        clean = raw_rel.replace("\\", "/").removeprefix("./").rstrip("/")
+        name = Path(clean)
+        if not clean or name.is_absolute() or name.anchor or not name.parts or ".." in name.parts:
+            raise GitError(f"Cannot safely restore file '{raw_rel}'")
+
+        tracked = _run_git(worktree_dir, ["cat-file", "-e", f"{restore_ref}:{clean}"], check=False).returncode == 0
+
+        # Walk prefix components without traversing through symlinks/junctions or file-blocking-dir conflicts.
+        cur = root
+        handled_at_prefix = False
+        for idx, part in enumerate(name.parts[:-1]):
+            cur = cur / part
+            prefix_rel = "/".join(name.parts[: idx + 1])
+            if _is_link_or_reparse(cur):
+                _run_git(worktree_dir, ["--literal-pathspecs", "rm", "-r", "-f", "--cached", "--ignore-unmatch", "--", prefix_rel], check=False)
+                _safe_remove_entry(cur)
+                if _run_git(worktree_dir, ["cat-file", "-e", f"{restore_ref}:{prefix_rel}"], check=False).returncode == 0:
+                    _run_git(worktree_dir, ["--literal-pathspecs", "checkout", restore_ref, "--", prefix_rel])
+                handled_at_prefix = True
+                break
+            try:
+                st = os.lstat(cur)
+            except (FileNotFoundError, NotADirectoryError):
+                break
+            if not stat.S_ISDIR(st.st_mode):
+                if tracked:
+                    # A regular file currently blocks restoring a tracked path underneath this directory.
+                    _run_git(worktree_dir, ["--literal-pathspecs", "rm", "-r", "-f", "--cached", "--ignore-unmatch", "--", prefix_rel], check=False)
+                    _safe_remove_entry(cur)
                 else:
-                    target.unlink(missing_ok=True)
+                    # An untracked path inside a restored regular file is already gone from disk.
+                    _run_git(worktree_dir, ["--literal-pathspecs", "rm", "-r", "-f", "--cached", "--ignore-unmatch", "--", clean], check=False)
+                    handled_at_prefix = True
+                break
+        if handled_at_prefix:
+            continue
+
+        target = root / name
+        if not _is_link_or_reparse(target) and target.parent.exists() and target.parent.resolve() != target.parent:
+            raise GitError(f"Cannot safely restore file '{raw_rel}'")
+
+        _run_git(worktree_dir, ["--literal-pathspecs", "rm", "-r", "-f", "--cached", "--ignore-unmatch", "--", clean], check=False)
+        _safe_remove_entry(target)
+        if tracked:
+            _run_git(worktree_dir, ["--literal-pathspecs", "checkout", restore_ref, "--", clean])
+        else:
+            parent = target.parent
+            while parent != root and parent.is_relative_to(root):
+                try:
+                    os.rmdir(parent)
+                except OSError:
+                    break
+                parent = parent.parent
 
 
-def commit_worktree_changes(worktree_dir: Path, message: str) -> bool:
-    """Stage and commit all worktree changes (excluding .baton/ and ephemeral tool caches). Returns True if a commit was created."""
-    _run_git(worktree_dir, ["add", "-A"])
-    staged_all = [
-        line.strip().replace("\\", "/")
-        for line in _run_git(worktree_dir, ["diff", "--cached", "--name-only"]).stdout.splitlines()
-        if line.strip()
-    ]
-    ignored = [p for p in staged_all if _is_ephemeral_artifact(p)]
+def commit_worktree_changes(worktree_dir: Path, message: str, *, base_ref: str = "HEAD",
+                            allowed_paths: list[str] | None = None) -> bool:
+    """Commit the in-scope changes and keep runtime files out of the result, including earlier worker commits."""
+    def eligible(path: str) -> bool:
+        return (
+            not _is_ephemeral_artifact(path)
+            and not _has_symlink_or_reparse_escape(worktree_dir, path)
+            and (not allowed_paths or _matches_any_glob(path, allowed_paths))
+        )
+
+    diff = ["diff", "--no-renames", "--name-only", "-z"]
+    dirty = _git_paths(worktree_dir, diff)
+    dirty += _git_paths(worktree_dir, ["ls-files", "--others", "--exclude-standard", "-z"])
+    to_stage = sorted({p for p in dirty if eligible(p)})
+    if to_stage:
+        _run_git(worktree_dir, ["add", "-A"], paths=to_stage)
+    base = _audit_base(worktree_dir, base_ref)
+    staged_all = _git_paths(worktree_dir, [*diff, "--cached", base, "--"])
+    ignored = [p for p in staged_all if not eligible(p)]
     if ignored:
-        _run_git(worktree_dir, ["reset", "-q", "--", *ignored], check=False)
-    staged = _run_git(worktree_dir, ["diff", "--cached", "--name-only"]).stdout.strip()
+        _run_git(worktree_dir, ["reset", "-q", base], paths=ignored)
+    staged = _git_paths(worktree_dir, ["diff", "--cached", "--name-only", "-z"])
     if not staged:
         return False
     _run_git(worktree_dir, ["commit", "-m", message])
@@ -440,7 +729,7 @@ def commit_worktree_changes(worktree_dir: Path, message: str) -> bool:
 def get_diff_against(worktree_or_repo: Path, base_ref: str, head_ref: str | None = None, max_chars: int = 40000) -> str:
     """Extract unified git diff for AI review."""
     target = head_ref or "HEAD"
-    args = ["diff", f"{base_ref}...{target}"] if base_ref != target else ["diff", base_ref]
+    args = ["diff", f"{base_ref}...{target}", "--"] if head_ref is not None or base_ref != target else ["diff", base_ref, "--"]
     out = _run_git(worktree_or_repo, args, check=False).stdout
     if len(out) > max_chars:
         return out[:max_chars] + f"\n\n... [diff truncated at {max_chars} chars] ..."
@@ -456,22 +745,27 @@ def merge_branch_into(
     *,
     on_merge_failure: Callable[[Path, subprocess.CompletedProcess[str]], None] | None = None,
 ) -> None:
-    """Squash-merge source_branch into target_branch using a temporary integration worktree.
+    """Squash-merge source_branch into target_branch using a temporary detached integration worktree.
 
     The optional failure handler can repair a failed squash in the same worktree.
-    Returning from the handler allows the repaired merge to commit.
+    The handler stages the repaired resolution before returning; target_branch only
+    advances via compare-and-swap after validation and commit succeed.
     """
     worktree_root = worktree_root.resolve()
     merge_wt = worktree_root / f"_merge_{target_branch.replace('/', '_')}"
-    if merge_wt.parent != worktree_root or merge_wt.resolve() != merge_wt:
+    if merge_wt.parent != worktree_root or _is_link_or_reparse(merge_wt) or merge_wt.resolve() != merge_wt:
         raise GitError(f"Invalid merge worktree path for branch '{target_branch}'")
+    current_sym = _run_git(repo, ["symbolic-ref", "-q", "HEAD"], check=False)
+    if current_sym.returncode == 0 and current_sym.stdout.strip() == f"refs/heads/{target_branch}":
+        raise GitError(f"Target branch '{target_branch}' is currently checked out in '{repo}'")
     worktree_root.mkdir(parents=True, exist_ok=True)
     if merge_wt.exists():
-        remove_worktree(repo, merge_wt)
+        remove_worktree(repo, merge_wt, expected_branch=target_branch, allow_detached=True)
 
+    base_head = resolve_ref_sha(repo, f"refs/heads/{target_branch}")
+    _run_git(repo, ["worktree", "add", "--detach", "--", str(merge_wt), base_head])
     try:
-        _run_git(repo, ["worktree", "add", "--", str(merge_wt), target_branch])
-        merge_res = _run_git(merge_wt, ["merge", "--squash", "--", source_branch], check=False)
+        merge_res = _run_git(merge_wt, ["merge", "--squash", "--", f"refs/heads/{source_branch}"], check=False)
         if merge_res.returncode != 0:
             if on_merge_failure is None:
                 _run_git(merge_wt, ["merge", "--abort"], check=False)
@@ -480,18 +774,23 @@ def merge_branch_into(
                     f"{merge_res.stderr.strip() or merge_res.stdout.strip()}"
                 )
             on_merge_failure(merge_wt, merge_res)
-        if on_merge_failure is not None:
-            _run_git(merge_wt, ["add", "-A"])
-        if _git_paths(merge_wt, ["diff", "--cached", "--name-only", "-z"]):
+
+        if resolve_ref_sha(merge_wt, "HEAD") != base_head:
+            raise GitError(f"Merge worktree HEAD moved unexpectedly while merging into '{target_branch}'")
+        staged_all = _git_paths(merge_wt, ["diff", "--cached", "--name-only", "-z", base_head, "--"])
+        ephemeral = [p for p in staged_all if _is_ephemeral_artifact(p)]
+        if ephemeral:
+            _run_git(merge_wt, ["reset", "-q", base_head], paths=ephemeral)
+        staged = _git_paths(merge_wt, ["diff", "--cached", "--name-only", "-z", base_head, "--"])
+        for path in staged:
+            if _has_symlink_or_reparse_escape(merge_wt, path):
+                raise GitError(f"Refusing to commit unsafe symlink or reparse path '{path}'")
+        if staged:
             _run_git(merge_wt, ["commit", "-m", commit_message])
-    except MergeConflictError:
-        # Squash merges can leave a conflicted index without MERGE_HEAD.
-        _run_git(merge_wt, ["merge", "--abort"], check=False)
-        _run_git(merge_wt, ["reset", "--hard"], check=False)
-        _run_git(merge_wt, ["clean", "-fd"], check=False)
-        raise
+            new_head = resolve_ref_sha(merge_wt, "HEAD")
+            _run_git(repo, ["update-ref", "--no-deref", f"refs/heads/{target_branch}", new_head, base_head])
     finally:
-        remove_worktree(repo, merge_wt)
+        remove_worktree(repo, merge_wt, expected_branch=target_branch, allow_detached=True)
 
 
 def _git_paths(worktree_dir: Path, args: list[str]) -> list[str]:
@@ -507,12 +806,16 @@ def has_conflict_markers(worktree_dir: Path, files: Iterable[str] | None = None)
 
     worktree_dir = worktree_dir.resolve()
     flagged: list[str] = []
-    for name in sorted({Path(file).as_posix() for file in files}):
-        relative = Path(name)
-        if relative.anchor or ".." in relative.parts or name.startswith(".baton/"):
+    for raw_file in sorted({Path(file).as_posix() for file in files}):
+        name = raw_file.removeprefix("./")
+        if name == ".baton" or name.startswith(".baton/"):
             continue
+        if _has_symlink_or_reparse_escape(worktree_dir, name):
+            flagged.append(name)
+            continue
+        relative = Path(name)
         path = worktree_dir / relative
-        if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(worktree_dir):
+        if _is_link_or_reparse(path) or not path.is_file() or not path.resolve().is_relative_to(worktree_dir):
             continue
         with path.open("rb") as stream:
             prefix = stream.read(8192)
@@ -543,6 +846,8 @@ def _conflict_excerpt(text: str) -> str:
 def _build_conflict_context(worktree_dir: Path, conflicted_files: list[str]) -> str:
     sections: list[str] = []
     for file in conflicted_files:
+        if _has_symlink_or_reparse_escape(worktree_dir, file):
+            raise GitError(f"Unsafe symlink or reparse path in conflict '{file}'")
         sections.append(f"File: {file}")
         for stage, label in enumerate(("base", "ours", "theirs"), start=1):
             result = _run_git(worktree_dir, ["show", f":{stage}:{file}"], check=False)
@@ -550,7 +855,7 @@ def _build_conflict_context(worktree_dir: Path, conflicted_files: list[str]) -> 
             sections.append(f"{label} (stage {stage})\n{excerpt}")
         path = worktree_dir / file
         working_copy = "[missing]"
-        if path.is_file() and not path.is_symlink():
+        if not _is_link_or_reparse(path) and path.is_file():
             with path.open(encoding="utf-8", errors="replace") as stream:
                 working_copy = _conflict_excerpt(stream.read(_CONFLICT_EXCERPT_CHARS + 1))
         sections.append(f"working copy\n{working_copy}")
@@ -600,18 +905,64 @@ def merge_branch_with_resolver(
         if resolver is None:
             raise MergeConflictError(source_branch, target_branch, conflicted)
 
-        context = _build_conflict_context(merge_wt, conflicted)
+        base_head = resolve_ref_sha(merge_wt, "HEAD")
+        pre_staged = set(_git_paths(merge_wt, ["diff", "--cached", "--name-only", "-z", base_head, "--"]))
+        allowed_staged = {p for p in (pre_staged | set(conflicted)) if not _is_ephemeral_artifact(p)}
+
+        try:
+            context = _build_conflict_context(merge_wt, conflicted)
+        except GitError as exc:
+            raise MergeConflictError(source_branch, target_branch, conflicted, reason=str(exc)) from exc
+
         for _ in range(max_attempts):
             try:
                 resolved = resolver(merge_wt, conflicted.copy(), context)
             except Exception as exc:
                 raise MergeConflictError(source_branch, target_branch, conflicted, reason="resolver failed") from exc
 
+            if resolve_ref_sha(merge_wt, "HEAD") != base_head:
+                raise MergeConflictError(source_branch, target_branch, conflicted, reason="resolver moved HEAD")
+            if resolve_ref_sha(repo, f"refs/heads/{target_branch}") != base_head:
+                raise MergeConflictError(source_branch, target_branch, conflicted, reason="target branch moved during resolution")
+
+            staged_now = _git_paths(merge_wt, ["diff", "--cached", "--name-only", "-z", base_head, "--"])
+            ephemeral_staged = [p for p in staged_now if _is_ephemeral_artifact(p)]
+            if ephemeral_staged:
+                _run_git(merge_wt, ["reset", "-q", base_head], paths=ephemeral_staged)
+
             # A deletion staged on a previous attempt may now be absent from the index and disk.
             indexed = set(_git_paths(merge_wt, ["--literal-pathspecs", "ls-files", "-z", "--", *conflicted]))
-            to_stage = [file for file in conflicted if file in indexed or os.path.lexists(merge_wt / file)]
+            to_stage = [
+                file for file in conflicted
+                if not _is_ephemeral_artifact(file) and (file in indexed or os.path.lexists(merge_wt / file))
+            ]
+            for file in to_stage:
+                if _has_symlink_or_reparse_escape(merge_wt, file):
+                    raise MergeConflictError(
+                        source_branch, target_branch, conflicted, reason=f"unsafe symlink or reparse path '{file}'"
+                    )
             if to_stage:
                 _run_git(merge_wt, ["--literal-pathspecs", "add", "-A", "--", *to_stage])
+
+            staged_after = set(_git_paths(merge_wt, ["diff", "--cached", "--name-only", "-z", base_head, "--"]))
+            ephemeral_after = [p for p in staged_after if _is_ephemeral_artifact(p)]
+            if ephemeral_after:
+                _run_git(merge_wt, ["reset", "-q", base_head], paths=ephemeral_after)
+                staged_after.difference_update(ephemeral_after)
+
+            unauthorized = sorted(staged_after - allowed_staged)
+            if unauthorized:
+                raise MergeConflictError(
+                    source_branch, target_branch, conflicted,
+                    reason=f"resolver staged unauthorized files: {', '.join(unauthorized)}",
+                )
+            for path in sorted(staged_after) + list(_scan_worktree_link_escapes(merge_wt)):
+                if _has_symlink_or_reparse_escape(merge_wt, path):
+                    raise MergeConflictError(
+                        source_branch, target_branch, conflicted,
+                        reason=f"unsafe symlink or reparse path '{path}'",
+                    )
+
             markers = has_conflict_markers(merge_wt, conflicted)
             unmerged = _git_paths(merge_wt, unmerged_paths)
             if resolved and not markers and not unmerged:
@@ -620,6 +971,7 @@ def merge_branch_with_resolver(
             raise MergeConflictError(source_branch, target_branch, conflicted, reason="resolution attempts exhausted")
 
         if gate_checker is not None:
+            resolved_tree = _run_git(merge_wt, ["write-tree"]).stdout
             try:
                 _attach_shared_node_modules(repo, merge_wt)
                 passed = gate_checker(merge_wt)
@@ -629,6 +981,8 @@ def merge_branch_with_resolver(
                 _detach_shared_node_modules(merge_wt)
             if not passed:
                 raise MergeConflictError(source_branch, target_branch, conflicted, reason="gate rejected resolution")
+            if resolve_ref_sha(merge_wt, "HEAD") != base_head or _run_git(merge_wt, ["write-tree"]).stdout != resolved_tree:
+                raise MergeConflictError(source_branch, target_branch, conflicted, reason="gate changed staged resolution")
 
     squash_merge(repo, source_branch, target_branch, commit_message, worktree_root, on_merge_failure=handle_failed_merge)
     return {"merged": True, "conflicts": conflicted, "resolved_by_ai": bool(conflicted)}

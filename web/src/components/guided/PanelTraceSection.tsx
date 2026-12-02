@@ -104,7 +104,7 @@ function SpecialistTrace({ nodeId, data, copy }: {
   if (!member.ok) {
     return <p><span>{copy.failedTitle}</span>{' '}<code>{member.error || copy.noErrorRecorded}</code></p>;
   }
-  const report = data.reports[member.member_id] ?? null;
+  const report = Object.hasOwn(data.reports, member.member_id) ? data.reports[member.member_id] ?? null : null;
   if (!member.structured) {
     return (
       <>
@@ -398,7 +398,7 @@ export function PanelTraceDetails({ nodeId, locale, panelTrace }: Omit<PanelTrac
   const memberId = specialistMemberId(nodeId);
   const member = trace.members.find((entry) => entry.member_id === memberId);
   if (!member?.ok || !member.structured) return null;
-  const report = data.reports[member.member_id] ?? null;
+  const report = Object.hasOwn(data.reports, member.member_id) ? data.reports[member.member_id] ?? null : null;
   return (
     <section className="panel-trace__technical">
       <h3>{copy.fullReport}</h3>

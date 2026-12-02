@@ -183,6 +183,57 @@ class TestCredentialStore(_IsolatedCredentials):
         self.assertNotIn(unknown_key, str(raised.exception))
         self.assertFalse(self.credentials_path.parent.exists())
 
+    def test_saving_a_builtin_key_preserves_custom_provider_credentials(self) -> None:
+        self.credentials_path.parent.mkdir(parents=True)
+        original = {"CUSTOM_API_KEY": "custom-fixture", "metadata": {"version": 2}}
+        self.credentials_path.write_text(json.dumps(original), encoding="utf-8")
+        statuses = save_credentials({"OPENAI_API_KEY": "new-fixture"}, self.credentials_path)
+        stored = json.loads(self.credentials_path.read_text(encoding="utf-8"))
+        self.assertEqual(stored, {**original, "OPENAI_API_KEY": "new-fixture"})
+        self.assertNotIn("custom-fixture", json.dumps(statuses))
+
+    def test_two_processes_preserve_both_credential_updates(self) -> None:
+        ready = self.directory / "first-read"
+        release = self.directory / "release"
+        script = """
+import sys, time
+from pathlib import Path
+from vibebaton import credentials
+path, ready, release = map(Path, sys.argv[1:4])
+key = sys.argv[4]
+if key == 'OPENAI_API_KEY':
+    read = credentials._read_credential_document
+    def wait_after_read(path):
+        data = read(path)
+        ready.touch()
+        deadline = time.monotonic() + 10
+        while not release.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return data
+    credentials._read_credential_document = wait_after_read
+credentials.save_credentials({key: key + '-fixture'}, path)
+"""
+        env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+        args = [sys.executable, "-c", script, str(self.credentials_path), str(ready), str(release)]
+        with subprocess.Popen([*args, "OPENAI_API_KEY"], env=env) as first:
+            try:
+                deadline = time.monotonic() + 5
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(ready.exists())
+                with subprocess.Popen([*args, "DEEPSEEK_API_KEY"], env=env) as second:
+                    try:
+                        second.wait(timeout=0.75)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    finally:
+                        release.touch()
+                    self.assertEqual(second.wait(timeout=10), 0)
+            finally:
+                release.touch()
+            self.assertEqual(first.wait(timeout=10), 0)
+        self.assertEqual(set(json.loads(self.credentials_path.read_text(encoding="utf-8"))), {"OPENAI_API_KEY", "DEEPSEEK_API_KEY"})
+
     def test_preserves_malformed_local_data_and_reports_a_safe_error(self) -> None:
         raw = '{"OPENAI_API_KEY": "test-malformed-secret"'
         self.credentials_path.parent.mkdir()
@@ -198,6 +249,8 @@ class TestCredentialStore(_IsolatedCredentials):
         key = "OPENAI_API_KEY"
         save_credentials({key: "test-original-credential"}, self.credentials_path)
         original = self.credentials_path.read_bytes()
+        lock = self.credentials_path.with_name(f".{self.credentials_path.name}.lock")
+        self.assertEqual(lock.read_bytes(), b"")
         if os.name == "posix":
             self.assertEqual(stat.S_IMODE(self.credentials_path.stat().st_mode), 0o600)
 
@@ -216,7 +269,7 @@ class TestCredentialStore(_IsolatedCredentials):
 
         replace.assert_called_once()
         self.assertEqual(self.credentials_path.read_bytes(), original)
-        self.assertEqual(list(self.credentials_path.parent.iterdir()), [self.credentials_path])
+        self.assertEqual(set(self.credentials_path.parent.iterdir()), {self.credentials_path, lock})
 
     def test_rejects_repo_and_linked_worktree_paths_before_creating_directories(self) -> None:
         repo = self.directory / "repo"

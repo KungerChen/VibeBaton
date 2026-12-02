@@ -9,6 +9,7 @@ import type {
   TraceKind,
   WorkflowEdge,
   WorkflowGraph,
+  WorkflowNode,
 } from '../types/graph';
 import { formatDurationSec } from './liveClock';
 import { validateGraph } from './localSimulator';
@@ -17,6 +18,7 @@ import { decodeRecipeHash, RECIPE_HASH_PREFIX } from './shareUrl';
 export const OFFICIAL_STAGE1_CASE_ID = 'official-stage1';
 export const SAVED_CASES_KEY = 'vibebaton.importedCases.v1';
 export const SAVED_CASES_CAP = 10;
+export const MAX_TRANSFER_INPUT_BYTES = 4 * 1024 * 1024;
 
 const CASE_SCHEMA_VERSION = 'baton-case/v1';
 const TRACE_KINDS: readonly TraceKind[] = [
@@ -69,7 +71,7 @@ function isWireCaseMeta(value: unknown): value is WireCaseMeta {
     && isRecord(value.billing);
 }
 
-function isRedactionReport(value: unknown): value is CaseRedactionReport {
+export function isRedactionReport(value: unknown): value is CaseRedactionReport {
   return isRecord(value)
     && Number.isFinite(value.secrets_redacted)
     && Number.isFinite(value.paths_anonymized)
@@ -109,6 +111,16 @@ function canonicalizeEdge(input: ImportedEdge): WorkflowEdge {
   return edge;
 }
 
+function canonicalizeNode(node: WorkflowNode): WorkflowNode {
+  const { position, ...rest } = node as WorkflowNode & { position?: unknown };
+  const validPos = isRecord(position)
+    && typeof position.x === 'number' && Number.isFinite(position.x)
+    && typeof position.y === 'number' && Number.isFinite(position.y)
+    ? { x: position.x, y: position.y }
+    : undefined;
+  return validPos ? { ...node, position: validPos } : rest;
+}
+
 function parseTransferGraph(input: unknown): { graph: WorkflowGraph } | { errors: string[] } {
   // validateGraph checks the required fields of the incoming JSON.
   const graph = input as WorkflowGraph;
@@ -117,7 +129,13 @@ function parseTransferGraph(input: unknown): { graph: WorkflowGraph } | { errors
 
   const badRoleIndex = graph.nodes.findIndex(({ role }) => role !== undefined && typeof role !== 'string');
   if (badRoleIndex !== -1) return { errors: [MESSAGES.en.sidebar.roleMustBeString(badRoleIndex)] };
-  return { graph: { ...graph, edges: graph.edges.map(canonicalizeEdge) } };
+  return {
+    graph: {
+      ...graph,
+      nodes: graph.nodes.map(canonicalizeNode),
+      edges: graph.edges.map(canonicalizeEdge),
+    },
+  };
 }
 
 function scanResidualSecrets(raw: Record<string, unknown>): string[] {
@@ -181,26 +199,60 @@ export function parseAndValidateCaseBundle(raw: unknown): CaseParseResult {
   }
 
   const warnings = scanResidualSecrets(raw);
+  const bundle: BatonCaseBundle = {
+    schema_version: CASE_SCHEMA_VERSION,
+    case_id,
+    title,
+    summary,
+    created_at,
+    meta: {
+      source_run_id: meta.source_run_id,
+      status: meta.status,
+      elapsed_sec: meta.elapsed_sec,
+      milestones_passed: meta.milestones_passed,
+      milestones_total: meta.milestones_total,
+      tasks_passed: meta.tasks_passed,
+      tasks_total: meta.tasks_total,
+      gate_catches: meta.gate_catches,
+      whitelist_catches: meta.whitelist_catches,
+      escalations: meta.escalations,
+      models: meta.models.map((model) => typeof model === 'string' ? model : model.model),
+      stages: meta.stages,
+      billing: { ...meta.billing },
+    },
+    // A residual-secret warning also reaches callers that consume only the bundle.
+    redaction_report: {
+      secrets_redacted: redaction_report.secrets_redacted,
+      paths_anonymized: redaction_report.paths_anonymized,
+      emails_redacted: redaction_report.emails_redacted,
+      ips_redacted: redaction_report.ips_redacted,
+      raw_diff_stripped: redaction_report.raw_diff_stripped,
+      raw_stack_stripped: redaction_report.raw_stack_stripped,
+      clean: redaction_report.clean && warnings.length === 0,
+    },
+    graph: result.graph,
+    trace: trace.map(({ seq, timestamp, kind, node_id, edge_id, outcome, message }) => ({
+      seq,
+      timestamp,
+      kind,
+      node_id,
+      edge_id,
+      outcome,
+      message,
+    })),
+    ...(isOfficialTutorial !== undefined ? { isOfficialTutorial } : {}),
+  };
   return {
     ok: true,
-    bundle: {
-      ...raw,
-      schema_version: CASE_SCHEMA_VERSION,
-      case_id,
-      title,
-      summary,
-      created_at,
-      meta: { ...meta, models: meta.models.map((model) => typeof model === 'string' ? model : model.model) },
-      // A residual-secret warning also reaches callers that consume only the bundle.
-      redaction_report: { ...redaction_report, clean: redaction_report.clean && warnings.length === 0 },
-      graph: result.graph,
-      trace,
-    },
+    bundle,
     warnings,
   };
 }
 
 export function detectTransferInput(text: string): TransferInput {
+  if (text.length > MAX_TRANSFER_INPUT_BYTES) {
+    return { kind: 'invalid', errors: ['Transfer payload exceeds the 4 MB size limit.'] };
+  }
   const input = text.trim();
   let hash = input.startsWith(RECIPE_HASH_PREFIX) ? input : '';
   if (!hash) {
@@ -214,7 +266,14 @@ export function detectTransferInput(text: string): TransferInput {
   const recipe = decodeRecipeHash(hash);
   if (recipe) {
     return 'graph' in recipe
-      ? { kind: 'recipe', graph: { ...recipe.graph, edges: recipe.graph.edges.map(canonicalizeEdge) } }
+      ? {
+          kind: 'recipe',
+          graph: {
+            ...recipe.graph,
+            nodes: recipe.graph.nodes.map(canonicalizeNode),
+            edges: recipe.graph.edges.map(canonicalizeEdge),
+          },
+        }
       : { kind: 'invalid', errors: [recipe.error] };
   }
 

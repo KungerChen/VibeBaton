@@ -70,14 +70,23 @@ function omitUndefined<T extends object>(record: T): T {
   return record;
 }
 
+function validPosition(position: unknown): { x: number; y: number } | undefined {
+  if (typeof position !== 'object' || position === null || Array.isArray(position)) return undefined;
+  const { x, y } = position as { x?: unknown; y?: unknown };
+  return typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y)
+    ? { x, y }
+    : undefined;
+}
+
 export function graphToFlow(
   graph: WorkflowGraph,
   states?: Record<string, ExecutionState>,
 ): { nodes: BatonFlowNode[]; edges: Edge[] } {
-  const depths = graph.nodes.some((node) => node.position === undefined) ? layoutDepths(graph) : undefined;
+  const positions = graph.nodes.map((node) => validPosition(node.position));
+  const depths = positions.some((pos) => pos === undefined) ? layoutDepths(graph) : undefined;
   const lanes = new Map<number, number>();
 
-  const nodes = graph.nodes.map<BatonFlowNode>((node) => {
+  const nodes = graph.nodes.map<BatonFlowNode>((node, index) => {
     const depth = depths?.get(node.id) ?? 0;
     const lane = lanes.get(depth) ?? 0;
     lanes.set(depth, lane + 1);
@@ -85,7 +94,7 @@ export function graphToFlow(
     return {
       id: node.id,
       type: 'baton',
-      position: node.position ? { ...node.position } : { x: depth * 300, y: lane * 160 },
+      position: positions[index] ?? { x: depth * 300, y: lane * 160 },
       data: omitUndefined({
         label: node.label,
         nodeType: node.type,
