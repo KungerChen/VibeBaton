@@ -5,7 +5,7 @@ export const starter_2tier: WorkflowGraph = {
   id: 'starter_2tier',
   name: 'Starter 2-Tier Flow',
   difficulty: 'beginner',
-  description: 'Zero-friction, ultra-low-cost workflow. Run planning, parallel coding, automated testing, and human preview sign-off with a single affordable API/CLI.',
+  description: 'Lowest-cost setup. One API or CLI runs planning, parallel coding, automated tests, and human preview sign-off.',
   recommended_for: ['Personal sites & mini tools', 'First Vibe Coding project', 'Rapid prototyping'],
   category: 'small_project',
   required_providers: ['dsh_opencode'],

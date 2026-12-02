@@ -85,7 +85,7 @@ describe('PlaybackBar mode clarity and transport controls', () => {
     try {
       await act(async () => root.render(createElement(PlaybackBar, barProps(overrides))));
       expect(container.textContent).toContain('"Starter 2-Tier Flow" ' + reason);
-      expect(container.textContent).toContain('follows the same path as Happy Path.');
+      expect(container.textContent).toContain('follows the same path as Happy path.');
       const [switcher] = collectElements(container, (el) => el.attributes['data-switch-preset-scenario'] === 'flagship_4tier');
       expect(switcher.textContent).toContain('Flagship 4-Tier Factory');
       expect(switcher.attributes['data-primary']).toBeUndefined();
@@ -97,7 +97,7 @@ describe('PlaybackBar mode clarity and transport controls', () => {
     }
   });
 
-  test('hides summaryPill and Exit Replay during normal simulation, and shows them during replay', () => {
+  test('hides summaryPill and Exit replay during normal simulation, and shows them during replay', () => {
     const simMarkup = renderBar({ replayActive: false, summaryPill: null });
     expect(simMarkup).not.toContain('playback-bar__summary-pill');
     expect(simMarkup).not.toContain(MESSAGES.en.playback.exitReplay);
@@ -115,7 +115,7 @@ describe('PlaybackBar mode clarity and transport controls', () => {
 
   test('disables simulation scenarios and transport when playback is disabled', () => {
     const html = renderBar({ disabled: true });
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Happy Path<\/button>/);
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Happy path<\/button>/);
     expect(html).toMatch(/<button(?=[^>]*disabled="")(?=[^>]*aria-label="Play")[^>]*>/);
   });
 });

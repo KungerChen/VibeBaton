@@ -59,7 +59,7 @@ describe('recipe export', () => {
 
       // Run the rendered button's handler in Vitest's Node environment.
       const click = vi.mocked(Button).mock.calls.find(([props]) => props.children === labels.copyLink)?.[0].onClick;
-      assert(click, 'Missing Copy Recipe Link button');
+      assert(click, 'Missing Copy recipe link button');
       expect(encode).not.toHaveBeenCalled();
       await click({} as MouseEvent<HTMLButtonElement>);
 

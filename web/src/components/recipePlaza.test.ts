@@ -34,7 +34,7 @@ describe('Recipe Plaza filters', () => {
     expect(filterPresets(RECIPES, filter).map(({ id }) => id)).toEqual(expected);
   });
 
-  test('All displays eight official presets, Panel lists specialist_panel, and Ready on Host is empty in standalone demo', async () => {
+  test('All displays eight official presets, Panel lists specialist_panel, and Ready on host is empty in standalone demo', async () => {
     const presets = await new BatonApiClient().listPresets();
 
     expect(filterPresets(presets, 'all')).toHaveLength(8);

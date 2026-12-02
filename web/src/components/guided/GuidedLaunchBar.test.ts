@@ -163,7 +163,7 @@ describe('recommendation display helpers', () => {
     const many = { ...recommendation, explanation_codes: ['size_from_model', 'large_relay', 'panelist_not_ready', 'provider_substituted'],
       missing_panelists: ['codex_sub'] };
     expect(recommendationReasons(many, copy)).toEqual([
-      'The AI partner judged this a large project.', copy.reasons.large_relay, 'Some panel specialists are not ready: OpenAI Codex.',
+      'The architect model sized this as a large project.', copy.reasons.large_relay, 'Some panel specialists are not ready: OpenAI Codex.',
     ]);
     expect(recommendationReasons({ ...recommendation, explanation_codes: ['mystery'] }, copy)).toEqual([copy.unknownReason]);
     const zh = MESSAGES.zh.guided.m3.recommendation;

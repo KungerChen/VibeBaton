@@ -7,7 +7,7 @@ export function BaseNode({ className, ...props }: ComponentProps<'div'>) {
     <div
       tabIndex={0}
       className={cn(
-        'relative flex flex-col rounded-2xl border bg-[var(--node-bg)] text-foreground shadow-[var(--node-shadow)] transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        'relative flex flex-col rounded-2xl border bg-[var(--node-bg)] text-foreground shadow-[var(--node-shadow)] transition-[border-color,box-shadow] duration-150 ease-[var(--ease)] duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
         className,
       )}
       {...props}

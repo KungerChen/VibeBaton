@@ -208,7 +208,7 @@ describe('GuidedDriverRow', () => {
       message_en: 'Started `dsh`. Finish signing in to DSH in the new window, then rescan.', message_zh: 'zh',
     };
     const html = renderRow({ entry: entry('installed_unauthenticated'), login });
-    expect(html).toContain('Sign In');
+    expect(html).toContain('Sign in');
     expect(html).toContain('https://www.npmjs.com/package/@deepseek-ai/dsh');
     expect(html).toContain('in the new window');
   });

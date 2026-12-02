@@ -145,7 +145,7 @@ export function PlaybackBar({
               title={messages.playback.scenarioDescriptions[value]}
               onClick={() => onScenarioChange(value)}
               className={cn(
-                'rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed',
+                'rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors duration-150 ease-[var(--ease)] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed',
                 isActive
                   ? 'bg-[var(--selected-bg)] font-semibold text-[var(--selected-fg)] shadow-xs'
                   : 'text-muted-foreground hover:text-text-strong',
@@ -165,7 +165,7 @@ export function PlaybackBar({
               title={isCustomCaseActive ? replayCaseLabel : messages.playback.replayTitle}
               onClick={handleReplayToggle}
               className={cn(
-                'inline-flex max-w-64 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-all cursor-pointer',
+                'inline-flex max-w-64 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors duration-150 ease-[var(--ease)] cursor-pointer',
                 replayActive
                   ? 'bg-[var(--selected-bg)] text-[var(--selected-fg)] shadow-xs'
                   : 'text-[var(--selected-fg)] hover:bg-[var(--selected-bg)]/60',

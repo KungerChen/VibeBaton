@@ -7,7 +7,7 @@
 .guided-setup__card {
   display: flex;
   flex-direction: column;
-  gap: 0.6rem;
+  gap: 0.5rem;
   padding: 1rem;
   border: 1px solid var(--border);
   border-radius: 0.75rem;
@@ -47,19 +47,10 @@
 }
 
 .guided-setup__count {
-  padding: 0.1rem 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  font-size: var(--fs-badge);
-  font-weight: var(--fw-strong);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
   font-variant-numeric: tabular-nums;
   color: var(--muted-foreground);
-}
-
-.guided-setup__count[data-ready='true'] {
-  border-color: var(--border-strong);
-  background: var(--card);
-  color: var(--text-strong);
 }
 
 .guided-setup__filters,
@@ -67,13 +58,13 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.45rem;
+  gap: 0.5rem;
 }
 
 .guided-setup__chip {
-  padding: 0.28rem 0.65rem;
-  border: 1px solid var(--border);
-  border-radius: 999px;
+  padding: 4px 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   background: transparent;
   color: var(--muted-foreground);
   font: inherit;
@@ -82,17 +73,14 @@
 }
 
 .guided-setup__chip[aria-pressed='true'] {
-  border-color: var(--selected-border);
   background: var(--selected-bg);
   color: var(--selected-fg);
   font-weight: var(--fw-strong);
 }
 
 .guided-setup__version {
-  padding: 0.05rem 0.45rem;
-  border-radius: 0.375rem;
-  background: var(--muted);
   color: var(--muted-foreground);
+  font-family: var(--font-mono);
   font-size: var(--fs-meta);
   font-variant-numeric: tabular-nums;
 }
@@ -105,9 +93,6 @@
 
 .guided-setup__binary {
   align-self: flex-start;
-  padding: 0.12rem 0.45rem;
-  border-radius: 0.35rem;
-  background: var(--muted);
   color: var(--muted-foreground);
   font-family: var(--font-mono);
   font-size: var(--fs-meta);
@@ -122,7 +107,7 @@
 .guided-setup__input {
   flex: 1;
   min-width: 0;
-  padding: 0.4rem 0.6rem;
+  padding: 0.375rem 0.5rem;
   border: 1px solid var(--border);
   border-radius: 0.5rem;
   background: transparent;
@@ -131,7 +116,7 @@
 }
 
 .guided-setup__button {
-  padding: 0.4rem 0.8rem;
+  padding: 0.375rem 0.75rem;
   border: 1px solid var(--border);
   border-radius: 0.5rem;
   background: var(--secondary);
@@ -191,7 +176,8 @@
 .guided-setup__drivers {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 0;
+  border-top: 1px solid var(--border);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -200,10 +186,9 @@
 .guided-setup__driver {
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
-  padding: 0.6rem 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
+  gap: 6px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
 }
 
 .guided-setup__driver-head,
@@ -220,30 +205,29 @@
 
 .guided-setup__tier,
 .guided-setup__pill {
-  padding: 0.05rem 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
   font-size: var(--fs-meta);
-  font-weight: var(--fw-strong);
+  font-weight: var(--fw-medium);
 }
 
-.guided-setup__tier[data-tier='official'] {
-  border-color: var(--border-strong);
-  background: var(--secondary);
-  color: var(--text-strong);
+.guided-setup__pill::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  content: '';
 }
 
 .guided-setup__pill[data-status='ready'] {
-  border-color: var(--border-strong);
-  background: var(--card);
   color: var(--text-strong);
 }
 
 .guided-setup__driver .guided-setup__pill[data-status='installed_unauthenticated'],
 .guided-setup__driver .guided-setup__pill[data-status='missing'],
 .guided-setup__driver .guided-setup__pill[data-status='prereq_missing'] {
-  border-color: var(--status-waiting-border);
-  background: var(--status-waiting-soft);
   color: var(--status-waiting);
 }
 
@@ -259,7 +243,7 @@
 
 .guided-setup__progress-wrap {
   display: grid;
-  gap: 0.3rem;
+  gap: 0.25rem;
 }
 
 .guided-setup__progress {
@@ -307,7 +291,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  padding: 0.5rem 0.7rem;
+  padding: 0.5rem 0.75rem;
   border: 1px solid var(--border-strong);
   border-radius: 0.5rem;
   background: var(--secondary);
@@ -318,7 +302,7 @@
 .guided-setup__api-list {
   display: flex;
   flex-direction: column;
-  gap: 0.55rem;
+  gap: 0.5rem;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -327,8 +311,8 @@
 .guided-setup__api-row {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
-  padding: 0.65rem 0.75rem;
+  gap: 0.375rem;
+  padding: 0.75rem 0.75rem;
   border: 1px solid var(--border);
   border-radius: 0.5rem;
   background: var(--muted);

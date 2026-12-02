@@ -23,7 +23,7 @@ test('reads every card title and description from the transfer copy', () => {
   ]);
 });
 
-test('keeps the English Save, Import & Share copy ASCII and names both file formats', () => {
+test('keeps the English Save, import & share copy ASCII and names both file formats', () => {
   const { sectionTitle, sectionSubtitle } = MESSAGES.en.transfer;
   const copy = [
     sectionTitle,

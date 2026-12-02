@@ -256,7 +256,7 @@ export function RightInspector({
                   event.currentTarget.ownerDocument.getElementById(`${id}-${nextTab}-tab`)?.focus();
                 }}
                 className={cn(
-                  'rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  'rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors duration-150 ease-[var(--ease)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                   isSelected
                     ? 'bg-[var(--selected-bg)] text-[var(--selected-fg)] shadow-xs'
                     : 'text-muted-foreground hover:text-text-strong',
@@ -334,7 +334,7 @@ export function RightInspector({
                       aria-current={active ? 'step' : undefined}
                       onClick={() => onJumpToStep(index + 1)}
                       className={cn(
-                        'right-inspector__trace-row w-full rounded-xl border p-2.5 text-start text-xs transition-all cursor-pointer',
+                        'right-inspector__trace-row w-full rounded-xl border p-2.5 text-start text-xs transition-colors duration-150 ease-[var(--ease)] cursor-pointer',
                         active
                           ? 'border-primary/50 bg-[var(--accent-soft)] ring-1 ring-primary/25'
                           : 'border-border bg-muted/35 hover:border-border-strong hover:bg-muted/70',

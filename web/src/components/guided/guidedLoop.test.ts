@@ -436,9 +436,9 @@ describe('mounted four-stage loop', () => {
     server.runs.set('run-1', snap({ id: 'run-1', status: 'FAILED', parent_run_id: null,
       base_ref: 'main', start_sha: shaA, result_sha: shaB }));
     await mount();
-    await click(button('Stop & Replan'));
-    const confirm = findNode(container, (_node, props) => props.role === 'group' && props['aria-label'] === 'Stop & Replan');
-    assert(confirm); const confirmButton = findNode(confirm, (node) => node.nodeName === 'BUTTON' && node.textContent === 'Stop & Replan');
+    await click(button('Stop & replan'));
+    const confirm = findNode(container, (_node, props) => props.role === 'group' && props['aria-label'] === 'Stop & replan');
+    assert(confirm); const confirmButton = findNode(confirm, (node) => node.nodeName === 'BUTTON' && node.textContent === 'Stop & replan');
     assert(confirmButton); await click(confirmButton);
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('brainstorm');
     expect(container.textContent).toContain('failed check');
@@ -465,10 +465,10 @@ describe('mounted four-stage loop', () => {
     server.runs.set('run-1', snap({ id: 'run-1', status: 'READY_FOR_FINAL_GATE', parent_run_id: null,
       base_ref: 'main', start_sha: shaA, result_sha: shaB }));
     await mount();
-    await click(button('Request Changes'));
+    await click(button('Request changes'));
     const note = byClass('guided-sign-off__note');
     await act(async () => { (propsOf(note).onChange as (event: unknown) => void)({ currentTarget: { value: 'Add coverage' } }); });
-    await click(button('Request Changes'));
+    await click(button('Request changes'));
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('brainstorm');
     expect(server.calls.stopAndReplan).toHaveBeenCalledOnce();
     await unmount();
@@ -494,10 +494,10 @@ describe('mounted four-stage loop', () => {
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('signoff');
     await unmount(); await mount();
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('signoff');
-    await click(button('Stop & Replan'));
-    const group = findNode(container, (_node, props) => props.role === 'group' && props['aria-label'] === 'Stop & Replan');
+    await click(button('Stop & replan'));
+    const group = findNode(container, (_node, props) => props.role === 'group' && props['aria-label'] === 'Stop & replan');
     assert(group);
-    const confirm = findNode(group, (node) => node.nodeName === 'BUTTON' && node.textContent === 'Stop & Replan');
+    const confirm = findNode(group, (node) => node.nodeName === 'BUTTON' && node.textContent === 'Stop & replan');
     assert(confirm); await click(confirm);
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('brainstorm');
   });
@@ -508,7 +508,7 @@ describe('mounted four-stage loop', () => {
     server.runs.set('run-1', snap({ id: 'run-1', status: 'READY_FOR_FINAL_GATE', parent_run_id: null,
       base_ref: 'main', start_sha: shaA, result_sha: shaB }));
     await mount();
-    await click(button('Approve & Merge'));
+    await click(button('Approve & merge'));
     expect(server.calls.finalizeRun).toHaveBeenCalledOnce();
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('signoff');
     await unmount(); await mount();
@@ -531,7 +531,7 @@ describe('mounted four-stage loop', () => {
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('brainstorm');
   });
 
-  test('Workspace & Tools opens from the readiness capsule without leaving Blueprint, also after a refresh', async () => {
+  test('Workspace & tools opens from the readiness capsule without leaving Blueprint, also after a refresh', async () => {
     server = fakeServer(blueprintSession()); await mount();
     expect(propsOf(byClass('guided-workbench__setup')).hidden).toBe(true);
     await click(byClass('readiness-capsule__pill'));

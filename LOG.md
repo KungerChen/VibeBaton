@@ -2005,3 +2005,25 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **随提交收录** [第二轮本地服务实测](#20261201-studio-ux-round2-7860-verification)来自主工作树两份日志的 CRLF 追加内容。第三轮功能和窄屏验收分别见[版式与双语施工记录](#20261201-090742-signoff-layout-bilingual)和[首条记录实测](#20261201-091759-signoff-mobile-first-item)。
 - **发布与部署顺序** 本条日志先随功能分支提交。解除临时工作树的依赖联接并移除工作树，核对主树共享 Vitest 后，快进两条分支，推送分支及回退标签。在 `D:\Projects\VibeBaton` 重建 `web/dist` 并刷新 `.bootstrap-runner`，核对旧监听进程、释放端口，以隐藏窗口启动新服务。
 - **验收与交接** 推送后核对引用与标签，重启后核对监听进程、首页、角色配置接口、生产 JS/CSS 的响应、文件字节与双语文案，并复核四处受保护路径指纹和 Git 状态。签入本条时部署待执行。部署后的实测结果归档于本机 `C:\Users\A\.gemini\antigravity\brain\54a37c3b-688b-4fec-b55e-f4b8c0b2c17f\scratch\20261201-signoff-layout-bilingual-delivery.json`，界面体验待用户验收。
+
+
+<a id="20261202-unslop-studio-pass"></a>
+### [20261202-unslop-studio-pass] 按 Unslop 九遍规则去除 Studio 的“AI 味”
+
+- **目的与范围** 2026-12-02。用户要求用 heydamir/unslop（CC BY 4.0）技能处理 Studio 界面“AI 味太重”的问题，选择九遍全做。为避开主工作树上 81 个未提交文件，在独立 worktree `D:\Projects\VibeBaton-unslop`（分支 `unslop`，基于 `b22eee5`）施工，`node_modules` 以联接指向主树。未安装插件，直接按其规则文件执行。不改功能、不改内容顺序、不编造数据。
+- **方向** 产品：本地多模型接力编程调度台。气质：克制、工单感、可追溯。世界：调度室、交接单、终端。重点：运行画布与终审区。签名：唯一强调色铜色“接力棒”，用于 logo、节点左侧条、溯源线当前段、蓝图已明确条目。
+- **颜色、字体与 logo** `index.css` 把偏蓝的 slate 灰阶换成中性偏暖的石墨灰阶，两套主题同步；边框改为 8–9% 发丝线，暗色深度靠表面层级。状态色降低饱和度。`--decor-tier` 由紫色改为铜色。字体由未加载的 Inter 改为系统字体栈（Segoe UI Variable / 苹方 / 微软雅黑）。新增 `--ease`、`--dur-press`、`--dur-menu` 令牌。`BrandMark.tsx`、`favicon.svg` 去掉蓝紫渐变，改为扁平墨色方块加铜色接力棒；`icon-*.png` 由无头 Chrome 从 SVG 重新渲染，`favicon.ico` 内嵌 PNG 重建，`manifest.webmanifest` 主题色同步。
+- **文案** `messages.ts` 中 165 个英文首字母大写标签改为句首大写，保留产品名、功能名（Workflow Lab、Term Lens、Recipe Plaza、Battle Report）、阶段名（Blueprint、Build、Sign-Off）、缩写与按键名。去掉拟人化的 AI partner / AI team（改为 architect model、models、lineup、run），中英同步。删去“零门槛、超低成本！”“一键”等宣传语；入门预设描述在 `presets/starter_2tier.baton.json`、`web/src/data/presets/starter_2tier.ts`、`i18n/presets.ts` 三处同步改写。“Lineage time machine / 谱系时间机器”改为“Revision history / 修订历史”，`docs/TUTORIAL.md` 同步。15 个测试文件中写死的旧文案按 diff 自动生成的对照表更新。
+- **图标、动效、间距** 节点并行徽标去掉 ⚡。去掉节点呼吸光晕、徽标闪烁、计时脉冲、重试脉冲四个循环动画，改为静态描边（重试为虚线）；保留表示真正运行中的小圆点与加载转圈。`transition-all` 全部改为只过渡颜色或边框/阴影；去掉连接点悬停放大 1.25 倍和侧栏卡片悬停上浮。CSS 中 padding/margin/gap 的 368 处 rem 值吸附到 4px 网格（8px 以下为 2px 步长）。
+- **布局与细节** 左侧阶段标题从 `--fs-stage` 降为 `--fs-title`。顶栏的命令面板、Term Lens、设置按钮由描边改为 ghost。蓝图的架构模型栏去掉外框，清单改为细线分隔的行。签收页结果分组去掉第三层框，改为细线分栏；KPI 由三张等宽卡片改为一条带分隔线的横条，数字左对齐；溯源摘要改为接力线样式。
+- **放弃的方案** 未重命名 Battle Report 等功能名（属于产品定义）。未打包网页字体（会新增依赖和离线资源）。未改设置页 Providers 的徽章胶囊和卡中卡、修订历史的可点选盒子、示例卡片等宽排列，留待下一轮。
+- **验证** Vitest 105 文件 1346 项全部通过；生产构建成功。以演示仓库副本在 7891 端口起独立服务，用无头 Chrome 截取 Blueprint、Sign-Off、Workflow Lab、设置偏好、Providers 共 12 张改动前后对比图（明暗两套主题），存于会话临时目录。Python 全量与类型检查结果见同轮汇报。未提交、未合并、未推送，状态为已自测，待用户验收。
+
+
+<a id="20261202-unslop-studio-pass-2"></a>
+### [20261202-unslop-studio-pass-2] Unslop 第二轮：补齐 Providers、修订历史、示例按钮与图标尺寸
+
+- **目的** 用户要求把[第一轮](#20261202-unslop-studio-pass)留下的几处也改掉。仍在 worktree `unslop` 上，未提交。
+- **修改** `GuidedSetupStep.css`：工具列表改为细线分隔的行；Official/Community 与就绪状态由胶囊改为安静文字，状态前加 6px 圆点（就绪为正文强色，待处理为等待色）；版本号与路径去底色、用等宽；“5/9 ready”计数去胶囊；筛选按钮改为 8px 圆角、选中仅换表面色。`SettingsCentre.css`：设置面板内的分区卡片去框，消除卡套卡。`LineageTimeMachine.css`：修订历史可选项改为接力线上的站点（顶部 2px 线，选中为铜色加表面色），保留按钮语义与键盘焦点环。`GuidedBrainstormStep.css`：示例由等宽网格卡片改为按内容宽度换行的按钮。另把同一行内写法的 15 处 padding/margin/gap 补吸附到 4px 网格。
+- **图标尺寸** 上一轮重建的 `favicon.ico` 只含 4 个尺寸，导致 `test_desktop_app…test_multi_resolution_icons_and_manifest_exist` 与 `test_web_fullstack…test_serves_multi_resolution_favicon` 失败。改为由 SVG 渲染 16/24/32/40/48/64/128/256 八个 PNG 帧重建，两项单测通过。
+- **验证** Vitest 105 文件 1346 项通过；`tsc --noEmit` 通过；生产构建通过。Python 全量（修图标前）1273 项，仅上述 2 项失败、8 项跳过；首次全量另有 2 个 error，重跑消失，属已知偶发项。Providers、签收、蓝图明暗两套主题截图已对比。未提交、未合并、未推送，状态为已自测，待用户验收。

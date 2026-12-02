@@ -16,7 +16,7 @@
 .guided-brainstorm__card {
   display: flex;
   flex-direction: column;
-  gap: 0.6rem;
+  gap: 0.5rem;
   box-sizing: border-box;
   padding: 1rem;
   border: 1px solid var(--border);
@@ -34,16 +34,17 @@
 }
 
 .guided-brainstorm__scenarios {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
-  gap: 0.5rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .guided-brainstorm__scenario {
-  padding: 0.6rem 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 0.6rem;
-  background: var(--muted);
+  padding: 6px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: transparent;
+  transition: background-color var(--dur-press) var(--ease), border-color var(--dur-press) var(--ease);
   color: inherit;
   font: inherit;
   text-align: left;
@@ -96,12 +97,12 @@
   display: block;
   font-size: var(--fs-meta);
   opacity: .75;
-  margin-bottom: .3rem;
+  margin-bottom: 0.25rem;
   overflow-wrap: anywhere;
 }
 
 .guided-brainstorm__turn--assistant .markdown-view {
-  gap: 0.45rem;
+  gap: 0.5rem;
   font-size: inherit;
   line-height: 1.55;
 }
@@ -117,7 +118,7 @@
 .guided-brainstorm__turn--assistant .markdown-view p,
 .guided-brainstorm__turn--assistant .markdown-view ul,
 .guided-brainstorm__turn--assistant .markdown-view ol {
-  margin: 0.45rem 0;
+  margin: 0.5rem 0;
 }
 
 .guided-brainstorm__turn--assistant .markdown-view ul,
@@ -151,7 +152,7 @@
 .guided-brainstorm__input {
   flex: 1;
   box-sizing: border-box;
-  padding: 0.5rem 0.65rem;
+  padding: 0.5rem 0.75rem;
   border: 1px solid var(--input);
   border-radius: 0.5rem;
   background: var(--card);
@@ -166,7 +167,7 @@
 .guided-brainstorm__entry-switch,
 .guided-brainstorm__retry,
 .guided-brainstorm__restart {
-  padding: 0.5rem 0.9rem;
+  padding: 0.5rem 1rem;
   border: 1px solid transparent;
   border-radius: 0.5rem;
   font: inherit;
@@ -266,7 +267,7 @@
 
 .guided-brainstorm__offline {
   margin: 0;
-  padding: 0.45rem 0.65rem;
+  padding: 0.5rem 0.75rem;
   border: 1px solid var(--border-strong);
   border-radius: 0.5rem;
   background: var(--secondary);
@@ -326,7 +327,7 @@
 .guided-brainstorm__switch {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.375rem;
   cursor: pointer;
 }
 
@@ -339,7 +340,7 @@
 
 .guided-brainstorm__restart {
   margin-left: auto;
-  padding: 0.3rem 0.7rem;
+  padding: 0.25rem 0.75rem;
   font-size: var(--fs-body);
 }
 
@@ -356,7 +357,7 @@
 .guided-brainstorm__examples {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: 0.375rem;
 }
 
 .guided-brainstorm__more summary {
@@ -376,11 +377,11 @@
 .guided-brainstorm__options {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.4rem;
+  gap: 0.375rem;
 }
 
 .guided-brainstorm__option {
-  padding: 0.4rem 0.75rem;
+  padding: 0.375rem 0.75rem;
   border: 1px solid var(--primary);
   border-radius: 999px;
   background: var(--card);
@@ -411,7 +412,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.5rem 0.65rem;
+  padding: 0.5rem 0.75rem;
   border: 1px solid var(--status-failed-border);
   border-radius: 0.5rem;
   background: var(--status-failed-soft);
@@ -441,7 +442,8 @@
 .guided-brainstorm__checklist {
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
+  gap: 0;
+  border-top: 1px solid var(--border);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -449,27 +451,23 @@
 
 .guided-brainstorm__item {
   position: relative;
-  padding: 0.5rem 0.65rem 0.5rem 0.8rem;
-  border: 1px solid var(--border);
-  border-left-width: 4px;
-  border-radius: 0.5rem;
-  transition: border-color 0.3s ease, background-color 0.3s ease;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-left: 2px solid transparent;
+  transition: border-color 300ms var(--ease), background-color 300ms var(--ease);
 }
 
 .guided-brainstorm__item--clear {
-  border-left-color: var(--border-strong);
-  background: var(--secondary);
+  border-left-color: var(--decor-tier);
 }
 
 .guided-brainstorm__item--assumed {
   border-left-color: var(--border-strong);
   border-left-style: dashed;
-  background: var(--secondary);
 }
 
 .guided-brainstorm__item--open {
-  border-style: dashed;
-  border-left-style: solid;
   color: var(--muted-foreground);
 }
 
@@ -519,7 +517,7 @@
 }
 
 .guided-brainstorm__assumptions {
-  padding: 0.5rem 0.65rem;
+  padding: 0.5rem 0.75rem;
   border: 1px solid var(--border-strong);
   border-radius: 0.5rem;
   background: var(--secondary);
@@ -534,7 +532,7 @@
 
 .guided-brainstorm__assumptions ul {
   margin-top: 0.25rem;
-  padding-left: 1.1rem;
+  padding-left: 1rem;
 }
 
 @media (prefers-reduced-motion: reduce) {

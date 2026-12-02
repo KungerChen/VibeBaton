@@ -64,11 +64,11 @@ describe('i18n guarantees', () => {
 
   test('pricing messages use the Studio titles, sync actions, and source labels', () => {
     expect(MESSAGES.en.pricing).toMatchObject({
-      title: 'API Pricing',
-      syncButton: 'Sync Official Prices',
+      title: 'API pricing',
+      syncButton: 'Sync official prices',
       unit: 'USD / 1M tokens',
       sourceCustom: 'Custom',
-      sourceOfficialCache: 'Official Cache',
+      sourceOfficialCache: 'Official cache',
       sourceBuiltin: 'Built-in',
     });
     expect(MESSAGES.zh.pricing).toMatchObject({

@@ -7,7 +7,7 @@
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 0.85rem;
+  gap: 0.75rem;
   width: 100%;
 }
 
@@ -39,8 +39,8 @@
 
 .quick-start__tutorial-card {
   display: grid;
-  gap: 0.45rem;
-  padding: 0.9rem 1rem;
+  gap: 0.5rem;
+  padding: 1rem 1rem;
   border: 1px solid var(--border);
   border-radius: 0.85rem;
   background: color-mix(in srgb, var(--muted) 42%, transparent);
@@ -48,9 +48,9 @@
 
 .quick-start__tutorial-points {
   display: grid;
-  gap: 0.35rem;
+  gap: 0.375rem;
   margin: 0;
-  padding-inline-start: 1.15rem;
+  padding-inline-start: 1.25rem;
   font-size: var(--fs-body);
   line-height: 1.55;
   color: var(--foreground);

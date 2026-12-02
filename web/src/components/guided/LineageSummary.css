@@ -1,13 +1,13 @@
 .guided-lineage-summary {
   display: grid;
-  gap: 0.55rem;
+  gap: 0.5rem;
   min-width: 0;
 }
 
 .guided-lineage-summary__chain {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-  gap: 0.75rem;
+  gap: 16px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -19,12 +19,9 @@
   align-content: center;
   align-items: baseline;
   gap: 0.25rem 0.5rem;
-  min-height: 6.25rem;
   min-width: 0;
-  padding: 0.625rem 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  background: var(--muted);
+  padding: 12px 0 0;
+  border-top: 2px solid var(--border-strong);
 }
 
 .guided-lineage-summary__node > :first-child,
@@ -52,7 +49,7 @@
 }
 
 .guided-lineage-summary__node[data-node='current'] {
-  border-color: var(--border-strong);
+  border-top-color: var(--decor-tier);
 }
 
 .guided-lineage-summary__label {
@@ -177,8 +174,8 @@
 }
 
 @media (max-width: 30rem) {
-  .guided-sign-off__hero .guided-lineage-summary__chain { gap: 0.35rem; }
-  .guided-sign-off__hero .guided-lineage-summary__node { padding: 0.4rem 0.55rem; }
+  .guided-sign-off__hero .guided-lineage-summary__chain { gap: 0.375rem; }
+  .guided-sign-off__hero .guided-lineage-summary__node { padding: 0.375rem 0.5rem; }
 
   .guided-sign-off__hero [data-node='current'] {
     grid-template-columns: auto minmax(0, 1fr) auto;

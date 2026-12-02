@@ -1199,7 +1199,7 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
     }
   });
 
-  test('human pause (limit_pause: null) preserves existing paused banner and Resume Run label without calling getRolesConfig', async () => {
+  test('human pause (limit_pause: null) preserves existing paused banner and Resume run label without calling getRolesConfig', async () => {
     for (const locale of ['en', 'zh'] as const) {
       const snap = makePausedSnapshot('r1', null, null);
       const wb = await mountWorkbenchView({

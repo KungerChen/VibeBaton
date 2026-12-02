@@ -25,7 +25,7 @@ describe('RightInspector guidance and auto-tab switching', () => {
     }));
 
     expect(markup).toContain(MESSAGES.en.inspector.emptyHint);
-    expect(markup).toContain('Open Trace &amp; Live Run');
+    expect(markup).toContain('Open trace &amp; live run');
     expect(markup).not.toContain(MESSAGES.en.inspector.startRealRun);
   });
 
@@ -108,7 +108,7 @@ describe('RightInspector guidance and auto-tab switching', () => {
       await act(async () => listeners.get('click')?.({ type: 'click', target: traceTab!, button: 0 }));
       expect(String(traceTab!.attrs.get('aria-selected'))).toBe('true');
 
-      // Selecting a node (e.g. Quick Start Step 3) must auto-switch back to Inspector.
+      // Selecting a node (e.g. Quick start Step 3) must auto-switch back to Inspector.
       await act(async () => {
         root.render(createElement(I18nProvider, {
           children: createElement(RightInspector, { ...baseProps, selectedNodeId: starter_2tier.nodes[0].id }),

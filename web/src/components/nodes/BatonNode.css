@@ -55,21 +55,6 @@
   color: var(--status-failed);
 }
 
-.baton-node__badge--active {
-  animation: baton-badge-blink 1.15s ease-in-out infinite;
-}
-
-@keyframes baton-badge-blink {
-  0%,
-  100% {
-    opacity: 1;
-  }
-
-  50% {
-    opacity: 0.6;
-  }
-}
-
 .baton-node-timing {
   display: inline-flex;
   align-items: center;
@@ -90,18 +75,6 @@
   border-color: var(--status-progress-border);
   background: var(--status-progress-soft);
   color: var(--status-progress);
-  animation: baton-node-timing-pulse 1.2s ease-in-out infinite;
-}
-
-@keyframes baton-node-timing-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-
-  50% {
-    opacity: 0.8;
-  }
 }
 
 .baton-node__port-tag {
@@ -124,11 +97,11 @@
   border: 2px solid var(--node-bg);
   border-radius: 999px;
   box-shadow: 0 0 0 1px var(--border-strong);
-  transition: transform 0.15s ease;
+  transition: background-color var(--dur-press) var(--ease);
 }
 
 .react-flow__handle.baton-node__handle:hover {
-  transform: scale(1.25);
+  background: var(--text-strong);
 }
 
 .baton-node--idle:hover {
@@ -137,22 +110,7 @@
 
 .baton-node--active {
   border-color: var(--status-progress);
-  animation: baton-node-active-pulse 1.5s ease-in-out infinite;
-}
-
-@keyframes baton-node-active-pulse {
-  0%,
-  100% {
-    box-shadow:
-      0 0 0 1px color-mix(in srgb, var(--status-progress) 30%, transparent),
-      0 0 14px color-mix(in srgb, var(--status-progress) 22%, transparent);
-  }
-
-  50% {
-    box-shadow:
-      0 0 0 2.5px color-mix(in srgb, var(--status-progress) 50%, transparent),
-      0 0 24px color-mix(in srgb, var(--status-progress) 36%, transparent);
-  }
+  box-shadow: 0 0 0 1px var(--status-progress), var(--node-shadow);
 }
 
 .baton-node--passed {
@@ -161,22 +119,7 @@
 
 .baton-node--retrying {
   border-color: var(--status-progress);
-  animation: baton-node-retry-pulse 2.2s ease-in-out infinite;
-}
-
-@keyframes baton-node-retry-pulse {
-  0%,
-  100% {
-    box-shadow:
-      0 0 0 1px color-mix(in srgb, var(--status-progress) 20%, transparent),
-      var(--node-shadow);
-  }
-
-  50% {
-    box-shadow:
-      0 0 0 2px color-mix(in srgb, var(--status-progress) 35%, transparent),
-      0 0 16px color-mix(in srgb, var(--status-progress) 22%, transparent);
-  }
+  border-style: dashed;
 }
 
 .baton-node--escalated {

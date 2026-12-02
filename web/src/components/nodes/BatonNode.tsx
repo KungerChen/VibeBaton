@@ -187,7 +187,7 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
               )}
               {parallelCount !== undefined && (
                 <NodeStatusBadge variant="secondary" title={messages.nodeCard.parallelWorkersTitle}>
-                  ⚡ ×{parallelCount}
+                  ×{parallelCount}
                 </NodeStatusBadge>
               )}
               {maxLoops !== undefined && (

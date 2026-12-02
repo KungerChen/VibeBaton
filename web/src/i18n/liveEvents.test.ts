@@ -121,24 +121,24 @@ describe('liveEvents i18n', () => {
   test.each([
     {
       kind: 'merge_conflict_detected',
-      enLabel: 'Merge Conflict Detected',
+      enLabel: 'Merge conflict detected',
       zhLabel: '检测到合并冲突',
-      enSummary: 'Merge Conflict Detected · 2 conflicted files · task/merge-work → dev',
+      enSummary: 'Merge conflict detected · 2 conflicted files · task/merge-work → dev',
       zhSummary: '检测到合并冲突 · 2 个冲突文件 · task/merge-work → dev',
     },
     {
       kind: 'merge_conflict_resolved',
-      enLabel: 'Merge Conflict Resolved',
+      enLabel: 'Merge conflict resolved',
       zhLabel: '合并冲突已解决',
-      enSummary: 'Merge Conflict Resolved · 2 conflicted files · task/merge-work → dev',
+      enSummary: 'Merge conflict resolved · 2 conflicted files · task/merge-work → dev',
       zhSummary: '合并冲突已解决 · 2 个冲突文件 · task/merge-work → dev',
     },
     {
       kind: 'merge_conflict_failed',
       reason: 'resolution attempts exhausted',
-      enLabel: 'Merge Conflict Resolution Failed',
+      enLabel: 'Merge conflict resolution failed',
       zhLabel: '合并冲突解决失败',
-      enSummary: 'Merge Conflict Resolution Failed · 2 conflicted files · task/merge-work → dev · resolution attempts exhausted',
+      enSummary: 'Merge conflict resolution failed · 2 conflicted files · task/merge-work → dev · resolution attempts exhausted',
       zhSummary: '合并冲突解决失败 · 2 个冲突文件 · task/merge-work → dev · 已达冲突解决尝试上限',
     },
   ])('localizes $kind with the file count and branch names', ({ kind, reason, enLabel, zhLabel, enSummary, zhSummary }) => {
@@ -160,7 +160,7 @@ describe('liveEvents i18n', () => {
     const payloadJson = JSON.stringify({ conflicted_files: ['src/graph.ts'], reason: 'gate rejected resolution' });
 
     expect(formatLiveEventMessage('merge_conflict_failed', rawMessage, 'en', payloadJson)).toEqual({
-      summary: 'Merge Conflict Resolution Failed · 1 conflicted file · gate rejected resolution',
+      summary: 'Merge conflict resolution failed · 1 conflicted file · gate rejected resolution',
       rawDetail: rawMessage,
     });
     expect(formatLiveEventMessage('merge_conflict_failed', rawMessage, 'zh', payloadJson)).toEqual({
@@ -171,7 +171,7 @@ describe('liveEvents i18n', () => {
 
   test('uses the localized conflict label for missing or malformed payloads', () => {
     expect(formatLiveEventMessage('merge_conflict_detected', '', 'en')).toEqual({
-      summary: 'Merge Conflict Detected',
+      summary: 'Merge conflict detected',
     });
     expect(formatLiveEventMessage('merge_conflict_detected', 'Merge conflict in task/merge-work', 'zh', '{')).toEqual({
       summary: '检测到合并冲突',
@@ -187,7 +187,7 @@ describe('human_attention_required', () => {
     const payload = { category: 'waiting_human', title: 'Resolve the merge blocker' };
     const detail = 'Task M1-T1 exhausted its merge attempts.';
 
-    expect(translateEventKind(kind, 'en')).toBe('Human Attention Required');
+    expect(translateEventKind(kind, 'en')).toBe('Human attention required');
     expect(translateEventKind(kind, 'zh')).toBe('需要人工处理');
     expect(formatLiveEventMessage(kind, detail, 'en', payload)).toEqual({
       summary: 'Human decision · Resolve the merge blocker',
@@ -213,7 +213,7 @@ describe('human_attention_required', () => {
 
   test.each([undefined, '{', { category: 'constructor' }])('uses a generic label for unusable payload %j', (payload) => {
     const detail = 'Review the latest run events.';
-    expect(formatLiveEventMessage(kind, '', 'en', payload)).toEqual({ summary: 'Human Attention Required' });
+    expect(formatLiveEventMessage(kind, '', 'en', payload)).toEqual({ summary: 'Human attention required' });
     expect(formatLiveEventMessage(kind, detail, 'zh', payload)).toEqual({
       summary: '需要人工处理',
       rawDetail: detail,

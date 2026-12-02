@@ -108,7 +108,7 @@ export function QuickStartModal({
         >
           <button
             className={cn(
-              'rounded-lg px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer',
+              'rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors duration-150 ease-[var(--ease)] cursor-pointer',
               tab === 'quickstart'
                 ? 'bg-[var(--selected-bg)] text-[var(--selected-fg)] shadow-xs'
                 : 'text-muted-foreground hover:text-text-strong',
@@ -122,7 +122,7 @@ export function QuickStartModal({
           </button>
           <button
             className={cn(
-              'rounded-lg px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer',
+              'rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors duration-150 ease-[var(--ease)] cursor-pointer',
               tab === 'legend'
                 ? 'bg-[var(--selected-bg)] text-[var(--selected-fg)] shadow-xs'
                 : 'text-muted-foreground hover:text-text-strong',
@@ -136,7 +136,7 @@ export function QuickStartModal({
           </button>
           <button
             className={cn(
-              'rounded-lg px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer',
+              'rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors duration-150 ease-[var(--ease)] cursor-pointer',
               tab === 'tutorial'
                 ? 'bg-[var(--selected-bg)] text-[var(--selected-fg)] shadow-xs'
                 : 'text-muted-foreground hover:text-text-strong',
@@ -157,7 +157,7 @@ export function QuickStartModal({
               return (
                 <button
                   key={id}
-                  className="quick-start__step rounded-xl border border-border bg-muted/40 p-3.5 text-start transition-all hover:border-primary/45 hover:bg-muted/80 hover:shadow-xs cursor-pointer"
+                  className="quick-start__step rounded-xl border border-border bg-muted/40 p-3.5 text-start transition-colors duration-150 ease-[var(--ease)] hover:border-primary/45 hover:bg-muted/80 hover:shadow-xs cursor-pointer"
                   type="button"
                   onClick={onRun}
                 >

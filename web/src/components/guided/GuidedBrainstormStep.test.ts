@@ -1042,7 +1042,7 @@ describe('paste RFC fast lane', () => {
   const readinessCopy = MESSAGES.en.guided.m3.readiness;
   const smallTeam = { roles: LINEUP.roles, model_overrides: {}, size: 'small' as const };
 
-  test('a blocked workspace keeps the start disabled and links its reason to Workspace & Tools', async () => {
+  test('a blocked workspace keeps the start disabled and links its reason to Workspace & tools', async () => {
     const onOpenSetup = vi.fn();
     const lane = await mount(blankSession(), { launchBlock: readinessCopy.noGit, onOpenSetup });
     await lane.type(RFC);
@@ -1123,7 +1123,7 @@ describe('paste RFC fast lane', () => {
  * The exact requested command failed at startup with EPERM writing the shared
  * node_modules/.vite-temp junction. Browser automation required an unavailable
  * approval; real-browser and user acceptance remain unverified.
- * Stop & Replan preserves the revision but its launch is disabled: startRun
+ * Stop & replan preserves the revision but its launch is disabled: startRun
  * cannot attach a parent. Sign-Off currently creates a child directly without
  * entering Blueprint. Both require parent/backend work outside this whitelist.
  * Status: partially self-tested; integration blocked, pending user acceptance.

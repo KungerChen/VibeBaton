@@ -8,7 +8,7 @@ import { GuidedWorkbench } from './GuidedWorkbench';
 
 vi.mock('../CanvasWorkspace', () => ({ CanvasWorkspace: () => createElement('div', { 'data-testid': 'live-canvas' }) }));
 
-// The real workbench with the real Workspace & Tools wizard; only the server and the graph renderer are fakes.
+// The real workbench with the real Workspace & tools wizard; only the server and the graph renderer are fakes.
 class TestNode {
   childNodes: TestNode[] = [];
   parentNode: TestNode | null = null;
@@ -121,7 +121,7 @@ function fakeServer(initial: GuidedSession, options: { workspace?: WorkspaceInfo
   return { client: client as unknown as BatonApiClient, calls: client, saved: () => structuredClone(saved) };
 }
 
-describe('the workbench with its real Workspace & Tools wizard', () => {
+describe('the workbench with its real Workspace & tools wizard', () => {
   let root: Root | undefined;
   let container: TestElement;
 

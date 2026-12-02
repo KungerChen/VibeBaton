@@ -138,7 +138,7 @@ export function LeftSidebar({
             return (
               <button
                 key={type}
-                className="left-sidebar__node rounded-xl border border-border bg-card px-2.5 py-2 text-xs font-medium text-text-strong shadow-xs transition-all hover:border-border-strong hover:bg-[var(--panel-hover)] hover:shadow-sm hover:-translate-y-0.5 active:translate-y-0"
+                className="left-sidebar__node rounded-xl border border-border bg-card px-2.5 py-2 text-xs font-medium text-text-strong shadow-xs transition-colors duration-150 ease-[var(--ease)] hover:border-border-strong hover:bg-[var(--panel-hover)] hover:shadow-sm"
                 type="button"
                 draggable
                 onClick={() => onAddNode(type)}

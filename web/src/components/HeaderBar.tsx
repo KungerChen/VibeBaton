@@ -99,7 +99,7 @@ export function HeaderBar({
         )}
 
         {onOpenPalette && (
-          <Button variant="outline" size="sm" className="header-bar__palette-btn" data-palette-trigger="true"
+          <Button variant="ghost" size="sm" className="header-bar__palette-btn" data-palette-trigger="true"
             aria-label={messages.palette.open} aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K"
             title={`${messages.palette.open} (${paletteShortcutLabel()})`} onClick={onOpenPalette}>
             <Search size={14} aria-hidden="true" />
@@ -107,7 +107,7 @@ export function HeaderBar({
             <kbd className="header-bar__palette-kbd">{paletteShortcutLabel()}</kbd>
           </Button>
         )}
-        <Button variant="outline" size="sm" role="switch" aria-checked={on} data-term-lens-toggle="true"
+        <Button variant="ghost" size="sm" role="switch" aria-checked={on} data-term-lens-toggle="true"
           title={messages.settings.lens + ' (Alt+T)'} aria-keyshortcuts="Alt+T" onClick={toggleTermLens}>
           <LensIcon size={18} aria-hidden="true" />{messages.settings.lens}
         </Button>
@@ -116,7 +116,7 @@ export function HeaderBar({
             {messages.header.lab}
           </Button>
         )}
-        <Button variant="outline" size="sm" className="header-bar__settings-btn" data-settings-trigger="true" onClick={onOpenSettings}>
+        <Button variant="ghost" size="sm" className="header-bar__settings-btn" data-settings-trigger="true" onClick={onOpenSettings}>
           <Settings size={14} aria-hidden="true" />{messages.settings.title}
         </Button>
       </div>

@@ -10,7 +10,7 @@ const SAMPLE_BATTLE_REPORT = `# VibeBaton Run Report — \`run-20261121-081454-e
 
 | Metric | Value | Why It Matters |
 | :--- | :---: | ---: |
-| Mechanical Gate Catches | **0** | Defects fixed locally |
+| Mechanical gate Catches | **0** | Defects fixed locally |
 | Circuit-Breaker Escalations | **2** | Handed off to Specialist tier |
 
 ## Task Breakdown
@@ -45,7 +45,7 @@ describe('MarkdownView parser', () => {
       headers: ['Metric', 'Value', 'Why It Matters'],
       alignments: ['left', 'center', 'right'],
       rows: [
-        ['Mechanical Gate Catches', '**0**', 'Defects fixed locally'],
+        ['Mechanical gate Catches', '**0**', 'Defects fixed locally'],
         ['Circuit-Breaker Escalations', '**2**', 'Handed off to Specialist tier'],
       ],
     });

@@ -78,14 +78,14 @@ describe('lineupFromGraph', () => {
         {
           id: 'n_human_missing_provider',
           type: 'human_gate_node',
-          label: 'Human Gate No Provider',
+          label: 'Human gate No Provider',
           role: 'brainstorm_and_final_gate',
           config: {},
         },
         {
           id: 'n_human_missing_role',
           type: 'human_gate_node',
-          label: 'Human Gate No Role',
+          label: 'Human gate No Role',
           config: { provider: 'claude_sub', model: 'claude-opus-5-5@medium' },
         },
         {

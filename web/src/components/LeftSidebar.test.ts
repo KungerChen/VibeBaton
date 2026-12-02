@@ -36,7 +36,7 @@ describe('LeftSidebar provider display masking', () => {
 
 describe('LeftSidebar recipe plaza filters', () => {
   test.each<readonly [Locale, string]>([
-    ['en', 'Panel & Execute'],
+    ['en', 'Panel & execute'],
     ['zh', '会诊协作'],
   ])('renders the panel pill from the %s message catalog', (locale, label) => {
     vi.stubGlobal('window', { localStorage: { getItem: () => locale } });

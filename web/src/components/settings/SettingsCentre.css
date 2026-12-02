@@ -33,7 +33,7 @@
   border-inline-end: 1px solid var(--border);
 }
 .settings-centre button:not([class]), .settings-centre form > input:not([class]) {
-  padding: 0.35rem 0.6rem;
+  padding: 0.375rem 0.5rem;
   border: 1px solid var(--border-strong);
   border-radius: 0.4rem;
   background: var(--card);
@@ -63,20 +63,22 @@
   font-weight: var(--fw-strong);
   color: var(--text-strong);
 }
-.settings-content h3, .settings-pref legend { margin-bottom: 0.4rem; }
+.settings-content h3, .settings-pref legend { margin-bottom: 0.375rem; }
 .settings-content > *, .settings-content section, .settings-pref { min-width: 0; }
 .settings-pref { border-bottom: 1px solid var(--border); padding-bottom: 0.75rem; }
+/* Inside the settings panel a section is a titled block, not another card. */
+.settings-content .guided-setup__card { padding: 0; border: 0; border-radius: 0; background: none; }
 .settings-scope-badge {
   display: inline-block;
   margin-inline-start: 0.25rem;
-  padding: 0.05rem 0.4rem;
+  padding: 0.05rem 0.375rem;
   border-radius: 0.4rem;
   background: var(--muted);
   color: var(--muted-foreground);
   font-size: var(--fs-badge);
   font-weight: var(--fw-medium);
 }
-.settings-row { display: flex; align-items: center; flex-wrap: wrap; gap: 0.55rem; margin-block: 0.25rem; }
+.settings-row { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-block: 0.25rem; }
 .settings-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.5rem 1rem; }
 .settings-facts dd, .settings-content code { overflow-wrap: anywhere; }
 .settings-content input { max-width: 100%; }
@@ -88,7 +90,7 @@
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 0.5rem 1rem;
-  padding-block: 0.65rem;
+  padding-block: 0.75rem;
 }
 .settings-expression-list__row + .settings-expression-list__row {
   border-top: 1px solid var(--border);
@@ -99,7 +101,7 @@
   font-weight: var(--fw-strong);
 }
 .settings-expression-list__row p {
-  margin: 0.15rem 0 0;
+  margin: 0.125rem 0 0;
   color: var(--muted-foreground);
   font-size: var(--fs-meta);
 }
@@ -109,13 +111,13 @@
   border-radius: 0.55rem;
 }
 .settings-pref--expression > button {
-  margin-block-start: 0.45rem;
+  margin-block-start: 0.5rem;
 }
 
 @media (max-width: 40rem) {
   .settings-shell { grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr); height: 90dvh; }
   .settings-centre nav { flex-direction: row; flex-wrap: wrap; border-inline-end: 0; border-bottom: 1px solid var(--border); }
-  .settings-content { padding: 0.85rem; }
+  .settings-content { padding: 0.75rem; }
 }
 
 @media (max-width: 30rem) {

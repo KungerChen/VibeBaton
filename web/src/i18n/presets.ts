@@ -14,8 +14,8 @@ export const EN_TO_ZH_PRESET_TEXT: Record<string, string> = {
   // Preset descriptions
   'Antigravity brainstorm & final sign-off -> Claude planning & milestone gate -> Codex critical execution & micro-review -> DSH parallel bulk execution. Built for commercial full-stack projects and overnight unattended runs.':
     'Antigravity 头脑风暴与终审 → Claude 规划与里程碑把关 → Codex 核心攻坚与微审 → DSH 高并发批量执行，适合中大型商业级项目与通宵无人值守。',
-  'Zero-friction, ultra-low-cost workflow. Run planning, parallel coding, automated testing, and human preview sign-off with a single affordable API/CLI.':
-    '零门槛、超低成本！只需一个高性价比 API 或 CLI 即可完成规划、并发编程、自动测试和人工预览验收。',
+  'Lowest-cost setup. One API or CLI runs planning, parallel coding, automated tests, and human preview sign-off.':
+    '成本最低的配置：一个 API 或 CLI 就能完成规划、并发编程、自动测试和人工预览验收。',
   'Claude plans tasks, DSH implements code, and Codex reviews changes before merging for final human sign-off.':
     'Claude 拆解任务，DSH 编写代码，Codex 审校，通过测试与审校后合入分支，由用户最终验收。',
   'Read-only audit pipeline: runs automated tests and lint checks, followed by Codex security micro-review and Claude Opus architecture review. Never modifies code; hands findings to a human for final sign-off.':
