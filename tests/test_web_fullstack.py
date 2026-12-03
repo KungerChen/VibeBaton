@@ -94,8 +94,8 @@ class WebFullStackTests(unittest.TestCase):
             index = response.read()
         self.assertEqual(index, built_index.read_bytes())
         self.assertIn(b'id="root"', index)
-        self.assertIn(b'href="./favicon.svg"', index)
-        self.assertIn(b'href="./favicon.ico"', index)
+        self.assertIn(b'href="./favicon.svg?v=', index)
+        self.assertIn(b'href="./favicon.ico?v=', index)
 
         with urlopen(urljoin(base, "./favicon.svg"), timeout=5) as response:
             self.assertEqual(response.status, 200)

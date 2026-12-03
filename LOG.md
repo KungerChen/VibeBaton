@@ -2107,3 +2107,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **放弃的方案** 未扩充词典来覆盖更多句子（覆盖不全，仍会落回占位）；未在启动运行时预先翻译全部文本（多出模型开销，且大多数运行不会以另一种语言查看）。
 - **测试** 新增 `tests/test_translation.py`（缓存复用、部分译文、无模型、模型报错、分批、非法语言、接口校验与 404）、`engineeringText.test.ts`，`signOffOutcome.test.ts` 与 `GuidedSignOffPanel.test.ts` 各补用例，断言不再出现占位句。
 - **验证** Vitest 1354 项全部通过，`tsc --noEmit` 与生产构建通过；Python 全量 1281 项通过（8 项跳过）。在 7891 演示服务上用无头 Chrome 查看中文验收页：演示桩模型未通过就绪检查时，页面显示英文原文并提示一行，无占位句；在运行目录预置缓存后，完成/未完成列表与证据表均显示中文，“自动检查打印问候语并成功退出。”拼接正确。真实模型调用只经单测覆盖（桩模型就绪检查失败），未在真实 CLI 上实测。
+
+
+<a id="20261203-studio-icon-cache-bust"></a>
+### [20261203-studio-icon-cache-bust] 应用窗口与任务栏仍显示旧图标：图标地址加版本号，标题栏改用新底色
+
+- **目的** 用户反馈 7860 重启后图标不一致，确认是窗口/任务栏图标。核对 `favicon.svg`、`favicon.ico` 八个尺寸、各 PNG 与 `BrandMark.tsx` 已是同一新图形；不一致来自缓存：Edge `--app` 窗口按图标地址缓存 favicon，地址未变就沿用旧的蓝紫图标；桌面快捷方式指向同一 `favicon.ico` 路径，Windows 图标缓存也是旧图。另发现 `index.html` 的 `theme-color` 仍是旧的偏蓝色 `#0b0e14` / `#f3f5f9`，Edge 应用窗口标题栏用它，与石墨色页面不一致。
+- **修改** `web/index.html` 与 `web/public/manifest.webmanifest` 的图标地址加 `?v=20261202`，服务端按路径取文件、忽略查询串；`theme-color` 改为 `--background` 的 `#111110` / `#f4f4f1`；`tests/test_web_fullstack.py` 两处写死的地址断言同步。本机执行 `ie4uinit -show` 刷新图标缓存（不入库）。
+- **放弃的方案** 未改图标文件名（会牵动 `launch-studio.ps1` 快捷方式与多处测试）；未按文件哈希自动生成版本号（只用一次，不值得加构建步骤），以后重画图标需手动改版本号。
+- **验证** `test_web_fullstack`、`test_desktop_app`、`test_web_server` 共 97 项通过；生产构建通过；7860 重启后首页与 `web/dist` 一致，带版本号的 `icon-256.png`、`favicon.ico`、`favicon.svg` 与源文件逐字节一致。用户未授权截屏，任务栏与窗口的实际显示未亲眼确认，需关闭旧窗口后从快捷方式重开查看。
