@@ -1,4 +1,4 @@
-import { createElement } from 'react';
+import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { assert, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { Edge } from '@xyflow/react';
@@ -10,6 +10,11 @@ import type { CanvasWorkspaceProps } from '../CanvasWorkspace';
 import type { BatonFlowNode } from '../nodes/BatonNode';
 
 let canvas: CanvasWorkspaceProps | undefined;
+vi.mock('@xyflow/react', async (load) => ({
+  ...await load<typeof import('@xyflow/react')>(),
+  // Let React Flow seed its store from the canvas props during SSR.
+  ReactFlowProvider: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock('../CanvasWorkspace', async (load) => ({
   ...await load<typeof import('../CanvasWorkspace')>(),
   CanvasWorkspace: (props: CanvasWorkspaceProps) => { canvas = props; return null; },
@@ -29,9 +34,9 @@ const recordedEdge = 'live-edge-live-planner-to-live-task-T1';
 const plannedEdge = 'live-edge-live-task-T1-to-live-ms-M1';
 const handoffs = [{ id: 'planner>task:T1', recorded: true }, { id: 'task:T1>milestone:M1', recorded: false }] as RunHandoff[];
 
-function draw(selection: Parameters<typeof GuidedLiveCanvas>[0]['selection'], locale: 'en' | 'zh' = 'en') {
+function draw(selection: Parameters<typeof GuidedLiveCanvas>[0]['selection'], locale: 'en' | 'zh' = 'en', graphView = view) {
   const onSelect = vi.fn();
-  const html = renderToStaticMarkup(createElement(GuidedLiveCanvas, { view, handoffs, selection, locale, onSelect }));
+  const html = renderToStaticMarkup(createElement(GuidedLiveCanvas, { view: graphView, handoffs, selection, locale, onSelect }));
   assert(canvas);
   return { html, onSelect, props: canvas };
 }
@@ -41,6 +46,19 @@ const node = (nodes: BatonFlowNode[], id: string) => nodes.find((item) => item.i
 beforeEach(() => { canvas = undefined; });
 
 describe('the read-only relay graph', () => {
+  test.each(['RUNNING', 'PASSED'])('renders a %s DSH task without a provider preflight badge', async (status) => {
+    const { CanvasWorkspace } = await vi.importActual<typeof import('../CanvasWorkspace')>('../CanvasWorkspace');
+    const graphView = buildLiveRunGraph({
+      ...snapshot,
+      tasks: [{ ...snapshot.tasks[0], status, assigned_model: 'dsh_opencode/deepseek-chat' }],
+    }, 'en');
+    const markup = renderToStaticMarkup(createElement(CanvasWorkspace, draw(null, 'en', graphView).props));
+
+    expect(markup).toContain('DSH / deepseek-chat');
+    expect(markup).toContain(`baton-node--${status === 'RUNNING' ? 'active' : 'passed'}`);
+    expect(markup).not.toContain('baton-node__readiness');
+  });
+
   test('turns editing off on the shared canvas and reports clicks on nodes, edges and empty space', () => {
     const { props, onSelect } = draw(null);
     expect(props.readOnly).toBe(true);

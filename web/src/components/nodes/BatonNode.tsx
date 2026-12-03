@@ -40,6 +40,7 @@ export type BatonNodeData = ModelPinFields & NodeTimingConfig & {
   role?: string;
   provider?: string;
   model?: string;
+  showReadiness?: boolean;
   providerHealth?: ProviderHealthMap;
   readinessProvider?: string;
   readinessTime?: number;
@@ -96,9 +97,10 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
   const localizedLabel = translatePresetText(label, locale);
   const localizedRole = role ? translateRole(role, locale) : undefined;
   const nodeTypeLabel = messages.nodeTypes[nodeType];
+  const showReadiness = data.showReadiness !== false;
   const readinessProvider = data.readinessProvider ?? provider?.trim();
   const requiresProvider = readinessProvider || role?.trim() || nodeType === 'planner_node' || nodeType === 'worker_node';
-  const readiness = requiresProvider
+  const readiness = showReadiness && requiresProvider
     ? getReadinessState(data.providerHealth?.get(readinessProvider ?? ''), data.readinessTime ?? Date.now())
     : 'ready';
   const ReadinessIcon = READINESS_ICONS[readiness];
@@ -158,14 +160,16 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
             {localizedLabel}
           </BaseNodeHeaderTitle>
         </div>
-        <span
-          className={cn('baton-node__readiness', `baton-node__readiness--${readiness}`)}
-          role="img"
-          aria-label={readinessLabel}
-          title={readinessLabel}
-        >
-          <ReadinessIcon size={11} aria-hidden="true" />
-        </span>
+        {showReadiness && (
+          <span
+            className={cn('baton-node__readiness', `baton-node__readiness--${readiness}`)}
+            role="img"
+            aria-label={readinessLabel}
+            title={readinessLabel}
+          >
+            <ReadinessIcon size={11} aria-hidden="true" />
+          </span>
+        )}
       </BaseNodeHeader>
 
       {(localizedRole || modelLabel || maxLoops !== undefined || parallelCount !== undefined || showTiming) && (

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -21,10 +22,11 @@ from .config import HotReloadConfig, find_config_path, parse_config_dict
 from .credentials import default_credentials_path
 from .db import StateStore, resolve_plan_file
 from .engine import OrchestrationEngine
+from .git_ops import _is_link_or_reparse
 from .mcp_server import VibeBatonMCPServer, _await_executor_exit, _spawn_detached_daemon
 from .notifier import AttentionEvent, AttentionNotifier, mask_webhook_url
 from .report import generate_battle_report
-from .schemas import RunStatus
+from .schemas import RunStatus, is_worktree_id
 
 
 def _package_root() -> Path:
@@ -176,12 +178,12 @@ def _read_last_used_panelists(path: Path) -> list[dict[str, Any]] | None:
 
 def cmd_run(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
-    cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
-    loader, store = _resolve_store(repo, cfg_path)
-
     rfc_path = Path(args.rfc)
     if not rfc_path.is_absolute():
         rfc_path = (repo / rfc_path).resolve()
+
+    cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
+    loader = HotReloadConfig(cfg_path)
     try:
         plan_path = resolve_plan_file(repo, Path(args.plan)) if args.plan else None
     except ValueError as exc:
@@ -214,6 +216,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         members_desc = ", ".join(f"{m.perspective}={m.provider}:{m.model}" for m in panel_settings.members)
         print(f"[panel] source={cli_panel_plan.get('source')} {members_desc}")
 
+    if not rfc_path.is_file():
+        print(f"RFC file missing or not a file: {rfc_path}", file=sys.stderr)
+        return 2
+
+    _, store = _resolve_store(repo, cfg_path)
     run_id = store.create_run(
         repo_path=repo,
         rfc_path=rfc_path,
@@ -252,6 +259,9 @@ def cmd_daemon(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
+
     repo = Path(args.repo).resolve()
     cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
     _, store = _resolve_store(repo, cfg_path)
@@ -305,6 +315,9 @@ def cmd_resolve(args: argparse.Namespace) -> int:
 
 
 def cmd_report(args: argparse.Namespace) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
+
     repo = Path(args.repo).resolve()
     cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
     _, store = _resolve_store(repo, cfg_path)
@@ -324,6 +337,10 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def cmd_export_case(args: argparse.Namespace) -> int:
+    if args.out is None and not is_worktree_id(args.run_id):
+        print(f"Invalid run ID for the default export filename: {args.run_id!r}", file=sys.stderr)
+        return 2
+
     repo = Path(args.repo).resolve()
     cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
     loader, store = _resolve_store(repo, cfg_path)
@@ -368,11 +385,13 @@ def cmd_mcp(args: argparse.Namespace) -> int:
 def cmd_promote_seed(args: argparse.Namespace) -> int:
     """Export an immutable snapshot of VibeBaton into a separate runner dir for safe self-hosting."""
     src_root = _package_root().resolve()
-    requested = Path(args.dest).absolute()
-    dest = requested.resolve()
+    requested = Path(os.path.abspath(args.dest))
+    linked = any(_is_link_or_reparse(path) for path in (requested, *requested.parents))
+    dest = requested if linked else requested.resolve()
     items = ("src", "prompts", "presets", "pyproject.toml", "baton.example.toml", "LICENSE")
     if (
-        dest == src_root
+        linked
+        or dest == src_root
         or requested != dest
         or dest in src_root.parents
         or any(dest.is_relative_to(src_root / item) for item in items)
@@ -399,12 +418,13 @@ def cmd_promote_seed(args: argparse.Namespace) -> int:
                     shutil.copytree(src_path, fresh / item, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
                 else:
                     shutil.copy2(src_path, fresh / item)
+            (fresh / ".gitignore").write_text("*\n", encoding="utf-8", newline="\n")
             if dest.exists():
                 if not dest.is_dir():
                     raise ValueError("Destination is not a directory")
                 if any(dest.iterdir()):
                     if not ((dest / "src/vibebaton/cli.py").is_file() and (dest / "baton.example.toml").is_file()
-                            and all(child.name in items for child in dest.iterdir())):
+                            and all(child.name in (*items, ".gitignore") for child in dest.iterdir())):
                         raise ValueError("Destination contains files outside a bootstrap runner")
                     # Keep the previous runner, including any local edits, outside the staging directory.
                     backup = Path(tempfile.mkdtemp(prefix=f"{dest.name}.previous-", dir=dest.parent))
@@ -430,6 +450,20 @@ def cmd_promote_seed(args: argparse.Namespace) -> int:
         if backup is not None and (backup / "runner").is_dir():
             print(f"Previous runner preserved at {backup / 'runner'}", file=sys.stderr)
         return 1
+
+    try:
+        backups = sorted(
+            (path for path in dest.parent.iterdir()
+             if path.name.startswith(f"{dest.name}.previous-") and not _is_link_or_reparse(path) and path.is_dir()),
+            key=lambda path: (path.stat().st_mtime_ns, path == backup, path.name),
+            reverse=True,
+        )
+        for old_backup in backups[2:]:
+            if old_backup.resolve() == old_backup and not _is_link_or_reparse(old_backup):
+                shutil.rmtree(old_backup)
+    except OSError as exc:
+        print(f"[warning] Bootstrap runner promoted but older backups could not be pruned: {exc}", file=sys.stderr)
+
     print(f"[ok] Immutable bootstrap runner promoted to: {dest}")
     if backup is not None:
         print(f"     Previous runner preserved at: {backup / 'runner'}")

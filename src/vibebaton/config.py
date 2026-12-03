@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import threading
 import tomllib
 from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass, field
@@ -101,7 +102,7 @@ class ProviderConfig:
     cooldown_backoff_sec: list[int] = field(default_factory=lambda: [300, 900, 1800])
     rate_limit_regex: str = r"(rate.?limit|usage.?limit|429|quota|overloaded)"
     command: list[str] = field(default_factory=list)
-    prompt_via: str = "stdin"  # "stdin" | "file_arg"
+    prompt_via: str = "stdin"  # "stdin" | "arg" | "file"
     env: dict[str, str] = field(default_factory=dict)
     stall_timeout_sec: int | None = None
     hard_timeout_sec: int | None = None
@@ -429,6 +430,10 @@ def _parse_limits(raw: object) -> LimitSettings:
 
 
 def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> BatonConfig:
+    for section in ("daemon", "policies", "providers", "roles", "pricing", "notifications", "panel", "limits"):
+        if section in raw and not isinstance(raw[section], dict):
+            raise ValueError(f"Invalid {section}. Expected a table.")
+
     d_raw = raw.get("daemon", {})
     daemon = DaemonSettings(
         db_path=str(d_raw.get("db_path", ".baton/state.sqlite")),
@@ -463,8 +468,6 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
     )
 
     n_raw = raw.get("notifications", {})
-    if not isinstance(n_raw, Mapping):
-        raise ValueError("Invalid notifications. Expected a table.")
     notifications = NotificationSettings(
         enabled=bool(n_raw.get("enabled", NotificationSettings.enabled)),
         desktop_toast=bool(n_raw.get("desktop_toast", NotificationSettings.desktop_toast)),
@@ -487,8 +490,6 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
     )
 
     pricing_raw = raw.get("pricing", {})
-    if not isinstance(pricing_raw, Mapping):
-        raise ValueError("Invalid pricing. Expected a table.")
     custom_pricing = pricing_raw.get("custom", {})
     if not isinstance(custom_pricing, Mapping) or any(
         not isinstance(rates, Mapping) for rates in custom_pricing.values()
@@ -511,16 +512,27 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
 
     providers: dict[str, ProviderConfig] = {}
     for name, item in raw.get("providers", {}).items():
+        provider_type = item.get("type", ProviderConfig.type)
+        if provider_type not in ("cli", "http", "fixed"):
+            raise ValueError(f"Invalid providers.{name}.type. Expected cli, http, or fixed.")
+        prompt_via = item.get("prompt_via", ProviderConfig.prompt_via)
+        if prompt_via not in ("stdin", "arg", "file"):
+            raise ValueError(f"Invalid providers.{name}.prompt_via. Expected stdin, arg, or file.")
+        rate_limit_regex = str(item.get("rate_limit_regex", ProviderConfig.rate_limit_regex))
+        if rate_limit_regex:
+            try:
+                re.compile(rate_limit_regex, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(f"Invalid providers.{name}.rate_limit_regex: {exc}") from exc
+
         providers[name] = ProviderConfig(
             name=name,
-            type=str(item.get("type", "cli")),
+            type=provider_type,
             max_concurrency=max(1, int(item.get("max_concurrency", 1))),
             cooldown_backoff_sec=[int(s) for s in item.get("cooldown_backoff_sec", [300, 900, 1800])],
-            rate_limit_regex=str(
-                item.get("rate_limit_regex", r"(rate.?limit|usage.?limit|429|quota|overloaded)")
-            ),
+            rate_limit_regex=rate_limit_regex,
             command=[str(c) for c in item.get("command", [])],
-            prompt_via=str(item.get("prompt_via", "stdin")),
+            prompt_via=prompt_via,
             env={str(k): str(v) for k, v in item.get("env", {}).items()},
             stall_timeout_sec=(
                 int(item["stall_timeout_sec"]) if item.get("stall_timeout_sec") is not None else None
@@ -586,17 +598,19 @@ class HotReloadConfig:
 
     def __init__(self, path: Path) -> None:
         self.path = path.resolve()
+        self._lock = threading.RLock()
         self._mtime_ns: int = -1
         self._config: BatonConfig | None = None
         self.reload(force=True)
 
     def reload(self, force: bool = False) -> BatonConfig:
-        stat = os.stat(self.path)
-        if force or self._config is None or stat.st_mtime_ns != self._mtime_ns:
-            raw = _load_raw_mapping(self.path)
-            self._config = parse_config_dict(raw, source_path=self.path)
-            self._mtime_ns = stat.st_mtime_ns
-        return self._config
+        with self._lock:
+            stat = os.stat(self.path)
+            if force or self._config is None or stat.st_mtime_ns != self._mtime_ns:
+                raw = _load_raw_mapping(self.path)
+                self._config = parse_config_dict(raw, source_path=self.path)
+                self._mtime_ns = stat.st_mtime_ns
+            return self._config
 
     @property
     def current(self) -> BatonConfig:

@@ -22,7 +22,8 @@ SUMMARY_MAX_CHARS = 500
 
 _NUMBERED = re.compile(r"^[ \t]*(?P<index>\d+)[.)][ \t]+(?P<text>\S.*)$")
 _INLINE_CODE = re.compile(r"`([^`\n]+)`")
-_REVIEWER_ROLES = frozenset({"micro_reviewer", "milestone_reviewer"})
+_INLINE_COMMAND_SPLIT = re.compile(r"\s*(?:;|&&|\|\|)\s*")
+_REVIEWER_ROLES = frozenset({"micro_reviewer", "micro_orchestrator", "milestone_reviewer"})
 _PANEL_EVENT_KINDS = frozenset({
     "panel_started", "panel_member_completed", "panel_synthesized", "panel_trace_recorded",
 })
@@ -417,6 +418,38 @@ def derive_handoffs(
         return next((event for event in by_kind.get(kind, [])
                      if all(event.get(column) == value for column, value in match.items())), None)
 
+    def latest(kind: str, **match: str) -> tuple[dict[str, Any] | None, int | None]:
+        for index in range(len(events) - 1, -1, -1):
+            event = events[index]
+            if event.get("kind") != kind:
+                continue
+            if all(event.get(column) == value for column, value in match.items()):
+                return event, index
+        return None, None
+
+    def latest_review_at(review_kinds: tuple[str, ...], **match: str) -> int | None:
+        for index in range(len(events) - 1, -1, -1):
+            event = events[index]
+            if event.get("kind") not in review_kinds:
+                continue
+            if all(event.get(column) == value for column, value in match.items()):
+                return index
+        return None
+
+    def current_pass(
+        passed_kind: str, review_kinds: tuple[str, ...], retry_match: dict[str, Any], **match: str,
+    ) -> dict[str, Any] | None:
+        passed, pass_at = latest(passed_kind, **match)
+        if passed is None or pass_at is None:
+            return None
+        review_at = latest_review_at(review_kinds, **match)
+        if review_at is not None and pass_at < review_at:
+            return None
+        _retry, retry_at = latest("role_invoked", **retry_match)
+        if retry_at is not None and pass_at < retry_at:
+            return None
+        return passed
+
     planner_calls = [call for call in calls if call["role"] == "tactical_planner"]
     milestone_ids = [str(m["id"]) for m in milestones]
     tasks_by_milestone: dict[str, list[dict[str, Any]]] = {mid: [] for mid in milestone_ids}
@@ -425,7 +458,10 @@ def derive_handoffs(
 
     def milestone_out(mid: str) -> dict[str, Any]:
         """What a milestone hands on once its review passed and it merged."""
-        passed = first("milestone_passed", milestone_id=mid)
+        passed = current_pass(
+            "milestone_passed", ("milestone_passed", "milestone_rejected"),
+            {"milestone_id": mid, "task_id": None}, milestone_id=mid,
+        )
         own = [call for call in calls if call["milestone_id"] == mid and not call["task_id"]]
         task_ids = {task["id"] for task in tasks_by_milestone.get(mid, [])}
         changes = [event for event in by_kind.get("task_changes", []) if event.get("task_id") in task_ids]
@@ -463,7 +499,10 @@ def derive_handoffs(
             }
             handoffs.append(into)
 
-            passed = first("task_passed", task_id=tid)
+            passed = current_pass(
+                "task_passed", ("task_review_passed", "task_review_rejected"),
+                {"task_id": tid}, task_id=tid,
+            )
             changes = [event for event in by_kind.get("task_changes", []) if event.get("task_id") == tid]
             files = [str(item) for event in changes for item in _payload(event).get("changed_files") or []]
             handoffs.append({
@@ -491,16 +530,18 @@ def derive_handoffs(
     ready = first("ready_for_final_gate")
     approved = first("final_gate_approved")
     last = milestone_out(milestone_ids[-1]) if milestone_ids else None
+    final_ready = ready if ready is not None and (last is None or last["recorded"]) else None
     handoffs.append({
         "from": previous, "to": {"kind": "final_gate", "id": None},
-        "recorded": ready is not None,
-        "event_ids": [ready["id"]] if ready else [],
-        "at": ready["created_at"] if ready else None,
+        "recorded": final_ready is not None,
+        "event_ids": [final_ready["id"]] if final_ready else [],
+        "at": final_ready["created_at"] if final_ready else None,
         "invocations": last["invocations"] if last else _side(planner_calls, "from"),
         "changed_files": last["changed_files"] if last else None,
         "receipts": (last["receipts"] if last else []) + [r for r in receipts if r["scope"] == "final"],
         "review": last["review"] if last else None,
-        "takeover": {"status": "APPROVED" if approved else ("WAITING" if ready else None), "holder": "human" if ready else None},
+        "takeover": {"status": "APPROVED" if approved else ("WAITING" if final_ready else None),
+                     "holder": "human" if final_ready else None},
         "blocked_reason": None,
     })
     for handoff in handoffs:
@@ -526,14 +567,44 @@ def acceptance_criteria(rfc_text: str) -> list[dict[str, Any]]:
     return criteria
 
 
+def _command_ends_cleanly(text: str, end: int) -> bool:
+    if end >= len(text):
+        return True
+    char = text[end]
+    if char.isalnum() or char == "_":
+        return False
+    if char in "./\\-":
+        if char != ".":
+            return False
+        following = text[end + 1:end + 2]
+        return not following or following.isspace() or following in "\"'`)]}。，；："
+    if char in " \t":
+        rest = text[end:].lstrip(" \t")
+        if rest.startswith("-"):
+            return False
+        if rest.startswith("."):
+            following = rest[1:2]
+            return not following or following.isspace()
+    return True
+
+
 def _cites_command(text: str, command: str) -> bool:
     command = command.strip()
     if not command:
         return False
+    spans = _INLINE_CODE.findall(text)
+    if any(span.strip() == command for span in spans):
+        return True
+    if any(part.strip() == command for span in spans for part in _INLINE_COMMAND_SPLIT.split(span)):
+        return True
     if not any(char.isspace() for char in command):
         # One word could be ordinary prose ("make sure ..."); it counts only as inline code.
-        return any(span.strip() == command for span in _INLINE_CODE.findall(text))
-    return command in text
+        return False
+    plain = _INLINE_CODE.sub(" ", text)
+    for match in re.finditer(rf"(?<![\w./\\-]){re.escape(command)}", plain):
+        if _command_ends_cleanly(plain, match.end()):
+            return True
+    return False
 
 
 def _cites_path(text: str, path: str) -> bool:
@@ -569,6 +640,8 @@ def _confirmed_bindings(events: list[dict[str, Any]]) -> dict[tuple[int, str], d
                     or not isinstance(commands, list) or not commands
                     or any(not isinstance(command, str) or not command.strip() for command in commands)):
                 continue
+            text = text.strip()
+            commands = [command.strip() for command in commands]
             target[index, text] = {"gate_commands": list(dict.fromkeys(commands)), "source": source,
                                    "confirmed": True, "via": via}
     return launched | confirmed

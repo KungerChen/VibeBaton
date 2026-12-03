@@ -38,11 +38,13 @@ export function Modal({ open, title, wide = false, onClose, children }: ModalPro
       aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault();
+        event.stopPropagation();
         onClose();
       }}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && !event.defaultPrevented) {
           event.preventDefault();
+          event.stopPropagation();
           onClose();
         }
       }}

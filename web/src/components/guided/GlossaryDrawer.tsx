@@ -111,6 +111,7 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
       aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault();
+        event.stopPropagation();
         onClose();
       }}
       onKeyDown={(event) => {
@@ -118,6 +119,7 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
         const target = event.target as HTMLInputElement | null;
         if (target?.tagName === 'INPUT' && target.type === 'search' && target.value) return;
         event.preventDefault();
+        event.stopPropagation();
         onClose();
       }}
       onClick={(event) => {

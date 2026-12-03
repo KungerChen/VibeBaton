@@ -43,6 +43,19 @@ function latestReceipts(receipts: readonly GateReceipt[]): GateReceipt[] {
   return [...latest.values()];
 }
 
+/** The localized name of a gate target: milestones, tasks and the final gate read as words in Chinese. */
+function formatReceiptTarget(targetId: string, locale: Locale): string {
+  if (locale !== 'zh' || !isCrossLanguage(targetId, locale)) return targetId;
+  if (/^final$/i.test(targetId)) return '终审';
+  const milestoneTask = /^M(\d+)-T(\d+)$/i.exec(targetId);
+  if (milestoneTask) return `${milestoneTask[1]} / ${milestoneTask[2]}`;
+  const milestone = /^M(\d+)$/i.exec(targetId);
+  if (milestone) return `里程碑 ${milestone[1]}`;
+  const task = /^T(\d+)$/i.exec(targetId);
+  if (task) return `任务 ${task[1]}`;
+  return targetId;
+}
+
 function ReceiptList({ receipts, locale }: { receipts: readonly GateReceipt[]; locale: Locale }) {
   const card = MESSAGES[locale].guided.relay.handoff;
   return (
@@ -57,8 +70,7 @@ function ReceiptList({ receipts, locale }: { receipts: readonly GateReceipt[]; l
                 {passed ? card.receiptPassed : card.receiptFailed}
               </strong>{' · '}{card.exitCode(receipt.exit_code)}{' · '}
               <span title={receipt.target_id}>{card.scopes[receipt.scope]}{' '}
-                {isCrossLanguage(receipt.target_id, locale)
-                  ? /^M(\d+)-T(\d+)$/i.exec(receipt.target_id)?.slice(1).join(' / ') : receipt.target_id}
+                {formatReceiptTarget(receipt.target_id, locale)}
               </span>
             </p>
             {receipt.output_tail ? (

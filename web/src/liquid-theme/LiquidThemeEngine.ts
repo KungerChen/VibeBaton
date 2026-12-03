@@ -1,6 +1,7 @@
 import { createRevealOverlay, supportsSvgClipPath, topModalDialog } from './domSnapshot';
 import { computeLiquidFrame } from './liquidGeometry';
 import type {
+  LiquidAudioAdapter,
   LiquidDirection,
   LiquidFrame,
   LiquidOrigin,
@@ -63,6 +64,9 @@ interface Reveal {
   destroy(): void;
 }
 
+/** The audio engine exposes this reset hook; the adapter interface keeps it optional. */
+type StageResetAudio = LiquidAudioAdapter & { beginTransition?(): void };
+
 export function createLiquidThemeController(options: LiquidRevealOptions): LiquidThemeController {
   const durationMs = Math.max(200, options.durationMs ?? DEFAULT_DURATION_MS);
   let active: Reveal | null = null;
@@ -107,6 +111,8 @@ export function createLiquidThemeController(options: LiquidRevealOptions): Liqui
   function trigger(currentTheme: LiquidTheme, nextTheme: LiquidTheme, origin?: LiquidOrigin) {
     if (disposed || currentTheme === nextTheme) return;
     interrupt();
+    // A standalone trigger starts a fresh transition, so earlier stage cues may play again.
+    (options.audio as StageResetAudio | null | undefined)?.beginTransition?.();
 
     const direction: LiquidDirection = nextTheme === 'dark' ? 'to-dark' : 'to-light';
     if (deviceReducesMotion() || (options.respectReducedMotion !== false && prefersReducedMotion())) {

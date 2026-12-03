@@ -59,6 +59,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from . import model_catalog
 from .cli_runner import CLIResult
 from .config import BatonConfig, FallbackTarget, PanelMemberConfig, PanelSettings, build_model_catalog
 from .db import StateStore
@@ -104,7 +105,7 @@ _BARE_FILENAME_RE = re.compile(r"[\w.\-]+\.[A-Za-z][A-Za-z0-9]{0,7}$")
 _CITATION_LINE_SUFFIX_RE = re.compile(r":(\d+)(-\d+)?(:\d+)?$|#L\d+(-L?\d+)?$")
 _CITATION_PATH_RE = re.compile(r"[A-Za-z0-9_.\-/~@+:]+$")
 _DECISIONS_MARKER_RE = re.compile(r"^##[ \t]+Consultation Decisions[ \t]*\r?$", re.MULTILINE)
-_DECISIONS_FENCE_RE = re.compile(r"\s*```\w*\s*$")
+_DECISIONS_FENCE_RE = re.compile(r"\s*(?:`{3,}|~{3,})[A-Za-z0-9_.-]*\s*$")
 _PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -271,7 +272,10 @@ def separate_master_spec_and_decisions(raw_text: str) -> tuple[str, str | None]:
     match = _DECISIONS_MARKER_RE.search(raw_text)
     if match is None:
         return raw_text, None
-    return raw_text[:match.start()].rstrip(), raw_text[match.end():]
+    decisions = "\n".join(
+        line for line in raw_text[match.end():].splitlines() if not _DECISIONS_FENCE_RE.fullmatch(line)
+    )
+    return raw_text[:match.start()].rstrip(), decisions
 
 
 def repo_path_checker(repo_path: Path) -> Callable[[str], bool]:
@@ -865,7 +869,11 @@ def build_auto_panel_settings(
     ]
     picks: list[tuple[str, ModelCatalogEntry]] = []
     for _, perspective, _ in perspectives:
-        pool = sorted(candidates, key=lambda c: (model_rank(ranking, perspective, c[1]) or _UNRANKED, catalog_order(c)))
+        def rank_key(candidate: tuple[str, ModelCatalogEntry]) -> tuple[int, tuple[int, int, str]]:
+            rank = model_rank(ranking, perspective, candidate[1])
+            return (rank if rank is not None else _UNRANKED, catalog_order(candidate))
+
+        pool = sorted(candidates, key=rank_key)
         families = {entry["family"] for _, entry in picks}
         chosen = {entry["id"] for _, entry in picks}
         picks.append(
@@ -1045,14 +1053,16 @@ def customize_panel_plan(
     members = plan["members"]
     if len(chosen) != len(choices) or set(chosen) != {member["id"] for member in members}:
         raise ValueError("panelists must name each specialist of this panel once")
-    catalog = {entry["id"]: entry for entry in models}
+    resolved_models = model_catalog.ensure_resolved(list(models))
+    canonical_ids: list[str] = []
     for provider, spec in chosen.values():
         model_id, _, effort = spec.partition("@")
-        entry = catalog.get(model_id)
-        if (provider not in ready_providers or entry is None or provider not in entry["providers"]
+        entry = model_catalog.find_catalog_model(provider, model_id, resolved_models)
+        if (provider not in ready_providers or entry is None
                 or (effort and effort not in allowed_efforts(entry, provider))):
             return None, PANEL_CUSTOM_UNAVAILABLE
-    if len(members) > 1 and len({spec.partition("@")[0] for _, spec in chosen.values()}) < 2:
+        canonical_ids.append(entry["id"])
+    if len(members) > 1 and len(set(canonical_ids)) < 2:
         return None, PANEL_CUSTOM_SAME_MODEL
     targets = list(dict.fromkeys(chosen[member["id"]] for member in members))
     return {

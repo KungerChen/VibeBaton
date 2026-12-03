@@ -129,4 +129,6 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261202-unslop-studio-pass-2 | 2026-12-02 | Unslop 第二轮：Providers 去胶囊与卡套卡、修订历史接力线、示例按钮按内容宽度、ICO 补齐八个尺寸 | [LOG.md](LOG.md#20261202-unslop-studio-pass-2) | 已自测，待用户验收（worktree unslop，未提交）
 20261202-unslop-commit | 2026-12-02 | Unslop 两轮改动提交到 unslop 分支 | [LOG.md](LOG.md#20261202-unslop-commit) | 788d5e2
 20261202-signoff-model-translation | 2026-12-02 | 验收页去掉“具体要求见原始记录”占位，改为模型翻译并按运行缓存，无模型时显示原文 | [LOG.md](LOG.md#20261202-signoff-model-translation) | 见 unslop 分支提交
+20261202-101900-wave2-selfhost-general-fixes | 2026-12-02 | 原生自举并发修复第 63–81 项一般缺陷并通过全量 2,826 项门禁（累计追加至 `REPAIR_REPORT.md`） | [LOG.md](LOG.md#20261202-101900-wave2-selfhost-general-fixes) | 已自测，待用户验收
 20261203-studio-icon-cache-bust | 2026-12-03 | 应用窗口与任务栏旧图标：图标地址加版本号、标题栏 theme-color 改为石墨底色 | [LOG.md](LOG.md#20261203-studio-icon-cache-bust) | 见本条提交
+20261203-wave2-p8-closeout-and-gemini-rfc | 2026-12-03 | 收口提交阶段二一般缺陷修复（第 63–81 项）并归档 Phase 8 RFC 副本（保留 `.baton/00_RFC.md` 不变）；起草 `docs/Gemini_RFC.md`（粘贴补救与专家两轮并行交叉复核，未开工） | [LOG.md](LOG.md#20261203-wave2-p8-closeout-and-gemini-rfc) | 已本地提交收口；`Gemini_RFC.md` 草稿未提交、未开工

@@ -27,6 +27,28 @@ describe('createLiquidThemeController', () => {
     expect(audio.completeCount).toBe(0);
   });
 
+  test('signals a fresh transition to the audio adapter on every standalone trigger', () => {
+    setupMockDom({ reducedMotion: true, svgClipSupported: true });
+    const beginTransition = vi.fn();
+    const audio = { ...makeAudioSpy(), beginTransition };
+    const controller = createLiquidThemeController({
+      durationMs: 1000,
+      audio,
+      onCommitTheme: () => {},
+    });
+
+    controller.trigger('dark', 'light', { x: 1100, y: 24 });
+    expect(beginTransition).toHaveBeenCalledTimes(1);
+
+    // A no-op trigger must not reset the stages of a transition that is already running.
+    controller.trigger('light', 'light');
+    expect(beginTransition).toHaveBeenCalledTimes(1);
+
+    controller.trigger('light', 'dark', { x: 1100, y: 24 });
+    expect(beginTransition).toHaveBeenCalledTimes(2);
+    controller.dispose();
+  });
+
   test('allows explicit opt-out via respectReducedMotion: false for previewing', () => {
     const env = setupMockDom({ reducedMotion: true, svgClipSupported: true });
     const audio = makeAudioSpy();

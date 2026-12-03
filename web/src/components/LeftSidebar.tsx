@@ -1,11 +1,12 @@
 import './LeftSidebar.css';
 import './ui/ui.css';
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Check, ChevronDown, CircleAlert, Coins, FileArchive, FileJson, Upload } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { formatProviderDisplay, translatePresetText } from '../i18n/presets';
 import { cn } from '../lib/utils';
-import { NODE_TYPES } from '../types/graph';
+import { NODE_TYPES, type NodeType } from '../types/graph';
+import { NODE_PALETTE_DROP_EVENT, NODE_PALETTE_MIME_TYPE } from './CanvasWorkspace';
 import { NODE_ICONS } from './nodes/BatonNode';
 import { filterPresets, getPresetBadges, RECIPE_FILTERS, type RecipeFilter } from './recipePlaza';
 import {
@@ -34,6 +35,7 @@ export function LeftSidebar({
 }: LeftSidebarProps) {
   const { locale, messages } = useI18n();
   const { recipePlaza: plaza, transfer } = messages;
+  const sidebarRef = useRef<HTMLElement>(null);
   const sidebarId = useId();
   const listId = `${sidebarId}-presets`;
   const [filter, setFilter] = useState<RecipeFilter>('all');
@@ -41,8 +43,19 @@ export function LeftSidebar({
   const visiblePresets = filterPresets(presets, filter);
   const providerList = new Intl.ListFormat(locale);
 
+  useEffect(() => {
+    const lab = sidebarRef.current?.closest('.lab-host');
+    if (!lab) return;
+    const onDrop = (event: Event) => {
+      event.preventDefault();
+      onAddNode((event as CustomEvent<NodeType>).detail);
+    };
+    lab.addEventListener(NODE_PALETTE_DROP_EVENT, onDrop);
+    return () => lab.removeEventListener(NODE_PALETTE_DROP_EVENT, onDrop);
+  }, [onAddNode]);
+
   return (
-    <aside className="left-sidebar border-e border-border bg-card">
+    <aside ref={sidebarRef} className="left-sidebar border-e border-border bg-card">
       <section className="left-sidebar__section" data-tour-id="recipe-plaza">
         <div className="flex items-center justify-between gap-2">
           <h2 className="left-sidebar__title">{plaza.title}</h2>
@@ -143,7 +156,8 @@ export function LeftSidebar({
                 draggable
                 onClick={() => onAddNode(type)}
                 onDragStart={(event) => {
-                  event.dataTransfer.setData('application/vibebaton-node', type);
+                  event.dataTransfer.setData(NODE_PALETTE_MIME_TYPE, type);
+                  event.dataTransfer.effectAllowed = 'move';
                 }}
               >
                 <span

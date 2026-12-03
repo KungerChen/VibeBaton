@@ -2,9 +2,12 @@ import './CanvasWorkspace.css';
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from 'react';
@@ -22,26 +25,38 @@ import {
   type OnEdgesChange,
   type OnNodesChange,
   type OnSelectionChangeFunc,
+  type ReactFlowInstance,
+  type XYPosition,
 } from '@xyflow/react';
 import { useTheme } from '../theme';
-import type { NodeTimingConfig } from '../types/graph';
+import { NODE_TYPES, type NodeTimingConfig, type NodeType } from '../types/graph';
 import { BatonEdge, EDGE_TONE_COLORS, edgeSemanticTone } from './edges/BatonEdge';
 import { BatonNode, type BatonFlowNode, type BatonNodeData } from './nodes/BatonNode';
 import { resolveDoctorTarget, type DoctorTargets, type ProviderHealthMap } from './nodes/readiness';
 
 const NODE_TYPES_MAP = { baton: BatonNode };
 const EDGE_TYPES_MAP = { baton: BatonEdge };
+export const NODE_PALETTE_MIME_TYPE = 'application/vibebaton-node';
+export const NODE_PALETTE_DROP_EVENT = 'vibebaton:node-palette-drop';
+
+// The Lab replaces its canvas when adding a node exits replay. The node change
+// callback belongs to the Lab draft and survives that remount.
+const pendingPaletteDrops = new WeakMap<OnNodesChange<BatonFlowNode>, {
+  type: NodeType;
+  position: XYPosition;
+  previousNodes: BatonFlowNode[];
+}>();
 
 type WorkspaceReadiness = {
   providerHealth: ProviderHealthMap;
   doctorTargets?: DoctorTargets;
 };
 
-// The inspector and canvas are siblings. Keep one host snapshot across canvas remounts.
+// The Lab inspector and editable canvas share a host snapshot across canvas remounts.
 const initialReadiness: WorkspaceReadiness = {
   providerHealth: new Map([['host_native', { provider: 'host_native', ok: true, detail: '' }]]),
 };
-let workspaceReadiness = initialReadiness;
+let labReadiness = initialReadiness;
 const readinessListeners = new Set<() => void>();
 
 function subscribeToReadiness(listener: () => void) {
@@ -49,14 +64,22 @@ function subscribeToReadiness(listener: () => void) {
   return () => { readinessListeners.delete(listener); };
 }
 
-export function useWorkspaceReadiness() {
-  return useSyncExternalStore(subscribeToReadiness, () => workspaceReadiness, () => initialReadiness);
+const getLabReadiness = () => labReadiness;
+const getInitialReadiness = () => initialReadiness;
+const skipReadinessSubscription = () => () => {};
+
+export function useWorkspaceReadiness(enabled = true) {
+  return useSyncExternalStore(
+    enabled ? subscribeToReadiness : skipReadinessSubscription,
+    enabled ? getLabReadiness : getInitialReadiness,
+    getInitialReadiness,
+  );
 }
 
 export function updateWorkspaceReadiness(update?: (current: WorkspaceReadiness) => WorkspaceReadiness) {
-  const next = update ? update(workspaceReadiness) : initialReadiness;
-  if (workspaceReadiness === next) return;
-  workspaceReadiness = next;
+  const next = update ? update(labReadiness) : initialReadiness;
+  if (labReadiness === next) return;
+  labReadiness = next;
   for (const listener of readinessListeners) listener();
 }
 
@@ -117,17 +140,19 @@ export function resolveActivatedNodeId(event: {
   return nodeId && nodeId.trim() ? nodeId : null;
 }
 
-export function useReadinessTime(providerHealth: ProviderHealthMap) {
+export function useReadinessTime(providerHealth: ProviderHealthMap | undefined) {
   const [readinessTime, setReadinessTime] = useState(Date.now);
 
   useEffect(() => {
+    if (!providerHealth) return;
+    const health = providerHealth;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     function updateTime() {
       const now = Date.now();
       setReadinessTime(now);
       let nextExpiry = Infinity;
-      for (const { cooldown_until = 0 } of providerHealth.values()) {
+      for (const { cooldown_until = 0 } of health.values()) {
         const expiry = cooldown_until * 1000;
         if (expiry > now) nextExpiry = Math.min(nextExpiry, expiry);
       }
@@ -160,8 +185,9 @@ export function CanvasWorkspace({
   children,
 }: CanvasWorkspaceProps) {
   const { theme } = useTheme();
-  const { providerHealth, doctorTargets } = useWorkspaceReadiness();
-  const readinessTime = useReadinessTime(providerHealth);
+  const { providerHealth, doctorTargets } = useWorkspaceReadiness(!readOnly);
+  const readinessTime = useReadinessTime(readOnly ? undefined : providerHealth);
+  const reactFlowInstance = useRef<ReactFlowInstance<BatonFlowNode> | null>(null);
 
   const styledNodes = useMemo(() => nodes.map((node) => {
     const timing = liveTiming?.nodeTimings.get(node.id);
@@ -172,12 +198,23 @@ export function CanvasWorkspace({
         ...timing,
         server_now: timing ? liveTiming?.server_now : undefined,
         now_epoch_sec: timing ? liveTiming?.now_epoch_sec : undefined,
-        providerHealth,
-        readinessProvider: resolveDoctorTarget(node.data, doctorTargets).provider,
-        readinessTime,
+        showReadiness: !readOnly,
+        providerHealth: readOnly ? undefined : providerHealth,
+        readinessProvider: readOnly ? undefined : resolveDoctorTarget(node.data, doctorTargets).provider,
+        readinessTime: readOnly ? undefined : readinessTime,
       },
     };
-  }), [nodes, liveTiming, providerHealth, doctorTargets, readinessTime]);
+  }), [nodes, liveTiming, readOnly, providerHealth, doctorTargets, readinessTime]);
+
+  useLayoutEffect(() => {
+    const drop = pendingPaletteDrops.get(onNodesChange);
+    if (!drop || drop.previousNodes === nodes) return;
+    pendingPaletteDrops.delete(onNodesChange);
+    const added = nodes.at(-1);
+    if (!readOnly && added?.data.nodeType === drop.type) {
+      onNodesChange([{ type: 'position', id: added.id, position: drop.position }]);
+    }
+  }, [nodes, onNodesChange, readOnly]);
 
   const styledEdges = useMemo(() => edges.map((edge) => {
     const active = activeEdgeIds.has(edge.id);
@@ -232,9 +269,42 @@ export function CanvasWorkspace({
     onNodeClick(nodeId);
   }, [onNodeClick]);
 
+  const handleInit = useCallback((instance: ReactFlowInstance<BatonFlowNode>) => {
+    reactFlowInstance.current = instance;
+  }, []);
+
+  function handleDragOver(event: ReactDragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+  }
+
+  function handleDrop(event: ReactDragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const payload = event.dataTransfer.getData(NODE_PALETTE_MIME_TYPE);
+    const type = NODE_TYPES.find((nodeType) => nodeType === payload);
+    const lab = event.currentTarget.closest('.lab-host');
+    if (!type || !lab) return;
+
+    const point = { x: event.clientX, y: event.clientY };
+    const position = reactFlowInstance.current?.screenToFlowPosition(point) ?? point;
+    pendingPaletteDrops.set(onNodesChange, { type, position, previousNodes: nodes });
+    // The sidebar handles this with the same add action as a palette click.
+    const handled = !lab.dispatchEvent(new CustomEvent<NodeType>(NODE_PALETTE_DROP_EVENT, {
+      detail: type,
+      cancelable: true,
+    }));
+    if (!handled) pendingPaletteDrops.delete(onNodesChange);
+  }
+
   return (
     <ReactFlowProvider>
-      <div className="canvas-workspace" data-tour-id="canvas-workspace" onKeyDown={onNodeClick ? handleCanvasKeyDown : undefined}>
+      <div
+        className="canvas-workspace"
+        data-tour-id="canvas-workspace"
+        onKeyDown={onNodeClick ? handleCanvasKeyDown : undefined}
+        onDragOver={readOnly ? undefined : handleDragOver}
+        onDrop={readOnly ? undefined : handleDrop}
+      >
         <ReactFlow<BatonFlowNode>
           nodes={styledNodes}
           edges={styledEdges}
@@ -245,6 +315,7 @@ export function CanvasWorkspace({
           fitView
           fitViewOptions={{ padding: 0.22, minZoom: 0.2 }}
           {...canvasEditingProps(readOnly)}
+          onInit={handleInit}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onConnect={handleConnect}

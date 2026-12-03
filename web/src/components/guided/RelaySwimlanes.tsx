@@ -14,8 +14,8 @@ function positionBars(bars: RelayTimelineCall[], range: NonNullable<RelayTimelin
   const span = range.end - range.start || 1;
   const tracks: PositionedBar[][] = [];
   for (const call of [...bars].sort((a, b) => a.start - b.start)) {
-    const left = Math.min(100 - MIN_BAR_PERCENT, (call.start - range.start) / span * 100);
-    const width = Math.max(MIN_BAR_PERCENT, ((call.end ?? call.start) - call.start) / span * 100);
+    const left = Math.max(0, Math.min(100 - MIN_BAR_PERCENT, (call.start - range.start) / span * 100));
+    const width = Math.min(100 - left, Math.max(MIN_BAR_PERCENT, ((call.end ?? call.start) - call.start) / span * 100));
     const bar = { call, left, width };
     // Concurrent calls share a model lane. Open markers keep their own track for the inline label.
     const track = call.open ? undefined : tracks.find((items) => {

@@ -241,12 +241,14 @@ export function GuidedTourOverlay({
   useEffect(() => {
     if (!stepId) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open]')) return;
       event.preventDefault();
+      event.stopPropagation();
       onClose();
     };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
+    // Handle Escape before document-level shortcuts, even when focus leaves the popover.
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => document.removeEventListener('keydown', handleKeyDown, true);
   }, [onClose, stepId]);
 
   if (!step || typeof document === 'undefined') return null;

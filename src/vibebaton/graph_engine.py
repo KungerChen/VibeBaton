@@ -33,6 +33,7 @@ This workflow retries the worker once before the gate passes.
 """
 
 import asyncio
+import math
 from collections import deque
 from dataclasses import asdict, dataclass
 from time import time
@@ -155,7 +156,8 @@ class GraphExecutionEngine:
             return edge.max_loops
         for node_id in (edge.source, *cycle[:-1]):
             limit = self._nodes[node_id].config.get("max_loops")
-            if isinstance(limit, (int, float)):
+            if (not isinstance(limit, bool) and isinstance(limit, (int, float))
+                    and math.isfinite(limit) and limit >= 1):
                 return limit
         return None
 

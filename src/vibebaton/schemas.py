@@ -58,7 +58,7 @@ class RunLimitPause(Exception):
 def is_worktree_id(value: str) -> bool:
     """Whether the ID can name one file and one Git ref component on supported hosts."""
     return bool(
-        value and not value.startswith(".") and not value.lower().endswith((".", ".lock"))
+        value and not value.startswith((".", "-")) and not value.lower().endswith((".", ".lock"))
         and ".." not in value and "@{" not in value
         and not re.search(r'[\x00-\x20\x7f/\\:*?"<>|~^\[]', value)
         and not re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]",
@@ -126,6 +126,10 @@ class TaskSpec:
             raise SchemaValidationError(f"Task {task_id}: allocation_reason must be a string or null")
         if not isinstance(pinned, bool):
             raise SchemaValidationError(f"Task {task_id}: pinned must be a boolean")
+        for key in ("max_self_heal", "max_review_rejects"):
+            value = data.get(key)
+            if value is not None and (type(value) is not int or value < 0):
+                raise SchemaValidationError(f"Task {task_id}: {key} must be a non-negative integer or null")
 
         return cls(
             id=task_id,
@@ -145,10 +149,8 @@ class TaskSpec:
             golden_example=str(data["golden_example"]) if data.get("golden_example") else None,
             acceptance_criteria=_string_list(data, "acceptance_criteria"),
             verify_cmd=str(data["verify_cmd"]) if data.get("verify_cmd") else None,
-            max_self_heal=int(data["max_self_heal"]) if data.get("max_self_heal") is not None else None,
-            max_review_rejects=(
-                int(data["max_review_rejects"]) if data.get("max_review_rejects") is not None else None
-            ),
+            max_self_heal=data.get("max_self_heal"),
+            max_review_rejects=data.get("max_review_rejects"),
             escalate_role=str(data.get("escalate_role") or data.get("escalate_to") or "critical_executor"),
             assigned_model=assigned_model,
             allocation_reason=allocation_reason,
@@ -409,7 +411,7 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
         except json.JSONDecodeError:
             continue
 
-    # 3. Fallback: scan for outermost balanced {...} object
+    # 3. Try the outermost slice, then skip prose and whole decoded objects.
     start = text.find("{")
     end = text.rfind("}")
     if start != -1 and end != -1 and end > start:
@@ -419,5 +421,19 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
                 return parsed
         except json.JSONDecodeError:
             pass
+
+    decoder = json.JSONDecoder()
+    last_object: dict[str, Any] | None = None
+    while start != -1:
+        try:
+            parsed, end = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            start = text.find("{", start + 1)
+            continue
+        if isinstance(parsed, dict):
+            last_object = parsed
+        start = text.find("{", end)
+    if last_object is not None:
+        return last_object
 
     raise SchemaValidationError(f"Could not extract a valid JSON object from output: {text[:240]!r}")

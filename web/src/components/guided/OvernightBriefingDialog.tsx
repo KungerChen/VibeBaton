@@ -92,11 +92,13 @@ export function OvernightBriefingDialog({
       data-term-skip="true"
       onCancel={(event) => {
         event.preventDefault();
+        event.stopPropagation();
         onClose();
       }}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && !event.defaultPrevented) {
           event.preventDefault();
+          event.stopPropagation();
           onClose();
         }
       }}

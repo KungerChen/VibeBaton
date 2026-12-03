@@ -207,6 +207,10 @@ _TOML_STRING_KEY_LINE = re.compile(
     r"""(?:"{3}(?:[^\\]|\\.)*?"{3,5}|'{3}.*?'{3,5}|"(?:[^"\\]|\\.)*"|'[^']*'|[^#"']*?)"""
     r"""(?P<suffix>[ \t]*(?:#.*)?)"""
 )
+_TOML_LINE_TOKEN = re.compile(
+    r"""(?P<multiline>"{3}|'{3})|"(?:[^"\\]|\\.)*"|'[^']*'|(?P<comment>#)|(?P<bracket>[\[\]])"""
+)
+_TOML_MULTILINE_END = {'"""': re.compile(r'\\.|"{3,5}'), "'''": re.compile(r"'{3,5}")}
 _PROBE_TTL_SEC = 60.0
 _DISMISSED_ALERTS_LOCK = threading.Lock()
 _BRIEFING_CURSORS_LOCK = threading.RLock()
@@ -1357,39 +1361,73 @@ def _config_roles_payload(config: BatonConfig, path: Path, credentials_path: Pat
     }
 
 
+def _toml_statement_lines(lines: list[str]) -> Iterator[tuple[int, str]]:
+    """Yield line starts outside of multiline values."""
+    array_depth = 0
+    multiline = ""
+    for index, raw_line in enumerate(lines):
+        line = raw_line.removesuffix("\r")
+        if array_depth == 0 and not multiline:
+            yield index, line
+        offset = 0
+        while offset < len(line):
+            if multiline:
+                closing = next(
+                    (match for match in _TOML_MULTILINE_END[multiline].finditer(line, offset)
+                     if match[0].startswith(multiline)),
+                    None,
+                )
+                if closing is None:
+                    break
+                offset = closing.end()
+                multiline = ""
+                continue
+            token = _TOML_LINE_TOKEN.search(line, offset)
+            if token is None or token["comment"]:
+                break
+            offset = token.end()
+            if token["multiline"]:
+                multiline = token["multiline"]
+            elif token["bracket"]:
+                array_depth += 1 if token["bracket"] == "[" else -1
+
 def _set_toml_table_literals(
-    text: str, table: str, literals: dict[str, str], *, create: bool = False
+    text: str, table: str | tuple[str, ...], literals: dict[str, str], *, create: bool = False
 ) -> str:
     """Replace literal values in a TOML table while retaining its formatting."""
     pending = dict(literals)
     lines = text.split("\n")
-    name = re.escape(table)
-    if "." not in table:
-        name = rf"""[ \t]*(?:{name}|"{name}"|'{name}')[ \t]*"""
-    header = re.compile(rf"[ \t]*\[{name}\][ \t]*(?:#.*)?")
-    for index, line in enumerate(lines):
-        if header.fullmatch(line.removesuffix("\r")):
-            start = index
-            break
-    else:
+    segments = table.split(".") if isinstance(table, str) else table
+    expected_header: dict[str, Any] = {}
+    for segment in reversed(segments):
+        expected_header = {segment: expected_header}
+
+    start = None
+    for index, line in _toml_statement_lines(lines):
+        if line.lstrip(" \t").startswith("["):
+            if start is not None:
+                break
+            if tomllib.loads(line) == expected_header:
+                start = index
+            continue
+        if start is None:
+            continue
+        match = _TOML_STRING_KEY_LINE.fullmatch(line)
+        if match is None or match["key"] not in pending:
+            continue
+        value = pending.pop(match["key"])
+        carriage_return = "\r" if lines[index].endswith("\r") else ""
+        lines[index] = match["assignment"] + value + match["suffix"] + carriage_return
+
+    if start is None:
+        name = ".".join(segments)
         if not create:
-            raise ValueError(f"Missing [{table}] section")
+            raise ValueError(f"Missing [{name}] section")
         newline = "\r\n" if "\r\n" in text else "\n"
         if text:
             text += newline if text.endswith("\n") else newline * 2
         assignments = [f"{key} = {value}" for key, value in pending.items()]
-        return text + newline.join([f"[{table}]", *assignments, ""])
-
-    for index in range(start + 1, len(lines)):
-        line = lines[index]
-        if line.lstrip(" \t").startswith("["):
-            break
-        match = _TOML_STRING_KEY_LINE.fullmatch(line.removesuffix("\r"))
-        if match is None or match["key"] not in pending:
-            continue
-        value = pending.pop(match["key"])
-        carriage_return = "\r" if line.endswith("\r") else ""
-        lines[index] = match["assignment"] + value + match["suffix"] + carriage_return
+        return text + newline.join([f"[{name}]", *assignments, ""])
 
     carriage_return = "\r" if lines[start].endswith("\r") else ""
     lines[start + 1 : start + 1] = [
@@ -1399,7 +1437,7 @@ def _set_toml_table_literals(
 
 
 def _set_toml_table_keys(
-    text: str, table: str, updates: dict[str, str], *, create: bool = False
+    text: str, table: str | tuple[str, ...], updates: dict[str, str], *, create: bool = False
 ) -> str:
     """Replace string values in a TOML table while retaining its formatting."""
     # JSON basic string escapes also work in TOML. TOML additionally requires escaping DEL.
@@ -1415,10 +1453,13 @@ def _set_toml_table_keys(
 
 
 def _set_toml_role_keys(text: str, role: str, updates: dict[str, str]) -> str:
-    return _set_toml_table_keys(text, f"roles.{role}", updates)
+    return _set_toml_table_keys(text, ("roles", role), updates)
 
 
-def _local_config_path(repo: Path) -> Path:
+def _editable_config_path(repo: Path, active_path: Path) -> Path:
+    example_path = (Path(__file__).resolve().parents[2] / "baton.example.toml").resolve()
+    if active_path != example_path and active_path.exists():
+        return active_path
     path = (repo / ".baton" / "baton.toml").resolve()
     if not path.is_relative_to(repo):
         raise _BadRequest("The local configuration must be inside the repository")
@@ -1635,6 +1676,14 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
 class _CanvasRequestHandler(BaseHTTPRequestHandler):
     server: _CanvasHTTPServer
 
+    def handle_one_request(self) -> None:
+        self._headers_sent = False
+        super().handle_one_request()
+
+    def send_response(self, code: int, message: str | None = None) -> None:
+        super().send_response(code, message)
+        self._headers_sent = True
+
     def _bound_host(self) -> str:
         configured = str(getattr(self.server, "bound_host", "")).strip()
         if configured and configured not in {"0.0.0.0", "::"}:
@@ -1769,53 +1818,57 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _dispatch(self) -> None:
-        reason = self._forbidden_reason()
-        if reason is not None:
-            self._send_json(403, {"error": reason})
-            return
         try:
-            raw_path = urlsplit(self.path).path
-        except ValueError:
-            self._send_json(400, {"error": "Invalid request path"})
-            return
-        path = unquote(raw_path)
-        for method, pattern, handler_name in ROUTES:
-            if self.command != method:
-                continue
-            match = pattern.fullmatch(path)
-            if match is not None:
-                try:
-                    if handler_name in ("_post_run_control", "_post_run_resolve", "_post_run_finalize",
-                                        "_post_run_request_changes", "_post_run_rollback",
-                                        "_post_run_stop_and_replan", "_post_run_confirm_criterion_binding"):
-                        # Keep the selected workspace stable throughout the run mutation.
-                        with self.server._launch_lock:
-                            getattr(self, handler_name)(*match.groups())
-                    else:
-                        getattr(self, handler_name)(*match.groups())
-                except _BodyReadError as exc:
-                    self.close_connection = True
-                    self._send_json(exc.status, {"error": str(exc)})
-                except _UnsupportedMediaType as exc:
-                    self._send_json(415, {"error": str(exc)})
-                except _BadRequest as exc:
-                    self._send_json(400, {"error": str(exc)})
-                except _SessionIOError as exc:
-                    self._send_json(500, {"error": str(exc), "code": exc.code, **exc.details})
-                except _LineageError as exc:
-                    self._send_json(409, {"error": str(exc), "code": exc.code, **exc.details})
-                except RunTerminalError as exc:
-                    code = "RUN_SUPERSEDED" if exc.status == RunStatus.SUPERSEDED.value else "RUN_STALE"
-                    self._send_json(409, {"error": str(exc), "code": code})
-                except ActiveRunError as exc:
-                    self._send_json(409, {"error": str(exc), "code": "RUN_BUSY"})
-                except GitError as exc:
-                    self._send_json(409, {"error": str(exc), "code": "GIT_ERROR"})
+            reason = self._forbidden_reason()
+            if reason is not None:
+                self._send_json(403, {"error": reason})
                 return
-        if self.command == "GET" and path != "/api" and not path.startswith("/api/"):
-            self._serve_static(raw_path, path)
-        else:
-            self._send_json(404, {"error": "Route not found"})
+            try:
+                raw_path = urlsplit(self.path).path
+            except ValueError as exc:
+                raise _BadRequest("Invalid request path") from exc
+            path = unquote(raw_path)
+            for method, pattern, handler_name in ROUTES:
+                if self.command != method:
+                    continue
+                match = pattern.fullmatch(path)
+                if match is None:
+                    continue
+                if handler_name in ("_post_run_control", "_post_run_resolve", "_post_run_finalize",
+                                    "_post_run_request_changes", "_post_run_rollback",
+                                    "_post_run_stop_and_replan", "_post_run_confirm_criterion_binding"):
+                    # Keep the selected workspace stable throughout the run mutation.
+                    with self.server._launch_lock:
+                        getattr(self, handler_name)(*match.groups())
+                else:
+                    getattr(self, handler_name)(*match.groups())
+                return
+            if self.command == "GET" and path != "/api" and not path.startswith("/api/"):
+                self._serve_static(raw_path, path)
+            else:
+                self._send_json(404, {"error": "Route not found"})
+        except _BodyReadError as exc:
+            self.close_connection = True
+            self._send_json(exc.status, {"error": str(exc)})
+        except _UnsupportedMediaType as exc:
+            self._send_json(415, {"error": str(exc)})
+        except _BadRequest as exc:
+            self._send_json(400, {"error": str(exc)})
+        except _SessionIOError as exc:
+            self._send_json(500, {"error": str(exc), "code": exc.code, **exc.details})
+        except _LineageError as exc:
+            self._send_json(409, {"error": str(exc), "code": exc.code, **exc.details})
+        except RunTerminalError as exc:
+            code = "RUN_SUPERSEDED" if exc.status == RunStatus.SUPERSEDED.value else "RUN_STALE"
+            self._send_json(409, {"error": str(exc), "code": code})
+        except ActiveRunError as exc:
+            self._send_json(409, {"error": str(exc), "code": "RUN_BUSY"})
+        except GitError as exc:
+            self._send_json(409, {"error": str(exc), "code": "GIT_ERROR"})
+        except Exception:
+            self.close_connection = True
+            if not self._headers_sent:
+                self._send_json(500, {"error": "Internal server error"})
 
     do_GET = _dispatch
     do_POST = _dispatch
@@ -1824,6 +1877,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_health(self) -> None:
         with self.server.config_lock:
+            repo = self.server.repo_path
+            store = self.server.store
             loader = self.server.loader
             config = _config_roles_payload(loader.current, loader.path, self.server.credentials_path)
         self._send_json(
@@ -1832,9 +1887,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 "status": "ok",
                 "mode": "local",
                 "version": __version__,
-                "repo": str(self.server.repo_path),
+                "repo": str(repo),
                 **config,
-                "quotas": self.server.store.get_all_quotas(),
+                "quotas": store.get_all_quotas(),
             },
         )
 
@@ -1977,7 +2032,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 model.strip(), catalog, default_provider=effective_provider,
             )["spec"]
             try:
-                config_path = _local_config_path(self.server.repo_path)
+                config_path = _editable_config_path(self.server.repo_path, loader.path)
                 if loader.path != config_path and config_path.exists():
                     self._send_json(409, {"error": "A different repo-local baton.toml already exists"})
                     return
@@ -2022,7 +2077,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if loader.path.suffix.lower() != ".toml":
                 raise _BadRequest("Budget editing requires a TOML configuration")
             try:
-                config_path = _local_config_path(self.server.repo_path)
+                config_path = _editable_config_path(self.server.repo_path, loader.path)
                 if loader.path != config_path and config_path.exists():
                     self._send_json(409, {"error": "A different repo-local baton.toml already exists"})
                     return
@@ -2077,7 +2132,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if loader.path.suffix.lower() != ".toml":
                 raise _BadRequest("Limits editing requires a TOML configuration")
             try:
-                config_path = _local_config_path(self.server.repo_path)
+                config_path = _editable_config_path(self.server.repo_path, loader.path)
                 if loader.path != config_path and config_path.exists():
                     self._send_json(409, {"error": "A different repo-local baton.toml already exists"})
                     return

@@ -9,7 +9,6 @@ from .config import (
     BatonConfig,
     CostTier,
     ModelCapability,
-    _DYNAMIC_EFFORTS,
     _role_targets,
     _validate_budget_profile,
 )
@@ -24,7 +23,7 @@ _BUDGET_PREFERENCES: dict[tuple[str, TaskTier], tuple[tuple[CostTier, ...], str]
     ("max_quality", TaskTier.ROUTINE): (("flagship", "standard", "eco"), "max"),
     ("max_quality", TaskTier.CRITICAL): (("flagship", "standard", "eco"), "max"),
 }
-_EFFORT_ORDER = ("", "low", "high", "xhigh", "max")
+_EFFORT_ORDER = ("", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
 
 def parse_model_spec(
@@ -149,8 +148,8 @@ def compute_step_up_target(
     current_base = current_provider, base_model
     higher_efforts = _EFFORT_ORDER[_EFFORT_ORDER.index(effort) + 1:] if effort in _EFFORT_ORDER else ()
     rungs: list[tuple[str, str]] = []
-    for higher_effort in _DYNAMIC_EFFORTS:
-        if higher_effort in higher_efforts:
+    for higher_effort in higher_efforts:
+        if higher_effort:
             model = f"{base_model}@{higher_effort}"
             capability = _find_capability(configured, current_provider, model)
             if capability is not None and capability.ready:

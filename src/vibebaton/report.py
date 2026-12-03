@@ -86,7 +86,7 @@ def _parse_json_payload(raw: str | None) -> dict[str, Any]:
     try:
         loaded = json.loads(raw)
         return loaded if isinstance(loaded, dict) else {}
-    except json.JSONDecodeError:
+    except (TypeError, ValueError, RecursionError):
         return {}
 
 
@@ -276,7 +276,7 @@ def panel_billing_usage(payload: dict[str, Any]) -> dict[str, Any] | None:
     if payload.get("metered_dispatch") is True:
         return None
     return {"prompt_tokens": payload.get("tokens_in"), "completion_tokens": payload.get("tokens_out"),
-            "cost_usd": payload.get("cost_usd")}
+            "cost_usd": payload.get("cost_usd"), "model": payload.get("model")}
 
 
 def _parse_cost_usd(value: object) -> float | None:
@@ -286,7 +286,15 @@ def _parse_cost_usd(value: object) -> float | None:
         cost = float(value)
     except OverflowError:
         return None
-    return cost if math.isfinite(cost) else None
+    return cost if cost >= 0.0 and math.isfinite(cost) else None
+
+
+def _parse_duration_sec(value: Any) -> float:
+    try:
+        duration = float(value or 0.0)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return duration if duration >= 0.0 and math.isfinite(duration) else 0.0
 
 
 def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
@@ -319,7 +327,7 @@ def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
             for key in ("max_model_minutes", "max_reported_cost_usd"):
                 value = payload.get(key)
                 parsed = _parse_cost_usd(value)
-                parsed_float_limits[key] = parsed if parsed is not None and parsed >= 0.0 else 0.0
+                parsed_float_limits[key] = parsed if parsed is not None else 0.0
             latest_limits_raw = {
                 "max_invocations": max_invocations,
                 "max_model_minutes": parsed_float_limits["max_model_minutes"],
@@ -365,7 +373,7 @@ def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
             if kind != "role_completed" and payload.get("metered_dispatch") is True:
                 continue
             cost_val = _parse_cost_usd(payload.get("cost_usd"))
-            if cost_val is not None and cost_val >= 0.0:
+            if cost_val is not None:
                 raw_cost_usd += cost_val
             else:
                 unreported_cost_invocations += 1
@@ -451,9 +459,9 @@ def _record_billing(entry: dict[str, Any], billing: _BillingTelemetry, payload: 
         model_name = payload.get("model") if isinstance(payload.get("model"), str) else entry.get("model")
         if isinstance(model_name, str) and model_name.strip():
             try:
-                cost_usd = pricing.compute_token_cost_usd(
+                cost_usd = _parse_cost_usd(pricing.compute_token_cost_usd(
                     model_name, prompt_tokens, completion_tokens, cached_tokens,
-                )
+                ))
             except ValueError:
                 cost_usd = None
 
@@ -653,7 +661,7 @@ def compute_run_telemetry(
         m_tasks = tasks_by_ms.get(mid, [])
         m_events = events_by_ms.get(mid, [])
         passed_tasks = sum(1 for t in m_tasks if t["status"] == "PASSED")
-        task_sum_sec = round(sum(float(t.get("duration_sec") or 0.0) for t in m_tasks), 1)
+        task_sum_sec = round(sum(_parse_duration_sec(t.get("duration_sec")) for t in m_tasks), 1)
 
         is_active = run_is_active and m_status in _ACTIVE_STAGE_STATUSES
         m_start = min((float(e["created_at"]) for e in m_events), default=cursor)
@@ -692,18 +700,25 @@ def compute_run_telemetry(
             }
         )
 
-    # Match `role_invoked` events with exact `role_completed` telemetry when available.
-    completed_queues: dict[tuple[str, str, str], deque[dict[str, Any]]] = defaultdict(deque)
-    unpaired_completed: list[dict[str, Any]] = []
-    for event in events:
-        if event.get("kind") != "role_completed":
+    # Events are in insertion order even when the wall clock adjusts between receipts.
+    pending_invocations: dict[tuple[str, str, str], deque[int]] = defaultdict(deque)
+    matched_completions: dict[int, dict[str, Any]] = {}
+    unpaired_completed: set[int] = set()
+    for idx, event in enumerate(events):
+        kind = event.get("kind")
+        if kind not in ("role_invoked", "role_completed"):
             continue
         key = (
             str(event.get("actor") or ""),
             str(event.get("task_id") or ""),
             str(event.get("milestone_id") or ""),
         )
-        completed_queues[key].append(event)
+        if kind == "role_invoked":
+            pending_invocations[key].append(idx)
+        elif queue := pending_invocations.get(key):
+            matched_completions[queue.popleft()] = event
+        else:
+            unpaired_completed.add(idx)
 
     billing: _BillingTelemetry = {
         "total_prompt_tokens": 0,
@@ -720,34 +735,44 @@ def compute_run_telemetry(
     task_starts: dict[str, float] = {}
     task_durations: dict[str, float] = defaultdict(float)
     for idx, event in enumerate(events):
-        if event.get("kind") != "role_invoked":
-            continue
-        role, provider, model = _parse_role_event_meta(event)
-        key = (
-            str(event.get("actor") or ""),
-            str(event.get("task_id") or ""),
-            str(event.get("milestone_id") or ""),
-        )
-        queue = completed_queues.get(key)
-        matched: dict[str, Any] | None = None
-        while queue and float(queue[0]["created_at"]) < float(event["created_at"]):
-            unpaired_completed.append(queue.popleft())
-        if queue:
-            matched = queue.popleft()
-
-        if matched is not None:
-            payload = _parse_json_payload(matched.get("payload_json"))
-            dur = max(0.0, float(payload.get("duration_sec") or 0.0))
-            active_start = None
-            estimated = False
+        kind = event.get("kind")
+        active_start = None
+        estimated = False
+        if kind == "role_invoked":
+            role, provider, model = _parse_role_event_meta(event)
+            matched = matched_completions.get(idx)
+            if matched is None:
+                payload = {}
+                duration, active_start = _estimate_invocation_timing(events, idx, role, run_is_active, task_map, now)
+                estimated = True
+            else:
+                payload = _parse_json_payload(matched.get("payload_json"))
+                duration = payload.get("duration_sec")
+                if duration is None:
+                    # Legacy receipts may only have wall-clock timestamps.
+                    duration = float(matched["created_at"]) - float(event["created_at"])
+        elif idx in unpaired_completed:
+            role, provider, model = _parse_role_event_meta(event)
+            payload = _parse_json_payload(event.get("payload_json"))
+            duration = payload.get("duration_sec")
+        elif kind in ("panel_member_completed", "panel_synthesized"):
+            panel_payload = _parse_json_payload(event.get("payload_json"))
+            usage = panel_billing_usage(panel_payload)
+            if usage is None:
+                continue
+            payload = usage
+            role = "panel_synthesizer" if kind == "panel_synthesized" else "panel_member"
+            model = str(usage.get("model") or "unknown")
+            provider = str(panel_payload.get("provider") or _infer_provider_from_model(model))
+            duration = panel_payload.get("elapsed_sec")
         else:
-            dur, active_start = _estimate_invocation_timing(events, idx, role, run_is_active, task_map, now)
-            estimated = True
+            continue
 
+        dur = _parse_duration_sec(duration)
         bucket_key = (role, provider, model)
         if active_start is not None:
             model_starts[bucket_key] = min(active_start, model_starts.get(bucket_key, active_start))
-        task_id = key[1]
+        task_id = str(event.get("task_id") or "")
         if task_id in task_map:
             task_durations[task_id] += dur
             if active_start is not None:
@@ -773,56 +798,7 @@ def compute_run_telemetry(
         entry["duration_sec"] += dur
         entry["estimated"] = bool(entry["estimated"] or estimated)
         billing["total_calls"] += 1
-        if matched is not None and _record_billing(entry, billing, payload):
-            billing["reported_calls"] += 1
-
-    for leftover_queue in completed_queues.values():
-        unpaired_completed.extend(leftover_queue)
-    for event in unpaired_completed:
-        role, provider, model = _parse_role_event_meta(event)
-        payload = _parse_json_payload(event.get("payload_json"))
-        dur = max(0.0, float(payload.get("duration_sec") or 0.0))
-        task_id = str(event.get("task_id") or "")
-        if task_id in task_map:
-            task_durations[task_id] += dur
-        bucket_key = (role, provider, model)
-        entry = model_buckets.get(bucket_key)
-        if entry is None:
-            entry = {
-                "actor": f"{role}:{model}",
-                "role": role,
-                "provider": provider,
-                "display_provider": display_provider_name(provider, "en"),
-                "model": model,
-                "calls": 0,
-                "duration_sec": 0.0,
-                "estimated": False,
-                "prompt_tokens": 0,
-                "completion_tokens": 0,
-                "cost_usd": None,
-            }
-            model_buckets[bucket_key] = entry
-        entry["calls"] += 1
-        entry["duration_sec"] += dur
-        billing["total_calls"] += 1
-        if _record_billing(entry, billing, payload):
-            billing["reported_calls"] += 1
-
-    # Panel events report usage as tokens_in/tokens_out; reuse the billing extractors.
-    panel_billing_entry: dict[str, Any] = {
-        "prompt_tokens": 0,
-        "completion_tokens": 0,
-        "cost_usd": None,
-    }
-    for event in events:
-        if event.get("kind") not in ("panel_member_completed", "panel_synthesized"):
-            continue
-        payload = _parse_json_payload(event.get("payload_json"))
-        usage = panel_billing_usage(payload)
-        if usage is None:
-            continue
-        billing["total_calls"] += 1
-        if _record_billing(panel_billing_entry, billing, usage):
+        if payload and _record_billing(entry, billing, payload):
             billing["reported_calls"] += 1
 
     total_model_sec = sum(item["duration_sec"] for item in model_buckets.values())
@@ -830,7 +806,10 @@ def compute_run_telemetry(
     for bucket_key, item in model_buckets.items():
         dur_rounded = round(float(item["duration_sec"]), 1)
         avg_rounded = round(float(item["duration_sec"]) / max(1, int(item["calls"])), 1)
-        share_pct = round((float(item["duration_sec"]) / total_model_sec) * 100.0, 1) if total_model_sec > 0 else 0.0
+        share_pct = (
+            round(item["duration_sec"] / total_model_sec * 100.0, 1)
+            if 0.0 < total_model_sec < math.inf else 0.0
+        )
         models.append(
             {
                 **item,
@@ -846,7 +825,9 @@ def compute_run_telemetry(
     for task_id, task in task_map.items():
         is_active = run_is_active and task["status"] in _ACTIVE_TASK_STATUSES
         task_timings[task_id] = {
-            "duration_sec": float(task.get("duration_sec") or task_durations.get(task_id, 0.0)),
+            "duration_sec": max(
+                _parse_duration_sec(task.get("duration_sec")), _parse_duration_sec(task_durations.get(task_id)),
+            ),
             "started_at": task_starts.get(task_id) if is_active else None,
             "is_active": is_active,
         }
@@ -929,6 +910,22 @@ def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None
     return {"window": limit, "items": items}
 
 
+def _briefing_position(cursor: object) -> dict[str, Any] | None:
+    if not isinstance(cursor, dict):
+        return None
+    event_id = cursor.get("event_id")
+    at = cursor.get("at")
+    if type(event_id) is not int or not 0 <= event_id <= 2**63 - 1:
+        return None
+    if type(at) not in (int, float):
+        return None
+    try:
+        at = float(at)
+    except OverflowError:
+        return None
+    return {"event_id": event_id, "at": at} if math.isfinite(at) else None
+
+
 def derive_briefing(
     store: StateStore,
     cursor: dict[str, Any] | None,
@@ -937,11 +934,11 @@ def derive_briefing(
     now: float | None = None,
 ) -> dict[str, Any]:
     """Derive an exact event digest for the recent-runs window after a reading cursor."""
-    if cursor is None:
+    workspace_position = _briefing_position(cursor)
+    if cursor is None or workspace_position is None:
         return {"window": limit, "cursor": None, "has_attention": False, "runs": []}
 
-    ws_event_id = int(cursor["event_id"])
-    ws_at = float(cursor["at"])
+    ws_event_id = workspace_position["event_id"]
     cursor_runs = cursor.get("runs")
     raw_runs_map = cursor_runs if isinstance(cursor_runs, dict) else {}
 
@@ -960,14 +957,10 @@ def derive_briefing(
     runs: list[dict[str, Any]] = []
     for run in recent_runs:
         run_id = str(run["id"])
-        run_cursor = raw_runs_map.get(run_id)
-        if isinstance(run_cursor, dict) and int(run_cursor["event_id"]) > ws_event_id:
-            since = {
-                "event_id": int(run_cursor["event_id"]),
-                "at": float(run_cursor["at"]),
-            }
-        else:
-            since = {"event_id": ws_event_id, "at": ws_at}
+        run_position = _briefing_position(raw_runs_map.get(run_id))
+        since = workspace_position
+        if run_position is not None and run_position["event_id"] > ws_event_id:
+            since = run_position
 
         events = [event for event in events_by_run.get(run_id, []) if int(event["id"]) > since["event_id"]]
         if not events:
@@ -1108,7 +1101,7 @@ def derive_briefing(
     runs.sort(key=lambda run: (not (run["has_failure"] or run["has_waiting"]), -run["last_event_id"]))
     return {
         "window": limit,
-        "cursor": {"event_id": ws_event_id, "at": ws_at},
+        "cursor": workspace_position,
         "has_attention": any(run["notable_total"] > 0 or run["has_waiting"] for run in runs),
         "runs": runs,
     }
@@ -1446,7 +1439,7 @@ def _build_en_report(
 
     for t in tasks:
         lines.append(
-            f"| `{t['id']}` {t['title']} | {t['tier']} | `{t['current_role']}` | `{t['status']}` | "
+            f"| `{t['id']}` {_escape_cell(t['title'])} | {t['tier']} | `{t['current_role']}` | `{t['status']}` | "
             f"{t['self_heal_count']} | {t['review_reject_count']} | "
             f"{'Yes' if t['escalated'] else 'No'} | {float(t['duration_sec']):.1f}s |"
         )
@@ -1473,7 +1466,7 @@ def _build_zh_report(
     telemetry: dict[str, Any],
     panel_lines: list[str],
 ) -> list[str]:
-    mode_zh = "通宵无人值守" if run["mode"] == "overnight" else "交互式"
+    mode_zh = {"overnight": "通宵无人值守", "panel": "专家会诊"}.get(run["mode"], "交互式")
     status_zh = _STATUS_ZH.get(str(run["status"]), str(run["status"]))
     passed_ms = sum(1 for m in milestones if m["status"] == "PASSED")
     lines: list[str] = [
@@ -1567,11 +1560,17 @@ def _smart_allocation_summary(events: list[dict[str, Any]], *, lang: str = "en")
     step_ups: list[dict[str, Any]] = []
     for event in events:
         if event["kind"] == "task_allocated":
-            allocation = json.loads(event["payload_json"])
+            allocation = _parse_json_payload(event.get("payload_json"))
+            if not all(isinstance(allocation.get(key), str) for key in (
+                "task_id", "budget_profile", "provider", "model", "reason",
+            )) or not isinstance(allocation.get("pinned"), bool):
+                continue
             allocations[allocation["task_id"]] = allocation
             profiles.add(allocation["budget_profile"])
         elif event["kind"] == "task_step_up":
-            step_ups.append(json.loads(event["payload_json"]))
+            step_up = _parse_json_payload(event.get("payload_json"))
+            if all(key in step_up for key in ("task_id", "attempt", "from", "to")):
+                step_ups.append(step_up)
 
     if not allocations and not step_ups:
         return []

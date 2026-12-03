@@ -688,6 +688,37 @@ describe('Phase 8 M2 drawer views (PanelTraceSection via RelayNodePanel)', () =>
     expect(focusedEl.getAttribute('data-focused')).toBe('true');
   });
 
+  test('V8b: jumping to a second proposal in the same specialist clears the previous data-focused', async () => {
+    const { doc } = setupDom();
+    const data = makeStructuredFixture();
+    const node = makeSpecialistNode('ux-copy', 'UX & Copy');
+    const container = doc.createElement('div');
+    root = createRoot(container as unknown as HTMLElement);
+    const render = (focusProposalId: string) => act(async () => {
+      root!.render(
+        createElement(RelayNodePanel, {
+          node,
+          state: 'passed',
+          locale: 'en',
+          panelTrace: { status: 'ready', data },
+          focusProposalId,
+        }),
+      );
+    });
+    const proposal = (proposalId: string) => collectElements(
+      container,
+      (el) => el.attributes['data-proposal-id'] === proposalId,
+    )[0];
+
+    await render('ux-copy-F1');
+    const firstProposal = proposal('ux-copy-F1');
+    expect(firstProposal?.attributes['data-focused']).toBe('true');
+
+    await render('ux-copy-R1');
+    expect(proposal('ux-copy-R1')?.attributes['data-focused']).toBe('true');
+    expect(firstProposal?.attributes['data-focused']).toBeUndefined();
+  });
+
   test('V9: zero disagreements renders exactly one [data-field="no-disagreement"], no sides, and no data-disagreement="true"', () => {
     setupDom();
     const copy = MESSAGES.en.guided.relay.panelTrace;

@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test } from 'vitest';
 import { MESSAGES } from '../../i18n/messages';
+import type { RelayTimelineCall } from '../../api/client';
 import { RelaySwimlanes, type RelayTimelineResponse } from './RelaySwimlanes';
 
 function visibleText(html: string): string {
@@ -155,5 +156,41 @@ describe('RelaySwimlanes', () => {
     const zhHtml = renderToStaticMarkup(createElement(RelaySwimlanes, { timeline: empty, locale: 'zh' }));
     expect(visibleText(enHtml)).toContain(MESSAGES.en.guided.dock.noCalls);
     expect(visibleText(zhHtml)).toContain(MESSAGES.zh.guided.dock.noCalls);
+  });
+
+  test('bars that start before or end after the recorded range stay inside the chart', () => {
+    const bar = (eventId: number, start: number, end: number): RelayTimelineCall => ({
+      event_id: eventId,
+      artifact_key: `k${eventId}`,
+      role: 'critical_executor',
+      model: 'model',
+      task_id: null,
+      milestone_id: null,
+      start,
+      end,
+      duration_sec: end - start,
+      open: false,
+      status: 'ok',
+    });
+    const timeline: RelayTimelineResponse = {
+      calls: 3,
+      lanes: [{ model: 'model', bars: [bar(1, 90, 105), bar(2, 115, 200), bar(3, 100, 125)] }],
+      range: { start: 100, end: 125 },
+    };
+
+    const html = renderToStaticMarkup(createElement(RelaySwimlanes, { timeline, locale: 'en' }));
+    const bars = [...html.matchAll(/style="left:\s*(-?[\d.]+)%\s*;\s*width:\s*(-?[\d.]+)%\s*"/g)]
+      .map(([, left, width]) => ({ left: Number(left), width: Number(width) }));
+    expect(bars).toHaveLength(3);
+    for (const positioned of bars) {
+      expect(positioned.left).toBeGreaterThanOrEqual(0);
+      expect(positioned.left + positioned.width).toBeLessThanOrEqual(100);
+    }
+    const hasBar = (left: number, width: number) => bars.some(
+      (positioned) => Math.abs(positioned.left - left) < 1e-6 && Math.abs(positioned.width - width) < 1e-6,
+    );
+    expect(hasBar(0, 60)).toBe(true);
+    expect(hasBar(60, 40)).toBe(true);
+    expect(hasBar(0, 100)).toBe(true);
   });
 });

@@ -781,11 +781,13 @@ def build_case_meta(
             _, provider, model = _parse_role_event_meta(event)
             if provider and model and model != "unknown":
                 recorded_models.add((provider, model))
-        if kind == "role_completed":
-            _record_billing(model_totals, billing, _parse_json_payload(event.get("payload_json")))
+            if kind == "role_completed":
+                model_totals["model"] = model
+                _record_billing(model_totals, billing, _parse_json_payload(event.get("payload_json")))
         elif kind in ("panel_member_completed", "panel_synthesized"):
             usage = panel_billing_usage(_parse_json_payload(event.get("payload_json")))
             if usage is not None:
+                model_totals["model"] = usage["model"]
                 _record_billing(model_totals, billing, usage)
     models.update((sanitize_text(p, ctx), sanitize_text(m, ctx)) for p, m in sorted(recorded_models))
     billing["total_tokens"] = billing["total_prompt_tokens"] + billing["total_completion_tokens"]

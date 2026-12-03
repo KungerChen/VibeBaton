@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -20,6 +21,7 @@ from typing import Any, Callable, Mapping
 from .model_catalog import (
     DAILY_SYNC_INTERVAL_SEC,
     DEFAULT_SYNC_TIMEOUT_SEC,
+    FUTURE_TIMESTAMP_TOLERANCE_SEC,
     HOURLY_CHECK_INTERVAL_SEC,
     CatalogFetcher,
     ModelCatalogEntry,
@@ -60,11 +62,19 @@ def normalize_model_name(name: str) -> str:
 
 def model_rank(ranking: Mapping[str, Any] | None, perspective: str, entry: ModelCatalogEntry) -> int | None:
     """The model's rank on the perspective's board; None when there is no ranking or it is not listed."""
-    if not ranking:
+    if not isinstance(ranking, Mapping):
         return None
-    ranks = ranking.get("boards", {}).get(perspective, {}).get("ranks", {})
+    boards = ranking.get("boards")
+    if not isinstance(boards, Mapping):
+        return None
+    board = boards.get(perspective)
+    if not isinstance(board, Mapping):
+        return None
+    ranks = board.get("ranks")
+    if not isinstance(ranks, Mapping):
+        return None
     rank = ranks.get(normalize_model_name(entry["label"]), ranks.get(normalize_model_name(entry["id"])))
-    return rank if isinstance(rank, int) else None
+    return rank if isinstance(rank, int) and not isinstance(rank, bool) else None
 
 
 def _fetch_page(url: str, fetcher: CatalogFetcher, timeout_sec: float, pause: Callable[[float], Any]) -> Any:
@@ -109,9 +119,26 @@ def _fetch_board(config: str, category: str, fetcher: CatalogFetcher, timeout_se
 def _read_cache(path: Path) -> dict[str, Any]:
     try:
         cache = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return cache if isinstance(cache, dict) else {}
+
+
+def _write_cache(path: Path, cache: dict[str, Any]) -> None:
+    """Replace the cache atomically; a symlinked target is refused."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise OSError(f"Refusing to write the panel ranking cache through a symlink: {path}")
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with open(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(cache, ensure_ascii=False))
+        if path.is_symlink():
+            raise OSError(f"Refusing to write the panel ranking cache through a symlink: {path}")
+        os.replace(tmp_name, path)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
 
 
 def read_panel_ranking(cache_path: str | Path) -> dict[str, Any] | None:
@@ -146,7 +173,9 @@ def sync_panel_ranking(
         cache = _read_cache(path)
         fetched_at = cache.get("fetched_at")
         now = now_fn()
-        if isinstance(fetched_at, (int, float)) and now - fetched_at < DAILY_SYNC_INTERVAL_SEC:
+        future = isinstance(fetched_at, (int, float)) and fetched_at > now + FUTURE_TIMESTAMP_TOLERANCE_SEC
+        if (isinstance(fetched_at, (int, float)) and not future
+                and now - fetched_at < DAILY_SYNC_INTERVAL_SEC):
             return cache
         previous = cache.get("boards") if isinstance(cache.get("boards"), dict) else {}
         boards = {name: board for name, board in previous.items() if name in PERSPECTIVE_BOARDS}
@@ -159,8 +188,7 @@ def sync_panel_ranking(
         cache = {"fetched_at": fetched_at if errors else now, "boards": boards,
                  "last_error": "; ".join(errors)[:600] or None}
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+            _write_cache(path, cache)
         except OSError:
             pass
         return cache

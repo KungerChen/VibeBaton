@@ -114,6 +114,22 @@ describe('the Sign-Off evidence matrix', () => {
     for (const label of ['有门禁回执：通过', '有门禁回执：失败', '仅有改动文件', '未关联', '运行级回执']) expect(shown).toContain(label);
     expect(shown).toContain('4 条验收条件中，1 条有通过的门禁回执，1 条的门禁回执是失败');
   });
+
+  test('receipt targets keep their identifier in Chinese and name milestones, tasks and the final gate', () => {
+    const targets = ['final', 'M1', 'T1', 'M1-T1', 'custom-target'];
+    const rows = targets.map((target, index) => criterion(index + 1, `gate ${index + 1}`, {
+      state: 'receipt',
+      result: 'passed',
+      receipts: [receipt(index + 1, `command ${index + 1}`, 0, { target_id: target })],
+    }));
+    const shown = text(draw(evidence({ criteria: rows }), 'zh'));
+    expect(shown).toContain('终审');
+    expect(shown).toContain('里程碑 1');
+    expect(shown).toContain('任务 1');
+    expect(shown).toContain('1 / 1');
+    expect(shown).toContain('custom-target');
+    expect(shown).not.toContain('undefined');
+  });
 });
 
 describe('loading the matrix', () => {

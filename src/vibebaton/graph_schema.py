@@ -39,6 +39,7 @@ The complete four-tier example is in presets/flagship_4tier.baton.json.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from enum import Enum
@@ -184,8 +185,11 @@ def _parse_edge(data: dict[str, Any], index: int) -> EdgeSpec:
     max_loops = data.get("max_loops", data.get("maxLoops"))
     if not isinstance(source_handle, str) or not isinstance(target_handle, str):
         raise SchemaValidationError(f"{path} handles must be strings")
-    if max_loops is not None and not isinstance(max_loops, int):
-        raise SchemaValidationError(f"{path}.max_loops must be an integer")
+    if max_loops is not None:
+        if isinstance(max_loops, bool) or not isinstance(max_loops, int):
+            raise SchemaValidationError(f"{path}.max_loops must be an integer")
+        if max_loops < 1:
+            raise SchemaValidationError(f"{path}.max_loops must be at least 1")
     return EdgeSpec(
         id=data["id"],
         source=data["source"],
@@ -250,7 +254,8 @@ def validate_graph(graph: WorkflowGraph) -> GraphValidationResult:
     bounded_nodes: set[str] = set()
     for node in nodes.values():
         limit = node.config.get("max_loops", 0)
-        if isinstance(limit, (int, float)) and limit >= 1:
+        if (not isinstance(limit, bool) and isinstance(limit, (int, float))
+                and math.isfinite(limit) and limit >= 1):
             bounded_nodes.add(node.id)
 
     outgoing: dict[str, list[str]] = {node_id: [] for node_id in nodes}

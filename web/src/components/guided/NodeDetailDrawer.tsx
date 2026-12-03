@@ -1,5 +1,5 @@
 import './NodeDetailDrawer.css';
-import { useEffect, useEffectEvent, useId, useState } from 'react';
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react';
 import { BatonApiClient, type RunTaskDetail } from '../../api/client';
 import { formatDurationSec } from '../../engine/liveClock';
 import { formatLiveEventMessage, translateEventKind } from '../../i18n/liveEvents';
@@ -210,6 +210,8 @@ export function NodeDetailDrawer({
 }: NodeDetailDrawerProps) {
   const copy = MESSAGES[locale].guided.nodeDetail;
   const headingId = useId();
+  const drawerRef = useRef<HTMLElement>(null);
+  const overlayOpen = Boolean(taskId) && !inline;
   const [state, setState] = useState<LoadState | null>(null);
 
   const loadDetail = useEffectEvent((id: string) => (
@@ -235,14 +237,26 @@ export function NodeDetailDrawer({
     };
   }, [runId, taskId, locale]);
 
+  useLayoutEffect(() => {
+    const drawer = drawerRef.current;
+    if (!overlayOpen || !drawer || typeof document === 'undefined') return;
+    const previousFocus = document.activeElement as HTMLElement | null;
+    if (drawer.contains(previousFocus)) return;
+    drawer.focus({ preventScroll: true });
+    return () => {
+      if (previousFocus?.isConnected) previousFocus.focus?.({ preventScroll: true });
+    };
+  }, [overlayOpen]);
+
   useEffect(() => {
-    if (inline || !taskId || typeof document === 'undefined') return;
+    if (!overlayOpen || typeof document === 'undefined') return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+      onClose();
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [inline, taskId, onClose]);
+  }, [overlayOpen, onClose]);
 
   const key = taskId ? taskKey(runId, taskId, locale) : null;
   const current = key !== null && state?.key === key ? state : null;
@@ -348,10 +362,12 @@ export function NodeDetailDrawer({
     <div className="node-detail-drawer__root" data-term-host="true">
       <div className="node-detail-drawer__scrim" onClick={onClose} aria-hidden="true" />
       <aside
+        ref={drawerRef}
         className="node-detail-drawer"
         role="dialog"
         aria-modal="true"
         aria-labelledby={headingId}
+        tabIndex={-1}
       >
         {content}
       </aside>

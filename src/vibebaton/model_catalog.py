@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -30,6 +31,8 @@ DEFAULT_CATALOG_CACHE_PATH = "~/.vibebaton/model_catalog_cache.json"
 DAILY_SYNC_INTERVAL_SEC = 86_400.0
 DEFAULT_SYNC_TIMEOUT_SEC = 20.0
 HOURLY_CHECK_INTERVAL_SEC = 3_600.0
+# A cache stamped this far in the future means the clock moved backwards or the file is corrupt.
+FUTURE_TIMESTAMP_TOLERANCE_SEC = 60.0
 _CACHE_LOCK = threading.Lock()
 _MAX_FEED_BYTES = 32 * 1024 * 1024
 _STDLIB_URLOPEN = urllib.request.urlopen
@@ -791,9 +794,14 @@ def _read_effort_map(raw: Any) -> dict[str, list[str]]:
 
 def _write_catalog_cache(path: Path, cache: _CatalogCache) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cache, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with open(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(cache, indent=2) + "\n")
+        os.replace(tmp_name, path)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
 
 
 def _merge_catalog(synced: list[ModelCatalogEntry], retired_ids: Sequence[str] = ()) -> list[ModelCatalogEntry]:
@@ -837,7 +845,9 @@ def sync_model_catalog(
     now = now_fn()
     fetched_at = _read_catalog_cache(resolved_cache)["fetched_at"]
     age_sec = None if fetched_at is None else max(0.0, now - fetched_at)
-    stale = fetched_at is None or (age_sec is not None and age_sec >= DAILY_SYNC_INTERVAL_SEC)
+    future = fetched_at is not None and fetched_at > now + FUTURE_TIMESTAMP_TOLERANCE_SEC
+    stale = (fetched_at is None or future
+             or (age_sec is not None and age_sec >= DAILY_SYNC_INTERVAL_SEC))
 
     if os.environ.get("VIBEBATON_DISABLE_MODEL_SYNC") == "1" and not force:
         return {
@@ -981,13 +991,14 @@ def get_model_catalog(
 
     now = now_fn()
     age_sec = None if fetched_at is None else round(max(0.0, now - fetched_at), 1)
+    future = fetched_at is not None and fetched_at > now + FUTURE_TIMESTAMP_TOLERANCE_SEC
     return {
         **snapshot,
         "cache": {
             "path": str(requested_path),
             "fetched_at": fetched_at,
             "age_sec": age_sec,
-            "stale": age_sec is None or age_sec >= DAILY_SYNC_INTERVAL_SEC,
+            "stale": age_sec is None or future or age_sec >= DAILY_SYNC_INTERVAL_SEC,
             "last_error": last_error,
             "refresh_interval_hours": 24,
         },

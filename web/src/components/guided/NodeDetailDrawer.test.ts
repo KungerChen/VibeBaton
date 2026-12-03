@@ -1,9 +1,15 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import type { RunTaskDetail } from '../../api/client';
+import { afterEach, assert, beforeEach, describe, expect, test, vi } from 'vitest';
+import { BatonApiClient, type RunTaskDetail } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import { collectElements, TestDocument, type TestNode as DomNode } from '../../testSupport/reactDom';
+import { SettingsCentre } from '../settings/SettingsCentre';
+import { GuidedTourOverlay } from '../tour/GuidedTourOverlay';
+import { TOUR_STEPS } from '../tour/tourSteps';
+import { Modal } from '../ui/Modal';
+import { GlossaryDrawer } from './GlossaryDrawer';
 import {
   NodeDetailDrawer,
   formatElapsed,
@@ -11,6 +17,7 @@ import {
   taskCostReported,
   type NodeDetailDrawerProps,
 } from './NodeDetailDrawer';
+import { OvernightBriefingDialog } from './OvernightBriefingDialog';
 
 const RUN_ID = 'run-42';
 const TASK_ID = 'M1/T1';
@@ -381,5 +388,102 @@ describe('NodeDetailDrawer', () => {
     expect(field(container, 'cost')).toBeUndefined();
     expect(container.findByAttr('data-term-id', 'plan-dag')).toBeUndefined();
     expect(container.text).toContain(MESSAGES.en.guided.nodeDetail.close);
+  });
+});
+
+function setupDrawerOverlay() {
+  const doc = new TestDocument();
+  const document = Object.assign(doc, {
+    querySelector: (selector: string) => selector === 'dialog[open]'
+      ? collectElements(doc, (el) => el.tagName === 'DIALOG' && el.open)[0] ?? null
+      : null,
+  });
+  vi.stubGlobal('document', document);
+  Object.assign(window, { innerWidth: 1000, innerHeight: 700, addEventListener() {}, removeEventListener() {} });
+  const container = document.createElement('div');
+  const trigger = document.createElement('button');
+  document.body.appendChild(trigger);
+  document.body.appendChild(container);
+  trigger.focus();
+  const renderer = createRoot(container as unknown as HTMLElement);
+  root = renderer;
+  const onClose = vi.fn();
+  const fetcher = vi.fn(async () => detail);
+  const drawer = (taskId: string | null) => createElement(NodeDetailDrawer, {
+    key: 'drawer', runId: RUN_ID, taskId, onClose, locale: 'en', fetcher,
+  });
+  return { document, renderer, trigger, drawer, onClose };
+}
+
+function pressEscape(target: DomNode) {
+  const event = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Escape' });
+  act(() => { target.dispatchEvent(event); });
+  return event;
+}
+
+describe('NodeDetailDrawer overlay keyboard and focus behavior', () => {
+  test('focuses the drawer when it opens and restores the trigger after switching tasks and closing', async () => {
+    const { document, renderer, trigger, drawer } = setupDrawerOverlay();
+    await act(async () => { renderer.render(drawer(TASK_ID)); });
+    const panel = collectElements(document, (el) => el.getAttribute('role') === 'dialog')[0];
+    assert(panel);
+    expect(panel.contains(document.activeElement)).toBe(true);
+
+    const closeButton = collectElements(panel, (el) => el.tagName === 'BUTTON')[0];
+    closeButton.focus();
+    await act(async () => { renderer.render(drawer('M1/T2')); });
+    expect(document.activeElement).toBe(closeButton);
+
+    await act(async () => { renderer.render(drawer(null)); });
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  test('ignores document Escape while a native dialog is open and handles it once that dialog closes', async () => {
+    const { document, renderer, drawer, onClose } = setupDrawerOverlay();
+    await act(async () => { renderer.render(drawer(TASK_ID)); });
+    const dialog = document.createElement('dialog');
+    document.body.appendChild(dialog);
+    dialog.showModal();
+    pressEscape(dialog);
+    expect(onClose).not.toHaveBeenCalled();
+
+    dialog.close();
+    pressEscape(document);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  test.each([
+    ['Settings', (onClose: () => void) => createElement(SettingsCentre, {
+      key: 'top', section: 'providers', onNavigate: vi.fn(), onClose, client: new BatonApiClient(),
+      mode: 'demo', permission: 'unsupported', requestPermission: vi.fn(), onToast: vi.fn(),
+      lineup: null, pricingWrite: { current: null },
+    })],
+    ['Glossary', (onClose: () => void) => createElement(GlossaryDrawer, { key: 'top', open: true, locale: 'en', onClose })],
+    ['Modal', (onClose: () => void) => createElement(Modal, { key: 'top', open: true, title: 'Confirm', onClose, children: null })],
+    ['Overnight briefing', (onClose: () => void) => createElement(OvernightBriefingDialog, {
+      key: 'top', open: true, locale: 'en', briefing: null, onClose,
+      onOpenRun: vi.fn(), onOpenItem: vi.fn(), onMarkRead: vi.fn(),
+    })],
+    ['Guided tour', (onClose: () => void) => createElement(GuidedTourOverlay, {
+      key: 'top', steps: [TOUR_STEPS[6]], stepIndex: 0, onStepChange: vi.fn(), onClose,
+    })],
+  ] as const)('consumes Escape inside %s before it reaches document listeners', async (_label, topOverlay) => {
+    const { document, renderer, drawer, onClose } = setupDrawerOverlay();
+    await act(async () => { renderer.render(drawer(TASK_ID)); });
+    const closeTop = vi.fn();
+    await act(async () => { renderer.render([drawer(TASK_ID), topOverlay(closeTop)]); });
+
+    const top = collectElements(document, (el) => (el.tagName === 'DIALOG' && el.open)
+      || el.className === 'guided-tour__popover')[0];
+    assert(top);
+    const control = collectElements(top, (el) => el.tagName === 'BUTTON')[0];
+    assert(control);
+    const onDocumentKey = vi.fn();
+    document.addEventListener('keydown', onDocumentKey);
+
+    expect(pressEscape(control).defaultPrevented).toBe(true);
+    expect(closeTop).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onDocumentKey).not.toHaveBeenCalled();
   });
 });

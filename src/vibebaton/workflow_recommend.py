@@ -199,7 +199,8 @@ def _lineup_valid(lineup: WorkflowLineup | None, snapshot: ReadinessSnapshot) ->
         if role not in roles or not isinstance(spec, str):
             return False
         provider, separator, model = spec.partition(":")
-        if not separator or provider != roles[role] or not model.strip():
+        base_model, at_sign, effort = model.partition("@")
+        if not separator or provider != roles[role] or not base_model.strip() or (at_sign and not effort.strip()):
             return False
     if snapshot.implicit_model_targets is not None:
         known = set(snapshot.implicit_model_targets)

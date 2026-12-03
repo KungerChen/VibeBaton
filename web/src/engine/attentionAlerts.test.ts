@@ -257,6 +257,50 @@ describe('playAttentionChime', () => {
     expect(contexts).toEqual([]);
   });
 
+  test('closes a suspended AudioContext when resume never settles', () => {
+    vi.useFakeTimers();
+    try {
+      const contexts: SuspendedAudioContext[] = [];
+      class SuspendedAudioContext {
+        readonly currentTime = 2;
+        readonly destination = {};
+        readonly state = 'suspended';
+        resume = vi.fn(() => new Promise<void>(() => {}));
+        createOscillator = vi.fn(() => ({
+          type: 'sine' as OscillatorType,
+          frequency: { setValueAtTime: vi.fn() },
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+          onended: null as (() => void) | null,
+        }));
+        createGain = vi.fn(() => ({
+          gain: { setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn() },
+          connect: vi.fn(),
+        }));
+        close = vi.fn(async () => {});
+
+        constructor() {
+          contexts.push(this);
+        }
+      }
+
+      expect(playAttentionChime('waiting_human', true, 0.5, SuspendedAudioContext as unknown as typeof AudioContext)).toBe(true);
+      const [context] = contexts;
+      expect(context.close).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(1500);
+      expect(context.close).toHaveBeenCalledTimes(1);
+
+      // A late onended after the safety timer must not close the same context twice.
+      const oscillators = context.createOscillator.mock.results.map((result) => result.value);
+      oscillators.at(-1)?.onended?.();
+      expect(context.close).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test('returns false when audio is unavailable or the constructor fails', () => {
     class BlockedAudioContext {
       constructor() {

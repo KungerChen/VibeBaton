@@ -2109,6 +2109,14 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **验证** Vitest 1354 项全部通过，`tsc --noEmit` 与生产构建通过；Python 全量 1281 项通过（8 项跳过）。在 7891 演示服务上用无头 Chrome 查看中文验收页：演示桩模型未通过就绪检查时，页面显示英文原文并提示一行，无占位句；在运行目录预置缓存后，完成/未完成列表与证据表均显示中文，“自动检查打印问候语并成功退出。”拼接正确。真实模型调用只经单测覆盖（桩模型就绪检查失败），未在真实 CLI 上实测。
 
 
+<a id="20261202-101900-wave2-selfhost-general-fixes"></a>
+### [20261202-101900-wave2-selfhost-general-fixes] 原生自举完成第二阶段一般缺陷修复与全量门禁收口
+
+- **时间与模型接力分工**：2026-12-02 10:19 PST。在前序第 1–40 项与阶段一高危安全/死锁修复（`REPAIR_REPORT.md` 第 41–62 项）基础上，经 `.bootstrap-runner` 原生自举调度器并发运行 4 路 `dsh_opencode:deepseek-v4.1-flash@max`（`BULK-T1`–`BULK-T4`）与 `codex_sub:gpt-6.2-sol@max`（`CORE-T1`、`CORE-T2`），由 `gemini-4-carbon@medium` 执行 L0 契约对齐与全量核验。
+- **阶段二修复范围（`REPAIR_REPORT.md` 第 63–81 项）**：修复中文验收证据表回执目标编号丢失、会诊提案跳转焦点残留、接力泳道坐标越界、挂起态 `AudioContext` 泄漏、液态主题独立控制器阶段重置；修复计费时钟微回拨重复统计、未逐次计量会诊费率与战报总计对账、任务重试耗时遮蔽、晨报畸形游标容错与英文表格转义；修复 `extract_json_object` 散文花括号解析、重试上限 `SchemaValidationError` 校验与前导 `-` 标识拦截；补齐空配置节与限流正则编译校验、`HotReloadConfig` 线程锁、`promote-seed` 目录内 `.gitignore` 与备份数上限裁剪、`baton run` 前置 RFC 文件检查；增强 Web 顶层 500 JSON 兜底与复杂 TOML 表头/多行字符串编辑；消除施工页只读接力图节点虚假未配置警告、接通实验室节点面板拖放落点并修复多层浮层 `Escape` 冒泡与独立抽屉焦点归还。
+- **全量四道门禁与自举核验**：Python 全量发现 1,441 项（1,433 通过、8 跳过、0 失败）；Vitest 全量 106 文件 / 1,385 项通过；`tsc --noEmit` 零错误；`vite build --configLoader runner` 通过且零 `tsconfig.tsbuildinfo` 残留；`promote-seed` 已刷新 `.bootstrap-runner` 并保留最新 2 份 `.previous-*` 副本。四个受保护本地路径（`.baton/baton.toml`、`.baton/guided/`、`HANDOFF_PHASE2.md`、`docs/budget_lineup_plan.md`）保持原状。逐项详情见 `REPAIR_REPORT.md`。
+
+
 <a id="20261203-studio-icon-cache-bust"></a>
 ### [20261203-studio-icon-cache-bust] 应用窗口与任务栏仍显示旧图标：图标地址加版本号，标题栏改用新底色
 
@@ -2116,3 +2124,19 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **修改** `web/index.html` 与 `web/public/manifest.webmanifest` 的图标地址加 `?v=20261202`，服务端按路径取文件、忽略查询串；`theme-color` 改为 `--background` 的 `#111110` / `#f4f4f1`；`tests/test_web_fullstack.py` 两处写死的地址断言同步。本机执行 `ie4uinit -show` 刷新图标缓存（不入库）。
 - **放弃的方案** 未改图标文件名（会牵动 `launch-studio.ps1` 快捷方式与多处测试）；未按文件哈希自动生成版本号（只用一次，不值得加构建步骤），以后重画图标需手动改版本号。
 - **验证** `test_web_fullstack`、`test_desktop_app`、`test_web_server` 共 97 项通过；生产构建通过；7860 重启后首页与 `web/dist` 一致，带版本号的 `icon-256.png`、`favicon.ico`、`favicon.svg` 与源文件逐字节一致。用户未授权截屏，任务栏与窗口的实际显示未亲眼确认，需关闭旧窗口后从快捷方式重开查看。
+
+
+<a id="20261203-wave2-p8-closeout-and-gemini-rfc"></a>
+### [20261203-wave2-p8-closeout-and-gemini-rfc] 工作树阶段二修复收口、Phase 8 归档与 `Gemini_RFC` 草稿起草
+
+- **目的**：按用户指令（1）完成当前工作树改动与 Studio Workbench Phase 8 的收口归档；（2）按商定修正方案起草新 RFC `Gemini_RFC`（不覆盖现行 `.baton/00_RFC.md`，不开工）。
+- **收口与归档内容**：
+  - 将主工作树内已合入 `9e4698b`（Unslop 与图标版本号修复）之上的阶段二一般缺陷修复（`REPAIR_REPORT.md` 第 63–81 项及对应后端/前端代码与回归测试）重新验证后正式提交，并运行 `promote-seed` 刷新 `.bootstrap-runner`。
+  - 新增 `docs/RFC_STUDIO_WORKBENCH_P8.md` 作为已交付验收的 Phase 8 归档副本并同步 `AGENTS.md` 索引；按用户「不覆盖现有 RFC」要求，`.baton/00_RFC.md` 保持原字节不变。
+  - 四个受保护本地路径（`.baton/baton.toml`、`.baton/guided/`、`HANDOFF_PHASE2.md`、`docs/budget_lineup_plan.md`）保持原状不触碰。
+- **新草稿 `docs/Gemini_RFC.md`（未提交、未开工）**：
+  - 范围涵盖两部分：（A）蓝图粘贴快车道 `!safe_for_overnight` 时的四项无损补救（`Continue in chat / 带草稿转入对话`、`Insert RFC template / Add missing sections` 追加缺失章节而不覆盖原稿且未填占位符拦停就绪、`Copy formatting prompt` 携带工作区真实候选测试命令与当前草稿、`Format as RFC` 按 `standard > eco > flagship` 默认就绪模型受控重组并提供一键恢复原稿）；（B）专家小组两轮并行 `Cross-review / 交叉复核`（仅 `>= 2` 个不同模型可开，拨动开关先展开行内额度确认栏列出 `6`/`7` 次精确调用账单并经显式确认才生效，第 2 轮并行互审绝不自审，结果写入 `trace.json` 的 `peer_reviews`）。全程约束遵循 `heydamir/unslop`（CC BY 4.0）与 Phase 4 视觉令牌。
+- **验证与交付状态**：
+  - 工作树门禁：`tsc --noEmit` 零错误；Vitest `107` 文件 / `1,393` 项全绿；`vite build --configLoader runner` 通过；Python 阶段二、Phase 8、RFC 检查器、全栈与桌面应用共 `167` 项定向核验通过（跳过 2 项）。
+  - 草稿自检：`rfc_checker.check_rfc_readiness` 评分 `100/100`（`safe_for_overnight: true`、缺失章节 `[]`、警告 `[]`），提取 4 条验证命令与 18 条验收标准。
+  - 回退标签 `pre-wave2-p8-closeout-20261203` 指向 `9e4698b`，本地提交至 `main` 并快进同步本地 `dev`，未推送远端；`docs/Gemini_RFC.md` 保留在本地待用户审阅确认，未开工。

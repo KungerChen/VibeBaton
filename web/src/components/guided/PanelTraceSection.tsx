@@ -339,6 +339,7 @@ export function PanelTraceSection({
     target.setAttribute('data-focused', 'true');
     (target as HTMLElement).focus?.();
     (target as HTMLElement).scrollIntoView?.({ block: 'nearest' });
+    return () => { target.removeAttribute('data-focused'); };
   }, [focusProposalId, nodeId, panelTrace.data, panelTrace.status]);
 
   const copy = MESSAGES[locale].guided.relay.panelTrace;

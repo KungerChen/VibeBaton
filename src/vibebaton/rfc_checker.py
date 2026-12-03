@@ -218,6 +218,9 @@ def _commands_in_block(language: str, block: list[str], *, allow_custom: bool) -
         lines = _logical_commands(block)
     else:
         lines = [line.strip() for line in block if line.strip()]
+    lines = [line for line in lines if not _COMMENT_LINE.match(line)]
+    if any(_SCRIPT_STEP.match(line) for line in lines):
+        return []
     commands: list[str] = []
     for line in lines:
         names = _detect_commands(line)
@@ -229,11 +232,12 @@ def _commands_in_block(language: str, block: list[str], *, allow_custom: bool) -
 
 def _parse_document(
     text: str,
-) -> tuple[dict[str, list[str]], list[str], list[str], list[tuple[str, list[str]]]]:
+) -> tuple[dict[str, list[str]], list[str], list[str], list[tuple[str, list[str]]], set[str]]:
     sections: dict[str, list[str]] = {}
     headings: list[str] = []
     commands: list[str] = []
     acceptance_blocks: list[tuple[str, list[str]]] = []
+    populated: set[str] = set()
     section: str | None = None
     fence: tuple[str, int, str] | None = None
     block: list[str] = []
@@ -246,6 +250,8 @@ def _parse_document(
                 ))
                 if section == "acceptance":
                     acceptance_blocks.append((fence[2], block))
+                if section is not None and any(part.strip() for part in block):
+                    populated.add(section)
                 fence = None
             else:
                 block.append(line)
@@ -263,36 +269,59 @@ def _parse_document(
             headings.append(label)
             if section is not None:
                 sections.setdefault(section, []).append(inline_body)
+                if inline_body.strip():
+                    populated.add(section)
         elif section is not None:
             sections[section].append(line)
+            if line.strip():
+                populated.add(section)
 
     if fence is not None:
         commands.extend(_commands_in_block(fence[2], block, allow_custom=False))
-    return sections, headings, list(dict.fromkeys(commands)), acceptance_blocks
+        if section is not None and any(part.strip() for part in block):
+            populated.add(section)
+    return sections, headings, list(dict.fromkeys(commands)), acceptance_blocks, populated
+
+
+def _strip_fenced_blocks(text: str) -> str:
+    kept: list[str] = []
+    fence: tuple[str, int, str] | None = None
+    for line in text.splitlines():
+        if fence is not None:
+            if _closes_fence(line, fence):
+                fence = None
+            continue
+        opening = _opening_fence(line)
+        if opening is not None:
+            fence = opening
+            continue
+        kept.append(line)
+    return "\n".join(kept)
 
 
 def check_rfc_readiness(rfc_text: str) -> RFCReadiness:
     """Score required sections and verification commands found throughout the RFC."""
-    sections, headings, detected_commands, _ = _parse_document(rfc_text)
-    missing_sections = [section for section in _SECTION_ORDER if section not in sections]
+    sections, headings, detected_commands, _, populated = _parse_document(rfc_text)
+    missing_sections = [section for section in _SECTION_ORDER if section not in populated]
 
     warnings: list[str] = []
+    scannable = _strip_fenced_blocks(rfc_text)
     for marker, pattern in _AMBIGUITY_PATTERNS.items():
-        if pattern.search(rfc_text):
+        if pattern.search(scannable):
             warnings.append(f"Ambiguity marker {marker!r} found.")
     if any("?" in heading for heading in headings):
         warnings.append("Question mark found in a heading.")
 
-    if "goal" in sections:
+    if "goal" in populated:
         goal_text = " ".join(" ".join(sections["goal"]).split())
         if len(goal_text) < 40:
             warnings.append("Goal is shorter than 40 characters.")
-    if "acceptance" in sections and not any(
+    if "acceptance" in populated and not any(
         _NUMBERED_ITEM.match(line) for line in sections["acceptance"]
     ):
         warnings.append("Acceptance criteria are not numbered.")
 
-    score = sum(_SECTION_WEIGHTS[section] for section in sections)
+    score = sum(_SECTION_WEIGHTS[section] for section in _SECTION_ORDER if section in populated)
     if detected_commands:
         score += _COMMAND_WEIGHT
     score = max(0, score - 5 * len(warnings))
@@ -358,11 +387,11 @@ def generate_structured_rfc(
         "",
         "## Constraints",
         "",
-        constraints.strip(),
+        constraints.strip() or "- None specified.",
         "",
         "## Non-goals",
         "",
-        non_goals.strip(),
+        non_goals.strip() or "- None specified.",
         "",
         "## Acceptance Criteria",
         "",

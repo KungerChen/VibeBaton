@@ -168,6 +168,9 @@ async function closeAudioContext(context: AudioContext): Promise<void> {
   }
 }
 
+/** Autoplay can leave resume() pending forever, so onended never fires; close the context on a timer. */
+const SUSPENDED_AUDIO_CLEANUP_MS = 1500;
+
 /** Pass the theme sound preferences or the values from readStoredSoundEnabled/readStoredSoundVolume. */
 export function playAttentionChime(
   category: AttentionCategory,
@@ -188,6 +191,17 @@ export function playAttentionChime(
     const gap = 0.03;
     const peak = 0.16 * Math.min(1, Number.isFinite(volume) ? volume : DEFAULT_SOUND_VOLUME);
     const frequencies = CHIME_FREQUENCIES[category];
+    let closed = false;
+    let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
+    const closeAudio = () => {
+      if (closed) return;
+      closed = true;
+      if (cleanupTimer !== undefined) {
+        clearTimeout(cleanupTimer);
+        cleanupTimer = undefined;
+      }
+      void closeAudioContext(audio);
+    };
 
     for (const [index, frequency] of frequencies.entries()) {
       const start = now + index * (duration + gap);
@@ -202,14 +216,16 @@ export function playAttentionChime(
       oscillator.connect(gain);
       gain.connect(audio.destination);
       if (index === frequencies.length - 1) {
-        oscillator.onended = () => { void closeAudioContext(audio); };
+        oscillator.onended = closeAudio;
       }
       oscillator.start(start);
       oscillator.stop(end);
     }
 
     if (audio.state === 'suspended') {
-      void audio.resume().catch(() => closeAudioContext(audio));
+      cleanupTimer = setTimeout(closeAudio, SUSPENDED_AUDIO_CLEANUP_MS);
+      (cleanupTimer as unknown as { unref?: () => void }).unref?.();
+      void audio.resume().catch(closeAudio);
     }
     return true;
   } catch {
