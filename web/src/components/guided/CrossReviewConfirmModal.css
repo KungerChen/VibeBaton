@@ -76,6 +76,7 @@
 
 .cross-review-confirm__limits-value {
   color: var(--foreground);
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 

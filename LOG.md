@@ -2278,3 +2278,37 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - 节点抽屉仅在 `trace.cross_review?.enabled === true` 时显示复核意见、「未复核」提示和代码证据诊断，并优先排列有效质疑。普通轨迹沿用 Phase 8 的提案标记与发现、建议、风险栏目顺序。两条新用例核对提案标记、空栏目位置和复核区的可见范围，原有开启用例显式声明 `enabled: true`。[节点抽屉](web/src/components/guided/PanelTraceSection.tsx)
 - 五条指定门禁退出码均为 0。Vitest 115 个文件、1,549 项通过，TypeScript 类型检查通过。`test_panel_trace_api.py` 15 项通过、1 项因当前 Windows 权限不支持创建符号链接而跳过，`test_cross_review_fullstack.py` 1 项通过，`test_web_fullstack.py` 5 项通过。PowerShell 通过 `npm.cmd` 运行 npm，Vitest 和生产构建使用 `--configLoader runner` 避免向只读的共享依赖目录写入配置缓存。生产构建通过，仍有大分块提示。Vitest 仍有既有测试的 React `act` 提示。
 - 已自测，待用户验收。应用内浏览器连接被自动审批策略拒绝，独立 Edge 因 GPU 进程启动失败未能渲染。RFC 第 19 条的 `1280×860` 和 `375×812` 走查及截图仍待验收。构建产物 `web/dist` 和系统临时目录中的 `vibebaton-m4-r1-edge-5v3ywbpg` 因清理命令被沙箱拒绝而保留。修复交付在当前工作树，回退参考为 `d3d57a5`。
+
+<a id="20261204-115931-p9-m5-t3-closeout"></a>
+### [20261204-115931-p9-m5-t3-closeout] Studio Phase 9 M5-T3 全量门禁与结项
+
+- 2026-12-04 11:59 PST，在 `baton/b2b3ff/m5-t3` 从 `6f6121bb5da3f9dd5b294e020f31e5046bfaade8` 开始核验 Phase 9 RFC 第 20 条。该提交是本轮差异核对和回退参考。[现行 RFC](.baton/00_RFC.md#verification--acceptance-criteria)
+- Phase 9 立项提交为 `4d1b9bd`。`879d8e3` 收紧前后端就绪判定并交付免模型草稿操作。`2d3e76c` 交付受控模型整理、预览、采用、下载及恢复。`cef7bad` 交付两轮并行复核、证据校验和断点恢复。`ecc702f` 接入启动确认、阵容变化后重确认及节点抽屉。[交叉复核对照](docs/cross_review_comparison.md)
+- `4fd6e2a` 交付样式契约和九遍 Unslop 审计。`6f6121b` 记录八组双语、双主题、双视口浏览器走查及 24 张截图。两条流程均走通，零横向溢出。第 19 条仍有桌面施工图连线焦点环缺口，走查同时记录了中型项目手动切换专家模式时缺少综合者快照。[样式审计](docs/unslop_p9_audit.md) · [浏览器走查](docs/walkthrough_p9.md)
+- `npm --prefix web test` 在同一提交的可写副本上退出 0，115 个文件、1,565 项全部通过。原工作树的默认加载器向共享依赖联接写 `.vite-temp` 时返回 `EPERM`，在原工作树追加 `--configLoader runner` 后同样通过 1,565 项。`npm --prefix web run typecheck` 退出 0。`npm --prefix web run build -- --configLoader runner` 退出 0，转换 1,861 个模块并生成 `index-DpIyYbL7.js` 和 `index-DBPlScLG.css`，保留 Vite 的 500 kB 分块提示。Node `24.21.0`，npm `11.19.0`。
+- `python -m unittest discover -s tests` 在 Windows Python `3.13.2` 上运行 1,525 项，1,510 项通过、12 项跳过、2 项失败、1 项错误，耗时 1,019.593 秒，退出码为 1。`PYTHONPATH` 指向当前工作树的 `src`，测试进程设置 `PYTHONUTF8=1`、`GIT_CONFIG_COUNT=0`。
+- 两项失败分别是 CLI 超时和门禁取消后子进程仍写出完成标记。一项错误是子进程占用临时目录，清理时返回 `WinError 32`。受控探针的 `taskkill /T /F` 退出 1，返回 `Access denied`，测试子进程仍在运行。三项异常在 M2 提交 `2d3e76c` 的副本上均复现，相关实现和测试文件自 RFC 立项提交 `4d1b9bd` 起无差异。[CLI 超时](tests/test_cli_usage_billing.py) · [门禁取消](tests/test_gates.py) · [子进程清理](tests/test_wave1_cli_sandbox.py)
+- Phase 9 涉及的 17 个 Python 测试模块定向运行 331 项，328 项通过、3 项按既有条件跳过，退出码为 0。生产构建产物的 Studio 全栈检查和标准库检查共 7 项通过。保留工作树 Git 安全目录设置后，历史报表比对模块 5 项通过。
+- 验证输出位于 `C:/Users/A/AppData/Local/Temp/vibebaton-m5-t3-20261204-1159/`。Python 全量和定向结果见 `python-initial.log`、`python-phase9-final.log`，探针和基线分别见 `taskkill-probe.log`、`python-baseline-lifecycle.log`。前端门禁见 `studio-exact-final.log`、`studio-runner.log`、`typecheck.log` 与 `build.log`。
+- 截至 2026-12-04 12:16 PST，前端门禁和 Phase 9 定向回归已自测，本机 Python 全量受进程终止权限影响。交付差异为两份日志。README、现行 RFC 和四个受保护本地路径通过基线校验。后续编排器已通过 RFC 第 20 条，见下方门禁返工记录。
+
+<a id="20261204-130057-p9-m5-gate-remediation"></a>
+### [20261204-130057-p9-m5-gate-remediation] Studio Phase 9 M5 门禁返工
+
+- 2026-12-04 13:00 PST，在 `baton/b2b3ff/ms-m5-r1` 从 `3624854` 接手机械门禁返工。给事件写入注入 `0.11s` 实际延迟后，原快照测试的耗时变为 `0.2s`，完整字节比较失败。修复将运行和普通门禁事件固定到同一时间戳，保留完整快照。新增用例把事件时间推进 `0.125s`，校验报告显示 `0.1s`。[报告回归](tests/test_allocation.py)
+- 默认 Vitest 配置加载向只读依赖联接中的 `.vite-temp` 写入时返回 `EPERM`。曾在 npm 脚本内指定 `runner`，显式传入该选项的已有命令因此报重复参数。最终将 Vitest 配置改为 `.cts` 并更新 TypeScript 的包含路径，默认配置加载可直接执行。新增回归模拟配置缓存写入被拒，原 `.ts` 配置复现失败，`.cts` 配置通过。[Vitest 配置](web/vitest.config.cts) · [配置加载回归](web/src/vitestConfig.test.ts)
+- 同样注入写入延迟后，报告组 4 项通过。分配、运行遥测和专家报告定向回归共 52 项通过。原命令 `npm --prefix web test` 在原工作树通过 116 个文件、1,566 项，现有显式 `runner` 调用通过新回归。TypeScript 检查及生产构建通过，构建保留既有分块大小提示。
+- `python -m unittest discover -s tests` 在当前工作树运行 1,526 项，1,512 项通过、11 项跳过、2 项失败、1 项错误，耗时 1,068.906 秒，退出码 1。`PYTHONPATH` 指向当前工作树的 `src`，测试进程设置 `PYTHONUTF8=1`。旧报告快照和新增非零耗时用例均通过。
+- 本机 `taskkill /T /F` 探针返回 `Access denied`。完整门禁和独立复验的三项异常一致。CLI 超时与门禁取消用例的子进程仍写出了完成标记，管道清理用例因子进程占用临时目录返回 `WinError 32`。三个用例及相关实现与 `2d3e76c` 一致。[CLI 超时](tests/test_cli_usage_billing.py) · [门禁取消](tests/test_gates.py) · [管道清理](tests/test_wave1_cli_sandbox.py)
+- 验证输出在 `%TEMP%` 下的 `vibebaton-p9-m5-r1-python.log`、`vibebaton-p9-m5-r1-vitest-final.log` 和 `vibebaton-p9-m5-r1-lifecycle.log`。回退参考为 `3624854`。
+- 编排器在次轮审校前对 `ef67314` 的代码通过 RFC 第 20 条四项门禁，Python 全量耗时 `1105.84s`。回执见运行 `run-20261203-174817-b2b3ff` 的 `prompts/milestone_M5_review_r1.md`。二次返工基线 `99f9a95` 与 `ef67314` 的 Git 树一致。
+
+<a id="20261204-134035-p9-m5-edge-focus"></a>
+### [20261204-134035-p9-m5-edge-focus] Studio Phase 9 M5 施工图连线键盘焦点
+
+- 2026-12-04 13:40 PST，在 `baton/b2b3ff/ms-m5-r2` 从 `99f9a95` 处理 RFC 第 19 条阻塞。新样式契约原先失败。英文浅色基线在完成两条业务流程后因五条连线缺少获焦指示退出 `1`。[浏览器走查](docs/walkthrough_p9.md)
+- 工作台与 Workflow Lab 的共用画布使用 `--ring` 绘制键盘焦点。描边在缩放时保持 `4px`，保留虚实线样式并在获焦时设为不透明。初版受全局减弱动效过渡影响，获焦瞬间仍读到原描边，最终关闭获焦描边过渡。工作台连线获焦时优先显示焦点描边，移开后继续显示所选连线。样式契约校验深浅主题下焦点色与画布背景的对比度。[画布样式](web/src/components/CanvasWorkspace.css) · [样式契约](web/src/styles/tokensContract.test.ts)
+- 浏览器驱动逐条通过五条连线，沿 SVG 路径采样并核对描边和可见焦点。首轮截图复核发现英文画布刷新后失焦，驱动增加拍摄前后的目标焦点检查。复验四组桌面键盘和四组触屏模拟均退出 `0`，五条连线在每组桌面均可见焦点，八组全程零横向溢出。已核对四张焦点截图，28 张 PNG 的尺寸及文档链接通过校验。另从 `web/` 直接运行驱动，三张截图均落在仓库的 `docs/assets/p9/`。RFC 第 19 条自动化走查通过。各组回执和焦点截图校验码见 `%TEMP%/vibebaton-m5-r2-browser-matrix.json`。[截图与驱动](docs/walkthrough_p9.md#结果和截图)
+- `npm --prefix web test` 通过 116 个文件、1,567 项。`npm --prefix web run typecheck` 和 `npm --prefix web run build -- --configLoader runner` 通过，构建保留既有分块体积提示。RFC 整理、交叉复核和 Studio 全栈七项 Python 定向回归通过。
+- 本机 `python -m unittest discover -s tests` 用时 `1049.144s`，共 1,526 项，1,512 项通过、11 项跳过、2 项失败、1 项错误，退出 `1`。CLI 超时、门禁取消与子进程管道清理三项异常与基线记录一致。独立探针确认 `taskkill /T /F` 返回 `Access denied` 且测试子进程仍在运行。原始输出见 `%TEMP%/vibebaton-m5-r2-python-2987417e106b483cae23f4778595b5d4/stderr.log`，探针见 `%TEMP%/vibebaton-m5-r2-taskkill-probe.log`。上一轮编排器的四项门禁已通过，本轮 Python 全量待编排器复验。[门禁返工记录](#20261204-130057-p9-m5-gate-remediation)
+- 已自测，待用户验收。已记录中型项目手动切换专家小组后缺少就绪综合者的后续事项。回退参考为 `99f9a95` 及本轮工作树差异。[后续事项](docs/walkthrough_p9.md#后续事项)

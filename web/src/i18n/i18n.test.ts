@@ -6,7 +6,7 @@ import { LAUNCH_MESSAGES } from '../components/inspector/wizard/messages';
 import { EMBEDDED_PRESETS, flagship_4tier } from '../data/presets';
 import { STAGE1_REPLAY_TRACE, STAGE1_REPLAY_TRACE_ZH } from '../data/stage1Replay';
 import { readStoredLocale } from './index';
-import { MESSAGES } from './messages';
+import { MESSAGES, type Messages } from './messages';
 import { EN_TO_ZH_PRESET_TEXT, formatProviderDisplay, formatProviderIdsInText, translateHandle, translatePresetText, translateRole } from './presets';
 
 const CJK_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
@@ -82,7 +82,7 @@ describe('i18n guarantees', () => {
     }
   });
 
-  test('RFC formatting copy is shared by both entry points with EN/ZH parity and ASCII English', () => {
+  test('both RFC entry points share formatting copy and interpolate elapsed seconds', () => {
     const keys = [
       'adopt', 'confirmRestoreBody', 'confirmRestoreTitle', 'downloadMd', 'elapsedSeconds',
       'failed', 'noReadyModel', 'restoreOriginal', 'start',
@@ -93,12 +93,9 @@ describe('i18n guarantees', () => {
       expect(LAUNCH_MESSAGES[locale].format).toBe(copy);
       expect(copy.elapsedSeconds(17)).toContain('17');
     }
-    for (const { path, text } of collectStrings(LAUNCH_MESSAGES.en.format)) {
-      expect(text, `Expected ASCII copy at ${path}`).toMatch(/^[\x20-\x7E]+$/);
-    }
   });
 
-  test('cross-review confirmation and drawer copy use symmetric keys and English ASCII sentence case', () => {
+  test('cross-review confirmation and drawer copy use symmetric keys and interpolate call counts', () => {
     const keys = [
       'cancel', 'challenge', 'codeContentUnverified', 'confirmEnable', 'costNote', 'endorse',
       'ineligibleReasons', 'limitsInEffect', 'notReviewed', 'planChanged', 'plannedCallsChange',
@@ -115,10 +112,29 @@ describe('i18n guarantees', () => {
     expect(en.title).toBe('Enable cross-review');
     expect(MESSAGES.zh.guided.crossReview.title).toBe('开启交叉复核');
     for (const { path, text } of collectStrings(en)) {
-      expect(text, `Expected ASCII copy at ${path}`).toMatch(/^[\x20-\x7E]+$/);
       for (const sentence of text.split(/(?<=[.!?]) /)) {
         expect(sentence, `Expected sentence case at ${path}`).toMatch(/^[A-Z][^A-Z]*$/);
       }
+    }
+  });
+
+  test('every Phase 9 message exists in both locales and English starts with an uppercase ASCII letter', () => {
+    function phase9Copy({ guided }: Messages) {
+      const { draftActions, format, reviewDraftLaunch } = guided.pasteRfc;
+      return collectStrings({ pasteRfc: { draftActions, format, reviewDraftLaunch }, crossReview: guided.crossReview }, 'guided');
+    }
+
+    const en = phase9Copy(MESSAGES.en);
+    const zh = phase9Copy(MESSAGES.zh);
+    const enPaths = en.map(({ path }) => path).sort();
+    expect(enPaths).toContain('guided.pasteRfc.reviewDraftLaunch');
+    expect(zh.map(({ path }) => path).sort()).toEqual(enPaths);
+
+    for (const { path, text } of en) {
+      expect(text, `English copy at ${path}`).toMatch(/^[A-Z][\x20-\x7E]*$/);
+    }
+    for (const { path, text } of zh) {
+      expect(text, `Chinese copy at ${path}`).toMatch(HAN_PATTERN);
     }
   });
 

@@ -98,7 +98,8 @@
   border-radius: 0.5rem;
 }
 
-.rfc-step__format-elapsed {
+.rfc-step__format-elapsed,
+.rfc-step__readiness-score {
   font-variant-numeric: tabular-nums;
 }
 

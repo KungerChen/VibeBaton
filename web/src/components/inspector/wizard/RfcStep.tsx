@@ -448,7 +448,7 @@ export function RfcStep({
         {readiness && (
           <>
             <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="secondary">
+              <Badge variant="secondary" className="rfc-step__readiness-score">
                 {wizard.readinessScore(readiness.score)}
               </Badge>
               <Badge variant="outline">

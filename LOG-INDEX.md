@@ -146,3 +146,6 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261204-082749-m3-t5-cross-review-closeout | 2026-12-04 | Studio Phase 9 M3 专家交叉复核及离线对话回归（实现基线 `8f1dc71`） | [LOG.md](LOG.md#20261204-082749-m3-t5-cross-review-closeout) | 定向自测通过，全量门禁受宿主权限阻塞
 20261204-105255-m4-t4-cross-review-launch | 2026-12-04 | 交叉复核开关、启动快照与 409 重新确认，覆盖工作台与 HTTP 派发边界 | [LOG.md](LOG.md#20261204-105255-m4-t4-cross-review-launch) | 已自测，待用户验收
 20261204-110117-m4-panel-trace-compat | 2026-12-04 | 修复普通专家小组抽屉的复核误报与栏目顺序，两条回归及五条门禁通过 | [LOG.md](LOG.md#20261204-110117-m4-panel-trace-compat) | 已自测，待用户验收
+20261204-115931-p9-m5-t3-closeout | 2026-12-04 | Phase 9 M5-T3 补录里程碑提交与全量门禁（验证基线 `6f6121b`） | [LOG.md](LOG.md#20261204-115931-p9-m5-t3-closeout) | 本机前端与定向回归通过，次轮编排器通过第 20 条
+20261204-130057-p9-m5-gate-remediation | 2026-12-04 | 固定报告兼容快照的时间数据并适配共享依赖下的 Vitest 启动 | [LOG.md](LOG.md#20261204-130057-p9-m5-gate-remediation) | 编排器四项门禁通过，本机 Python 全量受进程权限影响
+20261204-134035-p9-m5-edge-focus | 2026-12-04 | Phase 9 施工图五条连线键盘焦点修复与回归 | [LOG.md](LOG.md#20261204-134035-p9-m5-edge-focus) | 第 19 条及前端门禁通过，本轮 Python 全量待编排器复验

@@ -666,8 +666,10 @@ export function GuidedLaunchBar({
                 {thisRunOnly}
               </label>
               <p id={crossReviewHelp} className="guided-launch-bar__panel-help">
-                {reason ? crossReviewCopy.ineligibleReasons[reason] : snapshot && crossReviewCopy.plannedCallsChange(
-                  plannedCalls(snapshot.seats.length, 0, false), snapshot.planned_calls,
+                {reason ? crossReviewCopy.ineligibleReasons[reason] : snapshot && (
+                  <span className="guided-launch-bar__cross-review-calls">
+                    {crossReviewCopy.plannedCallsChange(plannedCalls(snapshot.seats.length, 0, false), snapshot.planned_calls)}
+                  </span>
                 )}
               </p>
               {crossReview.updatedPlan && !crossReview.confirmation.enabled ? (
