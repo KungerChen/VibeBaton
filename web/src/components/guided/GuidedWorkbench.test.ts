@@ -1204,11 +1204,15 @@ describe('GuidedWorkbench live interactions', () => {
     setup(relaySnapshot());
     const store = useStore();
     const rerender = await mount();
-    current = relaySnapshot({}, { id: 'r1', status: 'FAILED', summary: 'Milestone M3 failed.', updated_at: 50 });
+    // A passed task's error from an earlier attempt is not part of the failure.
+    current = relaySnapshot({ tasks: [
+      { id: 'T1', milestone_id: 'M1', title: 'Recovered', status: 'PASSED', last_error: 'Old timeout' },
+      { id: 'T2', milestone_id: 'M1', title: 'Broken', status: 'FAILED', last_error: 'Gate timed out' },
+    ] }, { id: 'r1', status: 'FAILED', summary: 'Milestone M3 failed.', updated_at: 50 });
     await rerender();
     expect(drawer().props.owner).toBe('decision');
     const panel = find((node) => node.type === FailedRunDecisionPanel);
-    expect(panel.props).toMatchObject({ runId: 'r1', detail: 'Milestone M3 failed.', primary: true });
+    expect(panel.props).toMatchObject({ runId: 'r1', detail: ['Milestone M3 failed.', 'Gate timed out'].join('\n'), primary: true });
     const copy = MESSAGES.en.guided.m3.failed;
     const html = renderToStaticMarkup(createElement(FailedRunDecisionPanel,
       panel.props as unknown as Parameters<typeof FailedRunDecisionPanel>[0]));
@@ -1231,6 +1235,25 @@ describe('GuidedWorkbench live interactions', () => {
     current = relaySnapshot({}, { id: 'r1', status: 'FAILED', summary: 'Milestone M4 failed.', updated_at: 90 });
     await rerender();
     expect(drawer().props.owner).toBe('decision');
+  });
+
+  test('a latest run launched elsewhere asks too when it fails, without the session stop', async () => {
+    setup(relaySnapshot());
+    // A run started over MCP is the newest run but not the session's run.
+    const store = useStore({ recentRuns: [...recentRuns].reverse() });
+    const rerender = await mount();
+    await viewOld();
+    current = relaySnapshot({}, { id: OLD, status: 'FAILED', summary: 'Milestone M3 failed.' });
+    await rerender();
+    expect(drawer().props.owner).toBe('decision');
+    const panel = find((node) => node.type === FailedRunDecisionPanel);
+    expect(panel.props.runId).toBe(OLD);
+    expect(panel.props.onStopAndReplan).toBeUndefined();
+    await act(async () => { (panel.props.onRetry as (id: string) => void)(OLD); });
+    expect(store.onChangeRun).toHaveBeenCalledWith(OLD, 'retry');
+    const banner = find((node) => node.type === GuidedFailedBanner);
+    expect(banner.props.onStopAndReplan).toBeUndefined();
+    expect(banner.props.onRetry).toEqual(expect.any(Function));
   });
 
   test('an older run that failed offers no stop and none of the current run\'s banners', async () => {

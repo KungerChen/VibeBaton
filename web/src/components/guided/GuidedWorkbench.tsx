@@ -462,7 +462,9 @@ function lineupFromSession(session: GuidedSession): RecommendedLineup | null {
 
 function failureDetail(snapshot: LiveRunSnapshot | null): string | null {
   const summary = snapshot?.run?.summary;
-  const errors = snapshot?.tasks.map((task) => typeof task.last_error === 'string' ? task.last_error : '').filter(Boolean) ?? [];
+  // Only failed tasks: a passed task can keep the error of an earlier attempt it has since recovered from.
+  const errors = snapshot?.tasks.filter((task) => task.status === 'FAILED')
+    .map((task) => typeof task.last_error === 'string' ? task.last_error : '').filter(Boolean) ?? [];
   return [typeof summary === 'string' ? summary : '', ...errors].filter(Boolean).join('\n') || null;
 }
 
@@ -793,10 +795,12 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
   const runDecision = runLevelDecision(snapshot);
   const runDecisionOpen = Boolean(shownRunId && onChangeRun && runDecision && runDecision.key !== resolvedDecisionKey
     && !stale && !stopBusy && !stopPending);
-  // A failed run of the session asks for a decision in the drawer, like a waiting one; "later" leaves only the banner.
+  // A failed run asks for a decision in the drawer, like a waiting one; "later" leaves only the banner. That is the
+  // session's run, or the repository's latest run when it was launched elsewhere (over MCP, say); older runs only show.
   const failedDecisionKey = shownRunId && snapshot?.run?.status === 'FAILED'
     ? `${shownRunId}|failed|${String(snapshot.run.updated_at ?? '')}` : null;
-  const failedDecisionOpen = Boolean(failedDecisionKey && onChangeRun && !viewingOther
+  const failedDecidable = !viewingOther || (shownRunId !== null && recentRuns?.[0]?.id === shownRunId);
+  const failedDecisionOpen = Boolean(failedDecisionKey && onChangeRun && failedDecidable
     && failedDecisionKey !== resolvedDecisionKey && !stale && !stopBusy && !stopPending);
   const relayView = useMemo(() => shownStep === 'live' && snapshot ? buildLiveRunGraph(snapshot, locale) : null,
     [shownStep, snapshot, locale]);
@@ -1434,11 +1438,11 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                 </button>
               </div>
             ) : null}
-            {!viewingOther && snapshot?.run?.status === 'FAILED' && !stale && (!stopPending || stopBusy) ? (
+            {failedDecidable && snapshot?.run?.status === 'FAILED' && !stale && (!stopPending || stopBusy) ? (
               <GuidedFailedBanner detail={failureDetail(snapshot)} busy={stopBusy || Boolean(controlsBusy)}
                 primary={primaryTarget === 'failed_banner'}
                 onRetry={onChangeRun && shownRunId ? () => void onChangeRun(shownRunId, 'retry') : undefined}
-                onStopAndReplan={session ? () => setConfirmingStop(true) : undefined} />
+                onStopAndReplan={session && !viewingOther ? () => setConfirmingStop(true) : undefined} />
             ) : null}
             {!viewingOther && stopBusy && (snapshot?.run?.status !== 'FAILED' || stopPending) ? (
               <p className="guided-workbench__notice" role="status">{copy.m3.failed.stopping}</p>
@@ -1563,7 +1567,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                         busy={Boolean(controlsBusy)}
                         disabled={!runSynced}
                         onRetry={(id) => void onChangeRun(id, 'retry')}
-                        onStopAndReplan={session ? () => setConfirmingStop(true) : undefined}
+                        onStopAndReplan={session && !viewingOther ? () => setConfirmingStop(true) : undefined}
                         onLater={() => setResolvedDecisionKey(failedDecisionKey)}
                       />
                     ) : null}
