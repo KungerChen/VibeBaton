@@ -392,7 +392,8 @@ export interface GuidedBrainstormStepProps {
 
 export type GuidedBrainstormServices = GuidedSessionApi & Pick<BatonApiClient,
   'getL0Models' | 'getModelCatalog' | 'getLineupProfiles' | 'saveLineupProfile' | 'deleteLineupProfile' | 'saveLastUsedLineup'
-  | 'checkRfc' | 'recommendBlueprint' | 'getRolesConfig'> & Partial<Pick<BatonApiClient, 'proposeBindings' | 'getRunRfc'>>;
+  | 'checkRfc' | 'recommendBlueprint' | 'getRolesConfig'>
+  & Partial<Pick<BatonApiClient, 'formatRfc' | 'proposeBindings' | 'getRunRfc'>>;
 
 function defaultServices(): GuidedBrainstormServices {
   defaultApi();
@@ -724,7 +725,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const [lastCustomPanelists, setLastCustomPanelists] = useState<PanelSpecialist[] | null>(null);
   // The fast lane: paste or directly edit the RFC markdown, including when revising a stopped run.
   const [entry, setEntry] = useState<'chat' | 'paste'>('chat');
+  const started = messages.length > 0 || pendingText !== null;
   const pasting = entry === 'paste';
+  const showPasteEditor = pasting || !started;
   const rfc = useRfcDraft(services, pasting);
   const [pasted, setPasted] = useState<{ text: string; recommendation: WorkflowRecommendation } | null>(null);
   const [requestedPasteReview, setRequestedPasteReview] = useState<string | null>(null);
@@ -933,8 +936,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const markdown = pendingLaunch?.rfc_markdown ?? (pasting ? rfc.markdown : turn?.rfc_markdown ?? '');
   const reviewedRfc = confirmationState?.rfc === markdown;
   const confirming = reviewedRfc && confirmationState.open;
+  const readProjectDefaults = showLaunchCard || showPasteEditor;
   useEffect(() => {
-    if (!showLaunchCard) return;
+    if (!readProjectDefaults) return;
     let current = true;
     setBudget(null);
     setRunLimits(null);
@@ -951,7 +955,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
       },
     );
     return () => { current = false; };
-  }, [showLaunchCard, defaultsVersion, services]);
+  }, [readProjectDefaults, defaultsVersion, services]);
 
   useEffect(() => {
     if (!labLineup || !sessionReady || modelsLoading || !catalogLoaded || appliedLabTokenRef.current === labLineup.token) return;
@@ -1447,7 +1451,6 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     }).catch(() => {});
   }
 
-  const started = messages.length > 0 || pendingText !== null;
   const featured = BRAINSTORM_SCENARIOS.filter((item) => FEATURED_SCENARIO_IDS.includes(item.id));
   const others = BRAINSTORM_SCENARIOS.filter((item) => !FEATURED_SCENARIO_IDS.includes(item.id));
   const phase = waitingPhase(elapsedMs);
@@ -1466,10 +1469,21 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     </button>
   );
 
+  const formatModels = useMemo(() => models.models.map((option) => ({
+    ...option,
+    cost_tier: option.cost_tier ?? catalog.models.find((model) => model.id === option.model)?.cost_tier,
+  })), [models.models, catalog.models]);
+  const formatDisabledReason = modelsLoading || !catalogLoaded ? m3.l0Model.loading
+    : modelError ?? (budget === null ? m3.launch.budgetLoading : undefined);
   const pasteDraftActions = {
     hints,
     locale,
     onCarryDraft: !busy && rfc.markdown.trim() ? carryDraftToChat : undefined,
+    models: formatModels,
+    budgetProfile: budget === 'unavailable' ? undefined : budget ?? undefined,
+    workspaceId: session?.workspace_path ?? projectPath,
+    formatRfc: formatDisabledReason === undefined ? services.formatRfc?.bind(services) : undefined,
+    formatDisabledReason,
   };
 
   return (
@@ -1601,7 +1615,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
           </>
         ) : null}
         {/* The fast lane keeps this slot on the first screen and in the lane, so typing never loses focus. */}
-        {pasting || !started ? (
+        {showPasteEditor ? (
           <div className={pasting ? 'guided-brainstorm__paste' : 'guided-brainstorm__paste guided-brainstorm__paste--entry'}>
             <h3 className="guided-brainstorm__heading">{beforeRfc}<Term id="rfc">RFC</Term>{afterRfc}</h3>
             <RfcStep rfc={rfc} onChange={editPasted} readOnly={!!pendingLaunch || !sessionReady}

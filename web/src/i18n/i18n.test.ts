@@ -82,6 +82,22 @@ describe('i18n guarantees', () => {
     }
   });
 
+  test('RFC formatting copy is shared by both entry points with EN/ZH parity and ASCII English', () => {
+    const keys = [
+      'adopt', 'confirmRestoreBody', 'confirmRestoreTitle', 'downloadMd', 'elapsedSeconds',
+      'failed', 'noReadyModel', 'restoreOriginal', 'start',
+    ];
+    for (const locale of ['en', 'zh'] as const) {
+      const copy = MESSAGES[locale].guided.pasteRfc.format;
+      expect(Object.keys(copy).sort()).toEqual(keys);
+      expect(LAUNCH_MESSAGES[locale].format).toBe(copy);
+      expect(copy.elapsedSeconds(17)).toContain('17');
+    }
+    for (const { path, text } of collectStrings(LAUNCH_MESSAGES.en.format)) {
+      expect(text, `Expected ASCII copy at ${path}`).toMatch(/^[\x20-\x7E]+$/);
+    }
+  });
+
   test('pricing messages use the Studio titles, sync actions, and source labels', () => {
     expect(MESSAGES.en.pricing).toMatchObject({
       title: 'API pricing',

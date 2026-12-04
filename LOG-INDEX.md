@@ -142,3 +142,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261203-174700-rfc-studio-workbench-p9 | 2026-12-03 | 用户授权新 RFC 立项：Studio Workbench Phase 9（粘贴草稿整理与专家交叉复核）写入 `.baton/00_RFC.md`，更新 `AGENTS.md` 与 `.bootstrap-runner`，启动 VibeBaton 多模型自举工作流 | [LOG.md](LOG.md#20261203-174700-rfc-studio-workbench-p9) | 已立项并启动多模型自举施工
 20261203-194629-m1-t6-rfc-draft-actions | 2026-12-03 | 接入草稿命令提示、聊天携带及全栈回归 | [LOG.md](LOG.md#20261203-194629-m1-t6-rfc-draft-actions) | 已自测，待用户验收
 20261203-201137-p9-m1-remediation | 2026-12-03 | 修复验收围栏、候选命令、加粗标题和草稿阵容探测回归 | [LOG.md](LOG.md#20261203-201137-p9-m1-remediation) | 已自测，待用户验收
+20261204-041103-m2-t4-rfc-format | 2026-12-04 | 接入预算选型、工作区切换取消及 RFC 整理全栈回归 | [LOG.md](LOG.md#20261204-041103-m2-t4-rfc-format) | 已自测，待用户验收

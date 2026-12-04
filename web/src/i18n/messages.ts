@@ -1619,6 +1619,17 @@ export interface Messages {
         clipboardUnavailable: string;
         templateAlreadyComplete: string;
       };
+      format: {
+        start: string;
+        elapsedSeconds: (seconds: number) => string;
+        adopt: string;
+        downloadMd: string;
+        restoreOriginal: string;
+        confirmRestoreTitle: string;
+        confirmRestoreBody: string;
+        noReadyModel: string;
+        failed: string;
+      };
     };
     nodeDetail: {
       title: string;
@@ -2843,6 +2854,17 @@ export const MESSAGES: Record<Locale, Messages> = {
           carryDraftIntoChat: 'Carry draft into chat',
           clipboardUnavailable: 'Clipboard unavailable. Select and copy the text manually.',
           templateAlreadyComplete: 'All template sections are present.',
+        },
+        format: {
+          start: 'Start formatting',
+          elapsedSeconds: (seconds) => `Formatting... ${seconds}s`,
+          adopt: 'Adopt',
+          downloadMd: 'Download .md',
+          restoreOriginal: 'Restore original',
+          confirmRestoreTitle: 'Restore original draft?',
+          confirmRestoreBody: 'This will replace the edits you made after adopting the preview.',
+          noReadyModel: 'No ready models available.',
+          failed: 'Formatting failed. Try again.',
         },
       },
       nodeDetail: {
@@ -4141,6 +4163,17 @@ export const MESSAGES: Record<Locale, Messages> = {
           carryDraftIntoChat: '带草稿转入对话',
           clipboardUnavailable: '剪贴板不可用，请手动选择并复制文本。',
           templateAlreadyComplete: '五个模板章节均已存在。',
+        },
+        format: {
+          start: '开始整理',
+          elapsedSeconds: (seconds) => `正在整理，已用 ${seconds} 秒`,
+          adopt: '采用',
+          downloadMd: '下载 .md',
+          restoreOriginal: '恢复原稿',
+          confirmRestoreTitle: '恢复原稿？',
+          confirmRestoreBody: '恢复原稿会覆盖采用预览后手动修改的内容。',
+          noReadyModel: '当前没有就绪的型号。',
+          failed: '整理失败，请重试。',
         },
       },
       nodeDetail: {

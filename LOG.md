@@ -2237,3 +2237,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - Python 全量运行 1,469 项，3 个失败、3 个错误，11 项跳过。报表时长首次为 `0.1s`，固定期望为 `0.0s`，当前工作树和 `a6e6467` 快照的定向复跑均通过。其余两个进程取消失败、打包 CLI 输出的两个 GBK 解码错误以及一个临时目录占用错误均在 `a6e6467` 快照复现。启用 `PYTHONUTF8=1` 后，打包 CLI 用例定向通过。[报表计时](tests/test_allocation.py) · [CLI 超时](tests/test_cli_usage_billing.py) · [门禁取消](tests/test_gates.py) · [打包 CLI](tests/test_sandbox.py) · [临时目录占用](tests/test_wave1_cli_sandbox.py)
 - 应用内浏览器连接受当前审批策略限制。独立无头 Chrome 的默认启动因 GPU 进程退出而断开，后续重试在 `Network.enable` 超时。真实剪贴板、触屏及截图待验。
 - 已自测，待用户验收。返工改动在当前工作树，以 `a6e6467` 为差异核对基准。待验时可在蓝图填入模板，复制提示词并确认候选命令及来源，再将草稿带入有未发送文字的对话。未就绪草稿通过「为这份草稿准备发车」进入人工确认。
+
+<a id="20261204-041103-m2-t4-rfc-format"></a>
+### [20261204-041103-m2-t4-rfc-format] Studio Phase 9 M2 模型整理接入与验收
+
+- 2026-12-04 04:11 PST，在 `baton/b2b3ff/m2-t4` 按任务白名单接入蓝图粘贴框的模型整理，对应 Phase 9 RFC 第 6–9 条。
+- `GuidedBrainstormStep.tsx` 沿用 `GET /api/guided/l0-models` 的就绪型号及顺序，从现有模型目录补齐预算档位。在粘贴框可见时读取项目预算，预算查询失败时沿用整理组件的 `balanced` 档位顺序。`RfcStep` 使用当前会话的工作区路径，在切换时中止旧请求。对话入口继续使用服务端默认值或已保存的手选型号。
+- 中文 HTTP 用例使用模拟就绪目录和记录派发器。就绪型号请求派发一次，未就绪型号返回 `400` 后仍只有一次派发。缺验收项保留待填槽位，原约束和排除项逐字保留，探测命令只作为参考。工作台挂载测试核验采用后重新评分、动作栏隐藏、下载字节一致、恢复原文和切换工作区取消。原来的下拉框为空，集成后两条工作台回归均通过。[HTTP 用例](tests/test_rfc_format_fullstack.py) · [工作台用例](web/src/components/guided/formatFlow.test.ts)
+- RFC 格式化 Python 测试 12 项通过，Vitest 112 个文件、1,498 项通过，TypeScript 类型检查及生产构建通过。共享 `node_modules` 的写入权限令默认 Vitest 配置加载报 `EPERM`，验证使用 `--configLoader runner`，构建产物写入临时目录。另用实际 `BatonApiClient` 直连临时 Studio HTTP 服务，核对目录、未就绪原稿、可就绪预览、未就绪型号 `400` 和一次只读模拟派发。
+- 已自测，待用户验收。应用内浏览器需要审批，独立 Chrome 因 GPU 进程退出中断，浏览器实际下载待验。清理本轮临时 Chrome 配置目录 `vibebaton-m2-chrome-2ndjibfs` 时受到沙箱限制。可在蓝图用含明确验收命令的未就绪草稿生成预览，采用后等待就绪标记，再下载和恢复。四个受保护本地路径前后一致。交付保留在当前工作树，`ea8ed64` 为本轮差异基准。

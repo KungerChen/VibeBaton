@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict, replace
 from decimal import Decimal, InvalidOperation
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import monotonic
@@ -32,7 +33,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import (
     __version__, brainstorm, case_export, cli_registry, credentials, evidence, guided_session, model_catalog,
-    panel_ranking, presets, pricing, translation,
+    panel_ranking, presets, pricing, rfc_format, translation,
 )
 from .brainstorm import RFC_RELATIVE_PATH, auto_select_l0_model, brainstorm_turn, confirm_blueprint
 from .config import (
@@ -158,6 +159,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("DELETE", re.compile(r"/api/lineup-profiles/([^/]+)"), "_delete_lineup_profile"),
     ("POST", re.compile(r"/api/rfc/check"), "_post_rfc_check"),
     ("GET", re.compile(r"/api/rfc/check-hints"), "_get_rfc_check_hints"),
+    ("POST", re.compile(r"/api/rfc/format"), "_post_rfc_format"),
     ("POST", re.compile(r"/api/rfc/brainstorm"), "_post_rfc_brainstorm"),
     ("GET", re.compile(r"/api/cli-registry"), "_get_cli_registry"),
     ("POST", re.compile(r"/api/cli-registry/scan"), "_post_cli_registry_scan"),
@@ -2475,6 +2477,23 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_rfc_check_hints(self) -> None:
         self._send_json(200, {"commands": brainstorm.detect_repo_check_commands(self.server.repo_path)})
+
+    def _post_rfc_format(self) -> None:
+        payload = self._read_json_body()
+        with self.server.config_lock:
+            repo, config = self.server.repo_path, self.server.loader.current
+        try:
+            result = rfc_format.format_rfc(
+                config, repo, payload.get("markdown"), payload.get("model_spec"), payload.get("locale"),
+                partial(rfc_format.dispatch_read_only, config, credentials_path=self.server.credentials_path),
+                readiness=partial(self._readiness, repo, config),
+            )
+        except rfc_format.RfcFormatValidationError as exc:
+            self._send_json(400, {"error": str(exc), "code": exc.code})
+        except rfc_format.RfcFormatDispatchError as exc:
+            self._send_json(502, {"error": str(exc), "code": "rfc_format_failed"})
+        else:
+            self._send_json(200, result)
 
     def _post_rfc_brainstorm(self) -> None:
         payload = self._read_json_body()

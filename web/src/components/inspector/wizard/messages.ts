@@ -4,6 +4,7 @@ import { MESSAGES, type Locale, type Messages } from '../../../i18n/messages';
 export const LAUNCH_MESSAGES = {
   en: {
     ...MESSAGES.en.guided.pasteRfc.draftActions,
+    format: MESSAGES.en.guided.pasteRfc.format,
     checkingRfc: 'Checking RFC…',
     checkError: 'Could not check the RFC. Try again.',
     safeForOvernight: 'Ready for overnight',
@@ -12,13 +13,14 @@ export const LAUNCH_MESSAGES = {
   },
   zh: {
     ...MESSAGES.zh.guided.pasteRfc.draftActions,
+    format: MESSAGES.zh.guided.pasteRfc.format,
     checkingRfc: '正在检查 RFC…',
     checkError: '无法检查 RFC，请重试。',
     safeForOvernight: '可通宵运行',
     unsafeForOvernight: '通宵运行前需审查',
     acceptance: '验收标准',
   },
-} satisfies Record<Locale, Record<string, string>>;
+} satisfies Record<Locale, Record<string, string | Messages['guided']['pasteRfc']['format']>>;
 
 export function translateRfcSection(section: string, locale: Locale, wizard: Messages['wizard']): string {
   switch (section) {

@@ -1,0 +1,33 @@
+{
+  "headings": [
+    "Goals",
+    "Constraints",
+    "Non-Goals",
+    "Architecture & Deliverables",
+    "Verification & Acceptance Criteria"
+  ],
+  "en": {
+    "rules": [
+      "Organize the draft as a Markdown RFC with exactly these five sections in order.",
+      "Preserve the scope, constraints, and exclusions stated in the draft.",
+      "Leave unknowns as [Fill in: ...] placeholders.",
+      "Never invent requirements or acceptance commands."
+    ],
+    "hints_title": "Candidate verification commands",
+    "hints_rule": "Use these commands as reference only. Keep executable acceptance commands limited to those stated in the draft.",
+    "source": "Source",
+    "draft_title": "Current draft"
+  },
+  "zh": {
+    "rules": [
+      "将草稿整理成 Markdown RFC，按顺序包含以下五个章节。",
+      "保留草稿中已写明的范围、约束和排除项。",
+      "未知内容用【这里填：…】占位。",
+      "禁止编造需求或验收命令。"
+    ],
+    "hints_title": "候选验收命令",
+    "hints_rule": "以下命令仅供参考。可执行验收命令仅保留草稿中已经写明的命令。",
+    "source": "来源",
+    "draft_title": "当前草稿"
+  }
+}

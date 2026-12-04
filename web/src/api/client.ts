@@ -2,6 +2,7 @@ import { DEMO_ROLES_CONFIG, demoProviderHealth } from '../data/demoConfig';
 import { PRESET_REGISTRY, findPreset, presetToItem } from '../data/presets';
 import { buildOfficialStage1Case, parseAndValidateCaseBundle } from '../engine/caseReplay';
 import { simulateGraph, validateGraph } from '../engine/localSimulator';
+import type { Locale } from '../i18n/messages';
 import type {
   AttentionCategory,
   AttentionSeverity,
@@ -417,6 +418,18 @@ export interface RfcCheckHintsResult {
   commands: RfcCheckHint[];
 }
 
+export interface RfcFormatRequest {
+  markdown: string;
+  model_spec: string;
+  locale: Locale;
+}
+
+export interface RfcFormatResult {
+  rfc_markdown: string;
+  readiness: RfcReadinessResult;
+  responding_model: string;
+}
+
 /** POST /api/guided/recommend: the chat's recommendation, for RFC text the user brought. */
 export interface GuidedRecommendResult {
   recommendation: WorkflowRecommendation;
@@ -479,6 +492,10 @@ export interface L0ModelOption {
   effort: string;
   spec: string;
   label: string;
+  /** Formatting hosts can attach the matching model catalog entry's tier by model ID. */
+  cost_tier?: ModelCatalogEntry['cost_tier'];
+  /** The L0 endpoint lists ready models. A caller can mark a known-unavailable option as false. */
+  ready?: boolean;
 }
 export interface L0ModelsResult {
   models: L0ModelOption[];
@@ -1234,6 +1251,11 @@ export class BatonApiClient {
   async getRfcCheckHints(): Promise<RfcCheckHintsResult> {
     if (this.mode === 'demo') return { commands: [] };
     return this.requestJson('/api/rfc/check-hints');
+  }
+
+  async formatRfc(req: RfcFormatRequest, signal?: AbortSignal): Promise<RfcFormatResult> {
+    if (this.mode === 'demo') throw new ApiError(0, 'offline', { code: 'offline' });
+    return this.requestJson('/api/rfc/format', { method: 'POST', body: req }, signal);
   }
 
   async updateRole(role: string, payload: { provider?: string; model: string }): Promise<RoleConfig> {

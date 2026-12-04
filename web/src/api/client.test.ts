@@ -37,6 +37,8 @@ import {
   type RelayTimelineResponse,
   type ResolveRunTaskResult,
   type RfcCheckHintsResult,
+  type RfcFormatRequest,
+  type RfcFormatResult,
   type RunArtifactResponse,
   type RunEvidenceResponse,
   type RunHandoffsResponse,
@@ -599,6 +601,46 @@ test('returns empty RFC check hints in demo mode without fetching', async () => 
   const client = new BatonApiClient('', fetchImpl);
 
   await expect(client.getRfcCheckHints()).resolves.toEqual({ commands: [] });
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+test('formatRfc posts the selected spec and exact markdown with the cancellation signal', async () => {
+  const req: RfcFormatRequest = {
+    markdown: '# 草稿\r\n约束  \r\n', model_spec: 'codex_sub:gpt-6.2-sol@high', locale: 'zh',
+  };
+  const result: RfcFormatResult = {
+    rfc_markdown: '## Goals\r\n原约束  \r\n',
+    readiness: { score: 30, safe_for_overnight: false, missing_sections: ['acceptance'], warnings: [], detected_commands: [] },
+    responding_model: 'codex_sub:gpt-6.2-sol@high',
+  };
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(result));
+  const client = new BatonApiClient('http://localhost', fetchImpl);
+  await client.init();
+  const { signal } = new AbortController();
+
+  await expect(client.formatRfc(req, signal)).resolves.toEqual(result);
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([
+    ['http://localhost/api/rfc/format', { ...jsonRequest('POST', req), signal }],
+  ]);
+});
+
+test('formatRfc surfaces a model rejection from the server without retrying', async () => {
+  const req: RfcFormatRequest = { markdown: '# Draft', model_spec: 'codex_sub:gpt-6.2-sol@high', locale: 'en' };
+  const fetchImpl = healthyFetch()
+    .mockResolvedValueOnce(Response.json({ code: 'model_not_ready', error: 'Model is unavailable' }, { status: 400 }));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  await expect(client.formatRfc(req)).rejects.toMatchObject({ status: 400, code: 'model_not_ready' });
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([['/api/rfc/format', jsonRequest('POST', req)]]);
+});
+
+test('formatRfc rejects with a stable offline error without fetching in demo mode', async () => {
+  const fetchImpl = vi.fn<typeof fetch>();
+  const client = new BatonApiClient('', fetchImpl);
+
+  await expect(client.formatRfc({ markdown: '# Draft', model_spec: 'codex_sub:gpt-6.2-sol@high', locale: 'en' }))
+    .rejects.toMatchObject({ name: 'ApiError', status: 0, code: 'offline', message: 'offline' });
   expect(fetchImpl).not.toHaveBeenCalled();
 });
 
