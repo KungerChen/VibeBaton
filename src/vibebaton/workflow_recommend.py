@@ -149,6 +149,7 @@ class DetailedWorkflowRecommendation(WorkflowRecommendation):
     panel_blocked: str | None = None
     # Date of the Arena boards the specialists were picked by; None when no ranking was used.
     panel_ranking_as_of: str | None = None
+    panel_synthesizer: dict[str, str] | None = None
 
 
 class LaunchSelectionError(ValueError):
@@ -463,13 +464,20 @@ def recommend_workflow(
         notes.append("no_ready_provider" if not _ready_providers(readiness) else "lineup_unavailable")
 
     reasons = (size_code, arrangement, *dict.fromkeys(notes))
+    panel_plan = readiness.panel_plan or {}
+    synth_provider = panel_plan.get("synthesizer_provider")
+    synth_model = panel_plan.get("synthesizer_model")
+    panel_synthesizer = (
+        {"provider": synth_provider, "model": synth_model}
+        if mode == "panel" and synth_provider and synth_model else None
+    )
     return DetailedWorkflowRecommendation(
         mode=mode, preset=None, lineup=lineup, size=normalized,
         reason_code=arrangement, explanation_key=f"workflow.{arrangement}", fallback=bool(notes),
         size_changed=size_changed, explanation_codes=reasons, substitutions=tuple(substitutions),
         missing_panelists=missing, effort_changes=effort_changes, panelists=readiness.panel_members,
         panel_blocked=readiness.panel_error,
-        panel_ranking_as_of=(readiness.panel_plan or {}).get("ranking_as_of"),
+        panel_ranking_as_of=panel_plan.get("ranking_as_of"), panel_synthesizer=panel_synthesizer,
     )
 
 

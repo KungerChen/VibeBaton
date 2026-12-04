@@ -1,0 +1,12 @@
+{
+  "contradictions": [
+    {
+      "proposal_id": "queue-R1",
+      "contradicts": [
+        "Each draft ID gets at most one queue entry.",
+        "Every retry for the same draft creates a new queue entry."
+      ],
+      "reason": "The first retry would create a second entry for the same draft ID."
+    }
+  ]
+}

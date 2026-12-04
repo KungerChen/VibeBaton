@@ -355,6 +355,39 @@ class TestPanelTraceApi(_PanelTraceApiTestCase):
             },
         )
 
+    def test_optional_cross_review_fields_round_trip_with_the_version_one_trace(self) -> None:
+        run_id, run_dir, trace = self._seed_panel_run(with_trace=True)
+        route = f"/api/runs/{run_id}/panel-trace"
+        status, _, historical = self.get(route)
+        self.assertEqual(status, 200)
+        self.assertEqual(historical["trace"], trace)
+        self.assertNotIn("cross_review", historical["trace"])
+
+        target = next(p for p in trace["members"][0]["proposals"] if p["id"] == "ux_copy-R1")
+        target["peer_reviews"] = [{
+            "reviewer_member_id": "safety", "reviewer_model": "gpt-6.2-sol", "proposal_id": "ux_copy-R1",
+            "verdict": "challenge", "reason": "The RFC keeps sensitive detail local.",
+            "evidence": [{"source": "rfc", "quote": "Keep sensitive detail local."}],
+        }]
+        trace["cross_review"] = {"enabled": True}
+        trace["cross_review_diagnostics"] = [{
+            "reviewer_member_id": "safety", "reviewer_model": "gpt-6.2-sol", "proposal_id": "ux_copy-R1",
+            "code": "code_content_unverified", "text": "Path-only claim about src/app.py",
+        }]
+        panel_dir = run_dir / "panel"
+        (panel_dir / "trace.json").write_text(json.dumps(trace), encoding="utf-8")
+        review_path = panel_dir / "cross_reviews" / "1.md"
+        review_path.parent.mkdir()
+        review_path.write_text("Raw second-round response", encoding="utf-8")
+        self.store.log_event(run_id, panel.PANEL_CROSS_REVIEW_COMPLETED, payload={
+            "run_id": run_id, "index": 1, "member_id": "safety", "model": "gpt-6.2-sol@high",
+            "ok": True, "output_path": str(review_path),
+        })
+
+        status, _, current = self.get(route)
+        self.assertEqual(status, 200)
+        self.assertEqual(current, {**historical, "trace": trace})
+
     def test_p04_pre_phase8_panel_run_without_trace_returns_shape_b(self) -> None:
         run_id, _, _ = self._seed_panel_run(with_trace=False)
 

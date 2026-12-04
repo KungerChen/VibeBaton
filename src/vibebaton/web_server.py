@@ -48,7 +48,8 @@ from .config import (
 from .db import ActiveRunError, RunTerminalError, StateStore, run_directory
 from .engine import OrchestrationEngine, StopRunTimeoutError
 from .gates import run_gate_suite
-from .panel import customize_panel_plan
+from .panel import customize_panel_plan, panel_settings_from_plan
+from .panel_cross_review import build_confirmation_snapshot, validate_snapshot
 from .git_ops import (
     GitError,
     _attach_shared_node_modules,
@@ -3347,7 +3348,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         return {**deepcopy(value), **effective}
 
     def _preflight(self, mode: str, lineup: dict[str, Any] | None = None,
-                   panelists: Any = None) -> dict[str, Any] | None:
+                   panelists: Any = None, *, cross_review: bool = False) -> dict[str, Any] | None:
         """Refuse a launch that cannot run; for a panel launch, return the panel it will run with.
 
         ``panelists`` are the specialists the user chose for this run in place of the planned ones.
@@ -3358,6 +3359,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         try:
             validate_launch_selection(mode, snapshot, lineup=lineup)  # type: ignore[arg-type]
         except LaunchSelectionError as exc:
+            if cross_review and mode == "panel" and not {"lineup_unavailable", "effort_not_allowed"}.intersection(exc.codes):
+                return None
             fallback = recommend_workflow("large" if mode == "panel" else "medium", snapshot)
             if mode == "panel" and fallback.mode == "panel":
                 fallback = recommend_workflow("medium", snapshot)
@@ -3369,18 +3372,26 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _LineageError("LAUNCH_PREFLIGHT", str(exc), **details) from exc
         if mode != "panel":
             return None
-        if panelists is None or snapshot.panel_plan is None:
-            return snapshot.panel_plan
-        cache = _model_catalog_cache_path(self.server.credentials_path)
-        models = model_catalog.ensure_resolved(model_catalog.get_model_catalog(cache_path=cache)["models"])
+        plan = snapshot.panel_plan
+        if plan is None or (panelists is None and not cross_review):
+            return plan
         ready = [p.provider_id for p in snapshot.providers if p.provider_ready and p.credential_ready]
-        try:
-            plan, code = customize_panel_plan(snapshot.panel_plan, panelists, ready, models)
-        except ValueError as exc:
-            raise _BadRequest(str(exc)) from exc
-        if code:
-            # No fallback: the panel itself can still run, only these choices cannot.
-            raise _LineageError("LAUNCH_PREFLIGHT", f"The chosen specialists cannot run: {code}", codes=[code])
+        if panelists is not None:
+            models = snapshot.catalog if cross_review else None
+            if models is None:
+                cache = _model_catalog_cache_path(self.server.credentials_path)
+                models = tuple(model_catalog.ensure_resolved(model_catalog.get_model_catalog(cache_path=cache)["models"]))
+            try:
+                plan, code = customize_panel_plan(plan, panelists, ready, models)
+            except ValueError as exc:
+                raise _BadRequest(str(exc)) from exc
+            if code:
+                if cross_review:
+                    return None
+                # No fallback: the panel itself can still run, only these choices cannot.
+                raise _LineageError("LAUNCH_PREFLIGHT", f"The chosen specialists cannot run: {code}", codes=[code])
+        if cross_review and plan is not None and any(member["provider"] not in ready for member in plan["members"]):
+            return None
         return plan
 
     def _custom_panelists(self, run: dict[str, Any]) -> list[dict[str, Any]] | None:
@@ -3529,6 +3540,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         mode = payload.get("mode", "overnight")
         if mode not in ("overnight", "interactive", "panel"):
             raise _BadRequest("mode must be overnight, interactive or panel")
+        cross_review = payload.get("cross_review", False)
+        if not isinstance(cross_review, bool):
+            raise _BadRequest("cross_review must be a boolean")
         selected_lineup = self._structured_lineup(payload["lineup"]) if "lineup" in payload else None
         if selected_lineup is not None and ("role_providers" in payload or "model_overrides" in payload):
             raise _BadRequest("lineup cannot be combined with role_providers or model_overrides")
@@ -3566,7 +3580,29 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     raise _BadRequest("Cannot read rfc_path as UTF-8 text") from exc
             bindings = _launch_criterion_bindings(raw_bindings, markdown)
 
-        panel = self._preflight(mode, selected_lineup, payload.get("panelists"))
+        panel = self._preflight(mode, selected_lineup, payload.get("panelists"), cross_review=cross_review)
+        if cross_review:
+            settings = panel_settings_from_plan(self.server.loader.current.panel, panel) if panel is not None else None
+            if settings is None:
+                self._send_json(409, {"code": "ineligible", "snapshot": None})
+                return
+            resolved = build_confirmation_snapshot(settings, {
+                "provider": settings.synthesizer_provider, "model": settings.synthesizer_model,
+            })
+            valid, code, confirmed = validate_snapshot(payload.get("cross_review_snapshot"), resolved)
+            if not valid:
+                self._send_json(409, {"code": code, "snapshot": confirmed})
+                return
+            assert confirmed is not None and panel is not None
+            # Use the canonically confirmed seat specs for transport, including their exact effort.
+            panel = {
+                **panel, "cross_review": True, "cross_review_snapshot": confirmed,
+                "members": [
+                    {**member, "provider": seat["provider"],
+                     "model": f"{seat['model']}@{seat['effort']}" if seat["effort"] else seat["model"]}
+                    for member, seat in zip(panel["members"], confirmed["seats"], strict=True)
+                ],
+            }
         info = _workspace_info(repo)
         if info["is_git_repo"] and not info["has_commits"]:
             # The engine branches off the base branch's head; without a commit it would fail right away.

@@ -22,6 +22,7 @@ from vibebaton.case_export import audit_serialized, export_sanitized_case, redac
 from vibebaton.db import StateStore
 from vibebaton.graph_engine import TRACE_KINDS
 from vibebaton.graph_schema import WorkflowGraph, validate_graph
+from vibebaton.panel import PANEL_CROSS_REVIEW_COMPLETED, build_panel_trace
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 from vibebaton import case_export
 
@@ -454,6 +455,65 @@ class CaseExportTests(unittest.TestCase):
         self.assertIn("Passed review", messages)
         self.assertFalse(any(message.startswith("Reviewed the sample report") for message in messages))
         self.assertTrue(bundle["redaction_report"]["clean"])
+
+
+    def test_panel_trace_optional_fields_preserve_case_redaction_and_billing(self) -> None:
+        repo = Path(self.store.get_run(self.run_id)["repo_path"])
+        run_id = self.store.create_run(repo, repo / "00_RFC.md", mode="panel")
+        panel_dir = repo / ".baton" / "runs" / run_id / "panel"
+        panel_dir.mkdir(parents=True)
+        report = f"## Findings\n- Local finding {_GITHUB_KEY}\n## Recommendations\n- None\n## Risks & Open Questions\n- None"
+        self.store.log_event(run_id, "panel_started", payload={"member_count": 2})
+        self.store.log_event(run_id, "panel_member_completed", payload={
+            "member_id": "scope", "provider": "codex_sub", "model": "A", "ok": True,
+            "preview": f"Notes at {_HOME_PATH} with {_GITHUB_KEY}",
+            "tokens_in": 10, "tokens_out": 5, "cost_usd": 0.01,
+        })
+        self.store.log_event(run_id, "panel_trace_recorded", payload={"trace_path": str(panel_dir / "trace.json")})
+        self.store.update_run_status(run_id, RunStatus.COMPLETED)
+        trace = build_panel_trace(members=[{
+            "member_id": "scope", "perspective": "Scope", "provider": "codex_sub", "model": "A",
+            "ok": True, "error": "", "text": report,
+        }], raw_decisions="[]", path_exists=lambda _: False)
+        trace_file = panel_dir / "trace.json"
+        trace_file.write_text(json.dumps(trace), encoding="utf-8")
+        historical = export_sanitized_case(self.store, run_id)
+        self.assertTrue(historical["redaction_report"]["clean"])
+        self.assertNotIn(_GITHUB_KEY, json.dumps(historical))
+        self.assertIn("[REDACTED]", json.dumps(historical))
+
+        trace["cross_review"] = {"enabled": True}
+        trace["members"][0]["proposals"][0]["peer_reviews"] = [{
+            "reviewer_member_id": "ops", "reviewer_model": "B", "proposal_id": "scope-F1",
+            "verdict": "challenge", "reason": f"Private review reason with {_OPENAI_KEY}",
+            "evidence": [{"source": "repo", "location": _HOME_PATH, "quote": "private source quote"}],
+        }]
+        trace["cross_review_diagnostics"] = [{
+            "reviewer_member_id": "ops", "reviewer_model": "B", "proposal_id": None,
+            "code": "malformed", "text": "private diagnostic text",
+        }]
+        trace_file.write_text(json.dumps(trace), encoding="utf-8")
+        self.assertEqual(export_sanitized_case(self.store, run_id), historical)
+
+        self.store.log_event(run_id, "role_completed", payload={
+            "role": "panel-cross-review-1", "provider": "codex_sub", "model": "B",
+            "prompt_tokens": 20, "completion_tokens": 5, "cost_usd": 0.02,
+        })
+        self.store.log_event(run_id, PANEL_CROSS_REVIEW_COMPLETED, message=f"Private review note {_OPENAI_KEY}", payload={
+            "run_id": run_id, "member_id": "ops", "provider": "codex_sub", "model": "B", "index": 1, "ok": True,
+            "output_path": _HOME_PATH, "preview": "private review body", "tokens_in": 20, "tokens_out": 5,
+            "cost_usd": 0.02, "metered_dispatch": True,
+        })
+        bundle = export_sanitized_case(self.store, run_id)
+        self.assertTrue(any(event["node_id"] == "00_PANEL" and event["message"] == "Cross-review by ops completed: B"
+                            for event in bundle["trace"]))
+        self.assertEqual(bundle["meta"]["billing"]["total_tokens"], 40)
+        self.assertEqual(bundle["meta"]["billing"]["total_cost_usd"], 0.03)
+        serialized = json.dumps(bundle)
+        for private in (_HOME_PATH, "caseworker", _OPENAI_KEY, "private source quote", "private review body",
+                        "private diagnostic text", "Private review note"):
+            self.assertNotIn(private, serialized)
+        self.assertTrue(audit_serialized(serialized))
 
 
 class TestSecretAndIdentityLayers(unittest.TestCase):

@@ -170,6 +170,9 @@ class PanelSettings:
     synthesizer_prompt_file: str = "prompts/panel_synthesizer.md"
     arbitration_rules: list[str] = field(default_factory=list)
     members: list[PanelMemberConfig] = field(default_factory=list)
+    # Per-run opt-in and consent supplied by launch preflight.
+    cross_review: bool = False
+    cross_review_snapshot: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         ids = [member.id.casefold() for member in self.members]

@@ -594,9 +594,12 @@ class TestBrainstormApi(GuidedApiTestCase):
             {"role": "assistant", "content": "Which framework serves the app?"},
             {"role": "user", "content": "The stdlib http.server; verify with python -m unittest."},
         ]
-        status, body = self._post("/api/brainstorm/chat", {"messages": messages, "offline": True})
+        with fake_cli_env(installed={"node", "codex"}, authenticated={"codex"}):
+            status, body = self._post("/api/brainstorm/chat", {"messages": messages, "offline": True})
         self.assertEqual(status, 200, body)
         self.assertTrue(body["rfc_markdown"].startswith("# "))
+        self.assertIs(body["blueprint"]["ready_to_launch"], True)
+        self.assertIn("recommendation", body)
 
     def test_offline_chat_supports_chinese_locale_and_zh_input(self) -> None:
         status, body = self._post(

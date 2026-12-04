@@ -492,16 +492,26 @@ def _safe_remove_entry(path: Path) -> None:
 def create_worktree(
     repo: Path,
     worktree_dir: Path,
-    branch_name: str,
+    branch_name: str | None,
     start_point: str,
 ) -> Path:
-    """Create an isolated git worktree on a fresh branch."""
+    """Create a branch worktree, or a detached checkout when branch_name is None."""
     if worktree_dir.absolute() != worktree_dir.resolve() or _is_link_or_reparse(worktree_dir):
         raise GitError(f"Refusing redirected worktree path '{worktree_dir}'")
     if worktree_dir.exists() and (not worktree_dir.is_dir() or any(worktree_dir.iterdir())):
+        if branch_name is None:
+            raise GitError(f"Detached worktree destination is occupied: '{worktree_dir}'")
         remove_worktree(repo, worktree_dir, expected_branch=branch_name)
 
     worktree_dir.parent.mkdir(parents=True, exist_ok=True)
+    if branch_name is None:
+        start_sha = resolve_ref_sha(repo, start_point)
+        # The temporary checkout is prepared without repository checkout hooks or shared dependencies.
+        _run_git(repo, [
+            "-c", f"core.hooksPath={os.devnull}", "worktree", "add", "--detach", "--", str(worktree_dir), start_sha,
+        ])
+        return worktree_dir
+
     _run_git(repo, ["worktree", "prune"], check=False)
     start_sha = resolve_ref_sha(repo, start_point)
     # Reset stale branch left behind by a crashed run to start_point (-B refuses if checked out elsewhere).

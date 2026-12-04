@@ -87,6 +87,8 @@ class BrainstormTurnResult(TypedDict):
     requested_model: NotRequired[str | None]  # provider:model@effort when configured
     responding_model: NotRequired[str | None]  # model@effort, or None when unknown/no response
     retryable: NotRequired[bool]  # true when a protected draft is returned after failure
+    # The Studio response adds the shared Guided recommendation for launch-ready drafts.
+    recommendation: NotRequired[dict[str, Any]]
 
 
 class RevisionContext(TypedDict):

@@ -2246,3 +2246,18 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - 中文 HTTP 用例使用模拟就绪目录和记录派发器。就绪型号请求派发一次，未就绪型号返回 `400` 后仍只有一次派发。缺验收项保留待填槽位，原约束和排除项逐字保留，探测命令只作为参考。工作台挂载测试核验采用后重新评分、动作栏隐藏、下载字节一致、恢复原文和切换工作区取消。原来的下拉框为空，集成后两条工作台回归均通过。[HTTP 用例](tests/test_rfc_format_fullstack.py) · [工作台用例](web/src/components/guided/formatFlow.test.ts)
 - RFC 格式化 Python 测试 12 项通过，Vitest 112 个文件、1,498 项通过，TypeScript 类型检查及生产构建通过。共享 `node_modules` 的写入权限令默认 Vitest 配置加载报 `EPERM`，验证使用 `--configLoader runner`，构建产物写入临时目录。另用实际 `BatonApiClient` 直连临时 Studio HTTP 服务，核对目录、未就绪原稿、可就绪预览、未就绪型号 `400` 和一次只读模拟派发。
 - 已自测，待用户验收。应用内浏览器需要审批，独立 Chrome 因 GPU 进程退出中断，浏览器实际下载待验。清理本轮临时 Chrome 配置目录 `vibebaton-m2-chrome-2ndjibfs` 时受到沙箱限制。可在蓝图用含明确验收命令的未就绪草稿生成预览，采用后等待就绪标记，再下载和恢复。四个受保护本地路径前后一致。交付保留在当前工作树，`ea8ed64` 为本轮差异基准。
+
+<a id="20261204-082749-m3-t5-cross-review-closeout"></a>
+### [20261204-082749-m3-t5-cross-review-closeout] Studio Phase 9 M3 专家交叉复核收尾
+
+- 2026-12-04 08:27 PST，于 `baton/b2b3ff/m3-t5` 核对 Phase 9 RFC 第 10–15 条并执行 Python 全量回归。本轮授权包括记录收尾结果和修复可归因于 M3 的白名单内回归。[现行 RFC](.baton/00_RFC.md#m3--两轮并行交叉复核引擎与对比核验)
+- `7234a59` 落地 `panel_cross_review.py` 的资格、快照、配对与证据契约，以及 `config.py`、复核提示词和黄金夹具。`a55da35` 加入 `panel_isolation.py`、`git_ops.py` 和受控 CLI 测试。`b321700` 在 `panel.py`、`engine.py`、`web_server.py` 接入两轮派发与启动校验，在 `brainstorm.py`、`workflow_recommend.py` 暴露综合者规格，并在 `case_export.py` 支持复核脱敏导出。`8f1dc71` 落盘三组对照记录，是收尾工作树的起点和回退基准。[契约测试](tests/test_panel_cross_review.py) · [引擎测试](tests/test_panel_cross_review_engine.py) · [对比记录](docs/cross_review_comparison.md)
+- 首轮按席位并行盲审，次轮按成功的规范型号派一位代表并行复核其他型号的首轮提案，随后进行一次综合。三席 `A/A/B` 和 `A/B/C` 分别计划 6 次和 7 次调用。启动接口逐项比对已确认的席位、渠道、型号、强度、综合者和调用数，同次数换型号也需重新确认。启用时清空两轮备用目标，首轮成功型号不足两种时记录跳过原因。三轮串行接力因调用更多且双型号下会引入自审而被否决。
+- 两轮 CLI 各自在从 `HEAD` 创建的临时脱离工作树运行。受跟踪的常规文件设为只读，支持的 CLI 使用只读参数。准备失败时跳过派发，结束后检查脏树并清理，违规报告作废。否决直接在正在编辑的工作区运行专家 CLI，避免把工作区保护交给各渠道的默认权限。[隔离回归](tests/test_panel_isolation.py)
+- 每条复核引用提案 ID 并给出结论、理由和依据。CLI 需提交仓库位置与摘录，校验器检查位置存在性。HTTP 依据须匹配 RFC 原文或报告中的两段摘录。仅凭路径推断代码行为会标记为「代码内容未核实」。有效意见进入 `peer_reviews` 和综合输入，未知 ID、自审、证据不足及畸形条目进入诊断。复核原文放入 `panel/cross_reviews/<index>.md`，避免与合法席位 `panel/cross_1.md` 撞名。恢复按轮次和完成事件复用报告，每次实际派发计量一次。关闭复核时沿用 Phase 8 的调用、文件、事件和 trace。
+- 三组矛盾样例使用脚本化 HTTP 派发器回放。关闭复核时检出 0/3，开启时检出 3/3，两组误报均为 0。合计调用数从 9 增至 15，桩响应 token 从 135 增至 225。[回放测试](tests/test_cross_review_comparison.py) · [对比记录](docs/cross_review_comparison.md)
+- 在 Windows Python 3.13.2 使用当前工作树的 `src` 执行 `python -m unittest discover -s tests`。共运行 1,524 项，1,510 项通过，11 项按现有条件跳过，2 项失败，1 项错误，耗时 1,076.362 秒，退出码为 1。M3 定向回归共运行 119 项，117 项通过，2 项按现有条件跳过。
+- 三项全量异常均在 M2 提交 `2d3e76c` 的临时快照定向复现。受控子进程的 `taskkill /T /F` 返回「拒绝访问」，CLI 超时和门禁取消后子进程仍写出了完成标记。进程生命周期用例清理目录时遇到子进程占用，返回 `WinError 32`。[CLI 超时](tests/test_cli_usage_billing.py) · [门禁取消](tests/test_gates.py) · [子进程清理](tests/test_wave1_cli_sandbox.py)
+- 后续编排器门禁运行 1,524 项，10 项跳过，多轮离线对话用例报 `TimeoutError`，退出码为 1。线程栈显示可启动蓝图在返回推荐前触发本机 CLI 版本和登录探测。注入慢探测复现了 5 秒客户端超时。用例改用已有的模拟 CLI 环境，保留真实 HTTP 路径，并断言蓝图就绪且含推荐。禁止真实 CLI 查找时，离线对话 API 类 8 项全部通过。[离线对话回归](tests/test_guided_api.py)
+- 修复后在包含测试补丁和构建依赖的临时检出中运行 `python -m unittest discover -s tests`。共运行 1,524 项，1,510 项通过，11 项按现有条件跳过，2 项失败，1 项错误，耗时 1,051.154 秒，退出码为 1。多轮离线对话用例及套件内的生产构建通过，剩余三项异常与 `2d3e76c` 基线复现一致。M3 定向复跑 119 项，117 项通过，2 项按现有条件跳过。全量输出在 `C:/Users/A/AppData/Local/Temp/vibebaton-m3-t5-x0g6nu9f/python-regression.log`，基线复现输出在 `C:/Users/A/AppData/Local/Temp/vibebaton-m3-m2-9mn5srgy/baseline-lifecycle.log`。
+- 定向自测通过，全量门禁待在可终止测试子进程的 Windows 宿主上复跑。四个受保护本地路径前后一致。沙箱拒绝递归清理临时基线检出，验证副本与输出保留在临时目录。收尾差异以 `8f1dc71` 为回退参考，保留在任务工作树，由编排器在门禁和审校通过后提交。
