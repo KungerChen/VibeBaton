@@ -19,6 +19,7 @@ import {
   type ProjectSize,
   type ProposeBindingsResponse,
   type RecommendedLineup,
+  type RfcCheckHint,
   type SavedLineupProfile,
   type WorkflowLineup,
   type WorkflowMode,
@@ -34,6 +35,7 @@ import type { BudgetProfile, RunLimits } from '../../types/graph';
 import { decideRfcSkip } from '../inspector/launchWizard';
 import { translateRfcSection } from '../inspector/wizard/messages';
 import { RfcStep, useRfcDraft } from '../inspector/wizard/RfcStep';
+import { mergeDraftIntoComposer } from '../inspector/wizard/rfcDraftTools';
 import { localizeGuidedError } from './guidedErrors';
 import scenarioList from './brainstormScenarios.json';
 import { MarkdownView } from '../ui/MarkdownView';
@@ -353,6 +355,12 @@ export type LineupDraft = Pick<SavedLineupProfile, 'roles' | 'model_overrides' |
 
 export interface GuidedBrainstormStepProps {
   labLineup?: (LabLineupHandoff & { token: number }) | null;
+  /** A draft carried from the paste fast lane; a new token appends it to the unsent composer text once. */
+  carriedDraft?: { text: string; token: string };
+  /** Workspace verification candidates for the paste lane's draft actions; null when unavailable. */
+  hints?: readonly RfcCheckHint[] | null;
+  /** If supplied, the host returns the paste draft and its token through `carriedDraft`. */
+  onCarryDraft?(draft: string): void;
   onLabLineupApplied?: (kept: string[]) => void;
   defaultsVersion?: number;
   locale: Locale;
@@ -659,7 +667,7 @@ function GuidedBrainstormWithSession(props: GuidedBrainstormStepProps & { servic
 }
 
 function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, services, guidedSession, onBusyChange,
-  labLineup, onLabLineupApplied, defaultsVersion, allowReplanLaunch = false, onOpenBudget, launchBlock = null,
+  labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, allowReplanLaunch = false, onOpenBudget, launchBlock = null,
   onOpenSetup, onOpenProviders, launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false }:
   GuidedBrainstormStepProps & { services: GuidedBrainstormServices; guidedSession: GuidedSessionState }) {
   const labels = MESSAGES[locale].guided.brainstorm;
@@ -719,6 +727,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const pasting = entry === 'paste';
   const rfc = useRfcDraft(services, pasting);
   const [pasted, setPasted] = useState<{ text: string; recommendation: WorkflowRecommendation } | null>(null);
+  const [requestedPasteReview, setRequestedPasteReview] = useState<string | null>(null);
   const [recommendError, setRecommendError] = useState<string | null>(null);
   const [recommendAttempt, setRecommendAttempt] = useState(0);
   const [recommendedDefaultsVersion, setRecommendedDefaultsVersion] = useState(defaultsVersion);
@@ -728,10 +737,12 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const [runLimits, setRunLimits] = useState<RunLimits | null | undefined>(null);
   const launchFlight = useRef(createLaunchFlight());
   const appliedLabTokenRef = useRef<number | null>(null);
+  const appliedCarriedDraftTokenRef = useRef<string | null>(null);
+  const lastLocalCarry = useRef<string | null>(null);
   const [labLineupApplied, setLabLineupApplied] = useState<{ kept: string[] } | null>(null);
   const [catalogLoaded, setCatalogLoaded] = useState(false);
   const initializedSelection = useRef(false);
-  const restoredSession = useRef(false);
+  const [sessionRestored, setSessionRestored] = useState(false);
   const busy = busyAction !== null;
 
   useEffect(() => {
@@ -767,10 +778,11 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
 
   // The server is authoritative; the legacy per-project copy is only a migration fallback.
   useEffect(() => {
-    if (!session || restoredSession.current) return;
-    if (!sessionReady) return;
-    restoredSession.current = true;
+    if (!session || !sessionReady || sessionRestored) return;
+    setSessionRestored(true);
     const draft = session.brainstorm;
+    const lastCarryToken = draft.guided_carried_draft_token;
+    appliedCarriedDraftTokenRef.current = typeof lastCarryToken === 'string' ? lastCarryToken : null;
     const snapshot = savedTurn(draft.guided_turn_snapshot);
     const legacy = projectPath ? loadBrainstorm(browserStorage(), projectPath) : null;
     const matchingSnapshot = snapshot?.rfc_markdown === draft.latest_rfc_draft ? snapshot : null;
@@ -828,7 +840,17 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
       setPreset(session.workflow.preset);
       initializedSelection.current = !needsRevision;
     }
-  }, [session, sessionReady, projectPath, lineup, m3]);
+  }, [session, sessionReady, sessionRestored, projectPath, lineup, m3]);
+
+  useEffect(() => {
+    if (!sessionReady || !sessionRestored || !carriedDraft || appliedCarriedDraftTokenRef.current === carriedDraft.token) return;
+    // The host token is the identity of the handoff, even when successive drafts have identical text.
+    const { composer } = mergeDraftIntoComposer({ composer: input, draft: carriedDraft.text, carriedDraft: null });
+    if (composer === input) return;
+    appliedCarriedDraftTokenRef.current = carriedDraft.token;
+    setInput(composer);
+    guidedSession.save({ brainstorm: { guided_input: composer, guided_carried_draft_token: carriedDraft.token } });
+  }, [carriedDraft, guidedSession.save, input, sessionReady, sessionRestored]);
 
   // Recover the stopped parent run's RFC snapshot if an older session entered replan without a saved draft.
   useEffect(() => {
@@ -880,8 +902,12 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const replanLaunchBlocked = hasReplanParent(session) && !allowReplanLaunch && !pendingLaunch;
   // A revision keeps its parent's workflow, team and flow setting.
   const revisionLaunch = allowReplanLaunch && hasReplanParent(session);
+  const pastedCurrent = !!pasted && pasted.text === rfc.markdown;
+  // Preparing a launch scans provider CLIs. For an incomplete draft, wait until the user requests it.
+  const needsPasteReview = pasting && rfc.readiness?.safe_for_overnight === false
+    && !pastedCurrent && !pendingLaunch && requestedPasteReview !== rfc.markdown;
   const activeRecommendation = pasting ? pasted?.recommendation ?? null : recommendation;
-  const shownRecommendation = (pasting ? !!pasted && !!rfc.markdown.trim() : canLaunch(card) && !revisionPending)
+  const shownRecommendation = (pasting ? !!pasted && !!rfc.markdown.trim() && !needsPasteReview : canLaunch(card) && !revisionPending)
     ? activeRecommendation : null;
   const showLaunchCard = shownRecommendation !== null;
   const composerPrimary = !suppressPrimary && !shownRecommendation;
@@ -897,7 +923,6 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     return () => { lineupDraftRef.current = null; };
   }, [lineupDraftRef, selectedLineup, panelistsForRun]);
 
-  const pastedCurrent = !!pasted && pasted.text === rfc.markdown;
   const chosen: WorkflowLineup = {
     roles: { ...selectedLineup.roles }, model_overrides: { ...(selectedLineup.model_overrides ?? {}) },
     ...(activeRecommendation?.size ? { size: activeRecommendation.size } : {}),
@@ -951,7 +976,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const budgetChanged = selectedLineup.ready && !selectedLineup.customized && selectedLineup.budget
     && budget && budget !== 'unavailable' && selectedLineup.budget !== budget;
   const refreshNeeded = !revisionLaunch && !pendingLaunch && (defaultsVersion !== recommendedDefaultsVersion || budgetChanged);
-  const pastedRfc = pasting && rfc.readiness ? rfc.markdown : null;
+  const pastedRfc = pasting && rfc.readiness && !needsPasteReview ? rfc.markdown : null;
   const chatRfc = !pasting && !revisionPending && turn?.rfc_markdown.trim() ? turn.rfc_markdown : null;
   const refreshFor = refreshNeeded ? pastedRfc ?? chatRfc : null;
   const refreshSize = refreshFor && !pasting ? turn?.guide?.size ?? undefined : undefined;
@@ -961,12 +986,11 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     && selectedLineup.ready && !busy && sessionReady && flow !== null && !launchBlock
     && (!refreshFor || selectedLineup.customized === true)
     && !(request.panelists && panelistsShareOneModel(request.panelists));
-  // The fast lane asks for a recommendation once its text is checked; a chat recommendation saved before
-  // flows were reported is asked for again, so a flow on the card is never a guess.
+  // Refresh older chat recommendations so the launch card can show the actual flow.
   const recommendFor = refreshFor ?? (pasting ? pastedRfc
     : !revisionLaunch && recommendation && isStaleRecommendation(recommendation) ? chatRfc : null);
   const recommending = !recommendError && (refreshFor !== null
-    || (pasting ? !!rfc.markdown.trim() && !pastedCurrent : recommendFor !== null));
+    || (pasting ? pastedRfc !== null && !pastedCurrent : recommendFor !== null));
   const skip = pasting && rfc.readiness ? decideRfcSkip(rfc.readiness) : null;
   const savedRows = pendingLaunch?.criterion_bindings ?? [];
   const confirmationBindings: LaunchBindings = pendingLaunch
@@ -1124,8 +1148,24 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
 
   function editPasted(text: string) {
     rfc.edit(text);
+    setRequestedPasteReview(null);
+    setRecommendError(null);
     setEntry('paste');
     if (sessionReady) guidedSession.save({ brainstorm: { guided_entry: 'paste', guided_pasted_rfc: text } });
+  }
+
+  function carryDraftToChat(draft: string) {
+    if (onCarryDraft) {
+      onCarryDraft(draft);
+    } else {
+      const merged = mergeDraftIntoComposer({ composer: input, draft, carriedDraft: lastLocalCarry.current });
+      lastLocalCarry.current = merged.carriedDraft;
+      if (merged.composer !== input) {
+        setInput(merged.composer);
+        guidedSession.save({ brainstorm: { guided_input: merged.composer } });
+      }
+    }
+    changeEntry('chat');
   }
 
   function changeEntry(next: 'chat' | 'paste') {
@@ -1143,6 +1183,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     if (next === 'chat' && rfc.markdown.trim() && hasReplanParent(session)) {
       revisionPrior.current = rfc.markdown;
     }
+    if (next === 'chat') setRequestedPasteReview(null);
     setEntry(next);
     closeConfirmation();
     setRecommendError(null);
@@ -1425,6 +1466,12 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     </button>
   );
 
+  const pasteDraftActions = {
+    hints,
+    locale,
+    onCarryDraft: !busy && rfc.markdown.trim() ? carryDraftToChat : undefined,
+  };
+
   return (
     <div className="guided-brainstorm">
       <section className="guided-brainstorm__chat">
@@ -1557,12 +1604,18 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
         {pasting || !started ? (
           <div className={pasting ? 'guided-brainstorm__paste' : 'guided-brainstorm__paste guided-brainstorm__paste--entry'}>
             <h3 className="guided-brainstorm__heading">{beforeRfc}<Term id="rfc">RFC</Term>{afterRfc}</h3>
-            <RfcStep rfc={rfc} onChange={editPasted} readOnly={!!pendingLaunch || !sessionReady} placeholder={paste.hint} />
+            <RfcStep rfc={rfc} onChange={editPasted} readOnly={!!pendingLaunch || !sessionReady}
+              placeholder={paste.hint} {...pasteDraftActions} />
             {pasting ? (
               <button type="button" className="guided-brainstorm__entry-switch" disabled={busy || !!pendingLaunch}
-                data-primary={composerPrimary && !recommendError ? 'true' : undefined}
+                data-primary={composerPrimary && !recommendError && !needsPasteReview ? 'true' : undefined}
                 onClick={() => changeEntry('chat')}>{paste.switchToChat}</button>
             ) : null}
+            {needsPasteReview && (
+              <button type="button" className="guided-brainstorm__entry-switch guided-brainstorm__review-draft"
+                disabled={busy || !sessionReady} data-primary={composerPrimary ? 'true' : undefined}
+                onClick={() => setRequestedPasteReview(rfc.markdown)}>{paste.reviewDraftLaunch}</button>
+            )}
           </div>
         ) : (
           <button type="button" className="guided-brainstorm__entry-switch" disabled={busy || !!pendingLaunch}

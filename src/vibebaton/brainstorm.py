@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import re
+import shlex
 import tempfile
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -343,29 +344,65 @@ def _read_head(path: Path, max_lines: int) -> list[str]:
     return lines
 
 
-def _detected_commands(repo: Path, folders: list[Path]) -> list[str]:
+class RfcCheckHint(TypedDict):
+    command: str
+    source: str
+
+
+def _detected_commands(repo: Path, folders: list[Path]) -> list[RfcCheckHint]:
     """Test/build commands declared in package.json scripts (root and first-level folders) and pyproject.toml."""
-    commands: list[str] = []
+    try:
+        repo_root = repo.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return []
+
+    commands: list[RfcCheckHint] = []
     for folder in [repo, *folders]:
         try:
-            scripts = json.loads((folder / "package.json").read_text(encoding="utf-8")).get("scripts")
-        except (OSError, ValueError, AttributeError):
+            manifest = (folder / "package.json").resolve()
+            if not manifest.is_relative_to(repo_root):
+                continue
+            scripts = json.loads(manifest.read_text(encoding="utf-8")).get("scripts")
+        except (OSError, RuntimeError, ValueError, AttributeError):
             continue
-        prefix = "" if folder == repo else f"cd {folder.name} && "
+        prefix = "" if folder == repo else f"cd {shlex.quote(folder.name)} && "
         source = "package.json" if folder == repo else f"{folder.name}/package.json"
         for name, command in (scripts.items() if isinstance(scripts, dict) else []):
             if isinstance(name, str) and isinstance(command, str):
-                commands.append(f"{prefix}npm run {name}  ({source}: {command[:120]})")
+                commands.append({
+                    "command": f"{prefix}npm run {shlex.quote(name)}",
+                    "source": f"{source}: {command[:120]}",
+                })
     try:
-        pyproject = (repo / "pyproject.toml").read_text(encoding="utf-8")
-    except OSError:
-        pyproject = None
-    if pyproject is not None:
-        if "pytest" in pyproject:
-            commands.append("python -m pytest  (pyproject.toml)")
-        elif (repo / "tests").is_dir():
-            commands.append("python -m unittest discover -s tests  (pyproject.toml, tests/)")
+        manifest = (repo / "pyproject.toml").resolve()
+        if manifest.is_relative_to(repo_root):
+            pyproject = manifest.read_text(encoding="utf-8")
+            if "pytest" in pyproject:
+                commands.append({"command": "python -m pytest", "source": "pyproject.toml"})
+            elif (repo / "tests").is_dir():
+                commands.append({
+                    "command": "python -m unittest discover -s tests",
+                    "source": "pyproject.toml, tests/",
+                })
+    except (OSError, RuntimeError, ValueError):
+        pass
     return commands[:20]
+
+
+def _visible_project_entries(repo: Path) -> list[Path]:
+    entries = (entry for entry in repo.iterdir()
+               if entry.name not in _CONTEXT_SKIP_DIRS and not _SENSITIVE_NAME.search(entry.name))
+    return sorted(entries, key=lambda entry: entry.name.lower())
+
+
+def detect_repo_check_commands(repo_path: Path) -> list[RfcCheckHint]:
+    """Return up to 20 command hints with the same sources as the chat's project summary."""
+    try:
+        folders = [entry for entry in _visible_project_entries(repo_path) if entry.is_dir()]
+    except (OSError, ValueError):
+        return []
+
+    return _detected_commands(repo_path, folders)
 
 
 def project_context(repo_path: Path, *, max_chars: int = PROJECT_CONTEXT_MAX_CHARS) -> str:
@@ -375,10 +412,9 @@ def project_context(repo_path: Path, *, max_chars: int = PROJECT_CONTEXT_MAX_CHA
     repo = Path(repo_path)
     lines = [f"Project name: {repo.resolve().name or repo}"]
     try:
-        entries = sorted(repo.iterdir(), key=lambda entry: entry.name.lower())
+        visible = _visible_project_entries(repo)
     except OSError:
-        entries = []
-    visible = [e for e in entries if e.name not in _CONTEXT_SKIP_DIRS and not _SENSITIVE_NAME.search(e.name)]
+        visible = []
     if visible:
         shown = [e.name + ("/" if e.is_dir() else "") for e in visible[:_TOP_LEVEL_LIMIT]]
         lines.append("Top-level entries: " + ", ".join(shown))
@@ -388,7 +424,8 @@ def project_context(repo_path: Path, *, max_chars: int = PROJECT_CONTEXT_MAX_CHA
         lines += ["", f"{readme.name} (first lines):", *head]
     commands = _detected_commands(repo, [e for e in visible if e.is_dir()])
     if commands:
-        lines += ["", "Detected test/build commands:", *(f"- {command}" for command in commands)]
+        lines += ["", "Detected test/build commands:"]
+        lines.extend(f"- {hint['command']}  ({hint['source']})" for hint in commands)
     text = "\n".join(lines)
     return text if len(text) <= max_chars else text[: max(0, max_chars - 3)].rstrip() + "..."
 
@@ -608,7 +645,7 @@ def _project_commands(repo_path: Path) -> list[str]:
         folders = [e for e in repo.iterdir() if e.is_dir() and e.name not in _CONTEXT_SKIP_DIRS]
     except OSError:
         folders = []
-    return [command.split("  (")[0] for command in _detected_commands(repo, sorted(folders))]
+    return [hint["command"] for hint in _detected_commands(repo, sorted(folders))]
 
 
 def _project_check_commands(repo_path: Path) -> list[str]:

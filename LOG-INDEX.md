@@ -140,3 +140,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261203-100657-merged-rfc-review | 2026-12-03 | 合并 RFC 修订四处问题，新增两条验收并核对四期与收尾的 20 条映射 | [LOG.md](LOG.md#20261203-100657-merged-rfc-review) | 文档已自检、待审阅，未开工
 20261203-174600-replan-decision-closeout | 2026-12-03 | 收口提交工作树存量改动（返工直接修改原 RFC、人工决策抽屉展示卡点进展与审校建议）并通过回归门禁 | [LOG.md](LOG.md#20261203-174600-replan-decision-closeout) | 已本地提交收口
 20261203-174700-rfc-studio-workbench-p9 | 2026-12-03 | 用户授权新 RFC 立项：Studio Workbench Phase 9（粘贴草稿整理与专家交叉复核）写入 `.baton/00_RFC.md`，更新 `AGENTS.md` 与 `.bootstrap-runner`，启动 VibeBaton 多模型自举工作流 | [LOG.md](LOG.md#20261203-174700-rfc-studio-workbench-p9) | 已立项并启动多模型自举施工
+20261203-194629-m1-t6-rfc-draft-actions | 2026-12-03 | 接入草稿命令提示、聊天携带及全栈回归 | [LOG.md](LOG.md#20261203-194629-m1-t6-rfc-draft-actions) | 已自测，待用户验收
+20261203-201137-p9-m1-remediation | 2026-12-03 | 修复验收围栏、候选命令、加粗标题和草稿阵容探测回归 | [LOG.md](LOG.md#20261203-201137-p9-m1-remediation) | 已自测，待用户验收

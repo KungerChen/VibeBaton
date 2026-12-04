@@ -430,6 +430,7 @@ function AppContent() {
               onOpenGlossary={() => openGlossary()} />
           )}
           <GuidedWorkbench
+            active={!inLab}
             locale={locale}
             client={client}
             apiMode={mode}

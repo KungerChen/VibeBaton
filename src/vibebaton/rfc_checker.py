@@ -6,9 +6,15 @@ import json
 import re
 from typing import TypedDict
 
+PLACEHOLDER_PREFIXES = ("【这里填", "[Fill in:")
+
 _SECTION_ORDER = ("goal", "constraints", "acceptance")
 _SECTION_WEIGHTS = {"goal": 30, "constraints": 25, "acceptance": 25}
 _COMMAND_WEIGHT = 20
+_UNFILLED_SLOT_WARNING = "Unfilled placeholder slots found outside fenced code blocks."
+_MISSING_VERIFICATION_COMMAND_WARNING = (
+    "Put full verification commands in a fenced code block in the acceptance section."
+)
 
 _SECTION_PATTERNS = {
     "goal": re.compile(r"^(?:(?:goals?|objectives?)\b|目标)", re.IGNORECASE),
@@ -210,21 +216,31 @@ def _detect_commands(text: str) -> list[str]:
     return detected
 
 
-def _commands_in_block(language: str, block: list[str], *, allow_custom: bool) -> list[str]:
+def _contains_placeholder(text: str) -> bool:
+    return any(prefix in text for prefix in PLACEHOLDER_PREFIXES)
+
+
+def _command_lines_in_block(language: str, block: list[str]) -> list[str]:
     if _is_data_block(language, block):
         return []
-    is_shell = language in _SHELL_LANGUAGES
-    if is_shell:
+    if language in _SHELL_LANGUAGES:
         lines = _logical_commands(block)
     else:
         lines = [line.strip() for line in block if line.strip()]
-    lines = [line for line in lines if not _COMMENT_LINE.match(line)]
+    # The later commands still need a setup step that contains a template slot.
     if any(_SCRIPT_STEP.match(line) for line in lines):
         return []
+    return [line for line in lines if not _contains_placeholder(line)]
+
+
+def _commands_in_block(language: str, block: list[str], *, allow_custom: bool) -> list[str]:
+    lines = [
+        line for line in _command_lines_in_block(language, block) if not _COMMENT_LINE.match(line)
+    ]
     commands: list[str] = []
     for line in lines:
         names = _detect_commands(line)
-        if not names and allow_custom and (is_shell or len(lines) == 1):
+        if not names and allow_custom and (language in _SHELL_LANGUAGES or len(lines) == 1):
             names = [line]
         commands.extend(names)
     return commands
@@ -300,8 +316,8 @@ def _strip_fenced_blocks(text: str) -> str:
 
 
 def check_rfc_readiness(rfc_text: str) -> RFCReadiness:
-    """Score required sections and verification commands found throughout the RFC."""
-    sections, headings, detected_commands, _, populated = _parse_document(rfc_text)
+    """Score the RFC and check whether its acceptance commands are ready to run."""
+    sections, headings, detected_commands, acceptance_blocks, populated = _parse_document(rfc_text)
     missing_sections = [section for section in _SECTION_ORDER if section not in populated]
 
     warnings: list[str] = []
@@ -325,40 +341,48 @@ def check_rfc_readiness(rfc_text: str) -> RFCReadiness:
     if detected_commands:
         score += _COMMAND_WEIGHT
     score = max(0, score - 5 * len(warnings))
-    safe_for_overnight = score >= 70 and not missing_sections and bool(detected_commands)
+
+    # Add launch guidance after applying the scoring penalties.
+    has_unfilled_slots = _contains_placeholder(scannable)
+    has_verification_commands = bool(_verification_commands_from_blocks(acceptance_blocks))
+    if has_unfilled_slots:
+        warnings.append(_UNFILLED_SLOT_WARNING)
+    if not has_verification_commands and (detected_commands or "acceptance" in populated):
+        warnings.append(_MISSING_VERIFICATION_COMMAND_WARNING)
 
     return {
         "score": score,
-        "safe_for_overnight": safe_for_overnight,
+        "safe_for_overnight": (
+            score >= 70 and not missing_sections and bool(detected_commands)
+            and not has_unfilled_slots and has_verification_commands
+        ),
         "missing_sections": missing_sections,
         "warnings": warnings,
         "detected_commands": detected_commands,
     }
 
 
-def extract_verification_commands(rfc_text: str) -> list[str]:
-    """Verification command lines exactly as the RFC writes them, for a milestone gate to run as-is.
-
-    Unlike ``detected_commands`` (pattern names), these are whole lines. Only closed fenced blocks
-    under an acceptance/verification heading count: every logical line of a shell block (``console``
-    transcripts excluded), and in an unlabelled block the lines readiness counts as commands. Blank
-    and comment lines are skipped; a block with a shell prompt or a directory/environment step is
-    skipped whole, since its lines cannot run one by one. Other languages, data blocks and commands
-    named only in prose are never taken. Order is kept and repeats are dropped.
-    """
+def _verification_commands_from_blocks(acceptance_blocks: list[tuple[str, list[str]]]) -> list[str]:
     commands: list[str] = []
-    for language, block in _parse_document(rfc_text)[3]:
-        if language in _SHELL_LANGUAGES and language != "console":
-            lines = _logical_commands(block)
-        elif language == "" and not _is_data_block(language, block):
-            stripped = [line.strip() for line in block if line.strip()]
-            lines = [line for line in stripped if _detect_commands(line) or len(stripped) == 1]
-        else:
+    for language, block in acceptance_blocks:
+        if language and (language not in _SHELL_LANGUAGES or language == "console"):
             continue
-        lines = [line for line in lines if not _COMMENT_LINE.match(line)]
-        if not any(_SCRIPT_STEP.match(line) for line in lines):
-            commands.extend(lines)
+        lines = _command_lines_in_block(language, block)
+        if not language and len(lines) > 1:
+            lines = [line for line in lines if _detect_commands(line)]
+        commands.extend(line for line in lines if not _COMMENT_LINE.match(line))
     return list(dict.fromkeys(commands))
+
+
+def extract_verification_commands(rfc_text: str) -> list[str]:
+    """Return full command lines from closed acceptance fences in order, with duplicates removed.
+
+    Extraction takes each logical command from a shell fence or the selected command lines
+    from an unlabelled fence. It skips data blocks, console transcripts, blank lines, comments,
+    and template placeholders. A shell prompt or standalone setup step makes the whole block
+    ineligible because subsequent lines depend on its shell context.
+    """
+    return _verification_commands_from_blocks(_parse_document(rfc_text)[3])
 
 
 def generate_structured_rfc(

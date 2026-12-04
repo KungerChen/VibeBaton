@@ -272,7 +272,11 @@ class RFCSectionScoringTests(unittest.TestCase):
 class RFCAmbiguityFenceTests(unittest.TestCase):
     def test_ambiguity_markers_inside_a_fence_are_ignored(self) -> None:
         acceptance = "\n".join((
-            "1. Run `pytest -q`.",
+            "1. The checks pass.",
+            "",
+            "```bash",
+            "pytest -q",
+            "```",
             "",
             "```python",
             "# TODO: replace the stub",
@@ -289,7 +293,11 @@ class RFCAmbiguityFenceTests(unittest.TestCase):
 
     def test_ambiguity_outside_a_fence_still_warns(self) -> None:
         acceptance = "\n".join((
-            "1. Run `pytest -q`.",
+            "1. The checks pass.",
+            "",
+            "```bash",
+            "pytest -q",
+            "```",
             "",
             "```text",
             "TBD inside an example",

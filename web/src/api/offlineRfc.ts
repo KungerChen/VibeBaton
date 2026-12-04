@@ -1,5 +1,11 @@
 import type { RfcReadinessResult } from '../types/graph';
 
+export const PLACEHOLDER_PREFIXES = ['【这里填', '[Fill in:'] as const;
+
+const UNFILLED_SLOT_WARNING = 'Unfilled placeholder slots found outside fenced code blocks.';
+const MISSING_VERIFICATION_COMMAND_WARNING =
+  'Put full verification commands in a fenced code block in the acceptance section.';
+
 // Keep the scoring, section aliases, and command families aligned with rfc_checker.py.
 const SECTIONS = [
   { name: 'goal', weight: 30, pattern: /^(?:(?:goals?|objectives?)(?![\p{L}\p{N}_])|目标)/iu },
@@ -36,6 +42,8 @@ const SHELL_LANGUAGES = new Set([
   'bash', 'bat', 'batch', 'cmd', 'console', 'fish', 'powershell', 'ps1', 'pwsh', 'sh', 'shell', 'zsh',
 ]);
 const PLAIN_LANGUAGES = new Set(['', 'output', 'plaintext', 'text', 'txt']);
+const COMMENT_LINE = /^(?:#|::|rem(?:\s|$))/i;
+const SCRIPT_STEP = /^(?:\$\s|\$[\p{L}\p{N}_:]+\s*=|(?:cd|pushd|popd|export|set|setlocal|source|unset|\.)(?:\s[^&|;]*)?$|[A-Za-z_][\p{L}\p{N}_]*=\S*$)/iu;
 
 // Python's word boundaries include Unicode letters and numbers.
 const WORD_START = String.raw`(?<![\p{L}\p{N}_])`;
@@ -146,12 +154,26 @@ function looksLikeJson(lines: string[]): boolean {
   }
 }
 
-function commandsInFence({ language, lines }: Fence, allowCustom: boolean): string[] {
+function containsPlaceholder(text: string): boolean {
+  return PLACEHOLDER_PREFIXES.some((prefix) => text.includes(prefix));
+}
+
+function commandLinesInFence({ language, lines }: Fence): string[] {
   if (language.startsWith('json') || language === 'ndjson') return [];
   if (PLAIN_LANGUAGES.has(language) && looksLikeJson(lines)) return [];
 
-  const shell = SHELL_LANGUAGES.has(language);
-  const commands = shell ? logicalCommands(lines) : lines.map((line) => line.trim()).filter(Boolean);
+  const commands = SHELL_LANGUAGES.has(language)
+    ? logicalCommands(lines)
+    : lines.map((line) => line.trim()).filter(Boolean);
+  // The later commands still need a setup step that contains a template slot.
+  if (commands.some((command) => SCRIPT_STEP.test(command))) return [];
+  return commands.filter((command) => !containsPlaceholder(command));
+}
+
+function commandsInFence(fence: Fence, allowCustom: boolean): string[] {
+  const commands = commandLinesInFence(fence).filter((command) => !COMMENT_LINE.test(command));
+
+  const shell = SHELL_LANGUAGES.has(fence.language);
   return commands.flatMap((command) => {
     const detected = detectCommands(command);
     return detected.length === 0 && allowCustom && (shell || commands.length === 1) ? [command] : detected;
@@ -162,6 +184,9 @@ function parseDocument(markdown: string) {
   const sections: Partial<Record<Section, string[]>> = {};
   const headings: string[] = [];
   const commands = new Set<string>();
+  const populated = new Set<Section>();
+  const scannableLines: string[] = [];
+  const acceptanceFences: Fence[] = [];
   let section: Section | undefined;
   let fence: Fence | undefined;
 
@@ -170,9 +195,11 @@ function parseDocument(markdown: string) {
     if (fence) {
       if (delimiter?.startsWith(fence.marker) && delimiter.length >= fence.length && !info.trim()) {
         commandsInFence(fence, section === 'acceptance').forEach((command) => commands.add(command));
+        if (section === 'acceptance') acceptanceFences.push(fence);
         fence = undefined;
       } else {
         fence.lines.push(line);
+        if (section && line.trim()) populated.add(section);
       }
       continue;
     }
@@ -183,43 +210,76 @@ function parseDocument(markdown: string) {
       continue;
     }
 
+    scannableLines.push(line);
     detectCommands(line).forEach((command) => commands.add(command));
     const heading = parseHeading(line);
     if (heading) {
       headings.push(heading.label);
       section = heading.section;
-      if (section) (sections[section] ??= []).push(heading.body);
+      if (section) {
+        (sections[section] ??= []).push(heading.body);
+        if (heading.body.trim()) populated.add(section);
+      }
     } else if (section) {
       sections[section]?.push(line);
+      if (line.trim()) populated.add(section);
     }
   }
   if (fence) commandsInFence(fence, false).forEach((command) => commands.add(command));
-  return { sections, headings, detectedCommands: [...commands] };
+  return { sections, headings, detectedCommands: [...commands], populated, scannableLines, acceptanceFences };
+}
+
+function verificationCommandsFromFences(fences: Fence[]): string[] {
+  const commands = new Set<string>();
+  for (const fence of fences) {
+    const { language } = fence;
+    if (language && (!SHELL_LANGUAGES.has(language) || language === 'console')) continue;
+
+    let lines = commandLinesInFence(fence);
+    if (!language && lines.length > 1) {
+      lines = lines.filter((line) => detectCommands(line).length > 0);
+    }
+    lines.filter((line) => !COMMENT_LINE.test(line)).forEach((line) => commands.add(line));
+  }
+  return [...commands];
+}
+
+export function extractVerificationCommands(rfcMarkdown: string): string[] {
+  return verificationCommandsFromFences(parseDocument(rfcMarkdown).acceptanceFences);
 }
 
 export function checkRfcReadiness(rfcMarkdown: string): RfcReadinessResult {
-  const { sections, headings, detectedCommands } = parseDocument(rfcMarkdown);
-  const missingSections = SECTIONS.filter(({ name }) => !sections[name]).map(({ name }) => name);
-  const warnings = AMBIGUITY_MARKERS.filter(([, pattern]) => pattern.test(rfcMarkdown))
+  const { sections, headings, detectedCommands, populated, scannableLines, acceptanceFences } = parseDocument(rfcMarkdown);
+  const missingSections = SECTIONS.filter(({ name }) => !populated.has(name)).map(({ name }) => name);
+  const scannable = scannableLines.join('\n');
+  const warnings = AMBIGUITY_MARKERS.filter(([, pattern]) => pattern.test(scannable))
     .map(([marker]) => `Ambiguity marker '${marker}' found.`);
 
   if (headings.some((heading) => heading.includes('?'))) {
     warnings.push('Question mark found in a heading.');
   }
-  if (sections.goal) {
-    const goal = sections.goal.join(' ').replace(/\s+/g, ' ').trim();
+  if (populated.has('goal')) {
+    const goal = (sections.goal ?? []).join(' ').replace(/\s+/g, ' ').trim();
     if (Array.from(goal).length < 40) warnings.push('Goal is shorter than 40 characters.');
   }
-  if (sections.acceptance && !sections.acceptance.some((line) => NUMBERED_ITEM.test(line))) {
+  if (populated.has('acceptance') && !sections.acceptance?.some((line) => NUMBERED_ITEM.test(line))) {
     warnings.push('Acceptance criteria are not numbered.');
   }
 
-  const sectionScore = SECTIONS.reduce((score, { name, weight }) => score + (sections[name] ? weight : 0), 0);
+  const sectionScore = SECTIONS.reduce((score, { name, weight }) => score + (populated.has(name) ? weight : 0), 0);
   const commandScore = detectedCommands.length ? 20 : 0;
   const score = Math.max(0, sectionScore + commandScore - 5 * warnings.length);
+  const hasUnfilledSlots = containsPlaceholder(scannable);
+  const hasVerificationCommands = verificationCommandsFromFences(acceptanceFences).length > 0;
+  if (hasUnfilledSlots) warnings.push(UNFILLED_SLOT_WARNING);
+  if (!hasVerificationCommands && (detectedCommands.length || populated.has('acceptance'))) {
+    warnings.push(MISSING_VERIFICATION_COMMAND_WARNING);
+  }
+
   return {
     score,
-    safe_for_overnight: score >= 70 && missingSections.length === 0 && detectedCommands.length > 0,
+    safe_for_overnight: score >= 70 && missingSections.length === 0 && detectedCommands.length > 0
+      && !hasUnfilledSlots && hasVerificationCommands,
     missing_sections: missingSections,
     warnings,
     detected_commands: detectedCommands,

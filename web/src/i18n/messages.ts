@@ -1602,11 +1602,23 @@ export interface Messages {
       switchToChat: string;
       previewTitle: string;
       previewEmpty: string;
+      reviewDraftLaunch: string;
       recommending: string;
       recommendFailed: string;
       retry: string;
       dropTooLarge: string;
       dropNotText: string;
+      draftActions: {
+        formatWithModel: string;
+        fillTemplate: string;
+        appendMissingSections: string;
+        viewTemplate: string;
+        copyTemplate: string;
+        copyFormattingPrompt: string;
+        carryDraftIntoChat: string;
+        clipboardUnavailable: string;
+        templateAlreadyComplete: string;
+      };
     };
     nodeDetail: {
       title: string;
@@ -2815,11 +2827,23 @@ export const MESSAGES: Record<Locale, Messages> = {
         switchToChat: 'Describe it in a chat instead',
         previewTitle: 'Preview',
         previewEmpty: 'Your document shows here as you paste or type it.',
+        reviewDraftLaunch: 'Prepare to launch this draft',
         recommending: 'Working out the team for this document...',
         recommendFailed: 'Could not work out the team for this document.',
         retry: 'Try again',
         dropTooLarge: 'This file is too large. Drop a text file under 256 KB.',
         dropNotText: 'Only text files (.md or .txt) can be dropped here.',
+        draftActions: {
+          formatWithModel: 'Format with model',
+          fillTemplate: 'Fill template',
+          appendMissingSections: 'Append missing sections',
+          viewTemplate: 'View template',
+          copyTemplate: 'Copy template',
+          copyFormattingPrompt: 'Copy formatting prompt',
+          carryDraftIntoChat: 'Carry draft into chat',
+          clipboardUnavailable: 'Clipboard unavailable. Select and copy the text manually.',
+          templateAlreadyComplete: 'All template sections are present.',
+        },
       },
       nodeDetail: {
         title: 'Task details',
@@ -4101,11 +4125,23 @@ export const MESSAGES: Record<Locale, Messages> = {
         switchToChat: '改为对话描述',
         previewTitle: '预览',
         previewEmpty: '粘贴或输入后，文档会显示在这里。',
+        reviewDraftLaunch: '为这份草稿准备发车',
         recommending: '正在为这份文档安排团队……',
         recommendFailed: '没能为这份文档安排团队。',
         retry: '重试',
         dropTooLarge: '文件太大了，请拖入 256 KB 以内的文本文件。',
         dropNotText: '这里只能拖入文本文件（.md 或 .txt）。',
+        draftActions: {
+          formatWithModel: '用模型整理 RFC',
+          fillTemplate: '填入模板',
+          appendMissingSections: '补齐缺失章节',
+          viewTemplate: '查看模板',
+          copyTemplate: '复制模板',
+          copyFormattingPrompt: '复制整理提示词',
+          carryDraftIntoChat: '带草稿转入对话',
+          clipboardUnavailable: '剪贴板不可用，请手动选择并复制文本。',
+          templateAlreadyComplete: '五个模板章节均已存在。',
+        },
       },
       nodeDetail: {
         title: '任务详情',

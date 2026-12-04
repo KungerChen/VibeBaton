@@ -2213,3 +2213,27 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 
 - **目的**：经用户确认授权，将三处修订后的 [最终合并版 RFC](docs/Merged_RFC.md) 正式换代写入 `.baton/00_RFC.md`（Phase 8 已于 `4bf3701` 归档至 `docs/RFC_STUDIO_WORKBENCH_P8.md`），保留 `docs/{Gemini,Codex,Claude,Merged}_RFC.md` 备查，同步更新 `AGENTS.md` 索引并刷新 `.bootstrap-runner`，随后通过 VibeBaton MCP `baton_start` 调度本机多模型阵容（Claude Fable/Opus + Codex Astra/Sol + DeepSeek V4.1 Flash）执行自举施工。
 - **立项前自检**：`.baton/00_RFC.md` 经 `check_rfc_readiness` 核验评分 `100/100`、`safe_for_overnight: true`、零警告、提取 4 条验证命令与 20 条连续验收标准，文内全部相对链接在 `.baton/` 目录下解析有效；四个受保护本地路径（`.baton/baton.toml`、`.baton/guided/`、`HANDOFF_PHASE2.md`、`docs/budget_lineup_plan.md`）保持原状。回退标签 `pre-rfc-p9-20261203` 记录换代前 `main`。
+
+<a id="20261203-194629-m1-t6-rfc-draft-actions"></a>
+### [20261203-194629-m1-t6-rfc-draft-actions] Studio Phase 9 M1 草稿动作集成
+
+- 2026-12-03 19:46 PST，在 `baton/b2b3ff/m1-t6` 将候选命令提示和草稿携带接入蓝图工作台。实施范围为 M1-T6 文件白名单，对应 Phase 9 验收第 1–5 条。
+- `web/src/components/inspector/launchWizard.ts` 监听页面中已挂载的草稿动作栏。Workbench 按工作区缓存首次提示请求，接口失败或演示模式以空提示构建提示词。草稿携带用文本指纹标识交接，复用已有的聊天切换和会话保存逻辑，保留历史、粘贴原稿和未发输入。原有人工确认继续使用既有阵容推荐与发车检查。`App.tsx` 在切入 Lab 时暂停可见性触发。
+- `tests/test_rfc_draft_actions_fullstack.py` 通过临时工作区验证中文模板未就绪且可执行命令为空，根 `package.json` 返回带来源的两条候选，并核对检查、提示和两次草稿保存的模型派发及子进程调用数均为零。`web/src/components/guided/draftActionsFlow.test.ts` 挂载真实 Workbench 和粘贴组件，覆盖提示成功、接口拒绝、演示模式、动作栏显隐、模板、补章、两次往返及编辑后重新携带。前端测试模拟既有阵容推荐接口，该接口在实际环境可能执行 CLI 版本与认证探测。
+- 沿用 M1-T1 的判定，正文命令、约束章命令、验收围栏内的槽位或非执行示例均不能充当可执行验收命令。旧样例记录列出 Python 的命令族、重复命令、编号及中英文标题，以及 TypeScript 的命令归一化、分数阈值和围栏样例。带真实围栏命令的示例继续覆盖就绪和计分阈值。[Python 旧样例](tests/fixtures/rfc_readiness/CHANGED_SAMPLES.md#python-旧样例) · [TypeScript 旧样例](tests/fixtures/rfc_readiness/CHANGED_SAMPLES.md#typescript-旧样例)
+- 复跑两套白名单外的旧测试，共 51 项，报告 7 个失败和 3 个错误。受影响样例为 `test_wave2_bulk_t1.py` 的两条 `RFCAmbiguityFenceTests`，以及 `test_guided_session_api.py` 中复用正文命令作为验收的就绪、推荐和并发扫描样例。两套测试及其 Python 实现均与本工作树起点一致。[受影响测试名称与更新依据](tests/fixtures/rfc_readiness/CHANGED_SAMPLES.md#白名单外的回归)
+- 新增全栈测试通过。RFC Python 测试 47 项通过、1 项因 Windows 禁止创建符号链接而跳过，越界解析替代用例通过。默认 Vitest 配置加载因共享依赖目录写入权限报 `EPERM`。改用 `npm.cmd --prefix web test -- --configLoader runner` 后 110 个文件、1,469 项通过。TypeScript 类型检查、生产构建和 `git diff --check` 通过。四个受保护本地路径经前后核查一致。
+- 已自测，待用户验收。应用内浏览器工具在当前审批策略下不可用，本地无头浏览器的连接中断，实际剪贴板操作待验。Git 索引锁写入被工作区权限拒绝，交付保留在工作树中。起点提交 `cc4ee2e` 可用于核对本轮差异。验证生成的忽略缓存及临时目录因沙箱拒绝删除而保留。
+
+<a id="20261203-201137-p9-m1-remediation"></a>
+### [20261203-201137-p9-m1-remediation] Studio Phase 9 M1 返工与回归
+
+- 2026-12-03 20:11 PST，在 `baton/b2b3ff/ms-m1-r1` 按 Phase 9 M1 验收第 1–5 条核对实现和既有回归。原评审 CLI 停滞，返回的阻塞项列表为空。原评审提示记录了五条机械门禁通过。
+- Python 与 TypeScript 就绪检查在忽略待填槽位前识别独立的目录和环境设置步骤。命令提取跳过整个围栏，避免在缺少运行目录或环境配置时启动后续命令。中英文共享样例覆盖了有语言标签和无标签围栏。[共享样例](tests/fixtures/rfc_readiness/cases.json)
+- `brainstorm.py` 的候选命令探测同时给出命令和来源。对话和提示接口共用这份结果，带空格和括号的子目录保留完整路径，并按 Bash 语法引用目录名和脚本名。[命令提示回归](tests/test_rfc_check_hints.py)
+- 补章识别中英文加粗标题和行内正文。粘贴框的未就绪草稿在点击「为这份草稿准备发车」后才请求阵容推荐，随后的启动确认沿用既有流程。前端回归覆盖三个草稿操作与显式发车准备，检查操作期间阵容推荐、模型请求和启动请求均为零。[补章样例](web/src/components/inspector/wizard/rfcDraftTools.test.ts) · [草稿操作回归](web/src/components/guided/draftActionsFlow.test.ts)
+- `test_guided_session_api.py` 和 `test_wave2_bulk_t1.py` 共 51 项通过。原样例因正文命令充当验收门禁出现 7 个失败和 3 个错误。依赖就绪的场景改用验收围栏命令，正文命令场景校验未就绪、无对话推荐及零模型可用性扫描。[原样例清单](tests/fixtures/rfc_readiness/CHANGED_SAMPLES.md#白名单外的回归)
+- 五条门禁均通过。RFC 测试 49 项中 48 项通过，Windows 创建符号链接权限不足导致 1 项跳过，模拟越界解析通过。共享样例与主 RFC 的 LF 和 CRLF 版本合计 36 份输入，Python 与 TypeScript 的完整就绪响应及命令列表一致。新构建产物的全栈测试 5 项与标准库检查 2 项通过。Vitest 110 个文件、1,472 项通过，TypeScript 类型检查通过。PowerShell 使用 `npm.cmd`，Vitest 与生产构建使用 `--configLoader runner` 适配共享的只读依赖目录。
+- Python 全量运行 1,469 项，3 个失败、3 个错误，11 项跳过。报表时长首次为 `0.1s`，固定期望为 `0.0s`，当前工作树和 `a6e6467` 快照的定向复跑均通过。其余两个进程取消失败、打包 CLI 输出的两个 GBK 解码错误以及一个临时目录占用错误均在 `a6e6467` 快照复现。启用 `PYTHONUTF8=1` 后，打包 CLI 用例定向通过。[报表计时](tests/test_allocation.py) · [CLI 超时](tests/test_cli_usage_billing.py) · [门禁取消](tests/test_gates.py) · [打包 CLI](tests/test_sandbox.py) · [临时目录占用](tests/test_wave1_cli_sandbox.py)
+- 应用内浏览器连接受当前审批策略限制。独立无头 Chrome 的默认启动因 GPU 进程退出而断开，后续重试在 `Network.enable` 超时。真实剪贴板、触屏及截图待验。
+- 已自测，待用户验收。返工改动在当前工作树，以 `a6e6467` 为差异核对基准。待验时可在蓝图填入模板，复制提示词并确认候选命令及来源，再将草稿带入有未发送文字的对话。未就绪草稿通过「为这份草稿准备发车」进入人工确认。

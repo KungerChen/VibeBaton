@@ -157,6 +157,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/lineup-profiles"), "_post_lineup_profile"),
     ("DELETE", re.compile(r"/api/lineup-profiles/([^/]+)"), "_delete_lineup_profile"),
     ("POST", re.compile(r"/api/rfc/check"), "_post_rfc_check"),
+    ("GET", re.compile(r"/api/rfc/check-hints"), "_get_rfc_check_hints"),
     ("POST", re.compile(r"/api/rfc/brainstorm"), "_post_rfc_brainstorm"),
     ("GET", re.compile(r"/api/cli-registry"), "_get_cli_registry"),
     ("POST", re.compile(r"/api/cli-registry/scan"), "_post_cli_registry_scan"),
@@ -2471,6 +2472,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _post_rfc_check(self) -> None:
         markdown = _text_field(self._read_json_body(), "rfc_markdown")
         self._send_json(200, check_rfc_readiness(markdown))
+
+    def _get_rfc_check_hints(self) -> None:
+        self._send_json(200, {"commands": brainstorm.detect_repo_check_commands(self.server.repo_path)})
 
     def _post_rfc_brainstorm(self) -> None:
         payload = self._read_json_body()

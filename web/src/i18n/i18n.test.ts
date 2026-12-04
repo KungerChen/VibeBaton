@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import claudeOnlyPreset from '../../../presets/claude_only_3tier.baton.json';
 import codexOnlyPreset from '../../../presets/codex_only_3tier.baton.json';
 import deepseekBulkPreset from '../../../presets/deepseek_bulk_factory.baton.json';
+import { LAUNCH_MESSAGES } from '../components/inspector/wizard/messages';
 import { EMBEDDED_PRESETS, flagship_4tier } from '../data/presets';
 import { STAGE1_REPLAY_TRACE, STAGE1_REPLAY_TRACE_ZH } from '../data/stage1Replay';
 import { readStoredLocale } from './index';
@@ -59,6 +60,25 @@ describe('i18n guarantees', () => {
     for (const { path, text } of collectStrings(MESSAGES.zh, 'MESSAGES.zh')) {
       if (QUICK_START_IDENTIFIERS.test(path)) continue;
       expect(text, `Missing Chinese text at ${path}`).toMatch(HAN_PATTERN);
+    }
+  });
+
+  test('the RFC wizard and Guided paste entry share all draft action labels', () => {
+    const actionKeys = [
+      'appendMissingSections',
+      'carryDraftIntoChat',
+      'clipboardUnavailable',
+      'copyFormattingPrompt',
+      'copyTemplate',
+      'fillTemplate',
+      'formatWithModel',
+      'templateAlreadyComplete',
+      'viewTemplate',
+    ];
+    for (const locale of ['en', 'zh'] as const) {
+      const actions = MESSAGES[locale].guided.pasteRfc.draftActions;
+      expect(Object.keys(actions).sort()).toEqual(actionKeys);
+      expect(LAUNCH_MESSAGES[locale]).toMatchObject(actions);
     }
   });
 

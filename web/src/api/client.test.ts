@@ -36,6 +36,7 @@ import {
   type InitGitResult,
   type RelayTimelineResponse,
   type ResolveRunTaskResult,
+  type RfcCheckHintsResult,
   type RunArtifactResponse,
   type RunEvidenceResponse,
   type RunHandoffsResponse,
@@ -579,6 +580,26 @@ test('uses the server to check RFC markdown and to recommend a team for it', asy
     ['/api/rfc/check', jsonRequest('POST', { rfc_markdown: rfcMarkdown })],
     ['/api/guided/recommend', jsonRequest('POST', { rfc_markdown: rfcMarkdown })],
   ]);
+});
+
+test('fetches RFC check hints with their sources from the active workspace', async () => {
+  const result: RfcCheckHintsResult = {
+    commands: [{ command: 'npm run test', source: 'package.json: vitest run' }],
+  };
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(result));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  await expect(client.getRfcCheckHints()).resolves.toEqual(result);
+  expect(fetchImpl).toHaveBeenLastCalledWith('/api/rfc/check-hints', { method: 'GET' });
+});
+
+test('returns empty RFC check hints in demo mode without fetching', async () => {
+  const fetchImpl = vi.fn<typeof fetch>();
+  const client = new BatonApiClient('', fetchImpl);
+
+  await expect(client.getRfcCheckHints()).resolves.toEqual({ commands: [] });
+  expect(fetchImpl).not.toHaveBeenCalled();
 });
 
 test('keeps the demo budget profile and model catalog in the client instance', async () => {

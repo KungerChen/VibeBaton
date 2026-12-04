@@ -1,8 +1,9 @@
-import type { Locale, Messages } from '../../../i18n/messages';
+import { MESSAGES, type Locale, type Messages } from '../../../i18n/messages';
 
 // Copy specific to the RFC check supplements the shared wizard messages.
 export const LAUNCH_MESSAGES = {
   en: {
+    ...MESSAGES.en.guided.pasteRfc.draftActions,
     checkingRfc: 'Checking RFC…',
     checkError: 'Could not check the RFC. Try again.',
     safeForOvernight: 'Ready for overnight',
@@ -10,6 +11,7 @@ export const LAUNCH_MESSAGES = {
     acceptance: 'Acceptance Criteria',
   },
   zh: {
+    ...MESSAGES.zh.guided.pasteRfc.draftActions,
     checkingRfc: '正在检查 RFC…',
     checkError: '无法检查 RFC，请重试。',
     safeForOvernight: '可通宵运行',

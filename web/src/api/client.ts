@@ -408,6 +408,15 @@ export interface WorkflowRecommendation {
   flow_reason?: string;
 }
 
+export interface RfcCheckHint {
+  command: string;
+  source: string;
+}
+
+export interface RfcCheckHintsResult {
+  commands: RfcCheckHint[];
+}
+
 /** POST /api/guided/recommend: the chat's recommendation, for RFC text the user brought. */
 export interface GuidedRecommendResult {
   recommendation: WorkflowRecommendation;
@@ -1220,6 +1229,11 @@ export class BatonApiClient {
   async checkRfc(rfcMarkdown: string): Promise<RfcReadinessResult> {
     if (this.mode === 'demo') return checkRfcReadiness(rfcMarkdown);
     return this.requestJson('/api/rfc/check', { method: 'POST', body: { rfc_markdown: rfcMarkdown } });
+  }
+
+  async getRfcCheckHints(): Promise<RfcCheckHintsResult> {
+    if (this.mode === 'demo') return { commands: [] };
+    return this.requestJson('/api/rfc/check-hints');
   }
 
   async updateRole(role: string, payload: { provider?: string; model: string }): Promise<RoleConfig> {

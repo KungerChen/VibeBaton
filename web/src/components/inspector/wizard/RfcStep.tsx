@@ -1,10 +1,17 @@
 import './RfcStep.css';
-import { useEffect, useId, useState, type DragEvent } from 'react';
-import type { BatonApiClient } from '../../../api/client';
+import { useEffect, useId, useRef, useState, type DragEvent } from 'react';
+import type { BatonApiClient, RfcCheckHint } from '../../../api/client';
 import { useI18n } from '../../../i18n';
+import { MESSAGES, type Locale } from '../../../i18n/messages';
 import type { RfcReadinessResult } from '../../../types/graph';
 import { Badge } from '../../ui/badge';
 import { Label, Textarea } from '../../ui/input';
+import {
+  appendMissingSections,
+  buildFormatPrompt,
+  RFC_TEMPLATE,
+  shouldShowDraftActions,
+} from './rfcDraftTools';
 import { LAUNCH_MESSAGES, translateRfcSection, translateRfcWarning } from './messages';
 
 const CHECK_DELAY_MS = 350;
@@ -55,19 +62,70 @@ export function droppedFileProblem(file: Pick<File, 'name' | 'type' | 'size'>): 
 
 type RfcStepProps = {
   rfc: ReturnType<typeof useRfcDraft>;
-  /** Every new text: typed, pasted, or read from a dropped text file. */
+  /** Receives edits from the paste box, file drops, and template actions. */
   onChange(markdown: string): void;
   readOnly?: boolean;
   /** Shown inside the empty box. */
   placeholder?: string;
+  /** Workspace verification candidates; null when the hints API is unavailable. */
+  hints?: readonly RfcCheckHint[] | null;
+  /** Hands the current draft to the chat composer when the caller supports it. */
+  onCarryDraft?(draft: string): void;
+  /** Shown with the disabled format action until model formatting lands in M2. */
+  formatDisabledReason?: string;
+  /** Overrides the locale from the surrounding interface. */
+  locale?: Locale;
 };
 
-export function RfcStep({ rfc, onChange, readOnly = false, placeholder }: RfcStepProps) {
-  const { locale, messages: { guided, inspector, wizard } } = useI18n();
+type ClipboardFallback = { target: 'template' | 'prompt'; text: string };
+
+function appendNote(
+  emptyHeadings: readonly string[],
+  appended: readonly string[],
+  locale: Locale,
+  complete: string,
+): string | null {
+  if (emptyHeadings.length > 0) {
+    return locale === 'zh'
+      ? `以下已有章节仍为空（${emptyHeadings.join('、')}）。`
+      : `Existing sections are still empty (${emptyHeadings.join(', ')}).`;
+  }
+  return appended.length === 0 ? complete : null;
+}
+
+export function RfcStep({
+  rfc,
+  onChange,
+  readOnly = false,
+  placeholder,
+  hints = null,
+  onCarryDraft,
+  formatDisabledReason,
+  locale: localeOverride,
+}: RfcStepProps) {
+  const { locale: contextLocale } = useI18n();
+  const locale = localeOverride ?? contextLocale;
+  const { guided, inspector, wizard } = MESSAGES[locale];
   const copy = LAUNCH_MESSAGES[locale];
   const id = useId();
   const [dropProblem, setDropProblem] = useState<'not_text' | 'too_large' | null>(null);
+  const [templateOpen, setTemplateOpen] = useState(false);
+  const [actionNote, setActionNote] = useState<string | null>(null);
+  const [clipboardFallback, setClipboardFallback] = useState<ClipboardFallback | null>(null);
+  const copyRequest = useRef(0);
   const { readiness } = rfc;
+  const draftEmpty = !rfc.markdown.trim();
+  const showDraftActions = shouldShowDraftActions({
+    checking: rfc.checking,
+    checkFailed: rfc.checkError,
+    draftEmpty,
+    safeForOvernight: readiness?.safe_for_overnight,
+  });
+  const formatReasonId = `${id}-format-reason`;
+  const templateId = `${id}-template`;
+  const formatReason = formatDisabledReason ?? (locale === 'zh'
+    ? '模型整理功能暂不可用。'
+    : 'Model formatting is currently unavailable.');
 
   function drop(event: DragEvent<HTMLTextAreaElement>) {
     const file = event.dataTransfer.files[0];
@@ -76,7 +134,35 @@ export function RfcStep({ rfc, onChange, readOnly = false, placeholder }: RfcSte
     event.preventDefault();
     const problem = droppedFileProblem(file);
     setDropProblem(problem);
-    if (!problem) void file.text().then(onChange, () => setDropProblem('not_text'));
+    if (!problem) void file.text().then(editDraft, () => setDropProblem('not_text'));
+  }
+
+  function editDraft(next: string) {
+    setDropProblem(null);
+    setActionNote(null);
+    copyRequest.current += 1;
+    setClipboardFallback(null);
+    onChange(next);
+  }
+
+  function fillOrAppendTemplate() {
+    if (draftEmpty) {
+      editDraft(RFC_TEMPLATE[locale]);
+      return;
+    }
+    const { appended, emptyHeadings, text } = appendMissingSections(rfc.markdown, locale);
+    if (text !== rfc.markdown) editDraft(text);
+    setActionNote(appendNote(emptyHeadings, appended, locale, copy.templateAlreadyComplete));
+  }
+
+  async function copyToClipboard(target: ClipboardFallback['target'], text: string) {
+    const request = ++copyRequest.current;
+    setClipboardFallback(null);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      if (copyRequest.current === request) setClipboardFallback({ target, text });
+    }
   }
 
   return (
@@ -90,10 +176,7 @@ export function RfcStep({ rfc, onChange, readOnly = false, placeholder }: RfcSte
           spellCheck={false}
           readOnly={readOnly}
           placeholder={placeholder}
-          onChange={(event) => {
-            setDropProblem(null);
-            onChange(event.currentTarget.value);
-          }}
+          onChange={(event) => editDraft(event.currentTarget.value)}
           onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
           onDrop={drop}
         />
@@ -102,6 +185,78 @@ export function RfcStep({ rfc, onChange, readOnly = false, placeholder }: RfcSte
         <p className="rfc-step__error" role="alert">
           {dropProblem === 'too_large' ? guided.pasteRfc.dropTooLarge : guided.pasteRfc.dropNotText}
         </p>
+      )}
+      {showDraftActions && (
+        <div className="rfc-step__draft-tools">
+          <div className="rfc-step__actions">
+            <button
+              type="button"
+              className="rfc-step__action"
+              disabled
+              title={formatReason}
+              aria-describedby={formatReasonId}
+            >
+              {copy.formatWithModel}
+            </button>
+            <button type="button" className="rfc-step__action" disabled={readOnly} onClick={fillOrAppendTemplate}>
+              {draftEmpty ? copy.fillTemplate : copy.appendMissingSections}
+            </button>
+            <button
+              type="button"
+              className="rfc-step__action"
+              aria-expanded={templateOpen}
+              aria-controls={templateOpen ? templateId : undefined}
+              onClick={() => setTemplateOpen((open) => !open)}
+            >
+              {copy.viewTemplate}
+            </button>
+            <button
+              type="button"
+              className="rfc-step__action"
+              onClick={() => { void copyToClipboard('prompt', buildFormatPrompt({ draft: rfc.markdown, locale, hints })); }}
+            >
+              {copy.copyFormattingPrompt}
+            </button>
+            <button
+              type="button"
+              className="rfc-step__action"
+              disabled={readOnly || !onCarryDraft}
+              onClick={() => onCarryDraft?.(rfc.markdown)}
+            >
+              {copy.carryDraftIntoChat}
+            </button>
+          </div>
+          <span id={formatReasonId} className="sr-only">{formatReason}</span>
+          {actionNote && <p className="rfc-step__note" role="status">{actionNote}</p>}
+          {templateOpen && (
+            <div id={templateId} className="rfc-step__template" data-term-skip="true">
+              <pre className="rfc-step__template-text" tabIndex={0}>{RFC_TEMPLATE[locale]}</pre>
+              <button
+                type="button"
+                className="rfc-step__action"
+                onClick={() => { void copyToClipboard('template', RFC_TEMPLATE[locale]); }}
+              >
+                {copy.copyTemplate}
+              </button>
+              {clipboardFallback?.target === 'template' && (
+                <p className="rfc-step__note" role="status">{copy.clipboardUnavailable}</p>
+              )}
+            </div>
+          )}
+          {clipboardFallback?.target === 'prompt' && (
+            <div className="rfc-step__fallback" data-term-skip="true">
+              <p className="rfc-step__note" role="status">{copy.clipboardUnavailable}</p>
+              <textarea
+                className="rfc-step__fallback-text"
+                readOnly
+                rows={8}
+                value={clipboardFallback.text}
+                aria-label={copy.clipboardUnavailable}
+                onFocus={(event) => event.currentTarget.select()}
+              />
+            </div>
+          )}
+        </div>
       )}
       <div className="grid gap-2 empty:hidden" aria-live="polite">
         {rfc.checking && <p className="rfc-step__note">{copy.checkingRfc}</p>}
@@ -116,7 +271,7 @@ export function RfcStep({ rfc, onChange, readOnly = false, placeholder }: RfcSte
                 {readiness.safe_for_overnight ? copy.safeForOvernight : copy.unsafeForOvernight}
               </Badge>
             </div>
-            <RfcWarnings readiness={readiness} />
+            <RfcWarnings readiness={readiness} locale={locale} />
           </>
         )}
       </div>
@@ -124,8 +279,8 @@ export function RfcStep({ rfc, onChange, readOnly = false, placeholder }: RfcSte
   );
 }
 
-function RfcWarnings({ readiness }: { readiness: RfcReadinessResult }) {
-  const { locale, messages: { wizard } } = useI18n();
+function RfcWarnings({ readiness, locale }: { readiness: RfcReadinessResult; locale: Locale }) {
+  const { wizard } = MESSAGES[locale];
   const warnings = readiness.warnings.map((warning) => translateRfcWarning(warning, wizard.warnings));
   if (readiness.missing_sections.length > 0) {
     const sections = readiness.missing_sections.map((section) => translateRfcSection(section, locale, wizard));

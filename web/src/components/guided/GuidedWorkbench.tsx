@@ -17,6 +17,7 @@ import type { RunAction, RunSyncStatus } from '../../state/runStore';
 import type { LiveRunSnapshot, RunLimits, RunListItem } from '../../types/graph';
 import { formatRoute, type Route } from '../../lib/hashRoute';
 import type { LabLineupHandoff } from '../lab/labLineup';
+import { carryRfcDraft, useRfcCheckHints } from '../inspector/launchWizard';
 import { ExportCaseModal } from '../transfer/ExportCaseModal';
 import { cn } from '../../lib/utils';
 import { CanvasWorkspace } from '../CanvasWorkspace';
@@ -546,6 +547,8 @@ export function GuidedLiveCanvas({
 }
 
 export interface GuidedWorkbenchProps {
+  /** The app keeps the workbench mounted while the Lab is open. */
+  active?: boolean;
   route?: Exclude<Route, { view: 'settings' }> | null;
   onRouteChange?: (next: Exclude<Route, { view: 'none' | 'settings' }>, opts: { replace: boolean }) => void;
   labLineup?: (LabLineupHandoff & { token: number }) | null;
@@ -586,7 +589,7 @@ export interface GuidedWorkbenchProps {
 }
 
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
-export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, onFollowRun, onResetSession,
+export function useGuidedWorkbenchView({ active = true, locale, client, apiMode, liveSnapshot, onFollowRun, onResetSession,
   onOpenBudget, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
   onToast, route, onRouteChange, labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
   onOpenProviders, onOpenExpressionStyle, resetActionRef, lineupDraftRef, followedRunRef, onPaletteTargetsChange }: GuidedWorkbenchProps) {
@@ -628,6 +631,10 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
   const [projectLimits, setProjectLimits] = useState<RunLimits | null>(null);
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
   const [workspaceGeneration, setWorkspaceGeneration] = useState(0);
+  const [blueprintPanel, setBlueprintPanel] = useState<HTMLDivElement | null>(null);
+  const [carriedDraft, setCarriedDraft] = useState<ReturnType<typeof carryRfcDraft>>();
+  const mode = apiMode === undefined ? client.mode : apiMode;
+  const hints = useRfcCheckHints(client, workspacePath, active && mode !== null && mode !== 'demo' ? blueprintPanel : null);
   const [sessionAttempt, setSessionAttempt] = useState(0);
   // The shared client starts in demo mode until App's health check finishes.
   // Recreate the session adapter when that mode changes so an early failed read is retried.
@@ -638,6 +645,10 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
   }), [client, apiMode, sessionAttempt]);
   const guidedSession = useGuidedSession(sessionApi);
   const { session, save: rawSaveSession, flush: flushSession } = guidedSession;
+  const appliedCarryToken = session?.brainstorm.guided_carried_draft_token;
+  useEffect(() => {
+    if (carriedDraft && carriedDraft.token === appliedCarryToken) setCarriedDraft(undefined);
+  }, [appliedCarryToken, carriedDraft]);
   const restoredSession = useRef(false);
   const stopInFlight = useRef(false);
   const resetInFlight = useRef(false);
@@ -1183,6 +1194,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
       if (workspacePath && typeof window !== 'undefined') {
         try { clearBrainstorm(window.localStorage, workspacePath); } catch { /* Storage may be unavailable. */ }
       }
+      setCarriedDraft(undefined);
       setRunId(null);
       setViewedRunId(null);
       setLineup(null);
@@ -1343,6 +1355,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                 entryChecked.current = false;
                 setWorkspacePath(info.path);
                 setWorkspaceGeneration((generation) => generation + 1);
+                setCarriedDraft(undefined);
                 setLineup(null);
                 setRunId(null);
                 setViewedRunId(null);
@@ -1371,7 +1384,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
         ) : null}
 
         {shownStep === 'brainstorm' && lineup && (
-          <div className="guided-workbench__panel guided-workbench__panel--wide">
+          <div ref={setBlueprintPanel} className="guided-workbench__panel guided-workbench__panel--wide">
             <GuidedBrainstormStep
               locale={locale}
               suppressPrimary={primaryTarget !== 'brainstorm'}
@@ -1379,6 +1392,9 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
               api={brainstormApi}
               services={client}
               guidedSession={guidedSession}
+              hints={hints}
+              carriedDraft={carriedDraft}
+              onCarryDraft={(text) => setCarriedDraft(carryRfcDraft(text))}
               onBusyChange={setChildBusy}
               allowReplanLaunch
               labLineup={labLineup}
