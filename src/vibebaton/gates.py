@@ -140,7 +140,7 @@ async def _drain_gate_stream(
     return b"".join(chunks)
 
 
-async def run_gate_command(command: str, workdir: Path, timeout_sec: int = 600) -> GateCommandResult:
+async def run_gate_command(command: str, workdir: Path, timeout_sec: int = 1800) -> GateCommandResult:
     """Execute a single shell verification command inside a worktree."""
     start = time.monotonic()
     env = os.environ.copy()
@@ -208,7 +208,7 @@ async def run_gate_command(command: str, workdir: Path, timeout_sec: int = 600) 
     )
 
 
-async def run_gate_suite(commands: list[str], workdir: Path, timeout_sec: int = 600) -> GateSuiteResult:
+async def run_gate_suite(commands: list[str], workdir: Path, timeout_sec: int = 1800) -> GateSuiteResult:
     """Run a sequence of deterministic verification commands, stopping on the first failure."""
     results: list[GateCommandResult] = []
     for cmd in commands:
