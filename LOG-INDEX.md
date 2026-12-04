@@ -132,3 +132,11 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261202-101900-wave2-selfhost-general-fixes | 2026-12-02 | 原生自举并发修复第 63–81 项一般缺陷并通过全量 2,826 项门禁（累计追加至 `REPAIR_REPORT.md`） | [LOG.md](LOG.md#20261202-101900-wave2-selfhost-general-fixes) | 已自测，待用户验收
 20261203-studio-icon-cache-bust | 2026-12-03 | 应用窗口与任务栏旧图标：图标地址加版本号、标题栏 theme-color 改为石墨底色 | [LOG.md](LOG.md#20261203-studio-icon-cache-bust) | 见本条提交
 20261203-wave2-p8-closeout-and-gemini-rfc | 2026-12-03 | 收口提交阶段二一般缺陷修复（第 63–81 项）并归档 Phase 8 RFC 副本（保留 `.baton/00_RFC.md` 不变）；起草 `docs/Gemini_RFC.md`（粘贴补救与专家两轮并行交叉复核，未开工） | [LOG.md](LOG.md#20261203-wave2-p8-closeout-and-gemini-rfc) | 已本地提交收口；`Gemini_RFC.md` 草稿未提交、未开工
+20261203-091326-codex-rfc-draft | 2026-12-03 | 起草 Codex 候选 RFC，列明草稿整理、专家交叉复核的四期交付与 18 条验收标准 | [LOG.md](LOG.md#20261203-091326-codex-rfc-draft) | 草稿已自检、待审阅，未开工
+20261203-093553-claude-rfc-draft | 2026-12-03 | 起草 Claude 候选 RFC：四个草稿整理入口、一轮并行交叉复核（弹窗确认、不走备用型号）、四期 16 条验收 | [LOG.md](LOG.md#20261203-093553-claude-rfc-draft) | 草稿已自检、待审阅，未开工，无提交
+20261203-094700-merged-rfc-final | 2026-12-03 | 综合 Gemini、Codex、Claude 三稿输出最终合并定稿 `docs/Merged_RFC.md`（四期 18 条验收，未覆盖 `.baton/00_RFC.md`） | [LOG.md](LOG.md#20261203-094700-merged-rfc-final) | 合并定稿已自检，待授权换代与开工
+20261203-095804-merged-rfc-three-fixes | 2026-12-03 | 修正合并版 RFC 的分期与验收对应、占位符规则矛盾、第 2 与第 5 条验收冲突 | [LOG.md](LOG.md#20261203-095804-merged-rfc-three-fixes) | 已自检，待审阅，无提交
+20261203-095955-merged-rfc-definitions | 2026-12-03 | 补全合并版 RFC 六处定义不清项（命令探测复用现有扫描、预览位置、默认型号、HTTP 复核输入、fallback 说法、符号链接用例） | [LOG.md](LOG.md#20261203-095955-merged-rfc-definitions) | 已自检，待审阅，无提交
+20261203-100657-merged-rfc-review | 2026-12-03 | 合并 RFC 修订四处问题，新增两条验收并核对四期与收尾的 20 条映射 | [LOG.md](LOG.md#20261203-100657-merged-rfc-review) | 文档已自检、待审阅，未开工
+20261203-174600-replan-decision-closeout | 2026-12-03 | 收口提交工作树存量改动（返工直接修改原 RFC、人工决策抽屉展示卡点进展与审校建议）并通过回归门禁 | [LOG.md](LOG.md#20261203-174600-replan-decision-closeout) | 已本地提交收口
+20261203-174700-rfc-studio-workbench-p9 | 2026-12-03 | 用户授权新 RFC 立项：Studio Workbench Phase 9（粘贴草稿整理与专家交叉复核）写入 `.baton/00_RFC.md`，更新 `AGENTS.md` 与 `.bootstrap-runner`，启动 VibeBaton 多模型自举工作流 | [LOG.md](LOG.md#20261203-174700-rfc-studio-workbench-p9) | 已立项并启动多模型自举施工

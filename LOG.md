@@ -2140,3 +2140,76 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 工作树门禁：`tsc --noEmit` 零错误；Vitest `107` 文件 / `1,393` 项全绿；`vite build --configLoader runner` 通过；Python 阶段二、Phase 8、RFC 检查器、全栈与桌面应用共 `167` 项定向核验通过（跳过 2 项）。
   - 草稿自检：`rfc_checker.check_rfc_readiness` 评分 `100/100`（`safe_for_overnight: true`、缺失章节 `[]`、警告 `[]`），提取 4 条验证命令与 18 条验收标准。
   - 回退标签 `pre-wave2-p8-closeout-20261203` 指向 `9e4698b`，本地提交至 `main` 并快进同步本地 `dev`，未推送远端；`docs/Gemini_RFC.md` 保留在本地待用户审阅确认，未开工。
+
+<a id="20261203-091326-codex-rfc-draft"></a>
+### [20261203-091326-codex-rfc-draft] 粘贴草稿整理与专家交叉复核候选 RFC
+
+- 2026-12-03 09:13 PST，在本地 `main` 的 `4bf3701` 上按用户授权交付 [Codex 候选 RFC](docs/Codex_RFC.md)。授权范围为起草文档。
+- 四期分别交付自助整理、模型整理与 Markdown 下载、专家独立互审、启动前弹窗与结果抽屉。保留完整模板与原稿，以实际应答型号排除自审，调用数按阵容计算。视觉约定参照 Damir Sokolovsky 的 Unslop（CC BY 4.0）及 Studio Phase 4。
+- 文档自检通过。项目解析器识别五个标准章节、18 条连续编号的验收条件、4 条后续验证命令，就绪分 100/100、零警告。已核对分期引用和 11 处仓库内链接。草稿 SHA-256 为 `02a9e29556c2b58be275aec0670de560e1ea3d0e63f497a81fd113d7fc1e7816`。
+- 正式 RFC 与 Gemini 原稿的写前写后哈希均一致。状态为草稿已自检、待用户审阅，功能未开工。产品测试、模型调用与界面走查留待立项后执行。本轮无 Git 提交。撤回本草案仅涉及新增文档，后续决定按本记录 ID 续记。
+
+<a id="20261203-093553-claude-rfc-draft"></a>
+### [20261203-093553-claude-rfc-draft] 粘贴草稿整理与专家交叉复核候选 RFC（Claude 稿）
+
+- 2026-12-03，在本地 `main` 的 `4bf3701` 上按用户要求新增 [Claude 候选 RFC](docs/Claude_RFC.md)。用户先要求对照 Gemini、Codex 两稿评估其原始方案，随后明确“不要合并版，单独写一份”。本轮只新增文档，未改代码、未动 `.baton/00_RFC.md` 和另外两稿。
+- 与用户原始方案的主要分歧：不采用“串行接力、每个模型验证三遍”，改为初审后一轮并行互审（三型号 7 次调用、两型号 6 次，串行三遍至少 10 次）。理由是三型号时一轮互审已全覆盖，第三遍回到作者自审；串行使后审者趋同且耗时约三倍。
+- 与另外两稿的取舍：按用户要求保留弹窗确认（抓取 Unslop 原文 `skills/unslop/SKILL.md` 核对，其中没有关于弹窗或嵌套卡片的规则，Gemini 稿的“行内确认优于弹窗”不是 Unslop 规则）；开启复核的运行不走备用型号以避免自审（`CLIResult` 不带实际应答型号，追踪它需改引擎，放弃 Codex 的重新分组方案）；不做仓库清单命令探测；默认整理型号固定为标准、经济、旗舰；`safe_for_overnight` 收紧为验收命令块内须有命令；界面开关排在引擎对比记录和用户确认之后。
+- 验证：`check_rfc_readiness` 得分 100/100、`safe_for_overnight: true`、零警告、缺失章节为空；`extract_verification_commands` 取到 4 条命令；16 条验收编号连续；文内仓库链接指向的文件均存在。未运行产品测试（无代码改动）。状态为草稿待审阅、未开工，本轮无 Git 提交。
+
+
+<a id="20261203-094700-merged-rfc-final"></a>
+### [20261203-094700-merged-rfc-final] 综合三稿输出最终合并版 RFC（`docs/Merged_RFC.md`）
+
+- **目的**：经用户审阅三稿整合说明后，将 [Gemini 稿](docs/Gemini_RFC.md)、[Codex 稿](docs/Codex_RFC.md) 与 [Claude 稿](docs/Claude_RFC.md) 定稿合并为 [最终合并版 RFC](docs/Merged_RFC.md)；保持 `.baton/00_RFC.md` 与三份原稿不动，未开工。
+- **关键折中与定稿结论**：
+  - **就绪判定收紧（采纳 Codex + Claude）**：`rfc_checker.py` 与前端 `offlineRfc.ts` 同步要求验收章节代码块至少含 1 条非槽位可执行命令，并拦截未填槽位标记。
+  - **模型整理预览与文件下载（采纳 Codex + Claude）**：预算感知默认选型（`eco` 档优先经济款，其余优先标准款），工作区只读探测的候选命令仅标来源置于命令块外参考，结果先入右侧预览区并提供「采用」「恢复原稿」「下载 .md」。
+  - **交叉复核确认弹窗与禁替补防自审（采纳用户原要求 + Claude + Codex）**：使用现有 `Modal.tsx` 在拨动开关时展示精确调用变化（`4 -> 6` 或 `4 -> 7`）与阵容限额，确认后生效、改阵容自动重置；复核运行禁用跨型号 `fallback` 以免修改 `CLIResult` 即可杜绝串号自审；区分 Unslop 九遍规则与 Studio Phase 4 布局约定。
+- **验证**：`check_rfc_readiness` 评分 `100/100`、`safe_for_overnight: true`、零警告、缺失章节为空，且即使启用新槽位拦截规则后本文件仍无警告；提取 4 条验证命令与 18 条验收标准。未提交 Git，待用户授权替换 `.baton/00_RFC.md` 与启动施工。
+
+<a id="20261203-095804-merged-rfc-three-fixes"></a>
+### [20261203-095804-merged-rfc-three-fixes] 合并版 RFC 三处必改修正
+
+- 2026-12-03，按用户指示只修 [合并版 RFC](docs/Merged_RFC.md) 审阅中列为“必须改”的三处，其余定义不清项未动，留待用户决定。
+- 分期表与验收条目重新对应：M1 为 1–5，M2 为 6–8，M3 为 9–13，M4 为 14–15，新增“收尾”一行承接全局的 16–18（原表把第 9 条划给 M2、第 14 条划给无界面的 M3）。
+- 占位符规则统一为 M1 的写法：只有围栏代码块之外的待填槽位令草稿未就绪。原 Constraints 写“内外均不含”，会使含模板样张的文档（包括本 RFC 自身）被判不可施工。
+- 第 2 条与第 5 条验收的冲突，按“模板入口随整理动作栏显示与隐藏”处理（空稿或未就绪时可查看完整模板，已就绪时不显示）；这是 Claude 选的较简单一侧，用户可改为常驻。Goals 中“随时查看”同步改写。
+- 验证：`check_rfc_readiness` 仍为 100/100、`safe_for_overnight: true`、零警告。仅改文档，无代码改动，无 Git 提交。
+
+<a id="20261203-095955-merged-rfc-definitions"></a>
+### [20261203-095955-merged-rfc-definitions] 合并版 RFC 定义不清项补全
+
+- 2026-12-03，按用户指示补全 [合并版 RFC](docs/Merged_RFC.md) 中六处定义不清的内容。仅改文档，无代码改动，无 Git 提交。
+- 候选命令探测：改为复用 `brainstorm.py` 已有的 `_detected_commands`（只读 `package.json` 与 `pyproject.toml`），写明提取规则与 20 条上限，删去 `Cargo.toml`、`go.mod`、`Makefile`、`.baton/baton.toml`。原因：仓库里已有同用途扫描，另写一套会出现两处规则不一致，且原稿未给出新清单的提取规则。接口定为 `GET /api/rfc/check-hints` 并归入 M1（原稿列在 M2 且写“或随检查返回”），接口不可用时提示词不含候选一节。
+- 符号链接验收：无权创建符号链接的系统上跳过该用例并注明（Windows 非开发者模式常见）。
+- 预览位置：原稿的“右侧预览区/左栏编辑器”改为动作栏正下方、与粘贴框同栏，不新增分栏。原因：粘贴框现为单栏，原稿未定义两栏布局及 375 px 排法。
+- 默认整理型号：写明 `budget_profile` 三个取值各自的档位顺序，同档取下拉框中排最前的一项，不引入 Arena 排名。`max_quality` 不默认旗舰档是 Claude 的取舍。
+- HTTP 复核型号：输入限定为 RFC 全文与首轮报告，不附带仓库文件，替换原稿未定义的“有界只读材料”。
+- 备用型号：统一为“每次派发的 fallback 列表置空（含同型号其他渠道）”，消除“禁用备用型号”与“禁用跨型号 fallback”两种说法。
+- 未动：M4 开工前是否需用户确认、对比记录使用真实模型的授权方式、Goals 中串行接力自审的表述、文末空的 Roadmap 小节。
+- 验证：`check_rfc_readiness` 100/100、`safe_for_overnight: true`、零警告，4 条验收命令；已检索确认旧表述无残留。
+
+<a id="20261203-100657-merged-rfc-review"></a>
+### [20261203-100657-merged-rfc-review] 合并 RFC 四处修订与两条补充验收
+
+- 2026-12-03 10:06 PST，在本地 `main` 的 `4bf3701` 上按用户授权修订 [合并 RFC](docs/Merged_RFC.md)。授权范围仅为文档与分期核对。
+- 明确有效复核进入同一次综合、初审与复核 CLI 强制只读、服务端按用户确认的阵容与次数发车、两轮报告分目录保存。验收覆盖同次数换型号及 `cross_1` 席位与复核序号重合。
+- 新增第 9 条（采用就绪稿后下载与恢复）和第 14 条（HTTP 可引用的正文证据以及仅有路径时的处理），相应更新 M4 抽屉展示与走查。M1 对应 1–5，M2 对应 6–9，M3 对应 10–15，M4 对应 16–17，收尾对应 18–20。
+- 项目解析器核验五个标准章节、20 条连续验收、4 条未来施工验证命令，就绪分 100/100、零警告。分期无遗漏或重复，三处单条交叉引用与八处本地链接已核对。核对脚本首次按 LF 匹配 CRLF 表格时未识别分期，改按文本换行读取后复核通过，保留了文档原有 CRLF。
+- 合并稿 SHA-256 由 `b66e4ea97eb69b3bc3d072a6e1518cdd4a86d58ae8d095cd1378c46f31c1f0d7` 变为 `fb4cc2ec71730b4a7e13799a902e29ba02fce0e18fba92c9f0efc1ceb6c00848`。正式 RFC 与三份原稿的前后哈希一致。文档已自检、待审阅，功能未开工，无提交。后续换代与施工另行授权。
+
+
+<a id="20261203-174600-replan-decision-closeout"></a>
+### [20261203-174600-replan-decision-closeout] 收口提交工作树存量改动（返工直接编辑原 RFC 与决策抽屉卡点摘要）
+
+- **目的**：在启动 Studio Workbench Phase 9 自举施工前，按用户授权先收口主工作树中已完成的存量改动，消除后续 worktree 合并文件交集。
+- **改动文件**：`src/vibebaton/{brainstorm.py,engine.py,git_ops.py,web_server.py}`、`tests/{test_brainstorm_hardening.py,test_core.py,test_engine_notifications.py,test_guided_session_api.py}`、`web/src/components/guided/{ContextDrawer.tsx,GuidedBrainstormStep.tsx,GuidedBrainstormStep.test.ts,GuidedDecisionModal.tsx,GuidedDecisionModal.css,GuidedDecisionModal.test.ts,GuidedWorkbench.tsx}`、`web/src/i18n/messages.ts`。
+- **验证与提交**：`tsc --noEmit` 零错误；Vitest 6 套修改关联测试共 154 项全绿；`vite build --configLoader runner` 通过；Python 5 套修改关联测试共 90 项全绿。回退标签 `pre-replan-decision-closeout-20261203` 指向 `4bf3701`，提交至本地 `main`。
+
+
+<a id="20261203-174700-rfc-studio-workbench-p9"></a>
+### [20261203-174700-rfc-studio-workbench-p9] 新 RFC 立项并启动多模型自举施工：Studio Workbench Phase 9（粘贴草稿整理与专家交叉复核）
+
+- **目的**：经用户确认授权，将三处修订后的 [最终合并版 RFC](docs/Merged_RFC.md) 正式换代写入 `.baton/00_RFC.md`（Phase 8 已于 `4bf3701` 归档至 `docs/RFC_STUDIO_WORKBENCH_P8.md`），保留 `docs/{Gemini,Codex,Claude,Merged}_RFC.md` 备查，同步更新 `AGENTS.md` 索引并刷新 `.bootstrap-runner`，随后通过 VibeBaton MCP `baton_start` 调度本机多模型阵容（Claude Fable/Opus + Codex Astra/Sol + DeepSeek V4.1 Flash）执行自举施工。
+- **立项前自检**：`.baton/00_RFC.md` 经 `check_rfc_readiness` 核验评分 `100/100`、`safe_for_overnight: true`、零警告、提取 4 条验证命令与 20 条连续验收标准，文内全部相对链接在 `.baton/` 目录下解析有效；四个受保护本地路径（`.baton/baton.toml`、`.baton/guided/`、`HANDOFF_PHASE2.md`、`docs/budget_lineup_plan.md`）保持原状。回退标签 `pre-rfc-p9-20261203` 记录换代前 `main`。
