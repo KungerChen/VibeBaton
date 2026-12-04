@@ -2244,3 +2244,21 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - Vitest `liveEvents.test.ts`、`i18n.test.ts`、`GuidedWorkbench.test.ts`、`tokensContract.test.ts` 共 4 文件 135 项通过；`vite build --configLoader runner` 通过。
   - `tsc --noEmit` 在本次修改文件零错误（工作区另存在他处未提交 `GuidedSignOffPanel.tsx` 重复实现报错，未触碰）。
 - **提交**：仅将本次修复、测试与日志提交至本地 `main`；未触碰正在自举运行的 `dev` 分支及工作树其余未提交改动。
+
+<a id="20261204-081900-failed-run-retry-decision"></a>
+### [20261204-081900-failed-run-retry-decision] M3 失败根因、运行失败弹出决策并可在 Studio 内重试，续跑自举运行
+
+- **目的**：自举运行 `run-20261203-174817-b2b3ff` 在 M3 以 FAILED 结束；用户要求修复后继续跑，并修复“运行失败未弹窗”和“运行失败无法在 VibeBaton 中直接决策”两个问题。
+- **M3 失败根因**：M3-T5（M3 收尾：全量 Python 回归与 LOG）的门禁是 `python -m unittest discover -s tests`，三次尝试都以 exit=124 在 600 秒处超时，并不是断言失败。门禁上限已由 `b598370` 提到 1800 秒，但当时在跑的守护进程加载的是旧代码。实测 M3 分支全量 1524 项耗时 1043 秒（与其他测试并行时），超过 600 秒、低于 1800 秒；另有 2 项 `test_web_fullstack` 报错，原因是临时副本没挂 `web/node_modules`，引擎建任务 worktree 时会挂共享依赖，不受影响。
+- **未弹窗与无法决策的根因**：FAILED 是终态，施工台只显示红色横幅，唯一操作是“停止并重新规划”，没有像 WAITING_HUMAN 那样占据抽屉的决策面板，也没有重试路径。此外这次运行由 MCP 发起，不是引导会话的当前运行，Studio 把它当“查看其他运行”，连横幅都不显示。
+- **修改**：
+  - `src/vibebaton/db.py`：新增 `StateStore.retry_failed_run`，仅接受 FAILED、无执行锁/停止请求、无冲突运行；把 FAILED 任务与里程碑重置为 PENDING，清零 `self_heal_count`、`review_reject_count`（保留 `attempts` 与升级角色），运行置 PAUSED、清 `finished_at`，写 `failure_retried` 事件。
+  - `src/vibebaton/web_server.py`：新增 `POST /api/runs/{id}/retry`（纳入启动锁），非 FAILED 返回 409 `RUN_NOT_FAILED`；重置后走现有 `resume_run` 与分离守护进程派生，派生失败时运行留在 PAUSED，可再续跑。
+  - 前端：`client.retryRun`、`runStore` 新动作 `retry`；`ContextDrawer.tsx` 新增 `FailedRunDecisionPanel`（重试失败任务 / 停止并重新规划 / 稍后处理），运行失败时自动占据抽屉；`GuidedFailedBanner` 增加重试按钮；会话自己的运行或仓库最新一次运行（如 MCP 发起）都会弹出决策，更早的历史运行只查看；“停止并重新规划”依赖引导会话，只对会话运行提供；失败详情只列 FAILED 任务的错误，不再混入已通过任务的历史报错；中英文案补齐。
+- **决策**：重试不复用 `human_decision` 批准事件，因为该事件会把“业主已批准、不得返回 PLAN_AMENDMENT”的强指令注入后续提示词，与“重试”语义不符；重试也不带备注，避免给出不会传到模型的输入框。没有把“任务耗尽自愈后转 WAITING_HUMAN”作为方案，那会改变整套失败语义和大量既有测试。
+- **验证**：
+  - Python：`test_web_server`（新增重试成功 / 非 FAILED 拒绝 / 派生失败留 PAUSED）、`test_engine_lean_flow`（新增“里程碑失败 → 重试 → 到达待终审，已通过的构建不重跑”）、`test_core`、`test_stdlib_only`、`test_engine_lineage` 共 136 项通过。
+  - Vitest 全量 107 个文件 1409 项通过；`tsc --noEmit` 除 `GuidedSignOffPanel.tsx` 重复实现（工作区他处未提交改动，未触碰）外零错误；在不含他处改动的干净 worktree 上，`3ebb202` 的相关 3 个测试文件 86 项通过，类型错误仅剩 HEAD 原本就有的 `restoreWorkspaceStash` 引用（来自先前提交，对应客户端与面板改动未提交）。`vite build --configLoader runner` 通过。
+  - 实机：重启 7860（`--no-open`，加载新代码）后，在内置浏览器打开该运行，失败横幅与决策面板自动出现、详情只剩门禁超时；点击“重试失败任务”后运行转 RUNNING，事件依次为 `failure_retried`、`run_resumed`、`daemon_spawned`（PID 37448），M3-T5 第 4 次尝试已调用 `codex_sub:gpt-6.2-sol@max`，守护进程加载 1800 秒门禁上限。
+  - 未验证：M3-T5 及后续 M4、M5 是否通过，取决于正在进行的续跑。
+- **提交**：`3ebb202`（重试接口与失败决策）、`a06619a`（最新运行也弹决策、详情只列失败任务）；主工作树中他处未提交改动（暂存恢复等）保持原样，只把本次改动写入暂存区提交。未推送。
