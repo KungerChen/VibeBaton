@@ -396,6 +396,53 @@ class TestGitWorktreeAndWhitelist(unittest.TestCase):
             self.assertEqual(subprocess.check_output(["git", "show", ":draft.txt"], cwd=repo), staged_draft)
             self.assertEqual((repo / "draft.txt").read_text(encoding="utf-8"), "newer working version\n")
 
+    def test_whitelist_allows_files_inside_newly_created_untracked_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "skeleton"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, capture_output=True)
+            (repo / ".gitignore").write_text(".baton/\n", encoding="utf-8")
+            subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(
+                ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "root"],
+                cwd=repo,
+                check=True,
+                capture_output=True,
+            )
+
+            for rel in (
+                "tools/build.ps1",
+                "src/00_Header.ps1",
+                "src/selftest/Core.Contracts.Tests.ps1",
+                "docs/ARCHITECTURE.md",
+            ):
+                target = repo / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("# skeleton\n", encoding="utf-8")
+
+            allowed = [
+                "tools/build.ps1",
+                "src/00_Header.ps1",
+                "src/selftest/Core.*.Tests.ps1",
+                "docs/ARCHITECTURE.md",
+                ".gitignore",
+            ]
+            wl = check_path_whitelist(repo, allowed, base_ref="main")
+            self.assertTrue(wl.ok, f"Unexpected violations: {wl.violations}")
+            self.assertEqual(wl.violations, [])
+
+            # An empty untracked nested Git repository is still detected and reverted.
+            nested = repo / "rogue_repo"
+            nested.mkdir()
+            subprocess.run(["git", "init", "-q", str(nested)], check=True, capture_output=True)
+            wl_nested = check_path_whitelist(repo, allowed, base_ref="main")
+            self.assertFalse(wl_nested.ok)
+            self.assertEqual(wl_nested.violations, ["rogue_repo"])
+            revert_disallowed_files(repo, wl_nested.violations, base_ref="main")
+            self.assertFalse(nested.exists())
+            self.assertTrue((repo / "docs" / "ARCHITECTURE.md").is_file())
+            self.assertTrue(check_path_whitelist(repo, allowed, base_ref="main").ok)
+
 
 if __name__ == "__main__":
     unittest.main()

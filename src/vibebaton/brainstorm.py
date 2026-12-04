@@ -709,10 +709,34 @@ def _has_required_headings(rfc_markdown: str) -> bool:
     return rfc_markdown.startswith("# ") and all(h.lower() in sections for h in REQUIRED_HEADINGS)
 
 
+def _has_any_heading(rfc_markdown: str) -> bool:
+    fence: str | None = None
+    for line in rfc_markdown.splitlines():
+        fence_match = _FENCE_LINE.match(line)
+        if fence is not None:
+            if fence_match and fence_match.group(1).startswith(fence) and not fence_match.group(2).strip():
+                fence = None
+            continue
+        if fence_match:
+            fence = fence_match.group(1)
+            continue
+        stripped = line.lstrip()
+        if stripped.startswith("#") and stripped.lstrip("#").strip():
+            return True
+    return False
+
+
 def _blueprint(rfc_markdown: str) -> BlueprintCard:
     readiness = check_rfc_readiness(rfc_markdown)
     sections = _section_lines(rfc_markdown)
-    goal_lines = next((lines for name, lines in sections.items() if name.startswith("goal")), [])
+    goal_lines = next(
+        (
+            lines
+            for name, lines in sections.items()
+            if re.sub(r"^\d+[.)\s-]+", "", name).startswith(("goal", "objective", "目标"))
+        ),
+        [],
+    )
     paragraphs: list[str] = []
     deliverables: list[str] = []
     current: list[str] = []
@@ -789,7 +813,7 @@ def _build_prompt(
     return "\n".join(parts) + "\n"
 
 
-def _split_live_response(text: str) -> tuple[str, str]:
+def _split_live_response(text: str, *, allow_custom_headings: bool = False) -> tuple[str, str]:
     """Return ``(reply, rfc_markdown)`` from a live response; ``ValueError`` when no usable RFC."""
     lines = text.replace("\r\n", "\n").split("\n")
     start = next((i for i, line in enumerate(lines) if _RFC_OPEN.match(line)), None)
@@ -810,7 +834,10 @@ def _split_live_response(text: str) -> tuple[str, str]:
     if end is None:
         raise ValueError("Live response rfc block is not closed.")
     rfc_markdown = "\n".join(lines[start + 1:end]).strip() + "\n"
-    if not _has_required_headings(rfc_markdown):
+    if allow_custom_headings:
+        if not _has_any_heading(rfc_markdown):
+            raise ValueError("Live RFC is missing the required headings.")
+    elif not _has_required_headings(rfc_markdown):
         raise ValueError("Live RFC is missing the required headings.")
     reply = "\n".join([*lines[:start], *lines[end + 1:]]).strip()
     return reply or "The blueprint below reflects our conversation so far.", rfc_markdown
@@ -1220,8 +1247,11 @@ def brainstorm_turn(
                     responding_model is not None and not isinstance(responding_model, str)
                 ):
                     raise ValueError("Live dispatcher returned an invalid provider, model or response.")
+                allow_custom_headings = revision is not None or (
+                    bool(latest_rfc_draft.strip()) and not _has_required_headings(latest_rfc_draft)
+                )
                 text, guide_block = _extract_guide_block(text)
-                reply, rfc_markdown = _split_live_response(text)
+                reply, rfc_markdown = _split_live_response(text, allow_custom_headings=allow_custom_headings)
                 guide = _parse_guide(guide_block)
                 blueprint = _blueprint(rfc_markdown)
                 resolved_guide = (

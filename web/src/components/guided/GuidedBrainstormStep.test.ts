@@ -1099,14 +1099,27 @@ describe('paste RFC fast lane', () => {
     await act(async () => lane.root.unmount());
   });
 
-  test('is not offered while a stopped run is being revised', async () => {
+  test('restores and edits the original RFC directly while revising a stopped run', async () => {
     const revising = blankSession();
     revising.active_run_id = 'run-1';
-    revising.brainstorm.latest_rfc_draft = '# Prior';
+    revising.brainstorm.latest_rfc_draft = RFC;
     revising.brainstorm.replan_contexts = { 'run-1': JSON.stringify({ run_summary: 'Failed', failed_tasks: [], last_errors: {} }) };
-    const lane = await mount(revising);
-    expect(lane.find('rfc-step__markdown')).toBeUndefined();
-    expect(lane.container.textContent).not.toContain(pasteCopy.title);
+    revising.workflow = { ...revising.workflow, mode: 'overnight', lineup: small.lineup };
+    const lane = await mount(revising, { allowReplanLaunch: true });
+    await lane.settle();
+    await lane.settle();
+    expect(reactProps(lane.byClass('rfc-step__markdown')).value).toBe(RFC);
+    expect(lane.container.textContent).toContain(pasteCopy.editTitle.split('RFC')[0]);
+    const edited = `${RFC}\n- Keep docs/ARCHITECTURE.md in allowed_paths.\n`;
+    await lane.type(edited);
+    await lane.settle();
+    await lane.settle();
+    expect(reactProps(lane.byClass('guided-launch-bar__launch')).disabled).toBe(false);
+    await lane.call('guided-launch-bar__launch', 'onClick');
+    await lane.call('guided-launch-bar__confirm-start', 'onClick');
+    await lane.settle();
+    expect(lane.api.startRun).toHaveBeenCalledOnce();
+    expect(lane.api.startRun).toHaveBeenCalledWith(expect.objectContaining({ rfc_markdown: edited }));
     await act(async () => lane.root.unmount());
   });
 });

@@ -384,7 +384,7 @@ export interface GuidedBrainstormStepProps {
 
 export type GuidedBrainstormServices = GuidedSessionApi & Pick<BatonApiClient,
   'getL0Models' | 'getModelCatalog' | 'getLineupProfiles' | 'saveLineupProfile' | 'deleteLineupProfile' | 'saveLastUsedLineup'
-  | 'checkRfc' | 'recommendBlueprint' | 'getRolesConfig'> & Partial<Pick<BatonApiClient, 'proposeBindings'>>;
+  | 'checkRfc' | 'recommendBlueprint' | 'getRolesConfig'> & Partial<Pick<BatonApiClient, 'proposeBindings' | 'getRunRfc'>>;
 
 function defaultServices(): GuidedBrainstormServices {
   defaultApi();
@@ -521,11 +521,13 @@ function turnFromSession(session: GuidedSession): BrainstormTurnResult | null {
   if (!draft.trim()) return null;
   const readiness = checkRfcReadiness(draft);
   const lastReply = [...session.brainstorm.messages].reverse().find((message) => message.role === 'assistant');
+  const titleLine = draft.split(/\r?\n/).find((line) => line.startsWith('# '));
+  const title = titleLine ? titleLine.slice(2).trim() : '';
   return {
     reply: lastReply?.content ?? '', rfc_markdown: draft,
-    blueprint: { title: '', summary: '', deliverables: [], touched_areas: [], verification_plan: [],
+    blueprint: { title, summary: '', deliverables: [], touched_areas: [], verification_plan: [],
       readiness_score: readiness.score, ready_to_launch: false },
-    provider_used: null, offline: !session.brainstorm.has_online_draft, error: null,
+    provider_used: null, offline: !session.brainstorm.has_online_draft && !session.active_run_id, error: null,
     guide: { question: '', options: [], checklist: session.brainstorm.checklist },
   };
 }
@@ -663,9 +665,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const labels = MESSAGES[locale].guided.brainstorm;
   const m3 = MESSAGES[locale].guided.m3;
   const paste = MESSAGES[locale].guided.pasteRfc;
-  const [beforeRfc, afterRfc] = paste.title.split('RFC');
   const zh = locale === 'zh';
   const session = guidedSession.session;
+  const revisingParent = hasReplanParent(session);
+  const [beforeRfc, afterRfc] = (revisingParent ? paste.editTitle : paste.title).split('RFC');
   const sessionReady = !!session && guidedSession.canSave !== false
     && (!projectPath || !session.workspace_path || sameWorkspace(projectPath, session.workspace_path));
   const rfcId = useId();
@@ -711,10 +714,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   /** Default on: next new blueprint starts from auto-assembled specialists; off reuses the last custom ones. */
   const [panelAutoTeam, setPanelAutoTeam] = useState<boolean>(true);
   const [lastCustomPanelists, setLastCustomPanelists] = useState<PanelSpecialist[] | null>(null);
-  // The fast lane: the RFC is pasted instead of drafted in the chat (not offered while revising a run).
+  // The fast lane: paste or directly edit the RFC markdown, including when revising a stopped run.
   const [entry, setEntry] = useState<'chat' | 'paste'>('chat');
-  const pasteOffered = !hasReplanParent(session);
-  const pasting = pasteOffered && entry === 'paste';
+  const pasting = entry === 'paste';
   const rfc = useRfcDraft(services, pasting);
   const [pasted, setPasted] = useState<{ text: string; recommendation: WorkflowRecommendation } | null>(null);
   const [recommendError, setRecommendError] = useState<string | null>(null);
@@ -793,8 +795,13 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     setRevisionPending(needsRevision && !!revisionPrior.current.trim());
     const pending = savedLaunch(session.workflow.guided_pending_launch);
     if (pending) setPendingLaunch(pending);
-    if (typeof draft.guided_pasted_rfc === 'string') rfc.edit(draft.guided_pasted_rfc);
-    if (draft.guided_entry === 'paste') setEntry('paste');
+    const savedPasted = typeof draft.guided_pasted_rfc === 'string' ? draft.guided_pasted_rfc : '';
+    const initialPasted = savedPasted.trim() ? savedPasted : (needsRevision ? revisionPrior.current : draft.latest_rfc_draft);
+    if (initialPasted) rfc.edit(initialPasted);
+    const restoreAsPaste = draft.guided_entry === 'paste'
+      || (needsRevision && !draft.has_online_draft && !matchingSnapshot && draft.messages.length === 0
+        && !revision?.requested_changes && !!initialPasted.trim());
+    if (restoreAsPaste) setEntry('paste');
     setLeanFlow(session.workflow.guided_lean_flow !== false);
     if (restored?.recommendation) {
       const previous = initialWorkflow(restored.recommendation, session, lineup);
@@ -812,15 +819,35 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
       const code = panelFailureCode(restored.recommendation);
       if (code) setPanelError(m3.recommendation.reasons[code as keyof typeof m3.recommendation.reasons]);
       initializedSelection.current = !needsRevision;
-    } else if (draft.guided_entry === 'paste' && Object.keys(session.workflow.lineup.roles).length) {
+    } else if (restoreAsPaste && Object.keys(session.workflow.lineup.roles).length) {
       // A pasted draft keeps its team and mode; its recommendation is fetched again and decides readiness.
       const stored = session.workflow.lineup;
-      setSelectedLineup(withWorkflowLineup(lineup, stored, false));
+      const inherited = allowReplanLaunch && hasReplanParent(session);
+      setSelectedLineup(withWorkflowLineup(lineup, stored, inherited));
       setMode(session.workflow.mode ?? 'overnight');
       setPreset(session.workflow.preset);
       initializedSelection.current = !needsRevision;
     }
   }, [session, sessionReady, projectPath, lineup, m3]);
+
+  // Recover the stopped parent run's RFC snapshot if an older session entered replan without a saved draft.
+  useEffect(() => {
+    if (!sessionReady || !session?.active_run_id || !hasReplanParent(session)) return undefined;
+    if (session.brainstorm.latest_rfc_draft.trim() || rfc.markdown.trim() || typeof services.getRunRfc !== 'function') return undefined;
+    let active = true;
+    const parentId = session.active_run_id;
+    void services.getRunRfc(parentId).then((res) => {
+      const recovered = res.rfc && !res.rfc.truncated ? res.rfc.text : '';
+      if (!active || !recovered.trim()) return;
+      revisionPrior.current = recovered;
+      setRevisionPending(true);
+      rfc.edit(recovered);
+      if (messages.length === 0) setEntry('paste');
+      guidedSession.save({ brainstorm: { latest_rfc_draft: recovered, guided_pasted_rfc: recovered } });
+      void guidedSession.flush().catch(() => {});
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [sessionReady, session?.active_run_id, session?.brainstorm.latest_rfc_draft, rfc.markdown, messages.length, services]);
 
   useEffect(() => {
     if (!typing) return undefined;
@@ -929,7 +956,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const refreshFor = refreshNeeded ? pastedRfc ?? chatRfc : null;
   const refreshSize = refreshFor && !pasting ? turn?.guide?.size ?? undefined : undefined;
   const launchable = (pasting
-    ? !!rfc.markdown.trim() && !!rfc.readiness && pastedCurrent
+    ? !!rfc.markdown.trim() && !!rfc.readiness && pastedCurrent && !replanLaunchBlocked
     : canLaunch(card) && !!recommendation && !typing && !revisionPending && !retryError && !replanLaunchBlocked)
     && selectedLineup.ready && !busy && sessionReady && flow !== null && !launchBlock
     && (!refreshFor || selectedLineup.customized === true)
@@ -1025,13 +1052,18 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
         guided_scenario: scenario,
         guided_input: inputRef.current?.value ?? '',
         guided_retry_error: selected.retryError,
-        ...(!selected.retryError ? { guided_draft_parent_run_id: session.active_run_id } : {}),
+        ...(!selected.retryError ? {
+          guided_draft_parent_run_id: session.active_run_id,
+          ...(session.active_run_id && selected.turn.rfc_markdown.trim()
+            ? { guided_pasted_rfc: selected.turn.rfc_markdown } : {}),
+        } : {}),
       } });
       void guidedSession.flush().catch(() => {});
     }
     if (!selected.retryError) {
       setRevisionPending(false);
       revisionPrior.current = '';
+      if (session?.active_run_id && selected.turn.rfc_markdown.trim()) rfc.edit(selected.turn.rfc_markdown);
       if (result.turn.recommendation) {
         setRecommendation(result.turn.recommendation);
         adoptRecommendation(result.turn.recommendation);
@@ -1087,7 +1119,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   function adoptPasted(text: string, next: WorkflowRecommendation, refreshAutomatic = false) {
     setPasted({ text, recommendation: next });
     adoptRecommendation(next, refreshAutomatic);
-    setSelectedLineup((current) => ({ ...current, ready: !!next.lineup }));
+    setSelectedLineup((current) => ({ ...current, ready: revisionLaunch || !!next.lineup }));
   }
 
   function editPasted(text: string) {
@@ -1097,10 +1129,31 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   }
 
   function changeEntry(next: 'chat' | 'paste') {
+    if (next === 'paste' && !rfc.markdown.trim()) {
+      const seed = turn?.rfc_markdown || revisionPrior.current || session?.brainstorm.latest_rfc_draft || '';
+      if (seed.trim()) {
+        rfc.edit(seed);
+        setEntry('paste');
+        closeConfirmation();
+        setRecommendError(null);
+        if (sessionReady) guidedSession.save({ brainstorm: { guided_entry: 'paste', guided_pasted_rfc: seed } });
+        return;
+      }
+    }
+    if (next === 'chat' && rfc.markdown.trim() && hasReplanParent(session)) {
+      revisionPrior.current = rfc.markdown;
+    }
     setEntry(next);
     closeConfirmation();
     setRecommendError(null);
-    if (sessionReady) guidedSession.save({ brainstorm: { guided_entry: next } });
+    if (sessionReady) {
+      guidedSession.save({
+        brainstorm: {
+          guided_entry: next,
+          ...(next === 'chat' && rfc.markdown.trim() && hasReplanParent(session) ? { latest_rfc_draft: rfc.markdown } : {}),
+        },
+      });
+    }
   }
 
   function changeLeanFlow(next: boolean) {
@@ -1294,7 +1347,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
           return ''; // Nothing was saved or sent; the reason shows next to the launch card.
         }
         // A pasted RFC becomes this run's blueprint draft, so a later revision or replan starts from it.
-        if (pasting && !pendingLaunch) guidedSession.save({ brainstorm: { latest_rfc_draft: request.rfc_markdown } });
+        if (pasting && !pendingLaunch) {
+          guidedSession.save({ brainstorm: { latest_rfc_draft: request.rfc_markdown, guided_pasted_rfc: request.rfc_markdown } });
+        }
         const runId = await startKeyedLaunch({ api: api ?? defaultApi(), session, persistence: guidedSession,
           pending: pendingLaunch, request, onPrepared: setPendingLaunch });
         // The lean switch is a choice for this run only.
@@ -1388,8 +1443,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
             </div>
             {!started ? (
               <div className="guided-brainstorm__opening">
-                <h3 className="guided-brainstorm__heading">{labels.openTitle}</h3>
-                <p className="guided-brainstorm__input-hint">{labels.openHint}</p>
+                <h3 className="guided-brainstorm__heading">{revisionPending ? m3.revision.title : labels.openTitle}</h3>
+                <p className="guided-brainstorm__input-hint">{revisionPending ? m3.failed.replanHint : labels.openHint}</p>
               </div>
             ) : null}
             {started ? (
@@ -1468,8 +1523,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
                 ref={inputRef}
                 className="guided-brainstorm__input"
                 value={input}
-                placeholder={labels.inputPlaceholder}
-                aria-label={started ? labels.inputPlaceholder : labels.openTitle}
+                placeholder={revisionPending && !started ? m3.revision.placeholder : labels.inputPlaceholder}
+                aria-label={started ? labels.inputPlaceholder : revisionPending ? m3.revision.title : labels.openTitle}
                 aria-describedby={hintId}
                 rows={started ? 2 : 3}
                 disabled={!!pendingLaunch || !sessionReady}
@@ -1486,7 +1541,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
               </button>
             </form>
             <p id={hintId} className="guided-brainstorm__input-hint">{labels.inputHint}</p>
-            {!started ? (
+            {!started && !revisionPending ? (
               <div className="guided-brainstorm__examples">
                 <p className="guided-brainstorm__label">{labels.examplesTitle}</p>
                 <div className="guided-brainstorm__scenarios">{featured.map(exampleButton)}</div>
@@ -1499,7 +1554,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
           </>
         ) : null}
         {/* The fast lane keeps this slot on the first screen and in the lane, so typing never loses focus. */}
-        {pasteOffered && (pasting || !started) ? (
+        {pasting || !started ? (
           <div className={pasting ? 'guided-brainstorm__paste' : 'guided-brainstorm__paste guided-brainstorm__paste--entry'}>
             <h3 className="guided-brainstorm__heading">{beforeRfc}<Term id="rfc">RFC</Term>{afterRfc}</h3>
             <RfcStep rfc={rfc} onChange={editPasted} readOnly={!!pendingLaunch || !sessionReady} placeholder={paste.hint} />
@@ -1509,10 +1564,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
                 onClick={() => changeEntry('chat')}>{paste.switchToChat}</button>
             ) : null}
           </div>
-        ) : pasteOffered ? (
+        ) : (
           <button type="button" className="guided-brainstorm__entry-switch" disabled={busy || !!pendingLaunch}
-            onClick={() => changeEntry('paste')}>{paste.switchToPaste}</button>
-        ) : null}
+            onClick={() => changeEntry('paste')}>{revisingParent ? paste.switchToEdit : paste.switchToPaste}</button>
+        )}
         {recommending ? <p className="guided-brainstorm__waiting" role="status">{paste.recommending}</p> : null}
         {recommendError ? (
           <div className="guided-brainstorm__failure" role="alert">
@@ -1526,7 +1581,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
         {hasReplanParent(session) && allowReplanLaunch ? (
           <p className="guided-brainstorm__hint" role="note">{m3.revision.inheritedWorkflow}</p>
         ) : null}
-        {canLaunch(card) && recommendation && !revisionPending && replanLaunchBlocked ? (
+        {(pasting ? !!rfc.markdown.trim() && !!pasted : canLaunch(card) && !!recommendation && !revisionPending) && replanLaunchBlocked ? (
           <p className="guided-brainstorm__hint" role="note">{zh
             ? '当前启动接口无法连接已停止的上一轮，修订蓝图已保留，暂不能安全启动。'
             : 'The start endpoint cannot attach the stopped run. The revised blueprint is saved until it can be started safely.'}</p>

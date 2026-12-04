@@ -13,6 +13,7 @@ import { formatReportedUsd, formatTokenCount, usageCoverage } from '../inspector
 import { NODE_HANDLES } from '../nodes/BatonNode';
 import { useTermRegistry } from '../term/TermHost';
 import { TermScope } from '../term/TermScope';
+import { cleanHumanPrompt } from './GuidedDecisionModal';
 import { closeAllOverlays } from '../../lib/overlay';
 import { Badge } from '../ui/badge';
 import { PanelTraceDetails, PanelTraceSection, type PanelTraceLoadState } from './PanelTraceSection';
@@ -286,7 +287,7 @@ export function RunOverviewPanel({
     ? telemetry.billing : null;
   const coverage = usageCoverage(billing, locale);
   const attention = telemetry?.attention;
-  const attentionDetail = attention ? attention.message.trim() || messages.attention.fallbackDetails[attention.category] : '';
+  const attentionDetail = attention ? cleanHumanPrompt(attention.message.trim()) || messages.attention.fallbackDetails[attention.category] : '';
   const limitRows = limitUsageRows(telemetry?.limit_state, locale);
   const limitPause = status === 'PAUSED' ? telemetry?.limit_state?.limit_pause ?? null : null;
   const limitNotice = limitPause ? limitPauseNotice(limitPause, locale) ?? limitPause.message : null;
@@ -508,7 +509,7 @@ export function RunDecisionPanel({ runId, question, milestoneId, locale, busy, d
       </header>
       <div className="context-drawer__upper">
         {milestoneId ? <p>{copy.runDecisionMilestone(milestoneId)}</p> : null}
-        {question ? <p className="run-decision__question"><TermScope text={question} locale={locale} /></p> : null}
+        {question ? <p className="run-decision__question"><TermScope text={cleanHumanPrompt(question)} locale={locale} /></p> : null}
         <p className="context-drawer__hint">{copy.runDecisionHint}</p>
         <label className="context-drawer__label" htmlFor={noteId}>{messages.inspector.decisionNote}</label>
         <textarea id={noteId} className="run-decision__note" rows={3} value={note} disabled={blocked}

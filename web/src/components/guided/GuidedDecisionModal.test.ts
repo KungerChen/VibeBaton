@@ -11,11 +11,13 @@ import { Textarea } from '../ui/input';
 import { Modal } from '../ui/Modal';
 import {
   buildResolvePayload,
+  cleanHumanPrompt,
   GuidedDecisionModal,
   optionsFromEvent,
   type GuidedDecisionModalProps,
   type GuidedDecisionOption,
 } from './GuidedDecisionModal';
+import { waitingDecision } from './GuidedWorkbench';
 
 vi.mock('../ui/Modal', () => ({ Modal: vi.fn(() => null) }));
 
@@ -267,5 +269,70 @@ describe('GuidedDecisionModal', () => {
       await Promise.resolve();
     });
     expect(onResolved).toHaveBeenCalledTimes(1);
+  });
+
+  test('strips legacy machine prompt prefixes and renders structured Chinese context for PLAN_AMENDMENT', async () => {
+    const rawPrompt = "Task(s) ['M1-T05'] in milestone M1 require human decision.\n"
+      + 'M1-T05: 任务白名单仅允许新增 ooxml_*.json。完成计划要求的工作簿级覆盖需要授权修改测试适配器。';
+    expect(cleanHumanPrompt(rawPrompt, 'M1-T05')).toBe(
+      '任务白名单仅允许新增 ooxml_*.json。完成计划要求的工作簿级覆盖需要授权修改测试适配器。',
+    );
+    expect(cleanHumanPrompt('Milestone M1 reviewer requested PLAN_AMENDMENT: 调整里程碑边界')).toBe('调整里程碑边界');
+
+    const decision = waitingDecision({
+      run: { id: 'run-1', status: 'WAITING_HUMAN', human_prompt: rawPrompt },
+      milestones: [{ id: 'M1', title: '存储契约与并发队列底座', status: 'RUNNING' }],
+      tasks: [{
+        id: 'M1-T05',
+        milestone_id: 'M1',
+        title: 'OOXML 编解码用例批量编写',
+        status: 'WAITING_HUMAN',
+        last_error: '任务白名单仅允许新增 ooxml_*.json。完成计划要求的工作簿级覆盖需要授权修改测试适配器。',
+        spec_json: JSON.stringify({ allowed_paths: ['tests/cases/ooxml/ooxml_*.json'] }),
+        last_review_json: JSON.stringify({
+          verdict: 'PLAN_AMENDMENT',
+          summary: '新增 14 个 ooxml_ 用例且 Ooxml suite 18/18 通过，超出现有 JSON 用例接口。',
+          blocking_issues: [{
+            file: 'DeskPilot.ps1',
+            message: 'JSON 用例无法注入异构表头。',
+            suggested_fix: '纳入 SelfTest Harness 或留待集成任务覆盖。',
+          }],
+        }),
+      }],
+      events: [
+        { id: 1, task_id: 'M1-T05', kind: 'gate_receipt', payload_json: JSON.stringify({ passed: true }) },
+        { id: 2, task_id: 'M1-T05', kind: 'plan_amendment_requested', message: '任务白名单仅允许新增 ooxml_*.json。' },
+        { id: 3, task_id: 'M1-T05', kind: 'human_attention_required', message: rawPrompt, payload_json: JSON.stringify({ category: 'waiting_human' }) },
+      ],
+      quotas: [],
+    });
+
+    assert(decision, 'Expected waitingDecision to extract M1-T05');
+    expect(decision.question).not.toContain("Task(s) ['M1-T05']");
+    expect(decision.context).toMatchObject({
+      kind: 'plan_amendment',
+      taskTitle: 'OOXML 编解码用例批量编写',
+      milestoneLabel: 'M1 · 存储契约与并发队列底座',
+      gateStatus: 'passed',
+      allowedPaths: ['tests/cases/ooxml/ooxml_*.json'],
+    });
+
+    await mount({
+      open: true,
+      runId: 'run-1',
+      taskId: decision.taskId,
+      question: decision.question,
+      options: decision.options,
+      context: decision.context,
+      onResolved: vi.fn(),
+      locale: 'zh',
+    });
+    const html = markup();
+    expect(html).toContain('OOXML 编解码用例批量编写');
+    expect(html).toContain('自动自测已通过');
+    expect(html).toContain('范围限制：任务要求超出了本任务允许修改的文件范围');
+    expect(html).toContain('按当前文件范围继续放行');
+    expect(html).toContain('tests/cases/ooxml/ooxml_*.json');
+    expect(html).not.toContain("Task(s) [&#x27;M1-T05&#x27;]");
   });
 });

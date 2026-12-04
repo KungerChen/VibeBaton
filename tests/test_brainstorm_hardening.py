@@ -313,6 +313,26 @@ class BrainstormHardeningTests(unittest.TestCase):
                 self.assertTrue(2 <= len(result["guide"]["options"]) <= 4)
                 self.assertIn(expected_q, result["reply"])
 
+    def test_revision_accepts_custom_or_chinese_rfc_headings_without_rejecting(self) -> None:
+        custom_prior = (
+            "# DeskPilot\n\n## 1. 目标\n\n- 构建桌面脚本自动化骨架。\n\n"
+            "## 2. 约束\n\n- 仅限标准 PowerShell。\n\n"
+            "## 3. 验收标准\n\n1. 自测通过。\n\n```powershell\npwsh -File tools/Invoke-SelfTest.ps1\n```\n"
+        )
+        custom_revised = custom_prior.replace("自动化骨架", "自动化与契约骨架")
+        result = brainstorm_turn(
+            self.repo,
+            [{"role": "user", "content": "补充契约说明"}],
+            locale="zh",
+            dispatch=FakeModelRunner("codex_sub", "gpt-6.2-astra@high", custom_revised),
+            latest_rfc_draft=custom_prior,
+            revision={"prior_rfc": custom_prior, "requested_changes": "补充契约说明", "failure_context": FAILURE_CONTEXT},
+        )
+        self.assertIsNone(result["error"])
+        self.assertNotIn("retryable", result)
+        self.assertEqual(result["rfc_markdown"], custom_revised.rstrip() + "\n")
+        self.assertEqual(result["blueprint"]["title"], "DeskPilot")
+
 
 if __name__ == "__main__":
     unittest.main()

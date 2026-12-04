@@ -29,7 +29,15 @@ import {
 } from './ContextDrawer';
 import { clearBrainstorm, GuidedBrainstormStep, type GuidedBrainstormApi, type LaunchPayload, type LineupDraft } from './GuidedBrainstormStep';
 import { GuidedDecisionDrawer } from './GuidedDecisionDrawer';
-import { optionsFromEvent, type GuidedDecisionOption } from './GuidedDecisionModal';
+import {
+  cleanHumanPrompt,
+  hasExplicitOptions,
+  optionsFromEvent,
+  PLAN_AMENDMENT_OPTIONS,
+  type GuidedDecisionContext,
+  type GuidedDecisionIssue,
+  type GuidedDecisionOption,
+} from './GuidedDecisionModal';
 import { GuidedFailedBanner } from './GuidedFailedBanner';
 import { GuidedSetupStep, workspaceReadiness, type SetupReadinessReport } from './GuidedSetupStep';
 import { GuidedSignOffPanel, loadSignOffLineage, type SignOffDeliverable, type SignOffSummary } from './GuidedSignOffPanel';
@@ -99,6 +107,65 @@ export interface WaitingDecision {
   taskId: string;
   question: string;
   options: GuidedDecisionOption[];
+  context?: GuidedDecisionContext;
+}
+
+function buildTaskDecisionContext(snapshot: LiveRunSnapshot, taskId: string): GuidedDecisionContext | undefined {
+  const task = snapshot.tasks.find((item) => item.id === taskId);
+  const taskEvents = snapshot.events.filter((ev) => ev.task_id === taskId);
+  const spec = asRecord(task?.spec_json);
+  const review = asRecord(task?.last_review_json);
+  const taskTitle = typeof task?.title === 'string' && task.title.trim() ? task.title.trim() : undefined;
+  const milestoneId = typeof task?.milestone_id === 'string' && task.milestone_id.trim() ? task.milestone_id.trim() : '';
+  const milestone = milestoneId ? snapshot.milestones.find((item) => item.id === milestoneId) : undefined;
+  const milestoneTitle = typeof milestone?.title === 'string' && milestone.title.trim() ? milestone.title.trim() : '';
+  const milestoneLabel = milestoneId ? (milestoneTitle ? `${milestoneId} · ${milestoneTitle}` : milestoneId) : undefined;
+
+  let gateStatus: 'passed' | 'failed' | null = null;
+  let sawPlanAmendment = review?.verdict === 'PLAN_AMENDMENT';
+  let sawMergeConflict = false;
+  for (const ev of taskEvents) {
+    if (ev.kind === 'gate_receipt') {
+      const payload = eventPayload(ev);
+      if (typeof payload?.passed === 'boolean') gateStatus = payload.passed ? 'passed' : 'failed';
+    } else if (ev.kind === 'plan_amendment_requested') {
+      sawPlanAmendment = true;
+    } else if (ev.kind === 'git_error') {
+      sawMergeConflict = true;
+    }
+  }
+  const kind: GuidedDecisionContext['kind'] = sawPlanAmendment
+    ? 'plan_amendment'
+    : sawMergeConflict
+      ? 'merge_conflict'
+      : 'general';
+  const allowedPaths = Array.isArray(spec?.allowed_paths)
+    ? spec.allowed_paths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+    : undefined;
+  const summary = typeof review?.summary === 'string' && review.summary.trim() ? review.summary.trim() : undefined;
+  const issues: GuidedDecisionIssue[] = Array.isArray(review?.blocking_issues)
+    ? review.blocking_issues.flatMap((raw) => {
+        const row = asRecord(raw);
+        const message = typeof row?.message === 'string' ? row.message.trim() : '';
+        if (!message) return [];
+        const file = typeof row?.file === 'string' && row.file.trim() ? row.file.trim() : undefined;
+        const suggestedFix = typeof row?.suggested_fix === 'string' && row.suggested_fix.trim() ? row.suggested_fix.trim() : undefined;
+        return [{ ...(file ? { file } : {}), message, ...(suggestedFix ? { suggestedFix } : {}) }];
+      })
+    : [];
+
+  if (!taskTitle && !milestoneLabel && gateStatus === null && !allowedPaths?.length && !summary && !issues.length && kind === 'general') {
+    return undefined;
+  }
+  return {
+    kind,
+    ...(taskTitle ? { taskTitle } : {}),
+    ...(milestoneLabel ? { milestoneLabel } : {}),
+    ...(gateStatus !== null ? { gateStatus } : {}),
+    ...(allowedPaths?.length ? { allowedPaths } : {}),
+    ...(summary ? { summary } : {}),
+    ...(issues.length ? { issues } : {}),
+  };
 }
 
 /** The latest `waiting_human` attention event after the last human decision. */
@@ -132,11 +199,18 @@ export function waitingDecision(snapshot: LiveRunSnapshot | null): WaitingDecisi
   if (!taskId) return null;
   const prompt = typeof run.human_prompt === 'string' ? run.human_prompt.trim() : '';
   const message = typeof event?.message === 'string' ? event.message.trim() : '';
+  const taskError = typeof waitingTask?.last_error === 'string' ? waitingTask.last_error.trim() : '';
+  const rawQuestion = taskError || prompt || message;
+  const context = buildTaskDecisionContext(snapshot, taskId);
+  const options = !hasExplicitOptions(event) && context?.kind === 'plan_amendment'
+    ? PLAN_AMENDMENT_OPTIONS.map((opt) => ({ ...opt }))
+    : optionsFromEvent(event);
   return {
     key: `${String(run.id)}|${taskId}|${String(event?.id ?? run.updated_at ?? '')}`,
     taskId,
-    question: prompt || message,
-    options: optionsFromEvent(event),
+    question: cleanHumanPrompt(rawQuestion, taskId),
+    options,
+    ...(context ? { context } : {}),
   };
 }
 
@@ -1434,6 +1508,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                         taskId={decision.taskId}
                         question={decision.question}
                         options={decision.options}
+                        context={decision.context}
                         locale={locale}
                         title={copy.relay.decisionTitle(decision.taskId)}
                         subtitle={<>{copy.relay.inRun} <ShortRunId runId={shownRunId} /></>}

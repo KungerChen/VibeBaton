@@ -1595,8 +1595,10 @@ export interface Messages {
     /** The Blueprint fast lane for people who already have their RFC written. */
     pasteRfc: {
       title: string;
+      editTitle: string;
       hint: string;
       switchToPaste: string;
+      switchToEdit: string;
       switchToChat: string;
       previewTitle: string;
       previewEmpty: string;
@@ -1626,6 +1628,16 @@ export interface Messages {
       submit: string;
       submitting: string;
       noteLabel: string;
+      kindPlanAmendment: string;
+      kindMergeConflict: string;
+      kindGeneral: string;
+      gatePassed: string;
+      gateFailed: string;
+      progressLabel: string;
+      blockerLabel: string;
+      allowedPathsLabel: string;
+      suggestedFixLabel: string;
+      detailsToggle: (count: number) => string;
     };
     /** Build: the read-only relay graph, the context drawer and the handoff card. */
     relay: {
@@ -2796,8 +2808,10 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       pasteRfc: {
         title: 'Already have a written plan (an RFC)? Paste it here',
+        editTitle: 'Edit the existing plan (RFC) directly',
         hint: 'Paste or type the whole document, or drop a .md or .txt file onto the box. It is checked as you go; no chat needed.',
         switchToPaste: 'Paste an RFC instead',
+        switchToEdit: 'Edit the RFC directly',
         switchToChat: 'Describe it in a chat instead',
         previewTitle: 'Preview',
         previewEmpty: 'Your document shows here as you paste or type it.',
@@ -2843,10 +2857,20 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       decision: {
         title: 'Your decision is needed',
-        intro: 'The run paused here and needs your call. Read the question, pick an option, then submit.',
+        intro: 'The run paused here and needs your call. Read the summary below, pick an option, then submit.',
         submit: 'Submit decision',
         submitting: 'Submitting...',
         noteLabel: 'Note for the team (optional)',
+        kindPlanAmendment: 'Scope conflict: task plan exceeds allowed files',
+        kindMergeConflict: 'Merge conflict needs review',
+        kindGeneral: 'Confirmation needed',
+        gatePassed: 'Automated self-test passed',
+        gateFailed: 'Automated self-test failed',
+        progressLabel: 'What is already done',
+        blockerLabel: 'Why it paused for your call',
+        allowedPathsLabel: 'Files this task is allowed to edit',
+        suggestedFixLabel: 'Reviewer suggestion',
+        detailsToggle: (count: number) => `View technical conflict details (${count})`,
       },
       relay: {
         legendAria: 'What the lines mean',
@@ -4070,8 +4094,10 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       pasteRfc: {
         title: '已经写好方案（RFC）了？直接粘贴在这里',
+        editTitle: '在原方案（RFC）基础上直接修改',
         hint: '粘贴或直接输入完整文档，也可以把 .md 或 .txt 文件拖进框里。边输入边检查，不用对话。',
         switchToPaste: '改为粘贴 RFC',
+        switchToEdit: '直接修改原 RFC',
         switchToChat: '改为对话描述',
         previewTitle: '预览',
         previewEmpty: '粘贴或输入后，文档会显示在这里。',
@@ -4117,10 +4143,20 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       decision: {
         title: '需要你来决定',
-        intro: '运行在这个任务上暂停了，需要你拍板后才能继续。',
+        intro: '运行在这个任务上暂停了，请结合下方进展与卡点说明做出选择。',
         submit: '提交决定',
         submitting: '正在提交……',
         noteLabel: '给团队的备注（可选）',
+        kindPlanAmendment: '范围限制：任务要求超出了本任务允许修改的文件范围',
+        kindMergeConflict: '合并冲突：需要人工确认如何处理',
+        kindGeneral: '需要人工确认',
+        gatePassed: '自动自测已通过',
+        gateFailed: '自动自测未通过',
+        progressLabel: '当前已完成情况',
+        blockerLabel: '为什么停下来等你拍板',
+        allowedPathsLabel: '本任务仅被允许修改的文件',
+        suggestedFixLabel: '审校建议',
+        detailsToggle: (count: number) => `展开具体技术冲突与建议（${count} 项）`,
       },
       relay: {
         legendAria: '连线的含义',

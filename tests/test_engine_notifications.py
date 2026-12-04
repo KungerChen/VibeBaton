@@ -513,3 +513,57 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
             notifier.calls,
             [("waiting_human", "M1", "T1"), ("waiting_human", "M1", "T1")],
         )
+
+    async def test_human_approval_injects_scope_decision_into_worker_and_reviewer_prompts(self) -> None:
+        notifier = RecordingNotifier()
+        worker_prompts: list[str] = []
+        reviewer_prompts: list[str] = []
+
+        async def scope_aware_runner(
+            provider: ProviderConfig, *, prompt: str, workdir: Path, extra_env: dict[str, str], **kwargs: Any,
+        ) -> CLIResult:
+            role = extra_env["VIBEBATON_ROLE"]
+            if role == "tactical_planner":
+                stdout = json.dumps({"milestones": [{
+                    "id": "M1",
+                    "title": "OOXML Cases",
+                    "tasks": [{"id": "M1-T05", "title": "OOXML 编解码用例批量编写", "allowed_paths": ["tests/cases/ooxml_*.json"]}],
+                }]})
+            elif role == "bulk_worker":
+                worker_prompts.append(prompt)
+                case_file = workdir / "tests" / "cases" / "ooxml_sample.json"
+                case_file.parent.mkdir(parents=True, exist_ok=True)
+                case_file.write_text("{}\n", encoding="utf-8")
+                stdout = "Cases written."
+            elif role == "micro_orchestrator":
+                reviewer_prompts.append(prompt)
+                if "Authoritative Human Project Owner Decision" in prompt:
+                    stdout = json.dumps({"verdict": "PASS", "summary": "Approved within allowed_paths."})
+                else:
+                    stdout = json.dumps({
+                        "verdict": "PLAN_AMENDMENT",
+                        "summary": "14 cases passed, but workbook-level assertions exceed JSON schema.",
+                        "escalate_reason": "任务白名单仅允许新增 ooxml_*.json。完成计划要求的工作簿级覆盖需要授权修改测试适配器。",
+                    })
+            elif role == "milestone_reviewer":
+                stdout = json.dumps({"verdict": "PASS", "summary": "Milestone passed."})
+            else:
+                raise AssertionError(f"Unexpected role {role}")
+            return CLIResult(status="ok", exit_code=0, stdout=stdout, stderr="", duration_sec=0, command=[])
+
+        engine = self.enterContext(_make_engine(self.tmp_path, scope_aware_runner, notifier))
+        self.rfc_path.write_text("# RFC\nAdd cases.\n", encoding="utf-8")
+        run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
+
+        self.assertEqual(await engine.execute_run(run_id), RunStatus.WAITING_HUMAN)
+        run = engine.store.get_run(run_id)
+        self.assertNotIn("Task(s) [", run["human_prompt"])
+        self.assertIn("M1-T05（OOXML 编解码用例批量编写）", run["human_prompt"])
+        self.assertIn("tests/cases/ooxml_*.json", reviewer_prompts[0])
+
+        engine.store.record_human_decision(run_id, "approve", "按当前文件范围放行，适配器改动留给集成任务。", task_id="M1-T05")
+        self.assertEqual(await engine.execute_run(run_id), RunStatus.READY_FOR_FINAL_GATE)
+        self.assertIn("Authoritative Human Project Owner Decision", worker_prompts[1])
+        self.assertIn("按当前文件范围放行，适配器改动留给集成任务。", worker_prompts[1])
+        self.assertIn("Authoritative Human Project Owner Decision", reviewer_prompts[1])
+        self.assertIn("按当前文件范围放行，适配器改动留给集成任务。", reviewer_prompts[1])

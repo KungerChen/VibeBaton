@@ -501,6 +501,69 @@ class OrchestrationEngine:
                 "Review and resolve the blocker in Studio.", milestone_id=milestone_id, task_id=task_id,
             )
 
+    def _latest_human_approval(
+        self,
+        run_id: str,
+        *,
+        task_id: str | None = None,
+        milestone_id: str | None = None,
+    ) -> dict[str, str] | None:
+        events = self.store.get_events(run_id, limit=-1)
+        if task_id is not None:
+            blocker_idx = -1
+            prior_reason = ""
+            for idx, ev in enumerate(events):
+                if ev.get("task_id") != task_id:
+                    continue
+                kind = ev.get("kind")
+                if kind in ("plan_amendment_requested", "git_error", "human_attention_required"):
+                    blocker_idx = idx
+                    msg = str(ev.get("message") or "").strip()
+                    if kind == "plan_amendment_requested" or (msg and not prior_reason):
+                        prior_reason = msg
+            if blocker_idx < 0:
+                return None
+            for ev in reversed(events[blocker_idx + 1 :]):
+                if ev.get("kind") != "human_decision" or ev.get("task_id") not in (task_id, None):
+                    continue
+                try:
+                    payload = json.loads(ev.get("payload_json") or "{}")
+                except (TypeError, ValueError):
+                    payload = {}
+                if isinstance(payload, dict) and payload.get("decision") == "approve":
+                    return {
+                        "decision": "approve",
+                        "note": str(payload.get("note") or "").strip(),
+                        "prior_reason": prior_reason,
+                    }
+                return None
+            return None
+
+        if milestone_id is not None:
+            blocker_idx = -1
+            prior_reason = ""
+            for idx, ev in enumerate(events):
+                if ev.get("milestone_id") == milestone_id and ev.get("task_id") is None and ev.get("kind") == "human_attention_required":
+                    blocker_idx = idx
+                    prior_reason = str(ev.get("message") or "").strip()
+            if blocker_idx < 0:
+                return None
+            for ev in reversed(events[blocker_idx + 1 :]):
+                if ev.get("kind") != "human_decision" or ev.get("task_id") is not None:
+                    continue
+                try:
+                    payload = json.loads(ev.get("payload_json") or "{}")
+                except (TypeError, ValueError):
+                    payload = {}
+                if isinstance(payload, dict) and payload.get("decision") == "approve":
+                    return {
+                        "decision": "approve",
+                        "note": str(payload.get("note") or "").strip(),
+                        "prior_reason": prior_reason,
+                    }
+                return None
+        return None
+
     def _validate_worktree_root(self, raw_root: str) -> Path:
         if not raw_root or not raw_root.strip():
             raise ValueError("worktree_root must not be empty")
@@ -1376,10 +1439,13 @@ class OrchestrationEngine:
 
                 if waiting_ids and not in_flight:
                     task_ids = sorted(waiting_ids)
-                    human_prompt = f"Task(s) {task_ids} in milestone {milestone.id} require human decision."
-                    reasons = [f"{tid}: {db_tasks[tid]['last_error']}" for tid in task_ids if db_tasks[tid]["last_error"]]
-                    if reasons:
-                        human_prompt += "\n" + "\n".join(reasons)
+                    lines: list[str] = []
+                    for tid in task_ids:
+                        title = tasks_by_id[tid].title if tid in tasks_by_id else ""
+                        label = f"{tid}（{title}）" if title else tid
+                        err = str(db_tasks[tid]["last_error"] or "").strip()
+                        lines.append(f"{label}：{err}" if err else label)
+                    human_prompt = "\n".join(lines) if lines else f"Milestone {milestone.id} requires human decision."
                     await self._request_human_decision(run_id, milestone.id, human_prompt, task_ids=task_ids)
                     return False
 
@@ -1530,6 +1596,7 @@ class OrchestrationEngine:
         )
 
         previous = self.store.get_task(run_id, spec.id) or {}
+        human_approval = self._latest_human_approval(run_id, task_id=spec.id)
         escalated = bool(previous.get("escalated"))
         current_role = previous["current_role"] if escalated else spec.assignee_role
         self_heal_count = int(previous.get("self_heal_count") or 0)
@@ -1577,7 +1644,7 @@ class OrchestrationEngine:
             attempt = int(previous.get("attempts") or 0)
             while True:
                 attempt += 1
-                task_prompt = self._build_task_prompt(spec, worktree_dir, feedback_context)
+                task_prompt = self._build_task_prompt(spec, worktree_dir, feedback_context, human_approval=human_approval)
                 cfg = self.cfg
                 provider, model, reason, pin_honored = self._resolve_task_worker_model(
                     planned_task, cfg, catalog, current_role, overrides, step_up_target,
@@ -1756,6 +1823,8 @@ class OrchestrationEngine:
                         overrides=overrides,
                         task_id=spec.id,
                         milestone_id=milestone_id,
+                        allowed_paths=spec.allowed_paths,
+                        human_approval=human_approval,
                     )
                     self.store.update_task(run_id, spec.id, last_review_json=verdict.to_dict())
 
@@ -2051,6 +2120,7 @@ class OrchestrationEngine:
                         self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED)
                         return False
 
+                milestone_approval = self._latest_human_approval(run_id, milestone_id=milestone.id)
                 diff_text = get_diff_against(self.repo_path, base_ref=dev_branch, head_ref=milestone_branch)
                 verdict = await self._run_review(
                     run_id=run_id,
@@ -2068,6 +2138,7 @@ class OrchestrationEngine:
                     artifact_key=f"milestone_{milestone.id}_review_r{fix_round}",
                     overrides=overrides,
                     milestone_id=milestone.id,
+                    human_approval=milestone_approval,
                 )
 
                 if await self._stop_if_paused(self.store.get_run(run_id)):
@@ -2136,11 +2207,38 @@ class OrchestrationEngine:
         overrides: dict[str, str],
         task_id: str | None = None,
         milestone_id: str | None = None,
+        allowed_paths: list[str] | None = None,
+        human_approval: dict[str, str] | None = None,
     ) -> ReviewVerdict:
         criteria_md = "\n".join(f"- {c}" for c in acceptance_criteria) or "- Ensure correctness and cleanliness"
+        scope_section = ""
+        if allowed_paths:
+            paths_md = "\n".join(f"- `{p}`" for p in allowed_paths)
+            scope_section = (
+                f"## Task Write-Scope Whitelist (`allowed_paths`)\n{paths_md}\n"
+                "The worker is physically prohibited from modifying files outside `allowed_paths`.\n\n"
+            )
+        approval_section = ""
+        if human_approval:
+            owner_note = human_approval.get("note") or (
+                "Proceed within the current allowed scope; defer out-of-whitelist changes to downstream/integration tasks."
+            )
+            prior_reason = human_approval.get("prior_reason") or "Scope/plan blocker raised in previous attempt."
+            approval_section = (
+                "## Authoritative Human Project Owner Decision\n"
+                f"- Previous blocker: {prior_reason}\n"
+                "- Human owner decision: **APPROVED**\n"
+                f"- Owner note: {owner_note}\n"
+                "CRITICAL: The human project owner explicitly approved proceeding within the current scope. "
+                "Do NOT return `PLAN_AMENDMENT` or reject for requirements that require editing files outside "
+                "`allowed_paths` or changing the approved scope; evaluate ONLY the validity of the changes inside "
+                "the current scope and achievable acceptance criteria.\n\n"
+            )
         prompt = (
             f"# Review Target: {context_title}\n\n"
             f"## Acceptance Criteria\n{criteria_md}\n\n"
+            f"{scope_section}"
+            f"{approval_section}"
             f"## Git Diff\n```diff\n{diff_text or '(no diff)'}\n```\n\n"
             "Return ONLY a JSON object with keys: `target_id`, `reviewer`, `verdict` "
             "(`PASS` | `MINOR_FIX` | `MAJOR_REWORK` | `PLAN_AMENDMENT`), `summary`, `confidence`, "
@@ -2176,7 +2274,14 @@ class OrchestrationEngine:
                 summary=f"Reviewer returned malformed JSON: {exc}",
             )
 
-    def _build_task_prompt(self, spec: TaskSpec, worktree_dir: Path, feedback: str) -> str:
+    def _build_task_prompt(
+        self,
+        spec: TaskSpec,
+        worktree_dir: Path,
+        feedback: str,
+        *,
+        human_approval: dict[str, str] | None = None,
+    ) -> str:
         parts = [
             f"# Task {spec.id}: {spec.title}",
             f"**Tier**: {spec.tier.value}",
@@ -2208,6 +2313,20 @@ class OrchestrationEngine:
                 raise GitError("Cannot read the task's golden example") from exc
             else:
                 parts.append(f"## Golden Example (`{spec.golden_example}`)\n```\n{snippet}\n```")
+        if human_approval:
+            owner_note = human_approval.get("note") or (
+                "Proceed strictly within `allowed_paths`; defer out-of-whitelist edits to downstream/integration tasks."
+            )
+            prior_reason = human_approval.get("prior_reason")
+            decision_lines = [
+                "The human project owner APPROVED proceeding within the current `allowed_paths` whitelist.",
+                f"Owner note: {owner_note}",
+                "Implement all scenarios achievable strictly inside `allowed_paths` and ensure `verify_cmd` passes. "
+                "Do NOT modify any file outside `allowed_paths`.",
+            ]
+            if prior_reason:
+                decision_lines.insert(0, f"Previous scope blocker reviewed by owner: {prior_reason}")
+            parts.append("## Authoritative Human Project Owner Decision\n" + "\n".join(decision_lines))
         if feedback:
             parts.append(f"## Required Fixes / Context from Previous Attempt\n{feedback}")
         return "\n\n".join(parts)

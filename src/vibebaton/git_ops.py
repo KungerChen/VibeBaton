@@ -592,7 +592,7 @@ def list_changed_files(worktree_dir: Path, base_ref: str = "HEAD") -> list[str]:
     files = {f.rstrip("/") for f in _git_paths(worktree_dir, [*diff, base, "--"])}
     files.update(f.rstrip("/") for f in _git_paths(worktree_dir, [*diff, "--cached", base, "--"]))
     files.update(f.rstrip("/") for f in _git_paths(worktree_dir, ["ls-files", "--others", "--exclude-standard", "-z"]))
-    for entry in _git_paths(worktree_dir, ["status", "--porcelain", "--no-renames", "-z"]):
+    for entry in _git_paths(worktree_dir, ["status", "--porcelain", "-uall", "--no-renames", "-z"]):
         if entry.startswith("?? ") and entry.endswith("/"):
             files.add(entry[3:].rstrip("/"))
     files.update(_scan_worktree_link_escapes(worktree_dir))

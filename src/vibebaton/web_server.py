@@ -3413,13 +3413,52 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             session["open_drawer"] = None
             _save_guided_session(repo, session)
 
+    def _recover_run_rfc_text(self, run_id: str) -> str:
+        run = self.server.store.get_run(run_id)
+        if not run:
+            return ""
+        repo_root = self.server.repo_path.resolve()
+        try:
+            run_dir = run_directory(repo_root, run_id)
+        except ValueError:
+            run_dir = None
+        text = _read_run_rfc_snapshot(run, run_dir) if run_dir is not None else None
+        if not text:
+            raw_rfc = run.get("rfc_path")
+            if isinstance(raw_rfc, str) and raw_rfc.strip():
+                candidate = Path(raw_rfc) if Path(raw_rfc).is_absolute() else (repo_root / raw_rfc)
+                try:
+                    if not candidate.is_symlink():
+                        resolved = candidate.resolve()
+                        if resolved.is_relative_to(repo_root) and resolved.is_file():
+                            with resolved.open("rb") as handle:
+                                data = handle.read(evidence.ARTIFACT_MAX_BYTES + 1)
+                            if len(data) <= evidence.ARTIFACT_MAX_BYTES:
+                                text = data.decode("utf-8")
+                except (OSError, RuntimeError, UnicodeError, ValueError):
+                    text = None
+        if not text or not text.strip():
+            return ""
+        marker = "\n\n## Requested changes\n\n"
+        revised_marker = "Revised blueprint:\n\n"
+        if marker in text:
+            tail = text.rsplit(marker, 1)[-1]
+            if revised_marker in tail:
+                extracted = tail.split(revised_marker, 1)[1].strip()
+                if extracted:
+                    return extracted + "\n"
+        return text
+
     def _set_session_stage(self, run_id: str, stage: str) -> None:
         repo = self.server.repo_path
+        recovered_rfc = self._recover_run_rfc_text(run_id) if stage == "blueprint" else ""
         with _session_lock(repo):
             session = _load_guided_session(repo)
             if session["active_run_id"] != run_id:
                 return
             session["active_stage"] = stage
+            if stage == "blueprint" and recovered_rfc and not str(session["brainstorm"].get("latest_rfc_draft") or "").strip():
+                session["brainstorm"]["latest_rfc_draft"] = recovered_rfc
             session["open_human_gate"] = None
             session["open_drawer"] = None
             _save_guided_session(repo, session)

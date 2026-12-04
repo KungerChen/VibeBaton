@@ -873,6 +873,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         session = self.get_session()
         self.assertEqual(session["active_stage"], "blueprint")
         self.assertEqual(session["active_run_id"], run_id)
+        self.assertEqual(session["brainstorm"]["latest_rfc_draft"].strip(), self.RFC.strip())
         status, replay = self._post("/api/runs/start", {"launch_request_id": "request-1"})
         self.assertEqual((status, replay["run_id"]), (200, run_id))
         self.assertEqual(self.get_session(), session)
