@@ -2227,7 +2227,7 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **改动文件**：`src/vibebaton/engine.py`（`_dispatch_provider`：HTTP 调用前写提示词文件；调用返回后，如果输出文件不存在或为空，就把引擎实际采用的 `res.text` 写入；CLI 自己写过的输出文件保持不动）、`tests/test_http_provider_engine.py`、`web/src/components/guided/BottomDock.tsx`（已读回但无输出的调用在下次打开时重新读取）、`web/src/components/guided/BottomDock.test.ts`。
 - **决策**：在引擎统一补写，没有逐个改提供方的命令模板，因为模板属于用户配置，且 claude/dsh 没有对应的输出文件参数。没有把超时、停滞调用的 stderr 当作输出写入，以免影响 `evidence.task_deliverable_summaries` 的交付摘要。改动之前已经落盘的历史运行不会回填。
 - **验证**：先写测试，3 项新断言在修复前失败，修复后通过。Vitest 全量 107 个文件、1395 项通过；`npm run build -- --configLoader runner` 通过。Python 全量 1454 项中有 2 个错误，都来自 `test_sandbox` 的 `test_bundled_runtime_runs_startup_commands_in_an_unrelated_repo`（`python -m vibebaton --help` 的 stdout 为 None）；在干净的 HEAD `4d1b9bd` 工作树上同样失败，属于既有问题，与本次改动无关。尚未在真实运行中打开 Studio 实测。
-- **提交**：未提交。
+- **提交**：`89472b3`（LOG 条目先被 `9bb1781` 一并带入）。
 
 
 <a id="20261204-041500-stale-running-read-recovery"></a>
