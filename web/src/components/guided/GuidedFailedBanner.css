@@ -31,6 +31,13 @@
   white-space: pre-wrap;
 }
 
+.guided-failed-banner__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
 @media (max-width: 35rem) {
   .guided-failed-banner { flex-direction: column; }
 }

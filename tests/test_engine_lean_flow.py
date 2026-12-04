@@ -89,6 +89,7 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
         self.workdirs: dict[str, Path] = {}
         self.gate_runs: list[list[str]] = []
         self.builds = True  # whether the build call writes greeting.txt
+        self.fixes = True  # whether a milestone fix call writes greeting.txt
 
     async def invoke(self, **kwargs: object) -> tuple[CLIResult, str]:
         role, key = str(kwargs["role_name"]), str(kwargs["artifact_key"])
@@ -98,7 +99,7 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
         if role == "tactical_planner":
             return ok(json.dumps(PLANNED)), "fake:fake-model"
         if role == "critical_executor":
-            if self.builds or "_fix_" in key:
+            if self.builds or ("_fix_" in key and self.fixes):
                 (self.workdirs[key] / "greeting.txt").write_text("Hello!\n", encoding="utf-8")
             return ok("done"), "fake:fake-model"
         return ok(json.dumps({"verdict": "PASS", "summary": "OK"})), "fake:fake-model"
@@ -197,6 +198,23 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual(self.gate_runs, [COMMANDS, COMMANDS])
         self.assertEqual(self.kinds(run_id).count("milestone_gate_failed"), 1)
+
+    async def test_a_failed_run_retries_its_failed_milestone_and_finishes(self) -> None:
+        self.builds = self.fixes = False  # the gate keeps failing until the fix loop gives up
+        run_id = self.launch()
+        self.assertEqual(await self.engine.execute_run(run_id), RunStatus.FAILED)
+        self.assertEqual([(m["id"], m["status"]) for m in self.store.get_milestones(run_id)], [("M1", "FAILED")])
+        failed_calls = len(self.calls)
+
+        self.fixes = True
+        self.assertEqual(self.store.retry_failed_run(run_id), [])
+        self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.PAUSED)
+        status = await self.engine.resume_run(run_id)
+        self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE, self.store.get_run(run_id)["summary"])
+        # The passed build is kept; only the failed milestone's gate and fix loop run again.
+        self.assertNotIn(("critical_executor", "T1_exec_2"), self.calls[failed_calls:])
+        self.assertIn("failure_retried", self.kinds(run_id))
+        self.assertEqual([(m["id"], m["status"]) for m in self.store.get_milestones(run_id)], [("M1", "PASSED")])
 
     async def test_switch_off_no_command_or_panel_mode_uses_the_full_flow_unchanged(self) -> None:
         cases = (

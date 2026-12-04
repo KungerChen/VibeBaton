@@ -1356,6 +1356,16 @@ export class BatonApiClient {
     return this.requestJson(`/api/runs/${encodeURIComponent(id)}/control`, { method: 'POST', body: { action } });
   }
 
+  /** Reopen a FAILED run from its failed tasks and milestones. */
+  retryRun(id: string): Promise<{
+    run_id: string;
+    status: string;
+    retried_tasks: string[];
+    daemon_pid?: number;
+  }> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(id)}/retry`, { method: 'POST', body: {} });
+  }
+
   resolveRun(id: string, decision: RunDecision, note?: string): Promise<{
     run_id: string;
     decision: RunDecision;

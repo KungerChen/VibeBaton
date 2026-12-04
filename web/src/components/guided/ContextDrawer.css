@@ -331,6 +331,13 @@
   white-space: pre-wrap;
 }
 
+.run-decision__question[data-tone="failed"] {
+  max-height: 16rem;
+  overflow: auto;
+  border-color: var(--status-failed-border);
+  background: var(--status-failed-soft);
+}
+
 /* The shared decision form and task details sit inside the drawer without their own panel chrome. */
 .context-drawer .guided-decision-drawer {
   padding: 0;

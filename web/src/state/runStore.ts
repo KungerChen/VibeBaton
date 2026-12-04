@@ -5,11 +5,11 @@ import type { LiveRunSnapshot, RunListItem } from '../types/graph';
 /** Snapshots and the event log keep only the latest events; the Studio says so where it shows them. */
 export const LIVE_EVENT_LIMIT = 200;
 
-export type RunAction = 'pause' | 'resume' | 'approve' | 'reject';
+export type RunAction = 'pause' | 'resume' | 'approve' | 'reject' | 'retry';
 export type RunSyncStatus = 'synced' | 'loading' | 'error';
 export type RunStoreClient = Pick<
   BatonApiClient,
-  'streamUrl' | 'listRuns' | 'getRun' | 'getLatestRun' | 'controlRun' | 'resolveRun'
+  'streamUrl' | 'listRuns' | 'getRun' | 'getLatestRun' | 'controlRun' | 'resolveRun' | 'retryRun'
 >;
 
 export interface RunStoreState {
@@ -70,9 +70,9 @@ function runIdOf(snapshot: LiveRunSnapshot | null): string | null {
   return typeof snapshot?.run?.id === 'string' ? snapshot.run.id : null;
 }
 
-/** One run action: pause and resume control the run, approve and reject resolve its decision; then refresh. */
+/** One run action: pause and resume control the run, approve and reject resolve its decision, retry reopens a failed run; then refresh. */
 export async function performRunAction(
-  client: Pick<RunStoreClient, 'controlRun' | 'resolveRun'>,
+  client: Pick<RunStoreClient, 'controlRun' | 'resolveRun' | 'retryRun'>,
   refresh: () => Promise<void>,
   onError: (error: unknown) => void,
   runId: string,
@@ -82,6 +82,8 @@ export async function performRunAction(
   try {
     if (action === 'pause' || action === 'resume') {
       await client.controlRun(runId, action);
+    } else if (action === 'retry') {
+      await client.retryRun(runId);
     } else {
       await client.resolveRun(runId, action, note);
     }

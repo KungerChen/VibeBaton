@@ -13,7 +13,7 @@ import type { RunListItem } from '../../types/graph';
 import workbenchSource from './GuidedWorkbench.tsx?raw';
 import { BottomDock, type BottomDockProps } from './BottomDock';
 import {
-  ContextDrawer, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
+  ContextDrawer, FailedRunDecisionPanel, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
 } from './ContextDrawer';
 import { GuidedDecisionDrawer } from './GuidedDecisionDrawer';
 import { HandoffCard } from './HandoffCard';
@@ -1186,6 +1186,8 @@ describe('GuidedWorkbench live interactions', () => {
 
     current = relaySnapshot({}, { id: 'r1', status: 'FAILED' });
     await rerender();
+    // The failure decision owns the drawer first; leaving it for later shows the overview again.
+    await act(async () => { (find((node) => node.type === FailedRunDecisionPanel).props.onLater as () => void)(); });
     const stop = overview().props.onStop as () => void;
     expect(stop).toEqual(expect.any(Function));
     await act(async () => { stop(); });
@@ -1198,6 +1200,39 @@ describe('GuidedWorkbench live interactions', () => {
     expect(overview().props.history).toBeUndefined();
   });
 
+  test('a failed run opens a decision in the drawer: retry, stop and replan, or decide later', async () => {
+    setup(relaySnapshot());
+    const store = useStore();
+    const rerender = await mount();
+    current = relaySnapshot({}, { id: 'r1', status: 'FAILED', summary: 'Milestone M3 failed.', updated_at: 50 });
+    await rerender();
+    expect(drawer().props.owner).toBe('decision');
+    const panel = find((node) => node.type === FailedRunDecisionPanel);
+    expect(panel.props).toMatchObject({ runId: 'r1', detail: 'Milestone M3 failed.', primary: true });
+    const copy = MESSAGES.en.guided.m3.failed;
+    const html = renderToStaticMarkup(createElement(FailedRunDecisionPanel,
+      panel.props as unknown as Parameters<typeof FailedRunDecisionPanel>[0]));
+    for (const text of [copy.decisionTitle(shortRunId('r1')), 'Milestone M3 failed.', copy.retry, copy.later]) {
+      expect(html).toContain(text);
+    }
+    expect(html).toContain(copy.replan.replace('&', '&amp;'));
+
+    await act(async () => { (panel.props.onRetry as (id: string) => void)('r1'); });
+    expect(store.onChangeRun).toHaveBeenCalledWith('r1', 'retry');
+    // The banner keeps the retry once the drawer decision is left for later.
+    await act(async () => { (find((node) => node.type === FailedRunDecisionPanel).props.onLater as () => void)(); });
+    expect(drawer().props.owner).toBe('overview');
+    expect(has((node) => node.type === FailedRunDecisionPanel)).toBe(false);
+    const banner = find((node) => node.type === GuidedFailedBanner);
+    await act(async () => { (banner.props.onRetry as () => void)(); });
+    expect(store.onChangeRun).toHaveBeenLastCalledWith('r1', 'retry');
+
+    // A later failure of the same run asks again.
+    current = relaySnapshot({}, { id: 'r1', status: 'FAILED', summary: 'Milestone M4 failed.', updated_at: 90 });
+    await rerender();
+    expect(drawer().props.owner).toBe('decision');
+  });
+
   test('an older run that failed offers no stop and none of the current run\'s banners', async () => {
     setup(relaySnapshot());
     useStore();
@@ -1207,6 +1242,7 @@ describe('GuidedWorkbench live interactions', () => {
     await rerender();
     expect(overview().props.onStop).toBeUndefined();
     expect(has((node) => node.type === GuidedFailedBanner)).toBe(false);
+    expect(has((node) => node.type === FailedRunDecisionPanel)).toBe(false);
     current = relaySnapshot({}, { id: OLD, status: 'PAUSED' });
     await rerender();
     expect(has((node) => node.props.className === 'guided-workbench__paused')).toBe(false);

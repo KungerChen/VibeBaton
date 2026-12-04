@@ -229,6 +229,9 @@ const GUIDED_M3_EN = {
     replan: 'Stop & replan',
     stopping: 'Stopping...',
     replanHint: 'Stop the run, then revise the blueprint using the failure context.',
+    decisionTitle: (shortId: string) => `Run ${shortId} failed and needs a decision from you`,
+    retryHint: 'Retry runs the failed tasks and milestones again with fresh attempts. Work that already passed is kept.',
+    later: 'Decide later',
   },
   signOff: {
     title: 'Review and sign off',
@@ -634,6 +637,9 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     replan: '停止并重新规划',
     stopping: '正在停止……',
     replanHint: '停止运行后，结合失败上下文修改蓝图。',
+    decisionTitle: (shortId: string) => `运行 ${shortId} 失败了，需要你做决定`,
+    retryHint: '重试会让失败的任务和里程碑重新获得尝试次数再跑一遍，已通过的部分保留。',
+    later: '稍后处理',
   },
   signOff: {
     title: '检查并验收',

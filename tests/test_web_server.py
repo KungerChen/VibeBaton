@@ -1367,6 +1367,53 @@ class TestRunApi(WebServerTestCase):
         self.assertEqual(response, {"run_id": run_id, "status": "RUNNING", "daemon_pid": 4242})
         self.assertEqual(self.spawn_calls, [(self.repo, self.config_path, run_id)])
 
+    def test_retry_reopens_a_failed_run_from_its_failed_tasks(self) -> None:
+        run_id = self._start_run()
+        self.spawn_calls.clear()
+        store = StateStore(self.repo / ".baton" / "state.sqlite")
+        store.register_plan(run_id, PlanDAG(rfc_version="1.0", complexity_tier="simple", milestones=[
+            MilestoneSpec(id="M1", title="Milestone 1", tasks=[
+                TaskSpec(id="M1-T1", title="Done"), TaskSpec(id="M1-T2", title="Broken"),
+            ]),
+        ]))
+        store.update_task(run_id, "M1-T1", status=TaskStatus.PASSED)
+        store.update_task(run_id, "M1-T2", status=TaskStatus.FAILED, attempts=3, self_heal_count=2,
+                          review_reject_count=1, last_error="Gate timed out")
+        store.update_milestone(run_id, "M1", TaskStatus.FAILED)
+        store.update_run_status(run_id, RunStatus.FAILED, summary="Milestone M1 failed.")
+        path = f"/api/runs/{run_id}/retry"
+
+        status, _, response = self.send_json(path, {})
+        self.assertEqual(status, 200)
+        self.assertEqual(response, {"run_id": run_id, "status": "RUNNING", "retried_tasks": ["M1-T2"],
+                                    "daemon_pid": 4242})
+        self.assertEqual(self.spawn_calls, [(self.repo, self.config_path, run_id)])
+        _, _, snapshot = self.get(f"/api/runs/{run_id}")
+        self.assertEqual(snapshot["run"]["status"], "RUNNING")
+        self.assertIsNone(snapshot["run"]["finished_at"])
+        self.assertEqual(snapshot["milestones"][0]["status"], "PENDING")
+        tasks = {task["id"]: task for task in snapshot["tasks"]}
+        self.assertEqual(tasks["M1-T1"]["status"], "PASSED")
+        self.assertEqual((tasks["M1-T2"]["status"], tasks["M1-T2"]["attempts"], tasks["M1-T2"]["self_heal_count"],
+                          tasks["M1-T2"]["review_reject_count"]), ("PENDING", 3, 0, 0))
+        self.assertEqual([event["kind"] for event in snapshot["events"][-3:]],
+                         ["failure_retried", "run_resumed", "daemon_spawned"])
+
+        # Only a failed run can be retried.
+        status, _, response = self.send_json(path, {})
+        self.assertEqual((status, response["code"]), (409, "RUN_NOT_FAILED"))
+        self.assertEqual(len(self.spawn_calls), 1)
+
+    def test_retry_leaves_the_run_paused_when_daemon_launch_fails(self) -> None:
+        run_id = self._start_run()
+        store = StateStore(self.repo / ".baton" / "state.sqlite")
+        store.update_run_status(run_id, RunStatus.FAILED, summary="Unhandled error: boom")
+        with patch.object(self.server, "daemon_spawner", side_effect=OSError("cannot launch")):
+            status, _, _ = self.send_json(f"/api/runs/{run_id}/retry", {})
+        self.assertEqual(status, 500)
+        _, _, snapshot = self.get(f"/api/runs/{run_id}")
+        self.assertEqual(snapshot["run"]["status"], "PAUSED")
+
     def test_resolve_records_decisions_and_respawns_only_on_approval(self) -> None:
         run_id = self._start_run()
         path = f"/api/runs/{run_id}/resolve"

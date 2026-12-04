@@ -193,6 +193,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/runs/([^/]+)"), "_get_run"),
     ("POST", re.compile(r"/api/runs/start"), "_post_run_start"),
     ("POST", re.compile(r"/api/runs/([^/]+)/control"), "_post_run_control"),
+    ("POST", re.compile(r"/api/runs/([^/]+)/retry"), "_post_run_retry"),
     ("POST", re.compile(r"/api/runs/([^/]+)/resolve"), "_post_run_resolve"),
     ("POST", re.compile(r"/api/runs/([^/]+)/finalize"), "_post_run_finalize"),
     ("POST", re.compile(r"/api/runs/([^/]+)/request-changes"), "_post_run_request_changes"),
@@ -1834,7 +1835,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 match = pattern.fullmatch(path)
                 if match is None:
                     continue
-                if handler_name in ("_post_run_control", "_post_run_resolve", "_post_run_finalize",
+                if handler_name in ("_post_run_control", "_post_run_retry", "_post_run_resolve", "_post_run_finalize",
                                     "_post_run_request_changes", "_post_run_rollback",
                                     "_post_run_stop_and_replan", "_post_run_confirm_criterion_binding"):
                     # Keep the selected workspace stable throughout the run mutation.
@@ -3649,6 +3650,27 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
             response["daemon_pid"] = pid
         self._send_json(200, response)
+
+    def _post_run_retry(self, run_id: str) -> None:
+        """Retry a FAILED run from its failed tasks and milestones, in a fresh detached daemon."""
+        store = self.server.store
+        run = store.get_run(run_id)
+        if run is None:
+            self._send_run_not_found(run_id)
+            return
+        if run["status"] != RunStatus.FAILED.value:
+            raise _LineageError("RUN_NOT_FAILED", f"Run {run_id} is {run['status']}, not FAILED")
+        if run["start_sha"]:
+            self._validate_run_branch(run)
+        task_ids = store.retry_failed_run(run_id)
+        store.resume_run(run_id)
+        store.log_event(run_id, "run_resumed", actor="human", message="Run retry requested from the canvas")
+        pid = self._spawn_run_daemon(run_id, RunStatus.PAUSED)
+        if pid is None:
+            return
+        store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
+        self._send_json(200, {"run_id": run_id, "status": RunStatus.RUNNING.value, "retried_tasks": task_ids,
+                              "daemon_pid": pid})
 
     def _post_run_resolve(self, run_id: str) -> None:
         store = self.server.store

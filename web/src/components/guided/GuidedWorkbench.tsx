@@ -24,7 +24,7 @@ import type { BatonFlowNode } from '../nodes/BatonNode';
 import { TermHost } from '../term/TermHost';
 import { BottomDock } from './BottomDock';
 import {
-  ContextDrawer, DrawerPanel, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
+  ContextDrawer, DrawerPanel, FailedRunDecisionPanel, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
   type DrawerOwner,
 } from './ContextDrawer';
 import { clearBrainstorm, GuidedBrainstormStep, type GuidedBrainstormApi, type LaunchPayload, type LineupDraft } from './GuidedBrainstormStep';
@@ -793,12 +793,17 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
   const runDecision = runLevelDecision(snapshot);
   const runDecisionOpen = Boolean(shownRunId && onChangeRun && runDecision && runDecision.key !== resolvedDecisionKey
     && !stale && !stopBusy && !stopPending);
+  // A failed run of the session asks for a decision in the drawer, like a waiting one; "later" leaves only the banner.
+  const failedDecisionKey = shownRunId && snapshot?.run?.status === 'FAILED'
+    ? `${shownRunId}|failed|${String(snapshot.run.updated_at ?? '')}` : null;
+  const failedDecisionOpen = Boolean(failedDecisionKey && onChangeRun && !viewingOther
+    && failedDecisionKey !== resolvedDecisionKey && !stale && !stopBusy && !stopPending);
   const relayView = useMemo(() => shownStep === 'live' && snapshot ? buildLiveRunGraph(snapshot, locale) : null,
     [shownStep, snapshot, locale]);
   const selectedEdge = selection?.kind === 'edge' ? relayView?.graph.edges.find((edge) => edge.id === selection.id) : undefined;
   const selectedNode = selection?.kind === 'node' ? relayView?.graph.nodes.find((node) => node.id === selection.id) : undefined;
   const relaySelection = selectedEdge || selectedNode ? selection : null;
-  const owner = drawerOwner(decisionOpen || runDecisionOpen, relaySelection);
+  const owner = drawerOwner(decisionOpen || runDecisionOpen || failedDecisionOpen, relaySelection);
   const nodeLabel = (id: string) => relayView?.graph.nodes.find((node) => node.id === id)?.label ?? id;
   const handoffList = handoffs?.runId === shownRunId ? handoffs.list : null;
   const receipts = handoffs?.runId === shownRunId ? handoffs.receipts : null;
@@ -1087,7 +1092,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
 
   // Setup and drawer panels can stay mounted when hidden, so only the active action gets the marker.
   let primaryTarget: 'export_case' | 'setup' | 'brainstorm' | 'back_to_current' | 'go_current' | 'confirm_stop'
-    | 'retry_stop' | 'task_decision' | 'run_decision' | 'resume_banner' | 'failed_banner'
+    | 'retry_stop' | 'task_decision' | 'run_decision' | 'failed_decision' | 'resume_banner' | 'failed_banner'
     | 'overview' | 'task' | 'drawer_details' | 'signoff' | 'signoff_resume' | null = null;
   if (route !== null && caseExportRunId !== null) primaryTarget = 'export_case';
   else if (setupShown) primaryTarget = 'setup';
@@ -1099,6 +1104,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
     else if (stopPending && !stopBusy) primaryTarget = 'retry_stop';
     else if (owner === 'decision' && decision && decisionOpen) primaryTarget = 'task_decision';
     else if (owner === 'decision' && runDecision && runDecisionOpen && onChangeRun) primaryTarget = 'run_decision';
+    else if (owner === 'decision' && failedDecisionOpen) primaryTarget = 'failed_decision';
     else if (pausedBannerText && !stopBusy && !stopPending) primaryTarget = 'resume_banner';
     else if (snapshot?.run?.status === 'FAILED' && session && (!stopPending || stopBusy)) primaryTarget = 'failed_banner';
     else if (snapshot && relayView) {
@@ -1429,8 +1435,9 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
               </div>
             ) : null}
             {!viewingOther && snapshot?.run?.status === 'FAILED' && !stale && (!stopPending || stopBusy) ? (
-              <GuidedFailedBanner detail={failureDetail(snapshot)} busy={stopBusy}
+              <GuidedFailedBanner detail={failureDetail(snapshot)} busy={stopBusy || Boolean(controlsBusy)}
                 primary={primaryTarget === 'failed_banner'}
+                onRetry={onChangeRun && shownRunId ? () => void onChangeRun(shownRunId, 'retry') : undefined}
                 onStopAndReplan={session ? () => setConfirmingStop(true) : undefined} />
             ) : null}
             {!viewingOther && stopBusy && (snapshot?.run?.status !== 'FAILED' || stopPending) ? (
@@ -1544,6 +1551,20 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                           if (answered) setResolvedDecisionKey(runDecision.key);
                           return answered;
                         }}
+                      />
+                    ) : null}
+                    {failedDecisionKey && failedDecisionOpen && onChangeRun ? (
+                      <FailedRunDecisionPanel
+                        key={failedDecisionKey}
+                        primary={primaryTarget === 'failed_decision'}
+                        runId={shownRunId}
+                        detail={failureDetail(snapshot)}
+                        locale={locale}
+                        busy={Boolean(controlsBusy)}
+                        disabled={!runSynced}
+                        onRetry={(id) => void onChangeRun(id, 'retry')}
+                        onStopAndReplan={session ? () => setConfirmingStop(true) : undefined}
+                        onLater={() => setResolvedDecisionKey(failedDecisionKey)}
                       />
                     ) : null}
                   </DrawerPanel>

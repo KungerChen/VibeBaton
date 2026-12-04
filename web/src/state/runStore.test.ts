@@ -61,6 +61,7 @@ function setup() {
     getLatestRun: vi.fn(async () => snapshot('run-latest')),
     controlRun: vi.fn(async (runId: string, action: 'pause' | 'resume') => ({ run_id: runId, status: action as string })),
     resolveRun: vi.fn(async (runId: string, decision: 'approve' | 'reject') => ({ run_id: runId, decision, daemon_pid: null })),
+    retryRun: vi.fn(async (runId: string) => ({ run_id: runId, status: 'RUNNING', retried_tasks: ['M1-T1'] })),
   } satisfies RunStoreClient;
   const onError = vi.fn<(error: unknown) => void>();
   const onSnapshot = vi.fn<(value: LiveRunSnapshot) => void>();
@@ -449,6 +450,15 @@ describe('runStore controls', () => {
     expect(client.resolveRun.mock.calls).toEqual([['run-1', 'approve', 'Looks good'], ['run-1', 'reject', 'Needs tests']]);
     expect(client.getLatestRun).toHaveBeenCalledTimes(1);
     expect(client.getRun).toHaveBeenCalledTimes(3);
+    expect(store.getState().controlsBusy).toBe(false);
+  });
+
+  test('retry reopens a failed run through retryRun, then refreshes', async () => {
+    const { store, client } = setup();
+    await expect(store.changeRun('run-1', 'retry')).resolves.toBe(true);
+    expect(client.retryRun.mock.calls).toEqual([['run-1']]);
+    expect(client.controlRun).not.toHaveBeenCalled();
+    expect(client.resolveRun).not.toHaveBeenCalled();
     expect(store.getState().controlsBusy).toBe(false);
   });
 
