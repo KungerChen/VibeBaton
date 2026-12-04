@@ -1212,4 +1212,24 @@ describe('GuidedWorkbench live interactions', () => {
     expect(has((node) => node.props.className === 'guided-workbench__paused')).toBe(false);
     expect(overview().props.snapshot).toBe(current);
   });
+
+  test('an unexpectedly exited executor shows a dedicated recovery banner with the Resume action in EN and ZH', async () => {
+    setup(relaySnapshot({}, { id: 'r1', status: 'PAUSED', summary: 'Recovered after unexpected executor exit' }));
+    useStore();
+    const rerender = await mount();
+    const enBanner = find((node) => node.props.className === 'guided-workbench__paused');
+    expect(renderToStaticMarkup(enBanner)).toContain(MESSAGES.en.guided.workbench.executorRecoveredBanner);
+    expect(renderToStaticMarkup(enBanner)).toContain(MESSAGES.en.guided.workbench.resumeRun);
+
+    // Also recognizes the latest executor_recovered event even if summary was customized, in Chinese.
+    extra = { ...extra, locale: 'zh' };
+    current = relaySnapshot(
+      { events: [{ id: 12, kind: 'executor_recovered', message: 'Recovered after unexpected executor exit' }] },
+      { id: 'r1', status: 'PAUSED', summary: '' },
+    );
+    await rerender();
+    const zhBanner = find((node) => node.props.className === 'guided-workbench__paused');
+    expect(renderToStaticMarkup(zhBanner)).toContain(MESSAGES.zh.guided.workbench.executorRecoveredBanner);
+    expect(renderToStaticMarkup(zhBanner)).toContain(MESSAGES.zh.guided.workbench.resumeRun);
+  });
 });

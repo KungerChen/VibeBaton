@@ -709,8 +709,16 @@ class StateStore:
         return conn.execute("SELECT * FROM runs WHERE id = ? AND (? IS NULL OR repo_path = ?)",
                             (run_id, self.workspace, self.workspace)).fetchone()
 
+    def _reap_stale_locks_safely(self, conn: sqlite3.Connection) -> None:
+        """Reap dead executor locks on read paths without failing read-only connections."""
+        try:
+            self._reap_stale_locks_in_conn(conn)
+        except sqlite3.OperationalError:
+            pass
+
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:
+            self._reap_stale_locks_safely(conn)
             row = self._find_run_row(conn, run_id)
             return dict(row) if row else None
 
@@ -743,6 +751,7 @@ class StateStore:
         """Return the newest nonterminal run in this store, including one awaiting sign-off."""
         placeholders = ", ".join("?" for _ in _ACTIVE_RUN_STATUSES)
         with self._connect() as conn:
+            self._reap_stale_locks_safely(conn)
             row = conn.execute(
                 f"SELECT * FROM runs WHERE status IN ({placeholders}) AND (? IS NULL OR repo_path = ?) "
                 "ORDER BY created_at DESC, rowid DESC LIMIT 1",
@@ -780,6 +789,7 @@ class StateStore:
 
     def list_runs(self, limit: int = 20) -> list[dict[str, Any]]:
         with self._connect() as conn:
+            self._reap_stale_locks_safely(conn)
             rows = conn.execute(
                 "SELECT * FROM runs WHERE (? IS NULL OR repo_path = ?) ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 (self.workspace, self.workspace, limit),

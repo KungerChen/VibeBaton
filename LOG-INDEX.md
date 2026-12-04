@@ -140,3 +140,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261203-100657-merged-rfc-review | 2026-12-03 | 合并 RFC 修订四处问题，新增两条验收并核对四期与收尾的 20 条映射 | [LOG.md](LOG.md#20261203-100657-merged-rfc-review) | 文档已自检、待审阅，未开工
 20261203-174600-replan-decision-closeout | 2026-12-03 | 收口提交工作树存量改动（返工直接修改原 RFC、人工决策抽屉展示卡点进展与审校建议）并通过回归门禁 | [LOG.md](LOG.md#20261203-174600-replan-decision-closeout) | 已本地提交收口
 20261203-174700-rfc-studio-workbench-p9 | 2026-12-03 | 用户授权新 RFC 立项：Studio Workbench Phase 9（粘贴草稿整理与专家交叉复核）写入 `.baton/00_RFC.md`，更新 `AGENTS.md` 与 `.bootstrap-runner`，启动 VibeBaton 多模型自举工作流 | [LOG.md](LOG.md#20261203-174700-rfc-studio-workbench-p9) | 已立项并启动多模型自举施工
+20261203-212500-dock-terminal-output | 2026-12-03 | 施工底栏“终端”补齐模型调用的提示词与输出落盘 | [LOG.md](LOG.md#20261203-212500-dock-terminal-output) | 未提交
+20261204-041500-stale-running-read-recovery | 2026-12-04 | 读路径自动回收已退出执行进程锁并提示恢复：修复守护进程意外中断后仍显示 RUNNING 无提示的问题，同步续跑 `run-20261203-174817-b2b3ff`（PID `73660`） | [LOG.md](LOG.md#20261204-041500-stale-running-read-recovery) | 已自测并提交至 `main`（未动 `dev`）

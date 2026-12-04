@@ -1070,12 +1070,19 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
     return () => { active = false; clearTimeout(timer); };
   }, [settling, runId, client, saveSession, flushSession, locale]);
   const railIndex = (RAIL_STEPS as readonly GuidedStep[]).indexOf(shownStep);
+  const executorRecovered = snapshot?.run?.status === 'PAUSED'
+    && (snapshot.run.summary === 'Recovered after unexpected executor exit'
+      || [...snapshot.events].reverse().find((event) =>
+        event.kind === 'executor_recovered' || event.kind === 'run_resumed' || event.kind === 'run_paused'
+      )?.kind === 'executor_recovered');
   const pausedBannerText = snapshot?.run?.status === 'PAUSED'
-    ? (limitNotice ?? (lastSignOff?.runId === runId && lastSignOff.action === 'rollback'
-      ? copy.m3.rollback.paused
-      : lastSignOff?.runId === runId && lastSignOff.action === 'revise'
-        ? copy.signOff.revisedDone
-        : copy.workbench.pausedBanner))
+    ? (limitNotice ?? (executorRecovered
+      ? copy.workbench.executorRecoveredBanner
+      : lastSignOff?.runId === runId && lastSignOff.action === 'rollback'
+        ? copy.m3.rollback.paused
+        : lastSignOff?.runId === runId && lastSignOff.action === 'revise'
+          ? copy.signOff.revisedDone
+          : copy.workbench.pausedBanner))
     : null;
 
   // Setup and drawer panels can stay mounted when hidden, so only the active action gets the marker.
@@ -1650,6 +1657,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                 onConfirmBinding={(body) => client.confirmCriterionBinding(shownRunId, body).then(() => {})}
                 onOpenTask={(taskId) => setSignOffTask({ runId: shownRunId, taskId })}
                 onOpenPath={typeof client.openWorkspacePath === 'function' ? (opts) => client.openWorkspacePath(opts) : undefined}
+                stashRestorer={typeof client.restoreWorkspaceStash === 'function' ? (sha) => client.restoreWorkspaceStash(sha) : undefined}
                 onFinalized={(result) => {
                   setLastSignOff({ runId: shownRunId, action: result.action });
                   refreshShownRun();

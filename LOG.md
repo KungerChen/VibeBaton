@@ -1466,6 +1466,7 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **提交**：未提交。
 
 
+
 <a id="20261129-rfc-studio-workbench-p5"></a>
 ### [20261129-rfc-studio-workbench-p5] 新 RFC 立项：Studio Workbench Phase 5（`Ctrl+K` 导航面板）；Phase 4 RFC 归档
 
@@ -1571,6 +1572,7 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **验证情况**：已验证：`rfc_checker.check_rfc_readiness` 评分 100，无缺失章节、无警告；`extract_verification_commands` 取到四条命令；`evidence.acceptance_criteria` 解析出 16 条。未验证：没有用真实规划模型做规划调用；页面关闭时「离开」请求在 Chromium 和桌面壳里是否可靠送达，留到施工时实测；引擎实际写入的事件类型只对照了前端 `liveEvents.ts` 的标签表，没有逐一对照引擎代码；工期未估。
 - **附带发现（未处理）**：`LOG.md` 现在混有 LF 与 CRLF 两种换行（1,553 行中 55 行是 LF，来自 Phase 5 施工期间的条目）。旧条目按只追加规则未改，本条按 CRLF 追加。
 - **提交**：未提交。
+
 
 
 <a id="20261130-rfc-studio-workbench-p6"></a>
@@ -1680,6 +1682,7 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 触限暂停用琥珀色（等人处理），不用红色，不显示为失败。
 - **验证情况**：已验证：`rfc_checker.check_rfc_readiness` 评分 100，无缺失章节、无警告；`extract_verification_commands` 取到四条命令；`evidence.acceptance_criteria` 解析出 17 条。未验证：没有用真实规划模型做规划调用；暂停时在飞调用的子进程是否确实被终止，只读了协程取消的代码，没有实测；各家模型 CLI 实际上报 `duration_sec` 与 `cost_usd` 的比例没有统计；引擎是否每次恢复都会重新读配置没有核对，草稿把「恢复时读取上限」写成了要求；工期未估。
 - **提交**：未提交。
+
 
 
 <a id="20261130-rfc-studio-workbench-p7"></a>
@@ -1800,6 +1803,7 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **提交**：未提交。
 
 
+
 <a id="20261130-rfc-studio-workbench-p8"></a>
 ### [20261130-rfc-studio-workbench-p8] 新 RFC 立项：Studio Workbench Phase 8（会诊溯源完整版）
 
@@ -1807,7 +1811,8 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **改动文件**：`.baton/00_RFC.md`（换为 Phase 8，内容即上一条记录的草稿，未改动）；新增 `docs/RFC_STUDIO_WORKBENCH_P7.md`（Phase 7 RFC 归档，首行加归档说明，其余与换代前工作区文件一致）；删除 `docs/RFC_STUDIO_WORKBENCH_P8_DRAFT.md`；`AGENTS.md`（现行改为 Phase 8，历史设计加 Phase 7 归档链接）；`LOG.md`、`LOG-INDEX.md`。
 - **决策与原因**：沿用前几期的换代做法。Phase 7 调用次数上限不覆盖会诊调用的缺口仍在 Non-Goals 里，用户未要求处理。Phase 8 是方案书 8.3 节最后一项。
 - **验证情况**：已验证：新 RFC 检查器评分 100、四条验证命令、17 条验收标准；`tests.test_rfc_checker tests.test_desktop_app` 通过（结果见本轮汇报）。未验证：全量测试未跑（本轮只动文档）；未用真实规划模型试规划。
-- **提交**：未提交。未开工。
+- **提交**：未提交。
+未开工。
 
 
 <a id="20261130-p8-m1-panel-trace-record"></a>
@@ -2213,3 +2218,29 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 
 - **目的**：经用户确认授权，将三处修订后的 [最终合并版 RFC](docs/Merged_RFC.md) 正式换代写入 `.baton/00_RFC.md`（Phase 8 已于 `4bf3701` 归档至 `docs/RFC_STUDIO_WORKBENCH_P8.md`），保留 `docs/{Gemini,Codex,Claude,Merged}_RFC.md` 备查，同步更新 `AGENTS.md` 索引并刷新 `.bootstrap-runner`，随后通过 VibeBaton MCP `baton_start` 调度本机多模型阵容（Claude Fable/Opus + Codex Astra/Sol + DeepSeek V4.1 Flash）执行自举施工。
 - **立项前自检**：`.baton/00_RFC.md` 经 `check_rfc_readiness` 核验评分 `100/100`、`safe_for_overnight: true`、零警告、提取 4 条验证命令与 20 条连续验收标准，文内全部相对链接在 `.baton/` 目录下解析有效；四个受保护本地路径（`.baton/baton.toml`、`.baton/guided/`、`HANDOFF_PHASE2.md`、`docs/budget_lineup_plan.md`）保持原状。回退标签 `pre-rfc-p9-20261203` 记录换代前 `main`。
+
+
+<a id="20261203-212500-dock-terminal-output"></a>
+### [20261203-212500-dock-terminal-output] 施工底栏“终端”补齐模型调用的提示词与输出落盘
+
+- **目的**：用户反馈施工页底栏“终端”里部分调用无输出记录。核对运行 `run-20261203-174817-b2b3ff` 后确认：只有 codex 的命令带 `-o {output_file}`，会把输出写进 `out/<key>.json`；claude（`--output-format json`）和 dsh（`--json`）的回复都只在 stdout，HTTP 提供方也不写 `prompts/<key>.md`。所以这些调用的输出或提示词显示为“未记录”。另外，前端在调用进行中打开过一次后，会把“暂无输出”的结果缓存下来，调用完成后也不再重读。
+- **改动文件**：`src/vibebaton/engine.py`（`_dispatch_provider`：HTTP 调用前写提示词文件；调用返回后，如果输出文件不存在或为空，就把引擎实际采用的 `res.text` 写入；CLI 自己写过的输出文件保持不动）、`tests/test_http_provider_engine.py`、`web/src/components/guided/BottomDock.tsx`（已读回但无输出的调用在下次打开时重新读取）、`web/src/components/guided/BottomDock.test.ts`。
+- **决策**：在引擎统一补写，没有逐个改提供方的命令模板，因为模板属于用户配置，且 claude/dsh 没有对应的输出文件参数。没有把超时、停滞调用的 stderr 当作输出写入，以免影响 `evidence.task_deliverable_summaries` 的交付摘要。改动之前已经落盘的历史运行不会回填。
+- **验证**：先写测试，3 项新断言在修复前失败，修复后通过。Vitest 全量 107 个文件、1395 项通过；`npm run build -- --configLoader runner` 通过。Python 全量 1454 项中有 2 个错误，都来自 `test_sandbox` 的 `test_bundled_runtime_runs_startup_commands_in_an_unrelated_repo`（`python -m vibebaton --help` 的 stdout 为 None）；在干净的 HEAD `4d1b9bd` 工作树上同样失败，属于既有问题，与本次改动无关。尚未在真实运行中打开 Studio 实测。
+- **提交**：未提交。
+
+
+<a id="20261204-041500-stale-running-read-recovery"></a>
+### [20261204-041500-stale-running-read-recovery] 修复后台守护进程中断后仍显示 RUNNING 无提示的问题并续跑自举运行
+
+- **目的**：用户检查自举运行 `run-20261203-174817-b2b3ff` 时发现守护进程已退出但运行状态仍停在 `RUNNING` 且界面无中断提示；续跑该运行（PID `73660`）并根治该问题。
+- **根因**：`StateStore._reap_stale_locks_in_conn` 原仅在写路径（`create_run`、`resume_run` 等）调用，从未在读路径（`get_run`、`get_active_run`、`list_runs` / `get_latest_run`）执行，导致 SSE、轮询接口与状态查询持续返回陈旧的 `RUNNING`。同时前端缺少 `executor_recovered` 事件本地化及专用恢复横幅文案。
+- **修改**：
+  - `src/vibebaton/db.py`：新增 `_reap_stale_locks_safely` 并在 `get_run`、`get_active_run`、`list_runs` 读路径调用（遇只读连接异常安全忽略，非 `pid:` 合成锁保留），一旦发现已退出进程锁立即回收锁、重置卡住的任务为 `PENDING`、将运行置为 `PAUSED` 并写入 `executor_recovered` 事件。
+  - `web/src/i18n/liveEvents.ts`、`web/src/i18n/messages.ts`、`web/src/components/guided/GuidedWorkbench.tsx`：补齐 `executor_recovered` 中英文标签与摘要，在施工台为意外中断恢复的运行展示明确的中英文提示横幅及「继续运行」操作。
+  - `tests/test_core.py`、`web/src/i18n/liveEvents.test.ts`、`web/src/components/guided/GuidedWorkbench.test.ts`：补充读路径回收与合成锁保留、事件翻译及恢复横幅单测。
+- **验证**：
+  - Python `tests.test_core`、`tests.test_stdlib_only`、`tests.test_web_server` 共 101 项通过。
+  - Vitest `liveEvents.test.ts`、`i18n.test.ts`、`GuidedWorkbench.test.ts`、`tokensContract.test.ts` 共 4 文件 135 项通过；`vite build --configLoader runner` 通过。
+  - `tsc --noEmit` 在本次修改文件零错误（工作区另存在他处未提交 `GuidedSignOffPanel.tsx` 重复实现报错，未触碰）。
+- **提交**：仅将本次修复、测试与日志提交至本地 `main`；未触碰正在自举运行的 `dev` 分支及工作树其余未提交改动。

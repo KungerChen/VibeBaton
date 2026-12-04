@@ -52,6 +52,7 @@ describe('liveEvents i18n', () => {
     ['criterion_binding_confirmed', '验收条件绑定已确认'],
     ['run_paused', '运行已暂停'],
     ['run_resumed', '运行已恢复'],
+    ['executor_recovered', '后台执行进程意外中断，运行已自动暂停并保留当前进度'],
     ['human_resolved', '已处理人工裁决'],
     ['human_decision', '已记录人工决定'],
     ['gate_receipt', '已记录门禁回执'],
@@ -82,6 +83,8 @@ describe('liveEvents i18n', () => {
     expect(translateTier('routine', 'en')).toBe('Routine');
     expect(translateEventKind('role_completed', 'en')).toBe('Role Completed');
     expect(translateEventKind('role_completed', 'zh')).toBe('角色完成');
+    expect(translateEventKind('executor_recovered', 'en')).toBe('Executor Interrupted');
+    expect(translateEventKind('executor_recovered', 'zh')).toBe('执行进程中断');
   });
 
   test.each(['en', 'zh'] as const)('uses DSH provider labels in %s event summaries', (locale) => {
