@@ -212,7 +212,9 @@ export function BottomDock({
     setShownCall(call.eventId);
     const key = call.artifactKey;
     const existing = key && Object.hasOwn(artifacts, key) ? artifacts[key] : undefined;
-    if (!key || (existing && existing.phase !== 'error')) return;
+    // A call still running has no output yet, so read it again on the next open.
+    const settled = existing && existing.phase !== 'error' && !(existing.phase === 'ready' && !existing.response.output);
+    if (!key || settled) return;
     setArtifacts((all) => setArtifactRecord(all, key, { phase: 'loading' }));
     loadArtifact(key).then(
       (response) => setArtifacts((all) => setArtifactRecord(all, key, { phase: 'ready', response })),
