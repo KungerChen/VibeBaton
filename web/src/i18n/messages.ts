@@ -1,3 +1,4 @@
+import type { CrossReviewIneligibleReason } from '../components/guided/crossReview';
 import type { TourStepId } from '../components/tour/tourSteps';
 import type { AttentionCategory, BudgetProfile, CostTier, ExecutionState, NodeType, PresetCategory, Scenario, TraceKind } from '../types/graph';
 
@@ -1592,6 +1593,24 @@ export interface Messages {
       showRfc: string;
       hideRfc: string;
     };
+    crossReview: {
+      switchLabel: string;
+      ineligibleReasons: Record<CrossReviewIneligibleReason, string>;
+      title: string;
+      seats: string;
+      synthesizer: string;
+      plannedCallsChange(before: number, after: number): string;
+      limitsInEffect: string;
+      costNote: string;
+      confirmEnable: string;
+      cancel: string;
+      planChanged: string;
+      endorse: string;
+      challenge: string;
+      notReviewed: string;
+      codeContentUnverified: string;
+      synthesizerVerdict: string;
+    };
     /** The Blueprint fast lane for people who already have their RFC written. */
     pasteRfc: {
       title: string;
@@ -2828,6 +2847,28 @@ export const MESSAGES: Record<Locale, Messages> = {
         launching: 'Starting the build...',
         showRfc: 'Show technical document',
         hideRfc: 'Hide technical document',
+      },
+      crossReview: {
+        switchLabel: 'Cross-review',
+        ineligibleReasons: {
+          single_model: 'Cross-review requires at least two distinct ready models.',
+          too_many_models: 'Cross-review supports up to three distinct models.',
+          ineligible: 'Cross-review requires a ready synthesizer and two or three distinct ready models.',
+        },
+        title: 'Enable cross-review',
+        seats: 'Expert seats',
+        synthesizer: 'Synthesizer',
+        plannedCallsChange: (before, after) => `Planned calls ${before} -> ${after}`,
+        limitsInEffect: 'Limits in effect',
+        costNote: 'Reading additional reports may use more tokens or subscription quota.',
+        confirmEnable: 'Confirm enable',
+        cancel: 'Cancel',
+        planChanged: 'The cross-review plan changed. Confirm the updated plan to continue.',
+        endorse: 'Endorse',
+        challenge: 'Challenge',
+        notReviewed: 'Not reviewed',
+        codeContentUnverified: 'Code content unverified',
+        synthesizerVerdict: 'Synthesizer verdict',
       },
       pasteRfc: {
         title: 'Already have a written plan (an RFC)? Paste it here',
@@ -4137,6 +4178,28 @@ export const MESSAGES: Record<Locale, Messages> = {
         launching: '正在启动施工……',
         showRfc: '查看技术文档',
         hideRfc: '收起技术文档',
+      },
+      crossReview: {
+        switchLabel: '交叉复核',
+        ineligibleReasons: {
+          single_model: '交叉复核至少需要两种就绪型号。',
+          too_many_models: '交叉复核最多支持三种型号。',
+          ineligible: '交叉复核需要一位就绪的综合者和两到三种就绪型号。',
+        },
+        title: '开启交叉复核',
+        seats: '专家席位',
+        synthesizer: '综合者',
+        plannedCallsChange: (before, after) => `计划调用 ${before} -> ${after} 次`,
+        limitsInEffect: '生效限额',
+        costNote: '读取额外报告可能消耗更多 token 或订阅额度。',
+        confirmEnable: '确认开启',
+        cancel: '取消',
+        planChanged: '交叉复核计划已变更，请确认更新后的计划。',
+        endorse: '支持',
+        challenge: '质疑',
+        notReviewed: '未复核',
+        codeContentUnverified: '代码内容未核实',
+        synthesizerVerdict: '综合裁决',
       },
       pasteRfc: {
         title: '已经写好方案（RFC）了？直接粘贴在这里',

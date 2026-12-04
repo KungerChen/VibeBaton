@@ -2261,3 +2261,20 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - 后续编排器门禁运行 1,524 项，10 项跳过，多轮离线对话用例报 `TimeoutError`，退出码为 1。线程栈显示可启动蓝图在返回推荐前触发本机 CLI 版本和登录探测。注入慢探测复现了 5 秒客户端超时。用例改用已有的模拟 CLI 环境，保留真实 HTTP 路径，并断言蓝图就绪且含推荐。禁止真实 CLI 查找时，离线对话 API 类 8 项全部通过。[离线对话回归](tests/test_guided_api.py)
 - 修复后在包含测试补丁和构建依赖的临时检出中运行 `python -m unittest discover -s tests`。共运行 1,524 项，1,510 项通过，11 项按现有条件跳过，2 项失败，1 项错误，耗时 1,051.154 秒，退出码为 1。多轮离线对话用例及套件内的生产构建通过，剩余三项异常与 `2d3e76c` 基线复现一致。M3 定向复跑 119 项，117 项通过，2 项按现有条件跳过。全量输出在 `C:/Users/A/AppData/Local/Temp/vibebaton-m3-t5-x0g6nu9f/python-regression.log`，基线复现输出在 `C:/Users/A/AppData/Local/Temp/vibebaton-m3-m2-9mn5srgy/baseline-lifecycle.log`。
 - 定向自测通过，全量门禁待在可终止测试子进程的 Windows 宿主上复跑。四个受保护本地路径前后一致。沙箱拒绝递归清理临时基线检出，验证副本与输出保留在临时目录。收尾差异以 `8f1dc71` 为回退参考，保留在任务工作树，由编排器在门禁和审校通过后提交。
+
+<a id="20261204-105255-m4-t4-cross-review-launch"></a>
+### [20261204-105255-m4-t4-cross-review-launch] Studio Phase 9 M4-T4 交叉复核启动确认
+
+- 2026-12-04 10:52 PST，在 `baton/b2b3ff/m4-t4` 按任务白名单接入 Phase 9 RFC 第 16 条的启动流程。专家模式的交叉复核开关会说明资格不足的原因。确认框显示席位、型号规格、综合者、限额和计划调用增量。取消、`Esc` 或点击遮罩均保持关闭并将焦点还给开关。更改席位、运行阵容或模式会清除确认。[启动卡](web/src/components/guided/GuidedLaunchBar.tsx)
+- 工作台在首次 POST 前把 `cross_review: true` 和确认框内的完整快照写入待启动记录。超时刷新后沿用原快照和请求 ID。遇到 409 时沿用已有的启动前失败流程清除旧请求，并展示服务端提供的新阵容与次数。关闭新计划弹窗后仍需确认该计划才能继续对应的启动。服务端判定失去资格时关闭开关并显示原因。[工作台](web/src/components/guided/GuidedWorkbench.tsx)
+- Python HTTP 回归 1 项通过。缺快照、`A/A/B → A/B/C` 和 `A/B/C → A/B/D` 均返回 409，运行记录、守护进程和模拟派发数均为零。按最新快照提交后返回 201，记录 7 次模拟调用。工作台回归 13 项通过，核对 `4 → 6` 和 `4 → 7`、三条取消路径与焦点、请求快照、阵容和模式重置，以及两种 409 在重新确认前均无后续 `startRun` 调用。[HTTP 黄金用例](tests/test_cross_review_fullstack.py) · [工作台回归](web/src/components/guided/crossReviewFlow.test.ts)
+- Vitest 115 个文件、1,547 项通过，TypeScript 类型检查与生产构建通过。PowerShell 使用 `npm.cmd`，Vitest 和构建使用 `--configLoader runner`，避免默认配置加载器向只读的共享依赖目录写入临时文件。应用内浏览器连接受审批策略限制，独立无头 Chrome 出现 GPU 错误和渲染超时。生产构建和浏览器探测的临时目录因清理命令被沙箱拒绝而保留在系统临时目录下，前缀为 `vibebaton-m4-t4-build-` 和 `vibebaton-m4-browser-`。
+- 已自测，待用户验收。原生浏览器可在专家模式中打开交叉复核确认框，按 `Esc` 核对焦点归还，再确认并修改一个专家型号，核对开关关闭。四个受保护本地路径校验通过。交付保留在任务工作树，`7506f04` 为本轮差异核对和回退基准。
+
+<a id="20261204-110117-m4-panel-trace-compat"></a>
+### [20261204-110117-m4-panel-trace-compat] Studio Phase 9 M4 普通专家小组抽屉兼容修复
+
+- 2026-12-04 11:01 PST，从 `d3d57a5` 接手 `baton/b2b3ff/ms-m4-r1` 的审校返工。新用例在 Phase 8 轨迹和显式关闭交叉复核的轨迹中均复现了「未复核」误报。缺少建议提案时，空的建议栏目也排到了风险之后。[抽屉回归](web/src/components/guided/PanelTraceStudio.test.ts)
+- 节点抽屉仅在 `trace.cross_review?.enabled === true` 时显示复核意见、「未复核」提示和代码证据诊断，并优先排列有效质疑。普通轨迹沿用 Phase 8 的提案标记与发现、建议、风险栏目顺序。两条新用例核对提案标记、空栏目位置和复核区的可见范围，原有开启用例显式声明 `enabled: true`。[节点抽屉](web/src/components/guided/PanelTraceSection.tsx)
+- 五条指定门禁退出码均为 0。Vitest 115 个文件、1,549 项通过，TypeScript 类型检查通过。`test_panel_trace_api.py` 15 项通过、1 项因当前 Windows 权限不支持创建符号链接而跳过，`test_cross_review_fullstack.py` 1 项通过，`test_web_fullstack.py` 5 项通过。PowerShell 通过 `npm.cmd` 运行 npm，Vitest 和生产构建使用 `--configLoader runner` 避免向只读的共享依赖目录写入配置缓存。生产构建通过，仍有大分块提示。Vitest 仍有既有测试的 React `act` 提示。
+- 已自测，待用户验收。应用内浏览器连接被自动审批策略拒绝，独立 Edge 因 GPU 进程启动失败未能渲染。RFC 第 19 条的 `1280×860` 和 `375×812` 走查及截图仍待验收。构建产物 `web/dist` 和系统临时目录中的 `vibebaton-m4-r1-edge-5v3ywbpg` 因清理命令被沙箱拒绝而保留。修复交付在当前工作树，回退参考为 `d3d57a5`。

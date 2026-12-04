@@ -1,8 +1,10 @@
 import type {
   ArtifactText,
   PanelTrace,
+  PanelTraceCrossReviewDiagnostic,
   PanelTraceDecision,
   PanelTraceMember,
+  PanelTracePeerReview,
   PanelTraceProposal,
   RunPanelTraceResponse,
 } from '../../api/client';
@@ -10,6 +12,10 @@ import { PANEL_SPECIALIST_NODE_PREFIX, PANEL_SYNTHESIZER_NODE_ID } from '../../e
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
 }
 
 function hasTraceContainers(value: unknown): value is PanelTrace {
@@ -36,6 +42,27 @@ function readArtifactText(value: unknown): ArtifactText | null {
     && typeof value.bytes === 'number'
     ? value as unknown as ArtifactText
     : null;
+}
+
+/** The server stores diagnostics at trace level. Attach each one to its proposal for the drawer. */
+function attachProposalDiagnostics(trace: PanelTrace): PanelTrace {
+  const traceDiagnostics = Array.isArray(trace.cross_review_diagnostics) ? trace.cross_review_diagnostics : [];
+  const members = trace.members.map((member) => {
+    const memberDiagnostics = Array.isArray(member.cross_review_diagnostics) ? member.cross_review_diagnostics : [];
+    const diagnostics = [...traceDiagnostics, ...memberDiagnostics];
+    if (diagnostics.length === 0) return member;
+
+    const proposals = member.proposals.map((proposal) => {
+      const related = diagnostics.filter((diagnostic: unknown) =>
+        isRecord(diagnostic) && diagnostic.proposal_id === proposal.id);
+      if (related.length === 0) return proposal;
+
+      const existing = Array.isArray(proposal.cross_review_diagnostics) ? proposal.cross_review_diagnostics : [];
+      return { ...proposal, cross_review_diagnostics: [...new Set([...existing, ...related])] };
+    });
+    return { ...member, proposals };
+  });
+  return { ...trace, members };
 }
 
 export function isPanelNodeId(id: string): boolean {
@@ -80,7 +107,7 @@ export function readPanelTraceResponse(raw: unknown, runId: string): RunPanelTra
     run_id: responseRunId,
     has_panel: true,
     has_trace: true,
-    trace: raw.trace,
+    trace: attachProposalDiagnostics(raw.trace),
     reports,
     master_spec: readArtifactText(raw.master_spec),
   };
@@ -133,6 +160,48 @@ export function orderDecisions(trace: PanelTrace): {
 
 export function proposalOwner(trace: PanelTrace, proposalId: string): PanelTraceMember | null {
   return trace.members.find((member) => member.proposals.some((proposal) => proposal.id === proposalId)) ?? null;
+}
+
+/** Peer reviews carry the server's validated evidence. Guard the fields used by the drawer. */
+export function validPeerReviews(proposal: PanelTraceProposal): PanelTracePeerReview[] {
+  if (!Array.isArray(proposal.peer_reviews)) return [];
+  return proposal.peer_reviews.filter((review: unknown): review is PanelTracePeerReview =>
+    isRecord(review)
+    && review.proposal_id === proposal.id
+    && isNonEmptyString(review.reviewer_member_id)
+    && isNonEmptyString(review.reviewer_model)
+    && (review.verdict === 'endorse' || review.verdict === 'challenge')
+    && isNonEmptyString(review.reason)
+    && Array.isArray(review.evidence)
+    && review.evidence.length > 0
+    && review.evidence.every((evidence: unknown) => isRecord(evidence)
+      && isNonEmptyString(evidence.quote)
+      && (evidence.source === 'rfc' || evidence.source === 'report'
+        || (evidence.source === 'repo' && isNonEmptyString(evidence.location)))));
+}
+
+export function hasValidChallenge(proposal: PanelTraceProposal): boolean {
+  return validPeerReviews(proposal).some(({ verdict }) => verdict === 'challenge');
+}
+
+export function orderProposalsForDrawer(member: PanelTraceMember): PanelTraceProposal[] {
+  const challenged: PanelTraceProposal[] = [];
+  const others: PanelTraceProposal[] = [];
+  for (const proposal of member.proposals) {
+    (hasValidChallenge(proposal) ? challenged : others).push(proposal);
+  }
+  return [...challenged, ...others];
+}
+
+export function unverifiedCodeDiagnostics(proposal: PanelTraceProposal): PanelTraceCrossReviewDiagnostic[] {
+  if (!Array.isArray(proposal.cross_review_diagnostics)) return [];
+  return proposal.cross_review_diagnostics.filter((diagnostic: unknown): diagnostic is PanelTraceCrossReviewDiagnostic =>
+    isRecord(diagnostic)
+    && diagnostic.code === 'code_content_unverified'
+    && diagnostic.proposal_id === proposal.id
+    && isNonEmptyString(diagnostic.reviewer_member_id)
+    && isNonEmptyString(diagnostic.reviewer_model)
+    && typeof diagnostic.text === 'string');
 }
 
 export function proposalsByKind(member: PanelTraceMember): Record<PanelTraceProposal['kind'], PanelTraceProposal[]> {

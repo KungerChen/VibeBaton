@@ -1,6 +1,6 @@
 import { Term } from '../term/Term';
 import { deviceReducesMotion } from '../../lib/motion';
-import { useEffect, useId, useRef } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useRef } from 'react';
 import type {
   CriterionBindingInput, PanelSpecialist, ModelCatalogResponse, ProjectSize, RecommendedLineup, SavedLineupProfile,
   WorkflowLineup, WorkflowMode, WorkflowRecommendation,
@@ -8,6 +8,10 @@ import type {
 import { useI18n } from '../../i18n';
 import type { GuidedM3Messages, Locale } from '../../i18n/messages';
 import { formatProviderDisplay, translateRole } from '../../i18n/presets';
+import { CrossReviewLaunchContext, needsCrossReviewConfirmation } from '../inspector/launchWizard';
+import { Switch } from '../ui/switch';
+import { buildSnapshot, eligibility, plannedCalls } from './crossReview';
+import { CrossReviewConfirmModal } from './CrossReviewConfirmModal';
 import {
   applySavedLineup, assignRoleModelSpec, assignRoleProvider, coerceEffort,
   effortOptionsFor, effortSourceFor, modelsForProvider, parseRoleSpec,
@@ -347,6 +351,10 @@ export function GuidedLaunchBar({
   const setup = messages.guided.setup;
   const panelHint = useId();
   const panelHelp = useId();
+  const crossReviewLabel = useId();
+  const crossReviewHelp = useId();
+  const crossReviewSwitch = useRef<HTMLButtonElement>(null);
+  const crossReview = useContext(CrossReviewLaunchContext);
   const cardRef = useRef<HTMLElement>(null);
   const controlsDisabled = pending || locked;
   const bindings = confirmation?.bindings;
@@ -357,7 +365,36 @@ export function GuidedLaunchBar({
     ? copy.launch.lineupByBudget(messages.budgetProfile.options[lineup.budget].label) : null;
   const panel = panelToggleState(panelFailure, controlsDisabled);
   const choices = [...new Set([...providers, ...Object.values(lineup.roles)])];
-  const specialists = panelists ?? recommendation.panelists ?? [];
+  const selectedSpecialists = panelists ?? recommendation.panelists ?? [];
+  const crossReviewState = crossReview?.confirmation;
+  const pendingSnapshot = crossReviewState?.status === 'off' || crossReviewState?.status === 'confirmed'
+    ? crossReview?.pendingSnapshot : null;
+  const plan = crossReview?.updatedPlan ?? pendingSnapshot;
+  const specialists = plan?.seats.map(({ id, provider, model, effort }) => ({
+    id, provider, model: effort ? `${model}@${effort}` : model,
+    perspective: selectedSpecialists.find((seat) => seat.id === id)?.perspective ?? id,
+  })) ?? selectedSpecialists;
+  const dispatchCrossReview = crossReview?.dispatch;
+  const crossReviewCopy = messages.guided.crossReview;
+  const snapshot = plan ?? (panelFailure ? null : buildSnapshot({ ...recommendation, panelists: [...selectedSpecialists] }));
+  const modelEligibility = eligibility(specialists);
+  const reason = crossReviewState?.status === 'ineligible' ? crossReviewState.reason
+    : modelEligibility.reason ?? (!snapshot ? 'ineligible' : null);
+  const awaitingCrossReview = mode === 'panel' && crossReview !== null && needsCrossReviewConfirmation(crossReview);
+  const launchDisabled = disabled || pending || awaitingCrossReview;
+
+  // Compare choices from Blueprint, independent of any updated plan displayed after a conflict.
+  const selection = JSON.stringify([lineup, panelists != null, selectedSpecialists, recommendation.panel_synthesizer, panelFailure]);
+  const lastSelection = useRef<{ mode: WorkflowMode; selection: string; locked: boolean }>(null);
+  useLayoutEffect(() => {
+    const previous = lastSelection.current;
+    lastSelection.current = { mode, selection, locked };
+    if (!previous) return;
+    if (previous.mode !== mode) dispatchCrossReview?.({ type: 'modeChanged' });
+    else if (!locked && !previous.locked && previous.selection !== selection) dispatchCrossReview?.({ type: 'lineupChanged' });
+  }, [mode, selection, locked, dispatchCrossReview]);
+  useLayoutEffect(() => () => dispatchCrossReview?.({ type: 'lineupChanged' }), [dispatchCrossReview]);
+
   // A specialist needs a named model, so only tools the catalog lists models for can be chosen.
   const panelChoices = [...new Set([...providers, ...specialists.map((member) => member.provider)])]
     .filter((choice) => modelsForProvider(catalog.models, choice).length > 0);
@@ -615,9 +652,38 @@ export function GuidedLaunchBar({
               })}
             </p>
           ) : null}
+          {mode === 'panel' && crossReview ? (
+            <div className="guided-launch-bar__cross-review">
+              <label className="guided-launch-bar__panel-switch">
+                <Switch ref={crossReviewSwitch} checked={!!pendingSnapshot || crossReview.confirmation.enabled}
+                  aria-labelledby={crossReviewLabel} aria-describedby={crossReviewHelp}
+                  disabled={controlsDisabled || reason !== null}
+                  onCheckedChange={(enabled) => {
+                    if (!enabled) crossReview.dispatch({ type: 'cancel' });
+                    else if (snapshot) crossReview.dispatch({ type: crossReview.updatedPlan ? 'serverPlanChanged' : 'open', snapshot });
+                  }} />
+                <span id={crossReviewLabel} className="guided-launch-bar__panel-title">{crossReviewCopy.switchLabel}</span>
+                {thisRunOnly}
+              </label>
+              <p id={crossReviewHelp} className="guided-launch-bar__panel-help">
+                {reason ? crossReviewCopy.ineligibleReasons[reason] : snapshot && crossReviewCopy.plannedCallsChange(
+                  plannedCalls(snapshot.seats.length, 0, false), snapshot.planned_calls,
+                )}
+              </p>
+              {crossReview.updatedPlan && !crossReview.confirmation.enabled ? (
+                <p role="status" className="guided-launch-bar__panel-hint">{crossReviewCopy.planChanged}</p>
+              ) : null}
+              {!controlsDisabled && crossReviewState?.status === 'confirming' ? (
+                <CrossReviewConfirmModal open snapshot={crossReviewState.snapshot}
+                  limits={runLimits ?? limitsCopy.unavailable} returnFocusTo={crossReviewSwitch}
+                  onConfirm={(confirmed) => crossReview.dispatch({ type: 'confirm', snapshot: confirmed })}
+                  onCancel={() => crossReview.dispatch({ type: 'cancel' })} />
+              ) : null}
+            </div>
+          ) : null}
         </div>
         {confirmation ? null : (
-          <button type="button" className="guided-launch-bar__launch" disabled={disabled || pending}
+          <button type="button" className="guided-launch-bar__launch" disabled={launchDisabled}
             data-primary={primary ? 'true' : undefined} onClick={onLaunch}>
             {pending ? copy.launch.launching : copy.launch.action}
           </button>
@@ -708,7 +774,7 @@ export function GuidedLaunchBar({
               {copy.launch.back}
             </button>
             <button type="button" className="guided-launch-bar__confirm-start" data-primary={primary ? 'true' : undefined}
-              autoFocus disabled={disabled || pending}
+              autoFocus disabled={launchDisabled}
               onClick={onConfirm}>
               {pending ? copy.launch.launching : copy.launch.confirm}
             </button>

@@ -110,9 +110,28 @@
 }
 
 .panel-trace__outcomes,
-.panel-trace__meta {
+.panel-trace__meta,
+.panel-trace__reviews-empty,
+.panel-trace__diagnostics {
   color: var(--muted-foreground);
   font-size: var(--fs-meta);
+}
+
+.panel-trace .panel-trace__reviews,
+.panel-trace .panel-trace__diagnostics {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0;
+  list-style: none;
+}
+
+.panel-trace .panel-trace__reviews {
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
+}
+
+.panel-trace__review-evidence {
+  color: var(--muted-foreground);
 }
 
 .panel-trace__label {

@@ -21,6 +21,7 @@ import type {
 import {
   ApiError,
   BatonApiClient,
+  CrossReviewPlanChangedError,
   type BrainstormTurnResult,
   type CliDriver,
   type CliInstallRequest,
@@ -28,6 +29,8 @@ import {
   type CliLoginResult,
   type CliRegistry,
   type CliRegistryScanResponse,
+  type CrossReviewPlanChangedResponse,
+  type CrossReviewSnapshot,
   type FinalizeResult,
   type GateReceipt,
   type GuidedSession,
@@ -179,6 +182,77 @@ test('M3 keyed launch reuses the request ID and exposes nullable replay daemon P
     expect(JSON.parse(String(options?.body))).toEqual(payload);
     expect(options?.signal).toBeInstanceOf(AbortSignal);
   }
+});
+
+const crossReviewSnapshot: CrossReviewSnapshot = {
+  seats: [
+    { id: 'ux_copy', provider: 'claude_sub', model: 'claude-opus-5-5', effort: 'high' },
+    { id: 'source_truth', provider: 'codex_sub', model: 'gpt-6.2-sol', effort: 'max' },
+    { id: 'delivery', provider: 'openai_http', model: 'gpt-6.2-sol', effort: 'medium' },
+  ],
+  synthesizer: { provider: 'claude_sub', model: 'sonnet@high' },
+  planned_calls: 6,
+};
+
+test('startRun sends the confirmed cross-review snapshot with the panel launch', async () => {
+  const started = { run_id: 'panel-run', daemon_pid: 42, status: 'STARTED' };
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(started, { status: 201 }));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+  const payload = {
+    launch_request_id: 'panel-confirmation',
+    rfc_markdown: '# Panel RFC',
+    mode: 'panel',
+    panelists: [{ id: 'ux_copy', provider: 'claude_sub', model: 'opus@high' },
+      { id: 'source_truth', provider: 'codex_sub', model: 'gpt-6.2-sol@max' },
+      { id: 'delivery', provider: 'openai_http', model: 'gpt-6.2-sol@medium' }],
+    cross_review: true,
+    cross_review_snapshot: crossReviewSnapshot,
+  } satisfies Parameters<BatonApiClient['startRun']>[0];
+
+  await expect(client.startRun(payload)).resolves.toEqual(started);
+  expect(fetchImpl).toHaveBeenLastCalledWith('/api/runs/start', {
+    ...jsonRequest('POST', payload), signal: expect.any(AbortSignal),
+  });
+});
+
+test.each([
+  { code: 'snapshot_missing', snapshot: crossReviewSnapshot },
+  { code: 'ineligible', snapshot: null },
+  {
+    code: 'plan_changed',
+    snapshot: {
+      ...crossReviewSnapshot,
+      seats: [...crossReviewSnapshot.seats.slice(0, 2), { id: 'delivery', provider: 'gemini_http', model: 'gemini-4-neon', effort: 'medium' }],
+      planned_calls: 7,
+    },
+  },
+] satisfies CrossReviewPlanChangedResponse[])('maps the $code 409 to a typed cross-review error', async (conflict) => {
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(conflict, { status: 409 }));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  const result = client.startGuidedRun({
+    launch_request_id: 'panel-confirmation', mode: 'panel', cross_review: true,
+    ...(conflict.code === 'snapshot_missing' ? {} : { cross_review_snapshot: crossReviewSnapshot }),
+  });
+  await expect(result).rejects.toBeInstanceOf(CrossReviewPlanChangedError);
+  await expect(result).rejects.toMatchObject({ status: 409, code: conflict.code, snapshot: conflict.snapshot, data: conflict });
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+});
+
+test.each([
+  { status: 409, body: { code: 'LAUNCH_PREFLIGHT' } },
+  { status: 409, body: { code: 'plan_changed', snapshot: { ...crossReviewSnapshot, seats: [{}] } } },
+  { status: 400, body: { code: 'plan_changed', snapshot: crossReviewSnapshot } },
+])('preserves generic launch error behavior for HTTP $status $body.code outside the cross-review contract', async ({ status, body }) => {
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(body, { status }));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  await expect(client.startRun({ launch_request_id: 'panel-confirmation', mode: 'panel' })).rejects.toMatchObject({
+    name: 'ApiError', status, code: body.code,
+  });
 });
 
 test.each(['revert_revision', 'abandon_all', 'undo'] as const)('M3 rollback sends the explicit %s mode', async (mode) => {

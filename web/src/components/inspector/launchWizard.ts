@@ -1,6 +1,38 @@
-import { useEffect, useMemo, useState } from 'react';
-import type { BatonApiClient, RfcCheckHint } from '../../api/client';
+import { createContext, useEffect, useMemo, useState, type Dispatch } from 'react';
+import type { BatonApiClient, CrossReviewSnapshot, RfcCheckHint } from '../../api/client';
 import type { RfcReadinessResult } from '../../types/graph';
+import {
+  crossReviewConfirmationReducer, initialCrossReviewConfirmation,
+  type CrossReviewConfirmationAction, type CrossReviewConfirmationState,
+} from '../guided/crossReview';
+
+interface CrossReviewLaunchState {
+  confirmation: CrossReviewConfirmationState;
+  /** Keep the server's offer available if the user dismisses its dialog. */
+  updatedPlan: CrossReviewSnapshot | null;
+}
+
+export const initialCrossReviewLaunch: CrossReviewLaunchState = {
+  confirmation: initialCrossReviewConfirmation, updatedPlan: null,
+};
+
+export function crossReviewLaunchReducer(state: CrossReviewLaunchState, action: CrossReviewConfirmationAction): CrossReviewLaunchState {
+  const confirmation = crossReviewConfirmationReducer(state.confirmation, action);
+  let updatedPlan = state.updatedPlan;
+  if (action.type === 'serverPlanChanged') updatedPlan = action.snapshot;
+  if (action.type === 'lineupChanged' || action.type === 'modeChanged' || action.type === 'ineligible') updatedPlan = null;
+  return confirmation === state.confirmation && updatedPlan === state.updatedPlan ? state : { confirmation, updatedPlan };
+}
+
+export function needsCrossReviewConfirmation({ confirmation, updatedPlan }: CrossReviewLaunchState): boolean {
+  return confirmation.status === 'confirming' || (updatedPlan !== null && !confirmation.enabled);
+}
+
+/** Shared by the workbench's start adapter and the launch card nested in Blueprint. */
+export const CrossReviewLaunchContext = createContext<(CrossReviewLaunchState & {
+  dispatch: Dispatch<CrossReviewConfirmationAction>;
+  pendingSnapshot: CrossReviewSnapshot | null;
+}) | null>(null);
 
 export type SkipDecision =
   | { kind: 'advance' }

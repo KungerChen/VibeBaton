@@ -145,6 +145,15 @@
   cursor: pointer;
 }
 
+.guided-launch-bar__cross-review {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-top: 0.25rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
+}
+
 .guided-launch-bar__panel-switch input {
   width: 1rem;
   height: 1rem;

@@ -144,3 +144,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261203-201137-p9-m1-remediation | 2026-12-03 | 修复验收围栏、候选命令、加粗标题和草稿阵容探测回归 | [LOG.md](LOG.md#20261203-201137-p9-m1-remediation) | 已自测，待用户验收
 20261204-041103-m2-t4-rfc-format | 2026-12-04 | 接入预算选型、工作区切换取消及 RFC 整理全栈回归 | [LOG.md](LOG.md#20261204-041103-m2-t4-rfc-format) | 已自测，待用户验收
 20261204-082749-m3-t5-cross-review-closeout | 2026-12-04 | Studio Phase 9 M3 专家交叉复核及离线对话回归（实现基线 `8f1dc71`） | [LOG.md](LOG.md#20261204-082749-m3-t5-cross-review-closeout) | 定向自测通过，全量门禁受宿主权限阻塞
+20261204-105255-m4-t4-cross-review-launch | 2026-12-04 | 交叉复核开关、启动快照与 409 重新确认，覆盖工作台与 HTTP 派发边界 | [LOG.md](LOG.md#20261204-105255-m4-t4-cross-review-launch) | 已自测，待用户验收
+20261204-110117-m4-panel-trace-compat | 2026-12-04 | 修复普通专家小组抽屉的复核误报与栏目顺序，两条回归及五条门禁通过 | [LOG.md](LOG.md#20261204-110117-m4-panel-trace-compat) | 已自测，待用户验收

@@ -98,6 +98,30 @@ describe('i18n guarantees', () => {
     }
   });
 
+  test('cross-review confirmation and drawer copy use symmetric keys and English ASCII sentence case', () => {
+    const keys = [
+      'cancel', 'challenge', 'codeContentUnverified', 'confirmEnable', 'costNote', 'endorse',
+      'ineligibleReasons', 'limitsInEffect', 'notReviewed', 'planChanged', 'plannedCallsChange',
+      'seats', 'switchLabel', 'synthesizer', 'synthesizerVerdict', 'title',
+    ];
+    for (const locale of ['en', 'zh'] as const) {
+      const copy = MESSAGES[locale].guided.crossReview;
+      expect(Object.keys(copy).sort()).toEqual(keys);
+      expect(Object.keys(copy.ineligibleReasons).sort()).toEqual(['ineligible', 'single_model', 'too_many_models']);
+      expect(copy.plannedCallsChange(4, 6)).toContain('4 -> 6');
+      expect(copy.plannedCallsChange(4, 7)).toContain('4 -> 7');
+    }
+    const en = MESSAGES.en.guided.crossReview;
+    expect(en.title).toBe('Enable cross-review');
+    expect(MESSAGES.zh.guided.crossReview.title).toBe('开启交叉复核');
+    for (const { path, text } of collectStrings(en)) {
+      expect(text, `Expected ASCII copy at ${path}`).toMatch(/^[\x20-\x7E]+$/);
+      for (const sentence of text.split(/(?<=[.!?]) /)) {
+        expect(sentence, `Expected sentence case at ${path}`).toMatch(/^[A-Z][^A-Z]*$/);
+      }
+    }
+  });
+
   test('pricing messages use the Studio titles, sync actions, and source labels', () => {
     expect(MESSAGES.en.pricing).toMatchObject({
       title: 'API pricing',
