@@ -243,6 +243,7 @@ class OrchestrationEngine:
         self._merge_lock = asyncio.Lock()
         self._run_children: dict[str, set[asyncio.Task[bool]]] = {}
         self._limited_runs: set[str] = set()
+        self._auto_applying: set[str] = set()  # runs continuing after an auto-applied retry
         self._validate_worktree_root(self.cfg.daemon.worktree_root)
 
     @property
@@ -1039,17 +1040,19 @@ class OrchestrationEngine:
                 self.store.release_run_execution(run_id, token)
         if result_status == RunStatus.FAILED:
             # Outside the execution lock so a retry is never blocked by the diagnosis.
-            await self._after_run_failed(run_id)
+            result_status = await self._after_run_failed(run_id) or result_status
         return result_status
 
-    async def _after_run_failed(self, run_id: str) -> None:
+    async def _after_run_failed(self, run_id: str) -> RunStatus | None:
         """Diagnose a run that just failed, read-only and at most once per failure.
 
-        Never raises and never changes the run's status; Phase 11 M2 adds the guarded
-        auto-apply step after the diagnosis here.
+        Under ``[diagnosis].auto_apply`` and its guards, the proposal is then applied through the
+        same retry transaction as a human's and the run executes once more in this process.
+        Never raises. Returns the status after that continuation, or ``None`` when the run stays FAILED.
         """
+        result = None
         try:
-            await diagnosis.auto_diagnose_failed_run(
+            result = await diagnosis.auto_diagnose_failed_run(
                 self.store, self.cfg, self.repo_path, run_id,
                 credentials_path=self.credentials_path,
                 # Late-bound so the engine's CLI hook also serves the diagnosis call.
@@ -1057,6 +1060,41 @@ class OrchestrationEngine:
             )
         except Exception:  # noqa: BLE001 - a diagnosis problem must not surface as a run error
             _LOGGER.exception("Failure diagnosis of run %s did not complete", run_id)
+        if not self.cfg.diagnosis.auto_apply:
+            return None
+        try:
+            return await self._auto_apply(run_id, result)
+        except Exception:  # noqa: BLE001 - nor may the auto-apply step
+            _LOGGER.exception("Auto-applying the diagnosis of run %s did not complete", run_id)
+            run = self.store.get_run(run_id)
+            return RunStatus(run["status"]) if run and run["status"] != RunStatus.FAILED.value else None
+
+    async def _auto_apply(self, run_id: str, result: dict[str, Any] | None) -> RunStatus | None:
+        plan, reason = diagnosis.auto_apply_plan(self.store, run_id, result, chained=run_id in self._auto_applying)
+        detail = ""
+        if plan is not None:
+            try:
+                retried = self.store.retry_failed_run(
+                    run_id, **plan, actor="engine", source="auto_apply", setting=diagnosis.AUTO_APPLY_SETTING,
+                )
+            except ValueError as exc:  # a rejected option, a busy run, or a run that left FAILED
+                plan, reason, detail = None, "retry_rejected", str(exc)[:300]
+            else:
+                if retried.replayed:
+                    plan, reason = None, "already_applied"
+        if plan is None:
+            payload = {"diagnosis_id": result["diagnosis_id"] if result else None, "reason": reason}
+            self.store.log_event(
+                run_id, diagnosis.AUTO_APPLY_SKIPPED, message=f"Auto-apply skipped: {reason}",
+                payload={**payload, "detail": detail} if detail else payload,
+            )
+            return None
+        # Only this one continuation: a failure inside it is diagnosed but never auto-applied again.
+        self._auto_applying.add(run_id)
+        try:
+            return await self.resume_run(run_id)
+        finally:
+            self._auto_applying.discard(run_id)
 
     async def _execute_run_claimed(self, run_id: str) -> RunStatus:
         run = self.store.get_run(run_id)

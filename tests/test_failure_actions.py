@@ -534,5 +534,135 @@ class RetryNoteWordingTests(unittest.TestCase):
         self.assertNotIn("## Retry Note", self.prompt(run))
 
 
+
+# ----------------------------------------------------------------------
+# Acceptance 11: the engine applies a proposal on its own, inside the guards
+# ----------------------------------------------------------------------
+
+
+class AutoApplyEngineTests(PinnedKeysCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.write_config(auto_on_failure=True, auto_apply=True)
+
+    def test_scope_is_extended_and_the_run_continues_to_the_final_gate(self) -> None:
+        """(a) and (e): engine-signed events and prompt, and still no merge without the owner."""
+        main_before = _run_git(self.repo, ["rev-parse", "main"]).stdout
+
+        code, run_id = self.cli_run()
+
+        self.assertEqual(code, 0)
+        run = self.store.get_run(run_id)
+        self.assertEqual(run["status"], "READY_FOR_FINAL_GATE")
+        self.assertEqual(_run_git(self.repo, ["rev-parse", "main"]).stdout, main_before)
+        [scope_event] = self.events(run_id, "task_scope_extended")
+        [retry_event] = self.events(run_id, "failure_retried")
+        signature = {"actor": "engine", "source": "auto_apply", "setting": "diagnosis.auto_apply",
+                     "diagnosis_id": "diagnosis_1"}
+        for event in (scope_event, retry_event):
+            payload = json.loads(event["payload_json"])
+            self.assertEqual(event["actor"], "engine")
+            self.assertEqual({key: payload.get(key, event["actor"]) for key in signature}, signature)
+        retry_payload = json.loads(retry_event["payload_json"])
+        self.assertEqual(retry_payload["idempotency_key"], f"auto:{run_id}:0")
+        self.assertEqual(retry_payload["note_source"], "diagnosis")
+        self.assertEqual(self.events(run_id, "failure_auto_apply_skipped"), [])
+        self.assertIn("forwarded by the engine under the project setting `diagnosis.auto_apply`.",
+                      self.cli.prompts[-1])
+        for prompt in self.cli.prompts:
+            for phrase in (*FORBIDDEN, "human project owner", "approved"):
+                self.assertNotIn(phrase, prompt)
+        self.assertEqual(self.cli.roles.count(diagnosis.ROLE), 1)
+
+    def test_a_repeat_failure_after_auto_apply_is_only_diagnosed(self) -> None:
+        """(b): the second failure of the same task gets a diagnosis and stops for a human."""
+        self.cli.stubborn = True
+
+        code, run_id = self.cli_run()
+
+        self.assertEqual((code, self.store.get_run(run_id)["status"]), (1, "FAILED"))
+        autos = [p for p in self.payloads(run_id, "failure_diagnosis_started") if p["trigger"] == "auto"]
+        self.assertEqual([p["failure_epoch"] for p in autos], [0, 1])
+        self.assertEqual(len(self.events(run_id, "failure_retried")), 1)
+        self.assertEqual(self.payloads(run_id, "failure_auto_apply_skipped"),
+                         [{"diagnosis_id": "diagnosis_2", "reason": "repeat_after_auto_apply"}])
+
+    def test_a_broken_auto_apply_never_reaches_the_caller(self) -> None:
+        with patch("vibebaton.db.StateStore.retry_failed_run", side_effect=RuntimeError("boom")), \
+                self.assertLogs("vibebaton.engine", level="ERROR"):
+            code, run_id = self.cli_run()
+
+        self.assertEqual((code, self.store.get_run(run_id)["status"]), (1, "FAILED"))
+
+    def test_switched_off_means_no_auto_apply_events(self) -> None:
+        self.write_config(auto_on_failure=True, auto_apply=False)
+
+        code, run_id = self.cli_run()
+
+        self.assertEqual(code, 1)
+        self.assertEqual([k for k in (e["kind"] for e in self.store.get_events(run_id, limit=-1))
+                          if k in ("failure_retried", "task_scope_extended", "failure_auto_apply_skipped")], [])
+
+
+class AutoApplyGuardTests(unittest.TestCase):
+    """(c), (d) and the rest of the guards, decided from the run record alone."""
+
+    def decide(self, run: FailedRun, reply: str | None, **options: Any) -> tuple[dict[str, Any] | None, str | None]:
+        result = run.diagnose(FakeDiagnostician(reply)) if reply is not None else None
+        return diagnosis.auto_apply_plan(run.store, run.run_id, result, **options)
+
+    def test_scope_paths_must_come_from_the_gate(self) -> None:
+        run = FailedRun(self)
+        plan, reason = self.decide(run, verdict())
+        self.assertIsNone(reason)
+        self.assertEqual(plan, {"note": "Update the pinned key set only.", "note_source": "diagnosis",
+                                "diagnosis_id": "diagnosis_1", "idempotency_key": f"auto:{run.run_id}:0",
+                                "scope_extension": {"task_id": "T1", "add_paths": ["tests/test_api.py"]}})
+
+        tracked_only = verdict(action={"kind": "retry_with_scope", "task_id": "T1", "add_paths": ["README.md"]})
+        self.assertEqual(self.decide(FailedRun(self), tracked_only), (None, "path_not_in_out_of_scope_tests"))
+
+    def test_actions_that_are_never_automatic(self) -> None:
+        cases = (
+            (verdict(action={"kind": "stop_and_replan"}), "requires_confirmation"),
+            (verdict("undetermined"), "undetermined"),
+            (verdict(action={"kind": "none"}), "no_action"),
+            (verdict(action={"kind": "retry"}), "category_mismatch"),  # a plain retry only for transient
+        )
+        for reply, reason in cases:
+            with self.subTest(reason=reason):
+                self.assertEqual(self.decide(FailedRun(self), reply), (None, reason))
+
+    def test_transient_retry_and_timeout(self) -> None:
+        plan, reason = self.decide(FailedRun(self, exec_error=True, out_of_scope=()), verdict("transient", {"kind": "retry"}))
+        self.assertIsNone(reason)
+        self.assertNotIn("scope_extension", plan)
+
+        timeout = verdict("transient", {"kind": "retry_with_gate_timeout", "task_id": "T1", "gate_timeout_sec": 3600})
+        plan, reason = self.decide(FailedRun(self, exit_codes=(1, 124), out_of_scope=()), timeout)
+        self.assertEqual((plan["gate_timeout_sec"], reason), (3600, None))
+        # A timeout proposal after a non-124 receipt never even validates.
+        self.assertEqual(self.decide(FailedRun(self, exit_codes=(124, 1), out_of_scope=()), timeout), (None, "no_action"))
+
+    def test_limits(self) -> None:
+        """(d): the diagnosis used the last invocation, or there was none left for it."""
+        self.assertEqual(self.decide(FailedRun(self, max_invocations=4), verdict()), (None, "limit_reached"))
+        self.assertEqual(self.decide(FailedRun(self, max_invocations=3), verdict()), (None, "limit_reached"))
+
+    def test_loops_staleness_and_missing_diagnoses(self) -> None:
+        run = FailedRun(self)
+        result = run.diagnose(FakeDiagnostician())
+        self.assertEqual(diagnosis.auto_apply_plan(run.store, run.run_id, result, chained=True),
+                         (None, "auto_apply_chain_limit"))
+        self.assertEqual(diagnosis.auto_apply_plan(run.store, run.run_id, None), (None, "no_diagnosis"))
+        run.store.log_event(run.run_id, "failure_retried", actor="human", payload={"task_ids": ["T1"]})
+        self.assertEqual(diagnosis.auto_apply_plan(run.store, run.run_id, result), (None, "superseded"))
+
+        repeat = FailedRun(self)
+        repeat.store.log_event(repeat.run_id, "failure_retried", actor="engine",
+                               payload={"task_ids": ["T1"], "source": "auto_apply"})
+        self.assertEqual(self.decide(repeat, verdict()), (None, "repeat_after_auto_apply"))
+
+
 if __name__ == "__main__":
     unittest.main()
