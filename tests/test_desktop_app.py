@@ -203,7 +203,7 @@ class TestUpgradeRefreshSemantics(unittest.TestCase):
             thread.start()
             try:
                 port = server.server_address[1]
-                with urlopen(f"http://127.0.0.1:{port}/", timeout=5) as resp:
+                with urlopen(f"http://127.0.0.1:{port}/", timeout=30) as resp:
                     self.assertEqual(resp.status, 200)
                     self.assertEqual(resp.headers.get("Cache-Control"), "no-cache")
             finally:

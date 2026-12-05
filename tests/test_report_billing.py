@@ -6,6 +6,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from vibebaton.db import StateStore
 from vibebaton.report import compute_run_telemetry, generate_battle_report
@@ -223,6 +224,12 @@ class TestReportBilling(unittest.TestCase):
         self.assertIn("| **合计** | **4300** | **1130** | **$0.0343** |\n\n4 次调用中 3 次上报了用量。", zh_section)
 
     def test_missing_cost_for_claude_medium_model_falls_back_to_pricing_table(self) -> None:
+        # Keep the developer's ~/.vibebaton pricing files out of the lookup.
+        self.enterContext(patch.multiple(
+            "vibebaton.pricing",
+            _DEFAULT_CACHE_PATH=str(self.repo / "pricing_cache.json"),
+            _DEFAULT_CUSTOM_PATH=str(self.repo / "custom_pricing.json"),
+        ))
         self.store.log_event(
             self.run_id,
             "role_completed",

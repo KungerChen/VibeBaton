@@ -260,6 +260,9 @@ class TestDBAndQuotas(unittest.TestCase):
 
 
 class TestGitWorktreeAndWhitelist(unittest.TestCase):
+    def setUp(self) -> None:
+        self.enterContext(mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}))
+
     def test_shared_mount_skips_a_redirected_web_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

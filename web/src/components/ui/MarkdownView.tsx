@@ -1,5 +1,5 @@
 import './MarkdownView.css';
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, memo, type ReactNode } from 'react';
 
 export type TableAlign = 'left' | 'center' | 'right';
 
@@ -231,7 +231,8 @@ export function MarkdownInline({ text }: { text: string }) {
   return <>{renderInline(text)}</>;
 }
 
-export function MarkdownView({ markdown }: { markdown: string }) {
+// Prompts and outputs reach 200 KB, so parse only when the text changes.
+export const MarkdownView = memo(function MarkdownView({ markdown }: { markdown: string }) {
   const blocks = parseMarkdownBlocks(markdown);
 
   return (
@@ -306,4 +307,4 @@ export function MarkdownView({ markdown }: { markdown: string }) {
       })}
     </div>
   );
-}
+});

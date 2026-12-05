@@ -2456,6 +2456,74 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - `test_lineage_e2e` 并行时耗时 117–136 秒，按文件大小排序启动偏晚，决定了并行总耗时。
 - **提交**：`5d6fe10`（门禁反馈、越界诊断、规划器规则及测试）、`a08825e`（并行测试脚本）。未推送。
 
+<a id="20261204-214500-p10-run-allowed-paths-retry"></a>
+### [20261204-214500-p10-run-allowed-paths-retry] 修正 Phase 10 自举运行的任务白名单并重试恢复
+
+- **目的**：用户要求尽快恢复失败的 Phase 10 自举运行 `run-20261204-181955-26e68a`（失败根因见上一条）。上一条的三个提交已于本条之前推送到 `origin/main`（`73dfaab`）。
+- **修改**（都在 `.baton/runs/` 下，不进版本库）：
+  - `.baton/runs/run-20261204-181955-26e68a/01_PLAN.dag.json`：9 个任务的 `allowed_paths` 补上各自 `verify_cmd` 里运行的既有回归测试文件，并在任务 `description` 末尾加一句范围说明（只在本任务规定的行为变化使断言过时处更新，不得为掩盖回归而削弱或删除断言）。
+    - `M1-T02`：`tests/test_web_server.py`；`M1-T03`：`tests/test_cli_registry.py`；`M1-T04`：`tests/test_graph_cli_mcp.py`；`M1-T05`：`tests/test_engine_lineage.py`
+    - `M2-T01`：`tests/test_engine_notifications.py`
+    - `M3-T01`：`tests/test_lineage_db.py`；`M3-T03`：`tests/test_lineage_git_ops.py`、`tests/test_conflict_resolver.py`；`M3-T02`：`tests/test_web_server.py`
+    - `M4-T02`：`tests/test_briefing_api.py`、`tests/test_case_export.py`
+  - 原计划备份为同目录的 `01_PLAN.dag.before-allowed-paths-fix.json`。
+- **决策**：
+  - 用户原话只针对 `M1-T02`。审计整份计划后发现另有 8 个任务是同一缺口，一并补上，避免运行在夜里再次以同样方式失败。同一批并行任务之间没有共用新增的测试文件。
+  - `tests/test_stdlib_only.py`（`M1-T01`）和 `web/src/styles/tokensContract.test.ts`（`M4-T01`、`M4-T03`–`M4-T06`）是约束性测试，任务应当满足而不是修改，保持在白名单外。
+  - 只改计划文件，没有直接改 SQLite：引擎续跑时从 `plan_path` 读取计划，任务执行时会用计划刷新 `tasks.spec_json`；未开始的任务在界面上暂时仍显示旧白名单。
+  - 通过用户已开着的 Studio（7860）的 `POST /api/runs/{id}/retry` 重试，没有重启 Studio，也没有刷新 `.bootstrap-runner`。
+  - 没有动 `dev`（仍在 `bdf3d94`）。`main` 已领先 5 个提交并改过 `engine.py`、`gates.py`、`git_ops.py`、`LOG.md`，终审合入时需要与运行分支合并。
+  - “越界失败转等待人工”没有并入 RFC：改 RFC 会让在途运行的计划与 RFC 不一致，仍待用户决定。
+- **验证**：重试接口返回 200，`retried_tasks` 为 `M1-T02`；事件依次为 `failure_retried`、`run_resumed`、`daemon_spawned`（PID 89884）、`task_allocated`、`role_invoked`；运行状态 `RUNNING`，执行锁由该守护进程持有；`M1-T02` 第 4 次尝试的提示词 `M1-T02_exec_4.md` 的白名单里已有 `tests/test_web_server.py` 和范围说明。未验证：`M1-T02` 及后续任务是否通过，取决于正在进行的续跑；守护进程加载的是哪一份代码（取决于 7860 的启动方式）没有核实。
+- **提交**：计划文件不进版本库；本条 LOG 未提交。
+
+<a id="20261204-235100-p10-run-timeout-retry"></a>
+### [20261204-235100-p10-run-timeout-retry] Phase 10 自举运行第二次失败：调大 codex_sub 硬超时并重试恢复
+
+- **目的**：用户要求检查 Phase 10 进度，随后同意“调大超时并重试”。自举运行 `run-20261204-181955-26e68a` 于 23:34 第二次判 `FAILED`（`Milestone M2 failed.`），当时 23 个任务通过 7 个：M1 六个任务全部通过并合入 `dev`（`6c7c9c7`），`M2-T01` 通过（`889c185`，只在 `milestone/26e68a-m2` 上），M3、M4 未开始。
+- **根因**：`M2-T02` 第 1 次执行撞上 `codex_sub` 的 `hard_timeout_sec = 2400`（事件 2206，`duration_sec` 2400.5，`status` 为 `timeout`）。执行器输出文件 `M2-T02_exec_1.json` 的最后一句是代码已通过指定的 23 项测试、6 个改动文件都在白名单内、扩大后的回归组仍在运行。`engine.py` 的 `_execute_task` 对非 `ok` 的执行结果只做一次角色升级；该任务本来就在 `critical_executor` 上，于是直接判 `FAILED`，任务工作树被清理，没有任务分支，这 40 分钟的产物没有保留。
+- **修改**：`.baton/baton.toml` 的 `[providers.codex_sub]` 中 `hard_timeout_sec` 由 `2400` 改为 `3600`，只改这一行。该文件是受保护本地路径，本次改动经用户明确同意，不进版本库。
+- **决策**：
+  - 只调超时，没有改计划文件，也没有在任务说明里限制执行器自行扩大回归范围；`M2-T01` 用了 1562 秒，`M2-T02` 范围更大，2400 秒偏紧。
+  - 没有改引擎。“关键执行器超时即判失败并丢弃工作树”是状态机层面的缺口，留给用户决定是否单独立项。
+  - 没有改 `claude_sub` 等其他提供方的超时。
+  - 通过已在线的 Studio（7860，PID 101936，23:46 启动）的 `POST /api/runs/{id}/retry` 重试，没有重启 Studio。
+- **验证**：
+  - 已验证：用当前工作树的 `HotReloadConfig` 解析配置，`codex_sub` 的硬超时为 3600，其余提供方不变；重试接口返回 200，`retried_tasks` 为 `M2-T02`；事件 2209–2213 依次为 `failure_retried`、`run_resumed`、`daemon_spawned`（PID 81480）、`task_allocated`、`role_invoked`；运行与 M2 状态为 `RUNNING`，执行锁由该运行持有，`M2-T02` 第 2 次尝试已在 `.baton/worktrees/26e68a/m2-t02` 开始。守护进程 23:50:31 启动，命令行带 `--config D:\Projects\VibeBaton\.baton\baton.toml`，晚于配置改动，按代码路径（`cli_runner.py` 取 `provider.hard_timeout_sec`）会用到新值。
+  - 未验证：`M2-T02` 在 3600 秒内能否完成，以及后续任务是否通过，取决于正在进行的续跑；没有直接观察到本次调用实际使用的超时参数。
+- **其他观察**：检查期间 `main` 工作区出现多处不属于本轮的未提交改动（`tests/` 下十余个文件、`web/src/components/guided/BottomDock.tsx`、`MarkdownView.tsx` 等），本轮未触碰。
+- **提交**：`.baton/baton.toml` 不进版本库；本条 LOG 未提交。
+
+<a id="20261205-000100-frontend-runtime-and-test-hygiene"></a>
+### [20261205-000100-frontend-runtime-and-test-hygiene] 全面审查后的第一批：前端运行时 6 项与测试卫生 5 项
+
+- **目的**：用户要求继续全面审查优化点。四个 Opus 5.5 (high) 代理分别只读审查引擎与编排、Web 服务与接口、Studio 前端、测试流程与文档，共 33 条发现；用户同意先执行不涉及 Phase 10 改动文件的第一批。上一条“其他观察”里提到的 `tests/` 与 `web/src` 未提交改动就是本条的施工。
+- **前端修改**（`web/src`）：
+  - `components/guided/BottomDock.tsx`：时间线只在用户停在底部（40 像素以内）时跟随新事件，打开或切换标签时回到底部；原先每次快照都无条件滚到底。提示词和输出的格式化移入 `memo` 组件，文本不变不重算。
+  - `components/guided/NodeDetailDrawer.tsx`：取数依赖加入任务的实时 `status` 与 `updated_at`，任务完成后抽屉自动刷新，重取期间保留旧内容。
+  - `components/ui/MarkdownView.tsx`：用 `memo` 包裹，文本不变不重新解析。
+  - `App.tsx`：标签页隐藏时不轮询收件箱和晨报，回到前台立即刷新；不再因每条实时事件额外触发一轮。
+  - `components/guided/GlossaryDrawer.tsx`：关闭时不渲染术语列表。
+  - `state/runStore.ts`：同一运行的完整读取如果比已持有的快照旧（最后事件 ID 更小且 `updated_at` 不更新），不再覆盖。
+  - 对应测试 5 个文件各增一到两例，新增 `App.test.ts`。
+- **测试修改**（只改 `tests/`，23 个文件，未删改任何断言）：
+  - `test_allocation`、`test_gate_feedback`、`test_conflict_resolver_engine`、`test_e2e_pipeline`、`test_panel_engine` 的引擎配置关掉通知和定价同步；此前跑这些测试会弹真实桌面通知、联网拉定价、写 `~/.vibebaton/`。`test_report_billing` 的计价用例把定价缓存路径指到临时目录。
+  - 10 个文件里的 HTTP 请求超时由 5 秒改为 30 秒；`test_guided_session_api` 的 2 秒等待改为 5 秒；`test_web_server` 的 3 秒轮询窗口改为 10 秒；`test_credentials` 的 5 秒改为 15 秒。测的就是超时本身的用例未动。
+  - `test_panel_engine`、`test_panel_cross_review_engine`、`test_cross_review_comparison` 的导入统一为 `from tests.xxx import`。
+  - `test_sandbox` 读取子进程输出时显式用 UTF-8，并让子进程输出 UTF-8。
+  - `test_core`、`test_panel`、`test_panel_engine`、`test_e2e_pipeline`、`test_guided_api`、`test_web_fullstack` 的夹具隔离全局 git 配置。
+- **决策**：
+  - 第一批只选 Phase 10 未涉及的前端文件和测试文件。`tests/test_web_server.py`、`tests/test_briefing_api.py` 属于 Phase 10 任务可改的文件，在其中只做单行数字替换。
+  - 没有在 `MarkdownView` 内再加 `useMemo`：唯一的属性就是文本，`memo` 已经挡住重复渲染。
+  - `test_engine_notifications.py` 的夹具仍读全局 git 配置，它在 Phase 10 可改文件之列，没有加隔离。
+  - `test_web_server.py` 里 favicon 与实时流请求的 5 秒超时不在清单内，未改。
+  - 审查的其余发现未执行：第二批（`web_server.py`、`cli_registry.py`、`engine.py` 中的小改动）待用户同意，第三批等 Phase 10 合入。
+- **验证**：
+  - Python：`python scripts/run_tests_parallel.py -j 6`，107 个模块 1557 项通过（skipped 9），235 秒；本次是在设有 `PYTHONIOENCODING=utf-8:surrogateescape` 的环境里跑的，`test_sandbox` 通过。`TestTaskDispatchAllocation` 的 `ResourceWarning` 由 9 行降到 0 行（代理在修改前后各测一次）。
+  - 前端：`npm --prefix web test -- --maxWorkers=4`，117 个文件 1591 项通过（代理执行）；`npm --prefix web run typecheck` 零错误（本人复跑）。第 1、3、4、6 项的新测试在临时撤掉修复后会失败。
+  - 未验证：没有在浏览器里实测滚动跟随、抽屉刷新和轮询停止；没有跑生产构建。
+- **提交**：`54c3ac8`（前端 6 项）、`d189d05`（测试卫生 5 项）。
+
 <a id="20261204-212200-rfc-p11-draft"></a>
 ### [20261204-212200-rfc-p11-draft] Phase 11 RFC 草稿：运行失败后的模型诊断与受控处置
 

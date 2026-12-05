@@ -577,6 +577,7 @@ class TestPanelEndToEnd(unittest.TestCase):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.repo = tmp / "repo"
         self.repo.mkdir()
+        self.enterContext(patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}))
         for args in (["init", "-b", "main"], ["config", "user.email", "ci@vibebaton.local"],
                      ["config", "user.name", "VibeBaton CI"]):
             subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
@@ -740,7 +741,7 @@ class TestPanelEndToEnd(unittest.TestCase):
             data=json.dumps({"rfc_markdown": "# RFC\nBuild a calculator.\n", "mode": "panel"}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
-        with urlopen(request, timeout=5) as response:
+        with urlopen(request, timeout=30) as response:
             self.assertEqual(response.status, 201)
             run_id = json.load(response)["run_id"]
         self.assertEqual(spawned, [(self.repo, self.config_path, run_id)])

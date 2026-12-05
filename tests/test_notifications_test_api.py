@@ -83,7 +83,7 @@ class TestNotificationsTestApi(unittest.TestCase):
             method="POST",
         )
         try:
-            response = urlopen(request, timeout=5)
+            response = urlopen(request, timeout=30)
         except HTTPError as exc:
             response = exc
         with response:

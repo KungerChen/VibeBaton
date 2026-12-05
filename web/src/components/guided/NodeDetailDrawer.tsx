@@ -213,6 +213,9 @@ export function NodeDetailDrawer({
   const drawerRef = useRef<HTMLElement>(null);
   const overlayOpen = Boolean(taskId) && !inline;
   const [state, setState] = useState<LoadState | null>(null);
+  // Read again when the live task moves on; the previous detail stays shown until the new one arrives.
+  const liveStatus = audit?.task?.status;
+  const liveUpdatedAt = audit?.task?.updated_at;
 
   const loadDetail = useEffectEvent((id: string) => (
     fetcher ? fetcher(runId, id) : defaultFetcher(runId, id, locale)
@@ -235,7 +238,7 @@ export function NodeDetailDrawer({
     return () => {
       active = false;
     };
-  }, [runId, taskId, locale]);
+  }, [runId, taskId, locale, liveStatus, liveUpdatedAt]);
 
   useLayoutEffect(() => {
     const drawer = drawerRef.current;

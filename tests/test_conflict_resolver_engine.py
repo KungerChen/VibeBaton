@@ -100,6 +100,7 @@ class TestConflictResolverEngine(unittest.TestCase):
         cfg_path.write_text(json.dumps({
             "daemon": {"base_branch": "main", "dev_branch": "dev", "prevent_sleep_windows": False,
                        "worktree_root": str(self.worktrees)},
+            "notifications": {"enabled": False}, "pricing": {"auto_sync": False},
             "policies": {"auto_resolve_merge_conflicts": auto_resolve, "max_conflict_resolve_attempts": 2},
             "providers": {"test": {"max_concurrency": 2}},
             "roles": {

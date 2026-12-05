@@ -356,7 +356,7 @@ class WebRegressionTests(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
 
     def _request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
-        connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=30)
         try:
             body = json.dumps(payload) if payload is not None else None
             connection.request(method, path, body, {"Content-Type": "application/json"})

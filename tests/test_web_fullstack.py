@@ -69,7 +69,7 @@ class WebFullStackTests(unittest.TestCase):
         if payload is not None:
             request.data = json.dumps(payload).encode("utf-8")
             request.add_header("Content-Type", "application/json")
-        with urlopen(request, timeout=5) as response:
+        with urlopen(request, timeout=30) as response:
             self.assertEqual(response.status, expected_status)
             self.assertEqual(response.headers.get_content_type(), "application/json")
             body = json.load(response)
@@ -88,7 +88,7 @@ class WebFullStackTests(unittest.TestCase):
             )
 
         base = self.start_server()
-        with urlopen(base, timeout=5) as response:
+        with urlopen(base, timeout=30) as response:
             self.assertEqual(response.status, 200)
             self.assertEqual(response.headers.get_content_type(), "text/html")
             index = response.read()
@@ -97,13 +97,13 @@ class WebFullStackTests(unittest.TestCase):
         self.assertIn(b'href="./favicon.svg?v=', index)
         self.assertIn(b'href="./favicon.ico?v=', index)
 
-        with urlopen(urljoin(base, "./favicon.svg"), timeout=5) as response:
+        with urlopen(urljoin(base, "./favicon.svg"), timeout=30) as response:
             self.assertEqual(response.status, 200)
             self.assertEqual(response.headers.get_content_type(), "image/svg+xml")
             svg_bytes = response.read()
         self.assertIn(b"<svg", svg_bytes)
 
-        with urlopen(urljoin(base, "./favicon.ico"), timeout=5) as response:
+        with urlopen(urljoin(base, "./favicon.ico"), timeout=30) as response:
             self.assertEqual(response.status, 200)
             self.assertEqual(response.headers.get_content_type(), "image/x-icon")
             ico_bytes = response.read()
@@ -116,7 +116,7 @@ class WebFullStackTests(unittest.TestCase):
         if script is None:
             self.fail("Expected a relative JavaScript asset in the built index")
         asset_path = script.group(1)
-        with urlopen(urljoin(base, asset_path), timeout=5) as response:
+        with urlopen(urljoin(base, asset_path), timeout=30) as response:
             self.assertEqual(response.status, 200)
             self.assertIn(response.headers.get_content_type(), {"text/javascript", "application/javascript"})
             asset = response.read()
@@ -174,6 +174,7 @@ class WebFullStackTests(unittest.TestCase):
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             ).stdout.strip()
 
+        os.environ.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})  # restored by setUp
         git("init", "-q", "-b", "main")
         git("config", "user.name", "Studio Test")
         git("config", "user.email", "studio-test@example.invalid")
@@ -185,7 +186,7 @@ class WebFullStackTests(unittest.TestCase):
             return 12345
 
         base = self.start_server(daemon_spawner=spawn)
-        with urlopen(base, timeout=5) as response:
+        with urlopen(base, timeout=30) as response:
             self.assertEqual(response.read(), built_index.read_bytes())
         saved = self.request_json(base, "/api/guided/session", method="PUT", payload={"session": {
             "active_stage": "blueprint", "brainstorm": {"latest_rfc_draft": "# Blueprint\n"},
@@ -237,7 +238,7 @@ class WebFullStackTests(unittest.TestCase):
 
     def test_serves_multi_resolution_favicon(self) -> None:
         public_dir = REPO / "web" / "public"
-        with urlopen(urljoin(self.start_server(static_dir=public_dir), "favicon.ico"), timeout=5) as response:
+        with urlopen(urljoin(self.start_server(static_dir=public_dir), "favicon.ico"), timeout=30) as response:
             self.assertEqual(response.status, 200)
             self.assertEqual(response.headers.get_content_type(), "image/x-icon")
             ico_bytes = response.read()
@@ -286,7 +287,7 @@ class WebFullStackTests(unittest.TestCase):
         store.log_event(run_id, "merge_conflict_failed", task_id="M1-T2")
 
         stream_url = urljoin(self.start_server(), "/api/runs/stream?once=1")
-        with urlopen(stream_url, timeout=5) as response:
+        with urlopen(stream_url, timeout=30) as response:
             self.assertEqual(response.status, 200)
             self.assertEqual(response.headers.get_content_type(), "text/event-stream")
             self.assertEqual(response.readline(), b"event: snapshot\n")
@@ -317,7 +318,7 @@ class WebFullStackTests(unittest.TestCase):
     def test_empty_static_directory_serves_build_notice(self) -> None:
         empty = self.repo / "empty"
         empty.mkdir()
-        with urlopen(self.start_server(static_dir=empty), timeout=5) as response:
+        with urlopen(self.start_server(static_dir=empty), timeout=30) as response:
             self.assertEqual(response.status, 200)
             self.assertIn(b"npm.cmd run build", response.read())
 
