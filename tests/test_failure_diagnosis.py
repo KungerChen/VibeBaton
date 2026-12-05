@@ -2,11 +2,181 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import os
+import stat
+import subprocess
 import unittest
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
 from tests.lineage_fixtures import LineageFixture
-from vibebaton.config import DiagnosisSettings, parse_config_dict
-from vibebaton.panel_isolation import IsolatedTree, prepare_isolated_worktree, reset_and_remove
+from vibebaton import diagnosis
+from vibebaton.cli_runner import CLIResult
+from vibebaton.config import BatonConfig, DiagnosisSettings, parse_config_dict
+from vibebaton.db import run_directory
+from vibebaton.diagnosis import (
+    DiagnosisError,
+    DiagnosisSkipped,
+    failure_facts,
+    failure_signals,
+    pick_diagnosis_target,
+    validate_gate_timeout,
+    validate_scope_extension,
+)
+from vibebaton.evidence import receipt_payload
+from vibebaton.panel_isolation import IsolatedTree, prepare_isolated_worktree, read_only_cli_flags, reset_and_remove
+from vibebaton.report import compute_run_limit_state
+from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
+
+VERIFY = "python -m unittest tests.test_api"
+EXECUTOR = "critical_executor:gpt-6.2-sol@max"
+# The lineup of run-20261204-181955-26e68a, reduced to the roles the target choice reads.
+LINEUP: dict[str, Any] = {
+    "daemon": {"prevent_sleep_windows": False},
+    "providers": {
+        "codex_sub": {"command": [
+            "codex", "exec", "--json", "--model", "{model_name}", "-s", "workspace-write", "-o", "{output_file}", "-",
+        ]},
+        "agy_sub": {"command": ["agy", "--model", "{model_name}", "--effort", "{effort}", "--dangerously-skip-permissions"]},
+    },
+    "roles": {
+        "brainstorm_and_final_gate": {"provider": "host_native", "model": "gemini-4-neon-high"},
+        "tactical_planner": {"provider": "codex_sub", "model": "gpt-6.2-sol@high"},
+        "milestone_reviewer": {"provider": "agy_sub", "model": "gemini-4-carbon@medium"},
+        "critical_executor": {"provider": "codex_sub", "model": "gpt-6.2-sol@max"},
+    },
+}
+
+
+def always_ready(_name: str) -> bool:
+    return True
+
+
+def verdict(category: str = "deterministic", action: dict[str, Any] | None = None, *,
+            narrative: str = "## Why it failed\n\n- `tests/test_api.py` pins the old key set.") -> str:
+    if action is None:
+        action = {"kind": "retry_with_scope", "task_id": "T1", "add_paths": ["tests/test_api.py"],
+                  "note": "Update the pinned key set only."}
+    block = json.dumps({"category": category, "root_cause": "A pinned test outside allowed_paths.",
+                        "evidence": ["tests/test_api.py:3"], "recommended_action": action})
+    return f"{narrative}\n\n```json\n{block}\n```\n"
+
+
+class FakeDiagnostician:
+    """Stands in for cli_runner.run_provider_cli and records every launch."""
+
+    def __init__(self, reply: str = "", *, write: Callable[[Path], None] | None = None, status: str = "ok") -> None:
+        self.reply = reply or verdict()
+        self.write = write
+        self.status = status
+        self.calls: list[dict[str, Any]] = []
+
+    async def __call__(self, provider: Any, *, model: str, prompt: str, workdir: Path, prompt_file: Path,
+                       output_file: Path, **kwargs: Any) -> CLIResult:
+        workdir = Path(workdir)
+        self.calls.append({
+            "command": list(provider.command), "workdir": workdir, "prompt": prompt, "model": model,
+            "saw_pinned_test": (workdir / "tests" / "test_api.py").is_file(),
+        })
+        prompt_file.parent.mkdir(parents=True, exist_ok=True)
+        prompt_file.write_text(prompt, encoding="utf-8")
+        if self.write is not None:
+            self.write(workdir)
+        return CLIResult(self.status, 0 if self.status == "ok" else 1, self.reply, "", 2.5,
+                         list(provider.command), cost_usd=0.02)
+
+
+class FailedRun:
+    """A FAILED run in a temporary repository, recorded like the 26e68a task failure."""
+
+    def __init__(
+        self, case: unittest.TestCase, *, config: dict[str, Any] | None = None,
+        exit_codes: tuple[int, ...] = (1, 1, 1), out_of_scope: tuple[str, ...] = ("tests/test_api.py",),
+        exec_error: bool = False, max_invocations: int = 0, rfc: str = "# Add the policies key\n",
+    ) -> None:
+        self.fixture = case.enterContext(LineageFixture())
+        self.fixture.add_commit(".gitignore", ".baton/\n*.log\n", "Ignore runtime files")
+        self.repo = self.fixture.repo.resolve()
+        self.cfg: BatonConfig = parse_config_dict(config or LINEUP)
+        self.store = self.fixture.open_db()
+        rfc_path = self.fixture.root / "rfc.md"
+        rfc_path.write_text(rfc, encoding="utf-8")
+        self.run_id = self.store.create_run(self.repo, rfc_path)
+        task = TaskSpec(
+            "T1", "Add the policies key", assignee_role="critical_executor", reviewer_role=None,
+            escalate_role="critical_executor", verify_cmd=VERIFY, allowed_paths=["src/api.py"],
+        )
+        self.store.register_plan(self.run_id, PlanDAG("v1", "M", [MilestoneSpec("M1", "API", tasks=[task])]))
+        self.branch = self.store.get_milestones(self.run_id)[0]["branch_name"]
+        self.fixture.git("checkout", "-b", self.branch)
+        self.fixture.add_commit("src/api.py", "KEYS = ['config_path', 'roles']\n", "API")
+        self.fixture.add_commit("tests/test_api.py", "assert KEYS == ['config_path', 'roles']\n", "Pin the keys")
+        self.fixture.git("checkout", "main")
+        if max_invocations:
+            self.store.log_event(self.run_id, "limits_in_force", payload={
+                "max_invocations": max_invocations, "max_model_minutes": 0.0, "max_reported_cost_usd": 0.0,
+                "reason": "start",
+            })
+        out_dir = run_directory(self.repo, self.run_id) / "out"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for attempt, exit_code in enumerate(exit_codes, 1):
+            key = f"T1_exec_{attempt}"
+            self.store.log_event(self.run_id, "role_invoked", actor=EXECUTOR, task_id="T1", milestone_id="M1",
+                                 payload={"artifact_key": key})
+            (out_dir / f"{key}.json").write_text(f"Attempt {attempt}: kept the old keys.", encoding="utf-8")
+            self.store.log_event(self.run_id, "role_completed", actor=EXECUTOR, task_id="T1", milestone_id="M1",
+                                 payload={"role": "critical_executor", "provider": "codex_sub",
+                                          "model": "gpt-6.2-sol@max", "duration_sec": 1043.5,
+                                          "status": "error" if exec_error else "ok", "exit_code": 0,
+                                          "cost_usd": 1.25})
+            if exec_error:
+                self.store.log_event(self.run_id, "task_exec_error", actor="codex_sub:gpt-6.2-sol@max",
+                                     task_id="T1", message="CLI execution failed (error): connection reset")
+                continue
+            self.store.log_event(self.run_id, "gate_receipt", task_id="T1", milestone_id="M1",
+                                 payload=receipt_payload("task", "T1", {
+                                     "command": VERIFY, "exit_code": exit_code, "stdout": "",
+                                     "stderr": "FAIL: test_keys (tests.test_api.T.test_keys)",
+                                     "duration_sec": 12.5,
+                                 }))
+            payload: dict[str, Any] = {"command": VERIFY}
+            if out_of_scope:
+                payload["out_of_scope_tests"] = list(out_of_scope)
+            self.store.log_event(self.run_id, "mechanical_gate_caught", task_id="T1", milestone_id="M1",
+                                 payload=payload)
+        self.store.update_task(self.run_id, "T1", status=TaskStatus.FAILED, attempts=len(exit_codes),
+                               last_error="Mechanical verification gate FAILED")
+        self.store.update_milestone(self.run_id, "M1", TaskStatus.FAILED)
+        self.store.update_run_status(self.run_id, RunStatus.FAILED, summary="Milestone M1 failed.")
+
+    @property
+    def run_dir(self) -> Path:
+        return run_directory(self.repo, self.run_id)
+
+    def kinds(self) -> list[str]:
+        return [event["kind"] for event in self.store.get_events(self.run_id, limit=-1)]
+
+    def payloads(self, kind: str) -> list[dict[str, Any]]:
+        return [json.loads(e["payload_json"] or "{}") for e in self.store.get_events(self.run_id, limit=-1)
+                if e["kind"] == kind]
+
+    def status_porcelain(self) -> bytes:
+        return subprocess.run(["git", "status", "--porcelain"], cwd=self.repo, capture_output=True,
+                              check=True).stdout
+
+    def diagnose(self, fake: FakeDiagnostician, **options: Any) -> dict[str, Any] | None:
+        options.setdefault("trigger", "manual")
+        options.setdefault("target", None)
+        options.setdefault("locale", "en")
+        options.setdefault("expression_style", None)
+        with patch("vibebaton.cli_runner.run_provider_cli", fake):
+            return asyncio.run(diagnosis.run_failure_diagnosis(
+                self.store, self.cfg, self.repo, self.run_id, provider_ready=always_ready, **options,
+            ))
 
 
 class DiagnosisSettingsTests(unittest.TestCase):
@@ -54,6 +224,427 @@ class IsolationStartPointTests(unittest.TestCase):
 
         self.assertEqual((tree.path / "tests" / "test_api.py").read_text(encoding="utf-8"), "pinned\n")
         self.assertEqual(self.fixture.git("rev-parse", "--abbrev-ref", "HEAD"), "main")
+
+
+class FactsAndSignalsTests(unittest.TestCase):
+    def test_facts_come_from_the_run_record(self) -> None:
+        run = FailedRun(self)
+
+        facts = failure_facts(run.store, run.run_id)
+
+        self.assertEqual(facts["run"]["status"], "FAILED")
+        self.assertEqual(facts["run"]["summary"], "Milestone M1 failed.")
+        self.assertFalse(facts["run"]["has_guided_session"])
+        self.assertEqual(facts["failure_epoch"], 0)
+        [task] = facts["failed_tasks"]
+        self.assertEqual(task["allowed_paths"], ["src/api.py"])
+        self.assertEqual(task["verify_cmd"], VERIFY)
+        self.assertEqual(task["attempts"], 3)
+        self.assertEqual([c["model"] for c in task["executions"]], ["codex_sub:gpt-6.2-sol@max"] * 3)
+        self.assertEqual([c["artifact_key"] for c in task["executions"]], ["T1_exec_1", "T1_exec_2", "T1_exec_3"])
+        self.assertEqual([c["duration_sec"] for c in task["executions"]], [1043.5] * 3)
+        self.assertEqual([r["exit_code"] for r in task["gate_receipts"]], [1, 1, 1])
+        self.assertEqual(task["out_of_scope_tests"], ["tests/test_api.py"])
+        self.assertEqual(facts["limit_state"]["usage"]["invocations"], 3)
+
+    def test_signals_for_a_pinned_out_of_scope_test(self) -> None:
+        signals = failure_signals(failure_facts(*self._run()))
+
+        self.assertEqual(signals, {
+            "timed_out": False, "timed_out_targets": [], "exec_error": False,
+            "out_of_scope_tests": ["tests/test_api.py"], "repeated_gate_failure": True,
+        })
+
+    def test_signals_for_a_timeout_and_an_exec_error(self) -> None:
+        timed_out = failure_signals(failure_facts(*self._run(exit_codes=(1, 124), out_of_scope=())))
+        exec_error = failure_signals(failure_facts(*self._run(exec_error=True, out_of_scope=())))
+
+        self.assertTrue(timed_out["timed_out"])
+        self.assertEqual(timed_out["timed_out_targets"], ["T1"])
+        self.assertFalse(timed_out["repeated_gate_failure"])
+        self.assertTrue(exec_error["exec_error"])
+        self.assertFalse(exec_error["repeated_gate_failure"])
+
+    def test_a_retry_starts_a_new_failure_epoch(self) -> None:
+        store, run_id = self._run()
+        store.log_event(run_id, "failure_retried", actor="human", payload={"task_ids": ["T1"]})
+
+        facts = failure_facts(store, run_id)
+
+        self.assertEqual(facts["failure_epoch"], 1)
+        self.assertEqual(facts["failed_tasks"][0]["gate_receipts"], [])
+
+    def _run(self, **options: Any) -> tuple[Any, str]:
+        run = FailedRun(self, **options)
+        return run.store, run.run_id
+
+
+class TargetChoiceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.repo = Path(self.enterContext(LineageFixture()).repo)
+
+    def test_26e68a_lineup_avoids_the_failed_executor(self) -> None:
+        target = pick_diagnosis_target(parse_config_dict(LINEUP), self.repo, "codex_sub:gpt-6.2-sol@max",
+                                       provider_ready=always_ready)
+
+        self.assertEqual(target, {"provider": "agy_sub", "model": "gemini-4-carbon@medium",
+                                  "spec": "agy_sub:gemini-4-carbon@medium", "heterogeneous": True})
+
+    def test_only_the_failed_model_left_is_used_but_marked(self) -> None:
+        config = {**LINEUP, "providers": {"codex_sub": LINEUP["providers"]["codex_sub"]},
+                  "roles": {"critical_executor": LINEUP["roles"]["critical_executor"]}}
+
+        target = pick_diagnosis_target(parse_config_dict(config), self.repo, ["codex_sub:gpt-6.2-sol@high"],
+                                       provider_ready=always_ready)
+
+        self.assertEqual(target["spec"], "codex_sub:gpt-6.2-sol@max")
+        self.assertFalse(target["heterogeneous"])
+
+    def test_unready_and_write_only_providers_are_skipped(self) -> None:
+        config = {**LINEUP, "providers": {**LINEUP["providers"], "worker": {"command": ["python", "agent.py"]}},
+                  "roles": {"brainstorm_and_final_gate": {"provider": "worker", "model": "m"},
+                            "milestone_reviewer": LINEUP["roles"]["milestone_reviewer"]}}
+
+        target = pick_diagnosis_target(parse_config_dict(config), self.repo, "codex_sub:x",
+                                       provider_ready=lambda name: name != "agy_sub")
+
+        self.assertIsNone(target)
+
+    def test_guided_l0_selection_comes_first(self) -> None:
+        session = self.repo / ".baton" / "guided" / "session.json"
+        session.parent.mkdir(parents=True)
+        session.write_text(json.dumps({"brainstorm": {"selected_l0_model": "codex_sub:gpt-6.2-astra@xhigh"}}),
+                           encoding="utf-8")
+
+        target = pick_diagnosis_target(parse_config_dict(LINEUP), self.repo, "codex_sub:gpt-6.2-sol@max",
+                                       provider_ready=always_ready)
+
+        self.assertEqual(target["spec"], "codex_sub:gpt-6.2-astra@xhigh")
+
+    def test_explicit_choice_is_validated(self) -> None:
+        cfg = parse_config_dict({**LINEUP, "providers": {**LINEUP["providers"], "worker": {"command": ["python"]}}})
+        for requested, code in (("missing_sub:model", "invalid_model"), ("agy_sub:", "invalid_model"),
+                                ("no-separator", "invalid_model"), ("worker:m", "not_read_only")):
+            with self.subTest(requested=requested), self.assertRaises(DiagnosisError) as caught:
+                pick_diagnosis_target(cfg, self.repo, "codex_sub:gpt-6.2-sol@max", requested)
+            self.assertEqual(caught.exception.code, code)
+
+        target = pick_diagnosis_target(cfg, self.repo, "codex_sub:gpt-6.2-sol@max", "codex_sub:gpt-6.2-sol@low")
+        self.assertFalse(target["heterogeneous"])
+
+
+class ValidatorTests(unittest.TestCase):
+    ALLOWED = ["src/api.py"]
+    TRACKED = {"src/api.py", "tests/test_api.py", "README.md", ".baton/baton.toml"}
+
+    def scope(self, add_paths: object, *, allowed: list[str] | None = None, failing: tuple[str, ...] = ()) -> list[str]:
+        return validate_scope_extension(add_paths, allowed_paths=self.ALLOWED if allowed is None else allowed,
+                                        tracked_paths=self.TRACKED, out_of_scope_tests=failing)
+
+    def test_tracked_files_and_failing_tests_are_accepted(self) -> None:
+        self.assertEqual(self.scope(["tests/test_api.py", "tests/test_api.py"]), ["tests/test_api.py"])
+        self.assertEqual(self.scope(["tests/test_new.py"], failing=("tests/test_new.py",)), ["tests/test_new.py"])
+
+    def test_unsafe_or_unknown_paths_are_rejected(self) -> None:
+        cases = {
+            "invalid_path": [["**"], ["tests/*.py"], ["../x"], ["/etc/passwd"], ["C:/x.py"], ["tests\\a.py"],
+                             ["tests/"], ["./README.md"], [" README.md"]],
+            "protected_path": [[".baton/state.sqlite"], [".baton/baton.toml"], [".git/config"]],
+            "unknown_path": [["tests/untracked.py"]],
+            "already_allowed": [["src/api.py"]],
+            "invalid_add_paths": [[], [f"f{i}.py" for i in range(11)], "README.md"],
+        }
+        for code, inputs in cases.items():
+            for add_paths in inputs:
+                with self.subTest(add_paths=add_paths), self.assertRaises(DiagnosisError) as caught:
+                    self.scope(add_paths)
+                self.assertEqual(caught.exception.code, code)
+
+    def test_a_task_without_allowed_paths_cannot_be_extended(self) -> None:
+        with self.assertRaises(DiagnosisError) as caught:
+            self.scope(["README.md"], allowed=[])
+        self.assertEqual(caught.exception.code, "unrestricted_task")
+
+    def test_gate_timeout_needs_a_timed_out_receipt_and_a_bounded_value(self) -> None:
+        self.assertEqual(validate_gate_timeout(3600, latest_exit_code=124), 3600)
+        self.assertEqual(validate_gate_timeout(7200, latest_exit_code=124), 7200)
+        for value, exit_code, code in ((3600, 1, "not_timed_out"), (3600, None, "not_timed_out"),
+                                       (7201, 124, "invalid_gate_timeout"), (1800, 124, "invalid_gate_timeout"),
+                                       (True, 124, "invalid_gate_timeout"), (3600.0, 124, "invalid_gate_timeout")):
+            with self.subTest(value=value, exit_code=exit_code), self.assertRaises(DiagnosisError) as caught:
+                validate_gate_timeout(value, latest_exit_code=exit_code)
+            self.assertEqual(caught.exception.code, code)
+
+
+class ReadOnlyDiagnosisTests(unittest.TestCase):
+    """Acceptance 1 and 2: the isolated read-only call and its write detection."""
+
+    def test_diagnosis_runs_in_a_disposable_read_only_checkout(self) -> None:
+        run = FailedRun(self)
+        before = run.status_porcelain()
+        fake = FakeDiagnostician()
+
+        result = run.diagnose(fake)
+
+        [call] = fake.calls
+        worktrees = run.repo / ".baton" / "worktrees" / run.run_id
+        self.assertTrue(call["workdir"].is_relative_to(worktrees))
+        self.assertTrue(call["saw_pinned_test"], "the checkout must be the failed milestone branch")
+        flags = read_only_cli_flags(run.cfg.providers["agy_sub"])
+        self.assertEqual(call["command"][1:1 + len(flags)], flags)
+        self.assertNotIn("--dangerously-skip-permissions", call["command"])
+        self.assertFalse(worktrees.exists())
+        self.assertEqual(run.status_porcelain(), before)
+        self.assertIn("Do not run code", call["prompt"])
+
+        self.assertEqual(result["category"], "deterministic")
+        self.assertEqual(result["recommended_action"], {
+            "kind": "retry_with_scope", "task_id": "T1", "add_paths": ["tests/test_api.py"],
+            "gate_timeout_sec": None, "note": "Update the pinned key set only.",
+        })
+        self.assertTrue(result["heterogeneous"])
+        self.assertFalse(result["superseded"])
+        directory = run.run_dir / "diagnosis" / "diagnosis_1"
+        self.assertIn("pins the old key set", (directory / "report.md").read_text(encoding="utf-8"))
+        saved = json.loads((directory / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["target"], "agy_sub:gemini-4-carbon@medium")
+        self.assertEqual(saved["facts"]["failed_tasks"][0]["task_id"], "T1")
+        kinds = run.kinds()
+        self.assertEqual(kinds[-4:], ["failure_diagnosis_started", "role_invoked", "role_completed",
+                                      "failure_diagnosis_completed"])
+        self.assertEqual(run.payloads("role_invoked")[-1], {"artifact_key": "diagnosis_1"})
+        self.assertEqual(run.payloads("role_completed")[-1]["role"], "failure_diagnostician")
+        self.assertTrue((run.run_dir / "out" / "diagnosis_1.json").is_file())
+        self.assertEqual(run.payloads("failure_diagnosis_started")[-1], {
+            "diagnosis_id": "diagnosis_1", "trigger": "manual", "target": "agy_sub:gemini-4-carbon@medium",
+            "failure_epoch": 0,
+        })
+
+    def test_any_write_voids_the_diagnosis(self) -> None:
+        def tracked(workdir: Path) -> None:
+            path = workdir / "src" / "api.py"
+            os.chmod(path, path.stat().st_mode | stat.S_IWUSR)
+            path.write_text("KEYS = []\n", encoding="utf-8")
+
+        writes = {
+            "tracked": tracked,
+            "new": lambda workdir: (workdir / "notes.md").write_text("x", encoding="utf-8"),
+            "ignored": lambda workdir: (workdir / "debug.log").write_text("x", encoding="utf-8"),
+        }
+        for name, write in writes.items():
+            with self.subTest(write=name):
+                run = FailedRun(self)
+                before = run.status_porcelain()
+
+                result = run.diagnose(FakeDiagnostician(write=write))
+
+                self.assertIsNone(result)
+                self.assertEqual(run.payloads("failure_diagnosis_failed"),
+                                 [{"diagnosis_id": "diagnosis_1", "reason": "read_only_violation"}])
+                self.assertNotIn("failure_diagnosis_completed", run.kinds())
+                self.assertFalse((run.run_dir / "diagnosis" / "diagnosis_1" / "report.md").exists())
+                self.assertFalse((run.run_dir / "diagnosis" / "diagnosis_1" / "result.json").exists())
+                self.assertFalse((run.run_dir / "out" / "diagnosis_1.json").exists())
+                self.assertFalse((run.repo / ".baton" / "worktrees" / run.run_id).exists())
+                self.assertEqual(run.status_porcelain(), before)
+                overview = diagnosis.diagnosis_overview(run.store, run.repo, run.run_id)
+                [entry] = overview["diagnoses"]
+                self.assertEqual((entry["status"], entry["reason"]), ("failed", "read_only_violation"))
+                self.assertIsNone(entry["category"])
+                self.assertIsNone(entry["recommended_action"])
+                self.assertIsNone(overview["report_markdown"])
+
+    def test_provider_error_and_unparseable_replies(self) -> None:
+        run = FailedRun(self)
+        self.assertIsNone(run.diagnose(FakeDiagnostician(status="error")))
+        self.assertEqual(run.payloads("failure_diagnosis_failed")[-1]["reason"], "provider_error")
+
+        result = run.diagnose(FakeDiagnostician(reply="I think the test is pinned."))
+        self.assertEqual((result["category"], result["recommended_action"]), ("undetermined", None))
+        self.assertEqual(result["parse_error"], "missing_json")
+
+        self.assertIsNone(run.diagnose(FakeDiagnostician(reply="```json\nnot json\n```")))
+        self.assertEqual(run.payloads("failure_diagnosis_failed")[-1]["reason"], "invalid_output")
+
+    def test_no_read_only_target_is_skipped_quietly(self) -> None:
+        config = {"daemon": {"prevent_sleep_windows": False}, "providers": {"worker": {"command": ["python"]}},
+                  "roles": {"critical_executor": {"provider": "worker", "model": "m"}}}
+        run = FailedRun(self, config=config)
+
+        self.assertIsNone(run.diagnose(FakeDiagnostician()))
+
+        self.assertEqual(run.payloads("failure_diagnosis_skipped"),
+                         [{"reason": "no_read_only_target", "failure_epoch": 0, "trigger": "manual"}])
+        self.assertNotIn("failure_diagnosis_started", run.kinds())
+
+
+class VerdictValidationTests(unittest.TestCase):
+    def test_invalid_proposals_are_dropped_with_a_reason(self) -> None:
+        run = FailedRun(self)
+        actions = {
+            "unknown_path": {"kind": "retry_with_scope", "task_id": "T1", "add_paths": ["tests/missing.py"]},
+            "unknown_task": {"kind": "retry_with_scope", "task_id": "T9", "add_paths": ["tests/test_api.py"]},
+            "not_timed_out": {"kind": "retry_with_gate_timeout", "task_id": "T1", "gate_timeout_sec": 3600},
+            "invalid_action": {"kind": "rm -rf"},
+        }
+        for reason, action in actions.items():
+            with self.subTest(reason=reason):
+                result = run.diagnose(FakeDiagnostician(verdict(action=action)))
+                self.assertIsNone(result["recommended_action"])
+                self.assertEqual(result["action_rejected"], reason)
+                self.assertEqual(run.payloads("failure_diagnosis_completed")[-1]["recommended_action"], None)
+
+    def test_transient_with_an_exec_error_stays_transient(self) -> None:
+        """Acceptance 9: a provider failure diagnosed as transient keeps its category."""
+        run = FailedRun(self, exec_error=True, out_of_scope=())
+
+        result = run.diagnose(FakeDiagnostician(verdict("transient", {"kind": "retry"})))
+
+        self.assertEqual(result["category"], "transient")
+        self.assertIsNone(result["category_overridden"])
+        self.assertEqual(result["recommended_action"]["kind"], "retry")
+
+    def test_transient_conflicting_with_signals_is_downgraded(self) -> None:
+        """Acceptance 9: repeated identical gate failures are not transient."""
+        run = FailedRun(self, out_of_scope=())
+
+        result = run.diagnose(FakeDiagnostician(verdict("transient", {"kind": "retry"})))
+
+        self.assertEqual(result["category"], "undetermined")
+        self.assertEqual(result["model_category"], "transient")
+        self.assertEqual(result["category_overridden"], "conflicts_with_signals")
+
+    def test_gate_timeout_proposal_after_a_timeout(self) -> None:
+        """Acceptance 9 (backend part): exit 124 makes a longer gate timeout a valid proposal."""
+        run = FailedRun(self, exit_codes=(1, 124), out_of_scope=())
+        action = {"kind": "retry_with_gate_timeout", "task_id": "T1", "gate_timeout_sec": 3600}
+
+        result = run.diagnose(FakeDiagnostician(verdict("transient", action)))
+
+        self.assertEqual(result["category"], "transient")
+        self.assertEqual(result["recommended_action"]["gate_timeout_sec"], 3600)
+
+
+class StyleAndFactsSeparationTests(unittest.TestCase):
+    """Acceptance 6: the expression style only changes the narrative part of the prompt."""
+
+    def test_two_styles_share_facts_and_verdict(self) -> None:
+        run = FailedRun(self)
+        first, second = FakeDiagnostician(), FakeDiagnostician()
+        plain = {"tone": "direct", "clarity": "plain", "structure": "bullets"}
+        technical = {"tone": "strict", "clarity": "technical", "structure": "detailed"}
+
+        a = run.diagnose(first, expression_style=plain)
+        b = run.diagnose(second, expression_style=technical)
+
+        for key in ("category", "recommended_action", "root_cause", "signals"):
+            self.assertEqual(a[key], b[key], key)
+        # The second snapshot also counts the first diagnosis call itself in the run usage.
+        strip = lambda facts: {k: v for k, v in facts.items() if k != "limit_state"}  # noqa: E731
+        self.assertEqual(strip(a["facts"]), strip(b["facts"]))
+        self.assertEqual(b["facts"]["limit_state"]["usage"]["invocations"],
+                         a["facts"]["limit_state"]["usage"]["invocations"] + 1)
+
+        def without_style(prompt: str) -> str:
+            start = prompt.index("## Narrative style")
+            return prompt[:start] + prompt[prompt.index("## Run facts"):]
+
+        prompt_a, prompt_b = first.calls[0]["prompt"], second.calls[0]["prompt"]
+        self.assertNotEqual(prompt_a, prompt_b)
+        self.assertEqual(without_style(prompt_a), without_style(prompt_b))
+        self.assertIn("Technical: precise engineering language", prompt_b)
+
+    def test_model_text_does_not_repeat_into_facts(self) -> None:
+        run = FailedRun(self)
+        reply = verdict(narrative="It ran 99 times in 5 seconds and exited 7.")
+
+        result = run.diagnose(FakeDiagnostician(reply))
+
+        self.assertEqual(result["facts"]["failed_tasks"][0]["attempts"], 3)
+        self.assertNotIn("99", json.dumps(result["facts"]))
+
+
+class LimitTests(unittest.TestCase):
+    """Acceptance 5: diagnosis calls count against [limits] and stop at the limit."""
+
+    def test_diagnosis_uses_the_last_invocation_and_then_stops(self) -> None:
+        run = FailedRun(self, max_invocations=4)
+        fake = FakeDiagnostician()
+        with patch("vibebaton.cli_runner.run_provider_cli", fake):
+            result = asyncio.run(diagnosis.auto_diagnose_failed_run(
+                run.store, run.cfg, run.repo, run.run_id, provider_ready=always_ready,
+            ))
+        self.assertIsNotNone(result)
+        events = run.store.get_events(run.run_id, limit=-1)
+        self.assertEqual(compute_run_limit_state(events)["usage"]["invocations"], 4)
+        self.assertEqual(len(fake.calls), 1)
+
+        later = FakeDiagnostician()
+        with patch("vibebaton.cli_runner.run_provider_cli", later), self.assertRaises(DiagnosisSkipped):
+            diagnosis.start_failure_diagnosis(run.store, run.cfg, run.repo, run.run_id, trigger="manual",
+                                              target=None, locale="en", provider_ready=always_ready)
+        with self.assertRaises(DiagnosisSkipped):
+            diagnosis.run_diagnosis_chat(run.store, run.cfg, run.repo, run.run_id, "diagnosis_1", "Why?",
+                                         locale="en", dispatch=self.fail)
+        self.assertEqual(later.calls, [])
+        self.assertEqual([p["reason"] for p in run.payloads("failure_diagnosis_skipped")],
+                         ["limit_reached", "limit_reached"])
+        self.assertNotIn("limit_reached", run.kinds())
+        self.assertEqual(compute_run_limit_state(run.store.get_events(run.run_id, limit=-1))["usage"]["invocations"], 4)
+
+
+class ChatTests(unittest.TestCase):
+    def test_chat_turns_are_metered_saved_and_run_outside_the_repo(self) -> None:
+        run = FailedRun(self)
+        run.diagnose(FakeDiagnostician())
+        seen: list[dict[str, Any]] = []
+
+        def fake_cli(provider: Any, *, workdir: Path, prompt: str, **kwargs: Any) -> Any:
+            seen.append({"workdir": Path(workdir), "command": list(provider.command), "prompt": prompt})
+
+            # agy answers in stream JSON; the final result event carries the Markdown.
+            event = {"event": "result", "result": {"status": "SUCCESS", "response": f"Answer {len(seen)}"}}
+
+            async def reply() -> CLIResult:
+                return CLIResult("ok", 0, json.dumps(event) + "\n", "", 0.5, [])
+            return reply()
+
+        with patch("vibebaton.cli_runner.run_provider_cli", fake_cli):
+            first = diagnosis.run_diagnosis_chat(run.store, run.cfg, run.repo, run.run_id, "diagnosis_1",
+                                                 "Why did it fail?", locale="en")
+            second = diagnosis.run_diagnosis_chat(run.store, run.cfg, run.repo, run.run_id, "diagnosis_1",
+                                                  "Which file?", locale="zh")
+
+        self.assertEqual((first["turn"], first["reply"]), (1, "Answer 1"))
+        self.assertEqual((second["turn"], second["reply"]), (2, "Answer 2"))
+        self.assertEqual(first["responding_model"], "agy_sub:gemini-4-carbon@medium")
+        for call in seen:
+            self.assertFalse(call["workdir"].resolve().is_relative_to(run.repo))
+            self.assertIn("plan", call["command"])
+        self.assertIn("Why did it fail?", seen[1]["prompt"])
+        self.assertIn("Answer 1", seen[1]["prompt"])
+        self.assertIn("Simplified Chinese", seen[1]["prompt"])
+        self.assertEqual([t["role"] for t in diagnosis.read_chat(run.repo, run.run_id, "diagnosis_1")],
+                         ["user", "assistant", "user", "assistant"])
+        self.assertEqual(run.payloads("failure_chat_turn"), [
+            {"diagnosis_id": "diagnosis_1", "turn": 1, "artifact_key": "diagnosis_1_chat_1"},
+            {"diagnosis_id": "diagnosis_1", "turn": 2, "artifact_key": "diagnosis_1_chat_2"},
+        ])
+        self.assertIn({"artifact_key": "diagnosis_1_chat_2"}, run.payloads("role_invoked"))
+        self.assertTrue((run.run_dir / "prompts" / "diagnosis_1_chat_2.md").is_file())
+        self.assertEqual((run.run_dir / "out" / "diagnosis_1_chat_2.json").read_text(encoding="utf-8"), "Answer 2")
+
+    def test_a_retry_makes_the_diagnosis_stale(self) -> None:
+        run = FailedRun(self)
+        run.diagnose(FakeDiagnostician())
+        run.store.log_event(run.run_id, "failure_retried", actor="human", payload={"task_ids": ["T1"]})
+
+        with self.assertRaises(DiagnosisError) as caught:
+            diagnosis.run_diagnosis_chat(run.store, run.cfg, run.repo, run.run_id, "diagnosis_1", "Why?",
+                                         locale="en", dispatch=self.fail)
+
+        self.assertEqual(caught.exception.code, "diagnosis_stale")
+        self.assertTrue(diagnosis.list_diagnoses(run.store, run.run_id)[0]["superseded"])
 
 
 if __name__ == "__main__":

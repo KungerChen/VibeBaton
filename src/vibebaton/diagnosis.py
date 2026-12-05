@@ -1,0 +1,1140 @@
+"""Read-only diagnosis of a FAILED run and a follow-up chat about it.
+
+Facts come only from the run record. The diagnosing model runs once in a disposable read-only
+checkout and may only *propose* an action; the proposal passes the same validators as a human
+retry before anyone sees it as an option. Every model call is metered as ``failure_diagnostician``
+and checked against the run's ``[limits]`` before dispatch.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from .cli_runner import CLIResult, invoke_provider
+from .config import BatonConfig, ProviderConfig
+from .db import StateStore, run_directory
+from .evidence import _payload, _read_bounded, gate_receipts, read_rfc_snapshot
+from .git_ops import GitError, _git_paths, _matches_any_glob, resolve_ref_sha
+from .guided_session import load_session
+from .panel_isolation import IsolationError, prepare_isolated_worktree, read_only_cli_flags, reset_and_remove, tree_is_dirty
+from .report import compute_run_limit_state
+from .schemas import RunStatus, TaskStatus, is_worktree_id
+
+ROLE = "failure_diagnostician"
+CATEGORIES = ("transient", "deterministic", "undetermined")
+ACTION_KINDS = ("retry", "retry_with_scope", "retry_with_gate_timeout", "stop_and_replan", "none")
+DEFAULT_GATE_TIMEOUT_SEC = 1800
+MAX_GATE_TIMEOUT_SEC = 7200
+MAX_ADD_PATHS = 10
+MAX_NOTE_CHARS = 4000
+MAX_ROOT_CAUSE_CHARS = 300
+MAX_CHAT_MESSAGE_CHARS = 4000
+EXPRESSION_STYLE_OPTIONS = {
+    "tone": ("direct", "friendly", "strict"),
+    "clarity": ("plain", "balanced", "technical"),
+    "structure": ("bullets", "compact", "detailed"),
+}
+# Mirrors DEFAULT_EXPRESSION_STYLE in web/src/lib/expressionStyle.ts.
+DEFAULT_EXPRESSION_STYLE = {"tone": "direct", "clarity": "plain", "structure": "bullets"}
+
+STARTED = "failure_diagnosis_started"
+COMPLETED = "failure_diagnosis_completed"
+FAILED = "failure_diagnosis_failed"
+SKIPPED = "failure_diagnosis_skipped"
+CHAT_TURN = "failure_chat_turn"
+
+# Same preference as brainstorm._provider_dispatch after the Guided L0 selection.
+_ROLE_ORDER = ("brainstorm_and_final_gate", "tactical_planner", "milestone_reviewer", "critical_executor")
+# A diagnosis with no outcome event after this long is treated as interrupted.
+_STALE_AFTER_SEC = 4 * 3600
+_GLOB_CHARS = set("*?[]{}")
+_JSON_BLOCK = re.compile(r"```json[ \t]*\r?\n(.*?)\r?\n[ \t]*```", re.S | re.I)
+_STYLE_TEXT = {
+    "tone": {
+        "direct": "Direct: state the conclusion first, no pleasantries.",
+        "friendly": "Friendly: warm and encouraging, still precise.",
+        "strict": "Strict: formal and exact; flag every uncertainty.",
+    },
+    "clarity": {
+        "plain": "Plain: explain for a non-specialist owner; avoid jargon or explain it.",
+        "balanced": "Balanced: some technical terms, briefly explained.",
+        "technical": "Technical: precise engineering language for a developer.",
+    },
+    "structure": {
+        "bullets": "Bullets: short headed sections with bullet lists.",
+        "compact": "Compact: a few short paragraphs, no long lists.",
+        "detailed": "Detailed: full sections with reasoning and evidence.",
+    },
+}
+_CHAT_LOCKS_LOCK = threading.Lock()
+_CHAT_LOCKS: dict[tuple[str, str, str], threading.Lock] = {}
+
+CliExecutor = Callable[..., Awaitable[CLIResult]]
+
+
+class DiagnosisError(ValueError):
+    """A rejected request or proposal; ``code`` names the rule it broke."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class DiagnosisSkipped(Exception):
+    """No model was called; a ``failure_diagnosis_skipped`` event records why."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class DiagnosisStart:
+    run_id: str
+    diagnosis_id: str
+    number: int
+    trigger: str
+    target: dict[str, Any]
+    failure_epoch: int
+    locale: str
+    expression_style: dict[str, str]
+    facts: dict[str, Any]
+
+
+# ----------------------------------------------------------------------
+# Deterministic facts and signals
+# ----------------------------------------------------------------------
+
+
+def failure_epoch(events: Iterable[dict[str, Any]]) -> int:
+    """How many retries came before the current failure (0 for the first failure)."""
+    return sum(1 for event in events if event.get("kind") == "failure_retried")
+
+
+def _epoch_start_id(events: list[dict[str, Any]]) -> int:
+    return max((int(e["id"]) for e in events if e.get("kind") == "failure_retried"), default=0)
+
+
+def _model_calls(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Pair each ``role_invoked`` with the ``role_completed`` its call wrote."""
+    pending: dict[tuple[Any, str], list[str]] = {}
+    calls: list[dict[str, Any]] = []
+    for event in events:
+        kind = event.get("kind")
+        slot = (event.get("task_id"), str(event.get("actor") or ""))
+        if kind == "role_invoked":
+            pending.setdefault(slot, []).append(str(_payload(event).get("artifact_key") or ""))
+        elif kind == "role_completed":
+            payload = _payload(event)
+            keys = pending.get(slot) or []
+            calls.append({
+                "event_id": int(event["id"]),
+                "task_id": event.get("task_id"),
+                "artifact_key": keys.pop(0) if keys else "",
+                "role": payload.get("role"),
+                "model": f"{payload.get('provider')}:{payload.get('model')}",
+                "status": payload.get("status"),
+                "exit_code": payload.get("exit_code"),
+                "duration_sec": payload.get("duration_sec"),
+                "cost_usd": payload.get("cost_usd"),
+                "at": event["created_at"],
+            })
+    return calls
+
+
+def _receipt(receipt: dict[str, Any]) -> dict[str, Any]:
+    return {key: receipt[key] for key in (
+        "event_id", "command", "exit_code", "duration_sec", "output_tail", "created_at",
+    )}
+
+
+def failure_facts(store: StateStore, run_id: str) -> dict[str, Any]:
+    """The run record behind a failure, for display as is and as model context.
+
+    Task-level details cover the current failure only: events after the latest retry.
+    """
+    run = store.get_run(run_id)
+    if run is None:
+        raise ValueError(f"Run '{run_id}' not found")
+    events = store.get_events(run_id, limit=-1)
+    start = _epoch_start_id(events)
+    current = [event for event in events if int(event["id"]) > start]
+    receipts = gate_receipts(current)
+    calls = _model_calls(current)
+    tasks = store.get_tasks(run_id)
+
+    failed_tasks = []
+    for task in tasks:
+        if task["status"] != TaskStatus.FAILED.value:
+            continue
+        task_id = task["id"]
+        try:
+            spec = json.loads(task["spec_json"] or "{}")
+        except ValueError:
+            spec = {}
+        out_of_scope: list[str] = []
+        exec_errors = []
+        for event in current:
+            if event.get("task_id") != task_id:
+                continue
+            if event.get("kind") == "mechanical_gate_caught":
+                listed = _payload(event).get("out_of_scope_tests")
+                for path in listed if isinstance(listed, list) else []:
+                    if isinstance(path, str) and path not in out_of_scope:
+                        out_of_scope.append(path)
+            elif event.get("kind") == "task_exec_error":
+                exec_errors.append({"event_id": int(event["id"]), "message": str(event.get("message") or "")})
+        failed_tasks.append({
+            "task_id": task_id,
+            "milestone_id": task["milestone_id"],
+            "title": task["title"],
+            "role": task["current_role"],
+            "allowed_paths": [str(p) for p in spec.get("allowed_paths") or []],
+            "verify_cmd": spec.get("verify_cmd"),
+            "attempts": int(task["attempts"] or 0),
+            "executions": [call for call in calls if call["task_id"] == task_id],
+            "gate_receipts": [
+                _receipt(r) for r in receipts if r["scope"] == "task" and r["target_id"] == task_id
+            ],
+            "exec_errors": exec_errors,
+            "last_error": task["last_error"] or "",
+            "out_of_scope_tests": out_of_scope,
+        })
+
+    milestones = [{
+        "milestone_id": m["id"],
+        "status": m["status"],
+        "branch_name": m["branch_name"],
+        "gate_receipts": [
+            _receipt(r) for r in receipts if r["scope"] == "milestone" and r["target_id"] == m["id"]
+        ] if m["status"] == TaskStatus.FAILED.value else [],
+    } for m in store.get_milestones(run_id)]
+
+    limit_state = compute_run_limit_state(events)
+    return {
+        "run": {
+            "run_id": run_id,
+            "status": run["status"],
+            "mode": run["mode"],
+            "summary": run["summary"] or "",
+            "created_at": run["created_at"],
+            "finished_at": run["finished_at"],
+            "has_guided_session": bool(run.get("launch_request_id")),
+        },
+        "milestones": milestones,
+        "tasks": [{
+            "task_id": t["id"], "milestone_id": t["milestone_id"], "status": t["status"],
+            "attempts": int(t["attempts"] or 0),
+        } for t in tasks],
+        "failed_tasks": failed_tasks,
+        "limit_state": {key: limit_state[key] for key in ("limits", "usage", "reached")},
+        "failure_epoch": failure_epoch(events),
+    }
+
+
+def failure_signals(facts: Mapping[str, Any]) -> dict[str, Any]:
+    """Deterministic hints the model's category must agree with."""
+    timed_out: list[str] = []
+    out_of_scope: list[str] = []
+    repeated = False
+    for task in facts["failed_tasks"]:
+        receipts = task["gate_receipts"]
+        if receipts and receipts[-1]["exit_code"] == 124:
+            timed_out.append(task["task_id"])
+        out_of_scope.extend(path for path in task["out_of_scope_tests"] if path not in out_of_scope)
+        same = [r["exit_code"] for r in receipts if r["command"] == task["verify_cmd"]]
+        if len(same) >= 2 and same[-1] == same[-2] and same[-1] not in (0, 124):
+            repeated = True
+    for milestone in facts["milestones"]:
+        receipts = milestone["gate_receipts"]
+        if receipts and receipts[-1]["exit_code"] == 124:
+            timed_out.append(milestone["milestone_id"])
+    return {
+        "timed_out": bool(timed_out),
+        "timed_out_targets": timed_out,
+        "exec_error": any(task["exec_errors"] for task in facts["failed_tasks"]),
+        "out_of_scope_tests": sorted(out_of_scope),
+        "repeated_gate_failure": repeated,
+    }
+
+
+def _failed_models(facts: Mapping[str, Any]) -> set[str]:
+    return {
+        call["model"] for task in facts["failed_tasks"] for call in task["executions"]
+        if "_exec_" in call["artifact_key"]
+    }
+
+
+# ----------------------------------------------------------------------
+# Target model
+# ----------------------------------------------------------------------
+
+
+def _base_spec(spec: str) -> str:
+    return spec.split("@", 1)[0]
+
+
+def read_only_capable(provider: ProviderConfig) -> bool:
+    """HTTP calls never touch the checkout; a CLI needs known read-only flags."""
+    if provider.type == "http":
+        return True
+    return provider.type == "cli" and bool(provider.command) and bool(read_only_cli_flags(provider))
+
+
+def _selected_l0_model(repo: Path) -> str | None:
+    try:
+        selected = load_session(repo)["brainstorm"].get("selected_l0_model")
+    except (OSError, ValueError):
+        return None
+    return selected if isinstance(selected, str) and selected.strip() else None
+
+
+def pick_diagnosis_target(
+    cfg: BatonConfig,
+    repo: Path,
+    failed_model: str | Iterable[str] | None,
+    requested: str | None = None,
+    *,
+    provider_ready: Callable[[str], bool] | None = None,
+    credentials_path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Choose a read-only model that differs from the failed executor.
+
+    An explicit ``requested`` spec is validated like the brainstorm model picker and raises
+    ``DiagnosisError``. Otherwise the Guided L0 selection comes first, then the roles in
+    brainstorm order with their fallbacks. When only the failed model is left it is used with
+    ``heterogeneous: False``; ``None`` means no read-only target is available.
+    """
+    models = [failed_model] if isinstance(failed_model, str) else list(failed_model or ())
+    failed = {_base_spec(model) for model in models}
+
+    def target(provider: str, model: str) -> dict[str, Any]:
+        spec = f"{provider}:{model}"
+        return {"provider": provider, "model": model, "spec": spec, "heterogeneous": _base_spec(spec) not in failed}
+
+    if requested is not None:
+        provider_name, separator, model = requested.strip().partition(":") if isinstance(requested, str) else ("", "", "")
+        if not separator or provider_name not in cfg.providers or not model.strip():
+            raise DiagnosisError("invalid_model", "model must name a configured provider and model")
+        if not read_only_capable(cfg.providers[provider_name]):
+            raise DiagnosisError("not_read_only", f"{provider_name} has no read-only mode for a diagnosis")
+        return target(provider_name, model.strip())
+
+    if provider_ready is None:
+        from .credentials import probe_role_or_provider
+
+        def provider_ready(name: str) -> bool:
+            return bool(probe_role_or_provider(cfg, provider=name, credentials_path=credentials_path)["ok"])
+
+    candidates: list[tuple[str, str]] = []
+    selected = _selected_l0_model(repo)
+    if selected and ":" in selected:
+        candidates.append(tuple(selected.split(":", 1)))  # type: ignore[arg-type]
+    for role_name in dict.fromkeys((*_ROLE_ORDER, *cfg.roles)):
+        role = cfg.roles.get(role_name)
+        if role is not None:
+            candidates.append((role.provider, role.model))
+            candidates.extend((fallback.provider, fallback.model) for fallback in role.fallback)
+
+    readiness: dict[str, bool] = {}
+    same_model: dict[str, Any] | None = None
+    for provider_name, model in dict.fromkeys(candidates):
+        provider = cfg.providers.get(provider_name)
+        if provider is None or not model.strip() or not read_only_capable(provider):
+            continue
+        if provider_name not in readiness:
+            readiness[provider_name] = provider_ready(provider_name)
+        if not readiness[provider_name]:
+            continue
+        found = target(provider_name, model)
+        if found["heterogeneous"]:
+            return found
+        same_model = same_model or found
+    return same_model
+
+
+# ----------------------------------------------------------------------
+# Validators shared with the retry transaction (wired into /retry by M2)
+# ----------------------------------------------------------------------
+
+
+def validate_scope_extension(
+    add_paths: object,
+    *,
+    allowed_paths: list[str],
+    tracked_paths: Iterable[str],
+    out_of_scope_tests: Iterable[str],
+) -> list[str]:
+    """Return the concrete repo-relative files to add to a task's allowed_paths.
+
+    Each path must be a tracked file on the failed milestone branch or a failing test the
+    gate attributed to this task; globs, directories and Baton or Git internals are refused.
+    """
+    if not allowed_paths:
+        raise DiagnosisError("unrestricted_task", "The task has no allowed_paths to extend.")
+    if not isinstance(add_paths, list) or not 1 <= len(add_paths) <= MAX_ADD_PATHS:
+        raise DiagnosisError("invalid_add_paths", f"add_paths must list 1 to {MAX_ADD_PATHS} paths.")
+    tracked = set(tracked_paths)
+    failing = set(out_of_scope_tests)
+    result: list[str] = []
+    for path in add_paths:
+        if (
+            not isinstance(path, str) or not path or path != path.strip() or "\\" in path
+            or path.startswith("/") or re.match(r"[A-Za-z]:", path)
+            or any(char in _GLOB_CHARS or ord(char) < 32 for char in path)
+            or any(part in ("", ".", "..") for part in path.split("/"))
+        ):
+            raise DiagnosisError("invalid_path", f"{path!r} is not a repository-relative file path.")
+        if path.split("/", 1)[0].casefold() in (".baton", ".git"):
+            raise DiagnosisError("protected_path", f"{path!r} is inside .baton/ or .git/.")
+        if _matches_any_glob(path, allowed_paths):
+            raise DiagnosisError("already_allowed", f"{path!r} is already covered by allowed_paths.")
+        if path not in tracked and path not in failing:
+            raise DiagnosisError("unknown_path", f"{path!r} is neither a tracked file nor a failing out-of-scope test.")
+        if path not in result:
+            result.append(path)
+    return result
+
+
+def validate_gate_timeout(
+    timeout_sec: object, *, latest_exit_code: int | None, current_timeout_sec: int = DEFAULT_GATE_TIMEOUT_SEC,
+) -> int:
+    """Accept a longer gate timeout only after the task's latest gate timed out (exit 124)."""
+    if latest_exit_code != 124:
+        raise DiagnosisError("not_timed_out", "The task's latest gate receipt did not time out.")
+    if type(timeout_sec) is not int or not current_timeout_sec < timeout_sec <= MAX_GATE_TIMEOUT_SEC:
+        raise DiagnosisError(
+            "invalid_gate_timeout",
+            f"gate_timeout_sec must be a whole number above {current_timeout_sec} and at most {MAX_GATE_TIMEOUT_SEC}.",
+        )
+    return timeout_sec
+
+
+def validate_recommended_action(
+    raw: object, *, facts: Mapping[str, Any], tracked_paths: Iterable[str],
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Dry-run a proposed action. Returns ``(action, None)`` or ``(None, reason)``; ``kind: none`` is ``(None, None)``."""
+    if raw is None:
+        return None, None
+    if not isinstance(raw, Mapping) or raw.get("kind") not in ACTION_KINDS:
+        return None, "invalid_action"
+    kind = raw["kind"]
+    if kind == "none":
+        return None, None
+    note = raw.get("note")
+    if note is None:
+        note = ""
+    if not isinstance(note, str) or len(note) > MAX_NOTE_CHARS:
+        return None, "invalid_note"
+    failed = {task["task_id"]: task for task in facts["failed_tasks"]}
+    task_id = raw.get("task_id")
+    action: dict[str, Any] = {"kind": kind, "task_id": None, "add_paths": [], "gate_timeout_sec": None, "note": note}
+    if task_id is not None or kind in ("retry_with_scope", "retry_with_gate_timeout"):
+        if task_id not in failed:
+            return None, "unknown_task"
+        action["task_id"] = task_id
+    try:
+        if kind == "retry_with_scope":
+            task = failed[task_id]
+            action["add_paths"] = validate_scope_extension(
+                raw.get("add_paths"), allowed_paths=task["allowed_paths"], tracked_paths=tracked_paths,
+                out_of_scope_tests=task["out_of_scope_tests"],
+            )
+        elif kind == "retry_with_gate_timeout":
+            receipts = failed[task_id]["gate_receipts"]
+            action["gate_timeout_sec"] = validate_gate_timeout(
+                raw.get("gate_timeout_sec"), latest_exit_code=receipts[-1]["exit_code"] if receipts else None,
+            )
+    except DiagnosisError as exc:
+        return None, exc.code
+    return action, None
+
+
+def parse_diagnosis_output(
+    text: str, *, facts: Mapping[str, Any], signals: Mapping[str, Any], tracked_paths: Iterable[str],
+) -> dict[str, Any]:
+    """Split the reply into narrative and the validated verdict from its last ```json block."""
+    matches = list(_JSON_BLOCK.finditer(text))
+    narrative = text.strip()
+    data: object = None
+    parse_error: str | None = "missing_json"
+    if matches:
+        block = matches[-1]
+        narrative = (text[:block.start()] + text[block.end():]).strip()
+        try:
+            data = json.loads(block.group(1))
+            parse_error = None if isinstance(data, dict) else "invalid_json"
+        except ValueError:
+            parse_error = "invalid_json"
+    result: dict[str, Any] = {
+        "narrative": narrative, "category": "undetermined", "model_category": None, "category_overridden": None,
+        "root_cause": "", "evidence": [], "recommended_action": None, "action_rejected": None,
+        "parse_error": parse_error,
+    }
+    if not isinstance(data, dict):
+        return result
+
+    category = data.get("category")
+    if category in CATEGORIES:
+        result["category"] = result["model_category"] = category
+    else:
+        result["parse_error"] = "invalid_category"
+    if category == "transient" and (signals["repeated_gate_failure"] or signals["out_of_scope_tests"]):
+        result["category"] = "undetermined"
+        result["category_overridden"] = "conflicts_with_signals"
+    if isinstance(data.get("root_cause"), str):
+        result["root_cause"] = data["root_cause"].strip()[:MAX_ROOT_CAUSE_CHARS]
+    if isinstance(data.get("evidence"), list):
+        result["evidence"] = [item.strip()[:200] for item in data["evidence"] if isinstance(item, str)][:20]
+    result["recommended_action"], result["action_rejected"] = validate_recommended_action(
+        data.get("recommended_action"), facts=facts, tracked_paths=tracked_paths,
+    )
+    return result
+
+
+# ----------------------------------------------------------------------
+# Prompts
+# ----------------------------------------------------------------------
+
+
+def validate_expression_style(style: object) -> dict[str, str]:
+    if not isinstance(style, Mapping) or set(style) != set(EXPRESSION_STYLE_OPTIONS) or any(
+        style[key] not in options for key, options in EXPRESSION_STYLE_OPTIONS.items()
+    ):
+        raise DiagnosisError("invalid_expression_style", "expression_style needs a valid tone, clarity and structure.")
+    return {key: str(style[key]) for key in EXPRESSION_STYLE_OPTIONS}
+
+
+def _style_section(style: Mapping[str, str]) -> str:
+    lines = [f"- {key.capitalize()}: {_STYLE_TEXT[key][style[key]]}" for key in EXPRESSION_STYLE_OPTIONS]
+    return "## Narrative style\n\nApply this style to the narrative only, never to the JSON block.\n" + "\n".join(lines)
+
+
+def _language(locale: str) -> str:
+    return "Simplified Chinese" if locale == "zh" else "English"
+
+
+def _prompt_facts(facts: Mapping[str, Any]) -> str:
+    # Usage counters change with every metered call, so the model sees only the failure itself.
+    visible = {key: value for key, value in facts.items() if key != "limit_state"}
+    return json.dumps(visible, ensure_ascii=False, indent=2)
+
+
+def rfc_locale(run: Mapping[str, Any], run_dir: Path) -> str:
+    """The narrative language for an engine-started diagnosis: Chinese when the RFC is."""
+    snapshot = read_rfc_snapshot(dict(run), run_dir)
+    text = snapshot["text"] if snapshot else ""
+    return "zh" if any("一" <= char <= "鿿" for char in text) else "en"
+
+
+def build_diagnosis_prompt(
+    facts: Mapping[str, Any], signals: Mapping[str, Any], *, locale: str, expression_style: Mapping[str, str],
+    last_outputs: Mapping[str, str], rfc_excerpt: str,
+) -> str:
+    outputs = "\n\n".join(
+        f"### {task_id}\n\n```text\n{text}\n```" for task_id, text in last_outputs.items()
+    ) or "(none recorded)"
+    return (
+        "# Failure diagnosis (read-only)\n\n"
+        "A VibeBaton run FAILED. Diagnose why. Your working directory is a read-only checkout of the failed "
+        "milestone. You may read files. Do not run code, tests or shell commands, and do not create, edit "
+        "or delete any file: any write voids this diagnosis.\n\n"
+        "## Output contract\n\n"
+        f"1. A Markdown narrative in {_language(locale)} for the project owner: what failed, the most likely "
+        "root cause, the evidence, and what to do next. The Studio shows times, counts, exit codes, durations "
+        "and costs from the run record; do not restate them as facts.\n"
+        "2. Exactly one fenced ```json block at the end, with English values:\n\n"
+        "```text\n"
+        '{"category": "transient" | "deterministic" | "undetermined",\n'
+        ' "root_cause": "at most 300 characters",\n'
+        ' "evidence": ["event:<id>" or "path:line", ...],\n'
+        ' "recommended_action": {"kind": "retry" | "retry_with_scope" | "retry_with_gate_timeout" | '
+        '"stop_and_replan" | "none", "task_id": "...", "add_paths": ["repo/relative/file.py"], '
+        '"gate_timeout_sec": 3600, "note": "guidance for the next attempt"}}\n'
+        "```\n\n"
+        "- transient: a plain retry will likely pass (provider error, flaky environment).\n"
+        "- deterministic: it fails again until the scope or plan changes.\n"
+        "- undetermined: the record is not enough to tell (for example truncated output).\n"
+        "- retry_with_scope adds concrete tracked files to the failed task's allowed_paths: no globs, "
+        "no directories. Update the added files only where the task's required behavior makes an assertion "
+        "obsolete; never weaken or delete assertions to hide a regression.\n"
+        f"- retry_with_gate_timeout only when the task's latest gate exited 124; at most {MAX_GATE_TIMEOUT_SEC} seconds.\n\n"
+        f"{_style_section(expression_style)}\n\n"
+        "## Run facts (from the run record)\n\n"
+        f"```json\n{_prompt_facts(facts)}\n```\n\n"
+        "## Deterministic signals\n\n"
+        f"```json\n{json.dumps(signals, ensure_ascii=False, indent=2)}\n```\n\n"
+        "## Last execution output of each failed task (tail)\n\n"
+        f"{outputs}\n\n"
+        "## RFC excerpt\n\n"
+        f"{rfc_excerpt or '(no RFC snapshot)'}\n"
+    )
+
+
+def build_chat_prompt(
+    facts: Mapping[str, Any], report_markdown: str, history: list[dict[str, Any]], message: str, *,
+    locale: str, expression_style: Mapping[str, str],
+) -> str:
+    turns = "\n\n".join(
+        f"**{'Owner' if turn['role'] == 'user' else 'Assistant'}:**\n{turn['content']}" for turn in history
+    ) or "(no earlier turns)"
+    return (
+        "# Failure diagnosis follow-up (read-only)\n\n"
+        "You answer the project owner's questions about a failed VibeBaton run. You have no repository "
+        "access and cannot change anything; any action is confirmed by the owner in the Studio. Answer in "
+        f"{_language(locale)} Markdown. Take numbers only from the run facts below.\n\n"
+        f"{_style_section(expression_style)}\n\n"
+        "## Run facts (from the run record, regenerated for this turn)\n\n"
+        f"```json\n{_prompt_facts(facts)}\n```\n\n"
+        "## Diagnosis report\n\n"
+        f"{report_markdown}\n\n"
+        "## Conversation so far\n\n"
+        f"{turns}\n\n"
+        "## Owner's new question\n\n"
+        f"{message}\n"
+    )
+
+
+# ----------------------------------------------------------------------
+# Running a diagnosis
+# ----------------------------------------------------------------------
+
+
+def _diagnosis_dir(run_dir: Path, diagnosis_id: str) -> Path:
+    if not is_worktree_id(diagnosis_id):
+        raise ValueError(f"Invalid diagnosis ID {diagnosis_id!r}")
+    return run_dir / "diagnosis" / diagnosis_id
+
+
+def _log_skipped(store: StateStore, run_id: str, reason: str, trigger: str, epoch: int, **extra: Any) -> None:
+    store.log_event(
+        run_id, SKIPPED, actor="engine" if trigger == "auto" else "human",
+        message=f"Failure diagnosis skipped: {reason}",
+        payload={"reason": reason, "failure_epoch": epoch, "trigger": trigger, **extra},
+    )
+
+
+def _limit_reached(events: list[dict[str, Any]]) -> bool:
+    return compute_run_limit_state(events)["reached"] is not None
+
+
+def start_failure_diagnosis(
+    store: StateStore,
+    cfg: BatonConfig,
+    repo: Path,
+    run_id: str,
+    *,
+    trigger: str,
+    target: dict[str, Any] | None,
+    locale: str,
+    expression_style: Mapping[str, str] | None = None,
+    credentials_path: Path | None = None,
+    provider_ready: Callable[[str], bool] | None = None,
+) -> DiagnosisStart:
+    """Check the run and its limits, pick a target and write ``failure_diagnosis_started``.
+
+    Raises ``DiagnosisError("run_not_failed")`` or ``DiagnosisSkipped`` (after logging it).
+    """
+    run = store.get_run(run_id)
+    if run is None or run["status"] != RunStatus.FAILED.value:
+        raise DiagnosisError("run_not_failed", f"Run {run_id} is not FAILED")
+    events = store.get_events(run_id, limit=-1)
+    epoch = failure_epoch(events)
+    if _limit_reached(events):
+        _log_skipped(store, run_id, "limit_reached", trigger, epoch)
+        raise DiagnosisSkipped("limit_reached")
+    facts = failure_facts(store, run_id)
+    if target is None:
+        target = pick_diagnosis_target(
+            cfg, repo, _failed_models(facts), provider_ready=provider_ready, credentials_path=credentials_path,
+        )
+        if target is None:
+            _log_skipped(store, run_id, "no_read_only_target", trigger, epoch)
+            raise DiagnosisSkipped("no_read_only_target")
+    number = 1 + sum(1 for event in events if event.get("kind") == STARTED)
+    diagnosis_id = f"diagnosis_{number}"
+    store.log_event(
+        run_id, STARTED, actor="engine" if trigger == "auto" else "human",
+        message=f"Failure diagnosis {diagnosis_id} started with {target['spec']}",
+        payload={"diagnosis_id": diagnosis_id, "trigger": trigger, "target": target["spec"], "failure_epoch": epoch},
+    )
+    return DiagnosisStart(
+        run_id=run_id, diagnosis_id=diagnosis_id, number=number, trigger=trigger, target=dict(target),
+        failure_epoch=epoch, locale=locale, expression_style=dict(expression_style or DEFAULT_EXPRESSION_STYLE),
+        facts=facts,
+    )
+
+
+def _start_point(repo: Path, run: Mapping[str, Any], facts: Mapping[str, Any]) -> str:
+    """The failed milestone's branch, else the run branch, else HEAD."""
+    failed_branches = [m["branch_name"] for m in facts["milestones"] if m["status"] == TaskStatus.FAILED.value]
+    task_milestones = {task["milestone_id"] for task in facts["failed_tasks"]}
+    failed_branches += [m["branch_name"] for m in facts["milestones"] if m["milestone_id"] in task_milestones]
+    if run.get("start_sha"):
+        failed_branches.append(f"baton/runs/{run['id']}")
+    for branch in failed_branches:
+        if not branch:
+            continue
+        try:
+            return resolve_ref_sha(repo, f"refs/heads/{branch}")
+        except GitError:
+            continue
+    return "HEAD"
+
+
+def _completed_payload(provider: ProviderConfig, model: str, res: CLIResult) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "role": ROLE, "provider": provider.name, "model": model,
+        "duration_sec": round(float(res.duration_sec), 3), "status": res.status, "exit_code": res.exit_code,
+    }
+    has_cli_usage = provider.type != "http" and any((res.prompt_tokens, res.completion_tokens, res.cached_tokens))
+    for key in ("prompt_tokens", "completion_tokens", "cached_tokens"):
+        if has_cli_usage or getattr(res, key) > 0:
+            payload[key] = getattr(res, key)
+    if res.cost_usd is not None:
+        payload["cost_usd"] = res.cost_usd
+    return payload
+
+
+async def _invoke_metered(
+    store: StateStore, cfg: BatonConfig, run_id: str, run_dir: Path, provider: ProviderConfig, model: str,
+    prompt: str, cwd: Path, artifact_key: str, *, credentials_path: Path | None, cli_executor: CliExecutor | None,
+) -> CLIResult:
+    """One metered call, recorded like an engine dispatch (``role_invoked`` / ``role_completed``)."""
+    prompt_file = run_dir / "prompts" / f"{artifact_key}.md"
+    output_file = run_dir / "out" / f"{artifact_key}.json"
+    actor = f"{ROLE}:{model}"
+    store.log_event(
+        run_id, "role_invoked", actor=actor, message=f"Invoking {ROLE} ({provider.name}/{model})",
+        payload={"artifact_key": artifact_key},
+    )
+    transport_model, effort = model, None
+    if provider.type == "http":
+        transport_model, _, effort_suffix = model.partition("@")
+        effort = effort_suffix or None
+        prompt_file.parent.mkdir(parents=True, exist_ok=True)
+        prompt_file.write_text(prompt, encoding="utf-8")
+    else:
+        from .engine import _panel_read_only_command
+
+        provider = replace(provider, command=_panel_read_only_command(provider.command, read_only_cli_flags(provider)))
+    started = time.monotonic()
+    try:
+        res = await invoke_provider(
+            provider, model=transport_model, effort=effort, prompt=prompt, cwd=cwd, prompt_file=prompt_file,
+            output_file=output_file, credentials_path=credentials_path, cli_executor=cli_executor,
+            pricing_settings=cfg.pricing, default_stall_timeout=cfg.daemon.default_stall_timeout_sec,
+            default_hard_timeout=cfg.daemon.default_hard_timeout_sec,
+            extra_env={"VIBEBATON_RUN_ID": run_id, "VIBEBATON_ROLE": ROLE, "VIBEBATON_TASK_ID": "",
+                       "VIBEBATON_MILESTONE_ID": ""},
+        )
+    except Exception as exc:  # noqa: BLE001 - a transport failure is a failed diagnosis, not a crash
+        res = CLIResult("error", -1, "", f"{type(exc).__name__}: {exc}", time.monotonic() - started, [])
+    if res.text.strip() and not (output_file.is_file() and output_file.stat().st_size):
+        output_file.parent.mkdir(parents=True, exist_ok=True)
+        output_file.write_text(res.text, encoding="utf-8")
+    store.log_event(
+        run_id, "role_completed", actor=actor,
+        message=f"Completed {ROLE} ({provider.name}/{model}) in {float(res.duration_sec):.1f}s ({res.status})",
+        payload=_completed_payload(provider, model, res),
+    )
+    return res
+
+
+def _last_outputs(run_dir: Path, facts: Mapping[str, Any], limit: int = 3000) -> dict[str, str]:
+    outputs = {}
+    for task in facts["failed_tasks"]:
+        keys = [call["artifact_key"] for call in task["executions"] if "_exec_" in call["artifact_key"]]
+        if keys and is_worktree_id(keys[-1]):
+            blob = _read_bounded(run_dir / "out" / f"{keys[-1]}.json")
+            if blob and blob["text"].strip():
+                outputs[task["task_id"]] = blob["text"].strip()[-limit:]
+    return outputs
+
+
+def _tracked_paths(repo: Path, start_point: str) -> set[str]:
+    try:
+        return set(_git_paths(repo, ["ls-tree", "-r", "-z", "--name-only", start_point]))
+    except (GitError, OSError):
+        return set()
+
+
+def is_superseded(store: StateStore, run_id: str, epoch: int) -> bool:
+    run = store.get_run(run_id)
+    return (run is None or run["status"] != RunStatus.FAILED.value
+            or failure_epoch(store.get_events(run_id, limit=-1)) != epoch)
+
+
+async def finish_failure_diagnosis(
+    store: StateStore,
+    cfg: BatonConfig,
+    repo: Path,
+    start: DiagnosisStart,
+    *,
+    credentials_path: Path | None = None,
+    cli_executor: CliExecutor | None = None,
+) -> dict[str, Any] | None:
+    """Call the model in an isolated read-only checkout and record the outcome.
+
+    Returns the saved result, or ``None`` after writing ``failure_diagnosis_failed``. A checkout
+    that is dirty after the call voids the result: nothing is saved and its output is deleted.
+    """
+    run_id, key = start.run_id, start.diagnosis_id
+    actor = "engine" if start.trigger == "auto" else "human"
+    run_dir = run_directory(repo, run_id)
+
+    def fail(reason: str, detail: str = "") -> None:
+        store.log_event(
+            run_id, FAILED, actor=actor,
+            message=f"Failure diagnosis {key} failed: {reason}" + (f" ({detail[:300]})" if detail else ""),
+            payload={"diagnosis_id": key, "reason": reason},
+        )
+
+    provider = cfg.providers.get(start.target["provider"])
+    run = store.get_run(run_id)
+    if provider is None or run is None:
+        fail("provider_error", "The target provider is no longer configured")
+        return None
+    signals = failure_signals(start.facts)
+    snapshot = read_rfc_snapshot(run, run_dir)
+    prompt = build_diagnosis_prompt(
+        start.facts, signals, locale=start.locale, expression_style=start.expression_style,
+        last_outputs=_last_outputs(run_dir, start.facts), rfc_excerpt=(snapshot["text"] if snapshot else "")[:6000],
+    )
+    start_point = _start_point(repo, run, start.facts)
+    tree = prepare_isolated_worktree(repo, run_id, "diagnosis", f"d{start.number}", start_point=start_point)
+    if isinstance(tree, IsolationError):
+        fail("isolation_error", tree.reason)
+        return None
+
+    reason: str | None = None
+    detail = ""
+    res: CLIResult | None = None
+    try:
+        res = await _invoke_metered(
+            store, cfg, run_id, run_dir, provider, start.target["model"], prompt, tree.path, key,
+            credentials_path=credentials_path, cli_executor=cli_executor,
+        )
+        if tree_is_dirty(tree):
+            reason = "read_only_violation"
+        elif res.status != "ok":
+            reason, detail = "provider_error", (res.stderr or res.stdout)[:300]
+    except IsolationError as exc:
+        reason, detail = "isolation_error", exc.reason
+    finally:
+        try:
+            reset_and_remove(tree)
+        except IsolationError as exc:
+            reason, detail = reason or "isolation_error", detail or exc.reason
+    if reason in ("read_only_violation", "isolation_error"):
+        # The transport may also have copied the reply outside the checkout.
+        (run_dir / "out" / f"{key}.json").unlink(missing_ok=True)
+    if reason is not None:
+        fail(reason, detail)
+        return None
+
+    assert res is not None
+    parsed = parse_diagnosis_output(
+        res.text, facts=start.facts, signals=signals, tracked_paths=_tracked_paths(repo, start_point),
+    )
+    if not parsed["narrative"] and parsed["parse_error"]:
+        fail("invalid_output", "The reply had no narrative and no valid JSON verdict")
+        return None
+
+    narrative = parsed.pop("narrative")
+    superseded = is_superseded(store, run_id, start.failure_epoch)
+    result = {
+        "diagnosis_id": key, "trigger": start.trigger, "target": start.target["spec"],
+        "heterogeneous": start.target["heterogeneous"], "failure_epoch": start.failure_epoch,
+        "superseded": superseded, "locale": start.locale, "expression_style": start.expression_style,
+        **parsed, "facts": start.facts, "signals": signals, "completed_at": time.time(),
+    }
+    directory = _diagnosis_dir(run_dir, key)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "report.md").write_text(narrative + "\n", encoding="utf-8")
+    (directory / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    store.log_event(
+        run_id, COMPLETED, actor=actor,
+        message=f"Failure diagnosis {key}: {parsed['category']}",
+        payload={
+            "diagnosis_id": key, "category": parsed["category"], "recommended_action": parsed["recommended_action"],
+            "heterogeneous": start.target["heterogeneous"], "report_path": f"diagnosis/{key}/report.md",
+            "failure_epoch": start.failure_epoch, "superseded": superseded, "target": start.target["spec"],
+        },
+    )
+    return result
+
+
+async def run_failure_diagnosis(
+    store: StateStore,
+    cfg: BatonConfig,
+    repo: Path,
+    run_id: str,
+    *,
+    trigger: str,
+    target: dict[str, Any] | None,
+    locale: str,
+    expression_style: Mapping[str, str] | None,
+    credentials_path: Path | None = None,
+    cli_executor: CliExecutor | None = None,
+    provider_ready: Callable[[str], bool] | None = None,
+) -> dict[str, Any] | None:
+    """Start and finish one diagnosis; ``None`` when it was skipped or failed (see its events)."""
+    try:
+        start = start_failure_diagnosis(
+            store, cfg, repo, run_id, trigger=trigger, target=target, locale=locale,
+            expression_style=expression_style, credentials_path=credentials_path, provider_ready=provider_ready,
+        )
+    except DiagnosisSkipped:
+        return None
+    return await finish_failure_diagnosis(
+        store, cfg, repo, start, credentials_path=credentials_path, cli_executor=cli_executor,
+    )
+
+
+async def auto_diagnose_failed_run(
+    store: StateStore,
+    cfg: BatonConfig,
+    repo: Path,
+    run_id: str,
+    *,
+    credentials_path: Path | None = None,
+    cli_executor: CliExecutor | None = None,
+    provider_ready: Callable[[str], bool] | None = None,
+) -> dict[str, Any] | None:
+    """The engine's diagnosis after a run turned FAILED: at most once per failure epoch."""
+    run = store.get_run(run_id)
+    if run is None or run["status"] != RunStatus.FAILED.value:
+        return None
+    events = store.get_events(run_id, limit=-1)
+    epoch = failure_epoch(events)
+    if any(
+        event.get("kind") in (STARTED, SKIPPED) and _payload(event).get("trigger") == "auto"
+        and _payload(event).get("failure_epoch") == epoch
+        for event in events
+    ):
+        return None
+    if not cfg.diagnosis.auto_on_failure:
+        _log_skipped(store, run_id, "disabled", "auto", epoch)
+        return None
+    return await run_failure_diagnosis(
+        store, cfg, repo, run_id, trigger="auto", target=None,
+        locale=rfc_locale(run, run_directory(repo, run_id)), expression_style=None,
+        credentials_path=credentials_path, cli_executor=cli_executor, provider_ready=provider_ready,
+    )
+
+
+# ----------------------------------------------------------------------
+# Reading diagnoses and chatting about them
+# ----------------------------------------------------------------------
+
+
+def list_diagnoses(store: StateStore, run_id: str, *, now: float | None = None) -> list[dict[str, Any]]:
+    """Every diagnosis of the run from its events, oldest first."""
+    events = store.get_events(run_id, limit=-1)
+    run = store.get_run(run_id)
+    epoch = failure_epoch(events)
+    failed_now = run is not None and run["status"] == RunStatus.FAILED.value
+    now = time.time() if now is None else now
+    entries: dict[str, dict[str, Any]] = {}
+    for event in events:
+        kind = event.get("kind")
+        payload = _payload(event)
+        diagnosis_id = payload.get("diagnosis_id")
+        if kind == STARTED and isinstance(diagnosis_id, str):
+            entries[diagnosis_id] = {
+                "diagnosis_id": diagnosis_id, "trigger": payload.get("trigger"), "status": "running",
+                "category": None, "recommended_action": None, "heterogeneous": None, "reason": None,
+                "target": payload.get("target"), "failure_epoch": payload.get("failure_epoch"),
+                "created_at": event["created_at"], "completed_at": None,
+            }
+        elif kind in (COMPLETED, FAILED) and diagnosis_id in entries:
+            entry = entries[diagnosis_id]
+            entry["completed_at"] = event["created_at"]
+            if kind == COMPLETED:
+                entry.update(status="completed", category=payload.get("category"),
+                             recommended_action=payload.get("recommended_action"),
+                             heterogeneous=payload.get("heterogeneous"))
+            else:
+                entry.update(status="failed", reason=payload.get("reason"))
+    for entry in entries.values():
+        if entry["status"] == "running" and now - float(entry["created_at"]) > _STALE_AFTER_SEC:
+            entry.update(status="failed", reason="interrupted")
+        entry["superseded"] = not failed_now or entry["failure_epoch"] != epoch
+    return list(entries.values())
+
+
+def read_report(repo: Path, run_id: str, diagnosis_id: str) -> str | None:
+    blob = _read_bounded(_diagnosis_dir(run_directory(repo, run_id), diagnosis_id) / "report.md")
+    return blob["text"] if blob else None
+
+
+def read_result(repo: Path, run_id: str, diagnosis_id: str) -> dict[str, Any] | None:
+    blob = _read_bounded(_diagnosis_dir(run_directory(repo, run_id), diagnosis_id) / "result.json")
+    try:
+        data = json.loads(blob["text"]) if blob else None
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def read_chat(repo: Path, run_id: str, diagnosis_id: str) -> list[dict[str, Any]]:
+    path = _diagnosis_dir(run_directory(repo, run_id), diagnosis_id) / "chat.jsonl"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    turns = []
+    for line in lines:
+        try:
+            turn = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(turn, dict) and turn.get("role") in ("user", "assistant") and isinstance(turn.get("content"), str):
+            turns.append(turn)
+    return turns
+
+
+def diagnosis_overview(store: StateStore, repo: Path, run_id: str, *, diagnosis_id: str | None = None) -> dict[str, Any]:
+    """Facts, signals and the diagnoses of a run; report and chat for the chosen (default: current) one."""
+    facts = failure_facts(store, run_id)
+    entries = list_diagnoses(store, run_id)
+    in_epoch = [entry for entry in entries if entry["failure_epoch"] == facts["failure_epoch"]]
+    current_id = (in_epoch or entries or [{}])[-1].get("diagnosis_id")
+    chosen = current_id
+    if diagnosis_id is not None:
+        if diagnosis_id not in {entry["diagnosis_id"] for entry in entries}:
+            raise DiagnosisError("unknown_diagnosis", f"Run {run_id} has no diagnosis {diagnosis_id!r}")
+        chosen = diagnosis_id
+    status = next((entry["status"] for entry in entries if entry["diagnosis_id"] == chosen), None)
+    latest_skip = None
+    for event in store.get_events(run_id, limit=-1):
+        if event.get("kind") == SKIPPED:
+            payload = _payload(event)
+            if payload.get("failure_epoch") == facts["failure_epoch"]:
+                latest_skip = {"reason": payload.get("reason"), "trigger": payload.get("trigger"),
+                               "created_at": event["created_at"]}
+        elif event.get("kind") == STARTED and _payload(event).get("failure_epoch") == facts["failure_epoch"]:
+            latest_skip = None
+    return {
+        "facts": facts,
+        "signals": failure_signals(facts),
+        "diagnoses": entries,
+        "current_id": current_id,
+        "selected_id": chosen,
+        "report_markdown": read_report(repo, run_id, chosen) if chosen and status == "completed" else None,
+        "chat": read_chat(repo, run_id, chosen) if chosen and status == "completed" else [],
+        "skipped": latest_skip,
+    }
+
+
+def _chat_lock(repo: Path, run_id: str, diagnosis_id: str) -> threading.Lock:
+    with _CHAT_LOCKS_LOCK:
+        return _CHAT_LOCKS.setdefault((str(repo.resolve()), run_id, diagnosis_id), threading.Lock())
+
+
+def run_diagnosis_chat(
+    store: StateStore,
+    cfg: BatonConfig,
+    repo: Path,
+    run_id: str,
+    diagnosis_id: str,
+    message: str,
+    *,
+    locale: str,
+    expression_style: Mapping[str, str] | None = None,
+    credentials_path: Path | None = None,
+    dispatch: Callable[..., tuple[str, str]] | None = None,
+) -> dict[str, Any]:
+    """One synchronous, metered chat turn about a completed, current diagnosis.
+
+    The model gets fresh facts, the report and the saved history, in a temporary directory.
+    Raises ``DiagnosisError`` (``unknown_diagnosis``, ``diagnosis_stale``, ``provider_error``) or
+    ``DiagnosisSkipped("limit_reached")``.
+    """
+    entry = next((e for e in list_diagnoses(store, run_id) if e["diagnosis_id"] == diagnosis_id), None)
+    if entry is None or entry["status"] != "completed":
+        raise DiagnosisError("unknown_diagnosis", f"Run {run_id} has no completed diagnosis {diagnosis_id!r}")
+    if entry["superseded"]:
+        raise DiagnosisError("diagnosis_stale", f"Diagnosis {diagnosis_id} no longer matches the run's failure")
+    result = read_result(repo, run_id, diagnosis_id)
+    report = read_report(repo, run_id, diagnosis_id)
+    if result is None or report is None:
+        raise DiagnosisError("unknown_diagnosis", f"Diagnosis {diagnosis_id} has no saved report")
+    provider_name, _, model = str(result["target"]).partition(":")
+    provider = cfg.providers.get(provider_name)
+    if provider is None:
+        raise DiagnosisError("provider_error", f"Provider {provider_name!r} is no longer configured")
+    if dispatch is None:
+        from functools import partial
+
+        from .rfc_format import dispatch_read_only
+
+        dispatch = partial(dispatch_read_only, cfg, credentials_path=credentials_path)
+
+    with _chat_lock(repo, run_id, diagnosis_id):
+        events = store.get_events(run_id, limit=-1)
+        if _limit_reached(events):
+            _log_skipped(store, run_id, "limit_reached", "chat", failure_epoch(events), diagnosis_id=diagnosis_id)
+            raise DiagnosisSkipped("limit_reached")
+        history = read_chat(repo, run_id, diagnosis_id)
+        turn = 1 + sum(1 for item in history if item["role"] == "user")
+        artifact_key = f"{diagnosis_id}_chat_{turn}"
+        facts = failure_facts(store, run_id)
+        facts_at = time.time()
+        prompt = build_chat_prompt(
+            facts, report, history, message, locale=locale,
+            expression_style=expression_style or DEFAULT_EXPRESSION_STYLE,
+        )
+        run_dir = run_directory(repo, run_id)
+        prompt_file = run_dir / "prompts" / f"{artifact_key}.md"
+        prompt_file.parent.mkdir(parents=True, exist_ok=True)
+        prompt_file.write_text(prompt, encoding="utf-8")
+        actor = f"{ROLE}:{model}"
+        store.log_event(
+            run_id, "role_invoked", actor=actor, message=f"Invoking {ROLE} ({provider_name}/{model})",
+            payload={"artifact_key": artifact_key},
+        )
+        started = time.monotonic()
+        error: Exception | None = None
+        try:
+            responding_model, reply = dispatch(
+                provider=provider, model=model, prompt=prompt, fallback=[], allow_workspace_write=False,
+            )
+            if not isinstance(reply, str) or not reply.strip():
+                raise RuntimeError("The model returned an empty reply.")
+        except Exception as exc:  # noqa: BLE001 - reported to the caller as a provider error
+            error = exc
+        duration = round(time.monotonic() - started, 3)
+        store.log_event(
+            run_id, "role_completed", actor=actor,
+            message=f"Completed {ROLE} ({provider_name}/{model}) in {duration:.1f}s ({'error' if error else 'ok'})",
+            payload={"role": ROLE, "provider": provider_name, "model": model, "duration_sec": duration,
+                     "status": "error" if error else "ok", "exit_code": 1 if error else 0},
+        )
+        if error is not None:
+            raise DiagnosisError("provider_error", f"The model could not answer: {error}"[:500]) from error
+        output_file = run_dir / "out" / f"{artifact_key}.json"
+        output_file.parent.mkdir(parents=True, exist_ok=True)
+        output_file.write_text(reply, encoding="utf-8")
+        responding = f"{provider_name}:{responding_model}"
+        now = time.time()
+        chat_path = _diagnosis_dir(run_dir, diagnosis_id) / "chat.jsonl"
+        with chat_path.open("a", encoding="utf-8") as stream:
+            for line in (
+                {"role": "user", "content": message, "model": None, "at": now},
+                {"role": "assistant", "content": reply, "model": responding, "at": now},
+            ):
+                stream.write(json.dumps(line, ensure_ascii=False) + "\n")
+        store.log_event(
+            run_id, CHAT_TURN, actor="human", message=f"Diagnosis chat turn {turn} on {diagnosis_id}",
+            payload={"diagnosis_id": diagnosis_id, "turn": turn, "artifact_key": artifact_key},
+        )
+    return {"reply": reply, "turn": turn, "responding_model": responding, "facts_at": facts_at}
