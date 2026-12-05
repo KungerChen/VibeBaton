@@ -1274,6 +1274,32 @@ describe('GuidedWorkbench live interactions', () => {
     expect(store.onChangeRun).not.toHaveBeenCalled();
   });
 
+  test('diagnosis events of the same failure keep the failed-run panel mounted and a decision left for later', async () => {
+    setup(relaySnapshot());
+    useStore();
+    const rerender = await mount();
+    const failed = (updated_at: number, finished_at: number, events: Record<string, unknown>[] = []) =>
+      relaySnapshot({ events }, { id: 'r1', status: 'FAILED', summary: 'Milestone M1 failed.', updated_at, finished_at });
+    current = failed(50, 50);
+    await rerender();
+    const key = find((node) => node.type === FailedRunDecisionPanel).key;
+    // Every logged event moves the run's updated_at; a chat turn must not remount the panel and close its dialog.
+    current = failed(61, 50, [{ id: 42, kind: 'failure_chat_turn' }]);
+    await rerender();
+    const panel = find((node) => node.type === FailedRunDecisionPanel);
+    expect(panel.key).toBe(key);
+    expect((panel.props.diagnosis as FailureDiagnosisBinding).refreshKey).toBe(42);
+    // "Later" holds through the diagnosis events of the same failure...
+    await act(async () => { (panel.props.onLater as () => void)(); });
+    current = failed(70, 50, [{ id: 43, kind: 'failure_diagnosis_completed' }]);
+    await rerender();
+    expect(has((node) => node.type === FailedRunDecisionPanel)).toBe(false);
+    // ...and a new failure after a retry asks again.
+    current = failed(90, 88, [{ id: 60, kind: 'run_failed' }]);
+    await rerender();
+    expect(find((node) => node.type === FailedRunDecisionPanel).key).not.toBe(key);
+  });
+
   test('an older run that failed offers no stop and none of the current run\'s banners', async () => {
     setup(relaySnapshot());
     useStore();

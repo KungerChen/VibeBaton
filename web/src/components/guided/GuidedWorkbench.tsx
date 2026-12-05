@@ -830,8 +830,10 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
     && !stale && !stopBusy && !stopPending);
   // A failed run asks for a decision in the drawer, like a waiting one; "later" leaves only the banner. That is the
   // session's run, or the repository's latest run when it was launched elsewhere (over MCP, say); older runs only show.
+  // One key per failure: a run that fails again after a retry gets a new finished_at, while the diagnosis and chat
+  // events of the same failure only move updated_at and must not remount the panel (its dialog and confirmation).
   const failedDecisionKey = shownRunId && snapshot?.run?.status === 'FAILED'
-    ? `${shownRunId}|failed|${String(snapshot.run.updated_at ?? '')}` : null;
+    ? `${shownRunId}|failed|${String(snapshot.run.finished_at ?? snapshot.run.updated_at ?? '')}` : null;
   const failedDecidable = !viewingOther || (shownRunId !== null && recentRuns?.[0]?.id === shownRunId);
   const failedDecisionOpen = Boolean(failedDecisionKey && onChangeRun && failedDecidable
     && failedDecisionKey !== resolvedDecisionKey && !stale && !stopBusy && !stopPending);
