@@ -303,5 +303,50 @@ class TestLineageRewind(LineageGitTestCase):
         self.assertEqual((self.repo / "README.md").read_text(encoding="utf-8"), "uncommitted\n")
 
 
+class TestStashRoundTrip(LineageGitTestCase):
+    """Stashing for an approval and restoring afterwards must give back the exact bytes."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        # Git for Windows' default: text is stored with LF and checked out with CRLF.
+        self.git("config", "--local", "core.autocrlf", "true")
+        self.commit("tracked.txt", "one\ntwo\nthree\n", "Tracked file")
+
+    def test_restore_gives_back_the_exact_line_endings_of_every_file(self) -> None:
+        originals = {
+            "tracked.txt": b"one\ntwo changed\nthree\n",  # LF in a checkout that would write CRLF
+            "notes.md": b"lf only\nsecond line\n",
+            "win.txt": b"crlf\r\nlines\r\n",
+            "docs/plan.md": b"inside an untracked folder\n",
+        }
+        for name, data in originals.items():
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_bytes(data)
+
+        stashed = git_ops.stash_uncommitted_changes(self.repo, "approve")
+        assert stashed is not None
+        self.assertFalse((self.repo / "notes.md").exists())
+        self.assertEqual(git_ops.uncommitted_paths(self.repo), [])
+
+        result = git_ops.restore_stashed_changes(self.repo, stashed["stash_sha"])
+        self.assertTrue(result["ok"], result)
+        for name, data in originals.items():
+            with self.subTest(file=name):
+                self.assertEqual((self.repo / name).read_bytes(), data)
+        self.assertEqual(self.git("stash", "list"), "")
+        self.assertFalse((self.repo / ".git" / "vibebaton-stash" / stashed["stash_sha"]).exists())
+
+    def test_a_file_merged_with_new_base_changes_keeps_the_merge(self) -> None:
+        (self.repo / "tracked.txt").write_bytes(b"one local\ntwo\nthree\n")
+        stashed = git_ops.stash_uncommitted_changes(self.repo, "approve")
+        assert stashed is not None
+        self.commit("tracked.txt", "one\ntwo\nthree upstream\n", "Base moves")
+
+        result = git_ops.restore_stashed_changes(self.repo, stashed["stash_sha"])
+        self.assertTrue(result["ok"], result)
+        merged = (self.repo / "tracked.txt").read_bytes().replace(b"\r\n", b"\n")
+        self.assertEqual(merged, b"one local\ntwo\nthree upstream\n")
+
+
 if __name__ == "__main__":
     unittest.main()
