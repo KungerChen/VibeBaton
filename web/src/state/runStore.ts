@@ -70,6 +70,23 @@ function runIdOf(snapshot: LiveRunSnapshot | null): string | null {
   return typeof snapshot?.run?.id === 'string' ? snapshot.run.id : null;
 }
 
+function lastEventId(snapshot: LiveRunSnapshot): number | null {
+  const id = snapshot.events.at(-1)?.id;
+  return typeof id === 'number' ? id : null;
+}
+
+/** Whether `incoming` is the run `held` shows, read before it: an earlier last event and no later run update. */
+function isOlderSnapshot(incoming: LiveRunSnapshot, held: LiveRunSnapshot | null): boolean {
+  const runId = runIdOf(incoming);
+  if (held === null || runId === null || runId !== runIdOf(held)) return false;
+  const incomingEventId = lastEventId(incoming);
+  const heldEventId = lastEventId(held);
+  if (incomingEventId === null || heldEventId === null || incomingEventId >= heldEventId) return false;
+  const incomingAt = incoming.run?.updated_at;
+  const heldAt = held.run?.updated_at;
+  return !(typeof incomingAt === 'number' && (typeof heldAt !== 'number' || incomingAt > heldAt));
+}
+
 /** One run action: pause and resume control the run, approve and reject resolve its decision, retry reopens a failed run; then refresh. */
 export async function performRunAction(
   client: Pick<RunStoreClient, 'controlRun' | 'resolveRun' | 'retryRun'>,
@@ -116,6 +133,11 @@ export function createRunStore({
   }
 
   function adopt(snapshot: LiveRunSnapshot, patch: Partial<RunStoreState> = {}) {
+    // A full read that reached the server before the latest pushed snapshot must not replace it.
+    if (isOlderSnapshot(snapshot, state.snapshot)) {
+      setState({ ...patch, syncStatus: 'synced' });
+      return;
+    }
     setState({ ...patch, snapshot, syncStatus: 'synced' });
     onSnapshot?.(snapshot);
   }

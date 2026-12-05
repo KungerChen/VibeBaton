@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { ApiError, type GateReceipt, type RelayTimelineResponse, type RunArtifactResponse } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
+import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
 import { BottomDock, DOCK_OPEN_KEY, DOCK_TAB_KEY, modelCalls, type BottomDockProps } from './BottomDock';
 
@@ -342,6 +343,85 @@ describe('dock interactions', () => {
     expect(dock.text()).toContain('Saved reply');
     await dock.click(call());
     expect(loadArtifact).toHaveBeenCalledTimes(2);
+  });
+
+  async function renderDock(stored: Record<string, string>, extra: Partial<BottomDockProps> = {}) {
+    const document = new TestDocument();
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('window', { ...document.defaultView, localStorage: memoryStorage(stored) });
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container as unknown as HTMLElement);
+    let dockProps = props(extra);
+    await act(async () => { root!.render(createElement(BottomDock, dockProps)); });
+    const rerender = async (next: Partial<BottomDockProps>) => {
+      dockProps = { ...dockProps, ...next };
+      await act(async () => { root!.render(createElement(BottomDock, dockProps)); });
+    };
+    const one = (predicate: (el: TestElement) => boolean) => {
+      const node = collectElements(container, predicate)[0];
+      assert(node, 'Expected a matching dock element');
+      return node;
+    };
+    return { container, rerender, one };
+  }
+
+  test('the timeline follows new events only while the user is at its bottom, and reopens at the bottom', async () => {
+    const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'timeline' });
+    let events = snapshot.events;
+    const push = async (id: number) => {
+      events = [...events, { id, kind: 'task_progress', created_at: 100 + id }];
+      await dock.rerender({ snapshot: { ...snapshot, events } });
+    };
+    type Scrollable = TestElement & { scrollTop: number; scrollHeight: number; clientHeight: number };
+    const scroll = (list: Scrollable, scrollTop: number) => {
+      list.scrollTop = scrollTop;
+      act(() => { (propsOf(list).onScroll as (event: { currentTarget: Scrollable }) => void)({ currentTarget: list }); });
+    };
+    const timeline = () => dock.one((el) => el.tagName === 'OL') as Scrollable;
+
+    const list = Object.assign(timeline(), { scrollHeight: 1000, clientHeight: 200, scrollTop: 800 });
+    // Scrolled up to read an older event: new events leave the position alone.
+    scroll(list, 300);
+    list.scrollHeight = 1100;
+    await push(5);
+    expect(list.scrollTop).toBe(300);
+    // Back within a few lines of the bottom: the newest event is followed again.
+    scroll(list, 880);
+    list.scrollHeight = 1200;
+    await push(6);
+    expect(list.scrollTop).toBe(1200);
+
+    // Collapsing and reopening starts at the newest event even after scrolling up.
+    scroll(list, 100);
+    const toggle = () => dock.one((el) => el.className === 'bottom-dock__toggle');
+    await act(async () => { (propsOf(toggle()).onClick as () => void)(); });
+    await act(async () => { (propsOf(toggle()).onClick as () => void)(); });
+    const reopened = Object.assign(timeline(), { scrollHeight: 1300, clientHeight: 200, scrollTop: 0 });
+    await push(7);
+    expect(reopened.scrollTop).toBe(1300);
+  });
+
+  test('a new snapshot does not reformat the output and prompt already on screen', async () => {
+    const output = '{"verdict":"PASS","summary":"Checks passed"}';
+    const artifact: RunArtifactResponse = { run_id: 'run-abc123', artifact_key: 'plan_attempt_1',
+      output: { text: output, truncated: false, bytes: output.length },
+      prompt: { text: '{"step":1}', truncated: false, bytes: 10 } };
+    const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' },
+      { loadArtifact: vi.fn().mockResolvedValue(artifact) });
+    const call = dock.one((el) => el.getAttribute('data-call') === '2');
+    await act(async () => { (propsOf(call).onClick as () => void)(); });
+    expect(dock.container.textContent).toContain('Checks passed');
+
+    const stringify = vi.spyOn(JSON, 'stringify');
+    try {
+      await dock.rerender({ snapshot: { ...snapshot, events: [...snapshot.events, { id: 5, kind: 'task_progress' }] } });
+      expect(stringify.mock.calls.filter((args) => args[2] === 2)).toEqual([]);
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(dock.container.textContent).toContain('Checks passed');
   });
 
   test.each(['toString', 'constructor', '__proto__'])('fetches and renders artifacts with prototype-colliding key %s without crashing', async (protoKey) => {

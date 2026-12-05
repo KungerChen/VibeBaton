@@ -133,6 +133,7 @@ class GuidedApiTestCase(WebServerTestCase):
         for key in HTTP_KEY_ENVS:
             os.environ.pop(key, None)
         os.environ.update(GIT_IDENTITY)
+        os.environ.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
         _init_repo(self.repo)
         self.store = StateStore(self.repo / ".baton" / "state.sqlite")
 

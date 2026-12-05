@@ -49,6 +49,8 @@ class _ApprovalPolicyWebCase(WebServerTestCase):
     def setUp(self) -> None:
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.repo = make_repo_with_policy(tmp, None).resolve()
+        # Requests send the Vite dev origin, which the server trusts only when listed here.
+        self.enterContext(patch.dict(os.environ, {"VIBEBATON_DEV_ORIGINS": self.DEV_ORIGIN}))
         self.config_path = self.repo / ".baton" / "baton.toml"
         self.spawn_calls: list[tuple[Path, Path, str]] = []
         self.server = create_server(

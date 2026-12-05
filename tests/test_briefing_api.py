@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -20,6 +21,7 @@ from contextlib import closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -678,6 +680,7 @@ class TestBriefingHttpApi(unittest.TestCase):
     """HTTP integration tests for GET /api/briefing and POST /api/briefing/seen."""
 
     def _start_server(self) -> tuple[str, Path, Path, StateStore]:
+        self.enterContext(patch.dict(os.environ, {"VIBEBATON_DEV_ORIGINS": DEV_ORIGIN}))
         temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(temp_dir.cleanup)
         repo = Path(temp_dir.name).resolve()
@@ -705,7 +708,7 @@ class TestBriefingHttpApi(unittest.TestCase):
     def _get(self, base: str, path: str) -> tuple[int, dict[str, Any]]:
         request = Request(f"{base}{path}", method="GET")
         try:
-            response = urlopen(request, timeout=5)
+            response = urlopen(request, timeout=30)
         except HTTPError as exc:
             response = exc
         with response:
@@ -728,7 +731,7 @@ class TestBriefingHttpApi(unittest.TestCase):
             method="POST",
         )
         try:
-            response = urlopen(request, timeout=5)
+            response = urlopen(request, timeout=30)
         except HTTPError as exc:
             response = exc
         with response:
@@ -737,7 +740,7 @@ class TestBriefingHttpApi(unittest.TestCase):
 
     def _post_empty_no_content_type(self, base: str, path: str) -> tuple[int, dict[str, Any]]:
         parts = urlsplit(base)
-        conn = http.client.HTTPConnection(parts.hostname or "127.0.0.1", parts.port or 80, timeout=5)
+        conn = http.client.HTTPConnection(parts.hostname or "127.0.0.1", parts.port or 80, timeout=30)
         try:
             # Mimics navigator.sendBeacon(url) with empty body and no Content-Type header.
             conn.request("POST", path, body=b"", headers={"Origin": DEV_ORIGIN, "Content-Length": "0"})

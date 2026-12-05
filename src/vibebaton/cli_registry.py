@@ -229,6 +229,8 @@ def _probe(binary_path: str, argv: list[str]) -> tuple[int | None, str]:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=_PROBE_TIMEOUT_SEC,
             check=False,
         )
@@ -373,7 +375,7 @@ def run_cli_install(
     try:
         result = subprocess.run(
             argv, shell=False, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            timeout=timeout_sec, check=False,
+            encoding="utf-8", errors="replace", timeout=timeout_sec, check=False,
         )
         returncode, output = result.returncode, f"{result.stdout or ''}{result.stderr or ''}"
     except subprocess.TimeoutExpired:

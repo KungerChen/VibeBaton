@@ -213,7 +213,6 @@ function AppContent() {
   const isSelectedRunActive = isRunStatusActive(liveSnapshot?.run?.status);
   const liveNowSec = useLiveClock(isSelectedRunActive, liveSnapshot?.telemetry?.server_now);
   const liveRunStatus = run?.status;
-  const lastLiveEventId = liveSnapshot?.events.at(-1)?.id;
 
   const refreshInbox = useEffectEvent(() => {
     const requests = inboxRequests.current;
@@ -243,18 +242,25 @@ function AppContent() {
       refreshInbox();
       void refreshBriefing();
     }
-  }, [mode, recentRuns, liveRunStatus, lastLiveEventId]);
+  }, [mode, recentRuns, liveRunStatus]);
 
   useEffect(() => {
     if (mode !== 'local') return;
     const inboxSequence = inboxRequests.current;
     const briefingSequence = briefingRequests.current;
+    // A hidden tab does not poll. When it shows again the inbox is read here and the briefing by the listener below.
     const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
       refreshInbox();
       void refreshBriefing();
     }, 5000);
+    const onVisibility = () => {
+      if (document.visibilityState !== 'hidden') refreshInbox();
+    };
+    document.addEventListener?.('visibilitychange', onVisibility);
     return () => {
       window.clearInterval(timer);
+      document.removeEventListener?.('visibilitychange', onVisibility);
       inboxSequence.applied = inboxSequence.sent;
       briefingSequence.applied = briefingSequence.sent;
     };

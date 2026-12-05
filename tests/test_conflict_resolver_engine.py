@@ -107,7 +107,7 @@ class TestConflictResolverEngine(unittest.TestCase):
                 "max_conflict_resolve_attempts": 2,
                 "require_human_approval_at": APPROVAL_PRESETS[approval_preset],
             },
-            "notifications": {"enabled": False},
+            "notifications": {"enabled": False}, "pricing": {"auto_sync": False},
             "providers": {"test": {"max_concurrency": 2}},
             "roles": {
                 role: {"provider": "test", "model": role}

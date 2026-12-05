@@ -1,5 +1,5 @@
 import './MarkdownView.css';
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, memo, type ReactNode } from 'react';
 
 export type TableAlign = 'left' | 'center' | 'right';
 
@@ -26,7 +26,7 @@ const HR_RE = /^(?:---+|___+|\*\*\*+)\s*$/;
 const UL_RE = /^[-*+]\s+(.*)$/;
 const OL_RE = /^\d+\.\s+(.*)$/;
 const QUOTE_RE = /^>\s?(.*)$/;
-const INLINE_RE = /(`[^`]+`|\*\*[^*\n]+?\*\*|\*[^*\n]+?\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\))/g;
+const INLINE_RE = /(`[^`]+`|\*\*[^*\n]+?\*\*|\*[^*\n]+?\*|\[[^\]]+\]\([^\s)]+\))/g;
 
 function splitTableRow(line: string): string[] {
   let trimmed = line.trim();
@@ -183,12 +183,9 @@ export function tokenizeInlineMarkdown(text: string): InlineToken[] {
     } else if (raw.startsWith('*') && raw.endsWith('*')) {
       tokens.push({ kind: 'italic', value: raw.slice(1, -1) });
     } else {
-      const linkMatch = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(raw);
-      if (linkMatch) {
-        tokens.push({ kind: 'link', label: linkMatch[1], href: linkMatch[2] });
-      } else {
-        tokens.push({ kind: 'text', value: raw });
-      }
+      const [, label, href] = /^\[([^\]]+)\]\(([^\s)]+)\)$/.exec(raw)!;
+      // Local paths and other schemes keep only their label: the browser cannot open them safely.
+      tokens.push(/^https?:\/\//.test(href) ? { kind: 'link', label, href } : { kind: 'text', value: label });
     }
     cursor = idx + raw.length;
   }
@@ -207,7 +204,7 @@ function renderInline(text: string): ReactNode {
       case 'code':
         return <code key={idx}>{token.value}</code>;
       case 'bold':
-        return <strong key={idx}>{token.value}</strong>;
+        return <strong key={idx}>{renderInline(token.value)}</strong>;
       case 'italic':
         return <em key={idx}>{token.value}</em>;
       case 'link':
@@ -231,7 +228,8 @@ export function MarkdownInline({ text }: { text: string }) {
   return <>{renderInline(text)}</>;
 }
 
-export function MarkdownView({ markdown }: { markdown: string }) {
+// Prompts and outputs reach 200 KB, so parse only when the text changes.
+export const MarkdownView = memo(function MarkdownView({ markdown }: { markdown: string }) {
   const blocks = parseMarkdownBlocks(markdown);
 
   return (
@@ -306,4 +304,4 @@ export function MarkdownView({ markdown }: { markdown: string }) {
       })}
     </div>
   );
-}
+});

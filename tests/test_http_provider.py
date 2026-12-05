@@ -242,19 +242,19 @@ class TestMockChatCompletionsServer(unittest.TestCase):
                 f"{server.base_url}/chat/completions", data=b'{"model": "example"}',
                 headers={"Content-Type": "application/json", "Authorization": "Bearer test-key"},
             )
-            with opener.open(request, timeout=5) as response:
+            with opener.open(request, timeout=30) as response:
                 self.assertEqual(response.status, 200)
                 self.assertEqual(parse_chat_completions_response(response.read()), ("Example reply", 1000, 500, 250))
             with self.assertRaises(HTTPError) as limited:
-                opener.open(request, timeout=5)
+                opener.open(request, timeout=30)
             with limited.exception as response:
                 self.assertEqual(response.code, 429)
                 self.assertEqual(response.headers["Retry-After"], "7")
             with self.assertRaises(HTTPError) as failed:
-                opener.open(request, timeout=5)
+                opener.open(request, timeout=30)
             with failed.exception as response:
                 self.assertEqual(response.code, 500)
-            with opener.open(request, timeout=5) as response, self.assertRaises(json.JSONDecodeError):
+            with opener.open(request, timeout=30) as response, self.assertRaises(json.JSONDecodeError):
                 parse_chat_completions_response(response.read())
             with self.assertRaises(TimeoutError):
                 opener.open(request, timeout=0.5)

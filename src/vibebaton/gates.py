@@ -18,7 +18,16 @@ from .cli_runner import (
     subprocess_tree_options,
     terminate_and_reap_process,
 )
+from .git_ops import _matches_any_glob
 
+
+# One ``http.server`` / Common Log Format access line, e.g.
+# 127.0.0.1 - - [04/Dec/2026 19:00:51] "POST /api/graph/validate HTTP/1.1" 200 -
+_ACCESS_LOG_LINE = re.compile(r'\S+ - - \[[^\]]+\] "[A-Z]+ \S+ HTTP/\d(?:\.\d)?" \d{3} (?:-|\d+)')
+_UNITTEST_FAILURE = re.compile(r"^(?:FAIL|ERROR): \S+ \(([\w.]+)\)", re.MULTILINE)
+_PYTEST_FAILURE = re.compile(r"^(?:FAILED|ERROR) ([^\s:]+\.py)(?:::|\s|$)", re.MULTILINE)
+_DISCOVER_START_DIR = re.compile(r"\s(?:-s|--start-directory)\s+[\"']?([^\s\"']+)")
+_MAX_OUT_OF_SCOPE_TESTS = 10
 
 _WINDOWS_INLINE_PYTHON_GATE = re.compile(
     r'cmd(?:\.exe)? +/c +"(?P<prefix>(?:set +[a-z_][a-z_0-9]*=[^"&|<>^\r\n]*&& *)+'
@@ -107,17 +116,64 @@ class GateSuiteResult:
     results: list[GateCommandResult]
 
     def summary_text(self, max_chars: int = 8000) -> str:
-        lines: list[str] = []
+        sections: list[list[str]] = []  # [fixed prefix, trimmable output tail]
         for r in self.results:
             badge = "PASS" if r.passed else f"FAIL (exit={r.exit_code})"
-            lines.append(f"### Gate `{r.command}` -> {badge} ({r.duration_sec:.2f}s)")
+            sections.append([f"### Gate `{r.command}` -> {badge} ({r.duration_sec:.2f}s)", ""])
             if not r.passed:
-                if r.stdout.strip():
-                    lines.append("STDOUT:\n" + r.stdout.strip()[-2500:])
-                if r.stderr.strip():
-                    lines.append("STDERR:\n" + r.stderr.strip()[-2500:])
-        text = "\n\n".join(lines)
-        return text[:max_chars]
+                for label, raw in (("STDOUT", r.stdout), ("STDERR", r.stderr)):
+                    body = _drop_access_log_lines(raw).strip()
+                    if body:
+                        sections.append([f"{label}:\n", body])
+        budget = max_chars - sum(len(prefix) for prefix, _ in sections) - 2 * (len(sections) - 1)
+        # Share the budget fairly; shorter streams go first so their unused share flows to longer ones.
+        streams = sorted((s for s in sections if s[1]), key=lambda s: len(s[1]))
+        for i, section in enumerate(streams):
+            keep = max(min(len(section[1]), budget // (len(streams) - i)), 0)
+            section[1] = section[1][len(section[1]) - keep:]
+            budget -= keep
+        text = "\n\n".join(prefix + body for prefix, body in sections)
+        return text[-max_chars:]
+
+
+def _drop_access_log_lines(text: str) -> str:
+    return "\n".join(line for line in text.splitlines() if not _ACCESS_LOG_LINE.fullmatch(line))
+
+
+def _failing_test_module(dotted: str, roots: list[Path]) -> Path | None:
+    """Map a unittest id to the one test file it names, trying the longest dotted prefix first."""
+    parts = dotted.split(".")
+    found: set[Path] = set()
+    for root in roots:
+        for end in range(len(parts), 0, -1):
+            candidate = root.joinpath(*parts[:end]).with_suffix(".py")
+            if candidate.is_file():
+                found.add(candidate)
+                break
+    return found.pop() if len(found) == 1 else None
+
+
+def out_of_scope_failing_tests(suite: GateSuiteResult, workdir: Path, allowed_paths: list[str]) -> list[str]:
+    """Return failing test files under ``workdir`` that ``allowed_paths`` does not let the task edit."""
+    if not allowed_paths:
+        return []
+    found: list[str] = []
+    for r in suite.results:
+        if r.passed:
+            continue
+        output = f"{r.stdout}\n{r.stderr}"
+        roots = [workdir]
+        if "discover" in r.command:
+            roots += [workdir / start for start in _DISCOVER_START_DIR.findall(r.command)]
+        paths = [_failing_test_module(dotted, roots) for dotted in _UNITTEST_FAILURE.findall(output)]
+        paths += [workdir / rel for rel in _PYTEST_FAILURE.findall(output) if (workdir / rel).is_file()]
+        for path in paths:
+            if path is None or not path.is_relative_to(workdir):
+                continue
+            rel = path.relative_to(workdir).as_posix()
+            if rel not in found and not _matches_any_glob(rel, allowed_paths):
+                found.append(rel)
+    return found[:_MAX_OUT_OF_SCOPE_TESTS]
 
 
 async def _drain_gate_stream(
@@ -191,7 +247,11 @@ async def run_gate_command(command: str, workdir: Path, timeout_sec: int = 1800)
         exit_code = proc.returncode if proc.returncode is not None else -1
     except asyncio.TimeoutError:
         await terminate_and_reap_process(proc, finished, POST_KILL_WAIT_SEC)
-        stdout_b, stderr_b = b"", f"Gate command timed out after {timeout_sec}s".encode("utf-8")
+        stdout_b, stderr_b = b"", b""
+        # Keep what the killed command printed when its pipes closed in time, so the hang is locatable.
+        if finished.done() and not finished.cancelled() and finished.exception() is None:
+            stdout_b, stderr_b, _ = finished.result()
+        stderr_b += (b"\n" if stderr_b else b"") + f"Gate command timed out after {timeout_sec}s".encode("utf-8")
         exit_code = 124
     except asyncio.CancelledError:
         await terminate_and_reap_process(proc, finished, POST_KILL_WAIT_SEC)

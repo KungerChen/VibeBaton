@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -170,9 +171,60 @@ def stash_uncommitted_changes(repo: Path, message: str) -> dict[str, Any] | None
     dirty = uncommitted_paths(repo)
     if not dirty:
         return None
+    snapshot = _read_stashed_files(repo, dirty)
     _run_git(repo, ["stash", "push", "-u", "-m", message], paths=dirty)
     stash_sha = _run_git(repo, ["rev-parse", "--verify", "stash@{0}"]).stdout.strip()
+    try:
+        root = _stash_snapshot_dir(repo, stash_sha)
+        for name, data in snapshot.items():
+            target = root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+    except OSError:
+        pass  # The stash itself is intact; only the exact line endings could not be kept.
     return {"stash_sha": stash_sha, "message": message, "files": dirty}
+
+
+def _stash_snapshot_dir(repo: Path, stash_sha: str) -> Path:
+    git_dir = Path(_run_git(repo, ["rev-parse", "--absolute-git-dir"]).stdout.strip())
+    return git_dir / "vibebaton-stash" / stash_sha
+
+
+def _read_stashed_files(repo: Path, dirty: list[str]) -> dict[str, bytes]:
+    """The exact bytes of each file the stash will take, untracked folders expanded."""
+    files: dict[str, bytes] = {}
+    for path in dirty:
+        names = (_git_paths(repo, ["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", path])
+                 if (repo / path).is_dir() else [path])
+        for name in names:
+            try:
+                files[name] = (repo / name).read_bytes()
+            except OSError:
+                continue  # A deleted file has nothing to keep.
+    return files
+
+
+def _restore_exact_bytes(repo: Path, stash_sha: str) -> None:
+    """Undo the line-ending conversion of a stash round trip.
+
+    With core.autocrlf, the stash stores text with LF and the restore writes it with CRLF, so a
+    file kept with LF comes back changed. A file whose content differs beyond line endings was
+    merged with new base changes during the restore and keeps the merge.
+    """
+    root = _stash_snapshot_dir(repo, stash_sha)
+    if not root.is_dir():
+        return
+    for saved in root.rglob("*"):
+        if not saved.is_file():
+            continue
+        target = repo / saved.relative_to(root)
+        try:
+            original, current = saved.read_bytes(), target.read_bytes()
+        except OSError:
+            continue
+        if current != original and current.replace(b"\r\n", b"\n") == original.replace(b"\r\n", b"\n"):
+            target.write_bytes(original)
+    shutil.rmtree(root, ignore_errors=True)
 
 
 def restore_stashed_changes(repo: Path, stash_sha: str) -> dict[str, Any]:
@@ -182,17 +234,20 @@ def restore_stashed_changes(repo: Path, stash_sha: str) -> dict[str, Any]:
         raise GitError("Invalid stash identifier")
     listed = _run_git(repo, ["stash", "list", "--format=%H%x00%gd"], check=False)
     ref: str | None = None
+    full_sha = sha
     for line in listed.stdout.splitlines():
         if "\x00" not in line:
             continue
         commit_sha, candidate_ref = line.split("\x00", 1)
         if commit_sha.strip().lower() == sha or commit_sha.strip().lower().startswith(sha):
             ref = candidate_ref.strip()
+            full_sha = commit_sha.strip().lower()
             break
     if not ref:
         raise GitError("STASH_NOT_FOUND")
     proc = _run_git(repo, ["stash", "pop", ref], check=False)
     if proc.returncode == 0:
+        _restore_exact_bytes(repo, full_sha)
         return {"ok": True, "restored": True, "conflicts": []}
     conflicts = _run_git(repo, ["diff", "--name-only", "--diff-filter=U"], check=False).stdout.splitlines()
     return {

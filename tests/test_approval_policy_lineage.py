@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -112,6 +113,8 @@ class ApprovalPolicyReplanWebTests(WebServerTestCase):
     def setUp(self) -> None:
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.repo = make_repo_with_policy(tmp, _SMART_GUARD).resolve()
+        # Requests send the Vite dev origin, which the server trusts only when listed here.
+        self.enterContext(patch.dict(os.environ, {"VIBEBATON_DEV_ORIGINS": self.DEV_ORIGIN}))
         self.spawn_calls: list[tuple[Path, Path, str]] = []
         self.server = create_server(
             self.repo, port=0, daemon_spawner=self.fake_spawner,

@@ -36,7 +36,7 @@ from .config import (
 )
 from .db import ActiveRunError, ApprovalPolicySnapshot, DecisionKind, RunTerminalError, StateStore, run_directory
 from .evidence import receipt_payload, record_gate_receipts, run_snapshot_path, summarize_output_text
-from .gates import GateSuiteResult, run_gate_suite
+from .gates import GateSuiteResult, out_of_scope_failing_tests, run_gate_suite
 from .git_ops import (
     GitError,
     MergeConflictError,
@@ -1707,7 +1707,8 @@ class OrchestrationEngine:
                     return False
 
                 done_futures, _ = await asyncio.wait(
-                    in_flight.values(), timeout=0.1, return_when=asyncio.FIRST_COMPLETED,
+                    in_flight.values(), timeout=self.cfg.daemon.poll_interval_sec,
+                    return_when=asyncio.FIRST_COMPLETED,
                 )
                 completed_keys = [k for k, fut in in_flight.items() if fut in done_futures]
                 for k in completed_keys:
@@ -1989,13 +1990,31 @@ class OrchestrationEngine:
                     )
                     if not gate_res.passed:
                         gate_text = gate_res.summary_text()
+                        gate_payload: dict[str, Any] = {"command": spec.verify_cmd}
+                        out_of_scope = out_of_scope_failing_tests(gate_res, worktree_dir, spec.allowed_paths)
+                        scope_diagnosis = ""
+                        if out_of_scope:
+                            gate_payload["out_of_scope_tests"] = out_of_scope
+                            listed = ", ".join(out_of_scope)
+                            scope_diagnosis = (
+                                f"Failing tests live outside this task's allowed_paths: {listed}. "
+                                "The plan must add them to the task's allowed_paths, "
+                                "or the task must stay compatible with them.\n"
+                            )
+                            gate_text += (
+                                f"\n\nNOTE: The failing tests are in file(s) outside this task's allowed_paths "
+                                f"and cannot be edited: {listed}. Keep them passing by changing only "
+                                "whitelisted files. If the task's required behavior makes that impossible, "
+                                "say so explicitly in your final summary and name the test files that must be "
+                                "updated, instead of retrying variations."
+                            )
                         self.store.log_event(
                             run_id,
                             "mechanical_gate_caught",
                             task_id=spec.id,
                             milestone_id=milestone_id,
                             message=f"Mechanical gate failed on attempt {attempt}",
-                            payload={"command": spec.verify_cmd},
+                            payload=gate_payload,
                         )
                         gate_feedback = (
                             "Mechanical verification gate FAILED. Fix the error directly without touching forbidden files:\n\n"
@@ -2025,7 +2044,7 @@ class OrchestrationEngine:
                                 payload={"reason": "mechanical_gate_failure"},
                             )
                             continue
-                        gate_failure = gate_text
+                        gate_failure = scope_diagnosis + gate_text
                         if not reviewer_role:
                             self.store.update_task(
                                 run_id, spec.id, status=TaskStatus.FAILED, last_error=gate_failure[:1000],
@@ -2307,7 +2326,14 @@ class OrchestrationEngine:
             self.store.log_event(run_id, "git_error", task_id=spec.id, message=str(exc))
             return False
         finally:
-            remove_worktree(self.repo_path, worktree_dir, branch_name=branch_name)
+            try:
+                remove_worktree(self.repo_path, worktree_dir, branch_name=branch_name)
+            except (GitError, OSError) as exc:
+                # A leftover process can hold the directory on Windows; the task outcome stands.
+                self.store.log_event(
+                    run_id, "worktree_cleanup_warning", task_id=spec.id,
+                    message=f"Could not remove worktree {worktree_dir}: {(str(exc).strip().splitlines() or [''])[0]}",
+                )
 
     async def _apply_milestone_fix(
         self, *, run_id: str, milestone: MilestoneSpec, milestone_branch: str, fix_branch: str,
@@ -2638,7 +2664,14 @@ class OrchestrationEngine:
                 )
                 return False
             finally:
-                remove_worktree(self.repo_path, review_wt, branch_name=fix_branch)
+                try:
+                    remove_worktree(self.repo_path, review_wt, branch_name=fix_branch)
+                except (GitError, OSError) as exc:
+                    # A leftover process can hold the directory on Windows; the milestone outcome stands.
+                    self.store.log_event(
+                        run_id, "worktree_cleanup_warning", milestone_id=milestone.id,
+                        message=f"Could not remove worktree {review_wt}: {(str(exc).strip().splitlines() or [''])[0]}",
+                    )
 
     async def _run_review(
         self,

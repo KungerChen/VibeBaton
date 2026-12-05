@@ -357,6 +357,7 @@ class TestTaskDispatchAllocation(unittest.IsolatedAsyncioTestCase):
         config_path = self.repo / "baton.json"
         config_path.write_text(json.dumps({
             "daemon": {"prevent_sleep_windows": False},
+            "notifications": {"enabled": False}, "pricing": {"auto_sync": False},
             "providers": {"worker": {}, "manual": {}},
             "roles": {"bulk_worker": {"provider": "worker", "model": "flash@low"}},
         }), encoding="utf-8")

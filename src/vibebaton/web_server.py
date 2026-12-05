@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import tomllib
+import traceback
 import uuid
 from concurrent.futures import Future
 from contextlib import contextmanager
@@ -824,23 +825,21 @@ def _is_loopback_hostname(hostname: str | None) -> bool:
     return hostname is not None and hostname.lower().rstrip(".") in _LOOPBACK_HOSTNAMES
 
 
-def _allowed_origin(origin: str | None, bound_host: str | None = None) -> bool:
-    """Only browser pages served from a loopback origin (or the explicitly bound host) may call the API."""
+def _allowed_origin(origin: str | None, request_host: str | None = None) -> bool:
+    """Only pages from this server (same origin as the request's Host) or VIBEBATON_DEV_ORIGINS may call the API."""
     if not origin:
         return False
     try:
         parts = urlsplit(origin)
         if parts.scheme not in {"http", "https"} or parts.hostname is None:
             return False
-        if _is_loopback_hostname(parts.hostname):
-            return True
-        if bound_host:
-            normalized_bound = bound_host.strip().strip("[]").lower().rstrip(".")
-            if normalized_bound not in {"", "0.0.0.0", "::"}:
-                return parts.hostname.lower().rstrip(".") == normalized_bound
-        return False
     except ValueError:
         return False
+    if request_host and parts.netloc.lower() == request_host.strip().lower():
+        return True
+    dev_origins = {entry.strip().rstrip("/").lower() for entry in os.environ.get("VIBEBATON_DEV_ORIGINS", "").split(",")}
+    dev_origins.discard("")
+    return origin.strip().rstrip("/").lower() in dev_origins
 
 
 class _ProviderProbe(Protocol):
@@ -1235,6 +1234,16 @@ def _make_first_commit(repo: Path) -> str | None:
 def _open_local_path(target: Path, *, reveal: bool = False) -> None:
     """Open a local file or reveal it inside the OS file manager without invoking a shell."""
     if sys.platform == "win32":
+        if not reveal and target.is_file():
+            # Opening by association would run a script or launcher (often model-written); show it in Explorer instead.
+            pathext = os.environ.get("PATHEXT", "").split(";")
+            executable = {"." + ext.strip(" .").lower() for ext in pathext if ext.strip(" .")}
+            executable.update((
+                ".js", ".jse", ".vbs", ".vbe", ".wsf", ".wsh", ".hta", ".lnk", ".url", ".scr", ".msi", ".msp", ".cpl",
+                ".jar", ".ps1", ".psm1", ".reg", ".scf", ".pif", ".application", ".appref-ms",
+            ))
+            name = target.name.lower().rstrip(". ")
+            reveal = any(name.endswith(ext) for ext in executable)
         if reveal and target.is_file():
             subprocess.Popen(["explorer", f"/select,{target}"], shell=False)
         else:
@@ -1768,16 +1777,15 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         super().send_response(code, message)
         self._headers_sent = True
 
-    def _bound_host(self) -> str:
-        configured = str(getattr(self.server, "bound_host", "")).strip()
-        if configured and configured not in {"0.0.0.0", "::"}:
-            return configured
-        return str(self.server.server_address[0])
+    def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
+        # Polling and SSE would print an access line every few seconds; keep failures unless VIBEBATON_ACCESS_LOG=1.
+        if os.environ.get("VIBEBATON_ACCESS_LOG") == "1" or (isinstance(code, int) and code >= 400):
+            super().log_request(code, size)
 
     def _send_cors_headers(self) -> None:
-        # Never a wildcard: only loopback origins (or the explicitly bound host) may read responses or pass a preflight.
+        # Never a wildcard: only this server's own origin (or a listed dev origin) may read responses or pass a preflight.
         origin = self.headers.get("Origin")
-        if not _allowed_origin(origin, self._bound_host()):
+        if not (self._host_allowed() and _allowed_origin(origin, self.headers.get("Host"))):
             return
         self.send_header("Access-Control-Allow-Origin", origin)
         self.send_header("Vary", "Origin")
@@ -1808,12 +1816,19 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if not self._host_allowed():
             return "Host header is not a loopback address"
         origin = self.headers.get("Origin")
-        bound_host = self._bound_host()
+        request_host = self.headers.get("Host")
+        sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
         if self.command in {"POST", "PUT", "DELETE", "OPTIONS"}:
-            if origin is not None and not _allowed_origin(origin, bound_host):
+            if origin is not None and not _allowed_origin(origin, request_host):
                 return "Cross-origin requests are not allowed"
-            sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
-            if sec_fetch_site == "cross-site" and not (origin and _allowed_origin(origin, bound_host)):
+            if sec_fetch_site == "cross-site" and not (origin and _allowed_origin(origin, request_host)):
+                return "Cross-origin requests are not allowed"
+        elif self.command == "GET" and sec_fetch_site == "cross-site" and not _allowed_origin(origin, request_host):
+            try:
+                path = unquote(urlsplit(self.path).path)
+            except ValueError:
+                path = ""
+            if path == "/api" or path.startswith("/api/"):
                 return "Cross-origin requests are not allowed"
         return None
 
@@ -1957,6 +1972,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except GitError as exc:
             self._send_json(409, {"error": str(exc), "code": "GIT_ERROR"})
         except Exception:
+            traceback.print_exc()
             self.close_connection = True
             if not self._headers_sent:
                 self._send_json(500, {"error": "Internal server error"})
@@ -2524,7 +2540,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     if sig in seen:
                         result = {**result, "corrections": []}
                     elif (self.headers.get("Sec-Fetch-Site") or "").strip().lower() != "cross-site" or _allowed_origin(
-                        self.headers.get("Origin"), self._bound_host()
+                        self.headers.get("Origin"), self.headers.get("Host")
                     ):
                         seen.add(sig)
         self._send_json(200, result)
@@ -4637,7 +4653,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
         if body is not None:
             mime = _STATIC_MIME_TYPES.get(relative.suffix.lower()) or mimetypes.guess_type(relative.name)[0]
-            headers = {"Cache-Control": "no-cache"} if relative.name == "index.html" else None
+            if relative.name == "index.html":
+                headers = {"Cache-Control": "no-cache"}
+            elif resolved.is_relative_to(root / "assets"):
+                # Vite names these by content hash, so a changed file always arrives under a new URL.
+                headers = {"Cache-Control": "public, max-age=31536000, immutable"}
+            else:
+                headers = None
             self._send_bytes(200, mime or "application/octet-stream", body, extra_headers=headers)
         elif path == "/":
             self._send_bytes(200, "text/html; charset=utf-8", _BUILD_NOTICE)

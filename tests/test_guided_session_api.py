@@ -356,13 +356,13 @@ class TestGuidedSessionApi(GuidedApiTestCase):
             turn = pool.submit(self._post, "/api/brainstorm/chat", {"messages": self.MESSAGE})
             try:
                 self.assertTrue(entered.wait(5), "model dispatch did not start")
-                restored = pool.submit(self.get_session).result(timeout=2)
+                restored = pool.submit(self.get_session).result(timeout=5)
                 self.assertEqual(restored["brainstorm"]["latest_rfc_draft"], initial)
                 status, body = pool.submit(self.put_session, {
                     "active_stage": "build", "active_run_id": "new-run",
                     "workflow": {"mode": "overnight", "preset": "starter_2tier"},
                     "brainstorm": {"selected_l0_model": "codex_sub:new-selection"},
-                }).result(timeout=2)
+                }).result(timeout=5)
                 self.assertEqual(status, 200, body)
             finally:
                 release.set()
@@ -394,9 +394,9 @@ class TestGuidedSessionApi(GuidedApiTestCase):
             turn = pool.submit(self._post, "/api/brainstorm/chat", {"messages": self.MESSAGE})
             try:
                 self.assertTrue(entered.wait(5), "readiness scan did not start")
-                restored = pool.submit(self.get_session).result(timeout=2)
+                restored = pool.submit(self.get_session).result(timeout=5)
                 self.assertEqual(restored["brainstorm"]["latest_rfc_draft"], self.LEAN_RFC)
-                status, body = pool.submit(self.put_session, {"workflow": {"preset": "starter_2tier"}}).result(timeout=2)
+                status, body = pool.submit(self.put_session, {"workflow": {"preset": "starter_2tier"}}).result(timeout=5)
                 self.assertEqual(status, 200, body)
             finally:
                 release.set()
@@ -427,7 +427,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                             "latest_rfc_draft": "# Newer online draft\n",
                             "has_online_draft": True,
                             "messages": [{"role": "assistant", "content": "Newer conversation"}],
-                        }}).result(timeout=2)
+                        }}).result(timeout=5)
                         self.assertEqual(status, 200, body)
                         newer = body["session"]
                     finally:
@@ -460,11 +460,11 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                         self.assertTrue(entered.wait(5))
                         self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], self.LEAN_RFC)
                         if reset:
-                            status, body = pool.submit(self._post, "/api/guided/session/reset", {}).result(timeout=2)
+                            status, body = pool.submit(self._post, "/api/guided/session/reset", {}).result(timeout=5)
                         else:
                             status, body = pool.submit(self.put_session, {"brainstorm": {
                                 "latest_rfc_draft": "# Edited while scanning\n",
-                            }}).result(timeout=2)
+                            }}).result(timeout=5)
                         self.assertEqual(status, 200, body)
                         newer = body["session"]
                     finally:
@@ -487,7 +487,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
             turn = pool.submit(self._post, "/api/brainstorm/chat", {"messages": self.MESSAGE})
             try:
                 self.assertTrue(entered.wait(5))
-                status, body = pool.submit(self._post, "/api/guided/session/reset", {}).result(timeout=2)
+                status, body = pool.submit(self._post, "/api/guided/session/reset", {}).result(timeout=5)
                 self.assertEqual(status, 200, body)
                 reset_session = body["session"]
             finally:

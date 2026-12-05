@@ -3,10 +3,21 @@ import { useId, useState } from 'react';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatRoute } from '../../lib/hashRoute';
 import type { ExpressionStyle } from '../../lib/expressionStyle';
+import { TermScope } from '../term/TermScope';
+import { hasBlockMarkdown, MarkdownInline, MarkdownView, tokenizeInlineMarkdown } from '../ui/MarkdownView';
 import type { OutcomeItem, SignOffOutcome } from './signOffOutcome';
 
 type OutcomeCopy = (typeof MESSAGES)[Locale]['guided']['m3']['signOff']['outcome'];
 const previewSize = 4;
+
+/** Task summaries are written in Markdown; text without any keeps the glossary terms when given a locale. */
+export function OutcomeSummary({ text, className, termLocale }: { text: string; className: string; termLocale?: Locale }) {
+  if (hasBlockMarkdown(text)) {
+    return <div className={className} data-markdown="block"><MarkdownView markdown={text} /></div>;
+  }
+  const plain = termLocale && tokenizeInlineMarkdown(text).every(token => token.kind === 'text');
+  return <p className={className}>{plain ? <TermScope text={text} locale={termLocale} /> : <MarkdownInline text={text} />}</p>;
+}
 
 function OutcomeGroup({ label, items, empty, expanded, structure, copy }: {
   label: string; items: OutcomeItem[]; empty: string; expanded: boolean;
@@ -25,7 +36,7 @@ function OutcomeGroup({ label, items, empty, expanded, structure, copy }: {
             <span className="guided-sign-off__item-title" title={item.title}>{item.title}</span>
             {item.reason && <p className="guided-sign-off__item-reason">{item.reason}</p>}
             {item.summary && item.summary !== item.title && structure !== 'compact' && (
-              <p className="guided-sign-off__outcome-note">{item.summary}</p>
+              <OutcomeSummary text={item.summary} className="guided-sign-off__outcome-note" />
             )}
             {item.files.length > 0 && <p className="guided-sign-off__outcome-note">
               {copy.files}{' '}{item.files.map(file => <code key={file}>{file}</code>)}

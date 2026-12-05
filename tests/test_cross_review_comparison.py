@@ -29,7 +29,7 @@ from vibebaton.db import StateStore
 from vibebaton.panel import run_panel_phase
 from vibebaton.panel_cross_review import PeerReview
 
-from test_panel_cross_review_engine import (
+from tests.test_panel_cross_review_engine import (
     FIXTURES,
     MASTER,
     RecordingDispatcher,

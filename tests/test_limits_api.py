@@ -71,6 +71,7 @@ class _LimitsApiTestCase(unittest.TestCase):
         self.enterContext(patch.dict(os.environ))
         for key in credentials.SUPPORTED_KEYS:
             os.environ.pop(key, None)
+        os.environ["VIBEBATON_DEV_ORIGINS"] = DEV_ORIGIN
         self.provider_probe = Mock(side_effect=_fake_provider_probe)
         self.spawn_calls: list[tuple[Path, Path, str]] = []
 
@@ -94,7 +95,7 @@ class _LimitsApiTestCase(unittest.TestCase):
 
     def _request(self, request: Request) -> tuple[int, HTTPMessage, Any]:
         try:
-            response = urlopen(request, timeout=5)
+            response = urlopen(request, timeout=30)
         except HTTPError as exc:
             response = exc
         with response:

@@ -95,7 +95,7 @@ class TestInitSandboxFiles(unittest.TestCase):
             [sys.executable, "-m", "zipfile", "-e", str(archive_path), str(runtime)],
             check=True,
         )
-        env = {**os.environ, "PYTHONPATH": str(runtime / "src")}
+        env = {**os.environ, "PYTHONPATH": str(runtime / "src"), "PYTHONIOENCODING": "utf-8"}
         dockerfile = (self.repo / "sandbox/Dockerfile").read_text(encoding="utf-8")
         default_command = next(
             line[4:] for line in dockerfile.splitlines() if line.startswith("CMD ")
@@ -113,14 +113,14 @@ class TestInitSandboxFiles(unittest.TestCase):
                 self.assertEqual(command[0], "python")
                 help_result = subprocess.run(
                     [sys.executable, "-S", *command[1:]], cwd=self.repo, env=env,
-                    capture_output=True, text=True, timeout=30,
+                    capture_output=True, text=True, encoding="utf-8", timeout=30,
                 )
                 self.assertEqual(help_result.returncode, 0, help_result.stderr)
                 self.assertIn("Multi-agent coding workflow orchestrator", help_result.stdout)
 
         init_result = subprocess.run(
             [sys.executable, "-S", "-P", "-m", "vibebaton", "init", "--repo", "."],
-            cwd=self.repo, env=env, capture_output=True, text=True, timeout=30,
+            cwd=self.repo, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30,
         )
         self.assertEqual(init_result.returncode, 0, init_result.stderr)
         self.assertEqual(

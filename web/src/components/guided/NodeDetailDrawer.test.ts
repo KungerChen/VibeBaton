@@ -16,6 +16,7 @@ import {
   summarizeDetail,
   taskCostReported,
   type NodeDetailDrawerProps,
+  type NodeDetailFetcher,
 } from './NodeDetailDrawer';
 import { OvernightBriefingDialog } from './OvernightBriefingDialog';
 
@@ -372,6 +373,27 @@ describe('NodeDetailDrawer', () => {
     expect(details?.findByAttr('data-field', 'cost')?.text).toBe('$0.04');
     expect(details?.findByAttr('data-field', 'changed-files')).toBeDefined();
     expect(details?.text).not.toContain(detail.summary);
+  });
+
+  test('reads the task again when its live status changes and keeps the old detail on screen meanwhile', async () => {
+    const running = { ...detail, status: 'RUNNING' };
+    const finished = deferred<RunTaskDetail>();
+    const fetcher = vi.fn<NodeDetailFetcher>().mockResolvedValueOnce(running).mockReturnValueOnce(finished.promise);
+    const audit = (status: string, updatedAt: number) => ({ task: { id: TASK_ID, status, updated_at: updatedAt }, events: [] });
+    const { container, props } = await renderDrawer({ inline: true, fetcher, audit: audit('RUNNING', 1) });
+    expect(field(container, 'status')).toBe(summarizeDetail(running, 'en').status);
+
+    // A new snapshot of the same task with nothing changed reads nothing.
+    await act(async () => { root!.render(createElement(NodeDetailDrawer, { ...props, audit: audit('RUNNING', 1) })); });
+    expect(fetcher).toHaveBeenCalledOnce();
+
+    await act(async () => { root!.render(createElement(NodeDetailDrawer, { ...props, audit: audit('PASSED', 2) })); });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(container.find('div', (node) => node.attrs.get('role') === 'status')).toBeUndefined();
+    expect(field(container, 'status')).toBe(summarizeDetail(running, 'en').status);
+
+    await act(async () => { finished.resolve(detail); });
+    expect(field(container, 'status')).toBe('PASSED');
   });
 
   test('shows a rejected fetch as an alert without any detail fields', async () => {

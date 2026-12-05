@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -22,7 +23,7 @@ from vibebaton.engine import OrchestrationEngine
 from vibebaton.schemas import RunStatus
 
 from tests.test_workflow_recommend import example_scan
-from test_web_server import WebServerTestCase
+from tests.test_web_server import WebServerTestCase
 
 
 MASTER_SPEC = "MASTER-SPEC-MARKER: ship the calculator with a friendly error message."
@@ -50,6 +51,7 @@ class PanelEngineTestCase(unittest.TestCase):
 
     def setUp(self) -> None:
         self.repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}))
         for args in (["init", "-b", "main"], ["config", "user.email", "ci@vibebaton.local"],
                      ["config", "user.name", "VibeBaton CI"]):
             subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
@@ -64,6 +66,7 @@ class PanelEngineTestCase(unittest.TestCase):
         provider = {"max_concurrency": 2, "command": [sys.executable, "-c", "pass"], "prompt_via": "stdin"}
         cfg = {
             "daemon": {"base_branch": "main", "dev_branch": "dev", "prevent_sleep_windows": False},
+            "notifications": {"enabled": False}, "pricing": {"auto_sync": False},
             "providers": {"claude_sub": provider, "codex_sub": provider},
             "roles": {
                 "tactical_planner": {"provider": "claude_sub", "model": "opus@high"},

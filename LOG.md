@@ -2422,6 +2422,161 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **目的**：在 Phase 9 已完成终验合入并推送 `main`（`0511f4d`）的干净基线上，经用户确认授权，将上一期 `.baton/00_RFC.md` 归档至 [docs/RFC_STUDIO_WORKBENCH_P9.md](docs/RFC_STUDIO_WORKBENCH_P9.md)，并将 Gemini 4 Carbon (Medium)、Claude Fable 5.2 (Medium)、GPT-6.2 Astra (Xhigh) 三方会审定稿（[docs/RFC_APPROVAL_POLICY.md](docs/RFC_APPROVAL_POLICY.md)）正式换代写入 [.baton/00_RFC.md](.baton/00_RFC.md)，修正文内 `liveEvents.ts` 链接路径，更新 [AGENTS.md](AGENTS.md) 索引，提交至本地 `main`、对齐本地 `dev` 基线、刷新 `.bootstrap-runner`，并通过 VibeBaton MCP `baton_start` 启动自举施工。
 - **立项前自检与基线保护**：`.baton/00_RFC.md` 经新版 `check_rfc_readiness` 核验评分 `100/100`、`safe_for_overnight: true`、零警告、提取 4 条可执行验收命令，全链路相对链接与 `tests.test_rfc_checker`（33 项）通过；核实 `8e42b1a` 与原 `dev`（`f8e5e39`）目录树零差异后，打回退标签 `pre-rfc-p10-20261204`（指向 `0511f4d`）与 `pre-rfc-p10-dev-20261204`（指向 `f8e5e39`），提交至本地 `main` 并将本地 `dev` 对齐至新 `main` 提交；四个受保护本地路径（`.baton/baton.toml`、`.baton/guided/`、`HANDOFF_PHASE2.md`、`docs/budget_lineup_plan.md`）保持原状，未推送远端。
 
+<a id="20261204-190000-stash-exact-bytes"></a>
+### [20261204-190000-stash-exact-bytes] 暂存恢复逐字节还原：修复 LF 文件恢复后变成 CRLF
+
+- **目的**：修复上一条记录的已知问题：终审前暂存未提交改动、合入后恢复时，原本是 LF 换行的文件回来变成 CRLF。
+- **根因**：本机 `core.autocrlf=true`。`git stash` 存入时把文本规范成 LF，恢复检出时再统一写成 CRLF，原文件是 LF 还是 CRLF 的信息在存入时就丢了，git 自身无法还原。新增测试复现：已跟踪文件、未跟踪文件和未跟踪目录里的文件，只要原本是 LF，恢复后都变 CRLF。
+- **修改**：`src/vibebaton/git_ops.py`
+  - `stash_uncommitted_changes`：stash 前读取所有待暂存文件的原始字节（未跟踪目录按 `git ls-files --others --exclude-standard` 展开，与 `stash -u` 的范围一致），stash 成功后写到 `.git/vibebaton-stash/<stash sha>/`；写快照失败不影响 stash 本身。
+  - `restore_stashed_changes`：`stash pop` 成功后逐个比对，内容只差换行的文件写回原始字节；内容确有不同的文件（恢复时与合入的新代码三方合并过）保留合并结果；随后删除快照。pop 冲突时保留快照。
+- **决策**：快照放在 `.git/` 下，不进版本库也不出现在 `git status`，无需改 `.gitignore`。没有改成用 `-c core.autocrlf=false` 执行 stash：那样暂存期间已跟踪文件会被写成 LF，恢复时还会因整文件换行差异产生冲突。用户手动执行 `git stash pop` 恢复时不会经过这一步。
+- **验证**：`tests/test_lineage_git_ops.py` 新增两例（LF/CRLF、已跟踪/未跟踪/未跟踪目录逐字节还原且快照清理；恢复时与新基线合并的文件保留合并结果），修复前 3 处失败、修复后通过；`test_lineage_git_ops`、`test_guided_lineage_api`、`test_stdlib_only` 共 44 项通过；从暂存区导出的干净副本上 Python 全量 1540 项通过（skipped 11）。
+- **提交**：`ce63b4d`。未推送。
+
+<a id="20261204-210500-gate-feedback-and-parallel-tests"></a>
+### [20261204-210500-gate-feedback-and-parallel-tests] 门禁失败反馈与越界诊断、规划器规则、并行测试脚本
+
+- **目的**：用户要求找出项目的优化点并直接执行。从 Phase 10 自举运行 `run-20261204-181955-26e68a` 的失败入手：`M1-T02` 的 `verify_cmd` 包含既有的 `tests.test_web_server`，功能必然改变该文件钉死的断言（返回键集合、事件列表、事件数），但该文件不在任务 `allowed_paths` 内，执行模型三次尝试得到同样三处失败（约 37 分钟、约 2.9 美元）后任务、里程碑、运行依次判 `FAILED`，界面只显示“Milestone M1 failed.”。
+- **修改**：
+  - `src/vibebaton/gates.py`：`summary_text` 去掉 `http.server` 访问日志行；stdout 与 stderr 共用 `max_chars` 预算并只保留尾部（原先每路固定截 2500 字符，本次事故约 3.5k 的失败块被切掉第一处失败，最后的 `text[:max_chars]` 还会切掉结尾）。新增 `out_of_scope_failing_tests`：从 unittest 的 `FAIL:`/`ERROR:` 标题行和 pytest 的 `FAILED`/`ERROR` 行解析出失败的测试文件，返回其中不在 `allowed_paths` 内的，匹配复用 `git_ops._matches_any_glob`。门禁超时时保留进程被终止前已输出的内容，再追加超时说明，退出码仍为 124。
+  - `src/vibebaton/engine.py`：只改 `_execute_task` 的机械门禁失败分支。存在越界失败测试时，在给下一次尝试的反馈末尾注明这些文件不可改、做不到时要在总结里点名；`mechanical_gate_caught` 事件 payload 增加 `out_of_scope_tests`；任务最终 `FAILED` 时在 `last_error` 开头加一行诊断。
+  - `prompts/l1_planner.md`：新增第 11 条，`verify_cmd` 运行的既有测试若会被本任务改动推翻，其文件必须列入该任务 `allowed_paths`，否则 `verify_cmd` 只跑本任务新测试，回归模块留给里程碑门禁。
+  - `scripts/run_tests_parallel.py`（新增，标准库）：每个 `tests/test_*.py` 单独开子进程，默认 14 路并行，只打印失败模块的输出；退出码非 0 或跑了 0 个用例都算失败。
+  - `tests/test_gate_feedback.py`（新增 17 例）。
+- **决策**：
+  - 只做诊断，不改状态机。越界失败后转 `WAITING_HUMAN` 并让人批准扩大白名单是更彻底的做法，但要新增决策类型，与 Phase 10 M3 的 `decision_kind` 重叠，留给用户决定是否并入 RFC。
+  - 门禁回执里的 `output_tail`（`evidence.py`）保持原始输出，不做过滤，回执是证据。
+  - 全量测试慢的原因是端到端用例各自启动 100–170 个 git 子进程（Windows 上每个约 70 毫秒），没有单一热点，所以按模块并行而不是改用例或产品代码。并发数由实测决定：8 路 220 秒；20 路 154 秒但出现一次 5 秒 HTTP 超时；14 路连跑 4 次无超时。
+  - `.bootstrap-runner` 是冻结快照，未同步；失败的自举运行未处理。
+- **验证**：最终状态下 `python scripts/run_tests_parallel.py`：107 个模块、1557 项通过（skipped 9），164 秒；总数与 `unittest.TestLoader().discover('tests')` 统计一致。串行基线为 1540 项约 1190 秒（改动前）。未跑前端测试（未改 `web/`）。越界诊断只在单元测试和引擎级用例里验证，未用真实自举运行复现。
+- **已知问题（未改）**：
+  - `tests/test_sandbox.py:114` 用 `text=True` 读取 `vibebaton --help` 输出；环境里设了 `PYTHONIOENCODING=utf-8` 且代码页为 cp936 时解码失败，`stdout` 为 `None`，两个子用例报 `TypeError`。本次验证是去掉该环境变量后跑的。
+  - `tests/test_web_server.py:137` 和 `tests/test_panel.py:743` 的 `urlopen(..., timeout=5)` 在机器繁忙时会超时，是 `test_guided_api` 偶发超时的同一根因。
+  - `test_lineage_e2e` 并行时耗时 117–136 秒，按文件大小排序启动偏晚，决定了并行总耗时。
+- **提交**：`5d6fe10`（门禁反馈、越界诊断、规划器规则及测试）、`a08825e`（并行测试脚本）。未推送。
+
+<a id="20261204-214500-p10-run-allowed-paths-retry"></a>
+### [20261204-214500-p10-run-allowed-paths-retry] 修正 Phase 10 自举运行的任务白名单并重试恢复
+
+- **目的**：用户要求尽快恢复失败的 Phase 10 自举运行 `run-20261204-181955-26e68a`（失败根因见上一条）。上一条的三个提交已于本条之前推送到 `origin/main`（`73dfaab`）。
+- **修改**（都在 `.baton/runs/` 下，不进版本库）：
+  - `.baton/runs/run-20261204-181955-26e68a/01_PLAN.dag.json`：9 个任务的 `allowed_paths` 补上各自 `verify_cmd` 里运行的既有回归测试文件，并在任务 `description` 末尾加一句范围说明（只在本任务规定的行为变化使断言过时处更新，不得为掩盖回归而削弱或删除断言）。
+    - `M1-T02`：`tests/test_web_server.py`；`M1-T03`：`tests/test_cli_registry.py`；`M1-T04`：`tests/test_graph_cli_mcp.py`；`M1-T05`：`tests/test_engine_lineage.py`
+    - `M2-T01`：`tests/test_engine_notifications.py`
+    - `M3-T01`：`tests/test_lineage_db.py`；`M3-T03`：`tests/test_lineage_git_ops.py`、`tests/test_conflict_resolver.py`；`M3-T02`：`tests/test_web_server.py`
+    - `M4-T02`：`tests/test_briefing_api.py`、`tests/test_case_export.py`
+  - 原计划备份为同目录的 `01_PLAN.dag.before-allowed-paths-fix.json`。
+- **决策**：
+  - 用户原话只针对 `M1-T02`。审计整份计划后发现另有 8 个任务是同一缺口，一并补上，避免运行在夜里再次以同样方式失败。同一批并行任务之间没有共用新增的测试文件。
+  - `tests/test_stdlib_only.py`（`M1-T01`）和 `web/src/styles/tokensContract.test.ts`（`M4-T01`、`M4-T03`–`M4-T06`）是约束性测试，任务应当满足而不是修改，保持在白名单外。
+  - 只改计划文件，没有直接改 SQLite：引擎续跑时从 `plan_path` 读取计划，任务执行时会用计划刷新 `tasks.spec_json`；未开始的任务在界面上暂时仍显示旧白名单。
+  - 通过用户已开着的 Studio（7860）的 `POST /api/runs/{id}/retry` 重试，没有重启 Studio，也没有刷新 `.bootstrap-runner`。
+  - 没有动 `dev`（仍在 `bdf3d94`）。`main` 已领先 5 个提交并改过 `engine.py`、`gates.py`、`git_ops.py`、`LOG.md`，终审合入时需要与运行分支合并。
+  - “越界失败转等待人工”没有并入 RFC：改 RFC 会让在途运行的计划与 RFC 不一致，仍待用户决定。
+- **验证**：重试接口返回 200，`retried_tasks` 为 `M1-T02`；事件依次为 `failure_retried`、`run_resumed`、`daemon_spawned`（PID 89884）、`task_allocated`、`role_invoked`；运行状态 `RUNNING`，执行锁由该守护进程持有；`M1-T02` 第 4 次尝试的提示词 `M1-T02_exec_4.md` 的白名单里已有 `tests/test_web_server.py` 和范围说明。未验证：`M1-T02` 及后续任务是否通过，取决于正在进行的续跑；守护进程加载的是哪一份代码（取决于 7860 的启动方式）没有核实。
+- **提交**：计划文件不进版本库；本条 LOG 未提交。
+
+<a id="20261204-235100-p10-run-timeout-retry"></a>
+### [20261204-235100-p10-run-timeout-retry] Phase 10 自举运行第二次失败：调大 codex_sub 硬超时并重试恢复
+
+- **目的**：用户要求检查 Phase 10 进度，随后同意“调大超时并重试”。自举运行 `run-20261204-181955-26e68a` 于 23:34 第二次判 `FAILED`（`Milestone M2 failed.`），当时 23 个任务通过 7 个：M1 六个任务全部通过并合入 `dev`（`6c7c9c7`），`M2-T01` 通过（`889c185`，只在 `milestone/26e68a-m2` 上），M3、M4 未开始。
+- **根因**：`M2-T02` 第 1 次执行撞上 `codex_sub` 的 `hard_timeout_sec = 2400`（事件 2206，`duration_sec` 2400.5，`status` 为 `timeout`）。执行器输出文件 `M2-T02_exec_1.json` 的最后一句是代码已通过指定的 23 项测试、6 个改动文件都在白名单内、扩大后的回归组仍在运行。`engine.py` 的 `_execute_task` 对非 `ok` 的执行结果只做一次角色升级；该任务本来就在 `critical_executor` 上，于是直接判 `FAILED`，任务工作树被清理，没有任务分支，这 40 分钟的产物没有保留。
+- **修改**：`.baton/baton.toml` 的 `[providers.codex_sub]` 中 `hard_timeout_sec` 由 `2400` 改为 `3600`，只改这一行。该文件是受保护本地路径，本次改动经用户明确同意，不进版本库。
+- **决策**：
+  - 只调超时，没有改计划文件，也没有在任务说明里限制执行器自行扩大回归范围；`M2-T01` 用了 1562 秒，`M2-T02` 范围更大，2400 秒偏紧。
+  - 没有改引擎。“关键执行器超时即判失败并丢弃工作树”是状态机层面的缺口，留给用户决定是否单独立项。
+  - 没有改 `claude_sub` 等其他提供方的超时。
+  - 通过已在线的 Studio（7860，PID 101936，23:46 启动）的 `POST /api/runs/{id}/retry` 重试，没有重启 Studio。
+- **验证**：
+  - 已验证：用当前工作树的 `HotReloadConfig` 解析配置，`codex_sub` 的硬超时为 3600，其余提供方不变；重试接口返回 200，`retried_tasks` 为 `M2-T02`；事件 2209–2213 依次为 `failure_retried`、`run_resumed`、`daemon_spawned`（PID 81480）、`task_allocated`、`role_invoked`；运行与 M2 状态为 `RUNNING`，执行锁由该运行持有，`M2-T02` 第 2 次尝试已在 `.baton/worktrees/26e68a/m2-t02` 开始。守护进程 23:50:31 启动，命令行带 `--config D:\Projects\VibeBaton\.baton\baton.toml`，晚于配置改动，按代码路径（`cli_runner.py` 取 `provider.hard_timeout_sec`）会用到新值。
+  - 未验证：`M2-T02` 在 3600 秒内能否完成，以及后续任务是否通过，取决于正在进行的续跑；没有直接观察到本次调用实际使用的超时参数。
+- **其他观察**：检查期间 `main` 工作区出现多处不属于本轮的未提交改动（`tests/` 下十余个文件、`web/src/components/guided/BottomDock.tsx`、`MarkdownView.tsx` 等），本轮未触碰。
+- **提交**：`.baton/baton.toml` 不进版本库；本条 LOG 未提交。
+
+<a id="20261205-000100-frontend-runtime-and-test-hygiene"></a>
+### [20261205-000100-frontend-runtime-and-test-hygiene] 全面审查后的第一批：前端运行时 6 项与测试卫生 5 项
+
+- **目的**：用户要求继续全面审查优化点。四个 Opus 5.5 (high) 代理分别只读审查引擎与编排、Web 服务与接口、Studio 前端、测试流程与文档，共 33 条发现；用户同意先执行不涉及 Phase 10 改动文件的第一批。上一条“其他观察”里提到的 `tests/` 与 `web/src` 未提交改动就是本条的施工。
+- **前端修改**（`web/src`）：
+  - `components/guided/BottomDock.tsx`：时间线只在用户停在底部（40 像素以内）时跟随新事件，打开或切换标签时回到底部；原先每次快照都无条件滚到底。提示词和输出的格式化移入 `memo` 组件，文本不变不重算。
+  - `components/guided/NodeDetailDrawer.tsx`：取数依赖加入任务的实时 `status` 与 `updated_at`，任务完成后抽屉自动刷新，重取期间保留旧内容。
+  - `components/ui/MarkdownView.tsx`：用 `memo` 包裹，文本不变不重新解析。
+  - `App.tsx`：标签页隐藏时不轮询收件箱和晨报，回到前台立即刷新；不再因每条实时事件额外触发一轮。
+  - `components/guided/GlossaryDrawer.tsx`：关闭时不渲染术语列表。
+  - `state/runStore.ts`：同一运行的完整读取如果比已持有的快照旧（最后事件 ID 更小且 `updated_at` 不更新），不再覆盖。
+  - 对应测试 5 个文件各增一到两例，新增 `App.test.ts`。
+- **测试修改**（只改 `tests/`，23 个文件，未删改任何断言）：
+  - `test_allocation`、`test_gate_feedback`、`test_conflict_resolver_engine`、`test_e2e_pipeline`、`test_panel_engine` 的引擎配置关掉通知和定价同步；此前跑这些测试会弹真实桌面通知、联网拉定价、写 `~/.vibebaton/`。`test_report_billing` 的计价用例把定价缓存路径指到临时目录。
+  - 10 个文件里的 HTTP 请求超时由 5 秒改为 30 秒；`test_guided_session_api` 的 2 秒等待改为 5 秒；`test_web_server` 的 3 秒轮询窗口改为 10 秒；`test_credentials` 的 5 秒改为 15 秒。测的就是超时本身的用例未动。
+  - `test_panel_engine`、`test_panel_cross_review_engine`、`test_cross_review_comparison` 的导入统一为 `from tests.xxx import`。
+  - `test_sandbox` 读取子进程输出时显式用 UTF-8，并让子进程输出 UTF-8。
+  - `test_core`、`test_panel`、`test_panel_engine`、`test_e2e_pipeline`、`test_guided_api`、`test_web_fullstack` 的夹具隔离全局 git 配置。
+- **决策**：
+  - 第一批只选 Phase 10 未涉及的前端文件和测试文件。`tests/test_web_server.py`、`tests/test_briefing_api.py` 属于 Phase 10 任务可改的文件，在其中只做单行数字替换。
+  - 没有在 `MarkdownView` 内再加 `useMemo`：唯一的属性就是文本，`memo` 已经挡住重复渲染。
+  - `test_engine_notifications.py` 的夹具仍读全局 git 配置，它在 Phase 10 可改文件之列，没有加隔离。
+  - `test_web_server.py` 里 favicon 与实时流请求的 5 秒超时不在清单内，未改。
+  - 审查的其余发现未执行：第二批（`web_server.py`、`cli_registry.py`、`engine.py` 中的小改动）待用户同意，第三批等 Phase 10 合入。
+- **验证**：
+  - Python：`python scripts/run_tests_parallel.py -j 6`，107 个模块 1557 项通过（skipped 9），235 秒；本次是在设有 `PYTHONIOENCODING=utf-8:surrogateescape` 的环境里跑的，`test_sandbox` 通过。`TestTaskDispatchAllocation` 的 `ResourceWarning` 由 9 行降到 0 行（代理在修改前后各测一次）。
+  - 前端：`npm --prefix web test -- --maxWorkers=4`，117 个文件 1591 项通过（代理执行）；`npm --prefix web run typecheck` 零错误（本人复跑）。第 1、3、4、6 项的新测试在临时撤掉修复后会失败。
+  - 未验证：没有在浏览器里实测滚动跟随、抽屉刷新和轮询停止；没有跑生产构建。
+- **提交**：`54c3ac8`（前端 6 项）、`d189d05`（测试卫生 5 项）。
+
+<a id="20261205-025100-web-hardening-engine-cli-fixes"></a>
+### [20261205-025100-web-hardening-engine-cli-fixes] 审查第二批：Web 服务 4 项加固与引擎、CLI 探测 3 项修复
+
+- **目的**：用户同意继续执行审查清单的第二批。这 7 项都在 Phase 10 涉及的源文件里，但所改的函数 Phase 10 分支未动。
+- **Web 服务**（`src/vibebaton/web_server.py`）：
+  - `_open_local_path`：Windows 上“打开文件”遇到可执行或脚本类扩展名（`PATHEXT` 中的全部，加 `.js`、`.vbs`、`.hta`、`.lnk`、`.ps1`、`.msi`、`.jar` 等固定集合）时改为在资源管理器里定位，不再 `os.startfile`。验收页的“打开”按钮面向模型改动的文件，原先会直接运行它们。
+  - `_allowed_origin` 与 `_forbidden_reason`：只放行与请求 `Host` 同源的 `Origin`，以及环境变量 `VIBEBATON_DEV_ORIGINS`（逗号分隔的完整 origin）列出的来源；原先任何回环主机名、任意端口都放行并回显 CORS 头。`/api` 的 GET 在 `Sec-Fetch-Site: cross-site` 且来源不被允许时返回 403。不带 `Origin` 的请求行为不变。
+  - `log_request`：只记录状态码 400 及以上的请求，设 `VIBEBATON_ACCESS_LOG=1` 恢复全部记录；兜底的 `except Exception` 增加 `traceback.print_exc()`，原先 500 不留堆栈。
+  - `_serve_static`：构建产物 `assets/` 下带内容哈希的文件加 `Cache-Control: public, max-age=31536000, immutable`，`index.html` 仍是 `no-cache`。
+- **引擎与 CLI 探测**：
+  - `src/vibebaton/cli_registry.py`：`_probe` 和 `run_cli_install` 捕获输出时显式 `encoding="utf-8", errors="replace"`。原先按系统编码解码，cp936 主机上 CLI 输出含非 ASCII 字符时读取线程抛异常、输出全部丢失，已登录的 CLI 会被判成未登录。
+  - `src/vibebaton/engine.py`：里程碑调度循环的等待超时由写死的 0.1 秒改为 `[daemon].poll_interval_sec`（默认 1.0，此前解析了但没有任何地方读取）；任务完成仍立即唤醒，只有暂停和停止的察觉延迟变为该间隔。
+  - `src/vibebaton/engine.py`：`_execute_task` 和里程碑审校的 `finally` 里，工作树清理抛 `GitError` 或 `OSError` 时记一条 `worktree_cleanup_warning` 事件后继续；原先清理失败会顶替已有的返回值，把已合入的任务变成“Unhandled error”的运行失败。
+- **测试**：`tests/test_web_server.py` 新增 `TestOriginPolicy`、`TestRequestLogging` 和一例静态缓存；`tests/test_wave1_web_domain_security.py` 新增 `TestOpenLocalPathNeverExecutes`，并把 3 条直接调用 `_allowed_origin` 的断言改为新语义（第二个参数由“绑定主机”变为“请求 Host”）；`tests/test_cli_registry.py` 末尾追加 `ProbeDecodingTests`；新增 `tests/test_engine_poll_and_cleanup.py`。测试夹具大多带 `Origin: http://localhost:5173` 发请求，在 `WebServerTestCase.setUp` 以及 `test_limits_api`、`test_panel_trace_api`、`test_notifications_test_api`、`test_briefing_api` 的夹具里设了 `VIBEBATON_DEV_ORIGINS`。
+- **决策**：
+  - 同源按 `Origin` 的主机与端口对比请求 `Host` 判断，`localhost`、`127.0.0.1`、`[::1]` 视为不同名字。`web/vite.config.ts` 的代理没有开 `changeOrigin`，`Host` 保持 `localhost:5173`，`npm run dev` 按推断无需额外配置；不经代理直接跨源调用后端时需设 `VIBEBATON_DEV_ORIGINS`。
+  - `_bound_host` 改动后不再被使用，已删除。Phase 10 分支（`dev`、`milestone/26e68a-m2`）目前只有原有的 4 处引用，没有新增调用；若后续任务新增调用，合入时需补回。
+  - 清理失败的事件名不用 `_failed` 结尾：`report.py` 会把以 `_failed`、`_error` 结尾的事件当作失败原因显示在卡片上。没有新增前端文案，未知事件类型按现有兜底显示。
+  - `tests/test_briefing_api.py` 在 Phase 10 可改文件之列，只加了两行导入和夹具里一行环境变量。
+  - 没有校验 `poll_interval_sec` 为 0 或负数的情况（会让调度循环空转），未处理。
+  - Studio 由 `scripts/launch-studio.ps1` 以主工作区 `src` 启动，守护进程从同一位置加载代码：在跑的守护进程不受影响，下一次重试或恢复时新起的守护进程会带上本条的引擎改动。
+- **验证**：
+  - `python scripts/run_tests_parallel.py -j 6`：108 个模块 1575 项通过（skipped 9），253 秒。
+  - 此前一次同样的全量有 1 项失败：`test_cli_usage_billing` 的 `test_timeout_applies_while_cli_has_not_read_prompt`（子进程 1.5 秒后写文件、硬超时 1 秒，要求终止在 0.5 秒内完成）。该用例和 `cli_runner.py` 本批未改，单独重跑 3 次通过，重跑全量通过，判断为与 Phase 10 运行并行时的负载所致。
+  - 代理的定向结果：暂停与停止相关的 5 个模块在轮询间隔改动前后耗时相差 0–3 秒；`ProbeDecodingTests` 在旧参数下会失败。
+  - 未验证：没有在浏览器里实测来源校验、打开文件和静态缓存；没有实际启动 Vite 开发服务器确认代理下同源成立；没有跑前端测试（未改 `web/`）。
+- **提交**：`8e68d8d`（Web 服务 4 项）、`6934a62`（引擎与 CLI 探测 3 项）。
+
+<a id="20261205-042200-plan-lint-rfc-draft"></a>
+### [20261205-042200-plan-lint-rfc-draft] 起草计划体检（Plan Lint）RFC，用户决定排在 Phase 10/11 之前
+
+- **目的**：用户读完 `reports/PMP 思想优化多智能体编排.md` 后要求起草 RFC，选的是报告的第一优先建议：计划注册时做确定性校验，把规划器规则 11 和覆盖性检查从提示词变成机器检查。
+- **文件**：新增 `docs/RFC_PLAN_LINT_DRAFT.md`。没有改 `.baton/00_RFC.md`，也没有改代码。
+- **内容**：四项检查（`verify_scope`、`criterion_unscheduled`、`parallel_overlap`、`empty_scope`），解析不了的记“未能判定”；结果写成 `plan_lint_reported` 事件，只报告、不改状态机、零模型调用、零命令执行、不改模式；续跑时按计划规范化哈希决定是否重新体检；分 M1（内核与引擎接入）和 M2（运行总览、事件标签、晨报、导出）。
+- **决策**：
+  - 只报告不拦截：起草前用约 30 行的脚本检查 `run-20261204-181955-26e68a` 修复前的计划备份，标出 10 个任务，包含人工修复的全部 9 个，另有 1 个误报（`M1-T01` 的 `tests/test_stdlib_only.py`）。规则 11 的“会让断言过时”无法静态判定，所以检查只能当警告。
+  - “验收条件 → 任务”的外键需要改 `TaskSpec`，留给新 RFC；本期只用现有的“条件 ↔ 命令”绑定推导。
+  - 体检后让规划器重生成、以及以后升级为拦截，列为待拍板，草稿默认都不做。
+  - 2026-12-05 用户决定本期排在 Phase 10 与 Phase 11 之前；期号与是否写入 `.baton/00_RFC.md` 未定。
+- **验证**：草稿中的行号与行为按 `main`（`834465a`）逐处核对（`engine.py` 的 `_ensure_plan`、`db.py` 的 `register_plan`、`schemas.py`、`evidence.py` 的 `bound_not_run` 判定、`git_ops.py` 空白名单语义、`gates.py` 测试 ID 映射）。验收第 1 条的 10 个任务和 7 个 `npm` 任务来自对上述计划备份的实际脚本输出。未验证：探测脚本是草稿外的临时代码，正式实现的结果需按验收条目重测。
+- **提交**：未提交。
+
+<a id="20261205-091500-signoff-summary-markdown"></a>
+### [20261205-091500-signoff-summary-markdown] 终审页「已完成」与「最终交付成果」的任务摘要按 Markdown 显示
+
+- **目的**：终审页这两处的任务摘要原样显示 `##`、`- `、`**`、反引号和 `[名](D:/…)`，列表也被压成一行。
+- **原因**：`signOffOutcome.ts` 的 `plainText()` 把所有空白（含换行）压成一个空格，两处组件再把结果当纯文本输出；共享的 `MarkdownView` 只认 `https` 链接，加粗里的行内代码也不再解析。
+- **文件**：`web/src/components/guided/signOffOutcome.ts`（`plainText` 加 `keepLines`，只对任务摘要保留换行；标题与验收条件不变）；`SignOffOutcomeCard.tsx`（新增 `OutcomeSummary`：有块级语法用 `MarkdownView`，否则行内渲染；不含任何 Markdown 时仍走术语透镜 `TermScope`）；`GuidedSignOffPanel.tsx`（交付成果改用 `OutcomeSummary`）；`GuidedSignOffPanel.css`（摘要内 Markdown 沿用说明文字字号和颜色，恢复列表符号，收起时显示前几行）；`web/src/components/ui/MarkdownView.tsx`（非 `http(s)` 链接只显示链接文字；加粗内容再做行内解析）；对应测试 3 条。
+- **决策**：本地路径链接不做成可点链接，浏览器打不开且不安全，只留文字。列表符号只在这两处摘要里恢复；全局 `.markdown-view` 的列表符号被样式重置去掉，影响战报等其他地方，用户要求战报不动，未改。嵌套列表解析器本身不支持，仍是平铺。
+- **验证**：已验证。`npx vitest run` 117 个文件 1594 条全过，`npm run build` 通过；在本机 7860 的 Studio 打开 `run-20261204-181955-26e68a` 终审页，两处共 44 条摘要按块级 Markdown 渲染，标题、列表符号、加粗里的代码、本地链接文字均截图确认。
+- **附带分析（未改）**：战报摘要下方两条提示——“55 次调用中 54 次上报了用量”缺的是 `M2-T02` 的 `critical_executor` 那次 2400 秒超时被杀的调用（事件 2206），没有用量回执，总花费不含它；“需要原蓝图和第 2 步修订入口才能提出修改”是因为当前引导会话为空（`latest_rfc_draft` 为空、未关联该运行），该运行不是从这个会话的蓝图发车的。
+- **提交**：`20a497e`。
+
 <a id="20261204-222125-p10-m1-task-amendment"></a>
 ### [20261204-222125-p10-m1-task-amendment] Phase 10 M1 任务范围修订恢复人工决策
 

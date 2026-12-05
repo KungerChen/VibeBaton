@@ -139,6 +139,63 @@ class TestItem1WorkspacePickerInjection(unittest.TestCase):
         self.assertEqual(kwargs["env"]["VIBEBATON_INITIAL_DIR"], str(malicious))
 
 
+class TestOpenLocalPathNeverExecutes(unittest.TestCase):
+    """The Open button on a model-written script or launcher must reveal it in Explorer, never run it by association."""
+
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+
+    def _open(self, name: str, *, platform: str = "win32", pathext: str = ".COM;.EXE;.BAT;.CMD", reveal: bool = False):
+        target = self.root / name
+        if not target.exists():
+            target.write_text("x", encoding="utf-8")
+        with (
+            patch.object(web_server.sys, "platform", platform),
+            patch.dict(os.environ, {"PATHEXT": pathext}),
+            patch.object(web_server.os, "startfile", create=True) as startfile,
+            patch.object(web_server.subprocess, "Popen") as popen,
+        ):
+            web_server._open_local_path(target, reveal=reveal)
+        return target, startfile, popen
+
+    def test_windows_reveals_executable_files_instead_of_starting_them(self) -> None:
+        for name in ("run.bat", "RUN.CMD", "tool.exe", "app.com", "script.js", "macro.VBS", "page.hta", "link.lnk",
+                     "site.url", "setup.msi", "prof.ps1", "keys.reg", "boot.appref-ms"):
+            with self.subTest(name=name):
+                target, startfile, popen = self._open(name)
+                startfile.assert_not_called()
+                popen.assert_called_once_with(["explorer", f"/select,{target}"], shell=False)
+
+    def test_windows_honours_pathext_entries(self) -> None:
+        target, startfile, popen = self._open("tool.py", pathext=".COM;.EXE;.PY")
+        startfile.assert_not_called()
+        popen.assert_called_once_with(["explorer", f"/select,{target}"], shell=False)
+        target, startfile, popen = self._open("tool.py", pathext=".COM;.EXE")
+        startfile.assert_called_once_with(str(target))
+        popen.assert_not_called()
+
+    def test_windows_still_opens_documents_and_directories(self) -> None:
+        for name in ("notes.txt", "diagram.png", "report.html"):
+            with self.subTest(name=name):
+                target, startfile, popen = self._open(name)
+                startfile.assert_called_once_with(str(target))
+                popen.assert_not_called()
+        folder = self.root / "folder.bat"
+        folder.mkdir()
+        target, startfile, popen = self._open("folder.bat")
+        startfile.assert_called_once_with(str(target))
+        popen.assert_not_called()
+        target, startfile, popen = self._open("notes.txt", reveal=True)
+        startfile.assert_not_called()
+        popen.assert_called_once_with(["explorer", f"/select,{target}"], shell=False)
+
+    def test_macos_and_linux_are_unchanged(self) -> None:
+        target, _, popen = self._open("run.bat", platform="darwin")
+        popen.assert_called_once_with(["open", str(target)], shell=False)
+        target, _, popen = self._open("run.bat", platform="linux")
+        popen.assert_called_once_with(["xdg-open", str(target)], shell=False)
+
+
 class TestItem2SymlinkAndPathTraversal(GuidedApiTestCase):
     """Defect 2: Symlink overwrite & path traversal across brainstorm, guided_session, panel, web, MCP, presets."""
 
@@ -406,9 +463,10 @@ class TestItem3WebServerCsrfLocksAndErrors(GuidedApiTestCase):
         status_vite, _, _ = self._request(req_vite)
         self.assertEqual(status_vite, 200)
 
-        # Explicitly bound host is allowed in _allowed_origin
-        self.assertTrue(web_server._allowed_origin("http://192.168.1.50:7860", "192.168.1.50"))
-        self.assertFalse(web_server._allowed_origin("http://192.168.1.99:7860", "192.168.1.50"))
+        # A page served by an explicitly bound host is same-origin with its own Host header; other ports are not
+        self.assertTrue(web_server._allowed_origin("http://192.168.1.50:7860", "192.168.1.50:7860"))
+        self.assertFalse(web_server._allowed_origin("http://192.168.1.99:7860", "192.168.1.50:7860"))
+        self.assertFalse(web_server._allowed_origin("http://192.168.1.50:3000", "192.168.1.50:7860"))
         self.assertFalse(web_server._allowed_origin("http://192.168.1.50:7860", "0.0.0.0"))
 
         # VibeBatonWebServer.url maps 0.0.0.0 -> 127.0.0.1
@@ -418,6 +476,25 @@ class TestItem3WebServerCsrfLocksAndErrors(GuidedApiTestCase):
         self.addCleanup(ui.server.server_close)
         bound_port = ui.server.server_address[1]
         self.assertEqual(ui.url, f"http://127.0.0.1:{bound_port}")
+
+    def test_explicitly_bound_lan_host_serves_its_own_pages_but_not_other_ports(self) -> None:
+        self.server.bound_host = "192.168.1.50"
+        lan = "192.168.1.50:7860"
+
+        def post(origin: str) -> tuple[int, Any, Any]:
+            return self._request(Request(
+                self.base + "/api/guided/session/reset",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "Host": lan, "Origin": origin},
+                method="POST",
+            ))
+
+        status, headers, body = post(f"http://{lan}")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(headers["Access-Control-Allow-Origin"], f"http://{lan}")
+        status, headers, body = post("http://192.168.1.50:3000")
+        self.assertEqual(status, 403, body)
+        self.assertIsNone(headers.get("Access-Control-Allow-Origin"))
 
     def test_get_lineup_profiles_does_not_rewrite_file_on_disk(self) -> None:
         path = self.credentials_path.parent / "lineup_profiles.json"
