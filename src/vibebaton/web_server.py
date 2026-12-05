@@ -35,6 +35,7 @@ from . import (
     __version__, brainstorm, case_export, cli_registry, credentials, evidence, guided_session, model_catalog,
     panel_ranking, presets, pricing, rfc_format, translation,
 )
+from .approval_policy import ApprovalPolicy, normalize_gates, resolve_launch_policy, resolve_preset_name
 from .brainstorm import RFC_RELATIVE_PATH, auto_select_l0_model, brainstorm_turn, confirm_blueprint
 from .config import (
     ALLOWED_BUDGET_PROFILES,
@@ -42,6 +43,7 @@ from .config import (
     HotReloadConfig,
     RoleConfig,
     _parse_limits,
+    approval_policy_of,
     build_model_catalog,
     find_config_path,
 )
@@ -143,6 +145,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/graph/validate"), "_post_graph_validate"),
     ("POST", re.compile(r"/api/graph/simulate"), "_post_graph_simulate"),
     ("GET", re.compile(r"/api/config/roles"), "_get_config_roles"),
+    ("POST", re.compile(r"/api/config/roles"), "_post_config_roles"),
     ("PUT", re.compile(r"/api/config/roles/([^/]+)"), "_put_config_role"),
     ("PUT", re.compile(r"/api/config/budget"), "_put_config_budget"),
     ("PUT", re.compile(r"/api/config/limits"), "_put_config_limits"),
@@ -211,9 +214,12 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/runs/([^/]+)/stop-and-replan"), "_post_run_stop_and_replan"),
 ]
 
-_TOML_STRING_KEY_LINE = re.compile(
+_TOML_KEY_ASSIGNMENT = re.compile(
     r"""(?P<assignment>[ \t]*(?P<quote>["']?)(?P<key>[\w-]+)(?P=quote)[ \t]*=[ \t]*)"""
-    r"""(?:"{3}(?:[^\\]|\\.)*?"{3,5}|'{3}.*?'{3,5}|"(?:[^"\\]|\\.)*"|'[^']*'|[^#"']*?)"""
+)
+_TOML_STRING_KEY_LINE = re.compile(
+    _TOML_KEY_ASSIGNMENT.pattern
+    + r"""(?:"{3}(?:[^\\]|\\.)*?"{3,5}|'{3}.*?'{3,5}|"(?:[^"\\]|\\.)*"|'[^']*'|[^#"']*?)"""
     r"""(?P<suffix>[ \t]*(?:#.*)?)"""
 )
 _TOML_LINE_TOKEN = re.compile(
@@ -1371,14 +1377,14 @@ def _config_roles_payload(config: BatonConfig, path: Path, credentials_path: Pat
     }
 
 
-def _toml_statement_lines(lines: list[str]) -> Iterator[tuple[int, str]]:
-    """Yield line starts outside of multiline values."""
+def _toml_statements(lines: list[str]) -> Iterator[tuple[int, int, int | None]]:
+    """Yield the first and last lines of each statement and any closing array bracket offset."""
     array_depth = 0
     multiline = ""
+    first = 0
     for index, raw_line in enumerate(lines):
         line = raw_line.removesuffix("\r")
-        if array_depth == 0 and not multiline:
-            yield index, line
+        array_end = None
         offset = 0
         while offset < len(line):
             if multiline:
@@ -1400,6 +1406,11 @@ def _toml_statement_lines(lines: list[str]) -> Iterator[tuple[int, str]]:
                 multiline = token["multiline"]
             elif token["bracket"]:
                 array_depth += 1 if token["bracket"] == "[" else -1
+                if array_depth == 0:
+                    array_end = offset
+        if array_depth == 0 and not multiline:
+            yield first, index, array_end
+            first = index + 1
 
 def _set_toml_table_literals(
     text: str, table: str | tuple[str, ...], literals: dict[str, str], *, create: bool = False
@@ -1413,21 +1424,30 @@ def _set_toml_table_literals(
         expected_header = {segment: expected_header}
 
     start = None
-    for index, line in _toml_statement_lines(lines):
+    replacements: list[tuple[int, int, str]] = []
+    for first, last, array_end in _toml_statements(lines):
+        line = lines[first].removesuffix("\r")
         if line.lstrip(" \t").startswith("["):
             if start is not None:
                 break
             if tomllib.loads(line) == expected_header:
-                start = index
+                start = first
             continue
         if start is None:
             continue
-        match = _TOML_STRING_KEY_LINE.fullmatch(line)
+        match = _TOML_KEY_ASSIGNMENT.match(line)
         if match is None or match["key"] not in pending:
             continue
+        if array_end is not None and line.startswith("[", match.end()):
+            suffix = lines[last][array_end:]
+        else:
+            match = _TOML_STRING_KEY_LINE.fullmatch(line)
+            if match is None or first != last:
+                continue
+            carriage_return = "\r" if lines[first].endswith("\r") else ""
+            suffix = match["suffix"] + carriage_return
         value = pending.pop(match["key"])
-        carriage_return = "\r" if lines[index].endswith("\r") else ""
-        lines[index] = match["assignment"] + value + match["suffix"] + carriage_return
+        replacements.append((first, last + 1, match["assignment"] + value + suffix))
 
     if start is None:
         name = ".".join(segments)
@@ -1439,6 +1459,8 @@ def _set_toml_table_literals(
         assignments = [f"{key} = {value}" for key, value in pending.items()]
         return text + newline.join([f"[{name}]", *assignments, ""])
 
+    for first, end, replacement in reversed(replacements):
+        lines[first:end] = [replacement]
     carriage_return = "\r" if lines[start].endswith("\r") else ""
     lines[start + 1 : start + 1] = [
         f"{key} = {value}{carriage_return}" for key, value in pending.items()
@@ -2002,8 +2024,50 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             payload = _config_roles_payload(config, loader.path, self.server.credentials_path)
         self._send_json(
             200,
-            {**payload, **self._budget_config_payload(config), "limits": asdict(config.limits)},
+            {**payload, **self._budget_config_payload(config), "limits": asdict(config.limits),
+             "policies": {"approval_policy": approval_policy_of(config.policies)}},
         )
+
+    def _post_config_roles(self) -> None:
+        policies = self._read_json_body().get("policies")
+        if not isinstance(policies, dict) or "approval_policy" not in policies:
+            raise _BadRequest("policies.approval_policy is required")
+        raw_policy = policies["approval_policy"]
+        try:
+            if isinstance(raw_policy, str):
+                raw_policy = list(resolve_preset_name(raw_policy))
+            gates = list(normalize_gates(raw_policy))
+        except ValueError as exc:
+            raise _BadRequest(f"Invalid policies.approval_policy ({exc})") from exc
+
+        with self.server.config_lock:
+            loader = self.server.loader
+            if loader.path.suffix.lower() != ".toml":
+                raise _BadRequest("Approval policy editing requires a TOML configuration")
+            try:
+                config_path = _editable_config_path(self.server.repo_path, loader.path)
+                if loader.path != config_path and config_path.exists():
+                    self._send_json(409, {"error": "A different repo-local baton.toml already exists"})
+                    return
+
+                original = loader.path.read_bytes().decode("utf-8")
+                key = "require_human_approval_at"
+                updated = _set_toml_table_literals(original, "policies", {key: json.dumps(gates)}, create=True)
+                expected = tomllib.loads(original, parse_float=str)
+                expected.setdefault("policies", {})[key] = gates
+                if tomllib.loads(updated, parse_float=str) != expected:
+                    raise ValueError(f"The edit did not change exactly policies.{key}")
+                _replace_config_file(config_path, updated.encode("utf-8"))
+                if loader.path != config_path:
+                    loader = HotReloadConfig(config_path)
+                config = loader.reload(force=True)
+            except (TypeError, ValueError) as exc:
+                raise _BadRequest(f"Cannot edit policies.approval_policy ({exc})") from exc
+            except OSError as exc:
+                self._send_json(500, {"error": f"Cannot save the approval policy ({exc})"})
+                return
+            self.server.loader = loader
+        self._send_json(200, {"policies": {"approval_policy": approval_policy_of(config.policies)}})
 
     def _budget_config_payload(self, config: BatonConfig) -> dict[str, Any]:
         checks = self.server.provider_checks(config, config.providers)
@@ -3154,8 +3218,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 if commands:
                     plan_bindings.append(replace(binding, gate_commands=commands))
         table = evidence.derive_evidence(rfc_text, events, run_dir=run_dir, plan_bindings=plan_bindings)
-        if not plan_bindings and not any(event["kind"] in ("guided_launch_selection", "criterion_binding_confirmed")
-                                         for event in events):
+        if not plan_bindings and not any(
+            event["kind"] == "criterion_binding_confirmed" or (
+                event["kind"] == "guided_launch_selection"
+                and {"lineup", "panel", "criterion_bindings"}.intersection(_json_object(event["payload_json"]))
+            )
+            for event in events
+        ):
             # Keep the existing summary shape for runs outside the binding workflow.
             del table["summary"]["bound_not_run"]
             del table["summary"]["proposals"]
@@ -3532,6 +3601,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"run_id": run["id"], "daemon_pid": None,
                               "status": run["status"], "reused": True})
 
+    def _launch_approval_policy(self, mode: str, payload: dict[str, Any]) -> ApprovalPolicy:
+        explicit_policy = payload.get("approval_policy")
+        if "approval_policy" in payload and not isinstance(explicit_policy, (str, list)):
+            raise _BadRequest("approval_policy must be a preset name or an array of gates")
+        try:
+            with self.server.config_lock:
+                project_gates = self.server.loader.current.policies.require_human_approval_at
+            return resolve_launch_policy(mode, explicit_policy, project_gates)
+        except ValueError as exc:
+            raise _BadRequest(f"Invalid approval_policy ({exc})") from exc
+
     def _start_run(self, payload: dict[str, Any]) -> None:
         request_id = payload.get("launch_request_id")
         if request_id is not None:
@@ -3552,6 +3632,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         mode = payload.get("mode", "overnight")
         if mode not in ("overnight", "interactive", "panel"):
             raise _BadRequest("mode must be overnight, interactive or panel")
+        approval_policy = self._launch_approval_policy(mode, payload)
         cross_review = payload.get("cross_review", False)
         if not isinstance(cross_review, bool):
             raise _BadRequest("cross_review must be a boolean")
@@ -3615,6 +3696,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     for member, seat in zip(panel["members"], confirmed["seats"], strict=True)
                 ],
             }
+        effective_lineup = selected_lineup or self._effective_lineup(overrides)
+        selection: dict[str, Any] = {"lineup": effective_lineup, "preset": preset} if selected_lineup is not None else {}
+        if "lean_flow" in payload:
+            selection["lean_flow"] = payload["lean_flow"]
+        if bindings is not None:
+            selection["criterion_bindings"] = bindings
+        if panel is not None:
+            selection["panel"] = panel  # the specialists shown on the card are the ones the engine runs
         info = _workspace_info(repo)
         if info["is_git_repo"] and not info["has_commits"]:
             # The engine branches off the base branch's head; without a commit it would fail right away.
@@ -3639,11 +3728,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 engine = OrchestrationEngine(repo, self.server.loader, creation_store,
                                              credentials_path=self.server.credentials_path)
                 run_id = engine.create_run(rfc_path, mode=mode, model_overrides=overrides,
-                                           run_id=deterministic_id)
+                                           run_id=deterministic_id, approval_policy=approval_policy,
+                                           guided_launch_selection=selection)
             else:
                 # Preserve the historical non-Git canvas behavior.
-                run_id = creation_store.create_run(repo_path=repo, rfc_path=rfc_path, mode=mode,
-                                                   plan_path=None, model_overrides=overrides, run_id=deterministic_id)
+                run_id = creation_store.create_run(
+                    repo_path=repo, rfc_path=rfc_path, mode=mode, plan_path=None, model_overrides=overrides,
+                    run_id=deterministic_id, approval_policy=approval_policy, guided_launch_selection=selection,
+                )
         except (ActiveRunError, ValueError, sqlite3.IntegrityError, GitError) as exc:
             if request_id is not None:
                 existing = self._existing_launch(request_id, deterministic_id)
@@ -3660,16 +3752,6 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if request_id is not None:
             self._existing_launch(request_id, deterministic_id)
         run = store.get_run(run_id)
-        effective_lineup = selected_lineup or self._effective_lineup(overrides)
-        if selected_lineup is not None or panel is not None:
-            selection: dict[str, Any] = {"lineup": effective_lineup, "preset": preset} if selected_lineup is not None else {}
-            if "lean_flow" in payload:
-                selection["lean_flow"] = payload["lean_flow"]
-            if bindings is not None:
-                selection["criterion_bindings"] = bindings
-            if panel is not None:
-                selection["panel"] = panel  # the specialists shown on the card are the ones the engine runs
-            store.log_event(run_id, "guided_launch_selection", payload=selection)
         pid = self._spawn_run_daemon(run_id, RunStatus.FAILED)
         if pid is not None:
             store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
@@ -3889,7 +3971,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         return chain
 
     def _request_changes(self, run: dict[str, Any], note: str, *, allow_stopped: bool = False,
-                         raw_bindings: object = _OMITTED_CRITERION_BINDINGS) -> None:
+                         raw_bindings: object = _OMITTED_CRITERION_BINDINGS,
+                         approval_policy: ApprovalPolicy | None = None) -> None:
         store, repo = self.server.store, self.server.repo_path
         run_id = run["id"]
         if run["status"] == RunStatus.SUPERSEDED.value and not (allow_stopped and store.is_stop_requested(run_id)):
@@ -3937,6 +4020,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if custom is None or (isinstance(exc, _LineageError) and "fallback" in exc.details):
                 raise  # not about the chosen specialists
             panel = self._preflight(run["mode"], lineup if managed else None)
+        selection: dict[str, Any] = {"lineup": lineup, "preset": preset} if managed else {}
+        if lean_flow is not None:
+            selection["lean_flow"] = lean_flow  # the revision keeps the parent's choice
+        if child_bindings is not None:
+            selection["criterion_bindings"] = child_bindings
+        if panel is not None:
+            selection["panel"] = panel
         try:
             overrides = lineup["model_overrides"] if managed else json.loads(run["model_overrides_json"] or "{}")
             if not isinstance(overrides, dict):
@@ -3957,7 +4047,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 engine = OrchestrationEngine(repo, self.server.loader, store,
                                              credentials_path=self.server.credentials_path)
                 child = engine.create_run(temporary, parent_run_id=run_id, mode=run["mode"],
-                                          model_overrides=overrides, run_id=child)
+                                          model_overrides=overrides, run_id=child, approval_policy=approval_policy,
+                                          guided_launch_selection=selection)
             except BaseException:
                 if made_directory:
                     revisions.unlink(missing_ok=True)
@@ -3970,21 +4061,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 temporary.unlink(missing_ok=True)
             store.log_event(run_id, "revision_requested", actor="human", message=note,
                             payload={"revision_run_id": child})
-            if managed or panel is not None or child_bindings is not None:
-                selection = {"lineup": lineup, "preset": preset} if managed else {}
-                if lean_flow is not None:
-                    selection["lean_flow"] = lean_flow  # the revision keeps the parent's choice
-                if child_bindings is not None:
-                    selection["criterion_bindings"] = child_bindings
-                if panel is not None:
-                    selection["panel"] = panel
-                store.log_event(child, "guided_launch_selection", payload=selection)
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise _LineageError("REVISION_FAILED", f"Could not create revision: {exc}") from exc
         except ValueError as exc:
             if isinstance(exc, (RunTerminalError, ActiveRunError)):
                 raise
             raise _LineageError("RUN_STALE", str(exc)) from exc
+        child_policy = engine.effective_approval_policy(child)
         pid = self._spawn_run_daemon(child, RunStatus.FAILED)
         if pid is None:
             return
@@ -3998,6 +4081,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             "backup_tag": None, "base_branch": run["base_ref"],
             "base_head": resolve_ref_sha(repo, f"refs/heads/{run['base_ref']}"), "revisions_path": str(revisions),
             "revision_run_id": child, "revision_status": store.get_run(child)["status"], "daemon_pid": pid,
+            "approval_policy": child_policy.to_dict(),
         })
 
     def _post_run_request_changes(self, run_id: str) -> None:
@@ -4011,8 +4095,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _BadRequest("note must be a non-empty string")
         if not run["start_sha"]:
             raise _LineageError("RUN_STALE", "Request Changes requires a lineage run")
+        approval_policy = self._launch_approval_policy(run["mode"], payload) if "approval_policy" in payload else None
         self._request_changes(run, note, allow_stopped=True,
-                              raw_bindings=payload.get("criterion_bindings", _OMITTED_CRITERION_BINDINGS))
+                              raw_bindings=payload.get("criterion_bindings", _OMITTED_CRITERION_BINDINGS),
+                              approval_policy=approval_policy)
 
     def _post_workspace_stash_restore(self) -> None:
         payload = self._read_json_body()
@@ -4408,7 +4494,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 raise
             raise _LineageError("RUN_STALE", str(exc)) from exc
         self._set_session_stage(run_id, "blueprint")
-        self._send_json(200, {"ok": True, "status": "SUPERSEDED", **context})
+        policy = self.server.store.inherited_approval_policy(run_id) or self._launch_approval_policy(run["mode"], {})
+        self._send_json(200, {"ok": True, "status": "SUPERSEDED", **context, "approval_policy": policy.to_dict()})
 
     def _serve_static(self, raw_path: str, path: str) -> None:
         relative = Path(path.lstrip("/") or "index.html")

@@ -157,3 +157,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261204-172000-plain-description-commit | 2026-12-04 | 提交并推送签收页证据矩阵“通俗说明”改动（暂存恢复功能仍留在工作区） | [LOG.md:2398](LOG.md#20261204-172000-plain-description-commit) | ba22eea
 20261204-180000-stash-restore-commit | 2026-12-04 | 提交并推送终审前暂存未提交改动、合入后一键恢复（顺带删去重复的 restoreStash 定义，typecheck 归零） | [LOG.md:2407](LOG.md#20261204-180000-stash-restore-commit) | f183bb9
 20261204-180300-rfc-studio-workbench-p10 | 2026-12-04 | 新 RFC 立项：Studio Workbench Phase 10（分级审批策略与运行中动态授权）写入 `.baton/00_RFC.md`，归档 Phase 9 RFC，对齐 `dev` 并启动自举施工 | [LOG.md:2419](LOG.md#20261204-180300-rfc-studio-workbench-p10) | 已本地提交立项并启动多模型自举施工
+20261204-222125-p10-m1-task-amendment | 2026-12-04 | Phase 10 M1 任务范围修订恢复人工决策，三条里程碑门禁通过 | [LOG.md](LOG.md#20261204-222125-p10-m1-task-amendment) | 已自测，待验收

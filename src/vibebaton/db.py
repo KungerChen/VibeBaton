@@ -12,9 +12,11 @@ import time
 import uuid
 from collections.abc import Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from .approval_policy import ApprovalPolicy
 from .schemas import PlanDAG, RunStatus, TaskStatus, is_worktree_id
 
 _SCHEMA_SQL = """
@@ -403,6 +405,9 @@ class StateStore:
         plan_path: Path | None = None,
         model_overrides: dict[str, str] | None = None,
         run_id: str | None = None,
+        *,
+        approval_policy: ApprovalPolicy | None = None,
+        guided_launch_selection: dict[str, Any] | None = None,
     ) -> str:
         if plan_path is not None:
             plan_path = resolve_plan_file(repo_path, plan_path)
@@ -449,6 +454,7 @@ class StateStore:
                         json.dumps(model_overrides or {}, ensure_ascii=False), now, now, snapshot_path,
                     ),
                 )
+                self._log_run_creation(conn, rid, mode, approval_policy, guided_launch_selection)
         except BaseException:
             if made_snapshot:
                 snapshot.unlink(missing_ok=True)
@@ -457,7 +463,6 @@ class StateStore:
                 except OSError:
                     pass
             raise
-        self.log_event(rid, "run_created", message=f"Run created in {mode} mode")
         return rid
 
     def create_lineage_run(
@@ -465,11 +470,14 @@ class StateStore:
         mode: str, plan_path: Path | None, model_overrides: dict[str, str] | None,
         prepare: Callable[[dict[str, Any] | None], tuple[Path, str]],
         base_ref: str = "main",
+        approval_policy: ApprovalPolicy | None = None,
+        guided_launch_selection: dict[str, Any] | None = None,
     ) -> str:
         """Reserve one repository run and supersede its settled parent atomically.
 
         ``prepare`` writes the immutable snapshot and branch under the same
         reservation; the caller cleans up its own artifacts if this fails.
+        A revision inherits its parent's baseline unless the launch policy is explicit.
         """
         repo = str(repo_path.resolve())
         if plan_path is not None:
@@ -518,6 +526,8 @@ class StateStore:
                     raise ActiveRunError(f"Run {parent_run_id} still has work in flight")
                 if not parent["result_sha"]:
                     raise ValueError(f"Parent run {parent_run_id} has no result SHA")
+                if approval_policy is None or approval_policy.source != "explicit":
+                    approval_policy = self._inherited_approval_policy_in_conn(conn, parent_run_id) or approval_policy
             effective_base_ref = (parent["base_ref"] if parent and parent.get("base_ref") else base_ref)
             snapshot, start_sha = prepare(parent)
             now = time.time()
@@ -532,9 +542,21 @@ class StateStore:
                  RunStatus.PENDING.value, json.dumps(model_overrides or {}, ensure_ascii=False), now, now,
                  parent_run_id, effective_base_ref, start_sha, str(snapshot)),
             )
-            conn.execute("INSERT INTO events (run_id, kind, message, created_at) VALUES (?, ?, ?, ?)",
-                         (run_id, "run_created", f"Run created in {mode} mode", now))
+            self._log_run_creation(conn, run_id, mode, approval_policy, guided_launch_selection)
         return run_id
+
+    def _log_run_creation(
+        self, conn: sqlite3.Connection, run_id: str, mode: str,
+        approval_policy: ApprovalPolicy | None, guided_launch_selection: dict[str, Any] | None,
+    ) -> None:
+        self._log_event_in_conn(conn, run_id, "run_created", message=f"Run created in {mode} mode")
+        if approval_policy is not None:
+            self._log_approval_policy_in_conn(conn, run_id, approval_policy)
+        if guided_launch_selection is not None:
+            selection = dict(guided_launch_selection)
+            if approval_policy is not None:
+                selection["approval_policy"] = {"gates": list(approval_policy.gates), "preset": approval_policy.preset}
+            self._log_event_in_conn(conn, run_id, "guided_launch_selection", payload=selection)
 
     def claim_run_execution(self, run_id: str) -> str:
         """Claim an executor across processes; reap dead-process locks safely."""
@@ -1264,25 +1286,91 @@ class StateStore:
         milestone_id: str | None = None,
         payload: dict[str, Any] | None = None,
     ) -> None:
-        now = time.time()
         with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO events (run_id, task_id, milestone_id, kind, actor, message, payload_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    run_id,
-                    task_id,
-                    milestone_id,
-                    kind,
-                    actor,
-                    message,
-                    json.dumps(payload or {}, ensure_ascii=False),
-                    now,
-                ),
+            self._log_event_in_conn(
+                conn, run_id, kind, message=message, actor=actor, task_id=task_id,
+                milestone_id=milestone_id, payload=payload,
             )
-            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+    @staticmethod
+    def _log_event_in_conn(
+        conn: sqlite3.Connection, run_id: str, kind: str, *, message: str = "",
+        actor: str = "engine", task_id: str | None = None, milestone_id: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> None:
+        now = time.time()
+        conn.execute(
+            "INSERT INTO events (run_id, task_id, milestone_id, kind, actor, message, payload_json, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (run_id, task_id, milestone_id, kind, actor, message, json.dumps(payload or {}, ensure_ascii=False), now),
+        )
+        conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+    def _log_approval_policy_in_conn(
+        self, conn: sqlite3.Connection, run_id: str, policy: ApprovalPolicy,
+    ) -> None:
+        self._log_event_in_conn(
+            conn, run_id, "approval_policy_updated",
+            actor="human" if policy.source == "explicit" else "engine", payload=policy.to_dict(),
+        )
+
+    @staticmethod
+    def _latest_approval_policy_in_conn(
+        conn: sqlite3.Connection, run_id: str, *, scope: str | None = None,
+    ) -> ApprovalPolicy | None:
+        rows = conn.execute(
+            "SELECT payload_json FROM events WHERE run_id = ? AND kind = 'approval_policy_updated' "
+            "ORDER BY id DESC",
+            (run_id,),
+        )
+        latest: ApprovalPolicy | None = None
+        for row in rows:
+            payload = json.loads(row["payload_json"])
+            if scope is not None and payload.get("scope") != scope:
+                continue
+            policy = ApprovalPolicy.from_dict(payload)
+            if latest is None or policy.version > latest.version:
+                latest = policy
+        return latest
+
+    def effective_approval_policy(self, run_id: str) -> ApprovalPolicy | None:
+        """Return the run's highest-version policy snapshot, if recorded."""
+        with self._connect() as conn:
+            return self._latest_approval_policy_in_conn(conn, run_id)
+
+    def initialize_approval_policy(self, run_id: str, policy: ApprovalPolicy) -> ApprovalPolicy:
+        """Persist a fallback for a legacy run, or return the policy already recorded."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = self._latest_approval_policy_in_conn(conn, run_id)
+            if existing is not None:
+                return existing
+            if conn.execute("SELECT 1 FROM runs WHERE id = ?", (run_id,)).fetchone() is None:
+                raise ValueError(f"Run '{run_id}' not found")
+            self._log_approval_policy_in_conn(conn, run_id, policy)
+            return policy
+
+    def latest_baseline_approval_policy(self, run_id: str) -> ApprovalPolicy | None:
+        """Return the highest-version baseline snapshot for lineage inheritance."""
+        with self._connect() as conn:
+            return self._latest_approval_policy_in_conn(conn, run_id, scope="run_baseline")
+
+    @classmethod
+    def _inherited_approval_policy_in_conn(
+        cls, conn: sqlite3.Connection, parent_run_id: str,
+    ) -> ApprovalPolicy | None:
+        baseline = cls._latest_approval_policy_in_conn(conn, parent_run_id, scope="run_baseline")
+        return replace(baseline, version=1, source="lineage_inherited") if baseline is not None else None
+
+    def inherited_approval_policy(self, parent_run_id: str) -> ApprovalPolicy | None:
+        """Preview the version-one baseline a child would inherit."""
+        with self._connect() as conn:
+            return self._inherited_approval_policy_in_conn(conn, parent_run_id)
+
+    def next_policy_version(self, run_id: str) -> int:
+        """Return the next version based on recorded snapshots, starting at 1."""
+        latest = self.effective_approval_policy(run_id)
+        return 1 if latest is None else latest.version + 1
 
     def get_events(
         self,

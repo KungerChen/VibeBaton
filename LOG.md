@@ -2421,3 +2421,11 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 
 - **目的**：在 Phase 9 已完成终验合入并推送 `main`（`0511f4d`）的干净基线上，经用户确认授权，将上一期 `.baton/00_RFC.md` 归档至 [docs/RFC_STUDIO_WORKBENCH_P9.md](docs/RFC_STUDIO_WORKBENCH_P9.md)，并将 Gemini 4 Carbon (Medium)、Claude Fable 5.2 (Medium)、GPT-6.2 Astra (Xhigh) 三方会审定稿（[docs/RFC_APPROVAL_POLICY.md](docs/RFC_APPROVAL_POLICY.md)）正式换代写入 [.baton/00_RFC.md](.baton/00_RFC.md)，修正文内 `liveEvents.ts` 链接路径，更新 [AGENTS.md](AGENTS.md) 索引，提交至本地 `main`、对齐本地 `dev` 基线、刷新 `.bootstrap-runner`，并通过 VibeBaton MCP `baton_start` 启动自举施工。
 - **立项前自检与基线保护**：`.baton/00_RFC.md` 经新版 `check_rfc_readiness` 核验评分 `100/100`、`safe_for_overnight: true`、零警告、提取 4 条可执行验收命令，全链路相对链接与 `tests.test_rfc_checker`（33 项）通过；核实 `8e42b1a` 与原 `dev`（`f8e5e39`）目录树零差异后，打回退标签 `pre-rfc-p10-20261204`（指向 `0511f4d`）与 `pre-rfc-p10-dev-20261204`（指向 `f8e5e39`），提交至本地 `main` 并将本地 `dev` 对齐至新 `main` 提交；四个受保护本地路径（`.baton/baton.toml`、`.baton/guided/`、`HANDOFF_PHASE2.md`、`docs/budget_lineup_plan.md`）保持原状，未推送远端。
+
+<a id="20261204-222125-p10-m1-task-amendment"></a>
+### [20261204-222125-p10-m1-task-amendment] Phase 10 M1 任务范围修订恢复人工决策
+
+- 2026-12-04 22:21 PST，在 `baton/26e68a/ms-m1-r1` 修复里程碑审校的阻塞项。修复前，两条新增用例分别用 `smart_guard` 的非叶子任务和 `final_gate_only` 的叶子任务复现了同一问题。机械门禁通过后，策略复审将 `PLAN_AMENDMENT` 改成 `PASS`，运行进入了 `READY_FOR_FINAL_GATE`。
+- `src/vibebaton/engine.py` 恢复任务的单次审校路径。所有策略下，任务级 `PLAN_AMENDMENT` 都会保存原始评审，记录 `plan_amendment_requested`，并由现有调度逻辑将运行置为 `WAITING_HUMAN`。`tests/test_approval_policy_web.py` 核对退出码为 0 的门禁回执、修订原因、里程碑分支提交和依赖任务状态。常规 `PASS` 用例继续验证热重载期间的运行快照隔离及最终合并审批。
+- 三条里程碑门禁均通过。Python 审批策略、Web、CLI、MCP 与谱系套件 35 项，Web 服务、引擎谱系和标准库兼容套件 108 项，`npm.cmd --prefix web test -- src/policy/approvalPolicy.test.ts` 6 项。既有任务修订通知回归另有 1 项通过。用例运行于隔离 Git 仓库，执行真实机械门禁并使用模拟模型。
+- M2 将按 RFC 一并交付叶子校验、策略事件归因、挂账和里程碑第 0 轮补齐。里程碑级 `final_gate_only` 修复循环为过渡实现，轮数保存在内存中，守护进程重启后重置。已自测，待验收。修复差异位于当前工作树，基线为 `a285eab`。

@@ -642,7 +642,9 @@ class TestRoleConfigApi(WebServerTestCase):
         status, headers, body = self.get("/api/config/roles")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Access-Control-Allow-Origin"], self.DEV_ORIGIN)
-        self.assertEqual(set(body), {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits"})
+        self.assertEqual(
+            set(body), {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits", "policies"},
+        )
         self.assertEqual(body["config_path"], str(self.config_path))
         self.assertEqual(set(body["providers"]["codex_sub"]), {"max_concurrency", "command"})
         self.assertEqual(set(body["roles"]["bulk_worker"]), {"provider", "model", "fallback"})
@@ -1210,7 +1212,10 @@ class TestRunApi(WebServerTestCase):
         self.assertEqual(rfc_path.parent, self.repo / ".baton" / "ui_rfcs")
         self.assertRegex(rfc_path.name, r"^\d{8}-\d{6}-[0-9a-f]{4}\.md$")
         self.assertEqual(rfc_path.read_text(encoding="utf-8"), self.RFC_MARKDOWN)
-        self.assertEqual([row["kind"] for row in snapshot["events"]], ["run_created", "daemon_spawned"])
+        self.assertEqual(
+            [row["kind"] for row in snapshot["events"]],
+            ["run_created", "approval_policy_updated", "guided_launch_selection", "daemon_spawned"],
+        )
         self.assertEqual(snapshot["events"][-1]["message"], "Detached daemon started (pid=4242)")
         self.assertEqual(self.get("/api/runs/latest")[2], snapshot)
 
@@ -1475,7 +1480,7 @@ class TestRunApi(WebServerTestCase):
         with urlopen(self.base + "/api/runs/stream", timeout=5) as stream:
             event, initial = self._read_sse_frame(stream)
             self.assertEqual(event, b"snapshot")
-            self.assertEqual(len(initial["events"]), 102)
+            self.assertEqual(len(initial["events"]), 104)
 
             store.update_run_status(run_id, RunStatus.RUNNING)
             event, status_change = self._read_sse_frame(stream)

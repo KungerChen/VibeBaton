@@ -21,6 +21,7 @@ from typing import Any, Iterator, TypedDict
 
 from . import cli_runner, pricing
 from .allocation import compute_step_up_target, parse_model_spec, resolve_task_allocation
+from .approval_policy import ApprovalPolicy, derive_preset, normalize_gates, resolve_launch_policy
 from .cli_runner import CLIResult, invoke_provider
 from .config import (
     BatonConfig,
@@ -249,6 +250,16 @@ class OrchestrationEngine:
     def cfg(self) -> BatonConfig:
         return self.config_loader.current
 
+    def effective_approval_policy(self, run_id: str) -> ApprovalPolicy:
+        """Read the run policy, taking a project baseline on the first legacy read."""
+        policy = self.store.effective_approval_policy(run_id)
+        if policy is not None:
+            return policy
+        gates = normalize_gates(self.cfg.policies.require_human_approval_at)
+        return self.store.initialize_approval_policy(
+            run_id, ApprovalPolicy(gates, derive_preset(gates), 1, "run_baseline", "project_default"),
+        )
+
     @staticmethod
     def run_branch(run_id: str) -> str:
         """Return the dedicated branch containing a lineage run's result."""
@@ -258,6 +269,8 @@ class OrchestrationEngine:
         self, rfc_path: Path, *, parent_run_id: str | None = None,
         mode: str = "overnight", plan_path: Path | None = None,
         model_overrides: dict[str, str] | None = None, run_id: str | None = None,
+        approval_policy: ApprovalPolicy | None = None,
+        guided_launch_selection: dict[str, Any] | None = None,
     ) -> str:
         """Create a lineage run with an immutable RFC and an exact starting ref.
 
@@ -272,7 +285,11 @@ class OrchestrationEngine:
             source = self.repo_path / source
         snapshot = run_directory(self.repo_path, rid) / "00_RFC.md"
         branch = self.run_branch(rid)
-        configured_base = self.cfg.daemon.base_branch
+        config = self.cfg
+        configured_base = config.daemon.base_branch
+        if parent_run_id is not None and approval_policy is None:
+            # The store prefers the parent's baseline within the launch transaction.
+            approval_policy = resolve_launch_policy(mode, None, config.policies.require_human_approval_at)
         made_snapshot = False
         branch_target: str | None = None
 
@@ -293,6 +310,7 @@ class OrchestrationEngine:
             return self.store.create_lineage_run(
                 self.repo_path, rid, parent_run_id=parent_run_id, mode=mode, plan_path=plan_path,
                 model_overrides=model_overrides, prepare=prepare, base_ref=configured_base,
+                approval_policy=approval_policy, guided_launch_selection=guided_launch_selection,
             )
         except BaseException:
             if branch_target is not None:
@@ -323,6 +341,8 @@ class OrchestrationEngine:
             raise ActiveRunError(f"Run {run_id} is stopping for replan")
         if run["status"] != RunStatus.READY_FOR_FINAL_GATE:
             raise ValueError(f"Run {run_id} is {run['status']}, not READY_FOR_FINAL_GATE")
+        if "final_merge" not in self.effective_approval_policy(run_id).gates:
+            raise ValueError("Run approval policy must include final_merge")
         return run
 
     async def stop_run_for_replan(self, run_id: str, *, timeout_sec: float = 30.0) -> ReplanFailureContext:
@@ -1193,6 +1213,8 @@ class OrchestrationEngine:
                 # Stage 3: Ready for L0 Final Gate
                 if await self._stop_if_paused(self.store.get_run(run_id)):
                     return RunStatus.PAUSED
+                if "final_merge" not in self.effective_approval_policy(run_id).gates:
+                    raise ValueError("Run approval policy must include final_merge")
                 has_gate_receipts = any(
                     event.get("kind") == "gate_receipt" for event in self.store.get_events(run_id, limit=-1)
                 )
@@ -2209,7 +2231,11 @@ class OrchestrationEngine:
                     )
                     return True
 
-                if verdict.verdict == VerdictKind.PLAN_AMENDMENT:
+                amendment_requested = verdict.verdict == VerdictKind.PLAN_AMENDMENT
+                if amendment_requested and (
+                    "milestone_amendment" in self.effective_approval_policy(run_id).gates
+                    or fix_round >= max_milestone_fixes
+                ):
                     self.store.update_milestone(run_id, milestone.id, TaskStatus.WAITING_HUMAN, review_json=verdict.to_dict())
                     human_prompt = f"Milestone {milestone.id} reviewer requested PLAN_AMENDMENT: {verdict.summary}"
                     await self._request_human_decision(run_id, milestone.id, human_prompt)
@@ -2226,6 +2252,11 @@ class OrchestrationEngine:
                 )
                 if fix_round < max_milestone_fixes:
                     pending_fix_feedback = json.dumps(verdict.to_dict(), indent=2, ensure_ascii=False)
+                    if amendment_requested:
+                        pending_fix_feedback = (
+                            "Resolve blockers within the existing RFC. Preserve its requirements and approval scope.\n\n"
+                            f"## Master RFC\n{rfc_text}\n\n{pending_fix_feedback}"
+                        )
                     continue
                 return False
             except GitError as exc:
