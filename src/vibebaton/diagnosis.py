@@ -265,7 +265,7 @@ def failure_signals(facts: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _failed_models(facts: Mapping[str, Any]) -> set[str]:
+def failed_models(facts: Mapping[str, Any]) -> set[str]:
     return {
         call["model"] for task in facts["failed_tasks"] for call in task["executions"]
         if "_exec_" in call["artifact_key"]
@@ -653,7 +653,7 @@ def start_failure_diagnosis(
     facts = failure_facts(store, run_id)
     if target is None:
         target = pick_diagnosis_target(
-            cfg, repo, _failed_models(facts), provider_ready=provider_ready, credentials_path=credentials_path,
+            cfg, repo, failed_models(facts), provider_ready=provider_ready, credentials_path=credentials_path,
         )
         if target is None:
             _log_skipped(store, run_id, "no_read_only_target", trigger, epoch)

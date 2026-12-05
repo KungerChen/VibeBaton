@@ -33,7 +33,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import (
     __version__, brainstorm, case_export, cli_registry, credentials, evidence, guided_session, model_catalog,
-    panel_ranking, presets, pricing, rfc_format, translation,
+    panel_ranking, presets, pricing, rfc_format, translation, web_diagnosis,
 )
 from .brainstorm import RFC_RELATIVE_PATH, auto_select_l0_model, brainstorm_turn, confirm_blueprint
 from .config import (
@@ -146,6 +146,8 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("PUT", re.compile(r"/api/config/roles/([^/]+)"), "_put_config_role"),
     ("PUT", re.compile(r"/api/config/budget"), "_put_config_budget"),
     ("PUT", re.compile(r"/api/config/limits"), "_put_config_limits"),
+    ("GET", re.compile(r"/api/config/diagnosis"), "_get_config_diagnosis"),
+    ("PUT", re.compile(r"/api/config/diagnosis"), "_put_config_diagnosis"),
     ("GET", re.compile(r"/api/pricing"), "_get_pricing"),
     ("POST", re.compile(r"/api/pricing/sync"), "_post_pricing_sync"),
     ("PUT", re.compile(r"/api/pricing/custom"), "_put_pricing_custom"),
@@ -198,6 +200,9 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/runs/([^/]+)/panel-trace"), "_get_run_panel_trace"),
     ("GET", re.compile(r"/api/runs/([^/]+)/evidence"), "_get_run_evidence"),
     ("GET", re.compile(r"/api/runs/([^/]+)/rfc"), "_get_run_rfc"),
+    ("GET", re.compile(r"/api/runs/([^/]+)/diagnosis"), "_get_run_diagnosis"),
+    ("POST", re.compile(r"/api/runs/([^/]+)/diagnosis"), "_post_run_diagnosis"),
+    ("POST", re.compile(r"/api/runs/([^/]+)/diagnosis/chat"), "_post_run_diagnosis_chat"),
     ("GET", re.compile(r"/api/runs/([^/]+)"), "_get_run"),
     ("POST", re.compile(r"/api/runs/start"), "_post_run_start"),
     ("POST", re.compile(r"/api/runs/([^/]+)/control"), "_post_run_control"),
@@ -2190,6 +2195,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             {"limits": asdict(config.limits), "config_path": str(loader.path)},
         )
 
+    def _get_config_diagnosis(self) -> None:
+        self._send_json(*web_diagnosis.get_diagnosis_config(self.server))
+
+    def _put_config_diagnosis(self) -> None:
+        self._send_json(*web_diagnosis.put_diagnosis_config(self.server, self._read_json_body()))
+
     def _get_pricing(self) -> None:
         with self.server.config_lock:
             settings = self.server.loader.current.pricing
@@ -3131,6 +3142,15 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return
         run_dir = Path(run["repo_path"]) / ".baton" / "runs" / run_id
         self._send_json(200, {"run_id": run_id, "rfc": evidence.read_rfc_snapshot(run, run_dir)})
+
+    def _get_run_diagnosis(self, run_id: str) -> None:
+        self._send_json(*web_diagnosis.get_run_diagnosis(self.server, run_id, self.path))
+
+    def _post_run_diagnosis(self, run_id: str) -> None:
+        self._send_json(*web_diagnosis.post_run_diagnosis(self.server, run_id, self._read_json_body()))
+
+    def _post_run_diagnosis_chat(self, run_id: str) -> None:
+        self._send_json(*web_diagnosis.post_diagnosis_chat(self.server, run_id, self._read_json_body()))
 
     def _get_run_evidence(self, run_id: str) -> None:
         store = self.server.store
