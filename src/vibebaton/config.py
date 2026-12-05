@@ -192,6 +192,14 @@ class LimitSettings:
 
 
 @dataclass
+class DiagnosisSettings:
+    """Optional [diagnosis] section: read-only diagnosis of failed runs."""
+
+    auto_on_failure: bool = True
+    auto_apply: bool = False
+
+
+@dataclass
 class BatonConfig:
     daemon: DaemonSettings
     policies: PolicySettings
@@ -202,6 +210,7 @@ class BatonConfig:
     pricing: PricingSettings = field(default_factory=PricingSettings)
     panel: PanelSettings = field(default_factory=PanelSettings)
     limits: LimitSettings = field(default_factory=LimitSettings)
+    diagnosis: DiagnosisSettings = field(default_factory=DiagnosisSettings)
 
     def resolve_role_name(self, preferred: str, *fallbacks: str) -> str:
         """Return the first configured role in preference order."""
@@ -432,8 +441,25 @@ def _parse_limits(raw: object) -> LimitSettings:
     )
 
 
+def _parse_diagnosis(raw: object) -> DiagnosisSettings:
+    if raw is None:
+        return DiagnosisSettings()
+    if not isinstance(raw, Mapping):
+        raise ValueError("Invalid diagnosis. Expected a table.")
+    for key, value in raw.items():
+        if key not in ("auto_on_failure", "auto_apply"):
+            raise ValueError(
+                f"Invalid diagnosis.{key}: unknown key. Expected auto_on_failure or auto_apply."
+            )
+        if type(value) is not bool:
+            raise ValueError(f"Invalid diagnosis.{key} {value!r}. Expected true or false.")
+    return DiagnosisSettings(**raw)
+
+
 def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> BatonConfig:
-    for section in ("daemon", "policies", "providers", "roles", "pricing", "notifications", "panel", "limits"):
+    for section in (
+        "daemon", "policies", "providers", "roles", "pricing", "notifications", "panel", "limits", "diagnosis",
+    ):
         if section in raw and not isinstance(raw[section], dict):
             raise ValueError(f"Invalid {section}. Expected a table.")
 
@@ -573,6 +599,7 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
         pricing=pricing,
         panel=_parse_panel(raw.get("panel"), providers),
         limits=_parse_limits(raw.get("limits")),
+        diagnosis=_parse_diagnosis(raw.get("diagnosis")),
     )
 
 

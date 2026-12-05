@@ -109,9 +109,9 @@ def _reserve_worktree_path(tree: IsolatedTree) -> None:
 
 
 def prepare_isolated_worktree(
-    repo_path: Path | str, run_id: str, member_id: str, round_name: str,
+    repo_path: Path | str, run_id: str, member_id: str, round_name: str, *, start_point: str = "HEAD",
 ) -> IsolatedTree | IsolationError:
-    """Return a detached, read-only checkout at HEAD or a failure reason."""
+    """Return a detached, read-only checkout at ``start_point`` or a failure reason."""
     for label, value in (("run ID", run_id), ("member ID", member_id), ("round name", round_name)):
         if not is_worktree_id(value):
             return IsolationError(f"Invalid panel {label} {value!r}")
@@ -126,7 +126,7 @@ def prepare_isolated_worktree(
         candidate = IsolatedTree(repo, repo / ".baton" / "worktrees" / run_id / f"{round_name}-{member_id}")
         _reserve_worktree_path(candidate)
         tree = candidate
-        create_worktree(repo, tree.path, branch_name=None, start_point="HEAD")
+        create_worktree(repo, tree.path, branch_name=None, start_point=start_point)
         tree = replace(tree, _git_link=(tree.path / ".git").read_bytes())
         mark_tracked_read_only(tree)
     except (IsolationError, GitError, OSError, ValueError) as exc:
@@ -225,9 +225,11 @@ def reset_and_remove(tree: IsolatedTree) -> None:
 
 
 @contextmanager
-def run_isolated(repo_path: Path | str, run_id: str, member_id: str, round_name: str) -> Iterator[Path]:
+def run_isolated(
+    repo_path: Path | str, run_id: str, member_id: str, round_name: str, *, start_point: str = "HEAD",
+) -> Iterator[Path]:
     """Yield the protected checkout path and clean it up on context exit."""
-    tree = prepare_isolated_worktree(repo_path, run_id, member_id, round_name)
+    tree = prepare_isolated_worktree(repo_path, run_id, member_id, round_name, start_point=start_point)
     if isinstance(tree, IsolationError):
         raise tree
     try:
