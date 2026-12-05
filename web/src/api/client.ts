@@ -33,6 +33,15 @@ import type {
   SimulationResult,
   WorkflowGraph,
 } from '../types/graph';
+import type {
+  DiagnosisChatRequest,
+  DiagnosisChatResult,
+  RetryRunRequest,
+  RetryRunResult,
+  RunDiagnosisResponse,
+  StartRunDiagnosisRequest,
+  StartRunDiagnosisResult,
+} from './diagnosis';
 import { checkRfcReadiness } from './offlineRfc';
 
 export type ApiMode = 'local' | 'demo';
@@ -1505,14 +1514,21 @@ export class BatonApiClient {
     return this.requestJson(`/api/runs/${encodeURIComponent(id)}/control`, { method: 'POST', body: { action } });
   }
 
-  /** Reopen a FAILED run from its failed tasks and milestones. */
-  retryRun(id: string): Promise<{
-    run_id: string;
-    status: string;
-    retried_tasks: string[];
-    daemon_pid?: number;
-  }> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(id)}/retry`, { method: 'POST', body: {} });
+  /** Reopen a FAILED run from its failed tasks and milestones; the optional fields carry a confirmed diagnosis action. */
+  retryRun(id: string, body?: RetryRunRequest): Promise<RetryRunResult> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(id)}/retry`, { method: 'POST', body: body ?? {} });
+  }
+
+  getRunDiagnosis(runId: string): Promise<RunDiagnosisResponse> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/diagnosis`);
+  }
+
+  startRunDiagnosis(runId: string, body: StartRunDiagnosisRequest): Promise<StartRunDiagnosisResult> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/diagnosis`, { method: 'POST', body });
+  }
+
+  sendDiagnosisChat(runId: string, body: DiagnosisChatRequest): Promise<DiagnosisChatResult> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/diagnosis/chat`, { method: 'POST', body });
   }
 
   resolveRun(id: string, decision: RunDecision, note?: string): Promise<{
