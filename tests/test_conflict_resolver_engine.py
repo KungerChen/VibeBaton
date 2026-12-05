@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from vibebaton.approval_policy import APPROVAL_PRESETS
 from vibebaton.cli_runner import CLIResult
 from vibebaton.config import HotReloadConfig, ProviderConfig
 from vibebaton.db import StateStore
@@ -79,6 +80,7 @@ class TestConflictResolverEngine(unittest.TestCase):
 
     async def execute_pipeline(
         self, *, auto_resolve: bool = True, leave_markers: bool = False, reject_merged: bool = False,
+        approval_preset: str = "smart_guard",
     ) -> RunStatus:
         command = f'"{sys.executable}" verify.py'
         task_command = f"{command} --single-edit" if reject_merged else command
@@ -100,8 +102,12 @@ class TestConflictResolverEngine(unittest.TestCase):
         cfg_path.write_text(json.dumps({
             "daemon": {"base_branch": "main", "dev_branch": "dev", "prevent_sleep_windows": False,
                        "worktree_root": str(self.worktrees)},
+            "policies": {
+                "auto_resolve_merge_conflicts": auto_resolve,
+                "max_conflict_resolve_attempts": 2,
+                "require_human_approval_at": APPROVAL_PRESETS[approval_preset],
+            },
             "notifications": {"enabled": False}, "pricing": {"auto_sync": False},
-            "policies": {"auto_resolve_merge_conflicts": auto_resolve, "max_conflict_resolve_attempts": 2},
             "providers": {"test": {"max_concurrency": 2}},
             "roles": {
                 role: {"provider": "test", "model": role}
@@ -224,13 +230,33 @@ class TestConflictResolverEngine(unittest.TestCase):
         }))
         self.assert_conflict_stopped_before_commit()
 
-    def test_disabled_policy_uses_legacy_git_error(self) -> None:
-        status = asyncio.run(self.execute_pipeline(auto_resolve=False))
+    def test_disabled_auto_resolution_opens_typed_conflict_with_final_gate_only(self) -> None:
+        status = asyncio.run(self.execute_pipeline(auto_resolve=False, approval_preset="final_gate_only"))
 
-        self.assertEqual(status, RunStatus.FAILED)
+        self.assertEqual(status, RunStatus.WAITING_HUMAN)
+        run = self.store.get_run(self.run_id)
+        self.assertEqual(run["status"], RunStatus.WAITING_HUMAN)
+        self.assertEqual(self.store.effective_approval_policy(self.run_id).gates, ("final_merge",))
+        tasks = self.store.get_tasks(self.run_id)
+        waiting_task, = [task for task in tasks if task["status"] == TaskStatus.WAITING_HUMAN]
+        passed_task, = [task for task in tasks if task["status"] == TaskStatus.PASSED]
+
+        decision, = self.store.list_open_decisions(self.run_id)
+        self.assertEqual(decision["decision_kind"], "merge_conflict")
+        self.assertEqual(decision["milestone_id"], "M1")
+        self.assertEqual(decision["task_id"], waiting_task["id"])
+        self.assertEqual(
+            self.git("show", f"{decision['candidate_sha']}:features.txt"), self.task_edits[waiting_task["id"]],
+        )
+
+        events = self.store.get_events(self.run_id)
+        waiting_event, = [event for event in events if event["kind"] == "waiting_human_decision"]
+        self.assertTrue(decision["decision_id"])
+        self.assertEqual(json.loads(waiting_event["payload_json"]), decision)
+        self.assertIn("features.txt", waiting_event["message"])
         self.assertEqual(self.resolver_calls, [])
         self.assertEqual(self.merge_gate_calls, [])
+        self.assertEqual(self.merge_receipts(), [])
         self.assertEqual(self.conflict_events(), [])
-        [error] = [event for event in self.store.get_events(self.run_id) if event["kind"] == "git_error"]
-        self.assertIn("Merge conflict merging", error["message"])
+        self.assertEqual(self.git("show", f"{self.milestone_branch}:features.txt"), self.task_edits[passed_task["id"]])
         self.assert_conflict_stopped_before_commit()

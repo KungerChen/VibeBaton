@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .approval_policy import resolve_launch_policy
 from .cli_runner import check_provider_binary
 from .config import HotReloadConfig, find_config_path
 from .db import ActiveRunError, StateStore
@@ -120,6 +121,15 @@ class VibeBatonMCPServer:
                     "model_overrides": {
                         "type": "object",
                         "description": "Optional per-role model overrides, e.g. {'bulk_worker': 'deepseek-flash-v5'}.",
+                    },
+                    "approval_preset": {
+                        "type": ["string", "array"],
+                        "items": {"type": "string"},
+                        "description": (
+                            "Optional approval policy: an enabled preset name "
+                            "(step_by_step, smart_guard, final_gate_only) or an explicit list of "
+                            "gate strings. Defaults to the project policy."
+                        ),
                     },
                 },
                 "required": ["repo_path", "rfc_path"],
@@ -383,12 +393,24 @@ class VibeBatonMCPServer:
             else:
                 model_overrides = dict(raw_overrides)
 
+            # Resolve even when omitted so the run baseline is snapshotted before dispatch.
+            raw_preset = args.get("approval_preset")
+            if "approval_preset" in args and not isinstance(raw_preset, (str, list)):
+                raise ValueError("Invalid approval_preset (must be a preset name or a list of gate strings)")
+            try:
+                approval_policy = resolve_launch_policy(
+                    mode, raw_preset, cfg.policies.require_human_approval_at,
+                )
+            except ValueError as exc:
+                raise ValueError(f"Invalid approval_preset ({exc})") from exc
+
             run_id = store.create_run(
                 repo_path=repo,
                 rfc_path=rfc,
                 plan_path=plan,
                 mode=mode,
                 model_overrides=model_overrides,
+                approval_policy=approval_policy,
             )
             with store.daemon_launch(run_id, RunStatus.FAILED):
                 pid = _spawn_detached_daemon(repo, cfg_path, run_id)

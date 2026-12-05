@@ -30,9 +30,11 @@ class EngineHarness(unittest.IsolatedAsyncioTestCase):
         self.git = self.enterContext(patch.multiple(
             "vibebaton.engine", ensure_git_ready=DEFAULT, ensure_branch=DEFAULT,
             create_worktree=DEFAULT, remove_worktree=DEFAULT,
-            commit_worktree_changes=DEFAULT, merge_branch_into=DEFAULT,
+            commit_worktree_changes=DEFAULT, merge_branch_into=DEFAULT, resolve_ref_sha=DEFAULT,
         ))
         self.git["ensure_git_ready"].return_value = "main"
+        # A passing milestone records its branch commit; the harness has no real repository.
+        self.git["resolve_ref_sha"].return_value = "0" * 40
         self.enterContext(patch(
             "vibebaton.engine.check_path_whitelist", return_value=WhitelistCheckResult(True, [], []),
         ))

@@ -2576,3 +2576,74 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **验证**：已验证。`npx vitest run` 117 个文件 1594 条全过，`npm run build` 通过；在本机 7860 的 Studio 打开 `run-20261204-181955-26e68a` 终审页，两处共 44 条摘要按块级 Markdown 渲染，标题、列表符号、加粗里的代码、本地链接文字均截图确认。
 - **附带分析（未改）**：战报摘要下方两条提示——“55 次调用中 54 次上报了用量”缺的是 `M2-T02` 的 `critical_executor` 那次 2400 秒超时被杀的调用（事件 2206），没有用量回执，总花费不含它；“需要原蓝图和第 2 步修订入口才能提出修改”是因为当前引导会话为空（`latest_rfc_draft` 为空、未关联该运行），该运行不是从这个会话的蓝图发车的。
 - **提交**：`20a497e`。
+
+<a id="20261204-222125-p10-m1-task-amendment"></a>
+### [20261204-222125-p10-m1-task-amendment] Phase 10 M1 任务范围修订恢复人工决策
+
+- 2026-12-04 22:21 PST，在 `baton/26e68a/ms-m1-r1` 修复里程碑审校的阻塞项。修复前，两条新增用例分别用 `smart_guard` 的非叶子任务和 `final_gate_only` 的叶子任务复现了同一问题。机械门禁通过后，策略复审将 `PLAN_AMENDMENT` 改成 `PASS`，运行进入了 `READY_FOR_FINAL_GATE`。
+- `src/vibebaton/engine.py` 恢复任务的单次审校路径。所有策略下，任务级 `PLAN_AMENDMENT` 都会保存原始评审，记录 `plan_amendment_requested`，并由现有调度逻辑将运行置为 `WAITING_HUMAN`。`tests/test_approval_policy_web.py` 核对退出码为 0 的门禁回执、修订原因、里程碑分支提交和依赖任务状态。常规 `PASS` 用例继续验证热重载期间的运行快照隔离及最终合并审批。
+- 三条里程碑门禁均通过。Python 审批策略、Web、CLI、MCP 与谱系套件 35 项，Web 服务、引擎谱系和标准库兼容套件 108 项，`npm.cmd --prefix web test -- src/policy/approvalPolicy.test.ts` 6 项。既有任务修订通知回归另有 1 项通过。用例运行于隔离 Git 仓库，执行真实机械门禁并使用模拟模型。
+- M2 将按 RFC 一并交付叶子校验、策略事件归因、挂账和里程碑第 0 轮补齐。里程碑级 `final_gate_only` 修复循环为过渡实现，轮数保存在内存中，守护进程重启后重置。已自测，待验收。修复差异位于当前工作树，基线为 `a285eab`。
+
+<a id="20261205-005934-p10-m2-deferral-gate"></a>
+### [20261205-005934-p10-m2-deferral-gate] Phase 10 M2 叶子任务策略复审门禁修复
+
+- 2026-12-05 00:59 PST，在 `baton/26e68a/ms-m2-r1` 复现 Web 门禁失败。M1 用例对已通过机械门禁的 `final_gate_only` 叶子任务断言一次评审。M2 RFC 要求初审返回 `PLAN_AMENDMENT` 后追加一次带策略事件 ID 的白名单内复审。
+- `tests/test_approval_policy_web.py` 核对复审返回无挂账证据的 `PASS` 时，运行进入 `WAITING_HUMAN`，里程碑分支仍指向起始提交。新增从 Web 发车到成功销账的用例，使用真实 Git 和 Python 门禁，验证任务提交范围、策略归因、共享适配器的第 0 轮补齐与最终合并审批。非叶子任务用例继续校验只评审一次，下游保持待派发。
+- 修复前原用例实测评审调用两次并失败。修复后三个定向用例通过，审批策略门禁 33 项通过（241.665 秒），Web 与引擎门禁 34 项通过（163.908 秒）。验证使用当前工作树的 `src`。
+- 首轮全量门禁运行 1,607 项（1,398.805 秒），退出码为 1，5 项失败、1 项错误、11 项跳过。定向复现了其中三个审批契约问题。示例配置仍含 `rfc_signoff`，导致新项目的 `export-case` 失败输出夹带弃用告警。Guided 选型事件和角色配置响应的测试也沿用了新增策略字段之前的结构。
+- `baton.example.toml` 改用新项目默认 `smart_guard` 的规范门禁数组。新增 `baton init` 回归验证生成的配置可无弃用告警加载。Guided 用例同时验证 `lean_flow`、阵容 `preset`、策略快照及幂等重发。角色配置用例核对策略字段和限额默认值共存。三处原失败用例与新增初始化用例均已通过。
+- 最终差异的审批契约扩展套件运行 100 项（41.103 秒），99 项通过、1 项按既有条件跳过。审批策略门禁复跑 33 项通过（239.769 秒），Web 与引擎门禁复跑 34 项通过（162.933 秒）。
+- 最终 `python -m unittest discover -s tests` 运行 1,608 项（1,382.639 秒），1,593 项通过、11 项跳过、2 项失败、2 项错误，退出码为 1。首轮全量的三处审批契约失败均已消除。
+- CLI 超时、门禁取消和孙进程管道清理三项异常在当前树及 M1 基线 `6c7c9c7` 的独立快照复现。受控探针的 `taskkill /T /F` 返回 `Access denied` 且测试子进程保持运行。[CLI 超时](tests/test_cli_usage_billing.py) · [门禁取消](tests/test_gates.py) · [进程管道清理](tests/test_wave1_cli_sandbox.py)
+- 跨来源工作区切换用例出现一次客户端 `WinError 10053`，同次服务端记录 `403`。首轮全量、跨来源守卫套件 6 项和故障用例连续 20 次复跑均通过。守卫实现和用例与工作树基线相同。[跨来源守卫回归](tests/test_guided_api.py)
+- 原始回执位于 `%TEMP%/vibebaton-m2-r1-20261205-005934/`。`gate-1-final.log`、`gate-2-final.log` 和 `gate-3-final.log` 对应三条里程碑门禁，`baseline-process-lifecycle.log`、`taskkill-probe.log` 和 `origin-guard-repeat.log` 对应异常定位。已自测，待验收。全量门禁待可终止测试子进程树的宿主复验。回退参考为工作树基线 `e47d0e9`。
+
+<a id="20261205-023315-p10-m2-milestone-gate-required"></a>
+### [20261205-023315-p10-m2-milestone-gate-required] Phase 10 M2 挂账收口要求里程碑门禁
+
+- 2026-12-05 02:33 PST，在 `baton/26e68a/ms-m2-r2` 修复 M2 审校阻塞项。修复前，新增的三条回归复现了四个输入均以 `FAILED` 结束，包括空门禁、纯空白命令、恢复时已有挂账但缺少门禁，以及门禁未产出结果。
+- `src/vibebaton/engine.py` 在策略复审前检查任务所属里程碑是否配置了至少一条非空白门禁命令。缺少门禁时，任务在合入前进入 `WAITING_HUMAN`，请求 `task_scope_amendment`。已有挂账的里程碑在缺少门禁时于第 0 轮派发前请求 `milestone_amendment`，门禁未产出结果时也走同一人工决策。等待期间保留挂账和里程碑分支。
+- DeskPilot 回归核对了真实任务门禁回执、人工决策类型、派发次数及挂账事件。恢复用例补回工作簿门禁并批准修订后，在同一运行核验销账并到达 `READY_FOR_FINAL_GATE`。三条定向回归通过（28.566 秒）。
+- M2 现有行为补记。机械门禁失败触发任务升级后，专家修复的候选仍经任务审校。第 0 轮执行中断后，恢复时补记 `interrupted`，转入门禁与审校，再按结果决定是否使用常规修复轮次。
+- 第一条里程碑门禁 36 项通过（274.877 秒）。第二条首跑暴露了通知用例的夹具缺少里程碑门禁。`tests/test_engine_notifications.py` 补上实际 JSON 校验，保留原有的策略复审和人工批准提示词断言。第二条复跑 34 项通过（164.183 秒）。
+- 最终 `python -m unittest discover -s tests` 运行 1,611 项（1,422.870 秒），1,597 项通过、11 项跳过、2 项失败、1 项错误，退出码为 1。异常用例与上轮 M1 基线 `6c7c9c7` 的独立复跑一致，包括 [CLI 超时](tests/test_cli_usage_billing.py)、[门禁取消](tests/test_gates.py) 和 [孙进程管道清理](tests/test_wave1_cli_sandbox.py)。本轮独立复跑重现了这三项异常，相关进程实现和测试文件与该基线一致。
+- 本轮用短时测试子进程核对 `taskkill /T /F`，当前 Windows 执行环境返回 `Access denied`，子进程仍在运行。回执位于 `%TEMP%/vibebaton-m2-r2-20261205-023315/`，其中 `gate-1.log`、`gate-2-final.log` 和 `gate-3-final.log` 对应最终三条门禁，`regression.log`、`process-lifecycle.log` 和 `taskkill-probe.log` 对应定向回归、异常复现与权限探针。
+- 已自测，待用户验收。专项验证使用隔离 Git 仓库、真实机械门禁和模拟模型。全量门禁需要在可终止测试子进程树的 Windows 环境复验。回退参考为工作树基线 `30455bd`。
+
+<a id="20261205-044656-p10-m3-typed-conflict-gate"></a>
+### [20261205-044656-p10-m3-typed-conflict-gate] Phase 10 M3 真实冲突与限额快照回归
+
+- 2026-12-05 04:46 PST，在 `baton/26e68a/ms-m3-r1` 复现第二条 M3 门禁失败。旧测试期望关闭自动解冲突后运行返回 `FAILED`。现行 RFC M3 要求真实冲突进入 `WAITING_HUMAN`，持久化 `merge_conflict` 决策，本轮按该契约补齐回归。
+- `tests/test_conflict_resolver_engine.py` 在 `final_gate_only` 下制造实际的并行任务冲突，核对等待任务、决策 ID、候选提交和等待事件一致，并验证已合入任务的成果保留、冲突候选未推进分支、合并工作树已清理。夹具关闭桌面通知，避免自动化测试启动真实通知进程。
+- 冲突引擎模块 4 项通过（36.203 秒）。第一条里程碑门禁 30 项通过（74.422 秒），第二条 101 项通过（67.843 秒）。两个门禁均退出码 0，回执中 `ResourceWarning` 为 0。
+- 全量门禁触发限额快照的四个旧断言失败，`tests.test_limits_api` 独立复现。`tests/test_limits_api.py` 精确验证含 `approval_policy` 与 `open_decisions` 的八字段响应，覆盖指定运行和最新运行两个查询入口。断言同时核对限额遥测，以及暂停期间出现决策后运行仍处于 `PAUSED`。限额 API 模块复跑 6 项通过（0.988 秒）。
+- 当前 Windows 环境的短时子进程探针得到 `taskkill /T /F` 退出码 1 和 `Access denied`，子进程仍运行。独立复跑 M2 已记录的三个进程生命周期用例，重现 CLI 超时和门禁取消后子进程仍写入 `finished`，以及孙进程占用临时目录导致 `WinError 32`。相关实现与测试文件同 M2 基线 `64497ba`。
+- 全量 `python -m unittest discover -s tests` 首跑 1,641 项（1,579.996 秒），11 项跳过，6 个失败断言、1 个错误，退出码为 1。四个失败断言来自修订前的限额快照子用例，修订后按模块和发现模式复跑均通过。其余两个失败和一个错误与上述进程生命周期复现一致。全量通过仍需在可终止测试子进程树的宿主复验。
+- 两组回归最终合跑 10 项通过（37.307 秒）。已自测，待用户验收。回执目录为 `%TEMP%/vibebaton-p10-m3-r1-20261205-044656/`。`gate-1.log`、`gate-2.log`、`gate-3.log` 对应三条门禁，`limits-api-before.log`、`limits-api-final.log`、`limits-api-discovery.log` 记录快照复现和复跑，`regressions-final.log` 记录最终合跑。`taskkill-probe.log`、`process-lifecycle.log` 记录进程权限证据。工作树基线 `478042a`，回退参考为本轮差异。
+
+<a id="20261205-081420-p10-m4-t07"></a>
+### [20261205-081420-p10-m4-t07] Phase 10 审批策略接线与销账回执
+
+- 2026-12-05 08:14 PST，在 `baton/26e68a/m4-t07` 从 `9930614` 接续 M4。工作台通过现有发车意图保存单次策略覆盖，用带版本和幂等键的接口按决策 ID 放行，收到响应后刷新所查看的运行。晨报按离开游标统计，验收页按运行完整事件统计。挂账通过运行范围查询读取，销账链接打开其实际里程碑门禁回执。
+- 英文浅色桌面首轮通过项目默认、发车确认、切档及同类自动放行。工作簿任务和里程碑门禁均退出 0，夹具的里程碑审校回执遗漏 `resolved_deferral_ids`，引擎按规则拒绝销账。夹具补齐逐项确认后，真实工作簿门禁与里程碑审校在隔离仓库登记销账。发车覆盖是 `step_by_step`，项目默认仍是 `final_gate_only`。切档后原有三条决策仍等待，显式应用后才消费获免的里程碑决策。勾选同类后，所选任务记为人工批准，同类任务记为策略自动放行。
+- 审计覆盖工作台、默认设置、审批选择器、发车确认、任务决策、情境抽屉、晨报和验收页。沿用 Studio 石墨配色与线性图标，以来源任务、验收条款和门禁回执为视觉重点。按 Damir Sokolovsky 的 Unslop（CC BY 4.0）逐遍核对。[Unslop 九遍规则](https://github.com/heydamir/unslop/blob/main/skills/unslop/SKILL.md)
+
+| 检查 | 结果 |
+| --- | --- |
+| 间距 | 策略选项和折叠标题使用 44px 触控高度。策略区、计数行和挂账明细沿用 4px 间距网格。 |
+| 颜色 | 策略、挂账状态和计数使用中性色。门禁通过计数保留按真实回执显示的绿色。 |
+| 图标 | M4 组件源码扫描为零表情符号。状态和来源用文字标明。 |
+| 文案 | 晨报将旧的裁决总数改为中性标签，另列人工批准和策略自动处理。审批与挂账标签双语对应，英文使用 ASCII。 |
+| 字体 | 字号和字重通过令牌契约，审批版本、计数及回执数字对齐。 |
+| 布局 | 晨报计数改为平铺，发车与任务决策的策略栏使用分隔线。发车确认、任务决策及抽屉的主操作通过单主按钮断言。 |
+| 细节 | 策略编辑保存后焦点返回切档入口。销账链接展开并聚焦对应回执，裁决与回执保留可见焦点环。 |
+| 视觉 | 策略提示、挂账及回执保留实际业务信息，状态文本和门禁输出可直接核对。 |
+| 动效 | 组件源码与新增策略样式通过循环脉冲和装饰特效检查。 |
+
+- 前端 `npm --prefix web test` 通过 118 个文件、1,668 项，含 `tokensContract.test.ts` 46 项。`npm --prefix web run typecheck` 和生产构建 `npm --prefix web run build -- --configLoader runner` 均退出 0，构建有既有分块体积提示。构建输出到临时目录供浏览器加载。
+- RFC 第 15 条使用生产构建 `index-BQkHYzWU.js`，在隔离仓库跑完 8 组中英文、深浅主题组合。`1280×860` 仅用键盘操作，`375×812` 使用 Chromium 触点操作，并在同尺寸用键盘核验焦点。页面和各操作面横向溢出均为 0，共验证 156 次可见焦点，保存 64 张 PNG。每组同时核对一条人工批准、三次策略处理、一个已销账条目和零未销账条目。晨报与验收页均从 `M1-T05` 挂账打开同一条 `M1` 门禁回执，工作簿校验退出 0。浏览器夹具使用模拟模型输出，真实运行 HTTP 接口、Git 隔离和机械门禁。[走查驱动](tests/browser/p10_walkthrough.mjs)
+- 浏览器证据位于 `%TEMP%/vibebaton-p10-m4-t07-verified/browser/`。每组的 `out/` 包含截图和 `result.json`。`matrix.json` 的 SHA-256 为 `bc5cf76932c834d641d2d82f94c51fa37eb9438bcdbeda8d5bfd066dcdc9f702`，可通过 `node tests/browser/p10_walkthrough.mjs DIST OUTPUT` 在新的输出目录重跑。
+- 全量 `python -m unittest discover -s tests` 运行 1,645 项，1,631 项通过、11 项跳过、2 项失败、1 项错误，退出码为 1（1,483.908 秒）。CLI 超时和门禁取消后，测试子进程仍写入 `finished`。孙进程持有管道的用例在清理临时目录时返回 `WinError 32`。独立子进程探针复现 `taskkill /T /F` 退出码 1、`Access denied`，子进程仍运行。三项与 M3 基线的进程权限异常一致。原始回执为 `%TEMP%/vibebaton-p10-m4-t07-python.log`。
+- `tests.test_approval_policy_report` 和 `tests.test_approval_policy_resolve_api` 独立合跑 15 项通过。`git diff --check` 通过，19 个改动路径均在任务白名单内。四个受保护路径的校验与基线一致。
+- 更新 [README 审批策略](README.md#approval-policy) 和 [AGENTS.md](AGENTS.md) 入口。前端和浏览器已自测，待用户验收。Python 全量门禁需要具备测试子进程树终止权限的宿主复验。回退参考为工作树基线 `9930614` 和本轮差异。

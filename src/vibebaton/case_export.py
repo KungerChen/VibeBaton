@@ -471,6 +471,12 @@ _TRACE_TRANSITIONS: dict[str, _TraceTransition] = {
     "run_exception": ("graph_halted", "failed"),
     **{kind: ("node_completed", "retry") for kind in _GATE_FAILURES},
 }
+_APPROVAL_POLICY_MESSAGES = {
+    "scope_deferred": "Scope deferred under the approval policy",
+    "scope_deferred_resolved": "Deferred scope verified",
+    "auto_approved": "Automatically approved by policy",
+    "approval_policy_updated": "Approval policy updated",
+}
 _REVIEW_MESSAGES = {
     "task_review_passed": "Passed review",
     "task_review_rejected": "Review revision requested",
@@ -654,8 +660,10 @@ def build_case_trace(
     def emit(
         kind: TraceKind, node_id: str, outcome: _Outcome, timestamp: float, message: str,
         edge_id: str | None = None,
-    ) -> None:
-        trace.append(GraphTraceEvent(len(trace) + 1, timestamp, kind, node_id, edge_id, outcome, message).to_dict())
+    ) -> _Row:
+        row = GraphTraceEvent(len(trace) + 1, timestamp, kind, node_id, edge_id, outcome, message).to_dict()
+        trace.append(row)
+        return row
 
     for event in _trace_history(run, events, milestones, tasks):
         event_kind = event["kind"]
@@ -682,7 +690,7 @@ def build_case_trace(
                 or reviewer_ids.get(event.get("milestone_id"))
                 or _PLANNER_ID
             )
-        message = event.get("message") or event_kind
+        message = event.get("message") or _APPROVAL_POLICY_MESSAGES.get(event_kind, event_kind)
         if event_kind.startswith("rfc_"):
             message = f"RFC: {rfc_name}" if rfc_name else "RFC referenced"
         review_label = None if ctx.include_review_summaries else _review_message(event_kind, message)
@@ -697,7 +705,10 @@ def build_case_trace(
                 if source in passed_nodes and edge_id not in traversed:
                     emit("edge_traversed", source, "passed", timestamp, f"{labels[source]} → {labels[node_id]}", edge_id)
                     traversed.add(edge_id)
-        emit(kind, node_id, outcome, timestamp, message)
+        row = emit(kind, node_id, outcome, timestamp, message)
+        if event_kind in _APPROVAL_POLICY_MESSAGES:
+            row["event_kind"] = event_kind
+            row["actor"] = sanitize_text(str(event.get("actor") or ""), ctx)
         if event_kind in ("plan_registered", "task_passed", "milestone_passed"):
             passed_nodes.add(node_id)
     return trace

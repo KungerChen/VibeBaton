@@ -22,6 +22,8 @@ import {
   ApiError,
   BatonApiClient,
   CrossReviewPlanChangedError,
+  type ApiErrorDetails,
+  type ApprovalPolicySnapshot,
   type BrainstormTurnResult,
   type CliDriver,
   type CliInstallRequest,
@@ -37,7 +39,11 @@ import {
   type WorkflowRecommendation,
   type InboxResponse,
   type InitGitResult,
+  type OpenDecision,
   type RelayTimelineResponse,
+  type RolesConfigResponse,
+  type RolesConfigUpdateResult,
+  type ResolveRunRequest,
   type ResolveRunTaskResult,
   type RfcCheckHintsResult,
   type RfcFormatRequest,
@@ -45,7 +51,9 @@ import {
   type RunArtifactResponse,
   type RunEvidenceResponse,
   type RunHandoffsResponse,
+  type RunSnapshot,
   type RunTaskDetail,
+  type UpdateRunApprovalPolicyResult,
   type WorkspaceInfo,
 } from './client';
 
@@ -266,8 +274,8 @@ test.each(['revert_revision', 'abandon_all', 'undo'] as const)('M3 rollback send
 
 test('M3 run reads expose lineage and preserve launch preflight recovery details', async () => {
   expectTypeOf<ReturnType<BatonApiClient['listRuns']>>().toEqualTypeOf<Promise<RunListItem[]>>();
-  expectTypeOf<ReturnType<BatonApiClient['getRun']>>().toEqualTypeOf<Promise<LiveRunSnapshot>>();
-  expectTypeOf<ReturnType<BatonApiClient['getLatestRun']>>().toEqualTypeOf<Promise<LiveRunSnapshot>>();
+  expectTypeOf<ReturnType<BatonApiClient['getRun']>>().toEqualTypeOf<Promise<RunSnapshot>>();
+  expectTypeOf<ReturnType<BatonApiClient['getLatestRun']>>().toEqualTypeOf<Promise<RunSnapshot>>();
   const lineage = { parent_run_id: 'parent', base_ref: 'main', start_sha: 'aaa', result_sha: 'bbb', launch_request_id: 'key' };
   const run = { id: 'r', status: 'SUPERSEDED', mode: 'overnight', created_at: 1, updated_at: 2, finished_at: 2, elapsed_sec: 1, passed_tasks: 0, total_tasks: 1, passed_milestones: 0, total_milestones: 1, ...lineage };
   const snapshot = { run, milestones: [], tasks: [], events: [], quotas: [] };
@@ -293,7 +301,10 @@ test('M3 lineage operations preserve success variants and structured failures', 
   const gate = { command: 'npm test', passed: false, exit_code: 1, stdout: '', stderr: 'failed', duration_sec: 1 };
   const revision = { ok: true, run_id: run, action: 'revise', status: 'SUPERSEDED', backup_tag: null, base_branch: 'main', base_head: 'abc', revisions_path: 'revisions.md', revision_run_id: 'child', revision_status: 'PENDING', daemon_pid: 7 };
   const rollback = { ok: true, run_id: run, mode: 'revert_revision', status: 'PAUSED', restored_to: 'abc', base_branch: 'main', base_head: 'def' };
-  const stopped = { ok: true, run_id: run, status: 'SUPERSEDED', failed_tasks: [{ id: 'T1' }], last_errors: { T1: 'failed' }, current_sha: 'abc', run_summary: 'Stopped' };
+  const inherited: ApprovalPolicySnapshot = { gates: ['milestone_amendment', 'final_merge'], preset: 'smart_guard', version: 2 };
+  const explicit: ApprovalPolicySnapshot = { gates: ['final_merge'], preset: 'final_gate_only', version: 1 };
+  const revisionWithPolicy = { ...revision, approval_policy: explicit };
+  const stopped = { ok: true, run_id: run, status: 'SUPERSEDED', failed_tasks: [{ id: 'T1' }], last_errors: { T1: 'failed' }, current_sha: 'abc', run_summary: 'Stopped', approval_policy: inherited };
   const fetchImpl = healthyFetch()
     .mockResolvedValueOnce(Response.json({ ...base, reintegrated: false }))
     .mockResolvedValueOnce(Response.json({ ...base, reintegrated: true }))
@@ -302,7 +313,8 @@ test('M3 lineage operations preserve success variants and structured failures', 
     .mockResolvedValueOnce(Response.json({ error: 'Base moved', code: 'BASE_MOVED', base_head: 'new' }, { status: 409 }))
     .mockResolvedValueOnce(Response.json(revision))
     .mockResolvedValueOnce(Response.json(rollback))
-    .mockResolvedValueOnce(Response.json(stopped));
+    .mockResolvedValueOnce(Response.json(stopped))
+    .mockResolvedValueOnce(Response.json(revisionWithPolicy));
   const client = new BatonApiClient('', fetchImpl);
   await client.init();
   expect((await client.approveAndMerge(run)).kind).toBe('merged');
@@ -313,10 +325,12 @@ test('M3 lineage operations preserve success variants and structured failures', 
   await expect(client.requestChanges(run, 'Add tests')).resolves.toEqual(revision);
   await expect(client.rollbackRun(run, 'revert_revision', 'undo')).resolves.toEqual(rollback);
   await expect(client.stopAndReplan(run, 12)).resolves.toEqual(stopped);
-  expect(fetchImpl.mock.calls.slice(-3)).toEqual([
+  await expect(client.requestChanges(run, 'Add tests', undefined, explicit.gates)).resolves.toEqual(revisionWithPolicy);
+  expect(fetchImpl.mock.calls.slice(-4)).toEqual([
     ['/api/runs/run%20%2F1/request-changes', jsonRequest('POST', { note: 'Add tests' })],
     ['/api/runs/run%20%2F1/rollback', jsonRequest('POST', { mode: 'revert_revision', note: 'undo' })],
     ['/api/runs/run%20%2F1/stop-and-replan', jsonRequest('POST', { timeout_sec: 12 })],
+    ['/api/runs/run%20%2F1/request-changes', jsonRequest('POST', { note: 'Add tests', approval_policy: ['final_merge'] })],
   ]);
 });
 
@@ -488,6 +502,49 @@ test('reads the roles and model catalog and saves the budget profile over HTTP',
     ['/api/config/roles', { method: 'GET' }],
     ['/api/config/budget', jsonRequest('PUT', { budget_profile: 'eco' })],
   ]);
+});
+
+test('reads and saves the project approval policy through config roles', async () => {
+  const initial = {
+    policies: { approval_policy: { gates: ['milestone_amendment', 'final_merge'], preset: 'smart_guard' } },
+  } satisfies RolesConfigUpdateResult;
+  const saved = {
+    policies: { approval_policy: { gates: ['task_scope_amendment', 'final_merge'], preset: 'custom' } },
+  } satisfies RolesConfigUpdateResult;
+  const finalOnly = {
+    policies: { approval_policy: { gates: ['final_merge'], preset: 'final_gate_only' } },
+  } satisfies RolesConfigUpdateResult;
+  const config: RolesConfigResponse = {
+    config_path: '.baton/baton.toml', providers: {}, roles: {}, budget_profile: 'balanced', model_catalog: [], ...initial,
+  };
+  const fetchImpl = healthyFetch()
+    .mockResolvedValueOnce(Response.json(config))
+    .mockResolvedValueOnce(Response.json(saved))
+    .mockResolvedValueOnce(Response.json(finalOnly));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  expect((await client.getRolesConfig()).policies).toEqual(initial.policies);
+  const gates = { policies: { approval_policy: saved.policies.approval_policy.gates } };
+  const preset = { policies: { approval_policy: 'final_gate_only' } } as const;
+  await expect(client.updateRolesConfig(gates)).resolves.toEqual(saved);
+  await expect(client.updateRolesConfig(preset)).resolves.toEqual(finalOnly);
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([
+    ['/api/config/roles', { method: 'GET' }],
+    ['/api/config/roles', jsonRequest('POST', gates)],
+    ['/api/config/roles', jsonRequest('POST', preset)],
+  ]);
+});
+
+test('keeps the demo approval policy local to the client', async () => {
+  const fetchImpl = vi.fn<typeof fetch>();
+  const client = new BatonApiClient('', fetchImpl);
+  expect((await client.getRolesConfig()).policies?.approval_policy.preset).toBe('smart_guard');
+  const saved = await client.updateRolesConfig({ policies: { approval_policy: ['final_merge', 'milestone_signoff'] } });
+  expect(saved.policies.approval_policy).toEqual({ gates: ['milestone_signoff', 'final_merge'], preset: 'custom' });
+  expect((await client.getRolesConfig()).policies).toEqual(saved.policies);
+  expect((await new BatonApiClient('', fetchImpl).getRolesConfig()).policies?.approval_policy.preset).toBe('smart_guard');
+  expect(fetchImpl).not.toHaveBeenCalled();
 });
 
 // Golden example for Studio: load, sync, then save or clear overrides by model ID.
@@ -840,7 +897,7 @@ test('loads run data and submits run commands to the local server', async () => 
   await client.init();
 
   const payload = { rfc_markdown: '# RFC', mode: 'interactive', model_overrides: { bulk_worker: 'example' },
-    launch_request_id: 'key-1' } as const;
+    launch_request_id: 'key-1', approval_policy: ['milestone_signoff', 'final_merge'] } as const;
   await expect(client.listRuns()).resolves.toEqual(runsList);
   await expect(client.getLatestRun()).resolves.toEqual(snapshot);
   await expect(client.getRun(runId)).resolves.toEqual(snapshot);
@@ -858,6 +915,61 @@ test('loads run data and submits run commands to the local server', async () => 
     ['/api/runs/start', { ...jsonRequest('POST', payload), signal: expect.any(AbortSignal) }],
     [`/api/runs/${runId}/control`, jsonRequest('POST', { action: 'resume' })],
     [`/api/runs/${runId}/resolve`, jsonRequest('POST', { decision: 'reject' })],
+  ]);
+});
+
+test('uses the versioned run policy and preserves the server state on a resolve conflict', async () => {
+  expectTypeOf<ReturnType<BatonApiClient['updateRunApprovalPolicy']>>()
+    .toEqualTypeOf<Promise<UpdateRunApprovalPolicyResult>>();
+  const runId = 'r/1';
+  const waiting: OpenDecision = {
+    decision_id: 'decision-1', decision_kind: 'milestone_amendment', milestone_id: 'M1', task_id: null, candidate_sha: 'abc',
+  };
+  const policy: ApprovalPolicySnapshot = { gates: ['milestone_amendment', 'final_merge'], preset: 'smart_guard', version: 1 };
+  const snapshot: RunSnapshot = {
+    run: { id: runId, status: 'WAITING_HUMAN' }, milestones: [], tasks: [], events: [], quotas: [],
+    open_decisions: [waiting], approval_policy: policy,
+  };
+  const next: ApprovalPolicySnapshot = { gates: ['final_merge'], preset: 'final_gate_only', version: 2 };
+  const updated: UpdateRunApprovalPolicyResult = {
+    ...next, open_decisions: [waiting], newly_exempt_decision_ids: [waiting.decision_id],
+  };
+  const conflict = {
+    code: 'RUN_STATE_CONFLICT', error: 'Approval policy version has changed', run_status: 'WAITING_HUMAN',
+    policy_version: next.version, approval_policy: next, open_decisions: [waiting],
+  } satisfies ApiErrorDetails;
+  const resolved = { run_id: runId, decision: 'approve', daemon_pid: 42 };
+  const fetchImpl = healthyFetch()
+    .mockResolvedValueOnce(Response.json(snapshot))
+    .mockResolvedValueOnce(Response.json(updated))
+    .mockResolvedValueOnce(Response.json(conflict, { status: 409 }))
+    .mockResolvedValueOnce(Response.json(resolved));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+  const policyUpdate = { gates: next.gates, expected_policy_version: policy.version, idempotency_key: 'policy-change' };
+  const approve: ResolveRunRequest = {
+    decision: 'approve', decision_id: waiting.decision_id, expected_policy_version: policy.version,
+    idempotency_key: 'approve-once', auto_approve_same_kind: true, note: 'Reviewed',
+  };
+  const apply: ResolveRunRequest = {
+    decision: 'approve', decision_id: waiting.decision_id, expected_policy_version: next.version,
+    idempotency_key: 'apply-policy', source: 'policy_apply',
+  };
+
+  const run = await client.getRun(runId);
+  expectTypeOf(run.approval_policy).toEqualTypeOf<ApprovalPolicySnapshot | null | undefined>();
+  expectTypeOf(run.open_decisions).toEqualTypeOf<OpenDecision[] | undefined>();
+  expect(run).toEqual(snapshot);
+  await expect(client.updateRunApprovalPolicy(runId, policyUpdate)).resolves.toEqual(updated);
+  await expect(client.resolveRun(runId, approve)).rejects.toMatchObject({
+    name: 'ApiError', status: 409, code: 'RUN_STATE_CONFLICT', data: conflict,
+  });
+  await expect(client.resolveRun(runId, apply)).resolves.toEqual(resolved);
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([
+    ['/api/runs/r%2F1', { method: 'GET' }],
+    ['/api/runs/r%2F1/approval-policy', jsonRequest('POST', policyUpdate)],
+    ['/api/runs/r%2F1/resolve', jsonRequest('POST', approve)],
+    ['/api/runs/r%2F1/resolve', jsonRequest('POST', apply)],
   ]);
 });
 

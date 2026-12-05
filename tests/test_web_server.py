@@ -756,7 +756,9 @@ class TestRoleConfigApi(WebServerTestCase):
         status, headers, body = self.get("/api/config/roles")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Access-Control-Allow-Origin"], self.DEV_ORIGIN)
-        self.assertEqual(set(body), {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits"})
+        self.assertEqual(
+            set(body), {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits", "policies"},
+        )
         self.assertEqual(body["config_path"], str(self.config_path))
         self.assertEqual(set(body["providers"]["codex_sub"]), {"max_concurrency", "command"})
         self.assertEqual(set(body["roles"]["bulk_worker"]), {"provider", "model", "fallback"})
@@ -1301,7 +1303,8 @@ class TestRunApi(WebServerTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(
             snapshot,
-            {"run": None, "milestones": [], "tasks": [], "events": [], "quotas": [], "telemetry": None},
+            {"run": None, "milestones": [], "tasks": [], "events": [], "quotas": [], "telemetry": None,
+             "approval_policy": None, "open_decisions": []},
         )
 
     def test_start_writes_rfc_and_records_mode_overrides_and_daemon_spawn(self) -> None:
@@ -1311,7 +1314,9 @@ class TestRunApi(WebServerTestCase):
 
         status, _, snapshot = self.get(f"/api/runs/{run_id}")
         self.assertEqual(status, 200)
-        self.assertEqual(set(snapshot), {"run", "milestones", "tasks", "events", "quotas", "telemetry"})
+        self.assertEqual(set(snapshot), {
+            "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
+        })
         self.assertIsNotNone(snapshot["telemetry"])
         self.assertIn("elapsed_sec", snapshot["telemetry"])
         run = snapshot["run"]
@@ -1324,7 +1329,10 @@ class TestRunApi(WebServerTestCase):
         self.assertEqual(rfc_path.parent, self.repo / ".baton" / "ui_rfcs")
         self.assertRegex(rfc_path.name, r"^\d{8}-\d{6}-[0-9a-f]{4}\.md$")
         self.assertEqual(rfc_path.read_text(encoding="utf-8"), self.RFC_MARKDOWN)
-        self.assertEqual([row["kind"] for row in snapshot["events"]], ["run_created", "daemon_spawned"])
+        self.assertEqual(
+            [row["kind"] for row in snapshot["events"]],
+            ["run_created", "approval_policy_updated", "guided_launch_selection", "daemon_spawned"],
+        )
         self.assertEqual(snapshot["events"][-1]["message"], "Detached daemon started (pid=4242)")
         self.assertEqual(self.get("/api/runs/latest")[2], snapshot)
 
@@ -1531,9 +1539,11 @@ class TestRunApi(WebServerTestCase):
     def test_resolve_records_decisions_and_respawns_only_on_approval(self) -> None:
         run_id = self._start_run()
         path = f"/api/runs/{run_id}/resolve"
+        store = self.server.store
         self.assertEqual(self.send_json(path, {"decision": "bogus"})[0], 400)
         for decision, pid, expected in (("reject", None, "PAUSED"), ("approve", 4242, "RUNNING")):
             with self.subTest(decision=decision):
+                store.update_run_status(run_id, RunStatus.WAITING_HUMAN)
                 note = f"Human chose {decision}"
                 status, _, response = self.send_json(path, {"decision": decision, "note": note})
                 self.assertEqual(status, 200)
@@ -1569,7 +1579,9 @@ class TestRunApi(WebServerTestCase):
         self.assertTrue(data.startswith("data: "))
         self.assertEqual(ending, ["", ""])
         snapshot = json.loads(data.removeprefix("data: "))
-        self.assertEqual(set(snapshot), {"run", "milestones", "tasks", "events", "quotas", "telemetry"})
+        self.assertEqual(set(snapshot), {
+            "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
+        })
         self.assertEqual(snapshot["run"]["id"], run_id)
 
     def _read_sse_frame(self, stream: HTTPResponse) -> tuple[bytes, dict[str, Any]]:
@@ -1589,7 +1601,7 @@ class TestRunApi(WebServerTestCase):
         with urlopen(self.base + "/api/runs/stream", timeout=5) as stream:
             event, initial = self._read_sse_frame(stream)
             self.assertEqual(event, b"snapshot")
-            self.assertEqual(len(initial["events"]), 102)
+            self.assertEqual(len(initial["events"]), 104)
 
             store.update_run_status(run_id, RunStatus.RUNNING)
             event, status_change = self._read_sse_frame(stream)

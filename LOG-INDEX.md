@@ -165,3 +165,8 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261205-025100-web-hardening-engine-cli-fixes | 2026-12-05 | 审查第二批：Web 服务 4 项（打开文件不执行脚本、来源校验收紧为同源加 `VIBEBATON_DEV_ORIGINS`、500 留堆栈并精简访问日志、哈希资源长缓存）与引擎、CLI 探测 3 项（探测输出按 UTF-8 解码、调度轮询用配置间隔、工作树清理失败不再让运行失败） | [LOG.md:2527](LOG.md#20261205-025100-web-hardening-engine-cli-fixes) | 8e68d8d, 6934a62
 20261205-042200-plan-lint-rfc-draft | 2026-12-05 | 起草计划体检（Plan Lint）RFC 草稿，四项计划期确定性检查只报告不拦截；用户决定排在 Phase 10/11 之前 | [LOG.md:2555](LOG.md#20261205-042200-plan-lint-rfc-draft) | 未提交
 20261205-091500-signoff-summary-markdown | 2026-12-05 | 终审页「已完成」与「最终交付成果」的任务摘要按 Markdown 显示（保留换行、本地链接只显示文字、加粗内代码），附战报两条提示的原因分析 | [LOG.md:2569](LOG.md#20261205-091500-signoff-summary-markdown) | 20a497e
+20261204-222125-p10-m1-task-amendment | 2026-12-04 | Phase 10 M1 任务范围修订恢复人工决策，三条里程碑门禁通过 | [LOG.md](LOG.md#20261204-222125-p10-m1-task-amendment) | 已自测，待验收
+20261205-005934-p10-m2-deferral-gate | 2026-12-05 | Phase 10 M2 修复叶子任务复审门禁，补齐发车、角色配置和新项目默认策略回归 | [LOG.md](LOG.md#20261205-005934-p10-m2-deferral-gate) | 专项门禁通过，全量待宿主复验
+20261205-023315-p10-m2-milestone-gate-required | 2026-12-05 | Phase 10 M2 缺少里程碑门禁时等待范围修订，保留已有挂账并验证恢复销账 | [LOG.md](LOG.md#20261205-023315-p10-m2-milestone-gate-required) | 前两条门禁通过，全量受宿主进程权限阻塞，待验收
+20261205-044656-p10-m3-typed-conflict-gate | 2026-12-05 | Phase 10 M3 修正真实冲突和限额快照回归 | [LOG.md](LOG.md#20261205-044656-p10-m3-typed-conflict-gate) | 前两条门禁及限额 API 回归通过，全量待宿主复验
+20261205-081420-p10-m4-t07 | 2026-12-05 | Phase 10 M4 审批策略接线、晨报与验收销账、双语双主题走查 | [LOG.md](LOG.md#20261205-081420-p10-m4-t07) | 前端及八组走查已通过，待用户验收，Python 全量受宿主权限限制

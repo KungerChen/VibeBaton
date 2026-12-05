@@ -1,0 +1,118 @@
+.approval-policy-picker {
+  display: grid;
+  gap: 8px;
+  min-inline-size: 0;
+  color: var(--foreground);
+  font-size: var(--fs-body);
+}
+
+.approval-policy-picker__group {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.approval-policy-picker__legend {
+  margin-block-end: 8px;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
+}
+
+.approval-policy-picker__options {
+  display: grid;
+  gap: 4px;
+}
+
+.approval-policy-picker__option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-block-size: 44px;
+  padding: 8px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.approval-policy-picker__option:has(input:checked) {
+  color: var(--selected-fg);
+  background: var(--selected-bg);
+}
+
+.approval-policy-picker__option:has(input:disabled) {
+  cursor: default;
+}
+
+.approval-policy-picker__option input {
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+  margin: 0;
+  accent-color: var(--selected-border);
+}
+
+.approval-policy-picker__badge {
+  padding: 0 4px;
+  border-radius: 4px;
+  color: var(--muted-foreground);
+  background: var(--muted);
+  font-size: var(--fs-badge);
+  font-weight: var(--fw-medium);
+}
+
+.approval-policy-picker__current {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+.approval-policy-picker__current strong {
+  color: var(--text-strong);
+  font-weight: var(--fw-strong);
+}
+
+.approval-policy-picker__details {
+  border-block-start: 1px solid var(--border);
+}
+
+.approval-policy-picker__details summary {
+  min-block-size: 44px;
+  padding-block: 12px;
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+
+.approval-policy-picker__count {
+  margin-inline-start: 4px;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+.guided-launch-bar .guided-launch-bar__policy,
+.guided-decision .guided-decision__policy {
+  padding: 8px 0 0;
+  border: 0;
+  border-block-start: 1px solid var(--border);
+  border-radius: 0;
+  background: none;
+}
+
+.context-drawer__policy-summary [data-field="approval-version"],
+.guided-decision__policy .guided-decision__block-label {
+  font-variant-numeric: tabular-nums;
+}
+
+.approval-policy-picker__option input:focus-visible,
+.approval-policy-picker__details summary:focus-visible,
+.context-drawer__policy button:focus-visible,
+.run-decision .context-drawer__actions button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 4px;
+}

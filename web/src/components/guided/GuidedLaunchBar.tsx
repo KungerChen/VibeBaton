@@ -1,14 +1,16 @@
 import { Term } from '../term/Term';
 import { deviceReducesMotion } from '../../lib/motion';
-import { useContext, useEffect, useId, useLayoutEffect, useRef } from 'react';
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type {
-  CriterionBindingInput, PanelSpecialist, ModelCatalogResponse, ProjectSize, RecommendedLineup, SavedLineupProfile,
-  WorkflowLineup, WorkflowMode, WorkflowRecommendation,
+  ApprovalPolicySummary, CriterionBindingInput, GuidedLaunchRunRequest, PanelSpecialist, ModelCatalogResponse,
+  ProjectSize, RecommendedLineup, SavedLineupProfile, WorkflowLineup, WorkflowMode, WorkflowRecommendation,
 } from '../../api/client';
 import { useI18n } from '../../i18n';
 import type { GuidedM3Messages, Locale } from '../../i18n/messages';
 import { formatProviderDisplay, translateRole } from '../../i18n/presets';
+import { APPROVAL_GATES, APPROVAL_PRESETS, derivePreset, type ApprovalGate } from '../../policy/approvalPolicy';
 import { CrossReviewLaunchContext, needsCrossReviewConfirmation } from '../inspector/launchWizard';
+import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
 import { Switch } from '../ui/switch';
 import { buildSnapshot, eligibility, plannedCalls } from './crossReview';
 import { CrossReviewConfirmModal } from './CrossReviewConfirmModal';
@@ -249,6 +251,15 @@ export interface LaunchBindings {
   }[];
 }
 
+export type LaunchApprovalFields = Pick<GuidedLaunchRunRequest, 'approval_policy'>;
+
+export const LaunchApprovalContext = createContext<{
+  policy: ApprovalPolicySummary | null;
+  inherited: boolean;
+  saved: LaunchApprovalFields | null;
+  prepare(fields: LaunchApprovalFields): void;
+} | null>(null);
+
 /** What the confirmation lists, rendered from the request the launch sends (or the saved pending one). */
 export function launchConfirmation(
   request: FlowRequest & { rfc_markdown: string; lineup: Pick<WorkflowLineup, 'roles' | 'model_overrides' | 'size'> },
@@ -327,8 +338,15 @@ export interface GuidedLaunchBarProps {
   /** When set, the card lists what will take effect and asks to confirm in place of the start button. */
   confirmation?: LaunchConfirmation | null;
   onBindingRowChange?(criterionIndex: number, commands: string[], criterionText?: string): void;
-  onConfirm?(): void;
+  /** Merge these fields into a new start request before persisting it for retries. */
+  onConfirm?(approval: LaunchApprovalFields): void;
   onCancelConfirm?(): void;
+  /** The project policy for a fresh launch or the parent's baseline for a replan. Null means unavailable. */
+  approvalPolicy?: ApprovalPolicySummary | null;
+  /** True for a replan, which uses the parent baseline even in legacy interactive mode. */
+  approvalPolicyInherited?: boolean;
+  /** Pass the saved start request on retry, including when it has no explicit policy. */
+  savedLaunch?: LaunchApprovalFields | null;
   /** Read-only project budget reported by the server. */
   budget?: string;
   /** Read-only project run limits reported by the server. */
@@ -342,12 +360,13 @@ export function GuidedLaunchBar({
   panelAutoTeam = true, onPanelAutoTeamChange, savedPanelists, onRestoreSavedPanelists,
   providers, catalog, profiles, pending, disabled, locked = false, onLineupChange, onModeChange,
   onSwitch, onDismissSwitch, onLaunch, primary = true,
-  flow, leanFlow, leanTeam = false, confirmation, onConfirm, onCancelConfirm, budget, runLimits, onOpenBudget,
-  onBindingRowChange,
+  flow, leanFlow, leanTeam = false, confirmation: confirmationView, onConfirm, onCancelConfirm, budget, runLimits, onOpenBudget,
+  onBindingRowChange, approvalPolicy: suppliedPolicy, approvalPolicyInherited: suppliedInheritance, savedLaunch: suppliedLaunch,
 }: GuidedLaunchBarProps) {
   const { locale, messages } = useI18n();
   const copy = messages.guided.m3;
   const limitsCopy = messages.guided.limits;
+  const policyCopy = messages.approvalPolicy;
   const setup = messages.guided.setup;
   const panelHint = useId();
   const panelHelp = useId();
@@ -355,9 +374,21 @@ export function GuidedLaunchBar({
   const crossReviewHelp = useId();
   const crossReviewSwitch = useRef<HTMLButtonElement>(null);
   const crossReview = useContext(CrossReviewLaunchContext);
+  const approval = useContext(LaunchApprovalContext);
+  const approvalPolicy = suppliedPolicy === undefined ? approval?.policy : suppliedPolicy;
+  const approvalPolicyInherited = suppliedInheritance ?? approval?.inherited ?? false;
+  const savedLaunch = suppliedLaunch === undefined ? approval?.saved : suppliedLaunch;
   const cardRef = useRef<HTMLElement>(null);
   const controlsDisabled = pending || locked;
-  const bindings = confirmation?.bindings;
+  const [draftApprovalGates, setDraftApprovalGates] = useState<ApprovalGate[]>();
+  // Match the start API's legacy interactive default. A replan inherits its parent's baseline.
+  const legacyInteractive = mode === 'interactive' && !approvalPolicyInherited;
+  const baselineGates = legacyInteractive ? APPROVAL_PRESETS.step_by_step : approvalPolicy?.gates;
+  const approvalOverride = savedLaunch ? savedLaunch.approval_policy : draftApprovalGates;
+  const effectiveGates = typeof approvalOverride === 'string' ? APPROVAL_PRESETS[approvalOverride] : approvalOverride ?? baselineGates;
+  const effectivePreset = effectiveGates && derivePreset(effectiveGates);
+  const canEditPolicy = approvalPolicy !== undefined || draftApprovalGates !== undefined;
+  const showPolicyPicker = canEditPolicy && effectiveGates && !pending && !savedLaunch && !confirmationView;
   const reasons = recommendationReasons(recommendation, copy.recommendation);
   const shown = shownLineup(lineup, leanTeam);
   const rows = mergeTeamRows(teamRows(shown, catalog, locale, copy.lineup.defaultModel), locale === 'zh' ? '、' : ', ');
@@ -382,6 +413,10 @@ export function GuidedLaunchBar({
     : modelEligibility.reason ?? (!snapshot ? 'ineligible' : null);
   const awaitingCrossReview = mode === 'panel' && crossReview !== null && needsCrossReviewConfirmation(crossReview);
   const launchDisabled = disabled || pending || awaitingCrossReview;
+  const crossReviewConfirm = primary && mode === 'panel' && !controlsDisabled && crossReviewState?.status === 'confirming'
+    ? crossReviewState : null;
+  const confirmation = primary && !crossReviewConfirm ? confirmationView : null;
+  const bindings = confirmation?.bindings;
 
   // Compare choices from Blueprint, independent of any updated plan displayed after a conflict.
   const selection = JSON.stringify([lineup, panelists != null, selectedSpecialists, recommendation.panel_synthesizer, panelFailure]);
@@ -399,6 +434,11 @@ export function GuidedLaunchBar({
   const panelChoices = [...new Set([...providers, ...specialists.map((member) => member.provider)])]
     .filter((choice) => modelsForProvider(catalog.models, choice).length > 0);
   const thisRunOnly = <span className="guided-launch-bar__scope">{copy.launch.thisRunOnly}</span>;
+
+  function changeApprovalPolicy(gates: ApprovalGate[]) {
+    const matchesBaseline = baselineGates?.length === gates.length && gates.every((gate) => baselineGates.includes(gate));
+    setDraftApprovalGates(matchesBaseline ? undefined : gates);
+  }
 
   // The card appears once the blueprint is first ready; bring it into view.
   useEffect(() => {
@@ -428,6 +468,28 @@ export function GuidedLaunchBar({
           ) : null}
         </p>
       ) : null}
+
+      {!confirmation && (
+        <div className="guided-launch-bar__policy" data-approval-policy={effectivePreset}>
+          <p className="guided-launch-bar__policy-summary" role="status">
+            {effectivePreset ? (
+              <><span>{policyCopy.currentPreset}</span>{' '}<strong>{policyCopy.presets[effectivePreset]}</strong></>
+            ) : policyCopy.unavailable}
+            {approvalOverride !== undefined ? thisRunOnly : null}
+          </p>
+          {showPolicyPicker && (
+            <details className="guided-launch-bar__policy-details">
+              <summary>{policyCopy.changeForLaunch}</summary>
+              <ApprovalPolicyPicker gates={effectiveGates} onChange={changeApprovalPolicy} scope="run" />
+              {approvalOverride !== undefined && (
+                <button type="button" className="guided-launch-bar__link" onClick={() => setDraftApprovalGates(undefined)}>
+                  {approvalPolicyInherited || legacyInteractive ? policyCopy.useInheritedPolicy : policyCopy.useProjectDefault}
+                </button>
+              )}
+            </details>
+          )}
+        </div>
+      )}
 
       {lineupBudget && (
         <p className="guided-launch-bar__lineup-budget" data-lineup-budget={lineup.customized ? 'custom' : lineup.budget}>
@@ -675,8 +737,8 @@ export function GuidedLaunchBar({
               {crossReview.updatedPlan && !crossReview.confirmation.enabled ? (
                 <p role="status" className="guided-launch-bar__panel-hint">{crossReviewCopy.planChanged}</p>
               ) : null}
-              {!controlsDisabled && crossReviewState?.status === 'confirming' ? (
-                <CrossReviewConfirmModal open snapshot={crossReviewState.snapshot}
+              {crossReviewConfirm ? (
+                <CrossReviewConfirmModal open snapshot={crossReviewConfirm.snapshot}
                   limits={runLimits ?? limitsCopy.unavailable} returnFocusTo={crossReviewSwitch}
                   onConfirm={(confirmed) => crossReview.dispatch({ type: 'confirm', snapshot: confirmed })}
                   onCancel={() => crossReview.dispatch({ type: 'cancel' })} />
@@ -684,9 +746,9 @@ export function GuidedLaunchBar({
             </div>
           ) : null}
         </div>
-        {confirmation ? null : (
+        {confirmationView ? null : (
           <button type="button" className="guided-launch-bar__launch" disabled={launchDisabled}
-            data-primary={primary ? 'true' : undefined} onClick={onLaunch}>
+            data-primary={primary && !crossReviewConfirm ? 'true' : undefined} onClick={onLaunch}>
             {pending ? copy.launch.launching : copy.launch.action}
           </button>
         )}
@@ -733,7 +795,26 @@ export function GuidedLaunchBar({
                 </dd>
               </>
             ) : null}
+            <dt>
+              {policyCopy.currentPreset}
+              {approvalOverride !== undefined ? thisRunOnly : null}
+            </dt>
+            <dd data-approval-confirm-preset={effectivePreset}>
+              {effectivePreset ? policyCopy.presets[effectivePreset] : policyCopy.unavailable}
+            </dd>
+            {effectiveGates ? (
+              <>
+                <dt>{policyCopy.enabledGates}</dt>
+                <dd>
+                  <ul className="guided-launch-bar__confirm-gates">
+                    {APPROVAL_GATES.filter((gate) => effectiveGates.includes(gate))
+                      .map((gate) => <li key={gate}>{policyCopy.kindLabels[gate]}</li>)}
+                  </ul>
+                </dd>
+              </>
+            ) : null}
           </dl>
+          <p className="guided-launch-bar__hard-floor">{policyCopy.hardFloor}</p>
           {bindings ? (
             <section className="guided-launch-bar__bindings" aria-label={copy.launch.bindingsTitle}>
               <h4>{copy.launch.bindingsTitle}</h4>
@@ -775,9 +856,13 @@ export function GuidedLaunchBar({
             <button type="button" className="guided-setup__button" disabled={pending} onClick={onCancelConfirm}>
               {copy.launch.back}
             </button>
-            <button type="button" className="guided-launch-bar__confirm-start" data-primary={primary ? 'true' : undefined}
+            <button type="button" className="guided-launch-bar__confirm-start" data-primary="true"
               autoFocus disabled={launchDisabled}
-              onClick={onConfirm}>
+              onClick={() => {
+                const fields = approvalOverride === undefined ? {} : { approval_policy: approvalOverride };
+                if (!savedLaunch) approval?.prepare(fields);
+                onConfirm?.(fields);
+              }}>
               {pending ? copy.launch.launching : copy.launch.confirm}
             </button>
           </div>

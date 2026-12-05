@@ -695,6 +695,41 @@ describe('2. OvernightBriefingDialog & BriefingRunBlock DOM contract', () => {
     const zhOtherEl = collectElements(zhDialog, (el) => el.getAttribute('data-briefing-count') === 'other')[0];
     expect(zhOtherEl?.textContent).toContain('其他事件');
   });
+
+  test('shows policy counts independently and looks up close-out receipts beyond the notable window', async () => {
+    const env = setupDomEnv();
+    root = env.root;
+    const briefing = makeDigestBriefing();
+    const digest = briefing.runs[2];
+    const run = { ...digest, human_approvals: 1, policy_auto_handled: 3, open_scope_deferrals: 1,
+      counts: { ...digest.counts, decisions_resolved: 2, scope_deferred: 2, scope_deferred_resolved: 1,
+        auto_approved: 1, policy_updated: 3 } };
+    const deferral = { milestone_id: 'M1', source_task_id: 'T2', criterion_refs: ['2'],
+      items: [{ missing_behavior: 'Check workbook calculation mode' }] };
+    const fetcher = vi.fn(async (path: string) => Response.json(path.startsWith('/api/briefing?') ? {
+      run_id: 'run-c', scope_deferrals: [
+        { ...deferral, deferral_id: 'closed', resolved_event_id: 109, gate_receipt_event_id: 108 },
+        { ...deferral, deferral_id: 'open', resolved_event_id: null, gate_receipt_event_id: null },
+      ],
+    } : {
+      run_id: 'run-c', receipts: [{ event_id: 108, scope: 'milestone', target_id: 'M1', exit_code: 0, command: 'npm test' }],
+    }));
+    vi.stubGlobal('fetch', fetcher);
+    await renderDialog(env, { open: true, locale: 'en', briefing: { ...briefing, runs: [run] } });
+    const dialog = getDialog(env.container);
+    expect(fetcher.mock.calls.map(([path]) => path)).toEqual(['/api/briefing?run_id=run-c', '/api/runs/run-c/handoffs']);
+    expect(dialog.textContent).toContain('Decisions resolved2');
+    expect(dialog.textContent).toContain('Human approval1');
+    expect(dialog.textContent).toContain('Policy auto-handled3');
+    expect(dialog.textContent).toContain('Open scope deferrals1');
+    const deferrals = collectElements(dialog, (node) => node.hasAttribute('data-scope-deferral'));
+    expect(deferrals.map((node) => node.getAttribute('data-deferral-status'))).toEqual(['closed', 'open']);
+    const links = collectElements(dialog, (node) => node.hasAttribute('data-deferral-receipt'));
+    expect(links).toHaveLength(1);
+    const [receipt] = collectElements(dialog, (node) => node.getAttribute('data-milestone-receipt') === '108');
+    expect(links[0].getAttribute('href')).toBe(`#${encodeURIComponent(receipt.getAttribute('id')!)}`);
+    expect(receipt.textContent).toContain('npm test');
+  });
 });
 
 describe('3. Mounted <App /> briefing integration', () => {

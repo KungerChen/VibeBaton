@@ -1,15 +1,22 @@
-import { createElement } from 'react';
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, test, vi } from 'vitest';
-import type { GuidedSession, ModelCatalogEntry, RecommendedLineup, WorkflowRecommendation } from '../../api/client';
+import { afterEach, assert, describe, expect, test, vi } from 'vitest';
+import {
+  BatonApiClient, type ApprovalPolicySummary, type GuidedSession, type ModelCatalogEntry, type RecommendedLineup,
+  type WorkflowRecommendation,
+} from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
+import { APPROVAL_GATES, gatesForPreset, type ApprovalGate } from '../../policy/approvalPolicy';
+import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { CrossReviewLaunchContext } from '../inspector/launchWizard';
 import {
   applySavedPanelists, assignPanelist, flowLine, GuidedLaunchBar, launchConfirmation, mergeTeamRows, panelEffort, panelistRows,
   panelistsShareOneModel, panelToggleState, recommendationHeadline,
-  recommendationReasons, requestFlow, rfcTitle, teamRows, type GuidedLaunchBarProps,
+  recommendationReasons, requestFlow, rfcTitle, teamRows, type GuidedLaunchBarProps, type LaunchApprovalFields,
 } from './GuidedLaunchBar';
-import { initialWorkflow, isStaleRecommendation, launchRequest, refreshedRecommendation } from './GuidedBrainstormStep';
+import { initialWorkflow, isStaleRecommendation, launchRequest, refreshedRecommendation, startKeyedLaunch } from './GuidedBrainstormStep';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 
 const lineup: RecommendedLineup = {
@@ -652,5 +659,235 @@ describe('acceptance checks in the launch confirmation', () => {
       const start = section.slice(section.indexOf('guided-launch-bar__confirm-start'));
       expect(start.slice(0, start.indexOf('>') + 1)).not.toContain('disabled');
     }
+  });
+});
+
+describe('approval policy for this launch', () => {
+  const policyCopy = MESSAGES.en.approvalPolicy;
+  const m3 = MESSAGES.en.guided.m3;
+  const smartGuard: ApprovalPolicySummary = { gates: gatesForPreset('smart_guard'), preset: 'smart_guard' };
+  const stepByStep: ApprovalPolicySummary = { gates: gatesForPreset('step_by_step'), preset: 'step_by_step' };
+  const request = launchRequest('# Policy run', { roles: { planner: 'codex_sub' }, model_overrides: {}, size: 'medium' },
+    'overnight', null, true, recommendation);
+  const view = launchConfirmation(request, BUILTIN_MODEL_CATALOG, null, {
+    locale: 'en', copy: m3, inherited: false, budget: 'Balanced', missingSections: [],
+  });
+  let interactiveRoot: Root | undefined;
+
+  afterEach(async () => {
+    await act(async () => interactiveRoot?.unmount());
+    interactiveRoot = undefined;
+    vi.unstubAllGlobals();
+  });
+
+  const bar = (overrides: Partial<GuidedLaunchBarProps> = {}) => renderToStaticMarkup(createElement(I18nProvider, {
+    children: createElement(GuidedLaunchBar, props({ approvalPolicy: smartGuard, ...overrides })),
+  }));
+  const primaryButtons = (html: string) => html.match(/<button\b[^>]*\sdata-primary="[^"]*"[^>]*>[\s\S]*?<\/button>/g) ?? [];
+
+  async function renderInteractive(overrides: Partial<GuidedLaunchBarProps> = {}) {
+    const document = new TestDocument();
+    const window = Object.assign(new EventTarget(), document.defaultView, {
+      localStorage: { getItem: () => 'en' },
+    });
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as HTMLElement);
+    interactiveRoot = root;
+    const render = (changes: Partial<GuidedLaunchBarProps> = {}) => act(async () => root.render(createElement(I18nProvider, {
+      children: createElement(GuidedLaunchBar, props({ approvalPolicy: smartGuard, ...overrides, ...changes })),
+    })));
+    await render();
+    const find = (predicate: (element: TestElement) => boolean) => collectElements(container, predicate)[0];
+    const control = (type: string, value: string) => find((element) => element.tagName === 'INPUT'
+      && propsOf(element).type === type && propsOf(element).value === value);
+    const select = (preset: string) => act(async () => {
+      const radio = control('radio', preset);
+      assert(radio);
+      (propsOf(radio).onChange as () => void)();
+    });
+    const click = (name: string) => act(async () => {
+      const button = find((element) => element.tagName === 'BUTTON' && element.textContent === name);
+      assert(button, name);
+      button.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    const displayedPreset = () => find((element) => element.hasAttribute('data-approval-policy'));
+    const confirm = async () => {
+      await render({ confirmation: view });
+      await click(m3.launch.confirm);
+    };
+    return { container, control, select, click, render, displayedPreset, confirm };
+  }
+
+  test('shows the project preset and offers the picker for this run', () => {
+    const inherited = bar();
+    expect(inherited).toContain(policyCopy.currentPreset);
+    expect(inherited).toContain(policyCopy.presets.smart_guard);
+    expect(inherited).toContain(policyCopy.changeForLaunch);
+    expect(inherited).toContain(policyCopy.runTitle);
+    expect(inherited).toContain('data-approval-policy="smart_guard"');
+    expect(inherited).not.toContain(policyCopy.useProjectDefault);
+    for (const preset of ['step_by_step', 'smart_guard', 'final_gate_only']) {
+      expect(inherited).toContain(`value="${preset}"`);
+    }
+  });
+
+  test.each([
+    ['inherit', {}],
+    ['override', { approval_policy: ['final_merge'] }],
+    ['reset', {}],
+    ['reselect default', {}],
+  ] satisfies [string, LaunchApprovalFields][])('confirmed start: %s sends only the requested policy', async (action, expected) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ run_id: 'new-run', daemon_pid: 1, status: 'STARTED' }));
+    const client = new BatonApiClient('', fetchImpl);
+    client.mode = 'local';
+    const persistence = { save: vi.fn(), flush: vi.fn(), ensureLaunchRequestId: vi.fn(async () => 'launch-key') };
+    const onConfirm = (approval: LaunchApprovalFields) => startKeyedLaunch({
+      api: client, session, persistence, pending: null, request: { ...request, ...approval }, onPrepared: vi.fn(),
+    });
+    const { select, click, confirm } = await renderInteractive({ onConfirm });
+    if (action !== 'inherit') await select('final_gate_only');
+    if (action === 'reset') await click(policyCopy.useProjectDefault);
+    if (action === 'reselect default') await select('smart_guard');
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(persistence.save).not.toHaveBeenCalled();
+    await confirm();
+
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe('/api/runs/start');
+    expect(init?.method).toBe('POST');
+    const payload = JSON.parse(String(init?.body));
+    expect(payload).toEqual({ ...request, launch_request_id: 'launch-key', ...expected });
+    expect(persistence.save).toHaveBeenLastCalledWith({
+      workflow: { guided_pending_launch: JSON.stringify(payload), guided_launch_parent: session.active_run_id },
+    });
+    expect(smartGuard.gates).toEqual(gatesForPreset('smart_guard'));
+  });
+
+  test.each(['en', 'zh'] as const)('lists the effective preset, enabled gates and hard floor in %s', (locale) => {
+    vi.stubGlobal('window', { localStorage: { getItem: () => locale } });
+    const copy = MESSAGES[locale].approvalPolicy;
+    const html = bar({ confirmation: view });
+    const section = html.slice(html.indexOf('data-confirm-open'));
+    for (const label of [copy.currentPreset, copy.presets.smart_guard, copy.enabledGates, copy.hardFloor]) {
+      expect(section).toContain(label);
+    }
+    for (const gate of APPROVAL_GATES) {
+      expect(section.includes(copy.kindLabels[gate]), gate).toBe(smartGuard.gates.includes(gate));
+    }
+    expect(section).toContain(MESSAGES[locale].guided.m3.launch.confirm);
+  });
+
+  test.each([
+    ['closed', {}],
+    ['disabled', { confirmation: view, disabled: true }],
+    ['confirm', { confirmation: view }],
+    ['pending', { confirmation: view, pending: true }],
+    ['replan', { confirmation: view, locked: true, approvalPolicyInherited: true }],
+    ['retry', { confirmation: view, savedLaunch: { approval_policy: 'final_gate_only' } }],
+    ['unavailable', { confirmation: view, approvalPolicy: null }],
+  ] satisfies [string, Partial<GuidedLaunchBarProps>][])('has one primary button in the %s state', (_name, overrides: Partial<GuidedLaunchBarProps>) => {
+    const actions = primaryButtons(bar(overrides));
+    const launchLabel = overrides.confirmation ? m3.launch.confirm : m3.launch.action;
+    expect(actions).toHaveLength(1);
+    expect(actions[0]).toContain('data-primary="true"');
+    expect(actions[0]).toContain(overrides.confirmation ? 'guided-launch-bar__confirm-start' : 'guided-launch-bar__launch');
+    expect(actions[0]).toContain(overrides.pending ? m3.launch.launching : launchLabel);
+  });
+
+  test('lets the host or cross-review dialog own the primary action while launch confirmation waits', () => {
+    const inactive = bar({ primary: false, confirmation: view });
+    expect(inactive).not.toContain('data-confirm-open');
+    expect(primaryButtons(inactive)).toHaveLength(0);
+
+    const crossReview = renderToStaticMarkup(createElement(CrossReviewLaunchContext.Provider, {
+      value: {
+        dispatch: vi.fn(), pendingSnapshot: null, updatedPlan: null,
+        confirmation: { status: 'confirming', enabled: false, planChanged: false, snapshot: {
+          seats: [], planned_calls: 1, synthesizer: { provider: 'codex_sub', model: 'gpt-6' },
+        } },
+      },
+      children: createElement(GuidedLaunchBar, props({ mode: 'panel', confirmation: view })),
+    }));
+    expect(crossReview).not.toContain('data-confirm-open');
+    expect(primaryButtons(crossReview)).toHaveLength(1);
+    expect(crossReview).toContain(MESSAGES.en.guided.crossReview.confirmEnable);
+  });
+
+  test('a replan pre-fills its inherited baseline and can reselect it with the team locked', async () => {
+    const onConfirm = vi.fn();
+    const { control, select, click, render, displayedPreset, confirm } = await renderInteractive({
+      approvalPolicy: stepByStep, approvalPolicyInherited: true, locked: true, onConfirm,
+    });
+    expect(control('radio', 'step_by_step').checked).toBe(true);
+    await confirm();
+    expect(onConfirm).toHaveBeenLastCalledWith({});
+
+    await render();
+    await select('final_gate_only');
+    expect(displayedPreset().textContent).toContain(policyCopy.presets.final_gate_only);
+    await confirm();
+    expect(onConfirm).toHaveBeenLastCalledWith({ approval_policy: ['final_merge'] });
+
+    await render();
+    await click(policyCopy.useInheritedPolicy);
+    expect(displayedPreset().textContent).toContain(policyCopy.presets.step_by_step);
+    await confirm();
+    expect(onConfirm).toHaveBeenLastCalledWith({});
+  });
+
+  test('uses the legacy interactive baseline for a fresh launch and the parent baseline for a replan', () => {
+    expect(bar({ mode: 'interactive', approvalPolicy: undefined })).toContain('data-approval-policy="step_by_step"');
+    expect(bar({ mode: 'interactive', approvalPolicyInherited: true })).toContain('data-approval-policy="smart_guard"');
+  });
+
+  test('can clear a launch override if the project baseline becomes unavailable', async () => {
+    const onConfirm = vi.fn();
+    const { select, render, click } = await renderInteractive({ onConfirm });
+    await select('final_gate_only');
+    await render({ approvalPolicy: null });
+    await click(policyCopy.useProjectDefault);
+    await render({ approvalPolicy: null, confirmation: view });
+    await click(m3.launch.confirm);
+    expect(onConfirm).toHaveBeenCalledWith({});
+  });
+
+  test('a retry shows and submits the saved override even if a different policy was edited', async () => {
+    const onConfirm = vi.fn();
+    const { select, render, container, click } = await renderInteractive({ onConfirm });
+    await select('step_by_step');
+    const savedGates: ApprovalGate[] = ['milestone_signoff', 'final_merge'];
+    await render({ savedLaunch: { approval_policy: savedGates }, confirmation: view, locked: true });
+    expect(container.textContent).toContain(policyCopy.presets.custom);
+    expect(container.textContent).toContain(policyCopy.kindLabels.milestone_signoff);
+    expect(container.textContent).not.toContain(policyCopy.kindLabels.task_scope_amendment);
+    expect(container.textContent).not.toContain(policyCopy.changeForLaunch);
+    await click(m3.launch.confirm);
+    expect(onConfirm).toHaveBeenLastCalledWith({ approval_policy: savedGates });
+
+    await render({ savedLaunch: {}, confirmation: view, locked: true });
+    expect(container.textContent).toContain(policyCopy.presets.smart_guard);
+    await click(m3.launch.confirm);
+    expect(onConfirm).toHaveBeenLastCalledWith({});
+  });
+
+  test('a hand-picked gate set marks both summaries as custom and reaches confirmation', async () => {
+    const onConfirm = vi.fn();
+    const { container, control, displayedPreset, confirm } = await renderInteractive({ onConfirm });
+    const taskScope = control('checkbox', 'task_scope_amendment');
+    await act(async () => (propsOf(taskScope).onChange as (event: { currentTarget: { checked: boolean } }) => void)({
+      currentTarget: { checked: true },
+    }));
+    expect(displayedPreset().textContent).toContain(policyCopy.presets.custom);
+    await confirm();
+    expect(container.textContent).toContain(policyCopy.presets.custom);
+    expect(container.textContent).toContain(policyCopy.kindLabels.task_scope_amendment);
+    expect(onConfirm).toHaveBeenCalledWith({
+      approval_policy: ['task_scope_amendment', 'milestone_amendment', 'final_merge'],
+    });
   });
 });

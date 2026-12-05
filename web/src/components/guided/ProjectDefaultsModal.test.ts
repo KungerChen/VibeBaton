@@ -1,15 +1,16 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
-import type { BatonApiClient } from '../../api/client';
+import type { BatonApiClient, RolesConfigResponse } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { translateRole } from '../../i18n/presets';
-import type { BudgetProfile, RoleConfig, RolesConfigResponse } from '../../types/graph';
+import { APPROVAL_GATES } from '../../policy/approvalPolicy';
+import { TestDocument, type TestElement, collectElements, propsOf, resolveControlLabelText } from '../../testSupport/reactDom';
+import type { BudgetProfile, RoleConfig } from '../../types/graph';
+import type { ProjectDefaultsProps } from '../settings/ProjectDefaults';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import { ProjectDefaultsModal } from './ProjectDefaultsModal';
-
-import { TestDocument, type TestElement, collectElements, propsOf, resolveControlLabelText } from '../../testSupport/reactDom';
 
 function buildRolesConfig(budget: BudgetProfile = 'balanced'): RolesConfigResponse {
   return {
@@ -27,6 +28,7 @@ function buildRolesConfig(budget: BudgetProfile = 'balanced'): RolesConfigRespon
       { provider: 'claude_sub', model: 'sonnet@high', efforts: ['medium', 'high'], cost_tier: 'standard', ready: true, detail: '' },
       { provider: 'codex_sub', model: 'gpt-6.2-sol@high', efforts: ['medium', 'high', 'max'], cost_tier: 'flagship', ready: true, detail: '' },
     ],
+    policies: { approval_policy: { gates: ['milestone_amendment', 'final_merge'], preset: 'smart_guard' } },
   };
 }
 
@@ -65,13 +67,18 @@ describe('ProjectDefaultsModal', () => {
       model: payload.model,
       fallback: [],
     }));
+    const updateRolesConfig = vi.fn<BatonApiClient['updateRolesConfig']>().mockResolvedValue({
+      policies: { approval_policy: { gates: ['milestone_amendment', 'milestone_signoff', 'final_merge'], preset: 'custom' } },
+    });
 
     const client = {
       getRolesConfig,
       setBudgetProfile,
+      setRunLimits: vi.fn<BatonApiClient['setRunLimits']>(),
       updateRole,
+      updateRolesConfig,
       getModelCatalog,
-    } as unknown as Pick<BatonApiClient, 'getRolesConfig' | 'setBudgetProfile' | 'updateRole'>;
+    } satisfies ProjectDefaultsProps['client'];
 
     const onClose = vi.fn();
     const onSaved = vi.fn();
@@ -86,7 +93,7 @@ describe('ProjectDefaultsModal', () => {
           children: createElement(ProjectDefaultsModal, {
             open,
             onClose,
-            client: client as BatonApiClient,
+            client,
             onSaved,
             onToast,
           }),
@@ -94,7 +101,7 @@ describe('ProjectDefaultsModal', () => {
       );
     });
 
-    return { client, getRolesConfig, setBudgetProfile, updateRole, onClose, onSaved, onToast };
+    return { client, getRolesConfig, setBudgetProfile, updateRole, updateRolesConfig, onClose, onSaved, onToast };
   }
 
   test('loads roles config on open and renders budget choices and role rows', async () => {
@@ -115,7 +122,81 @@ describe('ProjectDefaultsModal', () => {
     ).toBe(true);
   });
 
-  test.each(['en', 'zh'] as const)('labels every interactive form control with projectDefaults.scope in %s', async (locale) => {
+  test.each(['en', 'zh'] as const)('shows project approval presets and a custom gate selection in %s', async (locale) => {
+    await mountModal({ locale });
+    const copy = MESSAGES[locale].approvalPolicy;
+    const approval = collectElements(container, (el) => 'data-approval-policy' in el.attributes)[0];
+    assert(approval, 'Expected the default approval policy section');
+    expect(approval.textContent).toContain(copy.projectTitle);
+    const scope = collectElements(approval, (el) => el.attributes['data-scope'] === 'project')[0];
+    expect(scope?.textContent).toBe(MESSAGES[locale].settings.projectDefault);
+
+    const radios = collectElements(approval, (el) => el.tagName === 'INPUT' && propsOf(el).type === 'radio');
+    expect(radios.map((el) => propsOf(el).value)).toEqual(['step_by_step', 'smart_guard', 'final_gate_only']);
+    expect(radios.filter((el) => propsOf(el).checked).map((el) => propsOf(el).value)).toEqual(['smart_guard']);
+    expect(resolveControlLabelText(radios[1], approval)).toContain(copy.recommended);
+
+    const status = collectElements(approval, (el) => el.attributes.role === 'status')[0];
+    assert(status, 'Expected the selected preset indicator');
+    expect(status.textContent).toContain(copy.presets.smart_guard);
+
+    const details = collectElements(approval, (el) => el.tagName === 'DETAILS')[0];
+    assert(details, 'Expected expandable approval gates');
+    expect(collectElements(details, (el) => el.tagName === 'SUMMARY')[0]?.textContent).toContain(copy.gates);
+    const gates = collectElements(details, (el) => el.tagName === 'INPUT' && propsOf(el).type === 'checkbox');
+    expect(gates.map((el) => propsOf(el).value)).toEqual([...APPROVAL_GATES]);
+    expect(propsOf(gates[3]).disabled).toBe(true);
+    expect(propsOf(gates[3]).checked).toBe(true);
+
+    await act(async () => {
+      (propsOf(gates[2]).onChange as (event: { currentTarget: { checked: boolean } }) => void)({ currentTarget: { checked: true } });
+    });
+    expect(status.textContent).toContain(copy.presets.custom);
+  });
+
+  test('keeps a custom approval policy draft on save failure and reports a successful retry', async () => {
+    const { updateRolesConfig, onSaved, onToast } = await mountModal();
+    updateRolesConfig.mockRejectedValueOnce(new Error('Policy save failed'));
+    const copy = MESSAGES.en.approvalPolicy;
+    const approval = collectElements(container, (el) => 'data-approval-policy' in el.attributes)[0];
+    assert(approval, 'Expected the default approval policy section');
+    const gates = collectElements(approval, (el) => el.tagName === 'INPUT' && propsOf(el).type === 'checkbox');
+    const signOff = gates.find((el) => propsOf(el).value === 'milestone_signoff');
+    assert(signOff, 'Expected the milestone sign-off gate');
+    await act(async () => {
+      (propsOf(signOff).onChange as (event: { currentTarget: { checked: boolean } }) => void)({ currentTarget: { checked: true } });
+    });
+
+    const save = collectElements(approval, (el) => el.tagName === 'BUTTON' && el.textContent === copy.save)[0];
+    assert(save, 'Expected the approval policy save button');
+    const clickSave = () => act(async () => (propsOf(save).onClick as () => void)());
+    await clickSave();
+    expect(onToast).toHaveBeenCalledWith('Policy save failed', 'err');
+    expect(onSaved).not.toHaveBeenCalled();
+    const status = collectElements(approval, (el) => el.attributes.role === 'status')[0];
+    expect(status?.textContent).toContain(copy.presets.custom);
+
+    await clickSave();
+    expect(updateRolesConfig).toHaveBeenLastCalledWith({
+      policies: { approval_policy: ['milestone_amendment', 'milestone_signoff', 'final_merge'] },
+    });
+    expect(updateRolesConfig).toHaveBeenCalledTimes(2);
+    expect(onSaved).toHaveBeenCalledOnce();
+    expect(onToast).toHaveBeenCalledWith(copy.saved, 'ok');
+    expect(collectElements(container, (el) => el.tagName === 'BUTTON' && el.attributes['data-primary'] === 'true').length).toBeLessThanOrEqual(1);
+  });
+
+  test('shows approval policy as unavailable when roles config has no policy', async () => {
+    const config = buildRolesConfig();
+    delete config.policies;
+    await mountModal({ config });
+    const approval = collectElements(container, (el) => 'data-approval-policy' in el.attributes)[0];
+    assert(approval, 'Expected the default approval policy section');
+    expect(approval.textContent).toContain(MESSAGES.en.approvalPolicy.unavailable);
+    expect(collectElements(approval, (el) => el.tagName === 'INPUT' || el.tagName === 'BUTTON')).toHaveLength(0);
+  });
+
+  test.each(['en', 'zh'] as const)('labels every budget, limit and role control with projectDefaults.scope in %s', async (locale) => {
     await mountModal({ locale });
     const model = collectElements(container, (el) => el.tagName === 'SELECT' && propsOf(el).name === 'model')[0];
     assert(model, 'Expected a model selector');
@@ -123,7 +204,8 @@ describe('ProjectDefaultsModal', () => {
     const scope = MESSAGES[locale].projectDefaults.scope;
     const controls = collectElements(
       container,
-      (el) => el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA',
+      (el) => (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA')
+        && !el.closest('[data-approval-policy]'),
     );
     expect(controls.length).toBeGreaterThanOrEqual(3);
 

@@ -753,3 +753,105 @@
     white-space: normal;
   }
 }
+.approval-activity {
+  display: grid;
+  gap: 8px;
+  min-inline-size: 0;
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--border);
+  font-size: var(--fs-body);
+  overflow-wrap: anywhere;
+}
+
+.approval-activity__title {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+}
+
+.approval-activity__counts,
+.approval-activity__deferrals {
+  display: grid;
+  gap: 4px 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.approval-activity__counts {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+}
+
+.approval-activity__count,
+.approval-activity__meta {
+  display: flex;
+  align-items: baseline;
+  gap: 4px 8px;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+.approval-activity__count {
+  justify-content: space-between;
+  padding-block: 4px;
+}
+
+.approval-activity__count dd {
+  margin: 0;
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.approval-activity__deferral {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  padding-block: 8px;
+  border-block-start: 1px solid var(--border);
+}
+
+.approval-activity__meta {
+  flex-wrap: wrap;
+}
+
+.approval-activity__meta strong {
+  color: var(--text-strong);
+  font-weight: var(--fw-medium);
+}
+
+.approval-activity p {
+  margin: 0;
+}
+
+.approval-activity__receipt-link {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 32px;
+  color: var(--text-strong);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.approval-activity__receipt {
+  min-inline-size: 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.approval-activity__receipt summary {
+  cursor: pointer;
+}
+
+.approval-activity__receipt pre {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+}
+
+.approval-activity__receipt-link:focus-visible,
+.approval-activity__receipt summary:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}

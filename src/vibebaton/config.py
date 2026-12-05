@@ -12,8 +12,9 @@ import tomllib
 from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
+from .approval_policy import APPROVAL_PRESETS, derive_preset, normalize_gates
 from .schemas import is_panel_member_id
 
 ALLOWED_BUDGET_PROFILES = ("eco", "balanced", "max_quality")
@@ -53,11 +54,22 @@ class PolicySettings:
     max_self_heal_attempts: int = 2
     max_review_rejects: int = 2
     require_human_approval_at: list[str] = field(
-        default_factory=lambda: ["rfc_signoff", "plan_amendment", "final_merge"]
+        default_factory=lambda: list(APPROVAL_PRESETS["smart_guard"])
     )
     budget_profile: str = "balanced"
     auto_resolve_merge_conflicts: bool = True
     max_conflict_resolve_attempts: int = 1
+
+
+class ApprovalPolicySummary(TypedDict):
+    gates: list[str]
+    preset: str
+
+
+def approval_policy_of(policies: PolicySettings) -> ApprovalPolicySummary:
+    """Project the configured gates as an API-ready policy summary."""
+    gates = normalize_gates(policies.require_human_approval_at)
+    return {"gates": list(gates), "preset": derive_preset(gates)}
 
 
 @dataclass
@@ -450,17 +462,17 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
     )
 
     p_raw = raw.get("policies", {})
+    try:
+        approval_gates = normalize_gates(
+            p_raw.get("require_human_approval_at", list(APPROVAL_PRESETS["smart_guard"]))
+        )
+    except ValueError as exc:
+        raise ValueError(f"Invalid policies.require_human_approval_at. {exc}") from exc
     policies = PolicySettings(
         machine_gate_before_ai_review=bool(p_raw.get("machine_gate_before_ai_review", True)),
         max_self_heal_attempts=int(p_raw.get("max_self_heal_attempts", 2)),
         max_review_rejects=int(p_raw.get("max_review_rejects", 2)),
-        require_human_approval_at=[
-            str(x)
-            for x in p_raw.get(
-                "require_human_approval_at",
-                ["rfc_signoff", "plan_amendment", "final_merge"],
-            )
-        ],
+        require_human_approval_at=list(approval_gates),
         budget_profile=_validate_budget_profile(p_raw.get("budget_profile", PolicySettings.budget_profile)),
         auto_resolve_merge_conflicts=bool(
             p_raw.get("auto_resolve_merge_conflicts", PolicySettings.auto_resolve_merge_conflicts)
@@ -576,6 +588,11 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
     )
 
 
+def load_config(path: Path) -> BatonConfig:
+    """Load and validate a configuration file."""
+    return parse_config_dict(_load_raw_mapping(path), source_path=path)
+
+
 def find_config_path(repo_dir: Path, explicit: Path | None = None) -> Path:
     """Locate configuration file in priority order: explicit > repo local > package example."""
     if explicit is not None:
@@ -610,8 +627,7 @@ class HotReloadConfig:
         with self._lock:
             stat = os.stat(self.path)
             if force or self._config is None or stat.st_mtime_ns != self._mtime_ns:
-                raw = _load_raw_mapping(self.path)
-                self._config = parse_config_dict(raw, source_path=self.path)
+                self._config = load_config(self.path)
                 self._mtime_ns = stat.st_mtime_ns
             return self._config
 

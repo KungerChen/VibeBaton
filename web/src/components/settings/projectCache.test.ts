@@ -1,11 +1,11 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, expect, test, vi } from 'vitest';
-import { BatonApiClient, type LineupProfilesResponse } from '../../api/client';
+import { BatonApiClient, type LineupProfilesResponse, type RolesConfigResponse, type RolesConfigUpdateResult } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
-import type { PricingStatusResponse, RolesConfigResponse } from '../../types/graph';
+import type { PricingStatusResponse } from '../../types/graph';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
 import { SettingsCentre, type SettingsCentreProps } from './SettingsCentre';
 import { clearProjectCache, readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
@@ -15,6 +15,7 @@ const initial: RolesConfigResponse = {
   providers: { codex_sub: { command: ['codex'], max_concurrency: 1 } },
   roles: { critical_executor: { provider: 'codex_sub', model: 'gpt-6.2-sol', fallback: [] } },
   limits: { max_invocations: 10, max_model_minutes: 0, max_reported_cost_usd: 0 },
+  policies: { approval_policy: { gates: ['milestone_amendment', 'final_merge'], preset: 'smart_guard' } },
 };
 
 const profile = (name: string): LineupProfilesResponse => ({
@@ -81,6 +82,8 @@ test('opening Preferences warms all four resources and Project paints from cache
   fixture.refreshPending();
   await fixture.render('project');
   fixture.find((element) => element.attributes['data-budget-option'] === 'balanced');
+  const policyStatus = fixture.find((element) => element.attributes.role === 'status' && Boolean(element.closest('[data-approval-policy]')));
+  expect(policyStatus.textContent).toContain(MESSAGES.en.approvalPolicy.presets.smart_guard);
   expect(fixture.container.textContent).toContain('First lineup');
   expect(fixture.container.textContent).toContain('round2-pricing-model');
 
@@ -133,6 +136,44 @@ test('saved budget, limits, role, lineup and pricing are rendered on reopen befo
   expect(container.textContent).toContain('saved-role-model');
   expect(container.textContent).toContain('Saved lineup');
   expect(container.textContent).toContain('saved-price-model');
+});
+
+test('saving the approval policy posts the gates and retains the saved policy after a stale refresh and reopen', async () => {
+  const { client, config, find, render, refreshPending } = setup();
+  const copy = MESSAGES.en.approvalPolicy;
+  const saved: RolesConfigUpdateResult = {
+    policies: { approval_policy: { gates: ['milestone_amendment', 'milestone_signoff', 'final_merge'], preset: 'custom' } },
+  };
+  client.mode = 'local';
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(saved));
+  vi.stubGlobal('fetch', fetch);
+
+  await render('preferences');
+  refreshPending();
+  let deliverOldConfig!: (value: RolesConfigResponse) => void;
+  config.mockImplementationOnce(() => new Promise((resolve) => { deliverOldConfig = resolve; }));
+  await render('project');
+
+  const signOff = () => find((element) => element.tagName === 'INPUT' && propsOf(element).value === 'milestone_signoff');
+  expect(propsOf(signOff()).checked).toBe(false);
+  await act(async () => {
+    (propsOf(signOff()).onChange as (event: { currentTarget: { checked: boolean } }) => void)({ currentTarget: { checked: true } });
+  });
+  expect(fetch).not.toHaveBeenCalled();
+  const save = find((element) => element.tagName === 'BUTTON' && element.textContent === copy.save);
+  await act(async () => (propsOf(save).onClick as () => void)());
+  expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/config/roles', expect.objectContaining({
+    method: 'POST',
+    body: JSON.stringify({ policies: { approval_policy: ['milestone_amendment', 'milestone_signoff', 'final_merge'] } }),
+  }));
+
+  await act(async () => deliverOldConfig(initial));
+  expect(readProjectCache(client).rolesConfig).toEqual({ ...initial, policies: saved.policies });
+  await render();
+  await render('project');
+  expect(propsOf(signOff()).checked).toBe(true);
+  const policyStatus = find((element) => element.attributes.role === 'status' && Boolean(element.closest('[data-approval-policy]')));
+  expect(policyStatus.textContent).toContain(copy.presets.custom);
 });
 
 test('a workspace change discards late responses from the previous project for the same client', async () => {

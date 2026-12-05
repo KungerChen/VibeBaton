@@ -1,12 +1,14 @@
 import { Term } from '../term/Term';
 import { useEffect, useId, useRef, useState } from 'react';
-import type { BatonApiClient, ModelCatalogEntry } from '../../api/client';
+import type { BatonApiClient, ModelCatalogEntry, RolesConfigResponse } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay, translateRole } from '../../i18n/presets';
-import type { BudgetProfile, RoleConfig, RolesConfigResponse, RunLimitKey, RunLimits } from '../../types/graph';
+import type { BudgetProfile, RoleConfig, RunLimitKey, RunLimits } from '../../types/graph';
+import type { ApprovalGate } from '../../policy/approvalPolicy';
 import { Button } from '../ui/button';
 import { Input, Select } from '../ui/input';
+import { ApprovalPolicyPicker } from './ApprovalPolicyPicker';
 import { ScopeBadge } from './ScopeBadge';
 import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 import {
@@ -16,7 +18,7 @@ import {
 
 export interface ProjectDefaultsProps {
   locale?: Locale;
-  client: Pick<BatonApiClient, 'getRolesConfig' | 'updateRole' | 'setBudgetProfile' | 'setRunLimits'> & Partial<Pick<BatonApiClient, 'getModelCatalog'>>;
+  client: Pick<BatonApiClient, 'getRolesConfig' | 'updateRole' | 'updateRolesConfig' | 'setBudgetProfile' | 'setRunLimits'> & Partial<Pick<BatonApiClient, 'getModelCatalog'>>;
   onToast(message: string, kind?: 'ok' | 'err'): void;
   onSaved?: () => void;
 }
@@ -48,6 +50,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
   const messages = MESSAGES[locale];
   const copy = messages.projectDefaults;
   const limitsCopy = messages.guided.limits;
+  const policyCopy = messages.approvalPolicy;
   const budgetGroupId = useId();
   const project = readProjectCache(client);
   const [config, setConfig] = useState(() => project.rolesConfig);
@@ -62,6 +65,9 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
   const [editedLimits, setEditedLimits] = useState<Partial<Record<RunLimitKey, string>>>({});
   const limitsDraft = { ...limitDraft(config?.limits), ...editedLimits };
   const [limitsError, setLimitsError] = useState<string | null>(null);
+  const [editedPolicy, setEditedPolicy] = useState<ApprovalGate[] | null>(null);
+  const savedPolicy = config?.policies?.approval_policy;
+  const policyGates = savedPolicy && (editedPolicy ?? savedPolicy.gates);
   const inFlight = useRef(false);
 
   useEffect(() => {
@@ -101,6 +107,15 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
     }
   }
 
+  function saveApprovalPolicy(gates: readonly ApprovalGate[]) {
+    void save('approval_policy', async () => {
+      const { policies } = await client.updateRolesConfig({ policies: { approval_policy: gates } });
+      applyConfig((current) => ({ ...current, policies }));
+      setEditedPolicy(null);
+      onToast(policyCopy.saved, 'ok');
+    });
+  }
+
   function editRole(role: string, patch: { provider?: string; model?: string }) {
     setEditedRoles((current) => ({
       ...current, [role]: { ...(current[role] ?? config!.roles[role]), ...patch },
@@ -134,6 +149,22 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
                   {copy.scope}: {messages.budgetProfile.options[profile].label}
                 </label>
               ))}
+            </fieldset>
+            <fieldset className="grid min-w-0 gap-3" data-approval-policy>
+              <legend className="mb-2 text-lg font-semibold text-text-strong">
+                {!policyGates && <>{policyCopy.projectTitle}{' '}</>}
+                <ScopeBadge scope="project" />
+              </legend>
+              {policyGates ? (
+                <>
+                  <ApprovalPolicyPicker gates={policyGates} scope="project" disabled={saving !== null} onChange={setEditedPolicy} />
+                  <Button variant="outline" size="sm" className="justify-self-start" disabled={saving !== null}
+                    aria-busy={saving === 'approval_policy'}
+                    onClick={() => saveApprovalPolicy(policyGates)}>
+                    {policyCopy.save}
+                  </Button>
+                </>
+              ) : <p>{policyCopy.unavailable}</p>}
             </fieldset>
             {config.limits ? (
               <form data-run-limits className="grid min-w-0 gap-3" onSubmit={(event) => {

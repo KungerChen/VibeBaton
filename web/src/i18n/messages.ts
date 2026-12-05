@@ -1,5 +1,7 @@
+import type { DecisionKind } from '../api/client';
 import type { CrossReviewIneligibleReason } from '../components/guided/crossReview';
 import type { TourStepId } from '../components/tour/tourSteps';
+import type { ApprovalGate, ApprovalPreset } from '../policy/approvalPolicy';
 import type { AttentionCategory, BudgetProfile, CostTier, ExecutionState, NodeType, PresetCategory, Scenario, TraceKind } from '../types/graph';
 
 export type Locale = 'en' | 'zh';
@@ -830,6 +832,122 @@ export const ATTENTION_TITLE_KEYS = {
 
 type AttentionTitleKey = (typeof ATTENTION_TITLE_KEYS)[AttentionCategory];
 
+const APPROVAL_POLICY_EN = {
+  projectTitle: 'Default approval policy',
+  runTitle: 'Run approval policy',
+  currentPreset: 'Selected preset',
+  presets: {
+    step_by_step: 'Step by step',
+    smart_guard: 'Smart guard',
+    final_gate_only: 'Final gate only',
+    custom: 'Custom',
+  } satisfies Record<ApprovalPreset, string>,
+  recommended: 'Recommended',
+  required: 'Required this phase',
+  gates: 'Approval gates',
+  enabledGates: 'Enabled human approval gates',
+  gateCount: (enabled: number, total: number) => `Enabled ${enabled} of ${total}`,
+  kindLabels: {
+    task_scope_amendment: 'Task scope amendment',
+    milestone_amendment: 'Milestone amendment',
+    milestone_signoff: 'Milestone sign-off',
+    final_merge: 'Final approval before merging into main',
+    merge_conflict: 'Merge conflict',
+    general: 'General decision',
+  } satisfies Record<ApprovalGate | DecisionKind, string>,
+  hardFloor: 'The physical whitelist and symlink guard enforce file boundaries. The [limits] fuse pauses the run at its configured caps. Unresolved Git merge conflicts require a human decision. Final merge requires human approval.',
+  changeForLaunch: 'Change policy for this launch',
+  changeForRun: 'Change policy for this run',
+  useProjectDefault: 'Use project default',
+  useInheritedPolicy: 'Use inherited policy',
+  save: 'Save approval policy',
+  saved: 'Approval policy saved',
+  saveFailed: 'Could not save the approval policy',
+  unavailable: 'Approval policy unavailable',
+  version: (version: number) => `Policy version ${version}`,
+  decisionChanged: 'The decision or approval policy changed. Review the latest state and try again.',
+  autoApproveSameKind: 'Auto-approve the same kind for the rest of this run',
+  applyPolicyAndContinue: (count: number) => `Apply new policy to ${count} ${count === 1 ? 'item' : 'items'} and continue`,
+  effects: {
+    task_scope_amendment: 'Send eligible scope gaps to milestone close-out for repair.',
+    milestone_amendment: 'Retry repairs within the approved scope up to the review retry limit.',
+    milestone_signoff: 'Record the milestone sign-off so the next milestone can start.',
+    merge_conflict: 'Resolve the Git merge conflict before continuing.',
+    general: 'Review the blocker and decide whether the run can continue.',
+  } satisfies Record<DecisionKind, string>,
+  humanApproval: 'Human approval',
+  policyAutoHandled: 'Policy auto-handled',
+  openDeferrals: (count: number) => `Open scope deferrals (${count})`,
+  eventLabels: {
+    scope_deferred: 'Scope deferred',
+    scope_deferred_resolved: 'Scope deferral resolved',
+    auto_approved: 'Auto-approved by policy',
+    approval_policy_updated: 'Approval policy updated',
+    waiting_human_decision: 'Waiting for human decision',
+    milestone_signoff_recorded: 'Milestone sign-off recorded',
+    scope_deferred_fix_started: 'Deferred scope repair started',
+    scope_deferred_fix_finished: 'Deferred scope repair finished',
+  },
+};
+
+const APPROVAL_POLICY_ZH: StringShape<typeof APPROVAL_POLICY_EN> = {
+  projectTitle: '默认审批策略',
+  runTitle: '本次运行审批策略',
+  currentPreset: '当前档位',
+  presets: {
+    step_by_step: '步步确认',
+    smart_guard: '智能托管',
+    final_gate_only: '仅终验把关',
+    custom: '自定义',
+  },
+  recommended: '推荐',
+  required: '本期必选',
+  gates: '细粒度审批点',
+  enabledGates: '已开启的人工审批点',
+  gateCount: (enabled, total) => `已开启 ${enabled}/${total} 项`,
+  kindLabels: {
+    task_scope_amendment: '任务范围修订',
+    milestone_amendment: '里程碑范围修订',
+    milestone_signoff: '里程碑签字',
+    final_merge: '合入主分支前最终验收',
+    merge_conflict: '合并冲突',
+    general: '一般裁决',
+  },
+  hardFloor: '物理路径白名单和符号链接拦截始终生效。触及 [limits] 硬限额时运行暂停。未解决的 Git 合并冲突需要人工裁决。最终合入需要人工批准。',
+  changeForLaunch: '调整本次发车的审批策略',
+  changeForRun: '调整本次运行的审批策略',
+  useProjectDefault: '使用项目默认策略',
+  useInheritedPolicy: '使用继承的策略',
+  save: '保存审批策略',
+  saved: '审批策略已保存',
+  saveFailed: '无法保存审批策略',
+  unavailable: '暂无审批策略',
+  version: (version) => `策略版本 ${version}`,
+  decisionChanged: '等待项或审批策略已变更。请核对最新状态后重试。',
+  autoApproveSameKind: '本次运行后续同类卡点自动放行',
+  applyPolicyAndContinue: (count) => `按新策略放行 ${count} 项并继续`,
+  effects: {
+    task_scope_amendment: '将符合条件的范围缺口转交里程碑收口补齐。',
+    milestone_amendment: '在已批准范围内继续修复，直至通过审校或达到重试上限。',
+    milestone_signoff: '登记里程碑签字，允许进入下一里程碑。',
+    merge_conflict: '先解决 Git 合并冲突，再继续运行。',
+    general: '查看阻塞原因并决定是否继续运行。',
+  },
+  humanApproval: '人工批准',
+  policyAutoHandled: '策略自动处理',
+  openDeferrals: (count) => `未销账的范围挂账（${count} 项）`,
+  eventLabels: {
+    scope_deferred: '范围缺口已挂账',
+    scope_deferred_resolved: '范围挂账已销账',
+    auto_approved: '已按策略自动放行',
+    approval_policy_updated: '审批策略已更新',
+    waiting_human_decision: '等待人工裁决',
+    milestone_signoff_recorded: '已登记里程碑签字',
+    scope_deferred_fix_started: '开始补齐范围缺口',
+    scope_deferred_fix_finished: '范围缺口补齐流程已结束',
+  },
+};
+
 const SETTINGS_EN = {
   title: 'Settings',
   preferences: 'Preferences',
@@ -1040,6 +1158,7 @@ const PALETTE_ZH: StringShape<typeof PALETTE_EN> = {
 };
 
 export interface Messages {
+  approvalPolicy: StringShape<typeof APPROVAL_POLICY_EN>;
   settings: StringShape<typeof SETTINGS_EN>;
   palette: StringShape<typeof PALETTE_EN>;
   docTitle: string;
@@ -2107,6 +2226,7 @@ export interface Messages {
 
 export const MESSAGES: Record<Locale, Messages> = {
   en: {
+    approvalPolicy: APPROVAL_POLICY_EN,
     settings: SETTINGS_EN,
     palette: PALETTE_EN,
     docTitle: 'VibeBaton - Multi-Agent Workflow Canvas',
@@ -3452,6 +3572,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     },
   },
   zh: {
+    approvalPolicy: APPROVAL_POLICY_ZH,
     settings: SETTINGS_ZH,
     palette: PALETTE_ZH,
     docTitle: 'VibeBaton — 多智能体工作流画布',

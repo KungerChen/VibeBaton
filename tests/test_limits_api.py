@@ -5,8 +5,8 @@ Covers:
 2. ``PUT /api/config/limits`` updates ``[limits]`` numerically, preserves comments/sections/line endings,
    reloads via ``HotReloadConfig``, resets cleanly to zeros, and leaves ``PUT /api/config/budget`` unchanged.
 3. ``PUT /api/config/limits`` rejects invalid payloads and non-finite JSON with 400 without modifying disk.
-4. ``GET /api/runs/{id}`` and ``GET /api/runs/latest`` keep top-level snapshot keys and pass through
-   ``telemetry.limit_state == compute_run_limit_state(snapshot["events"])``.
+4. ``GET /api/runs/{id}`` and ``GET /api/runs/latest`` expose the approval policy and open decisions
+   alongside ``telemetry.limit_state == compute_run_limit_state(snapshot["events"])``.
 """
 
 from __future__ import annotations
@@ -133,8 +133,11 @@ class TestLimitsConfigApi(_LimitsApiTestCase):
         self.assertEqual(headers["Access-Control-Allow-Origin"], DEV_ORIGIN)
         self.assertEqual(
             set(body),
-            {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits"},
+            {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits", "policies"},
         )
+        self.assertEqual(body["policies"], {
+            "approval_policy": {"gates": ["milestone_amendment", "final_merge"], "preset": "smart_guard"},
+        })
         self.assertEqual(
             body["limits"],
             {"max_invocations": 0, "max_model_minutes": 0.0, "max_reported_cost_usd": 0.0},
@@ -326,10 +329,17 @@ class TestLimitsConfigApi(_LimitsApiTestCase):
 
 
 class TestLimitsRunSnapshotApi(_LimitsApiTestCase):
-    def test_run_snapshots_include_limit_state_for_running_and_paused_runs(self) -> None:
-        status, _, started = self.send_json("/api/runs/start", {"rfc_markdown": "# Limit Run\n\nTest limits.\n"})
+    def test_run_snapshots_include_limit_and_approval_state_for_running_and_paused_runs(self) -> None:
+        status, _, started = self.send_json("/api/runs/start", {
+            "rfc_markdown": "# Limit Run\n\nTest limits.\n",
+            "approval_policy": "final_gate_only",
+        })
         self.assertEqual(status, 201)
         run_id = started["run_id"]
+        snapshot_keys = {
+            "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
+        }
+        approval_policy = {"preset": "final_gate_only", "gates": ["final_merge"], "version": 1}
 
         store = StateStore(self.repo / ".baton" / "state.sqlite")
         store.update_run_status(run_id, RunStatus.RUNNING)
@@ -362,7 +372,10 @@ class TestLimitsRunSnapshotApi(_LimitsApiTestCase):
             with self.subTest(stage="running", path=path):
                 get_status, _, snapshot = self.get(path)
                 self.assertEqual(get_status, 200)
-                self.assertEqual(set(snapshot), {"run", "milestones", "tasks", "events", "quotas", "telemetry"})
+                self.assertEqual(set(snapshot), snapshot_keys)
+                self.assertEqual(snapshot["run"]["status"], RunStatus.RUNNING)
+                self.assertEqual(snapshot["approval_policy"], approval_policy)
+                self.assertEqual(snapshot["open_decisions"], [])
                 self.assertEqual(
                     snapshot["telemetry"]["limit_state"],
                     compute_run_limit_state(snapshot["events"]),
@@ -387,12 +400,19 @@ class TestLimitsRunSnapshotApi(_LimitsApiTestCase):
         store.update_run_status(
             run_id, RunStatus.PAUSED, summary="Run limit reached: max_invocations (50/50 invocations)"
         )
+        decision_id = store.open_decision(run_id, "general", None, None, None, prompt="Review required")
 
         for path in (f"/api/runs/{run_id}", "/api/runs/latest"):
             with self.subTest(stage="paused", path=path):
                 get_status, _, snapshot = self.get(path)
                 self.assertEqual(get_status, 200)
-                self.assertEqual(set(snapshot), {"run", "milestones", "tasks", "events", "quotas", "telemetry"})
+                self.assertEqual(set(snapshot), snapshot_keys)
+                self.assertEqual(snapshot["run"]["status"], RunStatus.PAUSED)
+                self.assertEqual(snapshot["approval_policy"], approval_policy)
+                self.assertEqual(snapshot["open_decisions"], [{
+                    "decision_id": decision_id, "decision_kind": "general",
+                    "task_id": None, "milestone_id": None, "candidate_sha": None,
+                }])
                 expected_limit_state = compute_run_limit_state(snapshot["events"])
                 self.assertEqual(snapshot["telemetry"]["limit_state"], expected_limit_state)
                 self.assertIsNotNone(snapshot["telemetry"]["limit_state"]["limit_pause"])
