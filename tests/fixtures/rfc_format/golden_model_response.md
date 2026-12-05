@@ -1,0 +1,27 @@
+# Spreadsheet import
+
+## Goals
+
+A reviewer can import a spreadsheet and see the row number of each invalid cell.
+
+## Constraints
+
+- Keep the source file available.
+
+## Non-Goals
+
+- Browser editing.
+
+## Architecture & Deliverables
+
+[Fill in: files, interfaces, or APIs to deliver and dependencies between phases]
+
+## Verification & Acceptance Criteria
+
+1. [Fill in: the input, the action to take, and the expected result]
+
+[Fill in: verification commands and working directory. Put the completed commands in a bash code block.]
+
+```bash
+  npm run test
+```

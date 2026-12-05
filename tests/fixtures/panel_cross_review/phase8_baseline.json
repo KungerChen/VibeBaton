@@ -1,0 +1,127 @@
+{
+  "calls": [
+    {
+      "provider": "http",
+      "model": "A",
+      "prompt": "c09c5adf0c97243ee65f5c50c61fbf4e328b477e00327a46583b5f803dc28183",
+      "artifact_key": "panel_seat_1",
+      "fallback": [
+        {
+          "provider": "alternate",
+          "model": "A"
+        }
+      ],
+      "cwd": "<repo>"
+    },
+    {
+      "provider": "http",
+      "model": "B",
+      "prompt": "ab76ae30e918e106179324643c7bcb118bbcf7f9d4ad4c63c44f6ee57ac7707d",
+      "artifact_key": "panel_seat_2",
+      "fallback": [
+        {
+          "provider": "alternate",
+          "model": "B"
+        }
+      ],
+      "cwd": "<repo>"
+    },
+    {
+      "provider": "http",
+      "model": "S",
+      "prompt": "31ea6362f79263620d11f628686ed602ca2b4660f31dbe8f6e56fe0dccbc9ef4",
+      "artifact_key": "panel_synthesizer",
+      "fallback": [
+        {
+          "provider": "alternate",
+          "model": "S"
+        }
+      ],
+      "cwd": "<repo>"
+    }
+  ],
+  "files": {
+    "panel/master_spec.md": "# Master Spec\n\nKeep drafts local.",
+    "panel/seat_1.md": "## Findings\n- None\n\n## Recommendations\n- Keep drafts local.\n\n## Risks & Open Questions\n- None\n",
+    "panel/seat_2.md": "## Findings\n- None\n\n## Recommendations\n- Record the offline decision — src/drafts.py\n\n## Risks & Open Questions\n- None\n",
+    "panel/trace.json": "{\n  \"decision_count\": 0,\n  \"decisions\": [],\n  \"decisions_error\": \"\",\n  \"decisions_status\": \"valid\",\n  \"decisions_valid\": true,\n  \"disagreement_count\": 0,\n  \"members\": [\n    {\n      \"error\": \"\",\n      \"member_id\": \"seat_1\",\n      \"model\": \"A\",\n      \"ok\": true,\n      \"perspective\": \"Perspective 1\",\n      \"proposals\": [\n        {\n          \"citations\": [],\n          \"id\": \"seat_1-R1\",\n          \"kind\": \"recommendation\",\n          \"text\": \"Keep drafts local.\"\n        }\n      ],\n      \"provider\": \"http\",\n      \"report_file\": \"seat_1.md\",\n      \"structured\": true\n    },\n    {\n      \"error\": \"\",\n      \"member_id\": \"seat_2\",\n      \"model\": \"B\",\n      \"ok\": true,\n      \"perspective\": \"Perspective 2\",\n      \"proposals\": [\n        {\n          \"citations\": [\n            {\n              \"found\": false,\n              \"path\": \"src/drafts.py\",\n              \"raw\": \"src/drafts.py\"\n            }\n          ],\n          \"id\": \"seat_2-R1\",\n          \"kind\": \"recommendation\",\n          \"text\": \"Record the offline decision — src/drafts.py\"\n        }\n      ],\n      \"provider\": \"http\",\n      \"report_file\": \"seat_2.md\",\n      \"structured\": true\n    }\n  ],\n  \"proposal_count\": 2,\n  \"version\": 1\n}\n"
+  },
+  "events": [
+    {
+      "kind": "panel_started",
+      "actor": "panel",
+      "message": "Panel started with 2 specialists",
+      "payload": {
+        "member_count": 2,
+        "run_id": "run-example"
+      }
+    },
+    {
+      "kind": "panel_member_completed",
+      "actor": "panel:seat_1",
+      "message": "Panel specialist seat_1 completed",
+      "payload": {
+        "member_id": "seat_1",
+        "perspective": "Perspective 1",
+        "provider": "http",
+        "model": "A",
+        "ok": true,
+        "tokens_in": 10,
+        "tokens_out": 5,
+        "cost_usd": 0.01,
+        "elapsed_sec": 0.0,
+        "preview": "## Findings - None ## Recommendations - Keep drafts local. ## Risks & Open Questions - None",
+        "output_path": "<repo>/run-example/panel/seat_1.md",
+        "error": ""
+      }
+    },
+    {
+      "kind": "panel_member_completed",
+      "actor": "panel:seat_2",
+      "message": "Panel specialist seat_2 completed",
+      "payload": {
+        "member_id": "seat_2",
+        "perspective": "Perspective 2",
+        "provider": "http",
+        "model": "B",
+        "ok": true,
+        "tokens_in": 10,
+        "tokens_out": 5,
+        "cost_usd": 0.01,
+        "elapsed_sec": 0.0,
+        "preview": "## Findings - None ## Recommendations - Record the offline decision — src/drafts.py ## Risks & Open Questions - None",
+        "output_path": "<repo>/run-example/panel/seat_2.md",
+        "error": ""
+      }
+    },
+    {
+      "kind": "panel_synthesized",
+      "actor": "panel:synthesizer",
+      "message": "Panel synthesized master spec from 2/2 reports",
+      "payload": {
+        "member_count": 2,
+        "succeeded_count": 2,
+        "provider": "http",
+        "model": "S",
+        "tokens_in": 10,
+        "tokens_out": 5,
+        "cost_usd": 0.01,
+        "elapsed_sec": 0.0,
+        "preview": "# Master Spec Keep drafts local.",
+        "master_spec_path": "<repo>/run-example/panel/master_spec.md"
+      }
+    },
+    {
+      "kind": "panel_trace_recorded",
+      "actor": "panel",
+      "message": "Panel trace recorded: 2 proposals, 0 decisions, 0 disagreements",
+      "payload": {
+        "trace_path": "<repo>/run-example/panel/trace.json",
+        "proposal_count": 2,
+        "decision_count": 0,
+        "disagreement_count": 0,
+        "decisions_valid": true
+      }
+    }
+  ]
+}

@@ -232,7 +232,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         def runner(prompt: str) -> tuple[str, str, str]:
             prompts.append(prompt)
             return "codex_sub", "gpt-6.2-astra@xhigh", (
-                "Ready.\n```guide\n" + json.dumps(guide) + "\n```\n````rfc\n" + self.RFC + "````\n"
+                "Ready.\n```guide\n" + json.dumps(guide) + "\n```\n````rfc\n" + self.LEAN_RFC + "````\n"
             )
 
         with patch.object(brainstorm, "_provider_dispatch", return_value=runner):
@@ -272,7 +272,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         def runner(prompt: str) -> tuple[str, str, str]:
             guide = {"question": "", "options": [], "checklist": []}  # no size from the model
             return "codex_sub", "gpt-6.2-astra@xhigh", (
-                "Ready.\n```guide\n" + json.dumps(guide) + "\n```\n````rfc\n" + self.RFC + "````\n"
+                "Ready.\n```guide\n" + json.dumps(guide) + "\n```\n````rfc\n" + self.LEAN_RFC + "````\n"
             )
 
         def chat() -> dict:
@@ -326,7 +326,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
 
     def test_readiness_failure_preserves_a_completed_online_turn(self) -> None:
         def runner(_: str) -> tuple[str, str, str]:
-            return "codex_sub", "gpt-6.2-sol@high", f"Ready.\n````rfc\n{self.RFC}````\n"
+            return "codex_sub", "gpt-6.2-sol@high", f"Ready.\n````rfc\n{self.LEAN_RFC}````\n"
 
         with patch.object(brainstorm, "_provider_dispatch", return_value=runner), \
              patch("vibebaton.cli_registry.scan_host_clis", side_effect=OSError("scan failed")):
@@ -335,7 +335,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertEqual(body["code"], "READINESS_UNAVAILABLE")
         session = self.get_session()
         self.assertTrue(session["brainstorm"]["has_online_draft"])
-        self.assertEqual(session["brainstorm"]["latest_rfc_draft"], self.RFC)
+        self.assertEqual(session["brainstorm"]["latest_rfc_draft"], self.LEAN_RFC)
 
     def test_session_remains_accessible_during_live_turn(self) -> None:
         entered, release = threading.Event(), threading.Event()
@@ -386,7 +386,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
             return original(handler, repo, config)
 
         def runner(_: str) -> tuple[str, str, str]:
-            return "codex_sub", "model", f"Ready.\n````rfc\n{self.RFC}````\n"
+            return "codex_sub", "model", f"Ready.\n````rfc\n{self.LEAN_RFC}````\n"
 
         with patch.object(brainstorm, "_provider_dispatch", return_value=runner), \
              patch.object(web_server._CanvasRequestHandler, "_readiness", slow_readiness), \
@@ -395,7 +395,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
             try:
                 self.assertTrue(entered.wait(5), "readiness scan did not start")
                 restored = pool.submit(self.get_session).result(timeout=2)
-                self.assertEqual(restored["brainstorm"]["latest_rfc_draft"], self.RFC)
+                self.assertEqual(restored["brainstorm"]["latest_rfc_draft"], self.LEAN_RFC)
                 status, body = pool.submit(self.put_session, {"workflow": {"preset": "starter_2tier"}}).result(timeout=2)
                 self.assertEqual(status, 200, body)
             finally:
@@ -450,7 +450,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                     return original(handler, repo, config)
 
                 def runner(_: str) -> tuple[str, str, str]:
-                    return "codex_sub", "model", f"Ready.\n````rfc\n{self.RFC}````\n"
+                    return "codex_sub", "model", f"Ready.\n````rfc\n{self.LEAN_RFC}````\n"
 
                 with patch.object(brainstorm, "_provider_dispatch", return_value=runner), \
                      patch.object(web_server._CanvasRequestHandler, "_readiness", slow_readiness), \
@@ -458,7 +458,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                     turn = pool.submit(self._post, "/api/brainstorm/chat", {"messages": self.MESSAGE})
                     try:
                         self.assertTrue(entered.wait(5))
-                        self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], self.RFC)
+                        self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], self.LEAN_RFC)
                         if reset:
                             status, body = pool.submit(self._post, "/api/guided/session/reset", {}).result(timeout=2)
                         else:
@@ -569,7 +569,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         def runner(prompt: str) -> tuple[str, str, str]:
             guide = {"question": "", "options": [], "checklist": [], "size": "small"}
             return "codex_sub", "gpt-6.2-astra@high", (
-                "Ready.\n```guide\n" + json.dumps(guide) + "\n```\n````rfc\n" + self.RFC + "````\n"
+                "Ready.\n```guide\n" + json.dumps(guide) + "\n```\n````rfc\n" + self.LEAN_RFC + "````\n"
             )
 
         with patch.object(brainstorm, "_provider_dispatch", return_value=runner):
@@ -692,23 +692,27 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                 self.store.update_run_status(child, RunStatus.FAILED)  # free the repository for the next case
 
     def test_recommendation_reports_the_flow_the_launch_will_use(self) -> None:
-        def recommend(rfc: str, size: str) -> dict:
+        def chat(rfc: str, size: str) -> dict:
             guide = {"question": "", "options": [], "checklist": [], "size": size}
             reply = "Ready.\n```guide\n" + json.dumps(guide) + "\n```\n````rfc\n" + rfc + "````\n"
             with patch.object(brainstorm, "_provider_dispatch",
                               return_value=lambda _: ("codex_sub", "gpt-6.2-astra@high", reply)):
                 status, body = self._post("/api/brainstorm/chat", {"messages": self.MESSAGE})
             self.assertEqual(status, 200, body)
-            return body["recommendation"]
+            return body
 
-        lean = recommend(self.LEAN_RFC, "small")
+        lean = chat(self.LEAN_RFC, "small")["recommendation"]
         self.assertEqual((lean["flow"], lean["flow_reason"]), ("lean", "small_rfc_has_verification"))
         self.assertEqual((lean["reason_code"], lean["size"]), ("small_eco", "small"))  # existing fields stay
-        prose = recommend(self.RFC, "small")  # the check is only named in prose
-        self.assertEqual((prose["flow"], prose["flow_reason"]), ("full", "no_verification_command"))
+        with patch.object(web_server._CanvasRequestHandler, "_readiness",
+                          side_effect=AssertionError("Unexpected readiness scan")) as scan:
+            prose = chat(self.RFC, "small")
+        self.assertFalse(prose["blueprint"]["ready_to_launch"])
+        self.assertNotIn("recommendation", prose)
+        scan.assert_not_called()
         for size in ("medium", "large"):
             with self.subTest(size=size):
-                other = recommend(self.LEAN_RFC, size)
+                other = chat(self.LEAN_RFC, size)["recommendation"]
                 self.assertEqual((other["flow"], other["flow_reason"]), ("full", "size_not_small"))
 
     def test_pasted_rfc_gets_the_same_recommendation_as_the_chat(self) -> None:

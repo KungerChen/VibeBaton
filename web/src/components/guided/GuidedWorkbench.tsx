@@ -1,8 +1,9 @@
 import './GuidedWorkbench.css';
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useNodesState } from '@xyflow/react';
 import {
-  ApiError, type ApiMode, type BatonApiClient, type FinalizeAction, type GateReceipt, type GuidedSession,
+  ApiError, CrossReviewPlanChangedError, type ApiMode, type BatonApiClient, type CrossReviewSnapshot,
+  type FinalizeAction, type GateReceipt, type GuidedSession, type GuidedSessionPatch,
   type RecommendedLineup, type RunHandoff, type RunLineageFields, type RunPanelTraceResponse,
   type StopAndReplanResult, type WorkflowLineup,
 } from '../../api/client';
@@ -17,6 +18,10 @@ import type { RunAction, RunSyncStatus } from '../../state/runStore';
 import type { LiveRunSnapshot, RunLimits, RunListItem } from '../../types/graph';
 import { formatRoute, type Route } from '../../lib/hashRoute';
 import type { LabLineupHandoff } from '../lab/labLineup';
+import {
+  carryRfcDraft, CrossReviewLaunchContext, crossReviewLaunchReducer, initialCrossReviewLaunch,
+  needsCrossReviewConfirmation, useRfcCheckHints,
+} from '../inspector/launchWizard';
 import { ExportCaseModal } from '../transfer/ExportCaseModal';
 import { cn } from '../../lib/utils';
 import { CanvasWorkspace } from '../CanvasWorkspace';
@@ -95,6 +100,12 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown>
     : null;
+}
+
+function pendingCrossReview(session: GuidedSession | null) {
+  const pending = asRecord(session?.workflow.guided_pending_launch);
+  if (pending?.mode !== 'panel' || pending.cross_review !== true || typeof pending.launch_request_id !== 'string') return null;
+  return { id: pending.launch_request_id, snapshot: pending.cross_review_snapshot as CrossReviewSnapshot | undefined };
 }
 
 function eventPayload(event: Record<string, unknown>): Record<string, unknown> | null {
@@ -548,6 +559,8 @@ export function GuidedLiveCanvas({
 }
 
 export interface GuidedWorkbenchProps {
+  /** The app keeps the workbench mounted while the Lab is open. */
+  active?: boolean;
   route?: Exclude<Route, { view: 'settings' }> | null;
   onRouteChange?: (next: Exclude<Route, { view: 'none' | 'settings' }>, opts: { replace: boolean }) => void;
   labLineup?: (LabLineupHandoff & { token: number }) | null;
@@ -588,7 +601,7 @@ export interface GuidedWorkbenchProps {
 }
 
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
-export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, onFollowRun, onResetSession,
+export function useGuidedWorkbenchView({ active = true, locale, client, apiMode, liveSnapshot, onFollowRun, onResetSession,
   onOpenBudget, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
   onToast, route, onRouteChange, labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
   onOpenProviders, onOpenExpressionStyle, resetActionRef, lineupDraftRef, followedRunRef, onPaletteTargetsChange }: GuidedWorkbenchProps) {
@@ -630,6 +643,10 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
   const [projectLimits, setProjectLimits] = useState<RunLimits | null>(null);
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
   const [workspaceGeneration, setWorkspaceGeneration] = useState(0);
+  const [blueprintPanel, setBlueprintPanel] = useState<HTMLDivElement | null>(null);
+  const [carriedDraft, setCarriedDraft] = useState<ReturnType<typeof carryRfcDraft>>();
+  const mode = apiMode === undefined ? client.mode : apiMode;
+  const hints = useRfcCheckHints(client, workspacePath, active && mode !== null && mode !== 'demo' ? blueprintPanel : null);
   const [sessionAttempt, setSessionAttempt] = useState(0);
   // The shared client starts in demo mode until App's health check finishes.
   // Recreate the session adapter when that mode changes so an early failed read is retried.
@@ -640,6 +657,22 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
   }), [client, apiMode, sessionAttempt]);
   const guidedSession = useGuidedSession(sessionApi);
   const { session, save: rawSaveSession, flush: flushSession } = guidedSession;
+  const [crossReview, dispatchCrossReview] = useReducer(crossReviewLaunchReducer, initialCrossReviewLaunch);
+  const acceptedCrossReview = crossReview.confirmation.enabled ? crossReview.confirmation.snapshot : null;
+  const awaitingCrossReview = needsCrossReviewConfirmation(crossReview);
+  const saveBlueprint = useCallback((patch: GuidedSessionPatch) => {
+    const pending = acceptedCrossReview && asRecord(patch.workflow?.guided_pending_launch);
+    if (pending?.mode === 'panel') {
+      // Freeze consent in Blueprint's existing retry record before the first POST.
+      rawSaveSession({ ...patch, workflow: { ...patch.workflow, guided_pending_launch: JSON.stringify({
+        ...pending, cross_review: true, cross_review_snapshot: acceptedCrossReview,
+      }) } });
+    } else rawSaveSession(patch);
+  }, [rawSaveSession, acceptedCrossReview]);
+  const appliedCarryToken = session?.brainstorm.guided_carried_draft_token;
+  useEffect(() => {
+    if (carriedDraft && carriedDraft.token === appliedCarryToken) setCarriedDraft(undefined);
+  }, [appliedCarryToken, carriedDraft]);
   const restoredSession = useRef(false);
   const stopInFlight = useRef(false);
   const resetInFlight = useRef(false);
@@ -996,8 +1029,28 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
         index === payload.messages.length - 1 && message.role === 'user'
           ? { ...message, content: `${message.content}\n\n${failureText}` } : message) });
     },
-    startRun: (payload) => {
-      if (!replanContext) return client.startRun(payload);
+    startRun: async (payload) => {
+      if (!replanContext) {
+        if (payload.mode === 'panel' && awaitingCrossReview) {
+          throw new ApiError(409, copy.crossReview.planChanged, { code: 'LAUNCH_PREFLIGHT' });
+        }
+        const pending = pendingCrossReview(await flushSession());
+        const request = pending?.id === payload.launch_request_id ? {
+          ...payload, cross_review: true, cross_review_snapshot: pending.snapshot,
+        } : payload;
+        try {
+          return await client.startRun(request);
+        } catch (failure) {
+          if (!(failure instanceof CrossReviewPlanChangedError)) throw failure;
+          if (failure.code === 'ineligible' || !failure.snapshot) {
+            dispatchCrossReview({ type: 'ineligible', reason: 'ineligible' });
+          } else {
+            dispatchCrossReview({ type: 'serverPlanChanged', snapshot: failure.snapshot });
+          }
+          // Blueprint already clears the saved attempt and closes its launch confirmation on preflight refusal.
+          throw new ApiError(failure.status, failure.message, { code: 'LAUNCH_PREFLIGHT' });
+        }
+      }
       if (!payload.launch_request_id || !payload.lineup || !payload.rfc_markdown || !payload.mode) {
         throw new ApiError(409, 'The revision launch is missing its saved intent.', { code: 'RUN_STALE' });
       }
@@ -1006,7 +1059,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
         criterion_bindings: payload.criterion_bindings };
       return startReplannedRevision(client, replanContext.run_id, revisionPayload).then((run_id) => ({ run_id }));
     },
-  }), [client, replanContext, copy.m3.brainstorm.stale]);
+  }), [client, replanContext, copy.crossReview.planChanged, copy.m3.brainstorm.stale, flushSession, awaitingCrossReview]);
 
   // Viewing an older run never writes the session: these two effects only follow the current run.
   useEffect(() => {
@@ -1201,6 +1254,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
       if (workspacePath && typeof window !== 'undefined') {
         try { clearBrainstorm(window.localStorage, workspacePath); } catch { /* Storage may be unavailable. */ }
       }
+      setCarriedDraft(undefined);
       setRunId(null);
       setViewedRunId(null);
       setLineup(null);
@@ -1361,6 +1415,7 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
                 entryChecked.current = false;
                 setWorkspacePath(info.path);
                 setWorkspaceGeneration((generation) => generation + 1);
+                setCarriedDraft(undefined);
                 setLineup(null);
                 setRunId(null);
                 setViewedRunId(null);
@@ -1389,35 +1444,42 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
         ) : null}
 
         {shownStep === 'brainstorm' && lineup && (
-          <div className="guided-workbench__panel guided-workbench__panel--wide">
-            <GuidedBrainstormStep
-              locale={locale}
-              suppressPrimary={primaryTarget !== 'brainstorm'}
-              lineup={lineup}
-              api={brainstormApi}
-              services={client}
-              guidedSession={guidedSession}
-              onBusyChange={setChildBusy}
-              allowReplanLaunch
-              labLineup={labLineup}
-              onLabLineupApplied={onLabLineupDone}
-              defaultsVersion={defaultsVersion}
-              onOpenBudget={onOpenBudget}
-              lineupDraftRef={lineupDraftRef}
-              onOpenProviders={onOpenProviders}
-              launchBlockCode={readiness?.reasons[0]?.code}
-              projectPath={workspacePath}
-              launchBlock={launchBlock}
-              onOpenSetup={() => setSetupOpen(true)}
-              checkReadiness={checkBeforeLaunch}
-              onLaunched={(launchedRunId) => {
-                setStaleRunId(null);
-                setResolvedDecisionKey(null);
-                setRunId(launchedRunId);
-                setStep(nextStep('brainstorm'));
-                onFollowRun(launchedRunId);
-              }}
-            />
+          <div ref={setBlueprintPanel} className="guided-workbench__panel guided-workbench__panel--wide">
+            <CrossReviewLaunchContext.Provider value={{
+              ...crossReview, dispatch: dispatchCrossReview, pendingSnapshot: pendingCrossReview(session)?.snapshot ?? null,
+            }}>
+              <GuidedBrainstormStep
+                locale={locale}
+                suppressPrimary={primaryTarget !== 'brainstorm'}
+                lineup={lineup}
+                api={brainstormApi}
+                services={client}
+                guidedSession={{ ...guidedSession, save: saveBlueprint }}
+                hints={hints}
+                carriedDraft={carriedDraft}
+                onCarryDraft={(text) => setCarriedDraft(carryRfcDraft(text))}
+                onBusyChange={setChildBusy}
+                allowReplanLaunch
+                labLineup={labLineup}
+                onLabLineupApplied={onLabLineupDone}
+                defaultsVersion={defaultsVersion}
+                onOpenBudget={onOpenBudget}
+                lineupDraftRef={lineupDraftRef}
+                onOpenProviders={onOpenProviders}
+                launchBlockCode={readiness?.reasons[0]?.code}
+                projectPath={workspacePath}
+                launchBlock={launchBlock}
+                onOpenSetup={() => setSetupOpen(true)}
+                checkReadiness={checkBeforeLaunch}
+                onLaunched={(launchedRunId) => {
+                  setStaleRunId(null);
+                  setResolvedDecisionKey(null);
+                  setRunId(launchedRunId);
+                  setStep(nextStep('brainstorm'));
+                  onFollowRun(launchedRunId);
+                }}
+              />
+            </CrossReviewLaunchContext.Provider>
             {replanContext && !manualRevision && (
               <section className="guided-workbench__replan-context" aria-label={copy.m3.failed.details}>
                 <h2>{copy.m3.failed.details}</h2>

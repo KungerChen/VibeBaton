@@ -8,6 +8,7 @@ from vibebaton.brainstorm import _offline_rfc
 from vibebaton.rfc_checker import check_rfc_readiness, extract_verification_commands, generate_structured_rfc
 
 _LONG_GOAL = "Build a deterministic readiness scorer that never performs file or network I/O."
+_MISSING_COMMAND_WARNING = "Put full verification commands in a fenced code block in the acceptance section."
 _READINESS_KEYS = {
     "score",
     "safe_for_overnight",
@@ -65,15 +66,27 @@ class TestRFCReadiness(unittest.TestCase):
         self.assertEqual(whitespace["missing_sections"], ["goal", "constraints", "acceptance"])
         self.assertFalse(whitespace["safe_for_overnight"])
 
-    def test_full_rfc_with_commands_is_safe_for_overnight(self) -> None:
+    def test_full_rfc_with_only_a_prose_command_is_unsafe(self) -> None:
         report = check_rfc_readiness(_rfc())
 
         self.assertEqual(set(report), _READINESS_KEYS)
         self.assertEqual(report["score"], 100)
-        self.assertTrue(report["safe_for_overnight"])
+        self.assertFalse(report["safe_for_overnight"])
         self.assertEqual(report["missing_sections"], [])
-        self.assertEqual(report["warnings"], [])
+        self.assertEqual(report["warnings"], [_MISSING_COMMAND_WARNING])
         self.assertEqual(report["detected_commands"], ["pytest"])
+
+    def test_unfilled_slot_outside_a_fence_warns_even_with_a_command(self) -> None:
+        for placeholder in ("【这里填：运行目录】", "[Fill in: working directory]"):
+            with self.subTest(placeholder=placeholder):
+                report = check_rfc_readiness(_rfc(
+                    constraints=placeholder,
+                    acceptance="1. Tests pass.\n\n```bash\npytest -q\n```",
+                ))
+
+                self.assertFalse(report["safe_for_overnight"])
+                self.assertEqual(report["score"], 100)
+                self.assertEqual(report["warnings"], ["Unfilled placeholder slots found outside fenced code blocks."])
 
     def test_missing_acceptance_section_is_unsafe(self) -> None:
         report = check_rfc_readiness("\n".join((
@@ -107,7 +120,8 @@ class TestRFCReadiness(unittest.TestCase):
             with self.subTest(case=label):
                 report = check_rfc_readiness(text)
 
-                self.assertEqual(len(report["warnings"]), 1, report["warnings"])
+                self.assertEqual(len(report["warnings"]), 2, report["warnings"])
+                self.assertEqual(report["warnings"][-1], _MISSING_COMMAND_WARNING)
                 self.assertEqual(report["score"], baseline["score"] - 5)
                 self.assertLess(report["score"], baseline["score"])
 
@@ -123,7 +137,7 @@ class TestRFCReadiness(unittest.TestCase):
         report = check_rfc_readiness(_rfc(
             goal="Maybe",
             constraints="TODO TBD etc.\n### Open question?",
-            acceptance="pytest -q",
+            acceptance="```bash\npytest -q\n```",
         ))
 
         self.assertEqual(report["score"], 65)
@@ -154,7 +168,7 @@ class TestRFCReadiness(unittest.TestCase):
                 report = check_rfc_readiness(_rfc(acceptance=f"1. `{command}` passes."))
 
                 self.assertIn(expected, report["detected_commands"])
-                self.assertTrue(report["safe_for_overnight"])
+                self.assertFalse(report["safe_for_overnight"])
 
     def test_detects_npm_test_after_workspace_options(self) -> None:
         cases = (
@@ -168,7 +182,7 @@ class TestRFCReadiness(unittest.TestCase):
                 report = check_rfc_readiness(_rfc(acceptance=f"1. `{command}` passes."))
 
                 self.assertIn("npm test", report["detected_commands"])
-                self.assertTrue(report["safe_for_overnight"])
+                self.assertFalse(report["safe_for_overnight"])
 
     def test_json_expected_output_is_not_counted_as_an_acceptance_command(self) -> None:
         output = '{"runner": "pytest", "tests": 17, "status": "ok"}'
@@ -185,6 +199,7 @@ class TestRFCReadiness(unittest.TestCase):
         report = check_rfc_readiness(_rfc(acceptance="1. pytest, then pytest again."))
 
         self.assertEqual(report["detected_commands"], ["pytest"])
+        self.assertFalse(report["safe_for_overnight"])
 
     def test_four_backtick_fence_hides_a_nested_three_backtick_example(self) -> None:
         report = check_rfc_readiness("\n".join((
@@ -225,7 +240,7 @@ class TestRFCReadiness(unittest.TestCase):
         self.assertEqual(report["missing_sections"], [])
         self.assertEqual(report["score"], 100)
         self.assertIn("pytest", report["detected_commands"])
-        self.assertTrue(report["safe_for_overnight"])
+        self.assertFalse(report["safe_for_overnight"])
 
     def test_sections_accept_case_bold_and_localized_labels(self) -> None:
         report = check_rfc_readiness("\n".join((
@@ -237,9 +252,9 @@ class TestRFCReadiness(unittest.TestCase):
         )))
 
         self.assertEqual(report["missing_sections"], [])
-        self.assertEqual(report["warnings"], [])
+        self.assertEqual(report["warnings"], [_MISSING_COMMAND_WARNING])
         self.assertIn("pytest", report["detected_commands"])
-        self.assertTrue(report["safe_for_overnight"])
+        self.assertFalse(report["safe_for_overnight"])
 
     def test_chinese_headings_are_detected(self) -> None:
         cases = (
@@ -260,7 +275,7 @@ class TestRFCReadiness(unittest.TestCase):
 
                 self.assertEqual(report["missing_sections"], [])
                 self.assertIn("pytest", report["detected_commands"])
-                self.assertTrue(report["safe_for_overnight"])
+                self.assertFalse(report["safe_for_overnight"])
 
     def test_numbered_master_rfc_headings_are_detected(self) -> None:
         report = check_rfc_readiness("\n".join((
@@ -275,9 +290,9 @@ class TestRFCReadiness(unittest.TestCase):
 
         self.assertEqual(report["missing_sections"], [])
         self.assertEqual(report["score"], 100)
-        self.assertTrue(report["safe_for_overnight"])
+        self.assertFalse(report["safe_for_overnight"])
 
-    def test_verification_command_in_constraints_counts_for_readiness(self) -> None:
+    def test_verification_command_in_constraints_counts_toward_score(self) -> None:
         report = check_rfc_readiness(_rfc(
             constraints="Run `pytest -q` from the workspace root.",
             acceptance="1. The verification suite exits successfully.",
@@ -285,20 +300,22 @@ class TestRFCReadiness(unittest.TestCase):
 
         self.assertEqual(report["detected_commands"], ["pytest"])
         self.assertEqual(report["score"], 100)
-        self.assertTrue(report["safe_for_overnight"])
+        self.assertFalse(report["safe_for_overnight"])
 
     def test_numbered_text_in_a_code_block_does_not_count_as_acceptance(self) -> None:
         report = check_rfc_readiness(_rfc(acceptance="```text\n1. pytest -q\n```"))
 
         self.assertEqual(report["detected_commands"], ["pytest"])
-        self.assertEqual(report["warnings"], ["Acceptance criteria are not numbered."])
+        self.assertEqual(report["warnings"], ["Acceptance criteria are not numbered.", _MISSING_COMMAND_WARNING])
         self.assertEqual(report["score"], 95)
+        self.assertFalse(report["safe_for_overnight"])
 
     def test_same_input_is_deterministic_and_returns_fresh_lists(self) -> None:
         first = check_rfc_readiness(_rfc(goal="Ship it. TBD"))
         second = check_rfc_readiness(_rfc(goal="Ship it. TBD"))
 
         self.assertEqual(first, second)
+        self.assertFalse(first["safe_for_overnight"])
         self.assertIsNot(first["warnings"], second["warnings"])
         self.assertIsNot(first["detected_commands"], second["detected_commands"])
 
@@ -392,7 +409,7 @@ class TestStructuredRFCGeneration(unittest.TestCase):
         self.assertEqual(generated["readiness"]["detected_commands"], [command])
         self.assertTrue(generated["readiness"]["safe_for_overnight"])
 
-    def test_goal_command_counts_when_acceptance_is_a_todo(self) -> None:
+    def test_goal_command_counts_toward_score_when_acceptance_is_a_todo(self) -> None:
         generated = generate_structured_rfc(
             goal="Migrate the test suite and run `pytest -q` from the workspace.",
         )
@@ -401,7 +418,7 @@ class TestStructuredRFCGeneration(unittest.TestCase):
         self.assertEqual(readiness, check_rfc_readiness(generated["rfc_markdown"]))
         self.assertIn("TODO", generated["rfc_markdown"])
         self.assertEqual(readiness["detected_commands"], ["pytest"])
-        self.assertTrue(readiness["safe_for_overnight"])
+        self.assertFalse(readiness["safe_for_overnight"])
 
     def test_generates_a_todo_acceptance_when_the_command_is_missing(self) -> None:
         generated = generate_structured_rfc(
@@ -480,7 +497,7 @@ class TestVerificationCommandExtraction(unittest.TestCase):
         for label, text in cases.items():
             with self.subTest(case=label):
                 self.assertEqual(extract_verification_commands(text), [])
-        # Readiness still counts the prose command; only a gate needs the line as written.
+                self.assertFalse(check_rfc_readiness(text)["safe_for_overnight"])
         self.assertEqual(check_rfc_readiness(cases["prose"])["detected_commands"], ["pytest"])
 
     def test_blank_lines_and_comments_are_skipped_and_repeats_dropped_in_order(self) -> None:

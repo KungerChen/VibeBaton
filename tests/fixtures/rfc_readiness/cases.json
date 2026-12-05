@@ -1,0 +1,170 @@
+[
+  {
+    "id": "en-ready-fenced-command",
+    "markdown": "## Goals\nShow the row and field whenever a spreadsheet import rejects an invalid value.\n\n## Constraints\nPreserve the original spreadsheet.\n\n## Non-Goals\nEditing imported spreadsheets.\n\n## Architecture & Deliverables\nReturn a report with the row number and field name for each error.\n\n## Verification & Acceptance Criteria\n1. An invalid value produces a report entry with its row and field.\n\n```bash\npython -m unittest discover -s tests\n```\n",
+    "expected": {
+      "safe_for_overnight": true,
+      "score": 100,
+      "commands": [
+        "python -m unittest discover -s tests"
+      ]
+    }
+  },
+  {
+    "id": "en-prose-only-tool",
+    "markdown": "## Goals\nShow the row and field whenever a spreadsheet import rejects an invalid value.\n\n## Constraints\nPreserve the original spreadsheet.\n\n## Non-Goals\nEditing imported spreadsheets.\n\n## Architecture & Deliverables\nReturn a report with the row number and field name for each error.\n\n## Verification & Acceptance Criteria\n1. An invalid value produces a report entry with its row and field.\n\nUse pytest to check invalid values.\n",
+    "expected": {
+      "safe_for_overnight": false,
+      "score": 100,
+      "commands": []
+    }
+  },
+  {
+    "id": "zh-prose-only-tool",
+    "markdown": "## 目标\n让导入电子表格的用户在系统拒绝无效数据时看到对应行号、字段名称和校验失败原因，以便修正原始表格并重新提交。\n\n## 约束\n保留上传的原始电子表格。\n\n## 验收标准\n1. 拒绝无效数据时，报告记录行号、字段名称和失败原因。\n\n使用 pytest 验证导入失败时的报告。\n",
+    "expected": {
+      "safe_for_overnight": false,
+      "score": 100,
+      "commands": []
+    }
+  },
+  {
+    "id": "zh-unfilled-slot-outside-fence",
+    "markdown": "## 目标\n让导入电子表格的用户在系统拒绝无效数据时看到对应行号、字段名称和校验失败原因，以便修正原始表格并重新提交。\n\n## 约束\n保留上传的原始电子表格。\n【这里填：表格大小上限】\n\n## 验收标准\n1. 拒绝无效数据时，报告记录行号、字段名称和失败原因。\n\n```bash\npython -m unittest discover -s tests\n```\n",
+    "expected": {
+      "safe_for_overnight": false,
+      "score": 100,
+      "commands": [
+        "python -m unittest discover -s tests"
+      ]
+    }
+  },
+  {
+    "id": "en-unfilled-slot-outside-fence",
+    "markdown": "## Goals\nShow the row and field whenever a spreadsheet import rejects an invalid value.\n\n## Constraints\nPreserve the original spreadsheet.\n[Fill in: maximum file size]\n\n## Non-Goals\nEditing imported spreadsheets.\n\n## Architecture & Deliverables\nReturn a report with the row number and field name for each error.\n\n## Verification & Acceptance Criteria\n1. An invalid value produces a report entry with its row and field.\n\n```bash\npython -m unittest discover -s tests\n```\n",
+    "expected": {
+      "safe_for_overnight": false,
+      "score": 100,
+      "commands": [
+        "python -m unittest discover -s tests"
+      ]
+    }
+  },
+  {
+    "id": "placeholder-only-acceptance-fence",
+    "markdown": "## Goals\nShow the row and field whenever a spreadsheet import rejects an invalid value.\n\n## Constraints\nPreserve the original spreadsheet.\n\n## Non-Goals\nEditing imported spreadsheets.\n\n## Architecture & Deliverables\nReturn a report with the row number and field name for each error.\n\n## Verification & Acceptance Criteria\n1. An invalid value produces a report entry with its row and field.\n\n```bash\npytest [Fill in: test path]\n【这里填：npm test 命令参数】\n```\n",
+    "expected": {
+      "safe_for_overnight": false,
+      "score": 80,
+      "commands": []
+    }
+  },
+  {
+    "id": "placeholder-in-non-acceptance-template-sample",
+    "markdown": "## Goals\nShow the row and field whenever a spreadsheet import rejects an invalid value.\n\n## Constraints\nPreserve the original spreadsheet.\n\n## Non-Goals\nEditing imported spreadsheets.\n\n## Architecture & Deliverables\nReturn a report with the row number and field name for each error.\n\n````markdown\n## Goals\n[Fill in: observable outcome]\n```bash\n【这里填：验收命令】\n```\nTODO: this line is part of the sample.\n````\n\n## Verification & Acceptance Criteria\n1. An invalid value produces a report entry with its row and field.\n\n```bash\npython -m unittest discover -s tests\n```\n",
+    "expected": {
+      "safe_for_overnight": true,
+      "score": 100,
+      "commands": [
+        "python -m unittest discover -s tests"
+      ]
+    }
+  },
+  {
+    "id": "zh-five-section-template",
+    "markdown": "## Goals\n【这里填：谁要完成什么操作，完成后能观察到什么变化】\n\n## Constraints\n【这里填：必须保留的行为、兼容条件或资源上限】\n\n## Non-Goals\n【这里填：本次明确排除的工作】\n\n## Architecture & Deliverables\n【这里填：要交付的文件、界面或接口，以及分期依赖】\n\n## Verification & Acceptance Criteria\n1. 【这里填：给定什么输入，执行什么操作，预期出现什么结果】\n\n【这里填：验收命令及运行目录，填好后放入 bash 代码块】\n",
+    "expected": {
+      "safe_for_overnight": false,
+      "score": 75,
+      "commands": []
+    }
+  },
+  {
+    "id": "en-five-section-template",
+    "markdown": "## Goals\n[Fill in: who performs which action and what changes they can observe afterward]\n\n## Constraints\n[Fill in: behavior to preserve, compatibility requirements, or resource limits]\n\n## Non-Goals\n[Fill in: work explicitly excluded from this RFC]\n\n## Architecture & Deliverables\n[Fill in: files, interfaces, or APIs to deliver and dependencies between phases]\n\n## Verification & Acceptance Criteria\n1. [Fill in: the input, the action to take, and the expected result]\n\n[Fill in: verification commands and working directory. Put the completed commands in a bash code block.]\n",
+    "expected": {
+      "safe_for_overnight": false,
+      "score": 80,
+      "commands": []
+    }
+  },
+  {
+    "id": "mixed-acceptance-commands-and-placeholders",
+    "markdown": "## Goals\nShow the row and field whenever a spreadsheet import rejects an invalid value.\n\n## Constraints\nPreserve the original spreadsheet.\n\n## Non-Goals\nEditing imported spreadsheets.\n\n## Architecture & Deliverables\nReturn a report with the row number and field name for each error.\n\n## Verification & Acceptance Criteria\n1. An invalid value produces a report entry with its row and field.\n\n```bash\npytest -q tests\n[Fill in: the vitest command]\npython -m unittest \\\n  【这里填：测试文件路径】\nnpm --prefix web test\n```\n\n~~~sh\npytest -q tests\n~~~\n",
+    "expected": {
+      "safe_for_overnight": true,
+      "score": 100,
+      "commands": [
+        "pytest -q tests",
+        "npm --prefix web test"
+      ]
+    }
+  },
+  {
+    "id": "unlabelled-acceptance-fence-with-placeholder",
+    "markdown": "## Goals\nShow the row and field whenever a spreadsheet import rejects an invalid value.\n\n## Constraints\nPreserve the original spreadsheet.\n\n## Non-Goals\nEditing imported spreadsheets.\n\n## Architecture & Deliverables\nReturn a report with the row number and field name for each error.\n\n## Verification & Acceptance Criteria\n1. An invalid value produces a report entry with its row and field.\n\n```\n[Fill in: additional command]\nruff check .\n```\n",
+    "expected": {
+      "safe_for_overnight": true,
+      "score": 100,
+      "commands": [
+        "ruff check ."
+      ]
+    }
+  },
+  {
+    "id": "console-transcript",
+    "markdown": "## Goals\nShow the row and field whenever a spreadsheet import rejects an invalid value.\n\n## Constraints\nPreserve the original spreadsheet.\n\n## Non-Goals\nEditing imported spreadsheets.\n\n## Architecture & Deliverables\nReturn a report with the row number and field name for each error.\n\n## Verification & Acceptance Criteria\n1. An invalid value produces a report entry with its row and field.\n\n```console\npytest -q\n3 passed\n```\n",
+    "expected": {
+      "safe_for_overnight": false,
+      "score": 100,
+      "commands": []
+    }
+  },
+  {
+    "id": "acceptance-fence-with-setup-steps",
+    "markdown": "## Goals\nShow the row and field whenever a spreadsheet import rejects an invalid value.\n\n## Constraints\nPreserve the original spreadsheet.\n\n## Non-Goals\nEditing imported spreadsheets.\n\n## Architecture & Deliverables\nReturn a report with the row number and field name for each error.\n\n## Verification & Acceptance Criteria\n1. An invalid value produces a report entry with its row and field.\n\n```bash\ncd web\nnpm test\n```\n",
+    "expected": {
+      "safe_for_overnight": false,
+      "score": 80,
+      "commands": []
+    }
+  },
+  {
+    "id": "en-acceptance-setup-with-placeholder",
+    "markdown": "## Goals\nShow build readiness and the latest verification status to every operator.\n## Constraints\nKeep the current server.\n## Acceptance\n1. The status page tests pass.\n\n```bash\ncd [Fill in: project folder]\nnpm test\n```\n",
+    "expected": {
+      "safe_for_overnight": false,
+      "score": 80,
+      "commands": []
+    }
+  },
+  {
+    "id": "zh-unlabelled-acceptance-setup-with-placeholder",
+    "markdown": "## 目标\n在构建页面显示项目状态和检查结果。\n## 约束\n保留现有服务。\n## 验收\n1. 执行 pytest 通过状态页的测试。\n\n```\nexport REPORT_DIR=【这里填：报告路径】\npytest -q\n```\n",
+    "expected": {
+      "safe_for_overnight": false,
+      "score": 95,
+      "commands": []
+    }
+  },
+  {
+    "id": "unclosed-acceptance-fence",
+    "markdown": "## Goals\nShow the row and field whenever a spreadsheet import rejects an invalid value.\n\n## Constraints\nPreserve the original spreadsheet.\n\n## Non-Goals\nEditing imported spreadsheets.\n\n## Architecture & Deliverables\nReturn a report with the row number and field name for each error.\n\n## Verification & Acceptance Criteria\n1. An invalid value produces a report entry with its row and field.\n\n```bash\npytest -q\n",
+    "expected": {
+      "safe_for_overnight": false,
+      "score": 100,
+      "commands": []
+    }
+  },
+  {
+    "id": "empty-constraints",
+    "markdown": "## Goals\nShow the row and field whenever a spreadsheet import rejects an invalid value.\n## Constraints\n\n## Acceptance Criteria\n1. An invalid value produces a report entry with its row and field.\n```bash\npython -m unittest discover -s tests\n```\n",
+    "expected": {
+      "safe_for_overnight": false,
+      "score": 75,
+      "commands": [
+        "python -m unittest discover -s tests"
+      ]
+    }
+  }
+]

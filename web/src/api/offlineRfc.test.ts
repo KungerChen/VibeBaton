@@ -6,6 +6,8 @@ const goalText = 'Build a deterministic readiness scorer that never performs fil
 const constraintsText = 'Use only the existing runtime.';
 const nonGoalsText = 'Do not call the network.';
 const command = 'python -m unittest discover';
+const verificationFence = ['```bash', command, '```'].join('\n');
+const missingCommandWarning = 'Put full verification commands in a fenced code block in the acceptance section.';
 
 function rfc({
   goal = goalText,
@@ -29,6 +31,11 @@ const completeReadiness: RfcReadinessResult = {
   warnings: [],
   detected_commands: ['python -m unittest'],
 };
+const withoutExecutableCommand: RfcReadinessResult = {
+  ...completeReadiness,
+  safe_for_overnight: false,
+  warnings: [missingCommandWarning],
+};
 const emptyReadiness: RfcReadinessResult = {
   score: 0,
   safe_for_overnight: false,
@@ -41,20 +48,32 @@ const emptyReadiness: RfcReadinessResult = {
 test.each([
   { name: 'empty', markdown: '', expected: emptyReadiness },
   { name: 'whitespace', markdown: '  \n\t\n', expected: emptyReadiness },
-  { name: 'complete with python -m unittest', markdown: rfc(), expected: completeReadiness },
+  { name: 'complete with python -m unittest in prose', markdown: rfc(), expected: withoutExecutableCommand },
   {
     name: 'missing acceptance even with a verification command elsewhere',
     markdown: `# RFC\n## Goal\n${goalText}\n## Constraints\nRun \`${command}\` before delivery.`,
-    expected: { ...completeReadiness, score: 75, missing_sections: ['acceptance'], safe_for_overnight: false },
+    expected: { ...withoutExecutableCommand, score: 75, missing_sections: ['acceptance'] },
   },
   {
     name: 'complete sections without a verification command',
     markdown: rfc({ acceptance: '1. The scorer emits a readiness score.' }),
-    expected: { ...completeReadiness, score: 80, detected_commands: [], safe_for_overnight: false },
+    expected: { ...withoutExecutableCommand, score: 80, detected_commands: [] },
   },
 ])('scores a $name RFC like Python', ({ markdown, expected }) => {
   expect(checkRfcReadiness(markdown)).toEqual(expected);
 });
+
+test.each(['【这里填：运行目录】', '[Fill in: working directory]'])(
+  'warns for the unfilled slot %s even with a verification command',
+  (constraints) => {
+    const markdown = rfc({ constraints, acceptance: `1. Tests pass.\n\n${verificationFence}` });
+    expect(checkRfcReadiness(markdown)).toEqual({
+      ...completeReadiness,
+      safe_for_overnight: false,
+      warnings: ['Unfilled placeholder slots found outside fenced code blocks.'],
+    });
+  },
+);
 
 test.each([
   [rfc({ goal: `${goalText} tbd TBD` }), "Ambiguity marker 'TBD' found."],
@@ -65,7 +84,9 @@ test.each([
   [rfc({ goal: 'Ship it.' }), 'Goal is shorter than 40 characters.'],
   [rfc({ acceptance: 'python -m unittest' }), 'Acceptance criteria are not numbered.'],
 ])('deducts five points for one warning %#', (markdown, warning) => {
-  expect(checkRfcReadiness(markdown)).toEqual({ ...completeReadiness, score: 95, warnings: [warning] });
+  expect(checkRfcReadiness(markdown)).toEqual({
+    ...withoutExecutableCommand, score: 95, warnings: [warning, missingCommandWarning],
+  });
 });
 
 test('floors penalties at zero and applies the inclusive overnight threshold', () => {
@@ -75,7 +96,9 @@ test('floors penalties at zero and applies the inclusive overnight threshold', (
   ];
   expect(checkRfcReadiness('TBD TODO etc. maybe')).toEqual({ ...emptyReadiness, warnings });
 
-  const draft = rfc({ goal: 'Maybe', constraints: 'TODO TBD etc.\n### Open question?', acceptance: command });
+  const draft = rfc({
+    goal: 'Maybe', constraints: 'TODO TBD etc.\n### Open question?', acceptance: verificationFence,
+  });
   const belowThreshold = checkRfcReadiness(draft);
   expect(belowThreshold).toEqual({
     ...completeReadiness,
@@ -86,7 +109,7 @@ test('floors penalties at zero and applies the inclusive overnight threshold', (
       'Acceptance criteria are not numbered.',
     ],
   });
-  expect(checkRfcReadiness(draft.replace(command, `1. ${command}`))).toEqual({
+  expect(checkRfcReadiness(draft.replace(verificationFence, `1. Tests pass.\n\n${verificationFence}`))).toEqual({
     ...completeReadiness, score: 70, warnings: belowThreshold.warnings.slice(0, -1),
   });
 });
@@ -112,7 +135,7 @@ test.each([
   ['dotnet test', ['dotnet test']],
 ])('detects and normalizes %s', (verificationCommand, detected_commands) => {
   const markdown = rfc({ acceptance: `1. Run \`${verificationCommand}\`.` });
-  expect(checkRfcReadiness(markdown)).toEqual({ ...completeReadiness, detected_commands });
+  expect(checkRfcReadiness(markdown)).toEqual({ ...withoutExecutableCommand, detected_commands });
 });
 
 test.each([
@@ -128,7 +151,7 @@ test.each([
     '## 3. Verification', `1. ${command} passes.`,
   ]],
 ])('recognizes %s', (_, lines) => {
-  expect(checkRfcReadiness(['# RFC', ...lines].join('\r\n'))).toEqual(completeReadiness);
+  expect(checkRfcReadiness(['# RFC', ...lines].join('\r\n'))).toEqual(withoutExecutableCommand);
 });
 
 test('recognizes Chinese headings and applies the short-goal warning', () => {
@@ -139,7 +162,8 @@ test('recognizes Chinese headings and applies the short-goal warning', () => {
     '## 验收标准', `1. ${command} 通过。`,
   ].join('\r\n');
   expect(checkRfcReadiness(markdown)).toEqual({
-    ...completeReadiness, score: 95, warnings: ['Goal is shorter than 40 characters.'],
+    ...withoutExecutableCommand, score: 95,
+    warnings: ['Goal is shorter than 40 characters.', missingCommandWarning],
   });
 });
 
@@ -148,14 +172,14 @@ test('recognizes a command in constraints and respects Unicode word boundaries',
     constraints: 'Run pytest -q from the workspace root.',
     acceptance: '1. Verification exits successfully.',
   });
-  expect(checkRfcReadiness(markdown)).toEqual({ ...completeReadiness, detected_commands: ['pytest'] });
+  expect(checkRfcReadiness(markdown)).toEqual({ ...withoutExecutableCommand, detected_commands: ['pytest'] });
   expect(checkRfcReadiness('运行pytest并在完成后提交')).toEqual(emptyReadiness);
 });
 
 test.each(['', 'json', 'jsonc'])('skips JSON output in a "%s" code fence', (language) => {
   const markdown = rfc({ acceptance: `1. Check the output.\n\n\`\`\`${language}\n{"runner":"pytest"}\n\`\`\`` });
   expect(checkRfcReadiness(markdown)).toEqual({
-    ...completeReadiness, score: 80, safe_for_overnight: false, detected_commands: [],
+    ...withoutExecutableCommand, score: 80, detected_commands: [],
   });
 });
 
@@ -163,24 +187,25 @@ test('treats Python JSON with non-finite values as output in a plain fence', () 
   const output = '{"runner":"pytest","timings":[NaN,Infinity,-Infinity]}';
   const markdown = rfc({ acceptance: `1. Check the output.\n\n\`\`\`\n${output}\n\`\`\`` });
   expect(checkRfcReadiness(markdown)).toEqual({
-    ...completeReadiness, score: 80, safe_for_overnight: false, detected_commands: [],
+    ...withoutExecutableCommand, score: 80, detected_commands: [],
   });
 });
 
 test('keeps shorter fences and their headings inside an outer code block', () => {
   const wrapped = `\`\`\`\`markdown\n\`\`\`markdown\n${rfc()}\`\`\`\n\`\`\`\``;
   expect(checkRfcReadiness(wrapped)).toEqual({
-    ...emptyReadiness, score: 20, detected_commands: ['python -m unittest'],
+    ...emptyReadiness, score: 20, warnings: [missingCommandWarning], detected_commands: ['python -m unittest'],
   });
 
   const acceptance = [
     '````markdown', '```', '## Constraints', `1. ${command}`, '```', '````', '1. Run the command shown above.',
   ].join('\n');
-  expect(checkRfcReadiness(rfc({ acceptance }))).toEqual(completeReadiness);
+  expect(checkRfcReadiness(rfc({ acceptance }))).toEqual(withoutExecutableCommand);
 });
 
 test('ignores numbered lines inside fenced code when scoring acceptance', () => {
   expect(checkRfcReadiness(rfc({ acceptance: `\`\`\`text\n1. ${command}\n\`\`\`` }))).toEqual({
-    ...completeReadiness, score: 95, warnings: ['Acceptance criteria are not numbered.'],
+    ...withoutExecutableCommand, score: 95,
+    warnings: ['Acceptance criteria are not numbered.', missingCommandWarning],
   });
 });

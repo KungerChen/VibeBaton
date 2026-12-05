@@ -493,10 +493,13 @@ class TestAllocationReport(unittest.TestCase):
     def setUp(self) -> None:
         repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.store = StateStore(repo / "state.sqlite")
-        self.run_id = self.store.create_run(repo, repo / "rfc.md", run_id="legacy-run")
+        self.created_at = 1_700_000_000.0
+        with patch("vibebaton.db.time.time", return_value=self.created_at):
+            self.run_id = self.store.create_run(repo, repo / "rfc.md", run_id="legacy-run")
 
     def test_report_without_allocation_events_matches_legacy_bytes(self) -> None:
-        self.store.log_event(self.run_id, "mechanical_gate_caught")
+        with patch("vibebaton.db.time.time", return_value=self.created_at):
+            self.store.log_event(self.run_id, "mechanical_gate_caught")
         expected = """# VibeBaton Run Report — `legacy-run`
 
 - **Status**: `PENDING`
@@ -521,6 +524,12 @@ class TestAllocationReport(unittest.TestCase):
 | :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: |
 """
         self.assertEqual(generate_battle_report(self.store, self.run_id).encode(), expected.encode())
+
+    def test_report_without_allocation_events_uses_recorded_elapsed_time(self) -> None:
+        with patch("vibebaton.db.time.time", return_value=self.created_at + 0.125):
+            self.store.log_event(self.run_id, "mechanical_gate_caught")
+
+        self.assertIn("- **Elapsed Time**: `0.1s`\n", generate_battle_report(self.store, self.run_id))
 
     def test_section_shows_latest_assignment_and_counts_distinct_pinned_tasks(self) -> None:
         for model in ("flash@low", "flash@high"):

@@ -1,8 +1,66 @@
-import { createElement } from 'react';
+import { act, createElement, useEffect, useState, type ComponentProps } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { L0ModelOption, RfcCheckHint, RfcFormatResult } from '../../../api/client';
+import { checkRfcReadiness } from '../../../api/offlineRfc';
 import { MESSAGES } from '../../../i18n/messages';
+import { collectElements, propsOf as reactProps, TestDocument, TestElement, type TestNode } from '../../../testSupport/reactDom';
+import type { RfcReadinessResult } from '../../../types/graph';
+import {
+  appendMissingSections,
+  buildFormatPrompt,
+  RFC_TEMPLATE,
+} from './rfcDraftTools';
 import { droppedFileProblem, MAX_DROPPED_RFC_BYTES, RfcStep, type useRfcDraft } from './RfcStep';
+
+const ACTIONS = MESSAGES.en.guided.pasteRfc.draftActions;
+const FORMAT = MESSAGES.en.guided.pasteRfc.format;
+const PARTIAL_DRAFT = '## Goals\r\nShow invalid rows.  \r\n\r\n## 约束：\r\n\r\n## 非目标\r\n';
+const ORIGINAL = [
+  '## Goals',
+  'Make the project setup steps reproducible for contributors.  ',
+  '## Constraints',
+  'Keep the existing package manager and verify with npm test.',
+  '',
+].join('\r\n');
+const FORMATTED = ORIGINAL + [
+  '',
+  '## Verification & Acceptance Criteria',
+  '1. The test suite passes for English and 中文 drafts.  ',
+  '',
+  '```bash',
+  'npm test',
+  '```',
+  '',
+].join('\r\n');
+const FORMAT_RESULT: RfcFormatResult = {
+  rfc_markdown: FORMATTED,
+  readiness: checkRfcReadiness(FORMATTED),
+  responding_model: 'codex_sub:gpt-6.2-sol@high',
+};
+
+function formatOption(model: string, details: Pick<L0ModelOption, 'cost_tier' | 'ready'> = {}): L0ModelOption {
+  return { provider: 'codex_sub', model, effort: 'high', spec: `codex_sub:${model}@high`, label: model, ...details };
+}
+
+const FORMAT_MODELS: L0ModelOption[] = [
+  formatOption('flagship', { cost_tier: 'flagship' }),
+  formatOption('unavailable-eco', { cost_tier: 'eco', ready: false }),
+  formatOption('first-eco', { cost_tier: 'eco' }),
+  formatOption('unavailable-standard', { cost_tier: 'standard', ready: false }),
+  formatOption('first-standard', { cost_tier: 'standard' }),
+];
+
+function readiness(safeForOvernight: boolean): RfcReadinessResult {
+  return {
+    score: safeForOvernight ? 95 : 80,
+    safe_for_overnight: safeForOvernight,
+    missing_sections: safeForOvernight ? [] : ['acceptance'],
+    warnings: [],
+    detected_commands: safeForOvernight ? ['npm test'] : [],
+  };
+}
 
 function draft(markdown: string, extra: Partial<ReturnType<typeof useRfcDraft>> = {}): ReturnType<typeof useRfcDraft> {
   return { markdown, checking: false, edit: vi.fn(), readiness: undefined, checkError: false, ...extra };
@@ -44,5 +102,537 @@ describe('RfcStep', () => {
     expect(html).toContain('&lt;b&gt;not html&lt;/b&gt;');
     expect(html).toContain('readOnly=""');
     expect(html).toContain('Checking RFC');
+  });
+});
+
+describe('draft action bar', () => {
+  test.each([
+    { name: 'shows for an empty draft before a check', rfc: draft(''), visible: true },
+    { name: 'shows for a draft that is unsafe for overnight', rfc: draft(PARTIAL_DRAFT, { readiness: readiness(false) }), visible: true },
+    { name: 'hides while the draft is being checked', rfc: draft(PARTIAL_DRAFT, { checking: true }), visible: false },
+    { name: 'hides after a failed check', rfc: draft(PARTIAL_DRAFT, { checkError: true }), visible: false },
+    { name: 'hides when the draft is safe for overnight', rfc: draft(PARTIAL_DRAFT, { readiness: readiness(true) }), visible: false },
+    { name: 'hides for a nonempty draft with no check result', rfc: draft(PARTIAL_DRAFT), visible: false },
+  ])('$name', ({ rfc, visible }) => {
+    const html = renderToStaticMarkup(createElement(RfcStep, { rfc, onChange: vi.fn() }));
+
+    expect(html.includes(ACTIONS.formatWithModel)).toBe(visible);
+    expect(html.includes(ACTIONS.viewTemplate)).toBe(visible);
+    expect(html.includes(ACTIONS.copyFormattingPrompt)).toBe(visible);
+    expect(html.includes(ACTIONS.carryDraftIntoChat)).toBe(visible);
+    expect(html.includes(ACTIONS.fillTemplate)).toBe(visible && !rfc.markdown.trim());
+    expect(html.includes(ACTIONS.appendMissingSections)).toBe(visible && !!rfc.markdown.trim());
+    expect(html).not.toContain('data-primary');
+  });
+
+  test('starts with the model selector collapsed behind a text action', () => {
+    const html = renderToStaticMarkup(createElement(RfcStep, { rfc: draft(''), onChange: vi.fn() }));
+
+    expect(html).toMatch(new RegExp(`<button[^>]*aria-expanded="false"[^>]*>${ACTIONS.formatWithModel}</button>`));
+    expect(html).not.toMatch(new RegExp(`<button[^>]*disabled=""[^>]*>${ACTIONS.formatWithModel}</button>`));
+    expect(html).not.toContain(FORMAT.start);
+  });
+
+  test.each([
+    { rfc: draft(''), label: ACTIONS.fillTemplate },
+    { rfc: draft(PARTIAL_DRAFT, { readiness: readiness(false) }), label: ACTIONS.appendMissingSections },
+  ])('keeps $label disabled in a read-only draft', ({ rfc, label }) => {
+    const html = renderToStaticMarkup(createElement(RfcStep, { rfc, onChange: vi.fn(), readOnly: true }));
+
+    expect(html).toMatch(new RegExp(`<button[^>]*disabled=""[^>]*>${label}</button>`));
+    expect(html).toContain(ACTIONS.viewTemplate);
+  });
+
+  test('keeps carry disabled until the caller supplies a handler', () => {
+    const html = renderToStaticMarkup(createElement(RfcStep, { rfc: draft(''), onChange: vi.fn() }));
+
+    expect(html).toMatch(new RegExp(`<button[^>]*disabled=""[^>]*>${ACTIONS.carryDraftIntoChat}</button>`));
+  });
+
+  test('renders the action bar in the requested locale', () => {
+    const labels = MESSAGES.zh.guided.pasteRfc.draftActions;
+    const html = renderToStaticMarkup(createElement(RfcStep, {
+      rfc: draft(''), onChange: vi.fn(), locale: 'zh',
+    }));
+
+    expect(html).toContain(labels.formatWithModel);
+    expect(html).toContain(labels.fillTemplate);
+    expect(html).toContain(labels.viewTemplate);
+    expect(html).toContain(labels.copyFormattingPrompt);
+    expect(html).toContain(labels.carryDraftIntoChat);
+  });
+});
+
+function findNode(root: TestNode, predicate: (node: TestNode, props: Record<string, unknown>) => boolean): TestNode | undefined {
+  if (predicate(root, reactProps(root))) return root;
+  for (const child of root.childNodes) {
+    const found = findNode(child, predicate);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+type HarnessProps = Omit<ComponentProps<typeof RfcStep>, 'rfc' | 'onChange'> & {
+  initial: string;
+  readiness?: RfcReadinessResult;
+  deriveReadiness?(markdown: string): RfcReadinessResult;
+  onChange?(next: string): void;
+};
+
+/** Keeps the RFC draft controlled so two append clicks see the first click's output. */
+function Harness({ initial, readiness: checkedReadiness, deriveReadiness, onChange, ...rest }: HarnessProps) {
+  const [markdown, setMarkdown] = useState(initial);
+  // Lets a test hand the same mounted step a different workspace draft.
+  useEffect(() => { setMarkdown(initial); }, [initial]);
+  return createElement(RfcStep, {
+    ...rest,
+    rfc: draft(markdown, { readiness: deriveReadiness ? deriveReadiness(markdown) : checkedReadiness }),
+    onChange: (next) => { onChange?.(next); setMarkdown(next); },
+  });
+}
+
+let root: Root | undefined;
+
+async function mount(props: HarnessProps) {
+  const document = new TestDocument();
+  vi.stubGlobal('document', document);
+  vi.stubGlobal('window', document.defaultView);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container as unknown as HTMLElement);
+  await act(async () => { root!.render(createElement(Harness, props)); });
+  return container;
+}
+
+async function rerender(props: HarnessProps) {
+  await act(async () => { root!.render(createElement(Harness, props)); });
+}
+
+function queryButton(container: TestNode, label: string): TestNode | undefined {
+  return findNode(container, (candidate) => candidate.nodeName === 'BUTTON' && candidate.textContent.trim() === label);
+}
+
+function findButton(container: TestNode, label: string): TestNode {
+  const node = queryButton(container, label);
+  expect(node, `expected button: ${label}`).toBeDefined();
+  return node!;
+}
+
+function findTextarea(container: TestNode, className: string): TestNode | undefined {
+  return findNode(container, (node, props) => node.nodeName === 'TEXTAREA' && typeof props.className === 'string'
+    && props.className.split(' ').includes(className));
+}
+
+function findSelect(container: TestNode): TestElement {
+  const [node] = collectElements(container, (candidate) => candidate.tagName === 'SELECT');
+  expect(node, 'expected the format model dropdown').toBeDefined();
+  return node!;
+}
+
+function findPreview(container: TestNode): TestElement | undefined {
+  return collectElements(container, (node) => node.tagName === 'PRE' && node.className === 'rfc-step__preview-text')[0];
+}
+
+async function click(node: TestNode) {
+  const onClick = reactProps(node).onClick as (() => void) | undefined;
+  expect(onClick).toBeTypeOf('function');
+  expect(reactProps(node).disabled).not.toBe(true);
+  await act(async () => onClick!());
+}
+
+afterEach(async () => {
+  if (root) await act(async () => { root!.unmount(); });
+  root = undefined;
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('draft actions while editing', () => {
+  test.each(['en', 'zh'] as const)('fills the empty draft with the complete %s template', async (locale) => {
+    const onChange = vi.fn();
+    const container = await mount({ initial: '', locale, onChange });
+
+    await click(findButton(container, MESSAGES[locale].guided.pasteRfc.draftActions.fillTemplate));
+
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(RFC_TEMPLATE[locale]);
+    expect(reactProps(findTextarea(container, 'rfc-step__markdown')!).value).toBe(RFC_TEMPLATE[locale]);
+  });
+
+  test('append keeps the original verbatim, remains idempotent, and notes empty headings once', async () => {
+    const onChange = vi.fn();
+    const container = await mount({ initial: PARTIAL_DRAFT, readiness: readiness(false), onChange });
+    const expected = appendMissingSections(PARTIAL_DRAFT, 'en');
+
+    await click(findButton(container, ACTIONS.appendMissingSections));
+
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(expected.text);
+    expect(onChange.mock.calls[0][0].slice(0, PARTIAL_DRAFT.length)).toBe(PARTIAL_DRAFT);
+    expect(reactProps(findTextarea(container, 'rfc-step__markdown')!).value).toBe(expected.text);
+    const notice = 'Existing sections are still empty (约束：, 非目标).';
+    expect(container.textContent).toContain(notice);
+
+    await click(findButton(container, ACTIONS.appendMissingSections));
+
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(reactProps(findTextarea(container, 'rfc-step__markdown')!).value).toBe(expected.text);
+    expect(container.textContent.split(notice)).toHaveLength(2);
+  });
+
+  test('view template toggles the inline read-only block and copies it', async () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const container = await mount({ initial: PARTIAL_DRAFT, readiness: readiness(false) });
+    const viewTemplate = findButton(container, ACTIONS.viewTemplate);
+
+    expect(reactProps(viewTemplate)['aria-expanded']).toBe(false);
+    await click(viewTemplate);
+
+    expect(reactProps(findButton(container, ACTIONS.viewTemplate))['aria-expanded']).toBe(true);
+    expect(container.textContent).toContain(RFC_TEMPLATE.en);
+
+    await click(findButton(container, ACTIONS.copyTemplate));
+
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(RFC_TEMPLATE.en);
+
+    await click(findButton(container, ACTIONS.viewTemplate));
+
+    expect(reactProps(findButton(container, ACTIONS.viewTemplate))['aria-expanded']).toBe(false);
+    expect(container.textContent).not.toContain(RFC_TEMPLATE.en);
+  });
+
+  test('copies the formatting prompt with workspace hints and the full draft', async () => {
+    const hints: RfcCheckHint[] = [
+      { command: 'cd web && npm run test', source: 'web/package.json' },
+      { command: 'python -m pytest', source: 'pyproject.toml' },
+    ];
+    const writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const container = await mount({ initial: PARTIAL_DRAFT, readiness: readiness(false), hints });
+
+    await click(findButton(container, ACTIONS.copyFormattingPrompt));
+
+    const prompt = writeText.mock.calls[0][0];
+    expect(prompt).toBe(buildFormatPrompt({ draft: PARTIAL_DRAFT, locale: 'en', hints }));
+    expect(prompt).toContain('## Candidate verification commands');
+    expect(prompt).toContain('- cd web && npm run test (Source: web/package.json)');
+    expect(prompt.endsWith(`## Current draft\n\n${PARTIAL_DRAFT}`)).toBe(true);
+    expect(findTextarea(container, 'rfc-step__fallback-text')).toBeUndefined();
+  });
+
+  test('copies the formatting prompt without a hints section when hints are null', async () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const container = await mount({ initial: PARTIAL_DRAFT, readiness: readiness(false), hints: null });
+
+    await click(findButton(container, ACTIONS.copyFormattingPrompt));
+
+    const prompt = writeText.mock.calls[0][0];
+    expect(prompt).toBe(buildFormatPrompt({ draft: PARTIAL_DRAFT, locale: 'en', hints: null }));
+    expect(prompt).not.toContain('## Candidate verification commands');
+  });
+
+  test.each([
+    { name: 'the clipboard is missing', clipboard: undefined },
+    { name: 'the clipboard write is rejected', clipboard: { writeText: async () => { throw new Error('denied'); } } },
+  ])('$name and reveals a selectable read-only textarea', async ({ clipboard }) => {
+    vi.stubGlobal('navigator', clipboard ? { clipboard } : {});
+    const container = await mount({ initial: PARTIAL_DRAFT, readiness: readiness(false), hints: null });
+
+    await click(findButton(container, ACTIONS.copyFormattingPrompt));
+
+    const fallback = findTextarea(container, 'rfc-step__fallback-text');
+    expect(fallback).toBeDefined();
+    expect(reactProps(fallback!).readOnly).toBe(true);
+    expect(reactProps(fallback!).value).toBe(
+      buildFormatPrompt({ draft: PARTIAL_DRAFT, locale: 'en', hints: null }),
+    );
+    const select = vi.fn();
+    const onFocus = reactProps(fallback!).onFocus as (event: { currentTarget: { select: () => void } }) => void;
+    onFocus({ currentTarget: { select } });
+    expect(select).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain(ACTIONS.clipboardUnavailable);
+  });
+
+  test('carry draft into chat hands the current draft to the caller', async () => {
+    const onCarryDraft = vi.fn();
+    const container = await mount({ initial: PARTIAL_DRAFT, readiness: readiness(false), onCarryDraft });
+
+    await click(findButton(container, ACTIONS.appendMissingSections));
+    await click(findButton(container, ACTIONS.carryDraftIntoChat));
+
+    expect(onCarryDraft).toHaveBeenCalledExactlyOnceWith(appendMissingSections(PARTIAL_DRAFT, 'en').text);
+  });
+
+  test('a late clipboard failure leaves the result of a newer copy in place', async () => {
+    let rejectFirst!: (reason: Error) => void;
+    const first = new Promise<void>((_resolve, reject) => { rejectFirst = reject; });
+    const writeText = vi.fn<(text: string) => Promise<void>>()
+      .mockReturnValueOnce(first)
+      .mockResolvedValueOnce(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const container = await mount({ initial: '', hints: null });
+    const copyPrompt = findButton(container, ACTIONS.copyFormattingPrompt);
+
+    await click(copyPrompt);
+    await click(copyPrompt);
+    await act(async () => rejectFirst(new Error('denied')));
+
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(Boolean(findTextarea(container, 'rfc-step__fallback-text'))).toBe(false);
+  });
+
+  test('no draft action performs a network or model call', async () => {
+    const fetch = vi.fn();
+    const writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const container = await mount({ initial: '', readiness: readiness(false), hints: null, onCarryDraft: vi.fn() });
+
+    await click(findButton(container, ACTIONS.fillTemplate));
+    await click(findButton(container, ACTIONS.appendMissingSections));
+    await click(findButton(container, ACTIONS.viewTemplate));
+    await click(findButton(container, ACTIONS.copyTemplate));
+    await click(findButton(container, ACTIONS.copyFormattingPrompt));
+    await click(findButton(container, ACTIONS.carryDraftIntoChat));
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(writeText).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('model formatting', () => {
+  async function changeField(node: TestNode, value: string) {
+    const onChange = reactProps(node).onChange as (event: { currentTarget: { value: string } }) => void;
+    await act(async () => onChange({ currentTarget: { value } }));
+  }
+
+  function editor(container: TestNode) {
+    return findTextarea(container, 'rfc-step__markdown')!;
+  }
+
+  async function startFormat(container: TestNode) {
+    await click(findButton(container, ACTIONS.formatWithModel));
+    await click(findButton(container, FORMAT.start));
+  }
+
+  function pendingFormat() {
+    let resolve!: (result: RfcFormatResult) => void;
+    const promise = new Promise<RfcFormatResult>((finish) => { resolve = finish; });
+    return { promise, resolve };
+  }
+
+  test.each([
+    { profile: 'eco', expected: 'first-eco' },
+    { profile: 'balanced', expected: 'first-standard' },
+    { profile: 'max_quality', expected: 'first-standard' },
+  ] as const)('$profile picks the first ready dropdown option in its preferred tier', async ({ profile, expected }) => {
+    const formatRfc = vi.fn();
+    const container = await mount({
+      initial: ORIGINAL, readiness: readiness(false), models: FORMAT_MODELS, budgetProfile: profile, formatRfc,
+    });
+
+    await click(findButton(container, ACTIONS.formatWithModel));
+
+    const select = findSelect(container);
+    expect(reactProps(select).value).toBe(formatOption(expected).spec);
+    expect(select.options.map((option) => ({
+      spec: reactProps(option).value, label: option.textContent, disabled: reactProps(option).disabled,
+    }))).toEqual(FORMAT_MODELS.map((option) => ({
+      spec: option.spec, label: option.label, disabled: option.ready === false,
+    })));
+    const start = findButton(container, FORMAT.start);
+    expect(reactProps(start)).toMatchObject({ disabled: false, className: 'rfc-step__action' });
+    expect(reactProps(start)['data-primary']).toBeUndefined();
+    expect(formatRfc).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { name: 'empty model list', models: [] },
+    { name: 'unavailable model', models: [formatOption('offline', { cost_tier: 'eco', ready: false })] },
+  ])('disables Start formatting with the reason for an $name', async ({ models }) => {
+    const formatRfc = vi.fn();
+    const container = await mount({
+      initial: ORIGINAL, readiness: readiness(false), models, formatRfc,
+    });
+
+    await click(findButton(container, ACTIONS.formatWithModel));
+
+    const start = findButton(container, FORMAT.start);
+    expect(reactProps(start).disabled).toBe(true);
+    const reasonId = reactProps(start)['aria-describedby'];
+    expect(reasonId).toBeTypeOf('string');
+    const [reason] = collectElements(container, (element) => element.getAttribute('id') === reasonId);
+    expect(reason?.textContent).toBe(FORMAT.noReadyModel);
+    expect(formatRfc).not.toHaveBeenCalled();
+  });
+
+  test('uses the selected model and shows static elapsed seconds through an in-flight edit', async () => {
+    vi.useFakeTimers({ toFake: ['performance', 'setInterval', 'clearInterval'] });
+    const pending = pendingFormat();
+    const formatRfc = vi.fn(() => pending.promise);
+    const container = await mount({
+      initial: ORIGINAL, deriveReadiness: checkRfcReadiness, models: FORMAT_MODELS, formatRfc,
+    });
+
+    await click(findButton(container, ACTIONS.formatWithModel));
+    const spec = formatOption('flagship').spec;
+    await changeField(findSelect(container), spec);
+    await click(findButton(container, FORMAT.start));
+    expect(formatRfc).toHaveBeenCalledExactlyOnceWith({
+      markdown: ORIGINAL, model_spec: spec, locale: 'en',
+    }, expect.any(AbortSignal));
+    expect(reactProps(findButton(container, FORMAT.start)).disabled).toBe(true);
+    expect(findPreview(container)).toBeUndefined();
+
+    const elapsed = () => collectElements(container, (node) => node.className.includes('rfc-step__format-elapsed'))[0];
+    expect(elapsed()?.className).toBe('rfc-step__format-elapsed tabular-nums');
+    expect(elapsed()?.textContent).toBe(FORMAT.elapsedSeconds(0));
+
+    const manual = `${FORMATTED}\r\nEdited while formatting.  \r\n`;
+    await changeField(editor(container), manual);
+    expect(queryButton(container, ACTIONS.formatWithModel)).toBeUndefined();
+
+    await act(async () => { vi.advanceTimersByTime(2100); });
+    expect(elapsed()?.textContent).toBe(FORMAT.elapsedSeconds(2));
+
+    await act(async () => pending.resolve(FORMAT_RESULT));
+    expect(elapsed()).toBeUndefined();
+    expect(findPreview(container)?.textContent).toBe(FORMATTED);
+    expect(reactProps(editor(container)).value).toBe(manual);
+  });
+
+  test('previews before adoption and keeps exact download and restore after the action bar hides', async () => {
+    const onChange = vi.fn();
+    const container = await mount({
+      initial: ORIGINAL,
+      deriveReadiness: checkRfcReadiness,
+      models: FORMAT_MODELS,
+      formatRfc: async () => FORMAT_RESULT,
+      onChange,
+    });
+
+    await startFormat(container);
+
+    const preview = findPreview(container)!;
+    const [actionBar] = collectElements(container, (node) => node.className === 'rfc-step__draft-tools');
+    const previewPanel = preview.parentNode!;
+    const column = actionBar.parentNode!;
+    expect(preview.textContent).toBe(FORMATTED);
+    expect(previewPanel.parentNode).toBe(column);
+    expect(column.childNodes.indexOf(previewPanel)).toBeGreaterThan(column.childNodes.indexOf(actionBar));
+    expect(reactProps(editor(container)).value).toBe(ORIGINAL);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(reactProps(findButton(container, FORMAT.restoreOriginal)).disabled).toBe(true);
+
+    await click(findButton(container, FORMAT.adopt));
+
+    expect(reactProps(editor(container)).value).toBe(FORMATTED);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(FORMATTED);
+    expect(queryButton(container, ACTIONS.formatWithModel)).toBeUndefined();
+    expect(queryButton(container, ACTIONS.viewTemplate)).toBeUndefined();
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:rfc-preview');
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const document = container.ownerDocument;
+    const link = Object.assign(document.createElement('a'), {
+      href: '', download: '', click: vi.fn(), remove: () => document.body.removeChild(link),
+    });
+    const createElement = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tag) => tag === 'a' ? link : createElement(tag));
+
+    await click(findButton(container, FORMAT.downloadMd));
+
+    expect(createObjectURL).toHaveBeenCalledOnce();
+    const blob = createObjectURL.mock.calls[0][0];
+    if (!(blob instanceof Blob)) throw new Error('Expected the download URL to wrap a Blob');
+    expect(blob.type).toBe('text/markdown;charset=utf-8');
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(new TextEncoder().encode(preview.textContent));
+    expect(link.download).toBe('formatted-rfc.md');
+    expect(link.href).toBe('blob:rfc-preview');
+    expect(link.click).toHaveBeenCalledOnce();
+    vi.runOnlyPendingTimers();
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith(link.href);
+
+    await click(findButton(container, FORMAT.restoreOriginal));
+
+    expect(reactProps(editor(container)).value).toBe(ORIGINAL);
+    expect(onChange).toHaveBeenLastCalledWith(ORIGINAL);
+    expect(container.textContent).not.toContain(FORMAT.confirmRestoreTitle);
+    expect(findPreview(container)?.textContent).toBe(FORMATTED);
+  });
+
+  test('asks before replacing manual edits and preserves them on cancel', async () => {
+    const onChange = vi.fn();
+    const container = await mount({
+      initial: ORIGINAL, deriveReadiness: checkRfcReadiness, models: FORMAT_MODELS,
+      formatRfc: async () => FORMAT_RESULT, onChange,
+    });
+    await startFormat(container);
+    await click(findButton(container, FORMAT.adopt));
+
+    const manual = `${FORMATTED}\r\nManual note.  \r\n`;
+    await changeField(editor(container), manual);
+
+    await click(findButton(container, FORMAT.restoreOriginal));
+
+    const dialog = () => collectElements(container, (node) => node.tagName === 'DIALOG')[0];
+    expect(dialog()?.open).toBe(true);
+    expect(dialog()?.textContent).toContain(FORMAT.confirmRestoreTitle);
+    expect(dialog()?.textContent).toContain(FORMAT.confirmRestoreBody);
+    expect(reactProps(editor(container)).value).toBe(manual);
+    onChange.mockClear();
+    await click(findButton(dialog(), MESSAGES.en.inspector.cancel));
+
+    expect(reactProps(editor(container)).value).toBe(manual);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(dialog()).toBeUndefined();
+
+    await click(findButton(container, FORMAT.restoreOriginal));
+    await click(findButton(dialog(), FORMAT.restoreOriginal));
+
+    expect(reactProps(editor(container)).value).toBe(ORIGINAL);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(ORIGINAL);
+    expect(dialog()).toBeUndefined();
+  });
+
+  test('ignores a late response while another workspace is formatting', async () => {
+    const first = pendingFormat();
+    const second = pendingFormat();
+    const formatRfc = vi.fn<NonNullable<HarnessProps['formatRfc']>>()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const nextDraft = '# A different workspace\n';
+    const props = {
+      initial: ORIGINAL,
+      readiness: readiness(false),
+      models: FORMAT_MODELS,
+      formatRfc,
+      workspaceId: 'workspace-a',
+    };
+    const container = await mount(props);
+
+    await startFormat(container);
+    const firstSignal = formatRfc.mock.calls[0][1];
+
+    await rerender({ ...props, initial: nextDraft, workspaceId: 'workspace-b' });
+    expect(firstSignal?.aborted).toBe(true);
+    await startFormat(container);
+    expect(formatRfc).toHaveBeenLastCalledWith({
+      markdown: nextDraft, model_spec: formatOption('first-standard').spec, locale: 'en',
+    }, expect.any(AbortSignal));
+
+    await act(async () => first.resolve(FORMAT_RESULT));
+
+    expect(findPreview(container)).toBeUndefined();
+    expect(reactProps(editor(container)).value).toBe(nextDraft);
+    expect(reactProps(findButton(container, FORMAT.start)).disabled).toBe(true);
+
+    const nextPreview = `${nextDraft}\nWorkspace B preview.\n`;
+    await act(async () => second.resolve({ ...FORMAT_RESULT, rfc_markdown: nextPreview }));
+    expect(findPreview(container)?.textContent).toBe(nextPreview);
+    expect(reactProps(editor(container)).value).toBe(nextDraft);
   });
 });

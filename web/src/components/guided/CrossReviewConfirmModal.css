@@ -1,0 +1,107 @@
+.cross-review-confirm {
+  display: grid;
+  gap: 1rem;
+}
+
+.cross-review-confirm__section {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.cross-review-confirm__heading {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-medium);
+  line-height: 1.35;
+}
+
+.cross-review-confirm__seats {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cross-review-confirm__seat {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+  min-width: 0;
+}
+
+.cross-review-confirm__seat-id {
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.cross-review-confirm__spec {
+  color: var(--text-strong);
+  font-family: var(--font-mono);
+  font-size: var(--fs-body);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.cross-review-confirm__synthesizer {
+  margin: 0;
+}
+
+.cross-review-confirm__calls {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+
+.cross-review-confirm__limits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  margin: 0;
+  font-size: var(--fs-body);
+  line-height: 1.5;
+}
+
+.cross-review-confirm__limits-label {
+  color: var(--muted-foreground);
+}
+
+.cross-review-confirm__limits-value {
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.cross-review-confirm__note {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+}
+
+.cross-review-confirm__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+@media (max-width: 375px) {
+  .cross-review-confirm__seat,
+  .cross-review-confirm__limits,
+  .cross-review-confirm__actions {
+    flex-direction: column;
+  }
+
+  .cross-review-confirm__seat {
+    align-items: stretch;
+    gap: 0.25rem;
+  }
+}

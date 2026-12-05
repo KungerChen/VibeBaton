@@ -10,7 +10,10 @@ import {
   type GuidedSession,
   type GuidedSessionPatch,
   type PanelTrace,
+  type PanelTraceCrossReviewDiagnostic,
   type PanelTraceMember,
+  type PanelTracePeerReview,
+  type PanelTraceProposal,
   type RunPanelTraceResponse,
 } from '../../api/client';
 import { buildLiveRunGraph } from '../../engine/liveRunGraph';
@@ -20,13 +23,17 @@ import type { LiveRunSnapshot, WorkflowNode } from '../../types/graph';
 import { RelayNodePanel } from './ContextDrawer';
 import { useGuidedWorkbenchView, type RelaySelection } from './GuidedWorkbench';
 import {
+  hasValidChallenge,
   isPanelNodeId,
   orderDecisions,
+  orderProposalsForDrawer,
   proposalOutcomes,
   proposalOwner,
   proposalsByKind,
   readPanelTraceResponse,
   specialistMemberId,
+  unverifiedCodeDiagnostics,
+  validPeerReviews,
 } from './panelTrace';
 
 function memoryStorage(initial: Record<string, string> = {}) {
@@ -245,6 +252,75 @@ function makeStructuredFixture(): RunPanelTraceResponse {
   };
 }
 
+function makeCrossReviewDrawerFixture(): {
+  data: RunPanelTraceResponse;
+  challengedId: string;
+  unreviewedId: string;
+  endorsedId: string;
+} {
+  const base = makeStructuredFixture();
+  const member = base.trace!.members[0];
+  const [finding, recommendation] = member.proposals;
+  const risk: PanelTraceProposal = {
+    id: 'ux-copy-Q1',
+    kind: 'risk',
+    text: 'Drawer copy may grow too long.',
+    citations: [],
+  };
+  const challenge: PanelTracePeerReview = {
+    reviewer_member_id: 'safety',
+    reviewer_model: 'gpt-6.2-sol',
+    proposal_id: recommendation.id,
+    verdict: 'challenge',
+    reason: 'The drawer must keep the full explanation.',
+    evidence: [{ source: 'rfc', quote: 'Keep the full explanation in the drawer.' }],
+  };
+  const endorse: PanelTracePeerReview = {
+    reviewer_member_id: 'neon',
+    reviewer_model: 'gemini-4-neon',
+    proposal_id: risk.id,
+    verdict: 'endorse',
+    reason: 'Long copy risks overflow.',
+    evidence: [{ source: 'report', quote: 'Long copy already overflows.' }],
+  };
+  const invalid: PanelTracePeerReview = {
+    ...challenge,
+    reviewer_model: 'invalid-reviewer',
+    proposal_id: finding.id,
+    evidence: [],
+  };
+  const diagnostic: PanelTraceCrossReviewDiagnostic = {
+    reviewer_member_id: 'safety',
+    reviewer_model: 'gpt-6.2-sol',
+    proposal_id: finding.id,
+    code: 'code_content_unverified',
+    text: 'Path-only claim about src/app.py',
+  };
+  return {
+    data: {
+      ...base,
+      trace: {
+        ...base.trace!,
+        cross_review: { enabled: true },
+        members: [
+          {
+            ...member,
+            proposals: [
+              { ...finding, peer_reviews: [invalid], cross_review_diagnostics: [diagnostic] },
+              { ...recommendation, peer_reviews: [challenge] },
+              { ...risk, peer_reviews: [endorse] },
+            ],
+          },
+          ...base.trace!.members.slice(1),
+        ],
+      },
+    },
+    challengedId: recommendation.id,
+    unreviewedId: finding.id,
+    endorsedId: risk.id,
+  };
+}
+
 let root: Root | undefined;
 afterEach(async () => {
   await act(async () => {
@@ -408,6 +484,73 @@ describe('Phase 8 M2 pure helpers (panelTrace.ts)', () => {
     expect(proposalOwner(trace, 'ux-copy-lead-F99')).toBeNull();
   });
 
+  test('only reviews with a matching target, verdict, and evidence can affect proposal order', () => {
+    const base = makeStructuredFixture();
+    const trace = base.trace!;
+    const member = trace.members[0];
+    const [finding, recommendation] = member.proposals;
+    const challenge: PanelTracePeerReview = {
+      reviewer_member_id: 'safety', reviewer_model: 'gpt-6.2-sol', proposal_id: recommendation.id,
+      verdict: 'challenge', reason: 'The proposal conflicts with the required prompt.',
+      evidence: [{ source: 'rfc', quote: 'Keep the full explanation in the drawer.' }],
+    };
+    const endorse: PanelTracePeerReview = {
+      ...challenge, proposal_id: finding.id, verdict: 'endorse', reason: 'The finding flags a missing action.',
+      evidence: [{ source: 'rfc', quote: 'Each banner includes an action.' }],
+    };
+    const parsed = readPanelTraceResponse({
+      ...base,
+      trace: {
+        ...trace,
+        members: [{
+          ...member,
+          proposals: [
+            { ...finding, peer_reviews: [
+              endorse,
+              challenge,
+              { ...challenge, proposal_id: finding.id, verdict: 'unknown' },
+              { ...challenge, proposal_id: finding.id, evidence: [{ source: 'repo', location: 'src/app.py', quote: '' }] },
+            ] },
+            { ...recommendation, peer_reviews: [challenge] },
+          ],
+        }, ...trace.members.slice(1)],
+      },
+    }, base.run_id);
+    assert(parsed.trace);
+    const firstMember = parsed.trace.members[0];
+    const [endorsed, challenged] = firstMember.proposals;
+    expect(validPeerReviews(endorsed)).toEqual([endorse]);
+    expect(validPeerReviews(challenged)).toEqual([challenge]);
+    expect(hasValidChallenge(endorsed)).toBe(false);
+    expect(hasValidChallenge(challenged)).toBe(true);
+    expect(orderProposalsForDrawer(firstMember)).toEqual([challenged, endorsed]);
+  });
+
+  test('the wire trace associates path-only diagnostics by proposal ID without affecting order', () => {
+    const base = makeStructuredFixture();
+    const trace = base.trace!;
+    const member = trace.members[0];
+    const [finding, recommendation] = member.proposals;
+    const diagnostic: PanelTraceCrossReviewDiagnostic = {
+      reviewer_member_id: 'safety', reviewer_model: 'gpt-6.2-sol', proposal_id: recommendation.id,
+      code: 'code_content_unverified', text: 'Path-only claim about src/app.py',
+    };
+    const diagnostics: PanelTraceCrossReviewDiagnostic[] = [
+      diagnostic,
+      { ...diagnostic, code: 'missing_evidence' },
+      { ...diagnostic, proposal_id: 'unknown-F1' },
+    ];
+    const parsed = readPanelTraceResponse({ ...base, trace: { ...trace, cross_review_diagnostics: diagnostics } }, base.run_id);
+    assert(parsed.trace);
+    const firstMember = parsed.trace.members[0];
+    const [withoutDiagnostic, withDiagnostic] = firstMember.proposals;
+    expect(unverifiedCodeDiagnostics(withoutDiagnostic)).toEqual([]);
+    expect(unverifiedCodeDiagnostics(withDiagnostic)).toEqual([diagnostic]);
+    expect(hasValidChallenge(withDiagnostic)).toBe(false);
+    expect(orderProposalsForDrawer(firstMember).map(({ id }) => id)).toEqual([finding.id, recommendation.id]);
+    expect(parsed.trace.cross_review_diagnostics).toEqual(diagnostics);
+  });
+
   test('isolates reports map from Object.prototype keys (__proto__, toString, constructor) in readPanelTraceResponse and PanelTraceSection', () => {
     const copy = MESSAGES.en.guided.relay.panelTrace;
     const base = makeStructuredFixture();
@@ -520,6 +663,260 @@ describe('Phase 8 M2 drawer views (PanelTraceSection via RelayNodePanel)', () =>
     assert(detailsBody, 'Missing .context-drawer__details-body');
     expect(detailsBody.textContent).toContain(copy.fullReport);
     expect(detailsBody.textContent).toContain('FULL_UX_REPORT_TEXT');
+  });
+
+  test.each([
+    ['Phase 8', undefined],
+    ['Cross-review disabled', { enabled: false }],
+  ] as const)('%s: specialist keeps the original proposal markup and heading order', (_, crossReview) => {
+    const fixture = makeStructuredFixture();
+    const trace = fixture.trace!;
+    if (crossReview) trace.cross_review = crossReview;
+    trace.members[0].proposals[1] = {
+      id: 'ux-copy-Q1',
+      kind: 'risk',
+      text: 'Drawer copy may grow too long.',
+      citations: [],
+    };
+
+    const html = renderToStaticMarkup(createElement(RelayNodePanel, {
+      node: makeSpecialistNode('ux-copy', 'UX & Copy'),
+      state: 'passed',
+      locale: 'en',
+      panelTrace: { status: 'ready', data: fixture },
+    }));
+
+    expect(html).not.toContain(MESSAGES.en.guided.crossReview.notReviewed);
+    expect(html).not.toContain('class="panel-trace__reviews"');
+    expect(html).toContain(
+      '<li class="panel-trace__proposal" data-proposal-id="ux-copy-Q1" tabindex="-1">'
+      + '<code>[ux-copy-Q1]</code><p class="panel-trace__proposal-text">Drawer copy may grow too long.</p></li>',
+    );
+    const copy = MESSAGES.en.guided.relay.panelTrace;
+    const headings = Array.from(
+      html.matchAll(/<section class="panel-trace__proposal-group"><h3>([^<]+)<\/h3>/g),
+      ([, heading]) => heading,
+    );
+    expect(headings).toEqual([copy.headings.finding, copy.headings.recommendation, copy.headings.risk]);
+  });
+
+  test('V4b: specialist drawer shows valid reviews under proposals, challenged first, with diagnostics and a separate synthesizer verdict', async () => {
+    const { doc } = setupDom();
+    const copy = MESSAGES.en.guided.relay.panelTrace;
+    const crossCopy = MESSAGES.en.guided.crossReview;
+    const fixture = makeCrossReviewDrawerFixture();
+    const node = makeSpecialistNode('ux-copy', 'UX & Copy');
+
+    const html = renderToStaticMarkup(
+      createElement(RelayNodePanel, {
+        node,
+        state: 'passed',
+        locale: 'en',
+        panelTrace: { status: 'ready', data: fixture.data },
+      }),
+    );
+    expect(html).not.toContain('invalid-reviewer');
+    expect(html).toContain('gpt-6.2-sol');
+    expect(html).toContain('Keep the full explanation in the drawer.');
+    expect(html).toContain('Long copy already overflows.');
+    expect(html).toContain(crossCopy.challenge);
+    expect(html).toContain(crossCopy.endorse);
+    expect(html).toContain(crossCopy.notReviewed);
+    expect(html).toContain(crossCopy.codeContentUnverified);
+
+    const container = doc.createElement('div');
+    root = createRoot(container as unknown as HTMLElement);
+    await act(async () => {
+      root!.render(
+        createElement(RelayNodePanel, {
+          node,
+          state: 'passed',
+          locale: 'en',
+          panelTrace: { status: 'ready', data: fixture.data },
+        }),
+      );
+    });
+
+    const proposalElements = collectElements(container, (el) => 'data-proposal-id' in el.attributes);
+    expect(proposalElements.map((el) => el.attributes['data-proposal-id']))
+      .toEqual([fixture.challengedId, fixture.unreviewedId, fixture.endorsedId]);
+
+    const proposalsById = new Map(
+      proposalElements.map((el) => [el.attributes['data-proposal-id'], el] as const),
+    );
+    const challenged = proposalsById.get(fixture.challengedId);
+    const unreviewed = proposalsById.get(fixture.unreviewedId);
+    const endorsed = proposalsById.get(fixture.endorsedId);
+    assert(challenged, 'Missing challenged proposal');
+    assert(unreviewed, 'Missing unreviewed proposal');
+    assert(endorsed, 'Missing endorsed proposal');
+
+    expect(challenged.textContent).toContain('gpt-6.2-sol');
+    expect(challenged.textContent).toContain(crossCopy.challenge);
+    expect(challenged.textContent).toContain('Keep the full explanation in the drawer.');
+    expect(challenged.textContent).not.toContain(crossCopy.codeContentUnverified);
+
+    expect(unreviewed.textContent).toContain(crossCopy.notReviewed);
+    expect(unreviewed.textContent).toContain(crossCopy.codeContentUnverified);
+    expect(unreviewed.textContent).not.toContain(crossCopy.challenge);
+
+    expect(endorsed.textContent).toContain('gemini-4-neon');
+    expect(endorsed.textContent).toContain(crossCopy.endorse);
+    expect(endorsed.textContent).toContain('Long copy already overflows.');
+
+    const reviewLists = collectElements(
+      container,
+      (el) => el.className.split(/\s+/).includes('panel-trace__reviews'),
+    );
+    const outcomeLists = collectElements(
+      container,
+      (el) => el.className.split(/\s+/).includes('panel-trace__outcomes'),
+    );
+    expect(reviewLists).toHaveLength(2);
+    expect(outcomeLists.some((el) => el.textContent.includes(copy.adoptedIn('Non-disputed spacing')))).toBe(true);
+    for (const list of reviewLists) expect(list.textContent).not.toContain(copy.byline);
+
+    const synthesizerHtml = renderToStaticMarkup(
+      createElement(RelayNodePanel, {
+        node: SYNTHESIZER_NODE,
+        state: 'passed',
+        locale: 'en',
+        panelTrace: { status: 'ready', data: fixture.data },
+      }),
+    );
+    expect(synthesizerHtml).toContain('Error handling copy');
+    expect(synthesizerHtml).not.toContain('gpt-6.2-sol');
+    expect(synthesizerHtml).not.toContain('Keep the full explanation in the drawer.');
+    expect(synthesizerHtml).not.toContain(crossCopy.challenge);
+  });
+
+  test('V4d: mixed-kind proposals keep the challenge-first order across headings, and a path-only diagnostic never reorders', async () => {
+    const { doc } = setupDom();
+    const copy = MESSAGES.en.guided.relay.panelTrace;
+    const crossCopy = MESSAGES.en.guided.crossReview;
+    const base = makeStructuredFixture();
+    const member = base.trace!.members[0];
+    const [firstFinding] = member.proposals;
+    const secondFinding: PanelTraceProposal = {
+      id: 'ux-copy-F2',
+      kind: 'finding',
+      text: 'Second finding without peer review.',
+      citations: [],
+    };
+    const risk: PanelTraceProposal = {
+      id: 'ux-copy-Q1',
+      kind: 'risk',
+      text: 'Drawer copy may grow too long.',
+      citations: [],
+    };
+    const challengeFor = (proposalId: string): PanelTracePeerReview => ({
+      reviewer_member_id: 'safety',
+      reviewer_model: 'gpt-6.2-sol',
+      proposal_id: proposalId,
+      verdict: 'challenge',
+      reason: 'The proposal conflicts with the required prompt.',
+      evidence: [{ source: 'rfc', quote: 'Keep the full explanation in the drawer.' }],
+    });
+    const diagnostic: PanelTraceCrossReviewDiagnostic = {
+      reviewer_member_id: 'safety',
+      reviewer_model: 'gpt-6.2-sol',
+      proposal_id: secondFinding.id,
+      code: 'code_content_unverified',
+      text: 'Path-only claim about src/app.py',
+    };
+    const proposalsWithReviews: PanelTraceProposal[] = [
+      { ...firstFinding, peer_reviews: [challengeFor(firstFinding.id)] },
+      secondFinding,
+      { ...risk, peer_reviews: [challengeFor(risk.id)] },
+    ];
+    const fixtureWith = (diagnosed: boolean): RunPanelTraceResponse => ({
+      ...base,
+      trace: {
+        ...base.trace!,
+        cross_review: { enabled: true },
+        members: [
+          {
+            ...member,
+            proposals: proposalsWithReviews.map((proposal) =>
+              diagnosed && proposal.id === secondFinding.id
+                ? { ...proposal, cross_review_diagnostics: [diagnostic] }
+                : proposal),
+          },
+          ...base.trace!.members.slice(1),
+        ],
+      },
+    });
+
+    const container = doc.createElement('div');
+    root = createRoot(container as unknown as HTMLElement);
+    const render = (diagnosed: boolean) => act(async () => {
+      root!.render(
+        createElement(RelayNodePanel, {
+          node: makeSpecialistNode('ux-copy', 'UX & Copy'),
+          state: 'passed',
+          locale: 'en',
+          panelTrace: { status: 'ready', data: fixtureWith(diagnosed) },
+        }),
+      );
+    });
+    const renderedIds = () => collectElements(container, (el) => 'data-proposal-id' in el.attributes)
+      .map((el) => el.attributes['data-proposal-id']);
+
+    await render(false);
+    expect(renderedIds()).toEqual([firstFinding.id, risk.id, secondFinding.id]);
+    const headings = collectElements(container, (el) => el.tagName === 'H3').map((el) => el.textContent);
+    expect(headings.slice(0, 3)).toEqual([copy.headings.finding, copy.headings.risk, copy.headings.finding]);
+
+    await render(true);
+    expect(renderedIds()).toEqual([firstFinding.id, risk.id, secondFinding.id]);
+
+    const secondFindingElement = collectElements(
+      container,
+      (el) => el.attributes['data-proposal-id'] === secondFinding.id,
+    )[0];
+    assert(secondFindingElement, 'Missing unreviewed mixed-kind proposal');
+    expect(secondFindingElement.textContent).toContain(crossCopy.notReviewed);
+    expect(secondFindingElement.textContent).toContain(crossCopy.codeContentUnverified);
+  });
+
+  test('V4c: the cross-review drawer class list and stylesheet contain no green tokens', async () => {
+    const { doc } = setupDom();
+    const fixture = makeCrossReviewDrawerFixture();
+    const container = doc.createElement('div');
+    root = createRoot(container as unknown as HTMLElement);
+    await act(async () => {
+      root!.render(
+        createElement(RelayNodePanel, {
+          node: makeSpecialistNode('ux-copy', 'UX & Copy'),
+          state: 'passed',
+          locale: 'en',
+          panelTrace: { status: 'ready', data: fixture.data },
+        }),
+      );
+    });
+
+    const classList = [
+      ...new Set(collectElements(container, () => true).flatMap((el) => el.className.split(/\s+/)).filter(Boolean)),
+    ].join(' ');
+    const forbiddenStrings = [
+      '--status-passed',
+      '--status-waiting',
+      '--status-failed',
+      'status-passed',
+      'variant-passed',
+      'green',
+      'emerald',
+    ];
+    for (const token of forbiddenStrings) {
+      expect(classList.toLowerCase(), `rendered class token ${token}`).not.toContain(token);
+    }
+
+    const css = readFileSync(new URL('./PanelTraceSection.css', import.meta.url), 'utf8');
+    for (const token of forbiddenStrings) {
+      expect(css.toLowerCase(), `stylesheet token ${token}`).not.toContain(token);
+    }
+    expect(css, 'stylesheet must not contain hex colours').not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(css, 'stylesheet must not contain rgb( colours').not.toMatch(/\brgba?\(/i);
   });
 
   test('V5: failed specialist shows recorded error, no data-proposal-id, and no report section', () => {

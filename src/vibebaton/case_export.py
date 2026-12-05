@@ -18,6 +18,7 @@ from .allocation import parse_model_spec
 from .config import BatonConfig, HotReloadConfig, find_config_path
 from .graph_engine import GraphTraceEvent, TraceKind
 from .graph_schema import EdgeSpec, NodeSpec, NodeType, WorkflowGraph, validate_graph
+from .panel import PANEL_CROSS_REVIEW_COMPLETED, PANEL_CROSS_REVIEW_FAILED
 from .report import _BillingTelemetry, _parse_json_payload, _parse_role_event_meta, _record_billing, panel_billing_usage
 
 if TYPE_CHECKING:
@@ -32,7 +33,8 @@ _COLUMN_WIDTH = 260
 _ROW_HEIGHT = 120
 _DSH_REFERENCE_RE = re.compile(r"(?:dsh_)?opencode|\bdsh_deepseek\b", re.IGNORECASE)
 _PANEL_STAGE = "00_PANEL"
-_PANEL_KINDS = frozenset(("panel_started", "panel_member_completed", "panel_synthesized"))
+_PANEL_REVIEW_KINDS = frozenset((PANEL_CROSS_REVIEW_COMPLETED, PANEL_CROSS_REVIEW_FAILED))
+_PANEL_KINDS = _PANEL_REVIEW_KINDS | {"panel_started", "panel_member_completed", "panel_synthesized"}
 
 _REDACTED = "[REDACTED]"
 _REDACTED_RE = re.escape(_REDACTED)
@@ -578,6 +580,10 @@ def _panel_trace_message(
             detail = ""
         else:
             detail = _panel_text(payload.get("preview" if ok else "error")) or message
+    elif event_kind in _PANEL_REVIEW_KINDS:
+        outcome = "completed" if payload.get("ok") is True else "failed"
+        head = f"Cross-review by {_panel_member_label(payload)} {outcome}"
+        detail = _panel_text(payload.get("model"))
     else:
         member_count = _panel_count(payload.get("member_count"))
         succeeded_count = _panel_count(payload.get("succeeded_count"))
@@ -784,7 +790,7 @@ def build_case_meta(
             if kind == "role_completed":
                 model_totals["model"] = model
                 _record_billing(model_totals, billing, _parse_json_payload(event.get("payload_json")))
-        elif kind in ("panel_member_completed", "panel_synthesized"):
+        elif kind in ("panel_member_completed", "panel_synthesized", PANEL_CROSS_REVIEW_COMPLETED):
             usage = panel_billing_usage(_parse_json_payload(event.get("payload_json")))
             if usage is not None:
                 model_totals["model"] = usage["model"]

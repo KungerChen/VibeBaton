@@ -5,6 +5,7 @@ import type {
   PanelTrace,
   PanelTraceDecision,
   PanelTraceInvalidReference,
+  PanelTraceMember,
   PanelTraceProposal,
   RunPanelTraceResponse,
 } from '../../api/client';
@@ -13,10 +14,13 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import { Badge } from '../ui/badge';
 import {
   orderDecisions,
+  orderProposalsForDrawer,
   proposalOutcomes,
   proposalOwner,
   proposalsByKind,
   specialistMemberId,
+  unverifiedCodeDiagnostics,
+  validPeerReviews,
   type ProposalOutcome,
 } from './panelTrace';
 
@@ -34,6 +38,9 @@ interface PanelTraceSectionProps {
 }
 
 type PanelTraceCopy = (typeof MESSAGES)[Locale]['guided']['relay']['panelTrace'];
+type CrossReviewCopy = (typeof MESSAGES)[Locale]['guided']['crossReview'];
+
+const PROPOSAL_KINDS = ['finding', 'recommendation', 'risk'] as const;
 
 function TruncationNote({ artifact, copy }: { artifact: ArtifactText; copy: PanelTraceCopy }) {
   return artifact.truncated ? <p className="panel-trace__meta">{copy.truncated(artifact.bytes)}</p> : null;
@@ -55,10 +62,44 @@ function OutcomeLine({ outcome, copy }: { outcome: ProposalOutcome; copy: PanelT
   );
 }
 
-function ProposalItem({ proposal, outcomes, copy }: {
+function ProposalReviews({ proposal, copy }: { proposal: PanelTraceProposal; copy: CrossReviewCopy }) {
+  const reviews = validPeerReviews(proposal);
+  const diagnostics = unverifiedCodeDiagnostics(proposal);
+  return (
+    <>
+      {reviews.length > 0 ? (
+        <ul className="panel-trace__reviews">
+          {reviews.map((review, index) => (
+            <li className="panel-trace__review" key={`${proposal.id}-review-${index}`}>
+              <code>{review.reviewer_model}</code>{' '}
+              <span className="panel-trace__review-verdict">
+                {review.verdict === 'challenge' ? copy.challenge : copy.endorse}
+              </span>{' '}
+              <span className="panel-trace__review-evidence">
+                {review.evidence.map((evidence) => evidence.quote).join(' ')}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="panel-trace__reviews-empty">{copy.notReviewed}</p>}
+      {diagnostics.length > 0 ? (
+        <ul className="panel-trace__diagnostics">
+          {diagnostics.map((_diagnostic, index) => (
+            <li className="panel-trace__diagnostic" key={`${proposal.id}-diagnostic-${index}`}>
+              <span className="panel-trace__label">{copy.codeContentUnverified}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </>
+  );
+}
+
+function ProposalItem({ proposal, outcomes, copy, crossCopy }: {
   proposal: PanelTraceProposal;
   outcomes: ProposalOutcome[];
   copy: PanelTraceCopy;
+  crossCopy?: CrossReviewCopy;
 }) {
   return (
     <div className="panel-trace__proposal-block">
@@ -79,6 +120,7 @@ function ProposalItem({ proposal, outcomes, copy }: {
               </ul>
             </div>
           ) : null}
+          {crossCopy && <ProposalReviews proposal={proposal} copy={crossCopy} />}
         </li>
       </ul>
       <ul className="panel-trace__outcomes">
@@ -92,10 +134,30 @@ function ProposalItem({ proposal, outcomes, copy }: {
   );
 }
 
-function SpecialistTrace({ nodeId, data, copy }: {
+function groupProposalsForDrawer(member: PanelTraceMember, crossReviewEnabled: boolean) {
+  if (!crossReviewEnabled) {
+    const grouped = proposalsByKind(member);
+    return PROPOSAL_KINDS.map((kind) => ({ kind, proposals: grouped[kind] }));
+  }
+
+  const groups: { kind: PanelTraceProposal['kind']; proposals: PanelTraceProposal[] }[] = [];
+  for (const proposal of orderProposalsForDrawer(member)) {
+    if (proposal.kind !== 'finding' && proposal.kind !== 'recommendation' && proposal.kind !== 'risk') continue;
+    const previous = groups[groups.length - 1];
+    if (previous && previous.kind === proposal.kind) previous.proposals.push(proposal);
+    else groups.push({ kind: proposal.kind, proposals: [proposal] });
+  }
+  for (const kind of PROPOSAL_KINDS) {
+    if (!groups.some((group) => group.kind === kind)) groups.push({ kind, proposals: [] });
+  }
+  return groups;
+}
+
+function SpecialistTrace({ nodeId, data, copy, crossCopy }: {
   nodeId: string;
   data: RunPanelTraceResponse;
   copy: PanelTraceCopy;
+  crossCopy: CrossReviewCopy;
 }) {
   const trace = data.trace!;
   const memberId = specialistMemberId(nodeId);
@@ -119,22 +181,23 @@ function SpecialistTrace({ nodeId, data, copy }: {
     );
   }
 
-  const grouped = proposalsByKind(member);
+  const crossReviewEnabled = trace.cross_review?.enabled === true;
+  const groups = groupProposalsForDrawer(member, crossReviewEnabled);
   const outcomes = proposalOutcomes(trace);
-  const kinds = ['finding', 'recommendation', 'risk'] as const;
   return (
     <>
-      {kinds.map((kind) => (
-        <section className="panel-trace__proposal-group" key={kind}>
-          <h3>{copy.headings[kind]}</h3>
-          {grouped[kind].length > 0 ? (
+      {groups.map((group, index) => (
+        <section className="panel-trace__proposal-group" key={`${group.kind}-${index}`}>
+          <h3>{copy.headings[group.kind]}</h3>
+          {group.proposals.length > 0 ? (
             <div className="panel-trace__proposal-list">
-              {grouped[kind].map((proposal) => (
+              {group.proposals.map((proposal) => (
                 <ProposalItem
                   key={proposal.id}
                   proposal={proposal}
                   outcomes={outcomes.get(proposal.id) ?? []}
                   copy={copy}
+                  crossCopy={crossReviewEnabled ? crossCopy : undefined}
                 />
               ))}
             </div>
@@ -343,6 +406,7 @@ export function PanelTraceSection({
   }, [focusProposalId, nodeId, panelTrace.data, panelTrace.status]);
 
   const copy = MESSAGES[locale].guided.relay.panelTrace;
+  const crossCopy = MESSAGES[locale].guided.crossReview;
   if (panelTrace.status === 'loading') {
     return <section ref={sectionRoot} className="panel-trace"><p>{copy.loading}</p></section>;
   }
@@ -362,7 +426,7 @@ export function PanelTraceSection({
     <section ref={sectionRoot} className="panel-trace">
       {nodeId === PANEL_SYNTHESIZER_NODE_ID
         ? <SynthesizerTrace data={data} copy={copy} locale={locale} onSelectProposal={onSelectProposal} />
-        : <SpecialistTrace nodeId={nodeId} data={data} copy={copy} />}
+        : <SpecialistTrace nodeId={nodeId} data={data} copy={copy} crossCopy={crossCopy} />}
     </section>
   );
 }

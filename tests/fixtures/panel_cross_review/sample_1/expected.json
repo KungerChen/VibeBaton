@@ -1,0 +1,9 @@
+{
+  "contradictions": [
+    {
+      "proposal_id": "scope-R1",
+      "contradicts": ["Drafts leave the application only as local Markdown downloads."],
+      "reason": "The proposed upload crosses the local-only export boundary."
+    }
+  ]
+}

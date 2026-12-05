@@ -1,0 +1,1 @@
+- CHALLENGE cache-R1: NO_EVIDENCE_MARKER asserts a conflict without a citation.

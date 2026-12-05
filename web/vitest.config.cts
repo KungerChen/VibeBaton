@@ -1,5 +1,6 @@
 import { defineConfig } from 'vitest/config';
 
+// Vite can load a .cts config without staging a module in shared node_modules.
 export default defineConfig({
   test: {
     environment: 'node',

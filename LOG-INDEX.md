@@ -140,6 +140,15 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261203-100657-merged-rfc-review | 2026-12-03 | 合并 RFC 修订四处问题，新增两条验收并核对四期与收尾的 20 条映射 | [LOG.md](LOG.md#20261203-100657-merged-rfc-review) | 文档已自检、待审阅，未开工
 20261203-174600-replan-decision-closeout | 2026-12-03 | 收口提交工作树存量改动（返工直接修改原 RFC、人工决策抽屉展示卡点进展与审校建议）并通过回归门禁 | [LOG.md](LOG.md#20261203-174600-replan-decision-closeout) | 已本地提交收口
 20261203-174700-rfc-studio-workbench-p9 | 2026-12-03 | 用户授权新 RFC 立项：Studio Workbench Phase 9（粘贴草稿整理与专家交叉复核）写入 `.baton/00_RFC.md`，更新 `AGENTS.md` 与 `.bootstrap-runner`，启动 VibeBaton 多模型自举工作流 | [LOG.md](LOG.md#20261203-174700-rfc-studio-workbench-p9) | 已立项并启动多模型自举施工
+20261203-194629-m1-t6-rfc-draft-actions | 2026-12-03 | 接入草稿命令提示、聊天携带及全栈回归 | [LOG.md](LOG.md#20261203-194629-m1-t6-rfc-draft-actions) | 已自测，待用户验收
+20261203-201137-p9-m1-remediation | 2026-12-03 | 修复验收围栏、候选命令、加粗标题和草稿阵容探测回归 | [LOG.md](LOG.md#20261203-201137-p9-m1-remediation) | 已自测，待用户验收
+20261204-041103-m2-t4-rfc-format | 2026-12-04 | 接入预算选型、工作区切换取消及 RFC 整理全栈回归 | [LOG.md](LOG.md#20261204-041103-m2-t4-rfc-format) | 已自测，待用户验收
+20261204-082749-m3-t5-cross-review-closeout | 2026-12-04 | Studio Phase 9 M3 专家交叉复核及离线对话回归（实现基线 `8f1dc71`） | [LOG.md](LOG.md#20261204-082749-m3-t5-cross-review-closeout) | 定向自测通过，全量门禁受宿主权限阻塞
+20261204-105255-m4-t4-cross-review-launch | 2026-12-04 | 交叉复核开关、启动快照与 409 重新确认，覆盖工作台与 HTTP 派发边界 | [LOG.md](LOG.md#20261204-105255-m4-t4-cross-review-launch) | 已自测，待用户验收
+20261204-110117-m4-panel-trace-compat | 2026-12-04 | 修复普通专家小组抽屉的复核误报与栏目顺序，两条回归及五条门禁通过 | [LOG.md](LOG.md#20261204-110117-m4-panel-trace-compat) | 已自测，待用户验收
+20261204-115931-p9-m5-t3-closeout | 2026-12-04 | Phase 9 M5-T3 补录里程碑提交与全量门禁（验证基线 `6f6121b`） | [LOG.md](LOG.md#20261204-115931-p9-m5-t3-closeout) | 本机前端与定向回归通过，次轮编排器通过第 20 条
+20261204-130057-p9-m5-gate-remediation | 2026-12-04 | 固定报告兼容快照的时间数据并适配共享依赖下的 Vitest 启动 | [LOG.md](LOG.md#20261204-130057-p9-m5-gate-remediation) | 编排器四项门禁通过，本机 Python 全量受进程权限影响
+20261204-134035-p9-m5-edge-focus | 2026-12-04 | Phase 9 施工图五条连线键盘焦点修复与回归 | [LOG.md](LOG.md#20261204-134035-p9-m5-edge-focus) | 第 19 条及前端门禁通过，本轮 Python 全量待编排器复验
 20261203-212500-dock-terminal-output | 2026-12-03 | 施工底栏“终端”补齐模型调用的提示词与输出落盘 | [LOG.md](LOG.md#20261203-212500-dock-terminal-output) | 89472b3
 20261204-041500-stale-running-read-recovery | 2026-12-04 | 读路径自动回收已退出执行进程锁并提示恢复：修复守护进程意外中断后仍显示 RUNNING 无提示的问题，同步续跑 `run-20261203-174817-b2b3ff`（PID `73660`） | [LOG.md](LOG.md#20261204-041500-stale-running-read-recovery) | 已自测并提交至 `main`（未动 `dev`）
 20261204-081900-failed-run-retry-decision | 2026-12-04 | M3 失败根因（全量门禁 600 秒超时）、运行失败自动弹出决策面板并可在 Studio 内重试（含 MCP 发起的最新运行），续跑自举运行 | [LOG.md:2248](LOG.md#20261204-081900-failed-run-retry-decision) | 3ebb202, a06619a（未推送）

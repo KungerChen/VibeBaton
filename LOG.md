@@ -2219,6 +2219,104 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **目的**：经用户确认授权，将三处修订后的 [最终合并版 RFC](docs/Merged_RFC.md) 正式换代写入 `.baton/00_RFC.md`（Phase 8 已于 `4bf3701` 归档至 `docs/RFC_STUDIO_WORKBENCH_P8.md`），保留 `docs/{Gemini,Codex,Claude,Merged}_RFC.md` 备查，同步更新 `AGENTS.md` 索引并刷新 `.bootstrap-runner`，随后通过 VibeBaton MCP `baton_start` 调度本机多模型阵容（Claude Fable/Opus + Codex Astra/Sol + DeepSeek V4.1 Flash）执行自举施工。
 - **立项前自检**：`.baton/00_RFC.md` 经 `check_rfc_readiness` 核验评分 `100/100`、`safe_for_overnight: true`、零警告、提取 4 条验证命令与 20 条连续验收标准，文内全部相对链接在 `.baton/` 目录下解析有效；四个受保护本地路径（`.baton/baton.toml`、`.baton/guided/`、`HANDOFF_PHASE2.md`、`docs/budget_lineup_plan.md`）保持原状。回退标签 `pre-rfc-p9-20261203` 记录换代前 `main`。
 
+<a id="20261203-194629-m1-t6-rfc-draft-actions"></a>
+### [20261203-194629-m1-t6-rfc-draft-actions] Studio Phase 9 M1 草稿动作集成
+
+- 2026-12-03 19:46 PST，在 `baton/b2b3ff/m1-t6` 将候选命令提示和草稿携带接入蓝图工作台。实施范围为 M1-T6 文件白名单，对应 Phase 9 验收第 1–5 条。
+- `web/src/components/inspector/launchWizard.ts` 监听页面中已挂载的草稿动作栏。Workbench 按工作区缓存首次提示请求，接口失败或演示模式以空提示构建提示词。草稿携带用文本指纹标识交接，复用已有的聊天切换和会话保存逻辑，保留历史、粘贴原稿和未发输入。原有人工确认继续使用既有阵容推荐与发车检查。`App.tsx` 在切入 Lab 时暂停可见性触发。
+- `tests/test_rfc_draft_actions_fullstack.py` 通过临时工作区验证中文模板未就绪且可执行命令为空，根 `package.json` 返回带来源的两条候选，并核对检查、提示和两次草稿保存的模型派发及子进程调用数均为零。`web/src/components/guided/draftActionsFlow.test.ts` 挂载真实 Workbench 和粘贴组件，覆盖提示成功、接口拒绝、演示模式、动作栏显隐、模板、补章、两次往返及编辑后重新携带。前端测试模拟既有阵容推荐接口，该接口在实际环境可能执行 CLI 版本与认证探测。
+- 沿用 M1-T1 的判定，正文命令、约束章命令、验收围栏内的槽位或非执行示例均不能充当可执行验收命令。旧样例记录列出 Python 的命令族、重复命令、编号及中英文标题，以及 TypeScript 的命令归一化、分数阈值和围栏样例。带真实围栏命令的示例继续覆盖就绪和计分阈值。[Python 旧样例](tests/fixtures/rfc_readiness/CHANGED_SAMPLES.md#python-旧样例) · [TypeScript 旧样例](tests/fixtures/rfc_readiness/CHANGED_SAMPLES.md#typescript-旧样例)
+- 复跑两套白名单外的旧测试，共 51 项，报告 7 个失败和 3 个错误。受影响样例为 `test_wave2_bulk_t1.py` 的两条 `RFCAmbiguityFenceTests`，以及 `test_guided_session_api.py` 中复用正文命令作为验收的就绪、推荐和并发扫描样例。两套测试及其 Python 实现均与本工作树起点一致。[受影响测试名称与更新依据](tests/fixtures/rfc_readiness/CHANGED_SAMPLES.md#白名单外的回归)
+- 新增全栈测试通过。RFC Python 测试 47 项通过、1 项因 Windows 禁止创建符号链接而跳过，越界解析替代用例通过。默认 Vitest 配置加载因共享依赖目录写入权限报 `EPERM`。改用 `npm.cmd --prefix web test -- --configLoader runner` 后 110 个文件、1,469 项通过。TypeScript 类型检查、生产构建和 `git diff --check` 通过。四个受保护本地路径经前后核查一致。
+- 已自测，待用户验收。应用内浏览器工具在当前审批策略下不可用，本地无头浏览器的连接中断，实际剪贴板操作待验。Git 索引锁写入被工作区权限拒绝，交付保留在工作树中。起点提交 `cc4ee2e` 可用于核对本轮差异。验证生成的忽略缓存及临时目录因沙箱拒绝删除而保留。
+
+<a id="20261203-201137-p9-m1-remediation"></a>
+### [20261203-201137-p9-m1-remediation] Studio Phase 9 M1 返工与回归
+
+- 2026-12-03 20:11 PST，在 `baton/b2b3ff/ms-m1-r1` 按 Phase 9 M1 验收第 1–5 条核对实现和既有回归。原评审 CLI 停滞，返回的阻塞项列表为空。原评审提示记录了五条机械门禁通过。
+- Python 与 TypeScript 就绪检查在忽略待填槽位前识别独立的目录和环境设置步骤。命令提取跳过整个围栏，避免在缺少运行目录或环境配置时启动后续命令。中英文共享样例覆盖了有语言标签和无标签围栏。[共享样例](tests/fixtures/rfc_readiness/cases.json)
+- `brainstorm.py` 的候选命令探测同时给出命令和来源。对话和提示接口共用这份结果，带空格和括号的子目录保留完整路径，并按 Bash 语法引用目录名和脚本名。[命令提示回归](tests/test_rfc_check_hints.py)
+- 补章识别中英文加粗标题和行内正文。粘贴框的未就绪草稿在点击「为这份草稿准备发车」后才请求阵容推荐，随后的启动确认沿用既有流程。前端回归覆盖三个草稿操作与显式发车准备，检查操作期间阵容推荐、模型请求和启动请求均为零。[补章样例](web/src/components/inspector/wizard/rfcDraftTools.test.ts) · [草稿操作回归](web/src/components/guided/draftActionsFlow.test.ts)
+- `test_guided_session_api.py` 和 `test_wave2_bulk_t1.py` 共 51 项通过。原样例因正文命令充当验收门禁出现 7 个失败和 3 个错误。依赖就绪的场景改用验收围栏命令，正文命令场景校验未就绪、无对话推荐及零模型可用性扫描。[原样例清单](tests/fixtures/rfc_readiness/CHANGED_SAMPLES.md#白名单外的回归)
+- 五条门禁均通过。RFC 测试 49 项中 48 项通过，Windows 创建符号链接权限不足导致 1 项跳过，模拟越界解析通过。共享样例与主 RFC 的 LF 和 CRLF 版本合计 36 份输入，Python 与 TypeScript 的完整就绪响应及命令列表一致。新构建产物的全栈测试 5 项与标准库检查 2 项通过。Vitest 110 个文件、1,472 项通过，TypeScript 类型检查通过。PowerShell 使用 `npm.cmd`，Vitest 与生产构建使用 `--configLoader runner` 适配共享的只读依赖目录。
+- Python 全量运行 1,469 项，3 个失败、3 个错误，11 项跳过。报表时长首次为 `0.1s`，固定期望为 `0.0s`，当前工作树和 `a6e6467` 快照的定向复跑均通过。其余两个进程取消失败、打包 CLI 输出的两个 GBK 解码错误以及一个临时目录占用错误均在 `a6e6467` 快照复现。启用 `PYTHONUTF8=1` 后，打包 CLI 用例定向通过。[报表计时](tests/test_allocation.py) · [CLI 超时](tests/test_cli_usage_billing.py) · [门禁取消](tests/test_gates.py) · [打包 CLI](tests/test_sandbox.py) · [临时目录占用](tests/test_wave1_cli_sandbox.py)
+- 应用内浏览器连接受当前审批策略限制。独立无头 Chrome 的默认启动因 GPU 进程退出而断开，后续重试在 `Network.enable` 超时。真实剪贴板、触屏及截图待验。
+- 已自测，待用户验收。返工改动在当前工作树，以 `a6e6467` 为差异核对基准。待验时可在蓝图填入模板，复制提示词并确认候选命令及来源，再将草稿带入有未发送文字的对话。未就绪草稿通过「为这份草稿准备发车」进入人工确认。
+
+<a id="20261204-041103-m2-t4-rfc-format"></a>
+### [20261204-041103-m2-t4-rfc-format] Studio Phase 9 M2 模型整理接入与验收
+
+- 2026-12-04 04:11 PST，在 `baton/b2b3ff/m2-t4` 按任务白名单接入蓝图粘贴框的模型整理，对应 Phase 9 RFC 第 6–9 条。
+- `GuidedBrainstormStep.tsx` 沿用 `GET /api/guided/l0-models` 的就绪型号及顺序，从现有模型目录补齐预算档位。在粘贴框可见时读取项目预算，预算查询失败时沿用整理组件的 `balanced` 档位顺序。`RfcStep` 使用当前会话的工作区路径，在切换时中止旧请求。对话入口继续使用服务端默认值或已保存的手选型号。
+- 中文 HTTP 用例使用模拟就绪目录和记录派发器。就绪型号请求派发一次，未就绪型号返回 `400` 后仍只有一次派发。缺验收项保留待填槽位，原约束和排除项逐字保留，探测命令只作为参考。工作台挂载测试核验采用后重新评分、动作栏隐藏、下载字节一致、恢复原文和切换工作区取消。原来的下拉框为空，集成后两条工作台回归均通过。[HTTP 用例](tests/test_rfc_format_fullstack.py) · [工作台用例](web/src/components/guided/formatFlow.test.ts)
+- RFC 格式化 Python 测试 12 项通过，Vitest 112 个文件、1,498 项通过，TypeScript 类型检查及生产构建通过。共享 `node_modules` 的写入权限令默认 Vitest 配置加载报 `EPERM`，验证使用 `--configLoader runner`，构建产物写入临时目录。另用实际 `BatonApiClient` 直连临时 Studio HTTP 服务，核对目录、未就绪原稿、可就绪预览、未就绪型号 `400` 和一次只读模拟派发。
+- 已自测，待用户验收。应用内浏览器需要审批，独立 Chrome 因 GPU 进程退出中断，浏览器实际下载待验。清理本轮临时 Chrome 配置目录 `vibebaton-m2-chrome-2ndjibfs` 时受到沙箱限制。可在蓝图用含明确验收命令的未就绪草稿生成预览，采用后等待就绪标记，再下载和恢复。四个受保护本地路径前后一致。交付保留在当前工作树，`ea8ed64` 为本轮差异基准。
+
+<a id="20261204-082749-m3-t5-cross-review-closeout"></a>
+### [20261204-082749-m3-t5-cross-review-closeout] Studio Phase 9 M3 专家交叉复核收尾
+
+- 2026-12-04 08:27 PST，于 `baton/b2b3ff/m3-t5` 核对 Phase 9 RFC 第 10–15 条并执行 Python 全量回归。本轮授权包括记录收尾结果和修复可归因于 M3 的白名单内回归。[现行 RFC](.baton/00_RFC.md#m3--两轮并行交叉复核引擎与对比核验)
+- `7234a59` 落地 `panel_cross_review.py` 的资格、快照、配对与证据契约，以及 `config.py`、复核提示词和黄金夹具。`a55da35` 加入 `panel_isolation.py`、`git_ops.py` 和受控 CLI 测试。`b321700` 在 `panel.py`、`engine.py`、`web_server.py` 接入两轮派发与启动校验，在 `brainstorm.py`、`workflow_recommend.py` 暴露综合者规格，并在 `case_export.py` 支持复核脱敏导出。`8f1dc71` 落盘三组对照记录，是收尾工作树的起点和回退基准。[契约测试](tests/test_panel_cross_review.py) · [引擎测试](tests/test_panel_cross_review_engine.py) · [对比记录](docs/cross_review_comparison.md)
+- 首轮按席位并行盲审，次轮按成功的规范型号派一位代表并行复核其他型号的首轮提案，随后进行一次综合。三席 `A/A/B` 和 `A/B/C` 分别计划 6 次和 7 次调用。启动接口逐项比对已确认的席位、渠道、型号、强度、综合者和调用数，同次数换型号也需重新确认。启用时清空两轮备用目标，首轮成功型号不足两种时记录跳过原因。三轮串行接力因调用更多且双型号下会引入自审而被否决。
+- 两轮 CLI 各自在从 `HEAD` 创建的临时脱离工作树运行。受跟踪的常规文件设为只读，支持的 CLI 使用只读参数。准备失败时跳过派发，结束后检查脏树并清理，违规报告作废。否决直接在正在编辑的工作区运行专家 CLI，避免把工作区保护交给各渠道的默认权限。[隔离回归](tests/test_panel_isolation.py)
+- 每条复核引用提案 ID 并给出结论、理由和依据。CLI 需提交仓库位置与摘录，校验器检查位置存在性。HTTP 依据须匹配 RFC 原文或报告中的两段摘录。仅凭路径推断代码行为会标记为「代码内容未核实」。有效意见进入 `peer_reviews` 和综合输入，未知 ID、自审、证据不足及畸形条目进入诊断。复核原文放入 `panel/cross_reviews/<index>.md`，避免与合法席位 `panel/cross_1.md` 撞名。恢复按轮次和完成事件复用报告，每次实际派发计量一次。关闭复核时沿用 Phase 8 的调用、文件、事件和 trace。
+- 三组矛盾样例使用脚本化 HTTP 派发器回放。关闭复核时检出 0/3，开启时检出 3/3，两组误报均为 0。合计调用数从 9 增至 15，桩响应 token 从 135 增至 225。[回放测试](tests/test_cross_review_comparison.py) · [对比记录](docs/cross_review_comparison.md)
+- 在 Windows Python 3.13.2 使用当前工作树的 `src` 执行 `python -m unittest discover -s tests`。共运行 1,524 项，1,510 项通过，11 项按现有条件跳过，2 项失败，1 项错误，耗时 1,076.362 秒，退出码为 1。M3 定向回归共运行 119 项，117 项通过，2 项按现有条件跳过。
+- 三项全量异常均在 M2 提交 `2d3e76c` 的临时快照定向复现。受控子进程的 `taskkill /T /F` 返回「拒绝访问」，CLI 超时和门禁取消后子进程仍写出了完成标记。进程生命周期用例清理目录时遇到子进程占用，返回 `WinError 32`。[CLI 超时](tests/test_cli_usage_billing.py) · [门禁取消](tests/test_gates.py) · [子进程清理](tests/test_wave1_cli_sandbox.py)
+- 后续编排器门禁运行 1,524 项，10 项跳过，多轮离线对话用例报 `TimeoutError`，退出码为 1。线程栈显示可启动蓝图在返回推荐前触发本机 CLI 版本和登录探测。注入慢探测复现了 5 秒客户端超时。用例改用已有的模拟 CLI 环境，保留真实 HTTP 路径，并断言蓝图就绪且含推荐。禁止真实 CLI 查找时，离线对话 API 类 8 项全部通过。[离线对话回归](tests/test_guided_api.py)
+- 修复后在包含测试补丁和构建依赖的临时检出中运行 `python -m unittest discover -s tests`。共运行 1,524 项，1,510 项通过，11 项按现有条件跳过，2 项失败，1 项错误，耗时 1,051.154 秒，退出码为 1。多轮离线对话用例及套件内的生产构建通过，剩余三项异常与 `2d3e76c` 基线复现一致。M3 定向复跑 119 项，117 项通过，2 项按现有条件跳过。全量输出在 `C:/Users/A/AppData/Local/Temp/vibebaton-m3-t5-x0g6nu9f/python-regression.log`，基线复现输出在 `C:/Users/A/AppData/Local/Temp/vibebaton-m3-m2-9mn5srgy/baseline-lifecycle.log`。
+- 定向自测通过，全量门禁待在可终止测试子进程的 Windows 宿主上复跑。四个受保护本地路径前后一致。沙箱拒绝递归清理临时基线检出，验证副本与输出保留在临时目录。收尾差异以 `8f1dc71` 为回退参考，保留在任务工作树，由编排器在门禁和审校通过后提交。
+
+<a id="20261204-105255-m4-t4-cross-review-launch"></a>
+### [20261204-105255-m4-t4-cross-review-launch] Studio Phase 9 M4-T4 交叉复核启动确认
+
+- 2026-12-04 10:52 PST，在 `baton/b2b3ff/m4-t4` 按任务白名单接入 Phase 9 RFC 第 16 条的启动流程。专家模式的交叉复核开关会说明资格不足的原因。确认框显示席位、型号规格、综合者、限额和计划调用增量。取消、`Esc` 或点击遮罩均保持关闭并将焦点还给开关。更改席位、运行阵容或模式会清除确认。[启动卡](web/src/components/guided/GuidedLaunchBar.tsx)
+- 工作台在首次 POST 前把 `cross_review: true` 和确认框内的完整快照写入待启动记录。超时刷新后沿用原快照和请求 ID。遇到 409 时沿用已有的启动前失败流程清除旧请求，并展示服务端提供的新阵容与次数。关闭新计划弹窗后仍需确认该计划才能继续对应的启动。服务端判定失去资格时关闭开关并显示原因。[工作台](web/src/components/guided/GuidedWorkbench.tsx)
+- Python HTTP 回归 1 项通过。缺快照、`A/A/B → A/B/C` 和 `A/B/C → A/B/D` 均返回 409，运行记录、守护进程和模拟派发数均为零。按最新快照提交后返回 201，记录 7 次模拟调用。工作台回归 13 项通过，核对 `4 → 6` 和 `4 → 7`、三条取消路径与焦点、请求快照、阵容和模式重置，以及两种 409 在重新确认前均无后续 `startRun` 调用。[HTTP 黄金用例](tests/test_cross_review_fullstack.py) · [工作台回归](web/src/components/guided/crossReviewFlow.test.ts)
+- Vitest 115 个文件、1,547 项通过，TypeScript 类型检查与生产构建通过。PowerShell 使用 `npm.cmd`，Vitest 和构建使用 `--configLoader runner`，避免默认配置加载器向只读的共享依赖目录写入临时文件。应用内浏览器连接受审批策略限制，独立无头 Chrome 出现 GPU 错误和渲染超时。生产构建和浏览器探测的临时目录因清理命令被沙箱拒绝而保留在系统临时目录下，前缀为 `vibebaton-m4-t4-build-` 和 `vibebaton-m4-browser-`。
+- 已自测，待用户验收。原生浏览器可在专家模式中打开交叉复核确认框，按 `Esc` 核对焦点归还，再确认并修改一个专家型号，核对开关关闭。四个受保护本地路径校验通过。交付保留在任务工作树，`7506f04` 为本轮差异核对和回退基准。
+
+<a id="20261204-110117-m4-panel-trace-compat"></a>
+### [20261204-110117-m4-panel-trace-compat] Studio Phase 9 M4 普通专家小组抽屉兼容修复
+
+- 2026-12-04 11:01 PST，从 `d3d57a5` 接手 `baton/b2b3ff/ms-m4-r1` 的审校返工。新用例在 Phase 8 轨迹和显式关闭交叉复核的轨迹中均复现了「未复核」误报。缺少建议提案时，空的建议栏目也排到了风险之后。[抽屉回归](web/src/components/guided/PanelTraceStudio.test.ts)
+- 节点抽屉仅在 `trace.cross_review?.enabled === true` 时显示复核意见、「未复核」提示和代码证据诊断，并优先排列有效质疑。普通轨迹沿用 Phase 8 的提案标记与发现、建议、风险栏目顺序。两条新用例核对提案标记、空栏目位置和复核区的可见范围，原有开启用例显式声明 `enabled: true`。[节点抽屉](web/src/components/guided/PanelTraceSection.tsx)
+- 五条指定门禁退出码均为 0。Vitest 115 个文件、1,549 项通过，TypeScript 类型检查通过。`test_panel_trace_api.py` 15 项通过、1 项因当前 Windows 权限不支持创建符号链接而跳过，`test_cross_review_fullstack.py` 1 项通过，`test_web_fullstack.py` 5 项通过。PowerShell 通过 `npm.cmd` 运行 npm，Vitest 和生产构建使用 `--configLoader runner` 避免向只读的共享依赖目录写入配置缓存。生产构建通过，仍有大分块提示。Vitest 仍有既有测试的 React `act` 提示。
+- 已自测，待用户验收。应用内浏览器连接被自动审批策略拒绝，独立 Edge 因 GPU 进程启动失败未能渲染。RFC 第 19 条的 `1280×860` 和 `375×812` 走查及截图仍待验收。构建产物 `web/dist` 和系统临时目录中的 `vibebaton-m4-r1-edge-5v3ywbpg` 因清理命令被沙箱拒绝而保留。修复交付在当前工作树，回退参考为 `d3d57a5`。
+
+<a id="20261204-115931-p9-m5-t3-closeout"></a>
+### [20261204-115931-p9-m5-t3-closeout] Studio Phase 9 M5-T3 全量门禁与结项
+
+- 2026-12-04 11:59 PST，在 `baton/b2b3ff/m5-t3` 从 `6f6121bb5da3f9dd5b294e020f31e5046bfaade8` 开始核验 Phase 9 RFC 第 20 条。该提交是本轮差异核对和回退参考。[现行 RFC](.baton/00_RFC.md#verification--acceptance-criteria)
+- Phase 9 立项提交为 `4d1b9bd`。`879d8e3` 收紧前后端就绪判定并交付免模型草稿操作。`2d3e76c` 交付受控模型整理、预览、采用、下载及恢复。`cef7bad` 交付两轮并行复核、证据校验和断点恢复。`ecc702f` 接入启动确认、阵容变化后重确认及节点抽屉。[交叉复核对照](docs/cross_review_comparison.md)
+- `4fd6e2a` 交付样式契约和九遍 Unslop 审计。`6f6121b` 记录八组双语、双主题、双视口浏览器走查及 24 张截图。两条流程均走通，零横向溢出。第 19 条仍有桌面施工图连线焦点环缺口，走查同时记录了中型项目手动切换专家模式时缺少综合者快照。[样式审计](docs/unslop_p9_audit.md) · [浏览器走查](docs/walkthrough_p9.md)
+- `npm --prefix web test` 在同一提交的可写副本上退出 0，115 个文件、1,565 项全部通过。原工作树的默认加载器向共享依赖联接写 `.vite-temp` 时返回 `EPERM`，在原工作树追加 `--configLoader runner` 后同样通过 1,565 项。`npm --prefix web run typecheck` 退出 0。`npm --prefix web run build -- --configLoader runner` 退出 0，转换 1,861 个模块并生成 `index-DpIyYbL7.js` 和 `index-DBPlScLG.css`，保留 Vite 的 500 kB 分块提示。Node `24.21.0`，npm `11.19.0`。
+- `python -m unittest discover -s tests` 在 Windows Python `3.13.2` 上运行 1,525 项，1,510 项通过、12 项跳过、2 项失败、1 项错误，耗时 1,019.593 秒，退出码为 1。`PYTHONPATH` 指向当前工作树的 `src`，测试进程设置 `PYTHONUTF8=1`、`GIT_CONFIG_COUNT=0`。
+- 两项失败分别是 CLI 超时和门禁取消后子进程仍写出完成标记。一项错误是子进程占用临时目录，清理时返回 `WinError 32`。受控探针的 `taskkill /T /F` 退出 1，返回 `Access denied`，测试子进程仍在运行。三项异常在 M2 提交 `2d3e76c` 的副本上均复现，相关实现和测试文件自 RFC 立项提交 `4d1b9bd` 起无差异。[CLI 超时](tests/test_cli_usage_billing.py) · [门禁取消](tests/test_gates.py) · [子进程清理](tests/test_wave1_cli_sandbox.py)
+- Phase 9 涉及的 17 个 Python 测试模块定向运行 331 项，328 项通过、3 项按既有条件跳过，退出码为 0。生产构建产物的 Studio 全栈检查和标准库检查共 7 项通过。保留工作树 Git 安全目录设置后，历史报表比对模块 5 项通过。
+- 验证输出位于 `C:/Users/A/AppData/Local/Temp/vibebaton-m5-t3-20261204-1159/`。Python 全量和定向结果见 `python-initial.log`、`python-phase9-final.log`，探针和基线分别见 `taskkill-probe.log`、`python-baseline-lifecycle.log`。前端门禁见 `studio-exact-final.log`、`studio-runner.log`、`typecheck.log` 与 `build.log`。
+- 截至 2026-12-04 12:16 PST，前端门禁和 Phase 9 定向回归已自测，本机 Python 全量受进程终止权限影响。交付差异为两份日志。README、现行 RFC 和四个受保护本地路径通过基线校验。后续编排器已通过 RFC 第 20 条，见下方门禁返工记录。
+
+<a id="20261204-130057-p9-m5-gate-remediation"></a>
+### [20261204-130057-p9-m5-gate-remediation] Studio Phase 9 M5 门禁返工
+
+- 2026-12-04 13:00 PST，在 `baton/b2b3ff/ms-m5-r1` 从 `3624854` 接手机械门禁返工。给事件写入注入 `0.11s` 实际延迟后，原快照测试的耗时变为 `0.2s`，完整字节比较失败。修复将运行和普通门禁事件固定到同一时间戳，保留完整快照。新增用例把事件时间推进 `0.125s`，校验报告显示 `0.1s`。[报告回归](tests/test_allocation.py)
+- 默认 Vitest 配置加载向只读依赖联接中的 `.vite-temp` 写入时返回 `EPERM`。曾在 npm 脚本内指定 `runner`，显式传入该选项的已有命令因此报重复参数。最终将 Vitest 配置改为 `.cts` 并更新 TypeScript 的包含路径，默认配置加载可直接执行。新增回归模拟配置缓存写入被拒，原 `.ts` 配置复现失败，`.cts` 配置通过。[Vitest 配置](web/vitest.config.cts) · [配置加载回归](web/src/vitestConfig.test.ts)
+- 同样注入写入延迟后，报告组 4 项通过。分配、运行遥测和专家报告定向回归共 52 项通过。原命令 `npm --prefix web test` 在原工作树通过 116 个文件、1,566 项，现有显式 `runner` 调用通过新回归。TypeScript 检查及生产构建通过，构建保留既有分块大小提示。
+- `python -m unittest discover -s tests` 在当前工作树运行 1,526 项，1,512 项通过、11 项跳过、2 项失败、1 项错误，耗时 1,068.906 秒，退出码 1。`PYTHONPATH` 指向当前工作树的 `src`，测试进程设置 `PYTHONUTF8=1`。旧报告快照和新增非零耗时用例均通过。
+- 本机 `taskkill /T /F` 探针返回 `Access denied`。完整门禁和独立复验的三项异常一致。CLI 超时与门禁取消用例的子进程仍写出了完成标记，管道清理用例因子进程占用临时目录返回 `WinError 32`。三个用例及相关实现与 `2d3e76c` 一致。[CLI 超时](tests/test_cli_usage_billing.py) · [门禁取消](tests/test_gates.py) · [管道清理](tests/test_wave1_cli_sandbox.py)
+- 验证输出在 `%TEMP%` 下的 `vibebaton-p9-m5-r1-python.log`、`vibebaton-p9-m5-r1-vitest-final.log` 和 `vibebaton-p9-m5-r1-lifecycle.log`。回退参考为 `3624854`。
+- 编排器在次轮审校前对 `ef67314` 的代码通过 RFC 第 20 条四项门禁，Python 全量耗时 `1105.84s`。回执见运行 `run-20261203-174817-b2b3ff` 的 `prompts/milestone_M5_review_r1.md`。二次返工基线 `99f9a95` 与 `ef67314` 的 Git 树一致。
+
+<a id="20261204-134035-p9-m5-edge-focus"></a>
+### [20261204-134035-p9-m5-edge-focus] Studio Phase 9 M5 施工图连线键盘焦点
+
+- 2026-12-04 13:40 PST，在 `baton/b2b3ff/ms-m5-r2` 从 `99f9a95` 处理 RFC 第 19 条阻塞。新样式契约原先失败。英文浅色基线在完成两条业务流程后因五条连线缺少获焦指示退出 `1`。[浏览器走查](docs/walkthrough_p9.md)
+- 工作台与 Workflow Lab 的共用画布使用 `--ring` 绘制键盘焦点。描边在缩放时保持 `4px`，保留虚实线样式并在获焦时设为不透明。初版受全局减弱动效过渡影响，获焦瞬间仍读到原描边，最终关闭获焦描边过渡。工作台连线获焦时优先显示焦点描边，移开后继续显示所选连线。样式契约校验深浅主题下焦点色与画布背景的对比度。[画布样式](web/src/components/CanvasWorkspace.css) · [样式契约](web/src/styles/tokensContract.test.ts)
+- 浏览器驱动逐条通过五条连线，沿 SVG 路径采样并核对描边和可见焦点。首轮截图复核发现英文画布刷新后失焦，驱动增加拍摄前后的目标焦点检查。复验四组桌面键盘和四组触屏模拟均退出 `0`，五条连线在每组桌面均可见焦点，八组全程零横向溢出。已核对四张焦点截图，28 张 PNG 的尺寸及文档链接通过校验。另从 `web/` 直接运行驱动，三张截图均落在仓库的 `docs/assets/p9/`。RFC 第 19 条自动化走查通过。各组回执和焦点截图校验码见 `%TEMP%/vibebaton-m5-r2-browser-matrix.json`。[截图与驱动](docs/walkthrough_p9.md#结果和截图)
+- `npm --prefix web test` 通过 116 个文件、1,567 项。`npm --prefix web run typecheck` 和 `npm --prefix web run build -- --configLoader runner` 通过，构建保留既有分块体积提示。RFC 整理、交叉复核和 Studio 全栈七项 Python 定向回归通过。
+- 本机 `python -m unittest discover -s tests` 用时 `1049.144s`，共 1,526 项，1,512 项通过、11 项跳过、2 项失败、1 项错误，退出 `1`。CLI 超时、门禁取消与子进程管道清理三项异常与基线记录一致。独立探针确认 `taskkill /T /F` 返回 `Access denied` 且测试子进程仍在运行。原始输出见 `%TEMP%/vibebaton-m5-r2-python-2987417e106b483cae23f4778595b5d4/stderr.log`，探针见 `%TEMP%/vibebaton-m5-r2-taskkill-probe.log`。上一轮编排器的四项门禁已通过，本轮 Python 全量待编排器复验。[门禁返工记录](#20261204-130057-p9-m5-gate-remediation)
+- 已自测，待用户验收。已记录中型项目手动切换专家小组后缺少就绪综合者的后续事项。回退参考为 `99f9a95` 及本轮工作树差异。[后续事项](docs/walkthrough_p9.md#后续事项)
 
 <a id="20261203-212500-dock-terminal-output"></a>
 ### [20261203-212500-dock-terminal-output] 施工底栏“终端”补齐模型调用的提示词与输出落盘

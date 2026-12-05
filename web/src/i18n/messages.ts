@@ -1,3 +1,4 @@
+import type { CrossReviewIneligibleReason } from '../components/guided/crossReview';
 import type { TourStepId } from '../components/tour/tourSteps';
 import type { AttentionCategory, BudgetProfile, CostTier, ExecutionState, NodeType, PresetCategory, Scenario, TraceKind } from '../types/graph';
 
@@ -1639,6 +1640,24 @@ export interface Messages {
       showRfc: string;
       hideRfc: string;
     };
+    crossReview: {
+      switchLabel: string;
+      ineligibleReasons: Record<CrossReviewIneligibleReason, string>;
+      title: string;
+      seats: string;
+      synthesizer: string;
+      plannedCallsChange(before: number, after: number): string;
+      limitsInEffect: string;
+      costNote: string;
+      confirmEnable: string;
+      cancel: string;
+      planChanged: string;
+      endorse: string;
+      challenge: string;
+      notReviewed: string;
+      codeContentUnverified: string;
+      synthesizerVerdict: string;
+    };
     /** The Blueprint fast lane for people who already have their RFC written. */
     pasteRfc: {
       title: string;
@@ -1649,11 +1668,34 @@ export interface Messages {
       switchToChat: string;
       previewTitle: string;
       previewEmpty: string;
+      reviewDraftLaunch: string;
       recommending: string;
       recommendFailed: string;
       retry: string;
       dropTooLarge: string;
       dropNotText: string;
+      draftActions: {
+        formatWithModel: string;
+        fillTemplate: string;
+        appendMissingSections: string;
+        viewTemplate: string;
+        copyTemplate: string;
+        copyFormattingPrompt: string;
+        carryDraftIntoChat: string;
+        clipboardUnavailable: string;
+        templateAlreadyComplete: string;
+      };
+      format: {
+        start: string;
+        elapsedSeconds: (seconds: number) => string;
+        adopt: string;
+        downloadMd: string;
+        restoreOriginal: string;
+        confirmRestoreTitle: string;
+        confirmRestoreBody: string;
+        noReadyModel: string;
+        failed: string;
+      };
     };
     nodeDetail: {
       title: string;
@@ -2867,6 +2909,28 @@ export const MESSAGES: Record<Locale, Messages> = {
         showRfc: 'Show technical document',
         hideRfc: 'Hide technical document',
       },
+      crossReview: {
+        switchLabel: 'Cross-review',
+        ineligibleReasons: {
+          single_model: 'Cross-review requires at least two distinct ready models.',
+          too_many_models: 'Cross-review supports up to three distinct models.',
+          ineligible: 'Cross-review requires a ready synthesizer and two or three distinct ready models.',
+        },
+        title: 'Enable cross-review',
+        seats: 'Expert seats',
+        synthesizer: 'Synthesizer',
+        plannedCallsChange: (before, after) => `Planned calls ${before} -> ${after}`,
+        limitsInEffect: 'Limits in effect',
+        costNote: 'Reading additional reports may use more tokens or subscription quota.',
+        confirmEnable: 'Confirm enable',
+        cancel: 'Cancel',
+        planChanged: 'The cross-review plan changed. Confirm the updated plan to continue.',
+        endorse: 'Endorse',
+        challenge: 'Challenge',
+        notReviewed: 'Not reviewed',
+        codeContentUnverified: 'Code content unverified',
+        synthesizerVerdict: 'Synthesizer verdict',
+      },
       pasteRfc: {
         title: 'Already have a written plan (an RFC)? Paste it here',
         editTitle: 'Edit the existing plan (RFC) directly',
@@ -2876,11 +2940,34 @@ export const MESSAGES: Record<Locale, Messages> = {
         switchToChat: 'Describe it in a chat instead',
         previewTitle: 'Preview',
         previewEmpty: 'Your document shows here as you paste or type it.',
+        reviewDraftLaunch: 'Prepare to launch this draft',
         recommending: 'Working out the team for this document...',
         recommendFailed: 'Could not work out the team for this document.',
         retry: 'Try again',
         dropTooLarge: 'This file is too large. Drop a text file under 256 KB.',
         dropNotText: 'Only text files (.md or .txt) can be dropped here.',
+        draftActions: {
+          formatWithModel: 'Format with model',
+          fillTemplate: 'Fill template',
+          appendMissingSections: 'Append missing sections',
+          viewTemplate: 'View template',
+          copyTemplate: 'Copy template',
+          copyFormattingPrompt: 'Copy formatting prompt',
+          carryDraftIntoChat: 'Carry draft into chat',
+          clipboardUnavailable: 'Clipboard unavailable. Select and copy the text manually.',
+          templateAlreadyComplete: 'All template sections are present.',
+        },
+        format: {
+          start: 'Start formatting',
+          elapsedSeconds: (seconds) => `Formatting... ${seconds}s`,
+          adopt: 'Adopt',
+          downloadMd: 'Download .md',
+          restoreOriginal: 'Restore original',
+          confirmRestoreTitle: 'Restore original draft?',
+          confirmRestoreBody: 'This will replace the edits you made after adopting the preview.',
+          noReadyModel: 'No ready models available.',
+          failed: 'Formatting failed. Try again.',
+        },
       },
       nodeDetail: {
         title: 'Task details',
@@ -4167,6 +4254,28 @@ export const MESSAGES: Record<Locale, Messages> = {
         showRfc: '查看技术文档',
         hideRfc: '收起技术文档',
       },
+      crossReview: {
+        switchLabel: '交叉复核',
+        ineligibleReasons: {
+          single_model: '交叉复核至少需要两种就绪型号。',
+          too_many_models: '交叉复核最多支持三种型号。',
+          ineligible: '交叉复核需要一位就绪的综合者和两到三种就绪型号。',
+        },
+        title: '开启交叉复核',
+        seats: '专家席位',
+        synthesizer: '综合者',
+        plannedCallsChange: (before, after) => `计划调用 ${before} -> ${after} 次`,
+        limitsInEffect: '生效限额',
+        costNote: '读取额外报告可能消耗更多 token 或订阅额度。',
+        confirmEnable: '确认开启',
+        cancel: '取消',
+        planChanged: '交叉复核计划已变更，请确认更新后的计划。',
+        endorse: '支持',
+        challenge: '质疑',
+        notReviewed: '未复核',
+        codeContentUnverified: '代码内容未核实',
+        synthesizerVerdict: '综合裁决',
+      },
       pasteRfc: {
         title: '已经写好方案（RFC）了？直接粘贴在这里',
         editTitle: '在原方案（RFC）基础上直接修改',
@@ -4176,11 +4285,34 @@ export const MESSAGES: Record<Locale, Messages> = {
         switchToChat: '改为对话描述',
         previewTitle: '预览',
         previewEmpty: '粘贴或输入后，文档会显示在这里。',
+        reviewDraftLaunch: '为这份草稿准备发车',
         recommending: '正在为这份文档安排团队……',
         recommendFailed: '没能为这份文档安排团队。',
         retry: '重试',
         dropTooLarge: '文件太大了，请拖入 256 KB 以内的文本文件。',
         dropNotText: '这里只能拖入文本文件（.md 或 .txt）。',
+        draftActions: {
+          formatWithModel: '用模型整理 RFC',
+          fillTemplate: '填入模板',
+          appendMissingSections: '补齐缺失章节',
+          viewTemplate: '查看模板',
+          copyTemplate: '复制模板',
+          copyFormattingPrompt: '复制整理提示词',
+          carryDraftIntoChat: '带草稿转入对话',
+          clipboardUnavailable: '剪贴板不可用，请手动选择并复制文本。',
+          templateAlreadyComplete: '五个模板章节均已存在。',
+        },
+        format: {
+          start: '开始整理',
+          elapsedSeconds: (seconds) => `正在整理，已用 ${seconds} 秒`,
+          adopt: '采用',
+          downloadMd: '下载 .md',
+          restoreOriginal: '恢复原稿',
+          confirmRestoreTitle: '恢复原稿？',
+          confirmRestoreBody: '恢复原稿会覆盖采用预览后手动修改的内容。',
+          noReadyModel: '当前没有就绪的型号。',
+          failed: '整理失败，请重试。',
+        },
       },
       nodeDetail: {
         title: '任务详情',

@@ -6,6 +6,7 @@ import { ApiError, type BlueprintCard, type BrainstormTurnResult, type Checklist
   type BatonApiClient, type ProposeBindingsResponse, type RecommendedLineup } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import type { BudgetProfile, RfcReadinessResult } from '../../types/graph';
+import * as rfcStepModule from '../inspector/wizard/RfcStep';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import {
   appendTurn,
@@ -988,12 +989,18 @@ describe('paste RFC fast lane', () => {
     expect(reactProps(leanSwitch()).checked).toBe(false);
     expect(lane.container.textContent).toContain(launchCopy.flowWhy.lean_flow_off);
 
+    let completeRecommendation!: () => void;
+    lane.services.recommendBlueprint.mockImplementationOnce(() => new Promise((resolve) => {
+      completeRecommendation = () => resolve({ recommendation: small, readiness });
+    }));
     await lane.type(`${RFC}\nMore detail.`);
     expect(reactProps(lane.byClass('guided-launch-bar__launch')).disabled).toBe(true);
-    expect(lane.container.textContent).toContain(pasteCopy.recommending);
-    await lane.settle();
+    expect(lane.container.textContent).not.toContain(pasteCopy.recommending);
     await lane.settle();
     expect(lane.services.recommendBlueprint).toHaveBeenLastCalledWith(`${RFC}\nMore detail.`);
+    expect(lane.container.textContent).toContain(pasteCopy.recommending);
+    expect(reactProps(lane.byClass('guided-launch-bar__launch')).disabled).toBe(true);
+    await act(async () => completeRecommendation());
     expect(reactProps(lane.byClass('guided-launch-bar__launch')).disabled).toBe(false);
 
     await lane.call('guided-brainstorm__entry-switch', 'onClick');
@@ -1021,14 +1028,22 @@ describe('paste RFC fast lane', () => {
 
   test('an RFC with missing sections still launches once the confirmation lists them; an empty one cannot', async () => {
     const lane = await mount(blankSession());
-    lane.services.checkRfc.mockResolvedValue({ ...readiness, score: 55, missing_sections: ['constraints', 'acceptance'] });
+    lane.services.checkRfc.mockResolvedValue({
+      ...readiness, score: 55, safe_for_overnight: false, missing_sections: ['constraints', 'acceptance'],
+    });
     await lane.type('# Quick fix\n\n## Goals\n- Fix the typo.\n');
     await lane.settle();
+    expect(lane.services.recommendBlueprint).not.toHaveBeenCalled();
+    expect(lane.find('guided-launch-bar')).toBeUndefined();
+
+    await lane.call('guided-brainstorm__review-draft', 'onClick');
     await lane.settle();
+    expect(lane.services.recommendBlueprint).toHaveBeenCalledOnce();
     expect(reactProps(lane.byClass('guided-launch-bar__launch')).disabled).toBe(false);
     await lane.call('guided-launch-bar__launch', 'onClick');
     expect(lane.container.textContent).toContain(
       'The document is missing these sections: Constraints, Acceptance Criteria. You can still start the build.');
+    expect(lane.api.startRun).not.toHaveBeenCalled();
     await lane.call('guided-launch-bar__confirm-start', 'onClick');
     await lane.settle();
     expect(lane.api.startRun).toHaveBeenCalledOnce();
@@ -1121,6 +1136,101 @@ describe('paste RFC fast lane', () => {
     expect(lane.api.startRun).toHaveBeenCalledOnce();
     expect(lane.api.startRun).toHaveBeenCalledWith(expect.objectContaining({ rfc_markdown: edited }));
     await act(async () => lane.root.unmount());
+  });
+
+  test('a carried draft preserves history and unsent text through two round trips until Send', async () => {
+    const draft = '# Health endpoint\n\n## Goals\n- Provide a health endpoint.\n';
+    const unsent = 'Keep these notes.  ';
+    const carriedDraft = { text: draft, token: 'carry-1' };
+    const combined = `${unsent}\n\n${draft}`;
+    const saved = blankSession();
+    saved.brainstorm.guided_entry = 'paste';
+    saved.brainstorm.guided_pasted_rfc = draft;
+    saved.brainstorm.guided_input = unsent;
+    const history: GuidedSession['brainstorm']['messages'] = [
+      { role: 'user', content: 'Build a health endpoint' },
+      { role: 'assistant', content: 'Who is it for?' },
+    ];
+    saved.brainstorm.messages = history;
+    const lane = await mount(saved, { carriedDraft });
+    lane.services.checkRfc.mockResolvedValue({ ...readiness, safe_for_overnight: false });
+    const composer = () => reactProps(lane.byClass('guided-brainstorm__input')).value;
+
+    await lane.call('guided-brainstorm__entry-switch', 'onClick');
+    expect(composer()).toBe(combined);
+    const transcript = () => lane.byClass('guided-brainstorm__transcript').childNodes.map((node) => node.textContent);
+    expect(transcript()).toEqual(history.map(({ content }) => expect.stringContaining(content)));
+
+    for (let round = 0; round < 2; round += 1) {
+      await lane.call('guided-brainstorm__entry-switch', 'onClick');
+      expect(lane.find('guided-brainstorm__composer')).toBeUndefined();
+      expect(reactProps(lane.byClass('rfc-step__markdown')).value).toBe(draft);
+      await lane.rerender({ carriedDraft: undefined });
+      await lane.rerender({ carriedDraft: { ...carriedDraft } });
+      await lane.call('guided-brainstorm__entry-switch', 'onClick');
+      expect(composer()).toBe(combined);
+      expect(transcript()).toEqual(history.map(({ content }) => expect.stringContaining(content)));
+    }
+
+    await lane.settle();
+    expect(lane.state.session.brainstorm).toMatchObject({ guided_input: combined, messages: history });
+    const remounted = await lane.remount();
+    expect(composer()).toBe(combined);
+    expect(lane.api.brainstormChat).not.toHaveBeenCalled();
+    expect(lane.api.startRun).not.toHaveBeenCalled();
+
+    lane.api.brainstormChat.mockResolvedValueOnce(turnResult('Carried reply', false));
+    await lane.call('guided-brainstorm__composer', 'onSubmit', { preventDefault() {} });
+    await lane.settle();
+    expect(lane.api.brainstormChat).toHaveBeenCalledOnce();
+    expect(lane.api.brainstormChat).toHaveBeenCalledWith(expect.objectContaining({
+      messages: [...history, { role: 'user', content: combined.trim() }],
+    }));
+    await act(async () => remounted.unmount());
+  });
+
+  test('a fresh carry token can append the same text', async () => {
+    const text = 'A pasted draft';
+    const lane = await mount(blankSession(), { carriedDraft: { text, token: 'carry-1' } });
+
+    await lane.rerender({ carriedDraft: { text, token: 'carry-2' } });
+
+    expect(reactProps(lane.byClass('guided-brainstorm__input')).value).toBe(`${text}\n\n${text}`);
+    expect(lane.api.brainstormChat).not.toHaveBeenCalled();
+    await act(async () => lane.root.unmount());
+  });
+
+  test('the shared paste action carries the draft locally when the host has no callback', async () => {
+    const renderPaste = vi.spyOn(rfcStepModule, 'RfcStep');
+    const draft = 'Build a health endpoint.';
+    const hints = [{ command: 'python -m unittest', source: 'pyproject.toml' }];
+    const saved = blankSession();
+    saved.brainstorm.guided_entry = 'paste';
+    saved.brainstorm.guided_input = 'Keep these notes.';
+    saved.brainstorm.guided_pasted_rfc = draft;
+    saved.brainstorm.messages = [{ role: 'assistant', content: 'Who is it for?' }];
+    const lane = await mount(saved, { hints });
+    lane.services.checkRfc.mockResolvedValue({ ...readiness, safe_for_overnight: false });
+
+    try {
+      for (let round = 0; round < 3; round += 1) {
+        await lane.settle();
+        const props: (Parameters<typeof rfcStepModule.RfcStep>[0]
+          & Pick<GuidedBrainstormStepProps, 'hints' | 'onCarryDraft'>) | undefined = renderPaste.mock.lastCall?.[0];
+        expect(props).toMatchObject({ hints, locale: 'en' });
+        const carry = props?.onCarryDraft;
+        if (!carry) throw new Error('Expected the paste lane to accept a carry action');
+        await act(async () => carry(draft));
+        expect(reactProps(lane.byClass('guided-brainstorm__input')).value).toBe(`Keep these notes.\n\n${draft}`);
+        expect(lane.byClass('guided-brainstorm__transcript').textContent).toContain('Who is it for?');
+        if (round < 2) await lane.call('guided-brainstorm__entry-switch', 'onClick');
+      }
+      expect(lane.api.brainstormChat).not.toHaveBeenCalled();
+      expect(lane.api.startRun).not.toHaveBeenCalled();
+    } finally {
+      renderPaste.mockRestore();
+      await act(async () => lane.root.unmount());
+    }
   });
 });
 

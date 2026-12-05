@@ -2,6 +2,7 @@ import { ReactFlowProvider, type NodeProps } from '@xyflow/react';
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type {
   BatonApiClient,
@@ -45,7 +46,7 @@ function normalizeRelPath(rawPath: string): string {
   return rawPath.replace(/\\/g, '/').replace(/^\.\.\//, '');
 }
 
-const nonTestSources: ReadonlyArray<readonly [string, string]> = Object.entries(allSources)
+const sourceEntries = Object.entries(allSources)
   .map(([rawPath, content]) => {
     const relPath = normalizeRelPath(rawPath);
     // Vitest's default `css: false` stubs `.css?raw` as empty strings in Node; read real CSS text from disk.
@@ -54,9 +55,9 @@ const nonTestSources: ReadonlyArray<readonly [string, string]> = Object.entries(
       : content;
     return [relPath, text] as const;
   })
-  .filter(([path]) => !/\.test\.tsx?$/.test(path))
   .sort(([a], [b]) => a.localeCompare(b));
 
+const nonTestSources = sourceEntries.filter(([path]) => !/\.test\.tsx?$/.test(path));
 const cssSources = nonTestSources.filter(([path]) => path.endsWith('.css'));
 const tsSources = nonTestSources.filter(([path]) => path.endsWith('.ts') || path.endsWith('.tsx'));
 const indexCssRaw = nonTestSources.find(([path]) => path === 'index.css')?.[1] ?? '';
@@ -154,18 +155,18 @@ function parseTopLevelCssBlocks(css: string): CssRule[] {
 }
 
 /**
- * Flatten CSS into leaf rule blocks (unwrapping `@media`, `@layer`, `@supports`, skipping `@keyframes`).
+ * Flatten CSS into leaf rule blocks, excluding keyframe selectors by default.
  */
-function parseLeafCssRules(css: string): CssRule[] {
+function parseLeafCssRules(css: string, includeKeyframes = false): CssRule[] {
   const result: CssRule[] = [];
   for (const block of parseTopLevelCssBlocks(css)) {
     const sel = block.selector.trim();
-    if (/^@(?:keyframes|-webkit-keyframes)\b/i.test(sel)) continue;
+    if (!includeKeyframes && /^@(?:keyframes|-webkit-keyframes)\b/i.test(sel)) continue;
     if (sel.startsWith('@') && block.body.includes('{')) {
-      result.push(...parseLeafCssRules(block.body));
+      result.push(...parseLeafCssRules(block.body, includeKeyframes));
     } else if (block.body.includes('{')) {
       // Nested CSS rules: collect inner rules plus own top-level declarations
-      const inner = parseLeafCssRules(block.body);
+      const inner = parseLeafCssRules(block.body, includeKeyframes);
       const strippedInner = block.body.replace(/[^{}]*\{[^{}]*\}/g, '');
       if (strippedInner.trim()) result.push({ selector: sel, body: strippedInner });
       result.push(...inner);
@@ -416,6 +417,10 @@ describe('WCAG 2.1 contrast ratios in light and dark themes', () => {
     expect(
       contrastRatio(ring, card),
       `${themeName} --ring vs --card`,
+    ).toBeGreaterThanOrEqual(3.0);
+    expect(
+      contrastRatio(ring, resolveColorHex(vars, '--canvas-bg')),
+      `${themeName} --ring vs --canvas-bg`,
     ).toBeGreaterThanOrEqual(3.0);
   });
 });
@@ -689,7 +694,181 @@ describe('Source scan across web/src', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 4. One primary button per stage & status marks have text or icon
+// 4. Phase 9 style contract
+// ---------------------------------------------------------------------------
+
+// The shared typography, palette and status-token scans above also cover these sheets.
+const PHASE_9_CSS = {
+  draft: 'components/inspector/wizard/RfcStep.css',
+  brainstorm: 'components/guided/GuidedBrainstormStep.css',
+  confirm: 'components/guided/CrossReviewConfirmModal.css',
+  trace: 'components/guided/PanelTraceSection.css',
+  launch: 'components/guided/GuidedLaunchBar.css',
+} as const;
+const SPACING_PROPERTY = /^(?:(?:row-|column-)?gap|(?:scroll-)?(?:margin|padding)(?:-[a-z-]+)?|inset(?:-[a-z-]+)?|top|right|bottom|left|(?:min-|max-)?height)$/;
+const SMALL_CONTROLS = new Set([
+  '.rfc-step__action',
+  '.rfc-step__format-select',
+  '.guided-brainstorm__scenario',
+  '.guided-launch-bar__panel-switch input',
+]);
+const NEUTRAL_SHADOWS = new Set(['none', 'var(--shadow-xs)', 'var(--shadow-sm)', 'var(--shadow-md)', 'var(--shadow-lg)']);
+const EMOJI = /\p{Extended_Pictographic}|\p{Emoji_Presentation}|[#*0-9]\uFE0F?\u20E3/gu;
+const PRIMARY_CLASS = /^(?:bg-primary(?:\/\S+)?|primary|is-primary|(?:btn|button)-primary|[\w-]+--primary)$/;
+
+function usesGridSpacing(selector: string, value: string): boolean {
+  const smallControl = selector.split(',').every((part) => SMALL_CONTROLS.has(part.trim()));
+  return value.split(/\s+/).every((part) => {
+    if (/^(?:auto|none|normal|inherit|0)$/.test(part)) return true;
+    const length = /^([+-]?(?:\d*\.\d+|\d+))(px|rem)$/i.exec(part);
+    if (!length) return false;
+    const pixels = Number(length[1]) * (length[2].toLowerCase() === 'rem' ? 16 : 1);
+    return pixels % 4 === 0 || (smallControl && Math.abs(pixels) === 2);
+  });
+}
+
+function phase9CssRules(path: string): CssRule[] {
+  const raw = cssSources.find(([source]) => source === path)?.[1] ?? '';
+  return parseLeafCssRules(raw, true);
+}
+
+function forbiddenPhase9Effect(property: string, value: string): boolean {
+  return /\bgradient\s*\(/i.test(value)
+    || (property === 'box-shadow' && !NEUTRAL_SHADOWS.has(value))
+    || property === 'text-shadow'
+    || (/^(?:backdrop-)?filter$/.test(property) && /\b(?:drop-shadow|blur)\s*\(/i.test(value))
+    || (/^animation(?:-(?:iteration-count|direction))?$/.test(property)
+      && /(?:^|[\s,(])(?:infinite|alternate(?:-reverse)?)(?=$|[\s,)])/i.test(value));
+}
+
+type JsxTag = { name: string; attributes: ReadonlyMap<string, string> };
+
+function jsxTags(path: string): JsxTag[] {
+  const raw = tsSources.find(([source]) => source === path)?.[1] ?? '';
+  const source = ts.createSourceFile(path, raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const tags: JsxTag[] = [];
+  function visit(node: ts.Node) {
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      tags.push({
+        name: node.tagName.getText(source),
+        attributes: new Map(node.attributes.properties.filter(ts.isJsxAttribute).map((attribute) => [
+          attribute.name.getText(source),
+          attribute.initializer?.getText(source) ?? '',
+        ])),
+      });
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  return tags;
+}
+
+function jsxAttributeWords(attributes: ReadonlyMap<string, string>, name: string): string[] {
+  return (attributes.get(name) ?? '').split(/[\s'"`(){}\[\],?]+/).filter(Boolean);
+}
+
+function isPrimaryButton({ name, attributes }: JsxTag): boolean {
+  if (name !== 'button' && name !== 'Button') return false;
+  const primary = attributes.get('primary');
+  const dataPrimary = attributes.get('data-primary');
+  const isFalse = /^(?:\{\s*false\s*\}|['"]false['"])$/;
+  return jsxAttributeWords(attributes, 'className').some((word) => PRIMARY_CLASS.test(word))
+    || (primary !== undefined && !isFalse.test(primary))
+    || (dataPrimary !== undefined && !isFalse.test(dataPrimary))
+    || (name === 'Button' && primary === undefined && jsxAttributeWords(attributes, 'variant').includes('default'));
+}
+
+describe('Phase 9 style contract', () => {
+  test('shared canvas edges expose a tokenized keyboard focus stroke at every zoom', () => {
+    const canvasCss = cssSources.find(([path]) => path === 'components/CanvasWorkspace.css')?.[1] ?? '';
+    const focusRule = parseLeafCssRules(canvasCss).find(({ selector }) => selectorMatchesToken(
+      selector, '.canvas-workspace .react-flow__edge:focus-visible .react-flow__edge-path',
+    ));
+    const declarations = new Map(parseDeclarations(focusRule?.body ?? ''));
+    expect(declarations.get('stroke')).toBe('var(--ring) !important');
+    expect(declarations.get('stroke-width')).toBe('4px !important');
+    expect(declarations.get('vector-effect')).toBe('non-scaling-stroke');
+    expect(declarations.get('opacity')).toBe('1 !important');
+    expect(declarations.get('filter')).toBe('none !important');
+    expect(declarations.get('transition-property')).toBe('none');
+  });
+
+  test.each(Object.values(PHASE_9_CSS))('%s uses grid spacing and restrained effects', (path) => {
+    const rules = phase9CssRules(path);
+    expect(rules.length, `${path} must be included in the shared CSS scan`).toBeGreaterThan(0);
+
+    const violations: string[] = [];
+    for (const { selector, body } of rules) {
+      for (const [property, rawValue] of parseDeclarations(body)) {
+        const prop = property.toLowerCase().replace(/^-(?:webkit|moz|ms|o)-/, '');
+        const value = rawValue.replace(/\s*!important\s*$/i, '').trim();
+        if ((SPACING_PROPERTY.test(prop) && !usesGridSpacing(selector, value)) || forbiddenPhase9Effect(prop, value)) {
+          violations.push(`${selector} { ${property}: ${rawValue} }`);
+        }
+      }
+    }
+    expect(violations, path).toEqual([]);
+  });
+
+  test('a 2px nudge belongs only to a small control', () => {
+    expect(usesGridSpacing('.rfc-step__action', '0.125rem 8px')).toBe(true);
+    expect(usesGridSpacing('.rfc-step__actions', '0.125rem 8px')).toBe(false);
+    expect(usesGridSpacing('.rfc-step__action, .rfc-step__actions', '2px')).toBe(false);
+    expect(usesGridSpacing('.rfc-step__action', '6px')).toBe(false);
+  });
+
+  test.each([
+    [PHASE_9_CSS.draft, 'rfc-step__format-elapsed'],
+    [PHASE_9_CSS.draft, 'rfc-step__readiness-score'],
+    [PHASE_9_CSS.confirm, 'cross-review-confirm__calls'],
+    [PHASE_9_CSS.confirm, 'cross-review-confirm__limits-value'],
+    [PHASE_9_CSS.launch, 'guided-launch-bar__cross-review-calls'],
+  ] as const)('%s renders %s with tabular numerals', (path, className) => {
+    expect(jsxTags(path.replace(/\.css$/, '.tsx')).some(({ attributes }) =>
+      jsxAttributeWords(attributes, 'className').includes(className),
+    ), className).toBe(true);
+
+    const values = phase9CssRules(path)
+      .filter(({ selector }) => selectorMatchesToken(selector, `.${className}`))
+      .flatMap(({ body }) => parseDeclarations(body))
+      .filter(([property]) => property === 'font-variant-numeric')
+      .map(([, value]) => value);
+    expect(values.length, className).toBeGreaterThan(0);
+    for (const value of values) {
+      expect(value, className).toMatch(/(?:^|\s)tabular-nums(?:\s|$)/);
+    }
+  });
+
+  test('Guided and wizard TSX, TS and CSS contain no emoji code points', () => {
+    const violations: string[] = [];
+    for (const [path, raw] of sourceEntries) {
+      if (!/^components\/(?:guided|inspector\/wizard)\//.test(path)) continue;
+      for (const [line, text] of raw.split(/\r?\n/).entries()) {
+        for (const match of text.match(EMOJI) ?? []) {
+          const codePoints = Array.from(match, (character) => `U+${character.codePointAt(0)!.toString(16).toUpperCase()}`);
+          violations.push(`${path}:${line + 1} ${codePoints.join(' ')}`);
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  test('PanelTraceSection.css uses zero green or passed-state tokens', () => {
+    const css = cssSources.find(([path]) => path === PHASE_9_CSS.trace)?.[1] ?? '';
+    expect(stripCssComments(css)).not.toMatch(/--status-passed\b|--[\w-]*\b(?:green|emerald|lime|success)\b/i);
+  });
+
+  const primarySurfaces = [PHASE_9_CSS.draft, PHASE_9_CSS.confirm].map((path) => path.replace(/\.css$/, '.tsx'));
+  test.each(primarySurfaces)('%s surface has at most one primary button', (path) => {
+    const tags = jsxTags(path);
+    expect(tags.some(({ name }) => name === 'button' || name === 'Button')).toBe(true);
+    const primaryButtons = tags.filter(isPrimaryButton).map(({ attributes }) => Object.fromEntries(attributes));
+    expect(primaryButtons.length, JSON.stringify(primaryButtons)).toBeLessThanOrEqual(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5. One primary button per stage & status marks have text or icon
 // ---------------------------------------------------------------------------
 
 class TestNode {

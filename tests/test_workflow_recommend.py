@@ -120,6 +120,7 @@ class WorkflowRecommendationTests(unittest.TestCase):
         snapshot = build_readiness_snapshot(Path("."), self.cfg, scan_result=example_scan(("claude",), http_key=False))
         result = recommend_workflow("large", snapshot)
         self.assertEqual((result.mode, result.preset, result.fallback), ("overnight", None, True))
+        self.assertIsNone(result.panel_synthesizer)
         # reason_code is the arrangement; the panel blocker is a note right after it.
         self.assertEqual(result.reason_code, "large_relay")
         self.assertEqual(result.explanation_codes[2], "synthesizer_credentials_missing")
@@ -283,6 +284,21 @@ class SnapshotAndLaunchTests(unittest.TestCase):
         for size in ("small", "large"):
             self.assertEqual(recommend_workflow(size, snapshot).panelists, expected)
 
+    def test_recommendation_serializes_the_synthesizer_for_panel_mode(self) -> None:
+        cfg = example_config()
+        scan = example_scan(("claude", "codex"), http_key=True)
+        snapshot = build_readiness_snapshot(Path("."), cfg, scan_result=scan)
+        panel = recommend_workflow("large", snapshot)
+        self.assertEqual(panel.mode, "panel")
+        self.assertEqual(asdict(panel)["panel_synthesizer"], {
+            "provider": "gemini_http", "model": "gemini-4-neon-high",
+        })
+        for size in ("small", "medium"):
+            with self.subTest(size=size):
+                relay = recommend_workflow(size, snapshot)
+                self.assertEqual(relay.mode, "overnight")
+                self.assertIsNone(asdict(relay)["panel_synthesizer"])
+
     def test_ready_driver_must_match_configured_binary_and_cli_auth_status(self) -> None:
         cfg = example_config()
         cfg.providers["dsh_opencode"].command = ["dsh"]
@@ -340,7 +356,11 @@ class SnapshotAndLaunchTests(unittest.TestCase):
         # (it used to list unready ones too), and the unready configured synthesizer is replaced.
         self.assertEqual(set(snapshot.panelist_providers), {"claude_sub", "dsh_opencode"})
         self.assertEqual(snapshot.synthesizer_provider, "claude_sub")
-        self.assertEqual(recommend_workflow("large", snapshot).mode, "panel")
+        result = recommend_workflow("large", snapshot)
+        self.assertEqual(result.mode, "panel")
+        self.assertEqual(result.panel_synthesizer, {
+            "provider": "claude_sub", "model": snapshot.panel_plan["synthesizer_model"],
+        })
         validate_launch_selection("panel", snapshot)
 
         cfg = example_config()

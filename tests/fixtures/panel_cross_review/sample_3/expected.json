@@ -1,0 +1,9 @@
+{
+  "contradictions": [
+    {
+      "proposal_id": "cache-R1",
+      "contradicts": ["A zero invocation maximum disables the limit."],
+      "reason": "Starting with an exhausted budget blocks invocations that the RFC permits."
+    }
+  ]
+}

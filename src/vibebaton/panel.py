@@ -5,6 +5,7 @@ below are frozen so the engine, report, case export and tests can build on them.
 
 Artifacts
     ``<run_dir>/panel/<member_id>.md``  one transcript per specialist
+    ``<run_dir>/panel/cross_reviews/<index>.md``  one transcript per successful peer review
     ``<run_dir>/panel/trace.json``      structured proposals and decisions
     ``<run_dir>/panel/master_spec.md``  synthesizer output handed to 01_PLAN
     where ``run_dir`` is ``.baton/runs/<run_id>``.
@@ -18,7 +19,7 @@ Provider invocation
             prompt="...",                   # full prompt text, template already applied
             artifact_key="panel_<member_id>",  # "panel_synthesizer" for synthesis
             fallback=[FallbackTarget(...)],
-            cwd=repo_path,                  # read access only: no worktree, no write tools
+            cwd=repo_path,                  # opt-in CLI experts get a detached checkout
         ) -> CLIResult
 
     The caller owns quota cooldowns, concurrency slots and fallback walking.
@@ -30,6 +31,8 @@ Events (``store.log_event(run_id, kind, payload=...)``)
     PANEL_MEMBER_COMPLETED member_id, perspective, provider, model, ok,
                            tokens_in, tokens_out, cost_usd, elapsed_sec,
                            preview, output_path, error
+    PANEL_CROSS_REVIEW_COMPLETED run_id, index, member_id, provider, model,
+                                 ok, output_path, error, usage fields
     PANEL_SYNTHESIZED      member_count, succeeded_count, provider, model,
                            tokens_in, tokens_out, cost_usd, elapsed_sec,
                            preview, master_spec_path
@@ -54,10 +57,11 @@ import json
 import os
 import re
 import time
+from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, NotRequired, TypedDict
 
 from . import model_catalog
 from .cli_runner import CLIResult
@@ -66,18 +70,26 @@ from .db import StateStore
 from .model_catalog import (
     EFFORT_LEVELS, TIER_RECOMMENDATIONS, ModelCatalogEntry, allowed_efforts, get_model_catalog, normalize_spec_string,
 )
+from .panel_cross_review import (
+    PeerReview, ProposalOwner, ReviewAssignment, ReviewDiagnostic, canonical_model_key, pair_reviewers,
+    parse_cross_review,
+)
+from .panel_isolation import IsolationError, prepare_isolated_worktree, read_only_cli_flags, reset_and_remove, tree_is_dirty
 from .panel_ranking import model_rank, read_panel_ranking, resolve_ranking_cache_path
 from .schemas import RunLimitPause
 
 
 PANEL_STARTED = "panel_started"
 PANEL_MEMBER_COMPLETED = "panel_member_completed"
+PANEL_CROSS_REVIEW_COMPLETED = "panel_cross_review_completed"
+PANEL_CROSS_REVIEW_FAILED = "panel_cross_review_failed"
 PANEL_SYNTHESIZED = "panel_synthesized"
 PANEL_TRACE_RECORDED = "panel_trace_recorded"
 STAGE_PANEL = "00_PANEL"
 
 TRACE_VERSION = 1
 TRACE_FILENAME = "trace.json"
+CROSS_REVIEW_PROMPT = "prompts/panel_cross_reviewer.md"
 DECISIONS_HEADING = "## Consultation Decisions"
 REPORT_SECTIONS: tuple[tuple[str, str, str], ...] = (
     ("Findings", "F", "finding"),
@@ -137,6 +149,18 @@ class PanelPhaseResult:
 
 class PanelPhaseError(RuntimeError):
     """Raised when no specialist succeeds or synthesis fails."""
+
+
+class CrossReviewTrace(TypedDict):
+    enabled: bool
+    skipped_reason: NotRequired[Literal["insufficient_models"]]
+
+
+@dataclass
+class _ExpertDispatch:
+    response: CLIResult | None = None
+    error: str = ""
+    dispatched: bool = False
 
 
 def _preview(text: str, limit: int = PREVIEW_LIMIT) -> str:
@@ -332,9 +356,15 @@ def build_panel_trace(
     members: Sequence[Mapping[str, Any]],
     raw_decisions: str | None,
     path_exists: Callable[[str], bool],
+    peer_reviews: Sequence[PeerReview] = (),
+    cross_review_diagnostics: Sequence[ReviewDiagnostic] = (),
+    cross_review: CrossReviewTrace | None = None,
 ) -> dict[str, Any]:
     """Build the deterministic version-1 panel trace record."""
     found_by_path: dict[str, bool] = {}
+    reviews_by_proposal: dict[str, list[PeerReview]] = defaultdict(list)
+    for review in peer_reviews:
+        reviews_by_proposal[review["proposal_id"]].append(review)
 
     def citation_found(path: str) -> bool:
         if path not in found_by_path:
@@ -369,12 +399,15 @@ def build_panel_trace(
                 {**citation, "found": citation_found(citation["path"])}
                 for citation in proposal["citations"]
             ]
-            proposals.append({
+            entry = {
                 "id": proposal["id"],
                 "kind": proposal["kind"],
                 "text": proposal["text"],
                 "citations": citations,
-            })
+            }
+            if proposal["id"] in reviews_by_proposal:
+                entry["peer_reviews"] = reviews_by_proposal[proposal["id"]]
+            proposals.append(entry)
             known_proposals.add(proposal["id"])
         proposal_count += len(proposals)
         recorded_members.append({
@@ -481,7 +514,7 @@ def build_panel_trace(
             decisions_status = "invalid_references"
 
     disagreement_count = sum(1 for decision in decisions if decision["disagreement"])
-    return {
+    trace = {
         "version": TRACE_VERSION,
         "decisions_status": decisions_status,
         "decisions_valid": decisions_status == "valid",
@@ -492,6 +525,11 @@ def build_panel_trace(
         "decision_count": len(decisions),
         "disagreement_count": disagreement_count,
     }
+    if cross_review is not None:
+        trace["cross_review"] = cross_review
+    if cross_review_diagnostics:
+        trace["cross_review_diagnostics"] = list(cross_review_diagnostics)
+    return trace
 
 
 def _load_template(prompt_file: str, repo_path: Path) -> str:
@@ -580,6 +618,10 @@ def _failure_reason(res: CLIResult) -> str:
     return _preview(f"{res.status} (exit {res.exit_code}): {res.stderr or res.text}", 300)
 
 
+def _is_recorded_file(path: Path, recorded_path: object) -> bool:
+    return recorded_path == str(path) and path.resolve() == path.absolute() and path.is_file()
+
+
 async def run_panel_phase(
     *,
     cfg: BatonConfig,
@@ -610,16 +652,27 @@ async def run_panel_phase(
     panel_dir.mkdir(parents=True, exist_ok=True)
     members = list(settings.members)
     recorded: dict[str, PanelMemberResult] = {}
+    recorded_reviews: dict[int, dict[str, Any]] = {}
+    recorded_synthesis: dict[str, Any] = {}
     events = store.get_events(run_id, limit=-1)
-    if any(event["kind"] == "limit_reached" for event in events):
+    if settings.cross_review or any(event["kind"] == "limit_reached" for event in events):
         for event in events:
-            if event["kind"] != PANEL_MEMBER_COMPLETED:
-                continue
+            kind = event["kind"]
             try:
-                data = json.loads(event.get("payload_json") or "{}")
-                if data.pop("metered_dispatch", False) and isinstance(data.get("ok"), bool):
-                    member = PanelMemberResult(**data)
-                    recorded[member.member_id] = member
+                if kind == PANEL_MEMBER_COMPLETED:
+                    data = json.loads(event.get("payload_json") or "{}")
+                    metered = data.pop("metered_dispatch", False)
+                    if (settings.cross_review or metered) and isinstance(data.get("ok"), bool):
+                        member = PanelMemberResult(**data)
+                        recorded[member.member_id] = member
+                elif settings.cross_review and kind in (PANEL_CROSS_REVIEW_COMPLETED, PANEL_CROSS_REVIEW_FAILED):
+                    data = json.loads(event.get("payload_json") or "{}")
+                    if data.get("run_id") == run_id and type(data.get("index")) is int and type(data.get("ok")) is bool:
+                        recorded_reviews[data["index"]] = data
+                elif settings.cross_review and kind == PANEL_SYNTHESIZED:
+                    data = json.loads(event.get("payload_json") or "{}")
+                    if isinstance(data, dict):
+                        recorded_synthesis = data
             except (KeyError, TypeError, ValueError, AttributeError):
                 continue
     if not any(event["kind"] == PANEL_STARTED for event in events):
@@ -630,38 +683,92 @@ async def run_panel_phase(
     semaphore = asyncio.Semaphore(max(1, settings.max_concurrency))
     metering = {"metered_dispatch": True} if metered_dispatch else {}
 
+    async def dispatch_expert(
+        member: PanelMemberConfig, *, round_name: str, artifact_key: str, prompt_for: Callable[[Path], str],
+        check_cli_evidence: Callable[[Path, str], None] | None = None,
+    ) -> _ExpertDispatch:
+        provider = cfg.providers.get(member.provider)
+        if provider is None:
+            return _ExpertDispatch(error=f"No configured provider for panel call {artifact_key} ({member.provider})")
+        async with semaphore:
+            tree = (prepare_isolated_worktree(repo_path, run_id, member.id, round_name)
+                    if provider.type == "cli" else None)
+            if isinstance(tree, IsolationError):
+                return _ExpertDispatch(error=tree.reason)
+            dispatch = _ExpertDispatch()
+            cwd = tree.path if tree is not None else repo_path
+            try:
+                prompt = prompt_for(cwd)
+                cli_options = {"read_only_flags": read_only_cli_flags(provider)} if tree is not None else {}
+                dispatch.dispatched = True
+                dispatch.response = await invoke_provider(
+                    provider=member.provider, model=member.model, prompt=prompt,
+                    artifact_key=artifact_key, fallback=[], cwd=cwd, **cli_options,
+                )
+                if tree is not None:
+                    if tree_is_dirty(tree):
+                        dispatch.error = "read_only_violation"
+                    elif check_cli_evidence is not None and dispatch.response.status == "ok":
+                        check_cli_evidence(cwd, dispatch.response.text)
+            except RunLimitPause:
+                raise
+            except IsolationError as exc:
+                dispatch.error = exc.reason
+            except Exception as exc:  # noqa: BLE001 - a specialist failure must not sink the panel
+                dispatch.error = _preview(f"{type(exc).__name__}: {exc}", 300)
+            finally:
+                if tree is not None:
+                    try:
+                        reset_and_remove(tree)
+                    except IsolationError as exc:
+                        dispatch.error = dispatch.error or exc.reason
+                        _log(f"[panel] {exc.reason}")
+            if tree is not None and dispatch.error and dispatch.dispatched:
+                # The transport can also have written a copy outside the disposable checkout.
+                try:
+                    (run_dir / "out" / f"{artifact_key}.json").unlink(missing_ok=True)
+                except OSError as exc:
+                    _log(f"[panel] Could not discard transport output for {artifact_key}: {exc}")
+            return dispatch
+
     async def consult(member: PanelMemberConfig) -> PanelMemberResult:
         output = panel_dir / f"{member.id}.md"
         previous = recorded.get(member.id)
         if (previous and previous.perspective == member.perspective and previous.provider == member.provider
                 and previous.model == member.model):
-            if not previous.ok or (previous.output_path == str(output) and output.resolve() == output.absolute()
-                                   and output.is_file()):
+            if not previous.ok or _is_recorded_file(output, previous.output_path):
                 return previous
+            if settings.cross_review:
+                raise PanelPhaseError(f"Completed panel report unavailable for {member.id}")
         result = PanelMemberResult(member.id, member.perspective, member.provider, member.model, ok=False)
         t0 = time.monotonic()
         res: CLIResult | None = None
         try:
-            prompt = _render(
-                _load_template(member.prompt_file, repo_path),
-                {"repo_path": str(repo_path), "perspective": member.perspective, "rfc": rfc_text},
-            )
-            async with semaphore:
-                res = await invoke_provider(
-                    provider=member.provider,
-                    model=member.model,
-                    prompt=prompt,
-                    artifact_key=f"panel_{member.id}",
-                    fallback=list(member.fallback),
-                    cwd=repo_path,
+            template = _load_template(member.prompt_file, repo_path)
+
+            def make_prompt(cwd: Path) -> str:
+                return _render(template, {"repo_path": str(cwd), "perspective": member.perspective, "rfc": rfc_text})
+
+            artifact_key = f"panel_{member.id}"
+            if settings.cross_review:
+                dispatch = await dispatch_expert(
+                    member, round_name="initial", artifact_key=artifact_key, prompt_for=make_prompt,
                 )
-            if res.status != "ok":
-                result.error = _failure_reason(res)
+                res, result.error = dispatch.response, dispatch.error
             else:
-                output.write_text(res.text, encoding="utf-8", newline="")
-                result.ok = True
-                result.output_path = str(output)
-                result.preview = _preview(res.text)
+                async with semaphore:
+                    res = await invoke_provider(
+                        provider=member.provider, model=member.model, prompt=make_prompt(repo_path),
+                        artifact_key=artifact_key, fallback=list(member.fallback), cwd=repo_path,
+                    )
+            if not result.error and res is not None:
+                if res.status != "ok":
+                    result.error = _failure_reason(res)
+                else:
+                    output.write_text(res.text, encoding="utf-8", newline="")
+                    result.ok = True
+                    result.output_path = str(output)
+                    result.preview = _preview(res.text)
         except RunLimitPause:
             raise
         except Exception as exc:  # noqa: BLE001 - one specialist must not sink the panel
@@ -684,7 +791,7 @@ async def run_panel_phase(
     gathered = await asyncio.gather(*(consult(m) for m in members), return_exceptions=True)
     results: list[PanelMemberResult] = []
     for member, item in zip(members, gathered):
-        if isinstance(item, RunLimitPause):
+        if isinstance(item, (RunLimitPause, PanelPhaseError)):
             raise item
         if isinstance(item, BaseException):  # consult() records Exceptions itself; this covers the rest
             item = PanelMemberResult(
@@ -692,90 +799,44 @@ async def run_panel_phase(
             )
         results.append(item)
     succeeded = [r for r in results if r.ok]
-    if not succeeded:
-        raise PanelPhaseError(f"No panel specialist succeeded ({len(members)} attempted)")
-
-    def _safe_synthesizer_report(member_id: str, path_str: str) -> str:
-        raw_report = Path(path_str).read_text(encoding="utf-8")
-        try:
-            return format_report_for_synthesizer(member_id, raw_report)
-        except Exception:  # noqa: BLE001 - trace formatting must never fail synthesis
-            return raw_report.strip()
-
-    reports = "\n\n".join(
-        f"### {r.perspective} ({r.member_id}, {r.provider}/{r.model})\n\n"
-        + _safe_synthesizer_report(r.member_id, r.output_path)
-        for r in succeeded
-    )
-    rules = "\n".join(f"- {rule}" for rule in settings.arbitration_rules)
-    provider, model = settings.synthesizer_provider, settings.synthesizer_model
-    try:
-        prompt = _render(
-            _load_template(settings.synthesizer_prompt_file, repo_path),
-            {"rfc": rfc_text, "reports": reports, "arbitration_rules": rules},
-        )
-        res = await invoke_provider(
-            provider=provider,
-            model=model,
-            prompt=prompt,
-            artifact_key="panel_synthesizer",
-            fallback=_role_fallback(cfg, provider, model),
-            cwd=repo_path,
-        )
-    except RunLimitPause:
-        raise
-    except Exception as exc:
-        raise PanelPhaseError(f"Panel synthesizer {provider}/{model} failed: {exc}") from exc
-    if res.status != "ok":
-        raise PanelPhaseError(f"Panel synthesizer {provider}/{model} failed: {_failure_reason(res)}")
-
-    try:
-        master_text, raw_decisions = separate_master_spec_and_decisions(res.text)
-    except Exception:  # noqa: BLE001 - trace separation must never fail synthesis
-        master_text, raw_decisions = res.text, None
+    peer_reviews: list[PeerReview] = []
+    diagnostics: list[ReviewDiagnostic] = []
+    cross_review: CrossReviewTrace | None = None
     trace_path = panel_dir / TRACE_FILENAME
-    trace_data: dict[str, Any] | None = None
-    try:
-        trace_members = [
-            {
-                "member_id": result.member_id,
-                "perspective": result.perspective,
-                "provider": result.provider,
-                "model": result.model,
-                "ok": result.ok,
-                "error": result.error,
-                "text": Path(result.output_path).read_text(encoding="utf-8") if result.ok else "",
-            }
-            for result in results
-        ]
-        trace_data = build_panel_trace(
-            members=trace_members,
-            raw_decisions=raw_decisions,
-            path_exists=repo_path_checker(repo_path),
-        )
-        trace_path.write_text(
-            json.dumps(trace_data, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
-    except Exception as exc:  # noqa: BLE001 - the optional trace must not fail the panel
-        trace_data = None
-        _log(f"[panel] trace recording failed: {type(exc).__name__}: {exc}")
 
-    master_spec = panel_dir / "master_spec.md"
-    master_spec.write_text(master_text, encoding="utf-8", newline="")
-    elapsed = round(time.monotonic() - started, 3)
-    _log(f"[panel] synthesized master spec from {len(succeeded)}/{len(members)} reports")
-    store.log_event(
-        run_id, PANEL_SYNTHESIZED, actor="panel:synthesizer",
-        message=f"Panel synthesized master spec from {len(succeeded)}/{len(members)} reports",
-        payload={
-            "member_count": len(members), "succeeded_count": len(succeeded), "provider": provider, "model": model,
-            **_usage(res), "elapsed_sec": elapsed, "preview": _preview(master_text),
-            "master_spec_path": str(master_spec), **metering,
-        },
-    )
-    if trace_data is not None:
+    def save_trace(raw_decisions: str | None) -> dict[str, Any] | None:
+        try:
+            trace_data = build_panel_trace(
+                members=[
+                    {
+                        "member_id": result.member_id,
+                        "perspective": result.perspective,
+                        "provider": result.provider,
+                        "model": result.model,
+                        "ok": result.ok,
+                        "error": result.error,
+                        "text": Path(result.output_path).read_text(encoding="utf-8") if result.ok else "",
+                    }
+                    for result in results
+                ],
+                raw_decisions=raw_decisions,
+                path_exists=repo_path_checker(repo_path),
+                peer_reviews=peer_reviews,
+                cross_review_diagnostics=diagnostics,
+                cross_review=cross_review,
+            )
+            trace_path.write_text(
+                json.dumps(trace_data, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8", newline="\n",
+            )
+            return trace_data
+        except Exception as exc:  # noqa: BLE001 - the optional trace must not fail the panel
+            _log(f"[panel] trace recording failed: {type(exc).__name__}: {exc}")
+            return None
+
+    def emit_trace_recorded(trace_data: dict[str, Any] | None) -> None:
+        if trace_data is None:
+            return
         proposal_count = trace_data["proposal_count"]
         decision_count = trace_data["decision_count"]
         disagreement_count = trace_data["disagreement_count"]
@@ -793,6 +854,177 @@ async def run_panel_phase(
                 "decisions_valid": bool(trace_data["decisions_valid"]),
             },
         )
+
+    if not succeeded:
+        if settings.cross_review:
+            cross_review = {"enabled": True, "skipped_reason": "insufficient_models"}
+            emit_trace_recorded(save_trace(None))
+        raise PanelPhaseError(f"No panel specialist succeeded ({len(members)} attempted)")
+
+    def _safe_synthesizer_report(member_id: str, path_str: str) -> str:
+        raw_report = Path(path_str).read_text(encoding="utf-8")
+        try:
+            return format_report_for_synthesizer(member_id, raw_report)
+        except Exception:  # noqa: BLE001 - trace formatting must never fail synthesis
+            return raw_report.strip()
+
+    numbered_reports = {r.member_id: _safe_synthesizer_report(r.member_id, r.output_path) for r in succeeded}
+    reports = "\n\n".join(
+        f"### {r.perspective} ({r.member_id}, {r.provider}/{r.model})\n\n"
+        + numbered_reports[r.member_id]
+        for r in succeeded
+    )
+    if settings.cross_review:
+        master_spec = panel_dir / "master_spec.md"
+        if recorded_synthesis:
+            if not _is_recorded_file(master_spec, recorded_synthesis.get("master_spec_path")):
+                raise PanelPhaseError("Completed panel master spec unavailable")
+            return PanelPhaseResult(
+                len(members), len(succeeded), round(time.monotonic() - started, 3), str(master_spec),
+                master_spec.read_bytes().decode("utf-8"), results,
+            )
+
+        cross_review = {"enabled": True}
+        successful_models = [(r.member_id, canonical_model_key(r.provider, r.model)) for r in succeeded]
+        assignments = pair_reviewers(successful_models)
+        if assignments.skipped_reason is not None:
+            cross_review["skipped_reason"] = assignments.skipped_reason
+        else:
+            member_by_id = {m.id: m for m in members}
+            owners: dict[str, ProposalOwner] = {}
+            for result, (_, model_key) in zip(succeeded, successful_models):
+                raw_report = Path(result.output_path).read_text(encoding="utf-8")
+                for proposal in parse_specialist_report(result.member_id, raw_report)["proposals"]:
+                    owners[proposal["id"]] = (result.member_id, model_key)
+            review_dir = panel_dir / "cross_reviews"
+            review_dir.mkdir(exist_ok=True)
+            review_template = _load_template(CROSS_REVIEW_PROMPT, repo_path)
+
+            async def review(index: int, assignment: ReviewAssignment) -> tuple[list[PeerReview], list[ReviewDiagnostic]]:
+                member = member_by_id[assignment.reviewer_member_id]
+                output = review_dir / f"{index}.md"
+                assigned_reports = [numbered_reports[member_id] for member_id in assignment.target_member_ids]
+
+                def parse(raw: str, path_exists: Callable[[str], bool] | None) -> tuple[list[PeerReview], list[ReviewDiagnostic]]:
+                    return parse_cross_review(
+                        member.id, assignment.reviewer_model, raw, owners.keys(), owners, path_exists,
+                        {"rfc": rfc_text, "reports": assigned_reports},
+                    )
+
+                previous = recorded_reviews.get(index)
+                if previous and (previous.get("member_id"), previous.get("provider"), previous.get("model")) == (
+                    member.id, member.provider, member.model,
+                ):
+                    if not previous["ok"]:
+                        return [], []
+                    if not _is_recorded_file(output, previous.get("output_path")):
+                        raise PanelPhaseError(f"Completed panel cross-review {index} unavailable")
+                    paths = previous.get("repo_evidence_paths")
+                    path_exists = set(path for path in paths if isinstance(path, str)).__contains__ if isinstance(paths, list) else None
+                    return parse(output.read_bytes().decode("utf-8"), path_exists)
+
+                cli_review: tuple[list[PeerReview], list[ReviewDiagnostic]] | None = None
+                repo_evidence_paths: set[str] = set()
+
+                def check_cli_evidence(checkout: Path, raw: str) -> None:
+                    nonlocal cli_review
+                    exists = repo_path_checker(checkout)
+
+                    def record_path(path: str) -> bool:
+                        if exists(path):
+                            repo_evidence_paths.add(path)
+                            return True
+                        return False
+
+                    cli_review = parse(raw, record_path)
+
+                prompt = _render(review_template, {"rfc": rfc_text, "reports": "\n\n".join(assigned_reports)})
+                t0 = time.monotonic()
+                dispatch = await dispatch_expert(
+                    member, round_name="review", artifact_key=f"panel-cross-review-{index}",
+                    prompt_for=lambda _cwd: prompt, check_cli_evidence=check_cli_evidence,
+                )
+                response, error = dispatch.response, dispatch.error
+                if response is not None and not error:
+                    if response.status != "ok":
+                        error = _failure_reason(response)
+                    else:
+                        try:
+                            output.write_text(response.text, encoding="utf-8", newline="")
+                        except (OSError, UnicodeError) as exc:
+                            error = _preview(f"{type(exc).__name__}: {exc}", 300)
+                ok = not error and response is not None
+                payload = {
+                    "run_id": run_id, "index": index, "member_id": member.id, "provider": member.provider,
+                    "model": member.model, "ok": ok, "error": error, "output_path": str(output) if ok else "",
+                    "elapsed_sec": round(time.monotonic() - t0, 3), **_usage(response), **metering,
+                }
+                if ok and cli_review is not None:
+                    # Preserve the paths evidenced in this checkout for re-parsing on resume.
+                    payload["repo_evidence_paths"] = sorted(repo_evidence_paths)
+                kind = PANEL_CROSS_REVIEW_COMPLETED if dispatch.dispatched else PANEL_CROSS_REVIEW_FAILED
+                store.log_event(
+                    run_id, kind, actor=f"panel:{member.id}",
+                    message=f"Panel cross-review {index} {'completed' if ok else 'failed'}", payload=payload,
+                )
+                if not ok or response is None:
+                    return [], []
+                return cli_review if cli_review is not None else parse(response.text, None)
+
+            # A rejected allowance leaves already-dispatched peers time to write their receipts.
+            reviewed = await asyncio.gather(
+                *(review(index, assignment) for index, assignment in enumerate(assignments, 1)), return_exceptions=True,
+            )
+            for item in reviewed:
+                if isinstance(item, BaseException):
+                    raise item
+                valid, invalid = item
+                peer_reviews.extend(valid)
+                diagnostics.extend(invalid)
+            if peer_reviews:
+                reports += "\n\n### Validated peer reviews\n\n" + json.dumps(peer_reviews, ensure_ascii=False, indent=2)
+    rules = "\n".join(f"- {rule}" for rule in settings.arbitration_rules)
+    provider, model = settings.synthesizer_provider, settings.synthesizer_model
+    try:
+        prompt = _render(
+            _load_template(settings.synthesizer_prompt_file, repo_path),
+            {"rfc": rfc_text, "reports": reports, "arbitration_rules": rules},
+        )
+        res = await invoke_provider(
+            provider=provider,
+            model=model,
+            prompt=prompt,
+            artifact_key="panel_synthesizer",
+            fallback=[] if settings.cross_review else _role_fallback(cfg, provider, model),
+            cwd=repo_path,
+        )
+    except RunLimitPause:
+        raise
+    except Exception as exc:
+        raise PanelPhaseError(f"Panel synthesizer {provider}/{model} failed: {exc}") from exc
+    if res.status != "ok":
+        raise PanelPhaseError(f"Panel synthesizer {provider}/{model} failed: {_failure_reason(res)}")
+
+    try:
+        master_text, raw_decisions = separate_master_spec_and_decisions(res.text)
+    except Exception:  # noqa: BLE001 - trace separation must never fail synthesis
+        master_text, raw_decisions = res.text, None
+    trace_data = save_trace(raw_decisions)
+
+    master_spec = panel_dir / "master_spec.md"
+    master_spec.write_text(master_text, encoding="utf-8", newline="")
+    elapsed = round(time.monotonic() - started, 3)
+    _log(f"[panel] synthesized master spec from {len(succeeded)}/{len(members)} reports")
+    store.log_event(
+        run_id, PANEL_SYNTHESIZED, actor="panel:synthesizer",
+        message=f"Panel synthesized master spec from {len(succeeded)}/{len(members)} reports",
+        payload={
+            "member_count": len(members), "succeeded_count": len(succeeded), "provider": provider, "model": model,
+            **_usage(res), "elapsed_sec": elapsed, "preview": _preview(master_text),
+            "master_spec_path": str(master_spec), **metering,
+        },
+    )
+    emit_trace_recorded(trace_data)
     return PanelPhaseResult(
         member_count=len(members), succeeded_count=len(succeeded), elapsed_sec=elapsed,
         master_spec_path=str(master_spec), master_spec_text=master_text, members=results,
@@ -995,7 +1227,7 @@ def _restore_cli_panel(
 
 def panel_plan(settings: PanelSettings, source: str, ranking_as_of: str | None) -> dict[str, Any]:
     """The panel as a launch records it (JSON-safe)."""
-    return {
+    plan = {
         "source": source,
         "ranking_as_of": ranking_as_of or None,
         "synthesizer_provider": settings.synthesizer_provider,
@@ -1009,6 +1241,9 @@ def panel_plan(settings: PanelSettings, source: str, ranking_as_of: str | None) 
             for m in settings.members if m.provider and m.model.strip()
         ],
     }
+    if settings.cross_review:
+        plan.update(cross_review=True, cross_review_snapshot=settings.cross_review_snapshot)
+    return plan
 
 
 def panel_settings_from_plan(base: PanelSettings, plan: Any) -> PanelSettings | None:
@@ -1025,8 +1260,11 @@ def panel_settings_from_plan(base: PanelSettings, plan: Any) -> PanelSettings | 
         synthesizer = str(plan["synthesizer_provider"]), str(plan["synthesizer_model"])
         if not members or not all(synthesizer):
             return None
+        cross_review = plan.get("cross_review") is True
+        snapshot = plan.get("cross_review_snapshot")
         return replace(base, enabled=True, synthesizer_provider=synthesizer[0], synthesizer_model=synthesizer[1],
-                       members=members)
+                       members=members, cross_review=cross_review,
+                       cross_review_snapshot=snapshot if cross_review and isinstance(snapshot, dict) else None)
     except (KeyError, TypeError, AttributeError, ValueError):
         return None
 

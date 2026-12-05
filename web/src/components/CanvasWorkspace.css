@@ -45,6 +45,16 @@
   filter: brightness(1.25);
 }
 
+/* Show the keyboard marker immediately, including on translucent planned edges. */
+.canvas-workspace .react-flow__edge:focus-visible .react-flow__edge-path {
+  stroke: var(--ring) !important;
+  stroke-width: 4px !important;
+  vector-effect: non-scaling-stroke;
+  opacity: 1 !important;
+  filter: none !important;
+  transition-property: none;
+}
+
 .canvas-workspace .react-flow__node:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;

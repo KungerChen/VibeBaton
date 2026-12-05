@@ -2,6 +2,7 @@ import { DEMO_ROLES_CONFIG, demoProviderHealth } from '../data/demoConfig';
 import { PRESET_REGISTRY, findPreset, presetToItem } from '../data/presets';
 import { buildOfficialStage1Case, parseAndValidateCaseBundle } from '../engine/caseReplay';
 import { simulateGraph, validateGraph } from '../engine/localSimulator';
+import type { Locale } from '../i18n/messages';
 import type {
   AttentionCategory,
   AttentionSeverity,
@@ -382,6 +383,42 @@ export interface PanelSpecialist {
   model: string;
 }
 
+export interface CrossReviewSeat {
+  readonly id: string;
+  readonly provider: string;
+  readonly model: string;
+  /** Empty when the specialist has no explicit effort. */
+  readonly effort: string;
+}
+
+export interface CrossReviewSnapshot {
+  readonly seats: readonly CrossReviewSeat[];
+  readonly synthesizer: { readonly provider: string; readonly model: string };
+  readonly planned_calls: number;
+}
+
+export interface CrossReviewPlanChangedResponse extends ApiErrorDetails {
+  code: 'snapshot_missing' | 'ineligible' | 'plan_changed';
+  snapshot: CrossReviewSnapshot | null;
+}
+
+export class CrossReviewPlanChangedError extends ApiError {
+  declare readonly data: CrossReviewPlanChangedResponse;
+
+  constructor(data: CrossReviewPlanChangedResponse, message = 'Cross-review plan needs confirmation') {
+    super(409, message, data);
+    this.name = 'CrossReviewPlanChangedError';
+  }
+
+  override get code(): CrossReviewPlanChangedResponse['code'] {
+    return this.data.code;
+  }
+
+  get snapshot(): CrossReviewSnapshot | null {
+    return this.data.snapshot;
+  }
+}
+
 export interface WorkflowRecommendation {
   mode: WorkflowMode;
   preset: string | null;
@@ -397,6 +434,8 @@ export interface WorkflowRecommendation {
   missing_panelists?: string[];
   /** The specialists a panel run consults, in order (absent in older sessions). */
   panelists?: PanelSpecialist[];
+  /** The synthesizer's full model spec for an available panel recommendation. */
+  panel_synthesizer?: CrossReviewSnapshot['synthesizer'] | null;
   /** Why the panel cannot be chosen at any project size (`panel_needs_two_models`); null when it can. */
   panel_blocked?: string | null;
   /** Date of the Arena boards the specialists were picked by; null when no ranking was used. */
@@ -406,6 +445,27 @@ export interface WorkflowRecommendation {
   /** The plan flow for this RFC when launched as recommended with the lean switch on (absent in older sessions). */
   flow?: 'lean' | 'full';
   flow_reason?: string;
+}
+
+export interface RfcCheckHint {
+  command: string;
+  source: string;
+}
+
+export interface RfcCheckHintsResult {
+  commands: RfcCheckHint[];
+}
+
+export interface RfcFormatRequest {
+  markdown: string;
+  model_spec: string;
+  locale: Locale;
+}
+
+export interface RfcFormatResult {
+  rfc_markdown: string;
+  readiness: RfcReadinessResult;
+  responding_model: string;
 }
 
 /** POST /api/guided/recommend: the chat's recommendation, for RFC text the user brought. */
@@ -470,6 +530,10 @@ export interface L0ModelOption {
   effort: string;
   spec: string;
   label: string;
+  /** Formatting hosts can attach the matching model catalog entry's tier by model ID. */
+  cost_tier?: ModelCatalogEntry['cost_tier'];
+  /** The L0 endpoint lists ready models. A caller can mark a known-unavailable option as false. */
+  ready?: boolean;
 }
 export interface L0ModelsResult {
   models: L0ModelOption[];
@@ -506,6 +570,9 @@ export type GuidedLaunchRunRequest = Omit<LaunchRunRequest, 'role_providers' | '
 }) & {
   launch_request_id?: string;
   preset?: string | null;
+  panelists?: readonly Pick<PanelSpecialist, 'id' | 'provider' | 'model'>[];
+  cross_review?: boolean;
+  cross_review_snapshot?: CrossReviewSnapshot;
 };
 export type StartRunResult =
   | { run_id: string; daemon_pid: number; status: 'STARTED'; reused?: false }
@@ -771,11 +838,35 @@ export interface PanelTraceCitation {
 
 export type PanelTraceProposalKind = 'finding' | 'recommendation' | 'risk';
 
+export type PanelTraceReviewEvidence =
+  | { source: 'repo'; location: string; quote: string }
+  | { source: 'rfc' | 'report'; quote: string };
+
+export interface PanelTracePeerReview {
+  reviewer_member_id: string;
+  reviewer_model: string;
+  proposal_id: string;
+  verdict: 'endorse' | 'challenge';
+  reason: string;
+  evidence: PanelTraceReviewEvidence[];
+}
+
+export interface PanelTraceCrossReviewDiagnostic {
+  reviewer_member_id: string;
+  reviewer_model: string;
+  proposal_id: string | null;
+  code: 'malformed' | 'unknown_proposal_id' | 'self_review' | 'missing_evidence'
+    | 'evidence_not_in_sources' | 'code_content_unverified';
+  text: string;
+}
+
 export interface PanelTraceProposal {
   id: string;
   kind: PanelTraceProposalKind;
   text: string;
   citations: PanelTraceCitation[];
+  peer_reviews?: PanelTracePeerReview[];
+  cross_review_diagnostics?: PanelTraceCrossReviewDiagnostic[];
 }
 
 export interface PanelTraceMember {
@@ -788,6 +879,8 @@ export interface PanelTraceMember {
   structured: boolean;
   report_file: string;
   proposals: PanelTraceProposal[];
+  peer_reviews?: PanelTracePeerReview[];
+  cross_review_diagnostics?: PanelTraceCrossReviewDiagnostic[];
 }
 
 export type PanelDecisionRule =
@@ -831,6 +924,8 @@ export interface PanelTrace {
   proposal_count: number;
   decision_count: number;
   disagreement_count: number;
+  cross_review?: { enabled: boolean; skipped_reason?: 'insufficient_models' };
+  cross_review_diagnostics?: PanelTraceCrossReviewDiagnostic[];
 }
 
 export interface RunPanelTraceResponse {
@@ -990,6 +1085,26 @@ function toPricingStatus({ cache, ...catalog }: WirePricingStatusResponse): Pric
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isCrossReviewPlanChangedResponse(data: ApiErrorDetails | undefined): data is CrossReviewPlanChangedResponse {
+  if (data?.code !== 'snapshot_missing' && data?.code !== 'ineligible' && data?.code !== 'plan_changed') {
+    return false;
+  }
+  const { snapshot } = data;
+  return snapshot === null || (
+    isRecord(snapshot)
+    && Number.isInteger(snapshot.planned_calls)
+    && isRecord(snapshot.synthesizer)
+    && typeof snapshot.synthesizer.provider === 'string'
+    && typeof snapshot.synthesizer.model === 'string'
+    && Array.isArray(snapshot.seats)
+    && snapshot.seats.every((seat: unknown) => isRecord(seat)
+      && typeof seat.id === 'string'
+      && typeof seat.provider === 'string'
+      && typeof seat.model === 'string'
+      && typeof seat.effort === 'string')
+  );
 }
 
 export interface NotificationChannelTestResult {
@@ -1222,6 +1337,16 @@ export class BatonApiClient {
     return this.requestJson('/api/rfc/check', { method: 'POST', body: { rfc_markdown: rfcMarkdown } });
   }
 
+  async getRfcCheckHints(): Promise<RfcCheckHintsResult> {
+    if (this.mode === 'demo') return { commands: [] };
+    return this.requestJson('/api/rfc/check-hints');
+  }
+
+  async formatRfc(req: RfcFormatRequest, signal?: AbortSignal): Promise<RfcFormatResult> {
+    if (this.mode === 'demo') throw new ApiError(0, 'offline', { code: 'offline' });
+    return this.requestJson('/api/rfc/format', { method: 'POST', body: req }, signal);
+  }
+
   async updateRole(role: string, payload: { provider?: string; model: string }): Promise<RoleConfig> {
     const { role: updated } = await this.requestJson<{ role: WireRoleConfig }>(
       `/api/config/roles/${encodeURIComponent(role)}`,
@@ -1337,6 +1462,9 @@ export class BatonApiClient {
     } catch (error) {
       if (timedOut || (error instanceof Error && error.name === 'AbortError')) {
         throw new ApiError(408, 'Request timed out');
+      }
+      if (error instanceof ApiError && error.status === 409 && isCrossReviewPlanChangedResponse(error.data)) {
+        throw new CrossReviewPlanChangedError(error.data, error.message);
       }
       throw error;
     } finally {

@@ -55,7 +55,7 @@ from .git_ops import (
     revert_disallowed_files,
 )
 from .notifier import AttentionEvent, AttentionNotifier, ChannelResult, should_notify
-from .panel import STAGE_PANEL, build_default_panel_settings, panel_settings_from_plan, run_panel_phase
+from .panel import PANEL_SYNTHESIZED, STAGE_PANEL, build_default_panel_settings, panel_settings_from_plan, run_panel_phase
 from .report import compute_run_limit_state
 from .rfc_checker import extract_verification_commands
 from .schemas import (
@@ -74,6 +74,33 @@ from .workflow_recommend import plan_flow
 
 
 _LOGGER = logging.getLogger(__name__)
+
+# Replace permission switches in the CLI template before inserting the panel's mode.
+_PANEL_CLI_MODES = {
+    "--sandbox": ({"--sandbox", "-s"}, {"--full-auto", "--dangerously-bypass-approvals-and-sandbox"}),
+    "--permission-mode": ({"--permission-mode"}, {"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"}),
+    "--approval-mode": ({"--approval-mode"}, {"--yolo", "-y"}),
+    "--mode": ({"--mode"}, {"--sandbox", "--no-sandbox", "--dangerously-skip-permissions"}),
+}
+
+
+def _panel_read_only_command(command: list[str], flags: list[str]) -> list[str]:
+    value_options, switches = _PANEL_CLI_MODES[flags[0]]
+    filtered = command[:1]
+    args = iter(command[1:])
+    for arg in args:
+        if arg == "--":
+            filtered.extend((arg, *args))
+            break
+        name, equals, _ = arg.partition("=")
+        if name in value_options:
+            if not equals:
+                next(args, None)
+        elif name not in switches:
+            filtered.append(arg)
+    position = 2 if filtered[1:2] == ["exec"] else 1
+    return [*filtered[:position], *flags, *filtered[position:]]
+
 
 # Planner hint for runs the Guided page launched as a small project (medium/large add nothing).
 _SMALL_PROJECT_MAX_TASKS = 4
@@ -650,6 +677,7 @@ class OrchestrationEngine:
         self, run_id: str, cfg: BatonConfig, role_name: str, active_provider: ProviderConfig,
         active_model: str, full_prompt: str, workdir: Path, artifact_key: str, *,
         record_role: bool, task_id: str | None = None, milestone_id: str | None = None,
+        respect_pause: bool = False,
     ) -> CLIResult:
         """Check limits, dispatch under the provider's slot and record the actual attempt."""
         rt_dir = self._runtime_dir(run_id)
@@ -689,6 +717,8 @@ class OrchestrationEngine:
                     if task is not None:
                         self.store.update_task(run_id, task["id"], status=task["status"])
 
+            if respect_pause and self.store.get_run(run_id)["status"] == RunStatus.PAUSED:
+                raise RunLimitPause()
             if run_id in self._limited_runs:
                 state = compute_run_limit_state(self.store.get_events(run_id, limit=-1))
                 if state["reached"] is not None:
@@ -1213,8 +1243,6 @@ class OrchestrationEngine:
         """
         run_dir = self._runtime_dir(run_id)
         master_spec = run_dir / "panel" / "master_spec.md"
-        if master_spec.exists():
-            return master_spec.read_text(encoding="utf-8")
 
         cfg = self.cfg
         # A Studio launch records its panel under guided_launch_selection; CLI panel runs record panel_team_selected.
@@ -1231,10 +1259,16 @@ class OrchestrationEngine:
         settings = panel_settings_from_plan(cfg.panel, recorded_panel) or (
             cfg.panel if cfg.panel.members else build_default_panel_settings(cfg)
         )
+        if master_spec.exists():
+            if not settings.cross_review:
+                return master_spec.read_text(encoding="utf-8")
+            if any(event["kind"] == PANEL_SYNTHESIZED for event in self.store.get_events(run_id, limit=-1)):
+                return master_spec.read_bytes().decode("utf-8")
         self.store.update_run_status(run_id, RunStatus.PLANNING)
         if self.store.get_run(run_id)["status"] == RunStatus.PAUSED:
             return ""
         started = time.monotonic()
+        panel_cfg = cfg if settings.cross_review else None
         result = await run_panel_phase(
             cfg=cfg,
             settings=settings,
@@ -1242,9 +1276,9 @@ class OrchestrationEngine:
             run_id=run_id,
             repo_path=self.repo_path,
             rfc_text=rfc_text,
-            invoke_provider=lambda **kwargs: self._invoke_panel_provider(run_id, **kwargs),
+            invoke_provider=lambda **kwargs: self._invoke_panel_provider(run_id, panel_cfg=panel_cfg, **kwargs),
             run_dir=run_dir,
-            metered_dispatch=run_id in self._limited_runs,
+            metered_dispatch=settings.cross_review or run_id in self._limited_runs,
         )
         self.store.log_event(
             run_id, "stage_completed", actor="panel", message=f"Stage {STAGE_PANEL} completed",
@@ -1262,18 +1296,24 @@ class OrchestrationEngine:
         artifact_key: str,
         fallback: list[FallbackTarget],
         cwd: Path,
+        read_only_flags: list[str] | None = None,
+        panel_cfg: BatonConfig | None = None,
     ) -> CLIResult:
         """panel.InvokeProvider adapter: cooldown waits, concurrency slots and fallback walking."""
-        cfg = self.cfg
+        # Keep the transport in sync with the isolation and prompt selected by the panel phase.
+        cfg = panel_cfg or self.cfg
         targets = [(provider, model)] + [(fb.provider, fb.model) for fb in fallback]
         res: CLIResult | None = None
         for name, target_model in targets:
             if name not in cfg.providers:
                 continue
             active = cfg.providers[name]
+            if read_only_flags:
+                active = replace(active, command=_panel_read_only_command(active.command, read_only_flags))
             res = await self._dispatch_provider(
                 run_id, cfg, artifact_key, active, target_model, prompt, cwd, artifact_key,
-                record_role=run_id in self._limited_runs,
+                record_role=panel_cfg is not None or run_id in self._limited_runs,
+                respect_pause=panel_cfg is not None,
             )
             if res.status == "rate_limited":
                 self.store.trigger_provider_cooldown(

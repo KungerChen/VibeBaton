@@ -2,10 +2,11 @@ import { describe, expect, test } from 'vitest';
 import claudeOnlyPreset from '../../../presets/claude_only_3tier.baton.json';
 import codexOnlyPreset from '../../../presets/codex_only_3tier.baton.json';
 import deepseekBulkPreset from '../../../presets/deepseek_bulk_factory.baton.json';
+import { LAUNCH_MESSAGES } from '../components/inspector/wizard/messages';
 import { EMBEDDED_PRESETS, flagship_4tier } from '../data/presets';
 import { STAGE1_REPLAY_TRACE, STAGE1_REPLAY_TRACE_ZH } from '../data/stage1Replay';
 import { readStoredLocale } from './index';
-import { MESSAGES } from './messages';
+import { MESSAGES, type Messages } from './messages';
 import { EN_TO_ZH_PRESET_TEXT, formatProviderDisplay, formatProviderIdsInText, translateHandle, translatePresetText, translateRole } from './presets';
 
 const CJK_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
@@ -59,6 +60,81 @@ describe('i18n guarantees', () => {
     for (const { path, text } of collectStrings(MESSAGES.zh, 'MESSAGES.zh')) {
       if (QUICK_START_IDENTIFIERS.test(path)) continue;
       expect(text, `Missing Chinese text at ${path}`).toMatch(HAN_PATTERN);
+    }
+  });
+
+  test('the RFC wizard and Guided paste entry share all draft action labels', () => {
+    const actionKeys = [
+      'appendMissingSections',
+      'carryDraftIntoChat',
+      'clipboardUnavailable',
+      'copyFormattingPrompt',
+      'copyTemplate',
+      'fillTemplate',
+      'formatWithModel',
+      'templateAlreadyComplete',
+      'viewTemplate',
+    ];
+    for (const locale of ['en', 'zh'] as const) {
+      const actions = MESSAGES[locale].guided.pasteRfc.draftActions;
+      expect(Object.keys(actions).sort()).toEqual(actionKeys);
+      expect(LAUNCH_MESSAGES[locale]).toMatchObject(actions);
+    }
+  });
+
+  test('both RFC entry points share formatting copy and interpolate elapsed seconds', () => {
+    const keys = [
+      'adopt', 'confirmRestoreBody', 'confirmRestoreTitle', 'downloadMd', 'elapsedSeconds',
+      'failed', 'noReadyModel', 'restoreOriginal', 'start',
+    ];
+    for (const locale of ['en', 'zh'] as const) {
+      const copy = MESSAGES[locale].guided.pasteRfc.format;
+      expect(Object.keys(copy).sort()).toEqual(keys);
+      expect(LAUNCH_MESSAGES[locale].format).toBe(copy);
+      expect(copy.elapsedSeconds(17)).toContain('17');
+    }
+  });
+
+  test('cross-review confirmation and drawer copy use symmetric keys and interpolate call counts', () => {
+    const keys = [
+      'cancel', 'challenge', 'codeContentUnverified', 'confirmEnable', 'costNote', 'endorse',
+      'ineligibleReasons', 'limitsInEffect', 'notReviewed', 'planChanged', 'plannedCallsChange',
+      'seats', 'switchLabel', 'synthesizer', 'synthesizerVerdict', 'title',
+    ];
+    for (const locale of ['en', 'zh'] as const) {
+      const copy = MESSAGES[locale].guided.crossReview;
+      expect(Object.keys(copy).sort()).toEqual(keys);
+      expect(Object.keys(copy.ineligibleReasons).sort()).toEqual(['ineligible', 'single_model', 'too_many_models']);
+      expect(copy.plannedCallsChange(4, 6)).toContain('4 -> 6');
+      expect(copy.plannedCallsChange(4, 7)).toContain('4 -> 7');
+    }
+    const en = MESSAGES.en.guided.crossReview;
+    expect(en.title).toBe('Enable cross-review');
+    expect(MESSAGES.zh.guided.crossReview.title).toBe('开启交叉复核');
+    for (const { path, text } of collectStrings(en)) {
+      for (const sentence of text.split(/(?<=[.!?]) /)) {
+        expect(sentence, `Expected sentence case at ${path}`).toMatch(/^[A-Z][^A-Z]*$/);
+      }
+    }
+  });
+
+  test('every Phase 9 message exists in both locales and English starts with an uppercase ASCII letter', () => {
+    function phase9Copy({ guided }: Messages) {
+      const { draftActions, format, reviewDraftLaunch } = guided.pasteRfc;
+      return collectStrings({ pasteRfc: { draftActions, format, reviewDraftLaunch }, crossReview: guided.crossReview }, 'guided');
+    }
+
+    const en = phase9Copy(MESSAGES.en);
+    const zh = phase9Copy(MESSAGES.zh);
+    const enPaths = en.map(({ path }) => path).sort();
+    expect(enPaths).toContain('guided.pasteRfc.reviewDraftLaunch');
+    expect(zh.map(({ path }) => path).sort()).toEqual(enPaths);
+
+    for (const { path, text } of en) {
+      expect(text, `English copy at ${path}`).toMatch(/^[A-Z][\x20-\x7E]*$/);
+    }
+    for (const { path, text } of zh) {
+      expect(text, `Chinese copy at ${path}`).toMatch(HAN_PATTERN);
     }
   });
 
