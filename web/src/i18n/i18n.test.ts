@@ -301,7 +301,7 @@ describe('i18n guarantees', () => {
   test('M3 copy covers each planned Guided area and every server recommendation reason', () => {
     const groups = [
       'stepper', 'cliSummary', 'installConfirm', 'signin', 'l0Model', 'brainstorm', 'launch',
-      'lineup', 'recommendation', 'workflowSwitch', 'humanGate', 'failed', 'signOff', 'revision',
+      'lineup', 'recommendation', 'workflowSwitch', 'humanGate', 'failed', 'diagnosis', 'signOff', 'revision',
       'rollback', 'drift', 'session', 'errors', 'readiness',
     ];
     // workflow_recommend no longer emits previous_lineup_preserved or preset_unavailable.

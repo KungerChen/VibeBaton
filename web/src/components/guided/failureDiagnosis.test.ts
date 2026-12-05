@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { DiagnosisFacts, DiagnosisRecommendedAction, RunDiagnosisEntry } from '../../api/diagnosis';
+import { MESSAGES } from '../../i18n/messages';
 import {
   currentDiagnosis, failedTaskSummary, primaryFailureAction, retryRequestFor, type FailureActionPlan,
 } from './failureDiagnosis';
@@ -131,6 +132,32 @@ describe('retryRequestFor', () => {
     expect(retryRequestFor('retry_with_note', entry, 'Use the mirror.', 'k4')).toEqual({
       diagnosis_id: 'd1', idempotency_key: 'k4', note: 'Use the mirror.', note_source: 'human',
     });
+  });
+});
+
+describe('diagnosis copy', () => {
+  function strings(value: unknown, path: string, out: [string, string][] = []): [string, string][] {
+    if (typeof value === 'string') out.push([path, value]);
+    else if (typeof value === 'function') out.push([`${path}()`, String(value(1, 'abc123'))], [`${path}(2)`, String(value(2, 'abc123'))]);
+    else if (value && typeof value === 'object') for (const [key, entry] of Object.entries(value)) strings(entry, `${path}.${key}`, out);
+    return out;
+  }
+
+  test('both locales have the same keys; English is ASCII in sentence case and Chinese has Han text', () => {
+    const en = strings(MESSAGES.en.guided.m3.diagnosis, 'diagnosis');
+    const zh = strings(MESSAGES.zh.guided.m3.diagnosis, 'diagnosis');
+    expect(zh.map(([path]) => path)).toEqual(en.map(([path]) => path));
+    for (const [path, text] of en) {
+      expect(text, path).toMatch(/^[A-Z][\x20-\x7E]*$/);
+      for (const sentence of text.split(/(?<=[.!?]) /)) expect(sentence, path).toMatch(/^[A-Z][^A-Z]*$/);
+    }
+    for (const [path, text] of zh) expect(text, path).toMatch(/\p{Script=Han}/u);
+  });
+
+  test('the failed copy keeps its keys', () => {
+    expect(Object.keys(MESSAGES.en.guided.m3.failed).sort()).toEqual([
+      'decisionTitle', 'description', 'details', 'later', 'noDetails', 'replan', 'replanHint', 'retry', 'retryHint', 'stopping', 'title',
+    ]);
   });
 });
 
