@@ -2625,3 +2625,18 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 证据：`D:\Projects\VibeBaton-evidence\phase11\banner-fix\`（含 `round2`、`round3`、`round4`）。
 - **未验证**：“带说明重试”的确认步骤只在失败详情很短、抽屉无需滚动的仓库上测过，没有真正用到滚动逻辑。
 - **提交**：`03f7c54`、`6d7655b`、`b922b52`、`79f7233`。分支 `feat/p11-failure-diagnosis` 未合并、未推送。
+
+<a id="20261205-001004-p11-accepted-and-pushed"></a>
+### [20261205-001004-p11-accepted-and-pushed] 用户验收 Phase 11；同步中英文 README 与草稿状态；推送分支
+
+- **目的**：用户于 2026-12-05 确认 Phase 11（运行失败后的模型诊断与受控处置）验收通过，并要求直接推送。
+- **修改**：
+  - `README.md`、`README.zh-CN.md`：在三阶段工作台一节的“施工”之后各加一条“失败诊断”，写明只读诊断、按诊断给出唯一主按钮、三种需确认的重试、两个项目级开关、新增接口，以及目前只用替身命令行测过。
+  - `docs/RFC_STUDIO_WORKBENCH_P11_DRAFT.md`：状态行改为已按本稿实现并经用户验收，保留起草时的状态说明。
+  - 未改代码，未改 `.baton/00_RFC.md` 与 `AGENTS.md`。
+- **决策**：
+  - 推送的是分支 `feat/p11-failure-diagnosis`，没有合入 `main` 或 `dev`。原因：主工作树上 Phase 10 自举运行 `run-20261204-181955-26e68a` 正在运行，且有另一个会话未提交的改动（含 `src/vibebaton/web_server.py`），在那里合并会打断它们。
+  - 分支取自 `73dfaab`，此后 `main` 多了 4 个提交。试合并（`git merge-tree`，不改动任何东西）显示只有 `LOG.md` 与 `LOG-INDEX.md` 冲突，都是两边在末尾追加，代码可自动合并。是否合入、何时合入由用户决定。
+  - 现行 RFC 仍是 Phase 10；Phase 11 没有写入 `.baton/00_RFC.md`。
+- **验证**：`python -m unittest tests.test_desktop_app`（读取两份 README 的测试）通过；本轮只改文档，未重跑全量。推送结果见本条所在提交之后的远端分支。
+- **提交**：见本条所在提交。
