@@ -2561,3 +2561,23 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 子代理报告：前端全量 123 个文件、1648 条用例通过，类型检查与生产构建通过；新增 Python 测试 7 条通过。当时 Python 全量有 2 个模块因 M2 未提交的改动失败，M2 提交后其全量为 111 个模块、1638 条、0 失败。主会话尚未独立复跑，留到最后核查。
   - 未验证：真机键盘与 375px 走查（验收第 18 条）。
 - **提交**：`8d6e713`、`f8403ee`、`6b4774f`、`5e9a120`。未合并，未推送。
+
+<a id="20261204-232631-p11-walkthrough-and-alignment"></a>
+### [20261204-232631-p11-walkthrough-and-alignment] Phase 11 前后端契约对齐与真机走查（验收第 18 条为主，兼顾 7(c)、12–15）
+
+- **目的**：按后端 M2 的实际形状校正前端契约，再用零费用替身在无头 Chrome 里走通场景 A–E，修复走查中发现的 Phase 11 缺陷。
+- **修改**：
+  - 契约对齐（`ee66c67`）：`web/src/api/diagnosis.ts` 补 `replayed`、事实包 `gate_timeout_sec` 及 `failure_facts` 的其余字段、`selected_id`、`run_id`、`timed_out_targets`、错误码 `UNKNOWN_DIAGNOSIS`/`RUN_BUSY`；`failureDiagnosis.ts` 的 `retryRequestFor` 在缺任务、缺路径、超时非正整数或说明为空时返回 `null`（确认按钮随之禁用），超时建议须为整数且大于事实包里当前生效的超时；`FailureDiagnosisSummary.tsx` 对无 code 的 400 加本地化前缀、`DIAGNOSIS_STALE` 时重新读取诊断，确认步骤显示“从 X 秒延长到 N 秒”；`messages.ts` 中英各补 3 项；`liveEvents.ts` 补 `retry_rejected`、`already_applied`；`tests/test_failure_diagnosis_web.py` 新增一条钉住 `GET .../diagnosis` 键集合的用例。
+  - 缺陷修复（`9ab8690`）：`GuidedWorkbench.tsx` 失败面板的 `key` 由 `updated_at` 改为 `finished_at ?? updated_at`，补一条 Vitest。
+- **决策**：
+  - 走查发现：每条事件都会刷新 `runs.updated_at`，而失败面板以它为 `key`；Phase 11 之后失败运行还会持续写诊断与追问事件，于是每轮追问或重诊完成都会重挂面板，宽弹窗当场关闭、回复看不到、打开的确认步骤丢失。改用 `finished_at`：同一次失败不变，重试后再次失败时变化，“稍后处理”也不再被诊断事件重新打开。这一行不在 RFC 的触碰清单里（清单只列了 `:1623-1635`），属于最小必要偏离，`primaryTarget` 仲裁未动。
+  - 后端 M2 的 `/retry`、诊断与对话接口与 RFC 一致，未改后端代码；`report.py`、`case_export.py`、`liveEvents.ts` 读取的 payload 键与 `retry_failed_run` 实际写入一致（自动处置另有 `setting`，`actor` 列为 `engine`）。
+  - 未修、只记录：失败横幅把完整门禁输出放进 `failureDetail`，1280×860 下抽屉只剩约 110px 可见高度（既有行为）；从运行历史查看无会话运行时抽屉没有主按钮（`back_to_current` 仲裁，RFC 规定不新增目标）；`POST /api/runs/start` 即使没有 `launch_request_id` 也会把运行记入引导会话（既有行为），所以场景 B 改用 CLI 发起；晨报“重点事件”里自动扩大白名单的条目只有原始英文消息、没有“引擎按项目设置执行”署名（计数格有，补全需改晨报接口形状）。
+  - 走查工具改造版在 `D:/Projects/VibeBaton-evidence/phase11/harness/`：替身 CLI 增加诊断与追问回复（含标题、列表、表格、代码块）和 26e68a 式计划与执行；agy 改为原生 `agy.exe` 启动器（真实 agy 是 .exe，其只读启动参数里的 JSON 会被 `cli_runner` 拒绝传给 .cmd）；agy 的 stream-JSON 模式不再写输出文件（与真实 CLI 一致）。
+- **验证**：
+  - 场景 A（引导会话、26e68a 式确定性失败）在 en/zh × 深/浅 4 种组合全部通过：抽屉唯一主按钮为“把 1 个文件加入白名单后重试”，宽弹窗事实表与 Markdown 报告（标题、列表、表格、代码块、行内代码均为元素），键盘追问 2 轮、方向键换模型重诊、Esc 关闭后焦点回到触发按钮，确认后写 `task_scope_extended`（actor human）与带 `diagnosis_id` 的 `failure_retried`，任务重跑门禁 exit 0，停在 READY_FOR_FINAL_GATE，计划文件哈希不变；375×812 下摘要、弹窗（占满 375px）、确认步骤均无横向溢出。
+  - 场景 B（CLI 发起、无会话）：摘要、弹窗、3 轮对话可用，扩大白名单后重试可用并通过，无“停止并重新规划”。场景 C：重启演示后端并刷新后对话按原顺序恢复；普通重试再次失败后旧诊断只读、无输入框，追问接口回 409 `DIAGNOSIS_STALE`；扩大白名单重试后所有诊断 superseded。场景 D：点“仍要开启”前 0 次 PUT、`baton.toml` 哈希不变，Esc 与“取消”后仍为关，确认后写入，关闭无需确认，375px 无溢出。场景 E：`auto_apply` 打开后无人工操作即扩大白名单并重试到 READY_FOR_FINAL_GATE，事件 actor 为 engine、带 `setting`，提示词为引擎署名措辞、无批准措辞，晨报计数与时间线显示“引擎按项目设置执行”。断言与截图在 `D:/Projects/VibeBaton-evidence/phase11/A`、`BC`、`D`、`E`。
+  - 后端加载的是本工作树源码：启动日志 `vibebaton loaded from D:\Projects\VibeBaton-p11\src\vibebaton`，`GET /api/config/diagnosis` 可用；15 个演示仓库的 5 条 provider 命令全部指向替身，替身日志 259 次调用，21 次诊断都在 `.baton/worktrees/` 检出里并带只读参数，22 次追问都在临时目录。
+  - `python scripts/run_tests_parallel.py`：111 个模块、1639 项、skipped 10、0 个失败模块；`npm --prefix web test`：123 个文件、1666 项通过；`typecheck` 与 `build -- --configLoader runner` 通过。
+  - 未验证：真实模型；场景 B/C 只做了 en/浅色一种组合加一次窄屏；场景 C 的“重试后旧诊断只读”界面态是在关闭自动诊断后的再次失败上观察的；场景 C 首轮脚本有两条断言误按“抽屉有主按钮”编写（无会话查看时本就没有），`BC-c-assertions.json` 里留着这两条 FAIL，所记数据显示行为正确，改正脚本后的后半段 `BC-c2` 全部通过。
+- **提交**：`ee66c67`、`9ab8690` 与本条所在提交，仅在分支 `feat/p11-failure-diagnosis`，未合并，未推送。
