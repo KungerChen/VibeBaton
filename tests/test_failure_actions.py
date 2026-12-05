@@ -10,15 +10,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import sys
 import unittest
+from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
-from tests.test_failure_diagnosis import FailedRun, FakeDiagnostician
+from tests.lineage_fixtures import LineageFixture
+from tests.test_failure_diagnosis import LINEUP, FailedRun, FakeDiagnostician, ready_probe, verdict
 from tests.test_failure_diagnosis_web import _RunServerCase
 from vibebaton import diagnosis
+from vibebaton.cli_runner import CLIResult
 from vibebaton.diagnosis import DiagnosisError
-from vibebaton.schemas import RunStatus
+from vibebaton.gates import GateCommandResult, GateSuiteResult
+from vibebaton.git_ops import _run_git
+from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec
 
 SCOPE = {"task_id": "T1", "add_paths": ["tests/test_api.py"]}
 
@@ -234,6 +242,296 @@ class RetryEndpointTests(_RunServerCase):
         self.assertEqual(response, {"run_id": self.run.run_id, "status": "RUNNING", "retried_tasks": ["T1"],
                                     "daemon_pid": 4242})
         self.assertEqual(self.run.payloads("failure_retried"), [{"task_ids": ["T1"]}])
+
+
+
+# ----------------------------------------------------------------------
+# The 26e68a fixture, run by the real engine with a real gate
+# ----------------------------------------------------------------------
+
+VERIFY_PINNED = f'"{sys.executable}" -m unittest tests.test_api tests.test_policies'
+OLD_KEYS = "['config_path', 'roles']"
+NEW_KEYS = "['config_path', 'roles', 'policies']"
+PINNED_TEST = (
+    "import unittest\n\nfrom api import KEYS\n\n\nclass ApiTests(unittest.TestCase):\n"
+    "    def test_keys(self):\n        self.assertEqual(KEYS, {keys})\n"
+)
+POLICIES_TEST = (
+    "import unittest\n\nfrom api import KEYS\n\n\nclass PolicyTests(unittest.TestCase):\n"
+    "    def test_policies(self):\n        self.assertIn('policies', KEYS)\n"
+)
+SCOPE_NOTE = "Update the pinned key set in tests/test_api.py to include policies."
+FORBIDDEN = ("APPROVED", "human project owner explicitly approved", "Authoritative Human Project Owner Decision")
+
+
+def pinned_plan(verify_cmd: str = VERIFY_PINNED) -> PlanDAG:
+    task = TaskSpec(
+        "T1", "Add the policies key", assignee_role="critical_executor", reviewer_role=None,
+        escalate_role="critical_executor", verify_cmd=verify_cmd, max_self_heal=0,
+        allowed_paths=["src/api.py", "tests/test_policies.py"],
+    )
+    return PlanDAG("v1", "S", [MilestoneSpec("M1", "API", tasks=[task])])
+
+
+class PinnedKeysCli:
+    """Replaces engine.run_provider_cli for every role of the 26e68a story.
+
+    The worker adds the key; it updates the pinned test only when its prompt's whitelist lists
+    that file (and ``stubborn`` keeps it from ever doing so). The diagnostician returns ``reply``.
+    """
+
+    def __init__(self, reply: str = "") -> None:
+        self.reply = reply or verdict(action={
+            "kind": "retry_with_scope", "task_id": "T1", "add_paths": ["tests/test_api.py"], "note": SCOPE_NOTE,
+        })
+        self.stubborn = False
+        self.prompts: list[str] = []
+        self.roles: list[str] = []
+
+    async def __call__(self, provider: Any, **kwargs: Any) -> CLIResult:
+        role = kwargs["extra_env"]["VIBEBATON_ROLE"]
+        self.roles.append(role)
+        workdir = Path(kwargs["workdir"])
+        text = "done"
+        if role == diagnosis.ROLE:
+            text = self.reply
+        elif role == "milestone_reviewer":
+            text = json.dumps({"verdict": "PASS", "summary": "OK"})
+        elif role == "critical_executor":
+            prompt = kwargs["prompt"]
+            self.prompts.append(prompt)
+            (workdir / "src" / "api.py").write_text(f"KEYS = {NEW_KEYS}\n", encoding="utf-8")
+            if "- `tests/test_api.py`" in prompt and not self.stubborn:
+                (workdir / "tests" / "test_api.py").write_text(PINNED_TEST.format(keys=NEW_KEYS), encoding="utf-8")
+        return CLIResult("ok", 0, text, "", 0.1, list(provider.command))
+
+
+class PinnedKeysCase(unittest.TestCase):
+    """A repository whose pinned test is outside the task's allowed_paths, run through the CLI."""
+
+    def setUp(self) -> None:
+        fixture = self.enterContext(LineageFixture())
+        fixture.add_commit(".gitignore", ".baton/\n__pycache__/\n", "Ignore runtime files")
+        fixture.add_commit("src/api.py", f"KEYS = {OLD_KEYS}\n", "API")
+        fixture.add_commit("tests/__init__.py", "", "Tests package")
+        fixture.add_commit("tests/test_api.py", PINNED_TEST.format(keys=OLD_KEYS), "Pin the keys")
+        fixture.add_commit("tests/test_policies.py", POLICIES_TEST, "Require policies")
+        self.repo = fixture.repo.resolve()
+        baton = self.repo / ".baton"
+        baton.mkdir()
+        (baton / "00_RFC.md").write_text("# Add the policies key\n", encoding="utf-8")
+        self.plan_path = baton / "plan.json"
+        self.write_plan(pinned_plan())
+        self.config_path = baton / "config.json"
+        self.write_config()
+        self.cli = PinnedKeysCli()
+        self.enterContext(patch("vibebaton.engine.run_provider_cli", new=self.cli))
+        self.enterContext(patch("vibebaton.credentials.probe_role_or_provider", new=ready_probe))
+        self.enterContext(patch("vibebaton.engine.pricing.trigger_background_pricing_sync"))
+
+    def write_plan(self, plan: PlanDAG) -> None:
+        self.plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
+
+    def write_config(self, **diagnosis_table: bool) -> None:
+        config = {**LINEUP, "notifications": {"enabled": False}, "pricing": {"auto_sync": False}}
+        if diagnosis_table:
+            config["diagnosis"] = diagnosis_table
+        self.config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    @property
+    def store(self) -> Any:
+        from vibebaton.db import StateStore
+
+        return StateStore(self.repo / ".baton" / "state.sqlite")
+
+    def engine(self) -> Any:
+        from vibebaton.config import HotReloadConfig
+        from vibebaton.engine import OrchestrationEngine
+
+        return OrchestrationEngine(self.repo, HotReloadConfig(self.config_path), self.store)
+
+    def cli_run(self) -> tuple[int, str]:
+        from vibebaton import cli
+
+        code = cli.main([
+            "run", "--repo", str(self.repo), "--config", str(self.config_path), "--rfc", ".baton/00_RFC.md",
+            "--plan", ".baton/plan.json", "--override", "critical_executor=codex_sub:gpt-6.2-sol@max",
+        ])
+        return code, self.store.get_latest_run()["id"]
+
+    def events(self, run_id: str, kind: str) -> list[dict[str, Any]]:
+        return [e for e in self.store.get_events(run_id, limit=-1) if e["kind"] == kind]
+
+    def payloads(self, run_id: str, kind: str) -> list[dict[str, Any]]:
+        return [json.loads(e["payload_json"] or "{}") for e in self.events(run_id, kind)]
+
+    def after_retry(self, run_id: str, kind: str) -> list[dict[str, Any]]:
+        retried = max(e["id"] for e in self.events(run_id, "failure_retried"))
+        return [e for e in self.events(run_id, kind) if e["id"] > retried]
+
+    def plan_bytes(self, run_id: str) -> bytes:
+        return Path(self.store.get_run(run_id)["plan_path"]).read_bytes()
+
+
+class PinnedKeysScopeRetryTests(PinnedKeysCase):
+    def test_26e68a_fails_is_diagnosed_and_passes_after_a_confirmed_scope_extension(self) -> None:
+        """Acceptance 7 (a)-(f) and 10 (diagnosis wording)."""
+        code, run_id = self.cli_run()
+
+        # (a) The pinned test fails the gate outside allowed_paths until the run FAILS.
+        self.assertEqual((code, self.store.get_run(run_id)["status"]), (1, "FAILED"))
+        caught = self.payloads(run_id, "mechanical_gate_caught")
+        self.assertEqual(caught[-1]["out_of_scope_tests"], ["tests/test_api.py"])
+        plan_before = self.plan_bytes(run_id)
+        # (b) The automatic diagnosis is deterministic and proposes a validated scope extension.
+        [completed] = self.payloads(run_id, "failure_diagnosis_completed")
+        self.assertEqual(completed["category"], "deterministic")
+        self.assertEqual(completed["recommended_action"], {
+            "kind": "retry_with_scope", "task_id": "T1", "add_paths": ["tests/test_api.py"],
+            "gate_timeout_sec": None, "note": SCOPE_NOTE,
+        })
+        self.assertEqual(self.events(run_id, "failure_auto_apply_skipped"), [])  # auto_apply is off
+
+        # (d) The owner confirms: the same request the Studio sends.
+        action = completed["recommended_action"]
+        retried = self.store.retry_failed_run(
+            run_id, diagnosis_id=completed["diagnosis_id"], idempotency_key="confirm-1", note=action["note"],
+            note_source="diagnosis", scope_extension={"task_id": "T1", "add_paths": action["add_paths"]},
+        )
+        [scope_event] = self.events(run_id, "task_scope_extended")
+        self.assertEqual(scope_event["actor"], "human")
+        self.assertEqual(json.loads(scope_event["payload_json"])["effective_allowed_paths"],
+                         ["src/api.py", "tests/test_policies.py", "tests/test_api.py"])
+        [retry_payload] = self.payloads(run_id, "failure_retried")
+        self.assertEqual(retry_payload["diagnosis_id"], completed["diagnosis_id"])
+
+        status = asyncio.run(self.engine().resume_run(run_id))
+
+        # (e) The extended whitelist lets the worker update the pinned test; a fresh gate passes.
+        self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE)
+        self.assertEqual(self.store.get_task(run_id, "T1")["status"], "PASSED")
+        self.assertEqual(self.after_retry(run_id, "whitelist_violation"), [])
+        receipts = [json.loads(e["payload_json"]) for e in self.after_retry(run_id, "gate_receipt")
+                    if json.loads(e["payload_json"])["scope"] == "task"]
+        self.assertEqual([(r["command"], r["exit_code"]) for r in receipts], [(VERIFY_PINNED, 0)])
+        milestone_branch = self.store.get_milestones(run_id)[0]["branch_name"]
+        shown = _run_git(self.repo, ["show", f"{milestone_branch}:tests/test_api.py"]).stdout
+        self.assertIn(NEW_KEYS, shown)
+        self.assertEqual(self.plan_bytes(run_id), plan_before)
+
+        # Acceptance 10: the retry prompt carries the note, attributed to the forwarded diagnosis.
+        first, retry_prompt = self.cli.prompts[0], self.cli.prompts[-1]
+        self.assertNotIn("## Retry Note", first)
+        self.assertNotIn("- `tests/test_api.py`", first)
+        self.assertIn("- `tests/test_api.py`", retry_prompt)
+        self.assertIn(
+            "## Retry Note\nA failure diagnosis by agy_sub:gemini-4-carbon@medium, forwarded by the project owner "
+            f"when retrying.\n\n{SCOPE_NOTE}\n\nA retry added `tests/test_api.py` to this task's allowed_paths. "
+            f"{diagnosis.SCOPE_RULE}",
+            retry_prompt,
+        )
+        for prompt in self.cli.prompts:
+            for phrase in FORBIDDEN:
+                self.assertNotIn(phrase, prompt)
+
+        # (f) Replaying the confirmation changes nothing.
+        kinds = [e["kind"] for e in self.store.get_events(run_id, limit=-1)]
+        replay = self.store.retry_failed_run(run_id, diagnosis_id=completed["diagnosis_id"], idempotency_key="confirm-1",
+                                             scope_extension={"task_id": "T1", "add_paths": action["add_paths"]})
+        self.assertTrue(replay.replayed)
+        self.assertEqual(replay.applied, retried.applied)
+        self.assertEqual([e["kind"] for e in self.store.get_events(run_id, limit=-1)], kinds)
+
+
+class GateTimeoutRetryTests(PinnedKeysCase):
+    def test_a_confirmed_timeout_reaches_the_gate(self) -> None:
+        """Acceptance 9 (M2 part): after a 124 gate, the confirmed timeout is what run_gate_suite gets."""
+        self.write_plan(pinned_plan(verify_cmd="slow-suite"))
+        self.cli.reply = verdict("transient", {"kind": "retry_with_gate_timeout", "task_id": "T1",
+                                               "gate_timeout_sec": 3600, "note": ""})
+        timeouts: list[int] = []
+
+        async def gate(commands: list[str], workdir: Path, timeout_sec: int = 1800) -> GateSuiteResult:
+            timeouts.append(timeout_sec)
+            exit_code = 124 if len(timeouts) == 1 else 0
+            result = GateCommandResult(commands[0], exit_code == 0, exit_code, "", "", 1.0)
+            return GateSuiteResult(exit_code == 0, [result])
+
+        with patch("vibebaton.engine.run_gate_suite", new=gate):
+            code, run_id = self.cli_run()
+            self.assertEqual((code, timeouts), (1, [1800]))
+            [completed] = self.payloads(run_id, "failure_diagnosis_completed")
+            self.assertEqual(completed["recommended_action"]["gate_timeout_sec"], 3600)
+            retried = self.store.retry_failed_run(run_id, diagnosis_id=completed["diagnosis_id"], gate_timeout_sec=3600)
+            status = asyncio.run(self.engine().resume_run(run_id))
+
+        self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE)
+        self.assertEqual(timeouts, [1800, 3600])
+        [event] = self.events(run_id, "gate_timeout_extended")
+        self.assertEqual(retried.applied["gate_timeout_event_id"], event["id"])
+        self.assertNotIn("## Retry Note", self.cli.prompts[-1])  # no note, no scope change
+
+
+class RetryNoteWordingTests(unittest.TestCase):
+    """Acceptance 10: each source has its own wording, and none sounds like an approval."""
+
+    def prompt(self, run: FailedRun) -> str:
+        from vibebaton.engine import OrchestrationEngine
+
+        spec = TaskSpec("T1", "Add the policies key", allowed_paths=["src/api.py"])
+        overlay = diagnosis.task_overlay(run.store.get_events(run.run_id, limit=-1), "T1", spec.allowed_paths)
+        return OrchestrationEngine._build_task_prompt(object.__new__(OrchestrationEngine), spec, run.repo, "",
+                                                      overlay=overlay)
+
+    def test_the_owners_note(self) -> None:
+        run = FailedRun(self)
+        run.store.retry_failed_run(run.run_id, note="Keep the old key order.")
+
+        prompt = self.prompt(run)
+
+        self.assertIn("## Retry Note\nThe project owner added this note when retrying after a failure.\n\n"
+                      "Keep the old key order.", prompt)
+        self.assertNotIn("allowed_paths. Update", prompt)
+        for phrase in FORBIDDEN:
+            self.assertNotIn(phrase, prompt)
+
+    def test_a_forwarded_diagnosis_note(self) -> None:
+        run = FailedRun(self)
+        run.diagnose(FakeDiagnostician())
+        run.store.retry_failed_run(run.run_id, note="Pin the new key.", note_source="diagnosis",
+                                   diagnosis_id="diagnosis_1")
+
+        self.assertIn("## Retry Note\nA failure diagnosis by agy_sub:gemini-4-carbon@medium, forwarded by the "
+                      "project owner when retrying.\n\nPin the new key.", self.prompt(run))
+
+    def test_the_engines_auto_apply_note(self) -> None:
+        run = FailedRun(self)
+        run.diagnose(FakeDiagnostician())
+        run.store.retry_failed_run(run.run_id, note="Pin the new key.", note_source="diagnosis",
+                                   diagnosis_id="diagnosis_1", actor="engine", source="auto_apply",
+                                   setting=diagnosis.AUTO_APPLY_SETTING)
+
+        prompt = self.prompt(run)
+
+        self.assertIn("## Retry Note\nA failure diagnosis by agy_sub:gemini-4-carbon@medium, forwarded by the "
+                      "engine under the project setting `diagnosis.auto_apply`.\n\nPin the new key.", prompt)
+        for phrase in (*FORBIDDEN, "human project owner", "approved"):
+            self.assertNotIn(phrase, prompt)
+
+    def test_no_note_and_no_scope_change_means_no_section(self) -> None:
+        run = FailedRun(self)
+        run.store.retry_failed_run(run.run_id)
+
+        self.assertNotIn("## Retry Note", self.prompt(run))
+
+    def test_a_later_plain_retry_drops_the_note(self) -> None:
+        run = FailedRun(self)
+        run.store.retry_failed_run(run.run_id, note="Only once.")
+        run.store.update_run_status(run.run_id, RunStatus.FAILED)
+        run.store.update_task(run.run_id, "T1", status="FAILED")
+        run.store.retry_failed_run(run.run_id)
+
+        self.assertNotIn("## Retry Note", self.prompt(run))
 
 
 if __name__ == "__main__":

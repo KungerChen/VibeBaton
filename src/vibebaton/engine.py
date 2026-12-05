@@ -885,7 +885,12 @@ class OrchestrationEngine:
         *, task_id: str | None = None, milestone_id: str | None = None,
     ) -> GateSuiteResult:
         """Run a gate suite and record one receipt per command it executed."""
-        suite = await run_gate_suite(commands, workdir=workdir)
+        events = self.store.get_events(run_id, limit=-1)
+        if any(event["kind"] == diagnosis.GATE_TIMEOUT_EXTENDED for event in events):
+            timeout_sec = diagnosis.effective_gate_timeout(events)
+            suite = await run_gate_suite(commands, workdir=workdir, timeout_sec=timeout_sec)
+        else:  # the gate default, called exactly as before Phase 11
+            suite = await run_gate_suite(commands, workdir=workdir)
         record_gate_receipts(self.store, run_id, scope, target_id, suite.results,
                              task_id=task_id, milestone_id=milestone_id)
         return suite
@@ -1663,6 +1668,9 @@ class OrchestrationEngine:
 
         previous = self.store.get_task(run_id, spec.id) or {}
         human_approval = self._latest_human_approval(run_id, task_id=spec.id)
+        # Retries layer scope extensions and a note over the immutable plan entry.
+        overlay = diagnosis.task_overlay(self.store.get_events(run_id, limit=-1), spec.id, spec.allowed_paths)
+        allowed_paths = overlay.allowed_paths
         escalated = bool(previous.get("escalated"))
         current_role = previous["current_role"] if escalated else spec.assignee_role
         self_heal_count = int(previous.get("self_heal_count") or 0)
@@ -1710,7 +1718,9 @@ class OrchestrationEngine:
             attempt = int(previous.get("attempts") or 0)
             while True:
                 attempt += 1
-                task_prompt = self._build_task_prompt(spec, worktree_dir, feedback_context, human_approval=human_approval)
+                task_prompt = self._build_task_prompt(
+                    spec, worktree_dir, feedback_context, human_approval=human_approval, overlay=overlay,
+                )
                 cfg = self.cfg
                 provider, model, reason, pin_honored = self._resolve_task_worker_model(
                     planned_task, cfg, catalog, current_role, overrides, step_up_target,
@@ -1777,12 +1787,12 @@ class OrchestrationEngine:
                     return False
 
                 # 1. Path Whitelist Physical Guard
-                wl = check_path_whitelist(worktree_dir, spec.allowed_paths, base_ref=milestone_branch)
+                wl = check_path_whitelist(worktree_dir, allowed_paths, base_ref=milestone_branch)
                 if not wl.ok:
                     revert_disallowed_files(worktree_dir, wl.violations, base_ref=milestone_branch)
                     msg = (
                         f"Path whitelist violation! Modified forbidden file(s): {wl.violations}. "
-                        f"Allowed patterns: {spec.allowed_paths}. Forbidden files were reverted."
+                        f"Allowed patterns: {allowed_paths}. Forbidden files were reverted."
                     )
                     self.store.log_event(run_id, "whitelist_violation", task_id=spec.id, message=msg)
                     if self_heal_count < max_self_heal:
@@ -1827,7 +1837,7 @@ class OrchestrationEngine:
                     if not gate_res.passed:
                         gate_text = gate_res.summary_text()
                         gate_payload: dict[str, Any] = {"command": spec.verify_cmd}
-                        out_of_scope = out_of_scope_failing_tests(gate_res, worktree_dir, spec.allowed_paths)
+                        out_of_scope = out_of_scope_failing_tests(gate_res, worktree_dir, allowed_paths)
                         scope_diagnosis = ""
                         if out_of_scope:
                             gate_payload["out_of_scope_tests"] = out_of_scope
@@ -1889,7 +1899,7 @@ class OrchestrationEngine:
 
                 # Commit worktree changes before AI review / merge
                 commit_worktree_changes(worktree_dir, f"baton({spec.id}): {spec.title}",
-                                        base_ref=milestone_branch, allowed_paths=spec.allowed_paths)
+                                        base_ref=milestone_branch, allowed_paths=allowed_paths)
 
                 # 3. Micro-Review (e.g. Codex Astra reviewing DSH output)
                 if spec.reviewer_role and not escalated:
@@ -1907,7 +1917,7 @@ class OrchestrationEngine:
                         overrides=overrides,
                         task_id=spec.id,
                         milestone_id=milestone_id,
-                        allowed_paths=spec.allowed_paths,
+                        allowed_paths=allowed_paths,
                         human_approval=human_approval,
                     )
                     self.store.update_task(run_id, spec.id, last_review_json=verdict.to_dict())
@@ -2365,6 +2375,7 @@ class OrchestrationEngine:
         feedback: str,
         *,
         human_approval: dict[str, str] | None = None,
+        overlay: diagnosis.TaskOverlay | None = None,
     ) -> str:
         parts = [
             f"# Task {spec.id}: {spec.title}",
@@ -2372,10 +2383,11 @@ class OrchestrationEngine:
         ]
         if spec.description:
             parts.append(f"## Description\n{spec.description}")
-        if spec.allowed_paths:
+        allowed_paths = overlay.allowed_paths if overlay is not None else spec.allowed_paths
+        if allowed_paths:
             parts.append(
                 "## Allowed File Paths (STRICT WHITELIST)\n"
-                + "\n".join(f"- `{p}`" for p in spec.allowed_paths)
+                + "\n".join(f"- `{p}`" for p in allowed_paths)
             )
         if spec.acceptance_criteria:
             parts.append(
@@ -2411,6 +2423,8 @@ class OrchestrationEngine:
             if prior_reason:
                 decision_lines.insert(0, f"Previous scope blocker reviewed by owner: {prior_reason}")
             parts.append("## Authoritative Human Project Owner Decision\n" + "\n".join(decision_lines))
+        if overlay is not None and overlay.retry_note:
+            parts.append(overlay.retry_note)
         if feedback:
             parts.append(f"## Required Fixes / Context from Previous Attempt\n{feedback}")
         return "\n\n".join(parts)
