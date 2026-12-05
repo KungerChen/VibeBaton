@@ -163,3 +163,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261204-235100-p10-run-timeout-retry | 2026-12-04 | Phase 10 自举运行第二次失败（`M2-T02` 撞 2400 秒硬超时），将 `codex_sub` 硬超时调到 3600 秒并经 Studio 重试接口恢复 | [LOG.md:2480](LOG.md#20261204-235100-p10-run-timeout-retry) | 配置文件不进版本库；LOG 未提交
 20261205-000100-frontend-runtime-and-test-hygiene | 2026-12-05 | 全面审查后的第一批：前端运行时 6 项（时间线滚动、抽屉刷新、Markdown 记忆化、后台轮询、术语抽屉、旧快照覆盖）与测试卫生 5 项（通知与定价同步、超时、导入、编码、git 隔离） | [LOG.md:2497](LOG.md#20261205-000100-frontend-runtime-and-test-hygiene) | 54c3ac8, d189d05
 20261205-025100-web-hardening-engine-cli-fixes | 2026-12-05 | 审查第二批：Web 服务 4 项（打开文件不执行脚本、来源校验收紧为同源加 `VIBEBATON_DEV_ORIGINS`、500 留堆栈并精简访问日志、哈希资源长缓存）与引擎、CLI 探测 3 项（探测输出按 UTF-8 解码、调度轮询用配置间隔、工作树清理失败不再让运行失败） | [LOG.md:2527](LOG.md#20261205-025100-web-hardening-engine-cli-fixes) | 8e68d8d, 6934a62
+20261205-042200-plan-lint-rfc-draft | 2026-12-05 | 起草计划体检（Plan Lint）RFC 草稿，四项计划期确定性检查只报告不拦截；用户决定排在 Phase 10/11 之前 | [LOG.md:2555](LOG.md#20261205-042200-plan-lint-rfc-draft) | 未提交
+20261205-091500-signoff-summary-markdown | 2026-12-05 | 终审页「已完成」与「最终交付成果」的任务摘要按 Markdown 显示（保留换行、本地链接只显示文字、加粗内代码），附战报两条提示的原因分析 | [LOG.md:2569](LOG.md#20261205-091500-signoff-summary-markdown) | 20a497e

@@ -2551,3 +2551,28 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 代理的定向结果：暂停与停止相关的 5 个模块在轮询间隔改动前后耗时相差 0–3 秒；`ProbeDecodingTests` 在旧参数下会失败。
   - 未验证：没有在浏览器里实测来源校验、打开文件和静态缓存；没有实际启动 Vite 开发服务器确认代理下同源成立；没有跑前端测试（未改 `web/`）。
 - **提交**：`8e68d8d`（Web 服务 4 项）、`6934a62`（引擎与 CLI 探测 3 项）。
+
+<a id="20261205-042200-plan-lint-rfc-draft"></a>
+### [20261205-042200-plan-lint-rfc-draft] 起草计划体检（Plan Lint）RFC，用户决定排在 Phase 10/11 之前
+
+- **目的**：用户读完 `reports/PMP 思想优化多智能体编排.md` 后要求起草 RFC，选的是报告的第一优先建议：计划注册时做确定性校验，把规划器规则 11 和覆盖性检查从提示词变成机器检查。
+- **文件**：新增 `docs/RFC_PLAN_LINT_DRAFT.md`。没有改 `.baton/00_RFC.md`，也没有改代码。
+- **内容**：四项检查（`verify_scope`、`criterion_unscheduled`、`parallel_overlap`、`empty_scope`），解析不了的记“未能判定”；结果写成 `plan_lint_reported` 事件，只报告、不改状态机、零模型调用、零命令执行、不改模式；续跑时按计划规范化哈希决定是否重新体检；分 M1（内核与引擎接入）和 M2（运行总览、事件标签、晨报、导出）。
+- **决策**：
+  - 只报告不拦截：起草前用约 30 行的脚本检查 `run-20261204-181955-26e68a` 修复前的计划备份，标出 10 个任务，包含人工修复的全部 9 个，另有 1 个误报（`M1-T01` 的 `tests/test_stdlib_only.py`）。规则 11 的“会让断言过时”无法静态判定，所以检查只能当警告。
+  - “验收条件 → 任务”的外键需要改 `TaskSpec`，留给新 RFC；本期只用现有的“条件 ↔ 命令”绑定推导。
+  - 体检后让规划器重生成、以及以后升级为拦截，列为待拍板，草稿默认都不做。
+  - 2026-12-05 用户决定本期排在 Phase 10 与 Phase 11 之前；期号与是否写入 `.baton/00_RFC.md` 未定。
+- **验证**：草稿中的行号与行为按 `main`（`834465a`）逐处核对（`engine.py` 的 `_ensure_plan`、`db.py` 的 `register_plan`、`schemas.py`、`evidence.py` 的 `bound_not_run` 判定、`git_ops.py` 空白名单语义、`gates.py` 测试 ID 映射）。验收第 1 条的 10 个任务和 7 个 `npm` 任务来自对上述计划备份的实际脚本输出。未验证：探测脚本是草稿外的临时代码，正式实现的结果需按验收条目重测。
+- **提交**：未提交。
+
+<a id="20261205-091500-signoff-summary-markdown"></a>
+### [20261205-091500-signoff-summary-markdown] 终审页「已完成」与「最终交付成果」的任务摘要按 Markdown 显示
+
+- **目的**：终审页这两处的任务摘要原样显示 `##`、`- `、`**`、反引号和 `[名](D:/…)`，列表也被压成一行。
+- **原因**：`signOffOutcome.ts` 的 `plainText()` 把所有空白（含换行）压成一个空格，两处组件再把结果当纯文本输出；共享的 `MarkdownView` 只认 `https` 链接，加粗里的行内代码也不再解析。
+- **文件**：`web/src/components/guided/signOffOutcome.ts`（`plainText` 加 `keepLines`，只对任务摘要保留换行；标题与验收条件不变）；`SignOffOutcomeCard.tsx`（新增 `OutcomeSummary`：有块级语法用 `MarkdownView`，否则行内渲染；不含任何 Markdown 时仍走术语透镜 `TermScope`）；`GuidedSignOffPanel.tsx`（交付成果改用 `OutcomeSummary`）；`GuidedSignOffPanel.css`（摘要内 Markdown 沿用说明文字字号和颜色，恢复列表符号，收起时显示前几行）；`web/src/components/ui/MarkdownView.tsx`（非 `http(s)` 链接只显示链接文字；加粗内容再做行内解析）；对应测试 3 条。
+- **决策**：本地路径链接不做成可点链接，浏览器打不开且不安全，只留文字。列表符号只在这两处摘要里恢复；全局 `.markdown-view` 的列表符号被样式重置去掉，影响战报等其他地方，用户要求战报不动，未改。嵌套列表解析器本身不支持，仍是平铺。
+- **验证**：已验证。`npx vitest run` 117 个文件 1594 条全过，`npm run build` 通过；在本机 7860 的 Studio 打开 `run-20261204-181955-26e68a` 终审页，两处共 44 条摘要按块级 Markdown 渲染，标题、列表符号、加粗里的代码、本地链接文字均截图确认。
+- **附带分析（未改）**：战报摘要下方两条提示——“55 次调用中 54 次上报了用量”缺的是 `M2-T02` 的 `critical_executor` 那次 2400 秒超时被杀的调用（事件 2206），没有用量回执，总花费不含它；“需要原蓝图和第 2 步修订入口才能提出修改”是因为当前引导会话为空（`latest_rfc_draft` 为空、未关联该运行），该运行不是从这个会话的蓝图发车的。
+- **提交**：`20a497e`。
