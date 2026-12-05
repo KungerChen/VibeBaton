@@ -2647,3 +2647,15 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - 全量 `python -m unittest discover -s tests` 运行 1,645 项，1,631 项通过、11 项跳过、2 项失败、1 项错误，退出码为 1（1,483.908 秒）。CLI 超时和门禁取消后，测试子进程仍写入 `finished`。孙进程持有管道的用例在清理临时目录时返回 `WinError 32`。独立子进程探针复现 `taskkill /T /F` 退出码 1、`Access denied`，子进程仍运行。三项与 M3 基线的进程权限异常一致。原始回执为 `%TEMP%/vibebaton-p10-m4-t07-python.log`。
 - `tests.test_approval_policy_report` 和 `tests.test_approval_policy_resolve_api` 独立合跑 15 项通过。`git diff --check` 通过，19 个改动路径均在任务白名单内。四个受保护路径的校验与基线一致。
 - 更新 [README 审批策略](README.md#approval-policy) 和 [AGENTS.md](AGENTS.md) 入口。前端和浏览器已自测，待用户验收。Python 全量门禁需要具备测试子进程树终止权限的宿主复验。回退参考为工作树基线 `9930614` 和本轮差异。
+
+<a id="20261205-120000-p10-final-gate-merge"></a>
+### [20261205-120000-p10-final-gate-merge] Phase 10 自举运行终审合入 main：先清挡路文件，再经 dev 化解冲突
+
+- **目的**：用户在终审页点“批准并合并”后没有合并，要求暂存挡路文件后合并，再解决冲突后合并。
+- **第一次失败**：工作区有 7 处未提交文件（`.baton/baton.toml` 和未跟踪的草稿、报告）。这次运行 `start_sha` 为空，走 `web_server.py` 的旧版批准分支：409 只回一句话，不带 `DIRTY_WORKTREE` 码和文件清单，也不支持 `stash_dirty`，界面认不出，没有给出“暂存后批准”的提示。产品缺陷未修。
+- **第二次失败**：暂存后再批准，squash 在 `LOG.md`、`LOG-INDEX.md`、`engine.py`、`tests/test_conflict_resolver_engine.py` 冲突。运行期间 main 多了 13 个提交，旧版分支不会自动整合基准。
+- **处理**：在临时工作树 `../VibeBaton-merge` 把 main 合进 dev（`74e5add`），冲突处理见该提交说明；另修了合并后才暴露的 3 处测试（两个审批策略 Web 测试类补 `VIBEBATON_DEV_ORIGINS`，清理失败测试的替身补 `resolve_ref_sha`）。随后再次“暂存 → 调 `/finalize` 批准 → 恢复”，合入为 `ca8b7e0`，运行为 `COMPLETED`。
+- **文件保全**：两次暂存前都把 7 处文件复制到临时目录；`git stash pop` 会把 LF 文件变成 CRLF，恢复后用备份覆盖，逐字节比对一致。
+- **验证**：已验证。合并后的 dev 上 Python 全量 1682 条 0 失败模块（跳过 10 条），前端 1678 条全过，类型检查和构建通过；`ca8b7e0` 与 dev 树完全相同；工作区与 HEAD 一致；运行状态为 `COMPLETED`。
+- **留存**：备份标签 `baton-backup/run-20261204-181955-26e68a` 指向合入前的 main（`1332fb6`），可用于回滚。
+- **提交**：`74e5add`（dev 上的合并）、`ca8b7e0`（合入 main）；未推送。
