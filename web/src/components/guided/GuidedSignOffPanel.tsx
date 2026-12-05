@@ -151,7 +151,7 @@ export interface SignOffRevisionContext {
 /** The host must supersede the run and navigate to Step 2 with this context. */
 export type SignOffRevisionHandler = (context: SignOffRevisionContext) => Promise<{ run_id: string; status: 'SUPERSEDED' }>;
 export type SignOffLineageLoader = (runId: string) => Promise<SignOffLineage>;
-export type TranslationLoader = (runId: string, locale: Locale, texts: string[]) => Promise<RunTranslationsResponse>;
+export type TranslationLoader = (runId: string, locale: Locale, texts: string[], mode?: 'plain') => Promise<RunTranslationsResponse>;
 export type SignOffRollback = (runId: string, mode: RollbackMode) => Promise<RollbackResult>;
 
 function stringField(value: unknown): string | null {
@@ -437,6 +437,25 @@ export function useGuidedSignOffView({
   const translationNote = !untranslated.length ? null
     : translationStatus === 'loading' ? m3.signOff.outcome.translating(untranslated.length)
       : translationLoader ? m3.signOff.outcome.translationUnavailable : null;
+  // Plain-language explanations of the criteria come from the same model, once per run and language.
+  const [plainState, setPlainState] = useState<{
+    key: string; status: 'loading' | RunTranslationsResponse['status']; map: ReadonlyMap<string, string>;
+  } | null>(null);
+  const criterionTexts = [...new Set((evidence?.criteria ?? []).map(criterion => criterion.text.trim()).filter(Boolean))];
+  const criterionTextsKey = criterionTexts.join('\u0000');
+  useEffect(() => {
+    if (!translationLoader || !criterionTexts.length) return;
+    const key = translationKey;
+    setPlainState({ key, status: 'loading', map: new Map() });
+    translationLoader(runId, locale, criterionTexts, 'plain').then(
+      result => setPlainState(previous => previous?.key === key
+        ? { key, status: result.status, map: new Map(Object.entries(result.translations)) } : previous),
+      () => setPlainState(previous => previous?.key === key ? { key, status: 'failed', map: new Map() } : previous),
+    );
+    // `criterionTextsKey` stands for the list.
+  }, [translationLoader, translationKey, criterionTextsKey]);
+  const plain = plainState?.key === translationKey ? plainState : null;
+  const plainLoading = Boolean(translationLoader) && (!plain || plain.status === 'loading');
   const evidenceStatus = evidence?.rfc_available ? 'ready' : !evidenceLoader || evidenceState?.runId === runId ? 'unavailable' : 'loading';
   const tasks = summary.deliverables ?? [];
   const localizedItems = new Map([...signOffOutcome.completed, ...signOffOutcome.incomplete].map(item => [item.key, item]));
@@ -784,7 +803,7 @@ export function useGuidedSignOffView({
         </div>
 
         {evidenceLoader ? <EvidenceMatrix runId={runId} runStatus={runStatus} locale={locale} loader={evidenceLoader}
-          translations={translations}
+          translations={translations} plainTexts={plain?.map} plainLoading={plainLoading}
           key={runId} onEvidenceLoaded={handleEvidenceLoaded} onEvidenceError={handleEvidenceError} onOpenTask={onOpenTask}
           onConfirmBinding={isStale || busy ? undefined : onConfirmBinding} canRevise={canRevise}
           onRequestChanges={(rows) => {

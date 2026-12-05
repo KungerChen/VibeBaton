@@ -220,6 +220,17 @@ function renderInline(text: string): ReactNode {
   });
 }
 
+export function hasBlockMarkdown(text: string): boolean {
+  if (/[\r\n]/.test(text)) return true;
+  const trimmed = text.trim();
+  return HEADING_RE.test(trimmed) || FENCE_RE.test(trimmed) || HR_RE.test(trimmed)
+    || UL_RE.test(trimmed) || OL_RE.test(trimmed) || QUOTE_RE.test(trimmed);
+}
+
+export function MarkdownInline({ text }: { text: string }) {
+  return <>{renderInline(text)}</>;
+}
+
 export function MarkdownView({ markdown }: { markdown: string }) {
   const blocks = parseMarkdownBlocks(markdown);
 

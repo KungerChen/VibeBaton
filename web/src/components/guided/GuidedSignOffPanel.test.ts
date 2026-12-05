@@ -324,6 +324,33 @@ test('asks the model once for text the dictionary cannot translate and shows the
   expect(translationLoader).toHaveBeenCalledTimes(1);
 });
 
+test('asks the model once for plain explanations of the criteria and hands them to the evidence matrix', async () => {
+  const criterionText = '`python hello.py` prints the greeting.';
+  const translationLoader = vi.fn(async (_runId: string, _locale: string, texts: string[], mode?: 'plain') => ({
+    status: 'complete', translations: mode === 'plain' ? { [texts[0]]: '确认问候脚本运行后会打印问候语。' } : {},
+    model: 'p:m', error: null,
+  }) as RunTranslationsResponse);
+  await mount({ locale: 'zh', evidenceLoader: vi.fn(), translationLoader });
+  const matrixProps = () => {
+    const node = elements(view).find((item) => item.type === EvidenceMatrix);
+    assert(node, 'Expected EvidenceMatrix');
+    return node.props as { plainLoading?: boolean; plainTexts?: ReadonlyMap<string, string>; onEvidenceLoaded(value: unknown): void };
+  };
+  expect(matrixProps().plainLoading).toBe(true);
+  await act(async () => {
+    matrixProps().onEvidenceLoaded({
+      run_id: 'run-42', rfc_available: true, run_level_receipts: [],
+      criteria: [{ index: 1, text: criterionText, state: 'not_linked', result: null, receipts: [], files: [] }],
+      summary: { criteria: 1, passed: 0, failed: 0, files_only: 0, not_linked: 1, receipts: 0 },
+    });
+  });
+  const plainCalls = translationLoader.mock.calls.filter((call) => call[3] === 'plain');
+  expect(plainCalls).toHaveLength(1);
+  expect(plainCalls[0][2]).toEqual([criterionText]);
+  expect(matrixProps().plainLoading).toBe(false);
+  expect(matrixProps().plainTexts?.get(criterionText)).toBe('确认问候脚本运行后会打印问候语。');
+});
+
 test('keeps the original text and says so when no model can translate', async () => {
   const translationLoader = vi.fn(async () => ({ status: 'unavailable', translations: {}, model: null, error: null }) as RunTranslationsResponse);
   await mount({

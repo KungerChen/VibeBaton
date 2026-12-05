@@ -1,5 +1,6 @@
 import { engineeringText, isCrossLanguage, type Translations } from './engineeringText';
 import { Term } from '../term/Term';
+import { hasBlockMarkdown, MarkdownInline, MarkdownView } from '../ui/MarkdownView';
 import './EvidenceMatrix.css';
 import { useEffect, useState } from 'react';
 import { ApiError, type CriterionBindingInput, type EvidenceCriterion, type GateReceipt, type RunEvidenceResponse } from '../../api/client';
@@ -19,8 +20,105 @@ interface EvidenceActions {
   onOpenTask?(taskId: string): void;
 }
 
+interface PlainTextProps {
+  /** Model explanations of criterion text, keyed by the original; an empty string means none is needed. */
+  plainTexts?: ReadonlyMap<string, string>;
+  /** The explanations are still being asked for: show none rather than the rough rewrite. */
+  plainLoading?: boolean;
+}
+
 export function criteriaChangeNote(rows: readonly Pick<EvidenceCriterion, 'index' | 'text'>[], header: string): string {
   return [header, ...rows.map((row) => `${row.index}. ${row.text}`)].join('\n');
+}
+
+const TEST_COMMAND_RE = /\b(?:unittest|pytest|vitest|jest|npm\s+test|cargo\s+test|go\s+test)\b/i;
+const BUILD_COMMAND_RE = /\b(?:npm\s+run\s+build|vite\s+build|tsc|eslint|ruff|mypy|flake8)\b/i;
+const API_CALL_RE = /\b(?:GET|POST|PUT|PATCH|DELETE)\s+\/\S+/;
+const FILE_PATH_RE = /(?:[\w.-]+\/)+[\w.-]+\.[a-z0-9]+/i;
+const FILE_EXT_RE = /\.(?:py|tsx?|jsx?|css|json|md|sql|sh)$/i;
+const CLI_RUNNER_RE = /^(?:python|node|npm|npx|git|sh|bash)\s+/i;
+
+function stripInlineMarkdown(text: string): string {
+  return text
+    .replace(/\[([^\]]+)\]\(https?:\/\/[^\s)]+\)/g, '$1')
+    .replace(/\*\*([^*\n]+?)\*\*/g, '$1')
+    .replace(/\*([^*\n]+?)\*/g, '$1');
+}
+
+function fileBaseName(filePath: string): string {
+  const parts = filePath.split(/[/\\]/);
+  return parts[parts.length - 1] || filePath;
+}
+
+function formatPlainFile(filePath: string, fileWord: string, locale: Locale): string {
+  const name = fileBaseName(filePath);
+  return locale === 'zh' ? `${fileWord}（${name}）` : `${fileWord} (${name})`;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function plainCriterionDescription(
+  displayText: string,
+  row: Pick<EvidenceCriterion, 'receipts' | 'binding' | 'files'>,
+  locale: Locale,
+): string | null {
+  const normalized = displayText.replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!normalized) return null;
+
+  const hasBackticks = /`[^`]+`/.test(normalized);
+  const hasApiCall = API_CALL_RE.test(normalized);
+  const hasFilePath = FILE_PATH_RE.test(normalized) || row.files.some((file) => normalized.includes(file));
+  if (!hasBackticks && !hasApiCall && !hasFilePath) return null;
+
+  const knownCommands = new Set([
+    ...row.receipts.map((receipt) => receipt.command.trim()),
+    ...(row.binding?.gate_commands ?? []).map((command) => command.trim()),
+  ]);
+  const knownFiles = new Set(row.files.map((file) => file.trim()));
+  const tokens = MESSAGES[locale].guided.evidence.plainTokens;
+
+  const replaceBareProse = (segment: string): string => {
+    let out = stripInlineMarkdown(segment).replace(new RegExp(API_CALL_RE.source, 'g'), tokens.apiCall);
+    out = out.replace(new RegExp(FILE_PATH_RE.source, 'gi'), (match) => formatPlainFile(match, tokens.file, locale));
+    for (const file of knownFiles) {
+      if (!file || FILE_PATH_RE.test(file)) continue;
+      out = out.replace(new RegExp(`(?<![\\w./\\\\-])${escapeRegExp(file)}(?![\\w./\\\\-])`, 'g'),
+        formatPlainFile(file, tokens.file, locale));
+    }
+    return out;
+  };
+
+  const replaceCodeSpan = (span: string): string => {
+    const trimmed = span.trim();
+    if (!trimmed) return '';
+    if (TEST_COMMAND_RE.test(trimmed)) return tokens.testCommand;
+    if (BUILD_COMMAND_RE.test(trimmed)) return tokens.buildCommand;
+    if (/^(?:GET|POST|PUT|PATCH|DELETE)\s+\//i.test(trimmed)) return tokens.apiCall;
+    if (knownCommands.has(trimmed) || CLI_RUNNER_RE.test(trimmed)) return tokens.command;
+    if (knownFiles.has(trimmed) || FILE_PATH_RE.test(trimmed) || FILE_EXT_RE.test(trimmed)) {
+      return formatPlainFile(trimmed, tokens.file, locale);
+    }
+    return locale === 'zh' ? `「${trimmed}」` : trimmed;
+  };
+
+  const parts = normalized.split(/(`[^`]+`)/g);
+  const plain = parts
+    .map((part) => (part.startsWith('`') && part.endsWith('`') && part.length >= 2
+      ? replaceCodeSpan(part.slice(1, -1))
+      : replaceBareProse(part)))
+    .join('');
+
+  const collapsed = (locale === 'zh'
+    ? plain.replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, '')
+    : plain).replace(/\s+/g, ' ').trim();
+  const baseline = stripInlineMarkdown(normalized).replace(/`([^`]+)`/g, '$1').replace(/\s+/g, ' ').trim();
+  // Only quoting or spacing changed: that is the original again, not an explanation.
+  const bare = (text: string) => text.replace(/[「」\s]/g, '');
+
+  if (!collapsed || bare(collapsed) === bare(baseline)) return null;
+  return collapsed;
 }
 
 /**
@@ -58,6 +156,7 @@ function formatReceiptTarget(targetId: string, locale: Locale): string {
 
 function ReceiptList({ receipts, locale }: { receipts: readonly GateReceipt[]; locale: Locale }) {
   const card = MESSAGES[locale].guided.relay.handoff;
+  const evidenceCopy = MESSAGES[locale].guided.evidence;
   return (
     <ul className="evidence-matrix__receipts">
       {receipts.map((receipt) => {
@@ -68,7 +167,10 @@ function ReceiptList({ receipts, locale }: { receipts: readonly GateReceipt[]; l
             <p>
               <strong className={passed ? 'evidence-matrix__pass' : 'evidence-matrix__fail'}>
                 {passed ? card.receiptPassed : card.receiptFailed}
-              </strong>{' · '}{card.exitCode(receipt.exit_code)}{' · '}
+              </strong>{' · '}{card.exitCode(receipt.exit_code)}{' '}
+              <span className="evidence-matrix__exit-hint">
+                {passed ? evidenceCopy.exitCodeOkHint : evidenceCopy.exitCodeFailHint}
+              </span>{' · '}
               <span title={receipt.target_id}>{card.scopes[receipt.scope]}{' '}
                 {formatReceiptTarget(receipt.target_id, locale)}
               </span>
@@ -115,8 +217,9 @@ function BindingProposal({ row, commands, locale, onConfirmBinding }: {
   );
 }
 
-export function EvidenceTable({ evidence, locale, translations, canRevise, onRequestChanges, onConfirmBinding, onOpenTask }:
-  { evidence: RunEvidenceResponse; locale: Locale; translations?: Translations } & EvidenceActions) {
+export function EvidenceTable({ evidence, locale, translations, plainTexts, plainLoading, canRevise, onRequestChanges,
+  onConfirmBinding, onOpenTask }:
+  { evidence: RunEvidenceResponse; locale: Locale; translations?: Translations } & PlainTextProps & EvidenceActions) {
   const copy = MESSAGES[locale].guided.evidence;
   const cells = evidence.criteria.map(evidenceCell);
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
@@ -153,6 +256,12 @@ export function EvidenceTable({ evidence, locale, translations, canRevise, onReq
             <tbody>
               {evidence.criteria.map((row, index) => {
                 const cell = cells[index];
+                const displayText = engineeringText(row.text, locale, translations);
+                const modelPlain = plainTexts?.get(row.text.trim());
+                const plainDescription = modelPlain !== undefined
+                  ? (modelPlain && modelPlain !== displayText.trim() ? modelPlain : null)
+                  : plainLoading ? null : plainCriterionDescription(displayText, row, locale);
+                const blockMarkdown = hasBlockMarkdown(displayText);
                 return (
                   <tr key={`${rowKey(row)}-${index}`} data-criterion={row.index} data-cell={cell}>
                     <th scope="row">
@@ -168,13 +277,32 @@ export function EvidenceTable({ evidence, locale, translations, canRevise, onReq
                             });
                           }} />
                       ) : null}
-                      <span className="evidence-matrix__index">{row.index}.</span> {engineeringText(row.text, locale, translations)}
+                      <span className="evidence-matrix__index">{row.index}.</span>
+                      {blockMarkdown ? (
+                        <div className="evidence-matrix__criterion-markdown" data-field="criterion-markdown">
+                          <MarkdownView markdown={displayText} />
+                        </div>
+                      ) : (
+                        <>
+                          {' '}
+                          <span className="evidence-matrix__criterion-body" data-field="criterion-markdown">
+                            <MarkdownInline text={displayText} />
+                          </span>
+                        </>
+                      )}
+                      {plainDescription ? (
+                        <p className="evidence-matrix__plain" data-field="plain-description">
+                          <span className="evidence-matrix__plain-label">{copy.plainLabel}</span> {plainDescription}
+                        </p>
+                      ) : null}
                     </th>
                     <td>
                       <span className="evidence-matrix__state" data-cell={cell}>{copy.states[cell]}</span>
-                      {cell === 'files_only' ? <p className="evidence-matrix__note">{copy.filesOnlyNote}</p> : null}
-                      {cell === 'not_linked' ? <p className="evidence-matrix__note">{copy.notLinkedNote}</p> : null}
-                      {cell === 'bound_not_run' ? <p className="evidence-matrix__note">{copy.boundNotRunNote}{' '}
+                      {cell === 'receipt_passed' ? <p className="evidence-matrix__note" data-field="state-note">{copy.passedNote}</p> : null}
+                      {cell === 'receipt_failed' ? <p className="evidence-matrix__note" data-field="state-note">{copy.failedNote}</p> : null}
+                      {cell === 'files_only' ? <p className="evidence-matrix__note" data-field="state-note">{copy.filesOnlyNote}</p> : null}
+                      {cell === 'not_linked' ? <p className="evidence-matrix__note" data-field="state-note">{copy.notLinkedNote}</p> : null}
+                      {cell === 'bound_not_run' ? <p className="evidence-matrix__note" data-field="state-note">{copy.boundNotRunNote}{' '}
                         {row.missing_commands?.map((command) => <code key={command}>{command} </code>)}</p> : null}
                       {row.binding?.confirmed ? <div className="evidence-matrix__commands">{copy.boundCommands}
                         {row.binding.gate_commands.map((command) => <code key={command}>{command}</code>)}</div> : null}
@@ -225,8 +353,8 @@ type LoadState =
  * Sign-Off evidence matrix: the acceptance criteria of the run's own blueprint against its gate receipts.
  * Receipts can be linked by a literal citation or a confirmed binding.
  */
-export function EvidenceMatrix({ runId, runStatus, locale, loader, translations, onEvidenceLoaded, onEvidenceError, onConfirmBinding,
-  ...actions }: {
+export function EvidenceMatrix({ runId, runStatus, locale, loader, translations, plainTexts, plainLoading, onEvidenceLoaded,
+  onEvidenceError, onConfirmBinding, ...actions }: {
   runId: string;
   /** Model translations of criterion text, keyed by the original. */
   translations?: Translations;
@@ -236,7 +364,7 @@ export function EvidenceMatrix({ runId, runStatus, locale, loader, translations,
   loader: EvidenceLoader;
   onEvidenceLoaded?: (evidence: RunEvidenceResponse) => void;
   onEvidenceError?(): void;
-} & EvidenceActions) {
+} & PlainTextProps & EvidenceActions) {
   const copy = MESSAGES[locale].guided.evidence;
   const [state, setState] = useState<LoadState | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -262,6 +390,7 @@ export function EvidenceMatrix({ runId, runStatus, locale, loader, translations,
   return (
     <section className="evidence-matrix" aria-label={copy.title}>
       <h3 className="evidence-matrix__title">{copy.title}</h3>
+      <p className="evidence-matrix__guide" data-field="plain-guide">{copy.plainGuide}</p>
       {current?.phase === 'ready' && current.evidence.criteria.some((row) => row.binding) ? null
         : <p className="evidence-matrix__note">{copy.note}</p>}
       {current === null ? <p className="evidence-matrix__note" role="status">{copy.loading}</p>
@@ -270,7 +399,8 @@ export function EvidenceMatrix({ runId, runStatus, locale, loader, translations,
             {copy.failed}{' '}
             <button type="button" className="evidence-matrix__retry" onClick={() => setAttempt((count) => count + 1)}>{copy.retry}</button>
           </p>
-        ) : <EvidenceTable key={runId} evidence={current.evidence} locale={locale} translations={translations} {...actions}
+        ) : <EvidenceTable key={runId} evidence={current.evidence} locale={locale} translations={translations}
+          plainTexts={plainTexts} plainLoading={plainLoading} {...actions}
           onConfirmBinding={onConfirmBinding && (async (body) => {
             await onConfirmBinding(body);
             setAttempt((count) => count + 1);

@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test, vi } from 'vitest';
 import type { EvidenceCriterion, GateReceipt, RunEvidenceResponse } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
-import { EvidenceMatrix, EvidenceTable, criteriaChangeNote, evidenceCell } from './EvidenceMatrix';
+import { EvidenceMatrix, EvidenceTable, criteriaChangeNote, evidenceCell, plainCriterionDescription } from './EvidenceMatrix';
 import signOffSource from './GuidedSignOffPanel.tsx?raw';
 import workbenchSource from './GuidedWorkbench.tsx?raw';
 
@@ -382,5 +382,136 @@ describe('confirmed bindings and rework controls', () => {
     expect(text(html)).toContain(copy.runLevel);
     expect(text(html)).toContain('git status --short');
     expect(html).not.toContain('data-cell="bound_not_run"');
+  });
+});
+
+describe('markdown rendering and plain-language descriptions', () => {
+  test('renders inline markdown formatting in acceptance criteria', () => {
+    const row = criterion(
+      1,
+      '**Important**: run `python hello.py` to check *greeting* via [docs](https://example.com/guide).',
+    );
+    const html = draw(evidence({ criteria: [row] }));
+    expect(html).toContain('<strong>Important</strong>');
+    expect(html).toContain('<code>python hello.py</code>');
+    expect(html).toContain('<em>greeting</em>');
+    expect(html).toContain('<a href="https://example.com/guide" target="_blank" rel="noreferrer">docs</a>');
+    expect(html).not.toContain('**Important**');
+    expect(html).not.toContain('`python hello.py`');
+  });
+
+  test('renders multi-line and block markdown criteria using MarkdownView', () => {
+    const row = criterion(
+      1,
+      'Check the output:\n- Line one\n- Line two\n\n```bash\nnpm test\n```',
+    );
+    const html = draw(evidence({ criteria: [row] }));
+    expect(html).toContain('class="markdown-view"');
+    expect(html).toContain('<ul><li>Line one</li><li>Line two</li></ul>');
+    expect(html).toContain('<pre data-command="true"><code>npm test</code></pre>');
+  });
+
+  test.each(['en', 'zh'] as const)('renders the beginner guide inside EvidenceMatrix in %s', async (locale) => {
+    const loader = vi.fn(async () => evidence({ criteria: [ROWS[0]] }));
+    const view = await mountMatrix(createElement(EvidenceMatrix, {
+      runId: 'r1', locale, loader,
+    }));
+    try {
+      const guide = view.container.find('p', (node) => node.text.includes(MESSAGES[locale].guided.evidence.plainGuide));
+      expect(guide).toBeDefined();
+    } finally {
+      await view.dispose();
+    }
+  });
+
+  test('provides beginner-friendly plain descriptions for technical criteria and omits them for plain prose', () => {
+    const testRow = criterion(1, '运行 `npm test` 并检查 `POST /api/runs` 返回 200，同时修改 `web/src/App.tsx`。', {
+      files: ['web/src/App.tsx'],
+      receipts: [receipt(1, 'npm test', 0)],
+    });
+    const zhPlain = plainCriterionDescription(testRow.text, testRow, 'zh');
+    expect(zhPlain).toBeTruthy();
+    expect(zhPlain).toContain('自动化测试');
+    expect(zhPlain).toContain('后台接口');
+    expect(zhPlain).toContain('相关文件（App.tsx）');
+    expect(zhPlain).not.toContain('`');
+
+    const enRow = criterion(2, 'Run `pytest` and verify `GET /api/health` updates `src/app.py`.', {
+      files: ['src/app.py'],
+      receipts: [receipt(2, 'pytest', 0)],
+    });
+    const enPlain = plainCriterionDescription(enRow.text, enRow, 'en');
+    expect(enPlain).toBeTruthy();
+    expect(enPlain).toContain('automated tests');
+    expect(enPlain).toContain('API request');
+    expect(enPlain).toContain('file (app.py)');
+
+    expect(plainCriterionDescription('The greeting reads well to a person.', ROWS[2], 'en')).toBeNull();
+    expect(plainCriterionDescription('界面文案清晰易懂。', ROWS[2], 'zh')).toBeNull();
+
+    const html = draw(evidence({ criteria: [testRow, ROWS[2]] }), 'zh');
+    expect(html).toContain('data-field="plain-description"');
+    expect(html).toContain(MESSAGES.zh.guided.evidence.plainLabel);
+    const secondRow = html.split('<tr data-criterion=')[2].split('</tr>')[0];
+    expect(secondRow).not.toContain('data-field="plain-description"');
+  });
+
+  test('prefers the model explanation, shows none while it loads or when none is needed, and drops quote-only rewrites', () => {
+    // Wrapping an identifier in quotes is the original again, not an explanation.
+    expect(plainCriterionDescription('`cross_review` 为假时调用序列不变。', criterion(1, 'x'), 'zh')).toBeNull();
+
+    const technical = criterion(1, '运行 `npm test` 并检查 `POST /api/runs` 返回 200。', { receipts: [receipt(1, 'npm test', 0)] });
+    const plainText = criterion(2, '`cross_review` 为假时调用序列不变。');
+    const drawPlain = (plainTexts: ReadonlyMap<string, string> | undefined, plainLoading: boolean) =>
+      renderToStaticMarkup(createElement(EvidenceTable, { evidence: evidence({ criteria: [technical, plainText] }),
+        locale: 'zh', plainTexts, plainLoading }));
+    const plainCount = (html: string) => html.split('data-field="plain-description"').length - 1;
+
+    expect(plainCount(drawPlain(undefined, true))).toBe(0);
+    expect(plainCount(drawPlain(undefined, false))).toBe(1);
+    const fromModel = drawPlain(new Map([
+      [technical.text, '自动化测试全部通过，创建运行的接口能正常应答。'],
+      [plainText.text, '关闭交叉复核时，专家小组的做法与上一期完全一样。'],
+    ]), false);
+    expect(plainCount(fromModel)).toBe(2);
+    expect(fromModel).toContain('自动化测试全部通过，创建运行的接口能正常应答。');
+    expect(fromModel).not.toContain('后台接口');
+    // An empty explanation means the model found nothing to explain: no rough rewrite either.
+    expect(plainCount(drawPlain(new Map([[technical.text, ''], [plainText.text, '']]), false))).toBe(0);
+  });
+
+  test('renders plain-language state notes for all five states and exit-code hints on receipts', () => {
+    const boundRow = criterion(5, 'Run `npm run build`.', {
+      state: 'bound_not_run',
+      binding: { gate_commands: ['npm run build'], source: 'human_confirmed', confirmed: true, via: 'launch' },
+      missing_commands: ['npm run build'],
+    });
+    const htmlEn = draw(evidence({ criteria: [...ROWS, boundRow] }), 'en');
+    const enCopy = MESSAGES.en.guided.evidence;
+    for (const note of [
+      enCopy.passedNote,
+      enCopy.failedNote,
+      enCopy.filesOnlyNote,
+      enCopy.notLinkedNote,
+      enCopy.boundNotRunNote,
+    ]) {
+      expect(text(htmlEn)).toContain(note);
+    }
+    expect(text(htmlEn)).toContain(enCopy.exitCodeOkHint);
+    expect(text(htmlEn)).toContain(enCopy.exitCodeFailHint);
+
+    const htmlZh = draw(evidence({ criteria: [...ROWS, boundRow] }), 'zh');
+    const zhCopy = MESSAGES.zh.guided.evidence;
+    for (const note of [
+      zhCopy.passedNote,
+      zhCopy.failedNote,
+      zhCopy.filesOnlyNote,
+      zhCopy.notLinkedNote,
+      zhCopy.boundNotRunNote,
+    ]) {
+      expect(text(htmlZh)).toContain(note);
+    }
+    expect(text(htmlZh)).toContain(zhCopy.exitCodeOkHint);
+    expect(text(htmlZh)).toContain(zhCopy.exitCodeFailHint);
   });
 });
