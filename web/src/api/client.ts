@@ -1570,8 +1570,11 @@ export class BatonApiClient {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/criterion-bindings/confirm`, { method: 'POST', body });
   }
 
-  translateRunTexts(runId: string, locale: 'zh' | 'en', texts: string[]): Promise<RunTranslationsResponse> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/translations`, { method: 'POST', body: { locale, texts } });
+  /** `mode: 'plain'` asks for plain-language explanations instead; an empty string means none is needed. */
+  translateRunTexts(runId: string, locale: 'zh' | 'en', texts: string[], mode?: 'plain'): Promise<RunTranslationsResponse> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/translations`, {
+      method: 'POST', body: mode ? { locale, texts, mode } : { locale, texts },
+    });
   }
 
   resolveRunTask(runId: string, { taskId, choice, note = '' }: ResolveRunTaskRequest): Promise<ResolveRunTaskResult> {

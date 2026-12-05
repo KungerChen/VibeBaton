@@ -939,7 +939,8 @@ export function useGuidedWorkbenchView({ locale, client, apiMode, liveSnapshot, 
   const evidenceLoader = useMemo(() => typeof client.getRunEvidence === 'function'
     ? (id: string) => client.getRunEvidence(id) : undefined, [client]);
   const translationLoader = useMemo(() => typeof client.translateRunTexts === 'function'
-    ? (id: string, lang: Locale, texts: string[]) => client.translateRunTexts(id, lang, texts) : undefined, [client]);
+    ? (id: string, lang: Locale, texts: string[], mode?: 'plain') => client.translateRunTexts(id, lang, texts, mode)
+    : undefined, [client]);
   const panelTraceLoader = useMemo(() => typeof client.getRunPanelTrace === 'function'
     ? (id: string) => client.getRunPanelTrace(id) : undefined, [client]);
   const panelNodeSelected = Boolean(selectedNode && isPanelNodeId(selectedNode.id));

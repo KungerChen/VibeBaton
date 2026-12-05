@@ -2,7 +2,7 @@
 
     translate_texts(texts, locale, cache_path=..., dispatch=...)
         -> {"status": complete | partial | unavailable | failed, "translations": {...}, "model", "error"}
-    POST /api/runs/<id>/translations {"locale", "texts"}
+    POST /api/runs/<id>/translations {"locale", "texts", "mode"?: "translate" | "plain"}
         -> 200 the same shape; 400 bad locale or texts; 404 unknown run
 """
 
@@ -92,6 +92,28 @@ class TranslateTextsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             translation.translate_texts(["x"], "fr", cache_path=self.cache, dispatch=None)
 
+    def test_plain_mode_asks_for_an_explanation_and_caches_items_that_need_none(self) -> None:
+        cache = self.cache.with_name(translation.PLAIN_CACHE_FILE)
+        texts = ["Run `npm test` and check `GET /api/health` returns 200.", "界面文案清晰易懂。", "Same text"]
+        first = translation.translate_texts(texts, "zh", cache_path=cache, mode="plain",
+                                            dispatch=self.dispatch_with({1: "自动化测试通过，健康检查接口正常应答。",
+                                                                         2: "", 3: "Same text"}))
+        self.assertEqual(first["status"], "complete")
+        self.assertEqual(first["translations"], {texts[0]: "自动化测试通过，健康检查接口正常应答。",
+                                                 texts[1]: "", texts[2]: ""})
+        self.assertIn("does not write code", self.prompts[0])
+        self.assertNotIn("Translate literally", self.prompts[0])
+        self.assertFalse(self.cache.exists())
+
+        def must_not_run(prompt: str):
+            raise AssertionError("cached explanations must not call the model")
+        second = translation.translate_texts(texts, "zh", cache_path=cache, mode="plain", dispatch=must_not_run)
+        self.assertEqual(second["translations"], first["translations"])
+
+    def test_rejects_an_unknown_mode(self) -> None:
+        with self.assertRaises(ValueError):
+            translation.translate_texts(["x"], "zh", cache_path=self.cache, dispatch=None, mode="summarize")
+
 
 class RunTranslationsApiTests(bindings_api.CriterionBindingsApiTests):
     """Reuses the bindings harness to launch a real run; only the translation tests run here."""
@@ -113,6 +135,25 @@ class RunTranslationsApiTests(bindings_api.CriterionBindingsApiTests):
         self.assertEqual(again["translations"], body["translations"])
         self.assertEqual(len(calls), 1)
         self.assertTrue((self.repo / ".baton" / "runs" / run_id / translation.CACHE_FILE).is_file())
+
+    def test_translations_endpoint_plain_mode_keeps_its_own_cache(self) -> None:
+        run_id = self.launch(request_id="translations-plain")
+        prompts: list[str] = []
+
+        def dispatch(prompt: str):
+            prompts.append(prompt)
+            return "codex_sub", "gpt-6.2-sol", reply({1: "确认问候命令能正常运行。"})
+        with patch("vibebaton.web_server._CanvasRequestHandler._l0_dispatch", return_value=dispatch):
+            status, body = self._post(f"/api/runs/{run_id}/translations",
+                                      {"locale": "zh", "texts": ["`greet` exits 0."], "mode": "plain"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["translations"], {"`greet` exits 0.": "确认问候命令能正常运行。"})
+        self.assertIn("does not write code", prompts[0])
+        run_dir = self.repo / ".baton" / "runs" / run_id
+        self.assertTrue((run_dir / translation.PLAIN_CACHE_FILE).is_file())
+        self.assertFalse((run_dir / translation.CACHE_FILE).exists())
+        status, _ = self._post(f"/api/runs/{run_id}/translations", {"locale": "zh", "texts": ["x"], "mode": "nope"})
+        self.assertEqual(status, 400)
 
     def test_translations_endpoint_validates_input_and_run(self) -> None:
         run_id = self.launch(request_id="translations-validate")

@@ -2888,8 +2888,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         payload = self._read_json_body()
         locale = payload.get("locale")
         texts = payload.get("texts")
+        mode = payload.get("mode", "translate")
         if locale not in ("zh", "en"):
             raise _BadRequest("locale must be zh or en")
+        if mode not in translation.MODES:
+            raise _BadRequest("mode must be translate or plain")
         if not isinstance(texts, list) or not all(isinstance(text, str) for text in texts):
             raise _BadRequest("texts must be a list of strings")
         if self.server.store.get_run(run_id) is None:
@@ -2898,8 +2901,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         with self.server.config_lock:
             repo, config = self.server.repo_path, self.server.loader.current
         dispatch = None if brainstorm._offline_requested() else self._l0_dispatch(repo, config)
-        cache_path = repo / ".baton" / "runs" / run_id / translation.CACHE_FILE
-        self._send_json(200, translation.translate_texts(texts, locale, cache_path=cache_path, dispatch=dispatch))
+        cache_file = translation.PLAIN_CACHE_FILE if mode == "plain" else translation.CACHE_FILE
+        cache_path = repo / ".baton" / "runs" / run_id / cache_file
+        self._send_json(200, translation.translate_texts(texts, locale, cache_path=cache_path, dispatch=dispatch,
+                                                         mode=mode))
 
     def _l0_dispatch(self, repo: Path, config: Any) -> Callable[[str], tuple[str, str] | tuple[str, str, str] | None]:
         """Run a prompt on the Blueprint's selected architect model, or the first ready role."""

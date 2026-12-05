@@ -22,6 +22,8 @@ MAX_TEXTS = 400
 MAX_TEXT_CHARS = 2000
 BATCH_SIZE = 40
 CACHE_FILE = "translations.json"
+PLAIN_CACHE_FILE = "plain.json"
+MODES = ("translate", "plain")
 
 _LANGUAGES = {"zh": "Simplified Chinese", "en": "English"}
 _TARGET_SCRIPT = {"zh": re.compile(r"[\u3400-\u9fff]"), "en": re.compile(r"[A-Za-z]")}
@@ -59,8 +61,20 @@ def _write_cache(path: Path, cache: dict[str, dict[str, str]]) -> None:
         raise
 
 
-def _prompt(texts: list[str], locale: str) -> str:
+def _prompt(texts: list[str], locale: str, mode: str = "translate") -> str:
     items = [{"id": index, "text": text} for index, text in enumerate(texts, 1)]
+    if mode == "plain":
+        return (
+            f"Explain each acceptance criterion of a software project in {_LANGUAGES[locale]} for a reader "
+            "who does not write code.\n"
+            "Say in one or two short sentences what will be checked and what the person will notice when it "
+            "holds. Do not repeat or lightly reword the original: describe commands, API paths, file names, "
+            "flags and code identifiers by what they do instead of naming them, and leave out test counts "
+            "and file lists unless they matter to the reader. If an item is already plain everyday language, "
+            "return an empty string for it.\n"
+            'Return only JSON of the form {"translations":[{"id":1,"text":"..."}]} with one entry per item.\n\n'
+            f"Items:\n{json.dumps(items, ensure_ascii=False)}\n"
+        )
     return (
         f"Translate each item into {_LANGUAGES[locale]}. These are task titles, delivery notes and acceptance "
         "criteria from a software project.\n"
@@ -71,7 +85,7 @@ def _prompt(texts: list[str], locale: str) -> str:
     )
 
 
-def _parse(text: str, batch: list[str], locale: str) -> dict[str, str]:
+def _parse(text: str, batch: list[str], locale: str, mode: str = "translate") -> dict[str, str]:
     try:
         rows = extract_json_object(text).get("translations")
     except SchemaValidationError as exc:
@@ -86,14 +100,22 @@ def _parse(text: str, batch: list[str], locale: str) -> dict[str, str]:
         if type(index) is not int or not 1 <= index <= len(batch) or not isinstance(value, str):
             continue
         value = value.strip()
+        if mode == "plain" and (not value or value == batch[index - 1]):
+            # "Nothing to explain" is an answer too: cache it so the item is not asked again.
+            result[batch[index - 1]] = ""
+            continue
         # A reply that is still in the source language is not a translation.
         if value and _TARGET_SCRIPT[locale].search(value):
             result[batch[index - 1]] = value
     return result
 
 
-def translate_texts(texts: list[str], locale: str, *, cache_path: Path, dispatch: Dispatch | None) -> dict[str, Any]:
+def translate_texts(texts: list[str], locale: str, *, cache_path: Path, dispatch: Dispatch | None,
+                    mode: str = "translate") -> dict[str, Any]:
     """Return ``{status, translations, model, error}`` for the texts, using and filling the cache.
+
+    ``mode="plain"`` asks for a plain-language explanation instead of a translation; an empty
+    string means the text needs none.
 
     ``status`` is ``complete`` when every text has a translation, ``partial`` when some are
     missing, ``unavailable`` when no model could be asked, and ``failed`` when the model call
@@ -101,6 +123,8 @@ def translate_texts(texts: list[str], locale: str, *, cache_path: Path, dispatch
     """
     if locale not in _LANGUAGES:
         raise ValueError("locale must be zh or en")
+    if mode not in MODES:
+        raise ValueError("mode must be translate or plain")
     wanted = list(dict.fromkeys(text.strip() for text in texts if isinstance(text, str) and text.strip()))
     wanted = [text for text in wanted if len(text) <= MAX_TEXT_CHARS][:MAX_TEXTS]
     result: dict[str, Any] = {"status": "complete", "translations": {}, "model": None, "error": None}
@@ -116,7 +140,7 @@ def translate_texts(texts: list[str], locale: str, *, cache_path: Path, dispatch
                 try:
                     for start in range(0, len(missing), BATCH_SIZE):
                         batch = missing[start:start + BATCH_SIZE]
-                        response = dispatch(_prompt(batch, locale))
+                        response = dispatch(_prompt(batch, locale, mode))
                         if response is None:
                             result["status"] = "unavailable"
                             break
@@ -125,7 +149,7 @@ def translate_texts(texts: list[str], locale: str, *, cache_path: Path, dispatch
                             result["model"] = f"{provider}:{model}"
                         else:
                             text = response[1]
-                        table.update(_parse(text, batch, locale))
+                        table.update(_parse(text, batch, locale, mode))
                 except Exception as exc:  # noqa: BLE001 - the view falls back to the original text
                     from .brainstorm import _safe_error
 
