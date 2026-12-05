@@ -2433,3 +2433,25 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **决策**：快照放在 `.git/` 下，不进版本库也不出现在 `git status`，无需改 `.gitignore`。没有改成用 `-c core.autocrlf=false` 执行 stash：那样暂存期间已跟踪文件会被写成 LF，恢复时还会因整文件换行差异产生冲突。用户手动执行 `git stash pop` 恢复时不会经过这一步。
 - **验证**：`tests/test_lineage_git_ops.py` 新增两例（LF/CRLF、已跟踪/未跟踪/未跟踪目录逐字节还原且快照清理；恢复时与新基线合并的文件保留合并结果），修复前 3 处失败、修复后通过；`test_lineage_git_ops`、`test_guided_lineage_api`、`test_stdlib_only` 共 44 项通过；从暂存区导出的干净副本上 Python 全量 1540 项通过（skipped 11）。
 - **提交**：`ce63b4d`。未推送。
+
+<a id="20261204-210500-gate-feedback-and-parallel-tests"></a>
+### [20261204-210500-gate-feedback-and-parallel-tests] 门禁失败反馈与越界诊断、规划器规则、并行测试脚本
+
+- **目的**：用户要求找出项目的优化点并直接执行。从 Phase 10 自举运行 `run-20261204-181955-26e68a` 的失败入手：`M1-T02` 的 `verify_cmd` 包含既有的 `tests.test_web_server`，功能必然改变该文件钉死的断言（返回键集合、事件列表、事件数），但该文件不在任务 `allowed_paths` 内，执行模型三次尝试得到同样三处失败（约 37 分钟、约 2.9 美元）后任务、里程碑、运行依次判 `FAILED`，界面只显示“Milestone M1 failed.”。
+- **修改**：
+  - `src/vibebaton/gates.py`：`summary_text` 去掉 `http.server` 访问日志行；stdout 与 stderr 共用 `max_chars` 预算并只保留尾部（原先每路固定截 2500 字符，本次事故约 3.5k 的失败块被切掉第一处失败，最后的 `text[:max_chars]` 还会切掉结尾）。新增 `out_of_scope_failing_tests`：从 unittest 的 `FAIL:`/`ERROR:` 标题行和 pytest 的 `FAILED`/`ERROR` 行解析出失败的测试文件，返回其中不在 `allowed_paths` 内的，匹配复用 `git_ops._matches_any_glob`。门禁超时时保留进程被终止前已输出的内容，再追加超时说明，退出码仍为 124。
+  - `src/vibebaton/engine.py`：只改 `_execute_task` 的机械门禁失败分支。存在越界失败测试时，在给下一次尝试的反馈末尾注明这些文件不可改、做不到时要在总结里点名；`mechanical_gate_caught` 事件 payload 增加 `out_of_scope_tests`；任务最终 `FAILED` 时在 `last_error` 开头加一行诊断。
+  - `prompts/l1_planner.md`：新增第 11 条，`verify_cmd` 运行的既有测试若会被本任务改动推翻，其文件必须列入该任务 `allowed_paths`，否则 `verify_cmd` 只跑本任务新测试，回归模块留给里程碑门禁。
+  - `scripts/run_tests_parallel.py`（新增，标准库）：每个 `tests/test_*.py` 单独开子进程，默认 14 路并行，只打印失败模块的输出；退出码非 0 或跑了 0 个用例都算失败。
+  - `tests/test_gate_feedback.py`（新增 17 例）。
+- **决策**：
+  - 只做诊断，不改状态机。越界失败后转 `WAITING_HUMAN` 并让人批准扩大白名单是更彻底的做法，但要新增决策类型，与 Phase 10 M3 的 `decision_kind` 重叠，留给用户决定是否并入 RFC。
+  - 门禁回执里的 `output_tail`（`evidence.py`）保持原始输出，不做过滤，回执是证据。
+  - 全量测试慢的原因是端到端用例各自启动 100–170 个 git 子进程（Windows 上每个约 70 毫秒），没有单一热点，所以按模块并行而不是改用例或产品代码。并发数由实测决定：8 路 220 秒；20 路 154 秒但出现一次 5 秒 HTTP 超时；14 路连跑 4 次无超时。
+  - `.bootstrap-runner` 是冻结快照，未同步；失败的自举运行未处理。
+- **验证**：最终状态下 `python scripts/run_tests_parallel.py`：107 个模块、1557 项通过（skipped 9），164 秒；总数与 `unittest.TestLoader().discover('tests')` 统计一致。串行基线为 1540 项约 1190 秒（改动前）。未跑前端测试（未改 `web/`）。越界诊断只在单元测试和引擎级用例里验证，未用真实自举运行复现。
+- **已知问题（未改）**：
+  - `tests/test_sandbox.py:114` 用 `text=True` 读取 `vibebaton --help` 输出；环境里设了 `PYTHONIOENCODING=utf-8` 且代码页为 cp936 时解码失败，`stdout` 为 `None`，两个子用例报 `TypeError`。本次验证是去掉该环境变量后跑的。
+  - `tests/test_web_server.py:137` 和 `tests/test_panel.py:743` 的 `urlopen(..., timeout=5)` 在机器繁忙时会超时，是 `test_guided_api` 偶发超时的同一根因。
+  - `test_lineage_e2e` 并行时耗时 117–136 秒，按文件大小排序启动偏晚，决定了并行总耗时。
+- **提交**：`5d6fe10`（门禁反馈、越界诊断、规划器规则及测试）、`a08825e`（并行测试脚本）。未推送。
