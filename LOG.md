@@ -2603,3 +2603,25 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - `[diagnosis].auto_apply` 在每次失败时读取当前配置，不是发车时的快照；中途关掉开关会立即生效。草稿没有规定这一点。
   - 草稿状态仍是“草稿，未立项”，`.baton/00_RFC.md` 仍是 Phase 10；README 未更新，等用户验收后再改。
 - **提交**：见本条所在提交。分支 `feat/p11-failure-diagnosis` 未合并、未推送。
+
+<a id="20261205-000531-p11-failed-decision-in-view"></a>
+### [20261205-000531-p11-failed-decision-in-view] 失败页面首屏可见性：横幅限高、抽屉先显示决策、确认步骤滚入可见区
+
+- **目的**：最后核查时发现失败横幅放入完整门禁输出，在 1280×860 下把抽屉挤到约 110px，诊断摘要和主按钮看不到。用户要求修横幅。目标是不滚动就能看到诊断摘要、主按钮和确认按钮。
+- **修改**：
+  - `GuidedFailedBanner.css`：`.guided-failed-banner__detail` 加 `max-height: 8rem; overflow: auto;`（`03f7c54`）。
+  - `ContextDrawer.tsx` 的 `FailedRunDecisionPanel`：顺序改为诊断摘要与按钮在前，其次两条提示，最后是原始失败输出（`6d7655b`）。
+  - `FailureDiagnosisSummary.tsx`：打开确认步骤时对确认区调用 `scrollIntoView({ block: 'nearest' })`（`b922b52`）。
+  - `FailureDiagnosis.css`：`.failure-diagnosis__confirm` 加 `scroll-margin-block: 1rem;`（`79f7233`）。
+  - 测试：`GuidedFailedBanner.test.ts` 加一条样式断言；`FailureDiagnosisSummary.test.ts` 加一条顺序断言和一条样式断言。
+- **决策**：
+  - 横幅用限高滚动而不是折叠展开：抽屉里的失败详情本来就是限高 16rem 的同一做法，不需要新文案和状态。
+  - 只限横幅不够：真机测量显示抽屉里那份同样的输出（256px）仍把主按钮压在可见区下方 234–274px，所以调整了抽屉内顺序。这偏离了 Phase 11 草稿写的“摘要渲染在失败详情下方”。
+  - 确认步骤滚入后按钮仍超出 8px。溯源显示滚动发生那一刻确认区的行间距是 6px、之后变为 8px（4 道间距合计 8px），为什么先是 6px 没有查明。用 1rem 滚动留白盖过这段偏差，没有修根因。
+  - 滚入可见区那一行没有单元测试：该组件的测试不挂真实 DOM，靠真机测量验证。
+- **验证（已验证）**：
+  - 前端全量 123 个文件、1669 条通过；`tsc --noEmit` 无输出；生产构建成功。未改 Python，未重跑 Python 全量。
+  - 真机（替身 CLI、无头 Chrome、788x 端口、临时仓库；由 Opus 5.5 子代理执行，主会话看过截图）四轮测量，最终在 1280×860 中文深色与英文浅色下：横幅高 242px（详情 128px，可滚动，键盘可聚焦并滚动）；抽屉可见高度 454px（原约 110px）；主按钮 top 700 / 721，完整在抽屉可见区内；确认步骤打开后“确认并重试”bottom 819，可见区到 827；取消后焦点回到主按钮。375×812 下无横向溢出，主按钮需滚动 531px（原 864px），确认按钮在视口内。没有引导会话的运行排列正常。
+  - 证据：`D:\Projects\VibeBaton-evidence\phase11anner-fix\`（含 `round2`、`round3`、`round4`）。
+- **未验证**：“带说明重试”的确认步骤只在失败详情很短、抽屉无需滚动的仓库上测过，没有真正用到滚动逻辑。
+- **提交**：`03f7c54`、`6d7655b`、`b922b52`、`79f7233`。分支 `feat/p11-failure-diagnosis` 未合并、未推送。
