@@ -2455,3 +2455,15 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - `tests/test_web_server.py:137` 和 `tests/test_panel.py:743` 的 `urlopen(..., timeout=5)` 在机器繁忙时会超时，是 `test_guided_api` 偶发超时的同一根因。
   - `test_lineage_e2e` 并行时耗时 117–136 秒，按文件大小排序启动偏晚，决定了并行总耗时。
 - **提交**：`5d6fe10`（门禁反馈、越界诊断、规划器规则及测试）、`a08825e`（并行测试脚本）。未推送。
+
+<a id="20261204-212200-rfc-p11-draft"></a>
+### [20261204-212200-rfc-p11-draft] Phase 11 RFC 草稿：运行失败后的模型诊断与受控处置
+
+- **目的**：用户提出在失败决策面板增加“让模型评估失败”、可追问的对话和授权后处置。讨论后改为两段式方案，并要求不等 Phase 10 完成、在独立分支并行实现。本条只记录草稿。
+- **修改**：新增 `docs/RFC_STUDIO_WORKBENCH_P11_DRAFT.md`（四个里程碑、20 条验收）。未改代码，未改 `.baton/00_RFC.md`，现行 RFC 仍是 Phase 10。
+- **决策**：
+  - 用户已拍板两项：模型只提出有类型的处置动作、由引擎执行（不给“最高权限”）；失败后自动只读诊断默认开，处置逐次确认，另设默认关闭、打开时带警告确认的“诊断后直接执行”项目级选项。
+  - 草稿另列 9 项仍待用户拍板的默认做法（直接执行的护栏、前置拦截列为 Non-Goal、门禁超时动作、叙述语言、锁外诊断、旧运行证据、稍后处理不写事件、白名单用事件叠加、追问不挂仓库），实现先按默认做法进行。
+  - 草稿由 Claude Opus 5.5（high）子代理起草；本分支 `feat/p11-failure-diagnosis` 取自 `main` 的 `73dfaab`，工作树在 `D:/Projects/VibeBaton-p11`，`web/node_modules` 用目录联接指向主工作树。
+- **验证**：抽查草稿引用的 15 处代码位置（`git_ops.py:733-746`、`gates.py:199/271`、`engine.py:883-888/998-1035/1374-1381/2062-2066`、`panel_isolation.py:129`、`db.py:932-968`、`GuidedWorkbench.tsx:1153-1167/1623-1635`、`MarkdownView.tsx:234`、`Modal.tsx:18`、`ScopeBadge.tsx:3`、`tests/test_web_server.py:645`，以及 Phase 10 标识未合入），全部与当前代码一致。草稿其余行号未逐条核对。两处草稿自标“未核实”：`test_live_stream…` 的失败原因、`/translations` 是否计入限额。
+- **提交**：见本条所在提交（仅在分支 `feat/p11-failure-diagnosis`，未合并，未推送）。
