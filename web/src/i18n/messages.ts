@@ -255,6 +255,7 @@ const GUIDED_M3_EN = {
       isolation_error: 'A read-only copy of the repository could not be prepared.',
       provider_error: 'The model call failed.',
       invalid_output: 'The model reply could not be read.',
+      interrupted: 'The diagnosis stopped before it reported back.',
       limit_reached: 'The run has reached its usage limit.',
       disabled: 'Automatic diagnosis is off for this project.',
       no_read_only_target: 'No configured model can run read-only.',
@@ -328,6 +329,8 @@ const GUIDED_M3_EN = {
       DIAGNOSIS_IN_PROGRESS: 'A diagnosis is already running for this run.',
       DIAGNOSIS_STALE: 'This diagnosis belongs to an earlier failure. Diagnose again or retry without it.',
       RUN_LIMIT_REACHED: 'The run has reached its usage limit, so no model was called.',
+      NO_READ_ONLY_TARGET: 'No ready model can run a read-only diagnosis.',
+      PROVIDER_ERROR: 'The model call failed. Try again or pick another model.',
     },
   },
   signOff: {
@@ -759,6 +762,7 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
       isolation_error: '无法准备仓库的只读副本。',
       provider_error: '模型调用失败。',
       invalid_output: '无法读取模型的回复。',
+      interrupted: '诊断在返回结果前中断了。',
       limit_reached: '运行已达到用量上限。',
       disabled: '本项目关闭了自动诊断。',
       no_read_only_target: '已配置的模型都不能以只读方式运行。',
@@ -830,6 +834,8 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
       DIAGNOSIS_IN_PROGRESS: '这次运行已有诊断在进行中。',
       DIAGNOSIS_STALE: '这份诊断属于更早的一次失败。请重新诊断，或不带诊断直接重试。',
       RUN_LIMIT_REACHED: '运行已达到用量上限，没有调用模型。',
+      NO_READ_ONLY_TARGET: '没有就绪的模型能以只读方式诊断。',
+      PROVIDER_ERROR: '模型调用失败，请重试或换一个模型。',
     },
   },
   signOff: {

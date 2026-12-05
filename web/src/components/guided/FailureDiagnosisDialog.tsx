@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useId, useState, type FormEvent, type RefObject } from 'react';
 import type { BatonApiClient, L0ModelsResult } from '../../api/client';
-import type { DiagnosisFacts, RunDiagnosisEntry, RunDiagnosisResponse } from '../../api/diagnosis';
+import type { DiagnosisFacts, RunDiagnosisResponse } from '../../api/diagnosis';
 import { formatDurationSec } from '../../engine/liveClock';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatReportedUsd } from '../inspector/billingFormat';
@@ -23,17 +23,19 @@ function formatWhen(value: number | string | null | undefined, locale: Locale, f
 
 /** What the drawer and the dialog say about the current diagnosis before, or instead of, its result. */
 export function diagnosisStatusText(
-  entry: RunDiagnosisEntry | null,
+  data: Pick<RunDiagnosisResponse, 'diagnoses' | 'current_id' | 'skipped'> | null,
   load: 'loading' | 'ready' | 'error',
   locale: Locale,
 ): string | null {
   const copy = MESSAGES[locale].guided.m3.diagnosis;
   const reasons: Record<string, string> = copy.reasons;
-  const reason = entry?.reason ? reasons[entry.reason] : undefined;
+  const entry = currentDiagnosis(data);
+  const reasonOf = (reason: string | null | undefined) => (reason ? reasons[reason] : undefined);
+  // A skip of the current failure outranks a diagnosis of an earlier one.
+  if (data?.skipped && (!entry || entry.superseded)) return [copy.skipped, reasonOf(data.skipped.reason)].filter(Boolean).join(' ');
   if (!entry) return load === 'loading' ? copy.loading : load === 'error' ? copy.loadFailed : copy.none;
   if (entry.status === 'running') return copy.running;
-  if (entry.status === 'failed') return [copy.failedStatus, reason].filter(Boolean).join(' ');
-  if (entry.status === 'skipped') return [copy.skipped, reason].filter(Boolean).join(' ');
+  if (entry.status === 'failed') return [copy.failedStatus, reasonOf(entry.reason)].filter(Boolean).join(' ');
   return entry.superseded ? copy.superseded : null;
 }
 
@@ -143,7 +145,7 @@ export function FailureDiagnosisDialog({
   const [model, setModel] = useState<string | null>(null);
   const [question, setQuestion] = useState('');
   const current = currentDiagnosis(data);
-  const status = diagnosisStatusText(current, load, locale);
+  const status = diagnosisStatusText(data, load, locale);
   const report = current?.status === 'completed' ? data?.report_markdown?.trim() ?? '' : '';
   const canChat = current?.status === 'completed' && !current.superseded;
 

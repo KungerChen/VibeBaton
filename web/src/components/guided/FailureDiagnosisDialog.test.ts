@@ -27,7 +27,7 @@ const REPORT = [
 
 function facts(): DiagnosisFacts {
   return {
-    run: { status: 'FAILED', mode: 'overnight', summary: 'Milestone M1 failed.', created_at: 1764864000, finished_at: null, has_session: false },
+    run: { status: 'FAILED', mode: 'overnight', summary: 'Milestone M1 failed.', created_at: 1764864000, finished_at: null, has_guided_session: false },
     milestones: [], tasks: [],
     failed_tasks: [{
       task_id: 'M1-T02', allowed_paths: [], verify_cmd: 'python -m unittest tests.test_web_server', attempts: 3,

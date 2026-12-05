@@ -1,14 +1,15 @@
 // Phase 11 failure diagnosis: the Studio's reading of the server contract, kept in one place so it can be
-// aligned with src/vibebaton/web_diagnosis.py and the extended /retry handler once they land.
+// aligned with src/vibebaton/diagnosis.py (diagnosis_overview), web_diagnosis.py and the extended /retry handler.
 // Fields marked "assumed" are not spelled out in docs/RFC_STUDIO_WORKBENCH_P11_DRAFT.md.
 
 import type { ExpressionStyle } from '../lib/expressionStyle';
 
 export type DiagnosisCategory = 'transient' | 'deterministic' | 'undetermined';
 export type DiagnosisActionKind = 'retry' | 'retry_with_scope' | 'retry_with_gate_timeout' | 'stop_and_replan' | 'none';
-/** Assumed: one status per listed diagnosis, derived from its started/completed/failed/skipped events. */
-export type DiagnosisStatus = 'running' | 'completed' | 'failed' | 'skipped';
-export type DiagnosisFailureReason = 'read_only_violation' | 'isolation_error' | 'provider_error' | 'invalid_output';
+/** A listed diagnosis's state from its started/completed/failed events; skips are reported apart, in `skipped`. */
+export type DiagnosisStatus = 'running' | 'completed' | 'failed';
+/** `interrupted` is the server's name for a diagnosis left running too long. */
+export type DiagnosisFailureReason = 'read_only_violation' | 'isolation_error' | 'provider_error' | 'invalid_output' | 'interrupted';
 export type DiagnosisSkipReason = 'limit_reached' | 'disabled' | 'no_read_only_target';
 
 /** The model's proposal after the server's dry-run validation; the server sends `null` for one that failed it. */
@@ -32,10 +33,12 @@ export interface RunDiagnosisEntry {
   /** The diagnosing model as `provider:model@effort`. */
   target: string | null;
   created_at: number | string | null;
+  completed_at?: number | string | null;
+  failure_epoch?: number | null;
   /** Assumed: the structured `root_cause` (at most 300 characters) for the drawer summary. */
   root_cause?: string | null;
-  /** Assumed: the failed or skipped event's `reason`. */
-  reason?: DiagnosisFailureReason | DiagnosisSkipReason | string | null;
+  /** The failed event's `reason`. */
+  reason?: DiagnosisFailureReason | string | null;
 }
 
 export interface DiagnosisGateReceipt {
@@ -51,9 +54,10 @@ export interface DiagnosisExecution {
   cost_usd: number | null;
 }
 
-/** Assumed field names for one FAILED task of the deterministic fact pack. */
+/** One FAILED task of the deterministic fact pack. */
 export interface DiagnosisFailedTask {
   task_id: string;
+  milestone_id?: string | null;
   title?: string | null;
   allowed_paths: string[];
   verify_cmd: string | null;
@@ -72,11 +76,10 @@ export interface DiagnosisFacts {
     summary: string | null;
     created_at: number | string | null;
     finished_at: number | string | null;
-    /** Assumed name for "whether the run has a guided session". */
-    has_session: boolean;
+    has_guided_session: boolean;
   };
-  milestones: { id: string; status: string }[];
-  tasks: { id: string; status: string }[];
+  milestones: { milestone_id: string; status: string }[];
+  tasks: { task_id: string; status: string; attempts?: number }[];
   failed_tasks: DiagnosisFailedTask[];
   limit_state?: unknown;
   failure_epoch: number;
@@ -106,6 +109,8 @@ export interface RunDiagnosisResponse {
   report_markdown: string | null;
   /** The current diagnosis's conversation, oldest first. */
   chat: DiagnosisChatTurn[];
+  /** The latest skip in the current failure, unless a diagnosis started after it. */
+  skipped?: { reason: DiagnosisSkipReason | string | null; trigger?: string | null; created_at?: number | string | null } | null;
 }
 
 export type DiagnosisLocale = 'zh' | 'en';
@@ -121,6 +126,8 @@ export interface StartRunDiagnosisRequest {
 export interface StartRunDiagnosisResult {
   diagnosis_id: string;
   status: 'running';
+  target?: string;
+  heterogeneous?: boolean;
 }
 
 export interface DiagnosisChatRequest {
@@ -159,5 +166,6 @@ export interface RetryRunResult {
   };
 }
 
-/** Error codes these endpoints return with 409. */
-export type DiagnosisConflictCode = 'RUN_NOT_FAILED' | 'DIAGNOSIS_IN_PROGRESS' | 'DIAGNOSIS_STALE' | 'RUN_LIMIT_REACHED';
+/** Error codes of these endpoints: 409, except PROVIDER_ERROR (502); the last two come from the server, not the RFC. */
+export type DiagnosisErrorCode =
+  | 'RUN_NOT_FAILED' | 'DIAGNOSIS_IN_PROGRESS' | 'DIAGNOSIS_STALE' | 'RUN_LIMIT_REACHED' | 'NO_READ_ONLY_TARGET' | 'PROVIDER_ERROR';

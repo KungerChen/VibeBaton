@@ -7,9 +7,9 @@ import {
 
 function facts(exitCodes: (number | null)[] = [1, 1, 1], extra: Partial<DiagnosisFacts['failed_tasks'][number]> = {}): DiagnosisFacts {
   return {
-    run: { status: 'FAILED', mode: 'overnight', summary: 'Milestone M1 failed.', created_at: 1, finished_at: 2, has_session: false },
-    milestones: [{ id: 'M1', status: 'FAILED' }],
-    tasks: [{ id: 'M1-T02', status: 'FAILED' }],
+    run: { status: 'FAILED', mode: 'overnight', summary: 'Milestone M1 failed.', created_at: 1, finished_at: 2, has_guided_session: false },
+    milestones: [{ milestone_id: 'M1', status: 'FAILED' }],
+    tasks: [{ task_id: 'M1-T02', status: 'FAILED' }],
     failed_tasks: [{
       task_id: 'M1-T02', allowed_paths: ['src/vibebaton/web_server.py'], verify_cmd: 'python -m unittest', attempts: 3,
       executions: [
@@ -51,7 +51,7 @@ describe('primaryFailureAction', () => {
     for (const entry of [
       diagnosis(null, null, { status: 'running' }),
       diagnosis(null, null, { status: 'failed', reason: 'read_only_violation' }),
-      diagnosis(null, null, { status: 'skipped', reason: 'limit_reached' }),
+      diagnosis(null, null, { status: 'failed', reason: 'interrupted' }),
       diagnosis('undetermined'),
       diagnosis('deterministic', SCOPE, { superseded: true }),
     ]) {

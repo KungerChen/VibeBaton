@@ -23,9 +23,9 @@ function elements(node: ReactNode): Tree[] {
 
 function facts(exitCodes: number[] = [1, 1, 1], hasSession = false): DiagnosisFacts {
   return {
-    run: { status: 'FAILED', mode: 'overnight', summary: 'Milestone M1 failed.', created_at: 1, finished_at: 2, has_session: hasSession },
-    milestones: [{ id: 'M1', status: 'FAILED' }],
-    tasks: [{ id: 'M1-T02', status: 'FAILED' }],
+    run: { status: 'FAILED', mode: 'overnight', summary: 'Milestone M1 failed.', created_at: 1, finished_at: 2, has_guided_session: hasSession },
+    milestones: [{ milestone_id: 'M1', status: 'FAILED' }],
+    tasks: [{ task_id: 'M1-T02', status: 'FAILED' }],
     failed_tasks: [{
       task_id: 'M1-T02', allowed_paths: ['src/vibebaton/web_server.py'], verify_cmd: 'python -m unittest tests.test_web_server',
       attempts: 3,
@@ -210,7 +210,9 @@ describe('drawer summary', () => {
       ['running', response(entry({ status: 'running', category: null, recommended_action: null })), copy.running],
       ['failed', response(entry({ status: 'failed', category: null, recommended_action: null, reason: 'read_only_violation' })),
         `${copy.failedStatus} ${copy.reasons.read_only_violation}`],
-      ['skipped', response(entry({ status: 'skipped', category: null, recommended_action: null, reason: 'limit_reached' })),
+      ['skipped', response(null, { skipped: { reason: 'limit_reached', trigger: 'auto' } }),
+        `${copy.skipped} ${copy.reasons.limit_reached}`],
+      ['skipped after an earlier diagnosis', response(entry({ superseded: true }), { skipped: { reason: 'limit_reached' } }),
         `${copy.skipped} ${copy.reasons.limit_reached}`],
       ['superseded', response(entry({ superseded: true })), copy.superseded],
       ['undetermined', response(entry({ category: 'undetermined', recommended_action: null })), null],
@@ -223,7 +225,7 @@ describe('drawer summary', () => {
         expect(view.primaries().length, `${name} primary=${primary}`).toBe(primary ? 1 : 0);
         if (status) expect(view.text(), name).toContain(status);
         // A failed, skipped or running diagnosis shows no category and no proposed fix.
-        if (['load error', 'none', 'running', 'failed', 'skipped', 'superseded', 'undetermined'].includes(name)) {
+        if (name !== 'transient' && name !== 'deterministic') {
           expect(view.actions()[0], name).toBe('retry');
           expect(view.tree().some((node) => node.props['data-field'] === 'scope-paths'), name).toBe(false);
         }

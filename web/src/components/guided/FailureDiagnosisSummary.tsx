@@ -119,7 +119,7 @@ export function FailureDiagnosisSummary({
   const usable = current?.status === 'completed' && !current.superseded ? current : null;
   // A confirmation lasts only while the diagnosis it came from is still the current one.
   const confirmOpen = confirming && usable ? confirming : null;
-  const status = binding ? (starting ? copy.starting : diagnosisStatusText(current, diagnosis.load, locale)) : null;
+  const status = binding ? (starting ? copy.starting : diagnosisStatusText(diagnosis.data, diagnosis.load, locale)) : null;
 
   useEffect(() => {
     if (!confirmOpen) return;
