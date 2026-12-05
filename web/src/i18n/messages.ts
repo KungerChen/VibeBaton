@@ -1091,6 +1091,24 @@ const SETTINGS_EN = {
   working: 'Working...',
   on: 'On',
   off: 'Off',
+  diagnosis: {
+    title: 'Failure diagnosis',
+    autoDiagnose: 'Diagnose failures automatically (read-only)',
+    autoDiagnoseHelp: 'After a run fails, a different model reads the failure in a read-only copy of the repository and suggests what to do. Each diagnosis is a model call that counts toward the run limits.',
+    autoApply: 'Apply the suggested action after a diagnosis',
+    autoApplyHelp: 'When this is off, every suggested action waits for you to confirm it.',
+    loadFailed: 'The diagnosis settings could not be read.',
+    saved: 'Diagnosis settings saved',
+    confirm: {
+      title: 'Apply suggested actions without asking?',
+      consequence: 'While a run is unattended overnight, the engine may carry out the suggestion of a model on its own: add files to the allowed paths of a task or extend the gate timeout, then retry. Retries call models and cost money.',
+      oncePerFailure: 'At most one action is applied for each failure.',
+      replanNeedsYou: 'Stopping and replanning always needs your confirmation.',
+      mergeNeedsYou: 'You still review and accept the final merge.',
+      enable: 'Enable anyway',
+      cancel: 'Cancel',
+    },
+  },
 };
 const SETTINGS_ZH: StringShape<typeof SETTINGS_EN> = {
   title: '设置',
@@ -1157,6 +1175,24 @@ const SETTINGS_ZH: StringShape<typeof SETTINGS_EN> = {
   working: '处理中',
   on: '已开启',
   off: '已关闭',
+  diagnosis: {
+    title: '失败诊断',
+    autoDiagnose: '失败后自动诊断（只读）',
+    autoDiagnoseHelp: '运行失败后，由另一个模型在仓库的只读副本里分析失败并给出建议。每次诊断都是一次模型调用，计入运行上限。',
+    autoApply: '诊断后直接执行建议的处置',
+    autoApplyHelp: '关闭时，每个建议的处置都要你确认后才执行。',
+    loadFailed: '无法读取失败诊断设置。',
+    saved: '失败诊断设置已保存',
+    confirm: {
+      title: '要直接执行建议的处置吗？',
+      consequence: '隔夜无人值守时，模型的建议可能被自动执行：扩大任务白名单、延长门禁超时并重试，这会产生模型花费。',
+      oncePerFailure: '每次失败至多自动执行一次。',
+      replanNeedsYou: '停止并重新规划始终需要你确认。',
+      mergeNeedsYou: '最终合并仍需你验收。',
+      enable: '仍要开启',
+      cancel: '取消',
+    },
+  },
 };
 
 const PALETTE_EN = {

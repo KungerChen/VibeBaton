@@ -106,6 +106,8 @@ export interface ModalProps {
   open: boolean;
   title: string;
   wide?: boolean;
+  /** Opened from inside another overlay (such as Settings), which stays open underneath it. */
+  nested?: boolean;
   onClose(): void;
   children: ReactNode;
 }

@@ -166,6 +166,17 @@ export interface RetryRunResult {
   };
 }
 
+/** The project's `[diagnosis]` table; `PUT /api/config/diagnosis` takes exactly these two keys. */
+export interface DiagnosisSettings {
+  auto_on_failure: boolean;
+  auto_apply: boolean;
+}
+
+/** `GET/PUT /api/config/diagnosis`; a missing table reads as on and off. */
+export interface DiagnosisConfigResponse extends DiagnosisSettings {
+  config_path: string;
+}
+
 /** Error codes of these endpoints: 409, except PROVIDER_ERROR (502); the last two come from the server, not the RFC. */
 export type DiagnosisErrorCode =
   | 'RUN_NOT_FAILED' | 'DIAGNOSIS_IN_PROGRESS' | 'DIAGNOSIS_STALE' | 'RUN_LIMIT_REACHED' | 'NO_READ_ONLY_TARGET' | 'PROVIDER_ERROR';

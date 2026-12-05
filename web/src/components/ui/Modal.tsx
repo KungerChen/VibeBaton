@@ -15,11 +15,11 @@ export function canOpenModalDialog(
   return typeof dialog.closest === 'function' ? dialog.closest('[hidden]') === null : true;
 }
 
-export function Modal({ open, title, wide = false, onClose, children }: ModalProps) {
+export function Modal({ open, title, wide = false, nested = false, onClose, children }: ModalProps) {
   const { messages } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  useExclusiveOverlay(titleId, open, onClose);
+  useExclusiveOverlay(titleId, open && !nested, onClose);
 
   useEffect(() => {
     const dialog = dialogRef.current;

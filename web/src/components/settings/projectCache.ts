@@ -1,4 +1,5 @@
 import type { BatonApiClient, LineupProfilesResponse, ModelCatalogResponse } from '../../api/client';
+import type { DiagnosisConfigResponse } from '../../api/diagnosis';
 import type { PricingStatusResponse, RolesConfigResponse } from '../../types/graph';
 
 interface ProjectSettingsData {
@@ -6,6 +7,7 @@ interface ProjectSettingsData {
   modelCatalog: ModelCatalogResponse;
   lineupProfiles: LineupProfilesResponse;
   pricing: PricingStatusResponse;
+  diagnosisConfig: DiagnosisConfigResponse;
 }
 
 interface ProjectSettingsCache {
@@ -65,4 +67,7 @@ export function warmProjectCache(client: BatonApiClient) {
   if (!cached.modelCatalog) void refreshProjectCache(client, 'modelCatalog', () => client.getModelCatalog()).catch(() => {});
   if (!cached.lineupProfiles) void refreshProjectCache(client, 'lineupProfiles', () => client.getLineupProfiles()).catch(() => {});
   if (!cached.pricing) void refreshProjectCache(client, 'pricing', () => client.getPricing()).catch(() => {});
+  if (!cached.diagnosisConfig) {
+    void refreshProjectCache(client, 'diagnosisConfig', () => client.getDiagnosisConfig()).catch(() => {});
+  }
 }

@@ -36,6 +36,8 @@ import type {
 import type {
   DiagnosisChatRequest,
   DiagnosisChatResult,
+  DiagnosisConfigResponse,
+  DiagnosisSettings,
   RetryRunRequest,
   RetryRunResult,
   RunDiagnosisResponse,
@@ -1166,6 +1168,7 @@ export class BatonApiClient {
     max_model_minutes: 0,
     max_reported_cost_usd: 0,
   };
+  private demoDiagnosis: DiagnosisSettings = { auto_on_failure: true, auto_apply: false };
   private readonly demoCredentials = new Map<string, string>();
   private demoCustomPricing = new Map<string, PricingModelEntry>();
 
@@ -1269,6 +1272,20 @@ export class BatonApiClient {
     }
     this.demoLimits = { ...limits };
     return { limits: { ...limits }, config_path: DEMO_ROLES_CONFIG.config_path };
+  }
+
+  async getDiagnosisConfig(): Promise<DiagnosisConfigResponse> {
+    if (this.mode === 'local') return this.requestJson('/api/config/diagnosis');
+    return { ...this.demoDiagnosis, config_path: DEMO_ROLES_CONFIG.config_path };
+  }
+
+  /** Writes both switches; the server rejects any other key. */
+  async setDiagnosisConfig({ auto_on_failure, auto_apply }: DiagnosisSettings): Promise<DiagnosisConfigResponse> {
+    if (this.mode === 'local') {
+      return this.requestJson('/api/config/diagnosis', { method: 'PUT', body: { auto_on_failure, auto_apply } });
+    }
+    this.demoDiagnosis = { auto_on_failure, auto_apply };
+    return { ...this.demoDiagnosis, config_path: DEMO_ROLES_CONFIG.config_path };
   }
 
   testNotifications(): Promise<NotificationsTestResponse> {

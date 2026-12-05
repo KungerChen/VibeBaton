@@ -11,6 +11,7 @@ import type { LineupDraft } from '../guided/GuidedBrainstormStep';
 import { Preferences } from './Preferences';
 import { Notifications } from './Notifications';
 import { ProjectDefaults } from './ProjectDefaults';
+import { DiagnosisDefaults } from './DiagnosisDefaults';
 import { ProjectPricing } from './ProjectPricing';
 import { warmProjectCache } from './projectCache';
 import { ProjectLineups } from './ProjectLineups';
@@ -82,6 +83,7 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
         {section === 'providers' && local && <GuidedSetupStep locale={locale} api={client} providersOnly activePrimary={false} onReady={() => {}} />}
         {section === 'project' && local && <>
           <ProjectDefaults client={client} onToast={onToast} onSaved={onDefaultsSaved} />
+          <DiagnosisDefaults client={client} onToast={onToast} />
           <ProjectLineups client={client} draft={lineup} onSaved={onDefaultsSaved} />
           <ProjectPricing client={client} pendingChange={pricingWrite} />
         </>}
