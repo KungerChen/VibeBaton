@@ -160,3 +160,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261204-190000-stash-exact-bytes | 2026-12-04 | 暂存恢复逐字节还原，修复 LF 文件经 stash 往返后变成 CRLF | [LOG.md:2425](LOG.md#20261204-190000-stash-exact-bytes) | ce63b4d（未推送）
 20261204-210500-gate-feedback-and-parallel-tests | 2026-12-04 | 门禁失败反馈不再截断并标出白名单外的失败测试，规划器新增第 11 条规则，新增并行测试脚本（全量约 20 分钟降到约 3 分钟） | [LOG.md:2437](LOG.md#20261204-210500-gate-feedback-and-parallel-tests) | 5d6fe10, a08825e（未推送）
 20261204-214500-p10-run-allowed-paths-retry | 2026-12-04 | 给 Phase 10 自举运行的 9 个任务白名单补上门禁里跑的回归测试文件，经 Studio 重试接口恢复运行 | [LOG.md:2459](LOG.md#20261204-214500-p10-run-allowed-paths-retry) | 计划文件不进版本库；LOG 未提交
+20261204-235100-p10-run-timeout-retry | 2026-12-04 | Phase 10 自举运行第二次失败（`M2-T02` 撞 2400 秒硬超时），将 `codex_sub` 硬超时调到 3600 秒并经 Studio 重试接口恢复 | [LOG.md:2480](LOG.md#20261204-235100-p10-run-timeout-retry) | 配置文件不进版本库；LOG 未提交
+20261205-000100-frontend-runtime-and-test-hygiene | 2026-12-05 | 全面审查后的第一批：前端运行时 6 项（时间线滚动、抽屉刷新、Markdown 记忆化、后台轮询、术语抽屉、旧快照覆盖）与测试卫生 5 项（通知与定价同步、超时、导入、编码、git 隔离） | [LOG.md:2497](LOG.md#20261205-000100-frontend-runtime-and-test-hygiene) | 54c3ac8, d189d05
