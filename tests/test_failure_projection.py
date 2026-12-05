@@ -111,5 +111,94 @@ class BriefingProjectionTests(unittest.TestCase):
         self.assertEqual(digest["notable_total"], 2)
 
 
+class CaseExportProjectionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.store, self.repo = _seed(self)
+        self.enterContext(patch(
+            "vibebaton.credentials.default_credentials_path", return_value=self.repo / "credentials.json",
+        ))
+
+    def _write_diagnosis(self) -> None:
+        directory = run_directory(self.repo, _RUN_ID) / "diagnosis" / "diagnosis_1"
+        directory.mkdir(parents=True)
+        (directory / "report.md").write_text(
+            f"# Why it failed\n\nThe gate printed `{_SECRET}` from C:\\Users\\caseworker\\keys.txt.\n",
+            encoding="utf-8", newline="\n",
+        )
+        turns = [
+            {"role": "user", "content": f"Is {_SECRET} the key?", "model": None, "at": 1.0},
+            {"role": "assistant", "content": "It is a leaked token; rotate it.", "model": "agy_sub:gemini-4-carbon", "at": 1.0},
+        ]
+        (directory / "chat.jsonl").write_text(
+            "".join(json.dumps(turn) + "\n" for turn in turns) + "not json\n", encoding="utf-8", newline="\n",
+        )
+
+    def test_export_carries_the_sanitized_report_and_chat(self) -> None:
+        self._write_diagnosis()
+        _log_phase11(self.store)
+        baseline = export_sanitized_case(self.store, _RUN_ID, title="Projection")
+
+        serialized = json.dumps(baseline)
+        self.assertNotIn(_SECRET, serialized)
+        self.assertNotIn("caseworker", serialized)
+        self.assertIs(baseline["redaction_report"]["clean"], True)
+        self.assertGreaterEqual(baseline["redaction_report"]["secrets_redacted"], 2)
+        self.assertEqual(baseline["diagnoses"], [{
+            "diagnosis_id": "diagnosis_1",
+            "category": "deterministic",
+            "target": "agy_sub:gemini-4-carbon@medium",
+            "root_cause": "A pinned key set",
+            "report_markdown": "# Why it failed\n\nThe gate printed `[REDACTED]` from <home>\\keys.txt.\n",
+            "chat": [
+                {"role": "user", "content": "Is [REDACTED] the key?"},
+                {"role": "assistant", "content": "It is a leaked token; rotate it."},
+            ],
+        }])
+
+    def test_trace_maps_diagnosis_events_and_scope_extension(self) -> None:
+        self._write_diagnosis()
+        _log_phase11(self.store)
+        bundle = export_sanitized_case(self.store, _RUN_ID)
+        by_message = {event["message"]: event for event in bundle["trace"]}
+        worker = next(node["id"] for node in bundle["graph"]["nodes"] if node["type"] == "worker_node")
+
+        for message in (
+            "Failure diagnosis diagnosis_1 started with agy_sub:gemini-4-carbon@medium",
+            "Failure diagnosis diagnosis_1: deterministic",
+            "Failure diagnosis diagnosis_2 failed: provider_error",
+            "Failure diagnosis skipped: limit_reached",
+        ):
+            self.assertEqual((by_message[message]["kind"], by_message[message]["outcome"]), ("node_completed", "info"))
+            self.assertEqual(by_message[message]["node_id"], "l0_planner")
+        scope = by_message["Extended the allowed paths of M1-T1 by 1 file"]
+        self.assertEqual((scope["kind"], scope["outcome"], scope["node_id"]), ("node_completed", "info", worker))
+
+    def test_scope_extension_without_a_task_column_uses_its_payload(self) -> None:
+        self.store.log_event(
+            _RUN_ID, "task_scope_extended", message="Extended M1-T1", actor="engine",
+            payload={"task_id": "M1-T1", "added_paths": ["tests/test_api.py"], "source": "auto_apply"},
+        )
+        bundle = export_sanitized_case(self.store, _RUN_ID)
+        worker = next(node["id"] for node in bundle["graph"]["nodes"] if node["type"] == "worker_node")
+        [scope] = [event for event in bundle["trace"] if event["message"] == "Extended M1-T1"]
+        self.assertEqual(scope["node_id"], worker)
+
+    def test_without_review_summaries_the_model_text_stays_out(self) -> None:
+        self._write_diagnosis()
+        _log_phase11(self.store)
+        bundle = export_sanitized_case(self.store, _RUN_ID, include_review_summaries=False)
+        self.assertEqual(bundle["diagnoses"], [{
+            "diagnosis_id": "diagnosis_1", "category": "deterministic", "target": "agy_sub:gemini-4-carbon@medium",
+        }])
+        self.assertNotIn("leaked token", json.dumps(bundle))
+
+    def test_a_missing_report_and_a_run_without_diagnoses(self) -> None:
+        bundle = export_sanitized_case(self.store, _RUN_ID)
+        self.assertNotIn("diagnoses", bundle)
+        _log_phase11(self.store)
+        [entry] = export_sanitized_case(self.store, _RUN_ID)["diagnoses"]
+        self.assertEqual((entry["report_markdown"], entry["chat"]), ("", []))
+
+
 if __name__ == "__main__":
     unittest.main()

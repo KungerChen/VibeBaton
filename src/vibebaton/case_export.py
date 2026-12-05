@@ -16,10 +16,12 @@ from typing import TYPE_CHECKING, Any, Iterable, Literal
 from . import credentials
 from .allocation import parse_model_spec
 from .config import BatonConfig, HotReloadConfig, find_config_path
+from .diagnosis import read_chat, read_report
 from .graph_engine import GraphTraceEvent, TraceKind
 from .graph_schema import EdgeSpec, NodeSpec, NodeType, WorkflowGraph, validate_graph
 from .panel import PANEL_CROSS_REVIEW_COMPLETED, PANEL_CROSS_REVIEW_FAILED
 from .report import _BillingTelemetry, _parse_json_payload, _parse_role_event_meta, _record_billing, panel_billing_usage
+from .schemas import is_worktree_id
 
 if TYPE_CHECKING:
     from .db import StateStore
@@ -447,6 +449,10 @@ _STATUS_ALIASES = {
     "milestone_started": "milestone_running",
 }
 _GATE_FAILURES = {"gate_failed", "mechanical_gate_caught", "milestone_gate_failed"}
+_DIAGNOSIS_KINDS = (
+    "failure_diagnosis_started", "failure_diagnosis_completed", "failure_diagnosis_failed", "failure_diagnosis_skipped",
+)
+_DIAGNOSIS_CATEGORIES = ("transient", "deterministic", "undetermined")
 _TRACE_TRANSITIONS: dict[str, _TraceTransition] = {
     **{
         f"{scope}_{status}": transition
@@ -470,6 +476,9 @@ _TRACE_TRANSITIONS: dict[str, _TraceTransition] = {
     "run_failed": ("graph_halted", "failed"),
     "run_exception": ("graph_halted", "failed"),
     **{kind: ("node_completed", "retry") for kind in _GATE_FAILURES},
+    # A failure diagnosis is a run-level note; a scope extension belongs to its task.
+    **{kind: ("node_completed", "info") for kind in _DIAGNOSIS_KINDS},
+    "task_scope_extended": ("node_completed", "info"),
 }
 _REVIEW_MESSAGES = {
     "task_review_passed": "Passed review",
@@ -682,6 +691,9 @@ def build_case_trace(
                 or reviewer_ids.get(event.get("milestone_id"))
                 or _PLANNER_ID
             )
+            if event_kind == "task_scope_extended" and node_id == _PLANNER_ID:
+                scope_task = _parse_json_payload(event.get("payload_json")).get("task_id")
+                node_id = worker_ids.get(scope_task, node_id) if isinstance(scope_task, str) else node_id
         message = event.get("message") or event_kind
         if event_kind.startswith("rfc_"):
             message = f"RFC: {rfc_name}" if rfc_name else "RFC referenced"
@@ -831,6 +843,38 @@ def build_case_meta(
     return meta
 
 
+def build_case_diagnoses(run: _Row, events: list[_Row], ctx: _RedactionContext) -> list[_Row]:
+    """Each completed failure diagnosis; its report and chat are model text, kept with the review summaries."""
+    repo = Path(run["repo_path"])
+    diagnoses: list[_Row] = []
+    for event in events:
+        if event["kind"] != "failure_diagnosis_completed":
+            continue
+        payload = _parse_json_payload(event.get("payload_json"))
+        diagnosis_id = payload.get("diagnosis_id")
+        if not isinstance(diagnosis_id, str) or not is_worktree_id(diagnosis_id):
+            continue
+        category = payload.get("category")
+        entry: _Row = {
+            "diagnosis_id": diagnosis_id,
+            "category": category if category in _DIAGNOSIS_CATEGORIES else None,
+            "target": sanitize_text(str(payload.get("target") or ""), ctx),
+        }
+        if ctx.include_review_summaries:
+            try:
+                report = read_report(repo, run["id"], diagnosis_id) or ""
+                chat = read_chat(repo, run["id"], diagnosis_id)
+            except (OSError, ValueError):
+                report, chat = "", []
+            entry["root_cause"] = sanitize_text(str(payload.get("root_cause") or ""), ctx)
+            entry["report_markdown"] = sanitize_text(report, ctx)
+            entry["chat"] = [
+                {"role": turn["role"], "content": sanitize_text(turn["content"], ctx)} for turn in chat
+            ]
+        diagnoses.append(entry)
+    return diagnoses
+
+
 def audit_serialized(bundle_json: str, literal_secrets: tuple[re.Pattern[str], ...] = ()) -> bool:
     """Scan escaped JSON keys and values for any surviving supported patterns."""
     try:
@@ -895,6 +939,7 @@ def export_sanitized_case(
     graph = build_case_graph(run, milestones, tasks, ctx, node_ids=node_ids)
     trace = build_case_trace(run, events, milestones, tasks, ctx, graph=graph, node_ids=node_ids)
     meta = build_case_meta(run, milestones, tasks, events, ctx=ctx, graph=graph)
+    diagnoses = build_case_diagnoses(run, events, ctx)
     bundle: dict[str, Any] = {
         "schema_version": "baton-case/v1",
         "case_id": case_id,
@@ -906,6 +951,8 @@ def export_sanitized_case(
         "graph": graph,
         "trace": trace,
     }
+    if diagnoses:
+        bundle["diagnoses"] = diagnoses
     ctx.report.clean = audit_serialized(json.dumps(bundle, ensure_ascii=False), ctx.literal_secrets)
     bundle["redaction_report"]["clean"] = ctx.report.clean
     return bundle
