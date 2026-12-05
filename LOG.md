@@ -2494,3 +2494,23 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 另用一个 `sitecustomize` 审计钩子跑了一遍全量，拦截并记录所有到达真实 CLI 的诊断调用。结果是 0 次真实 CLI 调用；既有测试里有 21 次自动诊断，都安静地写了 `failure_diagnosis_skipped`。审计那一轮 `test_web_server` 的 SSE 用例清理临时目录时报过一次 WinError 32，单独重跑通过，最终全量也通过。
   - 未用真实模型跑过；未跑前端测试（未改 `web/`）。
 - **提交**：`dfa0026`、`74dd618`、`3b9ce4e`、`96da64c`、`681b37a`，仅在分支 `feat/p11-failure-diagnosis`，未合并，未推送。
+
+<a id="20261204-223000-p11-m3-diagnosis-panel"></a>
+### [20261204-223000-p11-m3-diagnosis-panel] Phase 11 M3：失败面板诊断摘要、诊断宽弹窗与对话（前端）
+
+- **目的**：让失败运行的抽屉面板按诊断结果给出唯一主按钮，并提供只读的完整诊断和追问；没有引导会话的运行同样可用。
+- **修改**：
+  - 新增 `web/src/api/diagnosis.ts`（接口契约类型）；`client.ts` 新增 `getRunDiagnosis`、`startRunDiagnosis`、`sendDiagnosisChat`，`retryRun` 增加可选请求体（不传时仍发 `{}`）。
+  - 新增纯函数 `failureDiagnosis.ts`，以及 `FailureDiagnosisSummary.tsx`、`FailureDiagnosisDialog.tsx`、`FailureDiagnosis.css`。
+  - `FailedRunDecisionPanel` 的按钮区交给摘要组件；`GuidedWorkbench` 只在挂载点多传一行诊断数据，`primaryTarget` 仲裁未动。
+  - `messages.ts` 中英两侧新增 `guided.m3.diagnosis`；`L0ModelSwitcher` 增加可选 `label`。
+- **决策**：
+  - 数据获取放在摘要组件自己的 hook 里，用最新事件 ID 触发重读，工作台改动最小。
+  - 带说明、扩大白名单、延长超时三种重试先确认（列出新增路径、超时值、说明全文），每次确认生成一个幂等键；普通重试保持原行为，不加确认。
+  - 与草稿规则表的偏离：每种状态都保留“稍后处理”（不写事件）；已有诊断时多一个“查看诊断”；超时重试做主按钮时保留普通重试为次要按钮。
+  - 契约类型已按 M1 后端实际字段对齐（顶层 `skipped`、条目 `root_cause`、失败原因 `interrupted`、错误码 `NO_READ_ONLY_TARGET` 与 `PROVIDER_ERROR`）。
+  - 由 Claude Opus 5.5（high）子代理实现，与 M1 在同一工作树并行。
+- **验证**：
+  - 子代理报告：Vitest 120 个文件、1618 条用例全部通过；`tsc --noEmit` 0 个错误；`vite build` 成功。主会话尚未独立复跑，留到最后核查。
+  - 未验证：真浏览器下的键盘、375px、深浅主题走查（属于 M4），以及与真实后端的联调。
+- **提交**：`21172b8`、`737be6f`、`291f2a8`、`ddc3cc8`、`10bfa92`、`ae525cd`（`ddc3cc8` 单独检出时有一条测试依赖 `10bfa92`，到 HEAD 通过）。未合并，未推送。
