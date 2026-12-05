@@ -479,6 +479,48 @@
   overflow-wrap: anywhere;
 }
 
+/* A Markdown task summary keeps the size and colour of the note it stands in for. */
+.guided-sign-off__outcome-note[data-markdown='block'] .markdown-view,
+.guided-sign-off__deliverable-summary[data-markdown='block'] .markdown-view {
+  gap: 0.375rem;
+  color: inherit;
+  font-size: inherit;
+  line-height: 1.45;
+}
+
+.guided-sign-off__outcome-note[data-markdown='block'] :is(h1, h2, h3, h4, code),
+.guided-sign-off__deliverable-summary[data-markdown='block'] :is(h1, h2, h3, h4, code) {
+  font-size: inherit;
+}
+
+.guided-sign-off__outcome-note[data-markdown='block'] ul,
+.guided-sign-off__deliverable-summary[data-markdown='block'] ul {
+  list-style: disc;
+}
+
+.guided-sign-off__outcome-note[data-markdown='block'] ol,
+.guided-sign-off__deliverable-summary[data-markdown='block'] ol {
+  list-style: decimal;
+}
+
+.guided-sign-off__outcome-note[data-markdown='block'] code,
+.guided-sign-off__deliverable-summary[data-markdown='block'] code {
+  margin-inline-end: 0;
+  padding: 0 0.25rem;
+}
+
+.guided-sign-off__outcome-note[data-markdown='block'] h1,
+.guided-sign-off__deliverable-summary[data-markdown='block'] h1 {
+  padding-block-end: 0;
+  border-block-end: 0;
+}
+
+/* Collapsed, a Markdown summary shows its first lines instead of one cut-off line. */
+.guided-sign-off__outcome[data-expanded='false'] li .guided-sign-off__outcome-note[data-markdown='block'] {
+  max-height: 4.5em;
+  white-space: normal;
+}
+
 .guided-sign-off__file-actions {
   display: flex;
   flex-wrap: wrap;

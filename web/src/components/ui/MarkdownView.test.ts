@@ -1,5 +1,6 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { TestDocument } from '../../testSupport/reactDom';
 import { MarkdownView, parseMarkdownBlocks, tokenizeInlineMarkdown } from './MarkdownView';
@@ -67,6 +68,12 @@ describe('MarkdownView parser', () => {
     expect(tokens).toContainEqual({ kind: 'link', label: 'Docs', href: 'https://example.com' });
     expect(tokens.some((token) => token.kind === 'link' && token.href.startsWith('javascript:'))).toBe(false);
   });
+
+  test('shows only the label of a link to a local path', () => {
+    expect(tokenizeInlineMarkdown('See [cli.py](D:/repo/src/cli.py:190) now')).toEqual([
+      { kind: 'text', value: 'See ' }, { kind: 'text', value: 'cli.py' }, { kind: 'text', value: ' now' },
+    ]);
+  });
 });
 
 describe('MarkdownView rendering', () => {
@@ -97,5 +104,10 @@ describe('MarkdownView rendering', () => {
     } finally {
       act(() => root.unmount());
     }
+  });
+
+  test('renders inline code inside bold text', () => {
+    expect(renderToStaticMarkup(createElement(MarkdownView, { markdown: '**`src/cli.py`** changed' })))
+      .toContain('<strong><code>src/cli.py</code></strong> changed');
   });
 });

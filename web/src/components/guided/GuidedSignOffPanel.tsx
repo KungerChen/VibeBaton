@@ -1,4 +1,3 @@
-import { TermScope } from '../term/TermScope';
 import { Term } from '../term/Term';
 import './GuidedSignOffPanel.css';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -33,7 +32,7 @@ import { criteriaChangeNote, EvidenceMatrix, type ConfirmBinding, type EvidenceL
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import type { LineageSummaryProps } from './LineageSummary';
 import { LineageTimeMachine, type RfcSide } from './LineageTimeMachine';
-import { SignOffOutcomeCard } from './SignOffOutcomeCard';
+import { OutcomeSummary, SignOffOutcomeCard } from './SignOffOutcomeCard';
 import { isCrossLanguage, needsTranslation } from './engineeringText';
 import { buildSignOffOutcome } from './signOffOutcome';
 import { lineageTargets, rollbackPreview, type LineageRevision, type LineageTargetInput, type TimeMachineTarget } from './lineageTargets';
@@ -931,7 +930,7 @@ export function useGuidedSignOffView({
                       </span>
                     </div>
                     {item.summary && (
-                      <p className="guided-sign-off__deliverable-summary"><TermScope text={item.summary} locale={locale} /></p>
+                      <OutcomeSummary text={item.summary} className="guided-sign-off__deliverable-summary" termLocale={locale} />
                     )}
                   </li>
                 );
