@@ -11,6 +11,9 @@ vi.mock('../ui/button', () => ({
     createElement('button', { ...props, 'data-primary': primary ? 'true' : undefined }, children)),
 }));
 
+const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+const bannerCss = readFileSync(new URL('./GuidedFailedBanner.css', import.meta.url), 'utf8');
+
 function renderBanner(locale: 'en' | 'zh', props: GuidedFailedBannerProps = {}): string {
   vi.stubGlobal('window', { localStorage: { getItem: () => locale } });
   return renderToStaticMarkup(createElement(I18nProvider, { children: createElement(GuidedFailedBanner, props) }));
@@ -47,6 +50,12 @@ describe('GuidedFailedBanner', () => {
     props.onClick?.({} as never);
     expect(onStopAndReplan).toHaveBeenCalledOnce();
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test('caps the failure detail so a full gate output cannot push the drawer below the fold', () => {
+    const rule = /\.guided-failed-banner__detail\s*\{([^}]*)\}/.exec(bannerCss)?.[1] ?? '';
+    expect(rule).toMatch(/max-height:\s*8rem/);
+    expect(rule).toMatch(/overflow:\s*auto/);
   });
 
   test('shows progress and disables the action while stopping', () => {

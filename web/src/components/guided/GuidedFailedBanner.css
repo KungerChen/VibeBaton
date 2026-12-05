@@ -27,6 +27,9 @@
 }
 
 .guided-failed-banner__detail {
+  /* A full gate output scrolls here instead of pushing the drawer's decision below the fold. */
+  max-height: 8rem;
+  overflow: auto;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
