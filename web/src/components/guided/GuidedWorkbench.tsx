@@ -1632,6 +1632,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                         onRetry={(id) => void onChangeRun(id, 'retry')}
                         onStopAndReplan={session && !viewingOther ? () => setConfirmingStop(true) : undefined}
                         onLater={() => setResolvedDecisionKey(failedDecisionKey)}
+                        diagnosis={{ client, refreshKey: lastEventId, onRetried: refreshShownRun }}
                       />
                     ) : null}
                   </DrawerPanel>

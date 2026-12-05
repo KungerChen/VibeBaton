@@ -13,6 +13,7 @@ import { formatReportedUsd, formatTokenCount, usageCoverage } from '../inspector
 import { NODE_HANDLES } from '../nodes/BatonNode';
 import { useTermRegistry } from '../term/TermHost';
 import { TermScope } from '../term/TermScope';
+import { FailureDiagnosisSummary, type FailureDiagnosisBinding } from './FailureDiagnosisSummary';
 import { cleanHumanPrompt } from './GuidedDecisionModal';
 import { closeAllOverlays } from '../../lib/overlay';
 import { Badge } from '../ui/badge';
@@ -499,11 +500,13 @@ export interface FailedRunDecisionPanelProps {
   /** Supply only when the run can be stopped for replan. */
   onStopAndReplan?: () => void;
   onLater(): void;
+  /** Reads and acts on the run's failure diagnosis; without it the panel offers retry, replan and later only. */
+  diagnosis?: FailureDiagnosisBinding;
 }
 
-/** A FAILED run asks what to do next: retry the failed work, stop and replan, or leave it for later. */
+/** A FAILED run asks what to do next; its failure diagnosis decides which action leads. */
 export function FailedRunDecisionPanel({
-  runId, detail, locale, busy, disabled = false, primary = true, onRetry, onStopAndReplan, onLater,
+  runId, detail, locale, busy, disabled = false, primary = true, onRetry, onStopAndReplan, onLater, diagnosis,
 }: FailedRunDecisionPanelProps) {
   const copy = MESSAGES[locale].guided.m3.failed;
   const blocked = busy || disabled;
@@ -516,15 +519,9 @@ export function FailedRunDecisionPanel({
         <p className="run-decision__question" data-tone="failed">{detail?.trim() || copy.noDetails}</p>
         <p className="context-drawer__hint">{copy.retryHint}</p>
         {onStopAndReplan ? <p className="context-drawer__hint">{copy.replanHint}</p> : null}
-        <div className="context-drawer__actions">
-          <button type="button" className="context-drawer__button context-drawer__button--primary" disabled={blocked}
-            data-primary={primary ? 'true' : undefined} onClick={() => onRetry(runId)}>{copy.retry}</button>
-          {onStopAndReplan ? (
-            <button type="button" className="context-drawer__button" disabled={blocked}
-              onClick={onStopAndReplan}>{copy.replan}</button>
-          ) : null}
-          <button type="button" className="context-drawer__button" onClick={onLater}>{copy.later}</button>
-        </div>
+        <FailureDiagnosisSummary runId={runId} shortId={shortRunId(runId)} locale={locale} blocked={blocked}
+          primary={primary} binding={diagnosis} onRetry={() => onRetry(runId)} onStopAndReplan={onStopAndReplan}
+          onLater={onLater} />
       </div>
     </div>
   );

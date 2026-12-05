@@ -15,6 +15,7 @@ import { BottomDock, type BottomDockProps } from './BottomDock';
 import {
   ContextDrawer, FailedRunDecisionPanel, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
 } from './ContextDrawer';
+import type { FailureDiagnosisBinding } from './FailureDiagnosisSummary';
 import { GuidedDecisionDrawer } from './GuidedDecisionDrawer';
 import { HandoffCard } from './HandoffCard';
 import { GuidedFailedBanner } from './GuidedFailedBanner';
@@ -1254,6 +1255,23 @@ describe('GuidedWorkbench live interactions', () => {
     const banner = find((node) => node.type === GuidedFailedBanner);
     expect(banner.props.onStopAndReplan).toBeUndefined();
     expect(banner.props.onRetry).toEqual(expect.any(Function));
+  });
+
+  test('the failed-run panel reads the shown run\'s diagnosis with each new event and reads the run again after a confirmed retry', async () => {
+    setup(relaySnapshot());
+    const store = useStore({ recentRuns: [...recentRuns].reverse() });
+    const rerender = await mount();
+    await viewOld();
+    current = relaySnapshot({ events: [{ id: 41, kind: 'failure_diagnosis_completed' }] },
+      { id: OLD, status: 'FAILED', summary: 'Milestone M3 failed.' });
+    await rerender();
+    const panel = find((node) => node.type === FailedRunDecisionPanel);
+    const binding = panel.props.diagnosis as FailureDiagnosisBinding;
+    expect(binding).toMatchObject({ client: api, refreshKey: 41 });
+    expect(panel.props.onStopAndReplan).toBeUndefined();
+    await act(async () => { binding.onRetried(); });
+    expect(store.onSelectRun).toHaveBeenLastCalledWith(OLD);
+    expect(store.onChangeRun).not.toHaveBeenCalled();
   });
 
   test('an older run that failed offers no stop and none of the current run\'s banners', async () => {
