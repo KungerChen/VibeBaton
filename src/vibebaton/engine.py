@@ -1544,7 +1544,8 @@ class OrchestrationEngine:
                     return False
 
                 done_futures, _ = await asyncio.wait(
-                    in_flight.values(), timeout=0.1, return_when=asyncio.FIRST_COMPLETED,
+                    in_flight.values(), timeout=self.cfg.daemon.poll_interval_sec,
+                    return_when=asyncio.FIRST_COMPLETED,
                 )
                 completed_keys = [k for k, fut in in_flight.items() if fut in done_futures]
                 for k in completed_keys:
@@ -2062,7 +2063,14 @@ class OrchestrationEngine:
             self.store.log_event(run_id, "git_error", task_id=spec.id, message=str(exc))
             return False
         finally:
-            remove_worktree(self.repo_path, worktree_dir, branch_name=branch_name)
+            try:
+                remove_worktree(self.repo_path, worktree_dir, branch_name=branch_name)
+            except (GitError, OSError) as exc:
+                # A leftover process can hold the directory on Windows; the task outcome stands.
+                self.store.log_event(
+                    run_id, "worktree_cleanup_warning", task_id=spec.id,
+                    message=f"Could not remove worktree {worktree_dir}: {(str(exc).strip().splitlines() or [''])[0]}",
+                )
 
     async def _run_milestone_gate_and_review(
         self,
@@ -2255,7 +2263,14 @@ class OrchestrationEngine:
                 await self._request_human_decision(run_id, milestone.id, str(exc))
                 return False
             finally:
-                remove_worktree(self.repo_path, review_wt, branch_name=fix_branch)
+                try:
+                    remove_worktree(self.repo_path, review_wt, branch_name=fix_branch)
+                except (GitError, OSError) as exc:
+                    # A leftover process can hold the directory on Windows; the milestone outcome stands.
+                    self.store.log_event(
+                        run_id, "worktree_cleanup_warning", milestone_id=milestone.id,
+                        message=f"Could not remove worktree {review_wt}: {(str(exc).strip().splitlines() or [''])[0]}",
+                    )
         return False
 
     async def _run_review(
