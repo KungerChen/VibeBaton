@@ -7,7 +7,6 @@ dispatcher's ``_BadRequest`` (400) or ``_LineageError`` (409 with a code).
 from __future__ import annotations
 
 import asyncio
-import logging
 import threading
 import tomllib
 from dataclasses import asdict
@@ -20,7 +19,6 @@ from .config import DiagnosisSettings, HotReloadConfig
 from .diagnosis import DiagnosisError, DiagnosisSkipped
 from .schemas import RunStatus
 
-_LOGGER = logging.getLogger(__name__)
 # Serializes the in-progress check with the start event across request threads.
 _START_LOCK = threading.Lock()
 _SETTINGS_KEYS = ("auto_on_failure", "auto_apply")
@@ -58,17 +56,10 @@ def get_run_diagnosis(server: Any, run_id: str, request_path: str) -> tuple[int,
 
 
 def _finish_in_background(server: Any, config: Any, repo: Path, start: diagnosis.DiagnosisStart) -> None:
-    try:
-        asyncio.run(diagnosis.finish_failure_diagnosis(
-            server.store, config, repo, start, credentials_path=server.credentials_path,
-        ))
-    except Exception as exc:  # noqa: BLE001 - leave an outcome event instead of a diagnosis stuck "running"
-        _LOGGER.exception("Failure diagnosis %s of run %s crashed", start.diagnosis_id, start.run_id)
-        server.store.log_event(
-            start.run_id, diagnosis.FAILED, actor="human",
-            message=f"Failure diagnosis {start.diagnosis_id} failed: {type(exc).__name__}",
-            payload={"diagnosis_id": start.diagnosis_id, "reason": "provider_error"},
-        )
+    # finish_failure_diagnosis records its own outcome event, crashes included.
+    asyncio.run(diagnosis.finish_failure_diagnosis(
+        server.store, config, repo, start, credentials_path=server.credentials_path,
+    ))
 
 
 def post_run_diagnosis(server: Any, run_id: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:

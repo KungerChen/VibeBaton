@@ -9,6 +9,7 @@ and checked against the run's ``[limits]`` before dispatch.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 import time
@@ -26,6 +27,8 @@ from .guided_session import load_session
 from .panel_isolation import IsolationError, prepare_isolated_worktree, read_only_cli_flags, reset_and_remove, tree_is_dirty
 from .report import compute_run_limit_state
 from .schemas import RunStatus, TaskStatus, is_worktree_id
+
+_LOGGER = logging.getLogger(__name__)
 
 ROLE = "failure_diagnostician"
 CATEGORIES = ("transient", "deterministic", "undetermined")
@@ -786,6 +789,22 @@ async def finish_failure_diagnosis(
     Returns the saved result, or ``None`` after writing ``failure_diagnosis_failed``. A checkout
     that is dirty after the call voids the result: nothing is saved and its output is deleted.
     """
+    try:
+        return await _finish(store, cfg, repo, start, credentials_path=credentials_path, cli_executor=cli_executor)
+    except Exception as exc:  # noqa: BLE001 - a started diagnosis always gets an outcome event
+        _LOGGER.exception("Failure diagnosis %s of run %s crashed", start.diagnosis_id, start.run_id)
+        store.log_event(
+            start.run_id, FAILED, actor="engine" if start.trigger == "auto" else "human",
+            message=f"Failure diagnosis {start.diagnosis_id} failed: {type(exc).__name__}",
+            payload={"diagnosis_id": start.diagnosis_id, "reason": "provider_error"},
+        )
+        return None
+
+
+async def _finish(
+    store: StateStore, cfg: BatonConfig, repo: Path, start: DiagnosisStart, *,
+    credentials_path: Path | None, cli_executor: CliExecutor | None,
+) -> dict[str, Any] | None:
     run_id, key = start.run_id, start.diagnosis_id
     actor = "engine" if start.trigger == "auto" else "human"
     run_dir = run_directory(repo, run_id)
@@ -865,8 +884,8 @@ async def finish_failure_diagnosis(
         message=f"Failure diagnosis {key}: {parsed['category']}",
         payload={
             "diagnosis_id": key, "category": parsed["category"], "recommended_action": parsed["recommended_action"],
-            "heterogeneous": start.target["heterogeneous"], "report_path": f"diagnosis/{key}/report.md",
-            "failure_epoch": start.failure_epoch, "superseded": superseded, "target": start.target["spec"],
+            "root_cause": parsed["root_cause"], "heterogeneous": start.target["heterogeneous"],
+            "report_path": f"diagnosis/{key}/report.md", "failure_epoch": start.failure_epoch, "superseded": superseded, "target": start.target["spec"],
         },
     )
     return result
@@ -951,7 +970,7 @@ def list_diagnoses(store: StateStore, run_id: str, *, now: float | None = None) 
         if kind == STARTED and isinstance(diagnosis_id, str):
             entries[diagnosis_id] = {
                 "diagnosis_id": diagnosis_id, "trigger": payload.get("trigger"), "status": "running",
-                "category": None, "recommended_action": None, "heterogeneous": None, "reason": None,
+                "category": None, "root_cause": None, "recommended_action": None, "heterogeneous": None, "reason": None,
                 "target": payload.get("target"), "failure_epoch": payload.get("failure_epoch"),
                 "created_at": event["created_at"], "completed_at": None,
             }
@@ -960,7 +979,7 @@ def list_diagnoses(store: StateStore, run_id: str, *, now: float | None = None) 
             entry["completed_at"] = event["created_at"]
             if kind == COMPLETED:
                 entry.update(status="completed", category=payload.get("category"),
-                             recommended_action=payload.get("recommended_action"),
+                             root_cause=payload.get("root_cause"), recommended_action=payload.get("recommended_action"),
                              heterogeneous=payload.get("heterogeneous"))
             else:
                 entry.update(status="failed", reason=payload.get("reason"))

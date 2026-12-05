@@ -151,6 +151,7 @@ class DiagnosisApiTests(_RunServerCase):
         self.assertEqual(entry["status"], "completed")
         self.assertEqual(entry["trigger"], "manual")
         self.assertEqual(entry["category"], "deterministic")
+        self.assertEqual(entry["root_cause"], "A pinned test outside allowed_paths.")
         self.assertEqual(entry["recommended_action"]["add_paths"], ["tests/test_api.py"])
         self.assertFalse(entry["superseded"])
         self.assertEqual((body["current_id"], body["selected_id"]), ("diagnosis_1", "diagnosis_1"))
@@ -217,6 +218,7 @@ class DiagnosisApiTests(_RunServerCase):
         [entry] = body["diagnoses"]
         self.assertEqual((entry["status"], entry["reason"]), ("failed", "read_only_violation"))
         self.assertIsNone(entry["category"])
+        self.assertIsNone(entry["root_cause"])
         self.assertIsNone(entry["recommended_action"])
         self.assertIsNone(body["report_markdown"])
         self.assertFalse((self.run.run_dir / "out" / "diagnosis_1.json").exists())

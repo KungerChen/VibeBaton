@@ -467,6 +467,17 @@ class ReadOnlyDiagnosisTests(unittest.TestCase):
         self.assertIsNone(run.diagnose(FakeDiagnostician(reply="```json\nnot json\n```")))
         self.assertEqual(run.payloads("failure_diagnosis_failed")[-1]["reason"], "invalid_output")
 
+    def test_a_crash_still_records_an_outcome(self) -> None:
+        run = FailedRun(self)
+
+        with patch("vibebaton.diagnosis._start_point", side_effect=RuntimeError("boom")), \
+                self.assertLogs("vibebaton.diagnosis", level="ERROR"):
+            self.assertIsNone(run.diagnose(FakeDiagnostician()))
+
+        self.assertEqual(run.payloads("failure_diagnosis_failed"),
+                         [{"diagnosis_id": "diagnosis_1", "reason": "provider_error"}])
+        self.assertEqual(diagnosis.list_diagnoses(run.store, run.run_id)[0]["status"], "failed")
+
     def test_no_read_only_target_is_skipped_quietly(self) -> None:
         config = {"daemon": {"prevent_sleep_windows": False}, "providers": {"worker": {"command": ["python"]}},
                   "roles": {"critical_executor": {"provider": "worker", "model": "m"}}}
@@ -557,12 +568,13 @@ class StyleAndFactsSeparationTests(unittest.TestCase):
 
     def test_model_text_does_not_repeat_into_facts(self) -> None:
         run = FailedRun(self)
+        recorded = failure_facts(run.store, run.run_id)
         reply = verdict(narrative="It ran 99 times in 5 seconds and exited 7.")
 
         result = run.diagnose(FakeDiagnostician(reply))
 
+        self.assertEqual(result["facts"], recorded)
         self.assertEqual(result["facts"]["failed_tasks"][0]["attempts"], 3)
-        self.assertNotIn("99", json.dumps(result["facts"]))
 
 
 class LimitTests(unittest.TestCase):
