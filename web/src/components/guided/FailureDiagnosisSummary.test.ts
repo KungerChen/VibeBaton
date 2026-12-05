@@ -329,6 +329,18 @@ describe('failed-run panel', () => {
     expect(html).toContain(copy.later);
     expect(html).not.toContain(MESSAGES.en.guided.m3.diagnosis.diagnose);
   });
+
+  test('the actions come before the hints and the raw failure output, so the primary button stays in view', () => {
+    const html = renderToStaticMarkup(createElement(FailedRunDecisionPanel, {
+      runId: 'run-abc123', detail: 'Milestone M1 failed.\nFULL GATE OUTPUT', locale: 'en', busy: false,
+      onRetry: () => {}, onStopAndReplan: () => {}, onLater: () => {},
+    }));
+    const copy = MESSAGES.en.guided.m3.failed;
+    const primary = html.indexOf('data-primary="true"');
+    expect(primary).toBeGreaterThan(-1);
+    expect(primary).toBeLessThan(html.indexOf(copy.retryHint));
+    expect(html.indexOf(copy.retryHint)).toBeLessThan(html.indexOf('FULL GATE OUTPUT'));
+  });
 });
 
 describe('diagnosis styles', () => {

@@ -516,12 +516,13 @@ export function FailedRunDecisionPanel({
         <h2 className="context-drawer__title">{copy.decisionTitle(shortRunId(runId))}</h2>
       </header>
       <div className="context-drawer__upper">
-        <p className="run-decision__question" data-tone="failed">{detail?.trim() || copy.noDetails}</p>
-        <p className="context-drawer__hint">{copy.retryHint}</p>
-        {onStopAndReplan ? <p className="context-drawer__hint">{copy.replanHint}</p> : null}
+        {/* The decision leads: the raw output below repeats the failure banner and would push it out of view. */}
         <FailureDiagnosisSummary runId={runId} shortId={shortRunId(runId)} locale={locale} blocked={blocked}
           primary={primary} binding={diagnosis} onRetry={() => onRetry(runId)} onStopAndReplan={onStopAndReplan}
           onLater={onLater} />
+        <p className="context-drawer__hint">{copy.retryHint}</p>
+        {onStopAndReplan ? <p className="context-drawer__hint">{copy.replanHint}</p> : null}
+        <p className="run-decision__question" data-tone="failed">{detail?.trim() || copy.noDetails}</p>
       </div>
     </div>
   );
