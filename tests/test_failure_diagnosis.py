@@ -7,6 +7,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 import unittest
 from collections.abc import Callable
 from pathlib import Path
@@ -645,6 +646,149 @@ class ChatTests(unittest.TestCase):
 
         self.assertEqual(caught.exception.code, "diagnosis_stale")
         self.assertTrue(diagnosis.list_diagnoses(run.store, run.run_id)[0]["superseded"])
+
+
+FAILING_GATE = f'"{sys.executable}" -c "raise SystemExit(1)"'
+EXECUTOR_OVERRIDE = {"critical_executor": "codex_sub:gpt-6.2-sol@max"}
+
+
+def failing_plan() -> PlanDAG:
+    task = TaskSpec(
+        "T1", "Add the policies key", assignee_role="critical_executor", reviewer_role=None,
+        escalate_role="critical_executor", verify_cmd=FAILING_GATE, max_self_heal=0, allowed_paths=["src/api.py"],
+    )
+    return PlanDAG("v1", "S", [MilestoneSpec("M1", "API", tasks=[task])])
+
+
+class EngineCliFake:
+    """Replaces engine.run_provider_cli: workers change nothing, the diagnostician replies with a verdict."""
+
+    def __init__(self) -> None:
+        self.roles: list[str] = []
+        self.diagnosis_workdirs: list[Path] = []
+
+    async def __call__(self, provider: Any, **kwargs: Any) -> CLIResult:
+        role = kwargs["extra_env"]["VIBEBATON_ROLE"]
+        self.roles.append(role)
+        if role == diagnosis.ROLE:
+            self.diagnosis_workdirs.append(Path(kwargs["workdir"]))
+            text = verdict(action={"kind": "retry"})
+        elif role == "tactical_planner":
+            text = json.dumps(failing_plan().to_dict())
+        elif role == "milestone_reviewer":
+            text = json.dumps({"verdict": "PASS", "summary": "OK"})
+        else:
+            text = "done"
+        return CLIResult("ok", 0, text, "", 0.1, list(provider.command))
+
+
+def ready_probe(*_args: Any, provider: str | None = None, **_kwargs: Any) -> dict[str, Any]:
+    return {"ok": True, "provider": provider or "", "detail": "fake", "latency_ms": 0.0, "install_hint": ""}
+
+
+class AutoDiagnosisHookTests(unittest.TestCase):
+    """Acceptance 3: every entry runs execute_run, which diagnoses a new failure exactly once."""
+
+    def setUp(self) -> None:
+        self.fixture = self.enterContext(LineageFixture())
+        self.fixture.add_commit(".gitignore", ".baton/\n", "Ignore runtime files")
+        self.repo = self.fixture.repo.resolve()
+        baton = self.repo / ".baton"
+        baton.mkdir()
+        (baton / "00_RFC.md").write_text("# Add the policies key\n", encoding="utf-8")
+        (baton / "plan.json").write_text(json.dumps(failing_plan().to_dict()), encoding="utf-8")
+        self.config_path = baton / "config.json"
+        self.write_config()
+        self.cli = EngineCliFake()
+        self.enterContext(patch("vibebaton.engine.run_provider_cli", new=self.cli))
+        self.enterContext(patch("vibebaton.credentials.probe_role_or_provider", new=ready_probe))
+        self.enterContext(patch("vibebaton.engine.pricing.trigger_background_pricing_sync"))
+
+    def write_config(self, **diagnosis_table: bool) -> None:
+        config = {**LINEUP, "notifications": {"enabled": False}, "pricing": {"auto_sync": False}}
+        if diagnosis_table:
+            config["diagnosis"] = diagnosis_table
+        self.config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    def store(self) -> Any:
+        from vibebaton.db import StateStore
+
+        return StateStore(self.repo / ".baton" / "state.sqlite")
+
+    def auto_starts(self, run_id: str) -> list[dict[str, Any]]:
+        return [json.loads(e["payload_json"]) for e in self.store().get_events(run_id, limit=-1)
+                if e["kind"] == "failure_diagnosis_started" and json.loads(e["payload_json"])["trigger"] == "auto"]
+
+    def cli_run(self) -> tuple[int, str]:
+        from vibebaton import cli
+
+        code = cli.main([
+            "run", "--repo", str(self.repo), "--config", str(self.config_path), "--rfc", ".baton/00_RFC.md",
+            "--plan", ".baton/plan.json", "--override", "critical_executor=codex_sub:gpt-6.2-sol@max",
+        ])
+        return code, self.store().get_latest_run()["id"]
+
+    def test_cli_run_diagnoses_its_failure_once(self) -> None:
+        code, run_id = self.cli_run()
+
+        self.assertEqual(code, 1)
+        store = self.store()
+        self.assertEqual(store.get_run(run_id)["status"], "FAILED")
+        self.assertEqual(len(self.auto_starts(run_id)), 1)
+        self.assertEqual(self.cli.roles.count(diagnosis.ROLE), 1)
+        [workdir] = self.cli.diagnosis_workdirs
+        self.assertTrue(workdir.is_relative_to(self.repo / ".baton" / "worktrees" / run_id))
+        self.assertFalse((self.repo / ".baton" / "worktrees" / run_id).exists())
+        kinds = [e["kind"] for e in store.get_events(run_id, limit=-1)]
+        self.assertIn("failure_diagnosis_completed", kinds)
+        self.assertEqual(json.loads(next(e for e in store.get_events(run_id, limit=-1)
+                                         if e["kind"] == "failure_diagnosis_started")["payload_json"])["target"],
+                         "agy_sub:gemini-4-carbon@medium")
+
+        from vibebaton.config import HotReloadConfig
+        from vibebaton.engine import OrchestrationEngine
+
+        engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config_path), store)
+        self.assertEqual(asyncio.run(engine.execute_run(run_id)), RunStatus.FAILED)  # legacy early return
+        self.assertEqual(len(self.auto_starts(run_id)), 1)
+        self.assertEqual(self.cli.roles.count(diagnosis.ROLE), 1)
+
+    def test_mcp_start_diagnoses_its_failure_once(self) -> None:
+        from vibebaton import cli
+        from vibebaton.mcp_server import VibeBatonMCPServer
+
+        def daemon_in_process(repo: Path, config_path: Path, run_id: str) -> int:
+            cli.main(["daemon", "--repo", str(repo), "--config", str(config_path), "--run-id", run_id])
+            return 4242
+
+        mcp = VibeBatonMCPServer(default_repo=self.repo, explicit_config=self.config_path)
+        with patch("vibebaton.mcp_server._spawn_detached_daemon", new=daemon_in_process):
+            started = mcp.dispatch_tool("baton_start", {
+                "rfc_path": ".baton/00_RFC.md", "plan_path": ".baton/plan.json", "model_overrides": EXECUTOR_OVERRIDE,
+            })
+
+        self.assertEqual(self.store().get_run(started["run_id"])["status"], "FAILED")
+        self.assertEqual(len(self.auto_starts(started["run_id"])), 1)
+
+    def test_switched_off_means_no_diagnosis(self) -> None:
+        self.write_config(auto_on_failure=False)
+
+        code, run_id = self.cli_run()
+
+        self.assertEqual(code, 1)
+        self.assertEqual(self.auto_starts(run_id), [])
+        self.assertNotIn(diagnosis.ROLE, self.cli.roles)
+        skipped = [json.loads(e["payload_json"]) for e in self.store().get_events(run_id, limit=-1)
+                   if e["kind"] == "failure_diagnosis_skipped"]
+        self.assertEqual(skipped, [{"reason": "disabled", "failure_epoch": 0, "trigger": "auto"}])
+
+    def test_a_broken_diagnosis_never_reaches_the_caller(self) -> None:
+        with patch("vibebaton.diagnosis.auto_diagnose_failed_run", side_effect=RuntimeError("boom")), \
+                self.assertLogs("vibebaton.engine", level="ERROR"):
+            code, run_id = self.cli_run()
+
+        self.assertEqual(code, 1)
+        self.assertEqual(self.store().get_run(run_id)["status"], "FAILED")
 
 
 if __name__ == "__main__":

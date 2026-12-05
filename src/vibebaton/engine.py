@@ -19,7 +19,7 @@ from itertools import count
 from pathlib import Path
 from typing import Any, Iterator, TypedDict
 
-from . import cli_runner, pricing
+from . import cli_runner, diagnosis, pricing
 from .allocation import compute_step_up_target, parse_model_spec, resolve_task_allocation
 from .cli_runner import CLIResult, invoke_provider
 from .config import (
@@ -1013,7 +1013,6 @@ class OrchestrationEngine:
         try:
             result_status = await self._execute_run_claimed(run_id)
             normal_exit = True
-            return result_status
         finally:
             try:
                 children = self._run_children.pop(run_id, set())
@@ -1033,6 +1032,26 @@ class OrchestrationEngine:
             finally:
                 self._limited_runs.discard(run_id)
                 self.store.release_run_execution(run_id, token)
+        if result_status == RunStatus.FAILED:
+            # Outside the execution lock so a retry is never blocked by the diagnosis.
+            await self._after_run_failed(run_id)
+        return result_status
+
+    async def _after_run_failed(self, run_id: str) -> None:
+        """Diagnose a run that just failed, read-only and at most once per failure.
+
+        Never raises and never changes the run's status; Phase 11 M2 adds the guarded
+        auto-apply step after the diagnosis here.
+        """
+        try:
+            await diagnosis.auto_diagnose_failed_run(
+                self.store, self.cfg, self.repo_path, run_id,
+                credentials_path=self.credentials_path,
+                # Late-bound so the engine's CLI hook also serves the diagnosis call.
+                cli_executor=lambda provider, **kwargs: run_provider_cli(provider, **kwargs),
+            )
+        except Exception:  # noqa: BLE001 - a diagnosis problem must not surface as a run error
+            _LOGGER.exception("Failure diagnosis of run %s did not complete", run_id)
 
     async def _execute_run_claimed(self, run_id: str) -> RunStatus:
         run = self.store.get_run(run_id)
