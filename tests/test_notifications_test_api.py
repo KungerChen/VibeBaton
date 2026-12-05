@@ -56,6 +56,7 @@ class TestNotificationsTestApi(unittest.TestCase):
         credentials_dir = tempfile.TemporaryDirectory()
         self.addCleanup(credentials_dir.cleanup)
         credentials_path = Path(credentials_dir.name) / "credentials.json"
+        self.enterContext(patch.dict(os.environ, {"VIBEBATON_DEV_ORIGINS": DEV_ORIGIN}))
 
         server: ThreadingHTTPServer = create_server(
             repo,
