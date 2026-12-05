@@ -2403,3 +2403,14 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **未纳入**：`GuidedSignOffPanel` 其余改动、`GuidedSignOffPanel.css`、`git_ops.py`、`web_server.py`、`client.ts`、`client.test.ts`、`test_guided_lineage_api.py`、`.baton/baton.toml` 属于“合入前暂存未提交改动并一键恢复”功能或本机配置，仍留在工作区。拆分方式：以 HEAD 为底，只把上述内容写入暂存区，工作区文件不动。
 - **验证**：从暂存区导出干净副本（共享 `node_modules`），Vitest 全量 116 个文件 1581 项通过；`vite build` 通过；`typecheck` 仅余 main 已有的 `GuidedWorkbench.tsx` 里 4 处 `restoreWorkspaceStash` 相关错误（依赖仍未提交的暂存恢复功能）。
 - **提交**：`ba22eea`，已推送。
+
+<a id="20261204-180000-stash-restore-commit"></a>
+### [20261204-180000-stash-restore-commit] 提交并推送“终审前暂存未提交改动、一键恢复”改动
+
+- **目的**：用户要求把工作区里暂存恢复这批改动提交并推送。
+- **范围**：`git_ops.py`（`uncommitted_entries`、`stash_uncommitted_changes`、`restore_stashed_changes`）、`web_server.py`（`DIRTY_WORKTREE` 返回逐文件状态，终审批准支持 `stash_dirty`，失败时自动还原，新增 `POST /api/workspace/stash/restore`）、`client.ts` 与测试、`GuidedSignOffPanel.tsx/.css/.test.ts`（脏文件列表、可复制命令、一键暂存并合入、合入后一键恢复）、`tests/test_guided_lineage_api.py`。
+- **提交前修复**：`GuidedSignOffPanel.tsx` 里 `restoreStash` 有三份逐字相同的定义，导致 `typecheck` 报 TS2393；删去前两份，保留 `return` 前的一份。提交后 main 上 `GuidedWorkbench.tsx` 的 `restoreWorkspaceStash` 类型错误随之消失。
+- **未纳入**：`.baton/baton.toml`（本机配置）及未跟踪的 `HANDOFF_PHASE2.md`、`docs/RFC_APPROVAL_POLICY.md`、`docs/budget_lineup_plan.md`、`.baton/guided/`。
+- **验证**：从暂存区导出干净副本（共享 `node_modules`）：Python 全量 1538 项通过（skipped 11，1134 秒）；Vitest 116 个文件 1584 项通过；`typecheck` 零错误；`vite build` 通过。
+- **已知问题（未改）**：`git stash -u` 恢复未跟踪文本文件时会按 `core.autocrlf` 把 LF 转成 CRLF（本日终审时实际遇到，见 `20261204-171500-p9-final-gate-merge`），一键恢复后未跟踪文件的换行可能变化。
+- **提交**：`f183bb9`，已推送。
