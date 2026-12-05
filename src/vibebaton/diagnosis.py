@@ -52,12 +52,25 @@ COMPLETED = "failure_diagnosis_completed"
 FAILED = "failure_diagnosis_failed"
 SKIPPED = "failure_diagnosis_skipped"
 CHAT_TURN = "failure_chat_turn"
+SCOPE_EXTENDED = "task_scope_extended"
+GATE_TIMEOUT_EXTENDED = "gate_timeout_extended"
+AUTO_APPLY_SKIPPED = "failure_auto_apply_skipped"
+AUTO_APPLY_SETTING = "diagnosis.auto_apply"
+NOTE_SOURCES = ("human", "diagnosis")
+# The actions the engine may take on its own, each under its own precondition (see auto_apply_plan).
+AUTO_APPLICABLE = ("retry", "retry_with_scope", "retry_with_gate_timeout")
+# The wording of the manual allowed_paths fix of run-20261204-181955-26e68a.
+SCOPE_RULE = (
+    "Update them only where this task's required behavior makes an assertion obsolete; "
+    "never weaken or delete assertions to hide a regression."
+)
 
 # Same preference as brainstorm._provider_dispatch after the Guided L0 selection.
 _ROLE_ORDER = ("brainstorm_and_final_gate", "tactical_planner", "milestone_reviewer", "critical_executor")
 # A diagnosis with no outcome event after this long is treated as interrupted.
 _STALE_AFTER_SEC = 4 * 3600
 _GLOB_CHARS = set("*?[]{}")
+_IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _JSON_BLOCK = re.compile(r"```json[ \t]*\r?\n(.*?)\r?\n[ \t]*```", re.S | re.I)
 _STYLE_TEXT = {
     "tone": {
@@ -125,6 +138,35 @@ def _epoch_start_id(events: list[dict[str, Any]]) -> int:
     return max((int(e["id"]) for e in events if e.get("kind") == "failure_retried"), default=0)
 
 
+def added_paths(events: Iterable[dict[str, Any]], task_id: str) -> list[str]:
+    """Every file a retry added to the task's allowed_paths, oldest first."""
+    paths: list[str] = []
+    for event in events:
+        payload = _payload(event) if event.get("kind") == SCOPE_EXTENDED else {}
+        if payload.get("task_id") != task_id:
+            continue
+        for path in payload.get("added_paths") or []:
+            if isinstance(path, str) and path not in paths:
+                paths.append(path)
+    return paths
+
+
+def effective_allowed_paths(allowed_paths: list[str], events: Iterable[dict[str, Any]], task_id: str) -> list[str]:
+    """The plan's allowed_paths plus the task's scope extensions; empty (unrestricted) stays empty."""
+    if not allowed_paths:
+        return []
+    return list(allowed_paths) + [p for p in added_paths(events, task_id) if p not in allowed_paths]
+
+
+def effective_gate_timeout(events: Iterable[dict[str, Any]]) -> int:
+    """The run's latest extended gate timeout, else the gate default."""
+    timeout = DEFAULT_GATE_TIMEOUT_SEC
+    for event in events:
+        if event.get("kind") == GATE_TIMEOUT_EXTENDED and type(value := _payload(event).get("timeout_sec")) is int:
+            timeout = value
+    return timeout
+
+
 def _model_calls(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Pair each ``role_invoked`` with the ``role_completed`` its call wrote."""
     pending: dict[tuple[Any, str], list[str]] = {}
@@ -150,6 +192,19 @@ def _model_calls(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "at": event["created_at"],
             })
     return calls
+
+
+def _out_of_scope_tests(events: Iterable[dict[str, Any]], task_id: str) -> list[str]:
+    """The failing test files the mechanical gate attributed to the task outside its allowed_paths."""
+    found: list[str] = []
+    for event in events:
+        if event.get("task_id") != task_id or event.get("kind") != "mechanical_gate_caught":
+            continue
+        listed = _payload(event).get("out_of_scope_tests")
+        for path in listed if isinstance(listed, list) else []:
+            if isinstance(path, str) and path not in found:
+                found.append(path)
+    return found
 
 
 def _receipt(receipt: dict[str, Any]) -> dict[str, Any]:
@@ -182,24 +237,16 @@ def failure_facts(store: StateStore, run_id: str) -> dict[str, Any]:
             spec = json.loads(task["spec_json"] or "{}")
         except ValueError:
             spec = {}
-        out_of_scope: list[str] = []
-        exec_errors = []
-        for event in current:
-            if event.get("task_id") != task_id:
-                continue
-            if event.get("kind") == "mechanical_gate_caught":
-                listed = _payload(event).get("out_of_scope_tests")
-                for path in listed if isinstance(listed, list) else []:
-                    if isinstance(path, str) and path not in out_of_scope:
-                        out_of_scope.append(path)
-            elif event.get("kind") == "task_exec_error":
-                exec_errors.append({"event_id": int(event["id"]), "message": str(event.get("message") or "")})
+        exec_errors = [
+            {"event_id": int(event["id"]), "message": str(event.get("message") or "")}
+            for event in current if event.get("task_id") == task_id and event.get("kind") == "task_exec_error"
+        ]
         failed_tasks.append({
             "task_id": task_id,
             "milestone_id": task["milestone_id"],
             "title": task["title"],
             "role": task["current_role"],
-            "allowed_paths": [str(p) for p in spec.get("allowed_paths") or []],
+            "allowed_paths": effective_allowed_paths([str(p) for p in spec.get("allowed_paths") or []], events, task_id),
             "verify_cmd": spec.get("verify_cmd"),
             "attempts": int(task["attempts"] or 0),
             "executions": [call for call in calls if call["task_id"] == task_id],
@@ -208,7 +255,7 @@ def failure_facts(store: StateStore, run_id: str) -> dict[str, Any]:
             ],
             "exec_errors": exec_errors,
             "last_error": task["last_error"] or "",
-            "out_of_scope_tests": out_of_scope,
+            "out_of_scope_tests": _out_of_scope_tests(current, task_id),
         })
 
     milestones = [{
@@ -238,6 +285,7 @@ def failure_facts(store: StateStore, run_id: str) -> dict[str, Any]:
         } for t in tasks],
         "failed_tasks": failed_tasks,
         "limit_state": {key: limit_state[key] for key in ("limits", "usage", "reached")},
+        "gate_timeout_sec": effective_gate_timeout(events),
         "failure_epoch": failure_epoch(events),
     }
 
@@ -454,10 +502,194 @@ def validate_recommended_action(
             receipts = failed[task_id]["gate_receipts"]
             action["gate_timeout_sec"] = validate_gate_timeout(
                 raw.get("gate_timeout_sec"), latest_exit_code=receipts[-1]["exit_code"] if receipts else None,
+                current_timeout_sec=facts.get("gate_timeout_sec", DEFAULT_GATE_TIMEOUT_SEC),
             )
     except DiagnosisError as exc:
         return None, exc.code
     return action, None
+
+
+# ----------------------------------------------------------------------
+# Retry actions: validation inside the retry transaction, and what the engine reads back
+# ----------------------------------------------------------------------
+
+
+def find_retry_replay(events: Iterable[dict[str, Any]], idempotency_key: str) -> dict[str, Any] | None:
+    """The ``failure_retried`` payload an earlier retry with this key recorded, if any."""
+    found = None
+    for event in events:
+        if event.get("kind") == "failure_retried" and _payload(event).get("idempotency_key") == idempotency_key:
+            found = _payload(event)
+    return found
+
+
+def _latest_task_exit_code(events: list[dict[str, Any]], task_id: str) -> int | None:
+    codes = [r["exit_code"] for r in gate_receipts(events) if r["scope"] == "task" and r["target_id"] == task_id]
+    return codes[-1] if codes else None
+
+
+def plan_retry(
+    repo: Path,
+    events: list[dict[str, Any]],
+    tasks: list[Mapping[str, Any]],
+    milestones: list[Mapping[str, Any]],
+    *,
+    note: object = None,
+    note_source: object = None,
+    diagnosis_id: object = None,
+    scope_extension: object = None,
+    gate_timeout_sec: object = None,
+    idempotency_key: object = None,
+) -> dict[str, Any]:
+    """Validate the optional parts of a retry of a FAILED run against its record.
+
+    Raises ``DiagnosisError``: ``diagnosis_stale`` when the diagnosis belongs to an earlier
+    failure, any other code for a bad request. Reads only the given rows, plus the failed
+    milestone's tracked files from Git when a scope extension names one.
+    """
+    if idempotency_key is not None and (
+        not isinstance(idempotency_key, str) or not _IDEMPOTENCY_KEY.fullmatch(idempotency_key)
+    ):
+        raise DiagnosisError("invalid_idempotency_key", "idempotency_key must be 1 to 128 letters, digits or ._:-.")
+    if note is not None and (not isinstance(note, str) or len(note) > MAX_NOTE_CHARS):
+        raise DiagnosisError("invalid_note", f"note must be text of at most {MAX_NOTE_CHARS} characters.")
+    note = (note.strip() or None) if isinstance(note, str) else None
+    if note_source is not None and note_source not in NOTE_SOURCES:
+        raise DiagnosisError("invalid_note_source", "note_source must be human or diagnosis.")
+    if note_source == "diagnosis" and diagnosis_id is None:
+        raise DiagnosisError("invalid_note_source", "A note from a diagnosis needs its diagnosis_id.")
+
+    epoch = failure_epoch(events)
+    if diagnosis_id is not None:
+        started = next((
+            _payload(e) for e in events
+            if e.get("kind") == STARTED and _payload(e).get("diagnosis_id") == diagnosis_id
+        ), None) if isinstance(diagnosis_id, str) else None
+        if started is None:
+            raise DiagnosisError("unknown_diagnosis", f"The run has no diagnosis {diagnosis_id!r}.")
+        if started.get("failure_epoch") != epoch:
+            raise DiagnosisError("diagnosis_stale", f"Diagnosis {diagnosis_id} belongs to an earlier failure.")
+
+    current = [event for event in events if int(event["id"]) > _epoch_start_id(events)]
+    failed = {task["id"]: task for task in tasks if task["status"] == TaskStatus.FAILED.value}
+    scope = None
+    if scope_extension is not None:
+        if not isinstance(scope_extension, Mapping) or set(scope_extension) != {"task_id", "add_paths"}:
+            raise DiagnosisError("invalid_scope_extension", "scope_extension needs exactly task_id and add_paths.")
+        task_id = scope_extension["task_id"]
+        if not isinstance(task_id, str) or task_id not in failed:
+            raise DiagnosisError("unknown_task", f"{task_id!r} is not a FAILED task of this run.")
+        try:
+            spec = json.loads(failed[task_id]["spec_json"] or "{}")
+        except ValueError:
+            spec = {}
+        previous = effective_allowed_paths([str(p) for p in spec.get("allowed_paths") or []], events, task_id)
+        branch = next((m["branch_name"] for m in milestones if m["id"] == failed[task_id]["milestone_id"]), None)
+        added = validate_scope_extension(
+            scope_extension["add_paths"], allowed_paths=previous,
+            tracked_paths=_tracked_paths(repo, f"refs/heads/{branch}") if branch else (),
+            out_of_scope_tests=_out_of_scope_tests(current, task_id),
+        )
+        scope = {"task_id": task_id, "added_paths": added, "previous_allowed_paths": previous,
+                 "effective_allowed_paths": previous + added}
+    gate = None
+    if gate_timeout_sec is not None:
+        timed_out = [task_id for task_id in failed if _latest_task_exit_code(current, task_id) == 124]
+        previous_timeout = effective_gate_timeout(events)
+        timeout = validate_gate_timeout(
+            gate_timeout_sec, latest_exit_code=124 if timed_out else None, current_timeout_sec=previous_timeout,
+        )
+        gate = {"timeout_sec": timeout, "previous_timeout_sec": previous_timeout, "task_ids": timed_out}
+    return {
+        "note": note, "note_source": (note_source or "human") if note else None,
+        "diagnosis_id": diagnosis_id, "idempotency_key": idempotency_key, "failure_epoch": epoch,
+        "scope": scope, "gate": gate,
+    }
+
+
+@dataclass(frozen=True)
+class TaskOverlay:
+    """What retries layered over a task's plan entry, which itself never changes."""
+
+    allowed_paths: list[str]
+    retry_note: str  # the whole "## Retry Note" section, or ""
+
+
+def _note_attribution(retry: Mapping[str, Any], events: list[dict[str, Any]]) -> str:
+    if retry.get("source") != "auto_apply" and retry.get("note_source") != "diagnosis":
+        return "The project owner added this note when retrying after a failure."
+    model = next((
+        _payload(e).get("target") for e in events
+        if e.get("kind") == STARTED and _payload(e).get("diagnosis_id") == retry.get("diagnosis_id")
+    ), None) or "a model"
+    if retry.get("source") == "auto_apply":
+        return f"A failure diagnosis by {model}, forwarded by the engine under the project setting `{AUTO_APPLY_SETTING}`."
+    return f"A failure diagnosis by {model}, forwarded by the project owner when retrying."
+
+
+def task_overlay(events: list[dict[str, Any]], task_id: str, allowed_paths: list[str]) -> TaskOverlay:
+    """The task's effective allowed_paths, and the note of the latest retry when that retry covered it."""
+    effective = effective_allowed_paths(allowed_paths, events, task_id)
+    retry = next((_payload(e) for e in reversed(events) if e.get("kind") == "failure_retried"), {})
+    lines: list[str] = []
+    if task_id in (retry.get("task_ids") or []):
+        note = retry.get("note")
+        if isinstance(note, str) and note.strip():
+            lines += [_note_attribution(retry, events), "", note.strip()]
+        added = effective[len(allowed_paths):]
+        if added:
+            listed = ", ".join(f"`{path}`" for path in added)
+            lines += ([""] if lines else []) + [f"A retry added {listed} to this task's allowed_paths. {SCOPE_RULE}"]
+    return TaskOverlay(effective, "## Retry Note\n" + "\n".join(lines) if lines else "")
+
+
+def auto_apply_plan(
+    store: StateStore, run_id: str, result: Mapping[str, Any] | None, *, chained: bool = False,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Whether the engine may apply a diagnosis's proposal on its own.
+
+    Returns ``(retry_failed_run keyword arguments, None)`` or ``(None, reason)``. ``chained`` means
+    this failure came from a retry the engine itself applied in this process.
+    """
+    events = store.get_events(run_id, limit=-1)
+    failed_ids = {task["id"] for task in store.get_tasks(run_id) if task["status"] == TaskStatus.FAILED.value}
+    retry = next((_payload(e) for e in reversed(events) if e.get("kind") == "failure_retried"), {})
+    if retry.get("source") == "auto_apply" and failed_ids & set(retry.get("task_ids") or []):
+        return None, "repeat_after_auto_apply"
+    if chained:
+        return None, "auto_apply_chain_limit"
+    if _limit_reached(events):
+        return None, "limit_reached"
+    if result is None:
+        return None, "no_diagnosis"
+    epoch = int(result["failure_epoch"])
+    if result.get("superseded") or is_superseded(store, run_id, epoch):
+        return None, "superseded"
+    category, action = result.get("category"), result.get("recommended_action")
+    if category == "undetermined":
+        return None, "undetermined"
+    if not action:
+        return None, "no_action"
+    kind = action["kind"]
+    if kind not in AUTO_APPLICABLE:
+        return None, "requires_confirmation"
+    if (kind == "retry" and category != "transient") or (kind == "retry_with_scope" and category != "deterministic"):
+        return None, "category_mismatch"
+    task = next((t for t in failure_facts(store, run_id)["failed_tasks"] if t["task_id"] == action.get("task_id")), None)
+    plan: dict[str, Any] = {
+        "note": action.get("note") or None, "note_source": "diagnosis" if action.get("note") else None,
+        "diagnosis_id": result["diagnosis_id"], "idempotency_key": f"auto:{run_id}:{epoch}",
+    }
+    if kind == "retry_with_scope":
+        # Only paths the gate itself attributed to the task, never the model's word alone.
+        if task is None or any(path not in task["out_of_scope_tests"] for path in action["add_paths"]):
+            return None, "path_not_in_out_of_scope_tests"
+        plan["scope_extension"] = {"task_id": task["task_id"], "add_paths": list(action["add_paths"])}
+    elif kind == "retry_with_gate_timeout":
+        if task is None or not task["gate_receipts"] or task["gate_receipts"][-1]["exit_code"] != 124:
+            return None, "not_timed_out"
+        plan["gate_timeout_sec"] = action["gate_timeout_sec"]
+    return plan, None
 
 
 def parse_diagnosis_output(

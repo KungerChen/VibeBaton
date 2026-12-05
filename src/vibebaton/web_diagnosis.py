@@ -22,6 +22,7 @@ from .schemas import RunStatus
 # Serializes the in-progress check with the start event across request threads.
 _START_LOCK = threading.Lock()
 _SETTINGS_KEYS = ("auto_on_failure", "auto_apply")
+_RETRY_KEYS = ("note", "note_source", "diagnosis_id", "idempotency_key", "scope_extension", "gate_timeout_sec")
 
 
 def _not_found(run_id: str) -> tuple[int, dict[str, Any]]:
@@ -142,6 +143,38 @@ def post_diagnosis_chat(server: Any, run_id: str, payload: dict[str, Any]) -> tu
             return 404, {"error": str(exc), "code": "UNKNOWN_DIAGNOSIS"}
         return 502, {"error": str(exc), "code": "PROVIDER_ERROR"}
     return 200, reply
+
+
+def retry_options(payload: dict[str, Any]) -> dict[str, Any]:
+    """The optional /retry fields that were sent; ``{}`` keeps the plain retry."""
+    from .web_server import _BadRequest
+
+    unknown = sorted(set(payload) - set(_RETRY_KEYS))
+    if unknown:
+        raise _BadRequest(f"Unknown retry field(s): {', '.join(unknown)}")
+    return {key: payload[key] for key in _RETRY_KEYS if payload.get(key) is not None}
+
+
+def retry_replay(store: Any, run_id: str, options: dict[str, Any]) -> dict[str, Any] | None:
+    """The response to a retry whose idempotency_key was already used, or ``None``."""
+    key = options.get("idempotency_key")
+    retried = diagnosis.find_retry_replay(store.get_events(run_id, limit=-1), key) if key is not None else None
+    if retried is None:
+        return None
+    return {"run_id": run_id, "status": store.get_run(run_id)["status"], "retried_tasks": retried.get("task_ids") or [],
+            "applied": retried.get("applied"), "replayed": True}
+
+
+def retry_failed_run(store: Any, run_id: str, options: dict[str, Any]) -> Any:
+    """``store.retry_failed_run`` with a rejected option as 400, or 409 DIAGNOSIS_STALE."""
+    from .web_server import _BadRequest, _LineageError
+
+    try:
+        return store.retry_failed_run(run_id, **options)
+    except DiagnosisError as exc:
+        if exc.code == "diagnosis_stale":
+            raise _LineageError("DIAGNOSIS_STALE", str(exc)) from exc
+        raise _BadRequest(str(exc)) from exc
 
 
 def get_diagnosis_config(server: Any) -> tuple[int, dict[str, Any]]:

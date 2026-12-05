@@ -256,6 +256,15 @@ class ActiveRunError(ValueError):
     """A conflicting run, executor, or pending stop prevents this operation."""
 
 
+class RetriedTasks(list[str]):
+    """The task IDs a retry reset, plus what an extended retry applied (``None`` for a plain one)."""
+
+    def __init__(self, task_ids: Sequence[str], *, applied: dict[str, Any] | None = None, replayed: bool = False) -> None:
+        super().__init__(task_ids)
+        self.applied = applied
+        self.replayed = replayed
+
+
 def resolve_plan_file(repo: Path, plan: Path) -> Path:
     """Prefer a repo-relative plan, retaining existing paths supplied relative to the caller."""
     candidate = repo / plan
@@ -929,11 +938,31 @@ class StateStore:
             conn.execute("UPDATE runs SET status = ?, updated_at = ? WHERE id = ?",
                          (RunStatus.RUNNING.value, time.time(), run_id))
 
-    def retry_failed_run(self, run_id: str) -> list[str]:
+    def retry_failed_run(
+        self,
+        run_id: str,
+        *,
+        note: str | None = None,
+        note_source: str | None = None,
+        diagnosis_id: str | None = None,
+        scope_extension: dict[str, Any] | None = None,
+        gate_timeout_sec: int | None = None,
+        idempotency_key: str | None = None,
+        actor: str = "human",
+        source: str = "human",
+        setting: str | None = None,
+    ) -> RetriedTasks:
         """Reopen a FAILED run as PAUSED: failed tasks and milestones go back to PENDING with fresh retry budgets.
 
-        Returns the reset task IDs. The caller resumes the run afterwards.
+        Returns the reset task IDs. The caller resumes the run afterwards. The optional parts (a
+        note for the next prompt, a scope extension, a longer gate timeout) are validated and
+        recorded as events in the same transaction; a known ``idempotency_key`` returns the earlier
+        result without writing. Raises ``diagnosis.DiagnosisError`` for a rejected option.
         """
+        from . import diagnosis  # diagnosis imports this module
+
+        options = (note, note_source, diagnosis_id, scope_extension, gate_timeout_sec, idempotency_key)
+        extended = source != "human" or any(option is not None for option in options)
         now = time.time()
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -941,6 +970,13 @@ class StateStore:
             row = self._find_run_row(conn, run_id)
             if not row:
                 raise ValueError(f"Run '{run_id}' not found")
+            events = [dict(r) for r in conn.execute(
+                "SELECT * FROM events WHERE run_id = ? ORDER BY id", (run_id,),
+            )] if extended else []
+            if idempotency_key is not None:
+                replay = diagnosis.find_retry_replay(events, idempotency_key)
+                if replay is not None:
+                    return RetriedTasks(replay.get("task_ids") or [], applied=replay.get("applied"), replayed=True)
             if row["status"] != RunStatus.FAILED.value:
                 raise ValueError(f"Run {run_id} is {row['status']}, not FAILED")
             if (conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
@@ -949,6 +985,15 @@ class StateStore:
             conflict = self._conflicting_run(conn, row)
             if conflict:
                 raise ActiveRunError(f"Repository already has active run {conflict}")
+            plan = None
+            if extended:
+                plan = diagnosis.plan_retry(
+                    Path(row["repo_path"]), events,
+                    [dict(r) for r in conn.execute("SELECT * FROM tasks WHERE run_id = ?", (run_id,))],
+                    [dict(r) for r in conn.execute("SELECT * FROM milestones WHERE run_id = ?", (run_id,))],
+                    note=note, note_source=note_source, diagnosis_id=diagnosis_id, scope_extension=scope_extension,
+                    gate_timeout_sec=gate_timeout_sec, idempotency_key=idempotency_key,
+                )
             task_ids = [r["id"] for r in conn.execute(
                 "SELECT id FROM tasks WHERE run_id = ? AND status = ? ORDER BY id", (run_id, TaskStatus.FAILED.value),
             )]
@@ -961,11 +1006,41 @@ class StateStore:
                          (TaskStatus.PENDING.value, now, run_id, TaskStatus.FAILED.value))
             conn.execute("UPDATE runs SET status = ?, finished_at = NULL, updated_at = ? WHERE id = ?",
                          (RunStatus.PAUSED.value, now, run_id))
-            conn.execute("INSERT INTO events (run_id, kind, actor, message, payload_json, created_at) "
-                         "VALUES (?, 'failure_retried', 'human', ?, ?, ?)",
-                         (run_id, f"Retrying failed run ({', '.join(task_ids) or 'no failed tasks'})",
-                          json.dumps({"task_ids": task_ids}, ensure_ascii=False), now))
-        return task_ids
+
+            def insert(kind: str, message: str, payload: dict[str, Any], task_id: str | None = None) -> int:
+                cursor = conn.execute(
+                    "INSERT INTO events (run_id, task_id, kind, actor, message, payload_json, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (run_id, task_id, kind, actor, message, json.dumps(payload, ensure_ascii=False), now),
+                )
+                return int(cursor.lastrowid)
+
+            payload: dict[str, Any] = {"task_ids": task_ids}
+            applied = None
+            if plan is not None:
+                signature = {"diagnosis_id": plan["diagnosis_id"], "actor": actor, "source": source,
+                             **({"setting": setting} if setting else {})}
+                scope_id = gate_id = None
+                if plan["scope"] is not None:
+                    scope = plan["scope"]
+                    scope_id = insert(
+                        diagnosis.SCOPE_EXTENDED,
+                        f"Added {', '.join(scope['added_paths'])} to {scope['task_id']} allowed_paths",
+                        {**scope, "failure_epoch": plan["failure_epoch"], **signature}, task_id=scope["task_id"],
+                    )
+                if plan["gate"] is not None:
+                    gate_id = insert(
+                        diagnosis.GATE_TIMEOUT_EXTENDED,
+                        f"Gate timeout extended to {plan['gate']['timeout_sec']}s", {**plan["gate"], **signature},
+                    )
+                applied = {"scope_extension_event_id": scope_id, "gate_timeout_event_id": gate_id, "note": plan["note"]}
+                payload.update(
+                    note=plan["note"], note_source=plan["note_source"], diagnosis_id=plan["diagnosis_id"],
+                    idempotency_key=plan["idempotency_key"], source=source, applied=applied,
+                    **({"setting": setting} if setting else {}),
+                )
+            insert("failure_retried", f"Retrying failed run ({', '.join(task_ids) or 'no failed tasks'})", payload)
+        return RetriedTasks(task_ids, applied=applied)
 
     def record_human_decision(
         self, run_id: str, decision: str, note: str = "", task_id: str | None = None

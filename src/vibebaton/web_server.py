@@ -3748,19 +3748,32 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if run is None:
             self._send_run_not_found(run_id)
             return
+        # An empty body is not even parsed, so it behaves exactly as before Phase 11.
+        options = web_diagnosis.retry_options(
+            self._read_json_body() if self.headers.get("Content-Length", "0") != "0" else {},
+        )
+        replay = web_diagnosis.retry_replay(store, run_id, options)
+        if replay is not None:
+            self._send_json(200, replay)
+            return
         if run["status"] != RunStatus.FAILED.value:
             raise _LineageError("RUN_NOT_FAILED", f"Run {run_id} is {run['status']}, not FAILED")
         if run["start_sha"]:
             self._validate_run_branch(run)
-        task_ids = store.retry_failed_run(run_id)
+        task_ids = web_diagnosis.retry_failed_run(store, run_id, options)
+        if task_ids.replayed:  # an earlier request with the same key won the transaction
+            self._send_json(200, web_diagnosis.retry_replay(store, run_id, options) or {})
+            return
         store.resume_run(run_id)
         store.log_event(run_id, "run_resumed", actor="human", message="Run retry requested from the canvas")
         pid = self._spawn_run_daemon(run_id, RunStatus.PAUSED)
         if pid is None:
             return
         store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
-        self._send_json(200, {"run_id": run_id, "status": RunStatus.RUNNING.value, "retried_tasks": task_ids,
-                              "daemon_pid": pid})
+        response = {"run_id": run_id, "status": RunStatus.RUNNING.value, "retried_tasks": task_ids, "daemon_pid": pid}
+        if task_ids.applied is not None:
+            response["applied"] = task_ids.applied
+        self._send_json(200, response)
 
     def _post_run_resolve(self, run_id: str) -> None:
         store = self.server.store
