@@ -2466,3 +2466,29 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - 当前 Windows 环境的短时子进程探针得到 `taskkill /T /F` 退出码 1 和 `Access denied`，子进程仍运行。独立复跑 M2 已记录的三个进程生命周期用例，重现 CLI 超时和门禁取消后子进程仍写入 `finished`，以及孙进程占用临时目录导致 `WinError 32`。相关实现与测试文件同 M2 基线 `64497ba`。
 - 全量 `python -m unittest discover -s tests` 首跑 1,641 项（1,579.996 秒），11 项跳过，6 个失败断言、1 个错误，退出码为 1。四个失败断言来自修订前的限额快照子用例，修订后按模块和发现模式复跑均通过。其余两个失败和一个错误与上述进程生命周期复现一致。全量通过仍需在可终止测试子进程树的宿主复验。
 - 两组回归最终合跑 10 项通过（37.307 秒）。已自测，待用户验收。回执目录为 `%TEMP%/vibebaton-p10-m3-r1-20261205-044656/`。`gate-1.log`、`gate-2.log`、`gate-3.log` 对应三条门禁，`limits-api-before.log`、`limits-api-final.log`、`limits-api-discovery.log` 记录快照复现和复跑，`regressions-final.log` 记录最终合跑。`taskkill-probe.log`、`process-lifecycle.log` 记录进程权限证据。工作树基线 `478042a`，回退参考为本轮差异。
+
+<a id="20261205-081420-p10-m4-t07"></a>
+### [20261205-081420-p10-m4-t07] Phase 10 审批策略接线与销账回执
+
+- 2026-12-05 08:14 PST，在 `baton/26e68a/m4-t07` 从 `9930614` 接续 M4。工作台通过现有发车意图保存单次策略覆盖，用带版本和幂等键的接口按决策 ID 放行，收到响应后刷新所查看的运行。晨报按离开游标统计，验收页按运行完整事件统计。挂账通过运行范围查询读取，销账链接打开其实际里程碑门禁回执。
+- 英文浅色桌面首轮通过项目默认、发车确认、切档及同类自动放行。工作簿任务和里程碑门禁均退出 0，夹具的里程碑审校回执遗漏 `resolved_deferral_ids`，引擎按规则拒绝销账。夹具补齐逐项确认后，真实工作簿门禁与里程碑审校在隔离仓库登记销账。发车覆盖是 `step_by_step`，项目默认仍是 `final_gate_only`。切档后原有三条决策仍等待，显式应用后才消费获免的里程碑决策。勾选同类后，所选任务记为人工批准，同类任务记为策略自动放行。
+- 审计覆盖工作台、默认设置、审批选择器、发车确认、任务决策、情境抽屉、晨报和验收页。沿用 Studio 石墨配色与线性图标，以来源任务、验收条款和门禁回执为视觉重点。按 Damir Sokolovsky 的 Unslop（CC BY 4.0）逐遍核对。[Unslop 九遍规则](https://github.com/heydamir/unslop/blob/main/skills/unslop/SKILL.md)
+
+| 检查 | 结果 |
+| --- | --- |
+| 间距 | 策略选项和折叠标题使用 44px 触控高度。策略区、计数行和挂账明细沿用 4px 间距网格。 |
+| 颜色 | 策略、挂账状态和计数使用中性色。门禁通过计数保留按真实回执显示的绿色。 |
+| 图标 | M4 组件源码扫描为零表情符号。状态和来源用文字标明。 |
+| 文案 | 晨报将旧的裁决总数改为中性标签，另列人工批准和策略自动处理。审批与挂账标签双语对应，英文使用 ASCII。 |
+| 字体 | 字号和字重通过令牌契约，审批版本、计数及回执数字对齐。 |
+| 布局 | 晨报计数改为平铺，发车与任务决策的策略栏使用分隔线。发车确认、任务决策及抽屉的主操作通过单主按钮断言。 |
+| 细节 | 策略编辑保存后焦点返回切档入口。销账链接展开并聚焦对应回执，裁决与回执保留可见焦点环。 |
+| 视觉 | 策略提示、挂账及回执保留实际业务信息，状态文本和门禁输出可直接核对。 |
+| 动效 | 组件源码与新增策略样式通过循环脉冲和装饰特效检查。 |
+
+- 前端 `npm --prefix web test` 通过 118 个文件、1,668 项，含 `tokensContract.test.ts` 46 项。`npm --prefix web run typecheck` 和生产构建 `npm --prefix web run build -- --configLoader runner` 均退出 0，构建有既有分块体积提示。构建输出到临时目录供浏览器加载。
+- RFC 第 15 条使用生产构建 `index-BQkHYzWU.js`，在隔离仓库跑完 8 组中英文、深浅主题组合。`1280×860` 仅用键盘操作，`375×812` 使用 Chromium 触点操作，并在同尺寸用键盘核验焦点。页面和各操作面横向溢出均为 0，共验证 156 次可见焦点，保存 64 张 PNG。每组同时核对一条人工批准、三次策略处理、一个已销账条目和零未销账条目。晨报与验收页均从 `M1-T05` 挂账打开同一条 `M1` 门禁回执，工作簿校验退出 0。浏览器夹具使用模拟模型输出，真实运行 HTTP 接口、Git 隔离和机械门禁。[走查驱动](tests/browser/p10_walkthrough.mjs)
+- 浏览器证据位于 `%TEMP%/vibebaton-p10-m4-t07-verified/browser/`。每组的 `out/` 包含截图和 `result.json`。`matrix.json` 的 SHA-256 为 `bc5cf76932c834d641d2d82f94c51fa37eb9438bcdbeda8d5bfd066dcdc9f702`，可通过 `node tests/browser/p10_walkthrough.mjs DIST OUTPUT` 在新的输出目录重跑。
+- 全量 `python -m unittest discover -s tests` 运行 1,645 项，1,631 项通过、11 项跳过、2 项失败、1 项错误，退出码为 1（1,483.908 秒）。CLI 超时和门禁取消后，测试子进程仍写入 `finished`。孙进程持有管道的用例在清理临时目录时返回 `WinError 32`。独立子进程探针复现 `taskkill /T /F` 退出码 1、`Access denied`，子进程仍运行。三项与 M3 基线的进程权限异常一致。原始回执为 `%TEMP%/vibebaton-p10-m4-t07-python.log`。
+- `tests.test_approval_policy_report` 和 `tests.test_approval_policy_resolve_api` 独立合跑 15 项通过。`git diff --check` 通过，19 个改动路径均在任务白名单内。四个受保护路径的校验与基线一致。
+- 更新 [README 审批策略](README.md#approval-policy) 和 [AGENTS.md](AGENTS.md) 入口。前端和浏览器已自测，待用户验收。Python 全量门禁需要具备测试子进程树终止权限的宿主复验。回退参考为工作树基线 `9930614` 和本轮差异。

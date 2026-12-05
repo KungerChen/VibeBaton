@@ -23,6 +23,7 @@ import {
   GuidedSignOffPanel,
   buildFinalizePayload,
   loadSignOffLineage,
+  signOffApprovalActivity,
   summarizeSignOff,
   useGuidedSignOffView,
   verificationState,
@@ -55,6 +56,28 @@ const mergedLineage: SignOffLineage = {
 const gate: GateCommandResult = {
   command: 'npm test', passed: false, exit_code: 1, stdout: '', stderr: 'assertion failed', duration_sec: 0.2,
 };
+
+test('sign-off keeps approval attribution distinct across the full run history', () => {
+  const activity = signOffApprovalActivity([
+    { kind: 'approval_policy_updated', actor: 'engine' },
+    { kind: 'human_decision', actor: 'human', payload_json: '{"decision":"approve","source":"human"}' },
+    { kind: 'human_decision', actor: 'human', payload: { decision: 'reject' } },
+    { kind: 'human_decision', actor: 'engine', payload: { decision: 'approve', source: 'policy_apply' } },
+    { kind: 'auto_approved', actor: 'engine' },
+    { kind: 'scope_deferred', actor: 'engine' },
+    ...Array.from({ length: 210 }, () => ({ kind: 'task_started' })),
+    { kind: 'scope_deferred_resolved', actor: 'engine' },
+    { kind: 'final_gate_approved', actor: 'human' },
+  ]);
+  expect(activity).toEqual({ human_approvals: 2, policy_auto_handled: 3, scope_deferred: 1,
+    scope_deferred_resolved: 1, auto_approved: 1, policy_updated: 1 });
+  const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
+    lineage: { ...lineage, approvalActivity: activity },
+  })));
+  expect(markup).toContain('data-approval-activity="run-42"');
+  expect(markup).toContain('Human approval</dt><dd>2');
+  expect(markup).toContain('Policy auto-handled</dt><dd>3');
+});
 
 function approval(reintegrated = false): FinalizeResult {
   return { ok: true, run_id: 'run-42', action: 'approve', status: 'COMPLETED', backup_tag: null,

@@ -13,6 +13,7 @@ import {
   type FinalizeAction,
   type FinalizeRequest,
   type FinalizeResult,
+  type GateReceipt,
   type GateCommandResult,
   type RestoreStashResult,
   type RollbackMode,
@@ -29,6 +30,7 @@ import { formatReportedUsd, usageCoverage } from '../inspector/billingFormat';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/input';
 import { MarkdownView } from '../ui/MarkdownView';
+import { ApprovalActivity, type ApprovalActivityCounts } from './BriefingRunBlock';
 import { criteriaChangeNote, EvidenceMatrix, type ConfirmBinding, type EvidenceLoader } from './EvidenceMatrix';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import type { LineageSummaryProps } from './LineageSummary';
@@ -148,6 +150,7 @@ export interface SignOffLineage {
   mergedSha: string | null;
   preMergeSha: string | null;
   chain?: LineageRevision[];
+  approvalActivity?: ApprovalActivityCounts;
   /** A backend response may provide these when the base has advanced. */
   guidance?: string;
   revertCommand?: string;
@@ -175,6 +178,36 @@ function eventPayload(value: unknown): Record<string, unknown> | null {
   }
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown> : null;
+}
+
+export function signOffApprovalActivity(events: readonly Record<string, unknown>[]): ApprovalActivityCounts | undefined {
+  const policy = { auto_approved: 0, policy_updated: 0, scope_deferred: 0, scope_deferred_resolved: 0 };
+  let humanApprovals = 0;
+  let policyApplied = 0;
+  for (const event of events) {
+    switch (event.kind) {
+      case 'approval_policy_updated': policy.policy_updated += 1; break;
+      case 'scope_deferred': policy.scope_deferred += 1; break;
+      case 'scope_deferred_resolved': policy.scope_deferred_resolved += 1; break;
+      case 'auto_approved': policy.auto_approved += 1; break;
+      case 'final_gate_approved':
+        if (event.actor === 'human') humanApprovals += 1;
+        break;
+      case 'human_decision':
+      case 'human_resolved': {
+        const payload = eventPayload(event.payload) ?? eventPayload(event.payload_json);
+        if (payload?.decision !== 'approve') break;
+        if (payload.source === 'policy_apply' || payload.source === 'policy') policyApplied += 1;
+        else if (event.actor === 'human') humanApprovals += 1;
+        break;
+      }
+    }
+  }
+  const policyHandled = policy.auto_approved + policy.scope_deferred + policyApplied;
+  if (policyHandled || Object.values(policy).some((count) => count > 0)) {
+    return { ...policy, human_approvals: humanApprovals, policy_auto_handled: policyHandled };
+  }
+  return humanApprovals ? { human_approvals: humanApprovals } : undefined;
 }
 
 /** Read the complete chain; a revision's start SHA is not the root start SHA. */
@@ -215,12 +248,14 @@ export async function loadSignOffLineage(client: Pick<BatonApiClient, 'getLineag
     event.kind === 'final_gate_approved' || event.kind === 'final_gate_rolled_back');
   const payload = approval?.kind === 'final_gate_approved'
     ? eventPayload(approval.payload) ?? eventPayload(approval.payload_json) : null;
+  const approvalActivity = signOffApprovalActivity(snapshot.events);
   return {
     status, lineage, rootStartSha, chain: chain.reverse(),
     // GET /runs/{id} contains historical events, but does not report the live base head.
     currentBaseSha: null,
     mergedSha: stringField(payload?.merged_commit),
     preMergeSha: stringField(payload?.pre_merge_head),
+    ...(approvalActivity ? { approvalActivity } : {}),
   };
 }
 
@@ -295,6 +330,7 @@ export interface GuidedSignOffPanelProps {
   onBusyChange?(busy: boolean): void;
   /** Reads the run's evidence table; the matrix of criteria against gate receipts shows only when given. */
   evidenceLoader?: EvidenceLoader;
+  gateReceipts?: readonly GateReceipt[] | null;
   /** Translates task and criterion text the built-in dictionary cannot; without it the originals show. */
   translationLoader?: TranslationLoader;
   onConfirmBinding?: ConfirmBinding;
@@ -325,6 +361,7 @@ export function useGuidedSignOffView({
   primary = true,
   reportFetcher,
   evidenceLoader,
+  gateReceipts,
   translationLoader,
   onConfirmBinding,
   onOpenTask,
@@ -884,6 +921,11 @@ export function useGuidedSignOffView({
           <span className="guided-sign-off__dot" aria-hidden="true" />
           <span>{digest.tests}</span>
         </div>
+
+        {context?.approvalActivity ? (
+          <ApprovalActivity runId={runId} counts={context.approvalActivity} revision={effectiveStatus}
+            locale={locale} receipts={gateReceipts} />
+        ) : null}
 
         {evidenceLoader ? <EvidenceMatrix runId={runId} runStatus={runStatus} locale={locale} loader={evidenceLoader}
           translations={translations} plainTexts={plain?.map} plainLoading={plainLoading}

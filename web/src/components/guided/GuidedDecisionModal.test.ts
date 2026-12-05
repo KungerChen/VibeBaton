@@ -3,6 +3,7 @@ import type { ComponentProps, ReactElement, ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
+import { ApiError, type ApprovalPolicySnapshot, type OpenDecision } from '../../api/client';
 import { TestDocument, collectElements } from '../../testSupport/reactDom';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
@@ -14,8 +15,10 @@ import {
   cleanHumanPrompt,
   GuidedDecisionModal,
   optionsFromEvent,
+  toResolveRunRequest,
   type GuidedDecisionModalProps,
   type GuidedDecisionOption,
+  type GuidedResolvePayload,
 } from './GuidedDecisionModal';
 import { waitingDecision } from './GuidedWorkbench';
 
@@ -37,6 +40,26 @@ const OPTIONS: GuidedDecisionOption[] = [
     hint_zh: '请团队继续修改。',
   },
 ];
+
+const OPEN_DECISION: OpenDecision = {
+  decision_id: 'decision-1',
+  decision_kind: 'task_scope_amendment',
+  milestone_id: 'M1',
+  task_id: 'M2-T10',
+  candidate_sha: 'a'.repeat(40),
+};
+
+const STEP_BY_STEP_POLICY: ApprovalPolicySnapshot = {
+  version: 4,
+  preset: 'step_by_step',
+  gates: ['task_scope_amendment', 'milestone_amendment', 'milestone_signoff', 'final_merge'],
+};
+
+const EXEMPT_POLICY: ApprovalPolicySnapshot = {
+  version: 5,
+  preset: 'smart_guard',
+  gates: ['milestone_amendment', 'final_merge'],
+};
 
 function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
   return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
@@ -64,7 +87,7 @@ afterEach(() => {
 });
 
 async function mount(props: GuidedDecisionModalProps): Promise<void> {
-  root = createTestRoot();
+  root ??= createTestRoot();
   await act(async () => {
     root!.render(createElement(I18nProvider, { children: createElement(GuidedDecisionModal, props) }));
   });
@@ -84,6 +107,49 @@ function markup(): string {
   return renderToStaticMarkup(createElement(I18nProvider, { children: modalContent() }));
 }
 
+function decisionProps(overrides: Partial<GuidedDecisionModalProps> = {}): GuidedDecisionModalProps {
+  return {
+    open: true,
+    runId: 'run-42',
+    taskId: 'M2-T10',
+    question: 'The RFC needs your call on this task.',
+    options: OPTIONS,
+    onResolved: vi.fn(),
+    locale: 'en',
+    ...overrides,
+  };
+}
+
+function sameKindCheckbox(): ReactElement<Record<string, unknown>> | undefined {
+  return elements(modalContent()).find((node) => node.type === 'input' && node.props.type === 'checkbox');
+}
+
+async function chooseOption(value: string): Promise<void> {
+  const option = elements(modalContent()).find((node) => node.type === 'input' && node.props.value === value);
+  assert(option, `Expected the ${value} radio`);
+  await act(async () => {
+    (option.props as ComponentProps<'input'>).onChange!({} as never);
+  });
+}
+
+async function toggleSameKind(checked = true): Promise<void> {
+  const checkbox = sameKindCheckbox();
+  assert(checkbox, 'Expected the same-kind checkbox');
+  await act(async () => {
+    (checkbox.props as ComponentProps<'input'>).onChange!({ currentTarget: { checked } } as never);
+  });
+}
+
+async function submitDecision(): Promise<void> {
+  const form = elements(modalContent()).find((node) => node.type === 'form');
+  assert(form, 'Expected the decision form');
+  const onSubmit = (form.props as ComponentProps<'form'>).onSubmit;
+  assert(onSubmit, 'Expected the decision form submit handler');
+  await act(async () => {
+    onSubmit({ preventDefault() {} } as never);
+  });
+}
+
 describe('buildResolvePayload', () => {
   test('builds the resolver payload and trims the note', () => {
     expect(buildResolvePayload('run-1', 'M1-T2', 'approve', '  Keep the friendly tone  ')).toEqual({
@@ -101,6 +167,63 @@ describe('buildResolvePayload', () => {
       choice: 'reject',
       note: '',
     });
+  });
+
+  test('adds typed decision guards and a fresh idempotency key', () => {
+    const first = buildResolvePayload('run-1', 'M1-T2', 'approve', '  Reviewed  ', {
+      decisionId: 'decision-1',
+      expectedPolicyVersion: 3,
+      autoApproveSameKind: true,
+      source: 'policy_apply',
+    });
+    expect(first).toMatchObject({
+      runId: 'run-1',
+      taskId: 'M1-T2',
+      choice: 'approve',
+      note: 'Reviewed',
+      decisionId: 'decision-1',
+      expectedPolicyVersion: 3,
+      autoApproveSameKind: true,
+      source: 'policy_apply',
+    });
+    expect(first.idempotencyKey).toMatch(/^decision-/);
+
+    const second = buildResolvePayload('run-1', 'M1-T2', 'approve', '', {
+      decisionId: 'decision-1',
+      expectedPolicyVersion: 3,
+    });
+    expect(second.idempotencyKey).not.toBe(first.idempotencyKey);
+    expect(second.autoApproveSameKind).toBe(false);
+    expect(second.source).toBeUndefined();
+  });
+});
+
+describe('toResolveRunRequest', () => {
+  test('builds the policy-aware resolveRun body', () => {
+    expect(toResolveRunRequest({
+      runId: 'run-1',
+      taskId: 'M1-T2',
+      choice: 'approve',
+      note: 'Reviewed',
+      decisionId: 'decision-1',
+      expectedPolicyVersion: 3,
+      idempotencyKey: 'decision-key',
+      autoApproveSameKind: true,
+      source: 'policy_apply',
+    })).toEqual({
+      decision: 'approve',
+      note: 'Reviewed',
+      decision_id: 'decision-1',
+      expected_policy_version: 3,
+      idempotency_key: 'decision-key',
+      auto_approve_same_kind: true,
+      source: 'policy_apply',
+    });
+  });
+
+  test('leaves legacy submissions on the task endpoint', () => {
+    expect(toResolveRunRequest({ runId: 'run-1', taskId: 'M1-T2', choice: 'reject', note: '' }))
+      .toEqual({ decision: 'reject', note: '' });
   });
 });
 
@@ -334,5 +457,234 @@ describe('GuidedDecisionModal', () => {
     expect(html).toContain('按当前文件范围继续放行');
     expect(html).toContain('tests/cases/ooxml/ooxml_*.json');
     expect(html).not.toContain("Task(s) [&#x27;M1-T05&#x27;]");
+  });
+});
+
+describe('GuidedDecisionModal policy awareness', () => {
+  test.each([
+    ['task_scope_amendment', true],
+    ['milestone_amendment', true],
+    ['milestone_signoff', true],
+    ['merge_conflict', false],
+    ['general', false],
+  ] as const)('shows the same-kind checkbox only for policy gate kinds (%s)', async (kind, visible) => {
+    await mount(decisionProps({
+      openDecisions: [{ ...OPEN_DECISION, decision_kind: kind }],
+      approvalPolicy: STEP_BY_STEP_POLICY,
+    }));
+
+    const checkbox = sameKindCheckbox();
+    expect(Boolean(checkbox)).toBe(visible);
+    expect(markup().includes(MESSAGES.en.approvalPolicy.autoApproveSameKind)).toBe(visible);
+    if (checkbox) expect(checkbox.props.checked).toBe(false);
+  });
+
+  test('submits the typed decision with policy version, idempotency key and same-kind opt-in', async () => {
+    const resolver = vi.fn(async (_payload: GuidedResolvePayload) => ({ ok: true }));
+    const onResolved = vi.fn();
+    await mount(decisionProps({
+      openDecisions: [OPEN_DECISION],
+      approvalPolicy: STEP_BY_STEP_POLICY,
+      resolver,
+      onResolved,
+    }));
+
+    await chooseOption('approve');
+    await toggleSameKind(true);
+    await submitDecision();
+    await act(async () => { await Promise.resolve(); });
+
+    expect(resolver).toHaveBeenCalledTimes(1);
+    const payload = resolver.mock.calls[0][0];
+    expect(payload).toMatchObject({
+      runId: 'run-42',
+      taskId: 'M2-T10',
+      choice: 'approve',
+      note: '',
+      decisionId: 'decision-1',
+      expectedPolicyVersion: 4,
+      autoApproveSameKind: true,
+    });
+    expect(payload.idempotencyKey).toMatch(/^decision-/);
+    expect(payload.source).toBeUndefined();
+    expect(onResolved).toHaveBeenCalledTimes(1);
+  });
+
+  test('handles a 409 by refreshing state, showing the conflict and never submitting twice', async () => {
+    let fail!: (reason: unknown) => void;
+    const resolver = vi.fn((_payload: GuidedResolvePayload) => new Promise<unknown>((_resolve, reject) => {
+      fail = reject;
+    }));
+    const onConflict = vi.fn();
+    const onResolved = vi.fn();
+    const props = decisionProps({
+      openDecisions: [OPEN_DECISION],
+      approvalPolicy: STEP_BY_STEP_POLICY,
+      resolver,
+      onConflict,
+      onResolved,
+    });
+    await mount(props);
+
+    await chooseOption('approve');
+    await toggleSameKind();
+    await submitDecision();
+    expect(resolver).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      fail(new ApiError(409, 'The decision changed', { code: 'RUN_STATE_CONFLICT', policy_version: 5 }));
+      await Promise.resolve();
+    });
+
+    const submitButton = findNode((node) => node.type === Button && node.props.type === 'submit');
+    expect(submitButton.props.disabled).toBe(true);
+    expect(sameKindCheckbox()?.props.checked).toBe(false);
+    expect(markup()).toContain(MESSAGES.en.approvalPolicy.decisionChanged);
+    await submitDecision();
+    await mount({ ...props, approvalPolicy: EXEMPT_POLICY });
+
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(onConflict).toHaveBeenCalledTimes(1);
+    expect(onResolved).not.toHaveBeenCalled();
+    expect(markup()).toContain(MESSAGES.en.approvalPolicy.decisionChanged);
+    expect(markup()).toContain(MESSAGES.en.approvalPolicy.applyPolicyAndContinue(1));
+  });
+
+  test('swaps the only primary button to apply the exempting policy and submits source policy_apply', async () => {
+    const resolver = vi.fn(async (_payload: GuidedResolvePayload) => ({ ok: true }));
+    await mount(decisionProps({
+      openDecisions: [
+        OPEN_DECISION,
+        { ...OPEN_DECISION, decision_id: 'decision-2', decision_kind: 'milestone_signoff', task_id: null },
+        { ...OPEN_DECISION, decision_id: 'decision-3', decision_kind: 'merge_conflict', task_id: 'M2-T11' },
+      ],
+      approvalPolicy: EXEMPT_POLICY,
+      newlyExemptDecisionIds: ['decision-1', 'decision-2', 'decision-3', 'already-closed'],
+      resolver,
+    }));
+
+    const copy = MESSAGES.en.approvalPolicy;
+    const html = markup();
+    expect(html).toMatch(new RegExp(`<button[^>]*data-primary="true"[^>]*>${copy.applyPolicyAndContinue(2)}</button>`));
+    expect(html).toContain(copy.effects.task_scope_amendment);
+    expect(html).toContain(copy.effects.milestone_signoff);
+    expect(html).toContain(copy.version(5));
+    expect(html).not.toContain('type="radio"');
+    expect(html).not.toContain(copy.autoApproveSameKind);
+    expect(html.match(/data-primary="true"/g)).toHaveLength(1);
+
+    await submitDecision();
+    await act(async () => { await Promise.resolve(); });
+
+    const requests = resolver.mock.calls.map(([payload]) => toResolveRunRequest(payload));
+    expect(requests).toEqual(['decision-1', 'decision-2'].map((id) => ({
+      decision: 'approve',
+      note: '',
+      decision_id: id,
+      expected_policy_version: 5,
+      idempotency_key: expect.any(String),
+      auto_approve_same_kind: false,
+      source: 'policy_apply',
+    })));
+    expect(requests[0].idempotency_key).not.toBe(requests[1].idempotency_key);
+  });
+
+  test('starts unchecked when a new decision replaces the previous one on the same task', async () => {
+    const props = decisionProps({ openDecisions: [OPEN_DECISION], approvalPolicy: STEP_BY_STEP_POLICY });
+    await mount(props);
+    await chooseOption('approve');
+    await toggleSameKind();
+    expect(sameKindCheckbox()?.props.checked).toBe(true);
+
+    await mount({ ...props, openDecisions: [{ ...OPEN_DECISION, decision_id: 'replacement' }] });
+
+    expect(sameKindCheckbox()?.props.checked).toBe(false);
+    expect(findNode((node) => node.type === Button && node.props.type === 'submit').props.disabled).toBe(true);
+  });
+
+  test('posts the guarded body and fetches the latest run when the default resolver receives a 409', async () => {
+    const replacement = { ...OPEN_DECISION, decision_id: 'replacement' };
+    const fetchRun = vi.fn<typeof fetch>(async (url) => {
+      if (url === '/api/health') return Response.json({ status: 'ok' });
+      if (url === '/api/runs/run-42/resolve') {
+        return Response.json({ code: 'RUN_STATE_CONFLICT', error: 'Decision closed' }, { status: 409 });
+      }
+      if (url === '/api/runs/run-42') {
+        return Response.json({ approval_policy: EXEMPT_POLICY, open_decisions: [replacement] });
+      }
+      throw new Error(`Unexpected request to ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchRun);
+
+    const onResolved = vi.fn();
+    await mount(decisionProps({
+      openDecisions: [OPEN_DECISION], approvalPolicy: STEP_BY_STEP_POLICY, onResolved,
+    }));
+    await chooseOption('approve');
+    await toggleSameKind();
+    await submitDecision();
+
+    const requests = fetchRun.mock.calls.filter(([url]) => url !== '/api/health');
+    expect(requests.map(([url, init]) => [url, init?.method])).toEqual([
+      ['/api/runs/run-42/resolve', 'POST'],
+      ['/api/runs/run-42', 'GET'],
+    ]);
+    expect(JSON.parse(String(requests[0][1]?.body))).toEqual({
+      decision: 'approve',
+      note: '',
+      decision_id: 'decision-1',
+      expected_policy_version: 4,
+      idempotency_key: expect.stringMatching(/^decision-/),
+      auto_approve_same_kind: true,
+    });
+    expect(markup()).toContain(MESSAGES.en.approvalPolicy.decisionChanged);
+    expect(findNode((node) => node.type === Button && node.props.type === 'submit').props.disabled).toBe(true);
+    expect(onResolved).not.toHaveBeenCalled();
+  });
+
+  test('reuses the key for an unchanged retry and generates a key for a different choice', async () => {
+    const resolver = vi.fn<NonNullable<GuidedDecisionModalProps['resolver']>>()
+      .mockRejectedValue(new Error('Connection closed'));
+    await mount(decisionProps({ openDecisions: [OPEN_DECISION], approvalPolicy: STEP_BY_STEP_POLICY, resolver }));
+    await chooseOption('approve');
+    await toggleSameKind();
+    await submitDecision();
+    await submitDecision();
+    await chooseOption('reject');
+    await submitDecision();
+
+    const [first, retry, reject] = resolver.mock.calls.map(([payload]) => payload);
+    expect(retry).toEqual(first);
+    expect(reject).toMatchObject({ choice: 'reject', autoApproveSameKind: false });
+    expect(reject.idempotencyKey).not.toBe(first.idempotencyKey);
+  });
+
+  test('keeps at most one primary button across normal, secondary and exempt states', async () => {
+    const cases: Array<{ props: Partial<GuidedDecisionModalProps>; expected: number }> = [
+      { props: { openDecisions: [OPEN_DECISION], approvalPolicy: STEP_BY_STEP_POLICY }, expected: 1 },
+      { props: { openDecisions: [OPEN_DECISION], approvalPolicy: STEP_BY_STEP_POLICY, primary: false }, expected: 0 },
+      {
+        props: {
+          openDecisions: [OPEN_DECISION],
+          approvalPolicy: EXEMPT_POLICY,
+          newlyExemptDecisionIds: [OPEN_DECISION.decision_id],
+        },
+        expected: 1,
+      },
+      {
+        props: {
+          openDecisions: [{ ...OPEN_DECISION, decision_kind: 'merge_conflict' }],
+          approvalPolicy: STEP_BY_STEP_POLICY,
+        },
+        expected: 1,
+      },
+    ];
+
+    for (const { props, expected } of cases) {
+      await mount(decisionProps(props));
+      expect(markup().match(/data-primary="true"/g) ?? []).toHaveLength(expected);
+      act(() => root?.unmount());
+      root = undefined;
+    }
   });
 });

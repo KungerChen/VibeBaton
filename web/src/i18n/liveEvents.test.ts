@@ -183,6 +183,26 @@ describe('liveEvents i18n', () => {
   });
 });
 
+describe('approval policy events', () => {
+  test.each([
+    ['scope_deferred', 'Scope deferred', '范围缺口已挂账'],
+    ['scope_deferred_resolved', 'Scope deferral resolved', '范围挂账已销账'],
+    ['auto_approved', 'Auto-approved by policy', '已按策略自动放行'],
+    ['approval_policy_updated', 'Approval policy updated', '审批策略已更新'],
+    ['waiting_human_decision', 'Waiting for human decision', '等待人工裁决'],
+    ['milestone_signoff_recorded', 'Milestone sign-off recorded', '已登记里程碑签字'],
+    ['scope_deferred_fix_started', 'Deferred scope repair started', '开始补齐范围缺口'],
+    ['scope_deferred_fix_finished', 'Deferred scope repair finished', '范围缺口补齐流程已结束'],
+  ])('labels %s in both languages with neutral tone', (kind, en, zh) => {
+    const rawDetail = 'M1-T1 requires a follow-up check.';
+    for (const [locale, summary] of [['en', en], ['zh', zh]] as const) {
+      expect(translateEventKind(kind, locale)).toBe(summary);
+      expect(formatLiveEventMessage(kind, '', locale)).toEqual({ summary, tone: 'neutral' });
+      expect(formatLiveEventMessage(kind, rawDetail, locale)).toEqual({ summary, tone: 'neutral', rawDetail });
+    }
+  });
+});
+
 describe('human_attention_required', () => {
   const kind = 'human_attention_required';
 

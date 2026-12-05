@@ -85,6 +85,14 @@ Studio opens on a three-stage workbench. Each stage has a shareable address.
 - **Tech Glossary & Term Lens:** 220+ `EN | 中文` terms across AI, engineering, errors, Git, web/HTTP, and VibeBaton concepts. Toggle **Term Lens** (`Alt+T`) in the top bar for up to 8 non-repeating inline term marks per screen (hover or focus for a one-line meaning; click, tap, or press `Enter` for plain and technical explanations, related terms, and **Got it**; reset known words in `#/settings/preferences`), open the searchable **Glossary** drawer directly, or type any English/Chinese term or alias in the **Ctrl+K** navigation palette (even when Term Lens is off or a term is marked known).
 - **New REST endpoints:** `GET /api/cli-registry`, `POST /api/cli-registry/scan`, `POST /api/cli-registry/install`, `POST /api/cli-registry/login`, `GET /api/workspace/info`, `POST /api/workspace/select`, `POST /api/workspace/init-git`, `POST /api/brainstorm/chat`, `POST /api/brainstorm/confirm`, `GET /api/runs/{id}/tasks/{task_id}`, `GET /api/runs/{id}/panel-trace`, `POST /api/runs/{id}/finalize`, `POST /api/notifications/test`, `GET /api/briefing`, `POST /api/briefing/seen`, and `PUT /api/config/limits`.
 
+### Approval Policy
+
+In **Settings → Project defaults**, choose **Step by step**, **Smart guard**, or **Final gate only**, or customize the approval gates. Blueprint lets you override the default for one launch. Confirm the active preset and its approval gates before starting the build.
+
+In **Build**, open the run overview or the pending decision to change the run's policy. If a policy switch exempts an open decision, use **Apply new policy and continue** to resolve it. When approving an eligible decision, you can authorize the same kind for the rest of this run. Final merge into `main` requires human approval.
+
+**Since you left** and **Sign-Off** show human approvals, policy handling, and scope deferrals. Each closed deferral links to the recorded milestone gate receipt and shows the originating task and acceptance criteria.
+
 ## Right Tool for the Job
 
 | Use Single Chat / IDE Agent When... | Use VibeBaton When... |

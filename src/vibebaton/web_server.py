@@ -81,7 +81,7 @@ from .graph_schema import GraphValidationResult, WorkflowGraph, validate_graph
 from .mcp_server import _spawn_detached_daemon
 from .notifier import AttentionEvent, AttentionNotifier
 from . import report as _report_module
-from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report
+from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report, list_scope_deferrals
 from .rfc_checker import check_rfc_readiness, extract_verification_commands, generate_structured_rfc
 from .schemas import CriterionBinding, PlanDAG, RunStatus
 from .workflow_recommend import (
@@ -3095,6 +3095,18 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         with self.server.config_lock:
             repo_path = self.server.repo_path
             store = self.server.store
+        run_ids = parse_qs(urlsplit(self.path).query, keep_blank_values=True).get("run_id")
+        if run_ids is not None:
+            run_id = run_ids[0]
+            if len(run_ids) != 1 or not 1 <= len(run_id) <= 256 or run_id != run_id.strip():
+                raise _BadRequest("run_id must be a single non-empty string")
+            try:
+                deferrals = list_scope_deferrals(store, run_id)
+            except KeyError:
+                self._send_run_not_found(run_id)
+                return
+            self._send_json(200, {"run_id": run_id, "scope_deferrals": deferrals})
+            return
         workspace = str(repo_path.resolve())
         with _BRIEFING_CURSORS_LOCK:
             cursors = _read_briefing_cursors(_briefing_cursors_path(self.server.credentials_path))

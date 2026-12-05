@@ -2,12 +2,17 @@ import { act, Children, createElement, isValidElement, type ReactElement, type R
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
+import {
+  ApiError, BatonApiClient, type ApprovalPolicySnapshot, type OpenDecision, type RunSnapshot, type UpdateRunApprovalPolicyResult,
+} from '../../api/client';
 import { buildLiveRunGraph } from '../../engine/liveRunGraph';
 import { MESSAGES } from '../../i18n/messages';
+import { LIVE_EVENT_LIMIT } from '../../state/runStore';
 import type { LiveRunSnapshot } from '../../types/graph';
+import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
 import {
-  DrawerDetails, DrawerPanel, drawerDetailsKey, readDrawerDetails, RelayNodePanel, RunDecisionPanel, RunOverviewPanel,
-  shortRunId, ShortRunId, writeDrawerDetails, type DrawerOwner,
+  DrawerDetails, DrawerPanel, drawerDetailsKey, readDrawerDetails, RelayNodePanel, RunDecisionPanel,
+  RunOverviewPanel, shortRunId, ShortRunId, writeDrawerDetails, type DrawerOwner, type RunDecisionPanelProps,
 } from './ContextDrawer';
 import { drawerOwner } from './GuidedWorkbench';
 
@@ -269,16 +274,32 @@ describe('run controls and run decisions name their run', () => {
 
   async function probe<P>(component: (props: P) => ReactNode, props: P) {
     let view: ReactNode;
+    let current = props;
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {}, localStorage: memoryStorage() });
     const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
     root = createRoot(container as unknown as HTMLElement);
-    function Probe() { view = component(props); return null; }
-    await act(async () => { root!.render(createElement(Probe)); });
+    function Probe() { view = component(current); return null; }
+    async function render(next: P) {
+      current = next;
+      await act(async () => { root!.render(createElement(Probe)); });
+    }
+    await render(props);
+    const button = (text: string) => elements(view).find((node) => node.type === 'button' && node.props.children === text);
     return {
+      render,
       buttons: () => elements(view).filter((node) => node.type === 'button'),
-      button: (text: string) => elements(view).find((node) => node.type === 'button' && node.props.children === text),
+      button,
+      async click(label: string) {
+        const target = button(label);
+        assert(target, `Expected ${label}`);
+        expect(target.props.disabled).not.toBe(true);
+        await act(async () => { await (target.props.onClick as () => void | Promise<void>)(); });
+      },
       field: () => elements(view).find((node) => node.type === 'textarea'),
+      inputs: () => elements(view).filter((node) => node.type === 'input'),
+      component: (type: unknown) => elements(view).find((node) => node.type === type),
+      html: () => renderToStaticMarkup(view),
     };
   }
 
@@ -347,5 +368,300 @@ describe('run controls and run decisions name their run', () => {
     const busy = await probe(RunDecisionPanel, { runId: RUN, question: '', milestoneId: 'M1', locale: 'en', busy: true, onDecide });
     expect(busy.buttons().length).toBe(2);
     expect(busy.buttons().every((node) => node.props.disabled === true)).toBe(true);
+  });
+
+  const POLICY: ApprovalPolicySnapshot = {
+    gates: ['milestone_amendment', 'final_merge'], preset: 'smart_guard', version: 1,
+  };
+  const NEXT_POLICY: ApprovalPolicySnapshot = { gates: ['final_merge'], preset: 'final_gate_only', version: 2 };
+  const approvalCopy = MESSAGES.en.approvalPolicy;
+  const open = (id: string, kind: OpenDecision['decision_kind'] = 'milestone_amendment'): OpenDecision => ({
+    decision_id: id, decision_kind: kind, milestone_id: 'M1', task_id: null, candidate_sha: null,
+  });
+
+  test('the run overview shows the effective preset and version, and the switch sends the version it read', async () => {
+    const updated: UpdateRunApprovalPolicyResult = { ...NEXT_POLICY, open_decisions: [], newly_exempt_decision_ids: [] };
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(updated));
+    const client = new BatonApiClient('', fetchImpl);
+    client.mode = 'local';
+    const onPolicyUpdated = vi.fn();
+    const shown: RunSnapshot = { ...base, approval_policy: POLICY, open_decisions: [] };
+    const props = { snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en' as const, client, onPolicyUpdated };
+    const panel = await probe(RunOverviewPanel, props);
+
+    expect(panel.html()).toContain(approvalCopy.presets.smart_guard);
+    expect(panel.html()).toContain(approvalCopy.version(1));
+    await panel.click(approvalCopy.changeForRun);
+
+    const picker = panel.component(ApprovalPolicyPicker);
+    assert(picker);
+    expect(picker.props.scope).toBe('run');
+    expect(picker.props.gates).toEqual(POLICY.gates);
+    await act(async () => {
+      (picker.props.onChange as (gates: ApprovalPolicySnapshot['gates']) => void)(['final_merge']);
+    });
+    await panel.click(approvalCopy.save);
+
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    const [path, request] = fetchImpl.mock.calls[0];
+    expect(path).toBe(`/api/runs/${RUN}/approval-policy`);
+    expect(request?.method).toBe('POST');
+    expect(JSON.parse(String(request?.body))).toEqual({
+      gates: ['final_merge'],
+      expected_policy_version: 1,
+      idempotency_key: expect.stringMatching(/\S/),
+    });
+    expect(onPolicyUpdated).toHaveBeenCalledWith(RUN, updated);
+    expect(panel.html()).toContain(approvalCopy.version(2));
+
+    const other: RunSnapshot = { ...shown, run: { id: 'other-run', status: 'COMPLETED' } };
+    await panel.render({ ...props, snapshot: other, view: buildLiveRunGraph(other, 'en') });
+    expect(panel.html()).toContain(approvalCopy.version(1));
+    expect(panel.button(approvalCopy.changeForRun)).toBeUndefined();
+  });
+
+  test('a 409 preserves the draft and requires another save against the newer version', async () => {
+    const conflict = new ApiError(409, 'Approval policy version has changed', {
+      code: 'RUN_STATE_CONFLICT', policy_version: 2, approval_policy: NEXT_POLICY, open_decisions: [],
+    });
+    const updateRunApprovalPolicy = vi.fn<BatonApiClient['updateRunApprovalPolicy']>()
+      .mockRejectedValueOnce(conflict)
+      .mockResolvedValueOnce({ ...POLICY, version: 3, open_decisions: [], newly_exempt_decision_ids: [] });
+    const onApprovalRefresh = vi.fn();
+    const shown: RunSnapshot = { ...base, approval_policy: POLICY, open_decisions: [] };
+    const props = {
+      snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en' as const,
+      client: { updateRunApprovalPolicy }, onApprovalRefresh,
+    };
+    const panel = await probe(RunOverviewPanel, props);
+
+    await panel.click(approvalCopy.changeForRun);
+    await panel.render({ ...props, snapshot: { ...shown, approval_policy: NEXT_POLICY } });
+    await panel.click(approvalCopy.save);
+
+    expect(panel.html()).toContain(approvalCopy.decisionChanged);
+    expect(panel.html()).toContain(approvalCopy.version(2));
+    expect(panel.component(ApprovalPolicyPicker)?.props.gates).toEqual(POLICY.gates);
+    expect(onApprovalRefresh).toHaveBeenCalledWith(RUN);
+    expect(updateRunApprovalPolicy).toHaveBeenCalledOnce();
+    expect(updateRunApprovalPolicy.mock.calls[0][1].expected_policy_version).toBe(1);
+
+    await panel.click(approvalCopy.save);
+    expect(updateRunApprovalPolicy).toHaveBeenLastCalledWith(RUN, {
+      gates: POLICY.gates,
+      expected_policy_version: 2,
+      idempotency_key: expect.any(String),
+    });
+    expect(updateRunApprovalPolicy.mock.calls[1][1].idempotency_key).not.toBe(updateRunApprovalPolicy.mock.calls[0][1].idempotency_key);
+    expect(panel.html()).toContain(approvalCopy.version(3));
+  });
+
+  test('newly exempt decisions become the single primary action and resolve with policy_apply', async () => {
+    const updated: UpdateRunApprovalPolicyResult = {
+      ...NEXT_POLICY, open_decisions: [open('d1'), open('d2')], newly_exempt_decision_ids: ['d1', 'd2'],
+    };
+    const updateRunApprovalPolicy = vi.fn(async () => updated);
+    const resolveRun = vi.fn(async () => ({ run_id: RUN, decision: 'approve' as const, daemon_pid: 42 }));
+    const shown: RunSnapshot = { ...base, run: { id: RUN, status: 'WAITING_HUMAN' }, approval_policy: POLICY,
+      open_decisions: updated.open_decisions };
+    const props = {
+      snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en' as const, primaryAction: true,
+      onExportCase: vi.fn(), client: { updateRunApprovalPolicy, resolveRun },
+    };
+    const panel = await probe(RunOverviewPanel, props);
+    expect(panel.button(copy.overview.exportCase)?.props['data-primary']).toBe('true');
+
+    await panel.click(approvalCopy.changeForRun);
+    expect(panel.button(approvalCopy.save)?.props['data-primary']).toBeUndefined();
+    await panel.click(approvalCopy.save);
+    expect(resolveRun).not.toHaveBeenCalled();
+
+    const applyLabel = approvalCopy.applyPolicyAndContinue(2);
+    const apply = panel.button(applyLabel);
+    assert(apply);
+    expect(apply.props['data-primary']).toBe('true');
+    expect(panel.button(copy.overview.exportCase)?.props['data-primary']).toBeUndefined();
+    expect(panel.html()).toContain(approvalCopy.effects.milestone_amendment);
+    expect((panel.html().match(/data-primary="true"/g) ?? []).length).toBe(1);
+    await panel.render({ ...props, snapshot: { ...shown, run: { id: RUN, status: 'PAUSED' } } });
+    expect(panel.button(applyLabel)).toBeUndefined();
+    expect(panel.button(copy.overview.exportCase)?.props['data-primary']).toBe('true');
+    await panel.render({ ...props, primaryAction: false });
+    expect(panel.html()).not.toContain('data-primary="true"');
+    await panel.render(props);
+
+    await panel.click(applyLabel);
+    expect(resolveRun).toHaveBeenNthCalledWith(1, RUN, {
+      decision: 'approve', decision_id: 'd1', expected_policy_version: 2,
+      idempotency_key: expect.any(String), source: 'policy_apply',
+    });
+    expect(resolveRun).toHaveBeenNthCalledWith(2, RUN, {
+      decision: 'approve', decision_id: 'd2', expected_policy_version: 2,
+      idempotency_key: expect.any(String), source: 'policy_apply',
+    });
+    expect(panel.button(applyLabel)).toBeUndefined();
+    expect(panel.button(copy.overview.exportCase)?.props['data-primary']).toBe('true');
+  });
+
+  test('open scope deferrals count until resolved and render with neutral tabular numerals', async () => {
+    const events: Record<string, unknown>[] = [
+      { id: 1, kind: 'scope_deferred', payload_json: JSON.stringify({ deferral_id: 'a', milestone_id: 'M1' }) },
+      { id: 2, kind: 'scope_deferred', payload: { deferral_id: 'b', milestone_id: 'M1' } },
+      { id: 3, kind: 'scope_deferred_resolved', payload_json: JSON.stringify({ deferral_ids: ['a'] }) },
+      { id: 4, kind: 'scope_deferred_resolved', payload_json: JSON.stringify({ deferral_ids: ['unknown'] }) },
+    ];
+    const shown: RunSnapshot = { ...base, events };
+    const html = renderToStaticMarkup(createElement(RunOverviewPanel, {
+      snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en',
+    }));
+    expect(html).toContain(approvalCopy.openDeferrals(1));
+    expect(html).toContain('data-field="open-deferrals"');
+
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+    const css = readFileSync(new URL('./ContextDrawer.css', import.meta.url), 'utf8');
+    const rule = css.match(/\.context-drawer__deferrals\s*\{[^}]*\}/)?.[0];
+    assert(rule);
+    expect(rule).toContain('font-variant-numeric: tabular-nums');
+    expect(rule).toContain('var(--muted-foreground)');
+    expect(rule).not.toMatch(/--status-/);
+  });
+
+  test('the overview counts deferrals that predate the workbench event window', async () => {
+    const old = { id: 1, kind: 'scope_deferred', payload: { deferral_id: 'older' } };
+    const events = Array.from({ length: LIVE_EVENT_LIMIT }, (_, index) => ({ id: index + 2, kind: 'task_started' }));
+    const shown = { ...base, events };
+    const getRun = vi.fn<BatonApiClient['getRun']>()
+      .mockResolvedValueOnce({ ...shown, events: [old, ...events] })
+      .mockResolvedValueOnce({ ...shown, events: [old, ...events, {
+        id: LIVE_EVENT_LIMIT + 2, kind: 'scope_deferred_resolved', payload: { deferral_ids: ['older'] },
+      }] });
+    const props = { snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en' as const, client: { getRun } };
+    const panel = await probe(RunOverviewPanel, props);
+    expect(getRun).toHaveBeenCalledWith(RUN);
+    expect(panel.html()).toContain(approvalCopy.openDeferrals(1));
+
+    const nextEvents = (kind: string) => [...events.slice(1), { id: LIVE_EVENT_LIMIT + 2, kind }];
+    await panel.render({ ...props, snapshot: { ...shown, events: nextEvents('task_started') } });
+    expect(getRun).toHaveBeenCalledOnce();
+    expect(panel.html()).toContain(approvalCopy.openDeferrals(1));
+    await panel.render({ ...props, snapshot: { ...shown, events: nextEvents('scope_deferred_resolved') } });
+    expect(getRun).toHaveBeenCalledTimes(2);
+    expect(panel.html()).toContain(approvalCopy.openDeferrals(0));
+  });
+
+  test.each(['milestone_amendment', 'milestone_signoff'] as const)('%s offers the same-kind opt-in', async (decisionKind) => {
+    const onDecide = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const panel = await probe(RunDecisionPanel, {
+      runId: RUN, question: 'Change the plan?', milestoneId: 'M1', locale: 'en', busy: false,
+      decisionKind, decisionId: 'd1', approvalPolicy: POLICY, onDecide,
+    });
+    expect(panel.html()).toContain(approvalCopy.autoApproveSameKind);
+    const checkbox = panel.inputs().find((node) => node.props.type === 'checkbox');
+    assert(checkbox);
+    expect(checkbox.props.checked).toBe(false);
+    await act(async () => {
+      (checkbox.props.onChange as (event: { currentTarget: { checked: boolean } }) => void)({
+        currentTarget: { checked: true },
+      });
+    });
+    const options = { decision_id: 'd1', expected_policy_version: 1, idempotency_key: expect.any(String) };
+    await panel.click(copy.rejectRun('ff00aa'));
+    expect(onDecide).toHaveBeenLastCalledWith(RUN, 'reject', '', options);
+    await panel.click(copy.approveRun('ff00aa'));
+    expect(onDecide).toHaveBeenLastCalledWith(RUN, 'approve', '', { ...options, auto_approve_same_kind: true });
+  });
+
+  test.each(['merge_conflict', 'general', null] as const)('%s has no same-kind opt-in', (decisionKind) => {
+    const html = renderToStaticMarkup(createElement(RunDecisionPanel, {
+      runId: RUN, question: 'Change the plan?', milestoneId: 'M1', locale: 'en', busy: false,
+      decisionKind, decisionId: 'd1', approvalPolicy: POLICY, onDecide: vi.fn(async () => true),
+    }));
+    expect(html).not.toContain(approvalCopy.autoApproveSameKind);
+  });
+
+  test('a waiting milestone can switch policies and confirm only the decisions the server exempts', async () => {
+    const openDecisions = [open('signoff', 'milestone_signoff'), open('conflict', 'merge_conflict')];
+    const initial: ApprovalPolicySnapshot = {
+      ...POLICY, preset: 'custom', gates: ['milestone_amendment', 'milestone_signoff', 'final_merge'],
+    };
+    const updated: UpdateRunApprovalPolicyResult = {
+      ...NEXT_POLICY, open_decisions: openDecisions, newly_exempt_decision_ids: ['signoff'],
+    };
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(updated))
+      .mockResolvedValueOnce(Response.json({ run_id: RUN, decision: 'approve', daemon_pid: null }));
+    const client = new BatonApiClient('', fetchImpl);
+    client.mode = 'local';
+    const onDecide = vi.fn();
+    const panel = await probe(RunDecisionPanel, {
+      runId: RUN, locale: 'en', milestoneId: 'M1', question: 'Sign off?', busy: false,
+      decisionId: 'signoff', decisionKind: 'milestone_signoff', approvalPolicy: initial, openDecisions, client, onDecide,
+    });
+    await panel.click(approvalCopy.changeForRun);
+    const picker = panel.component(ApprovalPolicyPicker);
+    assert(picker);
+    expect(picker.props.scope).toBe('run');
+    await act(async () => {
+      (picker.props.onChange as (gates: ApprovalPolicySnapshot['gates']) => void)(NEXT_POLICY.gates);
+    });
+    expect(panel.html().match(/data-primary="true"/g)).toHaveLength(1);
+    await panel.click(approvalCopy.save);
+
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(panel.button(copy.approveRun('ff00aa'))).toBeUndefined();
+    const applyLabel = approvalCopy.applyPolicyAndContinue(1);
+    expect(panel.button(applyLabel)?.props['data-primary']).toBe('true');
+    expect(panel.html().match(/data-primary="true"/g)).toHaveLength(1);
+    expect(panel.html()).toContain(approvalCopy.effects.milestone_signoff);
+    await panel.click(applyLabel);
+
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const [path, request] = fetchImpl.mock.calls[1];
+    expect(path).toBe(`/api/runs/${RUN}/resolve`);
+    expect(JSON.parse(String(request?.body))).toEqual({
+      decision: 'approve', decision_id: 'signoff', expected_policy_version: 2,
+      idempotency_key: expect.stringMatching(/\S/), source: 'policy_apply',
+    });
+    expect(onDecide).not.toHaveBeenCalled();
+  });
+
+  test('the decision panel swaps its primary and retries only the unfinished exemption with the same key', async () => {
+    const resolved = { run_id: RUN, decision: 'approve', daemon_pid: null } as const;
+    const resolveRun = vi.fn<BatonApiClient['resolveRun']>()
+      .mockResolvedValueOnce(resolved).mockRejectedValueOnce(new Error('Connection interrupted')).mockResolvedValueOnce(resolved);
+    const onApprovalRefresh = vi.fn();
+    const onDecide = vi.fn(async () => true);
+    const props: RunDecisionPanelProps = {
+      runId: RUN, question: 'Sign off?', milestoneId: 'M1', locale: 'en', busy: false,
+      decisionKind: 'milestone_signoff', decisionId: 'd1', approvalPolicy: NEXT_POLICY,
+      client: { resolveRun }, onDecide, onApprovalRefresh,
+    };
+    const panel = await probe(RunDecisionPanel, props);
+    expect(panel.button(copy.approveRun('ff00aa'))?.props['data-primary']).toBe('true');
+    await panel.render({ ...props, newlyExemptDecisionIds: ['d1', 'd2'], openDecisions: [open('d1', 'milestone_signoff'), open('d2')] });
+
+    const applyLabel = approvalCopy.applyPolicyAndContinue(2);
+    expect(panel.button(copy.approveRun('ff00aa'))).toBeUndefined();
+    expect(panel.button(applyLabel)?.props['data-primary']).toBe('true');
+    expect((panel.html().match(/data-primary="true"/g) ?? []).length).toBe(1);
+    expect(panel.html()).toContain(approvalCopy.effects.milestone_signoff);
+    await panel.click(applyLabel);
+
+    expect(panel.html()).toContain('Connection interrupted');
+    const retryLabel = approvalCopy.applyPolicyAndContinue(1);
+    expect(panel.button(retryLabel)?.props['data-primary']).toBe('true');
+    await panel.click(retryLabel);
+    expect(resolveRun).toHaveBeenNthCalledWith(1, RUN, {
+      decision: 'approve', decision_id: 'd1', expected_policy_version: 2,
+      idempotency_key: expect.any(String), source: 'policy_apply',
+    });
+    expect(resolveRun).toHaveBeenNthCalledWith(2, RUN, {
+      decision: 'approve', decision_id: 'd2', expected_policy_version: 2,
+      idempotency_key: expect.any(String), source: 'policy_apply',
+    });
+    expect(resolveRun.mock.calls[2]).toEqual(resolveRun.mock.calls[1]);
+    expect(onDecide).not.toHaveBeenCalled();
+    expect(onApprovalRefresh).toHaveBeenCalledWith(RUN);
+    expect(panel.button(retryLabel)).toBeUndefined();
   });
 });

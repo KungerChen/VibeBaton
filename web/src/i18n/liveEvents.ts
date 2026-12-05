@@ -128,15 +128,22 @@ const FALLBACK_SUMMARY_BY_KIND: Record<string, { en: string; zh: string }> = {
 export type FormattedLiveEvent = {
   summary: string;
   rawDetail?: string;
+  tone?: 'neutral';
 };
 
 type MergeConflictEventKind = keyof typeof MESSAGES.en.inspector.mergeConflictEventKinds;
+type ApprovalPolicyEventKind = keyof typeof MESSAGES.en.approvalPolicy.eventLabels;
 
 function isMergeConflictEventKind(kind: string): kind is MergeConflictEventKind {
   return Object.hasOwn(MESSAGES.en.inspector.mergeConflictEventKinds, kind);
 }
 
+function isApprovalPolicyEventKind(kind: string): kind is ApprovalPolicyEventKind {
+  return Object.hasOwn(MESSAGES.en.approvalPolicy.eventLabels, kind);
+}
+
 export function translateEventKind(kind: string, locale: Locale): string {
+  if (isApprovalPolicyEventKind(kind)) return MESSAGES[locale].approvalPolicy.eventLabels[kind];
   if (isMergeConflictEventKind(kind)) return MESSAGES[locale].inspector.mergeConflictEventKinds[kind];
   if (kind === 'human_attention_required') return MESSAGES[locale].attention.humanAttentionRequired;
   const entry = EVENT_KIND_LABELS[kind];
@@ -248,6 +255,10 @@ export function formatLiveEventMessage(
   payload?: unknown,
 ): FormattedLiveEvent {
   const trimmed = rawMessage.trim();
+  if (isApprovalPolicyEventKind(kind)) {
+    const summary = MESSAGES[locale].approvalPolicy.eventLabels[kind];
+    return { summary, tone: 'neutral', ...(trimmed && trimmed !== summary ? { rawDetail: trimmed } : {}) };
+  }
   if (isMergeConflictEventKind(kind)) {
     return formatMergeConflictMessage(kind, trimmed, locale, payload);
   }

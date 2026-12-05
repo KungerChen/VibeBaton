@@ -1,16 +1,22 @@
 import './ContextDrawer.css';
-import { Fragment, useId, useLayoutEffect, useState, type ReactNode } from 'react';
-import type { BatonApiClient } from '../../api/client';
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  ApiError, type ApprovalPolicySnapshot, type BatonApiClient, type DecisionKind, type OpenDecision, type ResolveRunRequest,
+  type RunApprovalState, type RunSnapshot, type UpdateRunApprovalPolicyRequest, type UpdateRunApprovalPolicyResult,
+} from '../../api/client';
 import { computeLiveSeconds, formatDurationSec, isRunStatusActive } from '../../engine/liveClock';
 import type { LiveRunGraphView } from '../../engine/liveRunGraph';
 import { translateTier } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderModel, translateRole } from '../../i18n/presets';
 import { isRunLimitKey, limitPauseNotice, limitUsageRows, resumeAllowanceLabel } from '../../i18n/runLimits';
-import type { ExecutionState, LiveRunSnapshot, ModelTelemetry, RunLimits, RunListItem, WorkflowNode } from '../../types/graph';
+import { gatesForPreset, isPolicyGateKind, type ApprovalGate } from '../../policy/approvalPolicy';
+import { LIVE_EVENT_LIMIT } from '../../state/runStore';
+import type { ExecutionState, ModelTelemetry, RunLimits, RunListItem, WorkflowNode } from '../../types/graph';
 import { BattleReportModal, useBattleReport } from '../inspector/BattleReportModal';
 import { formatReportedUsd, formatTokenCount, usageCoverage } from '../inspector/billingFormat';
 import { NODE_HANDLES } from '../nodes/BatonNode';
+import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
 import { useTermRegistry } from '../term/TermHost';
 import { TermScope } from '../term/TermScope';
 import { cleanHumanPrompt } from './GuidedDecisionModal';
@@ -185,6 +191,169 @@ export function RelayNodePanel({
 
 type ReportToast = (message: string, kind?: 'ok' | 'err') => void;
 
+type RunReportClient = Pick<BatonApiClient, 'getRunReport' | 'getPricing' | 'syncPricing' | 'saveCustomPricing'>;
+type RunApprovalClient = Partial<Pick<BatonApiClient, 'updateRunApprovalPolicy' | 'resolveRun'>>;
+type RunOverviewClient = Partial<RunReportClient & Pick<BatonApiClient, 'getRun'>> & RunApprovalClient;
+
+interface DrawerApprovalProps {
+  /** Exemptions reported by a policy update for the supplied policy version. */
+  newlyExemptDecisionIds?: readonly string[];
+  /** Keep the saved policy and its exemptions when the workbench switches drawer owners. */
+  onPolicyUpdated?: (runId: string, result: UpdateRunApprovalPolicyResult) => void;
+  /** Refresh the run after a policy application or conflict. */
+  onApprovalRefresh?: (runId: string) => void;
+}
+
+function hasRunReportClient(client: RunOverviewClient | undefined): client is RunReportClient {
+  return !!client
+    && typeof client.getRunReport === 'function'
+    && typeof client.getPricing === 'function'
+    && typeof client.syncPricing === 'function'
+    && typeof client.saveCustomPricing === 'function';
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function eventPayload(event: Record<string, unknown>): Record<string, unknown> {
+  const raw = event.payload ?? event.payload_json;
+  if (typeof raw !== 'string') return asRecord(raw);
+  try { return asRecord(JSON.parse(raw)); } catch { return {}; }
+}
+
+/** The status endpoint supplies the full run event history in order. */
+function openDeferralCount(events: readonly Record<string, unknown>[]): number {
+  const open = new Set<string>();
+  for (const event of events) {
+    if (event.kind === 'scope_deferred') {
+      const id = eventPayload(event).deferral_id;
+      if (typeof id === 'string' && id) open.add(id);
+    } else if (event.kind === 'scope_deferred_resolved') {
+      const resolved = eventPayload(event).deferral_ids;
+      if (!Array.isArray(resolved)) continue;
+      for (const id of resolved) if (typeof id === 'string') open.delete(id);
+    }
+  }
+  return open.size;
+}
+
+function useOpenDeferralCount(runId: string, events: RunSnapshot['events'], client?: RunOverviewClient) {
+  const windowCount = useMemo(() => openDeferralCount(events), [events]);
+  // The workbench caps its event window. A deferral can still be open when its event falls out of that window.
+  const useFullHistory = Boolean(runId && events.length === LIVE_EVENT_LIMIT && client?.getRun);
+  const latestDeferral = useMemo(() => events.filter(({ kind }) =>
+    kind === 'scope_deferred' || kind === 'scope_deferred_resolved').at(-1)?.id, [events]);
+  const [fullCount, setFullCount] = useState<{ runId: string; latestDeferral: unknown; count: number }>();
+  useEffect(() => {
+    if (!useFullHistory || !client?.getRun) return;
+    let active = true;
+    void client.getRun(runId).then((snapshot) => {
+      if (active) setFullCount({ runId, latestDeferral, count: openDeferralCount(snapshot.events) });
+    }, () => { /* The count stays hidden until a full history is available. */ });
+    return () => { active = false; };
+  }, [client, latestDeferral, runId, useFullHistory]);
+  if (!useFullHistory) return windowCount;
+  return fullCount?.runId === runId && fullCount.latestDeferral === latestDeferral ? fullCount.count : undefined;
+}
+
+function newIdempotencyKey(prefix: string): string {
+  const id = globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  return `${prefix}-${id}`;
+}
+
+function isConflict(failure: unknown): failure is ApiError {
+  return failure instanceof ApiError && failure.status === 409;
+}
+
+function failureText(failure: unknown, fallback: string): string {
+  return failure instanceof Error && failure.message ? failure.message : fallback;
+}
+
+interface PolicyApplyProgress {
+  runId: string;
+  version: number;
+  busy: boolean;
+  settled: ReadonlySet<string>;
+  keys: ReadonlyMap<string, string>;
+  failure?: unknown;
+}
+
+const EMPTY_DECISION_IDS: readonly string[] = [];
+
+function usePolicyApply(
+  runId: string,
+  version: number | undefined,
+  ids: readonly string[],
+  locale: Locale,
+  client: RunApprovalClient | undefined,
+  onApprovalRefresh: ((runId: string) => void) | undefined,
+) {
+  const [progress, setProgress] = useState<PolicyApplyProgress>();
+  const pending = useRef(false);
+  const current = progress?.runId === runId && progress.version === version ? progress : undefined;
+  const remaining = current ? ids.filter((id) => !current.settled.has(id)) : ids;
+  const conflict = isConflict(current?.failure) ? current.failure : undefined;
+  const conflictedVersion = conflict?.data?.policy_version;
+  const changed = MESSAGES[locale].approvalPolicy.decisionChanged;
+  const error = current?.failure ? conflict ? changed : failureText(current.failure, changed) : undefined;
+  const canApply = Boolean(client?.resolveRun && version !== undefined
+    && (conflictedVersion === undefined || conflictedVersion === version));
+
+  async function apply(note?: { decisionId: string; text: string }) {
+    if (pending.current || !canApply || !client?.resolveRun || version === undefined || remaining.length === 0) return;
+    pending.current = true;
+    const running: PolicyApplyProgress = {
+      runId, version, busy: true, settled: current?.settled ?? new Set(), keys: current?.keys ?? new Map(),
+    };
+    setProgress(running);
+    const settled = new Set(running.settled);
+    const keys = new Map(running.keys);
+    let failure: unknown;
+    try {
+      for (const id of remaining) {
+        const message = note?.decisionId === id ? note.text.trim() : '';
+        const intent = JSON.stringify([id, message]);
+        const key = keys.get(intent) ?? newIdempotencyKey('policy-apply');
+        keys.set(intent, key);
+        await client.resolveRun(runId, {
+          decision: 'approve', decision_id: id, expected_policy_version: version, idempotency_key: key,
+          ...(message ? { note: message } : {}),
+          source: 'policy_apply',
+        });
+        settled.add(id);
+      }
+    } catch (error) {
+      failure = error;
+      const latest = isConflict(error) && error.code === 'RUN_STATE_CONFLICT' ? error.data as RunApprovalState : undefined;
+      if (latest?.open_decisions) {
+        const open = new Set(latest.open_decisions.map(({ decision_id }) => decision_id));
+        for (const id of remaining) if (!open.has(id)) settled.add(id);
+      }
+    }
+    pending.current = false;
+    setProgress((previous) => previous === running ? { runId, version, busy: false, settled, keys, failure } : previous);
+    onApprovalRefresh?.(runId);
+  }
+
+  return { remaining, canApply, busy: progress?.busy ?? false, settled: current?.settled, error, apply };
+}
+
+function PolicyApplyEffects({ ids, decisions, locale }: {
+  ids: readonly string[];
+  decisions: readonly OpenDecision[] | undefined;
+  locale: Locale;
+}) {
+  const kinds = new Set(decisions?.filter(({ decision_id }) => ids.includes(decision_id)).map(({ decision_kind }) => decision_kind));
+  return kinds.size > 0 ? (
+    <ul className="context-drawer__rows">
+      {[...kinds].map((kind) => <li key={kind}>{MESSAGES[locale].approvalPolicy.effects[kind]}</li>)}
+    </ul>
+  ) : null;
+}
+
 function text(value: unknown, fallback = ''): string {
   return typeof value === 'string' || typeof value === 'number' ? String(value) : fallback;
 }
@@ -218,10 +387,10 @@ function RunReportActions({ client, runId, locale, onToast, primary, onOpenPrici
   );
 }
 
-export interface RunOverviewPanelProps {
+export interface RunOverviewPanelProps extends DrawerApprovalProps {
   onOpenPricing?: () => void;
   onExportCase?: (runId: string) => void;
-  snapshot: LiveRunSnapshot;
+  snapshot: RunSnapshot;
   view: LiveRunGraphView;
   locale: Locale;
   /** The ticking clock of an active run (seconds, server time). */
@@ -231,8 +400,8 @@ export interface RunOverviewPanelProps {
   controls?: { busy: boolean; synced: boolean; changeRun(runId: string, action: 'pause' | 'resume'): void };
   /** Given only while the workbench's stop and replan flow allows stopping this run. */
   onStop?: () => void;
-  /** The battle report and the model prices are offered when both are given. */
-  client?: Pick<BatonApiClient, 'getRunReport' | 'getPricing' | 'syncPricing' | 'saveCustomPricing'>;
+  /** The battle report and the model prices are offered when all their calls exist. */
+  client?: RunOverviewClient;
   onToast?: ReportToast;
   history?: { runs: readonly RunListItem[]; onSelect(runId: string): void };
   /** A task row selects that task on the graph, as a click on its node does. */
@@ -263,15 +432,165 @@ export function RunHistorySelect({ runs, value, locale, onSelect }: {
   );
 }
 
+interface PolicyDraft {
+  runId: string;
+  gates: readonly ApprovalGate[];
+  expectedVersion: number;
+  key?: string;
+  error?: string;
+}
+
+/** Keep the same switch available while either the overview or a pending run decision owns the drawer. */
+function useDrawerApprovalPolicy({
+  runId, locale, snapshotPolicy, snapshotDecisions, newlyExemptDecisionIds,
+  canEdit, waiting, disabled, client, onPolicyUpdated, onApprovalRefresh,
+}: DrawerApprovalProps & {
+  runId: string;
+  locale: Locale;
+  snapshotPolicy?: ApprovalPolicySnapshot | null;
+  snapshotDecisions?: readonly OpenDecision[];
+  canEdit: boolean;
+  waiting: boolean;
+  disabled: boolean;
+  client?: RunApprovalClient;
+}) {
+  const copy = MESSAGES[locale].approvalPolicy;
+  const editorId = useId();
+  const [update, setUpdate] = useState<{
+    runId: string;
+    policy: ApprovalPolicySnapshot | null;
+    openDecisions?: readonly OpenDecision[];
+    exemptIds?: readonly string[];
+  }>();
+  const [policyDraft, setPolicyDraft] = useState<PolicyDraft>();
+  const [saving, setSaving] = useState(false);
+  const savePending = useRef(false);
+  const changeButton = useRef<HTMLButtonElement>(null);
+  const restoreChangeFocus = useRef(false);
+
+  const snapshotVersion = snapshotPolicy?.version ?? 0;
+  const localVersion = update?.policy?.version ?? 0;
+  const localUpdate = update?.runId === runId && localVersion >= snapshotVersion ? update : undefined;
+  const policy = localUpdate ? localUpdate.policy : snapshotPolicy;
+  const version = policy === null ? 0 : policy?.version;
+  const openDecisions = (localUpdate && localVersion > snapshotVersion ? localUpdate.openDecisions : snapshotDecisions)
+    ?? localUpdate?.openDecisions;
+  const reportedExemptions = (version === snapshotVersion ? newlyExemptDecisionIds : undefined)
+    ?? localUpdate?.exemptIds ?? EMPTY_DECISION_IDS;
+  const exemptions = waiting ? reportedExemptions.filter((id) =>
+    !openDecisions || openDecisions.some(({ decision_id }) => decision_id === id)) : EMPTY_DECISION_IDS;
+  const application = usePolicyApply(runId, version, exemptions, locale, client, onApprovalRefresh);
+  const blocked = disabled || saving || application.busy;
+  const canSwitch = canEdit && version !== undefined && Boolean(client?.updateRunApprovalPolicy);
+  const draft = policyDraft?.runId === runId ? policyDraft : undefined;
+
+  useEffect(() => {
+    if (!restoreChangeFocus.current || draft || blocked) return;
+    restoreChangeFocus.current = false;
+    changeButton.current?.focus();
+  }, [draft, blocked]);
+
+  function toggleEditor() {
+    if (!canSwitch || blocked || version === undefined) return;
+    setPolicyDraft(draft ? undefined : { runId, gates: policy?.gates ?? gatesForPreset('step_by_step'), expectedVersion: version });
+  }
+
+  async function savePolicy() {
+    if (!client?.updateRunApprovalPolicy || !draft || !canSwitch || blocked || savePending.current) return;
+    const request: UpdateRunApprovalPolicyRequest = {
+      gates: draft.gates,
+      expected_policy_version: draft.expectedVersion,
+      idempotency_key: draft.key ?? newIdempotencyKey('run-policy'),
+    };
+    savePending.current = true;
+    setSaving(true);
+    setPolicyDraft({ ...draft, key: request.idempotency_key, error: undefined });
+    let result: UpdateRunApprovalPolicyResult;
+    try {
+      result = await client.updateRunApprovalPolicy(runId, request);
+    } catch (failure) {
+      if (isConflict(failure)) {
+        const latest = failure.code === 'RUN_STATE_CONFLICT' ? failure.data as RunApprovalState : undefined;
+        if (latest?.approval_policy !== undefined) {
+          setUpdate({ runId, policy: latest.approval_policy, openDecisions: latest.open_decisions });
+        }
+        setPolicyDraft({
+          ...draft,
+          expectedVersion: Math.max(version ?? 0, failure.data?.policy_version ?? latest?.approval_policy?.version ?? 0),
+          key: undefined,
+          error: copy.decisionChanged,
+        });
+        onApprovalRefresh?.(runId);
+      } else {
+        setPolicyDraft({ ...draft, key: request.idempotency_key, error: failureText(failure, copy.saveFailed) });
+      }
+      return;
+    } finally {
+      savePending.current = false;
+      setSaving(false);
+    }
+    setUpdate({ runId, policy: result, openDecisions: result.open_decisions, exemptIds: result.newly_exempt_decision_ids });
+    restoreChangeFocus.current = true;
+    setPolicyDraft(undefined);
+    onPolicyUpdated?.(runId, result);
+  }
+
+  const editor = policy !== undefined ? (
+    <section className="context-drawer__policy" aria-label={copy.runTitle}>
+      <p className="context-drawer__policy-summary">
+        {policy ? (
+          <>
+            <strong data-field="approval-preset">{copy.presets[policy.preset]}</strong>
+            <span className="context-drawer__label" data-field="approval-version">{copy.version(policy.version)}</span>
+          </>
+        ) : <span className="context-drawer__label">{copy.unavailable}</span>}
+      </p>
+      {canSwitch ? (
+        <button ref={changeButton} type="button" className="context-drawer__button" aria-expanded={Boolean(draft)}
+          aria-controls={draft ? editorId : undefined} disabled={blocked} onClick={toggleEditor}>
+          {copy.changeForRun}
+        </button>
+      ) : null}
+      {draft && canSwitch ? (
+        <div className="context-drawer__policy-editor" id={editorId}>
+          <ApprovalPolicyPicker gates={draft.gates} scope="run" disabled={blocked}
+            onChange={(gates) => setPolicyDraft({ ...draft, gates, key: undefined, error: undefined })} />
+          {draft.error ? <p className="context-drawer__policy-error" role="alert">{draft.error}</p> : null}
+          <button type="button" className="context-drawer__button" disabled={blocked} onClick={savePolicy}>{copy.save}</button>
+        </div>
+      ) : null}
+    </section>
+  ) : null;
+  return { editor, version, openDecisions, blocked, application };
+}
+
+/** The task form owns its submit button. This editor changes the run baseline in place. */
+export function TaskDecisionPolicyEditor({ runId, locale, policy, decisions, disabled, client, onPolicyUpdated, onApprovalRefresh }:
+  DrawerApprovalProps & {
+    runId: string;
+    locale: Locale;
+    policy?: ApprovalPolicySnapshot | null;
+    decisions?: readonly OpenDecision[];
+    disabled: boolean;
+    client: RunApprovalClient;
+  }) {
+  const { editor } = useDrawerApprovalPolicy({
+    runId, locale, client, snapshotPolicy: policy, snapshotDecisions: decisions,
+    canEdit: true, waiting: false, disabled, onPolicyUpdated, onApprovalRefresh,
+  });
+  return editor ? <div className="context-drawer__upper">{editor}</div> : null;
+}
+
 /** Nothing selected and nothing to decide: how the run is doing, which step is working and what can be done now. */
 export function RunOverviewPanel({
   snapshot, view, locale, liveNowSec, controls, onStop, client, onToast, history, onSelectTask, onExportCase,
-  onOpenPricing, projectLimits, primaryAction = false,
+  onOpenPricing, projectLimits, primaryAction = false, newlyExemptDecisionIds, onPolicyUpdated, onApprovalRefresh,
 }: RunOverviewPanelProps) {
   const messages = MESSAGES[locale];
   const inspector = messages.inspector;
   const copy = messages.guided.relay;
   const limitsCopy = messages.guided.limits;
+  const approvalCopy = messages.approvalPolicy;
   const runId = text(snapshot.run?.id);
   const short = shortRunId(runId);
   const status = typeof snapshot.run?.status === 'string' ? snapshot.run.status : '';
@@ -298,7 +617,18 @@ export function RunOverviewPanel({
   });
   const modelLiveTotal = modelTimings.reduce((sum, { durationSec }) => sum + durationSec, 0);
   const pauseOrResume = controls && runId && (status === 'RUNNING' || status === 'PAUSED') ? controls : null;
-  const primaryTarget = !primaryAction ? null : pauseOrResume ? 'control' : client && onToast ? 'report' : 'export';
+  const reportClient = hasRunReportClient(client) ? client : null;
+  const waiting = status === 'WAITING_HUMAN';
+  const { editor, openDecisions, blocked: approvalBusy, application } = useDrawerApprovalPolicy({
+    runId, locale, client, snapshotPolicy: snapshot.approval_policy, snapshotDecisions: snapshot.open_decisions,
+    canEdit: Boolean(runId && (waiting || isRunStatusActive(status) || status === 'PENDING' || status === 'PAUSED')),
+    disabled: Boolean(controls && (controls.busy || !controls.synced)), waiting,
+    newlyExemptDecisionIds, onPolicyUpdated, onApprovalRefresh,
+  });
+  const openDeferrals = useOpenDeferralCount(runId, snapshot.events, client);
+  const showApply = application.remaining.length > 0;
+  const primaryTarget = !primaryAction ? null : showApply ? 'apply' : pauseOrResume ? 'control' : reportClient && onToast ? 'report' : 'export';
+
   return (
     <>
       <header className="context-drawer__head">
@@ -337,10 +667,23 @@ export function RunOverviewPanel({
         ) : null}
         <p data-field="holder">{working.length
           ? copy.overview.holder(working.join(locale === 'zh' ? '、' : ', ')) : copy.overview.noHolder}</p>
-        {pauseOrResume || onStop || (onExportCase && runId) || (client && onToast) ? (
+        {openDeferrals !== undefined ? (
+          <p className="context-drawer__deferrals" data-field="open-deferrals">{approvalCopy.openDeferrals(openDeferrals)}</p>
+        ) : null}
+        {editor}
+        {showApply ? <PolicyApplyEffects ids={application.remaining} decisions={openDecisions} locale={locale} /> : null}
+        {application.error ? <p className="context-drawer__policy-error" role="alert">{application.error}</p> : null}
+        {pauseOrResume || onStop || (onExportCase && runId) || (reportClient && onToast) || showApply ? (
           <div className="context-drawer__actions">
+            {showApply ? (
+              <button type="button" className="context-drawer__button context-drawer__button--primary"
+                disabled={approvalBusy || !application.canApply} data-primary={primaryTarget === 'apply' ? 'true' : undefined}
+                onClick={() => void application.apply()}>
+                {approvalCopy.applyPolicyAndContinue(application.remaining.length)}
+              </button>
+            ) : null}
             {pauseOrResume ? (
-              <button type="button" className="context-drawer__button" disabled={pauseOrResume.busy || !pauseOrResume.synced}
+              <button type="button" className="context-drawer__button" disabled={approvalBusy}
                 data-primary={primaryTarget === 'control' ? 'true' : undefined}
                 onClick={() => pauseOrResume.changeRun(runId, status === 'RUNNING' ? 'pause' : 'resume')}>
                 {status === 'RUNNING'
@@ -351,7 +694,8 @@ export function RunOverviewPanel({
               </button>
             ) : null}
             {onStop ? (
-              <button type="button" className="context-drawer__button" onClick={onStop}>{copy.overview.stopRun(short)}</button>
+              <button type="button" className="context-drawer__button" disabled={approvalBusy}
+                onClick={onStop}>{copy.overview.stopRun(short)}</button>
             ) : null}
             {onExportCase && runId && (
               <button type="button" className="context-drawer__button" onClick={() => onExportCase(runId)}
@@ -359,7 +703,7 @@ export function RunOverviewPanel({
                 {copy.overview.exportCase}
               </button>
             )}
-            {client && onToast ? <RunReportActions onOpenPricing={onOpenPricing} client={client} runId={runId} locale={locale} onToast={onToast}
+            {reportClient && onToast ? <RunReportActions onOpenPricing={onOpenPricing} client={reportClient} runId={runId} locale={locale} onToast={onToast}
               primary={primaryTarget === 'report'} /> : null}
           </div>
         ) : null}
@@ -475,7 +819,10 @@ export function RunOverviewPanel({
   );
 }
 
-export interface RunDecisionPanelProps {
+export type RunDecisionOptions = Required<Pick<ResolveRunRequest, 'decision_id' | 'expected_policy_version' | 'idempotency_key'>>
+  & Pick<ResolveRunRequest, 'auto_approve_same_kind'>;
+
+export interface RunDecisionPanelProps extends DrawerApprovalProps {
   runId: string;
   question: string;
   milestoneId: string | null;
@@ -484,8 +831,15 @@ export interface RunDecisionPanelProps {
   /** While the shown snapshot is not the synced one. */
   disabled?: boolean;
   primary?: boolean;
-  /** Approve lets the run continue, reject pauses it; resolves true once the server took the answer. */
-  onDecide(runId: string, action: 'approve' | 'reject', note: string): Promise<boolean>;
+  /** The decision kind drives the same-kind checkbox; only adjustable policy gates show it. */
+  decisionKind?: DecisionKind | null;
+  /** The open record this panel answers, when the snapshot names it. */
+  decisionId?: string | null;
+  approvalPolicy?: ApprovalPolicySnapshot | null;
+  openDecisions?: readonly OpenDecision[];
+  /** Forward the supplied guards to resolveRun and return true once the server accepts the answer. */
+  onDecide(runId: string, action: 'approve' | 'reject', note: string, options?: RunDecisionOptions): Promise<boolean>;
+  client?: RunApprovalClient;
 }
 
 export interface FailedRunDecisionPanelProps {
@@ -531,21 +885,74 @@ export function FailedRunDecisionPanel({
 }
 
 /** A decision of the whole run that names no task, for example a milestone review asking to change the plan. */
-export function RunDecisionPanel({ runId, question, milestoneId, locale, busy, disabled = false, primary = true, onDecide }: RunDecisionPanelProps) {
+export function RunDecisionPanel({
+  runId, question, milestoneId, locale, busy, disabled = false, primary = true,
+  decisionKind, decisionId, approvalPolicy, newlyExemptDecisionIds, openDecisions,
+  onDecide, client, onPolicyUpdated, onApprovalRefresh,
+}: RunDecisionPanelProps) {
   const messages = MESSAGES[locale];
   const copy = messages.guided.relay;
+  const approvalCopy = messages.approvalPolicy;
   const noteId = useId();
-  const [note, setNote] = useState('');
+  const draftKey = `${runId}|${decisionId ?? ''}`;
+  const [draft, setDraft] = useState<{ key: string; note: string; sameKindVersion?: number }>();
+  const { note, sameKindVersion } = draft?.key === draftKey ? draft : { note: '', sameKindVersion: undefined };
+  const [submitting, setSubmitting] = useState(false);
+  const [decisionError, setDecisionError] = useState<string>();
+  const submitPending = useRef(false);
+  const lastSubmission = useRef<{ signature: string; key: string }>(undefined);
+  const { editor, application, version, blocked, openDecisions: currentDecisions } = useDrawerApprovalPolicy({
+    runId, locale, client, snapshotPolicy: approvalPolicy, snapshotDecisions: openDecisions,
+    canEdit: true, waiting: true, disabled: busy || disabled || submitting,
+    newlyExemptDecisionIds, onPolicyUpdated, onApprovalRefresh,
+  });
   const short = shortRunId(runId);
-  const blocked = busy || disabled;
+  const currentDecision = currentDecisions?.find(({ decision_id }) => decision_id === decisionId);
+  const decisionBlocked = blocked || Boolean(decisionId
+    && (application.settled?.has(decisionId) || (currentDecisions && !currentDecision)));
+  const kind = currentDecision?.decision_kind ?? decisionKind;
+  const expectedVersion = version ?? 0;
+  const sameKind = sameKindVersion === expectedVersion;
+  const showSameKind = Boolean(decisionId) && isPolicyGateKind(kind);
+  const showApply = application.remaining.length > 0;
 
   async function decide(action: 'approve' | 'reject') {
-    if (blocked) return;
-    if (await onDecide(runId, action, note)) setNote('');
+    if (decisionBlocked || submitPending.current) return;
+    submitPending.current = true;
+    setSubmitting(true);
+    setDecisionError(undefined);
+    try {
+      let accepted: boolean;
+      if (decisionId) {
+        const options = {
+          decision_id: decisionId,
+          expected_policy_version: expectedVersion,
+          ...(action === 'approve' && showSameKind && sameKind ? { auto_approve_same_kind: true } : {}),
+        };
+        const signature = JSON.stringify([runId, action, note, options]);
+        if (lastSubmission.current?.signature !== signature) {
+          lastSubmission.current = { signature, key: newIdempotencyKey('run-decision') };
+        }
+        accepted = await onDecide(runId, action, note, { ...options, idempotency_key: lastSubmission.current.key });
+      } else {
+        accepted = await onDecide(runId, action, note);
+      }
+      if (accepted) {
+        lastSubmission.current = undefined;
+        setDraft(undefined);
+      }
+    } catch (failure) {
+      const changed = isConflict(failure);
+      setDecisionError(changed ? approvalCopy.decisionChanged : failureText(failure, approvalCopy.decisionChanged));
+      if (changed) onApprovalRefresh?.(runId);
+    } finally {
+      submitPending.current = false;
+      setSubmitting(false);
+    }
   }
 
   return (
-    <div className="run-decision" data-run={runId}>
+    <div className="run-decision" data-run={runId} data-decision-kind={kind ?? undefined}>
       <header className="context-drawer__head">
         <h2 className="context-drawer__title">{copy.runDecisionTitle(short)}</h2>
       </header>
@@ -554,13 +961,28 @@ export function RunDecisionPanel({ runId, question, milestoneId, locale, busy, d
         {question ? <p className="run-decision__question"><TermScope text={cleanHumanPrompt(question)} locale={locale} /></p> : null}
         <p className="context-drawer__hint">{copy.runDecisionHint}</p>
         <label className="context-drawer__label" htmlFor={noteId}>{messages.inspector.decisionNote}</label>
-        <textarea id={noteId} className="run-decision__note" rows={3} value={note} disabled={blocked}
-          onChange={(event) => setNote(event.currentTarget.value)} />
+        <textarea id={noteId} className="run-decision__note" rows={3} value={note} disabled={decisionBlocked}
+          onChange={(event) => setDraft({ key: draftKey, note: event.currentTarget.value, sameKindVersion })} />
+        {showSameKind && !showApply ? (
+          <label className="context-drawer__check">
+            <input type="checkbox" checked={sameKind} disabled={decisionBlocked}
+              onChange={(event) => setDraft({ key: draftKey, note,
+                sameKindVersion: event.currentTarget.checked ? expectedVersion : undefined })} />
+            <span>{approvalCopy.autoApproveSameKind}</span>
+          </label>
+        ) : null}
+        {editor}
+        {showApply ? <PolicyApplyEffects ids={application.remaining} decisions={currentDecisions} locale={locale} /> : null}
+        {application.error || decisionError ? (
+          <p className="context-drawer__policy-error" role="alert">{application.error || decisionError}</p>
+        ) : null}
         <div className="context-drawer__actions">
-          <button type="button" className="context-drawer__button context-drawer__button--primary" disabled={blocked}
-            data-primary={primary ? 'true' : undefined}
-            onClick={() => decide('approve')}>{copy.approveRun(short)}</button>
-          <button type="button" className="context-drawer__button" disabled={blocked}
+          <button type="button" className="context-drawer__button context-drawer__button--primary"
+            disabled={showApply ? blocked || !application.canApply : decisionBlocked} data-primary={primary ? 'true' : undefined}
+            onClick={() => showApply ? application.apply(decisionId ? { decisionId, text: note } : undefined) : decide('approve')}>
+            {showApply ? approvalCopy.applyPolicyAndContinue(application.remaining.length) : copy.approveRun(short)}
+          </button>
+          <button type="button" className="context-drawer__button" disabled={decisionBlocked}
             onClick={() => decide('reject')}>{copy.rejectRun(short)}</button>
         </div>
       </div>
