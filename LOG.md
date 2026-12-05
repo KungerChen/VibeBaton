@@ -2581,3 +2581,25 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - `python scripts/run_tests_parallel.py`：111 个模块、1639 项、skipped 10、0 个失败模块；`npm --prefix web test`：123 个文件、1666 项通过；`typecheck` 与 `build -- --configLoader runner` 通过。
   - 未验证：真实模型；场景 B/C 只做了 en/浅色一种组合加一次窄屏；场景 C 的“重试后旧诊断只读”界面态是在关闭自动诊断后的再次失败上观察的；场景 C 首轮脚本有两条断言误按“抽屉有主按钮”编写（无会话查看时本就没有），`BC-c-assertions.json` 里留着这两条 FAIL，所记数据显示行为正确，改正脚本后的后半段 `BC-c2` 全部通过。
 - **提交**：`ee66c67`、`9ab8690` 与本条所在提交，仅在分支 `feat/p11-failure-diagnosis`，未合并，未推送。
+
+<a id="20261204-233317-p11-final-check"></a>
+### [20261204-233317-p11-final-check] Phase 11 最后核查：独立复跑四条全量命令并抽查关键代码与走查证据
+
+- **目的**：用户要求由 Opus 5.5（high）并行完成 Phase 11，主会话只做最后核查。本条记录核查结果，不含代码改动。
+- **修改**：无代码改动。删除了一个子代理误留在主工作树根目录的 0 字节未跟踪文件 `FailureDiagnosisSummary.tsx`（创建于 M3 施工期间）。
+- **核查结果（已验证）**：
+  - 在 `abe4458` 上独立复跑：`python scripts/run_tests_parallel.py` 为 111 个模块、1639 条、10 跳过、0 失败；`npm --prefix web test` 为 123 个文件、1666 条全部通过；`tsc --noEmit` 无输出；生产构建成功，构建后工作区干净。
+  - 相对 `main` 共 46 个文件、+7576/−79。`tests/test_web_server.py`、`.baton/`、`AGENTS.md`、`README.md`、`web/package.json`、`web/package-lock.json`、`git_ops.py`、`schemas.py` 均无改动。主工作树的四个受保护路径保持原状，788x 端口已释放。
+  - 抽读三段关键代码：`diagnosis._finish`（先做脏检查，违规时不解析、不落盘并删除传输输出）、`diagnosis.validate_scope_extension` 与 `auto_apply_plan`（护栏顺序与草稿一致）、`engine._after_run_failed` 与 `_auto_apply`（不向调用者抛异常，只续跑一次）。
+  - 走查证据：10 份断言文件里 8 份全通过；`BC-c` 有 2 条失败，子代理说明是脚本断言写错，改正后的 `BC-c2` 全通过，这一点未独立复核。直接从替身调用日志核对：21 次诊断调用的工作目录全部在演示仓库的 `.baton/worktrees/` 下。`stub-calls-summary.txt` 里另有一行写着“0 of 21”，是早先统计脚本没处理反斜杠路径留下的错误行。
+- **未验证**：
+  - 没有用真实模型跑过诊断或追问，全部是替身命令行。
+  - 其余约 7000 行新增代码没有逐行审读，依据是测试与走查。
+  - 没有与 Phase 10 的分支做过合并演练。
+- **遗留问题（未修）**：
+  - 失败横幅会放入完整的门禁输出，在 1280×860 下把抽屉挤到只剩约 110px，诊断摘要和主按钮要往下滚才能看到。横幅是既有组件，完整输出来自 `5d6fe10`；这直接影响本期功能的可见性，建议在验收前处理。
+  - 晨报“重点事件”里自动扩大白名单那一条没有“引擎按项目设置执行”署名（计数格里有）。
+  - `POST /api/runs/start` 不带 `launch_request_id` 也会把运行记入引导会话（既有行为）。
+  - `[diagnosis].auto_apply` 在每次失败时读取当前配置，不是发车时的快照；中途关掉开关会立即生效。草稿没有规定这一点。
+  - 草稿状态仍是“草稿，未立项”，`.baton/00_RFC.md` 仍是 Phase 10；README 未更新，等用户验收后再改。
+- **提交**：见本条所在提交。分支 `feat/p11-failure-diagnosis` 未合并、未推送。
