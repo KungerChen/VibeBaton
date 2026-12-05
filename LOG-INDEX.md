@@ -156,3 +156,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261204-171500-p9-final-gate-merge | 2026-12-04 | 推送 main；Phase 9 自举运行终审通过并合入 main（LOG 冲突经 dev 合入 main 化解，未提交改动临时 stash 后原样恢复） | [LOG.md:2383](LOG.md#20261204-171500-p9-final-gate-merge) | 8e42b1a（合入提交与 dev 未推送）
 20261204-172000-plain-description-commit | 2026-12-04 | 提交并推送签收页证据矩阵“通俗说明”改动（暂存恢复功能仍留在工作区） | [LOG.md:2398](LOG.md#20261204-172000-plain-description-commit) | ba22eea
 20261204-180000-stash-restore-commit | 2026-12-04 | 提交并推送终审前暂存未提交改动、合入后一键恢复（顺带删去重复的 restoreStash 定义，typecheck 归零） | [LOG.md:2407](LOG.md#20261204-180000-stash-restore-commit) | f183bb9
+20261204-180300-rfc-studio-workbench-p10 | 2026-12-04 | 新 RFC 立项：Studio Workbench Phase 10（分级审批策略与运行中动态授权）写入 `.baton/00_RFC.md`，归档 Phase 9 RFC，对齐 `dev` 并启动自举施工 | [LOG.md:2419](LOG.md#20261204-180300-rfc-studio-workbench-p10) | 已本地提交立项并启动多模型自举施工

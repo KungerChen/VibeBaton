@@ -2414,3 +2414,10 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **验证**：从暂存区导出干净副本（共享 `node_modules`）：Python 全量 1538 项通过（skipped 11，1134 秒）；Vitest 116 个文件 1584 项通过；`typecheck` 零错误；`vite build` 通过。
 - **已知问题（未改）**：`git stash -u` 恢复未跟踪文本文件时会按 `core.autocrlf` 把 LF 转成 CRLF（本日终审时实际遇到，见 `20261204-171500-p9-final-gate-merge`），一键恢复后未跟踪文件的换行可能变化。
 - **提交**：`f183bb9`，已推送。
+
+
+<a id="20261204-180300-rfc-studio-workbench-p10"></a>
+### [20261204-180300-rfc-studio-workbench-p10] 新 RFC 立项并启动多模型自举施工：Studio Workbench Phase 10（分级审批策略与运行中动态授权）
+
+- **目的**：在 Phase 9 已完成终验合入并推送 `main`（`0511f4d`）的干净基线上，经用户确认授权，将上一期 `.baton/00_RFC.md` 归档至 [docs/RFC_STUDIO_WORKBENCH_P9.md](docs/RFC_STUDIO_WORKBENCH_P9.md)，并将 Gemini 4 Carbon (Medium)、Claude Fable 5.2 (Medium)、GPT-6.2 Astra (Xhigh) 三方会审定稿（[docs/RFC_APPROVAL_POLICY.md](docs/RFC_APPROVAL_POLICY.md)）正式换代写入 [.baton/00_RFC.md](.baton/00_RFC.md)，修正文内 `liveEvents.ts` 链接路径，更新 [AGENTS.md](AGENTS.md) 索引，提交至本地 `main`、对齐本地 `dev` 基线、刷新 `.bootstrap-runner`，并通过 VibeBaton MCP `baton_start` 启动自举施工。
+- **立项前自检与基线保护**：`.baton/00_RFC.md` 经新版 `check_rfc_readiness` 核验评分 `100/100`、`safe_for_overnight: true`、零警告、提取 4 条可执行验收命令，全链路相对链接与 `tests.test_rfc_checker`（33 项）通过；核实 `8e42b1a` 与原 `dev`（`f8e5e39`）目录树零差异后，打回退标签 `pre-rfc-p10-20261204`（指向 `0511f4d`）与 `pre-rfc-p10-dev-20261204`（指向 `f8e5e39`），提交至本地 `main` 并将本地 `dev` 对齐至新 `main` 提交；四个受保护本地路径（`.baton/baton.toml`、`.baton/guided/`、`HANDOFF_PHASE2.md`、`docs/budget_lineup_plan.md`）保持原状，未推送远端。
