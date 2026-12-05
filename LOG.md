@@ -2622,6 +2622,6 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **验证（已验证）**：
   - 前端全量 123 个文件、1669 条通过；`tsc --noEmit` 无输出；生产构建成功。未改 Python，未重跑 Python 全量。
   - 真机（替身 CLI、无头 Chrome、788x 端口、临时仓库；由 Opus 5.5 子代理执行，主会话看过截图）四轮测量，最终在 1280×860 中文深色与英文浅色下：横幅高 242px（详情 128px，可滚动，键盘可聚焦并滚动）；抽屉可见高度 454px（原约 110px）；主按钮 top 700 / 721，完整在抽屉可见区内；确认步骤打开后“确认并重试”bottom 819，可见区到 827；取消后焦点回到主按钮。375×812 下无横向溢出，主按钮需滚动 531px（原 864px），确认按钮在视口内。没有引导会话的运行排列正常。
-  - 证据：`D:\Projects\VibeBaton-evidence\phase11anner-fix\`（含 `round2`、`round3`、`round4`）。
+  - 证据：`D:\Projects\VibeBaton-evidence\phase11\banner-fix\`（含 `round2`、`round3`、`round4`）。
 - **未验证**：“带说明重试”的确认步骤只在失败详情很短、抽屉无需滚动的仓库上测过，没有真正用到滚动逻辑。
 - **提交**：`03f7c54`、`6d7655b`、`b922b52`、`79f7233`。分支 `feat/p11-failure-diagnosis` 未合并、未推送。
