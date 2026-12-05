@@ -1,5 +1,8 @@
-import { describe, expect, test } from 'vitest';
-import { parseMarkdownBlocks, tokenizeInlineMarkdown } from './MarkdownView';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { TestDocument } from '../../testSupport/reactDom';
+import { MarkdownView, parseMarkdownBlocks, tokenizeInlineMarkdown } from './MarkdownView';
 
 const SAMPLE_BATTLE_REPORT = `# VibeBaton Run Report — \`run-20261121-081454-e815d5\`
 
@@ -63,5 +66,36 @@ describe('MarkdownView parser', () => {
     expect(tokens).toContainEqual({ kind: 'italic', value: 'note' });
     expect(tokens).toContainEqual({ kind: 'link', label: 'Docs', href: 'https://example.com' });
     expect(tokens.some((token) => token.kind === 'link' && token.href.startsWith('javascript:'))).toBe(false);
+  });
+});
+
+describe('MarkdownView rendering', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  test('parses again only when the markdown changes', async () => {
+    const document = new TestDocument();
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('window', document.defaultView);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const container = document.createElement('div');
+    const root = createRoot(container as unknown as HTMLElement);
+    // The parser starts by normalising line endings, so a counting `replace` counts the parses.
+    let parses = 0;
+    const markdown = Object.assign(new String('# First'), {
+      replace(this: string, pattern: RegExp, replacement: string) { parses += 1; return String(this).replace(pattern, replacement); },
+    }) as unknown as string;
+    const draw = async (text: string, tick: number) => {
+      await act(async () => { root.render(createElement('section', { 'data-tick': tick }, createElement(MarkdownView, { markdown: text }))); });
+    };
+    try {
+      await draw(markdown, 1);
+      await draw(markdown, 2);
+      expect(parses).toBe(1);
+      expect(container.textContent).toBe('First');
+      await draw('# Second', 3);
+      expect(container.textContent).toBe('Second');
+    } finally {
+      act(() => root.unmount());
+    }
   });
 });

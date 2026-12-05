@@ -436,6 +436,37 @@ describe('runStore requests', () => {
     expect(store.getState().selectedRunId).toBe('run-1');
     expect(store.getState().snapshot?.run?.id).toBe('run-1');
   });
+
+  test('a full read of the same run that the server answered before the latest pushed snapshot does not replace it', async () => {
+    const { store, source, client, onSnapshot } = setup();
+    const at = (base: LiveRunSnapshot, updatedAt: number): LiveRunSnapshot => ({ ...base, run: { ...base.run, updated_at: updatedAt } });
+    store.connect();
+    source().emit('snapshot', at(snapshot('run-1', 'RUNNING', [event(1), event(2)]), 10));
+
+    // Read while the run was at event 2; the stream then pushes event 3 before the response lands.
+    const stale = deferred<LiveRunSnapshot>();
+    client.getLatestRun.mockReturnValueOnce(stale.promise);
+    const refreshing = store.refresh();
+    const pushed = at(snapshot('run-1', 'PAUSED', [event(1), event(2), event(3)]), 11);
+    source().emit('snapshot', pushed);
+    stale.resolve(at(snapshot('run-1', 'RUNNING', [event(1), event(2)]), 10));
+    await refreshing;
+    expect(store.getState().snapshot).toEqual(pushed);
+    expect(store.getState().syncStatus).toBe('synced');
+    expect(onSnapshot).toHaveBeenCalledTimes(2);
+
+    // Fewer events but a later run update, the same last event, and another run are all adopted.
+    const updated = at(snapshot('run-1', 'COMPLETED', [event(1), event(2)]), 12);
+    client.getLatestRun.mockResolvedValueOnce(updated);
+    await store.refresh();
+    expect(store.getState().snapshot).toEqual(updated);
+    const same = { ...at(snapshot('run-1', 'COMPLETED', [event(1), event(2)]), 12), tasks: [{ id: 'T1' }] };
+    client.getLatestRun.mockResolvedValueOnce(same);
+    await store.refresh();
+    expect(store.getState().snapshot).toEqual(same);
+    source().emit('snapshot', at(snapshot('run-2', 'RUNNING', [event(1)]), 1));
+    expect(store.getState().snapshot?.run?.id).toBe('run-2');
+  });
 });
 
 describe('runStore controls', () => {

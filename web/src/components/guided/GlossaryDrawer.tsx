@@ -180,7 +180,8 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
               ))}
             </div>
 
-            {results.length === 0 ? (
+            {/* The closed drawer stays mounted, so only list every term while it is open. */}
+            {!open ? null : results.length === 0 ? (
               <p className="glossary-drawer__empty" role="status">{labels.empty}</p>
             ) : (
               <ul className="glossary-drawer__results" aria-label={labels.title}>

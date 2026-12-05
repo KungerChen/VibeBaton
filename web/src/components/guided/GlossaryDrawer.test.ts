@@ -1,3 +1,5 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test } from 'vitest';
 import {
   GLOSSARY,
@@ -5,7 +7,7 @@ import {
   GLOSSARY_BY_ID,
   GLOSSARY_CATEGORIES,
 } from '../../data/glossary';
-import { filterGlossary, nextRelated } from './GlossaryDrawer';
+import { filterGlossary, GlossaryDrawer, nextRelated } from './GlossaryDrawer';
 
 const LOCALES = ['en', 'zh'] as const;
 
@@ -47,6 +49,15 @@ describe('filterGlossary', () => {
       expect(matches.some(({ id }) => id === target.id)).toBe(true);
       expect(matches.every(({ category }) => category === 'git')).toBe(true);
     }
+  });
+});
+
+describe('GlossaryDrawer', () => {
+  test('lists the terms only while it is open', () => {
+    const draw = (open: boolean) => renderToStaticMarkup(createElement(GlossaryDrawer, { open, locale: 'en', onClose: () => {} }));
+    const results = (html: string) => html.match(/class="glossary-drawer__result"/g)?.length ?? 0;
+    expect(results(draw(false))).toBe(0);
+    expect(results(draw(true))).toBe(GLOSSARY.length);
   });
 });
 

@@ -1,5 +1,5 @@
 import './BottomDock.css';
-import { useEffect, useId, useRef, useState } from 'react';
+import { memo, useEffect, useId, useRef, useState } from 'react';
 import { ApiError, type GateReceipt, type RelayTimelineResponse, type RunArtifactResponse } from '../../api/client';
 import { formatDurationSec } from '../../engine/liveClock';
 import { formatLiveEventMessage, translateEventKind } from '../../i18n/liveEvents';
@@ -18,6 +18,8 @@ export const DOCK_OPEN_KEY = 'vibebaton.dock.open';
 export const DOCK_TAB_KEY = 'vibebaton.dock.tab';
 
 type ArtifactViewMode = 'markdown' | 'raw';
+/** How close to the bottom of the timeline still counts as following the newest event. */
+const TIMELINE_FOLLOW_PX = 40;
 
 function toArtifactMarkdown(raw: string): string {
   const text = raw.trim();
@@ -34,6 +36,11 @@ function toArtifactMarkdown(raw: string): string {
     return raw;
   }
 }
+
+// Each snapshot re-renders the dock; reformat a prompt or output (up to 200 KB) only when its text changes.
+const ArtifactMarkdown = memo(function ArtifactMarkdown({ text }: { text: string }) {
+  return <MarkdownView markdown={toArtifactMarkdown(text)} />;
+});
 
 type DockState = { open: boolean; tab: DockTab };
 const listeners = new Set<(dock: DockState) => void>();
@@ -161,6 +168,7 @@ export function BottomDock({
   );
   const [relayState, setRelayState] = useState<RelayState | null>(null);
   const timeline = useRef<HTMLOListElement>(null);
+  const followTimeline = useRef(true);
   const events = snapshot.events;
   const latest = events.at(-1);
   const latestId = latest?.id;
@@ -172,9 +180,14 @@ export function BottomDock({
     return () => { listeners.delete(setDock); };
   }, []);
 
-  // Keep the newest event in view while the timeline is open.
+  // The timeline opens at the newest event.
+  useEffect(() => { followTimeline.current = true; }, [open, tab]);
+
+  // Keep the newest event in view while the timeline is open, unless the user scrolled up to read.
   useEffect(() => {
-    if (open && tab === 'timeline' && timeline.current) timeline.current.scrollTop = timeline.current.scrollHeight;
+    if (open && tab === 'timeline' && timeline.current && followTimeline.current) {
+      timeline.current.scrollTop = timeline.current.scrollHeight;
+    }
   }, [open, tab, events]);
 
   useEffect(() => {
@@ -252,7 +265,7 @@ export function BottomDock({
               {value.truncated ? <p className="bottom-dock__muted">{relay.handoff.truncated}</p> : null}
               {artifactViewMode === 'markdown' ? (
                 <div className="bottom-dock__markdown" data-artifact-view="markdown">
-                  <MarkdownView markdown={toArtifactMarkdown(value.text)} />
+                  <ArtifactMarkdown text={value.text} />
                 </div>
               ) : <pre className="bottom-dock__text" data-artifact-view="raw">{value.text}</pre>}
             </>
@@ -267,7 +280,11 @@ export function BottomDock({
       <>
         <p className="bottom-dock__note">{copy.timelineLimit(LIVE_EVENT_LIMIT)}</p>
         {events.length ? (
-          <ol ref={timeline} className="bottom-dock__scroll bottom-dock__timeline" aria-label={messages.inspector.eventLogAria}>
+          <ol ref={timeline} className="bottom-dock__scroll bottom-dock__timeline" aria-label={messages.inspector.eventLogAria}
+            onScroll={(event) => {
+              const list = event.currentTarget;
+              followTimeline.current = list.scrollHeight - list.scrollTop - list.clientHeight <= TIMELINE_FOLLOW_PX;
+            }}>
             {events.map((event, index) => {
               const item = describe(event);
               return (
