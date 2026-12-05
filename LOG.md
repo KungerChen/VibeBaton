@@ -2523,3 +2523,31 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 前端：`npm --prefix web test -- --maxWorkers=4`，117 个文件 1591 项通过（代理执行）；`npm --prefix web run typecheck` 零错误（本人复跑）。第 1、3、4、6 项的新测试在临时撤掉修复后会失败。
   - 未验证：没有在浏览器里实测滚动跟随、抽屉刷新和轮询停止；没有跑生产构建。
 - **提交**：`54c3ac8`（前端 6 项）、`d189d05`（测试卫生 5 项）。
+
+<a id="20261205-025100-web-hardening-engine-cli-fixes"></a>
+### [20261205-025100-web-hardening-engine-cli-fixes] 审查第二批：Web 服务 4 项加固与引擎、CLI 探测 3 项修复
+
+- **目的**：用户同意继续执行审查清单的第二批。这 7 项都在 Phase 10 涉及的源文件里，但所改的函数 Phase 10 分支未动。
+- **Web 服务**（`src/vibebaton/web_server.py`）：
+  - `_open_local_path`：Windows 上“打开文件”遇到可执行或脚本类扩展名（`PATHEXT` 中的全部，加 `.js`、`.vbs`、`.hta`、`.lnk`、`.ps1`、`.msi`、`.jar` 等固定集合）时改为在资源管理器里定位，不再 `os.startfile`。验收页的“打开”按钮面向模型改动的文件，原先会直接运行它们。
+  - `_allowed_origin` 与 `_forbidden_reason`：只放行与请求 `Host` 同源的 `Origin`，以及环境变量 `VIBEBATON_DEV_ORIGINS`（逗号分隔的完整 origin）列出的来源；原先任何回环主机名、任意端口都放行并回显 CORS 头。`/api` 的 GET 在 `Sec-Fetch-Site: cross-site` 且来源不被允许时返回 403。不带 `Origin` 的请求行为不变。
+  - `log_request`：只记录状态码 400 及以上的请求，设 `VIBEBATON_ACCESS_LOG=1` 恢复全部记录；兜底的 `except Exception` 增加 `traceback.print_exc()`，原先 500 不留堆栈。
+  - `_serve_static`：构建产物 `assets/` 下带内容哈希的文件加 `Cache-Control: public, max-age=31536000, immutable`，`index.html` 仍是 `no-cache`。
+- **引擎与 CLI 探测**：
+  - `src/vibebaton/cli_registry.py`：`_probe` 和 `run_cli_install` 捕获输出时显式 `encoding="utf-8", errors="replace"`。原先按系统编码解码，cp936 主机上 CLI 输出含非 ASCII 字符时读取线程抛异常、输出全部丢失，已登录的 CLI 会被判成未登录。
+  - `src/vibebaton/engine.py`：里程碑调度循环的等待超时由写死的 0.1 秒改为 `[daemon].poll_interval_sec`（默认 1.0，此前解析了但没有任何地方读取）；任务完成仍立即唤醒，只有暂停和停止的察觉延迟变为该间隔。
+  - `src/vibebaton/engine.py`：`_execute_task` 和里程碑审校的 `finally` 里，工作树清理抛 `GitError` 或 `OSError` 时记一条 `worktree_cleanup_warning` 事件后继续；原先清理失败会顶替已有的返回值，把已合入的任务变成“Unhandled error”的运行失败。
+- **测试**：`tests/test_web_server.py` 新增 `TestOriginPolicy`、`TestRequestLogging` 和一例静态缓存；`tests/test_wave1_web_domain_security.py` 新增 `TestOpenLocalPathNeverExecutes`，并把 3 条直接调用 `_allowed_origin` 的断言改为新语义（第二个参数由“绑定主机”变为“请求 Host”）；`tests/test_cli_registry.py` 末尾追加 `ProbeDecodingTests`；新增 `tests/test_engine_poll_and_cleanup.py`。测试夹具大多带 `Origin: http://localhost:5173` 发请求，在 `WebServerTestCase.setUp` 以及 `test_limits_api`、`test_panel_trace_api`、`test_notifications_test_api`、`test_briefing_api` 的夹具里设了 `VIBEBATON_DEV_ORIGINS`。
+- **决策**：
+  - 同源按 `Origin` 的主机与端口对比请求 `Host` 判断，`localhost`、`127.0.0.1`、`[::1]` 视为不同名字。`web/vite.config.ts` 的代理没有开 `changeOrigin`，`Host` 保持 `localhost:5173`，`npm run dev` 按推断无需额外配置；不经代理直接跨源调用后端时需设 `VIBEBATON_DEV_ORIGINS`。
+  - `_bound_host` 改动后不再被使用，已删除。Phase 10 分支（`dev`、`milestone/26e68a-m2`）目前只有原有的 4 处引用，没有新增调用；若后续任务新增调用，合入时需补回。
+  - 清理失败的事件名不用 `_failed` 结尾：`report.py` 会把以 `_failed`、`_error` 结尾的事件当作失败原因显示在卡片上。没有新增前端文案，未知事件类型按现有兜底显示。
+  - `tests/test_briefing_api.py` 在 Phase 10 可改文件之列，只加了两行导入和夹具里一行环境变量。
+  - 没有校验 `poll_interval_sec` 为 0 或负数的情况（会让调度循环空转），未处理。
+  - Studio 由 `scripts/launch-studio.ps1` 以主工作区 `src` 启动，守护进程从同一位置加载代码：在跑的守护进程不受影响，下一次重试或恢复时新起的守护进程会带上本条的引擎改动。
+- **验证**：
+  - `python scripts/run_tests_parallel.py -j 6`：108 个模块 1575 项通过（skipped 9），253 秒。
+  - 此前一次同样的全量有 1 项失败：`test_cli_usage_billing` 的 `test_timeout_applies_while_cli_has_not_read_prompt`（子进程 1.5 秒后写文件、硬超时 1 秒，要求终止在 0.5 秒内完成）。该用例和 `cli_runner.py` 本批未改，单独重跑 3 次通过，重跑全量通过，判断为与 Phase 10 运行并行时的负载所致。
+  - 代理的定向结果：暂停与停止相关的 5 个模块在轮询间隔改动前后耗时相差 0–3 秒；`ProbeDecodingTests` 在旧参数下会失败。
+  - 未验证：没有在浏览器里实测来源校验、打开文件和静态缓存；没有实际启动 Vite 开发服务器确认代理下同源成立；没有跑前端测试（未改 `web/`）。
+- **提交**：`8e68d8d`（Web 服务 4 项）、`6934a62`（引擎与 CLI 探测 3 项）。
