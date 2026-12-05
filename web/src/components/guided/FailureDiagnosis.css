@@ -81,6 +81,8 @@
   min-width: 0;
   padding-inline-start: 0.75rem;
   border-inline-start: 2px solid var(--border-strong);
+  /* Opening scrolls the step into the drawer's view; this keeps its confirm button off the edge. */
+  scroll-margin-block: 1rem;
 }
 
 .failure-diagnosis__confirm-title {

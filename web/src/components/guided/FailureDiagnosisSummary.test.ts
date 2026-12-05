@@ -352,4 +352,9 @@ describe('diagnosis styles', () => {
     expect(/td\[data-numeric='true'\] \{[^}]*tabular-nums/.test(diagnosisCss)).toBe(true);
     expect(diagnosisCss).not.toMatch(/animation|@keyframes|gradient/);
   });
+
+  test('the confirmation step keeps clear of the drawer edge when it is scrolled into view', () => {
+    const confirm = /\.failure-diagnosis__confirm \{([^}]*)\}/.exec(diagnosisCss)?.[1] ?? '';
+    expect(confirm).toMatch(/scroll-margin-block:\s*1rem/);
+  });
 });
