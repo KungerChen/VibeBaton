@@ -2421,3 +2421,15 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 
 - **目的**：在 Phase 9 已完成终验合入并推送 `main`（`0511f4d`）的干净基线上，经用户确认授权，将上一期 `.baton/00_RFC.md` 归档至 [docs/RFC_STUDIO_WORKBENCH_P9.md](docs/RFC_STUDIO_WORKBENCH_P9.md)，并将 Gemini 4 Carbon (Medium)、Claude Fable 5.2 (Medium)、GPT-6.2 Astra (Xhigh) 三方会审定稿（[docs/RFC_APPROVAL_POLICY.md](docs/RFC_APPROVAL_POLICY.md)）正式换代写入 [.baton/00_RFC.md](.baton/00_RFC.md)，修正文内 `liveEvents.ts` 链接路径，更新 [AGENTS.md](AGENTS.md) 索引，提交至本地 `main`、对齐本地 `dev` 基线、刷新 `.bootstrap-runner`，并通过 VibeBaton MCP `baton_start` 启动自举施工。
 - **立项前自检与基线保护**：`.baton/00_RFC.md` 经新版 `check_rfc_readiness` 核验评分 `100/100`、`safe_for_overnight: true`、零警告、提取 4 条可执行验收命令，全链路相对链接与 `tests.test_rfc_checker`（33 项）通过；核实 `8e42b1a` 与原 `dev`（`f8e5e39`）目录树零差异后，打回退标签 `pre-rfc-p10-20261204`（指向 `0511f4d`）与 `pre-rfc-p10-dev-20261204`（指向 `f8e5e39`），提交至本地 `main` 并将本地 `dev` 对齐至新 `main` 提交；四个受保护本地路径（`.baton/baton.toml`、`.baton/guided/`、`HANDOFF_PHASE2.md`、`docs/budget_lineup_plan.md`）保持原状，未推送远端。
+
+<a id="20261204-190000-stash-exact-bytes"></a>
+### [20261204-190000-stash-exact-bytes] 暂存恢复逐字节还原：修复 LF 文件恢复后变成 CRLF
+
+- **目的**：修复上一条记录的已知问题：终审前暂存未提交改动、合入后恢复时，原本是 LF 换行的文件回来变成 CRLF。
+- **根因**：本机 `core.autocrlf=true`。`git stash` 存入时把文本规范成 LF，恢复检出时再统一写成 CRLF，原文件是 LF 还是 CRLF 的信息在存入时就丢了，git 自身无法还原。新增测试复现：已跟踪文件、未跟踪文件和未跟踪目录里的文件，只要原本是 LF，恢复后都变 CRLF。
+- **修改**：`src/vibebaton/git_ops.py`
+  - `stash_uncommitted_changes`：stash 前读取所有待暂存文件的原始字节（未跟踪目录按 `git ls-files --others --exclude-standard` 展开，与 `stash -u` 的范围一致），stash 成功后写到 `.git/vibebaton-stash/<stash sha>/`；写快照失败不影响 stash 本身。
+  - `restore_stashed_changes`：`stash pop` 成功后逐个比对，内容只差换行的文件写回原始字节；内容确有不同的文件（恢复时与合入的新代码三方合并过）保留合并结果；随后删除快照。pop 冲突时保留快照。
+- **决策**：快照放在 `.git/` 下，不进版本库也不出现在 `git status`，无需改 `.gitignore`。没有改成用 `-c core.autocrlf=false` 执行 stash：那样暂存期间已跟踪文件会被写成 LF，恢复时还会因整文件换行差异产生冲突。用户手动执行 `git stash pop` 恢复时不会经过这一步。
+- **验证**：`tests/test_lineage_git_ops.py` 新增两例（LF/CRLF、已跟踪/未跟踪/未跟踪目录逐字节还原且快照清理；恢复时与新基线合并的文件保留合并结果），修复前 3 处失败、修复后通过；`test_lineage_git_ops`、`test_guided_lineage_api`、`test_stdlib_only` 共 44 项通过；从暂存区导出的干净副本上 Python 全量 1540 项通过（skipped 11）。
+- **提交**：`ce63b4d`。未推送。
