@@ -1,0 +1,113 @@
+import type {
+  DiagnosisFacts, DiagnosisRecommendedAction, RetryRunRequest, RunDiagnosisEntry, RunDiagnosisResponse,
+} from '../../api/diagnosis';
+
+/** Every control the failed-run panel can show; the three `retry_with_*` actions confirm before they run. */
+export type FailureActionId =
+  | 'retry' | 'diagnose' | 'replan' | 'later' | 'view_diagnosis'
+  | 'retry_with_note' | 'retry_with_scope' | 'retry_with_gate_timeout';
+
+export type ConfirmedRetryAction = 'retry_with_note' | 'retry_with_scope' | 'retry_with_gate_timeout';
+
+export interface FailureActionPlan {
+  /** The panel's single primary action. */
+  primary: FailureActionId;
+  secondary: FailureActionId[];
+  /** The diagnosis's suggestion behind a `retry_with_scope` or `retry_with_gate_timeout` primary action. */
+  executable: DiagnosisRecommendedAction | null;
+}
+
+/** M2 caps the scope extension at ten paths and the gate timeout at 7200 seconds. */
+const MAX_ADD_PATHS = 10;
+const MAX_GATE_TIMEOUT_SEC = 7200;
+
+export function currentDiagnosis(data: Pick<RunDiagnosisResponse, 'diagnoses' | 'current_id'> | null): RunDiagnosisEntry | null {
+  if (!data || data.diagnoses.length === 0) return null;
+  return data.diagnoses.find((entry) => entry.diagnosis_id === data.current_id) ?? data.diagnoses[data.diagnoses.length - 1];
+}
+
+function failedTask(facts: DiagnosisFacts | null, taskId: string | null | undefined) {
+  return facts?.failed_tasks.find((task) => task.task_id === taskId) ?? null;
+}
+
+function validScope(action: DiagnosisRecommendedAction | null, facts: DiagnosisFacts | null): boolean {
+  const paths = action?.add_paths ?? [];
+  return action?.kind === 'retry_with_scope' && failedTask(facts, action.task_id) !== null
+    && paths.length > 0 && paths.length <= MAX_ADD_PATHS && paths.every((path) => typeof path === 'string' && path.trim() !== '');
+}
+
+function validGateTimeout(action: DiagnosisRecommendedAction | null, facts: DiagnosisFacts | null): boolean {
+  const seconds = action?.gate_timeout_sec;
+  if (action?.kind !== 'retry_with_gate_timeout' || typeof seconds !== 'number' || !Number.isFinite(seconds)
+    || seconds <= 0 || seconds > MAX_GATE_TIMEOUT_SEC) return false;
+  const task = action.task_id ? failedTask(facts, action.task_id) : facts?.failed_tasks[0] ?? null;
+  return task?.gate_receipts.at(-1)?.exit_code === 124;
+}
+
+/**
+ * The one primary action of the failed-run panel and the rest, by the RFC's rule table. "Decide later" stays on every
+ * row so the drawer can always be left, and the diagnosis view stays reachable wherever a diagnosis exists.
+ */
+export function primaryFailureAction(
+  diagnosis: RunDiagnosisEntry | null,
+  facts: DiagnosisFacts | null,
+  hasSession: boolean,
+): FailureActionPlan {
+  const replan: FailureActionId[] = hasSession ? ['replan'] : [];
+  const usable = diagnosis?.status === 'completed' && !diagnosis.superseded ? diagnosis : null;
+  const action = usable?.recommended_action ?? null;
+  if (usable?.category === 'transient') {
+    return validGateTimeout(action, facts)
+      ? { primary: 'retry_with_gate_timeout', secondary: ['retry', 'retry_with_note', 'view_diagnosis', 'later'], executable: action }
+      : { primary: 'retry', secondary: ['retry_with_note', 'view_diagnosis', 'later'], executable: null };
+  }
+  if (usable?.category === 'deterministic') {
+    if (validScope(action, facts)) {
+      return { primary: 'retry_with_scope', secondary: ['retry', ...replan, 'view_diagnosis', 'later'], executable: action };
+    }
+    return hasSession
+      ? { primary: 'replan', secondary: ['retry', 'view_diagnosis', 'later'], executable: null }
+      : { primary: 'view_diagnosis', secondary: ['retry', 'later'], executable: null };
+  }
+  return { primary: 'retry', secondary: ['diagnose', ...replan, ...(diagnosis ? ['view_diagnosis' as const] : []), 'later'], executable: null };
+}
+
+/** The `/retry` body of a confirmed action: exactly the effects its confirmation listed. */
+export function retryRequestFor(
+  action: ConfirmedRetryAction,
+  diagnosis: RunDiagnosisEntry,
+  note: string,
+  idempotencyKey: string,
+): RetryRunRequest {
+  const suggested = diagnosis.recommended_action;
+  const base = { diagnosis_id: diagnosis.diagnosis_id, idempotency_key: idempotencyKey };
+  if (action === 'retry_with_note') {
+    const text = note.trim();
+    return { ...base, note: text, note_source: text === (suggested?.note ?? '').trim() ? 'diagnosis' : 'human' };
+  }
+  const forwarded = suggested?.note?.trim() ? { note: suggested.note.trim(), note_source: 'diagnosis' as const } : {};
+  return action === 'retry_with_scope'
+    ? { ...base, scope_extension: { task_id: suggested?.task_id ?? '', add_paths: suggested?.add_paths ?? [] }, ...forwarded }
+    : { ...base, gate_timeout_sec: suggested?.gate_timeout_sec ?? 0, ...forwarded };
+}
+
+export interface FailedTaskSummary {
+  taskId: string;
+  moreTasks: number;
+  attempts: number;
+  durationSec: number;
+  lastExitCode: number | null;
+}
+
+/** The drawer's fact line: the first failed task, its attempts, its total model time and its last gate exit code. */
+export function failedTaskSummary(facts: DiagnosisFacts | null): FailedTaskSummary | null {
+  const task = facts?.failed_tasks[0];
+  if (!facts || !task) return null;
+  return {
+    taskId: task.task_id,
+    moreTasks: facts.failed_tasks.length - 1,
+    attempts: task.attempts,
+    durationSec: task.executions.reduce((sum, call) => sum + (call.duration_sec ?? 0), 0),
+    lastExitCode: task.gate_receipts.at(-1)?.exit_code ?? null,
+  };
+}
