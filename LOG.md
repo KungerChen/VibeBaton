@@ -2514,3 +2514,27 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 子代理报告：Vitest 120 个文件、1618 条用例全部通过；`tsc --noEmit` 0 个错误；`vite build` 成功。主会话尚未独立复跑，留到最后核查。
   - 未验证：真浏览器下的键盘、375px、深浅主题走查（属于 M4），以及与真实后端的联调。
 - **提交**：`21172b8`、`737be6f`、`291f2a8`、`ddc3cc8`、`10bfa92`、`ae525cd`（`ddc3cc8` 单独检出时有一条测试依赖 `10bfa92`，到 HEAD 通过）。未合并，未推送。
+
+<a id="20261204-223320-p11-m2-failure-actions"></a>
+### [20261204-223320-p11-m2-failure-actions] Phase 11 M2：受控处置动作（带说明 / 扩大白名单 / 延长门禁超时后重试）、重试说明注入与自动处置护栏
+
+- **目的**：按 `docs/RFC_STUDIO_WORKBENCH_P11_DRAFT.md` 的 M2 交付，对应验收第 7、8、10、11 条，第 9 条中“确认后 `_run_gates` 以该值调用 `run_gate_suite`”，以及第 12 条的后端部分（`[diagnosis]` 缺省默认值，M1 已有，核对无误）。
+- **修改**：
+  - `db.py`：`retry_failed_run` 增加可选的 `note`、`note_source`、`diagnosis_id`、`scope_extension`、`gate_timeout_sec`、`idempotency_key`、`actor`、`source`、`setting`；幂等重放、校验、`failure_epoch` 过期检查、`task_scope_extended` / `gate_timeout_extended` 与扩展后的 `failure_retried` 都在同一个 `BEGIN IMMEDIATE` 事务里。返回值改为 `list` 子类 `RetriedTasks`（带 `applied`、`replayed`），既有调用和断言不受影响。
+  - `diagnosis.py`：`plan_retry`（事务内校验，复用 M1 的 `validate_scope_extension` / `validate_gate_timeout`）、`find_retry_replay`、`effective_allowed_paths`、`effective_gate_timeout`、`task_overlay`（生效白名单与 `## Retry Note` 小节）、`auto_apply_plan`（护栏）。事实包的 `allowed_paths` 改为生效白名单，并新增 `gate_timeout_sec`，模型建议的干跑因此按生效值校验。
+  - `web_diagnosis.py` / `web_server.py`：`/retry` 只在 `Content-Length` 非 0 时才读请求体；未知字段与校验失败返回 400（只有 `error`），过期诊断返回 409 `DIAGNOSIS_STALE`，已用过的幂等键返回 200 `{run_id, status, retried_tasks, applied, replayed: true}`，不再续跑、不再派生守护进程；带可选字段的成功响应多一个 `applied`。
+  - `engine.py`：`_execute_task` 开头算一次 `task_overlay`，白名单校验、越界测试识别、提交过滤、任务提示词和任务评审提示词都用生效白名单；`_build_task_prompt` 增加可选参数 `overlay`；`_run_gates` 只在运行有 `gate_timeout_extended` 时才传 `timeout_sec`；`_after_run_failed` 在自动诊断之后接自动处置，`execute_run` 返回续跑后的状态。
+  - 新增 `tests/test_failure_actions.py`（27 项）。未改任何既有测试。
+- **决策**：
+  - 空请求体与 `{}` 走原路径：`failure_retried` 的 actor、message、payload（只有 `task_ids`）和响应键与之前逐字节一致。只要带了任一可选字段（或 `source` 不是 `human`），payload 才扩展为 `task_ids, note, note_source, diagnosis_id, idempotency_key, source, applied`（自动处置另加 `setting`）。
+  - 幂等重放在状态检查之前（重放时运行已不是 `FAILED`）；Web 层先查一次，事务内再查一次防并发。
+  - `_run_gates` 无扩展时不传 `timeout_sec`：既有测试里的门禁替身不接受该参数，保持原调用形状更贴近“无扩展时行为不变”（协调方提醒后改）。
+  - 任务评审提示词也用生效白名单（RFC 只列了四处）：否则评审会把新加入白名单的文件当越界。
+  - `## Retry Note` 在“最近一次重试覆盖该任务”且“有说明或该任务有白名单扩展”时出现；没有说明而只有扩展时，小节里只有范围说明句（RFC 只写了有说明的情况，这里避免扩展后丢掉“不得削弱断言”）。
+  - 自动处置：只在 `auto_apply` 为真时评估；不满足就写 `failure_auto_apply_skipped`，运行留在 `FAILED`。原因按判定顺序：`repeat_after_auto_apply`、`auto_apply_chain_limit`、`limit_reached`、`no_diagnosis`、`superseded`、`undetermined`、`no_action`、`requires_confirmation`、`category_mismatch`、`path_not_in_out_of_scope_tests`、`not_timed_out`，执行时另有 `retry_rejected`（带 `detail`）与 `already_applied`。`auto_apply_chain_limit` 是 RFC 之外的进程内保护：续跑里再失败（哪怕是别的任务）只诊断不处置，保证只再进入一次。
+  - `execute_run` 在自动续跑后返回续跑的最终状态（如 `READY_FOR_FINAL_GATE`），CLI `run` 与 `daemon` 的退出码因此反映真实结果；续跑出错时返回库里的实际状态，绝不向调用者抛异常。
+- **验证**：
+  - 26e68a 式夹具（真门禁 `python -m unittest tests.test_api tests.test_policies`，钉死键集合的测试不在白名单内）走通第 7 条 (a)–(f) 与第 10 条；把白名单校验改回 `spec.allowed_paths` 的变异实验能让该用例失败。第 11 条 (a)(b)(e) 在同一夹具上由引擎实测，(c)(d) 与其余护栏用 `auto_apply_plan` 单测。
+  - 去掉 `PYTHONIOENCODING` 后 `python scripts/run_tests_parallel.py`：111 个模块、1638 项、skipped 10、0 个失败模块，172.5 秒（含同期 M4 新增模块）。
+  - 未验证：真实模型；前端与新响应字段的联调（前端未改）。
+- **提交**：`accf329`、`2e55e0e`、`2edb816`，仅在分支 `feat/p11-failure-diagnosis`，未合并，未推送。
