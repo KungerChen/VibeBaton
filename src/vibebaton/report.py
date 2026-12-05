@@ -926,6 +926,18 @@ def _briefing_position(cursor: object) -> dict[str, Any] | None:
     return {"event_id": event_id, "at": at} if math.isfinite(at) else None
 
 
+# The rest of a failure's diagnosis and action trail; the two extensions are also notable.
+_DIAGNOSIS_ACTIVITY_KINDS = frozenset((
+    "failure_diagnosis_started",
+    "failure_diagnosis_failed",
+    "failure_diagnosis_skipped",
+    "failure_chat_turn",
+    "failure_auto_apply_skipped",
+    "task_scope_extended",
+    "gate_timeout_extended",
+))
+
+
 def derive_briefing(
     store: StateStore,
     cursor: dict[str, Any] | None,
@@ -979,6 +991,10 @@ def derive_briefing(
             "gate_passed": 0,
             "gate_failed": 0,
             "decisions_resolved": 0,
+            "diagnoses": 0,
+            "failure_actions": 0,
+            "failure_actions_auto": 0,
+            "diagnosis_activity": 0,
             "other": 0,
         }
         all_notables: list[dict[str, Any]] = []
@@ -1034,6 +1050,18 @@ def derive_briefing(
                 "lineage_rolled_back",
             ):
                 counts["decisions_resolved"] += 1
+            elif kind == "failure_diagnosis_completed":
+                counts["diagnoses"] += 1
+            elif kind == "failure_retried":
+                # The engine's retries under [diagnosis].auto_apply are counted apart from a person's.
+                if payload.get("source") == "auto_apply":
+                    counts["failure_actions_auto"] += 1
+                else:
+                    counts["failure_actions"] += 1
+            elif kind in _DIAGNOSIS_ACTIVITY_KINDS:
+                counts["diagnosis_activity"] += 1
+                if kind in ("task_scope_extended", "gate_timeout_extended"):
+                    notable_type = kind
             else:
                 counts["other"] += 1
 

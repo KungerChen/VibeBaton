@@ -46,6 +46,10 @@ EXPECTED_COUNT_KEYS = frozenset(
         "gate_passed",
         "gate_failed",
         "decisions_resolved",
+        "diagnoses",
+        "failure_actions",
+        "failure_actions_auto",
+        "diagnosis_activity",
         "other",
     }
 )
@@ -423,6 +427,10 @@ class TestDeriveBriefing(unittest.TestCase):
                 "gate_passed": 3,
                 "gate_failed": 10,
                 "decisions_resolved": 6,
+                "diagnoses": 0,
+                "failure_actions": 0,
+                "failure_actions_auto": 0,
+                "diagnosis_activity": 0,
                 "other": 12,
             },
         )

@@ -53,6 +53,10 @@ EXPECTED_BRIEFING_COUNT_KEYS = frozenset(
         "gate_passed",
         "gate_failed",
         "decisions_resolved",
+        "diagnoses",
+        "failure_actions",
+        "failure_actions_auto",
+        "diagnosis_activity",
         "other",
     }
 )
