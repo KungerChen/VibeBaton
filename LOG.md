@@ -2668,3 +2668,14 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **立项前复核**：草稿原按 `834465a` 核对，已按 `1bebd2c` 逐条复核现状核对表与正文里的代码位置，更新 `engine.py`（`_ensure_plan` 及三条分支、精简计划、门禁命令）、`db.py`、`schemas.py`、`evidence.py`、`gates.py`、`report.py`、`case_export.py` 的行号，结论未变。补了一处事实：续跑分支只有在运行尚未登记里程碑时才调用 `register_plan`，所以 M1 的体检钩子改写为「三条路径返回计划之前」，不依赖本次是否调用了 `register_plan`。来源报告未入库，改为纯文字引用，避免公开仓库里出现失效链接。
 - **自检**：`check_rfc_readiness` 评分 100、`safe_for_overnight: true`、无缺失章节、零警告；新旧两份 RFC 的相对链接全部可解析；`tests.test_rfc_checker` 通过。回退标签 `pre-rfc-p11-20261205` 指向 `1bebd2c`。
 - **未做**：未开工、未启动自举运行、未刷新 `.bootstrap-runner`、未推送。本地草稿 `docs/RFC_PLAN_LINT_DRAFT.md` 保留未入库。四个受保护本地路径保持原状。
+
+<a id="20261205-191000-p11-push-and-bootstrap-start"></a>
+### [20261205-191000-p11-push-and-bootstrap-start] 推送 Phase 11 立项并启动自举施工
+
+- **目的**：用户授权推送并启动 Phase 11（计划体检）自举施工。
+- **推送**：`main`（`863823d`）与回退标签 `pre-rfc-p11-20261205` 已推送到 `origin`。
+- **dev 对齐**：本地 `dev` 原有 Phase 10 自举运行的里程碑提交（`74e5add` 等，树与 `main` 只差 LOG），先打回退标签 `pre-rfc-p11-dev-20261205`（指向 `74e5add`），再把本地 `dev` 指到 `863823d`，让本期里程碑分支从含新 RFC 的基线开始。`origin/dev` 不是 `main` 的祖先，对齐需要强推，所以没推 `dev`，远端 `dev` 保持原样。
+- **runner**：`promote-seed --dest .bootstrap-runner` 刷新冻结快照，旧快照留在 `.bootstrap-runner.previous-oim4c_fi`；`engine.py`、`web_server.py`、`approval_policy.py`、`config.py` 的 SHA-256 与源码一致。
+- **发车**：用 runner（`PYTHONPATH=.bootstrap-runner/src`）以隐藏窗口执行 `run --mode overnight --detach`，运行 `run-20261205-110544-da3430`，守护进程 pid 16768；规划器 `claude_sub/fable@high` 已开始调用。没有传 `--approval-preset`：审批策略取项目默认，`baton.toml` 里的旧数组按 Phase 10 规则展开为 `task_scope_amendment`、`milestone_amendment`、`final_merge`（档位 `custom`），`rfc_signoff` 记弃用告警后忽略。受保护的 `baton.toml` 未改。
+- **验证**：已验证运行创建、策略快照事件 `approval_policy_updated` 与规划器 `role_invoked` 落库，守护进程在跑。施工结果未验证。
+- **提交**：本条记录单独提交。
