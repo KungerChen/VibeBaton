@@ -154,3 +154,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261204-081900-failed-run-retry-decision | 2026-12-04 | M3 失败根因（全量门禁 600 秒超时）、运行失败自动弹出决策面板并可在 Studio 内重试（含 MCP 发起的最新运行），续跑自举运行 | [LOG.md:2248](LOG.md#20261204-081900-failed-run-retry-decision) | 3ebb202, a06619a（未推送）
 20261204-163500-plain-criteria-explanations | 2026-12-04 | 自举运行跑完到待终审；签收页验收条件“通俗说明”改由模型按运行缓存生成，不再与原文相同 | [LOG.md:2266](LOG.md#20261204-163500-plain-criteria-explanations) | 8d0c8b3（前端矩阵部分随未提交通俗说明功能留在工作区；未推送）
 20261204-171500-p9-final-gate-merge | 2026-12-04 | 推送 main；Phase 9 自举运行终审通过并合入 main（LOG 冲突经 dev 合入 main 化解，未提交改动临时 stash 后原样恢复） | [LOG.md:2383](LOG.md#20261204-171500-p9-final-gate-merge) | 8e42b1a（合入提交与 dev 未推送）
+20261204-172000-plain-description-commit | 2026-12-04 | 提交并推送签收页证据矩阵“通俗说明”改动（暂存恢复功能仍留在工作区） | [LOG.md:2398](LOG.md#20261204-172000-plain-description-commit) | ba22eea

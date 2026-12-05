@@ -2394,3 +2394,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 合入后：stash 已弹出且无残留；与 dev 无重叠的 12 个文件 sha256 与合入前一致；与 dev 重叠的 4 个文件（`git_ops.py`、`web_server.py`、`client.ts`、`client.test.ts`）与“合入结果 + 原改动 3-way 重放”的参照逐字节一致。两个未跟踪文档被 stash 转成了 CRLF，已从备份按原字节还原。
   - 重新构建 `web/dist` 并重启 7860 加载合入后的代码。
 - **未做**：合入提交 `8e42b1a` 与 `dev` 上的 `f8e5e39` 未推送。
+
+<a id="20261204-172000-plain-description-commit"></a>
+### [20261204-172000-plain-description-commit] 提交并推送工作区里的“通俗说明”改动
+
+- **目的**：用户要求把工作区里“通俗说明”这批改动提交并推送。
+- **范围**：`EvidenceMatrix.tsx/.css/.test.ts`（阅读指引、验收条件按 Markdown 渲染、各状态白话备注与退出码提示、每条验收条件的通俗说明）、`MarkdownView.tsx`（`hasBlockMarkdown`、`MarkdownInline`），以及 `GuidedSignOffPanel.tsx/.test.ts` 中请求模型通俗说明的三处改动与一条测试。
+- **未纳入**：`GuidedSignOffPanel` 其余改动、`GuidedSignOffPanel.css`、`git_ops.py`、`web_server.py`、`client.ts`、`client.test.ts`、`test_guided_lineage_api.py`、`.baton/baton.toml` 属于“合入前暂存未提交改动并一键恢复”功能或本机配置，仍留在工作区。拆分方式：以 HEAD 为底，只把上述内容写入暂存区，工作区文件不动。
+- **验证**：从暂存区导出干净副本（共享 `node_modules`），Vitest 全量 116 个文件 1581 项通过；`vite build` 通过；`typecheck` 仅余 main 已有的 `GuidedWorkbench.tsx` 里 4 处 `restoreWorkspaceStash` 相关错误（依赖仍未提交的暂存恢复功能）。
+- **提交**：`ba22eea`，已推送。
