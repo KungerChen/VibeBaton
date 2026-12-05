@@ -2708,3 +2708,21 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 现行 RFC 仍是 Phase 10；Phase 11 没有写入 `.baton/00_RFC.md`。
 - **验证**：`python -m unittest tests.test_desktop_app`（读取两份 README 的测试）通过；本轮只改文档，未重跑全量。推送结果见本条所在提交之后的远端分支。
 - **提交**：见本条所在提交。
+
+<a id="20261205-001614-p11-merge-main-prep"></a>
+### [20261205-001614-p11-merge-main-prep] 把 main 合进 Phase 11 分支并复跑全量门禁，为之后合入 main 做准备
+
+- **目的**：用户验收后同意先做合入准备。分支取自 `73dfaab`，此后 `main` 多了 4 个提交（到 `656f751`）。把它们合进分支后，`main` 之后可以直接快进到本分支。
+- **修改**：
+  - 在分支 `feat/p11-failure-diagnosis` 上合入 `main`（合并提交 `3f98f12`）。代码全部自动合并；只有 `LOG.md` 与 `LOG-INDEX.md` 冲突。
+  - 两个 LOG 文件的解决方式：`main` 的内容原样在前，本分支追加的 9 条在后，没有改动任何旧条目的文字。因为位置后移，本分支 9 条在 `LOG-INDEX.md` 里的 `LOG.md` 行号提示已更新；`main` 上各条的行号不变。
+  - 没有改主工作树，没有动 `main`、`dev` 两个分支本身。
+- **决策**：
+  - 用合并而不是变基：分支已经推送到远端，变基会改写已推送的提交。
+  - 冲突用脚本解决并带断言：两边相对合并基点都只在文件末尾追加（断言通过），结果等于 `main` 的文件加上本分支的追加部分。
+- **验证（已验证，均在合并后的代码上）**：
+  - `python scripts/run_tests_parallel.py`：111 个模块、1639 条、10 跳过、0 失败。
+  - `npm --prefix web test`：124 个文件、1676 条全部通过（比合并前多 1 个文件、7 条，来自 `main`）。
+  - `tsc --noEmit` 无输出；生产构建成功。
+- **未验证**：合并后没有重做真机走查。`main` 新增的 `54c3ac8` 改了 `BottomDock.tsx`、`App.tsx`、`runStore.ts`、`MarkdownView.tsx`，与失败面板同屏，只由单元测试覆盖。
+- **提交**：合并提交见上；本条见其后的提交。未推送本次合并。
