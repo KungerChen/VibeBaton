@@ -2262,3 +2262,22 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 实机：重启 7860（`--no-open`，加载新代码）后，在内置浏览器打开该运行，失败横幅与决策面板自动出现、详情只剩门禁超时；点击“重试失败任务”后运行转 RUNNING，事件依次为 `failure_retried`、`run_resumed`、`daemon_spawned`（PID 37448），M3-T5 第 4 次尝试已调用 `codex_sub:gpt-6.2-sol@max`，守护进程加载 1800 秒门禁上限。
   - 未验证：M3-T5 及后续 M4、M5 是否通过，取决于正在进行的续跑。
 - **提交**：`3ebb202`（重试接口与失败决策）、`a06619a`（最新运行也弹决策、详情只列失败任务）；主工作树中他处未提交改动（暂存恢复等）保持原样，只把本次改动写入暂存区提交。未推送。
+
+<a id="20261204-163500-plain-criteria-explanations"></a>
+### [20261204-163500-plain-criteria-explanations] 自举运行跑完到待终审；验收条件“通俗说明”改由模型生成
+
+- **目的**：用户要求盯着续跑的 M3 跑完，并修复签收页“验收条件与证据”里“通俗说明”和原文几乎一样的问题。
+- **运行结果**：`run-20261203-174817-b2b3ff` 在 M3-T5 第 5 次尝试通过（门禁上限 1800 秒生效），之后 M4、M5 依次通过，14:22 进入 `READY_FOR_FINAL_GATE`，等待 L0 终审合入 `main`（未代为批准）。
+- **根因**：通俗说明是前端规则改写，只把反引号里的命令、接口、文件名替换成“自动化测试 / 后台接口 / 相关文件”，标识符加「」，其余逐字照搬；本次运行的验收条件都是长句，改写后几乎就是原文。
+- **修改**：
+  - `src/vibebaton/translation.py`：`translate_texts` 新增 `mode="plain"`，用架构师模型为不写代码的读者解释每条验收条件（检查什么、达标后能看到什么），按运行、语言缓存在 `.baton/runs/<run>/plain.json`；返回空串或与原文相同视为“无需解释”，同样缓存，避免重复调用。
+  - `src/vibebaton/web_server.py`：`POST /api/runs/{id}/translations` 接受可选 `mode`，非法值 400。
+  - `web/src/api/client.ts`、`GuidedWorkbench.tsx`：加载器透传 `mode`。
+  - `GuidedSignOffPanel.tsx`：证据加载后以 `mode: 'plain'` 请求一次全部验收条件，结果交给证据矩阵；请求中不显示规则改写，避免闪烁。
+  - `EvidenceMatrix.tsx`：优先显示模型解释；空串不显示；模型不可用或失败时才退回规则改写，并且规则改写若只是加引号或空格变化（与原文同义）不再显示。
+- **决策**：复用已有的“模型翻译签收文本”链路与缓存方式，不新增路由；每次运行每种语言只调一次模型。没有选择单纯隐藏近似重复的规则改写，因为那样大多数条目会没有通俗说明。
+- **验证**：
+  - Python：`test_translation`（新增 plain 模式缓存与空答案、非法 mode、端点独立缓存）、`test_web_server`、`test_stdlib_only` 共 93 项通过；仅暂存区内容的干净副本上 `test_translation` 11 项通过。
+  - Vitest 全量 107 个文件 1411 项通过（新增矩阵优先模型解释 / 加载中不显示 / 引号改写不算解释、签收面板以 plain 模式请求一次）；`vite build --configLoader runner` 通过；`tsc` 仅余 `GuidedSignOffPanel.tsx` 既有重复实现错误（他处未提交改动）。
+  - 实机：重启 7860 后在内置浏览器打开该运行签收页，英文、中文各调用一次模型，20 条验收条件全部显示改写后的白话解释（例：第 1 条“检查网页端与后台对中英文方案草稿的评分……是否一致”），缓存写入 `plain.json`。
+- **提交**：`8d0c8b3`（后端 plain 模式、客户端与加载器透传）。`EvidenceMatrix.tsx`、`GuidedSignOffPanel.tsx` 及其测试中的改动建立在工作区尚未提交的通俗说明功能之上，随该批改动留在工作区未提交。未推送。
