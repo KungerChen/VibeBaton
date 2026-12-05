@@ -2538,3 +2538,26 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 去掉 `PYTHONIOENCODING` 后 `python scripts/run_tests_parallel.py`：111 个模块、1638 项、skipped 10、0 个失败模块，172.5 秒（含同期 M4 新增模块）。
   - 未验证：真实模型；前端与新响应字段的联调（前端未改）。
 - **提交**：`accf329`、`2e55e0e`、`2edb816`，仅在分支 `feat/p11-failure-diagnosis`，未合并，未推送。
+
+<a id="20261204-223458-p11-m4-settings-and-projection"></a>
+### [20261204-223458-p11-m4-settings-and-projection] Phase 11 M4（非走查部分）：设置中心诊断开关与晨报、事件、导出投影
+
+- **目的**：用户可以在设置中心管理项目级的“失败后自动诊断（只读）”和“诊断后直接执行建议的处置”两个开关；失败诊断与处置的事件进入晨报、实时事件和脱敏导出。
+- **修改**：
+  - 新增 `web/src/components/settings/DiagnosisDefaults.tsx`、`.css`、`.test.ts`，挂在 `SettingsCentre` 的项目默认区；`client.ts` 新增读写 `/api/config/diagnosis` 的方法；`projectCache` 新增 `diagnosisConfig`；`ui/Modal` 新增可选参数 `nested`。
+  - `report.derive_briefing` 新增 `diagnoses`、`failure_actions`、`failure_actions_auto`、`diagnosis_activity` 四项计数，白名单与门禁超时扩展进入重点摘要；`BriefingRunBlock` 在计数大于 0 时显示。
+  - `case_export` 新增 `diagnoses` 段（报告和对话经 `sanitize_text` 脱敏）和轨迹映射。
+  - `liveEvents.ts` 为 9 类事件补中英文标签和摘要；`messages.ts` 新增对称的 `settings.diagnosis` 与晨报计数标签。
+  - 新增 `tests/test_failure_projection.py`、`web/src/i18n/liveEventsFailure.test.ts`。
+- **决策**：
+  - 打开“直接执行”前必须经过警告确认框，点“仍要开启”之前不发 PUT；取消、Esc、点遮罩都保持关闭。
+  - 确认框要叠在设置中心之上而不关闭它，所以给 `Modal` 加 `nested`，没有另写一套对话框；其它调用方默认行为不变。
+  - 与草稿的偏离：晨报计数拆成 4 项而不是 2 项，为的是保住“各计数之和等于事件数”的既有约定；自动重试单独计数，用中性徽章。
+  - 自动执行一律署名“引擎按项目设置执行”，不用批准类措辞。
+  - 导出只在有诊断时才加新键，黄金夹具不变；关闭审校摘要时不导出模型写的文字（报告、对话、根因）。
+  - 改了两个既有测试 `tests/test_briefing_api.py`、`tests/test_limit_circuit_breaker.py`：它们把计数键集合写死，只补了 4 个新键，`other` 相关断言未动。
+  - 由 Claude Opus 5.5（high）子代理实现，与 M2 在同一工作树并行。
+- **验证**：
+  - 子代理报告：前端全量 123 个文件、1648 条用例通过，类型检查与生产构建通过；新增 Python 测试 7 条通过。当时 Python 全量有 2 个模块因 M2 未提交的改动失败，M2 提交后其全量为 111 个模块、1638 条、0 失败。主会话尚未独立复跑，留到最后核查。
+  - 未验证：真机键盘与 375px 走查（验收第 18 条）。
+- **提交**：`8d6e713`、`f8403ee`、`6b4774f`、`5e9a120`。未合并，未推送。
