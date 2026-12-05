@@ -138,6 +138,8 @@ export function FailureDiagnosisSummary({
   useEffect(() => {
     if (!confirmOpen) return;
     (confirmOpen.action === 'retry_with_note' ? noteRef.current : confirmRef.current)?.focus({ preventScroll: true });
+    // The step is taller than the buttons it replaces; bring its confirm button into the drawer's view.
+    confirmRef.current?.scrollIntoView({ block: 'nearest' });
   }, [confirmOpen?.key]);
 
   useLayoutEffect(() => {
