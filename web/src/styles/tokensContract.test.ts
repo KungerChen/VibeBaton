@@ -704,6 +704,7 @@ const PHASE_9_CSS = {
   confirm: 'components/guided/CrossReviewConfirmModal.css',
   trace: 'components/guided/PanelTraceSection.css',
   launch: 'components/guided/GuidedLaunchBar.css',
+  diagnosis: 'components/guided/FailureDiagnosis.css',
 } as const;
 const SPACING_PROPERTY = /^(?:(?:row-|column-)?gap|(?:scroll-)?(?:margin|padding)(?:-[a-z-]+)?|inset(?:-[a-z-]+)?|top|right|bottom|left|(?:min-|max-)?height)$/;
 const SMALL_CONTROLS = new Set([

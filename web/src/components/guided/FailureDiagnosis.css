@@ -1,0 +1,262 @@
+/* The failed-run panel's diagnosis summary: a divided section of the drawer, never a card of its own. */
+.failure-diagnosis {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.failure-diagnosis[aria-labelledby] {
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
+}
+
+.failure-diagnosis__title {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+}
+
+.failure-diagnosis__facts dd {
+  font-variant-numeric: tabular-nums;
+}
+
+.failure-diagnosis__facts code,
+.failure-diagnosis__paths code,
+.failure-diagnosis-dialog__list code,
+.failure-diagnosis-dialog__table code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  overflow-wrap: anywhere;
+}
+
+.failure-diagnosis__status,
+.failure-diagnosis__caveat {
+  margin: 0;
+  color: var(--muted-foreground);
+}
+
+.failure-diagnosis__caveat {
+  font-size: var(--fs-meta);
+}
+
+.failure-diagnosis__analysis {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+/* Diagnosis categories are the model's reading, so they use neutral tokens, never a status colour. */
+.failure-diagnosis__tag {
+  justify-self: start;
+  padding: 0 0.5rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--text-strong);
+  font-size: var(--fs-badge);
+  font-weight: var(--fw-medium);
+}
+
+.failure-diagnosis__cause,
+.failure-diagnosis__note {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.failure-diagnosis__note {
+  white-space: pre-wrap;
+}
+
+.failure-diagnosis__paths {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding-inline-start: 1rem;
+}
+
+.failure-diagnosis__confirm {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+  padding-inline-start: 0.75rem;
+  border-inline-start: 2px solid var(--border-strong);
+}
+
+.failure-diagnosis__confirm-title {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+}
+
+.failure-diagnosis__error {
+  margin: 0;
+  color: var(--status-failed);
+}
+
+.failure-diagnosis .context-drawer__button:focus-visible,
+.failure-diagnosis__confirm:focus-visible,
+.failure-diagnosis .run-decision__note:focus-visible,
+.failure-diagnosis-dialog__input:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* The wide diagnosis dialog: facts, model analysis and the read-only chat, one after another. */
+.failure-diagnosis-dialog {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.failure-diagnosis-dialog__section {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.failure-diagnosis-dialog__heading {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
+}
+
+.failure-diagnosis-dialog__table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.failure-diagnosis-dialog__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-meta);
+}
+
+.failure-diagnosis-dialog__table th,
+.failure-diagnosis-dialog__table td {
+  padding: 0.25rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.failure-diagnosis-dialog__table th[scope='row'] {
+  width: 35%;
+  color: var(--muted-foreground);
+  font-weight: var(--fw-medium);
+}
+
+.failure-diagnosis-dialog__task-row th {
+  padding-top: 0.75rem;
+  color: var(--text-strong);
+  font-weight: var(--fw-strong);
+}
+
+.failure-diagnosis-dialog__table td[data-numeric='true'] {
+  font-variant-numeric: tabular-nums;
+}
+
+.failure-diagnosis-dialog__list {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding-inline-start: 1rem;
+}
+
+.failure-diagnosis-dialog__pre {
+  max-height: 12rem;
+  margin: 0;
+  padding: 0.5rem;
+  overflow: auto;
+  border-radius: 0.5rem;
+  background: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.failure-diagnosis-dialog__model-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.failure-diagnosis-dialog__model-row .l0-model-switcher {
+  flex: 1 1 100%;
+  max-width: 100%;
+}
+
+.failure-diagnosis-dialog__model-row .l0-model-switcher__current {
+  max-width: 100%;
+}
+
+.failure-diagnosis-dialog__report {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.failure-diagnosis-dialog__report pre,
+.failure-diagnosis-dialog__report .markdown-view__table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.failure-diagnosis-dialog__notice {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+.failure-diagnosis-dialog__transcript {
+  max-height: 24rem;
+}
+
+.failure-diagnosis-dialog__composer {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.failure-diagnosis-dialog__label {
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+.failure-diagnosis-dialog__input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--background);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+
+.failure-diagnosis-dialog__composer-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* On a phone-width screen the dialog takes the full viewport width. */
+@media (max-width: 480px) {
+  .modal:has(.failure-diagnosis-dialog) {
+    padding: 0;
+  }
+
+  .modal__panel:has(> .failure-diagnosis-dialog) {
+    width: 100%;
+    border-radius: 0;
+  }
+}

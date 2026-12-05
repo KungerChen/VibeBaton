@@ -1,0 +1,295 @@
+import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, assert, describe, expect, test, vi } from 'vitest';
+import type {
+  DiagnosisFacts, DiagnosisRecommendedAction, RetryRunRequest, RunDiagnosisEntry, RunDiagnosisResponse,
+} from '../../api/diagnosis';
+import { MESSAGES, type Locale } from '../../i18n/messages';
+import { FailedRunDecisionPanel } from './ContextDrawer';
+import { FailureDiagnosisDialog } from './FailureDiagnosisDialog';
+import { FailureDiagnosisSummary, type FailureDiagnosisBinding, type FailureDiagnosisSummaryProps } from './FailureDiagnosisSummary';
+
+// Vitest stubs `.css?raw` as an empty string, so the sheet is read from disk.
+const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+const diagnosisCss = readFileSync(new URL('./FailureDiagnosis.css', import.meta.url), 'utf8');
+
+type Tree = ReactElement<Record<string, unknown>>;
+
+function elements(node: ReactNode): Tree[] {
+  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
+    ? [child, ...elements(child.props.children as ReactNode)] : []);
+}
+
+function facts(exitCodes: number[] = [1, 1, 1], hasSession = false): DiagnosisFacts {
+  return {
+    run: { status: 'FAILED', mode: 'overnight', summary: 'Milestone M1 failed.', created_at: 1, finished_at: 2, has_session: hasSession },
+    milestones: [{ id: 'M1', status: 'FAILED' }],
+    tasks: [{ id: 'M1-T02', status: 'FAILED' }],
+    failed_tasks: [{
+      task_id: 'M1-T02', allowed_paths: ['src/vibebaton/web_server.py'], verify_cmd: 'python -m unittest tests.test_web_server',
+      attempts: 3,
+      executions: [1043.5, 729.6, 476.6].map((duration_sec) => ({ model: 'codex_sub:gpt-6.2-sol@max', duration_sec, cost_usd: null })),
+      gate_receipts: exitCodes.map((exit_code) => ({ exit_code, duration_sec: 30, output_tail: 'FAILED (failures=2)' })),
+      last_error: 'Gate failed.', out_of_scope_tests: ['tests/test_web_server.py'],
+    }],
+    failure_epoch: 0,
+  };
+}
+
+const SCOPE: DiagnosisRecommendedAction = {
+  kind: 'retry_with_scope', task_id: 'M1-T02', add_paths: ['tests/test_web_server.py'], note: 'Update the pinned key set.',
+};
+const TIMEOUT: DiagnosisRecommendedAction = { kind: 'retry_with_gate_timeout', task_id: 'M1-T02', gate_timeout_sec: 3600, note: null };
+
+function entry(extra: Partial<RunDiagnosisEntry> = {}): RunDiagnosisEntry {
+  return {
+    diagnosis_id: 'd1', trigger: 'auto', status: 'completed', category: 'deterministic', recommended_action: SCOPE,
+    heterogeneous: true, superseded: false, target: 'agy_sub:gemini-4-carbon@medium', created_at: 3,
+    root_cause: 'tests/test_web_server.py pins the response keys.', ...extra,
+  };
+}
+
+function response(current: RunDiagnosisEntry | null, extra: Partial<RunDiagnosisResponse> = {}): RunDiagnosisResponse {
+  return {
+    facts: facts(), signals: { timed_out: false, exec_error: false, out_of_scope_tests: ['tests/test_web_server.py'], repeated_gate_failure: true },
+    diagnoses: current ? [current] : [], current_id: current?.diagnosis_id ?? null,
+    report_markdown: '## Cause\n\nThe key set is pinned.', chat: [], ...extra,
+  };
+}
+
+function fakeClient(data: RunDiagnosisResponse | Error) {
+  return {
+    getRunDiagnosis: vi.fn(async () => { if (data instanceof Error) throw data; return data; }),
+    startRunDiagnosis: vi.fn(async () => ({ diagnosis_id: 'd2', status: 'running' as const })),
+    sendDiagnosisChat: vi.fn(async () => ({ reply: 'It pins six keys.', turn: 1, responding_model: 'agy_sub:g@medium', facts_at: 9 })),
+    retryRun: vi.fn(async (runId: string, _body?: RetryRunRequest) => ({ run_id: runId, status: 'RUNNING', retried_tasks: ['M1-T02'] })),
+    getL0Models: vi.fn(async () => ({ models: [], auto_selected: null })),
+  };
+}
+
+let root: Root | undefined;
+afterEach(() => {
+  act(() => root?.unmount());
+  root = undefined;
+  vi.unstubAllGlobals();
+});
+
+function stubWindow(localStorage: Pick<Storage, 'getItem'> = { getItem: () => null }) {
+  vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {}, localStorage, addEventListener() {}, removeEventListener() {} });
+}
+
+async function mountSummary(props: Partial<FailureDiagnosisSummaryProps> & { data?: RunDiagnosisResponse | Error; locale?: Locale }) {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  if (typeof window === 'undefined') stubWindow();
+  const client = fakeClient(props.data ?? response(entry()));
+  const binding: FailureDiagnosisBinding = { client, refreshKey: 1, onRetried: vi.fn() };
+  const handlers = { onRetry: vi.fn(), onStopAndReplan: vi.fn(), onLater: vi.fn() };
+  const full: FailureDiagnosisSummaryProps = {
+    runId: 'run-abc123', shortId: 'abc123', locale: props.locale ?? 'en', blocked: false, primary: true, binding, ...handlers, ...props,
+  };
+  let view: ReactNode = null;
+  function Probe() { view = FailureDiagnosisSummary(full); return null; }
+  const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
+  root = createRoot(container as unknown as HTMLElement);
+  await act(async () => { root!.render(createElement(Probe)); });
+  const tree = () => elements(view);
+  const button = (action: string) => {
+    const found = tree().find((node) => node.type === 'button' && node.props['data-action'] === action);
+    assert(found, `No ${action} button`);
+    return found;
+  };
+  return {
+    client, binding, handlers, tree, button,
+    actions: () => tree().filter((node) => node.props['data-action']).map((node) => node.props['data-action']),
+    primaries: () => tree().filter((node) => node.props['data-primary'] === 'true'),
+    text: () => tree().flatMap((node) => Children.toArray(node.props.children as ReactNode)
+      .filter((child) => typeof child === 'string')).join('\n'),
+    click: async (node: Tree) => { await act(async () => { (node.props.onClick as () => void)(); }); },
+  };
+}
+
+describe('drawer summary', () => {
+  test('a deterministic diagnosis with a valid scope suggestion leads with the scope retry and lists the path', async () => {
+    const copy = MESSAGES.en.guided.m3.diagnosis;
+    const view = await mountSummary({});
+    expect(view.actions()).toEqual(['retry_with_scope', 'retry', 'replan', 'view_diagnosis', 'later']);
+    expect(view.primaries().map((node) => node.props['data-action'])).toEqual(['retry_with_scope']);
+    expect(view.button('retry_with_scope').props.children).toBe(copy.retryWithScope(1));
+    const text = view.text();
+    // Facts from the fact pack, the model's reading marked as such.
+    for (const fragment of ['M1-T02', copy.categories.deterministic, 'tests/test_web_server.py pins the response keys.']) {
+      expect(text).toContain(fragment);
+    }
+    expect(text).toContain(`${copy.caveat} · ${copy.analysisBy('agy_sub:gemini-4-carbon@medium')}`);
+    expect(view.tree().find((node) => node.props['data-field'] === 'attempts')?.props.children).toBe(3);
+    expect(view.tree().find((node) => node.props['data-field'] === 'exit-code')?.props.children).toBe(1);
+    expect(view.tree().find((node) => node.props['data-field'] === 'elapsed')?.props.children).toBe('37m 30s');
+    expect(view.tree().find((node) => node.props['data-field'] === 'scope-paths')).toBeTruthy();
+    expect(view.client.getRunDiagnosis).toHaveBeenCalledWith('run-abc123');
+  });
+
+  test('confirming the scope retry lists its effects, then sends the diagnosis and a fresh key once confirmed', async () => {
+    const view = await mountSummary({});
+    await view.click(view.button('retry_with_scope'));
+    expect(view.client.retryRun).not.toHaveBeenCalled();
+    const confirm = view.tree().find((node) => node.props['data-confirm-open'] === 'retry_with_scope');
+    assert(confirm);
+    expect(view.primaries()).toHaveLength(1);
+    expect(view.tree().find((node) => node.props['data-field'] === 'confirm-paths')).toBeTruthy();
+    expect(view.tree().find((node) => node.props['data-field'] === 'confirm-note')?.props.children).toBe('Update the pinned key set.');
+    const submit = view.primaries()[0];
+    expect(submit.props.children).toBe(MESSAGES.en.guided.m3.diagnosis.confirm.submit);
+    await view.click(submit);
+    expect(view.client.retryRun).toHaveBeenCalledOnce();
+    const [runId, body] = view.client.retryRun.mock.calls[0];
+    expect(runId).toBe('run-abc123');
+    expect(body).toMatchObject({
+      diagnosis_id: 'd1', scope_extension: { task_id: 'M1-T02', add_paths: ['tests/test_web_server.py'] },
+      note: 'Update the pinned key set.', note_source: 'diagnosis',
+    });
+    expect(body?.idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+    expect(view.binding.onRetried).toHaveBeenCalledOnce();
+    expect(view.tree().some((node) => node.props['data-confirm-open'])).toBe(false);
+  });
+
+  test('a failed confirmation keeps its key for the next attempt and shows the stale message', async () => {
+    const view = await mountSummary({});
+    const stale = Object.assign(new Error('stale'), { status: 409, code: 'DIAGNOSIS_STALE' });
+    view.client.retryRun.mockRejectedValueOnce(stale);
+    await view.click(view.button('retry_with_scope'));
+    await view.click(view.primaries()[0]);
+    expect(view.text()).toContain(MESSAGES.en.guided.m3.diagnosis.errors.DIAGNOSIS_STALE);
+    await view.click(view.primaries()[0]);
+    const [first, second] = view.client.retryRun.mock.calls.map(([, body]) => body?.idempotency_key);
+    expect(second).toBe(first);
+    // Cancelling returns to the action buttons without calling the server again.
+    await view.click(view.button('retry_with_scope'));
+    const cancel = view.tree().find((node) => node.type === 'button' && node.props.children === MESSAGES.en.guided.m3.diagnosis.confirm.cancel);
+    assert(cancel);
+    await view.click(cancel);
+    expect(view.client.retryRun).toHaveBeenCalledTimes(2);
+    expect(view.actions()[0]).toBe('retry_with_scope');
+  });
+
+  test('a transient timeout confirms the new timeout; retry with a note lets the user edit the note', async () => {
+    const copy = MESSAGES.zh.guided.m3.diagnosis;
+    const timedOut = response(entry({ category: 'transient', recommended_action: TIMEOUT }), { facts: facts([1, 124]) });
+    const view = await mountSummary({ data: timedOut, locale: 'zh' });
+    expect(view.actions()).toEqual(['retry_with_gate_timeout', 'retry', 'retry_with_note', 'view_diagnosis', 'later']);
+    expect(view.button('retry_with_gate_timeout').props.children).toBe(copy.retryWithTimeout(3600));
+    await view.click(view.button('retry_with_gate_timeout'));
+    expect(view.tree().find((node) => node.props['data-field'] === 'confirm-timeout')?.props.children).toBe(copy.confirm.timeoutValue(3600));
+    await view.click(view.primaries()[0]);
+    expect(view.client.retryRun.mock.calls[0][1]).toMatchObject({ diagnosis_id: 'd1', gate_timeout_sec: 3600 });
+
+    await view.click(view.button('retry_with_note'));
+    const note = view.tree().find((node) => node.type === 'textarea');
+    assert(note);
+    expect(view.primaries()[0].props.disabled).toBe(true);
+    await act(async () => { (note.props.onChange as (event: unknown) => void)({ currentTarget: { value: 'Use the package mirror.' } }); });
+    expect(view.text()).toContain(copy.confirm.noteFromYou);
+    await view.click(view.primaries()[0]);
+    expect(view.client.retryRun.mock.calls[1][1]).toMatchObject({ note: 'Use the package mirror.', note_source: 'human', diagnosis_id: 'd1' });
+  });
+
+  test('a run without a guided session offers no replan, and a deterministic failure without a fix leads with the diagnosis', async () => {
+    const view = await mountSummary({ onStopAndReplan: undefined });
+    expect(view.actions()).toEqual(['retry_with_scope', 'retry', 'view_diagnosis', 'later']);
+    act(() => root!.unmount());
+    const unfixable = await mountSummary({ onStopAndReplan: undefined, data: response(entry({ recommended_action: null })) });
+    expect(unfixable.actions()).toEqual(['view_diagnosis', 'retry', 'later']);
+    expect(unfixable.primaries().map((node) => node.props['data-action'])).toEqual(['view_diagnosis']);
+  });
+
+  test('each diagnosis state shows a static status and at most one primary button', async () => {
+    const copy = MESSAGES.en.guided.m3.diagnosis;
+    const states: [string, RunDiagnosisResponse | Error, string | null][] = [
+      ['load error', new Error('offline'), copy.loadFailed],
+      ['none', response(null), copy.none],
+      ['running', response(entry({ status: 'running', category: null, recommended_action: null })), copy.running],
+      ['failed', response(entry({ status: 'failed', category: null, recommended_action: null, reason: 'read_only_violation' })),
+        `${copy.failedStatus} ${copy.reasons.read_only_violation}`],
+      ['skipped', response(entry({ status: 'skipped', category: null, recommended_action: null, reason: 'limit_reached' })),
+        `${copy.skipped} ${copy.reasons.limit_reached}`],
+      ['superseded', response(entry({ superseded: true })), copy.superseded],
+      ['undetermined', response(entry({ category: 'undetermined', recommended_action: null })), null],
+      ['transient', response(entry({ category: 'transient', recommended_action: { kind: 'retry' } })), null],
+      ['deterministic', response(entry()), null],
+    ];
+    for (const [name, data, status] of states) {
+      for (const primary of [true, false]) {
+        const view = await mountSummary({ data, primary });
+        expect(view.primaries().length, `${name} primary=${primary}`).toBe(primary ? 1 : 0);
+        if (status) expect(view.text(), name).toContain(status);
+        // A failed, skipped or running diagnosis shows no category and no proposed fix.
+        if (['load error', 'none', 'running', 'failed', 'skipped', 'superseded', 'undetermined'].includes(name)) {
+          expect(view.actions()[0], name).toBe('retry');
+          expect(view.tree().some((node) => node.props['data-field'] === 'scope-paths'), name).toBe(false);
+        }
+        if (name === 'running') expect(view.button('diagnose').props.disabled, name).toBe(true);
+        act(() => root!.unmount());
+        root = undefined;
+      }
+    }
+  });
+
+  test('asking for a diagnosis sends the locale and the expression style, then reads the diagnosis again', async () => {
+    const style = { tone: 'strict', clarity: 'technical', structure: 'detailed' };
+    stubWindow({ getItem: () => JSON.stringify(style) });
+    const view = await mountSummary({ data: response(null), locale: 'zh' });
+    expect(view.button('diagnose').props.children).toBe(MESSAGES.zh.guided.m3.diagnosis.diagnose);
+    await view.click(view.button('diagnose'));
+    expect(view.client.startRunDiagnosis).toHaveBeenCalledWith('run-abc123', { locale: 'zh', expression_style: style });
+    expect(view.client.getRunDiagnosis).toHaveBeenCalledTimes(2);
+  });
+
+  test('the dialog opens from the summary and chats with the current diagnosis', async () => {
+    const view = await mountSummary({});
+    await view.click(view.button('view_diagnosis'));
+    const dialog = view.tree().find((node) => node.type === FailureDiagnosisDialog);
+    assert(dialog);
+    expect(dialog.props).toMatchObject({ title: MESSAGES.en.guided.m3.diagnosis.dialog.title('abc123'), diagnosing: false });
+    let sent = false;
+    await act(async () => { sent = await (dialog.props.onSend as (message: string) => Promise<boolean>)('Why this file?'); });
+    expect(sent).toBe(true);
+    expect(view.client.sendDiagnosisChat).toHaveBeenCalledWith('run-abc123', expect.objectContaining({
+      diagnosis_id: 'd1', message: 'Why this file?', locale: 'en', expression_style: expect.any(Object),
+    }));
+    const reopened = view.tree().find((node) => node.type === FailureDiagnosisDialog);
+    expect((reopened?.props.data as RunDiagnosisResponse).chat).toEqual([
+      { role: 'user', content: 'Why this file?' },
+      { role: 'assistant', content: 'It pins six keys.', model: 'agy_sub:g@medium' },
+    ]);
+    await act(async () => { (reopened?.props.onRediagnose as (model: string | null) => void)('two:second@high'); });
+    expect(view.client.startRunDiagnosis).toHaveBeenCalledWith('run-abc123', expect.objectContaining({ model: 'two:second@high' }));
+    await act(async () => { (reopened?.props.onClose as () => void)(); });
+    expect(view.tree().some((node) => node.type === FailureDiagnosisDialog)).toBe(false);
+  });
+});
+
+describe('failed-run panel', () => {
+  test('without a diagnosis binding the panel keeps retry, replan and later with retry primary', () => {
+    const html = renderToStaticMarkup(createElement(FailedRunDecisionPanel, {
+      runId: 'run-abc123', detail: 'Milestone M1 failed.', locale: 'en', busy: false,
+      onRetry: () => {}, onStopAndReplan: () => {}, onLater: () => {},
+    }));
+    const copy = MESSAGES.en.guided.m3.failed;
+    expect((html.match(/data-primary="true"/g) ?? [])).toHaveLength(1);
+    expect(html).toMatch(new RegExp(`data-action="retry" data-primary="true"[^>]*>${copy.retry}<`));
+    expect(html).toContain(copy.replan.replace('&', '&amp;'));
+    expect(html).toContain(copy.later);
+    expect(html).not.toContain(MESSAGES.en.guided.m3.diagnosis.diagnose);
+  });
+});
+
+describe('diagnosis styles', () => {
+  test('categories use neutral tokens and counts use tabular numerals', () => {
+    expect(diagnosisCss).not.toMatch(/--status-passed\b|--[\w-]*\b(?:green|emerald|lime|success)\b/i);
+    const tag = /\.failure-diagnosis__tag \{([^}]*)\}/.exec(diagnosisCss)?.[1] ?? '';
+    expect(tag).not.toContain('--status-');
+    expect(/\.failure-diagnosis__facts dd \{[^}]*tabular-nums/.test(diagnosisCss)).toBe(true);
+    expect(/td\[data-numeric='true'\] \{[^}]*tabular-nums/.test(diagnosisCss)).toBe(true);
+    expect(diagnosisCss).not.toMatch(/animation|@keyframes|gradient/);
+  });
+});

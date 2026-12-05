@@ -22,6 +22,8 @@ export interface L0ModelSwitcherProps {
   loading: boolean;
   error?: string | null;
   catalog?: Pick<ModelCatalogResponse, 'models' | 'efforts'>;
+  /** Names the choice where it is not the architect model. */
+  label?: string;
   onChange(spec: string | null): void;
   onRetry(): void;
 }
@@ -44,6 +46,7 @@ export function L0ModelSwitcher({
   loading,
   error,
   catalog,
+  label,
   onChange,
   onRetry,
 }: L0ModelSwitcherProps) {
@@ -104,7 +107,7 @@ export function L0ModelSwitcher({
   return (
     <section className="l0-model-switcher" aria-labelledby={labelId}>
       <label id={labelId} className="l0-model-switcher__label" htmlFor={selectId}>
-        {copy.label}
+        {label ?? copy.label}
       </label>
       <Select
         id={selectId}
