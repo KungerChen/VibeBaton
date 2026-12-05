@@ -160,3 +160,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261204-222125-p10-m1-task-amendment | 2026-12-04 | Phase 10 M1 任务范围修订恢复人工决策，三条里程碑门禁通过 | [LOG.md](LOG.md#20261204-222125-p10-m1-task-amendment) | 已自测，待验收
 20261205-005934-p10-m2-deferral-gate | 2026-12-05 | Phase 10 M2 修复叶子任务复审门禁，补齐发车、角色配置和新项目默认策略回归 | [LOG.md](LOG.md#20261205-005934-p10-m2-deferral-gate) | 专项门禁通过，全量待宿主复验
 20261205-023315-p10-m2-milestone-gate-required | 2026-12-05 | Phase 10 M2 缺少里程碑门禁时等待范围修订，保留已有挂账并验证恢复销账 | [LOG.md](LOG.md#20261205-023315-p10-m2-milestone-gate-required) | 前两条门禁通过，全量受宿主进程权限阻塞，待验收
+20261205-044656-p10-m3-typed-conflict-gate | 2026-12-05 | Phase 10 M3 修正真实冲突和限额快照回归 | [LOG.md](LOG.md#20261205-044656-p10-m3-typed-conflict-gate) | 前两条门禁及限额 API 回归通过，全量待宿主复验

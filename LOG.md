@@ -2455,3 +2455,14 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - 最终 `python -m unittest discover -s tests` 运行 1,611 项（1,422.870 秒），1,597 项通过、11 项跳过、2 项失败、1 项错误，退出码为 1。异常用例与上轮 M1 基线 `6c7c9c7` 的独立复跑一致，包括 [CLI 超时](tests/test_cli_usage_billing.py)、[门禁取消](tests/test_gates.py) 和 [孙进程管道清理](tests/test_wave1_cli_sandbox.py)。本轮独立复跑重现了这三项异常，相关进程实现和测试文件与该基线一致。
 - 本轮用短时测试子进程核对 `taskkill /T /F`，当前 Windows 执行环境返回 `Access denied`，子进程仍在运行。回执位于 `%TEMP%/vibebaton-m2-r2-20261205-023315/`，其中 `gate-1.log`、`gate-2-final.log` 和 `gate-3-final.log` 对应最终三条门禁，`regression.log`、`process-lifecycle.log` 和 `taskkill-probe.log` 对应定向回归、异常复现与权限探针。
 - 已自测，待用户验收。专项验证使用隔离 Git 仓库、真实机械门禁和模拟模型。全量门禁需要在可终止测试子进程树的 Windows 环境复验。回退参考为工作树基线 `30455bd`。
+
+<a id="20261205-044656-p10-m3-typed-conflict-gate"></a>
+### [20261205-044656-p10-m3-typed-conflict-gate] Phase 10 M3 真实冲突与限额快照回归
+
+- 2026-12-05 04:46 PST，在 `baton/26e68a/ms-m3-r1` 复现第二条 M3 门禁失败。旧测试期望关闭自动解冲突后运行返回 `FAILED`。现行 RFC M3 要求真实冲突进入 `WAITING_HUMAN`，持久化 `merge_conflict` 决策，本轮按该契约补齐回归。
+- `tests/test_conflict_resolver_engine.py` 在 `final_gate_only` 下制造实际的并行任务冲突，核对等待任务、决策 ID、候选提交和等待事件一致，并验证已合入任务的成果保留、冲突候选未推进分支、合并工作树已清理。夹具关闭桌面通知，避免自动化测试启动真实通知进程。
+- 冲突引擎模块 4 项通过（36.203 秒）。第一条里程碑门禁 30 项通过（74.422 秒），第二条 101 项通过（67.843 秒）。两个门禁均退出码 0，回执中 `ResourceWarning` 为 0。
+- 全量门禁触发限额快照的四个旧断言失败，`tests.test_limits_api` 独立复现。`tests/test_limits_api.py` 精确验证含 `approval_policy` 与 `open_decisions` 的八字段响应，覆盖指定运行和最新运行两个查询入口。断言同时核对限额遥测，以及暂停期间出现决策后运行仍处于 `PAUSED`。限额 API 模块复跑 6 项通过（0.988 秒）。
+- 当前 Windows 环境的短时子进程探针得到 `taskkill /T /F` 退出码 1 和 `Access denied`，子进程仍运行。独立复跑 M2 已记录的三个进程生命周期用例，重现 CLI 超时和门禁取消后子进程仍写入 `finished`，以及孙进程占用临时目录导致 `WinError 32`。相关实现与测试文件同 M2 基线 `64497ba`。
+- 全量 `python -m unittest discover -s tests` 首跑 1,641 项（1,579.996 秒），11 项跳过，6 个失败断言、1 个错误，退出码为 1。四个失败断言来自修订前的限额快照子用例，修订后按模块和发现模式复跑均通过。其余两个失败和一个错误与上述进程生命周期复现一致。全量通过仍需在可终止测试子进程树的宿主复验。
+- 两组回归最终合跑 10 项通过（37.307 秒）。已自测，待用户验收。回执目录为 `%TEMP%/vibebaton-p10-m3-r1-20261205-044656/`。`gate-1.log`、`gate-2.log`、`gate-3.log` 对应三条门禁，`limits-api-before.log`、`limits-api-final.log`、`limits-api-discovery.log` 记录快照复现和复跑，`regressions-final.log` 记录最终合跑。`taskkill-probe.log`、`process-lifecycle.log` 记录进程权限证据。工作树基线 `478042a`，回退参考为本轮差异。

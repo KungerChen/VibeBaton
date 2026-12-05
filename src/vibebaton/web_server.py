@@ -28,7 +28,7 @@ from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import monotonic
-from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol, Sequence, TypedDict
+from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol, Sequence, TypedDict, cast
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import (
@@ -47,7 +47,16 @@ from .config import (
     build_model_catalog,
     find_config_path,
 )
-from .db import ActiveRunError, RunTerminalError, StateStore, run_directory
+from .db import (
+    ActiveRunError,
+    DecisionConflictError,
+    DecisionKind,
+    DecisionState,
+    RunDecision,
+    RunTerminalError,
+    StateStore,
+    run_directory,
+)
 from .engine import OrchestrationEngine, StopRunTimeoutError
 from .gates import run_gate_suite
 from .panel import customize_panel_plan, panel_settings_from_plan
@@ -206,6 +215,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/runs/([^/]+)/control"), "_post_run_control"),
     ("POST", re.compile(r"/api/runs/([^/]+)/retry"), "_post_run_retry"),
     ("POST", re.compile(r"/api/runs/([^/]+)/resolve"), "_post_run_resolve"),
+    ("POST", re.compile(r"/api/runs/([^/]+)/approval-policy"), "_post_run_approval_policy"),
     ("POST", re.compile(r"/api/runs/([^/]+)/finalize"), "_post_run_finalize"),
     ("POST", re.compile(r"/api/runs/([^/]+)/request-changes"), "_post_run_request_changes"),
     ("POST", re.compile(r"/api/runs/([^/]+)/criterion-bindings/confirm"), "_post_run_confirm_criterion_binding"),
@@ -925,7 +935,20 @@ class _ProviderProbeCache:
 _PROCESS_PROVIDER_PROBES = _ProviderProbeCache()
 
 
-class _RunSnapshot(TypedDict):
+class _OpenDecision(TypedDict):
+    decision_id: str
+    decision_kind: DecisionKind
+    milestone_id: str | None
+    task_id: str | None
+    candidate_sha: str | None
+
+
+class _RunApprovalState(TypedDict):
+    approval_policy: dict[str, object] | None
+    open_decisions: list[_OpenDecision]
+
+
+class _RunSnapshot(_RunApprovalState):
     run: dict[str, Any] | None
     milestones: list[dict[str, Any]]
     tasks: list[dict[str, Any]]
@@ -1514,10 +1537,38 @@ def _replace_config_file(path: Path, contents: bytes) -> None:
             temporary_path.unlink(missing_ok=True)
 
 
+def _open_decision_payloads(decisions: list[RunDecision]) -> list[_OpenDecision]:
+    return [
+        {
+            "decision_id": row["decision_id"], "decision_kind": row["decision_kind"],
+            "milestone_id": row["milestone_id"], "task_id": row["task_id"], "candidate_sha": row["candidate_sha"],
+        }
+        for row in decisions
+    ]
+
+
+def _run_approval_state(state: DecisionState | None) -> _RunApprovalState:
+    policy = state["approval_policy"] if state else None
+    return {
+        "approval_policy": {key: policy[key] for key in ("gates", "preset", "version")} if policy else None,
+        "open_decisions": _open_decision_payloads(state["open_decisions"]) if state else [],
+    }
+
+
+def _approval_request_guards(payload: dict[str, Any], *, required: bool = False) -> tuple[int | None, str | None]:
+    version, key = payload.get("expected_policy_version"), payload.get("idempotency_key")
+    if (required or version is not None) and (type(version) is not int or version < 0):
+        raise _BadRequest("expected_policy_version must be a non-negative integer")
+    if (required or key is not None) and (not isinstance(key, str) or not key.strip()):
+        raise _BadRequest("idempotency_key must be a non-empty string")
+    return version, key
+
+
 def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
     run = store.get_run(run_id) if run_id is not None else None
     if run is None:
-        return {"run": None, "milestones": [], "tasks": [], "events": [], "quotas": [], "telemetry": None}
+        return {"run": None, "milestones": [], "tasks": [], "events": [], "quotas": [], "telemetry": None,
+                "approval_policy": None, "open_decisions": []}
     return {
         "run": run,
         "milestones": store.get_milestones(run["id"]),
@@ -1526,6 +1577,7 @@ def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
         "events": store.get_events(run["id"], limit=-1),
         "quotas": store.get_all_quotas(),
         "telemetry": compute_run_telemetry(store, run["id"]),
+        **_run_approval_state(store.get_decision_state(run["id"])),
     }
 
 
@@ -1866,8 +1918,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 match = pattern.fullmatch(path)
                 if match is None:
                     continue
-                if handler_name in ("_post_run_control", "_post_run_retry", "_post_run_resolve", "_post_run_finalize",
-                                    "_post_run_request_changes", "_post_run_rollback",
+                if handler_name in ("_post_run_control", "_post_run_retry", "_post_run_resolve", "_post_run_approval_policy",
+                                    "_post_run_finalize", "_post_run_request_changes", "_post_run_rollback",
                                     "_post_run_stop_and_replan", "_post_run_confirm_criterion_binding",
                                     "_post_workspace_stash_restore"):
                     # Keep the selected workspace stable throughout the run mutation.
@@ -1891,6 +1943,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._send_json(500, {"error": str(exc), "code": exc.code, **exc.details})
         except _LineageError as exc:
             self._send_json(409, {"error": str(exc), "code": exc.code, **exc.details})
+        except DecisionConflictError as exc:
+            state = exc.latest_state
+            self._send_json(409, {
+                "error": str(exc), "code": "RUN_STATE_CONFLICT", "run_status": state["run_status"],
+                "policy_version": state["policy_version"], **_run_approval_state(state),
+            })
         except RunTerminalError as exc:
             code = "RUN_SUPERSEDED" if exc.status == RunStatus.SUPERSEDED.value else "RUN_STALE"
             self._send_json(409, {"error": str(exc), "code": code})
@@ -3117,6 +3175,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     "total_tasks": len(tasks),
                     "passed_milestones": sum(1 for m in milestones if m["status"] == "PASSED"),
                     "total_milestones": len(milestones),
+                    **_run_approval_state(store.get_decision_state(rid)),
                 }
             )
         self._send_json(200, {"runs": items})
@@ -3832,16 +3891,15 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return
         if run["status"] == RunStatus.SUPERSEDED.value:
             raise RunTerminalError(run_id, run["status"])
-        if store.is_stop_requested(run_id):
-            raise ActiveRunError(f"Run {run_id} is stopping for replan")
         if run["start_sha"]:
             self._validate_run_branch(run)
         payload = self._read_json_body()
-        # GuidedDecisionModal sends {task_id, choice, note}; the canvas sends {decision, note}.
+        # Guided sends {task_id, choice, note}; the canvas sends {decision, note}.
         guided = "choice" in payload or "task_id" in payload
-        decision = payload.get("choice" if guided else "decision")
+        decision_field = "choice" if "choice" in payload else "decision"
+        decision = payload.get(decision_field)
         if decision not in ("approve", "reject"):
-            raise _BadRequest(f"{'choice' if guided else 'decision'} must be approve or reject")
+            raise _BadRequest(f"{decision_field} must be approve or reject")
         note = payload.get("note", "")
         if not isinstance(note, str):
             raise _BadRequest("note must be a string")
@@ -3852,27 +3910,75 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if store.get_task(run_id, task_id) is None:
                 self._send_json(404, {"error": f"Unknown task {task_id!r} in run {run_id!r}"})
                 return
-        if decision == "approve" and run["status"] == RunStatus.WAITING_HUMAN.value:
-            # The executor that asked is still leaving; a daemon spawned now could not take over,
-            # and the old one would read the approved run as a failed milestone.
-            self._await_executor_exit(run_id)
-            if store.has_run_executor(run_id):
-                raise ActiveRunError(f"Run {run_id} still has an executor")
-        try:
-            store.record_human_decision(run_id, decision, note, task_id=task_id if guided else None)
-        except ValueError as exc:
-            self._send_json(409, {"error": str(exc), "code": "RUN_STATE_CONFLICT"})
-            return
-        pid = None
-        if decision == "approve":
-            pid = self._spawn_run_daemon(run_id, RunStatus.PAUSED)
-            if pid is None:
+        decision_id = payload.get("decision_id")
+        if decision_id is not None and (not isinstance(decision_id, str) or not decision_id.strip()):
+            raise _BadRequest("decision_id must be a non-empty string")
+        version, idempotency_key = _approval_request_guards(payload)
+        auto_approve = payload.get("auto_approve_same_kind", False)
+        if not isinstance(auto_approve, bool):
+            raise _BadRequest("auto_approve_same_kind must be a boolean")
+        source = payload.get("source", "human")
+        if source not in ("human", "policy_apply"):
+            raise _BadRequest("source must be human or policy_apply")
+
+        if (
+            decision_id is not None or version is not None or idempotency_key is not None
+            or auto_approve or source == "policy_apply"
+        ):
+            try:
+                result = store.resolve_decision(
+                    run_id, decision, note, decision_id=decision_id, expected_policy_version=version,
+                    idempotency_key=idempotency_key, auto_approve_same_kind=auto_approve, source=source, task_id=task_id,
+                )
+            except (DecisionConflictError, ActiveRunError, RunTerminalError):
+                raise
+            except ValueError as exc:
+                raise _BadRequest(str(exc)) from exc
+        else:
+            if store.is_stop_requested(run_id):
+                raise ActiveRunError(f"Run {run_id} is stopping for replan")
+            if decision == "approve" and run["status"] == RunStatus.WAITING_HUMAN.value:
+                self._await_executor_exit(run_id)
+            try:
+                result = store.record_human_decision(run_id, decision, note, task_id=task_id, preserve_pause=True)
+            except (ActiveRunError, RunTerminalError):
+                raise
+            except ValueError as exc:
+                raise _LineageError("RUN_STATE_CONFLICT", str(exc)) from exc
+        pid, run_status = None, result["run_status"]
+        if result["should_start_daemon"]:
+            server = self.server
+            spawner = server.daemon_spawner or _spawn_detached_daemon
+            pid, run_status, error = store.launch_after_resolution(
+                run_id, lambda: spawner(server.repo_path, server.loader.path, run_id), idempotency_key=idempotency_key,
+            )
+            if error is not None:
+                self._send_json(500, {"run_id": run_id, "error": error})
                 return
         if guided:
-            status = store.get_run(run_id)["status"]
-            self._send_json(200, {"ok": True, "run_id": run_id, "task_id": task_id, "status": status})
+            self._send_json(200, {"ok": True, "run_id": run_id, "task_id": task_id, "status": run_status})
             return
         self._send_json(200, {"run_id": run_id, "decision": decision, "daemon_pid": pid})
+
+    def _post_run_approval_policy(self, run_id: str) -> None:
+        store = self.server.store
+        if store.get_decision_state(run_id) is None:
+            self._send_run_not_found(run_id)
+            return
+        payload = self._read_json_body()
+        version, idempotency_key = _approval_request_guards(payload, required=True)
+        try:
+            gates = normalize_gates(payload.get("gates"))
+            result = store.append_policy_baseline(run_id, gates, version, idempotency_key, include_decisions=True)
+        except (DecisionConflictError, RunTerminalError):
+            raise
+        except ValueError as exc:
+            raise _BadRequest(str(exc)) from exc
+        self._send_json(200, {
+            "version": result["version"], "gates": result["gates"], "preset": result["preset"],
+            "open_decisions": _open_decision_payloads(cast(list[RunDecision], result["open_decisions"])),
+            "newly_exempt_decision_ids": result["newly_exempt_decision_ids"],
+        })
 
     def _get_run_task(self, run_id: str, task_id: str) -> None:
         store = self.server.store

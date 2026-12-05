@@ -34,7 +34,7 @@ from .config import (
     RoleConfig,
     build_model_catalog,
 )
-from .db import ActiveRunError, ApprovalPolicySnapshot, RunTerminalError, StateStore, run_directory
+from .db import ActiveRunError, ApprovalPolicySnapshot, DecisionKind, RunTerminalError, StateStore, run_directory
 from .evidence import receipt_payload, record_gate_receipts, run_snapshot_path, summarize_output_text
 from .gates import GateSuiteResult, run_gate_suite
 from .git_ops import (
@@ -274,6 +274,12 @@ def _lean_flow_plan(rfc_text: str) -> PlanDAG:
 
 class StopRunTimeoutError(TimeoutError):
     """The stop remains requested because the executor has not settled."""
+
+
+class _ProviderQuotaExhausted(RuntimeError):
+    def __init__(self, actor: str, result: CLIResult) -> None:
+        detail = (result.stderr or result.stdout).strip()[:300]
+        super().__init__(f"Provider quota exhausted for {actor}" + (f": {detail}" if detail else ""))
 
 
 class ReplanFailureContext(TypedDict):
@@ -641,16 +647,17 @@ class OrchestrationEngine:
         raise RunLimitPause()
 
     async def _request_human_decision(
-        self, run_id: str, milestone_id: str, human_prompt: str, *, task_ids: Iterable[str | None] = (None,),
+        self, run_id: str, milestone_id: str | None, human_prompt: str, *,
+        kind: DecisionKind = "general", candidate_sha: str | None = None,
     ) -> None:
-        self.store.update_run_status(run_id, RunStatus.WAITING_HUMAN, human_prompt=human_prompt)
-        for task_id in task_ids:
-            await self._emit_attention(
-                run_id, "waiting_human", "warning", "Human decision required", human_prompt,
-                "Review and resolve the blocker in Studio.", milestone_id=milestone_id, task_id=task_id,
-            )
+        self.effective_approval_policy(run_id)
+        self.store.open_decision(run_id, kind, milestone_id, None, candidate_sha, prompt=human_prompt)
+        await self._emit_attention(
+            run_id, "waiting_human", "warning", "Human decision required", human_prompt,
+            "Review and resolve the blocker in Studio.", milestone_id=milestone_id,
+        )
 
-    def _latest_human_approval(
+    def _latest_approval(
         self,
         run_id: str,
         *,
@@ -658,62 +665,43 @@ class OrchestrationEngine:
         milestone_id: str | None = None,
     ) -> dict[str, str] | None:
         events = self.store.get_events(run_id, limit=-1)
-        if task_id is not None:
-            blocker_idx = -1
-            prior_reason = ""
-            for idx, ev in enumerate(events):
-                if ev.get("task_id") != task_id:
-                    continue
-                kind = ev.get("kind")
-                if kind in ("plan_amendment_requested", "git_error", "human_attention_required"):
-                    blocker_idx = idx
-                    msg = str(ev.get("message") or "").strip()
-                    if kind == "plan_amendment_requested" or (msg and not prior_reason):
-                        prior_reason = msg
-            if blocker_idx < 0:
-                return None
-            for ev in reversed(events[blocker_idx + 1 :]):
-                if ev.get("kind") != "human_decision" or ev.get("task_id") not in (task_id, None):
-                    continue
-                try:
-                    payload = json.loads(ev.get("payload_json") or "{}")
-                except (TypeError, ValueError):
-                    payload = {}
-                if isinstance(payload, dict) and payload.get("decision") == "approve":
-                    return {
-                        "decision": "approve",
-                        "note": str(payload.get("note") or "").strip(),
-                        "prior_reason": prior_reason,
-                    }
-                return None
+        blocker_idx = -1
+        decision_id = None
+        prior_reason = ""
+        for idx, event in enumerate(events):
+            if event["task_id"] != task_id or (task_id is None and event["milestone_id"] != milestone_id):
+                continue
+            kind = event["kind"]
+            if kind == "waiting_human_decision":
+                decision_id = json.loads(event["payload_json"]).get("decision_id")
+                blocker_idx = idx
+                prior_reason = event["message"].strip()
+            elif decision_id is None and kind in ("plan_amendment_requested", "git_error", "human_attention_required"):
+                blocker_idx = idx
+                if task_id is None or kind == "plan_amendment_requested" or not prior_reason:
+                    prior_reason = event["message"].strip()
+        if blocker_idx < 0:
             return None
 
-        if milestone_id is not None:
-            blocker_idx = -1
-            prior_reason = ""
-            for idx, ev in enumerate(events):
-                if (
-                    ev.get("milestone_id") == milestone_id and ev.get("task_id") is None
-                    and ev.get("kind") in ("plan_amendment_requested", "human_attention_required")
-                ):
-                    blocker_idx = idx
-                    prior_reason = str(ev.get("message") or "").strip()
-            if blocker_idx < 0:
-                return None
-            for ev in reversed(events[blocker_idx + 1 :]):
-                if ev.get("kind") != "human_decision" or ev.get("task_id") is not None:
-                    continue
-                try:
-                    payload = json.loads(ev.get("payload_json") or "{}")
-                except (TypeError, ValueError):
-                    payload = {}
-                if isinstance(payload, dict) and payload.get("decision") == "approve":
-                    return {
-                        "decision": "approve",
-                        "note": str(payload.get("note") or "").strip(),
-                        "prior_reason": prior_reason,
-                    }
-                return None
+        for event in reversed(events[blocker_idx + 1:]):
+            if event["kind"] not in ("human_decision", "auto_approved") or event["task_id"] not in (task_id, None):
+                continue
+            try:
+                payload = json.loads(event["payload_json"])
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            resolved_id = payload.get("decision_id")
+            legacy = resolved_id is None and event["kind"] == "human_decision" and event["milestone_id"] is None
+            if resolved_id != decision_id and not legacy:
+                continue
+            if payload.get("decision") == "approve":
+                return {
+                    "decision": "approve", "note": str(payload.get("note") or "").strip(),
+                    "prior_reason": prior_reason, "source": payload.get("source", "human"),
+                }
+            return None
         return None
 
     def _validate_worktree_root(self, raw_root: str) -> Path:
@@ -1032,10 +1020,18 @@ class OrchestrationEngine:
             policies = self.cfg.policies
             worktree_root = self._worktree_root()
             if not policies.auto_resolve_merge_conflicts:
-                merge_branch_into(self.repo_path, source_branch, target_branch, commit_message, worktree_root)
+                try:
+                    result = merge_branch_with_resolver(
+                        self.repo_path, source_branch, target_branch, commit_message, worktree_root,
+                        squash_merge=merge_branch_into,
+                    )
+                except MergeConflictError as exc:
+                    if not exc.conflicted_files:
+                        raise GitError(str(exc)) from exc
+                    raise
                 if on_merged is not None:
                     on_merged()
-                return {"merged": True, "conflicts": [], "resolved_by_ai": False}
+                return result
 
             loop = asyncio.get_running_loop()
             attempts = 0
@@ -1098,7 +1094,7 @@ class OrchestrationEngine:
                     run_id, "merge_conflict_failed", message=str(exc),
                     payload={"conflicted_files": exc.conflicted_files, "reason": exc.reason or str(exc)},
                 )
-                raise GitError(str(exc)) from exc
+                raise
             finally:
                 try:
                     # A cancelled waiter must hold the lock until the Git thread finishes cleanup.
@@ -1364,6 +1360,9 @@ class OrchestrationEngine:
                 )
                 return RunStatus.READY_FOR_FINAL_GATE
 
+        except _ProviderQuotaExhausted as exc:
+            await self._request_human_decision(run_id, None, str(exc), candidate_sha=run["start_sha"])
+            return RunStatus(self.store.get_run(run_id)["status"])
         except RunLimitPause:
             await self._stop_if_paused(self.store.get_run(run_id), self._run_children.get(run_id, ()))
             return RunStatus.PAUSED
@@ -1568,6 +1567,8 @@ class OrchestrationEngine:
                 artifact_key=f"plan_attempt_{attempt}",
                 model_overrides=overrides,
             )
+            if res.status == "rate_limited":
+                raise _ProviderQuotaExhausted(actor, res)
             if res.status != "ok":
                 last_err = f"Planner CLI failed ({res.status}): {res.stderr or res.stdout}"
             else:
@@ -1640,7 +1641,21 @@ class OrchestrationEngine:
                         err = str(db_tasks[tid]["last_error"] or "").strip()
                         lines.append(f"{label}：{err}" if err else label)
                     human_prompt = "\n".join(lines) if lines else f"Milestone {milestone.id} requires human decision."
-                    await self._request_human_decision(run_id, milestone.id, human_prompt, task_ids=task_ids)
+                    opened_tasks = {item["task_id"] for item in self.store.list_open_decisions(run_id)}
+                    for tid in task_ids:
+                        if tid in opened_tasks:
+                            continue
+                        # Legacy tasks have no row. Re-read in case approval raced with the task snapshot.
+                        task = self.store.get_task(run_id, tid)
+                        if task and task["status"] == TaskStatus.WAITING_HUMAN:
+                            self.effective_approval_policy(run_id)
+                            self.store.open_decision(run_id, "general", milestone.id, tid, None, prompt=task["last_error"])
+                    self.store.set_waiting_human_prompt(run_id, human_prompt)
+                    for tid in task_ids:
+                        await self._emit_attention(
+                            run_id, "waiting_human", "warning", "Human decision required", human_prompt,
+                            "Review and resolve the blocker in Studio.", milestone_id=milestone.id, task_id=tid,
+                        )
                     return False
 
                 if len(done_ids) == len(tasks_by_id):
@@ -1792,7 +1807,8 @@ class OrchestrationEngine:
         )
 
         previous = self.store.get_task(run_id, spec.id) or {}
-        human_approval = self._latest_human_approval(run_id, task_id=spec.id)
+        approval = self._latest_approval(run_id, task_id=spec.id)
+        human_approval = approval if approval and approval["source"] == "human" else None
         escalated = bool(previous.get("escalated"))
         current_role = previous["current_role"] if escalated else spec.assignee_role
         self_heal_count = int(previous.get("self_heal_count") or 0)
@@ -1846,10 +1862,12 @@ class OrchestrationEngine:
             branch_name=branch_name,
         )
 
+        candidate_sha: str | None = None
         try:
             attempt = int(previous.get("attempts") or 0)
             while True:
                 attempt += 1
+                candidate_sha = None
                 reviewer_role = spec.reviewer_role if not escalated or review_after_escalation else None
                 task_prompt = self._build_task_prompt(spec, worktree_dir, feedback_context, human_approval=human_approval)
                 cfg = self.cfg
@@ -1912,6 +1930,8 @@ class OrchestrationEngine:
                             run_id, "task_escalated", task_id=spec.id, message=f"Escalated to {current_role}"
                         )
                         continue
+                    if res.status == "rate_limited":
+                        raise _ProviderQuotaExhausted(actor, res)
                     self.store.update_task(
                         run_id, spec.id, status=TaskStatus.FAILED, duration_sec=time.monotonic() - start_time
                     )
@@ -1961,7 +1981,7 @@ class OrchestrationEngine:
                 # 2. Deterministic Mechanical Gate (Machine-First, LLM-Second)
                 gate_res: GateSuiteResult | None = None
                 gate_failure: str | None = None
-                if self.cfg.policies.machine_gate_before_ai_review and spec.verify_cmd:
+                if spec.verify_cmd and (self.cfg.policies.machine_gate_before_ai_review or approval is not None):
                     self.store.update_task(run_id, spec.id, status=TaskStatus.GATE_CHECKING)
                     gate_res = await self._run_gates(
                         run_id, "task", spec.id, [spec.verify_cmd], worktree_dir,
@@ -2015,7 +2035,6 @@ class OrchestrationEngine:
 
                 # Seal the candidate the mechanical gate just checked. Task gates still see
                 # the worker's worktree before its changes are committed.
-                candidate_sha: str | None = None
                 bind_gate_receipts = gate_res is not None and gate_res.passed and bool(gate_res.results)
                 try:
                     commit_worktree_changes(worktree_dir, f"baton({spec.id}): {spec.title}",
@@ -2112,14 +2131,15 @@ class OrchestrationEngine:
                         if waiting_reason:
                             if not milestone_has_gate:
                                 waiting_reason += f"\nA mechanical gate for milestone {milestone_id} is required to defer this scope."
-                            self.store.update_task(
-                                run_id, spec.id, status=TaskStatus.WAITING_HUMAN, last_error=waiting_reason,
-                                duration_sec=time.monotonic() - start_time,
-                            )
                             self.store.log_event(
                                 run_id, "plan_amendment_requested", actor=verdict.reviewer, task_id=spec.id,
                                 milestone_id=milestone_id, message=waiting_reason,
                                 payload={"decision_kind": "task_scope_amendment"},
+                            )
+                            self.store.open_decision(
+                                run_id, "task_scope_amendment", milestone_id, spec.id,
+                                candidate_sha or resolve_ref_sha(worktree_dir, "HEAD"), prompt=waiting_reason,
+                                duration_sec=time.monotonic() - start_time,
                             )
                             return False
 
@@ -2264,13 +2284,23 @@ class OrchestrationEngine:
             ):
                 self.store.pause_run(run_id, summary="Run limit reached")
             return False
+        except (MergeConflictError, _ProviderQuotaExhausted) as exc:
+            kind: DecisionKind = "general"
+            if isinstance(exc, MergeConflictError):
+                kind = "merge_conflict"
+                candidate_sha = resolve_ref_sha(worktree_dir, "HEAD")
+                self.store.log_event(run_id, "git_error", task_id=spec.id, message=str(exc))
+            self.effective_approval_policy(run_id)
+            self.store.open_decision(
+                run_id, kind, milestone_id, spec.id, candidate_sha, prompt=str(exc),
+                duration_sec=time.monotonic() - start_time,
+            )
+            return False
         except GitError as exc:
-            conflict = isinstance(exc, MergeConflictError) or isinstance(exc.__cause__, MergeConflictError)
-            status = TaskStatus.WAITING_HUMAN if conflict else TaskStatus.FAILED
             self.store.update_task(
                 run_id,
                 spec.id,
-                status=status,
+                status=TaskStatus.FAILED,
                 last_error=str(exc),
                 duration_sec=time.monotonic() - start_time,
             )
@@ -2327,6 +2357,8 @@ class OrchestrationEngine:
             )
             if fix_res.status != "ok":
                 outcome = fix_res.status
+                if outcome == "rate_limited":
+                    raise _ProviderQuotaExhausted(fix_actor, fix_res)
                 details = (fix_res.stderr or fix_res.stdout)[:500]
                 self.store.log_event(
                     run_id, "milestone_fix_error", actor=fix_actor, milestone_id=milestone.id,
@@ -2372,11 +2404,13 @@ class OrchestrationEngine:
         return feedback
 
     async def _wait_for_milestone_amendment(
-        self, run_id: str, milestone_id: str, prompt: str, *, verdict: ReviewVerdict | None = None,
+        self, run_id: str, milestone_id: str, branch: str, prompt: str, *, verdict: ReviewVerdict | None = None,
     ) -> None:
+        self.effective_approval_policy(run_id)
         if self.store.wait_for_milestone_amendment(
             run_id, milestone_id, prompt, review=verdict.to_dict() if verdict is not None else None,
             reviewer=verdict.reviewer if verdict is not None else "engine",
+            candidate_sha=resolve_ref_sha(self.repo_path, f"refs/heads/{branch}"),
         ):
             await self._emit_attention(
                 run_id, "waiting_human", "warning", "Human decision required", prompt,
@@ -2424,7 +2458,8 @@ class OrchestrationEngine:
                 payload={"round": 0, "deferral_ids": deferral_ids, "status": "interrupted"},
             )
 
-        milestone_approval = self._latest_human_approval(run_id, milestone_id=milestone.id)
+        approval = self._latest_approval(run_id, milestone_id=milestone.id)
+        milestone_approval = approval if approval and approval["source"] == "human" else None
         pending_fix_feedback: str | None = None
         m_rows = {m["id"]: m for m in self.store.get_milestones(run_id)}
         existing_rev_raw = m_rows.get(milestone.id, {}).get("review_json")
@@ -2453,7 +2488,7 @@ class OrchestrationEngine:
                 return False
             if deferrals and not any(command.strip() for command in milestone.gate_commands):
                 await self._wait_for_milestone_amendment(
-                    run_id, milestone.id,
+                    run_id, milestone.id, milestone_branch,
                     f"Configure a mechanical gate for milestone {milestone.id} to verify its open scope deferrals.",
                 )
                 return False
@@ -2492,7 +2527,7 @@ class OrchestrationEngine:
                     )
                     if deferrals and not gate.results:
                         await self._wait_for_milestone_amendment(
-                            run_id, milestone.id,
+                            run_id, milestone.id, milestone_branch,
                             f"Milestone {milestone.id} needs mechanical gate results to verify its open scope deferrals.\n"
                             f"{gate_report}",
                         )
@@ -2502,7 +2537,7 @@ class OrchestrationEngine:
                         continue
                     if amendment_remediation:
                         await self._wait_for_milestone_amendment(
-                            run_id, milestone.id,
+                            run_id, milestone.id, milestone_branch,
                             f"Milestone {milestone.id} exhausted amendment remediation. Gate result:\n{gate_report}",
                         )
                     else:
@@ -2572,7 +2607,8 @@ class OrchestrationEngine:
                 if requires_approval or (amendment_remediation and not can_fix):
                     reason = "reviewer requested PLAN_AMENDMENT" if amendment_requested else "exhausted amendment remediation"
                     await self._wait_for_milestone_amendment(
-                        run_id, milestone.id, f"Milestone {milestone.id} {reason}: {verdict.summary}", verdict=verdict,
+                        run_id, milestone.id, milestone_branch,
+                        f"Milestone {milestone.id} {reason}: {verdict.summary}", verdict=verdict,
                     )
                     return False
 
@@ -2591,13 +2627,15 @@ class OrchestrationEngine:
                     pending_fix_feedback = self._milestone_review_feedback(review, rfc_text)
                     continue
                 return False
-            except GitError as exc:
-                if not (isinstance(exc, MergeConflictError) or isinstance(exc.__cause__, MergeConflictError)):
-                    raise
+            except (MergeConflictError, _ProviderQuotaExhausted) as exc:
                 if await self._stop_if_paused(self.store.get_run(run_id)):
                     return False
-                self.store.update_milestone(run_id, milestone.id, TaskStatus.WAITING_HUMAN)
-                await self._request_human_decision(run_id, milestone.id, str(exc))
+                conflict = isinstance(exc, MergeConflictError)
+                branch = exc.source_branch if conflict else milestone_branch
+                await self._request_human_decision(
+                    run_id, milestone.id, str(exc), kind="merge_conflict" if conflict else "general",
+                    candidate_sha=resolve_ref_sha(self.repo_path, f"refs/heads/{branch}"),
+                )
                 return False
             finally:
                 remove_worktree(self.repo_path, review_wt, branch_name=fix_branch)
@@ -2689,6 +2727,8 @@ class OrchestrationEngine:
             task_id=task_id,
             milestone_id=milestone_id,
         )
+        if res.status == "rate_limited":
+            raise _ProviderQuotaExhausted(actor, res)
         if res.status != "ok":
             return ReviewVerdict(
                 target_id=target_id,

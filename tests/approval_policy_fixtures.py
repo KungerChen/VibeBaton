@@ -42,7 +42,9 @@ def fixture_git(repo: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def make_repo_with_policy(tmp: Path, gates: Sequence[str] | None) -> Path:
+def make_repo_with_policy(
+    tmp: Path, gates: Sequence[str] | None, *, auto_resolve_merge_conflicts: bool = True,
+) -> Path:
     """Create a Git repo at tmp/repo with a local Baton config and RFC.
 
     Pass None to omit require_human_approval_at. Arrays are written verbatim
@@ -63,6 +65,8 @@ def make_repo_with_policy(tmp: Path, gates: Sequence[str] | None) -> Path:
     policies = "[policies]\n"
     if gates is not None:
         policies += f"require_human_approval_at = {json.dumps(list(gates), ensure_ascii=False)}\n"
+    if not auto_resolve_merge_conflicts:
+        policies += "auto_resolve_merge_conflicts = false\n"
     command = [sys.executable, "-c", "raise SystemExit('Expected a test stub for _invoke_role')"]
     config = [
         "[daemon]\nprevent_sleep_windows = false",
@@ -83,10 +87,12 @@ def make_repo_with_policy(tmp: Path, gates: Sequence[str] | None) -> Path:
     return repo
 
 
-def make_deskpilot_repo(tmp: Path, gates: Sequence[str] | None = None) -> Path:
+def make_deskpilot_repo(
+    tmp: Path, gates: Sequence[str] | None = None, *, auto_resolve_merge_conflicts: bool = True,
+) -> Path:
     """Seed a Git repo with the adapter, workbook, RFC, and executable JSON gate."""
     fixture = Path(__file__).parent / "fixtures" / "approval_policy" / "deskpilot"
-    repo = make_repo_with_policy(tmp, gates)
+    repo = make_repo_with_policy(tmp, gates, auto_resolve_merge_conflicts=auto_resolve_merge_conflicts)
     shutil.copytree(fixture / "repo", repo, dirs_exist_ok=True)
     shutil.copyfile(fixture / "RFC.md", repo / ".baton" / "00_RFC.md")
     fixture_git(repo, "add", ".")

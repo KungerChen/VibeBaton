@@ -1189,7 +1189,8 @@ class TestRunApi(WebServerTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(
             snapshot,
-            {"run": None, "milestones": [], "tasks": [], "events": [], "quotas": [], "telemetry": None},
+            {"run": None, "milestones": [], "tasks": [], "events": [], "quotas": [], "telemetry": None,
+             "approval_policy": None, "open_decisions": []},
         )
 
     def test_start_writes_rfc_and_records_mode_overrides_and_daemon_spawn(self) -> None:
@@ -1199,7 +1200,9 @@ class TestRunApi(WebServerTestCase):
 
         status, _, snapshot = self.get(f"/api/runs/{run_id}")
         self.assertEqual(status, 200)
-        self.assertEqual(set(snapshot), {"run", "milestones", "tasks", "events", "quotas", "telemetry"})
+        self.assertEqual(set(snapshot), {
+            "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
+        })
         self.assertIsNotNone(snapshot["telemetry"])
         self.assertIn("elapsed_sec", snapshot["telemetry"])
         run = snapshot["run"]
@@ -1422,9 +1425,11 @@ class TestRunApi(WebServerTestCase):
     def test_resolve_records_decisions_and_respawns_only_on_approval(self) -> None:
         run_id = self._start_run()
         path = f"/api/runs/{run_id}/resolve"
+        store = self.server.store
         self.assertEqual(self.send_json(path, {"decision": "bogus"})[0], 400)
         for decision, pid, expected in (("reject", None, "PAUSED"), ("approve", 4242, "RUNNING")):
             with self.subTest(decision=decision):
+                store.update_run_status(run_id, RunStatus.WAITING_HUMAN)
                 note = f"Human chose {decision}"
                 status, _, response = self.send_json(path, {"decision": decision, "note": note})
                 self.assertEqual(status, 200)
@@ -1460,7 +1465,9 @@ class TestRunApi(WebServerTestCase):
         self.assertTrue(data.startswith("data: "))
         self.assertEqual(ending, ["", ""])
         snapshot = json.loads(data.removeprefix("data: "))
-        self.assertEqual(set(snapshot), {"run", "milestones", "tasks", "events", "quotas", "telemetry"})
+        self.assertEqual(set(snapshot), {
+            "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
+        })
         self.assertEqual(snapshot["run"]["id"], run_id)
 
     def _read_sse_frame(self, stream: HTTPResponse) -> tuple[bytes, dict[str, Any]]:
