@@ -66,6 +66,15 @@ const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   run_completed: { en: 'Run Completed', zh: '运行完成' },
   run_failed: { en: 'Run Failed', zh: '运行失败' },
   event: { en: 'Event', zh: '系统事件' },
+  failure_diagnosis_started: { en: 'Diagnosis Started', zh: '开始诊断' },
+  failure_diagnosis_completed: { en: 'Diagnosis Completed', zh: '诊断完成' },
+  failure_diagnosis_failed: { en: 'Diagnosis Failed', zh: '诊断未完成' },
+  failure_diagnosis_skipped: { en: 'Diagnosis Skipped', zh: '跳过诊断' },
+  failure_chat_turn: { en: 'Diagnosis Follow-Up', zh: '诊断追问' },
+  task_scope_extended: { en: 'Allowed Paths Extended', zh: '白名单已扩大' },
+  gate_timeout_extended: { en: 'Gate Timeout Extended', zh: '门禁超时已延长' },
+  failure_auto_apply_skipped: { en: 'Automatic Action Skipped', zh: '未自动处置' },
+  failure_retried: { en: 'Failure Retried', zh: '失败后重试' },
 };
 
 const TIER_LABELS: Record<string, { en: string; zh: string }> = {
@@ -123,7 +132,114 @@ const FALLBACK_SUMMARY_BY_KIND: Record<string, { en: string; zh: string }> = {
   run_created: { en: 'Run initialized', zh: '运行已初始化' },
   task_exec_error: { en: 'Worker execution failed', zh: '执行器运行异常' },
   ready_for_final_gate: { en: 'All milestones passed; awaiting final gate sign-off', zh: '全部里程碑通过，等待 L0 终审合入' },
+  failure_diagnosis_started: { en: 'Read-only failure diagnosis started', zh: '已开始只读失败诊断' },
+  failure_diagnosis_completed: { en: 'Failure diagnosis completed', zh: '失败诊断已完成' },
+  failure_diagnosis_failed: { en: 'Failure diagnosis did not finish', zh: '失败诊断未完成' },
+  failure_diagnosis_skipped: { en: 'Failure diagnosis skipped', zh: '已跳过失败诊断' },
+  failure_chat_turn: { en: 'Diagnosis follow-up answered', zh: '诊断追问已回复' },
+  task_scope_extended: { en: 'Files added to the task allowed paths', zh: '已向任务白名单加入文件' },
+  gate_timeout_extended: { en: 'Gate timeout extended', zh: '门禁超时已延长' },
+  failure_auto_apply_skipped: { en: 'The suggested action was not applied automatically', zh: '建议的处置未自动执行' },
+  failure_retried: { en: 'Failed work retried', zh: '已重试失败的工作' },
 };
+
+const AUTO_APPLY_SKIP_REASONS: Record<string, { en: string; zh: string }> = {
+  repeat_after_auto_apply: { en: 'the same task failed again after an automatic action', zh: '同一任务在自动处置后再次失败' },
+  auto_apply_chain_limit: { en: 'the engine already applied one action for this failure', zh: '本次失败已自动执行过一次处置' },
+  limit_reached: { en: 'the run has reached its usage limit', zh: '运行已触及用量上限' },
+  no_diagnosis: { en: 'no diagnosis finished', zh: '没有完成的诊断' },
+  superseded: { en: 'the diagnosis belongs to an earlier failure', zh: '诊断属于更早的一次失败' },
+  undetermined: { en: 'the cause is unclear', zh: '原因无法判定' },
+  no_action: { en: 'the diagnosis suggested no action', zh: '诊断没有给出处置建议' },
+  requires_confirmation: { en: 'this action always needs your confirmation', zh: '该处置始终需要你确认' },
+  category_mismatch: { en: 'the action does not fit the failure category', zh: '处置与失败类别不符' },
+  path_not_in_out_of_scope_tests: { en: 'a file is not a failing test outside the allowed paths', zh: '有文件不在白名单外的失败测试中' },
+  not_timed_out: { en: 'the last gate run did not time out', zh: '最近一次门禁没有超时' },
+};
+
+const ENGINE_UNDER_SETTING = {
+  en: 'Applied by the engine under the project setting',
+  zh: '引擎按项目设置执行',
+};
+
+function payloadText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function payloadList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && item.trim() !== '') : [];
+}
+
+/** Phase 11 failure-diagnosis events read their payload; an automatic action never reads as a person's approval. */
+function formatFailureEvent(kind: string, locale: Locale, payload: unknown): FormattedLiveEvent | null {
+  const data = readEventPayload(payload);
+  if (!Object.keys(data).length) return null;
+  const en = locale === 'en';
+  const diagnosis = MESSAGES[locale].guided.m3.diagnosis;
+  const auto = data.source === 'auto_apply';
+  const attribution = auto ? ENGINE_UNDER_SETTING[locale] : '';
+  const withAttribution = (summary: string) => ({ summary: [summary, attribution].filter(Boolean).join(' · ') });
+  const reason = payloadText(data.reason);
+  const knownReason = reason && Object.hasOwn(diagnosis.reasons, reason)
+    ? diagnosis.reasons[reason as keyof typeof diagnosis.reasons]
+    : reason;
+  switch (kind) {
+    case 'failure_diagnosis_started': {
+      const target = payloadText(data.target);
+      const automatic = data.trigger === 'auto';
+      const head = en
+        ? (automatic ? 'Automatic read-only diagnosis started' : 'Read-only diagnosis started')
+        : (automatic ? '已自动开始只读诊断' : '已开始只读诊断');
+      return { summary: target ? (en ? `${head} with ${target}` : `${head}（${target}）`) : head };
+    }
+    case 'failure_diagnosis_completed': {
+      const category = payloadText(data.category);
+      const label = Object.hasOwn(diagnosis.categories, category)
+        ? diagnosis.categories[category as keyof typeof diagnosis.categories]
+        : '';
+      const head = FALLBACK_SUMMARY_BY_KIND[kind][locale];
+      return { summary: label ? (en ? `${head}: ${label}` : `${head}：${label}`) : head };
+    }
+    case 'failure_diagnosis_failed':
+    case 'failure_diagnosis_skipped': {
+      const head = FALLBACK_SUMMARY_BY_KIND[kind][locale];
+      return { summary: knownReason ? (en ? `${head}: ${knownReason}` : `${head}：${knownReason}`) : head };
+    }
+    case 'failure_chat_turn': {
+      const turn = data.turn;
+      if (typeof turn !== 'number') return { summary: FALLBACK_SUMMARY_BY_KIND[kind][locale] };
+      return { summary: en ? `Diagnosis follow-up ${turn} answered` : `第 ${turn} 轮诊断追问已回复` };
+    }
+    case 'task_scope_extended': {
+      const paths = payloadList(data.added_paths);
+      const task = payloadText(data.task_id);
+      if (!paths.length) return withAttribution(FALLBACK_SUMMARY_BY_KIND[kind][locale]);
+      const files = paths.join(', ');
+      const count = paths.length;
+      return withAttribution(en
+        ? `Added ${count} ${count === 1 ? 'file' : 'files'} to the allowed paths${task ? ` of ${task}` : ''}: ${files}`
+        : `已向${task ? `任务 ${task} 的` : ''}白名单加入 ${count} 个文件：${paths.join('、')}`);
+    }
+    case 'gate_timeout_extended': {
+      const seconds = data.timeout_sec;
+      if (typeof seconds !== 'number') return withAttribution(FALLBACK_SUMMARY_BY_KIND[kind][locale]);
+      return withAttribution(en ? `Gate timeout extended to ${seconds} seconds` : `门禁超时已延长到 ${seconds} 秒`);
+    }
+    case 'failure_auto_apply_skipped': {
+      const head = FALLBACK_SUMMARY_BY_KIND[kind][locale];
+      const detail = AUTO_APPLY_SKIP_REASONS[reason]?.[locale] ?? reason;
+      return { summary: detail ? (en ? `${head}: ${detail}` : `${head}：${detail}`) : head };
+    }
+    case 'failure_retried': {
+      const tasks = payloadList(data.task_ids);
+      const head = FALLBACK_SUMMARY_BY_KIND[kind][locale];
+      const summary = tasks.length ? (en ? `${head} (${tasks.join(', ')})` : `${head}（${tasks.join('、')}）`) : head;
+      return { summary: [summary, auto ? attribution : (en ? 'Started by you' : '由你发起')].join(' · ') };
+    }
+    default:
+      return null;
+  }
+}
 
 export type FormattedLiveEvent = {
   summary: string;
@@ -258,6 +374,8 @@ export function formatLiveEventMessage(
     const notice = limitPauseNotice(readEventPayload(payload), locale);
     if (notice) return { summary: notice };
   }
+  const failureEvent = formatFailureEvent(kind, locale, payload);
+  if (failureEvent) return failureEvent;
   if (kind === 'limits_in_force') {
     const data = readEventPayload(payload);
     if (typeof data.max_invocations === 'number'

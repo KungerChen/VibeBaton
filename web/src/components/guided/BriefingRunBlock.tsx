@@ -30,6 +30,14 @@ const COUNT_KEYS: readonly (keyof BriefingCounts)[] = [
   'other',
 ];
 
+// Shown only for runs that have them, so a run without a failure keeps its familiar block.
+const FAILURE_COUNT_KEYS: readonly (keyof BriefingCounts)[] = [
+  'diagnoses',
+  'failure_actions',
+  'failure_actions_auto',
+  'diagnosis_activity',
+];
+
 type BriefingBadgeVariant = 'outline' | 'passed' | 'failed' | 'waiting';
 
 function validTimestampDate(value: unknown): Date | null {
@@ -123,12 +131,15 @@ export function BriefingRunBlock({
       )}
 
       <dl className="overnight-briefing__counts">
-        {COUNT_KEYS.map((key) => (
-          <div className="overnight-briefing__count" data-briefing-count={key} key={key}>
-            <dt>{copy.counts[key]}</dt>
-            <dd><Badge variant={countBadgeVariant(key, run.counts[key])}>{run.counts[key]}</Badge></dd>
-          </div>
-        ))}
+        {[...COUNT_KEYS, ...FAILURE_COUNT_KEYS.filter((key) => (run.counts[key] ?? 0) > 0)].map((key) => {
+          const value = run.counts[key] ?? 0;
+          return (
+            <div className="overnight-briefing__count" data-briefing-count={key} key={key}>
+              <dt>{copy.counts[key]}</dt>
+              <dd><Badge variant={countBadgeVariant(key, value)}>{value}</Badge></dd>
+            </div>
+          );
+        })}
       </dl>
 
       <section className="overnight-briefing__section" aria-label={copy.notableTitle}>

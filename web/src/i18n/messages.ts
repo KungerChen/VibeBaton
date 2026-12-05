@@ -2251,6 +2251,10 @@ export interface Messages {
         gate_passed: string;
         gate_failed: string;
         decisions_resolved: string;
+        diagnoses: string;
+        failure_actions: string;
+        failure_actions_auto: string;
+        diagnosis_activity: string;
         other: string;
       };
       notableTitle: string;
@@ -3598,6 +3602,10 @@ export const MESSAGES: Record<Locale, Messages> = {
           gate_passed: 'Gate receipts passed',
           gate_failed: 'Gate receipts failed',
           decisions_resolved: 'Human decisions resolved',
+          diagnoses: 'Failure diagnoses',
+          failure_actions: 'Retries you started after a failure',
+          failure_actions_auto: 'Retries the engine applied under the project setting',
+          diagnosis_activity: 'Other diagnosis records',
           other: 'Other events',
         },
         notableTitle: 'Notable events',
@@ -4943,6 +4951,10 @@ export const MESSAGES: Record<Locale, Messages> = {
           gate_passed: '门禁回执通过',
           gate_failed: '门禁回执失败',
           decisions_resolved: '人工决定已解决',
+          diagnoses: '失败诊断',
+          failure_actions: '你发起的失败后重试',
+          failure_actions_auto: '引擎按项目设置执行的重试',
+          diagnosis_activity: '其他诊断记录',
           other: '其他事件',
         },
         notableTitle: '重点事件',

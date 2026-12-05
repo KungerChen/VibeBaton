@@ -772,6 +772,11 @@ export interface BriefingCounts {
   gate_passed: number;
   gate_failed: number;
   decisions_resolved: number;
+  /** Phase 11: completed failure diagnoses, a person's and the engine's retries, and the rest of that trail. */
+  diagnoses?: number;
+  failure_actions?: number;
+  failure_actions_auto?: number;
+  diagnosis_activity?: number;
   other: number;
 }
 
@@ -783,7 +788,9 @@ export type BriefingNotableType =
   | 'task_failed'
   | 'task_escalated'
   | 'gate_failed'
-  | 'limit_reached';
+  | 'limit_reached'
+  | 'task_scope_extended'
+  | 'gate_timeout_extended';
 
 export interface BriefingNotableEvent {
   event_id: number;
