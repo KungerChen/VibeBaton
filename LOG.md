@@ -2379,3 +2379,18 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - Vitest 全量 107 个文件 1411 项通过（新增矩阵优先模型解释 / 加载中不显示 / 引号改写不算解释、签收面板以 plain 模式请求一次）；`vite build --configLoader runner` 通过；`tsc` 仅余 `GuidedSignOffPanel.tsx` 既有重复实现错误（他处未提交改动）。
   - 实机：重启 7860 后在内置浏览器打开该运行签收页，英文、中文各调用一次模型，20 条验收条件全部显示改写后的白话解释（例：第 1 条“检查网页端与后台对中英文方案草稿的评分……是否一致”），缓存写入 `plain.json`。
 - **提交**：`8d0c8b3`（后端 plain 模式、客户端与加载器透传）。`EvidenceMatrix.tsx`、`GuidedSignOffPanel.tsx` 及其测试中的改动建立在工作区尚未提交的通俗说明功能之上，随该批改动留在工作区未提交。未推送。
+
+<a id="20261204-171500-p9-final-gate-merge"></a>
+### [20261204-171500-p9-final-gate-merge] 推送 main，Phase 9 自举运行终审通过并合入 main
+
+- **目的**：用户要求推送本地 main 上的提交，并批准 `run-20261203-174817-b2b3ff` 终审、合入 `main`。
+- **推送**：`git push origin main`，`c8f66b2..cb16208`。推 main 时一并推送了它之前尚未推送的 4 个提交（`b598370`、`3ebb202`、`a06619a`、`a671f82`）。
+- **合入前的两处阻碍**：
+  - 试 squash `dev` 到 `main`，`LOG.md`、`LOG-INDEX.md` 冲突：两边都在文末追加了条目，内容互不重叠。处理方式：在 `dev` 上合入 `main`（`f8e5e39`），两边条目全部保留，运行条目在前、main 条目在后；ID 无重复。
+  - 终审接口要求主工作区干净，但主工作区有 13 个已跟踪文件的未提交改动（含暂存恢复等他处改动与 `.baton/baton.toml`）和 3 个未跟踪文档。处理方式：先把 16 个文件备份到会话临时目录并记录 sha256，试验确认这些改动能在合入结果上无冲突重放，然后临时 `git stash -u`，调用终审批准接口，再 `git stash pop`。
+- **合入**：`POST /api/runs/{id}/finalize`（approve）返回 COMPLETED，`main` 为 `8e42b1a`，备份标签 `baton-backup/run-20261203-174817-b2b3ff`。
+- **验证**：
+  - 合入前在独立 worktree 对合入结果跑全量：Python 1535 项通过（skipped 10，耗时 1073 秒）；Vitest 116 个文件 1573 项通过；`vite build` 通过；`typecheck` 仅余 main 已有的 `restoreWorkspaceStash` 引用错误（对应客户端与面板改动未提交，与本次合入无关）。
+  - 合入后：stash 已弹出且无残留；与 dev 无重叠的 12 个文件 sha256 与合入前一致；与 dev 重叠的 4 个文件（`git_ops.py`、`web_server.py`、`client.ts`、`client.test.ts`）与“合入结果 + 原改动 3-way 重放”的参照逐字节一致。两个未跟踪文档被 stash 转成了 CRLF，已从备份按原字节还原。
+  - 重新构建 `web/dist` 并重启 7860 加载合入后的代码。
+- **未做**：合入提交 `8e42b1a` 与 `dev` 上的 `f8e5e39` 未推送。
