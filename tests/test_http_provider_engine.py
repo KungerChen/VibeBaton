@@ -94,6 +94,7 @@ class TestHTTPProviderEngine(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "ok", result.stderr)
         self.assertEqual(target, f"gateway:{_MODEL_SPEC}")
         self.assertEqual((self.run_dir / "out" / "task-T1.json").read_text(encoding="utf-8"), "Task complete")
+        self.assertEqual((self.run_dir / "prompts" / "task-T1.md").read_text(encoding="utf-8"), _COMBINED_PROMPT)
         self.assertEqual(len(server.requests), 1)
         request = server.requests[0]
         self.assertEqual(request.path, "/v1/chat/completions")
@@ -190,6 +191,27 @@ class TestHTTPProviderEngine(unittest.IsolatedAsyncioTestCase):
             "status": "ok",
             "exit_code": 0,
         })
+
+    async def test_cli_reply_on_stdout_is_saved_as_the_call_output(self) -> None:
+        engine = self._make_engine()
+        reply = CLIResult("ok", 0, '{"result": "raw"}', "", 1.0, ["fake-agent"], parsed_text="Task complete")
+        with patch("vibebaton.cli_runner.run_provider_cli", autospec=True, return_value=reply):
+            await self._invoke(engine, {"bulk_worker": "local_cli:cli-model@max"})
+
+        self.assertEqual((self.run_dir / "out" / "task-T1.json").read_text(encoding="utf-8"), "Task complete")
+
+    async def test_cli_written_output_file_is_kept(self) -> None:
+        engine = self._make_engine()
+
+        async def runner(*_args: Any, output_file: Path, **_kwargs: Any) -> CLIResult:
+            output_file.parent.mkdir(parents=True, exist_ok=True)
+            output_file.write_text("Written by the CLI", encoding="utf-8")
+            return CLIResult("ok", 0, "stdout events", "", 1.0, ["fake-agent"], output_file_text="Written by the CLI")
+
+        with patch("vibebaton.cli_runner.run_provider_cli", side_effect=runner):
+            await self._invoke(engine, {"bulk_worker": "local_cli:cli-model@max"})
+
+        self.assertEqual((self.run_dir / "out" / "task-T1.json").read_text(encoding="utf-8"), "Written by the CLI")
 
 
 if __name__ == "__main__":

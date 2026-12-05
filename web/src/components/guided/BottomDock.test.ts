@@ -325,6 +325,25 @@ describe('dock interactions', () => {
     expect(html).toContain(relay.notRecorded);
   });
 
+  test('opening a call again reads its output once the call has saved it', async () => {
+    useStorage({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' });
+    const prompt = { text: 'Build it', truncated: false, bytes: 8 };
+    const loadArtifact = vi.fn<(key: string) => Promise<RunArtifactResponse>>()
+      .mockResolvedValueOnce({ run_id: 'run-abc123', artifact_key: 'plan_attempt_1', prompt, output: null })
+      .mockResolvedValue({ run_id: 'run-abc123', artifact_key: 'plan_attempt_1', prompt,
+        output: { text: 'Saved reply', truncated: false, bytes: 11 } });
+    const dock = await mount({ loadArtifact });
+    const call = () => dock.find((node) => node.props['data-call'] === 2);
+
+    await dock.click(call());
+    expect(dock.text()).toContain(relay.notRecorded);
+    await dock.click(call());
+    expect(loadArtifact).toHaveBeenCalledTimes(2);
+    expect(dock.text()).toContain('Saved reply');
+    await dock.click(call());
+    expect(loadArtifact).toHaveBeenCalledTimes(2);
+  });
+
   test.each(['toString', 'constructor', '__proto__'])('fetches and renders artifacts with prototype-colliding key %s without crashing', async (protoKey) => {
     useStorage({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' });
     let resolveArtifact!: (value: RunArtifactResponse) => void;

@@ -1466,6 +1466,7 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **提交**：未提交。
 
 
+
 <a id="20261129-rfc-studio-workbench-p5"></a>
 ### [20261129-rfc-studio-workbench-p5] 新 RFC 立项：Studio Workbench Phase 5（`Ctrl+K` 导航面板）；Phase 4 RFC 归档
 
@@ -1571,6 +1572,7 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **验证情况**：已验证：`rfc_checker.check_rfc_readiness` 评分 100，无缺失章节、无警告；`extract_verification_commands` 取到四条命令；`evidence.acceptance_criteria` 解析出 16 条。未验证：没有用真实规划模型做规划调用；页面关闭时「离开」请求在 Chromium 和桌面壳里是否可靠送达，留到施工时实测；引擎实际写入的事件类型只对照了前端 `liveEvents.ts` 的标签表，没有逐一对照引擎代码；工期未估。
 - **附带发现（未处理）**：`LOG.md` 现在混有 LF 与 CRLF 两种换行（1,553 行中 55 行是 LF，来自 Phase 5 施工期间的条目）。旧条目按只追加规则未改，本条按 CRLF 追加。
 - **提交**：未提交。
+
 
 
 <a id="20261130-rfc-studio-workbench-p6"></a>
@@ -1680,6 +1682,7 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 触限暂停用琥珀色（等人处理），不用红色，不显示为失败。
 - **验证情况**：已验证：`rfc_checker.check_rfc_readiness` 评分 100，无缺失章节、无警告；`extract_verification_commands` 取到四条命令；`evidence.acceptance_criteria` 解析出 17 条。未验证：没有用真实规划模型做规划调用；暂停时在飞调用的子进程是否确实被终止，只读了协程取消的代码，没有实测；各家模型 CLI 实际上报 `duration_sec` 与 `cost_usd` 的比例没有统计；引擎是否每次恢复都会重新读配置没有核对，草稿把「恢复时读取上限」写成了要求；工期未估。
 - **提交**：未提交。
+
 
 
 <a id="20261130-rfc-studio-workbench-p7"></a>
@@ -1800,6 +1803,7 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **提交**：未提交。
 
 
+
 <a id="20261130-rfc-studio-workbench-p8"></a>
 ### [20261130-rfc-studio-workbench-p8] 新 RFC 立项：Studio Workbench Phase 8（会诊溯源完整版）
 
@@ -1807,7 +1811,8 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **改动文件**：`.baton/00_RFC.md`（换为 Phase 8，内容即上一条记录的草稿，未改动）；新增 `docs/RFC_STUDIO_WORKBENCH_P7.md`（Phase 7 RFC 归档，首行加归档说明，其余与换代前工作区文件一致）；删除 `docs/RFC_STUDIO_WORKBENCH_P8_DRAFT.md`；`AGENTS.md`（现行改为 Phase 8，历史设计加 Phase 7 归档链接）；`LOG.md`、`LOG-INDEX.md`。
 - **决策与原因**：沿用前几期的换代做法。Phase 7 调用次数上限不覆盖会诊调用的缺口仍在 Non-Goals 里，用户未要求处理。Phase 8 是方案书 8.3 节最后一项。
 - **验证情况**：已验证：新 RFC 检查器评分 100、四条验证命令、17 条验收标准；`tests.test_rfc_checker tests.test_desktop_app` 通过（结果见本轮汇报）。未验证：全量测试未跑（本轮只动文档）；未用真实规划模型试规划。
-- **提交**：未提交。未开工。
+- **提交**：未提交。
+未开工。
 
 
 <a id="20261130-p8-m1-panel-trace-record"></a>
@@ -2312,3 +2317,65 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - `npm --prefix web test` 通过 116 个文件、1,567 项。`npm --prefix web run typecheck` 和 `npm --prefix web run build -- --configLoader runner` 通过，构建保留既有分块体积提示。RFC 整理、交叉复核和 Studio 全栈七项 Python 定向回归通过。
 - 本机 `python -m unittest discover -s tests` 用时 `1049.144s`，共 1,526 项，1,512 项通过、11 项跳过、2 项失败、1 项错误，退出 `1`。CLI 超时、门禁取消与子进程管道清理三项异常与基线记录一致。独立探针确认 `taskkill /T /F` 返回 `Access denied` 且测试子进程仍在运行。原始输出见 `%TEMP%/vibebaton-m5-r2-python-2987417e106b483cae23f4778595b5d4/stderr.log`，探针见 `%TEMP%/vibebaton-m5-r2-taskkill-probe.log`。上一轮编排器的四项门禁已通过，本轮 Python 全量待编排器复验。[门禁返工记录](#20261204-130057-p9-m5-gate-remediation)
 - 已自测，待用户验收。已记录中型项目手动切换专家小组后缺少就绪综合者的后续事项。回退参考为 `99f9a95` 及本轮工作树差异。[后续事项](docs/walkthrough_p9.md#后续事项)
+
+<a id="20261203-212500-dock-terminal-output"></a>
+### [20261203-212500-dock-terminal-output] 施工底栏“终端”补齐模型调用的提示词与输出落盘
+
+- **目的**：用户反馈施工页底栏“终端”里部分调用无输出记录。核对运行 `run-20261203-174817-b2b3ff` 后确认：只有 codex 的命令带 `-o {output_file}`，会把输出写进 `out/<key>.json`；claude（`--output-format json`）和 dsh（`--json`）的回复都只在 stdout，HTTP 提供方也不写 `prompts/<key>.md`。所以这些调用的输出或提示词显示为“未记录”。另外，前端在调用进行中打开过一次后，会把“暂无输出”的结果缓存下来，调用完成后也不再重读。
+- **改动文件**：`src/vibebaton/engine.py`（`_dispatch_provider`：HTTP 调用前写提示词文件；调用返回后，如果输出文件不存在或为空，就把引擎实际采用的 `res.text` 写入；CLI 自己写过的输出文件保持不动）、`tests/test_http_provider_engine.py`、`web/src/components/guided/BottomDock.tsx`（已读回但无输出的调用在下次打开时重新读取）、`web/src/components/guided/BottomDock.test.ts`。
+- **决策**：在引擎统一补写，没有逐个改提供方的命令模板，因为模板属于用户配置，且 claude/dsh 没有对应的输出文件参数。没有把超时、停滞调用的 stderr 当作输出写入，以免影响 `evidence.task_deliverable_summaries` 的交付摘要。改动之前已经落盘的历史运行不会回填。
+- **验证**：先写测试，3 项新断言在修复前失败，修复后通过。Vitest 全量 107 个文件、1395 项通过；`npm run build -- --configLoader runner` 通过。Python 全量 1454 项中有 2 个错误，都来自 `test_sandbox` 的 `test_bundled_runtime_runs_startup_commands_in_an_unrelated_repo`（`python -m vibebaton --help` 的 stdout 为 None）；在干净的 HEAD `4d1b9bd` 工作树上同样失败，属于既有问题，与本次改动无关。尚未在真实运行中打开 Studio 实测。
+- **提交**：`89472b3`（LOG 条目先被 `9bb1781` 一并带入）。
+
+
+<a id="20261204-041500-stale-running-read-recovery"></a>
+### [20261204-041500-stale-running-read-recovery] 修复后台守护进程中断后仍显示 RUNNING 无提示的问题并续跑自举运行
+
+- **目的**：用户检查自举运行 `run-20261203-174817-b2b3ff` 时发现守护进程已退出但运行状态仍停在 `RUNNING` 且界面无中断提示；续跑该运行（PID `73660`）并根治该问题。
+- **根因**：`StateStore._reap_stale_locks_in_conn` 原仅在写路径（`create_run`、`resume_run` 等）调用，从未在读路径（`get_run`、`get_active_run`、`list_runs` / `get_latest_run`）执行，导致 SSE、轮询接口与状态查询持续返回陈旧的 `RUNNING`。同时前端缺少 `executor_recovered` 事件本地化及专用恢复横幅文案。
+- **修改**：
+  - `src/vibebaton/db.py`：新增 `_reap_stale_locks_safely` 并在 `get_run`、`get_active_run`、`list_runs` 读路径调用（遇只读连接异常安全忽略，非 `pid:` 合成锁保留），一旦发现已退出进程锁立即回收锁、重置卡住的任务为 `PENDING`、将运行置为 `PAUSED` 并写入 `executor_recovered` 事件。
+  - `web/src/i18n/liveEvents.ts`、`web/src/i18n/messages.ts`、`web/src/components/guided/GuidedWorkbench.tsx`：补齐 `executor_recovered` 中英文标签与摘要，在施工台为意外中断恢复的运行展示明确的中英文提示横幅及「继续运行」操作。
+  - `tests/test_core.py`、`web/src/i18n/liveEvents.test.ts`、`web/src/components/guided/GuidedWorkbench.test.ts`：补充读路径回收与合成锁保留、事件翻译及恢复横幅单测。
+- **验证**：
+  - Python `tests.test_core`、`tests.test_stdlib_only`、`tests.test_web_server` 共 101 项通过。
+  - Vitest `liveEvents.test.ts`、`i18n.test.ts`、`GuidedWorkbench.test.ts`、`tokensContract.test.ts` 共 4 文件 135 项通过；`vite build --configLoader runner` 通过。
+  - `tsc --noEmit` 在本次修改文件零错误（工作区另存在他处未提交 `GuidedSignOffPanel.tsx` 重复实现报错，未触碰）。
+- **提交**：仅将本次修复、测试与日志提交至本地 `main`；未触碰正在自举运行的 `dev` 分支及工作树其余未提交改动。
+
+<a id="20261204-081900-failed-run-retry-decision"></a>
+### [20261204-081900-failed-run-retry-decision] M3 失败根因、运行失败弹出决策并可在 Studio 内重试，续跑自举运行
+
+- **目的**：自举运行 `run-20261203-174817-b2b3ff` 在 M3 以 FAILED 结束；用户要求修复后继续跑，并修复“运行失败未弹窗”和“运行失败无法在 VibeBaton 中直接决策”两个问题。
+- **M3 失败根因**：M3-T5（M3 收尾：全量 Python 回归与 LOG）的门禁是 `python -m unittest discover -s tests`，三次尝试都以 exit=124 在 600 秒处超时，并不是断言失败。门禁上限已由 `b598370` 提到 1800 秒，但当时在跑的守护进程加载的是旧代码。实测 M3 分支全量 1524 项耗时 1043 秒（与其他测试并行时），超过 600 秒、低于 1800 秒；另有 2 项 `test_web_fullstack` 报错，原因是临时副本没挂 `web/node_modules`，引擎建任务 worktree 时会挂共享依赖，不受影响。
+- **未弹窗与无法决策的根因**：FAILED 是终态，施工台只显示红色横幅，唯一操作是“停止并重新规划”，没有像 WAITING_HUMAN 那样占据抽屉的决策面板，也没有重试路径。此外这次运行由 MCP 发起，不是引导会话的当前运行，Studio 把它当“查看其他运行”，连横幅都不显示。
+- **修改**：
+  - `src/vibebaton/db.py`：新增 `StateStore.retry_failed_run`，仅接受 FAILED、无执行锁/停止请求、无冲突运行；把 FAILED 任务与里程碑重置为 PENDING，清零 `self_heal_count`、`review_reject_count`（保留 `attempts` 与升级角色），运行置 PAUSED、清 `finished_at`，写 `failure_retried` 事件。
+  - `src/vibebaton/web_server.py`：新增 `POST /api/runs/{id}/retry`（纳入启动锁），非 FAILED 返回 409 `RUN_NOT_FAILED`；重置后走现有 `resume_run` 与分离守护进程派生，派生失败时运行留在 PAUSED，可再续跑。
+  - 前端：`client.retryRun`、`runStore` 新动作 `retry`；`ContextDrawer.tsx` 新增 `FailedRunDecisionPanel`（重试失败任务 / 停止并重新规划 / 稍后处理），运行失败时自动占据抽屉；`GuidedFailedBanner` 增加重试按钮；会话自己的运行或仓库最新一次运行（如 MCP 发起）都会弹出决策，更早的历史运行只查看；“停止并重新规划”依赖引导会话，只对会话运行提供；失败详情只列 FAILED 任务的错误，不再混入已通过任务的历史报错；中英文案补齐。
+- **决策**：重试不复用 `human_decision` 批准事件，因为该事件会把“业主已批准、不得返回 PLAN_AMENDMENT”的强指令注入后续提示词，与“重试”语义不符；重试也不带备注，避免给出不会传到模型的输入框。没有把“任务耗尽自愈后转 WAITING_HUMAN”作为方案，那会改变整套失败语义和大量既有测试。
+- **验证**：
+  - Python：`test_web_server`（新增重试成功 / 非 FAILED 拒绝 / 派生失败留 PAUSED）、`test_engine_lean_flow`（新增“里程碑失败 → 重试 → 到达待终审，已通过的构建不重跑”）、`test_core`、`test_stdlib_only`、`test_engine_lineage` 共 136 项通过。
+  - Vitest 全量 107 个文件 1409 项通过；`tsc --noEmit` 除 `GuidedSignOffPanel.tsx` 重复实现（工作区他处未提交改动，未触碰）外零错误；在不含他处改动的干净 worktree 上，`3ebb202` 的相关 3 个测试文件 86 项通过，类型错误仅剩 HEAD 原本就有的 `restoreWorkspaceStash` 引用（来自先前提交，对应客户端与面板改动未提交）。`vite build --configLoader runner` 通过。
+  - 实机：重启 7860（`--no-open`，加载新代码）后，在内置浏览器打开该运行，失败横幅与决策面板自动出现、详情只剩门禁超时；点击“重试失败任务”后运行转 RUNNING，事件依次为 `failure_retried`、`run_resumed`、`daemon_spawned`（PID 37448），M3-T5 第 4 次尝试已调用 `codex_sub:gpt-6.2-sol@max`，守护进程加载 1800 秒门禁上限。
+  - 未验证：M3-T5 及后续 M4、M5 是否通过，取决于正在进行的续跑。
+- **提交**：`3ebb202`（重试接口与失败决策）、`a06619a`（最新运行也弹决策、详情只列失败任务）；主工作树中他处未提交改动（暂存恢复等）保持原样，只把本次改动写入暂存区提交。未推送。
+
+<a id="20261204-163500-plain-criteria-explanations"></a>
+### [20261204-163500-plain-criteria-explanations] 自举运行跑完到待终审；验收条件“通俗说明”改由模型生成
+
+- **目的**：用户要求盯着续跑的 M3 跑完，并修复签收页“验收条件与证据”里“通俗说明”和原文几乎一样的问题。
+- **运行结果**：`run-20261203-174817-b2b3ff` 在 M3-T5 第 5 次尝试通过（门禁上限 1800 秒生效），之后 M4、M5 依次通过，14:22 进入 `READY_FOR_FINAL_GATE`，等待 L0 终审合入 `main`（未代为批准）。
+- **根因**：通俗说明是前端规则改写，只把反引号里的命令、接口、文件名替换成“自动化测试 / 后台接口 / 相关文件”，标识符加「」，其余逐字照搬；本次运行的验收条件都是长句，改写后几乎就是原文。
+- **修改**：
+  - `src/vibebaton/translation.py`：`translate_texts` 新增 `mode="plain"`，用架构师模型为不写代码的读者解释每条验收条件（检查什么、达标后能看到什么），按运行、语言缓存在 `.baton/runs/<run>/plain.json`；返回空串或与原文相同视为“无需解释”，同样缓存，避免重复调用。
+  - `src/vibebaton/web_server.py`：`POST /api/runs/{id}/translations` 接受可选 `mode`，非法值 400。
+  - `web/src/api/client.ts`、`GuidedWorkbench.tsx`：加载器透传 `mode`。
+  - `GuidedSignOffPanel.tsx`：证据加载后以 `mode: 'plain'` 请求一次全部验收条件，结果交给证据矩阵；请求中不显示规则改写，避免闪烁。
+  - `EvidenceMatrix.tsx`：优先显示模型解释；空串不显示；模型不可用或失败时才退回规则改写，并且规则改写若只是加引号或空格变化（与原文同义）不再显示。
+- **决策**：复用已有的“模型翻译签收文本”链路与缓存方式，不新增路由；每次运行每种语言只调一次模型。没有选择单纯隐藏近似重复的规则改写，因为那样大多数条目会没有通俗说明。
+- **验证**：
+  - Python：`test_translation`（新增 plain 模式缓存与空答案、非法 mode、端点独立缓存）、`test_web_server`、`test_stdlib_only` 共 93 项通过；仅暂存区内容的干净副本上 `test_translation` 11 项通过。
+  - Vitest 全量 107 个文件 1411 项通过（新增矩阵优先模型解释 / 加载中不显示 / 引号改写不算解释、签收面板以 plain 模式请求一次）；`vite build --configLoader runner` 通过；`tsc` 仅余 `GuidedSignOffPanel.tsx` 既有重复实现错误（他处未提交改动）。
+  - 实机：重启 7860 后在内置浏览器打开该运行签收页，英文、中文各调用一次模型，20 条验收条件全部显示改写后的白话解释（例：第 1 条“检查网页端与后台对中英文方案草稿的评分……是否一致”），缓存写入 `plain.json`。
+- **提交**：`8d0c8b3`（后端 plain 模式、客户端与加载器透传）。`EvidenceMatrix.tsx`、`GuidedSignOffPanel.tsx` 及其测试中的改动建立在工作区尚未提交的通俗说明功能之上，随该批改动留在工作区未提交。未推送。

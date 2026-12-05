@@ -1484,6 +1484,16 @@ export class BatonApiClient {
     return this.requestJson(`/api/runs/${encodeURIComponent(id)}/control`, { method: 'POST', body: { action } });
   }
 
+  /** Reopen a FAILED run from its failed tasks and milestones. */
+  retryRun(id: string): Promise<{
+    run_id: string;
+    status: string;
+    retried_tasks: string[];
+    daemon_pid?: number;
+  }> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(id)}/retry`, { method: 'POST', body: {} });
+  }
+
   resolveRun(id: string, decision: RunDecision, note?: string): Promise<{
     run_id: string;
     decision: RunDecision;
@@ -1688,8 +1698,11 @@ export class BatonApiClient {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/criterion-bindings/confirm`, { method: 'POST', body });
   }
 
-  translateRunTexts(runId: string, locale: 'zh' | 'en', texts: string[]): Promise<RunTranslationsResponse> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/translations`, { method: 'POST', body: { locale, texts } });
+  /** `mode: 'plain'` asks for plain-language explanations instead; an empty string means none is needed. */
+  translateRunTexts(runId: string, locale: 'zh' | 'en', texts: string[], mode?: 'plain'): Promise<RunTranslationsResponse> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/translations`, {
+      method: 'POST', body: mode ? { locale, texts, mode } : { locale, texts },
+    });
   }
 
   resolveRunTask(runId: string, { taskId, choice, note = '' }: ResolveRunTaskRequest): Promise<ResolveRunTaskResult> {

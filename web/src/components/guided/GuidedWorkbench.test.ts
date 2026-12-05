@@ -13,7 +13,7 @@ import type { RunListItem } from '../../types/graph';
 import workbenchSource from './GuidedWorkbench.tsx?raw';
 import { BottomDock, type BottomDockProps } from './BottomDock';
 import {
-  ContextDrawer, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
+  ContextDrawer, FailedRunDecisionPanel, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
 } from './ContextDrawer';
 import { GuidedDecisionDrawer } from './GuidedDecisionDrawer';
 import { HandoffCard } from './HandoffCard';
@@ -1186,6 +1186,8 @@ describe('GuidedWorkbench live interactions', () => {
 
     current = relaySnapshot({}, { id: 'r1', status: 'FAILED' });
     await rerender();
+    // The failure decision owns the drawer first; leaving it for later shows the overview again.
+    await act(async () => { (find((node) => node.type === FailedRunDecisionPanel).props.onLater as () => void)(); });
     const stop = overview().props.onStop as () => void;
     expect(stop).toEqual(expect.any(Function));
     await act(async () => { stop(); });
@@ -1198,6 +1200,62 @@ describe('GuidedWorkbench live interactions', () => {
     expect(overview().props.history).toBeUndefined();
   });
 
+  test('a failed run opens a decision in the drawer: retry, stop and replan, or decide later', async () => {
+    setup(relaySnapshot());
+    const store = useStore();
+    const rerender = await mount();
+    // A passed task's error from an earlier attempt is not part of the failure.
+    current = relaySnapshot({ tasks: [
+      { id: 'T1', milestone_id: 'M1', title: 'Recovered', status: 'PASSED', last_error: 'Old timeout' },
+      { id: 'T2', milestone_id: 'M1', title: 'Broken', status: 'FAILED', last_error: 'Gate timed out' },
+    ] }, { id: 'r1', status: 'FAILED', summary: 'Milestone M3 failed.', updated_at: 50 });
+    await rerender();
+    expect(drawer().props.owner).toBe('decision');
+    const panel = find((node) => node.type === FailedRunDecisionPanel);
+    expect(panel.props).toMatchObject({ runId: 'r1', detail: ['Milestone M3 failed.', 'Gate timed out'].join('\n'), primary: true });
+    const copy = MESSAGES.en.guided.m3.failed;
+    const html = renderToStaticMarkup(createElement(FailedRunDecisionPanel,
+      panel.props as unknown as Parameters<typeof FailedRunDecisionPanel>[0]));
+    for (const text of [copy.decisionTitle(shortRunId('r1')), 'Milestone M3 failed.', copy.retry, copy.later]) {
+      expect(html).toContain(text);
+    }
+    expect(html).toContain(copy.replan.replace('&', '&amp;'));
+
+    await act(async () => { (panel.props.onRetry as (id: string) => void)('r1'); });
+    expect(store.onChangeRun).toHaveBeenCalledWith('r1', 'retry');
+    // The banner keeps the retry once the drawer decision is left for later.
+    await act(async () => { (find((node) => node.type === FailedRunDecisionPanel).props.onLater as () => void)(); });
+    expect(drawer().props.owner).toBe('overview');
+    expect(has((node) => node.type === FailedRunDecisionPanel)).toBe(false);
+    const banner = find((node) => node.type === GuidedFailedBanner);
+    await act(async () => { (banner.props.onRetry as () => void)(); });
+    expect(store.onChangeRun).toHaveBeenLastCalledWith('r1', 'retry');
+
+    // A later failure of the same run asks again.
+    current = relaySnapshot({}, { id: 'r1', status: 'FAILED', summary: 'Milestone M4 failed.', updated_at: 90 });
+    await rerender();
+    expect(drawer().props.owner).toBe('decision');
+  });
+
+  test('a latest run launched elsewhere asks too when it fails, without the session stop', async () => {
+    setup(relaySnapshot());
+    // A run started over MCP is the newest run but not the session's run.
+    const store = useStore({ recentRuns: [...recentRuns].reverse() });
+    const rerender = await mount();
+    await viewOld();
+    current = relaySnapshot({}, { id: OLD, status: 'FAILED', summary: 'Milestone M3 failed.' });
+    await rerender();
+    expect(drawer().props.owner).toBe('decision');
+    const panel = find((node) => node.type === FailedRunDecisionPanel);
+    expect(panel.props.runId).toBe(OLD);
+    expect(panel.props.onStopAndReplan).toBeUndefined();
+    await act(async () => { (panel.props.onRetry as (id: string) => void)(OLD); });
+    expect(store.onChangeRun).toHaveBeenCalledWith(OLD, 'retry');
+    const banner = find((node) => node.type === GuidedFailedBanner);
+    expect(banner.props.onStopAndReplan).toBeUndefined();
+    expect(banner.props.onRetry).toEqual(expect.any(Function));
+  });
+
   test('an older run that failed offers no stop and none of the current run\'s banners', async () => {
     setup(relaySnapshot());
     useStore();
@@ -1207,9 +1265,30 @@ describe('GuidedWorkbench live interactions', () => {
     await rerender();
     expect(overview().props.onStop).toBeUndefined();
     expect(has((node) => node.type === GuidedFailedBanner)).toBe(false);
+    expect(has((node) => node.type === FailedRunDecisionPanel)).toBe(false);
     current = relaySnapshot({}, { id: OLD, status: 'PAUSED' });
     await rerender();
     expect(has((node) => node.props.className === 'guided-workbench__paused')).toBe(false);
     expect(overview().props.snapshot).toBe(current);
+  });
+
+  test('an unexpectedly exited executor shows a dedicated recovery banner with the Resume action in EN and ZH', async () => {
+    setup(relaySnapshot({}, { id: 'r1', status: 'PAUSED', summary: 'Recovered after unexpected executor exit' }));
+    useStore();
+    const rerender = await mount();
+    const enBanner = find((node) => node.props.className === 'guided-workbench__paused');
+    expect(renderToStaticMarkup(enBanner)).toContain(MESSAGES.en.guided.workbench.executorRecoveredBanner);
+    expect(renderToStaticMarkup(enBanner)).toContain(MESSAGES.en.guided.workbench.resumeRun);
+
+    // Also recognizes the latest executor_recovered event even if summary was customized, in Chinese.
+    extra = { ...extra, locale: 'zh' };
+    current = relaySnapshot(
+      { events: [{ id: 12, kind: 'executor_recovered', message: 'Recovered after unexpected executor exit' }] },
+      { id: 'r1', status: 'PAUSED', summary: '' },
+    );
+    await rerender();
+    const zhBanner = find((node) => node.props.className === 'guided-workbench__paused');
+    expect(renderToStaticMarkup(zhBanner)).toContain(MESSAGES.zh.guided.workbench.executorRecoveredBanner);
+    expect(renderToStaticMarkup(zhBanner)).toContain(MESSAGES.zh.guided.workbench.resumeRun);
   });
 });

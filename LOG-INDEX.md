@@ -149,3 +149,7 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261204-115931-p9-m5-t3-closeout | 2026-12-04 | Phase 9 M5-T3 补录里程碑提交与全量门禁（验证基线 `6f6121b`） | [LOG.md](LOG.md#20261204-115931-p9-m5-t3-closeout) | 本机前端与定向回归通过，次轮编排器通过第 20 条
 20261204-130057-p9-m5-gate-remediation | 2026-12-04 | 固定报告兼容快照的时间数据并适配共享依赖下的 Vitest 启动 | [LOG.md](LOG.md#20261204-130057-p9-m5-gate-remediation) | 编排器四项门禁通过，本机 Python 全量受进程权限影响
 20261204-134035-p9-m5-edge-focus | 2026-12-04 | Phase 9 施工图五条连线键盘焦点修复与回归 | [LOG.md](LOG.md#20261204-134035-p9-m5-edge-focus) | 第 19 条及前端门禁通过，本轮 Python 全量待编排器复验
+20261203-212500-dock-terminal-output | 2026-12-03 | 施工底栏“终端”补齐模型调用的提示词与输出落盘 | [LOG.md](LOG.md#20261203-212500-dock-terminal-output) | 89472b3
+20261204-041500-stale-running-read-recovery | 2026-12-04 | 读路径自动回收已退出执行进程锁并提示恢复：修复守护进程意外中断后仍显示 RUNNING 无提示的问题，同步续跑 `run-20261203-174817-b2b3ff`（PID `73660`） | [LOG.md](LOG.md#20261204-041500-stale-running-read-recovery) | 已自测并提交至 `main`（未动 `dev`）
+20261204-081900-failed-run-retry-decision | 2026-12-04 | M3 失败根因（全量门禁 600 秒超时）、运行失败自动弹出决策面板并可在 Studio 内重试（含 MCP 发起的最新运行），续跑自举运行 | [LOG.md:2248](LOG.md#20261204-081900-failed-run-retry-decision) | 3ebb202, a06619a（未推送）
+20261204-163500-plain-criteria-explanations | 2026-12-04 | 自举运行跑完到待终审；签收页验收条件“通俗说明”改由模型按运行缓存生成，不再与原文相同 | [LOG.md:2266](LOG.md#20261204-163500-plain-criteria-explanations) | 8d0c8b3（前端矩阵部分随未提交通俗说明功能留在工作区；未推送）

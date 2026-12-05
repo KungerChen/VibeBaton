@@ -230,6 +230,9 @@ const GUIDED_M3_EN = {
     replan: 'Stop & replan',
     stopping: 'Stopping...',
     replanHint: 'Stop the run, then revise the blueprint using the failure context.',
+    decisionTitle: (shortId: string) => `Run ${shortId} failed and needs a decision from you`,
+    retryHint: 'Retry runs the failed tasks and milestones again with fresh attempts. Work that already passed is kept.',
+    later: 'Decide later',
   },
   signOff: {
     title: 'Review and sign off',
@@ -295,6 +298,26 @@ const GUIDED_M3_EN = {
       filesOnly: 'Related files changed. An automated check still needs to run.',
       boundNotRun: 'The selected check has yet to run.',
       unlinked: 'Still needs a check or manual review.',
+    },
+    dirtyWorktree: {
+      title: 'Local workspace has unsaved changes',
+      explain: 'Merging now could overwrite these local files. Save them safely first, then continue merging.',
+      modifiedTag: 'Modified',
+      untrackedTag: 'New file',
+      batonConfigTag: 'VibeBaton config',
+      moreFiles: (count: number) => `and ${count} more file(s)`,
+      showAll: 'Show all files',
+      stashAndMerge: 'Stash local changes & merge',
+      stashHint: 'Your local edits will be safely tucked away (not deleted), and you can restore them with one click after merging.',
+      manualCommandLabel: 'Or run in your terminal:',
+      copyCommand: 'Copy command',
+      copied: 'Copied',
+      stashedNotice: (count: number) => `Your ${count} local file(s) were safely stashed before merging and were not lost.`,
+      restoreStash: 'Restore stashed changes',
+      restoringStash: 'Restoring...',
+      stashRestored: 'Your stashed local changes have been restored to the workspace.',
+      stashConflict: 'Some restored files conflicted with the merged code. Your stash is still preserved in Git; check these files:',
+      stashNotFound: 'The saved stash entry was already restored or removed.',
     },
   },
   revision: {
@@ -615,6 +638,9 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     replan: '停止并重新规划',
     stopping: '正在停止……',
     replanHint: '停止运行后，结合失败上下文修改蓝图。',
+    decisionTitle: (shortId: string) => `运行 ${shortId} 失败了，需要你做决定`,
+    retryHint: '重试会让失败的任务和里程碑重新获得尝试次数再跑一遍，已通过的部分保留。',
+    later: '稍后处理',
   },
   signOff: {
     title: '检查并验收',
@@ -680,6 +706,26 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
       filesOnly: '改了相关文件，还没跑自动检查命令确认。',
       boundNotRun: '选好的检查命令还没运行。',
       unlinked: '还需要检查命令或人工核对。',
+    },
+    dirtyWorktree: {
+      title: '本地工作区有尚未保存的改动',
+      explain: '现在直接合并可能会覆盖你本地还没提交的文件。先安全收好这些改动，再继续合并即可。',
+      modifiedTag: '已修改',
+      untrackedTag: '新文件',
+      batonConfigTag: 'VibeBaton 配置',
+      moreFiles: (count) => `以及另外 ${count} 个文件`,
+      showAll: '展开全部文件',
+      stashAndMerge: '暂存本地改动并继续合并',
+      stashHint: '你的本地改动会被安全暂存（不会丢失），合并完成后可一键恢复。',
+      manualCommandLabel: '或自己在终端运行：',
+      copyCommand: '复制命令',
+      copied: '已复制',
+      stashedNotice: (count) => `合并前已帮你安全暂存了 ${count} 个本地文件（未丢失）。`,
+      restoreStash: '恢复刚才暂存的改动',
+      restoringStash: '正在恢复……',
+      stashRestored: '刚才暂存的本地改动已恢复到工作区。',
+      stashConflict: '恢复时部分文件与刚合并的代码发生冲突，暂存记录仍保留在 Git 中，请查看以下文件：',
+      stashNotFound: '该暂存记录已被恢复或清理。',
     },
   },
   revision: {
@@ -1475,6 +1521,7 @@ export interface Messages {
       waitingForRun: string;
       nodeHint: string;
       pausedBanner: string;
+      executorRecoveredBanner: string;
       resumeRun: string;
       newBlueprint: string;
       currentTeamPrefix: string;
@@ -1810,14 +1857,27 @@ export interface Messages {
     /** Build and Sign-Off: the bottom dock with the latest event, the timeline, model calls and gate receipts. */
     evidence: {
       title: string;
+      plainGuide: string;
+      plainLabel: string;
       note: string;
       summary(passed: number, failed: number, total: number): string;
       criterion: string;
       evidenceColumn: string;
       states: Record<'receipt_passed' | 'receipt_failed' | 'files_only' | 'not_linked' | 'bound_not_run', string>;
+      passedNote: string;
+      failedNote: string;
       filesOnlyNote: string;
       notLinkedNote: string;
       boundNotRunNote: string;
+      exitCodeOkHint: string;
+      exitCodeFailHint: string;
+      plainTokens: {
+        testCommand: string;
+        buildCommand: string;
+        apiCall: string;
+        file: string;
+        command: string;
+      };
       boundCommands: string;
       proposalAwaiting: string;
       confirmBinding: string;
@@ -2719,6 +2779,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         waitingForRun: 'Starting the build. The task map appears as soon as the plan is ready...',
         nodeHint: 'Click any step on the map, or the line between two steps, to read what happened there in plain words. The map only shows the run; nothing here changes it.',
         pausedBanner: 'The run is paused. You can resume where it stopped or start a new blueprint.',
+        executorRecoveredBanner: 'The background executor exited unexpectedly. The run was paused with its progress kept; resume when ready.',
         resumeRun: 'Resume run',
         newBlueprint: 'Start new Blueprint',
         currentTeamPrefix: 'Current team:',
@@ -3130,6 +3191,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       evidence: {
         title: 'Acceptance criteria and their evidence',
+        plainGuide: 'How to read this table: the left column lists each requirement from your plan, and the right column shows what the system verified. Only rows with passing automated checks are marked green; gray rows still need your own check.',
+        plainLabel: 'In plain words:',
         note: 'One row for each numbered criterion in the blueprint of this run. A row is linked only when its own text names a gate command or a changed file word for word. Nothing here is guessed.',
         summary: (passed, failed, total) => `${passed} of ${total} criteria have a gate receipt that passed`
           + (failed > 0 ? `; ${failed} have a gate receipt that failed` : ''),
@@ -3142,9 +3205,20 @@ export const MESSAGES: Record<Locale, Messages> = {
           not_linked: 'Not linked',
           bound_not_run: 'Bound, not run',
         },
+        passedNote: 'Automated checks ran and passed, confirming this requirement is met.',
+        failedNote: 'Automated checks failed, so this requirement is not met yet. Open the details below or select this row to request changes.',
         filesOnlyNote: 'This run changed a file the criterion names. A changed file is not a check, so it does not count as passed.',
-        notLinkedNote: 'This criterion names no gate command and no changed file.',
-        boundNotRunNote: 'Bound gate commands have not run yet, so this is not counted as passed.',
+        notLinkedNote: 'This requirement does not name an automated check or changed file, so the system cannot verify it automatically. Please check it yourself.',
+        boundNotRunNote: 'Automated check commands are linked to this requirement, but they have not run yet, so it is not counted as passed.',
+        exitCodeOkHint: '(normal)',
+        exitCodeFailHint: '(error)',
+        plainTokens: {
+          testCommand: 'automated tests',
+          buildCommand: 'build or code check',
+          apiCall: 'API request',
+          file: 'file',
+          command: 'automated check',
+        },
         boundCommands: 'Bound commands:',
         proposalAwaiting: 'Model proposal, awaiting confirmation',
         confirmBinding: 'Confirm this binding',
@@ -3153,13 +3227,13 @@ export const MESSAGES: Record<Locale, Messages> = {
         requestChangesForTicked: 'Request changes for the ticked criteria',
         changeNoteHeader: 'Criteria to address:',
         runLevelFiles: 'Run-level changed files',
-        runLevelFilesNote: 'Files changed in this run that no acceptance criterion cites.',
+        runLevelFilesNote: 'Files changed in this run that no acceptance criterion above named directly.',
         noRunLevelFiles: 'None.',
         openTask: (taskId) => `Task ${taskId}`,
         receipts: (count) => `Receipts (${count})`,
         files: 'Files:',
         runLevel: 'Run-level receipts',
-        runLevelNote: 'Gate commands that ran in this run and that no criterion names. They are listed here and not attached to a criterion by guesswork.',
+        runLevelNote: 'These automated checks ran during this run, but no single requirement above named them directly. They are listed here for reference.',
         noRunLevel: 'None.',
         noCriteria: 'The blueprint of this run has no numbered acceptance criteria.',
         noRfc: 'The blueprint saved with this run could not be read, so there are no rows.',
@@ -4050,6 +4124,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         waitingForRun: '正在启动施工，计划就绪后这里会显示任务地图……',
         nodeHint: '点地图上的任意一步，或两步之间的连线，用通俗的话查看那里发生了什么。地图只用来查看，在这里不会改动它。',
         pausedBanner: '运行已暂停，你可以从暂停处继续运行，或重新制定一份蓝图。',
+        executorRecoveredBanner: '后台执行进程意外中断，运行已自动暂停并保留当前进度。点击“继续运行”可从断点续跑。',
         resumeRun: '继续运行',
         newBlueprint: '重新制定蓝图',
         currentTeamPrefix: '当前团队：',
@@ -4461,6 +4536,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       evidence: {
         title: '验收条件与证据',
+        plainGuide: '怎么看这张表：左边是蓝图里约定的每一项验收要求，右边是系统查到的实际证据。只有自动检查全部通过才会标绿；标灰的条目表示还没有自动验证，需要你结合实际效果人工确认。',
+        plainLabel: '通俗说明：',
         note: '本次运行的蓝图里每条编号的验收条件占一行。只有条件自己的文字里逐字写了某条门禁命令或某个改动文件，才算有关联。这里没有任何推测。',
         summary: (passed, failed, total) => `${total} 条验收条件中，${passed} 条有通过的门禁回执`
           + (failed > 0 ? `，${failed} 条的门禁回执是失败` : ''),
@@ -4473,9 +4550,20 @@ export const MESSAGES: Record<Locale, Messages> = {
           not_linked: '未关联',
           bound_not_run: '已绑定但未运行',
         },
+        passedNote: '系统已自动运行检查并全部通过，这条要求已验证达成。',
+        failedNote: '自动检查没有通过，这条要求尚未满足。可以展开下方检查详情，或勾选此项让团队修改。',
         filesOnlyNote: '这次运行改动了这条条件提到的文件。改了文件不等于检查过，所以不计入通过。',
-        notLinkedNote: '这条条件里没有写任何门禁命令，也没有写改动的文件。',
-        boundNotRunNote: '绑定的门禁命令尚未运行，因此不计入通过。',
+        notLinkedNote: '这条要求没有关联自动检查或具体文件，系统无法自动判定，需要你亲自核对实际效果。',
+        boundNotRunNote: '已为这条要求指定检查命令，但这次运行尚未执行，因此暂不计入通过。',
+        exitCodeOkHint: '（正常）',
+        exitCodeFailHint: '（报错）',
+        plainTokens: {
+          testCommand: '自动化测试',
+          buildCommand: '构建或代码检查',
+          apiCall: '后台接口',
+          file: '相关文件',
+          command: '自动检查命令',
+        },
         boundCommands: '已绑定命令：',
         proposalAwaiting: '模型提议，等待确认',
         confirmBinding: '确认此绑定',
@@ -4484,13 +4572,13 @@ export const MESSAGES: Record<Locale, Messages> = {
         requestChangesForTicked: '针对勾选条件要求修改',
         changeNoteHeader: '需处理的验收条件：',
         runLevelFiles: '运行级改动文件',
-        runLevelFilesNote: '本次运行中改动但未被任何验收条件提及的文件。',
+        runLevelFilesNote: '本次运行改动了这些文件，但上面的验收条件里没有点名提到它们。',
         noRunLevelFiles: '无。',
         openTask: (taskId) => `任务 ${taskId}`,
         receipts: (count) => `回执（${count}）`,
         files: '文件：',
         runLevel: '运行级回执',
-        runLevelNote: '这次运行里跑过、但没有任何一条条件提到的门禁命令。它们列在这里，不靠猜测挂到某一条条件上。',
+        runLevelNote: '这些自动检查在本次运行中已经执行过，但没有和上面某一条具体要求直接对应，列在这里供你参考。',
         noRunLevel: '没有。',
         noCriteria: '本次运行的蓝图里没有编号的验收条件。',
         noRfc: '没能读到随本次运行保存的蓝图，所以没有可列的条件。',

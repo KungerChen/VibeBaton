@@ -745,6 +745,9 @@ class OrchestrationEngine:
             if active_provider.type == "http":
                 transport_model, _, effort_suffix = active_model.partition("@")
                 effort = effort_suffix or None
+                # The CLI runner saves the prompt itself; HTTP calls need it saved here.
+                prompt_file.parent.mkdir(parents=True, exist_ok=True)
+                prompt_file.write_text(full_prompt, encoding="utf-8")
             res = await invoke_provider(
                 active_provider,
                 model=transport_model,
@@ -765,6 +768,10 @@ class OrchestrationEngine:
                     "VIBEBATON_MILESTONE_ID": milestone_id or "",
                 },
             )
+            # CLIs that reply on stdout leave no output file; save the reply the run used.
+            if res.text.strip() and not (output_file.is_file() and output_file.stat().st_size):
+                output_file.parent.mkdir(parents=True, exist_ok=True)
+                output_file.write_text(res.text, encoding="utf-8")
             if record_role:
                 payload: dict[str, str | int | float] = {
                     "role": role_name,

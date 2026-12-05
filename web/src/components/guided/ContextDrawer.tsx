@@ -488,6 +488,48 @@ export interface RunDecisionPanelProps {
   onDecide(runId: string, action: 'approve' | 'reject', note: string): Promise<boolean>;
 }
 
+export interface FailedRunDecisionPanelProps {
+  runId: string;
+  detail: string | null;
+  locale: Locale;
+  busy: boolean;
+  disabled?: boolean;
+  primary?: boolean;
+  onRetry(runId: string): void;
+  /** Supply only when the run can be stopped for replan. */
+  onStopAndReplan?: () => void;
+  onLater(): void;
+}
+
+/** A FAILED run asks what to do next: retry the failed work, stop and replan, or leave it for later. */
+export function FailedRunDecisionPanel({
+  runId, detail, locale, busy, disabled = false, primary = true, onRetry, onStopAndReplan, onLater,
+}: FailedRunDecisionPanelProps) {
+  const copy = MESSAGES[locale].guided.m3.failed;
+  const blocked = busy || disabled;
+  return (
+    <div className="run-decision" data-run={runId} data-failed="true">
+      <header className="context-drawer__head">
+        <h2 className="context-drawer__title">{copy.decisionTitle(shortRunId(runId))}</h2>
+      </header>
+      <div className="context-drawer__upper">
+        <p className="run-decision__question" data-tone="failed">{detail?.trim() || copy.noDetails}</p>
+        <p className="context-drawer__hint">{copy.retryHint}</p>
+        {onStopAndReplan ? <p className="context-drawer__hint">{copy.replanHint}</p> : null}
+        <div className="context-drawer__actions">
+          <button type="button" className="context-drawer__button context-drawer__button--primary" disabled={blocked}
+            data-primary={primary ? 'true' : undefined} onClick={() => onRetry(runId)}>{copy.retry}</button>
+          {onStopAndReplan ? (
+            <button type="button" className="context-drawer__button" disabled={blocked}
+              onClick={onStopAndReplan}>{copy.replan}</button>
+          ) : null}
+          <button type="button" className="context-drawer__button" onClick={onLater}>{copy.later}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** A decision of the whole run that names no task, for example a milestone review asking to change the plan. */
 export function RunDecisionPanel({ runId, question, milestoneId, locale, busy, disabled = false, primary = true, onDecide }: RunDecisionPanelProps) {
   const messages = MESSAGES[locale];

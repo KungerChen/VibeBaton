@@ -709,8 +709,16 @@ class StateStore:
         return conn.execute("SELECT * FROM runs WHERE id = ? AND (? IS NULL OR repo_path = ?)",
                             (run_id, self.workspace, self.workspace)).fetchone()
 
+    def _reap_stale_locks_safely(self, conn: sqlite3.Connection) -> None:
+        """Reap dead executor locks on read paths without failing read-only connections."""
+        try:
+            self._reap_stale_locks_in_conn(conn)
+        except sqlite3.OperationalError:
+            pass
+
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:
+            self._reap_stale_locks_safely(conn)
             row = self._find_run_row(conn, run_id)
             return dict(row) if row else None
 
@@ -743,6 +751,7 @@ class StateStore:
         """Return the newest nonterminal run in this store, including one awaiting sign-off."""
         placeholders = ", ".join("?" for _ in _ACTIVE_RUN_STATUSES)
         with self._connect() as conn:
+            self._reap_stale_locks_safely(conn)
             row = conn.execute(
                 f"SELECT * FROM runs WHERE status IN ({placeholders}) AND (? IS NULL OR repo_path = ?) "
                 "ORDER BY created_at DESC, rowid DESC LIMIT 1",
@@ -780,6 +789,7 @@ class StateStore:
 
     def list_runs(self, limit: int = 20) -> list[dict[str, Any]]:
         with self._connect() as conn:
+            self._reap_stale_locks_safely(conn)
             rows = conn.execute(
                 "SELECT * FROM runs WHERE (? IS NULL OR repo_path = ?) ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 (self.workspace, self.workspace, limit),
@@ -918,6 +928,44 @@ class StateStore:
                 raise ActiveRunError(f"Repository already has active run {conflict}")
             conn.execute("UPDATE runs SET status = ?, updated_at = ? WHERE id = ?",
                          (RunStatus.RUNNING.value, time.time(), run_id))
+
+    def retry_failed_run(self, run_id: str) -> list[str]:
+        """Reopen a FAILED run as PAUSED: failed tasks and milestones go back to PENDING with fresh retry budgets.
+
+        Returns the reset task IDs. The caller resumes the run afterwards.
+        """
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._reap_stale_locks_in_conn(conn)
+            row = self._find_run_row(conn, run_id)
+            if not row:
+                raise ValueError(f"Run '{run_id}' not found")
+            if row["status"] != RunStatus.FAILED.value:
+                raise ValueError(f"Run {run_id} is {row['status']}, not FAILED")
+            if (conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
+                    or conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()):
+                raise ActiveRunError(f"Run {run_id} is stopping or still has an executor")
+            conflict = self._conflicting_run(conn, row)
+            if conflict:
+                raise ActiveRunError(f"Repository already has active run {conflict}")
+            task_ids = [r["id"] for r in conn.execute(
+                "SELECT id FROM tasks WHERE run_id = ? AND status = ? ORDER BY id", (run_id, TaskStatus.FAILED.value),
+            )]
+            conn.execute(
+                "UPDATE tasks SET status = ?, self_heal_count = 0, review_reject_count = 0, updated_at = ? "
+                "WHERE run_id = ? AND status = ?",
+                (TaskStatus.PENDING.value, now, run_id, TaskStatus.FAILED.value),
+            )
+            conn.execute("UPDATE milestones SET status = ?, updated_at = ? WHERE run_id = ? AND status = ?",
+                         (TaskStatus.PENDING.value, now, run_id, TaskStatus.FAILED.value))
+            conn.execute("UPDATE runs SET status = ?, finished_at = NULL, updated_at = ? WHERE id = ?",
+                         (RunStatus.PAUSED.value, now, run_id))
+            conn.execute("INSERT INTO events (run_id, kind, actor, message, payload_json, created_at) "
+                         "VALUES (?, 'failure_retried', 'human', ?, ?, ?)",
+                         (run_id, f"Retrying failed run ({', '.join(task_ids) or 'no failed tasks'})",
+                          json.dumps({"task_ids": task_ids}, ensure_ascii=False), now))
+        return task_ids
 
     def record_human_decision(
         self, run_id: str, decision: str, note: str = "", task_id: str | None = None

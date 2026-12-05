@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from vibebaton.config import HotReloadConfig, parse_config_dict
 from vibebaton.db import StateStore
@@ -27,7 +28,9 @@ from vibebaton.git_ops import (
 from vibebaton.schemas import (
     PlanDAG,
     ReviewVerdict,
+    RunStatus,
     SchemaValidationError,
+    TaskStatus,
     VerdictKind,
     extract_json_object,
 )
@@ -193,6 +196,67 @@ class TestDBAndQuotas(unittest.TestCase):
             self.assertGreater(store.get_provider_cooldown("claude_sub"), 0.5)
             store.reset_provider_backoff("claude_sub")
             self.assertEqual(store.get_provider_cooldown("claude_sub"), 0.0)
+
+    def test_read_paths_reap_dead_executor_locks_and_keep_synthetic_locks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = root / "repo"
+            repo.mkdir()
+            rfc = repo / "00_RFC.md"
+            rfc.write_text("# Demo\n", encoding="utf-8")
+            store = StateStore(root / "state.sqlite", workspace=repo)
+            plan = PlanDAG.from_dict({
+                "milestones": [{"id": "M1", "title": "M1", "tasks": [{"id": "M1-T1", "title": "Task"}]}]
+            })
+
+            def seed_stranded(run_id: str, token: str) -> None:
+                store.create_run(repo_path=repo, rfc_path=rfc, run_id=run_id)
+                store.register_plan(run_id, plan)
+                store.update_run_status(run_id, RunStatus.RUNNING)
+                store.update_task(run_id, "M1-T1", status=TaskStatus.RUNNING)
+                with store._connect() as conn:
+                    conn.execute(
+                        "INSERT INTO run_execution_locks (run_id, token) VALUES (?, ?)",
+                        (run_id, token),
+                    )
+
+            with mock.patch("vibebaton.db._pid_is_alive", return_value=False):
+                # get_run, get_active_run, and list_runs/get_latest_run all recover dead pid locks.
+                for idx, reader in enumerate((
+                    lambda rid: store.get_run(rid),
+                    lambda _rid: store.get_active_run(),
+                    lambda _rid: store.get_latest_run(),
+                ), start=1):
+                    rid = f"run-dead-{idx}"
+                    seed_stranded(rid, f"pid:999999:1:dead-{idx}")
+                    row = reader(rid)
+                    self.assertIsNotNone(row)
+                    assert row is not None
+                    self.assertEqual(row["id"], rid)
+                    self.assertEqual(row["status"], RunStatus.PAUSED.value)
+                    self.assertEqual(row["summary"], "Recovered after unexpected executor exit")
+                    task = store.get_task(rid, "M1-T1")
+                    self.assertIsNotNone(task)
+                    assert task is not None
+                    self.assertEqual(task["status"], TaskStatus.PENDING.value)
+                    with store._connect() as conn:
+                        self.assertIsNone(
+                            conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (rid,)).fetchone()
+                        )
+                    self.assertIn("executor_recovered", [ev["kind"] for ev in store.get_events(rid)])
+                    store.update_run_status(rid, RunStatus.COMPLETED)
+
+                # Synthetic non-pid tokens are preserved by read paths.
+                synth_rid = "run-synthetic-lock"
+                seed_stranded(synth_rid, "test-token")
+                synth_row = store.get_run(synth_rid)
+                self.assertIsNotNone(synth_row)
+                assert synth_row is not None
+                self.assertEqual(synth_row["status"], RunStatus.RUNNING.value)
+                with store._connect() as conn:
+                    self.assertIsNotNone(
+                        conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (synth_rid,)).fetchone()
+                    )
 
 
 class TestGitWorktreeAndWhitelist(unittest.TestCase):
