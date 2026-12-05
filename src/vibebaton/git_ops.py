@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -11,7 +12,7 @@ import tempfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, TypedDict
+from typing import Any, Protocol, TypedDict
 
 
 class GitError(RuntimeError):
@@ -148,15 +149,58 @@ def create_backup_tag(repo: Path, run_id: str, base_branch: str) -> str:
     return tag
 
 
-def uncommitted_paths(repo: Path) -> list[str]:
+def uncommitted_entries(repo: Path) -> list[dict[str, str]]:
     """Protect tracked project files and untracked work outside the runtime directory."""
     entries = _git_paths(repo, ["status", "--porcelain", "--no-renames", "-z"])
-    paths: list[str] = []
+    result: list[dict[str, str]] = []
     for entry in entries:
         code, path = entry[:2], entry[3:]
         if code != "??" or not (path == ".baton" or path.startswith(".baton/")):
-            paths.append(path)
-    return paths
+            result.append({"path": path, "status": "untracked" if code == "??" else "modified"})
+    return result
+
+
+def uncommitted_paths(repo: Path) -> list[str]:
+    """Protect tracked project files and untracked work outside the runtime directory."""
+    return [entry["path"] for entry in uncommitted_entries(repo)]
+
+
+def stash_uncommitted_changes(repo: Path, message: str) -> dict[str, Any] | None:
+    """Stash uncommitted project files (leaving untracked .baton runtime files intact)."""
+    dirty = uncommitted_paths(repo)
+    if not dirty:
+        return None
+    _run_git(repo, ["stash", "push", "-u", "-m", message], paths=dirty)
+    stash_sha = _run_git(repo, ["rev-parse", "--verify", "stash@{0}"]).stdout.strip()
+    return {"stash_sha": stash_sha, "message": message, "files": dirty}
+
+
+def restore_stashed_changes(repo: Path, stash_sha: str) -> dict[str, Any]:
+    """Restore a previously created stash by commit SHA using ``git stash pop``."""
+    sha = stash_sha.strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
+        raise GitError("Invalid stash identifier")
+    listed = _run_git(repo, ["stash", "list", "--format=%H%x00%gd"], check=False)
+    ref: str | None = None
+    for line in listed.stdout.splitlines():
+        if "\x00" not in line:
+            continue
+        commit_sha, candidate_ref = line.split("\x00", 1)
+        if commit_sha.strip().lower() == sha or commit_sha.strip().lower().startswith(sha):
+            ref = candidate_ref.strip()
+            break
+    if not ref:
+        raise GitError("STASH_NOT_FOUND")
+    proc = _run_git(repo, ["stash", "pop", ref], check=False)
+    if proc.returncode == 0:
+        return {"ok": True, "restored": True, "conflicts": []}
+    conflicts = _run_git(repo, ["diff", "--name-only", "--diff-filter=U"], check=False).stdout.splitlines()
+    return {
+        "ok": False,
+        "restored": False,
+        "conflicts": [path for path in conflicts if path.strip()],
+        "error": (proc.stderr or proc.stdout).strip(),
+    }
 
 
 def restore_backup_tag(repo: Path, run_id: str, base_branch: str) -> str:

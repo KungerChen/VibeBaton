@@ -612,6 +612,58 @@
   gap: 0.5rem;
 }
 
+.guided-sign-off__dirty-list {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0.5rem 0 0;
+  padding-inline-start: 1.25rem;
+}
+
+.guided-sign-off__dirty-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.guided-sign-off__dirty-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.0625rem 0.375rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: var(--fs-badge);
+  font-weight: var(--fw-medium);
+}
+
+.guided-sign-off__dirty-actions {
+  display: grid;
+  justify-items: start;
+  gap: 0.375rem;
+  margin-top: 0.625rem;
+}
+
+.guided-sign-off__dirty-hint {
+  margin: 0.25rem 0 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+.guided-sign-off__stash-banner {
+  display: grid;
+  justify-items: start;
+  gap: 0.375rem;
+  margin-top: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
+}
+
+.guided-sign-off__stash-banner p {
+  margin: 0;
+}
+
 .guided-sign-off__done pre,
 .guided-sign-off__error pre,
 .guided-sign-off__verification pre {

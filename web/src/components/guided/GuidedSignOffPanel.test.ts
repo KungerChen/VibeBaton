@@ -1060,3 +1060,52 @@ test.each(['en', 'zh'] as const)('an actual approval shows localized pass and fa
   expect(markup).toContain(copy.m3.signOff.verificationFailed + ' (1)');
   expect(markup).not.toMatch(/\b(?:PASS|FAIL)\b/);
 });
+
+test('on 409 DIRTY_WORKTREE shows dirty files, copyable command, and one-click stash & merge', async () => {
+  const dirtyCopy = en.m3.signOff.dirtyWorktree;
+  const finalizer = vi.fn<NonNullable<GuidedSignOffPanelProps['finalizer']>>()
+    .mockRejectedValueOnce(new ApiError(409, 'Commit or stash uncommitted changes first: .baton/baton.toml, notes.md', {
+      code: 'DIRTY_WORKTREE',
+      dirty_files: ['.baton/baton.toml', 'notes.md'],
+      dirty_entries: [
+        { path: '.baton/baton.toml', status: 'modified' },
+        { path: 'notes.md', status: 'untracked' },
+      ],
+    }))
+    .mockResolvedValueOnce(approval());
+
+  await mount({ finalizer });
+  await click(en.signOff.approve);
+
+  const markup = html();
+  expect(markup).toContain('data-outcome="dirty_worktree"');
+  expect(markup).toContain(dirtyCopy.title);
+  expect(markup).toContain('.baton/baton.toml');
+  expect(markup).toContain('notes.md');
+  expect(markup).toContain(dirtyCopy.modifiedTag);
+  expect(markup).toContain(dirtyCopy.untrackedTag);
+  expect(markup).toContain(dirtyCopy.batonConfigTag);
+  expect(markup).toContain('git stash push -u');
+
+  await click(dirtyCopy.stashAndMerge);
+  expect(finalizer).toHaveBeenNthCalledWith(2, 'run-42', { action: 'approve', stash_dirty: true });
+  expect(html()).toContain('data-outcome="merged"');
+});
+
+test('when approval returns stashed info, offers one-click restore and confirms restoration', async () => {
+  const dirtyCopy = en.m3.signOff.dirtyWorktree;
+  const stashSha = '1234567890abcdef1234567890abcdef12345678';
+  const finalizer = vi.fn<NonNullable<GuidedSignOffPanelProps['finalizer']>>(async () => ({
+    ...approval(),
+    stashed: { stash_sha: stashSha, message: 'vibebaton-approve-run-42', files: ['notes.md'] },
+  }));
+  const stashRestorer = vi.fn(async (sha: string) => ({ ok: true as const, restored: true as const, stash_sha: sha }));
+
+  await mount({ finalizer, stashRestorer });
+  await click(en.signOff.approve);
+
+  expect(html()).toContain(dirtyCopy.stashedNotice(1));
+  await click(dirtyCopy.restoreStash);
+  expect(stashRestorer).toHaveBeenCalledWith(stashSha);
+  expect(html()).toContain(dirtyCopy.stashRestored);
+});

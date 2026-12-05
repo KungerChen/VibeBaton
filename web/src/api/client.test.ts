@@ -1259,3 +1259,28 @@ test('requestJson converts 2xx non-JSON responses into ApiError instead of raw S
     keepalive: true,
   });
 });
+
+test('finalizeRun forwards stash_dirty only when true and restoreWorkspaceStash posts stash_sha', async () => {
+  const okFinalize: FinalizeResult = {
+    ok: true, run_id: 'run-1', action: 'approve', status: 'COMPLETED', backup_tag: null,
+    base_branch: 'main', base_head: 'abc123', merged_commit: 'abc123', changed_files: [],
+  };
+  const fetchImpl = healthyFetch()
+    .mockResolvedValueOnce(Response.json(okFinalize))
+    .mockResolvedValueOnce(Response.json(okFinalize))
+    .mockResolvedValueOnce(Response.json({ ok: true, restored: true, stash_sha: '1234567890abcdef' }));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  await client.finalizeRun('run-1', { action: 'approve', stash_dirty: true });
+  await client.finalizeRun('run-1', { action: 'approve' });
+  await expect(client.restoreWorkspaceStash('1234567890abcdef')).resolves.toEqual({
+    ok: true, restored: true, stash_sha: '1234567890abcdef',
+  });
+
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([
+    ['/api/runs/run-1/finalize', jsonRequest('POST', { action: 'approve', note: '', stash_dirty: true })],
+    ['/api/runs/run-1/finalize', jsonRequest('POST', { action: 'approve', note: '' })],
+    ['/api/workspace/stash/restore', jsonRequest('POST', { stash_sha: '1234567890abcdef' })],
+  ]);
+});

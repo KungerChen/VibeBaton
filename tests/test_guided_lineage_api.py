@@ -424,3 +424,58 @@ class TestGuidedLineageApi(GuidedApiTestCase):
         for path, payload in (("control", {"action": "resume"}), ("finalize", {"action": "approve"})):
             status, body = self._post(f"/api/runs/{first}/{path}", payload)
             self.assertEqual((status, body.get("code")), (409, "RUN_STALE"), body)
+
+    def test_dirty_worktree_returns_structured_entries_excluding_untracked_baton(self) -> None:
+        self.external_commit("tracked.txt", "v1\n")
+        first = self.launch()
+        self.commit_run(first, "feature.txt", "B\n")
+        (self.repo / "tracked.txt").write_text("v2\n", encoding="utf-8")
+        (self.repo / "untracked.txt").write_text("new\n", encoding="utf-8")
+        (self.repo / ".baton" / "runtime-note.txt").write_text("ignore me\n", encoding="utf-8")
+
+        status, body = self._post(f"/api/runs/{first}/finalize", {"action": "approve"})
+        self.assertEqual((status, body.get("code")), (409, "DIRTY_WORKTREE"), body)
+        self.assertEqual(set(body["dirty_files"]), {"tracked.txt", "untracked.txt"})
+        entries = {entry["path"]: entry["status"] for entry in body["dirty_entries"]}
+        self.assertEqual(entries, {"tracked.txt": "modified", "untracked.txt": "untracked"})
+        self.assertNotIn(".baton/runtime-note.txt", entries)
+
+    def test_approve_with_stash_dirty_and_restore_preserves_local_files(self) -> None:
+        self.external_commit("tracked.txt", "v1\n")
+        first = self.launch()
+        self.commit_run(first, "feature.txt", "B\n")
+        (self.repo / "tracked.txt").write_text("v2\n", encoding="utf-8")
+        (self.repo / "untracked.txt").write_text("new\n", encoding="utf-8")
+        (self.repo / ".baton" / "runtime-note.txt").write_text("ignore me\n", encoding="utf-8")
+
+        status, body = self._post(f"/api/runs/{first}/finalize", {"action": "approve", "stash_dirty": True})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["status"], "COMPLETED")
+        stashed = body.get("stashed")
+        self.assertIsInstance(stashed, dict)
+        self.assertRegex(stashed["stash_sha"], r"^[0-9a-f]{40}$")
+        self.assertEqual(set(stashed["files"]), {"tracked.txt", "untracked.txt"})
+        self.assertEqual((self.repo / "feature.txt").read_text(encoding="utf-8"), "B\n")
+        self.assertEqual((self.repo / ".baton" / "runtime-note.txt").read_text(encoding="utf-8"), "ignore me\n")
+        self.assertEqual((self.repo / "tracked.txt").read_text(encoding="utf-8"), "v1\n")
+        self.assertFalse((self.repo / "untracked.txt").exists())
+
+        restore_status, restore_body = self._post("/api/workspace/stash/restore", {"stash_sha": stashed["stash_sha"]})
+        self.assertEqual(restore_status, 200, restore_body)
+        self.assertTrue(restore_body["restored"])
+        self.assertEqual((self.repo / "tracked.txt").read_text(encoding="utf-8"), "v2\n")
+        self.assertEqual((self.repo / "untracked.txt").read_text(encoding="utf-8"), "new\n")
+
+    def test_failed_approve_with_stash_dirty_restores_local_files(self) -> None:
+        self.external_commit("tracked.txt", "v1\n")
+        self.external_commit("conflict.txt", "base\n")
+        first = self.launch()
+        self.commit_run(first, "conflict.txt", "run-side\n")
+        self.external_commit("conflict.txt", "main-side\n")
+        (self.repo / "tracked.txt").write_text("local-edit\n", encoding="utf-8")
+        (self.repo / "scratch.txt").write_text("keep-me\n", encoding="utf-8")
+
+        status, body = self._post(f"/api/runs/{first}/finalize", {"action": "approve", "stash_dirty": True})
+        self.assertEqual((status, body.get("code")), (409, "INTEGRATION_CONFLICT"), body)
+        self.assertEqual((self.repo / "tracked.txt").read_text(encoding="utf-8"), "local-edit\n")
+        self.assertEqual((self.repo / "scratch.txt").read_text(encoding="utf-8"), "keep-me\n")

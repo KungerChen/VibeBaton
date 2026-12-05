@@ -59,7 +59,10 @@ from .git_ops import (
     integrate_in_isolated_worktree,
     squash_in_isolated_worktree,
     resolve_ref_sha,
+    restore_stashed_changes,
     revert_range,
+    stash_uncommitted_changes,
+    uncommitted_entries,
     uncommitted_paths,
 )
 from .graph_engine import SCENARIOS, simulate_graph
@@ -171,6 +174,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/workspace/browse"), "_post_workspace_browse"),
     ("POST", re.compile(r"/api/workspace/open"), "_post_workspace_open"),
     ("POST", re.compile(r"/api/workspace/init-git"), "_post_workspace_init_git"),
+    ("POST", re.compile(r"/api/workspace/stash/restore"), "_post_workspace_stash_restore"),
     ("GET", re.compile(r"/api/guided/session"), "_get_guided_session"),
     ("PUT", re.compile(r"/api/guided/session"), "_put_guided_session"),
     ("POST", re.compile(r"/api/guided/session/reset"), "_post_guided_session_reset"),
@@ -1072,7 +1076,8 @@ def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
         raise _LineageError("BASE_CHECKED_OUT", f"{branch} is checked out in another worktree")
     dirty = uncommitted_paths(repo)
     if dirty:
-        raise _LineageError("DIRTY_WORKTREE", f"Commit or stash uncommitted changes first: {', '.join(dirty)}")
+        raise _LineageError("DIRTY_WORKTREE", f"Commit or stash uncommitted changes first: {', '.join(dirty)}",
+                            dirty_files=dirty, dirty_entries=uncommitted_entries(repo))
     on_base = repo.resolve() in locations
     if on_base:
         # Materialize the exact target before publishing its ref. Git's normal
@@ -1841,7 +1846,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     continue
                 if handler_name in ("_post_run_control", "_post_run_retry", "_post_run_resolve", "_post_run_finalize",
                                     "_post_run_request_changes", "_post_run_rollback",
-                                    "_post_run_stop_and_replan", "_post_run_confirm_criterion_binding"):
+                                    "_post_run_stop_and_replan", "_post_run_confirm_criterion_binding",
+                                    "_post_workspace_stash_restore"):
                     # Keep the selected workspace stable throughout the run mutation.
                     with self.server._launch_lock:
                         getattr(self, handler_name)(*match.groups())
@@ -4008,7 +4014,28 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._request_changes(run, note, allow_stopped=True,
                               raw_bindings=payload.get("criterion_bindings", _OMITTED_CRITERION_BINDINGS))
 
-    def _approve_lineage(self, run: dict[str, Any], note: str) -> None:
+    def _post_workspace_stash_restore(self) -> None:
+        payload = self._read_json_body()
+        raw_sha = payload.get("stash_sha")
+        if not isinstance(raw_sha, str) or not re.fullmatch(r"[0-9a-f]{7,40}", raw_sha.strip(), re.IGNORECASE):
+            raise _BadRequest("stash_sha must be a valid git commit SHA")
+        sha = raw_sha.strip().lower()
+        try:
+            result = restore_stashed_changes(self.server.repo_path, sha)
+        except GitError as exc:
+            if "STASH_NOT_FOUND" in str(exc):
+                raise _LineageError("STASH_NOT_FOUND",
+                                    "Saved stash entry was not found; it may have already been restored.") from exc
+            raise
+        if not result.get("ok"):
+            raise _LineageError(
+                "STASH_CONFLICT",
+                str(result.get("error") or "Restoring stashed changes produced conflicts."),
+                conflicts=result.get("conflicts") or [],
+            )
+        self._send_json(200, {"ok": True, "restored": True, "stash_sha": sha})
+
+    def _approve_lineage(self, run: dict[str, Any], note: str, *, stash_dirty: bool = False) -> None:
         store, repo, run_id = self.server.store, self.server.repo_path, run["id"]
         if run["status"] != RunStatus.READY_FOR_FINAL_GATE.value:
             raise _LineageError("RUN_STALE", f"Run is {run['status']}, not READY_FOR_FINAL_GATE")
@@ -4024,59 +4051,87 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if ancestor is None or ancestor.returncode != 0:
                 raise _LineageError("RUN_STALE", "Run result does not descend from its recorded base")
             dirty = uncommitted_paths(repo)
+            stashed: dict[str, Any] | None = None
+            approved_ok = False
             if dirty:
-                raise _LineageError("DIRTY_WORKTREE", f"Commit or stash uncommitted changes first: {', '.join(dirty)}")
-            drifted = base_head != resolve_ref_sha(repo, root)
-            gates: list[dict[str, Any]] = []
-            if drifted:
-                worktree_root = Path(self.server.loader.current.daemon.worktree_root)
-                if not worktree_root.is_absolute():
-                    worktree_root = repo / worktree_root
-                integrated = integrate_in_isolated_worktree(repo, base_head, result_sha, worktree_root=worktree_root)
-                if integrated["conflicts"]:
-                    raise _LineageError("INTEGRATION_CONFLICT", "Run conflicts with the current base",
-                                        conflicts=integrated["conflicts"], base_head=base_head)
-                target = integrated["integrated_sha"]
-                if not target:
-                    raise _LineageError("INTEGRATION_FAILED", "Integration returned no commit")
-                try:
-                    gates = _gate_integrated_commit(repo, target, _lineage_gate_commands(store, chain), worktree_root)
-                except _LineageError as exc:
-                    # A failing re-integration gate is evidence too: keep its receipts before refusing.
-                    evidence.record_gate_receipts(store, run_id, "final", run_id, exc.details.get("gates") or [])
-                    raise
-                evidence.record_gate_receipts(store, run_id, "final", run_id, gates)
-            else:
-                target = result_sha
-            changed = _git_stdout(repo, "diff", "--name-only", base_head, target).splitlines()
-            with store._connect() as conn:
-                conn.execute("BEGIN IMMEDIATE")
-                current = conn.execute("SELECT status, result_sha FROM runs WHERE id = ?", (run_id,)).fetchone()
-                stop = conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
-                owner = conn.execute("SELECT token FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()
-                if (not current or current["status"] != RunStatus.READY_FOR_FINAL_GATE.value
-                        or current["result_sha"] != run["result_sha"] or stop or not owner or owner["token"] != token):
-                    raise _LineageError("RUN_STALE", "Run changed during approval")
-                self._validate_run_branch(run)
-                if resolve_ref_sha(repo, f"refs/heads/{base}") != base_head:
-                    raise _LineageError("BASE_MOVED", "Base changed during integration; retry approval")
-                backup_tag = create_backup_tag(repo, run_id, base_head)
-                _move_base_ref(repo, base, base_head, target,
-                               verify_run=(OrchestrationEngine.run_branch(run_id), result_sha))
-                now = time.time()
-                conn.execute("UPDATE runs SET status = ?, updated_at = ?, finished_at = ? WHERE id = ?",
-                             (RunStatus.COMPLETED.value, now, now, run_id))
-                approval = {"backup_tag": backup_tag, "base_branch": base,
-                            "dev_branch": OrchestrationEngine.run_branch(run_id), "merged_commit": target,
-                            "pre_merge_head": base_head, "drifted": drifted}
-                conn.execute("INSERT INTO events (run_id, kind, actor, message, payload_json, created_at) "
-                             "VALUES (?, ?, ?, ?, ?, ?)",
-                             (run_id, "final_gate_approved", "human", note, json.dumps(approval), now))
+                if not stash_dirty:
+                    raise _LineageError("DIRTY_WORKTREE", f"Commit or stash uncommitted changes first: {', '.join(dirty)}",
+                                        dirty_files=dirty, dirty_entries=uncommitted_entries(repo))
+                stashed = stash_uncommitted_changes(repo, f"vibebaton-approve-{run_id}")
+                remaining = uncommitted_paths(repo)
+                if remaining:
+                    raise _LineageError("DIRTY_WORKTREE",
+                                        f"Commit or stash uncommitted changes first: {', '.join(remaining)}",
+                                        dirty_files=remaining, dirty_entries=uncommitted_entries(repo))
+            try:
+                drifted = base_head != resolve_ref_sha(repo, root)
+                gates: list[dict[str, Any]] = []
+                if drifted:
+                    worktree_root = Path(self.server.loader.current.daemon.worktree_root)
+                    if not worktree_root.is_absolute():
+                        worktree_root = repo / worktree_root
+                    integrated = integrate_in_isolated_worktree(repo, base_head, result_sha, worktree_root=worktree_root)
+                    if integrated["conflicts"]:
+                        raise _LineageError("INTEGRATION_CONFLICT", "Run conflicts with the current base",
+                                            conflicts=integrated["conflicts"], base_head=base_head)
+                    target = integrated["integrated_sha"]
+                    if not target:
+                        raise _LineageError("INTEGRATION_FAILED", "Integration returned no commit")
+                    try:
+                        gates = _gate_integrated_commit(repo, target, _lineage_gate_commands(store, chain), worktree_root)
+                    except _LineageError as exc:
+                        # A failing re-integration gate is evidence too: keep its receipts before refusing.
+                        evidence.record_gate_receipts(store, run_id, "final", run_id, exc.details.get("gates") or [])
+                        raise
+                    evidence.record_gate_receipts(store, run_id, "final", run_id, gates)
+                else:
+                    target = result_sha
+                changed = _git_stdout(repo, "diff", "--name-only", base_head, target).splitlines()
+                with store._connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    current = conn.execute("SELECT status, result_sha FROM runs WHERE id = ?", (run_id,)).fetchone()
+                    stop = conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
+                    owner = conn.execute("SELECT token FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()
+                    if (not current or current["status"] != RunStatus.READY_FOR_FINAL_GATE.value
+                            or current["result_sha"] != run["result_sha"] or stop or not owner or owner["token"] != token):
+                        raise _LineageError("RUN_STALE", "Run changed during approval")
+                    self._validate_run_branch(run)
+                    if resolve_ref_sha(repo, f"refs/heads/{base}") != base_head:
+                        raise _LineageError("BASE_MOVED", "Base changed during integration; retry approval")
+                    backup_tag = create_backup_tag(repo, run_id, base_head)
+                    _move_base_ref(repo, base, base_head, target,
+                                   verify_run=(OrchestrationEngine.run_branch(run_id), result_sha))
+                    now = time.time()
+                    conn.execute("UPDATE runs SET status = ?, updated_at = ?, finished_at = ? WHERE id = ?",
+                                 (RunStatus.COMPLETED.value, now, now, run_id))
+                    approval: dict[str, Any] = {
+                        "backup_tag": backup_tag, "base_branch": base,
+                        "dev_branch": OrchestrationEngine.run_branch(run_id), "merged_commit": target,
+                        "pre_merge_head": base_head, "drifted": drifted,
+                    }
+                    if stashed is not None:
+                        approval["stashed"] = stashed
+                    conn.execute("INSERT INTO events (run_id, kind, actor, message, payload_json, created_at) "
+                                 "VALUES (?, ?, ?, ?, ?, ?)",
+                                 (run_id, "final_gate_approved", "human", note, json.dumps(approval), now))
+                approved_ok = True
+            except BaseException:
+                if stashed is not None and not approved_ok:
+                    try:
+                        restore_stashed_changes(repo, stashed["stash_sha"])
+                    except Exception:
+                        pass
+                raise
             self._set_session_stage(run_id, "signoff")
-            self._send_json(200, {"ok": True, "run_id": run_id, "action": "approve", "status": "COMPLETED",
-                                  "backup_tag": backup_tag, "base_branch": base, "base_head": target,
-                                  "merged_commit": target, "changed_files": changed,
-                                  "reintegrated": drifted, "gates": gates})
+            response_body: dict[str, Any] = {
+                "ok": True, "run_id": run_id, "action": "approve", "status": "COMPLETED",
+                "backup_tag": backup_tag, "base_branch": base, "base_head": target,
+                "merged_commit": target, "changed_files": changed,
+                "reintegrated": drifted, "gates": gates,
+            }
+            if stashed is not None:
+                response_body["stashed"] = stashed
+            self._send_json(200, response_body)
         finally:
             store.release_run_execution(run_id, token)
 
@@ -4093,6 +4148,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         note = payload.get("note", "")
         if not isinstance(note, str):
             raise _BadRequest("note must be a string")
+        stash_dirty = payload.get("stash_dirty", False)
+        if not isinstance(stash_dirty, bool):
+            raise _BadRequest("stash_dirty must be a boolean")
         if action == "revise" and not note.strip():
             raise _BadRequest("revise requires a non-empty note")
         if run["status"] == RunStatus.SUPERSEDED.value:
@@ -4103,7 +4161,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if action == "revise":
                 self._request_changes(run, note)
             elif action == "approve":
-                self._approve_lineage(run, note)
+                self._approve_lineage(run, note, stash_dirty=stash_dirty)
             else:
                 self._rollback_lineage(run, "undo", note, legacy_response=True)
             return

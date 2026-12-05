@@ -9,15 +9,18 @@ import {
   type ArtifactText,
   type ApprovalSuccessResult,
   type ApproveAndMergeResult,
+  type DirtyWorktreeEntry,
   type FinalizeAction,
   type FinalizeRequest,
   type FinalizeResult,
   type GateCommandResult,
+  type RestoreStashResult,
   type RollbackMode,
   type RollbackResult,
   type RunLineageFields,
   type RunEvidenceResponse,
   type RunTranslationsResponse,
+  type StashedWorktreeInfo,
 } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { useExpressionStyle } from '../../lib/expressionStyle';
@@ -83,9 +86,17 @@ export function verificationState(gates: unknown): VerificationState {
 }
 
 /** Map a sign-off action and note to the exact payload the finalize endpoint expects. */
-export function buildFinalizePayload(action: FinalizeAction, note: string): FinalizeRequest {
+export function buildFinalizePayload(
+  action: FinalizeAction,
+  note: string,
+  options?: { stash_dirty?: boolean },
+): FinalizeRequest {
   const trimmed = note.trim();
-  return trimmed ? { action, note: trimmed } : { action };
+  return {
+    action,
+    ...(trimmed ? { note: trimmed } : {}),
+    ...(options?.stash_dirty ? { stash_dirty: true } : {}),
+  };
 }
 
 /** Accept only same-origin root-relative paths (not protocol-relative) or http/https URLs. */
@@ -219,7 +230,13 @@ async function rollbackRun(runId: string, mode: RollbackMode): Promise<RollbackR
   return client.rollbackRun(runId, mode);
 }
 
-/** Keep the two recoverable approval failures separate from transport/lifecycle errors. */
+async function restoreWorkspaceStash(stashSha: string): Promise<RestoreStashResult> {
+  const client = new BatonApiClient();
+  await client.init();
+  return client.restoreWorkspaceStash(stashSha);
+}
+
+/** Keep recoverable approval failures separate from transport/lifecycle errors. */
 function approvalFailure(error: unknown): ApproveAndMergeResult | null {
   if (!(error instanceof ApiError) || error.status !== 409) return null;
   const data = error.data;
@@ -229,6 +246,22 @@ function approvalFailure(error: unknown): ApproveAndMergeResult | null {
   }
   if (error.code === 'GATE_FAILED' && Array.isArray(data?.gates)) {
     return { kind: 'gate_failed', error, gates: data.gates };
+  }
+  if (error.code === 'DIRTY_WORKTREE') {
+    const rawFiles = Array.isArray(data?.dirty_files)
+      ? data.dirty_files.filter((path): path is string => typeof path === 'string' && path.trim().length > 0)
+      : [];
+    const dirtyFiles = rawFiles.length > 0 ? rawFiles
+      : (error.message.includes(': ')
+        ? error.message.slice(error.message.indexOf(': ') + 2).split(',').map((s) => s.trim()).filter(Boolean)
+        : []);
+    const dirtyEntries = Array.isArray(data?.dirty_entries)
+      ? data.dirty_entries.filter((entry): entry is DirtyWorktreeEntry =>
+        typeof entry === 'object' && entry !== null
+        && typeof (entry as { path?: unknown }).path === 'string'
+        && ((entry as { status?: unknown }).status === 'modified' || (entry as { status?: unknown }).status === 'untracked'))
+      : dirtyFiles.map((path) => ({ path, status: 'modified' as const }));
+    return { kind: 'dirty_worktree', error, dirty_files: dirtyFiles, dirty_entries: dirtyEntries };
   }
   return null;
 }
@@ -267,6 +300,7 @@ export interface GuidedSignOffPanelProps {
   onConfirmBinding?: ConfirmBinding;
   onOpenTask?(taskId: string): void;
   onOpenExpressionStyle?(): void;
+  stashRestorer?: (stashSha: string) => Promise<RestoreStashResult>;
 }
 
 /**
@@ -298,6 +332,7 @@ export function useGuidedSignOffView({
   onOpenPath,
   initialReportMarkdown = null,
   onBusyChange,
+  stashRestorer = restoreWorkspaceStash,
 }: GuidedSignOffPanelProps) {
   const copy = MESSAGES[locale].guided.signOff;
   const m3 = MESSAGES[locale].guided.m3;
@@ -311,6 +346,15 @@ export function useGuidedSignOffView({
   const [busy, setBusy] = useState(false);
   const [completed, setCompleted] = useState<{ runId: string; result: FinalizeResult } | null>(null);
   const [outcome, setOutcome] = useState<{ runId: string; result: ApproveAndMergeResult } | null>(null);
+  const [stashed, setStashed] = useState<{ runId: string; info: StashedWorktreeInfo } | null>(null);
+  const [showAllDirty, setShowAllDirty] = useState(false);
+  const [copiedStashCmd, setCopiedStashCmd] = useState(false);
+  const [stashRestoreState, setStashRestoreState] = useState<{
+    runId: string;
+    status: 'idle' | 'restoring' | 'restored' | 'conflict' | 'not_found' | 'error';
+    conflicts?: string[];
+    errorMessage?: string;
+  } | null>(null);
   const [loaded, setLoaded] = useState<{ runId: string; value: SignOffLineage } | null>(null);
   const [lineageError, setLineageError] = useState(false);
   const [staleRun, setStaleRun] = useState<{ runId: string; superseded: boolean } | null>(null);
@@ -341,12 +385,15 @@ export function useGuidedSignOffView({
   onBusyChangeRef.current = onBusyChange;
   const copiedReportTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const copiedCommandTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const copiedStashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const currentRun = useRef(runId);
   currentRun.current = runId;
   const context = loaded?.runId === runId ? loaded.value : suppliedLineage;
   const confirmation = pendingConfirmation?.runId === runId ? pendingConfirmation : null;
   const completedResult = completed?.runId === runId ? completed.result : null;
   const currentOutcome = outcome?.runId === runId ? outcome.result : null;
+  const currentStashed = stashed?.runId === runId ? stashed.info : null;
+  const currentStashRestore = stashRestoreState?.runId === runId ? stashRestoreState : null;
   const currentGuidance = guidance?.runId === runId ? guidance : null;
   const effectiveStatus = completedResult?.status ?? runStatus ?? context?.status ?? '';
   const isSuperseded = (staleRun?.runId === runId && staleRun.superseded) || runStatus === 'SUPERSEDED'
@@ -475,13 +522,19 @@ export function useGuidedSignOffView({
     setBusy(false);
     setCopiedReport(false);
     setCopiedCommand(false);
+    setStashed(null);
+    setShowAllDirty(false);
+    setCopiedStashCmd(false);
+    setStashRestoreState(null);
     clearTimeout(copiedReportTimer.current);
     clearTimeout(copiedCommandTimer.current);
+    clearTimeout(copiedStashTimer.current);
   }, [runId]);
 
   useEffect(() => () => {
     clearTimeout(copiedReportTimer.current);
     clearTimeout(copiedCommandTimer.current);
+    clearTimeout(copiedStashTimer.current);
     if (activeOp.current !== 0) {
       activeOp.current = 0;
       inFlight.current = null;
@@ -590,7 +643,7 @@ export function useGuidedSignOffView({
     setError({ cause: failure });
   }
 
-  async function approve() {
+  async function approve(options?: { stashDirty?: boolean }) {
     if (inFlight.current === runId || !canApprove) return;
     const operationRunId = runId;
     const opId = ++opSeq.current;
@@ -600,13 +653,21 @@ export function useGuidedSignOffView({
     setBusy(true);
     setError(null);
     setOutcome(null);
+    setStashed(null);
+    setStashRestoreState(null);
     try {
-      const result = await finalizer(operationRunId, buildFinalizePayload('approve', ''));
+      const result = await finalizer(
+        operationRunId,
+        buildFinalizePayload('approve', '', options?.stashDirty ? { stash_dirty: true } : undefined),
+      );
       if (currentRun.current !== operationRunId) return;
       if (result.run_id !== operationRunId || result.action !== 'approve' || result.status !== 'COMPLETED'
         || !result.merged_commit) {
         setStaleRun({ runId, superseded: false });
         throw new Error('Invalid approval response. Refresh the run before retrying.');
+      }
+      if (result.stashed && result.stashed.stash_sha) {
+        setStashed({ runId: operationRunId, info: result.stashed });
       }
       const success: ApprovalSuccessResult = { ...result, action: 'approve', status: 'COMPLETED',
         merged_commit: result.merged_commit, changed_files: result.changed_files ?? [] };
@@ -733,6 +794,28 @@ export function useGuidedSignOffView({
         onBusyChangeRef.current?.(false);
       }
       if (currentRun.current === operationRunId) setBusy(false);
+    }
+  }
+
+  async function restoreStash(stashSha: string) {
+    const operationRunId = runId;
+    setStashRestoreState({ runId: operationRunId, status: 'restoring' });
+    try {
+      await stashRestorer(stashSha);
+      if (currentRun.current !== operationRunId) return;
+      setStashRestoreState({ runId: operationRunId, status: 'restored' });
+    } catch (failure) {
+      if (currentRun.current !== operationRunId) return;
+      if (failure instanceof ApiError && failure.code === 'STASH_CONFLICT') {
+        const conflicts = Array.isArray(failure.data?.conflicts)
+          ? failure.data.conflicts.filter((path): path is string => typeof path === 'string')
+          : [];
+        setStashRestoreState({ runId: operationRunId, status: 'conflict', conflicts });
+      } else if (failure instanceof ApiError && failure.code === 'STASH_NOT_FOUND') {
+        setStashRestoreState({ runId: operationRunId, status: 'not_found' });
+      } else {
+        setStashRestoreState({ runId: operationRunId, status: 'error', errorMessage: localizeGuidedError(failure, locale) });
+      }
     }
   }
 
@@ -930,8 +1013,10 @@ export function useGuidedSignOffView({
         <>
           {/* The merge result says only what happened to the branch; checks are the separate verification result. */}
           <div className={currentOutcome.kind === 'conflict' || currentOutcome.kind === 'gate_failed'
+            || currentOutcome.kind === 'dirty_worktree'
             ? 'guided-sign-off__error' : 'guided-sign-off__done'}
-          role={currentOutcome.kind === 'conflict' || currentOutcome.kind === 'gate_failed' ? 'alert' : 'status'}
+          role={currentOutcome.kind === 'conflict' || currentOutcome.kind === 'gate_failed'
+            || currentOutcome.kind === 'dirty_worktree' ? 'alert' : 'status'}
           data-outcome={currentOutcome.kind}>
             {currentOutcome.kind === 'merged' || currentOutcome.kind === 'reintegrated' ? (
               <>
@@ -941,6 +1026,113 @@ export function useGuidedSignOffView({
                   <p>{locale === 'zh' ? '基准分支在运行期间发生变化；本次结果已与新基准整合。'
                     : 'The base branch advanced during this run; the result was integrated with the updated base.'}</p>
                 ) : null}
+                {currentStashed ? (
+                  <div className="guided-sign-off__stash-banner" data-stash-status={currentStashRestore?.status ?? 'pending'}>
+                    {currentStashRestore?.status === 'restored' ? (
+                      <p>{m3.signOff.dirtyWorktree.stashRestored}</p>
+                    ) : currentStashRestore?.status === 'conflict' ? (
+                      <>
+                        <p>{m3.signOff.dirtyWorktree.stashConflict}</p>
+                        {currentStashRestore.conflicts?.length ? (
+                          <ul className="guided-sign-off__dirty-list">
+                            {currentStashRestore.conflicts.map((path) => (
+                              <li key={path}><code data-term-skip="true">{path}</code></li>
+                            ))}
+                          </ul>
+                        ) : null}
+                      </>
+                    ) : currentStashRestore?.status === 'not_found' ? (
+                      <p>{m3.signOff.dirtyWorktree.stashNotFound}</p>
+                    ) : (
+                      <>
+                        <p>{m3.signOff.dirtyWorktree.stashedNotice(currentStashed.files.length)}</p>
+                        {currentStashRestore?.status === 'error' && currentStashRestore.errorMessage ? (
+                          <p>{currentStashRestore.errorMessage}</p>
+                        ) : null}
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          disabled={currentStashRestore?.status === 'restoring'}
+                          onClick={() => void restoreStash(currentStashed.stash_sha)}
+                        >
+                          {currentStashRestore?.status === 'restoring'
+                            ? m3.signOff.dirtyWorktree.restoringStash
+                            : m3.signOff.dirtyWorktree.restoreStash}
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                ) : null}
+              </>
+            ) : currentOutcome.kind === 'dirty_worktree' ? (
+              <>
+                <strong>{m3.signOff.dirtyWorktree.title}</strong>
+                <p>{m3.signOff.dirtyWorktree.explain}</p>
+                {currentOutcome.dirty_entries.length > 0 ? (() => {
+                  const entries = showAllDirty ? currentOutcome.dirty_entries : currentOutcome.dirty_entries.slice(0, 6);
+                  const hiddenCount = currentOutcome.dirty_entries.length - entries.length;
+                  return (
+                    <>
+                      <ul className="guided-sign-off__dirty-list">
+                        {entries.map((entry) => {
+                          const isBatonConfig = entry.path === '.baton' || entry.path.startsWith('.baton/');
+                          return (
+                            <li key={entry.path}>
+                              <code data-term-skip="true">{entry.path}</code>
+                              <span className="guided-sign-off__dirty-tag">
+                                {entry.status === 'untracked'
+                                  ? m3.signOff.dirtyWorktree.untrackedTag
+                                  : m3.signOff.dirtyWorktree.modifiedTag}
+                              </span>
+                              {isBatonConfig ? (
+                                <span className="guided-sign-off__dirty-tag">
+                                  {m3.signOff.dirtyWorktree.batonConfigTag}
+                                </span>
+                              ) : null}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      {hiddenCount > 0 ? (
+                        <p className="guided-sign-off__dirty-hint">
+                          {m3.signOff.dirtyWorktree.moreFiles(hiddenCount)}{' '}
+                          <Button variant="ghost" size="xs" onClick={() => setShowAllDirty(true)}>
+                            {m3.signOff.dirtyWorktree.showAll}
+                          </Button>
+                        </p>
+                      ) : null}
+                    </>
+                  );
+                })() : null}
+                <div className="guided-sign-off__dirty-actions">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={!canApprove}
+                    onClick={() => void approve({ stashDirty: true })}
+                  >
+                    {busy ? copy.working : m3.signOff.dirtyWorktree.stashAndMerge}
+                  </Button>
+                  <p className="guided-sign-off__dirty-hint">{m3.signOff.dirtyWorktree.stashHint}</p>
+                  <div className="guided-sign-off__command">
+                    <span>{m3.signOff.dirtyWorktree.manualCommandLabel}</span>
+                    <code data-term-skip="true">git stash push -u</code>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        if (typeof navigator === 'undefined' || !navigator.clipboard) return;
+                        void navigator.clipboard.writeText('git stash push -u').then(() => {
+                          setCopiedStashCmd(true);
+                          clearTimeout(copiedStashTimer.current);
+                          copiedStashTimer.current = setTimeout(() => setCopiedStashCmd(false), 2000);
+                        }).catch(() => {});
+                      }}
+                    >
+                      {copiedStashCmd ? m3.signOff.dirtyWorktree.copied : m3.signOff.dirtyWorktree.copyCommand}
+                    </Button>
+                  </div>
+                </div>
               </>
             ) : currentOutcome.kind === 'conflict' ? (
               <>

@@ -613,10 +613,29 @@ export interface ResolveRunTaskResult {
 
 export type FinalizeAction = 'approve' | 'revise' | 'rollback';
 
+export interface DirtyWorktreeEntry {
+  path: string;
+  status: 'modified' | 'untracked';
+}
+
+export interface StashedWorktreeInfo {
+  stash_sha: string;
+  message: string;
+  files: string[];
+}
+
+export interface RestoreStashResult {
+  ok: true;
+  restored: true;
+  stash_sha: string;
+}
+
 export interface FinalizeRequest {
   action: FinalizeAction;
   /** Required (non-blank) for `revise`. */
   note?: string;
+  /** When true, safely stash uncommitted changes before approving and merging. */
+  stash_dirty?: boolean;
 }
 
 export interface FinalizeResult {
@@ -632,6 +651,7 @@ export interface FinalizeResult {
   changed_files?: string[];
   reintegrated?: boolean;
   gates?: GateCommandResult[];
+  stashed?: StashedWorktreeInfo | null;
   /** rollback */
   restored_to?: string;
   /** revise */
@@ -1032,7 +1052,8 @@ export type ApproveAndMergeResult =
   | { kind: 'merged'; result: ApprovalSuccessResult & { reintegrated?: false } }
   | { kind: 'reintegrated'; result: ApprovalSuccessResult & { reintegrated: true; gates: GateCommandResult[] } }
   | { kind: 'conflict'; error: ApiError; conflicts: string[]; base_head: string }
-  | { kind: 'gate_failed'; error: ApiError; gates: GateCommandResult[] };
+  | { kind: 'gate_failed'; error: ApiError; gates: GateCommandResult[] }
+  | { kind: 'dirty_worktree'; error: ApiError; dirty_files: string[]; dirty_entries: DirtyWorktreeEntry[] };
 
 const DEMO_DOCTOR_LATENCY_MS = 5000;
 export const DEFAULT_START_RUN_TIMEOUT_MS = 15_000;
@@ -1711,9 +1732,9 @@ export class BatonApiClient {
     });
   }
 
-  finalizeRun(runId: string, { action, note = '' }: FinalizeRequest): Promise<FinalizeResult> {
+  finalizeRun(runId: string, { action, note = '', stash_dirty }: FinalizeRequest): Promise<FinalizeResult> {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/finalize`, {
-      method: 'POST', body: { action, note },
+      method: 'POST', body: { action, note, ...(stash_dirty ? { stash_dirty: true } : {}) },
     });
   }
 
@@ -1739,9 +1760,25 @@ export class BatonApiClient {
         if (error.code === 'GATE_FAILED' && Array.isArray(data?.gates)) {
           return { kind: 'gate_failed', error, gates: data.gates as GateCommandResult[] };
         }
+        if (error.code === 'DIRTY_WORKTREE' && Array.isArray(data?.dirty_files)) {
+          const dirtyFiles = data.dirty_files.filter((path: unknown): path is string => typeof path === 'string');
+          const dirtyEntries = Array.isArray(data?.dirty_entries)
+            ? data.dirty_entries.filter((entry: unknown): entry is DirtyWorktreeEntry =>
+              isRecord(entry) && typeof entry.path === 'string'
+              && (entry.status === 'modified' || entry.status === 'untracked'))
+            : dirtyFiles.map((path) => ({ path, status: 'modified' as const }));
+          return { kind: 'dirty_worktree', error, dirty_files: dirtyFiles, dirty_entries: dirtyEntries };
+        }
       }
       throw error;
     }
+  }
+
+  restoreWorkspaceStash(stashSha: string): Promise<RestoreStashResult> {
+    if (this.mode === 'demo') return Promise.resolve({ ok: true, restored: true, stash_sha: stashSha });
+    return this.requestJson('/api/workspace/stash/restore', {
+      method: 'POST', body: { stash_sha: stashSha },
+    });
   }
 
   rollbackRun(runId: string, mode: RollbackMode, note = ''): Promise<RollbackResult> {
