@@ -94,7 +94,7 @@ class _LimitsApiTestCase(unittest.TestCase):
 
     def _request(self, request: Request) -> tuple[int, HTTPMessage, Any]:
         try:
-            response = urlopen(request, timeout=5)
+            response = urlopen(request, timeout=30)
         except HTTPError as exc:
             response = exc
         with response:

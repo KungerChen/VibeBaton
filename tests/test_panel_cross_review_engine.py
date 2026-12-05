@@ -46,9 +46,9 @@ from vibebaton.report import compute_run_limit_state, compute_run_telemetry
 from vibebaton.schemas import RunStatus
 from vibebaton.workflow_recommend import ProviderReadiness, ReadinessSnapshot
 
-from test_panel_engine import PLAN, PanelEngineTestCase
-from test_panel_isolation import _COMMITTED, _FAKE_CLI, _TRACKED, _USER_EDIT, _snapshot
-from test_web_server import WebServerTestCase
+from tests.test_panel_engine import PLAN, PanelEngineTestCase
+from tests.test_panel_isolation import _COMMITTED, _FAKE_CLI, _TRACKED, _USER_EDIT, _snapshot
+from tests.test_web_server import WebServerTestCase
 from tests.lineage_fixtures import LineageFixture
 
 

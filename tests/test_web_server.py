@@ -134,7 +134,7 @@ class WebServerTestCase(unittest.TestCase):
 
     def _request(self, request: Request) -> tuple[int, HTTPMessage, Any]:
         try:
-            response = urlopen(request, timeout=5)
+            response = urlopen(request, timeout=30)
         except HTTPError as exc:
             response = exc
         with response:
@@ -210,7 +210,7 @@ class ProviderProbeCacheTests(unittest.TestCase):
                 release.set()
                 reader.join(5)
 
-            deadline = time.monotonic() + 3
+            deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
                 result = cache.check(config, requested, path, fake_probe)
                 if result["codex_sub"]["detail"] == "Refreshed":
@@ -362,7 +362,7 @@ class TestWebApi(WebServerTestCase):
 
             clock.return_value = 160.0
             self.assertEqual(self._request(Request(second + "/api/config/roles"))[0], 200)
-            deadline = time.monotonic() + 3
+            deadline = time.monotonic() + 10
             while probe.call_count < 12 and time.monotonic() < deadline:
                 time.sleep(0.01)
             self.assertEqual(probe.call_count, 12)

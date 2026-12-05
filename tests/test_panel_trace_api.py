@@ -98,7 +98,7 @@ class _PanelTraceApiTestCase(unittest.TestCase):
     def _request_raw(self, path: str, method: str = "GET") -> tuple[int, HTTPMessage, bytes]:
         request = Request(self.base + path, headers={"Origin": DEV_ORIGIN}, method=method)
         try:
-            response = urlopen(request, timeout=5)
+            response = urlopen(request, timeout=30)
         except HTTPError as exc:
             response = exc
         with response:

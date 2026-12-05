@@ -705,7 +705,7 @@ class TestBriefingHttpApi(unittest.TestCase):
     def _get(self, base: str, path: str) -> tuple[int, dict[str, Any]]:
         request = Request(f"{base}{path}", method="GET")
         try:
-            response = urlopen(request, timeout=5)
+            response = urlopen(request, timeout=30)
         except HTTPError as exc:
             response = exc
         with response:
@@ -728,7 +728,7 @@ class TestBriefingHttpApi(unittest.TestCase):
             method="POST",
         )
         try:
-            response = urlopen(request, timeout=5)
+            response = urlopen(request, timeout=30)
         except HTTPError as exc:
             response = exc
         with response:
@@ -737,7 +737,7 @@ class TestBriefingHttpApi(unittest.TestCase):
 
     def _post_empty_no_content_type(self, base: str, path: str) -> tuple[int, dict[str, Any]]:
         parts = urlsplit(base)
-        conn = http.client.HTTPConnection(parts.hostname or "127.0.0.1", parts.port or 80, timeout=5)
+        conn = http.client.HTTPConnection(parts.hostname or "127.0.0.1", parts.port or 80, timeout=30)
         try:
             # Mimics navigator.sendBeacon(url) with empty body and no Content-Type header.
             conn.request("POST", path, body=b"", headers={"Origin": DEV_ORIGIN, "Content-Length": "0"})

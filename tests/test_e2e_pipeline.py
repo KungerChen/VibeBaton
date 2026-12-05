@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -181,6 +182,7 @@ class TestEndToEndPipeline(unittest.TestCase):
             tmp_path = Path(tmp)
             repo = tmp_path / "demo_repo"
             repo.mkdir()
+            self.enterContext(patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}))
 
             # Initialize clean git repo
             subprocess.run(["git", "init", "-b", "main"], cwd=str(repo), check=True, capture_output=True)
@@ -217,6 +219,8 @@ class TestEndToEndPipeline(unittest.TestCase):
                     "default_stall_timeout_sec": 30,
                     "default_hard_timeout_sec": 60,
                 },
+                "notifications": {"enabled": False},
+                "pricing": {"auto_sync": False},
                 "policies": {
                     "machine_gate_before_ai_review": True,
                     "max_self_heal_attempts": 2,

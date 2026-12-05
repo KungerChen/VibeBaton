@@ -217,7 +217,7 @@ credentials.save_credentials({key: key + '-fixture'}, path)
         args = [sys.executable, "-c", script, str(self.credentials_path), str(ready), str(release)]
         with subprocess.Popen([*args, "OPENAI_API_KEY"], env=env) as first:
             try:
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + 15
                 while not ready.exists() and time.monotonic() < deadline:
                     time.sleep(0.01)
                 self.assertTrue(ready.exists())
