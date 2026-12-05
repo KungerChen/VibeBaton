@@ -1,128 +1,153 @@
-# VibeBaton Studio Workbench, Phase 10: 分级审批策略与运行中动态授权
+# VibeBaton Studio Workbench, Phase 11: 计划注册时的确定性体检（Plan Lint）
 
-- **状态**：已立项生效（用户已授权写入 `.baton/00_RFC.md`）。
-- **日期**：2026-12-04
-- **来源**：综合 **Gemini 4 Carbon (Medium)**、**Claude Fable 5.2 (Medium)** 与 **GPT-6.2 Astra (Xhigh)** 三方代码核对与架构裁决定稿（底稿备份见 [RFC_APPROVAL_POLICY.md](../docs/RFC_APPROVAL_POLICY.md)）。
+- **状态**：已立项生效（用户 2026-12-05 授权写入 `.baton/00_RFC.md`）。Phase 10 已于同日合入 `main`（`ca8b7e0`）。用户拍板：本期定为 Phase 11，原失败诊断草稿顺延为 Phase 12（分支 `feat/p11-failure-diagnosis` 不改名）；只报告、不重生成、不升级拦截（见文末「已拍板决策」）。
+- **日期**：2026-12-05
+- **来源**：本地研究报告《PMP 思想优化多智能体编排》（未入库）的第一优先建议，即把 WBS 的「100% 覆盖、互不重叠」规则和需求跟踪矩阵的「行列缺口」做成计划期的机器校验。下文代码事实起草时按 `834465a` 核对，立项前已按 Phase 10 合入后的 `main`（`1bebd2c`）复核并更新行号，行号可能随后续提交漂移。
 
-### 三方会审关键裁决摘要
+### 动机：一条只写在提示词里的规则
 
-| 议题 | 三方收敛裁决 | 核心依据（对应现行代码事实） |
+规划器规则 11（[prompts/l1_planner.md:16](../prompts/l1_planner.md)）要求：如果任务的 `verify_cmd` 运行的既有测试模块会因本任务的改动而断言过时，这个测试文件必须在该任务的 `allowed_paths` 内。这条规则是人读完事故后补进提示词的，引擎从不检查它。
+
+自举运行 `run-20261204-181955-26e68a` 栽在同一个缺口上：`M1-T02` 的 `verify_cmd` 运行 `tests.test_web_server`，该文件不在白名单内，执行者三次尝试都失败，耗时约 37 分钟、约 2.9 美元，最终判 `FAILED`（LOG `20261204-210500`）。人工修复方法是直接编辑计划文件，为 9 个任务补白名单（LOG `20261204-214500`）。
+
+起草时用一段约 30 行的脚本（只做字符串匹配和文件存在性判断）检查了这条运行**修复前**的计划备份 `01_PLAN.dag.before-allowed-paths-fix.json`：
+
+- 标出 10 个任务，人工修复的 9 个全部在内。
+- 多出的 `M1-T01`（`tests/test_stdlib_only.py`）是误报。那是一个只读的结构测试，任务不会让它的断言过时，修复后的计划也没有把它加入白名单。
+- 修复后的计划只剩这一条误报。
+
+结论分两层：这类检查能在开工前发现真实缺口；它判断不了「会不会让断言过时」，所以只能当警告，不能当拦截。
+
+### 现状核对表
+
+| 议题 | 结论 | 代码事实 |
 | --- | --- | --- |
-| **工作流与审批解耦** | `mode`（`overnight` / `panel` / 兼容 `interactive`）与 `lean_flow` 仅决定编排拓扑；新增独立 `approval_policy`，且不占用顶层阵容字段 `preset` | `engine.py` 中 `interactive` 原先无任何审批分支；顶层 `preset` 已被阵容预设占用（`web_server.py:3506`） |
-| **单一事实源与快照隔离** | 仅持久化规范化门禁集合 `gates`，档位名（`step_by_step` / `smart_guard` / `final_gate_only` / `custom`）由 `gates` 确定性派生；发车时写入运行事件快照，运行中绝不读取实时热重载的 `baton.toml` | `config.py:616` 按文件修改时间热重载且恢复时 `reload(force=True)`，直读配置会导致在途运行行为漂移与谱系不可复现 |
-| **首期档位与默认推荐** | 新配置与 Studio 发车默认推荐 **`smart_guard`**；已有显式旧配置按原义展开兼容（不静默放宽权限）；**`full_auto`（自动合并主分支）延后至独立下期** | `_approve_lineage` 位于 Web 层锁内（`web_server.py:3940`），且空门禁返回 0、门禁回执缺候选提交 SHA、备份标签建于发车时而非合入前基准 |
-| **细粒度门禁收敛** | 保留 3 个可调门禁（`task_scope_amendment`、`milestone_amendment`、`milestone_signoff`）+ 1 个首期固定开启门禁（`final_merge`）；砍掉 `task_escalation` 与运行期 `rfc_signoff` | 任务内升级位于 `_execute_task` 循环中途且未持久化循环上下文；RFC 签字已在发车确认完成，旧 `rfc_signoff` 记弃用告警后忽略 |
-| **免审闭环防漏检** | `task_scope_amendment` 免审时**严禁直接合入未获 `PASS` 的代码**；必须仅限里程碑叶子任务、具备真实通过的机械门禁回执，并以策略署名（严禁伪造人工批准文案）触发单次范围内复审获 `PASS` 后方可合入并登记 `scope_deferred`，由里程碑第 0 轮专项补齐与销账 | 直接合入 `PLAN_AMENDMENT` 会放过白名单内真缺陷，且非叶子任务提前标通过会导致同里程碑下游依赖任务消费半成品适配器 |
-| **运行中动态授权安全** | 每个卡点分配独立 `decision_id` 与类型；中途切档仅追加策略版本、不自动拉起守护进程；「同类自动放行」仅对策略门禁展示，在同一数据库事务内仅重置同类等待项，绝不误放行并发 Git 冲突 | `db.py:922` 无任务 ID 批准会重置全部等待任务，`ContextDrawer.tsx` 与 `GuidedDecisionModal.tsx` 分别承载里程碑级与任务级卡点 |
+| 计划进入执行的路径 | 有三条，都在 `_ensure_plan` 里返回计划：续跑或预先提供计划（读 `plan_path`，仅当该运行还没有登记里程碑时才调用 `register_plan`）、精简流程（无模型调用生成）、规划器生成。之后直接进入里程碑循环，中间没有检查点 | `engine.py:1267`（调用）、`:1512-1591`（`_ensure_plan`；续跑分支 `:1519-1525`，精简分支 `:1534-1548`，规划器分支 `:1577-1586`） |
+| 计划注册事件 | `plan_registered` 只有一句消息，没有载荷 | `db.py:1529-1583` |
+| 已有的计划校验 | 只有结构校验：ID 唯一、依赖存在、里程碑内无环 | `schemas.py:271-299`（`validate_graph`） |
+| 任务与里程碑字段 | `TaskSpec` 含 `allowed_paths`、`verify_cmd`、`depends_on`、`acceptance_criteria`（自由文本）；`MilestoneSpec` 含 `gate_commands`。验收条件和任务之间没有外键 | `schemas.py:81-98`、`:167-172` |
+| 验收条件绑定 | 规划器可以提议 `criterion_bindings`（条件编号 → 门禁命令），发车时人工确认的绑定写在事件里，确认的绑定优先 | `schemas.py:207-235`；`evidence.py:617`（`_confirmed_bindings`） |
+| 「未运行」何时可见 | 验收页按「绑定命令是否有回执」判定 `bound_not_run`，命令字符串必须完全相同；要等运行结束才看得到 | `evidence.py:650-720`（`missing` 在 `:684`，状态在 `:689-696`） |
+| 回执里的命令字符串 | 任务门禁把 `spec.verify_cmd` 整串作为一条命令；里程碑门禁按 `gate_commands` 逐条运行 | `engine.py:1985-1993`、`:2543` |
+| 空白名单 | `allowed_paths` 为空表示**不限制** | `git_ops.py:735-747` |
+| 精简流程 | 精简计划的唯一任务按设计 `allowed_paths` 为空、`verify_cmd` 为空 | `engine.py:241-272`（`_lean_flow_plan`）；`plan_flow_selected` 事件载荷带 `flow` |
+| 测试 ID 到文件的映射 | 已有函数把 unittest 点分 ID 映射到唯一测试文件（取最长前缀） | `gates.py:143-153`（`_failing_test_module`） |
+| 界面与晨报 | 计划事件已有中英文标签；新事件若无标签，界面显示原始键，晨报计入 `other` | `web/src/i18n/liveEvents.ts:16-17`、`:121-122`；`report.py:1033`（`derive_briefing`）、`:1097`、`:1165`；`case_export.py:457` |
 
 ## Goals
 
-1. **将二元审批拆分为可配置的分级审批策略（`ApprovalPolicy`）**：消除以往“无人工值守仍频繁因单任务白名单范围缺口挂起等待”与“人工干预无粒度区分”的痛点。将编排拓扑（`mode` / `lean_flow`）与人工审批边界彻底正交解耦，在项目默认设置与发车确认栏提供 **`step_by_step`（步步确认）**、**`smart_guard`（智能托管，默认推荐）**、**`final_gate_only`（仅终验把关）** 三档预设及三项可调细粒度开关（单任务范围缺口 `task_scope_amendment`、里程碑修订 `milestone_amendment`、里程碑例行签字 `milestone_signoff`，外加首期固定开启的最终合并 `final_merge`），手调组合不匹配预设时自动标示为 `custom`（自定义）。
-2. **建立“免打扰但不漏检、不丢活”的受控挂账与里程碑销账闭环**：在 `smart_guard` 与 `final_gate_only` 下，当里程碑叶子任务通过物理路径白名单与真实机械门禁回执，仅因需改动 `allowed_paths` 之外的共享模块而被审校提出 `PLAN_AMENDMENT` 时，引擎以项目审批策略名义（严禁伪造人工批准措辞）执行单次白名单内质量复审；确认白名单内产物合格（`PASS`）后先行合入里程碑分支并登记结构化挂账项（`scope_deferred`），不发送半夜告警通知；随后在该里程碑收口阶段由具备全仓写权限的 `critical_executor` 执行专项第 0 轮集成补齐（不挤占常规审校驳回轮次），并经里程碑门禁与审校逐项核验销账（`scope_deferred_resolved`）。里程碑级自动收敛耗尽轮次后退回 `WAITING_HUMAN` 而非直接判 `FAILED`，保住隔夜成果可续跑。
-3. **提供运行中动态授权与零黑盒审计晨报**：支持在施工页决策面板勾选「本次运行后续同类卡点自动放行」（单次运行临时生效，同一事务内幂等放行同类卡点且绝不触碰并发代码冲突），支持在「运行总览」中途切换运行策略基线（仅作用于后续决策点，若当前卡点已被新策略免除则在原决策面提供单主按钮显式确认放行），并将所有策略放行、挂账、销账与策略变更以引擎或人工署名完整计入 `report.py` 晨报、实时事件流、脱敏导出与最终验收页。
+1. **计划一注册就做一次确定性体检**：在 `register_plan` 之后、第一个里程碑开工之前，用纯函数检查计划，结果写成一条 `plan_lint_reported` 事件。体检不调用任何模型，不执行仓库里的任何命令，只做字符串、集合运算和文件存在性判断。
+2. **四项检查覆盖报告列出的四个缺口**：`verify_cmd` 引用的既有测试不在白名单内（规则 11）；验收条件绑定的命令没有被安排运行；同一里程碑内可并行的任务白名单重叠；非精简流程的任务白名单为空。解析不了的情况一律记为「未能判定」，绝不算作通过。
+3. **体检结果在运行开始前就能看到**：施工页的运行总览、实时事件流、晨报和脱敏导出都能看到体检结果，不必等失败或验收时才发现问题。
 
 ## Constraints
 
-- **标准库与兼容性边界**：后端保持 Python 3.11+ 纯标准库实现，`tests/test_stdlib_only.py` 持续通过；不引入第三方依赖，不改动 `web/package-lock.json`。保留现有 `WorkflowMode`（`overnight` / `panel` / `interactive`）与顶层阵容 `preset` 字段语义，新增字段统一置于 `approval_policy` 对象下。替换 `.baton/00_RFC.md` 前须经用户明确指令，四个受保护本地路径（`.baton/baton.toml`、`.baton/guided/`、`HANDOFF_PHASE2.md`、`docs/budget_lineup_plan.md`）保持原状。
-- **配置迁移与运行快照不可变性**：`baton.toml` 的 `[policies].require_human_approval_at` 继续作为持久化键，仅存储规范化后的门禁键集合，`preset` 一律由门禁集合确定性反推，禁止预设名与门禁数组双写落盘。旧值 `"plan_amendment"` 规范化展开为 `["task_scope_amendment", "milestone_amendment"]`；旧值 `"rfc_signoff"` 记录一条弃用告警后忽略；非字符串元素、未知门禁名或缺失 `"final_merge"` 的配置在解析与接口入口直接抛 `ValueError` / 返回 `400`。未显式配置该键的新项目默认取 `smart_guard`（`["milestone_amendment", "final_merge"]`）；已显式写入旧数组的存量配置严格按展开结果执行，绝不静默放宽用户既有授权；未携带 `approval_policy` 的 `mode = "interactive"` 请求固定映射为 `step_by_step`，`overnight` 与 `panel` 取项目 `[policies]` 解析结果。运行创建时在派发前将生效门禁集、策略版本号与来源写入运行事件快照；运行中途修改 `baton.toml` 热重载仅影响后续新发车，绝不改变在途运行行为。停止重规划生成的子运行继承父运行最新 `run_baseline` 策略，标为 `run_ephemeral` 的单次运行临时放行、历史 `decision_id` 与单次人工批准均不跨代继承。
-- **物理安全与不可绕过硬底线**：任何审批档位均不得绕过物理路径白名单（`git_ops.py` 含未跟踪目录展开校验）、符号链接越界拦截、`[limits]` 硬限额熔断（进入 `PAUSED`）以及真实 Git 代码合并冲突（`MergeConflictError` 进入独立的 `merge_conflict` 人工卡点；关闭 `auto_resolve_merge_conflicts` 时普通合并冲突同样归一为 `MergeConflictError` 而非通用 `GitError`）。界面与文档统一表述为「零策略性审批打断」，并明示上述硬底线停机条件。
-- **挂账证据、叶子约束与诚实归因**：仅当任务同时满足（a）为当前里程碑内的叶子任务（同里程碑无其他任务的 `depends_on` 指向该任务）、（b）具有非空 `allowed_paths` 且物理白名单校验通过、（c）若任务配置了 `verify_cmd` 且开启机械门禁则当前候选产物具备真实 `exit_code == 0` 门禁回执（无配置 `verify_cmd` 时须在二次复审中核验静态产物完整性）、（d）注入策略放行说明后的二次审校返回 `PASS` 并给出指向 `allowed_paths` 之外的结构化缺口条目时，方可登记 `scope_deferred`。若二次审校返回 `MINOR_FIX` / `MAJOR_REWORK`，必须走常规返工循环修复白名单内缺陷；若二次审校仍返回 `PLAN_AMENDMENT`、缺口涉及新产品需求或违反 RFC 排除项，必须回退 `WAITING_HUMAN`。策略放行注入的提示词与事件必须写明 `project approval policy` 与所依据的策略事件 ID，严禁伪造 `human project owner explicitly approved` 文案，且自动放行与挂账全程零桌面/Webhook 告警投递。
-- **Unslop 九遍规则与 Studio 视觉契约**：遵循 Unslop（`heydamir/unslop`，CC BY 4.0）九遍检查顺序与 Studio Phase 4 石墨中性色阶，通过 [tokensContract.test.ts](../web/src/styles/tokensContract.test.ts) 强校验：字号严格限五级令牌、字重限 `400/500/600`、间距吸附 `4px` 网格、计数启用 `tabular-nums`；绿色令牌（`--status-passed`）仅限真实门禁回执使用，策略标签与挂账计数一律使用中性文本与边框令牌；严禁表情符号、渐变发光、卡片套卡片与呼吸脉冲动画；每个操作面（发车确认框、任务决策弹窗、上下文抽屉运行面板）在任意状态下最多保留一个 `data-primary="true"` 主按钮；中英文文案键严格对称，英文句首大写且纯 ASCII。
-- **施工纪律**：每轮仅推进一个可验证目标，追加 `LOG.md` 与 `LOG-INDEX.md` 记录；四个受保护本地路径（`.baton/baton.toml`、`.baton/guided/`、`HANDOFF_PHASE2.md`、`docs/budget_lineup_plan.md`）保持原状。
+- **沿用长期约束**：后端保持 Python 3.11+ 纯标准库，`tests/test_stdlib_only.py` 持续通过；不改 `web/package-lock.json`；遵循 Unslop 九遍检查与 [tokensContract.test.ts](../web/src/styles/tokensContract.test.ts)。每个操作面至多一个 `data-primary="true"`；中英文文案键严格对称，英文纯 ASCII、句首大写。四个受保护路径（`.baton/baton.toml`、`.baton/guided/`、`HANDOFF_PHASE2.md`、`docs/budget_lineup_plan.md`）保持原状。每轮只推进一个可验证目标，并追加 `LOG.md` 与 `LOG-INDEX.md`。
+- **只报告，不改变状态机**：体检结果不改变运行、里程碑或任务状态，不进入 `WAITING_HUMAN`，不发桌面或 Webhook 通知，不修改计划文件。理由有三：
+  - 规则 11 的检查有已知误报（见动机中的 `M1-T01`）。
+  - 审批疲劳的证据不支持每份计划都停下等人。
+  - Phase 12 草稿（失败诊断，原 Phase 11）已把相邻的「引擎内前置拦截」列为 Non-Goal 并留待用户拍板。
+- **零模型调用、零命令执行**：体检只读取计划对象、RFC 文本、运行事件和仓库工作树里的文件存在性（`Path.is_file`），不运行 `verify_cmd`、不调用 Git 写操作、不写 `role_invoked`，因此不计入 `[limits]` 用量。
+- **不改模式**：`PlanDAG`、`TaskSpec`、`MilestoneSpec`、`CriterionBinding` 的字段和 `state.sqlite` 的表结构都不变。所需信息全部从现有字段推导；结果只以新事件类型落盘。
+- **诚实分级**：每条发现标 `severity`，取值只有 `warning` 和 `info`。没有「通过」这一级：没有发现问题时显示中性文本「未发现问题」，不用绿色令牌 `--status-passed`（它只用于真实门禁回执）。解析不了的输入进入 `undetermined` 列表，并计入界面上的「未能判定」数。
 
 ## Non-Goals
 
-- 在本期实现无需人工确认自动将运行分支合入基准分支（`main`）的 `full_auto`（`final_merge = false`）能力；该能力须待独立下期完成引擎内共享合并服务、非空门禁精确候选 SHA 对账、`pre_merge_head` 备份标签与 Git/SQLite 崩溃恢复对账后再行立项。
-- 引入单任务角色自动升级前的人工审批停点（`task_escalation`）或运行启动后的二次 `rfc_signoff` 引擎停点。
-- 允许非叶子任务在同里程碑下游消费者尚未获取依赖实现前跳过范围缺口直接放行，或允许绕过物理路径白名单在单任务阶段跨出 `allowed_paths` 写文件。
-- 为 CLI 或 MCP 新增破坏向后兼容的必填启动参数（CLI 与 MCP 通过可选策略参数及 `[policies]` 默认值平滑接入）。
+- 体检不通过时拦截运行、转入 `WAITING_HUMAN` 或要求人工批准计划。
+- 把体检结果反馈给规划器重新生成计划（用户 2026-12-05 拍板不做，见「已拍板决策」第 2 条）。
+- 自动修补计划（例如自动把测试文件加入白名单）。
+- 给 `TaskSpec` 增加「验收条件 → 任务」的外键字段。需要它时另立 RFC。
+- 计划文件版本化、人工改计划时记录前后哈希、失败现场保留。这些属于报告的第三条建议；本期只在体检事件里记录计划哈希，用来判断是否需要重新体检（见 M1 第 3 条）。
+- 判断「任务改动是否真的会让某条断言过时」。这需要理解代码语义，确定性检查做不到。
+- 检查 `verify_cmd` 和 `gate_commands` 能否运行成功、执行要多久。
 
 ## Architecture & Deliverables
 
-| 分期 | 可独立验收的交付范围 | 对应验收条目 |
-| --- | --- | --- |
-| **M1 · 策略契约、兼容解析与运行快照隔离** | `config.py` 四门禁规范化与三档预设派生；Web / CLI / MCP 启动快照落盘与热重载隔离；谱系子运行 `run_baseline` 继承；`GET/POST /api/config/roles` 项目默认策略读写 | 第 1–4 条 |
-| **M2 · 受控挂账复审、里程碑第 0 轮补齐与销账闭环** | 叶子任务判定、门禁回执核验、策略署名二次审校、`scope_deferred` 落盘；里程碑修复计数持久化、第 0 轮专项补齐、`scope_deferred_resolved` 销账拦截；里程碑修订限轮收敛退回 `WAITING_HUMAN` 与 `milestone_signoff` 间歇停点 | 第 5–9 条 |
-| **M3 · 有类型卡点、运行中动态授权与并发事务守卫** | 卡点 `decision_id` 与 `decision_kind` 持久化；`/resolve` 幂等键、策略版本校验与同类卡点定点批量重置；`POST /api/runs/<id>/approval-policy` 运行中切档与免唤醒单主按钮衔接；关闭自动解冲突时的 `MergeConflictError` 归一 | 第 10–12 条 |
-| **M4 · Studio 四处界面、晨报聚合与全范围核验** | `ProjectDefaults.tsx`、`GuidedLaunchBar.tsx`、`GuidedDecisionModal.tsx`、`ContextDrawer.tsx` 接入；`report.py`、`liveEvents.ts`、`case_export.py` 事件分类与晨报/验收页投影；Unslop 与双语双主题多端核验 | 第 13–16 条 |
+| 分期 | 可独立验收的交付范围 | 对应验收条目 | 施工顺序 |
+| --- | --- | --- | --- |
+| **M1 · 体检内核与引擎接入** | 新模块 `plan_lint.py`（四项检查、未能判定、计划哈希）；`_ensure_plan` 三条路径之后的体检钩子；续跑时按哈希决定是否重新体检 | 第 1–7 条 | 首个里程碑 |
+| **M2 · 运行总览、事件标签、晨报与导出** | `ContextDrawer.tsx` 运行总览新增「计划体检」区块；`liveEvents.ts` 中英文标签；`report.py` 一等计数；`case_export.py` 映射；双语双主题与 375px 走查 | 第 8–11 条 | M1 之后 |
 
-### M1 · 策略契约、兼容解析与运行快照隔离
+### M1 · 体检内核与引擎接入
 
-1. **规范门禁枚举与预设反推（[config.py](../src/vibebaton/config.py) + [schemas.py](../src/vibebaton/schemas.py)）**：
-   - 定义四个合法门禁键：`ALLOWED_APPROVAL_GATES = ("task_scope_amendment", "milestone_amendment", "milestone_signoff", "final_merge")`，首期强制要求 `"final_merge"` 在集合内。
-   - 定义三档标准预设映射（顺序固定去重）：
-     - `step_by_step`：`("task_scope_amendment", "milestone_amendment", "milestone_signoff", "final_merge")`
-     - `smart_guard`：`("milestone_amendment", "final_merge")`
-     - `final_gate_only`：`("final_merge",)`
-     - 其余包含 `"final_merge"` 的合法子集（如旧默认展开后的 `("task_scope_amendment", "milestone_amendment", "final_merge")`）反推 `preset = "custom"`。
-   - `PolicySettings` 默认值更新为 `smart_guard` 对应的 `["milestone_amendment", "final_merge"]`。解析 `require_human_approval_at` 时校验列表及元素均为 `str`：遇到 `"plan_amendment"` 展开为 `"task_scope_amendment"` 与 `"milestone_amendment"`；遇到 `"rfc_signoff"` 记录弃用日志并剔除；遇到未知字符串、非字符串或结果不含 `"final_merge"` 时抛 `ValueError`（保留 `full_auto` 作为已知但首期未启用预设名，报错信息明确提示首期必须保留 `final_merge`）。
-2. **发车快照与谱系继承（[web_server.py](../src/vibebaton/web_server.py)、[cli.py](../src/vibebaton/cli.py)、[mcp_server.py](../src/vibebaton/mcp_server.py)）**：
-   - Web（`/api/runs/start`）、CLI（`baton start` 可选 `--approval-preset`）与 MCP（`baton_start` 可选 `approval_preset`）统一经过同一套策略解析器，在创建运行事务内写入初始策略事件 `approval_policy_updated`（`actor = "human"` 或 `"engine"`，`payload = { "version": 1, "gates": [...], "preset": "...", "scope": "run_baseline", "source": "explicit" | "project_default" | "legacy_interactive" | "lineage_inherited" }`），同步镜像至 `guided_launch_selection.approval_policy`。相同发车幂等键重发时原样返回既有运行，不覆写策略快照。
-   - 引擎在所有决策点一律从该运行的事件流读取最新生效门禁集（`effective_approval_policy(run_id)`），绝不读取 `self.cfg.policies.require_human_approval_at` 实时热重载值。
-   - 停止重规划创建子运行时，默认继承父运行最新一条 `scope == "run_baseline"` 的门禁集（忽略父运行 `scope == "run_ephemeral"` 的临时放行），并在发车栏向用户展示可改选。
-   - `GET /api/config/roles` 与 `POST /api/config/roles` 扩展 `policies.approval_policy`（返回 `{ gates, preset }`，支持写入预设名或门禁数组并落盘至 `baton.toml` 的 `require_human_approval_at`）。
+1. **纯函数接口（新模块 `src/vibebaton/plan_lint.py`）**：
+   - `lint_plan(plan: PlanDAG, *, rfc_text: str | None, repo_path: Path, confirmed_bindings: dict, lean: bool) -> dict`，返回：
 
-### M2 · 受控挂账复审、里程碑第 0 轮补齐与销账闭环
+     ```json
+     {
+       "version": 1,
+       "plan_sha256": "...",
+       "findings": [
+         {"check": "verify_scope", "severity": "warning", "milestone_id": "M1", "task_id": "M1-T02",
+          "criterion_id": null, "subjects": ["tests/test_web_server.py"], "detail": "..."}
+       ],
+       "undetermined": [{"check": "verify_scope", "task_id": "M2-T03", "reason": "discover_command"}],
+       "counts": {"warning": 1, "info": 0, "undetermined": 1}
+     }
+     ```
 
-1. **单任务 `PLAN_AMENDMENT` 策略复审与叶子挂账（[engine.py](../src/vibebaton/engine.py) + [schemas.py](../src/vibebaton/schemas.py)）**：
-   - 扩展 `ReviewVerdict` 可选结构化字段 `deferred_items: list[DeferredScopeItem]`（每项含 `criterion_ref: str`、`missing_behavior: str`、`suggested_paths: list[str]`、`verification_hint: str`）。
-   - 当任务在 `_execute_task` 收到审校 `PLAN_AMENDMENT` 时：
-     - 若生效策略包含 `task_scope_amendment`，或该任务不是当前里程碑内的叶子任务，或任务无非空 `allowed_paths`，或任务配置了 `verify_cmd`（且开启 `machine_gate_before_ai_review`）但当前候选状态无 `exit_code == 0` 门禁回执：进入 `WAITING_HUMAN`（`decision_kind = "task_scope_amendment"`）。
-     - 若生效策略不含 `task_scope_amendment` 且满足上述前置条件：引擎构造策略范围说明（`source = "policy"`，写明依据项目审批策略版本 `vN` 延后跨路径集成工作，要求审校员仅对 `allowed_paths` 内已交付文件的正确性、契约一致性与测试质量给出结论，并将跨路径缺口填入 `deferred_items`），对当前工作树产物执行**至多 1 次**白名单内复审：
-       - 二次审校返回 `MINOR_FIX` 或 `MAJOR_REWORK`：进入原有任务返工循环（消耗 `reject_count`），修复白名单内缺陷后重新门禁与审校；
-       - 二次审校返回 `PASS`（且提取到指向 `allowed_paths` 之外合法仓库相对路径的 `deferred_items` 或明确范围延后说明，经路径规范化校验不含新产品范围冲突）：合入里程碑分支，并在同一完成流程写入 `scope_deferred` 事件（`actor = "engine"`，含稳定 `deferral_id`、`milestone_id`、`source_task_id`、`commit_sha`、`policy_event_id`、`items`），**不调用** `_emit_attention(category="waiting_human")`；
-       - 二次审校仍返回 `PLAN_AMENDMENT` 或目标含糊越界：安全退回 `WAITING_HUMAN`（`decision_kind = "task_scope_amendment"`）。
-   - 同步补齐角色升级路径：若任务此前因机械门禁自愈失败升级至 `critical_executor`，仍须经过微审（不可因升级跳过审校而丢失质量与范围核验）。
-2. **里程碑第 0 轮专项补齐、计数持久化与销账（[engine.py](../src/vibebaton/engine.py)）**：
-   - 将里程碑已消耗的常规修复轮数持久化至事件流/状态表，守护进程重启恢复后继续沿用剩余配额，不从零重置。
-   - 进入 `_run_milestone_gate_and_review` 时，汇总本里程碑全部未关闭的 `scope_deferred` 条目：
-     - 若存在未关闭条目且尚未执行过挂账补齐轮，先启动**第 0 轮专项集成补齐**（调用 `critical_executor`，注入全部挂账条目的来源任务、缺失行为、建议路径与验证提示，此轮不扣减 `max_review_rejects`），完成后再执行里程碑机械门禁与 `milestone_reviewer` 审校；若无挂账条目则直接执行里程碑门禁，零额外调用。
-     - `milestone_reviewer` 的提示词显式列出本里程碑待销账的 `deferral_id` 清单，要求逐项核对集成实现与门禁回执；仅当里程碑门禁 `exit_code == 0` 且审校返回 `PASS` 确认全部挂账项已关闭时，写入 `scope_deferred_resolved`（`actor = "engine"`，`deferral_ids`、`milestone_commit_sha`）并标记里程碑 `PASSED`。
-   - 当里程碑审校返回 `PLAN_AMENDMENT` 时：若生效策略包含 `milestone_amendment`，进入 `WAITING_HUMAN`（`decision_kind = "milestone_amendment"`）；若不含（`final_gate_only`），在原 RFC 授权范围内转入 `critical_executor` 常规修复循环（与审校驳回共享持久化的 `max_review_rejects` 配额），配额耗尽仍未获 `PASS` 时转入 `WAITING_HUMAN`（`decision_kind = "milestone_amendment"`）并推送一次 `waiting_human` 提醒，保住已修成果供人工裁决续跑。
-3. **里程碑间例行签字（`milestone_signoff`）**：
-   - 当生效策略包含 `milestone_signoff` 且当前通过的里程碑**不是最后一个里程碑**时，在 `milestone_passed` 落盘后、下一里程碑创建分支前，将运行置为 `WAITING_HUMAN` 并登记运行级卡点（`decision_kind = "milestone_signoff"`，绑定当前里程碑 `id` 与通过时的分支 `commit_sha`）。用户批准后记录已签字检查点，恢复执行直接进入下一里程碑，绝不重复询问同一里程碑；最后一个里程碑直接进入既有的 `READY_FOR_FINAL_GATE`。
+   - `plan_sha256` 对 `plan.to_dict()` 做规范化 JSON 序列化（`sort_keys=True`、`ensure_ascii=False`、紧凑分隔符）后取 SHA-256，不对原始文件字节取哈希，因此格式化差异不影响结果。
+   - `detail` 是确定性模板生成的英文短句，界面按 `check` 键显示本地化文案，不直接显示 `detail`。
+2. **四项检查**：
+   - **`verify_scope`（warning，对应规则 11）**：从 `verify_cmd` 中提取两类测试引用。一是 unittest 点分模块 ID：以 `-m unittest` 之后的参数为准，复用 `gates._failing_test_module` 的最长前缀映射，根目录为 `repo_path`。二是以 `.py` 结尾的相对路径（pytest 风格）。只保留在 `repo_path` 下**已存在**的文件，因为本任务新建的测试不算既有测试；凡是不被任务 `allowed_paths` 匹配的（复用 `git_ops` 的 glob 匹配规则），记一条 `verify_scope`。`allowed_paths` 为空时跳过本项，由 `empty_scope` 报告。以下情况记入 `undetermined`，不报发现：
+     - 命令里有 `discover`。
+     - 命令调用的是脚本或包管理器，例如 `bash x.sh`、`npm test`、`make`。
+     - 点分 ID 映射到零个或多个文件。
+   - **`criterion_unscheduled`（warning，对应跟踪矩阵的行缺口）**：用 `evidence.acceptance_criteria(rfc_text)` 取编号验收条件。对每条有绑定的条件，绑定来源先取发车时人工确认的绑定，没有时再取计划里的 `criterion_bindings` 提议。如果绑定里有命令不与任何任务的 `verify_cmd` 或任何里程碑的 `gate_commands` 条目逐字相等，记一条发现，`subjects` 列出这些命令。这类条件在验收页注定落入 `bound_not_run`。没有任何绑定的条件记 `info` 级 `criterion_unbound`，不算警告：现行验收页对它们也有「仅引用」「未关联」两种状态。`rfc_text` 不可用时，本项整体记入 `undetermined`。
+   - **`parallel_overlap`（warning，对应 WBS 互斥规则）**：只在同一里程碑内比较，并且只比较依赖图中互不可达的任务对（两者都不是对方的祖先，也就是可能同时运行）。以下情况算重叠：
+     - 两边有逐字相同的条目。
+     - 一边的字面路径（不含 `*?[`）被另一边的 glob 匹配。
+     - 两边都是字面路径，且其中一个是另一个的目录前缀。
 
-### M3 · 有类型卡点、运行中动态授权与并发事务守卫
+     两边都是 glob 的条目对不做判断，只累加 `undetermined` 计数，不逐对列出，避免刷屏。
+   - **`empty_scope`（warning）**：`lean` 为假时，`allowed_paths` 为空的任务记一条发现，说明「该任务的白名单不限制任何路径」。`lean` 为真（精简流程按设计不设白名单）时跳过本项。
+3. **引擎接入（[engine.py](../src/vibebaton/engine.py)）**：
+   - `_ensure_plan` 的三条路径在返回计划之前（规划器和精简分支在 `register_plan` 与 `plan_generated` 之后；续跑分支无论本次是否调用了 `register_plan`），调用同一个私有方法 `_lint_registered_plan(run_id, plan)`。它读取 RFC 文本、确认的绑定（从运行事件取）和 `plan_flow_selected` 事件里的 `flow`，再调用 `lint_plan`，写一条 `plan_lint_reported` 事件（`actor = "engine"`，载荷即返回值）。
+   - **幂等与重新体检**：写事件前先取该运行最近一条 `plan_lint_reported`。如果它的 `plan_sha256` 与本次相同，就不再写。这样，续跑时计划未变不会重复记录；人工编辑过计划文件后续跑（`26e68a` 的修复方式），会得到一条新的体检记录。
+   - **体检失败不影响运行**：`lint_plan` 抛出任何异常时，写 `plan_lint_failed`（`actor = "engine"`，消息截断到 500 字符），运行照常继续。
+4. **晨报不因新事件把计数推入 `other`**：M1 只保证引擎和事件层正确；`report.py` 的一等计数放在 M2，与界面一起验收。
 
-1. **有类型卡点模型与冲突分类修正（[db.py](../src/vibebaton/db.py) + [git_ops.py](../src/vibebaton/git_ops.py) + [engine.py](../src/vibebaton/engine.py)）**：
-   - 每次进入 `WAITING_HUMAN` 均生成唯一 `decision_id`，在事件与状态快照中记录 `decision_kind`（`"task_scope_amendment"` | `"milestone_amendment"` | `"milestone_signoff"` | `"merge_conflict"` | `"general"`）、`milestone_id`、`task_id`（里程碑级为 `null`）及候选提交 `candidate_sha`。若任务级卡点在人工批准恢复时原临时分支/工作树已清理，引擎按既有重跑契约带批准上下文重新执行并重新通过机械门禁，严禁将旧门禁回执套用于新生成产物。
-   - 修正 `git_ops.py` 合并分支路径：当 `auto_resolve_merge_conflicts = False` 发生 Git 合并冲突时，同样抛出 `MergeConflictError`（而非通用 `GitError`），确保任何档位下代码冲突均稳定进入 `decision_kind = "merge_conflict"` 的 `WAITING_HUMAN` 卡点。
-2. **定点批准、同类自动放行与幂等锁（`POST /api/runs/<id>/resolve`）**：
-   - 请求扩展可选参数 `decision_id`、`expected_policy_version`、`idempotency_key` 与 `auto_approve_same_kind: bool`（默认 `false`）。仅当 `decision_kind` 属于 `("task_scope_amendment", "milestone_amendment", "milestone_signoff")` 时允许 `auto_approve_same_kind = true`，对 `merge_conflict` 或 `general` 传 `true` 直接返回 `400`。
-   - 在 `BEGIN IMMEDIATE` 事务内校验：相同 `idempotency_key` 重放直接返回原响应；若目标 `decision_id` 已消费或 `expected_policy_version` 与当前最新策略版本不一致，返回 `409 Conflict` 及最新状态，防止双标签页竞态或旧页面误批同一任务的新卡点。
-   - 校验通过后在同一事务内：（a）消费当前卡点并写入 `human_decision`（人为点击时 `actor = "human"`）；（b）若勾选 `auto_approve_same_kind`，追加一条 `approval_policy_updated`（`scope = "run_ephemeral"`，`version = prev + 1`，从有效门禁集移除该 `decision_kind`），并**仅**将该运行下其余正处于 `WAITING_HUMAN` 且 `decision_kind` 完全相同的等待项一并重置为可执行态、逐项写入 `auto_approved`（`actor = "engine"`，`source = "policy"`，`policy_event_id`），其余不同类型卡点（如并发的 `merge_conflict`）保持 `WAITING_HUMAN` 原状不动；（c）仅当该运行已无任何未决 `WAITING_HUMAN` 卡点、运行未处于 `PAUSED` / 停止重规划且旧执行器已退出时，将运行置回 `RUNNING` 并拉起守护进程（守护进程启动失败时保留已落盘批准并允许无副作用重试拉起）。
-3. **运行中途切换策略基线（`POST /api/runs/<id>/approval-policy`）**：
-   - 接收 `{ gates, expected_policy_version, idempotency_key }`，校验 `"final_merge"` 仍在集合内后追加 `approval_policy_updated`（`actor = "human"`，`scope = "run_baseline"`，`version = prev + 1`）。
-   - **纯切档接口绝不自动重置已挂起任务，也绝不拉起守护进程**，新策略从下一个决策点起生效；若切向更严格档位，不影响已完成任务。若当前运行正处于 `WAITING_HUMAN` 且存在至少 1 个卡点的 `decision_kind` 已被新策略免除，前端原决策面将唯一主按钮切换为「按新策略放行 N 项并继续」（写明具体效果，如“将范围缺口转交里程碑收口补齐”），用户点击后走 `/resolve` 同一并发守卫路径（标记 `source = "policy_apply"`）安全恢复。
+### M2 · 运行总览、事件标签、晨报与导出
 
-### M4 · Studio 四处界面、晨报聚合与全范围核验
-
-1. **四处 Studio 界面接入（严格遵守单主按钮与平铺令牌规范）**：
-   - **项目默认设置（[ProjectDefaults.tsx](../web/src/components/settings/ProjectDefaults.tsx)）**：在预算档位同级新增带 `<ScopeBadge scope="project" />` 的「默认审批策略」平铺单选组（`步步确认` / `智能托管（推荐）` / `仅终验把关`）与可展开的「细粒度审批点」复选组（三项可调开关 + 置灰锁定的「合入主分支前最终验收（本期必选）」），手调后预设指示自动变为「自定义」，同步更新 `projectCache.test.ts`。
-   - **发车栏与启动确认框（[GuidedLaunchBar.tsx](../web/src/components/guided/GuidedLaunchBar.tsx)）**：发车栏展示当前生效审批档位摘要，支持本次发车前改选而不污染 `baton.toml`；启动确认弹窗明确列出本次生效档位、开启的人工门禁及不可绕过的硬底线提示，弹窗内仅保留「确认启动」唯一主按钮。
-   - **任务级决策弹窗（[GuidedDecisionModal.tsx](../web/src/components/guided/GuidedDecisionModal.tsx)）与里程碑/运行级上下文抽屉（[ContextDrawer.tsx](../web/src/components/guided/ContextDrawer.tsx)）**：两处决策面统一识别 `decision_kind`；仅在策略门禁类卡点渲染默认未勾选的复选框「本次运行后续同类卡点自动放行」；「运行总览」面板展示当前生效策略档位与版本号并提供切档入口；当新策略已覆盖当前等待卡点时，两处决策面各自将本面唯一 `data-primary="true"` 主按钮更新为「按新策略放行 N 项并继续」。
-2. **晨报、实时事件流与验收页投影（[report.py](../src/vibebaton/report.py)、[case_export.py](../src/vibebaton/case_export.py)、[liveEvents.ts](../web/src/i18n/liveEvents.ts)）**：
-   - 在 `derive_briefing` 新增一等计数 `scope_deferred`、`scope_deferred_resolved`、`auto_approved`、`policy_updated` 及尚未销账数 `open_scope_deferrals`，四类事件均不再落入 `other`（`other == 0`），且支持在超过默认 20 条重点摘要窗口时按运行查询完整挂账与策略放行明细。
-   - 晨报与最终验收页明确区分「人工批准」与「按策略自动放行 / 挂账补齐」，每条挂账项展示来源任务、关联验收条款与销账回执链接，脱敏导出（`case_export.py`）同步纳入四类事件映射。
+1. **运行总览「计划体检」区块（[ContextDrawer.tsx](../web/src/components/guided/ContextDrawer.tsx)）**：
+   - 显示最近一条 `plan_lint_reported` 的三项计数：警告、提示、未能判定。
+   - 展开后按检查项分组列出发现，每条显示里程碑、任务 ID、涉及的文件或命令。
+   - 计数用 `tabular-nums`，全部用中性文本与边框令牌，零绿色。
+   - 区块不新增任何按钮，不改变运行总览原有的唯一主按钮。
+   - 没有体检事件的历史运行，区块显示「本运行没有计划体检记录」。
+   - 计划被重新体检过时，只显示最新一次，并注明「计划变更后重新体检」。
+2. **事件标签（[liveEvents.ts](../web/src/i18n/liveEvents.ts)）**：`plan_lint_reported`（「计划体检完成」/ "Plan check completed"）与 `plan_lint_failed`（「计划体检出错」/ "Plan check failed"），两张表（标题与摘要）各补一行，中英文对称。
+3. **晨报与导出（[report.py](../src/vibebaton/report.py)、[case_export.py](../src/vibebaton/case_export.py)）**：
+   - `derive_briefing` 新增一等计数 `plan_lint_warnings`（取每次运行最近一条体检的 warning 数），两类新事件不再落入 `other`。
+   - 按 Phase 6 Non-Goal，晨报不排序、不给「下一步建议」。
+   - 脱敏导出把两类事件映射到既有节点状态；发现里的文件路径与命令按导出现有的脱敏规则处理。
 
 ## Verification & Acceptance Criteria
 
-1. 在 Python 与前端配置测试中验证规范化与反推：`require_human_approval_at = ["rfc_signoff", "plan_amendment", "final_merge"]` 解析为 `("task_scope_amendment", "milestone_amendment", "final_merge")`、派生 `preset == "custom"` 并产生一条 `rfc_signoff` 弃用告警；未配置该键时默认等于 `smart_guard`（`("milestone_amendment", "final_merge")`）；传入未知键、非字符串或不含 `"final_merge"` 的列表（含请求 `full_auto`）在 `config.py` 与 Web/CLI/MCP 入口均在派发前被拒绝。
-2. 覆盖 `overnight`、`panel`、`interactive` 三种 `mode` ×（省略策略 / 显式策略 / 存量项目配置）矩阵：省略策略时 `interactive` 固定生成 `step_by_step` 快照，`overnight` 与 `panel` 生成项目配置快照；顶层阵容 `preset` 字段语义保持不变；相同启动幂等键重试仅创建一条运行且策略快照不变。
-3. 启动一条 `smart_guard` 运行后，在中途直接修改磁盘 `baton.toml` 的 `require_human_approval_at` 为全开并刷新文件修改时间，断言在途运行的决策点仍严格按发车事件快照免审推进，不受配置文件热重载影响。
-4. 对一条运行先执行「运行总览」切档至 `final_gate_only`（`run_baseline`），再模拟一次 `run_ephemeral` 临时放行后触发停止重规划创建子运行：断言子运行继承的是 `run_baseline` 而非 `run_ephemeral`，且父运行的 `decision_id` 与人工批准记录均不跨代生效。
-5. 构造含真实可执行脚本的隔离 OOXML 夹具复现 `DeskPilot` 场景：叶子任务 `M1-T05`（`allowed_paths` 仅限测试 JSON，`verify_cmd` 校验 JSON 语法为 `0`）首次审校因适配器缺工作簿级断言返回 `PLAN_AMENDMENT`。在 `smart_guard` 下断言：（a）引擎未直接合入，而是发起携带 `project approval policy`（不含 `human project owner`）的二次审校；（b）二次审校返回 `PASS` 与结构化挂账项后，任务提交仅含白名单内 JSON，登记 `scope_deferred`（`actor = "engine"`），全程人工决策数为 `0`、桌面与 Webhook `waiting_human` 通知投递数为 `0`；（c）里程碑第 0 轮自动调用 `critical_executor` 补齐适配器断言且未扣减 `max_review_rejects`；（d）补齐前旧适配器无法检出工作簿级错误、补齐后里程碑门禁与审校核验通过并写入 `scope_deferred_resolved`，运行最终停在 `READY_FOR_FINAL_GATE`。
-6. 在第 5 条夹具上分别注入四种反例并逐一断言：（a）二次审校发现 JSON 本身有语法或契约缺陷返回 `MINOR_FIX` 时，任务进入返工循环而非带病合入；（b）任务的 `verify_cmd` 返回非零或被跳过时，不得登记 `scope_deferred`；（c）同里程碑存在下游任务 `M1-T06` 依赖 `M1-T05`（非叶子任务）时，`M1-T05` 收到 `PLAN_AMENDMENT` 进入 `WAITING_HUMAN` 而非提前放行导致 `M1-T06` 消费半成品；（d）无任何 `scope_deferred` 的里程碑不触发第 0 轮 `critical_executor` 调用。
-7. 分别在 `scope_deferred` 刚落盘后及里程碑修复循环第 1 轮中途重启守护进程：恢复后未关闭挂账项不丢失、不重复合并，已消耗的里程碑修复轮数从持久化状态恢复而非归零；只要仍有未销账条目，里程碑绝不标为 `PASSED`。
-8. 在 `final_gate_only` 下模拟里程碑审校连续返回 `PLAN_AMENDMENT` 直至耗尽 `max_review_rejects`：断言运行与里程碑状态转入 `WAITING_HUMAN`（`decision_kind = "milestone_amendment"`）而非 `FAILED`，人工批准并附指导意见后可原地续跑至完成。
-9. 在 `step_by_step`（含 `milestone_signoff`）下运行双里程碑计划：`M1` 通过后、`M2` 创建分支前运行停在 `WAITING_HUMAN`（`decision_kind = "milestone_signoff"`）；批准后恢复进入 `M2` 且重启守护进程不会对 `M1` 重复索要签字；最后一个里程碑 `M2` 通过后直接进入 `READY_FOR_FINAL_GATE`，不产生多余的间歇签字停点。
-10. 在同一运行中同时构造任务 A（`task_scope_amendment`）与任务 B（关闭自动解冲突后触发的真实 Git 合并冲突，`merge_conflict`）两个 `WAITING_HUMAN` 卡点：（a）任务 B 严禁显示「同类自动放行」复选框；（b）在任务 A 勾选「本次运行后续同类自动放行」提交后，任务 A（及同运行可能并存的同类任务 C）在同一事务内获批重置，而任务 B 保持 `WAITING_HUMAN`，运行仍为 `WAITING_HUMAN` 且守护进程启动数为 `0`；（c）随后人工解决任务 B 并批准后，守护进程恰好拉起 `1` 次。
-11. 验证动态授权并发与状态守卫：（a）双标签页携带同一 `decision_id` 但不同幂等键并发提交，或携带过期 `expected_policy_version` 提交时，后者稳定返回 `409` 且不污染新卡点；（b）仅调用 `POST /api/runs/<id>/approval-policy` 切档时，守护进程启动数为 `0`，已挂起卡点保持 `WAITING_HUMAN`，原决策面唯一主按钮变为「按新策略放行 N 项并继续」；（c）当运行同时处于手动暂停、硬限额 `PAUSED`、停止重规划或旧执行器尚未退出时，批准或应用新策略均不会违规拉起守护进程。
-12. 验证任务级卡点清理后恢复：当已在 `WAITING_HUMAN` 的任务因离开 `_execute_task` 清理了临时工作树，后续获人工或新策略放行恢复时，引擎重新生成产物并重新执行 `verify_cmd` 取证，绝不复用旧提交的门禁回执。
-13. 验证 `derive_briefing`、`liveEvents.ts` 与 `case_export.py`：包含 `scope_deferred`、`scope_deferred_resolved`、`auto_approved`、`approval_policy_updated` 的运行在晨报中准确统计各项计数与未销账数，`other` 计数为 `0`，超过 20 条重点事件时仍能查全挂账明细；晨报与验收页清晰区分「人工批准」与「策略自动处理」，并可从挂账项跳转查看对应里程碑门禁回执。
-14. 新增与修改的全部前端组件通过 `tokensContract.test.ts` 与 Unslop 九遍检查：每个操作面（发车确认框、`GuidedDecisionModal`、`ContextDrawer`）在各状态下 `data-primary="true"` 按钮数至多为 `1`；策略与挂账徽标零 `--status-passed` 绿色令牌、零表情符号、零循环脉冲动画；中英文文案键完全对称且英文纯 ASCII 句首大写。
-15. 在 `1280×860` 桌面纯键盘与 `375×812` 触屏宽度下覆盖中英文与深浅主题，完整走通「项目默认设置改选 → 发车栏单次覆盖与确认框核对 → 施工中切档与同类自动放行 → 晨报与终验页核对挂账销账记录」，焦点环清晰可见且全程零横向溢出。
-16. 全量 Python 单元测试、前端测试、TypeScript 类型检查与生产构建全部通过。
+1. **规则 11 真实回归**：把 `run-20261204-181955-26e68a` 修复前的计划裁剪成测试夹具（只保留 `id`、`depends_on`、`allowed_paths`、`verify_cmd`、`gate_commands` 等字段，测试文件用临时仓库里的空文件代替），断言 `verify_scope` 恰好标出 `M1-T01`、`M1-T02`、`M1-T03`、`M1-T04`、`M1-T05`、`M2-T01`、`M3-T01`、`M3-T02`、`M3-T03`、`M4-T02` 共 10 个任务，其中 `M1-T02` 的 `subjects` 为 `["tests/test_web_server.py"]`。同时断言以 `npm` 开头的 7 个任务（`M1-T06`、`M4-T01`、`M4-T03` 至 `M4-T07`）进入 `undetermined` 而不是 `findings`。用修复后的计划重跑，`verify_scope` 只剩 `M1-T01`（`tests/test_stdlib_only.py`）。
+2. **`verify_scope` 边界**：
+   - 本任务新建、仓库里还不存在的测试文件不报。
+   - 被 glob 白名单（如 `tests/test_*.py`）覆盖的不报。
+   - 含 `discover`、`npm test`、`bash x.sh` 的命令进入 `undetermined`，不进入 `findings`。
+   - 点分 ID 有歧义（同名文件在两个根目录下）时进入 `undetermined`。
+   - `allowed_paths` 为空的任务不报 `verify_scope`。
+3. **`criterion_unscheduled`**：
+   - RFC 有三条编号验收条件：条件 1 的确认绑定命令与某任务 `verify_cmd` 逐字相同；条件 2 的计划提议命令不在任何 `verify_cmd` 或 `gate_commands` 中；条件 3 无绑定。断言只有条件 2 产生 warning，条件 3 产生 `info` 级 `criterion_unbound`。
+   - 同一条件同时有确认绑定和计划提议时，以确认绑定为准。
+   - RFC 文本缺失时本项整体进入 `undetermined`。
+   - 体检结论与运行结束后 `derive_evidence` 的 `bound_not_run` 判定一致：在同一夹具上补齐门禁回执事件后，体检标出的条件正好是 `bound_not_run` 的条件。
+4. **`parallel_overlap`**：同一里程碑有 A、B、C 三个任务，C 依赖 A。A 与 B 都包含 `src/x.py` 时报重叠；A 与 C 有相同条目时不报，因为有依赖、不会并行；跨里程碑的相同条目不报；A 为 `src/*.py`、B 为 `src/y.py` 时报重叠；两边都是 glob 时只增加 `undetermined` 计数。
+5. **`empty_scope`**：规划器路径下 `allowed_paths` 为空的任务报 warning。精简流程计划（`_lean_flow_plan` 生成，`plan_flow_selected.flow == "lean"`）的 `T1` 不报。
+6. **引擎接入与幂等**：
+   - 规划器、精简、预先提供计划三条路径各跑一次，每次运行在第一条任务级 `role_invoked` 之前恰好写一条 `plan_lint_reported`。
+   - 计划不变时续跑，体检事件数不增加。
+   - 续跑前手改计划文件（给某任务追加一个白名单条目），续跑后新增一条 `plan_lint_reported`，`plan_sha256` 不同，发现相应减少。
+   - 让 `lint_plan` 抛异常时写 `plan_lint_failed`，运行照常进入里程碑执行。
+7. **零副作用**：在第 1、6 条的运行中断言以下数量都为 0：体检过程中由体检写的 `role_invoked` 事件、体检调用的子进程（用替身函数断言 `run_gate_command` 与 `asyncio.create_subprocess_*` 未被调用）、运行状态变更、`waiting_human` 提醒、计划文件写入。`compute_run_limit_state` 的结果在加入体检前后相同。
+8. **运行总览**：有 2 条 warning、1 条 `info`、1 条未能判定的运行，区块计数分别显示 2、1、1，展开后按检查项分组；无发现时显示「未发现问题」且零 `--status-passed`；历史运行显示「本运行没有计划体检记录」；重新体检过的运行只显示最新一次并带说明。
+9. **事件、晨报、导出**：两类新事件在实时事件流显示中英文标签而非原始键；`derive_briefing` 对含体检事件的运行 `other == 0` 且 `plan_lint_warnings` 等于最近一次体检的 warning 数；脱敏导出包含两类事件且路径按现有规则脱敏。
+10. **视觉契约**：新增与修改的组件通过 `tokensContract.test.ts` 与 Unslop 九遍检查；运行总览在各状态下 `data-primary="true"` 至多一个；中英文文案键对称，英文纯 ASCII、句首大写。在 `1280×860` 纯键盘与 `375×812` 触屏宽度下覆盖中英文与深浅主题，零横向溢出。
+11. 全量 Python 单元测试、前端测试、TypeScript 类型检查与生产构建全部通过。
 
 ```bash
 python -m unittest discover -s tests
@@ -131,6 +156,8 @@ npm --prefix web run typecheck
 npm --prefix web run build -- --configLoader runner
 ```
 
-## Roadmap After This RFC (information only)
+## 已拍板决策（2026-12-05）
 
-本节仅供路线图参考，不属于本期施工范围：在后续独立分期中完成引擎层共享最终合并服务、非空最终门禁精确候选 SHA 对账、`pre_merge_head` 备份标签与 Git/SQLite 崩溃对账后，再行开放 `full_auto`（`final_merge = false`）自动合入基准分支能力。
+1. **期号与先后**：本期定为 **Phase 11**，原「运行失败后的模型诊断与受控处置」草稿顺延为 Phase 12（分支 `feat/p11-failure-diagnosis` 不改名）。先后：Phase 10 合入 `main` 后开工本期，本期合入后再把失败诊断分支变基到最新 `main`。
+2. **体检之后不让规划器修正**：只报告，不把发现反馈给规划器重新生成。原因：`verify_scope` 有已知误报，可能让规划器为误报改计划，且会多一次规划器调用。
+3. **本期不升级为拦截**：先只报告，攒几次运行后，用返工统计核对「被标出的任务是否真的更容易失败」，再决定某一项检查要不要升级为卡点。升级时复用 Phase 10 的 `decision_kind` 模型，另立 RFC。

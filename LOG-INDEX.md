@@ -171,3 +171,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261205-044656-p10-m3-typed-conflict-gate | 2026-12-05 | Phase 10 M3 修正真实冲突和限额快照回归 | [LOG.md](LOG.md#20261205-044656-p10-m3-typed-conflict-gate) | 前两条门禁及限额 API 回归通过，全量待宿主复验
 20261205-081420-p10-m4-t07 | 2026-12-05 | Phase 10 M4 审批策略接线、晨报与验收销账、双语双主题走查 | [LOG.md](LOG.md#20261205-081420-p10-m4-t07) | 前端及八组走查已通过，待用户验收，Python 全量受宿主权限限制
 20261205-120000-p10-final-gate-merge | 2026-12-05 | Phase 10 自举运行终审合入 main：暂存挡路文件、在 dev 上化解 4 处冲突并修 3 处合并后才暴露的测试，再批准合入 | [LOG.md:2651](LOG.md#20261205-120000-p10-final-gate-merge) | 74e5add, ca8b7e0
+20261205-130000-rfc-studio-workbench-p11-plan-lint | 2026-12-05 | 新 RFC 立项：Studio Workbench Phase 11（计划体检，只报告不拦截）写入 `.baton/00_RFC.md`，归档 Phase 10 RFC，行号按新 main 复核 | [LOG.md:2663](LOG.md#20261205-130000-rfc-studio-workbench-p11-plan-lint) | 与本条记录同一提交

@@ -2659,3 +2659,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **验证**：已验证。合并后的 dev 上 Python 全量 1682 条 0 失败模块（跳过 10 条），前端 1678 条全过，类型检查和构建通过；`ca8b7e0` 与 dev 树完全相同；工作区与 HEAD 一致；运行状态为 `COMPLETED`。
 - **留存**：备份标签 `baton-backup/run-20261204-181955-26e68a` 指向合入前的 main（`1332fb6`），可用于回滚。
 - **提交**：`74e5add`（dev 上的合并）、`ca8b7e0`（合入 main）；未推送。
+
+<a id="20261205-130000-rfc-studio-workbench-p11-plan-lint"></a>
+### [20261205-130000-rfc-studio-workbench-p11-plan-lint] 新 RFC 立项：Studio Workbench Phase 11（计划注册时的确定性体检，Plan Lint）
+
+- **目的**：Phase 10 已合入并推送 `main`（`ca8b7e0`、`1bebd2c`）后，经用户授权把计划体检草稿立项：现行 Phase 10 RFC 原样归档到 [docs/RFC_STUDIO_WORKBENCH_P10.md](docs/RFC_STUDIO_WORKBENCH_P10.md)（文件开头加一行归档说明），草稿写入 [.baton/00_RFC.md](.baton/00_RFC.md)，更新 [AGENTS.md](AGENTS.md) 索引。
+- **用户拍板（2026-12-05）**：期号定为 Phase 11，原失败诊断草稿与分支（`feat/p11-failure-diagnosis`，分支名不改）顺延为 Phase 12；体检只报告，不把发现反馈给规划器重生成；本期不升级为拦截。顺序：Phase 10 合入后开工本期，本期合入后再把失败诊断分支变基到最新 `main`。
+- **立项前复核**：草稿原按 `834465a` 核对，已按 `1bebd2c` 逐条复核现状核对表与正文里的代码位置，更新 `engine.py`（`_ensure_plan` 及三条分支、精简计划、门禁命令）、`db.py`、`schemas.py`、`evidence.py`、`gates.py`、`report.py`、`case_export.py` 的行号，结论未变。补了一处事实：续跑分支只有在运行尚未登记里程碑时才调用 `register_plan`，所以 M1 的体检钩子改写为「三条路径返回计划之前」，不依赖本次是否调用了 `register_plan`。来源报告未入库，改为纯文字引用，避免公开仓库里出现失效链接。
+- **自检**：`check_rfc_readiness` 评分 100、`safe_for_overnight: true`、无缺失章节、零警告；新旧两份 RFC 的相对链接全部可解析；`tests.test_rfc_checker` 通过。回退标签 `pre-rfc-p11-20261205` 指向 `1bebd2c`。
+- **未做**：未开工、未启动自举运行、未刷新 `.bootstrap-runner`、未推送。本地草稿 `docs/RFC_PLAN_LINT_DRAFT.md` 保留未入库。四个受保护本地路径保持原状。
