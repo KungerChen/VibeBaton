@@ -160,3 +160,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261204-190000-stash-exact-bytes | 2026-12-04 | 暂存恢复逐字节还原，修复 LF 文件经 stash 往返后变成 CRLF | [LOG.md:2425](LOG.md#20261204-190000-stash-exact-bytes) | ce63b4d（未推送）
 20261204-210500-gate-feedback-and-parallel-tests | 2026-12-04 | 门禁失败反馈不再截断并标出白名单外的失败测试，规划器新增第 11 条规则，新增并行测试脚本（全量约 20 分钟降到约 3 分钟） | [LOG.md:2437](LOG.md#20261204-210500-gate-feedback-and-parallel-tests) | 5d6fe10, a08825e（未推送）
 20261204-212200-rfc-p11-draft | 2026-12-04 | 起草 Phase 11 RFC 草稿（运行失败后的模型诊断与受控处置；四个里程碑、20 条验收）；用户拍板两段式权限与默认授权；在独立分支并行实现 | [LOG.md:2459](LOG.md#20261204-212200-rfc-p11-draft) | 草稿已抽查，待用户审阅；仅在分支 `feat/p11-failure-diagnosis`
+20261204-215737-p11-m1-diagnosis-core | 2026-12-04 | Phase 11 M1：只读失败诊断内核、事实包、引擎自动诊断钩子、对话后端与诊断设置接口 | [LOG.md:2471](LOG.md#20261204-215737-p11-m1-diagnosis-core) | dfa0026, 74dd618, 3b9ce4e, 96da64c, 681b37a（未推送）

@@ -2467,3 +2467,30 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 草稿由 Claude Opus 5.5（high）子代理起草；本分支 `feat/p11-failure-diagnosis` 取自 `main` 的 `73dfaab`，工作树在 `D:/Projects/VibeBaton-p11`，`web/node_modules` 用目录联接指向主工作树。
 - **验证**：抽查草稿引用的 15 处代码位置（`git_ops.py:733-746`、`gates.py:199/271`、`engine.py:883-888/998-1035/1374-1381/2062-2066`、`panel_isolation.py:129`、`db.py:932-968`、`GuidedWorkbench.tsx:1153-1167/1623-1635`、`MarkdownView.tsx:234`、`Modal.tsx:18`、`ScopeBadge.tsx:3`、`tests/test_web_server.py:645`，以及 Phase 10 标识未合入），全部与当前代码一致。草稿其余行号未逐条核对。两处草稿自标“未核实”：`test_live_stream…` 的失败原因、`/translations` 是否计入限额。
 - **提交**：见本条所在提交（仅在分支 `feat/p11-failure-diagnosis`，未合并，未推送）。
+
+<a id="20261204-215737-p11-m1-diagnosis-core"></a>
+### [20261204-215737-p11-m1-diagnosis-core] Phase 11 M1：只读失败诊断内核、事实包、对话后端与诊断设置接口
+
+- **目的**：按 `docs/RFC_STUDIO_WORKBENCH_P11_DRAFT.md` 的 M1 交付只读诊断内核，对应验收第 1–6 条和第 9 条的后端部分（第 9 条中“延长超时后 `_run_gates` 以该值调用”属于 M2，未做）。
+- **修改**：
+  - 新增 `src/vibebaton/diagnosis.py`：`failure_facts`、`failure_signals`、`pick_diagnosis_target`、`start_failure_diagnosis` / `finish_failure_diagnosis` / `run_failure_diagnosis`、`auto_diagnose_failed_run`、输出解析与校验、`validate_scope_extension` 与 `validate_gate_timeout`（纯函数，留给 M2 接入 `/retry`）、落盘、`list_diagnoses` / `diagnosis_overview`、`run_diagnosis_chat`。
+  - `panel_isolation.py`：`prepare_isolated_worktree` 与 `run_isolated` 增加关键字参数 `start_point="HEAD"`，现有调用点不变。
+  - `config.py`：`DiagnosisSettings(auto_on_failure=True, auto_apply=False)` 与可选 `[diagnosis]` 表，非布尔值和未知键抛 `ValueError`。
+  - `engine.py`：只改 `execute_run`，结果为 `FAILED` 时在释放执行锁之后调用 `_after_run_failed`。该方法吞掉所有 `Exception` 并记日志，不改返回值和运行状态；M2 的自动处置接在这里。
+  - 新增 `src/vibebaton/web_diagnosis.py`；`web_server.py` 只加 5 条路由和 5 个薄处理器：`GET/POST /api/runs/<id>/diagnosis`、`POST /api/runs/<id>/diagnosis/chat`、`GET/PUT /api/config/diagnosis`。
+  - 新增 `tests/test_failure_diagnosis.py`、`tests/test_failure_diagnosis_web.py`。没有修改任何既有测试。
+- **决策**：
+  - `diagnosis_id` 与 `artifact_key` 相同（`diagnosis_<n>`），对话为 `diagnosis_<n>_chat_<k>`。
+  - 诊断调用走 `cli_runner.invoke_provider`，命令用 `engine._panel_read_only_command` 改写。引擎路径把 `engine.run_provider_cli` 作为执行器传入，所以凡是替换了该钩子的测试，都不会碰到真实 CLI。
+  - 检出起点依次取失败里程碑分支、失败任务所在里程碑分支、运行分支、`HEAD`。
+  - 喂给模型的事实包去掉 `limit_state`：用量随每次计量调用变化，去掉后两次不同表达风格的提示词只差风格段。保存的 `facts` 仍保留 `limit_state`。
+  - 对话用 `rfc_format.dispatch_read_only`，拿不到 `CLIResult`，所以 `role_completed` 只记实测时长，`exit_code` 记为 0 或 1，不记费用。
+  - “进行中”由事件推导：有 started 而没有结果事件；超过 4 小时视为 `interrupted`。完成后崩溃也一定补写 `failure_diagnosis_failed`。
+  - RFC 之外新增的字段：条目里的 `root_cause`、`reason`、`completed_at`、`failure_epoch`；概览里的 `selected_id`、`skipped`；错误码 `NO_READ_ONLY_TARGET`（409）、`PROVIDER_ERROR`（502）、`UNKNOWN_DIAGNOSIS`（404）。前端 M3 已按这些字段对齐。
+  - 自动诊断被跳过时，`skipped` 事件带 `trigger` 字段，用来判断同一失败周期内只做一次。
+- **验证**：
+  - 新增 49 个用例（两个新测试文件和 `test_stdlib_only`）全部通过。
+  - 去掉 `PYTHONIOENCODING` 后，`python scripts/run_tests_parallel.py` 的结果是：109 个模块、1604 项，skipped 10，0 个失败模块，166.3 秒。
+  - 另用一个 `sitecustomize` 审计钩子跑了一遍全量，拦截并记录所有到达真实 CLI 的诊断调用。结果是 0 次真实 CLI 调用；既有测试里有 21 次自动诊断，都安静地写了 `failure_diagnosis_skipped`。审计那一轮 `test_web_server` 的 SSE 用例清理临时目录时报过一次 WinError 32，单独重跑通过，最终全量也通过。
+  - 未用真实模型跑过；未跑前端测试（未改 `web/`）。
+- **提交**：`dfa0026`、`74dd618`、`3b9ce4e`、`96da64c`、`681b37a`，仅在分支 `feat/p11-failure-diagnosis`，未合并，未推送。
