@@ -33,7 +33,7 @@ from .config import (
 )
 from .db import ActiveRunError, RunTerminalError, StateStore, run_directory
 from .evidence import record_gate_receipts, run_snapshot_path, summarize_output_text
-from .gates import GateSuiteResult, run_gate_suite
+from .gates import GateSuiteResult, out_of_scope_failing_tests, run_gate_suite
 from .git_ops import (
     GitError,
     MergeConflictError,
@@ -1807,13 +1807,31 @@ class OrchestrationEngine:
                     )
                     if not gate_res.passed:
                         gate_text = gate_res.summary_text()
+                        gate_payload: dict[str, Any] = {"command": spec.verify_cmd}
+                        out_of_scope = out_of_scope_failing_tests(gate_res, worktree_dir, spec.allowed_paths)
+                        scope_diagnosis = ""
+                        if out_of_scope:
+                            gate_payload["out_of_scope_tests"] = out_of_scope
+                            listed = ", ".join(out_of_scope)
+                            scope_diagnosis = (
+                                f"Failing tests live outside this task's allowed_paths: {listed}. "
+                                "The plan must add them to the task's allowed_paths, "
+                                "or the task must stay compatible with them.\n"
+                            )
+                            gate_text += (
+                                f"\n\nNOTE: The failing tests are in file(s) outside this task's allowed_paths "
+                                f"and cannot be edited: {listed}. Keep them passing by changing only "
+                                "whitelisted files. If the task's required behavior makes that impossible, "
+                                "say so explicitly in your final summary and name the test files that must be "
+                                "updated, instead of retrying variations."
+                            )
                         self.store.log_event(
                             run_id,
                             "mechanical_gate_caught",
                             task_id=spec.id,
                             milestone_id=milestone_id,
                             message=f"Mechanical gate failed on attempt {attempt}",
-                            payload={"command": spec.verify_cmd},
+                            payload=gate_payload,
                         )
                         gate_feedback = (
                             "Mechanical verification gate FAILED. Fix the error directly without touching forbidden files:\n\n"
@@ -1845,7 +1863,7 @@ class OrchestrationEngine:
                             run_id,
                             spec.id,
                             status=TaskStatus.FAILED,
-                            last_error=gate_text[:1000],
+                            last_error=(scope_diagnosis + gate_text)[:1000],
                             duration_sec=time.monotonic() - start_time,
                         )
                         return False
