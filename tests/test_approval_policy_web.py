@@ -12,7 +12,7 @@ import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from tests.approval_policy_fixtures import events_of_kind, make_repo_with_policy, stub_executor, stub_reviewer
 from tests.test_guided_api import _git
@@ -212,7 +212,9 @@ class ApprovalPolicyConfigTests(_ApprovalPolicyWebCase):
 
 
 class ApprovalPolicyEngineTests(_ApprovalPolicyWebCase):
-    def use_verified_plan(self, run_id: str, *, dependent_task: TaskSpec | None = None) -> None:
+    def use_verified_plan(
+        self, run_id: str, *, dependent_task: TaskSpec | None = None, integration_gate: str | None = None,
+    ) -> None:
         command = f'"{sys.executable}" -c "from pathlib import Path; assert Path(\'out/check.txt\').is_file()"'
         tasks = [TaskSpec(
             "T1", "Write the output", verify_cmd=command,
@@ -221,7 +223,7 @@ class ApprovalPolicyEngineTests(_ApprovalPolicyWebCase):
         if dependent_task is not None:
             tasks.append(dependent_task)
         plan = PlanDAG("v1.0", "M", [MilestoneSpec(
-            "M1", "Verify the output", gate_commands=[command], tasks=tasks,
+            "M1", "Verify the output", gate_commands=[integration_gate or command], tasks=tasks,
         )])
         path = self.repo / ".baton" / "test-plan.json"
         path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
@@ -250,10 +252,12 @@ class ApprovalPolicyEngineTests(_ApprovalPolicyWebCase):
         self.assertEqual(policies, [engine.effective_approval_policy(run_id)] * 4)
         self.assert_snapshot(run_id, _MIGRATED_GATES, "custom", "project_default")
 
-    def assert_task_amendment_waits_for_human(self, run_id: str) -> None:
+    def assert_task_amendment_waits_for_human(
+        self, run_id: str, *policy_reviews: dict[str, object],
+    ) -> AsyncMock:
         engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config_path), self.store)
         reason = "The output needs a shared adapter outside the task's allowed_paths."
-        task_review = stub_reviewer({"verdict": "PLAN_AMENDMENT", "summary": reason}, {"verdict": "PASS"})
+        task_review = stub_reviewer({"verdict": "PLAN_AMENDMENT", "summary": reason}, *policy_reviews)
         roles = {
             "bulk_worker": stub_executor({"out/check.txt": "checked\n"}),
             "critical_executor": stub_executor({"out/consumer.txt": "consumed\n"}),
@@ -267,22 +271,24 @@ class ApprovalPolicyEngineTests(_ApprovalPolicyWebCase):
         with patch.object(engine, "_invoke_role", side_effect=invoke):
             self.assertEqual(asyncio.run(engine.execute_run(run_id)), RunStatus.WAITING_HUMAN)
 
-        task_review.assert_awaited_once()
         roles["critical_executor"].assert_not_awaited()
         roles["milestone_reviewer"].assert_not_awaited()
         run = self.store.get_run(run_id)
         task = self.store.get_task(run_id, "T1")
         self.assertEqual(run["status"], RunStatus.WAITING_HUMAN)
         self.assertEqual(task["status"], TaskStatus.WAITING_HUMAN)
-        self.assertEqual(json.loads(task["last_review_json"])["verdict"], "PLAN_AMENDMENT")
         self.assertIn(reason, run["human_prompt"])
         (receipt,) = events_of_kind(self.store, run_id, "gate_receipt")
         self.assertEqual((receipt["task_id"], receipt["payload"]["exit_code"]), ("T1", 0))
         (amendment,) = events_of_kind(self.store, run_id, "plan_amendment_requested")
-        self.assertEqual((amendment["milestone_id"], amendment["task_id"], amendment["message"]), ("M1", "T1", reason))
+        self.assertEqual((amendment["milestone_id"], amendment["task_id"]), ("M1", "T1"))
+        self.assertEqual(amendment["payload"]["decision_kind"], "task_scope_amendment")
+        self.assertIn(reason, amendment["message"])
         self.assertEqual(events_of_kind(self.store, run_id, "task_review_passed"), [])
+        self.assertEqual(events_of_kind(self.store, run_id, "scope_deferred"), [])
         (milestone,) = self.store.get_milestones(run_id)
         self.assertEqual(_git(self.repo, "rev-parse", milestone["branch_name"]), run["start_sha"])
+        return task_review
 
     def test_smart_guard_waits_for_human_before_dispatching_dependent_task(self) -> None:
         run_id = self.start_run()
@@ -292,15 +298,89 @@ class ApprovalPolicyEngineTests(_ApprovalPolicyWebCase):
         ))
 
         self.assert_snapshot(run_id, _SMART_GUARD, "smart_guard", "project_default")
-        self.assert_task_amendment_waits_for_human(run_id)
+        task_review = self.assert_task_amendment_waits_for_human(run_id)
+        task_review.assert_awaited_once()
+        task = self.store.get_task(run_id, "T1")
+        self.assertEqual(json.loads(task["last_review_json"])["verdict"], "PLAN_AMENDMENT")
+        self.assertEqual(events_of_kind(self.store, run_id, "task_scope_review_requested"), [])
         self.assertEqual(self.store.get_task(run_id, "T2")["status"], TaskStatus.PENDING)
 
-    def test_final_gate_only_waits_for_human_on_leaf_task_amendment(self) -> None:
+    def test_final_gate_only_waits_when_leaf_policy_review_lacks_deferral_evidence(self) -> None:
         run_id = self.start_run(approval_policy="final_gate_only")
         self.use_verified_plan(run_id)
 
         self.assert_snapshot(run_id, _FINAL_ONLY, "final_gate_only", "explicit")
-        self.assert_task_amendment_waits_for_human(run_id)
+        task_review = self.assert_task_amendment_waits_for_human(run_id, {"verdict": "PASS"})
+        first, second = (call.kwargs["prompt"] for call in task_review.await_args_list)
+        (policy,) = events_of_kind(self.store, run_id, _UPDATE_EVENT)
+        self.assertNotIn("project approval policy", first)
+        self.assertIn(f"project approval policy v1 (policy_event_id={policy['id']}", second)
+        self.assertNotIn("human project owner", second.casefold())
+        self.assertIn("did not establish an explicit cross-path deferral", self.store.get_run(run_id)["human_prompt"])
+
+    def test_final_gate_only_closes_a_verified_leaf_deferral_before_final_merge(self) -> None:
+        self.replace_project_gates(ALLOWED_APPROVAL_GATES)
+        run_id = self.start_run(approval_policy="final_gate_only")
+        integration_gate = (
+            f'"{sys.executable}" -B -c "from shared.adapter import read_output; '
+            'assert read_output() == \'checked\'"'
+        )
+        self.use_verified_plan(run_id, integration_gate=integration_gate)
+        engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config_path), self.store)
+        item = {
+            "criterion_ref": "The output exists.",
+            "missing_behavior": "Read the task output through the shared adapter for milestone verification.",
+            "suggested_paths": ["shared/adapter.py"],
+            "verification_hint": "Call read_output() and assert that it returns checked.",
+        }
+        task_review = stub_reviewer(
+            {"verdict": "PLAN_AMENDMENT", "summary": item["missing_behavior"]},
+            {"verdict": "PASS", "deferred_items": [item]},
+        )
+        integration = stub_executor({
+            "shared/adapter.py": "from pathlib import Path\n\n"
+            "def read_output():\n"
+            "    return Path('out/check.txt').read_text().strip()\n",
+        })
+        roles = {
+            "bulk_worker": stub_executor({"out/check.txt": "checked\n"}),
+            "critical_executor": integration,
+            "micro_orchestrator": task_review,
+        }
+
+        async def invoke(*, role_name: str, **kwargs: Any) -> tuple[CLIResult, str]:
+            if role_name == "milestone_reviewer":
+                (open_deferral,) = self.store.open_scope_deferrals(run_id, "M1")
+                deferral_id = open_deferral["deferral_id"]
+                self.assertIn(deferral_id, kwargs["prompt"])
+                return await stub_reviewer({"verdict": "PASS", "resolved_deferral_ids": [deferral_id]})(**kwargs)
+            return await roles[role_name](**kwargs)
+
+        with patch.object(engine, "_invoke_role", side_effect=invoke):
+            self.assertEqual(asyncio.run(engine.execute_run(run_id)), RunStatus.READY_FOR_FINAL_GATE)
+
+        self.assert_snapshot(run_id, _FINAL_ONLY, "final_gate_only", "explicit")
+        self.assertEqual(task_review.await_count, 2)
+        integration.assert_awaited_once()
+        (policy,) = events_of_kind(self.store, run_id, _UPDATE_EVENT)
+        (task_gate, milestone_gate) = events_of_kind(self.store, run_id, "gate_receipt")
+        self.assertEqual((task_gate["payload"]["scope"], task_gate["payload"]["exit_code"]), ("task", 0))
+        self.assertEqual((milestone_gate["payload"]["scope"], milestone_gate["payload"]["exit_code"]), ("milestone", 0))
+        (scoped_review,) = events_of_kind(self.store, run_id, "task_scope_review_requested")
+        self.assertEqual(scoped_review["payload"], {
+            "source": "policy", "policy_event_id": policy["id"], "candidate_sha": task_gate["payload"]["candidate_sha"],
+        })
+        (deferred,) = events_of_kind(self.store, run_id, "scope_deferred")
+        self.assertEqual(deferred["actor"], "engine")
+        self.assertEqual(deferred["payload"]["items"], [item])
+        self.assertEqual(_git(self.repo, "show", "--format=", "--name-only", deferred["payload"]["commit_sha"]), "out/check.txt")
+        (resolved,) = events_of_kind(self.store, run_id, "scope_deferred_resolved")
+        self.assertEqual(resolved["payload"]["deferral_ids"], [deferred["payload"]["deferral_id"]])
+        self.assertLess(milestone_gate["id"], resolved["id"])
+        self.assertEqual(self.store.open_scope_deferrals(run_id, "M1"), [])
+        self.assertEqual(events_of_kind(self.store, run_id, "human_decision"), [])
+        self.assertEqual(events_of_kind(self.store, run_id, "plan_amendment_requested"), [])
+        self.assertEqual(engine.finalize_run(run_id)["status"], RunStatus.READY_FOR_FINAL_GATE)
 
     def test_running_smart_guard_ignores_hot_reload_and_still_requires_final_merge(self) -> None:
         run_id = self.start_run()

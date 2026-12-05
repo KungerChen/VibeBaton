@@ -132,8 +132,11 @@ class TestLimitsConfigApi(_LimitsApiTestCase):
         self.assertEqual(headers["Access-Control-Allow-Origin"], DEV_ORIGIN)
         self.assertEqual(
             set(body),
-            {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits"},
+            {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits", "policies"},
         )
+        self.assertEqual(body["policies"], {
+            "approval_policy": {"gates": ["milestone_amendment", "final_merge"], "preset": "smart_guard"},
+        })
         self.assertEqual(
             body["limits"],
             {"max_invocations": 0, "max_model_minutes": 0.0, "max_reported_cost_usd": 0.0},

@@ -14,10 +14,18 @@ from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, NamedTuple
 
 from .approval_policy import ApprovalPolicy
 from .schemas import PlanDAG, RunStatus, TaskStatus, is_worktree_id
+
+
+class ApprovalPolicySnapshot(NamedTuple):
+    """An effective policy and the immutable event it came from."""
+
+    policy: ApprovalPolicy
+    event_id: int
+
 
 _SCHEMA_SQL = """
 PRAGMA journal_mode = WAL;
@@ -933,7 +941,7 @@ class StateStore:
             raise
 
     def resume_run(self, run_id: str) -> None:
-        """Atomically reject terminal, stopping, or still-executing runs."""
+        """Atomically resume a settled run after any pending milestone signoff."""
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             self._reap_stale_locks_in_conn(conn)
@@ -945,6 +953,8 @@ class StateStore:
             if (conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
                 or conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()):
                 raise ActiveRunError(f"Run {run_id} is stopping or still has an executor")
+            if self._pending_milestone_signoff(conn, run_id) is not None:
+                raise ActiveRunError(f"Run {run_id} requires milestone signoff before resuming")
             conflict = self._conflicting_run(conn, row)
             if conflict:
                 raise ActiveRunError(f"Repository already has active run {conflict}")
@@ -1015,6 +1025,9 @@ class StateStore:
                     raise ActiveRunError(f"Repository already has active run {conflict}")
             if decision != "revise" and current["status"] == RunStatus.READY_FOR_FINAL_GATE.value:
                 raise ValueError(f"Run {run_id} is {current['status']}; use finalize instead of resolve")
+            signoff = self._pending_milestone_signoff(conn, run_id)
+            if signoff is not None and task_id is not None:
+                raise ValueError("Milestone signoff requires a run-level decision")
             if decision == "approve":
                 # An approved task runs again; left waiting, the resumed run would ask the same question.
                 conn.execute(
@@ -1034,6 +1047,25 @@ class StateStore:
                          "VALUES (?, ?, 'human_decision', 'human', ?, ?, ?)",
                          (run_id, task_id, f"Human resolved with '{decision}': {note}",
                           json.dumps({"decision": decision, "note": note}, ensure_ascii=False), now))
+            if signoff is not None and decision == "approve":
+                milestone_id = signoff["milestone_id"]
+                self._log_event_in_conn(
+                    conn, run_id, "milestone_signoff_recorded", actor="human", milestone_id=milestone_id,
+                    message=f"Human signed off milestone {milestone_id}", payload=json.loads(signoff["payload_json"]),
+                )
+
+    @staticmethod
+    def _pending_milestone_signoff(conn: sqlite3.Connection, run_id: str) -> sqlite3.Row | None:
+        checkpoint = conn.execute(
+            "SELECT kind, milestone_id, payload_json FROM events WHERE run_id = ? AND task_id IS NULL "
+            "AND kind IN ('milestone_passed', 'waiting_human_decision', 'milestone_signoff_recorded') "
+            "ORDER BY id DESC LIMIT 1",
+            (run_id,),
+        ).fetchone()
+        if (checkpoint is not None and checkpoint["kind"] == "waiting_human_decision"
+            and json.loads(checkpoint["payload_json"]).get("decision_kind") == "milestone_signoff"):
+            return checkpoint
+        return None
 
     # ------------------------------------------------------------------
     # Plan / Milestones / Tasks
@@ -1123,6 +1155,82 @@ class StateStore:
                     (status.value, now, run_id, milestone_id),
                 )
 
+    def wait_for_milestone_amendment(
+        self, run_id: str, milestone_id: str, prompt: str, *, review: dict[str, Any] | None, reviewer: str,
+    ) -> bool:
+        """Record the amendment and both waiting states before notifying the owner."""
+        now = time.time()
+        with self._connect() as conn:
+            updated = conn.execute(
+                "UPDATE runs SET status = ?, human_prompt = ?, updated_at = ? WHERE id = ? AND status = ? "
+                "AND NOT EXISTS (SELECT 1 FROM run_stop_requests WHERE run_id = runs.id)",
+                (RunStatus.WAITING_HUMAN.value, prompt, now, run_id, RunStatus.RUNNING.value),
+            )
+            if not updated.rowcount:
+                return False
+            conn.execute(
+                "UPDATE milestones SET status = ?, review_json = COALESCE(?, review_json), updated_at = ? "
+                "WHERE run_id = ? AND id = ?",
+                (TaskStatus.WAITING_HUMAN.value, json.dumps(review, ensure_ascii=False) if review is not None else None,
+                 now, run_id, milestone_id),
+            )
+            self._log_event_in_conn(
+                conn, run_id, "plan_amendment_requested", actor=reviewer, milestone_id=milestone_id,
+                message=prompt, payload={"decision_kind": "milestone_amendment"},
+            )
+            return True
+
+    def milestone_checkpoint(self, run_id: str, milestone_id: str) -> dict[str, Any] | None:
+        """Read the latest pass or signoff for a completed milestone."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT kind, payload_json FROM events WHERE run_id = ? AND milestone_id = ? "
+                "AND kind IN ('milestone_passed', 'milestone_signoff_recorded') ORDER BY id DESC LIMIT 1",
+                (run_id, milestone_id),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def wait_for_milestone_signoff(self, run_id: str, milestone_id: str, prompt: str, *, commit_sha: str) -> bool:
+        """Atomically publish the run-level signoff for a passed milestone."""
+        with self._connect() as conn:
+            updated = conn.execute(
+                "UPDATE runs SET status = ?, human_prompt = ?, updated_at = ? WHERE id = ? AND status = ? "
+                "AND NOT EXISTS (SELECT 1 FROM run_stop_requests WHERE run_id = runs.id)",
+                (RunStatus.WAITING_HUMAN.value, prompt, time.time(), run_id, RunStatus.RUNNING.value),
+            )
+            if not updated.rowcount:
+                return False
+            self._log_event_in_conn(
+                conn, run_id, "waiting_human_decision", milestone_id=milestone_id, message=prompt,
+                payload={"decision_kind": "milestone_signoff", "commit_sha": commit_sha},
+            )
+            return True
+
+    def complete_milestone(
+        self, run_id: str, milestone_id: str, *, review: dict[str, Any], reviewer: str, message: str,
+        deferral_ids: Sequence[str], milestone_commit_sha: str | None,
+    ) -> None:
+        """Finish a merged milestone and close its confirmed deferrals atomically."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            open_deferrals = self._open_scope_deferrals_in_conn(conn, run_id, milestone_id)
+            if set(open_deferrals) != set(deferral_ids) or (deferral_ids and not milestone_commit_sha):
+                raise ValueError(f"Milestone {milestone_id} has unconfirmed scope deferrals")
+            if deferral_ids:
+                self._log_event_in_conn(
+                    conn, run_id, "scope_deferred_resolved", milestone_id=milestone_id,
+                    message=f"Verified all deferred requirements for milestone {milestone_id}",
+                    payload={"deferral_ids": list(deferral_ids), "milestone_commit_sha": milestone_commit_sha},
+                )
+            conn.execute(
+                "UPDATE milestones SET status = ?, review_json = ?, updated_at = ? WHERE run_id = ? AND id = ?",
+                (TaskStatus.PASSED.value, json.dumps(review, ensure_ascii=False), time.time(), run_id, milestone_id),
+            )
+            self._log_event_in_conn(
+                conn, run_id, "milestone_passed", actor=reviewer, milestone_id=milestone_id, message=message,
+                payload={"commit_sha": milestone_commit_sha} if milestone_commit_sha else None,
+            )
+
     def get_tasks(self, run_id: str, milestone_id: str | None = None) -> list[dict[str, Any]]:
         with self._connect() as conn:
             if milestone_id:
@@ -1147,6 +1255,11 @@ class StateStore:
     def update_task(self, run_id: str, task_id: str, **kwargs: Any) -> None:
         if not kwargs:
             return
+        with self._connect() as conn:
+            self._update_task_in_conn(conn, run_id, task_id, **kwargs)
+
+    @staticmethod
+    def _update_task_in_conn(conn: sqlite3.Connection, run_id: str, task_id: str, **kwargs: Any) -> None:
         now = time.time()
         fields: list[str] = ["updated_at = ?"]
         values: list[Any] = [now]
@@ -1158,11 +1271,32 @@ class StateStore:
             fields.append(f"{key} = ?")
             values.append(value)
         values.extend([run_id, task_id])
+        conn.execute(f"UPDATE tasks SET {', '.join(fields)} WHERE run_id = ? AND id = ?", values)
+
+    def complete_task(
+        self, run_id: str, milestone_id: str, task_id: str, *, actor: str, message: str,
+        duration_sec: float, self_heals: int, rejects: int, escalated: bool, summary: str,
+        scope_deferral: dict[str, Any] | None = None,
+    ) -> None:
+        """Record a merged task and any scope deferral in the same transaction."""
+        payload: dict[str, Any] = {"escalated": escalated, "self_heals": self_heals, "rejects": rejects}
+        if summary:
+            payload["summary"] = summary
         with self._connect() as conn:
-            conn.execute(
-                f"UPDATE tasks SET {', '.join(fields)} WHERE run_id = ? AND id = ?",
-                values,
+            self._update_task_in_conn(
+                conn, run_id, task_id, status=TaskStatus.PASSED, self_heal_count=self_heals,
+                review_reject_count=rejects, escalated=int(escalated), duration_sec=duration_sec,
             )
+            self._log_event_in_conn(
+                conn, run_id, "task_passed", actor=actor, task_id=task_id, milestone_id=milestone_id,
+                message=message, payload=payload,
+            )
+            if scope_deferral is not None:
+                self._log_event_in_conn(
+                    conn, run_id, "scope_deferred", task_id=task_id, milestone_id=milestone_id,
+                    message=f"Deferred cross-path requirements from {task_id} under the project approval policy",
+                    payload=scope_deferral,
+                )
 
     def escalate_task(self, run_id: str, task_id: str) -> str:
         """Assign a settled or pending task to its configured escalation role."""
@@ -1317,26 +1451,31 @@ class StateStore:
     @staticmethod
     def _latest_approval_policy_in_conn(
         conn: sqlite3.Connection, run_id: str, *, scope: str | None = None,
-    ) -> ApprovalPolicy | None:
+    ) -> ApprovalPolicySnapshot | None:
         rows = conn.execute(
-            "SELECT payload_json FROM events WHERE run_id = ? AND kind = 'approval_policy_updated' "
+            "SELECT id, payload_json FROM events WHERE run_id = ? AND kind = 'approval_policy_updated' "
             "ORDER BY id DESC",
             (run_id,),
         )
-        latest: ApprovalPolicy | None = None
+        latest: ApprovalPolicySnapshot | None = None
         for row in rows:
             payload = json.loads(row["payload_json"])
             if scope is not None and payload.get("scope") != scope:
                 continue
             policy = ApprovalPolicy.from_dict(payload)
-            if latest is None or policy.version > latest.version:
-                latest = policy
+            if latest is None or policy.version > latest.policy.version:
+                latest = ApprovalPolicySnapshot(policy, row["id"])
         return latest
+
+    def effective_approval_policy_snapshot(self, run_id: str) -> ApprovalPolicySnapshot | None:
+        """Return the highest-version policy with the event that authorized it."""
+        with self._connect() as conn:
+            return self._latest_approval_policy_in_conn(conn, run_id)
 
     def effective_approval_policy(self, run_id: str) -> ApprovalPolicy | None:
         """Return the run's highest-version policy snapshot, if recorded."""
-        with self._connect() as conn:
-            return self._latest_approval_policy_in_conn(conn, run_id)
+        snapshot = self.effective_approval_policy_snapshot(run_id)
+        return snapshot.policy if snapshot is not None else None
 
     def initialize_approval_policy(self, run_id: str, policy: ApprovalPolicy) -> ApprovalPolicy:
         """Persist a fallback for a legacy run, or return the policy already recorded."""
@@ -1344,7 +1483,7 @@ class StateStore:
             conn.execute("BEGIN IMMEDIATE")
             existing = self._latest_approval_policy_in_conn(conn, run_id)
             if existing is not None:
-                return existing
+                return existing.policy
             if conn.execute("SELECT 1 FROM runs WHERE id = ?", (run_id,)).fetchone() is None:
                 raise ValueError(f"Run '{run_id}' not found")
             self._log_approval_policy_in_conn(conn, run_id, policy)
@@ -1353,14 +1492,15 @@ class StateStore:
     def latest_baseline_approval_policy(self, run_id: str) -> ApprovalPolicy | None:
         """Return the highest-version baseline snapshot for lineage inheritance."""
         with self._connect() as conn:
-            return self._latest_approval_policy_in_conn(conn, run_id, scope="run_baseline")
+            snapshot = self._latest_approval_policy_in_conn(conn, run_id, scope="run_baseline")
+        return snapshot.policy if snapshot is not None else None
 
     @classmethod
     def _inherited_approval_policy_in_conn(
         cls, conn: sqlite3.Connection, parent_run_id: str,
     ) -> ApprovalPolicy | None:
         baseline = cls._latest_approval_policy_in_conn(conn, parent_run_id, scope="run_baseline")
-        return replace(baseline, version=1, source="lineage_inherited") if baseline is not None else None
+        return replace(baseline.policy, version=1, source="lineage_inherited") if baseline is not None else None
 
     def inherited_approval_policy(self, parent_run_id: str) -> ApprovalPolicy | None:
         """Preview the version-one baseline a child would inherit."""
@@ -1371,6 +1511,37 @@ class StateStore:
         """Return the next version based on recorded snapshots, starting at 1."""
         latest = self.effective_approval_policy(run_id)
         return 1 if latest is None else latest.version + 1
+
+    def open_scope_deferrals(self, run_id: str, milestone_id: str) -> list[dict[str, Any]]:
+        """Return unresolved deferral payloads for a milestone in event order."""
+        with self._connect() as conn:
+            return list(self._open_scope_deferrals_in_conn(conn, run_id, milestone_id).values())
+
+    @staticmethod
+    def _open_scope_deferrals_in_conn(
+        conn: sqlite3.Connection, run_id: str, milestone_id: str,
+    ) -> dict[str, dict[str, Any]]:
+        rows = conn.execute(
+            "SELECT kind, milestone_id, payload_json FROM events WHERE run_id = ? "
+            "AND (milestone_id = ? OR milestone_id IS NULL) "
+            "AND kind IN ('scope_deferred', 'scope_deferred_resolved') ORDER BY id",
+            (run_id, milestone_id),
+        )
+        pending: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            payload = json.loads(row["payload_json"])
+            event_milestone = payload.get("milestone_id", row["milestone_id"])
+            if row["kind"] == "scope_deferred":
+                deferral_id = payload.get("deferral_id")
+                if event_milestone == milestone_id and isinstance(deferral_id, str) and deferral_id:
+                    pending[deferral_id] = payload
+            elif event_milestone in (None, milestone_id):
+                resolved = payload.get("deferral_ids")
+                if isinstance(resolved, list):
+                    for deferral_id in resolved:
+                        if isinstance(deferral_id, str):
+                            pending.pop(deferral_id, None)
+        return pending
 
     def get_events(
         self,

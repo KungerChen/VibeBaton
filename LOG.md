@@ -2429,3 +2429,29 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - `src/vibebaton/engine.py` 恢复任务的单次审校路径。所有策略下，任务级 `PLAN_AMENDMENT` 都会保存原始评审，记录 `plan_amendment_requested`，并由现有调度逻辑将运行置为 `WAITING_HUMAN`。`tests/test_approval_policy_web.py` 核对退出码为 0 的门禁回执、修订原因、里程碑分支提交和依赖任务状态。常规 `PASS` 用例继续验证热重载期间的运行快照隔离及最终合并审批。
 - 三条里程碑门禁均通过。Python 审批策略、Web、CLI、MCP 与谱系套件 35 项，Web 服务、引擎谱系和标准库兼容套件 108 项，`npm.cmd --prefix web test -- src/policy/approvalPolicy.test.ts` 6 项。既有任务修订通知回归另有 1 项通过。用例运行于隔离 Git 仓库，执行真实机械门禁并使用模拟模型。
 - M2 将按 RFC 一并交付叶子校验、策略事件归因、挂账和里程碑第 0 轮补齐。里程碑级 `final_gate_only` 修复循环为过渡实现，轮数保存在内存中，守护进程重启后重置。已自测，待验收。修复差异位于当前工作树，基线为 `a285eab`。
+
+<a id="20261205-005934-p10-m2-deferral-gate"></a>
+### [20261205-005934-p10-m2-deferral-gate] Phase 10 M2 叶子任务策略复审门禁修复
+
+- 2026-12-05 00:59 PST，在 `baton/26e68a/ms-m2-r1` 复现 Web 门禁失败。M1 用例对已通过机械门禁的 `final_gate_only` 叶子任务断言一次评审。M2 RFC 要求初审返回 `PLAN_AMENDMENT` 后追加一次带策略事件 ID 的白名单内复审。
+- `tests/test_approval_policy_web.py` 核对复审返回无挂账证据的 `PASS` 时，运行进入 `WAITING_HUMAN`，里程碑分支仍指向起始提交。新增从 Web 发车到成功销账的用例，使用真实 Git 和 Python 门禁，验证任务提交范围、策略归因、共享适配器的第 0 轮补齐与最终合并审批。非叶子任务用例继续校验只评审一次，下游保持待派发。
+- 修复前原用例实测评审调用两次并失败。修复后三个定向用例通过，审批策略门禁 33 项通过（241.665 秒），Web 与引擎门禁 34 项通过（163.908 秒）。验证使用当前工作树的 `src`。
+- 首轮全量门禁运行 1,607 项（1,398.805 秒），退出码为 1，5 项失败、1 项错误、11 项跳过。定向复现了其中三个审批契约问题。示例配置仍含 `rfc_signoff`，导致新项目的 `export-case` 失败输出夹带弃用告警。Guided 选型事件和角色配置响应的测试也沿用了新增策略字段之前的结构。
+- `baton.example.toml` 改用新项目默认 `smart_guard` 的规范门禁数组。新增 `baton init` 回归验证生成的配置可无弃用告警加载。Guided 用例同时验证 `lean_flow`、阵容 `preset`、策略快照及幂等重发。角色配置用例核对策略字段和限额默认值共存。三处原失败用例与新增初始化用例均已通过。
+- 最终差异的审批契约扩展套件运行 100 项（41.103 秒），99 项通过、1 项按既有条件跳过。审批策略门禁复跑 33 项通过（239.769 秒），Web 与引擎门禁复跑 34 项通过（162.933 秒）。
+- 最终 `python -m unittest discover -s tests` 运行 1,608 项（1,382.639 秒），1,593 项通过、11 项跳过、2 项失败、2 项错误，退出码为 1。首轮全量的三处审批契约失败均已消除。
+- CLI 超时、门禁取消和孙进程管道清理三项异常在当前树及 M1 基线 `6c7c9c7` 的独立快照复现。受控探针的 `taskkill /T /F` 返回 `Access denied` 且测试子进程保持运行。[CLI 超时](tests/test_cli_usage_billing.py) · [门禁取消](tests/test_gates.py) · [进程管道清理](tests/test_wave1_cli_sandbox.py)
+- 跨来源工作区切换用例出现一次客户端 `WinError 10053`，同次服务端记录 `403`。首轮全量、跨来源守卫套件 6 项和故障用例连续 20 次复跑均通过。守卫实现和用例与工作树基线相同。[跨来源守卫回归](tests/test_guided_api.py)
+- 原始回执位于 `%TEMP%/vibebaton-m2-r1-20261205-005934/`。`gate-1-final.log`、`gate-2-final.log` 和 `gate-3-final.log` 对应三条里程碑门禁，`baseline-process-lifecycle.log`、`taskkill-probe.log` 和 `origin-guard-repeat.log` 对应异常定位。已自测，待验收。全量门禁待可终止测试子进程树的宿主复验。回退参考为工作树基线 `e47d0e9`。
+
+<a id="20261205-023315-p10-m2-milestone-gate-required"></a>
+### [20261205-023315-p10-m2-milestone-gate-required] Phase 10 M2 挂账收口要求里程碑门禁
+
+- 2026-12-05 02:33 PST，在 `baton/26e68a/ms-m2-r2` 修复 M2 审校阻塞项。修复前，新增的三条回归复现了四个输入均以 `FAILED` 结束，包括空门禁、纯空白命令、恢复时已有挂账但缺少门禁，以及门禁未产出结果。
+- `src/vibebaton/engine.py` 在策略复审前检查任务所属里程碑是否配置了至少一条非空白门禁命令。缺少门禁时，任务在合入前进入 `WAITING_HUMAN`，请求 `task_scope_amendment`。已有挂账的里程碑在缺少门禁时于第 0 轮派发前请求 `milestone_amendment`，门禁未产出结果时也走同一人工决策。等待期间保留挂账和里程碑分支。
+- DeskPilot 回归核对了真实任务门禁回执、人工决策类型、派发次数及挂账事件。恢复用例补回工作簿门禁并批准修订后，在同一运行核验销账并到达 `READY_FOR_FINAL_GATE`。三条定向回归通过（28.566 秒）。
+- M2 现有行为补记。机械门禁失败触发任务升级后，专家修复的候选仍经任务审校。第 0 轮执行中断后，恢复时补记 `interrupted`，转入门禁与审校，再按结果决定是否使用常规修复轮次。
+- 第一条里程碑门禁 36 项通过（274.877 秒）。第二条首跑暴露了通知用例的夹具缺少里程碑门禁。`tests/test_engine_notifications.py` 补上实际 JSON 校验，保留原有的策略复审和人工批准提示词断言。第二条复跑 34 项通过（164.183 秒）。
+- 最终 `python -m unittest discover -s tests` 运行 1,611 项（1,422.870 秒），1,597 项通过、11 项跳过、2 项失败、1 项错误，退出码为 1。异常用例与上轮 M1 基线 `6c7c9c7` 的独立复跑一致，包括 [CLI 超时](tests/test_cli_usage_billing.py)、[门禁取消](tests/test_gates.py) 和 [孙进程管道清理](tests/test_wave1_cli_sandbox.py)。本轮独立复跑重现了这三项异常，相关进程实现和测试文件与该基线一致。
+- 本轮用短时测试子进程核对 `taskkill /T /F`，当前 Windows 执行环境返回 `Access denied`，子进程仍在运行。回执位于 `%TEMP%/vibebaton-m2-r2-20261205-023315/`，其中 `gate-1.log`、`gate-2-final.log` 和 `gate-3-final.log` 对应最终三条门禁，`regression.log`、`process-lifecycle.log` 和 `taskkill-probe.log` 对应定向回归、异常复现与权限探针。
+- 已自测，待用户验收。专项验证使用隔离 Git 仓库、真实机械门禁和模拟模型。全量门禁需要在可终止测试子进程树的 Windows 环境复验。回退参考为工作树基线 `30455bd`。

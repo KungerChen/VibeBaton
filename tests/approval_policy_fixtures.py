@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -17,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from vibebaton.cli_runner import CLIResult
 from vibebaton.db import StateStore
+from vibebaton.schemas import MilestoneSpec, PlanDAG, TaskSpec
 
 _ROLES = (
     "tactical_planner",
@@ -26,6 +28,18 @@ _ROLES = (
     "milestone_reviewer",
     "brainstorm_and_final_gate",
 )
+
+DESKPILOT_CASE = "tests/cases/ooxml_workbook.json"
+DESKPILOT_ADAPTER = "deskpilot/ooxml_adapter.py"
+DESKPILOT_WORKBOOK = "tests/workbook/xl/workbook.xml"
+
+
+def fixture_git(repo: Path, *args: str) -> str:
+    """Run Git using the isolated fixture's configuration."""
+    git_env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    git_env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    result = subprocess.run(["git", *args], cwd=repo, env=git_env, check=True, capture_output=True, text=True)
+    return result.stdout.strip()
 
 
 def make_repo_with_policy(tmp: Path, gates: Sequence[str] | None) -> Path:
@@ -60,19 +74,40 @@ def make_repo_with_policy(tmp: Path, gates: Sequence[str] | None) -> Path:
     ]
     (baton / "baton.toml").write_text("\n\n".join(config) + "\n", encoding="utf-8")
 
-    git_env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
-    git_env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-
-    def git(*args: str) -> None:
-        subprocess.run(["git", *args], cwd=repo, env=git_env, check=True, capture_output=True)
-
-    git("init", "-b", "main")
-    git("config", "--local", "user.name", "VibeBaton Policy Test")
-    git("config", "--local", "user.email", "approval-policy-test@vibebaton.local")
-    git("config", "--local", "commit.gpgsign", "false")
-    git("add", "--", ".gitignore")
-    git("commit", "-m", "Initialize approval policy fixture")
+    fixture_git(repo, "init", "-b", "main")
+    fixture_git(repo, "config", "--local", "user.name", "VibeBaton Policy Test")
+    fixture_git(repo, "config", "--local", "user.email", "approval-policy-test@vibebaton.local")
+    fixture_git(repo, "config", "--local", "commit.gpgsign", "false")
+    fixture_git(repo, "add", "--", ".gitignore")
+    fixture_git(repo, "commit", "-m", "Initialize approval policy fixture")
     return repo
+
+
+def make_deskpilot_repo(tmp: Path, gates: Sequence[str] | None = None) -> Path:
+    """Seed a Git repo with the adapter, workbook, RFC, and executable JSON gate."""
+    fixture = Path(__file__).parent / "fixtures" / "approval_policy" / "deskpilot"
+    repo = make_repo_with_policy(tmp, gates)
+    shutil.copytree(fixture / "repo", repo, dirs_exist_ok=True)
+    shutil.copyfile(fixture / "RFC.md", repo / ".baton" / "00_RFC.md")
+    fixture_git(repo, "add", ".")
+    fixture_git(repo, "update-index", "--chmod=+x", "scripts/verify_json.py")
+    fixture_git(repo, "commit", "-m", "Add DeskPilot workbook fixture")
+    return repo
+
+
+def deskpilot_plan() -> PlanDAG:
+    """M1-T05 owns the case JSON; workbook integration requires the shared adapter."""
+    json_gate = f'"{sys.executable}" scripts/verify_json.py {DESKPILOT_CASE}'
+    task = TaskSpec(
+        "M1-T05", "Add the OOXML workbook case",
+        allowed_paths=[DESKPILOT_CASE],
+        acceptance_criteria=[
+            "1. The case JSON parses and declares the expected calculation mode.",
+            "2. The adapter rejects a workbook whose calculation mode differs from the case expectation.",
+        ],
+        verify_cmd=json_gate,
+    )
+    return PlanDAG("v1", "M", [MilestoneSpec("M1", "Workbook assertions", gate_commands=[json_gate], tasks=[task])])
 
 
 def _stub_result(text: str) -> tuple[CLIResult, str]:
@@ -80,10 +115,13 @@ def _stub_result(text: str) -> tuple[CLIResult, str]:
     return result, "stub:fixture"
 
 
-def stub_executor(files: Mapping[str, str]) -> AsyncMock:
-    """Return an _invoke_role mock that writes the supplied worktree-relative files."""
+def stub_executor(files: Mapping[str, str], *retry_files: Mapping[str, str]) -> AsyncMock:
+    """Write worktree-relative files, optionally scripting a different output per attempt."""
+    attempts = iter((files, *retry_files))
+
     async def invoke(*, workdir: Path, **_: object) -> tuple[CLIResult, str]:
-        for relative_path, content in files.items():
+        current = next(attempts) if retry_files else files
+        for relative_path, content in current.items():
             path = workdir / relative_path
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")

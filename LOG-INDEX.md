@@ -158,3 +158,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261204-180000-stash-restore-commit | 2026-12-04 | 提交并推送终审前暂存未提交改动、合入后一键恢复（顺带删去重复的 restoreStash 定义，typecheck 归零） | [LOG.md:2407](LOG.md#20261204-180000-stash-restore-commit) | f183bb9
 20261204-180300-rfc-studio-workbench-p10 | 2026-12-04 | 新 RFC 立项：Studio Workbench Phase 10（分级审批策略与运行中动态授权）写入 `.baton/00_RFC.md`，归档 Phase 9 RFC，对齐 `dev` 并启动自举施工 | [LOG.md:2419](LOG.md#20261204-180300-rfc-studio-workbench-p10) | 已本地提交立项并启动多模型自举施工
 20261204-222125-p10-m1-task-amendment | 2026-12-04 | Phase 10 M1 任务范围修订恢复人工决策，三条里程碑门禁通过 | [LOG.md](LOG.md#20261204-222125-p10-m1-task-amendment) | 已自测，待验收
+20261205-005934-p10-m2-deferral-gate | 2026-12-05 | Phase 10 M2 修复叶子任务复审门禁，补齐发车、角色配置和新项目默认策略回归 | [LOG.md](LOG.md#20261205-005934-p10-m2-deferral-gate) | 专项门禁通过，全量待宿主复验
+20261205-023315-p10-m2-milestone-gate-required | 2026-12-05 | Phase 10 M2 缺少里程碑门禁时等待范围修订，保留已有挂账并验证恢复销账 | [LOG.md](LOG.md#20261205-023315-p10-m2-milestone-gate-required) | 前两条门禁通过，全量受宿主进程权限阻塞，待验收

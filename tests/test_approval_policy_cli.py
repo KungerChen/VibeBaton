@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 from tests.approval_policy_fixtures import events_of_kind, make_repo_with_policy
 from vibebaton import cli
 from vibebaton.approval_policy import ALLOWED_APPROVAL_GATES, APPROVAL_PRESETS, ApprovalPolicy
+from vibebaton.config import approval_policy_of, load_config
 from vibebaton.db import StateStore
 from vibebaton.engine import OrchestrationEngine
 from vibebaton.schemas import RunStatus
@@ -69,6 +70,15 @@ class ApprovalPolicyCliTests(unittest.TestCase):
         self.assertEqual(event["actor"], "human" if source == "explicit" else "engine")
         self.assertEqual(event["payload"], policy.to_dict())
         self.assertEqual(self.store.effective_approval_policy(run_id), policy)
+
+    def test_init_creates_a_smart_guard_project_config(self) -> None:
+        new_repo = self.repo.parent / "new-project"
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["init", "--repo", str(new_repo)]), 0)
+
+        with self.assertNoLogs("vibebaton.approval_policy", level="WARNING"):
+            config = load_config(new_repo / ".baton" / "baton.toml")
+        self.assertEqual(approval_policy_of(config.policies), {"gates": list(_SMART_GUARD), "preset": "smart_guard"})
 
     def test_launch_modes_snapshot_omitted_explicit_and_legacy_interactive_policies(self) -> None:
         cases = (

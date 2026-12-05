@@ -653,27 +653,37 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertEqual((self.store.list_runs(), self.spawn_calls), ([], []))
 
         status, body = self._post("/api/runs/start", {
-            "rfc_markdown": self.LEAN_RFC, "lineup": lineup, "lean_flow": False, "launch_request_id": "lean-off",
+            "rfc_markdown": self.LEAN_RFC, "lineup": lineup, "preset": "starter_2tier",
+            "lean_flow": False, "approval_policy": "final_gate_only", "launch_request_id": "lean-off",
         })
         self.assertEqual(status, 201, body)
         run_id = body["run_id"]
         (selection,) = self.selections(run_id)
         self.assertIs(selection["lean_flow"], False)
+        self.assertEqual(selection["preset"], "starter_2tier")
+        self.assertEqual(selection["approval_policy"], {"gates": ["final_merge"], "preset": "final_gate_only"})
         self.assertEqual(selection["lineup"]["size"], "small")
         self.assertNotIn("lean_flow", selection["lineup"])
         engine = OrchestrationEngine(self.repo, HotReloadConfig(self.server.loader.path), self.store)
         self.assertIs(engine._guided_launch_selection(run_id)["lean_flow"], False)
         # A replay of the same request returns the same run and records nothing new, whatever it says.
-        status, replay = self._post("/api/runs/start", {"launch_request_id": "lean-off", "lean_flow": True})
+        status, replay = self._post("/api/runs/start", {
+            "launch_request_id": "lean-off", "lean_flow": True, "approval_policy": "step_by_step",
+        })
         self.assertEqual((status, replay["run_id"], replay["reused"]), (200, run_id, True))
-        self.assertEqual(len(self.selections(run_id)), 1)
+        self.assertEqual(self.selections(run_id), [selection])
         self.assertEqual(len(self.spawn_calls), 1)
 
-        # Without the field, the launch selection is exactly what it was before the switch existed.
         self.store.update_run_status(run_id, RunStatus.FAILED)
-        status, body = self._post("/api/runs/start", {"rfc_markdown": self.LEAN_RFC, "lineup": lineup})
+        status, body = self._post("/api/runs/start", {
+            "rfc_markdown": self.LEAN_RFC, "lineup": lineup, "preset": "starter_2tier",
+        })
         self.assertEqual(status, 201, body)
-        self.assertEqual([set(selection) for selection in self.selections(body["run_id"])], [{"lineup", "preset"}])
+        (default_selection,) = self.selections(body["run_id"])
+        self.assertEqual(default_selection, {
+            "lineup": selection["lineup"], "preset": "starter_2tier",
+            "approval_policy": {"gates": ["milestone_amendment", "final_merge"], "preset": "smart_guard"},
+        })
 
     def test_revision_child_inherits_the_lean_flow_choice(self) -> None:
         lineup = {**self.lineup(), "size": "small"}
