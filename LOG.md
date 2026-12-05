@@ -2455,3 +2455,24 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - `tests/test_web_server.py:137` 和 `tests/test_panel.py:743` 的 `urlopen(..., timeout=5)` 在机器繁忙时会超时，是 `test_guided_api` 偶发超时的同一根因。
   - `test_lineage_e2e` 并行时耗时 117–136 秒，按文件大小排序启动偏晚，决定了并行总耗时。
 - **提交**：`5d6fe10`（门禁反馈、越界诊断、规划器规则及测试）、`a08825e`（并行测试脚本）。未推送。
+
+<a id="20261204-214500-p10-run-allowed-paths-retry"></a>
+### [20261204-214500-p10-run-allowed-paths-retry] 修正 Phase 10 自举运行的任务白名单并重试恢复
+
+- **目的**：用户要求尽快恢复失败的 Phase 10 自举运行 `run-20261204-181955-26e68a`（失败根因见上一条）。上一条的三个提交已于本条之前推送到 `origin/main`（`73dfaab`）。
+- **修改**（都在 `.baton/runs/` 下，不进版本库）：
+  - `.baton/runs/run-20261204-181955-26e68a/01_PLAN.dag.json`：9 个任务的 `allowed_paths` 补上各自 `verify_cmd` 里运行的既有回归测试文件，并在任务 `description` 末尾加一句范围说明（只在本任务规定的行为变化使断言过时处更新，不得为掩盖回归而削弱或删除断言）。
+    - `M1-T02`：`tests/test_web_server.py`；`M1-T03`：`tests/test_cli_registry.py`；`M1-T04`：`tests/test_graph_cli_mcp.py`；`M1-T05`：`tests/test_engine_lineage.py`
+    - `M2-T01`：`tests/test_engine_notifications.py`
+    - `M3-T01`：`tests/test_lineage_db.py`；`M3-T03`：`tests/test_lineage_git_ops.py`、`tests/test_conflict_resolver.py`；`M3-T02`：`tests/test_web_server.py`
+    - `M4-T02`：`tests/test_briefing_api.py`、`tests/test_case_export.py`
+  - 原计划备份为同目录的 `01_PLAN.dag.before-allowed-paths-fix.json`。
+- **决策**：
+  - 用户原话只针对 `M1-T02`。审计整份计划后发现另有 8 个任务是同一缺口，一并补上，避免运行在夜里再次以同样方式失败。同一批并行任务之间没有共用新增的测试文件。
+  - `tests/test_stdlib_only.py`（`M1-T01`）和 `web/src/styles/tokensContract.test.ts`（`M4-T01`、`M4-T03`–`M4-T06`）是约束性测试，任务应当满足而不是修改，保持在白名单外。
+  - 只改计划文件，没有直接改 SQLite：引擎续跑时从 `plan_path` 读取计划，任务执行时会用计划刷新 `tasks.spec_json`；未开始的任务在界面上暂时仍显示旧白名单。
+  - 通过用户已开着的 Studio（7860）的 `POST /api/runs/{id}/retry` 重试，没有重启 Studio，也没有刷新 `.bootstrap-runner`。
+  - 没有动 `dev`（仍在 `bdf3d94`）。`main` 已领先 5 个提交并改过 `engine.py`、`gates.py`、`git_ops.py`、`LOG.md`，终审合入时需要与运行分支合并。
+  - “越界失败转等待人工”没有并入 RFC：改 RFC 会让在途运行的计划与 RFC 不一致，仍待用户决定。
+- **验证**：重试接口返回 200，`retried_tasks` 为 `M1-T02`；事件依次为 `failure_retried`、`run_resumed`、`daemon_spawned`（PID 89884）、`task_allocated`、`role_invoked`；运行状态 `RUNNING`，执行锁由该守护进程持有；`M1-T02` 第 4 次尝试的提示词 `M1-T02_exec_4.md` 的白名单里已有 `tests/test_web_server.py` 和范围说明。未验证：`M1-T02` 及后续任务是否通过，取决于正在进行的续跑；守护进程加载的是哪一份代码（取决于 7860 的启动方式）没有核实。
+- **提交**：计划文件不进版本库；本条 LOG 未提交。
