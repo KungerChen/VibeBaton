@@ -170,6 +170,33 @@ class DiagnosisApiTests(_RunServerCase):
         status, missing = self.request("GET", self.path + "?diagnosis_id=../../etc")
         self.assertEqual((status, missing["code"]), (404, "UNKNOWN_DIAGNOSIS"))
 
+    def test_overview_keys_match_the_studio_contract(self) -> None:
+        # web/src/api/diagnosis.ts (RunDiagnosisResponse, RunDiagnosisEntry, DiagnosisFacts) reads exactly these keys.
+        body = self.diagnose()
+
+        self.assertEqual(set(body), {"run_id", "facts", "signals", "diagnoses", "current_id", "selected_id",
+                                     "report_markdown", "chat", "skipped"})
+        self.assertEqual(set(body["diagnoses"][0]), {
+            "diagnosis_id", "trigger", "status", "category", "root_cause", "recommended_action", "heterogeneous",
+            "reason", "target", "failure_epoch", "created_at", "completed_at", "superseded",
+        })
+        self.assertEqual(set(body["diagnoses"][0]["recommended_action"]),
+                         {"kind", "task_id", "add_paths", "gate_timeout_sec", "note"})
+        facts = body["facts"]
+        self.assertEqual(set(facts), {"run", "milestones", "tasks", "failed_tasks", "limit_state", "gate_timeout_sec",
+                                      "failure_epoch"})
+        self.assertEqual(facts["gate_timeout_sec"], 1800)
+        self.assertEqual(set(facts["run"]), {"run_id", "status", "mode", "summary", "created_at", "finished_at",
+                                             "has_guided_session"})
+        task = facts["failed_tasks"][0]
+        self.assertEqual(set(task), {"task_id", "milestone_id", "title", "role", "allowed_paths", "verify_cmd",
+                                     "attempts", "executions", "gate_receipts", "exec_errors", "last_error",
+                                     "out_of_scope_tests"})
+        self.assertEqual(set(task["gate_receipts"][0]), {"event_id", "command", "exit_code", "duration_sec",
+                                                         "output_tail", "created_at"})
+        self.assertEqual(set(body["signals"]), {"timed_out", "timed_out_targets", "exec_error", "out_of_scope_tests",
+                                                "repeated_gate_failure"})
+
     def test_rediagnosis_with_another_model(self) -> None:
         self.diagnose()
 

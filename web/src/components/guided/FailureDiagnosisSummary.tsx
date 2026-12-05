@@ -5,7 +5,8 @@ import { formatDurationSec } from '../../engine/liveClock';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { useExpressionStyle } from '../../lib/expressionStyle';
 import {
-  currentDiagnosis, failedTaskSummary, primaryFailureAction, retryRequestFor, type ConfirmedRetryAction, type FailureActionId,
+  currentDiagnosis, DEFAULT_GATE_TIMEOUT_SEC, failedTaskSummary, primaryFailureAction, retryRequestFor,
+  type ConfirmedRetryAction, type FailureActionId,
 } from './failureDiagnosis';
 import { diagnosisStatusText, FailureDiagnosisDialog } from './FailureDiagnosisDialog';
 import { localizeGuidedError } from './guidedErrors';
@@ -57,10 +58,20 @@ export function useRunDiagnosis(client: Partial<FailureDiagnosisClient> | undefi
   };
 }
 
-function errorText(failure: unknown, locale: Locale): string {
-  const errors: Record<string, string> = MESSAGES[locale].guided.m3.diagnosis.errors;
+function errorCode(failure: unknown): string | undefined {
   const code = typeof failure === 'object' && failure !== null && 'code' in failure ? failure.code : undefined;
-  return typeof code === 'string' && errors[code] ? errors[code] : localizeGuidedError(failure, locale);
+  return typeof code === 'string' ? code : undefined;
+}
+
+function errorText(failure: unknown, locale: Locale): string {
+  const copy = MESSAGES[locale].guided.m3.diagnosis;
+  const errors: Record<string, string> = copy.errors;
+  const code = errorCode(failure);
+  if (code && errors[code]) return errors[code];
+  // A rejected option is a 400 with only the server's English reason; say so in the reader's language.
+  const status = typeof failure === 'object' && failure !== null && 'status' in failure ? failure.status : undefined;
+  if (status === 400 && !code) return copy.requestRejected(failure instanceof Error ? failure.message : String(failure));
+  return localizeGuidedError(failure, locale);
 }
 
 const CONFIRMED: readonly FailureActionId[] = ['retry_with_note', 'retry_with_scope', 'retry_with_gate_timeout'];
@@ -119,6 +130,9 @@ export function FailureDiagnosisSummary({
   const usable = current?.status === 'completed' && !current.superseded ? current : null;
   // A confirmation lasts only while the diagnosis it came from is still the current one.
   const confirmOpen = confirming && usable ? confirming : null;
+  const confirmRequest = confirmOpen && usable
+    ? retryRequestFor(confirmOpen.action, usable, confirmOpen.note, confirmOpen.key)
+    : null;
   const status = binding ? (starting ? copy.starting : diagnosisStatusText(diagnosis.data, diagnosis.load, locale)) : null;
 
   useEffect(() => {
@@ -158,6 +172,7 @@ export function FailureDiagnosisSummary({
       return true;
     } catch (failure) {
       setChatError(errorText(failure, locale));
+      if (errorCode(failure) === 'DIAGNOSIS_STALE' || errorCode(failure) === 'UNKNOWN_DIAGNOSIS') diagnosis.reload();
       return false;
     } finally {
       setSending(false);
@@ -165,15 +180,18 @@ export function FailureDiagnosisSummary({
   }
 
   async function confirmRetry() {
-    if (!binding || !usable || !confirmOpen || submitting || blocked) return;
+    if (!binding || !usable || !confirmOpen || !confirmRequest || submitting || blocked) return;
     setSubmitting(true);
     setActionError(null);
     try {
-      await binding.client.retryRun(runId, retryRequestFor(confirmOpen.action, usable, confirmOpen.note, confirmOpen.key));
+      // A replayed key answers 200 with the run's current status: the retry already happened, so it reads the same.
+      await binding.client.retryRun(runId, confirmRequest);
       setConfirming(null);
       binding.onRetried();
     } catch (failure) {
       setActionError(errorText(failure, locale));
+      // The diagnosis belongs to an earlier failure: read it again so the panel offers what fits the run now.
+      if (errorCode(failure) === 'DIAGNOSIS_STALE') diagnosis.reload();
     } finally {
       setSubmitting(false);
     }
@@ -269,7 +287,9 @@ export function FailureDiagnosisSummary({
             {confirmOpen.action === 'retry_with_gate_timeout' ? (
               <>
                 <dt>{confirmCopy.timeout}</dt>
-                <dd data-field="confirm-timeout">{confirmCopy.timeoutValue(suggestion?.gate_timeout_sec ?? 0)}</dd>
+                <dd data-field="confirm-timeout">
+                  {confirmCopy.timeoutValue(facts?.gate_timeout_sec ?? DEFAULT_GATE_TIMEOUT_SEC, suggestion?.gate_timeout_sec ?? 0)}
+                </dd>
               </>
             ) : null}
             {confirmOpen.action !== 'retry_with_note' ? (
@@ -297,7 +317,7 @@ export function FailureDiagnosisSummary({
           <p className="context-drawer__hint">{confirmCopy.recorded}</p>
           <div className="context-drawer__actions">
             <button type="button" className="context-drawer__button" data-primary={primary ? 'true' : undefined}
-              disabled={blocked || submitting || (confirmOpen.action === 'retry_with_note' && !confirmOpen.note.trim())}
+              disabled={blocked || submitting || !confirmRequest}
               onClick={() => void confirmRetry()}>
               {submitting ? confirmCopy.working : confirmCopy.submit}
             </button>

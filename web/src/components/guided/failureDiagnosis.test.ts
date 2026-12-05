@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { assert, describe, expect, test } from 'vitest';
 import type { DiagnosisFacts, DiagnosisRecommendedAction, RunDiagnosisEntry } from '../../api/diagnosis';
 import { MESSAGES } from '../../i18n/messages';
 import {
@@ -20,6 +20,7 @@ function facts(exitCodes: (number | null)[] = [1, 1, 1], extra: Partial<Diagnosi
       gate_receipts: exitCodes.map((exit_code) => ({ exit_code, duration_sec: 30 })),
       last_error: 'Gate failed.', out_of_scope_tests: ['tests/test_web_server.py'], ...extra,
     }],
+    gate_timeout_sec: 1800,
     failure_epoch: 0,
   };
 }
@@ -75,6 +76,13 @@ describe('primaryFailureAction', () => {
     expect(primaryFailureAction(diagnosis('transient', { ...TIMEOUT, gate_timeout_sec: 7201 }), facts([124]), false).primary).toBe('retry');
     expect(primaryFailureAction(diagnosis('transient', { ...TIMEOUT, gate_timeout_sec: null }), facts([124]), false).primary).toBe('retry');
     expect(primaryFailureAction(entry, null, false).primary).toBe('retry');
+    // The server takes only a whole number above the timeout in force (`facts.gate_timeout_sec`).
+    expect(primaryFailureAction(diagnosis('transient', { ...TIMEOUT, gate_timeout_sec: 3600.5 }), facts([124]), false).primary)
+      .toBe('retry');
+    expect(primaryFailureAction(diagnosis('transient', { ...TIMEOUT, gate_timeout_sec: 1800 }), facts([124]), false).primary)
+      .toBe('retry');
+    expect(primaryFailureAction(entry, { ...facts([124]), gate_timeout_sec: 3600 }, false).primary).toBe('retry');
+    expect(primaryFailureAction(entry, { ...facts([124]), gate_timeout_sec: 2400 }, false).primary).toBe('retry_with_gate_timeout');
   });
 
   test('a deterministic failure with a valid scope suggestion makes the scope retry primary', () => {
@@ -131,6 +139,39 @@ describe('retryRequestFor', () => {
     });
     expect(retryRequestFor('retry_with_note', entry, 'Use the mirror.', 'k4')).toEqual({
       diagnosis_id: 'd1', idempotency_key: 'k4', note: 'Use the mirror.', note_source: 'human',
+    });
+  });
+
+  test('never sends a field the server would reject: no empty task, no zero timeout, no empty note', () => {
+    const cases: [Parameters<typeof retryRequestFor>[0], DiagnosisRecommendedAction | null, string][] = [
+      ['retry_with_scope', { ...SCOPE, task_id: null }, ''],
+      ['retry_with_scope', { ...SCOPE, task_id: ' ' }, ''],
+      ['retry_with_scope', { ...SCOPE, add_paths: [] }, ''],
+      ['retry_with_scope', { ...SCOPE, add_paths: null }, ''],
+      ['retry_with_scope', null, ''],
+      ['retry_with_gate_timeout', { ...TIMEOUT, gate_timeout_sec: null }, ''],
+      ['retry_with_gate_timeout', { ...TIMEOUT, gate_timeout_sec: 0 }, ''],
+      ['retry_with_gate_timeout', { ...TIMEOUT, gate_timeout_sec: 3600.5 }, ''],
+      ['retry_with_gate_timeout', null, ''],
+      ['retry_with_note', { kind: 'retry', note: null }, '  '],
+    ];
+    for (const [action, suggested, note] of cases) {
+      expect(retryRequestFor(action, diagnosis('deterministic', suggested), note, 'k'), `${action} ${JSON.stringify(suggested)}`).toBeNull();
+    }
+    // A diagnosis note always travels with its diagnosis_id, and absent fields are left out rather than sent empty.
+    const keys = ['diagnosis_id', 'gate_timeout_sec', 'idempotency_key', 'note', 'note_source', 'scope_extension'];
+    for (const request of [
+      retryRequestFor('retry_with_scope', diagnosis('deterministic', { ...SCOPE, note: null }), '', 'k5'),
+      retryRequestFor('retry_with_gate_timeout', diagnosis('transient', { ...TIMEOUT, note: 'Slow runner.' }), '', 'k6'),
+      retryRequestFor('retry_with_note', diagnosis('transient', { kind: 'retry', note: 'Flaky.' }), 'Flaky.', 'k7'),
+    ]) {
+      assert(request);
+      expect(Object.keys(request).every((key) => keys.includes(key))).toBe(true);
+      expect(Object.values(request).every((value) => value !== undefined && value !== null && value !== '' && value !== 0)).toBe(true);
+      if (request.note_source === 'diagnosis') expect(request.diagnosis_id).toBe('d1');
+    }
+    expect(retryRequestFor('retry_with_scope', diagnosis('deterministic', { ...SCOPE, note: null }), '', 'k5')).toEqual({
+      diagnosis_id: 'd1', idempotency_key: 'k5', scope_extension: { task_id: 'M1-T02', add_paths: ['tests/test_web_server.py'] },
     });
   });
 });

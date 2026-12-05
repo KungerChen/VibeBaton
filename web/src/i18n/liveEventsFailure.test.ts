@@ -97,6 +97,23 @@ describe('Phase 11 failure events', () => {
     }
   });
 
+  // Every reason the engine records: auto_apply_plan in diagnosis.py, then retry_rejected and already_applied in
+  // OrchestrationEngine's auto-apply step (engine.py).
+  test.each([
+    'repeat_after_auto_apply', 'auto_apply_chain_limit', 'limit_reached', 'no_diagnosis', 'superseded', 'undetermined',
+    'no_action', 'requires_confirmation', 'category_mismatch', 'path_not_in_out_of_scope_tests', 'not_timed_out',
+    'retry_rejected', 'already_applied',
+  ])('the automatic-action skip reason %s reads in both languages', (reason) => {
+    const head = { en: 'The suggested action was not applied automatically: ', zh: '建议的处置未自动执行：' };
+    const en = formatLiveEventMessage('failure_auto_apply_skipped', '', 'en', { diagnosis_id: 'diagnosis_1', reason }).summary;
+    const zh = formatLiveEventMessage('failure_auto_apply_skipped', '', 'zh', { diagnosis_id: 'diagnosis_1', reason }).summary;
+    expect(en.startsWith(head.en)).toBe(true);
+    expect(zh.startsWith(head.zh)).toBe(true);
+    expect(en.slice(head.en.length)).not.toBe(reason);
+    expect(en.slice(head.en.length)).toMatch(/^[a-z][\x20-\x7E]*$/);
+    expect(zh.slice(head.zh.length)).toMatch(CJK);
+  });
+
   test('unknown reasons are shown as recorded', () => {
     expect(formatLiveEventMessage('failure_auto_apply_skipped', '', 'en', { reason: 'brand_new_reason' }).summary)
       .toBe('The suggested action was not applied automatically: brand_new_reason');

@@ -155,6 +155,8 @@ const AUTO_APPLY_SKIP_REASONS: Record<string, { en: string; zh: string }> = {
   category_mismatch: { en: 'the action does not fit the failure category', zh: '处置与失败类别不符' },
   path_not_in_out_of_scope_tests: { en: 'a file is not a failing test outside the allowed paths', zh: '有文件不在白名单外的失败测试中' },
   not_timed_out: { en: 'the last gate run did not time out', zh: '最近一次门禁没有超时' },
+  retry_rejected: { en: 'the retry was refused', zh: '重试被拒绝' },
+  already_applied: { en: 'this action was already applied for this failure', zh: '本次失败已执行过这项处置' },
 };
 
 const ENGINE_UNDER_SETTING = {

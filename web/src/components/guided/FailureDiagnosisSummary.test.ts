@@ -33,6 +33,7 @@ function facts(exitCodes: number[] = [1, 1, 1], hasSession = false): DiagnosisFa
       gate_receipts: exitCodes.map((exit_code) => ({ exit_code, duration_sec: 30, output_tail: 'FAILED (failures=2)' })),
       last_error: 'Gate failed.', out_of_scope_tests: ['tests/test_web_server.py'],
     }],
+    gate_timeout_sec: 1800,
     failure_epoch: 0,
   };
 }
@@ -160,6 +161,8 @@ describe('drawer summary', () => {
     await view.click(view.button('retry_with_scope'));
     await view.click(view.primaries()[0]);
     expect(view.text()).toContain(MESSAGES.en.guided.m3.diagnosis.errors.DIAGNOSIS_STALE);
+    // A stale diagnosis is read again so the panel can follow the run's current failure.
+    expect(view.client.getRunDiagnosis).toHaveBeenCalledTimes(2);
     await view.click(view.primaries()[0]);
     const [first, second] = view.client.retryRun.mock.calls.map(([, body]) => body?.idempotency_key);
     expect(second).toBe(first);
@@ -172,14 +175,57 @@ describe('drawer summary', () => {
     expect(view.actions()[0]).toBe('retry_with_scope');
   });
 
+  test('a replayed key reads as the retry it repeats: no error, the confirmation closes and the run is read again', async () => {
+    const view = await mountSummary({});
+    view.client.retryRun.mockResolvedValueOnce({
+      run_id: 'run-abc123', status: 'READY_FOR_FINAL_GATE', retried_tasks: ['M1-T02'], replayed: true,
+      applied: { scope_extension_event_id: 41, gate_timeout_event_id: null, note: 'Update the pinned key set.' },
+    } as Awaited<ReturnType<typeof view.client.retryRun>>);
+    await view.click(view.button('retry_with_scope'));
+    await view.click(view.primaries()[0]);
+    expect(view.tree().some((node) => node.props.role === 'alert')).toBe(false);
+    expect(view.tree().some((node) => node.props['data-confirm-open'])).toBe(false);
+    expect(view.binding.onRetried).toHaveBeenCalledOnce();
+  });
+
+  test.each(['en', 'zh'] as const)('every /retry rejection reads in %s inside the confirmation', async (locale) => {
+    const copy = MESSAGES[locale].guided.m3.diagnosis;
+    const failures: [Error, string][] = [
+      [Object.assign(new Error('Run run-abc123 is RUNNING, not FAILED'), { status: 409, code: 'RUN_NOT_FAILED' }), copy.errors.RUN_NOT_FAILED],
+      [Object.assign(new Error('Repository already has active run run-x'), { status: 409, code: 'RUN_BUSY' }), copy.errors.RUN_BUSY],
+      [Object.assign(new Error('stale'), { status: 409, code: 'DIAGNOSIS_STALE' }), copy.errors.DIAGNOSIS_STALE],
+      // A 400 has only the server's reason.
+      [Object.assign(new Error("'tests/x.py' is already covered by allowed_paths."), { status: 400 }),
+        copy.requestRejected("'tests/x.py' is already covered by allowed_paths.")],
+    ];
+    for (const [failure, message] of failures) {
+      const view = await mountSummary({ locale });
+      view.client.retryRun.mockRejectedValueOnce(failure);
+      await view.click(view.button('retry_with_scope'));
+      await view.click(view.primaries()[0]);
+      const alert = view.tree().find((node) => node.props.role === 'alert');
+      expect(alert?.props.children, failure.message).toBe(message);
+      // The confirmation stays open beside the message, so the user can retry it or cancel.
+      expect(view.tree().some((node) => node.props['data-confirm-open'] === 'retry_with_scope'), failure.message).toBe(true);
+      expect(view.binding.onRetried).not.toHaveBeenCalled();
+      act(() => root!.unmount());
+      root = undefined;
+    }
+  });
+
   test('a transient timeout confirms the new timeout; retry with a note lets the user edit the note', async () => {
     const copy = MESSAGES.zh.guided.m3.diagnosis;
-    const timedOut = response(entry({ category: 'transient', recommended_action: TIMEOUT }), { facts: facts([1, 124]) });
+    const timedOut = response(entry({ category: 'transient', recommended_action: TIMEOUT }), {
+      facts: { ...facts([1, 124]), gate_timeout_sec: 2400 },
+    });
     const view = await mountSummary({ data: timedOut, locale: 'zh' });
     expect(view.actions()).toEqual(['retry_with_gate_timeout', 'retry', 'retry_with_note', 'view_diagnosis', 'later']);
     expect(view.button('retry_with_gate_timeout').props.children).toBe(copy.retryWithTimeout(3600));
     await view.click(view.button('retry_with_gate_timeout'));
-    expect(view.tree().find((node) => node.props['data-field'] === 'confirm-timeout')?.props.children).toBe(copy.confirm.timeoutValue(3600));
+    // From the timeout in force (the fact pack) to the suggested one.
+    expect(view.tree().find((node) => node.props['data-field'] === 'confirm-timeout')?.props.children)
+      .toBe(copy.confirm.timeoutValue(2400, 3600));
+    expect(view.text()).toContain('每次门禁最长从 2400 秒延长到 3600 秒');
     await view.click(view.primaries()[0]);
     expect(view.client.retryRun.mock.calls[0][1]).toMatchObject({ diagnosis_id: 'd1', gate_timeout_sec: 3600 });
 

@@ -1,6 +1,6 @@
 // Phase 11 failure diagnosis: the Studio's reading of the server contract, kept in one place so it can be
-// aligned with src/vibebaton/diagnosis.py (diagnosis_overview), web_diagnosis.py and the extended /retry handler.
-// Fields marked "assumed" are not spelled out in docs/RFC_STUDIO_WORKBENCH_P11_DRAFT.md.
+// aligned with src/vibebaton/diagnosis.py (failure_facts, list_diagnoses, diagnosis_overview), web_diagnosis.py
+// and the extended /retry handler in web_server.py.
 
 import type { ExpressionStyle } from '../lib/expressionStyle';
 
@@ -35,23 +35,34 @@ export interface RunDiagnosisEntry {
   created_at: number | string | null;
   completed_at?: number | string | null;
   failure_epoch?: number | null;
-  /** Assumed: the structured `root_cause` (at most 300 characters) for the drawer summary. */
+  /** The structured `root_cause` (at most 300 characters) for the drawer summary. */
   root_cause?: string | null;
   /** The failed event's `reason`. */
   reason?: DiagnosisFailureReason | string | null;
 }
 
 export interface DiagnosisGateReceipt {
+  event_id?: number;
+  command?: string | null;
   exit_code: number | null;
   duration_sec: number | null;
   output_tail?: string | null;
+  created_at?: number | null;
 }
 
-/** Assumed shape of one model call of a failed task, from its `role_completed` events. */
+/** One model call of a failed task: a `role_invoked` paired with its `role_completed`. */
 export interface DiagnosisExecution {
+  event_id?: number;
+  task_id?: string | null;
+  artifact_key?: string;
+  role?: string | null;
+  /** `provider:model`. */
   model: string | null;
+  status?: string | null;
+  exit_code?: number | null;
   duration_sec: number | null;
   cost_usd: number | null;
+  at?: number | null;
 }
 
 /** One FAILED task of the deterministic fact pack. */
@@ -59,11 +70,14 @@ export interface DiagnosisFailedTask {
   task_id: string;
   milestone_id?: string | null;
   title?: string | null;
+  role?: string | null;
+  /** The plan's allowed_paths plus every scope extension a retry added (empty means unrestricted). */
   allowed_paths: string[];
   verify_cmd: string | null;
   attempts: number;
   executions: DiagnosisExecution[];
   gate_receipts: DiagnosisGateReceipt[];
+  exec_errors?: { event_id: number; message: string }[];
   last_error: string | null;
   out_of_scope_tests: string[];
 }
@@ -71,6 +85,7 @@ export interface DiagnosisFailedTask {
 /** The deterministic fact pack (`diagnosis.failure_facts`); the Studio renders it as is, never through a model. */
 export interface DiagnosisFacts {
   run: {
+    run_id?: string;
     status: string;
     mode: string | null;
     summary: string | null;
@@ -78,15 +93,19 @@ export interface DiagnosisFacts {
     finished_at: number | string | null;
     has_guided_session: boolean;
   };
-  milestones: { milestone_id: string; status: string }[];
-  tasks: { task_id: string; status: string; attempts?: number }[];
+  milestones: { milestone_id: string; status: string; branch_name?: string | null; gate_receipts?: DiagnosisGateReceipt[] }[];
+  tasks: { task_id: string; milestone_id?: string | null; status: string; attempts?: number }[];
   failed_tasks: DiagnosisFailedTask[];
   limit_state?: unknown;
+  /** The gate timeout in force for the run: the latest `gate_timeout_extended`, else 1800 seconds. */
+  gate_timeout_sec: number;
   failure_epoch: number;
 }
 
 export interface DiagnosisSignals {
   timed_out: boolean;
+  /** The task and milestone IDs whose latest gate receipt timed out. */
+  timed_out_targets?: string[];
   exec_error: boolean;
   out_of_scope_tests: string[];
   repeated_gate_failure: boolean;
@@ -101,13 +120,17 @@ export interface DiagnosisChatTurn {
 }
 
 export interface RunDiagnosisResponse {
+  run_id?: string;
   facts: DiagnosisFacts;
   signals: DiagnosisSignals;
   diagnoses: RunDiagnosisEntry[];
+  /** The latest diagnosis of the current failure, else the latest one. */
   current_id: string | null;
-  /** The current diagnosis's `report.md`. */
+  /** The diagnosis whose report and chat follow: `?diagnosis_id=` when given, else `current_id`. */
+  selected_id?: string | null;
+  /** The selected diagnosis's `report.md`, once it has completed. */
   report_markdown: string | null;
-  /** The current diagnosis's conversation, oldest first. */
+  /** The selected diagnosis's conversation, oldest first. */
   chat: DiagnosisChatTurn[];
   /** The latest skip in the current failure, unless a diagnosis started after it. */
   skipped?: { reason: DiagnosisSkipReason | string | null; trigger?: string | null; created_at?: number | string | null } | null;
@@ -124,6 +147,7 @@ export interface StartRunDiagnosisRequest {
 
 /** `202` from `POST /api/runs/<id>/diagnosis`; completion arrives through the run event stream. */
 export interface StartRunDiagnosisResult {
+  run_id?: string;
   diagnosis_id: string;
   status: 'running';
   target?: string;
@@ -144,7 +168,11 @@ export interface DiagnosisChatResult {
   facts_at: number | string | null;
 }
 
-/** M2's optional `/retry` fields; an empty body keeps today's behaviour. */
+/**
+ * M2's optional `/retry` fields; an empty body keeps today's behaviour. The server answers 400 for any other key, an
+ * empty `task_id`, a `gate_timeout_sec` that is not a whole number above the timeout in force, or a `diagnosis` note
+ * without its `diagnosis_id`, so a field with nothing to say is left out rather than sent empty.
+ */
 export interface RetryRunRequest {
   note?: string;
   note_source?: 'human' | 'diagnosis';
@@ -154,6 +182,10 @@ export interface RetryRunRequest {
   gate_timeout_sec?: number;
 }
 
+/**
+ * `200` from `/retry`. A fresh retry answers `RUNNING` with the daemon's PID; a replay of a used `idempotency_key`
+ * writes nothing, starts nothing and answers the run's current status with `replayed: true` and no `daemon_pid`.
+ */
 export interface RetryRunResult {
   run_id: string;
   status: string;
@@ -163,7 +195,8 @@ export interface RetryRunResult {
     scope_extension_event_id: number | null;
     gate_timeout_event_id: number | null;
     note: string | null;
-  };
+  } | null;
+  replayed?: boolean;
 }
 
 /** The project's `[diagnosis]` table; `PUT /api/config/diagnosis` takes exactly these two keys. */
@@ -177,6 +210,10 @@ export interface DiagnosisConfigResponse extends DiagnosisSettings {
   config_path: string;
 }
 
-/** Error codes of these endpoints: 409, except PROVIDER_ERROR (502); the last two come from the server, not the RFC. */
+/**
+ * Error codes of these endpoints and of `/retry`: 409, except PROVIDER_ERROR (502) and UNKNOWN_DIAGNOSIS (404).
+ * `/retry` adds RUN_BUSY; its 400s (a rejected option) carry only `error`, no code.
+ */
 export type DiagnosisErrorCode =
-  | 'RUN_NOT_FAILED' | 'DIAGNOSIS_IN_PROGRESS' | 'DIAGNOSIS_STALE' | 'RUN_LIMIT_REACHED' | 'NO_READ_ONLY_TARGET' | 'PROVIDER_ERROR';
+  | 'RUN_NOT_FAILED' | 'DIAGNOSIS_IN_PROGRESS' | 'DIAGNOSIS_STALE' | 'RUN_LIMIT_REACHED' | 'NO_READ_ONLY_TARGET' | 'PROVIDER_ERROR'
+  | 'UNKNOWN_DIAGNOSIS' | 'RUN_BUSY';

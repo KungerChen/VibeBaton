@@ -35,6 +35,7 @@ function facts(): DiagnosisFacts {
       gate_receipts: [{ exit_code: 1, duration_sec: 31 }, { exit_code: 124, duration_sec: 1800, output_tail: 'Ran 40 tests' }],
       last_error: 'Gate failed.', out_of_scope_tests: ['tests/test_web_server.py'],
     }],
+    gate_timeout_sec: 1800,
     failure_epoch: 2,
   };
 }
