@@ -3123,3 +3123,11 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - **期号**：`docs/RFC_STUDIO_WORKBENCH_P11_DRAFT.md` 改名为 `docs/RFC_STUDIO_WORKBENCH_P12.md`，正文期号统一为 12，写明分支名与 `p11-` 日志 ID 不改、本期未经自举所以不写入 `.baton/00_RFC.md`，「仍待用户拍板」改为「已拍板决策（2026-12-06）」并记下三处衔接与门禁时限合并的结果；`AGENTS.md` 链接该文档；两个测试注释里的旧文档路径同步更新。
 - **验证**：新增 `tests/test_p12_policy_handoff.py`（7 条：策略含/不含范围审批、超时动作不受影响、策略版本写入与不写入、幂等键规则及两条路径都执行它），先因缺少实现失败后通过；`test_failure_actions` 新增引擎级用例，确认去掉引擎传入的策略时该用例失败。前端 1805 条、类型检查、构建通过；Python 并行全量 1827 条通过（跳过 10 条），261 秒，无重跑。
 - **未做**：README 未加「审批策略要求时不自动扩大白名单」的说明，等你确认本轮后再改。分支未推送，未合入 main。
+
+<a id="20261206-070000-p12-merge-into-main"></a>
+### [20261206-070000-p12-merge-into-main] Phase 12（失败诊断与受控处置）合入 main
+
+- **目的**：用户同意把 Phase 12 分支 `feat/p11-failure-diagnosis` 合入 main。
+- **过程**：main 在分支上次合并后多了一条 LOG 提交（`2bc66a4`），先在分支工作树把 main 合进分支（`c98f811`），只有 `LOG.md`、`LOG-INDEX.md` 冲突，按惯例取 main 全文、追加分支独有条目并重算索引行号，核对后无重复锚点、全部索引行指向正确。主工作树里未跟踪的旧草稿 `docs/RFC_STUDIO_WORKBENCH_P11_DRAFT.md`（只比分支版少一行状态说明，内容已在 `docs/RFC_STUDIO_WORKBENCH_P12.md`）备份到会话临时目录后删除。分支改动与主工作区的未提交文件没有重叠，main 直接快进到 `c98f811`。
+- **验证**：`c98f811` 与已全量测过的 `2aa378f` 只差 LOG 两个文件（前端 1805 条、类型检查、构建、Python 并行全量 1827 条都在 `2aa378f` 上通过）；合入后在主工作树用并行脚本抽跑失败诊断、门禁和本期衔接相关的 7 个模块共 99 条，全部通过。主工作区的 5 处未提交文件合入前后校验值一致。
+- **未做**：未推送；7860 的 Studio 仍是旧进程，执行器快照仍是 `2131110`，失败诊断界面与引擎侧的自动诊断都要重建重启、重新 `promote-seed` 后才生效；README 待补审批策略约束的一句说明。
