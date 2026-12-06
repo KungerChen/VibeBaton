@@ -2841,3 +2841,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **原因**：实时输出走文件加轮询，不走事件流，避免把大量输出写进数据库；接口只按已记录的键读文件，防止路径穿越。文案放在组件内（沿用 `BriefingRunBlock` 的做法），没有放进 `messages.ts`，因为 da3430 正在改那个文件，减少变基冲突。通过状态不用绿色，遵守样式契约测试（`--status-passed` 只许终审面板使用）。本分支改为基于 `feat/gate-timeout-config`，因为两边都改了 `_run_gates` 同一行。
 - **范围限制**：B 要改引擎，正在跑的 da3430 用的是冻结的执行器快照，所以它不会产生 `gate_started`，只能看到 A 的回执列表；P11 合入、本分支合入并重新 `promote-seed` 之后的运行才有实时输出。Studio 终审在集成提交上跑的门禁（`_gate_integrated_commit`）没有接实时日志。
 - **验证**：后端新增 `tests/test_gate_live_log.py`（运行中写入、结尾标记、回调顺序、末尾截断、引擎事件、接口 404 规则），先失败后通过；三个旧测试里的假门禁函数补了新参数。前端 vitest 全部 1686 个用例通过，`tsc` 通过，构建通过。浏览器实测：用临时仓库造了一个任务处于门禁中的运行，详情面板显示运行中的命令、已用时间、上限，输出每秒增加的行能在刷新后出现并保持滚到底部；同一运行里另一个任务显示一失败一通过两条回执和汇总行；用本分支 Studio 打开 da3430，M1 详情显示全量测试「Ran 1720 tests in 1783.094s · OK (skipped=10)」，M2-T06 显示超时那次（退出码 124）和通过那次。全量 Python 测试 1691 个通过（跳过 10 个），用时 1645 秒。
+
+<a id="20261206-033500-gate-branches-merge"></a>
+### [20261206-033500-gate-branches-merge] 门禁超时可配置与 Studio 门禁可见性两个分支变基合入 main
+
+- **目的**：用户要求把 `feat/gate-timeout-config` 和 `fix/studio-gate-visibility-and-canvas` 变基合入 main（Phase 11 已于 `613b879` 合入并推送）。
+- **变基**：超时分支变基到 `ef2a20b`，可见性分支再用 `--onto` 接到新的超时分支上。三个提交都只在 `LOG.md`、`LOG-INDEX.md` 冲突，处理方式与 P11 合入相同：取基准的全文，把该提交新增的 LOG 条目追加到末尾，再按锚点重算索引行号，最后核对每条索引都指向正确锚点。代码文件（含 P11 也改过的 `engine.py`、`liveEvents.ts`、`test_engine_lean_flow.py`）均自动合并。
+- **验证**：在三者合在一起的提交上重跑：前端 1720 条通过、类型检查通过、构建通过，Python 全量 1733 条通过（跳过 10 条），用时 1724 秒。随后 main 快进到 `f17aa33`（`61bb033` 超时配置、`9211e4d` 画布重叠、`f17aa33` 门禁记录与实时输出）。
+- **收尾**：删除两个临时工作树；删除前先拆掉指向主工作树 `web/node_modules` 的目录联接，确认主工作树的依赖目录完好。两个分支名保留未删。
+- **未做**：未推送；执行器快照仍是旧的（`gates.py` 手改为 3600 秒），尚未 `promote-seed`；受保护的 `.baton/baton.toml` 尚未加 `gate_timeout_sec`。主工作区另有其他会话未提交的 `src/vibebaton/cli.py`、`tests/test_desktop_app.py`、`src/vibebaton/windows_icon.py`，本条未触碰。
