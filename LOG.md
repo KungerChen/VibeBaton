@@ -2669,6 +2669,99 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **自检**：`check_rfc_readiness` 评分 100、`safe_for_overnight: true`、无缺失章节、零警告；新旧两份 RFC 的相对链接全部可解析；`tests.test_rfc_checker` 通过。回退标签 `pre-rfc-p11-20261205` 指向 `1bebd2c`。
 - **未做**：未开工、未启动自举运行、未刷新 `.bootstrap-runner`、未推送。本地草稿 `docs/RFC_PLAN_LINT_DRAFT.md` 保留未入库。四个受保护本地路径保持原状。
 
+<a id="20261205-191000-p11-push-and-bootstrap-start"></a>
+### [20261205-191000-p11-push-and-bootstrap-start] 推送 Phase 11 立项并启动自举施工
+
+- **目的**：用户授权推送并启动 Phase 11（计划体检）自举施工。
+- **推送**：`main`（`863823d`）与回退标签 `pre-rfc-p11-20261205` 已推送到 `origin`。
+- **dev 对齐**：本地 `dev` 原有 Phase 10 自举运行的里程碑提交（`74e5add` 等，树与 `main` 只差 LOG），先打回退标签 `pre-rfc-p11-dev-20261205`（指向 `74e5add`），再把本地 `dev` 指到 `863823d`，让本期里程碑分支从含新 RFC 的基线开始。`origin/dev` 不是 `main` 的祖先，对齐需要强推，所以没推 `dev`，远端 `dev` 保持原样。
+- **runner**：`promote-seed --dest .bootstrap-runner` 刷新冻结快照，旧快照留在 `.bootstrap-runner.previous-oim4c_fi`；`engine.py`、`web_server.py`、`approval_policy.py`、`config.py` 的 SHA-256 与源码一致。
+- **发车**：用 runner（`PYTHONPATH=.bootstrap-runner/src`）以隐藏窗口执行 `run --mode overnight --detach`，运行 `run-20261205-110544-da3430`，守护进程 pid 16768；规划器 `claude_sub/fable@high` 已开始调用。没有传 `--approval-preset`：审批策略取项目默认，`baton.toml` 里的旧数组按 Phase 10 规则展开为 `task_scope_amendment`、`milestone_amendment`、`final_merge`（档位 `custom`），`rfc_signoff` 记弃用告警后忽略。受保护的 `baton.toml` 未改。
+- **验证**：已验证运行创建、策略快照事件 `approval_policy_updated` 与规划器 `role_invoked` 落库，守护进程在跑。施工结果未验证。
+- **提交**：本条记录单独提交。
+
+<a id="20261205-203000-p11-rfc-fix-and-run-retry"></a>
+### [20261205-203000-p11-rfc-fix-and-run-retry] 修正 Phase 11 RFC 两处歧义，批准 M1-T03 修订，扩大 M1-T02 白名单后重试自举运行
+
+- **起因**：自举运行 `run-20261205-110544-da3430` 约一小时后停在 `WAITING_HUMAN`。M1-T01、M1-T04 已通过；M1-T02（`verify_scope` 回归测试）三次门禁失败后判 `FAILED`；M1-T03（验收条件检查测试）提出 `task_scope_amendment`。两处都源于立项时 RFC 的写法，不是执行模型的错。
+  - M1-T02：RFC 同时写了「点分 ID 映射到零个或多个文件记为未能判定」和「本任务新建、仓库里还不存在的测试不报」。T01 按前一句实现，命令里只要有一个新建测试模块，整条命令就记为 `ambiguous_module`，`26e68a` 夹具的 10 个任务一个也标不出。T02 白名单只有测试文件，改不了实现。
+  - M1-T03：RFC 要求体检结论与 `derive_evidence` 的 `bound_not_run` 完全一致，但 `derive_evidence` 只把人工确认的绑定计入 `bound_not_run`（`evidence.py:617`、`:684`），只有计划提议的条件不会落入该状态。
+- **RFC 修正**（[.baton/00_RFC.md](.baton/00_RFC.md)，用户授权）：只有映射到多个文件才算未能判定，零匹配视为新建测试、跳过且不影响同命令其他引用；一致性断言限定在确认绑定范围内，只有提议的条件只断言体检给出 warning。`check_rfc_readiness` 仍为 100、零警告。运行使用发车时的 RFC 快照，此修正只校正规格，不影响在途运行。
+- **运行处置**（按 `26e68a` 的人工修复先例）：
+  - 备份计划为 `01_PLAN.dag.before-m1-t02-scope-fix.json`，在 `01_PLAN.dag.json` 里给 M1-T02 白名单加 `src/vibebaton/plan_lint.py` 和 `tests/test_plan_lint.py`（后者有一条按旧写法断言 `tests.test_missing` → `ambiguous_module`），`verify_cmd` 加跑 `tests.test_plan_lint`，删去原描述里「不得修改 plan_lint.py、留给 M1-T05」一句，追加零匹配规则与「不得为掩盖回归削弱或删除断言」的范围说明；`validate_graph` 通过。
+  - 用 runner 的 `resolve --resume` 批准 M1-T03，备注写明上述一致性范围；守护进程启动后因 M1-T02 已 `FAILED` 立即判里程碑失败，运行转 `FAILED`。
+  - 用 runner 代码按 Studio `/retry` 的同样步骤（`retry_failed_run`、`resume_run`、派生守护进程）重试，运行恢复 `RUNNING`，M1-T02（`codex_sub/gpt-6.2-sol@max`）与 M1-T03 重新执行。
+- **验证**：已验证运行状态、事件与两项任务重新分配落库；两项任务能否通过未验证。
+- **反思**：立项前复核只核了行号，没有逐句核对 RFC 自身规则之间以及与现有证据模型的一致性；这两处本可在立项时发现。
+- **提交**：本条记录与 RFC 修正同一提交。
+
+<a id="20261205-213000-local-branch-cleanup"></a>
+### [20261205-213000-local-branch-cleanup] 清理本地分支，删除已入 RFC 的计划体检草稿
+
+- **目的**：用户要求删除计划体检草稿、清理分支。
+- **草稿**：删除未入库的 `docs/RFC_PLAN_LINT_DRAFT.md`，内容已在 `.baton/00_RFC.md`（Phase 11）。
+- **已合入分支**：用 `git branch -d` 删除 57 个已合入 `main` 的本地分支（`feat/*`、`fix/*`、`docs/*` 等）。保留 `main`、`dev`（已对齐 `main`）、`unslop` 与 `feat/p11-failure-diagnosis`（各有工作树、未合入），以及在跑运行 da3430 的 `milestone/da3430-m1` 和 `baton/da3430/*`。只删本地，远端未动。
+- **旧运行里程碑分支**：用 `git branch -D` 删除 43 个已结束运行的 `milestone/*` 分支（内容已以 squash 方式合入 `dev`/`main`，不是祖先，所以要强删）。删除前的指向如下，需要时可用 `git branch <名字> <提交>` 恢复（提交在被 gc 前仍可取回）：`milestone/03d01c-m1`@`a79f8ae`、`milestone/03d01c-m2`@`0360f6d`、`milestone/03d01c-m3`@`cbe580a`、`milestone/03d01c-m4`@`4c8df48`、`milestone/1a833f-m1`@`80df7f9`、`milestone/1a833f-m2`@`7e6163b`、`milestone/1a833f-m3`@`c717927`、`milestone/25c18a-m1`@`97e0e5a`、`milestone/25c18a-m2`@`c324048`、`milestone/25c18a-m3`@`740e604`、`milestone/25c18a-m4`@`ca64e6c`、`milestone/26e68a-m1`@`0cd3f23`、`milestone/26e68a-m2`@`0c6351b`、`milestone/26e68a-m3`@`87b9ae7`、`milestone/26e68a-m4`@`7a03472`、`milestone/6387b6-m1`@`caeae04`、`milestone/6387b6-m2`@`3df9b89`、`milestone/6387b6-m3`@`01a7470`、`milestone/67cb66-m1`@`7f6ccb4`、`milestone/67cb66-m2`@`ee954f7`、`milestone/67cb66-m3`@`46e8021`、`milestone/7aac35-m1`@`debdb9f`、`milestone/7aac35-m2`@`1cbf0c9`、`milestone/7aac35-m3`@`d7cd7fe`、`milestone/9a8071-m1`@`ee8d72b`、`milestone/9a8071-m2`@`3dff256`、`milestone/b2b3ff-m1`@`7f6c737`、`milestone/b2b3ff-m2`@`9b8f377`、`milestone/b2b3ff-m3`@`434ac30`、`milestone/b2b3ff-m4`@`4c9aa1e`、`milestone/b2b3ff-m5`@`b977bad`、`milestone/cae4b2-m1`@`607d74e`、`milestone/cae4b2-m2`@`563c9fc`、`milestone/cae4b2-m3`@`72631fc`、`milestone/e33e97-m1`@`f061c70`、`milestone/e33e97-m2`@`d5dfd44`、`milestone/e33e97-m3`@`443e45c`、`milestone/e815d5-m1`@`eb9c3a8`、`milestone/e815d5-m2`@`a827417`、`milestone/e815d5-m3`@`0af7b50`、`milestone/fc2591-m1`@`c16bccd`、`milestone/fc2591-m2`@`bbda514`、`milestone/fc2591-m3`@`453dc61`。
+- **验证**：`git branch` 只剩 `main`、`dev`、`unslop`、`feat/p11-failure-diagnosis`、`milestone/da3430-m1`、`baton/da3430/m1-t05`；在跑运行未受影响。
+
+<a id="20261205-220000-studio-rebuild-restart"></a>
+### [20261205-220000-studio-rebuild-restart] 重建前端并重启 7860 Studio，加载 Phase 10 审批策略界面
+
+- **起因**：用户开着的 Studio（PID 101936）在 2026-12-04 23:46 启动，`web/dist` 构建于 2026-12-05 09:10，都早于 Phase 10 合入（`ca8b7e0`，10:06），界面里没有审批策略选择器。
+- **处理**：在 `web/` 运行 `npm.cmd run build -- --configLoader runner` 重建 `web/dist`；用 WMI 隐藏窗口按原方式运行 `scripts/launch-studio.ps1 -Repo D:\Projects\VibeBaton\.`，脚本停掉旧实例并以 `--app` 拉起新实例（PID 76240，从仓库 `src` 加载代码）。自举运行 da3430 的守护进程（PID 74136）是独立进程，重启后仍在运行。
+- **验证**：已验证。内置浏览器打开 `#/settings/project`，「Project defaults」下显示「Default approval policy」三档（Smart guard 标 Recommended），当前档位 Custom、Approval gates 已开 3/4，带「Save approval policy」按钮。第一次打开时服务还没起来，项目默认值显示加载失败，刷新后正常。
+- **提交**：本条记录单独提交；`web/dist` 不入库。
+
+<a id="20261205-223000-da3430-smart-guard-and-handoff-removal"></a>
+### [20261205-223000-da3430-smart-guard-and-handoff-removal] 自举运行 da3430 中途切到 smart_guard，删除 HANDOFF_PHASE2.md
+
+- **目的**：用户已在 Studio 把项目默认审批策略改为 smart_guard（`baton.toml` 的 `require_human_approval_at` 变为 `["milestone_amendment", "final_merge"]`，旧的 `rfc_signoff` 一并去掉）。该改动按 Phase 10 的快照隔离不影响在途运行，所以经用户同意把在跑的 `run-20261205-110544-da3430` 也切过去，并删除早已过期的交接文件。
+- **切档**：调用 Studio（7860）的 `POST /api/runs/<id>/approval-policy`，`gates = ["milestone_amendment", "final_merge"]`、`expected_policy_version = 1`，带幂等键。返回 `version 2`、`preset smart_guard`、没有待决卡点，也就没有因新策略被豁免的卡点。事件流新增 `approval_policy_updated`（`actor = human`、`source = explicit`、`scope = run_baseline`），运行保持 `RUNNING`。此后符合条件的任务范围缺口按 Phase 10 的受控挂账流程处理；里程碑修订与最终合并仍需人工。
+- **删除**：删除未入库的 `HANDOFF_PHASE2.md`（Phase 2 交接文件，文件自述「Phase 2 完成后可以删」），用户确认。
+- **验证**：已验证接口返回与事件落库。新策略在后续卡点上的实际效果未验证。
+
+<a id="20261205-224500-report-to-docs-and-dev-force-push"></a>
+### [20261205-224500-report-to-docs-and-dev-force-push] 研究报告入库到 docs，远端 dev 强推对齐
+
+- **报告入库**（用户同意）：把未入库的 `reports/PMP 思想优化多智能体编排.md` 移到 [docs/REPORT_PMP_ORCHESTRATION.md](docs/REPORT_PMP_ORCHESTRATION.md)，正文不改，只在标题下加一行说明：它是 Phase 11 的来源；文中提到的四份研究笔记是本地文件、没有入库；现状描述以 `656f751` 为准。入库前查过，没有邮箱、密钥或本机用户路径，也没有相对链接。`research_notes/` 按建议留在本地。`.baton/00_RFC.md` 的来源行改回指向该文件的链接（立项时因报告未入库改成了纯文字）。
+- **远端 dev 强推**（用户同意）：`origin/dev` 停在 Phase 9 时期的 `f8e5e39`，内容早已压成一个提交进了 `main`，和 `main` 分叉。先把指向它的本地标签 `pre-rfc-p10-dev-20261204` 推到远端留底，再用 `--force-with-lease=dev:f8e5e39` 把 `dev` 推成本地 `dev`（`863823d`，自举运行 da3430 的基线，是 `main` 的祖先）。推送前核对过：默认分支是 `main`，`dev` 没有分支保护，也没有指向 `dev` 的开放 PR。
+- **验证**：`origin/dev` 与本地 `dev` 都是 `863823d`，且是 `main` 的祖先；远端标签 `pre-rfc-p10-dev-20261204`、`pre-rfc-p11-dev-20261205` 都在。
+
+<a id="20261205-230000-budget-lineup-plan-removal"></a>
+### [20261205-230000-budget-lineup-plan-removal] 删除已落地的预算阵容开工单
+
+- **目的**：用户确认删除未入库的 `docs/budget_lineup_plan.md`。它是「预算档位驱动推荐阵容」的开工单，对应功能已随 `feat/budget-lineup-and-studio-fixes` 合入 `main`。
+- **说明**：现行 RFC 的约束里仍把它和 `HANDOFF_PHASE2.md` 列为受保护本地路径。两个文件都已由用户确认删除，这条约束现在只剩 `.baton/baton.toml` 和 `.baton/guided/` 有实际意义。在跑的运行用的是发车时的 RFC 快照，所以 RFC 原文不改，下一期立项时再更新受保护路径清单。
+- **验证**：文件已不存在；它从未入库，git 中无变化。
+
+<a id="20261206-002200-assistant-design-feasibility-revision"></a>
+### [20261206-002200-assistant-design-feasibility-revision] 助手预研方案书按可行性评审修订
+
+- **目的**：用户要求分析 [docs/DESIGN_STUDIO_ASSISTANT.md](docs/DESIGN_STUDIO_ASSISTANT.md) 的可行性，并把评审意见落进方案书。结论是总体可行、无技术硬阻塞，但原稿有四处设计缺口。
+- **改动**：只改这一份预研稿（未入库），不动 `.baton/00_RFC.md` 和业务代码。新增 4.1.1 通道能力差；CLI 通道改为只读模板加预取模式、不做工具循环；API 通道加工具调用能力探测与数据外发告知；A 级动作改为白名单，B 级撤销加哈希校验，D 级写明切换工作区是服务器全局动作；新增提示词注入防护三条约束；期次 I 拆成 I-a / I-b / I-c；待核实清单从 5 项增到 8 项。第 2 节已拍板的十项决策未改。
+- **原因**：订阅 CLI 是无状态单次调用，接不了自定义工具，原稿把工具循环画成在线层的统一能力，立项后会返工；五个 CLI 施工模板全带写权限参数，助手不能复用；原期次 I 含六大块，比已交付的任何一期都大；传输层改为新增 `assistant_transport.py` 而不扩展 `http_provider.py`，是为了不动引擎的调用路径。
+- **验证**：方案书第 3 节的代码事实已对照当前工作树核实（`http_provider.py` 单轮非流式、`SUPPORTED_KEYS` 五个键、`brainstorm.py` 的 `_invoke` 绕过并发槽、`overlay.ts` 单浮层互斥、`_switch_workspace` 不检查活跃运行、`baton.example.toml` 的 CLI 模板参数）。**未核实**：活跃运行期间切换工作区的后果、主工作树有未提交改动时的发车与合并行为、各端点的流式工具调用兼容性，三项均已写入方案书第 8 节第 6–8 条。
+- **提交**：与本条记录同一提交，方案书随之入库。
+
+<a id="20261206-002700-da3430-gate-timeout-raise"></a>
+### [20261206-002700-da3430-gate-timeout-raise] 自举运行 da3430 门禁超时调到 3600 秒并重启守护进程
+
+- **目的**：M2-T06 第 1 次尝试的验收命令在 1800 秒处超时（exit=124），测试在正常推进，并没有失败。门禁超时写死在 `gates.py` 的 `run_gate_command` / `run_gate_suite` 默认参数里（1800 秒），`baton.toml` 没有对应配置项。M1 门禁单跑全量 Python 测试已经用了 1787 秒；T06 的验收命令先跑前端测试、类型检查和构建，再跑全量测试，必然超时。M2 里程碑门禁的全量测试也很可能超时。用户选择调高超时并重启。
+- **改动**：只改冻结的执行器快照 `.bootstrap-runner/src/vibebaton/gates.py`（不入库），两个默认值从 1800 改成 3600；仓库代码不动。原文件备份在会话临时目录。
+- **重启**：强制结束旧守护进程（pid 74136）及其 codex 子进程树，丢掉了正在跑的 T06 第 2 次尝试。之后执行 `store.resume_run`：先清掉死掉的执行锁，把忙碌中的任务改回 PENDING、运行改为 PAUSED，再恢复为 RUNNING。然后用快照 `PYTHONPATH` 拉起新守护进程（pid 56516）。
+- **验证**：事件依次记录了 `executor_recovered`、`run_resumed`、`daemon_spawned`；M2-T06 已重新分配给 critical_executor（第 3 次尝试），codex 进程在跑。新超时下门禁能否跑完，要等 T06 的验收结果才知道。
+- **遗留**：全量测试已接近 30 分钟，应另立任务提速，或让门禁超时可配置；下次 `promote-seed` 会覆盖本次快照改动。
+
+<a id="20261206-010100-assistant-design-codex-revision"></a>
+### [20261206-010100-assistant-design-codex-revision] 助手预研方案书经 Codex 修订，复核后补四处
+
+- **目的**：用户让 Codex 审查优化了 [docs/DESIGN_STUDIO_ASSISTANT.md](docs/DESIGN_STUDIO_ASSISTANT.md)（上一版 `881459b`），要求复核并修掉发现的小问题。本条同时补记 Codex 那一轮修订，它当时没有写 LOG。
+- **Codex 修订的要点**：第 3 节改为实测基线（工作区切换、主工作树与施工基线、精简流程、只读 CLI、Phase 12 诊断、设置页模态对话框）；CLI 通道改为复用 `rfc_format.dispatch_read_only` 已有的五套只读启动参数，纠正了上一版「须另配只读模板」的说法；D 级从「核实前默认拒绝」改为允许切换，条件是确认卡绑定工作区与对象状态、切换后旧卡失效、同一操作最多执行一次；B 级收紧为仅项目空闲时可写；C 级只在 `plan_flow` 判为 `lean` 时显示精简发车；新增 7.1 两条验收场景（有失败回执、证据不足）。
+- **本轮复核后的四处修改**：文件头修订记录 ID 原先指向 LOG 中不存在的条目且标注太平洋时间，改为本条 ID；4.1.1 标题由「三种通道」改为「四个能力档位」，与表格一致；拒绝码 `BOUNDARY_ACTIVE_MERGE_LOCK` 改名 `BOUNDARY_RUN_IN_PROGRESS`，与 B 级的新规则范围一致；4.4 补一条工具往返的轮数与字数硬上限。
+- **验证**：Codex 新增的 9 处代码引用已对照 `main`（`2a18c39`）和诊断分支（`3aaec30`）逐一核对，符号与行号一致。**未核实**：第 3 节所述的临时仓库实测与「70 项前端、19 项后端测试通过」，工作树里没有留下脚本或产物，只确认其结论与代码逻辑不矛盾。
+- **遗留**：第 3 节记录的「A 的旧页面延后提交，实际改到 B」是 Studio 现存缺陷，与助手无关，方案只防护了助手的确认卡，普通页面请求未处理，需另行立项修复。
+- **提交**：与本条记录同一提交。
+
 <a id="20261205-215829-p11-m1-t05-plan-lint-engine"></a>
 ### [20261205-215829-p11-m1-t05-plan-lint-engine] Phase 11 M1-T05 计划体检引擎接入
 
