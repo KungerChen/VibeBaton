@@ -2711,3 +2711,11 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **处理**：在 `web/` 运行 `npm.cmd run build -- --configLoader runner` 重建 `web/dist`；用 WMI 隐藏窗口按原方式运行 `scripts/launch-studio.ps1 -Repo D:\Projects\VibeBaton\.`，脚本停掉旧实例并以 `--app` 拉起新实例（PID 76240，从仓库 `src` 加载代码）。自举运行 da3430 的守护进程（PID 74136）是独立进程，重启后仍在运行。
 - **验证**：已验证。内置浏览器打开 `#/settings/project`，「Project defaults」下显示「Default approval policy」三档（Smart guard 标 Recommended），当前档位 Custom、Approval gates 已开 3/4，带「Save approval policy」按钮。第一次打开时服务还没起来，项目默认值显示加载失败，刷新后正常。
 - **提交**：本条记录单独提交；`web/dist` 不入库。
+
+<a id="20261205-223000-da3430-smart-guard-and-handoff-removal"></a>
+### [20261205-223000-da3430-smart-guard-and-handoff-removal] 自举运行 da3430 中途切到 smart_guard，删除 HANDOFF_PHASE2.md
+
+- **目的**：用户已在 Studio 把项目默认审批策略改为 smart_guard（`baton.toml` 的 `require_human_approval_at` 变为 `["milestone_amendment", "final_merge"]`，旧的 `rfc_signoff` 一并去掉）。该改动按 Phase 10 的快照隔离不影响在途运行，所以经用户同意把在跑的 `run-20261205-110544-da3430` 也切过去，并删除早已过期的交接文件。
+- **切档**：调用 Studio（7860）的 `POST /api/runs/<id>/approval-policy`，`gates = ["milestone_amendment", "final_merge"]`、`expected_policy_version = 1`，带幂等键。返回 `version 2`、`preset smart_guard`、没有待决卡点，也就没有因新策略被豁免的卡点。事件流新增 `approval_policy_updated`（`actor = human`、`source = explicit`、`scope = run_baseline`），运行保持 `RUNNING`。此后符合条件的任务范围缺口按 Phase 10 的受控挂账流程处理；里程碑修订与最终合并仍需人工。
+- **删除**：删除未入库的 `HANDOFF_PHASE2.md`（Phase 2 交接文件，文件自述「Phase 2 完成后可以删」），用户确认。
+- **验证**：已验证接口返回与事件落库。新策略在后续卡点上的实际效果未验证。
