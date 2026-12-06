@@ -2823,3 +2823,11 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **原因**：放在 `[policies]` 而不是 `[daemon]`，因为它约束的是验收策略，和 `machine_gate_before_ai_review` 同类；引擎每次跑门禁都从热加载的配置读取，改 `baton.toml` 后下一次门禁就生效。没有做按里程碑或按任务配置超时，现在没有这个需求。另开分支是因为 da3430 会改 `engine.py`，直接改 main 可能和它的终审合入冲突。
 - **验证**：先写测试，确认失败，再实现。全量 `python -m unittest discover -s tests`：1686 个测试，1657 秒，只有 `test_web_fullstack` 的 2 个用例因新工作树没有 `web/node_modules`、前端构建失败而报错。把主工作树的 `node_modules` 用目录联接挂进来后，重跑 `tests.test_web_fullstack`，5 个全部通过。
 - **后续**：P11 合入 main 后把本分支变基、合入，再 `promote-seed` 更新执行器快照。本地 `.baton/baton.toml` 要加 `gate_timeout_sec = 3600` 才能真正放宽，它是受保护路径，需用户同意后再改。
+
+<a id="20261206-012000-canvas-row-overlap"></a>
+### [20261206-012000-canvas-row-overlap] 运行画布同列卡片上下重叠修复
+
+- **目的**：用户反馈画布上每个框上下重叠。在 Studio 里打开 da3430 量了节点位置：同一里程碑的任务卡片纵向间距是 150px，而任务卡片实际渲染高 175px，相邻两张重叠 25px。`buildLiveRunGraph` 里专家会诊成员的纵向排布也用同一个 150。
+- **改动**（分支 `fix/studio-gate-visibility-and-canvas`，工作树 `VibeBaton-studio-fixes`）：`web/src/engine/liveRunGraph.ts` 抽出 `LIVE_ROW_GAP = 200`，任务行、里程碑评审卡的居中位置、会诊成员行都改用它。`liveRunGraph.test.ts` 加了间距测试。
+- **原因**：只改间距常量，不改卡片尺寸，也不引入自动布局库；`liveRunGraph.ts` 不在 da3430 的白名单里，和在跑的运行不冲突。
+- **验证**：先写测试，确认在 150px 时失败，再改。`src/engine` 下 vitest 218 个用例全部通过。用本分支构建的前端在 7861 端口打开 da3430：15 个节点两两检查包围盒，没有重叠；截图确认。

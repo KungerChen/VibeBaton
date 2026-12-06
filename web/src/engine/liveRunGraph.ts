@@ -19,6 +19,8 @@ export const PANEL_STAGE = '00_PANEL';
 export const PANEL_SPECIALIST_NODE_PREFIX = 'live-panel-specialist-';
 export const PANEL_SYNTHESIZER_NODE_ID = 'live-panel-synthesizer';
 
+// Vertical distance between stacked cards; a worker card renders about 175px tall.
+const LIVE_ROW_GAP = 200;
 const PANEL_EVENT_KINDS = new Set(['panel_started', 'panel_member_completed', 'panel_synthesized']);
 
 export interface LiveRunGraphView {
@@ -234,7 +236,7 @@ export function buildLiveRunGraph(
         id: nodeId,
         type: 'worker_node',
         label: truncateLabel(`${panelLabels.specialist} · ${member.perspective}`),
-        position: { x: -600, y: 120 + (index - (memberList.length - 1) / 2) * 150 },
+        position: { x: -600, y: 120 + (index - (memberList.length - 1) / 2) * LIVE_ROW_GAP },
         config: nodeConfig({ provider: member.provider, model: member.model }, undefined),
       });
       nodeStates[nodeId] = member.ok ? 'passed' : 'failed';
@@ -337,7 +339,7 @@ export function buildLiveRunGraph(
         type: 'worker_node',
         label: truncateLabel(`${taskId} · ${taskTitle}`, 40),
         role,
-        position: { x: baseX, y: taskIndex * 150 },
+        position: { x: baseX, y: taskIndex * LIVE_ROW_GAP },
         config: nodeConfig(taskAssign, telemetry?.task_timings?.[taskId]),
       });
       nodeStates[nodeId] = mapRunStatusToExecutionState(task.status);
@@ -370,7 +372,7 @@ export function buildLiveRunGraph(
 
     const reviewerAssign = byRole.get('milestone_reviewer');
     const reviewerTiming = stages.find((stage) => stage.kind === 'milestone' && stage.id === msId);
-    const centerY = msTasks.length > 0 ? ((msTasks.length - 1) * 150) / 2 : 120;
+    const centerY = msTasks.length > 0 ? ((msTasks.length - 1) * LIVE_ROW_GAP) / 2 : 120;
     nodes.push({
       id: reviewerId,
       type: 'reviewer_node',

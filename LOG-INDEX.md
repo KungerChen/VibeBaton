@@ -186,3 +186,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261206-004421-p11-m2-t06 | 2026-12-06 | Phase 11 M2-T06 晨报体检计数接线、Unslop 九遍检查与八组 Studio 浏览器走查 | [LOG.md](LOG.md#20261206-004421-p11-m2-t06) | 前端与走查通过，待用户验收，Python 全量待宿主复验
 20261206-030000-p11-final-gate-merge | 2026-12-06 | Phase 11 自举运行 da3430 终审合入 main：核对 11 条验收并重跑浏览器走查，main 合进 dev 化解 LOG 冲突后批准合入 | [LOG.md:2809](LOG.md#20261206-030000-p11-final-gate-merge) | 613b879（未推送）
 20261206-013000-gate-timeout-config | 2026-12-06 | 门禁命令超时改为可配置项 policies.gate_timeout_sec（默认 1800），引擎与 Studio 终审门禁均读取；分支 feat/gate-timeout-config | [LOG.md:2818](LOG.md#20261206-013000-gate-timeout-config) | 与本条记录同一提交
+20261206-012000-canvas-row-overlap | 2026-12-06 | 运行画布任务行间距 150px 小于卡片高度 175px 导致上下重叠，改为常量 LIVE_ROW_GAP=200 | [LOG.md:2827](LOG.md#20261206-012000-canvas-row-overlap) | 与本条记录同一提交
