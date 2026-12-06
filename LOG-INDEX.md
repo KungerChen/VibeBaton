@@ -191,3 +191,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261206-033500-gate-branches-merge | 2026-12-06 | 门禁超时可配置与 Studio 门禁可见性两个分支变基合入 main（快进到 f17aa33），合并后全量测试通过 | [LOG.md:2845](LOG.md#20261206-033500-gate-branches-merge) | 与本条记录同一提交（未推送）
 20261206-034500-studio-rebuild-restart-gates | 2026-12-06 | 重建前端并经 launch-studio.ps1 重启 7860，门禁记录、实时输出界面与画布修复生效 | [LOG.md:2854](LOG.md#20261206-034500-studio-rebuild-restart-gates) | 与本条记录同一提交（未推送）
 20261206-043000-test-speedup | 2026-12-06 | 测试提速：并行脚本加失败模块单独重跑与 unittest 式汇总，修冷却测试负载下偶发失败，规划器禁止任务验收跑全量，AGENTS.md 改用并行脚本（约 4 分钟） | [LOG.md:2862](LOG.md#20261206-043000-test-speedup) | 与本条记录同一提交（未推送）
+20261206-045000-promote-seed | 2026-12-06 | 推送 main（至 2131110），从干净临时工作树 promote-seed，快照与提交逐文件一致 | [LOG.md:2875](LOG.md#20261206-045000-promote-seed) | 与本条记录同一提交

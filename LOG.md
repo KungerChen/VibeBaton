@@ -2871,3 +2871,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - `AGENTS.md`：全量回归优先用并行脚本，自举运行的 RFC 写里程碑门禁时也用它。
 - **验证**：并行脚本连跑 3 轮全量，均为 `Ran 1742 tests`、`OK (skipped=9)`，用时 229、238、253 秒，无失败、无重跑；1742 与 `unittest` 发现的用例总数一致。新测试和改过的冷却测试单独跑通过。
 - **未做**：执行器快照的提示词和脚本要等下次 `promote-seed` 才更新；`brainstorm.py` 给任意仓库推荐的仍是串行 `discover`，没改；README 未更新（等你确认本轮有效后再改）。更进一步的提速要把最慢的集成测试改得更轻，单独再议。
+
+<a id="20261206-045000-promote-seed"></a>
+### [20261206-045000-promote-seed] 推送 main 并重新生成执行器快照
+
+- **目的**：用户要求推送并 `promote-seed`，让之后的自举运行用上门禁超时配置、门禁实时日志、规划器第 12 条和并行测试脚本。
+- **推送**：`7f7526d..2131110` 推到 origin/main。
+- **快照**：`promote-seed` 从源码所在目录复制，而主工作区里有另一会话未提交的 `src/vibebaton/cli.py` 和新文件 `windows_icon.py`。为了让快照严格等于已提交的 main，先在临时工作树 `../VibeBaton-seed`（`2131110`，分离头）里用它自己的 `src` 执行 `promote-seed --dest D:\Projects\VibeBaton\.bootstrap-runner`，完成后删除该工作树。旧快照（`gates.py` 默认超时手改为 3600 秒的那份）保留在 `.bootstrap-runner.previous-8wa2a1rx\runner`。
+- **验证**：新快照的 `src`、`prompts` 与 `2131110` 逐文件比对一致，不含 `windows_icon.py`；用快照路径导入的引擎来自 `.bootstrap-runner`，`run_gate_command` 带 `live_log` 参数；`presets` 命令正常输出。执行快照时没有运行中的守护进程。
+- **注意**：新快照的门禁超时回到代码默认的 1800 秒，要放宽需在受保护的 `.baton/baton.toml` 的 `[policies]` 里设 `gate_timeout_sec`，尚未改动。
