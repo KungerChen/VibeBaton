@@ -3164,3 +3164,10 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **拍板过程**：5 项待拍板中 4 项按默认（用量账本放 `~/.vibebaton/assistant_usage.jsonl`、快捷键 `Ctrl+/`、一期四个里程碑、写请求只用文字说明只读）。上限一项经两轮讨论改定：助手兼顾项目问题与日常聊天，以一次解决、少打断为准，不以省钱为目标；参照 Cursor（25 次上限加「继续」被长期抱怨）、Claude Code（分页读取、自动压缩）、Anthropic 上下文编辑（先清旧工具结果留占位）与 OpenAI 服务端压缩，定为只设防失控的高上限（每次提问 50 次工具调用）、全部分页并标注截断、上下文两步自动整理、不限会话条数、空闲 24 小时回收，数值均在设置「高级」中可改。
 - **复核**：按 P11 的教训逐句核对规则之间与代码语义是否一致，修了「默认档不自动探测」、账本按模型调用计数、本机路径可注入、工具档替身只查视图运行、`git status` 加 `--no-optional-locks`、压缩验收的替身做法等歧义。`rfc_checker` 评分 100、可通宵运行。
 - **文件**：`.baton/00_RFC.md` 写入 Phase 13；Phase 11 的 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P11.md`（相对链接已按新位置修正）；删除未入库的草稿；`AGENTS.md` 更新现行 RFC 与历史列表。回退标签 `pre-rfc-p13-20261206` 指向立项前的 `addafe1`。
+
+<a id="20261206-093500-p13-bootstrap-start"></a>
+### [20261206-093500-p13-bootstrap-start] 推送 Phase 13 立项并启动自举施工
+
+- **推送**：`main` 到 `332809d`（立项提交），回退标签 `pre-rfc-p13-20261206` 已推到远端；`dev` 快进到 `332809d`，里程碑分支从含新 RFC 的基线开始。
+- **发车**：用执行器快照（`.bootstrap-runner`，对应 `f804e98`）以隐藏窗口执行 `run --mode overnight --detach`，运行 `run-20261206-063223-c452f2`，守护进程 pid 27280。审批策略取项目默认 `smart_guard`（`milestone_amendment`、`final_merge`），门禁超时取本地配置 3600 秒；这是第一次用含规划器第 12 条、门禁实时日志与失败自动诊断的快照施工。
+- **验证**：运行已创建，状态 `PLANNING`，RFC 快照为 Phase 13，策略快照事件与规划器 `role_invoked`（`claude_sub/fable@high`）已落库，守护进程在跑。施工结果未验证。
