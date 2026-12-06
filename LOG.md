@@ -2751,3 +2751,13 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **重启**：强制结束旧守护进程（pid 74136）及其 codex 子进程树，丢掉了正在跑的 T06 第 2 次尝试。之后执行 `store.resume_run`：先清掉死掉的执行锁，把忙碌中的任务改回 PENDING、运行改为 PAUSED，再恢复为 RUNNING。然后用快照 `PYTHONPATH` 拉起新守护进程（pid 56516）。
 - **验证**：事件依次记录了 `executor_recovered`、`run_resumed`、`daemon_spawned`；M2-T06 已重新分配给 critical_executor（第 3 次尝试），codex 进程在跑。新超时下门禁能否跑完，要等 T06 的验收结果才知道。
 - **遗留**：全量测试已接近 30 分钟，应另立任务提速，或让门禁超时可配置；下次 `promote-seed` 会覆盖本次快照改动。
+
+<a id="20261206-010100-assistant-design-codex-revision"></a>
+### [20261206-010100-assistant-design-codex-revision] 助手预研方案书经 Codex 修订，复核后补四处
+
+- **目的**：用户让 Codex 审查优化了 [docs/DESIGN_STUDIO_ASSISTANT.md](docs/DESIGN_STUDIO_ASSISTANT.md)（上一版 `881459b`），要求复核并修掉发现的小问题。本条同时补记 Codex 那一轮修订，它当时没有写 LOG。
+- **Codex 修订的要点**：第 3 节改为实测基线（工作区切换、主工作树与施工基线、精简流程、只读 CLI、Phase 12 诊断、设置页模态对话框）；CLI 通道改为复用 `rfc_format.dispatch_read_only` 已有的五套只读启动参数，纠正了上一版「须另配只读模板」的说法；D 级从「核实前默认拒绝」改为允许切换，条件是确认卡绑定工作区与对象状态、切换后旧卡失效、同一操作最多执行一次；B 级收紧为仅项目空闲时可写；C 级只在 `plan_flow` 判为 `lean` 时显示精简发车；新增 7.1 两条验收场景（有失败回执、证据不足）。
+- **本轮复核后的四处修改**：文件头修订记录 ID 原先指向 LOG 中不存在的条目且标注太平洋时间，改为本条 ID；4.1.1 标题由「三种通道」改为「四个能力档位」，与表格一致；拒绝码 `BOUNDARY_ACTIVE_MERGE_LOCK` 改名 `BOUNDARY_RUN_IN_PROGRESS`，与 B 级的新规则范围一致；4.4 补一条工具往返的轮数与字数硬上限。
+- **验证**：Codex 新增的 9 处代码引用已对照 `main`（`2a18c39`）和诊断分支（`3aaec30`）逐一核对，符号与行号一致。**未核实**：第 3 节所述的临时仓库实测与「70 项前端、19 项后端测试通过」，工作树里没有留下脚本或产物，只确认其结论与代码逻辑不矛盾。
+- **遗留**：第 3 节记录的「A 的旧页面延后提交，实际改到 B」是 Studio 现存缺陷，与助手无关，方案只防护了助手的确认卡，普通页面请求未处理，需另行立项修复。
+- **提交**：与本条记录同一提交。

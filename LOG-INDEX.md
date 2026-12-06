@@ -181,3 +181,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261205-230000-budget-lineup-plan-removal | 2026-12-05 | 删除已落地的预算阵容开工单 docs/budget_lineup_plan.md | [LOG.md:2731](LOG.md#20261205-230000-budget-lineup-plan-removal) | 与本条记录同一提交
 20261206-002200-assistant-design-feasibility-revision | 2026-12-06 | 助手预研方案书按可行性评审修订：补通道能力差、CLI 预取模式、动作白名单与注入防护，期次 I 拆三期 | [LOG.md:2737](LOG.md#20261206-002200-assistant-design-feasibility-revision) | 与本条记录同一提交
 20261206-002700-da3430-gate-timeout-raise | 2026-12-06 | da3430 的 M2-T06 门禁在 1800s 硬超时处被掐断；执行器快照门禁超时改为 3600s，强制结束守护进程后续跑（新 pid 56516） | [LOG.md:2746](LOG.md#20261206-002700-da3430-gate-timeout-raise) | 与本条记录同一提交
+20261206-010100-assistant-design-codex-revision | 2026-12-06 | 助手预研方案书经 Codex 修订（实测基线、复用只读 CLI、确认卡绑定、7.1 验收场景），复核后补四处小修 | [LOG.md:2755](LOG.md#20261206-010100-assistant-design-codex-revision) | 与本条记录同一提交
