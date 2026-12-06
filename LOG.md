@@ -2805,3 +2805,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - Python 专项门禁运行 69 项，68 项通过、1 项跳过，覆盖体检引擎、晨报、脱敏导出与标准库约束。`python -m unittest discover -s tests` 运行 1,724 项，1,709 项通过、11 项跳过、2 项失败、2 项错误，耗时 1,417.542 秒，退出码 `1`。回执位于 `%TEMP%/vibebaton-p11-m2-t06-python.log`。
 - 四项全量异常均可独立复现。`test_timeout_applies_while_cli_has_not_read_prompt` 和 `test_cancelled_gate_stops_its_worker` 的子进程继续写入 `finished`。`test_timeout_keeps_partial_output` 和 `test_3c_escaped_grandchild_holding_pipes_does_not_hang_cli_or_gate` 清理临时目录时返回 `WinError 32`。单独对测试子进程执行 `taskkill /T /F` 得到 `Access denied`，退出码 `1`，子进程仍存活。Python 全量待具备子进程树终止权限的宿主复验。
 - `git diff --check` 与十路径白名单校验通过。晨报、运行总览与浏览器走查已自测，待用户验收。可展开混合报告核对 `2 / 1 / 1`，再从「离开期间」查看该运行的晨报警告数 `2`。执行策略拦截了中间走查目录的递归清理，临时输出留在 `%TEMP%`。回退参考为工作树基线 `7e531d8` 和本轮差异。
+
+<a id="20261206-030000-p11-final-gate-merge"></a>
+### [20261206-030000-p11-final-gate-merge] Phase 11 自举运行 da3430 终审合入 main
+
+- **目的**：da3430 两个里程碑通过、停在待终审。用户先让核对，核对后同意按 P10 的办法合入。
+- **核对**：dev 比运行起点 `863823d` 多 M1、M2 两个里程碑提交，32 个文件，业务代码为新增的 `plan_lint.py` 和 `engine.py`、`report.py`、`case_export.py` 的小改动；`.baton/baton.toml`、`.baton/guided/` 未被触碰。验收第 11 条以 M2 里程碑门禁回执为证（五条命令全过，全量 Python 1724 条），门禁所跑代码树与 dev 相同。第 1 至 9 条逐条找到对应测试（如 26e68a 修复前恰好标出 10 个任务、体检结论与 `derive_evidence` 的 `bound_not_run` 一致、续跑改计划新增报告、体检零副作用），均在门禁中跑过。第 10 条没有只采信执行者报告：用 dev 重新构建，重跑 `tests/browser/p11_walkthrough.mjs`，中英文 × 深浅主题 × 1280 键盘 / 375 触屏共 8 组全部通过，并抽看截图。
+- **合入**：运行期间 main 多了 10 个文档和 LOG 提交，运行没有记录 `start_sha`，走旧版批准路径。先把 8 个未提交文件（`.baton/baton.toml`、`docs/DESIGN_STUDIO_ASSISTANT.md`、`.baton/guided/`、`docs/RFC_STUDIO_WORKBENCH_P11_DRAFT.md`、`research_notes/`）连同 SHA-256 备份到临时目录。在临时工作树把 main 合进 dev（`af58c91`），只有 `LOG.md`、`LOG-INDEX.md` 冲突：取 main 的全文，再把 dev 独有的两条运行记录追加到末尾，并按锚点重算全部索引行号（顺带修正了 main 上 9 条早已错位的行号，核对后全部索引行都指向正确锚点）。合并后前端 1712 条、类型检查、Python 全量 1724 条（跳过 10 条）全过。随后暂存未提交文件、调 `/finalize` 批准，合入为 `613b879`，运行为 `COMPLETED`；恢复暂存后用备份覆盖，8 个文件逐字节校验一致。
+- **验证**：已验证。`613b879` 与 dev 树完全相同；工作区只剩原有的 5 处未提交项；运行状态 `COMPLETED`。回滚可用运行开始时的备份标签 `baton-backup/run-20261205-110544-da3430`（指向 `863823d`）或合入前的 main `1dcf861`。
+- **未做**：未推送。门禁超时可配置（`feat/gate-timeout-config`）和 Studio 门禁可见性、画布修复（`fix/studio-gate-visibility-and-canvas`）两个分支尚未变基合入；执行器快照仍是改过门禁超时的旧快照，未 `promote-seed`；测试计时测量尚未做。
