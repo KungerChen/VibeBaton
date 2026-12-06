@@ -3131,3 +3131,11 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **过程**：main 在分支上次合并后多了一条 LOG 提交（`2bc66a4`），先在分支工作树把 main 合进分支（`c98f811`），只有 `LOG.md`、`LOG-INDEX.md` 冲突，按惯例取 main 全文、追加分支独有条目并重算索引行号，核对后无重复锚点、全部索引行指向正确。主工作树里未跟踪的旧草稿 `docs/RFC_STUDIO_WORKBENCH_P11_DRAFT.md`（只比分支版少一行状态说明，内容已在 `docs/RFC_STUDIO_WORKBENCH_P12.md`）备份到会话临时目录后删除。分支改动与主工作区的未提交文件没有重叠，main 直接快进到 `c98f811`。
 - **验证**：`c98f811` 与已全量测过的 `2aa378f` 只差 LOG 两个文件（前端 1805 条、类型检查、构建、Python 并行全量 1827 条都在 `2aa378f` 上通过）；合入后在主工作树用并行脚本抽跑失败诊断、门禁和本期衔接相关的 7 个模块共 99 条，全部通过。主工作区的 5 处未提交文件合入前后校验值一致。
 - **未做**：未推送；7860 的 Studio 仍是旧进程，执行器快照仍是 `2131110`，失败诊断界面与引擎侧的自动诊断都要重建重启、重新 `promote-seed` 后才生效；README 待补审批策略约束的一句说明。
+
+<a id="20261206-073000-p12-push-restart-seed"></a>
+### [20261206-073000-p12-push-restart-seed] 推送 Phase 12，重启 Studio 并重新生成执行器快照
+
+- **目的**：用户要求推送并让 Phase 12 生效。
+- **推送**：main `a7a39b9..f804e98`；分支 `feat/p11-failure-diagnosis` 同步推到 `c98f811`。
+- **Studio**：主工作树重建前端（`index-Bi1kqU_G.js`），以隐藏窗口运行 `scripts/launch-studio.ps1` 替换 7860 上的进程（101268 → 106792）。`GET /api/config/diagnosis` 返回 `auto_on_failure: true`、`auto_apply: false`，`GET /api/runs/<id>/diagnosis` 对 da3430 正常返回事实包，页面加载新构建。主工作区里其他会话未提交的 `cli.py` 等改动照旧随进程生效，本条未触碰。
+- **快照**：执行时没有守护进程在跑。在 `f804e98` 的临时分离工作树里用其自身 `src` 执行 `promote-seed`，完成后删除临时工作树；新快照的 `src`、`prompts` 与 `f804e98` 逐文件一致，含 `diagnosis.py`，不含未提交的 `windows_icon.py`，`auto_apply_plan` 带 `policy` 参数。上一份快照保留在 `.bootstrap-runner.previous-yosjl86g`。
