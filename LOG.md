@@ -2668,3 +2668,13 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **立项前复核**：草稿原按 `834465a` 核对，已按 `1bebd2c` 逐条复核现状核对表与正文里的代码位置，更新 `engine.py`（`_ensure_plan` 及三条分支、精简计划、门禁命令）、`db.py`、`schemas.py`、`evidence.py`、`gates.py`、`report.py`、`case_export.py` 的行号，结论未变。补了一处事实：续跑分支只有在运行尚未登记里程碑时才调用 `register_plan`，所以 M1 的体检钩子改写为「三条路径返回计划之前」，不依赖本次是否调用了 `register_plan`。来源报告未入库，改为纯文字引用，避免公开仓库里出现失效链接。
 - **自检**：`check_rfc_readiness` 评分 100、`safe_for_overnight: true`、无缺失章节、零警告；新旧两份 RFC 的相对链接全部可解析；`tests.test_rfc_checker` 通过。回退标签 `pre-rfc-p11-20261205` 指向 `1bebd2c`。
 - **未做**：未开工、未启动自举运行、未刷新 `.bootstrap-runner`、未推送。本地草稿 `docs/RFC_PLAN_LINT_DRAFT.md` 保留未入库。四个受保护本地路径保持原状。
+
+<a id="20261205-215829-p11-m1-t05-plan-lint-engine"></a>
+### [20261205-215829-p11-m1-t05-plan-lint-engine] Phase 11 M1-T05 计划体检引擎接入
+
+- 2026-12-05 21:58 PST，按 M1-T05 在 `baton/da3430/m1-t05` 接入计划体检。规划器、精简和预供计划三条路径均在任务派发前记录 `plan_lint_reported`，续跑复用同一入口。体检使用冻结的 RFC 快照、已确认的验收绑定和最近一次流程选择。
+- 回归示例的 `verify_cmd` 引用了仓库内已有的 `tests/verify_greeting.py`，首次体检产生一条 `verify_scope`。原样续跑沿用首份报告。将该文件追加到 `allowed_paths` 后续跑，报告增加一份，计划哈希改变，对应发现消除。[引擎回归](tests/test_plan_lint_engine.py)
+- RFC 快照沿用证据的路径规则和读取上限。快照打开异常和体检内核异常均触发 `plan_lint_failed`，消息上限为 500 字符。内核故障用例仍通过里程碑并到达 `READY_FOR_FINAL_GATE`。
+- 接入前的预供计划用例复现了报告数为 0。`python -m unittest tests.test_plan_lint_engine tests.test_engine_lean_flow tests.test_plan_lint tests.test_plan_lint_verify_scope tests.test_plan_lint_criteria tests.test_plan_lint_overlap tests.test_stdlib_only` 通过 47 项（87.977 秒）。快照读取故障用例与 `tests.test_evidence` 合跑 21 项通过。门禁回执位于 `%TEMP%/vibebaton-da3430-m1-t05-gate.log`。
+- 隔离 Git 和 SQLite 回归使用模型 CLI 替身核对事件顺序。单独调用钩子时，子进程、模型派发、通知和人工等待均为 0，状态、计划文件和运行限额前后一致。
+- 已自测，待用户验收。回退参考为工作树基线 `0a8f7fa` 和本轮差异。
