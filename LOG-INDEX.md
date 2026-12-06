@@ -210,3 +210,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261206-073000-p12-push-restart-seed | 2026-12-06 | 推送 main 与 Phase 12 分支，重建重启 Studio，从干净工作树 promote-seed（快照=f804e98） | [LOG.md:3135](LOG.md#20261206-073000-p12-push-restart-seed) | 与本条记录同一提交
 20261206-074500-readme-policy-and-parallel-tests | 2026-12-06 | README 中英文补自动扩大白名单服从审批策略的说明，测试命令改为并行脚本 | [LOG.md:3143](LOG.md#20261206-074500-readme-policy-and-parallel-tests) | 与本条记录同一提交
 20261206-080000-cleanup-merged-worktrees | 2026-12-06 | 删除已合入的 VibeBaton-p11 与 VibeBaton-unslop 工作树及分支（含远端分支）、旧快照备份，dev 快进到 914426a | [LOG.md:3150](LOG.md#20261206-080000-cleanup-merged-worktrees) | 与本条记录同一提交
+20261206-090000-rfc-p13-assistant-ia | 2026-12-06 | 立项 Phase 13 Studio 助手只读问答（I-a）：上限改为防失控高上限加分页与上下文自动整理，P11 RFC 归档 | [LOG.md:3159](LOG.md#20261206-090000-rfc-p13-assistant-ia) | 与本条记录同一提交

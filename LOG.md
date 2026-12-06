@@ -3155,3 +3155,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **快照备份**：删除 `.bootstrap-runner.previous-yosjl86g`，当前快照为 `f804e98`。
 - **dev**：从 `a7a39b9` 快进到 `914426a` 并推送，与 main 一致。
 - **验证**：`git worktree list` 只剩主工作树；本地与远端 dev 都是 `914426a`；远端只剩 `main`、`dev`。
+
+<a id="20261206-090000-rfc-p13-assistant-ia"></a>
+### [20261206-090000-rfc-p13-assistant-ia] 立项 Phase 13：Studio 助手只读问答（期次 I-a）
+
+- **目的**：用户选定下一期为 Studio 全局助手的期次 I-a，审阅并拍板草稿后授权立项并发车。
+- **依据**：[docs/DESIGN_STUDIO_ASSISTANT.md](docs/DESIGN_STUDIO_ASSISTANT.md) 第 7 节；起草时用的是工作区里另一会话尚未提交的封板版（比已提交版多 4 处收口，与 I-a 范围无冲突），本条不提交那份修改。代码事实按 `addafe1` 重新核对，纠正了方案书的两处说法（`MarkdownView` 不支持嵌套列表、代码块无复制按钮；视觉契约测试没有 `375×812` 规则）。
+- **拍板过程**：5 项待拍板中 4 项按默认（用量账本放 `~/.vibebaton/assistant_usage.jsonl`、快捷键 `Ctrl+/`、一期四个里程碑、写请求只用文字说明只读）。上限一项经两轮讨论改定：助手兼顾项目问题与日常聊天，以一次解决、少打断为准，不以省钱为目标；参照 Cursor（25 次上限加「继续」被长期抱怨）、Claude Code（分页读取、自动压缩）、Anthropic 上下文编辑（先清旧工具结果留占位）与 OpenAI 服务端压缩，定为只设防失控的高上限（每次提问 50 次工具调用）、全部分页并标注截断、上下文两步自动整理、不限会话条数、空闲 24 小时回收，数值均在设置「高级」中可改。
+- **复核**：按 P11 的教训逐句核对规则之间与代码语义是否一致，修了「默认档不自动探测」、账本按模型调用计数、本机路径可注入、工具档替身只查视图运行、`git status` 加 `--no-optional-locks`、压缩验收的替身做法等歧义。`rfc_checker` 评分 100、可通宵运行。
+- **文件**：`.baton/00_RFC.md` 写入 Phase 13；Phase 11 的 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P11.md`（相对链接已按新位置修正）；删除未入库的草稿；`AGENTS.md` 更新现行 RFC 与历史列表。回退标签 `pre-rfc-p13-20261206` 指向立项前的 `addafe1`。
