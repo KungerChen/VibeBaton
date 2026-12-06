@@ -2880,3 +2880,10 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **快照**：`promote-seed` 从源码所在目录复制，而主工作区里有另一会话未提交的 `src/vibebaton/cli.py` 和新文件 `windows_icon.py`。为了让快照严格等于已提交的 main，先在临时工作树 `../VibeBaton-seed`（`2131110`，分离头）里用它自己的 `src` 执行 `promote-seed --dest D:\Projects\VibeBaton\.bootstrap-runner`，完成后删除该工作树。旧快照（`gates.py` 默认超时手改为 3600 秒的那份）保留在 `.bootstrap-runner.previous-8wa2a1rx\runner`。
 - **验证**：新快照的 `src`、`prompts` 与 `2131110` 逐文件比对一致，不含 `windows_icon.py`；用快照路径导入的引擎来自 `.bootstrap-runner`，`run_gate_command` 带 `live_log` 参数；`presets` 命令正常输出。执行快照时没有运行中的守护进程。
 - **注意**：新快照的门禁超时回到代码默认的 1800 秒，要放宽需在受保护的 `.baton/baton.toml` 的 `[policies]` 里设 `gate_timeout_sec`，尚未改动。
+
+<a id="20261206-050000-gate-timeout-3600"></a>
+### [20261206-050000-gate-timeout-3600] 本地配置把门禁超时设为 3600 秒
+
+- **目的**：新快照的门禁超时回到默认 1800 秒，用户同意在受保护的 `.baton/baton.toml` 里放宽到 3600 秒，防止某期 RFC 仍用串行全量（约 28 分钟）时再撞上限。
+- **改动**：`[policies]` 末尾加一行 `gate_timeout_sec = 3600`，其余不动；改前备份在会话临时目录。该文件是本地改动，按惯例不提交。
+- **验证**：与备份比对只多这一行；用仓库代码和执行器快照分别加载配置，`policies.gate_timeout_sec` 都是 3600；配置热加载，Studio（7860）照常响应。
