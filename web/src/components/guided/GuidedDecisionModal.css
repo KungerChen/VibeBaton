@@ -207,6 +207,46 @@
   line-height: 1.45;
 }
 
+.guided-decision__auto-approve {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--text-strong);
+  font-size: var(--fs-meta);
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.guided-decision__auto-approve input {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+.guided-decision__auto-approve input:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.guided-decision__policy {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--muted);
+}
+
+.guided-decision__effect {
+  margin: 0;
+  color: var(--foreground);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .guided-decision__form {
   display: grid;
   gap: 0.75rem;
@@ -227,6 +267,13 @@
 .guided-decision__actions {
   display: flex;
   justify-content: flex-end;
+}
+
+.guided-decision__submit {
+  min-width: 0;
+  min-height: 2rem;
+  height: auto;
+  white-space: normal;
 }
 
 @media (max-width: 32rem) {

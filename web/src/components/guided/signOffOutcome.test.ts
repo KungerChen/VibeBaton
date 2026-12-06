@@ -124,3 +124,9 @@ test('a criterion naming its check is translated whole, never half swapped into 
   const after = buildSignOffOutcome({ ...zh, translations: new Map([[text, '`python hello.py` 打印问候语并成功退出。']]) });
   expect(after.completed.map(item => item.title)).toContain('自动检查打印问候语并成功退出。');
 });
+
+test('a Markdown task summary keeps its line breaks so headings and lists still render', () => {
+  const note = '## Done  \r\n- **Added** `search`\n- Fixed the export (commit a1b2c3d)\n\n\n\nAll checks passed .';
+  const outcome = buildSignOffOutcome({ ...input, evidence: { ...evidence, task_summaries: { 'M1-T1': note } } });
+  expect(outcome.completed[0].summary).toBe('## Done\n- **Added** `search`\n- Fixed the export\n\nAll checks passed.');
+});

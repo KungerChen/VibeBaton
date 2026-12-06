@@ -7,6 +7,7 @@ import ctypes
 import json
 import logging
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -15,12 +16,14 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import replace
+from functools import partial
 from itertools import count
 from pathlib import Path
 from typing import Any, Iterator, TypedDict
 
-from . import cli_runner, diagnosis, pricing
+from . import cli_runner, diagnosis, evidence, plan_lint, pricing
 from .allocation import compute_step_up_target, parse_model_spec, resolve_task_allocation
+from .approval_policy import ApprovalPolicy, derive_preset, normalize_gates, resolve_launch_policy
 from .cli_runner import CLIResult, invoke_provider
 from .config import (
     BatonConfig,
@@ -31,14 +34,15 @@ from .config import (
     RoleConfig,
     build_model_catalog,
 )
-from .db import ActiveRunError, RunTerminalError, StateStore, run_directory
-from .evidence import record_gate_receipts, run_snapshot_path, summarize_output_text
+from .db import ActiveRunError, ApprovalPolicySnapshot, DecisionKind, RunTerminalError, StateStore, run_directory
+from .evidence import receipt_payload, record_gate_receipts, run_snapshot_path, summarize_output_text
 from .gates import GateSuiteResult, out_of_scope_failing_tests, run_gate_suite
 from .git_ops import (
     GitError,
     MergeConflictError,
     MergeResult,
     _is_link_or_reparse,
+    _matches_any_glob,
     _run_git,
     check_path_whitelist,
     commit_worktree_changes,
@@ -59,6 +63,8 @@ from .panel import PANEL_SYNTHESIZED, STAGE_PANEL, build_default_panel_settings,
 from .report import compute_run_limit_state
 from .rfc_checker import extract_verification_commands
 from .schemas import (
+    DeferredScopeItem,
+    MilestoneSpec,
     PlanDAG,
     ReviewVerdict,
     RunLimitPause,
@@ -74,6 +80,89 @@ from .workflow_recommend import plan_flow
 
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def is_leaf_task(plan: PlanDAG, milestone_id: str, task_id: str) -> bool:
+    """Return whether the task exists and has no dependents in its milestone."""
+    for milestone in plan.milestones:
+        if milestone.id == milestone_id:
+            return any(task.id == task_id for task in milestone.tasks) and not any(
+                task.id != task_id and task_id in task.depends_on for task in milestone.tasks
+            )
+    return False
+
+
+def build_policy_scope_note(policy: ApprovalPolicySnapshot) -> str:
+    """Request a review of the existing candidate under a recorded policy."""
+    return (
+        f"Apply the project approval policy v{policy.policy.version} "
+        f'(policy_event_id={policy.event_id}, source="policy").\n'
+        "Evaluate the correctness, contract, and test quality of the static deliverables within `allowed_paths`. "
+        "Return `MINOR_FIX` or `MAJOR_REWORK` for defects within those paths. Return `PLAN_AMENDMENT` "
+        "if the gap is ambiguous or requires changing the product scope of the original RFC.\n"
+        "On `PASS`, list every remaining cross-path requirement in `deferred_items` "
+        "(list of `{criterion_ref, missing_behavior, suggested_paths, verification_hint}`). "
+        "Link each item to an existing acceptance criterion and give concrete repository-relative file paths "
+        "outside `allowed_paths`. If paths cannot yet be named, record a statement in `summary` in this form:\n"
+        "Scope deferred: <criterion_ref> | <missing_behavior> | <verification_hint>"
+    )
+
+
+def _scope_deferral_items(verdict: ReviewVerdict, workdir: Path, allowed_paths: list[str]) -> list[DeferredScopeItem]:
+    """Accept only an explicit deferral or unambiguous cross-whitelist items."""
+    if verdict.blocking_issues or verdict.escalate_reason:
+        return []
+    items: list[DeferredScopeItem] = []
+    if not verdict.deferred_items:
+        for line in verdict.summary.splitlines():
+            if line.startswith("Scope deferred: "):
+                details = [part.strip() for part in line.removeprefix("Scope deferred: ").split("|")]
+                if len(details) != 3 or not all(details):
+                    return []
+                criterion_ref, missing_behavior, verification_hint = details
+                items.append(DeferredScopeItem(criterion_ref, missing_behavior, [], verification_hint))
+        return items
+
+    root = workdir.resolve()
+    for item in verdict.deferred_items:
+        paths: list[str] = []
+        for path in item.suggested_paths:
+            path = path.replace("\\", "/")
+            if path.startswith("/") or re.search(r'[:*?"<>|\x00-\x1f\x7f]', path):
+                return []
+            relative = posixpath.normpath(path)
+            if relative in (".", "..") or relative.startswith("../"):
+                return []
+            if any(part.casefold() == ".git" or part.endswith((".", " ")) for part in relative.split("/")):
+                return []
+            try:
+                resolved = (root / relative).resolve().relative_to(root)
+            except (OSError, RuntimeError, ValueError):
+                return []
+            if not resolved.parts or any(part.casefold() == ".git" for part in resolved.parts):
+                return []
+            if any(_matches_any_glob(p, allowed_paths) for p in (relative, resolved.as_posix())):
+                return []
+            paths.append(relative)
+        if not paths:
+            return []
+        items.append(replace(item, suggested_paths=list(dict.fromkeys(paths))))
+    return items
+
+
+def _scope_candidate_unchanged(
+    workdir: Path, branch: str, candidate_sha: str, milestone_branch: str, allowed_paths: list[str],
+) -> bool:
+    try:
+        return (
+            resolve_ref_sha(workdir, "HEAD") == candidate_sha
+            and resolve_ref_sha(workdir, f"refs/heads/{branch}") == candidate_sha
+            and _run_git(workdir, ["diff", "--quiet", "HEAD", "--"], check=False).returncode == 0
+            and check_path_whitelist(workdir, allowed_paths, base_ref=milestone_branch).ok
+        )
+    except GitError:
+        return False
+
 
 # Replace permission switches in the CLI template before inserting the panel's mode.
 _PANEL_CLI_MODES = {
@@ -187,6 +276,12 @@ class StopRunTimeoutError(TimeoutError):
     """The stop remains requested because the executor has not settled."""
 
 
+class _ProviderQuotaExhausted(RuntimeError):
+    def __init__(self, actor: str, result: CLIResult) -> None:
+        detail = (result.stderr or result.stdout).strip()[:300]
+        super().__init__(f"Provider quota exhausted for {actor}" + (f": {detail}" if detail else ""))
+
+
 class ReplanFailureContext(TypedDict):
     run_id: str
     failed_tasks: list[dict[str, Any]]
@@ -250,6 +345,30 @@ class OrchestrationEngine:
     def cfg(self) -> BatonConfig:
         return self.config_loader.current
 
+    def effective_approval_policy(self, run_id: str) -> ApprovalPolicy:
+        """Read the run policy, taking a project baseline on the first legacy read."""
+        policy = self.store.effective_approval_policy(run_id)
+        if policy is not None:
+            return policy
+        gates = normalize_gates(self.cfg.policies.require_human_approval_at)
+        return self.store.initialize_approval_policy(
+            run_id, ApprovalPolicy(gates, derive_preset(gates), 1, "run_baseline", "project_default"),
+        )
+
+    def latest_gate_receipt_passed(self, run_id: str, task_id: str, candidate_sha: str) -> bool:
+        """Check that the latest task gate actually passed for this candidate."""
+        for event in reversed(self.store.get_events(run_id, task_id=task_id, limit=-1)):
+            if event["kind"] != "gate_receipt":
+                continue
+            payload = json.loads(event["payload_json"])
+            if payload.get("scope") == "task" and payload.get("target_id") == task_id:
+                code = payload.get("exit_code")
+                return (
+                    bool(candidate_sha) and payload.get("candidate_sha") == candidate_sha
+                    and type(code) is int and code == 0
+                )
+        return False
+
     @staticmethod
     def run_branch(run_id: str) -> str:
         """Return the dedicated branch containing a lineage run's result."""
@@ -259,6 +378,8 @@ class OrchestrationEngine:
         self, rfc_path: Path, *, parent_run_id: str | None = None,
         mode: str = "overnight", plan_path: Path | None = None,
         model_overrides: dict[str, str] | None = None, run_id: str | None = None,
+        approval_policy: ApprovalPolicy | None = None,
+        guided_launch_selection: dict[str, Any] | None = None,
     ) -> str:
         """Create a lineage run with an immutable RFC and an exact starting ref.
 
@@ -273,7 +394,11 @@ class OrchestrationEngine:
             source = self.repo_path / source
         snapshot = run_directory(self.repo_path, rid) / "00_RFC.md"
         branch = self.run_branch(rid)
-        configured_base = self.cfg.daemon.base_branch
+        config = self.cfg
+        configured_base = config.daemon.base_branch
+        if parent_run_id is not None and approval_policy is None:
+            # The store prefers the parent's baseline within the launch transaction.
+            approval_policy = resolve_launch_policy(mode, None, config.policies.require_human_approval_at)
         made_snapshot = False
         branch_target: str | None = None
 
@@ -294,6 +419,7 @@ class OrchestrationEngine:
             return self.store.create_lineage_run(
                 self.repo_path, rid, parent_run_id=parent_run_id, mode=mode, plan_path=plan_path,
                 model_overrides=model_overrides, prepare=prepare, base_ref=configured_base,
+                approval_policy=approval_policy, guided_launch_selection=guided_launch_selection,
             )
         except BaseException:
             if branch_target is not None:
@@ -324,6 +450,8 @@ class OrchestrationEngine:
             raise ActiveRunError(f"Run {run_id} is stopping for replan")
         if run["status"] != RunStatus.READY_FOR_FINAL_GATE:
             raise ValueError(f"Run {run_id} is {run['status']}, not READY_FOR_FINAL_GATE")
+        if "final_merge" not in self.effective_approval_policy(run_id).gates:
+            raise ValueError("Run approval policy must include final_merge")
         return run
 
     async def stop_run_for_replan(self, run_id: str, *, timeout_sec: float = 30.0) -> ReplanFailureContext:
@@ -520,16 +648,17 @@ class OrchestrationEngine:
         raise RunLimitPause()
 
     async def _request_human_decision(
-        self, run_id: str, milestone_id: str, human_prompt: str, *, task_ids: Iterable[str | None] = (None,),
+        self, run_id: str, milestone_id: str | None, human_prompt: str, *,
+        kind: DecisionKind = "general", candidate_sha: str | None = None,
     ) -> None:
-        self.store.update_run_status(run_id, RunStatus.WAITING_HUMAN, human_prompt=human_prompt)
-        for task_id in task_ids:
-            await self._emit_attention(
-                run_id, "waiting_human", "warning", "Human decision required", human_prompt,
-                "Review and resolve the blocker in Studio.", milestone_id=milestone_id, task_id=task_id,
-            )
+        self.effective_approval_policy(run_id)
+        self.store.open_decision(run_id, kind, milestone_id, None, candidate_sha, prompt=human_prompt)
+        await self._emit_attention(
+            run_id, "waiting_human", "warning", "Human decision required", human_prompt,
+            "Review and resolve the blocker in Studio.", milestone_id=milestone_id,
+        )
 
-    def _latest_human_approval(
+    def _latest_approval(
         self,
         run_id: str,
         *,
@@ -537,59 +666,43 @@ class OrchestrationEngine:
         milestone_id: str | None = None,
     ) -> dict[str, str] | None:
         events = self.store.get_events(run_id, limit=-1)
-        if task_id is not None:
-            blocker_idx = -1
-            prior_reason = ""
-            for idx, ev in enumerate(events):
-                if ev.get("task_id") != task_id:
-                    continue
-                kind = ev.get("kind")
-                if kind in ("plan_amendment_requested", "git_error", "human_attention_required"):
-                    blocker_idx = idx
-                    msg = str(ev.get("message") or "").strip()
-                    if kind == "plan_amendment_requested" or (msg and not prior_reason):
-                        prior_reason = msg
-            if blocker_idx < 0:
-                return None
-            for ev in reversed(events[blocker_idx + 1 :]):
-                if ev.get("kind") != "human_decision" or ev.get("task_id") not in (task_id, None):
-                    continue
-                try:
-                    payload = json.loads(ev.get("payload_json") or "{}")
-                except (TypeError, ValueError):
-                    payload = {}
-                if isinstance(payload, dict) and payload.get("decision") == "approve":
-                    return {
-                        "decision": "approve",
-                        "note": str(payload.get("note") or "").strip(),
-                        "prior_reason": prior_reason,
-                    }
-                return None
+        blocker_idx = -1
+        decision_id = None
+        prior_reason = ""
+        for idx, event in enumerate(events):
+            if event["task_id"] != task_id or (task_id is None and event["milestone_id"] != milestone_id):
+                continue
+            kind = event["kind"]
+            if kind == "waiting_human_decision":
+                decision_id = json.loads(event["payload_json"]).get("decision_id")
+                blocker_idx = idx
+                prior_reason = event["message"].strip()
+            elif decision_id is None and kind in ("plan_amendment_requested", "git_error", "human_attention_required"):
+                blocker_idx = idx
+                if task_id is None or kind == "plan_amendment_requested" or not prior_reason:
+                    prior_reason = event["message"].strip()
+        if blocker_idx < 0:
             return None
 
-        if milestone_id is not None:
-            blocker_idx = -1
-            prior_reason = ""
-            for idx, ev in enumerate(events):
-                if ev.get("milestone_id") == milestone_id and ev.get("task_id") is None and ev.get("kind") == "human_attention_required":
-                    blocker_idx = idx
-                    prior_reason = str(ev.get("message") or "").strip()
-            if blocker_idx < 0:
-                return None
-            for ev in reversed(events[blocker_idx + 1 :]):
-                if ev.get("kind") != "human_decision" or ev.get("task_id") is not None:
-                    continue
-                try:
-                    payload = json.loads(ev.get("payload_json") or "{}")
-                except (TypeError, ValueError):
-                    payload = {}
-                if isinstance(payload, dict) and payload.get("decision") == "approve":
-                    return {
-                        "decision": "approve",
-                        "note": str(payload.get("note") or "").strip(),
-                        "prior_reason": prior_reason,
-                    }
-                return None
+        for event in reversed(events[blocker_idx + 1:]):
+            if event["kind"] not in ("human_decision", "auto_approved") or event["task_id"] not in (task_id, None):
+                continue
+            try:
+                payload = json.loads(event["payload_json"])
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            resolved_id = payload.get("decision_id")
+            legacy = resolved_id is None and event["kind"] == "human_decision" and event["milestone_id"] is None
+            if resolved_id != decision_id and not legacy:
+                continue
+            if payload.get("decision") == "approve":
+                return {
+                    "decision": "approve", "note": str(payload.get("note") or "").strip(),
+                    "prior_reason": prior_reason, "source": payload.get("source", "human"),
+                }
+            return None
         return None
 
     def _validate_worktree_root(self, raw_root: str) -> Path:
@@ -883,17 +996,37 @@ class OrchestrationEngine:
 
     async def _run_gates(
         self, run_id: str, scope: str, target_id: str, commands: list[str], workdir: Path,
-        *, task_id: str | None = None, milestone_id: str | None = None,
+        *, task_id: str | None = None, milestone_id: str | None = None, defer_pass_receipts: bool = False,
     ) -> GateSuiteResult:
-        """Run a gate suite and record one receipt per command it executed."""
-        events = self.store.get_events(run_id, limit=-1)
-        if any(event["kind"] == diagnosis.GATE_TIMEOUT_EXTENDED for event in events):
-            timeout_sec = diagnosis.effective_gate_timeout(events)
-            suite = await run_gate_suite(commands, workdir=workdir, timeout_sec=timeout_sec)
-        else:  # the gate default, called exactly as before Phase 11
-            suite = await run_gate_suite(commands, workdir=workdir)
-        record_gate_receipts(self.store, run_id, scope, target_id, suite.results,
-                             task_id=task_id, milestone_id=milestone_id)
+        """Run a gate suite and record one receipt per command it executed.
+
+        Before each command a ``gate_started`` event names the live log Studio reads while it runs.
+        The project's ``gate_timeout_sec`` applies unless a failure retry extended this run's limit.
+        """
+        timeout_sec = self.cfg.policies.gate_timeout_sec
+        extended = diagnosis.extended_gate_timeout(self.store.get_events(run_id, limit=-1))
+        if extended is not None:
+            timeout_sec = max(timeout_sec, extended)
+        suite_id = uuid.uuid4().hex[:8]
+        gates_dir = self._runtime_dir(run_id) / "gates"
+
+        def on_command_start(index: int, total: int, command: str) -> Path:
+            safe_target = re.sub(r"[^A-Za-z0-9_-]", "_", target_id)[:60]
+            log_key = f"{scope}-{safe_target}-{suite_id}-{index}"
+            self.store.log_event(
+                run_id, "gate_started", task_id=task_id, milestone_id=milestone_id,
+                message=f"Gate {index}/{total} started: `{command[:200]}`",
+                payload={"scope": scope, "target_id": target_id, "index": index, "total": total,
+                         "command": command, "timeout_sec": timeout_sec, "log_key": log_key},
+            )
+            return gates_dir / f"{log_key}.log"
+
+        suite = await run_gate_suite(
+            commands, workdir=workdir, timeout_sec=timeout_sec, on_command_start=on_command_start,
+        )
+        if not (defer_pass_receipts and suite.passed):
+            record_gate_receipts(self.store, run_id, scope, target_id, suite.results,
+                                 task_id=task_id, milestone_id=milestone_id)
         return suite
 
     async def _merge_with_conflict_resolution(
@@ -912,10 +1045,18 @@ class OrchestrationEngine:
             policies = self.cfg.policies
             worktree_root = self._worktree_root()
             if not policies.auto_resolve_merge_conflicts:
-                merge_branch_into(self.repo_path, source_branch, target_branch, commit_message, worktree_root)
+                try:
+                    result = merge_branch_with_resolver(
+                        self.repo_path, source_branch, target_branch, commit_message, worktree_root,
+                        squash_merge=merge_branch_into,
+                    )
+                except MergeConflictError as exc:
+                    if not exc.conflicted_files:
+                        raise GitError(str(exc)) from exc
+                    raise
                 if on_merged is not None:
                     on_merged()
-                return {"merged": True, "conflicts": [], "resolved_by_ai": False}
+                return result
 
             loop = asyncio.get_running_loop()
             attempts = 0
@@ -978,7 +1119,7 @@ class OrchestrationEngine:
                     run_id, "merge_conflict_failed", message=str(exc),
                     payload={"conflicted_files": exc.conflicted_files, "reason": exc.reason or str(exc)},
                 )
-                raise GitError(str(exc)) from exc
+                raise
             finally:
                 try:
                     # A cancelled waiter must hold the lock until the Git thread finishes cleanup.
@@ -1218,11 +1359,28 @@ class OrchestrationEngine:
                     return RunStatus.PAUSED
 
                 # Stage 2: Milestones
-                for milestone in plan.milestones:
+                for index, milestone in enumerate(plan.milestones):
                     m_rows = {m["id"]: m for m in self.store.get_milestones(run_id)}
                     m_row = m_rows[milestone.id]
                     if m_row["status"] == TaskStatus.PASSED.value:
                         continue
+
+                    if index and "milestone_signoff" in self.effective_approval_policy(run_id).gates:
+                        previous = plan.milestones[index - 1].id
+                        checkpoint = self.store.milestone_checkpoint(run_id, previous)
+                        if checkpoint is not None and checkpoint["kind"] == "milestone_passed":
+                            commit_sha = json.loads(checkpoint["payload_json"]).get("commit_sha")
+                            if not commit_sha:
+                                # Older pass events did not store the milestone branch SHA.
+                                commit_sha = resolve_ref_sha(self.repo_path, f"refs/heads/{m_rows[previous]['branch_name']}")
+                            prompt = f"Milestone {previous} passed. Sign off to start milestone {milestone.id}."
+                            if self.store.wait_for_milestone_signoff(run_id, previous, prompt, commit_sha=commit_sha):
+                                await self._emit_attention(
+                                    run_id, "waiting_human", "warning", "Milestone signoff required", prompt,
+                                    "Review the milestone in Studio and approve to continue.", milestone_id=previous,
+                                    extra={"decision_kind": "milestone_signoff", "commit_sha": commit_sha},
+                                )
+                            return RunStatus(self.store.get_run(run_id)["status"])
 
                     m_branch = m_row["branch_name"]
                     ensure_branch(self.repo_path, m_branch, dev_branch)
@@ -1230,6 +1388,7 @@ class OrchestrationEngine:
 
                     ok = await self._execute_milestone(
                         run_id=run_id,
+                        plan=plan,
                         milestone=milestone,
                         milestone_branch=m_branch,
                         dev_branch=dev_branch,
@@ -1255,6 +1414,8 @@ class OrchestrationEngine:
                 # Stage 3: Ready for L0 Final Gate
                 if await self._stop_if_paused(self.store.get_run(run_id)):
                     return RunStatus.PAUSED
+                if "final_merge" not in self.effective_approval_policy(run_id).gates:
+                    raise ValueError("Run approval policy must include final_merge")
                 has_gate_receipts = any(
                     event.get("kind") == "gate_receipt" for event in self.store.get_events(run_id, limit=-1)
                 )
@@ -1280,6 +1441,9 @@ class OrchestrationEngine:
                 )
                 return RunStatus.READY_FOR_FINAL_GATE
 
+        except _ProviderQuotaExhausted as exc:
+            await self._request_human_decision(run_id, None, str(exc), candidate_sha=run["start_sha"])
+            return RunStatus(self.store.get_run(run_id)["status"])
         except RunLimitPause:
             await self._stop_if_paused(self.store.get_run(run_id), self._run_children.get(run_id, ()))
             return RunStatus.PAUSED
@@ -1426,6 +1590,37 @@ class OrchestrationEngine:
                          f"{task_count} tasks (suggested 1 milestone, at most {_SMALL_PROJECT_MAX_TASKS} tasks)."),
             )
 
+    def _lint_registered_plan(self, run_id: str, plan: PlanDAG) -> None:
+        """Record advisory diagnostics when the registered plan hash changes."""
+        try:
+            run = self.store.get_run(run_id)
+            snapshot = run_snapshot_path(run_directory(self.repo_path, run_id), run["rfc_snapshot_path"])
+            rfc_text = None
+            if snapshot is not None and snapshot.is_file():
+                with snapshot.open("rb") as handle:
+                    data = handle.read(evidence.ARTIFACT_MAX_BYTES + 1)
+                if len(data) <= evidence.ARTIFACT_MAX_BYTES:
+                    rfc_text = data.decode("utf-8")
+            events = self.store.get_events(run_id, limit=-1)
+            flow = next(
+                (json.loads(event["payload_json"]).get("flow")
+                 for event in reversed(events) if event["kind"] == "plan_flow_selected"),
+                None,
+            )
+            report = plan_lint.lint_plan(
+                plan, rfc_text=rfc_text, repo_path=self.repo_path,
+                confirmed_bindings=evidence._confirmed_bindings(events), lean=flow == "lean",
+            )
+            previous_hash = next(
+                (json.loads(event["payload_json"]).get("plan_sha256")
+                 for event in reversed(events) if event["kind"] == "plan_lint_reported"),
+                None,
+            )
+            if previous_hash != report["plan_sha256"]:
+                self.store.log_event(run_id, "plan_lint_reported", actor="engine", payload=report)
+        except Exception as exc:
+            self.store.log_event(run_id, "plan_lint_failed", actor="engine", message=str(exc)[:500])
+
     async def _ensure_plan(
         self,
         run_id: str,
@@ -1440,6 +1635,7 @@ class OrchestrationEngine:
             plan = PlanDAG.from_dict(raw)
             if not self.store.get_milestones(run_id):
                 self.store.register_plan(run_id, plan)
+            self._lint_registered_plan(run_id, plan)
             return plan
 
         self.store.update_run_status(run_id, RunStatus.PLANNING)
@@ -1462,6 +1658,7 @@ class OrchestrationEngine:
                 self.store.update_run_status(run_id, status, plan_path=str(plan_out))
                 self.store.register_plan(run_id, plan)
                 self.store.log_event(run_id, "plan_generated", message=f"Plan saved to {plan_out}")
+                self._lint_registered_plan(run_id, plan)
                 return plan
         prompt = (
             "Convert the following Master RFC into a strict executable PlanDAG JSON.\n"
@@ -1484,6 +1681,8 @@ class OrchestrationEngine:
                 artifact_key=f"plan_attempt_{attempt}",
                 model_overrides=overrides,
             )
+            if res.status == "rate_limited":
+                raise _ProviderQuotaExhausted(actor, res)
             if res.status != "ok":
                 last_err = f"Planner CLI failed ({res.status}): {res.stderr or res.stdout}"
             else:
@@ -1498,6 +1697,7 @@ class OrchestrationEngine:
                     self.store.update_run_status(run_id, status, plan_path=str(plan_out))
                     self.store.register_plan(run_id, plan)
                     self.store.log_event(run_id, "plan_generated", actor=actor, message=f"Plan saved to {plan_out}")
+                    self._lint_registered_plan(run_id, plan)
                     return plan
                 except SchemaValidationError as exc:
                     last_err = str(exc)
@@ -1517,7 +1717,8 @@ class OrchestrationEngine:
         self,
         *,
         run_id: str,
-        milestone: Any,
+        plan: PlanDAG,
+        milestone: MilestoneSpec,
         milestone_branch: str,
         dev_branch: str,
         rfc_text: str,
@@ -1555,7 +1756,21 @@ class OrchestrationEngine:
                         err = str(db_tasks[tid]["last_error"] or "").strip()
                         lines.append(f"{label}：{err}" if err else label)
                     human_prompt = "\n".join(lines) if lines else f"Milestone {milestone.id} requires human decision."
-                    await self._request_human_decision(run_id, milestone.id, human_prompt, task_ids=task_ids)
+                    opened_tasks = {item["task_id"] for item in self.store.list_open_decisions(run_id)}
+                    for tid in task_ids:
+                        if tid in opened_tasks:
+                            continue
+                        # Legacy tasks have no row. Re-read in case approval raced with the task snapshot.
+                        task = self.store.get_task(run_id, tid)
+                        if task and task["status"] == TaskStatus.WAITING_HUMAN:
+                            self.effective_approval_policy(run_id)
+                            self.store.open_decision(run_id, "general", milestone.id, tid, None, prompt=task["last_error"])
+                    self.store.set_waiting_human_prompt(run_id, human_prompt)
+                    for tid in task_ids:
+                        await self._emit_attention(
+                            run_id, "waiting_human", "warning", "Human decision required", human_prompt,
+                            "Review and resolve the blocker in Studio.", milestone_id=milestone.id, task_id=tid,
+                        )
                     return False
 
                 if len(done_ids) == len(tasks_by_id):
@@ -1571,6 +1786,7 @@ class OrchestrationEngine:
                         task = asyncio.create_task(
                             self._execute_task(
                                 run_id=run_id,
+                                plan=plan,
                                 milestone_id=milestone.id,
                                 spec=spec,
                                 milestone_branch=milestone_branch,
@@ -1606,7 +1822,8 @@ class OrchestrationEngine:
                     return False
 
                 done_futures, _ = await asyncio.wait(
-                    in_flight.values(), timeout=0.1, return_when=asyncio.FIRST_COMPLETED,
+                    in_flight.values(), timeout=self.cfg.daemon.poll_interval_sec,
+                    return_when=asyncio.FIRST_COMPLETED,
                 )
                 completed_keys = [k for k, fut in in_flight.items() if fut in done_futures]
                 for k in completed_keys:
@@ -1683,6 +1900,7 @@ class OrchestrationEngine:
         self,
         *,
         run_id: str,
+        plan: PlanDAG,
         milestone_id: str,
         spec: TaskSpec,
         milestone_branch: str,
@@ -1705,7 +1923,8 @@ class OrchestrationEngine:
         )
 
         previous = self.store.get_task(run_id, spec.id) or {}
-        human_approval = self._latest_human_approval(run_id, task_id=spec.id)
+        approval = self._latest_approval(run_id, task_id=spec.id)
+        human_approval = approval if approval and approval["source"] == "human" else None
         # Retries layer scope extensions and a note over the immutable plan entry.
         overlay = diagnosis.task_overlay(self.store.get_events(run_id, limit=-1), spec.id, spec.allowed_paths)
         allowed_paths = overlay.allowed_paths
@@ -1713,6 +1932,16 @@ class OrchestrationEngine:
         current_role = previous["current_role"] if escalated else spec.assignee_role
         self_heal_count = int(previous.get("self_heal_count") or 0)
         review_reject_count = int(previous.get("review_reject_count") or 0)
+        # A mechanical escalation or a scoped rework still needs a reviewer after a restart.
+        review_after_escalation = escalated and any(
+            event["kind"] == "task_scope_review_requested"
+            or (event["kind"] == "task_escalated" and (
+                json.loads(event["payload_json"]).get("reason") == "mechanical_gate_failure"
+                or event["message"].endswith(" after gate failures")
+            ))
+            for event in self.store.get_events(run_id, task_id=spec.id, limit=-1)
+        )
+        policy_review_attempted = False
         feedback_context = ""
         planned_task = replace(spec)
         step_up_target: tuple[str, str] | None = None
@@ -1752,10 +1981,13 @@ class OrchestrationEngine:
             branch_name=branch_name,
         )
 
+        candidate_sha: str | None = None
         try:
             attempt = int(previous.get("attempts") or 0)
             while True:
                 attempt += 1
+                candidate_sha = None
+                reviewer_role = spec.reviewer_role if not escalated or review_after_escalation else None
                 task_prompt = self._build_task_prompt(
                     spec, worktree_dir, feedback_context, human_approval=human_approval, overlay=overlay,
                 )
@@ -1819,6 +2051,8 @@ class OrchestrationEngine:
                             run_id, "task_escalated", task_id=spec.id, message=f"Escalated to {current_role}"
                         )
                         continue
+                    if res.status == "rate_limited":
+                        raise _ProviderQuotaExhausted(actor, res)
                     self.store.update_task(
                         run_id, spec.id, status=TaskStatus.FAILED, duration_sec=time.monotonic() - start_time
                     )
@@ -1866,11 +2100,13 @@ class OrchestrationEngine:
                 )
 
                 # 2. Deterministic Mechanical Gate (Machine-First, LLM-Second)
-                if self.cfg.policies.machine_gate_before_ai_review and spec.verify_cmd:
+                gate_res: GateSuiteResult | None = None
+                gate_failure: str | None = None
+                if spec.verify_cmd and (self.cfg.policies.machine_gate_before_ai_review or approval is not None):
                     self.store.update_task(run_id, spec.id, status=TaskStatus.GATE_CHECKING)
                     gate_res = await self._run_gates(
                         run_id, "task", spec.id, [spec.verify_cmd], worktree_dir,
-                        task_id=spec.id, milestone_id=milestone_id,
+                        task_id=spec.id, milestone_id=milestone_id, defer_pass_receipts=True,
                     )
                     if not gate_res.passed:
                         gate_text = gate_res.summary_text()
@@ -1912,6 +2148,7 @@ class OrchestrationEngine:
                             continue
                         if not escalated and current_role != spec.escalate_role:
                             escalated = True
+                            review_after_escalation = True
                             current_role = spec.escalate_role
                             step_up_target = None
                             self_heal_count = 0
@@ -1924,42 +2161,145 @@ class OrchestrationEngine:
                                 task_id=spec.id,
                                 milestone_id=milestone_id,
                                 message=f"Circuit breaker escalated {spec.id} to {current_role} after gate failures",
+                                payload={"reason": "mechanical_gate_failure"},
                             )
                             continue
-                        self.store.update_task(
-                            run_id,
-                            spec.id,
-                            status=TaskStatus.FAILED,
-                            last_error=(scope_diagnosis + gate_text)[:1000],
-                            duration_sec=time.monotonic() - start_time,
-                        )
-                        return False
+                        gate_failure = scope_diagnosis + gate_text
+                        if not reviewer_role:
+                            self.store.update_task(
+                                run_id, spec.id, status=TaskStatus.FAILED, last_error=gate_failure[:1000],
+                                duration_sec=time.monotonic() - start_time,
+                            )
+                            return False
 
-                # Commit worktree changes before AI review / merge
-                commit_worktree_changes(worktree_dir, f"baton({spec.id}): {spec.title}",
-                                        base_ref=milestone_branch, allowed_paths=allowed_paths)
+                # Seal the candidate the mechanical gate just checked. Task gates still see
+                # the worker's worktree before its changes are committed.
+                bind_gate_receipts = gate_res is not None and gate_res.passed and bool(gate_res.results)
+                try:
+                    commit_worktree_changes(worktree_dir, f"baton({spec.id}): {spec.title}",
+                                            base_ref=milestone_branch, allowed_paths=allowed_paths)
+                    if bind_gate_receipts or (gate_res is None and reviewer_role and allowed_paths):
+                        candidate_sha = resolve_ref_sha(worktree_dir, "HEAD")
+                finally:
+                    if gate_res is not None and gate_res.passed:
+                        for result in gate_res.results:
+                            payload = receipt_payload("task", spec.id, result)
+                            if candidate_sha is not None:
+                                payload["candidate_sha"] = candidate_sha
+                            outcome = "PASS" if payload["passed"] else f"FAIL (exit={payload['exit_code']})"
+                            self.store.log_event(
+                                run_id, "gate_receipt", task_id=spec.id, milestone_id=milestone_id, payload=payload,
+                                message=f"Gate `{payload['command'][:200]}` -> {outcome}",
+                            )
 
                 # 3. Micro-Review (e.g. Codex Astra reviewing DSH output)
-                if spec.reviewer_role and not escalated:
+                scope_policy: ApprovalPolicySnapshot | None = None
+                deferred_items: list[DeferredScopeItem] = []
+                if reviewer_role:
                     self.store.update_task(run_id, spec.id, status=TaskStatus.REVIEWING)
                     diff_text = get_diff_against(worktree_dir, base_ref=milestone_branch)
-                    verdict = await self._run_review(
+                    review = partial(
+                        self._run_review,
                         run_id=run_id,
-                        reviewer_role=spec.reviewer_role,
+                        reviewer_role=reviewer_role,
                         target_id=spec.id,
                         context_title=f"Task {spec.id}: {spec.title}",
                         acceptance_criteria=spec.acceptance_criteria,
                         diff_text=diff_text,
                         workdir=worktree_dir,
-                        artifact_key=f"{spec.id}_review_{attempt}",
                         overrides=overrides,
                         task_id=spec.id,
                         milestone_id=milestone_id,
                         allowed_paths=allowed_paths,
-                        human_approval=human_approval,
                     )
+                    verdict = await review(artifact_key=f"{spec.id}_review_{attempt}", human_approval=human_approval)
                     self.store.update_task(run_id, spec.id, last_review_json=verdict.to_dict())
 
+                    if verdict.verdict == VerdictKind.PLAN_AMENDMENT:
+                        waiting_reason = verdict.escalate_reason or verdict.summary or "Task scope requires approval."
+                        policy = self.store.effective_approval_policy_snapshot(run_id)
+                        if policy is None:
+                            self.effective_approval_policy(run_id)
+                            policy = self.store.effective_approval_policy_snapshot(run_id)
+                        milestone_has_gate = any(
+                            milestone.id == milestone_id and any(command.strip() for command in milestone.gate_commands)
+                            for milestone in plan.milestones
+                        )
+                        if (
+                            not policy_review_attempted and policy is not None
+                            and "task_scope_amendment" not in policy.policy.gates
+                            and milestone_has_gate
+                            and is_leaf_task(plan, milestone_id, spec.id) and allowed_paths
+                            and candidate_sha is not None
+                            and (gate_res is None or self.latest_gate_receipt_passed(run_id, spec.id, candidate_sha))
+                            and _scope_candidate_unchanged(
+                                worktree_dir, branch_name, candidate_sha, milestone_branch, allowed_paths,
+                            )
+                        ):
+                            policy_review_attempted = True
+                            review_after_escalation = True
+                            scope_policy = policy
+                            self.store.log_event(
+                                run_id, "task_scope_review_requested", task_id=spec.id, milestone_id=milestone_id,
+                                message=f"Review within the whitelist under the project approval policy v{policy.policy.version}",
+                                payload={"source": "policy", "policy_event_id": policy.event_id, "candidate_sha": candidate_sha},
+                            )
+                            verdict = await review(
+                                artifact_key=f"{spec.id}_scope_review_{attempt}",
+                                policy_scope_note=build_policy_scope_note(policy),
+                            )
+                            self.store.update_task(run_id, spec.id, last_review_json=verdict.to_dict())
+                            if verdict.verdict == VerdictKind.PASS:
+                                deferred_items = _scope_deferral_items(verdict, worktree_dir, allowed_paths)
+                                if not deferred_items:
+                                    waiting_reason += "\nThe policy review did not establish an explicit cross-path deferral."
+                                elif not _scope_candidate_unchanged(
+                                    worktree_dir, branch_name, candidate_sha, milestone_branch, allowed_paths,
+                                ):
+                                    waiting_reason += "\nThe task candidate changed during the policy review."
+                                elif "task_scope_amendment" in self.effective_approval_policy(run_id).gates:
+                                    waiting_reason += "\nThe current project approval policy requires task scope approval."
+                                else:
+                                    waiting_reason = ""
+                            elif verdict.verdict == VerdictKind.PLAN_AMENDMENT:
+                                second_reason = verdict.escalate_reason or verdict.summary
+                                if second_reason and second_reason != waiting_reason:
+                                    waiting_reason += f"\n{second_reason}"
+                            else:
+                                waiting_reason = ""
+                        if waiting_reason:
+                            if not milestone_has_gate:
+                                waiting_reason += f"\nA mechanical gate for milestone {milestone_id} is required to defer this scope."
+                            self.store.log_event(
+                                run_id, "plan_amendment_requested", actor=verdict.reviewer, task_id=spec.id,
+                                milestone_id=milestone_id, message=waiting_reason,
+                                payload={"decision_kind": "task_scope_amendment"},
+                            )
+                            self.store.open_decision(
+                                run_id, "task_scope_amendment", milestone_id, spec.id,
+                                candidate_sha or resolve_ref_sha(worktree_dir, "HEAD"), prompt=waiting_reason,
+                                duration_sec=time.monotonic() - start_time,
+                            )
+                            return False
+
+                    # A review can surface an amendment after self-heal is exhausted.
+                    # Only a mechanically passing candidate may advance past a required gate.
+                    if gate_failure is not None:
+                        self.store.update_task(
+                            run_id, spec.id, status=TaskStatus.FAILED, last_error=gate_failure[:1000],
+                            duration_sec=time.monotonic() - start_time,
+                        )
+                        return False
+
+                    if (verdict.verdict == VerdictKind.MINOR_FIX
+                            or verdict.verdict == VerdictKind.MAJOR_REWORK and scope_policy is not None):
+                        review_reject_count += 1
+                        self.store.update_task(run_id, spec.id, review_reject_count=review_reject_count)
+                        self.store.log_event(
+                            run_id, "task_review_rejected", actor=verdict.reviewer, task_id=spec.id,
+                            milestone_id=milestone_id,
+                            message=f"{verdict.verdict.value} (#{review_reject_count}): {verdict.summary}",
+                        )
                     if verdict.verdict == VerdictKind.PASS:
                         self.store.log_event(
                             run_id,
@@ -1969,24 +2309,9 @@ class OrchestrationEngine:
                             milestone_id=milestone_id,
                             message=verdict.summary or "PASS",
                         )
-                    elif verdict.verdict == VerdictKind.PLAN_AMENDMENT:
-                        self.store.update_task(
-                            run_id,
-                            spec.id,
-                            status=TaskStatus.WAITING_HUMAN,
-                            last_error=verdict.escalate_reason or verdict.summary,
-                            duration_sec=time.monotonic() - start_time,
-                        )
-                        self.store.log_event(
-                            run_id,
-                            "plan_amendment_requested",
-                            actor=verdict.reviewer,
-                            task_id=spec.id,
-                            milestone_id=milestone_id,
-                            message=verdict.escalate_reason or verdict.summary,
-                        )
-                        return False
-                    elif verdict.verdict == VerdictKind.MAJOR_REWORK:
+                    elif verdict.verdict == VerdictKind.MAJOR_REWORK and (
+                        scope_policy is None or current_role != spec.escalate_role
+                    ):
                         if current_role != spec.escalate_role:
                             escalated = True
                             current_role = spec.escalate_role
@@ -2012,19 +2337,10 @@ class OrchestrationEngine:
                             duration_sec=time.monotonic() - start_time,
                         )
                         return False
-                    else:  # MINOR_FIX
-                        review_reject_count += 1
-                        self.store.log_event(
-                            run_id,
-                            "task_review_rejected",
-                            actor=verdict.reviewer,
-                            task_id=spec.id,
-                            milestone_id=milestone_id,
-                            message=f"MINOR_FIX (#{review_reject_count}): {verdict.summary}",
-                        )
+                    else:
                         review_json = json.dumps(verdict.to_dict(), indent=2, ensure_ascii=False)
                         review_feedback = (
-                            "Reviewer requested MINOR_FIX. Address every blocking_issue:\n"
+                            f"Reviewer requested {verdict.verdict.value}. Address every blocking_issue:\n"
                             + review_json
                         )
                         if review_reject_count <= max_rejects:
@@ -2066,33 +2382,24 @@ class OrchestrationEngine:
                     nonlocal marked_passed
                     if marked_passed:
                         return
-                    marked_passed = True
-                    self.store.update_task(
-                        run_id,
-                        spec.id,
-                        status=TaskStatus.PASSED,
-                        self_heal_count=self_heal_count,
-                        review_reject_count=review_reject_count,
-                        escalated=1 if escalated else 0,
-                        duration_sec=time.monotonic() - start_time,
-                    )
-                    passed_payload: dict[str, Any] = {
-                        "escalated": escalated,
-                        "self_heals": self_heal_count,
-                        "rejects": review_reject_count,
-                    }
-                    task_summary = summarize_output_text(res.text)
-                    if task_summary:
-                        passed_payload["summary"] = task_summary
-                    self.store.log_event(
-                        run_id,
-                        "task_passed",
-                        actor=current_role,
-                        task_id=spec.id,
-                        milestone_id=milestone_id,
+                    scope_deferral = None
+                    if scope_policy is not None and deferred_items:
+                        scope_deferral = {
+                            "deferral_id": uuid.uuid4().hex,
+                            "milestone_id": milestone_id,
+                            "source_task_id": spec.id,
+                            "commit_sha": resolve_ref_sha(self.repo_path, f"refs/heads/{milestone_branch}"),
+                            "policy_event_id": scope_policy.event_id,
+                            "items": [item.to_dict() for item in deferred_items],
+                        }
+                    self.store.complete_task(
+                        run_id, milestone_id, spec.id, actor=current_role,
                         message=f"Task {spec.id} merged into {milestone_branch}",
-                        payload=passed_payload,
+                        duration_sec=time.monotonic() - start_time, self_heals=self_heal_count,
+                        rejects=review_reject_count, escalated=escalated, summary=summarize_output_text(res.text),
+                        scope_deferral=scope_deferral,
                     )
+                    marked_passed = True
 
                 await self._merge_with_conflict_resolution(
                     run_id=run_id,
@@ -2116,143 +2423,273 @@ class OrchestrationEngine:
             ):
                 self.store.pause_run(run_id, summary="Run limit reached")
             return False
+        except (MergeConflictError, _ProviderQuotaExhausted) as exc:
+            kind: DecisionKind = "general"
+            if isinstance(exc, MergeConflictError):
+                kind = "merge_conflict"
+                candidate_sha = resolve_ref_sha(worktree_dir, "HEAD")
+                self.store.log_event(run_id, "git_error", task_id=spec.id, message=str(exc))
+            self.effective_approval_policy(run_id)
+            self.store.open_decision(
+                run_id, kind, milestone_id, spec.id, candidate_sha, prompt=str(exc),
+                duration_sec=time.monotonic() - start_time,
+            )
+            return False
         except GitError as exc:
-            conflict = isinstance(exc, MergeConflictError) or isinstance(exc.__cause__, MergeConflictError)
-            status = TaskStatus.WAITING_HUMAN if conflict else TaskStatus.FAILED
             self.store.update_task(
                 run_id,
                 spec.id,
-                status=status,
+                status=TaskStatus.FAILED,
                 last_error=str(exc),
                 duration_sec=time.monotonic() - start_time,
             )
             self.store.log_event(run_id, "git_error", task_id=spec.id, message=str(exc))
             return False
         finally:
-            remove_worktree(self.repo_path, worktree_dir, branch_name=branch_name)
+            try:
+                remove_worktree(self.repo_path, worktree_dir, branch_name=branch_name)
+            except (GitError, OSError) as exc:
+                # A leftover process can hold the directory on Windows; the task outcome stands.
+                self.store.log_event(
+                    run_id, "worktree_cleanup_warning", task_id=spec.id,
+                    message=f"Could not remove worktree {worktree_dir}: {(str(exc).strip().splitlines() or [''])[0]}",
+                )
+
+    async def _apply_milestone_fix(
+        self, *, run_id: str, milestone: MilestoneSpec, milestone_branch: str, fix_branch: str,
+        workdir: Path, fix_round: int, feedback: str, deferrals: list[dict[str, Any]], overrides: dict[str, str],
+        amendment_remediation: bool,
+    ) -> bool:
+        round_zero = fix_round == 0
+        deferral_ids = [item["deferral_id"] for item in deferrals]
+        label = "Scope Deferral Integration" if round_zero else "Remediation"
+        deferral_section = (
+            "## Open scope deferrals\n" + json.dumps(deferrals, indent=2, ensure_ascii=False) + "\n\n"
+            if deferrals else ""
+        )
+        gates_hint = "\n".join(f"- `{cmd}`" for cmd in (milestone.gate_commands or [])) or "- None"
+        prompt = (
+            f"# Milestone {label}: {milestone.id} — {milestone.title}\n\n"
+            "Fix the blocking issues and any open scope deferrals directly in this milestone worktree. "
+            "You may modify any repository path needed by the existing RFC. Add regression tests and run the gates.\n\n"
+            f"{deferral_section}"
+            f"## Blocking Feedback\n{feedback}\n\n"
+            f"## Milestone Gate Commands\n{gates_hint}\n"
+        )
+
+        # A run limit may pause before the specialist is dispatched. Claim the round only after that check.
+        if run_id in self._limited_runs:
+            state = compute_run_limit_state(self.store.get_events(run_id, limit=-1))
+            if state["reached"] is not None:
+                await self._pause_for_limit(
+                    run_id, state, role_name="critical_executor", task_id=None, milestone_id=milestone.id,
+                )
+        payload: dict[str, Any] = {"round": fix_round}
+        if round_zero:
+            payload["deferral_ids"] = deferral_ids
+        elif amendment_remediation:
+            payload["decision_kind"] = "milestone_amendment"
+        self.store.log_event(
+            run_id, "scope_deferred_fix_started" if round_zero else "milestone_fix_round",
+            milestone_id=milestone.id, message=f"Started milestone {label.lower()} round {fix_round}", payload=payload,
+        )
+        outcome = "interrupted"
+        fix_actor = "engine"
+        try:
+            fix_res, fix_actor = await self._invoke_role(
+                run_id=run_id, role_name="critical_executor", prompt=prompt, workdir=workdir,
+                artifact_key=f"milestone_{milestone.id}_fix_r{fix_round}", model_overrides=overrides,
+                milestone_id=milestone.id,
+            )
+            if fix_res.status != "ok":
+                outcome = fix_res.status
+                if outcome == "rate_limited":
+                    raise _ProviderQuotaExhausted(fix_actor, fix_res)
+                details = (fix_res.stderr or fix_res.stdout)[:500]
+                self.store.log_event(
+                    run_id, "milestone_fix_error", actor=fix_actor, milestone_id=milestone.id,
+                    message=f"Milestone {label.lower()} CLI failed ({outcome}): {details}",
+                )
+                return False
+
+            message = f"fix({milestone.id}): {label.lower()} (round {fix_round})"
+            commit_worktree_changes(workdir, message, base_ref=milestone_branch)
+
+            def mark_applied() -> None:
+                nonlocal outcome
+                outcome = "applied"
+                if not round_zero:
+                    self.store.log_event(
+                        run_id, "milestone_fix_applied", actor=fix_actor, milestone_id=milestone.id,
+                        message=f"Applied remediation round {fix_round} onto {milestone_branch}",
+                        payload={"round": fix_round},
+                    )
+
+            await self._merge_with_conflict_resolution(
+                run_id=run_id, source_branch=fix_branch, target_branch=milestone_branch, commit_message=message,
+                gate_commands=milestone.gate_commands, scope_id=f"milestone_{milestone.id}_fix_r{fix_round}",
+                on_merged=mark_applied,
+            )
+            return True
+        finally:
+            if round_zero:
+                self.store.log_event(
+                    run_id, "scope_deferred_fix_finished", actor=fix_actor, milestone_id=milestone.id,
+                    message=f"Milestone {milestone.id} scope deferral integration {outcome}",
+                    payload={"round": 0, "deferral_ids": deferral_ids, "status": outcome},
+                )
+
+    @staticmethod
+    def _milestone_review_feedback(review: dict[str, Any], rfc_text: str) -> str:
+        feedback = json.dumps(review, indent=2, ensure_ascii=False)
+        if review.get("verdict") == VerdictKind.PLAN_AMENDMENT:
+            return (
+                "Resolve blockers within the existing RFC. Preserve its requirements and approval scope.\n\n"
+                f"## Master RFC\n{rfc_text}\n\n{feedback}"
+            )
+        return feedback
+
+    async def _wait_for_milestone_amendment(
+        self, run_id: str, milestone_id: str, branch: str, prompt: str, *, verdict: ReviewVerdict | None = None,
+    ) -> None:
+        self.effective_approval_policy(run_id)
+        if self.store.wait_for_milestone_amendment(
+            run_id, milestone_id, prompt, review=verdict.to_dict() if verdict is not None else None,
+            reviewer=verdict.reviewer if verdict is not None else "engine",
+            candidate_sha=resolve_ref_sha(self.repo_path, f"refs/heads/{branch}"),
+        ):
+            await self._emit_attention(
+                run_id, "waiting_human", "warning", "Human decision required", prompt,
+                "Review and resolve the blocker in Studio.", milestone_id=milestone_id,
+                extra={"decision_kind": "milestone_amendment"},
+            )
 
     async def _run_milestone_gate_and_review(
         self,
         *,
         run_id: str,
-        milestone: Any,
+        milestone: MilestoneSpec,
         milestone_branch: str,
         dev_branch: str,
         rfc_text: str,
         overrides: dict[str, str],
     ) -> bool:
-        max_milestone_fixes = max(1, self.cfg.policies.max_review_rejects)
-        pending_fix_feedback: str | None = None
+        max_milestone_fixes = max(0, self.cfg.policies.max_review_rejects)
+        deferrals = self.store.open_scope_deferrals(run_id, milestone.id)
+        deferral_ids = [item["deferral_id"] for item in deferrals]
+        fix_round = 0
+        amendment_remediation = False
+        scope_fix_started = scope_fix_finished = False
+        for event in self.store.get_events(run_id, limit=-1):
+            kind = event["kind"]
+            if kind == "failure_retried":
+                fix_round = 0  # An explicit retry starts a fresh budget.
+                amendment_remediation = False
+            if event["milestone_id"] != milestone.id:
+                continue
+            if kind == "milestone_fix_round":
+                fix_round += 1
+                amendment_remediation |= json.loads(event["payload_json"]).get("decision_kind") == "milestone_amendment"
+            elif kind == "milestone_fix_applied" and event["payload_json"] == "{}":
+                fix_round += 1  # Earlier runs recorded only applied fixes, with an empty payload.
+            elif kind == "scope_deferred_fix_started":
+                scope_fix_started = True
+            elif kind == "scope_deferred_fix_finished":
+                scope_fix_finished = True
+        round_zero = bool(deferrals) and not scope_fix_started
+        if deferrals and scope_fix_started and not scope_fix_finished:
+            self.store.log_event(
+                run_id, "scope_deferred_fix_finished", milestone_id=milestone.id,
+                message=f"Milestone {milestone.id} scope deferral integration interrupted by executor restart",
+                payload={"round": 0, "deferral_ids": deferral_ids, "status": "interrupted"},
+            )
 
+        approval = self._latest_approval(run_id, milestone_id=milestone.id)
+        milestone_approval = approval if approval and approval["source"] == "human" else None
+        pending_fix_feedback: str | None = None
         m_rows = {m["id"]: m for m in self.store.get_milestones(run_id)}
         existing_rev_raw = m_rows.get(milestone.id, {}).get("review_json")
-        existing_rev_dict: dict[str, Any] | None = None
-        if existing_rev_raw:
+        if existing_rev_raw and fix_round < max_milestone_fixes and not milestone_approval:
             try:
                 existing_rev = json.loads(existing_rev_raw)
-                if isinstance(existing_rev, dict):
-                    existing_rev_dict = existing_rev
-                    if (
-                        existing_rev.get("verdict") in ("MINOR_FIX", "MAJOR_REWORK")
-                        and not existing_rev.get("fix_applied")
-                    ):
-                        pending_fix_feedback = json.dumps(existing_rev, indent=2, ensure_ascii=False)
             except (ValueError, TypeError):
-                pass
+                existing_rev = None
+            if (
+                isinstance(existing_rev, dict) and existing_rev.get("fix_round", 0) == fix_round
+                and not existing_rev.get("fix_applied")
+            ):
+                kind = existing_rev.get("verdict")
+                if kind in (VerdictKind.MINOR_FIX, VerdictKind.MAJOR_REWORK) or (
+                    kind == VerdictKind.PLAN_AMENDMENT
+                    and "milestone_amendment" not in self.effective_approval_policy(run_id).gates
+                ):
+                    pending_fix_feedback = self._milestone_review_feedback(existing_rev, rfc_text)
+                    amendment_remediation |= kind == VerdictKind.PLAN_AMENDMENT
 
-        for fix_round in range(max_milestone_fixes + 1):
-            fix_branch = f"baton/{run_id[-6:]}/ms-{milestone.id.lower()}-r{fix_round}"
-            review_wt = self._worktree_root() / run_id[-6:] / f"_ms_{milestone.id.lower()}_r{fix_round}"
+        # Reuse this dedicated checkout path so create_worktree can clean up after a crash.
+        fix_branch = f"baton/{run_id[-6:]}/ms-{milestone.id.lower()}"
+        review_wt = self._worktree_root() / run_id[-6:] / f"_ms_{milestone.id.lower()}"
+        while True:
+            if await self._stop_if_paused(self.store.get_run(run_id)):
+                return False
+            if deferrals and not any(command.strip() for command in milestone.gate_commands):
+                await self._wait_for_milestone_amendment(
+                    run_id, milestone.id, milestone_branch,
+                    f"Configure a mechanical gate for milestone {milestone.id} to verify its open scope deferrals.",
+                )
+                return False
             create_worktree(self.repo_path, review_wt, fix_branch, milestone_branch)
             try:
-                if pending_fix_feedback:
-                    gates_hint = "\n".join(f"- `{cmd}`" for cmd in (milestone.gate_commands or [])) or "- None"
-                    fix_prompt = (
-                        f"# Milestone Remediation: {milestone.id} — {milestone.title}\n\n"
-                        "The milestone reviewer or mechanical gate found blocking issues on this milestone branch.\n"
-                        "Fix EVERY blocking issue directly in this worktree, add regression tests for each fix, "
-                        "and ensure all mechanical gates pass cleanly.\n\n"
-                        f"## Blocking Feedback\n{pending_fix_feedback}\n\n"
-                        f"## Milestone Gate Commands\n{gates_hint}\n"
+                if round_zero or pending_fix_feedback:
+                    if not round_zero:
+                        fix_round += 1
+                    applied = await self._apply_milestone_fix(
+                        run_id=run_id, milestone=milestone, milestone_branch=milestone_branch, fix_branch=fix_branch,
+                        workdir=review_wt, fix_round=0 if round_zero else fix_round,
+                        feedback=pending_fix_feedback or "Implement and verify every open scope deferral.",
+                        deferrals=deferrals, overrides=overrides, amendment_remediation=amendment_remediation,
                     )
-                    fix_res, fix_actor = await self._invoke_role(
-                        run_id=run_id,
-                        role_name="critical_executor",
-                        prompt=fix_prompt,
-                        workdir=review_wt,
-                        artifact_key=f"milestone_{milestone.id}_fix_r{fix_round}",
-                        model_overrides=overrides,
-                        milestone_id=milestone.id,
-                    )
-                    if fix_res.status != "ok":
-                        err_msg = f"Milestone remediation CLI failed ({fix_res.status}): {(fix_res.stderr or fix_res.stdout)[:500]}"
-                        self.store.log_event(
-                            run_id,
-                            "milestone_fix_error",
-                            actor=fix_actor,
-                            milestone_id=milestone.id,
-                            message=err_msg,
-                        )
+                    if not applied and not round_zero and not amendment_remediation:
                         self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED)
                         return False
+                    round_zero = False
+                    pending_fix_feedback = None
+                    # Gate and review a fresh checkout of the integrated commit.
+                    continue
 
-                    commit_worktree_changes(
-                        review_wt,
-                        f"fix({milestone.id}): address milestone review blocking issues (round {fix_round})",
-                        base_ref=milestone_branch,
-                    )
-                    fix_recorded = False
-
-                    def _mark_fix_applied() -> None:
-                        nonlocal fix_recorded, pending_fix_feedback, existing_rev_dict
-                        if fix_recorded:
-                            return
-                        fix_recorded = True
-                        base_rev = dict(existing_rev_dict) if isinstance(existing_rev_dict, dict) else {}
-                        base_rev["fix_applied"] = True
-                        existing_rev_dict = base_rev
-                        self.store.update_milestone(run_id, milestone.id, TaskStatus.RUNNING, review_json=base_rev)
-                        self.store.log_event(
-                            run_id,
-                            "milestone_fix_applied",
-                            actor=fix_actor,
-                            milestone_id=milestone.id,
-                            message=f"Applied remediation round {fix_round} onto {milestone_branch}",
-                        )
-                        pending_fix_feedback = None
-
-                    await self._merge_with_conflict_resolution(
-                        run_id=run_id,
-                        source_branch=fix_branch,
-                        target_branch=milestone_branch,
-                        commit_message=f"fix({milestone.id}): address milestone review blocking issues (round {fix_round})",
-                        gate_commands=milestone.gate_commands,
-                        scope_id=f"milestone_{milestone.id}_fix_r{fix_round}",
-                        on_merged=_mark_fix_applied,
-                    )
-                    _mark_fix_applied()
-
-                gate_report = "No milestone gate commands configured."
-                if milestone.gate_commands:
-                    gate_res = await self._run_gates(
+                candidate_sha = resolve_ref_sha(review_wt, "HEAD") if deferrals else None
+                gate = (
+                    await self._run_gates(
                         run_id, "milestone", milestone.id, milestone.gate_commands, review_wt,
                         milestone_id=milestone.id,
                     )
-                    gate_report = gate_res.summary_text()
-                    if not gate_res.passed:
-                        self.store.log_event(
-                            run_id,
-                            "milestone_gate_failed",
-                            milestone_id=milestone.id,
-                            message=gate_report[:500],
+                    if milestone.gate_commands else GateSuiteResult(passed=True, results=[])
+                )
+                gate_report = gate.summary_text() or "No milestone gate commands were executed."
+                scope_gate_passed = bool(gate.results) and all(result.exit_code == 0 for result in gate.results)
+                if not gate.passed or (deferrals and not scope_gate_passed):
+                    self.store.log_event(
+                        run_id, "milestone_gate_failed", milestone_id=milestone.id, message=gate_report[:500],
+                    )
+                    if deferrals and not gate.results:
+                        await self._wait_for_milestone_amendment(
+                            run_id, milestone.id, milestone_branch,
+                            f"Milestone {milestone.id} needs mechanical gate results to verify its open scope deferrals.\n"
+                            f"{gate_report}",
                         )
-                        if fix_round < max_milestone_fixes:
-                            pending_fix_feedback = f"Milestone mechanical gate FAILED:\n{gate_report}"
-                            continue
-                        self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED)
                         return False
+                    if fix_round < max_milestone_fixes:
+                        pending_fix_feedback = f"Milestone mechanical gate FAILED:\n{gate_report}"
+                        continue
+                    if amendment_remediation:
+                        await self._wait_for_milestone_amendment(
+                            run_id, milestone.id, milestone_branch,
+                            f"Milestone {milestone.id} exhausted amendment remediation. Gate result:\n{gate_report}",
+                        )
+                    else:
+                        self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED)
+                    return False
 
-                milestone_approval = self._latest_human_approval(run_id, milestone_id=milestone.id)
                 diff_text = get_diff_against(self.repo_path, base_ref=dev_branch, head_ref=milestone_branch)
                 verdict = await self._run_review(
                     run_id=run_id,
@@ -2271,11 +2708,24 @@ class OrchestrationEngine:
                     overrides=overrides,
                     milestone_id=milestone.id,
                     human_approval=milestone_approval,
+                    pending_scope_deferrals=deferrals,
                 )
 
                 if await self._stop_if_paused(self.store.get_run(run_id)):
                     return False
+                if verdict.verdict == VerdictKind.PASS and candidate_sha and (
+                    resolve_ref_sha(self.repo_path, f"refs/heads/{milestone_branch}") != candidate_sha
+                    or resolve_ref_sha(review_wt, "HEAD") != candidate_sha
+                    or _run_git(review_wt, ["diff", "--quiet", "HEAD", "--"], check=False).returncode != 0
+                ):
+                    verdict = replace(
+                        verdict, verdict=VerdictKind.MINOR_FIX,
+                        summary="The milestone candidate changed during gate or review. Verify the integrated commit again.",
+                    )
                 if verdict.verdict == VerdictKind.PASS:
+                    milestone_commit_sha = candidate_sha or resolve_ref_sha(
+                        self.repo_path, f"refs/heads/{milestone_branch}",
+                    )
                     await self._merge_with_conflict_resolution(
                         run_id=run_id,
                         source_branch=milestone_branch,
@@ -2284,24 +2734,34 @@ class OrchestrationEngine:
                         gate_commands=milestone.gate_commands,
                         scope_id=f"milestone_{milestone.id}",
                     )
-                    self.store.update_milestone(run_id, milestone.id, TaskStatus.PASSED, review_json=verdict.to_dict())
-                    self.store.log_event(
-                        run_id,
-                        "milestone_passed",
-                        actor=verdict.reviewer,
-                        milestone_id=milestone.id,
-                        message=f"Milestone {milestone.id} merged into {dev_branch}",
+                    review = verdict.to_dict()
+                    if deferral_ids:
+                        review["resolved_deferral_ids"] = deferral_ids
+                    self.store.complete_milestone(
+                        run_id, milestone.id, review=review, reviewer=verdict.reviewer,
+                        message=f"Milestone {milestone.id} merged into {dev_branch}", deferral_ids=deferral_ids,
+                        milestone_commit_sha=milestone_commit_sha,
                     )
                     return True
 
-                if verdict.verdict == VerdictKind.PLAN_AMENDMENT:
-                    self.store.update_milestone(run_id, milestone.id, TaskStatus.WAITING_HUMAN, review_json=verdict.to_dict())
-                    human_prompt = f"Milestone {milestone.id} reviewer requested PLAN_AMENDMENT: {verdict.summary}"
-                    await self._request_human_decision(run_id, milestone.id, human_prompt)
+                amendment_requested = verdict.verdict == VerdictKind.PLAN_AMENDMENT
+                requires_approval = (
+                    amendment_requested and "milestone_amendment" in self.effective_approval_policy(run_id).gates
+                )
+                amendment_remediation |= amendment_requested
+                can_fix = fix_round < max_milestone_fixes
+                if requires_approval or (amendment_remediation and not can_fix):
+                    reason = "reviewer requested PLAN_AMENDMENT" if amendment_requested else "exhausted amendment remediation"
+                    await self._wait_for_milestone_amendment(
+                        run_id, milestone.id, milestone_branch,
+                        f"Milestone {milestone.id} {reason}: {verdict.summary}", verdict=verdict,
+                    )
                     return False
 
-                existing_rev_dict = verdict.to_dict()
-                self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED, review_json=existing_rev_dict)
+                review = {**verdict.to_dict(), "fix_round": fix_round}
+                self.store.update_milestone(
+                    run_id, milestone.id, TaskStatus.RUNNING if can_fix else TaskStatus.FAILED, review_json=review,
+                )
                 self.store.log_event(
                     run_id,
                     "milestone_rejected",
@@ -2309,21 +2769,29 @@ class OrchestrationEngine:
                     milestone_id=milestone.id,
                     message=verdict.summary,
                 )
-                if fix_round < max_milestone_fixes:
-                    pending_fix_feedback = json.dumps(verdict.to_dict(), indent=2, ensure_ascii=False)
+                if can_fix:
+                    pending_fix_feedback = self._milestone_review_feedback(review, rfc_text)
                     continue
                 return False
-            except GitError as exc:
-                if not (isinstance(exc, MergeConflictError) or isinstance(exc.__cause__, MergeConflictError)):
-                    raise
+            except (MergeConflictError, _ProviderQuotaExhausted) as exc:
                 if await self._stop_if_paused(self.store.get_run(run_id)):
                     return False
-                self.store.update_milestone(run_id, milestone.id, TaskStatus.WAITING_HUMAN)
-                await self._request_human_decision(run_id, milestone.id, str(exc))
+                conflict = isinstance(exc, MergeConflictError)
+                branch = exc.source_branch if conflict else milestone_branch
+                await self._request_human_decision(
+                    run_id, milestone.id, str(exc), kind="merge_conflict" if conflict else "general",
+                    candidate_sha=resolve_ref_sha(self.repo_path, f"refs/heads/{branch}"),
+                )
                 return False
             finally:
-                remove_worktree(self.repo_path, review_wt, branch_name=fix_branch)
-        return False
+                try:
+                    remove_worktree(self.repo_path, review_wt, branch_name=fix_branch)
+                except (GitError, OSError) as exc:
+                    # A leftover process can hold the directory on Windows; the milestone outcome stands.
+                    self.store.log_event(
+                        run_id, "worktree_cleanup_warning", milestone_id=milestone.id,
+                        message=f"Could not remove worktree {review_wt}: {(str(exc).strip().splitlines() or [''])[0]}",
+                    )
 
     async def _run_review(
         self,
@@ -2341,6 +2809,8 @@ class OrchestrationEngine:
         milestone_id: str | None = None,
         allowed_paths: list[str] | None = None,
         human_approval: dict[str, str] | None = None,
+        policy_scope_note: str | None = None,
+        pending_scope_deferrals: list[dict[str, Any]] | None = None,
     ) -> ReviewVerdict:
         criteria_md = "\n".join(f"- {c}" for c in acceptance_criteria) or "- Ensure correctness and cleanliness"
         scope_section = ""
@@ -2351,31 +2821,53 @@ class OrchestrationEngine:
                 "The worker is physically prohibited from modifying files outside `allowed_paths`.\n\n"
             )
         approval_section = ""
-        if human_approval:
-            owner_note = human_approval.get("note") or (
+        if policy_scope_note is not None:
+            approval_section = f"## Policy scope review\n{policy_scope_note}\n\n"
+        elif human_approval:
+            default_note = (
                 "Proceed within the current allowed scope; defer out-of-whitelist changes to downstream/integration tasks."
+                if task_id is not None else "Proceed within the approved RFC scope."
             )
+            owner_note = human_approval.get("note") or default_note
             prior_reason = human_approval.get("prior_reason") or "Scope/plan blocker raised in previous attempt."
             approval_section = (
                 "## Authoritative Human Project Owner Decision\n"
                 f"- Previous blocker: {prior_reason}\n"
                 "- Human owner decision: **APPROVED**\n"
                 f"- Owner note: {owner_note}\n"
-                "CRITICAL: The human project owner explicitly approved proceeding within the current scope. "
-                "Do NOT return `PLAN_AMENDMENT` or reject for requirements that require editing files outside "
-                "`allowed_paths` or changing the approved scope; evaluate ONLY the validity of the changes inside "
-                "the current scope and achievable acceptance criteria.\n\n"
+            )
+            if task_id is not None:
+                approval_section += (
+                    "CRITICAL: The human project owner explicitly approved proceeding within the current scope. "
+                    "Do NOT return `PLAN_AMENDMENT` or reject for requirements that require editing files outside "
+                    "`allowed_paths` or changing the approved scope; evaluate ONLY the validity of the changes inside "
+                    "the current scope and achievable acceptance criteria.\n\n"
+                )
+            else:
+                approval_section += "Apply the owner's guidance when evaluating the integrated changes and gate evidence.\n\n"
+        deferrals_key = ", `deferred_items` (as described above)" if policy_scope_note is not None else ""
+        closure_section = ""
+        if pending_scope_deferrals:
+            deferrals_key += ", `resolved_deferral_ids` (as described above)"
+            closure_section = (
+                "## Pending scope deferrals\n"
+                f"{json.dumps(pending_scope_deferrals, indent=2, ensure_ascii=False)}\n\n"
+                "Verify each deferral against the integrated implementation and milestone gate receipts. "
+                "Describe each deferral_id's implementation and verification evidence in `summary`. "
+                "Return `PASS` only if every deferral is closed and include every confirmed ID exactly once "
+                "in the `resolved_deferral_ids` array.\n\n"
             )
         prompt = (
             f"# Review Target: {context_title}\n\n"
             f"## Acceptance Criteria\n{criteria_md}\n\n"
             f"{scope_section}"
             f"{approval_section}"
+            f"{closure_section}"
             f"## Git Diff\n```diff\n{diff_text or '(no diff)'}\n```\n\n"
             "Return ONLY a JSON object with keys: `target_id`, `reviewer`, `verdict` "
             "(`PASS` | `MINOR_FIX` | `MAJOR_REWORK` | `PLAN_AMENDMENT`), `summary`, `confidence`, "
             "`blocking_issues` (list of `{file, line, category, message, suggested_fix}`), "
-            "`nitpicks` (list of strings), `escalate_reason`.\n"
+            f"`nitpicks` (list of strings), `escalate_reason`{deferrals_key}.\n"
             "IMPORTANT: Nitpicks MUST NOT cause rejection; only real defects/contract violations are blocking."
         )
         res, actor = await self._invoke_role(
@@ -2388,6 +2880,8 @@ class OrchestrationEngine:
             task_id=task_id,
             milestone_id=milestone_id,
         )
+        if res.status == "rate_limited":
+            raise _ProviderQuotaExhausted(actor, res)
         if res.status != "ok":
             return ReviewVerdict(
                 target_id=target_id,
@@ -2397,7 +2891,7 @@ class OrchestrationEngine:
             )
         try:
             parsed = extract_json_object(res.text)
-            return ReviewVerdict.from_dict(parsed, default_target=target_id, default_reviewer=actor)
+            verdict = ReviewVerdict.from_dict(parsed, default_target=target_id, default_reviewer=actor)
         except SchemaValidationError as exc:
             return ReviewVerdict(
                 target_id=target_id,
@@ -2405,6 +2899,27 @@ class OrchestrationEngine:
                 verdict=VerdictKind.MINOR_FIX,
                 summary=f"Reviewer returned malformed JSON: {exc}",
             )
+        if policy_scope_note is not None and verdict.verdict == VerdictKind.PASS:
+            raw_items = parsed.get("deferred_items")
+            if raw_items is not None and (
+                not isinstance(raw_items, list) or len(raw_items) != len(verdict.deferred_items)
+            ):
+                return replace(
+                    verdict, verdict=VerdictKind.PLAN_AMENDMENT,
+                    escalate_reason="The policy review supplied malformed deferred_items.",
+                )
+        if pending_scope_deferrals and verdict.verdict == VerdictKind.PASS:
+            expected_ids = sorted(item["deferral_id"] for item in pending_scope_deferrals)
+            confirmed_ids = parsed.get("resolved_deferral_ids")
+            if (
+                not isinstance(confirmed_ids, list) or not all(isinstance(item, str) for item in confirmed_ids)
+                or sorted(confirmed_ids) != expected_ids or verdict.blocking_issues or verdict.deferred_items
+            ):
+                return replace(
+                    verdict, verdict=VerdictKind.MINOR_FIX,
+                    summary=f"Milestone review did not confirm every scope deferral. {verdict.summary}".strip(),
+                )
+        return verdict
 
     def _build_task_prompt(
         self,

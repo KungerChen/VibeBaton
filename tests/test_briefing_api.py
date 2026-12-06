@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -20,6 +21,7 @@ from contextlib import closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -50,6 +52,7 @@ EXPECTED_COUNT_KEYS = frozenset(
         "failure_actions",
         "failure_actions_auto",
         "diagnosis_activity",
+        "plan_lint_warnings",
         "other",
     }
 )
@@ -431,6 +434,7 @@ class TestDeriveBriefing(unittest.TestCase):
                 "failure_actions": 0,
                 "failure_actions_auto": 0,
                 "diagnosis_activity": 0,
+                "plan_lint_warnings": 0,
                 "other": 12,
             },
         )
@@ -686,6 +690,7 @@ class TestBriefingHttpApi(unittest.TestCase):
     """HTTP integration tests for GET /api/briefing and POST /api/briefing/seen."""
 
     def _start_server(self) -> tuple[str, Path, Path, StateStore]:
+        self.enterContext(patch.dict(os.environ, {"VIBEBATON_DEV_ORIGINS": DEV_ORIGIN}))
         temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(temp_dir.cleanup)
         repo = Path(temp_dir.name).resolve()

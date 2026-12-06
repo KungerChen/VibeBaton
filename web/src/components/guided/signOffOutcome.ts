@@ -29,16 +29,18 @@ export function isCompletedTask(status: unknown): boolean {
   return status === 'PASSED' || status === 'COMPLETED';
 }
 
-function plainText(value: string): string {
-  return value
+/** `keepLines` keeps the line breaks a Markdown summary needs for its headings and lists. */
+function plainText(value: string, keepLines = false): string {
+  const text = value
     .replace(/^\s*\[?M\d+[-_ ]?T\d+\b\]?\s*[:：.、-]?\s*/i, '')
     .replace(/\b(?:commit|sha)\s*[:=]?\s*[0-9a-f]{7,40}\b/gi, '')
     .replace(/\b(?:[0-9a-f]{40}|(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,39})\b/gi, '')
     .replace(/\bexit_code(?:\s*[:=]\s*-?\d+)?\b|\bgate_receipt\b/gi, '')
     .replace(/\([\s,，;；]*\)|（[\s,，;；]*）/g, '')
-    .replace(/\s+([.。,，!?！？])/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim();
+    .replace(/[^\S\n]+([.。,，!?！？])/g, '$1');
+  return keepLines
+    ? text.replace(/\r\n?/g, '\n').replace(/[^\S\n]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim()
+    : text.replace(/\s+([.。,，!?！？])/g, '$1').replace(/\s+/g, ' ').trim();
 }
 
 function taskReason(status: string, copy: OutcomeCopy): string {
@@ -155,7 +157,7 @@ export function buildSignOffOutcome({ summary, evidence, runStatus, style, local
       key: 'task-' + task.id,
       title: technical && locale === 'en' && !/\p{Script=Han}/u.test(task.id)
         ? '[' + task.id + '] ' + localized : localized,
-      summary: note && localize(plainText(note)),
+      summary: note && localize(plainText(note, true)),
       reason: done ? undefined : taskReason(task.status, copy),
       files: visibleFiles(files),
       commands: [...(commandsByTask.get(task.id) ?? [])],

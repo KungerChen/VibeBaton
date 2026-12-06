@@ -158,11 +158,26 @@ def effective_allowed_paths(allowed_paths: list[str], events: Iterable[dict[str,
     return list(allowed_paths) + [p for p in added_paths(events, task_id) if p not in allowed_paths]
 
 
-def effective_gate_timeout(events: Iterable[dict[str, Any]]) -> int:
-    """The run's latest extended gate timeout, else the gate default."""
-    timeout = DEFAULT_GATE_TIMEOUT_SEC
+def extended_gate_timeout(events: Iterable[dict[str, Any]]) -> int | None:
+    """The run's latest extended gate timeout, or None when no retry extended it."""
+    timeout = None
     for event in events:
         if event.get("kind") == GATE_TIMEOUT_EXTENDED and type(value := _payload(event).get("timeout_sec")) is int:
+            timeout = value
+    return timeout
+
+
+def effective_gate_timeout(events: Iterable[dict[str, Any]]) -> int:
+    """The gate time limit the run is using now.
+
+    The latest ``gate_timeout_extended`` or ``gate_started`` event names it (``gate_started`` records the
+    project's configured limit); a run with neither uses the gate default.
+    """
+    timeout = DEFAULT_GATE_TIMEOUT_SEC
+    for event in events:
+        if event.get("kind") in (GATE_TIMEOUT_EXTENDED, "gate_started") and type(
+            value := _payload(event).get("timeout_sec")
+        ) is int:
             timeout = value
     return timeout
 

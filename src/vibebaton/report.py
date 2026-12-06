@@ -938,6 +938,123 @@ _DIAGNOSIS_ACTIVITY_KINDS = frozenset((
 ))
 
 
+class ScopeDeferral(TypedDict):
+    """A registered deferral and its optional close-out evidence."""
+
+    deferral_id: str
+    event_id: int
+    milestone_id: str | None
+    source_task_id: str | None
+    commit_sha: str | None
+    policy_event_id: int | None
+    items: list[dict[str, Any]]
+    criterion_refs: list[str]
+    resolved_event_id: int | None
+    milestone_commit_sha: str | None
+    gate_receipt_event_id: int | None
+
+
+def _scope_deferral_details(events: list[dict[str, Any]]) -> list[ScopeDeferral]:
+    """Replay registration, receipt, and close-out events in ID order."""
+    deferrals: dict[str, ScopeDeferral] = {}
+    milestone_receipts: dict[str, int] = {}
+    for event in events:
+        kind = event["kind"]
+        if kind in ("milestone_gate_failed", "milestone_rejected"):
+            milestone_receipts.pop(event["milestone_id"], None)
+        if kind not in ("scope_deferred", "scope_deferred_resolved", "gate_receipt"):
+            continue
+        payload = _parse_json_payload(event.get("payload_json"))
+        event_id = event["id"]
+        if kind == "gate_receipt":
+            target_id = payload.get("target_id")
+            exit_code = payload.get("exit_code")
+            if (payload.get("scope") == "milestone" and isinstance(target_id, str)
+                    and isinstance(payload.get("command"), str) and type(exit_code) is int):
+                if exit_code == 0:
+                    milestone_receipts[target_id] = event_id
+                else:
+                    milestone_receipts.pop(target_id, None)
+            continue
+
+        milestone_id = payload.get("milestone_id", event["milestone_id"])
+        if kind == "scope_deferred":
+            deferral_id = payload.get("deferral_id")
+            if not isinstance(deferral_id, str) or not deferral_id:
+                continue
+            raw_items = payload.get("items")
+            items = [item for item in raw_items if isinstance(item, dict)] if isinstance(raw_items, list) else []
+            commit_sha, policy_event_id = payload.get("commit_sha"), payload.get("policy_event_id")
+            source_task_id = payload.get("source_task_id", event["task_id"])
+            deferrals[deferral_id] = {
+                "deferral_id": deferral_id,
+                "event_id": event_id,
+                "milestone_id": milestone_id if isinstance(milestone_id, str) else None,
+                "source_task_id": source_task_id if isinstance(source_task_id, str) else None,
+                "commit_sha": commit_sha if isinstance(commit_sha, str) else None,
+                "policy_event_id": policy_event_id if type(policy_event_id) is int else None,
+                "items": items,
+                "criterion_refs": list(dict.fromkeys(
+                    ref for item in items if isinstance(ref := item.get("criterion_ref"), str) and ref
+                )),
+                "resolved_event_id": None,
+                "milestone_commit_sha": None,
+                "gate_receipt_event_id": None,
+            }
+            continue
+
+        resolved_ids = payload.get("deferral_ids")
+        if not isinstance(resolved_ids, list):
+            continue
+        for deferral_id in resolved_ids:
+            deferral = deferrals.get(deferral_id) if isinstance(deferral_id, str) else None
+            if deferral is None or deferral["resolved_event_id"] is not None:
+                continue
+            target_id = deferral["milestone_id"]
+            if milestone_id is not None and milestone_id != target_id:
+                continue
+            deferral["resolved_event_id"] = event_id
+            milestone_commit_sha = payload.get("milestone_commit_sha")
+            if isinstance(milestone_commit_sha, str):
+                deferral["milestone_commit_sha"] = milestone_commit_sha
+            # Milestone receipts carry a target and event ID. The close-out supplies the commit SHA.
+            receipt_id = milestone_receipts.get(target_id) if target_id is not None else None
+            if receipt_id is not None and receipt_id > deferral["event_id"]:
+                deferral["gate_receipt_event_id"] = receipt_id
+    return list(deferrals.values())
+
+
+def list_scope_deferrals(store: StateStore, run_id: str) -> list[ScopeDeferral]:
+    """List a run's deferrals in registration order. Raise KeyError for an unknown run.
+
+    Match each gate_receipt_event_id to a receipt's event_id in the run handoffs API.
+    """
+    if store.get_run(run_id) is None:
+        raise KeyError(run_id)
+    return _scope_deferral_details(store.get_events(run_id, limit=-1))
+
+
+_APPROVAL_EVENT_COUNTS = {
+    "scope_deferred": "scope_deferred",
+    "scope_deferred_resolved": "scope_deferred_resolved",
+    "auto_approved": "auto_approved",
+    "approval_policy_updated": "policy_updated",
+}
+
+
+def _plan_lint_warning_count(payload: dict[str, Any]) -> int:
+    counts = payload.get("counts")
+    if isinstance(counts, dict) and type(counts.get("warning")) is int:
+        return counts["warning"]
+    findings = payload.get("findings")
+    if isinstance(findings, list):
+        return sum(
+            isinstance(finding, dict) and finding.get("severity") == "warning"
+            for finding in findings
+        )
+    return 0
+
+
 def derive_briefing(
     store: StateStore,
     cursor: dict[str, Any] | None,
@@ -945,7 +1062,15 @@ def derive_briefing(
     limit: int = 20,
     now: float | None = None,
 ) -> dict[str, Any]:
-    """Derive an exact event digest for the recent-runs window after a reading cursor."""
+    """Summarize events after each run's reading cursor.
+
+    Each event contributes one bucket to counts. The open deferral balance includes
+    earlier history through the digest's last event. Policy handling counts deferral
+    registrations, automatic approvals, and approvals applied under the run policy.
+    Runs with approval-policy events include all four approval-policy count buckets.
+    ``plan_lint_warnings`` mirrors the latest plan-lint report through the digest's
+    last event instead of counting an event bucket.
+    """
     workspace_position = _briefing_position(cursor)
     if cursor is None or workspace_position is None:
         return {"window": limit, "cursor": None, "has_attention": False, "runs": []}
@@ -977,6 +1102,17 @@ def derive_briefing(
         events = [event for event in events_by_run.get(run_id, []) if int(event["id"]) > since["event_id"]]
         if not events:
             continue
+        last_event_id = int(events[-1]["id"])
+        run_history = events_by_run[run_id]
+        if ws_event_id != 0:
+            run_history = [event for event in store.get_events(run_id, limit=-1) if event["id"] <= last_event_id]
+        scope_deferrals = _scope_deferral_details(run_history)
+        plan_lint_warnings = 0
+        for history_event in run_history:
+            if history_event["kind"] == "plan_lint_reported":
+                plan_lint_warnings = _plan_lint_warning_count(
+                    _parse_json_payload(history_event.get("payload_json")),
+                )
 
         counts = {
             "run_completed": 0,
@@ -995,8 +1131,12 @@ def derive_briefing(
             "failure_actions": 0,
             "failure_actions_auto": 0,
             "diagnosis_activity": 0,
+            "plan_lint_warnings": plan_lint_warnings,
             "other": 0,
         }
+        approval_counts = dict.fromkeys(_APPROVAL_EVENT_COUNTS.values(), 0)
+        human_approvals = 0
+        policy_applied_approvals = 0
         all_notables: list[dict[str, Any]] = []
         for event in events:
             kind = str(event["kind"])
@@ -1007,6 +1147,8 @@ def derive_briefing(
             if kind in ("run_completed", "final_gate_approved"):
                 counts["run_completed"] += 1
                 notable_type = "run_completed"
+                if kind == "final_gate_approved" and event.get("actor") == "human":
+                    human_approvals += 1
             elif kind == "run_failed" or (
                 kind == "human_attention_required" and payload.get("category") == "failed"
             ):
@@ -1050,6 +1192,16 @@ def derive_briefing(
                 "lineage_rolled_back",
             ):
                 counts["decisions_resolved"] += 1
+                if kind in ("human_decision", "human_resolved") and payload.get("decision") == "approve":
+                    if payload.get("source") in ("policy", "policy_apply"):
+                        policy_applied_approvals += 1
+                    elif event.get("actor") == "human":
+                        human_approvals += 1
+            elif kind in _APPROVAL_EVENT_COUNTS:
+                approval_counts[_APPROVAL_EVENT_COUNTS[kind]] += 1
+            elif kind in ("plan_lint_reported", "plan_lint_failed"):
+                # Plan-lint events feed plan_lint_warnings; they are not `other`.
+                pass
             elif kind == "failure_diagnosis_completed":
                 counts["diagnoses"] += 1
             elif kind == "failure_retried":
@@ -1090,6 +1242,8 @@ def derive_briefing(
                     }
                 all_notables.append(notable)
 
+        if any(event["kind"] in _APPROVAL_EVENT_COUNTS for event in run_history):
+            counts.update(approval_counts)
         waiting = inbox_by_run.get(run_id, [])
         status_str = str(run["status"])
         has_failure = status_str.upper() == "FAILED" or (
@@ -1113,10 +1267,15 @@ def derive_briefing(
                 "since": since,
                 "event_count": len(events),
                 "first_event_id": int(events[0]["id"]),
-                "last_event_id": int(events[-1]["id"]),
+                "last_event_id": last_event_id,
                 "first_event_at": float(events[0]["created_at"]),
                 "last_event_at": float(events[-1]["created_at"]),
                 "counts": counts,
+                "open_scope_deferrals": sum(item["resolved_event_id"] is None for item in scope_deferrals),
+                "human_approvals": human_approvals,
+                "policy_auto_handled": (
+                    approval_counts["auto_approved"] + approval_counts["scope_deferred"] + policy_applied_approvals
+                ),
                 "notable_total": len(all_notables),
                 "notable": all_notables[:20],
                 "waiting": waiting,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import tempfile
 import threading
 import unittest
@@ -527,6 +528,7 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
                 stdout = json.dumps({"milestones": [{
                     "id": "M1",
                     "title": "OOXML Cases",
+                    "gate_commands": [f'"{sys.executable}" -m json.tool tests/cases/ooxml_sample.json'],
                     "tasks": [{"id": "M1-T05", "title": "OOXML 编解码用例批量编写", "allowed_paths": ["tests/cases/ooxml_*.json"]}],
                 }]})
             elif role == "bulk_worker":
@@ -559,11 +561,15 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
         run = engine.store.get_run(run_id)
         self.assertNotIn("Task(s) [", run["human_prompt"])
         self.assertIn("M1-T05（OOXML 编解码用例批量编写）", run["human_prompt"])
+        self.assertEqual(len(reviewer_prompts), 2)
         self.assertIn("tests/cases/ooxml_*.json", reviewer_prompts[0])
+        self.assertIn("project approval policy", reviewer_prompts[1])
+        self.assertNotIn("human project owner", reviewer_prompts[1].casefold())
 
         engine.store.record_human_decision(run_id, "approve", "按当前文件范围放行，适配器改动留给集成任务。", task_id="M1-T05")
         self.assertEqual(await engine.execute_run(run_id), RunStatus.READY_FOR_FINAL_GATE)
         self.assertIn("Authoritative Human Project Owner Decision", worker_prompts[1])
         self.assertIn("按当前文件范围放行，适配器改动留给集成任务。", worker_prompts[1])
-        self.assertIn("Authoritative Human Project Owner Decision", reviewer_prompts[1])
-        self.assertIn("按当前文件范围放行，适配器改动留给集成任务。", reviewer_prompts[1])
+        self.assertEqual(len(reviewer_prompts), 3)
+        self.assertIn("Authoritative Human Project Owner Decision", reviewer_prompts[2])
+        self.assertIn("按当前文件范围放行，适配器改动留给集成任务。", reviewer_prompts[2])

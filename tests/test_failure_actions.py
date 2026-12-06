@@ -451,7 +451,8 @@ class GateTimeoutRetryTests(PinnedKeysCase):
                                                "gate_timeout_sec": 3600, "note": ""})
         timeouts: list[int] = []
 
-        async def gate(commands: list[str], workdir: Path, timeout_sec: int = 1800) -> GateSuiteResult:
+        async def gate(commands: list[str], workdir: Path, timeout_sec: int = 1800,
+                       on_command_start: object = None) -> GateSuiteResult:
             timeouts.append(timeout_sec)
             exit_code = 124 if len(timeouts) == 1 else 0
             result = GateCommandResult(commands[0], exit_code == 0, exit_code, "", "", 1.0)

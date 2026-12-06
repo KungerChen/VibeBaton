@@ -258,7 +258,7 @@ class TaskGateScopeDiagnosisTests(unittest.IsolatedAsyncioTestCase):
         run_id = self.store.create_run(self.repo, self.rfc_path, plan_path=plan_path)
         return run_id, await self.engine.execute_run(run_id)
 
-    def _failing_gate(self, commands: list[str], *, workdir: Path) -> GateSuiteResult:
+    def _failing_gate(self, commands: list[str], *, workdir: Path, timeout_sec: int = 1800, on_command_start: object = None) -> GateSuiteResult:
         for rel in ("tests/test_web_server.py", "tests/test_approval_policy_web.py"):
             (workdir / rel).parent.mkdir(parents=True, exist_ok=True)
             (workdir / rel).write_text("", encoding="utf-8")

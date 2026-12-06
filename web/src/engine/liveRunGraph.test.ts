@@ -518,3 +518,22 @@ describe('deriveLiveRoleStates', () => {
     expect(Object.values(idleStates).every((s) => s === 'idle')).toBe(true);
   });
 });
+
+describe('live canvas row spacing', () => {
+  // A worker card renders about 175px tall and a reviewer card about 280px, so rows 150px apart overlapped.
+  test('stacked task cards in one milestone leave a gap taller than a card', () => {
+    const snapshot: LiveRunSnapshot = {
+      run: { id: 'run-rows', status: 'RUNNING', mode: 'overnight' },
+      milestones: [{ id: 'M1', title: 'Rows', status: 'RUNNING' }],
+      tasks: [1, 2, 3].map((n) => ({ id: `M1-T${n}`, milestone_id: 'M1', title: `Task ${n}`, status: 'PENDING' })),
+      events: [],
+      quotas: [],
+      telemetry: null,
+    };
+    const { nodes } = buildLiveRunGraph(snapshot, 'en', 0).graph;
+    const y = (id: string) => nodes.find((n) => n.id === id)?.position?.y ?? Number.NaN;
+    expect(y('live-task-M1-T2') - y('live-task-M1-T1')).toBeGreaterThanOrEqual(200);
+    expect(y('live-task-M1-T3') - y('live-task-M1-T2')).toBeGreaterThanOrEqual(200);
+    expect(y('live-ms-M1')).toBe(y('live-task-M1-T2'));
+  });
+});

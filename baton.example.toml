@@ -15,7 +15,8 @@ poll_interval_sec = 1.0
 machine_gate_before_ai_review = true
 max_self_heal_attempts = 2
 max_review_rejects = 2
-require_human_approval_at = ["rfc_signoff", "plan_amendment", "final_merge"]
+require_human_approval_at = ["milestone_amendment", "final_merge"]
+# gate_timeout_sec = 1800  # per gate command; raise it when the full test suite gets slow
 # budget_profile = "balanced"  # eco | balanced | max_quality ("max_quality" escalates to flagship targets)
 
 # Optional project-default hard limits (0 or omitted means no limit).

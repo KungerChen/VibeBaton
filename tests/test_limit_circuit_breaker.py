@@ -57,6 +57,7 @@ EXPECTED_BRIEFING_COUNT_KEYS = frozenset(
         "failure_actions",
         "failure_actions_auto",
         "diagnosis_activity",
+        "plan_lint_warnings",
         "other",
     }
 )
@@ -703,7 +704,7 @@ class TestEngineLimitCircuitBreaker(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self._events(run_id, "limit_reached")), 1)
 
     async def test_max_model_minutes_pauses_on_completed_duration_excluding_cooldown(self) -> None:
-        # 0.01 minutes = 0.6s model time. Cooldown wait of 3.0s exceeds 0.6s wall clock
+        # 0.01 minutes = 0.6s model time. Cooldown wait of 1.0s exceeds 0.6s wall clock
         # and must NOT trigger the breaker; only completed invocation duration_sec counts.
         self._write_limits(max_model_minutes=0.01)
         plan_file = self.fixture.root / "time_plan.json"
@@ -713,10 +714,21 @@ class TestEngineLimitCircuitBreaker(unittest.IsolatedAsyncioTestCase):
             # Call 1 reports 0.2s (< 0.6s); Call 2 reports 0.5s (total 0.7s >= 0.6s -> blocks Call 3).
             return {"duration_sec": 0.2 if call_index == 1 else 0.5}
 
+        # Start the cooldown at the engine's check right before call 2, so call 2 always waits for it.
+        # A deadline set before the run can expire during Git setup on a busy machine, and then no wait is recorded.
+        real_cooldown = self.store.get_provider_cooldown
+        triggered = False
+
+        def cooldown_before_call_two(provider: str) -> float:
+            nonlocal triggered
+            if len(self.invocations) == 1 and not triggered:
+                triggered = True
+                self.store.trigger_provider_cooldown(provider, [1], "rate limited", explicit_wait_sec=1.0)
+            return real_cooldown(provider)
+
+        self.enterContext(patch.object(self.store, "get_provider_cooldown", side_effect=cooldown_before_call_two))
         self.invoke_hook = timed_invoke
         run_id = self.engine.create_run(self.rfc, plan_path=plan_file)
-        # Set the absolute cooldown deadline after lineage creation, whose Git setup can exceed a short wait.
-        self.store.trigger_provider_cooldown("fake", [1], "rate limited", explicit_wait_sec=3.0)
         status = await self.engine.execute_run(run_id)
 
         self.assertEqual(status, RunStatus.PAUSED)

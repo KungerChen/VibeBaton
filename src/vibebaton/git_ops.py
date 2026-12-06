@@ -858,7 +858,8 @@ def merge_branch_into(
 
     The optional failure handler can repair a failed squash in the same worktree.
     The handler stages the repaired resolution before returning; target_branch only
-    advances via compare-and-swap after validation and commit succeed.
+    advances via compare-and-swap after validation and commit succeed. Without a
+    handler, a conflicted merge raises MergeConflictError after aborting the squash.
     """
     worktree_root = worktree_root.resolve()
     merge_wt = worktree_root / f"_merge_{target_branch.replace('/', '_')}"
@@ -874,10 +875,20 @@ def merge_branch_into(
     base_head = resolve_ref_sha(repo, f"refs/heads/{target_branch}")
     _run_git(repo, ["worktree", "add", "--detach", "--", str(merge_wt), base_head])
     try:
-        merge_res = _run_git(merge_wt, ["merge", "--squash", "--", f"refs/heads/{source_branch}"], check=False)
+        merge_args = ["merge", "--squash"]
+        if on_merge_failure is None:
+            # Keep conflicted paths visible when rerere would stage its recorded resolution.
+            merge_args.append("--no-rerere-autoupdate")
+        merge_args += ["--", f"refs/heads/{source_branch}"]
+        merge_res = _run_git(merge_wt, merge_args, check=False)
         if merge_res.returncode != 0:
             if on_merge_failure is None:
+                conflicted = sorted(set(_git_paths(
+                    merge_wt, ["diff", "--name-only", "--diff-filter=U", "-z"],
+                )))
                 _run_git(merge_wt, ["merge", "--abort"], check=False)
+                if conflicted:
+                    raise MergeConflictError(source_branch, target_branch, conflicted)
                 raise GitError(
                     f"Merge conflict merging '{source_branch}' into '{target_branch}': "
                     f"{merge_res.stderr.strip() or merge_res.stdout.strip()}"

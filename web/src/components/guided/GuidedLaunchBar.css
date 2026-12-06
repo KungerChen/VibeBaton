@@ -269,6 +269,46 @@
   line-height: 1.45;
 }
 
+.guided-launch-bar__policy {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--muted);
+}
+
+.guided-launch-bar__policy-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.5rem;
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-body);
+  line-height: 1.45;
+}
+
+.guided-launch-bar__policy-summary strong {
+  color: var(--text-strong);
+  font-weight: var(--fw-strong);
+}
+
+.guided-launch-bar__policy-details {
+  margin-top: 0.25rem;
+  padding-top: 0.25rem;
+  border-top: 1px solid var(--border);
+}
+
+.guided-launch-bar__policy-details > summary {
+  min-block-size: 2.75rem;
+  padding-block: 0.5rem;
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+
 /* Marks a choice as "this run only" or "project default". */
 .guided-launch-bar__scope {
   margin-left: 0.25rem;
@@ -318,6 +358,23 @@
 .guided-launch-bar__confirm-team {
   padding: 0;
   list-style: none;
+}
+
+.guided-launch-bar__confirm-gates {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  list-style: disc;
+}
+
+.guided-launch-bar__hard-floor {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: var(--fs-body);
+  line-height: 1.45;
 }
 
 @container (max-width: 24rem) {
@@ -425,6 +482,7 @@
 .guided-launch-bar__confirm-start:focus-visible,
 .guided-launch-bar__link:focus-visible,
 .guided-launch-bar__drawer summary:focus-visible,
+.guided-launch-bar__policy-details > summary:focus-visible,
 .guided-launch-bar__panel-switch input:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;

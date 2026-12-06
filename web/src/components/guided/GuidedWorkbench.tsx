@@ -2,10 +2,10 @@ import './GuidedWorkbench.css';
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useNodesState } from '@xyflow/react';
 import {
-  ApiError, CrossReviewPlanChangedError, type ApiMode, type BatonApiClient, type CrossReviewSnapshot,
+  ApiError, CrossReviewPlanChangedError, type ApiMode, type ApprovalPolicySummary, type BatonApiClient, type CrossReviewSnapshot,
   type FinalizeAction, type GateReceipt, type GuidedSession, type GuidedSessionPatch,
-  type RecommendedLineup, type RunHandoff, type RunLineageFields, type RunPanelTraceResponse,
-  type StopAndReplanResult, type WorkflowLineup,
+  type OpenDecision, type RecommendedLineup, type RunHandoff, type RunLineageFields, type RunPanelTraceResponse,
+  type RunSnapshot, type StopAndReplanResult, type UpdateRunApprovalPolicyResult, type WorkflowLineup,
 } from '../../api/client';
 import { graphToFlow } from '../../engine/flowAdapter';
 import {
@@ -17,6 +17,7 @@ import { isRunLimitKey, limitPauseNotice, resumeAllowanceLabel } from '../../i18
 import type { RunAction, RunSyncStatus } from '../../state/runStore';
 import type { LiveRunSnapshot, RunLimits, RunListItem } from '../../types/graph';
 import { formatRoute, type Route } from '../../lib/hashRoute';
+import { gatesForPreset, isPolicyGateKind, normalizeGates } from '../../policy/approvalPolicy';
 import type { LabLineupHandoff } from '../lab/labLineup';
 import {
   carryRfcDraft, CrossReviewLaunchContext, crossReviewLaunchReducer, initialCrossReviewLaunch,
@@ -30,7 +31,7 @@ import { TermHost } from '../term/TermHost';
 import { BottomDock } from './BottomDock';
 import {
   ContextDrawer, DrawerPanel, FailedRunDecisionPanel, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
-  type DrawerOwner,
+  TaskDecisionPolicyEditor, type DrawerOwner,
 } from './ContextDrawer';
 import { clearBrainstorm, GuidedBrainstormStep, type GuidedBrainstormApi, type LaunchPayload, type LineupDraft } from './GuidedBrainstormStep';
 import { GuidedDecisionDrawer } from './GuidedDecisionDrawer';
@@ -39,16 +40,19 @@ import {
   hasExplicitOptions,
   optionsFromEvent,
   PLAN_AMENDMENT_OPTIONS,
+  toResolveRunRequest,
   type GuidedDecisionContext,
   type GuidedDecisionIssue,
   type GuidedDecisionOption,
 } from './GuidedDecisionModal';
 import { GuidedFailedBanner } from './GuidedFailedBanner';
+import { LaunchApprovalContext, type LaunchApprovalFields } from './GuidedLaunchBar';
 import { GuidedSetupStep, workspaceReadiness, type SetupReadinessReport } from './GuidedSetupStep';
 import { GuidedSignOffPanel, loadSignOffLineage, type SignOffDeliverable, type SignOffSummary } from './GuidedSignOffPanel';
 import { isCompletedTask } from './signOffOutcome';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import { HandoffCard } from './HandoffCard';
+import { GateActivity } from './GateActivity';
 import { NodeDetailDrawer, taskCostReported } from './NodeDetailDrawer';
 import { ReadinessCapsule, readinessReasonTexts } from './ReadinessCapsule';
 import { isPanelNodeId, readPanelTraceResponse } from './panelTrace';
@@ -70,6 +74,7 @@ const STAGE_TERMS = {
 const SIGNOFF_RUN_STATUSES = new Set(['READY_FOR_FINAL_GATE', 'COMPLETED']);
 /** Matches the task node ids produced by `buildLiveRunGraph`. */
 const LIVE_TASK_NODE_PREFIX = 'live-task-';
+const LIVE_MILESTONE_NODE_PREFIX = 'live-ms-';
 
 /** The step after `step`; sign-off is the last step and stays put. */
 export function nextStep(step: GuidedStep): GuidedStep {
@@ -108,6 +113,19 @@ function pendingCrossReview(session: GuidedSession | null) {
   return { id: pending.launch_request_id, snapshot: pending.cross_review_snapshot as CrossReviewSnapshot | undefined };
 }
 
+function pendingApproval(session: GuidedSession | null) {
+  const pending = asRecord(session?.workflow.guided_pending_launch);
+  if (typeof pending?.launch_request_id !== 'string') return null;
+  const raw = pending.approval_policy;
+  const id = pending.launch_request_id;
+  try {
+    const fields: LaunchApprovalFields = raw === undefined ? {} : {
+      approval_policy: typeof raw === 'string' ? gatesForPreset(raw) : normalizeGates(raw),
+    };
+    return { id, fields };
+  } catch { return { id, fields: {}, invalid: true }; }
+}
+
 function eventPayload(event: Record<string, unknown>): Record<string, unknown> | null {
   return asRecord(event.payload) ?? asRecord(event.payload_json);
 }
@@ -119,6 +137,7 @@ export interface WaitingDecision {
   question: string;
   options: GuidedDecisionOption[];
   context?: GuidedDecisionContext;
+  record?: OpenDecision;
 }
 
 function buildTaskDecisionContext(snapshot: LiveRunSnapshot, taskId: string): GuidedDecisionContext | undefined {
@@ -194,34 +213,49 @@ function latestWaitingEvent(snapshot: LiveRunSnapshot): Record<string, unknown> 
     .find((row) => row.kind === 'human_attention_required' && eventPayload(row)?.category === 'waiting_human');
 }
 
+function preferredDecision(snapshot: RunSnapshot, exemptIds?: readonly string[]): OpenDecision | undefined {
+  const decisions = snapshot.open_decisions;
+  return decisions?.find(({ decision_id }) => exemptIds?.includes(decision_id))
+    ?? decisions?.find(({ task_id }) => task_id !== null) ?? decisions?.[0];
+}
+
+function typedWaitingEvent(snapshot: RunSnapshot, decision: OpenDecision): Record<string, unknown> | undefined {
+  return [...snapshot.events].reverse().find((event) => event.kind === 'waiting_human_decision'
+    && eventPayload(event)?.decision_id === decision.decision_id);
+}
+
 /**
  * The open human decision of a WAITING_HUMAN run: the latest `waiting_human` attention event,
  * falling back to any task the backend marked WAITING_HUMAN. The resolve endpoint needs a task id,
  * so a decision without one returns null.
  */
-export function waitingDecision(snapshot: LiveRunSnapshot | null): WaitingDecision | null {
+export function waitingDecision(snapshot: RunSnapshot | null, selected?: OpenDecision): WaitingDecision | null {
   const run = snapshot?.run;
   if (!snapshot || !run || run.status !== 'WAITING_HUMAN') return null;
-  const event = latestWaitingEvent(snapshot);
-  const waitingTask = snapshot.tasks.find((task) => task.status === 'WAITING_HUMAN');
-  const taskId = typeof waitingTask?.id === 'string' && waitingTask.id
+  const record = selected ?? preferredDecision(snapshot);
+  if (record?.task_id === null) return null;
+  const event = record ? typedWaitingEvent(snapshot, record) : latestWaitingEvent(snapshot);
+  const waitingTask = snapshot.tasks.find((task) => record ? task.id === record.task_id : task.status === 'WAITING_HUMAN');
+  const taskId = record?.task_id ?? (typeof waitingTask?.id === 'string' && waitingTask.id
     ? waitingTask.id
-    : typeof event?.task_id === 'string' && event.task_id ? event.task_id : '';
+    : typeof event?.task_id === 'string' && event.task_id ? event.task_id : '');
   if (!taskId) return null;
   const prompt = typeof run.human_prompt === 'string' ? run.human_prompt.trim() : '';
   const message = typeof event?.message === 'string' ? event.message.trim() : '';
   const taskError = typeof waitingTask?.last_error === 'string' ? waitingTask.last_error.trim() : '';
-  const rawQuestion = taskError || prompt || message;
+  const rawQuestion = record ? message || taskError || prompt : taskError || prompt || message;
   const context = buildTaskDecisionContext(snapshot, taskId);
-  const options = !hasExplicitOptions(event) && context?.kind === 'plan_amendment'
+  const planAmendment = record ? record.decision_kind === 'task_scope_amendment' : context?.kind === 'plan_amendment';
+  const options = !hasExplicitOptions(event) && planAmendment
     ? PLAN_AMENDMENT_OPTIONS.map((opt) => ({ ...opt }))
     : optionsFromEvent(event);
   return {
-    key: `${String(run.id)}|${taskId}|${String(event?.id ?? run.updated_at ?? '')}`,
+    key: `${String(run.id)}|${taskId}|${record?.decision_id ?? String(event?.id ?? run.updated_at ?? '')}`,
     taskId,
     question: cleanHumanPrompt(rawQuestion, taskId),
     options,
     ...(context ? { context } : {}),
+    ...(record ? { record } : {}),
   };
 }
 
@@ -230,22 +264,26 @@ export interface RunLevelDecision {
   question: string;
   /** The milestone whose review asks, when the attention event names one. */
   milestoneId: string | null;
+  record?: OpenDecision;
 }
 
 /**
  * A WAITING_HUMAN run whose decision names no task, for example a milestone review asking to change the plan.
  * It is answered for the whole run (approve lets it continue, reject pauses it).
  */
-export function runLevelDecision(snapshot: LiveRunSnapshot | null): RunLevelDecision | null {
+export function runLevelDecision(snapshot: RunSnapshot | null, selected?: OpenDecision): RunLevelDecision | null {
   const run = snapshot?.run;
-  if (!snapshot || !run || run.status !== 'WAITING_HUMAN' || waitingDecision(snapshot)) return null;
-  const event = latestWaitingEvent(snapshot);
+  if (!snapshot || !run || run.status !== 'WAITING_HUMAN') return null;
+  const record = selected ?? preferredDecision(snapshot);
+  if (record ? record.task_id !== null : waitingDecision(snapshot)) return null;
+  const event = record ? typedWaitingEvent(snapshot, record) : latestWaitingEvent(snapshot);
   const prompt = typeof run.human_prompt === 'string' ? run.human_prompt.trim() : '';
   const message = typeof event?.message === 'string' ? event.message.trim() : '';
   return {
-    key: `${String(run.id)}|run|${String(event?.id ?? run.updated_at ?? '')}`,
-    question: prompt || message,
-    milestoneId: typeof event?.milestone_id === 'string' && event.milestone_id ? event.milestone_id : null,
+    key: `${String(run.id)}|run|${record?.decision_id ?? String(event?.id ?? run.updated_at ?? '')}`,
+    question: record ? message || prompt : prompt || message,
+    milestoneId: record ? record.milestone_id : typeof event?.milestone_id === 'string' ? event.milestone_id : null,
+    ...(record ? { record } : {}),
   };
 }
 
@@ -385,7 +423,8 @@ function pendingReplanFromSession(session: GuidedSession): { runId: string; resu
 }
 
 /** Launch a stopped parent's revision; recover an already created child after an uncertain response. */
-export async function startReplannedRevision(client: BatonApiClient, parentId: string, payload: LaunchPayload): Promise<string> {
+export async function startReplannedRevision(client: BatonApiClient, parentId: string,
+  payload: LaunchPayload & LaunchApprovalFields): Promise<string> {
   const pendingKey = (session: GuidedSession) => asRecord(session.workflow.guided_pending_launch)?.launch_request_id;
   const revisionNote = (session: GuidedSession) => {
     const revision = asRecord(session.brainstorm.guided_revision);
@@ -423,7 +462,9 @@ export async function startReplannedRevision(client: BatonApiClient, parentId: s
   }
   const note = revisionNote(latest);
   try {
-    const result = await (payload.criterion_bindings !== undefined
+    const result = await (payload.approval_policy !== undefined
+      ? client.requestChanges(parentId, note, payload.criterion_bindings, payload.approval_policy)
+      : payload.criterion_bindings !== undefined
       ? client.requestChanges(parentId, note, payload.criterion_bindings)
       : client.requestChanges(parentId, note));
     if (result.run_id !== parentId || result.status !== 'SUPERSEDED' || !result.revision_run_id) {
@@ -579,7 +620,7 @@ export interface GuidedWorkbenchProps {
   /** Resolved client mode (`null` while `/api/health` initialization is still running). */
   apiMode?: ApiMode | null;
   /** The app's live run snapshot (SSE-driven). Only the run launched here is shown. */
-  liveSnapshot: LiveRunSnapshot | null;
+  liveSnapshot: RunSnapshot | null;
   /** Asks the app to follow (and refetch) this run: after launch and after a sign-off action. */
   onFollowRun(runId: string): void;
   /** Dismisses stale app-level alerts when the user starts a fresh guided session. */
@@ -637,10 +678,12 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
   const [handoffsFailed, setHandoffsFailed] = useState(false);
   const [handoffsAttempt, setHandoffsAttempt] = useState(0);
   const [resolvedDecisionKey, setResolvedDecisionKey] = useState<string | null>(null);
+  const [approvalUpdate, setApprovalUpdate] = useState<{ runId: string; result: UpdateRunApprovalPolicyResult }>();
   const [lastSignOff, setLastSignOff] = useState<{ runId: string; action: FinalizeAction } | null>(null);
   const [resumeBusy, setResumeBusy] = useState(false);
   const [resumeError, setResumeError] = useState<string | null>(null);
   const [projectLimits, setProjectLimits] = useState<RunLimits | null>(null);
+  const [projectApprovalPolicy, setProjectApprovalPolicy] = useState<ApprovalPolicySummary | null>(null);
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
   const [workspaceGeneration, setWorkspaceGeneration] = useState(0);
   const [blueprintPanel, setBlueprintPanel] = useState<HTMLDivElement | null>(null);
@@ -660,14 +703,18 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
   const [crossReview, dispatchCrossReview] = useReducer(crossReviewLaunchReducer, initialCrossReviewLaunch);
   const acceptedCrossReview = crossReview.confirmation.enabled ? crossReview.confirmation.snapshot : null;
   const awaitingCrossReview = needsCrossReviewConfirmation(crossReview);
+  const launchApproval = useRef<LaunchApprovalFields | undefined>(undefined);
   const saveBlueprint = useCallback((patch: GuidedSessionPatch) => {
-    const pending = acceptedCrossReview && asRecord(patch.workflow?.guided_pending_launch);
-    if (pending?.mode === 'panel') {
-      // Freeze consent in Blueprint's existing retry record before the first POST.
-      rawSaveSession({ ...patch, workflow: { ...patch.workflow, guided_pending_launch: JSON.stringify({
-        ...pending, cross_review: true, cross_review_snapshot: acceptedCrossReview,
-      }) } });
-    } else rawSaveSession(patch);
+    const pending = asRecord(patch.workflow?.guided_pending_launch);
+    if (!pending) { rawSaveSession(patch); return; }
+    // Freeze the confirmed choices in the existing idempotent launch record before dispatch.
+    rawSaveSession({ ...patch, workflow: { ...patch.workflow, guided_pending_launch: JSON.stringify({
+      ...pending, ...launchApproval.current,
+      ...(pending.mode === 'panel' && acceptedCrossReview ? {
+        cross_review: true, cross_review_snapshot: acceptedCrossReview,
+      } : {}),
+    }) } });
+    launchApproval.current = undefined;
   }, [rawSaveSession, acceptedCrossReview]);
   const appliedCarryToken = session?.brainstorm.guided_carried_draft_token;
   useEffect(() => {
@@ -737,6 +784,15 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
     ? statusStep ?? 'live'
     : runId ? (stopBusy || stopPending || stale ? 'live'
       : statusStep ?? (session?.active_stage === 'signoff' ? 'signoff' : 'live')) : step;
+  useEffect(() => {
+    if (!active || shownStep !== 'brainstorm' || mode !== 'local' || typeof client.getRolesConfig !== 'function') return;
+    let current = true;
+    void client.getRolesConfig().then(
+      (config) => { if (current) setProjectApprovalPolicy(config.policies?.approval_policy ?? null); },
+      () => { if (current) setProjectApprovalPolicy(null); },
+    );
+    return () => { current = false; };
+  }, [active, client, defaultsVersion, mode, shownStep, workspaceGeneration]);
   const followedStatus = recentRuns?.find((item) => item.id === runId)?.status;
   const followedStep = viewingOther && runId !== null
     ? (followedStatus === 'PAUSED' && session?.active_stage === 'signoff'
@@ -822,11 +878,25 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
   useEffect(() => {
     if (setupOpen) setupPanel.current?.scrollIntoView?.({ block: 'start' });
   }, [setupOpen]);
-  // Decisions come only from the shown run's own snapshot; another run's decision never appears here.
-  const decision = waitingDecision(snapshot);
+  const savedPolicy = approvalUpdate?.runId === shownRunId ? approvalUpdate.result : undefined;
+  const snapshotVersion = snapshot?.approval_policy?.version ?? 0;
+  const newerPolicy = savedPolicy && savedPolicy.version > snapshotVersion ? savedPolicy : undefined;
+  const policySnapshot = snapshot && newerPolicy
+    ? { ...snapshot, approval_policy: newerPolicy, open_decisions: newerPolicy.open_decisions } : snapshot;
+  const policy = policySnapshot?.approval_policy;
+  const openDecisions = policySnapshot?.open_decisions;
+  // A reloaded tab can recover exemptions from the current gates and still-open decisions.
+  const previewIds = savedPolicy?.version === policy?.version ? savedPolicy?.newly_exempt_decision_ids : undefined;
+  const exemptIds = policy && openDecisions?.filter(({ decision_kind }) =>
+    isPolicyGateKind(decision_kind) && !policy.gates.some((gate) => gate === decision_kind)).map(({ decision_id }) => decision_id);
+  const newlyExemptDecisionIds = previewIds
+    ? [...new Set([...previewIds.filter((id) => exemptIds?.includes(id)), ...(exemptIds || [])])]
+    : exemptIds || undefined;
+  const selectedDecision = policySnapshot ? preferredDecision(policySnapshot, newlyExemptDecisionIds) : undefined;
+  const decision = waitingDecision(policySnapshot, selectedDecision);
   const decisionOpen = Boolean(shownRunId && decision && decision.key !== resolvedDecisionKey && !stale && !stopBusy && !stopPending);
-  const runDecision = runLevelDecision(snapshot);
-  const runDecisionOpen = Boolean(shownRunId && onChangeRun && runDecision && runDecision.key !== resolvedDecisionKey
+  const runDecision = runLevelDecision(policySnapshot, selectedDecision);
+  const runDecisionOpen = Boolean(shownRunId && runDecision && (runDecision.record || onChangeRun) && runDecision.key !== resolvedDecisionKey
     && !stale && !stopBusy && !stopPending);
   // A failed run asks for a decision in the drawer, like a waiting one; "later" leaves only the banner. That is the
   // session's run, or the repository's latest run when it was launched elsewhere (over MCP, say); older runs only show.
@@ -841,6 +911,10 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
     [shownStep, snapshot, locale]);
   const selectedEdge = selection?.kind === 'edge' ? relayView?.graph.edges.find((edge) => edge.id === selection.id) : undefined;
   const selectedNode = selection?.kind === 'node' ? relayView?.graph.nodes.find((node) => node.id === selection.id) : undefined;
+  const selectedMilestoneId = selectedNode?.id.startsWith(LIVE_MILESTONE_NODE_PREFIX)
+    ? selectedNode.id.slice(LIVE_MILESTONE_NODE_PREFIX.length) || null : null;
+  const loadGateLog = typeof client.getRunGateLog === 'function'
+    ? (id: string, key: string) => client.getRunGateLog(id, key) : undefined;
   const relaySelection = selectedEdge || selectedNode ? selection : null;
   const owner = drawerOwner(decisionOpen || runDecisionOpen || failedDecisionOpen, relaySelection);
   const nodeLabel = (id: string) => relayView?.graph.nodes.find((node) => node.id === id)?.label ?? id;
@@ -947,10 +1021,23 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
   }, [route, routeKey, onRouteChange, apiMode, hydratingSession, session, runId, viewedRunId, shownRunId,
     shownStep, snapshot, recentRuns, onSelectRun, onFollowRun]);
 
-  /** After an answer or a sign-off, read the shown run again: the current run is followed, an older one is not. */
-  function refreshShownRun() {
-    if (viewedRunId) onSelectRun?.(viewedRunId);
-    else if (runId) onFollowRun(runId);
+  const shownRun = useRef({ id: shownRunId, viewingOther, onSelectRun, onFollowRun });
+  useLayoutEffect(() => {
+    shownRun.current = { id: shownRunId, viewingOther, onSelectRun, onFollowRun };
+  }, [shownRunId, viewingOther, onSelectRun, onFollowRun]);
+
+  /** A late response may refresh only its own run, while that run is still shown. */
+  function refreshShownRun(id: string) {
+    const current = shownRun.current;
+    if (id !== current.id) return;
+    if (current.viewingOther) current.onSelectRun?.(id);
+    else current.onFollowRun(id);
+  }
+
+  function onPolicyUpdated(id: string, result: UpdateRunApprovalPolicyResult) {
+    if (shownRun.current.id !== id) return;
+    setApprovalUpdate({ runId: id, result });
+    refreshShownRun(id);
   }
 
   /** Selection only changes the drawer; the session remembers a selected task, as it always has. */
@@ -1032,16 +1119,22 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
           ? { ...message, content: `${message.content}\n\n${failureText}` } : message) });
     },
     startRun: async (payload) => {
+      const saved = await flushSession();
+      const pendingPolicy = pendingApproval(saved);
+      if (pendingPolicy?.id === payload.launch_request_id && pendingPolicy.invalid) {
+        throw new ApiError(409, MESSAGES[locale].approvalPolicy.unavailable, { code: 'LAUNCH_PREFLIGHT' });
+      }
+      const approval = pendingPolicy?.id === payload.launch_request_id ? pendingPolicy.fields : {};
       if (!replanContext) {
         if (payload.mode === 'panel' && awaitingCrossReview) {
           throw new ApiError(409, copy.crossReview.planChanged, { code: 'LAUNCH_PREFLIGHT' });
         }
-        const pending = pendingCrossReview(await flushSession());
+        const pending = pendingCrossReview(saved);
         const request = pending?.id === payload.launch_request_id ? {
           ...payload, cross_review: true, cross_review_snapshot: pending.snapshot,
         } : payload;
         try {
-          return await client.startRun(request);
+          return await client.startRun({ ...request, ...approval });
         } catch (failure) {
           if (!(failure instanceof CrossReviewPlanChangedError)) throw failure;
           if (failure.code === 'ineligible' || !failure.snapshot) {
@@ -1056,12 +1149,12 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
       if (!payload.launch_request_id || !payload.lineup || !payload.rfc_markdown || !payload.mode) {
         throw new ApiError(409, 'The revision launch is missing its saved intent.', { code: 'RUN_STALE' });
       }
-      const revisionPayload: LaunchPayload = { launch_request_id: payload.launch_request_id, lineup: payload.lineup,
+      const revisionPayload: LaunchPayload & LaunchApprovalFields = { launch_request_id: payload.launch_request_id, lineup: payload.lineup,
         rfc_markdown: payload.rfc_markdown, mode: payload.mode, preset: payload.preset,
-        criterion_bindings: payload.criterion_bindings };
+        criterion_bindings: payload.criterion_bindings, ...approval };
       return startReplannedRevision(client, replanContext.run_id, revisionPayload).then((run_id) => ({ run_id }));
     },
-  }), [client, replanContext, copy.crossReview.planChanged, copy.m3.brainstorm.stale, flushSession, awaitingCrossReview]);
+  }), [client, replanContext, copy.crossReview.planChanged, copy.m3.brainstorm.stale, flushSession, awaitingCrossReview, locale]);
 
   // Viewing an older run never writes the session: these two effects only follow the current run.
   useEffect(() => {
@@ -1163,7 +1256,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
     else if (confirmingStop && !stopBusy) primaryTarget = 'confirm_stop';
     else if (stopPending && !stopBusy) primaryTarget = 'retry_stop';
     else if (owner === 'decision' && decision && decisionOpen) primaryTarget = 'task_decision';
-    else if (owner === 'decision' && runDecision && runDecisionOpen && onChangeRun) primaryTarget = 'run_decision';
+    else if (owner === 'decision' && runDecision && runDecisionOpen) primaryTarget = 'run_decision';
     else if (owner === 'decision' && failedDecisionOpen) primaryTarget = 'failed_decision';
     else if (pausedBannerText && !stopBusy && !stopPending) primaryTarget = 'resume_banner';
     else if (snapshot?.run?.status === 'FAILED' && session && (!stopPending || stopBusy)) primaryTarget = 'failed_banner';
@@ -1447,41 +1540,48 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
 
         {shownStep === 'brainstorm' && lineup && (
           <div ref={setBlueprintPanel} className="guided-workbench__panel guided-workbench__panel--wide">
-            <CrossReviewLaunchContext.Provider value={{
-              ...crossReview, dispatch: dispatchCrossReview, pendingSnapshot: pendingCrossReview(session)?.snapshot ?? null,
+            <LaunchApprovalContext.Provider value={{
+              policy: replanContext ? replanContext.approval_policy ?? null : projectApprovalPolicy,
+              inherited: replanContext !== null,
+              saved: pendingApproval(session)?.fields ?? null,
+              prepare: (fields) => { launchApproval.current = fields; },
             }}>
-              <GuidedBrainstormStep
-                locale={locale}
-                suppressPrimary={primaryTarget !== 'brainstorm'}
-                lineup={lineup}
-                api={brainstormApi}
-                services={client}
-                guidedSession={{ ...guidedSession, save: saveBlueprint }}
-                hints={hints}
-                carriedDraft={carriedDraft}
-                onCarryDraft={(text) => setCarriedDraft(carryRfcDraft(text))}
-                onBusyChange={setChildBusy}
-                allowReplanLaunch
-                labLineup={labLineup}
-                onLabLineupApplied={onLabLineupDone}
-                defaultsVersion={defaultsVersion}
-                onOpenBudget={onOpenBudget}
-                lineupDraftRef={lineupDraftRef}
-                onOpenProviders={onOpenProviders}
-                launchBlockCode={readiness?.reasons[0]?.code}
-                projectPath={workspacePath}
-                launchBlock={launchBlock}
-                onOpenSetup={() => setSetupOpen(true)}
-                checkReadiness={checkBeforeLaunch}
-                onLaunched={(launchedRunId) => {
-                  setStaleRunId(null);
-                  setResolvedDecisionKey(null);
-                  setRunId(launchedRunId);
-                  setStep(nextStep('brainstorm'));
-                  onFollowRun(launchedRunId);
-                }}
-              />
-            </CrossReviewLaunchContext.Provider>
+              <CrossReviewLaunchContext.Provider value={{
+                ...crossReview, dispatch: dispatchCrossReview, pendingSnapshot: pendingCrossReview(session)?.snapshot ?? null,
+              }}>
+                <GuidedBrainstormStep
+                  locale={locale}
+                  suppressPrimary={primaryTarget !== 'brainstorm'}
+                  lineup={lineup}
+                  api={brainstormApi}
+                  services={client}
+                  guidedSession={{ ...guidedSession, save: saveBlueprint }}
+                  hints={hints}
+                  carriedDraft={carriedDraft}
+                  onCarryDraft={(text) => setCarriedDraft(carryRfcDraft(text))}
+                  onBusyChange={setChildBusy}
+                  allowReplanLaunch
+                  labLineup={labLineup}
+                  onLabLineupApplied={onLabLineupDone}
+                  defaultsVersion={defaultsVersion}
+                  onOpenBudget={onOpenBudget}
+                  lineupDraftRef={lineupDraftRef}
+                  onOpenProviders={onOpenProviders}
+                  launchBlockCode={readiness?.reasons[0]?.code}
+                  projectPath={workspacePath}
+                  launchBlock={launchBlock}
+                  onOpenSetup={() => setSetupOpen(true)}
+                  checkReadiness={checkBeforeLaunch}
+                  onLaunched={(launchedRunId) => {
+                    setStaleRunId(null);
+                    setResolvedDecisionKey(null);
+                    setRunId(launchedRunId);
+                    setStep(nextStep('brainstorm'));
+                    onFollowRun(launchedRunId);
+                  }}
+                />
+              </CrossReviewLaunchContext.Provider>
+            </LaunchApprovalContext.Provider>
             {replanContext && !manualRevision && (
               <section className="guided-workbench__replan-context" aria-label={copy.m3.failed.details}>
                 <h2>{copy.m3.failed.details}</h2>
@@ -1583,41 +1683,72 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                   <DrawerPanel panel="decision" owner={owner}>
                     {/* Every decision goes to the shown run, the same ID its heading names. */}
                     {decision && decisionOpen && (
-                      <GuidedDecisionDrawer
-                        key={decision.key}
-                        open
-                        primary={primaryTarget === 'task_decision'}
-                        runId={shownRunId}
-                        taskId={decision.taskId}
-                        question={decision.question}
-                        options={decision.options}
-                        context={decision.context}
-                        locale={locale}
-                        title={copy.relay.decisionTitle(decision.taskId)}
-                        subtitle={<>{copy.relay.inRun} <ShortRunId runId={shownRunId} /></>}
-                        submitLabel={copy.relay.replyToTask(decision.taskId)}
-                        resolver={({ runId: id, taskId, choice, note }) => client.resolveRunTask(id, { taskId, choice, note })}
-                        onStale={viewingOther ? undefined : () => setStaleRunId(shownRunId)}
-                        onResolved={() => {
-                          setResolvedDecisionKey(decision.key);
-                          if (!viewingOther && session?.active_run_id === shownRunId) saveSession({ open_human_gate: null });
-                          refreshShownRun();
-                        }}
-                      />
+                      <>
+                        <TaskDecisionPolicyEditor
+                          runId={shownRunId}
+                          locale={locale}
+                          policy={policy}
+                          decisions={openDecisions}
+                          disabled={!runSynced || Boolean(controlsBusy)}
+                          client={client}
+                          onPolicyUpdated={onPolicyUpdated}
+                          onApprovalRefresh={refreshShownRun}
+                        />
+                        <GuidedDecisionDrawer
+                          key={decision.key}
+                          open
+                          primary={primaryTarget === 'task_decision'}
+                          runId={shownRunId}
+                          taskId={decision.taskId}
+                          decisionId={decision.record?.decision_id}
+                          openDecisions={openDecisions}
+                          approvalPolicy={policy}
+                          newlyExemptDecisionIds={newlyExemptDecisionIds}
+                          disabled={!runSynced || Boolean(controlsBusy)}
+                          question={decision.question}
+                          options={decision.options}
+                          context={decision.context}
+                          locale={locale}
+                          title={copy.relay.decisionTitle(decision.taskId)}
+                          subtitle={<>{copy.relay.inRun} <ShortRunId runId={shownRunId} /></>}
+                          submitLabel={copy.relay.replyToTask(decision.taskId)}
+                          resolver={(payload) => payload.decisionId !== undefined
+                            ? client.resolveRun(payload.runId, toResolveRunRequest(payload))
+                            : client.resolveRunTask(payload.runId, { taskId: payload.taskId, choice: payload.choice, note: payload.note })}
+                          onConflict={() => refreshShownRun(shownRunId)}
+                          onStale={viewingOther ? undefined : () => setStaleRunId(shownRunId)}
+                          onResolved={() => {
+                            setResolvedDecisionKey(decision.key);
+                            if (!viewingOther && session?.active_run_id === shownRunId) saveSession({ open_human_gate: null });
+                            refreshShownRun(shownRunId);
+                          }}
+                        />
+                      </>
                     )}
-                    {runDecision && runDecisionOpen && onChangeRun ? (
+                    {runDecision && runDecisionOpen ? (
                       <RunDecisionPanel
                         key={runDecision.key}
                         primary={primaryTarget === 'run_decision'}
                         runId={shownRunId}
                         question={runDecision.question}
                         milestoneId={runDecision.milestoneId}
+                        decisionId={runDecision.record?.decision_id}
+                        decisionKind={runDecision.record?.decision_kind}
+                        approvalPolicy={policy}
+                        openDecisions={openDecisions}
+                        newlyExemptDecisionIds={newlyExemptDecisionIds}
+                        client={client}
+                        onPolicyUpdated={onPolicyUpdated}
+                        onApprovalRefresh={refreshShownRun}
                         locale={locale}
                         busy={Boolean(controlsBusy)}
                         disabled={!runSynced}
-                        onDecide={async (id, action, note) => {
-                          const answered = await onChangeRun(id, action, note);
+                        onDecide={async (id, action, note, options) => {
+                          const answered = options
+                            ? Boolean(await client.resolveRun(id, { decision: action, note, ...options }))
+                            : await onChangeRun?.(id, action, note) ?? false;
                           if (answered) setResolvedDecisionKey(runDecision.key);
+                          if (options && answered) refreshShownRun(id);
                           return answered;
                         }}
                       />
@@ -1634,7 +1765,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                         onRetry={(id) => void onChangeRun(id, 'retry')}
                         onStopAndReplan={session && !viewingOther ? () => setConfirmingStop(true) : undefined}
                         onLater={() => setResolvedDecisionKey(failedDecisionKey)}
-                        diagnosis={{ client, refreshKey: lastEventId, onRetried: refreshShownRun }}
+                        diagnosis={{ client, refreshKey: lastEventId, onRetried: () => refreshShownRun(shownRunId) }}
                       />
                     ) : null}
                   </DrawerPanel>
@@ -1653,6 +1784,11 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                         events: snapshot.events.filter((event) => event.task_id === detailTaskId),
                       } : undefined}
                     />
+                    {detailTaskId ? (
+                      <GateActivity runId={shownRunId} scope="task" targetId={detailTaskId} locale={locale}
+                        events={snapshot.events} receipts={receipts} nowSec={liveNowSec} loadLog={loadGateLog}
+                        active={snapshot.tasks.find((task) => task.id === detailTaskId)?.status === 'GATE_CHECKING'} />
+                    ) : null}
                   </DrawerPanel>
                   {owner === 'node' && selectedNode ? (
                     <DrawerPanel panel="node" owner={owner}>
@@ -1667,6 +1803,11 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                         focusProposalId={focusProposalId}
                         onSelectProposal={selectProposal}
                       />
+                      {selectedMilestoneId ? (
+                        <GateActivity runId={shownRunId} scope="milestone" targetId={selectedMilestoneId} locale={locale}
+                          events={snapshot.events} receipts={receipts} nowSec={liveNowSec} loadLog={loadGateLog}
+                          active={snapshot.milestones.find((ms) => ms.id === selectedMilestoneId)?.status === 'RUNNING'} />
+                      ) : null}
                     </DrawerPanel>
                   ) : null}
                   {owner === 'handoff' && selectedEdge ? (
@@ -1682,7 +1823,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                       <RunOverviewPanel onOpenPricing={onOpenBudget}
                         primaryAction={primaryTarget === 'overview'}
                         onExportCase={(id) => setCaseExportRunId(id)}
-                        snapshot={snapshot}
+                        snapshot={policySnapshot ?? snapshot}
                         view={relayView}
                         locale={locale}
                         projectLimits={projectLimits}
@@ -1698,6 +1839,9 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                           ? () => { setResumeError(null); setConfirmingStop(true); } : undefined}
                         client={client}
                         onToast={onToast}
+                        newlyExemptDecisionIds={newlyExemptDecisionIds}
+                        onPolicyUpdated={onPolicyUpdated}
+                        onApprovalRefresh={refreshShownRun}
                         history={recentRuns && onSelectRun ? { runs: recentRuns, onSelect: viewRun } : undefined}
                         onSelectTask={(taskId) => selectRelay({ kind: 'node', id: `${LIVE_TASK_NODE_PREFIX}${taskId}` })}
                       />
@@ -1743,6 +1887,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                 }}
                 reportFetcher={typeof client.getRunReport === 'function' ? (id, lang) => client.getRunReport(id, lang) : undefined}
                 evidenceLoader={evidenceLoader}
+                gateReceipts={receipts}
                 translationLoader={translationLoader}
                 onOpenExpressionStyle={onOpenExpressionStyle}
                 onConfirmBinding={(body) => client.confirmCriterionBinding(shownRunId, body).then(() => {})}
@@ -1751,7 +1896,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                 stashRestorer={typeof client.restoreWorkspaceStash === 'function' ? (sha) => client.restoreWorkspaceStash(sha) : undefined}
                 onFinalized={(result) => {
                   setLastSignOff({ runId: shownRunId, action: result.action });
-                  refreshShownRun();
+                  refreshShownRun(shownRunId);
                 }}
               />
               <NodeDetailDrawer runId={shownRunId} taskId={signOffTaskId} locale={locale}

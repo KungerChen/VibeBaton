@@ -40,6 +40,7 @@ export function OvernightBriefingDialog({
   const closeRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   useExclusiveOverlay('briefing', open, onClose);
+  const cursor = briefing?.cursor;
 
   const state = briefing === null
     ? 'loading'
@@ -74,8 +75,8 @@ export function OvernightBriefingDialog({
 
   if (!open) return null;
 
-  const cursorText = briefing?.cursor
-    ? copy.since(new Date(briefing.cursor.at * 1000).toLocaleString(locale, {
+  const cursorText = cursor
+    ? copy.since(new Date(cursor.at * 1000).toLocaleString(locale, {
       dateStyle: 'medium',
       timeStyle: 'short',
     }))
@@ -148,13 +149,13 @@ export function OvernightBriefingDialog({
         {state === 'loading' && <p className="overnight-briefing__empty">{copy.loading}</p>}
         {state === 'no-cursor' && <p className="overnight-briefing__empty">{copy.noCursor}</p>}
         {state === 'empty' && <p className="overnight-briefing__empty">{copy.empty}</p>}
-        {state === 'digest' && briefing?.cursor && (
+        {state === 'digest' && briefing && cursor && (
           <div className="overnight-briefing__runs">
             {briefing.runs.map((run) => (
               <BriefingRunBlock
                 key={run.run_id}
                 run={run}
-                cursorEventId={briefing.cursor!.event_id}
+                cursorEventId={cursor.event_id}
                 locale={locale}
                 onOpenRun={onOpenRun}
                 onOpenItem={onOpenItem}

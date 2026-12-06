@@ -15,6 +15,8 @@ const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   executor_recovered: { en: 'Executor Interrupted', zh: '执行进程中断' },
   plan_generated: { en: 'Plan Generated', zh: '生成计划' },
   plan_registered: { en: 'Plan Registered', zh: '注册任务图' },
+  plan_lint_reported: { en: 'Plan check completed', zh: '计划体检完成' },
+  plan_lint_failed: { en: 'Plan check failed', zh: '计划体检出错' },
   role_invoked: { en: 'Role Invoked', zh: '调用角色' },
   role_completed: { en: 'Role Completed', zh: '角色完成' },
   task_allocated: MODEL_ALLOCATED_LABEL,
@@ -50,6 +52,7 @@ const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   human_resolved: { en: 'Human Resolved', zh: '人工裁决' },
   human_decision: { en: 'Human Decision', zh: '人工决定' },
   gate_receipt: { en: 'Gate Receipt', zh: '门禁回执' },
+  gate_started: { en: 'Gate Started', zh: '门禁开始' },
   plan_flow_selected: { en: 'Flow Chosen', zh: '流程选择' },
   plan_amendment_requested: { en: 'Plan Amendment Requested', zh: '已请求修改计划' },
   plan_schema_error: { en: 'Invalid Execution Plan', zh: '执行计划结构无效' },
@@ -124,11 +127,14 @@ const FALLBACK_SUMMARY_BY_KIND: Record<string, { en: string; zh: string }> = {
   human_resolved: { en: 'Human decision applied', zh: '已处理人工裁决' },
   human_decision: { en: 'Human decision recorded', zh: '已记录人工决定' },
   gate_receipt: { en: 'Gate receipt recorded', zh: '已记录门禁回执' },
+  gate_started: { en: 'Gate command started', zh: '门禁命令开始运行' },
   plan_flow_selected: { en: 'Execution flow selected', zh: '已选择执行流程' },
   run_completed: { en: 'Run has completed', zh: '运行已完成' },
   run_failed: { en: 'Run failed', zh: '运行失败' },
   plan_generated: { en: 'Execution plan saved', zh: '执行计划已生成' },
   plan_registered: { en: 'Execution plan registered', zh: '执行计划已注册' },
+  plan_lint_reported: { en: 'Plan check recorded its findings', zh: '计划体检已记录发现' },
+  plan_lint_failed: { en: 'Plan check could not run', zh: '计划体检未能执行' },
   run_created: { en: 'Run initialized', zh: '运行已初始化' },
   task_exec_error: { en: 'Worker execution failed', zh: '执行器运行异常' },
   ready_for_final_gate: { en: 'All milestones passed; awaiting final gate sign-off', zh: '全部里程碑通过，等待 L0 终审合入' },
@@ -246,15 +252,22 @@ function formatFailureEvent(kind: string, locale: Locale, payload: unknown): For
 export type FormattedLiveEvent = {
   summary: string;
   rawDetail?: string;
+  tone?: 'neutral';
 };
 
 type MergeConflictEventKind = keyof typeof MESSAGES.en.inspector.mergeConflictEventKinds;
+type ApprovalPolicyEventKind = keyof typeof MESSAGES.en.approvalPolicy.eventLabels;
 
 function isMergeConflictEventKind(kind: string): kind is MergeConflictEventKind {
   return Object.hasOwn(MESSAGES.en.inspector.mergeConflictEventKinds, kind);
 }
 
+function isApprovalPolicyEventKind(kind: string): kind is ApprovalPolicyEventKind {
+  return Object.hasOwn(MESSAGES.en.approvalPolicy.eventLabels, kind);
+}
+
 export function translateEventKind(kind: string, locale: Locale): string {
+  if (isApprovalPolicyEventKind(kind)) return MESSAGES[locale].approvalPolicy.eventLabels[kind];
   if (isMergeConflictEventKind(kind)) return MESSAGES[locale].inspector.mergeConflictEventKinds[kind];
   if (kind === 'human_attention_required') return MESSAGES[locale].attention.humanAttentionRequired;
   const entry = EVENT_KIND_LABELS[kind];
@@ -366,6 +379,10 @@ export function formatLiveEventMessage(
   payload?: unknown,
 ): FormattedLiveEvent {
   const trimmed = rawMessage.trim();
+  if (isApprovalPolicyEventKind(kind)) {
+    const summary = MESSAGES[locale].approvalPolicy.eventLabels[kind];
+    return { summary, tone: 'neutral', ...(trimmed && trimmed !== summary ? { rawDetail: trimmed } : {}) };
+  }
   if (isMergeConflictEventKind(kind)) {
     return formatMergeConflictMessage(kind, trimmed, locale, payload);
   }

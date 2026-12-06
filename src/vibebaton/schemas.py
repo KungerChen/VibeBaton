@@ -334,6 +334,39 @@ class BlockingIssue:
 
 
 @dataclass
+class DeferredScopeItem:
+    """An existing acceptance requirement deferred to milestone integration."""
+
+    criterion_ref: str
+    missing_behavior: str
+    suggested_paths: list[str]
+    verification_hint: str
+
+    @classmethod
+    def from_dict(cls, data: object) -> DeferredScopeItem:
+        if not isinstance(data, dict):
+            raise SchemaValidationError("Deferred scope item must be a JSON object")
+        fields: dict[str, str] = {}
+        for key in ("criterion_ref", "missing_behavior", "verification_hint"):
+            value = data.get(key)
+            if not isinstance(value, str) or not value.strip():
+                raise SchemaValidationError(f"Deferred scope item {key} must be a non-empty string")
+            fields[key] = value.strip()
+        if "suggested_paths" not in data:
+            raise SchemaValidationError("Deferred scope item requires suggested_paths")
+        paths = _string_list(data, "suggested_paths")
+        if any(not path.strip() for path in paths):
+            raise SchemaValidationError("Deferred scope paths must be non-empty strings")
+        return cls(
+            criterion_ref=fields["criterion_ref"], missing_behavior=fields["missing_behavior"],
+            suggested_paths=[path.strip() for path in paths], verification_hint=fields["verification_hint"],
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
 class ReviewVerdict:
     target_id: str
     reviewer: str
@@ -343,6 +376,7 @@ class ReviewVerdict:
     blocking_issues: list[BlockingIssue] = field(default_factory=list)
     nitpicks: list[str] = field(default_factory=list)
     escalate_reason: str | None = None
+    deferred_items: list[DeferredScopeItem] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], default_target: str = "", default_reviewer: str = "") -> ReviewVerdict:
@@ -367,6 +401,14 @@ class ReviewVerdict:
             raise SchemaValidationError("confidence must be a finite number") from exc
         if isinstance(raw_confidence, bool) or not math.isfinite(confidence):
             raise SchemaValidationError("confidence must be a finite number")
+        deferred_items: list[DeferredScopeItem] = []
+        raw_deferred = data.get("deferred_items")
+        if isinstance(raw_deferred, list):
+            for item in raw_deferred:
+                try:
+                    deferred_items.append(DeferredScopeItem.from_dict(item))
+                except SchemaValidationError:
+                    continue
         return cls(
             target_id=target,
             reviewer=str(data.get("reviewer") or default_reviewer),
@@ -376,6 +418,7 @@ class ReviewVerdict:
             blocking_issues=[BlockingIssue.from_dict(item) for item in issues],
             nitpicks=_string_list(data, "nitpicks"),
             escalate_reason=str(data["escalate_reason"]) if data.get("escalate_reason") else None,
+            deferred_items=deferred_items,
         )
 
     def to_dict(self) -> dict[str, Any]:

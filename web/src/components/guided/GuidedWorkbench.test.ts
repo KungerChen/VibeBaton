@@ -4,7 +4,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import {
   ApiError, BatonApiClient, type ApiMode, type CliDriver, type GuidedSession, type GuidedSessionPatch,
-  type RecommendedLineup, type RunHandoff, type RunHandoffsResponse, type StopAndReplanResult, type WorkflowLineup,
+  type OpenDecision, type RecommendedLineup, type RunHandoff, type RunHandoffsResponse, type RunSnapshot,
+  type StopAndReplanResult, type UpdateRunApprovalPolicyResult, type WorkflowLineup,
   type WorkspaceInfo,
 } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
@@ -14,9 +15,10 @@ import workbenchSource from './GuidedWorkbench.tsx?raw';
 import { BottomDock, type BottomDockProps } from './BottomDock';
 import {
   ContextDrawer, FailedRunDecisionPanel, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
+  TaskDecisionPolicyEditor,
 } from './ContextDrawer';
 import type { FailureDiagnosisBinding } from './FailureDiagnosisSummary';
-import { GuidedDecisionDrawer } from './GuidedDecisionDrawer';
+import { GuidedDecisionDrawer, type GuidedDecisionDrawerProps } from './GuidedDecisionDrawer';
 import { HandoffCard } from './HandoffCard';
 import { GuidedFailedBanner } from './GuidedFailedBanner';
 import { GuidedBrainstormStep, type GuidedBrainstormApi, type LaunchPayload } from './GuidedBrainstormStep';
@@ -111,6 +113,20 @@ describe('waitingDecision', () => {
     const run = { id: 'r1', status: 'WAITING_HUMAN', updated_at: 5 };
     expect(waitingDecision(snapshot(run, { tasks: [{ id: 'M1-T3', status: 'WAITING_HUMAN' }] }))?.taskId).toBe('M1-T3');
     expect(waitingDecision(snapshot(run))).toBeNull();
+  });
+
+  test('uses the exact typed blocker when an earlier amendment belongs to the same task', () => {
+    const record: OpenDecision = { decision_id: 'conflict', decision_kind: 'merge_conflict',
+      task_id: 'M1-T1', milestone_id: 'M1', candidate_sha: 'candidate' };
+    const decision = waitingDecision({
+      ...snapshot({ id: 'r1', status: 'WAITING_HUMAN' }, { events: [
+        { id: 5, kind: 'plan_amendment_requested', task_id: 'M1-T1' },
+        { id: 6, kind: 'waiting_human_decision', task_id: 'M1-T1', message: 'Resolve the merge conflict', payload: record },
+      ] }),
+      open_decisions: [record],
+    });
+    expect(decision).toMatchObject({ key: 'r1|M1-T1|conflict', question: 'Resolve the merge conflict', record });
+    expect(decision?.options[0].label_en).toBe('Approve');
   });
 
   test('ignores stale waiting_human events older than the latest human_decision', () => {
@@ -405,7 +421,7 @@ describe('GuidedWorkbench live interactions', () => {
     expect(api.brainstormChat).toHaveBeenCalledTimes(2);
   });
 
-  test('forwards replan bindings through requestChanges to the revision endpoint', async () => {
+  test.each([{ gates: undefined }, { gates: ['final_merge'] as const }])('forwards replan bindings and saved approval choice %j', async ({ gates }) => {
     setup(snapshot({ id: 'r1', status: 'SUPERSEDED' }));
     const context: StopAndReplanResult = { ok: true, status: 'SUPERSEDED', run_id: 'r1',
       failed_tasks: [], last_errors: {}, current_sha: 'abc', run_summary: 'Build failed' };
@@ -417,7 +433,7 @@ describe('GuidedWorkbench live interactions', () => {
     };
     stored.active_stage = 'blueprint';
     stored.brainstorm.replan_contexts = { r1: JSON.stringify(context) };
-    stored.workflow.guided_pending_launch = payload;
+    stored.workflow.guided_pending_launch = { ...payload, ...(gates ? { approval_policy: gates } : {}) };
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
       run_id: 'r1', status: 'SUPERSEDED', revision_run_id: 'r2',
     }));
@@ -430,10 +446,10 @@ describe('GuidedWorkbench live interactions', () => {
     const brainstormApi = find((node) => node.type === GuidedBrainstormStep).props.api as GuidedBrainstormApi;
     await expect(brainstormApi.startRun(payload)).resolves.toEqual({ run_id: 'r2' });
     const note = `Revised blueprint:\n\n${payload.rfc_markdown}`;
-    expect(requestChanges).toHaveBeenCalledWith('r1', note, payload.criterion_bindings);
+    expect(requestChanges).toHaveBeenCalledWith('r1', note, payload.criterion_bindings, ...(gates ? [gates] : []));
     expect(fetchImpl).toHaveBeenCalledWith('/api/runs/r1/request-changes', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ note, criterion_bindings: payload.criterion_bindings }),
+      body: JSON.stringify({ note, criterion_bindings: payload.criterion_bindings, approval_policy: gates }),
     });
   });
 
@@ -905,6 +921,43 @@ describe('GuidedWorkbench live interactions', () => {
     await act(async () => { (gate.props.onResolved as () => void)(); });
     expect(drawer().props.owner).toBe('handoff');
     expect(elements(view).some((node) => node.type === GuidedDecisionDrawer)).toBe(false);
+  });
+
+  test('a saved policy selects the newly exempt decision, then the fresh snapshot supplies the guarded task submission', async () => {
+    const task: OpenDecision = { decision_id: 'task-1', decision_kind: 'task_scope_amendment', milestone_id: 'M1',
+      task_id: 'T1', candidate_sha: 'task-sha' };
+    const milestone: OpenDecision = { ...task, decision_id: 'milestone-1', task_id: null, decision_kind: 'milestone_amendment' };
+    const initial: RunSnapshot = {
+      ...relaySnapshot({ tasks: [{ id: 'T1', milestone_id: 'M1', status: 'WAITING_HUMAN' }] }, { id: 'r1', status: 'WAITING_HUMAN' }),
+      approval_policy: { version: 1, preset: 'step_by_step',
+        gates: ['task_scope_amendment', 'milestone_amendment', 'milestone_signoff', 'final_merge'] },
+      open_decisions: [task, milestone],
+    };
+    setup(initial);
+    api.resolveRun = vi.fn<BatonApiClient['resolveRun']>().mockResolvedValue({ run_id: 'r1', decision: 'approve', daemon_pid: null });
+    const rerender = await mount();
+    const draft = () => find((node) => node.type === GuidedDecisionDrawer).props as unknown as GuidedDecisionDrawerProps;
+    expect(draft()).toMatchObject({ decisionId: task.decision_id, approvalPolicy: initial.approval_policy, openDecisions: [task, milestone] });
+    const policyCallback = find((node) => node.type === TaskDecisionPolicyEditor).props.onPolicyUpdated as
+      (runId: string, result: UpdateRunApprovalPolicyResult) => void;
+    const saved: UpdateRunApprovalPolicyResult = { version: 2, preset: 'custom',
+      gates: ['task_scope_amendment', 'milestone_signoff', 'final_merge'], open_decisions: [task, milestone],
+      newly_exempt_decision_ids: [milestone.decision_id] };
+    await act(async () => { policyCallback('r1', saved); });
+    expect(find((node) => node.type === RunDecisionPanel).props).toMatchObject({
+      decisionId: milestone.decision_id, approvalPolicy: saved, newlyExemptDecisionIds: [milestone.decision_id],
+    });
+    expect(follow).toHaveBeenLastCalledWith('r1');
+
+    const fresh: RunSnapshot = { ...initial, approval_policy: saved, open_decisions: [task] };
+    current = fresh;
+    await rerender();
+    expect(draft().newlyExemptDecisionIds).toEqual([]);
+    await draft().resolver!({ runId: 'r1', taskId: 'T1', choice: 'approve', note: 'Proceed',
+      decisionId: task.decision_id, expectedPolicyVersion: 2, idempotencyKey: 'approve-1', autoApproveSameKind: true });
+    expect(api.resolveRun).toHaveBeenCalledWith('r1', { decision: 'approve', note: 'Proceed', decision_id: task.decision_id,
+      expected_policy_version: 2, idempotency_key: 'approve-1', auto_approve_same_kind: true });
+    expect(api.resolveRunTask).not.toHaveBeenCalled();
   });
 
   test('handoffs are read again when the run moves on, and a failed read keeps the last records with a retry', async () => {

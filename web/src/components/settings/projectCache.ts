@@ -1,8 +1,9 @@
-import type { BatonApiClient, LineupProfilesResponse, ModelCatalogResponse } from '../../api/client';
+import type { BatonApiClient, LineupProfilesResponse, ModelCatalogResponse, RolesConfigResponse } from '../../api/client';
 import type { DiagnosisConfigResponse } from '../../api/diagnosis';
-import type { PricingStatusResponse, RolesConfigResponse } from '../../types/graph';
+import type { PricingStatusResponse } from '../../types/graph';
 
 interface ProjectSettingsData {
+  /** Keep the approval policy in the same snapshot as the other project defaults. */
   rolesConfig: RolesConfigResponse;
   modelCatalog: ModelCatalogResponse;
   lineupProfiles: LineupProfilesResponse;

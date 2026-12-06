@@ -2524,6 +2524,370 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - 未验证：没有在浏览器里实测滚动跟随、抽屉刷新和轮询停止；没有跑生产构建。
 - **提交**：`54c3ac8`（前端 6 项）、`d189d05`（测试卫生 5 项）。
 
+<a id="20261205-025100-web-hardening-engine-cli-fixes"></a>
+### [20261205-025100-web-hardening-engine-cli-fixes] 审查第二批：Web 服务 4 项加固与引擎、CLI 探测 3 项修复
+
+- **目的**：用户同意继续执行审查清单的第二批。这 7 项都在 Phase 10 涉及的源文件里，但所改的函数 Phase 10 分支未动。
+- **Web 服务**（`src/vibebaton/web_server.py`）：
+  - `_open_local_path`：Windows 上“打开文件”遇到可执行或脚本类扩展名（`PATHEXT` 中的全部，加 `.js`、`.vbs`、`.hta`、`.lnk`、`.ps1`、`.msi`、`.jar` 等固定集合）时改为在资源管理器里定位，不再 `os.startfile`。验收页的“打开”按钮面向模型改动的文件，原先会直接运行它们。
+  - `_allowed_origin` 与 `_forbidden_reason`：只放行与请求 `Host` 同源的 `Origin`，以及环境变量 `VIBEBATON_DEV_ORIGINS`（逗号分隔的完整 origin）列出的来源；原先任何回环主机名、任意端口都放行并回显 CORS 头。`/api` 的 GET 在 `Sec-Fetch-Site: cross-site` 且来源不被允许时返回 403。不带 `Origin` 的请求行为不变。
+  - `log_request`：只记录状态码 400 及以上的请求，设 `VIBEBATON_ACCESS_LOG=1` 恢复全部记录；兜底的 `except Exception` 增加 `traceback.print_exc()`，原先 500 不留堆栈。
+  - `_serve_static`：构建产物 `assets/` 下带内容哈希的文件加 `Cache-Control: public, max-age=31536000, immutable`，`index.html` 仍是 `no-cache`。
+- **引擎与 CLI 探测**：
+  - `src/vibebaton/cli_registry.py`：`_probe` 和 `run_cli_install` 捕获输出时显式 `encoding="utf-8", errors="replace"`。原先按系统编码解码，cp936 主机上 CLI 输出含非 ASCII 字符时读取线程抛异常、输出全部丢失，已登录的 CLI 会被判成未登录。
+  - `src/vibebaton/engine.py`：里程碑调度循环的等待超时由写死的 0.1 秒改为 `[daemon].poll_interval_sec`（默认 1.0，此前解析了但没有任何地方读取）；任务完成仍立即唤醒，只有暂停和停止的察觉延迟变为该间隔。
+  - `src/vibebaton/engine.py`：`_execute_task` 和里程碑审校的 `finally` 里，工作树清理抛 `GitError` 或 `OSError` 时记一条 `worktree_cleanup_warning` 事件后继续；原先清理失败会顶替已有的返回值，把已合入的任务变成“Unhandled error”的运行失败。
+- **测试**：`tests/test_web_server.py` 新增 `TestOriginPolicy`、`TestRequestLogging` 和一例静态缓存；`tests/test_wave1_web_domain_security.py` 新增 `TestOpenLocalPathNeverExecutes`，并把 3 条直接调用 `_allowed_origin` 的断言改为新语义（第二个参数由“绑定主机”变为“请求 Host”）；`tests/test_cli_registry.py` 末尾追加 `ProbeDecodingTests`；新增 `tests/test_engine_poll_and_cleanup.py`。测试夹具大多带 `Origin: http://localhost:5173` 发请求，在 `WebServerTestCase.setUp` 以及 `test_limits_api`、`test_panel_trace_api`、`test_notifications_test_api`、`test_briefing_api` 的夹具里设了 `VIBEBATON_DEV_ORIGINS`。
+- **决策**：
+  - 同源按 `Origin` 的主机与端口对比请求 `Host` 判断，`localhost`、`127.0.0.1`、`[::1]` 视为不同名字。`web/vite.config.ts` 的代理没有开 `changeOrigin`，`Host` 保持 `localhost:5173`，`npm run dev` 按推断无需额外配置；不经代理直接跨源调用后端时需设 `VIBEBATON_DEV_ORIGINS`。
+  - `_bound_host` 改动后不再被使用，已删除。Phase 10 分支（`dev`、`milestone/26e68a-m2`）目前只有原有的 4 处引用，没有新增调用；若后续任务新增调用，合入时需补回。
+  - 清理失败的事件名不用 `_failed` 结尾：`report.py` 会把以 `_failed`、`_error` 结尾的事件当作失败原因显示在卡片上。没有新增前端文案，未知事件类型按现有兜底显示。
+  - `tests/test_briefing_api.py` 在 Phase 10 可改文件之列，只加了两行导入和夹具里一行环境变量。
+  - 没有校验 `poll_interval_sec` 为 0 或负数的情况（会让调度循环空转），未处理。
+  - Studio 由 `scripts/launch-studio.ps1` 以主工作区 `src` 启动，守护进程从同一位置加载代码：在跑的守护进程不受影响，下一次重试或恢复时新起的守护进程会带上本条的引擎改动。
+- **验证**：
+  - `python scripts/run_tests_parallel.py -j 6`：108 个模块 1575 项通过（skipped 9），253 秒。
+  - 此前一次同样的全量有 1 项失败：`test_cli_usage_billing` 的 `test_timeout_applies_while_cli_has_not_read_prompt`（子进程 1.5 秒后写文件、硬超时 1 秒，要求终止在 0.5 秒内完成）。该用例和 `cli_runner.py` 本批未改，单独重跑 3 次通过，重跑全量通过，判断为与 Phase 10 运行并行时的负载所致。
+  - 代理的定向结果：暂停与停止相关的 5 个模块在轮询间隔改动前后耗时相差 0–3 秒；`ProbeDecodingTests` 在旧参数下会失败。
+  - 未验证：没有在浏览器里实测来源校验、打开文件和静态缓存；没有实际启动 Vite 开发服务器确认代理下同源成立；没有跑前端测试（未改 `web/`）。
+- **提交**：`8e68d8d`（Web 服务 4 项）、`6934a62`（引擎与 CLI 探测 3 项）。
+
+<a id="20261205-042200-plan-lint-rfc-draft"></a>
+### [20261205-042200-plan-lint-rfc-draft] 起草计划体检（Plan Lint）RFC，用户决定排在 Phase 10/11 之前
+
+- **目的**：用户读完 `reports/PMP 思想优化多智能体编排.md` 后要求起草 RFC，选的是报告的第一优先建议：计划注册时做确定性校验，把规划器规则 11 和覆盖性检查从提示词变成机器检查。
+- **文件**：新增 `docs/RFC_PLAN_LINT_DRAFT.md`。没有改 `.baton/00_RFC.md`，也没有改代码。
+- **内容**：四项检查（`verify_scope`、`criterion_unscheduled`、`parallel_overlap`、`empty_scope`），解析不了的记“未能判定”；结果写成 `plan_lint_reported` 事件，只报告、不改状态机、零模型调用、零命令执行、不改模式；续跑时按计划规范化哈希决定是否重新体检；分 M1（内核与引擎接入）和 M2（运行总览、事件标签、晨报、导出）。
+- **决策**：
+  - 只报告不拦截：起草前用约 30 行的脚本检查 `run-20261204-181955-26e68a` 修复前的计划备份，标出 10 个任务，包含人工修复的全部 9 个，另有 1 个误报（`M1-T01` 的 `tests/test_stdlib_only.py`）。规则 11 的“会让断言过时”无法静态判定，所以检查只能当警告。
+  - “验收条件 → 任务”的外键需要改 `TaskSpec`，留给新 RFC；本期只用现有的“条件 ↔ 命令”绑定推导。
+  - 体检后让规划器重生成、以及以后升级为拦截，列为待拍板，草稿默认都不做。
+  - 2026-12-05 用户决定本期排在 Phase 10 与 Phase 11 之前；期号与是否写入 `.baton/00_RFC.md` 未定。
+- **验证**：草稿中的行号与行为按 `main`（`834465a`）逐处核对（`engine.py` 的 `_ensure_plan`、`db.py` 的 `register_plan`、`schemas.py`、`evidence.py` 的 `bound_not_run` 判定、`git_ops.py` 空白名单语义、`gates.py` 测试 ID 映射）。验收第 1 条的 10 个任务和 7 个 `npm` 任务来自对上述计划备份的实际脚本输出。未验证：探测脚本是草稿外的临时代码，正式实现的结果需按验收条目重测。
+- **提交**：未提交。
+
+<a id="20261205-091500-signoff-summary-markdown"></a>
+### [20261205-091500-signoff-summary-markdown] 终审页「已完成」与「最终交付成果」的任务摘要按 Markdown 显示
+
+- **目的**：终审页这两处的任务摘要原样显示 `##`、`- `、`**`、反引号和 `[名](D:/…)`，列表也被压成一行。
+- **原因**：`signOffOutcome.ts` 的 `plainText()` 把所有空白（含换行）压成一个空格，两处组件再把结果当纯文本输出；共享的 `MarkdownView` 只认 `https` 链接，加粗里的行内代码也不再解析。
+- **文件**：`web/src/components/guided/signOffOutcome.ts`（`plainText` 加 `keepLines`，只对任务摘要保留换行；标题与验收条件不变）；`SignOffOutcomeCard.tsx`（新增 `OutcomeSummary`：有块级语法用 `MarkdownView`，否则行内渲染；不含任何 Markdown 时仍走术语透镜 `TermScope`）；`GuidedSignOffPanel.tsx`（交付成果改用 `OutcomeSummary`）；`GuidedSignOffPanel.css`（摘要内 Markdown 沿用说明文字字号和颜色，恢复列表符号，收起时显示前几行）；`web/src/components/ui/MarkdownView.tsx`（非 `http(s)` 链接只显示链接文字；加粗内容再做行内解析）；对应测试 3 条。
+- **决策**：本地路径链接不做成可点链接，浏览器打不开且不安全，只留文字。列表符号只在这两处摘要里恢复；全局 `.markdown-view` 的列表符号被样式重置去掉，影响战报等其他地方，用户要求战报不动，未改。嵌套列表解析器本身不支持，仍是平铺。
+- **验证**：已验证。`npx vitest run` 117 个文件 1594 条全过，`npm run build` 通过；在本机 7860 的 Studio 打开 `run-20261204-181955-26e68a` 终审页，两处共 44 条摘要按块级 Markdown 渲染，标题、列表符号、加粗里的代码、本地链接文字均截图确认。
+- **附带分析（未改）**：战报摘要下方两条提示——“55 次调用中 54 次上报了用量”缺的是 `M2-T02` 的 `critical_executor` 那次 2400 秒超时被杀的调用（事件 2206），没有用量回执，总花费不含它；“需要原蓝图和第 2 步修订入口才能提出修改”是因为当前引导会话为空（`latest_rfc_draft` 为空、未关联该运行），该运行不是从这个会话的蓝图发车的。
+- **提交**：`20a497e`。
+
+<a id="20261204-222125-p10-m1-task-amendment"></a>
+### [20261204-222125-p10-m1-task-amendment] Phase 10 M1 任务范围修订恢复人工决策
+
+- 2026-12-04 22:21 PST，在 `baton/26e68a/ms-m1-r1` 修复里程碑审校的阻塞项。修复前，两条新增用例分别用 `smart_guard` 的非叶子任务和 `final_gate_only` 的叶子任务复现了同一问题。机械门禁通过后，策略复审将 `PLAN_AMENDMENT` 改成 `PASS`，运行进入了 `READY_FOR_FINAL_GATE`。
+- `src/vibebaton/engine.py` 恢复任务的单次审校路径。所有策略下，任务级 `PLAN_AMENDMENT` 都会保存原始评审，记录 `plan_amendment_requested`，并由现有调度逻辑将运行置为 `WAITING_HUMAN`。`tests/test_approval_policy_web.py` 核对退出码为 0 的门禁回执、修订原因、里程碑分支提交和依赖任务状态。常规 `PASS` 用例继续验证热重载期间的运行快照隔离及最终合并审批。
+- 三条里程碑门禁均通过。Python 审批策略、Web、CLI、MCP 与谱系套件 35 项，Web 服务、引擎谱系和标准库兼容套件 108 项，`npm.cmd --prefix web test -- src/policy/approvalPolicy.test.ts` 6 项。既有任务修订通知回归另有 1 项通过。用例运行于隔离 Git 仓库，执行真实机械门禁并使用模拟模型。
+- M2 将按 RFC 一并交付叶子校验、策略事件归因、挂账和里程碑第 0 轮补齐。里程碑级 `final_gate_only` 修复循环为过渡实现，轮数保存在内存中，守护进程重启后重置。已自测，待验收。修复差异位于当前工作树，基线为 `a285eab`。
+
+<a id="20261205-005934-p10-m2-deferral-gate"></a>
+### [20261205-005934-p10-m2-deferral-gate] Phase 10 M2 叶子任务策略复审门禁修复
+
+- 2026-12-05 00:59 PST，在 `baton/26e68a/ms-m2-r1` 复现 Web 门禁失败。M1 用例对已通过机械门禁的 `final_gate_only` 叶子任务断言一次评审。M2 RFC 要求初审返回 `PLAN_AMENDMENT` 后追加一次带策略事件 ID 的白名单内复审。
+- `tests/test_approval_policy_web.py` 核对复审返回无挂账证据的 `PASS` 时，运行进入 `WAITING_HUMAN`，里程碑分支仍指向起始提交。新增从 Web 发车到成功销账的用例，使用真实 Git 和 Python 门禁，验证任务提交范围、策略归因、共享适配器的第 0 轮补齐与最终合并审批。非叶子任务用例继续校验只评审一次，下游保持待派发。
+- 修复前原用例实测评审调用两次并失败。修复后三个定向用例通过，审批策略门禁 33 项通过（241.665 秒），Web 与引擎门禁 34 项通过（163.908 秒）。验证使用当前工作树的 `src`。
+- 首轮全量门禁运行 1,607 项（1,398.805 秒），退出码为 1，5 项失败、1 项错误、11 项跳过。定向复现了其中三个审批契约问题。示例配置仍含 `rfc_signoff`，导致新项目的 `export-case` 失败输出夹带弃用告警。Guided 选型事件和角色配置响应的测试也沿用了新增策略字段之前的结构。
+- `baton.example.toml` 改用新项目默认 `smart_guard` 的规范门禁数组。新增 `baton init` 回归验证生成的配置可无弃用告警加载。Guided 用例同时验证 `lean_flow`、阵容 `preset`、策略快照及幂等重发。角色配置用例核对策略字段和限额默认值共存。三处原失败用例与新增初始化用例均已通过。
+- 最终差异的审批契约扩展套件运行 100 项（41.103 秒），99 项通过、1 项按既有条件跳过。审批策略门禁复跑 33 项通过（239.769 秒），Web 与引擎门禁复跑 34 项通过（162.933 秒）。
+- 最终 `python -m unittest discover -s tests` 运行 1,608 项（1,382.639 秒），1,593 项通过、11 项跳过、2 项失败、2 项错误，退出码为 1。首轮全量的三处审批契约失败均已消除。
+- CLI 超时、门禁取消和孙进程管道清理三项异常在当前树及 M1 基线 `6c7c9c7` 的独立快照复现。受控探针的 `taskkill /T /F` 返回 `Access denied` 且测试子进程保持运行。[CLI 超时](tests/test_cli_usage_billing.py) · [门禁取消](tests/test_gates.py) · [进程管道清理](tests/test_wave1_cli_sandbox.py)
+- 跨来源工作区切换用例出现一次客户端 `WinError 10053`，同次服务端记录 `403`。首轮全量、跨来源守卫套件 6 项和故障用例连续 20 次复跑均通过。守卫实现和用例与工作树基线相同。[跨来源守卫回归](tests/test_guided_api.py)
+- 原始回执位于 `%TEMP%/vibebaton-m2-r1-20261205-005934/`。`gate-1-final.log`、`gate-2-final.log` 和 `gate-3-final.log` 对应三条里程碑门禁，`baseline-process-lifecycle.log`、`taskkill-probe.log` 和 `origin-guard-repeat.log` 对应异常定位。已自测，待验收。全量门禁待可终止测试子进程树的宿主复验。回退参考为工作树基线 `e47d0e9`。
+
+<a id="20261205-023315-p10-m2-milestone-gate-required"></a>
+### [20261205-023315-p10-m2-milestone-gate-required] Phase 10 M2 挂账收口要求里程碑门禁
+
+- 2026-12-05 02:33 PST，在 `baton/26e68a/ms-m2-r2` 修复 M2 审校阻塞项。修复前，新增的三条回归复现了四个输入均以 `FAILED` 结束，包括空门禁、纯空白命令、恢复时已有挂账但缺少门禁，以及门禁未产出结果。
+- `src/vibebaton/engine.py` 在策略复审前检查任务所属里程碑是否配置了至少一条非空白门禁命令。缺少门禁时，任务在合入前进入 `WAITING_HUMAN`，请求 `task_scope_amendment`。已有挂账的里程碑在缺少门禁时于第 0 轮派发前请求 `milestone_amendment`，门禁未产出结果时也走同一人工决策。等待期间保留挂账和里程碑分支。
+- DeskPilot 回归核对了真实任务门禁回执、人工决策类型、派发次数及挂账事件。恢复用例补回工作簿门禁并批准修订后，在同一运行核验销账并到达 `READY_FOR_FINAL_GATE`。三条定向回归通过（28.566 秒）。
+- M2 现有行为补记。机械门禁失败触发任务升级后，专家修复的候选仍经任务审校。第 0 轮执行中断后，恢复时补记 `interrupted`，转入门禁与审校，再按结果决定是否使用常规修复轮次。
+- 第一条里程碑门禁 36 项通过（274.877 秒）。第二条首跑暴露了通知用例的夹具缺少里程碑门禁。`tests/test_engine_notifications.py` 补上实际 JSON 校验，保留原有的策略复审和人工批准提示词断言。第二条复跑 34 项通过（164.183 秒）。
+- 最终 `python -m unittest discover -s tests` 运行 1,611 项（1,422.870 秒），1,597 项通过、11 项跳过、2 项失败、1 项错误，退出码为 1。异常用例与上轮 M1 基线 `6c7c9c7` 的独立复跑一致，包括 [CLI 超时](tests/test_cli_usage_billing.py)、[门禁取消](tests/test_gates.py) 和 [孙进程管道清理](tests/test_wave1_cli_sandbox.py)。本轮独立复跑重现了这三项异常，相关进程实现和测试文件与该基线一致。
+- 本轮用短时测试子进程核对 `taskkill /T /F`，当前 Windows 执行环境返回 `Access denied`，子进程仍在运行。回执位于 `%TEMP%/vibebaton-m2-r2-20261205-023315/`，其中 `gate-1.log`、`gate-2-final.log` 和 `gate-3-final.log` 对应最终三条门禁，`regression.log`、`process-lifecycle.log` 和 `taskkill-probe.log` 对应定向回归、异常复现与权限探针。
+- 已自测，待用户验收。专项验证使用隔离 Git 仓库、真实机械门禁和模拟模型。全量门禁需要在可终止测试子进程树的 Windows 环境复验。回退参考为工作树基线 `30455bd`。
+
+<a id="20261205-044656-p10-m3-typed-conflict-gate"></a>
+### [20261205-044656-p10-m3-typed-conflict-gate] Phase 10 M3 真实冲突与限额快照回归
+
+- 2026-12-05 04:46 PST，在 `baton/26e68a/ms-m3-r1` 复现第二条 M3 门禁失败。旧测试期望关闭自动解冲突后运行返回 `FAILED`。现行 RFC M3 要求真实冲突进入 `WAITING_HUMAN`，持久化 `merge_conflict` 决策，本轮按该契约补齐回归。
+- `tests/test_conflict_resolver_engine.py` 在 `final_gate_only` 下制造实际的并行任务冲突，核对等待任务、决策 ID、候选提交和等待事件一致，并验证已合入任务的成果保留、冲突候选未推进分支、合并工作树已清理。夹具关闭桌面通知，避免自动化测试启动真实通知进程。
+- 冲突引擎模块 4 项通过（36.203 秒）。第一条里程碑门禁 30 项通过（74.422 秒），第二条 101 项通过（67.843 秒）。两个门禁均退出码 0，回执中 `ResourceWarning` 为 0。
+- 全量门禁触发限额快照的四个旧断言失败，`tests.test_limits_api` 独立复现。`tests/test_limits_api.py` 精确验证含 `approval_policy` 与 `open_decisions` 的八字段响应，覆盖指定运行和最新运行两个查询入口。断言同时核对限额遥测，以及暂停期间出现决策后运行仍处于 `PAUSED`。限额 API 模块复跑 6 项通过（0.988 秒）。
+- 当前 Windows 环境的短时子进程探针得到 `taskkill /T /F` 退出码 1 和 `Access denied`，子进程仍运行。独立复跑 M2 已记录的三个进程生命周期用例，重现 CLI 超时和门禁取消后子进程仍写入 `finished`，以及孙进程占用临时目录导致 `WinError 32`。相关实现与测试文件同 M2 基线 `64497ba`。
+- 全量 `python -m unittest discover -s tests` 首跑 1,641 项（1,579.996 秒），11 项跳过，6 个失败断言、1 个错误，退出码为 1。四个失败断言来自修订前的限额快照子用例，修订后按模块和发现模式复跑均通过。其余两个失败和一个错误与上述进程生命周期复现一致。全量通过仍需在可终止测试子进程树的宿主复验。
+- 两组回归最终合跑 10 项通过（37.307 秒）。已自测，待用户验收。回执目录为 `%TEMP%/vibebaton-p10-m3-r1-20261205-044656/`。`gate-1.log`、`gate-2.log`、`gate-3.log` 对应三条门禁，`limits-api-before.log`、`limits-api-final.log`、`limits-api-discovery.log` 记录快照复现和复跑，`regressions-final.log` 记录最终合跑。`taskkill-probe.log`、`process-lifecycle.log` 记录进程权限证据。工作树基线 `478042a`，回退参考为本轮差异。
+
+<a id="20261205-081420-p10-m4-t07"></a>
+### [20261205-081420-p10-m4-t07] Phase 10 审批策略接线与销账回执
+
+- 2026-12-05 08:14 PST，在 `baton/26e68a/m4-t07` 从 `9930614` 接续 M4。工作台通过现有发车意图保存单次策略覆盖，用带版本和幂等键的接口按决策 ID 放行，收到响应后刷新所查看的运行。晨报按离开游标统计，验收页按运行完整事件统计。挂账通过运行范围查询读取，销账链接打开其实际里程碑门禁回执。
+- 英文浅色桌面首轮通过项目默认、发车确认、切档及同类自动放行。工作簿任务和里程碑门禁均退出 0，夹具的里程碑审校回执遗漏 `resolved_deferral_ids`，引擎按规则拒绝销账。夹具补齐逐项确认后，真实工作簿门禁与里程碑审校在隔离仓库登记销账。发车覆盖是 `step_by_step`，项目默认仍是 `final_gate_only`。切档后原有三条决策仍等待，显式应用后才消费获免的里程碑决策。勾选同类后，所选任务记为人工批准，同类任务记为策略自动放行。
+- 审计覆盖工作台、默认设置、审批选择器、发车确认、任务决策、情境抽屉、晨报和验收页。沿用 Studio 石墨配色与线性图标，以来源任务、验收条款和门禁回执为视觉重点。按 Damir Sokolovsky 的 Unslop（CC BY 4.0）逐遍核对。[Unslop 九遍规则](https://github.com/heydamir/unslop/blob/main/skills/unslop/SKILL.md)
+
+| 检查 | 结果 |
+| --- | --- |
+| 间距 | 策略选项和折叠标题使用 44px 触控高度。策略区、计数行和挂账明细沿用 4px 间距网格。 |
+| 颜色 | 策略、挂账状态和计数使用中性色。门禁通过计数保留按真实回执显示的绿色。 |
+| 图标 | M4 组件源码扫描为零表情符号。状态和来源用文字标明。 |
+| 文案 | 晨报将旧的裁决总数改为中性标签，另列人工批准和策略自动处理。审批与挂账标签双语对应，英文使用 ASCII。 |
+| 字体 | 字号和字重通过令牌契约，审批版本、计数及回执数字对齐。 |
+| 布局 | 晨报计数改为平铺，发车与任务决策的策略栏使用分隔线。发车确认、任务决策及抽屉的主操作通过单主按钮断言。 |
+| 细节 | 策略编辑保存后焦点返回切档入口。销账链接展开并聚焦对应回执，裁决与回执保留可见焦点环。 |
+| 视觉 | 策略提示、挂账及回执保留实际业务信息，状态文本和门禁输出可直接核对。 |
+| 动效 | 组件源码与新增策略样式通过循环脉冲和装饰特效检查。 |
+
+- 前端 `npm --prefix web test` 通过 118 个文件、1,668 项，含 `tokensContract.test.ts` 46 项。`npm --prefix web run typecheck` 和生产构建 `npm --prefix web run build -- --configLoader runner` 均退出 0，构建有既有分块体积提示。构建输出到临时目录供浏览器加载。
+- RFC 第 15 条使用生产构建 `index-BQkHYzWU.js`，在隔离仓库跑完 8 组中英文、深浅主题组合。`1280×860` 仅用键盘操作，`375×812` 使用 Chromium 触点操作，并在同尺寸用键盘核验焦点。页面和各操作面横向溢出均为 0，共验证 156 次可见焦点，保存 64 张 PNG。每组同时核对一条人工批准、三次策略处理、一个已销账条目和零未销账条目。晨报与验收页均从 `M1-T05` 挂账打开同一条 `M1` 门禁回执，工作簿校验退出 0。浏览器夹具使用模拟模型输出，真实运行 HTTP 接口、Git 隔离和机械门禁。[走查驱动](tests/browser/p10_walkthrough.mjs)
+- 浏览器证据位于 `%TEMP%/vibebaton-p10-m4-t07-verified/browser/`。每组的 `out/` 包含截图和 `result.json`。`matrix.json` 的 SHA-256 为 `bc5cf76932c834d641d2d82f94c51fa37eb9438bcdbeda8d5bfd066dcdc9f702`，可通过 `node tests/browser/p10_walkthrough.mjs DIST OUTPUT` 在新的输出目录重跑。
+- 全量 `python -m unittest discover -s tests` 运行 1,645 项，1,631 项通过、11 项跳过、2 项失败、1 项错误，退出码为 1（1,483.908 秒）。CLI 超时和门禁取消后，测试子进程仍写入 `finished`。孙进程持有管道的用例在清理临时目录时返回 `WinError 32`。独立子进程探针复现 `taskkill /T /F` 退出码 1、`Access denied`，子进程仍运行。三项与 M3 基线的进程权限异常一致。原始回执为 `%TEMP%/vibebaton-p10-m4-t07-python.log`。
+- `tests.test_approval_policy_report` 和 `tests.test_approval_policy_resolve_api` 独立合跑 15 项通过。`git diff --check` 通过，19 个改动路径均在任务白名单内。四个受保护路径的校验与基线一致。
+- 更新 [README 审批策略](README.md#approval-policy) 和 [AGENTS.md](AGENTS.md) 入口。前端和浏览器已自测，待用户验收。Python 全量门禁需要具备测试子进程树终止权限的宿主复验。回退参考为工作树基线 `9930614` 和本轮差异。
+
+<a id="20261205-120000-p10-final-gate-merge"></a>
+### [20261205-120000-p10-final-gate-merge] Phase 10 自举运行终审合入 main：先清挡路文件，再经 dev 化解冲突
+
+- **目的**：用户在终审页点“批准并合并”后没有合并，要求暂存挡路文件后合并，再解决冲突后合并。
+- **第一次失败**：工作区有 7 处未提交文件（`.baton/baton.toml` 和未跟踪的草稿、报告）。这次运行 `start_sha` 为空，走 `web_server.py` 的旧版批准分支：409 只回一句话，不带 `DIRTY_WORKTREE` 码和文件清单，也不支持 `stash_dirty`，界面认不出，没有给出“暂存后批准”的提示。产品缺陷未修。
+- **第二次失败**：暂存后再批准，squash 在 `LOG.md`、`LOG-INDEX.md`、`engine.py`、`tests/test_conflict_resolver_engine.py` 冲突。运行期间 main 多了 13 个提交，旧版分支不会自动整合基准。
+- **处理**：在临时工作树 `../VibeBaton-merge` 把 main 合进 dev（`74e5add`），冲突处理见该提交说明；另修了合并后才暴露的 3 处测试（两个审批策略 Web 测试类补 `VIBEBATON_DEV_ORIGINS`，清理失败测试的替身补 `resolve_ref_sha`）。随后再次“暂存 → 调 `/finalize` 批准 → 恢复”，合入为 `ca8b7e0`，运行为 `COMPLETED`。
+- **文件保全**：两次暂存前都把 7 处文件复制到临时目录；`git stash pop` 会把 LF 文件变成 CRLF，恢复后用备份覆盖，逐字节比对一致。
+- **验证**：已验证。合并后的 dev 上 Python 全量 1682 条 0 失败模块（跳过 10 条），前端 1678 条全过，类型检查和构建通过；`ca8b7e0` 与 dev 树完全相同；工作区与 HEAD 一致；运行状态为 `COMPLETED`。
+- **留存**：备份标签 `baton-backup/run-20261204-181955-26e68a` 指向合入前的 main（`1332fb6`），可用于回滚。
+- **提交**：`74e5add`（dev 上的合并）、`ca8b7e0`（合入 main）；未推送。
+
+<a id="20261205-130000-rfc-studio-workbench-p11-plan-lint"></a>
+### [20261205-130000-rfc-studio-workbench-p11-plan-lint] 新 RFC 立项：Studio Workbench Phase 11（计划注册时的确定性体检，Plan Lint）
+
+- **目的**：Phase 10 已合入并推送 `main`（`ca8b7e0`、`1bebd2c`）后，经用户授权把计划体检草稿立项：现行 Phase 10 RFC 原样归档到 [docs/RFC_STUDIO_WORKBENCH_P10.md](docs/RFC_STUDIO_WORKBENCH_P10.md)（文件开头加一行归档说明），草稿写入 [.baton/00_RFC.md](.baton/00_RFC.md)，更新 [AGENTS.md](AGENTS.md) 索引。
+- **用户拍板（2026-12-05）**：期号定为 Phase 11，原失败诊断草稿与分支（`feat/p11-failure-diagnosis`，分支名不改）顺延为 Phase 12；体检只报告，不把发现反馈给规划器重生成；本期不升级为拦截。顺序：Phase 10 合入后开工本期，本期合入后再把失败诊断分支变基到最新 `main`。
+- **立项前复核**：草稿原按 `834465a` 核对，已按 `1bebd2c` 逐条复核现状核对表与正文里的代码位置，更新 `engine.py`（`_ensure_plan` 及三条分支、精简计划、门禁命令）、`db.py`、`schemas.py`、`evidence.py`、`gates.py`、`report.py`、`case_export.py` 的行号，结论未变。补了一处事实：续跑分支只有在运行尚未登记里程碑时才调用 `register_plan`，所以 M1 的体检钩子改写为「三条路径返回计划之前」，不依赖本次是否调用了 `register_plan`。来源报告未入库，改为纯文字引用，避免公开仓库里出现失效链接。
+- **自检**：`check_rfc_readiness` 评分 100、`safe_for_overnight: true`、无缺失章节、零警告；新旧两份 RFC 的相对链接全部可解析；`tests.test_rfc_checker` 通过。回退标签 `pre-rfc-p11-20261205` 指向 `1bebd2c`。
+- **未做**：未开工、未启动自举运行、未刷新 `.bootstrap-runner`、未推送。本地草稿 `docs/RFC_PLAN_LINT_DRAFT.md` 保留未入库。四个受保护本地路径保持原状。
+
+<a id="20261205-191000-p11-push-and-bootstrap-start"></a>
+### [20261205-191000-p11-push-and-bootstrap-start] 推送 Phase 11 立项并启动自举施工
+
+- **目的**：用户授权推送并启动 Phase 11（计划体检）自举施工。
+- **推送**：`main`（`863823d`）与回退标签 `pre-rfc-p11-20261205` 已推送到 `origin`。
+- **dev 对齐**：本地 `dev` 原有 Phase 10 自举运行的里程碑提交（`74e5add` 等，树与 `main` 只差 LOG），先打回退标签 `pre-rfc-p11-dev-20261205`（指向 `74e5add`），再把本地 `dev` 指到 `863823d`，让本期里程碑分支从含新 RFC 的基线开始。`origin/dev` 不是 `main` 的祖先，对齐需要强推，所以没推 `dev`，远端 `dev` 保持原样。
+- **runner**：`promote-seed --dest .bootstrap-runner` 刷新冻结快照，旧快照留在 `.bootstrap-runner.previous-oim4c_fi`；`engine.py`、`web_server.py`、`approval_policy.py`、`config.py` 的 SHA-256 与源码一致。
+- **发车**：用 runner（`PYTHONPATH=.bootstrap-runner/src`）以隐藏窗口执行 `run --mode overnight --detach`，运行 `run-20261205-110544-da3430`，守护进程 pid 16768；规划器 `claude_sub/fable@high` 已开始调用。没有传 `--approval-preset`：审批策略取项目默认，`baton.toml` 里的旧数组按 Phase 10 规则展开为 `task_scope_amendment`、`milestone_amendment`、`final_merge`（档位 `custom`），`rfc_signoff` 记弃用告警后忽略。受保护的 `baton.toml` 未改。
+- **验证**：已验证运行创建、策略快照事件 `approval_policy_updated` 与规划器 `role_invoked` 落库，守护进程在跑。施工结果未验证。
+- **提交**：本条记录单独提交。
+
+<a id="20261205-203000-p11-rfc-fix-and-run-retry"></a>
+### [20261205-203000-p11-rfc-fix-and-run-retry] 修正 Phase 11 RFC 两处歧义，批准 M1-T03 修订，扩大 M1-T02 白名单后重试自举运行
+
+- **起因**：自举运行 `run-20261205-110544-da3430` 约一小时后停在 `WAITING_HUMAN`。M1-T01、M1-T04 已通过；M1-T02（`verify_scope` 回归测试）三次门禁失败后判 `FAILED`；M1-T03（验收条件检查测试）提出 `task_scope_amendment`。两处都源于立项时 RFC 的写法，不是执行模型的错。
+  - M1-T02：RFC 同时写了「点分 ID 映射到零个或多个文件记为未能判定」和「本任务新建、仓库里还不存在的测试不报」。T01 按前一句实现，命令里只要有一个新建测试模块，整条命令就记为 `ambiguous_module`，`26e68a` 夹具的 10 个任务一个也标不出。T02 白名单只有测试文件，改不了实现。
+  - M1-T03：RFC 要求体检结论与 `derive_evidence` 的 `bound_not_run` 完全一致，但 `derive_evidence` 只把人工确认的绑定计入 `bound_not_run`（`evidence.py:617`、`:684`），只有计划提议的条件不会落入该状态。
+- **RFC 修正**（[.baton/00_RFC.md](.baton/00_RFC.md)，用户授权）：只有映射到多个文件才算未能判定，零匹配视为新建测试、跳过且不影响同命令其他引用；一致性断言限定在确认绑定范围内，只有提议的条件只断言体检给出 warning。`check_rfc_readiness` 仍为 100、零警告。运行使用发车时的 RFC 快照，此修正只校正规格，不影响在途运行。
+- **运行处置**（按 `26e68a` 的人工修复先例）：
+  - 备份计划为 `01_PLAN.dag.before-m1-t02-scope-fix.json`，在 `01_PLAN.dag.json` 里给 M1-T02 白名单加 `src/vibebaton/plan_lint.py` 和 `tests/test_plan_lint.py`（后者有一条按旧写法断言 `tests.test_missing` → `ambiguous_module`），`verify_cmd` 加跑 `tests.test_plan_lint`，删去原描述里「不得修改 plan_lint.py、留给 M1-T05」一句，追加零匹配规则与「不得为掩盖回归削弱或删除断言」的范围说明；`validate_graph` 通过。
+  - 用 runner 的 `resolve --resume` 批准 M1-T03，备注写明上述一致性范围；守护进程启动后因 M1-T02 已 `FAILED` 立即判里程碑失败，运行转 `FAILED`。
+  - 用 runner 代码按 Studio `/retry` 的同样步骤（`retry_failed_run`、`resume_run`、派生守护进程）重试，运行恢复 `RUNNING`，M1-T02（`codex_sub/gpt-6.2-sol@max`）与 M1-T03 重新执行。
+- **验证**：已验证运行状态、事件与两项任务重新分配落库；两项任务能否通过未验证。
+- **反思**：立项前复核只核了行号，没有逐句核对 RFC 自身规则之间以及与现有证据模型的一致性；这两处本可在立项时发现。
+- **提交**：本条记录与 RFC 修正同一提交。
+
+<a id="20261205-213000-local-branch-cleanup"></a>
+### [20261205-213000-local-branch-cleanup] 清理本地分支，删除已入 RFC 的计划体检草稿
+
+- **目的**：用户要求删除计划体检草稿、清理分支。
+- **草稿**：删除未入库的 `docs/RFC_PLAN_LINT_DRAFT.md`，内容已在 `.baton/00_RFC.md`（Phase 11）。
+- **已合入分支**：用 `git branch -d` 删除 57 个已合入 `main` 的本地分支（`feat/*`、`fix/*`、`docs/*` 等）。保留 `main`、`dev`（已对齐 `main`）、`unslop` 与 `feat/p11-failure-diagnosis`（各有工作树、未合入），以及在跑运行 da3430 的 `milestone/da3430-m1` 和 `baton/da3430/*`。只删本地，远端未动。
+- **旧运行里程碑分支**：用 `git branch -D` 删除 43 个已结束运行的 `milestone/*` 分支（内容已以 squash 方式合入 `dev`/`main`，不是祖先，所以要强删）。删除前的指向如下，需要时可用 `git branch <名字> <提交>` 恢复（提交在被 gc 前仍可取回）：`milestone/03d01c-m1`@`a79f8ae`、`milestone/03d01c-m2`@`0360f6d`、`milestone/03d01c-m3`@`cbe580a`、`milestone/03d01c-m4`@`4c8df48`、`milestone/1a833f-m1`@`80df7f9`、`milestone/1a833f-m2`@`7e6163b`、`milestone/1a833f-m3`@`c717927`、`milestone/25c18a-m1`@`97e0e5a`、`milestone/25c18a-m2`@`c324048`、`milestone/25c18a-m3`@`740e604`、`milestone/25c18a-m4`@`ca64e6c`、`milestone/26e68a-m1`@`0cd3f23`、`milestone/26e68a-m2`@`0c6351b`、`milestone/26e68a-m3`@`87b9ae7`、`milestone/26e68a-m4`@`7a03472`、`milestone/6387b6-m1`@`caeae04`、`milestone/6387b6-m2`@`3df9b89`、`milestone/6387b6-m3`@`01a7470`、`milestone/67cb66-m1`@`7f6ccb4`、`milestone/67cb66-m2`@`ee954f7`、`milestone/67cb66-m3`@`46e8021`、`milestone/7aac35-m1`@`debdb9f`、`milestone/7aac35-m2`@`1cbf0c9`、`milestone/7aac35-m3`@`d7cd7fe`、`milestone/9a8071-m1`@`ee8d72b`、`milestone/9a8071-m2`@`3dff256`、`milestone/b2b3ff-m1`@`7f6c737`、`milestone/b2b3ff-m2`@`9b8f377`、`milestone/b2b3ff-m3`@`434ac30`、`milestone/b2b3ff-m4`@`4c9aa1e`、`milestone/b2b3ff-m5`@`b977bad`、`milestone/cae4b2-m1`@`607d74e`、`milestone/cae4b2-m2`@`563c9fc`、`milestone/cae4b2-m3`@`72631fc`、`milestone/e33e97-m1`@`f061c70`、`milestone/e33e97-m2`@`d5dfd44`、`milestone/e33e97-m3`@`443e45c`、`milestone/e815d5-m1`@`eb9c3a8`、`milestone/e815d5-m2`@`a827417`、`milestone/e815d5-m3`@`0af7b50`、`milestone/fc2591-m1`@`c16bccd`、`milestone/fc2591-m2`@`bbda514`、`milestone/fc2591-m3`@`453dc61`。
+- **验证**：`git branch` 只剩 `main`、`dev`、`unslop`、`feat/p11-failure-diagnosis`、`milestone/da3430-m1`、`baton/da3430/m1-t05`；在跑运行未受影响。
+
+<a id="20261205-220000-studio-rebuild-restart"></a>
+### [20261205-220000-studio-rebuild-restart] 重建前端并重启 7860 Studio，加载 Phase 10 审批策略界面
+
+- **起因**：用户开着的 Studio（PID 101936）在 2026-12-04 23:46 启动，`web/dist` 构建于 2026-12-05 09:10，都早于 Phase 10 合入（`ca8b7e0`，10:06），界面里没有审批策略选择器。
+- **处理**：在 `web/` 运行 `npm.cmd run build -- --configLoader runner` 重建 `web/dist`；用 WMI 隐藏窗口按原方式运行 `scripts/launch-studio.ps1 -Repo D:\Projects\VibeBaton\.`，脚本停掉旧实例并以 `--app` 拉起新实例（PID 76240，从仓库 `src` 加载代码）。自举运行 da3430 的守护进程（PID 74136）是独立进程，重启后仍在运行。
+- **验证**：已验证。内置浏览器打开 `#/settings/project`，「Project defaults」下显示「Default approval policy」三档（Smart guard 标 Recommended），当前档位 Custom、Approval gates 已开 3/4，带「Save approval policy」按钮。第一次打开时服务还没起来，项目默认值显示加载失败，刷新后正常。
+- **提交**：本条记录单独提交；`web/dist` 不入库。
+
+<a id="20261205-223000-da3430-smart-guard-and-handoff-removal"></a>
+### [20261205-223000-da3430-smart-guard-and-handoff-removal] 自举运行 da3430 中途切到 smart_guard，删除 HANDOFF_PHASE2.md
+
+- **目的**：用户已在 Studio 把项目默认审批策略改为 smart_guard（`baton.toml` 的 `require_human_approval_at` 变为 `["milestone_amendment", "final_merge"]`，旧的 `rfc_signoff` 一并去掉）。该改动按 Phase 10 的快照隔离不影响在途运行，所以经用户同意把在跑的 `run-20261205-110544-da3430` 也切过去，并删除早已过期的交接文件。
+- **切档**：调用 Studio（7860）的 `POST /api/runs/<id>/approval-policy`，`gates = ["milestone_amendment", "final_merge"]`、`expected_policy_version = 1`，带幂等键。返回 `version 2`、`preset smart_guard`、没有待决卡点，也就没有因新策略被豁免的卡点。事件流新增 `approval_policy_updated`（`actor = human`、`source = explicit`、`scope = run_baseline`），运行保持 `RUNNING`。此后符合条件的任务范围缺口按 Phase 10 的受控挂账流程处理；里程碑修订与最终合并仍需人工。
+- **删除**：删除未入库的 `HANDOFF_PHASE2.md`（Phase 2 交接文件，文件自述「Phase 2 完成后可以删」），用户确认。
+- **验证**：已验证接口返回与事件落库。新策略在后续卡点上的实际效果未验证。
+
+<a id="20261205-224500-report-to-docs-and-dev-force-push"></a>
+### [20261205-224500-report-to-docs-and-dev-force-push] 研究报告入库到 docs，远端 dev 强推对齐
+
+- **报告入库**（用户同意）：把未入库的 `reports/PMP 思想优化多智能体编排.md` 移到 [docs/REPORT_PMP_ORCHESTRATION.md](docs/REPORT_PMP_ORCHESTRATION.md)，正文不改，只在标题下加一行说明：它是 Phase 11 的来源；文中提到的四份研究笔记是本地文件、没有入库；现状描述以 `656f751` 为准。入库前查过，没有邮箱、密钥或本机用户路径，也没有相对链接。`research_notes/` 按建议留在本地。`.baton/00_RFC.md` 的来源行改回指向该文件的链接（立项时因报告未入库改成了纯文字）。
+- **远端 dev 强推**（用户同意）：`origin/dev` 停在 Phase 9 时期的 `f8e5e39`，内容早已压成一个提交进了 `main`，和 `main` 分叉。先把指向它的本地标签 `pre-rfc-p10-dev-20261204` 推到远端留底，再用 `--force-with-lease=dev:f8e5e39` 把 `dev` 推成本地 `dev`（`863823d`，自举运行 da3430 的基线，是 `main` 的祖先）。推送前核对过：默认分支是 `main`，`dev` 没有分支保护，也没有指向 `dev` 的开放 PR。
+- **验证**：`origin/dev` 与本地 `dev` 都是 `863823d`，且是 `main` 的祖先；远端标签 `pre-rfc-p10-dev-20261204`、`pre-rfc-p11-dev-20261205` 都在。
+
+<a id="20261205-230000-budget-lineup-plan-removal"></a>
+### [20261205-230000-budget-lineup-plan-removal] 删除已落地的预算阵容开工单
+
+- **目的**：用户确认删除未入库的 `docs/budget_lineup_plan.md`。它是「预算档位驱动推荐阵容」的开工单，对应功能已随 `feat/budget-lineup-and-studio-fixes` 合入 `main`。
+- **说明**：现行 RFC 的约束里仍把它和 `HANDOFF_PHASE2.md` 列为受保护本地路径。两个文件都已由用户确认删除，这条约束现在只剩 `.baton/baton.toml` 和 `.baton/guided/` 有实际意义。在跑的运行用的是发车时的 RFC 快照，所以 RFC 原文不改，下一期立项时再更新受保护路径清单。
+- **验证**：文件已不存在；它从未入库，git 中无变化。
+
+<a id="20261206-002200-assistant-design-feasibility-revision"></a>
+### [20261206-002200-assistant-design-feasibility-revision] 助手预研方案书按可行性评审修订
+
+- **目的**：用户要求分析 [docs/DESIGN_STUDIO_ASSISTANT.md](docs/DESIGN_STUDIO_ASSISTANT.md) 的可行性，并把评审意见落进方案书。结论是总体可行、无技术硬阻塞，但原稿有四处设计缺口。
+- **改动**：只改这一份预研稿（未入库），不动 `.baton/00_RFC.md` 和业务代码。新增 4.1.1 通道能力差；CLI 通道改为只读模板加预取模式、不做工具循环；API 通道加工具调用能力探测与数据外发告知；A 级动作改为白名单，B 级撤销加哈希校验，D 级写明切换工作区是服务器全局动作；新增提示词注入防护三条约束；期次 I 拆成 I-a / I-b / I-c；待核实清单从 5 项增到 8 项。第 2 节已拍板的十项决策未改。
+- **原因**：订阅 CLI 是无状态单次调用，接不了自定义工具，原稿把工具循环画成在线层的统一能力，立项后会返工；五个 CLI 施工模板全带写权限参数，助手不能复用；原期次 I 含六大块，比已交付的任何一期都大；传输层改为新增 `assistant_transport.py` 而不扩展 `http_provider.py`，是为了不动引擎的调用路径。
+- **验证**：方案书第 3 节的代码事实已对照当前工作树核实（`http_provider.py` 单轮非流式、`SUPPORTED_KEYS` 五个键、`brainstorm.py` 的 `_invoke` 绕过并发槽、`overlay.ts` 单浮层互斥、`_switch_workspace` 不检查活跃运行、`baton.example.toml` 的 CLI 模板参数）。**未核实**：活跃运行期间切换工作区的后果、主工作树有未提交改动时的发车与合并行为、各端点的流式工具调用兼容性，三项均已写入方案书第 8 节第 6–8 条。
+- **提交**：与本条记录同一提交，方案书随之入库。
+
+<a id="20261206-002700-da3430-gate-timeout-raise"></a>
+### [20261206-002700-da3430-gate-timeout-raise] 自举运行 da3430 门禁超时调到 3600 秒并重启守护进程
+
+- **目的**：M2-T06 第 1 次尝试的验收命令在 1800 秒处超时（exit=124），测试在正常推进，并没有失败。门禁超时写死在 `gates.py` 的 `run_gate_command` / `run_gate_suite` 默认参数里（1800 秒），`baton.toml` 没有对应配置项。M1 门禁单跑全量 Python 测试已经用了 1787 秒；T06 的验收命令先跑前端测试、类型检查和构建，再跑全量测试，必然超时。M2 里程碑门禁的全量测试也很可能超时。用户选择调高超时并重启。
+- **改动**：只改冻结的执行器快照 `.bootstrap-runner/src/vibebaton/gates.py`（不入库），两个默认值从 1800 改成 3600；仓库代码不动。原文件备份在会话临时目录。
+- **重启**：强制结束旧守护进程（pid 74136）及其 codex 子进程树，丢掉了正在跑的 T06 第 2 次尝试。之后执行 `store.resume_run`：先清掉死掉的执行锁，把忙碌中的任务改回 PENDING、运行改为 PAUSED，再恢复为 RUNNING。然后用快照 `PYTHONPATH` 拉起新守护进程（pid 56516）。
+- **验证**：事件依次记录了 `executor_recovered`、`run_resumed`、`daemon_spawned`；M2-T06 已重新分配给 critical_executor（第 3 次尝试），codex 进程在跑。新超时下门禁能否跑完，要等 T06 的验收结果才知道。
+- **遗留**：全量测试已接近 30 分钟，应另立任务提速，或让门禁超时可配置；下次 `promote-seed` 会覆盖本次快照改动。
+
+<a id="20261206-010100-assistant-design-codex-revision"></a>
+### [20261206-010100-assistant-design-codex-revision] 助手预研方案书经 Codex 修订，复核后补四处
+
+- **目的**：用户让 Codex 审查优化了 [docs/DESIGN_STUDIO_ASSISTANT.md](docs/DESIGN_STUDIO_ASSISTANT.md)（上一版 `881459b`），要求复核并修掉发现的小问题。本条同时补记 Codex 那一轮修订，它当时没有写 LOG。
+- **Codex 修订的要点**：第 3 节改为实测基线（工作区切换、主工作树与施工基线、精简流程、只读 CLI、Phase 12 诊断、设置页模态对话框）；CLI 通道改为复用 `rfc_format.dispatch_read_only` 已有的五套只读启动参数，纠正了上一版「须另配只读模板」的说法；D 级从「核实前默认拒绝」改为允许切换，条件是确认卡绑定工作区与对象状态、切换后旧卡失效、同一操作最多执行一次；B 级收紧为仅项目空闲时可写；C 级只在 `plan_flow` 判为 `lean` 时显示精简发车；新增 7.1 两条验收场景（有失败回执、证据不足）。
+- **本轮复核后的四处修改**：文件头修订记录 ID 原先指向 LOG 中不存在的条目且标注太平洋时间，改为本条 ID；4.1.1 标题由「三种通道」改为「四个能力档位」，与表格一致；拒绝码 `BOUNDARY_ACTIVE_MERGE_LOCK` 改名 `BOUNDARY_RUN_IN_PROGRESS`，与 B 级的新规则范围一致；4.4 补一条工具往返的轮数与字数硬上限。
+- **验证**：Codex 新增的 9 处代码引用已对照 `main`（`2a18c39`）和诊断分支（`3aaec30`）逐一核对，符号与行号一致。**未核实**：第 3 节所述的临时仓库实测与「70 项前端、19 项后端测试通过」，工作树里没有留下脚本或产物，只确认其结论与代码逻辑不矛盾。
+- **遗留**：第 3 节记录的「A 的旧页面延后提交，实际改到 B」是 Studio 现存缺陷，与助手无关，方案只防护了助手的确认卡，普通页面请求未处理，需另行立项修复。
+- **提交**：与本条记录同一提交。
+
+<a id="20261205-215829-p11-m1-t05-plan-lint-engine"></a>
+### [20261205-215829-p11-m1-t05-plan-lint-engine] Phase 11 M1-T05 计划体检引擎接入
+
+- 2026-12-05 21:58 PST，按 M1-T05 在 `baton/da3430/m1-t05` 接入计划体检。规划器、精简和预供计划三条路径均在任务派发前记录 `plan_lint_reported`，续跑复用同一入口。体检使用冻结的 RFC 快照、已确认的验收绑定和最近一次流程选择。
+- 回归示例的 `verify_cmd` 引用了仓库内已有的 `tests/verify_greeting.py`，首次体检产生一条 `verify_scope`。原样续跑沿用首份报告。将该文件追加到 `allowed_paths` 后续跑，报告增加一份，计划哈希改变，对应发现消除。[引擎回归](tests/test_plan_lint_engine.py)
+- RFC 快照沿用证据的路径规则和读取上限。快照打开异常和体检内核异常均触发 `plan_lint_failed`，消息上限为 500 字符。内核故障用例仍通过里程碑并到达 `READY_FOR_FINAL_GATE`。
+- 接入前的预供计划用例复现了报告数为 0。`python -m unittest tests.test_plan_lint_engine tests.test_engine_lean_flow tests.test_plan_lint tests.test_plan_lint_verify_scope tests.test_plan_lint_criteria tests.test_plan_lint_overlap tests.test_stdlib_only` 通过 47 项（87.977 秒）。快照读取故障用例与 `tests.test_evidence` 合跑 21 项通过。门禁回执位于 `%TEMP%/vibebaton-da3430-m1-t05-gate.log`。
+- 隔离 Git 和 SQLite 回归使用模型 CLI 替身核对事件顺序。单独调用钩子时，子进程、模型派发、通知和人工等待均为 0，状态、计划文件和运行限额前后一致。
+- 已自测，待用户验收。回退参考为工作树基线 `0a8f7fa` 和本轮差异。
+
+<a id="20261206-004421-p11-m2-t06"></a>
+### [20261206-004421-p11-m2-t06] Phase 11 M2-T06 晨报接线与双语双主题走查
+
+- 2026-12-06 00:44 PST，在 `baton/da3430/m2-t06` 从 `7e531d8` 接续 M2-T01 至 M2-T05。晨报的固定计数列表接入 `plan_lint_warnings`，用中性文字呈现「计划体检警告」和 `Plan check warnings`。服务器返回 `0` 时显示零，旧版响应省略字段时省略该行。[晨报组件](web/src/components/guided/BriefingRunBlock.tsx) · [双语回归](web/src/components/guided/BriefingRunBlock.test.ts)
+- 运行总览沿用 Studio 的石墨配色和现有运行抽屉。验收时核对计数、对应的任务与命令，以及是否保留唯一主操作。按 Damir Sokolovsky 的 Unslop（CC BY 4.0）逐遍复核体检区、晨报文案和实时事件。[Unslop 九遍规则](https://github.com/heydamir/unslop/blob/main/skills/unslop/SKILL.md)
+
+| 轮次 | 结果 |
+| --- | --- |
+| 间距 | 将体检区继承的 6px 和 2px 间距对齐 4px 网格，展开入口的实际高度至少为 44px。 |
+| 颜色 | 警告、提示、未能判定和零结果沿用中性文本与分隔线令牌。次级文字与抽屉底色对比度在浅色为 5.19:1，深色为 5.84:1。 |
+| 图标 | 展开入口使用浏览器原生指示符，计数和事件标签用文字区分。 |
+| 文案 | 只有失败事件时显示失败提示。双语键位一致，20 个英文短标签通过 ASCII 和句首大写检查。实时事件的两类标题与摘要均有双语映射。 |
+| 字体 | 计数使用 `tabular-nums`，数字字重绑定 `--fw-strong`，文件和命令使用现有等宽字体。中文启用严格换行。 |
+| 布局 | 长文件名在窄屏内换行，浏览器记录页面、抽屉、体检区、时间线和晨报的横向溢出，以及运行总览主按钮数。 |
+| 细节 | 验证键盘焦点环、展开和收起、触屏点击，以及体检失败后保留上次报告。 |
+| 视觉 | 检查项目用分隔线、标题和实际文件或命令构成，四类运行历史均核对了截图和 DOM 内容。 |
+| 动效 | 体检区沿用原生折叠，样式契约通过装饰动画检查。 |
+
+- 夹具在隔离 Git 仓库和 SQLite 中生成真实体检报告。混合报告为 `2 / 1 / 1`，零结果为 `0 / 0 / 0`，历史运行显示无记录提示。重新体检从不同计划哈希中只显示最新的 `1 / 0 / 0` 及对应文件。晨报四条运行的警告数分别为 `2 / 0 / 0 / 1`，`other` 均为 `0`。[夹具](tests/browser/p11_fixture.py) · [走查驱动](tests/browser/p11_walkthrough.mjs)
+- Chromium `158.0.8127.108` 加载生产构建 `index-DG1s-zBX.js`，覆盖 8 组。桌面 32 次键盘操作均验证了可见焦点，窄屏 32 次操作使用 Chromium 触点。两种语言的实时列表均出现 `plan_lint_reported` 的本地化标题，随后通过真实 SSE 收到 `plan_lint_failed` 并渲染对应标题。验收范围为隔离 Studio 与 Chromium 触屏模拟。
+
+| 语言 | 主题 | 1280×860 键盘，溢出 / 主按钮峰值 | 375×812 触屏，溢出 / 主按钮峰值 |
+| --- | --- | --- | --- |
+| zh | 浅色 | 通过，0px / 1 | 通过，0px / 1 |
+| zh | 深色 | 通过，0px / 1 | 通过，0px / 1 |
+| en | 浅色 | 通过，0px / 1 | 通过，0px / 1 |
+| en | 深色 | 通过，0px / 1 | 通过，0px / 1 |
+
+- 48 张截图和逐组 `result.json` 位于 `%TEMP%/vibebaton-p11-m2-t06-evidence-20261206-004311/`。`matrix.json` 的 SHA-256 为 `1ae2ec59dbbf0bdb372565e36e6a24f508ac15f5d6156e86dae3011ef1f37e43`。用 `node tests/browser/p11_walkthrough.mjs DIST OUTPUT` 在新输出目录复跑。此宿主默认 Chromium 在 DevTools `Page.enable` 超时，设置 `P11_CHROME_NO_SANDBOX=1` 后完成矩阵。夹具用已提交的隔离仓库和活跃运行会话进入施工页，避免启动向导中断键盘走查。
+- 修复前晨报的 4 条标签与计数断言复现缺失，接线后 6 项全部通过。`npm --prefix web test` 通过 121 个文件的 1,712 项，含 46 项令牌契约。`npm --prefix web run typecheck` 和使用 `--configLoader runner`、输出到临时目录的生产构建通过。
+- Python 专项门禁运行 69 项，68 项通过、1 项跳过，覆盖体检引擎、晨报、脱敏导出与标准库约束。`python -m unittest discover -s tests` 运行 1,724 项，1,709 项通过、11 项跳过、2 项失败、2 项错误，耗时 1,417.542 秒，退出码 `1`。回执位于 `%TEMP%/vibebaton-p11-m2-t06-python.log`。
+- 四项全量异常均可独立复现。`test_timeout_applies_while_cli_has_not_read_prompt` 和 `test_cancelled_gate_stops_its_worker` 的子进程继续写入 `finished`。`test_timeout_keeps_partial_output` 和 `test_3c_escaped_grandchild_holding_pipes_does_not_hang_cli_or_gate` 清理临时目录时返回 `WinError 32`。单独对测试子进程执行 `taskkill /T /F` 得到 `Access denied`，退出码 `1`，子进程仍存活。Python 全量待具备子进程树终止权限的宿主复验。
+- `git diff --check` 与十路径白名单校验通过。晨报、运行总览与浏览器走查已自测，待用户验收。可展开混合报告核对 `2 / 1 / 1`，再从「离开期间」查看该运行的晨报警告数 `2`。执行策略拦截了中间走查目录的递归清理，临时输出留在 `%TEMP%`。回退参考为工作树基线 `7e531d8` 和本轮差异。
+
+<a id="20261206-030000-p11-final-gate-merge"></a>
+### [20261206-030000-p11-final-gate-merge] Phase 11 自举运行 da3430 终审合入 main
+
+- **目的**：da3430 两个里程碑通过、停在待终审。用户先让核对，核对后同意按 P10 的办法合入。
+- **核对**：dev 比运行起点 `863823d` 多 M1、M2 两个里程碑提交，32 个文件，业务代码为新增的 `plan_lint.py` 和 `engine.py`、`report.py`、`case_export.py` 的小改动；`.baton/baton.toml`、`.baton/guided/` 未被触碰。验收第 11 条以 M2 里程碑门禁回执为证（五条命令全过，全量 Python 1724 条），门禁所跑代码树与 dev 相同。第 1 至 9 条逐条找到对应测试（如 26e68a 修复前恰好标出 10 个任务、体检结论与 `derive_evidence` 的 `bound_not_run` 一致、续跑改计划新增报告、体检零副作用），均在门禁中跑过。第 10 条没有只采信执行者报告：用 dev 重新构建，重跑 `tests/browser/p11_walkthrough.mjs`，中英文 × 深浅主题 × 1280 键盘 / 375 触屏共 8 组全部通过，并抽看截图。
+- **合入**：运行期间 main 多了 10 个文档和 LOG 提交，运行没有记录 `start_sha`，走旧版批准路径。先把 8 个未提交文件（`.baton/baton.toml`、`docs/DESIGN_STUDIO_ASSISTANT.md`、`.baton/guided/`、`docs/RFC_STUDIO_WORKBENCH_P11_DRAFT.md`、`research_notes/`）连同 SHA-256 备份到临时目录。在临时工作树把 main 合进 dev（`af58c91`），只有 `LOG.md`、`LOG-INDEX.md` 冲突：取 main 的全文，再把 dev 独有的两条运行记录追加到末尾，并按锚点重算全部索引行号（顺带修正了 main 上 9 条早已错位的行号，核对后全部索引行都指向正确锚点）。合并后前端 1712 条、类型检查、Python 全量 1724 条（跳过 10 条）全过。随后暂存未提交文件、调 `/finalize` 批准，合入为 `613b879`，运行为 `COMPLETED`；恢复暂存后用备份覆盖，8 个文件逐字节校验一致。
+- **验证**：已验证。`613b879` 与 dev 树完全相同；工作区只剩原有的 5 处未提交项；运行状态 `COMPLETED`。回滚可用运行开始时的备份标签 `baton-backup/run-20261205-110544-da3430`（指向 `863823d`）或合入前的 main `1dcf861`。
+- **未做**：未推送。门禁超时可配置（`feat/gate-timeout-config`）和 Studio 门禁可见性、画布修复（`fix/studio-gate-visibility-and-canvas`）两个分支尚未变基合入；执行器快照仍是改过门禁超时的旧快照，未 `promote-seed`；测试计时测量尚未做。
+
+<a id="20261206-013000-gate-timeout-config"></a>
+### [20261206-013000-gate-timeout-config] 门禁命令超时改为可配置（policies.gate_timeout_sec）
+
+- **目的**：自举运行 da3430 的 M2-T06 在 1800 秒硬超时处被掐断，只能改冻结的执行器快照绕过（见 [20261206-002700-da3430-gate-timeout-raise](#20261206-002700-da3430-gate-timeout-raise)）。用户要求提前把超时做成可配置项，避免 Phase 12 再遇到同样问题时又要改快照。测试提速等 da3430 跑完再单独测量。
+- **改动**（分支 `feat/gate-timeout-config`，工作树 `VibeBaton-gate-timeout`）：`config.py` 的 `PolicySettings` 新增 `gate_timeout_sec`，默认 1800，保持原行为；非正数直接报配置错误。引擎的 `_run_gates` 和 Studio 终审时在集成提交上跑的门禁（`_gate_integrated_commit`）都读这个值。`baton.example.toml` 加了一行注释说明。新增 `tests/test_gate_timeout_config.py`。`test_gate_feedback.py`、`test_allocation.py` 里两个假门禁函数的签名补上 `timeout_sec`。
+- **原因**：放在 `[policies]` 而不是 `[daemon]`，因为它约束的是验收策略，和 `machine_gate_before_ai_review` 同类；引擎每次跑门禁都从热加载的配置读取，改 `baton.toml` 后下一次门禁就生效。没有做按里程碑或按任务配置超时，现在没有这个需求。另开分支是因为 da3430 会改 `engine.py`，直接改 main 可能和它的终审合入冲突。
+- **验证**：先写测试，确认失败，再实现。全量 `python -m unittest discover -s tests`：1686 个测试，1657 秒，只有 `test_web_fullstack` 的 2 个用例因新工作树没有 `web/node_modules`、前端构建失败而报错。把主工作树的 `node_modules` 用目录联接挂进来后，重跑 `tests.test_web_fullstack`，5 个全部通过。
+- **后续**：P11 合入 main 后把本分支变基、合入，再 `promote-seed` 更新执行器快照。本地 `.baton/baton.toml` 要加 `gate_timeout_sec = 3600` 才能真正放宽，它是受保护路径，需用户同意后再改。
+
+<a id="20261206-012000-canvas-row-overlap"></a>
+### [20261206-012000-canvas-row-overlap] 运行画布同列卡片上下重叠修复
+
+- **目的**：用户反馈画布上每个框上下重叠。在 Studio 里打开 da3430 量了节点位置：同一里程碑的任务卡片纵向间距是 150px，而任务卡片实际渲染高 175px，相邻两张重叠 25px。`buildLiveRunGraph` 里专家会诊成员的纵向排布也用同一个 150。
+- **改动**（分支 `fix/studio-gate-visibility-and-canvas`，工作树 `VibeBaton-studio-fixes`）：`web/src/engine/liveRunGraph.ts` 抽出 `LIVE_ROW_GAP = 200`，任务行、里程碑评审卡的居中位置、会诊成员行都改用它。`liveRunGraph.test.ts` 加了间距测试。
+- **原因**：只改间距常量，不改卡片尺寸，也不引入自动布局库；`liveRunGraph.ts` 不在 da3430 的白名单里，和在跑的运行不冲突。
+- **验证**：先写测试，确认在 150px 时失败，再改。`src/engine` 下 vitest 218 个用例全部通过。用本分支构建的前端在 7861 端口打开 da3430：15 个节点两两检查包围盒，没有重叠；截图确认。
+
+<a id="20261206-013500-gate-visibility"></a>
+### [20261206-013500-gate-visibility] Studio 详情面板显示门禁记录和运行中门禁的实时输出
+
+- **目的**：用户反馈门禁的实时信息看不到，全量测试的信息也看不到。排查结果有两层。第一，门禁命令的输出要等命令结束才一次性收回，运行中没有任何地方可读。第二，门禁回执其实已经记下（命令、通过与否、耗时、输出末尾），但任务和里程碑的详情面板都不显示，只有事件流和终审简报里零星可见，所以 M1 那次 1787 秒的全量测试在 M1 详情里一个字都没有。用户选择两块都做。
+- **A：详情里显示门禁记录**：新增 `web/src/components/guided/GateActivity.tsx`（及 css、测试），挂在任务详情和里程碑详情下方，列出该任务或里程碑的全部回执，最新在前：命令、通过或未通过、退出码、用时，可展开看输出末尾；unittest 输出会单独提出 `Ran N tests in Xs · OK / FAILED (...)` 汇总行。数据用工作台已经加载的回执，不加接口。
+- **B：运行中的实时进度**：`gates.py` 的 `run_gate_command` 新增可选 `live_log`，输出边读边追加写入日志文件（上限 16 MB），结束时写一行带退出码的结尾标记；`run_gate_suite` 新增 `on_command_start` 回调。引擎 `_run_gates` 在每条命令开始前记一条 `gate_started` 事件（第几条、共几条、命令、超时上限、日志键），日志放在 `.baton/runs/<run>/gates/<键>.log`。Studio 新增 `GET /api/runs/<id>/gate-logs/<键>`，只认本运行 `gate_started` 事件记录过的键，返回日志末尾 16 KB 和是否已结束。前端在任务处于 GATE_CHECKING 或里程碑处于 RUNNING、且该目标最近一次 `gate_started` 之后还没有新回执时，显示「正在跑第 k/n 条检查」、命令、已用时间、超时上限和最新输出，每 3 秒刷新一次、自动滚到最新一行，读到结束标记后停止。事件流标签补了 `gate_started`。
+- **原因**：实时输出走文件加轮询，不走事件流，避免把大量输出写进数据库；接口只按已记录的键读文件，防止路径穿越。文案放在组件内（沿用 `BriefingRunBlock` 的做法），没有放进 `messages.ts`，因为 da3430 正在改那个文件，减少变基冲突。通过状态不用绿色，遵守样式契约测试（`--status-passed` 只许终审面板使用）。本分支改为基于 `feat/gate-timeout-config`，因为两边都改了 `_run_gates` 同一行。
+- **范围限制**：B 要改引擎，正在跑的 da3430 用的是冻结的执行器快照，所以它不会产生 `gate_started`，只能看到 A 的回执列表；P11 合入、本分支合入并重新 `promote-seed` 之后的运行才有实时输出。Studio 终审在集成提交上跑的门禁（`_gate_integrated_commit`）没有接实时日志。
+- **验证**：后端新增 `tests/test_gate_live_log.py`（运行中写入、结尾标记、回调顺序、末尾截断、引擎事件、接口 404 规则），先失败后通过；三个旧测试里的假门禁函数补了新参数。前端 vitest 全部 1686 个用例通过，`tsc` 通过，构建通过。浏览器实测：用临时仓库造了一个任务处于门禁中的运行，详情面板显示运行中的命令、已用时间、上限，输出每秒增加的行能在刷新后出现并保持滚到底部；同一运行里另一个任务显示一失败一通过两条回执和汇总行；用本分支 Studio 打开 da3430，M1 详情显示全量测试「Ran 1720 tests in 1783.094s · OK (skipped=10)」，M2-T06 显示超时那次（退出码 124）和通过那次。全量 Python 测试 1691 个通过（跳过 10 个），用时 1645 秒。
+
+<a id="20261206-033500-gate-branches-merge"></a>
+### [20261206-033500-gate-branches-merge] 门禁超时可配置与 Studio 门禁可见性两个分支变基合入 main
+
+- **目的**：用户要求把 `feat/gate-timeout-config` 和 `fix/studio-gate-visibility-and-canvas` 变基合入 main（Phase 11 已于 `613b879` 合入并推送）。
+- **变基**：超时分支变基到 `ef2a20b`，可见性分支再用 `--onto` 接到新的超时分支上。三个提交都只在 `LOG.md`、`LOG-INDEX.md` 冲突，处理方式与 P11 合入相同：取基准的全文，把该提交新增的 LOG 条目追加到末尾，再按锚点重算索引行号，最后核对每条索引都指向正确锚点。代码文件（含 P11 也改过的 `engine.py`、`liveEvents.ts`、`test_engine_lean_flow.py`）均自动合并。
+- **验证**：在三者合在一起的提交上重跑：前端 1720 条通过、类型检查通过、构建通过，Python 全量 1733 条通过（跳过 10 条），用时 1724 秒。随后 main 快进到 `f17aa33`（`61bb033` 超时配置、`9211e4d` 画布重叠、`f17aa33` 门禁记录与实时输出）。
+- **收尾**：删除两个临时工作树；删除前先拆掉指向主工作树 `web/node_modules` 的目录联接，确认主工作树的依赖目录完好。两个分支名保留未删。
+- **未做**：未推送；执行器快照仍是旧的（`gates.py` 手改为 3600 秒），尚未 `promote-seed`；受保护的 `.baton/baton.toml` 尚未加 `gate_timeout_sec`。主工作区另有其他会话未提交的 `src/vibebaton/cli.py`、`tests/test_desktop_app.py`、`src/vibebaton/windows_icon.py`，本条未触碰。
+
+<a id="20261206-034500-studio-rebuild-restart-gates"></a>
+### [20261206-034500-studio-rebuild-restart-gates] 重建前端并重启 Studio，门禁记录与画布修复生效
+
+- **目的**：用户要求重建并重启 Studio，让刚合入的门禁记录、门禁实时输出界面和画布重叠修复在 7860 上可见。
+- **操作**：在主工作树 `web/` 执行 `npm run build -- --configLoader runner`，再以隐藏窗口运行 `scripts/launch-studio.ps1`，脚本替换了 7860 上的旧进程（116076 → 101268，带 `--app`）。
+- **注意**：主工作区里另一会话未提交的 `src/vibebaton/cli.py`（`ui` 命令在应用窗口模式下启动任务栏图标守护）和新文件 `src/vibebaton/windows_icon.py` 也随这次重启生效；启动前确认过二者能正常导入，本条未修改它们。
+- **验证**：页面加载的新构建 `index-VSwZwNT7.js` 含门禁记录组件；新接口 `GET /api/runs/<id>/gate-logs/<键>` 对未记录的键返回本分支定义的 404 说明，确认服务端是新代码。已完成运行在界面上默认停在验收页，详情面板中的门禁记录此前已在临时 Studio 上用 da3430 验证过，本次未在 7860 上重复点开。
+
+<a id="20261206-043000-test-speedup"></a>
+### [20261206-043000-test-speedup] 测试提速：全量回归改用并行脚本，修负载下的偶发失败，规划器不再让任务验收跑全量
+
+- **目的**：用户要求给出提速方案并直接执行。起因是 da3430 的门禁撞上 1800 秒上限：全量 Python 串行约 28 分钟，任务验收和里程碑门禁还各跑一遍。
+- **测量**：带计时的串行全量 1724 条用时 1647 秒；最慢 50 条合计约 630 秒，单条 9 到 30 秒，多为真建 git 仓库、起引擎的集成测试，没有个别突出的热点。仓库里其实已有 `scripts/run_tests_parallel.py`（`a08825e`，每个模块一个进程，默认 14 路），实测约 230 秒，是串行的约 7 倍；开到 24 路仍约 228 秒，瓶颈在磁盘和 git 子进程，再加并发无益。但门禁、计划和 AGENTS.md 一直用串行命令，并行脚本没被用上。
+- **偶发失败**：在并行负载下跑了 5 轮，见到两处失败。`test_limit_circuit_breaker` 的冷却测试在运行开始前设 3 秒冷却，机器繁忙时 git 准备工作超过 3 秒，冷却过期，断言的等待事件不出现；改为在引擎调用第 2 次之前那一刻设 1 秒冷却，结果不再依赖准备耗时。`test_guided_api` 的跨域 403 用例出现过一次 `ConnectionAbortedError`，怀疑是服务端拒绝时没读请求体、关闭连接被重置；写了 300 次请求的复现测试，修前修后都过，无法确认，所以撤掉了这处改动和测试，交给下一条的单独重跑兜底。
+- **改动**：
+  - `scripts/run_tests_parallel.py`：失败的模块在其余模块跑完后单独重跑一次，通过则记为 FLAKY、不算失败（`--no-retry` 可关）；结尾改成 unittest 的格式（`Ran N tests in Xs`，再 `OK (...)` 或 `FAILED (...)`），门禁回执和 Studio 的门禁记录能照常提取汇总行。新增 `tests/test_run_tests_parallel.py`（全过、失败、重跑通过、关闭重跑四种情况），先失败后通过。
+  - `prompts/l1_planner.md` 新增第 12 条：任务的 `verify_cmd` 不得跑全量测试，全量只放在里程碑 `gate_commands`。
+  - `AGENTS.md`：全量回归优先用并行脚本，自举运行的 RFC 写里程碑门禁时也用它。
+- **验证**：并行脚本连跑 3 轮全量，均为 `Ran 1742 tests`、`OK (skipped=9)`，用时 229、238、253 秒，无失败、无重跑；1742 与 `unittest` 发现的用例总数一致。新测试和改过的冷却测试单独跑通过。
+- **未做**：执行器快照的提示词和脚本要等下次 `promote-seed` 才更新；`brainstorm.py` 给任意仓库推荐的仍是串行 `discover`，没改；README 未更新（等你确认本轮有效后再改）。更进一步的提速要把最慢的集成测试改得更轻，单独再议。
+
+<a id="20261206-045000-promote-seed"></a>
+### [20261206-045000-promote-seed] 推送 main 并重新生成执行器快照
+
+- **目的**：用户要求推送并 `promote-seed`，让之后的自举运行用上门禁超时配置、门禁实时日志、规划器第 12 条和并行测试脚本。
+- **推送**：`7f7526d..2131110` 推到 origin/main。
+- **快照**：`promote-seed` 从源码所在目录复制，而主工作区里有另一会话未提交的 `src/vibebaton/cli.py` 和新文件 `windows_icon.py`。为了让快照严格等于已提交的 main，先在临时工作树 `../VibeBaton-seed`（`2131110`，分离头）里用它自己的 `src` 执行 `promote-seed --dest D:\Projects\VibeBaton\.bootstrap-runner`，完成后删除该工作树。旧快照（`gates.py` 默认超时手改为 3600 秒的那份）保留在 `.bootstrap-runner.previous-8wa2a1rx\runner`。
+- **验证**：新快照的 `src`、`prompts` 与 `2131110` 逐文件比对一致，不含 `windows_icon.py`；用快照路径导入的引擎来自 `.bootstrap-runner`，`run_gate_command` 带 `live_log` 参数；`presets` 命令正常输出。执行快照时没有运行中的守护进程。
+- **注意**：新快照的门禁超时回到代码默认的 1800 秒，要放宽需在受保护的 `.baton/baton.toml` 的 `[policies]` 里设 `gate_timeout_sec`，尚未改动。
+
+<a id="20261206-050000-gate-timeout-3600"></a>
+### [20261206-050000-gate-timeout-3600] 本地配置把门禁超时设为 3600 秒
+
+- **目的**：新快照的门禁超时回到默认 1800 秒，用户同意在受保护的 `.baton/baton.toml` 里放宽到 3600 秒，防止某期 RFC 仍用串行全量（约 28 分钟）时再撞上限。
+- **改动**：`[policies]` 末尾加一行 `gate_timeout_sec = 3600`，其余不动；改前备份在会话临时目录。该文件是本地改动，按惯例不提交。
+- **验证**：与备份比对只多这一行；用仓库代码和执行器快照分别加载配置，`policies.gate_timeout_sec` 都是 3600；配置热加载，Studio（7860）照常响应。
+
 <a id="20261204-212200-rfc-p11-draft"></a>
 ### [20261204-212200-rfc-p11-draft] Phase 11 RFC 草稿：运行失败后的模型诊断与受控处置
 
@@ -2726,3 +3090,15 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - `tsc --noEmit` 无输出；生产构建成功。
 - **未验证**：合并后没有重做真机走查。`main` 新增的 `54c3ac8` 改了 `BottomDock.tsx`、`App.tsx`、`runStore.ts`、`MarkdownView.tsx`，与失败面板同屏，只由单元测试覆盖。
 - **提交**：合并提交见上；本条见其后的提交。未推送本次合并。
+
+<a id="20261206-060000-p12-merge-main"></a>
+### [20261206-060000-p12-merge-main] 失败诊断分支合入最新 main（P10、P11、门禁、测试提速之后）
+
+- **目的**：用户要求开始 Phase 12。本分支（失败诊断与受控处置，原定 Phase 11）停在 `3aaec30`，main 之后合入了 Phase 10 审批策略、Phase 11 计划体检、门禁超时配置与门禁可见性、测试提速。分支已推送到远端且含合并提交，这次继续用合并而不是变基，避免改写已推送的历史。
+- **冲突**：14 个文件。
+  - `engine.py`：导入合并；`_run_gates` 采用 main 的 `gate_started` 与实时日志写法，超时取项目 `gate_timeout_sec`，若失败重试延长过本运行的门禁时限则取二者较大值（新增 `diagnosis.extended_gate_timeout`）；任务执行保留 main 的审批快照与候选提交封存，同时沿用本分支的重试覆盖层（扩大后的白名单与重试说明），P10 新增的范围挂账判断也改用覆盖后的白名单。
+  - `diagnosis.effective_gate_timeout`：除延长事件外，也读 `gate_started` 记录的实际时限，诊断看到的“当前门禁时限”与引擎一致，而不是写死的 1800。
+  - `db.py`、`case_export.py`、`report.py`、`client.ts`、`messages.ts`、`projectCache.ts` 与晨报计数相关测试：两边内容都保留。
+  - `BriefingRunBlock.test.ts` 两边各自新建：main 的保留原名，本分支的改名为 `BriefingRunBlock.failureCounts.test.ts`。晨报计数采用 main 的列表写法，失败诊断三项计数大于 0 时追加显示。
+- **合并后才暴露的问题**：`GuidedWorkbench.tsx` 中 `refreshShownRun` 在 P10 改为带运行 ID 的签名，诊断绑定的回调改为传入当前运行；`projectCache.test.ts` 新增的审批策略用例桩掉了全局 fetch，项目页会读取诊断设置，补了 `getDiagnosisConfig` 的替身；`test_failure_actions` 的假门禁补 `on_command_start` 参数；`test_failure_diagnosis_web` 的角色配置键集合补上 P10 新增的 `policies`；失败计数测试允许中性计数显示为纯数字（main 的计数列表不再给中性计数加徽标）。
+- **验证**：前端 1805 条通过、类型检查通过、构建通过；Python 用并行脚本全量 1819 条通过（跳过 10 条），274 秒，无重跑。

@@ -3,6 +3,10 @@ import { PRESET_REGISTRY, findPreset, presetToItem } from '../data/presets';
 import { buildOfficialStage1Case, parseAndValidateCaseBundle } from '../engine/caseReplay';
 import { simulateGraph, validateGraph } from '../engine/localSimulator';
 import type { Locale } from '../i18n/messages';
+import {
+  derivePreset, gatesForPreset, normalizeGates,
+  type APPROVAL_PRESETS, type ApprovalGate, type ApprovalPreset,
+} from '../policy/approvalPolicy';
 import type {
   AttentionCategory,
   AttentionSeverity,
@@ -24,7 +28,7 @@ import type {
   PricingSyncResponse,
   RfcReadinessResult,
   RoleConfig,
-  RolesConfigResponse,
+  RolesConfigResponse as BaseRolesConfigResponse,
   RunLimitAttention,
   RunLimitReached,
   RunLimits,
@@ -49,7 +53,7 @@ import { checkRfcReadiness } from './offlineRfc';
 export type ApiMode = 'local' | 'demo';
 
 /** Known error details are retained alongside any future server fields. */
-export interface ApiErrorDetails {
+export interface ApiErrorDetails extends RunApprovalState {
   error?: string;
   code?: string;
   codes?: string[];
@@ -60,6 +64,8 @@ export interface ApiErrorDetails {
   merged_commit?: string;
   guidance?: string;
   run_id?: string;
+  run_status?: RunStatus;
+  policy_version?: number;
   [key: string]: unknown;
 }
 
@@ -91,6 +97,76 @@ type WirePricingSyncResponse = Omit<PricingSyncResponse, 'catalog'> & {
 };
 
 export type RunDecision = 'approve' | 'reject';
+
+export type DecisionKind = Exclude<ApprovalGate, 'final_merge'> | 'merge_conflict' | 'general';
+
+export interface ApprovalPolicySummary {
+  gates: ApprovalGate[];
+  preset: ApprovalPreset;
+}
+
+export interface ApprovalPolicySnapshot extends ApprovalPolicySummary {
+  version: number;
+}
+
+/** The server derives the preset name when given an explicit gate list. */
+export type ApprovalPolicyInput = keyof typeof APPROVAL_PRESETS | readonly ApprovalGate[];
+
+export interface OpenDecision {
+  decision_id: string;
+  decision_kind: DecisionKind;
+  milestone_id: string | null;
+  task_id: string | null;
+  candidate_sha: string | null;
+}
+
+/** Absent on pre-policy servers. A null policy means the run has no recorded snapshot. */
+export interface RunApprovalState {
+  approval_policy?: ApprovalPolicySnapshot | null;
+  open_decisions?: OpenDecision[];
+}
+
+export type RunSnapshot = LiveRunSnapshot & RunApprovalState;
+
+export interface UpdateRunApprovalPolicyRequest {
+  gates: readonly ApprovalGate[];
+  expected_policy_version: number;
+  idempotency_key: string;
+}
+
+export interface UpdateRunApprovalPolicyResult extends ApprovalPolicySnapshot {
+  open_decisions: OpenDecision[];
+  newly_exempt_decision_ids: string[];
+}
+
+export interface ResolveRunRequest {
+  decision: RunDecision;
+  note?: string;
+  decision_id?: string;
+  expected_policy_version?: number;
+  idempotency_key?: string;
+  auto_approve_same_kind?: boolean;
+  source?: 'human' | 'policy_apply';
+}
+
+export interface ResolveRunResult {
+  run_id: string;
+  decision: RunDecision;
+  daemon_pid: number | null;
+}
+
+export interface RolesConfigUpdateRequest {
+  policies: { approval_policy: ApprovalPolicyInput };
+}
+
+export interface RolesConfigUpdateResult {
+  policies: { approval_policy: ApprovalPolicySummary };
+}
+
+export interface RolesConfigResponse extends BaseRolesConfigResponse {
+  /** Absent on pre-policy servers. */
+  policies?: RolesConfigUpdateResult['policies'];
+}
 
 // Guided Studio payloads. These mirror the M1 backend contracts in
 // src/vibebaton/cli_registry.py, src/vibebaton/brainstorm.py and src/vibebaton/web_server.py.
@@ -561,7 +637,7 @@ export interface RunLineageFields {
   launch_request_id?: string | null;
 }
 export type LineageRunListItem = Omit<RunListItem, 'status'> & RunLineageFields & { status: RunStatus | (string & {}) };
-export type LineageRunSnapshot = Omit<LiveRunSnapshot, 'run'> & {
+export type LineageRunSnapshot = Omit<RunSnapshot, 'run'> & {
   run: (Record<string, unknown> & RunLineageFields & { status?: RunStatus | (string & {}) }) | null;
 };
 
@@ -581,6 +657,7 @@ export type GuidedLaunchRunRequest = Omit<LaunchRunRequest, 'role_providers' | '
 }) & {
   launch_request_id?: string;
   preset?: string | null;
+  approval_policy?: ApprovalPolicyInput;
   panelists?: readonly Pick<PanelSpecialist, 'id' | 'provider' | 'model'>[];
   cross_review?: boolean;
   cross_review_snapshot?: CrossReviewSnapshot;
@@ -692,6 +769,17 @@ export interface GateReceipt {
   duration_sec: number;
   output_tail: string;
   created_at: number;
+}
+
+/** Tail of the live log of one running (or finished) gate command. */
+export interface GateLiveLog {
+  run_id: string;
+  log_key: string;
+  text: string;
+  size: number;
+  truncated: boolean;
+  finished: boolean;
+  exit_code: number | null;
 }
 
 export interface HandoffNodeRef {
@@ -1042,6 +1130,7 @@ export interface RunEvidenceResponse {
 export type RevisionResult = FinalizeResult & {
   action: 'revise'; status: 'SUPERSEDED'; revisions_path: string;
   revision_run_id: string; revision_status: string; daemon_pid: number;
+  approval_policy?: ApprovalPolicySnapshot;
 };
 export type RollbackMode = 'revert_revision' | 'abandon_all' | 'undo';
 export interface RollbackResult {
@@ -1061,6 +1150,7 @@ export interface StopAndReplanResult {
   last_errors: Record<string, string>;
   current_sha: string;
   run_summary: string;
+  approval_policy?: ApprovalPolicySnapshot;
 }
 export type ApprovalSuccessResult = FinalizeResult & {
   action: 'approve'; status: 'COMPLETED'; merged_commit: string; changed_files: string[];
@@ -1169,6 +1259,7 @@ export class BatonApiClient {
     max_reported_cost_usd: 0,
   };
   private demoDiagnosis: DiagnosisSettings = { auto_on_failure: true, auto_apply: false };
+  private demoApprovalPolicy: ApprovalPolicySummary = { gates: gatesForPreset('smart_guard'), preset: 'smart_guard' };
   private readonly demoCredentials = new Map<string, string>();
   private demoCustomPricing = new Map<string, PricingModelEntry>();
 
@@ -1249,6 +1340,7 @@ export class BatonApiClient {
         ...structuredClone(DEMO_ROLES_CONFIG),
         budget_profile: this.demoBudgetProfile,
         limits: { ...this.demoLimits },
+        policies: { approval_policy: structuredClone(this.demoApprovalPolicy) },
       };
     }
     const config = await this.requestJson<WireRolesConfigResponse>('/api/config/roles');
@@ -1256,6 +1348,16 @@ export class BatonApiClient {
       ...config,
       roles: Object.fromEntries(Object.entries(config.roles).map(([name, role]) => [name, toRoleConfig(role)])),
     };
+  }
+
+  async updateRolesConfig(body: RolesConfigUpdateRequest): Promise<RolesConfigUpdateResult> {
+    if (this.mode === 'local') {
+      return this.requestJson('/api/config/roles', { method: 'POST', body });
+    }
+    const policy = body.policies.approval_policy;
+    const gates = typeof policy === 'string' ? gatesForPreset(policy) : normalizeGates(policy);
+    this.demoApprovalPolicy = { gates, preset: derivePreset(gates) };
+    return { policies: { approval_policy: structuredClone(this.demoApprovalPolicy) } };
   }
 
   async setBudgetProfile(profile: BudgetProfile): Promise<BudgetConfigResponse> {
@@ -1447,12 +1549,12 @@ export class BatonApiClient {
     }).catch(() => {});
   }
 
-  async getLatestRun(): Promise<LiveRunSnapshot> {
+  async getLatestRun(): Promise<RunSnapshot> {
     if (this.mode === 'demo') return { run: null, milestones: [], tasks: [], events: [], quotas: [], telemetry: null };
     return this.requestJson('/api/runs/latest');
   }
 
-  getRun(id: string): Promise<LiveRunSnapshot> {
+  getRun(id: string): Promise<RunSnapshot> {
     return this.requestJson(`/api/runs/${encodeURIComponent(id)}`);
   }
 
@@ -1555,12 +1657,14 @@ export class BatonApiClient {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/diagnosis/chat`, { method: 'POST', body });
   }
 
-  resolveRun(id: string, decision: RunDecision, note?: string): Promise<{
-    run_id: string;
-    decision: RunDecision;
-    daemon_pid: number | null;
-  }> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: { decision, note } });
+  resolveRun(id: string, decisionOrBody: RunDecision | ResolveRunRequest, note?: string): Promise<ResolveRunResult> {
+    const body = typeof decisionOrBody === 'string' ? { decision: decisionOrBody, note } : decisionOrBody;
+    return this.requestJson(`/api/runs/${encodeURIComponent(id)}/resolve`, { method: 'POST', body });
+  }
+
+  /** Saves the baseline and identifies decisions eligible for a separate resolution. */
+  updateRunApprovalPolicy(runId: string, body: UpdateRunApprovalPolicyRequest): Promise<UpdateRunApprovalPolicyResult> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/approval-policy`, { method: 'POST', body });
   }
 
   getCliRegistry(): Promise<CliRegistry> {
@@ -1731,6 +1835,11 @@ export class BatonApiClient {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifactKey)}`);
   }
 
+  /** The server answers 404 for a key no `gate_started` event of this run recorded. */
+  getRunGateLog(runId: string, logKey: string): Promise<GateLiveLog> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/gate-logs/${encodeURIComponent(logKey)}`);
+  }
+
   getRunEvidence(runId: string): Promise<RunEvidenceResponse> {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/evidence`);
   }
@@ -1778,9 +1887,15 @@ export class BatonApiClient {
     });
   }
 
-  requestChanges(runId: string, note: string, criterionBindings?: CriterionBindingInput[]): Promise<RevisionResult> {
+  requestChanges(
+    runId: string, note: string, criterionBindings?: CriterionBindingInput[], approvalPolicy?: ApprovalPolicyInput,
+  ): Promise<RevisionResult> {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/request-changes`, {
-      method: 'POST', body: { note, ...(criterionBindings?.length ? { criterion_bindings: criterionBindings } : {}) },
+      method: 'POST', body: {
+        note,
+        ...(criterionBindings?.length ? { criterion_bindings: criterionBindings } : {}),
+        approval_policy: approvalPolicy,
+      },
     });
   }
 

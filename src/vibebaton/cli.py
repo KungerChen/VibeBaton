@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, case_export, pricing
+from .approval_policy import APPROVAL_PRESETS, KNOWN_DISABLED_PRESETS, resolve_launch_policy
 from .cli_runner import check_provider_binary, invoke_provider, run_provider_cli
 from .config import HotReloadConfig, find_config_path, parse_config_dict
 from .credentials import default_credentials_path
@@ -166,6 +167,16 @@ def _parse_overrides(pairs: list[str] | None) -> dict[str, str]:
     return overrides
 
 
+def _parse_approval_preset(raw: str | None) -> str | list[str] | None:
+    """Map CLI input to the preset name or gate list accepted by the resolver."""
+    if raw is None:
+        return None
+    value = raw.strip()
+    if value in APPROVAL_PRESETS or value in KNOWN_DISABLED_PRESETS:
+        return value
+    return [gate.strip() for gate in value.split(",")]
+
+
 def _read_last_used_panelists(path: Path) -> list[dict[str, Any]] | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -191,6 +202,15 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 1
 
     overrides = _parse_overrides(args.override)
+    try:
+        approval_policy = resolve_launch_policy(
+            args.mode,
+            _parse_approval_preset(getattr(args, "approval_preset", None)),
+            loader.current.policies.require_human_approval_at,
+        )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     cli_panel_plan: dict[str, Any] | None = None
     if args.mode == "panel":
         from . import model_catalog, workflow_recommend
@@ -227,6 +247,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         plan_path=plan_path,
         mode=args.mode,
         model_overrides=overrides,
+        approval_policy=approval_policy,
     )
     if cli_panel_plan is not None:
         store.log_event(
@@ -776,12 +797,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--role", default=None, help="Run a live 5s smoke test on a specific logical role")
     p_doc.set_defaults(func=cmd_doctor)
 
-    p_run = sub.add_parser("run", help="Start a multi-agent orchestration run")
+    # Keep the RFC's `baton start` spelling as an alias for the existing `run` command.
+    p_run = sub.add_parser("run", help="Start a multi-agent orchestration run", aliases=["start"])
     p_run.add_argument("--repo", default=".")
     p_run.add_argument("--config", default=None)
     p_run.add_argument("--rfc", required=True, help="Path to Master RFC markdown file")
     p_run.add_argument("--plan", default=None, help="Pre-generated plan file (relative to --repo, then the current directory)")
     p_run.add_argument("--mode", choices=["interactive", "overnight", "panel"], default="overnight")
+    p_run.add_argument(
+        "--approval-preset",
+        default=None,
+        help="Approval preset (step_by_step, smart_guard, final_gate_only) or comma-separated gates",
+    )
     panel_auto_group = p_run.add_mutually_exclusive_group()
     panel_auto_group.add_argument("--auto-panel", dest="auto_panel", action="store_true", default=None,
                                   help="Auto-assemble panel specialists from ready providers for this run")

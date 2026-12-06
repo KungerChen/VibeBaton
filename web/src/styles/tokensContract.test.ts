@@ -868,6 +868,43 @@ describe('Phase 9 style contract', () => {
   });
 });
 
+describe('Phase 10 approval and deferral surfaces', () => {
+  const styles = [
+    ['settings/ApprovalPolicyPicker.css', /./],
+    ['guided/GuidedSignOffPanel.css', /\.approval-activity\b/],
+    ['guided/GuidedLaunchBar.css', /__policy|__hard-floor|__confirm-gates/],
+    ['guided/GuidedDecisionModal.css', /__policy|__auto-approve|__effect/],
+    ['guided/ContextDrawer.css', /__policy|__deferrals|__check/],
+  ] as const;
+
+  test.each(styles)('%s uses neutral colors, grid spacing and no decorative effects', (file, selectors) => {
+    const rules = phase9CssRules(`components/${file}`).filter(({ selector }) => selectors.test(selector));
+    expect(rules.length).toBeGreaterThan(0);
+    const violations = rules.flatMap(({ selector, body }) => parseDeclarations(body).flatMap(([property, value]) => (
+      /--status-passed|\banimate-(?:pulse|ping)\b/.test(value)
+      || ((SPACING_PROPERTY.test(property) || /^(?:min-)?block-size$/.test(property)) && !usesGridSpacing(selector, value))
+      || forbiddenPhase9Effect(property, value)
+        ? [`${selector} { ${property}: ${value} }`] : []
+    )));
+    expect(violations).toEqual([]);
+  });
+
+  test('policy counts use tabular numerals and approval components contain no emoji or pulse classes', () => {
+    const approvalFiles = /(?:ApprovalPolicyPicker|ProjectDefaults|GuidedWorkbench|GuidedLaunchBar|ContextDrawer|GuidedDecisionModal|BriefingRunBlock|OvernightBriefingDialog|GuidedSignOffPanel)\.(?:tsx|css)$/;
+    for (const [path, source] of nonTestSources.filter(([name]) => approvalFiles.test(name))) {
+      expect(source, path).not.toMatch(EMOJI);
+      expect(source, path).not.toMatch(/\b(?:animate-pulse|animate-ping|animation(?:-iteration-count)?\s*:[^;]*\binfinite)\b/);
+    }
+    for (const [path, selector] of [
+      ['components/settings/ApprovalPolicyPicker.css', '.approval-policy-picker__count'],
+      ['components/guided/GuidedSignOffPanel.css', '.approval-activity__count dd'],
+    ]) {
+      const rule = phase9CssRules(path).find(({ selector: name }) => name === selector);
+      expect(new Map(parseDeclarations(rule?.body ?? '')).get('font-variant-numeric')).toBe('tabular-nums');
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------
 // 5. One primary button per stage & status marks have text or icon
 // ---------------------------------------------------------------------------

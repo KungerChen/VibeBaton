@@ -12,10 +12,60 @@ import time
 import uuid
 from collections.abc import Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Literal, NamedTuple, TypedDict, cast, get_args
 
+from .approval_policy import ALLOWED_APPROVAL_GATES, ApprovalPolicy, derive_preset, normalize_gates
 from .schemas import PlanDAG, RunStatus, TaskStatus, is_worktree_id
+
+
+class ApprovalPolicySnapshot(NamedTuple):
+    """An effective policy and the immutable event it came from."""
+
+    policy: ApprovalPolicy
+    event_id: int
+
+
+DecisionKind = Literal["task_scope_amendment", "milestone_amendment", "milestone_signoff", "merge_conflict", "general"]
+DecisionSource = Literal["human", "policy_apply"]
+_POLICY_DECISION_KINDS = frozenset(ALLOWED_APPROVAL_GATES) - {"final_merge"}
+
+
+class RunDecision(TypedDict):
+    decision_id: str
+    run_id: str
+    decision_kind: DecisionKind
+    milestone_id: str | None
+    task_id: str | None
+    candidate_sha: str | None
+    policy_version: int
+    status: Literal["open", "consumed", "auto_approved"]
+    created_at: float
+    consumed_at: float | None
+    source: str
+
+
+class DecisionState(TypedDict):
+    run_status: str
+    policy_version: int
+    approval_policy: dict[str, object] | None
+    open_decisions: list[RunDecision]
+
+
+class ResolveDecisionResult(TypedDict):
+    """Run status, open decision count, and launch eligibility at settlement."""
+
+    run_status: str
+    remaining_open_decisions: int
+    should_start_daemon: bool
+
+
+class ResolveDaemonResult(NamedTuple):
+    pid: int | None
+    run_status: str
+    error: str | None = None
+
 
 _SCHEMA_SQL = """
 PRAGMA journal_mode = WAL;
@@ -112,6 +162,29 @@ CREATE TABLE IF NOT EXISTS run_execution_locks (
 CREATE TABLE IF NOT EXISTS run_stop_requests (
     run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
     had_executor INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS run_decisions (
+    decision_id TEXT PRIMARY KEY NOT NULL,
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    decision_kind TEXT NOT NULL,
+    milestone_id TEXT,
+    task_id TEXT,
+    candidate_sha TEXT,
+    policy_version INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('open', 'consumed', 'auto_approved')),
+    created_at REAL NOT NULL,
+    consumed_at REAL,
+    source TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_run_decisions_open ON run_decisions(run_id, status);
+
+CREATE TABLE IF NOT EXISTS run_resolve_idempotency (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    idempotency_key TEXT NOT NULL,
+    response_json TEXT NOT NULL,
+    PRIMARY KEY (run_id, idempotency_key)
 );
 """
 
@@ -265,6 +338,14 @@ class RetriedTasks(list[str]):
         self.replayed = replayed
 
 
+class DecisionConflictError(ValueError):
+    """The request's decision or policy version no longer matches the run."""
+
+    def __init__(self, message: str, latest_state: DecisionState) -> None:
+        super().__init__(message)
+        self.latest_state = latest_state
+
+
 def resolve_plan_file(repo: Path, plan: Path) -> Path:
     """Prefer a repo-relative plan, retaining existing paths supplied relative to the caller."""
     candidate = repo / plan
@@ -412,6 +493,9 @@ class StateStore:
         plan_path: Path | None = None,
         model_overrides: dict[str, str] | None = None,
         run_id: str | None = None,
+        *,
+        approval_policy: ApprovalPolicy | None = None,
+        guided_launch_selection: dict[str, Any] | None = None,
     ) -> str:
         if plan_path is not None:
             plan_path = resolve_plan_file(repo_path, plan_path)
@@ -458,6 +542,7 @@ class StateStore:
                         json.dumps(model_overrides or {}, ensure_ascii=False), now, now, snapshot_path,
                     ),
                 )
+                self._log_run_creation(conn, rid, mode, approval_policy, guided_launch_selection)
         except BaseException:
             if made_snapshot:
                 snapshot.unlink(missing_ok=True)
@@ -466,7 +551,6 @@ class StateStore:
                 except OSError:
                     pass
             raise
-        self.log_event(rid, "run_created", message=f"Run created in {mode} mode")
         return rid
 
     def create_lineage_run(
@@ -474,11 +558,14 @@ class StateStore:
         mode: str, plan_path: Path | None, model_overrides: dict[str, str] | None,
         prepare: Callable[[dict[str, Any] | None], tuple[Path, str]],
         base_ref: str = "main",
+        approval_policy: ApprovalPolicy | None = None,
+        guided_launch_selection: dict[str, Any] | None = None,
     ) -> str:
         """Reserve one repository run and supersede its settled parent atomically.
 
         ``prepare`` writes the immutable snapshot and branch under the same
         reservation; the caller cleans up its own artifacts if this fails.
+        A revision inherits its parent's baseline unless the launch policy is explicit.
         """
         repo = str(repo_path.resolve())
         if plan_path is not None:
@@ -527,6 +614,8 @@ class StateStore:
                     raise ActiveRunError(f"Run {parent_run_id} still has work in flight")
                 if not parent["result_sha"]:
                     raise ValueError(f"Parent run {parent_run_id} has no result SHA")
+                if approval_policy is None or approval_policy.source != "explicit":
+                    approval_policy = self._inherited_approval_policy_in_conn(conn, parent_run_id) or approval_policy
             effective_base_ref = (parent["base_ref"] if parent and parent.get("base_ref") else base_ref)
             snapshot, start_sha = prepare(parent)
             now = time.time()
@@ -541,9 +630,21 @@ class StateStore:
                  RunStatus.PENDING.value, json.dumps(model_overrides or {}, ensure_ascii=False), now, now,
                  parent_run_id, effective_base_ref, start_sha, str(snapshot)),
             )
-            conn.execute("INSERT INTO events (run_id, kind, message, created_at) VALUES (?, ?, ?, ?)",
-                         (run_id, "run_created", f"Run created in {mode} mode", now))
+            self._log_run_creation(conn, run_id, mode, approval_policy, guided_launch_selection)
         return run_id
+
+    def _log_run_creation(
+        self, conn: sqlite3.Connection, run_id: str, mode: str,
+        approval_policy: ApprovalPolicy | None, guided_launch_selection: dict[str, Any] | None,
+    ) -> None:
+        self._log_event_in_conn(conn, run_id, "run_created", message=f"Run created in {mode} mode")
+        if approval_policy is not None:
+            self._log_approval_policy_in_conn(conn, run_id, approval_policy)
+        if guided_launch_selection is not None:
+            selection = dict(guided_launch_selection)
+            if approval_policy is not None:
+                selection["approval_policy"] = {"gates": list(approval_policy.gates), "preset": approval_policy.preset}
+            self._log_event_in_conn(conn, run_id, "guided_launch_selection", payload=selection)
 
     def claim_run_execution(self, run_id: str) -> str:
         """Claim an executor across processes; reap dead-process locks safely."""
@@ -906,21 +1007,28 @@ class StateStore:
         try:
             yield
         except Exception as exc:
-            now = time.time()
-            message = f"Detached daemon failed to start ({exc})"
             with self._connect() as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 self._reap_stale_locks_in_conn(conn)
-                conn.execute("UPDATE runs SET status = ?, summary = ?, updated_at = ?, finished_at = ? "
-                             "WHERE id = ? AND status IN ('PENDING','RUNNING') AND NOT EXISTS "
-                             "(SELECT 1 FROM run_execution_locks WHERE run_id = runs.id)",
-                             (failure_status.value, message, now, now if failure_status == RunStatus.FAILED else None, run_id))
-                conn.execute("INSERT INTO events (run_id, kind, message, created_at) VALUES (?, 'daemon_spawn_failed', ?, ?)",
-                             (run_id, message, now))
+                self._record_daemon_spawn_failure(conn, run_id, failure_status, exc)
             raise
 
+    @staticmethod
+    def _record_daemon_spawn_failure(
+        conn: sqlite3.Connection, run_id: str, status: RunStatus, exc: Exception,
+    ) -> str:
+        now = time.time()
+        message = f"Detached daemon failed to start ({exc})"
+        conn.execute("UPDATE runs SET status = ?, summary = ?, updated_at = ?, finished_at = ? "
+                     "WHERE id = ? AND status IN ('PENDING','RUNNING') AND NOT EXISTS "
+                     "(SELECT 1 FROM run_execution_locks WHERE run_id = runs.id)",
+                     (status.value, message, now, now if status == RunStatus.FAILED else None, run_id))
+        conn.execute("INSERT INTO events (run_id, kind, message, created_at) VALUES (?, 'daemon_spawn_failed', ?, ?)",
+                     (run_id, message, now))
+        return message
+
     def resume_run(self, run_id: str) -> None:
-        """Atomically reject terminal, stopping, or still-executing runs."""
+        """Atomically resume a settled run after any pending milestone signoff."""
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             self._reap_stale_locks_in_conn(conn)
@@ -932,6 +1040,14 @@ class StateStore:
             if (conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
                 or conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()):
                 raise ActiveRunError(f"Run {run_id} is stopping or still has an executor")
+            open_decisions = self._list_open_decisions_in_conn(conn, run_id)
+            signoff = self._pending_milestone_signoff(conn, run_id)
+            if any(item["decision_kind"] == "milestone_signoff" for item in open_decisions) or (
+                signoff is not None and not json.loads(signoff["payload_json"]).get("decision_id")
+            ):
+                raise ActiveRunError(f"Run {run_id} requires milestone signoff before resuming")
+            if open_decisions:
+                raise ActiveRunError(f"Run {run_id} has open human decisions")
             conflict = self._conflicting_run(conn, row)
             if conflict:
                 raise ActiveRunError(f"Repository already has active run {conflict}")
@@ -1042,9 +1158,365 @@ class StateStore:
             insert("failure_retried", f"Retrying failed run ({', '.join(task_ids) or 'no failed tasks'})", payload)
         return RetriedTasks(task_ids, applied=applied)
 
-    def record_human_decision(
-        self, run_id: str, decision: str, note: str = "", task_id: str | None = None
+    def open_decision(
+        self, run_id: str, kind: DecisionKind, milestone_id: str | None, task_id: str | None,
+        candidate_sha: str | None, *, prompt: str | None = None, duration_sec: float | None = None,
+    ) -> str:
+        """Publish a decision and its waiting states in one transaction."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return self._open_decision_in_conn(
+                conn, run_id, kind, milestone_id, task_id, candidate_sha, prompt=prompt, duration_sec=duration_sec,
+            )
+
+    def _open_decision_in_conn(
+        self, conn: sqlite3.Connection, run_id: str, kind: DecisionKind, milestone_id: str | None,
+        task_id: str | None, candidate_sha: str | None, *, prompt: str | None,
+        duration_sec: float | None = None,
+    ) -> str:
+        if kind not in get_args(DecisionKind):
+            raise ValueError(f"Unknown decision kind: {kind!r}")
+        run = self._require_decision_run(conn, run_id)
+        if run["status"] in _TERMINAL_RUN_STATUSES:
+            raise RunTerminalError(run_id, run["status"])
+        if run["status"] == RunStatus.READY_FOR_FINAL_GATE.value:
+            raise ValueError(f"Run {run_id} is {run['status']}; use finalize instead")
+        policy = self._latest_approval_policy_in_conn(conn, run_id)
+        now = time.time()
+        waiting = RunDecision(
+            decision_id=uuid.uuid4().hex, run_id=run_id, decision_kind=kind, milestone_id=milestone_id,
+            task_id=task_id, candidate_sha=candidate_sha, policy_version=policy.policy.version if policy else 0,
+            status="open", created_at=now, consumed_at=None, source="engine",
+        )
+        conn.execute(
+            "INSERT INTO run_decisions (decision_id, run_id, decision_kind, milestone_id, task_id, candidate_sha, "
+            "policy_version, status, created_at, consumed_at, source) VALUES "
+            "(:decision_id, :run_id, :decision_kind, :milestone_id, :task_id, :candidate_sha, :policy_version, "
+            ":status, :created_at, :consumed_at, :source)", waiting,
+        )
+        if task_id is not None:
+            details: dict[str, Any] = {"status": TaskStatus.WAITING_HUMAN}
+            if prompt is not None:
+                details["last_error"] = prompt
+            if duration_sec is not None:
+                details["duration_sec"] = duration_sec
+            self._update_task_in_conn(conn, run_id, task_id, **details)
+        elif milestone_id is not None and kind != "milestone_signoff":
+            conn.execute(
+                "UPDATE milestones SET status = ?, updated_at = ? WHERE run_id = ? AND id = ?",
+                (TaskStatus.WAITING_HUMAN.value, now, run_id, milestone_id),
+            )
+        conn.execute(
+            "UPDATE runs SET status = ?, human_prompt = COALESCE(?, human_prompt) WHERE id = ? AND status != ? "
+            "AND NOT EXISTS (SELECT 1 FROM run_stop_requests WHERE run_id = runs.id)",
+            (RunStatus.WAITING_HUMAN.value, prompt, run_id, RunStatus.PAUSED.value),
+        )
+        self._log_event_in_conn(
+            conn, run_id, "waiting_human_decision", task_id=task_id, milestone_id=milestone_id,
+            message=prompt or "Human decision required", payload=self._waiting_decision_payload(waiting),
+        )
+        return waiting["decision_id"]
+
+    @staticmethod
+    def _waiting_decision_payload(waiting: RunDecision) -> dict[str, Any]:
+        payload = dict(waiting)
+        if waiting["decision_kind"] == "milestone_signoff":
+            payload["commit_sha"] = waiting["candidate_sha"]
+        return payload
+
+    def set_waiting_human_prompt(self, run_id: str, prompt: str) -> None:
+        """Summarize concurrent task blockers without changing the run status."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE runs SET human_prompt = ?, updated_at = ? WHERE id = ? AND status = ?",
+                (prompt, time.time(), run_id, RunStatus.WAITING_HUMAN.value),
+            )
+
+    @staticmethod
+    def _list_open_decisions_in_conn(conn: sqlite3.Connection, run_id: str) -> list[RunDecision]:
+        rows = conn.execute(
+            "SELECT * FROM run_decisions WHERE run_id = ? AND status = 'open' ORDER BY created_at, rowid", (run_id,),
+        )
+        return [cast(RunDecision, dict(row)) for row in rows]
+
+    def list_open_decisions(self, run_id: str) -> list[RunDecision]:
+        """Return the run's currently actionable decision records in opening order."""
+        with self._connect() as conn:
+            if self._find_run_row(conn, run_id) is None:
+                return []
+            return self._list_open_decisions_in_conn(conn, run_id)
+
+    def _require_decision_run(self, conn: sqlite3.Connection, run_id: str) -> sqlite3.Row:
+        run = self._find_run_row(conn, run_id)
+        if run is None:
+            raise ValueError(f"Run '{run_id}' not found")
+        return run
+
+    @staticmethod
+    def _decision_state(
+        run: sqlite3.Row, snapshot: ApprovalPolicySnapshot | None, decisions: list[RunDecision],
+    ) -> DecisionState:
+        return {
+            "run_status": run["status"], "policy_version": snapshot.policy.version if snapshot else 0,
+            "approval_policy": snapshot.policy.to_dict() if snapshot else None, "open_decisions": decisions,
+        }
+
+    def get_decision_state(self, run_id: str) -> DecisionState | None:
+        """Read the policy and open decisions from the same SQLite snapshot."""
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            run = self._find_run_row(conn, run_id)
+            if run is None:
+                return None
+            return self._decision_state(
+                run, self._latest_approval_policy_in_conn(conn, run_id), self._list_open_decisions_in_conn(conn, run_id),
+            )
+
+    @staticmethod
+    def _has_waiting_tasks(conn: sqlite3.Connection, run_id: str) -> bool:
+        return conn.execute(
+            "SELECT 1 FROM tasks WHERE run_id = ? AND status = ? LIMIT 1", (run_id, TaskStatus.WAITING_HUMAN.value),
+        ).fetchone() is not None
+
+    @staticmethod
+    def _executor_or_stop_pending(conn: sqlite3.Connection, run_id: str) -> bool:
+        return conn.execute(
+            "SELECT 1 FROM run_stop_requests WHERE run_id = ? "
+            "UNION ALL SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id, run_id),
+        ).fetchone() is not None
+
+    @staticmethod
+    def _read_idempotent_response(
+        conn: sqlite3.Connection, run_id: str, key: str | None, response_field: str,
+    ) -> dict[str, Any] | None:
+        if key is None:
+            return None
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("idempotency_key must be a non-empty string")
+        row = conn.execute(
+            "SELECT response_json FROM run_resolve_idempotency WHERE run_id = ? AND idempotency_key = ?",
+            (run_id, key),
+        ).fetchone()
+        if row is None:
+            return None
+        response = json.loads(row["response_json"])
+        if response_field not in response:
+            raise ValueError("idempotency_key was used for a different operation")
+        return response
+
+    @staticmethod
+    def _save_idempotent_response(
+        conn: sqlite3.Connection, run_id: str, key: str | None, response: object,
     ) -> None:
+        if key is not None:
+            conn.execute(
+                "INSERT INTO run_resolve_idempotency (run_id, idempotency_key, response_json) VALUES (?, ?, ?)",
+                (run_id, key, json.dumps(response, ensure_ascii=False)),
+            )
+
+    def resolve_decision(
+        self, run_id: str, decision: str, note: str = "", *, decision_id: str | None = None,
+        expected_policy_version: int | None = None, idempotency_key: str | None = None,
+        auto_approve_same_kind: bool = False, source: DecisionSource = "human", task_id: str | None = None,
+    ) -> ResolveDecisionResult:
+        """Settle a decision against the current policy and cache the transaction's response."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._require_decision_run(conn, run_id)
+            replay = self._read_idempotent_response(conn, run_id, idempotency_key, "run_status")
+            if replay is not None:
+                replay.pop("daemon_launch", None)
+                return cast(ResolveDecisionResult, replay)
+
+            self._reap_stale_locks_in_conn(conn)
+            current = self._require_decision_run(conn, run_id)
+            snapshot = self._latest_approval_policy_in_conn(conn, run_id)
+            open_decisions = self._list_open_decisions_in_conn(conn, run_id)
+            state = self._decision_state(current, snapshot, open_decisions)
+            version = state["policy_version"]
+            if expected_policy_version is not None and expected_policy_version != version:
+                raise DecisionConflictError("Approval policy version has changed", state)
+            selectable = open_decisions
+            if task_id is not None:
+                selectable = [item for item in open_decisions if item["task_id"] == task_id]
+            if decision_id is None and len(selectable) == 1:
+                decision_id = selectable[0]["decision_id"]
+            target = next((item for item in selectable if item["decision_id"] == decision_id), None)
+            if target is None:
+                message = "Select an open decision_id" if decision_id is None else f"Decision {decision_id} is no longer open"
+                raise DecisionConflictError(message, state)
+            status = current["status"]
+            if status in _TERMINAL_RUN_STATUSES:
+                raise RunTerminalError(run_id, status)
+            if status == RunStatus.READY_FOR_FINAL_GATE.value:
+                raise ValueError(f"Run {run_id} is {status}; use finalize instead of resolve")
+            if decision not in ("approve", "reject", "revise"):
+                raise ValueError(f"Unknown human decision: {decision!r}")
+            if source not in get_args(DecisionSource):
+                raise ValueError(f"Unknown decision source: {source!r}")
+            kind = target["decision_kind"]
+            if auto_approve_same_kind and (decision != "approve" or kind not in _POLICY_DECISION_KINDS):
+                raise ValueError(f"auto_approve_same_kind requires approval of a policy decision, got {kind!r}")
+            gates = snapshot.policy.gates if snapshot else ALLOWED_APPROVAL_GATES
+            if source == "policy_apply" and (decision != "approve" or kind not in _POLICY_DECISION_KINDS or kind in gates):
+                raise ValueError(f"Current policy does not allow applying automatic approval to {kind!r}")
+
+            now = time.time()
+            payload = self._consume_decision_in_conn(
+                conn, target, decision, note, source=source, now=now,
+                policy_event_id=snapshot.event_id if source == "policy_apply" and snapshot else None,
+            )
+            if auto_approve_same_kind:
+                new_gates = tuple(gate for gate in gates if gate != kind)
+                policy = ApprovalPolicy(new_gates, derive_preset(new_gates), version + 1, "run_ephemeral", "explicit")
+                policy_event_id = self._log_approval_policy_in_conn(conn, run_id, policy)
+                for sibling in open_decisions:
+                    if sibling["decision_id"] != decision_id and sibling["decision_kind"] == kind:
+                        self._consume_decision_in_conn(
+                            conn, sibling, "approve", "", source="policy", now=now, policy_event_id=policy_event_id,
+                        )
+
+            remaining = len(self._list_open_decisions_in_conn(conn, run_id))
+            should_start = False
+            if decision != "approve":
+                status = RunStatus.PAUSED.value
+            elif status != RunStatus.PAUSED.value:
+                if remaining or self._has_waiting_tasks(conn, run_id):
+                    status = RunStatus.WAITING_HUMAN.value
+                elif not self._executor_or_stop_pending(conn, run_id):
+                    conflict = self._conflicting_run(conn, current)
+                    if conflict:
+                        raise ActiveRunError(f"Repository already has active run {conflict}")
+                    status = RunStatus.RUNNING.value
+                    should_start = True
+            conn.execute(
+                "UPDATE runs SET human_decision = ?, status = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(payload, ensure_ascii=False), status, time.time(), run_id),
+            )
+            response = ResolveDecisionResult(
+                run_status=status, remaining_open_decisions=remaining, should_start_daemon=should_start,
+            )
+            self._save_idempotent_response(conn, run_id, idempotency_key, response)
+            return response
+
+    def launch_after_resolution(
+        self, run_id: str, spawn: Callable[[], int], *, idempotency_key: str | None,
+    ) -> ResolveDaemonResult:
+        """Serialize the detached spawn against pause, stop, executor claims, and keyed retries."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cached = self._read_idempotent_response(conn, run_id, idempotency_key, "run_status")
+            if cached is not None and "daemon_launch" in cached:
+                return ResolveDaemonResult(*cached["daemon_launch"])
+
+            self._reap_stale_locks_in_conn(conn)
+            run = self._require_decision_run(conn, run_id)
+            result = ResolveDaemonResult(None, run["status"])
+            if (
+                run["status"] == RunStatus.RUNNING.value
+                and not self._executor_or_stop_pending(conn, run_id)
+                and not self._list_open_decisions_in_conn(conn, run_id)
+                and not self._has_waiting_tasks(conn, run_id)
+            ):
+                try:
+                    # The detached process acquires its own executor lock after this transaction.
+                    pid = spawn()
+                except Exception as exc:
+                    message = self._record_daemon_spawn_failure(conn, run_id, RunStatus.PAUSED, exc)
+                    result = ResolveDaemonResult(None, RunStatus.PAUSED.value, message)
+                else:
+                    self._log_event_in_conn(conn, run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
+                    result = ResolveDaemonResult(pid, RunStatus.RUNNING.value)
+
+            if cached is not None:
+                cached["daemon_launch"] = result
+                conn.execute("UPDATE run_resolve_idempotency SET response_json = ? WHERE run_id = ? AND idempotency_key = ?",
+                             (json.dumps(cached, ensure_ascii=False), run_id, idempotency_key))
+            return result
+
+    def _consume_decision_in_conn(
+        self, conn: sqlite3.Connection, waiting: RunDecision, decision: str, note: str, *,
+        source: DecisionSource | Literal["policy"], now: float, policy_event_id: int | None = None,
+    ) -> dict[str, Any]:
+        run_id, task_id, milestone_id = waiting["run_id"], waiting["task_id"], waiting["milestone_id"]
+        status = "auto_approved" if source == "policy" else "consumed"
+        conn.execute(
+            "UPDATE run_decisions SET status = ?, consumed_at = ? WHERE decision_id = ?",
+            (status, now, waiting["decision_id"]),
+        )
+        payload = self._waiting_decision_payload(waiting)
+        payload.update(decision=decision, note=note, at=now, source=source, status=status, consumed_at=now)
+        if policy_event_id is not None:
+            payload["policy_event_id"] = policy_event_id
+        actor = "human" if source == "human" else "engine"
+        self._log_event_in_conn(
+            conn, run_id, "auto_approved" if source == "policy" else "human_decision", actor=actor,
+            task_id=task_id, milestone_id=milestone_id, message=f"Resolved with '{decision}': {note}", payload=payload,
+        )
+        if decision != "approve":
+            return payload
+
+        if task_id is not None:
+            conn.execute(
+                "UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND id = ? AND status = ? "
+                "AND NOT EXISTS (SELECT 1 FROM run_decisions WHERE run_id = tasks.run_id AND task_id = tasks.id "
+                "AND status = 'open')",
+                (TaskStatus.PENDING.value, now, run_id, task_id, TaskStatus.WAITING_HUMAN.value),
+            )
+        elif waiting["decision_kind"] == "milestone_signoff":
+            self._log_event_in_conn(
+                conn, run_id, "milestone_signoff_recorded", actor=actor, milestone_id=milestone_id,
+                message=f"Signed off milestone {milestone_id}", payload=self._waiting_decision_payload(waiting),
+            )
+        elif milestone_id is not None:
+            conn.execute(
+                "UPDATE milestones SET status = ?, updated_at = ? WHERE run_id = ? AND id = ? AND status = ? "
+                "AND NOT EXISTS (SELECT 1 FROM run_decisions WHERE run_id = milestones.run_id "
+                "AND milestone_id = milestones.id AND task_id IS NULL AND status = 'open')",
+                (TaskStatus.PENDING.value, now, run_id, milestone_id, TaskStatus.WAITING_HUMAN.value),
+            )
+        return payload
+
+    def append_policy_baseline(
+        self, run_id: str, gates: list[str] | tuple[str, ...], expected_policy_version: int | None,
+        idempotency_key: str | None, *, include_decisions: bool = False,
+    ) -> dict[str, object]:
+        """Append a baseline and optionally return its snapshot of decisions and new exemptions."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            current = self._require_decision_run(conn, run_id)
+            replay = self._read_idempotent_response(conn, run_id, idempotency_key, "gates")
+            if replay is None:
+                normalized = normalize_gates(list(gates) if isinstance(gates, tuple) else gates)
+                snapshot = self._latest_approval_policy_in_conn(conn, run_id)
+                version = snapshot.policy.version if snapshot else 0
+                decisions = self._list_open_decisions_in_conn(conn, run_id)
+                if expected_policy_version is not None and expected_policy_version != version:
+                    state = self._decision_state(current, snapshot, decisions)
+                    raise DecisionConflictError("Approval policy version has changed", state)
+                if current["status"] in _TERMINAL_RUN_STATUSES:
+                    raise RunTerminalError(run_id, current["status"])
+                policy = ApprovalPolicy(normalized, derive_preset(normalized), version + 1, "run_baseline", "explicit")
+                self._log_approval_policy_in_conn(conn, run_id, policy)
+                previous_gates = snapshot.policy.gates if snapshot else ALLOWED_APPROVAL_GATES
+                removed_gates = set(previous_gates).difference(normalized)
+                replay = {
+                    **policy.to_dict(), "open_decisions": decisions,
+                    "newly_exempt_decision_ids": [row["decision_id"] for row in decisions if row["decision_kind"] in removed_gates],
+                }
+                self._save_idempotent_response(conn, run_id, idempotency_key, replay)
+            if include_decisions:
+                if "open_decisions" not in replay:
+                    # Older receipts contain the policy alone and have no historical decision snapshot.
+                    return {**replay, "open_decisions": self._list_open_decisions_in_conn(conn, run_id),
+                            "newly_exempt_decision_ids": []}
+                return replay
+            return {key: replay[key] for key in ("gates", "preset", "version", "scope", "source")}
+
+    def record_human_decision(
+        self, run_id: str, decision: str, note: str = "", task_id: str | None = None, *, preserve_pause: bool = False,
+    ) -> ResolveDecisionResult:
+        """Resolve through the legacy run or task selector."""
         if decision not in ("approve", "reject", "revise"):
             raise ValueError(f"Unknown human decision: {decision!r}")
         now = time.time()
@@ -1068,25 +1540,62 @@ class StateStore:
                     raise ActiveRunError(f"Repository already has active run {conflict}")
             if decision != "revise" and current["status"] == RunStatus.READY_FOR_FINAL_GATE.value:
                 raise ValueError(f"Run {run_id} is {current['status']}; use finalize instead of resolve")
+            open_decisions = self._list_open_decisions_in_conn(conn, run_id)
+            signoff = self._pending_milestone_signoff(conn, run_id)
+            if task_id is not None and (
+                signoff is not None or any(item["decision_kind"] == "milestone_signoff" for item in open_decisions)
+            ):
+                raise ValueError("Milestone signoff requires a run-level decision")
+            selected = [item for item in open_decisions if task_id is None or item["task_id"] == task_id]
+            for item in selected:
+                self._consume_decision_in_conn(conn, item, decision, note, source="human", now=now)
+            remaining = len(open_decisions) - len(selected)
             if decision == "approve":
-                # An approved task runs again; left waiting, the resumed run would ask the same question.
+                # Older runs can have waiting tasks without any decision records.
                 conn.execute(
-                    "UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND status = ? AND (? IS NULL OR id = ?)",
+                    "UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND status = ? "
+                    "AND (? IS NULL OR id = ?) AND NOT EXISTS (SELECT 1 FROM run_decisions "
+                    "WHERE run_id = tasks.run_id AND task_id = tasks.id AND status = 'open')",
                     (TaskStatus.PENDING.value, now, run_id, TaskStatus.WAITING_HUMAN.value, task_id, task_id),
                 )
-                if task_id is not None and conn.execute(
-                    "SELECT 1 FROM tasks WHERE run_id = ? AND status = ? LIMIT 1",
-                    (run_id, TaskStatus.WAITING_HUMAN.value),
-                ).fetchone():
+                if preserve_pause and current["status"] == RunStatus.PAUSED.value:
+                    next_status = RunStatus.PAUSED
+                elif remaining or self._has_waiting_tasks(conn, run_id):
                     next_status = RunStatus.WAITING_HUMAN
             conn.execute(
                 "UPDATE runs SET human_decision = ?, status = ?, updated_at = ? WHERE id = ?",
                 (payload, next_status.value, now, run_id),
             )
-            conn.execute("INSERT INTO events (run_id, task_id, kind, actor, message, payload_json, created_at) "
-                         "VALUES (?, ?, 'human_decision', 'human', ?, ?, ?)",
-                         (run_id, task_id, f"Human resolved with '{decision}': {note}",
-                          json.dumps({"decision": decision, "note": note}, ensure_ascii=False), now))
+            if not selected:
+                self._log_event_in_conn(
+                    conn, run_id, "human_decision", actor="human", task_id=task_id,
+                    message=f"Human resolved with '{decision}': {note}", payload={"decision": decision, "note": note},
+                )
+            if signoff is not None and decision == "approve" and not any(
+                item["decision_kind"] == "milestone_signoff" for item in selected
+            ):
+                milestone_id = signoff["milestone_id"]
+                self._log_event_in_conn(
+                    conn, run_id, "milestone_signoff_recorded", actor="human", milestone_id=milestone_id,
+                    message=f"Human signed off milestone {milestone_id}", payload=json.loads(signoff["payload_json"]),
+                )
+            return ResolveDecisionResult(
+                run_status=next_status.value, remaining_open_decisions=remaining,
+                should_start_daemon=next_status == RunStatus.RUNNING and current["status"] == RunStatus.WAITING_HUMAN.value,
+            )
+
+    @staticmethod
+    def _pending_milestone_signoff(conn: sqlite3.Connection, run_id: str) -> sqlite3.Row | None:
+        checkpoint = conn.execute(
+            "SELECT kind, milestone_id, payload_json FROM events WHERE run_id = ? AND task_id IS NULL "
+            "AND kind IN ('milestone_passed', 'waiting_human_decision', 'milestone_signoff_recorded') "
+            "ORDER BY id DESC LIMIT 1",
+            (run_id,),
+        ).fetchone()
+        if (checkpoint is not None and checkpoint["kind"] == "waiting_human_decision"
+            and json.loads(checkpoint["payload_json"]).get("decision_kind") == "milestone_signoff"):
+            return checkpoint
+        return None
 
     # ------------------------------------------------------------------
     # Plan / Milestones / Tasks
@@ -1176,6 +1685,79 @@ class StateStore:
                     (status.value, now, run_id, milestone_id),
                 )
 
+    def wait_for_milestone_amendment(
+        self, run_id: str, milestone_id: str, prompt: str, *, review: dict[str, Any] | None, reviewer: str,
+        candidate_sha: str | None = None,
+    ) -> bool:
+        """Record the amendment and both waiting states before notifying the owner."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not self._can_wait_for_milestone(conn, run_id):
+                return False
+            self._open_decision_in_conn(conn, run_id, "milestone_amendment", milestone_id, None, candidate_sha, prompt=prompt)
+            if review is not None:
+                conn.execute(
+                    "UPDATE milestones SET review_json = ? WHERE run_id = ? AND id = ?",
+                    (json.dumps(review, ensure_ascii=False), run_id, milestone_id),
+                )
+            self._log_event_in_conn(
+                conn, run_id, "plan_amendment_requested", actor=reviewer, milestone_id=milestone_id,
+                message=prompt, payload={"decision_kind": "milestone_amendment"},
+            )
+            return True
+
+    def milestone_checkpoint(self, run_id: str, milestone_id: str) -> dict[str, Any] | None:
+        """Read the latest pass or signoff for a completed milestone."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT kind, payload_json FROM events WHERE run_id = ? AND milestone_id = ? "
+                "AND kind IN ('milestone_passed', 'milestone_signoff_recorded') ORDER BY id DESC LIMIT 1",
+                (run_id, milestone_id),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def wait_for_milestone_signoff(self, run_id: str, milestone_id: str, prompt: str, *, commit_sha: str) -> bool:
+        """Atomically publish the run-level signoff for a passed milestone."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not self._can_wait_for_milestone(conn, run_id):
+                return False
+            self._open_decision_in_conn(conn, run_id, "milestone_signoff", milestone_id, None, commit_sha, prompt=prompt)
+            return True
+
+    @staticmethod
+    def _can_wait_for_milestone(conn: sqlite3.Connection, run_id: str) -> bool:
+        return conn.execute(
+            "SELECT 1 FROM runs WHERE id = ? AND status = ? "
+            "AND NOT EXISTS (SELECT 1 FROM run_stop_requests WHERE run_id = runs.id)",
+            (run_id, RunStatus.RUNNING.value),
+        ).fetchone() is not None
+
+    def complete_milestone(
+        self, run_id: str, milestone_id: str, *, review: dict[str, Any], reviewer: str, message: str,
+        deferral_ids: Sequence[str], milestone_commit_sha: str | None,
+    ) -> None:
+        """Finish a merged milestone and close its confirmed deferrals atomically."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            open_deferrals = self._open_scope_deferrals_in_conn(conn, run_id, milestone_id)
+            if set(open_deferrals) != set(deferral_ids) or (deferral_ids and not milestone_commit_sha):
+                raise ValueError(f"Milestone {milestone_id} has unconfirmed scope deferrals")
+            if deferral_ids:
+                self._log_event_in_conn(
+                    conn, run_id, "scope_deferred_resolved", milestone_id=milestone_id,
+                    message=f"Verified all deferred requirements for milestone {milestone_id}",
+                    payload={"deferral_ids": list(deferral_ids), "milestone_commit_sha": milestone_commit_sha},
+                )
+            conn.execute(
+                "UPDATE milestones SET status = ?, review_json = ?, updated_at = ? WHERE run_id = ? AND id = ?",
+                (TaskStatus.PASSED.value, json.dumps(review, ensure_ascii=False), time.time(), run_id, milestone_id),
+            )
+            self._log_event_in_conn(
+                conn, run_id, "milestone_passed", actor=reviewer, milestone_id=milestone_id, message=message,
+                payload={"commit_sha": milestone_commit_sha} if milestone_commit_sha else None,
+            )
+
     def get_tasks(self, run_id: str, milestone_id: str | None = None) -> list[dict[str, Any]]:
         with self._connect() as conn:
             if milestone_id:
@@ -1200,6 +1782,11 @@ class StateStore:
     def update_task(self, run_id: str, task_id: str, **kwargs: Any) -> None:
         if not kwargs:
             return
+        with self._connect() as conn:
+            self._update_task_in_conn(conn, run_id, task_id, **kwargs)
+
+    @staticmethod
+    def _update_task_in_conn(conn: sqlite3.Connection, run_id: str, task_id: str, **kwargs: Any) -> None:
         now = time.time()
         fields: list[str] = ["updated_at = ?"]
         values: list[Any] = [now]
@@ -1211,11 +1798,32 @@ class StateStore:
             fields.append(f"{key} = ?")
             values.append(value)
         values.extend([run_id, task_id])
+        conn.execute(f"UPDATE tasks SET {', '.join(fields)} WHERE run_id = ? AND id = ?", values)
+
+    def complete_task(
+        self, run_id: str, milestone_id: str, task_id: str, *, actor: str, message: str,
+        duration_sec: float, self_heals: int, rejects: int, escalated: bool, summary: str,
+        scope_deferral: dict[str, Any] | None = None,
+    ) -> None:
+        """Record a merged task and any scope deferral in the same transaction."""
+        payload: dict[str, Any] = {"escalated": escalated, "self_heals": self_heals, "rejects": rejects}
+        if summary:
+            payload["summary"] = summary
         with self._connect() as conn:
-            conn.execute(
-                f"UPDATE tasks SET {', '.join(fields)} WHERE run_id = ? AND id = ?",
-                values,
+            self._update_task_in_conn(
+                conn, run_id, task_id, status=TaskStatus.PASSED, self_heal_count=self_heals,
+                review_reject_count=rejects, escalated=int(escalated), duration_sec=duration_sec,
             )
+            self._log_event_in_conn(
+                conn, run_id, "task_passed", actor=actor, task_id=task_id, milestone_id=milestone_id,
+                message=message, payload=payload,
+            )
+            if scope_deferral is not None:
+                self._log_event_in_conn(
+                    conn, run_id, "scope_deferred", task_id=task_id, milestone_id=milestone_id,
+                    message=f"Deferred cross-path requirements from {task_id} under the project approval policy",
+                    payload=scope_deferral,
+                )
 
     def escalate_task(self, run_id: str, task_id: str) -> str:
         """Assign a settled or pending task to its configured escalation role."""
@@ -1339,25 +1947,130 @@ class StateStore:
         milestone_id: str | None = None,
         payload: dict[str, Any] | None = None,
     ) -> None:
-        now = time.time()
         with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO events (run_id, task_id, milestone_id, kind, actor, message, payload_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    run_id,
-                    task_id,
-                    milestone_id,
-                    kind,
-                    actor,
-                    message,
-                    json.dumps(payload or {}, ensure_ascii=False),
-                    now,
-                ),
+            self._log_event_in_conn(
+                conn, run_id, kind, message=message, actor=actor, task_id=task_id,
+                milestone_id=milestone_id, payload=payload,
             )
-            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+    @staticmethod
+    def _log_event_in_conn(
+        conn: sqlite3.Connection, run_id: str, kind: str, *, message: str = "",
+        actor: str = "engine", task_id: str | None = None, milestone_id: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> int:
+        now = time.time()
+        cursor = conn.execute(
+            "INSERT INTO events (run_id, task_id, milestone_id, kind, actor, message, payload_json, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (run_id, task_id, milestone_id, kind, actor, message, json.dumps(payload or {}, ensure_ascii=False), now),
+        )
+        conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+        assert cursor.lastrowid is not None
+        return cursor.lastrowid
+
+    def _log_approval_policy_in_conn(
+        self, conn: sqlite3.Connection, run_id: str, policy: ApprovalPolicy,
+    ) -> int:
+        return self._log_event_in_conn(
+            conn, run_id, "approval_policy_updated",
+            actor="human" if policy.source == "explicit" else "engine", payload=policy.to_dict(),
+        )
+
+    @staticmethod
+    def _latest_approval_policy_in_conn(
+        conn: sqlite3.Connection, run_id: str, *, scope: str | None = None,
+    ) -> ApprovalPolicySnapshot | None:
+        rows = conn.execute(
+            "SELECT id, payload_json FROM events WHERE run_id = ? AND kind = 'approval_policy_updated' "
+            "ORDER BY id DESC",
+            (run_id,),
+        )
+        latest: ApprovalPolicySnapshot | None = None
+        for row in rows:
+            payload = json.loads(row["payload_json"])
+            if scope is not None and payload.get("scope") != scope:
+                continue
+            policy = ApprovalPolicy.from_dict(payload)
+            if latest is None or policy.version > latest.policy.version:
+                latest = ApprovalPolicySnapshot(policy, row["id"])
+        return latest
+
+    def effective_approval_policy_snapshot(self, run_id: str) -> ApprovalPolicySnapshot | None:
+        """Return the highest-version policy with the event that authorized it."""
+        with self._connect() as conn:
+            return self._latest_approval_policy_in_conn(conn, run_id)
+
+    def effective_approval_policy(self, run_id: str) -> ApprovalPolicy | None:
+        """Return the run's highest-version policy snapshot, if recorded."""
+        snapshot = self.effective_approval_policy_snapshot(run_id)
+        return snapshot.policy if snapshot is not None else None
+
+    def initialize_approval_policy(self, run_id: str, policy: ApprovalPolicy) -> ApprovalPolicy:
+        """Persist a fallback for a legacy run, or return the policy already recorded."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = self._latest_approval_policy_in_conn(conn, run_id)
+            if existing is not None:
+                return existing.policy
+            if conn.execute("SELECT 1 FROM runs WHERE id = ?", (run_id,)).fetchone() is None:
+                raise ValueError(f"Run '{run_id}' not found")
+            self._log_approval_policy_in_conn(conn, run_id, policy)
+            return policy
+
+    def latest_baseline_approval_policy(self, run_id: str) -> ApprovalPolicy | None:
+        """Return the highest-version baseline snapshot for lineage inheritance."""
+        with self._connect() as conn:
+            snapshot = self._latest_approval_policy_in_conn(conn, run_id, scope="run_baseline")
+        return snapshot.policy if snapshot is not None else None
+
+    @classmethod
+    def _inherited_approval_policy_in_conn(
+        cls, conn: sqlite3.Connection, parent_run_id: str,
+    ) -> ApprovalPolicy | None:
+        baseline = cls._latest_approval_policy_in_conn(conn, parent_run_id, scope="run_baseline")
+        return replace(baseline.policy, version=1, source="lineage_inherited") if baseline is not None else None
+
+    def inherited_approval_policy(self, parent_run_id: str) -> ApprovalPolicy | None:
+        """Preview the version-one baseline a child would inherit."""
+        with self._connect() as conn:
+            return self._inherited_approval_policy_in_conn(conn, parent_run_id)
+
+    def next_policy_version(self, run_id: str) -> int:
+        """Return the next version based on recorded snapshots, starting at 1."""
+        latest = self.effective_approval_policy(run_id)
+        return 1 if latest is None else latest.version + 1
+
+    def open_scope_deferrals(self, run_id: str, milestone_id: str) -> list[dict[str, Any]]:
+        """Return unresolved deferral payloads for a milestone in event order."""
+        with self._connect() as conn:
+            return list(self._open_scope_deferrals_in_conn(conn, run_id, milestone_id).values())
+
+    @staticmethod
+    def _open_scope_deferrals_in_conn(
+        conn: sqlite3.Connection, run_id: str, milestone_id: str,
+    ) -> dict[str, dict[str, Any]]:
+        rows = conn.execute(
+            "SELECT kind, milestone_id, payload_json FROM events WHERE run_id = ? "
+            "AND (milestone_id = ? OR milestone_id IS NULL) "
+            "AND kind IN ('scope_deferred', 'scope_deferred_resolved') ORDER BY id",
+            (run_id, milestone_id),
+        )
+        pending: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            payload = json.loads(row["payload_json"])
+            event_milestone = payload.get("milestone_id", row["milestone_id"])
+            if row["kind"] == "scope_deferred":
+                deferral_id = payload.get("deferral_id")
+                if event_milestone == milestone_id and isinstance(deferral_id, str) and deferral_id:
+                    pending[deferral_id] = payload
+            elif event_milestone in (None, milestone_id):
+                resolved = payload.get("deferral_ids")
+                if isinstance(resolved, list):
+                    for deferral_id in resolved:
+                        if isinstance(deferral_id, str):
+                            pending.pop(deferral_id, None)
+        return pending
 
     def get_events(
         self,

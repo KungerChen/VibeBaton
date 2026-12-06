@@ -674,5 +674,20 @@ class CliInstallLoginContractTests(unittest.TestCase):
                 launch_cli_login("claude")
 
 
+class ProbeDecodingTests(unittest.TestCase):
+    def test_probe_decodes_utf8_output_independent_of_host_locale(self) -> None:
+        # Box-drawing and CJK text as UTF-8 (fails or garbles under cp936/cp1252) plus one byte that
+        # is invalid UTF-8, so a strict decode fails on every host locale.
+        child = (
+            "import sys; "
+            "sys.stdout.buffer.write('\\u250c\\u2500 \\u4f60\\u597d \\u00e9\\n'.encode('utf-8') + b'\\xff\\n'); "
+            "sys.exit(3)"
+        )
+        code, output = cli_registry._probe(sys.executable, ["python", "-c", child])
+        self.assertEqual(code, 3)
+        self.assertIn("┌─ 你好 é", output)
+        self.assertIn("�", output)
+
+
 if __name__ == "__main__":
     unittest.main()

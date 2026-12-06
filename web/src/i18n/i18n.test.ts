@@ -5,6 +5,7 @@ import deepseekBulkPreset from '../../../presets/deepseek_bulk_factory.baton.jso
 import { LAUNCH_MESSAGES } from '../components/inspector/wizard/messages';
 import { EMBEDDED_PRESETS, flagship_4tier } from '../data/presets';
 import { STAGE1_REPLAY_TRACE, STAGE1_REPLAY_TRACE_ZH } from '../data/stage1Replay';
+import { APPROVAL_GATES, APPROVAL_PRESETS } from '../policy/approvalPolicy';
 import { readStoredLocale } from './index';
 import { MESSAGES, type Messages } from './messages';
 import { EN_TO_ZH_PRESET_TEXT, formatProviderDisplay, formatProviderIdsInText, translateHandle, translatePresetText, translateRole } from './presets';
@@ -135,6 +136,34 @@ describe('i18n guarantees', () => {
     }
     for (const { path, text } of zh) {
       expect(text, `Chinese copy at ${path}`).toMatch(HAN_PATTERN);
+    }
+  });
+
+  test('approval policy copy is symmetric and uses ASCII sentence case in English', () => {
+    const en = collectStrings(MESSAGES.en.approvalPolicy, 'approvalPolicy');
+    const zh = collectStrings(MESSAGES.zh.approvalPolicy, 'approvalPolicy');
+    expect(zh.map(({ path }) => path).sort()).toEqual(en.map(({ path }) => path).sort());
+    for (const { path, text } of en) {
+      expect(text, path).toMatch(/^[A-Z][\x20-\x7E]*$/);
+      for (const sentence of text.split(/(?<=[.!?]) /)) {
+        expect(sentence, path).toMatch(/^[A-Z](?:[^A-Z]|\bGit\b)*$/);
+      }
+    }
+
+    for (const { approvalPolicy: copy } of Object.values(MESSAGES)) {
+      expect(Object.keys(copy.presets).sort()).toEqual([...Object.keys(APPROVAL_PRESETS), 'custom'].sort());
+      expect(Object.keys(copy.kindLabels).sort()).toEqual([...APPROVAL_GATES, 'merge_conflict', 'general'].sort());
+      expect(Object.keys(copy.effects).sort()).toEqual(Object.keys(copy.kindLabels).filter((key) => key !== 'final_merge').sort());
+      expect(copy.gateCount(2, 4)).toMatch(/2.*4/);
+      expect(copy.version(17)).toContain('17');
+      expect(copy.openDeferrals(13)).toContain('13');
+      expect(copy.applyPolicyAndContinue(5)).toContain('5');
+      expect(copy.humanApproval).not.toBe(copy.policyAutoHandled);
+    }
+    expect(MESSAGES.en.approvalPolicy.applyPolicyAndContinue(1)).toBe('Apply new policy to 1 item and continue');
+    expect(MESSAGES.en.approvalPolicy.applyPolicyAndContinue(2)).toBe('Apply new policy to 2 items and continue');
+    for (const rule of ['physical whitelist', 'symlink guard', '[limits]', 'Git merge conflicts']) {
+      expect(MESSAGES.en.approvalPolicy.hardFloor).toContain(rule);
     }
   });
 

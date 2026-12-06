@@ -213,6 +213,66 @@
   gap: 0.375rem;
 }
 
+.context-drawer__deferrals {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.context-drawer__policy {
+  display: grid;
+  min-inline-size: 0;
+  gap: 8px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--border);
+}
+
+.context-drawer__policy-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+
+.context-drawer__policy-summary strong {
+  color: var(--text-strong);
+  font-weight: var(--fw-strong);
+}
+
+.context-drawer__policy-editor {
+  display: grid;
+  min-inline-size: 0;
+  gap: 8px;
+}
+
+.context-drawer__policy > button,
+.context-drawer__policy-editor > button {
+  justify-self: start;
+}
+
+.context-drawer__policy-error {
+  margin: 0;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.context-drawer__check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--foreground);
+}
+
+.context-drawer__check input {
+  flex: none;
+  margin: 4px 0 0;
+  accent-color: var(--selected-border);
+}
+
+.context-drawer__check input:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 4px;
+}
+
 .context-drawer__button[data-primary='true'],
 .context-drawer__details-toggle[data-primary='true'] {
   border-color: var(--primary);
@@ -310,6 +370,65 @@
   font-size: var(--fs-meta);
   font-variant-numeric: tabular-nums;
   text-align: end;
+}
+
+.context-drawer__plan-lint {
+  min-inline-size: 0;
+  gap: 0.5rem;
+  padding-block-start: 0.5rem;
+  border-block-start: 1px solid var(--border);
+  color: var(--muted-foreground);
+  line-break: strict;
+  overflow-wrap: anywhere;
+}
+
+.context-drawer__plan-lint-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.context-drawer__plan-lint-counts strong {
+  color: var(--text-strong);
+  font-weight: var(--fw-strong);
+}
+
+.context-drawer__plan-lint summary {
+  min-block-size: 44px;
+  padding-block: 0.75rem;
+  cursor: pointer;
+}
+
+.context-drawer__plan-lint summary:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+
+.context-drawer__plan-lint details[open] > summary > :first-child,
+.context-drawer__plan-lint details:not([open]) > summary > :last-child {
+  display: none;
+}
+
+.context-drawer__plan-lint-group {
+  margin-block-start: 0.5rem;
+}
+
+.context-drawer__plan-lint-group h4 {
+  margin: 0 0 0.25rem;
+  color: var(--foreground);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+}
+
+.context-drawer__plan-lint-group .context-drawer__rows,
+.context-drawer__plan-lint-group .context-drawer__row-main {
+  gap: 0.25rem;
+}
+
+.context-drawer__plan-lint code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
 }
 
 .context-drawer__live {

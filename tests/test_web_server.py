@@ -106,6 +106,7 @@ class WebServerTestCase(unittest.TestCase):
         self.enterContext(patch.dict(os.environ))
         for key in credentials.SUPPORTED_KEYS:
             os.environ.pop(key, None)
+        os.environ["VIBEBATON_DEV_ORIGINS"] = self.DEV_ORIGIN
         self.provider_probe = Mock(side_effect=_fake_provider_probe)
 
         self.server = self._create_server()
@@ -530,6 +531,103 @@ class TestWebApi(WebServerTestCase):
         self.assertEqual(body, b"")
 
 
+class TestOriginPolicy(WebServerTestCase):
+    """Only the Studio's own origin and VIBEBATON_DEV_ORIGINS may call the API from a browser."""
+
+    OTHER_LOOPBACK_ORIGINS = ("http://localhost:3000", "http://127.0.0.1:3000", "http://[::1]:3000")
+
+    def _call(self, method: str, path: str, headers: dict[str, str]) -> tuple[int, HTTPMessage, Any]:
+        data = json.dumps({"graph": _graph_payload()}).encode("utf-8") if method == "POST" else None
+        if data is not None:
+            headers = {"Content-Type": "application/json", **headers}
+        return self._request(Request(self.base + path, data=data, headers=headers, method=method))
+
+    def test_same_origin_is_allowed_and_echoed(self) -> None:
+        for method, path in (("GET", "/api/health"), ("POST", "/api/graph/validate"), ("OPTIONS", "/api/graph/validate")):
+            with self.subTest(method=method):
+                status, headers, body = self._call(method, path, {"Origin": self.base, "Sec-Fetch-Site": "same-origin"})
+                self.assertIn(status, (200, 204), body)
+                self.assertEqual(headers["Access-Control-Allow-Origin"], self.base)
+
+    def test_other_loopback_port_is_not_echoed_and_cannot_post(self) -> None:
+        for origin in self.OTHER_LOOPBACK_ORIGINS:
+            with self.subTest(origin=origin):
+                status, headers, _ = self._call("GET", "/api/health", {"Origin": origin})
+                self.assertEqual(status, 200)
+                self.assertIsNone(headers.get("Access-Control-Allow-Origin"))
+                for method in ("POST", "OPTIONS"):
+                    status, headers, body = self._call(method, "/api/graph/validate", {"Origin": origin})
+                    self.assertEqual(status, 403, body)
+                    self.assertIsNone(headers.get("Access-Control-Allow-Origin"))
+
+    def test_listed_dev_origins_are_allowed_and_nothing_else(self) -> None:
+        os.environ["VIBEBATON_DEV_ORIGINS"] = " http://localhost:3000/ ,, http://localhost:5173"
+        for origin in ("http://localhost:3000", self.DEV_ORIGIN):
+            with self.subTest(origin=origin):
+                status, headers, body = self._call("POST", "/api/graph/validate", {"Origin": origin})
+                self.assertEqual(status, 200, body)
+                self.assertEqual(headers["Access-Control-Allow-Origin"], origin)
+        os.environ.pop("VIBEBATON_DEV_ORIGINS")
+        status, headers, body = self._call("POST", "/api/graph/validate", {"Origin": self.DEV_ORIGIN})
+        self.assertEqual(status, 403, body)
+        self.assertIsNone(headers.get("Access-Control-Allow-Origin"))
+
+    def test_requests_without_origin_are_unchanged(self) -> None:
+        os.environ.pop("VIBEBATON_DEV_ORIGINS")
+        status, headers, _ = self._call("GET", "/api/health", {})
+        self.assertEqual(status, 200)
+        self.assertIsNone(headers.get("Access-Control-Allow-Origin"))
+        status, _, body = self._call("POST", "/api/graph/validate", {})
+        self.assertEqual(status, 200, body)
+
+    def test_cross_site_api_get_is_refused_unless_origin_is_allowed(self) -> None:
+        for headers in ({}, {"Origin": "https://evil.example"}, {"Origin": "http://localhost:3000"}):
+            with self.subTest(headers=headers):
+                status, _, body = self._call("GET", "/api/health", {"Sec-Fetch-Site": "cross-site", **headers})
+                self.assertEqual(status, 403, body)
+                self.assertIn("Cross-origin", body["error"])
+        status, _, body = self._call("GET", "/api/health", {"Sec-Fetch-Site": "cross-site", "Origin": self.DEV_ORIGIN})
+        self.assertEqual(status, 200, body)
+        status, _, _ = self._call("GET", "/", {"Sec-Fetch-Site": "cross-site"})
+        self.assertEqual(status, 200)
+
+    def test_same_origin_get_is_fine(self) -> None:
+        for fetch_site in ("same-origin", "none"):
+            with self.subTest(fetch_site=fetch_site):
+                status, _, body = self._call("GET", "/api/health", {"Sec-Fetch-Site": fetch_site})
+                self.assertEqual(status, 200, body)
+
+
+class TestRequestLogging(WebServerTestCase):
+    """Only failed requests reach stderr unless VIBEBATON_ACCESS_LOG=1; a 500 leaves its traceback."""
+
+    def _stderr_of(self, path: str) -> tuple[int, str]:
+        with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            status, _, _ = self.get(path)
+        return status, stderr.getvalue()
+
+    def test_successful_requests_are_silent_and_errors_are_logged(self) -> None:
+        status, output = self._stderr_of("/api/health")
+        self.assertEqual((status, output), (200, ""))
+        status, output = self._stderr_of("/api/no-such-route")
+        self.assertEqual(status, 404)
+        self.assertIn('"GET /api/no-such-route HTTP/1.1" 404', output)
+
+    def test_access_log_env_restores_every_line(self) -> None:
+        os.environ["VIBEBATON_ACCESS_LOG"] = "1"
+        status, output = self._stderr_of("/api/health")
+        self.assertEqual(status, 200)
+        self.assertIn('"GET /api/health HTTP/1.1" 200', output)
+
+    def test_internal_error_prints_traceback(self) -> None:
+        with patch.object(_CanvasRequestHandler, "_get_health", side_effect=RuntimeError("boom-for-traceback")):
+            status, output = self._stderr_of("/api/health")
+        self.assertEqual(status, 500)
+        self.assertIn("Traceback (most recent call last)", output)
+        self.assertIn("RuntimeError: boom-for-traceback", output)
+        self.assertIn('"GET /api/health HTTP/1.1" 500', output)
+
+
 class TestStaticHosting(WebServerTestCase):
     def _create_server(self) -> ThreadingHTTPServer:
         self.static_dir = self.repo / "dist"
@@ -593,6 +691,22 @@ class TestStaticHosting(WebServerTestCase):
                 self.assertIn(status, (403, 404))
                 self.assertIn("error", body)
 
+    def test_only_hashed_build_assets_are_cached_immutably(self) -> None:
+        (self.static_dir / "assets").mkdir(parents=True)
+        (self.static_dir / "index.html").write_text("<h1>Canvas</h1>", encoding="utf-8")
+        (self.static_dir / "app.js").write_text("export {};", encoding="utf-8")
+        (self.static_dir / "assets" / "index-3f9a2c1b.js").write_text("export {};", encoding="utf-8")
+
+        status, headers, _ = self.get("/assets/index-3f9a2c1b.js")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Cache-Control"], "public, max-age=31536000, immutable")
+        for path in ("/", "/index.html"):
+            with self.subTest(path=path):
+                self.assertEqual(self.get(path)[1]["Cache-Control"], "no-cache")
+        status, headers, _ = self.get("/app.js")
+        self.assertEqual(status, 200)
+        self.assertIsNone(headers["Cache-Control"])
+
 
 class TestUiCommand(unittest.TestCase):
     def test_parser_accepts_ui_no_open(self) -> None:
@@ -642,7 +756,9 @@ class TestRoleConfigApi(WebServerTestCase):
         status, headers, body = self.get("/api/config/roles")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Access-Control-Allow-Origin"], self.DEV_ORIGIN)
-        self.assertEqual(set(body), {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits"})
+        self.assertEqual(
+            set(body), {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits", "policies"},
+        )
         self.assertEqual(body["config_path"], str(self.config_path))
         self.assertEqual(set(body["providers"]["codex_sub"]), {"max_concurrency", "command"})
         self.assertEqual(set(body["roles"]["bulk_worker"]), {"provider", "model", "fallback"})
@@ -1187,7 +1303,8 @@ class TestRunApi(WebServerTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(
             snapshot,
-            {"run": None, "milestones": [], "tasks": [], "events": [], "quotas": [], "telemetry": None},
+            {"run": None, "milestones": [], "tasks": [], "events": [], "quotas": [], "telemetry": None,
+             "approval_policy": None, "open_decisions": []},
         )
 
     def test_start_writes_rfc_and_records_mode_overrides_and_daemon_spawn(self) -> None:
@@ -1197,7 +1314,9 @@ class TestRunApi(WebServerTestCase):
 
         status, _, snapshot = self.get(f"/api/runs/{run_id}")
         self.assertEqual(status, 200)
-        self.assertEqual(set(snapshot), {"run", "milestones", "tasks", "events", "quotas", "telemetry"})
+        self.assertEqual(set(snapshot), {
+            "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
+        })
         self.assertIsNotNone(snapshot["telemetry"])
         self.assertIn("elapsed_sec", snapshot["telemetry"])
         run = snapshot["run"]
@@ -1210,7 +1329,10 @@ class TestRunApi(WebServerTestCase):
         self.assertEqual(rfc_path.parent, self.repo / ".baton" / "ui_rfcs")
         self.assertRegex(rfc_path.name, r"^\d{8}-\d{6}-[0-9a-f]{4}\.md$")
         self.assertEqual(rfc_path.read_text(encoding="utf-8"), self.RFC_MARKDOWN)
-        self.assertEqual([row["kind"] for row in snapshot["events"]], ["run_created", "daemon_spawned"])
+        self.assertEqual(
+            [row["kind"] for row in snapshot["events"]],
+            ["run_created", "approval_policy_updated", "guided_launch_selection", "daemon_spawned"],
+        )
         self.assertEqual(snapshot["events"][-1]["message"], "Detached daemon started (pid=4242)")
         self.assertEqual(self.get("/api/runs/latest")[2], snapshot)
 
@@ -1417,9 +1539,11 @@ class TestRunApi(WebServerTestCase):
     def test_resolve_records_decisions_and_respawns_only_on_approval(self) -> None:
         run_id = self._start_run()
         path = f"/api/runs/{run_id}/resolve"
+        store = self.server.store
         self.assertEqual(self.send_json(path, {"decision": "bogus"})[0], 400)
         for decision, pid, expected in (("reject", None, "PAUSED"), ("approve", 4242, "RUNNING")):
             with self.subTest(decision=decision):
+                store.update_run_status(run_id, RunStatus.WAITING_HUMAN)
                 note = f"Human chose {decision}"
                 status, _, response = self.send_json(path, {"decision": decision, "note": note})
                 self.assertEqual(status, 200)
@@ -1455,7 +1579,9 @@ class TestRunApi(WebServerTestCase):
         self.assertTrue(data.startswith("data: "))
         self.assertEqual(ending, ["", ""])
         snapshot = json.loads(data.removeprefix("data: "))
-        self.assertEqual(set(snapshot), {"run", "milestones", "tasks", "events", "quotas", "telemetry"})
+        self.assertEqual(set(snapshot), {
+            "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
+        })
         self.assertEqual(snapshot["run"]["id"], run_id)
 
     def _read_sse_frame(self, stream: HTTPResponse) -> tuple[bytes, dict[str, Any]]:
@@ -1475,7 +1601,7 @@ class TestRunApi(WebServerTestCase):
         with urlopen(self.base + "/api/runs/stream", timeout=5) as stream:
             event, initial = self._read_sse_frame(stream)
             self.assertEqual(event, b"snapshot")
-            self.assertEqual(len(initial["events"]), 102)
+            self.assertEqual(len(initial["events"]), 104)
 
             store.update_run_status(run_id, RunStatus.RUNNING)
             event, status_change = self._read_sse_frame(stream)

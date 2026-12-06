@@ -1,7 +1,10 @@
+import { useEffect, useId, useState } from 'react';
 import type {
   BriefingCounts,
   BriefingRunDigest,
+  GateReceipt,
   InboxItem,
+  RunHandoffsResponse,
 } from '../../api/client';
 import {
   formatLiveEventMessage,
@@ -13,8 +16,199 @@ import { limitPauseNotice } from '../../i18n/runLimits';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { ShortRunId } from './ContextDrawer';
+import './GuidedSignOffPanel.css';
 
-const COUNT_KEYS: readonly (keyof BriefingCounts)[] = [
+export interface ApprovalActivityCounts {
+  human_approvals?: number;
+  policy_auto_handled?: number;
+  scope_deferred?: number;
+  scope_deferred_resolved?: number;
+  auto_approved?: number;
+  policy_updated?: number;
+  open_scope_deferrals?: number;
+}
+
+// The extra wire fields are optional for installations running an earlier Studio server.
+type PolicyBriefingDigest = BriefingRunDigest & Pick<ApprovalActivityCounts,
+  'human_approvals' | 'policy_auto_handled' | 'open_scope_deferrals'> & {
+  counts: BriefingCounts & Pick<ApprovalActivityCounts,
+    'scope_deferred' | 'scope_deferred_resolved' | 'auto_approved' | 'policy_updated'> & {
+      plan_lint_warnings?: number;
+    };
+};
+
+interface ScopeDeferral {
+  deferral_id: string;
+  milestone_id: string | null;
+  source_task_id: string | null;
+  criterion_refs: string[];
+  items: { missing_behavior?: string }[];
+  resolved_event_id: number | null;
+  gate_receipt_event_id: number | null;
+}
+
+interface ScopeDeferralsResponse {
+  run_id: string;
+  scope_deferrals: ScopeDeferral[];
+}
+
+const approvalActivityCopy = {
+  en: {
+    title: 'Approval activity', deferrals: 'Scope deferrals', openDeferrals: 'Open scope deferrals',
+    decisionsResolved: 'Decisions resolved',
+    sourceTask: 'Source task', milestone: 'Milestone', criteria: 'Acceptance criteria',
+    pending: 'Open', closed: 'Closed', viewReceipt: 'View milestone gate receipt',
+    loading: 'Loading scope deferrals', unavailable: 'Scope deferrals unavailable',
+    receiptUnavailable: 'Milestone gate receipt unavailable',
+  },
+  zh: {
+    title: '审批记录', deferrals: '范围挂账', openDeferrals: '未销账的范围挂账',
+    decisionsResolved: '已处理的裁决',
+    sourceTask: '来源任务', milestone: '里程碑', criteria: '验收条款',
+    pending: '待销账', closed: '已销账', viewReceipt: '查看里程碑门禁回执',
+    loading: '正在读取范围挂账', unavailable: '无法读取范围挂账',
+    receiptUnavailable: '里程碑门禁回执不可用',
+  },
+} satisfies Record<Locale, Record<string, string>>;
+
+async function getStudioJson<T>(path: string): Promise<T> {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+function useScopeDeferrals(runId: string, revision: number | string, hasHistory: boolean, loadReceipts: boolean) {
+  const [history, setHistory] = useState<{
+    runId: string;
+    revision: number | string;
+    deferrals: ScopeDeferral[] | null;
+    receipts: readonly GateReceipt[];
+  }>();
+  useEffect(() => {
+    if (!hasHistory) return;
+    let current = true;
+    const id = encodeURIComponent(runId);
+    void (async () => {
+      try {
+        // The overview digest is cursor-relative and caps its notable events. The run query is complete.
+        const response = await getStudioJson<ScopeDeferralsResponse>(`/api/briefing?run_id=${id}`);
+        if (!current) return;
+        if (response.run_id !== runId || !Array.isArray(response.scope_deferrals)) throw new Error('Invalid scope deferrals');
+        const deferrals = response.scope_deferrals;
+        const handoffs = loadReceipts && deferrals.some((item) => item.gate_receipt_event_id !== null)
+          ? await getStudioJson<RunHandoffsResponse>(`/api/runs/${id}/handoffs`).catch(() => null)
+          : null;
+        const receipts = handoffs?.run_id === runId ? handoffs.receipts ?? [] : [];
+        if (current) setHistory({ runId, revision, deferrals, receipts });
+      } catch {
+        if (current) setHistory({ runId, revision, deferrals: null, receipts: [] });
+      }
+    })();
+    return () => { current = false; };
+  }, [runId, revision, hasHistory, loadReceipts]);
+  return history?.runId === runId && history.revision === revision ? history : undefined;
+}
+
+/** Cursor-relative activity in the briefing, full-run activity on sign-off. */
+export function ApprovalActivity({ runId, counts, revision, locale, receipts: suppliedReceipts }: {
+  runId: string;
+  counts: ApprovalActivityCounts;
+  revision: number | string;
+  locale: Locale;
+  receipts?: readonly GateReceipt[] | null;
+}) {
+  const copy = approvalActivityCopy[locale];
+  const policy = MESSAGES[locale].approvalPolicy;
+  const briefing = MESSAGES[locale].guided.briefing;
+  const id = useId();
+  const hasHistory = counts.scope_deferred !== undefined || (counts.open_scope_deferrals ?? 0) > 0;
+  const history = useScopeDeferrals(runId, revision, hasHistory, suppliedReceipts === undefined);
+  const deferrals = history?.deferrals;
+  const receipts = suppliedReceipts ?? history?.receipts ?? [];
+  const receiptMilestones = new Map(deferrals?.filter((item) => item.resolved_event_id !== null)
+    .map((item) => [item.gate_receipt_event_id, item.milestone_id]));
+  const recordedReceipts = new Map(receipts.filter((receipt) => receipt.scope === 'milestone' && receipt.exit_code === 0
+    && receiptMilestones.get(receipt.event_id) === receipt.target_id).map((receipt) => [receipt.event_id, receipt]));
+  const labels: Record<keyof ApprovalActivityCounts, string> = {
+    human_approvals: policy.humanApproval,
+    policy_auto_handled: policy.policyAutoHandled,
+    auto_approved: policy.eventLabels.auto_approved,
+    policy_updated: policy.eventLabels.approval_policy_updated,
+    scope_deferred: policy.eventLabels.scope_deferred,
+    scope_deferred_resolved: policy.eventLabels.scope_deferred_resolved,
+    open_scope_deferrals: copy.openDeferrals,
+  };
+  const values = {
+    ...counts,
+    open_scope_deferrals: counts.open_scope_deferrals ?? deferrals?.filter((item) => item.resolved_event_id === null).length,
+  };
+  const receiptId = (eventId: number) => `${id}-receipt-${eventId}`;
+  if (!Object.values(values).some((value) => value !== undefined)) return null;
+
+  return (
+    <section className="approval-activity" aria-label={copy.title} data-approval-activity={runId}>
+      <h4 className="approval-activity__title">{copy.title}</h4>
+      <dl className="approval-activity__counts">
+        {(Object.keys(labels) as (keyof ApprovalActivityCounts)[]).map((key) => values[key] !== undefined && (
+          <div className="approval-activity__count" key={key} data-policy-count={key}>
+            <dt>{labels[key]}</dt><dd>{values[key]}</dd>
+          </div>
+        ))}
+      </dl>
+      {hasHistory && !deferrals ? (
+        <p role="status">{deferrals === null ? copy.unavailable : copy.loading}</p>
+      ) : null}
+      {deferrals?.length ? (
+        <>
+          <h4 className="approval-activity__title">{copy.deferrals}</h4>
+          <ul className="approval-activity__deferrals">
+            {deferrals.map((item) => {
+              const closed = item.resolved_event_id !== null;
+              const receipt = closed && item.gate_receipt_event_id !== null
+                ? recordedReceipts.get(item.gate_receipt_event_id) : undefined;
+              return (
+                <li className="approval-activity__deferral" key={item.deferral_id} data-scope-deferral={item.deferral_id}
+                  data-deferral-status={closed ? 'closed' : 'open'}>
+                  <p className="approval-activity__meta">
+                    <strong>{closed ? copy.closed : copy.pending}</strong>
+                    {item.source_task_id && <span>{copy.sourceTask} <code>{item.source_task_id}</code></span>}
+                    {item.milestone_id && <span>{copy.milestone} <code>{item.milestone_id}</code></span>}
+                  </p>
+                  {item.criterion_refs.length > 0 && <p>{copy.criteria} {item.criterion_refs.join(', ')}</p>}
+                  {item.items.map(({ missing_behavior }, index) => missing_behavior && <p key={index}>{missing_behavior}</p>)}
+                  {receipt ? (
+                    <a className="approval-activity__receipt-link" href={`#${encodeURIComponent(receiptId(receipt.event_id))}`}
+                      data-deferral-receipt={receipt.event_id} onClick={(event) => {
+                        event.preventDefault();
+                        const target = document.getElementById(receiptId(receipt.event_id)) as HTMLDetailsElement | null;
+                        if (target) {
+                          target.open = true;
+                          target.scrollIntoView?.({ block: 'nearest' });
+                          target.querySelector('summary')?.focus();
+                        }
+                      }}>{copy.viewReceipt}</a>
+                  ) : closed && suppliedReceipts !== null ? <p>{copy.receiptUnavailable}</p> : null}
+                </li>
+              );
+            })}
+          </ul>
+          {[...recordedReceipts.values()].map((receipt) => (
+            <details className="approval-activity__receipt" key={receipt.event_id} id={receiptId(receipt.event_id)}
+              data-milestone-receipt={receipt.event_id}>
+              <summary>{copy.milestone} <code>{receipt.target_id}</code> {briefing.exitCode(receipt.exit_code)}</summary>
+              <p><code>{receipt.command}</code></p>
+              {receipt.output_tail && <pre>{receipt.output_tail}</pre>}
+            </details>
+          ))}
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+type BriefingCountKey = keyof BriefingCounts | 'plan_lint_warnings';
+
+const COUNT_KEYS: readonly BriefingCountKey[] = [
   'run_completed',
   'run_failed',
   'run_paused',
@@ -27,6 +221,7 @@ const COUNT_KEYS: readonly (keyof BriefingCounts)[] = [
   'gate_passed',
   'gate_failed',
   'decisions_resolved',
+  'plan_lint_warnings',
   'other',
 ];
 
@@ -55,7 +250,7 @@ function formatBriefingTime(value: unknown, locale: Locale): string {
   });
 }
 
-function countBadgeVariant(key: keyof BriefingCounts, value: number): BriefingBadgeVariant {
+function countBadgeVariant(key: BriefingCountKey, value: number): BriefingBadgeVariant {
   if (key === 'gate_passed' && value > 0) return 'passed';
   if (
     value > 0
@@ -87,7 +282,7 @@ function waitingBadgeVariant(item: InboxItem): BriefingBadgeVariant {
 }
 
 export interface BriefingRunBlockProps {
-  run: BriefingRunDigest;
+  run: PolicyBriefingDigest;
   cursorEventId: number;
   locale: Locale;
   onOpenRun(runId: string, stage: 'build' | 'signoff'): void;
@@ -107,6 +302,7 @@ export function BriefingRunBlock({
   const inboxCopy = MESSAGES[locale].guided.inbox;
   const limitsCopy = MESSAGES[locale].guided.limits;
   const statusLabel = MESSAGES[locale].inspector.runStatuses[run.status] ?? run.status;
+  const hasApprovalCounts = run.policy_auto_handled !== undefined;
 
   return (
     <section className="overnight-briefing__run" data-briefing-run={run.run_id}>
@@ -130,17 +326,31 @@ export function BriefingRunBlock({
         </p>
       )}
 
-      <dl className="overnight-briefing__counts">
+      <dl className="approval-activity__counts">
         {[...COUNT_KEYS, ...FAILURE_COUNT_KEYS.filter((key) => (run.counts[key] ?? 0) > 0)].map((key) => {
-          const value = run.counts[key] ?? 0;
+          const value = run.counts[key];
+          if (value === undefined) return null;
+          const variant = countBadgeVariant(key, value);
+          const label = key === 'decisions_resolved' && hasApprovalCounts
+            ? approvalActivityCopy[locale].decisionsResolved : copy.counts[key];
           return (
-            <div className="overnight-briefing__count" data-briefing-count={key} key={key}>
-              <dt>{copy.counts[key]}</dt>
-              <dd><Badge variant={countBadgeVariant(key, value)}>{value}</Badge></dd>
+            <div className="approval-activity__count" data-briefing-count={key} key={key}>
+              <dt>{label}</dt>
+              <dd>{variant === 'outline' ? value : <Badge variant={variant}>{value}</Badge>}</dd>
             </div>
           );
         })}
       </dl>
+
+      <ApprovalActivity runId={run.run_id} revision={run.last_event_id} locale={locale} counts={{
+        human_approvals: run.human_approvals,
+        policy_auto_handled: run.policy_auto_handled,
+        open_scope_deferrals: run.open_scope_deferrals,
+        auto_approved: run.counts.auto_approved,
+        policy_updated: run.counts.policy_updated,
+        scope_deferred: run.counts.scope_deferred,
+        scope_deferred_resolved: run.counts.scope_deferred_resolved,
+      }} />
 
       <section className="overnight-briefing__section" aria-label={copy.notableTitle}>
         <h4 className="overnight-briefing__section-title">{copy.notableTitle}</h4>
