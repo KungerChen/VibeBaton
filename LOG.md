@@ -3227,3 +3227,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **改动**：`allocation.py` 新增 `_with_role_speed`：计划给出的规格没有速度时，若任务所属角色（含其备用目标）对同一提供方、同一模型设了速度，就带上该速度；角色没有对该模型开速度、或计划自己写了速度时原样保留。用在钉住、保留计划指定、单提供方偏好三处。
 - **放弃的方案**：按全配置里任一目标继承速度（同一模型在不同角色有开有关时会互相影响，例如本机 bulk_worker 的 codex 备用目标没开快速档，critical_executor 开了）；把速度做成提供方级开关（与已拍板的「按模型的开关」不一致）。
 - **验证**：先写复现测试（`tests/test_model_speed.py` 新增 4 种情形），修复前两种失败，修复后速度档与分配测试 44 项通过；全量 Python 1838 项通过（并行脚本，无偶发项）。本次运行 c452f2 的计划没有指定模型，不受影响，快照未更新。
+
+<a id="20261206-150500-c452f2-m3t2-scope-widen"></a>
+### [20261206-150500-c452f2-m3t2-scope-widen] c452f2 的 M3-T2 范围修订：补只读用量接口，扩大白名单后批准重跑
+
+- **起因**：约 +360 分钟，M3-T2（设置 → 助手分区）提出 `task_scope_amendment`：RFC M3 第 1 条要求页尾显示用量统计（读助手账本），但后端没有公开累计用量的路由，任务白名单只有三个前端设置文件。用户不在，按自主授权以推荐方案处理。
+- **判断**：直接批准会接受只缺这一块的候选并延后，但后续 M3-T5、M4 的白名单都不含后端，用量统计最终没人补，终审会缺一条验收。所以选「扩大白名单后带说明重跑」。
+- **过程**：先用 Studio 接口驳回该决策（驳回后运行转 PAUSED，任务仍是 WAITING_HUMAN；驳回本身不会让任务失败，所以走不了 `/retry`）。改用 Phase 12 的叠加机制：用快照代码 `diagnosis.validate_scope_extension` 校验后，写入一条 `task_scope_extended` 事件（与 `/retry` 写的同类），给 M3-T2 加 `web_assistant.py`、`web_server.py`、`assistant.py`、助手前端 `api.ts`/`types.ts`/`api.test.ts` 和 `tests/test_assistant_chat_integration.py`；`resume_run` 后引擎为该任务开出新的 general 决策，再用 `resolve_decision` 批准并附说明（新增只读 `GET /api/assistant/usage` 汇总账本、不返回正文、不改对话/探测/配置行为），经 `launch_after_resolution` 用快照拉起守护进程（pid 94372）。计划文件未改。
+- **验证**：`effective_allowed_paths` 返回原 3 项加新 7 项；运行恢复 `RUNNING`，M3-T2 第 3 次尝试已派发。`daemon_spawned` 事件因 `launch_after_resolution` 自己也写一次而重复，仅为记录重复。任务能否通过未验证。
+- **备注**：gemini CLI 未登录（`~/.gemini/settings.json` 无认证方式），M2 两次跨模型升级到 `gemini_sub:gemini-2.5-pro` 都在 4 秒内失败后再升到 codex；需用户本人登录或从备用目标中移除，未代为处理。
