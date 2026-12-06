@@ -12,6 +12,7 @@ from .config import (
     _role_targets,
     _validate_budget_profile,
 )
+from .model_speed import split_speed, with_speed
 from .schemas import TaskSpec, TaskTier
 
 
@@ -40,7 +41,7 @@ def _find_capability(
     catalog: list[ModelCapability], provider: str, model: str
 ) -> ModelCapability | None:
     exact = next((cap for cap in catalog if (cap.provider, cap.model) == (provider, model)), None)
-    base_model, _, effort = model.partition("@")
+    base_model, _, effort = split_speed(model)[0].partition("@")
     if exact is not None or not effort:
         return exact
     return next(
@@ -118,7 +119,7 @@ def resolve_task_allocation(
         provider, model = best.provider, best.model
 
     if single_provider:
-        effort_model = f"{model.partition('@')[0]}@{effort}"
+        effort_model = with_speed(f"{model.partition('@')[0]}@{effort}", split_speed(model)[1])
         capability = _find_capability(configured, provider, effort_model)
         if capability is not None and capability.ready:
             model = effort_model
@@ -144,13 +145,14 @@ def compute_step_up_target(
         raise ValueError("Step-up attempt must be at least 1.")
 
     configured = [cap for cap in catalog if cap.provider in cfg.providers]
-    base_model, _, effort = current_model.partition("@")
+    current_spec, speed = split_speed(current_model)
+    base_model, _, effort = current_spec.partition("@")
     current_base = current_provider, base_model
     higher_efforts = _EFFORT_ORDER[_EFFORT_ORDER.index(effort) + 1:] if effort in _EFFORT_ORDER else ()
     rungs: list[tuple[str, str]] = []
     for higher_effort in higher_efforts:
         if higher_effort:
-            model = f"{base_model}@{higher_effort}"
+            model = with_speed(f"{base_model}@{higher_effort}", speed)
             capability = _find_capability(configured, current_provider, model)
             if capability is not None and capability.ready:
                 rungs.append((current_provider, model))

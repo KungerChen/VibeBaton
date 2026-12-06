@@ -21,6 +21,7 @@ from typing import Literal, cast
 
 from . import pricing
 from .config import PricingSettings, ProviderConfig
+from .model_speed import split_speed
 
 
 @dataclass
@@ -492,6 +493,14 @@ def format_command_template(
     output_file: Path,
     prompt: str = "",
 ) -> list[str]:
+    model, speed = split_speed(model)
+    if speed and not _SAFE_EFFORT_RE.fullmatch(speed):
+        raise ValueError(f"Invalid speed '{speed}' in model spec '{model}+{speed}'.")
+    if speed and not any("{speed}" in token for token in template):
+        raise ValueError(
+            f"Model spec '{model}+{speed}' asks for speed '{speed}', but this provider's command has no "
+            "{speed} placeholder (Codex: -c service_tier=\"{speed}\")."
+        )
     if "@" in model:
         model_name, effort = model.split("@", 1)
         if not effort or not _SAFE_EFFORT_RE.fullmatch(effort):
@@ -509,6 +518,7 @@ def format_command_template(
         "model": model,
         "model_name": model_name,
         "effort": effort,
+        "speed": speed,
         "workdir": str(workdir),
         "prompt_file": str(prompt_file),
         "output_file": str(output_file),
@@ -518,7 +528,7 @@ def format_command_template(
     placeholder_re = re.compile(r"\{(" + "|".join(re.escape(k) for k in mapping) + r")\}")
     rendered: list[str] = []
     for token in template:
-        if not effort and "{effort}" in token:
+        if (not effort and "{effort}" in token) or (not speed and "{speed}" in token):
             if rendered and rendered[-1] in ("--effort", "-c", "--config"):
                 rendered.pop()
             continue
@@ -591,7 +601,7 @@ def dsh_effort_error(provider: ProviderConfig, model: str) -> str | None:
 
     if not any(model_catalog.DSH_PATCH_FILE in token for token in provider.command):
         return None
-    model_name, _, effort = model.partition("@")
+    model_name, _, effort = split_speed(model)[0].partition("@")
     known = model_catalog._dsh_patch_efforts()
     if not effort or model_name not in known or effort in known[model_name]:
         return None

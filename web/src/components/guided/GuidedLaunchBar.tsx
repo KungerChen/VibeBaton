@@ -6,7 +6,7 @@ import type {
   ProjectSize, RecommendedLineup, SavedLineupProfile, WorkflowLineup, WorkflowMode, WorkflowRecommendation,
 } from '../../api/client';
 import { useI18n } from '../../i18n';
-import type { GuidedM3Messages, Locale } from '../../i18n/messages';
+import { MESSAGES, type GuidedM3Messages, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay, translateRole } from '../../i18n/presets';
 import { APPROVAL_GATES, APPROVAL_PRESETS, derivePreset, type ApprovalGate } from '../../policy/approvalPolicy';
 import { CrossReviewLaunchContext, needsCrossReviewConfirmation } from '../inspector/launchWizard';
@@ -16,7 +16,7 @@ import { buildSnapshot, eligibility, plannedCalls } from './crossReview';
 import { CrossReviewConfirmModal } from './CrossReviewConfirmModal';
 import {
   applySavedLineup, assignRoleModelSpec, assignRoleProvider, coerceEffort,
-  effortOptionsFor, effortSourceFor, modelsForProvider, parseRoleSpec,
+  effortOptionsFor, effortSourceFor, FAST_SPEED, modelsForProvider, offersFastSpeed, parseRoleSpec,
 } from './GuidedSetupStep';
 import { WorkflowSwitchPill } from './WorkflowSwitchPill';
 import './GuidedLaunchBar.css';
@@ -55,12 +55,13 @@ export function teamRows(lineup: Pick<RecommendedLineup, 'roles' | 'model_overri
       ? effortOptionsFor(entry, provider, catalog.efforts).find((option) => option.id === spec.effort)?.label
         ?? catalog.efforts.find((option) => option.id === spec.effort)?.label ?? spec.effort
       : '';
+    const speed = spec.speed === FAST_SPEED ? MESSAGES[locale].guided.setup.speedFast : spec.speed;
     return {
       role,
       roleLabel: translateRole(role, locale),
       tool: formatProviderDisplay(provider),
       model: spec.model ? entry?.label ?? spec.model : defaultModel,
-      effort,
+      effort: effort && speed ? `${effort} · ${speed}` : effort,
     };
   });
 }
@@ -549,7 +550,8 @@ export function GuidedLaunchBar({
                   const available = effortOptionsFor(next, provider, catalog.efforts);
                   const effort = coerceEffort(parsed.effort, available,
                     next?.provider_defaults?.[provider] ?? next?.default_effort ?? '');
-                  onLineupChange(assignRoleModelSpec(lineup, role, provider, event.currentTarget.value, effort));
+                  const speed = offersFastSpeed(next, provider) ? parsed.speed : '';
+                  onLineupChange(assignRoleModelSpec(lineup, role, provider, event.currentTarget.value, effort, speed));
                 }}>
                   <option value="">{setup.modelGroupLatest}</option>
                   {parsed.model && !selectedModel ? <option value={parsed.model}>{parsed.model}</option> : null}
@@ -569,7 +571,8 @@ export function GuidedLaunchBar({
                     ) : null}
                   </span>
                   <select className="guided-setup__input" value={parsed.effort} disabled={!parsed.model} onChange={(event) =>
-                    onLineupChange(assignRoleModelSpec(lineup, role, provider, parsed.model, event.currentTarget.value))}>
+                    onLineupChange(assignRoleModelSpec(lineup, role, provider, parsed.model, event.currentTarget.value,
+                      parsed.speed))}>
                     <option value="">—</option>
                     {parsed.effort && !efforts.some((effort) => effort.id === parsed.effort)
                       ? <option value={parsed.effort}>{parsed.effort}</option> : null}
@@ -577,6 +580,14 @@ export function GuidedLaunchBar({
                   </select>
                 </label>
               )}
+              {offersFastSpeed(selectedModel, provider) && parsed.effort ? (
+                <label className="guided-launch-bar__speed" title={setup.speedFastHint}>
+                  <span>{setup.speedFast}</span>
+                  <Switch checked={parsed.speed === FAST_SPEED} aria-label={setup.speedFast}
+                    onCheckedChange={(on) => onLineupChange(assignRoleModelSpec(lineup, role, provider, parsed.model,
+                      parsed.effort, on ? FAST_SPEED : ''))} />
+                </label>
+              ) : null}
             </fieldset>
           );
         })}

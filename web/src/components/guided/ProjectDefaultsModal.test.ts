@@ -261,6 +261,39 @@ describe('ProjectDefaultsModal', () => {
     expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { provider: 'claude_sub', model: 'claude-fable-5-2' });
   });
 
+  test('shows the fast switch only for a model whose tool offers it, and keeps it across effort changes', async () => {
+    const config = buildRolesConfig();
+    config.roles.critical_executor.model = 'gpt-6.2-sol@max';
+    const getModelCatalog = vi.fn<BatonApiClient['getModelCatalog']>().mockResolvedValue({
+      ...BUILTIN_MODEL_CATALOG,
+      models: [
+        { ...BUILTIN_MODEL_CATALOG.models.find((entry) => entry.id === 'gpt-6.2-sol')!,
+          provider_efforts: { codex_sub: ['low', 'high', 'max'] }, provider_speeds: { codex_sub: ['fast'] } },
+        { ...BUILTIN_MODEL_CATALOG.models.find((entry) => entry.id === 'gpt-6.2-astra')!,
+          provider_efforts: { codex_sub: ['low', 'high'] }, provider_speeds: { codex_sub: [] } },
+      ],
+      cache: { path: '/test/catalog.json', fetched_at: null, age_sec: null, stale: false, refresh_interval_hours: 24 },
+    });
+    const { updateRole } = await mountModal({ config, getModelCatalog });
+    const row = () => collectElements(container, (el) => el.tagName === 'FORM')
+      .find((form) => form.textContent.includes(translateRole('critical_executor', 'en')))!;
+    const select = (name: string) => collectElements(row(), (el) => el.tagName === 'SELECT' && propsOf(el).name === name)[0];
+    const fastSwitch = () => collectElements(row(), (el) => el.attributes.role === 'switch' || propsOf(el).role === 'switch')[0];
+    const submit = () => act(async () => { (propsOf(row()).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
+
+    expect(fastSwitch()).toBeDefined();
+    expect(propsOf(fastSwitch())['aria-checked']).toBe(false);
+    await act(async () => { (propsOf(fastSwitch()).onClick as () => void)(); });
+    expect(propsOf(fastSwitch())['aria-checked']).toBe(true);
+    await changeControl(select('effort'), 'high');
+    await submit();
+    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { provider: 'codex_sub', model: 'gpt-6.2-sol@high+fast' });
+    await changeControl(select('model'), 'gpt-6.2-astra');
+    expect(fastSwitch()).toBeUndefined();
+    await submit();
+    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { provider: 'codex_sub', model: 'gpt-6.2-astra@high' });
+  });
+
   test('offers a bundled model catalog and preserves a typed custom spec and its custom effort', async () => {
     const { updateRole } = await mountModal();
     const row = collectElements(container, (el) => el.tagName === 'FORM')

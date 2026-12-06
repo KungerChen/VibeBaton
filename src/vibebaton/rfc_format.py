@@ -13,6 +13,7 @@ from typing import Literal, NamedTuple, Protocol
 from . import model_catalog
 from .brainstorm import REQUIRED_HEADINGS, RfcCheckHint, _invoke, detect_repo_check_commands
 from .cli_runner import _SAFE_EFFORT_RE, _SAFE_MODEL_NAME_RE, _json_object
+from .model_speed import split_speed
 from .config import BatonConfig, FallbackTarget, ProviderConfig
 from .rfc_checker import (
     PLACEHOLDER_PREFIXES,
@@ -416,7 +417,8 @@ def format_rfc(
     invalid_spec = RfcFormatValidationError("invalid_model_spec", "Select a catalog model as provider:model[@effort].")
     if not isinstance(model_spec, str):
         raise invalid_spec
-    provider_id, model_id, effort = model_catalog.split_spec(model_spec)
+    # The read-only format call has no speed placeholder, so a speed tier is accepted and not sent.
+    provider_id, model_id, effort = model_catalog.split_spec(split_speed(model_spec)[0])
     if (not re.fullmatch(r"[a-zA-Z0-9_-]+", provider_id) or not _SAFE_MODEL_NAME_RE.fullmatch(model_id)
             or (("@" in model_spec) and not _SAFE_EFFORT_RE.fullmatch(effort))):
         raise invalid_spec

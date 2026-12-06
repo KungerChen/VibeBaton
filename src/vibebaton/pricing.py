@@ -14,6 +14,8 @@ from decimal import Decimal, DecimalException
 from pathlib import Path
 from typing import Literal, Protocol, TypedDict, cast
 
+from .model_speed import split_speed
+
 
 _PricingTable = Mapping[str, Mapping[str, float]]
 _PricingPath = str | Path | None
@@ -170,7 +172,7 @@ class _OfficialCache:
 
 def normalize_model_name(model: str) -> str:
     """Strip known effort suffixes and provider prefixes from a model ID."""
-    model = model.strip()
+    model = split_speed(model.strip())[0]
     base, separator, effort = model.rpartition("@")
     if separator and effort in _EFFORTS:
         model = base

@@ -283,6 +283,8 @@ export interface ModelCatalogEntry {
   effort_sources?: Record<string, 'cli_models' | 'cli_declared' | 'feed' | 'default'>;
   /** Each provider's legal default effort ("" when it takes none). */
   provider_defaults?: Record<string, string>;
+  /** Speed tiers a provider's tool advertises for the model (Codex: ["fast"]); absent means unknown. */
+  provider_speeds?: Record<string, string[]>;
 }
 
 /** A saved setting the server changed because its tool does not offer that effort. */

@@ -144,7 +144,7 @@ class CatalogSnapshotTests(unittest.TestCase):
             clock = [1_000_000.0]
             payload = {
                 "fetched_at": clock[0], "models": [], "retired_ids": [], "last_error": None,
-                "cli_models": {}, "cli_declared": {}, "feed_efforts": {},
+                "cli_models": {}, "cli_declared": {}, "feed_efforts": {}, "cli_speeds": {},
             }
             cache_path.write_text(json.dumps(payload), encoding="utf-8")
 

@@ -19,6 +19,8 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict
 
+from .model_speed import SPEED_SEPARATOR, with_speed
+
 ModelStatus = Literal["latest", "legacy", "synced"]
 ModelCostTier = Literal["flagship", "standard", "eco"]
 RoleTier = Literal["L0", "L1", "L2", "L3"]
@@ -86,6 +88,8 @@ class ModelCatalogEntry(TypedDict):
     # Where each provider's list came from, and that provider's legal default effort ("" when none).
     effort_sources: NotRequired[dict[str, EffortSource]]
     provider_defaults: NotRequired[dict[str, str]]
+    # Speed tiers a provider's tool advertises for the model (Codex: ["fast"]); a provider left out is unknown.
+    provider_speeds: NotRequired[dict[str, list[str]]]
 
 
 class TierRecommendation(TypedDict):
@@ -626,6 +630,33 @@ def parse_codex_models_cache(payload: Any) -> dict[str, list[str]]:
     return found
 
 
+def parse_codex_speed_tiers(payload: Any) -> dict[str, list[str]]:
+    """``{slug: speed tiers}`` (``additional_speed_tiers``) for models Codex lists in its own picker."""
+    models = payload.get("models") if isinstance(payload, Mapping) else None
+    found: dict[str, list[str]] = {}
+    for item in models if isinstance(models, list) else []:
+        if not isinstance(item, Mapping) or item.get("visibility", "list") != "list":
+            continue
+        slug, tiers = item.get("slug"), item.get("additional_speed_tiers")
+        if isinstance(slug, str) and slug:
+            found[slug] = [t for t in (tiers if isinstance(tiers, list) else [])
+                           if isinstance(t, str) and _SPEED_TOKEN.fullmatch(t)]
+    return found
+
+
+_SPEED_TOKEN = re.compile(r"[a-z][a-z0-9_-]*")
+
+
+def probe_cli_speed_tiers(*, codex_cache_path: Path | None = None) -> CliModels:
+    """``{provider: {model: speed tiers}}`` the subscription CLIs advertise; only Codex declares any today."""
+    try:
+        path = codex_cache_path or _default_codex_cache_path()
+        speeds = parse_codex_speed_tiers(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return {"codex_sub": speeds} if speeds else {}
+
+
 def _default_codex_cache_path() -> Path:
     return Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser() / "models_cache.json"
 
@@ -720,6 +751,8 @@ class _CatalogCache(TypedDict):
     cli_declared: NotRequired[dict[str, list[str]]]
     # {model_id: efforts} derived from the feed's reasoning flags (HTTP channels and dsh_deepseek).
     feed_efforts: NotRequired[dict[str, list[str]]]
+    # {provider: {model_id: speed tiers}} the subscription CLIs advertise (Codex's ``additional_speed_tiers``).
+    cli_speeds: NotRequired[CliModels]
 
 
 def _read_cli_models(raw: Any) -> CliModels:
@@ -734,12 +767,12 @@ def _read_cli_models(raw: Any) -> CliModels:
 
 
 # Keys a current sync writes; a cache missing any of them predates that data and is refreshed right away.
-_CACHE_REQUIRED_KEYS = ("cli_models", "cli_declared", "feed_efforts")
+_CACHE_REQUIRED_KEYS = ("cli_models", "cli_declared", "feed_efforts", "cli_speeds")
 
 
 def _read_catalog_cache(path: Path) -> _CatalogCache:
     empty: _CatalogCache = {"fetched_at": None, "models": [], "retired_ids": [], "cli_models": {}, "last_error": None,
-                            "cli_declared": {}, "feed_efforts": {}}
+                            "cli_declared": {}, "feed_efforts": {}, "cli_speeds": {}}
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, OSError, ValueError, RecursionError):
@@ -782,6 +815,7 @@ def _read_catalog_cache(path: Path) -> _CatalogCache:
         "last_error": last_error if isinstance(last_error, str) else None,
         "cli_declared": _read_effort_map(payload.get("cli_declared")),
         "feed_efforts": _read_effort_map(payload.get("feed_efforts")),
+        "cli_speeds": _read_cli_models(payload.get("cli_speeds")),
     }
 
 
@@ -835,6 +869,7 @@ def sync_model_catalog(
     now_fn: Callable[[], float] = time.time,
     cli_probe: Callable[[], CliModels] | None = None,
     declared_probe: Callable[[], dict[str, list[str]]] | None = None,
+    speed_probe: Callable[[], CliModels] | None = None,
 ) -> dict[str, Any]:
     """Fetch the public model feed once per 24h; models the feed has retired are hidden, failures are kept in the cache.
 
@@ -873,6 +908,12 @@ def sync_model_catalog(
     previous_cache = _read_catalog_cache(resolved_cache)
     cli_models = previous_cache["cli_models"]
     cli_declared = previous_cache.get("cli_declared", {})
+    cli_speeds = previous_cache.get("cli_speeds", {})
+    if speed_probe is not None:
+        try:
+            cli_speeds = speed_probe()
+        except Exception:
+            pass
     if cli_probe is not None:
         try:
             cli_models = cli_probe()
@@ -918,7 +959,7 @@ def sync_model_catalog(
                 resolved_cache,
                 {"fetched_at": now, "models": discovered, "retired_ids": retired_ids,
                  "cli_models": cli_models, "last_error": None,
-                 "cli_declared": cli_declared, "feed_efforts": feed_efforts},
+                 "cli_declared": cli_declared, "feed_efforts": feed_efforts, "cli_speeds": cli_speeds},
             )
         catalog = get_model_catalog(cache_path=resolved_cache, now_fn=now_fn)
         return {
@@ -936,7 +977,7 @@ def sync_model_catalog(
                 previous = _read_catalog_cache(resolved_cache)
                 _write_catalog_cache(
                     resolved_cache,
-                    {**previous, "cli_models": cli_models, "cli_declared": cli_declared,
+                    {**previous, "cli_models": cli_models, "cli_declared": cli_declared, "cli_speeds": cli_speeds,
                      "last_error": str(exc) or type(exc).__name__},
                 )
         except OSError:
@@ -962,6 +1003,7 @@ def _catalog_snapshot(path: Path, _revision: tuple[int, int] | None) -> tuple[di
         cli_models=cached["cli_models"],
         cli_declared=cached.get("cli_declared", {}),
         feed_efforts=cached.get("feed_efforts", {}),
+        cli_speeds=cached.get("cli_speeds", {}),
     )
     snapshot = {
         "models": models,
@@ -1014,13 +1056,15 @@ def start_daily_sync(
     wait_fn: Callable[[threading.Event, float], bool] | None = None,
     cli_probe: Callable[[], CliModels] = probe_cli_models,
     declared_probe: Callable[[], dict[str, list[str]]] | None = None,
+    speed_probe: Callable[[], CliModels] | None = None,
 ) -> threading.Thread | None:
     """Check right away and then hourly in a daemon thread; ``sync_model_catalog`` only fetches once 24h old."""
     if os.environ.get("VIBEBATON_DISABLE_MODEL_SYNC") == "1":
         return None
     wait = wait_fn or (lambda event, seconds: event.wait(seconds))
     kwargs: dict[str, Any] = {"cache_path": cache_path, "now_fn": now_fn, "cli_probe": cli_probe,
-                              "declared_probe": declared_probe or probe_cli_declared_efforts}
+                              "declared_probe": declared_probe or probe_cli_declared_efforts,
+                              "speed_probe": speed_probe or probe_cli_speed_tiers}
     if fetcher is not None:
         kwargs["fetcher"] = fetcher
 
@@ -1303,8 +1347,11 @@ def resolve_catalog_efforts(
     cli_declared: Mapping[str, Sequence[str]] | None = None,
     feed_efforts: Mapping[str, Sequence[str]] | None = None,
     dsh_efforts: Mapping[str, Sequence[str]] | None = None,
+    cli_speeds: CliModels | None = None,
 ) -> list[ModelCatalogEntry]:
-    """Fill ``provider_efforts``, ``effort_sources`` and ``provider_defaults`` for every provider of every model.
+    """Fill ``provider_efforts``, ``effort_sources`` and ``provider_defaults`` for every provider of every model,
+    and, when ``cli_speeds`` is given, ``provider_speeds`` (a tool that reported none offers none); without it
+    the speed tiers stay unknown and a requested speed is left as is.
 
     Sources, most reliable first: the tool's per-model list (Codex cache, ``agy models``, the DSH patch
     file), a tool-wide declaration (Claude Code ``--effort``; Gemini CLI has none), feed reasoning flags
@@ -1325,12 +1372,16 @@ def resolve_catalog_efforts(
             per_provider[provider], sources[provider] = efforts, source
             defaults[provider] = legal_default_effort(entry["default_effort"], efforts)
         union = _known_efforts([e for efforts in per_provider.values() for e in efforts])
+        speeds = {
+            provider: list(cli_speeds.get(provider, {}).get(entry["id"], [])) for provider in entry["providers"]
+        } if cli_speeds is not None else {}
         resolved.append({
             **entry,
             "efforts": union,
             "provider_efforts": per_provider,
             "effort_sources": sources,
             "provider_defaults": defaults,
+            "provider_speeds": speeds,
         })
     return resolved
 
@@ -1339,9 +1390,10 @@ class NormalizedSpec(TypedDict):
     provider: str
     model: str
     effort: str
+    speed: str
     spec: str
     changed: bool
-    # ok | effort_adjusted | effort_removed | effort_defaulted | unverifiable
+    # ok | effort_adjusted | effort_removed | effort_defaulted | speed_removed | unverifiable
     reason: str
 
 
@@ -1357,8 +1409,8 @@ def split_spec(spec: str, default_provider: str = "") -> tuple[str, str, str]:
     return provider, model, effort
 
 
-def join_spec(provider: str, model: str, effort: str) -> str:
-    body = f"{model}@{effort}" if effort else model
+def join_spec(provider: str, model: str, effort: str, speed: str = "") -> str:
+    body = with_speed(f"{model}@{effort}", speed) if effort else model
     return f"{provider}:{body}" if provider else body
 
 
@@ -1366,6 +1418,12 @@ def find_catalog_model(provider: str, model: str, models: Sequence[ModelCatalogE
     """The catalog entry for ``model`` on ``provider`` (Claude aliases resolve to their catalog ID)."""
     lookup = CLAUDE_MODEL_ALIASES.get(model, model) if provider == "claude_sub" else model
     return next((m for m in models if m["id"] == lookup and provider in m["providers"]), None)
+
+
+def allowed_speeds(entry: ModelCatalogEntry, provider: str) -> list[str] | None:
+    """Speed tiers the provider's tool advertises for the model; None when the tool never said."""
+    speeds = entry.get("provider_speeds", {}).get(provider)
+    return list(speeds) if speeds is not None else None
 
 
 def allowed_efforts(entry: ModelCatalogEntry, provider: str) -> list[str]:
@@ -1382,12 +1440,22 @@ def normalize_spec(
     xhigh < max < ultra; on a tie the lower one, so a correction never costs more); an unknown or missing
     effort becomes that provider's legal default; an empty allowed set drops the effort; a model the
     catalog does not list for the provider is kept as is and marked ``unverifiable`` (never swapped).
+    ``effort`` may carry a speed (``max+fast``): it is kept unless the provider's tool reported its speed
+    tiers for the model and that one is not among them, and it is dropped with the effort.
     """
-    def result(new_effort: str, reason: str) -> NormalizedSpec:
-        return {"provider": provider, "model": model, "effort": new_effort,
-                "spec": join_spec(provider, model, new_effort), "changed": new_effort != effort, "reason": reason}
-
+    effort, _, speed = effort.partition(SPEED_SEPARATOR)
     entry = find_catalog_model(provider, model, ensure_resolved(models)) if model else None
+    speeds = allowed_speeds(entry, provider) if entry is not None else None
+    legal_speed = speed if speeds is None or speed in speeds else ""
+
+    def result(new_effort: str, reason: str) -> NormalizedSpec:
+        new_speed = legal_speed if new_effort else ""
+        if reason == "ok" and new_speed != speed:
+            reason = "speed_removed"
+        return {"provider": provider, "model": model, "effort": new_effort, "speed": new_speed,
+                "spec": join_spec(provider, model, new_effort, new_speed),
+                "changed": new_effort != effort or new_speed != speed, "reason": reason}
+
     if entry is None:
         return result(effort, "unverifiable")
     allowed = allowed_efforts(entry, provider)
@@ -1409,5 +1477,5 @@ def normalize_spec_string(spec: str, models: Sequence[ModelCatalogEntry], defaul
     if not normalized["changed"]:
         normalized["spec"] = spec  # keep the original text exactly when nothing changes
     elif not spec.partition(":")[1]:
-        normalized["spec"] = join_spec("", model, normalized["effort"])
+        normalized["spec"] = join_spec("", model, normalized["effort"], normalized["speed"])
     return normalized

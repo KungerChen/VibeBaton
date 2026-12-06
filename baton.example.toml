@@ -61,7 +61,7 @@ type = "cli"
 max_concurrency = 1
 cooldown_backoff_sec = [300, 900, 1800]
 rate_limit_regex = "(rate.?limit|usage.?limit|429|too many requests|quota)"
-command = ["codex", "exec", "--json", "--model", "{model_name}", "-c", "model_reasoning_effort=\"{effort}\"", "-s", "workspace-write", "-c", "approval_policy=\"never\"", "-o", "{output_file}", "-"]
+command = ["codex", "exec", "--json", "--model", "{model_name}", "-c", "model_reasoning_effort=\"{effort}\"", "-c", "service_tier=\"{speed}\"", "-s", "workspace-write", "-c", "approval_policy=\"never\"", "-o", "{output_file}", "-"]
 prompt_via = "stdin"
 stall_timeout_sec = 900
 hard_timeout_sec = 2400

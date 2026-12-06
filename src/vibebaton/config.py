@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Literal, TypedDict
 
 from .approval_policy import APPROVAL_PRESETS, derive_preset, normalize_gates
+from .model_speed import split_speed
 from .schemas import is_panel_member_id
 
 ALLOWED_BUDGET_PROFILES = ("eco", "balanced", "max_quality")
@@ -293,7 +294,7 @@ def build_model_catalog(
             if provider not in cfg.providers or not model.strip() or (provider, model) in catalog:
                 continue
             provider_config = cfg.providers[provider]
-            base_model, _, effort = model.partition("@")
+            base_model, _, effort = split_speed(model)[0].partition("@")
             efforts: list[str] = []
             if provider_config.type == "cli" and (
                 effort or any("{effort}" in token for token in provider_config.command)

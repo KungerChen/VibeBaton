@@ -1963,6 +1963,9 @@ export interface Messages {
       modelGroupLatest: string;
       modelGroupLegacy: string;
       effortUnsupported: string;
+      /** Switch beside the effort for a model whose tool offers the fast tier. */
+      speedFast: string;
+      speedFastHint: string;
     };
     brainstorm: {
       openTitle: string;
@@ -3245,6 +3248,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         modelGroupLatest: 'Latest recommended',
         modelGroupLegacy: 'More models',
         effortUnsupported: 'This tool does not let you adjust thinking effort.',
+        speedFast: 'Fast',
+        speedFastHint: 'About 2x faster replies; uses more of your plan quota.',
       },
       brainstorm: {
         openTitle: 'Tell me in one sentence what you want to make',
@@ -4615,6 +4620,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         modelGroupLatest: '最新推荐模型',
         modelGroupLegacy: '更多可选模型',
         effortUnsupported: '这个工具不支持调整思考强度。',
+        speedFast: '快速',
+        speedFastHint: '回复约快 2 倍，消耗更多订阅额度。',
       },
       brainstorm: {
         openTitle: '用一句话说说你想做什么',

@@ -74,6 +74,7 @@ from .panel_cross_review import (
     PeerReview, ProposalOwner, ReviewAssignment, ReviewDiagnostic, canonical_model_key, pair_reviewers,
     parse_cross_review,
 )
+from .model_speed import split_speed
 from .panel_isolation import IsolationError, prepare_isolated_worktree, read_only_cli_flags, reset_and_remove, tree_is_dirty
 from .panel_ranking import model_rank, read_panel_ranking, resolve_ranking_cache_path
 from .schemas import RunLimitPause
@@ -1294,7 +1295,7 @@ def customize_panel_plan(
     resolved_models = model_catalog.ensure_resolved(list(models))
     canonical_ids: list[str] = []
     for provider, spec in chosen.values():
-        model_id, _, effort = spec.partition("@")
+        model_id, _, effort = split_speed(spec)[0].partition("@")
         entry = model_catalog.find_catalog_model(provider, model_id, resolved_models)
         if (provider not in ready_providers or entry is None
                 or (effort and effort not in allowed_efforts(entry, provider))):

@@ -46,7 +46,7 @@
       "login_cmd": ["codex", "login"],
       "auth_check_cmd": ["codex", "login", "status"],
       "official_url": "https://developers.openai.com/codex/cli/",
-      "command_template": ["codex", "exec", "--json", "--model", "{model_name}", "-c", "model_reasoning_effort=\"{effort}\"", "-s", "workspace-write", "-c", "approval_policy=\"never\"", "-o", "{output_file}", "-"],
+      "command_template": ["codex", "exec", "--json", "--model", "{model_name}", "-c", "model_reasoning_effort=\"{effort}\"", "-c", "service_tier=\"{speed}\"", "-s", "workspace-write", "-c", "approval_policy=\"never\"", "-o", "{output_file}", "-"],
       "version_cmd": ["codex", "--version"],
       "provider_ids": ["codex_sub"],
       "env_keys": ["OPENAI_API_KEY"]

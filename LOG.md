@@ -3188,3 +3188,15 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **文件**：本地 `.baton/baton.toml`（受保护路径，用户本轮授权）：只有 `dsh_opencode` 从 240 改为 900，其余四个 CLI 原本就是 900。`[daemon] default_stall_timeout_sec = 300` 只给未写该项的提供方兜底，五个 CLI 都显式写了，未改。本地配置不提交。
 - **生效**：与上一条相同，派发下一个任务前热加载。
 - **验证**：用执行器快照的 `load_config` 解析，五个 CLI 都是卡死判定 900 秒、硬超时 3600 秒。运行是否实际采用未验证。
+
+<a id="20261206-123000-codex-fast-speed-tier"></a>
+### [20261206-123000-codex-fast-speed-tier] 模型规格加速度档：Codex 快速档（`@effort+fast`）与 Studio 开关
+
+- **目的**：用户要求为支持 highspeed 的模型（如 GPT-6.2 Sol）增加速度选项。拍板：写进模型规格、模型选择器旁加开关、现在单开分支 `feat/codex-fast-tier` 做（Phase 13 自举运行 c452f2 用冻结快照，不受影响）。
+- **事实核对**：Codex 本地模型目录 `models_cache.json` 中所有列出的模型都带 `additional_speed_tiers: ["fast"]`（`service_tiers` 为 `priority`，说明是 2 倍速度、用量更高）；claude、agy、gemini、dsh 的 CLI 帮助里没有对应开关。用引擎实际调用的新版 codex（0.174）实测：`-c service_tier="fast"` 与 `"priority"` 都被接受，会话记录里都落为 `priority`；`default` 落为 `default`。PATH 上的旧版 codex（0.150）不认这些新模型，引擎本来就优先用 Codex Desktop 自带的新版。
+- **规格语法**：`model@effort+speed`，速度只能跟在思考强度后面（强度的字符集不含 `+`），模型名里自带 `+` 不会被误读。新模块 `model_speed.py`（`split_speed`/`with_speed`）。
+- **后端**：`cli_runner.format_command_template` 新增 `{speed}` 占位符，没选速度时与 `{effort}` 一样连同前面的 `-c` 一起省掉；规格带速度但命令模板没有 `{speed}` 时直接报错（不静默丢掉），速度值同样做字符白名单。`model_catalog`：新增 `probe_cli_speed_tiers`（读 Codex 缓存）、目录缓存新键 `cli_speeds`（列为必需键，旧缓存会立即重新同步一次）、条目新字段 `provider_speeds`；`normalize_spec` 校验速度：工具报过速度档时不在列表里的去掉（原因 `speed_removed`），没报过时原样保留，修正强度时保留合法速度。分配与升级（`allocation`）换强度时保留速度；`config.build_model_catalog`、`pricing`、`panel` 自定义成员、`rfc_format` 解析时先剥掉速度（RFC 格式化的只读命令不发速度）。内置 codex 模板（`presets/cli_registry.json`、`baton.example.toml`）加 `-c service_tier="{speed}"`。
+- **前端**：`parseRoleSpec` 返回 `speed`，`formatRoleSpec`/`assignRoleModelSpec` 可带速度；设置页「项目配置」角色行与发车栏「本次阵容」在思考强度旁加「快速」开关，只在目录说该工具对该模型提供快速档时出现，默认关；换强度保留、换到不支持的模型时去掉；阵容摘要显示「· 快速」。
+- **放弃的方案**：角色上单独加 `speed` 字段（备用模型、单次覆盖、会诊成员都要各加一个字段）；未上报速度档的工具也保留速度（会在运行时才因模板缺占位符失败）。
+- **未做**：会诊成员（panelist）选择器没加开关；仓库里被跟踪的 `.baton/baton.toml` 与本机配置的 codex 命令没加 `{speed}`（本机文件有未提交改动且是受保护路径，合入后经同意再改）；计费估算不区分快速档的加价。
+- **验证**：新增 `tests/test_model_speed.py`（10 项）与前端 `modelSpeed.test.ts`（3 项）、`ProjectDefaultsModal.test.ts` 开关用例；相关 Python 模块 123 项通过，前端 130 个文件 1809 项通过，类型检查与构建通过（样式契约要求间距取网格值，已改为 0.25rem）。隔离 Studio（端口 7891、独立状态目录）实测：强制同步后目录里 8 个 Codex 模型带 `fast`、Claude/agy 为空；设置页只有两个 Codex 角色出现开关，开启并保存后演示仓库写入 `gpt-6.2-sol@max+fast`；`vibebaton doctor --role critical_executor` 真实调用成功，Codex 会话记录 `service_tier` 为 `priority`。发车栏开关只有单元测试，未在浏览器里走查。

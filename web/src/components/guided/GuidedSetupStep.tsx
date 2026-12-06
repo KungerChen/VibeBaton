@@ -218,23 +218,44 @@ export const BUILTIN_MODEL_CATALOG: Pick<ModelCatalogResponse, 'models' | 'tier_
   ],
 };
 
-/** Parse a `provider:model@effort` spec cleanly with fallback defaults. */
-export function parseRoleSpec(spec: string, fallbackProvider: string): { provider: string; model: string; effort: string } {
+/** Parse a `provider:model@effort[+speed]` spec cleanly with fallback defaults (a speed only follows an effort). */
+export function parseRoleSpec(
+  spec: string,
+  fallbackProvider: string,
+): { provider: string; model: string; effort: string; speed: string } {
   const trimmed = spec.trim();
   const colonIdx = trimmed.indexOf(':');
   const provider = colonIdx > 0 ? trimmed.slice(0, colonIdx) : fallbackProvider;
   const rest = colonIdx > 0 ? trimmed.slice(colonIdx + 1) : trimmed;
   const atIdx = rest.indexOf('@');
   if (atIdx >= 0) {
-    return { provider, model: rest.slice(0, atIdx), effort: rest.slice(atIdx + 1) || 'high' };
+    const tail = rest.slice(atIdx + 1);
+    const plusIdx = tail.indexOf(SPEED_SEPARATOR);
+    const effort = plusIdx >= 0 ? tail.slice(0, plusIdx) : tail;
+    return { provider, model: rest.slice(0, atIdx), effort: effort || 'high', speed: plusIdx >= 0 ? tail.slice(plusIdx + 1) : '' };
   }
-  return { provider, model: rest, effort: '' };
+  return { provider, model: rest, effort: '', speed: '' };
 }
 
-/** Serialize `{provider, model, effort}` back into a VibeBaton `model_overrides` string. */
-export function formatRoleSpec(provider: string, model: string, effort: string): string {
+/** Serialize `{provider, model, effort, speed}` back into a VibeBaton `model_overrides` string. */
+export function formatRoleSpec(provider: string, model: string, effort: string, speed = ''): string {
   if (!model) return provider;
-  return effort ? `${provider}:${model}@${effort}` : `${provider}:${model}`;
+  return effort ? `${provider}:${model}@${withSpeed(effort, speed)}` : `${provider}:${model}`;
+}
+
+/** Separator between an effort and a speed tier in a model spec (`gpt-6.2-sol@max+fast`). */
+export const SPEED_SEPARATOR = '+';
+/** The speed tier the Studio switch turns on (Codex: 2x speed, higher usage). */
+export const FAST_SPEED = 'fast';
+
+/** `effort+speed`, or the effort alone when there is no speed. */
+export function withSpeed(effort: string, speed: string): string {
+  return effort && speed ? `${effort}${SPEED_SEPARATOR}${speed}` : effort;
+}
+
+/** Whether the server's catalog says the provider's tool offers the fast tier for this model. */
+export function offersFastSpeed(entry: Pick<ModelCatalogEntry, 'provider_speeds'> | undefined, providerId: string): boolean {
+  return !!entry?.provider_speeds?.[providerId]?.includes(FAST_SPEED);
 }
 
 /** Bundled presets that read the whole `model@effort` spec from the VIBEBATON_MODEL environment variable. */
@@ -468,10 +489,11 @@ export function assignRoleModelSpec(
   providerId: string,
   model: string,
   effort: string,
+  speed = '',
 ): RecommendedLineup {
   const model_overrides = { ...(lineup.model_overrides ?? {}) };
   if (model) {
-    model_overrides[role] = formatRoleSpec(providerId, model, effort);
+    model_overrides[role] = formatRoleSpec(providerId, model, effort, speed);
   } else {
     delete model_overrides[role];
   }
@@ -509,7 +531,7 @@ export function applySavedLineup(
     if (parsed && parsed.provider === provider && parsed.model) {
       const providerModels = modelsForProvider(catalog.models, provider);
       if (providerModels.length === 0 || providerModels.some((entry) => entry.id === parsed.model)) {
-        model_overrides[role] = formatRoleSpec(provider, parsed.model, parsed.effort);
+        model_overrides[role] = formatRoleSpec(provider, parsed.model, parsed.effort, parsed.speed);
         continue;
       }
     }
@@ -1123,7 +1145,7 @@ function GuidedSetupBody({
         const parsed = parseRoleSpec(spec, chosenProvider);
         if (parsed.provider === chosenProvider) {
           const effort = normalizeRoleEffort(chosenProvider, parsed.model, parsed.effort, modelCatalog.models);
-          nextOverrides[role] = formatRoleSpec(chosenProvider, parsed.model, effort);
+          nextOverrides[role] = formatRoleSpec(chosenProvider, parsed.model, effort, parsed.speed);
         } else {
           const rec = recommendRoleSpec(role, selectableProviders, modelCatalog, chosenProvider);
           if (rec.model) nextOverrides[role] = formatRoleSpec(chosenProvider, rec.model, rec.effort);

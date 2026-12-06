@@ -2386,6 +2386,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             "declared_probe": getattr(self.server, "cli_declared_probe", None) or (
                 model_catalog.probe_cli_declared_efforts if cli_probe is model_catalog.probe_cli_models else None
             ),
+            "speed_probe": getattr(self.server, "cli_speed_probe", None) or (
+                model_catalog.probe_cli_speed_tiers if cli_probe is model_catalog.probe_cli_models else None
+            ),
         }
         if fetcher is not None:
             kwargs["fetcher"] = fetcher

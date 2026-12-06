@@ -8,12 +8,13 @@ import type { BudgetProfile, RoleConfig, RunLimitKey, RunLimits } from '../../ty
 import type { ApprovalGate } from '../../policy/approvalPolicy';
 import { Button } from '../ui/button';
 import { Input, Select } from '../ui/input';
+import { Switch } from '../ui/switch';
 import { ApprovalPolicyPicker } from './ApprovalPolicyPicker';
 import { ScopeBadge } from './ScopeBadge';
 import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 import {
-  BUILTIN_MODEL_CATALOG, coerceEffort, effortOptionsFor, effortSourceFor, modelsForProvider,
-  normalizeRoleEffort, parseRoleSpec,
+  BUILTIN_MODEL_CATALOG, coerceEffort, effortOptionsFor, effortSourceFor, FAST_SPEED, modelsForProvider,
+  normalizeRoleEffort, offersFastSpeed, parseRoleSpec, withSpeed,
 } from '../guided/GuidedSetupStep';
 
 export interface ProjectDefaultsProps {
@@ -40,8 +41,8 @@ function limitDraft(limits?: RunLimits): Record<RunLimitKey, string> {
 
 const CUSTOM_MODEL = '__custom__';
 
-function modelWithEffort(model: string, effort: string): string {
-  return model && effort ? model + '@' + effort : model;
+function modelWithEffort(model: string, effort: string, speed = ''): string {
+  return model && effort ? model + '@' + withSpeed(effort, speed) : model;
 }
 
 export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSaved }: ProjectDefaultsProps) {
@@ -122,10 +123,10 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
     }));
   }
 
-  function catalogSpec(entry: ModelCatalogEntry, provider: string, effort: string): string {
+  function catalogSpec(entry: ModelCatalogEntry, provider: string, effort: string, speed = ''): string {
     const options = effortOptionsFor(entry, provider, catalog.efforts);
     const fallback = entry.provider_defaults?.[provider] || entry.default_effort;
-    return modelWithEffort(entry.id, coerceEffort(effort, options, fallback));
+    return modelWithEffort(entry.id, coerceEffort(effort, options, fallback), offersFastSpeed(entry, provider) ? speed : '');
   }
 
   return (
@@ -244,7 +245,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
                     event.preventDefault();
                     if (!parsed.model.trim()) return;
                     const effort = normalizeRoleEffort(draft.provider, parsed.model, parsed.effort, catalog.models);
-                    const model = modelWithEffort(parsed.model, effort);
+                    const model = modelWithEffort(parsed.model, effort, parsed.speed);
                     void save(role, async () => {
                       const result = await client.updateRole(role, { provider: draft.provider || undefined, model });
                       applyConfig((current) => ({ ...current, roles: { ...current.roles, [role]: result } }));
@@ -264,7 +265,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
                         const models = modelsForProvider(catalog.models, provider);
                         const target = models.find((model) => model.id === parsed.model) ?? models[0];
                         setCustomMode((current) => ({ ...current, [role]: !target }));
-                        editRole(role, { provider, model: target ? catalogSpec(target, provider, parsed.effort) : '' });
+                        editRole(role, { provider, model: target ? catalogSpec(target, provider, parsed.effort, parsed.speed) : '' });
                       }}>
                         {!draft.provider && <option value="">-</option>}
                         {providers.map((provider) => <option key={provider} value={provider}>{formatProviderDisplay(provider)}</option>)}
@@ -280,7 +281,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
                           const effort = value.includes('@') ? picked.effort : parsed.effort;
                           const entry = providerModels.find((model) => model.id === picked.model);
                           editRole(role, { model: entry
-                            ? catalogSpec(entry, draft.provider, effort)
+                            ? catalogSpec(entry, draft.provider, effort, parsed.speed)
                             : modelWithEffort(picked.model, effort) });
                         }}>
                           {!parsed.model && <option value="">-</option>}
@@ -303,14 +304,23 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
                           <Select name="effort" value={parsed.effort} disabled={!parsed.model} onChange={(event) => {
                             const effort = event.currentTarget.value;
                             editRole(role, { model: selectedModel
-                              ? catalogSpec(selectedModel, draft.provider, effort)
-                              : modelWithEffort(parsed.model, effort) });
+                              ? catalogSpec(selectedModel, draft.provider, effort, parsed.speed)
+                              : modelWithEffort(parsed.model, effort, parsed.speed) });
                           }}>
                             {(!selectedModel || !parsed.effort) && <option value="">—</option>}
                             {efforts.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
                             {parsed.effort && !efforts.some(({ id }) => id === parsed.effort)
                               && <option value={parsed.effort}>{parsed.effort}</option>}
                           </Select>
+                        </label>
+                      )}
+                      {offersFastSpeed(selectedModel, draft.provider) && parsed.effort && (
+                        <label className="flex items-center gap-2" title={messages.guided.setup.speedFastHint}>
+                          <Switch checked={parsed.speed === FAST_SPEED} aria-label={messages.guided.setup.speedFast}
+                            onCheckedChange={(on) => editRole(role, {
+                              model: modelWithEffort(parsed.model, parsed.effort, on ? FAST_SPEED : ''),
+                            })} />
+                          <span>{messages.guided.setup.speedFast}</span>
                         </label>
                       )}
                       {effortSourceFor(selectedModel, draft.provider) === 'default' && (
