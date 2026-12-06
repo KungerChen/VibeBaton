@@ -3208,3 +3208,14 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **本机配置**：`.baton/baton.toml`（受保护路径，用户本轮授权）的 `codex_sub` 命令在思考强度后加 `"-c", "service_tier=\"{speed}\""`。所有角色仍未开快速档。
 - **对运行中 c452f2 的影响**：自举运行会热加载这份配置，但它内存里是旧快照代码，不认识 `{speed}`，会把 `service_tier="{speed}"` 原样传给 Codex。改之前实测：Codex 只提示该档位不受支持、请求中省略，调用照常以默认速度成功；这类提示条目引擎原本每次调用都会遇到（`computer_use` 配置项被忽略的提示），也不匹配限流正则。所以改配置不影响当前运行。
 - **验证**：用新代码解析本机配置，`gpt-6.2-sol@max` 渲染出的命令不带速度参数，`@max+fast` 带 `-c service_tier="fast"`。Studio（7860）仍是旧构建，重建重启前看不到开关；执行器快照未更新。未推送。
+
+<a id="20261206-134500-c452f2-resume-fast-tier"></a>
+### [20261206-134500-c452f2-resume-fast-tier] 自举运行 c452f2 换新快照并开 Codex 快速档续跑
+
+- **目的**：用户要求正在跑的 Phase 13 用上快速档。旧守护进程内存里是旧快照代码，不认 `+fast`（会把 `max+fast` 当作非法强度报错），只能换快照续跑。
+- **停止**：约 +137 分钟时，M1 已通过并合入 dev，M2-T1 刚交给 codex 约 3 分钟。`taskkill /T /F` 结束守护进程 27280 及其 codex 进程树，丢掉 M2-T1 这次尝试；Studio 读路径回收执行锁，记 `executor_recovered`，运行转 PAUSED，M2-T1 回到待执行。
+- **快照**：在 `76ed13c` 的临时分离工作树里用其自身 `src` 执行 `promote-seed`，完成后删除临时工作树；新快照含 `model_speed.py`。与主工作区相比只差另一会话未提交的 `cli.py` 和 `windows_icon.py`。上一份快照保留在 `.bootstrap-runner.previous-lhgfdcgv`。
+- **配置**：本机 `.baton/baton.toml`（受保护路径，用户本轮授权）的 `micro_orchestrator` 改为 `gpt-6.2-astra@xhigh+fast`，`critical_executor` 改为 `gpt-6.2-sol@max+fast`。计划里没有任何任务指定模型，所以这两个角色的任务（含 bulk_worker 失败后升级到 critical_executor）都会用快速档。
+- **续跑**：用快照 `PYTHONPATH` 执行 `store.resume_run` 并拉起新守护进程（pid 93536）。
+- **验证**：事件依次为 `run_resumed`、`daemon_spawned`，M2-T1 重新分配给 `codex_sub:gpt-6.2-sol@max+fast`；实际 codex 进程命令行带 `-c service_tier="fast"`，该任务工作树对应的 Codex 会话记录 `service_tier` 为 `priority`。
+- **发现的缺口**：计划里为任务指定了模型（`assigned_model`）时，分配逻辑按计划的规格执行，不会继承角色上的速度档。本次运行不受影响（计划没有指定任何模型）；留作后续。
