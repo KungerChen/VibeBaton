@@ -52,6 +52,7 @@ import { GuidedSignOffPanel, loadSignOffLineage, type SignOffDeliverable, type S
 import { isCompletedTask } from './signOffOutcome';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import { HandoffCard } from './HandoffCard';
+import { GateActivity } from './GateActivity';
 import { NodeDetailDrawer, taskCostReported } from './NodeDetailDrawer';
 import { ReadinessCapsule, readinessReasonTexts } from './ReadinessCapsule';
 import { isPanelNodeId, readPanelTraceResponse } from './panelTrace';
@@ -73,6 +74,7 @@ const STAGE_TERMS = {
 const SIGNOFF_RUN_STATUSES = new Set(['READY_FOR_FINAL_GATE', 'COMPLETED']);
 /** Matches the task node ids produced by `buildLiveRunGraph`. */
 const LIVE_TASK_NODE_PREFIX = 'live-task-';
+const LIVE_MILESTONE_NODE_PREFIX = 'live-ms-';
 
 /** The step after `step`; sign-off is the last step and stays put. */
 export function nextStep(step: GuidedStep): GuidedStep {
@@ -907,6 +909,10 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
     [shownStep, snapshot, locale]);
   const selectedEdge = selection?.kind === 'edge' ? relayView?.graph.edges.find((edge) => edge.id === selection.id) : undefined;
   const selectedNode = selection?.kind === 'node' ? relayView?.graph.nodes.find((node) => node.id === selection.id) : undefined;
+  const selectedMilestoneId = selectedNode?.id.startsWith(LIVE_MILESTONE_NODE_PREFIX)
+    ? selectedNode.id.slice(LIVE_MILESTONE_NODE_PREFIX.length) || null : null;
+  const loadGateLog = typeof client.getRunGateLog === 'function'
+    ? (id: string, key: string) => client.getRunGateLog(id, key) : undefined;
   const relaySelection = selectedEdge || selectedNode ? selection : null;
   const owner = drawerOwner(decisionOpen || runDecisionOpen || failedDecisionOpen, relaySelection);
   const nodeLabel = (id: string) => relayView?.graph.nodes.find((node) => node.id === id)?.label ?? id;
@@ -1775,6 +1781,11 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                         events: snapshot.events.filter((event) => event.task_id === detailTaskId),
                       } : undefined}
                     />
+                    {detailTaskId ? (
+                      <GateActivity runId={shownRunId} scope="task" targetId={detailTaskId} locale={locale}
+                        events={snapshot.events} receipts={receipts} nowSec={liveNowSec} loadLog={loadGateLog}
+                        active={snapshot.tasks.find((task) => task.id === detailTaskId)?.status === 'GATE_CHECKING'} />
+                    ) : null}
                   </DrawerPanel>
                   {owner === 'node' && selectedNode ? (
                     <DrawerPanel panel="node" owner={owner}>
@@ -1789,6 +1800,11 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                         focusProposalId={focusProposalId}
                         onSelectProposal={selectProposal}
                       />
+                      {selectedMilestoneId ? (
+                        <GateActivity runId={shownRunId} scope="milestone" targetId={selectedMilestoneId} locale={locale}
+                          events={snapshot.events} receipts={receipts} nowSec={liveNowSec} loadLog={loadGateLog}
+                          active={snapshot.milestones.find((ms) => ms.id === selectedMilestoneId)?.status === 'RUNNING'} />
+                      ) : null}
                     </DrawerPanel>
                   ) : null}
                   {owner === 'handoff' && selectedEdge ? (

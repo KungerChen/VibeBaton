@@ -59,7 +59,7 @@ from .db import (
     run_directory,
 )
 from .engine import OrchestrationEngine, StopRunTimeoutError
-from .gates import run_gate_suite
+from .gates import read_gate_live_log, run_gate_suite
 from .panel import customize_panel_plan, panel_settings_from_plan
 from .panel_cross_review import build_confirmation_snapshot, validate_snapshot
 from .git_ops import (
@@ -208,6 +208,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/runs/([^/]+)/handoffs"), "_get_run_handoffs"),
     ("GET", re.compile(r"/api/runs/([^/]+)/relay-timeline"), "_get_run_relay_timeline"),
     ("GET", re.compile(r"/api/runs/([^/]+)/artifacts/([^/]+)"), "_get_run_artifact"),
+    ("GET", re.compile(r"/api/runs/([^/]+)/gate-logs/([^/]+)"), "_get_run_gate_log"),
     ("GET", re.compile(r"/api/runs/([^/]+)/panel-trace"), "_get_run_panel_trace"),
     ("GET", re.compile(r"/api/runs/([^/]+)/evidence"), "_get_run_evidence"),
     ("GET", re.compile(r"/api/runs/([^/]+)/rfc"), "_get_run_rfc"),
@@ -3264,6 +3265,23 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": f"Run {run_id!r} recorded no artifact {artifact_key!r}"})
             return
         self._send_json(200, {"run_id": run_id, **artifact})
+
+    def _get_run_gate_log(self, run_id: str, log_key: str) -> None:
+        """Tail of the live log of one gate command, named by a recorded ``gate_started`` event."""
+        store = self.server.store
+        run = store.get_run(run_id)
+        if run is None:
+            self._send_run_not_found(run_id)
+            return
+        recorded = re.fullmatch(r"[A-Za-z0-9._-]+", log_key) is not None and any(
+            event.get("kind") == "gate_started" and _json_object(event.get("payload_json")).get("log_key") == log_key
+            for event in store.get_events(run_id, limit=-1)
+        )
+        if not recorded:
+            self._send_json(404, {"error": f"Run {run_id!r} recorded no gate log {log_key!r}"})
+            return
+        log_path = Path(run["repo_path"]) / ".baton" / "runs" / run_id / "gates" / f"{log_key}.log"
+        self._send_json(200, {"run_id": run_id, "log_key": log_key, **read_gate_live_log(log_path)})
 
     def _get_run_panel_trace(self, run_id: str) -> None:
         store = self.server.store

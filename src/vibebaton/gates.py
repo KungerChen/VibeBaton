@@ -9,8 +9,10 @@ import re
 import shutil
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO, Any
 
 from .cli_runner import (
     MAX_CAPTURE_BYTES,
@@ -28,6 +30,10 @@ _UNITTEST_FAILURE = re.compile(r"^(?:FAIL|ERROR): \S+ \(([\w.]+)\)", re.MULTILIN
 _PYTEST_FAILURE = re.compile(r"^(?:FAILED|ERROR) ([^\s:]+\.py)(?:::|\s|$)", re.MULTILINE)
 _DISCOVER_START_DIR = re.compile(r"\s(?:-s|--start-directory)\s+[\"']?([^\s\"']+)")
 _MAX_OUT_OF_SCOPE_TESTS = 10
+# Live gate logs: a copy of a running gate's output that Studio reads while the command runs.
+MAX_LIVE_LOG_BYTES = 16 * 1024 * 1024
+LIVE_LOG_TAIL_BYTES = 16 * 1024
+_LIVE_LOG_FOOTER = re.compile(rb"\n\[vibebaton\] gate exit (-?\d+) after [\d.]+s\n\Z")
 
 _WINDOWS_INLINE_PYTHON_GATE = re.compile(
     r'cmd(?:\.exe)? +/c +"(?P<prefix>(?:set +[a-z_][a-z_0-9]*=[^"&|<>^\r\n]*&& *)+'
@@ -176,9 +182,55 @@ def out_of_scope_failing_tests(suite: GateSuiteResult, workdir: Path, allowed_pa
     return found[:_MAX_OUT_OF_SCOPE_TESTS]
 
 
+class _LiveLog:
+    """Append a running gate's output to a file, up to ``MAX_LIVE_LOG_BYTES``."""
+
+    def __init__(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._file: IO[bytes] = path.open("ab")
+        self._written = 0
+
+    def write(self, chunk: bytes) -> None:
+        if self._written >= MAX_LIVE_LOG_BYTES:
+            return
+        keep = chunk[: MAX_LIVE_LOG_BYTES - self._written]
+        self._file.write(keep)
+        self._file.flush()
+        self._written += len(keep)
+        if self._written >= MAX_LIVE_LOG_BYTES:
+            self._file.write(b"\n[vibebaton] live log limit reached; the receipt keeps the final output\n")
+            self._file.flush()
+
+    def close(self, exit_code: int, duration_sec: float) -> None:
+        self._file.write(f"\n[vibebaton] gate exit {exit_code} after {duration_sec:.1f}s\n".encode("utf-8"))
+        self._file.close()
+
+
+def read_gate_live_log(path: Path, max_bytes: int = LIVE_LOG_TAIL_BYTES) -> dict[str, Any]:
+    """Return the tail of a live gate log and whether its command has finished."""
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return {"text": "", "size": 0, "truncated": False, "finished": False, "exit_code": None}
+    with path.open("rb") as fh:
+        fh.seek(max(0, size - max_bytes))
+        tail = fh.read(max_bytes)
+    footer = _LIVE_LOG_FOOTER.search(tail)
+    if footer:
+        tail = tail[: footer.start()]
+    return {
+        "text": _decode_process_output(tail),
+        "size": size,
+        "truncated": size > max_bytes,
+        "finished": footer is not None,
+        "exit_code": int(footer.group(1)) if footer else None,
+    }
+
+
 async def _drain_gate_stream(
     stream: asyncio.StreamReader | None,
     max_bytes: int = MAX_CAPTURE_BYTES,
+    live: _LiveLog | None = None,
 ) -> bytes:
     """Read a subprocess stream until EOF while bounding retained memory to ``max_bytes``."""
     if stream is None:
@@ -189,6 +241,8 @@ async def _drain_gate_stream(
         chunk = await stream.read(4096)
         if not chunk:
             break
+        if live is not None:
+            live.write(chunk)
         if captured < max_bytes:
             keep = chunk[: max_bytes - captured]
             chunks.append(keep)
@@ -196,9 +250,29 @@ async def _drain_gate_stream(
     return b"".join(chunks)
 
 
-async def run_gate_command(command: str, workdir: Path, timeout_sec: int = 1800) -> GateCommandResult:
-    """Execute a single shell verification command inside a worktree."""
+async def run_gate_command(
+    command: str, workdir: Path, timeout_sec: int = 1800, live_log: Path | None = None,
+) -> GateCommandResult:
+    """Execute a single shell verification command inside a worktree.
+
+    With ``live_log``, output is also appended to that file as it arrives, and a footer marks the end.
+    """
     start = time.monotonic()
+    live = _LiveLog(live_log) if live_log is not None else None
+    try:
+        result = await _run_gate_command(command, workdir, timeout_sec, live, start)
+    except BaseException:
+        if live is not None:
+            live.close(-1, time.monotonic() - start)
+        raise
+    if live is not None:
+        live.close(result.exit_code, result.duration_sec)
+    return result
+
+
+async def _run_gate_command(
+    command: str, workdir: Path, timeout_sec: int, live: _LiveLog | None, start: float,
+) -> GateCommandResult:
     env = os.environ.copy()
     env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
     env.setdefault("PYTHONUTF8", "1")
@@ -238,8 +312,8 @@ async def run_gate_command(command: str, workdir: Path, timeout_sec: int = 1800)
             **subprocess_tree_options(),
         )
     finished = asyncio.gather(
-        _drain_gate_stream(proc.stdout),
-        _drain_gate_stream(proc.stderr),
+        _drain_gate_stream(proc.stdout, live=live),
+        _drain_gate_stream(proc.stderr, live=live),
         proc.wait(),
     )
     try:
@@ -268,13 +342,20 @@ async def run_gate_command(command: str, workdir: Path, timeout_sec: int = 1800)
     )
 
 
-async def run_gate_suite(commands: list[str], workdir: Path, timeout_sec: int = 1800) -> GateSuiteResult:
-    """Run a sequence of deterministic verification commands, stopping on the first failure."""
+async def run_gate_suite(
+    commands: list[str], workdir: Path, timeout_sec: int = 1800,
+    on_command_start: Callable[[int, int, str], Path | None] | None = None,
+) -> GateSuiteResult:
+    """Run a sequence of deterministic verification commands, stopping on the first failure.
+
+    ``on_command_start(index, total, command)`` runs before each command (1-based index) and may return
+    the path of a live log for that command.
+    """
     results: list[GateCommandResult] = []
-    for cmd in commands:
-        if not cmd.strip():
-            continue
-        res = await run_gate_command(cmd, workdir=workdir, timeout_sec=timeout_sec)
+    runnable = [cmd for cmd in commands if cmd.strip()]
+    for index, cmd in enumerate(runnable, 1):
+        live_log = on_command_start(index, len(runnable), cmd) if on_command_start else None
+        res = await run_gate_command(cmd, workdir=workdir, timeout_sec=timeout_sec, live_log=live_log)
         results.append(res)
         if not res.passed:
             return GateSuiteResult(passed=False, results=results)

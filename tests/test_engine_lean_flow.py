@@ -79,9 +79,9 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(self.engine, "_invoke_role", side_effect=self.invoke))
         real_gate = engine_module.run_gate_suite
 
-        async def gate(commands: list[str], workdir: Path, timeout_sec: int = 600) -> object:
+        async def gate(commands: list[str], workdir: Path, timeout_sec: int = 600, on_command_start: object = None) -> object:
             self.gate_runs.append(list(commands))
-            return await real_gate(commands, workdir=workdir, timeout_sec=timeout_sec)
+            return await real_gate(commands, workdir=workdir, timeout_sec=timeout_sec, on_command_start=on_command_start)
 
         self.enterContext(patch("vibebaton.engine.run_gate_suite", side_effect=gate))
         self.calls: list[tuple[str, str]] = []  # (role, artifact key) of every model call

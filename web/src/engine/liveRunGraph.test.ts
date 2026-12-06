@@ -531,7 +531,7 @@ describe('live canvas row spacing', () => {
       telemetry: null,
     };
     const { nodes } = buildLiveRunGraph(snapshot, 'en', 0).graph;
-    const y = (id: string) => nodes.find((n) => n.id === id)!.position.y;
+    const y = (id: string) => nodes.find((n) => n.id === id)?.position?.y ?? Number.NaN;
     expect(y('live-task-M1-T2') - y('live-task-M1-T1')).toBeGreaterThanOrEqual(200);
     expect(y('live-task-M1-T3') - y('live-task-M1-T2')).toBeGreaterThanOrEqual(200);
     expect(y('live-ms-M1')).toBe(y('live-task-M1-T2'));

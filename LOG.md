@@ -2831,3 +2831,13 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **改动**（分支 `fix/studio-gate-visibility-and-canvas`，工作树 `VibeBaton-studio-fixes`）：`web/src/engine/liveRunGraph.ts` 抽出 `LIVE_ROW_GAP = 200`，任务行、里程碑评审卡的居中位置、会诊成员行都改用它。`liveRunGraph.test.ts` 加了间距测试。
 - **原因**：只改间距常量，不改卡片尺寸，也不引入自动布局库；`liveRunGraph.ts` 不在 da3430 的白名单里，和在跑的运行不冲突。
 - **验证**：先写测试，确认在 150px 时失败，再改。`src/engine` 下 vitest 218 个用例全部通过。用本分支构建的前端在 7861 端口打开 da3430：15 个节点两两检查包围盒，没有重叠；截图确认。
+
+<a id="20261206-013500-gate-visibility"></a>
+### [20261206-013500-gate-visibility] Studio 详情面板显示门禁记录和运行中门禁的实时输出
+
+- **目的**：用户反馈门禁的实时信息看不到，全量测试的信息也看不到。排查结果有两层。第一，门禁命令的输出要等命令结束才一次性收回，运行中没有任何地方可读。第二，门禁回执其实已经记下（命令、通过与否、耗时、输出末尾），但任务和里程碑的详情面板都不显示，只有事件流和终审简报里零星可见，所以 M1 那次 1787 秒的全量测试在 M1 详情里一个字都没有。用户选择两块都做。
+- **A：详情里显示门禁记录**：新增 `web/src/components/guided/GateActivity.tsx`（及 css、测试），挂在任务详情和里程碑详情下方，列出该任务或里程碑的全部回执，最新在前：命令、通过或未通过、退出码、用时，可展开看输出末尾；unittest 输出会单独提出 `Ran N tests in Xs · OK / FAILED (...)` 汇总行。数据用工作台已经加载的回执，不加接口。
+- **B：运行中的实时进度**：`gates.py` 的 `run_gate_command` 新增可选 `live_log`，输出边读边追加写入日志文件（上限 16 MB），结束时写一行带退出码的结尾标记；`run_gate_suite` 新增 `on_command_start` 回调。引擎 `_run_gates` 在每条命令开始前记一条 `gate_started` 事件（第几条、共几条、命令、超时上限、日志键），日志放在 `.baton/runs/<run>/gates/<键>.log`。Studio 新增 `GET /api/runs/<id>/gate-logs/<键>`，只认本运行 `gate_started` 事件记录过的键，返回日志末尾 16 KB 和是否已结束。前端在任务处于 GATE_CHECKING 或里程碑处于 RUNNING、且该目标最近一次 `gate_started` 之后还没有新回执时，显示「正在跑第 k/n 条检查」、命令、已用时间、超时上限和最新输出，每 3 秒刷新一次、自动滚到最新一行，读到结束标记后停止。事件流标签补了 `gate_started`。
+- **原因**：实时输出走文件加轮询，不走事件流，避免把大量输出写进数据库；接口只按已记录的键读文件，防止路径穿越。文案放在组件内（沿用 `BriefingRunBlock` 的做法），没有放进 `messages.ts`，因为 da3430 正在改那个文件，减少变基冲突。通过状态不用绿色，遵守样式契约测试（`--status-passed` 只许终审面板使用）。本分支改为基于 `feat/gate-timeout-config`，因为两边都改了 `_run_gates` 同一行。
+- **范围限制**：B 要改引擎，正在跑的 da3430 用的是冻结的执行器快照，所以它不会产生 `gate_started`，只能看到 A 的回执列表；P11 合入、本分支合入并重新 `promote-seed` 之后的运行才有实时输出。Studio 终审在集成提交上跑的门禁（`_gate_integrated_commit`）没有接实时日志。
+- **验证**：后端新增 `tests/test_gate_live_log.py`（运行中写入、结尾标记、回调顺序、末尾截断、引擎事件、接口 404 规则），先失败后通过；三个旧测试里的假门禁函数补了新参数。前端 vitest 全部 1686 个用例通过，`tsc` 通过，构建通过。浏览器实测：用临时仓库造了一个任务处于门禁中的运行，详情面板显示运行中的命令、已用时间、上限，输出每秒增加的行能在刷新后出现并保持滚到底部；同一运行里另一个任务显示一失败一通过两条回执和汇总行；用本分支 Studio 打开 da3430，M1 详情显示全量测试「Ran 1720 tests in 1783.094s · OK (skipped=10)」，M2-T06 显示超时那次（退出码 124）和通过那次。全量 Python 测试 1691 个通过（跳过 10 个），用时 1645 秒。

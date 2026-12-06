@@ -1,0 +1,77 @@
+.gate-activity__live {
+  display: grid;
+  gap: 0.375rem;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--status-progress-border);
+  border-radius: 0.5rem;
+  background: var(--status-progress-soft);
+}
+
+.gate-activity__live-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--status-progress);
+}
+
+.gate-activity__pulse {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--status-progress);
+  animation: gate-activity-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes gate-activity-pulse {
+  50% { opacity: 0.3; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gate-activity__pulse { animation: none; }
+}
+
+.gate-activity__receipts {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gate-activity__receipt {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--background);
+}
+
+.gate-activity__command {
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+}
+
+.gate-activity__meta {
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+.gate-activity__summary {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+}
+
+.gate-activity__pass { color: var(--text-strong); }
+.gate-activity__fail { color: var(--status-failed); }
+
+.gate-activity__output {
+  max-height: 16rem;
+  margin: 0.25rem 0 0;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -760,6 +760,17 @@ export interface GateReceipt {
   created_at: number;
 }
 
+/** Tail of the live log of one running (or finished) gate command. */
+export interface GateLiveLog {
+  run_id: string;
+  log_key: string;
+  text: string;
+  size: number;
+  truncated: boolean;
+  finished: boolean;
+  exit_code: number | null;
+}
+
 export interface HandoffNodeRef {
   kind: 'panel' | 'planner' | 'task' | 'milestone' | 'final_gate';
   id: string | null;
@@ -1782,6 +1793,11 @@ export class BatonApiClient {
   /** The server answers 404 for a key this run did not record. */
   getRunArtifact(runId: string, artifactKey: string): Promise<RunArtifactResponse> {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifactKey)}`);
+  }
+
+  /** The server answers 404 for a key no `gate_started` event of this run recorded. */
+  getRunGateLog(runId: string, logKey: string): Promise<GateLiveLog> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/gate-logs/${encodeURIComponent(logKey)}`);
   }
 
   getRunEvidence(runId: string): Promise<RunEvidenceResponse> {

@@ -997,8 +997,28 @@ class OrchestrationEngine:
         self, run_id: str, scope: str, target_id: str, commands: list[str], workdir: Path,
         *, task_id: str | None = None, milestone_id: str | None = None, defer_pass_receipts: bool = False,
     ) -> GateSuiteResult:
-        """Run a gate suite and record one receipt per command it executed."""
-        suite = await run_gate_suite(commands, workdir=workdir, timeout_sec=self.cfg.policies.gate_timeout_sec)
+        """Run a gate suite and record one receipt per command it executed.
+
+        Before each command a ``gate_started`` event names the live log Studio reads while it runs.
+        """
+        timeout_sec = self.cfg.policies.gate_timeout_sec
+        suite_id = uuid.uuid4().hex[:8]
+        gates_dir = self._runtime_dir(run_id) / "gates"
+
+        def on_command_start(index: int, total: int, command: str) -> Path:
+            safe_target = re.sub(r"[^A-Za-z0-9_-]", "_", target_id)[:60]
+            log_key = f"{scope}-{safe_target}-{suite_id}-{index}"
+            self.store.log_event(
+                run_id, "gate_started", task_id=task_id, milestone_id=milestone_id,
+                message=f"Gate {index}/{total} started: `{command[:200]}`",
+                payload={"scope": scope, "target_id": target_id, "index": index, "total": total,
+                         "command": command, "timeout_sec": timeout_sec, "log_key": log_key},
+            )
+            return gates_dir / f"{log_key}.log"
+
+        suite = await run_gate_suite(
+            commands, workdir=workdir, timeout_sec=timeout_sec, on_command_start=on_command_start,
+        )
         if not (defer_pass_receipts and suite.passed):
             record_gate_receipts(self.store, run_id, scope, target_id, suite.results,
                                  task_id=task_id, milestone_id=milestone_id)
