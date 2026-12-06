@@ -87,10 +87,11 @@ class ApprovalPolicyReportTests(WebServerTestCase):
         digest, = report.derive_briefing(self.store, cursor)["runs"]
         counts = digest["counts"]
         self.assertEqual({key: counts[key] for key in (
-            "scope_deferred", "scope_deferred_resolved", "auto_approved", "policy_updated", "decisions_resolved", "other",
+            "scope_deferred", "scope_deferred_resolved", "auto_approved", "policy_updated", "decisions_resolved",
+            "plan_lint_warnings", "other",
         )}, {
             "scope_deferred": 3, "scope_deferred_resolved": 1, "auto_approved": 1, "policy_updated": 1,
-            "decisions_resolved": 3, "other": 0,
+            "decisions_resolved": 3, "plan_lint_warnings": 0, "other": 0,
         })
         self.assertEqual(sum(counts.values()), digest["event_count"])
         self.assertEqual(digest["open_scope_deferrals"], 1)

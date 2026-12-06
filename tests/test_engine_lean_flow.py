@@ -235,7 +235,9 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([t.id for m in plan.milestones for t in m.tasks], ["M1T1"])
                 self.assertTrue(all(t.reviewer_role is None for m in plan.milestones for t in m.tasks))
                 self.assertEqual(self.flows(run_id), [{"flow": "full", "reason": reason}])
-                self.assertEqual(self.kinds(run_id)[-3:], ["plan_flow_selected", "plan_registered", "plan_generated"])
+                self.assertEqual(self.kinds(run_id)[-4:], [
+                    "plan_flow_selected", "plan_registered", "plan_generated", "plan_lint_reported",
+                ])
 
     async def test_runs_without_a_small_size_plan_exactly_as_before(self) -> None:
         for size in (None, "medium", "large"):
@@ -246,7 +248,7 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
                 await self.plan(run_id)
                 self.assertEqual(self.calls, [("tactical_planner", "plan_attempt_1")])
                 self.assertEqual(self.prompts["plan_attempt_1"], PLANNER_HEADER + f"# Master RFC\n\n{RFC}")
-                expected = ["run_created", "plan_registered", "plan_generated"]
+                expected = ["run_created", "plan_registered", "plan_generated", "plan_lint_reported"]
                 if size is not None:
                     expected.insert(1, "guided_launch_selection")
                 self.assertEqual(self.kinds(run_id), expected)

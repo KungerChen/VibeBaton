@@ -1,6 +1,7 @@
 import type { DecisionKind } from '../api/client';
 import type { CrossReviewIneligibleReason } from '../components/guided/crossReview';
 import type { TourStepId } from '../components/tour/tourSteps';
+import type { PlanLintCheck } from '../engine/planLint';
 import type { ApprovalGate, ApprovalPreset } from '../policy/approvalPolicy';
 import type { AttentionCategory, BudgetProfile, CostTier, ExecutionState, NodeType, PresetCategory, Scenario, TraceKind } from '../types/graph';
 
@@ -1887,6 +1888,19 @@ export interface Messages {
         resumeRun(shortId: string): string;
         stopRun(shortId: string): string;
         exportCase: string;
+        planLint: {
+          title: string;
+          warnings: string;
+          info: string;
+          undetermined: string;
+          none: string;
+          noRecord: string;
+          relinted: string;
+          failed: string;
+          expand: string;
+          collapse: string;
+          checks: Record<PlanLintCheck, string>;
+        };
       };
       panelTrace: {
         loading: string;
@@ -2174,6 +2188,7 @@ export interface Messages {
         gate_passed: string;
         gate_failed: string;
         decisions_resolved: string;
+        plan_lint_warnings: string;
         other: string;
       };
       notableTitle: string;
@@ -3186,6 +3201,25 @@ export const MESSAGES: Record<Locale, Messages> = {
           resumeRun: (shortId) => `Resume run ${shortId}`,
           stopRun: (shortId) => `Stop run ${shortId} and return to the blueprint`,
           exportCase: 'Export anonymized case',
+          planLint: {
+            title: 'Plan check',
+            warnings: 'Warnings',
+            info: 'Notes',
+            undetermined: 'Undetermined',
+            none: 'No issues found',
+            noRecord: 'This run has no plan check record',
+            relinted: 'Rechecked after the plan changed',
+            failed: 'Plan check failed',
+            expand: 'Show details',
+            collapse: 'Hide details',
+            checks: {
+              verify_scope: 'Verify command outside the whitelist',
+              criterion_unscheduled: 'Bound command not scheduled',
+              criterion_unbound: 'Criterion not bound',
+              parallel_overlap: 'Parallel task whitelists overlap',
+              empty_scope: 'Empty whitelist',
+            },
+          },
         },
         panelTrace: {
           loading: 'Loading the consultation record...',
@@ -3522,6 +3556,7 @@ export const MESSAGES: Record<Locale, Messages> = {
           gate_passed: 'Gate receipts passed',
           gate_failed: 'Gate receipts failed',
           decisions_resolved: 'Human decisions resolved',
+          plan_lint_warnings: 'Plan check warnings',
           other: 'Other events',
         },
         notableTitle: 'Notable events',
@@ -4532,6 +4567,25 @@ export const MESSAGES: Record<Locale, Messages> = {
           resumeRun: (shortId) => `继续运行 ${shortId}`,
           stopRun: (shortId) => `停止运行 ${shortId} 并回到蓝图`,
           exportCase: '导出脱敏案例',
+          planLint: {
+            title: '计划体检',
+            warnings: '警告',
+            info: '提示',
+            undetermined: '未能判定',
+            none: '未发现问题',
+            noRecord: '本运行没有计划体检记录',
+            relinted: '计划变更后重新体检',
+            failed: '计划体检出错',
+            expand: '展开',
+            collapse: '收起',
+            checks: {
+              verify_scope: '验证命令超出白名单',
+              criterion_unscheduled: '绑定命令未安排运行',
+              criterion_unbound: '验收条件未绑定',
+              parallel_overlap: '并行任务白名单重叠',
+              empty_scope: '白名单为空',
+            },
+          },
         },
         panelTrace: {
           loading: '正在读取会诊记录…',
@@ -4868,6 +4922,7 @@ export const MESSAGES: Record<Locale, Messages> = {
           gate_passed: '门禁回执通过',
           gate_failed: '门禁回执失败',
           decisions_resolved: '人工决定已解决',
+          plan_lint_warnings: '计划体检警告',
           other: '其他事件',
         },
         notableTitle: '重点事件',

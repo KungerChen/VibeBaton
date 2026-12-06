@@ -151,8 +151,8 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261204-134035-p9-m5-edge-focus | 2026-12-04 | Phase 9 施工图五条连线键盘焦点修复与回归 | [LOG.md](LOG.md#20261204-134035-p9-m5-edge-focus) | 第 19 条及前端门禁通过，本轮 Python 全量待编排器复验
 20261203-212500-dock-terminal-output | 2026-12-03 | 施工底栏“终端”补齐模型调用的提示词与输出落盘 | [LOG.md](LOG.md#20261203-212500-dock-terminal-output) | 89472b3
 20261204-041500-stale-running-read-recovery | 2026-12-04 | 读路径自动回收已退出执行进程锁并提示恢复：修复守护进程意外中断后仍显示 RUNNING 无提示的问题，同步续跑 `run-20261203-174817-b2b3ff`（PID `73660`） | [LOG.md](LOG.md#20261204-041500-stale-running-read-recovery) | 已自测并提交至 `main`（未动 `dev`）
-20261204-081900-failed-run-retry-decision | 2026-12-04 | M3 失败根因（全量门禁 600 秒超时）、运行失败自动弹出决策面板并可在 Studio 内重试（含 MCP 发起的最新运行），续跑自举运行 | [LOG.md:2248](LOG.md#20261204-081900-failed-run-retry-decision) | 3ebb202, a06619a（未推送）
-20261204-163500-plain-criteria-explanations | 2026-12-04 | 自举运行跑完到待终审；签收页验收条件“通俗说明”改由模型按运行缓存生成，不再与原文相同 | [LOG.md:2266](LOG.md#20261204-163500-plain-criteria-explanations) | 8d0c8b3（前端矩阵部分随未提交通俗说明功能留在工作区；未推送）
+20261204-081900-failed-run-retry-decision | 2026-12-04 | M3 失败根因（全量门禁 600 秒超时）、运行失败自动弹出决策面板并可在 Studio 内重试（含 MCP 发起的最新运行），续跑自举运行 | [LOG.md:2346](LOG.md#20261204-081900-failed-run-retry-decision) | 3ebb202, a06619a（未推送）
+20261204-163500-plain-criteria-explanations | 2026-12-04 | 自举运行跑完到待终审；签收页验收条件“通俗说明”改由模型按运行缓存生成，不再与原文相同 | [LOG.md:2364](LOG.md#20261204-163500-plain-criteria-explanations) | 8d0c8b3（前端矩阵部分随未提交通俗说明功能留在工作区；未推送）
 20261204-171500-p9-final-gate-merge | 2026-12-04 | 推送 main；Phase 9 自举运行终审通过并合入 main（LOG 冲突经 dev 合入 main 化解，未提交改动临时 stash 后原样恢复） | [LOG.md:2383](LOG.md#20261204-171500-p9-final-gate-merge) | 8e42b1a（合入提交与 dev 未推送）
 20261204-172000-plain-description-commit | 2026-12-04 | 提交并推送签收页证据矩阵“通俗说明”改动（暂存恢复功能仍留在工作区） | [LOG.md:2398](LOG.md#20261204-172000-plain-description-commit) | ba22eea
 20261204-180000-stash-restore-commit | 2026-12-04 | 提交并推送终审前暂存未提交改动、合入后一键恢复（顺带删去重复的 restoreStash 定义，typecheck 归零） | [LOG.md:2407](LOG.md#20261204-180000-stash-restore-commit) | f183bb9
@@ -172,13 +172,15 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261205-081420-p10-m4-t07 | 2026-12-05 | Phase 10 M4 审批策略接线、晨报与验收销账、双语双主题走查 | [LOG.md](LOG.md#20261205-081420-p10-m4-t07) | 前端及八组走查已通过，待用户验收，Python 全量受宿主权限限制
 20261205-120000-p10-final-gate-merge | 2026-12-05 | Phase 10 自举运行终审合入 main：暂存挡路文件、在 dev 上化解 4 处冲突并修 3 处合并后才暴露的测试，再批准合入 | [LOG.md:2651](LOG.md#20261205-120000-p10-final-gate-merge) | 74e5add, ca8b7e0
 20261205-130000-rfc-studio-workbench-p11-plan-lint | 2026-12-05 | 新 RFC 立项：Studio Workbench Phase 11（计划体检，只报告不拦截）写入 `.baton/00_RFC.md`，归档 Phase 10 RFC，行号按新 main 复核 | [LOG.md:2663](LOG.md#20261205-130000-rfc-studio-workbench-p11-plan-lint) | 与本条记录同一提交
-20261205-191000-p11-push-and-bootstrap-start | 2026-12-05 | 推送 Phase 11 立项与回退标签，本地 dev 对齐新 main，刷新 runner，启动自举运行 `run-20261205-110544-da3430` | [LOG.md:2673](LOG.md#20261205-191000-p11-push-and-bootstrap-start) | 与本条记录同一提交
-20261205-203000-p11-rfc-fix-and-run-retry | 2026-12-05 | 修正 Phase 11 RFC 两处歧义（零匹配点分 ID、确认绑定一致性），批准 M1-T03 修订，扩大 M1-T02 白名单后重试运行 da3430 | [LOG.md:2684](LOG.md#20261205-203000-p11-rfc-fix-and-run-retry) | 与本条记录同一提交
-20261205-213000-local-branch-cleanup | 2026-12-05 | 删除计划体检草稿；清理 57 个已合入本地分支和 43 个旧运行里程碑分支（指向记在条目里） | [LOG.md:2699](LOG.md#20261205-213000-local-branch-cleanup) | 与本条记录同一提交
-20261205-220000-studio-rebuild-restart | 2026-12-05 | 重建 web/dist 并经 launch-studio.ps1 重启 7860，审批策略界面可见，运行 da3430 不受影响 | [LOG.md:2708](LOG.md#20261205-220000-studio-rebuild-restart) | 与本条记录同一提交
-20261205-223000-da3430-smart-guard-and-handoff-removal | 2026-12-05 | 运行 da3430 审批策略中途切到 smart_guard（策略版本 2），删除 HANDOFF_PHASE2.md | [LOG.md:2716](LOG.md#20261205-223000-da3430-smart-guard-and-handoff-removal) | 与本条记录同一提交
-20261205-224500-report-to-docs-and-dev-force-push | 2026-12-05 | PMP 研究报告入库为 docs/REPORT_PMP_ORCHESTRATION.md，RFC 来源改回链接；推旧标签后强推 origin/dev 对齐到 863823d | [LOG.md:2724](LOG.md#20261205-224500-report-to-docs-and-dev-force-push) | 与本条记录同一提交
-20261205-230000-budget-lineup-plan-removal | 2026-12-05 | 删除已落地的预算阵容开工单 docs/budget_lineup_plan.md | [LOG.md:2731](LOG.md#20261205-230000-budget-lineup-plan-removal) | 与本条记录同一提交
+20261205-191000-p11-push-and-bootstrap-start | 2026-12-05 | 推送 Phase 11 立项与回退标签，本地 dev 对齐新 main，刷新 runner，启动自举运行 `run-20261205-110544-da3430` | [LOG.md:2672](LOG.md#20261205-191000-p11-push-and-bootstrap-start) | 与本条记录同一提交
+20261205-203000-p11-rfc-fix-and-run-retry | 2026-12-05 | 修正 Phase 11 RFC 两处歧义（零匹配点分 ID、确认绑定一致性），批准 M1-T03 修订，扩大 M1-T02 白名单后重试运行 da3430 | [LOG.md:2683](LOG.md#20261205-203000-p11-rfc-fix-and-run-retry) | 与本条记录同一提交
+20261205-213000-local-branch-cleanup | 2026-12-05 | 删除计划体检草稿；清理 57 个已合入本地分支和 43 个旧运行里程碑分支（指向记在条目里） | [LOG.md:2698](LOG.md#20261205-213000-local-branch-cleanup) | 与本条记录同一提交
+20261205-220000-studio-rebuild-restart | 2026-12-05 | 重建 web/dist 并经 launch-studio.ps1 重启 7860，审批策略界面可见，运行 da3430 不受影响 | [LOG.md:2707](LOG.md#20261205-220000-studio-rebuild-restart) | 与本条记录同一提交
+20261205-223000-da3430-smart-guard-and-handoff-removal | 2026-12-05 | 运行 da3430 审批策略中途切到 smart_guard（策略版本 2），删除 HANDOFF_PHASE2.md | [LOG.md:2715](LOG.md#20261205-223000-da3430-smart-guard-and-handoff-removal) | 与本条记录同一提交
+20261205-224500-report-to-docs-and-dev-force-push | 2026-12-05 | PMP 研究报告入库为 docs/REPORT_PMP_ORCHESTRATION.md，RFC 来源改回链接；推旧标签后强推 origin/dev 对齐到 863823d | [LOG.md:2723](LOG.md#20261205-224500-report-to-docs-and-dev-force-push) | 与本条记录同一提交
+20261205-230000-budget-lineup-plan-removal | 2026-12-05 | 删除已落地的预算阵容开工单 docs/budget_lineup_plan.md | [LOG.md:2730](LOG.md#20261205-230000-budget-lineup-plan-removal) | 与本条记录同一提交
 20261206-002200-assistant-design-feasibility-revision | 2026-12-06 | 助手预研方案书按可行性评审修订：补通道能力差、CLI 预取模式、动作白名单与注入防护，期次 I 拆三期 | [LOG.md:2737](LOG.md#20261206-002200-assistant-design-feasibility-revision) | 与本条记录同一提交
 20261206-002700-da3430-gate-timeout-raise | 2026-12-06 | da3430 的 M2-T06 门禁在 1800s 硬超时处被掐断；执行器快照门禁超时改为 3600s，强制结束守护进程后续跑（新 pid 56516） | [LOG.md:2746](LOG.md#20261206-002700-da3430-gate-timeout-raise) | 与本条记录同一提交
 20261206-010100-assistant-design-codex-revision | 2026-12-06 | 助手预研方案书经 Codex 修订（实测基线、复用只读 CLI、确认卡绑定、7.1 验收场景），复核后补四处小修 | [LOG.md:2755](LOG.md#20261206-010100-assistant-design-codex-revision) | 与本条记录同一提交
+20261205-215829-p11-m1-t05-plan-lint-engine | 2026-12-05 | Phase 11 M1-T05 三条计划路径接入体检，续跑按哈希去重，异常降级与副作用回归 | [LOG.md](LOG.md#20261205-215829-p11-m1-t05-plan-lint-engine) | 已自测，待用户验收
+20261206-004421-p11-m2-t06 | 2026-12-06 | Phase 11 M2-T06 晨报体检计数接线、Unslop 九遍检查与八组 Studio 浏览器走查 | [LOG.md](LOG.md#20261206-004421-p11-m2-t06) | 前端与走查通过，待用户验收，Python 全量待宿主复验

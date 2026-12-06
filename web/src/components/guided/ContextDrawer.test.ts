@@ -6,7 +6,8 @@ import {
   ApiError, BatonApiClient, type ApprovalPolicySnapshot, type OpenDecision, type RunSnapshot, type UpdateRunApprovalPolicyResult,
 } from '../../api/client';
 import { buildLiveRunGraph } from '../../engine/liveRunGraph';
-import { MESSAGES } from '../../i18n/messages';
+import type { PlanLintReport } from '../../engine/planLint';
+import { MESSAGES, type Locale } from '../../i18n/messages';
 import { LIVE_EVENT_LIMIT } from '../../state/runStore';
 import type { LiveRunSnapshot } from '../../types/graph';
 import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
@@ -547,6 +548,126 @@ describe('run controls and run decisions name their run', () => {
     await panel.render({ ...props, snapshot: { ...shown, events: nextEvents('scope_deferred_resolved') } });
     expect(getRun).toHaveBeenCalledTimes(2);
     expect(panel.html()).toContain(approvalCopy.openDeferrals(0));
+  });
+
+  describe('plan check in the run overview', () => {
+    const mixedReport: PlanLintReport = {
+      version: 1,
+      plan_sha256: 'a'.repeat(64),
+      findings: [
+        {
+          check: 'criterion_unbound', severity: 'info', criterion_id: 'AC-2', milestone_id: null, task_id: null,
+          subjects: [], detail: 'The criterion has no command binding.',
+        },
+        {
+          check: 'criterion_unscheduled', severity: 'warning', criterion_id: 'AC-1', milestone_id: null, task_id: null,
+          subjects: ['python -m unittest tests.test_routes'], detail: 'The bound command is not scheduled.',
+        },
+        {
+          check: 'verify_scope', severity: 'warning', criterion_id: null, milestone_id: 'M1', task_id: 'M1-T01',
+          subjects: ['tests/test_routes.py', 'tests/test_status.py'], detail: 'The tests are outside the whitelist.',
+        },
+      ],
+      undetermined: [{ check: 'verify_scope', task_id: 'M1-T02', reason: 'discover_command' }],
+      counts: { warning: 2, info: 1, undetermined: 1 },
+    };
+    const emptyReport: PlanLintReport = {
+      version: 1, plan_sha256: 'b'.repeat(64), findings: [], undetermined: [],
+      counts: { warning: 0, info: 0, undetermined: 0 },
+    };
+    const reported = { id: 1, kind: 'plan_lint_reported', payload_json: JSON.stringify(mixedReport) };
+    const failed = { id: 2, kind: 'plan_lint_failed' };
+    const rechecked = { id: 3, kind: 'plan_lint_reported', payload: emptyReport };
+
+    function renderOverview(events: RunSnapshot['events'], locale: Locale) {
+      const snapshot = { ...base, events };
+      const html = renderToStaticMarkup(createElement(RunOverviewPanel, {
+        snapshot, view: buildLiveRunGraph(snapshot, locale), locale, primaryAction: true, onExportCase: vi.fn(),
+      }));
+      expect(html.match(/<button\b/g)).toHaveLength(2);
+      expect(html.match(/data-primary="true"/g)).toHaveLength(1);
+      return html;
+    }
+
+    describe.each(['en', 'zh'] as const)('%s', (locale) => {
+      const copy = MESSAGES[locale].guided.relay.overview.planLint;
+
+      test('shows three counts and a collapsed disclosure with findings in check order', () => {
+        const html = renderOverview([reported], locale);
+        expect(html).toContain(copy.title);
+        expect(html).toContain(`<li>${copy.warnings} <strong>2</strong></li>`);
+        expect(html).toContain(`<li>${copy.info} <strong>1</strong></li>`);
+        expect(html).toContain(`<li>${copy.undetermined} <strong>1</strong></li>`);
+        expect(html).toContain(`<details><summary><span>${copy.expand}</span><span>${copy.collapse}</span></summary>`);
+        expect([...html.matchAll(/<h4>(.*?)<\/h4>/g)].map(([, heading]) => heading)).toEqual([
+          copy.checks.verify_scope, copy.checks.criterion_unscheduled, copy.checks.criterion_unbound,
+        ]);
+        expect(html).toContain('<code>M1 · M1-T01</code><code>tests/test_routes.py</code><code>tests/test_status.py</code>');
+        expect(html).toContain('<code>AC-1</code><code>python -m unittest tests.test_routes</code>');
+        expect(html).toContain('<code>AC-2</code>');
+        expect(html).not.toContain(copy.none);
+      });
+
+      test('shows the neutral empty state with zero findings', () => {
+        const html = renderOverview([rechecked], locale);
+        expect(html).toContain(copy.none);
+        expect(html).not.toContain('<summary>');
+        expect(html).not.toContain('--status-passed');
+      });
+
+      test('shows the no-record message for a run without plan check events', () => {
+        expect(renderOverview([], locale)).toContain(copy.noRecord);
+      });
+
+      test('shows only the latest report and notes the changed plan hash', () => {
+        const html = renderOverview([reported, rechecked], locale);
+        expect(html).toContain(`<li>${copy.warnings} <strong>0</strong></li>`);
+        expect(html).toContain(`<li>${copy.info} <strong>0</strong></li>`);
+        expect(html).toContain(`<li>${copy.undetermined} <strong>0</strong></li>`);
+        expect(html).toContain(copy.relinted);
+        expect(html).not.toContain('tests/test_routes.py');
+        expect(html).not.toContain(copy.checks.verify_scope);
+      });
+
+      test('shows failure only when the newest plan check event failed', () => {
+        const withoutReport = renderOverview([failed], locale);
+        expect(withoutReport).toContain(copy.failed);
+        expect(withoutReport).not.toContain(copy.noRecord);
+        const withReport = renderOverview([reported, failed, { id: 3, kind: 'task_started' }], locale);
+        expect(withReport).toContain(copy.failed);
+        expect(withReport).toContain('tests/test_routes.py');
+        expect(renderOverview([reported, failed, rechecked], locale)).not.toContain(copy.failed);
+      });
+    });
+
+    test('keeps a plan check that predates the event window and detects a newer hash', async () => {
+      const events = Array.from({ length: LIVE_EVENT_LIMIT }, (_, index) => ({ id: index + 2, kind: 'task_started' }));
+      const latest = { ...rechecked, id: LIVE_EVENT_LIMIT + 2 };
+      const snapshot = { ...base, events };
+      const getRun = vi.fn<BatonApiClient['getRun']>()
+        .mockResolvedValueOnce({ ...base, events: [reported, ...events] })
+        .mockResolvedValueOnce({ ...base, events: [reported, ...events, latest] });
+      const props = { snapshot, view: buildLiveRunGraph(snapshot, 'en'), locale: 'en' as const, client: { getRun } };
+      const panel = await probe(RunOverviewPanel, props);
+      expect(getRun).toHaveBeenCalledWith(RUN);
+      expect(panel.html()).toContain('tests/test_routes.py');
+
+      await panel.render({ ...props, snapshot: { ...snapshot, events: [...events.slice(1), latest] } });
+      const copy = MESSAGES.en.guided.relay.overview.planLint;
+      expect(getRun).toHaveBeenCalledTimes(2);
+      expect(panel.html()).toContain(copy.relinted);
+      expect(panel.html()).not.toContain('tests/test_routes.py');
+    });
+
+    test('uses tabular counts, neutral colors and wrapping for long subjects', async () => {
+      const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+      const css = readFileSync(new URL('./ContextDrawer.css', import.meta.url), 'utf8');
+      const rules = (css.match(/\.context-drawer__plan-lint[^{}]*\{[^}]*\}/g) ?? []).join('\n');
+      expect(rules).toContain('font-variant-numeric: tabular-nums');
+      expect(rules).toContain('font-family: var(--font-mono)');
+      expect(rules).toContain('overflow-wrap: anywhere');
+      expect(rules).not.toMatch(/--status-|green/);
+    });
   });
 
   test.each(['milestone_amendment', 'milestone_signoff'] as const)('%s offers the same-kind opt-in', async (decisionKind) => {

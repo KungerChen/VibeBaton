@@ -456,6 +456,8 @@ _TRACE_TRANSITIONS: dict[str, _TraceTransition] = {
     "run_created": ("node_started", "info"),
     "plan_registered": ("node_completed", "passed"),
     "plan_schema_error": ("node_completed", "retry"),
+    "plan_lint_reported": ("node_completed", "info"),
+    "plan_lint_failed": ("node_completed", "retry"),
     "role_invoked": ("node_started", "info"),
     "task_review_passed": ("node_completed", "passed"),
     "task_review_rejected": ("node_completed", "retry"),
@@ -638,6 +640,30 @@ def _panel_summary(panel_events: list[_Row]) -> dict[str, Any] | None:
     }
 
 
+def _sanitized_plan_lint_rows(
+    entries: object, ctx: _RedactionContext, *, fields: tuple[str, ...],
+) -> list[_Row]:
+    """Sanitize the selected fields of each stored plan lint row."""
+    if not isinstance(entries, list):
+        return []
+    rows: list[_Row] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        row: _Row = {}
+        for field, value in entry.items():
+            if field not in fields:
+                continue
+            if isinstance(value, str):
+                row[field] = sanitize_text(value, ctx)
+            elif value is None:
+                row[field] = None
+            elif field == "subjects" and isinstance(value, list):
+                row[field] = [sanitize_text(subject, ctx) for subject in value if isinstance(subject, str)]
+        rows.append(row)
+    return rows
+
+
 def build_case_trace(
     run: _Row, events: list[_Row], milestones: list[_Row], tasks: list[_Row],
     ctx: _RedactionContext,
@@ -706,6 +732,15 @@ def build_case_trace(
                     emit("edge_traversed", source, "passed", timestamp, f"{labels[source]} → {labels[node_id]}", edge_id)
                     traversed.add(edge_id)
         row = emit(kind, node_id, outcome, timestamp, message)
+        if event_kind == "plan_lint_reported":
+            payload = _parse_json_payload(event.get("payload_json"))
+            row["findings"] = _sanitized_plan_lint_rows(
+                payload.get("findings"), ctx,
+                fields=("check", "severity", "milestone_id", "task_id", "criterion_id", "subjects", "detail"),
+            )
+            row["undetermined"] = _sanitized_plan_lint_rows(
+                payload.get("undetermined"), ctx, fields=("check", "task_id", "reason"),
+            )
         if event_kind in _APPROVAL_POLICY_MESSAGES:
             row["event_kind"] = event_kind
             row["actor"] = sanitize_text(str(event.get("actor") or ""), ctx)

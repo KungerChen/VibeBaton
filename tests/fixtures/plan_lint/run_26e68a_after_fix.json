@@ -1,0 +1,390 @@
+{
+  "existing_files": [
+    "tests/test_briefing_api.py",
+    "tests/test_case_export.py",
+    "tests/test_cli_registry.py",
+    "tests/test_conflict_resolver.py",
+    "tests/test_engine_lineage.py",
+    "tests/test_engine_notifications.py",
+    "tests/test_graph_cli_mcp.py",
+    "tests/test_lineage_db.py",
+    "tests/test_lineage_git_ops.py",
+    "tests/test_stdlib_only.py",
+    "tests/test_web_server.py",
+    "web/src/components/guided/ContextDrawer.test.ts",
+    "web/src/components/guided/GuidedDecisionModal.test.ts",
+    "web/src/components/guided/GuidedLaunchBar.test.ts",
+    "web/src/components/guided/ProjectDefaultsModal.test.ts",
+    "web/src/components/settings/projectCache.test.ts",
+    "web/src/styles/tokensContract.test.ts"
+  ],
+  "milestones": [
+    {
+      "id": "M1",
+      "title": "Policy contract, compatibility parsing and run snapshot isolation",
+      "gate_commands": [
+        "python -m unittest tests.test_approval_policy tests.test_approval_policy_web tests.test_approval_policy_cli tests.test_approval_policy_mcp tests.test_approval_policy_lineage",
+        "python -m unittest tests.test_web_server tests.test_engine_lineage tests.test_stdlib_only",
+        "npm --prefix web test -- src/policy/approvalPolicy.test.ts"
+      ],
+      "tasks": [
+        {
+          "id": "M1-T01",
+          "title": "approval_policy contract module, config.py integration, db effective-policy reader and test harness",
+          "depends_on": [],
+          "allowed_paths": [
+            "src/vibebaton/approval_policy.py",
+            "src/vibebaton/config.py",
+            "src/vibebaton/db.py",
+            "tests/approval_policy_fixtures.py",
+            "tests/test_approval_policy.py"
+          ],
+          "verify_cmd": "python -m unittest tests.test_approval_policy tests.test_stdlib_only"
+        },
+        {
+          "id": "M1-T02",
+          "title": "Web launch snapshot, engine effective-policy reads and /api/config/roles approval_policy",
+          "depends_on": [
+            "M1-T01"
+          ],
+          "allowed_paths": [
+            "src/vibebaton/web_server.py",
+            "src/vibebaton/engine.py",
+            "src/vibebaton/db.py",
+            "tests/test_approval_policy_web.py",
+            "tests/approval_policy_fixtures.py",
+            "tests/test_web_server.py"
+          ],
+          "verify_cmd": "python -m unittest tests.test_approval_policy_web tests.test_web_server"
+        },
+        {
+          "id": "M1-T03",
+          "title": "CLI baton start --approval-preset",
+          "depends_on": [
+            "M1-T02"
+          ],
+          "allowed_paths": [
+            "src/vibebaton/cli.py",
+            "src/vibebaton/cli_registry.py",
+            "tests/test_approval_policy_cli.py",
+            "tests/test_cli_registry.py"
+          ],
+          "verify_cmd": "python -m unittest tests.test_approval_policy_cli tests.test_cli_registry"
+        },
+        {
+          "id": "M1-T04",
+          "title": "MCP baton_start optional approval_preset",
+          "depends_on": [
+            "M1-T02"
+          ],
+          "allowed_paths": [
+            "src/vibebaton/mcp_server.py",
+            "tests/test_approval_policy_mcp.py",
+            "tests/test_graph_cli_mcp.py"
+          ],
+          "verify_cmd": "python -m unittest tests.test_approval_policy_mcp tests.test_graph_cli_mcp"
+        },
+        {
+          "id": "M1-T05",
+          "title": "Replan child run inherits run_baseline policy, not run_ephemeral",
+          "depends_on": [
+            "M1-T02"
+          ],
+          "allowed_paths": [
+            "src/vibebaton/engine.py",
+            "src/vibebaton/web_server.py",
+            "src/vibebaton/db.py",
+            "tests/test_approval_policy_lineage.py",
+            "tests/approval_policy_fixtures.py",
+            "tests/test_engine_lineage.py"
+          ],
+          "verify_cmd": "python -m unittest tests.test_approval_policy_lineage tests.test_engine_lineage"
+        },
+        {
+          "id": "M1-T06",
+          "title": "Frontend approvalPolicy pure module mirroring the backend contract",
+          "depends_on": [
+            "M1-T01"
+          ],
+          "allowed_paths": [
+            "web/src/policy/approvalPolicy.ts",
+            "web/src/policy/approvalPolicy.test.ts"
+          ],
+          "verify_cmd": "npm --prefix web test -- src/policy/approvalPolicy.test.ts"
+        }
+      ]
+    },
+    {
+      "id": "M2",
+      "title": "Controlled scope deferral review, milestone round-0 integration and close-out loop",
+      "gate_commands": [
+        "python -m unittest tests.test_approval_policy_deferral tests.test_approval_policy_milestone tests.test_approval_policy_signoff tests.test_approval_policy_restart tests.test_approval_policy_negative",
+        "python -m unittest tests.test_approval_policy_web tests.test_engine_notifications tests.test_e2e_pipeline tests.test_gate_receipts",
+        "python -m unittest discover -s tests"
+      ],
+      "tasks": [
+        {
+          "id": "M2-T01",
+          "title": "DeferredScopeItem schema, leaf-task policy-signed second review and scope_deferred bookkeeping",
+          "depends_on": [],
+          "allowed_paths": [
+            "src/vibebaton/schemas.py",
+            "src/vibebaton/engine.py",
+            "src/vibebaton/db.py",
+            "tests/approval_policy_fixtures.py",
+            "tests/fixtures/approval_policy/**",
+            "tests/test_approval_policy_deferral.py",
+            "tests/test_engine_notifications.py"
+          ],
+          "verify_cmd": "python -m unittest tests.test_approval_policy_deferral tests.test_engine_notifications"
+        },
+        {
+          "id": "M2-T02",
+          "title": "Milestone round-0 integration fix, persisted fix counter, scope_deferred_resolved and final_gate_only fallback",
+          "depends_on": [
+            "M2-T01"
+          ],
+          "allowed_paths": [
+            "src/vibebaton/engine.py",
+            "src/vibebaton/db.py",
+            "tests/approval_policy_fixtures.py",
+            "tests/fixtures/approval_policy/**",
+            "tests/test_approval_policy_milestone.py"
+          ],
+          "verify_cmd": "python -m unittest tests.test_approval_policy_milestone tests.test_approval_policy_deferral"
+        },
+        {
+          "id": "M2-T03",
+          "title": "milestone_signoff interstitial stop between milestones",
+          "depends_on": [
+            "M2-T02"
+          ],
+          "allowed_paths": [
+            "src/vibebaton/engine.py",
+            "src/vibebaton/db.py",
+            "tests/approval_policy_fixtures.py",
+            "tests/test_approval_policy_signoff.py"
+          ],
+          "verify_cmd": "python -m unittest tests.test_approval_policy_signoff tests.test_approval_policy_milestone"
+        },
+        {
+          "id": "M2-T04",
+          "title": "Restart-recovery tests for open deferrals and persisted fix rounds",
+          "depends_on": [
+            "M2-T02"
+          ],
+          "allowed_paths": [
+            "tests/test_approval_policy_restart.py"
+          ],
+          "verify_cmd": "python -m unittest tests.test_approval_policy_restart"
+        },
+        {
+          "id": "M2-T05",
+          "title": "Consolidated negative-case suite for deferral safety (criterion 6)",
+          "depends_on": [
+            "M2-T02"
+          ],
+          "allowed_paths": [
+            "tests/test_approval_policy_negative.py"
+          ],
+          "verify_cmd": "python -m unittest tests.test_approval_policy_negative"
+        }
+      ]
+    },
+    {
+      "id": "M3",
+      "title": "Typed decisions, in-flight dynamic authorization and concurrency guards",
+      "gate_commands": [
+        "python -m unittest tests.test_approval_policy_decisions tests.test_approval_policy_resolve_api tests.test_approval_policy_git_ops tests.test_approval_policy_rerun",
+        "python -m unittest tests.test_web_server tests.test_conflict_resolver_engine tests.test_lineage_db tests.test_approval_policy_lineage",
+        "python -m unittest discover -s tests"
+      ],
+      "tasks": [
+        {
+          "id": "M3-T01",
+          "title": "Typed decision model in db/engine and transactional resolve primitives",
+          "depends_on": [],
+          "allowed_paths": [
+            "src/vibebaton/db.py",
+            "src/vibebaton/engine.py",
+            "tests/approval_policy_fixtures.py",
+            "tests/test_approval_policy_decisions.py",
+            "tests/test_lineage_db.py"
+          ],
+          "verify_cmd": "python -m unittest tests.test_approval_policy_decisions tests.test_lineage_db"
+        },
+        {
+          "id": "M3-T03",
+          "title": "git_ops: raise MergeConflictError when auto-resolve is disabled",
+          "depends_on": [],
+          "allowed_paths": [
+            "src/vibebaton/git_ops.py",
+            "tests/test_approval_policy_git_ops.py",
+            "tests/test_lineage_git_ops.py",
+            "tests/test_conflict_resolver.py"
+          ],
+          "verify_cmd": "python -m unittest tests.test_approval_policy_git_ops tests.test_lineage_git_ops tests.test_conflict_resolver"
+        },
+        {
+          "id": "M3-T02",
+          "title": "Web /resolve extension and POST /api/runs/<id>/approval-policy with daemon-start guard",
+          "depends_on": [
+            "M3-T01",
+            "M3-T03"
+          ],
+          "allowed_paths": [
+            "src/vibebaton/web_server.py",
+            "src/vibebaton/db.py",
+            "tests/approval_policy_fixtures.py",
+            "tests/test_approval_policy_resolve_api.py",
+            "tests/test_web_server.py"
+          ],
+          "verify_cmd": "python -m unittest tests.test_approval_policy_resolve_api tests.test_web_server"
+        },
+        {
+          "id": "M3-T04",
+          "title": "Re-run after worktree cleanup tests (criterion 12)",
+          "depends_on": [
+            "M3-T01"
+          ],
+          "allowed_paths": [
+            "tests/test_approval_policy_rerun.py"
+          ],
+          "verify_cmd": "python -m unittest tests.test_approval_policy_rerun"
+        }
+      ]
+    },
+    {
+      "id": "M4",
+      "title": "Studio surfaces, briefing aggregation and full-scope verification",
+      "gate_commands": [
+        "python -m unittest tests.test_approval_policy_report tests.test_briefing_api tests.test_case_export tests.test_approval_policy_resolve_api",
+        "python -m unittest discover -s tests",
+        "npm --prefix web test",
+        "npm --prefix web run typecheck",
+        "npm --prefix web run build -- --configLoader runner"
+      ],
+      "tasks": [
+        {
+          "id": "M4-T01",
+          "title": "Shared frontend contract, i18n keys, live-event mapping and golden ApprovalPolicyPicker component",
+          "depends_on": [],
+          "allowed_paths": [
+            "web/src/api/client.ts",
+            "web/src/api/client.test.ts",
+            "web/src/components/settings/projectCache.ts",
+            "web/src/components/settings/ApprovalPolicyPicker.tsx",
+            "web/src/components/settings/ApprovalPolicyPicker.css",
+            "web/src/components/settings/ApprovalPolicyPicker.test.ts",
+            "web/src/i18n/messages.ts",
+            "web/src/i18n/i18n.test.ts",
+            "web/src/i18n/liveEvents.ts",
+            "web/src/i18n/liveEvents.test.ts"
+          ],
+          "verify_cmd": "npm --prefix web test -- src/i18n src/api src/components/settings/ApprovalPolicyPicker.test.ts src/styles/tokensContract.test.ts"
+        },
+        {
+          "id": "M4-T02",
+          "title": "Briefing counters, run-level deferral query and case export mapping",
+          "depends_on": [],
+          "allowed_paths": [
+            "src/vibebaton/report.py",
+            "src/vibebaton/case_export.py",
+            "src/vibebaton/web_server.py",
+            "tests/approval_policy_fixtures.py",
+            "tests/test_approval_policy_report.py",
+            "tests/test_briefing_api.py",
+            "tests/test_case_export.py"
+          ],
+          "verify_cmd": "python -m unittest tests.test_approval_policy_report tests.test_briefing_api tests.test_case_export"
+        },
+        {
+          "id": "M4-T03",
+          "title": "ProjectDefaults.tsx default approval policy section",
+          "depends_on": [
+            "M4-T01"
+          ],
+          "allowed_paths": [
+            "web/src/components/settings/ProjectDefaults.tsx",
+            "web/src/components/settings/projectCache.test.ts",
+            "web/src/components/guided/ProjectDefaultsModal.test.ts"
+          ],
+          "verify_cmd": "npm --prefix web test -- src/components/settings/projectCache.test.ts src/components/guided/ProjectDefaultsModal.test.ts src/styles/tokensContract.test.ts"
+        },
+        {
+          "id": "M4-T04",
+          "title": "GuidedLaunchBar.tsx approval summary, per-launch override and confirm dialog",
+          "depends_on": [
+            "M4-T01"
+          ],
+          "allowed_paths": [
+            "web/src/components/guided/GuidedLaunchBar.tsx",
+            "web/src/components/guided/GuidedLaunchBar.css",
+            "web/src/components/guided/GuidedLaunchBar.test.ts"
+          ],
+          "verify_cmd": "npm --prefix web test -- src/components/guided/GuidedLaunchBar.test.ts src/styles/tokensContract.test.ts"
+        },
+        {
+          "id": "M4-T05",
+          "title": "GuidedDecisionModal.tsx decision_kind awareness and same-kind auto-approve checkbox",
+          "depends_on": [
+            "M4-T01"
+          ],
+          "allowed_paths": [
+            "web/src/components/guided/GuidedDecisionModal.tsx",
+            "web/src/components/guided/GuidedDecisionModal.css",
+            "web/src/components/guided/GuidedDecisionModal.test.ts"
+          ],
+          "verify_cmd": "npm --prefix web test -- src/components/guided/GuidedDecisionModal.test.ts src/styles/tokensContract.test.ts"
+        },
+        {
+          "id": "M4-T06",
+          "title": "ContextDrawer.tsx run overview policy panel, in-flight switch and milestone-level decisions",
+          "depends_on": [
+            "M4-T01"
+          ],
+          "allowed_paths": [
+            "web/src/components/guided/ContextDrawer.tsx",
+            "web/src/components/guided/ContextDrawer.css",
+            "web/src/components/guided/ContextDrawer.test.ts"
+          ],
+          "verify_cmd": "npm --prefix web test -- src/components/guided/ContextDrawer.test.ts src/styles/tokensContract.test.ts"
+        },
+        {
+          "id": "M4-T07",
+          "title": "Workbench state wiring, briefing/sign-off projection, Unslop and responsive verification, LOG",
+          "depends_on": [
+            "M4-T02",
+            "M4-T03",
+            "M4-T04",
+            "M4-T05",
+            "M4-T06"
+          ],
+          "allowed_paths": [
+            "web/src/components/guided/GuidedWorkbench.tsx",
+            "web/src/components/guided/GuidedWorkbench.test.ts",
+            "web/src/components/guided/BriefingRunBlock.tsx",
+            "web/src/components/guided/GuidedSignOffPanel.tsx",
+            "web/src/components/guided/GuidedSignOffPanel.css",
+            "web/src/components/guided/GuidedSignOffPanel.test.ts",
+            "web/src/components/guided/OvernightBriefingDialog.tsx",
+            "web/src/components/guided/OvernightBriefingDialog.test.ts",
+            "web/src/components/guided/GuidedDecisionModal.tsx",
+            "web/src/components/guided/ContextDrawer.tsx",
+            "web/src/components/guided/GuidedLaunchBar.tsx",
+            "web/src/components/settings/ProjectDefaults.tsx",
+            "web/src/components/settings/ApprovalPolicyPicker.tsx",
+            "web/src/components/settings/ApprovalPolicyPicker.css",
+            "web/src/styles/tokensContract.test.ts",
+            "tests/browser/**",
+            "LOG.md",
+            "LOG-INDEX.md",
+            "README.md",
+            "AGENTS.md"
+          ],
+          "verify_cmd": "npm --prefix web run typecheck"
+        }
+      ]
+    }
+  ]
+}

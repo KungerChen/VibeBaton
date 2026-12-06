@@ -48,6 +48,7 @@ EXPECTED_COUNT_KEYS = frozenset(
         "gate_passed",
         "gate_failed",
         "decisions_resolved",
+        "plan_lint_warnings",
         "other",
     }
 )
@@ -425,6 +426,7 @@ class TestDeriveBriefing(unittest.TestCase):
                 "gate_passed": 3,
                 "gate_failed": 10,
                 "decisions_resolved": 6,
+                "plan_lint_warnings": 0,
                 "other": 12,
             },
         )

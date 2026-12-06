@@ -21,7 +21,7 @@ from itertools import count
 from pathlib import Path
 from typing import Any, Iterator, TypedDict
 
-from . import cli_runner, pricing
+from . import cli_runner, evidence, plan_lint, pricing
 from .allocation import compute_step_up_target, parse_model_spec, resolve_task_allocation
 from .approval_policy import ApprovalPolicy, derive_preset, normalize_gates, resolve_launch_policy
 from .cli_runner import CLIResult, invoke_provider
@@ -1509,6 +1509,37 @@ class OrchestrationEngine:
                          f"{task_count} tasks (suggested 1 milestone, at most {_SMALL_PROJECT_MAX_TASKS} tasks)."),
             )
 
+    def _lint_registered_plan(self, run_id: str, plan: PlanDAG) -> None:
+        """Record advisory diagnostics when the registered plan hash changes."""
+        try:
+            run = self.store.get_run(run_id)
+            snapshot = run_snapshot_path(run_directory(self.repo_path, run_id), run["rfc_snapshot_path"])
+            rfc_text = None
+            if snapshot is not None and snapshot.is_file():
+                with snapshot.open("rb") as handle:
+                    data = handle.read(evidence.ARTIFACT_MAX_BYTES + 1)
+                if len(data) <= evidence.ARTIFACT_MAX_BYTES:
+                    rfc_text = data.decode("utf-8")
+            events = self.store.get_events(run_id, limit=-1)
+            flow = next(
+                (json.loads(event["payload_json"]).get("flow")
+                 for event in reversed(events) if event["kind"] == "plan_flow_selected"),
+                None,
+            )
+            report = plan_lint.lint_plan(
+                plan, rfc_text=rfc_text, repo_path=self.repo_path,
+                confirmed_bindings=evidence._confirmed_bindings(events), lean=flow == "lean",
+            )
+            previous_hash = next(
+                (json.loads(event["payload_json"]).get("plan_sha256")
+                 for event in reversed(events) if event["kind"] == "plan_lint_reported"),
+                None,
+            )
+            if previous_hash != report["plan_sha256"]:
+                self.store.log_event(run_id, "plan_lint_reported", actor="engine", payload=report)
+        except Exception as exc:
+            self.store.log_event(run_id, "plan_lint_failed", actor="engine", message=str(exc)[:500])
+
     async def _ensure_plan(
         self,
         run_id: str,
@@ -1523,6 +1554,7 @@ class OrchestrationEngine:
             plan = PlanDAG.from_dict(raw)
             if not self.store.get_milestones(run_id):
                 self.store.register_plan(run_id, plan)
+            self._lint_registered_plan(run_id, plan)
             return plan
 
         self.store.update_run_status(run_id, RunStatus.PLANNING)
@@ -1545,6 +1577,7 @@ class OrchestrationEngine:
                 self.store.update_run_status(run_id, status, plan_path=str(plan_out))
                 self.store.register_plan(run_id, plan)
                 self.store.log_event(run_id, "plan_generated", message=f"Plan saved to {plan_out}")
+                self._lint_registered_plan(run_id, plan)
                 return plan
         prompt = (
             "Convert the following Master RFC into a strict executable PlanDAG JSON.\n"
@@ -1583,6 +1616,7 @@ class OrchestrationEngine:
                     self.store.update_run_status(run_id, status, plan_path=str(plan_out))
                     self.store.register_plan(run_id, plan)
                     self.store.log_event(run_id, "plan_generated", actor=actor, message=f"Plan saved to {plan_out}")
+                    self._lint_registered_plan(run_id, plan)
                     return plan
                 except SchemaValidationError as exc:
                     last_err = str(exc)
