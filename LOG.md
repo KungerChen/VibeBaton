@@ -2733,3 +2733,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **目的**：用户确认删除未入库的 `docs/budget_lineup_plan.md`。它是「预算档位驱动推荐阵容」的开工单，对应功能已随 `feat/budget-lineup-and-studio-fixes` 合入 `main`。
 - **说明**：现行 RFC 的约束里仍把它和 `HANDOFF_PHASE2.md` 列为受保护本地路径。两个文件都已由用户确认删除，这条约束现在只剩 `.baton/baton.toml` 和 `.baton/guided/` 有实际意义。在跑的运行用的是发车时的 RFC 快照，所以 RFC 原文不改，下一期立项时再更新受保护路径清单。
 - **验证**：文件已不存在；它从未入库，git 中无变化。
+
+<a id="20261206-002200-assistant-design-feasibility-revision"></a>
+### [20261206-002200-assistant-design-feasibility-revision] 助手预研方案书按可行性评审修订
+
+- **目的**：用户要求分析 [docs/DESIGN_STUDIO_ASSISTANT.md](docs/DESIGN_STUDIO_ASSISTANT.md) 的可行性，并把评审意见落进方案书。结论是总体可行、无技术硬阻塞，但原稿有四处设计缺口。
+- **改动**：只改这一份预研稿（未入库），不动 `.baton/00_RFC.md` 和业务代码。新增 4.1.1 通道能力差；CLI 通道改为只读模板加预取模式、不做工具循环；API 通道加工具调用能力探测与数据外发告知；A 级动作改为白名单，B 级撤销加哈希校验，D 级写明切换工作区是服务器全局动作；新增提示词注入防护三条约束；期次 I 拆成 I-a / I-b / I-c；待核实清单从 5 项增到 8 项。第 2 节已拍板的十项决策未改。
+- **原因**：订阅 CLI 是无状态单次调用，接不了自定义工具，原稿把工具循环画成在线层的统一能力，立项后会返工；五个 CLI 施工模板全带写权限参数，助手不能复用；原期次 I 含六大块，比已交付的任何一期都大；传输层改为新增 `assistant_transport.py` 而不扩展 `http_provider.py`，是为了不动引擎的调用路径。
+- **验证**：方案书第 3 节的代码事实已对照当前工作树核实（`http_provider.py` 单轮非流式、`SUPPORTED_KEYS` 五个键、`brainstorm.py` 的 `_invoke` 绕过并发槽、`overlay.ts` 单浮层互斥、`_switch_workspace` 不检查活跃运行、`baton.example.toml` 的 CLI 模板参数）。**未核实**：活跃运行期间切换工作区的后果、主工作树有未提交改动时的发车与合并行为、各端点的流式工具调用兼容性，三项均已写入方案书第 8 节第 6–8 条。
+- **提交**：与本条记录同一提交，方案书随之入库。

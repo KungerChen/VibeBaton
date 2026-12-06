@@ -179,3 +179,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261205-223000-da3430-smart-guard-and-handoff-removal | 2026-12-05 | 运行 da3430 审批策略中途切到 smart_guard（策略版本 2），删除 HANDOFF_PHASE2.md | [LOG.md:2716](LOG.md#20261205-223000-da3430-smart-guard-and-handoff-removal) | 与本条记录同一提交
 20261205-224500-report-to-docs-and-dev-force-push | 2026-12-05 | PMP 研究报告入库为 docs/REPORT_PMP_ORCHESTRATION.md，RFC 来源改回链接；推旧标签后强推 origin/dev 对齐到 863823d | [LOG.md:2724](LOG.md#20261205-224500-report-to-docs-and-dev-force-push) | 与本条记录同一提交
 20261205-230000-budget-lineup-plan-removal | 2026-12-05 | 删除已落地的预算阵容开工单 docs/budget_lineup_plan.md | [LOG.md:2731](LOG.md#20261205-230000-budget-lineup-plan-removal) | 与本条记录同一提交
+20261206-002200-assistant-design-feasibility-revision | 2026-12-06 | 助手预研方案书按可行性评审修订：补通道能力差、CLI 预取模式、动作白名单与注入防护，期次 I 拆三期 | [LOG.md:2737](LOG.md#20261206-002200-assistant-design-feasibility-revision) | 与本条记录同一提交
