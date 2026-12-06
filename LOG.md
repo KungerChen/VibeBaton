@@ -3180,3 +3180,11 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **文件**：本地 `.baton/baton.toml`（受保护路径，用户本轮授权）：`claude_sub`、`agy_sub`、`gemini_sub` 从 2400、`dsh_opencode` 从 1200 改为 3600，`codex_sub` 原本就是 3600。`stall_timeout_sec`（无输出判卡死）未动，`dsh_opencode` 仍为 240。`[daemon] default_hard_timeout_sec = 1800` 只给未写硬超时的提供方兜底，五个 CLI 都显式写了，未改。本地配置不提交。
 - **生效**：引擎在派发下一个任务前热加载配置，不用重启；当时正在跑的 M1-T3 第 5 次尝试仍按旧值。
 - **验证**：用执行器快照的 `load_config` 解析，五个 CLI 的 `hard_timeout_sec` 都是 3600，门禁超时 3600。是否被运行实际采用，要等下一个任务派发后看 `role_completed` 时长，未验证。
+
+<a id="20261206-114500-cli-stall-timeout-900"></a>
+### [20261206-114500-cli-stall-timeout-900] 全部 CLI 卡死判定统一为 900 秒
+
+- **目的**：用户要求所有 CLI 的 `stall_timeout_sec`（多久没有输出就判为卡死）都改为 900 秒。
+- **文件**：本地 `.baton/baton.toml`（受保护路径，用户本轮授权）：只有 `dsh_opencode` 从 240 改为 900，其余四个 CLI 原本就是 900。`[daemon] default_stall_timeout_sec = 300` 只给未写该项的提供方兜底，五个 CLI 都显式写了，未改。本地配置不提交。
+- **生效**：与上一条相同，派发下一个任务前热加载。
+- **验证**：用执行器快照的 `load_config` 解析，五个 CLI 都是卡死判定 900 秒、硬超时 3600 秒。运行是否实际采用未验证。
