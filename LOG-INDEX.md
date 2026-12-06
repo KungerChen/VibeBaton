@@ -180,3 +180,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261205-224500-report-to-docs-and-dev-force-push | 2026-12-05 | PMP 研究报告入库为 docs/REPORT_PMP_ORCHESTRATION.md，RFC 来源改回链接；推旧标签后强推 origin/dev 对齐到 863823d | [LOG.md:2724](LOG.md#20261205-224500-report-to-docs-and-dev-force-push) | 与本条记录同一提交
 20261205-230000-budget-lineup-plan-removal | 2026-12-05 | 删除已落地的预算阵容开工单 docs/budget_lineup_plan.md | [LOG.md:2731](LOG.md#20261205-230000-budget-lineup-plan-removal) | 与本条记录同一提交
 20261206-002200-assistant-design-feasibility-revision | 2026-12-06 | 助手预研方案书按可行性评审修订：补通道能力差、CLI 预取模式、动作白名单与注入防护，期次 I 拆三期 | [LOG.md:2737](LOG.md#20261206-002200-assistant-design-feasibility-revision) | 与本条记录同一提交
+20261206-002700-da3430-gate-timeout-raise | 2026-12-06 | da3430 的 M2-T06 门禁在 1800s 硬超时处被掐断；执行器快照门禁超时改为 3600s，强制结束守护进程后续跑（新 pid 56516） | [LOG.md:2746](LOG.md#20261206-002700-da3430-gate-timeout-raise) | 与本条记录同一提交

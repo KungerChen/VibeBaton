@@ -2742,3 +2742,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **原因**：订阅 CLI 是无状态单次调用，接不了自定义工具，原稿把工具循环画成在线层的统一能力，立项后会返工；五个 CLI 施工模板全带写权限参数，助手不能复用；原期次 I 含六大块，比已交付的任何一期都大；传输层改为新增 `assistant_transport.py` 而不扩展 `http_provider.py`，是为了不动引擎的调用路径。
 - **验证**：方案书第 3 节的代码事实已对照当前工作树核实（`http_provider.py` 单轮非流式、`SUPPORTED_KEYS` 五个键、`brainstorm.py` 的 `_invoke` 绕过并发槽、`overlay.ts` 单浮层互斥、`_switch_workspace` 不检查活跃运行、`baton.example.toml` 的 CLI 模板参数）。**未核实**：活跃运行期间切换工作区的后果、主工作树有未提交改动时的发车与合并行为、各端点的流式工具调用兼容性，三项均已写入方案书第 8 节第 6–8 条。
 - **提交**：与本条记录同一提交，方案书随之入库。
+
+<a id="20261206-002700-da3430-gate-timeout-raise"></a>
+### [20261206-002700-da3430-gate-timeout-raise] 自举运行 da3430 门禁超时调到 3600 秒并重启守护进程
+
+- **目的**：M2-T06 第 1 次尝试的验收命令在 1800 秒处超时（exit=124），测试在正常推进，并没有失败。门禁超时写死在 `gates.py` 的 `run_gate_command` / `run_gate_suite` 默认参数里（1800 秒），`baton.toml` 没有对应配置项。M1 门禁单跑全量 Python 测试已经用了 1787 秒；T06 的验收命令先跑前端测试、类型检查和构建，再跑全量测试，必然超时。M2 里程碑门禁的全量测试也很可能超时。用户选择调高超时并重启。
+- **改动**：只改冻结的执行器快照 `.bootstrap-runner/src/vibebaton/gates.py`（不入库），两个默认值从 1800 改成 3600；仓库代码不动。原文件备份在会话临时目录。
+- **重启**：强制结束旧守护进程（pid 74136）及其 codex 子进程树，丢掉了正在跑的 T06 第 2 次尝试。之后执行 `store.resume_run`：先清掉死掉的执行锁，把忙碌中的任务改回 PENDING、运行改为 PAUSED，再恢复为 RUNNING。然后用快照 `PYTHONPATH` 拉起新守护进程（pid 56516）。
+- **验证**：事件依次记录了 `executor_recovered`、`run_resumed`、`daemon_spawned`；M2-T06 已重新分配给 critical_executor（第 3 次尝试），codex 进程在跑。新超时下门禁能否跑完，要等 T06 的验收结果才知道。
+- **遗留**：全量测试已接近 30 分钟，应另立任务提速，或让门禁超时可配置；下次 `promote-seed` 会覆盖本次快照改动。
