@@ -3146,3 +3146,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **目的**：用户确认 Phase 12 与测试提速两轮有效，按约定更新 README。
 - **改动**：`README.md`、`README.zh-CN.md` 同步改两处。失败诊断一节补一句：运行的审批策略要求人工批准任务范围修订时（`task_scope_amendment`），扩大 `allowed_paths` 一律不自动执行，带诊断信息的重试记下当时的策略版本。参与贡献一节的测试命令改为 `python scripts/run_tests_parallel.py`，并说明并行方式、约 4 分钟与串行约 28 分钟的对比、失败模块单独重跑记 FLAKY、结尾沿用 unittest 格式，串行命令保留为备选。
 - **验证**：会读取 README 的 23 个测试模块用并行脚本跑过，498 条通过（跳过 2 条）。
+
+<a id="20261206-080000-cleanup-merged-worktrees"></a>
+### [20261206-080000-cleanup-merged-worktrees] 清理已合入的两个工作树与分支、旧快照备份，dev 快进
+
+- **目的**：用户要求清理 Phase 12 收尾后的第一类遗留。
+- **工作树与分支**：`VibeBaton-p11`（`feat/p11-failure-diagnosis`，`c98f811`）和 `VibeBaton-unslop`（`unslop`，`5e2f7db`，12-02 已合入 main）都已在 main 里，且无未提交改动。两个工作树的 `web/node_modules` 是指向主工作树的目录联接，先用 `rmdir` 拆掉联接，确认主工作树依赖目录完好后再 `git worktree remove`，删除两个本地分支，并删除远端分支 `feat/p11-failure-diagnosis`。
+- **快照备份**：删除 `.bootstrap-runner.previous-yosjl86g`，当前快照为 `f804e98`。
+- **dev**：从 `a7a39b9` 快进到 `914426a` 并推送，与 main 一致。
+- **验证**：`git worktree list` 只剩主工作树；本地与远端 dev 都是 `914426a`；远端只剩 `main`、`dev`。
