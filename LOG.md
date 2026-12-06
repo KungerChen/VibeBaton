@@ -2719,3 +2719,10 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **切档**：调用 Studio（7860）的 `POST /api/runs/<id>/approval-policy`，`gates = ["milestone_amendment", "final_merge"]`、`expected_policy_version = 1`，带幂等键。返回 `version 2`、`preset smart_guard`、没有待决卡点，也就没有因新策略被豁免的卡点。事件流新增 `approval_policy_updated`（`actor = human`、`source = explicit`、`scope = run_baseline`），运行保持 `RUNNING`。此后符合条件的任务范围缺口按 Phase 10 的受控挂账流程处理；里程碑修订与最终合并仍需人工。
 - **删除**：删除未入库的 `HANDOFF_PHASE2.md`（Phase 2 交接文件，文件自述「Phase 2 完成后可以删」），用户确认。
 - **验证**：已验证接口返回与事件落库。新策略在后续卡点上的实际效果未验证。
+
+<a id="20261205-224500-report-to-docs-and-dev-force-push"></a>
+### [20261205-224500-report-to-docs-and-dev-force-push] 研究报告入库到 docs，远端 dev 强推对齐
+
+- **报告入库**（用户同意）：把未入库的 `reports/PMP 思想优化多智能体编排.md` 移到 [docs/REPORT_PMP_ORCHESTRATION.md](docs/REPORT_PMP_ORCHESTRATION.md)，正文不改，只在标题下加一行说明：它是 Phase 11 的来源；文中提到的四份研究笔记是本地文件、没有入库；现状描述以 `656f751` 为准。入库前查过，没有邮箱、密钥或本机用户路径，也没有相对链接。`research_notes/` 按建议留在本地。`.baton/00_RFC.md` 的来源行改回指向该文件的链接（立项时因报告未入库改成了纯文字）。
+- **远端 dev 强推**（用户同意）：`origin/dev` 停在 Phase 9 时期的 `f8e5e39`，内容早已压成一个提交进了 `main`，和 `main` 分叉。先把指向它的本地标签 `pre-rfc-p10-dev-20261204` 推到远端留底，再用 `--force-with-lease=dev:f8e5e39` 把 `dev` 推成本地 `dev`（`863823d`，自举运行 da3430 的基线，是 `main` 的祖先）。推送前核对过：默认分支是 `main`，`dev` 没有分支保护，也没有指向 `dev` 的开放 PR。
+- **验证**：`origin/dev` 与本地 `dev` 都是 `863823d`，且是 `main` 的祖先；远端标签 `pre-rfc-p10-dev-20261204`、`pre-rfc-p11-dev-20261205` 都在。
