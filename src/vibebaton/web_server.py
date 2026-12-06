@@ -36,7 +36,9 @@ from . import (
     __version__, brainstorm, case_export, cli_registry, credentials, evidence, guided_session, model_catalog,
     panel_ranking, presets, pricing, rfc_format, translation, web_diagnosis,
 )
-from .approval_policy import ApprovalPolicy, normalize_gates, resolve_launch_policy, resolve_preset_name
+from .approval_policy import (
+    ApprovalPolicy, normalize_gates, resolve_launch_policy, resolve_preset_name, validate_idempotency_key,
+)
 from .brainstorm import RFC_RELATIVE_PATH, auto_select_l0_model, brainstorm_turn, confirm_blueprint
 from .config import (
     ALLOWED_BUDGET_PROFILES,
@@ -1576,8 +1578,11 @@ def _approval_request_guards(payload: dict[str, Any], *, required: bool = False)
     version, key = payload.get("expected_policy_version"), payload.get("idempotency_key")
     if (required or version is not None) and (type(version) is not int or version < 0):
         raise _BadRequest("expected_policy_version must be a non-negative integer")
-    if (required or key is not None) and (not isinstance(key, str) or not key.strip()):
-        raise _BadRequest("idempotency_key must be a non-empty string")
+    if required or key is not None:
+        try:
+            validate_idempotency_key(key)
+        except ValueError as exc:
+            raise _BadRequest(str(exc)) from exc
     return version, key
 
 

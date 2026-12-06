@@ -16,7 +16,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, NamedTuple, TypedDict, cast, get_args
 
-from .approval_policy import ALLOWED_APPROVAL_GATES, ApprovalPolicy, derive_preset, normalize_gates
+from .approval_policy import (
+    ALLOWED_APPROVAL_GATES, ApprovalPolicy, derive_preset, normalize_gates, validate_idempotency_key,
+)
 from .schemas import PlanDAG, RunStatus, TaskStatus, is_worktree_id
 
 
@@ -1134,8 +1136,11 @@ class StateStore:
             payload: dict[str, Any] = {"task_ids": task_ids}
             applied = None
             if plan is not None:
+                # The approval policy in force, so a briefing can set the action beside it.
+                policy_snapshot = self._latest_approval_policy_in_conn(conn, run_id)
                 signature = {"diagnosis_id": plan["diagnosis_id"], "actor": actor, "source": source,
-                             **({"setting": setting} if setting else {})}
+                             **({"setting": setting} if setting else {}),
+                             **({"policy_version": policy_snapshot.policy.version} if policy_snapshot else {})}
                 scope_id = gate_id = None
                 if plan["scope"] is not None:
                     scope = plan["scope"]
@@ -1154,6 +1159,7 @@ class StateStore:
                     note=plan["note"], note_source=plan["note_source"], diagnosis_id=plan["diagnosis_id"],
                     idempotency_key=plan["idempotency_key"], source=source, applied=applied,
                     **({"setting": setting} if setting else {}),
+                    **({"policy_version": signature["policy_version"]} if "policy_version" in signature else {}),
                 )
             insert("failure_retried", f"Retrying failed run ({', '.join(task_ids) or 'no failed tasks'})", payload)
         return RetriedTasks(task_ids, applied=applied)
@@ -1291,8 +1297,7 @@ class StateStore:
     ) -> dict[str, Any] | None:
         if key is None:
             return None
-        if not isinstance(key, str) or not key.strip():
-            raise ValueError("idempotency_key must be a non-empty string")
+        validate_idempotency_key(key)
         row = conn.execute(
             "SELECT response_json FROM run_resolve_idempotency WHERE run_id = ? AND idempotency_key = ?",
             (run_id, key),
@@ -1320,6 +1325,8 @@ class StateStore:
         auto_approve_same_kind: bool = False, source: DecisionSource = "human", task_id: str | None = None,
     ) -> ResolveDecisionResult:
         """Settle a decision against the current policy and cache the transaction's response."""
+        if idempotency_key is not None:
+            validate_idempotency_key(idempotency_key)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             self._require_decision_run(conn, run_id)

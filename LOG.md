@@ -3102,3 +3102,15 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   - `BriefingRunBlock.test.ts` 两边各自新建：main 的保留原名，本分支的改名为 `BriefingRunBlock.failureCounts.test.ts`。晨报计数采用 main 的列表写法，失败诊断三项计数大于 0 时追加显示。
 - **合并后才暴露的问题**：`GuidedWorkbench.tsx` 中 `refreshShownRun` 在 P10 改为带运行 ID 的签名，诊断绑定的回调改为传入当前运行；`projectCache.test.ts` 新增的审批策略用例桩掉了全局 fetch，项目页会读取诊断设置，补了 `getDiagnosisConfig` 的替身；`test_failure_actions` 的假门禁补 `on_command_start` 参数；`test_failure_diagnosis_web` 的角色配置键集合补上 P10 新增的 `policies`；失败计数测试允许中性计数显示为纯数字（main 的计数列表不再给中性计数加徽标）。
 - **验证**：前端 1805 条通过、类型检查通过、构建通过；Python 用并行脚本全量 1819 条通过（跳过 10 条），274 秒，无重跑。
+
+<a id="20261206-064500-p12-p10-handoff"></a>
+### [20261206-064500-p12-p10-handoff] Phase 12 拍板 9 项全部按默认，补齐与 Phase 10 的三处衔接，期号改为 12
+
+- **目的**：用户确认草稿「仍待用户拍板」的 9 项全部按默认做法（实现时已按默认编写，本条不改行为）。Phase 10 先合入，草稿「与 Phase 10 的依赖」第 2、3 条要求后合入的一方补三处衔接，本分支写于 P10 之前，尚未做。
+- **改动**：
+  - **自动扩大白名单服从审批策略**：`diagnosis.auto_apply_plan` 新增 `policy` 参数，引擎传入运行的生效审批策略；门禁集含 `task_scope_amendment`（如 `step_by_step`）时，`retry_with_scope` 不自动执行，记 `failure_auto_apply_skipped`（`reason = "approval_policy_requires_confirmation"`）。普通重试和延长超时不受影响，与草稿一致。
+  - **策略版本**：`retry_failed_run` 在带诊断信息的重试里，给 `task_scope_extended`、`gate_timeout_extended`、`failure_retried` 附上运行当时的 `policy_version`。运行没有策略快照时不写；无参数的普通重试载荷保持 `{"task_ids": [...]}` 不变，既有用例要求它与旧版逐字一致。
+  - **幂等键同一规则**：新增 `approval_policy.validate_idempotency_key`（1 到 128 个字母、数字或 `._:-`，即本分支原有的重试规则），`/resolve` 与策略更新的请求校验、`db` 的幂等读取、`resolve_decision` 入口和诊断重试都改用它。P10 原规则只要求非空字符串，收紧前核对过前端生成的键（`前缀-UUID`）和全部测试用例里的键都符合新规则。
+  - **期号**：`docs/RFC_STUDIO_WORKBENCH_P11_DRAFT.md` 改名为 `docs/RFC_STUDIO_WORKBENCH_P12.md`，正文期号统一为 12，写明分支名与 `p11-` 日志 ID 不改、本期未经自举所以不写入 `.baton/00_RFC.md`，「仍待用户拍板」改为「已拍板决策（2026-12-06）」并记下三处衔接与门禁时限合并的结果；`AGENTS.md` 链接该文档；两个测试注释里的旧文档路径同步更新。
+- **验证**：新增 `tests/test_p12_policy_handoff.py`（7 条：策略含/不含范围审批、超时动作不受影响、策略版本写入与不写入、幂等键规则及两条路径都执行它），先因缺少实现失败后通过；`test_failure_actions` 新增引擎级用例，确认去掉引擎传入的策略时该用例失败。前端 1805 条、类型检查、构建通过；Python 并行全量 1827 条通过（跳过 10 条），261 秒，无重跑。
+- **未做**：README 未加「审批策略要求时不自动扩大白名单」的说明，等你确认本轮后再改。分支未推送，未合入 main。

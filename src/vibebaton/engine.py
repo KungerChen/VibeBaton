@@ -1211,7 +1211,10 @@ class OrchestrationEngine:
             return RunStatus(run["status"]) if run and run["status"] != RunStatus.FAILED.value else None
 
     async def _auto_apply(self, run_id: str, result: dict[str, Any] | None) -> RunStatus | None:
-        plan, reason = diagnosis.auto_apply_plan(self.store, run_id, result, chained=run_id in self._auto_applying)
+        plan, reason = diagnosis.auto_apply_plan(
+            self.store, run_id, result, chained=run_id in self._auto_applying,
+            policy=self.effective_approval_policy(run_id),
+        )
         detail = ""
         if plan is not None:
             try:

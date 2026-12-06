@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
@@ -18,6 +19,14 @@ APPROVAL_PRESETS = {
     "final_gate_only": ("final_merge",),
 }
 KNOWN_DISABLED_PRESETS = ("full_auto",)
+_IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+
+
+def validate_idempotency_key(key: object) -> str:
+    """The one rule for request idempotency keys, shared by /resolve, policy updates and failure retries."""
+    if not isinstance(key, str) or not _IDEMPOTENCY_KEY.fullmatch(key):
+        raise ValueError("idempotency_key must be 1 to 128 letters, digits or ._:-.")
+    return key
 
 _LOGGER = logging.getLogger(__name__)
 _FINAL_MERGE_REQUIRED = "final_merge is mandatory this phase."

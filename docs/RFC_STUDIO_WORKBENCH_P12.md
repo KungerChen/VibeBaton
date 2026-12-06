@@ -1,6 +1,7 @@
-# VibeBaton Studio Workbench, Phase 11（草稿）: 运行失败后的模型诊断与受控处置
+# VibeBaton Studio Workbench, Phase 12: 运行失败后的模型诊断与受控处置
 
-- **状态**：**已按本稿实现，用户于 2026-12-05 验收**（分支 `feat/p11-failure-diagnosis`）。实现与本稿的偏离见 `LOG.md` 中 ID 含 `p11-` 的各条。以下为起草时的状态说明：草稿，未立项，未开工。尚未写入 `.baton/00_RFC.md`，现行 RFC 仍是 Phase 10。用户已决定不等 Phase 10 合入：本草稿定稿后，Phase 11 在独立分支上与 Phase 10 并行施工（衔接方式见「与 Phase 10 的依赖」）。
+- **期号**：起草时编为 Phase 11；2026-12-05 用户把计划体检定为 Phase 11，本期顺延为 **Phase 12**。分支名 `feat/p11-failure-diagnosis` 与 LOG 中含 `p11-` 的条目 ID 保持原样，正文的期号已统一改为 12。
+- **状态**：**已按本稿实现，用户于 2026-12-05 验收**（分支 `feat/p11-failure-diagnosis`），没有经过自举运行，所以不写入 `.baton/00_RFC.md`。实现与本稿的偏离见 `LOG.md` 中 ID 含 `p11-` 的各条。2026-12-06 把最新 `main`（Phase 10、Phase 11、门禁超时与可见性、测试提速之后）合入本分支，补齐「与 Phase 10 的依赖」第 2、3 条的衔接，待拍板的 9 项由用户全部按默认做法确认。以下为起草时的状态说明：草稿，未立项，未开工；用户已决定不等 Phase 10 合入，本期在独立分支上与 Phase 10 并行施工。
 - **日期**：2026-12-04
 - **来源**：用户在失败决策面板上提出的需求（增加「让模型评估失败」、可追问的对话、授权后由模型处理、设置开关），经讨论修改为下文方案，两处分歧已于 2026-12-04 由用户拍板（见「已拍板决策」）。动机与验收夹具取自自举运行 `run-20261204-181955-26e68a` 的真实失败。下文代码事实均按 2026-12-04 的 `main`（`73dfaab`）核对，行号可能随后续提交漂移。
 
@@ -167,11 +168,11 @@
 
 ## 与 Phase 10 的依赖
 
-Phase 11 不依赖 Phase 10 的任何交付物：失败运行处于终态，不是 `WAITING_HUMAN` 卡点，所以不需要 `decision_id` 或 `decision_kind`。两期在同一批文件上并行，衔接规则如下。
+Phase 12 不依赖 Phase 10 的任何交付物：失败运行处于终态，不是 `WAITING_HUMAN` 卡点，所以不需要 `decision_id` 或 `decision_kind`。两期在同一批文件上并行，衔接规则如下。
 
-1. **两期都会改的文件，以及 Phase 11 的触碰范围**：
+1. **两期都会改的文件，以及 Phase 12 的触碰范围**：
 
-   | 文件 | Phase 10 改动 | Phase 11 只改这些位置 |
+   | 文件 | Phase 10 改动 | Phase 12 只改这些位置 |
    | --- | --- | --- |
    | `src/vibebaton/engine.py` | `_execute_task` 的 `PLAN_AMENDMENT` 分支、里程碑循环、策略快照读取 | `execute_run` 末尾的钩子（一处调用 `diagnosis.py`）；`_execute_task` 开头计算生效白名单与重试说明（一处）；`_build_task_prompt` 增加一个可选参数；`_run_gates` 的超时参数 |
    | `src/vibebaton/db.py` | `/resolve` 事务、`decision_id` 持久化 | 只改 `retry_failed_run` 的签名和函数体 |
@@ -180,30 +181,36 @@ Phase 11 不依赖 Phase 10 的任何交付物：失败运行处于终态，不�
    | `src/vibebaton/report.py`、`case_export.py`、`web/src/i18n/liveEvents.ts` | 新增四类策略事件 | 各自新增独立分支或映射项，不改既有分支 |
    | `web/src/components/guided/ContextDrawer.tsx`、`GuidedWorkbench.tsx` | 决策面识别 `decision_kind`、「按新策略放行」主按钮、运行总览切档 | 只改 `FailedRunDecisionPanel`（`:491-531`）的属性与按钮区；`GuidedWorkbench` 只在 `:1623-1635` 传入诊断数据；`primaryTarget` 仲裁（`:1153-1167`）**不新增目标**，沿用 `failed_decision` |
    | `web/src/i18n/messages.ts`、`web/src/api/client.ts` | 新增策略文案与接口 | 新增独立的 `guided.m3.diagnosis` 段和独立方法；`retryRun` 只增加可选参数 |
-   | `tests/test_web_server.py` | `:645` 的键集合要加入 `policies` | **不改**；Phase 11 的测试放进新文件 `tests/test_failure_diagnosis.py`、`tests/test_failure_actions.py`、`tests/test_failure_diagnosis_web.py` |
+   | `tests/test_web_server.py` | `:645` 的键集合要加入 `policies` | **不改**；Phase 12 的测试放进新文件 `tests/test_failure_diagnosis.py`、`tests/test_failure_actions.py`、`tests/test_failure_diagnosis_web.py` |
 
-   Phase 10 独有、Phase 11 不碰的文件：`schemas.py`、`git_ops.py`、`GuidedDecisionModal.tsx`、`GuidedLaunchBar.tsx`、`ProjectDefaults.tsx`。Phase 11 独有的新文件：`diagnosis.py`、`web_diagnosis.py`、`failureDiagnosis.ts`、`FailureDiagnosisSummary.tsx`、`FailureDiagnosisDialog.tsx`、`DiagnosisDefaults.tsx`，以及上述三个测试文件。
+   Phase 10 独有、Phase 12 不碰的文件：`schemas.py`、`git_ops.py`、`GuidedDecisionModal.tsx`、`GuidedLaunchBar.tsx`、`ProjectDefaults.tsx`。Phase 12 独有的新文件：`diagnosis.py`、`web_diagnosis.py`、`failureDiagnosis.ts`、`FailureDiagnosisSummary.tsx`、`FailureDiagnosisDialog.tsx`、`DiagnosisDefaults.tsx`，以及上述三个测试文件。
 2. **后合入一方的衔接点**：
-   - 若 Phase 10 先合入，Phase 11 变基时：
+   - 若 Phase 10 先合入，Phase 12 变基时：
      - `retry_failed_run` 的幂等键格式与 Phase 10 `/resolve` 的 `idempotency_key` 取同一校验函数（长度与字符集）；
      - `failure_retried` 和自动处置事件补上 Phase 10 的策略版本字段（`policy_version`，取 `effective_approval_policy(run_id)` 的版本），便于晨报对照；
      - `report.derive_briefing` 的计数表合并两期新增键，并保证 `other == 0` 的断言同时覆盖两期事件；
      - `liveEvents.ts` 的标签表合并。
-   - 若 Phase 11 先合入，Phase 10 合入时需在 `_execute_task` 的 `PLAN_AMENDMENT` 改动中保留生效白名单的计算（不要改回 `spec.allowed_paths`），并在 Phase 10 的叶子任务判定里同样使用生效白名单。
+   - 若 Phase 12 先合入，Phase 10 合入时需在 `_execute_task` 的 `PLAN_AMENDMENT` 改动中保留生效白名单的计算（不要改回 `spec.allowed_paths`），并在 Phase 10 的叶子任务判定里同样使用生效白名单。
 3. **自动处置与审批策略的关系**：
    - Phase 10 已合入时，`retry_with_scope` 的自动执行还要求运行的生效门禁集**不含** `task_scope_amendment`；在 `step_by_step` 档位，扩大白名单始终需要人工确认。另外两种自动动作不受审批档位限制，但写事件时附带当时的策略版本。
    - Phase 10 未合入时，只看 `[diagnosis].auto_apply` 一项。
-4. **语义交接**：Phase 10 M2 让里程碑级收敛耗尽后退回 `WAITING_HUMAN` 而不是 `FAILED`。合入后，这类情况不再触发 Phase 11 的诊断，属于预期行为。Phase 11 的验收夹具只使用任务级机械门禁失败，两期合入顺序如何都不影响夹具结论。
-5. **并行与串行**：Phase 11 内部，M1 先行；M2（`db.py`、`engine.py`、`web_server.py` 的重试部分）与 M3（只改 `web/`）的文件集合不相交，可以并行；M4 必须在 M2、M3 都完成后串行进行。与 Phase 10 之间，M1 与 M3 基本只新增文件，可随时施工；M2 会改 `engine.py` 的 `_execute_task`，应在 Phase 10 M2 合入后再做最终变基并全量回归。
+4. **语义交接**：Phase 10 M2 让里程碑级收敛耗尽后退回 `WAITING_HUMAN` 而不是 `FAILED`。合入后，这类情况不再触发 Phase 12 的诊断，属于预期行为。Phase 12 的验收夹具只使用任务级机械门禁失败，两期合入顺序如何都不影响夹具结论。
+5. **并行与串行**：Phase 12 内部，M1 先行；M2（`db.py`、`engine.py`、`web_server.py` 的重试部分）与 M3（只改 `web/`）的文件集合不相交，可以并行；M4 必须在 M2、M3 都完成后串行进行。与 Phase 10 之间，M1 与 M3 基本只新增文件，可随时施工；M2 会改 `engine.py` 的 `_execute_task`，应在 Phase 10 M2 合入后再做最终变基并全量回归。
 
 ## 已拍板决策（2026-12-04）
 
 1. **权限模型：两段式**。诊断与聊天只读；用户授权后，模型只提出有类型的处置动作，由引擎或服务端执行并记事件。不存在「最高权限」。用户原提议「授权后模型可处理问题，给予最高权限」不采用。
 2. **默认授权**：「失败后自动诊断（只读）」开关默认开；处置动作默认需要用户逐次点击确认；另设项目级选项「诊断后直接执行建议的处置」，默认关，打开时必须弹出警告并二次确认，警告写明后果（隔夜无人值守时模型的建议可被自动执行：扩大白名单、重试并产生花费）。
 
-## 仍待用户拍板
+## 已拍板决策（2026-12-06，下列 9 项全部按默认做法）
 
-正文已按下列各条的默认做法编写，用户可以逐条否决。
+正文已按下列各条的默认做法编写并实现，用户于 2026-12-06 确认全部采用，未作改动。
+
+**与 Phase 10 的衔接（2026-12-06 已实现）**：Phase 10 先合入，按「与 Phase 10 的依赖」第 2、3 条补齐三处：
+- 自动执行 `retry_with_scope` 前读取运行的生效审批策略，门禁集含 `task_scope_amendment` 时跳过并记 `failure_auto_apply_skipped`（`reason = "approval_policy_requires_confirmation"`），延长超时与普通重试不受影响；
+- 带诊断信息的重试写 `task_scope_extended`、`gate_timeout_extended`、`failure_retried` 时附上当时的 `policy_version`（运行没有策略快照时不写；无参数的普通重试保持原有载荷）；
+- 重试、`/resolve` 与策略更新的 `idempotency_key` 统一由 `approval_policy.validate_idempotency_key` 校验（1 到 128 个字母、数字或 `._:-`）。
+- 另外，门禁时限与 2026-12-06 合入的项目配置 `policies.gate_timeout_sec` 合并：平时取项目配置，失败重试延长过则取二者较大值；诊断事实包里的当前时限取自最近的 `gate_started` 或延长事件。
 
 1. **「直接执行」的护栏细节**（已写入 Constraints 和验收第 11–12 条）：
    - (a) 每次失败至多自动执行一个动作，同一任务在自动动作之后再次失败就停下；
@@ -252,7 +259,7 @@ Phase 11 不依赖 Phase 10 的任何交付物：失败运行处于终态，不�
 16. **单主按钮与双语**：Vitest 覆盖 `primaryFailureAction` 的全部分支，以及抽屉、宽弹窗、危险确认框在各状态下 `data-primary="true"` 至多 1 个；`messages.ts` 新增键中英对称，英文纯 ASCII、句首大写；类别标签与自动处置标记不使用 `--status-passed`；`tokensContract.test.ts` 通过。
 17. **晨报、事件与导出**：包含全部新事件的运行在 `derive_briefing` 中 `other == 0`，人工与自动处置分开计数；`liveEvents.ts` 对新事件和 `failure_retried` 都有中英文标签；脱敏导出包含诊断报告与对话，且经过 `sanitize_text`（构造的密钥字符串被替换）。
 18. **键盘与窄屏**：在 `1280×860` 桌面纯键盘与 `375×812` 触屏宽度下，覆盖中英文与深浅主题，走通「失败 → 自动诊断摘要 → 打开宽弹窗追问 2 轮 → 换模型重诊 → 确认扩大白名单重试」。焦点环清晰可见，`Esc` 能关闭弹窗并把焦点还给触发按钮，全程没有横向溢出。
-19. **并行施工不破坏既有契约**：`tests/test_web_server.py:645` 的键集合断言在 Phase 11 分支上不变；`git diff --stat` 显示 Phase 11 对共享文件的改动只落在「与 Phase 10 的依赖」表列出的位置。
+19. **并行施工不破坏既有契约**：`tests/test_web_server.py:645` 的键集合断言在 Phase 12 分支上不变；`git diff --stat` 显示 Phase 12 对共享文件的改动只落在「与 Phase 10 的依赖」表列出的位置。
 20. **全量门禁**：全量 Python 单元测试、前端测试、TypeScript 类型检查与生产构建全部通过。
 
 ```bash

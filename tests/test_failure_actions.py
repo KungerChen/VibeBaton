@@ -332,10 +332,12 @@ class PinnedKeysCase(unittest.TestCase):
     def write_plan(self, plan: PlanDAG) -> None:
         self.plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
 
-    def write_config(self, **diagnosis_table: bool) -> None:
+    def write_config(self, approval_gates: list[str] | None = None, **diagnosis_table: bool) -> None:
         config = {**LINEUP, "notifications": {"enabled": False}, "pricing": {"auto_sync": False}}
         if diagnosis_table:
             config["diagnosis"] = diagnosis_table
+        if approval_gates is not None:
+            config["policies"] = {"require_human_approval_at": approval_gates}
         self.config_path.write_text(json.dumps(config), encoding="utf-8")
 
     @property
@@ -594,6 +596,17 @@ class AutoApplyEngineTests(PinnedKeysCase):
             code, run_id = self.cli_run()
 
         self.assertEqual((code, self.store.get_run(run_id)["status"]), (1, "FAILED"))
+
+    def test_a_policy_that_asks_for_scope_approval_keeps_the_extension_for_a_person(self) -> None:
+        """Phase 10 hand-off: with task_scope_amendment in the run's gates, scope is never widened automatically."""
+        self.write_config(["task_scope_amendment", "final_merge"], auto_on_failure=True, auto_apply=True)
+
+        code, run_id = self.cli_run()
+
+        self.assertEqual((code, self.store.get_run(run_id)["status"]), (1, "FAILED"))
+        self.assertEqual(self.payloads(run_id, "failure_auto_apply_skipped"),
+                         [{"diagnosis_id": "diagnosis_1", "reason": "approval_policy_requires_confirmation"}])
+        self.assertEqual(self.events(run_id, "task_scope_extended"), [])
 
     def test_switched_off_means_no_auto_apply_events(self) -> None:
         self.write_config(auto_on_failure=True, auto_apply=False)

@@ -4,7 +4,7 @@ import { formatLiveEventMessage, translateEventKind } from './liveEvents';
 const CJK = /[一-鿿]/;
 const SETTING = 'diagnosis.auto_apply';
 
-// Every Phase 11 event with the payloads of docs/RFC_STUDIO_WORKBENCH_P11_DRAFT.md (M1 and M2).
+// Every Phase 12 event with the payloads of docs/RFC_STUDIO_WORKBENCH_P12.md (M1 and M2).
 const EVENTS: readonly { kind: string; message: string; payload: Record<string, unknown> }[] = [
   { kind: 'failure_diagnosis_started', message: 'Failure diagnosis diagnosis_1 started with agy_sub:gemini-4-carbon@medium',
     payload: { diagnosis_id: 'diagnosis_1', trigger: 'auto', target: 'agy_sub:gemini-4-carbon@medium', failure_epoch: 0 } },

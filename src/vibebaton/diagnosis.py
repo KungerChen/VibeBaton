@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from .approval_policy import ApprovalPolicy, validate_idempotency_key
 from .cli_runner import CLIResult, invoke_provider
 from .config import BatonConfig, ProviderConfig
 from .db import StateStore, run_directory
@@ -70,7 +71,6 @@ _ROLE_ORDER = ("brainstorm_and_final_gate", "tactical_planner", "milestone_revie
 # A diagnosis with no outcome event after this long is treated as interrupted.
 _STALE_AFTER_SEC = 4 * 3600
 _GLOB_CHARS = set("*?[]{}")
-_IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _JSON_BLOCK = re.compile(r"```json[ \t]*\r?\n(.*?)\r?\n[ \t]*```", re.S | re.I)
 _STYLE_TEXT = {
     "tone": {
@@ -562,10 +562,11 @@ def plan_retry(
     failure, any other code for a bad request. Reads only the given rows, plus the failed
     milestone's tracked files from Git when a scope extension names one.
     """
-    if idempotency_key is not None and (
-        not isinstance(idempotency_key, str) or not _IDEMPOTENCY_KEY.fullmatch(idempotency_key)
-    ):
-        raise DiagnosisError("invalid_idempotency_key", "idempotency_key must be 1 to 128 letters, digits or ._:-.")
+    if idempotency_key is not None:
+        try:
+            validate_idempotency_key(idempotency_key)
+        except ValueError as exc:
+            raise DiagnosisError("invalid_idempotency_key", str(exc)) from exc
     if note is not None and (not isinstance(note, str) or len(note) > MAX_NOTE_CHARS):
         raise DiagnosisError("invalid_note", f"note must be text of at most {MAX_NOTE_CHARS} characters.")
     note = (note.strip() or None) if isinstance(note, str) else None
@@ -660,11 +661,14 @@ def task_overlay(events: list[dict[str, Any]], task_id: str, allowed_paths: list
 
 def auto_apply_plan(
     store: StateStore, run_id: str, result: Mapping[str, Any] | None, *, chained: bool = False,
+    policy: ApprovalPolicy | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Whether the engine may apply a diagnosis's proposal on its own.
 
     Returns ``(retry_failed_run keyword arguments, None)`` or ``(None, reason)``. ``chained`` means
-    this failure came from a retry the engine itself applied in this process.
+    this failure came from a retry the engine itself applied in this process. ``policy`` is the run's
+    approval policy: when it asks a person to approve task scope changes, widening a task's
+    allowed paths is never automatic.
     """
     events = store.get_events(run_id, limit=-1)
     failed_ids = {task["id"] for task in store.get_tasks(run_id) if task["status"] == TaskStatus.FAILED.value}
@@ -696,6 +700,8 @@ def auto_apply_plan(
         "diagnosis_id": result["diagnosis_id"], "idempotency_key": f"auto:{run_id}:{epoch}",
     }
     if kind == "retry_with_scope":
+        if policy is not None and "task_scope_amendment" in policy.gates:
+            return None, "approval_policy_requires_confirmation"
         # Only paths the gate itself attributed to the task, never the model's word alone.
         if task is None or any(path not in task["out_of_scope_tests"] for path in action["add_paths"]):
             return None, "path_not_in_out_of_scope_tests"

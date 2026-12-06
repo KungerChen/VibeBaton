@@ -18,7 +18,7 @@ _SECRET = "sk-fake-diagnosis-export-0123456789"
 _RUN_ID = "run-diagnosis-projection"
 _SETTING = "diagnosis.auto_apply"
 
-# Every event Phase 11 adds, with the payloads of docs/RFC_STUDIO_WORKBENCH_P11_DRAFT.md (M1 and M2).
+# Every event Phase 12 adds, with the payloads of docs/RFC_STUDIO_WORKBENCH_P12.md (M1 and M2).
 _PHASE11_EVENTS: list[tuple[str, str, str | None, str, dict[str, Any]]] = [
     ("failure_diagnosis_started", "engine", None, "Failure diagnosis diagnosis_1 started with agy_sub:gemini-4-carbon@medium",
      {"diagnosis_id": "diagnosis_1", "trigger": "auto", "target": "agy_sub:gemini-4-carbon@medium", "failure_epoch": 0}),
