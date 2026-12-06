@@ -175,3 +175,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261205-191000-p11-push-and-bootstrap-start | 2026-12-05 | 推送 Phase 11 立项与回退标签，本地 dev 对齐新 main，刷新 runner，启动自举运行 `run-20261205-110544-da3430` | [LOG.md:2673](LOG.md#20261205-191000-p11-push-and-bootstrap-start) | 与本条记录同一提交
 20261205-203000-p11-rfc-fix-and-run-retry | 2026-12-05 | 修正 Phase 11 RFC 两处歧义（零匹配点分 ID、确认绑定一致性），批准 M1-T03 修订，扩大 M1-T02 白名单后重试运行 da3430 | [LOG.md:2684](LOG.md#20261205-203000-p11-rfc-fix-and-run-retry) | 与本条记录同一提交
 20261205-213000-local-branch-cleanup | 2026-12-05 | 删除计划体检草稿；清理 57 个已合入本地分支和 43 个旧运行里程碑分支（指向记在条目里） | [LOG.md:2699](LOG.md#20261205-213000-local-branch-cleanup) | 与本条记录同一提交
+20261205-220000-studio-rebuild-restart | 2026-12-05 | 重建 web/dist 并经 launch-studio.ps1 重启 7860，审批策略界面可见，运行 da3430 不受影响 | [LOG.md:2708](LOG.md#20261205-220000-studio-rebuild-restart) | 与本条记录同一提交
