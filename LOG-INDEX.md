@@ -178,3 +178,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261205-220000-studio-rebuild-restart | 2026-12-05 | 重建 web/dist 并经 launch-studio.ps1 重启 7860，审批策略界面可见，运行 da3430 不受影响 | [LOG.md:2708](LOG.md#20261205-220000-studio-rebuild-restart) | 与本条记录同一提交
 20261205-223000-da3430-smart-guard-and-handoff-removal | 2026-12-05 | 运行 da3430 审批策略中途切到 smart_guard（策略版本 2），删除 HANDOFF_PHASE2.md | [LOG.md:2716](LOG.md#20261205-223000-da3430-smart-guard-and-handoff-removal) | 与本条记录同一提交
 20261205-224500-report-to-docs-and-dev-force-push | 2026-12-05 | PMP 研究报告入库为 docs/REPORT_PMP_ORCHESTRATION.md，RFC 来源改回链接；推旧标签后强推 origin/dev 对齐到 863823d | [LOG.md:2724](LOG.md#20261205-224500-report-to-docs-and-dev-force-push) | 与本条记录同一提交
+20261205-230000-budget-lineup-plan-removal | 2026-12-05 | 删除已落地的预算阵容开工单 docs/budget_lineup_plan.md | [LOG.md:2731](LOG.md#20261205-230000-budget-lineup-plan-removal) | 与本条记录同一提交

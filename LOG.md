@@ -2726,3 +2726,10 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **报告入库**（用户同意）：把未入库的 `reports/PMP 思想优化多智能体编排.md` 移到 [docs/REPORT_PMP_ORCHESTRATION.md](docs/REPORT_PMP_ORCHESTRATION.md)，正文不改，只在标题下加一行说明：它是 Phase 11 的来源；文中提到的四份研究笔记是本地文件、没有入库；现状描述以 `656f751` 为准。入库前查过，没有邮箱、密钥或本机用户路径，也没有相对链接。`research_notes/` 按建议留在本地。`.baton/00_RFC.md` 的来源行改回指向该文件的链接（立项时因报告未入库改成了纯文字）。
 - **远端 dev 强推**（用户同意）：`origin/dev` 停在 Phase 9 时期的 `f8e5e39`，内容早已压成一个提交进了 `main`，和 `main` 分叉。先把指向它的本地标签 `pre-rfc-p10-dev-20261204` 推到远端留底，再用 `--force-with-lease=dev:f8e5e39` 把 `dev` 推成本地 `dev`（`863823d`，自举运行 da3430 的基线，是 `main` 的祖先）。推送前核对过：默认分支是 `main`，`dev` 没有分支保护，也没有指向 `dev` 的开放 PR。
 - **验证**：`origin/dev` 与本地 `dev` 都是 `863823d`，且是 `main` 的祖先；远端标签 `pre-rfc-p10-dev-20261204`、`pre-rfc-p11-dev-20261205` 都在。
+
+<a id="20261205-230000-budget-lineup-plan-removal"></a>
+### [20261205-230000-budget-lineup-plan-removal] 删除已落地的预算阵容开工单
+
+- **目的**：用户确认删除未入库的 `docs/budget_lineup_plan.md`。它是「预算档位驱动推荐阵容」的开工单，对应功能已随 `feat/budget-lineup-and-studio-fixes` 合入 `main`。
+- **说明**：现行 RFC 的约束里仍把它和 `HANDOFF_PHASE2.md` 列为受保护本地路径。两个文件都已由用户确认删除，这条约束现在只剩 `.baton/baton.toml` 和 `.baton/guided/` 有实际意义。在跑的运行用的是发车时的 RFC 快照，所以 RFC 原文不改，下一期立项时再更新受保护路径清单。
+- **验证**：文件已不存在；它从未入库，git 中无变化。
