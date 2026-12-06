@@ -3219,3 +3219,11 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **续跑**：用快照 `PYTHONPATH` 执行 `store.resume_run` 并拉起新守护进程（pid 93536）。
 - **验证**：事件依次为 `run_resumed`、`daemon_spawned`，M2-T1 重新分配给 `codex_sub:gpt-6.2-sol@max+fast`；实际 codex 进程命令行带 `-c service_tier="fast"`，该任务工作树对应的 Codex 会话记录 `service_tier` 为 `priority`。
 - **发现的缺口**：计划里为任务指定了模型（`assigned_model`）时，分配逻辑按计划的规格执行，不会继承角色上的速度档。本次运行不受影响（计划没有指定任何模型）；留作后续。
+
+<a id="20261206-140000-planner-spec-inherits-role-speed"></a>
+### [20261206-140000-planner-spec-inherits-role-speed] 计划指定模型时继承角色的速度档
+
+- **目的**：上一条记录发现的缺口——计划给任务指定模型（`assigned_model`，钉住或未钉住）时，分配逻辑按计划的规格执行，不带角色上设置的速度档。用户要求修复。
+- **改动**：`allocation.py` 新增 `_with_role_speed`：计划给出的规格没有速度时，若任务所属角色（含其备用目标）对同一提供方、同一模型设了速度，就带上该速度；角色没有对该模型开速度、或计划自己写了速度时原样保留。用在钉住、保留计划指定、单提供方偏好三处。
+- **放弃的方案**：按全配置里任一目标继承速度（同一模型在不同角色有开有关时会互相影响，例如本机 bulk_worker 的 codex 备用目标没开快速档，critical_executor 开了）；把速度做成提供方级开关（与已拍板的「按模型的开关」不一致）。
+- **验证**：先写复现测试（`tests/test_model_speed.py` 新增 4 种情形），修复前两种失败，修复后速度档与分配测试 44 项通过；全量 Python 1838 项通过（并行脚本，无偶发项）。本次运行 c452f2 的计划没有指定模型，不受影响，快照未更新。

@@ -9,6 +9,7 @@ from .config import (
     BatonConfig,
     CostTier,
     ModelCapability,
+    RoleConfig,
     _role_targets,
     _validate_budget_profile,
 )
@@ -54,6 +55,18 @@ def _find_capability(
     )
 
 
+def _with_role_speed(role: RoleConfig | None, provider: str, model: str) -> str:
+    """A planner's spec without a speed takes the speed the task's role sets for that same model."""
+    if role is None or split_speed(model)[1]:
+        return model
+    base_model = model.partition("@")[0]
+    for target_provider, target_model in _role_targets(role):
+        target_spec, speed = split_speed(target_model)
+        if speed and target_provider == provider and target_spec.partition("@")[0] == base_model:
+            return with_speed(model, speed)
+    return model
+
+
 def resolve_task_allocation(
     task: TaskSpec,
     cfg: BatonConfig,
@@ -97,11 +110,13 @@ def resolve_task_allocation(
         elif not capability.ready:
             correction = f"Assigned model {task.assigned_model!r} is offline. "
         elif task.pinned:
+            model = _with_role_speed(role, provider, model)
             return provider, model, f"Honored ready pinned assignment {task.assigned_model!r}."
         elif not single_provider:
+            model = _with_role_speed(role, provider, model)
             return provider, model, f"Kept ready planner assignment {task.assigned_model!r}."
         else:
-            preferred = provider, model, capability
+            preferred = provider, _with_role_speed(role, provider, model), capability
 
     if preferred is None and role is not None:
         for provider, model in _role_targets(role):

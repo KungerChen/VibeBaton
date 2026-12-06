@@ -9,11 +9,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from vibebaton import model_catalog
-from vibebaton.allocation import compute_step_up_target
+from vibebaton.allocation import compute_step_up_target, resolve_task_allocation
 from vibebaton.cli_runner import format_command_template
 from vibebaton.config import build_model_catalog, parse_config_dict
 from vibebaton.model_speed import split_speed, with_speed
 from vibebaton.pricing import normalize_model_name
+from vibebaton.schemas import TaskSpec
 
 CODEX_TEMPLATE = [
     "codex", "exec", "--model", "{model_name}", "-c", 'model_reasoning_effort="{effort}"',
@@ -141,6 +142,34 @@ class AllocationSpeedTests(unittest.TestCase):
         catalog = build_model_catalog(cfg)
         self.assertEqual(compute_step_up_target("codex", "sol@high+fast", cfg, catalog), ("codex", "sol@max+fast"))
 
+
+    def _planner_config(self):
+        return parse_config_dict({
+            "providers": {"codex": {"command": CODEX_TEMPLATE}, "dsh": {}},
+            "roles": {
+                "bulk_worker": {"provider": "dsh", "model": "flash@max",
+                                "fallback": [{"provider": "codex", "model": "sol@max"}]},
+                "critical_executor": {"provider": "codex", "model": "sol@max+fast"},
+            },
+        })
+
+    def test_a_planner_spec_takes_the_speed_its_role_sets_for_that_model(self) -> None:
+        cfg = self._planner_config()
+        catalog = build_model_catalog(cfg)
+        cases = [
+            # (role, assigned model, pinned) -> model actually run
+            ("critical_executor", "codex:sol@max", True, "sol@max+fast"),
+            ("critical_executor", "codex:sol@high", False, "sol@high+fast"),
+            # The bulk role runs that model without the fast tier, so the pin stays as written.
+            ("bulk_worker", "codex:sol@max", True, "sol@max"),
+            # A planner that already chose a speed keeps it.
+            ("bulk_worker", "codex:sol@max+fast", True, "sol@max+fast"),
+        ]
+        for role, assigned, pinned, expected in cases:
+            with self.subTest(role=role, assigned=assigned):
+                task = TaskSpec("T1", "Task", assignee_role=role, assigned_model=assigned, pinned=pinned)
+                provider, model, _ = resolve_task_allocation(task, cfg, catalog)
+                self.assertEqual((provider, model), ("codex", expected))
 
 if __name__ == "__main__":
     unittest.main()

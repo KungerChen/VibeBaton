@@ -217,3 +217,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261206-123000-codex-fast-speed-tier | 2026-12-06 | 模型规格加速度档（`@effort+fast`）：Codex 快速档命令占位符、目录速度档、Studio 设置页与发车栏开关 | [LOG.md:3192](LOG.md#20261206-123000-codex-fast-speed-tier) | 与本条记录同一提交
 20261206-131500-merge-fast-tier-local-config | 2026-12-06 | 速度档快进合入 main（8629665），本机 baton.toml 的 codex 命令加 service_tier 占位符（实测对运行中的旧快照无害） | [LOG.md:3204](LOG.md#20261206-131500-merge-fast-tier-local-config) | 与本条记录同一提交
 20261206-134500-c452f2-resume-fast-tier | 2026-12-06 | 运行 c452f2 停下换 76ed13c 快照，两个 Codex 角色开快速档后续跑（新 pid 93536），实测 service_tier=priority | [LOG.md:3212](LOG.md#20261206-134500-c452f2-resume-fast-tier) | 与本条记录同一提交
+20261206-140000-planner-spec-inherits-role-speed | 2026-12-06 | 计划指定模型时继承任务所属角色对同一模型设置的速度档（allocation._with_role_speed） | [LOG.md:3223](LOG.md#20261206-140000-planner-spec-inherits-role-speed) | 与本条记录同一提交
