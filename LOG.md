@@ -2694,3 +2694,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **验证**：已验证运行状态、事件与两项任务重新分配落库；两项任务能否通过未验证。
 - **反思**：立项前复核只核了行号，没有逐句核对 RFC 自身规则之间以及与现有证据模型的一致性；这两处本可在立项时发现。
 - **提交**：本条记录与 RFC 修正同一提交。
+
+<a id="20261205-213000-local-branch-cleanup"></a>
+### [20261205-213000-local-branch-cleanup] 清理本地分支，删除已入 RFC 的计划体检草稿
+
+- **目的**：用户要求删除计划体检草稿、清理分支。
+- **草稿**：删除未入库的 `docs/RFC_PLAN_LINT_DRAFT.md`，内容已在 `.baton/00_RFC.md`（Phase 11）。
+- **已合入分支**：用 `git branch -d` 删除 57 个已合入 `main` 的本地分支（`feat/*`、`fix/*`、`docs/*` 等）。保留 `main`、`dev`（已对齐 `main`）、`unslop` 与 `feat/p11-failure-diagnosis`（各有工作树、未合入），以及在跑运行 da3430 的 `milestone/da3430-m1` 和 `baton/da3430/*`。只删本地，远端未动。
+- **旧运行里程碑分支**：用 `git branch -D` 删除 43 个已结束运行的 `milestone/*` 分支（内容已以 squash 方式合入 `dev`/`main`，不是祖先，所以要强删）。删除前的指向如下，需要时可用 `git branch <名字> <提交>` 恢复（提交在被 gc 前仍可取回）：`milestone/03d01c-m1`@`a79f8ae`、`milestone/03d01c-m2`@`0360f6d`、`milestone/03d01c-m3`@`cbe580a`、`milestone/03d01c-m4`@`4c8df48`、`milestone/1a833f-m1`@`80df7f9`、`milestone/1a833f-m2`@`7e6163b`、`milestone/1a833f-m3`@`c717927`、`milestone/25c18a-m1`@`97e0e5a`、`milestone/25c18a-m2`@`c324048`、`milestone/25c18a-m3`@`740e604`、`milestone/25c18a-m4`@`ca64e6c`、`milestone/26e68a-m1`@`0cd3f23`、`milestone/26e68a-m2`@`0c6351b`、`milestone/26e68a-m3`@`87b9ae7`、`milestone/26e68a-m4`@`7a03472`、`milestone/6387b6-m1`@`caeae04`、`milestone/6387b6-m2`@`3df9b89`、`milestone/6387b6-m3`@`01a7470`、`milestone/67cb66-m1`@`7f6ccb4`、`milestone/67cb66-m2`@`ee954f7`、`milestone/67cb66-m3`@`46e8021`、`milestone/7aac35-m1`@`debdb9f`、`milestone/7aac35-m2`@`1cbf0c9`、`milestone/7aac35-m3`@`d7cd7fe`、`milestone/9a8071-m1`@`ee8d72b`、`milestone/9a8071-m2`@`3dff256`、`milestone/b2b3ff-m1`@`7f6c737`、`milestone/b2b3ff-m2`@`9b8f377`、`milestone/b2b3ff-m3`@`434ac30`、`milestone/b2b3ff-m4`@`4c9aa1e`、`milestone/b2b3ff-m5`@`b977bad`、`milestone/cae4b2-m1`@`607d74e`、`milestone/cae4b2-m2`@`563c9fc`、`milestone/cae4b2-m3`@`72631fc`、`milestone/e33e97-m1`@`f061c70`、`milestone/e33e97-m2`@`d5dfd44`、`milestone/e33e97-m3`@`443e45c`、`milestone/e815d5-m1`@`eb9c3a8`、`milestone/e815d5-m2`@`a827417`、`milestone/e815d5-m3`@`0af7b50`、`milestone/fc2591-m1`@`c16bccd`、`milestone/fc2591-m2`@`bbda514`、`milestone/fc2591-m3`@`453dc61`。
+- **验证**：`git branch` 只剩 `main`、`dev`、`unslop`、`feat/p11-failure-diagnosis`、`milestone/da3430-m1`、`baton/da3430/m1-t05`；在跑运行未受影响。
