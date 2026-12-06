@@ -53,6 +53,7 @@ EXPECTED_BRIEFING_COUNT_KEYS = frozenset(
         "gate_passed",
         "gate_failed",
         "decisions_resolved",
+        "plan_lint_warnings",
         "other",
     }
 )

@@ -1030,6 +1030,19 @@ _APPROVAL_EVENT_COUNTS = {
 }
 
 
+def _plan_lint_warning_count(payload: dict[str, Any]) -> int:
+    counts = payload.get("counts")
+    if isinstance(counts, dict) and type(counts.get("warning")) is int:
+        return counts["warning"]
+    findings = payload.get("findings")
+    if isinstance(findings, list):
+        return sum(
+            isinstance(finding, dict) and finding.get("severity") == "warning"
+            for finding in findings
+        )
+    return 0
+
+
 def derive_briefing(
     store: StateStore,
     cursor: dict[str, Any] | None,
@@ -1043,6 +1056,8 @@ def derive_briefing(
     earlier history through the digest's last event. Policy handling counts deferral
     registrations, automatic approvals, and approvals applied under the run policy.
     Runs with approval-policy events include all four approval-policy count buckets.
+    ``plan_lint_warnings`` mirrors the latest plan-lint report through the digest's
+    last event instead of counting an event bucket.
     """
     workspace_position = _briefing_position(cursor)
     if cursor is None or workspace_position is None:
@@ -1080,6 +1095,12 @@ def derive_briefing(
         if ws_event_id != 0:
             run_history = [event for event in store.get_events(run_id, limit=-1) if event["id"] <= last_event_id]
         scope_deferrals = _scope_deferral_details(run_history)
+        plan_lint_warnings = 0
+        for history_event in run_history:
+            if history_event["kind"] == "plan_lint_reported":
+                plan_lint_warnings = _plan_lint_warning_count(
+                    _parse_json_payload(history_event.get("payload_json")),
+                )
 
         counts = {
             "run_completed": 0,
@@ -1094,6 +1115,7 @@ def derive_briefing(
             "gate_passed": 0,
             "gate_failed": 0,
             "decisions_resolved": 0,
+            "plan_lint_warnings": plan_lint_warnings,
             "other": 0,
         }
         approval_counts = dict.fromkeys(_APPROVAL_EVENT_COUNTS.values(), 0)
@@ -1161,6 +1183,9 @@ def derive_briefing(
                         human_approvals += 1
             elif kind in _APPROVAL_EVENT_COUNTS:
                 approval_counts[_APPROVAL_EVENT_COUNTS[kind]] += 1
+            elif kind in ("plan_lint_reported", "plan_lint_failed"):
+                # Plan-lint events feed plan_lint_warnings; they are not `other`.
+                pass
             else:
                 counts["other"] += 1
 

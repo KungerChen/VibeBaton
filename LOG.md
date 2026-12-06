@@ -2678,3 +2678,37 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - 接入前的预供计划用例复现了报告数为 0。`python -m unittest tests.test_plan_lint_engine tests.test_engine_lean_flow tests.test_plan_lint tests.test_plan_lint_verify_scope tests.test_plan_lint_criteria tests.test_plan_lint_overlap tests.test_stdlib_only` 通过 47 项（87.977 秒）。快照读取故障用例与 `tests.test_evidence` 合跑 21 项通过。门禁回执位于 `%TEMP%/vibebaton-da3430-m1-t05-gate.log`。
 - 隔离 Git 和 SQLite 回归使用模型 CLI 替身核对事件顺序。单独调用钩子时，子进程、模型派发、通知和人工等待均为 0，状态、计划文件和运行限额前后一致。
 - 已自测，待用户验收。回退参考为工作树基线 `0a8f7fa` 和本轮差异。
+
+<a id="20261206-004421-p11-m2-t06"></a>
+### [20261206-004421-p11-m2-t06] Phase 11 M2-T06 晨报接线与双语双主题走查
+
+- 2026-12-06 00:44 PST，在 `baton/da3430/m2-t06` 从 `7e531d8` 接续 M2-T01 至 M2-T05。晨报的固定计数列表接入 `plan_lint_warnings`，用中性文字呈现「计划体检警告」和 `Plan check warnings`。服务器返回 `0` 时显示零，旧版响应省略字段时省略该行。[晨报组件](web/src/components/guided/BriefingRunBlock.tsx) · [双语回归](web/src/components/guided/BriefingRunBlock.test.ts)
+- 运行总览沿用 Studio 的石墨配色和现有运行抽屉。验收时核对计数、对应的任务与命令，以及是否保留唯一主操作。按 Damir Sokolovsky 的 Unslop（CC BY 4.0）逐遍复核体检区、晨报文案和实时事件。[Unslop 九遍规则](https://github.com/heydamir/unslop/blob/main/skills/unslop/SKILL.md)
+
+| 轮次 | 结果 |
+| --- | --- |
+| 间距 | 将体检区继承的 6px 和 2px 间距对齐 4px 网格，展开入口的实际高度至少为 44px。 |
+| 颜色 | 警告、提示、未能判定和零结果沿用中性文本与分隔线令牌。次级文字与抽屉底色对比度在浅色为 5.19:1，深色为 5.84:1。 |
+| 图标 | 展开入口使用浏览器原生指示符，计数和事件标签用文字区分。 |
+| 文案 | 只有失败事件时显示失败提示。双语键位一致，20 个英文短标签通过 ASCII 和句首大写检查。实时事件的两类标题与摘要均有双语映射。 |
+| 字体 | 计数使用 `tabular-nums`，数字字重绑定 `--fw-strong`，文件和命令使用现有等宽字体。中文启用严格换行。 |
+| 布局 | 长文件名在窄屏内换行，浏览器记录页面、抽屉、体检区、时间线和晨报的横向溢出，以及运行总览主按钮数。 |
+| 细节 | 验证键盘焦点环、展开和收起、触屏点击，以及体检失败后保留上次报告。 |
+| 视觉 | 检查项目用分隔线、标题和实际文件或命令构成，四类运行历史均核对了截图和 DOM 内容。 |
+| 动效 | 体检区沿用原生折叠，样式契约通过装饰动画检查。 |
+
+- 夹具在隔离 Git 仓库和 SQLite 中生成真实体检报告。混合报告为 `2 / 1 / 1`，零结果为 `0 / 0 / 0`，历史运行显示无记录提示。重新体检从不同计划哈希中只显示最新的 `1 / 0 / 0` 及对应文件。晨报四条运行的警告数分别为 `2 / 0 / 0 / 1`，`other` 均为 `0`。[夹具](tests/browser/p11_fixture.py) · [走查驱动](tests/browser/p11_walkthrough.mjs)
+- Chromium `158.0.8127.108` 加载生产构建 `index-DG1s-zBX.js`，覆盖 8 组。桌面 32 次键盘操作均验证了可见焦点，窄屏 32 次操作使用 Chromium 触点。两种语言的实时列表均出现 `plan_lint_reported` 的本地化标题，随后通过真实 SSE 收到 `plan_lint_failed` 并渲染对应标题。验收范围为隔离 Studio 与 Chromium 触屏模拟。
+
+| 语言 | 主题 | 1280×860 键盘，溢出 / 主按钮峰值 | 375×812 触屏，溢出 / 主按钮峰值 |
+| --- | --- | --- | --- |
+| zh | 浅色 | 通过，0px / 1 | 通过，0px / 1 |
+| zh | 深色 | 通过，0px / 1 | 通过，0px / 1 |
+| en | 浅色 | 通过，0px / 1 | 通过，0px / 1 |
+| en | 深色 | 通过，0px / 1 | 通过，0px / 1 |
+
+- 48 张截图和逐组 `result.json` 位于 `%TEMP%/vibebaton-p11-m2-t06-evidence-20261206-004311/`。`matrix.json` 的 SHA-256 为 `1ae2ec59dbbf0bdb372565e36e6a24f508ac15f5d6156e86dae3011ef1f37e43`。用 `node tests/browser/p11_walkthrough.mjs DIST OUTPUT` 在新输出目录复跑。此宿主默认 Chromium 在 DevTools `Page.enable` 超时，设置 `P11_CHROME_NO_SANDBOX=1` 后完成矩阵。夹具用已提交的隔离仓库和活跃运行会话进入施工页，避免启动向导中断键盘走查。
+- 修复前晨报的 4 条标签与计数断言复现缺失，接线后 6 项全部通过。`npm --prefix web test` 通过 121 个文件的 1,712 项，含 46 项令牌契约。`npm --prefix web run typecheck` 和使用 `--configLoader runner`、输出到临时目录的生产构建通过。
+- Python 专项门禁运行 69 项，68 项通过、1 项跳过，覆盖体检引擎、晨报、脱敏导出与标准库约束。`python -m unittest discover -s tests` 运行 1,724 项，1,709 项通过、11 项跳过、2 项失败、2 项错误，耗时 1,417.542 秒，退出码 `1`。回执位于 `%TEMP%/vibebaton-p11-m2-t06-python.log`。
+- 四项全量异常均可独立复现。`test_timeout_applies_while_cli_has_not_read_prompt` 和 `test_cancelled_gate_stops_its_worker` 的子进程继续写入 `finished`。`test_timeout_keeps_partial_output` 和 `test_3c_escaped_grandchild_holding_pipes_does_not_hang_cli_or_gate` 清理临时目录时返回 `WinError 32`。单独对测试子进程执行 `taskkill /T /F` 得到 `Access denied`，退出码 `1`，子进程仍存活。Python 全量待具备子进程树终止权限的宿主复验。
+- `git diff --check` 与十路径白名单校验通过。晨报、运行总览与浏览器走查已自测，待用户验收。可展开混合报告核对 `2 / 1 / 1`，再从「离开期间」查看该运行的晨报警告数 `2`。执行策略拦截了中间走查目录的递归清理，临时输出留在 `%TEMP%`。回退参考为工作树基线 `7e531d8` 和本轮差异。

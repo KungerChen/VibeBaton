@@ -6,6 +6,7 @@ import {
 } from '../../api/client';
 import { computeLiveSeconds, formatDurationSec, isRunStatusActive } from '../../engine/liveClock';
 import type { LiveRunGraphView } from '../../engine/liveRunGraph';
+import { groupFindingsByCheck, latestPlanLint } from '../../engine/planLint';
 import { translateTier } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderModel, translateRole } from '../../i18n/presets';
@@ -240,23 +241,85 @@ function openDeferralCount(events: readonly Record<string, unknown>[]): number {
   return open.size;
 }
 
-function useOpenDeferralCount(runId: string, events: RunSnapshot['events'], client?: RunOverviewClient) {
-  const windowCount = useMemo(() => openDeferralCount(events), [events]);
-  // The workbench caps its event window. A deferral can still be open when its event falls out of that window.
+function isOverviewEvent({ kind }: Record<string, unknown>): boolean {
+  return kind === 'scope_deferred' || kind === 'scope_deferred_resolved'
+    || kind === 'plan_lint_reported' || kind === 'plan_lint_failed';
+}
+
+function useOverviewEvents(runId: string, events: RunSnapshot['events'], client?: RunOverviewClient) {
+  // Deferrals and plan checks can predate the workbench's capped event window.
   const useFullHistory = Boolean(runId && events.length === LIVE_EVENT_LIMIT && client?.getRun);
-  const latestDeferral = useMemo(() => events.filter(({ kind }) =>
-    kind === 'scope_deferred' || kind === 'scope_deferred_resolved').at(-1)?.id, [events]);
-  const [fullCount, setFullCount] = useState<{ runId: string; latestDeferral: unknown; count: number }>();
+  const latestEventId = useMemo(() => events.filter(isOverviewEvent).at(-1)?.id, [events]);
+  const [history, setHistory] = useState<{ runId: string; latestEventId: unknown; events: RunSnapshot['events'] }>();
   useEffect(() => {
     if (!useFullHistory || !client?.getRun) return;
     let active = true;
     void client.getRun(runId).then((snapshot) => {
-      if (active) setFullCount({ runId, latestDeferral, count: openDeferralCount(snapshot.events) });
-    }, () => { /* The count stays hidden until a full history is available. */ });
+      if (active) setHistory({ runId, latestEventId, events: snapshot.events.filter(isOverviewEvent) });
+    }, () => { /* Keep using the events already available in the drawer. */ });
     return () => { active = false; };
-  }, [client, latestDeferral, runId, useFullHistory]);
-  if (!useFullHistory) return windowCount;
-  return fullCount?.runId === runId && fullCount.latestDeferral === latestDeferral ? fullCount.count : undefined;
+  }, [client, latestEventId, runId, useFullHistory]);
+  if (!useFullHistory) return events;
+  return history?.runId === runId && history.latestEventId === latestEventId ? history.events : undefined;
+}
+
+function readPlanCheck(events: RunSnapshot['events']) {
+  const lintEvents = events.flatMap((event) => {
+    const { kind } = event;
+    return kind === 'plan_lint_reported' || kind === 'plan_lint_failed'
+      ? [{ kind, payload: eventPayload(event) }]
+      : [];
+  });
+  return { latest: latestPlanLint(lintEvents), failed: lintEvents.at(-1)?.kind === 'plan_lint_failed' };
+}
+
+function RunPlanCheck({ events, historyPending, locale }: {
+  events: RunSnapshot['events']; historyPending: boolean; locale: Locale;
+}) {
+  const headingId = useId();
+  const { latest, failed } = useMemo(() => readPlanCheck(events), [events]);
+  if (historyPending && !latest && !failed) return null;
+
+  const copy = MESSAGES[locale].guided.relay.overview.planLint;
+  const counts = latest?.report.counts;
+  const groups = latest ? groupFindingsByCheck(latest.report) : [];
+  return (
+    <section className="context-drawer__section context-drawer__plan-lint" aria-labelledby={headingId}>
+      <h3 id={headingId}>{copy.title}</h3>
+      {failed ? <p>{copy.failed}</p> : null}
+      {counts ? (
+        <ul className="context-drawer__rows context-drawer__plan-lint-counts">
+          <li>{copy.warnings} <strong>{counts.warning}</strong></li>
+          <li>{copy.info} <strong>{counts.info}</strong></li>
+          <li>{copy.undetermined} <strong>{counts.undetermined}</strong></li>
+        </ul>
+      ) : null}
+      {!latest && !failed && !historyPending ? <p>{copy.noRecord}</p> : null}
+      {counts && counts.warning === 0 && counts.info === 0 && counts.undetermined === 0 ? <p>{copy.none}</p> : null}
+      {latest?.relinted ? <p>{copy.relinted}</p> : null}
+      {groups.length > 0 ? (
+        <details>
+          <summary><span>{copy.expand}</span><span>{copy.collapse}</span></summary>
+          {groups.map(({ check, findings }) => (
+            <div className="context-drawer__plan-lint-group" key={check}>
+              <h4>{copy.checks[check]}</h4>
+              <ul className="context-drawer__rows">
+                {findings.map(({ milestone_id, task_id, criterion_id, subjects }, index) => {
+                  const ids = [milestone_id, task_id, criterion_id].filter(Boolean);
+                  return (
+                    <li className="context-drawer__row-main" key={index}>
+                      {ids.length > 0 ? <code>{ids.join(' · ')}</code> : null}
+                      {subjects.map((subject, subjectIndex) => <code key={subjectIndex}>{subject}</code>)}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
+        </details>
+      ) : null}
+    </section>
+  );
 }
 
 function newIdempotencyKey(prefix: string): string {
@@ -625,7 +688,8 @@ export function RunOverviewPanel({
     disabled: Boolean(controls && (controls.busy || !controls.synced)), waiting,
     newlyExemptDecisionIds, onPolicyUpdated, onApprovalRefresh,
   });
-  const openDeferrals = useOpenDeferralCount(runId, snapshot.events, client);
+  const overviewEvents = useOverviewEvents(runId, snapshot.events, client);
+  const openDeferrals = useMemo(() => overviewEvents && openDeferralCount(overviewEvents), [overviewEvents]);
   const showApply = application.remaining.length > 0;
   const primaryTarget = !primaryAction ? null : showApply ? 'apply' : pauseOrResume ? 'control' : reportClient && onToast ? 'report' : 'export';
 
@@ -712,6 +776,7 @@ export function RunOverviewPanel({
         ) : null}
         <p className="context-drawer__hint">{copy.overview.hint}</p>
       </div>
+      <RunPlanCheck key={runId} events={overviewEvents ?? snapshot.events} historyPending={!overviewEvents} locale={locale} />
       <DrawerDetails panel="overview" locale={locale}>
         {telemetry && telemetry.stages.length > 0 ? (
           <section className="context-drawer__section" data-field="stage-timing">

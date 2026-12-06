@@ -372,6 +372,65 @@
   text-align: end;
 }
 
+.context-drawer__plan-lint {
+  min-inline-size: 0;
+  gap: 0.5rem;
+  padding-block-start: 0.5rem;
+  border-block-start: 1px solid var(--border);
+  color: var(--muted-foreground);
+  line-break: strict;
+  overflow-wrap: anywhere;
+}
+
+.context-drawer__plan-lint-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.context-drawer__plan-lint-counts strong {
+  color: var(--text-strong);
+  font-weight: var(--fw-strong);
+}
+
+.context-drawer__plan-lint summary {
+  min-block-size: 44px;
+  padding-block: 0.75rem;
+  cursor: pointer;
+}
+
+.context-drawer__plan-lint summary:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+
+.context-drawer__plan-lint details[open] > summary > :first-child,
+.context-drawer__plan-lint details:not([open]) > summary > :last-child {
+  display: none;
+}
+
+.context-drawer__plan-lint-group {
+  margin-block-start: 0.5rem;
+}
+
+.context-drawer__plan-lint-group h4 {
+  margin: 0 0 0.25rem;
+  color: var(--foreground);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+}
+
+.context-drawer__plan-lint-group .context-drawer__rows,
+.context-drawer__plan-lint-group .context-drawer__row-main {
+  gap: 0.25rem;
+}
+
+.context-drawer__plan-lint code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+}
+
 .context-drawer__live {
   color: var(--status-progress);
   font-size: var(--fs-badge);

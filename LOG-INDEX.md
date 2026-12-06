@@ -173,3 +173,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261205-120000-p10-final-gate-merge | 2026-12-05 | Phase 10 自举运行终审合入 main：暂存挡路文件、在 dev 上化解 4 处冲突并修 3 处合并后才暴露的测试，再批准合入 | [LOG.md:2651](LOG.md#20261205-120000-p10-final-gate-merge) | 74e5add, ca8b7e0
 20261205-130000-rfc-studio-workbench-p11-plan-lint | 2026-12-05 | 新 RFC 立项：Studio Workbench Phase 11（计划体检，只报告不拦截）写入 `.baton/00_RFC.md`，归档 Phase 10 RFC，行号按新 main 复核 | [LOG.md:2663](LOG.md#20261205-130000-rfc-studio-workbench-p11-plan-lint) | 与本条记录同一提交
 20261205-215829-p11-m1-t05-plan-lint-engine | 2026-12-05 | Phase 11 M1-T05 三条计划路径接入体检，续跑按哈希去重，异常降级与副作用回归 | [LOG.md](LOG.md#20261205-215829-p11-m1-t05-plan-lint-engine) | 已自测，待用户验收
+20261206-004421-p11-m2-t06 | 2026-12-06 | Phase 11 M2-T06 晨报体检计数接线、Unslop 九遍检查与八组 Studio 浏览器走查 | [LOG.md](LOG.md#20261206-004421-p11-m2-t06) | 前端与走查通过，待用户验收，Python 全量待宿主复验

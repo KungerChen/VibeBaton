@@ -32,7 +32,9 @@ export interface ApprovalActivityCounts {
 type PolicyBriefingDigest = BriefingRunDigest & Pick<ApprovalActivityCounts,
   'human_approvals' | 'policy_auto_handled' | 'open_scope_deferrals'> & {
   counts: BriefingCounts & Pick<ApprovalActivityCounts,
-    'scope_deferred' | 'scope_deferred_resolved' | 'auto_approved' | 'policy_updated'>;
+    'scope_deferred' | 'scope_deferred_resolved' | 'auto_approved' | 'policy_updated'> & {
+      plan_lint_warnings?: number;
+    };
 };
 
 interface ScopeDeferral {
@@ -204,7 +206,9 @@ export function ApprovalActivity({ runId, counts, revision, locale, receipts: su
   );
 }
 
-const COUNT_KEYS: readonly (keyof BriefingCounts)[] = [
+type BriefingCountKey = keyof BriefingCounts | 'plan_lint_warnings';
+
+const COUNT_KEYS: readonly BriefingCountKey[] = [
   'run_completed',
   'run_failed',
   'run_paused',
@@ -217,6 +221,7 @@ const COUNT_KEYS: readonly (keyof BriefingCounts)[] = [
   'gate_passed',
   'gate_failed',
   'decisions_resolved',
+  'plan_lint_warnings',
   'other',
 ];
 
@@ -237,7 +242,7 @@ function formatBriefingTime(value: unknown, locale: Locale): string {
   });
 }
 
-function countBadgeVariant(key: keyof BriefingCounts, value: number): BriefingBadgeVariant {
+function countBadgeVariant(key: BriefingCountKey, value: number): BriefingBadgeVariant {
   if (key === 'gate_passed' && value > 0) return 'passed';
   if (
     value > 0
@@ -316,6 +321,7 @@ export function BriefingRunBlock({
       <dl className="approval-activity__counts">
         {COUNT_KEYS.map((key) => {
           const value = run.counts[key];
+          if (value === undefined) return null;
           const variant = countBadgeVariant(key, value);
           const label = key === 'decisions_resolved' && hasApprovalCounts
             ? approvalActivityCopy[locale].decisionsResolved : copy.counts[key];

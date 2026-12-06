@@ -456,6 +456,67 @@ class CaseExportTests(unittest.TestCase):
         self.assertFalse(any(message.startswith("Reviewed the sample report") for message in messages))
         self.assertTrue(bundle["redaction_report"]["clean"])
 
+    def test_plan_lint_events_are_mapped_and_findings_sanitized(self) -> None:
+        repo = Path(self.store.get_run(self.run_id)["repo_path"])
+        relative = Path("tests") / "test_web_server.py"
+        test_file = repo / relative
+        relative_subject = "tests/test_plan_lint.py"
+        findings = [
+            {
+                "check": "verify_scope", "severity": "warning",
+                "milestone_id": "M1", "task_id": "M1-T1", "criterion_id": None,
+                "subjects": [str(test_file), relative_subject],
+                "detail": f"The command references {test_file}.",
+            },
+            {
+                "check": "criterion_unscheduled", "severity": "warning",
+                "milestone_id": None, "task_id": None, "criterion_id": "AC-1",
+                "subjects": [f'python -m unittest "{test_file.as_posix()}"'],
+                "detail": f"The criterion is bound to an unscheduled command in {repo}.",
+            },
+        ]
+        undetermined = {"check": "verify_scope", "task_id": "M1-T1", "reason": "discover_command"}
+        self.store.log_event(self.run_id, "plan_lint_reported", actor="engine", payload={
+            "version": 1,
+            "plan_sha256": "0" * 64,
+            "findings": findings,
+            "undetermined": [undetermined],
+            "counts": {"warning": 2, "info": 0, "undetermined": 1},
+        })
+        self.store.log_event(self.run_id, "plan_lint_failed", actor="engine", message=f"Lint failed for {repo}")
+
+        bundle = export_sanitized_case(self.store, self.run_id, extra_secrets=["M1-T1"])
+        reported = next(event for event in bundle["trace"] if event["message"] == "plan_lint_reported")
+        failed = next(event for event in bundle["trace"] if event["message"] == "Lint failed for <repo>")
+        self.assertEqual(
+            (reported["kind"], reported["outcome"], reported["node_id"]),
+            ("node_completed", "info", "l0_planner"),
+        )
+        self.assertEqual(
+            (failed["kind"], failed["outcome"], failed["node_id"]),
+            ("node_completed", "retry", "l0_planner"),
+        )
+
+        sanitized_file = f"<repo>{os.sep}{relative}"
+        self.assertEqual(reported["findings"], [
+            {
+                **findings[0],
+                "task_id": "[REDACTED]",
+                "subjects": [sanitized_file, relative_subject],
+                "detail": f"The command references {sanitized_file}.",
+            },
+            {
+                **findings[1],
+                "subjects": [f'python -m unittest "<repo>/{relative.as_posix()}"'],
+                "detail": "The criterion is bound to an unscheduled command in <repo>.",
+            },
+        ])
+        self.assertEqual(reported["undetermined"], [{**undetermined, "task_id": "[REDACTED]"}])
+
+        serialized = json.dumps(bundle)
+        for raw in (str(repo), repo.as_posix(), "M1-T1"):
+            self.assertNotIn(json.dumps(raw)[1:-1], serialized)
+        self.assertIs(bundle["redaction_report"]["clean"], True)
 
     def test_panel_trace_optional_fields_preserve_case_redaction_and_billing(self) -> None:
         repo = Path(self.store.get_run(self.run_id)["repo_path"])

@@ -268,3 +268,41 @@ describe('final gate summaries', () => {
     expect(localizeFinalGateSummary(other, 'zh')).toBe(other);
   });
 });
+
+describe('plan lint events', () => {
+  test.each([
+    {
+      kind: 'plan_lint_reported',
+      enLabel: 'Plan check completed',
+      zhLabel: '计划体检完成',
+      enSummary: 'Plan check recorded its findings',
+      zhSummary: '计划体检已记录发现',
+    },
+    {
+      kind: 'plan_lint_failed',
+      enLabel: 'Plan check failed',
+      zhLabel: '计划体检出错',
+      enSummary: 'Plan check could not run',
+      zhSummary: '计划体检未能执行',
+    },
+  ])('localizes $kind in the label and summary tables for en and zh', ({
+    kind, enLabel, zhLabel, enSummary, zhSummary,
+  }) => {
+    expect(translateEventKind(kind, 'en')).toBe(enLabel);
+    expect(translateEventKind(kind, 'zh')).toBe(zhLabel);
+    expect(formatLiveEventMessage(kind, '', 'en')).toEqual({ summary: enSummary });
+    expect(formatLiveEventMessage(kind, '', 'zh')).toEqual({ summary: zhSummary });
+  });
+
+  test.each([
+    ['plan_lint_reported', 'Plan check could not read the RFC snapshot.'],
+    ['plan_lint_failed', 'Evidence file missing: 01_PLAN.dag.json'],
+  ])('never renders the %s raw key in either language', (kind, note) => {
+    const rawKeyPattern = /plan[_ ]lint/i;
+    for (const locale of ['en', 'zh'] as const) {
+      expect(translateEventKind(kind, locale)).not.toMatch(rawKeyPattern);
+      expect(formatLiveEventMessage(kind, '', locale).summary).not.toMatch(rawKeyPattern);
+      expect(formatLiveEventMessage(kind, note, locale).summary).not.toMatch(rawKeyPattern);
+    }
+  });
+});
