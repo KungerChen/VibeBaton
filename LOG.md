@@ -2814,3 +2814,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **合入**：运行期间 main 多了 10 个文档和 LOG 提交，运行没有记录 `start_sha`，走旧版批准路径。先把 8 个未提交文件（`.baton/baton.toml`、`docs/DESIGN_STUDIO_ASSISTANT.md`、`.baton/guided/`、`docs/RFC_STUDIO_WORKBENCH_P11_DRAFT.md`、`research_notes/`）连同 SHA-256 备份到临时目录。在临时工作树把 main 合进 dev（`af58c91`），只有 `LOG.md`、`LOG-INDEX.md` 冲突：取 main 的全文，再把 dev 独有的两条运行记录追加到末尾，并按锚点重算全部索引行号（顺带修正了 main 上 9 条早已错位的行号，核对后全部索引行都指向正确锚点）。合并后前端 1712 条、类型检查、Python 全量 1724 条（跳过 10 条）全过。随后暂存未提交文件、调 `/finalize` 批准，合入为 `613b879`，运行为 `COMPLETED`；恢复暂存后用备份覆盖，8 个文件逐字节校验一致。
 - **验证**：已验证。`613b879` 与 dev 树完全相同；工作区只剩原有的 5 处未提交项；运行状态 `COMPLETED`。回滚可用运行开始时的备份标签 `baton-backup/run-20261205-110544-da3430`（指向 `863823d`）或合入前的 main `1dcf861`。
 - **未做**：未推送。门禁超时可配置（`feat/gate-timeout-config`）和 Studio 门禁可见性、画布修复（`fix/studio-gate-visibility-and-canvas`）两个分支尚未变基合入；执行器快照仍是改过门禁超时的旧快照，未 `promote-seed`；测试计时测量尚未做。
+
+<a id="20261206-013000-gate-timeout-config"></a>
+### [20261206-013000-gate-timeout-config] 门禁命令超时改为可配置（policies.gate_timeout_sec）
+
+- **目的**：自举运行 da3430 的 M2-T06 在 1800 秒硬超时处被掐断，只能改冻结的执行器快照绕过（见 [20261206-002700-da3430-gate-timeout-raise](#20261206-002700-da3430-gate-timeout-raise)）。用户要求提前把超时做成可配置项，避免 Phase 12 再遇到同样问题时又要改快照。测试提速等 da3430 跑完再单独测量。
+- **改动**（分支 `feat/gate-timeout-config`，工作树 `VibeBaton-gate-timeout`）：`config.py` 的 `PolicySettings` 新增 `gate_timeout_sec`，默认 1800，保持原行为；非正数直接报配置错误。引擎的 `_run_gates` 和 Studio 终审时在集成提交上跑的门禁（`_gate_integrated_commit`）都读这个值。`baton.example.toml` 加了一行注释说明。新增 `tests/test_gate_timeout_config.py`。`test_gate_feedback.py`、`test_allocation.py` 里两个假门禁函数的签名补上 `timeout_sec`。
+- **原因**：放在 `[policies]` 而不是 `[daemon]`，因为它约束的是验收策略，和 `machine_gate_before_ai_review` 同类；引擎每次跑门禁都从热加载的配置读取，改 `baton.toml` 后下一次门禁就生效。没有做按里程碑或按任务配置超时，现在没有这个需求。另开分支是因为 da3430 会改 `engine.py`，直接改 main 可能和它的终审合入冲突。
+- **验证**：先写测试，确认失败，再实现。全量 `python -m unittest discover -s tests`：1686 个测试，1657 秒，只有 `test_web_fullstack` 的 2 个用例因新工作树没有 `web/node_modules`、前端构建失败而报错。把主工作树的 `node_modules` 用目录联接挂进来后，重跑 `tests.test_web_fullstack`，5 个全部通过。
+- **后续**：P11 合入 main 后把本分支变基、合入，再 `promote-seed` 更新执行器快照。本地 `.baton/baton.toml` 要加 `gate_timeout_sec = 3600` 才能真正放宽，它是受保护路径，需用户同意后再改。

@@ -998,7 +998,7 @@ class OrchestrationEngine:
         *, task_id: str | None = None, milestone_id: str | None = None, defer_pass_receipts: bool = False,
     ) -> GateSuiteResult:
         """Run a gate suite and record one receipt per command it executed."""
-        suite = await run_gate_suite(commands, workdir=workdir)
+        suite = await run_gate_suite(commands, workdir=workdir, timeout_sec=self.cfg.policies.gate_timeout_sec)
         if not (defer_pass_receipts and suite.passed):
             record_gate_receipts(self.store, run_id, scope, target_id, suite.results,
                                  task_id=task_id, milestone_id=milestone_id)

@@ -1165,7 +1165,9 @@ def _lineage_gate_commands(store: StateStore, chain: list[dict[str, Any]]) -> li
     return commands
 
 
-def _gate_integrated_commit(repo: Path, sha: str, commands: list[str], worktree_root: Path) -> list[dict[str, Any]]:
+def _gate_integrated_commit(
+    repo: Path, sha: str, commands: list[str], worktree_root: Path, timeout_sec: int,
+) -> list[dict[str, Any]]:
     """Run the recorded commands against the exact integrated commit."""
     worktree_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="baton-gates-", dir=worktree_root) as temp_dir:
@@ -1176,7 +1178,7 @@ def _gate_integrated_commit(repo: Path, sha: str, commands: list[str], worktree_
             added = True
             _attach_shared_node_modules(repo, worktree)
             try:
-                suite = asyncio.run(run_gate_suite(commands, workdir=worktree))
+                suite = asyncio.run(run_gate_suite(commands, workdir=worktree, timeout_sec=timeout_sec))
             except (OSError, subprocess.SubprocessError) as exc:
                 raise _LineageError("GATE_EXECUTION_FAILED", f"Could not run configured gates: {exc}") from exc
             results = [asdict(result) for result in suite.results]
@@ -4298,7 +4300,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     if not target:
                         raise _LineageError("INTEGRATION_FAILED", "Integration returned no commit")
                     try:
-                        gates = _gate_integrated_commit(repo, target, _lineage_gate_commands(store, chain), worktree_root)
+                        gates = _gate_integrated_commit(
+                            repo, target, _lineage_gate_commands(store, chain), worktree_root,
+                            self.server.loader.current.policies.gate_timeout_sec,
+                        )
                     except _LineageError as exc:
                         # A failing re-integration gate is evidence too: keep its receipts before refusing.
                         evidence.record_gate_receipts(store, run_id, "final", run_id, exc.details.get("gates") or [])

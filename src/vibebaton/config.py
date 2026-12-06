@@ -59,6 +59,7 @@ class PolicySettings:
     budget_profile: str = "balanced"
     auto_resolve_merge_conflicts: bool = True
     max_conflict_resolve_attempts: int = 1
+    gate_timeout_sec: int = 1800
 
 
 class ApprovalPolicySummary(TypedDict):
@@ -468,6 +469,9 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
         )
     except ValueError as exc:
         raise ValueError(f"Invalid policies.require_human_approval_at. {exc}") from exc
+    gate_timeout_sec = int(p_raw.get("gate_timeout_sec", PolicySettings.gate_timeout_sec))
+    if gate_timeout_sec <= 0:
+        raise ValueError("Invalid policies.gate_timeout_sec. It must be a positive number of seconds.")
     policies = PolicySettings(
         machine_gate_before_ai_review=bool(p_raw.get("machine_gate_before_ai_review", True)),
         max_self_heal_attempts=int(p_raw.get("max_self_heal_attempts", 2)),
@@ -480,6 +484,7 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
         max_conflict_resolve_attempts=int(
             p_raw.get("max_conflict_resolve_attempts", PolicySettings.max_conflict_resolve_attempts)
         ),
+        gate_timeout_sec=gate_timeout_sec,
     )
 
     n_raw = raw.get("notifications", {})

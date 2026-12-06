@@ -471,7 +471,7 @@ class TestTaskDispatchAllocation(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("task_step_up", [e["kind"] for e in self.store.get_events(run_id)])
 
     async def test_next_dispatch_observes_a_hot_reloaded_role_default(self) -> None:
-        def reload_role_during_gate(commands: list[str], *, workdir: Path) -> GateSuiteResult:
+        def reload_role_during_gate(commands: list[str], *, workdir: Path, timeout_sec: int = 1800) -> GateSuiteResult:
             config_path = self.engine.config_loader.path
             config = json.loads(config_path.read_text(encoding="utf-8"))
             config["roles"]["bulk_worker"]["model"] = "updated-model@low"
