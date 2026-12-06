@@ -208,3 +208,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261206-064500-p12-p10-handoff | 2026-12-06 | Phase 12：9 项拍板全部按默认；自动扩大白名单服从审批策略、处置事件带 policy_version、幂等键统一校验；文档期号改为 12 | [LOG.md:3115](LOG.md#20261206-064500-p12-p10-handoff) | 与本条记录同一提交（未推送）
 20261206-070000-p12-merge-into-main | 2026-12-06 | Phase 12 失败诊断与受控处置快进合入 main（c98f811），删除旧草稿副本，抽跑 99 条通过 | [LOG.md:3127](LOG.md#20261206-070000-p12-merge-into-main) | 与本条记录同一提交（未推送）
 20261206-073000-p12-push-restart-seed | 2026-12-06 | 推送 main 与 Phase 12 分支，重建重启 Studio，从干净工作树 promote-seed（快照=f804e98） | [LOG.md:3135](LOG.md#20261206-073000-p12-push-restart-seed) | 与本条记录同一提交
+20261206-074500-readme-policy-and-parallel-tests | 2026-12-06 | README 中英文补自动扩大白名单服从审批策略的说明，测试命令改为并行脚本 | [LOG.md:3143](LOG.md#20261206-074500-readme-policy-and-parallel-tests) | 与本条记录同一提交

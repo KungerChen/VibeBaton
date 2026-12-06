@@ -3139,3 +3139,10 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **推送**：main `a7a39b9..f804e98`；分支 `feat/p11-failure-diagnosis` 同步推到 `c98f811`。
 - **Studio**：主工作树重建前端（`index-Bi1kqU_G.js`），以隐藏窗口运行 `scripts/launch-studio.ps1` 替换 7860 上的进程（101268 → 106792）。`GET /api/config/diagnosis` 返回 `auto_on_failure: true`、`auto_apply: false`，`GET /api/runs/<id>/diagnosis` 对 da3430 正常返回事实包，页面加载新构建。主工作区里其他会话未提交的 `cli.py` 等改动照旧随进程生效，本条未触碰。
 - **快照**：执行时没有守护进程在跑。在 `f804e98` 的临时分离工作树里用其自身 `src` 执行 `promote-seed`，完成后删除临时工作树；新快照的 `src`、`prompts` 与 `f804e98` 逐文件一致，含 `diagnosis.py`，不含未提交的 `windows_icon.py`，`auto_apply_plan` 带 `policy` 参数。上一份快照保留在 `.bootstrap-runner.previous-yosjl86g`。
+
+<a id="20261206-074500-readme-policy-and-parallel-tests"></a>
+### [20261206-074500-readme-policy-and-parallel-tests] README 补审批策略约束与并行测试命令
+
+- **目的**：用户确认 Phase 12 与测试提速两轮有效，按约定更新 README。
+- **改动**：`README.md`、`README.zh-CN.md` 同步改两处。失败诊断一节补一句：运行的审批策略要求人工批准任务范围修订时（`task_scope_amendment`），扩大 `allowed_paths` 一律不自动执行，带诊断信息的重试记下当时的策略版本。参与贡献一节的测试命令改为 `python scripts/run_tests_parallel.py`，并说明并行方式、约 4 分钟与串行约 28 分钟的对比、失败模块单独重跑记 FLAKY、结尾沿用 unittest 格式，串行命令保留为备选。
+- **验证**：会读取 README 的 23 个测试模块用并行脚本跑过，498 条通过（跳过 2 条）。
