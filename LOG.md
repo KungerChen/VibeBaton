@@ -2850,3 +2850,11 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **验证**：在三者合在一起的提交上重跑：前端 1720 条通过、类型检查通过、构建通过，Python 全量 1733 条通过（跳过 10 条），用时 1724 秒。随后 main 快进到 `f17aa33`（`61bb033` 超时配置、`9211e4d` 画布重叠、`f17aa33` 门禁记录与实时输出）。
 - **收尾**：删除两个临时工作树；删除前先拆掉指向主工作树 `web/node_modules` 的目录联接，确认主工作树的依赖目录完好。两个分支名保留未删。
 - **未做**：未推送；执行器快照仍是旧的（`gates.py` 手改为 3600 秒），尚未 `promote-seed`；受保护的 `.baton/baton.toml` 尚未加 `gate_timeout_sec`。主工作区另有其他会话未提交的 `src/vibebaton/cli.py`、`tests/test_desktop_app.py`、`src/vibebaton/windows_icon.py`，本条未触碰。
+
+<a id="20261206-034500-studio-rebuild-restart-gates"></a>
+### [20261206-034500-studio-rebuild-restart-gates] 重建前端并重启 Studio，门禁记录与画布修复生效
+
+- **目的**：用户要求重建并重启 Studio，让刚合入的门禁记录、门禁实时输出界面和画布重叠修复在 7860 上可见。
+- **操作**：在主工作树 `web/` 执行 `npm run build -- --configLoader runner`，再以隐藏窗口运行 `scripts/launch-studio.ps1`，脚本替换了 7860 上的旧进程（116076 → 101268，带 `--app`）。
+- **注意**：主工作区里另一会话未提交的 `src/vibebaton/cli.py`（`ui` 命令在应用窗口模式下启动任务栏图标守护）和新文件 `src/vibebaton/windows_icon.py` 也随这次重启生效；启动前确认过二者能正常导入，本条未修改它们。
+- **验证**：页面加载的新构建 `index-VSwZwNT7.js` 含门禁记录组件；新接口 `GET /api/runs/<id>/gate-logs/<键>` 对未记录的键返回本分支定义的 404 说明，确认服务端是新代码。已完成运行在界面上默认停在验收页，详情面板中的门禁记录此前已在临时 Studio 上用 da3430 验证过，本次未在 7860 上重复点开。
