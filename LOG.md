@@ -3236,3 +3236,11 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **过程**：先用 Studio 接口驳回该决策（驳回后运行转 PAUSED，任务仍是 WAITING_HUMAN；驳回本身不会让任务失败，所以走不了 `/retry`）。改用 Phase 12 的叠加机制：用快照代码 `diagnosis.validate_scope_extension` 校验后，写入一条 `task_scope_extended` 事件（与 `/retry` 写的同类），给 M3-T2 加 `web_assistant.py`、`web_server.py`、`assistant.py`、助手前端 `api.ts`/`types.ts`/`api.test.ts` 和 `tests/test_assistant_chat_integration.py`；`resume_run` 后引擎为该任务开出新的 general 决策，再用 `resolve_decision` 批准并附说明（新增只读 `GET /api/assistant/usage` 汇总账本、不返回正文、不改对话/探测/配置行为），经 `launch_after_resolution` 用快照拉起守护进程（pid 94372）。计划文件未改。
 - **验证**：`effective_allowed_paths` 返回原 3 项加新 7 项；运行恢复 `RUNNING`，M3-T2 第 3 次尝试已派发。`daemon_spawned` 事件因 `launch_after_resolution` 自己也写一次而重复，仅为记录重复。任务能否通过未验证。
 - **备注**：gemini CLI 未登录（`~/.gemini/settings.json` 无认证方式），M2 两次跨模型升级到 `gemini_sub:gemini-2.5-pro` 都在 4 秒内失败后再升到 codex；需用户本人登录或从备用目标中移除，未代为处理。
+
+<a id="20261206-152500-dsh-no-probe-files"></a>
+### [20261206-152500-dsh-no-probe-files] dsh 工作者提示词：禁止在工作树里建探测文件
+
+- **起因**：c452f2 里 deepseek（`dsh_opencode`）三次在工作树建权限探测文件（M1-T3 `scratch_acl_probe.txt`、M2-T2 `.dsh_probe.txt`、M3-T3 `web/src/components/assistant/.acl-probe`），每次触发白名单违规，引擎还原该文件并消耗一次自愈；M3-T3 这次是跑满 2717 秒后才判违规。
+- **改动**：`prompts/l3_dsh_worker.md` 增加第 5 条：不要在工作树建探测、草稿或权限测试文件，工作树本就可写，白名单外的文件即使事后删掉也会让本次尝试失败，临时文件放系统临时目录。引擎按「仓库根 → 包根」顺序读提示词，每次调用现读，所以对在途运行 c452f2 立即生效，无需重启。
+- **放弃的方案**：让引擎忽略未跟踪的探测文件（改产品的白名单判定，范围更大，留待以后）。
+- **验证**：未验证效果，要看 c452f2 后续 dsh 任务是否还出现此类违规。
