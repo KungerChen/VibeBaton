@@ -193,3 +193,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261206-043000-test-speedup | 2026-12-06 | 测试提速：并行脚本加失败模块单独重跑与 unittest 式汇总，修冷却测试负载下偶发失败，规划器禁止任务验收跑全量，AGENTS.md 改用并行脚本（约 4 分钟） | [LOG.md:2862](LOG.md#20261206-043000-test-speedup) | 与本条记录同一提交（未推送）
 20261206-045000-promote-seed | 2026-12-06 | 推送 main（至 2131110），从干净临时工作树 promote-seed，快照与提交逐文件一致 | [LOG.md:2875](LOG.md#20261206-045000-promote-seed) | 与本条记录同一提交
 20261206-050000-gate-timeout-3600 | 2026-12-06 | 本地 .baton/baton.toml 设 gate_timeout_sec = 3600（不提交），仓库代码与执行器快照均读到 3600 | [LOG.md:2884](LOG.md#20261206-050000-gate-timeout-3600) | 与本条记录同一提交（未推送）
+20261206-061500-cleanup-branches-runner-dev | 2026-12-06 | 删除两个已合入本地分支和两份旧执行器快照备份；dev 打标签留底后快进对齐 main | [LOG.md:2891](LOG.md#20261206-061500-cleanup-branches-runner-dev) | 与本条记录同一提交（未推送）

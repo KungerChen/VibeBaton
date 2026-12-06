@@ -2887,3 +2887,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **目的**：新快照的门禁超时回到默认 1800 秒，用户同意在受保护的 `.baton/baton.toml` 里放宽到 3600 秒，防止某期 RFC 仍用串行全量（约 28 分钟）时再撞上限。
 - **改动**：`[policies]` 末尾加一行 `gate_timeout_sec = 3600`，其余不动；改前备份在会话临时目录。该文件是本地改动，按惯例不提交。
 - **验证**：与备份比对只多这一行；用仓库代码和执行器快照分别加载配置，`policies.gate_timeout_sec` 都是 3600；配置热加载，Studio（7860）照常响应。
+
+<a id="20261206-061500-cleanup-branches-runner-dev"></a>
+### [20261206-061500-cleanup-branches-runner-dev] 清理已合入分支、旧执行器快照备份，并把 dev 对齐 main
+
+- **目的**：用户要求先清理第二类遗留事项，再开始 Phase 12。
+- **分支**：删除已合入 main 的本地分支 `feat/gate-timeout-config`（`61bb033`）和 `fix/studio-gate-visibility-and-canvas`（`f17aa33`），二者从未推送。
+- **快照备份**：删除 `.bootstrap-runner.previous-8wa2a1rx`（门禁超时手改为 3600 秒的旧快照）和 `.bootstrap-runner.previous-oim4c_fi`，删除前核对过两者只含旧快照文件；当前 `.bootstrap-runner` 已在上一轮核对与 `2131110` 一致。
+- **dev**：本地 dev 停在 P11 终审前的合并提交 `af58c91`，先打标签 `pre-p12-dev-20261206` 并推到远端留底，再把本地 dev 指向 main（`a7a39b9`）。远端 dev（`863823d`）是 main 的祖先，所以是快进推送，没有强推。
+- **验证**：本地和远端 dev 都是 `a7a39b9`；远端标签存在；`git worktree list` 中不再有已删分支。
