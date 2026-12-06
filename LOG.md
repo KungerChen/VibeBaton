@@ -3171,3 +3171,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **推送**：`main` 到 `332809d`（立项提交），回退标签 `pre-rfc-p13-20261206` 已推到远端；`dev` 快进到 `332809d`，里程碑分支从含新 RFC 的基线开始。
 - **发车**：用执行器快照（`.bootstrap-runner`，对应 `f804e98`）以隐藏窗口执行 `run --mode overnight --detach`，运行 `run-20261206-063223-c452f2`，守护进程 pid 27280。审批策略取项目默认 `smart_guard`（`milestone_amendment`、`final_merge`），门禁超时取本地配置 3600 秒；这是第一次用含规划器第 12 条、门禁实时日志与失败自动诊断的快照施工。
 - **验证**：运行已创建，状态 `PLANNING`，RFC 快照为 Phase 13，策略快照事件与规划器 `role_invoked`（`claude_sub/fable@high`）已落库，守护进程在跑。施工结果未验证。
+
+<a id="20261206-113000-cli-hard-timeout-3600"></a>
+### [20261206-113000-cli-hard-timeout-3600] 全部 CLI 模型调用硬超时调到 3600 秒
+
+- **目的**：运行 c452f2 的 M1 里，deepseek（`dsh_opencode`）两次撞上 1200 秒的单次调用硬超时（M1-T2、M1-T4），都靠升级给 codex 才完成；它成功的调用本身就要 530–850 秒。用户要求全部 CLI 统一调到 3600 秒。
+- **澄清**：用户以为已调到 7200 秒。7200 是 Phase 12 诊断里「延长门禁超时」的上限常量（`diagnosis.py` 的 `MAX_GATE_TIMEOUT_SEC`），门禁超时本身是 3600；模型调用硬超时是另一项配置，此前从未改过。
+- **文件**：本地 `.baton/baton.toml`（受保护路径，用户本轮授权）：`claude_sub`、`agy_sub`、`gemini_sub` 从 2400、`dsh_opencode` 从 1200 改为 3600，`codex_sub` 原本就是 3600。`stall_timeout_sec`（无输出判卡死）未动，`dsh_opencode` 仍为 240。`[daemon] default_hard_timeout_sec = 1800` 只给未写硬超时的提供方兜底，五个 CLI 都显式写了，未改。本地配置不提交。
+- **生效**：引擎在派发下一个任务前热加载配置，不用重启；当时正在跑的 M1-T3 第 5 次尝试仍按旧值。
+- **验证**：用执行器快照的 `load_config` 解析，五个 CLI 的 `hard_timeout_sec` 都是 3600，门禁超时 3600。是否被运行实际采用，要等下一个任务派发后看 `role_completed` 时长，未验证。

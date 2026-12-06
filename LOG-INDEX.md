@@ -212,3 +212,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261206-080000-cleanup-merged-worktrees | 2026-12-06 | 删除已合入的 VibeBaton-p11 与 VibeBaton-unslop 工作树及分支（含远端分支）、旧快照备份，dev 快进到 914426a | [LOG.md:3150](LOG.md#20261206-080000-cleanup-merged-worktrees) | 与本条记录同一提交
 20261206-090000-rfc-p13-assistant-ia | 2026-12-06 | 立项 Phase 13 Studio 助手只读问答（I-a）：上限改为防失控高上限加分页与上下文自动整理，P11 RFC 归档 | [LOG.md:3159](LOG.md#20261206-090000-rfc-p13-assistant-ia) | 与本条记录同一提交
 20261206-093500-p13-bootstrap-start | 2026-12-06 | 推送 Phase 13 立项与回退标签，dev 对齐，自举运行 c452f2 发车（smart_guard，门禁 3600 秒） | [LOG.md:3168](LOG.md#20261206-093500-p13-bootstrap-start) | 与本条记录同一提交
+20261206-113000-cli-hard-timeout-3600 | 2026-12-06 | 全部 CLI 模型调用硬超时调到 3600 秒（本地 baton.toml，deepseek 原 1200 秒两次超时） | [LOG.md:3175](LOG.md#20261206-113000-cli-hard-timeout-3600) | 与本条记录同一提交
