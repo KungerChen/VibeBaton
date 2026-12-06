@@ -215,3 +215,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261206-113000-cli-hard-timeout-3600 | 2026-12-06 | 全部 CLI 模型调用硬超时调到 3600 秒（本地 baton.toml，deepseek 原 1200 秒两次超时） | [LOG.md:3175](LOG.md#20261206-113000-cli-hard-timeout-3600) | 与本条记录同一提交
 20261206-114500-cli-stall-timeout-900 | 2026-12-06 | 全部 CLI 卡死判定统一为 900 秒（本地 baton.toml，dsh_opencode 原 240） | [LOG.md:3184](LOG.md#20261206-114500-cli-stall-timeout-900) | 与本条记录同一提交
 20261206-123000-codex-fast-speed-tier | 2026-12-06 | 模型规格加速度档（`@effort+fast`）：Codex 快速档命令占位符、目录速度档、Studio 设置页与发车栏开关 | [LOG.md:3192](LOG.md#20261206-123000-codex-fast-speed-tier) | 与本条记录同一提交
+20261206-131500-merge-fast-tier-local-config | 2026-12-06 | 速度档快进合入 main（8629665），本机 baton.toml 的 codex 命令加 service_tier 占位符（实测对运行中的旧快照无害） | [LOG.md:3204](LOG.md#20261206-131500-merge-fast-tier-local-config) | 与本条记录同一提交

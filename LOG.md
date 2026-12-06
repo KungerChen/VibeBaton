@@ -3200,3 +3200,11 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **放弃的方案**：角色上单独加 `speed` 字段（备用模型、单次覆盖、会诊成员都要各加一个字段）；未上报速度档的工具也保留速度（会在运行时才因模板缺占位符失败）。
 - **未做**：会诊成员（panelist）选择器没加开关；仓库里被跟踪的 `.baton/baton.toml` 与本机配置的 codex 命令没加 `{speed}`（本机文件有未提交改动且是受保护路径，合入后经同意再改）；计费估算不区分快速档的加价。
 - **验证**：新增 `tests/test_model_speed.py`（10 项）与前端 `modelSpeed.test.ts`（3 项）、`ProjectDefaultsModal.test.ts` 开关用例；相关 Python 模块 123 项通过，前端 130 个文件 1809 项通过，类型检查与构建通过（样式契约要求间距取网格值，已改为 0.25rem）。隔离 Studio（端口 7891、独立状态目录）实测：强制同步后目录里 8 个 Codex 模型带 `fast`、Claude/agy 为空；设置页只有两个 Codex 角色出现开关，开启并保存后演示仓库写入 `gpt-6.2-sol@max+fast`；`vibebaton doctor --role critical_executor` 真实调用成功，Codex 会话记录 `service_tier` 为 `priority`。发车栏开关只有单元测试，未在浏览器里走查。
+
+<a id="20261206-131500-merge-fast-tier-local-config"></a>
+### [20261206-131500-merge-fast-tier-local-config] 速度档合入 main，本机 codex 命令加速度占位符
+
+- **合入**：`feat/codex-fast-tier` 快进合入 `main`（`8629665`）。合入前确认分支改动的文件与主工作区里另一会话未提交的文件没有重叠，那些文件原样保留。
+- **本机配置**：`.baton/baton.toml`（受保护路径，用户本轮授权）的 `codex_sub` 命令在思考强度后加 `"-c", "service_tier=\"{speed}\""`。所有角色仍未开快速档。
+- **对运行中 c452f2 的影响**：自举运行会热加载这份配置，但它内存里是旧快照代码，不认识 `{speed}`，会把 `service_tier="{speed}"` 原样传给 Codex。改之前实测：Codex 只提示该档位不受支持、请求中省略，调用照常以默认速度成功；这类提示条目引擎原本每次调用都会遇到（`computer_use` 配置项被忽略的提示），也不匹配限流正则。所以改配置不影响当前运行。
+- **验证**：用新代码解析本机配置，`gpt-6.2-sol@max` 渲染出的命令不带速度参数，`@max+fast` 带 `-c service_tier="fast"`。Studio（7860）仍是旧构建，重建重启前看不到开关；执行器快照未更新。未推送。
