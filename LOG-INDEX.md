@@ -190,3 +190,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261206-013500-gate-visibility | 2026-12-06 | Studio 任务/里程碑详情显示门禁回执与全量测试汇总；引擎记 gate_started 并写实时日志，新增 gate-logs 接口，详情面板显示运行中门禁的实时输出 | [LOG.md:2835](LOG.md#20261206-013500-gate-visibility) | 与本条记录同一提交
 20261206-033500-gate-branches-merge | 2026-12-06 | 门禁超时可配置与 Studio 门禁可见性两个分支变基合入 main（快进到 f17aa33），合并后全量测试通过 | [LOG.md:2845](LOG.md#20261206-033500-gate-branches-merge) | 与本条记录同一提交（未推送）
 20261206-034500-studio-rebuild-restart-gates | 2026-12-06 | 重建前端并经 launch-studio.ps1 重启 7860，门禁记录、实时输出界面与画布修复生效 | [LOG.md:2854](LOG.md#20261206-034500-studio-rebuild-restart-gates) | 与本条记录同一提交（未推送）
+20261206-043000-test-speedup | 2026-12-06 | 测试提速：并行脚本加失败模块单独重跑与 unittest 式汇总，修冷却测试负载下偶发失败，规划器禁止任务验收跑全量，AGENTS.md 改用并行脚本（约 4 分钟） | [LOG.md:2862](LOG.md#20261206-043000-test-speedup) | 与本条记录同一提交（未推送）
