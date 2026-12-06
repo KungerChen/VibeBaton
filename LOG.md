@@ -2679,3 +2679,18 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **发车**：用 runner（`PYTHONPATH=.bootstrap-runner/src`）以隐藏窗口执行 `run --mode overnight --detach`，运行 `run-20261205-110544-da3430`，守护进程 pid 16768；规划器 `claude_sub/fable@high` 已开始调用。没有传 `--approval-preset`：审批策略取项目默认，`baton.toml` 里的旧数组按 Phase 10 规则展开为 `task_scope_amendment`、`milestone_amendment`、`final_merge`（档位 `custom`），`rfc_signoff` 记弃用告警后忽略。受保护的 `baton.toml` 未改。
 - **验证**：已验证运行创建、策略快照事件 `approval_policy_updated` 与规划器 `role_invoked` 落库，守护进程在跑。施工结果未验证。
 - **提交**：本条记录单独提交。
+
+<a id="20261205-203000-p11-rfc-fix-and-run-retry"></a>
+### [20261205-203000-p11-rfc-fix-and-run-retry] 修正 Phase 11 RFC 两处歧义，批准 M1-T03 修订，扩大 M1-T02 白名单后重试自举运行
+
+- **起因**：自举运行 `run-20261205-110544-da3430` 约一小时后停在 `WAITING_HUMAN`。M1-T01、M1-T04 已通过；M1-T02（`verify_scope` 回归测试）三次门禁失败后判 `FAILED`；M1-T03（验收条件检查测试）提出 `task_scope_amendment`。两处都源于立项时 RFC 的写法，不是执行模型的错。
+  - M1-T02：RFC 同时写了「点分 ID 映射到零个或多个文件记为未能判定」和「本任务新建、仓库里还不存在的测试不报」。T01 按前一句实现，命令里只要有一个新建测试模块，整条命令就记为 `ambiguous_module`，`26e68a` 夹具的 10 个任务一个也标不出。T02 白名单只有测试文件，改不了实现。
+  - M1-T03：RFC 要求体检结论与 `derive_evidence` 的 `bound_not_run` 完全一致，但 `derive_evidence` 只把人工确认的绑定计入 `bound_not_run`（`evidence.py:617`、`:684`），只有计划提议的条件不会落入该状态。
+- **RFC 修正**（[.baton/00_RFC.md](.baton/00_RFC.md)，用户授权）：只有映射到多个文件才算未能判定，零匹配视为新建测试、跳过且不影响同命令其他引用；一致性断言限定在确认绑定范围内，只有提议的条件只断言体检给出 warning。`check_rfc_readiness` 仍为 100、零警告。运行使用发车时的 RFC 快照，此修正只校正规格，不影响在途运行。
+- **运行处置**（按 `26e68a` 的人工修复先例）：
+  - 备份计划为 `01_PLAN.dag.before-m1-t02-scope-fix.json`，在 `01_PLAN.dag.json` 里给 M1-T02 白名单加 `src/vibebaton/plan_lint.py` 和 `tests/test_plan_lint.py`（后者有一条按旧写法断言 `tests.test_missing` → `ambiguous_module`），`verify_cmd` 加跑 `tests.test_plan_lint`，删去原描述里「不得修改 plan_lint.py、留给 M1-T05」一句，追加零匹配规则与「不得为掩盖回归削弱或删除断言」的范围说明；`validate_graph` 通过。
+  - 用 runner 的 `resolve --resume` 批准 M1-T03，备注写明上述一致性范围；守护进程启动后因 M1-T02 已 `FAILED` 立即判里程碑失败，运行转 `FAILED`。
+  - 用 runner 代码按 Studio `/retry` 的同样步骤（`retry_failed_run`、`resume_run`、派生守护进程）重试，运行恢复 `RUNNING`，M1-T02（`codex_sub/gpt-6.2-sol@max`）与 M1-T03 重新执行。
+- **验证**：已验证运行状态、事件与两项任务重新分配落库；两项任务能否通过未验证。
+- **反思**：立项前复核只核了行号，没有逐句核对 RFC 自身规则之间以及与现有证据模型的一致性；这两处本可在立项时发现。
+- **提交**：本条记录与 RFC 修正同一提交。

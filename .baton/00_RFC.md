@@ -92,7 +92,7 @@
    - **`verify_scope`（warning，对应规则 11）**：从 `verify_cmd` 中提取两类测试引用。一是 unittest 点分模块 ID：以 `-m unittest` 之后的参数为准，复用 `gates._failing_test_module` 的最长前缀映射，根目录为 `repo_path`。二是以 `.py` 结尾的相对路径（pytest 风格）。只保留在 `repo_path` 下**已存在**的文件，因为本任务新建的测试不算既有测试；凡是不被任务 `allowed_paths` 匹配的（复用 `git_ops` 的 glob 匹配规则），记一条 `verify_scope`。`allowed_paths` 为空时跳过本项，由 `empty_scope` 报告。以下情况记入 `undetermined`，不报发现：
      - 命令里有 `discover`。
      - 命令调用的是脚本或包管理器，例如 `bash x.sh`、`npm test`、`make`。
-     - 点分 ID 映射到零个或多个文件。
+     - 点分 ID 映射到多个文件（歧义）。映射到零个文件的点分 ID 视为本任务新建的测试，直接跳过，不影响同一命令里其他引用的判定。
    - **`criterion_unscheduled`（warning，对应跟踪矩阵的行缺口）**：用 `evidence.acceptance_criteria(rfc_text)` 取编号验收条件。对每条有绑定的条件，绑定来源先取发车时人工确认的绑定，没有时再取计划里的 `criterion_bindings` 提议。如果绑定里有命令不与任何任务的 `verify_cmd` 或任何里程碑的 `gate_commands` 条目逐字相等，记一条发现，`subjects` 列出这些命令。这类条件在验收页注定落入 `bound_not_run`。没有任何绑定的条件记 `info` 级 `criterion_unbound`，不算警告：现行验收页对它们也有「仅引用」「未关联」两种状态。`rfc_text` 不可用时，本项整体记入 `undetermined`。
    - **`parallel_overlap`（warning，对应 WBS 互斥规则）**：只在同一里程碑内比较，并且只比较依赖图中互不可达的任务对（两者都不是对方的祖先，也就是可能同时运行）。以下情况算重叠：
      - 两边有逐字相同的条目。
@@ -135,7 +135,7 @@
    - RFC 有三条编号验收条件：条件 1 的确认绑定命令与某任务 `verify_cmd` 逐字相同；条件 2 的计划提议命令不在任何 `verify_cmd` 或 `gate_commands` 中；条件 3 无绑定。断言只有条件 2 产生 warning，条件 3 产生 `info` 级 `criterion_unbound`。
    - 同一条件同时有确认绑定和计划提议时，以确认绑定为准。
    - RFC 文本缺失时本项整体进入 `undetermined`。
-   - 体检结论与运行结束后 `derive_evidence` 的 `bound_not_run` 判定一致：在同一夹具上补齐门禁回执事件后，体检标出的条件正好是 `bound_not_run` 的条件。
+   - 体检结论与运行结束后 `derive_evidence` 的 `bound_not_run` 判定在**已确认绑定**范围内一致：在同一夹具上补齐门禁回执事件后，绑定来源为确认绑定的条件里，体检标出的正好是 `bound_not_run` 的条件。`derive_evidence` 只把确认绑定计入 `bound_not_run`（`evidence.py:617`、`:684`），只有计划提议的条件不要求集合相等，只断言体检对它们给出 warning。
 4. **`parallel_overlap`**：同一里程碑有 A、B、C 三个任务，C 依赖 A。A 与 B 都包含 `src/x.py` 时报重叠；A 与 C 有相同条目时不报，因为有依赖、不会并行；跨里程碑的相同条目不报；A 为 `src/*.py`、B 为 `src/y.py` 时报重叠；两边都是 glob 时只增加 `undetermined` 计数。
 5. **`empty_scope`**：规划器路径下 `allowed_paths` 为空的任务报 warning。精简流程计划（`_lean_flow_plan` 生成，`plan_flow_selected.flow == "lean"`）的 `T1` 不报。
 6. **引擎接入与幂等**：

@@ -173,3 +173,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261205-120000-p10-final-gate-merge | 2026-12-05 | Phase 10 自举运行终审合入 main：暂存挡路文件、在 dev 上化解 4 处冲突并修 3 处合并后才暴露的测试，再批准合入 | [LOG.md:2651](LOG.md#20261205-120000-p10-final-gate-merge) | 74e5add, ca8b7e0
 20261205-130000-rfc-studio-workbench-p11-plan-lint | 2026-12-05 | 新 RFC 立项：Studio Workbench Phase 11（计划体检，只报告不拦截）写入 `.baton/00_RFC.md`，归档 Phase 10 RFC，行号按新 main 复核 | [LOG.md:2663](LOG.md#20261205-130000-rfc-studio-workbench-p11-plan-lint) | 与本条记录同一提交
 20261205-191000-p11-push-and-bootstrap-start | 2026-12-05 | 推送 Phase 11 立项与回退标签，本地 dev 对齐新 main，刷新 runner，启动自举运行 `run-20261205-110544-da3430` | [LOG.md:2673](LOG.md#20261205-191000-p11-push-and-bootstrap-start) | 与本条记录同一提交
+20261205-203000-p11-rfc-fix-and-run-retry | 2026-12-05 | 修正 Phase 11 RFC 两处歧义（零匹配点分 ID、确认绑定一致性），批准 M1-T03 修订，扩大 M1-T02 白名单后重试运行 da3430 | [LOG.md:2684](LOG.md#20261205-203000-p11-rfc-fix-and-run-retry) | 与本条记录同一提交
