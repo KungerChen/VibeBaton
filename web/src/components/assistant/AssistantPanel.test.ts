@@ -615,3 +615,16 @@ describe('AssistantPanel', () => {
     });
   });
 });
+
+describe('AssistantReply', () => {
+  test('types a reply out once; remounting it, as reopening the panel does, shows it in full', async () => {
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const { AssistantReply } = await import('./AssistantPanel');
+    const text = 'First line of a long enough reply.\n\nSecond paragraph that the typewriter would reveal later.';
+    const reply = { role: 'assistant', content: text };
+    const first = renderToStaticMarkup(createElement(AssistantReply, { text, animate: true, replyKey: reply }));
+    expect(first).not.toContain('Second paragraph');
+    const again = renderToStaticMarkup(createElement(AssistantReply, { text, animate: true, replyKey: reply }));
+    expect(again).toContain('Second paragraph');
+  });
+});

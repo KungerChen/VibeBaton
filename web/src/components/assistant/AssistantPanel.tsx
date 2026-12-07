@@ -45,12 +45,16 @@ function dividersBefore(dividers: readonly DividerEntry[], index: number): Divid
   return dividers.filter((divider) => divider.beforeMessageIndex === index);
 }
 
-/** Older replies show in full; only the latest completed reply uses the typewriter. */
-function AssistantReply({ text, animate }: { text: string; animate: boolean }) {
+/** Replies that already typed out once; reopening the panel remounts them and must not replay them. */
+const typedReplies = new WeakSet<object>();
+
+/** Older replies show in full; only the latest completed reply uses the typewriter, and only once. */
+export function AssistantReply({ text, animate, replyKey }: { text: string; animate: boolean; replyKey: object }) {
   const { frames, intervalMs } = useMemo(() => typewriterFrames(text), [text]);
   // Decide once, when the reply appears. Starting the next turn hides the animation briefly;
   // it must not restart this reply if that turn ends before producing any text of its own.
-  const play = useRef(animate && frames.length > 1);
+  const play = useRef(animate && frames.length > 1 && !typedReplies.has(replyKey));
+  if (play.current) typedReplies.add(replyKey);
   const animating = play.current;
   const [step, setStep] = useState(animating ? 0 : frames.length - 1);
 
@@ -93,6 +97,39 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
   const [secretBlocked, setSecretBlocked] = useState(false);
   const [failedCardId, setFailedCardId] = useState<string | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const messagesRef = useRef<HTMLOListElement>(null);
+  // Follow new output while the reader is at the bottom; once they scroll up, stay put and offer a jump back.
+  const pinned = useRef(true);
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
+
+  function scrollToLatest(smooth = false) {
+    const list = messagesRef.current;
+    if (!list) return;
+    pinned.current = true;
+    setAwayFromBottom(false);
+    if (typeof list.scrollTo === 'function') list.scrollTo({ top: list.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+    else list.scrollTop = list.scrollHeight;
+  }
+
+  useEffect(() => {
+    const list = messagesRef.current;
+    if (!list) return;
+    const onScroll = () => {
+      const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+      pinned.current = atBottom;
+      setAwayFromBottom(!atBottom);
+    };
+    list.addEventListener('scroll', onScroll, { passive: true });
+    // Streamed text and the typewriter grow the list without a state change here, so watch the DOM.
+    const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(() => {
+      if (pinned.current) list.scrollTop = list.scrollHeight;
+    });
+    observer?.observe(list, { childList: true, subtree: true, characterData: true });
+    return () => {
+      list.removeEventListener('scroll', onScroll);
+      observer?.disconnect();
+    };
+  }, []);
 
   useEffect(() => {
     // The persona is local to the machine, so the panel asks for it in the current UI language.
@@ -124,6 +161,7 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
       return;
     }
     setSecretBlocked(false);
+    scrollToLatest();
     void panelStore.send(message, workspace);
   }
 
@@ -175,7 +213,7 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
         if (!origin && !message.content && !message.stopped) return null;
         return <>
           {origin}
-          {message.content ? <AssistantReply text={message.content} animate={animateReplies && index === latestAssistant} /> : null}
+          {message.content ? <AssistantReply text={message.content} animate={animateReplies && index === latestAssistant} replyKey={message} /> : null}
           {message.stopped ? <p className="assistant-panel__stopped">{copy.stopped}</p> : null}
         </>;
       }
@@ -258,7 +296,7 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
         ) : null}
       </header>
 
-      <ol className="assistant-panel__messages" aria-live="polite">
+      <ol ref={messagesRef} className="assistant-panel__messages" aria-live="polite">
         {state.messages.map((message, index) => {
           const content = renderMessage(message, index);
           return (
@@ -299,6 +337,12 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
             )}
           </li>
         ) : null}
+        {awayFromBottom && (
+          <li className="assistant-panel__to-bottom-slot" aria-hidden="false">
+            <Button size="sm" variant="secondary" className="assistant-panel__to-bottom" data-assistant-to-bottom="true"
+              onClick={() => scrollToLatest(true)}>↓ {copy.toLatest}</Button>
+          </li>
+        )}
       </ol>
 
       {offlineGuide && <div className="assistant-panel__offline">{offlineGuide}</div>}

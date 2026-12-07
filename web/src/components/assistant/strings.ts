@@ -21,6 +21,7 @@ const en = {
   stop: 'Stop generating',
   stopped: 'Generation stopped',
   newConversation: 'New conversation',
+  toLatest: 'Latest',
   conversationMode: {
     label: 'Conversation mode',
     labels: { project: 'Project conversation', temporary: 'Temporary conversation' } satisfies Record<ConversationMode, string>,
@@ -236,6 +237,7 @@ const zh: typeof en = {
   stop: '停止生成',
   stopped: '已停止生成',
   newConversation: '新对话',
+  toLatest: '回到最新',
   conversationMode: {
     label: '对话档位',
     labels: { project: '项目对话', temporary: '临时对话' },

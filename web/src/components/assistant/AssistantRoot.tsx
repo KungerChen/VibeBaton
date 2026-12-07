@@ -264,7 +264,7 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
       <Button variant="outline" size="sm" data-assistant-retry="true" onClick={() => {
         setAttempt((value) => value + 1);
       }}>{copy.retryWorkspaceCheck}</Button>
-    </div> : <p className="assistant-panel__status" role="status">{copy.checkingWorkspace}</p>
+    </div> : <p className="assistant-panel__status assistant-panel__status--delayed" role="status">{copy.checkingWorkspace}</p>
   );
 
   return <>
