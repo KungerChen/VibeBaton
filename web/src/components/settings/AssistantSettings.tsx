@@ -1,0 +1,778 @@
+import './AssistantSettings.css';
+import { useEffect, useId, useRef, useState } from 'react';
+import { useI18n } from '../../i18n';
+import { assistantApi, assistantModelsFromError, type AssistantApiClient } from '../assistant/api';
+import { ASSISTANT_STRINGS } from '../assistant/strings';
+import {
+  tierFromDecision, type AssistantCliOption, type AssistantConfig, type AssistantConfigUpdate,
+  type AssistantModelOption, type AssistantModelsResponse, type AssistantUsage, type ProbeResponse,
+} from '../assistant/types';
+import { Button } from '../ui/button';
+import { Input, Label, Select, Textarea } from '../ui/input';
+
+type Mode = AssistantConfig['mode'];
+
+/** The assistant endpoints the settings form reads and writes. */
+export type AssistantSettingsClient = Pick<
+  AssistantApiClient, 'getConfig' | 'updateConfig' | 'probe' | 'getModels' | 'getUsage'
+>;
+
+export interface AssistantSettingsProps {
+  /** Defaults to the shared assistant API client. */
+  client?: AssistantSettingsClient;
+  /** True when the current workspace has a running build. */
+  running?: boolean;
+  onToast?(message: string, kind?: 'ok' | 'err'): void;
+}
+
+interface AdvancedDraft {
+  contextWindow: string;
+  compactPercent: string;
+  toolCallCap: string;
+  maxMessageChars: string;
+  idleHours: string;
+}
+
+interface Draft {
+  mode: Mode;
+  cli: AssistantConfig['cli'];
+  api: AssistantConfig['api'];
+  headers: string;
+  advanced: AdvancedDraft;
+}
+
+/** Which source the discovered model list belongs to, so an edited endpoint cannot reuse it. */
+interface ModelsFor {
+  source: string;
+  baseUrl: string;
+}
+
+interface ModelsError {
+  message: string;
+  source: string;
+  baseUrl: string;
+}
+
+const MODES: readonly Mode[] = ['default', 'cli', 'api'];
+const PROBE_CHECKS = ['plain', 'sse_text', 'tools', 'stream_tools'] as const;
+const EMPTY = '\u2014';
+
+function fromConfig(config: AssistantConfig): Draft {
+  return {
+    mode: config.mode,
+    cli: { ...config.cli },
+    api: { ...config.api, headers: { ...config.api.headers } },
+    headers: headerText(config.api.headers),
+    advanced: {
+      contextWindow: String(config.advanced.context_window_tokens),
+      compactPercent: String(Math.round(config.advanced.compact_ratio * 1000) / 10),
+      toolCallCap: String(config.advanced.tool_call_cap),
+      maxMessageChars: String(config.advanced.max_message_chars),
+      idleHours: String(config.advanced.session_idle_hours),
+    },
+  };
+}
+
+function headerText(headers: Record<string, string>): string {
+  return Object.entries(headers).map(([name, value]) => `${name}: ${value}`).join('\n');
+}
+
+function parseHeaders(text: string): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const line of text.split(/\r?\n/)) {
+    const colon = line.indexOf(':');
+    if (colon <= 0) continue;
+    const name = line.slice(0, colon).trim();
+    if (name) headers[name] = line.slice(colon + 1).trim();
+  }
+  return headers;
+}
+
+/** The hostname the model request reaches, or "" when the address cannot be parsed. */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The HTTP or CLI destination the default mode actually chooses.
+ *
+ * Mirrors `assistant._http_candidates`, `assistant_probe.choose_default` and
+ * `assistant._cli_targets`: the saved custom endpoint first, then every
+ * workspace HTTP provider's models in list order, then the first ready CLI
+ * chat would target. Chat skips a CLI without a saved model, a configured
+ * role model or a catalog model, so the footer must skip it too. A retained
+ * probe for a provider or model that is no longer a candidate must not win.
+ */
+function defaultDestination(config: AssistantConfig, models: AssistantModelsResponse | null): string {
+  const candidates: { baseUrl: string; model: string }[] = [];
+  const probes = config.probes ?? {};
+  if (config.api.source === 'custom') {
+    candidates.push({ baseUrl: config.api.base_url, model: config.api.model });
+  }
+  for (const provider of models?.providers ?? []) {
+    for (const model of provider.models) {
+      candidates.push({ baseUrl: provider.base_url ?? '', model: model.id });
+    }
+    if (config.api.source === provider.name && config.api.model
+      && !provider.models.some((model) => model.id === config.api.model)) {
+      candidates.push({ baseUrl: provider.base_url ?? '', model: config.api.model });
+    }
+  }
+  for (const candidate of candidates) {
+    if (!candidate.baseUrl.trim() || !candidate.model.trim()) continue;
+    if (probes[candidate.baseUrl]?.[candidate.model]?.plain) {
+      return hostOf(candidate.baseUrl);
+    }
+  }
+  const cli = models?.clis?.find((option) => option.models.length > 0
+    || (config.cli.provider === option.name && Boolean(config.cli.model)));
+  return cli?.tool ?? '';
+}
+
+function destinationFor(
+  draft: Draft, config: AssistantConfig | null, models: AssistantModelsResponse | null,
+): string {
+  const clis = models?.clis ?? [];
+  if (draft.mode === 'cli') {
+    return clis.find((cli) => cli.name === draft.cli.provider)?.tool ?? draft.cli.provider;
+  }
+  if (draft.mode === 'api') {
+    if (draft.api.source === 'custom') return hostOf(draft.api.base_url);
+    const provider = models?.providers.find((item) => item.name === draft.api.source);
+    return hostOf(provider?.base_url ?? '') || draft.api.source;
+  }
+  return config ? defaultDestination(config, models) : '';
+}
+
+function messageOf(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+function integerOr(text: string, fallback: number): number {
+  const value = Number(text);
+  return Number.isFinite(value) && value > 0 ? Math.round(value) : fallback;
+}
+
+function ratioOr(text: string, fallback: number): number {
+  const value = Number(text);
+  return Number.isFinite(value) && value > 0 && value < 100 ? value / 100 : fallback;
+}
+
+function formatCost(value: number): string {
+  if (!Number.isFinite(value)) return EMPTY;
+  const digits = value.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+  return `$${digits || '0'}`;
+}
+
+/** Choose the assistant channel, its CLI or HTTP endpoint, the shared footer and the advanced limits. */
+export function AssistantSettings({ client, running = false, onToast }: AssistantSettingsProps) {
+  const { locale } = useI18n();
+  const copy = ASSISTANT_STRINGS[locale];
+  const settings = copy.settings;
+  const api = client ?? assistantApi;
+  const id = useId();
+  const titleId = `${id}-title`;
+  const [config, setConfig] = useState<AssistantConfig | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [models, setModels] = useState<AssistantModelsResponse | null>(null);
+  const [modelsFor, setModelsFor] = useState<ModelsFor | null>(null);
+  const [modelsError, setModelsError] = useState<ModelsError | null>(null);
+  const [usage, setUsage] = useState<AssistantUsage | null>(null);
+  const [probe, setProbe] = useState<ProbeResponse | null>(null);
+  const [keyDraft, setKeyDraft] = useState('');
+  const [keyEditing, setKeyEditing] = useState(false);
+  const [keyDirty, setKeyDirty] = useState(false);
+  const [busy, setBusy] = useState<'save' | 'probe' | null>(null);
+  const [error, setError] = useState('');
+  const modelsRequest = useRef(0);
+  const probeRequest = useRef(0);
+  // Marks every user edit so a save response that arrives late cannot reset a newer form.
+  const editEpoch = useRef(0);
+
+  function loadModels(source: string, baseUrl: string) {
+    const request = ++modelsRequest.current;
+    const discoveredFor = (discoveredSource: string): ModelsFor => ({
+      source: discoveredSource,
+      // A custom list only belongs to the custom endpoint it was requested for.
+      baseUrl: discoveredSource === 'custom' && source === 'custom' ? baseUrl : '',
+    });
+    void api.getModels().then(
+      (discovered) => {
+        if (request !== modelsRequest.current) return;
+        setModels(discovered);
+        setModelsFor(discoveredFor(discovered.source));
+        setModelsError(null);
+      },
+      (cause: unknown) => {
+        if (request !== modelsRequest.current) return;
+        const partial = assistantModelsFromError(cause);
+        if (partial) {
+          setModels(partial);
+          setModelsFor(discoveredFor(partial.source || source));
+        } else {
+          setModels(null);
+          setModelsFor(null);
+        }
+        setModelsError({ message: messageOf(cause), source, baseUrl });
+      },
+    );
+  }
+
+  useEffect(() => {
+    let current = true;
+    void api.getConfig().then(
+      (saved) => {
+        if (!current) return;
+        setConfig(saved);
+        setDraft(fromConfig(saved));
+        // The model list must be paired with the endpoint it was discovered for.
+        loadModels(saved.api.source, saved.api.base_url);
+      },
+      (cause: unknown) => {
+        if (current) setError(messageOf(cause));
+      },
+    );
+    void api.getUsage().then(
+      (totals) => { if (current) setUsage(totals); },
+      () => {},
+    );
+    return () => {
+      current = false;
+      modelsRequest.current += 1;
+      probeRequest.current += 1;
+    };
+  }, [api]);
+
+  function invalidateProbe() {
+    probeRequest.current += 1;
+    setProbe(null);
+    // A probe that no longer matches the form must not keep the new selection from being probed.
+    setBusy((current) => current === 'probe' ? null : current);
+  }
+
+  function update(patch: Partial<Draft>) {
+    if (draft) editEpoch.current += 1;
+    // A probe result only describes the endpoint and model it ran against.
+    if ('api' in patch || 'cli' in patch || 'headers' in patch) invalidateProbe();
+    setDraft((current) => current ? { ...current, ...patch } : current);
+  }
+
+  function fail(cause: unknown) {
+    const message = messageOf(cause);
+    setError(message);
+    onToast?.(message, 'err');
+  }
+
+  function chooseMode(mode: Mode) {
+    if (!draft) return;
+    const available = models?.clis ?? [];
+    if (mode === 'cli' && available.length > 0
+      && !available.some((cli) => cli.name === draft.cli.provider)) {
+      chooseCli(available[0]);
+    }
+    update({ mode });
+    invalidateProbe();
+    setError('');
+    setKeyDraft('');
+    setKeyEditing(false);
+    setKeyDirty(false);
+  }
+
+  function chooseCli(cli: AssistantCliOption) {
+    if (!draft) return;
+    const current = draft.cli;
+    const known = cli.models.find((model) => model.id === current.model);
+    const model = known?.id ?? cli.models[0]?.id ?? '';
+    const allowed = cli.models.find((option) => option.id === model)?.efforts ?? [];
+    const effort = current.provider === cli.name && allowed.includes(current.effort ?? '')
+      ? current.effort : null;
+    update({ cli: { provider: cli.name, model, effort } });
+  }
+
+  function chooseCliModel(model: AssistantModelOption) {
+    if (!draft) return;
+    const effort = model.efforts.includes(draft.cli.effort ?? '') ? draft.cli.effort : null;
+    update({ cli: { ...draft.cli, model: model.id, effort } });
+  }
+
+  function chooseSource(source: string) {
+    if (!draft) return;
+    const provider = models?.providers.find((item) => item.name === source);
+    const options = provider?.models ?? [];
+    const model = options.some((option) => option.id === draft.api.model)
+      ? draft.api.model
+      : options[0]?.id ?? (source === 'custom' ? draft.api.model : '');
+    const allowed = options.find((option) => option.id === model)?.efforts ?? [];
+    const effort = allowed.includes(draft.api.effort ?? '') ? draft.api.effort : null;
+    update({
+      api: {
+        ...draft.api,
+        source,
+        base_url: source === 'custom' ? draft.api.base_url : provider?.base_url ?? '',
+        model,
+        effort,
+      },
+    });
+    setKeyDraft('');
+    setKeyEditing(false);
+    setKeyDirty(false);
+  }
+
+  function chooseApiModel(model: AssistantModelOption) {
+    if (!draft) return;
+    const effort = model.efforts.includes(draft.api.effort ?? '') ? draft.api.effort : null;
+    update({ api: { ...draft.api, model: model.id, effort } });
+  }
+
+  async function persist(): Promise<AssistantConfig | null> {
+    if (!draft || !config) return null;
+    const previous = config;
+    const payload: AssistantConfigUpdate = {
+      mode: draft.mode,
+      advanced: {
+        context_window_tokens: integerOr(draft.advanced.contextWindow, config.advanced.context_window_tokens),
+        compact_ratio: ratioOr(draft.advanced.compactPercent, config.advanced.compact_ratio),
+        tool_call_cap: integerOr(draft.advanced.toolCallCap, config.advanced.tool_call_cap),
+        max_message_chars: integerOr(draft.advanced.maxMessageChars, config.advanced.max_message_chars),
+        session_idle_hours: integerOr(draft.advanced.idleHours, config.advanced.session_idle_hours),
+      },
+    };
+    if (draft.mode === 'cli') payload.cli = { ...draft.cli };
+    if (draft.mode === 'api') {
+      payload.api = { ...draft.api, headers: parseHeaders(draft.headers) };
+      if (draft.api.source === 'custom' && keyDirty) payload.api_key = keyDraft;
+    }
+    const epoch = editEpoch.current;
+    const saved = await api.updateConfig(payload);
+    // The response describes the endpoint saved by this request. If the form or
+    // the key editor changed while it was in flight, applying it would pair that
+    // endpoint with the newer form and its probe result.
+    if (epoch !== editEpoch.current) return saved;
+    setConfig(saved);
+    setDraft(fromConfig(saved));
+    setKeyDraft('');
+    setKeyEditing(false);
+    setKeyDirty(false);
+    if (saved.api.source !== previous.api.source || saved.api.base_url !== previous.api.base_url) {
+      // The old list described another endpoint. Fetch the saved one before offering a select.
+      setModels(null);
+      setModelsFor(null);
+      setModelsError(null);
+      loadModels(saved.api.source, saved.api.base_url);
+    }
+    return saved;
+  }
+
+  async function handleSave() {
+    if (!draft || busy) return;
+    setBusy('save');
+    setError('');
+    try {
+      await persist();
+      onToast?.(settings.saved, 'ok');
+    } catch (cause) {
+      fail(cause);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleProbe() {
+    if (!draft || draft.mode !== 'api' || busy) return;
+    const request = ++probeRequest.current;
+    setBusy('probe');
+    setError('');
+    setProbe(null);
+    try {
+      const saved = await persist();
+      if (!saved || request !== probeRequest.current) return;
+      const result = await api.probe({ ...saved.api });
+      if (request !== probeRequest.current) return;
+      setProbe(result);
+      setConfig((current) => current ? {
+        ...current,
+        probes: {
+          ...current.probes,
+          [result.base_url]: { ...current.probes[result.base_url], [result.model]: result.probe },
+        },
+      } : current);
+      const totals = await api.getUsage();
+      if (request === probeRequest.current) setUsage(totals);
+    } catch (cause) {
+      if (request === probeRequest.current) fail(cause);
+    } finally {
+      if (request === probeRequest.current) setBusy(null);
+    }
+  }
+
+  const scope = <span className="settings-scope-badge" data-scope="local">{settings.localOnly}</span>;
+  if (!draft) {
+    return <section className="assistant-settings" data-assistant-settings="true" aria-labelledby={titleId}>
+      <h3 id={titleId}>{copy.title} {scope}</h3>
+      {error && <p role="alert" data-assistant-error>{error}</p>}
+    </section>;
+  }
+
+  const clis = models?.clis ?? [];
+  const providers = models?.providers ?? [];
+  const selectedCli = clis.find((cli) => cli.name === draft.cli.provider);
+  const cliEfforts = selectedCli?.models.find((model) => model.id === draft.cli.model)?.efforts ?? [];
+  const providerNames = providers.map((provider) => provider.name);
+  if (draft.api.source !== 'custom' && !providerNames.includes(draft.api.source)) {
+    providerNames.unshift(draft.api.source);
+  }
+  const customModels = modelsFor !== null && modelsFor.source === 'custom'
+    && modelsFor.baseUrl !== '' && modelsFor.baseUrl === draft.api.base_url;
+  const apiModels = draft.api.source === 'custom'
+    ? (customModels ? models?.models ?? [] : [])
+    : (providers.find((provider) => provider.name === draft.api.source)?.models ?? []);
+  const selectedApiModel = apiModels.find((model) => model.id === draft.api.model);
+  const manualApiModel = draft.api.source === 'custom'
+    && (!customModels || models?.allow_manual === true);
+  const modelsErrorVisible = modelsError !== null && modelsError.source === draft.api.source
+    && modelsError.baseUrl === draft.api.base_url;
+  const destination = destinationFor(draft, config, models);
+  const keyValue = keyEditing ? keyDraft : (config?.api_key_masked ?? '');
+
+  return <section className="assistant-settings" data-assistant-settings="true" aria-labelledby={titleId}>
+    <h3 id={titleId}>{copy.title} {scope}</h3>
+    {error && <p role="alert" data-assistant-error>{error}</p>}
+
+    <div className="assistant-settings__modes" role="radiogroup" aria-label={copy.title}>
+      {MODES.map((mode) => <label className="assistant-settings__mode" key={mode}>
+        <input
+          type="radio"
+          name={`${id}-mode`}
+          value={mode}
+          data-assistant-mode={mode}
+          checked={draft.mode === mode}
+          onChange={(event) => chooseMode(event.currentTarget.value as Mode)}
+        />
+        <span>{settings.modes[mode]}</span>
+      </label>)}
+    </div>
+
+    {draft.mode === 'cli' && <section className="assistant-settings__panel" aria-label={settings.modes.cli}
+      data-assistant-cli-panel="true">
+      {clis.length === 0
+        ? <p className="assistant-settings__hint">{settings.unavailable}</p>
+        : <div className="assistant-settings__clis" role="radiogroup" aria-label={settings.modes.cli}>
+          {clis.map((cli) => <div
+            className="assistant-settings__cli"
+            key={cli.name}
+            data-assistant-cli={cli.name}
+            data-selected={draft.cli.provider === cli.name ? 'true' : 'false'}
+          >
+            <label className="assistant-settings__choice">
+              <input
+                type="radio"
+                name={`${id}-cli`}
+                value={cli.name}
+                data-assistant-cli-choice={cli.name}
+                checked={draft.cli.provider === cli.name}
+                onChange={() => chooseCli(cli)}
+              />
+              <span>{cli.name}</span>
+              <code>{cli.tool}</code>
+            </label>
+            <code className="assistant-settings__args" data-assistant-cli-args={cli.name}>
+              {(cli.args ?? []).join(' ')}
+            </code>
+          </div>)}
+        </div>}
+      {selectedCli && <div className="assistant-settings__grid">
+        <div className="assistant-settings__field">
+          <Label htmlFor={`${id}-cli-model`}>{copy.model}</Label>
+          {selectedCli.models.length > 0
+            ? <Select
+              id={`${id}-cli-model`}
+              data-assistant-cli-model="true"
+              value={draft.cli.model}
+              onChange={(event) => {
+                const model = selectedCli.models.find((option) => option.id === event.currentTarget.value);
+                if (model) chooseCliModel(model);
+              }}
+            >
+              {selectedCli.models.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
+              {draft.cli.model && !selectedCli.models.some((model) => model.id === draft.cli.model)
+                && <option value={draft.cli.model}>{draft.cli.model}</option>}
+            </Select>
+            : <Input
+              id={`${id}-cli-model`}
+              data-assistant-cli-model="true"
+              value={draft.cli.model}
+              onChange={(event) => update({ cli: { ...draft.cli, model: event.currentTarget.value } })}
+            />}
+        </div>
+        <div className="assistant-settings__field">
+          <Label htmlFor={`${id}-cli-effort`}>{settings.effort}</Label>
+          <Select
+            id={`${id}-cli-effort`}
+            data-assistant-cli-effort="true"
+            value={draft.cli.effort ?? ''}
+            onChange={(event) => update({
+              cli: { ...draft.cli, effort: event.currentTarget.value || null },
+            })}
+          >
+            <option value="">{EMPTY}</option>
+            {cliEfforts.map((effort) => <option key={effort} value={effort}>{effort}</option>)}
+            {draft.cli.effort && !cliEfforts.includes(draft.cli.effort)
+              && <option value={draft.cli.effort}>{draft.cli.effort}</option>}
+          </Select>
+        </div>
+      </div>}
+      {running && <p className="assistant-settings__hint" data-assistant-shared-quota="true">
+        {settings.sharedQuota}
+      </p>}
+    </section>}
+
+    {draft.mode === 'api' && <section className="assistant-settings__panel" aria-label={settings.modes.api}
+      data-assistant-api="true">
+      <div className="assistant-settings__grid">
+        <div className="assistant-settings__field">
+          <Label htmlFor={`${id}-source`}>{settings.provider}</Label>
+          <Select
+            id={`${id}-source`}
+            data-assistant-source="true"
+            value={draft.api.source}
+            onChange={(event) => chooseSource(event.currentTarget.value)}
+          >
+            <option value="custom">{settings.custom}</option>
+            {providerNames.map((name) => <option key={name} value={name}>{name}</option>)}
+          </Select>
+        </div>
+        {draft.api.source === 'custom' && <>
+          <div className="assistant-settings__field">
+            <Label htmlFor={`${id}-base-url`}>{settings.baseUrl}</Label>
+            <Input
+              id={`${id}-base-url`}
+              type="url"
+              spellCheck={false}
+              data-assistant-base-url="true"
+              value={draft.api.base_url}
+              onChange={(event) => update({ api: { ...draft.api, base_url: event.currentTarget.value } })}
+            />
+          </div>
+          <div className="assistant-settings__field">
+            <Label htmlFor={`${id}-api-key`}>{settings.apiKey}</Label>
+            <Input
+              id={`${id}-api-key`}
+              type={keyEditing ? 'password' : 'text'}
+              autoComplete="off"
+              spellCheck={false}
+              data-assistant-api-key="true"
+              readOnly={!keyEditing}
+              value={keyValue}
+              onFocus={() => {
+                editEpoch.current += 1;
+                setKeyEditing(true);
+              }}
+              onBlur={() => { if (!keyDirty) setKeyEditing(false); }}
+              onChange={(event) => {
+                editEpoch.current += 1;
+                invalidateProbe();
+                setKeyEditing(true);
+                setKeyDirty(true);
+                setKeyDraft(event.currentTarget.value);
+              }}
+            />
+          </div>
+        </>}
+        <div className="assistant-settings__field">
+          <Label htmlFor={`${id}-model`}>{copy.model}</Label>
+          {apiModels.length > 0 && !manualApiModel
+            ? <Select
+              id={`${id}-model`}
+              data-assistant-model="true"
+              value={draft.api.model}
+              onChange={(event) => {
+                const model = apiModels.find((option) => option.id === event.currentTarget.value);
+                if (model) chooseApiModel(model);
+              }}
+            >
+              {apiModels.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
+              {draft.api.model && !selectedApiModel && <option value={draft.api.model}>{draft.api.model}</option>}
+            </Select>
+            : <Input
+              id={`${id}-model`}
+              data-assistant-model="true"
+              value={draft.api.model}
+              onChange={(event) => update({ api: { ...draft.api, model: event.currentTarget.value } })}
+            />}
+        </div>
+        <div className="assistant-settings__field">
+          <Label htmlFor={`${id}-api-effort`}>{settings.effort}</Label>
+          <Select
+            id={`${id}-api-effort`}
+            data-assistant-api-effort="true"
+            value={draft.api.effort ?? ''}
+            onChange={(event) => update({
+              api: { ...draft.api, effort: event.currentTarget.value || null },
+            })}
+          >
+            <option value="">{EMPTY}</option>
+            {(selectedApiModel?.efforts ?? []).map((effort) => <option key={effort} value={effort}>{effort}</option>)}
+            {draft.api.effort && !(selectedApiModel?.efforts ?? []).includes(draft.api.effort)
+              && <option value={draft.api.effort}>{draft.api.effort}</option>}
+          </Select>
+        </div>
+      </div>
+      {modelsErrorVisible && <p role="alert" className="assistant-settings__hint"
+        data-assistant-models-error="true">
+        {modelsError?.message}
+      </p>}
+      {draft.api.source === 'custom' && <div className="assistant-settings__field">
+        <Label htmlFor={`${id}-headers`}>{settings.headers}</Label>
+        <Textarea
+          id={`${id}-headers`}
+          rows={3}
+          spellCheck={false}
+          data-assistant-headers="true"
+          value={draft.headers}
+          onChange={(event) => update({ headers: event.currentTarget.value })}
+        />
+      </div>}
+      {probe && <section className="assistant-settings__probe" data-assistant-probe-result="true" aria-live="polite">
+        <h4>{settings.probe}</h4>
+        <ul role="list">
+          {PROBE_CHECKS.map((check) => <li
+            key={check}
+            data-assistant-probe-check={check}
+            data-supported={probe.probe[check] ? 'true' : 'false'}
+          >
+            <span>{settings.probeChecks[check]}</span>
+            <strong>{probe.probe[check] ? settings.supported : settings.unavailable}</strong>
+          </li>)}
+        </ul>
+        <p className="assistant-settings__tier" data-assistant-tier={probe.tier}>
+          {copy.tierLabels[tierFromDecision(probe.tier)]}
+        </p>
+        {probe.effort_fallback && <p className="assistant-settings__hint">{settings.effortFallback}</p>}
+      </section>}
+    </section>}
+
+    <div className="assistant-settings__actions">
+      <Button primary data-assistant-save="true" disabled={busy !== null} onClick={() => void handleSave()}>
+        {settings.save}
+      </Button>
+      {draft.mode === 'api' && <Button data-assistant-probe="true" disabled={busy !== null}
+        onClick={() => void handleProbe()}>
+        {settings.probe}
+      </Button>}
+    </div>
+
+    <details className="assistant-settings__advanced" data-assistant-advanced="true">
+      <summary>{settings.advanced}</summary>
+      <div className="assistant-settings__grid">
+        <div className="assistant-settings__field">
+          <Label htmlFor={`${id}-context-window`}>{settings.contextWindow}</Label>
+          <Input
+            id={`${id}-context-window`}
+            type="number"
+            min={1}
+            max={10_000_000}
+            data-assistant-advanced-field="context_window_tokens"
+            value={draft.advanced.contextWindow}
+            onChange={(event) => update({
+              advanced: { ...draft.advanced, contextWindow: event.currentTarget.value },
+            })}
+          />
+        </div>
+        <div className="assistant-settings__field">
+          <Label htmlFor={`${id}-compact-ratio`}>{settings.compactRatio}</Label>
+          <div className="assistant-settings__control">
+            <Input
+              id={`${id}-compact-ratio`}
+              type="number"
+              min={1}
+              max={99}
+              data-assistant-advanced-field="compact_ratio"
+              value={draft.advanced.compactPercent}
+              onChange={(event) => update({
+                advanced: { ...draft.advanced, compactPercent: event.currentTarget.value },
+              })}
+            />
+            <span aria-hidden="true">%</span>
+          </div>
+        </div>
+        <div className="assistant-settings__field">
+          <Label htmlFor={`${id}-tool-cap`}>{settings.toolCallCap}</Label>
+          <Input
+            id={`${id}-tool-cap`}
+            type="number"
+            min={1}
+            max={1_000}
+            data-assistant-advanced-field="tool_call_cap"
+            value={draft.advanced.toolCallCap}
+            onChange={(event) => update({
+              advanced: { ...draft.advanced, toolCallCap: event.currentTarget.value },
+            })}
+          />
+        </div>
+        <div className="assistant-settings__field">
+          <Label htmlFor={`${id}-message-length`}>{settings.maxMessageLength}</Label>
+          <Input
+            id={`${id}-message-length`}
+            type="number"
+            min={1}
+            max={1_000_000}
+            data-assistant-advanced-field="max_message_chars"
+            value={draft.advanced.maxMessageChars}
+            onChange={(event) => update({
+              advanced: { ...draft.advanced, maxMessageChars: event.currentTarget.value },
+            })}
+          />
+        </div>
+        <div className="assistant-settings__field">
+          <Label htmlFor={`${id}-idle-hours`}>{settings.sessionIdleHours}</Label>
+          <div className="assistant-settings__control">
+            <Input
+              id={`${id}-idle-hours`}
+              type="number"
+              min={1}
+              max={720}
+              data-assistant-advanced-field="session_idle_hours"
+              value={draft.advanced.idleHours}
+              onChange={(event) => update({
+                advanced: { ...draft.advanced, idleHours: event.currentTarget.value },
+              })}
+            />
+            <span aria-hidden="true">h</span>
+          </div>
+        </div>
+      </div>
+    </details>
+
+    <footer className="assistant-settings__footer" data-assistant-footer="true">
+      <p className="assistant-settings__destination">
+        <span>{copy.dataDestination}</span>
+        <strong data-assistant-destination="true">{destination || EMPTY}</strong>
+      </p>
+      <h4 className="assistant-settings__usage-title">{settings.usage}</h4>
+      <dl className="assistant-settings__usage" data-assistant-usage="true">
+        <div>
+          <dt>{settings.calls}</dt>
+          <dd data-assistant-usage="calls">{usage ? usage.calls.toLocaleString(locale) : EMPTY}</dd>
+        </div>
+        <div>
+          <dt>{settings.tokens}</dt>
+          <dd data-assistant-usage="tokens">{usage ? usage.tokens.toLocaleString(locale) : EMPTY}</dd>
+        </div>
+        <div>
+          <dt>{settings.reportedCost}</dt>
+          <dd data-assistant-usage="reportedCost">{usage ? formatCost(usage.reported_cost_usd) : EMPTY}</dd>
+        </div>
+        <div>
+          <dt>{settings.unreportedCalls}</dt>
+          <dd data-assistant-usage="unreportedCalls">
+            {usage ? usage.unreported_calls.toLocaleString(locale) : EMPTY}
+          </dd>
+        </div>
+      </dl>
+    </footer>
+  </section>;
+}

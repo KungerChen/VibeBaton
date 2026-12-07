@@ -1,0 +1,5 @@
+/* Leave a lane for the assistant launcher beside the Toast stack. */
+#root > .toast-host {
+  inset-inline-end: 4.5rem;
+  width: min(23rem, calc(100% - 5.5rem));
+}

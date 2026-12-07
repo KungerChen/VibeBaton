@@ -1,5 +1,8 @@
 import './MarkdownView.css';
-import { Fragment, memo, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useI18n } from '../../i18n';
+import type { Locale } from '../../i18n/messages';
+import { ASSISTANT_STRINGS } from '../assistant/strings';
 
 export type TableAlign = 'left' | 'center' | 'right';
 
@@ -229,8 +232,34 @@ export function MarkdownInline({ text }: { text: string }) {
 }
 
 // Prompts and outputs reach 200 KB, so parse only when the text changes.
-export const MarkdownView = memo(function MarkdownView({ markdown }: { markdown: string }) {
-  const blocks = parseMarkdownBlocks(markdown);
+export const MarkdownView = memo(function MarkdownView({
+  markdown,
+  locale: localeOverride,
+}: { markdown: string; locale?: Locale }) {
+  const { locale: contextLocale } = useI18n();
+  // The assistant owns the copy labels, so code blocks follow the same bilingual text.
+  const labels = ASSISTANT_STRINGS[localeOverride ?? contextLocale];
+  // Remember the copied code as well: streaming can replace the block at the same index.
+  const [copied, setCopied] = useState<{ index: number; code: string } | null>(null);
+  const resetTimer = useRef<number | null>(null);
+  // Copying or clearing the transient label must not re-parse the whole report.
+  const blocks = useMemo(() => parseMarkdownBlocks(markdown), [markdown]);
+
+  useEffect(() => () => {
+    if (resetTimer.current !== null) globalThis.clearTimeout(resetTimer.current);
+  }, []);
+
+  async function copyCode(index: number, code: string) {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(code);
+    } catch {
+      return;
+    }
+    setCopied({ index, code });
+    if (resetTimer.current !== null) globalThis.clearTimeout(resetTimer.current);
+    resetTimer.current = globalThis.setTimeout(() => setCopied(null), 2000);
+  }
 
   return (
     <div className="markdown-view">
@@ -246,12 +275,23 @@ export const MarkdownView = memo(function MarkdownView({ markdown }: { markdown:
             return <blockquote key={index}>{renderInline(block.text)}</blockquote>;
           case 'hr':
             return <hr key={index} />;
-          case 'code':
+          case 'code': {
+            const copiedNow = copied?.index === index && copied.code === block.code;
             return (
-              <pre key={index} data-command={/^(?:sh|bash|zsh|powershell|pwsh|cmd)$/i.test(block.language) || undefined}>
-                <code>{block.code}</code>
-              </pre>
+              <div className="markdown-view__code" key={index}>
+                <button
+                  type="button"
+                  className="markdown-view__copy"
+                  data-copied={copiedNow ? 'true' : undefined}
+                  aria-label={copiedNow ? labels.copied : labels.copyCode}
+                  onClick={() => copyCode(index, block.code)}
+                >
+                  {copiedNow ? labels.copied : labels.copyCode}
+                </button>
+                <pre data-command={/^(?:sh|bash|zsh|powershell|pwsh|cmd)$/i.test(block.language) || undefined}><code>{block.code}</code></pre>
+              </div>
             );
+          }
           case 'list': {
             const ListTag = block.ordered ? 'ol' : 'ul';
             return (

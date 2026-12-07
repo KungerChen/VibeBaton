@@ -71,6 +71,12 @@
   font-size: var(--fs-body);
 }
 
+.markdown-view__code {
+  display: grid;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
 .markdown-view pre {
   margin: 0;
   padding: 0.75rem 1rem;
@@ -79,6 +85,33 @@
   border: 1px solid var(--border);
   border-radius: 0.625rem;
   background: var(--muted);
+}
+
+.markdown-view__copy {
+  justify-self: end;
+  padding: 0.125rem 0.375rem;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: var(--card);
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+
+.markdown-view__copy:hover {
+  border-color: var(--border-strong);
+  color: var(--text-strong);
+}
+
+.markdown-view__copy[data-copied='true'] {
+  color: var(--text-strong);
+}
+
+.markdown-view__copy:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 .markdown-view pre[data-command] {

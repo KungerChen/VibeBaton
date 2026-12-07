@@ -1,0 +1,677 @@
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, assert, describe, expect, test, vi } from 'vitest';
+import { ApiError } from '../../api/client';
+import { I18nProvider } from '../../i18n';
+import type { Locale } from '../../i18n/messages';
+import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { ASSISTANT_STRINGS } from '../assistant/strings';
+import type {
+  AssistantConfig, AssistantConfigUpdate, AssistantModelsResponse, AssistantUsage, ProbeResponse, ProbeResult,
+} from '../assistant/types';
+import {
+  AssistantSettings, type AssistantSettingsClient, type AssistantSettingsProps,
+} from './AssistantSettings';
+
+const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+
+const MASK = '****mask';
+const SAVED_MASK = '****saved';
+const RAW_KEY = 'sk-fixture-private-key-0123456789';
+
+const CONFIG: AssistantConfig = {
+  mode: 'default',
+  cli: { provider: '', model: '', effort: null },
+  api: {
+    source: 'custom', base_url: 'https://model.example/v1', model: 'fixture-model', effort: null, headers: {},
+  },
+  probes: {},
+  advanced: {
+    context_window_tokens: 128_000,
+    compact_ratio: 0.8,
+    tool_call_cap: 50,
+    max_message_chars: 100_000,
+    session_idle_hours: 24,
+  },
+  api_key_masked: MASK,
+};
+
+const MODELS: AssistantModelsResponse = {
+  source: 'custom',
+  providers: [{
+    name: 'workspace_http',
+    base_url: 'https://workspace.example/v1',
+    models: [{ id: 'workspace-model', label: 'Workspace model', efforts: ['low', 'high'] }],
+  }],
+  clis: [
+    {
+      name: 'codex_sub',
+      tool: 'codex',
+      args: ['exec', '--sandbox', 'read-only'],
+      models: [{ id: 'fixture-cli', label: 'Fixture CLI', efforts: ['low', 'high'] }],
+    },
+    {
+      name: 'claude_sub',
+      tool: 'claude',
+      args: ['-p'],
+      models: [{ id: 'claude-model', label: 'Claude model', efforts: ['low'] }],
+    },
+  ],
+  readiness: [],
+  models: [{ id: 'custom-model', label: 'Custom model', efforts: ['low'] }],
+  allow_manual: false,
+};
+
+const USAGE: AssistantUsage = {
+  calls: 3,
+  tokens: 120,
+  reported_cost_usd: 0.25,
+  unreported_calls: 1,
+};
+
+const PROBE: ProbeResponse = {
+  base_url: 'https://model.example/v1',
+  model: 'fixture-model',
+  probe: {
+    plain: true,
+    sse_text: false,
+    tools: true,
+    stream_tools: false,
+    timestamp: '2026-12-06T00:00:00Z',
+    reason: '',
+  },
+  tier: 'query_on_demand_typewriter',
+  effort_fallback: true,
+};
+
+function probeRecord(plain: boolean): ProbeResult {
+  return {
+    plain, sse_text: false, tools: false, stream_tools: false, timestamp: '2026-12-06T00:00:00Z', reason: '',
+  };
+}
+
+let roots: Root[] = [];
+
+afterEach(async () => {
+  for (const root of roots) await act(async () => root.unmount());
+  roots = [];
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+interface MountOptions {
+  locale?: Locale;
+  client?: AssistantSettingsClient;
+  running?: boolean;
+  onToast?: AssistantSettingsProps['onToast'];
+}
+
+function makeClient(overrides: Partial<AssistantSettingsClient> = {}): AssistantSettingsClient {
+  return {
+    getConfig: vi.fn(async () => structuredClone(CONFIG)),
+    updateConfig: vi.fn(async (update: AssistantConfigUpdate) => ({
+      ...structuredClone(CONFIG), ...update,
+    }) as AssistantConfig),
+    probe: vi.fn(async () => structuredClone(PROBE)),
+    getModels: vi.fn(async () => structuredClone(MODELS)),
+    getUsage: vi.fn(async () => structuredClone(USAGE)),
+    ...overrides,
+  };
+}
+
+async function mount(options: MountOptions = {}) {
+  const doc = new TestDocument();
+  const win = Object.assign(new EventTarget(), {
+    document: doc,
+    HTMLIFrameElement: class {},
+    localStorage: { getItem: () => options.locale ?? 'en' },
+  });
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('window', win);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+  const root = createRoot(container as unknown as HTMLElement);
+  roots.push(root);
+  const client = options.client ?? makeClient();
+  await act(async () => {
+    root.render(createElement(I18nProvider, null, createElement(AssistantSettings, {
+      client,
+      running: options.running ?? false,
+      onToast: options.onToast,
+    })));
+  });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  return { container, client };
+}
+
+function find(container: TestElement, predicate: (el: TestElement) => boolean, label: string): TestElement {
+  const [element] = collectElements(container, predicate);
+  assert(element, `Missing ${label}`);
+  return element;
+}
+
+function modeRadio(container: TestElement, mode: string): TestElement {
+  return find(container, (el) => el.getAttribute('data-assistant-mode') === mode, `${mode} mode`);
+}
+
+function byAttribute(container: TestElement, attribute: string, label: string): TestElement {
+  return find(container, (el) => el.hasAttribute(attribute), label);
+}
+
+async function change(target: TestElement, value: string) {
+  await act(async () => {
+    const handler = propsOf(target).onChange as ((event: { currentTarget: { value: string } }) => void) | undefined;
+    assert(handler, 'Missing change handler');
+    handler({ currentTarget: { value } });
+  });
+}
+
+async function click(target: TestElement) {
+  await act(async () => {
+    target.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
+  });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+}
+
+async function focus(target: TestElement) {
+  await act(async () => {
+    const handler = propsOf(target).onFocus as (() => void) | undefined;
+    handler?.();
+  });
+}
+
+function primaries(container: TestElement): TestElement[] {
+  return collectElements(container, (el) => el.getAttribute('data-primary') === 'true');
+}
+
+describe('AssistantSettings modes', () => {
+  test('renders three modes with the local-only badge and the ready CLI launchers', async () => {
+    const { container, client } = await mount({ running: true });
+    const copy = ASSISTANT_STRINGS.en;
+
+    expect(collectElements(container, (el) => el.hasAttribute('data-assistant-mode'))).toHaveLength(3);
+    expect(byAttribute(container, 'data-scope', 'local-only badge').textContent)
+      .toBe(copy.settings.localOnly);
+    expect(collectElements(container, (el) => el.hasAttribute('data-assistant-cli'))).toHaveLength(0);
+    expect(primaries(container)).toHaveLength(1);
+
+    await change(modeRadio(container, 'cli'), 'cli');
+
+    expect(collectElements(container, (el) => el.hasAttribute('data-assistant-cli'))).toHaveLength(2);
+    expect(byAttribute(container, 'data-assistant-cli-args', 'CLI args').textContent.trim())
+      .toBe('exec --sandbox read-only');
+    expect(byAttribute(container, 'data-assistant-shared-quota', 'quota hint').textContent)
+      .toBe(copy.settings.sharedQuota);
+    expect(byAttribute(container, 'data-assistant-cli-model', 'CLI model picker')).toBeDefined();
+    expect(byAttribute(container, 'data-assistant-cli-effort', 'CLI effort picker')).toBeDefined();
+    expect(primaries(container)).toHaveLength(1);
+
+    await change(modeRadio(container, 'api'), 'api');
+
+    expect(collectElements(container, (el) => el.hasAttribute('data-assistant-cli'))).toHaveLength(0);
+    expect(byAttribute(container, 'data-assistant-base-url', 'endpoint field')).toBeDefined();
+    expect(byAttribute(container, 'data-assistant-api-key', 'key field')).toBeDefined();
+    expect(byAttribute(container, 'data-assistant-headers', 'header field')).toBeDefined();
+    expect(primaries(container)).toHaveLength(1);
+
+    await click(byAttribute(container, 'data-assistant-save', 'save button'));
+    expect(client.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      mode: 'api',
+      api: expect.objectContaining({ source: 'custom', base_url: 'https://model.example/v1' }),
+    }));
+  });
+
+  test('selecting a ready CLI fills the model and effort pickers', async () => {
+    const { container } = await mount({ running: false });
+
+    await change(modeRadio(container, 'cli'), 'cli');
+    expect(collectElements(container, (el) => el.hasAttribute('data-assistant-shared-quota'))).toHaveLength(0);
+    expect(propsOf(byAttribute(container, 'data-assistant-cli-model', 'CLI model picker')).value)
+      .toBe('fixture-cli');
+    let effortOptions = collectElements(
+      byAttribute(container, 'data-assistant-cli-effort', 'CLI effort picker'),
+      (el) => el.tagName === 'OPTION',
+    );
+    expect(effortOptions.map((option) => option.textContent)).toEqual(['\u2014', 'low', 'high']);
+
+    await change(find(
+      container, (el) => el.getAttribute('data-assistant-cli-choice') === 'claude_sub', 'claude choice',
+    ), 'claude_sub');
+
+    expect(propsOf(byAttribute(container, 'data-assistant-cli-model', 'CLI model picker')).value)
+      .toBe('claude-model');
+    effortOptions = collectElements(
+      byAttribute(container, 'data-assistant-cli-effort', 'CLI effort picker'),
+      (el) => el.tagName === 'OPTION',
+    );
+    expect(effortOptions.map((option) => option.textContent)).toEqual(['\u2014', 'low']);
+    expect(find(
+      container, (el) => el.getAttribute('data-assistant-cli-args') === 'claude_sub', 'Claude CLI args',
+    ).textContent.trim()).toBe('-p');
+  });
+
+  test('API mode can switch from the custom endpoint to a baton.toml provider', async () => {
+    const { container } = await mount();
+    await change(modeRadio(container, 'api'), 'api');
+    await change(byAttribute(container, 'data-assistant-source', 'API source'), 'workspace_http');
+
+    expect(collectElements(container, (el) => el.hasAttribute('data-assistant-base-url'))).toHaveLength(0);
+    expect(collectElements(container, (el) => el.hasAttribute('data-assistant-api-key'))).toHaveLength(0);
+    expect(propsOf(byAttribute(container, 'data-assistant-model', 'API model picker')).value)
+      .toBe('workspace-model');
+    expect(byAttribute(container, 'data-assistant-destination', 'destination').textContent)
+      .toBe('workspace.example');
+  });
+
+  test('a CLI without a discovered model keeps a hand-typed model in explicit CLI mode', async () => {
+    const models = structuredClone(MODELS);
+    models.clis = [
+      { ...structuredClone(MODELS.clis![0]), models: [] },
+      structuredClone(MODELS.clis![1]),
+    ];
+    const client = makeClient({ getModels: vi.fn(async () => models) });
+    const { container } = await mount({ client });
+
+    await change(modeRadio(container, 'cli'), 'cli');
+    const picker = byAttribute(container, 'data-assistant-cli-model', 'CLI model picker');
+    expect(picker.tagName).toBe('INPUT');
+
+    await change(picker, 'typed-model');
+
+    expect(propsOf(byAttribute(container, 'data-assistant-cli-model', 'CLI model picker')).value)
+      .toBe('typed-model');
+  });
+
+  test('renders the Chinese copy from the shared assistant strings', async () => {
+    const { container } = await mount({ locale: 'zh' });
+    expect(container.textContent).toContain(ASSISTANT_STRINGS.zh.settings.localOnly);
+    expect(container.textContent).toContain(ASSISTANT_STRINGS.zh.settings.modes.default);
+  });
+});
+
+describe('AssistantSettings default destination', () => {
+  test('follows the HTTP candidate chat would choose instead of the first retained probe', async () => {
+    const config: AssistantConfig = {
+      ...structuredClone(CONFIG),
+      mode: 'default',
+      api: {
+        source: 'workspace_http',
+        base_url: 'https://workspace.example/v1',
+        model: 'workspace-model',
+        effort: null,
+        headers: {},
+      },
+      probes: {
+        'https://retired.example/v1': { 'retired-model': probeRecord(true) },
+        'https://workspace.example/v1': { 'workspace-model': probeRecord(true) },
+      },
+    };
+    const client = makeClient({ getConfig: vi.fn(async () => structuredClone(config)) });
+
+    const { container } = await mount({ client });
+
+    expect(byAttribute(container, 'data-assistant-destination', 'destination').textContent)
+      .toBe('workspace.example');
+  });
+
+  test('falls back to the CLI chat would choose when no current HTTP candidate was probed', async () => {
+    const config: AssistantConfig = {
+      ...structuredClone(CONFIG),
+      mode: 'default',
+      api: {
+        source: 'workspace_http',
+        base_url: 'https://workspace.example/v1',
+        model: 'workspace-model',
+        effort: null,
+        headers: {},
+      },
+      probes: { 'https://retired.example/v1': { 'retired-model': probeRecord(true) } },
+    };
+    const client = makeClient({ getConfig: vi.fn(async () => structuredClone(config)) });
+
+    const { container } = await mount({ client });
+
+    expect(byAttribute(container, 'data-assistant-destination', 'destination').textContent).toBe('codex');
+  });
+
+  test('skips a ready CLI chat cannot target and names the first CLI it would run', async () => {
+    const config: AssistantConfig = {
+      ...structuredClone(CONFIG),
+      mode: 'default',
+      cli: { provider: '', model: '', effort: null },
+      probes: {},
+    };
+    const models = structuredClone(MODELS);
+    models.clis = [
+      { ...structuredClone(MODELS.clis![0]), models: [] },
+      structuredClone(MODELS.clis![1]),
+    ];
+    const client = makeClient({
+      getConfig: vi.fn(async () => structuredClone(config)),
+      getModels: vi.fn(async () => models),
+    });
+
+    const { container } = await mount({ client });
+
+    expect(byAttribute(container, 'data-assistant-destination', 'destination').textContent).toBe('claude');
+  });
+
+  test('keeps a CLI chat targets through its saved model without a discovered list', async () => {
+    const config: AssistantConfig = {
+      ...structuredClone(CONFIG),
+      mode: 'default',
+      cli: { provider: 'codex_sub', model: 'saved-codex', effort: 'high' },
+      probes: {},
+    };
+    const models = structuredClone(MODELS);
+    models.clis = [
+      { ...structuredClone(MODELS.clis![0]), models: [] },
+      structuredClone(MODELS.clis![1]),
+    ];
+    const client = makeClient({
+      getConfig: vi.fn(async () => structuredClone(config)),
+      getModels: vi.fn(async () => models),
+    });
+
+    const { container } = await mount({ client });
+
+    expect(byAttribute(container, 'data-assistant-destination', 'destination').textContent).toBe('codex');
+  });
+});
+
+describe('AssistantSettings endpoint edits', () => {
+  test('an edited custom address unlocks the model input until its own list arrives', async () => {
+    const getModels = vi.fn()
+      .mockResolvedValueOnce(structuredClone(MODELS))
+      .mockResolvedValueOnce({
+        ...structuredClone(MODELS),
+        models: [{ id: 'only-on-b', label: 'Only B', efforts: [] }],
+      });
+    const client = makeClient({ getModels });
+    const { container } = await mount({ client });
+
+    await change(modeRadio(container, 'api'), 'api');
+    expect(byAttribute(container, 'data-assistant-model', 'API model').tagName).toBe('SELECT');
+
+    await change(byAttribute(container, 'data-assistant-base-url', 'base url'), 'https://other.example/v1');
+    const manual = byAttribute(container, 'data-assistant-model', 'API model');
+    expect(manual.tagName).toBe('INPUT');
+    await change(manual, 'only-on-b');
+
+    await click(byAttribute(container, 'data-assistant-save', 'save button'));
+
+    expect(client.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      api: expect.objectContaining({ base_url: 'https://other.example/v1', model: 'only-on-b' }),
+    }));
+    expect(getModels).toHaveBeenCalledTimes(2);
+    const picker = byAttribute(container, 'data-assistant-model', 'API model');
+    expect(picker.tagName).toBe('SELECT');
+    expect(propsOf(picker).value).toBe('only-on-b');
+  });
+});
+
+describe('AssistantSettings probe freshness', () => {
+  test('changing the endpoint clears a completed probe result', async () => {
+    const { container } = await mount();
+    await change(modeRadio(container, 'api'), 'api');
+    await click(byAttribute(container, 'data-assistant-probe', 'probe button'));
+    expect(collectElements(container, (el) => el.hasAttribute('data-assistant-probe-result'))).toHaveLength(1);
+
+    await change(byAttribute(container, 'data-assistant-base-url', 'base url'), 'https://other.example/v1');
+
+    expect(collectElements(container, (el) => el.hasAttribute('data-assistant-probe-result'))).toHaveLength(0);
+  });
+
+  test('a late response for the previous endpoint is discarded', async () => {
+    let finish!: (value: ProbeResponse) => void;
+    const client = makeClient({
+      probe: vi.fn(() => new Promise<ProbeResponse>((resolve) => { finish = resolve; })),
+    });
+    const { container } = await mount({ client });
+    await change(modeRadio(container, 'api'), 'api');
+    await click(byAttribute(container, 'data-assistant-probe', 'probe button'));
+
+    await change(byAttribute(container, 'data-assistant-base-url', 'base url'), 'https://other.example/v1');
+    await act(async () => {
+      finish(structuredClone(PROBE));
+      await Promise.resolve();
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    expect(collectElements(container, (el) => el.hasAttribute('data-assistant-probe-result'))).toHaveLength(0);
+  });
+
+  test('a late save response for the previous endpoint cannot reset the newer form or probe', async () => {
+    let finishFirstSave!: (value: AssistantConfig) => void;
+    let saves = 0;
+    const savedAs = (baseUrl: string): AssistantConfig => ({
+      ...structuredClone(CONFIG),
+      mode: 'api',
+      api: { ...structuredClone(CONFIG.api), base_url: baseUrl },
+      api_key_masked: SAVED_MASK,
+    });
+    const client = makeClient({
+      updateConfig: vi.fn((update: AssistantConfigUpdate) => {
+        saves += 1;
+        if (saves === 1) return new Promise<AssistantConfig>((resolve) => { finishFirstSave = resolve; });
+        return Promise.resolve(savedAs(update.api?.base_url ?? ''));
+      }),
+      probe: vi.fn(async () => ({
+        ...structuredClone(PROBE),
+        base_url: 'https://other.example/v1',
+        tier: 'page_only' as const,
+      })),
+    });
+    const { container } = await mount({ client });
+
+    await change(modeRadio(container, 'api'), 'api');
+    await click(byAttribute(container, 'data-assistant-probe', 'probe button'));
+    await change(byAttribute(container, 'data-assistant-base-url', 'base url'), 'https://other.example/v1');
+    await click(byAttribute(container, 'data-assistant-probe', 'probe button'));
+
+    expect(byAttribute(container, 'data-assistant-tier', 'tier label').textContent)
+      .toBe(ASSISTANT_STRINGS.en.tierLabels.page_only);
+
+    await act(async () => {
+      finishFirstSave(savedAs('https://model.example/v1'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(propsOf(byAttribute(container, 'data-assistant-base-url', 'base url')).value)
+      .toBe('https://other.example/v1');
+    expect(byAttribute(container, 'data-assistant-tier', 'tier label').textContent)
+      .toBe(ASSISTANT_STRINGS.en.tierLabels.page_only);
+    expect(client.updateConfig).toHaveBeenCalledTimes(2);
+  });
+
+  test('a late save response does not clear a key typed while it was in flight', async () => {
+    let finishSave!: (value: AssistantConfig) => void;
+    const client = makeClient({
+      updateConfig: vi.fn(() => new Promise<AssistantConfig>((resolve) => { finishSave = resolve; })),
+    });
+    const { container } = await mount({ client });
+    await change(modeRadio(container, 'api'), 'api');
+    await click(byAttribute(container, 'data-assistant-save', 'save button'));
+
+    const key = byAttribute(container, 'data-assistant-api-key', 'key field');
+    await focus(key);
+    await change(key, RAW_KEY);
+
+    await act(async () => {
+      finishSave({ ...structuredClone(CONFIG), mode: 'api', api_key_masked: SAVED_MASK });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const displayed = byAttribute(container, 'data-assistant-api-key', 'key field');
+    expect(propsOf(displayed).value).toBe(RAW_KEY);
+    expect(propsOf(displayed).type).toBe('password');
+    expect(container.textContent).not.toContain(RAW_KEY);
+  });
+});
+
+describe('AssistantSettings model discovery failures', () => {
+  test('keeps the ready CLIs and workspace providers selectable and reports the error', async () => {
+    const failure = new ApiError(502, 'Model listing failed (HTTP 401)', {
+      source: 'custom',
+      providers: structuredClone(MODELS.providers),
+      clis: structuredClone(MODELS.clis),
+      models: [],
+      allow_manual: true,
+      error: 'Model listing failed (HTTP 401)',
+    });
+    const client = makeClient({ getModels: vi.fn(async () => { throw failure; }) });
+
+    const { container } = await mount({ client });
+    await change(modeRadio(container, 'api'), 'api');
+
+    expect(byAttribute(container, 'data-assistant-models-error', 'model discovery error').textContent)
+      .toBe('Model listing failed (HTTP 401)');
+    expect(byAttribute(container, 'data-assistant-model', 'API model').tagName).toBe('INPUT');
+
+    await change(modeRadio(container, 'cli'), 'cli');
+    expect(collectElements(container, (el) => el.hasAttribute('data-assistant-cli'))).toHaveLength(2);
+
+    await change(modeRadio(container, 'api'), 'api');
+    await change(byAttribute(container, 'data-assistant-source', 'API source'), 'workspace_http');
+    const picker = byAttribute(container, 'data-assistant-model', 'API model');
+    expect(picker.tagName).toBe('SELECT');
+    expect(propsOf(picker).value).toBe('workspace-model');
+  });
+});
+
+describe('AssistantSettings masked key', () => {
+  test('never echoes a typed key after saving for the probe', async () => {
+    const updates: AssistantConfigUpdate[] = [];
+    const client = makeClient({
+      updateConfig: vi.fn(async (update: AssistantConfigUpdate) => {
+        updates.push(update);
+        return { ...structuredClone(CONFIG), mode: 'api', api_key_masked: SAVED_MASK, ...update } as AssistantConfig;
+      }),
+    });
+    const { container } = await mount({ client });
+
+    await change(modeRadio(container, 'api'), 'api');
+    const key = byAttribute(container, 'data-assistant-api-key', 'key field');
+    expect(propsOf(key).value).toBe(MASK);
+    expect(propsOf(key).type).toBe('text');
+    expect(container.textContent).not.toContain(RAW_KEY);
+
+    await focus(key);
+    expect(propsOf(key).value).toBe('');
+    await change(key, RAW_KEY);
+    expect(propsOf(key).value).toBe(RAW_KEY);
+    expect(propsOf(key).type).toBe('password');
+
+    await click(byAttribute(container, 'data-assistant-probe', 'probe button'));
+
+    expect(updates[0]).toMatchObject({
+      mode: 'api',
+      api_key: RAW_KEY,
+      api: { source: 'custom', base_url: 'https://model.example/v1', model: 'fixture-model', headers: {} },
+    });
+    const displayed = byAttribute(container, 'data-assistant-api-key', 'key field');
+    expect(propsOf(displayed).value).toBe(SAVED_MASK);
+    expect(propsOf(displayed).type).toBe('text');
+    expect(container.textContent).not.toContain(RAW_KEY);
+  });
+});
+
+describe('AssistantSettings probe and usage', () => {
+  test('the probe renders four itemised results, the decided tier and the effort fallback', async () => {
+    const { container } = await mount();
+    const copy = ASSISTANT_STRINGS.en;
+
+    await change(modeRadio(container, 'api'), 'api');
+    await click(byAttribute(container, 'data-assistant-probe', 'probe button'));
+
+    expect(collectElements(container, (el) => el.hasAttribute('data-assistant-probe-check'))).toHaveLength(4);
+    for (const [check, supported] of [
+      ['plain', 'true'],
+      ['sse_text', 'false'],
+      ['tools', 'true'],
+      ['stream_tools', 'false'],
+    ] as const) {
+      const row = find(
+        container, (el) => el.getAttribute('data-assistant-probe-check') === check, `${check} result`,
+      );
+      expect(row.getAttribute('data-supported')).toBe(supported);
+      expect(row.textContent).toContain(supported === 'true' ? copy.settings.supported : copy.settings.unavailable);
+    }
+    expect(byAttribute(container, 'data-assistant-tier', 'tier label').textContent)
+      .toBe(copy.tierLabels.query_on_demand);
+    expect(container.textContent).toContain(copy.settings.effortFallback);
+    expect(primaries(container)).toHaveLength(1);
+  });
+
+  test('the footer shows the data destination and the usage totals with unreported calls apart', async () => {
+    const client = makeClient({
+      getConfig: vi.fn(async () => ({ ...structuredClone(CONFIG), mode: 'api' as const })),
+    });
+    const { container } = await mount({ client });
+
+    expect(byAttribute(container, 'data-assistant-destination', 'destination').textContent)
+      .toBe('model.example');
+    expect(find(container, (el) => el.getAttribute('data-assistant-usage') === 'calls', 'calls').textContent)
+      .toBe('3');
+    expect(find(container, (el) => el.getAttribute('data-assistant-usage') === 'tokens', 'tokens').textContent)
+      .toBe('120');
+    expect(find(
+      container, (el) => el.getAttribute('data-assistant-usage') === 'reportedCost', 'reported cost',
+    ).textContent).toBe('$0.25');
+    expect(find(
+      container,
+      (el) => el.getAttribute('data-assistant-usage') === 'unreportedCalls',
+      'unreported calls',
+    ).textContent).toBe('1');
+    expect(container.textContent).toContain(ASSISTANT_STRINGS.en.settings.unreportedCalls);
+
+    await change(modeRadio(container, 'cli'), 'cli');
+    await change(find(
+      container, (el) => el.getAttribute('data-assistant-cli-choice') === 'codex_sub', 'codex choice',
+    ), 'codex_sub');
+    expect(byAttribute(container, 'data-assistant-destination', 'destination').textContent).toBe('codex');
+  });
+
+  test('advanced is collapsed and starts at the documented defaults, which saving preserves', async () => {
+    const { container, client } = await mount();
+    const details = byAttribute(container, 'data-assistant-advanced', 'advanced block');
+    expect(details.hasAttribute('open')).toBe(false);
+
+    for (const [field, value] of [
+      ['context_window_tokens', '128000'],
+      ['compact_ratio', '80'],
+      ['tool_call_cap', '50'],
+      ['max_message_chars', '100000'],
+      ['session_idle_hours', '24'],
+    ] as const) {
+      const input = find(
+        container, (el) => el.getAttribute('data-assistant-advanced-field') === field, field,
+      );
+      expect(propsOf(input).value).toBe(value);
+    }
+
+    await change(find(
+      container, (el) => el.getAttribute('data-assistant-advanced-field') === 'compact_ratio', 'compact ratio',
+    ), '70');
+    await click(byAttribute(container, 'data-assistant-save', 'save button'));
+
+    expect(client.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      mode: 'default',
+      advanced: {
+        context_window_tokens: 128_000,
+        compact_ratio: 0.7,
+        tool_call_cap: 50,
+        max_message_chars: 100_000,
+        session_idle_hours: 24,
+      },
+    }));
+  });
+});
+
+test('the styles stack at 375px and avoid gradients, shadows, animations and status tokens', () => {
+  const css = readFileSync(new URL('./AssistantSettings.css', import.meta.url), 'utf8');
+  expect(css).toMatch(/@media \(max-width: 375px\)\s*\{[\s\S]*grid-template-columns: minmax\(0, 1fr\);/);
+  expect(css).toMatch(/font-size: var\(--fs-(?:badge|meta|body|title|stage)\)/);
+  expect(css).not.toMatch(/gradient\(|(?:box|text)-shadow\s*:|drop-shadow\(|--status-|animation/i);
+});

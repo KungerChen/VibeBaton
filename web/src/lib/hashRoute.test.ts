@@ -11,6 +11,7 @@ describe('hashRoute parseHash and formatRoute', () => {
       ['#/run/run-20261129-abc123/signoff', { view: 'run', runId: 'run-20261129-abc123', stage: 'signoff' }],
       ['#/lab', { view: 'lab' }],
       ['#/settings/providers', { view: 'settings', section: 'providers' }],
+      ['#/settings/assistant', { view: 'settings', section: 'assistant' }],
     ];
 
     for (const [hash, route] of cases) {

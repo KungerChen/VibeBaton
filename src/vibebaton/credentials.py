@@ -25,6 +25,7 @@ SUPPORTED_KEYS = (
     "OPENAI_API_KEY",
     "OPENCODE_API_KEY",
     "ANTHROPIC_API_KEY",
+    "VIBEBATON_ASSISTANT_API_KEY",
 )
 PROVIDER_KEY_MAP: dict[str, tuple[str, ...]] = {
     "dsh_deepseek": ("DEEPSEEK_API_KEY",),

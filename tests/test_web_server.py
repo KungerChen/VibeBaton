@@ -103,6 +103,7 @@ class WebServerTestCase(unittest.TestCase):
         shutil.copy2(self.example_path, self.config_path)
         self.spawn_calls: list[tuple[Path, Path, str]] = []
         self.credentials_path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "credentials.json"
+        self.assistant_config_path = self.credentials_path.with_name("assistant_config.json")
         self.enterContext(patch.dict(os.environ))
         for key in credentials.SUPPORTED_KEYS:
             os.environ.pop(key, None)
@@ -126,6 +127,7 @@ class WebServerTestCase(unittest.TestCase):
             port=0,
             daemon_spawner=self.fake_spawner,
             credentials_path=self.credentials_path,
+            assistant_config_path=self.assistant_config_path,
             provider_probe=self.provider_probe,
         )
 
@@ -596,6 +598,31 @@ class TestOriginPolicy(WebServerTestCase):
             with self.subTest(fetch_site=fetch_site):
                 status, _, body = self._call("GET", "/api/health", {"Sec-Fetch-Site": fetch_site})
                 self.assertEqual(status, 200, body)
+
+    def test_assistant_routes_use_existing_request_guards(self) -> None:
+        for method, path in (
+            ("GET", "/api/assistant/config"), ("PUT", "/api/assistant/config"),
+            ("POST", "/api/assistant/probe"), ("GET", "/api/assistant/models"),
+        ):
+            with self.subTest(method=method, path=path):
+                status, _, body = self._call(method, path, {"Host": "rebound.example"})
+                self.assertEqual(status, 403, body)
+                self.assertIn("loopback", body["error"])
+                status, headers, body = self._call(method, path, {
+                    "Origin": "https://other.example", "Sec-Fetch-Site": "cross-site",
+                })
+                self.assertEqual(status, 403, body)
+                self.assertIn("Cross-origin", body["error"])
+                self.assertIsNone(headers.get("Access-Control-Allow-Origin"))
+
+    def test_assistant_write_routes_use_existing_json_body_cap(self) -> None:
+        with patch("vibebaton.web_server._MAX_JSON_BODY_BYTES", 8):
+            for method, path in (("PUT", "/api/assistant/config"), ("POST", "/api/assistant/probe")):
+                with self.subTest(method=method, path=path):
+                    status, _, body = self.send_json(path, {"mode": "api"}, method)
+                    self.assertEqual(status, 413, body)
+        self.assertFalse(self.credentials_path.exists())
+        self.assertFalse(self.assistant_config_path.exists())
 
 
 class TestRequestLogging(WebServerTestCase):

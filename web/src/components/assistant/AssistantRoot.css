@@ -1,0 +1,90 @@
+.assistant-root {
+  --assistant-inset: 1rem;
+  --assistant-launcher-size: 2.75rem;
+  --assistant-launcher-bottom: var(--assistant-inset);
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+}
+
+#root:has(.guided-app:not([hidden]) .bottom-dock) .assistant-root:not(dialog .assistant-root) {
+  --assistant-launcher-bottom: 3rem;
+}
+
+#root:has(.guided-app:not([hidden]) .bottom-dock[data-dock-open='true']) .assistant-root:not(dialog .assistant-root) {
+  --assistant-launcher-bottom: min(20.5rem, 45dvh);
+}
+
+.settings-centre > .assistant-root {
+  position: absolute;
+}
+
+.assistant-root__launcher,
+.assistant-root__surface {
+  position: absolute;
+  inset-inline-end: var(--assistant-inset);
+  pointer-events: auto;
+}
+
+.assistant-root__launcher {
+  inset-block-end: var(--assistant-launcher-bottom);
+  width: var(--assistant-launcher-size);
+  height: var(--assistant-launcher-size);
+  box-shadow: var(--shadow-md);
+}
+
+.assistant-root__launcher-icon {
+  font-size: var(--fs-stage);
+  line-height: 1;
+}
+
+.assistant-root__launcher[aria-expanded='false'] .assistant-root__launcher-icon {
+  display: grid;
+  place-content: center;
+  width: 1.25rem;
+  height: 1rem;
+  border: 1px solid currentColor;
+  border-radius: 0.375rem 0.375rem 0.375rem 0;
+  font-size: var(--fs-meta);
+}
+
+.assistant-root__surface {
+  inset-block-start: var(--assistant-inset);
+  inset-block-end: calc(var(--assistant-launcher-bottom) + var(--assistant-launcher-size) + 0.5rem);
+  width: min(30rem, calc(100% - 2 * var(--assistant-inset)));
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  border: 1px solid var(--border-strong);
+  border-radius: 0.85rem;
+  overflow: hidden;
+  background: var(--card);
+  box-shadow: var(--shadow-lg);
+}
+
+.assistant-root__surface > .assistant-panel {
+  position: static;
+  width: 100%;
+  border: 0;
+  box-shadow: none;
+}
+
+.assistant-root__surface > .offline-guide {
+  align-content: start;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+/* Keep palette results in front when it is opened over the assistant. */
+.command-palette:has(> .assistant-root) > .command-palette__panel {
+  position: relative;
+  z-index: 41;
+  background: var(--popover);
+}
+
+@media (max-width: 767px) {
+  .assistant-root__surface {
+    inset-inline: 0;
+    width: auto;
+  }
+}

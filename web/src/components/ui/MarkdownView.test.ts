@@ -2,7 +2,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { TestDocument } from '../../testSupport/reactDom';
+import { TestDocument, collectElements, propsOf } from '../../testSupport/reactDom';
 import { MarkdownView, parseMarkdownBlocks, tokenizeInlineMarkdown } from './MarkdownView';
 
 const SAMPLE_BATTLE_REPORT = `# VibeBaton Run Report — \`run-20261121-081454-e815d5\`
@@ -77,7 +77,10 @@ describe('MarkdownView parser', () => {
 });
 
 describe('MarkdownView rendering', () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
 
   test('parses again only when the markdown changes', async () => {
     const document = new TestDocument();
@@ -109,5 +112,102 @@ describe('MarkdownView rendering', () => {
   test('renders inline code inside bold text', () => {
     expect(renderToStaticMarkup(createElement(MarkdownView, { markdown: '**`src/cli.py`** changed' })))
       .toContain('<strong><code>src/cli.py</code></strong> changed');
+  });
+
+  test('adds a copy button to fenced code blocks in the selected language', () => {
+    const fenced = renderToStaticMarkup(createElement(MarkdownView, {
+      markdown: '```sh\nnpm test\n```',
+      locale: 'zh',
+    }));
+    expect(fenced).toContain('class="markdown-view__copy"');
+    expect(fenced).toContain('复制代码');
+    expect(fenced).toContain('<pre data-command="true"><code>npm test</code></pre>');
+
+    const inline = renderToStaticMarkup(createElement(MarkdownView, { markdown: '`npm test`' }));
+    expect(inline).not.toContain('markdown-view__copy');
+  });
+
+  test('copies fenced code and briefly shows the copied label without re-parsing', async () => {
+    vi.useFakeTimers();
+    const document = new TestDocument();
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('window', document.defaultView);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const container = document.createElement('div');
+    const root = createRoot(container as unknown as HTMLElement);
+    const copyButton = () => collectElements(container, (element) =>
+      element.tagName === 'BUTTON' && element.className.includes('markdown-view__copy'))[0];
+    let parses = 0;
+    const markdown = Object.assign(new String('```ts\nconst answer = 42;\n```'), {
+      replace(this: string, pattern: RegExp, replacement: string) {
+        parses += 1;
+        return String(this).replace(pattern, replacement);
+      },
+    }) as unknown as string;
+
+    try {
+      await act(async () => {
+        root.render(createElement(MarkdownView, { markdown }));
+      });
+      expect(copyButton()?.textContent).toBe('Copy code');
+      expect(parses).toBe(1);
+
+      await act(async () => {
+        await (propsOf(copyButton()!).onClick as () => Promise<void>)();
+      });
+      expect(writeText).toHaveBeenCalledWith('const answer = 42;');
+      expect(copyButton()?.textContent).toBe('Copied');
+      expect(parses).toBe(1);
+
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(copyButton()?.textContent).toBe('Copy code');
+      expect(parses).toBe(1);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  test('drops the copied label when the code at the same block changes', async () => {
+    vi.useFakeTimers();
+    const document = new TestDocument();
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('window', document.defaultView);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const container = document.createElement('div');
+    const root = createRoot(container as unknown as HTMLElement);
+    const copyButton = () => collectElements(container, (element) =>
+      element.tagName === 'BUTTON' && element.className.includes('markdown-view__copy'))[0];
+    const draw = async (code: string) => {
+      await act(async () => {
+        root.render(createElement(MarkdownView, { markdown: `\`\`\`ts\n${code}\n\`\`\``, locale: 'zh' }));
+      });
+    };
+
+    try {
+      await draw('one');
+      await act(async () => {
+        await (propsOf(copyButton()!).onClick as () => Promise<void>)();
+      });
+      expect(writeText).toHaveBeenLastCalledWith('one');
+      expect(copyButton()?.textContent).toBe('已复制');
+
+      await draw('two');
+      expect(container.textContent).toContain('two');
+      expect(copyButton()?.textContent).toBe('复制代码');
+
+      await act(async () => {
+        await (propsOf(copyButton()!).onClick as () => Promise<void>)();
+      });
+      expect(writeText).toHaveBeenLastCalledWith('two');
+      expect(copyButton()?.textContent).toBe('已复制');
+    } finally {
+      act(() => root.unmount());
+    }
   });
 });

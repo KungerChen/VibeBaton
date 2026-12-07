@@ -1,10 +1,11 @@
 import { searchGlossary } from '../../data/glossary';
-import { MESSAGES, type Locale, type Messages } from '../../i18n/messages';
+import { MESSAGES, type Locale } from '../../i18n/messages';
 import type { Route, SettingsSection } from '../../lib/hashRoute';
 import type { MotionPreference } from '../../lib/motion';
 import type { Theme } from '../../theme';
 import type { AttentionCategory, RunListItem } from '../../types/graph';
 import type { DockTab } from '../guided/BottomDock';
+import { assistantShortcutLabel } from '../assistant/shortcut';
 import { stepFromRun } from '../guided/GuidedWorkbench';
 
 export const PALETTE_LIST_CAP = 8;
@@ -12,7 +13,11 @@ export const PALETTE_GROUP_ORDER = ['inbox', 'navigation', 'switches', 'runs', '
 export type PaletteGroup = (typeof PALETTE_GROUP_ORDER)[number];
 
 type PaletteText = Readonly<Record<Locale, string>>;
-type CommandId = keyof Messages['palette']['commands'];
+const COMMAND_LABELS = {
+  en: { ...MESSAGES.en.palette.commands, 'switch.assistant': 'Open/Close assistant' },
+  zh: { ...MESSAGES.zh.palette.commands, 'switch.assistant': '打开/收起助手' },
+};
+type CommandId = keyof typeof COMMAND_LABELS.en;
 type RunRoute = Extract<Route, { view: 'run' }>;
 
 export type PaletteRunItem = Pick<RunListItem, 'id' | 'status'>;
@@ -50,6 +55,7 @@ export interface PaletteHandlers {
   openDockTab(tab: DockTab): void;
   openGlossary(termId?: string): void;
   openBriefing(): void;
+  toggleAssistant?(): void;
   setTermLens(on: boolean): void;
   setTheme(theme: Theme): void;
   setLocale(locale: Locale): void;
@@ -74,9 +80,9 @@ interface PaletteCommandDef {
   id: CommandId;
   group: 'navigation' | 'switches';
   keywords: readonly string[];
-  available(context: PaletteContext): boolean;
+  available(context: PaletteContext, handlers: PaletteHandlers): boolean;
   value?(prefs: PalettePreferences): PaletteText;
-  shortcut?: string;
+  shortcut?: string | (() => string);
   run(context: PaletteContext, handlers: PaletteHandlers): void;
 }
 
@@ -94,7 +100,7 @@ function runNavigation(stage: RunRoute['stage'], keywords: readonly string[]): P
   };
 }
 
-function settingsCommand(section: SettingsSection, keywords: readonly string[]): PaletteCommandDef {
+function settingsCommand(section: Exclude<SettingsSection, 'assistant'>, keywords: readonly string[]): PaletteCommandDef {
   return {
     id: `settings.${section}`,
     group: 'navigation',
@@ -217,16 +223,24 @@ export const PALETTE_COMMAND_DEFS: readonly PaletteCommandDef[] = [
     value: ({ typewriter }) => settingsValue(typewriter ? 'on' : 'off'),
     run: ({ prefs }, { setTypewriter }) => setTypewriter(!prefs.typewriter),
   },
+  {
+    id: 'switch.assistant',
+    group: 'switches',
+    keywords: ['chat', 'help', 'offline guide', '聊天', '离线向导'],
+    available: (_, { toggleAssistant }) => toggleAssistant !== undefined,
+    shortcut: assistantShortcutLabel,
+    run: (_, { toggleAssistant }) => toggleAssistant?.(),
+  },
 ];
 
 export function buildPaletteCommands(context: PaletteContext, handlers: PaletteHandlers): PaletteCommand[] {
-  const commands: PaletteCommand[] = PALETTE_COMMAND_DEFS.filter((def) => def.available(context)).map((def) => ({
+  const commands: PaletteCommand[] = PALETTE_COMMAND_DEFS.filter((def) => def.available(context, handlers)).map((def) => ({
     id: def.id,
     group: def.group,
     keywords: def.keywords,
-    label: { en: MESSAGES.en.palette.commands[def.id], zh: MESSAGES.zh.palette.commands[def.id] },
+    label: { en: COMMAND_LABELS.en[def.id], zh: COMMAND_LABELS.zh[def.id] },
     value: def.value?.(context.prefs),
-    shortcut: def.shortcut,
+    shortcut: typeof def.shortcut === 'function' ? def.shortcut() : def.shortcut,
     run: () => def.run(context, handlers),
   }));
   if (!context.serverConnected) return commands;

@@ -1,6 +1,9 @@
-import { useEffect, useEffectEvent, useMemo, useReducer, useRef, useState } from 'react';
+import './App.css';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { BatonApiClient, type ApiMode, type BriefingResponse, type InboxResponse } from './api/client';
+import { AssistantRoot, assistantApi, assistantStore, isAssistantShortcut } from './components/assistant';
 import { DecisionInbox, GlossaryDrawer, GuidedWorkbench } from './components/guided';
+import { taskIdFromNodeId } from './components/guided/GuidedWorkbench';
 import { OvernightBriefingDialog } from './components/guided/OvernightBriefingDialog';
 import { SettingsCentre } from './components/settings/SettingsCentre';
 import type { LineupDraft } from './components/guided/GuidedBrainstormStep';
@@ -69,6 +72,7 @@ function AppContent() {
   const baseRouteRef = useRef(baseRoute);
   const effectiveRoute = route.view === 'settings' ? baseRoute : route;
   const inLab = effectiveRoute.view === 'lab';
+  const guidedView = useRef<HTMLDivElement>(null);
   const [hasOpenedGuided, setHasOpenedGuided] = useState(!inLab);
   const [hasOpenedLab, setHasOpenedLab] = useState(inLab);
   const lastWorkbenchRouteRef = useRef<Exclude<Route, { view: 'none' | 'lab' | 'settings' }>>({ view: 'blueprint' });
@@ -148,7 +152,14 @@ function AppContent() {
   }
 
   useEffect(() => {
-    function onPaletteShortcut(event: KeyboardEvent) {
+    function onGlobalShortcut(event: KeyboardEvent) {
+      if (isAssistantShortcut(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (paletteOpenRef.current) setPaletteOpen(false);
+        assistantStore.toggle();
+        return;
+      }
       const action = paletteShortcutAction(event, paletteOpenRef.current,
         () => isPaletteBlocked(typeof document !== 'undefined' ? document.body : null));
       if (action !== 'none') {
@@ -161,9 +172,35 @@ function AppContent() {
       }
       if (action === 'close') setPaletteOpen(false);
     }
-    window.addEventListener?.('keydown', onPaletteShortcut, true);
-    return () => window.removeEventListener?.('keydown', onPaletteShortcut, true);
+    window.addEventListener?.('keydown', onGlobalShortcut, true);
+    return () => window.removeEventListener?.('keydown', onGlobalShortcut, true);
   }, []);
+
+  useLayoutEffect(() => {
+    const workbench = guidedView.current;
+    const selectedRun = effectiveRoute.view === 'run' ? effectiveRoute : null;
+    const hash = route.view === 'none' ? '' : formatRoute(route);
+    const syncView = () => {
+      let taskId: string | null = null;
+      // The dock identifies the rendered run while a route can already point at the next one.
+      if (selectedRun && workbench?.querySelector?.('.bottom-dock')?.getAttribute('data-run') === selectedRun.runId) {
+        if (selectedRun.stage === 'build') {
+          const nodeId = workbench.querySelector('.guided-relay__node--selected')?.getAttribute('data-id');
+          taskId = nodeId ? taskIdFromNodeId(nodeId) : null;
+        } else {
+          taskId = workbench.querySelector('.node-detail-drawer__task-id')?.textContent ?? null;
+        }
+      }
+      assistantStore.setView({ route: hash, run_id: selectedRun?.runId ?? null, task_id: taskId, locale });
+    };
+    syncView();
+    if (!selectedRun || !workbench || typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(syncView);
+    observer.observe(workbench, {
+      subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'data-id', 'data-run'],
+    });
+    return () => observer.disconnect();
+  }, [route, effectiveRoute, locale]);
 
   useEffect(() => {
     if (mode === 'demo' && route.view === 'none') navigate({ view: 'lab' }, { replace: true });
@@ -412,6 +449,7 @@ function AppContent() {
     },
     openGlossary,
     openBriefing,
+    toggleAssistant: assistantStore.toggle,
     setTermLens: setTermLensOn,
     setTheme: (next) => setTheme(next),
     setLocale,
@@ -422,7 +460,7 @@ function AppContent() {
   return (
     <>
       {hasOpenedGuided && (
-        <div className="guided-app" hidden={inLab}>
+        <div ref={guidedView} className="guided-app" hidden={inLab}>
           {!inLab && (
             <HeaderBar mode={mode ?? 'demo'}
               graphName={effectiveRoute.view === 'run' ? effectiveRoute.runId : messages.guided.steps[0].title}
@@ -495,6 +533,7 @@ function AppContent() {
       {route.view === 'settings' && <SettingsCentre section={route.section} onNavigate={openSettings}
         onClose={() => { setPaletteOpen(false); closeSettings(); }}
         client={client} mode={mode} permission={notificationPermission} requestPermission={onEnableNotifications}
+        running={run?.status === 'RUNNING' || recentRuns.some(({ status }) => status === 'RUNNING')}
         onDefaultsSaved={() => setDefaultsVersion((v) => v + 1)} onToast={push} pricingWrite={pricingWrite} lineup={lineupDraftRef.current}
         resetSession={hasOpenedGuided ? () => resetActionRef.current?.() ?? Promise.resolve(false) : undefined} />}
       <GlossaryDrawer open={glossaryState.open} initialTermId={glossaryState.termId}
@@ -518,6 +557,7 @@ function AppContent() {
       )}
       <CommandPalette open={paletteOpen} commands={commands} locale={locale} exclusive={route.view !== 'settings'}
         onOpenTerm={openGlossary} onClose={() => setPaletteOpen(false)} />
+      <AssistantRoot locale={locale} client={mode === 'local' ? assistantApi : undefined} providersVersion={providersVersion} />
       <ToastHost toasts={toasts} />
     </>
   );

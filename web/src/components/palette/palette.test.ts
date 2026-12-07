@@ -11,6 +11,8 @@ import { closeAllOverlays, openExclusiveOverlay } from '../../lib/overlay';
 import { TestDocument, type TestElement, TestNode, collectElements, propsOf } from '../../testSupport/reactDom';
 import { ThemeProvider, useTheme } from '../../theme';
 import type { RunListItem } from '../../types/graph';
+import { assistantStore } from '../assistant/assistantStore';
+import { assistantShortcutLabel } from '../assistant/shortcut';
 import { isDockMounted, openDockTab } from '../guided/BottomDock';
 import { stepFromRun } from '../guided/GuidedWorkbench';
 import { isTypewriterOn, setTypewriterOn, useTypewriterPref } from '../guided/typewriterStore';
@@ -75,6 +77,7 @@ const EXPECTED_COMMAND_IDS = [
   'switch.sound',
   'switch.motion',
   'switch.typewriter',
+  'switch.assistant',
 ] as const;
 
 const FORBIDDEN_ACTION_WORDS = /\b(start|pause|resume|abort|merge|revert|answer|approve|reject|launch|save|send|reset|delete|remove|stop)\b/i;
@@ -87,6 +90,7 @@ function makeHandlers(): PaletteHandlers {
     openDockTab: vi.fn(),
     openGlossary: vi.fn(),
     openBriefing: vi.fn(),
+    toggleAssistant: vi.fn(),
     setTermLens: vi.fn(),
     setTheme: vi.fn(),
     setLocale: vi.fn(),
@@ -175,34 +179,34 @@ function clickElement(target: TestElement) {
 }
 
 describe('1. Command inventory & bilingual labels', () => {
-  test('declares all 22 unique static commands in fixed order with valid groups and bilingual labels', () => {
+  test('declares the unique static commands in fixed order with valid groups and bilingual labels', () => {
     expect(PALETTE_GROUP_ORDER).toEqual(['inbox', 'navigation', 'switches', 'runs', 'terms']);
-    expect(PALETTE_COMMAND_DEFS).toHaveLength(22);
+    expect(PALETTE_COMMAND_DEFS).toHaveLength(EXPECTED_COMMAND_IDS.length);
 
     const ids = PALETTE_COMMAND_DEFS.map((def) => def.id);
     expect(ids).toEqual([...EXPECTED_COMMAND_IDS]);
-    expect(new Set(ids).size).toBe(22);
+    expect(new Set(ids).size).toBe(EXPECTED_COMMAND_IDS.length);
 
-    const enCommands = (MESSAGES.en as unknown as { palette: { commands: Record<string, string> } }).palette.commands;
-    const zhCommands = (MESSAGES.zh as unknown as { palette: { commands: Record<string, string> } }).palette.commands;
+    const handlers = makeHandlers();
+    const built = [
+      ...buildPaletteCommands(makeContext({ dockMounted: true }), handlers),
+      ...buildPaletteCommands(makeContext({ followedRun: { runId: 'run-1', stage: 'build' } }), handlers),
+      ...buildPaletteCommands(makeContext({ inLab: true, followedRun: { runId: 'run-1', stage: 'signoff' } }), handlers),
+    ];
 
     for (const def of PALETTE_COMMAND_DEFS) {
       expect(['navigation', 'switches']).toContain(def.group);
-      const enLabel = enCommands[def.id];
-      const zhLabel = zhCommands[def.id];
-      expect(typeof enLabel).toBe('string');
-      expect(enLabel.trim().length).toBeGreaterThan(0);
-      expect(enLabel).toMatch(/^[\x20-\x7E]+$/);
-      expect(typeof zhLabel).toBe('string');
-      expect(zhLabel.trim().length).toBeGreaterThan(0);
+      const command = built.find(({ id }) => id === def.id);
+      assert(command, `Missing ${def.id}`);
+      expect(command.label.en.trim()).toMatch(/^[\x20-\x7E]+$/);
+      expect(command.label.zh.trim()).not.toBe('');
     }
 
-    const built = buildPaletteCommands(
-      makeContext({ followedRun: { runId: 'run-1', stage: 'build' }, dockMounted: true }),
-      makeHandlers(),
-    );
     const termLensCmd = built.find((cmd) => cmd.id === 'switch.termLens');
     expect(termLensCmd?.shortcut).toBe('Alt+T');
+    expect(built.find(({ id }) => id === 'switch.assistant')).toMatchObject({
+      label: { en: 'Open/Close assistant', zh: '打开/收起助手' }, shortcut: assistantShortcutLabel(),
+    });
   });
 });
 
@@ -229,6 +233,7 @@ describe('2. Availability per route & mode', () => {
       'switch.sound',
       'switch.motion',
       'switch.typewriter',
+      'switch.assistant',
     ]);
 
     const demoWithRunIds = buildPaletteCommands(
@@ -324,6 +329,8 @@ describe('2. Availability per route & mode', () => {
     expect(labHandlers.setMotion).toHaveBeenCalledWith('system');
     labById['switch.typewriter'].run();
     expect(labHandlers.setTypewriter).toHaveBeenCalledWith(true);
+    labById['switch.assistant'].run();
+    expect(labHandlers.toggleAssistant).toHaveBeenCalledOnce();
   });
 
   test('BottomDock exports openDockTab and isDockMounted', () => {
@@ -926,6 +933,7 @@ describe('App navigation palette', () => {
   afterEach(async () => {
     await act(async () => root?.unmount());
     root = undefined;
+    assistantStore.setOpen(false);
     closeAllOverlays();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -972,6 +980,32 @@ describe('App navigation palette', () => {
     expect(reduced.getAttribute('aria-pressed')).toBe('true');
     expect(stored.get('vibebaton.motion')).toBe('reduced');
     expect(doc.activeElement).toBe(reduced);
+  });
+
+  test('the assistant command opens and closes the floating surface while Settings stays open', async () => {
+    const { find, palette } = await mount('#/settings/preferences');
+    const settings = find('dialog[data-settings-centre]');
+    const trigger = find('[data-settings-nav="preferences"]');
+
+    async function chooseAssistant() {
+      trigger.focus();
+      dispatchKey(trigger, 'k', { ctrlKey: true });
+      const input = find('[role="combobox"]', palette()[0]);
+      await act(async () => {
+        const value = { value: 'assistant' };
+        (propsOf(input).onChange as (event: { currentTarget: typeof value; target: typeof value }) => void)(
+          { currentTarget: value, target: value },
+        );
+      });
+      await act(async () => clickElement(find('[data-palette-option="switch.assistant"]')));
+      expect(palette()).toHaveLength(0);
+      expect(settings.open).toBe(true);
+    }
+
+    await chooseAssistant();
+    expect(find('[data-assistant-launcher]').getAttribute('aria-expanded')).toBe('true');
+    await chooseAssistant();
+    expect(find('[data-assistant-launcher]').getAttribute('aria-expanded')).toBe('false');
   });
 
   test('Settings Data blocks the shortcut only while the reset confirmation is visible', async () => {

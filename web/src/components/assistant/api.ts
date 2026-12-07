@@ -1,0 +1,219 @@
+import { ApiError } from '../../api/client';
+import type {
+  AssistantConfig, AssistantConfigUpdate, AssistantModelsResponse, AssistantUsage,
+  ChatEvent, ChatRequest, ChatStopResponse, ProbeResponse,
+} from './types';
+
+const ROOT = '/api/assistant';
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
+
+export interface AssistantChat {
+  /** Resolves on a terminal event or successful local stop. HTTP and stream failures reject. */
+  readonly finished: Promise<void>;
+  /** Stops the accepted server turn and aborts its local stream. Safe to call twice. */
+  stop(): Promise<ChatStopResponse | null>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+async function requireOk(response: Response): Promise<void> {
+  if (response.ok) return;
+  const body: unknown = await response.json().catch(() => null);
+  const data = isRecord(body) ? body : undefined;
+  const message = typeof data?.error === 'string' ? data.error : response.statusText || `HTTP ${response.status}`;
+  throw new ApiError(response.status, message, data);
+}
+
+/** The model listing error body still carries workspace choices and readiness. */
+export function assistantModelsFromError(error: unknown): AssistantModelsResponse | null {
+  const data = error instanceof ApiError ? error.data : undefined;
+  if (!Array.isArray(data?.providers) || !Array.isArray(data.clis)) return null;
+  return {
+    source: typeof data.source === 'string' ? data.source : '',
+    providers: data.providers as AssistantModelsResponse['providers'],
+    clis: data.clis as AssistantModelsResponse['clis'],
+    readiness: Array.isArray(data.readiness) ? data.readiness as AssistantModelsResponse['readiness'] : [],
+    models: Array.isArray(data.models) ? data.models as AssistantModelsResponse['models'] : [],
+    allow_manual: data.allow_manual === true,
+  };
+}
+
+function chatEvent(frame: string): ChatEvent | undefined {
+  let type = '';
+  const data: string[] = [];
+  for (const line of frame.split(/\r?\n/)) {
+    if (line.startsWith('event:')) type = line.slice(6).replace(/^ /, '');
+    if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+  }
+  if (!data.length || !['status', 'delta', 'tool', 'done', 'error'].includes(type)) return;
+
+  let payload: unknown;
+  try {
+    payload = JSON.parse(data.join('\n'));
+  } catch {
+    throw new ApiError(502, 'The assistant sent invalid event data');
+  }
+  if (!isRecord(payload) || typeof payload.session_id !== 'string' || !payload.session_id) {
+    throw new ApiError(502, 'The assistant event is missing a session ID');
+  }
+  return { ...payload, type } as ChatEvent;
+}
+
+async function readChatEvents(
+  body: ReadableStream<Uint8Array>, signal: AbortSignal, onEvent: (event: ChatEvent) => void,
+): Promise<void> {
+  const reader = body.getReader();
+  const cancelReader = () => { void reader.cancel().catch(() => {}); };
+  const decoder = new TextDecoder();
+  const frameEnd = /\r?\n\r?\n/;
+  let buffer = '';
+  signal.addEventListener('abort', cancelReader, { once: true });
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read();
+      if (signal.aborted) return;
+      if (done) throw new ApiError(502, 'The assistant stream ended before the answer finished');
+
+      buffer += decoder.decode(value, { stream: true });
+      let boundary: RegExpExecArray | null;
+      while (!signal.aborted && (boundary = frameEnd.exec(buffer)) !== null) {
+        const event = chatEvent(buffer.slice(0, boundary.index));
+        buffer = buffer.slice(boundary.index + boundary[0].length);
+        if (!event) continue;
+        onEvent(event);
+        if (event.type === 'done' || event.type === 'error') return;
+      }
+    }
+  } finally {
+    signal.removeEventListener('abort', cancelReader);
+    cancelReader();
+    reader.releaseLock();
+  }
+}
+
+export class AssistantApiClient {
+  constructor(private readonly fetchImpl: typeof fetch = (...args) => globalThis.fetch(...args)) {}
+
+  getConfig(): Promise<AssistantConfig> {
+    return this.json('/config');
+  }
+
+  updateConfig(update: AssistantConfigUpdate): Promise<AssistantConfig> {
+    return this.json('/config', 'PUT', update);
+  }
+
+  probe(api: Partial<AssistantConfig['api']> = {}): Promise<ProbeResponse> {
+    return this.json('/probe', 'POST', { api });
+  }
+
+  getModels(): Promise<AssistantModelsResponse> {
+    return this.json('/models');
+  }
+
+  getUsage(): Promise<AssistantUsage> {
+    return this.json('/usage');
+  }
+
+  stopChat(sessionId: string): Promise<ChatStopResponse> {
+    return this.json(`/chat/${encodeURIComponent(sessionId)}/stop`, 'POST');
+  }
+
+  startChat(request: ChatRequest, onEvent: (event: ChatEvent) => void): AssistantChat {
+    const controller = new AbortController();
+    let accept!: (sessionId: string | null) => void;
+    const accepted = new Promise<string | null>((resolve) => { accept = resolve; });
+    let closed = false;
+    let stopping: Promise<ChatStopResponse | null> | undefined;
+
+    const finished = this.streamChat(request, controller.signal, (event) => {
+      accept(event.session_id);
+      onEvent(event);
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) throw error;
+    }).finally(() => {
+      closed = true;
+      accept(null);
+    }).then(async () => { await stopping; });
+
+    return {
+      finished,
+      stop: () => stopping ??= accepted.then((sessionId) => {
+        if (closed || sessionId === null) return null;
+        // The first event confirms ownership of this turn and provides new session IDs.
+        const receipt = this.stopChat(sessionId);
+        controller.abort();
+        return receipt;
+      }),
+    };
+  }
+
+  private async streamChat(
+    request: ChatRequest, signal: AbortSignal, onEvent: (event: ChatEvent) => void,
+  ): Promise<void> {
+    const response = await this.fetchImpl(`${ROOT}/chat`, {
+      method: 'POST', headers: { ...JSON_HEADERS, Accept: 'text/event-stream' },
+      body: JSON.stringify(request), signal,
+    });
+    await requireOk(response);
+    const contentType = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
+    if (contentType !== 'text/event-stream' || !response.body) {
+      void response.body?.cancel().catch(() => {});
+      throw new ApiError(502, 'The assistant did not return an event stream');
+    }
+    await readChatEvents(response.body, signal, onEvent);
+  }
+
+  private async json<T>(path: string, method: 'GET' | 'PUT' | 'POST' = 'GET', body?: object): Promise<T> {
+    const init: RequestInit = body === undefined
+      ? { method }
+      : { method, headers: JSON_HEADERS, body: JSON.stringify(body) };
+    const response = await this.fetchImpl(`${ROOT}${path}`, init);
+    await requireOk(response);
+    try {
+      return await response.json() as T;
+    } catch {
+      throw new ApiError(502, `Invalid JSON response from ${ROOT}${path}`);
+    }
+  }
+}
+
+export const assistantApi = new AssistantApiClient();
+
+// Port of src/vibebaton/case_export.py::_SECRET_RE. Keep the token alternatives,
+// scoped case folding and redaction boundaries in sync with Python on ES2022.
+const PYTHON_WORD = String.raw`\p{L}\p{N}_`;
+const PYTHON_SPACE = String.raw`\p{Z}\u0009-\u000D\u001C-\u001F\u0085`;
+const WEBHOOK_PATH_END = `${PYTHON_SPACE}?#<>"'\``;
+const REDACTED_RE = String.raw`\[REDACTED\]`;
+const CASE_EXTRAS: Record<string, string> = { i: 'İı', k: 'K', s: 'ſ' };
+
+/** Expand Python's scoped (?i:...) for the literal prefixes, preserving their punctuation. */
+function foldPrefix(prefix: string): string {
+  return prefix.replace(/\\.|[A-Za-z]/g, (letter) => {
+    if (letter.length > 1) return letter;
+    const lower = letter.toLowerCase();
+    return `[${lower}${letter.toUpperCase()}${CASE_EXTRAS[lower] ?? ''}]`;
+  });
+}
+
+const WEBHOOK_PREFIX = foldPrefix(
+  String.raw`open\.(?:feishu\.cn|larksuite\.com)/open-apis/bot/v2/hook/`
+  + String.raw`|hooks\.slack\.com/services/|(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/webhooks/`,
+);
+const QUERY_PREFIX = foldPrefix('token|key|access_token|api_key|secret');
+const SECRET_RE = new RegExp(
+  String.raw`sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{16,}|gh[ousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}`
+  + String.raw`|AIza[0-9A-Za-z_-]{20,}|(?:xox[bap]|xapp)-[A-Za-z0-9-]{10,}`
+  + String.raw`|(?<bearer>(?<![${PYTHON_WORD}])${foldPrefix('Bearer')}[${PYTHON_SPACE}]+)[A-Za-z0-9._~+/=-]{8,}`
+  + String.raw`|(?<webhook>(?<![${PYTHON_WORD}.-])(?:${WEBHOOK_PREFIX}))`
+  + String.raw`(?!${REDACTED_RE}(?=$|[${WEBHOOK_PATH_END}]))[^${WEBHOOK_PATH_END}]+`
+  + String.raw`|(?<query>[?&](?:${QUERY_PREFIX})=)`
+  + String.raw`(?!${REDACTED_RE}(?=$|[&${PYTHON_SPACE}]))[^&${PYTHON_SPACE}]+`,
+  'u',
+);
+
+export function detectSecret(text: string): boolean {
+  return SECRET_RE.test(text);
+}

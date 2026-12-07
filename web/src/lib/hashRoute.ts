@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
-export type SettingsSection = 'preferences' | 'notifications' | 'providers' | 'project' | 'data';
-export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['preferences', 'notifications', 'providers', 'project', 'data'];
+export const SETTINGS_SECTIONS = ['preferences', 'notifications', 'providers', 'assistant', 'project', 'data'] as const;
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 export type Route =
   | { view: 'settings'; section: SettingsSection }

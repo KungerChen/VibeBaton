@@ -1,0 +1,190 @@
+import { describe, expect, test, vi } from 'vitest';
+import { AssistantApiClient, detectSecret } from './api';
+import type { AssistantConfig, AssistantModelsResponse, AssistantUsage, ChatEvent, ProbeResponse } from './types';
+
+const encoder = new TextEncoder();
+const sessionId = 'session-1';
+
+function frame(event: ChatEvent, newline = '\n'): string {
+  const { type, ...payload } = event;
+  return [`event: ${type}`, `data: ${JSON.stringify(payload)}`, '', ''].join(newline);
+}
+
+function eventStream(body: BodyInit): Response {
+  return new Response(body, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } });
+}
+
+describe('AssistantApiClient', () => {
+  test('streams typed events in order across arbitrary byte boundaries', async () => {
+    const events: ChatEvent[] = [
+      { type: 'status', session_id: sessionId, phase: 'starting' },
+      { type: 'status', session_id: sessionId, phase: 'answering', tier: 'query_on_demand_stream',
+        channel: 'api', provider: 'custom', model: 'fixture-model' },
+      { type: 'status', session_id: sessionId, phase: 'tool', name: 'get_task_detail' },
+      { type: 'tool', session_id: sessionId, name: 'get_task_detail', ok: true },
+      { type: 'delta', session_id: sessionId, text: '检查通过' },
+      { type: 'done', session_id: sessionId, text: '检查通过', stopped: false, tier: 'query_on_demand_stream',
+        references: [{ run_id: 'run-1', task_id: null }], usage: { prompt_tokens: 10, completion_tokens: 4 },
+        reported_cost_usd: null },
+    ];
+    const multipartDelta = `event: delta\r\ndata: {"session_id":"${sessionId}",\r\ndata: "text":"检查通过"}\r\n\r\n`;
+    const script = ': heartbeat\r\n\r\n'
+      + events.map((event) => event.type === 'delta' ? multipartDelta : frame(event, '\r\n')).join('');
+    const bytes = encoder.encode(script);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < bytes.length; i += 1) controller.enqueue(bytes.subarray(i, i + 1));
+        controller.close();
+      },
+    });
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(eventStream(body));
+    const client = new AssistantApiClient(fetch);
+    const onEvent = vi.fn<(event: ChatEvent) => void>();
+    const request = { message: 'What passed?', view: { run_id: 'run-1', task_id: null, locale: 'zh' } } as const;
+
+    await client.startChat(request, onEvent).finished;
+
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/assistant/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify(request), signal: expect.any(AbortSignal),
+    });
+    expect(onEvent.mock.calls.map(([event]) => event)).toEqual(events);
+  });
+
+  test('stops a new chat once its ID is available and aborts the original fetch', async () => {
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ start: (controller) => { stream = controller; }, cancel });
+    const newId = 'session/with space';
+    const receipt = { stopped: true, session_id: newId };
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(eventStream(body))
+      .mockResolvedValueOnce(Response.json(receipt));
+    const client = new AssistantApiClient(fetch);
+    const onEvent = vi.fn<(event: ChatEvent) => void>();
+    const chat = client.startChat({ message: 'Stop this answer' }, onEvent);
+    const signal = fetch.mock.calls[0][1]?.signal;
+
+    const stop = chat.stop();
+    expect(chat.stop()).toBe(stop);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(signal?.aborted).toBe(false);
+    stream.enqueue(encoder.encode(frame({ type: 'status', session_id: newId, phase: 'starting' })));
+
+    await expect(stop).resolves.toEqual(receipt);
+    await chat.finished;
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenLastCalledWith('/api/assistant/chat/session%2Fwith%20space/stop', { method: 'POST' });
+    expect(signal?.aborted).toBe(true);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(onEvent).toHaveBeenCalledTimes(1);
+  });
+
+  test('preserves an HTTP error without stopping another turn using the same session', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(
+      Response.json({ error: 'An answer is already active', code: 'SESSION_BUSY' }, { status: 409 }),
+    );
+    const client = new AssistantApiClient(fetch);
+    const onEvent = vi.fn<(event: ChatEvent) => void>();
+    const chat = client.startChat({ message: 'Overlap', session_id: sessionId }, onEvent);
+    const stop = chat.stop();
+
+    await expect(chat.finished).rejects.toMatchObject({ status: 409, code: 'SESSION_BUSY' });
+    await expect(stop).resolves.toBeNull();
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test('distinguishes a terminal error event from a truncated stream', async () => {
+    const terminal: ChatEvent = { type: 'error', session_id: sessionId, code: 'OFFLINE', error: 'No model is ready' };
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(eventStream(frame(terminal)))
+      .mockResolvedValueOnce(eventStream(frame({ type: 'status', session_id: sessionId, phase: 'starting' })));
+    const client = new AssistantApiClient(fetch);
+    const onEvent = vi.fn<(event: ChatEvent) => void>();
+
+    await client.startChat({ message: 'Ask' }, onEvent).finished;
+    expect(onEvent).toHaveBeenCalledExactlyOnceWith(terminal);
+    await expect(client.startChat({ message: 'Ask again' }, onEvent).finished).rejects.toMatchObject({ status: 502 });
+  });
+
+  test('uses the persisted config, probe and model discovery contracts', async () => {
+    const probe = {
+      base_url: 'https://model.example/v1', model: 'fixture-model', tier: 'page_only_stream', effort_fallback: false,
+      probe: { plain: true, sse_text: true, tools: false, stream_tools: false, timestamp: '2026-12-06T00:00:00Z', reason: '' },
+    } satisfies ProbeResponse;
+    const config = {
+      mode: 'api', cli: { provider: '', model: '', effort: null },
+      api: { source: 'custom', base_url: probe.base_url, model: probe.model, effort: null, headers: {} },
+      probes: { [probe.base_url]: { [probe.model]: probe.probe } }, api_key_masked: '****',
+      advanced: { context_window_tokens: 128000, compact_ratio: 0.8, tool_call_cap: 50,
+        max_message_chars: 100000, session_idle_hours: 24 },
+    } satisfies AssistantConfig;
+    const models = {
+      source: 'custom',
+      providers: [{ name: 'workspace_http', base_url: 'https://workspace.example/v1', models: [] }],
+      clis: [{ name: 'codex_sub', tool: 'codex', args: ['exec', '--sandbox', 'read-only'], models: [] }],
+      readiness: [{ provider_id: 'codex_sub', kind: 'cli', provider_ready: true, credential_ready: true }],
+      models: [],
+      allow_manual: true,
+    } satisfies AssistantModelsResponse;
+    const usage = {
+      calls: 3, tokens: 120, reported_cost_usd: 0.25, unreported_calls: 1,
+    } satisfies AssistantUsage;
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json(config))
+      .mockResolvedValueOnce(Response.json({ ...config, api_key_masked: '' }))
+      .mockResolvedValueOnce(Response.json(probe))
+      .mockResolvedValueOnce(Response.json(models))
+      .mockResolvedValueOnce(Response.json(usage));
+    const client = new AssistantApiClient(fetch);
+
+    await expect(client.getConfig()).resolves.toEqual(config);
+    await expect(client.updateConfig({ api_key: '' })).resolves.toMatchObject({ api_key_masked: '' });
+    await expect(client.probe({ model: probe.model })).resolves.toEqual(probe);
+    await expect(client.getModels()).resolves.toEqual(models);
+    await expect(client.getUsage()).resolves.toEqual(usage);
+
+    expect(fetch.mock.calls.map(([url, init]) => [url, init?.method, init?.body])).toEqual([
+      ['/api/assistant/config', 'GET', undefined],
+      ['/api/assistant/config', 'PUT', '{"api_key":""}'],
+      ['/api/assistant/probe', 'POST', '{"api":{"model":"fixture-model"}}'],
+      ['/api/assistant/models', 'GET', undefined],
+      ['/api/assistant/usage', 'GET', undefined],
+    ]);
+  });
+});
+
+describe('detectSecret', () => {
+  test.each([
+    'sk-project_0123456789',
+    'ghp_0123456789abcdef',
+    'ghu_0123456789abcdefghij',
+    'github_pat_0123456789abcdefghij',
+    'AIza0123456789abcdefghij',
+    'xoxb-0123456789',
+    'xapp-0123456789',
+    'Authorization: bEaReR\u0085abc123-_.~+/',
+    'https://open.FEİSHU.cn/open-apis/bot/v2/hook/fixture',
+    'https://open.larksuite.com/open-apis/bot/v2/hook/fixture',
+    'https://hooks.slack.com/services/fixture/only',
+    'https://canary.discordapp.com/api/webhooks/fixture',
+    'https://example.invalid/?ACCESS_TOKEN=fixture',
+    'https://example.invalid/?key=[redacted]',
+  ])('recognizes backend secret patterns in %s', (text) => {
+    expect(detectSecret(text)).toBe(true);
+  });
+
+  test.each([
+    'What happened to the build?',
+    'Use the sk- prefix in the docs.',
+    'SK-project_0123456789',
+    'πBearer abc123456789',
+    'https://example.invalid/?key=[REDACTED]&page=1',
+    'https://hooks.slack.com/services/[REDACTED]#section',
+    'https://not-hooks.slack.com/services/example',
+  ])('ignores ordinary or already-redacted text in %s', (text) => {
+    expect(detectSecret(text)).toBe(false);
+  });
+});

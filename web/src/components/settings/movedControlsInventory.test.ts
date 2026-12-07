@@ -5,6 +5,8 @@ import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { BatonApiClient, type NotificationsTestResponse } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import App from '../../App';
+import { assistantApi } from '../assistant/api';
+import { ASSISTANT_STRINGS } from '../assistant/strings';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
 import { SettingsCentre, type SettingsCentreProps } from './SettingsCentre';
 import { TestDocument, type TestElement, collectElements, propsOf } from '../../testSupport/reactDom';
@@ -60,10 +62,10 @@ function resolveRelativeImports(fromPath: string, source: string): string[] {
   return results;
 }
 
-const SETTINGS_SECTIONS = ['preferences', 'notifications', 'providers', 'project', 'data'] as const;
+const SETTINGS_SECTIONS = ['preferences', 'notifications', 'providers', 'assistant', 'project', 'data'] as const;
 
 describe('settings hash routes (#/settings/<section>)', () => {
-  test('parses and formats all five settings sections', () => {
+  test('parses and formats all settings sections', () => {
     for (const section of SETTINGS_SECTIONS) {
       const hash = `#/settings/${section}`;
       expect(parseHash(hash) as unknown).toEqual({ view: 'settings', section });
@@ -95,7 +97,7 @@ describe('HeaderBar cleanup', () => {
 });
 
 describe('Settings Centre sections, scope labels, and moved-controls inventory', () => {
-  test('SettingsCentre.tsx exists and declares all five sections', () => {
+  test('SettingsCentre.tsx exists and declares all settings sections', () => {
     expect(Object.keys(sources)).toContain('./SettingsCentre.tsx');
     const centre = sources['./SettingsCentre.tsx'] ?? '';
     for (const section of SETTINGS_SECTIONS) {
@@ -503,6 +505,31 @@ describe('mounted Settings Centre', () => {
     expect(reset).not.toHaveBeenCalled();
     await click(button(MESSAGES.en.guided.m3.session.confirmReset));
     expect(reset).toHaveBeenCalledOnce();
+  });
+
+  test('Assistant mounts its local settings form and one primary action', async () => {
+    setup('zh');
+    props.running = true;
+    vi.spyOn(assistantApi, 'getConfig').mockResolvedValue({
+      mode: 'cli', cli: { provider: 'codex_sub', model: 'gpt-6', effort: null },
+      api: { source: 'custom', base_url: '', model: '', effort: null, headers: {} },
+      probes: {}, api_key_masked: '',
+      advanced: { context_window_tokens: 128_000, compact_ratio: 0.8, tool_call_cap: 50, max_message_chars: 100_000, session_idle_hours: 24 },
+    });
+    vi.spyOn(assistantApi, 'getModels').mockResolvedValue({
+      source: 'custom', providers: [], readiness: [], models: [], allow_manual: true, clis: [
+        { name: 'codex_sub', tool: 'Codex', args: [], models: [{ id: 'gpt-6', label: 'GPT-6', efforts: [] }] },
+      ],
+    });
+    vi.spyOn(assistantApi, 'getUsage').mockResolvedValue({ calls: 0, tokens: 0, reported_cost_usd: 0, unreported_calls: 0 });
+    await renderSection('assistant');
+    const nav = find((el) => el.attributes['data-settings-nav'] === 'assistant');
+    expect(nav.textContent).toBe(ASSISTANT_STRINGS.zh.title);
+    expect(nav.attributes['aria-current']).toBe('page');
+    const section = find((el) => el.hasAttribute('data-assistant-settings'));
+    expect(section.textContent).toContain(ASSISTANT_STRINGS.zh.settings.localOnly);
+    expect(section.textContent).toContain(ASSISTANT_STRINGS.zh.settings.sharedQuota);
+    expect(collectElements(section, (el) => el.attributes['data-primary'] === 'true')).toHaveLength(1);
   });
 });
 

@@ -1,0 +1,260 @@
+"""Contract tests for the cancellable read-only CLI round (``vibebaton.assistant_cli``)."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+from textwrap import dedent
+from unittest.mock import patch
+
+from vibebaton import assistant_cli, cli_registry, cli_runner, rfc_format
+from vibebaton.assistant_cli import ReadOnlyCliResult, run_read_only_cli
+from vibebaton.assistant_transport import CancelToken
+from vibebaton.config import ProviderConfig
+
+
+def _write_launcher(directory: Path, script: Path, name: str = "codex") -> Path:
+    """A stub CLI named like a supported tool, forwarding to a Python script."""
+    if os.name == "nt":
+        launcher = directory / f"{name}.cmd"
+        launcher.write_text(f'@echo off\n"{sys.executable}" "{script}" %*\n', encoding="utf-8")
+    else:
+        launcher = directory / name
+        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+        launcher.chmod(0o755)
+    return launcher
+
+
+@contextmanager
+def _watch_process(pid: int) -> Iterator[Callable[[], bool]]:
+    if os.name == "nt":
+        import _winapi
+
+        # Keep a handle to this exact process. Shell process listings may be
+        # denied even when the test can wait on its own subprocesses.
+        handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+        try:
+            yield lambda: _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT
+        finally:
+            _winapi.CloseHandle(handle)
+    else:
+        def alive() -> bool:
+            status = subprocess.run(
+                ["ps", "-o", "stat=", "-p", str(pid)],
+                capture_output=True, check=False, timeout=0.5,
+            )
+            # A killed descendant can briefly remain as a zombie until reaped.
+            return status.returncode == 0 and not status.stdout.lstrip().startswith(b"Z")
+
+        yield alive
+
+
+class TestAssistantCli(unittest.TestCase):
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.record = self.directory / "record.json"
+
+    def _provider(self, tool: str = "codex") -> ProviderConfig:
+        driver = next(driver for driver in cli_registry.load_cli_registry()["drivers"] if driver["id"] == tool)
+        return ProviderConfig(
+            driver["provider_ids"][0],
+            command=driver["command_template"],
+            env={"VIBEBATON_TEST_RECORD": str(self.record)},
+            model_pricing={"test-model": {"input_per_1m": 2, "output_per_1m": 4, "cached_input_per_1m": 1}},
+        )
+
+    def _register_stub(self, script: Path, tool: str = "codex") -> ProviderConfig:
+        provider = self._provider(tool)
+        binary = provider.command[0]
+        launcher = _write_launcher(self.directory, script, binary)
+        self.enterContext(patch.object(
+            cli_runner, "resolve_cli_binary", side_effect=lambda name: str(launcher) if name == binary else None,
+        ))
+        return provider
+
+    def test_runs_in_a_temporary_directory_with_read_only_args_and_usage(self) -> None:
+        script = self.directory / "stub_usage.py"
+        script.write_text(
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "sys.stdin.read()\n"
+            "Path(os.environ['VIBEBATON_TEST_RECORD']).write_text(json.dumps({\n"
+            "    'argv': sys.argv[1:], 'cwd': os.getcwd(),\n"
+            "}), encoding='utf-8')\n"
+            "for event in (\n"
+            "    {'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'Hello **Markdown**'}},\n"
+            "    {'type': 'turn.completed', 'usage': {\n"
+            "        'input_tokens': 1000, 'cached_input_tokens': 200, 'output_tokens': 300,\n"
+            "    }},\n"
+            "):\n"
+            "    print(json.dumps(event), flush=True)\n",
+            encoding="utf-8",
+        )
+        provider = self._register_stub(script)
+        original_command = provider.command.copy()
+        result = run_read_only_cli(
+            provider, "test-model", "max", "Respond", CancelToken(),
+            cwd_factory=lambda root: root / "custom",
+        )
+
+        self.assertIs(assistant_cli._READ_ONLY_CLI_ARGS, rfc_format._READ_ONLY_CLI_ARGS)
+        self.assertEqual(
+            result,
+            ReadOnlyCliResult(
+                model="test-model@max",
+                text="Hello **Markdown**",
+                usage={
+                    "prompt_tokens": 1000, "completion_tokens": 300,
+                    "cached_tokens": 200, "cost_usd": 0.003,
+                },
+                cancelled=False,
+            ),
+        )
+        self.assertEqual(provider.command, original_command)
+
+        recorded = json.loads(self.record.read_text(encoding="utf-8"))
+        self.assertEqual(recorded["argv"][:3], ["exec", "--skip-git-repo-check", "--ephemeral"])
+        self.assertEqual(recorded["argv"][recorded["argv"].index("--model") + 1], "test-model")
+        self.assertEqual(recorded["argv"][recorded["argv"].index("-s") + 1], "read-only")
+        cwd = Path(recorded["cwd"])
+        self.assertEqual(cwd.name, "custom")
+        self.assertTrue(cwd.parent.name.startswith("vibebaton-assistant-"))
+        self.assertFalse(cwd.exists(), "the temporary working directory must be removed")
+
+    def test_zero_usage_is_reported_but_missing_usage_stays_unknown(self) -> None:
+        script = self.directory / "stub_zero_usage.py"
+        script.write_text(
+            "import json, os, sys\n"
+            "sys.stdin.read()\n"
+            "print(json.dumps({'type': 'item.completed',\n"
+            "                  'item': {'type': 'agent_message', 'text': 'Zero'}}), flush=True)\n"
+            "if os.environ['VIBEBATON_TEST_USAGE'] == 'reported':\n"
+            "    print(json.dumps({'type': 'turn.completed', 'usage': {\n"
+            "        'input_tokens': 0, 'cached_input_tokens': 0, 'output_tokens': 0,\n"
+            "    }}), flush=True)\n",
+            encoding="utf-8",
+        )
+        provider = self._register_stub(script)
+        cases = {
+            "reported": {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0, "cost_usd": None},
+            "missing": None,
+        }
+        for case, expected in cases.items():
+            with self.subTest(case=case):
+                provider.env["VIBEBATON_TEST_USAGE"] = case
+                result = run_read_only_cli(provider, "test-model", None, "Respond", None)
+                self.assertEqual(result.text, "Zero")
+                self.assertEqual(result.usage, expected)
+
+    def test_antigravity_stream_yields_the_markdown_reply(self) -> None:
+        script = self.directory / "stub_agy.py"
+        script.write_text(
+            "import json, sys\n"
+            "sys.stdin.read()\n"
+            "for event in (\n"
+            "    {'event': 'init', 'session_id': 'stub'},\n"
+            "    {'event': 'result', 'result': {'status': 'SUCCESS', 'response': '**ok**'}},\n"
+            "):\n"
+            "    print(json.dumps(event), flush=True)\n",
+            encoding="utf-8",
+        )
+        provider = self._register_stub(script, "agy")
+        # Agy ships a native executable. Its fixed settings JSON does not pass
+        # the Windows batch-argument guard used by this test's .cmd launcher.
+        with patch.object(cli_runner, "_windows_batch_arg_error", return_value=None):
+            result = run_read_only_cli(provider, "test-model", None, "Respond", None)
+        self.assertEqual(result.text, "**ok**")
+
+    def test_cwd_factory_cannot_escape_the_temporary_directory(self) -> None:
+        with patch.object(assistant_cli, "invoke_provider") as invoke:
+            with self.assertRaisesRegex(ValueError, "outside the temporary workspace"):
+                run_read_only_cli(
+                    self._provider(), "test-model", None, "Respond", None,
+                    cwd_factory=lambda root: self.directory,
+                )
+        invoke.assert_not_called()
+        self.assertTrue(self.directory.is_dir())
+
+    def test_pre_cancelled_round_never_invokes_the_cli(self) -> None:
+        token = CancelToken()
+        token.cancel()
+        with patch.object(assistant_cli, "invoke_provider") as invoke:
+            result = run_read_only_cli(self._provider(), "test-model", None, "Respond", token)
+        invoke.assert_not_called()
+        self.assertEqual(result, ReadOnlyCliResult("test-model", "", None, True))
+
+    def test_cancellation_terminates_the_stub_process_tree_within_two_seconds(self) -> None:
+        script = self.directory / "stub_slow.py"
+        script.write_text(
+            dedent("""\
+                import json
+                import os
+                import subprocess
+                import sys
+                import time
+                from pathlib import Path
+
+                sys.stdin.read()
+                record = Path(os.environ['VIBEBATON_TEST_RECORD'])
+                with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)']) as child:
+                    ready = record.with_suffix('.tmp')
+                    ready.write_text(json.dumps([os.getpid(), child.pid]), encoding='utf-8')
+                    ready.replace(record)
+                    time.sleep(8)
+                    print('finished', flush=True)
+                """),
+            encoding="utf-8",
+        )
+        provider = self._register_stub(script)
+        token = CancelToken()
+        outcome: Future[tuple[ReadOnlyCliResult, float]] = Future()
+        parse_output = self.enterContext(patch.object(
+            cli_runner, "parse_cli_output_and_usage", side_effect=AssertionError("Parsed a cancelled CLI reply"),
+        ))
+
+        def run() -> None:
+            try:
+                result = run_read_only_cli(provider, "test-model", None, "Respond", token)
+            except BaseException as exc:
+                outcome.set_exception(exc)
+            else:
+                outcome.set_result((result, time.monotonic()))
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 9.0)
+        self.addCleanup(token.cancel)
+
+        start_deadline = time.monotonic() + 5.0
+        while not self.record.exists() and not outcome.done() and time.monotonic() < start_deadline:
+            time.sleep(0.02)
+        if outcome.done():
+            self.fail(f"The CLI returned before cancellation: {outcome.result()}")
+        self.assertTrue(self.record.exists(), "the stub CLI never started")
+
+        with ExitStack() as watchers:
+            pids = json.loads(self.record.read_text(encoding="utf-8"))
+            running = [watchers.enter_context(_watch_process(pid)) for pid in pids]
+            self.assertTrue(all(alive() for alive in running))
+            cancel_deadline = time.monotonic() + 2.0
+            token.cancel()
+            while any(alive() for alive in running):
+                remaining = cancel_deadline - time.monotonic()
+                self.assertGreater(remaining, 0, "the stub CLI or its child survived cancellation")
+                time.sleep(min(0.02, remaining))
+            self.assertLessEqual(time.monotonic(), cancel_deadline, "the stub process tree exited too late")
+            result, returned_at = outcome.result(timeout=max(0.0, cancel_deadline - time.monotonic()))
+
+        self.assertEqual(result, ReadOnlyCliResult("test-model", "", None, True))
+        self.assertLessEqual(returned_at, cancel_deadline)
+        parse_output.assert_not_called()

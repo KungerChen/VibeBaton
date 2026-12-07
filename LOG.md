@@ -3244,3 +3244,92 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **改动**：`prompts/l3_dsh_worker.md` 增加第 5 条：不要在工作树建探测、草稿或权限测试文件，工作树本就可写，白名单外的文件即使事后删掉也会让本次尝试失败，临时文件放系统临时目录。引擎按「仓库根 → 包根」顺序读提示词，每次调用现读，所以对在途运行 c452f2 立即生效，无需重启。
 - **放弃的方案**：让引擎忽略未跟踪的探测文件（改产品的白名单判定，范围更大，留待以后）。
 - **验证**：未验证效果，要看 c452f2 后续 dsh 任务是否还出现此类违规。
+
+<a id="20261206-145000-p13-m3-offline-readiness"></a>
+### [20261206-145000-p13-m3-offline-readiness] Phase 13 M3 离线指南就绪清单
+
+- 2026-12-06 14:50 PST。按 M3 复审修复 RFC M3-4 与验收第 13 条的阻塞项。分支为 `baton/c452f2/ms-m3`，起始工作树干净，基准提交为 `9da40be`。
+- `web_assistant.py` 复用一次就绪快照生成 `GET /api/assistant/models` 的 `readiness` 和 CLI 下拉选项。清单涵盖所有工作区提供方，字段为提供方 ID、类型、提供方就绪和凭据就绪。自定义端点模型列表返回 400 或 502 时仍携带清单。
+- `AssistantRoot.tsx` 直接把接口返回的状态传给 `OfflineGuide`。助手面板与设置页复用模型列表错误响应的解析，CLI 下拉沿用只读启动器和就绪筛选。
+- 修复前，后端回归因缺少 `readiness` 失败，前端 200、400、502 三个用例均无法找到未就绪提供方。修复后，新增用例覆盖未安装、需登录、端点配置异常和缺少 API Key，也核对了接口字段、CLI 选择与单次扫描。
+- 四项 M3 门禁通过。前端测试 138 个文件、1909 条，通过类型检查和生产构建。Python 门禁 34 条通过，使用当前工作树的 `src`。Windows 下使用 `npm.cmd` 运行三条 npm 门禁。
+- 浏览器走查使用临时工作区和提供方替身。首次启动的 GPU 进程退出，复用实例时有一例仅完成健康检查。按仓库无头测试参数重试，每组使用独立的 Chrome 158 和本地 Studio 实例，中英文 × 深浅主题 × `1280×860` 键盘与 `375×812` 触控共 8 组通过。核对四种状态标签、术语搜索、设置入口与零横向溢出。截图和逐组结果位于 `C:/Users/A/AppData/Local/Temp/vibebaton-p13-m3-74915376`。
+- 已自测，待用户验收。验收时在没有可用通道的工作区打开助手，清单应列出已配置提供方和各自的就绪状态。复核入口为 `AssistantModelsRouteTests` 和 `AssistantRoot.test.ts`。回退参考为 `9da40be` 及本轮工作树差异。
+
+<a id="l0009"></a>
+### L0009 2026-12-06 Phase 13 Studio 助手集成验收
+
+- 2026-12-06 16:19 PST 开始执行 M4-T4。验证只读问答的完整门禁，准备用户验收，并登记 README 中英文草稿。起始工作树 `baton/c452f2/m4-t4` 干净，基线与回退参考为 `654e17e`。Phase 13 仍是现行 RFC。[Phase 13 RFC](.baton/00_RFC.md#verification--acceptance-criteria)
+- 本期交付通道配置与探测、只读工具和问答、上下文整理与独立用量账本，以及设置、助手面板与离线向导。浏览器夹具和验收矩阵覆盖两条有不同证据的运行。本轮差异为两份日志和独立草稿。README 正文待用户确认本期后同步。[助手入口](src/vibebaton/web_assistant.py) · [面板入口](web/src/components/assistant/AssistantRoot.tsx) · [README 草稿](docs/RFC_STUDIO_WORKBENCH_P13_README_DRAFT.md)
+
+#### 已验证
+
+- 从仓库根目录将 `PYTHONPATH` 指向当前工作树的 `src` 后，`python -m unittest tests.test_assistant_acceptance_matrix tests.test_assistant_zero_side_effects` 通过 11 项。矩阵使用本地替身验证两条运行 × 三种在线档位，核对回执、缺证据时的答复、分页、上下文整理、停止生成、密钥及路径约束，以及施工账本、运行状态和工作树的零副作用。[验收矩阵](tests/test_assistant_acceptance_matrix.py) · [副作用测试](tests/test_assistant_zero_side_effects.py)
+- `npm.cmd --prefix web test` 通过 138 个文件、1909 项，含 `tokensContract.test.ts` 的 47 项。`npm.cmd --prefix web run typecheck` 和 `npm.cmd --prefix web run build -- --configLoader runner` 均退出 0。前端测试输出 React `act(...)` 提示，Vite 输出大于 500 kB 的构建块提示。
+- 用隔离的 Chrome `158.0.8127.108` 和本地替身走查八组，均通过。核对了任务回执、代码复制、停止与新对话、设置中的焦点及按键、命令面板、离线向导和零横向溢出。初次启动遇到 GPU 进程退出与 `DevToolsActivePort` 文件锁，按驱动支持的 `P13_CHROME_NO_SANDBOX=1` 在新临时目录重跑成功。`%TEMP%/vbp13-m4-d12fe349/matrix.json` 记录逐组结果，子目录包含 64 张截图。[走查驱动](tests/browser/p13_walkthrough.mjs)
+- 复跑第 15 条的启动命令，在本机回环地址确认生产页面可加载、运行 A 的回执返回命令和退出码、运行 B 的回执缺少 A 的命令。
+
+#### 门禁阻塞
+
+- `python scripts/run_tests_parallel.py` 完整运行 152 个模块、1987 项，11 项跳过，退出码 1。脚本分别重跑后仍有四项失败。`test_cli_usage_billing` 和 `test_gates` 的超时或取消用例中，子进程继续运行。`test_gate_feedback` 和 `test_wave1_cli_sandbox` 的临时目录清理返回 `WinError 32`。
+- 从 Phase 13 立项前的 `addafe1` 提取临时快照，逐个运行四个模块，重现同一组失败。受控测试子进程上，`taskkill /T /F` 退出 1 并返回 `Access denied`。基线证据在 `%TEMP%/vbp13-base-3fcbf2e1/results.txt`。第 16 条 Python 全量门禁待在可正常终止子进程树的 Windows 环境重跑 `python scripts/run_tests_parallel.py`。[既有同类记录](#20261206-004421-p11-m2-t06)
+
+#### 待人工验收
+
+- **第 13/14 条 · 浏览器和视觉。** 在仓库根目录用 PowerShell 运行下列命令。驱动使用隔离 Chromium 和模型替身，`matrix.json` 及逐组截图、`result.json` 保存在输出目录。复核中英文 × 深浅主题 × `1280×860` 键盘 / `375×812` 触屏八组，逐一检查横向溢出、焦点、布局与双语文案。九轮 Unslop 按仓库现有检查项复核。[走查驱动](tests/browser/p13_walkthrough.mjs) · [九轮检查项](docs/unslop_p9_audit.md#检查结果)
+
+  ```powershell
+  npm.cmd --prefix web run build -- --configLoader runner
+  $p13Walkthrough = Join-Path ([System.IO.Path]::GetTempPath()) ('vbp13-walk-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+  node tests/browser/p13_walkthrough.mjs web/dist $p13Walkthrough
+  ```
+
+  当前 Windows 环境若再次遇到无头 Chrome 的 GPU 启动错误，执行 `$env:P13_CHROME_NO_SANDBOX = '1'` 后用新目录重跑隔离驱动。
+
+  在 Chrome 和 Edge 手动操作时，运行下面的命令，打开生成的 `server.json` 中的 `origin`。走查停止生成可使用 `stopPrompt`，切换离线向导时在终端输入 `offline` 再刷新页面。
+
+  ```powershell
+  $env:PYTHONPATH = Join-Path (Get-Location) 'src'
+  $p13Manual = Join-Path ([System.IO.Path]::GetTempPath()) ('vbp13-manual-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+  Write-Output (Join-Path $p13Manual 'server.json')
+  python -B -m tests.browser.p13_fixture web/dist $p13Manual
+  ```
+
+  在设置中手按 `Ctrl+/`（macOS 为 `Cmd+/`）后输入文字。预期第一次 `Esc` 收起助手并恢复原焦点，第二次关闭设置。复核命令面板入口、Markdown 标题/列表/代码复制、首字前思考提示、每个可见面至多一个主按钮、停止及新对话、离线术语搜索/就绪清单/设置入口。用设备模式或触屏复核窄屏操作和横向溢出。用第 15 条的 CLI 档补查 Markdown 表格及非流式回答，打字机打开时渐进显示，关闭时整段显示。
+
+- **第 15 条 · 真实 HTTP 与订阅 CLI。** 使用上一步构建。在仓库根目录运行下列命令，打开输出的 Studio 地址。运行 A、B 使用既有夹具和临时仓库。凭据、助手设置和用量账本写到临时目录，订阅 CLI 使用本机已登录的账号。
+
+  ```powershell
+  $env:PYTHONPATH = Join-Path (Get-Location) 'src'
+  $env:VIBEBATON_DISABLE_MODEL_SYNC = '1'
+  @'
+  from pathlib import Path
+  from tempfile import mkdtemp
+
+  from tests.assistant_fixtures import seed_runs
+  from vibebaton import guided_session
+  from vibebaton.web_server import create_server
+
+  root = Path(mkdtemp(prefix="vbp13-real-"))
+  repo = root / "repo"
+  credentials = root / "credentials.json"
+  with create_server(repo, port=0, credentials_path=credentials,
+                     assistant_config_path=root / "assistant_config.json") as studio:
+      runs = seed_runs(studio.store, repo, credentials)
+      session = guided_session.default_session()
+      session.update(active_stage="build", active_run_id=runs.run_a, workspace_path=str(repo))
+      guided_session.save_session(repo, session)
+      origin = f"http://127.0.0.1:{studio.server_port}"
+      print(f"Studio: {origin}/#/build", flush=True)
+      print(f"Run A: {runs.run_a}, task: {runs.failed_task_id}", flush=True)
+      print(f"Gate receipts A: {origin}/api/runs/{runs.run_a}/handoffs", flush=True)
+      print(f"Run B: {runs.run_b}", flush=True)
+      studio.serve_forever()
+  '@ | python -B -
+  ```
+
+  1. 在**设置 → 助手**配置实际使用的 HTTP 端点，点击**检测**并保存。记录四项实测与面板档位。完成下一步的 A/B 问答后，切换到一种已登录的订阅 CLI，保存并记录档位，再重复 A/B 问答。
+  2. 每条通道先开一个新对话。在同一对话中先选运行 A 的失败任务，再选运行 B，分别问「这次运行为什么停了，我现在能做什么？」A 的任务 `M1-T01`、命令 `python verify_export.py` 与退出码 `17` 应逐项对应回执。B 应说明已知的失败状态和缺少的证据，且无 A 的事实。
+  3. 选一条通道，在设置的**高级**中调低模型上下文长度。选回 A 并开始新对话，围绕 A 多轮问答，在浏览器开发者工具的 Elements 面板确认出现 `data-context-divider="compacted"` 的自动整理分隔线。展开检查原文，再问 A 的运行 ID、任务 ID、命令和退出码，确认事实一致。记录通道、模型、探测、档位、A/B 答复核对与整理结果，补记到本条。用 `Ctrl+C` 停止临时 Studio。
+
+- 状态为助手自动化自测完成，待用户验收。Python 全量门禁保留上述阻塞。

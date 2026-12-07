@@ -6,6 +6,7 @@ import type { ApiMode, BatonApiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { SETTINGS_SECTIONS, type SettingsSection } from '../../lib/hashRoute';
 import { useExclusiveOverlay } from '../../lib/overlay';
+import { ASSISTANT_STRINGS } from '../assistant/strings';
 import { GuidedSetupStep } from '../guided/GuidedSetupStep';
 import type { LineupDraft } from '../guided/GuidedBrainstormStep';
 import { Preferences } from './Preferences';
@@ -16,6 +17,7 @@ import { ProjectPricing } from './ProjectPricing';
 import { warmProjectCache } from './projectCache';
 import { ProjectLineups } from './ProjectLineups';
 import { DataSection } from './DataSection';
+import { AssistantSettings } from './AssistantSettings';
 
 export interface SettingsCentreProps {
   section: SettingsSection;
@@ -25,6 +27,7 @@ export interface SettingsCentreProps {
   mode: ApiMode | null;
   permission: NotificationPermission | 'unsupported';
   requestPermission(): Promise<void>;
+  running?: boolean;
   onDefaultsSaved?(): void;
   onToast(message: string, kind?: 'ok' | 'err'): void;
   lineup: LineupDraft | null;
@@ -33,9 +36,9 @@ export interface SettingsCentreProps {
 }
 
 export function SettingsCentre({ section, onNavigate, onClose, client, mode, permission, requestPermission,
-  onToast, onDefaultsSaved, lineup, pricingWrite, resetSession }: SettingsCentreProps) {
+  onToast, onDefaultsSaved, lineup, pricingWrite, resetSession, running }: SettingsCentreProps) {
   const { locale, messages } = useI18n();
-  const copy = messages.settings;
+  const copy = { ...messages.settings, assistant: ASSISTANT_STRINGS[locale].title };
   const title = useId();
   const ref = useRef<HTMLDialogElement>(null);
   const activeNavRef = useRef<HTMLButtonElement>(null);
@@ -66,7 +69,7 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       event.preventDefault();
       event.stopPropagation?.();
-      onClose();
+      if (!event.repeat) onClose();
     }}
     onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <div className="settings-shell">
@@ -77,17 +80,18 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
         <button ref={section === item ? activeNavRef : undefined} type="button" key={item} data-settings-nav={item} aria-current={section === item ? 'page' : undefined}
           onClick={() => onNavigate(item)}>{copy[item]}</button>)}</nav>
       <section className="settings-content" key={section} aria-label={copy[section]}>
-        <h2>{copy[section]}</h2>
+        {(section !== 'assistant' || !local) && <h2>{copy[section]}</h2>}
         {section === 'preferences' && <Preferences />}
         {section === 'notifications' && <Notifications {...{ client, permission, requestPermission, local }} />}
         {section === 'providers' && local && <GuidedSetupStep locale={locale} api={client} providersOnly activePrimary={false} onReady={() => {}} />}
+        {section === 'assistant' && local && <AssistantSettings onToast={onToast} running={running} />}
         {section === 'project' && local && <>
           <ProjectDefaults client={client} onToast={onToast} onSaved={onDefaultsSaved} />
           <DiagnosisDefaults client={client} onToast={onToast} />
           <ProjectLineups client={client} draft={lineup} onSaved={onDefaultsSaved} />
           <ProjectPricing client={client} pendingChange={pricingWrite} />
         </>}
-        {!local && (section === 'project' || section === 'providers') && <p>{mode === null ? copy.working : copy.localOnly}</p>}
+        {!local && (section === 'project' || section === 'providers' || section === 'assistant') && <p>{mode === null ? copy.working : copy.localOnly}</p>}
         {section === 'data' && <DataSection client={client} mode={mode} resetSession={resetSession} />}
       </section>
     </div>

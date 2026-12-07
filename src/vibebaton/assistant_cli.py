@@ -1,0 +1,337 @@
+"""Cancellable read-only subscription CLI rounds with usage reporting."""
+
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import json
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable
+from contextlib import ExitStack, closing, suppress
+from ctypes import wintypes
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Protocol, TypedDict
+
+from .cli_runner import CLIResult, _DSH_USAGE_KEYS, _json_object, invoke_provider, kill_process_tree
+from .config import ProviderConfig
+from .rfc_format import _READ_ONLY_CLI_ARGS, _agy_markdown
+
+# Cancellation is polled instead of blocking a thread, so a set token reaches
+# the running CLI within one poll interval.
+_CANCEL_POLL_SEC = 0.05
+_TASKKILL_TIMEOUT_SEC = 0.75
+_CREATE_SUSPENDED = 0x00000004
+
+class CancellationSignal(Protocol):
+    """The part of ``assistant_transport.CancelToken`` this helper observes."""
+
+    @property
+    def cancelled(self) -> bool: ...
+
+
+class CliUsage(TypedDict):
+    """Token counts and the cost the CLI reported, if any."""
+
+    prompt_tokens: int
+    completion_tokens: int
+    cached_tokens: int
+    cost_usd: float | None
+
+
+@dataclass(frozen=True)
+class ReadOnlyCliResult:
+    """One CLI reply. ``usage`` stays ``None`` when the CLI reported no tokens."""
+
+    model: str
+    text: str
+    usage: CliUsage | None
+    cancelled: bool
+
+
+def _read_only_provider(provider: ProviderConfig) -> tuple[ProviderConfig, str]:
+    """Return a copy launched with the RFC formatter's read-only arguments, and its tool name."""
+    if provider.type != "cli" or not provider.command:
+        raise ValueError("Read-only CLI rounds need a configured CLI provider.")
+    executable = provider.command[0]
+    tool = Path(executable.replace("\\", "/")).name.lower()
+    for suffix in (".exe", ".cmd", ".bat", ".ps1"):
+        tool = tool.removesuffix(suffix)
+    if tool not in _READ_ONLY_CLI_ARGS or (tool == "dsh" and provider.name != "dsh_opencode"):
+        raise ValueError(f"The provider CLI {executable!r} has no read-only launcher.")
+    read_only = replace(provider, command=[executable, *_READ_ONLY_CLI_ARGS[tool]], prompt_via="stdin")
+    if tool == "claude":
+        read_only = replace(read_only, env={
+            **read_only.env, "CLAUDE_CODE_DISABLE_LEGACY_MODEL_REMAP": "1",
+            "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1", "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK": "1",
+        })
+    return read_only, tool
+
+
+def _model_spec(model: str, effort: str | None) -> str:
+    return model if "@" in model or not effort else f"{model}@{effort}"
+
+
+def _json_events(stdout: str) -> list[dict[str, object]]:
+    """Decode a whole JSON document or one JSON event per line, like ``cli_runner``."""
+    document = _json_object(stdout)
+    if document is not None:
+        return [document]
+    return [event for line in stdout.split("\n") if (event := _json_object(line)) is not None]
+
+
+def _reported_usage(stdout: str, tool: str) -> bool:
+    """Whether the provider's structured output carried a usage record, even all-zero."""
+    events = _json_events(stdout)
+    if tool == "gemini":
+        for event in events:
+            stats = event.get("stats")
+            models = stats.get("models") if isinstance(stats, dict) else None
+            if isinstance(models, dict) and any(
+                isinstance(entry, dict) and isinstance(entry.get("tokens"), dict) for entry in models.values()
+            ):
+                return True
+        return False
+    keys = _DSH_USAGE_KEYS if tool == "dsh" else ("usage",)
+    for event in events:
+        if any(isinstance(event.get(key), dict) for key in keys):
+            return True
+        message = event.get("message")
+        if tool == "claude" and isinstance(message, dict) and isinstance(message.get("usage"), dict):
+            return True
+    return False
+
+
+def _usage(result: CLIResult, tool: str) -> CliUsage | None:
+    if (
+        not (result.prompt_tokens or result.completion_tokens or result.cached_tokens)
+        and result.cost_usd is None
+        and not _reported_usage(result.stdout, tool)
+    ):
+        return None
+    return {
+        "prompt_tokens": result.prompt_tokens,
+        "completion_tokens": result.completion_tokens,
+        "cached_tokens": result.cached_tokens,
+        "cost_usd": result.cost_usd,
+    }
+
+
+def _workspace(root: Path, cwd_factory: Callable[[Path], Path] | None) -> Path:
+    """Create the throwaway working directory, refusing any path outside ``root``."""
+    workspace = root / "workspace"
+    if cwd_factory is not None:
+        candidate = Path(cwd_factory(root))
+        workspace = (candidate if candidate.is_absolute() else root / candidate).resolve()
+    if not workspace.is_relative_to(root):
+        raise ValueError(f"cwd_factory returned a directory outside the temporary workspace: {workspace}")
+    workspace.mkdir(parents=True, exist_ok=True)
+    return workspace
+
+
+class _WindowsJob:
+    """Keep the CLI tree terminable by handle when taskkill cannot reach it."""
+
+    def __init__(self) -> None:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateJobObjectW.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR)
+        kernel.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+        kernel.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+        kernel.TerminateJobObject.restype = wintypes.BOOL
+        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        kernel.CloseHandle.restype = wintypes.BOOL
+        # Popen keeps the process handle and closes the initial thread handle.
+        self._resume = ctypes.WinDLL("ntdll").NtResumeProcess
+        self._resume.argtypes = (wintypes.HANDLE,)
+        self._resume.restype = wintypes.LONG
+        self._kernel = kernel
+        self._handle = kernel.CreateJobObjectW(None, None)
+        if not self._handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def start(self, child: asyncio.SubprocessTransport) -> None:
+        process = child.get_extra_info("subprocess")
+        handle = int(process._handle)
+        if not self._kernel.AssignProcessToJobObject(self._handle, handle):
+            raise ctypes.WinError(ctypes.get_last_error())
+        # Joining before resuming covers descendants started immediately by the CLI.
+        status = self._resume(handle)
+        if status:
+            raise OSError(f"Could not resume the CLI process (NTSTATUS 0x{status & 0xFFFFFFFF:08x})")
+
+    def terminate(self) -> None:
+        if not self._kernel.TerminateJobObject(self._handle, 1):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def close(self) -> None:
+        try:
+            self.terminate()
+        finally:
+            self._kernel.CloseHandle(self._handle)
+
+
+def _stop_process(child: asyncio.SubprocessTransport, job: _WindowsJob | None) -> None:
+    try:
+        if job is None:
+            kill_process_tree(child.get_pid())
+        else:
+            if child.get_returncode() is None:
+                with suppress(OSError, subprocess.TimeoutExpired):
+                    subprocess.run(
+                        ["taskkill", "/T", "/F", "/PID", str(child.get_pid())],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        check=False, timeout=_TASKKILL_TIMEOUT_SEC,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+            job.terminate()
+    finally:
+        # Cancellation discards the reply. Close our pipes so draining cannot
+        # delay the return if another process still holds an inherited handle.
+        child.close()
+
+
+async def _invoke_cancellable(
+    provider: ProviderConfig,
+    *,
+    model: str,
+    effort: str | None,
+    prompt: str,
+    cancel: CancellationSignal | None,
+    cwd: Path,
+    prompt_file: Path,
+    output_file: Path,
+) -> CLIResult | None:
+    """Await the shared CLI runner, returning ``None`` when cancelled."""
+    if cancel is not None and cancel.cancelled:
+        return None
+
+    child: asyncio.SubprocessTransport | None = None
+    stopping = False
+    loop = asyncio.get_running_loop()
+    spawn = loop.subprocess_exec
+    with ExitStack() as cleanup:
+        job = None
+        if cancel is not None and sys.platform == "win32":
+            job = cleanup.enter_context(closing(_WindowsJob()))
+
+        async def launch(protocol_factory, program, *args, **kwargs):
+            nonlocal child
+            if cancel is not None and cancel.cancelled:
+                raise asyncio.CancelledError
+            if job is not None:
+                kwargs["creationflags"] = kwargs.get("creationflags", 0) | _CREATE_SUSPENDED
+
+            output_closed = asyncio.Event()
+            output_fds = {1, 2}
+
+            def watch_pipes():
+                protocol = protocol_factory()
+                pipe_closed = protocol.pipe_connection_lost
+
+                def on_pipe_closed(fd: int, exc: Exception | None) -> None:
+                    pipe_closed(fd, exc)
+                    output_fds.discard(fd)
+                    if not output_fds:
+                        output_closed.set()
+
+                protocol.pipe_connection_lost = on_pipe_closed
+                return protocol
+
+            transport, protocol = await spawn(watch_pipes, program, *args, **kwargs)
+            wait_for_exit = transport._wait
+
+            async def wait_for_round() -> int:
+                status = await wait_for_exit()
+                await output_closed.wait()
+                if stopping:
+                    raise asyncio.CancelledError
+                return status
+
+            # Process.wait delegates to its transport. Complete the runner's
+            # wait as cancelled once the process and pipes have closed, before
+            # the runner can parse captured output or attempt a second tree kill.
+            transport._wait = wait_for_round
+            if job is not None:
+                try:
+                    job.start(transport)
+                except OSError:
+                    transport.close()
+                    raise
+            child = transport
+            return transport, protocol
+
+        if cancel is not None:
+            # Only this round's asyncio.run() loop observes the spawned process.
+            loop.subprocess_exec = launch
+            cleanup.callback(setattr, loop, "subprocess_exec", spawn)
+        task = asyncio.create_task(invoke_provider(
+            provider,
+            model=model,
+            effort=effort,
+            prompt=prompt,
+            cwd=cwd,
+            prompt_file=prompt_file,
+            output_file=output_file,
+        ))
+        try:
+            while cancel is not None and not task.done():
+                if cancel.cancelled and child is not None:
+                    stopping = True
+                    _stop_process(child, job)
+                    with suppress(asyncio.CancelledError):
+                        await task
+                    return None
+                await asyncio.wait((task,), timeout=_CANCEL_POLL_SEC)
+            return await task
+        except asyncio.CancelledError:
+            if cancel is not None and cancel.cancelled:
+                return None
+            raise
+
+
+def run_read_only_cli(
+    provider: ProviderConfig,
+    model: str,
+    effort: str | None,
+    prompt: str,
+    cancel: CancellationSignal | None,
+    cwd_factory: Callable[[Path], Path] | None = None,
+) -> ReadOnlyCliResult:
+    """Send one prompt to a configured CLI provider with read-only arguments.
+
+    ``cwd_factory`` receives the temporary root and may select a directory
+    within it. The temporary root is removed after the call.
+
+    Set the cancellation token to terminate the active process tree and return
+    ``cancelled=True``. A failed CLI call raises ``RuntimeError``. Usage contains
+    the token counts and optional cost returned by the provider runner.
+    """
+    read_only, tool = _read_only_provider(provider)
+    spec = _model_spec(model, effort)
+    if tool == "agy":
+        prompt = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
+
+    with tempfile.TemporaryDirectory(prefix="vibebaton-assistant-") as tmp:
+        root = Path(tmp).resolve()
+        workspace = _workspace(root, cwd_factory)
+        result = asyncio.run(_invoke_cancellable(
+            read_only,
+            model=spec,
+            effort=effort,
+            prompt=prompt,
+            cancel=cancel,
+            cwd=workspace,
+            prompt_file=root / "prompt.md",
+            output_file=root / "out.json",
+        ))
+
+    if result is None:
+        return ReadOnlyCliResult(model=spec, text="", usage=None, cancelled=True)
+    if result.status != "ok":
+        raise RuntimeError(f"{provider.name} returned {result.status}: {(result.stderr or result.stdout)[:200]}")
+    text = _agy_markdown(result.stdout) if tool == "agy" else result.text
+    return ReadOnlyCliResult(model=spec, text=text, usage=_usage(result, tool), cancelled=False)

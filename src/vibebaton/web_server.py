@@ -33,12 +33,13 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol, Sequenc
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import (
-    __version__, brainstorm, case_export, cli_registry, credentials, evidence, guided_session, model_catalog,
-    panel_ranking, presets, pricing, rfc_format, translation, web_diagnosis,
+    __version__, assistant_config, brainstorm, case_export, cli_registry, credentials, evidence, guided_session,
+    model_catalog, panel_ranking, presets, pricing, rfc_format, translation, web_assistant, web_diagnosis,
 )
 from .approval_policy import (
     ApprovalPolicy, normalize_gates, resolve_launch_policy, resolve_preset_name, validate_idempotency_key,
 )
+from .assistant import SessionRegistry
 from .brainstorm import RFC_RELATIVE_PATH, auto_select_l0_model, brainstorm_turn, confirm_blueprint
 from .config import (
     ALLOWED_BUDGET_PROFILES,
@@ -163,6 +164,13 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("PUT", re.compile(r"/api/config/limits"), "_put_config_limits"),
     ("GET", re.compile(r"/api/config/diagnosis"), "_get_config_diagnosis"),
     ("PUT", re.compile(r"/api/config/diagnosis"), "_put_config_diagnosis"),
+    ("GET", re.compile(r"/api/assistant/config"), "_get_assistant_config"),
+    ("PUT", re.compile(r"/api/assistant/config"), "_put_assistant_config"),
+    ("POST", re.compile(r"/api/assistant/probe"), "_post_assistant_probe"),
+    ("GET", re.compile(r"/api/assistant/models"), "_get_assistant_models"),
+    ("GET", re.compile(r"/api/assistant/usage"), "_get_assistant_usage"),
+    ("POST", re.compile(r"/api/assistant/chat"), "_post_assistant_chat"),
+    ("POST", re.compile(r"/api/assistant/chat/([^/]+)/stop"), "_post_assistant_chat_stop"),
     ("GET", re.compile(r"/api/pricing"), "_get_pricing"),
     ("POST", re.compile(r"/api/pricing/sync"), "_post_pricing_sync"),
     ("PUT", re.compile(r"/api/pricing/custom"), "_put_pricing_custom"),
@@ -1730,6 +1738,7 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
     static_dir: Path
     daemon_spawner: Callable[[Path, Path, str], int] | None
     credentials_path: Path
+    assistant_config_path: Path
     notifier: AttentionNotifier
     provider_probe: _ProviderProbe
     provider_probe_cache: _ProviderProbeCache
@@ -1746,6 +1755,7 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
 
     def __init__(self, address: tuple[str, int]) -> None:
         self.shutdown_event = threading.Event()
+        self.assistant_sessions = SessionRegistry()
         self.config_lock = threading.Lock()
         self._launch_lock = threading.Lock()
         self._lifecycle_lock = threading.Lock()
@@ -1757,6 +1767,15 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
         self, config: BatonConfig, providers: Iterable[str]
     ) -> dict[str, credentials.ProbeResult]:
         return self.provider_probe_cache.check(config, providers, self.credentials_path, self.provider_probe)
+
+    def credentials_write_path(self) -> Path:
+        path = self.credentials_path.resolve()
+        if path.is_relative_to(self.repo_path):
+            raise ValueError("Credentials must be stored outside the repository")
+        name = path.name.lower()
+        if name == "baton.toml" or name.endswith(".baton.json"):
+            raise ValueError("Credentials require a dedicated local store")
+        return path
 
     def serve_forever(self, poll_interval: float = 0.5) -> None:
         try:
@@ -2347,6 +2366,28 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _put_config_diagnosis(self) -> None:
         self._send_json(*web_diagnosis.put_diagnosis_config(self.server, self._read_json_body()))
 
+    def _get_assistant_config(self) -> None:
+        self._send_json(*web_assistant.get_config(self.server))
+
+    def _put_assistant_config(self) -> None:
+        self._send_json(*web_assistant.put_config(self.server, self._read_json_body()))
+
+    def _post_assistant_probe(self) -> None:
+        self._send_json(*web_assistant.post_probe(self.server, self._read_json_body(optional=True)))
+
+    def _get_assistant_models(self) -> None:
+        self._send_json(*web_assistant.get_models(self.server))
+
+    def _get_assistant_usage(self) -> None:
+        self._send_json(*web_assistant.get_usage(self.server))
+
+    def _post_assistant_chat(self) -> None:
+        web_assistant.post_chat(self, self._read_json_body())
+
+    def _post_assistant_chat_stop(self, session_id: str) -> None:
+        self._read_json_body(optional=True)
+        self._send_json(*web_assistant.post_chat_stop(self.server, session_id))
+
     def _get_pricing(self) -> None:
         with self.server.config_lock:
             settings = self.server.loader.current.pricing
@@ -2438,13 +2479,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if not isinstance(updates, dict):
             raise _BadRequest("updates must map credential keys to strings")
         try:
-            path = self.server.credentials_path.resolve()
-            if path.is_relative_to(self.server.repo_path):
-                raise ValueError("Credentials must be stored outside the repository")
-            name = path.name.lower()
-            if name == "baton.toml" or name.endswith(".baton.json"):
-                raise ValueError("Credentials require a dedicated local store")
-            statuses = credentials.save_credentials(updates, credentials_path=path)
+            with self.server.config_lock:
+                statuses = credentials.save_credentials(updates, credentials_path=self.server.credentials_write_path())
         except ValueError as exc:
             raise _BadRequest(str(exc)) from exc
         except (OSError, RuntimeError):
@@ -4747,11 +4783,12 @@ def create_server(
     daemon_spawner: Callable[[Path, Path, str], int] | None = None,
     *,
     credentials_path: Path | None = None,
+    assistant_config_path: Path | None = None,
     provider_probe: _ProviderProbe | None = None,
     pricing_fetcher: pricing.PricingFetcher | None = None,
     folder_picker: Callable[[Path], str | None] | None = None,
     notifier: AttentionNotifier | None = None,
-) -> ThreadingHTTPServer:
+) -> _CanvasHTTPServer:
     """Bind a server for the repository and initialize its shared context."""
     repo_path = repo_path.resolve()
     loader = HotReloadConfig(find_config_path(repo_path, config_path))
@@ -4760,6 +4797,9 @@ def create_server(
         static_dir = Path(__file__).resolve().parents[2] / "web" / "dist"
     static_dir = static_dir.resolve()
     local_credentials_path = credentials.default_credentials_path(credentials_path).resolve()
+    local_assistant_config_path = assistant_config._config_path(assistant_config_path).resolve()
+    if local_assistant_config_path == local_credentials_path:
+        raise ValueError("Assistant settings and credentials require separate files")
 
     server = _CanvasHTTPServer((host, port))
     server.bound_host = host
@@ -4770,6 +4810,7 @@ def create_server(
     server.static_dir = static_dir
     server.daemon_spawner = daemon_spawner
     server.credentials_path = local_credentials_path
+    server.assistant_config_path = local_assistant_config_path
     server.notifier = notifier if notifier is not None else AttentionNotifier(credentials_path=server.credentials_path)
     server.provider_probe = credentials.probe_role_or_provider if provider_probe is None else provider_probe
     server.provider_probe_cache = _PROCESS_PROVIDER_PROBES if provider_probe is None else _ProviderProbeCache()
@@ -4791,11 +4832,12 @@ class VibeBatonWebServer:
         daemon_spawner: Callable[[Path, Path, str], int] | None = None,
         *,
         credentials_path: Path | None = None,
+        assistant_config_path: Path | None = None,
         provider_probe: _ProviderProbe | None = None,
     ) -> None:
         self.server = create_server(
             repo_path, host, port, static_dir, config_path, daemon_spawner,
-            credentials_path=credentials_path, provider_probe=provider_probe,
+            credentials_path=credentials_path, assistant_config_path=assistant_config_path, provider_probe=provider_probe,
         )
         raw_host = host.strip()
         unbracketed = raw_host[1:-1] if raw_host.startswith("[") and raw_host.endswith("]") else raw_host

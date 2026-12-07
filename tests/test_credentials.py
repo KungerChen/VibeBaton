@@ -282,7 +282,10 @@ credentials.save_credentials({key: key + '-fixture'}, path)
                 with self.subTest(root=root.name, directory=name):
                     destination = root / name / "credentials.json"
                     with self.assertRaisesRegex(ValueError, "outside the repository"):
-                        save_credentials({"OPENAI_API_KEY": "test-credential"}, destination)
+                        save_credentials({
+                            "OPENAI_API_KEY": "test-credential",
+                            "VIBEBATON_ASSISTANT_API_KEY": "test-assistant-credential",
+                        }, destination)
 
                     self.assertFalse(destination.parent.exists())
 
