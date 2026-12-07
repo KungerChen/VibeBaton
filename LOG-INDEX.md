@@ -228,3 +228,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261206-203000-canvas-dependency-columns | 2026-12-06 | 施工画布按里程碑内依赖深度分列、按 depends_on 连线（用户要求），无依赖里程碑布局不变 | [LOG.md:3371](LOG.md#20261206-203000-canvas-dependency-columns) | 与本条记录同一提交
 20261206-234500-claude-cli-auth-expired | 2026-12-06 | claude CLI 登录过期致 M3 审查两次失败并误触修复轮；里程碑审查与规划改由 codex 领衔（本机配置），记引擎缺陷：审查出错不走备用 | [LOG.md:3378](LOG.md#20261206-234500-claude-cli-auth-expired) | 与本条记录同一提交
 20261207-000500-e4dcb6-m3-retry | 2026-12-07 | e4dcb6 的 M3 被 codex 审查判 MAJOR_REWORK（7 项界面/契约缺口），自动诊断 undetermined，带审查要点重试 | [LOG.md:3387](LOG.md#20261207-000500-e4dcb6-m3-retry) | 与本条记录同一提交
+20261207-003000-claude-long-lived-token | 2026-12-07 | claude 长期令牌（claude setup-token）作为可选凭据只注入 claude_sub 调用；本机配置移除未登录的 gemini_sub 备用 | [LOG.md:3395](LOG.md#20261207-003000-claude-long-lived-token) | 与本条记录同一提交

@@ -1023,7 +1023,8 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
   },
 };
 
-type CredentialKey = 'GEMINI_API_KEY' | 'DEEPSEEK_API_KEY' | 'OPENAI_API_KEY' | 'OPENCODE_API_KEY' | 'ANTHROPIC_API_KEY';
+type CredentialKey = 'GEMINI_API_KEY' | 'DEEPSEEK_API_KEY' | 'OPENAI_API_KEY' | 'OPENCODE_API_KEY' | 'ANTHROPIC_API_KEY'
+  | 'CLAUDE_CODE_OAUTH_TOKEN';
 
 export const ATTENTION_TITLE_KEYS = {
   waiting_human: 'waitingHuman',
@@ -3091,6 +3092,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         OPENAI_API_KEY: 'OpenAI API Key',
         OPENCODE_API_KEY: 'DSH Gateway Key',
         ANTHROPIC_API_KEY: 'Anthropic API Key',
+        CLAUDE_CODE_OAUTH_TOKEN: 'Claude Code token (from claude setup-token)',
       },
       save: 'Save',
       clear: 'Clear',
@@ -4463,6 +4465,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         OPENAI_API_KEY: 'OpenAI API 密钥',
         OPENCODE_API_KEY: 'DSH 网关密钥',
         ANTHROPIC_API_KEY: 'Anthropic API 密钥',
+        CLAUDE_CODE_OAUTH_TOKEN: 'Claude Code 长期令牌（claude setup-token 生成）',
       },
       save: '保存',
       clear: '清除',

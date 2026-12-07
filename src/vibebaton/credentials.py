@@ -26,10 +26,16 @@ SUPPORTED_KEYS = (
     "OPENCODE_API_KEY",
     "ANTHROPIC_API_KEY",
     "VIBEBATON_ASSISTANT_API_KEY",
+    "CLAUDE_CODE_OAUTH_TOKEN",
 )
 PROVIDER_KEY_MAP: dict[str, tuple[str, ...]] = {
     "dsh_deepseek": ("DEEPSEEK_API_KEY",),
     "dsh_opencode": ("OPENCODE_API_KEY",),
+}
+# Keys a provider uses when present but does not need: the Claude Code long-lived token from
+# `claude setup-token` (one year) outlives the browser sign-in that headless runs otherwise depend on.
+PROVIDER_OPTIONAL_KEY_MAP: dict[str, tuple[str, ...]] = {
+    "claude_sub": ("CLAUDE_CODE_OAUTH_TOKEN",),
 }
 
 _SUBSCRIPTION_CLI: dict[str, tuple[tuple[str, ...], str]] = {
@@ -225,7 +231,17 @@ def resolve_env_for_provider(
     return _read_local_credentials(default_credentials_path(credentials_path), keys)
 
 
-def _check_cli(provider: ProviderConfig, timeout_sec: float) -> tuple[bool, str]:
+def optional_env_for_provider(provider_name: str, credentials_path: Path | None = None) -> dict[str, str]:
+    """Locally stored optional keys for ``provider_name`` that the environment does not already set."""
+    keys = tuple(key for key in PROVIDER_OPTIONAL_KEY_MAP.get(provider_name, ()) if key not in os.environ)
+    if not keys:
+        return {}
+    return _read_local_credentials(default_credentials_path(credentials_path), keys)
+
+
+def _check_cli(
+    provider: ProviderConfig, timeout_sec: float, extra_env: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
     if not provider.command or not provider.command[0]:
         return False, "Provider command is empty."
     subscription = _SUBSCRIPTION_CLI.get(provider.name)
@@ -235,6 +251,7 @@ def _check_cli(provider: ProviderConfig, timeout_sec: float) -> tuple[bool, str]
         env = os.environ.copy()
         for key in SUPPORTED_KEYS:
             env.pop(key, None)
+        env.update(extra_env or {})
         result = subprocess.run(
             [binary, *args],
             env=env,
@@ -394,7 +411,9 @@ def probe_role_or_provider(
             elif health_checker is not None:
                 ok, detail = health_checker(provider_cfg, timeout_sec)
             else:
-                ok, detail = _check_cli(provider_cfg, budget)
+                optional = {key: value for key in PROVIDER_OPTIONAL_KEY_MAP.get(target, ())
+                            if (value := _credential_value(key, local)[0])}
+                ok, detail = _check_cli(provider_cfg, budget, extra_env=optional)
             if not isinstance(ok, bool) or not isinstance(detail, str):
                 return
             if secrets and detail:

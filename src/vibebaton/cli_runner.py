@@ -880,6 +880,12 @@ async def invoke_provider(
     if output_file is None:
         raise ValueError("CLI providers require an output file.")
     execute_cli = run_provider_cli if cli_executor is None else cli_executor
+    from .credentials import optional_env_for_provider  # credentials imports this module
+
+    optional_env = optional_env_for_provider(provider.name, credentials_path)
+    # Only executors that take extra_env (the real one, or callers already passing it) receive the key.
+    if optional_env and ("extra_env" in kwargs or execute_cli is run_provider_cli):
+        kwargs["extra_env"] = {**optional_env, **(kwargs.get("extra_env") or {})}
     # Legacy executors receive their original keyword arguments with default pricing.
     if pricing_settings and (pricing_settings.custom or pricing_settings.cache_path or pricing_settings.custom_path):
         kwargs["pricing_settings"] = pricing_settings

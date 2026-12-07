@@ -3391,3 +3391,10 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **自动诊断**：引擎用 `agy_sub/gemini-4-carbon@medium` 做了一次只读诊断，返回空回答、读文件被拒，结论 `undetermined`，没有建议动作。
 - **处置**（按自主授权，推荐方案）：用快照代码 `retry_failed_run`（附说明，逐条写明 7 项修法与补测）、`resume_run` 并拉起守护进程（pid 46904）。失败的只有里程碑、没有失败任务，所以重试后从里程碑门禁重新开始，审查与两轮修复的额度重置。说明只会注入被重试的任务，本次没有失败任务，实际修复依据是审查重新给出的阻塞项。
 - **验证**：运行 `RUNNING`，M3 门禁重新开始。能否通过未验证。
+
+<a id="20261207-003000-claude-long-lived-token"></a>
+### [20261207-003000-claude-long-lived-token] claude 长期令牌支持，移除未登录的 gemini 备用
+
+- **起因**：用户问为什么 agy 和 claude 总是登录过期。排查结果：claude 的网页登录有固定期限（本机 `refreshTokenExpiresAt` 为 12-06 18:37），到期后刷新令牌被拒、凭据被清空，官方文档写明使用 Claude Code 不会延长登录；agy 日志显示其 1 小时访问令牌一直自动续期正常，早先「空回答」是打印模式下读文件被拒；4 秒失败的是从未配置认证的 gemini CLI（`gemini_sub`）。官方为脚本与自动化提供 `claude setup-token`（一年期令牌，需 Pro 及以上），无交互调用经 `CLAUDE_CODE_OAUTH_TOKEN` 使用，优先于网页登录。用户要求两件都做。
+- **改动**：`credentials.py` 的 `SUPPORTED_KEYS` 加 `CLAUDE_CODE_OAUTH_TOKEN`，新增 `PROVIDER_OPTIONAL_KEY_MAP`（`claude_sub` 用但不强制，缺了不影响就绪判定）与 `optional_env_for_provider`；就绪检查的 `claude auth status` 子进程带上该令牌（本机实测带令牌时 `loggedIn: true`、`authMethod: oauth_token`）。`cli_runner.invoke_provider` 在 CLI 分支把本地存的令牌注入 `extra_env`，只对 `claude_sub`，环境变量已有时不覆盖，只给接收 `extra_env` 的执行器。前端设置页凭据区加该键，中英标签写明由 `claude setup-token` 生成，浏览器只拿掩码。**不设全局环境变量**：全局会让桌面端 Claude Code 也改用该令牌，而它不能建立 Remote Control 会话。本机 `.baton/baton.toml`：最终评审的第一备用由 `gemini_sub` 改为 `codex_sub/gpt-6.2-astra@xhigh+fast`，里程碑审查去掉 `gemini_sub` 备用，跨模型升级不再落到 gemini CLI。
+- **验证**：新增 `tests/test_claude_long_lived_token.py` 5 项（修复前 4 项失败）；`i18n.test.ts` 的凭据键清单同步加入新键；全量 Python 2008 项、前端 139 个文件 1917 项通过，类型检查与构建通过。令牌本身需用户运行 `claude setup-token` 生成后在设置页填入，真实调用未验证。

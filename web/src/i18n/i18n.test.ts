@@ -189,6 +189,7 @@ describe('i18n guarantees', () => {
     for (const [locale, messages] of Object.entries(MESSAGES)) {
       expect(Object.keys(messages.credentials.keyLabels).sort(), locale).toEqual([
         'ANTHROPIC_API_KEY',
+        'CLAUDE_CODE_OAUTH_TOKEN',
         'DEEPSEEK_API_KEY',
         'GEMINI_API_KEY',
         'OPENAI_API_KEY',
@@ -196,6 +197,7 @@ describe('i18n guarantees', () => {
       ]);
       expect(messages.credentials.keyLabels.DEEPSEEK_API_KEY, locale).toContain('DSH');
       expect(messages.credentials.keyLabels.OPENCODE_API_KEY, locale).toContain('DSH');
+      expect(messages.credentials.keyLabels.CLAUDE_CODE_OAUTH_TOKEN, locale).toContain('claude setup-token');
       expect(messages.nodeReadiness.latency(125), locale).toContain('125');
       expect(messages.wizard.readinessScore(85), locale).toContain('85/100');
       expect(messages.wizard.warnings.ambiguityMarker('TODO'), locale).toContain('TODO');

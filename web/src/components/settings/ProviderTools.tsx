@@ -41,7 +41,7 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
   providersOnly, driverFilter, setDriverFilter, envKeys, present, doctorProviders, doctorRole, children }: ProviderToolsProps) {
   const copy = MESSAGES[locale].guided.setup;
   const settings = MESSAGES[locale].settings;
-  const keys = new Set(['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'DEEPSEEK_API_KEY', 'OPENCODE_API_KEY', ...envKeys]);
+  const keys = new Set(['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'DEEPSEEK_API_KEY', 'OPENCODE_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', ...envKeys]);
   return <>
       {showDrivers ? (
         <section className="guided-setup__card">
