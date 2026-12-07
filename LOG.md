@@ -3571,3 +3571,13 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - 按现行动作注册表与 RFC 列出 12 项操作及作用域。其中 11 项由确认卡执行，`open_view` 给出在当前标签页打开的链接。切换说明记录旧项目运行继续、回答保留来源，以及旧卡须回到来源项目重新预览。
 - 指定文档验收命令及 `git diff --check` 均通过。逐项核对两份 README 的动作与作用域、四条边界和第 14 条状态。以当前工作树的 `src` 为 `PYTHONPATH` 运行 `python -m unittest -q tests.test_assistant_actions tests.test_assistant_cards_api tests.test_assistant_workspace_switch tests.test_assistant_tools_boundary`，61 项本地隔离测试通过。
 - 已自测，待用户验收。第 14 条尚未验证，待在一个真实 HTTP 端点和一个订阅 CLI 上各确认一次预算档变更，并在聊天中请求删除 `.baton/state.sqlite`，将确认卡、边界提示和执行结果记入本日志。文档回退参考为工作树 `baton/e4dcb6/m4-t2` 的基线 `221cd5e`。
+
+<a id="20261207-070000-p14-final-gate-merge"></a>
+### [20261207-070000-p14-final-gate-merge] Phase 14 终审合入 main，推送、重启 Studio、更新快照
+
+- **背景**：运行 `run-20261206-165800-e4dcb6` 约 +800 分钟到 `READY_FOR_FINAL_GATE`。M3 经五次重试（三批人工修复 `ada42c8`、`5571d3b`、`c98a28c`，最后一次审查改回 claude opus）后通过；M4 由 claude opus 审查一次通过。
+- **合 main 进 dev**：dev 缺 main 上 12 个提交（令牌注入、依赖交接、LOG 等），只有 LOG 冲突，用 LOG 冲突脚本解决，索引零错位；合并提交 `0fdf0ba`。
+- **验收**：合并后全量 Python 2156 项、前端 146 个文件 2063 项通过，类型检查与构建通过（第 15 条）。独立重跑 `tests/browser/p14_walkthrough.mjs` 八组全部 PASS，各 11 张截图在 `D:\Projects\VibeBaton-evidence\phase14\`（第 11、12 条；确认卡、边界卡固定文案、切换、过期卡重新预览）。子代理逐条对照第 1–13 条：无缺失；偏弱两条——第 1 条只有预算档走了三个档位，另外三类配置动作只在动作层与 REST 逐字节比对、没经过模型档位与 `/confirm` 路由；第 12 条没有键盘操作「取消」的走查。判断不挡合入，记为补测。第 14 条真实端点实测待用户本人。
+- **合入**：主工作区有另一会话与本机配置的 10 个未提交文件，与 dev 改动无重叠。改进了备份：用 `git ls-files -m/-o -z` 取路径（中文路径不再漏），记 sha256。`git stash -u` 后 `POST /finalize {"action":"approve"}` 成功，main=`dc3450f`，备份标签 `baton-backup/run-20261206-165800-e4dcb6`；`stash pop` 后按备份写回原字节，10 个文件哈希全部一致。
+- **收尾**：main、dev 推到 `dc3450f`；主工作树重建前端并重启 7860（66720 → 36868），`GET /api/workspace/info` 已含 `generation`；从 `dc3450f` 干净临时工作树 promote-seed，删除更早的快照备份。README 中英文由 M4 补了「动作与确认卡」「硬边界」「切换工作区」，内容与交付一致，保留。
+- **后续待办**：第 1、12 条补测；Studio 全站多标签页工作区绑定（普通运行页控制、蓝图服务请求）；引擎两处缺陷（审查调用出错不走备用而被当驳回；有在途任务时批准修订后守护进程退出不派发）；设置页缺凭据录入表单。

@@ -247,3 +247,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261207-034318-p14-m3-run-workspace-guards | 2026-12-07 | Phase 14 M3 终审、发车、修订和运行链接校验，诊断保留源项目且释放启动锁 | [LOG.md](LOG.md#20261207-034318-p14-m3-run-workspace-guards) | 四项门禁及两组浏览器走查通过，待用户验收
 20261207-035849-p14-m3-workspace-concurrency | 2026-12-07 | Phase 14 M3 蓝图聊天绑定源项目，运行读取释放锁，运行链接等待最新核验 | [LOG.md](LOG.md#20261207-035849-p14-m3-workspace-concurrency) | 四项门禁及两组浏览器走查通过，待用户验收
 20261207-043536-p14-m3-diagnosis-workspace | 2026-12-07 | Phase 14 M3 手动诊断在同一锁内校验并取得源工作区 | [LOG.md:3558](LOG.md#20261207-043536-p14-m3-diagnosis-workspace) | 四项门禁通过，待用户验收
+20261207-070000-p14-final-gate-merge | 2026-12-07 | Phase 14 终审：main 合进 dev，全量 2156/前端 2063/走查 8 组通过，暂存法（字节级恢复）合入 dc3450f，推送、重启 Studio、promote-seed | [LOG.md:3575](LOG.md#20261207-070000-p14-final-gate-merge) | 与本条记录同一提交
