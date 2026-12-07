@@ -19,7 +19,7 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import replace
 from functools import partial
 from itertools import count
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Iterator, TypedDict
 
 from . import cli_runner, diagnosis, evidence, plan_lint, pricing
@@ -190,6 +190,32 @@ def _panel_read_only_command(command: list[str], flags: list[str]) -> list[str]:
             filtered.append(arg)
     position = 2 if filtered[1:2] == ["exec"] else 1
     return [*filtered[:position], *flags, *filtered[position:]]
+
+
+def _panel_read_only_provider(provider: ProviderConfig, flags: list[str]) -> ProviderConfig:
+    """Return a read-only copy of ``provider``; ``agy`` switches to ``stream-json`` over stdin."""
+    if not flags:
+        return provider
+    rewritten = _panel_read_only_command(provider.command, flags)
+    stem = PureWindowsPath(rewritten[0]).stem.lower() if rewritten else ""
+    if stem != "agy" and flags[:2] != ["--mode", "plan"]:
+        return replace(provider, command=rewritten)
+
+    cleaned = rewritten[:1]
+    tail: list[str] = []
+    args = iter(rewritten[1:])
+    for arg in args:
+        if arg == "--":
+            tail = [arg, *args]
+            break
+        name, equals, _ = arg.partition("=")
+        if name in ("-p", "--print", "--prompt", "--input-format", "--output-format"):
+            if not equals:
+                next(args, None)
+        else:
+            cleaned.append(arg)
+    cleaned.extend(("--input-format", "stream-json", "--output-format", "stream-json", *tail))
+    return replace(provider, command=cleaned, prompt_via="stdin")
 
 
 # Planner hint for runs the Guided page launched as a small project (medium/large add nothing).
@@ -1576,7 +1602,7 @@ class OrchestrationEngine:
                 continue
             active = cfg.providers[name]
             if read_only_flags:
-                active = replace(active, command=_panel_read_only_command(active.command, read_only_flags))
+                active = _panel_read_only_provider(active, read_only_flags)
             res = await self._dispatch_provider(
                 run_id, cfg, artifact_key, active, target_model, prompt, cwd, artifact_key,
                 record_role=panel_cfg is not None or run_id in self._limited_runs,

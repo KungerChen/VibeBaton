@@ -80,7 +80,8 @@ class FakeDiagnostician:
                        output_file: Path, **kwargs: Any) -> CLIResult:
         workdir = Path(workdir)
         self.calls.append({
-            "command": list(provider.command), "workdir": workdir, "prompt": prompt, "model": model,
+            "command": list(provider.command), "prompt_via": provider.prompt_via,
+            "workdir": workdir, "prompt": prompt, "model": model,
             "saw_pinned_test": (workdir / "tests" / "test_api.py").is_file(),
         })
         prompt_file.parent.mkdir(parents=True, exist_ok=True)
@@ -393,6 +394,13 @@ class ReadOnlyDiagnosisTests(unittest.TestCase):
         self.assertTrue(call["saw_pinned_test"], "the checkout must be the failed milestone branch")
         flags = read_only_cli_flags(run.cfg.providers["agy_sub"])
         self.assertEqual(call["command"][1:1 + len(flags)], flags)
+        self.assertEqual(call["prompt_via"], "stdin")
+        self.assertIn("--input-format", call["command"])
+        self.assertIn("--output-format", call["command"])
+        self.assertEqual(call["command"][call["command"].index("--input-format") + 1], "stream-json")
+        self.assertEqual(call["command"][call["command"].index("--output-format") + 1], "stream-json")
+        self.assertNotIn("-p", call["command"])
+        self.assertNotIn("{prompt}", call["command"])
         self.assertNotIn("--dangerously-skip-permissions", call["command"])
         self.assertFalse(worktrees.exists())
         self.assertEqual(run.status_porcelain(), before)
@@ -459,6 +467,12 @@ class ReadOnlyDiagnosisTests(unittest.TestCase):
         run = FailedRun(self)
         self.assertIsNone(run.diagnose(FakeDiagnostician(status="error")))
         self.assertEqual(run.payloads("failure_diagnosis_failed")[-1]["reason"], "provider_error")
+
+        # Simulated agy denied_actions surfaced as provider error does not become undetermined.
+        denied_run = FailedRun(self)
+        self.assertIsNone(denied_run.diagnose(FakeDiagnostician(reply="", status="error")))
+        self.assertEqual(denied_run.payloads("failure_diagnosis_failed")[-1]["reason"], "provider_error")
+        self.assertNotIn("failure_diagnosis_completed", denied_run.kinds())
 
         result = run.diagnose(FakeDiagnostician(reply="I think the test is pinned."))
         self.assertEqual((result["category"], result["recommended_action"]), ("undetermined", None))

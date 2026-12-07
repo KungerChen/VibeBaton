@@ -978,9 +978,9 @@ async def _invoke_metered(
         prompt_file.parent.mkdir(parents=True, exist_ok=True)
         prompt_file.write_text(prompt, encoding="utf-8")
     else:
-        from .engine import _panel_read_only_command
+        from .engine import _panel_read_only_provider
 
-        provider = replace(provider, command=_panel_read_only_command(provider.command, read_only_cli_flags(provider)))
+        provider = _panel_read_only_provider(provider, read_only_cli_flags(provider))
     started = time.monotonic()
     try:
         res = await invoke_provider(

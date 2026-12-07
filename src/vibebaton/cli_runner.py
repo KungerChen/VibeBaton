@@ -57,6 +57,7 @@ class ParsedCLIOutput:
     completion_tokens: int = 0
     cached_tokens: int = 0
     structured: bool = False
+    error: str | None = None
 
 
 _CLIFormat = Literal["claude", "codex", "dsh", "gemini", "agy"]
@@ -294,21 +295,87 @@ def _parse_gemini_output(events: list[_JSONEvent], file_text: str | None, stdout
     return ParsedCLIOutput(text or file_text or stdout, prompt, completion, cached, structured=True)
 
 
+def _is_agy_stream_json_input(command: list[str], provider_name: str) -> bool:
+    binary = PureWindowsPath(command[0]).stem.lower() if command else ""
+    name = provider_name.lower().replace("-", "_").split("_", 1)[0]
+    if "agy" not in {binary, name}:
+        return False
+    arg_pairs = list(zip(command, command[1:]))
+    return ("--input-format", "stream-json") in arg_pairs or "--input-format=stream-json" in command
+
+
+def _encode_stdin_prompt(command: list[str], provider_name: str, prompt: str) -> str:
+    if not _is_agy_stream_json_input(command, provider_name):
+        return prompt
+    stripped = prompt.strip()
+    if stripped.startswith("{"):
+        parsed = _json_object(stripped)
+        if parsed is not None and parsed.get("event") == "user" and isinstance(parsed.get("message"), dict):
+            return prompt if prompt.endswith("\n") else prompt + "\n"
+    return json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
+
+
 def _parse_agy_output(events: list[_JSONEvent], file_text: str | None, stdout: str) -> ParsedCLIOutput:
-    prompt = completion = cached = 0
-    for usage in _usage_blocks(events, "usage"):
-        prompt += _token_count(usage, "input_tokens", "prompt_tokens")
-        completion += _token_count(usage, "output_tokens", "completion_tokens")
-        cached += _token_count(usage, "cache_read_tokens", "cache_read_input_tokens", "cached_tokens")
-    text = next(
-        (
-            val for event in reversed(events)
-            for key in ("response", "result")
-            if isinstance(val := event.get(key), str) and val.strip()
-        ),
-        "",
+    stream_payloads = [
+        res for event in events
+        if event.get("event") == "result" and isinstance(res := event.get("result"), dict)
+    ]
+    payload: _JSONEvent | None = stream_payloads[-1] if stream_payloads else None
+    if payload is None:
+        for event in reversed(events):
+            if any(key in event for key in ("response", "status", "denied_actions", "usage")):
+                payload = event
+                break
+
+    usage_block = payload.get("usage") if isinstance(payload, dict) else None
+    if isinstance(usage_block, dict):
+        prompt = _token_count(usage_block, "input_tokens", "prompt_tokens")
+        completion = _token_count(usage_block, "output_tokens", "completion_tokens")
+        cached = _token_count(usage_block, "cache_read_tokens", "cache_read_input_tokens", "cached_tokens")
+    else:
+        prompt = completion = cached = 0
+        for usage in _usage_blocks(events, "usage"):
+            prompt += _token_count(usage, "input_tokens", "prompt_tokens")
+            completion += _token_count(usage, "output_tokens", "completion_tokens")
+            cached += _token_count(usage, "cache_read_tokens", "cache_read_input_tokens", "cached_tokens")
+
+    text = ""
+    if isinstance(payload, dict):
+        resp = payload.get("response")
+        if isinstance(resp, str) and resp.strip():
+            text = resp
+    if not text:
+        text = next(
+            (
+                val for event in reversed(events)
+                for key in ("response", "result")
+                if isinstance(val := event.get(key), str) and val.strip()
+            ),
+            "",
+        )
+
+    error: str | None = None
+    has_envelope = isinstance(payload, dict) and any(
+        key in payload for key in ("response", "status", "denied_actions")
     )
-    return ParsedCLIOutput(text or file_text or stdout, prompt, completion, cached, structured=True)
+    if isinstance(payload, dict):
+        status_val = payload.get("status")
+        if isinstance(status_val, str) and status_val.upper() == "ERROR":
+            error = str(payload.get("error") or "agy returned ERROR status")
+        else:
+            denied = payload.get("denied_actions")
+            if isinstance(denied, list) and denied and not text.strip():
+                names: list[str] = []
+                for item in denied:
+                    if isinstance(item, dict):
+                        label = item.get("action") or item.get("display_name") or "unknown"
+                        names.append(str(label))
+                    else:
+                        names.append(str(item))
+                error = f"agy denied actions: {', '.join(names)}"
+
+    out_text = (text or file_text or "") if has_envelope else (text or file_text or stdout)
+    return ParsedCLIOutput(out_text, prompt, completion, cached, structured=True, error=error)
 
 
 def parse_cli_output_and_usage(
@@ -726,8 +793,9 @@ async def run_provider_cli(
     async def send_prompt() -> None:
         if provider.prompt_via != "stdin" or proc.stdin is None:
             return
+        stdin_payload = _encode_stdin_prompt(cmd, provider.name, prompt)
         try:
-            proc.stdin.write(prompt.encode("utf-8"))
+            proc.stdin.write(stdin_payload.encode("utf-8"))
             await proc.stdin.drain()
         except OSError:
             pass
@@ -806,6 +874,10 @@ async def run_provider_cli(
         stdout_text, stderr_text, out_file_text,
         provider_type=provider.type, command=cmd, provider_name=provider.name,
     )
+    if status == "ok" and parsed.error:
+        status = "error"
+        if parsed.error not in stderr_text:
+            stderr_text = f"{stderr_text}\n{parsed.error}" if stderr_text else parsed.error
     cost_usd = None
     if parsed.prompt_tokens + parsed.completion_tokens > 0:
         try:

@@ -228,6 +228,43 @@ class ReadOnlyCliFlagsTest(unittest.TestCase):
         http_provider = ProviderConfig(name="codex_sub", type="http")
         self.assertEqual(read_only_cli_flags(http_provider), [])
 
+    def test_panel_read_only_provider_rewrites_agy_to_stream_json_stdin_only(self) -> None:
+        from vibebaton.engine import _panel_read_only_provider
+
+        agy = ProviderConfig(
+            name="agy_sub", type="cli",
+            command=[
+                "agy", "--model", "{model_name}", "--effort", "{effort}",
+                "--dangerously-skip-permissions", "--output-format", "json", "-p", "{prompt}",
+            ],
+            prompt_via="arg",
+        )
+        rewritten_agy = _panel_read_only_provider(agy, read_only_cli_flags(agy))
+        self.assertEqual(rewritten_agy.prompt_via, "stdin")
+        self.assertEqual(rewritten_agy.command[1:4], ["--mode", "plan", "--sandbox"])
+        self.assertNotIn("-p", rewritten_agy.command)
+        self.assertNotIn("{prompt}", rewritten_agy.command)
+        self.assertNotIn("--dangerously-skip-permissions", rewritten_agy.command)
+        self.assertEqual(rewritten_agy.command[-4:], ["--input-format", "stream-json", "--output-format", "stream-json"])
+
+        codex = ProviderConfig(
+            name="codex_sub", type="cli",
+            command=["codex", "exec", "--json", "--model", "{model_name}", "-s", "workspace-write", "-"],
+            prompt_via="stdin",
+        )
+        rewritten_codex = _panel_read_only_provider(codex, read_only_cli_flags(codex))
+        self.assertEqual(rewritten_codex.prompt_via, "stdin")
+        self.assertEqual(rewritten_codex.command[:4], ["codex", "exec", "--sandbox", "read-only"])
+
+        gemini = ProviderConfig(
+            name="gemini_sub", type="cli",
+            command=["gemini", "--model", "{model_name}", "--approval-mode", "yolo", "-p", "."],
+            prompt_via="stdin",
+        )
+        rewritten_gemini = _panel_read_only_provider(gemini, read_only_cli_flags(gemini))
+        self.assertEqual(rewritten_gemini.prompt_via, "stdin")
+        self.assertEqual(rewritten_gemini.command[1:3], ["--approval-mode", "plan"])
+
 
 if __name__ == "__main__":
     unittest.main()
