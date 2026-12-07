@@ -24,6 +24,7 @@ const en = {
   toLatest: 'Latest',
   effortLabel: 'Effort',
   effortDefault: 'Default',
+  resizePanel: 'Resize the assistant panel',
   conversationMode: {
     label: 'Conversation mode',
     labels: { project: 'Project conversation', temporary: 'Temporary conversation' } satisfies Record<ConversationMode, string>,
@@ -256,6 +257,7 @@ const zh: typeof en = {
   toLatest: '回到最新',
   effortLabel: '思考强度',
   effortDefault: '默认',
+  resizePanel: '调整助手面板宽度',
   conversationMode: {
     label: '对话档位',
     labels: { project: '项目对话', temporary: '临时对话' },

@@ -1321,3 +1321,13 @@ describe('AssistantRoot integration', () => {
     expect(query('dialog[data-settings-centre]')).toBeNull();
   });
 });
+
+describe('docked panel width', () => {
+  test('stays between 24rem and half the window', async () => {
+    const { clampPanelWidth } = await import('./AssistantRoot');
+    expect(clampPanelWidth(200, 1600)).toBe(384);
+    expect(clampPanelWidth(500, 1600)).toBe(500);
+    expect(clampPanelWidth(1200, 1600)).toBe(800);
+    expect(clampPanelWidth(900, 700)).toBe(384);
+  });
+});

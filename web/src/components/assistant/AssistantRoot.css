@@ -88,3 +88,42 @@
     width: auto;
   }
 }
+
+.assistant-root__resize {
+  display: none;
+}
+
+/* Wide screens: the open panel docks to the right edge and the page shrinks beside it, so nothing is covered. */
+@media (min-width: 1280px) {
+  #root:has(.assistant-root[data-open='true']:not(dialog .assistant-root)) {
+    padding-inline-end: var(--assistant-dock-width, 30rem);
+  }
+
+  .assistant-root[data-open='true']:not(dialog .assistant-root) .assistant-root__surface {
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: var(--assistant-dock-width, 30rem);
+    border-block: 0;
+    border-inline-end: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .assistant-root[data-open='true']:not(dialog .assistant-root) .assistant-root__launcher {
+    inset-inline-end: calc(var(--assistant-dock-width, 30rem) + var(--assistant-inset));
+  }
+
+  .assistant-root[data-open='true']:not(dialog .assistant-root) .assistant-root__resize {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    z-index: 1;
+    display: block;
+    width: 0.5rem;
+    cursor: col-resize;
+  }
+
+  .assistant-root[data-open='true']:not(dialog .assistant-root) .assistant-root__resize:hover {
+    background: var(--border-strong);
+  }
+}
