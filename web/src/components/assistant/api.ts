@@ -151,7 +151,9 @@ function chatEvent(frame: string): ChatEvent | undefined {
   if (type === 'navigate') {
     const { label } = payload;
     const route = studioDestination(payload.route);
-    if (route && typeof label === 'string') return { type, session_id, navigate: { route, label } };
+    if (route && typeof label === 'string') {
+      return { type, session_id, navigate: payload.navigate_now === true ? { route, label, navigateNow: true } : { route, label } };
+    }
     return;
   }
   return { ...payload, type } as ChatEvent;

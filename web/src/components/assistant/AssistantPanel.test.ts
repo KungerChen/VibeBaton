@@ -141,8 +141,12 @@ describe('AssistantPanel', () => {
     store.setConnection(STREAM_CONNECTION);
     const { container } = await mountPanel(store);
 
-    expect(container.textContent).toContain('Channel: api');
-    expect(container.textContent).toContain('Model: fixture-model');
+    // One chip names the endpoint, model and reasoning effort; an HTTP endpoint's host is also spelled out.
+    const chip = collectElements(container, (element) => element.attributes['data-assistant-model'] === 'true')[0];
+    assert(chip, 'Missing the model chip');
+    expect(chip.attributes['data-assistant-channel']).toBe('api');
+    expect(chip.textContent).toContain('fixture-model');
+    expect(chip.textContent).toContain('Effort Default');
     expect(container.textContent).toContain('Can query the project on demand');
     expect(container.textContent).toContain('Data sent to model.example');
   });
@@ -155,7 +159,7 @@ describe('AssistantPanel', () => {
 
     const thinking = () => collectElements(container, (element) => element.attributes['data-thinking'] === 'true');
     expect(thinking()).toHaveLength(1);
-    expect(container.textContent).toContain('Getting ready');
+    expect(container.textContent).toContain('Thinking');
 
     const turn = turns[0];
     await act(async () => {
@@ -164,8 +168,13 @@ describe('AssistantPanel', () => {
         tier: 'query_on_demand_stream', provider: 'custom', model: 'fixture-model',
       });
     });
-    expect(container.textContent).toContain('Preparing an answer');
+    expect(container.textContent).toContain('Thinking');
     expect(thinking()).toHaveLength(1);
+    // A running tool names what it is doing; plain thinking otherwise.
+    await act(async () => {
+      turn.emit({ type: 'status', session_id: 'session-1', phase: 'tool', name: 'get_run_state' });
+    });
+    expect(container.textContent).toContain('Checking the run status');
 
     await act(async () => {
       turn.emit({ type: 'delta', session_id: 'session-1', text: 'Exit code ' });
@@ -613,5 +622,18 @@ describe('AssistantPanel', () => {
       await store.stop();
       await sending;
     });
+  });
+});
+
+describe('AssistantReply', () => {
+  test('types a reply out once; remounting it, as reopening the panel does, shows it in full', async () => {
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const { AssistantReply } = await import('./AssistantPanel');
+    const text = 'First line of a long enough reply.\n\nSecond paragraph that the typewriter would reveal later.';
+    const reply = { role: 'assistant', content: text };
+    const first = renderToStaticMarkup(createElement(AssistantReply, { text, animate: true, replyKey: reply }));
+    expect(first).not.toContain('Second paragraph');
+    const again = renderToStaticMarkup(createElement(AssistantReply, { text, animate: true, replyKey: reply }));
+    expect(again).toContain('Second paragraph');
   });
 });

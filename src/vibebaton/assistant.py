@@ -92,6 +92,10 @@ class AssistantSession:
         self.last_active = self.created
 
 
+# A chat answer on a read-only CLI may take at most this long (seconds); see the call below.
+ASSISTANT_CLI_TIMEOUT_SEC = 600
+
+
 class SessionRegistry:
     """Process-local sessions with an optional cleanup hook for dependent state."""
 
@@ -133,6 +137,18 @@ class SessionRegistry:
                 with session.lock:
                     session.last_active = self._clock()
             return session
+
+    def note_card_outcome(self, session_id: str, action: str, status: str, rows: Sequence[Mapping[str, object]],
+                          reason: str | None = None) -> None:
+        """Tell the next answer how a card ended, so "change it back" knows what ran and the old value."""
+        with self._lock:
+            session = self._sessions.get(session_id)
+        if session is None:
+            return
+        changes = "; ".join(f"{row.get('label')}: {row.get('before')} -> {row.get('after')}" for row in rows)
+        note = f"[Card {status}] {action}" + (f": {changes}" if changes else "") + (f" ({reason})" if reason else "")
+        with session.lock:
+            session._prompt_history.append(ChatMessage(role="assistant", content=note))
 
     def session_busy(self, session_id: str) -> bool:
         """Return whether the session is generating an answer."""
@@ -588,7 +604,11 @@ class _ModelCalls:
                     conversation, ensure_ascii=False,
                 )
                 try:
-                    cli = run_read_only_cli(target.provider, model, target.effort, prompt, self.cancel)
+                    # The assistant has its own cap instead of the build roles' long timeouts. A non-streaming CLI
+                    # prints nothing while it thinks, so the no-output limit must equal the total limit.
+                    provider = replace(target.provider, stall_timeout_sec=ASSISTANT_CLI_TIMEOUT_SEC,
+                                       hard_timeout_sec=ASSISTANT_CLI_TIMEOUT_SEC)
+                    cli = run_read_only_cli(provider, model, target.effort, prompt, self.cancel)
                 except ContextTooLongError:
                     raise
                 except (OSError, RuntimeError, ValueError):

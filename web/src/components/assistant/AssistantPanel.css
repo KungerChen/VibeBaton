@@ -288,3 +288,75 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Jump back to the newest output after scrolling up; sticks to the bottom of the message list. */
+.assistant-panel__to-bottom-slot {
+  position: sticky;
+  bottom: 0.25rem;
+  display: flex;
+  justify-content: center;
+  list-style: none;
+  pointer-events: none;
+}
+
+.assistant-panel__to-bottom {
+  pointer-events: auto;
+  box-shadow: var(--shadow-md);
+}
+
+/* Tables keep words whole and scroll sideways instead of breaking every cell into single characters. */
+.assistant-panel__message table,
+.assistant-panel__message th,
+.assistant-panel__message td {
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.assistant-panel__message th {
+  white-space: nowrap;
+}
+
+.assistant-panel__message .markdown-view__table {
+  width: max-content;
+  min-width: 100%;
+  max-width: none;
+}
+
+/* The workspace check usually takes well under a second; only show it if it takes longer. */
+.assistant-panel__status--delayed {
+  visibility: hidden;
+  animation: assistant-panel-reveal 0s linear 600ms forwards;
+}
+
+@keyframes assistant-panel-reveal {
+  to { visibility: visible; }
+}
+
+.assistant-panel__slow-hint {
+  display: block;
+  margin-top: 0.25rem;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+/* One chip for tool, model and effort; the capability tier sits beside it as a quieter badge. */
+.assistant-panel__meta {
+  align-items: center;
+}
+
+.assistant-panel__model-chip {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--text-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-panel__tier-badge {
+  padding: 0.25rem 0.5rem;
+  border-radius: 999px;
+  background: var(--muted);
+}

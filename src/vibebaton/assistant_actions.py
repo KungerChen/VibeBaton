@@ -406,6 +406,8 @@ def confirm_card(
             return _card_not_found()
         response, outcome = _confirm_locked(server, registry, sessions, card)
     entry.record(outcome)
+    if outcome is not None and outcome.status in ("executed", "failed", "stale"):
+        sessions.note_card_outcome(outcome.session_id, outcome.action, outcome.status, outcome.rows, outcome.reason)
     return response
 
 
@@ -485,6 +487,7 @@ def dismiss_card(registry: CardRegistry, sessions: SessionRegistry, card_id: str
     card = registry.dismiss(card_id)
     if card is None:
         return _card_not_found()
+    sessions.note_card_outcome(card.session_id, card.action, card.status, card.rows)
     return 200, {"status": card.status}
 
 

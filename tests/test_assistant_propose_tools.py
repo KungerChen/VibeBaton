@@ -128,6 +128,36 @@ class AssistantProposalToolsTests(AssistantChatCase):
         self.assertEqual(receipt["status"], "executed")
         self.assertEqual(load_config(self.project_config).policies.budget_profile, "eco")
 
+    def test_the_next_turn_knows_how_each_card_ended(self) -> None:
+        # "Change it back" needs the model to know the change ran and what the old value was.
+        model = ScriptedModel([
+            ScriptedReply(tool_calls=(tool_call("budget", "propose_set_budget_profile", profile="eco"),)),
+            "Confirm the budget change on the card.",
+            ScriptedReply(tool_calls=(tool_call("budget2", "propose_set_budget_profile", profile="max_quality"),)),
+            "Confirm on the card.",
+            "Proposing the previous value again.",
+        ])
+        with patch.object(web_assistant, "chat_completions", side_effect=model.http):
+            first = self.ask("Change the budget to cheap")
+            session_id = self.done(first, "Confirm the budget change on the card.")["session_id"]
+            [card] = [body for event, body in first if event == "card"]
+            with self.request(f"/api/assistant/cards/{card['card_id']}/confirm", {}) as response:
+                self.assertEqual(response.status, 200)
+            second = self.ask("Use the best quality instead", session_id=session_id)
+            self.done(second, "Confirm on the card.")
+            [other] = [body for event, body in second if event == "card"]
+            with self.request(f"/api/assistant/cards/{other['card_id']}/dismiss", {}) as response:
+                self.assertEqual(response.status, 200)
+            self.done(self.ask("Change it back", session_id=session_id), "Proposing the previous value again.")
+
+        last = model.requests[-1]
+        assert isinstance(last, tuple)
+        notes = [message.content or "" for message in last if message.role == "assistant"]
+        executed = [note for note in notes if "set_budget_profile" in note and "executed" in note]
+        self.assertEqual(len(executed), 1, notes)
+        self.assertIn("balanced -> eco", executed[0])
+        self.assertTrue(any("set_budget_profile" in note and "dismissed" in note for note in notes), notes)
+
     def test_stream_carries_origin_before_a_boundary_and_model_error(self) -> None:
         model = ScriptedModel([ScriptedReply(tool_calls=(tool_call("boundary", "report_boundary", code=BOUNDARY_FINAL_MERGE),))])
 
@@ -175,6 +205,25 @@ class AssistantProposalToolsTests(AssistantChatCase):
             self.done(next_events, "A new card is ready.")
             self.assertEqual(sum(event == "card" for event, _ in next_events), 1)
         self.assertEqual(snapshot_side_effects(self.repo), before)
+
+    def test_run_links_must_name_a_recorded_run_and_carry_an_explicit_jump(self) -> None:
+        model = ScriptedModel([
+            ScriptedReply(tool_calls=(
+                tool_call("ghost", "open_view", route="#/run/run-20990101-000000-ffffff/build"),
+                tool_call("go", "open_view", route=f"#/run/{self.runs.run_a}/build", navigate_now=True),
+                tool_call("link", "open_view", route=f"#/run/{self.runs.run_a}/build"),
+            )),
+            "Opening the run.",
+        ])
+        with patch.object(web_assistant, "chat_completions", model.http):
+            events = self.ask("Take me to the running build")
+        self.done(events, "Opening the run.")
+        replies = self.tool_replies(model)
+        self.assertFalse(replies["ghost"]["ok"])
+        self.assertIn("not recorded", replies["ghost"]["data"]["reason"])
+        navigations = [body for event, body in events if event == "navigate"]
+        self.assertEqual([body.get("navigate_now") for body in navigations], [True, None])
+        self.assertEqual({body["route"] for body in navigations}, {f"#/run/{self.runs.run_a}/build"})
 
     def test_navigation_and_boundary_events_use_validated_localized_values(self) -> None:
         code = BOUNDARY_CREDENTIALS

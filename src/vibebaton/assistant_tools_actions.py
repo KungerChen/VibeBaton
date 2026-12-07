@@ -7,8 +7,9 @@ proposed change through its card's confirmation route.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from . import assistant_actions
 from .assistant_action_fence import ACTION_FENCE_INFO, ActionBlock
@@ -66,17 +67,28 @@ def _proposal_tool(action: ActionDef) -> ToolDef:
 
 
 def _open_view(context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
-    if arguments.keys() != {"route"}:
-        return reject("open_view", "Provide only the route argument.")
+    if not {"route"} <= arguments.keys() <= {"route", "navigate_now"}:
+        return reject("open_view", "Provide the route and, optionally, navigate_now.")
+    navigate_now = arguments.get("navigate_now", False)
+    if not isinstance(navigate_now, bool):
+        return reject("open_view", "navigate_now must be true or false.")
     try:
         route, label_zh, label_en = validate_route(arguments["route"])
     except ValueError as exc:
         return reject("open_view", str(exc))
     if context.turn is None:
         return reject("open_view", "Navigation links require a Studio chat turn.")
+    from .assistant_tools_run import _RunEvidenceStore
+
+    run = re.fullmatch(r"#/run/([^/]+)/[a-z]+", route)
+    # A link must lead somewhere real: a run route names a run recorded in this workspace.
+    if run and _RunEvidenceStore(context.store).get_run(unquote(run.group(1))) is None:
+        return reject("open_view", "That run is not recorded in this workspace. Use list_runs to find the run.")
 
     label = label_zh if context.view.get("locale") == "zh" else label_en
     payload: dict[str, object] = {"route": route, "label": label}
+    if navigate_now:
+        payload["navigate_now"] = True
     context.turn.events.append(("navigate", payload))
     return ToolResult(ok=True, data=payload)
 
@@ -109,7 +121,10 @@ def dispatch_fenced_proposal(context: ToolContext, block: ActionBlock) -> bool:
     if "boundary" in block:
         return call_tool("report_boundary", context, {"code": block["boundary"]}).ok
     if "open_view" in block:
-        return call_tool("open_view", context, {"route": block["open_view"]}).ok
+        arguments: dict[str, object] = {"route": block["open_view"]}
+        if block.get("navigate_now"):
+            arguments["navigate_now"] = True
+        return call_tool("open_view", context, arguments).ok
     return False
 
 
@@ -143,8 +158,14 @@ TOOLS.update({
     "open_view": ToolDef(
         name="open_view",
         description="Offer a link to a Studio view, such as #/blueprint or #/settings/project.",
-        parameters={"type": "object", "properties": {"route": {"type": "string"}},
-                    "required": ["route"], "additionalProperties": False},
+        parameters={"type": "object", "properties": {
+            "route": {"type": "string"},
+            "navigate_now": {
+                "type": "boolean",
+                "description": "True only when the user explicitly asks to go there now; Studio then opens it "
+                               "after a short countdown the user can cancel. Otherwise only a link is shown.",
+            },
+        }, "required": ["route"], "additionalProperties": False},
         handler=_open_view,
     ),
     "report_boundary": ToolDef(

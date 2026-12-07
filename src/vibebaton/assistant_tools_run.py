@@ -533,7 +533,52 @@ def _get_failure_diagnosis(context: ToolContext, arguments: Mapping[str, object]
     })
 
 
+_ACTIVE_STATUSES = ("RUNNING", "PLANNING", "PAUSED", "WAITING_HUMAN", "READY_FOR_FINAL_GATE", "PENDING")
+LIST_RUNS_LIMIT = 20
+
+
+def run_overview(store: StateStore, limit: int = LIST_RUNS_LIMIT) -> list[dict[str, object]]:
+    """Runs of this workspace, active ones first, each with its Studio route; reads without recovery."""
+    evidence = _RunEvidenceStore(store)
+    runs = evidence.list_runs(limit=limit)
+    runs.sort(key=lambda run: (run["status"] not in _ACTIVE_STATUSES, -(run["created_at"] or 0)))
+    overview: list[dict[str, object]] = []
+    for run in runs:
+        milestones = evidence.get_milestones(run["id"])
+        current = next((m for m in milestones if m["status"] not in ("PASSED", "COMPLETED")), None)
+        tasks = evidence.get_tasks(run["id"])
+        stage = "signoff" if run["status"] in ("READY_FOR_FINAL_GATE", "COMPLETED") else "build"
+        overview.append({
+            "run_id": run["id"],
+            "status": run["status"],
+            "active": run["status"] in _ACTIVE_STATUSES,
+            "summary": (run["summary"] or "").splitlines()[0][:160] if run["summary"] else "",
+            "created_at": run["created_at"],
+            "current_milestone": {"milestone_id": current["id"], "title": current["title"]} if current else None,
+            "tasks_passed": sum(1 for task in tasks if task["status"] == "PASSED"),
+            "tasks_total": len(tasks),
+            "route": f"#/run/{run['id']}/{stage}",
+        })
+    return overview
+
+
+def _list_runs(context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
+    """List this workspace's runs so a question or a link can name the right one."""
+    if arguments:
+        return reject("list_runs", "This tool takes no arguments.")
+    return ToolResult(ok=True, data={"runs": run_overview(context.store)})
+
+
 REGISTRY.update({
+    "list_runs": ToolDef(
+        name="list_runs",
+        description=(
+            "List this workspace's runs, active ones first, with status, current milestone, task progress and the "
+            "Studio route to open each one. Use it to find a run the user mentions or wants to open."
+        ),
+        parameters={"type": "object", "properties": {}, "additionalProperties": False},
+        handler=_list_runs,
+    ),
     "get_run_state": ToolDef(
         name="get_run_state",
         description="Read a run's status, summary, milestone and task states, recent events, and limit usage.",

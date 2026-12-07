@@ -1,5 +1,5 @@
 import './AssistantRoot.css';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { Locale } from '../../i18n/messages';
 import { sameWorkspace, subscribeWorkspaceChanged } from '../../lib/workspaceEvents';
@@ -28,7 +28,7 @@ function httpConnection(config: AssistantConfig, provider: string, baseUrl: stri
   const probe = config.probes[baseUrl]?.[model];
   if (!baseUrl || !model || !probe?.plain) return null;
   return {
-    channel: 'api', provider, model,
+    channel: 'api', provider, model, effort: config.api.effort ?? null,
     tierDecision: probe.stream_tools ? 'query_on_demand_stream' : probe.tools ? 'query_on_demand_typewriter'
       : probe.sse_text ? 'page_only_stream' : 'page_only',
     dataDestination: URL.canParse(baseUrl) ? new URL(baseUrl).hostname : null,
@@ -60,7 +60,10 @@ export function resolveAssistantConnection(config: AssistantConfig, options: Mod
   for (const provider of options?.clis ?? []) {
     if (mode === 'cli' && provider.name !== cli.provider) continue;
     const model = (provider.name === cli.provider && cli.model) || provider.models[0]?.id;
-    if (model) return { channel: 'cli', provider: provider.name, model, tierDecision: 'cli_page_only', dataDestination: provider.tool };
+    if (model) return {
+      channel: 'cli', provider: provider.name, model, tierDecision: 'cli_page_only', dataDestination: provider.tool,
+      effort: provider.name === cli.provider ? cli.effort ?? null : null,
+    };
   }
   return null;
 }
@@ -79,6 +82,28 @@ function isMemoryDrawer(dialog: HTMLDialogElement | null): boolean {
 function focusAssistant(surface: HTMLElement | null) {
   (surface?.querySelector?.<HTMLElement>('textarea:not([disabled]), input[type="search"], button[data-assistant-retry]')
     ?? surface)?.focus({ preventScroll: true });
+}
+
+const PANEL_WIDTH_KEY = 'vibebaton.assistant.width';
+const DEFAULT_PANEL_WIDTH = 480;
+const MIN_PANEL_WIDTH = 384;
+
+/** Keep the docked panel between 24rem and half the window. */
+export function clampPanelWidth(width: number, viewport: number): number {
+  return Math.round(Math.min(Math.max(width, MIN_PANEL_WIDTH), Math.max(MIN_PANEL_WIDTH, viewport / 2)));
+}
+
+function readPanelWidth(): number {
+  try {
+    const saved = Number(globalThis.localStorage?.getItem(PANEL_WIDTH_KEY));
+    return Number.isFinite(saved) && saved > 0 ? saved : DEFAULT_PANEL_WIDTH;
+  } catch {
+    return DEFAULT_PANEL_WIDTH;
+  }
+}
+
+function writePanelWidth(width: number) {
+  try { globalThis.localStorage?.setItem(PANEL_WIDTH_KEY, String(width)); } catch { /* Storage may be unavailable. */ }
 }
 
 export function AssistantRoot({ locale, store = assistantStore, client, providersVersion, lockGuidedSession }: AssistantRootProps) {
@@ -103,6 +128,29 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
   const surface = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const surfaceId = useId();
+  const [panelWidth, setPanelWidth] = useState(readPanelWidth);
+
+  // On wide screens the open panel docks to the right edge and the page gives it room.
+  useEffect(() => {
+    if (!outlet) return;
+    outlet.setAttribute('data-open', open ? 'true' : 'false');
+    outlet.ownerDocument.documentElement?.style?.setProperty?.('--assistant-dock-width', `${panelWidth}px`);
+    return () => { outlet.removeAttribute('data-open'); };
+  }, [open, outlet, panelWidth]);
+
+  function startResize(event: ReactPointerEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const view = event.currentTarget.ownerDocument.defaultView;
+    if (!view) return;
+    const move = (moveEvent: PointerEvent) => setPanelWidth(clampPanelWidth(view.innerWidth - moveEvent.clientX, view.innerWidth));
+    const stop = () => {
+      view.removeEventListener('pointermove', move);
+      view.removeEventListener('pointerup', stop);
+      setPanelWidth((width) => { writePanelWidth(width); return width; });
+    };
+    view.addEventListener('pointermove', move);
+    view.addEventListener('pointerup', stop);
+  }
   const copy = ASSISTANT_STRINGS[locale];
 
   useEffect(() => {
@@ -264,7 +312,7 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
       <Button variant="outline" size="sm" data-assistant-retry="true" onClick={() => {
         setAttempt((value) => value + 1);
       }}>{copy.retryWorkspaceCheck}</Button>
-    </div> : <p className="assistant-panel__status" role="status">{copy.checkingWorkspace}</p>
+    </div> : <p className="assistant-panel__status assistant-panel__status--delayed" role="status">{copy.checkingWorkspace}</p>
   );
 
   return <>
@@ -277,6 +325,8 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
         <span className="assistant-root__launcher-icon" aria-hidden="true">{open ? '×' : '…'}</span>
       </Button>
       {open && <div ref={surface} id={surfaceId} tabIndex={-1} className="assistant-root__surface" data-term-skip="true">
+        <div className="assistant-root__resize" role="separator" aria-orientation="vertical" aria-label={copy.resizePanel}
+          onPointerDown={startResize} />
         {showPanel ? <AssistantPanel locale={locale} store={store} lockGuidedSession={lockGuidedSession}
           canSend={canSend} verifiedWorkspace={verificationFailed ? null : verifiedWorkspace}
           composerNotice={composerNotice} offlineGuide={offlineGuide} /> : offlineGuide}

@@ -1,4 +1,5 @@
 import './NavigateLink.css';
+import { useEffect, useState } from 'react';
 import type { Locale } from '../../i18n/messages';
 import { formatRoute, type Route } from '../../lib/hashRoute';
 import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
@@ -11,7 +12,13 @@ export interface NavigateLinkProps {
   /** The project the answer came from; a run link only opens there. */
   sourceWorkspace?: WorkspaceIdentity | null;
   verifiedWorkspace?: WorkspaceIdentity | null;
+  /** Present when the user asked to go there now; the same object never counts down twice. */
+  autoGo?: object;
 }
+
+/** Jumps already started or cancelled; reopening the panel must not jump again. */
+const handledJumps = new WeakSet<object>();
+const JUMP_SECONDS = 3;
 
 /** A run route resolves in the verified project's store. */
 export function runRouteHint(
@@ -45,8 +52,37 @@ Omit<NavigateLinkProps, 'label'> & { className: string; children: string }) {
   );
 }
 
-export function NavigateLink({ label, ...props }: NavigateLinkProps) {
-  return <NavigationEntry {...props} className="assistant-navigate-link">
-    {`${ASSISTANT_STRINGS[props.locale].navigateOpen} ${label}`}
-  </NavigationEntry>;
+export function NavigateLink({ label, autoGo, ...props }: NavigateLinkProps) {
+  const copy = ASSISTANT_STRINGS[props.locale];
+  const elsewhere = runRouteHint(props.route, props.sourceWorkspace, props.verifiedWorkspace, props.locale) !== null;
+  const [remaining, setRemaining] = useState<number | null>(() =>
+    autoGo && !elsewhere && props.route.view !== 'none' && !handledJumps.has(autoGo) ? JUMP_SECONDS : null);
+
+  useEffect(() => {
+    if (remaining === null || !autoGo) return;
+    handledJumps.add(autoGo);
+    if (remaining <= 0) {
+      setRemaining(null);
+      if (props.route.view !== 'none') {
+        const route = props.route.view === 'run' ? { ...props.route, workspacePath: props.sourceWorkspace?.path } : props.route;
+        window.location.hash = formatRoute(route);
+      }
+      return;
+    }
+    const timer = globalThis.setTimeout(() => setRemaining((value) => value === null ? null : value - 1), 1000);
+    return () => globalThis.clearTimeout(timer);
+  }, [autoGo, props.route, props.sourceWorkspace, remaining]);
+
+  return <>
+    <NavigationEntry {...props} className="assistant-navigate-link">
+      {`${copy.navigateOpen} ${label}`}
+    </NavigationEntry>
+    {remaining !== null && (
+      <p className="assistant-navigate-countdown" role="status" data-navigate-countdown="true">
+        {copy.navigateGoing.replace('{label}', () => label).replace('{seconds}', String(remaining))}
+        {' '}
+        <button type="button" className="assistant-navigate-cancel" onClick={() => setRemaining(null)}>{copy.navigateCancel}</button>
+      </p>
+    )}
+  </>;
 }

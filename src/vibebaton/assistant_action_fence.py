@@ -32,6 +32,7 @@ class ActionBlock(TypedDict, total=False):
     params: dict[str, object]
     boundary: str
     open_view: str
+    navigate_now: bool
 
 
 def light_notice(language: str) -> str:
@@ -62,7 +63,10 @@ def _proposal(payload: object) -> ActionBlock | None:
         boundary = payload["boundary"]
         return {"boundary": boundary} if isinstance(boundary, str) else None
     view = payload["open_view"]
-    return {"open_view": view} if isinstance(view, str) else None
+    if not isinstance(view, str):
+        return None
+    # Descriptive keys are ignored like elsewhere; only an explicit `"navigate_now": true` is kept.
+    return {"open_view": view, "navigate_now": True} if payload.get("navigate_now") is True else {"open_view": view}
 
 
 def _reject_constant(value: str) -> object:

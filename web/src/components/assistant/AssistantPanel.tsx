@@ -8,6 +8,8 @@ import { typewriterFrames } from '../guided/GuidedBrainstormStep';
 import { useTypewriterPref } from '../guided/typewriterStore';
 import type { GuidedSessionSwitchLock } from '../guided/useGuidedSession';
 import { Button } from '../ui/button';
+import { formatProviderDisplay } from '../../i18n/presets';
+import { MESSAGES } from '../../i18n/messages';
 import { Textarea } from '../ui/input';
 import { MarkdownView } from '../ui/MarkdownView';
 import { detectSecret } from './api';
@@ -45,12 +47,16 @@ function dividersBefore(dividers: readonly DividerEntry[], index: number): Divid
   return dividers.filter((divider) => divider.beforeMessageIndex === index);
 }
 
-/** Older replies show in full; only the latest completed reply uses the typewriter. */
-function AssistantReply({ text, animate }: { text: string; animate: boolean }) {
+/** Replies that already typed out once; reopening the panel remounts them and must not replay them. */
+const typedReplies = new WeakSet<object>();
+
+/** Older replies show in full; only the latest completed reply uses the typewriter, and only once. */
+export function AssistantReply({ text, animate, replyKey }: { text: string; animate: boolean; replyKey: object }) {
   const { frames, intervalMs } = useMemo(() => typewriterFrames(text), [text]);
   // Decide once, when the reply appears. Starting the next turn hides the animation briefly;
   // it must not restart this reply if that turn ends before producing any text of its own.
-  const play = useRef(animate && frames.length > 1);
+  const play = useRef(animate && frames.length > 1 && !typedReplies.has(replyKey));
+  if (play.current) typedReplies.add(replyKey);
   const animating = play.current;
   const [step, setStep] = useState(animating ? 0 : frames.length - 1);
 
@@ -93,6 +99,39 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
   const [secretBlocked, setSecretBlocked] = useState(false);
   const [failedCardId, setFailedCardId] = useState<string | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const messagesRef = useRef<HTMLOListElement>(null);
+  // Follow new output while the reader is at the bottom; once they scroll up, stay put and offer a jump back.
+  const pinned = useRef(true);
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
+
+  function scrollToLatest(smooth = false) {
+    const list = messagesRef.current;
+    if (!list) return;
+    pinned.current = true;
+    setAwayFromBottom(false);
+    if (typeof list.scrollTo === 'function') list.scrollTo({ top: list.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+    else list.scrollTop = list.scrollHeight;
+  }
+
+  useEffect(() => {
+    const list = messagesRef.current;
+    if (!list) return;
+    const onScroll = () => {
+      const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+      pinned.current = atBottom;
+      setAwayFromBottom(!atBottom);
+    };
+    list.addEventListener('scroll', onScroll, { passive: true });
+    // Streamed text and the typewriter grow the list without a state change here, so watch the DOM.
+    const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(() => {
+      if (pinned.current) list.scrollTop = list.scrollHeight;
+    });
+    observer?.observe(list, { childList: true, subtree: true, characterData: true });
+    return () => {
+      list.removeEventListener('scroll', onScroll);
+      observer?.disconnect();
+    };
+  }, []);
 
   useEffect(() => {
     // The persona is local to the machine, so the panel asks for it in the current UI language.
@@ -114,7 +153,20 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
   const personaName = profile?.name ?? copy.persona.names.default;
   const temporary = state.mode === 'temporary';
   const secretWarning = secretBlocked || state.error?.code === 'SECRET_DETECTED';
-  const statusText = answer ? copy.status[answer.status] : '';
+  const [now, setNow] = useState(() => Date.now());
+  const answerStarted = useRef<number | null>(null);
+  if (generating && answerStarted.current === null) answerStarted.current = Date.now();
+  if (!generating) answerStarted.current = null;
+  useEffect(() => {
+    if (!generating) return;
+    const timer = globalThis.setInterval(() => setNow(Date.now()), 1000);
+    return () => globalThis.clearInterval(timer);
+  }, [generating]);
+  const elapsedSec = answerStarted.current === null ? 0 : Math.max(0, Math.floor((now - answerStarted.current) / 1000));
+  // Each phase names what is really happening: plain thinking unless a tool is running.
+  const phaseText = !answer ? '' : answer.status === 'tool' && answer.toolName
+    ? copy.toolStatus[answer.toolName] ?? copy.status.tool : copy.status[answer.status];
+  const statusText = answer && elapsedSec >= 10 ? `${phaseText} · ${language === 'zh' ? `${elapsedSec} 秒` : `${elapsedSec}s`}` : phaseText;
 
   function submit() {
     const message = input.trim();
@@ -124,6 +176,7 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
       return;
     }
     setSecretBlocked(false);
+    scrollToLatest();
     void panelStore.send(message, workspace);
   }
 
@@ -175,7 +228,7 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
         if (!origin && !message.content && !message.stopped) return null;
         return <>
           {origin}
-          {message.content ? <AssistantReply text={message.content} animate={animateReplies && index === latestAssistant} /> : null}
+          {message.content ? <AssistantReply text={message.content} animate={animateReplies && index === latestAssistant} replyKey={message} /> : null}
           {message.stopped ? <p className="assistant-panel__stopped">{copy.stopped}</p> : null}
         </>;
       }
@@ -199,7 +252,8 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
           sourceWorkspace={message.sourceWorkspace} verifiedWorkspace={verifiedWorkspace} />;
       case 'navigate':
         return <NavigateLink route={message.navigate.route} label={message.navigate.label} locale={language}
-          sourceWorkspace={message.sourceWorkspace} verifiedWorkspace={verifiedWorkspace} />;
+          sourceWorkspace={message.sourceWorkspace} verifiedWorkspace={verifiedWorkspace}
+          autoGo={message.navigate.navigateNow ? message.navigate : undefined} />;
     }
   }
 
@@ -243,22 +297,28 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
         </div>
         <ModeToggle mode={state.mode} onChange={selectMode} locale={language} disabled={generating} />
         <p className="assistant-panel__meta">
-          {canSend && state.connection ? (
-            <>
-              <span data-assistant-channel="true">{copy.channel}: {state.connection.channel}</span>
-              <span data-assistant-model="true">{copy.model}: {state.connection.model}</span>
-            </>
-          ) : null}
-          <span data-assistant-tier={state.tier}>{copy.tierLabels[state.tier]}</span>
+          {canSend && state.connection ? (() => {
+            const connection = state.connection;
+            const effortNames = MESSAGES[language].settings.effortNames as Record<string, string>;
+            const effort = connection.effort ? effortNames[connection.effort] ?? connection.effort : copy.effortDefault;
+            // A CLI sends data to the tool it names; an HTTP endpoint names its host separately.
+            const who = connection.channel === 'cli' ? formatProviderDisplay(connection.provider) : connection.dataDestination ?? connection.provider;
+            return <span className="assistant-panel__model-chip" data-assistant-model="true" data-assistant-channel={connection.channel}
+              data-assistant-destination={connection.channel === 'cli' ? 'true' : undefined}
+              title={connection.dataDestination ? `${copy.dataDestination} ${connection.dataDestination}` : undefined}>
+              {who} · {connection.model} · {copy.effortLabel} {effort}
+            </span>;
+          })() : null}
+          <span className="assistant-panel__tier-badge" data-assistant-tier={state.tier}>{copy.tierLabels[state.tier]}</span>
         </p>
-        {canSend && state.connection?.dataDestination ? (
+        {canSend && state.connection?.channel === 'api' && state.connection.dataDestination ? (
           <p className="assistant-panel__destination" data-assistant-destination="true">
             {copy.dataDestination} {state.connection.dataDestination}
           </p>
         ) : null}
       </header>
 
-      <ol className="assistant-panel__messages" aria-live="polite">
+      <ol ref={messagesRef} className="assistant-panel__messages" aria-live="polite">
         {state.messages.map((message, index) => {
           const content = renderMessage(message, index);
           return (
@@ -295,10 +355,17 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
                 data-reduced-motion={reducedMotion ? 'true' : undefined}
               >
                 <span className="assistant-panel__status">{statusText}</span>
+                {elapsedSec >= 60 && <span className="assistant-panel__slow-hint">{copy.slowHint}</span>}
               </div>
             )}
           </li>
         ) : null}
+        {awayFromBottom && (
+          <li className="assistant-panel__to-bottom-slot" aria-hidden="false">
+            <Button size="sm" variant="secondary" className="assistant-panel__to-bottom" data-assistant-to-bottom="true"
+              onClick={() => scrollToLatest(true)}>↓ {copy.toLatest}</Button>
+          </li>
+        )}
       </ol>
 
       {offlineGuide && <div className="assistant-panel__offline">{offlineGuide}</div>}
