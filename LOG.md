@@ -3359,3 +3359,11 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **发车**：用执行器快照（`043360e`，与 `1b803ff` 只差文档）以隐藏窗口执行 `run --mode overnight --detach`，运行 `run-20261206-165800-e4dcb6`，守护进程 pid 74132。审批策略取项目默认 `smart_guard`，门禁超时 3600 秒，两个 Codex 角色为快速档（`+fast`），dsh 提示词含禁止探测文件规则。
 - **验证**：运行已创建，状态 `PLANNING`，守护进程在跑。施工结果未验证。
 - **备注**：发车命令用了 `Start-Process -Wait`，它会一直等到守护进程退出才返回；不影响运行，下次改用不带 `-Wait` 的写法。
+
+<a id="20261206-190500-e4dcb6-m1r2-scope-widen"></a>
+### [20261206-190500-e4dcb6-m1r2-scope-widen] e4dcb6 的 M1-R2 范围修订：扩大白名单批准重跑，补拉守护进程
+
+- **起因**：约 +100 分钟，M1-R2（运行类动作）提出 `task_scope_amendment`：RFC 要求运行审批策略用 `card_id` 作幂等键，但卡片 ID 在 `assistant_actions.py` 的卡片登记里单独生成，执行函数拿不到，而该文件不在 R2 白名单内。审查实测：用真实 `card_id` 重放首个请求得到 `DecisionConflictError`，没有取回原回执。
+- **处置**（按自主授权，推荐方案）：确认同时在跑的 M1-R3 不改 `assistant_actions.py`、改它的 M1-T2 依赖 R 系列尚未开始后，用快照代码写 `task_scope_extended` 给 R2 加 `src/vibebaton/assistant_actions.py`、`tests/test_assistant_actions.py`，直接批准该修订并附说明（卡片创建时一次分配 ID、执行时可取到、加用真实 `card_id` 重放的回归测试、不碰卡片路由）。脚本 `widen_and_approve.py` 通用化，放在会话临时目录。
+- **发现的引擎缺陷**：批准时 M1-R3 仍在执行，`resolve_decision` 因当时仍有等待任务把运行留在 `WAITING_HUMAN`，R2 回到 `PENDING`；原守护进程只在在途任务结束后重排，R3 通过后看到运行不是 `RUNNING` 便退出，R2 没被派发。用快照代码 `resume_run` 加拉起守护进程（pid 59924）补上，R2 随即重新派发。**后续**：有在途任务时批准范围修订，引擎应把运行恢复为 `RUNNING` 并在下一轮调度派发被批准的任务，留作后续修复（需带复现测试）。
+- **验证**：`effective_allowed_paths` 为原 2 项加新 2 项；运行 `RUNNING`，M1-R2 第 3 次尝试已派发。任务能否通过未验证。

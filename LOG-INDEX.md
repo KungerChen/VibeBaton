@@ -224,3 +224,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261206-171500-p13-final-gate-merge | 2026-12-06 | Phase 13 终审：main 合进 dev 解 LOG 冲突，全量 1998/前端 1913/走查 8 组通过，暂存法批准合入（043360e），推送、重启 Studio、promote-seed、README 加助手与速度档 | [LOG.md:3337](LOG.md#20261206-171500-p13-final-gate-merge) | 与本条记录同一提交
 20261206-174500-rfc-p14-assistant-ib | 2026-12-06 | 立项 Phase 14 助手 I-b（确认卡、工作区切换、硬边界、注入防护）：对抗复核两轮修 18 处，P13 RFC 归档 | [LOG.md:3347](LOG.md#20261206-174500-rfc-p14-assistant-ib) | 与本条记录同一提交
 20261206-180000-p14-bootstrap-start | 2026-12-06 | Phase 14 自举运行 e4dcb6 发车（smart_guard，门禁 3600 秒，Codex 快速档） | [LOG.md:3356](LOG.md#20261206-180000-p14-bootstrap-start) | 与本条记录同一提交
+20261206-190500-e4dcb6-m1r2-scope-widen | 2026-12-06 | e4dcb6 的 M1-R2 范围修订：加 assistant_actions.py 白名单批准重跑；发现有在途任务时批准修订后守护进程退出不派发的引擎缺陷，手动续跑 | [LOG.md:3363](LOG.md#20261206-190500-e4dcb6-m1r2-scope-widen) | 与本条记录同一提交
