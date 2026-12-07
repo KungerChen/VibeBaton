@@ -1537,6 +1537,7 @@ export interface Messages {
   nodeStates: Partial<Record<ExecutionState, string>>;
   nodeCard: {
     parallelWorkersTitle: string;
+    microReview: string;
   };
   liveClock: {
     live: string;
@@ -2650,6 +2651,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     },
     nodeCard: {
       parallelWorkersTitle: 'Parallel workers',
+      microReview: 'Micro review',
     },
     liveClock: {
       live: 'LIVE',
@@ -4023,6 +4025,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     },
     nodeCard: {
       parallelWorkersTitle: '并发执行数',
+      microReview: '微审',
     },
     liveClock: {
       live: '实时计时',

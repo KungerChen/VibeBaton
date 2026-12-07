@@ -1198,7 +1198,7 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
     }
   });
 
-  test('human pause (limit_pause: null) preserves existing paused banner and Resume run label without calling getRolesConfig', async () => {
+  test('human pause (limit_pause: null) preserves existing paused banner and Resume run label even with project limits loaded', async () => {
     for (const locale of ['en', 'zh'] as const) {
       const snap = makePausedSnapshot('r1', null, null);
       const wb = await mountWorkbenchView({
@@ -1206,7 +1206,8 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
         snapshot: snap,
         projectLimits: SAMPLE_LIMITS,
       });
-      expect(wb.getRolesConfig).not.toHaveBeenCalled();
+      // The live canvas reads the roles config once for its parallel-workers badge; the limits must not reach the label.
+      expect(wb.getRolesConfig.mock.calls.length).toBeLessThanOrEqual(1);
 
       const html = wb.renderHtml();
       expect(html).toContain(MESSAGES[locale].guided.workbench.pausedBanner);

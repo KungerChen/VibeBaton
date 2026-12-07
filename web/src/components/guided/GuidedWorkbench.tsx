@@ -824,16 +824,6 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     ? resumeAllowanceLabel(limitPause, projectLimits, locale)
     : copy.workbench.resumeRun;
 
-  useEffect(() => {
-    let active = true;
-    setProjectLimits(null);
-    if (!limitPause || typeof client.getRolesConfig !== 'function') return () => { active = false; };
-    void client.getRolesConfig().then(
-      (config) => { if (active) setProjectLimits(config.limits ?? null); },
-      () => { if (active) setProjectLimits(null); },
-    );
-    return () => { active = false; };
-  }, [client, limitPause?.event_id, defaultsVersion]);
 
   const stale = Boolean(!viewingOther && runId
     && (staleRunId === runId || (snapshot?.run?.status === 'SUPERSEDED' && !stopBusy && !stopPending)));
@@ -972,8 +962,28 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const failedDecidable = !viewingOther || (shownRunId !== null && recentRuns?.[0]?.id === shownRunId);
   const failedDecisionOpen = Boolean(failedDecisionKey && onChangeRun && failedDecidable
     && failedDecisionKey !== resolvedDecisionKey && !stale && !stopBusy && !stopPending);
-  const relayView = useMemo(() => shownStep === 'live' && snapshot ? buildLiveRunGraph(snapshot, locale) : null,
-    [shownStep, snapshot, locale]);
+  const [providerConcurrency, setProviderConcurrency] = useState<Record<string, number> | undefined>();
+  const showsLiveCanvas = shownStep === 'live';
+  // One roles read serves both the limit-pause resume label and the canvas parallel-workers badge.
+  useEffect(() => {
+    let active = true;
+    setProjectLimits(null);
+    if ((!limitPause && !showsLiveCanvas) || typeof client.getRolesConfig !== 'function') return () => { active = false; };
+    void client.getRolesConfig().then(
+      (config) => {
+        if (!active) return;
+        if (limitPause) setProjectLimits(config.limits ?? null);
+        setProviderConcurrency(Object.fromEntries(
+          Object.entries(config.providers ?? {}).map(([name, provider]) => [name, provider.max_concurrency]),
+        ));
+      },
+      () => { if (active) setProjectLimits(null); },
+    );
+    return () => { active = false; };
+  }, [client, limitPause?.event_id, showsLiveCanvas, defaultsVersion]);
+  const relayView = useMemo(() => shownStep === 'live' && snapshot
+    ? buildLiveRunGraph(snapshot, locale, undefined, { providerConcurrency }) : null,
+    [shownStep, snapshot, locale, providerConcurrency]);
   const selectedEdge = selection?.kind === 'edge' ? relayView?.graph.edges.find((edge) => edge.id === selection.id) : undefined;
   const selectedNode = selection?.kind === 'node' ? relayView?.graph.nodes.find((node) => node.id === selection.id) : undefined;
   const selectedMilestoneId = selectedNode?.id.startsWith(LIVE_MILESTONE_NODE_PREFIX)

@@ -3612,3 +3612,13 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **M1-T2（记忆与日志接口）**：复核方指出三处：任务说明写的 400 `MEMORY_FULL` / 400 `VALIDATION` 与 M1-T1 已实现的 409 `MEMORY_FULL` / 400 `INVALID_MEMORY` 不一致；`tests/test_assistant_memory_store.py` 的 501 占位断言不在本任务白名单；`PATCH` 显式 `null` 被当作省略。处理：RFC 未规定这两个状态码，以已实现的为准、任务说明那两处作废；501 占位断言交给整合任务 M1-T6（把该测试文件补进 T6 白名单）；`null` 校验在 T2 内修复。放弃的方案：给 T2 放开 `web_server.py`——与 T6 争同一文件。
 - **结果**：M1 门禁（全量 Python、前端测试、类型检查、构建）全部通过，claude opus 审查通过，M1 合入 dev；M2 已开工。
 - **另记**：查明 Phase 14 失败诊断全为「无法判断」的根因（诊断提示词约 36KB 超过 20000 字参数上限被换成读文件指针，agy 读取被拒、回答为空被记为 undetermined）；工作区里另一会话的未提交修法经实测可用，用户批准 P15 合入后单独提交。助手每次打开等约 4.5 秒（每次串行探测 7 个 CLI）与重放回答的根因也已查明，用户定 CLI 扫描缓存可设置、默认 10 分钟，P15 合入后修。
+
+<a id="20261207-180000-live-card-executor-vs-reviewer"></a>
+### [20261207-180000-live-card-executor-vs-reviewer] 施工画布任务卡：执行者不再被微审覆盖，微审单列，补回并发标记
+
+- **问题**（用户发现）：M2-T6 卡片原显示「L3 并发批量执行（DSH/deepseek-v4.1-flash@max）」，微审后变成「L3 并发批量执行（codex_sub/gpt-6.2-astra@xhigh+fast）」，批量并发信息消失；浏览器核对所有交给 DSH 的 L3 任务都是如此。
+- **根因**：`liveRunGraph.extractActorAssignments` 把该任务每条 `role_invoked` / `role_completed` 都当作执行者，后一条覆盖前一条；执行完成后的微审（`micro_orchestrator`）是最后一条，于是覆盖了执行者；`task_allocated`（分配记录）从未被读取。实时画布也从未给任务卡传并发数。
+- **修复**：执行者以 `task_allocated` 为起点，之后只有非审查角色的调用（执行、升档、备用）能更新；`micro_orchestrator` 的调用另记为微审，并按 `task_review_passed` / `task_review_rejected` 标 ✓ / ✗，卡片在执行者下方单列「微审：……」。`buildLiveRunGraph` 新增可选 `providerConcurrency`，执行者的 `max_concurrency` > 1 时卡片显示「×N」；`GuidedWorkbench` 把原先只在额度暂停时读取的角色配置改为同一次读取同时服务额度标签与并发标记（不多发请求）。
+- **测试改动**：`liveRunGraph.test.ts` 新增两例（微审后仍为 DSH 且微审单列、并发 ×4；仅有分配记录时即显示执行者，退回后走备用时执行者更新、并发标记随之消失）。`RunLimitsStudio.test.ts` 中「人工暂停不调用 getRolesConfig」的断言改为「至多一次」——实时画布现在为并发标记读一次角色配置；该用例真正要保证的「额度不进入恢复按钮文案」的断言保持不变。
+- **文件**：`web/src/engine/liveRunGraph.ts`、`web/src/engine/flowAdapter.ts`、`web/src/components/nodes/BatonNode.tsx`、`web/src/components/guided/GuidedWorkbench.tsx`、`web/src/i18n/messages.ts`、两个测试文件。P15 计划中没有任务改这些文件，故不等 P15 合入。
+- **验证**：前端全量 146 个文件 2065 项测试通过，类型检查、生产构建通过；Studio 刷新后在 P15 运行页核对：M1-T2、M2-T6 显示「DSH / deepseek-v4.1-flash@max ×4」与「Micro review: OpenAI Codex / gpt-6.2-astra@xhigh+fast ✓」，L2 任务仍显示 Codex sol。

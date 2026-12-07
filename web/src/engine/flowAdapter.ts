@@ -48,7 +48,7 @@ function layoutDepths(graph: WorkflowGraph): Map<string, number> {
 function editableConfig(config: WorkflowNode['config']) {
   const {
     provider, model, max_loops, concurrency, pinned, assigned_model,
-    duration_sec, started_at, is_timing_active,
+    duration_sec, started_at, is_timing_active, reviewer_provider, reviewer_model, review_state,
   } = config ?? {};
   return {
     provider: typeof provider === 'string' ? provider : undefined,
@@ -60,6 +60,10 @@ function editableConfig(config: WorkflowNode['config']) {
     duration_sec: typeof duration_sec === 'number' ? duration_sec : undefined,
     started_at: typeof started_at === 'number' || started_at === null ? started_at : undefined,
     is_timing_active: typeof is_timing_active === 'boolean' ? is_timing_active : undefined,
+    reviewer_provider: typeof reviewer_provider === 'string' ? reviewer_provider : undefined,
+    reviewer_model: typeof reviewer_model === 'string' ? reviewer_model : undefined,
+    review_state: review_state === 'running' || review_state === 'passed' || review_state === 'rejected'
+      ? review_state as 'running' | 'passed' | 'rejected' : undefined,
   };
 }
 

@@ -46,6 +46,9 @@ export type BatonNodeData = ModelPinFields & NodeTimingConfig & {
   readinessTime?: number;
   max_loops?: number;
   concurrency?: number;
+  reviewer_provider?: string;
+  reviewer_model?: string;
+  review_state?: 'running' | 'passed' | 'rejected';
   state: ExecutionState;
   server_now?: number;
   now_epoch_sec?: number;
@@ -93,6 +96,9 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
   const pinnedModel = data.pinned ? data.assigned_model?.trim() : undefined;
   const modelLabel = pinnedModel || (model && (provider ? `${formatProviderDisplay(provider)} / ${model}` : model));
   const parallelCount = concurrency !== undefined && concurrency > 1 ? concurrency : undefined;
+  const reviewerModel = data.reviewer_model
+    && (data.reviewer_provider ? `${formatProviderDisplay(data.reviewer_provider)} / ${data.reviewer_model}` : data.reviewer_model);
+  const reviewMark = data.review_state === 'passed' ? ' ✓' : data.review_state === 'rejected' ? ' ✗' : '';
   const stateText = state !== 'idle' ? messages.nodeStates[state] : undefined;
   const localizedLabel = translatePresetText(label, locale);
   const localizedRole = role ? translateRole(role, locale) : undefined;
@@ -172,7 +178,7 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
         )}
       </BaseNodeHeader>
 
-      {(localizedRole || modelLabel || maxLoops !== undefined || parallelCount !== undefined || showTiming) && (
+      {(localizedRole || modelLabel || maxLoops !== undefined || parallelCount !== undefined || reviewerModel || showTiming) && (
         <BaseNodeContent>
           {localizedRole && (
             <p className="m-0 text-xs leading-snug text-muted-foreground">
@@ -200,6 +206,15 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
                 </NodeStatusBadge>
               )}
             </div>
+          )}
+          {reviewerModel && (
+            <p
+              className="m-0 truncate text-2xs leading-snug text-muted-foreground"
+              data-review-state={data.review_state}
+              title={`${messages.nodeCard.microReview}: ${reviewerModel}`}
+            >
+              {messages.nodeCard.microReview}: {reviewerModel}{reviewMark}
+            </p>
           )}
           {showTiming && (
             <span className="baton-node-timing gap-1" data-active={timingActive}>

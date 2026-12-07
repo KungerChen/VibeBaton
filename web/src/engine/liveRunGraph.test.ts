@@ -608,3 +608,48 @@ describe('live canvas dependency columns', () => {
     expect(graph.nodes.filter((n) => n.id.startsWith('live-task-'))).toHaveLength(2);
   });
 });
+
+describe('live task executor and reviewer', () => {
+  const snapshot = (events: Record<string, unknown>[]): LiveRunSnapshot => ({
+    run: { id: 'run-x', status: 'RUNNING' },
+    milestones: [{ id: 'M1', title: 'M1', status: 'RUNNING' }],
+    tasks: [{ id: 'M1-T1', milestone_id: 'M1', title: 'Bulk task', status: 'PASSED', current_role: 'bulk_worker' }],
+    events,
+    quotas: [],
+  });
+  const taskConfig = (view: ReturnType<typeof buildLiveRunGraph>) =>
+    view.graph.nodes.find((node) => node.id === 'live-task-M1-T1')?.config;
+  const allocateAndExecute = [
+    { kind: 'task_allocated', task_id: 'M1-T1', message: 'Allocated M1-T1 to dsh_opencode:deepseek-v4.1-flash@max' },
+    { kind: 'role_invoked', task_id: 'M1-T1', message: 'Invoking bulk_worker (dsh_opencode/deepseek-v4.1-flash@max)' },
+    { kind: 'role_completed', task_id: 'M1-T1', message: 'Completed bulk_worker (dsh_opencode/deepseek-v4.1-flash@max) in 9.0s (ok)' },
+  ];
+
+  test('keeps the executor after the micro review and lists the reviewer separately', () => {
+    const view = buildLiveRunGraph(snapshot([
+      ...allocateAndExecute,
+      { kind: 'role_invoked', task_id: 'M1-T1', message: 'Invoking micro_orchestrator (codex_sub/gpt-6.2-astra@xhigh+fast)' },
+      { kind: 'role_completed', task_id: 'M1-T1', message: 'Completed micro_orchestrator (codex_sub/gpt-6.2-astra@xhigh+fast) in 5.0s (ok)' },
+      { kind: 'task_review_passed', task_id: 'M1-T1', message: 'ok' },
+    ]), 'zh', undefined, { providerConcurrency: { dsh_opencode: 4, codex_sub: 1 } });
+    expect(taskConfig(view)).toMatchObject({
+      provider: 'dsh_opencode', model: 'deepseek-v4.1-flash@max', concurrency: 4,
+      reviewer_provider: 'codex_sub', reviewer_model: 'gpt-6.2-astra@xhigh+fast', review_state: 'passed',
+    });
+  });
+
+  test('reads the allocation before any role runs and follows an executor fallback', () => {
+    expect(taskConfig(buildLiveRunGraph(snapshot(allocateAndExecute.slice(0, 1)), 'en'))).toMatchObject({
+      provider: 'dsh_opencode', model: 'deepseek-v4.1-flash@max',
+    });
+    const view = buildLiveRunGraph(snapshot([
+      ...allocateAndExecute,
+      { kind: 'role_invoked', task_id: 'M1-T1', message: 'Invoking micro_orchestrator (codex_sub/gpt-6.2-astra@xhigh+fast)' },
+      { kind: 'task_review_rejected', task_id: 'M1-T1', message: 'fix' },
+      { kind: 'role_invoked', task_id: 'M1-T1', message: 'Invoking bulk_worker (codex_sub/gpt-6.2-sol@max)' },
+    ]), 'en', undefined, { providerConcurrency: { dsh_opencode: 4, codex_sub: 1 } });
+    const config = taskConfig(view);
+    expect(config).toMatchObject({ provider: 'codex_sub', model: 'gpt-6.2-sol@max', review_state: 'rejected' });
+    expect(config?.concurrency).toBeUndefined();
+  });
+});
