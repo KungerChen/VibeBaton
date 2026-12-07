@@ -3779,3 +3779,10 @@ Windows 使用 `npm.cmd` 执行前端命令。Vitest 输出 React `act(...)` 提
 - **合入**：拆掉临时工作树（先单独解除 `web/node_modules` 链接）；字节级备份 17 个未提交文件后 `git stash -u`，经 `/finalize` 批准，运行状态 COMPLETED，main=`7a839e7`，备份标签 `baton-backup/run-20261207-063637-9e16dc`。`stash pop` 时 `cli.py` 冲突（P15 加人设路径参数，另一会话未提交的任务栏图标代码），手工合并两边；其余 16 个文件按备份字节还原，哈希全部一致。stash 条目保留未删。
 - **收尾**：推送 main、dev；从 HEAD 干净临时工作树 promote-seed 到 `.bootstrap-runner`（删除更早一份快照备份）；重建前端并重启 7860（54096 → 新进程），`/api/assistant/memory` 返回 200。
 - **待用户**：第 14 条真实端点实测；第 2 条 `source_session_id` 口径；P15 决策复核（RFC「已拍板决策」7 条）。
+
+<a id="20261207-160000-post-p15-fixes"></a>
+### [20261207-160000-post-p15-fixes] P15 合入后：记忆文件损坏不再中断回答；提交 agy 只读诊断修复
+
+- **记忆文件损坏**（`2d7ef4c`）：验收审计指出 `assistant.py` 注入记忆时读 `memory.json` 没有保护，文件损坏会让每次项目对话都报 `ASSISTANT_ERROR`。改为注入时把读不出的文件当作没有记忆，且不改写该文件（抽屉仍会报出问题）。先写测试 `test_a_damaged_memory_file_does_not_stop_project_answers`，修复前失败、修复后通过。
+- **agy 只读诊断修复**（`1dcc144`）：提交另一会话完成、用户已批准「P15 合入后提交」的修改：只读隔离调用（失败诊断、专家会诊）下 agy 改走 stream-json 标准输入，不再因提示词超 20000 字被换成「读文件」而被沙箱拒绝；空回答带 `denied_actions` 或 `status=ERROR` 记为调用出错，不再落成「无法判断」。说明见 [docs/FIX_AGY_READONLY_DIAGNOSIS.md](docs/FIX_AGY_READONLY_DIAGNOSIS.md)。此前我在真实 agy 上实测过：stream-json 输入下可读工作树内文件、写文件被 plan 模式拦下。
+- **验证**：Python 全量 169 模块 2281 项通过。快照未重新 promote（下一次自举前再做）。
