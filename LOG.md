@@ -3343,3 +3343,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **合入**：主工作区有另一会话的未提交文件（10 个），与 dev 改动无重叠。备份字节后 `git stash -u`，`POST /finalize {"action":"approve"}` 成功，main=`043360e`，备份标签 `baton-backup/run-20261206-063223-c452f2`。`stash pop` 后 9 个文件内容不变但被 `core.autocrlf=true` 改成 CRLF，已用备份写回原始字节，10 个文件逐字节一致；中文路径的 research_notes 4 个文件首次备份因路径转义漏拷，改从 `stash^3` 导出补齐后才核对。
 - **收尾**：main、dev 推到 `043360e`；主工作树重建前端并经 `launch-studio.ps1` 重启 7860（70952 → 58416），`GET /api/assistant/config` 返回 200；从 `043360e` 干净临时工作树 `promote-seed`，删除更早的快照备份 `previous-lhgfdcgv`。README 中英文在「引导模式与 CLI 注册表」之后加「Studio 助手」与「模型速度档」两节（采用 M4 草稿原文，速度档为新写），删除草稿 `docs/RFC_STUDIO_WORKBENCH_P13_README_DRAFT.md`。
 - **遗留**：gemini CLI 未登录导致的无效升级；真实端点实测（第 15 条）；上述四处偏弱测试。
+
+<a id="20261206-174500-rfc-p14-assistant-ib"></a>
+### [20261206-174500-rfc-p14-assistant-ib] 立项 Phase 14：Studio 助手控制面动作与边界（期次 I-b）
+
+- **目的**：用户离开期间授权「开始下一阶段任务」并按推荐值执行。Phase 13（I-a）已合入，按方案书第 7 节，下一期是 I-b：A 级具名动作与后端生成的确认卡、D 级工作区切换、硬边界提示与提示词注入防护。
+- **起草依据**：子代理按 `main`（`275a89c`）整理代码事实：工具登记与拒绝只有 `{tool, reason}`；前端 `chatEvent` 静默丢弃未知事件；会话不绑定工作区；配置类路由只有 `config_lock`、无版本号与幂等键，只有运行审批策略路由有完整的乐观并发加幂等；没有单纯的「停止」接口；服务端没有工作区代次；`cli-registry/scan` 接受任意目录；`init-git` 不取锁。据此定：确认卡用「工作区代次 + 目标当前值」判过期、以 `card_id` 为幂等键；停止运行、蓝图草稿编辑、单次运行限额不在本期。
+- **复核**（按 P11 教训逐句核语义）：对抗式子代理两轮。第一轮 16 处，其中三处会直接失败——两把锁都是不可重入 `threading.Lock`，提取的主体再取锁必死锁（改为 `*_locked` 由调用方持锁、只返回结果不写响应）；切换到家目录后可读凭据文件（新增目标目录禁止规则，读取禁止名单加 `credentials.json`）；切换后「重新预览」会把 A 的变更作用到 B（`refresh` 限同一工作区）。其余：限额「不限」在配置里是 `0`、放宽按 `0` 视为无穷大；运行审批策略的 `preset` 须先换成闸门；`onWorkspaceChanged` 够不到，改用 `studio:workspace-changed` 窗口事件；Phase 13 唯一允许改的断言是系统提示的只读措辞；验收的夹具、比较口径、并发与阻塞替身写具体。第二轮补两处：运行没有策略快照时指纹为 `policy_version = 0` 且预览不得调用会写基线事件的函数；静态断言改为「除手动路由同样调用的 `StateStore` 方法外不写 `.baton/`」。`rfc_checker` 100、可通宵、零警告。
+- **文件**：`.baton/00_RFC.md` 写入 Phase 14；Phase 13 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P13.md`（状态行改为已完成）；`AGENTS.md` 现行 RFC 改为 Phase 14、历史列表加 P13。回退标签 `pre-rfc-p14-20261206` 指向立项前的 `275a89c`。
+- **待用户复核**：「已拍板决策」7 条均为按推荐值所定。
