@@ -838,7 +838,11 @@ def answer(
         memory_limit = config.advanced.memory_inject_chars
         memories = []
         if session.mode == "project" and memory_limit > 0:
-            items = MemoryStore(turn.workspace_path).list_items()
+            try:
+                items = MemoryStore(turn.workspace_path).list_items()
+            except (OSError, ValueError):
+                # A damaged memory file must not stop answers; the drawer still reports it, and nothing rewrites it here.
+                items = []
             memories = select_for_injection(items, memory_limit)
         repo_root = repo_root.resolve()
         project = project_config if project_config is not None else load_config(find_config_path(repo_root))
