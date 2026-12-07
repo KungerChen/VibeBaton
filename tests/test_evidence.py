@@ -194,6 +194,37 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual((onward["recorded"], onward["event_ids"], onward["at"], onward["review"]), (False, [], None, None))
         self.assertEqual([call["artifact_key"] for call in onward["invocations"]], ["milestone_M1_review_r0"])
 
+    def test_dependencies_inside_a_milestone_are_handoffs_between_tasks(self) -> None:
+        milestones = [{"id": "M1", "status": "RUNNING", "reviewer_role": "milestone_reviewer"}]
+        spec = lambda deps: json.dumps({"depends_on": deps})  # noqa: E731
+        tasks = [
+            {"id": "T1", "milestone_id": "M1", "status": "PASSED", "spec_json": spec([]), "last_error": None},
+            {"id": "R1", "milestone_id": "M1", "status": "RUNNING", "spec_json": spec(["T1", "M0-X"]), "last_error": None},
+            {"id": "R2", "milestone_id": "M1", "status": "PENDING", "depends_on": ["T1"], "last_error": None},
+        ]
+        events = [
+            event(1, "role_invoked", {"artifact_key": "T1_exec_1"}, actor="critical_executor:gpt", task_id="T1",
+                  milestone_id="M1"),
+            event(2, "task_changes", {"changed_files": ["a.py"]}, task_id="T1", milestone_id="M1"),
+            event(3, "task_review_passed", actor="micro_orchestrator", message="ok", task_id="T1"),
+            event(4, "task_passed", task_id="T1", milestone_id="M1"),
+            event(5, "role_invoked", {"artifact_key": "R1_exec_1"}, actor="bulk_worker:flash", task_id="R1",
+                  milestone_id="M1"),
+        ]
+        handoffs = {h["id"]: h for h in evidence.derive_handoffs(events, milestones, tasks)}
+        # Dependencies on another milestone are covered by that milestone's own handoff.
+        self.assertNotIn("task:M0-X>task:R1", handoffs)
+        into_r1, into_r2 = handoffs["task:T1>task:R1"], handoffs["task:T1>task:R2"]
+        # Recorded once the dependency merged and the receiving task was called; R2 has not been called yet.
+        self.assertEqual((into_r1["recorded"], into_r2["recorded"]), (True, False))
+        self.assertEqual((into_r1["event_ids"], into_r1["changed_files"]), ([4], ["a.py"]))
+        self.assertEqual([(c["artifact_key"], c["side"]) for c in into_r1["invocations"]],
+                         [("T1_exec_1", "from"), ("R1_exec_1", "to")])
+        self.assertEqual(into_r1["review"]["verdict"], "PASS")
+        self.assertEqual(into_r1["takeover"]["status"], "RUNNING")
+        # The plan edges stay listed as before.
+        self.assertIn("task:T1>milestone:M1", handoffs)
+
     def test_a_run_without_events_knows_nothing(self) -> None:
         for handoff in self.handoffs([]).values():
             self.assertEqual((handoff["recorded"], handoff["invocations"], handoff["changed_files"], handoff["receipts"],

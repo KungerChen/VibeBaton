@@ -342,6 +342,17 @@ def _invocations(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return calls
 
 
+def _task_dependencies(task: dict[str, Any]) -> list[str]:
+    """A task's ``depends_on``, from the row or its plan spec (``spec_json``)."""
+    deps = task.get("depends_on")
+    if deps is None and isinstance(task.get("spec_json"), str):
+        try:
+            deps = json.loads(task["spec_json"]).get("depends_on")
+        except (ValueError, AttributeError):
+            deps = None
+    return [str(dep) for dep in deps if isinstance(dep, str)] if isinstance(deps, list) else []
+
+
 def _side(calls: list[dict[str, Any]], side: str) -> list[dict[str, Any]]:
     return [
         {key: call[key] for key in ("event_id", "artifact_key", "role", "model", "created_at", "status",
@@ -517,6 +528,32 @@ def derive_handoffs(
                 "takeover": {"status": milestone.get("status"), "holder": milestone.get("reviewer_role")},
                 "blocked_reason": task.get("last_error") or None,
             })
+        here = {str(task["id"]) for task in tasks_by_milestone.get(mid, [])}
+        for task in tasks_by_milestone.get(mid, []):
+            tid = str(task["id"])
+            own = [call for call in calls if call["task_id"] == tid]
+            for dep in _task_dependencies(task):
+                if dep == tid or dep not in here:
+                    continue  # a dependency on another milestone is covered by that milestone's handoff
+                handed = current_pass(
+                    "task_passed", ("task_review_passed", "task_review_rejected"), {"task_id": dep}, task_id=dep,
+                )
+                dep_changes = [event for event in by_kind.get("task_changes", []) if event.get("task_id") == dep]
+                dep_files = [str(item) for event in dep_changes for item in _payload(event).get("changed_files") or []]
+                handoffs.append({
+                    "from": {"kind": "task", "id": dep}, "to": {"kind": "task", "id": tid},
+                    # Backed by events once the dependency merged and the receiving task was called.
+                    "recorded": handed is not None and bool(own),
+                    "event_ids": [handed["id"]] if handed else [],
+                    "at": handed["created_at"] if handed else None,
+                    "invocations": _side([call for call in calls if call["task_id"] == dep], "from") + _side(own[:1], "to"),
+                    "changed_files": list(dict.fromkeys(dep_files)) if dep_changes else None,
+                    "receipts": [r for r in receipts if (r["scope"], r["target_id"]) in (("task", dep), ("merge", f"task_{dep}"))],
+                    "review": _review(events, "task_review_passed", "task_review_rejected", task_id=dep),
+                    "takeover": {"status": task.get("status"), "holder": task.get("assigned_model")
+                                 or task.get("current_role") or task.get("assignee_role")},
+                    "blocked_reason": task.get("last_error") or None,
+                })
         if not tasks_by_milestone.get(mid):
             handoffs.append({
                 "from": previous, "to": {"kind": "milestone", "id": mid},

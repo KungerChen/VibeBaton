@@ -3435,3 +3435,10 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **处置**（`c98a28c`）：修 ③：诊断与诊断追问在锁内核对身份后释放锁再执行（只读分析，不改状态）；修 ④：新增 `studio:workspace-readiness-changed` 事件，助手执行 `init_git` 成功后派发，设置向导订阅后重读工作区信息。①② **不在本期修**：它们把多标签页工作区绑定扩展到普通运行页和蓝图服务，超出 Phase 14 RFC（RFC 只要求助手卡片、切换卡与助手发起的链接遵守代次，M3 第 5 条明确切换影响同一服务的所有标签页），且是 Phase 14 之前就存在的全站行为；记为后续待办：「Studio 全站多标签页工作区绑定（运行页控制、蓝图服务请求）」。新增后端用例（诊断挂起时同运行的暂停 2 秒内返回）与前端用例（`init_git` 后派发就绪事件）；全量 Python 2145 项、前端 145 个文件 2041 项通过，构建通过；提交后核对已落在 `milestone/e4dcb6-m3`。
 - **换审查者**：codex 审查连续五轮每轮都在隔离复现里找到新的跨项目边角问题，修复轮难以收敛。里程碑审查原本就是用户配置的 `claude_sub/opus@high`，codex 只是 claude 登录过期期间的临时替代；用户已存好长期令牌并实测可用。守护进程退出后从 `main`（`c9c8a61`，含令牌注入）重新 promote-seed，快照内 claude opus 实测调用成功；`milestone_reviewer` 改回 claude opus、codex 为备用。删除更早的快照备份 `previous-5x0e2v13`。
 - **重试**：第五次 `retry_failed_run`（pid 78976），确认里程碑工作树与分支都在 `c98a28c`，门禁已重新开始。审查结论未知。
+
+<a id="20261207-061500-task-dependency-handoffs"></a>
+### [20261207-061500-task-dependency-handoffs] 画布按依赖分列后中间连线失去动效：补任务间交接记录
+
+- **起因**：用户发现施工画布中间的虚线不再有动效。原因出在我改的「按依赖深度分列」（`b7b623b`）：连线只有在服务端交接列表里有对应且已记录的交接时才保持实线并能显示动效（`relayHandoffs.relayEdges`），其余一律画成淡化虚线、永不激活；而 `evidence.derive_handoffs` 只按「上一节点 → 任务 → 里程碑审查」产生交接，不读 `depends_on`，新增的任务→任务依赖连线全部被当成「未记录」。
+- **改动**：`evidence.derive_handoffs` 对每个任务在同一里程碑内的依赖，额外生成 `task:<依赖>>task:<任务>` 交接：依赖任务已合入（沿用 `current_pass` 的判定）且接收任务已被调用时为已记录，字段沿用现有交接（调用、改动文件、回执、审查、接手方、阻塞原因）。依赖从任务行的 `depends_on` 或 `spec_json` 读取，跨里程碑的依赖忽略（由里程碑交接覆盖）。原有交接一条不删，时间线与证据页不受影响；前端不改。
+- **验证**：`tests/test_evidence.py` 新增 1 项（修复前失败）；相关 45 项与全量 Python 2009 项通过（`test_conflict_resolver_engine` 负载下偶发、单独重跑通过）。重启 Studio（84096 → 66720）后，运行 e4dcb6 的交接接口返回 M3、M4 的 10 条任务间交接且均已记录；浏览器中 33 条连线只剩「M4 → 终审」一条未记录（确实尚未发生），当前激活的「M4-T2 → M4 审查」有粒子动效。
