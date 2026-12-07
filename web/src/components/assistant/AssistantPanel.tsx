@@ -252,7 +252,8 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
           sourceWorkspace={message.sourceWorkspace} verifiedWorkspace={verifiedWorkspace} />;
       case 'navigate':
         return <NavigateLink route={message.navigate.route} label={message.navigate.label} locale={language}
-          sourceWorkspace={message.sourceWorkspace} verifiedWorkspace={verifiedWorkspace} />;
+          sourceWorkspace={message.sourceWorkspace} verifiedWorkspace={verifiedWorkspace}
+          autoGo={message.navigate.navigateNow ? message.navigate : undefined} />;
     }
   }
 

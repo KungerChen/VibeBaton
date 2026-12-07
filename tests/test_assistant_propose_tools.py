@@ -206,6 +206,25 @@ class AssistantProposalToolsTests(AssistantChatCase):
             self.assertEqual(sum(event == "card" for event, _ in next_events), 1)
         self.assertEqual(snapshot_side_effects(self.repo), before)
 
+    def test_run_links_must_name_a_recorded_run_and_carry_an_explicit_jump(self) -> None:
+        model = ScriptedModel([
+            ScriptedReply(tool_calls=(
+                tool_call("ghost", "open_view", route="#/run/run-20990101-000000-ffffff/build"),
+                tool_call("go", "open_view", route=f"#/run/{self.runs.run_a}/build", navigate_now=True),
+                tool_call("link", "open_view", route=f"#/run/{self.runs.run_a}/build"),
+            )),
+            "Opening the run.",
+        ])
+        with patch.object(web_assistant, "chat_completions", model.http):
+            events = self.ask("Take me to the running build")
+        self.done(events, "Opening the run.")
+        replies = self.tool_replies(model)
+        self.assertFalse(replies["ghost"]["ok"])
+        self.assertIn("not recorded", replies["ghost"]["data"]["reason"])
+        navigations = [body for event, body in events if event == "navigate"]
+        self.assertEqual([body.get("navigate_now") for body in navigations], [True, None])
+        self.assertEqual({body["route"] for body in navigations}, {f"#/run/{self.runs.run_a}/build"})
+
     def test_navigation_and_boundary_events_use_validated_localized_values(self) -> None:
         code = BOUNDARY_CREDENTIALS
         model = ScriptedModel([

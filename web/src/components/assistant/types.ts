@@ -347,6 +347,8 @@ export interface BoundaryView {
 export interface NavigateView {
   readonly route: StudioDestination;
   readonly label: string;
+  /** The user asked to go there now: Studio opens it after a short countdown they can cancel. */
+  readonly navigateNow?: boolean;
 }
 
 export type ChatChannel = 'api' | 'cli';
