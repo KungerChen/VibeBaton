@@ -3367,3 +3367,10 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **处置**（按自主授权，推荐方案）：确认同时在跑的 M1-R3 不改 `assistant_actions.py`、改它的 M1-T2 依赖 R 系列尚未开始后，用快照代码写 `task_scope_extended` 给 R2 加 `src/vibebaton/assistant_actions.py`、`tests/test_assistant_actions.py`，直接批准该修订并附说明（卡片创建时一次分配 ID、执行时可取到、加用真实 `card_id` 重放的回归测试、不碰卡片路由）。脚本 `widen_and_approve.py` 通用化，放在会话临时目录。
 - **发现的引擎缺陷**：批准时 M1-R3 仍在执行，`resolve_decision` 因当时仍有等待任务把运行留在 `WAITING_HUMAN`，R2 回到 `PENDING`；原守护进程只在在途任务结束后重排，R3 通过后看到运行不是 `RUNNING` 便退出，R2 没被派发。用快照代码 `resume_run` 加拉起守护进程（pid 59924）补上，R2 随即重新派发。**后续**：有在途任务时批准范围修订，引擎应把运行恢复为 `RUNNING` 并在下一轮调度派发被批准的任务，留作后续修复（需带复现测试）。
 - **验证**：`effective_allowed_paths` 为原 2 项加新 2 项；运行 `RUNNING`，M1-R2 第 3 次尝试已派发。任务能否通过未验证。
+
+<a id="20261206-203000-canvas-dependency-columns"></a>
+### [20261206-203000-canvas-dependency-columns] 施工画布按依赖深度分列
+
+- **目的**：用户看 Phase 14 画布时发现 M2-T2 要等其它任务完成才开始，却和它们画在同一列。实际依赖是规划器定的（M2：T1 契约 → R1/R2/R3 并行 → T2 集成），codex 并发上限 1 也会让独立任务排队；但画布 `liveRunGraph.ts` 把同一里程碑的任务全放在同一横坐标、统一连「上一审查 → 每个任务 → 本审查」，没用 `depends_on`，看起来像全部并行。用户要求按依赖深度分列，后续任务也按此逻辑。
+- **改动**：`web/src/engine/liveRunGraph.ts`：从任务的 `depends_on` 或 `spec_json` 取依赖，只保留同一里程碑内的；列号为依赖深度（无依赖为 0，否则比最深的依赖多 1；循环依赖按 0 处理，不会卡死）；列距 300，各列以最高的一列为准上下居中；里程碑审查放在最后一列右侧，后续里程碑与终审节点随之右移。连线：无里程碑内依赖的任务接上一审查，其余按依赖连，只有没被依赖的任务连到本里程碑审查。没有依赖的里程碑布局与原来完全一致。后端与引擎不变。
+- **验证**：`liveRunGraph.test.ts` 新增 4 项（分列、按依赖连线、无依赖保持单列、循环依赖不卡死），修复前 2 项失败；前端 139 个文件 1917 项通过，类型检查与构建通过。浏览器打开运行 e4dcb6：M1 为 T1(x=340) → R1–R4(x=640) → T2(x=940) → 审查(x=1240)，M2 为 T1(1540) → R1–R3(1840) → T2(2140) → 审查(2440)。Studio 直接读 `web/dist`，刷新即生效，未重启。

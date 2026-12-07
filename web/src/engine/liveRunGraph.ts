@@ -21,6 +21,40 @@ export const PANEL_SYNTHESIZER_NODE_ID = 'live-panel-synthesizer';
 
 // Vertical distance between stacked cards; a worker card renders about 175px tall.
 const LIVE_ROW_GAP = 200;
+/** Horizontal step between dependency columns inside a milestone, and from the last column to its review. */
+const LIVE_COLUMN_GAP = 300;
+
+/** A task's in-milestone dependencies, read from `depends_on` or its plan spec (`spec_json`). */
+function taskDependencies(task: Record<string, unknown>): string[] {
+  let deps: unknown = task.depends_on;
+  if (deps === undefined && typeof task.spec_json === 'string') {
+    try {
+      deps = (JSON.parse(task.spec_json) as { depends_on?: unknown }).depends_on;
+    } catch {
+      deps = undefined;
+    }
+  }
+  return Array.isArray(deps) ? deps.filter((dep): dep is string => typeof dep === 'string') : [];
+}
+
+/** Column per task: 0 without in-milestone dependencies, else one past its deepest dependency (cycles count as 0). */
+function dependencyColumns(ids: readonly string[], depsById: ReadonlyMap<string, string[]>): Map<string, number> {
+  const columns = new Map<string, number>();
+  const visiting = new Set<string>();
+  const column = (id: string): number => {
+    const known = columns.get(id);
+    if (known !== undefined) return known;
+    if (visiting.has(id)) return 0;
+    visiting.add(id);
+    const deps = depsById.get(id) ?? [];
+    const value = deps.length === 0 ? 0 : 1 + Math.max(...deps.map(column));
+    visiting.delete(id);
+    columns.set(id, value);
+    return value;
+  };
+  ids.forEach(column);
+  return columns;
+}
 const PANEL_EVENT_KINDS = new Set(['panel_started', 'panel_member_completed', 'panel_synthesized']);
 
 export interface LiveRunGraphView {
@@ -316,16 +350,34 @@ export function buildLiveRunGraph(
 
   let prevReviewerId = plannerId;
   let prevSourceHandle = 'dag';
+  let milestoneX = 340;
 
   rawMilestones.forEach((ms, msIndex) => {
     const msId = asText(ms.id) || `M${msIndex + 1}`;
     const msTitle = asText(ms.title) || msId;
     const msTasks = tasksByMilestone.get(msId) ?? [];
-    const baseX = 340 + msIndex * 600;
+    const baseX = milestoneX;
     const reviewerId = `live-ms-${msId}`;
+    const taskIds = msTasks.map((task, taskIndex) => asText(task.id) || `${msId}-T${taskIndex + 1}`);
+    const inMilestone = new Set(taskIds);
+    const depsById = new Map(taskIds.map((id, taskIndex) => [
+      id, [...new Set(taskDependencies(msTasks[taskIndex]).filter((dep) => inMilestone.has(dep) && dep !== id))],
+    ]));
+    const columnOf = dependencyColumns(taskIds, depsById);
+    const columnSizes = new Map<number, number>();
+    for (const id of taskIds) columnSizes.set(columnOf.get(id) ?? 0, (columnSizes.get(columnOf.get(id) ?? 0) ?? 0) + 1);
+    const tallest = Math.max(1, ...columnSizes.values());
+    const lastColumn = Math.max(0, ...columnOf.values());
+    const hasDependents = new Set([...depsById.values()].flat());
+    const rowInColumn = new Map<number, number>();
 
     msTasks.forEach((task, taskIndex) => {
-      const taskId = asText(task.id) || `${msId}-T${taskIndex + 1}`;
+      const taskId = taskIds[taskIndex];
+      const col = columnOf.get(taskId) ?? 0;
+      const row = rowInColumn.get(col) ?? 0;
+      rowInColumn.set(col, row + 1);
+      // Center each column on the tallest one, so a single column keeps rows 0, 1, 2, ...
+      const rowY = (row + (tallest - (columnSizes.get(col) ?? 1)) / 2) * LIVE_ROW_GAP;
       const taskTitle = asText(task.title) || taskId;
       const role = asText(task.current_role) || asText(task.assignee_role) || 'bulk_worker';
       const assignedTarget = asText(task.assigned_model);
@@ -339,25 +391,39 @@ export function buildLiveRunGraph(
         type: 'worker_node',
         label: truncateLabel(`${taskId} · ${taskTitle}`, 40),
         role,
-        position: { x: baseX, y: taskIndex * LIVE_ROW_GAP },
+        position: { x: baseX + col * LIVE_COLUMN_GAP, y: rowY },
         config: nodeConfig(taskAssign, telemetry?.task_timings?.[taskId]),
       });
       nodeStates[nodeId] = mapRunStatusToExecutionState(task.status);
 
-      edges.push({
-        id: `live-edge-${prevReviewerId}-to-${nodeId}`,
-        source: prevReviewerId,
-        target: nodeId,
-        sourceHandle: prevSourceHandle,
-        targetHandle: 'in',
-      });
-      edges.push({
-        id: `live-edge-${nodeId}-to-${reviewerId}`,
-        source: nodeId,
-        target: reviewerId,
-        sourceHandle: 'out',
-        targetHandle: 'in',
-      });
+      const deps = depsById.get(taskId) ?? [];
+      if (deps.length === 0) {
+        edges.push({
+          id: `live-edge-${prevReviewerId}-to-${nodeId}`,
+          source: prevReviewerId,
+          target: nodeId,
+          sourceHandle: prevSourceHandle,
+          targetHandle: 'in',
+        });
+      }
+      for (const dep of deps) {
+        edges.push({
+          id: `live-edge-live-task-${dep}-to-${nodeId}`,
+          source: `live-task-${dep}`,
+          target: nodeId,
+          sourceHandle: 'out',
+          targetHandle: 'in',
+        });
+      }
+      if (!hasDependents.has(taskId)) {
+        edges.push({
+          id: `live-edge-${nodeId}-to-${reviewerId}`,
+          source: nodeId,
+          target: reviewerId,
+          sourceHandle: 'out',
+          targetHandle: 'in',
+        });
+      }
     });
 
     if (msTasks.length === 0) {
@@ -372,13 +438,15 @@ export function buildLiveRunGraph(
 
     const reviewerAssign = byRole.get('milestone_reviewer');
     const reviewerTiming = stages.find((stage) => stage.kind === 'milestone' && stage.id === msId);
-    const centerY = msTasks.length > 0 ? ((msTasks.length - 1) * LIVE_ROW_GAP) / 2 : 120;
+    const centerY = msTasks.length > 0 ? ((tallest - 1) * LIVE_ROW_GAP) / 2 : 120;
+    const reviewerX = baseX + (lastColumn + 1) * LIVE_COLUMN_GAP;
+    milestoneX = reviewerX + LIVE_COLUMN_GAP;
     nodes.push({
       id: reviewerId,
       type: 'reviewer_node',
       label: truncateLabel(`${msId} · ${msTitle}`, 38),
       role: 'milestone_reviewer',
-      position: { x: baseX + 300, y: centerY },
+      position: { x: reviewerX, y: centerY },
       config: nodeConfig(reviewerAssign, reviewerTiming),
     });
     nodeStates[reviewerId] = mapRunStatusToExecutionState(ms.status);
@@ -394,7 +462,7 @@ export function buildLiveRunGraph(
     type: 'human_gate_node',
     label: locale === 'en' ? 'L0 Final Gate' : 'L0 终审合入',
     role: 'brainstorm_and_final_gate',
-    position: { x: 340 + rawMilestones.length * 600, y: 120 },
+    position: { x: milestoneX, y: 120 },
     config: { provider: gateAssign.provider, model: gateAssign.model },
   });
   nodeStates[gateId] = runStatus === 'COMPLETED'

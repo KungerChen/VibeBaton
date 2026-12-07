@@ -537,3 +537,74 @@ describe('live canvas row spacing', () => {
     expect(y('live-ms-M1')).toBe(y('live-task-M1-T2'));
   });
 });
+
+describe('live canvas dependency columns', () => {
+  const spec = (deps: string[]) => JSON.stringify({ depends_on: deps });
+  const snapshot: LiveRunSnapshot = {
+    run: { id: 'run-deps', status: 'RUNNING', mode: 'overnight' },
+    milestones: [
+      { id: 'M1', title: 'Chain', status: 'RUNNING' },
+      { id: 'M2', title: 'Flat', status: 'PENDING' },
+    ],
+    tasks: [
+      { id: 'M1-T1', milestone_id: 'M1', title: 'Contract', status: 'PASSED', spec_json: spec([]) },
+      { id: 'M1-R1', milestone_id: 'M1', title: 'Part 1', status: 'RUNNING', spec_json: spec(['M1-T1']) },
+      { id: 'M1-R2', milestone_id: 'M1', title: 'Part 2', status: 'RUNNING', spec_json: spec(['M1-T1']) },
+      { id: 'M1-R3', milestone_id: 'M1', title: 'Part 3', status: 'PASSED', spec_json: spec(['M1-T1']) },
+      // A dependency on another milestone is already satisfied by that milestone's review.
+      { id: 'M1-T2', milestone_id: 'M1', title: 'Integrate', status: 'PENDING', spec_json: spec(['M1-R1', 'M1-R2', 'M1-R3', 'M0-T9']) },
+      { id: 'M2-T1', milestone_id: 'M2', title: 'Alone 1', status: 'PENDING', spec_json: spec([]) },
+      { id: 'M2-T2', milestone_id: 'M2', title: 'Alone 2', status: 'PENDING' },
+    ],
+    events: [],
+    quotas: [],
+    telemetry: null,
+  };
+  const { nodes, edges } = buildLiveRunGraph(snapshot, 'en', 0).graph;
+  const pos = (id: string) => nodes.find((n) => n.id === id)?.position ?? { x: Number.NaN, y: Number.NaN };
+  const linked = (from: string, to: string) => edges.some((e) => e.source === from && e.target === to);
+
+  test('tasks sit in one column per dependency depth inside a milestone', () => {
+    const x = (id: string) => pos(`live-task-${id}`).x;
+    expect(x('M1-R1')).toBe(x('M1-R2'));
+    expect(x('M1-R2')).toBe(x('M1-R3'));
+    expect(x('M1-R1')).toBeGreaterThan(x('M1-T1'));
+    expect(x('M1-T2')).toBeGreaterThan(x('M1-R1'));
+    expect(pos('live-ms-M1').x).toBeGreaterThan(x('M1-T2'));
+    // Later milestones and the final gate move right of the wider milestone.
+    expect(x('M2-T1')).toBeGreaterThan(pos('live-ms-M1').x);
+    expect(pos('live-final-gate').x).toBeGreaterThan(pos('live-ms-M2').x);
+  });
+
+  test('edges follow depends_on and only the last tasks feed the milestone review', () => {
+    expect(linked('live-task-M1-T1', 'live-task-M1-R1')).toBe(true);
+    expect(linked('live-task-M1-R3', 'live-task-M1-T2')).toBe(true);
+    expect(linked('live-planner', 'live-task-M1-T1')).toBe(true);
+    expect(linked('live-planner', 'live-task-M1-R1')).toBe(false);
+    expect(linked('live-task-M1-T1', 'live-ms-M1')).toBe(false);
+    expect(linked('live-task-M1-R1', 'live-ms-M1')).toBe(false);
+    expect(linked('live-task-M1-T2', 'live-ms-M1')).toBe(true);
+    expect(edges.some((e) => e.source.includes('M0-T9'))).toBe(false);
+  });
+
+  test('a milestone without dependencies keeps the single-column layout', () => {
+    expect(pos('live-task-M2-T1').x).toBe(pos('live-task-M2-T2').x);
+    expect(pos('live-task-M2-T2').y - pos('live-task-M2-T1').y).toBeGreaterThanOrEqual(200);
+    expect(pos('live-ms-M2').x - pos('live-task-M2-T1').x).toBe(300);
+    expect(linked('live-ms-M1', 'live-task-M2-T1')).toBe(true);
+    expect(linked('live-ms-M1', 'live-task-M2-T2')).toBe(true);
+  });
+
+  test('a dependency cycle does not hang and still draws every task', () => {
+    const cyclic: LiveRunSnapshot = {
+      ...snapshot,
+      milestones: [{ id: 'M1', title: 'Cycle', status: 'RUNNING' }],
+      tasks: [
+        { id: 'M1-A', milestone_id: 'M1', title: 'A', status: 'PENDING', spec_json: spec(['M1-B']) },
+        { id: 'M1-B', milestone_id: 'M1', title: 'B', status: 'PENDING', spec_json: spec(['M1-A']) },
+      ],
+    };
+    const graph = buildLiveRunGraph(cyclic, 'en', 0).graph;
+    expect(graph.nodes.filter((n) => n.id.startsWith('live-task-'))).toHaveLength(2);
+  });
+});
