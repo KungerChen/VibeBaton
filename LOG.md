@@ -3703,3 +3703,13 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 ### [20261207-140000-p15-m3-passed] Phase 15 M3 通过并合入 dev
 
 - M3（助手前端：记忆抽屉、日志、导出、人设设置、两档切换、确认卡）门禁全部通过，claude opus 里程碑审查通过，合入 dev，无人工介入。M4（验收走查、README、Phase 14 偏弱测试补测与全量门禁）已开工，首个任务 M4-T1 交 codex sol。
+
+<a id="20261207-150000-p15-m4-golden-example"></a>
+### [20261207-150000-p15-m4-golden-example] Phase 15 M4 失败：计划里的参考示例写成了描述；改计划重试，并修引擎
+
+- **现象**：M4-T2 在调用模型前报 `Cannot read the task's golden example`，M4 失败。规划把 `golden_example` 写成「tests/test_assistant_actions_config.py 的 test_action_matches_rest_* 与 tests/test_assistant_cards_api.py 的确认流程」。其中 `*` 在 Windows 上不是合法文件名，打开时抛 `OSError`（errno 22），而 `_build_task_prompt` 只对 `FileNotFoundError` 退回「文字参考」，其余 `OSError` 一律当作读取失败。
+- **自动诊断**：agy 失败诊断这次给出了确定结论（`deterministic`），与人工判断一致，建议把该字段改成单一路径后重试——说明此前「诊断总是无法判断」的问题在这次运行中没有出现（提示词未超长、直接作为参数传入）。
+- **本次运行的处置**：备份后把 `01_PLAN.dag.json` 中 M4-T2 的 `golden_example` 改为 `tests/test_assistant_actions_config.py`，原描述的另一处参考写进重试附言；`retry_failed_run` 只重开 M4-T2，已通过的 M4-T1、M4-T3 保留。
+- **引擎修复**（main）：`_build_task_prompt` 对路径无效（`EINVAL`、`ENAMETOOLONG`、Windows 错误 123）的 `OSError` 也退回「文字参考」；越出工作树、不是普通文件、其他读错误仍报错。新增 `test_engine_lineage` 用例：含 `*` 的描述性参考生成「Golden Example Reference」段落。本次只提交这一处引擎改动（用暂存区单独写入），工作区里另一会话尚未提交的 agy 诊断修复不在本提交内。
+- **另记**：M4-T3 在 LOG 里写了一条编号为 `L0011` 的条目，与本项目时间戳编号不符，终审合入时统一改为时间戳编号。
+- **验证**：Python 全量 169 个模块 2176 项通过（含新用例）；确认修复前在本机打开含 `*` 的路径抛 errno 22。M4 重试结果待观察。

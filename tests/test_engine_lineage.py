@@ -97,6 +97,14 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
             with self.subTest(example=invalid), self.assertRaises(GitError):
                 self.engine._build_task_prompt(spec, self.repo, "")
 
+    def test_task_prompt_keeps_a_golden_example_described_in_words(self) -> None:
+        # Planners sometimes describe the example ("a.py 的 test_* 与 b.py"); `*` is not a valid Windows name.
+        described = "tests/test_actions.py 的 test_action_matches_rest_* 与 tests/test_cards.py 的确认流程"
+        spec = TaskSpec("T1", "Write a test", golden_example=described)
+        prompt = self.engine._build_task_prompt(spec, self.repo, "")
+        self.assertIn("## Golden Example Reference", prompt)
+        self.assertIn(described, prompt)
+
     async def ready(self, run_id: str) -> RunStatus:
         with patch.object(self.engine, "_execute_milestone", AsyncMock(return_value=True)):
             return await self.engine.execute_run(run_id)
