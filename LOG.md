@@ -3333,3 +3333,13 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
   3. 选一条通道，在设置的**高级**中调低模型上下文长度。选回 A 并开始新对话，围绕 A 多轮问答，在浏览器开发者工具的 Elements 面板确认出现 `data-context-divider="compacted"` 的自动整理分隔线。展开检查原文，再问 A 的运行 ID、任务 ID、命令和退出码，确认事实一致。记录通道、模型、探测、档位、A/B 答复核对与整理结果，补记到本条。用 `Ctrl+C` 停止临时 Studio。
 
 - 状态为助手自动化自测完成，待用户验收。Python 全量门禁保留上述阻塞。
+
+<a id="20261206-171500-p13-final-gate-merge"></a>
+### [20261206-171500-p13-final-gate-merge] Phase 13 终审合入 main，推送、重启 Studio、更新快照并补 README
+
+- **背景**：用户 08:56 起约 7 小时不在，授权自动处理 P13 报错、合入推送 main、开下一期，按推荐值执行。运行 `run-20261206-063223-c452f2` 约 +600 分钟到 `READY_FOR_FINAL_GATE`，四个里程碑全部通过并合入 dev。
+- **合 main 进 dev**：dev 缺今天 main 上的速度档、分配修复、dsh 提示词等 9 个提交。在 dev 临时工作树合入 main，只有 `LOG.md`/`LOG-INDEX.md` 冲突（`web_server.py` 自动合并），用 LOG 冲突脚本保留 main 文本、追加 dev 独有条目并重算行号，索引零错位；合并提交 `e7104fc`。
+- **验收**：合并后全量 Python 1998 项通过（并行脚本，无偶发项）；前端 139 个文件 1913 项通过，类型检查与生产构建通过（第 16 条）。独立重跑 `tests/browser/p13_walkthrough.mjs` 八组（中英 × 深浅 × 1280×860 键盘 / 375×812 触屏）全部 PASS，各 8 张截图在 `D:\Projects\VibeBaton-evidence\phase13\`（第 13、14 条）。子代理逐条对照第 1–14 条与测试：无缺失、无被实现推翻；偏弱四处——第 5 条触上限后「无继续按钮」只断言后端字典键、前端无断言；第 4 条前端 `AssistantRoot.tsx` 另有一份档位映射，无测试保证与后端 `decide_tier` 一致；第 2 条零副作用快照未用第 1 条 A/B 夹具逐次做、CLI 档账本行数未与替身 CLI 记录比对；第 3 条无独立「关闭会话」接口，以「新对话」加空闲回收满足。判断不挡合入，留作 I-b 顺手补测。第 15 条（真实端点人工实测）未做，需用户本人在场。
+- **合入**：主工作区有另一会话的未提交文件（10 个），与 dev 改动无重叠。备份字节后 `git stash -u`，`POST /finalize {"action":"approve"}` 成功，main=`043360e`，备份标签 `baton-backup/run-20261206-063223-c452f2`。`stash pop` 后 9 个文件内容不变但被 `core.autocrlf=true` 改成 CRLF，已用备份写回原始字节，10 个文件逐字节一致；中文路径的 research_notes 4 个文件首次备份因路径转义漏拷，改从 `stash^3` 导出补齐后才核对。
+- **收尾**：main、dev 推到 `043360e`；主工作树重建前端并经 `launch-studio.ps1` 重启 7860（70952 → 58416），`GET /api/assistant/config` 返回 200；从 `043360e` 干净临时工作树 `promote-seed`，删除更早的快照备份 `previous-lhgfdcgv`。README 中英文在「引导模式与 CLI 注册表」之后加「Studio 助手」与「模型速度档」两节（采用 M4 草稿原文，速度档为新写），删除草稿 `docs/RFC_STUDIO_WORKBENCH_P13_README_DRAFT.md`。
+- **遗留**：gemini CLI 未登录导致的无效升级；真实端点实测（第 15 条）；上述四处偏弱测试。

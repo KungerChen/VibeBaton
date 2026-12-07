@@ -94,6 +94,18 @@ In **Build**, open the run overview or the pending decision to change the run's 
 
 **Since you left** and **Sign-Off** show human approvals, policy handling, and scope deferrals. Each closed deferral links to the recorded milestone gate receipt and shows the originating task and acceptance criteria.
 
+## Studio Assistant
+
+Open the assistant from any Studio page with the button in the lower-right corner, **Ctrl+/** (**Cmd+/** on macOS), or **Open/Close assistant** in the command palette. Ask how to use Studio, or select a run or task and ask, "Why did this run stop, and what can I do now?" The assistant uses records from the current workspace to cite the task, check command, and exit code when available. It also explains what evidence is missing.
+
+Open **Settings**, select **Assistant** (`#/settings/assistant`), and choose **Default**, **CLI**, or **API key**. Default prefers a verified HTTP configuration, then a ready read-only CLI. The API channel can use a project provider or a custom endpoint. Select **Probe** to check the endpoint's capabilities. Studio reports **Can query the project on demand** or **Based on the current page only** from the probe result. The CLI channel answers with records fetched from the current view. The panel shows the model, capability tier, and data destination.
+
+The assistant has read-only access to the project. Conversations stay in memory, and you can stop generation or start a new conversation at any time. Studio tidies earlier turns automatically when needed. Expand the divider to read the original messages. A separate local usage ledger records call metadata. If no model is available, the **Offline guide** offers glossary search, a readiness checklist, and a link to settings.
+
+### Model speed tier
+
+For a model whose tool offers a faster tier (Codex models today), a **Fast** switch appears beside the thinking effort in **Settings → Project defaults** and in the launch lineup. It is off by default. A spec then reads `gpt-6.2-sol@max+fast`, and Codex receives `-c service_tier="fast"` (about twice as fast, using more plan quota). The provider command needs a `{speed}` placeholder, as in `baton.example.toml`; a spec that asks for a speed the command cannot send fails with a clear error. A planner-assigned model takes the speed its role sets for that same model.
+
 ## Right Tool for the Job
 
 | Use Single Chat / IDE Agent When... | Use VibeBaton When... |

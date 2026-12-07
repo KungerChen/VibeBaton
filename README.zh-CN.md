@@ -86,6 +86,18 @@ Studio 默认打开三阶段工作台，每个阶段都有可分享的地址。
 - **双语技术术语表与术语透镜（Term Lens）：** 覆盖 AI、工程、错误、Git、Web/HTTP 与 VibeBaton 概念的 220+ 条 `EN | 中文` 术语。可通过顶栏**术语透镜**开关（`Alt+T`）按需开启行内术语标记（每屏最多 8 处不重复未知词；悬停或聚焦显示一句话释义，点击、轻触或按回车展开通俗解读、技术定义、相关术语与「知道了」，并在 `#/settings/preferences` 支持「重置我认识的词」），也可随时打开可搜索的**术语表**抽屉，或在 **Ctrl+K** 命令面板中按中英文名及别名直接查词（不受术语透镜开关或已掌握状态影响）。
 - **新增 REST 接口：** `GET /api/cli-registry`、`POST /api/cli-registry/scan`、`POST /api/cli-registry/install`、`POST /api/cli-registry/login`、`GET /api/workspace/info`、`POST /api/workspace/select`、`POST /api/workspace/init-git`、`POST /api/brainstorm/chat`、`POST /api/brainstorm/confirm`、`GET /api/runs/{id}/tasks/{task_id}`、`GET /api/runs/{id}/panel-trace`、`POST /api/runs/{id}/finalize`、`POST /api/notifications/test`、`GET /api/briefing`、`POST /api/briefing/seen` 与 `PUT /api/config/limits`。
 
+## Studio 助手
+
+在 Studio 任意页面点击右下角的助手按钮，按 **Ctrl+/**（macOS 为 **Cmd+/**），或在命令面板选择**打开/收起助手**。你可以询问 Studio 用法，也可以选中运行或任务，问「这次运行为什么停了，我现在能做什么？」助手以当前工作区的记录作答，指出可核对的任务、检查命令和退出码，并说明缺少的证据。
+
+在**设置 → 助手**（`#/settings/assistant`）选择**默认**、**命令行**或**API 密钥**。默认优先使用通过检测的 HTTP 配置，其次选择就绪的只读命令行。API 通道可复用项目提供方或使用自定义端点。点击**检测**后，Studio 根据实测结果标出**可按需查项目**或**仅依据当前页面**。命令行通道依据当前页面预取的资料回答。面板显示所用模型、档位和数据去向。
+
+助手以只读方式访问项目。对话保存在内存中，可以随时停止生成或开始新对话。较早的对话会在需要时自动整理，展开分隔线可查看原文。助手用量单独记入本机账本，记录调用元数据。没有可用模型时，**离线向导**提供术语搜索、就绪清单和设置入口。
+
+### 模型速度档
+
+如果某个模型的工具提供更快的档位（目前是 Codex 的模型），**设置 → 项目配置**的角色行和发车栏的本次阵容会在思考强度旁显示**快速**开关，默认关闭。打开后规格写作 `gpt-6.2-sol@max+fast`，Codex 收到 `-c service_tier="fast"`（约快 2 倍，消耗更多订阅额度）。提供方命令需要带 `{speed}` 占位符（见 `baton.example.toml`）；命令发不出所选速度时会直接报错。计划给任务指定模型时，沿用该任务角色对同一模型设置的速度。
+
 ## 什么时候该用 VibeBaton？
 
 | 用单个 IDE / CLI 聊天就够了 | 该用 VibeBaton 的时候 |
