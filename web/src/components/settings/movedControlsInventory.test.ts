@@ -307,10 +307,12 @@ describe('mounted Settings Centre', () => {
       await click(find((el) => el.attributes['data-settings-nav'] === section));
       expect(props.onNavigate).toHaveBeenLastCalledWith(section);
     }
-    const fields = collectElements(container, (el) => el.tagName === 'FIELDSET');
-    expect(collectElements(container, (el) => el.attributes['data-scope'] === 'device')).toHaveLength(8);
-    expect(fields).toHaveLength(7);
-    expect(fields.map((field) => collectElements(field, (el) => el.attributes['data-scope'] === 'device').length)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+    // Every preference is per device, so the page says so once instead of on each group.
+    const groups = collectElements(container, (el) => el.tagName === 'SECTION' && (el.attributes.class ?? '').split(/\s+/).includes('settings-group'));
+    expect(groups.map((group) => collectElements(group, (el) => el.tagName === 'H3')[0]?.textContent)).toEqual([
+      msg.settings.layout.appearance, msg.settings.expression.title, msg.settings.layout.sound, msg.settings.layout.reading,
+    ]);
+    expect(collectElements(container, (el) => el.attributes['data-scope'] === 'device')).toHaveLength(1);
     for (const text of [msg.settings.theme, msg.settings.language, msg.header.soundTitle, msg.settings.motion,
       msg.guided.brainstorm.typewriter, msg.settings.lens, msg.settings.resetWords]) expect(container.textContent).toContain(text);
     const styleFields = collectElements(dialog, (el) => el.tagName === 'SELECT' && 'data-pref-expression' in el.attributes);
@@ -337,7 +339,8 @@ describe('mounted Settings Centre', () => {
     expect(storage.getItem('vibebaton.termLens')).toBeNull();
     await click(lens);
     expect(storage.getItem('vibebaton.termLens')).toBe('off');
-    await click(button(msg.settings.resetWords + (locale === 'zh' ? '（1）' : ' (1)')));
+    expect(container.textContent).toContain(msg.settings.layout.knownWords + (locale === 'zh' ? '（1）' : ' (1)'));
+    await click(button(msg.settings.resetWords));
     expect(getKnownTermIds()).toEqual([]);
     await click(find((el) => 'data-settings-close' in el.attributes));
     expect(props.onClose).toHaveBeenCalledOnce();
@@ -366,7 +369,7 @@ describe('mounted Settings Centre', () => {
     await renderSection('notifications');
     await click(button(MESSAGES.en.attention.enableDesktopAlerts));
     expect(props.requestPermission).toHaveBeenCalledOnce();
-    const action = button(MESSAGES.en.settings.test);
+    const action = button(MESSAGES.en.settings.layout.runTest);
     await click(action);
     expect(container.textContent).toContain(MESSAGES.en.settings.noChannels);
     await click(action);
@@ -407,8 +410,12 @@ describe('mounted Settings Centre', () => {
     });
     await renderSection('project');
     for (const key of ['eco', 'balanced', 'performance']) find((el) => el.attributes['data-budget-option'] === key);
-    expect(container.textContent).toContain(MESSAGES.en.projectDefaults.rolesTitle);
-    for (const title of [MESSAGES.en.guided.setup.savedProfilesTitle, MESSAGES.en.pricing.title]) {
+    expect(container.textContent).toContain(MESSAGES.en.settings.layout.rolesAndModels);
+    expect(find((el) => el.tagName === 'H3' && el.textContent.includes(MESSAGES.en.settings.layout.runPolicy)).textContent)
+      .toContain(MESSAGES.en.settings.projectDefault);
+    // Saved lineups and model pricing live on this device, so they sit under the device data section.
+    await renderSection('data');
+    for (const title of [MESSAGES.en.guided.setup.savedProfilesTitle, MESSAGES.en.settings.layout.pricing]) {
       expect(find((el) => el.tagName === 'H3' && el.textContent.includes(title)).textContent).toContain('This device only');
     }
     const autoTeamSwitch = find((el) => el.attributes.role === 'switch'

@@ -1,14 +1,19 @@
 import { version as studioVersion } from '../../../package.json';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type RefObject } from 'react';
 import type { ApiMode, BatonApiClient, WorkspaceInfo } from '../../api/client';
 import { readSavedCases, writeSavedCases, SAVED_CASES_KEY } from '../../engine/caseReplay';
 import { useI18n } from '../../i18n';
 import { isWorkspaceIdentity } from '../../lib/workspaceEvents';
 import { browserStorage, clearBrainstorm } from '../guided/GuidedBrainstormStep';
-import { ScopeBadge } from './ScopeBadge';
+import type { LineupDraft } from '../guided/GuidedBrainstormStep';
+import { Button } from '../ui/button';
+import { ProjectLineups } from './ProjectLineups';
+import { ProjectPricing } from './ProjectPricing';
+import { SettingsGroup, SettingsRow } from './SettingsLayout';
 
-export function DataSection({ client, mode, resetSession }: {
+export function DataSection({ client, mode, resetSession, lineup, onLineupSaved, pricingWrite }: {
   client: BatonApiClient; mode: ApiMode | null; resetSession?: () => Promise<boolean>;
+  lineup?: LineupDraft | null; onLineupSaved?(): void; pricingWrite?: RefObject<Promise<void> | null>;
 }) {
   const { messages } = useI18n();
   const copy = messages.settings;
@@ -18,6 +23,8 @@ export function DataSection({ client, mode, resetSession }: {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [pricingOpen, setPricingOpen] = useState(false);
+  const local = mode === 'local';
   useEffect(() => {
     let active = true;
     if (mode === 'local') void client.getWorkspaceInfo().then((info) => { if (active) setWorkspace(info); }, () => {});
@@ -45,29 +52,36 @@ export function DataSection({ client, mode, resetSession }: {
     } catch { setFailed(true); }
     finally { setBusy(false); }
   }
+  const layout = copy.layout;
   return <>
-    <section><h3>{copy.cases} <ScopeBadge scope="device" /></h3>
-      {!cases.length && <p>{copy.emptyCases}</p>}
-      <ul>{cases.map((item) => <li className="settings-row" key={item.case_id}><span>{item.title}</span>
-        <button type="button" aria-label={copy.remove + ' ' + item.title} onClick={() => remove(item.case_id)}>{copy.remove}</button>
-      </li>)}</ul>
-    </section>
-    <section><h3>{session.draftTitle}</h3>
-      {confirm ? (
-        <div data-confirm-open="true">
-          <p>{session.resetConfirm}</p>
-          <div className="settings-row">
-            <button type="button" disabled={busy} onClick={reset}>{session.confirmReset}</button>
-            <button type="button" disabled={busy} onClick={() => setConfirm(false)}>{session.cancel}</button>
-          </div>
-        </div>
-      ) : <button type="button" disabled={mode !== 'local' || (!resetSession && !workspace)} onClick={() => setConfirm(true)}>{session.reset}</button>}
-      {failed && <p role="alert">{session.resetFailed}</p>}
-    </section>
-    <dl className="settings-facts">
-      <dt>{copy.version}</dt><dd>{typeof client.health?.version === 'string' ? client.health.version : studioVersion}</dd>
-      <dt>{copy.connection}</dt><dd>{mode === 'local' ? messages.header.localConnected : mode === 'demo' ? messages.header.standaloneDemo : copy.unknown}</dd>
-      <dt>{copy.workspace}</dt><dd data-term-skip="true"><code>{workspace?.path || copy.unknown}</code></dd>
-    </dl>
+    {local && <ProjectLineups client={client} draft={lineup ?? null} onSaved={onLineupSaved} />}
+    {local && <SettingsGroup title={layout.pricing} scope="device">
+      <SettingsRow label={layout.pricing} description={layout.pricingHelp}>
+        <Button size="sm" variant="outline" data-open-pricing onClick={() => setPricingOpen(true)}>{layout.pricingOpen}</Button>
+      </SettingsRow>
+    </SettingsGroup>}
+    {pricingOpen && pricingWrite && <ProjectPricing client={client} pendingChange={pricingWrite} onClose={() => setPricingOpen(false)} />}
+    <SettingsGroup title={copy.cases} scope="device">
+      {!cases.length && <p className="settings-placeholder">{copy.emptyCases}</p>}
+      {cases.map((item) => <SettingsRow key={item.case_id} label={item.title}>
+        <Button size="sm" variant="ghost" aria-label={copy.remove + ' ' + item.title} onClick={() => remove(item.case_id)}>{copy.remove}</Button>
+      </SettingsRow>)}
+    </SettingsGroup>
+    <SettingsGroup title={session.draftTitle}>
+      <SettingsRow label={session.reset} description={confirm ? session.resetConfirm : layout.resetHelp}>
+        {confirm ? (
+          <span data-confirm-open="true" className="settings-item__control">
+            <Button size="sm" variant="outline" disabled={busy} onClick={reset}>{session.confirmReset}</Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm(false)}>{session.cancel}</Button>
+          </span>
+        ) : <Button size="sm" variant="outline" disabled={mode !== 'local' || (!resetSession && !workspace)} onClick={() => setConfirm(true)}>{session.reset}</Button>}
+      </SettingsRow>
+      {failed && <p className="settings-placeholder" role="alert">{session.resetFailed}</p>}
+    </SettingsGroup>
+    <SettingsGroup title={layout.about}>
+      <SettingsRow label={copy.version}><span>{typeof client.health?.version === 'string' ? client.health.version : studioVersion}</span></SettingsRow>
+      <SettingsRow label={copy.connection}><span>{mode === 'local' ? messages.header.localConnected : mode === 'demo' ? messages.header.standaloneDemo : copy.unknown}</span></SettingsRow>
+      <SettingsRow label={copy.workspace}><code data-term-skip="true">{workspace?.path || copy.unknown}</code></SettingsRow>
+    </SettingsGroup>
   </>;
 }

@@ -113,11 +113,14 @@ describe('DiagnosisDefaults in the project settings', () => {
       const control = settingSwitch(key);
       expect(control.getAttribute('role')).toBe('switch');
       expect(control.getAttribute('aria-checked')).toBe(checked);
-      const row = findAncestor(control, (el) => el.getAttribute('class') === 'diagnosis-defaults__row');
+      const row = findAncestor(control, (el) => el.getAttribute('class') === 'settings-item');
       assert(row);
       expect(row.textContent).toContain(label);
-      expect(collectElements(row, (el) => el.getAttribute('data-scope') === 'project')).toHaveLength(1);
     }
+    // The project scope is shown once, on the group that holds both switches.
+    const group = findAncestor(settingSwitch('auto_on_failure'), (el) => el.getAttribute('class') === 'settings-group');
+    assert(group);
+    expect(collectElements(group, (el) => el.getAttribute('data-scope') === 'project')).toHaveLength(1);
     expect(primaries(settingsPanel)).toHaveLength(0);
   });
 

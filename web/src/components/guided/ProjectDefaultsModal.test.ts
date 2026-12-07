@@ -34,6 +34,15 @@ function buildRolesConfig(budget: BudgetProfile = 'balanced'): RolesConfigRespon
     policies: { approval_policy: { gates: ['milestone_amendment', 'final_merge'], preset: 'smart_guard' } },
   };
 }
+
+/** The settings group (titled card) that contains `node`; scope badges are shown once per group. */
+function enclosingGroup<T extends { tagName?: string; attributes: Record<string, string | undefined>; parentNode: unknown }>(node: T): T | undefined {
+  let current: T | undefined = node;
+  while (current && !(current.tagName === 'SECTION' && (current.attributes.class ?? '').split(/\s+/).includes('settings-group'))) {
+    current = current.parentNode as T | undefined;
+  }
+  return current;
+}
 
 describe('ProjectDefaultsModal', () => {
   let root: Root | undefined;
@@ -131,7 +140,9 @@ describe('ProjectDefaultsModal', () => {
     const approval = collectElements(container, (el) => 'data-approval-policy' in el.attributes)[0];
     assert(approval, 'Expected the default approval policy section');
     expect(approval.textContent).toContain(copy.projectTitle);
-    const scope = collectElements(approval, (el) => el.attributes['data-scope'] === 'project')[0];
+    const approvalGroup = enclosingGroup(approval);
+    assert(approvalGroup, 'Expected the approval policy inside a settings group');
+    const scope = collectElements(approvalGroup, (el) => el.attributes['data-scope'] === 'project')[0];
     expect(scope?.textContent).toBe(MESSAGES[locale].settings.projectDefault);
 
     const radios = collectElements(approval, (el) => el.tagName === 'INPUT' && propsOf(el).type === 'radio');

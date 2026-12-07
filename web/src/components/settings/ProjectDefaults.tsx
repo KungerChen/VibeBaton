@@ -11,7 +11,7 @@ import { Button } from '../ui/button';
 import { Input, Select } from '../ui/input';
 import { Switch } from '../ui/switch';
 import { ApprovalPolicyPicker } from './ApprovalPolicyPicker';
-import { ScopeBadge } from './ScopeBadge';
+import { SettingsGroup, SettingsRow } from './SettingsLayout';
 import { invalidateProjectRoles, readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 import {
   BUILTIN_MODEL_CATALOG, coerceEffort, effortOptionsFor, effortSourceFor, FAST_SPEED, modelsForProvider,
@@ -68,6 +68,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
   const [saving, setSaving] = useState<string | null>(null);
   const [editedLimits, setEditedLimits] = useState<Partial<Record<RunLimitKey, string>>>({});
   const limitsDraft = { ...limitDraft(config?.limits), ...editedLimits };
+  const layout = messages.settings.layout;
   const hasEditedLimits = Object.keys(editedLimits).length > 0;
   const [limitsError, setLimitsError] = useState<string | null>(null);
   const [editedPolicy, setEditedPolicy] = useState<ApprovalGate[] | null>(null);
@@ -159,38 +160,46 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
     return modelWithEffort(entry.id, coerceEffort(effort, options, fallback), offersFastSpeed(entry, provider) ? speed : '');
   }
 
+  const limitsSummary = config?.limits && limitKeys.some((key) => (config.limits?.[key] ?? 0) > 0)
+    ? limitKeys.filter((key) => (config.limits?.[key] ?? 0) > 0)
+      .map((key) => `${limitsCopy.fields[key]} ${config.limits?.[key]}`).join(' · ')
+    : layout.limitsSummaryNone;
+
   return (
-    <section>
-      <div className="grid min-w-0 gap-4">
-        <h3>{copy.title} <ScopeBadge scope="project" /></h3>
-        <p>{copy.description}</p>
-        {failed && <p role="alert">{copy.loadFailed}</p>}
-        {config && (
-          <fieldset className="grid min-w-0 gap-4" disabled={saving !== null}>
-            <fieldset className="flex min-w-0 flex-wrap gap-3">
-              <legend className="mb-2 text-lg font-semibold text-text-strong"><Term id="budget-profile">{copy.budget}</Term></legend>
-              {profiles.map((profile) => (
-                <label key={profile} className="flex items-center gap-1.5">
-                  <input type="radio" data-budget-option={profile === 'max_quality' ? 'performance' : profile} name={budgetGroupId + '-budget'} value={profile}
-                    checked={config.budget_profile === profile}
-                    onChange={() => void save('budget', async () => {
-                      const result = await client.setBudgetProfile(profile, workspace);
-                      applyConfig((current) => ({ ...current, budget_profile: result.budget_profile, model_catalog: result.model_catalog }));
-                    })} />
-                  <span className="sr-only">{copy.scope}: </span>{messages.budgetProfile.options[profile].label}
-                </label>
-              ))}
-            </fieldset>
+    <>
+      {failed && <p role="alert">{copy.loadFailed}</p>}
+      {!config && !failed && (
+        <SettingsGroup title={layout.runPolicy} scope="project">
+          <p className="settings-placeholder" role="status">{layout.loading}</p>
+        </SettingsGroup>
+      )}
+      {config && (
+        <fieldset className="settings-fieldset" disabled={saving !== null}>
+          <legend className="sr-only">{copy.title}</legend>
+          <SettingsGroup id="settings-run-policy" title={layout.runPolicy} scope="project" note={copy.description}>
+            <SettingsRow label={<Term id="budget-profile">{copy.budget}</Term>} description={layout.budgetHelp}>
+              <div className="settings-segmented" role="radiogroup" aria-label={copy.budget}>
+                {profiles.map((profile) => (
+                  <label key={profile} title={messages.budgetProfile.options[profile].tooltip}>
+                    <input type="radio" className="sr-only" data-budget-option={profile === 'max_quality' ? 'performance' : profile}
+                      name={budgetGroupId + '-budget'} value={profile}
+                      checked={config.budget_profile === profile}
+                      onChange={() => void save('budget', async () => {
+                        const result = await client.setBudgetProfile(profile, workspace);
+                        applyConfig((current) => ({ ...current, budget_profile: result.budget_profile, model_catalog: result.model_catalog }));
+                      })} />
+                    <span className="sr-only">{copy.scope}: </span>{messages.budgetProfile.options[profile].label}
+                  </label>
+                ))}
+              </div>
+            </SettingsRow>
+            <div className="settings-item" data-stacked>
             <fieldset className="grid min-w-0 gap-3" data-approval-policy>
-              {/* With a policy, the picker's own legend carries the title and the scope badge. */}
-              <legend className={policyGates ? 'sr-only' : 'mb-2 text-lg font-semibold text-text-strong'}>
-                {policyCopy.projectTitle}{' '}
-                {!policyGates && <ScopeBadge scope="project" />}
-              </legend>
+              {/* The picker's own legend carries the title. */}
+              <legend className={policyGates ? 'sr-only' : 'settings-item__label'}>{policyCopy.projectTitle}</legend>
               {policyGates ? (
                 <>
-                  <ApprovalPolicyPicker gates={policyGates} scope="project" disabled={saving !== null} onChange={setEditedPolicy}
-                    titleAddon={<ScopeBadge scope="project" />} />
+                  <ApprovalPolicyPicker gates={policyGates} scope="project" disabled={saving !== null} onChange={setEditedPolicy} />
                   {(editedPolicy !== null || saving === 'approval_policy') && (
                     <Button variant="outline" size="sm" className="justify-self-start" disabled={saving !== null}
                       aria-busy={saving === 'approval_policy'}
@@ -201,8 +210,17 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                 </>
               ) : <p>{policyCopy.unavailable}</p>}
             </fieldset>
+            </div>
             {config.limits ? (
-              <form data-run-limits className="grid min-w-0 gap-3" onSubmit={(event) => {
+              <details className="settings-item settings-details" open={hasEditedLimits || limitsError !== null || undefined}>
+              <summary>
+                <span className="settings-item__text">
+                  <span className="settings-item__label">{limitsCopy.title}</span>
+                  <span className="settings-item__description">{limitsCopy.description}</span>
+                </span>
+                <span className="settings-details__value">{limitsSummary}</span>
+              </summary>
+              <form data-run-limits className="grid min-w-0 gap-3 pt-3" onSubmit={(event) => {
                 event.preventDefault();
                 if (!hasEditedLimits) return;
                 const parsed: Partial<RunLimits> = {};
@@ -241,10 +259,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                   onToast(limitsCopy.saved, 'ok');
                 });
               }}>
-                <h3 className="text-lg font-semibold text-text-strong">
-                  {limitsCopy.title} <ScopeBadge scope="project" />
-                </h3>
-                <p>{limitsCopy.description}</p>
+                <div className="grid min-w-0 gap-3 sm:grid-cols-3">
                 {limitKeys.map((key) => (
                   <label key={key} className="grid gap-1 text-xs">
                     {limitsCopy.fields[key]}<span className="sr-only"> ({copy.scope})</span>
@@ -263,7 +278,8 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                     />
                   </label>
                 ))}
-                <p>{limitsCopy.costHint}</p>
+                </div>
+                <p className="settings-item__description">{limitsCopy.costHint}</p>
                 {limitsError ? <p role="alert">{limitsError}</p> : null}
                 {(hasEditedLimits || saving === 'limits') && (
                   <Button type="submit" variant="outline" size="sm" disabled={!hasEditedLimits}>
@@ -271,8 +287,10 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                   </Button>
                 )}
               </form>
+              </details>
             ) : null}
-            <h3 className="text-lg font-semibold text-text-strong"><Term id="role">{copy.rolesTitle}</Term></h3>
+          </SettingsGroup>
+          <SettingsGroup id="settings-roles" title={<Term id="role">{layout.rolesAndModels}</Term>} scope="project">
             {Object.entries(config.roles).map(([role, saved]) => {
               const edits = editedRoles[role];
               const draft = { ...saved, ...edits };
@@ -284,7 +302,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
               const custom = customMode[role] === true;
               const roleLabel = translateRole(role, locale);
               return (
-                <form key={role} className="grid min-w-0 gap-2 rounded-lg border border-border p-3"
+                <form key={role} className="settings-item settings-role"
                   onSubmit={(event) => {
                     event.preventDefault();
                     if (!edits || !parsed.model.trim()) return;
@@ -389,9 +407,9 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                 </form>
               );
             })}
-          </fieldset>
-        )}
-      </div>
-    </section>
+          </SettingsGroup>
+        </fieldset>
+      )}
+    </>
   );
 }

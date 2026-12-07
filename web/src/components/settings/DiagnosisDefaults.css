@@ -1,9 +1,6 @@
 .diagnosis-defaults {
   display: grid;
-  gap: 0.5rem;
   min-width: 0;
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 0.75rem;
 }
 
 .diagnosis-defaults__row {

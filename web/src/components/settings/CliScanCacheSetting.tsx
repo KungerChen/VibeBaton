@@ -4,7 +4,7 @@ import type { BatonApiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
-import { ScopeBadge } from './ScopeBadge';
+import { SettingsGroup, SettingsRow } from './SettingsLayout';
 
 export interface CliScanCacheSettingProps {
   client: Pick<BatonApiClient, 'getStudioSettings' | 'updateStudioSettings'>;
@@ -58,18 +58,17 @@ export function CliScanCacheSetting({ client, onToast }: CliScanCacheSettingProp
   if (failed && saved === null) return <p role="alert" data-cli-scan-cache="true">{copy.loadFailed}</p>;
   if (saved === null) return null;
   return (
-    <form className="cli-scan-cache" data-cli-scan-cache="true" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      <div className="cli-scan-cache__text">
-        <label className="cli-scan-cache__label" htmlFor={id}>{copy.label}</label> <ScopeBadge scope="device" />
-        <p id={`${id}-help`}>{copy.help}</p>
-        {!valid && <p id={`${id}-error`} role="alert" className="cli-scan-cache__error">{copy.invalid}</p>}
-      </div>
-      <div className="cli-scan-cache__controls">
-        <Input id={id} type="number" inputMode="numeric" min={0} max={MAX_MINUTES} step={1} value={draft}
-          aria-describedby={`${id}-help${valid ? '' : ` ${id}-error`}`} aria-invalid={!valid}
-          onChange={(event) => setDraft(event.target.value)} />
-        <Button type="submit" variant="outline" size="sm" disabled={!valid || saving || value === saved}>{copy.save}</Button>
-      </div>
-    </form>
+    <SettingsGroup title={messages.settings.layout.scanGroup} scope="device">
+      <form className="cli-scan-cache" data-cli-scan-cache="true" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+        <SettingsRow label={copy.label} htmlFor={id}
+          description={<>{copy.help}{!valid && <span role="alert" className="cli-scan-cache__error"> {copy.invalid}</span>}</>}>
+          <Input id={id} type="number" inputMode="numeric" min={0} max={MAX_MINUTES} step={1} value={draft}
+            aria-invalid={!valid} onChange={(event) => setDraft(event.target.value)} />
+          {(value !== saved || saving) && (
+            <Button type="submit" variant="outline" size="sm" disabled={!valid || saving}>{copy.save}</Button>
+          )}
+        </SettingsRow>
+      </form>
+    </SettingsGroup>
   );
 }
