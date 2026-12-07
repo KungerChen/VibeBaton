@@ -258,3 +258,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261207-185500-micro-review-no-fast-confirmed | 2026-12-07 | 用户确认微审角色去掉 +fast 为有意设置 | [LOG.md:3642](LOG.md#20261207-185500-micro-review-no-fast-confirmed) | 与本条记录同一提交
 20261207-191500-settings-scan-cache-and-copy | 2026-12-07 | 设置：CLI 扫描缓存可设置默认 10 分钟并行探测，工具页与助手不再每次等 5 秒；设置文案排版一轮修正 | [LOG.md:3647](LOG.md#20261207-191500-settings-scan-cache-and-copy) | 与本条记录同一提交
 20261207-195500-settings-interaction-pass | 2026-12-07 | 设置交互改版：开关统一、保存按钮按需出现、本机分组、中文思考强度、通知与单价小项 | [LOG.md:3659](LOG.md#20261207-195500-settings-interaction-pass) | 与本条记录同一提交
+20261207-201500-role-defaults-layout | 2026-12-07 | 项目配置角色卡片对齐：保存按钮移到标题行，字段同行等高，快速开关与强度同行 | [LOG.md:3675](LOG.md#20261207-201500-role-defaults-layout) | 与本条记录同一提交
