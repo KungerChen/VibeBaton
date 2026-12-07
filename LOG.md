@@ -3405,3 +3405,10 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **经过**：第一次重试后，M3 两轮修复各自修掉一部分，codex 审查每轮在隔离复现里又找出新的阻塞：第一轮后是旧标签页清空另一项目草稿、切换期间丢编辑、发送栏提前启用、流式回答缺来源标签、离线向导不可达；第二轮后是重置请求的代次校验与写入不在同一临界区（A→B→A 后旧重置清空第 3 代草稿）、聊天请求不带已核验的工作区（另一标签页切到 B 后消息发往 B 的端点）、工作台卸载时丢弃待保存输入、运行类确认卡仍不显示 `run_id`。最后一项已连续两次出现。
 - **处置**：自动诊断（agy）再次 `undetermined`。按推荐方案再次 `retry_failed_run` 并拉起守护进程（pid 105772），里程碑修复额度重置。已确认修复轮的提示允许修改任何仓库路径，不是白名单问题。
 - **备注**：此前写在重试说明里的要点只会注入被重试的任务，里程碑失败时没有失败任务，说明实际不会送达修复者；修复依据是审查当轮给出的阻塞项。若第三轮仍不收敛，考虑改为人工在里程碑分支补关键项（`run_id` 显示、聊天带工作区身份）后再交审查。
+
+<a id="20261207-021500-claude-token-verified"></a>
+### [20261207-021500-claude-token-verified] claude 长期令牌实测可用，规划改回 claude，审查暂留 codex
+
+- **经过**：用户首次经本地接口存的令牌只有 52 字符，实测 `401 OAuth access token is invalid`，判断复制被截断；用户重新生成并保存后长度 108、前缀正确，经 `invoke_provider` 实际调用 `claude_sub` 返回 `ok`（退出码 0），`/api/doctor/role` 对 `claude_sub` 返回已认证。
+- **配置**（本机 `.baton/baton.toml`）：`tactical_planner` 改回 `claude_sub/fable@high`，codex 为备用。`milestone_reviewer` 暂留 codex：在途运行 e4dcb6 的执行器快照（`043360e`）早于令牌注入（`6b04c28`），它调用 claude 时拿不到令牌，仍会因网页登录过期失败，且审查失败不走备用、会被当成驳回。待 Phase 14 结束并重新 promote-seed 后再改回 claude。
+- **缺口**：Studio 设置页只显示密钥状态、没有录入表单，本次是用 PowerShell 调本地 `POST /api/credentials` 保存的。
