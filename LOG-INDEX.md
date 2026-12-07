@@ -226,3 +226,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261206-180000-p14-bootstrap-start | 2026-12-06 | Phase 14 自举运行 e4dcb6 发车（smart_guard，门禁 3600 秒，Codex 快速档） | [LOG.md:3356](LOG.md#20261206-180000-p14-bootstrap-start) | 与本条记录同一提交
 20261206-190500-e4dcb6-m1r2-scope-widen | 2026-12-06 | e4dcb6 的 M1-R2 范围修订：加 assistant_actions.py 白名单批准重跑；发现有在途任务时批准修订后守护进程退出不派发的引擎缺陷，手动续跑 | [LOG.md:3363](LOG.md#20261206-190500-e4dcb6-m1r2-scope-widen) | 与本条记录同一提交
 20261206-203000-canvas-dependency-columns | 2026-12-06 | 施工画布按里程碑内依赖深度分列、按 depends_on 连线（用户要求），无依赖里程碑布局不变 | [LOG.md:3371](LOG.md#20261206-203000-canvas-dependency-columns) | 与本条记录同一提交
+20261206-234500-claude-cli-auth-expired | 2026-12-06 | claude CLI 登录过期致 M3 审查两次失败并误触修复轮；里程碑审查与规划改由 codex 领衔（本机配置），记引擎缺陷：审查出错不走备用 | [LOG.md:3378](LOG.md#20261206-234500-claude-cli-auth-expired) | 与本条记录同一提交
