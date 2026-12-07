@@ -3352,3 +3352,10 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **复核**（按 P11 教训逐句核语义）：对抗式子代理两轮。第一轮 16 处，其中三处会直接失败——两把锁都是不可重入 `threading.Lock`，提取的主体再取锁必死锁（改为 `*_locked` 由调用方持锁、只返回结果不写响应）；切换到家目录后可读凭据文件（新增目标目录禁止规则，读取禁止名单加 `credentials.json`）；切换后「重新预览」会把 A 的变更作用到 B（`refresh` 限同一工作区）。其余：限额「不限」在配置里是 `0`、放宽按 `0` 视为无穷大；运行审批策略的 `preset` 须先换成闸门；`onWorkspaceChanged` 够不到，改用 `studio:workspace-changed` 窗口事件；Phase 13 唯一允许改的断言是系统提示的只读措辞；验收的夹具、比较口径、并发与阻塞替身写具体。第二轮补两处：运行没有策略快照时指纹为 `policy_version = 0` 且预览不得调用会写基线事件的函数；静态断言改为「除手动路由同样调用的 `StateStore` 方法外不写 `.baton/`」。`rfc_checker` 100、可通宵、零警告。
 - **文件**：`.baton/00_RFC.md` 写入 Phase 14；Phase 13 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P13.md`（状态行改为已完成）；`AGENTS.md` 现行 RFC 改为 Phase 14、历史列表加 P13。回退标签 `pre-rfc-p14-20261206` 指向立项前的 `275a89c`。
 - **待用户复核**：「已拍板决策」7 条均为按推荐值所定。
+
+<a id="20261206-180000-p14-bootstrap-start"></a>
+### [20261206-180000-p14-bootstrap-start] Phase 14 自举运行发车
+
+- **发车**：用执行器快照（`043360e`，与 `1b803ff` 只差文档）以隐藏窗口执行 `run --mode overnight --detach`，运行 `run-20261206-165800-e4dcb6`，守护进程 pid 74132。审批策略取项目默认 `smart_guard`，门禁超时 3600 秒，两个 Codex 角色为快速档（`+fast`），dsh 提示词含禁止探测文件规则。
+- **验证**：运行已创建，状态 `PLANNING`，守护进程在跑。施工结果未验证。
+- **备注**：发车命令用了 `Start-Process -Wait`，它会一直等到守护进程退出才返回；不影响运行，下次改用不带 `-Wait` 的写法。
