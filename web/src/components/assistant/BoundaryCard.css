@@ -1,0 +1,54 @@
+.assistant-boundary-card {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+
+.assistant-boundary-card__title {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
+}
+
+.assistant-boundary-card__details {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  font-size: var(--fs-body);
+}
+
+.assistant-boundary-card__details dt {
+  color: var(--text-strong);
+  font-weight: var(--fw-medium);
+}
+
+.assistant-boundary-card__details dd {
+  margin: 0;
+}
+
+.assistant-boundary-card__entry {
+  justify-self: start;
+  padding-block: 0.25rem;
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  text-decoration: underline;
+  text-underline-offset: 0.125rem;
+}
+
+.assistant-boundary-card__entry:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.assistant-boundary-card__entry[data-navigate-elsewhere] {
+  color: var(--muted-foreground);
+  text-decoration: none;
+}

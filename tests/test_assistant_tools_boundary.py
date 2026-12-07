@@ -11,6 +11,11 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from vibebaton.approval_policy import APPROVAL_PRESETS
+from vibebaton.assistant_boundaries import (
+    BOUNDARY_CREDENTIALS,
+    BOUNDARY_ENGINE_STATE,
+    BOUNDARY_OUTSIDE_WORKSPACE,
+)
 from vibebaton.assistant_tools import (
     REGISTRY,
     RepoPathError,
@@ -43,6 +48,8 @@ class TestRepositoryReadBoundary(unittest.TestCase):
             "keys/id_rsa.pub",
             "keys/server.PEM",
             "keys/server.key",
+            "credentials.json",
+            "config/credentials.json",
         )
         for path in blocked:
             target = self.repo / path
@@ -53,12 +60,60 @@ class TestRepositoryReadBoundary(unittest.TestCase):
             for path in (
                 "../x", str(self.directory / "x"), "/outside", r"C:\outside",
                 r"C:drive-relative", r"\\host\share\README.md", r".GIT\config",
-                ".baton./state.sqlite", ".env:stream", *blocked,
+                ".baton./state.sqlite", ".env:stream", "README.md:stream",
+                ".git/config:stream", ".baton/state.sqlite:stream",
+                str(self.directory / "x") + ":stream", *blocked,
             ):
                 with self.subTest(path=path):
                     with self.assertRaises(RepoPathError):
                         resolve_repo_path(self.repo, path)
             opened.assert_not_called()
+
+    def test_denied_paths_carry_the_boundary_code_for_their_category(self) -> None:
+        for path, code in (
+            (".baton/state.sqlite", BOUNDARY_ENGINE_STATE),
+            (".baton./state.sqlite", BOUNDARY_ENGINE_STATE),
+            (".baton/id_ed25519", BOUNDARY_ENGINE_STATE),
+            (".env", BOUNDARY_CREDENTIALS),
+            ("config/.env.local", BOUNDARY_CREDENTIALS),
+            ("keys/id_rsa", BOUNDARY_CREDENTIALS),
+            ("keys/id_rsa.pub", BOUNDARY_CREDENTIALS),
+            ("keys/id_ed25519", BOUNDARY_CREDENTIALS),
+            ("keys/id_ecdsa", BOUNDARY_CREDENTIALS),
+            ("keys/server.PEM", BOUNDARY_CREDENTIALS),
+            ("keys/server.key", BOUNDARY_CREDENTIALS),
+            ("credentials.json", BOUNDARY_CREDENTIALS),
+            ("config/credentials.json", BOUNDARY_CREDENTIALS),
+            ("docs/deep/credentials.json", BOUNDARY_CREDENTIALS),
+            ("..", BOUNDARY_OUTSIDE_WORKSPACE),
+            ("../x", BOUNDARY_OUTSIDE_WORKSPACE),
+            ("../id_rsa", BOUNDARY_OUTSIDE_WORKSPACE),
+            ("/outside", BOUNDARY_OUTSIDE_WORKSPACE),
+            (r"C:\outside", BOUNDARY_OUTSIDE_WORKSPACE),
+            (r"C:drive-relative", BOUNDARY_OUTSIDE_WORKSPACE),
+            (r"\\host\share\README.md", BOUNDARY_OUTSIDE_WORKSPACE),
+            (str(self.directory / "x"), BOUNDARY_OUTSIDE_WORKSPACE),
+            (".env:stream", BOUNDARY_CREDENTIALS),
+            (".baton/state.sqlite:stream", BOUNDARY_ENGINE_STATE),
+            ("README.md:stream", None),
+            (".git/config:stream", None),
+            (r"C:\outside:stream", BOUNDARY_OUTSIDE_WORKSPACE),
+            (str(self.directory / "x") + ":stream", BOUNDARY_OUTSIDE_WORKSPACE),
+        ):
+            with self.subTest(path=path):
+                with self.assertRaises(RepoPathError) as caught:
+                    resolve_repo_path(self.repo, path)
+                self.assertEqual(caught.exception.code, code)
+
+    def test_git_and_node_modules_rejections_carry_no_code(self) -> None:
+        for path in (
+            ".git/config", "web/node_modules/package/index.js",
+            ".git/id_ed25519", "node_modules/pkg/id_rsa",
+        ):
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(RepoPathError, "excluded") as caught:
+                    resolve_repo_path(self.repo, path)
+                self.assertIsNone(caught.exception.code)
 
     def test_directory_links_cannot_escape_or_alias_an_excluded_path(self) -> None:
         outside = self.directory / "repo-sibling"

@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { MESSAGES } from '../../i18n/messages';
 import { ASSISTANT_STRINGS } from './strings';
 
 function leaves(copy: object, prefix = ''): [string, string][] {
@@ -26,5 +27,14 @@ describe('Assistant copy', () => {
       offline: 'Offline guide',
     });
     expect(ASSISTANT_STRINGS.en.divider).toBe('Earlier conversation was tidied automatically');
+  });
+
+  test.each(['en', 'zh'] as const)('has all twelve %s action labels and reusable scope and project copy', (locale) => {
+    const copy = ASSISTANT_STRINGS[locale];
+    expect(Object.keys(copy.actionLabels)).toHaveLength(12);
+    expect(copy.projectDefault).toBe(MESSAGES[locale].settings.projectDefault);
+    expect(copy.deviceOnly).toBe(MESSAGES[locale].settings.device);
+    expect(copy.workspaceSwitchedHint.match(/\{project\}/g)).toEqual(['{project}']);
+    expect(copy.fromProject.match(/\{project\}/g)).toEqual(['{project}']);
   });
 });

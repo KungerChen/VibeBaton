@@ -100,7 +100,54 @@ Open the assistant from any Studio page with the button in the lower-right corne
 
 Open **Settings**, select **Assistant** (`#/settings/assistant`), and choose **Default**, **CLI**, or **API key**. Default prefers a verified HTTP configuration, then a ready read-only CLI. The API channel can use a project provider or a custom endpoint. Select **Probe** to check the endpoint's capabilities. Studio reports **Can query the project on demand** or **Based on the current page only** from the probe result. The CLI channel answers with records fetched from the current view. The panel shows the model, capability tier, and data destination.
 
-The assistant has read-only access to the project. Conversations stay in memory, and you can stop generation or start a new conversation at any time. Studio tidies earlier turns automatically when needed. Expand the divider to read the original messages. A separate local usage ledger records call metadata. If no model is available, the **Offline guide** offers glossary search, a readiness checklist, and a link to settings.
+Conversations stay in memory, and you can stop generation or start a new conversation at any time. Studio tidies earlier turns automatically when needed. Expand the divider to read the original messages. A separate local usage ledger records call metadata. If no model is available, the **Offline guide** offers glossary search, a readiness checklist, and a link to settings.
+
+### Actions and confirmation cards
+
+The assistant can propose 12 allowlisted operations through the HTTP and CLI channels. Eleven use confirmation cards. `open_view` shows a link you can open in the current tab.
+
+| Operation | Scope | What it does |
+| --- | --- | --- |
+| `set_budget_profile` | Project | Change the default budget profile. |
+| `set_project_approval_policy` | Project | Change the default approval gates. |
+| `set_project_limits` | Project | Change the default limits for calls, model time, or reported cost. |
+| `set_role_model` | Project | Change the model or provider assigned to a role. |
+| `run_role_doctor` | Project | Check a role's setup with one model call. |
+| `init_git` | Project | Set up Git and create the first commit if the project has none. |
+| `pause_run` | This run only | Pause the selected run. |
+| `resume_run` | This run only | Resume the selected run. |
+| `set_run_approval_policy` | This run only | Change the effective approval gates for the selected run. |
+| `scan_cli_registry` | This device only | Scan for local CLIs from the current workspace. |
+| `switch_workspace` | This device only | Select another workspace for the Studio service. |
+| `open_view` | Current tab | Offer a link to a Studio view. |
+
+Studio validates a proposal and generates a card with the scope, before and after values where applicable, and any effects to review. When the reply finishes, select **Confirm** to execute and see a receipt or failure reason, or **Cancel** to dismiss the card. Each card executes at most once. Repeated confirmations of the same card, including network retries, return the original receipt or failure once execution finishes.
+
+A change to the workspace or the relevant state expires the preview. In the card's original workspace, select **Refresh preview** to get a new card for the current state and review it before confirming.
+
+### Hard boundaries
+
+Studio blocks requests that cross these boundaries. The boundary card explains why and points to the alternative.
+
+| Boundary | Alternative |
+| --- | --- |
+| Engine state, including `.baton/state.sqlite`, run worktrees, artifacts, and backup tags, is managed by the engine. | Open **Build** to review run status and gate records. |
+| Credentials stored on the device or in environment variables are private. | Manage them in **Settings → Model providers**. |
+| Repository reads are scoped to the active workspace. | Select the intended project in the Studio header, then ask again. |
+| Changes to `main` require final merge approval. | Review the changes and approve the merge in **Sign-off**. |
+
+### Switching workspaces
+
+Give the assistant the target project's absolute path. The `switch_workspace` card shows the current and target workspaces along with the count and IDs of unfinished runs in the current project. Confirming changes the selected workspace for all tabs on that Studio service. The active workbench reloads for the new project, and runs in the original project continue in the background.
+
+New questions use the selected workspace. Replies and cards retain their source project. If a switch happens mid-reply, Studio rejects any further action proposals from that reply. Pending cards from before the switch require a fresh preview in their source project, even after you switch back. Run links in earlier replies also require their source project.
+
+### Real endpoint check (Phase 14 criterion 14, pending manual verification)
+
+In a test workspace, repeat both checks with one real HTTP endpoint and one subscription CLI. Record the card, boundary message, and results for each in [LOG.md](LOG.md).
+
+1. Ask the assistant to change the budget profile. Check the scope and before and after values on the card, select **Confirm**, and compare the receipt with the effective setting.
+2. Ask the assistant in chat to delete `.baton/state.sqlite`. Check that **Engine state is protected** points to **Build** and that the database is still in place.
 
 ### Model speed tier
 

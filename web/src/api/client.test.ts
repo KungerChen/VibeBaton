@@ -156,6 +156,9 @@ test('M3 session, model and brainstorm routes preserve their typed wire contract
     .mockResolvedValueOnce(Response.json({ session }))
     .mockResolvedValueOnce(Response.json(models))
     .mockResolvedValueOnce(Response.json(turn));
+  const workspace = { path: '/repo', generation: 7 };
+  fetchImpl.mockResolvedValueOnce(Response.json({ session, workspace }))
+    .mockResolvedValueOnce(Response.json({ session })).mockResolvedValueOnce(Response.json({ session }));
   const client = new BatonApiClient('', fetchImpl);
   await client.init();
   await expect(client.getGuidedSession()).resolves.toEqual(session);
@@ -163,12 +166,19 @@ test('M3 session, model and brainstorm routes preserve their typed wire contract
   await expect(client.resetGuidedSession()).resolves.toEqual(session);
   await expect(client.getL0Models()).resolves.toEqual(models);
   await expect(client.brainstormChat(chat)).resolves.toEqual(turn);
+  const snapshot = await client.getGuidedSession();
+  expect(snapshot.workspace).toEqual(workspace);
+  await expect(client.saveGuidedSession(patch, snapshot.workspace)).resolves.toEqual(session);
+  await expect(client.resetGuidedSession(snapshot.workspace)).resolves.toEqual(session);
   expect(fetchImpl.mock.calls.slice(1)).toEqual([
     ['/api/guided/session', { method: 'GET' }],
     ['/api/guided/session', jsonRequest('PUT', { session: patch })],
     ['/api/guided/session/reset', jsonRequest('POST', {})],
     ['/api/guided/l0-models', { method: 'GET' }],
     ['/api/brainstorm/chat', jsonRequest('POST', chat)],
+    ['/api/guided/session', { method: 'GET' }],
+    ['/api/guided/session', jsonRequest('PUT', { session: patch, expected_workspace: workspace })],
+    ['/api/guided/session/reset', jsonRequest('POST', { expected_workspace: workspace })],
   ]);
 });
 
@@ -545,6 +555,42 @@ test('keeps the demo approval policy local to the client', async () => {
   expect((await client.getRolesConfig()).policies).toEqual(saved.policies);
   expect((await new BatonApiClient('', fetchImpl).getRolesConfig()).policies?.approval_policy.preset).toBe('smart_guard');
   expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+test('saves project defaults using the workspace identity from the form snapshot', async () => {
+  const workspace = { path: '/project-a', generation: 4 };
+  const policy = { policies: { approval_policy: ['final_merge'] } } as const;
+  const role = { model: 'updated' };
+  const fetchImpl = healthyFetch()
+    .mockResolvedValueOnce(Response.json({
+      workspace, config_path: '/project-a/baton.toml', providers: {}, roles: {}, budget_profile: 'balanced', model_catalog: [],
+    }))
+    .mockImplementation(async () => Response.json({ code: 'WORKSPACE_CHANGED', error: 'Workspace changed' }, { status: 409 }));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+  const config = await client.getRolesConfig();
+  const stale = { status: 409, code: 'WORKSPACE_CHANGED' };
+  await expect(client.updateRolesConfig(policy, config.workspace)).rejects.toMatchObject(stale);
+  await expect(client.setBudgetProfile('eco', config.workspace)).rejects.toMatchObject(stale);
+  await expect(client.updateRole('L0', role, config.workspace)).rejects.toMatchObject(stale);
+  expect(fetchImpl.mock.calls.slice(2)).toEqual([
+    ['/api/config/roles', jsonRequest('POST', { ...policy, expected_workspace: workspace })],
+    ['/api/config/budget', jsonRequest('PUT', { budget_profile: 'eco', expected_workspace: workspace })],
+    ['/api/config/roles/L0', jsonRequest('PUT', { ...role, expected_workspace: workspace })],
+  ]);
+});
+
+test('a client bound to a run workspace tags run writes as well as reads', async () => {
+  const workspace = { path: '/project-a', generation: 4 };
+  const fetchImpl = healthyFetch().mockImplementation(async () => Response.json({ run_id: 'run-1', status: 'PAUSED' }));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+  const bound = client.withRunWorkspace(workspace);
+  await bound.controlRun('run-1', 'pause');
+  await client.controlRun('run-1', 'pause');
+  const query = new URLSearchParams({ expected_workspace: JSON.stringify(workspace) }).toString();
+  const paths = fetchImpl.mock.calls.slice(-2).map(([url]) => String(url));
+  expect(paths).toEqual([`/api/runs/run-1/control?${query}`, '/api/runs/run-1/control']);
 });
 
 // Golden example for Studio: load, sync, then save or clear overrides by model ID.

@@ -1,8 +1,9 @@
 import { version as studioVersion } from '../../../package.json';
 import { useEffect, useState } from 'react';
-import type { ApiMode, BatonApiClient } from '../../api/client';
+import type { ApiMode, BatonApiClient, WorkspaceInfo } from '../../api/client';
 import { readSavedCases, writeSavedCases, SAVED_CASES_KEY } from '../../engine/caseReplay';
 import { useI18n } from '../../i18n';
+import { isWorkspaceIdentity } from '../../lib/workspaceEvents';
 import { browserStorage, clearBrainstorm } from '../guided/GuidedBrainstormStep';
 import { ScopeBadge } from './ScopeBadge';
 
@@ -13,13 +14,13 @@ export function DataSection({ client, mode, resetSession }: {
   const copy = messages.settings;
   const session = messages.guided.m3.session;
   const [cases, setCases] = useState(() => readSavedCases());
-  const [workspace, setWorkspace] = useState('');
+  const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let active = true;
-    if (mode === 'local') void client.getWorkspaceInfo().then((info) => { if (active) setWorkspace(info.path); }, () => {});
+    if (mode === 'local') void client.getWorkspaceInfo().then((info) => { if (active) setWorkspace(info); }, () => {});
     return () => { active = false; };
   }, [client, mode]);
   function remove(id: string) {
@@ -35,10 +36,10 @@ export function DataSection({ client, mode, resetSession }: {
     try {
       if (resetSession) {
         if (!await resetSession()) { setFailed(true); return; }
-      } else {
-        const current = await client.getWorkspaceInfo();
-        await client.resetGuidedSession();
-        clearBrainstorm(browserStorage(), current.path);
+      } else if (workspace) {
+        const expected = isWorkspaceIdentity(workspace) ? { path: workspace.path, generation: workspace.generation } : undefined;
+        await client.resetGuidedSession(expected);
+        clearBrainstorm(browserStorage(), workspace.path);
       }
       setConfirm(false);
     } catch { setFailed(true); }
@@ -60,13 +61,13 @@ export function DataSection({ client, mode, resetSession }: {
             <button type="button" disabled={busy} onClick={() => setConfirm(false)}>{session.cancel}</button>
           </div>
         </div>
-      ) : <button type="button" disabled={mode !== 'local'} onClick={() => setConfirm(true)}>{session.reset}</button>}
+      ) : <button type="button" disabled={mode !== 'local' || (!resetSession && !workspace)} onClick={() => setConfirm(true)}>{session.reset}</button>}
       {failed && <p role="alert">{session.saveFailed}</p>}
     </section>
     <dl className="settings-facts">
       <dt>{copy.version}</dt><dd>{typeof client.health?.version === 'string' ? client.health.version : studioVersion}</dd>
       <dt>{copy.connection}</dt><dd>{mode === 'local' ? messages.header.localConnected : mode === 'demo' ? messages.header.standaloneDemo : copy.unknown}</dd>
-      <dt>{copy.workspace}</dt><dd data-term-skip="true"><code>{workspace || copy.unknown}</code></dd>
+      <dt>{copy.workspace}</dt><dd data-term-skip="true"><code>{workspace?.path || copy.unknown}</code></dd>
     </dl>
   </>;
 }

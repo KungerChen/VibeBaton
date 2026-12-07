@@ -1,24 +1,30 @@
-"""Golden examples for the Phase 13 assistant acceptance fixtures."""
+"""Golden examples for the Studio assistant acceptance fixtures."""
 
 from __future__ import annotations
 
 import http.client
 import json
+import sqlite3
 import subprocess
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from tests.assistant_fixtures import assistant_mock_model, seed_runs, write_stub_cli
+from tests.assistant_fixtures import (
+    WORKSPACE_FAST_MODEL, WORKSPACE_MODEL, WORKSPACE_RUN_IDS, ScriptedModel, ScriptedReply,
+    assistant_mock_model, make_workspace_pair, seed_runs, snapshot_side_effects, write_stub_cli,
+)
 from vibebaton.assistant_cli import run_read_only_cli
 from vibebaton.assistant_tools import REGISTRY, ToolContext, call_tool
-from vibebaton.assistant_transport import ChatMessage, TransportResult, chat_completions
+from vibebaton.assistant_transport import ChatMessage, ToolCall, ToolSpec, TransportResult, chat_completions
 from vibebaton.config import ProviderConfig, parse_config_dict
 from vibebaton.evidence import OUTPUT_TAIL_CHARS
+from vibebaton.model_catalog import get_model_catalog
 from vibebaton.web_server import create_server
 
 
@@ -209,3 +215,56 @@ class AssistantFixtureTests(unittest.TestCase):
                             self.assertNotIn(value, http.text)
         self.assertEqual([json.loads(line)["prompt"] for line in calls.read_text(encoding="utf-8").splitlines()],
                          expected_prompts)
+
+
+class AssistantActionFixtureTests(unittest.TestCase):
+    def test_two_clean_workspaces_with_a_fixed_catalog_and_isolated_runs(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        repo_a, repo_b = make_workspace_pair(root)
+        a, b = snapshot_side_effects(repo_a), snapshot_side_effects(repo_b)
+        self.assertEqual(a.baton_toml, b.baton_toml)
+        self.assertEqual((a.git_status, b.git_status), (b"", b""))
+        for repo, run_id, snapshot in zip((repo_a, repo_b), WORKSPACE_RUN_IDS, (a, b)):
+            with self.subTest(repo=repo.name):
+                self.assertEqual(snapshot.run_states, ((run_id, "RUNNING"),))
+                self.assertTrue(snapshot.events)
+                self.assertIn("state.sqlite", snapshot.baton_files)
+                self.assertIn(f"runs/{run_id}/00_RFC.md", snapshot.baton_files)
+                self.assertEqual(snapshot_side_effects(repo), snapshot)
+                with closing(sqlite3.connect(repo / ".baton" / "state.sqlite")) as connection:
+                    self.assertEqual(connection.execute("SELECT start_sha FROM runs").fetchall(), [(None,)])
+                    self.assertEqual(connection.execute("SELECT * FROM run_execution_locks").fetchall(), [])
+        models = get_model_catalog(cache_path=root / "model_catalog_cache.json")["models"]
+        codex = {model["id"]: model for model in models if "codex_sub" in model["providers"]}
+        self.assertEqual(set(codex), {WORKSPACE_MODEL, WORKSPACE_FAST_MODEL})
+        self.assertEqual(codex[WORKSPACE_FAST_MODEL]["provider_speeds"]["codex_sub"], ["fast"])
+
+    def test_scripted_model_replays_tool_calls_prefetch_deltas_and_cli_text(self) -> None:
+        messages = [ChatMessage("user", "Use the eco budget profile.")]
+        call = ToolCall("proposal-1", "propose_set_budget_profile", '{"profile":"eco"}')
+        release = threading.Event()
+        model = ScriptedModel([
+            ScriptedReply(tool_calls=(call,), wait_for=release),
+            ScriptedReply(text=("A card", " is ready.")),
+            "The CLI card is ready.",
+        ])
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(model.http, messages=messages, tools=[ToolSpec(call.name)])
+            try:
+                self.assertTrue(model.started.wait(5))
+                self.assertEqual(model.requests, [tuple(messages)])
+                self.assertFalse(pending.done())
+            finally:
+                release.set()
+            tool_reply = pending.result(timeout=5)
+        self.assertEqual(tool_reply.tool_calls, [call])
+
+        deltas: list[str] = []
+        prefetch = model.http(messages=messages, on_delta=deltas.append)
+        self.assertEqual(prefetch.text, "A card is ready.")
+        self.assertEqual(deltas, ["A card", " is ready."])
+        cli = model.cli(ProviderConfig("codex_sub"), WORKSPACE_MODEL, None, "Read the current view.", None)
+        self.assertEqual(cli.text, "The CLI card is ready.")
+        self.assertEqual(model.requests, [tuple(messages), tuple(messages), "Read the current view."])
+        with self.assertRaisesRegex(AssertionError, "unexpected call"):
+            model.http(messages=messages)

@@ -29,10 +29,13 @@ export interface RunStoreState {
 export interface RunStoreDeps {
   client: RunStoreClient;
   onError(error: unknown): void;
+  /** The already verified snapshot when Studio opens a workspace-bound run link. */
+  initialSnapshot?: LiveRunSnapshot;
   /** Called with every snapshot the store adopts as the viewed run. */
   onSnapshot?(snapshot: LiveRunSnapshot): void;
   /** Called with every snapshot the stream sends, before the store decides whether to adopt it. */
   onStreamSnapshot?(snapshot: LiveRunSnapshot): void;
+  onStreamError?(): void;
   createEventSource?(url: string): EventSource;
 }
 
@@ -115,11 +118,15 @@ export async function performRunAction(
 export function createRunStore({
   client,
   onError,
+  initialSnapshot,
   onSnapshot,
   onStreamSnapshot,
+  onStreamError,
   createEventSource = (url) => new EventSource(url),
 }: RunStoreDeps) {
-  let state = initialState;
+  let state: RunStoreState = initialSnapshot ? {
+    ...initialState, snapshot: withRecentEvents(initialSnapshot), selectedRunId: runIdOf(initialSnapshot), followLatest: false,
+  } : initialState;
   const listeners = new Set<() => void>();
   let latestStatus: string | null = null;
   let requestSeq = 0;
@@ -216,7 +223,10 @@ export function createRunStore({
     source.addEventListener('snapshot', receiveSnapshot);
     source.addEventListener('event', receiveEvent);
     source.onopen = () => setState({ reconnecting: false });
-    source.onerror = () => setState({ reconnecting: true });
+    source.onerror = () => {
+      setState({ reconnecting: true });
+      onStreamError?.();
+    };
     closeStream = () => {
       active = false;
       source.removeEventListener('snapshot', receiveSnapshot);

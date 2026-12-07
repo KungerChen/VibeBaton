@@ -1,9 +1,21 @@
 import { describe, expect, test, vi } from 'vitest';
 import { AssistantApiClient, detectSecret } from './api';
-import type { AssistantConfig, AssistantModelsResponse, AssistantUsage, ChatEvent, ProbeResponse } from './types';
+import type { AssistantConfig, AssistantModelsResponse, AssistantUsage, CardView, ChatEvent, ProbeResponse } from './types';
 
 const encoder = new TextEncoder();
 const sessionId = 'session-1';
+const workspace = { path: '/projects/fixture', generation: 7 };
+const cardPayload = {
+  card_id: 'card/with space', action: 'set_project_limits', scope: 'project',
+  rows: [{ label: 'Max runs', before: 4, after: 0 }], notes: ['Zero removes the limit.'],
+  workspace_path: '~/fixture', workspace_generation: workspace.generation, after_repo_read: true, relaxing: true,
+  status: 'pending', receipt: null, reason: null, replayed: false, created_at: 1_796_515_200.125,
+};
+const card = {
+  cardId: cardPayload.card_id, action: 'set_project_limits', scope: 'project',
+  rows: cardPayload.rows, notes: cardPayload.notes, workspacePath: '~/fixture', workspaceGeneration: 7,
+  afterRepoRead: true, relaxing: true, status: 'pending', replayed: false, createdAt: cardPayload.created_at,
+} satisfies CardView;
 
 function frame(event: ChatEvent, newline = '\n'): string {
   const { type, ...payload } = event;
@@ -25,7 +37,7 @@ describe('AssistantApiClient', () => {
       { type: 'delta', session_id: sessionId, text: '检查通过' },
       { type: 'done', session_id: sessionId, text: '检查通过', stopped: false, tier: 'query_on_demand_stream',
         references: [{ run_id: 'run-1', task_id: null }], usage: { prompt_tokens: 10, completion_tokens: 4 },
-        reported_cost_usd: null },
+        reported_cost_usd: null, workspace },
     ];
     const multipartDelta = `event: delta\r\ndata: {"session_id":"${sessionId}",\r\ndata: "text":"检查通过"}\r\n\r\n`;
     const script = ': heartbeat\r\n\r\n'
@@ -50,6 +62,97 @@ describe('AssistantApiClient', () => {
       body: JSON.stringify(request), signal: expect.any(AbortSignal),
     });
     expect(onEvent.mock.calls.map(([event]) => event)).toEqual(events);
+  });
+
+  test('decodes the backend attachment events and drops unknown event names', async () => {
+    const boundary = {
+      code: 'BOUNDARY_FINAL_MERGE', title: 'Merging to main requires final sign-off', reason: 'The final merge gate applies.',
+      alternative: 'Review the changes in Sign-off.',
+    };
+    const done: ChatEvent = {
+      type: 'done', session_id: sessionId, text: 'Here are the available actions.', stopped: false,
+      tier: 'page_only', references: [], usage: null, reported_cost_usd: null, workspace,
+    };
+    const payloads = [
+      ['card', cardPayload],
+      ['boundary', { ...boundary, entry_route: '#/run/run%2Fone%20two/signoff' }],
+      ['navigate', { route: '#/settings/providers', label: 'Providers' }],
+      ['navigate', { route: 'https://example.invalid/', label: 'External' }],
+    ] as const;
+    const body = payloads.map(([name, payload]) =>
+      `event: ${name}\ndata: ${JSON.stringify({ session_id: sessionId, ...payload })}\n\n`).join('')
+      + 'event: unknown\ndata: malformed\n\n' + frame(done);
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(eventStream(body));
+    const client = new AssistantApiClient(fetch);
+    const events: ChatEvent[] = [];
+
+    await client.startChat({ message: 'Show actions' }, (event) => events.push(event)).finished;
+
+    expect(events).toEqual([
+      { type: 'card', session_id: sessionId, card },
+      { type: 'boundary', session_id: sessionId, boundary: {
+        ...boundary, entryRoute: { view: 'run', runId: 'run/one two', stage: 'signoff' },
+      } },
+      { type: 'navigate', session_id: sessionId, navigate: {
+        route: { view: 'settings', section: 'providers' }, label: 'Providers',
+      } },
+      done,
+    ]);
+  });
+
+  test('posts to encoded card routes and reads the workspace details from Studio', async () => {
+    const executed = { status: 'executed', receipt: { daily_cost_limit: 0 } };
+    const replay = { status: 'failed', reason: 'invalid_limits', replayed: true };
+    const refreshed = { ...cardPayload, card_id: 'fresh-card', workspace_generation: 8, created_at: cardPayload.created_at + 1 };
+    const details = { ...workspace, is_git_repo: true, branch: null, has_commits: true, has_rfc: true };
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json(executed))
+      .mockResolvedValueOnce(Response.json({ ...executed, replayed: true }))
+      .mockResolvedValueOnce(Response.json(replay))
+      .mockResolvedValueOnce(Response.json(refreshed))
+      .mockResolvedValueOnce(Response.json({ status: 'dismissed' }))
+      .mockResolvedValueOnce(Response.json(details));
+    const client = new AssistantApiClient(fetch);
+
+    await expect(client.confirmCard(card.cardId)).resolves.toEqual({ ok: true, data: executed });
+    await expect(client.confirmCard(card.cardId)).resolves.toEqual({ ok: true, data: { ...executed, replayed: true } });
+    await expect(client.confirmCard(card.cardId)).resolves.toEqual({ ok: true, data: replay });
+    await expect(client.refreshCard(card.cardId)).resolves.toEqual({ ok: true, data: {
+      ...card, cardId: 'fresh-card', workspaceGeneration: 8, createdAt: refreshed.created_at,
+    } });
+    await expect(client.dismissCard(card.cardId)).resolves.toEqual({ ok: true, data: { status: 'dismissed' } });
+    await expect(client.fetchWorkspaceInfo()).resolves.toEqual(details);
+    const url = '/api/assistant/cards/card%2Fwith%20space';
+    expect(fetch.mock.calls).toEqual([
+      [`${url}/confirm`, { method: 'POST' }], [`${url}/confirm`, { method: 'POST' }], [`${url}/confirm`, { method: 'POST' }],
+      [`${url}/refresh`, { method: 'POST' }], [`${url}/dismiss`, { method: 'POST' }],
+      ['/api/workspace/info', { method: 'GET' }],
+    ]);
+  });
+
+  test.each([
+    ['confirmCard', 409, { code: 'CARD_STALE', reason: 'state_changed' }, { code: 'CARD_STALE', reason: 'state_changed' }],
+    ['refreshCard', 409, { code: 'CARD_STALE', reason: 'workspace_changed' }, { code: 'CARD_STALE', reason: 'workspace_changed' }],
+    ['confirmCard', 409, { code: 'CARD_FAILED', reason: 'invalid_limits' }, { code: 'CARD_FAILED', reason: 'invalid_limits' }],
+    ['confirmCard', 409, { code: 'CARD_DISMISSED' }, { code: 'CARD_DISMISSED' }],
+    ['confirmCard', 409, { code: 'SESSION_BUSY', error: 'Answer active' }, { code: 'SESSION_BUSY', message: 'Answer active' }],
+    ['dismissCard', 404, { error: 'Assistant card not found' }, { code: 'CARD_NOT_FOUND', message: 'Assistant card not found' }],
+  ] as const)('%s resolves HTTP %s as a typed card error', async (method, status, body, error) => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json(body, { status }));
+    const client = new AssistantApiClient(fetch);
+
+    await expect(client[method](card.cardId)).resolves.toEqual({ ok: false, status, ...error });
+  });
+
+  test('keeps unexpected HTTP errors and a lost connection distinguishable from card outcomes', async () => {
+    const lostConnection = new TypeError('Connection lost');
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ error: 'Server restarting' }, { status: 503 }))
+      .mockRejectedValueOnce(lostConnection);
+    const client = new AssistantApiClient(fetch);
+
+    await expect(client.confirmCard(card.cardId)).rejects.toMatchObject({ status: 503, message: 'Server restarting' });
+    await expect(client.confirmCard(card.cardId)).rejects.toBe(lostConnection);
   });
 
   test('stops a new chat once its ID is available and aborts the original fetch', async () => {

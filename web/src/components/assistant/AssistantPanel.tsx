@@ -1,24 +1,34 @@
 import './AssistantPanel.css';
-import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import type { Locale } from '../../i18n/messages';
 import { deviceReducesMotion } from '../../lib/motion';
+import { sameWorkspace, type WorkspaceIdentity } from '../../lib/workspaceEvents';
 import { typewriterFrames } from '../guided/GuidedBrainstormStep';
 import { useTypewriterPref } from '../guided/typewriterStore';
+import type { GuidedSessionSwitchLock } from '../guided/useGuidedSession';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/input';
 import { MarkdownView } from '../ui/MarkdownView';
 import { detectSecret } from './api';
 import {
-  assistantStore, useAssistantStore, type AssistantMessage, type AssistantStore, type DividerEntry,
+  assistantStore, latestPendingCard, useAssistantStore, type AssistantMessage, type AssistantStore, type DividerEntry,
 } from './assistantStore';
+import { BoundaryCard } from './BoundaryCard';
+import { ConfirmCard } from './ConfirmCard';
 import { ContextDivider } from './ContextDivider';
+import { NavigateLink } from './NavigateLink';
 import { ASSISTANT_STRINGS } from './strings';
 import { isStreamingTier } from './types';
 
 export interface AssistantPanelProps {
   store?: AssistantStore;
   locale?: Locale;
+  canSend?: boolean;
+  verifiedWorkspace?: WorkspaceIdentity | null;
+  lockGuidedSession?(): GuidedSessionSwitchLock | undefined;
+  composerNotice?: ReactNode;
+  offlineGuide?: ReactNode;
 }
 
 function lastAssistantIndex(messages: readonly AssistantMessage[]): number {
@@ -30,6 +40,10 @@ function lastAssistantIndex(messages: readonly AssistantMessage[]): number {
 
 function dividersBefore(dividers: readonly DividerEntry[], index: number): DividerEntry[] {
   return dividers.filter((divider) => divider.beforeMessageIndex === index);
+}
+
+function workspaceName(path: string): string {
+  return path.split(/[/\\]/).filter(Boolean).at(-1) ?? path;
 }
 
 /** Older replies show in full; only the latest completed reply uses the typewriter. */
@@ -66,50 +80,114 @@ function AssistantReply({ text, animate }: { text: string; animate: boolean }) {
  * The assistant conversation: header, messages, thinking state and composer. The panel itself
  * owns no transport state; the store keeps the conversation across panel remounts.
  */
-export function AssistantPanel({ store, locale: localeOverride }: AssistantPanelProps) {
+export function AssistantPanel({ store, locale: localeOverride, canSend = true, verifiedWorkspace, lockGuidedSession,
+  composerNotice, offlineGuide }: AssistantPanelProps) {
   const { locale } = useI18n();
-  const copy = ASSISTANT_STRINGS[localeOverride ?? locale];
+  const language = localeOverride ?? locale;
+  const copy = ASSISTANT_STRINGS[language];
   const panelStore = store ?? assistantStore;
   const state = useAssistantStore(panelStore);
   const typewriterEnabled = useTypewriterPref();
   const reducedMotion = deviceReducesMotion();
   const titleId = useId();
-  const [input, setInput] = useState('');
+  const input = state.draft;
   const [secretBlocked, setSecretBlocked] = useState(false);
+  const [failedCardId, setFailedCardId] = useState<string | null>(null);
 
   const answer = state.activeAnswer;
   const generating = answer !== null;
-  const streamingTier = state.connection ? isStreamingTier(state.connection.tierDecision) : false;
+  const tierDecision = answer?.tierDecision ?? state.connection?.tierDecision;
+  const streamingTier = tierDecision ? isStreamingTier(tierDecision) : false;
   // A non-stream reply arrives as one full-text delta and then its done event. With the typewriter
   // on, keep that text back so the finished reply can type it out instead of showing it twice.
   const typewriterReply = typewriterEnabled && !reducedMotion && !streamingTier;
   const animateReplies = typewriterReply && !generating;
   const latestAssistant = lastAssistantIndex(state.messages);
+  const primaryCardId = latestPendingCard(state)?.cardId;
+  const workspace = state.currentWorkspace;
   const secretWarning = secretBlocked || state.error?.code === 'SECRET_DETECTED';
   const statusText = answer ? copy.status[answer.status] : '';
 
   function submit() {
     const message = input.trim();
-    if (!message || generating) return;
+    if (!message || generating || !canSend) return;
     if (detectSecret(message)) {
       setSecretBlocked(true);
       return;
     }
     setSecretBlocked(false);
-    setInput('');
-    void panelStore.send(message);
+    void panelStore.send(message, workspace);
   }
 
   function newConversation() {
-    setInput('');
     setSecretBlocked(false);
+    setFailedCardId(null);
     panelStore.newConversation();
+  }
+
+  async function actOnCard(cardId: string, action: 'confirmCard' | 'dismissCard' | 'refreshCard') {
+    setFailedCardId((failed) => failed === cardId ? null : failed);
+    try {
+      const result = await (action === 'confirmCard'
+        ? panelStore.confirmCard(cardId, lockGuidedSession)
+        : panelStore[action](cardId));
+      if (result?.ok === false && (result.code === 'SESSION_BUSY'
+        || (action === 'refreshCard' && result.code === 'CARD_FAILED'))) {
+        setFailedCardId(cardId);
+      }
+    } catch {
+      setFailedCardId(cardId);
+    }
+  }
+
+  function renderOrigin(origin: WorkspaceIdentity | null) {
+    if (!origin || !workspace || sameWorkspace(origin, workspace)) return null;
+    return <p className="assistant-panel__from-project" data-assistant-from-project="true" title={origin.path}>
+      {copy.fromProject.replace('{project}', () => workspaceName(origin.path))}
+    </p>;
+  }
+
+  function renderMessage(message: AssistantMessage, index: number) {
+    switch (message.role) {
+      case 'user':
+        return <p className="assistant-panel__user-text">{message.content}</p>;
+      case 'assistant': {
+        const origin = renderOrigin(message.workspace);
+        if (!origin && !message.content && !message.stopped) return null;
+        return <>
+          {origin}
+          {message.content ? <AssistantReply text={message.content} animate={animateReplies && index === latestAssistant} /> : null}
+          {message.stopped ? <p className="assistant-panel__stopped">{copy.stopped}</p> : null}
+        </>;
+      }
+      case 'card': {
+        const { card } = message;
+        return <ConfirmCard
+          card={card}
+          currentWorkspace={verifiedWorkspace === undefined ? workspace : verifiedWorkspace}
+          generating={generating}
+          isPrimary={card.cardId === primaryCardId}
+          requestFailed={card.cardId === failedCardId}
+          awaitingReceipt={card.awaitingReceipt}
+          onConfirm={() => { void actOnCard(card.cardId, 'confirmCard'); }}
+          onCancel={() => { void actOnCard(card.cardId, 'dismissCard'); }}
+          onRefresh={() => { void actOnCard(card.cardId, 'refreshCard'); }}
+          language={language}
+        />;
+      }
+      case 'boundary':
+        return <BoundaryCard boundary={message.boundary} locale={language}
+          sourceWorkspace={message.sourceWorkspace} verifiedWorkspace={verifiedWorkspace} />;
+      case 'navigate':
+        return <NavigateLink route={message.navigate.route} label={message.navigate.label} locale={language}
+          sourceWorkspace={message.sourceWorkspace} verifiedWorkspace={verifiedWorkspace} />;
+    }
   }
 
   function renderDivider(divider: DividerEntry, key: string) {
     return (
       <li className="assistant-panel__divider" key={key}>
-        <ContextDivider divider={divider} locale={localeOverride ?? locale} />
+        <ContextDivider divider={divider} locale={language} />
       </li>
     );
   }
@@ -119,8 +197,13 @@ export function AssistantPanel({ store, locale: localeOverride }: AssistantPanel
       <header className="assistant-panel__header">
         <div className="assistant-panel__identity">
           <h2 className="assistant-panel__title" id={titleId}>{copy.title}</h2>
+          {workspace ? (
+            <p className="assistant-panel__project" data-assistant-project="true" title={workspace.path}>
+              {workspaceName(workspace.path)}
+            </p>
+          ) : null}
           <p className="assistant-panel__meta">
-            {state.connection ? (
+            {canSend && state.connection ? (
               <>
                 <span data-assistant-channel="true">{copy.channel}: {state.connection.channel}</span>
                 <span data-assistant-model="true">{copy.model}: {state.connection.model}</span>
@@ -128,7 +211,7 @@ export function AssistantPanel({ store, locale: localeOverride }: AssistantPanel
             ) : null}
             <span data-assistant-tier={state.tier}>{copy.tierLabels[state.tier]}</span>
           </p>
-          {state.connection && state.connection.dataDestination ? (
+          {canSend && state.connection?.dataDestination ? (
             <p className="assistant-panel__destination" data-assistant-destination="true">
               {copy.dataDestination} {state.connection.dataDestination}
             </p>
@@ -140,25 +223,20 @@ export function AssistantPanel({ store, locale: localeOverride }: AssistantPanel
       </header>
 
       <ol className="assistant-panel__messages" aria-live="polite">
-        {state.messages.map((message, index) => (
-          <Fragment key={`message-${index}`}>
-            {dividersBefore(state.dividers, index).map((divider, dividerIndex) =>
-              renderDivider(divider, `divider-${index}-${dividerIndex}`))}
-            <li
-              className={`assistant-panel__message assistant-panel__message--${message.role}`}
-              data-role={message.role}
-            >
-              {message.role === 'assistant' ? (
-                <AssistantReply text={message.content} animate={animateReplies && index === latestAssistant} />
-              ) : (
-                <p className="assistant-panel__user-text">{message.content}</p>
-              )}
-              {message.role === 'assistant' && message.stopped ? (
-                <p className="assistant-panel__stopped">{copy.stopped}</p>
+        {state.messages.map((message, index) => {
+          const content = renderMessage(message, index);
+          return (
+            <Fragment key={`message-${index}`}>
+              {dividersBefore(state.dividers, index).map((divider, dividerIndex) =>
+                renderDivider(divider, `divider-${index}-${dividerIndex}`))}
+              {content ? (
+                <li className={`assistant-panel__message assistant-panel__message--${message.role}`} data-role={message.role}>
+                  {content}
+                </li>
               ) : null}
-            </li>
-          </Fragment>
-        ))}
+            </Fragment>
+          );
+        })}
 
         {state.dividers
           .filter((divider) => divider.beforeMessageIndex >= state.messages.length)
@@ -170,6 +248,7 @@ export function AssistantPanel({ store, locale: localeOverride }: AssistantPanel
             data-role="assistant"
             data-active-answer="true"
           >
+            {renderOrigin(answer.workspace)}
             {answer.text && !typewriterReply ? (
               <MarkdownView markdown={answer.text} />
             ) : (
@@ -191,16 +270,18 @@ export function AssistantPanel({ store, locale: localeOverride }: AssistantPanel
         ) : null}
       </ol>
 
-      <div className="assistant-panel__composer">
+      {offlineGuide && <div className="assistant-panel__offline">{offlineGuide}</div>}
+      {(!offlineGuide || composerNotice || input) && <div className="assistant-panel__composer">
+        {composerNotice}
         <Textarea
           className="assistant-panel__input"
           value={input}
           rows={2}
           aria-label={copy.ask}
           placeholder={copy.ask}
-          disabled={generating}
+          disabled={generating || !canSend}
           onChange={(event) => {
-            setInput(event.currentTarget.value);
+            panelStore.setDraft(event.currentTarget.value);
             setSecretBlocked(false);
           }}
           onKeyDown={(event) => {
@@ -216,19 +297,20 @@ export function AssistantPanel({ store, locale: localeOverride }: AssistantPanel
           </p>
         ) : null}
         {state.error && !secretWarning ? (
-          <p className="assistant-panel__error" role="alert">{copy.requestFailed}</p>
+          <p className="assistant-panel__error" role="alert">
+            {state.error.code === 'WORKSPACE_CHANGED' ? copy.workspaceChangedBeforeSend : copy.requestFailed}
+          </p>
         ) : null}
         <div className="assistant-panel__actions">
           <Button
-            variant="default"
-            primary
+            variant={primaryCardId ? 'outline' : 'default'}
             onClick={generating ? () => { void panelStore.stop(); } : submit}
-            disabled={generating ? answer?.stopping : !input.trim()}
+            disabled={generating ? answer?.stopping : !canSend || !input.trim()}
           >
             {generating ? copy.stop : copy.send}
           </Button>
         </div>
-      </div>
+      </div>}
     </aside>
   );
 }

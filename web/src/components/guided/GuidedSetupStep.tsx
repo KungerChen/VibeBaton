@@ -19,6 +19,7 @@ import {
 } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay, formatProviderIdsInText, translateRole } from '../../i18n/presets';
+import { subscribeWorkspaceReadinessChanged } from '../../lib/workspaceEvents';
 import { ProviderTools } from '../settings/ProviderTools';
 import { localizeGuidedError } from './guidedErrors';
 import { CliSummaryBar } from './CliSummaryBar';
@@ -814,8 +815,8 @@ export interface GuidedSetupStepProps {
   api?: GuidedSetupApi;
   /** Share the parent session owner so every queued write is flushed before a workspace switch. */
   guidedSession?: GuidedSessionState;
-  /** Called after the selected workspace has been persisted. */
-  onWorkspaceChanged?(workspace: WorkspaceInfo): void;
+  /** Reports the active workspace and any failure to save the selected path. */
+  onWorkspaceChanged?(workspace: WorkspaceInfo, saveError?: string): void;
   /** Receives what readiness is computed from whenever it changes. */
   onReadiness?(report: SetupReadinessReport): void;
   /** Continue by itself once the workspace is ready, exactly as the Continue button would. */
@@ -853,6 +854,12 @@ function GuidedSetupBody({
 }: Omit<GuidedSetupStepProps, 'api' | 'guidedSession'> & { api: GuidedSetupApi; guidedSession: GuidedSessionState | null }) {
   const copy = MESSAGES[locale].guided.setup;
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
+  // The assistant can initialize Git for this workspace; reread its readiness instead of waiting for a recheck.
+  useEffect(() => subscribeWorkspaceReadinessChanged(() => {
+    void api.getWorkspaceInfo()
+      .then((info) => setWorkspace((current) => (current && current.path === info.path ? info : current)))
+      .catch(() => {});
+  }), [api]);
   const [pathInput, setPathInput] = useState('');
   const [drivers, setDrivers] = useState<CliDriver[]>([]);
   const [entries, setEntries] = useState<Record<string, CliScanEntry>>({});
@@ -1009,10 +1016,16 @@ function GuidedSetupBody({
     setConfiguredProviders(rolesCfg ? Object.keys(rolesCfg.providers) : undefined);
   }, [api]);
 
-  const rememberWorkspace = async (path: string) => {
+  const rememberWorkspace = async ({ path, generation }: WorkspaceInfo) => {
     if (!guidedSession) return;
-    guidedSession.save({ workspace_path: path });
-    await guidedSession.flush();
+    const patch = { workspace_path: path };
+    if (generation !== undefined && api.saveGuidedSession) {
+      // The setup form can already show the selected folder while the session owner still belongs to the source.
+      await api.saveGuidedSession(patch, { path, generation });
+    } else {
+      guidedSession.save(patch);
+      await guidedSession.flush();
+    }
   };
 
   const applyWorkspace = async (info: WorkspaceInfo) => {
@@ -1029,7 +1042,16 @@ function GuidedSetupBody({
     setScanResult(null);
     setDetailsOpen(false);
     signInRefresh.current = null;
-    await rememberWorkspace(info.path);
+    try {
+      await rememberWorkspace(info);
+    } catch (failure) {
+      const current = await api.getWorkspaceInfo().catch(() => info);
+      workspacePath.current = current.path;
+      setWorkspace(current);
+      setPathInput(current.path);
+      onWorkspaceChanged?.(current, errorText(failure, locale));
+      throw failure;
+    }
     setWorkspaceSaved(true);
     onWorkspaceChanged?.(info);
     await Promise.all([scanRegistry(info.path), refreshRolesConfig()]);
@@ -1187,7 +1209,7 @@ function GuidedSetupBody({
   const handleConfirmLineup = () => {
     if (!effectiveLineup || !canContinue || !workspaceSaved) return;
     void run('continue', async () => {
-      if (workspace?.path) await rememberWorkspace(workspace.path);
+      if (workspace?.path) await rememberWorkspace(workspace);
       if (api.saveLastUsedLineup) {
         void api.saveLastUsedLineup({
           roles: effectiveLineup.roles,

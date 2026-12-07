@@ -27,6 +27,13 @@ describe('hashRoute parseHash and formatRoute', () => {
     expect(formatRoute({ view: 'lab', recipeHash })).toBe(recipeHash);
   });
 
+  test('preserves the source project in assistant run links', () => {
+    const route = { view: 'run', runId: 'run-1', stage: 'signoff', workspacePath: 'D:\\projects\\甲 + 乙' } as const;
+    expect(parseHash(formatRoute(route))).toEqual(route);
+    expect(parseHash('#/run/run-1/signoff?workspace=')).toEqual({ view: 'none' });
+    expect(parseHash('#/run/run-1/signoff?workspace=A&workspace=B')).toEqual({ view: 'none' });
+  });
+
   test('URL-encodes and decodes runId and rejects invalid hashes', () => {
     const encoded = formatRoute({ view: 'run', runId: 'run/a b', stage: 'build' });
     expect(encoded).toBe('#/run/run%2Fa%20b/build');

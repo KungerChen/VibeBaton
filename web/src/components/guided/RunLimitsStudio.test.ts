@@ -509,22 +509,21 @@ describe('3. Settings Centre (ProjectDefaults.tsx)', () => {
   async function mountProjectDefaults(
     locale: Locale,
     config: RolesConfigResponse = makeRolesConfig(ZERO_LIMITS),
-    setRunLimitsImpl?: (limits: RunLimits) => Promise<{ limits: RunLimits; config_path: string }>,
   ) {
     const dom = setupDom(locale);
     root = dom.root;
 
     const getRolesConfig = vi.fn(async () => structuredClone(config));
-    const setRunLimits = vi.fn(
-      setRunLimitsImpl ?? (async (limits: RunLimits) => ({ limits, config_path: config.config_path })),
-    );
+    const updateRunLimits = vi.fn(async (changes: Partial<RunLimits>) => ({
+      limits: { ...ZERO_LIMITS, ...config.limits, ...changes }, config_path: config.config_path,
+    }));
     const client = {
       getRolesConfig,
       updateRole: vi.fn(),
       setBudgetProfile: vi.fn(),
       getModelCatalog: vi.fn(async () => ({ models: [] })),
-      setRunLimits,
-    } as unknown as Parameters<typeof ProjectDefaults>[0]['client'] & { setRunLimits: typeof setRunLimits };
+      updateRunLimits,
+    } as unknown as Parameters<typeof ProjectDefaults>[0]['client'];
 
     const onToast = vi.fn();
     const onSaved = vi.fn();
@@ -537,7 +536,7 @@ describe('3. Settings Centre (ProjectDefaults.tsx)', () => {
       );
     });
 
-    return { ...dom, client, setRunLimits, onToast, onSaved };
+    return { ...dom, client, updateRunLimits, onToast, onSaved };
   }
 
   test.each(['en', 'zh'] as const)('renders [data-run-limits] with project scope badge in %s', async (locale) => {
@@ -562,7 +561,7 @@ describe('3. Settings Centre (ProjectDefaults.tsx)', () => {
   });
 
   test('submits valid limits (and empty inputs as 0), triggers onSaved and ok toast', async () => {
-    const { container, setRunLimits, onSaved, onToast } = await mountProjectDefaults('en');
+    const { container, updateRunLimits, onSaved, onToast } = await mountProjectDefaults('en');
     const form = collectElements(container, (el) => el.tagName === 'FORM' && 'data-run-limits' in el.attributes)[0];
     assert(form, 'Missing <form data-run-limits>');
 
@@ -592,7 +591,7 @@ describe('3. Settings Centre (ProjectDefaults.tsx)', () => {
       await (propsOf(form).onSubmit as (e: { preventDefault(): void }) => Promise<void> | void)({ preventDefault() {} });
     });
 
-    expect(setRunLimits).toHaveBeenCalledWith({
+    expect(updateRunLimits).toHaveBeenCalledWith({
       max_invocations: 50,
       max_model_minutes: 15,
       max_reported_cost_usd: 2.5,
@@ -607,16 +606,16 @@ describe('3. Settings Centre (ProjectDefaults.tsx)', () => {
     await act(async () => {
       await (propsOf(form).onSubmit as (e: { preventDefault(): void }) => Promise<void> | void)({ preventDefault() {} });
     });
-    expect(setRunLimits).toHaveBeenLastCalledWith(ZERO_LIMITS);
+    expect(updateRunLimits).toHaveBeenLastCalledWith(ZERO_LIMITS);
   });
 
-  test('rejects invalid limit inputs with role="alert" naming the field and does not call client.setRunLimits', async () => {
+  test('rejects invalid limit inputs with role="alert" naming the field and does not call client.updateRunLimits', async () => {
     for (const [field, badValue, expectedLabel] of [
       ['max_invocations', '1.5', 'Model invocations'],
       ['max_invocations', '-1', 'Model invocations'],
       ['max_reported_cost_usd', 'abc', 'Reported cost (USD)'],
     ] as const) {
-      const { container, setRunLimits } = await mountProjectDefaults('en');
+      const { container, updateRunLimits } = await mountProjectDefaults('en');
       const form = collectElements(container, (el) => el.tagName === 'FORM' && 'data-run-limits' in el.attributes)[0];
       assert(form, 'Missing <form data-run-limits>');
       const input = collectElements(
@@ -637,7 +636,7 @@ describe('3. Settings Centre (ProjectDefaults.tsx)', () => {
         });
       });
 
-      expect(setRunLimits).not.toHaveBeenCalled();
+      expect(updateRunLimits).not.toHaveBeenCalled();
       const alertNode = collectElements(form, (el) => el.attributes.role === 'alert')[0];
       assert(alertNode, `Missing role="alert" for invalid ${field}=${badValue}`);
       expect(alertNode.textContent).toContain(expectedLabel);

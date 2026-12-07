@@ -1,4 +1,4 @@
-"""Contracts and dispatch for the Studio assistant's read-only tools.
+"""Contracts and dispatch for the Studio assistant's tools.
 
 Register a handler with a ToolDef and validate its arguments in the handler.
 Use call_tool for model calls and prefetch so both receive finalized results.
@@ -15,10 +15,16 @@ from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, TypedDict
 
 from . import case_export
+from .assistant_boundaries import (
+    BOUNDARY_CREDENTIALS,
+    BOUNDARY_ENGINE_STATE,
+    BOUNDARY_OUTSIDE_WORKSPACE,
+)
 from .assistant_transport import ToolSpec
 from .config import BatonConfig, approval_policy_of
 
 if TYPE_CHECKING:
+    from .assistant import TurnState
     from .db import StateStore
     from .rfc_format import Locale
     from .workflow_recommend import ReadinessSnapshot
@@ -41,6 +47,7 @@ class ToolContext:
     view: AssistantView
     # Supply the Studio readiness snapshot for this workspace when available.
     readiness: ReadinessSnapshot | None = None
+    turn: TurnState | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -48,12 +55,14 @@ class ToolResult:
     """A JSON-compatible payload with an optional pagination or truncation note.
 
     ``redacted`` counts secret replacements. Home path shortening is for display.
+    ``code`` is a fixed boundary code on refusals and ``None`` otherwise.
     """
 
     ok: bool
     data: dict[str, object]
     truncated: str | None = None
     redacted: int = 0
+    code: str | None = None
 
 
 ToolHandler = Callable[[ToolContext, Mapping[str, object]], ToolResult]
@@ -61,18 +70,26 @@ ToolHandler = Callable[[ToolContext, Mapping[str, object]], ToolResult]
 
 @dataclass(frozen=True)
 class ToolDef(ToolSpec):
-    """A transport schema paired with its local, read-only handler."""
+    """A transport schema paired with a read or a turn event handler."""
 
     handler: ToolHandler = field(kw_only=True)
 
 
-def reject(name: str, reason: str) -> ToolResult:
+def reject(name: str, reason: str, code: str | None = None) -> ToolResult:
     """Return a refusal with the same result envelope as a successful read."""
-    return ToolResult(ok=False, data={"tool": name, "reason": reason})
+    return ToolResult(ok=False, data={"tool": name, "reason": reason}, code=code)
 
 
 class RepoPathError(ValueError):
     """A repository read refusal with a reason safe to send to the caller."""
+
+    def __init__(self, reason: str, code: str | None = None) -> None:
+        super().__init__(reason)
+        self.code = code
+
+
+# Default OpenSSH private-key names are credentials wherever they appear.
+_SSH_KEY_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_xmss")
 
 
 def _check_repo_parts(parts: tuple[str, ...]) -> None:
@@ -81,17 +98,27 @@ def _check_repo_parts(parts: tuple[str, ...]) -> None:
         if part == "..":
             depth -= 1
             if depth < 0:
-                raise RepoPathError("Path escapes the repository.")
+                raise RepoPathError(
+                    "Path escapes the repository.", BOUNDARY_OUTSIDE_WORKSPACE,
+                )
             continue
 
         # Windows can ignore trailing dots and spaces in path components.
         name = part.rstrip(" .").casefold()
         if not name:
             raise RepoPathError("Invalid repository path.")
-        if (name in {".git", ".baton", "node_modules"}
-                or name.startswith((".env", "id_rsa"))
-                or name.endswith((".pem", ".key"))):
+        if name == ".baton":
+            raise RepoPathError(
+                "Path is excluded from repository reads.", BOUNDARY_ENGINE_STATE,
+            )
+        if name in {".git", "node_modules"}:
             raise RepoPathError("Path is excluded from repository reads.")
+        if (name.startswith((".env", *_SSH_KEY_PREFIXES))
+                or name == "credentials.json"
+                or name.endswith((".pem", ".key"))):
+            raise RepoPathError(
+                "Path is excluded from repository reads.", BOUNDARY_CREDENTIALS,
+            )
         depth += 1
 
 
@@ -106,8 +133,23 @@ def resolve_repo_path(repo_root: Path, path: str | Path) -> Path:
     if not raw or "\x00" in raw:
         raise RepoPathError("Invalid repository path.")
     requested = PureWindowsPath(raw)
-    if requested.anchor or ":" in raw:
-        raise RepoPathError("Use a relative repository path without a drive or stream name.")
+    if requested.anchor:
+        raise RepoPathError(
+            "Use a relative repository path without a drive or stream name.",
+            BOUNDARY_OUTSIDE_WORKSPACE,
+        )
+    if ":" in raw:
+        # The stream is refused, but the code belongs to the path owning it.
+        try:
+            _check_repo_parts(PureWindowsPath(raw.split(":", 1)[0]).parts)
+        except RepoPathError as exc:
+            code = exc.code
+        else:
+            code = None
+        raise RepoPathError(
+            "Use a relative repository path without a drive or stream name.",
+            code,
+        )
     _check_repo_parts(requested.parts)
 
     try:
@@ -118,7 +160,9 @@ def resolve_repo_path(repo_root: Path, path: str | Path) -> Path:
     try:
         relative = resolved.relative_to(root)
     except ValueError as exc:
-        raise RepoPathError("Path escapes the repository.") from exc
+        raise RepoPathError(
+            "Path escapes the repository.", BOUNDARY_OUTSIDE_WORKSPACE,
+        ) from exc
     _check_repo_parts(relative.parts)
 
     try:
@@ -208,8 +252,13 @@ REGISTRY: dict[str, ToolDef] = {
 }
 
 
+REPO_READ_TOOLS = frozenset({"read_repo_file", "search_repo_code", "list_repo_files", "get_gate_log"})
+
+
 def call_tool(name: str, context: ToolContext, arguments: object) -> ToolResult:
     """Dispatch a decoded JSON argument object and finalize the result."""
+    if context.turn is not None and name in REPO_READ_TOOLS:
+        context.turn.after_repo_read = True
     tool = REGISTRY.get(name)
     if tool is None:
         result = reject(name, "Unknown tool.")
@@ -219,5 +268,5 @@ def call_tool(name: str, context: ToolContext, arguments: object) -> ToolResult:
         try:
             result = tool.handler(context, arguments)
         except RepoPathError as exc:
-            result = reject(name, str(exc))
+            result = reject(name, str(exc), exc.code)
     return finalize_result(result)

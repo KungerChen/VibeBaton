@@ -1,6 +1,6 @@
 """HTTP handlers for failure diagnosis; web_server routes to these functions.
 
-Each handler takes the server context and returns ``(status, body)``. Request errors raise the
+Handlers return ``(status, body)``. Request errors raise the
 dispatcher's ``_BadRequest`` (400) or ``_LineageError`` (409 with a code).
 """
 
@@ -9,13 +9,15 @@ from __future__ import annotations
 import asyncio
 import threading
 import tomllib
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from . import diagnosis
-from .config import DiagnosisSettings, HotReloadConfig
+from .config import BatonConfig, DiagnosisSettings, HotReloadConfig
+from .db import StateStore
 from .diagnosis import DiagnosisError, DiagnosisSkipped
 from .schemas import RunStatus
 
@@ -44,41 +46,43 @@ def _locale_and_style(payload: dict[str, Any]) -> tuple[str, dict[str, str] | No
         raise _BadRequest(str(exc)) from exc
 
 
-def get_run_diagnosis(server: Any, run_id: str, request_path: str) -> tuple[int, dict[str, Any]]:
-    run = server.store.get_run(run_id)
+def get_run_diagnosis(store: StateStore, run_id: str, request_path: str) -> tuple[int, dict[str, Any]]:
+    run = store.get_run(run_id)
     if run is None:
         return _not_found(run_id)
     selected = parse_qs(urlsplit(request_path).query).get("diagnosis_id", [None])[-1]
     try:
-        overview = diagnosis.diagnosis_overview(server.store, Path(run["repo_path"]), run_id, diagnosis_id=selected)
+        overview = diagnosis.diagnosis_overview(store, Path(run["repo_path"]), run_id, diagnosis_id=selected)
     except DiagnosisError as exc:
         return 404, {"error": str(exc), "code": "UNKNOWN_DIAGNOSIS"}
     return 200, {"run_id": run_id, **overview}
 
 
-def _finish_in_background(server: Any, config: Any, repo: Path, start: diagnosis.DiagnosisStart) -> None:
+def _finish_in_background(
+    store: StateStore, config: BatonConfig, repo: Path, start: diagnosis.DiagnosisStart, credentials_path: Path,
+) -> None:
     # finish_failure_diagnosis records its own outcome event, crashes included.
     asyncio.run(diagnosis.finish_failure_diagnosis(
-        server.store, config, repo, start, credentials_path=server.credentials_path,
+        store, config, repo, start, credentials_path=credentials_path,
     ))
 
 
-def post_run_diagnosis(server: Any, run_id: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    """Start a manual diagnosis (or a re-diagnosis with another model) and return 202 at once."""
+def post_run_diagnosis(
+    store: StateStore, config: BatonConfig, run_id: str, payload: dict[str, Any],
+    *, credentials_path: Path, provider_ready: Callable[[str], bool],
+) -> tuple[int, dict[str, Any]]:
+    """Start a manual diagnosis with the captured workspace and return 202."""
     from .web_server import _BadRequest, _LineageError
 
     locale, style = _locale_and_style(payload)
     model = payload.get("model")
     if model is not None and (not isinstance(model, str) or not model.strip()):
         raise _BadRequest("model must be a non-empty provider:model string or null")
-    store = server.store
     run = store.get_run(run_id)
     if run is None:
         return _not_found(run_id)
     if run["status"] != RunStatus.FAILED.value:
         raise _LineageError("RUN_NOT_FAILED", f"Run {run_id} is {run['status']}, not FAILED")
-    with server.config_lock:
-        config = server.loader.current
     repo = Path(run["repo_path"])
     target = None
     if model is not None:
@@ -94,8 +98,7 @@ def post_run_diagnosis(server: Any, run_id: str, payload: dict[str, Any]) -> tup
         try:
             start = diagnosis.start_failure_diagnosis(
                 store, config, repo, run_id, trigger="manual", target=target, locale=locale,
-                expression_style=style, credentials_path=server.credentials_path,
-                provider_ready=lambda name: server.provider_checks(config, (name,))[name]["ok"],
+                expression_style=style, credentials_path=credentials_path, provider_ready=provider_ready,
             )
         except DiagnosisSkipped as exc:
             if exc.reason == "limit_reached":
@@ -104,7 +107,7 @@ def post_run_diagnosis(server: Any, run_id: str, payload: dict[str, Any]) -> tup
         except DiagnosisError as exc:
             raise _LineageError("RUN_NOT_FAILED", str(exc)) from exc
     threading.Thread(
-        target=_finish_in_background, args=(server, config, repo, start),
+        target=_finish_in_background, args=(store, config, repo, start, credentials_path),
         name=f"diagnosis-{run_id}", daemon=True,
     ).start()
     return 202, {
@@ -113,8 +116,11 @@ def post_run_diagnosis(server: Any, run_id: str, payload: dict[str, Any]) -> tup
     }
 
 
-def post_diagnosis_chat(server: Any, run_id: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    """One synchronous follow-up turn; the server keeps the history."""
+def post_diagnosis_chat(
+    store: StateStore, config: BatonConfig, run_id: str, payload: dict[str, Any],
+    *, credentials_path: Path,
+) -> tuple[int, dict[str, Any]]:
+    """Run a follow-up and save its history with the captured workspace."""
     from .web_server import _BadRequest, _LineageError
 
     diagnosis_id = payload.get("diagnosis_id")
@@ -124,15 +130,13 @@ def post_diagnosis_chat(server: Any, run_id: str, payload: dict[str, Any]) -> tu
     if not isinstance(message, str) or not message.strip() or len(message) > diagnosis.MAX_CHAT_MESSAGE_CHARS:
         raise _BadRequest(f"message must be non-empty text of at most {diagnosis.MAX_CHAT_MESSAGE_CHARS} characters")
     locale, style = _locale_and_style(payload)
-    run = server.store.get_run(run_id)
+    run = store.get_run(run_id)
     if run is None:
         return _not_found(run_id)
-    with server.config_lock:
-        config = server.loader.current
     try:
         reply = diagnosis.run_diagnosis_chat(
-            server.store, config, Path(run["repo_path"]), run_id, diagnosis_id, message, locale=locale,
-            expression_style=style, credentials_path=server.credentials_path,
+            store, config, Path(run["repo_path"]), run_id, diagnosis_id, message, locale=locale,
+            expression_style=style, credentials_path=credentials_path,
         )
     except DiagnosisSkipped as exc:
         raise _LineageError("RUN_LIMIT_REACHED", f"Run {run_id} has reached its limits") from exc

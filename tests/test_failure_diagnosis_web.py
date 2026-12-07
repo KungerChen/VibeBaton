@@ -24,12 +24,15 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from tests.lineage_fixtures import LineageFixture
 from tests.test_failure_diagnosis import EngineCliFake, FailedRun, FakeDiagnostician, ready_probe
-from vibebaton import credentials
+from vibebaton import credentials, diagnosis, web_diagnosis
+from vibebaton.db import StateStore
 from vibebaton.report import compute_run_limit_state
+from vibebaton.schemas import RunStatus
 from vibebaton.web_server import create_server
 
 CONFIG_TOML = """\
@@ -65,7 +68,7 @@ model = "gemini-4-carbon@medium"
 provider = "codex_sub"
 model = "gpt-6.2-sol@max"
 """
-ROLES_KEYS = {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits", "policies"}
+ROLES_KEYS = {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits", "policies", "workspace"}
 
 
 def agy_reply(text: str) -> str:
@@ -137,6 +140,42 @@ class _RunServerCase(_ServerCase):
 class DiagnosisApiTests(_RunServerCase):
     def setUp(self) -> None:
         self.setup_run()
+
+    def test_manual_diagnosis_keeps_its_store_if_workspace_switches_before_worker_runs(self) -> None:
+        target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        target_store = StateStore(target / ".baton" / "state.sqlite", workspace=target)
+        run_id = self.run.run_id
+        target_store.create_run(target, target / "README.md", run_id=run_id)
+        target_store.update_run_status(run_id, RunStatus.FAILED)
+        before = target_store.get_events(run_id, limit=-1)
+        source = {"path": str(self.server.repo_path), "generation": self.server.workspace_generation}
+        query = urlencode({"expected_workspace": json.dumps(source)})
+        worker_ready, worker_release, worker_done = threading.Event(), threading.Event(), threading.Event()
+        finish = web_diagnosis._finish_in_background
+
+        def delayed_finish(*args: Any) -> None:
+            worker_ready.set()
+            try:
+                if worker_release.wait(10):
+                    finish(*args)
+            finally:
+                worker_done.set()
+
+        with patch.object(web_diagnosis, "_finish_in_background", side_effect=delayed_finish):
+            try:
+                status, started = self.request("POST", f"{self.path}?{query}", {"locale": "en"})
+                self.assertEqual(status, 202, started)
+                self.assertTrue(worker_ready.wait(5), "Diagnosis worker did not start")
+                status, switched = self.request("POST", "/api/workspace/select", {"path": str(target)})
+                self.assertEqual(status, 200, switched)
+            finally:
+                worker_release.set()
+            self.assertTrue(worker_done.wait(5), "Diagnosis worker did not finish")
+
+        source_diagnoses = diagnosis.list_diagnoses(self.run.store, run_id)
+        self.assertEqual([(item["diagnosis_id"], item["status"]) for item in source_diagnoses],
+                         [(started["diagnosis_id"], "completed")])
+        self.assertEqual(target_store.get_events(run_id, limit=-1), before)
 
     def test_manual_diagnosis_runs_in_the_background(self) -> None:
         status, started = self.request("POST", self.path, {
@@ -231,7 +270,6 @@ class DiagnosisApiTests(_RunServerCase):
         status, body = self.request("POST", self.path, {"locale": "en"})
         self.assertEqual((status, body["code"]), (409, "DIAGNOSIS_IN_PROGRESS"))
 
-        from vibebaton.schemas import RunStatus
         self.run.store.update_run_status(self.run.run_id, RunStatus.PAUSED)
         status, body = self.request("POST", self.path, {"locale": "en"})
         self.assertEqual((status, body["code"]), (409, "RUN_NOT_FAILED"))
@@ -364,7 +402,6 @@ class WebStartAutoDiagnosisTests(_ServerCase):
 
     def test_web_start_diagnoses_its_failure_once(self) -> None:
         from vibebaton import cli
-        from vibebaton.db import StateStore
 
         fixture = self.enterContext(LineageFixture())
         fixture.add_commit(".gitignore", ".baton/\n", "Ignore runtime files")

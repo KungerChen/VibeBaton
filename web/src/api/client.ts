@@ -3,6 +3,7 @@ import { PRESET_REGISTRY, findPreset, presetToItem } from '../data/presets';
 import { buildOfficialStage1Case, parseAndValidateCaseBundle } from '../engine/caseReplay';
 import { simulateGraph, validateGraph } from '../engine/localSimulator';
 import type { Locale } from '../i18n/messages';
+import type { WorkspaceIdentity } from '../lib/workspaceEvents';
 import {
   derivePreset, gatesForPreset, normalizeGates,
   type APPROVAL_PRESETS, type ApprovalGate, type ApprovalPreset,
@@ -166,6 +167,8 @@ export interface RolesConfigUpdateResult {
 export interface RolesConfigResponse extends BaseRolesConfigResponse {
   /** Absent on pre-policy servers. */
   policies?: RolesConfigUpdateResult['policies'];
+  /** The workspace these values were read from; form saves send it back so a switched server refuses them. */
+  workspace?: WorkspaceIdentity;
 }
 
 // Guided Studio payloads. These mirror the M1 backend contracts in
@@ -360,6 +363,8 @@ export interface CliLoginResult {
 
 export interface WorkspaceInfo {
   path: string;
+  /** The local server includes the generation when reading or selecting the workspace. */
+  generation?: number;
   is_git_repo: boolean;
   branch: string | null;
   has_commits: boolean;
@@ -384,6 +389,8 @@ export interface BrainstormMessage {
 export interface BrainstormChatRequest {
   /** Full conversation so far, oldest first; must end with a user message. */
   messages: BrainstormMessage[];
+  /** The workspace identity returned with the Guided session. */
+  expected_workspace?: WorkspaceIdentity;
   scenario?: string | null;
   offline?: boolean;
   locale?: 'en' | 'zh';
@@ -589,6 +596,9 @@ export interface GuidedSession {
   open_drawer: { run_id: string; task_id: string } | null;
   [key: string]: unknown;
 }
+
+/** Workspace identity is read alongside the session and is separate from the saved document. */
+export type GuidedSessionSnapshot = GuidedSession & { readonly workspace?: WorkspaceIdentity };
 
 /** Object fields merge, arrays replace; null entries delete lineup map entries. */
 export interface GuidedSessionPatch {
@@ -1268,8 +1278,17 @@ export class BatonApiClient {
   constructor(
     baseUrl = '',
     private readonly fetchImpl: typeof fetch = (...args) => globalThis.fetch(...args),
+    private readonly runWorkspace?: WorkspaceIdentity,
   ) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
+  }
+
+  /** Bind run requests and their Sign-Off workspace actions to a verified project. */
+  withRunWorkspace(workspace: WorkspaceIdentity): BatonApiClient {
+    const client = new BatonApiClient(this.baseUrl, this.fetchImpl, workspace);
+    client.mode = this.mode;
+    client.health = this.health;
+    return client;
   }
 
   async init(): Promise<ApiMode> {
@@ -1352,9 +1371,10 @@ export class BatonApiClient {
     };
   }
 
-  async updateRolesConfig(body: RolesConfigUpdateRequest): Promise<RolesConfigUpdateResult> {
+  async updateRolesConfig(body: RolesConfigUpdateRequest, expectedWorkspace?: WorkspaceIdentity): Promise<RolesConfigUpdateResult> {
     if (this.mode === 'local') {
-      return this.requestJson('/api/config/roles', { method: 'POST', body });
+      const payload = expectedWorkspace ? { ...body, expected_workspace: expectedWorkspace } : body;
+      return this.requestJson('/api/config/roles', { method: 'POST', body: payload });
     }
     const policy = body.policies.approval_policy;
     const gates = typeof policy === 'string' ? gatesForPreset(policy) : normalizeGates(policy);
@@ -1362,9 +1382,10 @@ export class BatonApiClient {
     return { policies: { approval_policy: structuredClone(this.demoApprovalPolicy) } };
   }
 
-  async setBudgetProfile(profile: BudgetProfile): Promise<BudgetConfigResponse> {
+  async setBudgetProfile(profile: BudgetProfile, expectedWorkspace?: WorkspaceIdentity): Promise<BudgetConfigResponse> {
     if (this.mode === 'local') {
-      return this.requestJson('/api/config/budget', { method: 'PUT', body: { budget_profile: profile } });
+      const body = { budget_profile: profile, ...(expectedWorkspace && { expected_workspace: expectedWorkspace }) };
+      return this.requestJson('/api/config/budget', { method: 'PUT', body });
     }
     this.demoBudgetProfile = profile;
     return { budget_profile: profile, model_catalog: structuredClone(DEMO_ROLES_CONFIG.model_catalog) };
@@ -1376,6 +1397,17 @@ export class BatonApiClient {
     }
     this.demoLimits = { ...limits };
     return { limits: { ...limits }, config_path: DEMO_ROLES_CONFIG.config_path };
+  }
+
+  async updateRunLimits(
+    changes: Partial<RunLimits>,
+    expectedWorkspace?: WorkspaceIdentity,
+  ): Promise<LimitsConfigResponse> {
+    if (this.mode === 'local') {
+      const body = expectedWorkspace ? { ...changes, expected_workspace: expectedWorkspace } : changes;
+      return this.requestJson('/api/config/limits', { method: 'PATCH', body });
+    }
+    return this.setRunLimits({ ...this.demoLimits, ...changes });
   }
 
   async getDiagnosisConfig(): Promise<DiagnosisConfigResponse> {
@@ -1505,10 +1537,13 @@ export class BatonApiClient {
     return this.requestJson('/api/rfc/format', { method: 'POST', body: req }, signal);
   }
 
-  async updateRole(role: string, payload: { provider?: string; model: string }): Promise<RoleConfig> {
+  async updateRole(
+    role: string, payload: { provider?: string; model: string }, expectedWorkspace?: WorkspaceIdentity,
+  ): Promise<RoleConfig> {
+    const body = expectedWorkspace ? { ...payload, expected_workspace: expectedWorkspace } : payload;
     const { role: updated } = await this.requestJson<{ role: WireRoleConfig }>(
       `/api/config/roles/${encodeURIComponent(role)}`,
-      { method: 'PUT', body: payload },
+      { method: 'PUT', body },
     );
     return toRoleConfig(updated);
   }
@@ -1578,6 +1613,10 @@ export class BatonApiClient {
       `/api/runs/${encodeURIComponent(id)}/report${query}`,
     );
     return battle_report_markdown;
+  }
+
+  runReportUrl(id: string): string {
+    return `${this.baseUrl}${this.workspaceRequestPath(`/api/runs/${encodeURIComponent(id)}/report`)}`;
   }
 
   async exportRunCase(
@@ -1758,21 +1797,23 @@ export class BatonApiClient {
     return this.requestJson('/api/brainstorm/chat', { method: 'POST', body: payload });
   }
 
-  async getGuidedSession(): Promise<GuidedSession> {
-    const { session } = await this.requestJson<{ session: GuidedSession }>('/api/guided/session');
-    return session;
+  async getGuidedSession(): Promise<GuidedSessionSnapshot> {
+    const { session, workspace } = await this.requestJson<{ session: GuidedSession; workspace?: WorkspaceIdentity }>(
+      '/api/guided/session',
+    );
+    return workspace ? { ...session, workspace } : session;
   }
 
-  async saveGuidedSession(session: GuidedSessionPatch): Promise<GuidedSession> {
+  async saveGuidedSession(session: GuidedSessionPatch, expectedWorkspace?: WorkspaceIdentity): Promise<GuidedSession> {
     const response = await this.requestJson<{ session: GuidedSession }>('/api/guided/session', {
-      method: 'PUT', body: { session },
+      method: 'PUT', body: { session, expected_workspace: expectedWorkspace },
     });
     return response.session;
   }
 
-  async resetGuidedSession(): Promise<GuidedSession> {
+  async resetGuidedSession(expectedWorkspace?: WorkspaceIdentity): Promise<GuidedSession> {
     const { session } = await this.requestJson<{ session: GuidedSession }>('/api/guided/session/reset', {
-      method: 'POST', body: {},
+      method: 'POST', body: { expected_workspace: expectedWorkspace },
     });
     return session;
   }
@@ -1951,7 +1992,15 @@ export class BatonApiClient {
   }
 
   streamUrl(): string {
-    return `${this.baseUrl}/api/runs/stream`;
+    return `${this.baseUrl}${this.workspaceRequestPath('/api/runs/stream')}`;
+  }
+
+  private workspaceRequestPath(path: string): string {
+    const scoped = path === '/api/runs' || path.startsWith('/api/runs/')
+      || path === '/api/workspace/open' || path === '/api/workspace/stash/restore';
+    if (!this.runWorkspace || !scoped) return path;
+    const query = new URLSearchParams({ expected_workspace: JSON.stringify(this.runWorkspace) });
+    return `${path}${path.includes('?') ? '&' : '?'}${query}`;
   }
 
   private async probeHealth(signal: AbortSignal): Promise<Record<string, unknown> | null> {
@@ -1963,7 +2012,7 @@ export class BatonApiClient {
 
   private async requestJson<T>(
     path: string,
-    write?: { method: 'POST' | 'PUT' | 'DELETE'; body?: object },
+    write?: { method: 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: object },
     signal?: AbortSignal,
     plainGet = false,
   ): Promise<T> {
@@ -1977,7 +2026,8 @@ export class BatonApiClient {
       } : {}),
       ...(signal ? { signal } : {}),
     } : plainGet && !signal ? undefined : { method: 'GET' as const, ...(signal ? { signal } : {}) };
-    const response = await this.fetchImpl(`${this.baseUrl}${path}`, init);
+    const requestPath = this.workspaceRequestPath(path);
+    const response = await this.fetchImpl(`${this.baseUrl}${requestPath}`, requestPath === path ? init : { ...init, cache: 'no-store' });
 
     if (!response.ok) {
       const body: unknown = await response.json().catch(() => null);

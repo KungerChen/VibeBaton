@@ -1,4 +1,4 @@
-"""HTTP handlers for Studio assistant settings, model discovery, and chat."""
+"""HTTP handlers for Studio assistant settings, model discovery, chat, and cards."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from .assistant import (
     CUSTOM_API_PROVIDER, InvalidMessage, ModelOption, SessionBusy, UsageLedger, answer,
     cli_model_options, http_model_options, resolve_api_config, stop,
 )
+from .assistant_actions import ActionContext, CardResponse, confirm_card, dismiss_card, refresh_card
 from .assistant_cli import _read_only_provider
 from .assistant_config import ApiConfig, AssistantConfig, _non_secret_url
 from .assistant_probe import decide_tier, probe_endpoint
@@ -229,6 +230,7 @@ def get_models(server: _CanvasHTTPServer) -> tuple[int, dict[str, object]]:
     with server.config_lock:
         api = assistant_config.load(server.assistant_config_path).api
         config = server.loader.current
+        repo_root, generation = server.repo_path, server.workspace_generation
         key = resolve_http_api_key(CUSTOM_API_PROVIDER, server.credentials_path) if api.source == "custom" else None
 
     catalog = model_catalog.get_model_catalog(cache_path=_model_catalog_cache_path(server.credentials_path))["models"]
@@ -238,7 +240,7 @@ def get_models(server: _CanvasHTTPServer) -> tuple[int, dict[str, object]]:
         for name, provider in config.providers.items() if provider.type == "http"
     ]
     try:
-        readiness = build_readiness_snapshot(server.repo_path, config, server.credentials_path, models=catalog).providers
+        readiness = build_readiness_snapshot(repo_root, config, server.credentials_path, models=catalog).providers
     except Exception:  # noqa: BLE001 - preserve the HTTP choices if a local readiness check fails.
         readiness = ()
     models = providers.get(api.source)
@@ -261,6 +263,7 @@ def get_models(server: _CanvasHTTPServer) -> tuple[int, dict[str, object]]:
             models_status = 502
 
     body: dict[str, object] = {
+        "workspace": {"path": str(repo_root), "generation": generation},
         "source": api.source,
         "providers": provider_options,
         "clis": _cli_options(config, catalog, readiness),
@@ -365,7 +368,7 @@ def _chat_view(value: object) -> AssistantView:
 
 def post_chat(handler: _CanvasRequestHandler, body: dict[str, object]) -> None:
     """Open SSE only after the question is accepted. An omitted ID starts a new chat."""
-    from .web_server import _BadRequest
+    from .web_server import _BadRequest, _expected_workspace
 
     session_id = body.get("session_id")
     if session_id is not None and (not isinstance(session_id, str) or not session_id.strip()):
@@ -374,14 +377,21 @@ def post_chat(handler: _CanvasRequestHandler, body: dict[str, object]) -> None:
     if not isinstance(message, str):
         raise _BadRequest("message must be a string")
     view = _chat_view(body.get("view", {}))
+    expected = _expected_workspace(body)
     server = handler.server
     with server.config_lock:
-        config = assistant_config.load(server.assistant_config_path)
-        repo_root, store, project = server.repo_path, server.store, server.loader.current
-        ledger = _usage_ledger(server, repo_root)
-        registry = server.assistant_sessions
-        registry.idle_hours = config.advanced.session_idle_hours
-        session = registry.create() if session_id is None else registry.get(session_id)
+        repo_root, generation = server.repo_path, server.workspace_generation
+        workspace_changed = expected is not None and expected != (str(repo_root), generation)
+        if not workspace_changed:
+            config = assistant_config.load(server.assistant_config_path)
+            store, project = server.store, server.loader.current
+            ledger = _usage_ledger(server, repo_root)
+            registry = server.assistant_sessions
+            registry.idle_hours = config.advanced.session_idle_hours
+            session = registry.create() if session_id is None else registry.get(session_id)
+    if workspace_changed:
+        handler._send_json(409, {"code": "WORKSPACE_CHANGED", "error": "The workspace changed before the message was accepted"})
+        return
     if session is None:
         handler._send_json(404, {"error": "Assistant session not found"})
         return
@@ -410,7 +420,8 @@ def post_chat(handler: _CanvasRequestHandler, body: dict[str, object]) -> None:
 
     try:
         answer(session, message, view, config, chat_completions, store, repo_root, ledger, emit,
-               project_config=project, credentials_path=server.credentials_path)
+               project_config=project, credentials_path=server.credentials_path,
+               action_context=ActionContext(server, session.session_id, view.get("locale", "en"), generation))
     except InvalidMessage as exc:
         if session_id is None:
             registry.discard(session.session_id)
@@ -424,3 +435,15 @@ def post_chat_stop(server: _CanvasHTTPServer, session_id: str) -> tuple[int, dic
     if session is None:
         return 404, {"error": "Assistant session not found"}
     return 200, {"stopped": stop(session), "session_id": session_id}
+
+
+def post_card_confirm(server: _CanvasHTTPServer, card_id: str) -> CardResponse:
+    return confirm_card(server, server.card_registry, server.assistant_sessions, card_id)
+
+
+def post_card_refresh(server: _CanvasHTTPServer, card_id: str) -> CardResponse:
+    return refresh_card(server, server.card_registry, server.assistant_sessions, card_id)
+
+
+def post_card_dismiss(server: _CanvasHTTPServer, card_id: str) -> CardResponse:
+    return dismiss_card(server.card_registry, server.assistant_sessions, card_id)

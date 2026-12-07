@@ -1,0 +1,20 @@
+.assistant-navigate-link {
+  justify-self: start;
+  padding-block: 0.25rem;
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  text-decoration: underline;
+  text-underline-offset: 0.125rem;
+}
+
+.assistant-navigate-link:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.assistant-navigate-link[data-navigate-elsewhere] {
+  color: var(--muted-foreground);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}

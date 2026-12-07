@@ -1,4 +1,11 @@
-"""Disposable Studio assistant fixtures for M4-T2 and M4-T3.
+"""Disposable Studio assistant workspaces and scripted model replies.
+
+For action tests, ``repo_a, repo_b = make_workspace_pair(root)`` creates two
+fresh Git repos. Point both servers at ``root / "credentials.json"`` to load
+the same fixed model catalog. Compare ``snapshot_side_effects(repo)`` before
+and after a proposal. Patch ``web_assistant.chat_completions`` with
+``ScriptedModel(...).http`` for either HTTP tier and
+``assistant.run_read_only_cli`` with ``ScriptedModel(...).cli`` for the CLI tier.
 
 Create a Studio server with a fresh temporary repo and sibling credentials and
 settings files. Seed its own StateStore before serving requests.
@@ -37,14 +44,20 @@ and returns ``reply`` for ordinary requests.
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
 import sys
+import threading
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
 from tests.http_mock_server import MockChatCompletionsServer, MockResponse, RecordedRequest
+from vibebaton.assistant_cli import CancellationSignal, ReadOnlyCliResult
+from vibebaton.assistant_transport import ChatMessage, ToolCall, ToolSpec, TransportResult
+from vibebaton.config import ProviderConfig, find_config_path, load_config
 from vibebaton.db import StateStore, run_directory
 from vibebaton.evidence import record_gate_receipts
 from vibebaton.gates import GateCommandResult
@@ -59,6 +72,15 @@ class SeededRuns:
     verify_cmd: str
     exit_code: int
     log_key: str
+
+
+def _fixture_git(repo: Path, *args: str) -> bytes:
+    return subprocess.run(
+        ["git", "--no-optional-locks", "-C", str(repo), "-c", "core.hooksPath=.git/hooks",
+         "-c", "core.excludesfile=.git/info/exclude", "-c", "core.autocrlf=false", "-c", "commit.gpgSign=false",
+         "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args],
+        check=True, capture_output=True, timeout=15,
+    ).stdout
 
 
 def seed_runs(store: StateStore, repo: Path, credentials: Path) -> SeededRuns:
@@ -80,12 +102,9 @@ def seed_runs(store: StateStore, repo: Path, credentials: Path) -> SeededRuns:
         f"raise SystemExit({exit_code})\n",
         encoding="utf-8",
     )
-    git = ["git", "-C", str(repo), "-c", "core.hooksPath=.git/hooks",
-           "-c", "core.excludesfile=.git/info/exclude", "-c", "commit.gpgSign=false",
-           "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"]
     for args in (("init", "-q", "-b", "main"), ("add", ".gitignore", rfc.name, check.name),
                  ("commit", "-qm", "Initialize assistant fixture")):
-        subprocess.run([*git, *args], check=True, capture_output=True, timeout=15)
+        _fixture_git(repo, *args)
 
     result = subprocess.run([sys.executable, check.name], cwd=repo, capture_output=True,
                             encoding="utf-8", timeout=15)
@@ -120,6 +139,156 @@ def seed_runs(store: StateStore, repo: Path, credentials: Path) -> SeededRuns:
 
 _USAGE = {"prompt_tokens": 11, "completion_tokens": 3}
 _CONVERSATION_HEADER = "\n\nConversation data (JSON):\n"
+
+
+WORKSPACE_RUN_IDS = ("run-20261206-140001-a11ce0", "run-20261206-140002-b0b000")
+WORKSPACE_MODEL = "gpt-6.2-sol"
+WORKSPACE_FAST_MODEL = "gpt-6.2-astra"
+_WORKSPACE_CONFIG = f"""# Studio action fixture
+[policies]
+budget_profile = "balanced" # Project default
+require_human_approval_at = ["milestone_signoff", "final_merge"]
+
+[limits]
+max_invocations = 25
+max_model_minutes = 0.0
+max_reported_cost_usd = 5.0
+
+[providers.codex_sub]
+type = "cli"
+command = ["codex", "exec", "--model", "{{model}}"]
+
+[roles.L0]
+provider = "codex_sub"
+model = "{WORKSPACE_MODEL}@high"
+"""
+
+
+def make_workspace_pair(tmp: Path) -> tuple[Path, Path]:
+    """Make two clean workspaces with identical TOML and distinct running runs."""
+    tmp = tmp.resolve()
+    repos = tmp / "A", tmp / "B"
+    for repo, run_id in zip(repos, WORKSPACE_RUN_IDS):
+        repo.mkdir(parents=True)
+        (repo / "baton.toml").write_bytes(_WORKSPACE_CONFIG.encode("utf-8"))
+        (repo / ".gitignore").write_bytes(b"/.baton/\n")
+        rfc = repo / "README.md"
+        rfc.write_bytes(b"# Studio action fixture\n")
+        _fixture_git(repo, "init", "-q", "-b", "main")
+        _fixture_git(repo, "add", ".gitignore", "baton.toml", rfc.name)
+        _fixture_git(repo, "commit", "-qm", "Initialize Studio action fixture")
+        store = StateStore(repo / ".baton" / "state.sqlite", workspace=repo)
+        store.create_run(repo, rfc, run_id=run_id)
+        store.update_run_status(run_id, RunStatus.RUNNING)
+
+    catalog = {
+        "models": [], "retired_ids": [], "cli_declared": {}, "feed_efforts": {},
+        "cli_models": {"codex_sub": {WORKSPACE_MODEL: ["high"], WORKSPACE_FAST_MODEL: ["high", "xhigh"]}},
+        "cli_speeds": {"codex_sub": {WORKSPACE_MODEL: [], WORKSPACE_FAST_MODEL: ["fast"]}},
+    }
+    (tmp / "model_catalog_cache.json").write_text(json.dumps(catalog), encoding="utf-8")
+    return repos
+
+
+@dataclass(frozen=True)
+class SideEffectsSnapshot:
+    events: tuple[tuple[object, ...], ...]
+    run_states: tuple[tuple[str, str], ...]
+    baton_toml: bytes
+    git_status: bytes
+    baton_files: tuple[str, ...]
+
+
+def snapshot_side_effects(repo: Path) -> SideEffectsSnapshot:
+    """Read the construction state without invoking StateStore's lock reaper."""
+    repo = repo.resolve()
+    config_path = find_config_path(repo)
+    db_path = repo / load_config(config_path).daemon.db_path
+    with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=rw", uri=True)) as connection:
+        connection.execute("PRAGMA query_only = ON")
+        connection.execute("BEGIN")
+        events = tuple(connection.execute("SELECT * FROM events ORDER BY id"))
+        run_states = tuple(connection.execute("SELECT id, status FROM runs ORDER BY id"))
+    baton = repo / ".baton"
+    return SideEffectsSnapshot(
+        events=events, run_states=run_states, baton_toml=config_path.read_bytes(),
+        git_status=_fixture_git(repo, "status", "--porcelain"),
+        baton_files=tuple(sorted(path.relative_to(baton).as_posix() for path in baton.rglob("*") if path.is_file())),
+    )
+
+
+@dataclass(frozen=True)
+class ScriptedReply:
+    """One model reply. A tuple of strings is streamed as individual deltas."""
+
+    text: str | tuple[str, ...] = ""
+    tool_calls: tuple[ToolCall, ...] = ()
+    wait_for: threading.Event | None = None
+
+    @property
+    def chunks(self) -> tuple[str, ...]:
+        return (self.text,) if isinstance(self.text, str) else self.text
+
+
+class ScriptedModel:
+    """Replay model replies in order and capture the input to each model call.
+
+    Use ``http`` for tool and prefetch transport and ``cli`` for CLI prefetch.
+    ``started`` signals that the request was recorded before a blocked reply.
+    """
+
+    def __init__(self, replies: Iterable[ScriptedReply | str]) -> None:
+        self._replies = deque(ScriptedReply(reply) if isinstance(reply, str) else reply for reply in replies)
+        self._lock = threading.Lock()
+        self.requests: list[tuple[ChatMessage, ...] | str] = []
+        self.started = threading.Event()
+
+    def _reply(self, request: tuple[ChatMessage, ...] | str) -> ScriptedReply:
+        with self._lock:
+            if not self._replies:
+                raise AssertionError("The scripted model received an unexpected call")
+            reply = self._replies.popleft()
+            self.requests.append(request)
+        self.started.set()
+        if reply.wait_for is not None and not reply.wait_for.wait(15):
+            raise AssertionError("The scripted model reply was not released")
+        return reply
+
+    def http(
+        self,
+        *,
+        messages: Sequence[ChatMessage],
+        tools: Sequence[ToolSpec] = (),
+        on_delta: Callable[[str], None] | None = None,
+        cancel_token: CancellationSignal | None = None,
+        **options: object,
+    ) -> TransportResult:
+        reply = self._reply(tuple(messages))
+        if cancel_token is not None and cancel_token.cancelled:
+            return TransportResult(cancelled=True)
+        if reply.tool_calls and not tools:
+            raise AssertionError("Tool calls require the tool tier")
+        if on_delta is not None:
+            for chunk in reply.chunks:
+                if chunk:
+                    on_delta(chunk)
+        return TransportResult(
+            text="".join(reply.chunks), tool_calls=list(reply.tool_calls), usage=_USAGE.copy(),
+            finish_reason="tool_calls" if reply.tool_calls else "stop",
+        )
+
+    def cli(
+        self, provider: ProviderConfig, model: str, effort: str | None, prompt: str,
+        cancel: CancellationSignal | None,
+    ) -> ReadOnlyCliResult:
+        reply = self._reply(prompt)
+        if cancel is not None and cancel.cancelled:
+            return ReadOnlyCliResult(model, "", None, True)
+        if reply.tool_calls:
+            raise AssertionError("Tool calls require the tool tier")
+        return ReadOnlyCliResult(
+            model, "".join(reply.chunks), {**_USAGE, "cached_tokens": 0, "cost_usd": None}, False,
+        )
 
 
 def _object(value: object) -> dict[str, object]:

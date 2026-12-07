@@ -3,11 +3,13 @@ import { useCallback, useEffect, useState } from 'react';
 export const SETTINGS_SECTIONS = ['preferences', 'notifications', 'providers', 'assistant', 'project', 'data'] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
+export type RunRoute = { view: 'run'; runId: string; stage: 'build' | 'signoff'; workspacePath?: string };
+
 export type Route =
   | { view: 'settings'; section: SettingsSection }
   | { view: 'none' }
   | { view: 'blueprint' }
-  | { view: 'run'; runId: string; stage: 'build' | 'signoff' }
+  | RunRoute
   | { view: 'lab'; recipeHash?: string };
 
 type Destination = Exclude<Route, { view: 'none' }>;
@@ -24,11 +26,16 @@ export function parseHash(hash: string): Route {
   }
   if (path === '#/blueprint') return { view: 'blueprint' };
   if (path === '#/lab') return { view: 'lab' };
-  const match = /^#\/run\/([^/]+)\/(build|signoff)$/.exec(path);
+  const match = /^#\/run\/([^/]+)\/(build|signoff)(?:\?(.*))?$/.exec(path);
   if (match) {
     try {
       const runId = decodeURIComponent(match[1]);
-      if (runId.trim()) return { view: 'run', runId, stage: match[2] as 'build' | 'signoff' };
+      const stage = match[2] as RunRoute['stage'];
+      if (runId.trim()) {
+        if (match[3] === undefined) return { view: 'run', runId, stage };
+        const [workspacePath, duplicate] = new URLSearchParams(match[3]).getAll('workspace');
+        if (workspacePath && duplicate === undefined) return { view: 'run', runId, stage, workspacePath };
+      }
     } catch { /* Invalid percent encoding. */ }
   }
   return { view: 'none' };
@@ -39,7 +46,10 @@ export function formatRoute(route: Destination): string {
     case 'settings': return `#/settings/${route.section}`;
     case 'blueprint': return '#/blueprint';
     case 'lab': return route.recipeHash ? '#' + route.recipeHash.replace(/^#/, '') : '#/lab';
-    case 'run': return `#/run/${encodeURIComponent(route.runId)}/${route.stage}`;
+    case 'run': {
+      const query = route.workspacePath ? `?${new URLSearchParams({ workspace: route.workspacePath })}` : '';
+      return `#/run/${encodeURIComponent(route.runId)}/${route.stage}${query}`;
+    }
   }
 }
 

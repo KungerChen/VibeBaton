@@ -1,12 +1,13 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { TYPEWRITER_STORAGE_KEY } from '../guided/typewriterStore';
+import type { Locale } from '../../i18n/messages';
 import { TestDocument, collectElements, propsOf, type TestElement } from '../../testSupport/reactDom';
 import type { AssistantChat } from './api';
 import { AssistantPanel } from './AssistantPanel';
 import { createAssistantStore, type AssistantStore } from './assistantStore';
-import type { ChatEvent, ChatRequest } from './types';
+import type { CardView, ChatEvent, ChatRequest, ConfirmCardResult, DismissCardResult, RefreshCardResult } from './types';
 
 const STREAM_CONNECTION = {
   channel: 'api',
@@ -15,6 +16,18 @@ const STREAM_CONNECTION = {
   tierDecision: 'query_on_demand_stream',
   dataDestination: 'model.example',
 } as const;
+
+const WORKSPACE = { path: 'D:\\Projects\\first', generation: 7 };
+// assistant._tool_answer stops running tools at advanced.tool_call_cap and asks the model to
+// finish with a summary. Three keeps the transcript short while covering the reached-cap path.
+const TOOL_CALL_CAP = 3;
+const CAP_SUMMARY = 'Found the workspace. Run details are missing.';
+const PREVIEW: CardView = {
+  cardId: 'preview-1', action: 'set_budget_profile', scope: 'project', rows: [], notes: [],
+  workspacePath: WORKSPACE.path, workspaceGeneration: WORKSPACE.generation,
+  afterRepoRead: false, relaxing: false, status: 'pending',
+};
+const NEXT_PREVIEW = { ...PREVIEW, cardId: 'preview-2', action: 'set_project_limits' } as const;
 
 function scriptedChats() {
   const turns: { emit(event: ChatEvent): void; finish(): void; chat: AssistantChat }[] = [];
@@ -25,7 +38,11 @@ function scriptedChats() {
     turns.push({ emit, finish, chat });
     return chat;
   });
-  return { store: createAssistantStore({ startChat }), turns, startChat };
+  const confirmCard = vi.fn<(id: string) => Promise<ConfirmCardResult>>();
+  const dismissCard = vi.fn<(id: string) => Promise<DismissCardResult>>();
+  const refreshCard = vi.fn<(id: string) => Promise<RefreshCardResult>>();
+  const client = { startChat, confirmCard, dismissCard, refreshCard };
+  return { store: createAssistantStore(client), turns, ...client };
 }
 
 function findButton(container: TestElement, label: string): TestElement | undefined {
@@ -35,6 +52,12 @@ function findButton(container: TestElement, label: string): TestElement | undefi
 function primaryLabels(container: TestElement): string[] {
   return collectElements(container, (element) => element.attributes['data-primary'] === 'true')
     .map((element) => element.textContent);
+}
+
+function continueControls(container: TestElement): TestElement[] {
+  return collectElements(container, (element) =>
+    (element.tagName === 'BUTTON' || element.tagName === 'A')
+    && /继续|continue|resume/i.test(element.textContent));
 }
 
 let root: Root | undefined;
@@ -49,7 +72,7 @@ afterEach(() => {
 
 async function mountPanel(
   store: AssistantStore,
-  options: { typewriter?: boolean; reducedMotion?: boolean } = {},
+  options: { typewriter?: boolean; reducedMotion?: boolean; locale?: Locale } = {},
 ) {
   const document = new TestDocument();
   const values = new Map<string, string>();
@@ -73,7 +96,7 @@ async function mountPanel(
   const container = document.createElement('div');
   root = createRoot(container as unknown as HTMLElement);
   await act(async () => {
-    root!.render(createElement(AssistantPanel, { store, locale: 'en' }));
+    root!.render(createElement(AssistantPanel, { store, locale: options.locale ?? 'en' }));
   });
   return { container };
 }
@@ -84,6 +107,24 @@ async function startTurn(store: AssistantStore, text: string): Promise<{ sending
     sending = store.send(text);
   });
   return { sending };
+}
+
+async function showReply(fixture: ReturnType<typeof scriptedChats>, text: string, ...events: ChatEvent[]) {
+  const { sending } = await startTurn(fixture.store, 'Show me the options');
+  const turn = fixture.turns.at(-1)!;
+  await act(async () => {
+    for (const event of events) turn.emit(event);
+    turn.emit({ type: 'done', session_id: 'session-1', text, stopped: false, tier: 'query_on_demand_stream',
+      references: [], usage: null, reported_cost_usd: null, workspace: WORKSPACE });
+    turn.finish();
+    await sending;
+  });
+}
+
+function clickButton(container: TestElement, label: string) {
+  const button = findButton(container, label);
+  assert(button && !button.hasAttribute('disabled'), `Missing enabled ${label} button`);
+  return act(async () => { (propsOf(button).onClick as () => void)(); });
 }
 
 describe('AssistantPanel', () => {
@@ -228,6 +269,147 @@ describe('AssistantPanel', () => {
       await sending;
     });
     expect(primaryLabels(container)).toEqual(['Send']);
+  });
+
+  test.each(['en', 'zh'] as const)(
+    'a turn that reaches the tool-call cap finishes without a continue control (%s)',
+    async (locale) => {
+      const fixture = scriptedChats();
+      fixture.store.setConnection(STREAM_CONNECTION);
+      const { container } = await mountPanel(fixture.store, { locale, typewriter: false });
+      const tools = Array.from({ length: TOOL_CALL_CAP }, (_, index) => `studio_tool_${index + 1}`);
+      const toolEvents = tools.flatMap((name): ChatEvent[] => [
+        { type: 'status', session_id: 'session-1', phase: 'tool', name },
+        { type: 'tool', session_id: 'session-1', name, ok: true },
+      ]);
+
+      await showReply(fixture, CAP_SUMMARY, ...toolEvents);
+
+      expect(container.textContent).toContain(CAP_SUMMARY);
+      expect(collectElements(container, (element) => element.attributes['data-thinking'] === 'true')).toHaveLength(0);
+      expect(continueControls(container).map((element) => element.textContent)).toEqual([]);
+    },
+  );
+
+  test('renders each answer before its cards and links in transcript order', async () => {
+    const fixture = scriptedChats();
+    const { container } = await mountPanel(fixture.store, { typewriter: false });
+    await showReply(fixture, 'The first answer.',
+      { type: 'card', session_id: 'session-1', card: PREVIEW },
+      { type: 'boundary', session_id: 'session-1', boundary: {
+        code: 'BOUNDARY_CREDENTIALS', title: 'Credentials are protected', reason: 'Keys are private.',
+        alternative: 'Manage them in settings.', entryRoute: { view: 'settings', section: 'providers' },
+      } },
+      { type: 'navigate', session_id: 'session-1', navigate: { label: 'Blueprint', route: { view: 'blueprint' } } },
+    );
+    await showReply(fixture, 'The second answer.', { type: 'card', session_id: 'session-1', card: NEXT_PREVIEW });
+
+    const messages = collectElements(container, (el) => el.tagName === 'LI' && el.hasAttribute('data-role'));
+    expect(messages.map((el) => el.getAttribute('data-role'))).toEqual([
+      'user', 'assistant', 'card', 'boundary', 'navigate', 'user', 'assistant', 'card',
+    ]);
+    expect(messages.map((el) => el.textContent)).toEqual([
+      'Show me the options', 'The first answer.', expect.stringContaining('Change budget profile'),
+      expect.stringContaining('Credentials are protected'), 'Open Blueprint',
+      'Show me the options', 'The second answer.', expect.stringContaining('Change project limits'),
+    ]);
+    expect(collectElements(container, (el) => el.tagName === 'A').map((el) => el.getAttribute('href')))
+      .toEqual(['#/settings/providers', '#/blueprint']);
+  });
+
+  test('gives only the latest pending card the primary style and restores Send after the last card starts', async () => {
+    const fixture = scriptedChats();
+    const { confirmCard, dismissCard, store } = fixture;
+    let finishConfirm!: (receipt: ConfirmCardResult) => void;
+    confirmCard.mockReturnValue(new Promise((resolve) => { finishConfirm = resolve; }));
+    dismissCard.mockResolvedValue({ ok: true, data: { status: 'dismissed' } });
+    const { container } = await mountPanel(store, { typewriter: false });
+    expect(primaryLabels(container)).toEqual(['Send']);
+
+    await showReply(fixture, 'The budget preview.', { type: 'card', session_id: 'session-1', card: PREVIEW });
+    const primary = () => collectElements(container, (el) => el.getAttribute('data-primary') === 'true');
+    const cards = () => collectElements(container, (el) => el.hasAttribute('data-card-status'));
+    expect(primaryLabels(container)).toEqual(['Confirm']);
+    expect(cards()[0].contains(primary()[0])).toBe(true);
+    expect(findButton(container, 'Send')?.className).toContain('bg-card');
+
+    await showReply(fixture, 'The limits preview.', { type: 'card', session_id: 'session-1', card: NEXT_PREVIEW });
+    expect(primaryLabels(container)).toEqual(['Confirm']);
+    expect(cards()[1].contains(primary()[0])).toBe(true);
+
+    await clickButton(cards()[1], 'Confirm');
+    expect(confirmCard).toHaveBeenCalledExactlyOnceWith(NEXT_PREVIEW.cardId);
+    expect(cards()[1].getAttribute('data-card-status')).toBe('executing');
+    expect(findButton(cards()[1], 'Confirm')?.hasAttribute('disabled')).toBe(true);
+    expect(findButton(cards()[1], 'Cancel')?.hasAttribute('disabled')).toBe(true);
+    expect(primaryLabels(container)).toEqual(['Confirm']);
+    expect(cards()[0].contains(primary()[0])).toBe(true);
+
+    await clickButton(cards()[0], 'Cancel');
+    expect(dismissCard).toHaveBeenCalledExactlyOnceWith(PREVIEW.cardId);
+    expect(cards()[0].getAttribute('data-card-status')).toBe('dismissed');
+    expect(primaryLabels(container)).toEqual(['Send']);
+    await act(async () => { finishConfirm({ ok: true, data: { status: 'executed', receipt: { limit: 5 } } }); });
+    expect(cards()[1].getAttribute('data-card-status')).toBe('executed');
+    expect(primaryLabels(container)).toEqual(['Send']);
+  });
+
+  test('disables confirm, cancel and refresh during generation and refreshes the same preview slot afterward', async () => {
+    const fixture = scriptedChats();
+    const { store, confirmCard, refreshCard } = fixture;
+    confirmCard.mockResolvedValue({ ok: false, status: 409, code: 'CARD_STALE', reason: 'state_changed' });
+    refreshCard.mockResolvedValue({ ok: true, data: { ...PREVIEW, cardId: 'refreshed' } });
+    const { container } = await mountPanel(store, { typewriter: false });
+    await showReply(fixture, 'Two previews.', { type: 'card', session_id: 'session-1', card: PREVIEW },
+      { type: 'card', session_id: 'session-1', card: NEXT_PREVIEW });
+    await clickButton(container, 'Confirm');
+
+    const { sending } = await startTurn(store, 'Tell me more');
+    for (const label of ['Confirm', 'Cancel', 'Refresh preview']) {
+      expect(findButton(container, label)?.hasAttribute('disabled'), label).toBe(true);
+    }
+    expect(primaryLabels(container)).toEqual(['Confirm']);
+    expect(findButton(container, 'Stop generating')?.hasAttribute('disabled')).toBe(false);
+
+    await act(async () => { await store.stop(); await sending; });
+    await clickButton(container, 'Refresh preview');
+    expect(refreshCard).toHaveBeenCalledExactlyOnceWith(PREVIEW.cardId);
+    expect(store.getSnapshot().messages[2]).toMatchObject({ role: 'card', card: { cardId: 'refreshed', status: 'pending' } });
+    expect(primaryLabels(container)).toEqual(['Confirm']);
+    const cards = collectElements(container, (element) => element.getAttribute('data-card-status') === 'pending');
+    expect(cards).toHaveLength(2);
+    expect(primaryLabels(cards[0])).toEqual(['Confirm']);
+    expect(primaryLabels(cards[1])).toEqual([]);
+  });
+
+  test('shows the answer origin above its text after a workspace change', async () => {
+    const fixture = scriptedChats();
+    const { container } = await mountPanel(fixture.store, { typewriter: false });
+    await showReply(fixture, 'Answer about the first project.');
+    const origins = () => collectElements(container, (el) => el.hasAttribute('data-assistant-from-project'));
+    expect(origins()).toHaveLength(0);
+
+    await act(async () => { fixture.store.setCurrentWorkspace({ path: '/projects/second/', generation: 8 }); });
+    const answer = collectElements(container, (el) => el.getAttribute('data-role') === 'assistant')[0];
+    expect(answer.firstChild === origins()[0]).toBe(true);
+    expect(answer.textContent).toBe('From project firstAnswer about the first project.');
+    expect(collectElements(container, (el) => el.hasAttribute('data-assistant-project'))[0]?.textContent).toBe('second');
+  });
+
+  test('reports a confirmation transport failure and retries with the same card ID', async () => {
+    const fixture = scriptedChats();
+    fixture.confirmCard.mockRejectedValueOnce(new TypeError('Connection lost'))
+      .mockResolvedValueOnce({ ok: true, data: { status: 'executed', receipt: { profile: 'eco' }, replayed: true } });
+    const { container } = await mountPanel(fixture.store, { typewriter: false });
+    await showReply(fixture, 'Here is a preview.', { type: 'card', session_id: 'session-1', card: PREVIEW });
+
+    await clickButton(container, 'Confirm');
+    const card = collectElements(container, (el) => el.getAttribute('data-card-status') === 'pending')[0];
+    expect(card?.textContent).toContain('The confirmation result is unknown.');
+    await clickButton(card, 'Confirm');
+    expect(fixture.confirmCard.mock.calls).toEqual([[PREVIEW.cardId], [PREVIEW.cardId]]);
+    expect(card.getAttribute('data-card-status')).toBe('executed');
+    expect(card.textContent).not.toContain('The confirmation result is unknown.');
   });
 
   test('blocks a detected secret before the send call and links the warning to assistant settings', async () => {

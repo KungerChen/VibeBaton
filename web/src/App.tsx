@@ -1,12 +1,15 @@
 import './App.css';
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { BatonApiClient, type ApiMode, type BriefingResponse, type InboxResponse } from './api/client';
+import { ApiError, BatonApiClient, type ApiMode, type BriefingResponse, type InboxResponse } from './api/client';
 import { AssistantRoot, assistantApi, assistantStore, isAssistantShortcut } from './components/assistant';
+import { ASSISTANT_STRINGS } from './components/assistant/strings';
 import { DecisionInbox, GlossaryDrawer, GuidedWorkbench } from './components/guided';
 import { taskIdFromNodeId } from './components/guided/GuidedWorkbench';
 import { OvernightBriefingDialog } from './components/guided/OvernightBriefingDialog';
 import { SettingsCentre } from './components/settings/SettingsCentre';
+import { clearProjectCache, invalidateProjectRoles } from './components/settings/projectCache';
 import type { LineupDraft } from './components/guided/GuidedBrainstormStep';
+import type { GuidedSessionSwitchLock } from './components/guided/useGuidedSession';
 import { isDockMounted, openDockTab } from './components/guided/BottomDock';
 import { setTypewriterOn, useTypewriterPref } from './components/guided/typewriterStore';
 import { buildPaletteCommands, CommandPalette, isPaletteBlocked, paletteShortcutAction } from './components/palette';
@@ -29,9 +32,20 @@ import {
 import { isRunStatusActive, useLiveClock } from './engine/liveClock';
 import { I18nProvider, useI18n } from './i18n';
 import { formatRoute, parseHash, useHashRoute, type Route, type SettingsSection } from './lib/hashRoute';
-import { createRunStore, useRunStore, type RunStore } from './state/runStore';
+import { sameWorkspace, subscribeProjectDefaultsChanged, subscribeWorkspaceChanged, type WorkspaceIdentity } from './lib/workspaceEvents';
+import { createRunStore, useRunStore } from './state/runStore';
+import { leftRunLink, runToReloadAfterLink } from './lib/runLinkReload';
 import { ThemeProvider, useTheme } from './theme';
 import type { LiveRunSnapshot } from './types/graph';
+
+const BLUEPRINT_ROUTE = { view: 'blueprint' } as const;
+
+interface OpenedRunLink {
+  runId: string;
+  workspace: WorkspaceIdentity;
+  client: BatonApiClient;
+  snapshot: LiveRunSnapshot;
+}
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -70,7 +84,13 @@ function AppContent() {
     return saved.view === 'settings' ? { view: 'none' } : saved;
   });
   const baseRouteRef = useRef(baseRoute);
-  const effectiveRoute = route.view === 'settings' ? baseRoute : route;
+  const requestedView = route.view === 'settings' ? baseRoute : route;
+  const linkedRun = requestedView.view === 'run' && requestedView.workspacePath ? requestedView : null;
+  const [openedRun, setOpenedRun] = useState<OpenedRunLink | null>(null);
+  const activeRunLink = linkedRun && openedRun && openedRun.runId === linkedRun.runId
+    && openedRun.workspace.path === linkedRun.workspacePath ? openedRun : null;
+  const openingRunLink = linkedRun !== null && activeRunLink === null;
+  const effectiveRoute = openingRunLink ? BLUEPRINT_ROUTE : requestedView;
   const inLab = effectiveRoute.view === 'lab';
   const guidedView = useRef<HTMLDivElement>(null);
   const [hasOpenedGuided, setHasOpenedGuided] = useState(!inLab);
@@ -86,9 +106,11 @@ function AppContent() {
   const [providersVersion, setProvidersVersion] = useState(0);
   const wasInSettings = useRef(route.view === 'settings');
   const resetActionRef = useRef<(() => Promise<boolean>) | null>(null);
+  const lockGuidedSessionRef = useRef<(() => GuidedSessionSwitchLock) | null>(null);
   const lineupDraftRef = useRef<LineupDraft | null>(null);
   const pricingWrite = useRef<Promise<void> | null>(null);
   const [defaultsVersion, setDefaultsVersion] = useState(0);
+  const [workspaceChangeCount, setWorkspaceChangeCount] = useState(0);
   const [labLineup, setLabLineup] = useState<(LabLineupHandoff & { token: number }) | null>(null);
   const [inboxState, setInboxState] = useState<InboxResponse>({ window: 20, items: [] });
   const inboxRequests = useRef({ sent: 0, applied: 0 });
@@ -96,6 +118,57 @@ function AppContent() {
   const [briefingOpen, setBriefingOpen] = useState(false);
   const briefingRequests = useRef({ sent: 0, applied: 0 });
   const { toasts, push } = useToasts();
+
+  function clearRunRoute() {
+    if (route.view === 'run') navigate(BLUEPRINT_ROUTE, { replace: true });
+    if (route.view === 'settings' && baseRouteRef.current.view === 'run') {
+      baseRouteRef.current = BLUEPRINT_ROUTE;
+      setBaseRoute(BLUEPRINT_ROUTE);
+      window.history.replaceState({ ...window.history.state, settingsBase: formatRoute(BLUEPRINT_ROUTE) }, '', formatRoute(route));
+    }
+  }
+
+  const rejectRunLink = useEffectEvent((message: string) => {
+    clearRunRoute();
+    push(message, 'err');
+  });
+
+  useEffect(() => {
+    const workspacePath = linkedRun?.workspacePath;
+    if (!linkedRun || !workspacePath) {
+      setOpenedRun(null);
+      return;
+    }
+    if (mode === null) return;
+    const copy = ASSISTANT_STRINGS[locale];
+    const { runId } = linkedRun;
+    const sourceHint = copy.navigateOtherProject.replace('{project}', () => workspacePath);
+    let active = true;
+    async function openRunLink() {
+      const workspace = mode === 'local' ? await assistantStore.refreshWorkspaceInfo() : null;
+      if (!active) return;
+      if (!workspace) { rejectRunLink(copy.workspaceCheckFailed); return; }
+      if (workspace.path !== workspacePath) { rejectRunLink(sourceHint); return; }
+      const scopedClient = client.withRunWorkspace(workspace);
+      try {
+        const snapshot = await scopedClient.getRun(runId);
+        if (!active) return;
+        if (!sameWorkspace(workspace, assistantStore.getSnapshot().currentWorkspace)) {
+          rejectRunLink(sourceHint);
+          return;
+        }
+        setOpenedRun((previous) => previous?.runId === runId && sameWorkspace(previous.workspace, workspace)
+          ? previous : { runId, workspace, client: scopedClient, snapshot });
+      } catch (error) {
+        if (error instanceof ApiError && error.code === 'WORKSPACE_CHANGED') {
+          if (active) await assistantStore.refreshWorkspaceInfo();
+          if (active) rejectRunLink(sourceHint);
+        } else if (active) rejectRunLink(errorMessage(error));
+      }
+    }
+    void openRunLink();
+    return () => { active = false; };
+  }, [client, linkedRun, locale, mode]);
 
   useEffect(() => {
     if (inLab) setHasOpenedLab(true);
@@ -206,23 +279,25 @@ function AppContent() {
     if (mode === 'demo' && route.view === 'none') navigate({ view: 'lab' }, { replace: true });
   }, [mode, route.view, navigate]);
 
-  const runStoreRef = useRef<RunStore | null>(null);
-  if (runStoreRef.current === null) {
-    runStoreRef.current = createRunStore({
-      client,
-      onError: (error) => push(errorMessage(error), 'err'),
-      onStreamSnapshot: (snapshot) => {
-        if (initialSnapshotHydratedRef.current) return;
-        const streamRunId = typeof snapshot.run?.id === 'string' ? snapshot.run.id : null;
-        const initialFingerprint = buildAlertFingerprint(streamRunId, deriveAttentionAlert(snapshot));
-        if (initialFingerprint) {
-          announcedFingerprints.current.add(initialFingerprint);
-        }
-        initialSnapshotHydratedRef.current = true;
-      },
-    });
-  }
-  const runStore = runStoreRef.current;
+  const runStore = useMemo(() => createRunStore({
+    client: activeRunLink?.client ?? client,
+    initialSnapshot: activeRunLink?.snapshot,
+    onError: (error) => {
+      if (activeRunLink && error instanceof ApiError && error.code === 'WORKSPACE_CHANGED') {
+        void assistantStore.refreshWorkspaceInfo();
+      } else push(errorMessage(error), 'err');
+    },
+    onStreamError: activeRunLink ? () => { void assistantStore.refreshWorkspaceInfo(); } : undefined,
+    onStreamSnapshot: (snapshot) => {
+      if (initialSnapshotHydratedRef.current) return;
+      const streamRunId = typeof snapshot.run?.id === 'string' ? snapshot.run.id : null;
+      const initialFingerprint = buildAlertFingerprint(streamRunId, deriveAttentionAlert(snapshot));
+      if (initialFingerprint) {
+        announcedFingerprints.current.add(initialFingerprint);
+      }
+      initialSnapshotHydratedRef.current = true;
+    },
+  }), [client, activeRunLink, push]);
   const {
     snapshot: liveSnapshot,
     recentRuns,
@@ -279,7 +354,7 @@ function AppContent() {
       refreshInbox();
       void refreshBriefing();
     }
-  }, [mode, recentRuns, liveRunStatus]);
+  }, [mode, recentRuns, liveRunStatus, workspaceChangeCount]);
 
   useEffect(() => {
     if (mode !== 'local') return;
@@ -407,16 +482,52 @@ function AppContent() {
     return () => { active = false; };
   }, [client, push]);
 
+  const changeWorkspace = useEffectEvent(() => {
+    // A run URL and the run stream belong to the workspace that was active before the switch.
+    lastWorkbenchRouteRef.current = BLUEPRINT_ROUTE;
+    if (!openingRunLink) clearRunRoute();
+    clearProjectCache(client);
+    setLabLineup(null);
+    inboxRequests.current.applied = inboxRequests.current.sent;
+    briefingRequests.current.applied = briefingRequests.current.sent;
+    setInboxState((current) => ({ ...current, items: [] }));
+    setBriefing(null);
+    initialSnapshotHydratedRef.current = false;
+    runStore.reset();
+    setWorkspaceChangeCount((count) => count + 1);
+  });
+
+  useEffect(() => subscribeWorkspaceChanged(() => changeWorkspace()), []);
+  useEffect(() => subscribeProjectDefaultsChanged((workspace) => {
+    if (!sameWorkspace(assistantStore.getSnapshot().currentWorkspace, workspace)) return;
+    invalidateProjectRoles(client);
+    setDefaultsVersion((version) => version + 1);
+  }), [client]);
+
+  // Leaving a source-bound run link (e.g. picking another run from history) rebuilds the run store.
+  // The new store follows the latest run by default, so load the run the route already shows.
+  const routedRunIdRef = useRef<string | null>(null);
+  routedRunIdRef.current = requestedView.view === 'run' && !requestedView.workspacePath ? requestedView.runId : null;
+  const leftRunLinkRef = useRef(false);
+  const previousRunLinkRef = useRef(activeRunLink);
+  if (previousRunLinkRef.current !== activeRunLink) {
+    leftRunLinkRef.current = leftRunLink(previousRunLinkRef.current, activeRunLink);
+    previousRunLinkRef.current = activeRunLink;
+  }
+
   useEffect(() => {
     if (mode !== 'local') {
       runStore.reset();
       initialSnapshotHydratedRef.current = false;
       return;
     }
-    if (!hasOpenedGuided) return;
+    if (!hasOpenedGuided || openingRunLink) return;
     runStore.connect();
+    const reload = runToReloadAfterLink(leftRunLinkRef.current, routedRunIdRef.current);
+    leftRunLinkRef.current = false;
+    if (reload) void runStore.selectRun(reload);
     return () => runStore.disconnect();
-  }, [mode, runStore, hasOpenedGuided]);
+  }, [mode, runStore, hasOpenedGuided, workspaceChangeCount, openingRunLink]);
 
   async function onEnableNotifications() {
     if (typeof window.Notification === 'undefined') return;
@@ -477,20 +588,23 @@ function AppContent() {
             active={!inLab}
             locale={locale}
             client={client}
+            runClient={activeRunLink?.client}
             apiMode={mode}
-            liveSnapshot={liveSnapshot}
-            onFollowRun={(id) => void runStore.followRun(id)}
+            onWorkspaceLoaded={assistantStore.noteLoadedWorkspace}
+            liveSnapshot={openingRunLink ? null : liveSnapshot}
+            onFollowRun={(id) => { if (!openingRunLink) void runStore.followRun(id); }}
             onResetSession={dismissCurrentAttention}
             recentRuns={recentRuns}
             syncStatus={runSyncStatus}
             reconnecting={liveReconnecting}
             liveNowSec={liveNowSec}
             controlsBusy={controlsBusy}
-            onSelectRun={(id) => void runStore.selectRun(id)}
+            onSelectRun={(id) => { if (!openingRunLink) void runStore.selectRun(id); }}
             onChangeRun={runStore.changeRun}
             onToast={push}
-            route={inLab ? null : effectiveRoute}
+            route={inLab || openingRunLink ? null : effectiveRoute}
             onRouteChange={(next, opts) => {
+              if (openingRunLink) return;
               if (route.view === 'settings') {
                 baseRouteRef.current = next;
                 setBaseRoute(next);
@@ -502,6 +616,7 @@ function AppContent() {
             onOpenExpressionStyle={() => openSettings('preferences')}
             onOpenProviders={() => openSettings('providers')}
             resetActionRef={resetActionRef}
+            lockGuidedSessionRef={lockGuidedSessionRef}
             lineupDraftRef={lineupDraftRef}
             followedRunRef={followedRunRef}
             onPaletteTargetsChange={paletteOpen ? refreshPaletteTargets : undefined}
@@ -530,11 +645,12 @@ function AppContent() {
           )}
         />
       )}
-      {route.view === 'settings' && <SettingsCentre section={route.section} onNavigate={openSettings}
+      {route.view === 'settings' && <SettingsCentre key={workspaceChangeCount} section={route.section} onNavigate={openSettings}
         onClose={() => { setPaletteOpen(false); closeSettings(); }}
         client={client} mode={mode} permission={notificationPermission} requestPermission={onEnableNotifications}
         running={run?.status === 'RUNNING' || recentRuns.some(({ status }) => status === 'RUNNING')}
-        onDefaultsSaved={() => setDefaultsVersion((v) => v + 1)} onToast={push} pricingWrite={pricingWrite} lineup={lineupDraftRef.current}
+        defaultsVersion={defaultsVersion} onDefaultsSaved={() => setDefaultsVersion((v) => v + 1)}
+        onToast={push} pricingWrite={pricingWrite} lineup={lineupDraftRef.current}
         resetSession={hasOpenedGuided ? () => resetActionRef.current?.() ?? Promise.resolve(false) : undefined} />}
       <GlossaryDrawer open={glossaryState.open} initialTermId={glossaryState.termId}
         onClose={() => setGlossaryState({ open: false })} locale={locale} />
@@ -557,7 +673,8 @@ function AppContent() {
       )}
       <CommandPalette open={paletteOpen} commands={commands} locale={locale} exclusive={route.view !== 'settings'}
         onOpenTerm={openGlossary} onClose={() => setPaletteOpen(false)} />
-      <AssistantRoot locale={locale} client={mode === 'local' ? assistantApi : undefined} providersVersion={providersVersion} />
+      <AssistantRoot locale={locale} client={mode === 'local' ? assistantApi : undefined} providersVersion={providersVersion}
+        lockGuidedSession={() => lockGuidedSessionRef.current?.()} />
       <ToastHost toasts={toasts} />
     </>
   );

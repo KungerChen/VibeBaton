@@ -2,6 +2,7 @@ import { act, createElement, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import { ApiError } from '../../api/client';
 import type { CliDriver, CliInstallResult, CliLoginResult, CliRegistryScanResponse, CliScanEntry, GuidedSession, GuidedSessionPatch, ModelCatalogEntry, RecommendedLineup, WorkspaceInfo } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
@@ -971,6 +972,24 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     expect(sessions.get('/next')?.workspace_path).toBe('/next');
   });
 
+  test('persists the selected path under the destination workspace identity', async () => {
+    const { client, sessions } = sessionBackedApi();
+    const browse = client.browseWorkspace.getMockImplementation()!;
+    client.browseWorkspace.mockImplementation(async () => {
+      const picked = await browse();
+      return { ...picked, workspace: { ...picked.workspace, generation: 2 } };
+    });
+    const onWorkspaceChanged = vi.fn();
+    const screen = await mountSetup(client, vi.fn(), { onWorkspaceChanged });
+
+    await screen.click(screen.button(MESSAGES.en.guided.setup.pickFolder));
+
+    expect(client.saveGuidedSession).toHaveBeenCalledExactlyOnceWith({ workspace_path: '/next' }, { path: '/next', generation: 2 });
+    expect(onWorkspaceChanged).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: '/next', generation: 2 }));
+    expect(sessions.get('/repo')?.brainstorm.latest_rfc_draft).toBe('# Old draft');
+    expect(sessions.get('/next')?.brainstorm.latest_rfc_draft).toBe('# Existing next draft');
+  });
+
   test('a workspace save failure blocks continuing and can be retried without discarding the destination draft', async () => {
     const { client, sessions } = sessionBackedApi();
     client.saveGuidedSession.mockRejectedValueOnce(new Error('Cannot save workspace'));
@@ -984,6 +1003,31 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     expect(sessions.get('/next')?.workspace_path).toBe('/next');
     await screen.click(screen.button(MESSAGES.en.guided.setup.useLineup));
     expect(screen.onReady).toHaveBeenCalledOnce();
+  });
+
+  test.each([false, true])('notifies the actual workspace after the selected path fails to persist (conflict: %s)', async (conflict) => {
+    const { client, sessions } = sessionBackedApi();
+    const browse = client.browseWorkspace.getMockImplementation()!;
+    const actual = { ...repo, path: conflict ? '/third' : '/next', generation: conflict ? 3 : 2 };
+    client.browseWorkspace.mockImplementation(async () => {
+      const picked = await browse();
+      client.getWorkspaceInfo.mockResolvedValue(actual);
+      return { ...picked, workspace: { ...picked.workspace, generation: 2 } };
+    });
+    const message = conflict ? 'Workspace changed before the path was saved' : 'Cannot save workspace';
+    client.saveGuidedSession.mockRejectedValueOnce(conflict
+      ? new ApiError(409, message, { code: 'WORKSPACE_CHANGED' }) : new Error(message));
+    const onWorkspaceChanged = vi.fn();
+    const screen = await mountSetup(client, vi.fn(), { onWorkspaceChanged });
+
+    await screen.click(screen.button(MESSAGES.en.guided.setup.pickFolder));
+
+    expect(client.getWorkspaceInfo).toHaveBeenCalledTimes(2);
+    expect(onWorkspaceChanged).toHaveBeenCalledWith(actual, message);
+    expect(screen.container.textContent).toContain(actual.path);
+    expect(screen.container.textContent).toContain(message);
+    expect(screen.onReady).not.toHaveBeenCalled();
+    expect(sessions.get('/next')?.brainstorm.latest_rfc_draft).toBe('# Existing next draft');
   });
 
   test('a supplied parent session flushes queued writes before switching and reports the persisted workspace', async () => {

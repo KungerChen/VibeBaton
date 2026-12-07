@@ -379,6 +379,9 @@ describe('GuidedWorkbench live interactions', () => {
 
   test('confirms once, waits for the stopped run and saves failure context before opening Step 2', async () => {
     setup(snapshot({ id: 'r1', status: 'FAILED', summary: 'Build failed' }));
+    const source = { path: '/repo', generation: 1 };
+    const target = { path: '/other', generation: 2 };
+    api.getGuidedSession = vi.fn(async () => ({ ...structuredClone(stored), workspace: source }));
     const stop = deferred<StopAndReplanResult>();
     const reading = deferred<LiveRunSnapshot>();
     const context: StopAndReplanResult = { ok: true, status: 'SUPERSEDED', run_id: 'r1',
@@ -405,14 +408,21 @@ describe('GuidedWorkbench live interactions', () => {
     const chatApi = brainstorm.props.api as GuidedBrainstormApi;
     await act(async () => { await chatApi.brainstormChat({ messages: [{ role: 'user', content: 'Fix the checks' }] }); });
     expect(api.brainstormChat).toHaveBeenCalledWith(expect.objectContaining({
+      expected_workspace: source,
       revision_context: { prior_rfc: '# Original RFC', requested_changes: 'Fix the checks' },
       failure_context: expect.stringContaining('Tests failed'),
     }));
     stored.brainstorm.latest_rfc_draft = '# Revised RFC';
     await act(async () => { await chatApi.brainstormChat({ messages: [{ role: 'user', content: 'Add coverage' }] }); });
     expect(api.brainstormChat).toHaveBeenLastCalledWith(expect.objectContaining({
+      expected_workspace: source,
       revision_context: { prior_rfc: '# Revised RFC', requested_changes: 'Add coverage' },
     }));
+    vi.mocked(api.getGuidedSession).mockResolvedValueOnce({ ...stored, workspace: target });
+    await act(async () => {
+      await expect(chatApi.brainstormChat({ messages: [{ role: 'user', content: 'Next' }] }))
+        .rejects.toMatchObject({ status: 409, code: 'WORKSPACE_CHANGED' });
+    });
     stored.active_run_id = 'another-run';
     await act(async () => {
       await expect(chatApi.brainstormChat({ messages: [{ role: 'user', content: 'Next' }] }))
@@ -611,13 +621,15 @@ describe('GuidedWorkbench live interactions', () => {
 
   test('invokes onResetSession after resetGuidedSession resolves', async () => {
     setup(snapshot({ id: 'r1', status: 'FAILED' }));
+    const workspace = { path: '/repo', generation: 7 };
+    api.getGuidedSession = vi.fn(async () => ({ ...buildSession(), workspace }));
     api.resetGuidedSession = vi.fn(async () => structuredClone(buildSession()));
     await mount();
     const startReset = find((node) => node.type === 'button' && node.props.children === MESSAGES.en.guided.m3.session.reset);
     await act(async () => { (startReset.props.onClick as () => void)(); });
     const confirm = find((node) => node.type === 'button' && node.props.children === MESSAGES.en.guided.m3.session.confirmReset);
     await act(async () => { (confirm.props.onClick as () => void)(); });
-    expect(api.resetGuidedSession).toHaveBeenCalledTimes(1);
+    expect(api.resetGuidedSession).toHaveBeenCalledExactlyOnceWith(workspace);
     expect(resetSpy).toHaveBeenCalledTimes(1);
   });
 

@@ -2,6 +2,8 @@ import './AssistantRoot.css';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Locale } from '../../i18n/messages';
+import { sameWorkspace, subscribeWorkspaceChanged } from '../../lib/workspaceEvents';
+import type { GuidedSessionSwitchLock } from '../guided/useGuidedSession';
 import { Button } from '../ui/button';
 import { assistantModelsFromError, type AssistantApiClient } from './api';
 import { AssistantPanel } from './AssistantPanel';
@@ -9,9 +11,9 @@ import { assistantStore, useAssistantStore, type AssistantConnection, type Assis
 import { OfflineGuide } from './OfflineGuide';
 import { assistantShortcutLabel } from './shortcut';
 import { ASSISTANT_STRINGS } from './strings';
-import type { AssistantConfig, AssistantModelsResponse } from './types';
+import type { AssistantConfig, AssistantModelsResponse, WorkspaceIdentity } from './types';
 
-type DiscoveryClient = Pick<AssistantApiClient, 'getConfig' | 'getModels'>;
+type DiscoveryClient = Pick<AssistantApiClient, 'getConfig' | 'getModels' | 'fetchWorkspaceInfo'>;
 type ModelOptions = Pick<AssistantModelsResponse, 'providers' | 'clis'>;
 
 export interface AssistantRootProps {
@@ -19,6 +21,7 @@ export interface AssistantRootProps {
   store?: AssistantStore;
   client?: DiscoveryClient;
   providersVersion?: number;
+  lockGuidedSession?(): GuidedSessionSwitchLock | undefined;
 }
 
 function httpConnection(config: AssistantConfig, provider: string, baseUrl: string, model: string): AssistantConnection | null {
@@ -70,12 +73,26 @@ function openDialog(document: Document): HTMLDialogElement | null {
 }
 
 function focusAssistant(surface: HTMLElement | null) {
-  (surface?.querySelector?.<HTMLElement>('textarea:not([disabled]), input[type="search"]') ?? surface)?.focus({ preventScroll: true });
+  (surface?.querySelector?.<HTMLElement>('textarea:not([disabled]), input[type="search"], button[data-assistant-retry]')
+    ?? surface)?.focus({ preventScroll: true });
 }
 
-export function AssistantRoot({ locale, store = assistantStore, client, providersVersion }: AssistantRootProps) {
-  const { open, tier } = useAssistantStore(store);
-  const [readiness, setReadiness] = useState<AssistantModelsResponse['readiness']>([]);
+export function AssistantRoot({ locale, store = assistantStore, client, providersVersion, lockGuidedSession }: AssistantRootProps) {
+  const { open, tier, connection, currentWorkspace, workspaceVerification, activeAnswer, draft, error, messages } = useAssistantStore(store);
+  const [attempt, setAttempt] = useState(0);
+  const [discovery, setDiscovery] = useState<{
+    workspace: WorkspaceIdentity; readiness: AssistantModelsResponse['readiness']; status: 'online' | 'offline' | 'failed';
+    providersVersion: number | undefined;
+  } | null>(null);
+  const verifiedWorkspace = client && workspaceVerification === 'verified' ? currentWorkspace : null;
+  const currentDiscovery = discovery?.workspace === verifiedWorkspace && discovery.providersVersion === providersVersion
+    ? discovery : null;
+  const verificationFailed = workspaceVerification === 'failed' || currentDiscovery?.status === 'failed';
+  const canSend = !client || (currentDiscovery?.status === 'online' && connection !== null);
+  const offline = client ? currentDiscovery?.status === 'offline'
+    || (currentDiscovery?.status === 'online' && tier === 'offline' && error?.code !== 'WORKSPACE_CHANGED')
+    : tier === 'offline';
+  const showOfflineGuide = (offline || verificationFailed) && activeAnswer === null;
   const [outlet, setOutlet] = useState<HTMLDivElement | null>(null);
   const home = useRef<HTMLDivElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
@@ -85,19 +102,41 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
   const copy = ASSISTANT_STRINGS[locale];
 
   useEffect(() => {
-    if (!client || !open) return;
+    if (!open || !client) return;
+    setDiscovery(null);
+    void store.refreshWorkspaceInfo(client);
+  }, [attempt, client, open, store]);
+  useEffect(() => subscribeWorkspaceChanged(store.setCurrentWorkspace), [store]);
+  useEffect(() => {
+    if (error?.code !== 'WORKSPACE_CHANGED') return;
+    setAttempt((value) => value + 1);
+  }, [error]);
+
+  useEffect(() => {
+    if (workspaceVerification === 'failed') setDiscovery(null);
+  }, [workspaceVerification]);
+
+  useEffect(() => {
+    if (!client || !open || !verifiedWorkspace || currentDiscovery) return;
     let current = true;
-    const connection = store.getSnapshot().connection;
-    void Promise.all([client.getConfig(), client.getModels().catch(assistantModelsFromError)]).then(([config, options]) => {
-      if (!current) return;
+    const previousConnection = store.getSnapshot().connection;
+    void Promise.all([client.getConfig().catch(() => null), client.getModels().catch(assistantModelsFromError)]).then(([config, options]) => {
       const snapshot = store.getSnapshot();
-      if (!snapshot.activeAnswer && snapshot.connection === connection) {
-        store.setConnection(resolveAssistantConnection(config, options));
+      if (!current || snapshot.workspaceVerification !== 'verified' || snapshot.currentWorkspace !== verifiedWorkspace) return;
+      const workspace = options?.workspace;
+      if (!config || !options || !workspace || !sameWorkspace(workspace, verifiedWorkspace)) {
+        store.setConnection(null);
+        setDiscovery({ workspace: verifiedWorkspace, status: 'failed', readiness: [], providersVersion });
+        if (workspace && !sameWorkspace(workspace, verifiedWorkspace)) void store.refreshWorkspaceInfo(client);
+        return;
       }
-      setReadiness(options?.readiness ?? []);
-    }, () => {});
+      const resolved = resolveAssistantConnection(config, options);
+      if (snapshot.connection === previousConnection) store.setConnection(resolved);
+      setDiscovery({ workspace: verifiedWorkspace, readiness: options.readiness,
+        status: resolved ? 'online' : 'offline', providersVersion });
+    });
     return () => { current = false; };
-  }, [client, open, providersVersion, store]);
+  }, [client, currentDiscovery, open, providersVersion, store, verifiedWorkspace]);
 
   useLayoutEffect(() => {
     const anchor = home.current;
@@ -187,7 +226,7 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
       if (!current) return;
       const doc = outlet.ownerDocument;
       if (open) {
-        if (!opener.current || doc.activeElement === doc.body) {
+        if (!opener.current || doc.activeElement === doc.body || doc.activeElement === surface.current) {
           opener.current ??= (doc.activeElement as HTMLElement | null) ?? launcher.current;
           focusAssistant(surface.current);
         }
@@ -201,10 +240,20 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
       }
     });
     return () => { current = false; };
-  }, [open, outlet, tier]);
+  }, [canSend, open, outlet, showOfflineGuide, workspaceVerification]);
 
   const label = open ? copy.close : copy.open;
   const shortcut = assistantShortcutLabel();
+  const showPanel = !showOfflineGuide || verificationFailed || messages.length > 0 || draft.length > 0;
+  const offlineGuide = showOfflineGuide ? <OfflineGuide locale={locale} readiness={currentDiscovery?.readiness ?? []} /> : undefined;
+  const composerNotice = client && !canSend && !offline && !activeAnswer && (
+    verificationFailed ? <div className="assistant-panel__verification">
+      <p className="assistant-panel__error" role="alert">{copy.workspaceCheckFailed}</p>
+      <Button variant="outline" size="sm" data-assistant-retry="true" onClick={() => {
+        setAttempt((value) => value + 1);
+      }}>{copy.retryWorkspaceCheck}</Button>
+    </div> : <p className="assistant-panel__status" role="status">{copy.checkingWorkspace}</p>
+  );
 
   return <>
     <div ref={home} />
@@ -216,7 +265,9 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
         <span className="assistant-root__launcher-icon" aria-hidden="true">{open ? '×' : '…'}</span>
       </Button>
       {open && <div ref={surface} id={surfaceId} tabIndex={-1} className="assistant-root__surface" data-term-skip="true">
-        {tier === 'offline' ? <OfflineGuide locale={locale} readiness={readiness} /> : <AssistantPanel locale={locale} store={store} />}
+        {showPanel ? <AssistantPanel locale={locale} store={store} lockGuidedSession={lockGuidedSession}
+          canSend={canSend} verifiedWorkspace={verificationFailed ? null : verifiedWorkspace}
+          composerNotice={composerNotice} offlineGuide={offlineGuide} /> : offlineGuide}
       </div>}
     </>, outlet)}
   </>;

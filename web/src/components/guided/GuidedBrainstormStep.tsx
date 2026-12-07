@@ -373,6 +373,7 @@ export interface GuidedBrainstormStepProps {
   services?: GuidedBrainstormServices;
   /** Share the workspace session owner with the workbench. */
   guidedSession?: GuidedSessionState;
+  workspaceSwitchPending?: boolean;
   onBusyChange?(busy: boolean): void;
   suppressPrimary?: boolean;
   /** The host routes a stopped parent's launch through the lineage revision API. */
@@ -669,17 +670,20 @@ function GuidedBrainstormWithSession(props: GuidedBrainstormStepProps & { servic
 
 function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, services, guidedSession, onBusyChange,
   labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, allowReplanLaunch = false, onOpenBudget, launchBlock = null,
-  onOpenSetup, onOpenProviders, launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false }:
+  onOpenSetup, onOpenProviders, launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
+  workspaceSwitchPending = false }:
   GuidedBrainstormStepProps & { services: GuidedBrainstormServices; guidedSession: GuidedSessionState }) {
   const labels = MESSAGES[locale].guided.brainstorm;
   const m3 = MESSAGES[locale].guided.m3;
   const paste = MESSAGES[locale].guided.pasteRfc;
   const zh = locale === 'zh';
   const session = guidedSession.session;
+  const sessionWorkspacePath = guidedSession.workspace?.path ?? session?.workspace_path;
   const revisingParent = hasReplanParent(session);
   const [beforeRfc, afterRfc] = (revisingParent ? paste.editTitle : paste.title).split('RFC');
-  const sessionReady = !!session && guidedSession.canSave !== false
-    && (!projectPath || !session.workspace_path || sameWorkspace(projectPath, session.workspace_path));
+  const sessionMatches = !!session && guidedSession.canSave !== false
+    && (!projectPath || !sessionWorkspacePath || sameWorkspace(projectPath, sessionWorkspacePath));
+  const sessionReady = sessionMatches && !workspaceSwitchPending;
   const rfcId = useId();
   const hintId = useId();
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -810,8 +814,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     setRevisionPending(needsRevision && !!revisionPrior.current.trim());
     const pending = savedLaunch(session.workflow.guided_pending_launch);
     if (pending) setPendingLaunch(pending);
-    const savedPasted = typeof draft.guided_pasted_rfc === 'string' ? draft.guided_pasted_rfc : '';
-    const initialPasted = savedPasted.trim() ? savedPasted : (needsRevision ? revisionPrior.current : draft.latest_rfc_draft);
+    const savedPasted = typeof draft.guided_pasted_rfc === 'string' ? draft.guided_pasted_rfc : null;
+    const initialPasted = savedPasted !== null && (draft.guided_entry === 'paste' || savedPasted.trim())
+      ? savedPasted : (needsRevision ? revisionPrior.current : draft.latest_rfc_draft);
     if (initialPasted) rfc.edit(initialPasted);
     const restoreAsPaste = draft.guided_entry === 'paste'
       || (needsRevision && !draft.has_online_draft && !matchingSnapshot && draft.messages.length === 0
@@ -1272,7 +1277,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
       await action();
       return true;
     } catch (err) {
-      setError(localizeGuidedError(err, locale));
+      const workspaceChanged = mode === 'send' && err instanceof ApiError && err.code === 'WORKSPACE_CHANGED';
+      setError(workspaceChanged ? m3.brainstorm.workspaceChanged : localizeGuidedError(err, locale));
       return false;
     } finally {
       setBusyAction(null);
@@ -1481,7 +1487,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     onCarryDraft: !busy && rfc.markdown.trim() ? carryDraftToChat : undefined,
     models: formatModels,
     budgetProfile: budget === 'unavailable' ? undefined : budget ?? undefined,
-    workspaceId: session?.workspace_path ?? projectPath,
+    workspaceId: sessionWorkspacePath ?? projectPath,
     formatRfc: formatDisabledReason === undefined ? services.formatRfc?.bind(services) : undefined,
     formatDisabledReason,
   };
@@ -1569,7 +1575,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
         ) : null}
         {!session && guidedSession.loading ? <p role="status">{m3.session.loading}</p> : null}
         {!session && guidedSession.error ? <p role="alert">{m3.session.loadFailed} {localizeGuidedError(guidedSession.error, locale)}</p> : null}
-        {session && !sessionReady ? <p role="alert">{m3.brainstorm.stale}</p> : null}
+        {session && !sessionMatches ? <p role="alert">{m3.brainstorm.stale}</p> : null}
         {session && guidedSession.error ? (
           <div className="guided-brainstorm__failure" role="alert">
             <p>{m3.session.saveFailed} {localizeGuidedError(guidedSession.error, locale)}</p>
@@ -1590,6 +1596,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
                 rows={started ? 2 : 3}
                 disabled={!!pendingLaunch || !sessionReady}
                 onChange={(event) => {
+                  if (workspaceSwitchPending) return;
                   const value = event.target.value;
                   setInput(value);
                   if (sessionReady) guidedSession.save({ brainstorm: { guided_input: value } });

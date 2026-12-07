@@ -1,10 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BatonApiClient, GuidedSession, GuidedSessionPatch } from '../../api/client';
+import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
 
 export type GuidedSessionApi = Pick<BatonApiClient, 'getGuidedSession' | 'saveGuidedSession' | 'resetGuidedSession'>;
 
+export type BlueprintDraft = {
+  guided_input?: string;
+  guided_pasted_rfc?: string;
+  guided_entry?: 'chat' | 'paste';
+};
+
+function pendingBlueprintDraft(patches: readonly (GuidedSessionPatch | null)[]): BlueprintDraft {
+  const draft: BlueprintDraft = {};
+  for (const patch of patches) {
+    const edit = patch?.brainstorm;
+    if (typeof edit?.guided_input === 'string') draft.guided_input = edit.guided_input;
+    if (typeof edit?.guided_pasted_rfc === 'string') draft.guided_pasted_rfc = edit.guided_pasted_rfc;
+    if (edit?.guided_entry === 'chat' || edit?.guided_entry === 'paste') draft.guided_entry = edit.guided_entry;
+  }
+  return draft;
+}
+
+/** The workbench holds this lock from before its final save through the switch result. */
+export interface GuidedSessionSwitchLock {
+  flush(): Promise<void>;
+  release(): void;
+}
+
 export interface GuidedSessionState {
   session: GuidedSession | null;
+  /** Workspace returned with the loaded session, independently of the saved folder field. */
+  workspace?: WorkspaceIdentity;
   loading: boolean;
   saving: boolean;
   error: unknown | null;
@@ -64,16 +90,21 @@ export function createLaunchRequestId(): string {
 }
 
 /** Keep api stable for the lifetime of a workspace; flush before changing workspaces. */
-export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400): GuidedSessionState {
+export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
+  preserveDraft?: (workspace: WorkspaceIdentity, draft: BlueprintDraft) => void): GuidedSessionState {
   const [session, setSession] = useState<GuidedSession | null>(null);
+  const [workspace, setWorkspace] = useState<WorkspaceIdentity>();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
   const [error, setError] = useState<unknown | null>(null);
   const sessionRef = useRef<GuidedSession | null>(null);
+  const workspaceRef = useRef<WorkspaceIdentity | undefined>(undefined);
   const queue = useRef<GuidedSessionPatch[]>([]);
+  const resetQueue = useRef<GuidedSessionPatch[]>([]);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const inFlight = useRef<Promise<GuidedSession> | null>(null);
+  const inFlightPatch = useRef<GuidedSessionPatch | null>(null);
   const launchKeyPromise = useRef<Promise<string> | null>(null);
   const mounted = useRef(false);
   const resetting = useRef(false);
@@ -85,13 +116,16 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400): Guide
     mounted.current = true;
     sessionRef.current = null;
     setSession(null);
+    setWorkspace(undefined);
     setLoading(true);
     setSaving(false);
     setIsResetting(false);
     setError(null);
-    void api.getGuidedSession().then((loaded) => {
+    void api.getGuidedSession().then(({ workspace, ...loaded }) => {
       if (!current) return;
+      workspaceRef.current = workspace;
       sessionRef.current = loaded;
+      setWorkspace(workspace);
       setSession(loaded);
     }).catch((reason: unknown) => {
       if (current) setError(reason);
@@ -103,13 +137,23 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400): Guide
       mounted.current = false;
       if (generation.current === currentGeneration) generation.current += 1;
       clearTimeout(timer.current);
+      const source = workspaceRef.current;
+      if (preserveDraft && source) {
+        // A pending write may already be on disk. Preserve the latest edit even when it
+        // returns to the last acknowledged value, and compare it after reloading the workspace.
+        const draft = pendingBlueprintDraft([inFlightPatch.current, ...queue.current, ...resetQueue.current]);
+        if (Object.keys(draft).length) preserveDraft(source, draft);
+      }
       queue.current = [];
+      resetQueue.current = [];
       sessionRef.current = null;
+      workspaceRef.current = undefined;
       inFlight.current = null;
+      inFlightPatch.current = null;
       launchKeyPromise.current = null;
       resetting.current = false;
     };
-  }, [api]);
+  }, [api, preserveDraft]);
 
   const flush = useCallback(async (): Promise<GuidedSession> => {
     const currentGeneration = generation.current;
@@ -125,16 +169,20 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400): Guide
     }
     if (!sessionRef.current) throw new Error('Session is not loaded');
     if (!queue.current.length) return sessionRef.current;
+    const workspace = workspaceRef.current;
     if (mounted.current) setSaving(true);
     const operation = (async () => {
       while (queue.current.length) {
         const patch = queue.current.shift()!;
+        inFlightPatch.current = patch;
         let saved: GuidedSession;
         try {
-          saved = await api.saveGuidedSession(patch);
+          saved = await (workspace ? api.saveGuidedSession(patch, workspace) : api.saveGuidedSession(patch));
         } catch (reason) {
           if (generation.current === currentGeneration) queue.current.unshift(patch);
           throw reason;
+        } finally {
+          if (generation.current === currentGeneration) inFlightPatch.current = null;
         }
         if (generation.current !== currentGeneration) throw new Error('Session changed during save');
         const view = queue.current.reduce<GuidedSession>(
@@ -190,11 +238,12 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400): Guide
 
   const reset = useCallback(async (): Promise<GuidedSession> => {
     if (resetting.current) throw new Error('Session reset is already in progress');
+    if (!sessionRef.current) throw new Error('Session is not loaded');
     const currentGeneration = generation.current;
+    const workspace = workspaceRef.current;
     resetting.current = true;
     clearTimeout(timer.current);
-    const discarded = queue.current;
-    let recoverable = discarded;
+    resetQueue.current = queue.current;
     queue.current = [];
     if (mounted.current) {
       setIsResetting(true);
@@ -204,16 +253,16 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400): Guide
       // A started write must finish before reset, or it could restore the discarded draft.
       if (inFlight.current) await inFlight.current.catch(() => {});
       if (generation.current !== currentGeneration) throw new Error('Session changed during reset');
-      recoverable = [...queue.current, ...discarded];
+      resetQueue.current = [...queue.current, ...resetQueue.current];
       queue.current = [];
-      const fresh = await api.resetGuidedSession();
+      const fresh = await (workspace ? api.resetGuidedSession(workspace) : api.resetGuidedSession());
       if (generation.current !== currentGeneration) throw new Error('Session changed during reset');
       sessionRef.current = fresh;
       if (mounted.current) { setSession(fresh); setError(null); }
       return fresh;
     } catch (reason) {
       if (generation.current === currentGeneration) {
-        queue.current = [...queue.current, ...recoverable];
+        queue.current = [...queue.current, ...resetQueue.current];
         if (sessionRef.current) {
           const view = queue.current.reduce<GuidedSession>(
             (current, patch) => mergeObjects(current, patch) as GuidedSession, sessionRef.current,
@@ -226,6 +275,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400): Guide
       throw reason;
     } finally {
       if (generation.current === currentGeneration) {
+        resetQueue.current = [];
         resetting.current = false;
         if (mounted.current) {
           setIsResetting(false);
@@ -235,5 +285,5 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400): Guide
     }
   }, [api]);
 
-  return { session, loading, saving, error, canSave: Boolean(session && !isResetting), save, flush, ensureLaunchRequestId, reset };
+  return { session, workspace, loading, saving, error, canSave: Boolean(session && !isResetting), save, flush, ensureLaunchRequestId, reset };
 }

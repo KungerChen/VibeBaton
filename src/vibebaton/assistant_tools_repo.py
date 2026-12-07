@@ -1,13 +1,13 @@
 """Read-only repository tools for the Studio assistant.
 
 Every path goes through :func:`assistant_tools.resolve_repo_path`, so listing,
-search and reads share the same repository boundary, excluded-path rules and
-binary-file check. Standard OpenSSH private-key names are denied on top of that
-shared rule, and search also skips a file containing a NUL byte past the shared
-8 KiB sniff. Lines are counted with text-file iterator rules, so an in-line form
-feed is content rather than a line break. Long results are paged; each page states
-its total and the position of the next page. Importing this module registers
-its tools in ``assistant_tools.REGISTRY``.
+search and reads share the same repository boundary, excluded-path rules,
+standard OpenSSH private-key names and the binary-file check. Search also skips
+a file containing a NUL byte past the shared 8 KiB sniff. Lines are counted with
+text-file iterator rules, so an in-line form feed is content rather than a line
+break. Long results are paged; each page states its total and the position of
+the next page. Importing this module registers its tools in
+``assistant_tools.REGISTRY``.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import os
 import shutil
 import subprocess
 from collections.abc import Iterator, Mapping
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 
 from .assistant_tools import (
     REGISTRY,
@@ -33,8 +33,6 @@ _SEARCH_PAGE_SIZE = 100
 _MAX_LINE_BYTES = 2000
 _GIT_TIMEOUT_SEC = 10
 _GIT = ("git", "--no-optional-locks")
-# resolve_repo_path already rejects id_rsa; cover the other default OpenSSH names.
-_SSH_KEY_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_xmss")
 
 
 class _ArgumentError(ValueError):
@@ -53,12 +51,7 @@ def _path_argument(context: ToolContext, value: object) -> Path:
         raise _ArgumentError("`path` must be a non-empty string.")
     if "\x00" in value:
         raise RepoPathError("Invalid repository path.")
-    if any(_is_private_key_name(part) for part in PureWindowsPath(value).parts):
-        raise RepoPathError("Path is excluded from repository reads.")
-    path = resolve_repo_path(context.repo_root, value)
-    if _is_private_key_path(path):
-        raise RepoPathError("Path is excluded from repository reads.")
-    return path
+    return resolve_repo_path(context.repo_root, value)
 
 
 def _integer_argument(
@@ -76,15 +69,6 @@ def _display(root: Path, path: Path) -> str:
     return path.relative_to(root).as_posix()
 
 
-def _is_private_key_name(name: str) -> bool:
-    """Match the default OpenSSH private-key file names."""
-    return name.rstrip(" .").casefold().startswith(_SSH_KEY_PREFIXES)
-
-
-def _is_private_key_path(path: Path) -> bool:
-    return _is_private_key_name(path.name)
-
-
 def _visible_entries(root: Path, directory: Path) -> list[Path]:
     """Return the allowed children of a directory, sorted by name.
 
@@ -98,14 +82,10 @@ def _visible_entries(root: Path, directory: Path) -> list[Path]:
 
     visible: list[Path] = []
     for child in children:
-        if _is_private_key_path(child):
-            continue
         relative = child.relative_to(root).as_posix()
         try:
             resolved = resolve_repo_path(root, relative)
         except RepoPathError:
-            continue
-        if _is_private_key_path(resolved):
             continue
         visible.append(resolved)
     return visible

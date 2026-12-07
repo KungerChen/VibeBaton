@@ -15,12 +15,18 @@ from concurrent.futures import Future
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from textwrap import dedent
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
-from vibebaton import assistant_cli, cli_registry, cli_runner, rfc_format
+from tests.assistant_fixtures import write_stub_cli
+from vibebaton import assistant, assistant_cli, assistant_config, cli_registry, cli_runner, rfc_format
 from vibebaton.assistant_cli import ReadOnlyCliResult, run_read_only_cli
+from vibebaton.assistant_config import AssistantConfig, CliConfig
 from vibebaton.assistant_transport import CancelToken
 from vibebaton.config import ProviderConfig
+
+if TYPE_CHECKING:
+    from tests.test_assistant_chat_integration import AssistantChatCase
 
 
 def _write_launcher(directory: Path, script: Path, name: str = "codex") -> Path:
@@ -57,6 +63,19 @@ def _watch_process(pid: int) -> Iterator[Callable[[], bool]]:
             return status.returncode == 0 and not status.stdout.lstrip().startswith(b"Z")
 
         yield alive
+
+
+@contextmanager
+def _chat_case() -> Iterator[AssistantChatCase]:
+    """Build the shared chat fixture on demand; importing it at module scope would be circular."""
+    from tests.test_assistant_chat_integration import AssistantChatCase
+
+    case = AssistantChatCase()
+    try:
+        case.setUp()
+        yield case
+    finally:
+        case.doCleanups()
 
 
 class TestAssistantCli(unittest.TestCase):
@@ -258,3 +277,74 @@ class TestAssistantCli(unittest.TestCase):
         self.assertEqual(result, ReadOnlyCliResult("test-model", "", None, True))
         self.assertLessEqual(returned_at, cancel_deadline)
         parse_output.assert_not_called()
+
+
+class TestAssistantCliSession(unittest.TestCase):
+    def test_ledger_rows_match_stub_calls_across_a_multi_question_session(self) -> None:
+        from tests.test_assistant_chat_integration import ALPHA_COMMAND, RUN_A, RUN_B, TASK_A
+
+        with _chat_case() as case:
+            case.seed_runs()
+            calls = case.root / "cli.jsonl"
+            launcher = write_stub_cli(case.root / "bin", calls_path=calls)
+            case.project_config.write_text(
+                '[providers.codex_sub]\ncommand = ["codex", "workspace-write"]\n'
+                '[roles.fixture]\nprovider = "codex_sub"\nmodel = "fixture-cli@high"\n',
+                encoding="utf-8",
+            )
+            for module in (cli_registry, cli_runner):
+                self.enterContext(patch.object(
+                    module, "resolve_cli_binary",
+                    side_effect=lambda name: str(launcher) if name == "codex" else None,
+                ))
+            assistant_config.save(AssistantConfig(
+                mode="cli", cli=CliConfig("codex_sub", "fixture-cli", "high"),
+            ), case.settings)
+
+            original_run = assistant.run_read_only_cli
+            proposal_pending = True
+
+            def run_with_fenced_proposal(provider, model, effort, prompt, cancel, **kwargs):
+                nonlocal proposal_pending
+                # The fixture answers from prefetched facts; wrap one turn to exercise the
+                # fenced proposal channel without changing the shared stub.
+                result = original_run(provider, model, effort, prompt, cancel, **kwargs)
+                if proposal_pending and "request-proposal-7f3a" in prompt:
+                    proposal_pending = False
+                    result = ReadOnlyCliResult(
+                        result.model,
+                        "```vibebaton-action\n"
+                        '{"action": "set_budget_profile", "params": {"profile": "eco"}}\n'
+                        "```\n" + result.text,
+                        result.usage,
+                        result.cancelled,
+                    )
+                return result
+
+            questions = (
+                ("Why did this run stop?", {"run_id": RUN_A, "task_id": TASK_A}),
+                ("request-proposal-7f3a: preview the budget change", {"run_id": RUN_A, "task_id": TASK_A}),
+                ("What about the other run?", {"run_id": RUN_B}),
+            )
+            session_id = None
+            with patch.object(assistant, "run_read_only_cli", new=run_with_fenced_proposal):
+                for index, (question, view) in enumerate(questions):
+                    events = case.ask(question, view=view, session_id=session_id)
+                    event, done = events[-1]
+                    self.assertEqual(event, "done", events)
+                    self.assertFalse(done["stopped"])
+                    session_id = done["session_id"]
+                    self.assertEqual(len(case.usage_rows()), len(calls.read_text(encoding="utf-8").splitlines()))
+                    self.assertTrue(all(row["channel"] == "cli" for row in case.usage_rows()))
+                    self.assertNotIn(question.encode("utf-8"), case.ledger.read_bytes())
+                    if index == 0:
+                        self.assertIn(f"```sh\n{ALPHA_COMMAND}\n```", done["text"])
+                        self.assertFalse(any(kind == "card" for kind, _ in events))
+                    elif index == 1:
+                        [card] = [body for kind, body in events if kind == "card"]
+                        self.assertEqual(card["action"], "set_budget_profile")
+                        self.assertNotIn("vibebaton-action", done["text"])
+                    else:
+                        self.assertIn(RUN_B, done["text"])
+                        self.assertNotIn(RUN_A, done["text"])
+                        self.assertNotIn(ALPHA_COMMAND, done["text"])

@@ -13,10 +13,12 @@ Shared response contract (M1 workers: implement exactly these shapes; errors are
     POST /api/cli-registry/login    {id}  -> 200 {id, launched, command, message_en, message_zh}
                                              404 unknown id; 409 driver binary not installed
     GET  /api/workspace/info              -> 200 WorkspaceInfo
-                                             {path, is_git_repo, branch: str|null, has_commits, has_rfc}
+                                             {path, is_git_repo, branch: str|null, has_commits, has_rfc, generation}
     POST /api/workspace/select      {path}-> 200 WorkspaceInfo of the new absolute directory (server switches repo)
                                              400 missing/relative/nonexistent path or not a directory
-    POST /api/workspace/init-git    {}    -> 200 {...WorkspaceInfo, created: bool}  (branch "main"; idempotent)
+    POST /api/workspace/browse      {}    -> 200 {cancelled: bool, path: str|null, workspace: WorkspaceInfo}
+    POST /api/workspace/init-git    {}    -> 200 {path, is_git_repo, branch, has_commits, has_rfc, created: bool}
+                                             Idempotent, with branch "main" for a newly initialized repo.
                                              A repo without commits gets an empty root commit (files are never
                                              staged); with no git identity, a repo-local VibeBaton identity is
                                              written first (global config untouched, existing identity kept).
@@ -93,6 +95,7 @@ from tests.test_cli_registry import HTTP_KEY_ENVS, fake_cli_env, fake_calls
 from tests.test_web_server import WebServerTestCase
 
 WORKSPACE_FIELDS = {"path", "is_git_repo", "branch", "has_commits", "has_rfc"}
+WORKSPACE_INFO_FIELDS = WORKSPACE_FIELDS | {"generation"}
 BLUEPRINT_FIELDS = {
     "title", "summary", "deliverables", "touched_areas", "verification_plan", "readiness_score", "ready_to_launch",
 }
@@ -381,7 +384,9 @@ class TestWorkspaceApi(GuidedApiTestCase):
     def test_info_describes_current_repo(self) -> None:
         status, body = self._get("/api/workspace/info")
         self.assertEqual(status, 200, body)
-        self.assertEqual(set(body), WORKSPACE_FIELDS)
+        self.assertEqual(set(body), WORKSPACE_INFO_FIELDS)
+        self.assertIs(type(body["generation"]), int)
+        self.assertEqual(body["generation"], 1)
         self.assertEqual(body["path"], str(self.repo))
         self.assertEqual((body["is_git_repo"], body["branch"], body["has_commits"]), (True, "main", True))
         self.assertIs(body["has_rfc"], False)
@@ -390,10 +395,11 @@ class TestWorkspaceApi(GuidedApiTestCase):
         target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         status, body = self._post("/api/workspace/select", {"path": str(target)})
         self.assertEqual(status, 200, body)
-        self.assertEqual(set(body), WORKSPACE_FIELDS)
+        self.assertEqual(set(body), WORKSPACE_INFO_FIELDS)
+        self.assertEqual(body["generation"], 2)
         self.assertEqual(body["path"], str(target))
         self.assertEqual((body["is_git_repo"], body["branch"], body["has_commits"]), (False, None, False))
-        self.assertEqual(self._get("/api/workspace/info")[1]["path"], str(target))
+        self.assertEqual(self._get("/api/workspace/info"), (200, body))
 
         status, body = self._post("/api/workspace/init-git")
         self.assertEqual(status, 200, body)
@@ -404,6 +410,9 @@ class TestWorkspaceApi(GuidedApiTestCase):
         status, body = self._post("/api/workspace/init-git")
         self.assertEqual(status, 200, body)
         self.assertIs(body["created"], False)
+        status, current = self._get("/api/workspace/info")
+        self.assertEqual(status, 200, current)
+        self.assertEqual((current["path"], current["generation"]), (str(target), 2))
 
     def test_select_rebinds_workspace_config_for_budget_updates(self) -> None:
         target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -427,8 +436,25 @@ class TestWorkspaceApi(GuidedApiTestCase):
                         {"path": str(a_file)}, {"path": f"{self.repo}\0"}, {"path": f"{self.repo}\n"}):
             with self.subTest(payload=payload):
                 self.assert_error(self._post("/api/workspace/select", payload), 400)
-        self.assertEqual(self._get("/api/workspace/info"), (200, unittest.mock.ANY))
-        self.assertEqual(self._get("/api/workspace/info")[1]["path"], str(self.repo))
+        status, current = self._get("/api/workspace/info")
+        self.assertEqual(status, 200, current)
+        self.assertEqual((current["path"], current["generation"]), (str(self.repo), 1))
+
+    def test_select_keeps_workspace_when_state_cannot_be_opened(self) -> None:
+        target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        db_path = target / ".baton" / "state.sqlite"
+        db_path.parent.mkdir()
+        db_path.write_bytes(b"not a SQLite database")
+        original = self._get("/api/workspace/info")
+        loader, store = self.server.loader, self.server.store
+
+        status, body = self._post("/api/workspace/select", {"path": str(target)})
+
+        self.assert_error((status, body), 400)
+        self.assertIn("Workspace state could not be opened", body["error"])
+        self.assertEqual(self._get("/api/workspace/info"), original)
+        self.assertIs(self.server.loader, loader)
+        self.assertIs(self.server.store, store)
 
     def test_browse_selects_picked_directory_and_handles_cancel(self) -> None:
         target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -437,15 +463,17 @@ class TestWorkspaceApi(GuidedApiTestCase):
         self.assertEqual(status, 200, body)
         self.assertIs(body["cancelled"], True)
         self.assertIsNone(body["path"])
-        self.assertEqual(body["workspace"]["path"], str(self.repo))
+        self.assertEqual(set(body["workspace"]), WORKSPACE_INFO_FIELDS)
+        self.assertEqual((body["workspace"]["path"], body["workspace"]["generation"]), (str(self.repo), 1))
 
         self.server.folder_picker = lambda _initial: str(target)
         status2, body2 = self._post("/api/workspace/browse")
         self.assertEqual(status2, 200, body2)
         self.assertIs(body2["cancelled"], False)
         self.assertEqual(body2["path"], str(target))
-        self.assertEqual(body2["workspace"]["path"], str(target))
-        self.assertEqual(self._get("/api/workspace/info")[1]["path"], str(target))
+        self.assertEqual(set(body2["workspace"]), WORKSPACE_INFO_FIELDS)
+        self.assertEqual((body2["workspace"]["path"], body2["workspace"]["generation"]), (str(target), 2))
+        self.assertEqual(self._get("/api/workspace/info"), (200, body2["workspace"]))
 
     def test_open_workspace_root_and_file_and_reject_traversal(self) -> None:
         opened: list[tuple[Path, bool]] = []

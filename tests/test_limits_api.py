@@ -133,7 +133,7 @@ class TestLimitsConfigApi(_LimitsApiTestCase):
         self.assertEqual(headers["Access-Control-Allow-Origin"], DEV_ORIGIN)
         self.assertEqual(
             set(body),
-            {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits", "policies"},
+            {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits", "policies", "workspace"},
         )
         self.assertEqual(body["policies"], {
             "approval_policy": {"gates": ["milestone_amendment", "final_merge"], "preset": "smart_guard"},
@@ -327,6 +327,54 @@ class TestLimitsConfigApi(_LimitsApiTestCase):
 
         self.assertEqual(self.config_path.read_bytes(), original)
 
+    def test_patch_config_limits_rejects_empty_or_invalid_changes(self) -> None:
+        original = self.config_path.read_bytes()
+        for changes in ({}, {"max_reported_cost_usd": -1}, {"max_tokens": 100}):
+            with self.subTest(changes=changes):
+                status, _, result = self.send_json("/api/config/limits", changes, method="PATCH")
+                self.assertEqual(status, 400, result)
+                self.assertEqual(self.config_path.read_bytes(), original)
+
+
+    def test_patch_from_an_untrusted_origin_is_refused(self) -> None:
+        original = self.config_path.read_bytes()
+        request = Request(
+            self.base + "/api/config/limits", data=json.dumps({"max_invocations": 47}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Origin": "https://evil.example"}, method="PATCH",
+        )
+        status, _, _ = self._request(request)
+        self.assertEqual(status, 403)
+        self.assertEqual(self.config_path.read_bytes(), original)
+        status, _, result = self.send_json("/api/config/limits", {"max_invocations": 47}, method="PATCH")
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["limits"]["max_invocations"], 47)
+
+    def test_a_form_read_from_one_project_cannot_save_into_another(self) -> None:
+        other = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        other_config = other / ".baton" / "baton.toml"
+        other_config.parent.mkdir(parents=True)
+        shutil.copy2(EXAMPLE_CONFIG, other_config)
+        status, _, roles = self.get("/api/config/roles")
+        self.assertEqual(status, 200)
+        workspace = roles["workspace"]
+        self.assertEqual(workspace["path"], str(self.repo))
+        before_a, before_b = self.config_path.read_bytes(), other_config.read_bytes()
+
+        status, _, _ = self.send_json("/api/workspace/select", {"path": str(other)})
+        self.assertEqual(status, 200)
+        status, _, result = self.send_json(
+            "/api/config/limits", {"max_invocations": 47, "expected_workspace": workspace}, method="PATCH")
+        self.assertEqual(status, 409, result)
+        self.assertEqual(result["code"], "WORKSPACE_CHANGED")
+        self.assertEqual(self.config_path.read_bytes(), before_a)
+        self.assertEqual(other_config.read_bytes(), before_b)
+
+        status, _, current = self.get("/api/config/roles")
+        status, _, result = self.send_json(
+            "/api/config/limits", {"max_invocations": 47, "expected_workspace": current["workspace"]}, method="PATCH")
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["limits"]["max_invocations"], 47)
+        self.assertEqual(self.config_path.read_bytes(), before_a)
 
 class TestLimitsRunSnapshotApi(_LimitsApiTestCase):
     def test_run_snapshots_include_limit_and_approval_state_for_running_and_paused_runs(self) -> None:

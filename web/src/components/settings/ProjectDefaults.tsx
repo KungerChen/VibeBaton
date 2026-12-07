@@ -1,17 +1,18 @@
 import { Term } from '../term/Term';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import type { BatonApiClient, ModelCatalogEntry, RolesConfigResponse } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay, translateRole } from '../../i18n/presets';
 import type { BudgetProfile, RoleConfig, RunLimitKey, RunLimits } from '../../types/graph';
 import type { ApprovalGate } from '../../policy/approvalPolicy';
+import { sameWorkspace } from '../../lib/workspaceEvents';
 import { Button } from '../ui/button';
 import { Input, Select } from '../ui/input';
 import { Switch } from '../ui/switch';
 import { ApprovalPolicyPicker } from './ApprovalPolicyPicker';
 import { ScopeBadge } from './ScopeBadge';
-import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
+import { invalidateProjectRoles, readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 import {
   BUILTIN_MODEL_CATALOG, coerceEffort, effortOptionsFor, effortSourceFor, FAST_SPEED, modelsForProvider,
   normalizeRoleEffort, offersFastSpeed, parseRoleSpec, withSpeed,
@@ -19,7 +20,8 @@ import {
 
 export interface ProjectDefaultsProps {
   locale?: Locale;
-  client: Pick<BatonApiClient, 'getRolesConfig' | 'updateRole' | 'updateRolesConfig' | 'setBudgetProfile' | 'setRunLimits'> & Partial<Pick<BatonApiClient, 'getModelCatalog'>>;
+  client: Pick<BatonApiClient, 'getRolesConfig' | 'updateRole' | 'updateRolesConfig' | 'setBudgetProfile' | 'updateRunLimits'> & Partial<Pick<BatonApiClient, 'getModelCatalog'>>;
+  defaultsVersion?: number;
   onToast(message: string, kind?: 'ok' | 'err'): void;
   onSaved?: () => void;
 }
@@ -45,7 +47,7 @@ function modelWithEffort(model: string, effort: string, speed = ''): string {
   return model && effort ? model + '@' + withSpeed(effort, speed) : model;
 }
 
-export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSaved }: ProjectDefaultsProps) {
+export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersion, onToast, onSaved }: ProjectDefaultsProps) {
   const context = useI18n();
   const locale = requestedLocale ?? context.locale;
   const messages = MESSAGES[locale];
@@ -55,21 +57,35 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
   const budgetGroupId = useId();
   const project = readProjectCache(client);
   const [config, setConfig] = useState(() => project.rolesConfig);
+  const workspace = config?.workspace;
   const [remoteCatalog, setRemoteCatalog] = useState(() => project.modelCatalog);
   const catalog = remoteCatalog
     ? { ...remoteCatalog, efforts: remoteCatalog.efforts ?? BUILTIN_MODEL_CATALOG.efforts }
     : BUILTIN_MODEL_CATALOG;
-  const [editedRoles, setEditedRoles] = useState<Record<string, RoleConfig>>({});
+  const [editedRoles, setEditedRoles] = useState<Record<string, Partial<Pick<RoleConfig, 'provider' | 'model'>>>>({});
   const [customMode, setCustomMode] = useState<Record<string, boolean>>({});
   const [failed, setFailed] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
   const [editedLimits, setEditedLimits] = useState<Partial<Record<RunLimitKey, string>>>({});
   const limitsDraft = { ...limitDraft(config?.limits), ...editedLimits };
+  const hasEditedLimits = Object.keys(editedLimits).length > 0;
   const [limitsError, setLimitsError] = useState<string | null>(null);
   const [editedPolicy, setEditedPolicy] = useState<ApprovalGate[] | null>(null);
   const savedPolicy = config?.policies?.approval_policy;
   const policyGates = savedPolicy && (editedPolicy ?? savedPolicy.gates);
   const inFlight = useRef(false);
+
+  const loadConfig = useEffectEvent((updated: RolesConfigResponse) => {
+    if (!sameWorkspace(workspace ?? null, updated.workspace ?? null)) {
+      setEditedPolicy(null);
+      setEditedRoles({});
+      setCustomMode({});
+      setEditedLimits({});
+      setLimitsError(null);
+    }
+    setConfig(updated);
+    setFailed(false);
+  });
 
   useEffect(() => {
     let current = true;
@@ -79,16 +95,30 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
         if (current) setRemoteCatalog(readProjectCache(client).modelCatalog);
       }).catch(() => {});
     }
-    void refreshProjectCache(client, 'rolesConfig', () => client.getRolesConfig()).then(
-      () => { if (current) setConfig(readProjectCache(client).rolesConfig); },
-      () => { if (current && !readProjectCache(client).rolesConfig) setFailed(true); },
-    );
     return () => { current = false; };
   }, [client]);
 
+  useEffect(() => {
+    let current = true;
+    void refreshProjectCache(client, 'rolesConfig', () => client.getRolesConfig()).then(
+      () => {
+        if (!current) return;
+        const updated = readProjectCache(client).rolesConfig;
+        if (updated) loadConfig(updated);
+      },
+      () => { if (current && !readProjectCache(client).rolesConfig) setFailed(true); },
+    );
+    return () => { current = false; };
+  }, [client, defaultsVersion]);
+
   function applyConfig(change: (current: RolesConfigResponse) => RolesConfigResponse) {
     const saved = project.rolesConfig;
-    if (!saved) return;
+    if (!saved) {
+      // The in-progress read may predate this save. The next defaults version will fetch again.
+      if (readProjectCache(client) === project) invalidateProjectRoles(client);
+      return;
+    }
+    if (!sameWorkspace(saved.workspace ?? null, workspace ?? null)) return;
     const next = change(saved);
     if (writeProjectCache(client, project, 'rolesConfig', next)) setConfig(next);
   }
@@ -110,7 +140,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
 
   function saveApprovalPolicy(gates: readonly ApprovalGate[]) {
     void save('approval_policy', async () => {
-      const { policies } = await client.updateRolesConfig({ policies: { approval_policy: gates } });
+      const { policies } = await client.updateRolesConfig({ policies: { approval_policy: gates } }, workspace);
       applyConfig((current) => ({ ...current, policies }));
       setEditedPolicy(null);
       onToast(policyCopy.saved, 'ok');
@@ -119,7 +149,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
 
   function editRole(role: string, patch: { provider?: string; model?: string }) {
     setEditedRoles((current) => ({
-      ...current, [role]: { ...(current[role] ?? config!.roles[role]), ...patch },
+      ...current, [role]: { ...current[role], ...patch },
     }));
   }
 
@@ -144,7 +174,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
                   <input type="radio" data-budget-option={profile === 'max_quality' ? 'performance' : profile} name={budgetGroupId + '-budget'} value={profile}
                     checked={config.budget_profile === profile}
                     onChange={() => void save('budget', async () => {
-                      const result = await client.setBudgetProfile(profile);
+                      const result = await client.setBudgetProfile(profile, workspace);
                       applyConfig((current) => ({ ...current, budget_profile: result.budget_profile, model_catalog: result.model_catalog }));
                     })} />
                   {copy.scope}: {messages.budgetProfile.options[profile].label}
@@ -159,9 +189,9 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
               {policyGates ? (
                 <>
                   <ApprovalPolicyPicker gates={policyGates} scope="project" disabled={saving !== null} onChange={setEditedPolicy} />
-                  <Button variant="outline" size="sm" className="justify-self-start" disabled={saving !== null}
+                  <Button variant="outline" size="sm" className="justify-self-start" disabled={saving !== null || editedPolicy === null}
                     aria-busy={saving === 'approval_policy'}
-                    onClick={() => saveApprovalPolicy(policyGates)}>
+                    onClick={() => { if (editedPolicy) saveApprovalPolicy(editedPolicy); }}>
                     {policyCopy.save}
                   </Button>
                 </>
@@ -170,9 +200,12 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
             {config.limits ? (
               <form data-run-limits className="grid min-w-0 gap-3" onSubmit={(event) => {
                 event.preventDefault();
-                const parsed = {} as RunLimits;
+                if (!hasEditedLimits) return;
+                const parsed: Partial<RunLimits> = {};
                 for (const key of limitKeys) {
-                  const value = limitsDraft[key].trim();
+                  const edit = editedLimits[key];
+                  if (edit === undefined) continue;
+                  const value = edit.trim();
                   if (!value) {
                     parsed[key] = 0;
                     continue;
@@ -195,7 +228,10 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
                 }
                 setLimitsError(null);
                 void save('limits', async () => {
-                  const result = await client.setRunLimits(parsed);
+                  // Bind the save to the project the form was read from (absent on older servers).
+                  const result = config.workspace
+                    ? await client.updateRunLimits(parsed, config.workspace)
+                    : await client.updateRunLimits(parsed);
                   applyConfig((current) => ({ ...current, limits: result.limits }));
                   setEditedLimits({});
                   onToast(limitsCopy.saved, 'ok');
@@ -216,22 +252,24 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
                       placeholder={limitsCopy.none}
                       value={limitsDraft[key]}
                       onChange={(event) => {
+                        const value = event.currentTarget.value;
                         setLimitsError(null);
-                        setEditedLimits((current) => ({ ...current, [key]: event.currentTarget.value }));
+                        setEditedLimits((current) => ({ ...current, [key]: value }));
                       }}
                     />
                   </label>
                 ))}
                 <p>{limitsCopy.costHint}</p>
                 {limitsError ? <p role="alert">{limitsError}</p> : null}
-                <Button type="submit" variant="outline" size="sm">
+                <Button type="submit" variant="outline" size="sm" disabled={!hasEditedLimits}>
                   {saving === 'limits' ? copy.saving : limitsCopy.save}
                 </Button>
               </form>
             ) : null}
             <h3 className="text-lg font-semibold text-text-strong"><Term id="role">{copy.rolesTitle}</Term></h3>
             {Object.entries(config.roles).map(([role, saved]) => {
-              const draft = editedRoles[role] ?? saved;
+              const edits = editedRoles[role];
+              const draft = { ...saved, ...edits };
               const parsed = parseRoleSpec(draft.model, draft.provider);
               const providers = [...new Set([...Object.keys(config.providers), draft.provider].filter(Boolean))];
               const providerModels = modelsForProvider(catalog.models, draft.provider);
@@ -243,11 +281,13 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
                 <form key={role} className="grid min-w-0 gap-2 rounded-lg border border-border p-3"
                   onSubmit={(event) => {
                     event.preventDefault();
-                    if (!parsed.model.trim()) return;
+                    if (!edits || !parsed.model.trim()) return;
                     const effort = normalizeRoleEffort(draft.provider, parsed.model, parsed.effort, catalog.models);
                     const model = modelWithEffort(parsed.model, effort, parsed.speed);
                     void save(role, async () => {
-                      const result = await client.updateRole(role, { provider: draft.provider || undefined, model });
+                      const result = await client.updateRole(
+                        role, { ...(edits.provider && { provider: edits.provider }), model }, workspace,
+                      );
                       applyConfig((current) => ({ ...current, roles: { ...current.roles, [role]: result } }));
                       setEditedRoles((current) => {
                         const next = { ...current };
@@ -327,7 +367,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, onToast, onSa
                         <p className="text-muted-foreground">{messages.guided.setup.effortUnverified}</p>
                       )}
                     </div>
-                    <Button type="submit" variant="outline" size="sm" className="self-end" disabled={!parsed.model.trim()}>
+                    <Button type="submit" variant="outline" size="sm" className="self-end" disabled={!edits || !parsed.model.trim()}>
                       {saving === role ? copy.saving : copy.save}
                     </Button>
                   </div>

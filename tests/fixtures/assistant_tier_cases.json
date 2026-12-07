@@ -1,0 +1,130 @@
+[
+  {
+    "id": "api-plain-only",
+    "probe": { "plain": true, "sse_text": false, "tools": false, "stream_tools": false },
+    "mode": "api",
+    "cli_ready": false,
+    "tier": "page_only",
+    "display": { "tier": "page_only", "en": "Based on the current page only", "zh": "仅依据当前页面" }
+  },
+  {
+    "id": "api-streamed-text",
+    "probe": { "plain": true, "sse_text": true, "tools": false, "stream_tools": false },
+    "mode": "api",
+    "cli_ready": false,
+    "tier": "page_only_stream",
+    "display": { "tier": "page_only", "en": "Based on the current page only", "zh": "仅依据当前页面" }
+  },
+  {
+    "id": "api-non-streamed-tools",
+    "probe": { "plain": true, "sse_text": false, "tools": true, "stream_tools": false },
+    "mode": "api",
+    "cli_ready": false,
+    "tier": "query_on_demand_typewriter",
+    "display": { "tier": "query_on_demand", "en": "Can query the project on demand", "zh": "可按需查项目" }
+  },
+  {
+    "id": "api-streamed-text-and-tools",
+    "probe": { "plain": true, "sse_text": true, "tools": true, "stream_tools": false },
+    "mode": "api",
+    "cli_ready": false,
+    "tier": "query_on_demand_typewriter",
+    "display": { "tier": "query_on_demand", "en": "Can query the project on demand", "zh": "可按需查项目" }
+  },
+  {
+    "id": "api-streamed-tools-only",
+    "probe": { "plain": true, "sse_text": false, "tools": false, "stream_tools": true },
+    "mode": "api",
+    "cli_ready": false,
+    "tier": "query_on_demand_stream",
+    "display": { "tier": "query_on_demand", "en": "Can query the project on demand", "zh": "可按需查项目" }
+  },
+  {
+    "id": "api-all-capabilities",
+    "probe": { "plain": true, "sse_text": true, "tools": true, "stream_tools": true },
+    "mode": "api",
+    "cli_ready": false,
+    "tier": "query_on_demand_stream",
+    "display": { "tier": "query_on_demand", "en": "Can query the project on demand", "zh": "可按需查项目" }
+  },
+  {
+    "id": "api-no-stored-probe",
+    "probe": null,
+    "mode": "api",
+    "cli_ready": false,
+    "tier": "offline",
+    "display": { "tier": "offline", "en": "Offline guide", "zh": "离线向导" }
+  },
+  {
+    "id": "api-failed-plain-check",
+    "probe": { "plain": false, "sse_text": true, "tools": true, "stream_tools": true },
+    "mode": "api",
+    "cli_ready": false,
+    "tier": "offline",
+    "display": { "tier": "offline", "en": "Offline guide", "zh": "离线向导" }
+  },
+  {
+    "id": "api-record-without-flags",
+    "probe": {},
+    "mode": "api",
+    "cli_ready": false,
+    "tier": "offline",
+    "display": { "tier": "offline", "en": "Offline guide", "zh": "离线向导" }
+  },
+  {
+    "id": "default-prefers-http",
+    "probe": { "plain": true, "sse_text": true, "tools": true, "stream_tools": true },
+    "mode": "default",
+    "cli_ready": true,
+    "tier": "query_on_demand_stream",
+    "display": { "tier": "query_on_demand", "en": "Can query the project on demand", "zh": "可按需查项目" }
+  },
+  {
+    "id": "default-falls-back-to-ready-cli",
+    "probe": null,
+    "mode": "default",
+    "cli_ready": true,
+    "tier": "cli_page_only",
+    "display": { "tier": "page_only", "en": "Based on the current page only", "zh": "仅依据当前页面" }
+  },
+  {
+    "id": "default-falls-back-after-failed-http",
+    "probe": { "plain": false, "sse_text": false, "tools": true, "stream_tools": false },
+    "mode": "default",
+    "cli_ready": true,
+    "tier": "cli_page_only",
+    "display": { "tier": "page_only", "en": "Based on the current page only", "zh": "仅依据当前页面" }
+  },
+  {
+    "id": "default-offline-without-cli",
+    "probe": null,
+    "mode": "default",
+    "cli_ready": false,
+    "tier": "offline",
+    "display": { "tier": "offline", "en": "Offline guide", "zh": "离线向导" }
+  },
+  {
+    "id": "cli-page-only",
+    "probe": { "plain": true, "sse_text": true, "tools": true, "stream_tools": true },
+    "mode": "cli",
+    "cli_ready": true,
+    "tier": "cli_page_only",
+    "display": { "tier": "page_only", "en": "Based on the current page only", "zh": "仅依据当前页面" }
+  },
+  {
+    "id": "cli-without-launcher",
+    "probe": { "plain": true, "sse_text": false, "tools": true, "stream_tools": false },
+    "mode": "cli",
+    "cli_ready": false,
+    "tier": "offline",
+    "display": { "tier": "offline", "en": "Offline guide", "zh": "离线向导" }
+  },
+  {
+    "id": "api-does-not-fall-back-to-cli",
+    "probe": { "plain": false, "sse_text": false, "tools": true, "stream_tools": false },
+    "mode": "api",
+    "cli_ready": true,
+    "tier": "offline",
+    "display": { "tier": "offline", "en": "Offline guide", "zh": "离线向导" }
+  }
+]

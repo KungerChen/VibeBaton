@@ -1,7 +1,10 @@
 import { ApiError } from '../../api/client';
+import { isWorkspaceIdentity } from '../../lib/workspaceEvents';
+import { parseHash } from '../../lib/hashRoute';
 import type {
   AssistantConfig, AssistantConfigUpdate, AssistantModelsResponse, AssistantUsage,
-  ChatEvent, ChatRequest, ChatStopResponse, ProbeResponse,
+  CardError, CardReceipt, CardResult, CardView, ChatEvent, ChatRequest, ChatStopResponse,
+  ConfirmCardResult, DismissCardResult, ProbeResponse, RefreshCardResult, StudioDestination, WorkspaceDetails,
 } from './types';
 
 const ROOT = '/api/assistant';
@@ -26,11 +29,68 @@ async function requireOk(response: Response): Promise<void> {
   throw new ApiError(response.status, message, data);
 }
 
+type CardPayload = Omit<CardView, 'cardId' | 'workspacePath' | 'workspaceGeneration' | 'afterRepoRead' | 'createdAt' | 'receipt' | 'reason'> & {
+  card_id: string;
+  workspace_path: string;
+  workspace_generation: number;
+  after_repo_read: boolean;
+  created_at?: number;
+  receipt?: CardReceipt | null;
+  reason?: string | null;
+};
+
+function cardView(payload: unknown): CardView {
+  if (!isRecord(payload) || typeof payload.card_id !== 'string' || !payload.card_id) {
+    throw new ApiError(502, 'The assistant card is missing a card ID');
+  }
+  const card = payload as unknown as CardPayload;
+  return {
+    cardId: card.card_id, action: card.action, scope: card.scope, rows: card.rows, notes: card.notes,
+    workspacePath: card.workspace_path, workspaceGeneration: card.workspace_generation,
+    afterRepoRead: card.after_repo_read, relaxing: card.relaxing, status: card.status,
+    ...(Number.isFinite(card.created_at) ? { createdAt: card.created_at } : {}),
+    receipt: card.receipt ?? undefined, reason: card.reason ?? undefined, replayed: card.replayed,
+  };
+}
+
+function cardError(cause: unknown): CardError | undefined {
+  if (!(cause instanceof ApiError)) return;
+  if (cause.status === 404) {
+    return { ok: false, status: 404, code: 'CARD_NOT_FOUND', message: cause.message };
+  }
+  if (cause.status !== 409) return;
+
+  const code = cause.code;
+  const data: unknown = cause.data;
+  const reason = isRecord(data) ? data.reason : undefined;
+  switch (code) {
+    case 'CARD_STALE':
+      if (reason === 'workspace_changed' || reason === 'state_changed') {
+        return { ok: false, status: 409, code, reason };
+      }
+      return;
+    case 'CARD_FAILED':
+      if (typeof reason === 'string') return { ok: false, status: 409, code, reason };
+      return;
+    case 'CARD_DISMISSED':
+      return { ok: false, status: 409, code };
+    case 'SESSION_BUSY':
+      return { ok: false, status: 409, code, message: cause.message };
+  }
+}
+
+function studioDestination(value: unknown): StudioDestination | undefined {
+  if (typeof value !== 'string') return;
+  const route = parseHash(value);
+  if (route.view !== 'none') return route;
+}
+
 /** The model listing error body still carries workspace choices and readiness. */
 export function assistantModelsFromError(error: unknown): AssistantModelsResponse | null {
   const data = error instanceof ApiError ? error.data : undefined;
   if (!Array.isArray(data?.providers) || !Array.isArray(data.clis)) return null;
   return {
+    ...(isWorkspaceIdentity(data.workspace) ? { workspace: data.workspace } : {}),
     source: typeof data.source === 'string' ? data.source : '',
     providers: data.providers as AssistantModelsResponse['providers'],
     clis: data.clis as AssistantModelsResponse['clis'],
@@ -47,7 +107,7 @@ function chatEvent(frame: string): ChatEvent | undefined {
     if (line.startsWith('event:')) type = line.slice(6).replace(/^ /, '');
     if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
   }
-  if (!data.length || !['status', 'delta', 'tool', 'done', 'error'].includes(type)) return;
+  if (!data.length || !['status', 'delta', 'tool', 'card', 'boundary', 'navigate', 'done', 'error'].includes(type)) return;
 
   let payload: unknown;
   try {
@@ -57,6 +117,23 @@ function chatEvent(frame: string): ChatEvent | undefined {
   }
   if (!isRecord(payload) || typeof payload.session_id !== 'string' || !payload.session_id) {
     throw new ApiError(502, 'The assistant event is missing a session ID');
+  }
+  const { session_id } = payload;
+  if (type === 'card') return { type, session_id, card: cardView(payload) };
+  if (type === 'boundary') {
+    const { code, title, reason, alternative } = payload;
+    const entryRoute = studioDestination(payload.entry_route);
+    if (entryRoute && typeof code === 'string' && typeof title === 'string'
+      && typeof reason === 'string' && typeof alternative === 'string') {
+      return { type, session_id, boundary: { code, title, reason, alternative, entryRoute } };
+    }
+    return;
+  }
+  if (type === 'navigate') {
+    const { label } = payload;
+    const route = studioDestination(payload.route);
+    if (route && typeof label === 'string') return { type, session_id, navigate: { route, label } };
+    return;
   }
   return { ...payload, type } as ChatEvent;
 }
@@ -97,27 +174,45 @@ export class AssistantApiClient {
   constructor(private readonly fetchImpl: typeof fetch = (...args) => globalThis.fetch(...args)) {}
 
   getConfig(): Promise<AssistantConfig> {
-    return this.json('/config');
+    return this.json(`${ROOT}/config`);
   }
 
   updateConfig(update: AssistantConfigUpdate): Promise<AssistantConfig> {
-    return this.json('/config', 'PUT', update);
+    return this.json(`${ROOT}/config`, 'PUT', update);
   }
 
   probe(api: Partial<AssistantConfig['api']> = {}): Promise<ProbeResponse> {
-    return this.json('/probe', 'POST', { api });
+    return this.json(`${ROOT}/probe`, 'POST', { api });
   }
 
   getModels(): Promise<AssistantModelsResponse> {
-    return this.json('/models');
+    return this.json(`${ROOT}/models`);
   }
 
   getUsage(): Promise<AssistantUsage> {
-    return this.json('/usage');
+    return this.json(`${ROOT}/usage`);
+  }
+
+  fetchWorkspaceInfo(): Promise<WorkspaceDetails> {
+    return this.json('/api/workspace/info');
+  }
+
+  /** Known conflicts and missing cards are results. Transport failures reject. */
+  confirmCard(cardId: string): Promise<ConfirmCardResult> {
+    return this.cardRequest(cardId, 'confirm');
+  }
+
+  async refreshCard(cardId: string): Promise<RefreshCardResult> {
+    const result = await this.cardRequest<unknown>(cardId, 'refresh');
+    return result.ok ? { ok: true, data: cardView(result.data) } : result;
+  }
+
+  dismissCard(cardId: string): Promise<DismissCardResult> {
+    return this.cardRequest(cardId, 'dismiss');
   }
 
   stopChat(sessionId: string): Promise<ChatStopResponse> {
-    return this.json(`/chat/${encodeURIComponent(sessionId)}/stop`, 'POST');
+    return this.json(`${ROOT}/chat/${encodeURIComponent(sessionId)}/stop`, 'POST');
   }
 
   startChat(request: ChatRequest, onEvent: (event: ChatEvent) => void): AssistantChat {
@@ -169,12 +264,23 @@ export class AssistantApiClient {
     const init: RequestInit = body === undefined
       ? { method }
       : { method, headers: JSON_HEADERS, body: JSON.stringify(body) };
-    const response = await this.fetchImpl(`${ROOT}${path}`, init);
+    const response = await this.fetchImpl(path, init);
     await requireOk(response);
     try {
       return await response.json() as T;
     } catch {
-      throw new ApiError(502, `Invalid JSON response from ${ROOT}${path}`);
+      throw new ApiError(502, `Invalid JSON response from ${path}`);
+    }
+  }
+
+  private async cardRequest<T>(cardId: string, operation: 'confirm' | 'refresh' | 'dismiss'): Promise<CardResult<T>> {
+    try {
+      const data = await this.json<T>(`${ROOT}/cards/${encodeURIComponent(cardId)}/${operation}`, 'POST');
+      return { ok: true, data };
+    } catch (cause) {
+      const error = cardError(cause);
+      if (error) return error;
+      throw cause;
     }
   }
 }

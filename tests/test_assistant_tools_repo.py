@@ -12,6 +12,11 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from vibebaton import assistant_tools_repo
+from vibebaton.assistant_boundaries import (
+    BOUNDARY_CREDENTIALS,
+    BOUNDARY_ENGINE_STATE,
+    BOUNDARY_OUTSIDE_WORKSPACE,
+)
 from vibebaton.assistant_tools import REGISTRY, ToolContext, call_tool
 from vibebaton.assistant_tools_repo import TOOLS
 from vibebaton.config import parse_config_dict
@@ -141,6 +146,106 @@ class TestRepositoryTools(unittest.TestCase):
                 result = call_tool("read_repo_file", self.context, {"path": path})
                 self.assertFalse(result.ok)
                 self.assertIn("reason", result.data)
+
+    def test_read_repo_file_rejections_carry_the_boundary_code_for_their_category(self) -> None:
+        self.write(".baton/state.sqlite", "secret")
+        self.write(".baton/id_ed25519", "not actually a key")
+        self.write(".env", "TOKEN=value")
+        self.write(".git/config", "secret")
+        self.write(".git/id_ed25519", "not actually a key")
+        self.write("keys/server.pem", "certificate")
+        self.write("keys/id_ed25519", "not actually a key")
+        self.write("node_modules/pkg/id_rsa", "not actually a key")
+        self.write("credentials.json", '{"token": "secret"}')
+        self.write("config/credentials.json", '{"token": "secret"}')
+        self.write("docs/deep/credentials.json", '{"token": "secret"}')
+        self.write("README.md", "guide")
+        outside = self.directory / "outside.txt"
+        outside.write_text("outside", encoding="utf-8")
+        outside_key = self.directory / "id_rsa"
+        outside_key.write_text("not actually a key", encoding="utf-8")
+
+        for path, code in (
+            (".baton/state.sqlite", BOUNDARY_ENGINE_STATE),
+            (".baton/id_ed25519", BOUNDARY_ENGINE_STATE),
+            (".env", BOUNDARY_CREDENTIALS),
+            ("keys/server.pem", BOUNDARY_CREDENTIALS),
+            ("keys/id_ed25519", BOUNDARY_CREDENTIALS),
+            ("credentials.json", BOUNDARY_CREDENTIALS),
+            ("config/credentials.json", BOUNDARY_CREDENTIALS),
+            ("docs/deep/credentials.json", BOUNDARY_CREDENTIALS),
+            (".git/id_ed25519", None),
+            ("node_modules/pkg/id_rsa", None),
+            ("../outside.txt", BOUNDARY_OUTSIDE_WORKSPACE),
+            ("../id_rsa", BOUNDARY_OUTSIDE_WORKSPACE),
+            (str(outside), BOUNDARY_OUTSIDE_WORKSPACE),
+            (str(outside_key), BOUNDARY_OUTSIDE_WORKSPACE),
+            ("README.md:stream", None),
+            (".git/config:stream", None),
+            (".env:stream", BOUNDARY_CREDENTIALS),
+            (".baton/state.sqlite:stream", BOUNDARY_ENGINE_STATE),
+        ):
+            with self.subTest(path=path):
+                result = call_tool("read_repo_file", self.context, {"path": path})
+                self.assertFalse(result.ok)
+                self.assertEqual(result.code, code)
+                self.assertIn("reason", result.data)
+
+    def test_stream_names_keep_the_shared_reason_text(self) -> None:
+        self.write("README.md", "guide")
+        self.write(".git/config", "secret")
+        self.write(".baton/state.sqlite", "secret")
+        self.write(".env", "TOKEN=value")
+
+        for path in (
+            "README.md:stream", ".git/config:stream",
+            ".baton/state.sqlite:stream", ".env:stream",
+        ):
+            with self.subTest(path=path):
+                result = call_tool("read_repo_file", self.context, {"path": path})
+                self.assertFalse(result.ok)
+                self.assertEqual(
+                    result.data["reason"],
+                    "Use a relative repository path without a drive or stream name.",
+                )
+
+    def test_git_and_node_modules_rejections_carry_no_code(self) -> None:
+        self.write(".git/config", "secret")
+        self.write("web/node_modules/pkg/index.js", "secret")
+
+        for path in (".git/config", "web/node_modules/pkg/index.js"):
+            with self.subTest(path=path):
+                result = call_tool("read_repo_file", self.context, {"path": path})
+                self.assertFalse(result.ok)
+                self.assertIsNone(result.code)
+
+    def test_credentials_json_is_refused_by_name_across_repository_tools(self) -> None:
+        self.write("credentials.json", "needle secret")
+        self.write("config/credentials.json", "needle secret")
+        self.write("README.md", "guide")
+
+        for path in ("credentials.json", "config/credentials.json"):
+            with self.subTest(path=path):
+                read = call_tool("read_repo_file", self.context, {"path": path})
+                self.assertFalse(read.ok)
+                self.assertEqual(read.code, BOUNDARY_CREDENTIALS)
+                search = call_tool("search_repo_code", self.context, {"query": "needle", "path": path})
+                self.assertFalse(search.ok)
+                self.assertEqual(search.code, BOUNDARY_CREDENTIALS)
+                listed = call_tool("list_repo_files", self.context, {"path": path})
+                self.assertFalse(listed.ok)
+                self.assertEqual(listed.code, BOUNDARY_CREDENTIALS)
+
+        listing = call_tool("list_repo_files", self.context, {})
+        self.assertTrue(listing.ok)
+        self.assertFalse(any("credentials.json" in entry for entry in listing.data["entries"]))
+        nested = call_tool("list_repo_files", self.context, {"path": "config"})
+        self.assertTrue(nested.ok)
+        self.assertEqual(nested.data["entries"], [])
+
+        search = call_tool("search_repo_code", self.context, {"query": "needle"})
+        self.assertTrue(search.ok)
+        self.assertEqual(search.data["total"], 0)
 
     def test_list_repo_files_skips_excluded_and_binary_entries(self) -> None:
         self.write("README.md", "guide")

@@ -528,7 +528,7 @@ class TestWebApi(WebServerTestCase):
         )
         self.assertEqual(status, 204)
         self.assertEqual(headers["Access-Control-Allow-Origin"], self.DEV_ORIGIN)
-        self.assertEqual(headers["Access-Control-Allow-Methods"], "GET, POST, PUT, DELETE, OPTIONS")
+        self.assertEqual(headers["Access-Control-Allow-Methods"], "GET, POST, PUT, PATCH, DELETE, OPTIONS")
         self.assertEqual(headers["Access-Control-Allow-Headers"], "Content-Type")
         self.assertEqual(body, b"")
 
@@ -784,7 +784,7 @@ class TestRoleConfigApi(WebServerTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(headers["Access-Control-Allow-Origin"], self.DEV_ORIGIN)
         self.assertEqual(
-            set(body), {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits", "policies"},
+            set(body), {"config_path", "providers", "roles", "budget_profile", "model_catalog", "limits", "policies", "workspace"},
         )
         self.assertEqual(body["config_path"], str(self.config_path))
         self.assertEqual(set(body["providers"]["codex_sub"]), {"max_concurrency", "command"})

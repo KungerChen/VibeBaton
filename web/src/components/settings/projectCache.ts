@@ -62,6 +62,12 @@ export function clearProjectCache(client: object) {
   projectCaches.delete(client);
 }
 
+export function invalidateProjectRoles(client: object): void {
+  const { data, pending } = cacheFor(client);
+  delete data.rolesConfig;
+  delete pending.rolesConfig;
+}
+
 export function warmProjectCache(client: BatonApiClient) {
   const cached = readProjectCache(client);
   if (!cached.rolesConfig) void refreshProjectCache(client, 'rolesConfig', () => client.getRolesConfig()).catch(() => {});

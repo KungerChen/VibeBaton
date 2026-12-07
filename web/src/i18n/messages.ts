@@ -68,6 +68,7 @@ const GUIDED_M3_EN = {
     retrying: 'Retrying...',
     preservedDraft: 'Your current draft is preserved.',
     stale: 'The session changed during this turn. Reload it before retrying.',
+    workspaceChanged: 'The workspace changed. Reopen the original project before sending again.',
     reload: 'Reload session',
   },
   launch: {
@@ -466,6 +467,8 @@ const GUIDED_M3_EN = {
     loadFailed: 'Could not load the session.',
     saveFailed: 'Could not save the session. Retry before continuing.',
     retrySave: 'Retry saving',
+    unsavedDraft: 'This tab has unsaved blueprint edits for this project.',
+    restoreDraft: 'Restore blueprint draft',
     reset: 'Start a new session',
     resetConfirm: 'Discard the saved draft and start a new session? This does not stop an existing run.',
     cancel: 'Cancel',
@@ -578,6 +581,7 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     retrying: '正在重试……',
     preservedDraft: '当前草稿已保留。',
     stale: '本轮进行期间会话发生变化，请重新加载后再试。',
+    workspaceChanged: '工作区已切换。请重新打开原项目后再发送。',
     reload: '重新加载会话',
   },
   launch: {
@@ -974,6 +978,8 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     loadFailed: '无法加载会话。',
     saveFailed: '无法保存会话，请重试后再继续。',
     retrySave: '重试保存',
+    unsavedDraft: '此标签页保留了该项目尚未保存的蓝图编辑。',
+    restoreDraft: '恢复蓝图草稿',
     reset: '开始新会话',
     resetConfirm: '丢弃已保存草稿并开始新会话？已有运行不会因此停止。',
     cancel: '取消',

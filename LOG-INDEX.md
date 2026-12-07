@@ -235,3 +235,15 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261207-043000-e4dcb6-m3-manual-fix2 | 2026-12-07 | e4dcb6 的 M3 第四次失败，人工补运行写请求绑定来源工作区与历史选择回归（5571d3b），纠正一次在旧提交上重跑门禁的失误 | [LOG.md:3423](LOG.md#20261207-043000-e4dcb6-m3-manual-fix2) | 与本条记录同一提交
 20261207-053000-e4dcb6-m3-reviewer-back-to-claude | 2026-12-07 | e4dcb6 的 M3 第五次失败：修诊断持锁回归与 init_git 后向导刷新（c98a28c），全站多标签绑定记为后续；新快照 c9c8a61 下审查改回 claude opus，第五次重试 | [LOG.md:3431](LOG.md#20261207-053000-e4dcb6-m3-reviewer-back-to-claude) | 与本条记录同一提交
 20261207-061500-task-dependency-handoffs | 2026-12-07 | 补任务间依赖交接记录（evidence.derive_handoffs），修复按依赖分列后中间连线全变虚线、失去动效 | [LOG.md:3439](LOG.md#20261207-061500-task-dependency-handoffs) | 与本条记录同一提交
+20261206-195453-p14-m1-workspace-generation | 2026-12-06 | Phase 14 M1 同步工作区代次响应契约并补切换失败回归 | [LOG.md](LOG.md#20261206-195453-p14-m1-workspace-generation) | 专项通过，全量待运行环境复验
+20261206-231815-p14-m3-workspace-switch | 2026-12-06 | Phase 14 M3 工作区同步、原卡重试与执行回执摘要 | [LOG.md](LOG.md#20261206-231815-p14-m3-workspace-switch) | 四条门禁及 8 组浏览器走查通过，待用户验收
+20261206-234436-p14-m3-workspace-races | 2026-12-06 | Phase 14 M3 草稿写入绑定源工作区，切换回执重放同步当前工作区 | [LOG.md](LOG.md#20261206-234436-p14-m3-workspace-races) | 四条门禁及 9 组浏览器走查通过，待用户验收
+20261207-001945-p14-m3-workspace-recovery | 2026-12-07 | Phase 14 M3 模型地址按工作区刷新，保留草稿与流式事件，恢复执行回执 | [LOG.md](LOG.md#20261207-001945-p14-m3-workspace-recovery) | 四条门禁及 13 组浏览器走查通过，待用户验收
+20261207-004752-p14-m3-workspace-safety | 2026-12-07 | Phase 14 M3 重置隔离、切换草稿锁、发送核验与离线入口 | [LOG.md](LOG.md#20261207-004752-p14-m3-workspace-safety) | 四条门禁及 3 组浏览器走查通过，待用户验收
+20261207-012245-p14-m3-bound-workspace | 2026-12-07 | Phase 14 M3 工作区绑定、蓝图草稿恢复、离线入口和确认卡顺序 | [LOG.md](LOG.md#20261207-012245-p14-m3-bound-workspace) | 四条门禁及 8 组浏览器走查通过，待用户验收
+20261207-013300-p14-m3-review-remediation | 2026-12-07 | Phase 14 M3 草稿并发与延迟回执、运行目标、项目默认值刷新 | [LOG.md](LOG.md#20261207-013300-p14-m3-review-remediation) | 四条门禁及八组浏览器走查通过，待用户验收
+20261207-022249-p14-m3-workspace-isolation | 2026-12-07 | Phase 14 M3 项目设置身份校验、工作区核验恢复与运行入口隔离 | [LOG.md](LOG.md#20261207-022249-p14-m3-workspace-isolation) | 四条门禁及两组浏览器走查通过，待用户验收
+20261207-025035-p14-m3-run-links-and-cards | 2026-12-07 | Phase 14 M3 运行链接激活核验、角色目标及不限值显示 | [LOG.md](LOG.md#20261207-025035-p14-m3-run-links-and-cards) | 四项门禁及八组浏览器走查通过，待用户验收
+20261207-034318-p14-m3-run-workspace-guards | 2026-12-07 | Phase 14 M3 终审、发车、修订和运行链接校验，诊断保留源项目且释放启动锁 | [LOG.md](LOG.md#20261207-034318-p14-m3-run-workspace-guards) | 四项门禁及两组浏览器走查通过，待用户验收
+20261207-035849-p14-m3-workspace-concurrency | 2026-12-07 | Phase 14 M3 蓝图聊天绑定源项目，运行读取释放锁，运行链接等待最新核验 | [LOG.md](LOG.md#20261207-035849-p14-m3-workspace-concurrency) | 四项门禁及两组浏览器走查通过，待用户验收
+20261207-043536-p14-m3-diagnosis-workspace | 2026-12-07 | Phase 14 M3 手动诊断在同一锁内校验并取得源工作区 | [LOG.md:3558](LOG.md#20261207-043536-p14-m3-diagnosis-workspace) | 四项门禁通过，待用户验收

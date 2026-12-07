@@ -1,0 +1,193 @@
+import './ConfirmCard.css';
+import type { Locale } from '../../i18n/messages';
+import { ScopeBadge } from '../settings/ScopeBadge';
+import { Button } from '../ui/button';
+import { ASSISTANT_STRINGS } from './strings';
+import type { CardAction, CardReceipt, CardView, WorkspaceIdentity } from './types';
+
+export interface ConfirmCardProps {
+  card: CardView;
+  currentWorkspace: WorkspaceIdentity | null;
+  generating: boolean;
+  isPrimary: boolean;
+  requestFailed?: boolean;
+  awaitingReceipt?: boolean;
+  onConfirm(): void;
+  onCancel(): void;
+  onRefresh(): void;
+  language: Locale;
+}
+
+function displayValue(value: unknown, unlimitedLabel?: string): string {
+  if (value === 0 && unlimitedLabel) return unlimitedLabel;
+  if (value === null || value === undefined) return '—';
+  return typeof value === 'string' ? value : JSON.stringify(value) ?? String(value);
+}
+
+type ReceiptEntry = [label: string, value: unknown];
+
+function receiptFields(value: unknown): CardReceipt {
+  return value !== null && typeof value === 'object' ? value as CardReceipt : {};
+}
+
+function receiptEntries(action: CardAction, receipt: CardReceipt, language: Locale): ReceiptEntry[] {
+  const copy = ASSISTANT_STRINGS[language].receipt;
+  switch (action) {
+    case 'set_project_approval_policy': {
+      const { gates } = receiptFields(receiptFields(receipt.policies).approval_policy);
+      const effectiveGates = Array.isArray(gates) && gates.every((gate) => typeof gate === 'string') ? gates.join(', ') : undefined;
+      return [[copy.approvalGates, effectiveGates]];
+    }
+    case 'set_project_limits': {
+      const limits = receiptFields(receipt.limits);
+      return [
+        [copy.maxInvocations, limits.max_invocations],
+        [copy.maxModelMinutes, limits.max_model_minutes],
+        [copy.maxReportedCost, limits.max_reported_cost_usd],
+      ];
+    }
+    case 'set_role_model': {
+      const role = receiptFields(receipt.role);
+      return [[copy.role, receipt.role_name], [copy.provider, role.provider], [copy.model, role.model]];
+    }
+  }
+  const { scan } = receipt;
+  const toolsChecked = scan !== null && typeof scan === 'object' && 'drivers' in scan && Array.isArray(scan.drivers)
+    ? scan.drivers.length : undefined;
+  const checkResult = typeof receipt.ok === 'boolean' ? (receipt.ok ? copy.ready : copy.checkFailed) : undefined;
+  // The preview already shows the changes. Summarize the result without dumping the full REST response.
+  return [
+    [copy.budgetProfile, receipt.budget_profile],
+    [copy.workspace, receipt.path],
+    [copy.branch, receipt.branch],
+    [copy.run, receipt.run_id],
+    [copy.runStatus, receipt.status],
+    [copy.policyVersion, receipt.version],
+    [copy.daemonPid, receipt.daemon_pid],
+    [copy.checkResult, checkResult],
+    [copy.detail, receipt.detail],
+    [copy.toolsChecked, toolsChecked],
+  ];
+}
+
+function ReceiptSummary({ action, receipt, language, unlimitedLabel }: {
+  action: CardAction; receipt: CardReceipt; language: Locale; unlimitedLabel?: string;
+}) {
+  const entries = receiptEntries(action, receipt, language)
+    .filter(([, value]) => (typeof value === 'string' && value.trim()) || typeof value === 'number');
+  if (!entries.length) return null;
+  return (
+    <dl className="assistant-confirm-card__receipt">
+      {entries.map(([label, value]) => (
+        <div key={label}>
+          <dt>{label}</dt>
+          <dd>{displayValue(value, unlimitedLabel)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/** One backend-built action preview. The card owns no transport state; callbacks come from the panel. */
+export function ConfirmCard({
+  card,
+  currentWorkspace,
+  generating,
+  isPrimary,
+  requestFailed,
+  awaitingReceipt,
+  onConfirm,
+  onCancel,
+  onRefresh,
+  language,
+}: ConfirmCardProps) {
+  const copy = ASSISTANT_STRINGS[language];
+  const title = copy.actionLabels[card.action];
+  const unlimitedLabel = card.action === 'set_project_limits' ? copy.unlimited : undefined;
+  const sameWorkspace = currentWorkspace?.path === card.workspacePath;
+  const statusText = card.status === 'pending' ? null : copy[card.status];
+  const pending = card.status === 'pending';
+  const executing = card.status === 'executing';
+  const primary = pending && isPrimary;
+  const disabled = generating || executing;
+  const retryConfirmation = pending && awaitingReceipt;
+
+  return (
+    <article className="assistant-confirm-card" aria-label={title} data-card-status={card.status}>
+      <header className="assistant-confirm-card__header">
+        <h3 className="assistant-confirm-card__title">{title}</h3>
+        {card.scope === 'run' ? (
+          <span className="assistant-confirm-card__scope-badge" data-scope="run">{copy.thisRunOnly}</span>
+        ) : <ScopeBadge scope={card.scope} />}
+      </header>
+
+      {card.rows.length ? (
+        <table className="assistant-confirm-card__table">
+          <thead>
+            <tr>
+              <th scope="col">{copy.change}</th>
+              <th scope="col">{copy.before}</th>
+              <th scope="col">{copy.after}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {card.rows.map((row, index) => (
+              <tr key={index}>
+                <th scope="row">{row.label}</th>
+                <td>{displayValue(row.before, unlimitedLabel)}</td>
+                <td>{displayValue(row.after, unlimitedLabel)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+
+      {card.notes.length ? (
+        <ul className="assistant-confirm-card__notes">
+          {card.notes.map((note, index) => <li key={index}>{note}</li>)}
+        </ul>
+      ) : null}
+
+      {card.afterRepoRead && card.relaxing ? (
+        <p className="assistant-confirm-card__hint" data-hint="after-repo-read">{copy.afterRepoReadHint}</p>
+      ) : null}
+
+      {statusText ? (
+        <p className="assistant-confirm-card__status" role="status" data-card-state={card.status}>{statusText}</p>
+      ) : null}
+
+      {card.status === 'failed' && card.reason ? (
+        <p className="assistant-confirm-card__reason">{card.reason}</p>
+      ) : null}
+
+      {card.status === 'executed' && card.receipt ? (
+        <ReceiptSummary action={card.action} receipt={card.receipt} language={language} unlimitedLabel={unlimitedLabel} />
+      ) : null}
+
+      {card.status === 'stale' && !sameWorkspace ? (
+        <p className="assistant-confirm-card__hint" data-hint="workspace-switched">
+          {copy.workspaceSwitchedHint.replace('{project}', () => card.workspacePath)}
+        </p>
+      ) : null}
+
+      {retryConfirmation || requestFailed ? (
+        <p className="assistant-confirm-card__reason" role="alert">{retryConfirmation ? copy.confirmationUnknown : copy.requestFailed}</p>
+      ) : null}
+
+      {pending || executing ? (
+        <div className="assistant-confirm-card__actions">
+          <Button variant={primary ? 'default' : 'outline'} primary={primary} disabled={disabled} onClick={onConfirm}>
+            {copy.confirm}
+          </Button>
+          <Button variant="ghost" disabled={disabled} onClick={onCancel}>{copy.cancel}</Button>
+        </div>
+      ) : null}
+
+      {card.status === 'stale' && sameWorkspace ? (
+        <div className="assistant-confirm-card__actions">
+          <Button variant="outline" disabled={generating} onClick={onRefresh}>{copy.refreshPreview}</Button>
+        </div>
+      ) : null}
+    </article>
+  );
+}

@@ -1,13 +1,17 @@
 import { act, Children, createElement, isValidElement, useCallback, useState, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
-import { ApiError, type BatonApiClient, type BrainstormTurnResult, type GuidedSession, type GuidedSessionPatch } from '../../api/client';
+import { ApiError, BatonApiClient, type BrainstormTurnResult, type GuidedSession, type GuidedSessionPatch } from '../../api/client';
+import { MESSAGES } from '../../i18n/messages';
 import type { LiveRunSnapshot } from '../../types/graph';
+import { dispatchWorkspaceChanged, type WorkspaceIdentity } from '../../lib/workspaceEvents';
+import { createAssistantStore } from '../assistant/assistantStore';
+import type { CardView, ConfirmCardResult } from '../assistant/types';
 import { GuidedBrainstormStep } from './GuidedBrainstormStep';
 import { GuidedSetupStep } from './GuidedSetupStep';
 import { GuidedSignOffPanel } from './GuidedSignOffPanel';
 import type { GuidedSessionState } from './useGuidedSession';
-import { GuidedWorkbench, startReplannedRevision, useGuidedWorkbenchView } from './GuidedWorkbench';
+import { GuidedWorkbench, startReplannedRevision, useGuidedWorkbenchView, type GuidedWorkbenchProps } from './GuidedWorkbench';
 
 vi.mock('../CanvasWorkspace', () => ({ CanvasWorkspace: () => createElement('div', { 'data-testid': 'live-canvas' }) }));
 vi.mock('./GuidedSetupStep', async (load) => {
@@ -46,11 +50,15 @@ describe('Guided loop integration', () => {
       resetGuidedSession: vi.fn(), getWorkspaceInfo: vi.fn(async () => ({ path: '/repo' })),
     } as unknown as BatonApiClient;
     const onFollowRun = vi.fn();
+    const onWorkspaceLoaded = vi.fn();
     const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
     root = createRoot(container as unknown as HTMLElement);
-    function Probe() { view = useGuidedWorkbenchView({ locale: 'en', client, apiMode: 'local', liveSnapshot: snapshot, onFollowRun }); return null; }
+    function Probe() {
+      view = useGuidedWorkbenchView({ locale: 'en', client, apiMode: 'local', liveSnapshot: snapshot, onFollowRun, onWorkspaceLoaded });
+      return null;
+    }
     await act(async () => { root!.render(createElement(Probe)); });
-    return { client, onFollowRun };
+    return { client, onFollowRun, onWorkspaceLoaded };
   }
 
   afterEach(() => {
@@ -66,6 +74,14 @@ describe('Guided loop integration', () => {
     assert(brainstorm);
     expect(brainstorm.props.services).toBe(client);
     expect(brainstorm.props.guidedSession).toMatchObject({ session: expect.objectContaining({ workspace_path: '/repo' }) });
+  });
+
+  test('reports the workspace identity loaded with the session, even when the saved folder field is stale', async () => {
+    const saved = { ...session('blueprint'), workspace_path: '/previous', workspace: { path: '/repo', generation: 3 } };
+    const { onWorkspaceLoaded } = await mount(saved);
+
+    expect(onWorkspaceLoaded).toHaveBeenCalledExactlyOnceWith(saved.workspace);
+    expect(elements(view).find((node) => node.type === GuidedBrainstormStep)?.props.projectPath).toBe('/repo');
   });
 
   test('restored sign-off receives revision and rollback routes from the host', async () => {
@@ -195,8 +211,9 @@ function fakeServer(initial: GuidedSession) {
   let childNumber = 1;
   let releaseStart: (() => void) | null = null;
   const client = {
+    withRunWorkspace: vi.fn((_workspace: WorkspaceIdentity): BatonApiClient => client as unknown as BatonApiClient),
     getGuidedSession: vi.fn(async () => structuredClone(saved)),
-    saveGuidedSession: vi.fn(async (patch: GuidedSessionPatch) => {
+    saveGuidedSession: vi.fn(async (patch: GuidedSessionPatch, _workspace?: WorkspaceIdentity) => {
       saved = merge(saved, patch as Record<string, unknown>) as unknown as GuidedSession;
       return structuredClone(saved);
     }),
@@ -274,13 +291,13 @@ describe('mounted four-stage loop', () => {
   let container: TestElement;
   let server: ReturnType<typeof fakeServer>;
 
-  async function mount() {
+  async function mount(lockGuidedSessionRef?: GuidedWorkbenchProps['lockGuidedSessionRef'], runClient?: BatonApiClient) {
     const document = new TestDocument();
     const storage = new Map<string, string>();
     vi.stubGlobal('document', document);
-    vi.stubGlobal('window', { document, HTMLIFrameElement: class {}, matchMedia: () => ({ matches: true }),
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { document, HTMLIFrameElement: class {}, matchMedia: () => ({ matches: true }),
       localStorage: { getItem: (key: string) => storage.get(key) ?? null,
-        setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) } });
+        setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) } }));
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('crypto', { randomUUID: () => 'launch-key' });
     container = document.createElement('div');
@@ -288,7 +305,8 @@ describe('mounted four-stage loop', () => {
     function Host() {
       const [snapshot, setSnapshot] = useState<LiveRunSnapshot | null>(null);
       const follow = useCallback((id: string) => { void server.client.getRun(id).then(setSnapshot); }, []);
-      return createElement(GuidedWorkbench, { locale: 'en', apiMode: 'local', client: server.client, liveSnapshot: snapshot, onFollowRun: follow });
+      return createElement(GuidedWorkbench, { locale: 'en', apiMode: 'local', client: server.client, runClient,
+        liveSnapshot: snapshot, onFollowRun: follow, lockGuidedSessionRef });
     }
     await act(async () => { root!.render(createElement(Host)); });
   }
@@ -310,12 +328,12 @@ describe('mounted four-stage loop', () => {
     await click(byClass('guided-launch-bar__launch'));
     await click(byClass('guided-launch-bar__confirm-start'));
   }
-  async function submitRevision(text: string) {
+  async function submitBlueprintMessage(text: string) {
     const input = byClass('guided-brainstorm__input');
     await act(async () => { (propsOf(input).onChange as (event: unknown) => void)({ target: { value: text }, currentTarget: { value: text } }); });
     await act(async () => { (propsOf(byClass('guided-brainstorm__composer')).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
   }
-  afterEach(async () => { if (root) await unmount(); vi.unstubAllGlobals(); });
+  afterEach(async () => { if (root) await unmount(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
   test('restores each stage and the active human-gate drawer from the session', async () => {
     for (const stage of ['setup', 'blueprint', 'build', 'signoff'] as const) {
@@ -345,6 +363,204 @@ describe('mounted four-stage loop', () => {
     }
   });
 
+  test('a workspace switch reloads the target session and leaves the source run behind', async () => {
+    const source = session('build');
+    source.active_run_id = 'run-alpha';
+    source.open_human_gate = { run_id: 'run-alpha', task_id: 'T1' };
+    server = fakeServer(source);
+    server.runs.set('run-alpha', snap({ id: 'run-alpha', status: 'WAITING_HUMAN', human_prompt: 'Approve Alpha?' },
+      [{ id: 'T1', status: 'WAITING_HUMAN' }]));
+    await mount();
+    expect(container.textContent).toContain('Approve Alpha?');
+
+    const target = blueprintSession();
+    target.workspace_path = '/beta';
+    target.brainstorm.guided_input = 'Beta draft';
+    server.setSaved(target);
+    server.calls.getWorkspaceInfo.mockResolvedValue({ path: '/beta', is_git_repo: true, has_commits: true });
+    server.calls.getGuidedSession.mockClear();
+    server.calls.getRun.mockClear();
+    await act(async () => { dispatchWorkspaceChanged({ path: '/beta', generation: 2 }); });
+
+    expect(server.calls.getGuidedSession).toHaveBeenCalledTimes(1);
+    expect(server.calls.getRun).not.toHaveBeenCalledWith('run-alpha');
+    expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('brainstorm');
+    expect(propsOf(byClass('guided-brainstorm__input')).value).toBe('Beta draft');
+    expect(container.textContent).not.toContain('Approve Alpha?');
+  });
+
+  test.each(['queued', 'rejected'] as const)('recovers a %s blueprint edit only in its original workspace', async (saveState) => {
+    vi.useFakeTimers();
+    const alpha = { path: '/repo', generation: 1 };
+    const beta = { path: '/beta', generation: 2 };
+    const returned = { ...alpha, generation: 3 };
+    let workspace = alpha;
+    const project = (path: string, input: string): GuidedSession => {
+      const draft = { ...blueprintSession(), workspace_path: path };
+      draft.brainstorm.guided_input = input;
+      return draft;
+    };
+    const projects = new Map([[alpha.path, project(alpha.path, 'Saved Alpha')], [beta.path, project(beta.path, 'Saved Beta')]]);
+    server = fakeServer(projects.get(alpha.path)!);
+    server.calls.getGuidedSession.mockImplementation(async () => ({ ...structuredClone(projects.get(workspace.path)!), workspace }));
+    server.calls.getWorkspaceInfo.mockImplementation(async () => ({ ...workspace, is_git_repo: true, has_commits: true }));
+    server.calls.saveGuidedSession.mockImplementation(async (patch, expected) => {
+      if (expected && (expected.path !== workspace.path || expected.generation !== workspace.generation)) {
+        throw new ApiError(409, 'The workspace changed', { code: 'WORKSPACE_CHANGED' });
+      }
+      const saved = merge(projects.get(workspace.path)!, patch) as unknown as GuidedSession;
+      projects.set(workspace.path, saved);
+      return structuredClone(saved);
+    });
+    await mount();
+    const editor = () => propsOf(byClass('guided-brainstorm__input'));
+    const edit = 'Alpha draft typed before switching';
+    await act(async () => { (editor().onChange as (event: unknown) => void)({ target: { value: edit }, currentTarget: { value: edit } }); });
+    expect(editor().value).toBe(edit);
+    expect(server.calls.saveGuidedSession).not.toHaveBeenCalled();
+
+    workspace = beta;
+    if (saveState === 'rejected') {
+      await act(async () => { vi.advanceTimersByTime(400); });
+      expect(server.calls.saveGuidedSession).toHaveBeenCalledExactlyOnceWith({ brainstorm: { guided_input: edit } }, alpha);
+    }
+    await act(async () => { dispatchWorkspaceChanged(beta); });
+    await act(async () => { vi.advanceTimersByTime(400); });
+    expect(editor().value).toBe('Saved Beta');
+    expect(container.textContent).not.toContain('Restore blueprint draft');
+    expect(server.calls.saveGuidedSession).toHaveBeenCalledTimes(saveState === 'queued' ? 0 : 1);
+
+    workspace = returned;
+    await act(async () => { dispatchWorkspaceChanged(returned); });
+    expect(editor().value).toBe('Saved Alpha');
+    await click(button('Restore blueprint draft'));
+    expect(editor().value).toBe(edit);
+    expect(server.calls.saveGuidedSession).toHaveBeenLastCalledWith({ brainstorm: { guided_input: edit } }, returned);
+    expect(projects.get(alpha.path)?.brainstorm.guided_input).toBe(edit);
+    expect(projects.get(beta.path)?.brainstorm.guided_input).toBe('Saved Beta');
+    expect(container.textContent).not.toContain('Restore blueprint draft');
+  });
+
+  test.each([
+    ['guided_input', 'guided-brainstorm__input', 'original'],
+    ['guided_pasted_rfc', 'rfc-step__markdown', ''],
+  ] as const)('recovers the final %s value after an intermediate save with a delayed receipt', async (field, editorClass, original) => {
+    vi.useFakeTimers();
+    const alpha = { path: '/repo', generation: 1 };
+    const beta = { path: '/beta', generation: 2 };
+    const returned = { ...alpha, generation: 3 };
+    let workspace = alpha;
+    const source = blueprintSession();
+    source.brainstorm[field] = original;
+    if (field === 'guided_pasted_rfc') source.brainstorm.guided_entry = 'paste';
+    const target = { ...blueprintSession(), workspace_path: beta.path };
+    const projects = new Map([[alpha.path, source], [beta.path, target]]);
+    server = fakeServer(source);
+    server.calls.getGuidedSession.mockImplementation(async () => ({ ...structuredClone(projects.get(workspace.path)!), workspace }));
+    server.calls.getWorkspaceInfo.mockImplementation(async () => ({ ...workspace, is_git_repo: true, has_commits: true }));
+    const persist = (patch: GuidedSessionPatch) => {
+      const saved = merge(projects.get(workspace.path)!, patch) as unknown as GuidedSession;
+      projects.set(workspace.path, saved);
+      return structuredClone(saved);
+    };
+    let deliverReceipt!: () => void;
+    server.calls.saveGuidedSession.mockImplementationOnce(async (patch) => {
+      const saved = persist(patch);
+      return new Promise((resolve) => { deliverReceipt = () => resolve(saved); });
+    }).mockImplementation(async (patch) => persist(patch));
+    await mount();
+    const editor = () => propsOf(byClass(editorClass));
+    const edit = (value: string) => act(async () => {
+      (editor().onChange as (event: unknown) => void)({ currentTarget: { value }, target: { value } });
+    });
+    expect(editor().value).toBe(original);
+    await edit('intermediate');
+    await act(async () => { vi.advanceTimersByTime(400); });
+    expect(projects.get(alpha.path)?.brainstorm[field]).toBe('intermediate');
+    await edit(original);
+
+    workspace = beta;
+    await act(async () => { dispatchWorkspaceChanged(beta); });
+    await act(async () => { deliverReceipt(); });
+    expect(container.textContent).not.toContain('Restore blueprint draft');
+
+    workspace = returned;
+    await act(async () => { dispatchWorkspaceChanged(returned); });
+    expect(editor().value).toBe('intermediate');
+    await click(button('Restore blueprint draft'));
+    expect(editor().value).toBe(original);
+    expect(projects.get(alpha.path)?.brainstorm[field]).toBe(original);
+    expect(projects.get(beta.path)).toEqual(target);
+    expect(server.calls.saveGuidedSession).toHaveBeenLastCalledWith(expect.objectContaining({
+      brainstorm: expect.objectContaining({ [field]: original }),
+    }), returned);
+  });
+
+  test.each([true, false])('locks Guided edits until the assistant switch settles (success: %s)', async (executed) => {
+    const source = { path: '/repo', generation: 1 };
+    const target = { path: '/beta', generation: 2 };
+    server = fakeServer(blueprintSession());
+    server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace: source }));
+    const switchCard: CardView = {
+      cardId: 'switch', action: 'switch_workspace', scope: 'device', rows: [], notes: [],
+      workspacePath: source.path, workspaceGeneration: source.generation,
+      afterRepoRead: false, relaxing: false, status: 'pending',
+    };
+    let finish!: (result: ConfirmCardResult) => void;
+    const receipt = new Promise<ConfirmCardResult>((resolve) => { finish = resolve; });
+    const confirmCard = vi.fn(() => receipt);
+    const store = createAssistantStore({
+      confirmCard,
+      startChat: (_request, emit) => ({
+        finished: Promise.resolve().then(() => {
+          emit({ type: 'card', session_id: 'session', card: switchCard });
+          emit({ type: 'done', session_id: 'session', text: 'Switch to beta', workspace: source,
+            stopped: false, tier: 'page_only', references: [], usage: null, reported_cost_usd: null });
+        }),
+        stop: async () => null,
+      }),
+    });
+    const lockRef: NonNullable<GuidedWorkbenchProps['lockGuidedSessionRef']> = { current: null };
+    await mount(lockRef);
+    await store.send('Switch to beta');
+
+    const editor = () => propsOf(byClass('guided-brainstorm__input'));
+    const edit = (value: string) => (editor().onChange as (event: unknown) => void)({ target: { value }, currentTarget: { value } });
+    await act(async () => { edit('Source edit before confirming'); });
+    let confirming!: Promise<ConfirmCardResult | null>;
+    await act(async () => { confirming = store.confirmCard(switchCard.cardId, () => lockRef.current?.()); });
+    expect(server.calls.saveGuidedSession).toHaveBeenCalledExactlyOnceWith(
+      { brainstorm: { guided_input: 'Source edit before confirming' } }, source,
+    );
+    expect(confirmCard).toHaveBeenCalledOnce();
+    expect(propsOf(byClass('guided-workbench')).inert).toBe(true);
+    expect(editor().disabled).toBe(true);
+    await act(async () => { edit('Edit attempted during confirmation'); });
+    expect(editor().value).toBe('Source edit before confirming');
+    expect(server.saved().brainstorm.guided_input).toBe('Source edit before confirming');
+
+    if (executed) {
+      const beta = { ...blueprintSession(), workspace_path: target.path };
+      beta.brainstorm.guided_input = 'Beta draft';
+      server.setSaved(beta);
+      server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace: target }));
+      server.calls.getWorkspaceInfo.mockResolvedValue({ path: target.path, is_git_repo: true, has_commits: true });
+      await act(async () => { finish({ ok: true, data: { status: 'executed', receipt: target } }); await confirming; });
+      expect(editor().value).toBe('Beta draft');
+      expect(server.calls.saveGuidedSession).toHaveBeenCalledTimes(1);
+    } else {
+      await act(async () => {
+        finish({ ok: false, status: 409, code: 'CARD_FAILED', reason: 'Switch failed' });
+        await confirming;
+      });
+      expect(editor().value).toBe('Source edit before confirming');
+      await act(async () => { edit('Source edit after the failed switch'); });
+      expect(editor().value).toBe('Source edit after the failed switch');
+    }
+    expect(propsOf(byClass('guided-workbench')).inert).toBe(false);
+    expect(editor().disabled).toBe(false);
+  });
+
   test('duplicate launch and a refresh during its response restore the one active run', async () => {
     server = fakeServer(blueprintSession());
     await mount();
@@ -363,6 +579,151 @@ describe('mounted four-stage loop', () => {
     expect(findNode(container, (_node, props) => props['data-testid'] === 'live-canvas')).toBeTruthy();
     await act(async () => { server.release(); });
     expect(server.calls.startRun).toHaveBeenCalledOnce();
+  });
+
+  test('starting a blueprint still submits its loaded workspace after the intent has been saved', async () => {
+    const source = { path: '/repo', generation: 1 };
+    const target = { path: '/other', generation: 2 };
+    let workspace = source;
+    server = fakeServer(blueprintSession());
+    server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace: source }));
+    const save = server.calls.saveGuidedSession.getMockImplementation()!;
+    server.calls.saveGuidedSession.mockImplementation(async (patch, expected) => {
+      const saved = await save(patch, expected);
+      if (patch.workflow?.guided_pending_launch) workspace = target;
+      return saved;
+    });
+    const started: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const expected = new URL(String(input), 'http://studio.test').searchParams.get('expected_workspace');
+      if (expected && expected !== JSON.stringify(workspace)) {
+        return Response.json({ code: 'WORKSPACE_CHANGED', error: 'Workspace changed' }, { status: 409 });
+      }
+      started.push(workspace.path);
+      return Response.json({ run_id: 'wrong-project-run', daemon_pid: 1, status: 'STARTED' }, { status: 201 });
+    });
+    const api = new BatonApiClient('', fetchImpl);
+    api.mode = 'local';
+    server.client.startRun = api.startRun.bind(api);
+    server.calls.withRunWorkspace.mockImplementation((expected) => api.withRunWorkspace(expected));
+
+    await mount();
+    await launchAndConfirm();
+
+    expect(workspace).toBe(target);
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      `/api/runs/start?${new URLSearchParams({ expected_workspace: JSON.stringify(source) })}`,
+      expect.objectContaining({ method: 'POST' }),
+    );
+    expect(started).toEqual([]);
+    expect(container.textContent).toContain('Workspace changed');
+  });
+
+  test('sending a blueprint keeps the saved workspace identity across an intervening switch', async () => {
+    const source = { path: '/repo', generation: 1 };
+    const target = { path: '/other', generation: 2 };
+    const message = 'Add a regression check';
+    let workspace = source;
+    server = fakeServer(blueprintSession());
+    server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace: source }));
+    const save = server.calls.saveGuidedSession.getMockImplementation()!;
+    server.calls.saveGuidedSession.mockImplementation(async (patch, expected) => {
+      const saved = await save(patch, expected);
+      if (patch.brainstorm?.guided_input === message) workspace = target;
+      return saved;
+    });
+    const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {
+      const request = JSON.parse(String(init?.body));
+      if (request.expected_workspace && request.expected_workspace.path !== workspace.path) {
+        return Response.json({ code: 'WORKSPACE_CHANGED', error: 'Workspace changed' }, { status: 409 });
+      }
+      return Response.json(turn('# Wrong project draft'));
+    });
+    const api = new BatonApiClient('', fetchImpl);
+    api.mode = 'local';
+    server.client.brainstormChat = api.brainstormChat.bind(api);
+
+    await mount();
+    await submitBlueprintMessage(message);
+
+    expect(workspace).toBe(target);
+    expect(server.calls.saveGuidedSession).toHaveBeenCalledWith({ brainstorm: { guided_input: message } }, source);
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith('/api/brainstorm/chat', expect.objectContaining({
+      method: 'POST', body: expect.any(String),
+    }));
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toMatchObject({
+      expected_workspace: source, messages: expect.arrayContaining([{ role: 'user', content: message }]),
+    });
+    expect(container.textContent).toContain(MESSAGES.en.guided.m3.brainstorm.workspaceChanged);
+    expect(propsOf(byClass('guided-brainstorm__input')).value).toBe(message);
+  });
+
+  test('sign-off buttons and the full report link retain the assistant link workspace', async () => {
+    const source = { path: '/repo', generation: 1 };
+    const target = { path: '/other', generation: 2 };
+    const runId = 'run-1';
+    const runRoute = `/api/runs/${runId}`;
+    const stashSha = 'a'.repeat(40);
+    let workspace = source;
+    const saved = blueprintSession();
+    saved.active_stage = 'signoff';
+    saved.active_run_id = runId;
+    server = fakeServer(saved);
+    const snapshot = snap({ id: runId, status: 'READY_FOR_FINAL_GATE', parent_run_id: null,
+      base_ref: 'main', start_sha: shaA, result_sha: shaB });
+    server.runs.set(runId, snapshot);
+    const criterion = { index: 1, text: 'The check passes.', state: 'not_linked', result: null,
+      proposal: { gate_commands: ['npm test'], source: 'model_proposed' }, receipts: [], files: [] };
+    const writes = new Map<string, number>();
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input), 'http://studio.test');
+      const expected = url.searchParams.get('expected_workspace');
+      if (expected && expected !== JSON.stringify(workspace)) {
+        if (init?.method === 'POST') writes.set(url.pathname, 409);
+        return Response.json({ code: 'WORKSPACE_CHANGED', error: 'Workspace changed' }, { status: 409 });
+      }
+      switch (url.pathname) {
+        case runRoute: return Response.json(snapshot);
+        case `${runRoute}/handoffs`: return Response.json({ handoffs: [], receipts: [] });
+        case `${runRoute}/evidence`:
+          return Response.json({ run_id: runId, rfc_available: true, criteria: [criterion], run_level_receipts: [],
+            summary: { criteria: 1, passed: 0, failed: 0, files_only: 0, not_linked: 1, receipts: 0 } });
+        case `${runRoute}/report`: return Response.json({ battle_report_markdown: '' });
+        case `${runRoute}/rfc`: return Response.json({ rfc: null });
+        case `${runRoute}/translations`: return Response.json({ translations: {} });
+        case `${runRoute}/finalize`:
+          return Response.json({ ok: true, run_id: runId, action: 'approve', status: 'COMPLETED',
+            merged_commit: shaB, changed_files: [], stashed: { stash_sha: stashSha, files: ['notes.md'], message: 'saved' } });
+        case `${runRoute}/criterion-bindings/confirm`:
+        case '/api/workspace/open':
+        case '/api/workspace/stash/restore':
+          writes.set(url.pathname, 200);
+          return Response.json({ ok: true });
+        default: throw new Error(`Unexpected request ${input}`);
+      }
+    });
+    const api = new BatonApiClient('', fetchImpl);
+    api.mode = 'local';
+    server.client.confirmCriterionBinding = api.confirmCriterionBinding.bind(api);
+    server.client.openWorkspacePath = api.openWorkspacePath.bind(api);
+    server.client.restoreWorkspaceStash = api.restoreWorkspaceStash.bind(api);
+    await mount(undefined, api.withRunWorkspace(source));
+
+    const copy = MESSAGES.en.guided;
+    await click(button(copy.signOff.approve));
+    workspace = target;
+    await click(button(copy.evidence.confirmBinding));
+    await click(button(copy.signOff.openFolder));
+    await click(button(copy.m3.signOff.dirtyWorktree.restoreStash));
+
+    expect([...writes]).toEqual([
+      [`${runRoute}/criterion-bindings/confirm`, 409],
+      ['/api/workspace/open', 409],
+      ['/api/workspace/stash/restore', 409],
+    ]);
+    expect(container.textContent).toContain(copy.evidence.confirmFailed);
+    const report = new URL(String(propsOf(byClass('guided-sign-off__report')).href), 'http://studio.test');
+    expect(report.searchParams.get('expected_workspace')).toBe(JSON.stringify(source));
   });
 
   test('refresh before launch completes replays the saved key and converges on one run', async () => {
@@ -443,7 +804,7 @@ describe('mounted four-stage loop', () => {
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('brainstorm');
     expect(container.textContent).toContain('failed check');
     expect(server.saved().workflow.guided_pending_launch).toBeNull();
-    await submitRevision('Fix tests');
+    await submitBlueprintMessage('Fix tests');
     expect(server.calls.brainstormChat).toHaveBeenCalledWith(expect.objectContaining({
       revision_context: { prior_rfc: '# Blueprint', requested_changes: 'Fix tests' },
       failure_context: expect.stringContaining('failed check'),
@@ -474,7 +835,7 @@ describe('mounted four-stage loop', () => {
     await unmount();
     await mount();
     expect(propsOf(byClass('guided-brainstorm__input')).value).toBe('Add coverage');
-    await submitRevision('Add coverage');
+    await submitBlueprintMessage('Add coverage');
     expect(server.calls.brainstormChat.mock.calls.at(-1)?.[0]).not.toHaveProperty('failure_context');
     await launchAndConfirm();
     expect(server.calls.requestChanges).toHaveBeenCalledWith('run-1', expect.stringContaining('Add coverage'));
@@ -559,7 +920,58 @@ describe('mounted four-stage loop', () => {
 });
 
 describe('revision response recovery', () => {
-  test.each([true, false])('only follows a child whose recorded request matches the saved intent: %s', async (matching) => {
+  test.each(['submit', 'recover'] as const)('keeps a revision in its source workspace during %s', async (phase) => {
+    const source = { path: '/repo', generation: 1 };
+    const target = { path: '/other', generation: 2 };
+    const parentId = 'run-1';
+    const payload = { launch_request_id: 'saved-revision', rfc_markdown: '# Revised in A', mode: 'overnight' as const,
+      lineup: recommendation.lineup, preset: null };
+    const saved = blueprintSession();
+    saved.active_run_id = parentId;
+    saved.workflow.guided_pending_launch = JSON.stringify(payload);
+    saved.brainstorm.replan_contexts = { [parentId]: JSON.stringify({ ok: true, status: 'SUPERSEDED', run_id: parentId,
+      failed_tasks: [], last_errors: {}, current_sha: shaB, run_summary: '' }) };
+    const targetParent = { id: parentId, status: 'PAUSED', events: ['run_paused'] };
+    const targetChildren: string[] = [];
+    let workspace = source;
+    let sessionReads = 0;
+    const requests: { path: string; expected: string | null }[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input), 'http://studio.test');
+      if (url.pathname === '/api/guided/session') {
+        const response = Response.json({ session: saved, workspace });
+        if (++sessionReads === (phase === 'submit' ? 1 : 2)) workspace = target;
+        return response;
+      }
+      const expected = url.searchParams.get('expected_workspace');
+      requests.push({ path: url.pathname, expected });
+      if (expected && expected !== JSON.stringify(workspace)) {
+        return Response.json({ code: 'WORKSPACE_CHANGED' }, { status: 409 });
+      }
+      if (url.pathname === `/api/runs/${parentId}/request-changes`) {
+        if (workspace === source) return Response.json({ error: 'Response lost' }, { status: 502 });
+        targetParent.status = 'SUPERSEDED';
+        targetParent.events.push('revision_requested');
+        targetChildren.push('new-child');
+        return Response.json({ run_id: parentId, status: 'SUPERSEDED', revision_run_id: 'new-child' });
+      }
+      return Response.json({ runs: [targetParent] });
+    });
+    const client = new BatonApiClient('', fetchImpl);
+    client.mode = 'local';
+
+    await expect(startReplannedRevision(client, parentId, payload)).rejects.toMatchObject({
+      status: 409, code: 'WORKSPACE_CHANGED',
+    });
+    expect(requests).toEqual([
+      { path: `/api/runs/${parentId}/request-changes`, expected: JSON.stringify(source) },
+      ...(phase === 'recover' ? [{ path: '/api/runs', expected: JSON.stringify(source) }] : []),
+    ]);
+    expect(targetParent).toEqual({ id: parentId, status: 'PAUSED', events: ['run_paused'] });
+    expect(targetChildren).toEqual([]);
+  });
+
+  test.each(['matching request', 'different request', 'workspace switched'] as const)('recovers a revision with %s', async (scenario) => {
     const saved = blueprintSession();
     saved.active_run_id = 'run-1';
     const context = { ok: true, status: 'SUPERSEDED', run_id: 'run-1', failed_tasks: [], last_errors: {},
@@ -570,18 +982,39 @@ describe('revision response recovery', () => {
       lineup: recommendation.lineup, preset: null };
     saved.workflow.guided_pending_launch = JSON.stringify(payload);
     const server = fakeServer(saved);
+    const source = { path: '/repo', generation: 1 };
+    const target = { path: '/beta', generation: 2 };
+    const targetSession = { ...session('signoff'), workspace_path: target.path, active_run_id: 'beta-run',
+      open_human_gate: { run_id: 'beta-run', task_id: 'decision' }, open_drawer: { run_id: 'beta-run', task_id: 'inspect' } };
+    server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace: source }));
     const parent = snap({ id: 'run-1', status: 'SUPERSEDED', parent_run_id: null,
       base_ref: 'main', start_sha: shaA, result_sha: shaB });
-    parent.events.push({ kind: 'revision_requested', message: matching
+    parent.events.push({ kind: 'revision_requested', message: scenario !== 'different request'
       ? 'Add coverage\n\nRevised blueprint:\n\n# Revised' : 'A different request',
     payload: { revision_run_id: 'run-2' } });
     server.runs.set('run-1', parent);
     server.runs.set('run-2', snap({ id: 'run-2', status: 'RUNNING', parent_run_id: 'run-1',
       base_ref: 'main', start_sha: shaB, result_sha: shaC }));
     server.calls.requestChanges.mockRejectedValue(new ApiError(409, 'already superseded', { code: 'RUN_SUPERSEDED' }));
-    if (matching) {
+    if (scenario === 'workspace switched') {
+      const write = server.calls.saveGuidedSession.getMockImplementation()!;
+      server.calls.getLineageRun.mockImplementation(async (runId) => {
+        if (runId === 'run-1') server.setSaved(targetSession);
+        return structuredClone(server.runs.get(runId) ?? snap(null));
+      });
+      server.calls.saveGuidedSession.mockImplementation(async (patch, expected) => {
+        if (expected && (expected.path !== target.path || expected.generation !== target.generation)) {
+          throw new ApiError(409, 'The workspace changed', { code: 'WORKSPACE_CHANGED' });
+        }
+        return write(patch);
+      });
+      await expect(startReplannedRevision(server.client, 'run-1', payload)).rejects.toMatchObject({ status: 409, code: 'WORKSPACE_CHANGED' });
+      expect(server.calls.saveGuidedSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ active_run_id: 'run-2' }), source);
+      expect(server.saved()).toEqual(targetSession);
+    } else if (scenario === 'matching request') {
       await expect(startReplannedRevision(server.client, 'run-1', payload)).resolves.toBe('run-2');
       expect(server.saved().active_run_id).toBe('run-2');
+      expect(server.calls.saveGuidedSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ active_run_id: 'run-2' }), source);
     } else {
       await expect(startReplannedRevision(server.client, 'run-1', payload)).rejects.toThrow('already superseded');
       expect(server.saved().active_run_id).toBe('run-1');

@@ -12,9 +12,12 @@ import type { ProjectDefaultsProps } from '../settings/ProjectDefaults';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import { ProjectDefaultsModal } from './ProjectDefaultsModal';
 
+const workspace = { path: '/repo', generation: 7 };
+
 function buildRolesConfig(budget: BudgetProfile = 'balanced'): RolesConfigResponse {
   return {
     config_path: '/repo/.baton/baton.toml',
+    workspace,
     budget_profile: budget,
     providers: {
       claude_sub: { max_concurrency: 2, command: ['claude'] },
@@ -74,7 +77,7 @@ describe('ProjectDefaultsModal', () => {
     const client = {
       getRolesConfig,
       setBudgetProfile,
-      setRunLimits: vi.fn<BatonApiClient['setRunLimits']>(),
+      updateRunLimits: vi.fn<BatonApiClient['updateRunLimits']>(),
       updateRole,
       updateRolesConfig,
       getModelCatalog,
@@ -179,7 +182,7 @@ describe('ProjectDefaultsModal', () => {
     await clickSave();
     expect(updateRolesConfig).toHaveBeenLastCalledWith({
       policies: { approval_policy: ['milestone_amendment', 'milestone_signoff', 'final_merge'] },
-    });
+    }, workspace);
     expect(updateRolesConfig).toHaveBeenCalledTimes(2);
     expect(onSaved).toHaveBeenCalledOnce();
     expect(onToast).toHaveBeenCalledWith(copy.saved, 'ok');
@@ -252,13 +255,13 @@ describe('ProjectDefaultsModal', () => {
     expect(row.textContent).toContain(MESSAGES.en.guided.setup.effortUnverified);
     await changeControl(select('effort'), 'low');
     await act(async () => { (propsOf(row).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
-    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { provider: 'codex_sub', model: 'gpt-6.2-astra@low' });
+    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { model: 'gpt-6.2-astra@low' }, workspace);
     await changeControl(select('provider'), 'claude_sub');
     expect(propsOf(select('model')).value).toBe('claude-fable-5-2');
     expect(select('effort')).toBeUndefined();
     expect(row.textContent).toContain(MESSAGES.en.guided.setup.effortUnsupported);
     await act(async () => { (propsOf(row).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
-    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { provider: 'claude_sub', model: 'claude-fable-5-2' });
+    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { provider: 'claude_sub', model: 'claude-fable-5-2' }, workspace);
   });
 
   test('shows the fast switch only for a model whose tool offers it, and keeps it across effort changes', async () => {
@@ -287,11 +290,11 @@ describe('ProjectDefaultsModal', () => {
     expect(propsOf(fastSwitch())['aria-checked']).toBe(true);
     await changeControl(select('effort'), 'high');
     await submit();
-    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { provider: 'codex_sub', model: 'gpt-6.2-sol@high+fast' });
+    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { model: 'gpt-6.2-sol@high+fast' }, workspace);
     await changeControl(select('model'), 'gpt-6.2-astra');
     expect(fastSwitch()).toBeUndefined();
     await submit();
-    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { provider: 'codex_sub', model: 'gpt-6.2-astra@high' });
+    expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { model: 'gpt-6.2-astra@high' }, workspace);
   });
 
   test('offers a bundled model catalog and preserves a typed custom spec and its custom effort', async () => {
@@ -309,8 +312,8 @@ describe('ProjectDefaultsModal', () => {
     expect(propsOf(effort).value).toBe('provider-specific');
     await act(async () => { (propsOf(row).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
     expect(updateRole).toHaveBeenCalledWith('tactical_planner', {
-      provider: 'claude_sub', model: 'local/custom@provider-specific',
-    });
+      model: 'local/custom@provider-specific',
+    }, workspace);
   });
 
   test('changing budget profile calls client.setBudgetProfile and invokes onSaved', async () => {
@@ -350,7 +353,7 @@ describe('ProjectDefaultsModal', () => {
       await act(async () => { onClick(); });
     }
 
-    expect(setBudgetProfile).toHaveBeenCalledWith('max_quality');
+    expect(setBudgetProfile).toHaveBeenCalledWith('max_quality', workspace);
     expect(onSaved).toHaveBeenCalled();
   });
 
@@ -364,9 +367,8 @@ describe('ProjectDefaultsModal', () => {
     await changeControl(effort, 'medium');
     await act(async () => { (propsOf(row).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
     expect(updateRole).toHaveBeenCalledWith('critical_executor', {
-      provider: 'codex_sub',
       model: 'gpt-6.2-sol@medium',
-    });
+    }, workspace);
     expect(onSaved).toHaveBeenCalled();
     expect(onToast).toHaveBeenCalled();
   });

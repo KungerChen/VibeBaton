@@ -38,10 +38,10 @@ describe('useGuidedSession', () => {
     vi.useRealTimers();
   });
 
-  async function mount(api: GuidedSessionApi, strict = false) {
+  async function mount(api: GuidedSessionApi, strict = false, preserveDraft?: Parameters<typeof useGuidedSession>[2]) {
     const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
     root = createRoot(container as unknown as HTMLElement);
-    function Probe({ client }: { client: GuidedSessionApi }) { state = useGuidedSession(client, 400); return null; }
+    function Probe({ client }: { client: GuidedSessionApi }) { state = useGuidedSession(client, 400, preserveDraft); return null; }
     await act(async () => {
       const element = createElement(Probe, { client: api });
       root!.render(strict ? createElement(StrictMode, null, element) : element);
@@ -90,6 +90,47 @@ describe('useGuidedSession', () => {
     expect(api.saveGuidedSession).toHaveBeenCalledTimes(2);
     expect(state.session).toEqual(secondSaved);
     expect(state.saving).toBe(false);
+  });
+
+  test('binds every draft write to the workspace that supplied the session', async () => {
+    const workspace = { path: '/repo', generation: 7 };
+    const loaded = initialSession();
+    const api = {
+      getGuidedSession: vi.fn().mockResolvedValue({ ...loaded, workspace }),
+      saveGuidedSession: vi.fn().mockResolvedValue(loaded),
+      resetGuidedSession: vi.fn(),
+    };
+    await mount(api);
+    const draft = { brainstorm: { latest_rfc_draft: '# Source draft' } };
+    const stage = { active_stage: 'blueprint' } as const;
+    await act(async () => { state.save(draft); await state.flush(); });
+    await act(async () => { state.save(stage); vi.advanceTimersByTime(400); });
+
+    expect(api.saveGuidedSession.mock.calls).toEqual([[draft, workspace], [stage, workspace]]);
+  });
+
+  test('preserves in-flight pasted text without recovering the old run selection', async () => {
+    const alpha = { path: '/repo', generation: 7 };
+    const beta = { path: '/beta', generation: 8 };
+    const loaded = initialSession();
+    const first = deferred<GuidedSession>();
+    const source = { getGuidedSession: vi.fn().mockResolvedValue({ ...loaded, workspace: alpha }),
+      saveGuidedSession: vi.fn().mockReturnValue(first.promise), resetGuidedSession: vi.fn() };
+    const target = { getGuidedSession: vi.fn().mockResolvedValue({ ...loaded, workspace: beta }),
+      saveGuidedSession: vi.fn(), resetGuidedSession: vi.fn() };
+    const preserveDraft = vi.fn();
+    const hook = await mount(source, false, preserveDraft);
+    const draft = { guided_entry: 'paste', guided_pasted_rfc: '# Unsaved RFC' };
+    act(() => state.save({ active_run_id: 'run-alpha', brainstorm: draft }));
+    await act(async () => { vi.advanceTimersByTime(400); });
+    expect(state.saving).toBe(true);
+
+    await hook.rerender(target);
+    await act(async () => { first.resolve({ ...loaded, brainstorm: { ...loaded.brainstorm, ...draft } }); });
+
+    expect(preserveDraft).toHaveBeenCalledExactlyOnceWith(alpha, draft);
+    expect(target.saveGuidedSession).not.toHaveBeenCalled();
+    expect(state.session).toEqual(loaded);
   });
 
   test('preserves map clear followed by additions as two ordered writes', async () => {

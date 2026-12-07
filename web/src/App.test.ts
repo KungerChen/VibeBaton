@@ -1,8 +1,11 @@
-import { act, createElement } from 'react';
+import { act, createElement, Fragment } from 'react';
 import { createRoot } from 'react-dom/client';
-import { expect, test, vi } from 'vitest';
+import { assert, expect, test, vi } from 'vitest';
 import App from './App';
+import { assistantStore } from './components/assistant/assistantStore';
+import { NavigateLink } from './components/assistant/NavigateLink';
 import type { HeaderBarProps } from './components/types';
+import { collectElements, TestDocument } from './testSupport/reactDom';
 
 vi.mock('./components/guided', () => ({
   DecisionInbox: () => null,
@@ -93,6 +96,101 @@ test('the inbox and briefing are not polled while the tab is hidden and are read
   } finally {
     await act(async () => root.unmount());
     vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+test('assistant run links follow the latest workspace check and never use the unbound store while waiting', async () => {
+  const source = { path: '/project-a', generation: 1 };
+  const target = { path: '/project-b', generation: 2 };
+  const document = new TestDocument();
+  const location = { hash: '#/blueprint' };
+  const browser = Object.assign(new EventTarget(), {
+    location, setInterval, clearInterval, HTMLIFrameElement: class HTMLIFrameElement {},
+    history: { state: null, replaceState: (_state: unknown, _title: string, hash: string) => { location.hash = hash; } },
+    localStorage: { getItem: () => null },
+  });
+  const workspaceReads: ((response: Response) => void)[] = [];
+  let workspace = source;
+  const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+    const url = new URL(String(input), 'http://studio.test');
+    const expected = url.searchParams.get('expected_workspace');
+    switch (url.pathname) {
+      case '/api/health': return Response.json({ status: 'ok' });
+      case '/api/attention/dismissed': return Response.json({ fingerprints: [] });
+      case '/api/runs': return Response.json({ runs: [] });
+      case '/api/inbox': return Response.json({ window: 20, items: [] });
+      case '/api/briefing': return Response.json({ window: 20, cursor: null, has_attention: false, runs: [] });
+      case '/api/workspace/info':
+        return new Promise<Response>((resolve) => { workspaceReads.push(resolve); });
+      case '/api/assistant/config':
+      case '/api/assistant/models': return Response.json({}, { status: 503 });
+      case '/api/runs/first':
+      case '/api/runs/second':
+        if (expected && expected !== JSON.stringify(workspace)) {
+          return Response.json({ code: 'WORKSPACE_CHANGED' }, { status: 409 });
+        }
+        return Response.json({ run: { id: url.pathname.split('/').at(-1), repo_path: workspace.path },
+          tasks: [], milestones: [], events: [], quotas: [] });
+      default: throw new Error(`Unexpected request ${input}`);
+    }
+  });
+  const readRun = (id: string) => fetchImpl.mock.calls.map(([input]) => new URL(String(input), 'http://studio.test'))
+    .filter((url) => url.pathname === `/api/runs/${id}`);
+
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('fetch', fetchImpl);
+  vi.stubGlobal('document', document);
+  vi.stubGlobal('window', browser);
+  vi.stubGlobal('EventSource', class {
+    addEventListener() {}
+    removeEventListener() {}
+    close() {}
+  });
+
+  const container = document.createElement('div');
+  const root = createRoot(container as unknown as HTMLElement);
+  async function clickLink(label: string) {
+    const link = collectElements(container, (el) => el.tagName === 'A' && el.textContent.trim() === label)[0];
+    assert(link);
+    await act(async () => {
+      assert(link.dispatchEvent(new Event('click', { bubbles: true, cancelable: true })));
+      // The test DOM has no default anchor navigation.
+      location.hash = link.attributes.href;
+      browser.dispatchEvent(new Event('hashchange'));
+    });
+  }
+
+  try {
+    assistantStore.setCurrentWorkspace(source);
+    await act(async () => root.render(createElement(Fragment, null, createElement(App),
+      ...['first', 'second'].map((id) => createElement(NavigateLink, {
+        key: id, locale: 'en', label: id, route: { view: 'run', runId: id, stage: 'signoff' },
+        sourceWorkspace: source, verifiedWorkspace: source,
+      })))));
+    await clickLink('Open first');
+    expect(workspaceReads).toHaveLength(1);
+    const launcher = collectElements(container, (el) => el.attributes['data-assistant-launcher'] === 'true')[0];
+    assert(launcher);
+    await act(async () => { launcher.dispatchEvent(new Event('click', { bubbles: true })); });
+    expect(workspaceReads).toHaveLength(2);
+    expect(readRun('first')).toEqual([]);
+    await act(async () => { workspaceReads[1](Response.json(source)); });
+    expect(readRun('first').map((url) => url.searchParams.get('expected_workspace'))).toEqual([JSON.stringify(source)]);
+    await act(async () => { workspaceReads[0](Response.json(source)); });
+    expect(location.hash).toContain('/first/');
+    expect(readRun('first')).toHaveLength(1);
+
+    workspace = target;
+    await clickLink('Open second');
+    expect(workspaceReads).toHaveLength(3);
+    expect(readRun('second')).toEqual([]);
+    await act(async () => { workspaceReads[2](Response.json(target)); });
+    expect(location.hash).toBe('#/blueprint');
+    expect(readRun('second')).toEqual([]);
+  } finally {
+    await act(async () => { assistantStore.setOpen(false); });
+    await act(async () => root.unmount());
     vi.unstubAllGlobals();
   }
 });

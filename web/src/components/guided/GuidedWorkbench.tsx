@@ -3,7 +3,7 @@ import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, 
 import { useNodesState } from '@xyflow/react';
 import {
   ApiError, CrossReviewPlanChangedError, type ApiMode, type ApprovalPolicySummary, type BatonApiClient, type CrossReviewSnapshot,
-  type FinalizeAction, type GateReceipt, type GuidedSession, type GuidedSessionPatch,
+  type FinalizeAction, type GateReceipt, type GuidedSession, type GuidedSessionPatch, type GuidedSessionSnapshot,
   type OpenDecision, type RecommendedLineup, type RunHandoff, type RunLineageFields, type RunPanelTraceResponse,
   type RunSnapshot, type StopAndReplanResult, type UpdateRunApprovalPolicyResult, type WorkflowLineup,
 } from '../../api/client';
@@ -24,6 +24,7 @@ import {
   needsCrossReviewConfirmation, useRfcCheckHints,
 } from '../inspector/launchWizard';
 import { ExportCaseModal } from '../transfer/ExportCaseModal';
+import { dispatchWorkspaceChanged, sameWorkspace, subscribeWorkspaceChanged, type WorkspaceIdentity } from '../../lib/workspaceEvents';
 import { cn } from '../../lib/utils';
 import { CanvasWorkspace } from '../CanvasWorkspace';
 import type { BatonFlowNode } from '../nodes/BatonNode';
@@ -56,7 +57,7 @@ import { GateActivity } from './GateActivity';
 import { NodeDetailDrawer, taskCostReported } from './NodeDetailDrawer';
 import { ReadinessCapsule, readinessReasonTexts } from './ReadinessCapsule';
 import { isPanelNodeId, readPanelTraceResponse } from './panelTrace';
-import { useGuidedSession } from './useGuidedSession';
+import { useGuidedSession, type BlueprintDraft, type GuidedSessionSwitchLock } from './useGuidedSession';
 import { Badge } from '../ui/badge';
 
 export const GUIDED_STEPS = ['setup', 'brainstorm', 'live', 'signoff'] as const;
@@ -424,7 +425,7 @@ function pendingReplanFromSession(session: GuidedSession): { runId: string; resu
 
 /** Launch a stopped parent's revision; recover an already created child after an uncertain response. */
 export async function startReplannedRevision(client: BatonApiClient, parentId: string,
-  payload: LaunchPayload & LaunchApprovalFields): Promise<string> {
+  payload: LaunchPayload & LaunchApprovalFields, expectedWorkspace?: WorkspaceIdentity): Promise<string> {
   const pendingKey = (session: GuidedSession) => asRecord(session.workflow.guided_pending_launch)?.launch_request_id;
   const revisionNote = (session: GuidedSession) => {
     const revision = asRecord(session.brainstorm.guided_revision);
@@ -432,25 +433,32 @@ export async function startReplannedRevision(client: BatonApiClient, parentId: s
       ? revision.requested_changes.trim() : '';
     return [requested, `Revised blueprint:\n\n${payload.rfc_markdown}`].filter(Boolean).join('\n\n');
   };
-  async function recover(session: GuidedSession, candidate?: string): Promise<string | null> {
+  const latest = await client.getGuidedSession();
+  const workspace = latest.workspace;
+  if (expectedWorkspace && !sameWorkspace(workspace ?? null, expectedWorkspace)) {
+    throw new ApiError(409, 'The workspace changed before the revision could start.', { code: 'WORKSPACE_CHANGED' });
+  }
+  const revisionClient = workspace ? client.withRunWorkspace(workspace) : client;
+
+  async function recover(session: GuidedSessionSnapshot, candidate?: string): Promise<string | null> {
     if (pendingKey(session) !== payload.launch_request_id) return null;
     if (session.active_run_id !== parentId && session.active_run_id !== candidate) return null;
-    const children = candidate ? [candidate] : (await client.listLineageRuns())
+    const children = candidate ? [candidate] : (await revisionClient.listLineageRuns())
       .filter((run) => run.parent_run_id === parentId).map((run) => run.id);
     if (children.length !== 1) return null;
     const childId = children[0];
-    const child = await client.getLineageRun(childId);
+    const child = await revisionClient.getLineageRun(childId);
     if (child.run?.id !== childId || child.run.parent_run_id !== parentId) return null;
-    const parent = await client.getLineageRun(parentId);
+    const parent = await revisionClient.getLineageRun(parentId);
     const matchingRequest = parent.events.some((event) => event.kind === 'revision_requested'
       && event.message === revisionNote(session) && eventPayload(event)?.revision_run_id === childId);
     if (!matchingRequest) return null;
     if (session.active_run_id === parentId) {
-      await client.saveGuidedSession({ active_run_id: childId, active_stage: 'build', open_human_gate: null, open_drawer: null });
+      await client.saveGuidedSession({ active_run_id: childId, active_stage: 'build', open_human_gate: null, open_drawer: null },
+        workspace);
     }
     return childId;
   }
-  const latest = await client.getGuidedSession();
   if (latest.active_run_id !== parentId) {
     const child = latest.active_run_id && await recover(latest, latest.active_run_id);
     if (child) return child;
@@ -463,22 +471,29 @@ export async function startReplannedRevision(client: BatonApiClient, parentId: s
   const note = revisionNote(latest);
   try {
     const result = await (payload.approval_policy !== undefined
-      ? client.requestChanges(parentId, note, payload.criterion_bindings, payload.approval_policy)
+      ? revisionClient.requestChanges(parentId, note, payload.criterion_bindings, payload.approval_policy)
       : payload.criterion_bindings !== undefined
-      ? client.requestChanges(parentId, note, payload.criterion_bindings)
-      : client.requestChanges(parentId, note));
+      ? revisionClient.requestChanges(parentId, note, payload.criterion_bindings)
+      : revisionClient.requestChanges(parentId, note));
     if (result.run_id !== parentId || result.status !== 'SUPERSEDED' || !result.revision_run_id) {
       throw new ApiError(409, 'The revision response did not identify the parent and child runs.', { code: 'RUN_STALE' });
     }
     return result.revision_run_id;
   } catch (failure) {
+    if (failure instanceof ApiError && failure.code === 'WORKSPACE_CHANGED') throw failure;
     try {
       const current = await client.getGuidedSession();
+      if (workspace && !sameWorkspace(workspace, current.workspace ?? null)) {
+        throw new ApiError(409, 'The workspace changed during revision recovery.', { code: 'WORKSPACE_CHANGED' });
+      }
       const candidate = failure instanceof ApiError && typeof failure.data?.run_id === 'string'
         ? failure.data.run_id : current.active_run_id !== parentId ? current.active_run_id ?? undefined : undefined;
       const child = await recover(current, candidate);
       if (child) return child;
-    } catch { /* Keep the original failure and the saved intent available for retry. */ }
+    } catch (recoveryFailure) {
+      if (recoveryFailure instanceof ApiError && recoveryFailure.code === 'WORKSPACE_CHANGED') throw recoveryFailure;
+      // Keep the original failure and the saved intent available for retry.
+    }
     throw failure;
   }
 }
@@ -611,14 +626,19 @@ export interface GuidedWorkbenchProps {
   onOpenProviders?: () => void;
   onOpenExpressionStyle?: () => void;
   resetActionRef?: React.RefObject<(() => Promise<boolean>) | null>;
+  lockGuidedSessionRef?: React.RefObject<(() => GuidedSessionSwitchLock) | null>;
   lineupDraftRef?: React.RefObject<LineupDraft | null>;
   followedRunRef?: React.RefObject<{ runId: string; stage: 'build' | 'signoff' } | null>;
   onPaletteTargetsChange?: () => void;
   locale: Locale;
   /** The app's local API client; every guided step talks to the Studio server through it. */
   client: BatonApiClient;
+  /** Run reads opened from an assistant link use the verified workspace. */
+  runClient?: BatonApiClient;
   /** Resolved client mode (`null` while `/api/health` initialization is still running). */
   apiMode?: ApiMode | null;
+  /** Reports the identity captured with the workbench's session snapshot. */
+  onWorkspaceLoaded?(workspace: WorkspaceIdentity): void;
   /** The app's live run snapshot (SSE-driven). Only the run launched here is shown. */
   liveSnapshot: RunSnapshot | null;
   /** Asks the app to follow (and refetch) this run: after launch and after a sign-off action. */
@@ -642,10 +662,11 @@ export interface GuidedWorkbenchProps {
 }
 
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
-export function useGuidedWorkbenchView({ active = true, locale, client, apiMode, liveSnapshot, onFollowRun, onResetSession,
+export function useGuidedWorkbenchView({ active = true, locale, client, runClient = client, apiMode, liveSnapshot, onFollowRun, onResetSession,
   onOpenBudget, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
   onToast, route, onRouteChange, labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
-  onOpenProviders, onOpenExpressionStyle, resetActionRef, lineupDraftRef, followedRunRef, onPaletteTargetsChange }: GuidedWorkbenchProps) {
+  onOpenProviders, onOpenExpressionStyle, resetActionRef, lockGuidedSessionRef, lineupDraftRef, followedRunRef,
+  onPaletteTargetsChange, onWorkspaceLoaded }: GuidedWorkbenchProps, draftRecovery?: Map<string, BlueprintDraft>) {
   const copy = MESSAGES[locale].guided;
   const [step, setStep] = useState<GuidedStep>('setup');
   const [lineup, setLineup] = useState<RecommendedLineup | null>(null);
@@ -687,6 +708,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
   const [workspaceGeneration, setWorkspaceGeneration] = useState(0);
   const [blueprintPanel, setBlueprintPanel] = useState<HTMLDivElement | null>(null);
+  const [restoredDraftVersion, setRestoredDraftVersion] = useState(0);
   const [carriedDraft, setCarriedDraft] = useState<ReturnType<typeof carryRfcDraft>>();
   const mode = apiMode === undefined ? client.mode : apiMode;
   const hints = useRfcCheckHints(client, workspacePath, active && mode !== null && mode !== 'demo' ? blueprintPanel : null);
@@ -695,16 +717,31 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
   // Recreate the session adapter when that mode changes so an early failed read is retried.
   const sessionApi = useMemo(() => ({
     getGuidedSession: () => client.getGuidedSession(),
-    saveGuidedSession: (patch: Parameters<BatonApiClient['saveGuidedSession']>[0]) => client.saveGuidedSession(patch),
-    resetGuidedSession: () => client.resetGuidedSession(),
+    saveGuidedSession: (...args: Parameters<BatonApiClient['saveGuidedSession']>) => client.saveGuidedSession(...args),
+    resetGuidedSession: (workspace?: WorkspaceIdentity) => client.resetGuidedSession(workspace),
   }), [client, apiMode, sessionAttempt]);
-  const guidedSession = useGuidedSession(sessionApi);
-  const { session, save: rawSaveSession, flush: flushSession } = guidedSession;
+  const preserveDraft = useCallback(({ path }: WorkspaceIdentity, draft: BlueprintDraft) => {
+    draftRecovery?.set(path, { ...draftRecovery.get(path), ...draft });
+  }, [draftRecovery]);
+  const guidedSession = useGuidedSession(sessionApi, undefined, preserveDraft);
+  const { session, workspace: loadedWorkspace, save: rawSaveSession, flush: flushSession } = guidedSession;
+  const recoveredDraft = loadedWorkspace && draftRecovery?.get(loadedWorkspace.path);
+  const canRestoreDraft = recoveredDraft && session
+    && Object.entries(recoveredDraft).some(([key, value]) => session.brainstorm[key] !== value);
+  useEffect(() => {
+    if (loadedWorkspace && recoveredDraft && session && !canRestoreDraft) draftRecovery?.delete(loadedWorkspace.path);
+  }, [canRestoreDraft, draftRecovery, loadedWorkspace, recoveredDraft, session]);
+  useEffect(() => {
+    if (loadedWorkspace) onWorkspaceLoaded?.(loadedWorkspace);
+  }, [loadedWorkspace, onWorkspaceLoaded]);
+  const switchingWorkspace = useRef(false);
+  const [workspaceSwitchPending, setWorkspaceSwitchPending] = useState(false);
   const [crossReview, dispatchCrossReview] = useReducer(crossReviewLaunchReducer, initialCrossReviewLaunch);
   const acceptedCrossReview = crossReview.confirmation.enabled ? crossReview.confirmation.snapshot : null;
   const awaitingCrossReview = needsCrossReviewConfirmation(crossReview);
   const launchApproval = useRef<LaunchApprovalFields | undefined>(undefined);
   const saveBlueprint = useCallback((patch: GuidedSessionPatch) => {
+    if (switchingWorkspace.current) return;
     const pending = asRecord(patch.workflow?.guided_pending_launch);
     if (!pending) { rawSaveSession(patch); return; }
     // Freeze the confirmed choices in the existing idempotent launch record before dispatch.
@@ -733,15 +770,42 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
   const saveSession = useCallback((patch: Parameters<typeof rawSaveSession>[0]) => {
-    if (resetInFlight.current || guidedSession.canSave === false) return;
+    if (switchingWorkspace.current || resetInFlight.current || guidedSession.canSave === false) return;
     rawSaveSession(patch);
   }, [rawSaveSession, guidedSession.canSave]);
   const [resetError, setResetError] = useState<string | null>(null);
   const [childBusy, setChildBusy] = useState(false);
+  const hasSession = session !== null;
+  useImperativeHandle(lockGuidedSessionRef, () => () => {
+    if (switchingWorkspace.current || resetInFlight.current || stopInFlight.current || childBusy) {
+      throw new Error('A workbench operation is already in progress');
+    }
+    switchingWorkspace.current = true;
+    setWorkspaceSwitchPending(true);
+    return {
+      async flush() { if (hasSession) await flushSession(); },
+      release: () => {
+        switchingWorkspace.current = false;
+        setWorkspaceSwitchPending(false);
+      },
+    };
+  }, [childBusy, flushSession, hasSession]);
   const [setupReport, setSetupReport] = useState<SetupReadinessReport | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [recheckFailed, setRecheckFailed] = useState(false);
   const entryChecked = useRef(false);
+  // Older hosts may still return a workspace without a generation.
+  const handleWorkspaceChanged = useCallback((path: string) => {
+    restoredSession.current = false;
+    entryChecked.current = false;
+    setWorkspacePath(path);
+    setWorkspaceGeneration((generation) => generation + 1);
+    setCarriedDraft(undefined);
+    setLineup(null);
+    setRunId(null);
+    setViewedRunId(null);
+    setStep('setup');
+  }, []);
   const setupPanel = useRef<HTMLDivElement>(null);
   const checkedVersion = useRef(providersVersion);
   useEffect(() => {
@@ -830,7 +894,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
     restoredSession.current = true;
     const restoredLineup = lineupFromSession(session);
     if (restoredLineup) setLineup(restoredLineup);
-    if (session.workspace_path) setWorkspacePath(session.workspace_path);
+    const loadedPath = loadedWorkspace?.path ?? session.workspace_path;
+    if (loadedPath) setWorkspacePath(loadedPath);
     const pending = pendingReplanFromSession(session);
     if (pending && pending.runId === session.active_run_id) {
       setRunId(pending.runId);
@@ -850,11 +915,11 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
     } else {
       setStep(session.active_stage === 'blueprint' && restoredLineup ? 'brainstorm' : 'setup');
     }
-  }, [session, onFollowRun, workspaceGeneration]);
+  }, [session, loadedWorkspace, onFollowRun, workspaceGeneration]);
 
   useEffect(() => {
-    // Sign-Off shows the folder; Blueprint keeps its conversation per folder.
-    if ((shownStep !== 'signoff' && shownStep !== 'brainstorm') || typeof client.getWorkspaceInfo !== 'function') return;
+    // Older hosts lack the identity attached to the session snapshot.
+    if (loadedWorkspace || (shownStep !== 'signoff' && shownStep !== 'brainstorm') || typeof client.getWorkspaceInfo !== 'function') return;
     let active = true;
     client.getWorkspaceInfo()
       .then((info) => {
@@ -862,7 +927,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
       })
       .catch(() => {});
     return () => { active = false; };
-  }, [client, shownStep]);
+  }, [client, loadedWorkspace, shownStep]);
 
   // A scan or folder read that came back clears an earlier failed check.
   useEffect(() => { setRecheckFailed(false); }, [setupReport?.input.scan, setupReport?.input.workspace]);
@@ -913,8 +978,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
   const selectedNode = selection?.kind === 'node' ? relayView?.graph.nodes.find((node) => node.id === selection.id) : undefined;
   const selectedMilestoneId = selectedNode?.id.startsWith(LIVE_MILESTONE_NODE_PREFIX)
     ? selectedNode.id.slice(LIVE_MILESTONE_NODE_PREFIX.length) || null : null;
-  const loadGateLog = typeof client.getRunGateLog === 'function'
-    ? (id: string, key: string) => client.getRunGateLog(id, key) : undefined;
+  const loadGateLog = typeof runClient.getRunGateLog === 'function'
+    ? (id: string, key: string) => runClient.getRunGateLog(id, key) : undefined;
   const relaySelection = selectedEdge || selectedNode ? selection : null;
   const owner = drawerOwner(decisionOpen || runDecisionOpen || failedDecisionOpen, relaySelection);
   const nodeLabel = (id: string) => relayView?.graph.nodes.find((node) => node.id === id)?.label ?? id;
@@ -930,8 +995,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
   const panelTraceKey = shownRunId ? `${shownRunId}:${panelEventCount}` : null;
   const runSynced = (syncStatus ?? 'synced') === 'synced';
   const loadRelayTimeline = useMemo(
-    () => shownRunId ? () => client.getRelayTimeline(shownRunId) : undefined,
-    [client, shownRunId],
+    () => shownRunId ? () => runClient.getRelayTimeline(shownRunId) : undefined,
+    [runClient, shownRunId],
   );
 
   const liveSnapshotRunId = runIdOf(liveSnapshot);
@@ -945,16 +1010,16 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
   // event or its status changes; late answers are dropped.
   useEffect(() => {
     if ((shownStep !== 'live' && shownStep !== 'signoff') || !shownRunId || !hasSnapshot
-      || typeof client.getRunHandoffs !== 'function') return;
+      || typeof runClient.getRunHandoffs !== 'function') return;
     let active = true;
-    client.getRunHandoffs(shownRunId).then((response) => {
+    runClient.getRunHandoffs(shownRunId).then((response) => {
       if (!active) return;
       // An older server lists no receipts; that is shown as none, never as passed.
       setHandoffs({ runId: shownRunId, list: response.handoffs, receipts: response.receipts ?? [] });
       setHandoffsFailed(false);
     }, () => { if (active) setHandoffsFailed(true); });
     return () => { active = false; };
-  }, [client, shownRunId, shownStep, hasSnapshot, lastEventId, runStatus, handoffsAttempt]);
+  }, [runClient, shownRunId, shownStep, hasSnapshot, lastEventId, runStatus, handoffsAttempt]);
 
   /** Opens another run from the run history: shown here only, the session and the current run stay as they are. */
   function viewRun(id: string) {
@@ -1004,7 +1069,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
     if (!onRouteChange || !restoredSession.current || pendingRouteRunRef.current !== null) return;
 
     const desired: Exclude<Route, { view: 'lab' | 'none' | 'settings' }> = shownRunId && (shownStep === 'live' || shownStep === 'signoff')
-      ? { view: 'run', runId: shownRunId, stage: shownStep === 'signoff' ? 'signoff' : 'build' }
+      ? { view: 'run', runId: shownRunId, stage: shownStep === 'signoff' ? 'signoff' : 'build',
+        ...(route.view === 'run' && route.runId === shownRunId && route.workspacePath ? { workspacePath: route.workspacePath } : {}) }
       : { view: 'blueprint' };
     const prevShownRunId = prevShownRunIdRef.current;
     const initial = prevShownRunId === undefined;
@@ -1057,14 +1123,14 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
   const replanContext = replanContextFromSession(session);
   const manualRevision = replanContext && asRecord(session?.brainstorm.guided_revision)?.run_id === replanContext.run_id;
   const replanText = replanContext ? formatReplanContext(replanContext) : '';
-  const lineageLoader = useCallback((id: string) => loadSignOffLineage(client, id), [client]);
-  const evidenceLoader = useMemo(() => typeof client.getRunEvidence === 'function'
-    ? (id: string) => client.getRunEvidence(id) : undefined, [client]);
-  const translationLoader = useMemo(() => typeof client.translateRunTexts === 'function'
-    ? (id: string, lang: Locale, texts: string[], mode?: 'plain') => client.translateRunTexts(id, lang, texts, mode)
-    : undefined, [client]);
-  const panelTraceLoader = useMemo(() => typeof client.getRunPanelTrace === 'function'
-    ? (id: string) => client.getRunPanelTrace(id) : undefined, [client]);
+  const lineageLoader = useCallback((id: string) => loadSignOffLineage(runClient, id), [runClient]);
+  const evidenceLoader = useMemo(() => typeof runClient.getRunEvidence === 'function'
+    ? (id: string) => runClient.getRunEvidence(id) : undefined, [runClient]);
+  const translationLoader = useMemo(() => typeof runClient.translateRunTexts === 'function'
+    ? (id: string, lang: Locale, texts: string[], mode?: 'plain') => runClient.translateRunTexts(id, lang, texts, mode)
+    : undefined, [runClient]);
+  const panelTraceLoader = useMemo(() => typeof runClient.getRunPanelTrace === 'function'
+    ? (id: string) => runClient.getRunPanelTrace(id) : undefined, [runClient]);
   const panelNodeSelected = Boolean(selectedNode && isPanelNodeId(selectedNode.id));
   useEffect(() => {
     if (!panelNodeSelected || !shownRunId || !panelTraceKey || !panelTraceLoader) return;
@@ -1098,23 +1164,27 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
   const selectedPanelTrace = panelTraceLoader && panelTrace?.key === panelTraceKey ? panelTrace : undefined;
   const brainstormApi = useMemo<GuidedBrainstormApi>(() => ({
     brainstormChat: async (payload) => {
-      if (!replanContext) return client.brainstormChat(payload);
+      const request = loadedWorkspace ? { ...payload, expected_workspace: loadedWorkspace } : payload;
+      if (!replanContext) return client.brainstormChat(request);
       // The brainstorm endpoint updates the draft independently of this hook after every turn.
       const latest = await client.getGuidedSession();
+      if (loadedWorkspace && !sameWorkspace(loadedWorkspace, latest.workspace ?? null)) {
+        throw new ApiError(409, 'The workspace changed before the brainstorm could start', { code: 'WORKSPACE_CHANGED' });
+      }
       const context = replanContextFromSession(latest);
       if (!context || context.run_id !== replanContext.run_id || latest.active_run_id !== context.run_id
         || latest.active_stage !== 'blueprint') throw new Error(copy.m3.brainstorm.stale);
-      if (asRecord(latest.brainstorm.guided_revision)?.run_id === context.run_id) return client.brainstormChat(payload);
+      if (asRecord(latest.brainstorm.guided_revision)?.run_id === context.run_id) return client.brainstormChat(request);
       const failureText = formatReplanContext(context);
       const prior = latest.brainstorm.latest_rfc_draft.trim();
       const requested = [...payload.messages].reverse().find((message) => message.role === 'user')?.content.trim() ?? '';
-      if (!failureText) return client.brainstormChat(payload);
+      if (!failureText) return client.brainstormChat(request);
       if (prior && requested) {
-        return client.brainstormChat({ ...payload, revision_context: { prior_rfc: prior, requested_changes: requested },
+        return client.brainstormChat({ ...request, revision_context: { prior_rfc: prior, requested_changes: requested },
           failure_context: failureText, previous_lineup: latest.workflow.lineup });
       }
       // Older sessions may lack an RFC draft; still deliver the failure details with the user's turn.
-      return client.brainstormChat({ ...payload, messages: payload.messages.map((message, index) =>
+      return client.brainstormChat({ ...request, messages: payload.messages.map((message, index) =>
         index === payload.messages.length - 1 && message.role === 'user'
           ? { ...message, content: `${message.content}\n\n${failureText}` } : message) });
     },
@@ -1133,8 +1203,9 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
         const request = pending?.id === payload.launch_request_id ? {
           ...payload, cross_review: true, cross_review_snapshot: pending.snapshot,
         } : payload;
+        const launchClient = loadedWorkspace ? client.withRunWorkspace(loadedWorkspace) : client;
         try {
-          return await client.startRun({ ...request, ...approval });
+          return await launchClient.startRun({ ...request, ...approval });
         } catch (failure) {
           if (!(failure instanceof CrossReviewPlanChangedError)) throw failure;
           if (failure.code === 'ineligible' || !failure.snapshot) {
@@ -1152,9 +1223,10 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
       const revisionPayload: LaunchPayload & LaunchApprovalFields = { launch_request_id: payload.launch_request_id, lineup: payload.lineup,
         rfc_markdown: payload.rfc_markdown, mode: payload.mode, preset: payload.preset,
         criterion_bindings: payload.criterion_bindings, ...approval };
-      return startReplannedRevision(client, replanContext.run_id, revisionPayload).then((run_id) => ({ run_id }));
+      return startReplannedRevision(client, replanContext.run_id, revisionPayload, loadedWorkspace).then((run_id) => ({ run_id }));
     },
-  }), [client, replanContext, copy.crossReview.planChanged, copy.m3.brainstorm.stale, flushSession, awaitingCrossReview, locale]);
+  }), [client, replanContext, copy.crossReview.planChanged, copy.m3.brainstorm.stale, flushSession, awaitingCrossReview, locale,
+    loadedWorkspace]);
 
   // Viewing an older run never writes the session: these two effects only follow the current run.
   useEffect(() => {
@@ -1180,7 +1252,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
     let timer: ReturnType<typeof setTimeout> | undefined;
     const check = async () => {
       try {
-        const current = await client.getRun(runId);
+        const current = await runClient.getRun(runId);
         if (!active) return;
         if (runIdOf(current) === runId && current.run?.status === 'SUPERSEDED') {
           // The stop endpoint itself moved this session to Blueprint. Never put an old run
@@ -1275,7 +1347,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
     setResumeBusy(true);
     setResumeError(null);
     try {
-      await client.controlRun(runId, 'resume');
+      await runClient.controlRun(runId, 'resume');
       setLastSignOff(null);
       onFollowRun(runId);
     } catch (failure) {
@@ -1315,7 +1387,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
       }
       setStopPending(true);
       requested = true;
-      const result = await client.stopAndReplan(runId);
+      const result = await runClient.stopAndReplan(runId);
       if (result.run_id !== runId || result.status !== 'SUPERSEDED') throw new Error('Unexpected stop result');
       saveSession({ replan_pending: { [runId]: JSON.stringify({ run_id: runId, result }) } });
       setSettling(result);
@@ -1340,12 +1412,13 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
   useImperativeHandle(resetActionRef, () => resetSession);
 
   async function resetSession() {
-    if (!session || resetBusy || resetInFlight.current || childBusy || stopBusy || stopPending) return false;
+    if (!session || switchingWorkspace.current || resetBusy || resetInFlight.current || childBusy || stopBusy || stopPending) return false;
     resetInFlight.current = true;
     setResetBusy(true);
     setResetError(null);
     try {
       await guidedSession.reset();
+      if (loadedWorkspace) draftRecovery?.delete(loadedWorkspace.path);
       if (workspacePath && typeof window !== 'undefined') {
         try { clearBrainstorm(window.localStorage, workspacePath); } catch { /* Storage may be unavailable. */ }
       }
@@ -1378,8 +1451,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
     try {
       const latestSession = await client.getGuidedSession();
       const selected = latestSession.active_run_id;
-      let current = selected && selected !== runId ? await client.getRun(selected) : null;
-      if (!current || current.run?.status === 'SUPERSEDED') current = await client.getLatestRun();
+      let current = selected && selected !== runId ? await runClient.getRun(selected) : null;
+      if (!current || current.run?.status === 'SUPERSEDED') current = await runClient.getLatestRun();
       const currentId = runIdOf(current);
       if (!currentId || currentId === runId || current.run?.status === 'SUPERSEDED') {
         throw new Error(locale === 'zh' ? '没有找到更新的运行。' : 'No newer run was found.');
@@ -1400,7 +1473,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
   }
 
   return (
-    <div className="guided-workbench">
+    <div className="guided-workbench" inert={workspaceSwitchPending}>
       <ol className="guided-workbench__rail" aria-label={copy.workbench.stepsAria}>
         {copy.steps.map(({ title, hint }, index) => (
           <li
@@ -1473,6 +1546,19 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
             {copy.m3.session.retrySave}
           </button>
         </div> : null}
+        {canRestoreDraft && loadedWorkspace ? <div className="guided-workbench__notice" role="status">
+          <span>{copy.m3.session.unsavedDraft}</span>{' '}
+          <button type="button" className="guided-workbench__button" disabled={workspaceSwitchPending || resetBusy || childBusy}
+            onClick={() => {
+              if (switchingWorkspace.current || resetInFlight.current || guidedSession.canSave === false) return;
+              saveSession({ brainstorm: recoveredDraft });
+              draftRecovery?.delete(loadedWorkspace.path);
+              setRestoredDraftVersion((value) => value + 1);
+              void flushSession().catch(() => {});
+            }}>
+            {copy.m3.session.restoreDraft}
+          </button>
+        </div> : null}
         {apiMode !== null && apiMode !== 'demo' && !guidedSession.loading && !session && guidedSession.error ? (
           <div className="guided-workbench__notice" role="alert">
             <span className="guided-workbench__error">{localizeGuidedError(guidedSession.error, locale)}</span>
@@ -1505,23 +1591,18 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
               api={client}
               apiMode={apiMode}
               guidedSession={session && !resetBusy ? guidedSession : undefined}
-              onWorkspaceChanged={(info) => {
-                restoredSession.current = false;
-                entryChecked.current = false;
-                setWorkspacePath(info.path);
-                setWorkspaceGeneration((generation) => generation + 1);
-                setCarriedDraft(undefined);
-                setLineup(null);
-                setRunId(null);
-                setViewedRunId(null);
-                setStep('setup');
+              onWorkspaceChanged={({ path, generation }, saveError) => {
+                if (saveError) onToast?.(saveError, 'err');
+                if (generation === undefined) handleWorkspaceChanged(path);
+                else dispatchWorkspaceChanged({ path, generation });
               }}
               initialRoles={lineup?.roles ?? null}
               initialModelOverrides={lineup?.model_overrides ?? null}
               onReadiness={reportSetup}
-              autoContinue={shownStep === 'setup' && advancing && !setupOpen && !resetBusy}
+              autoContinue={shownStep === 'setup' && advancing && !setupOpen && !resetBusy && !workspaceSwitchPending}
               continueLabel={shownStep === 'setup' ? undefined : copy.m3.readiness.done}
               onReady={(ready) => {
+                if (switchingWorkspace.current) return;
                 setSetupOpen(false);
                 // During a run the wizard only fixes the folder and tools; the stage stays with the run.
                 if (runId || resetBusy || resetInFlight.current) return;
@@ -1550,12 +1631,14 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                 ...crossReview, dispatch: dispatchCrossReview, pendingSnapshot: pendingCrossReview(session)?.snapshot ?? null,
               }}>
                 <GuidedBrainstormStep
+                  key={restoredDraftVersion}
                   locale={locale}
                   suppressPrimary={primaryTarget !== 'brainstorm'}
                   lineup={lineup}
                   api={brainstormApi}
                   services={client}
                   guidedSession={{ ...guidedSession, save: saveBlueprint }}
+                  workspaceSwitchPending={workspaceSwitchPending}
                   hints={hints}
                   carriedDraft={carriedDraft}
                   onCarryDraft={(text) => setCarriedDraft(carryRfcDraft(text))}
@@ -1690,7 +1773,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                           policy={policy}
                           decisions={openDecisions}
                           disabled={!runSynced || Boolean(controlsBusy)}
-                          client={client}
+                          client={runClient}
                           onPolicyUpdated={onPolicyUpdated}
                           onApprovalRefresh={refreshShownRun}
                         />
@@ -1713,8 +1796,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                           subtitle={<>{copy.relay.inRun} <ShortRunId runId={shownRunId} /></>}
                           submitLabel={copy.relay.replyToTask(decision.taskId)}
                           resolver={(payload) => payload.decisionId !== undefined
-                            ? client.resolveRun(payload.runId, toResolveRunRequest(payload))
-                            : client.resolveRunTask(payload.runId, { taskId: payload.taskId, choice: payload.choice, note: payload.note })}
+                            ? runClient.resolveRun(payload.runId, toResolveRunRequest(payload))
+                            : runClient.resolveRunTask(payload.runId, { taskId: payload.taskId, choice: payload.choice, note: payload.note })}
                           onConflict={() => refreshShownRun(shownRunId)}
                           onStale={viewingOther ? undefined : () => setStaleRunId(shownRunId)}
                           onResolved={() => {
@@ -1737,7 +1820,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                         approvalPolicy={policy}
                         openDecisions={openDecisions}
                         newlyExemptDecisionIds={newlyExemptDecisionIds}
-                        client={client}
+                        client={runClient}
                         onPolicyUpdated={onPolicyUpdated}
                         onApprovalRefresh={refreshShownRun}
                         locale={locale}
@@ -1745,7 +1828,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                         disabled={!runSynced}
                         onDecide={async (id, action, note, options) => {
                           const answered = options
-                            ? Boolean(await client.resolveRun(id, { decision: action, note, ...options }))
+                            ? Boolean(await runClient.resolveRun(id, { decision: action, note, ...options }))
                             : await onChangeRun?.(id, action, note) ?? false;
                           if (answered) setResolvedDecisionKey(runDecision.key);
                           if (options && answered) refreshShownRun(id);
@@ -1765,7 +1848,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                         onRetry={(id) => void onChangeRun(id, 'retry')}
                         onStopAndReplan={session && !viewingOther ? () => setConfirmingStop(true) : undefined}
                         onLater={() => setResolvedDecisionKey(failedDecisionKey)}
-                        diagnosis={{ client, refreshKey: lastEventId, onRetried: () => refreshShownRun(shownRunId) }}
+                        diagnosis={{ client: runClient, refreshKey: lastEventId, onRetried: () => refreshShownRun(shownRunId) }}
                       />
                     ) : null}
                   </DrawerPanel>
@@ -1777,7 +1860,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                       taskId={detailTaskId}
                       locale={locale}
                       costReported={detailTaskId ? taskCostReported(snapshot.events, detailTaskId) : undefined}
-                      fetcher={(id, taskId) => client.getRunTaskDetail(id, taskId, locale)}
+                      fetcher={(id, taskId) => runClient.getRunTaskDetail(id, taskId, locale)}
                       onClose={() => selectRelay(null)}
                       audit={detailTaskId ? {
                         task: snapshot.tasks.find((task) => task.id === detailTaskId) ?? null,
@@ -1815,7 +1898,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                       <HandoffCard key={selectedEdge.id} runId={shownRunId} handoff={handoffForEdge(selectedEdge, handoffList)}
                         primary={primaryTarget === 'drawer_details'}
                         fromLabel={nodeLabel(selectedEdge.source)} toLabel={nodeLabel(selectedEdge.target)} locale={locale}
-                        loadArtifact={(key) => client.getRunArtifact(shownRunId, key)} />
+                        loadArtifact={(key) => runClient.getRunArtifact(shownRunId, key)} />
                     </DrawerPanel>
                   ) : null}
                   {owner === 'overview' ? (
@@ -1837,7 +1920,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                         onStop={!viewingOther && session && !stale && !stopBusy && !stopPending
                           && (snapshot.run?.status === 'FAILED' || snapshot.run?.status === 'PAUSED')
                           ? () => { setResumeError(null); setConfirmingStop(true); } : undefined}
-                        client={client}
+                        client={runClient}
                         onToast={onToast}
                         newlyExemptDecisionIds={newlyExemptDecisionIds}
                         onPolicyUpdated={onPolicyUpdated}
@@ -1862,6 +1945,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                 runStatus={typeof snapshot.run?.status === 'string' ? snapshot.run.status : undefined}
                 summary={{
                   ...signOffSummaryFromSnapshot(snapshot),
+                  reportUrl: typeof runClient.runReportUrl === 'function' ? runClient.runReportUrl(shownRunId) : '',
                   totalCostUsd: snapshot.telemetry?.billing?.total_cost_usd ?? null,
                   usage: snapshot.telemetry?.billing ?? null,
                   workspacePath,
@@ -1870,8 +1954,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                 locale={locale}
                 priorRfc={session?.brainstorm.latest_rfc_draft}
                 lineageLoader={lineageLoader}
-                rollbacker={(id, mode) => client.rollbackRun(id, mode)}
-                rfcLoader={typeof client.getRunRfc === 'function' ? (id) => client.getRunRfc(id).then((r) => r.rfc) : undefined}
+                rollbacker={(id, mode) => runClient.rollbackRun(id, mode)}
+                rfcLoader={typeof runClient.getRunRfc === 'function' ? (id) => runClient.getRunRfc(id).then((r) => r.rfc) : undefined}
                 childRunIds={recentRuns?.filter((r) => r.parent_run_id === shownRunId).map((r) => r.id)}
                 onBusyChange={setChildBusy}
                 onRequestRevision={async ({ runId: id, prior_rfc, requested_changes }) => {
@@ -1882,18 +1966,18 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
                   return result;
                 }}
                 finalizer={async (id, payload) => {
-                  try { return await client.finalizeRun(id, payload); }
+                  try { return await runClient.finalizeRun(id, payload); }
                   catch (failure) { if (isStaleRunError(failure)) setStaleRunId(id); throw failure; }
                 }}
-                reportFetcher={typeof client.getRunReport === 'function' ? (id, lang) => client.getRunReport(id, lang) : undefined}
+                reportFetcher={typeof runClient.getRunReport === 'function' ? (id, lang) => runClient.getRunReport(id, lang) : undefined}
                 evidenceLoader={evidenceLoader}
                 gateReceipts={receipts}
                 translationLoader={translationLoader}
                 onOpenExpressionStyle={onOpenExpressionStyle}
-                onConfirmBinding={(body) => client.confirmCriterionBinding(shownRunId, body).then(() => {})}
+                onConfirmBinding={(body) => runClient.confirmCriterionBinding(shownRunId, body).then(() => {})}
                 onOpenTask={(taskId) => setSignOffTask({ runId: shownRunId, taskId })}
-                onOpenPath={typeof client.openWorkspacePath === 'function' ? (opts) => client.openWorkspacePath(opts) : undefined}
-                stashRestorer={typeof client.restoreWorkspaceStash === 'function' ? (sha) => client.restoreWorkspaceStash(sha) : undefined}
+                onOpenPath={typeof runClient.openWorkspacePath === 'function' ? (opts) => runClient.openWorkspacePath(opts) : undefined}
+                stashRestorer={typeof runClient.restoreWorkspaceStash === 'function' ? (sha) => runClient.restoreWorkspaceStash(sha) : undefined}
                 onFinalized={(result) => {
                   setLastSignOff({ runId: shownRunId, action: result.action });
                   refreshShownRun(shownRunId);
@@ -1901,7 +1985,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
               />
               <NodeDetailDrawer runId={shownRunId} taskId={signOffTaskId} locale={locale}
                 costReported={signOffTaskId ? taskCostReported(snapshot.events, signOffTaskId) : undefined}
-                fetcher={(id, tid) => client.getRunTaskDetail(id, tid, locale)}
+                fetcher={(id, tid) => runClient.getRunTaskDetail(id, tid, locale)}
                 onClose={() => setSignOffTask(null)} />
               {!viewingOther && snapshot.run?.status === 'PAUSED' && !stale && !stopBusy && !stopPending ? (
                 <div className="guided-workbench__paused" role="status">
@@ -1930,7 +2014,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
         )}
 
         <ExportCaseModal open={route !== null && caseExportRunId !== null} onClose={() => setCaseExportRunId(null)}
-          client={client} runId={caseExportRunId} anonymizeRunIdByDefault defaultTitle={MESSAGES[locale].transfer.exportCaseModal.defaultTitle}
+          client={runClient} runId={caseExportRunId} anonymizeRunIdByDefault defaultTitle={MESSAGES[locale].transfer.exportCaseModal.defaultTitle}
           onToast={onToast} />
 
         {/* The dock belongs to Build and Sign-Off only, under the stage. */}
@@ -1945,7 +2029,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
             locale={locale}
             syncStatus={syncStatus}
             reconnecting={reconnecting}
-            loadArtifact={(key) => client.getRunArtifact(shownRunId, key)}
+            loadArtifact={(key) => runClient.getRunArtifact(shownRunId, key)}
             loadRelayTimeline={loadRelayTimeline}
           />
         ) : null}
@@ -1955,6 +2039,15 @@ export function useGuidedWorkbenchView({ active = true, locale, client, apiMode,
   );
 }
 
+function WorkspaceWorkbench({ draftRecovery, ...props }: GuidedWorkbenchProps & { draftRecovery: Map<string, BlueprintDraft> }) {
+  return useGuidedWorkbenchView(props, draftRecovery);
+}
+
 export function GuidedWorkbench(props: GuidedWorkbenchProps) {
-  return useGuidedWorkbenchView(props);
+  const [workspace, setWorkspace] = useState<WorkspaceIdentity | null>(null);
+  const [draftRecovery] = useState(() => new Map<string, BlueprintDraft>());
+  useEffect(() => subscribeWorkspaceChanged(setWorkspace), []);
+  // A new workspace starts with its own session, readiness and run selection.
+  return <WorkspaceWorkbench key={workspace ? `${workspace.generation}:${workspace.path}` : undefined}
+    {...props} draftRecovery={draftRecovery} />;
 }

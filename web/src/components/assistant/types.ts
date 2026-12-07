@@ -1,4 +1,9 @@
+import type { WorkspaceInfo } from '../../api/client';
 import type { Locale } from '../../i18n/messages';
+import type { Route } from '../../lib/hashRoute';
+import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
+
+export type { WorkspaceIdentity } from '../../lib/workspaceEvents';
 
 export interface ProbeResult {
   plain: boolean;
@@ -107,6 +112,8 @@ export interface AssistantProviderReadiness {
 }
 
 export interface AssistantModelsResponse {
+  /** Workspace whose providers and readiness were captured by model discovery. */
+  workspace?: WorkspaceIdentity;
   source: string;
   providers: AssistantProviderOption[];
   /** Ready CLIs whose configured command has a read-only launcher. */
@@ -136,6 +143,7 @@ export interface ChatRequest {
   message: string;
   session_id?: string | null;
   view?: ViewContext;
+  expected_workspace?: WorkspaceIdentity;
 }
 
 export interface ChatStopResponse {
@@ -159,20 +167,93 @@ export interface ChatReference {
   task_id: string | null;
 }
 
+export type CardAction =
+  | 'set_budget_profile'
+  | 'set_project_approval_policy'
+  | 'set_run_approval_policy'
+  | 'set_project_limits'
+  | 'set_role_model'
+  | 'pause_run'
+  | 'resume_run'
+  | 'run_role_doctor'
+  | 'scan_cli_registry'
+  | 'init_git'
+  | 'switch_workspace';
+
+export type CardScope = 'project' | 'run' | 'device';
+export type CardStatus = 'pending' | 'executing' | 'executed' | 'failed' | 'dismissed' | 'stale';
+export type CardStaleReason = 'workspace_changed' | 'state_changed';
+export type CardReceipt = Readonly<Record<string, unknown>>;
+
+export interface CardView {
+  readonly cardId: string;
+  readonly action: CardAction;
+  readonly scope: CardScope;
+  readonly rows: readonly Readonly<{ label: string; before: unknown; after: unknown }>[];
+  readonly notes: readonly string[];
+  readonly workspacePath: string;
+  readonly workspaceGeneration: number;
+  readonly afterRepoRead: boolean;
+  readonly relaxing: boolean;
+  readonly status: CardStatus;
+  readonly createdAt?: number;
+  readonly receipt?: CardReceipt;
+  readonly reason?: string;
+  readonly replayed?: boolean;
+}
+
+export type CardError = Readonly<{ ok: false; message?: string } & (
+  | { status: 409; code: 'CARD_STALE'; reason: CardStaleReason }
+  | { status: 409; code: 'CARD_FAILED'; reason: string }
+  | { status: 409; code: 'CARD_DISMISSED' | 'SESSION_BUSY' }
+  | { status: 404; code: 'CARD_NOT_FOUND' }
+)>;
+
+export type CardResult<T> = Readonly<{ ok: true; data: T }> | CardError;
+
+export type ConfirmCardResult = CardResult<(
+  | { status: 'executed'; receipt: CardReceipt; replayed?: boolean }
+  | { status: 'failed'; reason: string; replayed: true }
+) & {
+  /** Current selection on a switch replay. The receipt still describes the original execution. */
+  workspace?: WorkspaceIdentity;
+}>;
+export type RefreshCardResult = CardResult<CardView>;
+export type DismissCardResult = CardResult<{ status: CardStatus }>;
+
+export type WorkspaceDetails = WorkspaceInfo & WorkspaceIdentity;
+export type StudioDestination = Exclude<Route, { view: 'none' }>;
+
+export interface BoundaryView {
+  readonly code: string;
+  readonly title: string;
+  readonly reason: string;
+  readonly alternative: string;
+  readonly entryRoute: StudioDestination;
+}
+
+export interface NavigateView {
+  readonly route: StudioDestination;
+  readonly label: string;
+}
+
 export type ChatChannel = 'api' | 'cli';
 export type ChatErrorCode = 'OFFLINE' | 'MODEL_ERROR' | 'ASSISTANT_ERROR';
 
 type ChatStatus =
-  | { phase: 'starting' }
+  | { phase: 'starting'; workspace?: WorkspaceIdentity }
   | { phase: 'answering'; tier: Exclude<TierDecision, 'offline'>; channel: ChatChannel; provider: string; model: string }
   | { phase: 'context'; divider: ContextDivider }
   | { phase: 'tool'; name: string };
 
-/** `type` is the SSE event name. The remaining fields are the backend JSON payload. */
+/** `type` is the SSE event name. Attachments carry normalized view data. */
 export type ChatEvent = { session_id: string } & (
   | ({ type: 'status' } & ChatStatus)
   | { type: 'delta'; text: string }
   | { type: 'tool'; name: string; ok: boolean }
+  | { type: 'card'; card: CardView }
+  | { type: 'boundary'; boundary: BoundaryView }
+  | { type: 'navigate'; navigate: NavigateView }
   | {
     type: 'done';
     text: string;
@@ -181,6 +262,8 @@ export type ChatEvent = { session_id: string } & (
     references: ChatReference[];
     usage: { prompt_tokens: number; completion_tokens: number } | null;
     reported_cost_usd: number | null;
+    /** The origin of this turn. Phase 13 streams may omit it. */
+    workspace?: WorkspaceIdentity;
   }
   | { type: 'error'; code: ChatErrorCode; error: string }
 );

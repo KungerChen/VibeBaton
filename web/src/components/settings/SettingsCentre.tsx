@@ -28,6 +28,7 @@ export interface SettingsCentreProps {
   permission: NotificationPermission | 'unsupported';
   requestPermission(): Promise<void>;
   running?: boolean;
+  defaultsVersion?: number;
   onDefaultsSaved?(): void;
   onToast(message: string, kind?: 'ok' | 'err'): void;
   lineup: LineupDraft | null;
@@ -36,7 +37,7 @@ export interface SettingsCentreProps {
 }
 
 export function SettingsCentre({ section, onNavigate, onClose, client, mode, permission, requestPermission,
-  onToast, onDefaultsSaved, lineup, pricingWrite, resetSession, running }: SettingsCentreProps) {
+  onToast, defaultsVersion, onDefaultsSaved, lineup, pricingWrite, resetSession, running }: SettingsCentreProps) {
   const { locale, messages } = useI18n();
   const copy = { ...messages.settings, assistant: ASSISTANT_STRINGS[locale].title };
   const title = useId();
@@ -86,7 +87,7 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
         {section === 'providers' && local && <GuidedSetupStep locale={locale} api={client} providersOnly activePrimary={false} onReady={() => {}} />}
         {section === 'assistant' && local && <AssistantSettings onToast={onToast} running={running} />}
         {section === 'project' && local && <>
-          <ProjectDefaults client={client} onToast={onToast} onSaved={onDefaultsSaved} />
+          <ProjectDefaults client={client} onToast={onToast} defaultsVersion={defaultsVersion} onSaved={onDefaultsSaved} />
           <DiagnosisDefaults client={client} onToast={onToast} />
           <ProjectLineups client={client} draft={lineup} onSaved={onDefaultsSaved} />
           <ProjectPricing client={client} pendingChange={pricingWrite} />

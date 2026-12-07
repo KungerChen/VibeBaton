@@ -101,7 +101,7 @@ test('opening Preferences warms all four resources and Project paints from cache
 test('saved budget, limits, role, lineup and pricing are rendered on reopen before the server can answer', async () => {
   const { client, config, find, container, render, refreshPending } = setup();
   vi.spyOn(client, 'setBudgetProfile').mockResolvedValue({ budget_profile: 'eco', model_catalog: [] });
-  vi.spyOn(client, 'setRunLimits').mockResolvedValue({ config_path: initial.config_path, limits: { ...initial.limits!, max_invocations: 27 } });
+  vi.spyOn(client, 'updateRunLimits').mockResolvedValue({ config_path: initial.config_path, limits: { ...initial.limits!, max_invocations: 27 } });
   vi.spyOn(client, 'updateRole').mockResolvedValue({ provider: 'codex_sub', model: 'saved-role-model', fallback: [] });
   vi.spyOn(client, 'deleteLineupProfile').mockResolvedValue(profile('Saved lineup'));
   vi.spyOn(client, 'saveCustomPricing').mockResolvedValue({
@@ -120,11 +120,16 @@ test('saved budget, limits, role, lineup and pricing are rendered on reopen befo
   const button = (label: string) => find((element) => element.tagName === 'BUTTON' && element.textContent === label);
   const submission = { preventDefault() {} };
   await trigger(find((element) => element.attributes['data-budget-option'] === 'eco'), 'onChange');
+  await trigger(find((element) => element.attributes['data-limit-field'] === 'max_invocations'), 'onChange', {
+    currentTarget: { value: '27' },
+  });
   await trigger(find((element) => 'data-run-limits' in element.attributes), 'onSubmit', submission);
   const provider = find((element) => element.tagName === 'SELECT' && element.attributes.name === 'provider');
   let roleForm = provider.parentNode;
   while (roleForm && (roleForm as TestElement).tagName !== 'FORM') roleForm = roleForm.parentNode;
   assert(roleForm);
+  const model = find((element) => element.tagName === 'SELECT' && element.attributes.name === 'model');
+  await trigger(model, 'onChange', { currentTarget: { value: 'saved-role-model' } });
   await trigger(roleForm as TestElement, 'onSubmit', submission);
   await trigger(find((element) => element.attributes['aria-label'] === MESSAGES.en.guided.setup.deleteProfileAria('First lineup')), 'onClick');
   await trigger(button(MESSAGES.en.pricing.edit), 'onClick');
@@ -195,6 +200,36 @@ test('a workspace change discards late responses from the previous project for t
   deliverOldConfig(initial);
   await refresh;
   expect(readProjectCache(client).rolesConfig).toEqual(next);
+});
+
+test('revalidating a cached form in another workspace drops the old project edits', async () => {
+  const { config, find, render } = setup();
+  const alpha = { ...initial, workspace: { path: '/alpha', generation: 1 } };
+  const beta = { ...initial, workspace: { path: '/beta', generation: 2 } };
+  config.mockResolvedValue(alpha);
+  await render('preferences');
+
+  let finishRead!: (value: RolesConfigResponse) => void;
+  config.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
+  await render('project');
+  const limit = () => find((element) => element.attributes['data-limit-field'] === 'max_invocations');
+  const gate = () => find((element) => element.tagName === 'INPUT' && propsOf(element).value === 'milestone_signoff');
+  const effort = () => find((element) => element.tagName === 'SELECT' && propsOf(element).name === 'effort');
+  const trigger = (element: TestElement, currentTarget: object) => act(async () => {
+    (propsOf(element).onChange as (event: unknown) => void)({ currentTarget });
+  });
+
+  await trigger(limit(), { value: '31' });
+  await trigger(gate(), { checked: true });
+  await trigger(effort(), { value: 'high' });
+  expect(propsOf(limit()).value).toBe('31');
+  expect(propsOf(gate()).checked).toBe(true);
+  expect(propsOf(effort()).value).toBe('high');
+
+  await act(async () => finishRead(beta));
+  expect(propsOf(limit()).value).toBe('10');
+  expect(propsOf(gate()).checked).toBe(false);
+  expect(propsOf(effort()).value).toBe('');
 });
 
 test('the first project paint bounds price rows while pagination and search reach the entire catalog', async () => {

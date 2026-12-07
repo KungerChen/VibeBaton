@@ -494,7 +494,8 @@ describe('mounted Settings Centre', () => {
   test('data lists device cases, confirms session reset, and shows workspace and version', async () => {
     setup();
     storage.setItem(SAVED_CASES_KEY, JSON.stringify([goldenCase]));
-    vi.spyOn(client, 'getWorkspaceInfo').mockResolvedValue({ path: '/sample' } as never);
+    const workspace = { path: '/sample', generation: 5 };
+    const getWorkspaceInfo = vi.spyOn(client, 'getWorkspaceInfo').mockResolvedValue({ ...workspace, is_git_repo: true } as never);
     const reset = vi.spyOn(client, 'resetGuidedSession').mockResolvedValue({} as never);
     client.health = { version: '4.2.1' };
     await renderSection('data');
@@ -504,7 +505,8 @@ describe('mounted Settings Centre', () => {
     await click(button(MESSAGES.en.guided.m3.session.reset));
     expect(reset).not.toHaveBeenCalled();
     await click(button(MESSAGES.en.guided.m3.session.confirmReset));
-    expect(reset).toHaveBeenCalledOnce();
+    expect(reset).toHaveBeenCalledExactlyOnceWith(workspace);
+    expect(getWorkspaceInfo).toHaveBeenCalledOnce();
   });
 
   test('Assistant mounts its local settings form and one primary action', async () => {
