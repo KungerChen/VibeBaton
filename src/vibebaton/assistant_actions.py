@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from functools import wraps
+from functools import partial, wraps
 from inspect import signature
 from pathlib import Path
 from threading import Lock
@@ -21,10 +21,12 @@ from time import time
 from typing import TYPE_CHECKING, Literal, TypedDict
 from uuid import uuid4
 
+from .assistant_memory import LogEntry, append_log_entries
 from .config import ALLOWED_BUDGET_PROFILES
 
 if TYPE_CHECKING:
     from .assistant import SessionMode, SessionRegistry
+    from .config import HotReloadConfig
     from .rfc_format import Locale
     from .web_server import _CanvasHTTPServer
 
@@ -141,6 +143,9 @@ class Card:
     session_mode: SessionMode = "project"
 
 
+_CardOutcome = tuple[CardResponse, Card | None]
+
+
 _TRANSITIONS: dict[CardStatus, tuple[CardStatus, ...]] = {
     "pending": ("executing", "stale", "dismissed"),
     "executing": ("executed", "failed"),
@@ -151,6 +156,11 @@ _TRANSITIONS: dict[CardStatus, tuple[CardStatus, ...]] = {
 class _CardEntry:
     card: Card
     lock: LockType = field(default_factory=Lock)
+    write_log: Callable[[Card], None] | None = None
+
+    def record(self, card: Card | None) -> None:
+        if card is not None and self.write_log is not None:
+            self.write_log(card)
 
 
 def display_workspace_path(path: Path) -> str:
@@ -187,6 +197,7 @@ class CardRegistry:
         language: Locale = "en",
         session_mode: SessionMode = "project",
         replaces: str | None = None,
+        write_log: Callable[[Card], None] | None = None,
     ) -> Card:
         """Publish a card. Refresh callers hold the source card's lock."""
         # Allocate once so the card and any write keyed by it share the id.
@@ -198,7 +209,7 @@ class CardRegistry:
             after_repo_read=after_repo_read, relaxing=preview.relaxing, language=language,
             session_mode=session_mode,
         )
-        entry = _CardEntry(deepcopy(card))
+        entry = _CardEntry(deepcopy(card), write_log=write_log)
         with self._lock:
             # A refresh can publish only while its source still belongs to a live session.
             if replaces is not None:
@@ -218,20 +229,25 @@ class CardRegistry:
             entry = self._cards.get(card_id)
             return deepcopy(entry.card) if entry is not None else None
 
-    def lock_for(self, card_id: str) -> LockType | None:
+    def _entry_for(self, card_id: str) -> _CardEntry | None:
         with self._lock:
-            entry = self._cards.get(card_id)
-            return entry.lock if entry is not None else None
+            return self._cards.get(card_id)
+
+    def lock_for(self, card_id: str) -> LockType | None:
+        entry = self._entry_for(card_id)
+        return entry.lock if entry is not None else None
 
     def dismiss(self, card_id: str) -> Card | None:
-        lock = self.lock_for(card_id)
-        if lock is None:
+        entry = self._entry_for(card_id)
+        if entry is None:
             return None
-        with lock:
+        with entry.lock:
             card = self.get(card_id)
-            if card is not None and card.status == "pending":
-                return self.mark(card_id, "dismissed")
-            return card
+            if card is None or card.status != "pending":
+                return card
+            card = self.mark(card_id, "dismissed")
+        entry.record(card)
+        return card
 
     def mark(
         self,
@@ -279,6 +295,22 @@ def card_to_event(card: Card) -> dict[str, object]:
     }
 
 
+def card_log_entry(event: Mapping[str, object]) -> LogEntry:
+    """Project a card event onto the fields needed to follow its lifecycle."""
+    summary = {field: event[field] for field in ("card_id", "action", "scope", "rows", "status")}
+    if event.get("reason") is not None:
+        summary["reason"] = event["reason"]
+    return LogEntry(role="card", card=summary)
+
+
+def _append_card_log(server: _CanvasHTTPServer, workspace: Path, source: HotReloadConfig, card: Card) -> None:
+    try:
+        append_log_entries(workspace, card.session_id, [card_log_entry(card_to_event(card))],
+                           server=server, project_config=source.current)
+    except Exception:
+        _logger.warning("Could not save the assistant card log")
+
+
 def propose(
     action: str,
     params: object,
@@ -311,11 +343,15 @@ def _propose_locked(
         raise ActionError("invalid_params")
     validated = definition.validate(params, ctx)
     preview = definition.preview(validated, ctx)
+    # Dismiss has no server argument. Bind the source workspace when publishing the card.
+    write_log = None
+    if ctx.session_mode == "project":
+        write_log = partial(_append_card_log, server, server.repo_path, server.loader)
     return registry.create(
         session_id=ctx.session_id, action=definition.name, scope=definition.scope,
         params=validated, preview=preview, workspace_path=server.repo_path,
         workspace_generation=ctx.turn_generation, after_repo_read=after_repo_read,
-        language=ctx.language, session_mode=ctx.session_mode, replaces=replaces,
+        language=ctx.language, session_mode=ctx.session_mode, replaces=replaces, write_log=write_log,
     )
 
 
@@ -327,13 +363,13 @@ def _session_busy() -> CardResponse:
     return 409, {"code": "SESSION_BUSY", "error": "An answer is already active in this session"}
 
 
-def _stale_card(registry: CardRegistry, card: Card, reason: StaleReason) -> CardResponse:
+def _stale_card(registry: CardRegistry, card: Card, reason: StaleReason) -> _CardOutcome:
     if card.status == "pending" and registry.mark(card.card_id, "stale", reason=reason) is None:
-        return _card_not_found()
-    return 409, {"code": "CARD_STALE", "reason": reason}
+        return _card_not_found(), None
+    return (409, {"code": "CARD_STALE", "reason": reason}), replace(card, status="stale", reason=reason)
 
 
-def _execute_card(registry: CardRegistry, card: Card, definition: ActionDef, ctx: ActionContext) -> CardResponse:
+def _execute_card(registry: CardRegistry, card: Card, definition: ActionDef, ctx: ActionContext) -> _CardOutcome:
     from .db import ActiveRunError, DecisionConflictError, RunTerminalError
     from .git_ops import GitError
     from .web_server import _BadRequest
@@ -348,12 +384,12 @@ def _execute_card(registry: CardRegistry, card: Card, definition: ActionDef, ctx
     else:
         if status == 200:
             registry.mark(card.card_id, "executed", receipt=body)
-            return 200, {"status": "executed", "receipt": body}
+            return (200, {"status": "executed", "receipt": body}), replace(card, status="executed")
         detail = body.get("reason") or body.get("error")
         reason = detail if isinstance(detail, str) and detail else "action_execution_failed"
 
     registry.mark(card.card_id, "failed", reason=reason)
-    return 409, {"code": "CARD_FAILED", "reason": reason}
+    return (409, {"code": "CARD_FAILED", "reason": reason}), replace(card, status="failed", reason=reason)
 
 
 def confirm_card(
@@ -361,50 +397,58 @@ def confirm_card(
 ) -> CardResponse:
     """Confirm once and hold the card lock until the result can be replayed."""
     sessions.reclaim_idle()
-    lock = registry.lock_for(card_id)
-    if lock is None:
+    entry = registry._entry_for(card_id)
+    if entry is None:
         return _card_not_found()
-    with lock:
+    with entry.lock:
         card = registry.get(card_id)
         if card is None:
             return _card_not_found()
-        if card.status == "dismissed":
-            return 409, {"code": "CARD_DISMISSED"}
-        if card.status in ("executed", "failed"):
-            response: dict[str, object] = {"status": card.status, "replayed": True}
-            if card.status == "executed":
-                response["receipt"] = card.receipt
-            else:
-                response["reason"] = card.reason
-            if card.action == "switch_workspace":
-                # The immutable receipt describes the first switch. The current selection can be newer.
-                with server.config_lock:
-                    response["workspace"] = {"path": str(server.repo_path), "generation": server.workspace_generation}
-            return 200, response
-        if sessions.session_busy(card.session_id):
-            return _session_busy()
+        response, outcome = _confirm_locked(server, registry, sessions, card)
+    entry.record(outcome)
+    return response
 
-        definition = ACTIONS[card.action]
-        ctx = ActionContext(server, card.session_id, card.language, card.workspace_generation, card.session_mode)
-        config_guard = nullcontext() if definition.lock_mode == "launch_only" else server.config_lock
-        with server._launch_lock, config_guard:
-            if server.workspace_generation != card.workspace_generation:
-                return _stale_card(registry, card, "workspace_changed")
-            if card.status == "stale":
-                return _stale_card(registry, card, "state_changed")
-            try:
-                current = definition.fingerprint(card.params, ctx)
-            except (FileNotFoundError, KeyError, ValueError):
-                return _stale_card(registry, card, "state_changed")
-            if current != card.fingerprint:
-                return _stale_card(registry, card, "state_changed")
-            if sessions.session_busy(card.session_id):
-                return _session_busy()
-            if registry.mark(card_id, "executing") is None:
-                return _card_not_found()
-            if definition.lock_mode != "none_after_check":
-                return _execute_card(registry, card, definition, ctx)
-        return _execute_card(registry, card, definition, ctx)
+
+def _confirm_locked(
+    server: _CanvasHTTPServer, registry: CardRegistry, sessions: SessionRegistry, card: Card,
+) -> _CardOutcome:
+    if card.status == "dismissed":
+        return (409, {"code": "CARD_DISMISSED"}), None
+    if card.status in ("executed", "failed"):
+        response: dict[str, object] = {"status": card.status, "replayed": True}
+        if card.status == "executed":
+            response["receipt"] = card.receipt
+        else:
+            response["reason"] = card.reason
+        if card.action == "switch_workspace":
+            # The immutable receipt describes the first switch. The current selection can be newer.
+            with server.config_lock:
+                response["workspace"] = {"path": str(server.repo_path), "generation": server.workspace_generation}
+        return (200, response), None
+    if sessions.session_busy(card.session_id):
+        return _session_busy(), None
+
+    definition = ACTIONS[card.action]
+    ctx = ActionContext(server, card.session_id, card.language, card.workspace_generation, card.session_mode)
+    config_guard = nullcontext() if definition.lock_mode == "launch_only" else server.config_lock
+    with server._launch_lock, config_guard:
+        if server.workspace_generation != card.workspace_generation:
+            return _stale_card(registry, card, "workspace_changed")
+        if card.status == "stale":
+            return _stale_card(registry, card, "state_changed")
+        try:
+            current = definition.fingerprint(card.params, ctx)
+        except (FileNotFoundError, KeyError, ValueError):
+            return _stale_card(registry, card, "state_changed")
+        if current != card.fingerprint:
+            return _stale_card(registry, card, "state_changed")
+        if sessions.session_busy(card.session_id):
+            return _session_busy(), None
+        if registry.mark(card.card_id, "executing") is None:
+            return _card_not_found(), None
+        if definition.lock_mode != "none_after_check":
+            return _execute_card(registry, card, definition, ctx)
+    return _execute_card(registry, card, definition, ctx)
 
 
 def refresh_card(
@@ -412,25 +456,28 @@ def refresh_card(
 ) -> CardResponse:
     """Create a replacement against the current state of the same workspace."""
     sessions.reclaim_idle()
-    lock = registry.lock_for(card_id)
-    if lock is None:
+    entry = registry._entry_for(card_id)
+    if entry is None:
         return _card_not_found()
-    with lock:
+    with entry.lock:
         card = registry.get(card_id)
         if card is None:
             return _card_not_found()
         with server.config_lock:
             if Path(display_workspace_path(server.repo_path)) != Path(card.workspace_path):
-                return _stale_card(registry, card, "workspace_changed")
-            ctx = ActionContext(server, card.session_id, card.language, server.workspace_generation, card.session_mode)
-            try:
-                fresh = _propose_locked(card.action, card.params, ctx, registry,
-                                        after_repo_read=card.after_repo_read, replaces=card_id)
-            except ActionError as exc:
-                if exc.reason == "unknown_card":
-                    return _card_not_found()
-                return 409, {"code": "CARD_FAILED", "reason": exc.reason}
-    return 200, card_to_event(fresh)
+                response, outcome = _stale_card(registry, card, "workspace_changed")
+            else:
+                ctx = ActionContext(server, card.session_id, card.language, server.workspace_generation, card.session_mode)
+                try:
+                    fresh = _propose_locked(card.action, card.params, ctx, registry,
+                                            after_repo_read=card.after_repo_read, replaces=card_id)
+                except ActionError as exc:
+                    if exc.reason == "unknown_card":
+                        return _card_not_found()
+                    return 409, {"code": "CARD_FAILED", "reason": exc.reason}
+                response, outcome = (200, card_to_event(fresh)), fresh
+    entry.record(outcome)
+    return response
 
 
 def dismiss_card(registry: CardRegistry, sessions: SessionRegistry, card_id: str) -> CardResponse:

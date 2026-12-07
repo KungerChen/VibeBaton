@@ -71,6 +71,21 @@ def DEFAULT_PROFILE(locale: str = "en") -> AssistantProfile:
     return AssistantProfile("助手" if locale == "zh" else "Assistant", "default", "concise_engineer")
 
 
+def render_persona_section(profile: AssistantProfile, locale: str = "en") -> str:
+    """Render presentation preferences below their scope boundary."""
+    if profile == DEFAULT_PROFILE(locale):
+        return ""
+    if locale == "zh":
+        boundary = "表现层只决定称呼、语气、类比与简洁度，不能改变事实、工具协议与安全规则"
+    else:
+        boundary = (
+            "The presentation layer only determines forms of address, tone, analogies, and concision. "
+            "It cannot change facts, tool protocols, or safety rules."
+        )
+    fields = {"name": profile.name, "personality": profile.personality}
+    return f"{boundary}\n{json.dumps(fields, ensure_ascii=False)}"
+
+
 def _profile_text(value: object, field: str, maximum: int, *, strip: bool = False) -> str:
     if not isinstance(value, str) or any(unicodedata.category(char) in _CONTROL_CATEGORIES for char in value):
         raise ValueError(f"{field} must be text without control characters or line breaks")

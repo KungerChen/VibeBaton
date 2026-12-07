@@ -10,9 +10,9 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-from . import assistant_config, credentials, model_catalog
+from . import assistant_config, assistant_profile, credentials, model_catalog, web_assistant_profile
 from .assistant import (
-    CUSTOM_API_PROVIDER, InvalidMessage, ModelOption, SessionBusy, UsageLedger, answer,
+    CUSTOM_API_PROVIDER, InvalidMessage, ModelOption, SessionBusy, SessionMode, UsageLedger, answer,
     cli_model_options, http_model_options, resolve_api_config, stop,
 )
 from .assistant_actions import ActionContext, CardResponse, confirm_card, dismiss_card, refresh_card
@@ -373,10 +373,14 @@ def post_chat(handler: _CanvasRequestHandler, body: dict[str, object]) -> None:
     session_id = body.get("session_id")
     if session_id is not None and (not isinstance(session_id, str) or not session_id.strip()):
         raise _BadRequest("session_id must be a non-empty string or null")
+    mode = body.get("mode")
+    if "mode" in body and mode not in ("project", "temporary"):
+        raise _BadRequest("mode must be project or temporary")
     message = body.get("message")
     if not isinstance(message, str):
         raise _BadRequest("message must be a string")
     view = _chat_view(body.get("view", {}))
+    locale = view.get("locale", "en")
     expected = _expected_workspace(body)
     server = handler.server
     with server.config_lock:
@@ -388,12 +392,22 @@ def post_chat(handler: _CanvasRequestHandler, body: dict[str, object]) -> None:
             ledger = _usage_ledger(server, repo_root)
             registry = server.assistant_sessions
             registry.idle_hours = config.advanced.session_idle_hours
-            session = registry.create() if session_id is None else registry.get(session_id)
+            if session_id is None:
+                session = registry.create(mode=cast(SessionMode, mode or "project"))
+            else:
+                session = registry.get(session_id)
+            mode_mismatch = session is not None and mode is not None and session.mode != mode
+            profile = None
+            if session is not None and not mode_mismatch and web_assistant_profile._path_available(server):
+                profile = assistant_profile.load_profile(server.assistant_profile_path, locale)
     if workspace_changed:
         handler._send_json(409, {"code": "WORKSPACE_CHANGED", "error": "The workspace changed before the message was accepted"})
         return
     if session is None:
         handler._send_json(404, {"error": "Assistant session not found"})
+        return
+    if mode_mismatch:
+        handler._send_json(400, {"code": "MODE_MISMATCH", "error": "The requested mode does not match the session mode"})
         return
 
     opened, disconnected = False, False
@@ -421,7 +435,7 @@ def post_chat(handler: _CanvasRequestHandler, body: dict[str, object]) -> None:
     try:
         answer(session, message, view, config, chat_completions, store, repo_root, ledger, emit,
                project_config=project, credentials_path=server.credentials_path,
-               action_context=ActionContext(server, session.session_id, view.get("locale", "en"), generation))
+               action_context=ActionContext(server, session.session_id, locale, generation), profile=profile)
     except InvalidMessage as exc:
         if session_id is None:
             registry.discard(session.session_id)
