@@ -613,6 +613,7 @@ function AppContent() {
             labLineup={labLineup}
             onLabLineupDone={() => setLabLineup(null)}
             onOpenBudget={() => openSettings('project')}
+            onOpenPricing={() => openSettings('data')}
             onOpenExpressionStyle={() => openSettings('preferences')}
             onOpenProviders={() => openSettings('providers')}
             resetActionRef={resetActionRef}
