@@ -3637,3 +3637,8 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **触发**：M2-T3 复核发现，空记忆、无人设时两档系统提示都与 Phase 14（`dc3450f`）不同——本期新登记的 `save_memory` 动作出现在动作清单里；测试却用当前 `build_system_prompt` 生成期望值，差异被掩盖。RFC 第 3 条与「新增 save_memory 动作」本身矛盾。
 - **决定**（按推荐值）：`save_memory` 在动作清单中的那一项是唯一允许的差异，其余字节必须与 Phase 14 相同。测试改为写入从 `dc3450f` 取得的固定基线（两档、中英文），断言去掉 `save_memory` 项后逐字节相同，且该项恰好出现一次；不改生产代码。放弃的方案：把动作说明移出系统提示以做到整条相同——改动生产架构、风险大于收益。
 - **另记**：本机 `baton.toml` 中 `micro_orchestrator` 于 09:54 被改为 `gpt-6.2-astra@xhigh`（去掉了 `+fast`），不是本会话所改，待用户确认是否有意。
+
+<a id="20261207-185500-micro-review-no-fast-confirmed"></a>
+### [20261207-185500-micro-review-no-fast-confirmed] 确认：微审角色不走 fast 档为用户有意设置
+
+- 用户确认本机 `baton.toml` 中 `micro_orchestrator` 改为 `gpt-6.2-astra@xhigh`（去掉 `+fast`）是有意的，保持现状；上一条记录中的「待用户确认」至此了结。
