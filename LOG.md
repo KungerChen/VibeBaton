@@ -3630,3 +3630,10 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **处理**：删去 `BatonNode` 中 passed 状态的 `Check` 图标（英文仍为 `OK`，与 `RUN`/`FAIL` 一致无符号）；passed 徽标加 `baton-node__badge--passed`：`--muted-foreground` 实线描边、`--muted` 底、`--text-strong` 字。**没有改成绿色**：视觉契约规定绿色令牌 `--status-passed` 只用于真实门禁回执，`tokensContract.test.ts` 也断言任务卡 passed 状态不得用绿色徽标——试改绿色时该测试失败，故改用中性强调。
 - **文件**：`web/src/components/nodes/BatonNode.tsx`、`web/src/components/nodes/BatonNode.css`。
 - **验证**：前端全量 2065 项测试、类型检查、构建通过；浏览器中把已通过与运行中的卡片并排放大核对：只剩一个符号，描边清晰、字色最亮，与「运行中」醒目程度相当。
+
+<a id="20261207-184500-p15-m2t3-baseline-exception"></a>
+### [20261207-184500-p15-m2t3-baseline-exception] Phase 15 M2-T3：明确验收第 3 条「系统提示与 Phase 14 逐字节相同」的例外
+
+- **触发**：M2-T3 复核发现，空记忆、无人设时两档系统提示都与 Phase 14（`dc3450f`）不同——本期新登记的 `save_memory` 动作出现在动作清单里；测试却用当前 `build_system_prompt` 生成期望值，差异被掩盖。RFC 第 3 条与「新增 save_memory 动作」本身矛盾。
+- **决定**（按推荐值）：`save_memory` 在动作清单中的那一项是唯一允许的差异，其余字节必须与 Phase 14 相同。测试改为写入从 `dc3450f` 取得的固定基线（两档、中英文），断言去掉 `save_memory` 项后逐字节相同，且该项恰好出现一次；不改生产代码。放弃的方案：把动作说明移出系统提示以做到整条相同——改动生产架构、风险大于收益。
+- **另记**：本机 `baton.toml` 中 `micro_orchestrator` 于 09:54 被改为 `gpt-6.2-astra@xhigh`（去掉了 `+fast`），不是本会话所改，待用户确认是否有意。
