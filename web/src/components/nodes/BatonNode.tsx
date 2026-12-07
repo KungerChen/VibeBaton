@@ -155,9 +155,8 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
             {stateText && state !== 'idle' && (
               <NodeStatusBadge
                 variant={STATE_BADGE_VARIANT[state]}
-                className={state === 'active' ? 'baton-node__badge--active' : undefined}
+                className={state === 'active' ? 'baton-node__badge--active' : state === 'passed' ? 'baton-node__badge--passed' : undefined}
               >
-                {state === 'passed' && <Check size={11} aria-hidden="true" />}
                 <span>{stateText}</span>
               </NodeStatusBadge>
             )}

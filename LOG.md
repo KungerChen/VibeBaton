@@ -3622,3 +3622,11 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **测试改动**：`liveRunGraph.test.ts` 新增两例（微审后仍为 DSH 且微审单列、并发 ×4；仅有分配记录时即显示执行者，退回后走备用时执行者更新、并发标记随之消失）。`RunLimitsStudio.test.ts` 中「人工暂停不调用 getRolesConfig」的断言改为「至多一次」——实时画布现在为并发标记读一次角色配置；该用例真正要保证的「额度不进入恢复按钮文案」的断言保持不变。
 - **文件**：`web/src/engine/liveRunGraph.ts`、`web/src/engine/flowAdapter.ts`、`web/src/components/nodes/BatonNode.tsx`、`web/src/components/guided/GuidedWorkbench.tsx`、`web/src/i18n/messages.ts`、两个测试文件。P15 计划中没有任务改这些文件，故不等 P15 合入。
 - **验证**：前端全量 146 个文件 2065 项测试通过，类型检查、生产构建通过；Studio 刷新后在 P15 运行页核对：M1-T2、M2-T6 显示「DSH / deepseek-v4.1-flash@max ×4」与「Micro review: OpenAI Codex / gpt-6.2-astra@xhigh+fast ✓」，L2 任务仍显示 Codex sol。
+
+<a id="20261207-183000-node-passed-badge"></a>
+### [20261207-183000-node-passed-badge] 任务卡「通过」徽标：去掉重复的 ✓，改用醒目的中性描边
+
+- **问题**（用户截图）：中文界面「通过」显示两个 ✓（组件额外渲染了 `Check` 图标，而中文文案本身是「✓ 通过」）；「通过」用 `secondary` 徽标，几乎与卡片背景融在一起，远不如「运行中」醒目。
+- **处理**：删去 `BatonNode` 中 passed 状态的 `Check` 图标（英文仍为 `OK`，与 `RUN`/`FAIL` 一致无符号）；passed 徽标加 `baton-node__badge--passed`：`--muted-foreground` 实线描边、`--muted` 底、`--text-strong` 字。**没有改成绿色**：视觉契约规定绿色令牌 `--status-passed` 只用于真实门禁回执，`tokensContract.test.ts` 也断言任务卡 passed 状态不得用绿色徽标——试改绿色时该测试失败，故改用中性强调。
+- **文件**：`web/src/components/nodes/BatonNode.tsx`、`web/src/components/nodes/BatonNode.css`。
+- **验证**：前端全量 2065 项测试、类型检查、构建通过；浏览器中把已通过与运行中的卡片并排放大核对：只剩一个符号，描边清晰、字色最亮，与「运行中」醒目程度相当。

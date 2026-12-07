@@ -253,3 +253,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261207-084000-p15-bootstrap-start | 2026-12-07 | Phase 15 自举运行 9e16dc 发车（快照 dce92d6，规划与审查回到 claude） | [LOG.md:3602](LOG.md#20261207-084000-p15-bootstrap-start) | 与本条记录同一提交
 20261207-160000-p15-m1-scope-decisions | 2026-12-07 | Phase 15 M1 两次任务范围补授权（T3 导出补文件、T2 错误码以实现为准并把 501 占位交给 T6），M1 通过合入 dev | [LOG.md:3609](LOG.md#20261207-160000-p15-m1-scope-decisions) | 与本条记录同一提交
 20261207-180000-live-card-executor-vs-reviewer | 2026-12-07 | 施工画布任务卡执行者不再被微审覆盖，微审单列、补回并发 ×N 标记 | [LOG.md:3617](LOG.md#20261207-180000-live-card-executor-vs-reviewer) | 与本条记录同一提交
+20261207-183000-node-passed-badge | 2026-12-07 | 任务卡「通过」徽标去掉重复 ✓，改中性醒目描边（绿色保留给门禁回执） | [LOG.md:3627](LOG.md#20261207-183000-node-passed-badge) | 与本条记录同一提交
