@@ -52,7 +52,7 @@ export function DataSection({ client, mode, resetSession }: {
         <button type="button" aria-label={copy.remove + ' ' + item.title} onClick={() => remove(item.case_id)}>{copy.remove}</button>
       </li>)}</ul>
     </section>
-    <section><h3>{session.reset}</h3>
+    <section><h3>{session.draftTitle}</h3>
       {confirm ? (
         <div data-confirm-open="true">
           <p>{session.resetConfirm}</p>
@@ -62,7 +62,7 @@ export function DataSection({ client, mode, resetSession }: {
           </div>
         </div>
       ) : <button type="button" disabled={mode !== 'local' || (!resetSession && !workspace)} onClick={() => setConfirm(true)}>{session.reset}</button>}
-      {failed && <p role="alert">{session.saveFailed}</p>}
+      {failed && <p role="alert">{session.resetFailed}</p>}
     </section>
     <dl className="settings-facts">
       <dt>{copy.version}</dt><dd>{typeof client.health?.version === 'string' ? client.health.version : studioVersion}</dd>

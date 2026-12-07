@@ -256,3 +256,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261207-183000-node-passed-badge | 2026-12-07 | 任务卡「通过」徽标去掉重复 ✓，改中性醒目描边（绿色保留给门禁回执） | [LOG.md:3627](LOG.md#20261207-183000-node-passed-badge) | 与本条记录同一提交
 20261207-184500-p15-m2t3-baseline-exception | 2026-12-07 | P15 M2-T3 明确验收第 3 条例外：仅 save_memory 一项可与 Phase 14 系统提示不同，测试改用 dc3450f 固定基线 | [LOG.md:3635](LOG.md#20261207-184500-p15-m2t3-baseline-exception) | 与本条记录同一提交
 20261207-185500-micro-review-no-fast-confirmed | 2026-12-07 | 用户确认微审角色去掉 +fast 为有意设置 | [LOG.md:3642](LOG.md#20261207-185500-micro-review-no-fast-confirmed) | 与本条记录同一提交
+20261207-191500-settings-scan-cache-and-copy | 2026-12-07 | 设置：CLI 扫描缓存可设置默认 10 分钟并行探测，工具页与助手不再每次等 5 秒；设置文案排版一轮修正 | [LOG.md:3647](LOG.md#20261207-191500-settings-scan-cache-and-copy) | 与本条记录同一提交

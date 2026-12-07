@@ -47,14 +47,14 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
         <section className="guided-setup__card">
           <div className="guided-setup__row guided-setup__row--spread guided-setup__row--wrap">
             <div className="guided-setup__title-group">
-              <h3 className="guided-setup__title">{copy.scanClis}</h3>
+              <h3 className="guided-setup__title">{copy.aiTools}</h3>
               {total > 0 ? <span className="guided-setup__count" data-ready={readyCount > 0}>
                 {copy.scanSummary(readyCount, total)}
               </span> : null}
             </div>
             <div className="guided-setup__actions">
               <button type="button" className="guided-setup__button" disabled={isBusy} onClick={onScan}>
-                {scanning ? copy.scanning : copy.scanClis}
+                {scanning ? copy.scanning : copy.rescan}
               </button>
               {!providersOnly && readyCount > 0 ? <button type="button" className="guided-setup__button"
                 onClick={onCollapse}>

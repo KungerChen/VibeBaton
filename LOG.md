@@ -3642,3 +3642,15 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 ### [20261207-185500-micro-review-no-fast-confirmed] 确认：微审角色不走 fast 档为用户有意设置
 
 - 用户确认本机 `baton.toml` 中 `micro_orchestrator` 改为 `gpt-6.2-astra@xhigh`（去掉 `+fast`）是有意的，保持现状；上一条记录中的「待用户确认」至此了结。
+
+<a id="20261207-191500-settings-scan-cache-and-copy"></a>
+### [20261207-191500-settings-scan-cache-and-copy] 设置：CLI 扫描结果缓存（可设置，默认 10 分钟）、并行探测，设置文案与排版一轮审查修正
+
+- **问题**（用户反馈）：「工具与服务」每次打开都重新扫描 AI 编程工具；助手设置选「命令行」时卡几秒才出模型；要求排查同类问题并审查设置的文案与排版。
+- **根因**：两处都落到 `cli_registry.scan_host_clis`——每次串行启动 7 个 CLI 查版本与登录状态（约 4.8 秒）。工具页挂载时 POST `/api/cli-registry/scan`，助手设置与助手每轮回答经 `build_readiness_snapshot` 也各扫一遍。
+- **后端**：`scan_host_clis` 新增 `max_age_sec`：键为凭据文件路径、各驱动解析到的可执行路径、已存在的密钥集合，命中且未过期即返回深拷贝；未命中时各驱动并行探测。`run_cli_install` 与 `launch_cli_login` 清空缓存。新增 `studio_settings.py`（`~/.vibebaton/studio_settings.json`，`cli_scan_cache_minutes` 0–1440，默认 10，原子写入）与 `GET/PUT /api/studio-settings`；扫描接口接受 `force`。工具页扫描、助手模型列表、助手回答选模型、引导就绪检查四处按该设置复用。默认不缓存（`max_age_sec=0`），既有直接调用与测试行为不变。全量回归首轮发现缓存键过粗导致同进程用例串味，已把凭据路径与可执行路径纳入键。
+- **前端**：工具与服务新增「扫描结果保留时长（分钟）」（本机作用域）；手动「重新扫描」、登录后的回焦刷新、「重新检查」带 `force`，进入页面时用缓存；首次扫描返回前工具行显示「检测中」，不再先显示「未安装」并给出安装按钮。
+- **文案与排版**（子代理审查 51 条，本次改不与 P15 冲突的部分）：英文导航 Providers → Tools & services；工具卡标题「AI 编程工具」、按钮「重新扫描」；Doctor check/诊断检查 → Health check/连通性自检；主机 → 本机；Liquid sound/液体同步音效 → 界面音效；英文括号内改小写；一句话段落 → 紧凑段落；本期必选 → 始终开启；细粒度审批点 → 审批关卡；已保存方案： → 已保存的阵容（去冒号）、分工方案 → 阵容、占位文字补空格去省略号；推理档位/推理强度 → 思考强度；保存默认 → 保存此角色；API pricing → Model pricing；已连接本地 → 本地模式；连接模式 → 连接；处理中/正在测试/保存中 补省略号；诊断确认文案改顺；通知小节标题 baton.toml → 项目通知通道（baton.toml），浏览器阻止通知时给出指引；数据分区标题改「蓝图草稿」，重置失败用专门文案（原先误用「无法保存会话」）；项目配置去掉每个选项与字段上重复的「项目默认」可见前后缀（保留为读屏文字，满足既有无障碍测试）。
+- **未做、待定**：助手设置第 1–14 条（「命令行」等命名、加载中误显示「不可用」、参数模板过长、强度显示、保存按钮位置、单位重复等）在 P15 M3 的改动范围内，P15 合入后做；开关样式统一、通知页孤立的试听按钮、通知结果的通道与原因码未翻译、审批策略 legend、保存方式不统一、阵容与单价放在「项目」分区、中文强度标签、单价小数位与窄屏操作列、数据页重复请求 workspace——涉及交互改版，留待用户拍板。
+- **测试改动**：`GuidedSetupStep.test.ts` 与 `movedControlsInventory.test.ts` 中按钮名由 `scanClis` 改为 `rescan`、Doctor check 改为 `settings.doctor`；`i18n.test.ts` 单价标题改为 Model pricing。新增 `tests/test_cli_scan_cache.py`（复用、过期、深拷贝、新密钥失效、安装与登录清缓存、设置读写校验）。
+- **验证**：Python 全量 169 个模块 2175 项通过；前端 2065 项、类型检查、构建通过。浏览器实测：缓存命中扫描 0.15 秒、强制扫描 2.2 秒（原约 4.8 秒）、助手模型列表 0.13–0.28 秒（原约 4.4 秒）；新设置项与文案在页面上显示正常。

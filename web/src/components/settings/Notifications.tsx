@@ -36,9 +36,10 @@ export function Notifications({ client, permission, requestPermission, local }: 
       <div className="settings-row"><span>{messages.settings[permission]}</span>
         {permission === 'default' && <button type="button" onClick={requestPermission}>{messages.attention.enableDesktopAlerts}</button>}
       </div>
+      {permission === 'denied' && <p>{messages.settings.deniedHelp}</p>}
     </section>
     <button type="button" onClick={previewSound}>{messages.header.soundPreview}</button>
-    <section><h3>baton.toml</h3>
+    <section><h3>{messages.settings.projectChannels}</h3>
       <button type="button" disabled={busy || !local} data-notifications-test onClick={testChannels}>{busy ? messages.settings.testing : messages.settings.test}</button>
       {!local && <p>{messages.settings.localOnly}</p>}
       {result && <NotificationResults result={result} />}

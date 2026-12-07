@@ -18,6 +18,7 @@ import { warmProjectCache } from './projectCache';
 import { ProjectLineups } from './ProjectLineups';
 import { DataSection } from './DataSection';
 import { AssistantSettings } from './AssistantSettings';
+import { CliScanCacheSetting } from './CliScanCacheSetting';
 
 export interface SettingsCentreProps {
   section: SettingsSection;
@@ -84,7 +85,10 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
         {(section !== 'assistant' || !local) && <h2>{copy[section]}</h2>}
         {section === 'preferences' && <Preferences />}
         {section === 'notifications' && <Notifications {...{ client, permission, requestPermission, local }} />}
-        {section === 'providers' && local && <GuidedSetupStep locale={locale} api={client} providersOnly activePrimary={false} onReady={() => {}} />}
+        {section === 'providers' && local && <>
+          <CliScanCacheSetting client={client} onToast={onToast} />
+          <GuidedSetupStep locale={locale} api={client} providersOnly activePrimary={false} onReady={() => {}} />
+        </>}
         {section === 'assistant' && local && <AssistantSettings onToast={onToast} running={running} />}
         {section === 'project' && local && <>
           <ProjectDefaults client={client} onToast={onToast} defaultsVersion={defaultsVersion} onSaved={onDefaultsSaved} />

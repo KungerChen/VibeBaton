@@ -177,7 +177,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                       const result = await client.setBudgetProfile(profile, workspace);
                       applyConfig((current) => ({ ...current, budget_profile: result.budget_profile, model_catalog: result.model_catalog }));
                     })} />
-                  {copy.scope}: {messages.budgetProfile.options[profile].label}
+                  <span className="sr-only">{copy.scope}: </span>{messages.budgetProfile.options[profile].label}
                 </label>
               ))}
             </fieldset>
@@ -243,7 +243,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                 <p>{limitsCopy.description}</p>
                 {limitKeys.map((key) => (
                   <label key={key} className="grid gap-1 text-xs">
-                    {limitsCopy.fields[key]} ({copy.scope})
+                    {limitsCopy.fields[key]}<span className="sr-only"> ({copy.scope})</span>
                     <Input
                       type="text"
                       inputMode={key === 'max_invocations' ? 'numeric' : 'decimal'}
@@ -299,7 +299,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                   }}>
                   <p className="text-sm font-medium text-text-strong">{roleLabel}</p>
                   <div className="grid min-w-0 items-start gap-2 sm:grid-cols-[repeat(3,minmax(0,1fr))_auto]">
-                    <label className="grid min-w-0 gap-1 text-xs">{copy.provider} ({copy.scope})
+                    <label className="grid min-w-0 gap-1 text-xs">{copy.provider}<span className="sr-only"> ({copy.scope})</span>
                       <Select name="provider" value={draft.provider} onChange={(event) => {
                         const provider = event.currentTarget.value;
                         const models = modelsForProvider(catalog.models, provider);
@@ -312,7 +312,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                       </Select>
                     </label>
                     <div className="grid min-w-0 gap-2">
-                      <label className="grid min-w-0 gap-1 text-xs">{copy.model} ({copy.scope})
+                      <label className="grid min-w-0 gap-1 text-xs">{copy.model}<span className="sr-only"> ({copy.scope})</span>
                         <Select name="model" value={custom ? CUSTOM_MODEL : parsed.model} onChange={(event) => {
                           const value = event.currentTarget.value;
                           setCustomMode((current) => ({ ...current, [role]: value === CUSTOM_MODEL }));
@@ -332,7 +332,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                         </Select>
                       </label>
                       {custom && (
-                        <label className="grid min-w-0 gap-1 text-xs">{copy.customModelInput} ({copy.scope})
+                        <label className="grid min-w-0 gap-1 text-xs">{copy.customModelInput}<span className="sr-only"> ({copy.scope})</span>
                           <Input name="customModel" value={draft.model}
                             onChange={(event) => editRole(role, { model: event.currentTarget.value })} />
                         </label>
@@ -340,7 +340,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                     </div>
                     <div className="grid min-w-0 gap-1 text-xs">
                       {selectedModel && !efforts.length ? <p>{messages.guided.setup.effortUnsupported}</p> : (
-                        <label className="grid min-w-0 gap-1">{copy.effort} ({copy.scope})
+                        <label className="grid min-w-0 gap-1">{copy.effort}<span className="sr-only"> ({copy.scope})</span>
                           <Select name="effort" value={parsed.effort} disabled={!parsed.model} onChange={(event) => {
                             const effort = event.currentTarget.value;
                             editRole(role, { model: selectedModel

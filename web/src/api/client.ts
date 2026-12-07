@@ -164,6 +164,11 @@ export interface RolesConfigUpdateResult {
   policies: { approval_policy: ApprovalPolicySummary };
 }
 
+/** Host-level Studio settings (`~/.vibebaton/studio_settings.json`). */
+export interface StudioSettings {
+  cli_scan_cache_minutes: number;
+}
+
 export interface RolesConfigResponse extends BaseRolesConfigResponse {
   /** Absent on pre-policy servers. */
   policies?: RolesConfigUpdateResult['policies'];
@@ -1712,9 +1717,19 @@ export class BatonApiClient {
     return this.requestJson('/api/cli-registry');
   }
 
-  scanCliRegistry(repoPath?: string): Promise<CliRegistryScanResponse> {
+  getStudioSettings(): Promise<StudioSettings> {
+    return this.requestJson('/api/studio-settings');
+  }
+
+  updateStudioSettings(settings: StudioSettings): Promise<StudioSettings> {
+    return this.requestJson('/api/studio-settings', { method: 'PUT', body: settings });
+  }
+
+  /** `force` skips the server's recent-scan reuse (used when the user asks for a rescan). */
+  scanCliRegistry(repoPath?: string, force?: boolean): Promise<CliRegistryScanResponse> {
     return this.requestJson('/api/cli-registry/scan', {
-      method: 'POST', body: repoPath === undefined ? {} : { repo_path: repoPath },
+      method: 'POST',
+      body: { ...(repoPath === undefined ? {} : { repo_path: repoPath }), ...(force ? { force: true } : {}) },
     });
   }
 

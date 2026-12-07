@@ -388,10 +388,10 @@ describe('mounted Settings Centre', () => {
     expect(container.textContent).toContain('OPENAI_API_KEYSet');
     expect(container.textContent).toContain('ANTHROPIC_API_KEYNot set');
     expect(collectElements(container, (el) => el.attributes.type === 'password')).toHaveLength(0);
-    await click(find((el) => el.tagName === 'BUTTON' && propsOf(el)['aria-label'] === 'Doctor check codex_sub'));
+    await click(find((el) => el.tagName === 'BUTTON' && propsOf(el)['aria-label'] === `${MESSAGES.en.settings.doctor} codex_sub`));
     expect(doctor).toHaveBeenCalledWith({ provider: 'codex_sub' });
     expect(container.textContent).toContain(MESSAGES.en.settings.doctorOk);
-    await click(button(MESSAGES.en.guided.setup.scanClis));
+    await click(button(MESSAGES.en.guided.setup.rescan));
     expect(scan).toHaveBeenCalledTimes(2);
   });
 

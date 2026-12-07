@@ -10,11 +10,14 @@ ever taken from the trusted registry, never from client requests.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import subprocess  # contract: scan/install/login run argv lists via subprocess (tests patch it here)
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Literal, Mapping, NotRequired, TypedDict
 
@@ -39,6 +42,8 @@ PREREQ_BINARIES: dict[str, tuple[str, ...]] = {
 # Characters that only mean something to a shell; argv tokens must never contain them.
 _SHELL_METACHARS = frozenset(";&|`$<>\n\r")
 _PROBE_TIMEOUT_SEC = 10.0
+_SCAN_CACHE: dict[tuple[object, ...], tuple[float, CliScanResult]] = {}
+_SCAN_CACHE_LOCK = threading.Lock()
 _OUTPUT_TAIL_CHARS = 4000
 # Output of a failed probe that looks like a sign-in problem (vs. a broken install).
 _AUTH_ERROR_RE = re.compile(
@@ -302,14 +307,24 @@ def _scan_entry(
     )
 
 
+def invalidate_scan_cache() -> None:
+    """Forget the last scan, e.g. after installing a CLI or starting a sign-in."""
+    with _SCAN_CACHE_LOCK:
+        _SCAN_CACHE.clear()
+
+
 def scan_host_clis(
     repo_path: Path,
     cfg: BatonConfig | None = None,
     credentials_path: Path | None = None,
     *,
     registry: CliRegistry | None = None,
+    max_age_sec: float = 0.0,
 ) -> CliScanResult:
     """Scan this host for every registry driver (one ``CliScanEntry`` per driver, registry order).
+
+    ``max_age_sec`` > 0 returns the last scan when it is that recent and was taken with the same
+    drivers and present keys (``scanned_at`` then reports when it was taken); 0 always rescans.
 
     Contract (all subprocess calls are argv lists with ``shell=False`` and a short timeout):
     - Binary discovery uses ``resolve_cli_binary(driver["binary"])``.
@@ -334,12 +349,34 @@ def scan_host_clis(
     } | set(credentials.SUPPORTED_KEYS)
     all_keys = tuple(sorted(http_keys | {key for driver in drivers for key in driver["env_keys"]}))
     keys_present = set(credentials.list_present_provider_keys(all_keys, credentials_path))
-    prereq_cache: dict[str, bool] = {}
-    return {
-        "drivers": [_scan_entry(driver, keys_present, prereq_cache) for driver in drivers],
+    # Reuse a recent scan only for the same credentials file, the same resolved binaries and the same
+    # present keys: installing, removing or moving a CLI, or saving a key, changes the key.
+    cache_key = (
+        str(credentials_path),
+        tuple((driver["id"], resolve_cli_binary(driver["binary"])) for driver in drivers),
+        frozenset(keys_present), frozenset(http_keys),
+    )
+    if max_age_sec > 0:
+        with _SCAN_CACHE_LOCK:
+            cached = _SCAN_CACHE.get(cache_key)
+        if cached is not None and time.monotonic() - cached[0] <= max_age_sec:
+            return copy.deepcopy(cached[1])
+    prereq_cache = {
+        prereq: any(resolve_cli_binary(binary) for binary in PREREQ_BINARIES[prereq])
+        for driver in drivers for prereq in driver["prereq"]
+    }
+    # Each probe waits on its own subprocess, so the drivers are checked in parallel.
+    with ThreadPoolExecutor(max_workers=max(1, len(drivers))) as pool:
+        entries = list(pool.map(lambda driver: _scan_entry(driver, keys_present, prereq_cache), drivers))
+    result: CliScanResult = {
+        "drivers": entries,
         "http_api_keys_present": sorted(keys_present & http_keys),
         "scanned_at": time.time(),
     }
+    with _SCAN_CACHE_LOCK:
+        _SCAN_CACHE.clear()
+        _SCAN_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(result))
+    return result
 
 
 def run_cli_install(
@@ -362,6 +399,7 @@ def run_cli_install(
     """
     if confirmed is not True:
         raise PermissionError("Installing a CLI requires explicit user confirmation.")
+    invalidate_scan_cache()  # The host is about to change; the next scan must look again.
     driver = _find_driver(cli_id, registry)
     recipe = driver["install_cmd"]
     if not validate_install_recipe(recipe):
@@ -401,6 +439,7 @@ def launch_cli_login(cli_id: str, *, registry: CliRegistry | None = None) -> Cli
     - Returns ``launched=True``, ``command`` = the registry ``login_cmd`` and bilingual guidance.
     """
     driver = _find_driver(cli_id, registry)
+    invalidate_scan_cache()  # A sign-in changes readiness; the next scan must look again.
     login = driver["login_cmd"]
     binary_path = resolve_cli_binary(login[0])
     if binary_path is None:
