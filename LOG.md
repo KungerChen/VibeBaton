@@ -3412,3 +3412,10 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **经过**：用户首次经本地接口存的令牌只有 52 字符，实测 `401 OAuth access token is invalid`，判断复制被截断；用户重新生成并保存后长度 108、前缀正确，经 `invoke_provider` 实际调用 `claude_sub` 返回 `ok`（退出码 0），`/api/doctor/role` 对 `claude_sub` 返回已认证。
 - **配置**（本机 `.baton/baton.toml`）：`tactical_planner` 改回 `claude_sub/fable@high`，codex 为备用。`milestone_reviewer` 暂留 codex：在途运行 e4dcb6 的执行器快照（`043360e`）早于令牌注入（`6b04c28`），它调用 claude 时拿不到令牌，仍会因网页登录过期失败，且审查失败不走备用、会被当成驳回。待 Phase 14 结束并重新 promote-seed 后再改回 claude。
 - **缺口**：Studio 设置页只显示密钥状态、没有录入表单，本次是用 PowerShell 调本地 `POST /api/credentials` 保存的。
+
+<a id="20261207-030000-e4dcb6-m3-manual-fix"></a>
+### [20261207-030000-e4dcb6-m3-manual-fix] e4dcb6 的 M3 三次不收敛后人工修复并第三次重试
+
+- **起因**：第二次重试的两轮修复后，codex 审查第三次判失败，又给出 4 项新阻塞：旧表单在另一标签页切换项目后把限额写进另一个项目；新增的 `PATCH` 没进写方法的来源校验（不受信任的 Origin 可直接写限额）；确认卡收到 `workspace_changed` 后若重新读取工作区失败，仍按旧项目显示「重新预览」；历史回答里的运行链接与边界卡入口切到别的项目后仍可点、会用错项目的运行库解析。按此前定的策略，三次不收敛即人工介入。
+- **人工修复**（临时工作树检出 `milestone/e4dcb6-m3`，提交 `ada42c8`）：`_forbidden_reason` 的写方法加 `PATCH`；`GET /api/config/roles` 在 `config_lock` 内一并返回 `workspace {path, generation}`，`PATCH /api/config/limits` 接受可选 `expected_workspace`，在同一把锁内核对，不符返回 409 `WORKSPACE_CHANGED`，设置页保存限额时回传读取时的身份（旧服务端不带）；卡片确认得到 `workspace_changed` 且随后读取失败时清空已核验的工作区，直到下一次读取成功才显示「重新预览」；回答收尾时给跳转与边界附件记上来源工作区，运行类路由在当前项目不同时改为「切回项目 X 后可打开这次运行」的提示，设置等通用入口不变。`GET /api/config/roles` 新增字段，三处测试里的键集合断言同步加 `workspace`。
+- **验证**：新增后端 2 项（不受信任来源的 PATCH 返回 403 且配置不变；切换后旧身份保存返回 409、两个项目配置都不变，新身份保存成功）与前端 4 项（读取失败后清空身份；链接 A→B→A；边界卡入口）；全量 Python 2130 项、前端 144 个文件 2018 项通过，类型检查与构建通过。随后 `retry_failed_run` 第三次重试（pid 82148），M3 门禁重新开始，审查结论未知。

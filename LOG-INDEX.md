@@ -231,3 +231,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261207-003000-claude-long-lived-token | 2026-12-07 | claude 长期令牌（claude setup-token）作为可选凭据只注入 claude_sub 调用；本机配置移除未登录的 gemini_sub 备用 | [LOG.md:3395](LOG.md#20261207-003000-claude-long-lived-token) | 与本条记录同一提交
 20261207-010500-e4dcb6-m3-retry2 | 2026-12-07 | e4dcb6 的 M3 第二次被审查判失败（并发与切换类数据丢失、聊天发错端点、卡片缺 run_id），再次重试 | [LOG.md:3402](LOG.md#20261207-010500-e4dcb6-m3-retry2) | 与本条记录同一提交
 20261207-021500-claude-token-verified | 2026-12-07 | claude 长期令牌实测可用；规划改回 claude，里程碑审查因在途快照无令牌注入暂留 codex | [LOG.md:3409](LOG.md#20261207-021500-claude-token-verified) | 与本条记录同一提交
+20261207-030000-e4dcb6-m3-manual-fix | 2026-12-07 | e4dcb6 的 M3 三次不收敛，人工在里程碑分支修 4 项（限额保存绑定工作区、PATCH 来源校验、过期卡核验失败、链接保留来源项目），第三次重试 | [LOG.md:3416](LOG.md#20261207-030000-e4dcb6-m3-manual-fix) | 与本条记录同一提交
