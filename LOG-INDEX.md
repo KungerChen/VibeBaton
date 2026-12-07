@@ -233,3 +233,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261207-021500-claude-token-verified | 2026-12-07 | claude 长期令牌实测可用；规划改回 claude，里程碑审查因在途快照无令牌注入暂留 codex | [LOG.md:3409](LOG.md#20261207-021500-claude-token-verified) | 与本条记录同一提交
 20261207-030000-e4dcb6-m3-manual-fix | 2026-12-07 | e4dcb6 的 M3 三次不收敛，人工在里程碑分支修 4 项（限额保存绑定工作区、PATCH 来源校验、过期卡核验失败、链接保留来源项目），第三次重试 | [LOG.md:3416](LOG.md#20261207-030000-e4dcb6-m3-manual-fix) | 与本条记录同一提交
 20261207-043000-e4dcb6-m3-manual-fix2 | 2026-12-07 | e4dcb6 的 M3 第四次失败，人工补运行写请求绑定来源工作区与历史选择回归（5571d3b），纠正一次在旧提交上重跑门禁的失误 | [LOG.md:3423](LOG.md#20261207-043000-e4dcb6-m3-manual-fix2) | 与本条记录同一提交
+20261207-053000-e4dcb6-m3-reviewer-back-to-claude | 2026-12-07 | e4dcb6 的 M3 第五次失败：修诊断持锁回归与 init_git 后向导刷新（c98a28c），全站多标签绑定记为后续；新快照 c9c8a61 下审查改回 claude opus，第五次重试 | [LOG.md:3431](LOG.md#20261207-053000-e4dcb6-m3-reviewer-back-to-claude) | 与本条记录同一提交
