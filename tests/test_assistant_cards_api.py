@@ -81,8 +81,8 @@ class AssistantCardApiTests(unittest.TestCase):
     def test_registry_loads_every_action(self) -> None:
         self.assertEqual(set(ACTIONS), {
             "set_budget_profile", "set_project_approval_policy", "set_project_limits", "set_role_model",
-            "pause_run", "resume_run", "set_run_approval_policy", "run_role_doctor", "scan_cli_registry",
-            "init_git", "switch_workspace",
+            "save_memory", "pause_run", "resume_run", "set_run_approval_policy", "run_role_doctor",
+            "scan_cli_registry", "init_git", "switch_workspace",
         })
 
     def test_run_reads_bound_to_a_workspace_reject_a_same_id_in_another_project(self) -> None:

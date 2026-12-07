@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
 
 TurnEventName = Literal["card", "boundary", "navigate"]
+SessionMode = Literal["project", "temporary"]
 
 
 @dataclass
@@ -75,6 +76,7 @@ class AssistantSession:
     lock: LockType = field(default_factory=Lock, init=False, repr=False)
     cancel_token: CancelToken = field(default_factory=CancelToken, repr=False)
     active: bool = False
+    mode: SessionMode = "project"
     _clock: Callable[[], float] = field(default=monotonic, kw_only=True, repr=False, compare=False)
     _prompt_scope: tuple[Path, int, str | None, str | None, bool] | None = field(default=None, init=False, repr=False)
     _prompt_history: list[ChatMessage] = field(default_factory=list, init=False, repr=False)
@@ -99,12 +101,14 @@ class SessionRegistry:
         self._lock = Lock()
         self._sessions: dict[str, AssistantSession] = {}
 
-    def create(self, view: AssistantView | None = None) -> AssistantSession:
+    def create(self, view: AssistantView | None = None, *, mode: SessionMode = "project") -> AssistantSession:
         """Create an empty session with a copy of the validated view."""
         with self._lock:
             now = self._clock()
             self._reclaim_idle(now)
-            session = AssistantSession(view=view.copy() if view is not None else {}, created=now, _clock=self._clock)
+            session = AssistantSession(
+                view=view.copy() if view is not None else {}, created=now, mode=mode, _clock=self._clock,
+            )
             self._sessions[session.session_id] = session
             return session
 
@@ -454,6 +458,11 @@ def stop(session: AssistantSession) -> bool:
     return True
 
 
+def _has_suspected_secret(text: str, credentials_path: Path | None, project: BatonConfig | None) -> bool:
+    literals = case_export._literal_secret_patterns(None, credentials_path, project)
+    return case_export._replace_secrets(text, literals)[1] > 0
+
+
 def _validate_message(
     message: str, config: AdvancedConfig, credentials_path: Path | None, project: BatonConfig | None,
 ) -> None:
@@ -461,13 +470,7 @@ def _validate_message(
         raise InvalidMessage("message must be a non-empty string")
     if len(message) > config.max_message_chars:
         raise InvalidMessage(f"message exceeds {config.max_message_chars} characters")
-    if credentials_path is None and project is None:
-        _, hits = case_export.redact_secrets(message, None)
-    else:
-        # Apply the same detector with the server's credentials and workspace providers.
-        literals = case_export._literal_secret_patterns(None, credentials_path, project)
-        _, hits = case_export._replace_secrets(message, literals)
-    if hits:
+    if _has_suspected_secret(message, credentials_path, project):
         raise InvalidMessage("Remove the suspected secret from the message before sending it")
 
 
@@ -772,6 +775,8 @@ def answer(
     or ``error`` is emitted once the session can accept another question.
     """
     _validate_message(message, config.advanced, credentials_path, project_config)
+    if action_context is not None:
+        action_context = replace(action_context, session_mode=session.mode)
     turn = TurnState(
         workspace_path=repo_root,
         workspace_generation=action_context.turn_generation if action_context is not None else 1,

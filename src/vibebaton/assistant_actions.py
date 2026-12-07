@@ -24,7 +24,7 @@ from uuid import uuid4
 from .config import ALLOWED_BUDGET_PROFILES
 
 if TYPE_CHECKING:
-    from .assistant import SessionRegistry
+    from .assistant import SessionMode, SessionRegistry
     from .rfc_format import Locale
     from .web_server import _CanvasHTTPServer
 
@@ -69,6 +69,7 @@ class ActionContext:
     session_id: str
     language: Locale
     turn_generation: int
+    session_mode: SessionMode = "project"
 
 
 @dataclass(frozen=True)
@@ -137,6 +138,7 @@ class Card:
     created_at: float = field(default_factory=time)
     replayed: bool = False
     language: Locale = "en"
+    session_mode: SessionMode = "project"
 
 
 _TRANSITIONS: dict[CardStatus, tuple[CardStatus, ...]] = {
@@ -183,6 +185,7 @@ class CardRegistry:
         workspace_generation: int,
         after_repo_read: bool,
         language: Locale = "en",
+        session_mode: SessionMode = "project",
         replaces: str | None = None,
     ) -> Card:
         """Publish a card. Refresh callers hold the source card's lock."""
@@ -193,6 +196,7 @@ class CardRegistry:
             rows=preview.rows, notes=preview.notes, workspace_path=display_workspace_path(workspace_path),
             workspace_generation=workspace_generation, fingerprint=preview.fingerprint,
             after_repo_read=after_repo_read, relaxing=preview.relaxing, language=language,
+            session_mode=session_mode,
         )
         entry = _CardEntry(deepcopy(card))
         with self._lock:
@@ -311,7 +315,7 @@ def _propose_locked(
         session_id=ctx.session_id, action=definition.name, scope=definition.scope,
         params=validated, preview=preview, workspace_path=server.repo_path,
         workspace_generation=ctx.turn_generation, after_repo_read=after_repo_read,
-        language=ctx.language, replaces=replaces,
+        language=ctx.language, session_mode=ctx.session_mode, replaces=replaces,
     )
 
 
@@ -381,7 +385,7 @@ def confirm_card(
             return _session_busy()
 
         definition = ACTIONS[card.action]
-        ctx = ActionContext(server, card.session_id, card.language, card.workspace_generation)
+        ctx = ActionContext(server, card.session_id, card.language, card.workspace_generation, card.session_mode)
         config_guard = nullcontext() if definition.lock_mode == "launch_only" else server.config_lock
         with server._launch_lock, config_guard:
             if server.workspace_generation != card.workspace_generation:
@@ -418,7 +422,7 @@ def refresh_card(
         with server.config_lock:
             if Path(display_workspace_path(server.repo_path)) != Path(card.workspace_path):
                 return _stale_card(registry, card, "workspace_changed")
-            ctx = ActionContext(server, card.session_id, card.language, server.workspace_generation)
+            ctx = ActionContext(server, card.session_id, card.language, server.workspace_generation, card.session_mode)
             try:
                 fresh = _propose_locked(card.action, card.params, ctx, registry,
                                         after_repo_read=card.after_repo_read, replaces=card_id)

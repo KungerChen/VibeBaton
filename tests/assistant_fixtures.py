@@ -210,10 +210,14 @@ def snapshot_side_effects(repo: Path) -> SideEffectsSnapshot:
         events = tuple(connection.execute("SELECT * FROM events ORDER BY id"))
         run_states = tuple(connection.execute("SELECT id, status FROM runs ORDER BY id"))
     baton = repo / ".baton"
+    assistant_dir = baton / "assistant"
     return SideEffectsSnapshot(
         events=events, run_states=run_states, baton_toml=config_path.read_bytes(),
         git_status=_fixture_git(repo, "status", "--porcelain"),
-        baton_files=tuple(sorted(path.relative_to(baton).as_posix() for path in baton.rglob("*") if path.is_file())),
+        baton_files=tuple(sorted(
+            path.relative_to(baton).as_posix() for path in baton.rglob("*")
+            if assistant_dir not in path.parents and path.is_file()
+        )),
     )
 
 

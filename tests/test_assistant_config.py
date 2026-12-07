@@ -116,6 +116,25 @@ class TestAssistantConfig(unittest.TestCase):
                 self.config_path.write_text(raw, encoding="utf-8")
                 self.assertEqual(assistant_config.load(self.config_path), AssistantConfig())
 
+    def test_memory_injection_settings_read_legacy_files_and_accept_zero(self) -> None:
+        self.config_path.parent.mkdir()
+        legacy = '{"advanced":{"tool_call_cap":7}}'
+        self.config_path.write_text(legacy, encoding="utf-8")
+        config = assistant_config.load(self.config_path)
+        self.assertEqual(config.advanced.tool_call_cap, 7)
+        self.assertEqual(config.advanced.memory_inject_chars, 3_000)
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), legacy)
+
+        for value, expected in ((0, 0), (20_000, 20_000), (-1, 3_000), (20_001, 3_000), (True, 3_000), ("0", 3_000)):
+            with self.subTest(value=value):
+                self.config_path.write_text(json.dumps({"advanced": {"memory_inject_chars": value}}), encoding="utf-8")
+                self.assertEqual(assistant_config.load(self.config_path).advanced.memory_inject_chars, expected)
+
+        config.advanced.memory_inject_chars = 0
+        assistant_config.save(config, self.config_path)
+        self.assertEqual(assistant_config.load(self.config_path), config)
+        self.assertEqual(list(self.config_path.parent.iterdir()), [self.config_path])
+
     def test_stored_configuration_redacts_probe_reasons_and_excludes_auth_fields(self) -> None:
         url = "https://gateway.example.test/v1?api-version=example"
         token = "sk-example-credential-1234"

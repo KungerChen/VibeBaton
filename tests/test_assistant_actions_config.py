@@ -13,10 +13,14 @@ from tomllib import loads
 from unittest.mock import patch
 
 from tests.assistant_fixtures import make_workspace_pair, snapshot_side_effects
-from vibebaton.assistant_actions import ACTIONS, ActionContext, ActionError, CardRegistry, propose
-from vibebaton.assistant_actions_config import (
-    APPROVAL_POLICY_ACTION, LIMITS_ACTION, ROLE_MODEL_ACTION,
+from vibebaton import web_server
+from vibebaton.assistant_actions import (
+    ACTIONS, ActionContext, ActionError, CardRegistry, confirm_card, propose,
 )
+from vibebaton.assistant_actions_config import (
+    APPROVAL_POLICY_ACTION, LIMITS_ACTION, MEMORY_ACTION, ROLE_MODEL_ACTION,
+)
+from vibebaton.assistant_memory import MAX_ITEMS, MemoryStore
 from vibebaton.web_server import _CanvasHTTPServer, create_server
 
 
@@ -75,8 +79,8 @@ class _ConfigActionTestCase(unittest.TestCase):
 
 
 class RegistrationTests(unittest.TestCase):
-    def test_three_configuration_actions_are_registered_with_project_scope(self) -> None:
-        for name in (APPROVAL_POLICY_ACTION, LIMITS_ACTION, ROLE_MODEL_ACTION):
+    def test_four_configuration_actions_are_registered_with_project_scope(self) -> None:
+        for name in (APPROVAL_POLICY_ACTION, LIMITS_ACTION, ROLE_MODEL_ACTION, MEMORY_ACTION):
             with self.subTest(name=name):
                 self.assertIn(name, ACTIONS)
                 definition = ACTIONS[name]
@@ -407,3 +411,153 @@ class RoleModelActionTests(_ConfigActionTestCase):
         with self.assertRaises(ActionError) as unknown_role:
             self.proposal(ROLE_MODEL_ACTION, {"role": "missing", "model": "gpt-6.2-sol@high"}, ctx)
         self.assertEqual(unknown_role.exception.reason, "unknown_role")
+
+
+class SaveMemoryActionTests(_ConfigActionTestCase):
+    CONTENT = "Use English for commit messages"
+
+    def test_temporary_session_proposal_is_rejected_without_a_card(self) -> None:
+        server = self.server(self.repo_a)
+        session = server.assistant_sessions.create(mode="temporary")
+        ctx = ActionContext(
+            server, session.session_id, "zh", server.workspace_generation, session.mode,
+        )
+        with patch.object(self.registry, "create") as create, self.assertRaises(ActionError) as raised:
+            self.proposal(MEMORY_ACTION, {"content": self.CONTENT}, ctx)
+        self.assertEqual(raised.exception.reason, "temporary_conversation")
+        create.assert_not_called()
+
+    def test_preview_shows_the_full_content_and_current_usage(self) -> None:
+        (self.root / "assistant_config.json").write_text(
+            json.dumps({"advanced": {"memory_inject_chars": 50}}), encoding="utf-8",
+        )
+        server = self.server(self.repo_a)
+        store = MemoryStore(self.repo_a)
+        store.add_item("abcd")
+        store.add_item("efghij")
+        ctx = self.context(server)
+        content = "Remember the release checklist"
+        before = (store.directory / "memory.json").read_bytes()
+
+        card = self.proposal(MEMORY_ACTION, {"content": content, "tags": ["release"]}, ctx)
+
+        self.assertEqual(card.params, {"content": content, "tags": ["release"]})
+        self.assertEqual(card.rows, [
+            {"label": "将保存的记忆", "before": "", "after": content},
+            {"label": "记忆占用", "before": "10 / 50", "after": f"{10 + len(content)} / 50"},
+        ])
+        self.assertEqual(card.notes, [])
+        self.assertIs(card.fingerprint, False)
+        self.assertFalse(card.relaxing)
+        self.assertEqual((store.directory / "memory.json").read_bytes(), before)
+
+        english = self.proposal(
+            MEMORY_ACTION, {"content": content}, self.context(server, "en"),
+        )
+        self.assertEqual([row["label"] for row in english.rows], ["Memory to save", "Memory usage"])
+
+    def test_fingerprint_only_tracks_whether_the_store_is_full(self) -> None:
+        server = self.server(self.repo_a)
+        ctx = self.context(server)
+        definition = ACTIONS[MEMORY_ACTION]
+        card = self.proposal(MEMORY_ACTION, {"content": self.CONTENT}, ctx)
+        self.assertIs(card.fingerprint, False)
+        self.assertIs(definition.fingerprint(card.params, ctx), False)
+
+        item = MemoryStore(self.repo_a).add_item("A different preference")
+        self.assertIs(definition.fingerprint(card.params, ctx), False)
+        self.assertEqual(definition.fingerprint(card.params, ctx), card.fingerprint)
+        MemoryStore(self.repo_a).delete_items([item["id"]])
+        self.assertEqual(definition.fingerprint(card.params, ctx), card.fingerprint)
+
+        status, _ = self.confirm(card, ctx)
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            [entry["content"] for entry in MemoryStore(self.repo_a).list_items()],
+            [self.CONTENT],
+        )
+
+    def test_fingerprint_treats_missing_and_damaged_storage_as_empty(self) -> None:
+        server = self.server(self.repo_a)
+        ctx = self.context(server)
+        definition = ACTIONS[MEMORY_ACTION]
+        self.assertFalse((self.repo_a / ".baton" / "assistant").exists())
+        self.assertIs(definition.fingerprint({"content": self.CONTENT}, ctx), False)
+
+        path = self.repo_a / ".baton" / "assistant" / "memory.json"
+        path.parent.mkdir(parents=True)
+        path.write_text("{not json", encoding="utf-8")
+        self.assertIs(definition.fingerprint({"content": self.CONTENT}, ctx), False)
+
+    def test_full_store_rejects_the_save_without_writing(self) -> None:
+        server = self.server(self.repo_a)
+        ctx = self.context(server)
+        store = MemoryStore(self.repo_a)
+        for number in range(MAX_ITEMS):
+            store.add_item(f"Item {number}")
+
+        card = self.proposal(MEMORY_ACTION, {"content": self.CONTENT}, ctx)
+        self.assertIs(card.fingerprint, True)
+        status, body = confirm_card(server, self.registry, server.assistant_sessions, card.card_id)
+        self.assertEqual((status, body["code"]), (409, "CARD_FAILED"))
+        self.assertIn("500-item store", body["reason"])
+        stored = self.registry.get(card.card_id)
+        assert stored is not None
+        self.assertEqual(stored.status, "failed")
+        self.assertEqual(len(store.list_items()), MAX_ITEMS)
+
+    def test_execute_calls_the_shared_locked_helper_exactly_once(self) -> None:
+        server = self.server(self.repo_a)
+        ctx = self.context(server)
+        content = self.CONTENT
+        card = self.proposal(MEMORY_ACTION, {"content": content, "tags": ["git"]}, ctx)
+        real_save = web_server._save_memory_locked
+        calls = []
+
+        def counting(server_arg, body):
+            calls.append((server_arg, body))
+            return real_save(server_arg, body)
+
+        with patch.object(web_server, "_save_memory_locked", side_effect=counting) as save:
+            status, _ = self.confirm(card, ctx)
+        self.assertEqual(status, 200)
+        save.assert_called_once()
+        self.assertEqual(len(calls), 1)
+        self.assertIs(calls[0][0], server)
+        self.assertEqual(calls[0][1], {"content": content, "tags": ["git"]})
+        self.assertEqual(
+            [(item["content"], item["tags"]) for item in MemoryStore(self.repo_a).list_items()],
+            [(content, ["git"])],
+        )
+
+    def test_suspected_secret_fails_the_card(self) -> None:
+        server = self.server(self.repo_a)
+        ctx = self.context(server)
+        card = self.proposal(MEMORY_ACTION, {"content": "Remember sk-fixture-only-123456789"}, ctx)
+        status, body = confirm_card(server, self.registry, server.assistant_sessions, card.card_id)
+        self.assertEqual((status, body["code"]), (409, "CARD_FAILED"))
+        self.assertIn("suspected secret", body["reason"])
+        stored = self.registry.get(card.card_id)
+        assert stored is not None
+        self.assertEqual(stored.status, "failed")
+        self.assertFalse(MemoryStore(self.repo_a).directory.exists())
+
+    def test_invalid_content_and_tags_are_rejected_without_a_card(self) -> None:
+        server = self.server(self.repo_a)
+        ctx = self.context(server)
+        cases = (
+            {},
+            {"content": ""},
+            {"content": "字" * 2_001},
+            {"content": 42},
+            {"content": self.CONTENT, "tags": "git"},
+            {"content": self.CONTENT, "tags": ["tag"] * 9},
+            {"content": self.CONTENT, "tags": ["字" * 33]},
+            {"content": self.CONTENT, "extra": True},
+        )
+        with patch.object(self.registry, "create") as create:
+            for params in cases:
+                with self.subTest(params=params), self.assertRaises(ActionError) as raised:
+                    self.proposal(MEMORY_ACTION, params, ctx)
+                self.assertTrue(raised.exception.reason)
+            create.assert_not_called()
