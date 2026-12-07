@@ -134,6 +134,18 @@ class SessionRegistry:
                     session.last_active = self._clock()
             return session
 
+    def note_card_outcome(self, session_id: str, action: str, status: str, rows: Sequence[Mapping[str, object]],
+                          reason: str | None = None) -> None:
+        """Tell the next answer how a card ended, so "change it back" knows what ran and the old value."""
+        with self._lock:
+            session = self._sessions.get(session_id)
+        if session is None:
+            return
+        changes = "; ".join(f"{row.get('label')}: {row.get('before')} -> {row.get('after')}" for row in rows)
+        note = f"[Card {status}] {action}" + (f": {changes}" if changes else "") + (f" ({reason})" if reason else "")
+        with session.lock:
+            session._prompt_history.append(ChatMessage(role="assistant", content=note))
+
     def session_busy(self, session_id: str) -> bool:
         """Return whether the session is generating an answer."""
         with self._lock:

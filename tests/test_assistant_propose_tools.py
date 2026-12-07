@@ -128,6 +128,36 @@ class AssistantProposalToolsTests(AssistantChatCase):
         self.assertEqual(receipt["status"], "executed")
         self.assertEqual(load_config(self.project_config).policies.budget_profile, "eco")
 
+    def test_the_next_turn_knows_how_each_card_ended(self) -> None:
+        # "Change it back" needs the model to know the change ran and what the old value was.
+        model = ScriptedModel([
+            ScriptedReply(tool_calls=(tool_call("budget", "propose_set_budget_profile", profile="eco"),)),
+            "Confirm the budget change on the card.",
+            ScriptedReply(tool_calls=(tool_call("budget2", "propose_set_budget_profile", profile="max_quality"),)),
+            "Confirm on the card.",
+            "Proposing the previous value again.",
+        ])
+        with patch.object(web_assistant, "chat_completions", side_effect=model.http):
+            first = self.ask("Change the budget to cheap")
+            session_id = self.done(first, "Confirm the budget change on the card.")["session_id"]
+            [card] = [body for event, body in first if event == "card"]
+            with self.request(f"/api/assistant/cards/{card['card_id']}/confirm", {}) as response:
+                self.assertEqual(response.status, 200)
+            second = self.ask("Use the best quality instead", session_id=session_id)
+            self.done(second, "Confirm on the card.")
+            [other] = [body for event, body in second if event == "card"]
+            with self.request(f"/api/assistant/cards/{other['card_id']}/dismiss", {}) as response:
+                self.assertEqual(response.status, 200)
+            self.done(self.ask("Change it back", session_id=session_id), "Proposing the previous value again.")
+
+        last = model.requests[-1]
+        assert isinstance(last, tuple)
+        notes = [message.content or "" for message in last if message.role == "assistant"]
+        executed = [note for note in notes if "set_budget_profile" in note and "executed" in note]
+        self.assertEqual(len(executed), 1, notes)
+        self.assertIn("balanced -> eco", executed[0])
+        self.assertTrue(any("set_budget_profile" in note and "dismissed" in note for note in notes), notes)
+
     def test_stream_carries_origin_before_a_boundary_and_model_error(self) -> None:
         model = ScriptedModel([ScriptedReply(tool_calls=(tool_call("boundary", "report_boundary", code=BOUNDARY_FINAL_MERGE),))])
 
