@@ -92,6 +92,10 @@ class AssistantSession:
         self.last_active = self.created
 
 
+# A chat answer on a read-only CLI may take at most this long (seconds); see the call below.
+ASSISTANT_CLI_TIMEOUT_SEC = 600
+
+
 class SessionRegistry:
     """Process-local sessions with an optional cleanup hook for dependent state."""
 
@@ -600,7 +604,11 @@ class _ModelCalls:
                     conversation, ensure_ascii=False,
                 )
                 try:
-                    cli = run_read_only_cli(target.provider, model, target.effort, prompt, self.cancel)
+                    # The assistant has its own cap instead of the build roles' long timeouts. A non-streaming CLI
+                    # prints nothing while it thinks, so the no-output limit must equal the total limit.
+                    provider = replace(target.provider, stall_timeout_sec=ASSISTANT_CLI_TIMEOUT_SEC,
+                                       hard_timeout_sec=ASSISTANT_CLI_TIMEOUT_SEC)
+                    cli = run_read_only_cli(provider, model, target.effort, prompt, self.cancel)
                 except ContextTooLongError:
                     raise
                 except (OSError, RuntimeError, ValueError):
