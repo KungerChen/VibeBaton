@@ -1,0 +1,8 @@
+.cli-scan-cache__error {
+  color: var(--status-failed);
+}
+
+.cli-scan-cache input {
+  width: 5.5rem;
+  font-variant-numeric: tabular-nums;
+}

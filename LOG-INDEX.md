@@ -250,6 +250,19 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261207-070000-p14-final-gate-merge | 2026-12-07 | Phase 14 终审：main 合进 dev，全量 2156/前端 2063/走查 8 组通过，暂存法（字节级恢复）合入 dc3450f，推送、重启 Studio、promote-seed | [LOG.md:3575](LOG.md#20261207-070000-p14-final-gate-merge) | 与本条记录同一提交
 20261207-074500-engine-reviewer-fallback-and-reopened-tasks | 2026-12-07 | 引擎修复：审查调用出错依次走备用、全失败停下等人（不再当驳回触发修复轮）；在途批准的暂停任务同轮重新派发 | [LOG.md:3585](LOG.md#20261207-074500-engine-reviewer-fallback-and-reopened-tasks) | 与本条记录同一提交
 20261207-083000-rfc-p15-assistant-ic | 2026-12-07 | 立项 Phase 15 助手 I-c（记忆只在明确要求时写入、两档对话、日志与导出、人设）：对抗复核两轮修 24 处，P14 RFC 归档 | [LOG.md:3593](LOG.md#20261207-083000-rfc-p15-assistant-ic) | 与本条记录同一提交
-L0011 | 2026-12-07 | Phase 15 M4-T3：两份 README 补记忆、日志与人设（两档对话、默认脱敏导出、本机人设与落盘位置） | [LOG.md](LOG.md#l0011) | M4-T4 复跑文档验收命令通过，待用户验收
-20261207-134624-p15-m4-integration | 2026-12-07 | Phase 15 M4 集成、门禁与第 14 条实测状态 | [LOG.md](LOG.md#20261207-134624-p15-m4-integration) | 6/7 门禁通过，Python 全量受阻，第 14 条待人工实测
-20261207-140451-p15-m4-remediation | 2026-12-07 | Phase 15 M4 修复键盘触点断言并补记第 15 条宿主门禁回执 | [LOG.md](LOG.md#20261207-140451-p15-m4-remediation) | 宿主机械门禁 7/7，修复后走查 8/8，本轮沙箱 6/7，第 14 条待人工实测
+20261207-084000-p15-bootstrap-start | 2026-12-07 | Phase 15 自举运行 9e16dc 发车（快照 dce92d6，规划与审查回到 claude） | [LOG.md:3602](LOG.md#20261207-084000-p15-bootstrap-start) | 与本条记录同一提交
+20261207-160000-p15-m1-scope-decisions | 2026-12-07 | Phase 15 M1 两次任务范围补授权（T3 导出补文件、T2 错误码以实现为准并把 501 占位交给 T6），M1 通过合入 dev | [LOG.md:3608](LOG.md#20261207-160000-p15-m1-scope-decisions) | 与本条记录同一提交
+20261207-180000-live-card-executor-vs-reviewer | 2026-12-07 | 施工画布任务卡执行者不再被微审覆盖，微审单列、补回并发 ×N 标记 | [LOG.md:3616](LOG.md#20261207-180000-live-card-executor-vs-reviewer) | 与本条记录同一提交
+20261207-183000-node-passed-badge | 2026-12-07 | 任务卡「通过」徽标去掉重复 ✓，改中性醒目描边（绿色保留给门禁回执） | [LOG.md:3626](LOG.md#20261207-183000-node-passed-badge) | 与本条记录同一提交
+20261207-184500-p15-m2t3-baseline-exception | 2026-12-07 | P15 M2-T3 明确验收第 3 条例外：仅 save_memory 一项可与 Phase 14 系统提示不同，测试改用 dc3450f 固定基线 | [LOG.md:3634](LOG.md#20261207-184500-p15-m2t3-baseline-exception) | 与本条记录同一提交
+20261207-185500-micro-review-no-fast-confirmed | 2026-12-07 | 用户确认微审角色去掉 +fast 为有意设置 | [LOG.md:3641](LOG.md#20261207-185500-micro-review-no-fast-confirmed) | 与本条记录同一提交
+20261207-191500-settings-scan-cache-and-copy | 2026-12-07 | 设置：CLI 扫描缓存可设置默认 10 分钟并行探测，工具页与助手不再每次等 5 秒；设置文案排版一轮修正 | [LOG.md:3646](LOG.md#20261207-191500-settings-scan-cache-and-copy) | 与本条记录同一提交
+20261207-195500-settings-interaction-pass | 2026-12-07 | 设置交互改版：开关统一、保存按钮按需出现、本机分组、中文思考强度、通知与单价小项 | [LOG.md:3658](LOG.md#20261207-195500-settings-interaction-pass) | 与本条记录同一提交
+20261207-201500-role-defaults-layout | 2026-12-07 | 项目配置角色卡片对齐：保存按钮移到标题行，字段同行等高，快速开关与强度同行 | [LOG.md:3674](LOG.md#20261207-201500-role-defaults-layout) | 与本条记录同一提交
+20261207-213000-settings-layout-redesign | 2026-12-07 | 设置中心改版第一批：加宽窗口、统一分组卡片与行版式、项目配置拆三组、本机数据归类 | [LOG.md:3683](LOG.md#20261207-213000-settings-layout-redesign) | 与本条记录同一提交
+20261207-120000-p15-m2-passed | 2026-12-07 | Phase 15 M2 通过并合入 dev，M3 开工 | [LOG.md:3697](LOG.md#20261207-120000-p15-m2-passed) | 与本条记录同一提交
+20261207-140000-p15-m3-passed | 2026-12-07 | Phase 15 M3 通过并合入 dev，M4 开工 | [LOG.md:3702](LOG.md#20261207-140000-p15-m3-passed) | 与本条记录同一提交
+20261207-150000-p15-m4-golden-example | 2026-12-07 | Phase 15 M4 因参考示例写成描述而失败：改计划重试 M4-T2；引擎对无效路径改为文字参考 | [LOG.md:3707](LOG.md#20261207-150000-p15-m4-golden-example) | 与本条记录同一提交
+20261207-131500-p15-m4-readme | 2026-12-07 | Phase 15 M4-T3：两份 README 补记忆、日志与人设（两档对话、默认脱敏导出、本机人设与落盘位置） | [LOG.md:3717](LOG.md#20261207-131500-p15-m4-readme) | 随 Phase 15 终审合入
+20261207-134624-p15-m4-integration | 2026-12-07 | Phase 15 M4 集成、门禁与第 14 条实测状态 | [LOG.md:3726](LOG.md#20261207-134624-p15-m4-integration) | 随 Phase 15 终审合入
+20261207-140451-p15-m4-remediation | 2026-12-07 | Phase 15 M4 修复键盘触点断言并补记第 15 条宿主门禁回执 | [LOG.md:3761](LOG.md#20261207-140451-p15-m4-remediation) | 随 Phase 15 终审合入

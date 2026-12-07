@@ -169,7 +169,7 @@ describe('i18n guarantees', () => {
 
   test('pricing messages use the Studio titles, sync actions, and source labels', () => {
     expect(MESSAGES.en.pricing).toMatchObject({
-      title: 'API pricing',
+      title: 'Model pricing',
       syncButton: 'Sync official prices',
       unit: 'USD / 1M tokens',
       sourceCustom: 'Custom',

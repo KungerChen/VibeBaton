@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import errno
 import json
 import logging
 import os
@@ -3004,7 +3005,13 @@ class OrchestrationEngine:
                     snippet = stream.read(6000)
             except FileNotFoundError:
                 parts.append(f"## Golden Example Reference\nFollow the conventions in `{spec.golden_example}`.")
-            except (OSError, ValueError) as exc:
+            except OSError as exc:
+                # A planner may describe the example in words (spaces, `*`, `:`); that is not a path this
+                # filesystem accepts, so pass it on as a reference instead of failing the task.
+                if exc.errno not in (errno.EINVAL, errno.ENAMETOOLONG) and getattr(exc, "winerror", None) != 123:
+                    raise GitError("Cannot read the task's golden example") from exc
+                parts.append(f"## Golden Example Reference\nFollow the conventions in `{spec.golden_example}`.")
+            except ValueError as exc:
                 raise GitError("Cannot read the task's golden example") from exc
             else:
                 parts.append(f"## Golden Example (`{spec.golden_example}`)\n```\n{snippet}\n```")

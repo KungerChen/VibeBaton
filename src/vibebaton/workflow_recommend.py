@@ -616,6 +616,7 @@ def build_readiness_snapshot(
     scan_result: cli_registry.CliScanResult | None = None,
     models: Sequence[model_catalog.ModelCatalogEntry] | None = None,
     panel_ranking: Mapping[str, Any] | None = None,
+    scan_max_age_sec: float = 0.0,
 ) -> ReadinessSnapshot:
     """Read config, local credential/CLI scan, presets, and effective panel settings.
 
@@ -624,11 +625,11 @@ def build_readiness_snapshot(
     install or log in. Snapshot contents never include credential values.
     ``models`` is the model catalog the setup step shows; the bundled one by default.
     ``panel_ranking`` is the cached Arena ranking (``panel_ranking.read_panel_ranking``); None picks the
-    panel in catalog order.
+    panel in catalog order. ``scan_max_age_sec`` lets the registry scan reuse a recent result.
     """
     registry = cli_registry.load_cli_registry()
     scan = scan_result if scan_result is not None else cli_registry.scan_host_clis(
-        repo_path, cfg, credentials_path, registry=registry,
+        repo_path, cfg, credentials_path, registry=registry, max_age_sec=scan_max_age_sec,
     )
     entries = {entry["id"]: entry for entry in scan["drivers"]}
     keys = set(scan["http_api_keys_present"])

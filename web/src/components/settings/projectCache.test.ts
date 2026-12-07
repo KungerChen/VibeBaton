@@ -74,7 +74,11 @@ function setup() {
     lineups.mockImplementation(() => new Promise(() => {}));
     prices.mockImplementation(() => new Promise(() => {}));
   };
-  return { client, config, catalogs, lineups, prices, container, find, render, refreshPending };
+  // Saved lineups and model pricing live in the device data section; pricing opens as a dialog there.
+  const openPricing = () => act(async () => {
+    (propsOf(find((element) => 'data-open-pricing' in element.attributes)).onClick as () => void)();
+  });
+  return { client, config, catalogs, lineups, prices, container, find, render, refreshPending, openPricing };
 }
 
 test('opening Preferences warms all four resources and Project paints from cache while refresh is pending', async () => {
@@ -88,18 +92,22 @@ test('opening Preferences warms all four resources and Project paints from cache
   fixture.find((element) => element.attributes['data-budget-option'] === 'balanced');
   const policyStatus = fixture.find((element) => element.attributes.role === 'status' && Boolean(element.closest('[data-approval-policy]')));
   expect(policyStatus.textContent).toContain(MESSAGES.en.approvalPolicy.presets.smart_guard);
+  await fixture.render('data');
   expect(fixture.container.textContent).toContain('First lineup');
+  await fixture.openPricing();
   expect(fixture.container.textContent).toContain('round2-pricing-model');
 
   await fixture.render();
   await fixture.render('project');
   fixture.find((element) => element.attributes['data-limit-field'] === 'max_invocations');
+  await fixture.render('data');
   expect(fixture.container.textContent).toContain('First lineup');
+  await fixture.openPricing();
   expect(fixture.container.textContent).toContain('round2-pricing-model');
 });
 
 test('saved budget, limits, role, lineup and pricing are rendered on reopen before the server can answer', async () => {
-  const { client, config, find, container, render, refreshPending } = setup();
+  const { client, config, find, container, render, refreshPending, openPricing } = setup();
   vi.spyOn(client, 'setBudgetProfile').mockResolvedValue({ budget_profile: 'eco', model_catalog: [] });
   vi.spyOn(client, 'updateRunLimits').mockResolvedValue({ config_path: initial.config_path, limits: { ...initial.limits!, max_invocations: 27 } });
   vi.spyOn(client, 'updateRole').mockResolvedValue({ provider: 'codex_sub', model: 'saved-role-model', fallback: [] });
@@ -131,11 +139,13 @@ test('saved budget, limits, role, lineup and pricing are rendered on reopen befo
   const model = find((element) => element.tagName === 'SELECT' && element.attributes.name === 'model');
   await trigger(model, 'onChange', { currentTarget: { value: 'saved-role-model' } });
   await trigger(roleForm as TestElement, 'onSubmit', submission);
-  await trigger(find((element) => element.attributes['aria-label'] === MESSAGES.en.guided.setup.deleteProfileAria('First lineup')), 'onClick');
-  await trigger(button(MESSAGES.en.pricing.edit), 'onClick');
-  await trigger(button(MESSAGES.en.pricing.save), 'onClick');
   await act(async () => deliverOldConfig(initial));
   expect(propsOf(find((element) => element.attributes['data-budget-option'] === 'eco')).checked).toBe(true);
+  await render('data');
+  await trigger(find((element) => element.attributes['aria-label'] === MESSAGES.en.guided.setup.deleteProfileAria('First lineup')), 'onClick');
+  await openPricing();
+  await trigger(button(MESSAGES.en.pricing.edit), 'onClick');
+  await trigger(button(MESSAGES.en.pricing.save), 'onClick');
 
   refreshPending();
   await render();
@@ -143,7 +153,9 @@ test('saved budget, limits, role, lineup and pricing are rendered on reopen befo
   expect(propsOf(find((element) => element.attributes['data-budget-option'] === 'eco')).checked).toBe(true);
   expect(propsOf(find((element) => element.attributes['data-limit-field'] === 'max_invocations')).value).toBe('27');
   expect(container.textContent).toContain('saved-role-model');
+  await render('data');
   expect(container.textContent).toContain('Saved lineup');
+  await openPricing();
   expect(container.textContent).toContain('saved-price-model');
 });
 
@@ -232,13 +244,14 @@ test('revalidating a cached form in another workspace drops the old project edit
   expect(propsOf(effort()).value).toBe('');
 });
 
-test('the first project paint bounds price rows while pagination and search reach the entire catalog', async () => {
-  const { container, find, prices, render } = setup();
+test('the first pricing paint bounds price rows while pagination and search reach the entire catalog', async () => {
+  const { container, find, prices, render, openPricing } = setup();
   const models = Array.from({ length: 200 }, (_, index) => ({
     ...pricing.models[0], model: 'fixture-model-' + String(index).padStart(3, '0'),
   }));
   prices.mockResolvedValue({ ...pricing, models });
-  await render('project');
+  await render('data');
+  await openPricing();
 
   const rows = () => collectElements(container, (element) => element.tagName === 'TH' && element.attributes.scope === 'row');
   expect(rows().length).toBeGreaterThan(0);

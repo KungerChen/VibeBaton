@@ -34,8 +34,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import (
     __version__, assistant_config, brainstorm, case_export, cli_registry, credentials, evidence, guided_session,
-    model_catalog, panel_ranking, presets, pricing, rfc_format, translation, web_assistant, web_assistant_memory,
-    web_assistant_profile, web_diagnosis,
+    model_catalog, panel_ranking, presets, pricing, rfc_format, studio_settings, translation, web_assistant,
+    web_assistant_memory, web_assistant_profile, web_diagnosis,
 )
 from .approval_policy import (
     ApprovalPolicy, normalize_gates, resolve_launch_policy, resolve_preset_name, validate_idempotency_key,
@@ -213,6 +213,8 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/rfc/brainstorm"), "_post_rfc_brainstorm"),
     ("GET", re.compile(r"/api/cli-registry"), "_get_cli_registry"),
     ("POST", re.compile(r"/api/cli-registry/scan"), "_post_cli_registry_scan"),
+    ("GET", re.compile(r"/api/studio-settings"), "_get_studio_settings"),
+    ("PUT", re.compile(r"/api/studio-settings"), "_put_studio_settings"),
     ("POST", re.compile(r"/api/cli-registry/install"), "_post_cli_registry_install"),
     ("POST", re.compile(r"/api/cli-registry/login"), "_post_cli_registry_login"),
     ("GET", re.compile(r"/api/workspace/info"), "_get_workspace_info"),
@@ -2199,16 +2201,19 @@ class _PreparedCliRegistryScan:
     repo_path: Path
     config: BatonConfig
     credentials_path: Path
+    force: bool = False
 
 
 def _post_cli_registry_scan_locked(
-    server: _CanvasHTTPServer, repo_path: Path,
+    server: _CanvasHTTPServer, repo_path: Path, force: bool = False,
 ) -> tuple[Literal[200], _PreparedCliRegistryScan]:
-    return 200, _PreparedCliRegistryScan(repo_path, server.loader.current, server.credentials_path)
+    return 200, _PreparedCliRegistryScan(repo_path, server.loader.current, server.credentials_path, force)
 
 
 def _run_cli_registry_scan(prepared: _PreparedCliRegistryScan) -> _JsonResponse:
-    scan = cli_registry.scan_host_clis(prepared.repo_path, prepared.config, prepared.credentials_path)
+    max_age = 0.0 if prepared.force else studio_settings.cli_scan_max_age_sec(prepared.credentials_path)
+    scan = cli_registry.scan_host_clis(prepared.repo_path, prepared.config, prepared.credentials_path,
+                                       max_age_sec=max_age)
     return 200, {"scan": scan, "lineup": cli_registry.build_recommended_lineup(scan, prepared.config)}
 
 
@@ -2848,6 +2853,21 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             _, prepared = _post_doctor_role_locked(self.server, body)
         self._send_json(*_run_doctor_role(prepared))
 
+    def _get_studio_settings(self) -> None:
+        self._send_json(200, studio_settings.load(self.server.credentials_path))
+
+    def _put_studio_settings(self) -> None:
+        payload = self._read_json_body()
+        try:
+            with self.server.config_lock:
+                settings = studio_settings.save(self.server.credentials_path, payload.get("cli_scan_cache_minutes"))
+        except ValueError as exc:
+            raise _BadRequest(str(exc)) from exc
+        except OSError:
+            self._send_json(500, {"error": "Studio settings could not be saved"})
+            return
+        self._send_json(200, settings)
+
     def _get_credentials(self) -> None:
         try:
             statuses = credentials.list_credential_status(self.server.credentials_path)
@@ -3105,8 +3125,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             repo_path = Path(_text_field(body, "repo_path")).expanduser().resolve()
             if not repo_path.is_dir():
                 raise _BadRequest("repo_path must be an existing directory")
+        force = body.get("force") is True
         with self.server.config_lock:
-            _, prepared = _post_cli_registry_scan_locked(self.server, repo_path or self.server.repo_path)
+            _, prepared = _post_cli_registry_scan_locked(self.server, repo_path or self.server.repo_path, force)
         self._send_json(*_run_cli_registry_scan(prepared))
 
     @staticmethod
@@ -3207,8 +3228,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             cache = _model_catalog_cache_path(self.server.credentials_path)
             models = model_catalog.get_model_catalog(cache_path=cache)["models"]
             ranking = panel_ranking.read_panel_ranking(panel_ranking.resolve_ranking_cache_path(cache))
-            return build_readiness_snapshot(repo or self.server.repo_path, config, self.server.credentials_path,
-                                            models=models, panel_ranking=ranking)
+            return build_readiness_snapshot(
+                repo or self.server.repo_path, config, self.server.credentials_path, models=models,
+                panel_ranking=ranking,
+                scan_max_age_sec=studio_settings.cli_scan_max_age_sec(self.server.credentials_path),
+            )
         except (OSError, ValueError) as exc:
             raise _SessionIOError(f"Provider readiness could not be checked: {exc}",
                                   code="READINESS_UNAVAILABLE") from exc

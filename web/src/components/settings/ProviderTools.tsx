@@ -2,6 +2,9 @@ import { useState, type ReactNode } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import type { DriverFilter } from '../guided/GuidedSetupStep';
+import { formatProviderDisplay } from '../../i18n/presets';
+import { Button } from '../ui/button';
+import { SettingsGroup, SettingsRow } from './SettingsLayout';
 
 type Doctor = BatonApiClient['doctorRole'];
 function DoctorCheck({ provider, check, locale }: { provider: string; check: Doctor; locale: Locale }) {
@@ -12,10 +15,12 @@ function DoctorCheck({ provider, check, locale }: { provider: string; check: Doc
     try { setStatus((await check({ provider })).ok ? 'doctorOk' : 'doctorFailed'); }
     catch { setStatus('doctorFailed'); }
   }
-  return <li className="settings-row"><span>{provider}</span>
-    <button type="button" disabled={status === 'working'} aria-label={copy.doctor + ' ' + provider} onClick={run}>{copy.doctor}</button>
-    {status && <span role="status">{copy[status]}</span>}
-  </li>;
+  return <SettingsRow label={formatProviderDisplay(provider)} description={<code>{provider}</code>}>
+    {status && <span role="status" className="settings-pill" data-state={status}>{copy[status]}</span>}
+    <Button size="sm" variant="outline" disabled={status === 'working'} aria-label={copy.doctor + ' ' + provider} onClick={run}>
+      {copy.layout.check}
+    </Button>
+  </SettingsRow>;
 }
 
 interface ProviderToolsProps {
@@ -47,14 +52,14 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
         <section className="guided-setup__card">
           <div className="guided-setup__row guided-setup__row--spread guided-setup__row--wrap">
             <div className="guided-setup__title-group">
-              <h3 className="guided-setup__title">{copy.scanClis}</h3>
+              <h3 className="guided-setup__title">{copy.aiTools}</h3>
               {total > 0 ? <span className="guided-setup__count" data-ready={readyCount > 0}>
                 {copy.scanSummary(readyCount, total)}
               </span> : null}
             </div>
             <div className="guided-setup__actions">
               <button type="button" className="guided-setup__button" disabled={isBusy} onClick={onScan}>
-                {scanning ? copy.scanning : copy.scanClis}
+                {scanning ? copy.scanning : copy.rescan}
               </button>
               {!providersOnly && readyCount > 0 ? <button type="button" className="guided-setup__button"
                 onClick={onCollapse}>
@@ -81,18 +86,18 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
           <ul className="guided-setup__drivers">{children}</ul>
         </section>
       ) : null}
-      <section className="guided-setup__card">
-        <h3 className="guided-setup__title">{settings.env}</h3>
-        <p>{settings.envHelp}</p>
-        <ul>{[...keys].map((key) => {
+      <SettingsGroup title={settings.env} note={settings.envHelp}>
+        {[...keys].map((key) => {
           const configured = present?.includes(key);
-          return <li key={key} className="settings-row"><code>{key}</code>
-            <span>{configured === undefined ? settings.unknown : configured ? settings.set : settings.unset}</span></li>;
-        })}</ul>
-      </section>
-      {doctorRole && !!doctorProviders?.length && <section className="guided-setup__card">
-        <h3 className="guided-setup__title">{settings.doctor}</h3>
-        <ul>{doctorProviders.map((provider) => <DoctorCheck key={provider} provider={provider} check={doctorRole} locale={locale} />)}</ul>
-      </section>}
+          return <SettingsRow key={key} label={<code>{key}</code>}>
+            <span className="settings-pill" data-state={configured === undefined ? 'unknown' : configured ? 'set' : 'unset'}>
+              {configured === undefined ? settings.unknown : configured ? settings.set : settings.unset}
+            </span>
+          </SettingsRow>;
+        })}
+      </SettingsGroup>
+      {doctorRole && !!doctorProviders?.length && <SettingsGroup title={settings.doctor} note={settings.layout.doctorHelp}>
+        {doctorProviders.map((provider) => <DoctorCheck key={provider} provider={provider} check={doctorRole} locale={locale} />)}
+      </SettingsGroup>}
     </>;
 }

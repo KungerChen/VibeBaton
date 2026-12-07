@@ -149,12 +149,20 @@ export function mapRunStatusToExecutionState(status: unknown): ExecutionState {
   return 'idle';
 }
 
+type Assignment = { provider?: string; model?: string };
+type TaskReview = Assignment & { state: 'running' | 'passed' | 'rejected' };
+
+/** Roles that only review a task's result; their calls never replace the task's executor. */
+const TASK_REVIEW_ROLES = new Set(['micro_orchestrator']);
+
 function extractActorAssignments(snapshot: LiveRunSnapshot): {
-  byTaskId: Map<string, { provider?: string; model?: string }>;
-  byRole: Map<string, { provider?: string; model?: string }>;
+  byTaskId: Map<string, Assignment>;
+  byRole: Map<string, Assignment>;
+  reviewByTaskId: Map<string, TaskReview>;
 } {
-  const byTaskId = new Map<string, { provider?: string; model?: string }>();
-  const byRole = new Map<string, { provider?: string; model?: string }>();
+  const byTaskId = new Map<string, Assignment>();
+  const byRole = new Map<string, Assignment>();
+  const reviewByTaskId = new Map<string, TaskReview>();
 
   for (const event of snapshot.events) {
     const kind = asText(event.kind);
@@ -167,9 +175,23 @@ function extractActorAssignments(snapshot: LiveRunSnapshot): {
         const parsed = parseProviderModel(target);
         if (parsed.provider || parsed.model) {
           byRole.set(role, parsed);
-          if (taskId) byTaskId.set(taskId, parsed);
+          if (!taskId) continue;
+          if (TASK_REVIEW_ROLES.has(role)) {
+            const previous = reviewByTaskId.get(taskId);
+            const state = kind === 'role_invoked' || !previous ? 'running' : previous.state;
+            reviewByTaskId.set(taskId, { ...parsed, state });
+          } else {
+            byTaskId.set(taskId, parsed);
+          }
         }
       }
+    } else if (kind === 'task_allocated' && taskId) {
+      const match = /^Allocated\s+\S+\s+to\s+(\S+)$/.exec(msg);
+      const parsed = match ? parseProviderModel(match[1]) : {};
+      if (parsed.provider || parsed.model) byTaskId.set(taskId, parsed);
+    } else if ((kind === 'task_review_passed' || kind === 'task_review_rejected') && taskId) {
+      const review = reviewByTaskId.get(taskId);
+      if (review) reviewByTaskId.set(taskId, { ...review, state: kind === 'task_review_passed' ? 'passed' : 'rejected' });
     } else if ((kind === 'task_model_allocated' || kind === 'task_step_up') && msg.startsWith('{')) {
       try {
         const parsedJson = JSON.parse(msg) as Record<string, unknown>;
@@ -195,7 +217,12 @@ function extractActorAssignments(snapshot: LiveRunSnapshot): {
     }
   }
 
-  return { byTaskId, byRole };
+  return { byTaskId, byRole, reviewByTaskId };
+}
+
+export interface LiveRunGraphOptions {
+  /** `max_concurrency` per provider, for the parallel-workers badge on task cards. */
+  providerConcurrency?: Record<string, number>;
 }
 
 /** Static renders may pass nowEpochSec to advance active durations past telemetry.server_now. */
@@ -203,11 +230,12 @@ export function buildLiveRunGraph(
   snapshot: LiveRunSnapshot,
   locale: Locale,
   nowEpochSec?: number,
+  options: LiveRunGraphOptions = {},
 ): LiveRunGraphView {
   const run = snapshot.run ?? {};
   const runId = asText(run.id) || 'run-live';
   const runStatus = asText(run.status).toUpperCase();
-  const { byTaskId, byRole } = extractActorAssignments(snapshot);
+  const { byTaskId, byRole, reviewByTaskId } = extractActorAssignments(snapshot);
   const { telemetry } = snapshot;
   const stages = telemetry?.stages ?? [];
 
@@ -386,13 +414,19 @@ export function buildLiveRunGraph(
         : byTaskId.get(taskId) ?? byRole.get(role);
 
       const nodeId = `live-task-${taskId}`;
+      const concurrency = taskAssign?.provider ? options.providerConcurrency?.[taskAssign.provider] : undefined;
+      const review = reviewByTaskId.get(taskId);
       nodes.push({
         id: nodeId,
         type: 'worker_node',
         label: truncateLabel(`${taskId} · ${taskTitle}`, 40),
         role,
         position: { x: baseX + col * LIVE_COLUMN_GAP, y: rowY },
-        config: nodeConfig(taskAssign, telemetry?.task_timings?.[taskId]),
+        config: {
+          ...nodeConfig(taskAssign, telemetry?.task_timings?.[taskId]),
+          ...(concurrency !== undefined && concurrency > 1 ? { concurrency } : {}),
+          ...(review ? { reviewer_provider: review.provider, reviewer_model: review.model, review_state: review.state } : {}),
+        },
       });
       nodeStates[nodeId] = mapRunStatusToExecutionState(task.status);
 

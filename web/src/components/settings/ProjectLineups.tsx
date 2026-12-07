@@ -1,8 +1,12 @@
 import { useEffect, useId, useState } from 'react';
+import { Switch } from '../ui/switch';
 import type { BatonApiClient, LineupProfilesResponse } from '../../api/client';
 import { useI18n } from '../../i18n';
 import type { LineupDraft } from '../guided/GuidedBrainstormStep';
+import { Button } from '../ui/button';
+import { Input } from '../ui/input';
 import { ScopeBadge } from './ScopeBadge';
+import { SettingsGroup, SettingsRow } from './SettingsLayout';
 import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 
 export function ProjectLineups({ client, draft, onSaved }: { client: BatonApiClient; draft: LineupDraft | null; onSaved?(): void }) {
@@ -76,23 +80,20 @@ export function ProjectLineups({ client, draft, onSaved }: { client: BatonApiCli
 
   const panelAutoTeam = lastUsed?.panel_auto_team !== false;
 
-  return <section><h3>{setup.savedProfilesTitle} <ScopeBadge id={scopeId} scope="device" /></h3>
-    {profiles?.length === 0 && <p>{settings.noProfiles}</p>}
-    <ul>{profiles?.map((profile) => <li key={profile.id} className="settings-row">{profile.name}
-      <button type="button" aria-describedby={scopeId} disabled={busy} aria-label={setup.deleteProfileAria(profile.name)} onClick={() => void change(profile.id)}>{settings.remove}</button>
-    </li>)}</ul>
-    <form className="settings-row" onSubmit={(event) => { event.preventDefault(); if (name.trim() && !busy) void change(); }}>
-      <input aria-describedby={scopeId} aria-label={setup.saveProfilePlaceholder} placeholder={setup.saveProfilePlaceholder} value={name} onChange={(event) => setName(event.target.value)} />
-      <button aria-describedby={scopeId} disabled={busy || !name.trim()}>{draft ? settings.saveCurrent : settings.saveDefaults}</button>
+  return <SettingsGroup title={<>{setup.savedProfilesTitle}<ScopeBadge id={scopeId} scope="device" /></>}>
+    {profiles?.length === 0 && <p className="settings-placeholder">{settings.noProfiles}</p>}
+    {profiles?.map((profile) => <SettingsRow key={profile.id} label={profile.name}>
+      <Button size="sm" variant="ghost" aria-describedby={scopeId} disabled={busy} aria-label={setup.deleteProfileAria(profile.name)}
+        onClick={() => void change(profile.id)}>{settings.remove}</Button>
+    </SettingsRow>)}
+    <form className="settings-item settings-lineup-save" onSubmit={(event) => { event.preventDefault(); if (name.trim() && !busy) void change(); }}>
+      <Input aria-describedby={scopeId} aria-label={setup.saveProfilePlaceholder} placeholder={setup.saveProfilePlaceholder} value={name} onChange={(event) => setName(event.target.value)} />
+      <Button type="submit" size="sm" variant="outline" aria-describedby={scopeId} disabled={busy || !name.trim()}>{draft ? settings.saveCurrent : settings.saveDefaults}</Button>
     </form>
-    <div className="settings-row">
-      <span>{m3.recommendation.panelAutoTeam}</span>
-      <button type="button" role="switch" aria-describedby={scopeId} aria-label={m3.recommendation.panelAutoTeam}
-        aria-checked={panelAutoTeam} disabled={busy} onClick={() => void toggleAutoTeam(!panelAutoTeam)}>
-        {panelAutoTeam ? settings.on : settings.off}
-      </button>
-    </div>
-    <p>{m3.recommendation.panelAutoTeamHint}</p>
-    {failed && <p role="alert">{settings.failed}</p>}
-  </section>;
+    <SettingsRow label={m3.recommendation.panelAutoTeam} description={m3.recommendation.panelAutoTeamHint}>
+      <Switch aria-describedby={scopeId} aria-label={m3.recommendation.panelAutoTeam}
+        checked={panelAutoTeam} disabled={busy} onCheckedChange={(on) => void toggleAutoTeam(on)} />
+    </SettingsRow>
+    {failed && <p className="settings-placeholder" role="alert">{settings.failed}</p>}
+  </SettingsGroup>;
 }

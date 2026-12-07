@@ -10,7 +10,7 @@ import { Badge, type BadgeProps } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Modal } from '../ui/Modal';
-import { formatUsd } from '../inspector/billingFormat';
+import { formatUnitPrice } from '../inspector/billingFormat';
 
 const MODELS_PER_PAGE = 32;
 
@@ -282,7 +282,7 @@ export function ProjectPricing({ client, onClose, pendingChange }: {
                                     : current);
                                 }}
                               />
-                            ) : formatUsd(entry[field], locale)}
+                            ) : formatUnitPrice(entry[field], locale)}
                           </td>
                         );
                       })}

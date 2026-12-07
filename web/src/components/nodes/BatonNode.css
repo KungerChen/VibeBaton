@@ -137,6 +137,13 @@
     var(--shadow-md);
 }
 
+/* Green stays reserved for gate receipts; a done task reads as strong neutral text instead. */
+.baton-node__badge--passed {
+  border-color: var(--muted-foreground);
+  background-color: var(--muted);
+  color: var(--text-strong);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .baton-node,
   .react-flow__handle.baton-node__handle {

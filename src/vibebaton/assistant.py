@@ -445,7 +445,10 @@ def _choose_channel(
     if not eligible:
         return DefaultChoice(mode="offline"), None
 
-    readiness = build_readiness_snapshot(repo_root, project, credentials_path, models=catalog)
+    from .studio_settings import cli_scan_max_age_sec
+
+    readiness = build_readiness_snapshot(repo_root, project, credentials_path, models=catalog,
+                                         scan_max_age_sec=cli_scan_max_age_sec(credentials_path))
     targets = _cli_targets(config, project, readiness, eligible)
     if config.mode == "default":
         return assistant_probe.choose_default(config, (), targets), readiness

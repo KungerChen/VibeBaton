@@ -4,8 +4,9 @@ import type { BatonApiClient } from '../../api/client';
 import type { DiagnosisSettings } from '../../api/diagnosis';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
+import { Switch } from '../ui/switch';
 import { Modal } from '../ui/Modal';
-import { ScopeBadge } from './ScopeBadge';
+import { SettingsGroup, SettingsRow } from './SettingsLayout';
 import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 
 export interface DiagnosisDefaultsProps {
@@ -79,32 +80,24 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
   ];
 
   return (
-    <section className="diagnosis-defaults" data-diagnosis-defaults="true" aria-labelledby={id + '-title'}>
-      <h3 id={id + '-title'}>{copy.title}</h3>
-      {failed && !config && <p role="alert">{copy.loadFailed}</p>}
+    <div className="diagnosis-defaults" data-diagnosis-defaults="true">
+    <SettingsGroup id="settings-diagnosis" title={copy.title} scope="project">
+      {failed && !config && <p className="settings-placeholder" role="alert">{copy.loadFailed}</p>}
+      {!failed && !config && <p className="settings-placeholder" role="status">{messages.settings.layout.loading}</p>}
       {config && rows.map(({ key, label, help }) => (
-        <div key={key} className="diagnosis-defaults__row">
-          <div className="diagnosis-defaults__text">
-            <span className="diagnosis-defaults__label">
-              <span id={`${id}-${key}`}>{label}</span> <ScopeBadge scope="project" />
-            </span>
-            <p id={`${id}-${key}-help`}>{help}</p>
-          </div>
-          <button
+        <SettingsRow key={key} label={<span id={`${id}-${key}`}>{label}</span>} description={<span id={`${id}-${key}-help`}>{help}</span>}>
+          <Switch
             ref={key === 'auto_apply' ? autoApplySwitch : undefined}
-            type="button"
-            role="switch"
-            aria-checked={config[key]}
+            checked={config[key]}
             aria-labelledby={`${id}-${key}`}
             aria-describedby={`${id}-${key}-help`}
             data-diagnosis-setting={key}
             disabled={saving}
-            onClick={() => toggle(key)}
-          >
-            {config[key] ? messages.settings.on : messages.settings.off}
-          </button>
-        </div>
+            onCheckedChange={() => toggle(key)}
+          />
+        </SettingsRow>
       ))}
+    </SettingsGroup>
       {confirming && (
         <Modal open nested title={copy.confirm.title} onClose={() => setConfirming(false)}>
           <div className="diagnosis-defaults__confirm" data-diagnosis-auto-apply-confirm="true">
@@ -124,6 +117,6 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
           </div>
         </Modal>
       )}
-    </section>
+    </div>
   );
 }

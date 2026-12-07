@@ -733,11 +733,13 @@ export function GuidedDriverRow({
   onOpenInstall, onCancelInstall, onInstall, onLogin,
 }: GuidedDriverRowProps) {
   const copy = MESSAGES[locale].guided.setup;
-  const status = entry?.status ?? 'missing';
+  // Until the first scan answers, a row is still being checked; showing it as missing would offer a needless install.
+  const status = entry?.status ?? 'checking';
   const reason = entry ? driverText(driver, locale === 'zh' ? entry.reason_zh : entry.reason_en) : '';
   const summary = driverText(driver, locale === 'zh' ? driver.summary_zh : driver.summary_en);
   const tierLabel = copy.tiers[driver.tier as keyof typeof copy.tiers] ?? driver.tier;
-  const pill = status === 'ready' ? copy.ready : status === 'installed_unauthenticated' ? copy.needsLogin : copy.missing;
+  const pill = status === 'ready' ? copy.ready : status === 'installed_unauthenticated' ? copy.needsLogin
+    : status === 'checking' ? copy.checkingStatus : copy.missing;
   const loginNote = login ? driverText(driver, locale === 'zh' ? login.message_zh : login.message_en) : '';
   const officialHref = safeHttpUrl(driver.official_url);
   const isInstalling = activeAction === `install:${driver.id}`;
@@ -911,12 +913,13 @@ function GuidedSetupBody({
   }, [locale]);
 
   /** Resolves with the scan it applied, or undefined when a newer scan or an unmount replaced it. */
-  const scanRegistry = useCallback((repoPath?: string): Promise<CliRegistryScanResponse | undefined> => {
+  /** `force` asks the server for a fresh scan instead of a recent one (explicit rescans and sign-in refreshes). */
+  const scanRegistry = useCallback((repoPath?: string, force = false): Promise<CliRegistryScanResponse | undefined> => {
     const inFlight = scanInFlight.current;
     if (inFlight && inFlight.path === repoPath && inFlight.generation === scanGeneration.current) return inFlight.promise;
     const generation = ++scanGeneration.current;
     setScanning(true);
-    const promise = api.scanCliRegistry(repoPath).then((result) => {
+    const promise = (force ? api.scanCliRegistry(repoPath, true) : api.scanCliRegistry(repoPath)).then((result) => {
       if (!mounted.current || generation !== scanGeneration.current) return undefined;
       if (signInRefresh.current && result.scan.drivers.some((entry) =>
         entry.id === signInRefresh.current?.driverId && entry.status === 'ready')) signInRefresh.current = null;
@@ -952,7 +955,7 @@ function GuidedSetupBody({
       if (pending?.state === 'starting') {
         pending.state = 'requested';
       } else if (pending?.state === 'waiting') {
-        void scanRegistry(workspacePath.current).catch((failure: unknown) => {
+        void scanRegistry(workspacePath.current, true).catch((failure: unknown) => {
           if (mounted.current) setError(errorText(failure, locale));
         });
       }
@@ -965,7 +968,7 @@ function GuidedSetupBody({
     setModelCatalog(catalog);
   }, []);
 
-  const scan = useCallback((repoPath?: string) => run('scan', async () => { await scanRegistry(repoPath); }), [run, scanRegistry]);
+  const scan = useCallback((repoPath?: string) => run('scan', async () => { await scanRegistry(repoPath, true); }), [run, scanRegistry]);
 
   useEffect(() => {
     if (apiMode === null) return;
@@ -1127,7 +1130,7 @@ function GuidedSetupBody({
       signInRefresh.current = null;
     } else if (signInRefresh.current?.state === 'requested') {
       signInRefresh.current.state = 'waiting';
-      await scanRegistry(workspacePath.current);
+      await scanRegistry(workspacePath.current, true);
     } else if (signInRefresh.current) {
       signInRefresh.current.state = 'waiting';
     }
@@ -1198,7 +1201,7 @@ function GuidedSetupBody({
     let fresh: SetupReadinessInput | null = null;
     await run('scan', async () => {
       const info = await api.getWorkspaceInfo();
-      const scanned = await scanRegistry(info.path);
+      const scanned = await scanRegistry(info.path, true);
       if (!scanned) return;
       setWorkspace(info);
       fresh = { workspace: info, drivers, scan: scanned.scan, recommended: scanned.lineup, configuredProviders };

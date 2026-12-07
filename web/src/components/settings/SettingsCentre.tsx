@@ -1,6 +1,6 @@
 import { TermHostProvider } from '../term/TermHost';
 import './SettingsCentre.css';
-import { useEffect, useId, useRef, type RefObject } from 'react';
+import { Fragment, useEffect, useId, useRef, type RefObject } from 'react';
 import { X } from 'lucide-react';
 import type { ApiMode, BatonApiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
@@ -14,11 +14,10 @@ import { Preferences } from './Preferences';
 import { Notifications } from './Notifications';
 import { ProjectDefaults } from './ProjectDefaults';
 import { DiagnosisDefaults } from './DiagnosisDefaults';
-import { ProjectPricing } from './ProjectPricing';
 import { warmProjectCache } from './projectCache';
-import { ProjectLineups } from './ProjectLineups';
 import { DataSection } from './DataSection';
 import { AssistantSettings } from './AssistantSettings';
+import { CliScanCacheSetting } from './CliScanCacheSetting';
 
 export interface SettingsCentreProps {
   section: SettingsSection;
@@ -78,24 +77,32 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
       <header className="settings-header"><h2 id={title}>{copy.title}</h2>
         <button type="button" data-settings-close aria-label={messages.glossary.close} onClick={onClose}><X size={16} /></button>
       </header>
-      <nav aria-label={copy.title}>{SETTINGS_SECTIONS.map((item) =>
-        <button ref={section === item ? activeNavRef : undefined} type="button" key={item} data-settings-nav={item} aria-current={section === item ? 'page' : undefined}
-          onClick={() => onNavigate(item)}>{copy[item]}</button>)}</nav>
+      <nav aria-label={copy.title}>{SETTINGS_SECTIONS.map((item) => <Fragment key={item}>
+        <button ref={section === item ? activeNavRef : undefined} type="button" data-settings-nav={item} aria-current={section === item ? 'page' : undefined}
+          onClick={() => onNavigate(item)}>{copy[item]}</button>
+        {item === 'project' && section === 'project' && local && <div className="settings-subnav">{([
+          ['settings-run-policy', copy.layout.runPolicy], ['settings-roles', copy.layout.rolesAndModels], ['settings-diagnosis', copy.layout.diagnosis],
+        ] as const).map(([target, label]) => <button key={target} type="button" className="settings-subnav__item"
+          onClick={() => document.getElementById(target)?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>{label}</button>)}</div>}
+      </Fragment>)}
+      </nav>
       <section className="settings-content" key={section} aria-label={copy[section]}>
         {(section !== 'assistant' || !local) && <h2>{copy[section]}</h2>}
         {section === 'preferences' && <Preferences />}
         {section === 'notifications' && <Notifications {...{ client, permission, requestPermission, local }} />}
-        {section === 'providers' && local && <GuidedSetupStep locale={locale} api={client} providersOnly activePrimary={false} onReady={() => {}} />}
+        {section === 'providers' && local && <>
+          <CliScanCacheSetting client={client} onToast={onToast} />
+          <GuidedSetupStep locale={locale} api={client} providersOnly activePrimary={false} onReady={() => {}} />
+        </>}
         {section === 'assistant' && local && <AssistantSettings onToast={onToast} running={running}
           onProfileSaved={assistantStore.setProfile} />}
         {section === 'project' && local && <>
+          <p className="settings-hint">{messages.settings.appliesImmediately}</p>
           <ProjectDefaults client={client} onToast={onToast} defaultsVersion={defaultsVersion} onSaved={onDefaultsSaved} />
           <DiagnosisDefaults client={client} onToast={onToast} />
-          <ProjectLineups client={client} draft={lineup} onSaved={onDefaultsSaved} />
-          <ProjectPricing client={client} pendingChange={pricingWrite} />
         </>}
         {!local && (section === 'project' || section === 'providers' || section === 'assistant') && <p>{mode === null ? copy.working : copy.localOnly}</p>}
-        {section === 'data' && <DataSection client={client} mode={mode} resetSession={resetSession} />}
+        {section === 'data' && <DataSection client={client} mode={mode} resetSession={resetSession} lineup={lineup} onLineupSaved={onDefaultsSaved} pricingWrite={pricingWrite} />}
       </section>
     </div>
   </dialog></TermHostProvider>;

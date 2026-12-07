@@ -1,0 +1,74 @@
+import './CliScanCacheSetting.css';
+import { useEffect, useId, useState } from 'react';
+import type { BatonApiClient } from '../../api/client';
+import { useI18n } from '../../i18n';
+import { Button } from '../ui/button';
+import { Input } from '../ui/input';
+import { SettingsGroup, SettingsRow } from './SettingsLayout';
+
+export interface CliScanCacheSettingProps {
+  client: Pick<BatonApiClient, 'getStudioSettings' | 'updateStudioSettings'>;
+  onToast(message: string, kind?: 'ok' | 'err'): void;
+}
+
+const MAX_MINUTES = 1440;
+
+/** How long Studio reuses a CLI scan. The server applies it, so it is stored on this device, not in the browser. */
+export function CliScanCacheSetting({ client, onToast }: CliScanCacheSettingProps) {
+  const { messages } = useI18n();
+  const copy = messages.settings.cliScanCache;
+  const id = useId();
+  const [saved, setSaved] = useState<number | null>(null);
+  const [draft, setDraft] = useState('');
+  const [failed, setFailed] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let current = true;
+    if (typeof client.getStudioSettings !== 'function') return () => { current = false; };
+    void client.getStudioSettings().then(
+      (settings) => {
+        if (!current) return;
+        setSaved(settings.cli_scan_cache_minutes);
+        setDraft(String(settings.cli_scan_cache_minutes));
+      },
+      () => { if (current) setFailed(true); },
+    );
+    return () => { current = false; };
+  }, [client]);
+
+  const value = /^\d+$/.test(draft.trim()) ? Number(draft.trim()) : NaN;
+  const valid = Number.isInteger(value) && value >= 0 && value <= MAX_MINUTES;
+
+  async function save() {
+    if (!valid || saving) return;
+    setSaving(true);
+    try {
+      const result = await client.updateStudioSettings({ cli_scan_cache_minutes: value });
+      setSaved(result.cli_scan_cache_minutes);
+      setDraft(String(result.cli_scan_cache_minutes));
+      onToast(copy.saved, 'ok');
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : String(error), 'err');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (failed && saved === null) return <p role="alert" data-cli-scan-cache="true">{copy.loadFailed}</p>;
+  if (saved === null) return null;
+  return (
+    <SettingsGroup title={messages.settings.layout.scanGroup} scope="device">
+      <form className="cli-scan-cache" data-cli-scan-cache="true" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+        <SettingsRow label={copy.label} htmlFor={id}
+          description={<>{copy.help}{!valid && <span role="alert" className="cli-scan-cache__error"> {copy.invalid}</span>}</>}>
+          <Input id={id} type="number" inputMode="numeric" min={0} max={MAX_MINUTES} step={1} value={draft}
+            aria-invalid={!valid} onChange={(event) => setDraft(event.target.value)} />
+          {(value !== saved || saving) && (
+            <Button type="submit" variant="outline" size="sm" disabled={!valid || saving}>{copy.save}</Button>
+          )}
+        </SettingsRow>
+      </form>
+    </SettingsGroup>
+  );
+}

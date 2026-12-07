@@ -11,7 +11,7 @@ import { Button } from '../ui/button';
 import { Input, Select } from '../ui/input';
 import { Switch } from '../ui/switch';
 import { ApprovalPolicyPicker } from './ApprovalPolicyPicker';
-import { ScopeBadge } from './ScopeBadge';
+import { SettingsGroup, SettingsRow } from './SettingsLayout';
 import { invalidateProjectRoles, readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 import {
   BUILTIN_MODEL_CATALOG, coerceEffort, effortOptionsFor, effortSourceFor, FAST_SPEED, modelsForProvider,
@@ -68,6 +68,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
   const [saving, setSaving] = useState<string | null>(null);
   const [editedLimits, setEditedLimits] = useState<Partial<Record<RunLimitKey, string>>>({});
   const limitsDraft = { ...limitDraft(config?.limits), ...editedLimits };
+  const layout = messages.settings.layout;
   const hasEditedLimits = Object.keys(editedLimits).length > 0;
   const [limitsError, setLimitsError] = useState<string | null>(null);
   const [editedPolicy, setEditedPolicy] = useState<ApprovalGate[] | null>(null);
@@ -159,46 +160,67 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
     return modelWithEffort(entry.id, coerceEffort(effort, options, fallback), offersFastSpeed(entry, provider) ? speed : '');
   }
 
+  const limitsSummary = config?.limits && limitKeys.some((key) => (config.limits?.[key] ?? 0) > 0)
+    ? limitKeys.filter((key) => (config.limits?.[key] ?? 0) > 0)
+      .map((key) => `${limitsCopy.fields[key]} ${config.limits?.[key]}`).join(' · ')
+    : layout.limitsSummaryNone;
+
   return (
-    <section>
-      <div className="grid min-w-0 gap-4">
-        <h3>{copy.title} <ScopeBadge scope="project" /></h3>
-        <p>{copy.description}</p>
-        {failed && <p role="alert">{copy.loadFailed}</p>}
-        {config && (
-          <fieldset className="grid min-w-0 gap-4" disabled={saving !== null}>
-            <fieldset className="flex min-w-0 flex-wrap gap-3">
-              <legend className="mb-2 text-lg font-semibold text-text-strong"><Term id="budget-profile">{copy.budget}</Term></legend>
-              {profiles.map((profile) => (
-                <label key={profile} className="flex items-center gap-1.5">
-                  <input type="radio" data-budget-option={profile === 'max_quality' ? 'performance' : profile} name={budgetGroupId + '-budget'} value={profile}
-                    checked={config.budget_profile === profile}
-                    onChange={() => void save('budget', async () => {
-                      const result = await client.setBudgetProfile(profile, workspace);
-                      applyConfig((current) => ({ ...current, budget_profile: result.budget_profile, model_catalog: result.model_catalog }));
-                    })} />
-                  {copy.scope}: {messages.budgetProfile.options[profile].label}
-                </label>
-              ))}
-            </fieldset>
+    <>
+      {failed && <p role="alert">{copy.loadFailed}</p>}
+      {!config && !failed && (
+        <SettingsGroup title={layout.runPolicy} scope="project">
+          <p className="settings-placeholder" role="status">{layout.loading}</p>
+        </SettingsGroup>
+      )}
+      {config && (
+        <fieldset className="settings-fieldset" disabled={saving !== null}>
+          <legend className="sr-only">{copy.title}</legend>
+          <SettingsGroup id="settings-run-policy" title={layout.runPolicy} scope="project" note={copy.description}>
+            <SettingsRow label={<Term id="budget-profile">{copy.budget}</Term>} description={layout.budgetHelp}>
+              <div className="settings-segmented" role="radiogroup" aria-label={copy.budget}>
+                {profiles.map((profile) => (
+                  <label key={profile} title={messages.budgetProfile.options[profile].tooltip}>
+                    <input type="radio" className="sr-only" data-budget-option={profile === 'max_quality' ? 'performance' : profile}
+                      name={budgetGroupId + '-budget'} value={profile}
+                      checked={config.budget_profile === profile}
+                      onChange={() => void save('budget', async () => {
+                        const result = await client.setBudgetProfile(profile, workspace);
+                        applyConfig((current) => ({ ...current, budget_profile: result.budget_profile, model_catalog: result.model_catalog }));
+                      })} />
+                    <span className="sr-only">{copy.scope}: </span>{messages.budgetProfile.options[profile].label}
+                  </label>
+                ))}
+              </div>
+            </SettingsRow>
+            <div className="settings-item" data-stacked>
             <fieldset className="grid min-w-0 gap-3" data-approval-policy>
-              <legend className="mb-2 text-lg font-semibold text-text-strong">
-                {!policyGates && <>{policyCopy.projectTitle}{' '}</>}
-                <ScopeBadge scope="project" />
-              </legend>
+              {/* The picker's own legend carries the title. */}
+              <legend className={policyGates ? 'sr-only' : 'settings-item__label'}>{policyCopy.projectTitle}</legend>
               {policyGates ? (
                 <>
                   <ApprovalPolicyPicker gates={policyGates} scope="project" disabled={saving !== null} onChange={setEditedPolicy} />
-                  <Button variant="outline" size="sm" className="justify-self-start" disabled={saving !== null || editedPolicy === null}
-                    aria-busy={saving === 'approval_policy'}
-                    onClick={() => { if (editedPolicy) saveApprovalPolicy(editedPolicy); }}>
-                    {policyCopy.save}
-                  </Button>
+                  {(editedPolicy !== null || saving === 'approval_policy') && (
+                    <Button variant="outline" size="sm" className="justify-self-start" disabled={saving !== null}
+                      aria-busy={saving === 'approval_policy'}
+                      onClick={() => { if (editedPolicy) saveApprovalPolicy(editedPolicy); }}>
+                      {policyCopy.save}
+                    </Button>
+                  )}
                 </>
               ) : <p>{policyCopy.unavailable}</p>}
             </fieldset>
+            </div>
             {config.limits ? (
-              <form data-run-limits className="grid min-w-0 gap-3" onSubmit={(event) => {
+              <details className="settings-item settings-details" open={hasEditedLimits || limitsError !== null || undefined}>
+              <summary>
+                <span className="settings-item__text">
+                  <span className="settings-item__label">{limitsCopy.title}</span>
+                  <span className="settings-item__description">{limitsCopy.description}</span>
+                </span>
+                <span className="settings-details__value">{limitsSummary}</span>
+              </summary>
+              <form data-run-limits className="grid min-w-0 gap-3 pt-3" onSubmit={(event) => {
                 event.preventDefault();
                 if (!hasEditedLimits) return;
                 const parsed: Partial<RunLimits> = {};
@@ -237,13 +259,10 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                   onToast(limitsCopy.saved, 'ok');
                 });
               }}>
-                <h3 className="text-lg font-semibold text-text-strong">
-                  {limitsCopy.title} <ScopeBadge scope="project" />
-                </h3>
-                <p>{limitsCopy.description}</p>
+                <div className="grid min-w-0 gap-3 sm:grid-cols-3">
                 {limitKeys.map((key) => (
                   <label key={key} className="grid gap-1 text-xs">
-                    {limitsCopy.fields[key]} ({copy.scope})
+                    {limitsCopy.fields[key]}<span className="sr-only"> ({copy.scope})</span>
                     <Input
                       type="text"
                       inputMode={key === 'max_invocations' ? 'numeric' : 'decimal'}
@@ -259,14 +278,19 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                     />
                   </label>
                 ))}
-                <p>{limitsCopy.costHint}</p>
+                </div>
+                <p className="settings-item__description">{limitsCopy.costHint}</p>
                 {limitsError ? <p role="alert">{limitsError}</p> : null}
-                <Button type="submit" variant="outline" size="sm" disabled={!hasEditedLimits}>
-                  {saving === 'limits' ? copy.saving : limitsCopy.save}
-                </Button>
+                {(hasEditedLimits || saving === 'limits') && (
+                  <Button type="submit" variant="outline" size="sm" disabled={!hasEditedLimits}>
+                    {saving === 'limits' ? copy.saving : limitsCopy.save}
+                  </Button>
+                )}
               </form>
+              </details>
             ) : null}
-            <h3 className="text-lg font-semibold text-text-strong"><Term id="role">{copy.rolesTitle}</Term></h3>
+          </SettingsGroup>
+          <SettingsGroup id="settings-roles" title={<Term id="role">{layout.rolesAndModels}</Term>} scope="project">
             {Object.entries(config.roles).map(([role, saved]) => {
               const edits = editedRoles[role];
               const draft = { ...saved, ...edits };
@@ -278,7 +302,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
               const custom = customMode[role] === true;
               const roleLabel = translateRole(role, locale);
               return (
-                <form key={role} className="grid min-w-0 gap-2 rounded-lg border border-border p-3"
+                <form key={role} className="settings-item settings-role"
                   onSubmit={(event) => {
                     event.preventDefault();
                     if (!edits || !parsed.model.trim()) return;
@@ -297,9 +321,17 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                       onToast(messages.toasts.savedRole(role, result.model), 'ok');
                     });
                   }}>
-                  <p className="text-sm font-medium text-text-strong">{roleLabel}</p>
-                  <div className="grid min-w-0 items-start gap-2 sm:grid-cols-[repeat(3,minmax(0,1fr))_auto]">
-                    <label className="grid min-w-0 gap-1 text-xs">{copy.provider} ({copy.scope})
+                  <div className="flex min-h-8 items-center justify-between gap-2">
+                    <p className="text-sm font-medium text-text-strong">{roleLabel}</p>
+                    {(edits || saving === role) && (
+                      <Button type="submit" variant="outline" size="sm" disabled={!edits || !parsed.model.trim()}>
+                        {saving === role ? copy.saving : copy.save}
+                      </Button>
+                    )}
+                  </div>
+                  {/* One row of equal-height fields; anything optional goes on its own full-width line below. */}
+                  <div className="grid min-w-0 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,1fr)]">
+                    <label className="grid min-w-0 gap-1 text-xs">{copy.provider}<span className="sr-only"> ({copy.scope})</span>
                       <Select name="provider" value={draft.provider} onChange={(event) => {
                         const provider = event.currentTarget.value;
                         const models = modelsForProvider(catalog.models, provider);
@@ -311,72 +343,73 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                         {providers.map((provider) => <option key={provider} value={provider}>{formatProviderDisplay(provider)}</option>)}
                       </Select>
                     </label>
-                    <div className="grid min-w-0 gap-2">
-                      <label className="grid min-w-0 gap-1 text-xs">{copy.model} ({copy.scope})
-                        <Select name="model" value={custom ? CUSTOM_MODEL : parsed.model} onChange={(event) => {
-                          const value = event.currentTarget.value;
-                          setCustomMode((current) => ({ ...current, [role]: value === CUSTOM_MODEL }));
-                          if (value === CUSTOM_MODEL) return;
-                          const picked = parseRoleSpec(value, draft.provider);
-                          const effort = value.includes('@') ? picked.effort : parsed.effort;
-                          const entry = providerModels.find((model) => model.id === picked.model);
-                          editRole(role, { model: entry
-                            ? catalogSpec(entry, draft.provider, effort, parsed.speed)
-                            : modelWithEffort(picked.model, effort) });
-                        }}>
-                          {!parsed.model && <option value="">-</option>}
-                          {providerModels.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
-                          {parsed.model && !selectedModel && parsed.model !== CUSTOM_MODEL
-                            && <option value={parsed.model}>{parsed.model} ({copy.customModelTag})</option>}
-                          <option value={CUSTOM_MODEL}>{copy.customModelOption}</option>
-                        </Select>
-                      </label>
-                      {custom && (
-                        <label className="grid min-w-0 gap-1 text-xs">{copy.customModelInput} ({copy.scope})
-                          <Input name="customModel" value={draft.model}
-                            onChange={(event) => editRole(role, { model: event.currentTarget.value })} />
-                        </label>
-                      )}
-                    </div>
-                    <div className="grid min-w-0 gap-1 text-xs">
-                      {selectedModel && !efforts.length ? <p>{messages.guided.setup.effortUnsupported}</p> : (
-                        <label className="grid min-w-0 gap-1">{copy.effort} ({copy.scope})
-                          <Select name="effort" value={parsed.effort} disabled={!parsed.model} onChange={(event) => {
-                            const effort = event.currentTarget.value;
-                            editRole(role, { model: selectedModel
-                              ? catalogSpec(selectedModel, draft.provider, effort, parsed.speed)
-                              : modelWithEffort(parsed.model, effort, parsed.speed) });
-                          }}>
+                    <label className="grid min-w-0 gap-1 text-xs">{copy.model}<span className="sr-only"> ({copy.scope})</span>
+                      <Select name="model" value={custom ? CUSTOM_MODEL : parsed.model} onChange={(event) => {
+                        const value = event.currentTarget.value;
+                        setCustomMode((current) => ({ ...current, [role]: value === CUSTOM_MODEL }));
+                        if (value === CUSTOM_MODEL) return;
+                        const picked = parseRoleSpec(value, draft.provider);
+                        const effort = value.includes('@') ? picked.effort : parsed.effort;
+                        const entry = providerModels.find((model) => model.id === picked.model);
+                        editRole(role, { model: entry
+                          ? catalogSpec(entry, draft.provider, effort, parsed.speed)
+                          : modelWithEffort(picked.model, effort) });
+                      }}>
+                        {!parsed.model && <option value="">-</option>}
+                        {providerModels.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
+                        {parsed.model && !selectedModel && parsed.model !== CUSTOM_MODEL
+                          && <option value={parsed.model}>{parsed.model} ({copy.customModelTag})</option>}
+                        <option value={CUSTOM_MODEL}>{copy.customModelOption}</option>
+                      </Select>
+                    </label>
+                    {selectedModel && !efforts.length ? (
+                      <p className="self-center text-xs text-muted-foreground">{messages.guided.setup.effortUnsupported}</p>
+                    ) : (
+                      <div className="grid min-w-0 gap-1 text-xs">
+                        <label htmlFor={`${budgetGroupId}-${role}-effort`}>{copy.effort}<span className="sr-only"> ({copy.scope})</span></label>
+                        <div className="flex min-w-0 items-center gap-2">
+                          <Select id={`${budgetGroupId}-${role}-effort`} name="effort" className="min-w-0 flex-1" value={parsed.effort}
+                            disabled={!parsed.model} onChange={(event) => {
+                              const effort = event.currentTarget.value;
+                              editRole(role, { model: selectedModel
+                                ? catalogSpec(selectedModel, draft.provider, effort, parsed.speed)
+                                : modelWithEffort(parsed.model, effort, parsed.speed) });
+                            }}>
                             {(!selectedModel || !parsed.effort) && <option value="">—</option>}
-                            {efforts.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+                            {efforts.map(({ id, label }) => <option key={id} value={id}>
+                              {messages.settings.effortNames[id as keyof typeof messages.settings.effortNames] ?? label}
+                            </option>)}
                             {parsed.effort && !efforts.some(({ id }) => id === parsed.effort)
                               && <option value={parsed.effort}>{parsed.effort}</option>}
                           </Select>
-                        </label>
-                      )}
-                      {offersFastSpeed(selectedModel, draft.provider) && parsed.effort && (
-                        <label className="flex items-center gap-2" title={messages.guided.setup.speedFastHint}>
-                          <Switch checked={parsed.speed === FAST_SPEED} aria-label={messages.guided.setup.speedFast}
-                            onCheckedChange={(on) => editRole(role, {
-                              model: modelWithEffort(parsed.model, parsed.effort, on ? FAST_SPEED : ''),
-                            })} />
-                          <span>{messages.guided.setup.speedFast}</span>
-                        </label>
-                      )}
-                      {effortSourceFor(selectedModel, draft.provider) === 'default' && (
-                        <p className="text-muted-foreground">{messages.guided.setup.effortUnverified}</p>
-                      )}
-                    </div>
-                    <Button type="submit" variant="outline" size="sm" className="self-end" disabled={!edits || !parsed.model.trim()}>
-                      {saving === role ? copy.saving : copy.save}
-                    </Button>
+                          {offersFastSpeed(selectedModel, draft.provider) && parsed.effort && (
+                            <label className="flex shrink-0 items-center gap-1.5 whitespace-nowrap" title={messages.guided.setup.speedFastHint}>
+                              <Switch checked={parsed.speed === FAST_SPEED} aria-label={messages.guided.setup.speedFast}
+                                onCheckedChange={(on) => editRole(role, {
+                                  model: modelWithEffort(parsed.model, parsed.effort, on ? FAST_SPEED : ''),
+                                })} />
+                              <span>{messages.guided.setup.speedFast}</span>
+                            </label>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
+                  {custom && (
+                    <label className="grid min-w-0 gap-1 text-xs">{copy.customModelInput}<span className="sr-only"> ({copy.scope})</span>
+                      <Input name="customModel" value={draft.model}
+                        onChange={(event) => editRole(role, { model: event.currentTarget.value })} />
+                    </label>
+                  )}
+                  {effortSourceFor(selectedModel, draft.provider) === 'default' && (
+                    <p className="text-xs text-muted-foreground">{messages.guided.setup.effortUnverified}</p>
+                  )}
                 </form>
               );
             })}
-          </fieldset>
-        )}
-      </div>
-    </section>
+          </SettingsGroup>
+        </fieldset>
+      )}
+    </>
   );
 }

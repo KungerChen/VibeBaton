@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import type { BatonApiClient, NotificationsTestResponse } from '../../api/client';
 import { useI18n } from '../../i18n';
-import { useTheme } from '../../theme';
-import { ScopeBadge } from './ScopeBadge';
+import { Button } from '../ui/button';
+import { SettingsGroup, SettingsRow } from './SettingsLayout';
 
 const channels = new Set(['webhook', 'desktop_toast', 'terminal_bell']);
 const reasons = new Set(['not_configured', 'not_windows', 'not_a_tty', 'invalid_url', 'delivery_failed',
@@ -11,17 +11,22 @@ const reasons = new Set(['not_configured', 'not_windows', 'not_a_tty', 'invalid_
 export function NotificationResults({ result }: { result: NotificationsTestResponse }) {
   const { messages: { settings } } = useI18n();
   if (result.channels.length === 0) return <p role="status">{settings.noChannels}</p>;
-  return <ul aria-live="polite">{result.channels.map(({ channel, status, reason }, i) =>
-    <li className="settings-row" key={i}><span>{channels.has(channel) ? channel : settings.unknown}</span>
-      <strong>{status === 'sent' || status === 'failed' || status === 'skipped' ? settings[status] : settings.unknown}</strong>{reason && <code>{reasons.has(reason) ? reason : 'unknown'}</code>}
-    </li>)}</ul>;
+  return <ul aria-live="polite">{result.channels.map(({ channel, status, reason }, i) => {
+    const reasonCode = reason ? (reasons.has(reason) ? reason : 'unknown') : null;
+    return <li className="settings-row" key={i}>
+      <span data-channel={channels.has(channel) ? channel : 'unknown'}>
+        {channels.has(channel) ? settings.channelNames[channel as keyof typeof settings.channelNames] : settings.unknown}
+      </span>
+      <strong>{status === 'sent' || status === 'failed' || status === 'skipped' ? settings[status] : settings.unknown}</strong>
+      {reasonCode && <span data-reason={reasonCode}>{settings.reasonText[reasonCode as keyof typeof settings.reasonText]}</span>}
+    </li>;
+  })}</ul>;
 }
 
 export function Notifications({ client, permission, requestPermission, local }: {
   client: BatonApiClient; permission: NotificationPermission | 'unsupported'; requestPermission(): Promise<void>; local: boolean;
 }) {
   const { messages } = useI18n();
-  const { previewSound } = useTheme();
   const [result, setResult] = useState<NotificationsTestResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -31,18 +36,25 @@ export function Notifications({ client, permission, requestPermission, local }: 
     catch { setFailed(true); }
     finally { setBusy(false); }
   }
+  const settings = messages.settings;
   return <>
-    <section><h3>{messages.settings.permission} <ScopeBadge scope="device" /></h3>
-      <div className="settings-row"><span>{messages.settings[permission]}</span>
-        {permission === 'default' && <button type="button" onClick={requestPermission}>{messages.attention.enableDesktopAlerts}</button>}
-      </div>
-    </section>
-    <button type="button" onClick={previewSound}>{messages.header.soundPreview}</button>
-    <section><h3>baton.toml</h3>
-      <button type="button" disabled={busy || !local} data-notifications-test onClick={testChannels}>{busy ? messages.settings.testing : messages.settings.test}</button>
-      {!local && <p>{messages.settings.localOnly}</p>}
-      {result && <NotificationResults result={result} />}
-      {failed && <p role="alert">{messages.settings.failed}</p>}
-    </section>
+    <SettingsGroup title={settings.permission} scope="device">
+      <SettingsRow label={settings[permission]} description={permission === 'denied' ? settings.deniedHelp : settings.layout.notificationsHelp}>
+        {permission === 'default' && <Button size="sm" variant="outline" onClick={requestPermission}>{messages.attention.enableDesktopAlerts}</Button>}
+      </SettingsRow>
+    </SettingsGroup>
+    <SettingsGroup title={settings.projectChannels} scope="project">
+      <SettingsRow label={settings.test} description={local ? settings.layout.channelsHelp : settings.localOnly}>
+        <Button size="sm" variant="outline" disabled={busy || !local} data-notifications-test onClick={testChannels}>
+          {busy ? settings.testing : settings.layout.runTest}
+        </Button>
+      </SettingsRow>
+      {(result || failed) && (
+        <SettingsRow label={settings.layout.testResult} stacked>
+          {result && <NotificationResults result={result} />}
+          {failed && <p role="alert">{settings.failed}</p>}
+        </SettingsRow>
+      )}
+    </SettingsGroup>
   </>;
 }

@@ -1059,7 +1059,7 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     await screen.click(screen.button(MESSAGES.en.guided.setup.login));
     const scan = deferred<CliRegistryScanResponse>();
     api.scanCliRegistry.mockReturnValueOnce(scan.promise);
-    await screen.click(screen.button(MESSAGES.en.guided.setup.scanClis));
+    await screen.click(screen.button(MESSAGES.en.guided.setup.rescan));
     await act(async () => { screen.focus(); screen.focus(); });
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
     await act(async () => { scan.resolve(scanResponse(['ready', 'missing'])); });

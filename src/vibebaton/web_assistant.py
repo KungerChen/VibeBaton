@@ -225,6 +225,7 @@ def _cli_options(
 
 def get_models(server: _CanvasHTTPServer) -> tuple[int, dict[str, object]]:
     """List model choices and the workspace readiness rows used by the offline guide."""
+    from .studio_settings import cli_scan_max_age_sec
     from .web_server import _BadRequest, _model_catalog_cache_path
 
     with server.config_lock:
@@ -240,7 +241,10 @@ def get_models(server: _CanvasHTTPServer) -> tuple[int, dict[str, object]]:
         for name, provider in config.providers.items() if provider.type == "http"
     ]
     try:
-        readiness = build_readiness_snapshot(repo_root, config, server.credentials_path, models=catalog).providers
+        readiness = build_readiness_snapshot(
+            repo_root, config, server.credentials_path, models=catalog,
+            scan_max_age_sec=cli_scan_max_age_sec(server.credentials_path),
+        ).providers
     except Exception:  # noqa: BLE001 - preserve the HTTP choices if a local readiness check fails.
         readiness = ()
     models = providers.get(api.source)

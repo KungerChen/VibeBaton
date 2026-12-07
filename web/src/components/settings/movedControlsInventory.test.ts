@@ -130,10 +130,11 @@ describe('Settings Centre sections, scope labels, and moved-controls inventory',
     expect(allProd).toContain('vibebaton.termLens.known');
   });
 
-  test('notifications section hosts browser permission, sound preview, and channel test', () => {
+  test('notifications section hosts browser permission and channel test; the sound preview lives with the sound setting', () => {
     const notifs = sectionSource('notifications');
     expect(notifs).toMatch(/Notification|requestPermission/);
-    expect(notifs).toMatch(/\bpreviewSound\b/);
+    expect(notifs).not.toMatch(/\bpreviewSound\b/);
+    expect(sectionSource('preferences')).toMatch(/\bpreviewSound\b/);
     expect(notifs).toMatch(/\btestNotifications\b|\/api\/notifications\/test/);
   });
 
@@ -307,10 +308,12 @@ describe('mounted Settings Centre', () => {
       await click(find((el) => el.attributes['data-settings-nav'] === section));
       expect(props.onNavigate).toHaveBeenLastCalledWith(section);
     }
-    const fields = collectElements(container, (el) => el.tagName === 'FIELDSET');
-    expect(collectElements(container, (el) => el.attributes['data-scope'] === 'device')).toHaveLength(8);
-    expect(fields).toHaveLength(7);
-    expect(fields.map((field) => collectElements(field, (el) => el.attributes['data-scope'] === 'device').length)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+    // Every preference is per device, so the page says so once instead of on each group.
+    const groups = collectElements(container, (el) => el.tagName === 'SECTION' && (el.attributes.class ?? '').split(/\s+/).includes('settings-group'));
+    expect(groups.map((group) => collectElements(group, (el) => el.tagName === 'H3')[0]?.textContent)).toEqual([
+      msg.settings.layout.appearance, msg.settings.expression.title, msg.settings.layout.sound, msg.settings.layout.reading,
+    ]);
+    expect(collectElements(container, (el) => el.attributes['data-scope'] === 'device')).toHaveLength(1);
     for (const text of [msg.settings.theme, msg.settings.language, msg.header.soundTitle, msg.settings.motion,
       msg.guided.brainstorm.typewriter, msg.settings.lens, msg.settings.resetWords]) expect(container.textContent).toContain(text);
     const styleFields = collectElements(dialog, (el) => el.tagName === 'SELECT' && 'data-pref-expression' in el.attributes);
@@ -337,7 +340,8 @@ describe('mounted Settings Centre', () => {
     expect(storage.getItem('vibebaton.termLens')).toBeNull();
     await click(lens);
     expect(storage.getItem('vibebaton.termLens')).toBe('off');
-    await click(button(msg.settings.resetWords + ' (1)'));
+    expect(container.textContent).toContain(msg.settings.layout.knownWords + (locale === 'zh' ? '（1）' : ' (1)'));
+    await click(button(msg.settings.resetWords));
     expect(getKnownTermIds()).toEqual([]);
     await click(find((el) => 'data-settings-close' in el.attributes));
     expect(props.onClose).toHaveBeenCalledOnce();
@@ -366,15 +370,15 @@ describe('mounted Settings Centre', () => {
     await renderSection('notifications');
     await click(button(MESSAGES.en.attention.enableDesktopAlerts));
     expect(props.requestPermission).toHaveBeenCalledOnce();
-    const action = button(MESSAGES.en.settings.test);
+    const action = button(MESSAGES.en.settings.layout.runTest);
     await click(action);
     expect(container.textContent).toContain(MESSAGES.en.settings.noChannels);
     await click(action);
     expect(container.textContent).not.toContain(MESSAGES.en.settings.noChannels);
-    for (const text of ['webhook', 'Skipped', 'not_configured']) expect(container.textContent).toContain(text);
+    for (const text of ['Webhook', 'Skipped', 'Not configured']) expect(container.textContent).toContain(text);
     await click(action);
     expect(testChannels).toHaveBeenCalledTimes(3);
-    for (const text of ['webhook', 'Failed', 'delivery_failed', 'Skipped', 'not_a_tty', 'desktop_toast', 'Sent']) expect(container.textContent).toContain(text);
+    for (const text of ['Webhook', 'Failed', 'Delivery failed', 'Skipped', 'No terminal attached', 'Desktop notification', 'Sent']) expect(container.textContent).toContain(text);
     expect(container.textContent).not.toMatch(/private|https:/);
   });
 
@@ -389,10 +393,10 @@ describe('mounted Settings Centre', () => {
     expect(container.textContent).toContain('OPENAI_API_KEYSet');
     expect(container.textContent).toContain('ANTHROPIC_API_KEYNot set');
     expect(collectElements(container, (el) => el.attributes.type === 'password')).toHaveLength(0);
-    await click(find((el) => el.tagName === 'BUTTON' && propsOf(el)['aria-label'] === 'Doctor check codex_sub'));
+    await click(find((el) => el.tagName === 'BUTTON' && propsOf(el)['aria-label'] === `${MESSAGES.en.settings.doctor} codex_sub`));
     expect(doctor).toHaveBeenCalledWith({ provider: 'codex_sub' });
     expect(container.textContent).toContain(MESSAGES.en.settings.doctorOk);
-    await click(button(MESSAGES.en.guided.setup.scanClis));
+    await click(button(MESSAGES.en.guided.setup.rescan));
     expect(scan).toHaveBeenCalledTimes(2);
   });
 
@@ -407,8 +411,12 @@ describe('mounted Settings Centre', () => {
     });
     await renderSection('project');
     for (const key of ['eco', 'balanced', 'performance']) find((el) => el.attributes['data-budget-option'] === key);
-    expect(container.textContent).toContain(MESSAGES.en.projectDefaults.rolesTitle);
-    for (const title of [MESSAGES.en.guided.setup.savedProfilesTitle, MESSAGES.en.pricing.title]) {
+    expect(container.textContent).toContain(MESSAGES.en.settings.layout.rolesAndModels);
+    expect(find((el) => el.tagName === 'H3' && el.textContent.includes(MESSAGES.en.settings.layout.runPolicy)).textContent)
+      .toContain(MESSAGES.en.settings.projectDefault);
+    // Saved lineups and model pricing live on this device, so they sit under the device data section.
+    await renderSection('data');
+    for (const title of [MESSAGES.en.guided.setup.savedProfilesTitle, MESSAGES.en.settings.layout.pricing]) {
       expect(find((el) => el.tagName === 'H3' && el.textContent.includes(title)).textContent).toContain('This device only');
     }
     const autoTeamSwitch = find((el) => el.attributes.role === 'switch'
