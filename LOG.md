@@ -3604,3 +3604,11 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 
 - **发车**：用执行器快照（`dce92d6`，含审查出错走备用与在途批准重新派发两处引擎修复、claude 令牌注入）以隐藏窗口执行 `run --mode overnight --detach`（这次不带 `-Wait`），运行 `run-20261207-063637-9e16dc`，守护进程 pid 78244。审批策略取项目默认 `smart_guard`，门禁超时 3600 秒；规划与里程碑审查为 claude（codex 备用），两个 Codex 执行角色为快速档。
 - **验证**：运行已创建，守护进程在跑。施工结果未验证。
+
+<a id="20261207-160000-p15-m1-scope-decisions"></a>
+### [20261207-160000-p15-m1-scope-decisions] Phase 15 M1：两次任务范围补授权，M1 通过并合入 dev
+
+- **M1-T3（导出）**：任务说明要求实现 `web_assistant_memory.post_export`，但规划漏把该文件列进白名单，执行方申请修订。处理：记 `task_scope_extended` 补入该文件后批准，附言限定只改 `post_export` 及其导入（其余处理器归并行的 M1-T2），状态码映射放在 `post_export`、构建逻辑留在 `assistant_export.build_export`。放弃的方案：驳回改由 T6 实现——会让 T3 的验收测试无处落地。
+- **M1-T2（记忆与日志接口）**：复核方指出三处：任务说明写的 400 `MEMORY_FULL` / 400 `VALIDATION` 与 M1-T1 已实现的 409 `MEMORY_FULL` / 400 `INVALID_MEMORY` 不一致；`tests/test_assistant_memory_store.py` 的 501 占位断言不在本任务白名单；`PATCH` 显式 `null` 被当作省略。处理：RFC 未规定这两个状态码，以已实现的为准、任务说明那两处作废；501 占位断言交给整合任务 M1-T6（把该测试文件补进 T6 白名单）；`null` 校验在 T2 内修复。放弃的方案：给 T2 放开 `web_server.py`——与 T6 争同一文件。
+- **结果**：M1 门禁（全量 Python、前端测试、类型检查、构建）全部通过，claude opus 审查通过，M1 合入 dev；M2 已开工。
+- **另记**：查明 Phase 14 失败诊断全为「无法判断」的根因（诊断提示词约 36KB 超过 20000 字参数上限被换成读文件指针，agy 读取被拒、回答为空被记为 undetermined）；工作区里另一会话的未提交修法经实测可用，用户批准 P15 合入后单独提交。助手每次打开等约 4.5 秒（每次串行探测 7 个 CLI）与重放回答的根因也已查明，用户定 CLI 扫描缓存可设置、默认 10 分钟，P15 合入后修。

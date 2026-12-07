@@ -251,3 +251,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261207-074500-engine-reviewer-fallback-and-reopened-tasks | 2026-12-07 | 引擎修复：审查调用出错依次走备用、全失败停下等人（不再当驳回触发修复轮）；在途批准的暂停任务同轮重新派发 | [LOG.md:3585](LOG.md#20261207-074500-engine-reviewer-fallback-and-reopened-tasks) | 与本条记录同一提交
 20261207-083000-rfc-p15-assistant-ic | 2026-12-07 | 立项 Phase 15 助手 I-c（记忆只在明确要求时写入、两档对话、日志与导出、人设）：对抗复核两轮修 24 处，P14 RFC 归档 | [LOG.md:3593](LOG.md#20261207-083000-rfc-p15-assistant-ic) | 与本条记录同一提交
 20261207-084000-p15-bootstrap-start | 2026-12-07 | Phase 15 自举运行 9e16dc 发车（快照 dce92d6，规划与审查回到 claude） | [LOG.md:3602](LOG.md#20261207-084000-p15-bootstrap-start) | 与本条记录同一提交
+20261207-160000-p15-m1-scope-decisions | 2026-12-07 | Phase 15 M1 两次任务范围补授权（T3 导出补文件、T2 错误码以实现为准并把 501 占位交给 T6），M1 通过合入 dev | [LOG.md:3609](LOG.md#20261207-160000-p15-m1-scope-decisions) | 与本条记录同一提交
