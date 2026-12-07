@@ -159,6 +159,17 @@
   min-width: 12rem;
 }
 
+/* On a narrow screen the table scrolls sideways; keep Edit in view at the right edge. */
+@media (max-width: 767px) {
+  .pricing-modal__actions {
+    position: sticky;
+    right: 0;
+    min-width: 0;
+    background: var(--card);
+    box-shadow: -1px 0 0 var(--border);
+  }
+}
+
 .pricing-modal__row-actions {
   display: flex;
   flex-wrap: wrap;

@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useId, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import {
   APPROVAL_GATES,
@@ -14,12 +14,14 @@ export interface ApprovalPolicyPickerProps {
   onChange(gates: ApprovalGate[]): void;
   scope: 'project' | 'run';
   disabled?: boolean;
+  /** Shown after the title inside the legend, e.g. a scope badge. */
+  titleAddon?: ReactNode;
 }
 
 const presets = Object.keys(APPROVAL_PRESETS) as (keyof typeof APPROVAL_PRESETS)[];
 
 /** Controlled gate selection. The caller owns persistence and the primary action. */
-export function ApprovalPolicyPicker({ gates, onChange, scope, disabled = false }: ApprovalPolicyPickerProps) {
+export function ApprovalPolicyPicker({ gates, onChange, scope, disabled = false, titleAddon }: ApprovalPolicyPickerProps) {
   const { messages } = useI18n();
   const copy = messages.approvalPolicy;
   const id = useId();
@@ -43,6 +45,7 @@ export function ApprovalPolicyPicker({ gates, onChange, scope, disabled = false 
       >
         <legend className="approval-policy-picker__legend" id={`${id}-label`}>
           {scope === 'project' ? copy.projectTitle : copy.runTitle}
+          {titleAddon ? <> {titleAddon}</> : null}
         </legend>
         <div className="approval-policy-picker__options">
           {presets.map((name) => (

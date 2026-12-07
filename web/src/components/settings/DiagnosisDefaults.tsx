@@ -4,6 +4,7 @@ import type { BatonApiClient } from '../../api/client';
 import type { DiagnosisSettings } from '../../api/diagnosis';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
+import { Switch } from '../ui/switch';
 import { Modal } from '../ui/Modal';
 import { ScopeBadge } from './ScopeBadge';
 import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
@@ -90,19 +91,15 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
             </span>
             <p id={`${id}-${key}-help`}>{help}</p>
           </div>
-          <button
+          <Switch
             ref={key === 'auto_apply' ? autoApplySwitch : undefined}
-            type="button"
-            role="switch"
-            aria-checked={config[key]}
+            checked={config[key]}
             aria-labelledby={`${id}-${key}`}
             aria-describedby={`${id}-${key}-help`}
             data-diagnosis-setting={key}
             disabled={saving}
-            onClick={() => toggle(key)}
-          >
-            {config[key] ? messages.settings.on : messages.settings.off}
-          </button>
+            onCheckedChange={() => toggle(key)}
+          />
         </div>
       ))}
       {confirming && (

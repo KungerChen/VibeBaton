@@ -68,6 +68,17 @@
 .settings-pref { border-bottom: 1px solid var(--border); padding-bottom: 0.75rem; }
 /* Inside the settings panel a section is a titled block, not another card. */
 .settings-content .guided-setup__card { padding: 0; border: 0; border-radius: 0; background: none; }
+.settings-content .settings-hint {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+/* Separates per-device settings from the project's own settings on the Project page. */
+.settings-content .settings-group-title {
+  margin-top: 0.5rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border-strong);
+}
 .settings-scope-badge {
   display: inline-block;
   margin-inline-start: 0.25rem;

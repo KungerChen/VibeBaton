@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import type { BatonApiClient, NotificationsTestResponse } from '../../api/client';
 import { useI18n } from '../../i18n';
-import { useTheme } from '../../theme';
 import { ScopeBadge } from './ScopeBadge';
 
 const channels = new Set(['webhook', 'desktop_toast', 'terminal_bell']);
@@ -11,17 +10,22 @@ const reasons = new Set(['not_configured', 'not_windows', 'not_a_tty', 'invalid_
 export function NotificationResults({ result }: { result: NotificationsTestResponse }) {
   const { messages: { settings } } = useI18n();
   if (result.channels.length === 0) return <p role="status">{settings.noChannels}</p>;
-  return <ul aria-live="polite">{result.channels.map(({ channel, status, reason }, i) =>
-    <li className="settings-row" key={i}><span>{channels.has(channel) ? channel : settings.unknown}</span>
-      <strong>{status === 'sent' || status === 'failed' || status === 'skipped' ? settings[status] : settings.unknown}</strong>{reason && <code>{reasons.has(reason) ? reason : 'unknown'}</code>}
-    </li>)}</ul>;
+  return <ul aria-live="polite">{result.channels.map(({ channel, status, reason }, i) => {
+    const reasonCode = reason ? (reasons.has(reason) ? reason : 'unknown') : null;
+    return <li className="settings-row" key={i}>
+      <span data-channel={channels.has(channel) ? channel : 'unknown'}>
+        {channels.has(channel) ? settings.channelNames[channel as keyof typeof settings.channelNames] : settings.unknown}
+      </span>
+      <strong>{status === 'sent' || status === 'failed' || status === 'skipped' ? settings[status] : settings.unknown}</strong>
+      {reasonCode && <span data-reason={reasonCode}>{settings.reasonText[reasonCode as keyof typeof settings.reasonText]}</span>}
+    </li>;
+  })}</ul>;
 }
 
 export function Notifications({ client, permission, requestPermission, local }: {
   client: BatonApiClient; permission: NotificationPermission | 'unsupported'; requestPermission(): Promise<void>; local: boolean;
 }) {
   const { messages } = useI18n();
-  const { previewSound } = useTheme();
   const [result, setResult] = useState<NotificationsTestResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -38,7 +42,6 @@ export function Notifications({ client, permission, requestPermission, local }: 
       </div>
       {permission === 'denied' && <p>{messages.settings.deniedHelp}</p>}
     </section>
-    <button type="button" onClick={previewSound}>{messages.header.soundPreview}</button>
     <section><h3>{messages.settings.projectChannels}</h3>
       <button type="button" disabled={busy || !local} data-notifications-test onClick={testChannels}>{busy ? messages.settings.testing : messages.settings.test}</button>
       {!local && <p>{messages.settings.localOnly}</p>}

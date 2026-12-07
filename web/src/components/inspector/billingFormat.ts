@@ -31,6 +31,14 @@ export function formatUsd(value: number | null | undefined, locale: Locale): str
   });
 }
 
+/** Per-million-token prices: two decimals, more only when a price needs them ($1.00, $0.10, $0.075). */
+export function formatUnitPrice(value: number | null | undefined, locale: Locale): string {
+  if (value == null || !Number.isFinite(value)) return missingValue;
+  return value.toLocaleString(locale, {
+    style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol', minimumFractionDigits: 2, maximumFractionDigits: 4,
+  });
+}
+
 export function formatTokenCount(n: number | undefined, locale: Locale): string {
   if (n == null || !Number.isFinite(n)) return missingValue;
   if (Math.abs(n) >= 1_000_000) {

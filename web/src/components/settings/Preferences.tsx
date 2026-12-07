@@ -5,6 +5,7 @@ import { useTheme } from '../../theme';
 import { DEFAULT_EXPRESSION_STYLE, setExpressionStyle, useExpressionStyle } from '../../lib/expressionStyle';
 import { Button } from '../ui/button';
 import { Select } from '../ui/input';
+import { Switch } from '../ui/switch';
 import { setTypewriterOn, useTypewriterPref } from '../guided/typewriterStore';
 import { useTermLensStore, setTermLensOn, resetKnownTerms } from '../term/termStore';
 import { ScopeBadge } from './ScopeBadge';
@@ -62,9 +63,7 @@ export function Preferences() {
   const { on, knownTermIds } = useTermLensStore();
   const typewriter = useTypewriterPref();
   const switchControl = (label: string, checked: boolean, change: (value: boolean) => void) =>
-    <button type="button" role="switch" aria-label={label} aria-checked={checked} onClick={() => change(!checked)}>
-      {checked ? copy.on : copy.off}
-    </button>;
+    <Switch aria-label={label} checked={checked} onCheckedChange={change} />;
 
   return <>
     <Preference title={copy.theme}>{(['light', 'dark'] as const).map((value) =>
@@ -87,7 +86,7 @@ export function Preferences() {
     </Preference>
     <Preference title={copy.lens}>{switchControl(copy.lens, on, setTermLensOn)}</Preference>
     <div className="settings-row">
-      <button type="button" disabled={!knownTermIds.length} onClick={resetKnownTerms}>{copy.resetWords} ({knownTermIds.length})</button>
+      <button type="button" disabled={!knownTermIds.length} onClick={resetKnownTerms}>{copy.resetWords}{locale === 'zh' ? `（${knownTermIds.length}）` : ` (${knownTermIds.length})`}</button>
       <ScopeBadge scope="device" />
     </div>
     <p>{copy.knownWordsHelp}{locale === 'en' && ' '}<Term id="local-storage">{copy.browserStorage}</Term>{locale === 'zh' ? '。' : '.'}</p>

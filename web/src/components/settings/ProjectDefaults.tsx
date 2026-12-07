@@ -182,18 +182,22 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
               ))}
             </fieldset>
             <fieldset className="grid min-w-0 gap-3" data-approval-policy>
-              <legend className="mb-2 text-lg font-semibold text-text-strong">
-                {!policyGates && <>{policyCopy.projectTitle}{' '}</>}
-                <ScopeBadge scope="project" />
+              {/* With a policy, the picker's own legend carries the title and the scope badge. */}
+              <legend className={policyGates ? 'sr-only' : 'mb-2 text-lg font-semibold text-text-strong'}>
+                {policyCopy.projectTitle}{' '}
+                {!policyGates && <ScopeBadge scope="project" />}
               </legend>
               {policyGates ? (
                 <>
-                  <ApprovalPolicyPicker gates={policyGates} scope="project" disabled={saving !== null} onChange={setEditedPolicy} />
-                  <Button variant="outline" size="sm" className="justify-self-start" disabled={saving !== null || editedPolicy === null}
-                    aria-busy={saving === 'approval_policy'}
-                    onClick={() => { if (editedPolicy) saveApprovalPolicy(editedPolicy); }}>
-                    {policyCopy.save}
-                  </Button>
+                  <ApprovalPolicyPicker gates={policyGates} scope="project" disabled={saving !== null} onChange={setEditedPolicy}
+                    titleAddon={<ScopeBadge scope="project" />} />
+                  {(editedPolicy !== null || saving === 'approval_policy') && (
+                    <Button variant="outline" size="sm" className="justify-self-start" disabled={saving !== null}
+                      aria-busy={saving === 'approval_policy'}
+                      onClick={() => { if (editedPolicy) saveApprovalPolicy(editedPolicy); }}>
+                      {policyCopy.save}
+                    </Button>
+                  )}
                 </>
               ) : <p>{policyCopy.unavailable}</p>}
             </fieldset>
@@ -261,9 +265,11 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                 ))}
                 <p>{limitsCopy.costHint}</p>
                 {limitsError ? <p role="alert">{limitsError}</p> : null}
-                <Button type="submit" variant="outline" size="sm" disabled={!hasEditedLimits}>
-                  {saving === 'limits' ? copy.saving : limitsCopy.save}
-                </Button>
+                {(hasEditedLimits || saving === 'limits') && (
+                  <Button type="submit" variant="outline" size="sm" disabled={!hasEditedLimits}>
+                    {saving === 'limits' ? copy.saving : limitsCopy.save}
+                  </Button>
+                )}
               </form>
             ) : null}
             <h3 className="text-lg font-semibold text-text-strong"><Term id="role">{copy.rolesTitle}</Term></h3>
@@ -348,7 +354,9 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                               : modelWithEffort(parsed.model, effort, parsed.speed) });
                           }}>
                             {(!selectedModel || !parsed.effort) && <option value="">—</option>}
-                            {efforts.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+                            {efforts.map(({ id, label }) => <option key={id} value={id}>
+                              {messages.settings.effortNames[id as keyof typeof messages.settings.effortNames] ?? label}
+                            </option>)}
                             {parsed.effort && !efforts.some(({ id }) => id === parsed.effort)
                               && <option value={parsed.effort}>{parsed.effort}</option>}
                           </Select>
@@ -367,9 +375,11 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                         <p className="text-muted-foreground">{messages.guided.setup.effortUnverified}</p>
                       )}
                     </div>
-                    <Button type="submit" variant="outline" size="sm" className="self-end" disabled={!edits || !parsed.model.trim()}>
-                      {saving === role ? copy.saving : copy.save}
-                    </Button>
+                    {(edits || saving === role) && (
+                      <Button type="submit" variant="outline" size="sm" className="self-end" disabled={!edits || !parsed.model.trim()}>
+                        {saving === role ? copy.saving : copy.save}
+                      </Button>
+                    )}
                   </div>
                 </form>
               );

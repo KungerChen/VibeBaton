@@ -129,10 +129,11 @@ describe('Settings Centre sections, scope labels, and moved-controls inventory',
     expect(allProd).toContain('vibebaton.termLens.known');
   });
 
-  test('notifications section hosts browser permission, sound preview, and channel test', () => {
+  test('notifications section hosts browser permission and channel test; the sound preview lives with the sound setting', () => {
     const notifs = sectionSource('notifications');
     expect(notifs).toMatch(/Notification|requestPermission/);
-    expect(notifs).toMatch(/\bpreviewSound\b/);
+    expect(notifs).not.toMatch(/\bpreviewSound\b/);
+    expect(sectionSource('preferences')).toMatch(/\bpreviewSound\b/);
     expect(notifs).toMatch(/\btestNotifications\b|\/api\/notifications\/test/);
   });
 
@@ -336,7 +337,7 @@ describe('mounted Settings Centre', () => {
     expect(storage.getItem('vibebaton.termLens')).toBeNull();
     await click(lens);
     expect(storage.getItem('vibebaton.termLens')).toBe('off');
-    await click(button(msg.settings.resetWords + ' (1)'));
+    await click(button(msg.settings.resetWords + (locale === 'zh' ? '（1）' : ' (1)')));
     expect(getKnownTermIds()).toEqual([]);
     await click(find((el) => 'data-settings-close' in el.attributes));
     expect(props.onClose).toHaveBeenCalledOnce();
@@ -370,10 +371,10 @@ describe('mounted Settings Centre', () => {
     expect(container.textContent).toContain(MESSAGES.en.settings.noChannels);
     await click(action);
     expect(container.textContent).not.toContain(MESSAGES.en.settings.noChannels);
-    for (const text of ['webhook', 'Skipped', 'not_configured']) expect(container.textContent).toContain(text);
+    for (const text of ['Webhook', 'Skipped', 'Not configured']) expect(container.textContent).toContain(text);
     await click(action);
     expect(testChannels).toHaveBeenCalledTimes(3);
-    for (const text of ['webhook', 'Failed', 'delivery_failed', 'Skipped', 'not_a_tty', 'desktop_toast', 'Sent']) expect(container.textContent).toContain(text);
+    for (const text of ['Webhook', 'Failed', 'Delivery failed', 'Skipped', 'No terminal attached', 'Desktop notification', 'Sent']) expect(container.textContent).toContain(text);
     expect(container.textContent).not.toMatch(/private|https:/);
   });
 

@@ -91,8 +91,10 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
         </>}
         {section === 'assistant' && local && <AssistantSettings onToast={onToast} running={running} />}
         {section === 'project' && local && <>
+          <p className="settings-hint">{messages.settings.appliesImmediately}</p>
           <ProjectDefaults client={client} onToast={onToast} defaultsVersion={defaultsVersion} onSaved={onDefaultsSaved} />
           <DiagnosisDefaults client={client} onToast={onToast} />
+          <h3 className="settings-group-title">{messages.settings.deviceGroup}</h3>
           <ProjectLineups client={client} draft={lineup} onSaved={onDefaultsSaved} />
           <ProjectPricing client={client} pendingChange={pricingWrite} />
         </>}

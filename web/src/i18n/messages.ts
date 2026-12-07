@@ -1229,6 +1229,16 @@ const SETTINGS_EN = {
   working: 'Working...',
   on: 'On',
   off: 'Off',
+  appliesImmediately: 'Choices and switches save as soon as you change them. A form shows its Save button once it has unsaved changes.',
+  deviceGroup: 'This device (shared by all projects)',
+  channelNames: { webhook: 'Webhook', desktop_toast: 'Desktop notification', terminal_bell: 'Terminal bell' },
+  reasonText: {
+    not_configured: 'Not configured', not_windows: 'Only available on Windows', not_a_tty: 'No terminal attached',
+    invalid_url: 'Invalid address', delivery_failed: 'Delivery failed', unresolved: 'Address could not be resolved',
+    toast_failed: 'The notification could not be shown', bell_failed: 'The bell could not ring', failed: 'Failed',
+    skipped: 'Skipped', unknown: 'Unknown reason',
+  },
+  effortNames: { minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max', ultra: 'Ultra' },
   cliScanCache: {
     label: 'Reuse the CLI scan for (minutes)',
     help: 'Opening this page or the assistant reuses a recent scan instead of checking every AI coding tool again. Rescan always checks again. 0 checks every time.',
@@ -1323,6 +1333,16 @@ const SETTINGS_ZH: StringShape<typeof SETTINGS_EN> = {
   working: '处理中…',
   on: '已开启',
   off: '已关闭',
+  appliesImmediately: '单选和开关一改就会保存；需要填写的表单有改动后才会出现「保存」按钮。',
+  deviceGroup: '本机设置（所有项目共用）',
+  channelNames: { webhook: 'Webhook 回调', desktop_toast: '桌面通知', terminal_bell: '终端提示音' },
+  reasonText: {
+    not_configured: '未配置', not_windows: '仅支持 Windows', not_a_tty: '没有连接终端',
+    invalid_url: '地址无效', delivery_failed: '发送失败', unresolved: '无法解析地址',
+    toast_failed: '通知无法显示', bell_failed: '提示音无法播放', failed: '失败',
+    skipped: '已跳过', unknown: '原因未知',
+  },
+  effortNames: { minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: '极致' },
   cliScanCache: {
     label: '扫描结果保留时长（分钟）',
     help: '在这段时间内，打开本页或助手会直接沿用上次的扫描结果，不再逐个检查编程工具。点「重新扫描」总会重新检查。填 0 表示每次都重新扫描。',

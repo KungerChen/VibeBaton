@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react';
+import { Switch } from '../ui/switch';
 import type { BatonApiClient, LineupProfilesResponse } from '../../api/client';
 import { useI18n } from '../../i18n';
 import type { LineupDraft } from '../guided/GuidedBrainstormStep';
@@ -87,10 +88,8 @@ export function ProjectLineups({ client, draft, onSaved }: { client: BatonApiCli
     </form>
     <div className="settings-row">
       <span>{m3.recommendation.panelAutoTeam}</span>
-      <button type="button" role="switch" aria-describedby={scopeId} aria-label={m3.recommendation.panelAutoTeam}
-        aria-checked={panelAutoTeam} disabled={busy} onClick={() => void toggleAutoTeam(!panelAutoTeam)}>
-        {panelAutoTeam ? settings.on : settings.off}
-      </button>
+      <Switch aria-describedby={scopeId} aria-label={m3.recommendation.panelAutoTeam}
+        checked={panelAutoTeam} disabled={busy} onCheckedChange={(on) => void toggleAutoTeam(on)} />
     </div>
     <p>{m3.recommendation.panelAutoTeamHint}</p>
     {failed && <p role="alert">{settings.failed}</p>}

@@ -9,7 +9,7 @@ import type { PricingModelEntry, PricingStatusResponse, PricingSyncResponse } fr
 import { Button, type ButtonProps } from '../ui/button';
 import { Input } from '../ui/input';
 import { Modal } from '../ui/Modal';
-import { formatUsd } from './billingFormat';
+import { formatUnitPrice } from './billingFormat';
 import { PricingModal, type PricingModalProps } from './PricingModal';
 
 vi.mock('../ui/Modal', () => ({ Modal: vi.fn(() => null) }));
@@ -188,9 +188,9 @@ describe('PricingModal', () => {
     ] as const) {
       const rowMarkup = renderToStaticMarkup(row(entry.model));
       expect(rowMarkup).toContain(source);
-      expect(rowMarkup).toContain(formatUsd(entry.input_per_1m, locale));
-      expect(rowMarkup).toContain(formatUsd(entry.cached_input_per_1m, locale));
-      expect(rowMarkup).toContain(formatUsd(entry.output_per_1m, locale));
+      expect(rowMarkup).toContain(formatUnitPrice(entry.input_per_1m, locale));
+      expect(rowMarkup).toContain(formatUnitPrice(entry.cached_input_per_1m, locale));
+      expect(rowMarkup).toContain(formatUnitPrice(entry.output_per_1m, locale));
     }
     await click(button(dialog().children, localized.close));
     expect(onClose).toHaveBeenCalledOnce();
@@ -282,7 +282,7 @@ describe('PricingModal', () => {
     expect(client.saveCustomPricing).toHaveBeenCalledExactlyOnceWith({ [model]: rates });
     const markup = renderToStaticMarkup(row(model));
     expect(markup).toContain(copy.sourceCustom);
-    expect(markup).toContain(formatUsd(rates.input_per_1m, 'en'));
+    expect(markup).toContain(formatUnitPrice(rates.input_per_1m, 'en'));
     expect(markup).not.toContain('type="number"');
     expect(renderToStaticMarkup(dialog().children)).toContain(copy.saved);
   });
@@ -296,7 +296,7 @@ describe('PricingModal', () => {
     await click(button(row(model), copy.cancel));
 
     expect(client.saveCustomPricing).not.toHaveBeenCalled();
-    expect(renderToStaticMarkup(row(model))).toContain(formatUsd(builtin.input_per_1m, 'en'));
+    expect(renderToStaticMarkup(row(model))).toContain(formatUnitPrice(builtin.input_per_1m, 'en'));
     expect(renderToStaticMarkup(row(model))).not.toContain('type="number"');
   });
 
