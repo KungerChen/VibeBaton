@@ -3769,3 +3769,13 @@ Windows 使用 `npm.cmd` 执行前端命令。Vitest 输出 React `act(...)` 提
 - 本轮沙箱复跑 7 项门禁。定向 Python 通过 5 个模块、34 项，Node 语法检查、夹具编译、前端 153 个文件的 2,158 项测试（含 58 项样式契约）、类型检查和生产构建均通过。全量 Python 3.13.2 运行 179 个模块、2,264 项，跳过 12 项，退出码 1。`test_cli_usage_billing`、`test_gate_feedback`、`test_gates`、`test_wave1_cli_sandbox` 单独重跑仍失败，与 M3 基线一致。对本轮创建的测试子进程调用 `taskkill /T /F` 再次返回 `Access denied`。新增 Node 回归 3 项通过。M4-T3 的文档验收命令重跑输出 `docs ok`，补足早先沙箱 ACL 失败时的记录。[M4-T3 文档记录](#l0011)
 - 证据位于 `%TEMP%/vibebaton-p15-m4-review-20261207-140451/`。`fixed/matrix.json`、各用例截图和下载文件记录第 13 条，`mechanical-python.log` 保存第 15 条的宿主回执，`python-full.log`、`m3-baseline-gates.txt` 与 `taskkill-probe.log` 记录当前沙箱及基线结果。
 - 已自测，待用户验收。第 14 条待在一个真实 HTTP 端点和一个订阅 CLI 上分别保存一条约定，核对新项目对话能复述、临时对话不复述，并补记结果。[人工实测步骤](#20261207-134624-p15-m4-integration)
+
+<a id="20261207-153000-p15-final-gate-merge"></a>
+### [20261207-153000-p15-final-gate-merge] Phase 15 终审：合入 main（7a839e7）
+
+- **合并前**：在临时工作树把 main 合进 dev（`83a9491`），解决两处冲突：`web_server.py` 导入列表同时保留 `studio_settings` 与 P15 的 `web_assistant_memory`、`web_assistant_profile`；`SettingsCentre.tsx` 同时保留扫描缓存设置与人设保存回调。LOG 以 main 为准追加 dev 独有条目；M4-T3 写的 `L0011` 改为时间戳编号 `20261207-131500-p15-m4-readme`，三条 dev 条目的索引行补齐行号。
+- **门禁**（合并后的 dev）：Python 全量 169 模块 2272 项通过（跳过 11）；前端 153 个文件 2160 项、类型检查、构建通过；P15 浏览器走查 8 组（中英 × 浅深 × 1280/375）全部通过。
+- **验收审计**（只读子代理，逐条对照 RFC）：15 条中 11 条满足、第 13、15 条基本满足、第 2 条部分满足、第 14 条（真实端点人工实测）待用户。约束逐项无违反；「与 Phase 14 逐字节相同」确为对 `dc3450f` 的固定基线比较。缺口：①M4 第 3 条补测的卡片由 `propose()` 直接生成，没经过模型；②确认卡写入的记忆 `source_session_id` 恒为空（修它会改第 2 条「字段一致」的口径，待用户定）；③`memory.json` 损坏时项目对话每轮都报错（合入后另修）；④CLI 档没有与 Phase 14 的基线比对。决定按推荐值合入，缺口列为后续：与 Phase 14 的处理一致，它们是补强而非阻塞。
+- **合入**：拆掉临时工作树（先单独解除 `web/node_modules` 链接）；字节级备份 17 个未提交文件后 `git stash -u`，经 `/finalize` 批准，运行状态 COMPLETED，main=`7a839e7`，备份标签 `baton-backup/run-20261207-063637-9e16dc`。`stash pop` 时 `cli.py` 冲突（P15 加人设路径参数，另一会话未提交的任务栏图标代码），手工合并两边；其余 16 个文件按备份字节还原，哈希全部一致。stash 条目保留未删。
+- **收尾**：推送 main、dev；从 HEAD 干净临时工作树 promote-seed 到 `.bootstrap-runner`（删除更早一份快照备份）；重建前端并重启 7860（54096 → 新进程），`/api/assistant/memory` 返回 200。
+- **待用户**：第 14 条真实端点实测；第 2 条 `source_session_id` 口径；P15 决策复核（RFC「已拍板决策」7 条）。
