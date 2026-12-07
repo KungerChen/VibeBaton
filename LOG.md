@@ -3581,3 +3581,11 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **合入**：主工作区有另一会话与本机配置的 10 个未提交文件，与 dev 改动无重叠。改进了备份：用 `git ls-files -m/-o -z` 取路径（中文路径不再漏），记 sha256。`git stash -u` 后 `POST /finalize {"action":"approve"}` 成功，main=`dc3450f`，备份标签 `baton-backup/run-20261206-165800-e4dcb6`；`stash pop` 后按备份写回原字节，10 个文件哈希全部一致。
 - **收尾**：main、dev 推到 `dc3450f`；主工作树重建前端并重启 7860（66720 → 36868），`GET /api/workspace/info` 已含 `generation`；从 `dc3450f` 干净临时工作树 promote-seed，删除更早的快照备份。README 中英文由 M4 补了「动作与确认卡」「硬边界」「切换工作区」，内容与交付一致，保留。
 - **后续待办**：第 1、12 条补测；Studio 全站多标签页工作区绑定（普通运行页控制、蓝图服务请求）；引擎两处缺陷（审查调用出错不走备用而被当驳回；有在途任务时批准修订后守护进程退出不派发）；设置页缺凭据录入表单。
+
+<a id="20261207-074500-engine-reviewer-fallback-and-reopened-tasks"></a>
+### [20261207-074500-engine-reviewer-fallback-and-reopened-tasks] 引擎两处缺陷：审查出错走备用并停下等人；在途批准的任务同轮重新派发
+
+- **目的**：Phase 14 运行中两处引擎缺陷浪费了数小时，开下一期前直接修（自主授权，推荐方案）。
+- **缺陷一：审查调用出错被当驳回**。`_run_review` 在调用非 `ok`（如 claude 登录过期、CLI 秒退）时返回 `MAJOR_REWORK`，引擎随即开里程碑修复轮重改并没有问题的代码；`_invoke_role` 只在反复限流后才走 `fallback`。改动：`_invoke_role` 新增 `fallback_on_error`，开启时非限流的失败也依次切到角色的备用目标并记 `role_fallback`（含失败原因）；审查调用开启它；所有备用都失败时抛出新的 `_ReviewerUnavailable`（`_ProviderQuotaExhausted` 的子类），沿用额度耗尽的处理——任务与里程碑路径都开 general 决策、运行停下等人，恢复后重新审查。未开启的调用行为不变。
+- **缺陷二：有在途任务时批准修订，守护进程退出不派发**。根因：提出修订的任务返回失败后进入 `_execute_milestone` 的 `halted_ids`，循环永久跳过它；批准把它重置为 `PENDING` 后，当前执行进程仍不派发，在途任务结束后因「有被暂停的任务」退出，运行留在 `WAITING_HUMAN`。先试过在 `resolve_decision` 里把状态改为 `RUNNING`，但已有测试表明执行锁也可能属于正在收尾、即将退出的进程，会造成「标着运行中却无人执行」，已撤回。改为在调度循环每轮读任务状态后，把已被重置为 `PENDING` 的暂停任务移出 `halted_ids` 同轮派发；若运行仍为 `WAITING_HUMAN` 且没有等待中的任务与未决决策，改回 `RUNNING`。
+- **验证**：新增 `tests/test_reviewer_fallback.py` 3 项（出错切备用、默认行为不变、全部失败抛出而非驳回）与 `tests/test_approve_while_in_flight.py` 1 项（去掉修复时失败：A 只执行一次）；全量 Python 2165 项通过。快照随后更新。

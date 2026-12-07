@@ -282,6 +282,18 @@ class _ProviderQuotaExhausted(RuntimeError):
         super().__init__(f"Provider quota exhausted for {actor}" + (f": {detail}" if detail else ""))
 
 
+class _ReviewerUnavailable(_ProviderQuotaExhausted):
+    """A review call failed on the role and every fallback; nothing was reviewed.
+
+    Handled like quota exhaustion (the run waits for a person) instead of a rejection, which would
+    send unchanged work through remediation rounds.
+    """
+
+    def __init__(self, actor: str, result: CLIResult) -> None:
+        detail = (result.stderr or result.stdout).strip()[:300]
+        RuntimeError.__init__(self, f"Reviewer {actor} could not run ({result.status})" + (f": {detail}" if detail else ""))
+
+
 class ReplanFailureContext(TypedDict):
     run_id: str
     failed_tasks: list[dict[str, Any]]
@@ -931,8 +943,13 @@ class OrchestrationEngine:
         task_id: str | None = None,
         milestone_id: str | None = None,
         max_rate_limit_waits: int = 4,
+        fallback_on_error: bool = False,
     ) -> tuple[CLIResult, str]:
-        """Dispatch a prompt to a logical role with hot-reload, concurrency slots & quota cooldown."""
+        """Dispatch a prompt to a logical role with hot-reload, concurrency slots & quota cooldown.
+
+        ``fallback_on_error`` also moves to the role's next fallback when a call fails for another reason
+        (an expired sign-in, a CLI that exits at once), not only after repeated rate limits.
+        """
         cfg = self.cfg
         role, provider = cfg.resolve_role(role_name, model_overrides=model_overrides)
         if provider is None:
@@ -989,6 +1006,26 @@ class OrchestrationEngine:
                         )
                         continue
                 return res, f"{active_provider.name}:{active_model}"
+
+            if res.status != "ok" and fallback_on_error:
+                failed = f"{active_provider.name}/{active_model}"
+                while fallback_index < len(role.fallback):
+                    fb = role.fallback[fallback_index]
+                    fallback_index += 1
+                    if fb.provider in cfg.providers:
+                        active_provider = cfg.providers[fb.provider]
+                        active_model = fb.model
+                        attempts = 0
+                        self.store.log_event(
+                            run_id, "role_fallback", actor=role_name, task_id=task_id, milestone_id=milestone_id,
+                            message=f"{failed} failed ({res.status}); switching {role_name} to fallback "
+                                    f"{active_provider.name}/{active_model}",
+                            payload={"reason": res.status},
+                        )
+                        break
+                else:
+                    return res, f"{active_provider.name}:{active_model}"
+                continue
 
             if res.status == "ok":
                 self.store.reset_provider_backoff(active_provider.name, only_if_expired=True)
@@ -1743,6 +1780,15 @@ class OrchestrationEngine:
                 done_ids = {tid for tid, r in db_tasks.items() if r["status"] == TaskStatus.PASSED.value}
                 failed_ids = {tid for tid, r in db_tasks.items() if r["status"] == TaskStatus.FAILED.value}
                 waiting_ids = {tid for tid, r in db_tasks.items() if r["status"] == TaskStatus.WAITING_HUMAN.value}
+                # A person can approve a halted task's decision while other tasks still run. The task is
+                # PENDING again: schedule it in this pass instead of exiting once the others finish.
+                reopened = {tid for tid in halted_ids if db_tasks.get(tid, {}).get("status") == TaskStatus.PENDING.value}
+                if reopened:
+                    halted_ids -= reopened
+                    current_run = self.store.get_run(run_id)
+                    if (current_run and current_run["status"] == RunStatus.WAITING_HUMAN.value
+                            and not waiting_ids and not self.store.list_open_decisions(run_id)):
+                        self.store.update_run_status(run_id, RunStatus.RUNNING)
 
                 if failed_ids:
                     if in_flight:
@@ -2882,16 +2928,13 @@ class OrchestrationEngine:
             model_overrides=overrides,
             task_id=task_id,
             milestone_id=milestone_id,
+            fallback_on_error=True,
         )
         if res.status == "rate_limited":
             raise _ProviderQuotaExhausted(actor, res)
         if res.status != "ok":
-            return ReviewVerdict(
-                target_id=target_id,
-                reviewer=actor,
-                verdict=VerdictKind.MAJOR_REWORK,
-                summary=f"Reviewer CLI error ({res.status}): {(res.stderr or res.stdout)[:300]}",
-            )
+            # No reviewer could run, so nothing was judged: stop for a person rather than reject the work.
+            raise _ReviewerUnavailable(actor, res)
         try:
             parsed = extract_json_object(res.text)
             verdict = ReviewVerdict.from_dict(parsed, default_target=target_id, default_reviewer=actor)
