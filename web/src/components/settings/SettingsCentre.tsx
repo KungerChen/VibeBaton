@@ -6,6 +6,7 @@ import type { ApiMode, BatonApiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { SETTINGS_SECTIONS, type SettingsSection } from '../../lib/hashRoute';
 import { useExclusiveOverlay } from '../../lib/overlay';
+import { assistantStore } from '../assistant/assistantStore';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import { GuidedSetupStep } from '../guided/GuidedSetupStep';
 import type { LineupDraft } from '../guided/GuidedBrainstormStep';
@@ -85,7 +86,8 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
         {section === 'preferences' && <Preferences />}
         {section === 'notifications' && <Notifications {...{ client, permission, requestPermission, local }} />}
         {section === 'providers' && local && <GuidedSetupStep locale={locale} api={client} providersOnly activePrimary={false} onReady={() => {}} />}
-        {section === 'assistant' && local && <AssistantSettings onToast={onToast} running={running} />}
+        {section === 'assistant' && local && <AssistantSettings onToast={onToast} running={running}
+          onProfileSaved={assistantStore.setProfile} />}
         {section === 'project' && local && <>
           <ProjectDefaults client={client} onToast={onToast} defaultsVersion={defaultsVersion} onSaved={onDefaultsSaved} />
           <DiagnosisDefaults client={client} onToast={onToast} />

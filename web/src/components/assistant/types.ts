@@ -5,6 +5,10 @@ import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
 
 export type { WorkspaceIdentity } from '../../lib/workspaceEvents';
 
+export function workspaceName(path: string): string {
+  return path.split(/[/\\]/).filter(Boolean).at(-1) ?? path;
+}
+
 export interface ProbeResult {
   plain: boolean;
   sse_text: boolean;
@@ -12,6 +16,18 @@ export interface ProbeResult {
   stream_tools: boolean;
   timestamp: string;
   reason: string;
+}
+
+export const DEFAULT_MEMORY_INJECT_CHARS = 3000;
+
+export interface AdvancedConfig {
+  context_window_tokens: number;
+  compact_ratio: number;
+  tool_call_cap: number;
+  max_message_chars: number;
+  session_idle_hours: number;
+  /** The default for older settings is DEFAULT_MEMORY_INJECT_CHARS. Zero disables injection. */
+  memoryInjectChars?: number;
 }
 
 export interface AssistantConfig {
@@ -26,13 +42,7 @@ export interface AssistantConfig {
   };
   // The backend groups probe records by base URL, then by model ID.
   probes: Record<string, Record<string, ProbeResult>>;
-  advanced: {
-    context_window_tokens: number;
-    compact_ratio: number;
-    tool_call_cap: number;
-    max_message_chars: number;
-    session_idle_hours: number;
-  };
+  advanced: AdvancedConfig;
   api_key_masked: string;
 }
 
@@ -139,9 +149,12 @@ export interface ViewContext {
   locale?: Locale | null;
 }
 
+export type ConversationMode = 'project' | 'temporary';
+
 export interface ChatRequest {
   message: string;
   session_id?: string | null;
+  mode?: ConversationMode;
   view?: ViewContext;
   expected_workspace?: WorkspaceIdentity;
 }
@@ -178,7 +191,8 @@ export type CardAction =
   | 'run_role_doctor'
   | 'scan_cli_registry'
   | 'init_git'
-  | 'switch_workspace';
+  | 'switch_workspace'
+  | 'save_memory';
 
 export type CardScope = 'project' | 'run' | 'device';
 export type CardStatus = 'pending' | 'executing' | 'executed' | 'failed' | 'dismissed' | 'stale';
@@ -201,6 +215,104 @@ export interface CardView {
   readonly reason?: string;
   readonly replayed?: boolean;
 }
+
+export interface MemoryItem {
+  id: string;
+  created_at: string;
+  updated_at: string;
+  content: string;
+  tags: string[];
+  source_session_id: string | null;
+}
+
+export interface MemoryOverview {
+  items: MemoryItem[];
+  used_chars: number;
+  limit_chars: number;
+  skipped_count: number;
+  workspace: WorkspaceIdentity;
+}
+
+export interface AddMemoryRequest {
+  content: string;
+  tags?: readonly string[];
+  source_session_id?: string | null;
+}
+
+export interface PatchMemoryRequest {
+  /** The exact updated_at from the item the user edited. */
+  expected_updated_at: string;
+  content?: string;
+  tags?: readonly string[];
+}
+
+export interface LogSession {
+  session_id: string;
+  started_at: string;
+  updated_at: string;
+  message_count: number;
+  preview: string;
+}
+
+export interface LogRecord {
+  id: string;
+  at: string;
+  role: 'user' | 'assistant' | 'card' | 'boundary' | 'navigate';
+  text?: string;
+  card?: Pick<CardView, 'action' | 'scope' | 'rows' | 'status' | 'reason'> & { card_id: string };
+  code?: string;
+  route?: string;
+}
+
+export interface AssistantExportRequest {
+  scope: 'all' | 'selected';
+  memory_ids?: readonly string[];
+  session_ids?: readonly string[];
+  format: 'markdown' | 'json';
+  redacted: boolean;
+}
+
+export interface AssistantExportResponse {
+  filename: string;
+  content: string;
+}
+
+export const BUILTIN_AVATARS = ['default', 'robot', 'spark', 'compass', 'book'] as const;
+export type BuiltinAvatarId = typeof BUILTIN_AVATARS[number];
+
+export type AssistantAvatar = BuiltinAvatarId
+  | { kind: 'emoji'; value: string }
+  | { kind: 'initials'; value: string };
+
+export const PERSONALITY_PRESETS = [
+  'patient_mentor', 'concise_engineer', 'warm_companion', 'rigorous_architect',
+] as const;
+export type PersonalityPresetId = typeof PERSONALITY_PRESETS[number];
+
+// The API uses strings for both variants. Keep completions for the preset IDs.
+export type AssistantPersonality = PersonalityPresetId | (string & Record<never, never>);
+
+export interface AssistantProfile {
+  name: string;
+  avatar: AssistantAvatar;
+  personality: AssistantPersonality;
+}
+
+export interface AssistantProfileResponse {
+  profile: AssistantProfile;
+  path_available: boolean;
+  scope: 'local';
+}
+
+export type AssistantDataErrorCode =
+  | 'MEMORY_CHANGED'
+  | 'WORKSPACE_CHANGED'
+  | 'PROFILE_PATH_UNAVAILABLE'
+  | 'SECRET_DETECTED'
+  | 'MEMORY_FULL'
+  | 'EMPTY_SELECTION'
+  | 'EXPORT_TOO_LARGE'
+  | 'MODE_MISMATCH';
 
 export type CardError = Readonly<{ ok: false; message?: string } & (
   | { status: 409; code: 'CARD_STALE'; reason: CardStaleReason }
@@ -264,6 +376,7 @@ export type ChatEvent = { session_id: string } & (
     reported_cost_usd: number | null;
     /** The origin of this turn. Phase 13 streams may omit it. */
     workspace?: WorkspaceIdentity;
+    log_error?: string;
   }
-  | { type: 'error'; code: ChatErrorCode; error: string }
+  | { type: 'error'; code: ChatErrorCode; error: string; log_error?: string }
 );

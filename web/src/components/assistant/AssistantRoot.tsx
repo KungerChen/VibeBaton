@@ -72,6 +72,10 @@ function openDialog(document: Document): HTMLDialogElement | null {
   return dialogs?.[dialogs.length - 1] ?? null;
 }
 
+function isMemoryDrawer(dialog: HTMLDialogElement | null): boolean {
+  return dialog?.hasAttribute('data-assistant-memory-drawer') === true;
+}
+
 function focusAssistant(surface: HTMLElement | null) {
   (surface?.querySelector?.<HTMLElement>('textarea:not([disabled]), input[type="search"], button[data-assistant-retry]')
     ?? surface)?.focus({ preventScroll: true });
@@ -147,7 +151,13 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
 
     // Reparent the same portal container so a new dialog preserves the composer and transcript.
     const place = () => {
-      const parent = openDialog(doc) ?? anchor;
+      const dialog = openDialog(doc);
+      // The memory drawer is opened by the assistant and owns its modal surface.
+      if (isMemoryDrawer(dialog)) {
+        if (!host.isConnected) anchor.appendChild(host);
+        return;
+      }
+      const parent = dialog ?? anchor;
       if (host.parentNode !== parent) parent.appendChild(host);
     };
     place();
@@ -190,7 +200,8 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
     }
 
     function onCancel(event: Event) {
-      if (!store.getSnapshot().open || event.target !== openDialog(doc)) return;
+      const dialog = openDialog(doc);
+      if (!store.getSnapshot().open || event.target !== dialog || isMemoryDrawer(dialog)) return;
       event.preventDefault();
       event.stopPropagation();
       dismissAssistant();
@@ -198,10 +209,11 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
 
     function onEscape(event: KeyboardEvent) {
       if (event.key !== 'Escape' || !store.getSnapshot().open || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      const dialog = openDialog(doc);
+      if (isMemoryDrawer(dialog)) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat) return;
-      const dialog = openDialog(doc);
       // A search input can consume Escape before the browser emits a dialog cancel.
       if (dialog?.requestClose) dialog.requestClose();
       else if (dialog) dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
@@ -244,7 +256,7 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
 
   const label = open ? copy.close : copy.open;
   const shortcut = assistantShortcutLabel();
-  const showPanel = !showOfflineGuide || verificationFailed || messages.length > 0 || draft.length > 0;
+  const showPanel = !showOfflineGuide || verificationFailed || verifiedWorkspace !== null || messages.length > 0 || draft.length > 0;
   const offlineGuide = showOfflineGuide ? <OfflineGuide locale={locale} readiness={currentDiscovery?.readiness ?? []} /> : undefined;
   const composerNotice = client && !canSend && !offline && !activeAnswer && (
     verificationFailed ? <div className="assistant-panel__verification">

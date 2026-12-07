@@ -65,6 +65,10 @@
   font-weight: var(--fw-medium);
 }
 
+.assistant-confirm-card__table td.assistant-confirm-card__memory-text {
+  white-space: pre-wrap;
+}
+
 .assistant-confirm-card__notes {
   margin: 0;
   padding-inline-start: 1.25rem;

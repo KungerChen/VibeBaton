@@ -7,10 +7,11 @@ import type { Locale } from '../../i18n/messages';
 import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import type {
-  AssistantConfig, AssistantConfigUpdate, AssistantModelsResponse, AssistantUsage, ProbeResponse, ProbeResult,
+  AssistantConfig, AssistantConfigUpdate, AssistantModelsResponse, AssistantProfile, AssistantProfileResponse,
+  AssistantUsage, ProbeResponse, ProbeResult,
 } from '../assistant/types';
 import {
-  AssistantSettings, type AssistantSettingsClient, type AssistantSettingsProps,
+  AssistantSettings, MEMORY_INJECT_ERRORS, type AssistantSettingsClient, type AssistantSettingsProps,
 } from './AssistantSettings';
 
 const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
@@ -32,8 +33,17 @@ const CONFIG: AssistantConfig = {
     tool_call_cap: 50,
     max_message_chars: 100_000,
     session_idle_hours: 24,
+    memoryInjectChars: 3_000,
   },
   api_key_masked: MASK,
+};
+
+const PROFILE: AssistantProfile = { name: 'Mira', avatar: 'compass', personality: 'warm_companion' };
+
+const PROFILE_RESPONSE: AssistantProfileResponse = {
+  profile: PROFILE,
+  path_available: true,
+  scope: 'local',
 };
 
 const MODELS: AssistantModelsResponse = {
@@ -115,6 +125,10 @@ function makeClient(overrides: Partial<AssistantSettingsClient> = {}): Assistant
     probe: vi.fn(async () => structuredClone(PROBE)),
     getModels: vi.fn(async () => structuredClone(MODELS)),
     getUsage: vi.fn(async () => structuredClone(USAGE)),
+    fetchProfile: vi.fn(async () => structuredClone(PROFILE_RESPONSE)),
+    putProfile: vi.fn(async (profile: AssistantProfile) => ({
+      ...structuredClone(PROFILE_RESPONSE), profile,
+    })),
     ...overrides,
   };
 }
@@ -644,6 +658,7 @@ describe('AssistantSettings probe and usage', () => {
       ['tool_call_cap', '50'],
       ['max_message_chars', '100000'],
       ['session_idle_hours', '24'],
+      ['memory_inject_chars', '3000'],
     ] as const) {
       const input = find(
         container, (el) => el.getAttribute('data-assistant-advanced-field') === field, field,
@@ -664,8 +679,46 @@ describe('AssistantSettings probe and usage', () => {
         tool_call_cap: 50,
         max_message_chars: 100_000,
         session_idle_hours: 24,
+        memoryInjectChars: 3_000,
       },
     }));
+  });
+
+  test('saves the memory injection limit including zero and blocks an out-of-range value', async () => {
+    const onToast = vi.fn();
+    const { container, client } = await mount({ onToast });
+    const field = () => find(
+      container, (el) => el.getAttribute('data-assistant-advanced-field') === 'memory_inject_chars',
+      'memory injection field',
+    );
+
+    expect(propsOf(field()).value).toBe('3000');
+    expect(propsOf(field()).min).toBe(0);
+    expect(propsOf(field()).max).toBe(20_000);
+    expect(container.textContent).toContain(ASSISTANT_STRINGS.en.settings.memoryInjectCharsHint);
+
+    await change(field(), '20001');
+    expect(propsOf(field())['aria-invalid']).toBe(true);
+    await click(byAttribute(container, 'data-assistant-save', 'save button'));
+    expect(byAttribute(container, 'data-assistant-error', 'memory limit error').textContent)
+      .toBe(MEMORY_INJECT_ERRORS.en);
+    expect(propsOf(field()).value).toBe('20001');
+    expect(client.updateConfig).not.toHaveBeenCalled();
+    expect(onToast).not.toHaveBeenCalled();
+
+    await change(field(), '0');
+    expect(collectElements(container, (el) => el.hasAttribute('data-assistant-error'))).toHaveLength(0);
+    await click(byAttribute(container, 'data-assistant-save', 'save button'));
+    expect(client.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      advanced: expect.objectContaining({ memoryInjectChars: 0 }),
+    }));
+    expect(onToast).toHaveBeenCalledWith(ASSISTANT_STRINGS.en.settings.saved, 'ok');
+  });
+
+  test('mounts the local persona form without adding a second primary action', async () => {
+    const { container } = await mount();
+    expect(byAttribute(container, 'data-persona-settings', 'persona block')).toBeDefined();
+    expect(primaries(container)).toHaveLength(1);
   });
 });
 

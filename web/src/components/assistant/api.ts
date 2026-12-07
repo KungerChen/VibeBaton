@@ -1,14 +1,33 @@
 import { ApiError } from '../../api/client';
-import { isWorkspaceIdentity } from '../../lib/workspaceEvents';
+import type { Locale } from '../../i18n/messages';
 import { parseHash } from '../../lib/hashRoute';
+import { isWorkspaceIdentity } from '../../lib/workspaceEvents';
+import { DEFAULT_MEMORY_INJECT_CHARS } from './types';
 import type {
-  AssistantConfig, AssistantConfigUpdate, AssistantModelsResponse, AssistantUsage,
+  AddMemoryRequest, AdvancedConfig, AssistantConfig, AssistantConfigUpdate, AssistantExportRequest, AssistantExportResponse,
+  AssistantModelsResponse, AssistantProfile, AssistantProfileResponse, AssistantUsage,
   CardError, CardReceipt, CardResult, CardView, ChatEvent, ChatRequest, ChatStopResponse,
-  ConfirmCardResult, DismissCardResult, ProbeResponse, RefreshCardResult, StudioDestination, WorkspaceDetails,
+  ConfirmCardResult, DismissCardResult, LogRecord, LogSession, MemoryItem, MemoryOverview, PatchMemoryRequest,
+  ProbeResponse, RefreshCardResult, StudioDestination, WorkspaceDetails, WorkspaceIdentity,
 } from './types';
 
 const ROOT = '/api/assistant';
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
+
+type ConfigPayload = Omit<AssistantConfig, 'advanced'> & {
+  advanced: Omit<AdvancedConfig, 'memoryInjectChars'> & { memory_inject_chars?: number };
+};
+
+function configView({ advanced, ...config }: ConfigPayload): AssistantConfig {
+  const { memory_inject_chars = DEFAULT_MEMORY_INJECT_CHARS, ...limits } = advanced;
+  return { ...config, advanced: { ...limits, memoryInjectChars: memory_inject_chars } };
+}
+
+function workspaceRequestPath(path: string, expectedWorkspace?: WorkspaceIdentity): string {
+  if (!expectedWorkspace) return path;
+  const query = new URLSearchParams({ expected_workspace: JSON.stringify(expectedWorkspace) });
+  return `${path}?${query}`;
+}
 
 export interface AssistantChat {
   /** Resolves on a terminal event or successful local stop. HTTP and stream failures reject. */
@@ -173,12 +192,16 @@ async function readChatEvents(
 export class AssistantApiClient {
   constructor(private readonly fetchImpl: typeof fetch = (...args) => globalThis.fetch(...args)) {}
 
-  getConfig(): Promise<AssistantConfig> {
-    return this.json(`${ROOT}/config`);
+  async getConfig(): Promise<AssistantConfig> {
+    return configView(await this.json<ConfigPayload>(`${ROOT}/config`));
   }
 
-  updateConfig(update: AssistantConfigUpdate): Promise<AssistantConfig> {
-    return this.json(`${ROOT}/config`, 'PUT', update);
+  async updateConfig(update: AssistantConfigUpdate): Promise<AssistantConfig> {
+    const { memoryInjectChars, ...limits } = update.advanced ?? {};
+    const body = update.advanced === undefined
+      ? update
+      : { ...update, advanced: { ...limits, memory_inject_chars: memoryInjectChars } };
+    return configView(await this.json<ConfigPayload>(`${ROOT}/config`, 'PUT', body));
   }
 
   probe(api: Partial<AssistantConfig['api']> = {}): Promise<ProbeResponse> {
@@ -195,6 +218,60 @@ export class AssistantApiClient {
 
   fetchWorkspaceInfo(): Promise<WorkspaceDetails> {
     return this.json('/api/workspace/info');
+  }
+
+  fetchMemory(expectedWorkspace?: WorkspaceIdentity): Promise<MemoryOverview> {
+    return this.json(workspaceRequestPath(`${ROOT}/memory`, expectedWorkspace));
+  }
+
+  addMemory(input: AddMemoryRequest, expectedWorkspace?: WorkspaceIdentity): Promise<{ item: MemoryItem }> {
+    return this.json(`${ROOT}/memory`, 'POST', { ...input, expected_workspace: expectedWorkspace });
+  }
+
+  patchMemory(id: string, patch: PatchMemoryRequest, expectedWorkspace?: WorkspaceIdentity): Promise<{ item: MemoryItem }> {
+    return this.json(`${ROOT}/memory/${encodeURIComponent(id)}`, 'PATCH', { ...patch, expected_workspace: expectedWorkspace });
+  }
+
+  deleteMemory(id: string, expectedWorkspace?: WorkspaceIdentity): Promise<{ deleted: number }> {
+    return this.json(workspaceRequestPath(`${ROOT}/memory/${encodeURIComponent(id)}`, expectedWorkspace), 'DELETE');
+  }
+
+  deleteMemories(ids: readonly string[], expectedWorkspace?: WorkspaceIdentity): Promise<{ deleted: number }> {
+    return this.json(`${ROOT}/memory/delete`, 'POST', { ids, expected_workspace: expectedWorkspace });
+  }
+
+  clearMemory(expectedWorkspace?: WorkspaceIdentity): Promise<{ deleted: number }> {
+    return this.json(`${ROOT}/memory/clear`, 'POST', { expected_workspace: expectedWorkspace });
+  }
+
+  fetchLogs(expectedWorkspace?: WorkspaceIdentity): Promise<LogSession[]> {
+    return this.json(workspaceRequestPath(`${ROOT}/logs`, expectedWorkspace));
+  }
+
+  fetchLog(sessionId: string, expectedWorkspace?: WorkspaceIdentity): Promise<LogRecord[]> {
+    return this.json(workspaceRequestPath(`${ROOT}/logs/${encodeURIComponent(sessionId)}`, expectedWorkspace));
+  }
+
+  deleteLog(sessionId: string, expectedWorkspace?: WorkspaceIdentity): Promise<{ deleted: boolean }> {
+    return this.json(workspaceRequestPath(`${ROOT}/logs/${encodeURIComponent(sessionId)}`, expectedWorkspace), 'DELETE');
+  }
+
+  deleteLogRecord(sessionId: string, recordId: string, expectedWorkspace?: WorkspaceIdentity): Promise<{ deleted: boolean }> {
+    const path = `${ROOT}/logs/${encodeURIComponent(sessionId)}/${encodeURIComponent(recordId)}`;
+    return this.json(workspaceRequestPath(path, expectedWorkspace), 'DELETE');
+  }
+
+  exportAssistantData(input: AssistantExportRequest, expectedWorkspace?: WorkspaceIdentity): Promise<AssistantExportResponse> {
+    return this.json(`${ROOT}/export`, 'POST', { ...input, expected_workspace: expectedWorkspace });
+  }
+
+  fetchProfile(locale?: Locale): Promise<AssistantProfileResponse> {
+    const query = locale ? `?${new URLSearchParams({ lang: locale })}` : '';
+    return this.json(`${ROOT}/profile${query}`);
+  }
+
+  putProfile(profile: AssistantProfile): Promise<AssistantProfileResponse> {
+    return this.json(`${ROOT}/profile`, 'PUT', { profile });
   }
 
   /** Known conflicts and missing cards are results. Transport failures reject. */
@@ -260,7 +337,7 @@ export class AssistantApiClient {
     await readChatEvents(response.body, signal, onEvent);
   }
 
-  private async json<T>(path: string, method: 'GET' | 'PUT' | 'POST' = 'GET', body?: object): Promise<T> {
+  private async json<T>(path: string, method: 'GET' | 'PUT' | 'POST' | 'PATCH' | 'DELETE' = 'GET', body?: object): Promise<T> {
     const init: RequestInit = body === undefined
       ? { method }
       : { method, headers: JSON_HEADERS, body: JSON.stringify(body) };

@@ -26,6 +26,21 @@ const baseCard: CardView = {
   status: 'pending',
 };
 
+function memoryCardView(locale: Locale): CardView {
+  const copy = ASSISTANT_STRINGS[locale].receipt;
+  const content = 'Remember the release checklist.\nUse English for commit messages.';
+  const limit = 100;
+  return {
+    ...baseCard,
+    action: 'save_memory',
+    rows: [
+      { label: copy.memoryContent, before: '', after: content },
+      { label: copy.memoryUsage, before: `10 / ${limit}`, after: `${10 + Array.from(content).length} / ${limit}` },
+    ],
+    notes: [],
+  };
+}
+
 type Overrides = Partial<Omit<ConfirmCardProps, 'card' | 'language'>>;
 
 function renderCard(locale: Locale, overrides: Overrides = {}, view: CardView = baseCard) {
@@ -166,6 +181,37 @@ describe('ConfirmCard', () => {
     expect(onCancel).toHaveBeenCalledOnce();
   });
 
+  test.each(['en', 'zh'] as const)('shows the full memory text and usage preview for save_memory in %s', (locale) => {
+    const copy = ASSISTANT_STRINGS[locale];
+    const card = memoryCardView(locale);
+    const content = card.rows[0].after as string;
+    const { html } = renderCard(locale, {}, card);
+
+    expect(html).toContain('data-card-status="pending"');
+    expect(html).toContain(`>${copy.actionLabels.save_memory}</h3>`);
+    expect(html).toContain(`<th scope="row">${copy.receipt.memoryContent}</th>`);
+    expect(html).toContain(`<td class="assistant-confirm-card__memory-text">${content}</td>`);
+    expect(html).toContain(`<th scope="row">${copy.receipt.memoryUsage}</th>`);
+    expect(html).toContain(`<td>${card.rows[1].before}</td><td>${card.rows[1].after}</td>`);
+    expect(buttonProps(copy.confirm)?.disabled).toBe(false);
+    expect(buttonProps(copy.cancel)?.disabled).toBe(false);
+  });
+
+  test('cancels the pending memory card from the keyboard', () => {
+    const copy = ASSISTANT_STRINGS.zh;
+    const onCancel = vi.fn();
+    const onConfirm = vi.fn();
+    const { html } = renderCard('zh', { onCancel, onConfirm }, memoryCardView('zh'));
+
+    expect(html).toMatch(new RegExp(`<button type="button"[^>]*>${copy.cancel}</button>`));
+    const cancel = buttonProps(copy.cancel);
+    expect(cancel?.disabled).toBe(false);
+    // A native button turns Enter and Space into this same click handler.
+    cancel?.onClick?.({} as never);
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
   test('shows progress and disables both controls while executing', () => {
     const copy = ASSISTANT_STRINGS.zh;
     const { html } = renderCard('zh', {}, { ...baseCard, status: 'executing' });
@@ -251,6 +297,26 @@ describe('ConfirmCard', () => {
     expect(html).toContain('data-card-status="failed"');
     expect(html).toContain(copy.failed);
     expect(html).toContain('invalid_profile');
+    expect(html).not.toContain('<button');
+  });
+
+  test.each([
+    ['en', 'SECRET_DETECTED'],
+    ['en', 'Remove the suspected secret before saving the memory item'],
+    ['zh', 'SECRET_DETECTED'],
+    ['zh', 'Remove the suspected secret before saving the memory item'],
+  ] as const)('shows the SECRET_DETECTED copy when a memory save fails in %s with %s', (locale, reason) => {
+    const copy = ASSISTANT_STRINGS[locale];
+    const { html } = renderCard(locale, {}, {
+      ...memoryCardView(locale),
+      status: 'failed',
+      reason,
+    });
+
+    expect(html).toContain('data-card-status="failed"');
+    expect(html).toContain(copy.failed);
+    expect(html).toContain(copy.errors.SECRET_DETECTED);
+    expect(html).not.toContain(reason);
     expect(html).not.toContain('<button');
   });
 

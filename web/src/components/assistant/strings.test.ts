@@ -16,7 +16,12 @@ describe('Assistant copy', () => {
     const en = leaves(ASSISTANT_STRINGS.en);
     const zh = leaves(ASSISTANT_STRINGS.zh);
     expect(zh.map(([key]) => key).sort()).toEqual(en.map(([key]) => key).sort());
-    for (const [key, text] of en) expect(text, key).toMatch(/^[A-Z][\x20-\x7E]*$/);
+    const zhByKey = new Map(zh);
+    const placeholders = (text: string) => (text.match(/\{\w+\}/g) ?? []).sort();
+    for (const [key, text] of en) {
+      expect(text, key).toMatch(/^[A-Z][\x20-\x7E]*$/);
+      expect(placeholders(zhByKey.get(key)!), key).toEqual(placeholders(text));
+    }
     for (const [key, text] of zh) expect(text.trim(), key).not.toBe('');
   });
 
@@ -29,9 +34,9 @@ describe('Assistant copy', () => {
     expect(ASSISTANT_STRINGS.en.divider).toBe('Earlier conversation was tidied automatically');
   });
 
-  test.each(['en', 'zh'] as const)('has all twelve %s action labels and reusable scope and project copy', (locale) => {
+  test.each(['en', 'zh'] as const)('has all thirteen %s action labels and reusable scope and project copy', (locale) => {
     const copy = ASSISTANT_STRINGS[locale];
-    expect(Object.keys(copy.actionLabels)).toHaveLength(12);
+    expect(Object.keys(copy.actionLabels)).toHaveLength(13);
     expect(copy.projectDefault).toBe(MESSAGES[locale].settings.projectDefault);
     expect(copy.deviceOnly).toBe(MESSAGES[locale].settings.device);
     expect(copy.workspaceSwitchedHint.match(/\{project\}/g)).toEqual(['{project}']);

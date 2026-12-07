@@ -70,6 +70,18 @@ function receiptEntries(action: CardAction, receipt: CardReceipt, language: Loca
   ];
 }
 
+// The memory API returns its code plus an English error, but a card keeps only the latter.
+const SAVE_MEMORY_FAILURE_CODES: Readonly<Record<string, keyof typeof ASSISTANT_STRINGS.en.errors>> = {
+  SECRET_DETECTED: 'SECRET_DETECTED',
+  'Remove the suspected secret before saving the memory item': 'SECRET_DETECTED',
+};
+
+function failureText(action: CardAction, reason: string, language: Locale): string {
+  const { errors } = ASSISTANT_STRINGS[language];
+  const code = action === 'save_memory' ? SAVE_MEMORY_FAILURE_CODES[reason] ?? reason : reason;
+  return Object.hasOwn(errors, code) ? errors[code as keyof typeof errors] : code;
+}
+
 function ReceiptSummary({ action, receipt, language, unlimitedLabel }: {
   action: CardAction; receipt: CardReceipt; language: Locale; unlimitedLabel?: string;
 }) {
@@ -104,6 +116,8 @@ export function ConfirmCard({
   const copy = ASSISTANT_STRINGS[language];
   const title = copy.actionLabels[card.action];
   const unlimitedLabel = card.action === 'set_project_limits' ? copy.unlimited : undefined;
+  // The first save_memory row carries the full text to save, including its line breaks.
+  const memoryTextIndex = card.action === 'save_memory' ? 0 : -1;
   const sameWorkspace = currentWorkspace?.path === card.workspacePath;
   const statusText = card.status === 'pending' ? null : copy[card.status];
   const pending = card.status === 'pending';
@@ -135,7 +149,9 @@ export function ConfirmCard({
               <tr key={index}>
                 <th scope="row">{row.label}</th>
                 <td>{displayValue(row.before, unlimitedLabel)}</td>
-                <td>{displayValue(row.after, unlimitedLabel)}</td>
+                <td className={index === memoryTextIndex ? 'assistant-confirm-card__memory-text' : undefined}>
+                  {displayValue(row.after, unlimitedLabel)}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -157,7 +173,7 @@ export function ConfirmCard({
       ) : null}
 
       {card.status === 'failed' && card.reason ? (
-        <p className="assistant-confirm-card__reason">{card.reason}</p>
+        <p className="assistant-confirm-card__reason">{failureText(card.action, card.reason, language)}</p>
       ) : null}
 
       {card.status === 'executed' && card.receipt ? (

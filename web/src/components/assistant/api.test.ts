@@ -1,6 +1,9 @@
 import { describe, expect, test, vi } from 'vitest';
 import { AssistantApiClient, detectSecret } from './api';
-import type { AssistantConfig, AssistantModelsResponse, AssistantUsage, CardView, ChatEvent, ProbeResponse } from './types';
+import type {
+  AssistantConfig, AssistantExportRequest, AssistantModelsResponse, AssistantProfile, AssistantProfileResponse,
+  AssistantUsage, CardView, ChatEvent, LogRecord, LogSession, MemoryItem, MemoryOverview, ProbeResponse,
+} from './types';
 
 const encoder = new TextEncoder();
 const sessionId = 'session-1';
@@ -16,6 +19,13 @@ const card = {
   rows: cardPayload.rows, notes: cardPayload.notes, workspacePath: '~/fixture', workspaceGeneration: 7,
   afterRepoRead: true, relaxing: true, status: 'pending', replayed: false, createdAt: cardPayload.created_at,
 } satisfies CardView;
+const config = {
+  mode: 'api', cli: { provider: '', model: '', effort: null },
+  api: { source: 'custom', base_url: 'https://model.example/v1', model: 'fixture-model', effort: null, headers: {} },
+  probes: {}, api_key_masked: '****',
+  advanced: { context_window_tokens: 128000, compact_ratio: 0.8, tool_call_cap: 50,
+    max_message_chars: 100000, session_idle_hours: 24 },
+} satisfies AssistantConfig;
 
 function frame(event: ChatEvent, newline = '\n'): string {
   const { type, ...payload } = event;
@@ -217,13 +227,7 @@ describe('AssistantApiClient', () => {
       base_url: 'https://model.example/v1', model: 'fixture-model', tier: 'page_only_stream', effort_fallback: false,
       probe: { plain: true, sse_text: true, tools: false, stream_tools: false, timestamp: '2026-12-06T00:00:00Z', reason: '' },
     } satisfies ProbeResponse;
-    const config = {
-      mode: 'api', cli: { provider: '', model: '', effort: null },
-      api: { source: 'custom', base_url: probe.base_url, model: probe.model, effort: null, headers: {} },
-      probes: { [probe.base_url]: { [probe.model]: probe.probe } }, api_key_masked: '****',
-      advanced: { context_window_tokens: 128000, compact_ratio: 0.8, tool_call_cap: 50,
-        max_message_chars: 100000, session_idle_hours: 24 },
-    } satisfies AssistantConfig;
+    const configured = { ...config, probes: { [probe.base_url]: { [probe.model]: probe.probe } } };
     const models = {
       source: 'custom',
       providers: [{ name: 'workspace_http', base_url: 'https://workspace.example/v1', models: [] }],
@@ -236,14 +240,16 @@ describe('AssistantApiClient', () => {
       calls: 3, tokens: 120, reported_cost_usd: 0.25, unreported_calls: 1,
     } satisfies AssistantUsage;
     const fetch = vi.fn<typeof globalThis.fetch>()
-      .mockResolvedValueOnce(Response.json(config))
-      .mockResolvedValueOnce(Response.json({ ...config, api_key_masked: '' }))
+      .mockResolvedValueOnce(Response.json(configured))
+      .mockResolvedValueOnce(Response.json({ ...configured, api_key_masked: '' }))
       .mockResolvedValueOnce(Response.json(probe))
       .mockResolvedValueOnce(Response.json(models))
       .mockResolvedValueOnce(Response.json(usage));
     const client = new AssistantApiClient(fetch);
 
-    await expect(client.getConfig()).resolves.toEqual(config);
+    await expect(client.getConfig()).resolves.toEqual({
+      ...configured, advanced: { ...configured.advanced, memoryInjectChars: 3000 },
+    });
     await expect(client.updateConfig({ api_key: '' })).resolves.toMatchObject({ api_key_masked: '' });
     await expect(client.probe({ model: probe.model })).resolves.toEqual(probe);
     await expect(client.getModels()).resolves.toEqual(models);
@@ -256,6 +262,129 @@ describe('AssistantApiClient', () => {
       ['/api/assistant/models', 'GET', undefined],
       ['/api/assistant/usage', 'GET', undefined],
     ]);
+  });
+
+  test('translates the memory injection limit in both directions, including zero', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ ...config, advanced: { ...config.advanced, memory_inject_chars: 8000 } }))
+      .mockResolvedValueOnce(Response.json({ ...config, advanced: { ...config.advanced, memory_inject_chars: 0 } }));
+    const client = new AssistantApiClient(fetch);
+
+    await expect(client.getConfig()).resolves.toEqual({ ...config, advanced: { ...config.advanced, memoryInjectChars: 8000 } });
+    await expect(client.updateConfig({ advanced: { memoryInjectChars: 0 } })).resolves.toEqual({
+      ...config, advanced: { ...config.advanced, memoryInjectChars: 0 },
+    });
+    expect(fetch).toHaveBeenLastCalledWith('/api/assistant/config', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{"advanced":{"memory_inject_chars":0}}',
+    });
+  });
+});
+
+describe('Assistant memory, log and profile API', () => {
+  const workspace = { path: 'D:\\Project folders\\A&B', generation: 11 };
+  const query = new URLSearchParams({ expected_workspace: JSON.stringify(workspace) });
+  const jsonHeaders = { 'Content-Type': 'application/json' };
+  const item = {
+    id: '1'.repeat(32), created_at: '2026-12-07T00:00:00.001001Z', updated_at: '2026-12-07T00:00:00.001001Z',
+    content: 'Use English for commit messages.', tags: ['git'], source_session_id: null,
+  } satisfies MemoryItem;
+  const profile = { name: 'Mira', avatar: 'compass', personality: 'warm_companion' } satisfies AssistantProfile;
+
+  test('binds each memory operation to the workspace and sends the exact edit token', async () => {
+    const overview = { items: [item], used_chars: 32, limit_chars: 3000, skipped_count: 0, workspace } satisfies MemoryOverview;
+    const input = { content: item.content, tags: item.tags };
+    const edit = { content: 'Use English in commits.', expected_updated_at: item.updated_at };
+    const updated = { ...item, content: edit.content, updated_at: '2026-12-07T00:00:00.001002Z' };
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json(overview))
+      .mockResolvedValueOnce(Response.json({ item }))
+      .mockResolvedValueOnce(Response.json({ item: updated }))
+      .mockResolvedValueOnce(Response.json({ deleted: 1 }))
+      .mockResolvedValueOnce(Response.json({ deleted: 1 }))
+      .mockResolvedValueOnce(Response.json({ deleted: 0 }));
+    const client = new AssistantApiClient(fetch);
+    const root = '/api/assistant/memory';
+    const path = `${root}/${item.id}`;
+
+    await expect(client.fetchMemory(workspace)).resolves.toEqual(overview);
+    await expect(client.addMemory(input, workspace)).resolves.toEqual({ item });
+    await expect(client.patchMemory(item.id, edit, workspace)).resolves.toEqual({ item: updated });
+    await expect(client.deleteMemory(item.id, workspace)).resolves.toEqual({ deleted: 1 });
+    await expect(client.deleteMemories([item.id], workspace)).resolves.toEqual({ deleted: 1 });
+    await expect(client.clearMemory(workspace)).resolves.toEqual({ deleted: 0 });
+
+    expect(fetch.mock.calls).toEqual([
+      [`${root}?${query}`, { method: 'GET' }],
+      [root, { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ ...input, expected_workspace: workspace }) }],
+      [path, { method: 'PATCH', headers: jsonHeaders, body: JSON.stringify({ ...edit, expected_workspace: workspace }) }],
+      [`${path}?${query}`, { method: 'DELETE' }],
+      [`${root}/delete`, { method: 'POST', headers: jsonHeaders,
+        body: JSON.stringify({ ids: [item.id], expected_workspace: workspace }) }],
+      [`${root}/clear`, { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ expected_workspace: workspace }) }],
+    ]);
+  });
+
+  test('returns log arrays and deletion flags using workspace-bound, encoded routes', async () => {
+    const session = {
+      session_id: '2'.repeat(32), started_at: item.created_at, updated_at: item.updated_at,
+      message_count: 1, preview: 'What changed?',
+    } satisfies LogSession;
+    const record = { id: '3'.repeat(32), at: item.created_at, role: 'user', text: session.preview } satisfies LogRecord;
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json([session]))
+      .mockResolvedValueOnce(Response.json([record]))
+      .mockResolvedValueOnce(Response.json({ deleted: true }))
+      .mockResolvedValueOnce(Response.json({ deleted: false }));
+    const client = new AssistantApiClient(fetch);
+    const root = '/api/assistant/logs';
+    const path = `${root}/${session.session_id}`;
+
+    await expect(client.fetchLogs(workspace)).resolves.toEqual([session]);
+    await expect(client.fetchLog(session.session_id, workspace)).resolves.toEqual([record]);
+    await expect(client.deleteLog(session.session_id, workspace)).resolves.toEqual({ deleted: true });
+    await expect(client.deleteLogRecord('session/with space', 'record?with#symbols', workspace)).resolves.toEqual({ deleted: false });
+
+    expect(fetch.mock.calls).toEqual([
+      [`${root}?${query}`, { method: 'GET' }], [`${path}?${query}`, { method: 'GET' }],
+      [`${path}?${query}`, { method: 'DELETE' }],
+      [`${root}/session%2Fwith%20space/record%3Fwith%23symbols?${query}`, { method: 'DELETE' }],
+    ]);
+  });
+
+  test('exports selected data and reads and saves the local profile', async () => {
+    const input = { scope: 'selected', memory_ids: [item.id], format: 'json', redacted: true } satisfies AssistantExportRequest;
+    const file = { filename: 'assistant.json', content: JSON.stringify({ memory: [item] }) };
+    const result = { profile, path_available: true, scope: 'local' } satisfies AssistantProfileResponse;
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json(file))
+      .mockResolvedValueOnce(Response.json(result))
+      .mockResolvedValueOnce(Response.json(result));
+    const client = new AssistantApiClient(fetch);
+
+    await expect(client.exportAssistantData(input, workspace)).resolves.toEqual(file);
+    await expect(client.fetchProfile('zh')).resolves.toEqual(result);
+    await expect(client.putProfile(profile)).resolves.toEqual(result);
+
+    expect(fetch.mock.calls).toEqual([
+      ['/api/assistant/export', { method: 'POST', headers: jsonHeaders,
+        body: JSON.stringify({ ...input, expected_workspace: workspace }) }],
+      ['/api/assistant/profile?lang=zh', { method: 'GET' }],
+      ['/api/assistant/profile', { method: 'PUT', headers: jsonHeaders, body: JSON.stringify({ profile }) }],
+    ]);
+  });
+
+  test('accepts omitted workspace identity and preserves structured error codes', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json([], { status: 200 }))
+      .mockResolvedValueOnce(Response.json({ code: 'MEMORY_CHANGED', error: 'The item was edited' }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ code: 'PROFILE_PATH_UNAVAILABLE', error: 'Local profile is read-only' }, { status: 409 }));
+    const client = new AssistantApiClient(fetch);
+
+    await expect(client.fetchLogs()).resolves.toEqual([]);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/assistant/logs', { method: 'GET' });
+    await expect(client.patchMemory(item.id, { expected_updated_at: item.updated_at, content: 'Changed' }, workspace))
+      .rejects.toMatchObject({ code: 'MEMORY_CHANGED', status: 409 });
+    await expect(client.putProfile(profile)).rejects.toMatchObject({ code: 'PROFILE_PATH_UNAVAILABLE', status: 409 });
   });
 });
 
