@@ -100,11 +100,23 @@ Open the assistant from any Studio page with the button in the lower-right corne
 
 Open **Settings**, select **Assistant** (`#/settings/assistant`), and choose **Default**, **CLI**, or **API key**. Default prefers a verified HTTP configuration, then a ready read-only CLI. The API channel can use a project provider or a custom endpoint. Select **Probe** to check the endpoint's capabilities. Studio reports **Can query the project on demand** or **Based on the current page only** from the probe result. The CLI channel answers with records fetched from the current view. The panel shows the model, capability tier, and data destination.
 
-Conversations stay in memory, and you can stop generation or start a new conversation at any time. Studio tidies earlier turns automatically when needed. Expand the divider to read the original messages. A separate local usage ledger records call metadata. If no model is available, the **Offline guide** offers glossary search, a readiness checklist, and a link to settings.
+Live conversations stay in memory, and you can stop generation or start a new conversation at any time. Studio tidies earlier turns automatically when needed. Expand the divider to read the original messages. A separate local usage ledger records call metadata. If no model is available, the **Offline guide** offers glossary search, a readiness checklist, and a link to settings.
+
+### Memory, chat logs and persona
+
+The assistant saves project memory only when you ask. Add an entry in **Memory and logs**, or ask it to remember a convention; it then proposes a **Save memory** confirmation card and writes only after you confirm. Chit-chat and ordinary questions never add memory. A project conversation injects the current project's saved entries into the prompt, newest first, up to the **Memory injection limit** in **Settings → Assistant → Advanced** (3,000 characters by default; 0 disables injection). Entries that do not fit are skipped, and the drawer shows stored characters, the limit and the skipped count.
+
+Each conversation is either a **Project conversation** (default) or a **Temporary conversation**. A project conversation reads project memory and records the exchange in the project chat log. A temporary conversation reads no memory, writes no chat log, and refuses to save memory; after you close it or start a new conversation, it leaves nothing behind. You can still add memory by hand from the drawer in either mode.
+
+Open **Memory and logs** from the assistant header. It always shows the current project, and memory and logs follow the workspace. The **Memory** tab shows usage and supports adding, editing, single or bulk deletion, and clearing entries. The **Chat logs** tab lists project conversations by time, opens one for reading, and deletes a whole conversation or a single message. The log keeps messages plus card and boundary records, but not tool results. **Export** downloads all or selected memory and conversations as Markdown or JSON; **Redact sensitive data** is on by default and replaces secrets, local paths, email addresses, private network addresses, and code excerpts from diffs and stack traces. Clearing memory or deleting a whole conversation asks for confirmation.
+
+A **persona** (name, avatar and personality) is stored on this machine and changes only how the assistant addresses you and sounds. Facts, tool rules, safety boundaries, confirmation cards, boundary cards and error text do not change. Set it in **Settings → Assistant → Persona**.
+
+Project memory and chat logs stay under `<repo>/.baton/assistant/`: `memory.json` and `logs/<session_id>.jsonl`. On the first write Studio adds a `.gitignore` containing `*` there, so Git ignores the directory and `git status` stays clean. The persona is a separate local file, `~/.vibebaton/assistant_profile.json` by default, or `assistant_profile.json` beside an injected assistant config path. These files are not added to `.baton/state.sqlite` or the run history.
 
 ### Actions and confirmation cards
 
-The assistant can propose 12 allowlisted operations through the HTTP and CLI channels. Eleven use confirmation cards. `open_view` shows a link you can open in the current tab.
+The assistant can propose 13 allowlisted operations through the HTTP and CLI channels. Twelve use confirmation cards. `open_view` shows a link you can open in the current tab.
 
 | Operation | Scope | What it does |
 | --- | --- | --- |
@@ -114,6 +126,7 @@ The assistant can propose 12 allowlisted operations through the HTTP and CLI cha
 | `set_role_model` | Project | Change the model or provider assigned to a role. |
 | `run_role_doctor` | Project | Check a role's setup with one model call. |
 | `init_git` | Project | Set up Git and create the first commit if the project has none. |
+| `save_memory` | Project | Save a project memory entry after you confirm it. |
 | `pause_run` | This run only | Pause the selected run. |
 | `resume_run` | This run only | Resume the selected run. |
 | `set_run_approval_policy` | This run only | Change the effective approval gates for the selected run. |

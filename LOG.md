@@ -3598,3 +3598,59 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **关键决策**（按推荐值，待复核）：记忆只在用户明确要求时写入（抽屉手动新增，或助手提出 `save_memory` 确认卡），不做自动抽取——依据用户「聊天内容不污染记忆」；项目对话（默认）与临时对话两档；注入上限默认 3000 字、从新到旧放不下就跳过；日志不记工具结果；人设本期只做名字、内置形象、性格，自定义图片上传、起名按钮、按项目覆盖留后续；导出默认脱敏。顺带补 Phase 14 偏弱的两项测试。
 - **复核**：对抗式子代理两轮。第一轮 22 处，其中 6 处阻塞：脱敏函数的能力与签名写错（验收会失败）；写记忆的 `_save_memory_locked` 必须由处理方法直接调用而不能经 `web_assistant` 转发；`save_memory` 必须登记在既有动作模块、首次保存时指纹不能因文件不存在而抛错；出错的回答没有 `done` 事件；`AdvancedConfig` 新字段会破坏既有前端夹具。其余为档位沿用、系统提示结构（追加到已有系统消息、默认时与 Phase 14 逐字节相同）、注入取舍规则、卡片日志记录来源、ID 格式与路径安全、记忆写入的密钥检测、人设路径、导出上限等。第二轮补两处：表现层边界说明只随人设段落出现（否则与「逐字节相同」矛盾）；密钥检测放在 `_save_memory_locked` 内（动作源码不得出现 `credentials`），并补锁顺序规则。`rfc_checker` 100、零警告。
 - **文件**：`.baton/00_RFC.md` 写入 Phase 15；Phase 14 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P14.md`（状态行改为已完成）；`AGENTS.md` 现行 RFC 改为 Phase 15、历史列表加 P14。回退标签 `pre-rfc-p15-20261207` 指向立项前的 `dce92d6`。
+
+<a id="l0011"></a>
+### L0011 2026-12-07 Phase 15 M4-T3 Studio 助手记忆、聊天日志与人设文档
+
+- **目的**：Phase 15 验收第 4 条。两份 README 的 Studio 助手一节补齐本轮用户可见能力：项目记忆只在明确要求时写入的两条路径、注入上限、两档对话、记忆与日志抽屉及默认脱敏导出、本机人设的表现层边界，以及项目级与本机级落盘位置；本日志与索引登记本轮文档改动。
+- **改动文件**：`README.md`（新增 Memory, chat logs and persona 小节；动作表更新为 13 项并补 `save_memory`；把原文 "Conversations stay in memory" 改为 "Live conversations stay in memory"，以免与项目聊天日志矛盾）、`README.zh-CN.md`（对应小节、动作表与措辞）、`LOG.md`（本条）、`LOG-INDEX.md`（后续记录表新增 L0011）。未改 SPEC、RFC 或其他文件。
+- **决策原因**：事实以 Phase 15 RFC 与现行实现为准：记忆仅两条写入路径（抽屉手动新增、`save_memory` 确认卡），不做自动抽取；注入默认 3000 字、从新到旧、放不下跳过；项目对话写入日志，临时对话不读不写；导出默认脱敏；人设只影响称呼与语气；项目级文件在 `<repo>/.baton/assistant/`，人设默认在 `~/.vibebaton/assistant_profile.json`。两份 README 保持同一段序与同一组事实，避免中英漂移；只写用户可见行为与路径，不在 README 展开内部接口。
+- **验证**：未验证。本工作树的命令执行在沙箱授权阶段失败（`sandbox-local: windows-acl workspace grant failed: Win32Error: SetNamedSecurityInfoW failed (Win32 5): grantWrite(...m4-t3)`），指定的文档验收命令未能运行。已用文件读取逐项核对：两份 README 都含 `assistant_profile.json` 与 `.baton/assistant/`，索引含 Phase 15。待能执行命令的环境复跑验收命令。
+- **第 14 条真实端点人工实测（占位，未验证）**：用一个真实 HTTP 端点和一个订阅 CLI，各做一次「记住一条约定 → 新对话确认记忆生效 → 临时对话确认记忆不生效」，将端点或 CLI、确认卡、注入结果与两档对话结果补记于本条。当前没有实测结果，保持未验证。
+
+<a id="20261207-134624-p15-m4-integration"></a>
+### [20261207-134624-p15-m4-integration] Phase 15 M4 集成、门禁与人工验收
+
+2026-12-07 13:46 PST 开始验证 `baton/9e16dc/m4-t4`。集成与回退参考为 `1049285`，包含以下交付。
+
+- M4-T1 `07e85ca` 提供双项目、三种本地模型替身和八组浏览器走查，涵盖记忆确认、两档对话、抽屉、脱敏导出、人设与键盘取消。[Phase 15 走查驱动](tests/browser/p15_walkthrough.mjs)
+- M4-T2 `1049285` 补测项目审批策略、限额与角色模型。三类配置动作在工具档经确认接口执行，所得 `baton.toml` 与 REST 手动变更的结果逐字节一致。[配置动作比对测试](tests/test_assistant_actions_parity.py)
+- M4-T3 `f5294d5` 更新中英文 README，说明两档对话、保存与管理记忆、聊天日志、脱敏导出和人设。重跑任务验收命令，输出 `docs ok`。`AGENTS.md` 链接现行 RFC、验收章节与本条记录。P15 RFC 的归档随现行 RFC 切换办理。[M4-T3 记录](#l0011)
+
+| M4 计划门禁命令 | 本工作树结果 |
+| --- | --- |
+| `python scripts/run_tests_parallel.py test_assistant_actions_parity test_assistant_memory_api test_assistant_chat_log test_assistant_conversation_modes test_assistant_repo_hygiene` | 通过，5 个模块、34 项。 |
+| `node --check tests/browser/p15_walkthrough.mjs` | 通过。 |
+| `python -m py_compile tests/browser/p15_fixture.py` | 通过。 |
+| `python scripts/run_tests_parallel.py` | 未通过，退出码 1。179 个模块、2,264 项，12 项跳过，4 个模块单独重跑仍失败，0 个 FLAKY。 |
+| `npm --prefix web test` | 通过，153 个文件、2,158 项，包含 58 项样式契约。 |
+| `npm --prefix web run typecheck` | 通过。 |
+| `npm --prefix web run build -- --configLoader runner` | 通过。Vite 提示 JS 分块超过 500 kB。 |
+
+Windows 使用 `npm.cmd` 执行前端命令。Vitest 输出 React `act(...)` 提示，退出码为 0。任务指定的 `python -m unittest tests.test_assistant_actions_parity tests.test_assistant_repo_hygiene tests.test_assistant_memory_discipline` 通过 11 项。
+
+- `test_cli_usage_billing` 和 `test_gates` 的超时与取消用例观察到子进程继续写入 `finished`。`test_gate_feedback` 和 `test_wave1_cli_sandbox` 的临时目录清理返回 `WinError 32`。对测试专用子进程执行 `taskkill /T /F` 返回 `Access denied`。在 `8314b6f` 的独立快照中逐个运行四个模块，56 项中复现同样四项失败。WSL 枚举也被当前环境拒绝。基线输出在 `%TEMP%/vibebaton-p15-m4-t4-20261207-135037-m3-base/baseline-gates.txt`。第 15 条待能终止 Windows 子进程树的环境复跑全量 Python。
+- Chromium 默认启动时 GPU 进程退出，DevTools 初始化超时。使用夹具的 `P15_CHROME_NO_SANDBOX=1` 重跑工具档替身。八组交互均执行到取消确认卡，横向溢出与页面运行时异常均为 0，各采样界面最多一个主操作。四组 375×812 触屏通过。四组 1280×860 键盘在末尾的 `navigator.maxTouchPoints` 断言失败，浏览器报告 10，夹具期望 0。加 `--touch-events=disabled` 复跑一组仍为 10。矩阵和截图见 `%TEMP%/vibebaton-p15-m4-t4-20261207-134834-tools-gpu/`。
+
+#### 第 14 条真实端点人工实测
+
+| 实测通道 | 确认保存一条约定 | 新项目对话生效 | 临时对话不生效 |
+| --- | --- | --- | --- |
+| 实际使用的一个 HTTP 端点 | 未验证 | 未验证 | 未验证 |
+| 实际使用的一个订阅 CLI | 未验证 | 未验证 | 未验证 |
+
+每个通道使用一条独立的测试约定，确认保存后在同项目的新项目对话与临时对话中分别提问，提问中省略约定内容。预期只有新项目对话能复述该约定。人工完成后在本条补记时间、通道与模型标识、确认回执和两次回答结果。
+
+截至 13:53 PST，M4 计划门禁 6 项通过，1 项受阻。第 14 条两个通道均待人工实测。`git diff --check` 通过，工作树交付为 `AGENTS.md`、`LOG.md` 与 `LOG-INDEX.md`。
+
+<a id="20261207-140451-p15-m4-remediation"></a>
+### [20261207-140451-p15-m4-remediation] Phase 15 M4 键盘走查修复与门禁补记
+
+2026-12-07 14:04 PST 起，在 `baton/9e16dc/ms-m4` 处理 M4 评审阻塞。回退基线为 `5cbe28d`。
+
+- 修复前，英文浅色 1280×860 键盘用例已用 Tab 和 Enter 取消确认卡，最后因 Chromium 报告宿主的 10 个触点而失败。走查现统一验证视口尺寸、语言与主题，触屏用例要求 5 个模拟触点，键盘用例记录宿主读数。新增 3 项回归覆盖键盘读数 0 和 10、尺寸和语言主题变动、触屏读数不符。走查文件首部补齐构建与执行命令。[走查脚本](tests/browser/p15_walkthrough.mjs) · [视口回归](tests/browser/p15_viewport.test.mjs)
+- 第 13 条与 M4 第 2 项在 Windows、Node 24.21.0、Chrome 158.0.8127.108 下用工具档替身和 `P15_CHROME_NO_SANDBOX=1` 走查生产构建。中英文、深浅主题、键盘与触屏共 8 组全通过，120 张截图。四组键盘均报告 10 个触点，使用 Tab 和 Enter 取消确认卡。四组触屏均报告 5 个触点。各组零横向溢出、零页面运行时异常，每个采样可见面至多一个主操作。
+- 第 15 条的 Windows 宿主机械门禁于 14:03 PST 登记 7 项全通过。全量 Python 原始回执显示退出码 0，179 个模块、2,264 项，跳过 11 项，`test_cli_usage_billing` 单独重跑通过，最终 0 个失败模块，门禁用时 369.494 秒。回执来自 `run-20261207-063637-9e16dc/gates/milestone-M4-0a3c15ac-4.log`。13:46 PST 开始的施工沙箱结果见原集成记录。[M4 集成记录](#20261207-134624-p15-m4-integration)
+- 本轮沙箱复跑 7 项门禁。定向 Python 通过 5 个模块、34 项，Node 语法检查、夹具编译、前端 153 个文件的 2,158 项测试（含 58 项样式契约）、类型检查和生产构建均通过。全量 Python 3.13.2 运行 179 个模块、2,264 项，跳过 12 项，退出码 1。`test_cli_usage_billing`、`test_gate_feedback`、`test_gates`、`test_wave1_cli_sandbox` 单独重跑仍失败，与 M3 基线一致。对本轮创建的测试子进程调用 `taskkill /T /F` 再次返回 `Access denied`。新增 Node 回归 3 项通过。M4-T3 的文档验收命令重跑输出 `docs ok`，补足早先沙箱 ACL 失败时的记录。[M4-T3 文档记录](#l0011)
+- 证据位于 `%TEMP%/vibebaton-p15-m4-review-20261207-140451/`。`fixed/matrix.json`、各用例截图和下载文件记录第 13 条，`mechanical-python.log` 保存第 15 条的宿主回执，`python-full.log`、`m3-baseline-gates.txt` 与 `taskkill-probe.log` 记录当前沙箱及基线结果。
+- 已自测，待用户验收。第 14 条待在一个真实 HTTP 端点和一个订阅 CLI 上分别保存一条约定，核对新项目对话能复述、临时对话不复述，并补记结果。[人工实测步骤](#20261207-134624-p15-m4-integration)
