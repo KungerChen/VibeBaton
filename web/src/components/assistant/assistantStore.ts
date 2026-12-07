@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { ApiError } from '../../api/client';
+import type { Locale } from '../../i18n/messages';
 import {
   dispatchProjectDefaultsChanged, dispatchWorkspaceChanged, dispatchWorkspaceReadinessChanged, isWorkspaceIdentity, sameWorkspace,
 } from '../../lib/workspaceEvents';
@@ -7,7 +8,8 @@ import type { GuidedSessionSwitchLock } from '../guided/useGuidedSession';
 import { assistantApi, detectSecret, type AssistantApiClient, type AssistantChat } from './api';
 import { tierFromDecision } from './types';
 import type {
-  BoundaryView, CardAction, CardError, CardResult, CardView, ChatChannel, ChatEvent, ChatReference, ConfirmCardResult, ContextDivider,
+  AssistantProfile, AssistantProfileResponse, BoundaryView, CardAction, CardError, CardResult, CardView,
+  ChatChannel, ChatEvent, ChatReference, ChatRequest, ConfirmCardResult, ContextDivider, ConversationMode,
   DismissCardResult, NavigateView, RefreshCardResult, Tier, TierDecision, ViewContext, WorkspaceIdentity,
 } from './types';
 
@@ -76,6 +78,8 @@ type WorkspaceVerification = 'checking' | 'verified' | 'failed';
 export interface AssistantState {
   readonly open: boolean;
   readonly sessionId: string | null;
+  readonly mode: ConversationMode;
+  readonly profile: AssistantProfile | null;
   readonly view: Readonly<ViewContext>;
   readonly currentWorkspace: WorkspaceIdentity | null;
   readonly workspaceVerification: WorkspaceVerification;
@@ -91,6 +95,8 @@ export interface AssistantState {
 const initialState: AssistantState = {
   open: false,
   sessionId: null,
+  mode: 'project',
+  profile: null,
   view: {},
   currentWorkspace: null,
   workspaceVerification: 'checking',
@@ -154,11 +160,14 @@ function cardAfterError(card: CardView, error: CardError): CardView {
 
 type WorkspaceClient = Partial<Pick<AssistantApiClient, 'fetchWorkspaceInfo'>>;
 type StoreClient = Pick<AssistantApiClient, 'startChat'> & WorkspaceClient & Partial<Pick<AssistantApiClient,
-  'confirmCard' | 'refreshCard' | 'dismissCard'>>;
+  'confirmCard' | 'refreshCard' | 'dismissCard' | 'fetchProfile'>>;
 
 export function createAssistantStore(client: StoreClient = assistantApi) {
   let state = initialState;
   let activeChat: AssistantChat | null = null;
+  // An untouched conversation uses the server's project default.
+  let selectedMode: ConversationMode | undefined;
+  let profileRevision = 0;
   let workspaceRead = 0;
   let pendingWorkspaceVerification: {
     result: Promise<WorkspaceIdentity | null>;
@@ -174,6 +183,21 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
     if (keys.every((key) => state[key] === patch[key])) return;
     state = { ...state, ...patch };
     for (const listener of listeners) listener();
+  }
+
+  async function refreshProfile(locale: Locale = state.view.locale ?? 'en'): Promise<AssistantProfileResponse | null> {
+    if (!client.fetchProfile) return null;
+    const revision = ++profileRevision;
+    const result = await client.fetchProfile(locale);
+    if (revision !== profileRevision) return null;
+    update({ profile: result.profile });
+    return result;
+  }
+
+  /** Cache a profile from a successful save and supersede any older fetch. */
+  function setProfile(profile: AssistantProfile) {
+    ++profileRevision;
+    update({ profile });
   }
 
   function finishAnswer(
@@ -284,7 +308,8 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
     const { draft } = state;
     const question = { role: 'user', content: message } as const;
     const turn: AnswerTurn = { beforeMessageIndex: state.messages.length, workspace: expectedWorkspace, attachments: [] };
-    const request = { message, session_id: state.sessionId, view: state.view,
+    const request: ChatRequest = { message, session_id: state.sessionId, view: state.view,
+      ...(selectedMode ? { mode: selectedMode } : {}),
       ...(expectedWorkspace ? { expected_workspace: expectedWorkspace } : {}) };
     const chat = client.startChat(request, (event) => {
       if (activeChat === chat) applyEvent(event, turn);
@@ -342,10 +367,12 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
     await chat.finished.catch(() => {});
   }
 
-  function newConversation() {
+  function newConversation(mode?: ConversationMode) {
     const previous = activeChat;
     activeChat = null;
-    update({ sessionId: null, draft: '', messages: [], dividers: [], activeAnswer: null, error: null });
+    selectedMode = mode ?? selectedMode;
+    update({ mode: selectedMode ?? 'project', sessionId: null, draft: '', messages: [], dividers: [],
+      activeAnswer: null, error: null });
     if (previous) void previous.stop().catch(() => {});
   }
 
@@ -579,6 +606,8 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
       update({ view: { ...view } });
     },
     setConnection,
+    refreshProfile,
+    setProfile,
     setCurrentWorkspace,
     noteLoadedWorkspace,
     refreshWorkspaceInfo,

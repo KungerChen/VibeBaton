@@ -6,6 +6,7 @@ import { BatonApiClient, type NotificationsTestResponse } from '../../api/client
 import { I18nProvider } from '../../i18n';
 import App from '../../App';
 import { assistantApi } from '../assistant/api';
+import { assistantStore } from '../assistant/assistantStore';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
 import { SettingsCentre, type SettingsCentreProps } from './SettingsCentre';
@@ -517,7 +518,7 @@ describe('mounted Settings Centre', () => {
     expect(getWorkspaceInfo).toHaveBeenCalledOnce();
   });
 
-  test('Assistant mounts its local settings form and one primary action', async () => {
+  test('Assistant mounts local persona and memory settings with one primary action', async () => {
     setup('zh');
     props.running = true;
     vi.spyOn(assistantApi, 'getConfig').mockResolvedValue({
@@ -532,6 +533,11 @@ describe('mounted Settings Centre', () => {
       ],
     });
     vi.spyOn(assistantApi, 'getUsage').mockResolvedValue({ calls: 0, tokens: 0, reported_cost_usd: 0, unreported_calls: 0 });
+    const profile = { name: '米拉', avatar: 'book', personality: 'concise_engineer' } as const;
+    const response = { profile, path_available: true, scope: 'local' } as const;
+    const fetchProfile = vi.spyOn(assistantApi, 'fetchProfile').mockResolvedValue(response);
+    const putProfile = vi.spyOn(assistantApi, 'putProfile').mockResolvedValue(response);
+    const updatePanel = vi.spyOn(assistantStore, 'setProfile').mockImplementation(() => {});
     await renderSection('assistant');
     const nav = find((el) => el.attributes['data-settings-nav'] === 'assistant');
     expect(nav.textContent).toBe(ASSISTANT_STRINGS.zh.title);
@@ -539,7 +545,30 @@ describe('mounted Settings Centre', () => {
     const section = find((el) => el.hasAttribute('data-assistant-settings'));
     expect(section.textContent).toContain(ASSISTANT_STRINGS.zh.settings.localOnly);
     expect(section.textContent).toContain(ASSISTANT_STRINGS.zh.settings.sharedQuota);
+    const persona = find((el) => el.hasAttribute('data-persona-settings'));
+    expect(section.contains(persona)).toBe(true);
+    expect(persona.textContent).toContain(ASSISTANT_STRINGS.zh.persona.title);
+    expect(persona.textContent).toContain(ASSISTANT_STRINGS.zh.settings.localOnly);
+    expect(fetchProfile).toHaveBeenCalledExactlyOnceWith('zh');
+    expect(propsOf(find((el) => el.getAttribute('data-assistant-advanced-field') === 'memory_inject_chars')).value)
+      .toBe('3000');
+    await click(find((el) => el.hasAttribute('data-persona-save')));
+    expect(putProfile).toHaveBeenCalledExactlyOnceWith(profile);
+    expect(updatePanel).toHaveBeenCalledExactlyOnceWith(profile);
     expect(collectElements(section, (el) => el.attributes['data-primary'] === 'true')).toHaveLength(1);
+  });
+
+  test('keeps local persona settings reachable when assistant configuration fails to load', async () => {
+    setup();
+    vi.spyOn(assistantApi, 'getConfig').mockRejectedValue(new Error('Configuration unavailable'));
+    vi.spyOn(assistantApi, 'getUsage').mockRejectedValue(new Error('Usage unavailable'));
+    vi.spyOn(assistantApi, 'fetchProfile').mockResolvedValue({
+      profile: { name: 'Mira', avatar: 'default', personality: 'patient_mentor' },
+      path_available: true, scope: 'local',
+    });
+    await renderSection('assistant');
+    expect(find((el) => el.hasAttribute('data-assistant-error')).textContent).toContain('Configuration unavailable');
+    expect(propsOf(find((el) => el.hasAttribute('data-persona-name'))).value).toBe('Mira');
   });
 });
 

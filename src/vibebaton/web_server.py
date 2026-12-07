@@ -35,13 +35,15 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from . import (
     __version__, assistant_config, brainstorm, case_export, cli_registry, credentials, evidence, guided_session,
     model_catalog, panel_ranking, presets, pricing, rfc_format, studio_settings, translation, web_assistant,
-    web_diagnosis,
+    web_assistant_memory, web_assistant_profile, web_diagnosis,
 )
 from .approval_policy import (
     ApprovalPolicy, normalize_gates, resolve_launch_policy, resolve_preset_name, validate_idempotency_key,
 )
-from .assistant import SessionRegistry
+from .assistant import SessionRegistry, _has_suspected_secret
 from .assistant_actions import CardRegistry
+from .assistant_memory import InvalidId, InvalidMemory, MemoryFull, MemoryStore
+from .assistant_profile import default_profile_path
 from .brainstorm import RFC_RELATIVE_PATH, auto_select_l0_model, brainstorm_turn, confirm_blueprint
 from .config import (
     ALLOWED_BUDGET_PROFILES,
@@ -177,6 +179,19 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/assistant/cards/([^/]+)/confirm"), "_post_assistant_card_confirm"),
     ("POST", re.compile(r"/api/assistant/cards/([^/]+)/refresh"), "_post_assistant_card_refresh"),
     ("POST", re.compile(r"/api/assistant/cards/([^/]+)/dismiss"), "_post_assistant_card_dismiss"),
+    ("GET", re.compile(r"/api/assistant/memory"), "_get_assistant_memory"),
+    ("POST", re.compile(r"/api/assistant/memory"), "_post_assistant_memory"),
+    ("PATCH", re.compile(r"/api/assistant/memory/([^/]+)"), "_patch_assistant_memory"),
+    ("DELETE", re.compile(r"/api/assistant/memory/([^/]+)"), "_delete_assistant_memory"),
+    ("POST", re.compile(r"/api/assistant/memory/delete"), "_post_assistant_memory_delete"),
+    ("POST", re.compile(r"/api/assistant/memory/clear"), "_post_assistant_memory_clear"),
+    ("GET", re.compile(r"/api/assistant/logs"), "_get_assistant_logs"),
+    ("GET", re.compile(r"/api/assistant/logs/([^/]+)"), "_get_assistant_log"),
+    ("DELETE", re.compile(r"/api/assistant/logs/([^/]+)"), "_delete_assistant_log"),
+    ("DELETE", re.compile(r"/api/assistant/logs/([^/]+)/([^/]+)"), "_delete_assistant_log_record"),
+    ("POST", re.compile(r"/api/assistant/export"), "_post_assistant_export"),
+    ("GET", re.compile(r"/api/assistant/profile"), "_get_assistant_profile"),
+    ("PUT", re.compile(r"/api/assistant/profile"), "_put_assistant_profile"),
     ("GET", re.compile(r"/api/pricing"), "_get_pricing"),
     ("POST", re.compile(r"/api/pricing/sync"), "_post_pricing_sync"),
     ("PUT", re.compile(r"/api/pricing/custom"), "_put_pricing_custom"),
@@ -792,7 +807,7 @@ _SELF_GUARDED_WORKSPACE_HANDLERS = frozenset({
 })
 
 
-def _expected_run_workspace(query: str) -> tuple[str, int] | None:
+def _expected_workspace_query(query: str) -> tuple[str, int] | None:
     values = parse_qs(query, keep_blank_values=True).get("expected_workspace")
     if values is None:
         return None
@@ -1772,6 +1787,23 @@ def _save_ui_rfc(repo: Path, markdown: str) -> Path:
 _JsonResponse = tuple[int, dict[str, Any]]
 
 
+def _save_memory_locked(server: _CanvasHTTPServer, body: dict[str, Any]) -> _JsonResponse:
+    """Save one item for the current workspace. The caller holds config_lock."""
+    content = body.get("content")
+    if isinstance(content, str) and _has_suspected_secret(content, server.credentials_path, server.loader.current):
+        return 400, {"code": "SECRET_DETECTED", "error": "Remove the suspected secret before saving the memory item"}
+
+    try:
+        item = MemoryStore(server.repo_path).add_item(content, body.get("tags", ()), body.get("source_session_id"))
+    except MemoryFull as exc:
+        return 409, {"code": "MEMORY_FULL", "error": str(exc)}
+    except InvalidId as exc:
+        return 400, {"code": "INVALID_ID", "error": str(exc)}
+    except InvalidMemory as exc:
+        return 400, {"code": "INVALID_MEMORY", "error": str(exc)}
+    return 200, {"item": item}
+
+
 def _catalog_models(server: _CanvasHTTPServer) -> list[Any]:
     """The resolved model catalog (per-provider allowed efforts) every saved or launched spec is checked against."""
     cache = _model_catalog_cache_path(server.credentials_path)
@@ -2201,6 +2233,7 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
     daemon_spawner: Callable[[Path, Path, str], int] | None
     credentials_path: Path
     assistant_config_path: Path
+    assistant_profile_path: Path
     notifier: AttentionNotifier
     provider_probe: _ProviderProbe
     provider_probe_cache: _ProviderProbeCache
@@ -2425,7 +2458,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             path = unquote(target.path)
             # Run reads and writes and Sign-Off workspace actions can carry the source identity.
             run_route = path == "/api/runs" or path.startswith("/api/runs/")
-            expected = (_expected_run_workspace(target.query)
+            expected = (_expected_workspace_query(target.query)
                         if run_route or path in ("/api/workspace/open", "/api/workspace/stash/restore") else None)
             self._run_expected = expected
             for method, pattern, handler_name in ROUTES:
@@ -2700,6 +2733,57 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _post_assistant_card_dismiss(self, card_id: str) -> None:
         self._read_json_body(optional=True)
         self._send_json(*web_assistant.post_card_dismiss(self.server, card_id))
+
+    def _assistant_expected_workspace(self) -> tuple[str, int] | None:
+        return _expected_workspace_query(urlsplit(self.path).query)
+
+    def _get_assistant_memory(self) -> None:
+        self._send_json(*web_assistant_memory.get_memory(self.server, self._assistant_expected_workspace()))
+
+    def _post_assistant_memory(self) -> None:
+        body = self._read_json_body()
+        with self.server.config_lock:
+            expected = _expected_workspace(body)
+            if expected is not None and expected != (str(self.server.repo_path), self.server.workspace_generation):
+                raise _LineageError("WORKSPACE_CHANGED", "The workspace changed before the memory item could be saved")
+            result = _save_memory_locked(self.server, body)
+        self._send_json(*result)
+
+    def _patch_assistant_memory(self, item_id: str) -> None:
+        self._send_json(*web_assistant_memory.patch_memory(self.server, item_id, self._read_json_body(optional=True)))
+
+    def _delete_assistant_memory(self, item_id: str) -> None:
+        self._send_json(*web_assistant_memory.delete_memory(self.server, item_id, self._assistant_expected_workspace()))
+
+    def _post_assistant_memory_delete(self) -> None:
+        self._send_json(*web_assistant_memory.delete_memory_batch(self.server, self._read_json_body(optional=True)))
+
+    def _post_assistant_memory_clear(self) -> None:
+        self._send_json(*web_assistant_memory.clear_memory(self.server, self._read_json_body(optional=True)))
+
+    def _get_assistant_logs(self) -> None:
+        self._send_json(*web_assistant_memory.get_logs(self.server, self._assistant_expected_workspace()))
+
+    def _get_assistant_log(self, session_id: str) -> None:
+        self._send_json(*web_assistant_memory.get_log(self.server, session_id, self._assistant_expected_workspace()))
+
+    def _delete_assistant_log(self, session_id: str) -> None:
+        self._send_json(*web_assistant_memory.delete_log(self.server, session_id, self._assistant_expected_workspace()))
+
+    def _delete_assistant_log_record(self, session_id: str, record_id: str) -> None:
+        self._send_json(*web_assistant_memory.delete_log_record(
+            self.server, session_id, record_id, self._assistant_expected_workspace(),
+        ))
+
+    def _post_assistant_export(self) -> None:
+        self._send_json(*web_assistant_memory.post_export(self.server, self._read_json_body(optional=True)))
+
+    def _get_assistant_profile(self) -> None:
+        locale = parse_qs(urlsplit(self.path).query).get("lang", ["en"])[0]
+        self._send_json(*web_assistant_profile.get_profile(self.server, locale))
+
+    def _put_assistant_profile(self) -> None:
+        self._send_json(*web_assistant_profile.put_profile(self.server, self._read_json_body(optional=True)))
 
     def _get_pricing(self) -> None:
         with self.server.config_lock:
@@ -5055,6 +5139,7 @@ def create_server(
     *,
     credentials_path: Path | None = None,
     assistant_config_path: Path | None = None,
+    assistant_profile_path: Path | None = None,
     provider_probe: _ProviderProbe | None = None,
     pricing_fetcher: pricing.PricingFetcher | None = None,
     folder_picker: Callable[[Path], str | None] | None = None,
@@ -5071,6 +5156,10 @@ def create_server(
     local_assistant_config_path = assistant_config._config_path(assistant_config_path).resolve()
     if local_assistant_config_path == local_credentials_path:
         raise ValueError("Assistant settings and credentials require separate files")
+    local_assistant_profile_path = (
+        Path(assistant_profile_path).expanduser().absolute()
+        if assistant_profile_path is not None else default_profile_path(local_assistant_config_path)
+    )
 
     server = _CanvasHTTPServer((host, port))
     server.bound_host = host
@@ -5082,6 +5171,7 @@ def create_server(
     server.daemon_spawner = daemon_spawner
     server.credentials_path = local_credentials_path
     server.assistant_config_path = local_assistant_config_path
+    server.assistant_profile_path = local_assistant_profile_path
     server.notifier = notifier if notifier is not None else AttentionNotifier(credentials_path=server.credentials_path)
     server.provider_probe = credentials.probe_role_or_provider if provider_probe is None else provider_probe
     server.provider_probe_cache = _PROCESS_PROVIDER_PROBES if provider_probe is None else _ProviderProbeCache()
@@ -5104,11 +5194,13 @@ class VibeBatonWebServer:
         *,
         credentials_path: Path | None = None,
         assistant_config_path: Path | None = None,
+        assistant_profile_path: Path | None = None,
         provider_probe: _ProviderProbe | None = None,
     ) -> None:
         self.server = create_server(
             repo_path, host, port, static_dir, config_path, daemon_spawner,
-            credentials_path=credentials_path, assistant_config_path=assistant_config_path, provider_probe=provider_probe,
+            credentials_path=credentials_path, assistant_config_path=assistant_config_path,
+            assistant_profile_path=assistant_profile_path, provider_probe=provider_probe,
         )
         raw_host = host.strip()
         unbracketed = raw_host[1:-1] if raw_host.startswith("[") and raw_host.endswith("]") else raw_host

@@ -4,10 +4,14 @@ import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { TYPEWRITER_STORAGE_KEY } from '../guided/typewriterStore';
 import type { Locale } from '../../i18n/messages';
 import { TestDocument, collectElements, propsOf, type TestElement } from '../../testSupport/reactDom';
-import type { AssistantChat } from './api';
+import { assistantApi, type AssistantApiClient, type AssistantChat } from './api';
 import { AssistantPanel } from './AssistantPanel';
 import { createAssistantStore, type AssistantStore } from './assistantStore';
-import type { CardView, ChatEvent, ChatRequest, ConfirmCardResult, DismissCardResult, RefreshCardResult } from './types';
+import { ASSISTANT_STRINGS } from './strings';
+import type {
+  AssistantProfileResponse, CardView, ChatEvent, ChatRequest, ConfirmCardResult, ConversationMode, DismissCardResult,
+  RefreshCardResult,
+} from './types';
 
 const STREAM_CONNECTION = {
   channel: 'api',
@@ -28,6 +32,10 @@ const PREVIEW: CardView = {
   afterRepoRead: false, relaxing: false, status: 'pending',
 };
 const NEXT_PREVIEW = { ...PREVIEW, cardId: 'preview-2', action: 'set_project_limits' } as const;
+const MODE_PAIRS: [ConversationMode, ConversationMode][] = [
+  ['project', 'temporary'],
+  ['temporary', 'project'],
+];
 
 function scriptedChats() {
   const turns: { emit(event: ChatEvent): void; finish(): void; chat: AssistantChat }[] = [];
@@ -98,7 +106,7 @@ async function mountPanel(
   await act(async () => {
     root!.render(createElement(AssistantPanel, { store, locale: options.locale ?? 'en' }));
   });
-  return { container };
+  return { container, document };
 }
 
 async function startTurn(store: AssistantStore, text: string): Promise<{ sending: Promise<void> }> {
@@ -483,6 +491,114 @@ describe('AssistantPanel', () => {
     expect(store.getSnapshot().messages).toEqual([]);
     expect(store.getSnapshot().sessionId).toBeNull();
     expect(container.textContent).not.toContain('Hello back');
+  });
+
+  test('shows the persona avatar and name, then refreshes them when the profile loads', async () => {
+    const profile = { name: 'Mira', avatar: 'robot', personality: 'warm_companion' } as const;
+    let finishProfile!: (response: AssistantProfileResponse) => void;
+    const fetchProfile = vi.fn<AssistantApiClient['fetchProfile']>(
+      () => new Promise<AssistantProfileResponse>((resolve) => { finishProfile = resolve; }),
+    );
+    const store = createAssistantStore({ startChat: vi.fn<AssistantApiClient['startChat']>(), fetchProfile });
+    const { container } = await mountPanel(store, { locale: 'zh' });
+    const heading = () => collectElements(container, (element) => element.tagName === 'H2')[0];
+    const avatars = () => collectElements(container, (element) =>
+      element.attributes.role === 'img' && element.attributes['aria-label'] === '米拉');
+
+    expect(heading()?.textContent).toBe('助手');
+    expect(fetchProfile).toHaveBeenCalledExactlyOnceWith('zh');
+
+    await act(async () => {
+      finishProfile({ profile: { ...profile, name: '米拉' }, path_available: true, scope: 'local' });
+      await Promise.resolve();
+    });
+    expect(heading()?.textContent).toBe('米拉');
+    expect(avatars()).toHaveLength(1);
+  });
+
+  test.each(MODE_PAIRS)(
+    'switching from %s to %s starts a new conversation and updates the temporary marker',
+    async (from, to) => {
+      const fixture = scriptedChats();
+      fixture.store.newConversation(from);
+      const { container } = await mountPanel(fixture.store, { typewriter: false });
+      await showReply(fixture, 'Answered.');
+      expect(fixture.store.getSnapshot().messages).toHaveLength(2);
+
+      const newConversation = vi.spyOn(fixture.store, 'newConversation');
+      const copy = ASSISTANT_STRINGS.en.conversationMode;
+      const markers = () => collectElements(container, (element) =>
+        element.attributes['data-assistant-temporary'] === 'true');
+      expect(markers().map((element) => element.textContent))
+        .toEqual(from === 'temporary' ? [copy.labels.temporary] : []);
+
+      await clickButton(container, copy.labels[to]);
+
+      expect(newConversation).toHaveBeenCalledExactlyOnceWith(to);
+      expect(fixture.store.getSnapshot()).toMatchObject({ mode: to, sessionId: null, messages: [] });
+      expect(findButton(container, copy.labels[to])?.getAttribute('aria-pressed')).toBe('true');
+      expect(markers().map((element) => element.textContent))
+        .toEqual(to === 'temporary' ? [copy.labels.temporary] : []);
+      expect(primaryLabels(container)).toEqual(['Send']);
+    },
+  );
+
+  test('disables the mode switch while an answer is generating', async () => {
+    const { store } = scriptedChats();
+    const { container } = await mountPanel(store);
+    const { sending } = await startTurn(store, 'Keep going');
+    const labels = Object.values(ASSISTANT_STRINGS.en.conversationMode.labels);
+
+    for (const label of labels) {
+      expect(findButton(container, label)?.hasAttribute('disabled'), label).toBe(true);
+    }
+
+    await act(async () => { await store.stop(); await sending; });
+    for (const label of labels) {
+      expect(findButton(container, label)?.hasAttribute('disabled'), label).toBe(false);
+    }
+  });
+
+  test.each(['project', 'temporary'] as const)('opens the current project drawer and adds memory in %s mode', async (mode) => {
+    const { store, startChat } = scriptedChats();
+    const copy = ASSISTANT_STRINGS.en;
+    store.setCurrentWorkspace(WORKSPACE);
+    if (mode === 'temporary') store.newConversation(mode);
+    const text = 'Use one topic per commit';
+    const item = {
+      id: 'memory-1', content: text, created_at: '2026-12-07T10:00:00Z', updated_at: '2026-12-07T10:00:00Z',
+      tags: [], source_session_id: null,
+    };
+    const read = vi.spyOn(assistantApi, 'fetchMemory').mockResolvedValue({
+      items: [], used_chars: 0, limit_chars: 3000, skipped_count: 0, workspace: WORKSPACE,
+    });
+    vi.spyOn(assistantApi, 'fetchLogs').mockResolvedValue([]);
+    const add = vi.spyOn(assistantApi, 'addMemory').mockResolvedValue({ item });
+    const { container, document } = await mountPanel(store);
+    const dialogs = () => collectElements(document.body, (element) => element.tagName === 'DIALOG');
+    expect(dialogs()).toHaveLength(0);
+
+    await clickButton(container, copy.memoryDrawer.title);
+    expect(dialogs()).toHaveLength(1);
+    const [drawer] = dialogs();
+    expect(drawer.open).toBe(true);
+    expect(drawer.textContent).toContain('Project first');
+    const [draft] = collectElements(drawer, (element) => element.tagName === 'TEXTAREA');
+    await act(async () => {
+      (propsOf(draft).onChange as (event: object) => void)({ currentTarget: { value: text } });
+    });
+    read.mockResolvedValue({ items: [item], used_chars: text.length, limit_chars: 3000, skipped_count: 0, workspace: WORKSPACE });
+    await clickButton(drawer, copy.memory.add);
+    expect(add).toHaveBeenCalledExactlyOnceWith({ content: text }, WORKSPACE);
+    expect(drawer.textContent).toContain(text);
+    expect(store.getSnapshot()).toMatchObject({ mode, sessionId: null, messages: [] });
+    expect(startChat).not.toHaveBeenCalled();
+
+    const close = collectElements(drawer, (element) =>
+      element.tagName === 'BUTTON' && element.attributes['aria-label'] === copy.memoryDrawer.close)[0];
+    assert(close);
+    await act(async () => { (propsOf(close).onClick as () => void)(); });
+    expect(dialogs()).toHaveLength(0);
   });
 
   test('marks the thinking state as reduced when motion is reduced', async () => {

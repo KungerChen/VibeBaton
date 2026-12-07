@@ -15,8 +15,9 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from tests.assistant_fixtures import WORKSPACE_FAST_MODEL, WORKSPACE_RUN_IDS, make_workspace_pair, snapshot_side_effects
-from vibebaton import diagnosis, guided_session, web_assistant, web_server
+from vibebaton import credentials, diagnosis, guided_session, web_assistant, web_server
 from vibebaton.assistant_actions import ACTIONS, ActionContext, Card, propose
+from vibebaton.assistant_memory import LogRecord, MemoryStore
 from vibebaton.config import BatonConfig, HotReloadConfig
 from vibebaton.credentials import ProbeResult
 from vibebaton.db import StateStore
@@ -81,8 +82,8 @@ class AssistantCardApiTests(unittest.TestCase):
     def test_registry_loads_every_action(self) -> None:
         self.assertEqual(set(ACTIONS), {
             "set_budget_profile", "set_project_approval_policy", "set_project_limits", "set_role_model",
-            "pause_run", "resume_run", "set_run_approval_policy", "run_role_doctor", "scan_cli_registry",
-            "init_git", "switch_workspace",
+            "save_memory", "pause_run", "resume_run", "set_run_approval_policy", "run_role_doctor",
+            "scan_cli_registry", "init_git", "switch_workspace",
         })
 
     def test_run_reads_bound_to_a_workspace_reject_a_same_id_in_another_project(self) -> None:
@@ -499,6 +500,46 @@ class AssistantCardApiTests(unittest.TestCase):
         with patch.object(web_server, "_put_config_budget_locked") as write:
             self.assertEqual(self.card_request(card.card_id, "confirm"), (409, {"code": "CARD_DISMISSED"}))
             write.assert_not_called()
+        [dismissed] = MemoryStore(self.repo_a).read_session(card.session_id)
+        self.assertEqual((dismissed["role"], dismissed["card"]["status"]), ("card", "dismissed"))
+
+    def test_card_log_uses_only_the_memory_lock_and_redacts_the_preview(self) -> None:
+        secret = "fixture-literal-secret-in-card-preview"
+        credentials.save_credentials({"VIBEBATON_ASSISTANT_API_KEY": secret}, self.server.credentials_path)
+        confirmed = self.propose()
+        dismissed = self.propose("save_memory", {"content": f"Remember {secret}"})
+        locks = [self.server.card_registry.lock_for(card.card_id) for card in (confirmed, dismissed)]
+        write = MemoryStore._write_records
+
+        def check_locks(store: MemoryStore, path: Path, records: list[LogRecord]) -> None:
+            self.assertTrue(store._lock.locked())
+            self.assertFalse(self.server._launch_lock.locked())
+            self.assertFalse(self.server.config_lock.locked())
+            self.assertTrue(all(lock is not None and not lock.locked() for lock in locks))
+            write(store, path, records)
+
+        with patch.object(MemoryStore, "_write_records", check_locks):
+            self.assertEqual(self.card_request(confirmed.card_id, "confirm")[0], 200)
+            self.assertEqual(self.card_request(dismissed.card_id, "dismiss"), (200, {"status": "dismissed"}))
+        [applied, cancelled] = MemoryStore(self.repo_a).read_session(self.session.session_id)
+        self.assertEqual(applied["card"]["status"], "executed")
+        self.assertEqual(cancelled["card"]["status"], "dismissed")
+        self.assertNotIn(secret, json.dumps(cancelled))
+        self.assertIn("Remember [REDACTED]", json.dumps(cancelled["card"]["rows"]))
+
+    def test_temporary_cards_have_no_lifecycle_log(self) -> None:
+        session = self.server.assistant_sessions.create(mode="temporary")
+        ctx = ActionContext(self.server, session.session_id, "en", self.server.workspace_generation, session.mode)
+        card = propose("set_budget_profile", {"profile": "eco"}, ctx, self.server.card_registry, after_repo_read=False)
+        self.assertEqual(self.request("POST", "/api/workspace/select", {"path": str(self.repo_b)})[0], 200)
+        self.assertEqual(self.card_request(card.card_id, "confirm")[1]["code"], "CARD_STALE")
+        self.assertEqual(self.card_request(card.card_id, "refresh")[1]["code"], "CARD_STALE")
+        self.assertEqual(self.request("POST", "/api/workspace/select", {"path": str(self.repo_a)})[0], 200)
+        status, refreshed = self.card_request(card.card_id, "refresh")
+        self.assertEqual(status, 200, refreshed)
+        self.assertEqual(self.card_request(str(refreshed["card_id"]), "dismiss")[0], 200)
+        self.assertEqual(MemoryStore(self.repo_a).read_session(session.session_id), [])
+        self.assertEqual(MemoryStore(self.repo_b).read_session(session.session_id), [])
 
     def test_cancel_then_replay_keeps_the_original_switch_receipt_and_reports_the_current_workspace(self) -> None:
         card = self.propose("switch_workspace", {"path": str(self.repo_b)})
@@ -845,6 +886,8 @@ class AssistantCardApiTests(unittest.TestCase):
         with self.server.store._connect() as conn:
             keys = conn.execute("SELECT run_id, idempotency_key FROM run_resolve_idempotency").fetchall()
         self.assertEqual([tuple(row) for row in keys], [(self.run_id, card.card_id)])
+        [executed] = MemoryStore(self.repo_a).read_session(card.session_id)
+        self.assertEqual((executed["role"], executed["card"]["status"]), ("card", "executed"))
 
     def test_failed_confirmation_replays_reason_without_a_second_call(self) -> None:
         for reason, outcome in (
@@ -858,6 +901,9 @@ class AssistantCardApiTests(unittest.TestCase):
                 self.assertEqual(self.card_request(card.card_id, "confirm"),
                                  (200, {"status": "failed", "reason": reason, "replayed": True}))
                 write.assert_called_once()
+        records = MemoryStore(self.repo_a).read_session(self.session.session_id)
+        self.assertEqual([(record["card"]["status"], record["card"]["reason"]) for record in records],
+                         [("failed", "save_failed"), ("failed", "invalid_edit")])
 
     def test_busy_owner_cannot_confirm_but_can_retry_after_answering(self) -> None:
         card = self.propose()
@@ -907,6 +953,11 @@ class AssistantCardApiTests(unittest.TestCase):
         self.assertEqual(self.card_request(card.card_id, "refresh"),
                          (409, {"code": "CARD_STALE", "reason": "workspace_changed"}))
         self.assertEqual(snapshot_side_effects(self.repo_b), before_b)
+        self.assertEqual(MemoryStore(self.repo_b).read_session(card.session_id), [])
+        source_log = MemoryStore(self.repo_a)
+        self.assertEqual([(record["card"]["status"], record["card"]["reason"])
+                          for record in source_log.read_session(card.session_id)],
+                         [("stale", "workspace_changed")] * 2)
 
         status, result = self.request("POST", "/api/workspace/select", {"path": str(self.repo_a)})
         self.assertEqual(status, 200, result)
@@ -915,6 +966,9 @@ class AssistantCardApiTests(unittest.TestCase):
         self.assertEqual(status, 200, refreshed)
         self.assertEqual(refreshed["workspace_generation"], result["generation"])
         self.assertNotEqual(refreshed["card_id"], card.card_id)
+        self.assertEqual([(record["card"]["card_id"], record["card"]["status"])
+                          for record in source_log.read_session(card.session_id)],
+                         [(card.card_id, "stale")] * 3 + [(refreshed["card_id"], "pending")])
 
     def test_create_refresh_and_dismiss_leave_the_workspace_untouched(self) -> None:
         before = snapshot_side_effects(self.repo_a)
@@ -935,6 +989,7 @@ class AssistantCardApiTests(unittest.TestCase):
             self.session.last_active -= (self.server.assistant_sessions.idle_hours + 1) * 3600
         self.assertEqual(self.card_request(expired.card_id, "confirm")[0], 404)
         self.assertIsNone(self.server.card_registry.lock_for(expired.card_id))
+        self.assertEqual(MemoryStore(self.repo_a).read_session(expired.session_id), [])
 
         self.session = self.server.assistant_sessions.create()
         discarded = self.propose()

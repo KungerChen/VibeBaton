@@ -52,7 +52,11 @@ class AssistantZeroSideEffectsTests(AssistantChatCase):
             )
             construction_rows = json.dumps([connection.execute(sql).fetchall() for sql in queries]).encode("utf-8")
         baton = self.repo / ".baton"
-        files = tuple(sorted(p.relative_to(baton).as_posix() for p in baton.rglob("*")))
+        assistant_dir = baton / "assistant"
+        files = tuple(sorted(
+            path.relative_to(baton).as_posix() for path in baton.rglob("*")
+            if assistant_dir not in path.parents and not (path == assistant_dir and path.is_dir())
+        ))
         return construction_rows, self.git("status", "--porcelain"), files
 
     def guarded_question(self, question: str, expected: str, **options: Any) -> dict[str, Any]:
@@ -85,9 +89,11 @@ class AssistantZeroSideEffectsTests(AssistantChatCase):
 
     def assert_no_transcript_on_disk(self, *texts: str) -> None:
         needles = [text.encode("utf-8") for text in texts]
+        assistant_dir = self.repo / ".baton" / "assistant"
+        profile_path = self.studio.assistant_profile_path
         for root in (self.local, self.repo):
             for path in root.rglob("*"):
-                if path.is_file():
+                if path != profile_path and assistant_dir not in path.parents and path.is_file():
                     content = path.read_bytes()
                     for needle in needles:
                         self.assertNotIn(needle, content, path)

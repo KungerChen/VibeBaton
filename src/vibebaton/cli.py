@@ -662,7 +662,10 @@ def cmd_ui(args: argparse.Namespace) -> int:
     from .desktop_app import launch_studio_window
     from .web_server import VibeBatonWebServer
 
-    server = VibeBatonWebServer(Path(args.repo), host=args.host, port=args.port)
+    server = VibeBatonWebServer(
+        Path(args.repo), host=args.host, port=args.port,
+        assistant_profile_path=getattr(args, "assistant_profile_path", None),
+    )
     try:
         print(f"Listening on {server.url}", flush=True)
         if not args.no_open:
@@ -911,6 +914,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui.add_argument("--repo", default=".")
     p_ui.add_argument("--host", default="127.0.0.1")
     p_ui.add_argument("--port", type=int, default=7860)
+    p_ui.add_argument("--assistant-profile-path", type=Path, help="Path to the local assistant persona file")
     p_ui.add_argument("--no-open", action="store_true", help="Skip opening the default browser")
     p_ui.add_argument(
         "--app",

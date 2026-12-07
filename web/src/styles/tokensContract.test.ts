@@ -906,7 +906,60 @@ describe('Phase 10 approval and deferral surfaces', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 5. One primary button per stage & status marks have text or icon
+// 5. Assistant project data and persona surfaces
+// ---------------------------------------------------------------------------
+
+describe('Phase 15 assistant surfaces', () => {
+  const styles = [
+    ['assistant/AssistantPanel.css', /^\.assistant-panel/],
+    ['assistant/ModeToggle.css', /./],
+    ['assistant/MemoryDrawer.css', /./],
+    ['assistant/MemoryTab.css', /./],
+    ['assistant/LogsTab.css', /./],
+    ['assistant/ExportBar.css', /./],
+    ['assistant/ConfirmCard.css', /./],
+    ['settings/AssistantSettings.css', /./],
+    ['settings/PersonaSettings.css', /./],
+  ] as const;
+
+  test.each(styles)('%s follows the spacing grid and uses restrained effects', (file, selectors) => {
+    const rules = phase9CssRules(`components/${file}`).filter(({ selector }) => selectors.test(selector));
+    expect(rules.length).toBeGreaterThan(0);
+    const violations = rules.flatMap(({ selector, body }) => parseDeclarations(body).flatMap(([property, value]) => {
+      const fillsContainer = /^(?:max-)?height$/.test(property) && value === '100%';
+      const offGrid = SPACING_PROPERTY.test(property) && !fillsContainer && !usesGridSpacing(selector, value);
+      const broadTransition = property.startsWith('transition') && /\ball\b/.test(value);
+      return offGrid || broadTransition || forbiddenPhase9Effect(property, value)
+        ? [`${selector} { ${property}: ${value} }`]
+        : [];
+    }));
+    expect(violations).toEqual([]);
+  });
+
+  test('memory quota, character counts and log timestamps use tabular figures', () => {
+    for (const [file, selector] of [
+      ['MemoryTab', '.assistant-memory__usage-copy'],
+      ['MemoryTab', '.assistant-memory__count'],
+      ['LogsTab', '.assistant-logs__time'],
+      ['LogsTab', '.assistant-logs__count'],
+    ]) {
+      const rule = phase9CssRules(`components/assistant/${file}.css`).find(({ selector: group }) =>
+        group.split(',').some((item) => item.trim() === selector));
+      expect(new Map(parseDeclarations(rule?.body ?? '')).get('font-variant-numeric'), selector).toBe('tabular-nums');
+    }
+  });
+
+  test('assistant surfaces omit decorative emoji, image assets and pulse utilities', () => {
+    const files = /(?:AssistantPanel|ModeToggle|MemoryDrawer|MemoryTab|LogsTab|ExportBar|ConfirmCard|AssistantSettings|PersonaSettings)\.tsx$/;
+    for (const [path, source] of nonTestSources.filter(([name]) => files.test(name))) {
+      expect(source, path).not.toMatch(EMOJI);
+      expect(source, path).not.toMatch(/<img\b|\banimate-(?:pulse|ping|bounce)\b/);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6. One primary button per stage & status marks have text or icon
 // ---------------------------------------------------------------------------
 
 class TestNode {

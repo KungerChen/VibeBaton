@@ -1,21 +1,23 @@
-"""Project configuration actions for the Studio assistant.
+"""Project configuration and memory actions for the Studio assistant.
 
 Importing this module registers its actions in ``assistant_actions.ACTIONS``.
-Previews read the live config loader; confirmed execution delegates to the same
-locked REST helpers used by the matching ``/api/config`` routes.
+Previews read the live configuration and memory state; confirmed execution
+delegates to the same locked REST helpers used by the matching routes.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 
-from . import model_catalog
+from . import assistant_config, model_catalog
 from .approval_policy import APPROVAL_PRESETS, normalize_gates, resolve_preset_name
 from .assistant_actions import ActionContext, ActionDef, ActionError, Preview, PreviewRow, register_action
+from .assistant_memory import MAX_ITEMS, InvalidMemory, MemoryStore, validate_content, validate_tags
 from .config import _parse_limits
 
 APPROVAL_POLICY_ACTION = "set_project_approval_policy"
 LIMITS_ACTION = "set_project_limits"
+MEMORY_ACTION = "save_memory"
 ROLE_MODEL_ACTION = "set_role_model"
 
 _LIMIT_KEYS = ("max_invocations", "max_model_minutes", "max_reported_cost_usd")
@@ -220,6 +222,66 @@ def _execute_role_model(params: dict[str, object], ctx: ActionContext) -> tuple[
     return _put_config_role_locked(ctx.server, str(params["role"]), body)
 
 
+def _memory_snapshot(ctx: ActionContext) -> tuple[int, int]:
+    """Return used code points and the item count; unreadable storage reads as empty."""
+    try:
+        items = MemoryStore(ctx.server.repo_path).list_items()
+        return sum(len(item["content"]) for item in items), len(items)
+    except Exception:
+        # The card must stay confirmable even when the store is missing or damaged.
+        return 0, 0
+
+
+def _validate_memory(params: Mapping[str, object], ctx: ActionContext) -> dict[str, object]:
+    if ctx.session_mode == "temporary":
+        raise ActionError("temporary_conversation")
+    if set(params) - {"content", "tags"} or "content" not in params:
+        raise ActionError("invalid_params")
+    try:
+        content = validate_content(params["content"])
+        tags = validate_tags(params.get("tags", ()))
+    except InvalidMemory as exc:
+        raise ActionError("invalid_memory") from exc
+    validated: dict[str, object] = {"content": content}
+    if "tags" in params:
+        validated["tags"] = tags
+    return validated
+
+
+def _memory_fingerprint(params: dict[str, object], ctx: ActionContext) -> bool:
+    return _memory_snapshot(ctx)[1] >= MAX_ITEMS
+
+
+def _preview_memory(params: dict[str, object], ctx: ActionContext) -> Preview:
+    used, count = _memory_snapshot(ctx)
+    limit = assistant_config.load(ctx.server.assistant_config_path).advanced.memory_inject_chars
+    content = str(params["content"])
+    index = 0 if ctx.language == "zh" else 1
+    labels = (
+        ("将保存的记忆", "Memory to save"),
+        ("记忆占用", "Memory usage"),
+    )
+    return Preview(
+        rows=[
+            {"label": labels[0][index], "before": "", "after": content},
+            {"label": labels[1][index], "before": f"{used} / {limit}",
+             "after": f"{used + len(content)} / {limit}"},
+        ],
+        notes=[],
+        fingerprint=count >= MAX_ITEMS,
+        relaxing=False,
+    )
+
+
+def _execute_memory(params: dict[str, object], ctx: ActionContext) -> tuple[int, dict[str, object]]:
+    from .web_server import _save_memory_locked
+
+    body: dict[str, object] = {"content": params["content"]}
+    if "tags" in params:
+        body["tags"] = params["tags"]
+    return _save_memory_locked(ctx.server, body)
+
+
 register_action(ActionDef(
     name=APPROVAL_POLICY_ACTION,
     params_schema={
@@ -275,5 +337,28 @@ register_action(ActionDef(
     preview=_preview_role_model,
     fingerprint=_role_model_fingerprint,
     execute=_execute_role_model,
+    lock_mode="all",
+))
+
+register_action(ActionDef(
+    name=MEMORY_ACTION,
+    params_schema={
+        "type": "object",
+        "properties": {
+            "content": {"type": "string", "minLength": 1, "maxLength": 2000},
+            "tags": {
+                "type": "array",
+                "items": {"type": "string", "maxLength": 32},
+                "maxItems": 8,
+            },
+        },
+        "required": ["content"],
+        "additionalProperties": False,
+    },
+    scope="project",
+    validate=_validate_memory,
+    preview=_preview_memory,
+    fingerprint=_memory_fingerprint,
+    execute=_execute_memory,
     lock_mode="all",
 ))

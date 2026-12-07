@@ -967,6 +967,36 @@ describe('AssistantRoot integration', () => {
     expect(dialog.contains(button)).toBe(false);
   });
 
+  test('opens the current project drawer offline and closes it before the assistant on Escape', async () => {
+    const { document, render, launcher, click, find, mutate, press } = setup();
+    const client = new AssistantApiClient(async (path) => {
+      if (path === '/api/workspace/info') return Response.json(FIRST_WORKSPACE);
+      if (path === '/api/assistant/config') return Response.json(CONFIG);
+      if (path === '/api/assistant/models') return Response.json({ ...MODELS, workspace: FIRST_WORKSPACE });
+      return new Response(null, { status: 404 });
+    });
+    const readMemory = vi.spyOn(assistantApi, 'fetchMemory').mockResolvedValue({
+      items: [], used_chars: 0, limit_chars: 3000, skipped_count: 0, workspace: FIRST_WORKSPACE,
+    });
+    vi.spyOn(assistantApi, 'fetchLogs').mockResolvedValue([]);
+    await render(createElement(AssistantRoot, { locale: 'en', store: createAssistantStore(client), client }));
+    await click(launcher());
+    const entry = find('button[aria-haspopup="dialog"]');
+    await click(entry);
+    const [drawer] = document.querySelectorAll('dialog[open]');
+    assert(drawer);
+    await mutate(drawer, () => {});
+    expect(drawer.textContent).toContain('Project alpha');
+    expect(readMemory).toHaveBeenCalledExactlyOnceWith({ path: FIRST_WORKSPACE.path, generation: FIRST_WORKSPACE.generation });
+    expect(drawer.contains(launcher())).toBe(false);
+    await click(collectElements(drawer, (element) => element.getAttribute('role') === 'tab')[0]);
+    await press('Escape');
+    expect(document.querySelectorAll('dialog[open]')).toEqual([]);
+    expect(launcher().getAttribute('aria-expanded')).toBe('true');
+    expect(entry.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(entry);
+  });
+
   test('closes expanded dividers in reverse order before closing the panel', async () => {
     const { document, container, render, press, click, find, query } = setup();
     let emit!: (event: ChatEvent) => void;

@@ -4,17 +4,19 @@ import { useI18n } from '../../i18n';
 import { assistantApi, assistantModelsFromError, type AssistantApiClient } from '../assistant/api';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import {
-  tierFromDecision, type AssistantCliOption, type AssistantConfig, type AssistantConfigUpdate,
-  type AssistantModelOption, type AssistantModelsResponse, type AssistantUsage, type ProbeResponse,
+  DEFAULT_MEMORY_INJECT_CHARS, tierFromDecision,
+  type AssistantCliOption, type AssistantConfig, type AssistantConfigUpdate,
+  type AssistantModelOption, type AssistantModelsResponse, type AssistantProfile, type AssistantUsage, type ProbeResponse,
 } from '../assistant/types';
 import { Button } from '../ui/button';
 import { Input, Label, Select, Textarea } from '../ui/input';
+import { PersonaSettings } from './PersonaSettings';
 
 type Mode = AssistantConfig['mode'];
 
 /** The assistant endpoints the settings form reads and writes. */
 export type AssistantSettingsClient = Pick<
-  AssistantApiClient, 'getConfig' | 'updateConfig' | 'probe' | 'getModels' | 'getUsage'
+  AssistantApiClient, 'getConfig' | 'updateConfig' | 'probe' | 'getModels' | 'getUsage' | 'fetchProfile' | 'putProfile'
 >;
 
 export interface AssistantSettingsProps {
@@ -22,6 +24,7 @@ export interface AssistantSettingsProps {
   client?: AssistantSettingsClient;
   /** True when the current workspace has a running build. */
   running?: boolean;
+  onProfileSaved?(profile: AssistantProfile): void;
   onToast?(message: string, kind?: 'ok' | 'err'): void;
 }
 
@@ -31,6 +34,7 @@ interface AdvancedDraft {
   toolCallCap: string;
   maxMessageChars: string;
   idleHours: string;
+  memoryInjectChars: string;
 }
 
 interface Draft {
@@ -57,6 +61,12 @@ const MODES: readonly Mode[] = ['default', 'cli', 'api'];
 const PROBE_CHECKS = ['plain', 'sse_text', 'tools', 'stream_tools'] as const;
 const EMPTY = '\u2014';
 
+/** The memory injection limit range prompt, shown before an out-of-range value can save. */
+export const MEMORY_INJECT_ERRORS = {
+  en: 'Enter a whole number from 0 to 20000.',
+  zh: '请输入 0–20000 的整数',
+} as const;
+
 function fromConfig(config: AssistantConfig): Draft {
   return {
     mode: config.mode,
@@ -69,6 +79,7 @@ function fromConfig(config: AssistantConfig): Draft {
       toolCallCap: String(config.advanced.tool_call_cap),
       maxMessageChars: String(config.advanced.max_message_chars),
       idleHours: String(config.advanced.session_idle_hours),
+      memoryInjectChars: String(config.advanced.memoryInjectChars ?? DEFAULT_MEMORY_INJECT_CHARS),
     },
   };
 }
@@ -162,6 +173,19 @@ function ratioOr(text: string, fallback: number): number {
   return Number.isFinite(value) && value > 0 && value < 100 ? value / 100 : fallback;
 }
 
+/** The memory limit accepts 0, so it cannot share integerOr's strictly positive rule. */
+function boundedIntegerOr(text: string, fallback: number, minimum: number, maximum: number): number {
+  if (!text.trim()) return fallback;
+  const value = Number(text);
+  return Number.isInteger(value) && value >= minimum && value <= maximum ? value : fallback;
+}
+
+function memoryInRange(text: string): boolean {
+  if (!text.trim()) return false;
+  const value = Number(text);
+  return Number.isInteger(value) && value >= 0 && value <= 20_000;
+}
+
 function formatCost(value: number): string {
   if (!Number.isFinite(value)) return EMPTY;
   const digits = value.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
@@ -169,7 +193,7 @@ function formatCost(value: number): string {
 }
 
 /** Choose the assistant channel, its CLI or HTTP endpoint, the shared footer and the advanced limits. */
-export function AssistantSettings({ client, running = false, onToast }: AssistantSettingsProps) {
+export function AssistantSettings({ client, running = false, onProfileSaved, onToast }: AssistantSettingsProps) {
   const { locale } = useI18n();
   const copy = ASSISTANT_STRINGS[locale];
   const settings = copy.settings;
@@ -330,6 +354,11 @@ export function AssistantSettings({ client, running = false, onToast }: Assistan
 
   async function persist(): Promise<AssistantConfig | null> {
     if (!draft || !config) return null;
+    // An out-of-range limit must be fixed in the form, not silently replaced by the saved value.
+    if (!memoryInRange(draft.advanced.memoryInjectChars)) {
+      setError(MEMORY_INJECT_ERRORS[locale]);
+      return null;
+    }
     const previous = config;
     const payload: AssistantConfigUpdate = {
       mode: draft.mode,
@@ -339,6 +368,12 @@ export function AssistantSettings({ client, running = false, onToast }: Assistan
         tool_call_cap: integerOr(draft.advanced.toolCallCap, config.advanced.tool_call_cap),
         max_message_chars: integerOr(draft.advanced.maxMessageChars, config.advanced.max_message_chars),
         session_idle_hours: integerOr(draft.advanced.idleHours, config.advanced.session_idle_hours),
+        memoryInjectChars: boundedIntegerOr(
+          draft.advanced.memoryInjectChars,
+          config.advanced.memoryInjectChars ?? DEFAULT_MEMORY_INJECT_CHARS,
+          0,
+          20_000,
+        ),
       },
     };
     if (draft.mode === 'cli') payload.cli = { ...draft.cli };
@@ -372,8 +407,8 @@ export function AssistantSettings({ client, running = false, onToast }: Assistan
     setBusy('save');
     setError('');
     try {
-      await persist();
-      onToast?.(settings.saved, 'ok');
+      const saved = await persist();
+      if (saved) onToast?.(settings.saved, 'ok');
     } catch (cause) {
       fail(cause);
     } finally {
@@ -410,10 +445,12 @@ export function AssistantSettings({ client, running = false, onToast }: Assistan
   }
 
   const scope = <span className="settings-scope-badge" data-scope="local">{settings.localOnly}</span>;
+  const persona = <PersonaSettings client={api} onSaved={onProfileSaved} onToast={onToast} />;
   if (!draft) {
     return <section className="assistant-settings" data-assistant-settings="true" aria-labelledby={titleId}>
       <h3 id={titleId}>{copy.title} {scope}</h3>
       {error && <p role="alert" data-assistant-error>{error}</p>}
+      {persona}
     </section>;
   }
 
@@ -441,6 +478,8 @@ export function AssistantSettings({ client, running = false, onToast }: Assistan
   return <section className="assistant-settings" data-assistant-settings="true" aria-labelledby={titleId}>
     <h3 id={titleId}>{copy.title} {scope}</h3>
     {error && <p role="alert" data-assistant-error>{error}</p>}
+
+    {persona}
 
     <div className="assistant-settings__modes" role="radiogroup" aria-label={copy.title}>
       {MODES.map((mode) => <label className="assistant-settings__mode" key={mode}>
@@ -743,6 +782,28 @@ export function AssistantSettings({ client, running = false, onToast }: Assistan
             />
             <span aria-hidden="true">h</span>
           </div>
+        </div>
+        <div className="assistant-settings__field">
+          <Label htmlFor={`${id}-memory-inject`}>{settings.memoryInjectChars}</Label>
+          <Input
+            id={`${id}-memory-inject`}
+            type="number"
+            min={0}
+            max={20_000}
+            step={1}
+            data-assistant-advanced-field="memory_inject_chars"
+            aria-describedby={`${id}-memory-inject-hint`}
+            aria-invalid={!memoryInRange(draft.advanced.memoryInjectChars) || undefined}
+            value={draft.advanced.memoryInjectChars}
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              if (error === MEMORY_INJECT_ERRORS[locale] && memoryInRange(value)) setError('');
+              update({ advanced: { ...draft.advanced, memoryInjectChars: value } });
+            }}
+          />
+          <span className="assistant-settings__hint" id={`${id}-memory-inject-hint`}>
+            {settings.memoryInjectCharsHint}
+          </span>
         </div>
       </div>
     </details>

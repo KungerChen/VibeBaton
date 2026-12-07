@@ -17,9 +17,12 @@ import {
 import { BoundaryCard } from './BoundaryCard';
 import { ConfirmCard } from './ConfirmCard';
 import { ContextDivider } from './ContextDivider';
+import { MemoryDrawer } from './MemoryDrawer';
+import { ModeToggle } from './ModeToggle';
 import { NavigateLink } from './NavigateLink';
+import { PersonaAvatar } from './PersonaAvatar';
 import { ASSISTANT_STRINGS } from './strings';
-import { isStreamingTier } from './types';
+import { isStreamingTier, workspaceName, type ConversationMode } from './types';
 
 export interface AssistantPanelProps {
   store?: AssistantStore;
@@ -40,10 +43,6 @@ function lastAssistantIndex(messages: readonly AssistantMessage[]): number {
 
 function dividersBefore(dividers: readonly DividerEntry[], index: number): DividerEntry[] {
   return dividers.filter((divider) => divider.beforeMessageIndex === index);
-}
-
-function workspaceName(path: string): string {
-  return path.split(/[/\\]/).filter(Boolean).at(-1) ?? path;
 }
 
 /** Older replies show in full; only the latest completed reply uses the typewriter. */
@@ -93,6 +92,12 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
   const input = state.draft;
   const [secretBlocked, setSecretBlocked] = useState(false);
   const [failedCardId, setFailedCardId] = useState<string | null>(null);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+
+  useEffect(() => {
+    // The persona is local to the machine, so the panel asks for it in the current UI language.
+    void panelStore.refreshProfile(language).catch(() => {});
+  }, [language, panelStore]);
 
   const answer = state.activeAnswer;
   const generating = answer !== null;
@@ -105,6 +110,9 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
   const latestAssistant = lastAssistantIndex(state.messages);
   const primaryCardId = latestPendingCard(state)?.cardId;
   const workspace = state.currentWorkspace;
+  const profile = state.profile;
+  const personaName = profile?.name ?? copy.persona.names.default;
+  const temporary = state.mode === 'temporary';
   const secretWarning = secretBlocked || state.error?.code === 'SECRET_DETECTED';
   const statusText = answer ? copy.status[answer.status] : '';
 
@@ -119,10 +127,21 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
     void panelStore.send(message, workspace);
   }
 
-  function newConversation() {
+  function resetLocalState() {
     setSecretBlocked(false);
     setFailedCardId(null);
+  }
+
+  function newConversation() {
+    resetLocalState();
     panelStore.newConversation();
+  }
+
+  function selectMode(mode: ConversationMode) {
+    // A conversation keeps the mode it started with; switching always begins a new session.
+    if (generating || mode === state.mode) return;
+    resetLocalState();
+    panelStore.newConversation(mode);
   }
 
   async function actOnCard(cardId: string, action: 'confirmCard' | 'dismissCard' | 'refreshCard') {
@@ -195,31 +214,48 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
   return (
     <aside className="assistant-panel" data-assistant-panel="true" aria-labelledby={titleId}>
       <header className="assistant-panel__header">
-        <div className="assistant-panel__identity">
-          <h2 className="assistant-panel__title" id={titleId}>{copy.title}</h2>
-          {workspace ? (
-            <p className="assistant-panel__project" data-assistant-project="true" title={workspace.path}>
-              {workspaceName(workspace.path)}
-            </p>
-          ) : null}
-          <p className="assistant-panel__meta">
-            {canSend && state.connection ? (
-              <>
-                <span data-assistant-channel="true">{copy.channel}: {state.connection.channel}</span>
-                <span data-assistant-model="true">{copy.model}: {state.connection.model}</span>
-              </>
+        <div className="assistant-panel__top">
+          <div className="assistant-panel__identity">
+            <div className="assistant-panel__title-row">
+              <PersonaAvatar avatar={profile?.avatar ?? 'default'} name={personaName} />
+              <h2 className="assistant-panel__title" id={titleId}>{personaName}</h2>
+              {temporary ? (
+                <span className="assistant-panel__temporary" data-assistant-temporary="true">
+                  {copy.conversationMode.labels.temporary}
+                </span>
+              ) : null}
+            </div>
+            {workspace ? (
+              <p className="assistant-panel__project" data-assistant-project="true" title={workspace.path}>
+                {workspaceName(workspace.path)}
+              </p>
             ) : null}
-            <span data-assistant-tier={state.tier}>{copy.tierLabels[state.tier]}</span>
-          </p>
-          {canSend && state.connection?.dataDestination ? (
-            <p className="assistant-panel__destination" data-assistant-destination="true">
-              {copy.dataDestination} {state.connection.dataDestination}
-            </p>
-          ) : null}
+          </div>
+          <div className="assistant-panel__header-actions">
+            <Button variant="ghost" size="sm" aria-haspopup="dialog" aria-expanded={memoryOpen}
+              onClick={() => setMemoryOpen(true)}>
+              {copy.memoryDrawer.title}
+            </Button>
+            <Button variant="ghost" size="sm" className="assistant-panel__new" onClick={newConversation}>
+              {copy.newConversation}
+            </Button>
+          </div>
         </div>
-        <Button variant="ghost" size="sm" className="assistant-panel__new" onClick={newConversation}>
-          {copy.newConversation}
-        </Button>
+        <ModeToggle mode={state.mode} onChange={selectMode} locale={language} disabled={generating} />
+        <p className="assistant-panel__meta">
+          {canSend && state.connection ? (
+            <>
+              <span data-assistant-channel="true">{copy.channel}: {state.connection.channel}</span>
+              <span data-assistant-model="true">{copy.model}: {state.connection.model}</span>
+            </>
+          ) : null}
+          <span data-assistant-tier={state.tier}>{copy.tierLabels[state.tier]}</span>
+        </p>
+        {canSend && state.connection?.dataDestination ? (
+          <p className="assistant-panel__destination" data-assistant-destination="true">
+            {copy.dataDestination} {state.connection.dataDestination}
+          </p>
+        ) : null}
       </header>
 
       <ol className="assistant-panel__messages" aria-live="polite">
@@ -258,11 +294,6 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
                 data-thinking="true"
                 data-reduced-motion={reducedMotion ? 'true' : undefined}
               >
-                <span className="assistant-panel__dots" aria-hidden="true">
-                  <span className="assistant-panel__dot" />
-                  <span className="assistant-panel__dot" />
-                  <span className="assistant-panel__dot" />
-                </span>
                 <span className="assistant-panel__status">{statusText}</span>
               </div>
             )}
@@ -311,6 +342,14 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
           </Button>
         </div>
       </div>}
+      {memoryOpen ? (
+        <MemoryDrawer
+          open
+          onClose={() => setMemoryOpen(false)}
+          locale={language}
+          workspace={workspace}
+        />
+      ) : null}
     </aside>
   );
 }

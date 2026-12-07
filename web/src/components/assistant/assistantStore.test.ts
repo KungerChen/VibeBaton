@@ -3,8 +3,8 @@ import { WORKSPACE_CHANGED_EVENT, WORKSPACE_READINESS_CHANGED_EVENT } from '../.
 import type { AssistantApiClient, AssistantChat } from './api';
 import { createAssistantStore, isGenerating, latestPendingCard, pendingCards } from './assistantStore';
 import type {
-  BoundaryView, CardView, ChatEvent, ChatRequest, ConfirmCardResult, ContextDivider, DismissCardResult,
-  RefreshCardResult, Tier, TierDecision, WorkspaceIdentity,
+  AssistantProfile, AssistantProfileResponse, BoundaryView, CardView, ChatEvent, ChatRequest, ConfirmCardResult, ContextDivider,
+  DismissCardResult, RefreshCardResult, Tier, TierDecision, WorkspaceIdentity,
 } from './types';
 import { isStreamingTier, tierFromDecision } from './types';
 
@@ -24,7 +24,8 @@ function scriptedChats() {
   const refreshCard = vi.fn<(id: string) => Promise<RefreshCardResult>>();
   const dismissCard = vi.fn<(id: string) => Promise<DismissCardResult>>();
   const fetchWorkspaceInfo = vi.fn<AssistantApiClient['fetchWorkspaceInfo']>();
-  const client = { startChat, confirmCard, refreshCard, dismissCard, fetchWorkspaceInfo };
+  const fetchProfile = vi.fn<AssistantApiClient['fetchProfile']>();
+  const client = { startChat, confirmCard, refreshCard, dismissCard, fetchWorkspaceInfo, fetchProfile };
   return { store: createAssistantStore(client), turns, ...client };
 }
 
@@ -175,6 +176,65 @@ describe('Assistant store', () => {
 
     await store.stop();
     await fresh;
+  });
+
+  test('starts a new session for each selected mode and keeps the mode on follow-up turns', async () => {
+    const { store, turns, startChat } = scriptedChats();
+    expect(store.getSnapshot().mode).toBe('project');
+    const project = store.send('Review this project');
+    finishTurn(turns[0], workspaceA);
+    await project;
+    store.setDraft('Old draft');
+
+    store.newConversation('temporary');
+    expect(store.getSnapshot()).toMatchObject({ mode: 'temporary', sessionId: null, messages: [], draft: '' });
+    const temporary = store.send('A temporary question');
+    expect(startChat).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'temporary', session_id: null }), expect.any(Function));
+    finishTurn(turns[1], workspaceA);
+    await temporary;
+
+    const followUp = store.send('Another question');
+    expect(startChat).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'temporary', session_id: sessionId }), expect.any(Function));
+    finishTurn(turns[2], workspaceA);
+    await followUp;
+
+    store.newConversation();
+    expect(store.getSnapshot()).toMatchObject({ mode: 'temporary', sessionId: null, messages: [] });
+    store.newConversation('project');
+    expect(store.getSnapshot().mode).toBe('project');
+    const fresh = store.send('Back to the project');
+    expect(startChat).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'project', session_id: null }), expect.any(Function));
+    finishTurn(turns[3], workspaceA);
+    await fresh;
+  });
+
+  test('caches the localized profile across conversations and workspace switches', async () => {
+    const { store, fetchProfile } = scriptedChats();
+    const profile = { name: '助手', avatar: 'default', personality: 'concise_engineer' } satisfies AssistantProfile;
+    const result = { profile, path_available: true, scope: 'local' } satisfies AssistantProfileResponse;
+    fetchProfile.mockResolvedValueOnce(result);
+    store.setView({ locale: 'zh' });
+
+    expect(store.getSnapshot().profile).toBeNull();
+    await expect(store.refreshProfile()).resolves.toBe(result);
+    expect(fetchProfile).toHaveBeenCalledExactlyOnceWith('zh');
+    store.newConversation('temporary');
+    store.setCurrentWorkspace(workspaceB);
+    expect(store.getSnapshot().profile).toBe(profile);
+  });
+
+  test('keeps a saved profile when an older read completes', async () => {
+    const { store, fetchProfile } = scriptedChats();
+    let finishRead!: (result: AssistantProfileResponse) => void;
+    fetchProfile.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
+    const read = store.refreshProfile('en');
+    const profile = { name: 'Atlas', avatar: 'book', personality: 'Explain the tradeoffs each time.' } satisfies AssistantProfile;
+
+    store.setProfile(profile);
+    finishRead({ profile: { ...profile, name: 'Assistant' }, path_available: true, scope: 'local' });
+
+    await expect(read).resolves.toBeNull();
+    expect(store.getSnapshot().profile).toBe(profile);
   });
 
   test('keeps a detected credential out of both the transport and the transcript', async () => {

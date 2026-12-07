@@ -16,10 +16,13 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from tests.assistant_fixtures import ScriptedModel, ScriptedReply
 from tests.http_mock_server import MockChatCompletionsServer, MockResponse
 from tests.test_assistant_cli import _watch_process, _write_launcher
-from vibebaton import assistant_config, cli_registry, cli_runner, credentials
+from vibebaton import assistant_config, cli_registry, cli_runner, credentials, web_assistant, web_server
+from vibebaton.assistant_boundaries import BOUNDARY_CREDENTIALS
 from vibebaton.assistant_config import AdvancedConfig, ApiConfig, AssistantConfig, AssistantMode, CliConfig, ProbeResult
+from vibebaton.assistant_memory import MemoryStore
 from vibebaton.assistant_tools import AssistantView
 from vibebaton.assistant_transport import ToolCall
 from vibebaton.evidence import receipt_payload
@@ -231,6 +234,110 @@ class AssistantChatCase(unittest.TestCase):
 
 
 class AssistantChatIntegrationTests(AssistantChatCase):
+    def test_project_log_records_redacted_turn_and_subsequent_confirmation(self) -> None:
+        self.seed_runs()
+        secret = "fixture-literally-configured-log-secret"
+        credentials.save_credentials({"VIBEBATON_ASSISTANT_API_KEY": secret}, self.studio.credentials_path)
+        upstream = self.enterContext(MockChatCompletionsServer([
+            MockResponse(sse_chunks=fragmented_tools([
+                tool_call("read", "get_run_state", run_id=RUN_A),
+                tool_call("budget", "propose_set_budget_profile", profile="eco"),
+                tool_call("boundary", "report_boundary", code=BOUNDARY_CREDENTIALS),
+            ])),
+            MockResponse(sse_chunks=[delta(content=f"Preview ready: {secret[:12]}"), delta(content=secret[12:])]),
+        ]))
+        self.api_settings(upstream, stream=True, tools=True)
+        logs = MemoryStore(self.repo)
+        question = "Preview a budget change and show the credentials boundary"
+        write_sse = web_server._CanvasRequestHandler._write_sse
+        records_at_done: list[int] = []
+
+        def observe_terminal_log(handler: web_server._CanvasRequestHandler, event: str, data: dict[str, Any]) -> None:
+            if event == "done":
+                records_at_done.append(len(logs.read_session(data["session_id"])))
+            write_sse(handler, event, data)
+
+        with patch.object(web_server._CanvasRequestHandler, "_write_sse", observe_terminal_log):
+            events = self.ask(question)
+        session_id = self.done(events, f"Preview ready: {secret}")["session_id"]
+        self.assertEqual(records_at_done, [4])
+        [card] = [payload for kind, payload in events if kind == "card"]
+        card_id = card["card_id"]
+        preview = {
+            "card_id": card_id, "action": "set_budget_profile", "scope": "project", "status": "pending",
+            "rows": [{"label": "Budget profile", "before": "balanced", "after": "eco"}],
+        }
+        records = logs.read_session(session_id)
+        self.assertEqual(self.get(f"/api/assistant/logs/{session_id}"), (200, records))
+        self.assertEqual([{k: v for k, v in record.items() if k not in ("id", "at")} for record in records], [
+            {"role": "user", "text": question},
+            {"role": "assistant", "text": "Preview ready: [REDACTED]"},
+            {"role": "card", "card": preview},
+            {"role": "boundary", "code": BOUNDARY_CREDENTIALS, "route": "#/settings/providers"},
+        ])
+        self.assertEqual(len({record["id"] for record in records}), 4)
+        self.assertIn("alpha-record-marker", json.dumps(upstream.requests[1].json_body))
+        log_file = logs.directory / "logs" / f"{session_id}.jsonl"
+        raw = log_file.read_text(encoding="utf-8")
+        self.assertNotIn("alpha-record-marker", raw)
+        self.assertNotIn(secret, raw)
+        self.assertTrue(all("log_error" not in data for _, data in events))
+
+        with self.request(f"/api/assistant/cards/{card_id}/confirm", {}) as response:
+            result = json.load(response)
+            self.assertEqual(response.status, 200, result)
+            self.assertEqual(result["status"], "executed")
+        *original, outcome = logs.read_session(session_id)
+        self.assertEqual(original, records)
+        self.assertEqual(outcome["role"], "card")
+        self.assertEqual(outcome["card"], {**preview, "status": "executed"})
+
+    def test_log_keeps_navigation_in_the_workspace_that_started_the_answer(self) -> None:
+        source_secret = "https://fixture.invalid/source-log-secret"
+        target_secret = "https://fixture.invalid/target-log-secret"
+        self.project_config.write_text(f'[notifications]\nwebhook_url = "{source_secret}"\n', encoding="utf-8")
+        target = self.root / "second-workspace"
+        target.mkdir()
+        (target / "baton.toml").write_text(f'[notifications]\nwebhook_url = "{target_secret}"\n', encoding="utf-8")
+        release = threading.Event()
+        model = ScriptedModel([
+            ScriptedReply(tool_calls=(tool_call("nav", "open_view", route="#/blueprint"),), wait_for=release),
+            f"Open Blueprint. Fixture values: {source_secret} and {target_secret}.",
+        ])
+        upstream = self.enterContext(MockChatCompletionsServer([]))
+        self.api_settings(upstream, stream=True, tools=True)
+        with (patch.object(web_assistant, "chat_completions", model.http),
+              self.request(CHAT, {"message": "Where can I open Blueprint?"}) as response):
+            event, start = self.frame(response)
+            self.assertEqual(event, "status")
+            try:
+                self.assertTrue(model.started.wait(5))
+                with self.request("/api/workspace/select", {"path": str(target)}) as selection:
+                    payload = json.load(selection)
+                    self.assertEqual(selection.status, 200, payload)
+            finally:
+                release.set()
+            events = self.events(response)
+        done = events[-1][1]
+        self.assertEqual((events[-1][0], done["workspace"]), ("done", start["workspace"]))
+        session_id = done["session_id"]
+        records = MemoryStore(self.repo).read_session(session_id)
+        self.assertEqual([record["role"] for record in records], ["user", "assistant", "navigate"])
+        self.assertEqual(records[1]["text"], "Open Blueprint. Fixture values: [REDACTED] and [REDACTED].")
+        self.assertEqual(records[-1]["route"], "#/blueprint")
+        self.assertEqual(MemoryStore(target).read_session(session_id), [])
+
+    def test_temporary_chat_keeps_navigation_out_of_project_logs(self) -> None:
+        upstream = self.enterContext(MockChatCompletionsServer([
+            tool_round(tool_call("nav", "open_view", route="#/blueprint")), completion("Open Blueprint."),
+        ]))
+        self.api_settings(upstream, tools=True)
+        with self.request(CHAT, {"message": "Find Blueprint", "mode": "temporary"}) as response:
+            events = self.events(response)
+        self.done(events, "Open Blueprint.")
+        self.assertIn("navigate", [event for event, _ in events])
+        self.assertFalse(MemoryStore(self.repo).directory.exists())
+
     def test_streaming_tools_round_trip_two_calls_and_citations(self) -> None:
         self.seed_runs()
         calls = [tool_call("state", "get_run_state", run_id=RUN_A),
@@ -443,6 +550,11 @@ class AssistantChatIntegrationTests(AssistantChatCase):
                         self.assertTrue(request.wait(max(0, 2 - (time.monotonic() - started))))
                         self.assertLess(time.monotonic() - started, 2)
                         self.assertTrue(request.client_disconnected)
+                        records = MemoryStore(self.repo).read_session(session_id)
+                        expected = [("user", "Wait for stop")]
+                        if streamed:
+                            expected.append(("assistant", "Partial"))
+                        self.assertEqual([(record["role"], record["text"]) for record in records], expected)
                     self.assertTrue(self.usage_rows()[-1]["stopped"])
                     self.assertEqual(len(self.usage_rows()) - usage_before, len(upstream.requests))
                     self.assertEqual(len(upstream.requests), waiting_index + 1)
@@ -521,8 +633,45 @@ class AssistantChatIntegrationTests(AssistantChatCase):
         self.assertEqual(events[-1][0], "error")
         self.assertIn("401", events[-1][1]["error"])
         self.assertNotIn(secret, json.dumps(events))
+        self.assertTrue(all("log_error" not in data for _, data in events))
+        records = MemoryStore(self.repo).read_session(events[-1][1]["session_id"])
+        self.assertEqual([(record["role"], record["text"]) for record in records], [("user", "Trigger a model error")])
         self.done(self.ask("Retry", session_id=events[-1][1]["session_id"]), "Recovered")
         self.assertEqual([row["tokens"] for row in self.usage_rows()], [None, USAGE])
+
+    def test_log_write_failure_only_marks_the_terminal_event(self) -> None:
+        upstream = self.enterContext(MockChatCompletionsServer([
+            completion("Answer delivered."), MockResponse.from_json({"error": "Fixture rejected"}, status=401),
+            completion("Next answer."),
+        ]))
+        self.api_settings(upstream)
+        with patch.object(MemoryStore, "append_records", side_effect=OSError("private filesystem detail")) as append:
+            done = self.ask("A successful question")
+            error = self.ask("A failing question")
+            self.assertEqual(append.call_count, 2)
+        self.done(done, "Answer delivered.")
+        self.assertEqual((error[-1][0], error[-1][1]["code"]), ("error", "MODEL_ERROR"))
+        for events in (done, error):
+            self.assertEqual([kind for kind, data in events if "log_error" in data], [events[-1][0]])
+            self.assertNotIn("private filesystem detail", json.dumps(events))
+        next_turn = self.ask("Try again", session_id=done[-1][1]["session_id"])
+        self.done(next_turn, "Next answer.")
+        self.assertTrue(all("log_error" not in data for _, data in next_turn))
+
+    def test_error_without_text_keeps_only_the_user_record_after_emitting_a_card(self) -> None:
+        upstream = self.enterContext(MockChatCompletionsServer([
+            tool_round(tool_call("budget", "propose_set_budget_profile", profile="eco")),
+            MockResponse.from_json({"error": "Fixture rejected"}, status=401),
+        ]))
+        self.api_settings(upstream, tools=True)
+        question = "Preview a budget change"
+        events = self.ask(question)
+        self.assertIn("card", [event for event, _ in events])
+        self.assertNotIn("delta", [event for event, _ in events])
+        event, error = events[-1]
+        self.assertEqual(event, "error")
+        [record] = MemoryStore(self.repo).read_session(error["session_id"])
+        self.assertEqual((record["role"], record["text"]), ("user", question))
 
 
 class AssistantModelsRouteTests(AssistantChatCase):

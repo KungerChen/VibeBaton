@@ -1,0 +1,128 @@
+.persona-settings {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.75rem;
+}
+
+.persona-settings h4 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
+}
+
+.persona-settings__preview {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.persona-settings__preview-name {
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  overflow-wrap: anywhere;
+}
+
+.persona-settings__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.5rem 0.75rem;
+}
+
+.persona-settings__field,
+.persona-settings__group {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.persona-settings__group > legend {
+  margin: 0 0 0.25rem;
+  padding: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-medium);
+}
+
+.persona-settings__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+
+.persona-settings__choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--foreground);
+  font-size: var(--fs-body);
+}
+
+.persona-settings__avatars {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(5.5rem, 1fr));
+  gap: 0.5rem;
+}
+
+.persona-settings__avatar {
+  display: grid;
+  justify-items: center;
+  gap: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--card);
+  padding: 0.5rem;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+
+.persona-settings__avatar[data-selected='true'] {
+  border-color: var(--selected-border);
+  background: var(--selected-bg);
+  color: var(--selected-fg);
+}
+
+.persona-settings__hint,
+.persona-settings__error,
+.persona-settings__saved {
+  margin: 0;
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+}
+
+.persona-settings__hint {
+  color: var(--muted-foreground);
+}
+
+.persona-settings__error {
+  color: var(--status-failed);
+}
+
+.persona-settings__saved {
+  color: var(--text-strong);
+}
+
+.persona-settings__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+@media (max-width: 375px) {
+  .persona-settings__grid,
+  .persona-settings__avatars {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

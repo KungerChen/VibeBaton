@@ -10,19 +10,22 @@ from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
+from itertools import chain
 from pathlib import Path
 from threading import Lock
 from time import monotonic
-from typing import TYPE_CHECKING, Literal, Protocol, TypedDict
+from typing import TYPE_CHECKING, Literal, Protocol, TypedDict, cast
 from uuid import uuid4
 
 from . import assistant_probe, assistant_tools_actions, case_export, credentials, model_catalog
 from . import assistant_tools_repo as _assistant_tools_repo  # Registers the repository tools.
 from .assistant_action_fence import FenceStripper, light_notice
-from .assistant_actions import ACTIONS, ActionContext
+from .assistant_actions import ACTIONS, ActionContext, card_log_entry
 from .assistant_cli import _read_only_provider
 from .assistant_config import AdvancedConfig, ApiConfig, AssistantConfig, _non_secret_url
+from .assistant_memory import LogEntry, MemoryStore, append_log_entries, render_memory_section, select_for_injection
 from .assistant_probe import DefaultChoice, TierDecision
+from .assistant_profile import AssistantProfile, render_persona_section
 from .assistant_tools import REGISTRY, REPO_READ_TOOLS, AssistantView, ToolContext, ToolResult, call_tool, reject
 from .assistant_tools_run import _RunEvidenceStore
 from .assistant_transport import (
@@ -39,6 +42,8 @@ if TYPE_CHECKING:
 
 
 TurnEventName = Literal["card", "boundary", "navigate"]
+TurnEvent = tuple[TurnEventName, dict[str, object]]
+SessionMode = Literal["project", "temporary"]
 
 
 @dataclass
@@ -50,11 +55,14 @@ class TurnState:
     action_context: ActionContext | None = None
     card_count: int = 0
     after_repo_read: bool = False
-    events: deque[tuple[TurnEventName, dict[str, object]]] = field(default_factory=deque)
+    events: deque[TurnEvent] = field(default_factory=deque)
+    emitted_events: list[TurnEvent] = field(default_factory=list)
 
     def emit_events(self, emit: Callable[[str, dict[str, object]], None]) -> None:
         while self.events:
-            event, data = self.events.popleft()
+            item = self.events.popleft()
+            self.emitted_events.append(item)
+            event, data = item
             emit(event, data)
 
 
@@ -75,6 +83,7 @@ class AssistantSession:
     lock: LockType = field(default_factory=Lock, init=False, repr=False)
     cancel_token: CancelToken = field(default_factory=CancelToken, repr=False)
     active: bool = False
+    mode: SessionMode = "project"
     _clock: Callable[[], float] = field(default=monotonic, kw_only=True, repr=False, compare=False)
     _prompt_scope: tuple[Path, int, str | None, str | None, bool] | None = field(default=None, init=False, repr=False)
     _prompt_history: list[ChatMessage] = field(default_factory=list, init=False, repr=False)
@@ -99,12 +108,14 @@ class SessionRegistry:
         self._lock = Lock()
         self._sessions: dict[str, AssistantSession] = {}
 
-    def create(self, view: AssistantView | None = None) -> AssistantSession:
+    def create(self, view: AssistantView | None = None, *, mode: SessionMode = "project") -> AssistantSession:
         """Create an empty session with a copy of the validated view."""
         with self._lock:
             now = self._clock()
             self._reclaim_idle(now)
-            session = AssistantSession(view=view.copy() if view is not None else {}, created=now, _clock=self._clock)
+            session = AssistantSession(
+                view=view.copy() if view is not None else {}, created=now, mode=mode, _clock=self._clock,
+            )
             self._sessions[session.session_id] = session
             return session
 
@@ -457,6 +468,11 @@ def stop(session: AssistantSession) -> bool:
     return True
 
 
+def _has_suspected_secret(text: str, credentials_path: Path | None, project: BatonConfig | None) -> bool:
+    literals = case_export._literal_secret_patterns(None, credentials_path, project)
+    return case_export._replace_secrets(text, literals)[1] > 0
+
+
 def _validate_message(
     message: str, config: AdvancedConfig, credentials_path: Path | None, project: BatonConfig | None,
 ) -> None:
@@ -464,13 +480,7 @@ def _validate_message(
         raise InvalidMessage("message must be a non-empty string")
     if len(message) > config.max_message_chars:
         raise InvalidMessage(f"message exceeds {config.max_message_chars} characters")
-    if credentials_path is None and project is None:
-        _, hits = case_export.redact_secrets(message, None)
-    else:
-        # Apply the same detector with the server's credentials and workspace providers.
-        literals = case_export._literal_secret_patterns(None, credentials_path, project)
-        _, hits = case_export._replace_secrets(message, literals)
-    if hits:
+    if _has_suspected_secret(message, credentials_path, project):
         raise InvalidMessage("Remove the suspected secret from the message before sending it")
 
 
@@ -719,7 +729,7 @@ def _tool_result(call: ToolCall, context: ToolContext) -> tuple[object, ToolResu
 
 def _tool_answer(
     prompt: list[ChatMessage], transcript: list[ChatMessage], calls: _ModelCalls, context: ToolContext,
-    references: list[_Reference],
+    references: list[_Reference], *, system_at_cap: str,
 ) -> str:
     turn = context.turn
     assert turn is not None
@@ -750,8 +760,25 @@ def _tool_answer(
         prompt.extend(exchange)
         transcript.extend(exchange)
 
-    prompt[0] = ChatMessage(role="system", content=f"{prompt[0].content}\n\n{_FINISH_AT_CAP}")
+    prompt[0] = ChatMessage(role="system", content=system_at_cap)
     return calls.request(prompt, ()).text
+
+
+def _turn_log_entries(turn: TurnState, message: str, text: str, *, interrupted: bool) -> list[LogEntry]:
+    entries = [LogEntry(role="user", text=message)]
+    if text:
+        entries.append(LogEntry(role="assistant", text=text))
+    elif interrupted:
+        return entries
+    for event, payload in chain(turn.emitted_events, turn.events):
+        if event == "card":
+            entries.append(card_log_entry(payload))
+        elif event == "boundary":
+            entries.append(LogEntry(role="boundary", code=cast(str, payload["code"]),
+                                    route=cast(str, payload["entry_route"])))
+        elif event == "navigate":
+            entries.append(LogEntry(role="navigate", route=cast(str, payload["route"])))
+    return entries
 
 
 def answer(
@@ -768,6 +795,7 @@ def answer(
     project_config: BatonConfig | None = None,
     credentials_path: Path | None = None,
     action_context: ActionContext | None = None,
+    profile: AssistantProfile | None = None,
 ) -> None:
     """Answer one question. Validation and a busy session fail before any event.
 
@@ -775,6 +803,8 @@ def answer(
     or ``error`` is emitted once the session can accept another question.
     """
     _validate_message(message, config.advanced, credentials_path, project_config)
+    if action_context is not None:
+        action_context = replace(action_context, session_mode=session.mode)
     turn = TurnState(
         workspace_path=repo_root,
         workspace_generation=action_context.turn_generation if action_context is not None else 1,
@@ -798,11 +828,18 @@ def answer(
     tier: TierDecision = assistant_probe.OFFLINE
     scope = None
     text = ""
+    project = project_config
+    log_failure: dict[str, str] = {}
     workspace = {"path": str(turn.workspace_path), "generation": turn.workspace_generation}
     try:
         send("status", {"phase": "starting", "workspace": workspace})
         if cancel.cancelled:
             raise _Stopped
+        memory_limit = config.advanced.memory_inject_chars
+        memories = []
+        if session.mode == "project" and memory_limit > 0:
+            items = MemoryStore(turn.workspace_path).list_items()
+            memories = select_for_injection(items, memory_limit)
         repo_root = repo_root.resolve()
         project = project_config if project_config is not None else load_config(find_config_path(repo_root))
         evidence = _RunEvidenceStore(store)
@@ -846,10 +883,14 @@ def answer(
         current = user if not facts else replace(user, content=json.dumps({
             "question": message, "current_view" if tool_tier else "current_view_facts": facts,
         }, ensure_ascii=False))
-        system = build_system_prompt(locale, action_fences=not tool_tier)
-        prompt = [ChatMessage(role="system", content=system), *previous, current]
+        kernel = build_system_prompt(locale, action_fences=not tool_tier)
+        memory_section = render_memory_section(memories, locale)
+        persona_section = render_persona_section(profile, locale) if profile is not None else ""
+        suffix = "".join(f"\n\n{section}" for section in (memory_section, persona_section) if section)
+        prompt = [ChatMessage(role="system", content=kernel + suffix), *previous, current]
         if tool_tier:
-            reply = _tool_answer(prompt, transcript, calls, context, references)
+            system_at_cap = f"{kernel}\n\n{_FINISH_AT_CAP}{suffix}"
+            reply = _tool_answer(prompt, transcript, calls, context, references, system_at_cap=system_at_cap)
         else:
             reply = calls.request(prompt, (), proposal_context=context).text
         final = ChatMessage(role="assistant", content=reply)
@@ -865,8 +906,18 @@ def answer(
     finally:
         if calls is not None:
             text = "".join(calls.parts)
+        stopped = cancel.cancelled
+        if session.mode == "project":
+            try:
+                entries = _turn_log_entries(turn, message, text, interrupted=stopped or error is not None)
+                append_log_entries(
+                    turn.workspace_path, session.session_id, entries,
+                    server=action_context.server if action_context is not None else None,
+                    credentials_path=credentials_path, project_config=project,
+                )
+            except Exception:
+                log_failure["log_error"] = "The chat log could not be saved"
         with session.lock:
-            stopped = cancel.cancelled
             if history is not None:
                 session._prompt_scope = scope
                 session._prompt_history = history
@@ -879,9 +930,9 @@ def answer(
             session.active = False
 
     if error is not None and not stopped:
-        send("error", error)
+        send("error", {**error, **log_failure})
     else:
         send("done", {"text": text, "stopped": stopped, "tier": tier, "references": references,
                       "usage": calls.usage if calls is not None else None,
                       "reported_cost_usd": calls.reported_cost_usd if calls is not None else None,
-                      "workspace": workspace})
+                      "workspace": workspace, **log_failure})

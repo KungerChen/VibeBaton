@@ -8,6 +8,7 @@ import tempfile
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from time import monotonic, sleep
 from typing import Literal, Self, cast
 from urllib.parse import urlsplit
 
@@ -61,8 +62,9 @@ class ProbeResult:
 @dataclass
 class AdvancedConfig:
     """Context windows accept 1 to 10,000,000 tokens, tool caps 1 to 1,000 calls,
-    message lengths 1 to 1,000,000 characters, and idle times 1 to 720 hours.
-    The compaction ratio is strictly between 0 and 1.
+    message lengths 1 to 1,000,000 characters, idle times 1 to 720 hours,
+    and memory injection limits 0 to 20,000 characters. The compaction ratio
+    is strictly between 0 and 1.
     """
 
     context_window_tokens: int = 128_000
@@ -70,6 +72,7 @@ class AdvancedConfig:
     tool_call_cap: int = 50
     max_message_chars: int = 100_000
     session_idle_hours: int = 24
+    memory_inject_chars: int = 3_000
 
 
 @dataclass
@@ -168,8 +171,8 @@ def _read_probes(value: object) -> dict[tuple[str, str], ProbeResult]:
     return probes
 
 
-def _bounded_int(value: object, maximum: int, default: int) -> int:
-    if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= maximum:
+def _bounded_int(value: object, maximum: int, default: int, *, minimum: int = 1) -> int:
+    if isinstance(value, int) and not isinstance(value, bool) and minimum <= value <= maximum:
         return value
     return default
 
@@ -185,6 +188,9 @@ def _read_advanced(fields: Mapping[str, object]) -> AdvancedConfig:
         tool_call_cap=_bounded_int(fields.get("tool_call_cap"), 1_000, defaults.tool_call_cap),
         max_message_chars=_bounded_int(fields.get("max_message_chars"), 1_000_000, defaults.max_message_chars),
         session_idle_hours=_bounded_int(fields.get("session_idle_hours"), 720, defaults.session_idle_hours),
+        memory_inject_chars=_bounded_int(
+            fields.get("memory_inject_chars"), 20_000, defaults.memory_inject_chars, minimum=0,
+        ),
     )
 
 
@@ -203,17 +209,31 @@ def load(path: str | Path | None = None) -> AssistantConfig:
 
 def save(config: AssistantConfig, path: str | Path | None = None) -> None:
     """Write complete JSON beside the destination and install it with ``os.replace``."""
-    document = config.to_dict()
-    destination = _config_path(path)
+    document = json.dumps(config.to_dict(), ensure_ascii=False, allow_nan=False, indent=2)
+    _write_atomic_text(_config_path(path), document + "\n")
+
+
+def _write_atomic_text(destination: Path, text: str) -> None:
+    """Publish a complete UTF-8 file and remove the temporary file on failure."""
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=destination.parent, delete=False)
+    temporary = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="\n", dir=destination.parent, delete=False,
+    )
     temporary_path = Path(temporary.name)
     try:
         with temporary:
-            json.dump(document, temporary, ensure_ascii=False, allow_nan=False, indent=2)
-            temporary.write("\n")
+            temporary.write(text)
             temporary.flush()
             os.fsync(temporary.fileno())
-        os.replace(temporary_path, destination)
+        deadline = monotonic() + 0.25
+        while True:
+            try:
+                os.replace(temporary_path, destination)
+                break
+            except PermissionError as exc:
+                # A Windows reader can briefly deny deletion of the old file.
+                if getattr(exc, "winerror", None) not in (5, 32) or monotonic() >= deadline:
+                    raise
+                sleep(0.01)
     finally:
         temporary_path.unlink(missing_ok=True)
