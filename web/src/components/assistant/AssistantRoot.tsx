@@ -28,7 +28,7 @@ function httpConnection(config: AssistantConfig, provider: string, baseUrl: stri
   const probe = config.probes[baseUrl]?.[model];
   if (!baseUrl || !model || !probe?.plain) return null;
   return {
-    channel: 'api', provider, model,
+    channel: 'api', provider, model, effort: config.api.effort ?? null,
     tierDecision: probe.stream_tools ? 'query_on_demand_stream' : probe.tools ? 'query_on_demand_typewriter'
       : probe.sse_text ? 'page_only_stream' : 'page_only',
     dataDestination: URL.canParse(baseUrl) ? new URL(baseUrl).hostname : null,
@@ -60,7 +60,10 @@ export function resolveAssistantConnection(config: AssistantConfig, options: Mod
   for (const provider of options?.clis ?? []) {
     if (mode === 'cli' && provider.name !== cli.provider) continue;
     const model = (provider.name === cli.provider && cli.model) || provider.models[0]?.id;
-    if (model) return { channel: 'cli', provider: provider.name, model, tierDecision: 'cli_page_only', dataDestination: provider.tool };
+    if (model) return {
+      channel: 'cli', provider: provider.name, model, tierDecision: 'cli_page_only', dataDestination: provider.tool,
+      effort: provider.name === cli.provider ? cli.effort ?? null : null,
+    };
   }
   return null;
 }

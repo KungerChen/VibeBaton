@@ -60,6 +60,8 @@ export interface AssistantConnection {
   readonly tierDecision: Exclude<TierDecision, 'offline'>;
   /** HTTP hostname or CLI tool name, when resolved from settings. */
   readonly dataDestination: string | null;
+  /** Reasoning effort chosen in settings; absent means the model's default. */
+  readonly effort?: string | null;
 }
 
 type AnswerStatus = 'starting' | 'answering' | 'tool';

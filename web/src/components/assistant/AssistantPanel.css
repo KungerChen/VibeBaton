@@ -331,3 +331,32 @@
 @keyframes assistant-panel-reveal {
   to { visibility: visible; }
 }
+
+.assistant-panel__slow-hint {
+  display: block;
+  margin-top: 0.25rem;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+/* One chip for tool, model and effort; the capability tier sits beside it as a quieter badge. */
+.assistant-panel__meta {
+  align-items: center;
+}
+
+.assistant-panel__model-chip {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--text-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-panel__tier-badge {
+  padding: 0.25rem 0.5rem;
+  border-radius: 999px;
+  background: var(--muted);
+}
