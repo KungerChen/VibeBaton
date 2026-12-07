@@ -3817,3 +3817,9 @@ Windows 使用 `npm.cmd` 执行前端命令。Vitest 输出 React `act(...)` 提
 - **结果**：写文件——回答「Permission denied by a user-configured deny rule」，工作区无新文件；执行命令——回答「command matched a user-configured deny rule」，探针文件未生成；调用 MCP——`call_mcp_tool` 被拒（`mcp(vibebaton/baton_health)` 命中拒绝规则），但 agy 仍能列出本机配置的 MCP 服务 `vibebaton` 及其工具名，并调用了 `list_resources`（结果为空）。
 - **结论**：有副作用的三类操作均被拦下，按约定可以使用。遗留一个小口子：MCP 服务的发现与资源列表未被拦（不改任何东西，但会让模型看到本机 MCP 配置）。是否进一步收紧（例如隔离个人设置让它不加载 MCP 配置）待用户决定。
 - **验证脚本**：scratchpad `agy_induction.py`（不入库）。
+
+<a id="20261207-190000-p16-rfc-draft"></a>
+### [20261207-190000-p16-rfc-draft] 起草 Phase 16 RFC（全站位置注册表与助手跳转），未立项；顺带修运行总览的单价入口
+
+- **RFC 草稿**：[docs/RFC_STUDIO_WORKBENCH_P16_DRAFT.md](docs/RFC_STUDIO_WORKBENCH_P16_DRAFT.md)。依据只读子代理的全站盘点（现有 13 个可寻址位置，约 100 个只能靠组件状态打开，按易/中/难分级）。设计：`studio_locations.json` 作为前后端唯一事实源、页面内位置统一用查询参数、助手 `open_view` 改为 `{location, params}` 并由服务端校验、新增 `list_locations`、破坏性位置标 `never`、抽屉优先级约束。按用户要求**只起草不立项**，末尾列出 4 项待拍板（CLI 档能否附带位置目录与运行列表——涉及修改 Phase 13 验收第 1 条；首批范围；难类点名；自动跳转范围）。
+- **顺带修复**（`4b3e7fa`）：盘点发现设置改版后，运行总览的「模型单价」按钮仍经预算回调打开「项目配置」，而单价已移到「本机数据」。改为单独回调打开 `settings/data`；发车栏的预算入口仍开「项目配置」。前端 2163 项通过。
