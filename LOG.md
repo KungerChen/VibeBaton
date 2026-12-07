@@ -3589,3 +3589,12 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 - **缺陷一：审查调用出错被当驳回**。`_run_review` 在调用非 `ok`（如 claude 登录过期、CLI 秒退）时返回 `MAJOR_REWORK`，引擎随即开里程碑修复轮重改并没有问题的代码；`_invoke_role` 只在反复限流后才走 `fallback`。改动：`_invoke_role` 新增 `fallback_on_error`，开启时非限流的失败也依次切到角色的备用目标并记 `role_fallback`（含失败原因）；审查调用开启它；所有备用都失败时抛出新的 `_ReviewerUnavailable`（`_ProviderQuotaExhausted` 的子类），沿用额度耗尽的处理——任务与里程碑路径都开 general 决策、运行停下等人，恢复后重新审查。未开启的调用行为不变。
 - **缺陷二：有在途任务时批准修订，守护进程退出不派发**。根因：提出修订的任务返回失败后进入 `_execute_milestone` 的 `halted_ids`，循环永久跳过它；批准把它重置为 `PENDING` 后，当前执行进程仍不派发，在途任务结束后因「有被暂停的任务」退出，运行留在 `WAITING_HUMAN`。先试过在 `resolve_decision` 里把状态改为 `RUNNING`，但已有测试表明执行锁也可能属于正在收尾、即将退出的进程，会造成「标着运行中却无人执行」，已撤回。改为在调度循环每轮读任务状态后，把已被重置为 `PENDING` 的暂停任务移出 `halted_ids` 同轮派发；若运行仍为 `WAITING_HUMAN` 且没有等待中的任务与未决决策，改回 `RUNNING`。
 - **验证**：新增 `tests/test_reviewer_fallback.py` 3 项（出错切备用、默认行为不变、全部失败抛出而非驳回）与 `tests/test_approve_while_in_flight.py` 1 项（去掉修复时失败：A 只执行一次）；全量 Python 2165 项通过。快照随后更新。
+
+<a id="20261207-083000-rfc-p15-assistant-ic"></a>
+### [20261207-083000-rfc-p15-assistant-ic] 立项 Phase 15：Studio 助手记忆、聊天日志与人设（期次 I-c）
+
+- **目的**：用户离开期间授权开始下一阶段并按推荐值执行。Phase 14 合入、两处引擎缺陷修复后，按方案书第 7 节立项 I-c。
+- **起草依据**：子代理按 `main`（`dce92d6`）整理代码事实：会话 ID 为 `uuid4().hex`、失败的回答以 `error` 结束；系统消息永不被压缩；动作静态测试只扫描既有动作模块、禁止其中出现 `.baton`、`Path.home`、`credentials`，并要求执行经被处理方法直接调用的 `_…_locked`；`confirm_card` 把指纹抛出的 `FileNotFoundError` 当作过期；十余处零副作用断言比对 `.baton/` 文件清单；`case_export` 四层脱敏中 `strip_code_blocks` 只处理 diff 与栈追踪、`redact_identity` 只替换私有 IPv4。
+- **关键决策**（按推荐值，待复核）：记忆只在用户明确要求时写入（抽屉手动新增，或助手提出 `save_memory` 确认卡），不做自动抽取——依据用户「聊天内容不污染记忆」；项目对话（默认）与临时对话两档；注入上限默认 3000 字、从新到旧放不下就跳过；日志不记工具结果；人设本期只做名字、内置形象、性格，自定义图片上传、起名按钮、按项目覆盖留后续；导出默认脱敏。顺带补 Phase 14 偏弱的两项测试。
+- **复核**：对抗式子代理两轮。第一轮 22 处，其中 6 处阻塞：脱敏函数的能力与签名写错（验收会失败）；写记忆的 `_save_memory_locked` 必须由处理方法直接调用而不能经 `web_assistant` 转发；`save_memory` 必须登记在既有动作模块、首次保存时指纹不能因文件不存在而抛错；出错的回答没有 `done` 事件；`AdvancedConfig` 新字段会破坏既有前端夹具。其余为档位沿用、系统提示结构（追加到已有系统消息、默认时与 Phase 14 逐字节相同）、注入取舍规则、卡片日志记录来源、ID 格式与路径安全、记忆写入的密钥检测、人设路径、导出上限等。第二轮补两处：表现层边界说明只随人设段落出现（否则与「逐字节相同」矛盾）；密钥检测放在 `_save_memory_locked` 内（动作源码不得出现 `credentials`），并补锁顺序规则。`rfc_checker` 100、零警告。
+- **文件**：`.baton/00_RFC.md` 写入 Phase 15；Phase 14 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P14.md`（状态行改为已完成）；`AGENTS.md` 现行 RFC 改为 Phase 15、历史列表加 P14。回退标签 `pre-rfc-p15-20261207` 指向立项前的 `dce92d6`。
