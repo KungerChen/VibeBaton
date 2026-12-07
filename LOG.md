@@ -3698,3 +3698,8 @@ is pre-task commit `53299ce`; no new commit has been made. The whitelist exclude
 ### [20261207-120000-p15-m2-passed] Phase 15 M2 通过并合入 dev
 
 - M2（对话档位、记忆注入、日志写入、人设段落）门禁全部通过（全量 Python、前端测试、类型检查、构建），claude opus 里程碑审查通过，合入 dev。期间 M2-T3 按已记录的例外（仅 save_memory 一项可与 Phase 14 系统提示不同）补强断言，经一轮微审小修后通过。M3（前端：记忆抽屉、日志、导出、人设设置、两档切换、确认卡）已开工，首个任务 M3-T1 交 codex sol。
+
+<a id="20261207-140000-p15-m3-passed"></a>
+### [20261207-140000-p15-m3-passed] Phase 15 M3 通过并合入 dev
+
+- M3（助手前端：记忆抽屉、日志、导出、人设设置、两档切换、确认卡）门禁全部通过，claude opus 里程碑审查通过，合入 dev，无人工介入。M4（验收走查、README、Phase 14 偏弱测试补测与全量门禁）已开工，首个任务 M4-T1 交 codex sol。
