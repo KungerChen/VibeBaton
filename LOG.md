@@ -3906,3 +3906,9 @@ Windows 使用 `npm.cmd` 执行前端命令。Vitest 输出 React `act(...)` 提
 - **检查结果（2026-12-08，经 Studio 真实接口）**：GEMINI 有效、DEEPSEEK 有效、OPENAI 有效、OPENCODE（DSH 网关）有效、CLAUDE_CODE_OAUTH_TOKEN 有效；ANTHROPIC 通过认证但需要工作区头（仓库内目前没有用它的提供方）；VIBEBATON_ASSISTANT_API_KEY 无法检查，因为助手未设置 HTTP 端点（当前用本机 CLI）。
 - **测试**：新增 `tests/test_credential_verify.py`（状态映射、各服务请求头、baton.toml 提供方优先、未设置/未知/断网、工作区识别、结果不含密钥）；`movedControlsInventory.test.ts` 增加检查按钮与结果显示。
 - **验证**：Python 全量 2289 项（并行，0 失败）、前端全量 2166 项、构建通过；Studio 已重启；浏览器中点击检查显示结果。
+
+<a id="20261208-014500-assistant-key-label"></a>
+### [20261208-014500-assistant-key-label] 凭据列表补助手密钥的名称
+
+- **改动**（`d0e1bd4`）：`VIBEBATON_ASSISTANT_API_KEY` 加入 `CredentialKey` 与中英 `keyLabels`：「助手 API 密钥（HTTP 端点）」/`Assistant API Key (HTTP endpoint)`；`i18n.test.ts` 的键清单同步。此前该行直接显示变量名。
+- **验证**：i18n 与设置测试 184 项、类型检查、构建通过；浏览器中该行显示新名称。
