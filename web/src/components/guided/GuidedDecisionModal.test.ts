@@ -58,6 +58,14 @@ const AUTH_OPEN_DECISION: OpenDecision = {
   api_key_env: null,
 };
 
+const ENV_OPEN_DECISION: OpenDecision = {
+  ...OPEN_DECISION,
+  decision_kind: 'general',
+  reason: 'gate_environment_error',
+  command: 'npm test',
+  environment_error: 'FileNotFoundError: missing shell',
+};
+
 const STEP_BY_STEP_POLICY: ApprovalPolicySnapshot = {
   version: 4,
   preset: 'step_by_step',
@@ -512,6 +520,21 @@ describe('GuidedDecisionModal', () => {
     const html = markup();
     expect(html).toContain('data-auth-expired="true"');
     expect(html).toContain(notice);
+  });
+
+  test.each([
+    ['en', 'Gate command could not start: npm test / FileNotFoundError: missing shell; fix it, then continue'],
+    ['zh', '门禁命令没能启动：npm test / FileNotFoundError: missing shell，处理后点继续'],
+  ] as const)('shows the gate environment error notice (%s)', async (locale, notice) => {
+    await mount(decisionProps({
+      locale,
+      openDecisions: [ENV_OPEN_DECISION],
+      approvalPolicy: STEP_BY_STEP_POLICY,
+    }));
+    const html = markup();
+    expect(html).toContain('data-gate-environment-error="true"');
+    expect(html).toContain(notice);
+    expect(html).not.toContain('data-auth-expired');
   });
 
   test('leaves a decision without a reason on its ordinary copy', async () => {

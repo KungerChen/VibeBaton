@@ -95,7 +95,7 @@ class EvidenceTableTests(unittest.TestCase):
         # The command of the fenced block is cited by no criterion: it stays a run-level receipt.
         self.assertEqual([r["command"] for r in table["run_level_receipts"]], ["python hello.py"])
         self.assertEqual(table["summary"], {"criteria": 5, "passed": 1, "failed": 0, "files_only": 1, "not_linked": 3,
-                                            "receipts": 2, "bound_not_run": 0, "proposals": 0})
+                                            "receipts": 2, "bound_not_run": 0, "proposals": 0, "environment_error": 0})
         self.assertTrue(table["rfc_available"])
 
     def test_a_failed_receipt_is_failed_and_the_latest_receipt_of_a_command_decides(self) -> None:

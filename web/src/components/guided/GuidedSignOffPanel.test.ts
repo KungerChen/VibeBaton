@@ -441,6 +441,29 @@ test('shows completed and pending work first and responds to all three device st
   expect(details).not.toBe(original);
 });
 
+test('an environment error leaves the sign-off item unfinished and names the check that could not run', async () => {
+  await mount({ evidenceLoader: vi.fn() });
+  const matrix = elements(view).find((item) => item.type === EvidenceMatrix);
+  assert(matrix);
+  await act(async () => {
+    (matrix.props.onEvidenceLoaded as (evidence: unknown) => void)({
+      run_id: 'run-42', rfc_available: true, run_level_receipts: [],
+      criteria: [{
+        index: 0, text: 'Keyboard navigation', state: 'receipt', result: 'environment_error',
+        receipts: [{
+          event_id: 1, scope: 'task', target_id: 'T1', command: 'npm test', exit_code: 127, passed: false,
+          duration_sec: 0.1, output_tail: '', created_at: 1, environment_error: 'FileNotFoundError: missing shell',
+        }],
+        files: [],
+      }],
+      summary: { criteria: 1, passed: 0, failed: 0, files_only: 0, not_linked: 0, receipts: 1, environment_error: 1 },
+    });
+  });
+  expect(html()).toContain('Checks could not run');
+  expect(html()).toContain('Incomplete or needs checking');
+  expect(html()).not.toContain('No unfinished items recorded.');
+});
+
 function outcomeBlock() {
   const node = elements(view).find((item) => typeof item.props['data-outcome'] === 'string');
   assert(node, 'Expected the merge result');

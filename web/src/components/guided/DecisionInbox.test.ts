@@ -357,6 +357,23 @@ describe('DecisionInbox', () => {
     expect(mounted.container.text).toContain(ordinary.message);
   });
 
+  test.each([
+    ['en', 'Gate command could not start: npm test / FileNotFoundError: missing shell; fix it, then continue'],
+    ['zh', '门禁命令没能启动：npm test / FileNotFoundError: missing shell，处理后点继续'],
+  ] as const)('shows the gate environment error notice in %s', async (locale, notice) => {
+    const item = makeItem('waiting_human', 'run-20261129-ff5566', { stage: 'build', milestone_id: 'M1', task_id: 'T2' }, {
+      reason: 'gate_environment_error', command: 'npm test', environment_error: 'FileNotFoundError: missing shell',
+    });
+    const mounted = await mountInbox(
+      createElement(DecisionInbox, { items: [item], locale, onOpen: vi.fn() }),
+    );
+    activeMount = mounted;
+    await mounted.click(mounted.trigger());
+
+    expect(mounted.container.text).toContain(notice);
+    expect(mounted.container.text).not.toContain('login has expired');
+  });
+
   test('contains no mutating action imports or handlers (source-level action-free guarantee)', () => {
     const forbidden = [
       'finalizeRun',

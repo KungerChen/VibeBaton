@@ -66,6 +66,12 @@ Every run works on its own `baton/runs/<id>` branch and is merged into `main` af
 
 > **Migration from the old `dev` workflow:** Only legacy runs without a recorded `start_sha` use `[daemon] dev_branch`. If work is still unmerged on an old `dev` branch, merge it by hand or save it to another branch first.
 
+## Runs and gates
+
+- **Readiness before every launch.** Studio, `baton run` and MCP `baton_start` check the provider for each role before creating a run. If a role's primary provider is not ready but one of its fallbacks is, the launch continues with a warning that only the fallback is available. If no provider for that role is ready, the launch is rejected and names the role, the reason, and the login command or API key variable to fix. A tool with no authentication check shows a **login unverified** badge instead of being treated as signed in.
+- **Authentication failure during a run.** When a provider reports an expired or missing login, the role falls back to the next provider in order. If every provider for that role fails to authenticate, the run parks as `WAITING_HUMAN` with the login command or key variable to fix, and the pause consumes no task attempt, repair round or review rejection. Before the run resumes, Studio, `baton resolve` and MCP `baton_resolve` rescan the affected provider; if it is still not ready, the decision stays open.
+- **A gate command that cannot start.** If the gate process itself cannot start, for example because the working directory is missing or the shell cannot launch, the receipt records an `environment_error` instead of a normal failure. The Evidence Matrix shows it as its own state, separate from pass and fail, and the run parks as `WAITING_HUMAN` for a person to fix the environment. It does not add a self-heal attempt, escalate the task, open a repair round, retry conflict resolution or fail the run.
+
 ## Specialist Panel Mode (v1.1.0)
 
 For open-ended reviews instead of one fixed spec, `00_PANEL` runs first: read-only specialists audit the RFC in parallel, a Synthesizer merges their reports into one master spec, and `01_PLAN` plans from it. Specialists never edit the working tree — every change still passes the downstream gates.

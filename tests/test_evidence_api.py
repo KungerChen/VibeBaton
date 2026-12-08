@@ -106,7 +106,7 @@ class EvidenceApiTests(GuidedApiTestCase):
         self.assertEqual([(row["index"], row["state"], row["result"]) for row in body["criteria"]],
                          [(1, "receipt", "passed"), (2, "files_only", None), (3, "not_linked", None)])
         self.assertEqual(body["summary"], {"criteria": 3, "passed": 1, "failed": 0, "files_only": 1, "not_linked": 1,
-                                           "receipts": 1})
+                                           "receipts": 1, "environment_error": 0})
         self.assertEqual(body["run_level_receipts"], [])
 
     def test_a_run_recorded_without_receipts_or_keys_opens_and_shows_nothing_as_passed(self) -> None:

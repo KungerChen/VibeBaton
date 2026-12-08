@@ -1255,6 +1255,10 @@ def _gate_integrated_commit(
             except (OSError, subprocess.SubprocessError) as exc:
                 raise _LineageError("GATE_EXECUTION_FAILED", f"Could not run configured gates: {exc}") from exc
             results = [asdict(result) for result in suite.results]
+            if environment_error := suite.environment_error:
+                raise _LineageError(
+                    "GATE_EXECUTION_FAILED", f"Could not run configured gates: {environment_error}", gates=results,
+                )
             if not suite.passed:
                 raise _LineageError("GATE_FAILED", "Integrated result failed its configured gates", gates=results)
             return results

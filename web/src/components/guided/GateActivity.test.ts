@@ -48,6 +48,22 @@ describe('GateActivity', () => {
     expect(html).toContain('未通过');
   });
 
+  test('a startup failure names its reason instead of the exit code, while a normal 127 failure keeps it', () => {
+    const reason = 'PermissionError: Access is denied';
+    const html = renderToStaticMarkup(createElement(GateActivity, {
+      runId: 'r', scope: 'milestone', targetId: 'M1', events: [], active: false, locale: 'en',
+      receipts: [receipt(11, 'M1', 127), { ...receipt(12, 'M1', 127), environment_error: reason }],
+    }));
+    const rows = [...html.matchAll(/<li [^>]*data-field="gate-receipt"[\s\S]*?<\/li>/g)].map((match) => match[0]);
+    const environment = rows.find((row) => row.includes('gate-12'));
+    const failure = rows.find((row) => row.includes('gate-11'));
+    expect(environment).toContain(`Could not run: ${reason}`);
+    expect(environment).not.toContain('exit code 127');
+    expect(environment).not.toContain('gate-activity__pass');
+    expect(failure).toContain('exit code 127');
+    expect(failure).not.toContain('Could not run:');
+  });
+
   test('says when nothing ran, and never shows a stale start of a finished target as live', () => {
     const html = renderToStaticMarkup(createElement(GateActivity, {
       runId: 'r', scope: 'milestone', targetId: 'M1', events: [started(1, 'milestone', 'M1')], receipts: [],

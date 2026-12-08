@@ -110,6 +110,10 @@ export interface OpenDecisionDetail {
   provider?: string;
   login_cmd?: string | null;
   api_key_env?: string | null;
+  /** The gate command that could not start, when the reason is `gate_environment_error`. */
+  command?: string;
+  /** Why that command could not start, when the reason is `gate_environment_error`. */
+  environment_error?: string;
 }
 
 /** A resolve refusal because the provider's sign-in is still expired; the decision stays open. */
@@ -835,6 +839,8 @@ export interface GateReceipt {
   duration_sec: number;
   output_tail: string;
   created_at: number;
+  /** Why the command could not start; absent when it ran and returned an exit code. */
+  environment_error?: string;
 }
 
 /** Tail of the live log of one running (or finished) gate command. */
@@ -957,6 +963,8 @@ export interface BriefingNotableEvent {
   task_id: string | null;
   message: string;
   exit_code: number | null;
+  /** Why the gate command could not start; only present on an environment-error receipt. */
+  environment_error?: string;
   limit?: RunLimitReached;
 }
 
@@ -1174,7 +1182,7 @@ export interface EvidenceCriterion {
   binding?: { gate_commands: string[]; source: string; confirmed: boolean; via: 'launch' | 'event' } | null;
   proposal?: { gate_commands: string[]; source: 'model_proposed' } | null;
   missing_commands?: string[];
-  result: 'passed' | 'failed' | null;
+  result: 'passed' | 'failed' | 'environment_error' | null;
   receipts: GateReceipt[];
   files: string[];
 }
@@ -1189,6 +1197,8 @@ export interface RunEvidenceResponse {
   summary: {
     criteria: number; passed: number; failed: number; files_only: number; not_linked: number; receipts: number;
     bound_not_run?: number; proposals?: number;
+    /** Receipts that could not start because of the environment; absent from older servers, read as 0. */
+    environment_error?: number;
   };
   task_summaries?: Record<string, string>;
 }

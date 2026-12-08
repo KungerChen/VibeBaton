@@ -302,3 +302,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261208-083529-p17-m1-lineage-remediation | 2026-12-08 | Phase 17 M1 发车夹具、Git 仓库探测与跨入口活动运行回归 | [LOG.md](LOG.md#20261208-083529-p17-m1-lineage-remediation) | 专项通过，全量待宿主复验
 20261208-104337-p17-m2-readiness-remediation | 2026-12-08 | Phase 17 M2 扫描字段契约、离线发车夹具与规划者前置检查回归 | [LOG.md](LOG.md#20261208-104337-p17-m2-readiness-remediation) | 已自测，全量待宿主复验
 20261208-125054-p17-m3-auth-remediation | 2026-12-08 | Phase 17 M3 晨报与收件箱的认证详情、执行器退出后的批准重试 | [LOG.md](LOG.md#20261208-125054-p17-m3-auth-remediation) | 已自测，全量待宿主复验
+20261208-144500-p17-m4-wrapup | 2026-12-08 | Phase 17 收尾：中英 README 运行与门禁补三项行为，LOG 记录 | [LOG.md](LOG.md#20261208-144500-p17-m4-wrapup) | 文档已写；验证命令受沙箱限制未执行，待宿主复验
+20261208-145707-p17-m4-remediation | 2026-12-08 | Phase 17 M4 晨报只读门禁补修及双语回归 | [LOG.md](LOG.md#20261208-145707-p17-m4-remediation) | 已自测，Python 全量待宿主复验，界面待用户验收

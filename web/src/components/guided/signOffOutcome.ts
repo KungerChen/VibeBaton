@@ -60,6 +60,7 @@ function taskReason(status: string, copy: OutcomeCopy): string {
 function criterionReason(criterion: EvidenceCriterion, copy: OutcomeCopy): string | undefined {
   if (criterion.state === 'receipt') {
     if (criterion.result === 'failed') return copy.checkFailed;
+    if (criterion.result === 'environment_error') return copy.checkEnvironmentError;
     if (criterion.result === 'passed' && criterion.receipts.some((receipt) => receipt.exit_code === 0 && receipt.passed)) return;
   }
   if (criterion.state === 'files_only') return copy.filesOnly;

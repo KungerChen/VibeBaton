@@ -162,6 +162,19 @@ describe('expanded dock', () => {
     expect(rows[1][0]).toContain(relay.handoff.receiptPassed);
   });
 
+  test('a startup failure names its reason instead of the exit code, while a normal 127 failure keeps it', () => {
+    useStorage({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'gates' });
+    const reason = 'FileNotFoundError: missing shell';
+    const html = render({ receipts: [receipt(12, 127, { environment_error: reason }), receipt(13, 127)] });
+    const rows = [...html.matchAll(/<li [^>]*data-field="receipt"[\s\S]*?<\/li>/g)].map((match) => match[0]);
+    const environment = rows.find((row) => row.includes('npm test -- 12'));
+    const failure = rows.find((row) => row.includes('npm test -- 13'));
+    expect(environment).toContain(relay.handoff.couldNotRun(reason));
+    expect(environment).not.toContain(relay.handoff.exitCode(127));
+    expect(failure).toContain(relay.handoff.exitCode(127));
+    expect(failure).not.toContain(relay.handoff.couldNotRun(reason));
+  });
+
   test('no receipts, or an older server without them, says so in a neutral colour and never says passed', () => {
     useStorage({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'gates' });
     for (const receipts of [[], null] as const) {

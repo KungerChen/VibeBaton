@@ -330,6 +330,15 @@ class _ProviderAuthExpired(_ProviderQuotaExhausted):
         RuntimeError.__init__(self, message)
 
 
+class _GateEnvironmentError(RuntimeError):
+    """A configured gate command could not start."""
+
+    def __init__(self, command: str, environment_error: str) -> None:
+        self.command = command
+        self.environment_error = environment_error
+        super().__init__(f"Could not start gate `{command}`: {environment_error}")
+
+
 class _ReviewerUnavailable(_ProviderQuotaExhausted):
     """A review call failed on the role and every fallback; nothing was reviewed.
 
@@ -735,6 +744,21 @@ class OrchestrationEngine:
         self.store.log_event(
             run_id, "provider_auth_expired", actor=exc.provider, milestone_id=milestone_id, task_id=task_id,
             message=str(exc), payload=extra,
+        )
+        await self._request_human_decision(
+            run_id, milestone_id, str(exc), task_id=task_id, candidate_sha=candidate_sha, duration_sec=duration_sec,
+            reason=reason, details=details, extra=extra,
+        )
+
+    async def _request_gate_environment_decision(
+        self, run_id: str, exc: _GateEnvironmentError, *, milestone_id: str,
+        task_id: str | None = None, candidate_sha: str | None = None, duration_sec: float | None = None,
+    ) -> None:
+        reason = "gate_environment_error"
+        details = {"command": exc.command, "environment_error": exc.environment_error}
+        extra = {"reason": reason, **details}
+        self.store.log_event(
+            run_id, reason, milestone_id=milestone_id, task_id=task_id, message=str(exc), payload=extra,
         )
         await self._request_human_decision(
             run_id, milestone_id, str(exc), task_id=task_id, candidate_sha=candidate_sha, duration_sec=duration_sec,
@@ -1206,7 +1230,10 @@ class OrchestrationEngine:
 
             def gate_checker(merge_wt: Path) -> bool:
                 gate = self._run_gates(run_id, "merge", scope_id, gate_commands or [], merge_wt)
-                return asyncio.run_coroutine_threadsafe(gate, loop).result().passed
+                suite = asyncio.run_coroutine_threadsafe(gate, loop).result()
+                if environment_error := suite.environment_error:
+                    raise _GateEnvironmentError(suite.results[-1].command, environment_error)
+                return suite.passed
 
             merge = asyncio.create_task(asyncio.to_thread(
                 merge_branch_with_resolver,
@@ -1223,6 +1250,8 @@ class OrchestrationEngine:
             except MergeConflictError as exc:
                 if auth_expired := _caused_by(exc, _ProviderAuthExpired):
                     raise auth_expired from None
+                if gate_error := _caused_by(exc, _GateEnvironmentError):
+                    raise gate_error from None
                 if _caused_by(exc, RunLimitPause):
                     raise RunLimitPause() from exc
                 self.store.log_event(
@@ -2235,6 +2264,8 @@ class OrchestrationEngine:
                         run_id, "task", spec.id, [spec.verify_cmd], worktree_dir,
                         task_id=spec.id, milestone_id=milestone_id, defer_pass_receipts=True,
                     )
+                    if environment_error := gate_res.environment_error:
+                        raise _GateEnvironmentError(gate_res.results[-1].command, environment_error)
                     if not gate_res.passed:
                         gate_text = gate_res.summary_text()
                         gate_payload: dict[str, Any] = {"command": spec.verify_cmd}
@@ -2562,7 +2593,13 @@ class OrchestrationEngine:
                 candidate_sha=candidate_sha, duration_sec=time.monotonic() - start_time,
             )
             return False
-        except (MergeConflictError, _ProviderQuotaExhausted) as exc:
+        except (MergeConflictError, _ProviderQuotaExhausted, _GateEnvironmentError) as exc:
+            if isinstance(exc, _GateEnvironmentError):
+                await self._request_gate_environment_decision(
+                    run_id, exc, milestone_id=milestone_id, task_id=spec.id,
+                    candidate_sha=candidate_sha, duration_sec=time.monotonic() - start_time,
+                )
+                return False
             kind: DecisionKind = "general"
             if isinstance(exc, MergeConflictError):
                 kind = "merge_conflict"
@@ -2670,8 +2707,8 @@ class OrchestrationEngine:
                 on_merged=mark_applied,
             )
             return True
-        except _ProviderAuthExpired:
-            outcome = "auth_expired"
+        except (_ProviderAuthExpired, _GateEnvironmentError) as exc:
+            outcome = "auth_expired" if isinstance(exc, _ProviderAuthExpired) else "gate_environment_error"
             raise
         finally:
             if round_zero:
@@ -2680,10 +2717,11 @@ class OrchestrationEngine:
                     message=f"Milestone {milestone.id} scope deferral integration {outcome}",
                     payload={"round": 0, "deferral_ids": deferral_ids, "status": outcome},
                 )
-            if outcome == "auth_expired":
+            if outcome in ("auth_expired", "gate_environment_error"):
+                reason = "authentication expired" if outcome == "auth_expired" else "a gate command could not start"
                 self.store.log_event(
                     run_id, "milestone_fix_round_voided", milestone_id=milestone.id,
-                    message=f"Voided milestone fix round {fix_round} after authentication expired",
+                    message=f"Voided milestone fix round {fix_round} after {reason}",
                     payload={"round": fix_round},
                 )
 
@@ -2819,6 +2857,8 @@ class OrchestrationEngine:
                     )
                     if milestone.gate_commands else GateSuiteResult(passed=True, results=[])
                 )
+                if environment_error := gate.environment_error:
+                    raise _GateEnvironmentError(gate.results[-1].command, environment_error)
                 gate_report = gate.summary_text() or "No milestone gate commands were executed."
                 scope_gate_passed = bool(gate.results) and all(result.exit_code == 0 for result in gate.results)
                 if not gate.passed or (deferrals and not scope_gate_passed):
@@ -2927,11 +2967,17 @@ class OrchestrationEngine:
                     pending_fix_feedback = self._milestone_review_feedback(review, rfc_text)
                     continue
                 return False
-            except (MergeConflictError, _ProviderQuotaExhausted) as exc:
+            except (MergeConflictError, _ProviderQuotaExhausted, _GateEnvironmentError) as exc:
                 if await self._stop_if_paused(self.store.get_run(run_id)):
                     return False
                 if isinstance(exc, _ProviderAuthExpired):
                     await self._request_auth_decision(
+                        run_id, exc, milestone_id=milestone.id,
+                        candidate_sha=resolve_ref_sha(self.repo_path, f"refs/heads/{milestone_branch}"),
+                    )
+                    return False
+                if isinstance(exc, _GateEnvironmentError):
+                    await self._request_gate_environment_decision(
                         run_id, exc, milestone_id=milestone.id,
                         candidate_sha=resolve_ref_sha(self.repo_path, f"refs/heads/{milestone_branch}"),
                     )

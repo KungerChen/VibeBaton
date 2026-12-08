@@ -41,9 +41,9 @@ import {
 import { clearBrainstorm, GuidedBrainstormStep, type GuidedBrainstormApi, type LaunchPayload, type LineupDraft } from './GuidedBrainstormStep';
 import { GuidedDecisionDrawer } from './GuidedDecisionDrawer';
 import {
-  authExpiredNotice,
   cleanHumanPrompt,
   decisionErrorText,
+  decisionReasonNotice,
   hasExplicitOptions,
   optionsFromEvent,
   PLAN_AMENDMENT_OPTIONS,
@@ -1100,7 +1100,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const runDecision = runLevelDecision(policySnapshot, selectedDecision);
   const runDecisionOpen = Boolean(shownRunId && runDecision && (runDecision.record || onChangeRun) && runDecision.key !== resolvedDecisionKey
     && !stale && !stopBusy && !stopPending);
-  const authNotice = decisionOpen || runDecisionOpen ? authExpiredNotice(selectedDecision, locale) : null;
+  const reasonNotice = decisionOpen || runDecisionOpen ? decisionReasonNotice(selectedDecision, locale) : null;
   // A failed run asks for a decision in the drawer, like a waiting one; "later" leaves only the banner. That is the
   // session's run, or the repository's latest run when it was launched elsewhere (over MCP, say); older runs only show.
   // One key per failure: a run that fails again after a retry gets a new finished_at, while the diagnosis and chat
@@ -1980,9 +1980,11 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                 </button>
               </div>
             ) : null}
-            {authNotice ? (
-              <div className="guided-workbench__notice" role="status" data-auth-expired="true">
-                <span><MarkdownInline text={authNotice} /></span>
+            {reasonNotice ? (
+              <div className="guided-workbench__notice" role="status"
+                data-auth-expired={reasonNotice.reason === 'auth_expired' ? 'true' : undefined}
+                data-gate-environment-error={reasonNotice.reason === 'gate_environment_error' ? 'true' : undefined}>
+                <span><MarkdownInline text={reasonNotice.text} /></span>
               </div>
             ) : null}
             {failedDecidable && snapshot?.run?.status === 'FAILED' && !stale && (!stopPending || stopBusy) ? (
@@ -2113,7 +2115,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                         key={runDecision.key}
                         primary={primaryTarget === 'run_decision'}
                         runId={shownRunId}
-                        question={authNotice ?? runDecision.question}
+                        question={reasonNotice?.text ?? runDecision.question}
                         milestoneId={runDecision.milestoneId}
                         decisionId={runDecision.record?.decision_id}
                         decisionKind={runDecision.record?.decision_kind}

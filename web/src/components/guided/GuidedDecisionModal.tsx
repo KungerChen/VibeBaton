@@ -219,6 +219,34 @@ export function decisionErrorText(failure: unknown, locale: Locale): string | nu
   return isProviderStillNotReadyError(failure) ? MESSAGES[locale].guided.decision.authExpired.stillNotReady : null;
 }
 
+/** A decision whose reason changes what the person must do before continuing. */
+export interface DecisionReasonNotice {
+  reason: 'auth_expired' | 'gate_environment_error';
+  text: string;
+}
+
+/**
+ * The remediation a decision carries, chosen by its reason: sign in again for an expired login,
+ * or fix the environment for a gate command that could not start.
+ */
+export function decisionReasonNotice(detail: OpenDecisionDetail | undefined, locale: Locale): DecisionReasonNotice | null {
+  if (!detail) return null;
+  if (detail.reason === 'auth_expired') {
+    const text = authExpiredNotice(detail, locale);
+    return text ? { reason: 'auth_expired', text } : null;
+  }
+  if (detail.reason === 'gate_environment_error') {
+    const command = detail.command?.trim();
+    const environmentError = detail.environment_error?.trim();
+    if (!command || !environmentError) return null;
+    return {
+      reason: 'gate_environment_error',
+      text: MESSAGES[locale].guided.decision.gateEnvironmentError.notice(command, environmentError),
+    };
+  }
+  return null;
+}
+
 /**
  * Live WAITING_HUMAN events may carry choices in the event row itself or in its decoded
  * `payload` / raw `payload_json`. Only approve/reject are kept; events without usable choices fall back to those defaults.
@@ -398,7 +426,7 @@ export function useGuidedDecisionContent({
   const distinctSummary = context?.summary && context.summary.trim() !== cleanedQuestion
     ? context.summary.trim()
     : null;
-  const authNotice = authExpiredNotice(openDecision, locale);
+  const reasonNotice = decisionReasonNotice(openDecision, locale);
 
   useEffect(() => {
     if (!open) return;
@@ -557,9 +585,12 @@ export function useGuidedDecisionContent({
           </>
         )}
 
-        {authNotice ? (
-          <p className="guided-decision__auth" data-auth-expired="true" role="status">
-            <MarkdownInline text={authNotice} />
+        {reasonNotice ? (
+          <p className="guided-decision__auth"
+            data-auth-expired={reasonNotice.reason === 'auth_expired' ? 'true' : undefined}
+            data-gate-environment-error={reasonNotice.reason === 'gate_environment_error' ? 'true' : undefined}
+            role="status">
+            <MarkdownInline text={reasonNotice.text} />
           </p>
         ) : null}
 

@@ -399,14 +399,16 @@ export function BottomDock({
           <ul className="bottom-dock__scroll bottom-dock__receipts">
             {[...receipts].reverse().map((receipt) => {
               const passed = receipt.exit_code === 0;
+              const environmentError = receipt.environment_error;
               return (
-                <li data-field="receipt" data-passed={passed} key={receipt.event_id} className="bottom-dock__receipt">
+                <li data-field="receipt" data-passed={passed} key={receipt.event_id} className="bottom-dock__receipt"
+                  data-gate-environment-error={environmentError ? 'true' : undefined}>
                   <p>
                     <strong className={passed ? 'bottom-dock__pass' : 'bottom-dock__fail'}>
                       {passed ? relay.handoff.receiptPassed : relay.handoff.receiptFailed}
                     </strong>
                     {` · ${relay.handoff.scopes[receipt.scope]} `}<code>{receipt.target_id}</code>
-                    {` · ${relay.handoff.exitCode(receipt.exit_code)} · ${formatDurationSec(receipt.duration_sec, locale)}`}
+                    {` · ${environmentError ? relay.handoff.couldNotRun(environmentError) : relay.handoff.exitCode(receipt.exit_code)} · ${formatDurationSec(receipt.duration_sec, locale)}`}
                   </p>
                   <code className="bottom-dock__command">{receipt.command}</code>
                   {receipt.output_tail ? (

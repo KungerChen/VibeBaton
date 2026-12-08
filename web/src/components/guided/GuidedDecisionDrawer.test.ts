@@ -89,6 +89,19 @@ describe('GuidedDecisionDrawer', () => {
     expect(html).toContain('my_custom_cli login has expired: sign in again, then continue');
   });
 
+  test('shares the gate environment error notice of a command that could not start', () => {
+    const decision: OpenDecision = {
+      decision_id: 'decision-env', decision_kind: 'general', milestone_id: 'M1', task_id: 'T1', candidate_sha: null,
+      reason: 'gate_environment_error', command: 'npm test', environment_error: 'FileNotFoundError: missing shell',
+    };
+    const html = renderToStaticMarkup(createElement(I18nProvider, {
+      children: createElement(GuidedDecisionDrawer, { ...props, openDecisions: [decision] }),
+    }));
+    expect(html).toContain('data-gate-environment-error="true"');
+    expect(html).toContain('Gate command could not start: npm test / FileNotFoundError: missing shell; fix it, then continue');
+    expect(html).not.toContain('data-auth-expired');
+  });
+
   test('the shared form submits once, trims the note, and reports stale runs', async () => {
     let reject!: (reason: unknown) => void;
     const resolver = vi.fn(() => new Promise<unknown>((_resolve, fail) => { reject = fail; }));

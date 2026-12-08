@@ -114,12 +114,17 @@ class GateCommandResult:
     stdout: str
     stderr: str
     duration_sec: float
+    environment_error: str | None = None
 
 
 @dataclass
 class GateSuiteResult:
     passed: bool
     results: list[GateCommandResult]
+
+    @property
+    def environment_error(self) -> str | None:
+        return self.results[-1].environment_error if self.results else None
 
     def summary_text(self, max_chars: int = 8000) -> str:
         sections: list[list[str]] = []  # [fixed prefix, trimmable output tail]
@@ -291,25 +296,31 @@ async def _run_gate_command(
             inline_python = _WINDOWS_INLINE_PYTHON_GATE.fullmatch(exec_cmd)
             if inline_python:
                 exec_cmd = f'{inline_python["prefix"]}"{inline_python["source"]}"'
-    if bash_path is not None:
-        proc = await asyncio.create_subprocess_exec(
-            bash_path,
-            "-c",
-            exec_cmd,
-            cwd=str(workdir),
-            env=env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            **subprocess_tree_options(),
-        )
-    else:
-        proc = await asyncio.create_subprocess_shell(
-            exec_cmd,
-            cwd=str(workdir),
-            env=env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            **subprocess_tree_options(),
+    cwd = str(workdir)
+    tree_options = subprocess_tree_options()
+    try:
+        if bash_path is not None:
+            proc = await asyncio.create_subprocess_exec(
+                bash_path, "-c", exec_cmd,
+                cwd=cwd, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                **tree_options,
+            )
+        else:
+            proc = await asyncio.create_subprocess_shell(
+                exec_cmd,
+                cwd=cwd, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                **tree_options,
+            )
+    except OSError as exc:
+        environment_error = f"{type(exc).__name__}: {exc}"
+        return GateCommandResult(
+            command=command,
+            passed=False,
+            exit_code=126 if isinstance(exc, PermissionError) else 127,
+            stdout="",
+            stderr=environment_error,
+            duration_sec=time.monotonic() - start,
+            environment_error=environment_error,
         )
     finished = asyncio.gather(
         _drain_gate_stream(proc.stdout, live=live),

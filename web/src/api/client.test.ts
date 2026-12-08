@@ -1386,6 +1386,25 @@ test('reads the handoffs, an artifact and the evidence of a run with encoded pat
   ]);
 });
 
+test('keeps a gate environment error on its receipt and in the evidence summary', async () => {
+  const runId = 'run-environment';
+  const receipt: GateReceipt = {
+    event_id: 14, scope: 'task', target_id: 'T1', command: 'npm test', exit_code: 127, passed: false,
+    duration_sec: 0.1, output_tail: '', created_at: 200, environment_error: 'FileNotFoundError: missing shell',
+  };
+  const evidence: RunEvidenceResponse = {
+    run_id: runId, rfc_available: true, run_level_receipts: [],
+    criteria: [{ index: 1, text: 'The check runs.', state: 'receipt', result: 'environment_error', receipts: [receipt], files: [] }],
+    summary: { criteria: 1, passed: 0, failed: 0, files_only: 0, not_linked: 0, receipts: 1, environment_error: 1 },
+  };
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(evidence));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  await expect(client.getRunEvidence(runId)).resolves.toEqual(evidence);
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([[`/api/runs/${runId}/evidence`, { method: 'GET' }]]);
+});
+
 test('the run evidence reads surface a missing artifact and stay unavailable in demo mode', async () => {
   const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json({ error: 'Unknown artifact' }, { status: 404 }));
   const client = new BatonApiClient('', fetchImpl);

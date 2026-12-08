@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test, vi } from 'vitest';
 import type { InboxItem } from '../../api/client';
-import type { Locale } from '../../i18n/messages';
+import { MESSAGES, type Locale } from '../../i18n/messages';
 import { BriefingRunBlock, type BriefingRunBlockProps } from './BriefingRunBlock';
 
 const since = { event_id: 1, at: 1764460800 };
@@ -78,6 +78,48 @@ describe('BriefingRunBlock plan check count', () => {
   });
 });
 
+describe('BriefingRunBlock gate receipts', () => {
+  function renderNotable(locale: Locale, environmentError?: string) {
+    const reason = environmentError ?? 'FileNotFoundError: missing shell';
+    const event = {
+      event_id: 7,
+      type: 'gate_failed' as const,
+      kind: 'gate_receipt',
+      created_at: since.at + 2,
+      milestone_id: 'M1',
+      task_id: 'T1',
+      message: 'Gate `npm test` -> FAIL (exit=127)',
+      exit_code: 127,
+      ...(environmentError ? { environment_error: reason } : {}),
+    };
+    return renderToStaticMarkup(createElement(BriefingRunBlock, {
+      run: { ...digest, notable_total: 1, notable: [event] }, locale, cursorEventId: since.event_id,
+      onOpenRun: vi.fn(), onOpenItem: vi.fn(), onMarkRead: vi.fn(),
+    }));
+  }
+
+  test.each([
+    ['en', 'Could not run: FileNotFoundError: missing shell'],
+    ['zh', '无法运行：FileNotFoundError: missing shell'],
+  ] as const)('names why a gate could not start instead of repeating its 127 exit (%s)', (locale, couldNotRun) => {
+    const html = renderNotable(locale, 'FileNotFoundError: missing shell');
+    expect(html).toContain('data-gate-environment-error="true"');
+    expect(html).toContain(couldNotRun);
+    expect(html).not.toContain(MESSAGES[locale].guided.briefing.exitCode(127));
+    expect(html).not.toContain('FAIL (exit=127)');
+  });
+
+  test.each([
+    ['en', 'Exit code 127'],
+    ['zh', '退出码 127'],
+  ] as const)('keeps the exit code and failure text of a normal command failure (%s)', (locale, exitCode) => {
+    const html = renderNotable(locale);
+    expect(html).not.toContain('data-gate-environment-error');
+    expect(html).toContain(exitCode);
+    expect(html).toContain('FAIL (exit=127)');
+  });
+});
+
 describe('BriefingRunBlock auth-expired waiting', () => {
   test.each([
     ['en', 'Claude Code login has expired: run <code>claude auth login</code> in a terminal, then continue'],
@@ -105,5 +147,23 @@ describe('BriefingRunBlock auth-expired waiting', () => {
     const html = renderWaiting('en', waitingItem());
     expect(html).not.toContain('data-auth-expired');
     expect(html).toContain('The sign-in expired.');
+  });
+});
+
+describe('BriefingRunBlock gate environment waiting', () => {
+  test.each([
+    ['en', 'Gate command could not start: npm test / PermissionError: shell denied; fix it, then continue'],
+    ['zh', '门禁命令没能启动：npm test / PermissionError: shell denied，处理后点继续'],
+  ] as const)('shows the command and launch error to resolve (%s)', (locale, notice) => {
+    const html = renderWaiting(locale, waitingItem({
+      message: 'Raw gate notice',
+      reason: 'gate_environment_error',
+      command: 'npm test',
+      environment_error: 'PermissionError: shell denied',
+    }));
+
+    expect(html).toContain('data-gate-environment-error="true"');
+    expect(html).toContain(notice);
+    expect(html).not.toContain('Raw gate notice');
   });
 });

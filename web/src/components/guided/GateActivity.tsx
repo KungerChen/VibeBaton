@@ -18,6 +18,7 @@ const copy = {
     logUnavailable: 'The live output is not available yet.',
     earlierOutput: 'Earlier output is cut; this is the latest part.',
     passed: 'Passed', failed: 'Failed', exitCode: (code: number) => `exit code ${code}`,
+    couldNotRun: (reason: string) => `Could not run: ${reason}`,
     took: 'took', output: 'End of the output',
   },
   zh: {
@@ -28,9 +29,10 @@ const copy = {
     logUnavailable: '实时输出暂时读不到。',
     earlierOutput: '前面的输出已省略，只显示最近一段。',
     passed: '通过', failed: '未通过', exitCode: (code: number) => `退出码 ${code}`,
+    couldNotRun: (reason: string) => `无法运行：${reason}`,
     took: '用时', output: '输出末尾',
   },
-} satisfies Record<Locale, Record<string, string | ((...args: number[]) => string)>>;
+} satisfies Record<Locale, Record<string, string | ((...args: number[]) => string) | ((reason: string) => string)>>;
 
 /** A recorded `gate_started` event: one gate command that began running. */
 export interface GateStart {
@@ -181,11 +183,13 @@ function ReceiptRow({ receipt, locale }: { receipt: GateReceipt; locale: Locale 
   const passed = receipt.exit_code === 0;
   const summary = testSummary(receipt.output_tail);
   return (
-    <li className="gate-activity__receipt" data-field="gate-receipt" data-passed={passed}>
+    <li className="gate-activity__receipt" data-field="gate-receipt" data-passed={passed}
+      data-gate-environment-error={receipt.environment_error ? 'true' : undefined}>
       <code className="gate-activity__command">{receipt.command}</code>
       <p className="gate-activity__meta">
         <strong className={passed ? 'gate-activity__pass' : 'gate-activity__fail'}>{passed ? t.passed : t.failed}</strong>
-        {' · '}{t.exitCode(receipt.exit_code)}{' · '}{t.took} {formatDurationSec(receipt.duration_sec, locale)}
+        {' · '}{receipt.environment_error ? t.couldNotRun(receipt.environment_error) : t.exitCode(receipt.exit_code)}
+        {' · '}{t.took} {formatDurationSec(receipt.duration_sec, locale)}
       </p>
       {summary ? <p className="gate-activity__summary">{summary}</p> : null}
       {receipt.output_tail ? (

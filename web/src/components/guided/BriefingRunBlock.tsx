@@ -17,7 +17,7 @@ import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { MarkdownInline } from '../ui/MarkdownView';
 import { ShortRunId } from './ContextDrawer';
-import { authExpiredNotice } from './GuidedDecisionModal';
+import { decisionReasonNotice } from './GuidedDecisionModal';
 import './GuidedSignOffPanel.css';
 
 export interface ApprovalActivityCounts {
@@ -365,7 +365,8 @@ export function BriefingRunBlock({
                 event.type === 'gate_failed' ? 'gate_receipt' : event.type,
                 locale,
               );
-              const rawTrimmed = event.message.trim();
+              const environmentError = event.environment_error;
+              const rawTrimmed = environmentError ? '' : event.message.trim();
               let message = '';
               if (rawTrimmed) {
                 const formatted = formatLiveEventMessage(event.kind, rawTrimmed, locale, event.limit);
@@ -385,7 +386,9 @@ export function BriefingRunBlock({
                       );
                     })()}
                     <Badge variant={notableBadgeVariant(event.type)}>{eventLabel}</Badge>
-                    {event.type === 'gate_failed' && event.exit_code !== null && (
+                    {environmentError ? (
+                      <span data-gate-environment-error="true">{copy.couldNotRun(environmentError)}</span>
+                    ) : event.type === 'gate_failed' && event.exit_code !== null && (
                       <span>{copy.exitCode(event.exit_code)}</span>
                     )}
                   </div>
@@ -421,7 +424,7 @@ export function BriefingRunBlock({
                   : stage === 'signoff'
                     ? inboxCopy.targetSignOff
                     : inboxCopy.targetRun;
-              const authNotice = item.limit ? null : authExpiredNotice(item, locale);
+              const reasonNotice = item.limit ? null : decisionReasonNotice(item, locale);
               return (
                 <Button
                   className="overnight-briefing__waiting-item"
@@ -436,8 +439,10 @@ export function BriefingRunBlock({
                     </Badge>
                     <span>{target}</span>
                   </span>
-                  <span className="overnight-briefing__waiting-message" data-auth-expired={authNotice ? 'true' : undefined}>
-                    {authNotice ? <MarkdownInline text={authNotice} />
+                  <span className="overnight-briefing__waiting-message"
+                    data-auth-expired={reasonNotice?.reason === 'auth_expired' ? 'true' : undefined}
+                    data-gate-environment-error={reasonNotice?.reason === 'gate_environment_error' ? 'true' : undefined}>
+                    {reasonNotice ? <MarkdownInline text={reasonNotice.text} />
                       : item.limit
                         ? limitPauseNotice(item.limit, locale) ?? item.message
                         : localizeFinalGateSummary(item.message, locale)}

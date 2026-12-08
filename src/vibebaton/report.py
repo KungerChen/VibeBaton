@@ -1154,6 +1154,7 @@ def derive_briefing(
             payload = _parse_json_payload(event.get("payload_json"))
             notable_type: str | None = None
             notable_exit_code: int | None = None
+            notable_environment_error: str | None = None
 
             if kind in ("run_completed", "final_gate_approved"):
                 counts["run_completed"] += 1
@@ -1194,6 +1195,9 @@ def derive_briefing(
                     counts["gate_failed"] += 1
                     notable_type = "gate_failed"
                     notable_exit_code = exit_code
+                    environment_error = payload.get("environment_error")
+                    if isinstance(environment_error, str) and environment_error:
+                        notable_environment_error = environment_error
             elif kind in (
                 "human_decision",
                 "human_resolved",
@@ -1241,9 +1245,11 @@ def derive_briefing(
                     "created_at": float(event["created_at"]),
                     "milestone_id": event.get("milestone_id"),
                     "task_id": event.get("task_id"),
-                    "message": "" if is_model_authored else str(event.get("message") or ""),
+                    "message": "" if is_model_authored or notable_environment_error else str(event.get("message") or ""),
                     "exit_code": notable_exit_code,
                 }
+                if notable_environment_error is not None:
+                    notable["environment_error"] = notable_environment_error
                 if notable_type == "limit_reached":
                     notable["limit"] = {
                         "limit": payload.get("limit"),

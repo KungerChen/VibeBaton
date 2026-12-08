@@ -292,6 +292,38 @@ describe('confirmed bindings and rework controls', () => {
     expect(shown).toContain('0 of 1 criteria have a gate receipt that passed');
   });
 
+  test('an environment error is a neutral cell counted as neither passed nor failed', () => {
+    const reason = 'FileNotFoundError: [WinError 2] The system cannot find the file specified';
+    const row = criterion(1, 'The import works.', {
+      state: 'receipt',
+      result: 'environment_error',
+      receipts: [receipt(8, 'npm test', 127, { environment_error: reason })],
+    });
+    expect(evidenceCell(row)).toBe('receipt_environment_error');
+    expect(evidenceCell(criterion(1, 'x', { state: 'receipt', result: 'environment_error', receipts: [] }))).toBe('not_linked');
+
+    const html = draw(evidence({
+      criteria: [ROWS[0], row],
+      summary: { criteria: 2, passed: 1, failed: 0, files_only: 0, not_linked: 0, receipts: 2, environment_error: 1 },
+    }));
+    expect(cells(html)).toEqual(['1:receipt_passed', '1:receipt_environment_error']);
+    const state = /<span[^>]*data-cell="receipt_environment_error"[^>]*>([^<]*)<\/span>/.exec(html);
+    expect(state?.[1]).toBe(copy.states.receipt_environment_error);
+    const shown = text(html);
+    expect(shown).toContain(copy.states.receipt_environment_error);
+    expect(shown).toContain(copy.environmentErrorNote);
+    expect(shown).toContain(copy.summary(1, 0, 2, 1));
+    expect(shown).toContain('Could not run: ' + reason);
+    expect(html).not.toContain('exit code 127');
+
+    const chinese = text(draw(evidence({
+      criteria: [row],
+      summary: { criteria: 1, passed: 0, failed: 0, files_only: 0, not_linked: 0, receipts: 1, environment_error: 1 },
+    }), 'zh'));
+    expect(chinese).toContain('环境无法运行');
+    expect(chinese).toContain('无法运行：' + reason);
+  });
+
   test('a model proposal awaits confirmation, and confirming it calls the host and reloads the evidence', async () => {
     const row = criterion(1, 'The import works.', {
       proposal: { gate_commands: [CHECK], source: 'model_proposed' },

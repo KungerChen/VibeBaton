@@ -1312,6 +1312,32 @@ describe('GuidedWorkbench live interactions', () => {
       .toContain('my_custom_cli login has expired: sign in again, then continue');
   });
 
+  test.each([
+    ['en', 'Gate command could not start: npm test / FileNotFoundError: missing shell; fix it, then continue'],
+    ['zh', '门禁命令没能启动：npm test / FileNotFoundError: missing shell，处理后点继续'],
+  ] as const)('a gate environment error decision names its command and reason in the banner (%s)', async (locale, notice) => {
+    const environment: OpenDecision = {
+      decision_id: 'env-task', decision_kind: 'general', milestone_id: 'M1', task_id: 'T1', candidate_sha: null,
+      reason: 'gate_environment_error', command: 'npm test', environment_error: 'FileNotFoundError: missing shell',
+    };
+    const initial: RunSnapshot = {
+      ...relaySnapshot({ tasks: [{ id: 'T1', milestone_id: 'M1', title: 'Write', status: 'WAITING_HUMAN' }] },
+        { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'The gate could not start' }),
+      open_decisions: [environment],
+    };
+    setup(initial);
+    extra = { locale };
+    await mount();
+
+    const banner = find((node) => node.props['data-gate-environment-error'] === 'true');
+    expect(banner.props.role).toBe('status');
+    const html = renderToStaticMarkup(createElement('div', null, banner));
+    expect(html).toContain(notice);
+    expect(html).toContain('npm test');
+    expect(html).toContain('FileNotFoundError: missing shell');
+    expect(html).not.toContain('data-auth-expired');
+  });
+
   test('a run-level auth-expired decision repeats the localized sign-in copy inside its card', async () => {
     const auth: OpenDecision = {
       decision_id: 'auth-run', decision_kind: 'general', milestone_id: null, task_id: null, candidate_sha: null,
