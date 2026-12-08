@@ -3839,3 +3839,12 @@ Windows 使用 `npm.cmd` 执行前端命令。Vitest 输出 React `act(...)` 提
 - **背景**：Phase 15 遗留：`memory.json` 条目有 `source_session_id` 字段，但经 `save_memory` 卡保存的条目一直为空。
 - **改动**（`cbb4286`）：`_execute_memory` 在会话 ID 为真实的 32 位十六进制时附上 `source_session_id`；测试替身用的假会话 ID 不附，避免改动无关测试。`test_assistant_repo_hygiene.py` 期望相应更新。
 - **验证**：相关 Python 测试通过。
+
+<a id="20261207-213000-p16-rfc-promote"></a>
+### [20261207-213000-p16-rfc-promote] Phase 16 立项：全站位置注册表与助手跳转；修设置跳转分组时整窗滚走
+
+- **背景**：用户离开前授权「按默认推荐推进，不需要汇报」。草稿 4 项待拍板全部取推荐值：无工具档附带位置目录与进行中的运行（至多 5 条）；首批做「易」「中」两类；「难」类不点名；自动跳转只限「看」的位置，对话框只给链接。
+- **定稿**：先由只读子代理盘点全站 88 个位置（现有 12 个可寻址）。设计上相对草稿的主要变化：系统提示保持与 Phase 14 基线逐字节相同（导航能力走工具、围栏地址与用户消息的数据段，取消草稿中「新增导航说明段」）；位置参数为一次性指令，落点后经 `useHashRoute().navigate(..., {replace, state})` 去掉；注册表放在 Python 模块 `studio_locations.py`（仓库没有包数据配置），由脚本生成 `locations.gen.ts`；首批新增 50 个子位置，确认类 12 个登记为 `never`。
+- **复核**：对抗式子代理两轮。第一轮 9 个阻塞：施工页路由 effect 会在落点前冲掉参数、原生 `replaceState` 让 React 路由状态残留、目录 6000 字符预算估算超限、`RUNNING` 夹具运行会打破两条隔离测试、选中任务会写会话与「不写」冲突、多子位置解析未定义、`test_assistant_routes` 绑定 `hashRoute.ts` 源码、面板命令 ID 清单与新增命令冲突、`hashRoute.test.ts` 精确比较。第二轮 3 个阻塞：页面位置 ID 与 `runId` 传参未定义、浮层没有固定路径、阶段不符与规范化矛盾；另点名 6 条会改动的既有测试、`validate_route` 报错前缀、`history.state` 丢失、落点注册只能挂载后观察等。均已改入 RFC。检查器 100 分。
+- **立项**：P15 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P15.md`（状态行改为已合入 `7a839e7`，相对链接改为 docs 下的写法）；草稿删除；`AGENTS.md` 指向 P16；标签 `pre-rfc-p16-20261207`。
+- **顺带修复**（`6f88bbe`）：设置「项目配置」点「失败诊断」后整个对话框滚走、看起来是空白。原因是单选按钮的视觉隐藏标签相对对话框绝对定位，把对话框撑成可滚动；给 `.settings-content` 加 `position: relative`。浏览器中依次点三个子导航，对话框滚动量保持 0；设置相关前端测试 137 项通过。

@@ -274,3 +274,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261207-190000-p16-rfc-draft | 2026-12-07 | 起草 Phase 16 RFC（全站位置注册表与助手跳转，未立项，4 项待拍板）；修运行总览单价入口指向本机数据 | [LOG.md:3822](LOG.md#20261207-190000-p16-rfc-draft) | 4b3e7fa 与本条记录
 20261207-200000-credentials-editor | 2026-12-07 | 设置「工具与服务」增加只写的 API 密钥编辑器（经用户授权推翻 Phase 4「不收密钥」规则） | [LOG.md:3828](LOG.md#20261207-200000-credentials-editor) | b030898 与本条记录
 20261207-201000-memory-source-session | 2026-12-07 | 经确认卡保存的记忆记下来源会话 source_session_id | [LOG.md:3836](LOG.md#20261207-201000-memory-source-session) | cbb4286 与本条记录
+20261207-213000-p16-rfc-promote | 2026-12-07 | Phase 16 立项（全站位置注册表与助手跳转，4 项按推荐值，两轮对抗复核）；修设置跳转分组时整窗滚走 | [LOG.md:3843](LOG.md#20261207-213000-p16-rfc-promote) | 6f88bbe 与本条记录

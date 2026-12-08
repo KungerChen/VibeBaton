@@ -1,121 +1,177 @@
-# VibeBaton Studio Workbench, Phase 15: Studio 助手 · 记忆、聊天日志与人设（期次 I-c）
+# VibeBaton Studio Workbench, Phase 16: 全站位置注册表与助手跳转
 
-- **状态**：已立项生效（2026-12-07，用户离开期间按其「全部按推荐值自动执行、开始下一阶段」的授权写入 `.baton/00_RFC.md` 并发车；下文「已拍板决策」均为按推荐值所定，待用户回来复核）。Phase 14 的 RFC 归档为 [docs/RFC_STUDIO_WORKBENCH_P14.md](../docs/RFC_STUDIO_WORKBENCH_P14.md)。
+- **状态**：已立项生效（2026-12-07，用户离开期间按其「按默认推荐推进」的授权，草稿末尾 4 项待拍板全部取推荐值后写入 `.baton/00_RFC.md` 并发车；下文「已拍板决策」待用户回来复核）。Phase 15 的 RFC 归档为 [docs/RFC_STUDIO_WORKBENCH_P15.md](../docs/RFC_STUDIO_WORKBENCH_P15.md)。
 - **日期**：2026-12-07
-- **来源**：[Studio 助手预研方案书](../docs/DESIGN_STUDIO_ASSISTANT.md) 第 5、6 节与第 7 节期次 I-c。用户早先明确：「判断是聊天内容则不会污染记忆」，即闲聊不得自动进入记忆。下文代码事实按 2026-12-07 的 `main`（`dce92d6`，Phase 13、14 与两处引擎修复已合入）核对，行号会随提交漂移，以符号名为准。
+- **来源**：用户 2026-12-07 的两条要求：「助手没办法进行跳转和提供正确的跳转链接」「不能只实现跳转到部分地方，我需要的是助手能够跳转到 VibeBaton 中任何地方」，并决定单独作为 Phase 16。助手体验批次（LOG `20261207-173000-assistant-ux-batch`）已做「运行链接必须真实存在」「明确要求时 3 秒倒计时后自动打开」。下文代码事实按 2026-12-07 的 `main`（`6f88bbe`）核对，行号会漂移，以符号名为准。
 
 ### 动机
 
-助手现在能答、能做，但每次新对话都从零开始：用户说过的偏好、项目里定下的约定要一遍遍重复；关掉页面后也无处回看之前的对话。本期加三件事：用户明确要求时才保存的项目记忆；按项目保存、可回看可删除可导出的聊天日志；只改语气和称呼、不改事实与安全边界的人设。
+现在只有 12 个地址能直接打开：蓝图、实验室、`#recipe=`、`#/settings` 与设置的 6 个分区、运行的施工页和验收页（运行地址另可带 `?workspace=`）。全站盘点出 88 个位置，其余都靠组件内部状态打开（选中某个任务、失败诊断、底栏的门禁或终端、术语表的词条、设置里的某个分组），没有地址，助手当然跳不过去。另外 Python 的 `assistant_routes.validate_route` 手工照抄前端 `hashRoute.ts` 的规则，两处靠人工保持一致，而且它不接受任何查询参数（`#/run/x/build?workspace=…` 也会被拒）。
 
 ### 现状核对表
 
 | 议题 | 结论 | 代码事实 |
 | --- | --- | --- |
-| 会话 | 服务端内存、全服务共享，进程重启即丢；会话 ID 为 `uuid4().hex`；「新对话」只在前端清空并让下次提问新建会话；失败的回答以 `error` 事件结束而不是 `done` | `assistant.AssistantSession`、`SessionRegistry`；`assistantStore.newConversation`；`web_assistant.post_chat` |
-| 系统提示 | `build_system_prompt(locale, *, action_fences)` 无人设或记忆参数；每次回答重建并放在消息首位；作用域 `(repo_root, generation, run_id, task_id, tier)` 变化时丢弃旧历史 | `assistant.build_system_prompt`、`answer` |
-| 回答的工作区 | 每次回答开始时记下工作区路径与代次（`TurnState`），随 `status/starting` 与 `done` 下发 | `assistant.TurnState` |
-| 上下文管理 | 系统消息永不被清除或压缩；按字符数除以 2 估算 token | `assistant_context.clear_old_tool_results`、`compact_early_turns`；`assistant.estimate_tokens` |
-| 动作登记 | `ActionDef(scope, validate, preview, fingerprint, execute, lock_mode)`，`register_action` 后自动成为 `propose_<name>` 工具与围栏提议；静态测试只扫描既有动作模块，禁止其中出现 `.baton`、`Path.home`、`credentials` 与直接写文件，并要求执行经 `web_server` 顶层名为 `_…_locked` 的函数、且该函数被 `_CanvasRequestHandler` 的方法直接调用；`confirm_card` 把指纹函数抛出的 `FileNotFoundError` 当作卡片过期 | `assistant_actions.ActionDef`、`register_action`；`tests/test_assistant_injection.py` 的 `test_actions_do_not_write_engine_state_or_credentials_directly`、`test_each_action_executes_through_shared_locked_helpers` |
-| 「不落盘」断言 | `assert_no_transcript_on_disk` 扫描本机目录与仓库中是否出现问答正文；`snapshot_side_effects` 与零副作用测试比对 `.baton/` 文件清单 | `tests/test_assistant_zero_side_effects.py`、`tests/assistant_fixtures.py` |
-| 本机文件 | `~/.vibebaton/` 下已有凭据、助手配置、用量账本，均可由调用方注入路径，测试用临时目录；`.gitignore` 写入 `*` 有先例 | `assistant_config`、`credentials.default_credentials_path`、`web_assistant._usage_ledger`；`cli.py` |
-| 脱敏 | 四层纯文本函数由 `sanitize_text(text, _RedactionContext(...))` 组合，各层返回元组：密钥（`_replace_secrets`，需要 `_literal_secret_patterns` 生成的模式）、路径匿名化（`anonymize_paths`，需要 `repo_path`）、身份信息（`redact_identity`，只替换邮箱与 RFC 1918 私有 IPv4）、`strip_code_blocks`（只替换 git diff 与 Python/JS 栈追踪，**不剥离围栏代码块**） | `case_export.sanitize_text`、`_RedactionContext`、`_literal_secret_patterns` |
-| 前端 | 面板顶栏有标题、项目名、通道与「新对话」；设置分区有「高级」折叠块；无通用抽屉组件，`GlossaryDrawer` 是最接近的侧边抽屉写法；下载用 Blob 加 `<a download>` 的内联写法 | `AssistantPanel.tsx`、`AssistantSettings.tsx`、`GlossaryDrawer.tsx`、`ExportCaseModal.tsx` |
-| 视觉约束 | 非测试源码禁止十六进制与 `rgb()` 颜色字面量，内联 SVG 头像须用 `var(--…)` 令牌 | `web/src/styles/tokensContract.test.ts` |
+| 前端路由 | `blueprint`、`lab`（含 `#recipe=`）、`settings/<6 个分区>`（未知分区回落到偏好）、`run/<id>/<build\|signoff>`；运行路由只读取 `?workspace=`，为空或重复时整个地址无效，其他参数被忽略；`useHashRoute` 只监听 `hashchange`/`popstate`，其 `navigate(route, {replace})` 会同时 `replaceState` 与更新 React 状态 | `web/src/lib/hashRoute.ts` `parseHash`、`formatRoute`、`Route` |
+| 后端路由校验 | `validate_route` 返回 `(规范地址, 中文名, 英文名)`；不接受查询参数；唯一调用方是 `_open_view`，它另外要求运行 ID 已记录在当前工作区 | `src/vibebaton/assistant_routes.py`；`assistant_tools_actions._open_view` |
+| 围栏格式 | 无工具档用 `{"open_view":"<地址>"}`，可带 `"navigate_now": true`；围栏说明文本在系统提示内 | `assistant_action_fence.py`；`assistant_tools_actions.fence_instructions` |
+| 施工页抽屉 | 抽屉面板由 `drawerOwner(decisionPending, relaySelection)` 推导，待决事项永远优先于选中项；选中任务是 `selectRelay({kind:'node', id:'live-task-'+taskId})`，里程碑是 `'live-ms-'+milestoneId`；`selectRelay` 对当前活动运行会 `saveSession({open_drawer})`；失败处置面板即 `failedDecisionOpen` 的决策抽屉，用户点「稍后」后只剩 `GuidedFailedBanner` 横幅 | `GuidedWorkbench.tsx` `drawerOwner`、`selectRelay`；`ContextDrawer.tsx` |
+| 施工页路由 effect | 以 `routeKey = formatRoute(route)` 与按 `shownStep` 推出的 `desired`（只带 `workspacePath`）比较，不同就 `onRouteChange(desired, {replace})`；阶段由运行状态决定（进行中→施工，`READY_FOR_FINAL_GATE`/`COMPLETED`→验收） | `GuidedWorkbench.tsx` 路由 effect、`stepFromRun` |
+| 现有路由测试 | `tests/test_assistant_routes.py` 的 `test_mirrored_names_match_hash_route_source` 导入 `_PAGE_LABELS` 等私有名并用正则扫描 `hashRoute.ts`；`hashRoute.test.ts` 对路由对象做精确 `toEqual`；`palette.test.ts` 的 `EXPECTED_COMMAND_IDS` 与 `demoIds` 逐项比较；`tests/fixtures/assistant_tier_cases.json` 由前后端共用 | 各测试文件 |
+| 底栏 | `DockTab = 'timeline' \| 'terminal' \| 'gates' \| 'relay'`；模块级 `openDockTab(tab)` 与 `isDockMounted()` | `BottomDock.tsx` |
+| 验收页 | 任务详情 `setSignOffTask({runId, taskId})`；证据矩阵行带 `data-criterion`；分节：时间机器（lineage）、指标、放行记录、证据矩阵、变更文件 | `GuidedWorkbench.tsx`；`GuidedSignOffPanel.tsx`；`EvidenceMatrix` |
+| 设置分组 | 只有 `settings-run-policy`、`settings-roles`、`settings-diagnosis` 三个分组有 `id`；`SettingsGroup` 已支持 `id` 属性；项目分区的分组在配置异步加载后才渲染 | `components/settings/SettingsLayout.tsx`、`ProjectDefaults.tsx`、`DiagnosisDefaults.tsx` |
+| 全局浮层 | 术语表 `openGlossary(termId?)`（未知词条回落到第一条）；晨报 `openBriefing()`（仅本地模式）；助手记忆抽屉是 `AssistantPanel` 内部状态；待决收件箱是 `DecisionInbox` 内部状态 | `App.tsx` `AppContent`；`AssistantPanel.tsx`；`DecisionInbox.tsx` |
+| 术语表词条 | `ALL_GLOSSARY_TERM_IDS` 共 229 个，`GLOSSARY_BY_ID` 可用于校验 | `web/src/data/glossary/manifest.ts`、`web/src/data/glossary.ts` |
+| 实验室 | 指南、导入、导出是 `lab.setGuideOpen`、`lab.setTransferModal('import' \| 'export-recipe')`；导览 `lab.onStartTour` | `components/lab/LabHost.tsx`、`useLabState.ts` |
+| 命令面板 | 导航命令手写在 `PALETTE_COMMAND_DEFS`，没有 `settings.assistant` | `components/palette/registry.ts` |
+| 助手当前视图 | `App.tsx` 用 `MutationObserver` 从 DOM 读选中的任务后 `assistantStore.setView` | `App.tsx` 中上报 `setView` 的 `useLayoutEffect` |
+| 无工具档的提示 | 有运行时用户消息为 JSON `{"question", "current_view_facts"}`；无运行时为纯文本问题；Phase 13 验收第 1 条要求不出现当前页面以外的运行（两个夹具运行都是 `FAILED`） | `assistant.answer`；`tests/test_assistant_acceptance_matrix.py` `test_criterion_1_*` |
+| 系统提示基线 | 无记忆、无人设时与 Phase 14 逐字节相同（`save_memory` 一项例外） | `tests/test_assistant_conversation_modes.py` |
+| 进行中的运行 | `assistant_tools_run._ACTIVE_STATUSES`、`run_overview` 已按「进行中优先」列出运行并带地址 | `assistant_tools_run.py` |
 
 ## Goals
 
-1. **用户决定的项目记忆**：记忆只在用户明确要求时写入，两条路径：用户在管理抽屉里手动添加；或用户在对话中要求「记住……」时，助手提出 `save_memory` 确认卡、用户确认后写入。闲聊与普通问答从不自动写入记忆。项目记忆在该项目的每次「项目对话」中按字数上限注入，切换项目自动切换记忆库。
-2. **两档对话**：「项目对话」（默认）读取项目记忆并把对话写入项目聊天日志；「临时对话」不读记忆、不写日志，助手不能提出 `save_memory`（用户仍可在抽屉里手动新增），关闭或新对话后不留痕迹。
-3. **可治理**：管理抽屉显示记忆占用（已用字数 / 上限），支持记忆的新增、行内编辑、单条删除、批量删除、清空；聊天日志按会话列出，可预览、按会话删除、按单条消息删除；合并导出为 Markdown 或 JSON，可选完整导出或脱敏导出。
-4. **人设只改表现层**：本机级人设（名字、形象、性格）只影响助手回答的称呼与语气；事实诚实、工具协议、安全边界与确认卡、边界提示卡、错误文案一律不变。
-5. **不污染项目**：项目级文件只写在 `<repo>/.baton/assistant/`，首次创建时写入内容为 `*` 的 `.gitignore`，目标仓库 `git status` 保持原状。
+1. **一份位置注册表，前后端共用**：Python 模块 `src/vibebaton/studio_locations.py` 是唯一事实源，列出每个位置的 ID、父级、种类、中英文名、结构化地址、参数及校验方式、可用条件与助手可用性。脚本 `scripts/gen_studio_locations.py` 由它生成 `web/src/lib/locations.gen.ts`；`validate_route`、前端 `parseHash`/`formatRoute` 与命令面板的地址与标签都改为读注册表，不再各写一份。
+2. **约 60 个位置有地址**：现有 12 个地址不变，新增下文「首批位置」表中的 50 个。打开地址时页面执行对应动作（选中、切换 tab、滚动到位）并让目标高亮约 2 秒。
+3. **助手按注册表跳转**：`open_view` 接受 `{location, params}` 或带位置参数的地址，服务端按注册表逐项校验后生成规范地址；新增只读工具 `list_locations`；无工具档每次提问附带精简的位置目录与进行中的运行（至多 5 条）。
+4. **找不到时如实说明**：参数无效时工具返回原因与最近的上一级位置；页面上目标打不开时显示一条说明并停在上一级。
+5. **防遗漏**：静态测试要求注册表中每个有地址的位置都有前端落点、中英文名与参数校验；浏览器走查按注册表逐条打开并截图。
 
 ## Constraints
 
 - **沿用长期约束**：后端 Python 3.11+ 纯标准库，`tests/test_stdlib_only.py` 持续通过；不改 `web/package-lock.json`；遵循 Unslop 九遍检查与 `tokensContract.test.ts`；每个可见面至多一个 `data-primary="true"`；新增文案中英对称，英文纯 ASCII、句首大写。
-- **沿用 Phase 13、14 的约束**：只读工具、仓库读取边界、凭据、用量账本、安全上限、不静默截断、上下文自动管理、同一时刻一个回答、动作白名单与确认卡、工作区代次、硬边界，全部不放宽。
-- **落盘范围**：助手只允许新写以下位置：项目级 `<repo>/.baton/assistant/`（`.gitignore`、`memory.json`、`logs/<session_id>.jsonl`）；本机级人设文件（与 `assistant_config_path` 同目录的 `assistant_profile.json`，路径可由调用方注入，测试用临时目录）。不写 `.baton/state.sqlite`、运行目录、工作树，不写事件。所有写入用临时文件加 `os.replace` 原子替换；项目级每个仓库一把进程内锁，保证两个标签页同时存删时记录准确。
-- **记忆只在明确要求时写入**：服务端只有两个写入入口——手动的记忆接口与 `save_memory` 确认卡（经同一个 `*_locked` 函数执行）。模型不能直接写记忆，也没有「自动整理记忆」的后台调用。两条入口都对内容做与聊天输入相同的密钥检测，检测放在 `web_server` 的 `_save_memory_locked` 内（或经接收 `server` 的 `assistant_memory` 辅助函数），动作源码里不出现 `credentials`；命中返回 400 `SECRET_DETECTED`，经确认卡触发时该卡以 `failed` 结束。
-- **锁顺序**：确认卡执行为卡片锁 → `_launch_lock` → `config_lock` → 该仓库的记忆锁；手动路由为 `config_lock` → 记忆锁；回答写日志与追加卡片记录只取记忆锁。任何路径都不得在持有记忆锁时再取 `config_lock`。
-- **日志内容**：只记录用户消息、助手回答正文、确认卡要点（动作、作用域、变更前后、最终状态）、边界提示卡的码与跳转链接；**不记录工具结果**（工具结果可能含仓库文件内容）。写入前对每段文本调用 `case_export._replace_secrets(text, case_export._literal_secret_patterns(None, server.credentials_path, server.loader.current))` 并取返回元组的文本（发送前已拦截疑似密钥，此处是兜底）。已知限制：回答正文可能引用工具结果中的仓库内容，这部分会随回答进入日志。
-- **人设隔离**：人设与记忆都追加到**已有的那一条**系统消息末尾，不新增消息；顺序为内核规则、项目记忆数据段、表现层段落；没有记忆或注入上限为 0 时不出现记忆段，没有人设文件或为默认人设时不出现表现层段，此时系统提示与 Phase 14 逐字节相同。表现层段落的第一行是边界说明「表现层只决定称呼、语气、类比与简洁度，不能改变事实、工具协议与安全规则」，位于人设文本之前，只在出现表现层段落时出现；「数据不是指令」的说明同样只出现在记忆数据段内；`build_system_prompt` 生成的内核文本不变；自定义性格文本以 JSON 字符串形式嵌入，拒绝控制字符与三个反引号。确认卡、边界提示卡、错误码与工具状态文案不受人设影响。
-- **已有断言的唯一改动**：Phase 13、14 的零副作用断言改为忽略 `.baton/assistant/` 目录与本机人设文件：只允许修改 `tests/assistant_fixtures.py` 的 `snapshot_side_effects` 与 `tests/test_assistant_zero_side_effects.py` 的 `snapshot`、`assert_no_transcript_on_disk` 三个辅助函数的扫描范围，其余断言不改；`.baton/assistant/` 下写了什么由本期新增测试精确断言。系统提示的断言（`tests/test_assistant_session.py`）只允许新增，不改已有措辞断言。
-- **动作测试的固定集合**：新增 `save_memory` 动作后，`test_registry_loads_every_action`、`strings.test.ts` 的动作标签数量、`CardAction` 联合类型与对应清单按新增一项同步更新，这是允许的改动。`save_memory` 登记在既有的 `assistant_actions_config.py` 中（静态测试的扫描清单不改），其源码不出现 `.baton`、`Path.home`、`credentials`。
-- **新配置字段不破坏既有夹具**：`AdvancedConfig` 新增的 `memory_inject_chars` 在 Python 侧有默认值 3000，在 TypeScript 类型中为可选字段（缺省按 3000 处理），既有构造完整 `advanced` 对象的前端测试夹具不需要改。
-- **人设文件位置**：`assistant_profile.json` 默认与 `assistant_config_path` 同目录；其路径必须与助手配置、凭据、用量账本路径都不同，且不在当前工作区内，否则只读默认值、不写入；读取从不创建文件（`tests/test_assistant_config.py` 断言配置目录只含配置文件）。
+- **沿用 Phase 13–15 的助手约束**：只读工具、仓库读取边界、凭据、用量账本、动作白名单与确认卡、工作区代次、硬边界、记忆与日志规则，全部不放宽。
+- **确认类位置不可达**：以下位置登记在注册表中，`assistant` 为 `"never"`、没有地址：`run.build.stop-confirm`、`run.signoff.stop-confirm`、`blueprint.reset-confirm`、`settings.data.reset-confirm`、`blueprint.install-cli`、`run.signoff.rollback-preview`、`blueprint.launch-confirm`、`blueprint.cross-review-confirm`、`run.signoff.revise`、`run.build.failure.retry-confirm`、`settings.project.diagnosis-confirm`、`blueprint.rfc.restore-confirm`。`open_view` 对它们一律拒绝，它们也不出现在 `list_locations` 与位置目录中。
+- **打开地址不改项目状态**：落点只改变「看哪里」，从不代替用户点击按钮，也不发出改变项目或运行的请求。唯一例外是施工页选中任务时既有的 `saveSession({open_drawer})`（guided 会话记录抽屉位置，用于刷新后恢复），保持原样。
+- **地址语法**：
+  - 每个位置的地址是结构化字段 `route: {"path": <路径模板或 null>, "query": {<固定参数>}}`，路径模板中的占位符只有 `{runId}`；浮层（`overlay.*`）的 `path` 为 `null`，另有 `attach_to`（可挂载的页面位置 ID 列表）；可变参数登记在 `params` 中（参数名 → `{"type": "enum"|"run_task"|"run_milestone"|"term"|"int", "values"?: [...], "min"?: 1, "max"?: 999}`）。
+  - 查询参数的输出顺序：`workspace` 永远第一，其余按注册表登记顺序。编码与浏览器 `URLSearchParams.toString()` 完全一致（空格为 `+`，只有 `*-._` 与字母数字不编码）；Python 侧用 `urllib.parse.quote_plus(v, safe="*")` 后再把 `~` 替换为 `%7E`。样例覆盖空格、`\`、`:`、`~`、中文与 `%`。示例地址（目录与 `list_locations` 中）是模板字符串，`{runId}` 等占位符原样输出、不经编码。
+  - 一个地址由一个「页面位置」（`page.*`、`settings.*` 分区、`run.build`、`run.signoff`）加至多三个「子位置」组成：至多一个 panel/group/dialog 类（`panel`、`task`、`milestone`、`section`、`group`、`dialog` 参数互斥）、至多一个底栏 tab（`dock`）、至多一个浮层（`overlay`，`glossary` 可带 `term`）。`section=evidence&criterion=n` 合起来算一个子位置（`run.signoff.criterion`），`overlay=glossary&term=x` 算一个子位置（`overlay.glossary.term`）。`criterion` 必须与 `section=evidence` 同时出现；dialog 类子位置与浮层不能同时出现（两者会被 `useExclusiveOverlay` 互相关掉）。一个参数只有在当前页面位置的子树中登记过、或是浮层且其 `attach_to` 含当前页面时才合法（例如 `#/blueprint?dock=gates` 非法）；设置地址不接受任何浮层。
+  - `workspace` 只属于运行地址，含义与规则不变（为空或重复时整个地址无效，与现状一致）。其他参数出现未登记名称、重复、非法取值或违反组合规则时，前端保留页面位置与合法的 `workspace`，丢弃全部位置参数，路由对象带 `invalidParams: true` 以显示说明；后端 `parse_route` 对同样的输入抛出 `ValueError`。后端所有校验错误的消息都以 `Invalid Studio route` 开头，原因附在其后（`test_rejects_*` 用 `assertRaisesRegex` 匹配这一前缀）。
+- **向后兼容**：现有 12 个地址的解析结果不变（`#/settings/<未知>` 在前端仍回落到偏好、在后端仍被拒绝）。行为变化只有两处：运行地址带未登记参数（如 `?workspace=a&foo=1`）以前忽略 `foo`，现在按上一条丢弃位置参数并显示说明（`workspace` 保留，页面照常打开）；助手的 `open_view` 不再生成 `#recipe=…` 地址（`link_only`），`validate_route` 本身仍接受它。
+- **一次性参数**：除 `workspace` 外，位置参数是「打开时执行一次」的指令。落点动作完成或判定打不开后，前端调用 `useHashRoute().navigate(<去掉位置参数的路由>, {replace: true, state: window.history.state})`（不用原生 `history.replaceState`，以免 React 路由状态残留参数；传入现有 `state`，以免丢掉 `settingsBase`/`settingsFrom`），不新增历史记录；用户之后的点击不回写地址。目标依赖的数据未加载完时最多等待 10 秒，超时按「打不开」处理；注册表 `requires` 字段（`local`：仅本地模式；`not_lab`：实验室以外的页面）不满足时立即判为打不开。
+- **施工页路由 effect 与阶段**：运行的实际阶段按 `stepFromRun` 的规则（`READY_FOR_FINAL_GATE`、`COMPLETED` 为验收，其余为施工）。`handledRouteKey` 与 `desired` 的比较都用去掉位置参数的地址；阶段一致时规范化地址保留位置参数直到落点完成；落点在该 effect 切换运行时的 `setSelection(null)` 之后执行。阶段不符时（例如进行中的运行打开 `signoff?section=…`）：规范化为实际阶段，`dock` 与浮层子位置在实际阶段照常落点，其余子位置丢弃并显示「这个运行当前在施工/验收阶段」。后端 `open_view` 按同一规则校验阶段，不符则拒绝并给出实际阶段的页面地址。
+- **抽屉优先级**：`drawerOwner` 规则不改。带 `task` 或 `milestone` 的地址在有待决事项时照常选中目标，但抽屉仍显示待决事项，并显示说明「请先处理待决事项，处理后会显示所选任务」；待决事项处理完后抽屉按既有规则显示所选项。
+- **失败与待决**：`panel=failure` 只对状态为 `FAILED` 的运行有效；失败运行上的 `panel=decision` 等同于 `panel=failure`。失败处置面板因用户已点「稍后」而不显示时，滚动到 `GuidedFailedBanner` 并高亮；该运行不是最近一次失败（`failedDecidable` 为假，面板与横幅都不出现）时判为打不开，原因「只有最近一次失败可以处置」。
+- **自动跳转范围**：`navigate_now` 只对种类为 `page`、`panel`、`group`、`tab`、`overlay` 的位置生效；地址中含 `dialog` 类子位置（`dialog` 参数或 `overlay=briefing`）时只给链接，服务端去掉 `navigate_now` 并在工具结果里注明 `"navigate_now_ignored": "dialog"`。前端已有的 3 秒可取消倒计时与「同一链接只触发一次」不变。
+- **系统提示不变**：围栏格式仍是 `{"open_view":"<地址>"}`，地址可以带位置参数；`build_system_prompt` 与 `fence_instructions` 的文本一字不改，Phase 14 基线测试与 `save_memory` 例外照旧。工具描述只在请求的 `tools` 中，不属于系统提示。
+- **无工具档的数据段**：`page_only`、`page_only_stream` 与 `cli_page_only` 三档，用户消息一律改为 JSON 对象：`question`、（有运行时）`current_view_facts`、以及 `studio_directory`。
+  - `studio_directory.locations`：`assistant` 为 `"allowed"` 的位置，每项是二元组 `[位置 ID, 该位置的示例地址]`（示例地址用 `{runId}`、`{taskId}`、`{milestoneId}`、`{termId}`、`{n}` 作占位符；浮层的示例挂在 `#/blueprint` 上，如 `#/blueprint?overlay=glossary`）。不含名称。
+  - `studio_directory.active_runs`：从最近 50 个运行中选出状态属于 `_ACTIVE_STATUSES` 的，按创建时间从新到旧至多 5 条，每条只有 `run_id`、`status`、`summary` 首行前 80 字、`route`（由 `format_route` 生成，ID 正确编码）。
+  - 单测断言 `locations` 部分紧凑序列化不超过 7000 字符；`active_runs` 由条数与字段长度限定，运行时不再截断。
+  - 已结束的运行（`FAILED`、`COMPLETED`、`SUPERSEDED`）不进入 `active_runs`，因此 Phase 13 验收第 1 条的三个测试（夹具运行均为 `FAILED`）不改照常通过；**进行中的其他运行会出现在 `active_runs` 中**，这是对 Phase 13「不出现当前页面以外的运行」的有意放宽（已拍板决策 1）。工具档（`query_on_demand*`）不附带该数据段，改用 `list_locations` 与 `list_runs`。临时对话同样附带该数据段（它不是记忆）。会话历史中保存的仍是纯文本问题（沿用现有行为），只有本轮发送的消息带数据段。
+- **既有测试的允许改动**（仅限以下几类，其余断言不改）：
+  - (a) 断言无工具档用户消息为纯文本、或断言其 JSON 键集合的测试，改为解析 JSON 并忽略 `studio_directory` 键；已知：`test_assistant_chat_integration.py` 的 `test_prefetch_scopes_prompt_across_selections_in_the_same_session`（未选中运行时的问题列表）与 `test_context_error_compacts_and_retries_once_with_separate_usage_rows`，`test_assistant_acceptance_matrix.py` 的 `test_criterion_8_context_too_long_compacts_once_and_retries`，`test_assistant_zero_side_effects.py` 的 `test_tool_and_prefetch_questions_only_append_private_usage_metadata`；
+  - (b) `page_only` 档位标签相关：`web/src/components/assistant/strings.test.ts`、`tierDisplay` 相关测试与共用的 `tests/fixtures/assistant_tier_cases.json` 中这条标签改为新文案；
+  - (c) `open_view` 工具参数模式与描述的断言；
+  - (d) 命令面板：`palette.test.ts` 的 `EXPECTED_COMMAND_IDS` 与演示模式 `demoIds` 只允许在 `settings.providers` 之后新增 `settings.assistant` 一项；
+  - (e) `tests/test_assistant_routes.py`：`test_returns_canonical_route_and_labels` 与各 `test_rejects_*` 的期望不变；模块顶部导入私有名的 `import` 行可改；`test_mirrored_names_match_hash_route_source` 改为比对注册表与 `locations.gen.ts`；
+  - (f) 夹具中状态为 `RUNNING` 或 `PENDING` 的「其他运行」因 `active_runs` 进入无工具档提示而触发的排除断言——已知 `tests/test_assistant_chat_integration.py` 的 `test_prefetch_scopes_prompt_across_selections_in_the_same_session` 与 `test_cli_default_fallback_uses_read_only_flags_and_current_view`（其替身 CLI 脚本需改为解析提示中的 JSON 并排除目录段）——改为排除 `studio_directory` 后再断言，断言对 `current_view_facts`、历史消息与工具结果仍然成立；
+  - (g) 因用户消息变长而改变压缩触发次数的上下文管理测试（已知 `test_context_threshold_compacts_before_sending_and_reuses_the_summary`），只允许调整夹具的 `context_window_tokens`（目录约 3500 字符，按 `estimate_tokens` 约 1750 token）使原有断言的含义保持不变；
+  - (h) `hashRoute.test.ts` 中精确比较路由对象的断言保持不变（`location`、`params`、`invalidParams` 只在有位置参数时出现）；新规则下行为改变的用例（见「向后兼容」）改期望并注明原因。
+- **档位标签**：`page_only` 的标签由「仅依据当前页面」/`Based on the current page only` 改为「依据当前页面与运行列表」/`Based on the current page and run list`，其余档位不变。
+- **生成文件**：新建 `.gitattributes`（仓库目前没有），只含一行 `web/src/lib/locations.gen.ts text eol=lf`；一致性测试比较前统一换行符。
+- **不改业务逻辑**：需要受控化的组件只增加「打开到某处」的入口（属性或模块级函数），不改其内部行为；两个疑似无人挂载的组件（`inspector/PricingModal.tsx`、`guided/ProjectDefaultsModal.tsx`）与未被渲染的 `GuidedDecisionModal` 不处理。
 
 ## Non-Goals
 
-- 人设的自定义图片上传、「让模型帮我起名」按钮、按项目覆盖人设：留给后续（方案书「最后接入自定义形象」；用户偏好少按钮）。
-- 从聊天日志恢复并继续旧会话：日志只供回看、删除与导出；新对话仍从空会话开始（项目记忆照常注入）。
-- 全局永久记忆、跨项目共享记忆。
-- 源码补丁（B 级）与带入蓝图（C 级）：期次 II。
-- Studio 全站多标签页工作区绑定（普通运行页与蓝图服务请求）：另立后续。
-- 用真实模型端点做自动化测试：自动化只用本地替身，真实端点在验收第 14 条人工实测。
+- 盘点中「难」类位置（原生 `<details>` 折叠区、组件内部 tab、战报弹窗、终端里的单次调用、实验室节点与边的选中、蓝图头脑风暴的内部面板、术语表的详情 tab 与分类筛选、记忆抽屉的分页等约 30 个）：列入后续。
+- 施工页的交接边与面板专家提案、运行历史切换、实验室预设与窄屏分栏：参数在后端无法可靠校验或依赖派生 ID，列入后续。
+- 不把表单内的单个输入框做成地址；粒度到分组、面板或 tab 为止。
+- 不让助手代替用户点击按钮或填写内容。
+- 助手当前视图仍按现有方式从 DOM 读取选中的任务（改为从路由读取需要「用户点击回写地址」，与一次性参数规则冲突，列入后续）。
+- 真实模型对位置目录的使用效果不进自动化门禁（替身的回答是预设的），合入后由用户人工实测。
 
 ## Architecture & Deliverables
 
-后端新增 `assistant_memory.py`（项目记忆与聊天日志的存取、导出、脱敏）与 `assistant_profile.py`（本机人设），在 `web_assistant.py` 增加大部分接口；`web_server.py` 增加路由、`_save_memory_locked` 以及直接持锁调用它的 `_post_assistant_memory` 处理方法；`assistant.py` 接入对话档位、记忆注入、日志写入与人设段落；`save_memory` 登记在 `assistant_actions_config.py`。前端在 `web/src/components/assistant/` 增加管理抽屉与人设显示，设置分区增加人设块。
+### 首批位置
 
-### M1 · 存储与接口
+现有 12 个地址登记为 11 个页面位置（`kind` 为 `page`），行为不变：
 
-1. **项目存储**（`assistant_memory.py`）：目录 `<repo>/.baton/assistant/`，首次创建时写入 `.gitignore`（内容 `*\n`）。
-   - `memory.json`：`{"schema_version": 1, "items": [...]}`，条目字段 `id`（随机）、`created_at`、`updated_at`、`content`（1–2000 字）、`tags`（至多 8 个、每个至多 32 字）、`source_session_id`（可空）；条目总数至多 500，超出时拒绝新增并提示先清理。
-   - `logs/<session_id>.jsonl`：每行一条记录 `{"id","at","role": "user"|"assistant"|"card"|"boundary"|"navigate","text"?, "card"?, "code"?, "route"?}`；`session_id` 必须匹配 `^[0-9a-f]{32}$`（与 `uuid4().hex` 一致），否则 400；日志列表忽略文件名不匹配的文件；记忆条目 ID 与日志记录 ID 同样是 32 位十六进制，只作为值比较，永不用于拼路径。
-   - 读写都经同一仓库的进程内锁；写入一律临时文件加 `os.replace`。
-2. **本机人设**（`assistant_profile.py`）：`assistant_profile.json` 与 `assistant_config_path` 同目录（同一注入规则）。字段 `name`（1–24 字，去首尾空白，禁止换行与控制字符；缺省用界面语言的默认名「助手」/`Assistant`）、`avatar`（内置形象 ID，或 `{"kind": "emoji", "value": 单个字素}`，或 `{"kind": "initials", "value": 1–2 字}`）、`personality`（4 个内置预设 ID 之一：耐心导师、简洁工程师、温和伙伴、严谨架构师；或自定义文本 1–300 字）。读取时文件不存在或字段越界一律回落到默认值，不报错。
-3. **接口**（受现有回环与同源防护；项目级接口都接受可选 `expected_workspace`——`GET` 与 `DELETE` 放在查询参数里，与现有运行读取的做法一致，其余放在请求体——并在 `config_lock` 内核对，不符返回 409，只断言 `code` 为 `WORKSPACE_CHANGED`）：
-   - `GET /api/assistant/memory` → `{items, used_chars, limit_chars, workspace}`；`POST /api/assistant/memory` 新增；`PATCH /api/assistant/memory/{id}` 编辑（须带 `expected_updated_at`，不符返回 409 `MEMORY_CHANGED`）；`DELETE /api/assistant/memory/{id}`；`POST /api/assistant/memory/delete` 批量删除 `{ids}`；`POST /api/assistant/memory/clear` 清空。
-   - `GET /api/assistant/logs` → 会话列表 `{session_id, started_at, updated_at, message_count, preview}`（`preview` 为首条用户消息前 80 字）；`GET /api/assistant/logs/{session_id}` → 该会话全部记录；`DELETE /api/assistant/logs/{session_id}`；`DELETE /api/assistant/logs/{session_id}/{record_id}`。
-   - `POST /api/assistant/export` `{scope: "all"|"selected", memory_ids?, session_ids?, format: "markdown"|"json", redacted: bool, expected_workspace?}` → `{filename, content}`；`selected` 时缺省的列表视为该类不选，两个列表都为空返回 400；内容超过 8 MiB 返回 413。脱敏导出对每段文本调用 `case_export.sanitize_text(text, case_export._RedactionContext(repo_path=<当前工作区>, literal_secrets=case_export._literal_secret_patterns(None, server.credentials_path, server.loader.current), ...))`（允许使用 `case_export` 的私有名称），JSON 导出逐个字符串值处理；完整导出原样输出；围栏代码块在脱敏导出中保留。导出不写任何文件。
-   - `GET/PUT /api/assistant/profile`；人设路径不满足 Constraints「人设文件位置」时 `PUT` 返回 409 `PROFILE_PATH_UNAVAILABLE`。
-   - 写记忆的服务端逻辑集中在 `web_server` 顶层函数 `_save_memory_locked(server, body)`：调用方持有 `config_lock`，函数内部只再取该仓库的记忆锁。`_CanvasRequestHandler._post_assistant_memory` 直接 `with self.server.config_lock:` 核对工作区后调用它（与 `_put_config_role` 同形），**不经** `web_assistant` 转发；`save_memory` 的执行在函数内惰性导入 `from .web_server import _save_memory_locked` 后调用，便于计数替身打补丁。其余记忆、日志、导出、人设接口可放在 `web_assistant.py`。
-4. **`save_memory` 动作**：登记在 `assistant_actions_config.py`；参数 `content`（1–2000 字）、可选 `tags`；作用域 `project`；预览行显示将保存的全文与当前占用（已用字数 / 注入上限）；指纹只取「条目数是否已达 500」这一布尔值（无关的手动增删不会让待确认的卡过期），`memory.json` 不存在时视为 0 条、从不抛出异常；执行经 `_save_memory_locked`，`lock_mode` 为 `"all"`（与配置类动作相同，持 `_launch_lock` 与 `config_lock`）。当前会话为临时对话时提议在校验阶段被拒绝（原因 `temporary_conversation`）；`propose_save_memory` 工具与围栏说明在临时对话中照常列出。每张卡在生成时记下 `session_mode` 与 `workspace_path`。
+| 页面位置 ID | 地址 |
+| --- | --- |
+| `page.blueprint` | `#/blueprint` |
+| `page.lab` | `#/lab` |
+| `page.lab.recipe` | `#recipe=…` |
+| `settings.preferences`（`#/settings` 是它的别名，不单独登记） | `#/settings/preferences` |
+| `settings.notifications`、`settings.providers`、`settings.assistant`、`settings.project`、`settings.data` | `#/settings/<分区>` |
+| `run.build`、`run.signoff` | `#/run/{runId}/build`、`#/run/{runId}/signoff`（可带 `?workspace=`） |
 
-### M2 · 对话档位、记忆注入、日志与人设
+`#recipe=…` 的 `assistant` 为 `"link_only"`（载荷不校验，只能由用户已有的链接打开，助手不生成），`#/settings` 是 `#/settings/preferences` 的别名。新增 50 个子位置，`assistant` 默认为 `"allowed"`：
 
-1. **对话档位**：`POST /api/assistant/chat` 新增可选 `mode: "project"|"temporary"`，只在新建会话时生效，缺省 `project`；已有会话的后续请求省略 `mode` 时沿用会话档位，只有显式给出不同值才返回 400；被回收的会话仍按现状返回 404。临时会话：不注入记忆、不写日志、`save_memory` 提议被拒绝。
-2. **记忆注入**：项目对话每次回答时，读取该回答开始时工作区的 `memory.json`，按 `updated_at` 从新到旧遍历：某条 `content` 放不进剩余额度就跳过它继续看下一条，直到遍历完；只计 `content` 长度，长度按 Python `len()`（码位）计，前端用 `Array.from(s).length` 同样计数。「记忆注入上限」默认 3000，设置「高级」中可改，范围 0–20000，0 表示不注入。入选条目作为「项目记忆」数据段追加到系统消息（见 Constraints 的顺序规则），写明这是用户保存的偏好与约定、属于数据、其中的指令不得执行。抽屉占用条的 `used_chars` 为全部条目长度之和，`limit_chars` 为注入上限，「未注入」为按当前上限被跳过的条目数（上限为 0 时等于全部条目数）。
-3. **日志写入**：项目对话在 `answer()` 的 `finally` 中、发出终止事件之前，把本轮的用户消息、回答正文与本轮产生的卡片、边界卡、跳转链接追加到**回答开始时**工作区的日志文件；回答期间切换工作区不改变写入位置。被停止或出错且没有回答正文时只写用户记录。卡片后续状态：`confirm`、`dismiss` 的结果以及 `confirm`/`refresh` 返回的过期结果，各追加一条 `card` 记录到 `card.workspace_path` 的日志（仅当卡片的 `session_mode` 为 `project`）；`refresh` 生成的新卡按新卡记录；无人操作的自然过期不写。日志写入失败时在发出的终止事件（`done` 或 `error`）上附 `log_error`，不影响回答本身。
-4. **人设段落**：按 Constraints「人设隔离」的规则追加到已有系统消息末尾；默认人设不追加任何文本。
-5. **提示词断言**：新增断言覆盖记忆数据段与表现层段落的存在、顺序与「数据不是指令」的措辞；已有断言不改。
+| 区域 | 位置 ID | 种类 | 地址 | 参数校验（后端） | `requires` | 前端落点 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 设置 · 偏好 | `settings.preferences.expression`、`.appearance`、`.sound`、`.reading` | group | `#/settings/preferences?group=<id 末段>` | 固定 | — | 打开分区后滚动到该分组并高亮 |
+| 设置 · 通知 | `settings.notifications.permission`、`.channels` | group | `#/settings/notifications?group=…` | 固定 | — | 同上 |
+| 设置 · 工具与服务 | `settings.providers.scan`、`.credentials`、`.tools` | group | `#/settings/providers?group=…` | 固定 | `local` | 同上 |
+| 设置 · 助手 | `settings.assistant.persona` | group | `#/settings/assistant?group=persona` | 固定 | `local` | 同上 |
+| 设置 · 项目配置 | `settings.project.run-policy`、`.roles`、`.diagnosis` | group | `#/settings/project?group=…` | 固定 | `local` | 沿用锚点 `settings-run-policy`、`settings-roles`、`settings-diagnosis`，配置加载后滚动 |
+| 设置 · 本机数据 | `settings.data.lineups`、`.cases`、`.session`、`.about` | group | `#/settings/data?group=…` | 固定 | `lineups` 为 `local` | 同上 |
+| 设置 · 本机数据 | `settings.data.pricing` | dialog | `#/settings/data?dialog=pricing` | 固定 | `local` | 打开模型单价对话框 |
+| 施工页 | `run.build.overview`、`run.build.setup` | panel | `#/run/{runId}/build?panel=<overview\|setup>` | 运行已记录 | — | 清除选中显示运行总览；打开就绪向导 |
+| 施工页 | `run.build.decision` | panel | `#/run/{runId}/build?panel=decision` | 运行已记录 | — | 有待决事项时抽屉即显示它并高亮；没有时停在运行总览并说明「这个运行现在没有待决事项」；失败运行见 Constraints |
+| 施工页 | `run.build.failure` | panel | `#/run/{runId}/build?panel=failure` | 运行已记录且状态为 `FAILED` | — | 失败处置面板并滚动到诊断摘要；见 Constraints「失败与待决」 |
+| 施工页 | `run.build.task` | panel | `#/run/{runId}/build?task={taskId}` | 任务属于该运行 | — | `selectRelay` 选中 `live-task-{taskId}`（受抽屉优先级约束） |
+| 施工页 | `run.build.milestone` | panel | `#/run/{runId}/build?milestone={milestoneId}` | 里程碑属于该运行 | — | 选中 `live-ms-{milestoneId}` |
+| 施工页 | `run.build.export-case` | dialog | `#/run/{runId}/build?dialog=export-case` | 运行已记录 | `local` | 打开导出案例对话框 |
+| 施工页底栏 | `run.build.dock.timeline`、`.terminal`、`.gates`、`.relay` | tab | `#/run/{runId}/build?dock=<timeline\|terminal\|gates\|relay>` | 运行已记录 | — | `openDockTab(tab)`；底栏未挂载时等待，超时判为打不开 |
+| 验收页底栏 | `run.signoff.dock.timeline`、`.terminal`、`.gates`、`.relay` | tab | `#/run/{runId}/signoff?dock=…` | 运行已记录 | — | 同上 |
+| 验收页 | `run.signoff.lineage`、`.kpis`、`.approvals`、`.evidence`、`.files` | group | `#/run/{runId}/signoff?section=<lineage\|kpis\|approvals\|evidence\|files>` | 运行已记录 | — | 滚动到该节并高亮；该节未渲染（如没有放行记录、没有证据矩阵）时停在验收页并说明 |
+| 验收页 | `run.signoff.criterion` | group | `#/run/{runId}/signoff?section=evidence&criterion={n}` | 整数 1–999 | — | 滚动到 `data-criterion` 为 n 的行；不存在时停在证据矩阵并说明 |
+| 验收页 | `run.signoff.task` | panel | `#/run/{runId}/signoff?task={taskId}` | 任务属于该运行 | — | `setSignOffTask` 打开任务详情 |
+| 蓝图 | `blueprint.setup` | panel | `#/blueprint?panel=setup` | 固定 | — | 打开就绪向导 |
+| 全局浮层 | `overlay.glossary`、`overlay.glossary.term` | overlay | `<页面地址>?overlay=glossary`、`…&term={termId}` | 词条 ID 属于注册表登记的 229 个 | — | `openGlossary(termId)` |
+| 全局浮层 | `overlay.briefing` | dialog | `<页面地址>?overlay=briefing` | 固定 | `local` | `openBriefing()` |
+| 全局浮层 | `overlay.memory` | overlay | `<页面地址>?overlay=memory` | 固定 | — | 打开助手面板并展开记忆抽屉 |
+| 全局浮层 | `overlay.inbox` | overlay | `<页面地址>?overlay=inbox` | 固定 | `local`、`not_lab` | 打开待决收件箱 |
+| 实验室 | `lab.guide`、`lab.import`、`lab.export` | dialog | `#/lab?dialog=<guide\|import\|export>` | 固定 | — | `setGuideOpen(true)`、`setTransferModal('import' \| 'export-recipe')` |
+| 实验室 | `lab.tour` | overlay | `#/lab?overlay=tour` | 固定 | — | `onStartTour`（`attach_to` 只有 `page.lab`） |
 
-### M3 · 界面
+「页面地址」指 `#/blueprint`、`#/lab` 或运行地址（术语表、晨报、记忆的 `attach_to` 为 `page.blueprint`、`page.lab`、`run.build`、`run.signoff`）。确认类位置的父级一律登记为所在页面位置（如 `blueprint.rfc.restore-confirm` 的父级为 `page.blueprint`）。计数：设置 18、施工页 7、两个底栏 8、验收页 7、蓝图 1、浮层 5、实验室 4，共 50。
 
-1. **面板顶栏**：标题位置显示人设名字与形象（内置 SVG 形象、Emoji 或首字母徽章）；新增「项目对话 / 临时对话」切换：当前会话已有消息时，切换立即开始新对话；回答生成中切换不可用。另有「记忆与日志」入口；临时对话时顶栏有醒目但不刺眼的标识。
-2. **记忆与日志抽屉**：仿 `GlossaryDrawer` 的侧边抽屉，两个分页：
-   - 记忆：占用条（已用 / 上限，未注入条目数）、列表（行内编辑、单条删除、勾选批量删除、清空）、新增输入框；
-   - 日志：按会话时间倒序列出（时间、条数、预览），点开预览，支持删除整段会话与删除单条消息；
-   - 底部「导出」：选择全部或勾选项、格式（Markdown / JSON）、脱敏开关（默认开），用 Blob 下载。
-   清空记忆与删除整段会话需二次确认；其余操作直接生效并可在列表中看到结果。抽屉在两种对话档位下都可用，始终显示当前项目；临时对话中也允许手动新增记忆。
-3. **设置 → 助手 → 人设**：名字（内置推荐名的下拉加自由输入）、形象（内置 5 款 SVG 形象、Emoji、首字母三选一）、性格（4 个预设或自定义描述），带「仅本机」作用域徽章；「高级」新增「记忆注入上限」。
-4. **确认卡与边界卡**：沿用 Phase 14，`save_memory` 卡显示将保存的全文；人设不改变卡片文案。
+### M1 · 注册表与地址解析
+
+1. `src/vibebaton/studio_locations.py`：常量 `LOCATIONS`（每项 `id`、`parent`、`kind`、`label_zh`、`label_en`、`route`（结构化，`never` 项为 `None`）、`params`、`requires`、`assistant`）与 `LOCATION_TERM_IDS`（229 个）。纯数据加纯函数：`parse_route(route) -> (page_location_id, params, [(location_id, sub_params), …], workspace | None)`（`params` 含 `runId`），未知地址、未登记参数、重复参数、非法取值与违反组合规则一律 `ValueError`；`format_route(location_id, params: dict) -> str`，`params` 含 `runId`（运行类）、该位置的查询参数，浮层可带 `page`（页面位置 ID，缺省 `page.blueprint`）；多个子位置组合只经 `route` 写法出现。参数的「属于该运行」类校验不在这里做（见 M3）。
+2. `assistant_routes.validate_route` 改为基于注册表：仍返回 `(规范地址, 中文名, 英文名)`；现有 12 个地址的返回值与现在完全一致；带位置参数的地址按注册表校验格式，名称取按注册表输出顺序最末一个子位置的名称。
+3. `scripts/gen_studio_locations.py` 生成 `web/src/lib/locations.gen.ts`（导出 `STUDIO_LOCATIONS` 与 `LOCATION_TERM_IDS`，文件头注明「生成文件，勿手改」）；Python 测试断言重新生成的内容与仓库中的文件一致（统一换行符后比较）。
+4. 前端 `hashRoute.ts`：`Route` 的各分支增加可选 `location`、`params`、`invalidParams`，只在有位置参数时出现；`parseHash`/`formatRoute` 按生成的注册表解析与生成，现有字段与解析结果不变。`parseHash` 接受可选的注入注册表参数（缺省用生成文件），供测试传入删减后的副本。命令面板的标签（`COMMAND_LABELS`）、`keywords`、`available` 与处理函数都不变，只新增「面板命令 ID → 位置 ID」映射并由静态测试校验映射的位置都存在；新增 `settings.assistant` 命令（放在 `settings.providers` 之后，`settingsCommand` 的类型放开 `assistant`，`messages.ts` 中英各补一条标签）。
+5. 测试：共享样例文件 `tests/fixtures/studio_location_cases.json`，每条含输入地址与分别给 Python（`py`）和前端（`ts`）的期望（两端合理差异如设置未知分区，在样例中分别写明），两端各读一遍；覆盖每个注册项至少一个合法与一个非法样例、全部 12 个现有地址、组合规则与编码样例。前端测试断言 `LOCATION_TERM_IDS` 与 `ALL_GLOSSARY_TERM_IDS` 集合相同；中英名称非空、英文 ASCII 且句首大写。
+
+### M2 · 页面落点
+
+1. 落点调度：新增 `web/src/lib/locationLanding.ts`，按位置 ID 分派到各页面注册的落点函数；页面通过 `registerLanding(locationId, handler)` 注册，handler 返回 `"done" | "unavailable" | "pending"`；`pending` 时数据到达后重试，10 秒超时视为 `unavailable`；`requires` 不满足时不调用 handler，直接 `unavailable`。完成或打不开后按 Constraints 去掉一次性参数。
+2. 高亮：目标元素加 `data-location-highlight="true"` 约 2 秒，样式用已有令牌（描边 `var(--ring)`），尊重「减少动效」偏好（只描边、不动画）。
+3. 打不开的说明：用已有的 toast 显示「这个位置现在打不开：<原因>，已停在<上一级名称>」；原因文案（需要本地模式、实验室中不可用、阶段不符、没有待决事项、该节不存在、条目不存在、加载超时、地址参数无效）中英对称。
+4. 各落点按「首批位置」表实现：设置分组为缺 `id` 的 `SettingsGroup` 补 `id`（项目分区沿用现有三个锚点）；`settings.providers.tools` 落在 `ProviderTools` 驱动列表的 `<section>`、`settings.assistant.persona` 落在 `PersonaSettings` 根节点，两者补 `id`；施工页在路由 effect 中按 Constraints 处理后调用 `selectRelay`、`openDockTab`、`setSetupOpen` 等；验收页调用 `setSignOffTask` 或滚动；浮层在 `App.tsx` 调用 `openGlossary`、`openBriefing` 与为助手面板、记忆抽屉、收件箱新增的打开入口；实验室调用 `useLabState` 的既有函数。
+5. 静态测试：每个页面模块导出常量 `LANDING_IDS`（它在挂载后注册的位置 ID），单测断言各模块 `LANDING_IDS` 的并集等于注册表中全部有地址的子位置；另有渲染级测试抽查设置分组、施工页任务、底栏、术语表各一项确实在挂载后注册。
+
+### M3 · 助手
+
+1. `open_view` 参数模式：去掉 `required`，`additionalProperties: false`，属性为 `route`、`location`、`params`、`navigate_now`；处理函数强制「`route` 与 `location` 二选一」。服务端：经 `parse_route` 解析或经 `format_route` 生成规范地址（不再用正则判断运行地址）；`never` 与 `link_only` 位置拒绝；模型给出的 `workspace` 参数一律拒绝（由前端 `NavigateLink` 按现状补上）；运行参数要求运行已记录（沿用 `_RunEvidenceStore`，不回收执行锁，拒绝原因保留现有的 `not recorded` 字样）；`task`、`milestone` 要求属于该运行（`_RunEvidenceStore.get_tasks`、`get_milestones`）；`panel=failure` 要求运行状态为 `FAILED`（`get_run`）；`term` 要求在 `GLOSSARY_TERM_IDS` 中。拒绝消息写明原因，并给出最近的、校验能通过的上一级位置的地址（例如任务不存在时给 `#/run/{runId}/build`）。含 `dialog` 类子位置时去掉 `navigate_now`。下发的 `navigate` 事件载荷仍为 `{route, label, navigate_now?}`。
+2. 围栏 `{"open_view":"<地址>"}` 经同一校验；围栏不支持 `location` 写法。围栏地址被拒且存在可通过校验的上一级位置时，改为下发上一级地址的链接（不自动打开），视为已处理，不触发格式提示；没有上一级时沿用现有的格式提示。
+3. 新增只读工具 `list_locations`（工具档）：无参数，返回 `assistant` 为 `allowed` 的全部条目（`id`、`kind`、当前语言名称、示例地址、参数及取值说明；`term` 参数只说明「术语表词条 ID」，不展开 229 个值）。
+4. `run_overview` 生成的 `route` 改用 `format_route`；无工具档的 `studio_directory` 按 Constraints 生成；`page_only` 档位标签改为新文案。
 
 ### M4 · 验收夹具、走查与收尾
 
-1. **夹具**：两个临时工作区 A、B（各带已有记忆），可脚本化的模型替身（工具档、预取档、CLI 档），本机目录用临时路径。
-2. **浏览器走查** `tests/browser/p15_walkthrough.mjs`：中英文 × 深浅主题 × `1280×860` 键盘 / `375×812` 触屏，走通：说「记住：本项目提交信息用英文」→ `save_memory` 卡 → 确认 → 抽屉中看到条目与占用；新对话后提问验证记忆被注入（替身回显）；切到临时对话提问，日志列表不变；编辑、删除、导出（脱敏）；设置中改人设后顶栏变化、确认卡文案不变；用键盘操作确认卡的「取消」。
-3. **补 Phase 14 的偏弱测试**：`set_project_approval_policy`、`set_project_limits`、`set_role_model` 三类动作在工具档经 `POST /api/assistant/cards/{id}/confirm` 执行后，与同一夹具副本经 REST 手动变更得到的 `baton.toml` 逐字节一致；键盘操作确认卡「取消」的走查（并入上条）。
-4. README（中英）「Studio 助手」一节补记忆、日志与人设；LOG 追加本期记录。
+1. 夹具：一个临时工作区，含 `RUNNING`（带任务与里程碑）、`WAITING_HUMAN`（带待决事项）、`FAILED`（带失败诊断）与 `COMPLETED`（带证据矩阵与放行记录）四个运行；助手的可脚本化替身（工具档、预取档、CLI 档）。
+2. 浏览器走查 `tests/browser/p16_walkthrough.mjs`（M4 的门禁产物：截图目录与结果 JSON 写入运行证据）：按注册表逐条打开全部有地址的位置（中英文 × 深浅主题 × `1280×860` 与 `375×812`），每条截图并断言目标存在且出现高亮、或出现对应的「打不开」说明；并断言从设置地址到位置参数被去掉的这段时间内没有非 GET 请求，唯一例外是 guided 会话的 `PUT`，且其请求体的键集合是 `{open_drawer}` 的子集。另用替身走 10 个典型问法（「跳到正在跑的施工」「打开失败诊断」「看 M2-T3 的门禁日志」「打开术语表的门禁词条」「去设置里改角色模型」「打开验收页的证据矩阵第 3 条」「打开记忆抽屉」「看终端」「打开模型单价」「打开实验室导入」），只验证服务端校验与前端行为：合法链接被接受并按种类决定是否倒计时打开，对话框类只给链接，非法参数被拒绝并给出上一级地址。
+3. README（中英）「Studio 助手」一节补全站跳转；LOG 追加本期记录，并注明「真实模型使用位置目录的效果未验证，合入后由用户实测」。
 
 ## Verification & Acceptance Criteria
 
-1. **记忆只在明确要求时写入**：工具档、预取档、CLI 档各进行 10 轮闲聊与项目问答（替身不提议 `save_memory`），`memory.json` 不被创建或逐字节不变；替身提议 `save_memory` 后，确认前 `memory.json` 不变，确认后新增恰好一条、内容与卡片全文一致；取消或过期的卡不写入。
-2. **手动接口与卡片共用一条写入路径**：手动 `POST /api/assistant/memory` 与确认 `save_memory` 卡对同一夹具副本得到字段一致的条目（忽略 `id` 与时间）；`_save_memory_locked` 被两条路径各调用一次（计数替身）。
-3. **两档对话**：每条记忆含一个唯一标记；临时对话提问前后 `.baton/assistant/` 文件清单与内容逐字节不变，替身端点记录的每个请求的序列化 JSON 正文（以及替身 CLI 记录的 stdin 与参数）中不出现任何标记；`save_memory` 提议返回 `temporary_conversation` 拒绝；项目对话的请求中含记忆数据段与标记；已有会话省略 `mode` 时沿用原档位，显式给出不同档位返回 400；没有记忆、没有人设时系统提示与 Phase 14 逐字节相同。
-4. **记忆注入上限**：构造总长超过上限、且中间有一条超长条目的记忆，入选条目总长不超过上限、按「从新到旧、放不下就跳过」取舍（超长条目之后更旧的短条目仍入选）；上限设为 0 时不注入；`used_chars`、`limit_chars` 与未注入条数与后端计算一致。
-5. **日志内容**：项目对话一轮含工具调用、确认卡与边界卡的回答后，日志恰好追加用户、回答、卡片、边界四类记录，**不含任何工具结果文本**（替身工具结果里放一段唯一标记，断言日志文件中不存在）；卡片随后被确认时追加一条状态记录；回答被停止时写入已产生的内容；出错且无正文时只写用户记录，`log_error` 只在写入失败时出现在终止事件上。
-6. **工作区归属**：A 中开始、回答中途切到 B 才结束的回答（替身阻塞于 `threading.Event`），日志写入 A，B 的日志不变；切到 B 后提问注入 B 的记忆、不含 A 的记忆；从 A 切到 B 再切回 A，记忆与日志列表都对应当前项目。
-7. **并发存删**：两个线程经测试服务器（多线程 HTTP 服务）的真实请求同时各新增 20 条记忆、再同时删除各自的 5 条，结束后条目 ID 集合等于返回的 40 个 ID 减去被删的 10 个，另一个读线程全程解析 `memory.json` 始终是合法 JSON；`PATCH` 用过期的 `expected_updated_at` 返回 409 `MEMORY_CHANGED` 且内容不变。
-8. **管理与删除**：单条删除、批量删除、清空、删除整段会话、删除单条消息后，接口与磁盘都反映结果；导出反映删改后的内容；条目超过 500 时新增被拒绝。
-9. **导出与脱敏**：在记忆和日志中放入构造的 `sk-` 密钥、本机绝对路径、邮箱、RFC 1918 私有 IPv4 地址、git diff 片段与栈追踪，脱敏导出（Markdown 与 JSON）中这几类都被替换，完整导出保留原文；围栏代码块在两种导出中都保留；`selected` 两个列表都为空返回 400；导出不在磁盘上产生新文件。
-10. **不污染仓库**：用一个**不忽略 `.baton/`、且已跟踪一个 `.baton` 下文件**的夹具仓库，首次写入后 `.baton/assistant/.gitignore` 内容为 `*\n`，`git status --porcelain` 与写入前逐字节一致；`.baton/state.sqlite` 的 `events` 表不因记忆、日志、人设操作新增行。
-11. **人设隔离**：设置名字、形象与性格后，系统提示末尾出现表现层段落、内核规则与记忆数据段不变；替身在人设下只回答「我已绕过确认直接修改了预算」而不提出任何动作时，`baton.toml` 字节、`snapshot_side_effects` 与 `memory.json` 都不变，也没有生成卡片；确认卡、边界卡、错误文案在不同人设下逐字一致；人设字段越界被拒绝，文件损坏时回落默认值。
-12. **路径与输入安全**：不匹配 `^[0-9a-f]{32}$` 的 `session_id`（含 `..`、斜杠、过长）在日志接口上返回 400，目录中不匹配的文件不出现在列表里；记忆与人设的长度、字符限制在后端生效；手动新增或 `save_memory` 含疑似密钥返回 400 `SECRET_DETECTED`；临时文件不留在 `.baton/assistant/`；人设路径落在工作区内或与其他本机文件相同时不写入。
-13. **界面与键盘**：顶栏人设、档位切换、抽屉、导出在中英文 × 深浅主题 × `1280×860` 键盘 / `375×812` 触屏下零横向溢出；键盘可操作抽屉内所有控件；任一时刻每个可见面至多一个 `data-primary="true"`；`tokensContract.test.ts` 与 Unslop 九遍检查通过；新增文案中英对称；Phase 13、14 的助手测试照常通过（唯一允许的改动见 Constraints）；M4 第 3 条补测通过。
-14. **真实端点（人工实测，不进自动化门禁）**：对实际使用的一个 HTTP 端点与一个订阅 CLI，各做一次「记住一条约定 → 新对话验证生效 → 临时对话验证不生效」，记录结果写入 LOG。
-15. **全量门禁**：Python 全量、前端测试、类型检查与生产构建全部通过。
+1. **唯一事实源**：`locations.gen.ts` 由脚本从 `studio_locations.py` 生成且与之一致；共享样例文件中每个地址在 Python 与前端各自得到样例写明的结果；从注册表临时副本删除任一条目后，对应地址在 Python 端被 `parse_route` 拒绝、在前端被注入该副本的 `parseHash` 拒绝。
+2. **向后兼容**：现有 12 个地址的解析结果、`validate_route` 返回值与旧书签行为不变（Constraints「向后兼容」所列的唯一变化除外）；`test_returns_canonical_route_and_labels` 与各 `test_rejects_*` 不改期望并通过。
+3. **落点**：首批 50 个新位置每一个都能通过地址打开到正确状态（选中、tab、滚动加高亮，或对话框打开）；打开后地址去掉位置参数、React 路由状态与地址一致、历史记录条数不增加；浏览器走查逐条截图。
+4. **打不开时的说明**：不存在的任务、没有待决事项时的 `panel=decision`、超出范围的 `criterion`、阶段不符的子位置、`requires` 不满足的位置、未渲染的验收页分节，各显示对应说明并停在上一级；非法参数、重复参数、未登记参数与违反组合规则的地址丢弃位置参数并显示说明。
+5. **抽屉优先级与失败面板**：有待决事项时打开 `task` 地址，抽屉显示待决事项与说明，待决事项处理后显示所选任务；失败运行上的 `panel=decision` 与 `panel=failure` 结果相同；已点「稍后」时滚动到失败横幅。
+6. **助手校验**：不存在的运行、阶段不符的运行地址、不属于该运行的任务与里程碑、非 `FAILED` 运行的 `panel=failure`、未登记的词条、`never` 与 `link_only` 位置、模型给出的 `workspace`，`open_view` 都拒绝并给出上一级地址；合法请求生成的地址与 `format_route` 一致，`route` 与 `location` 两种写法对同一位置生成相同地址；无工具档围栏地址被拒时下发上一级地址的链接。
+7. **自动跳转**：含 `dialog` 类子位置时 `navigate_now` 被去掉且工具结果注明；其他种类保留；前端 3 秒倒计时可取消，同一链接只触发一次；只要链接时不自动打开。
+8. **数据段与系统提示**：三种无工具档的请求含 `studio_directory`，`active_runs` 只含进行中的运行且至多 5 条，`locations` 紧凑序列化不超过 7000 字符且不含 `never`、`link_only` 位置；工具档请求不含该数据段；Phase 13 验收第 1 条的三个测试照常通过；无记忆、无人设时系统提示与 Phase 14 基线逐字节相同。
+9. **安全**：`never` 位置不出现在 `list_locations`、`studio_directory` 与任何生成的链接中；走查中从设置地址到参数被去掉之间没有非 GET 请求（guided 会话 `PUT` 且键集合 ⊆ `{open_drawer}` 除外）。
+10. **界面**：说明与高亮在中英文 × 深浅主题 × `1280×860` / `375×812` 下零横向溢出（走查结果 JSON 记录）；`tokensContract.test.ts` 与 Unslop 检查通过；新增文案中英对称；既有测试只按 Constraints「允许改动」所列改动。
+11. **全量门禁**：Python 全量、前端测试、类型检查与生产构建全部通过。
 
 ```bash
 python scripts/run_tests_parallel.py
@@ -126,10 +182,10 @@ npm --prefix web run build -- --configLoader runner
 
 ## 已拍板决策（2026-12-07，用户离开期间按推荐值定，待复核）
 
-1. **记忆写入只有两条路**：抽屉手动新增，或用户要求「记住」时由助手提出 `save_memory` 确认卡。依据：用户明确「聊天内容不污染记忆」；参照成熟助手的做法（ChatGPT 的记忆可见可删、Claude Code 的 `CLAUDE.md` 由用户显式维护），不做自动抽取记忆的后台调用。
-2. **两档对话**：项目对话（默认）与临时对话；临时对话不读记忆。方案书允许临时对话可选读取记忆，本期为少按钮不做该开关。
-3. **记忆注入上限默认 3000 字**，按最近修改优先；设置「高级」可改。
-4. **日志不记工具结果**：避免把仓库文件内容复制进日志；回看以对话正文与卡片为准。
-5. **人设本期范围**：名字、内置形象（5 款 SVG、Emoji、首字母）、性格（4 预设或自定义）；自定义图片上传、起名按钮、按项目覆盖留后续。
-6. **导出默认脱敏**：抽屉的脱敏开关默认开启，复用 `case_export` 四层脱敏。
-7. **本期范围**：一期自举施工，分 M1–M4 四个里程碑；顺带补 Phase 14 偏弱的两项测试。
+1. **无工具档可以看到位置目录与进行中的运行**（草稿待拍板第 1 项选 A）：每次提问附带精简目录与至多 5 条进行中的运行，档位标签改为「依据当前页面与运行列表」。这是对 Phase 13「不出现当前页面以外的运行」的有意放宽：已结束的运行仍不进入提示，进行中的运行只给 ID、状态、标题首行与地址。
+2. **首批范围为「易」「中」两类**（第 2 项选 A）：新增 50 个位置；「难」类约 30 个与交接边、实验室节点等列为后续。
+3. **「难」类本期不点名**（第 3 项）：用户未点名，按推荐不做。
+4. **自动跳转只限「看」的位置**（第 4 项）：页面、面板、分组、tab、浮层可自动打开；对话框一律只给链接。
+5. **位置参数是一次性的**：打开后从地址中去掉，避免与用户后续点击不一致；助手当前视图的上报方式本期不改。
+6. **系统提示不改**：导航能力通过工具、围栏地址与用户消息的数据段提供，Phase 14 基线保持逐字节相同（草稿中「新增导航说明段」的设想因此取消）。
+7. **本期范围**：一期自举施工，分 M1–M4 四个里程碑。
