@@ -18,7 +18,8 @@ describe('PersonaAvatar', () => {
       }
       return svg;
     });
-    expect(new Set(art).size).toBe(5);
+    expect(new Set(art).size).toBe(BUILTIN_AVATARS.length);
+    expect(BUILTIN_AVATARS).toEqual(['default', 'robot', 'spark', 'compass', 'book', 'baton', 'vivi']);
   });
 
   test.each([

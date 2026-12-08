@@ -13,7 +13,7 @@ from typing import Literal, TypedDict, cast, get_args
 from .assistant_config import _write_atomic_text
 
 
-BuiltinAvatar = Literal["default", "robot", "spark", "compass", "book"]
+BuiltinAvatar = Literal["default", "robot", "spark", "compass", "book", "baton", "vivi"]
 PersonalityPreset = Literal["patient_mentor", "concise_engineer", "warm_companion", "rigorous_architect"]
 BUILTIN_AVATARS = get_args(BuiltinAvatar)
 PERSONALITY_PRESETS = get_args(PersonalityPreset)

@@ -92,7 +92,9 @@ const en = {
     avatarKinds: { builtin: 'Built-in avatar', emoji: 'Emoji', initials: 'Initials' },
     avatars: {
       default: 'Default', robot: 'Robot', spark: 'Spark', compass: 'Compass', book: 'Book',
+      baton: 'Baton', vivi: 'Vivi',
     } satisfies Record<BuiltinAvatarId, string>,
+    customAvatar: 'Custom',
     personality: 'Personality',
     presets: {
       patient_mentor: 'Patient mentor', concise_engineer: 'Concise engineer',
@@ -330,7 +332,11 @@ const zh: typeof en = {
     customName: '自定义名字',
     avatar: '形象',
     avatarKinds: { builtin: '内置形象', emoji: '表情符号', initials: '首字母' },
-    avatars: { default: '默认', robot: '机器人', spark: '星光', compass: '指南针', book: '书本' },
+    avatars: {
+      default: '默认', robot: '机器人', spark: '星光', compass: '指南针', book: '书本',
+      baton: '接力棒', vivi: '薇薇',
+    },
+    customAvatar: '自定义',
     personality: '性格',
     presets: {
       patient_mentor: '耐心导师', concise_engineer: '简洁工程师',

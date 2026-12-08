@@ -277,7 +277,7 @@ export interface AssistantExportResponse {
   content: string;
 }
 
-export const BUILTIN_AVATARS = ['default', 'robot', 'spark', 'compass', 'book'] as const;
+export const BUILTIN_AVATARS = ['default', 'robot', 'spark', 'compass', 'book', 'baton', 'vivi'] as const;
 export type BuiltinAvatarId = typeof BUILTIN_AVATARS[number];
 
 export type AssistantAvatar = BuiltinAvatarId
