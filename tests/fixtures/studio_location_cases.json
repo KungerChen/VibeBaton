@@ -1,0 +1,850 @@
+{
+  "cases": [
+    {
+      "id": "page-blueprint",
+      "route": "#/blueprint",
+      "py": { "page": "page.blueprint", "params": {}, "subs": [], "workspace": null },
+      "ts": { "view": "blueprint" }
+    },
+    {
+      "id": "page-lab",
+      "route": "#/lab",
+      "py": { "page": "page.lab", "params": {}, "subs": [], "workspace": null },
+      "ts": { "view": "lab" }
+    },
+    {
+      "id": "page-shared-recipe",
+      "route": "#recipe=eyJ2IjoxfQ",
+      "py": { "page": "page.lab.recipe", "params": { "recipeHash": "#recipe=eyJ2IjoxfQ" }, "subs": [], "workspace": null },
+      "ts": { "view": "lab", "recipeHash": "#recipe=eyJ2IjoxfQ" }
+    },
+    {
+      "id": "settings-alias",
+      "route": "#/settings",
+      "py": { "page": "settings.preferences", "params": {}, "subs": [], "workspace": null },
+      "ts": { "view": "settings", "section": "preferences" }
+    },
+    {
+      "id": "settings-preferences",
+      "route": "#/settings/preferences",
+      "py": { "page": "settings.preferences", "params": {}, "subs": [], "workspace": null },
+      "ts": { "view": "settings", "section": "preferences" }
+    },
+    {
+      "id": "settings-notifications",
+      "route": "#/settings/notifications",
+      "py": { "page": "settings.notifications", "params": {}, "subs": [], "workspace": null },
+      "ts": { "view": "settings", "section": "notifications" }
+    },
+    {
+      "id": "settings-providers",
+      "route": "#/settings/providers",
+      "py": { "page": "settings.providers", "params": {}, "subs": [], "workspace": null },
+      "ts": { "view": "settings", "section": "providers" }
+    },
+    {
+      "id": "settings-assistant",
+      "route": "#/settings/assistant",
+      "py": { "page": "settings.assistant", "params": {}, "subs": [], "workspace": null },
+      "ts": { "view": "settings", "section": "assistant" }
+    },
+    {
+      "id": "settings-project",
+      "route": "#/settings/project",
+      "py": { "page": "settings.project", "params": {}, "subs": [], "workspace": null },
+      "ts": { "view": "settings", "section": "project" }
+    },
+    {
+      "id": "settings-data",
+      "route": "#/settings/data",
+      "py": { "page": "settings.data", "params": {}, "subs": [], "workspace": null },
+      "ts": { "view": "settings", "section": "data" }
+    },
+    {
+      "id": "run-build",
+      "route": "#/run/r1/build",
+      "py": { "page": "run.build", "params": { "runId": "r1" }, "subs": [], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "build" }
+    },
+    {
+      "id": "run-signoff",
+      "route": "#/run/r1/signoff",
+      "py": { "page": "run.signoff", "params": { "runId": "r1" }, "subs": [], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff" }
+    },
+    {
+      "id": "settings-preferences-expression",
+      "route": "#/settings/preferences?group=expression",
+      "py": { "page": "settings.preferences", "params": {}, "subs": [["settings.preferences.expression", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "preferences", "location": "settings.preferences.expression", "params": { "group": "expression" } }
+    },
+    {
+      "id": "settings-preferences-expression-invalid-group",
+      "route": "#/settings/preferences?group=missing",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "preferences", "invalidParams": true }
+    },
+    {
+      "id": "run-build-task",
+      "route": "#/run/r1/build?workspace=D%3A%5CStudio+Demo&task=M1-T2",
+      "py": {
+        "page": "run.build",
+        "params": { "runId": "r1" },
+        "subs": [["run.build.task", { "task": "M1-T2" }]],
+        "workspace": "D:\\Studio Demo"
+      },
+      "ts": {
+        "view": "run",
+        "runId": "r1",
+        "stage": "build",
+        "workspacePath": "D:\\Studio Demo",
+        "location": "run.build.task",
+        "params": { "task": "M1-T2" }
+      }
+    },
+    {
+      "id": "run-build-task-empty",
+      "route": "#/run/r1/build?workspace=D%3A%5CStudio+Demo&task=",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "workspacePath": "D:\\Studio Demo", "invalidParams": true }
+    },
+    {
+      "id": "run-signoff-criterion",
+      "route": "#/run/r1/signoff?section=evidence&criterion=3",
+      "py": { "page": "run.signoff", "params": { "runId": "r1" }, "subs": [["run.signoff.criterion", { "criterion": "3" }]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "location": "run.signoff.criterion", "params": { "section": "evidence", "criterion": "3" } }
+    },
+    {
+      "id": "run-signoff-criterion-out-of-range",
+      "route": "#/run/r1/signoff?section=evidence&criterion=1000",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "invalidParams": true }
+    },
+    {
+      "id": "overlay-glossary-term",
+      "route": "#/blueprint?overlay=glossary&term=rfc",
+      "py": { "page": "page.blueprint", "params": {}, "subs": [["overlay.glossary.term", { "term": "rfc" }]], "workspace": null },
+      "ts": { "view": "blueprint", "location": "overlay.glossary.term", "params": { "overlay": "glossary", "term": "rfc" } }
+    },
+    {
+      "id": "overlay-glossary-term-unknown",
+      "route": "#/blueprint?overlay=glossary&term=missing-term",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "blueprint", "invalidParams": true }
+    },
+    {
+      "id": "lab-guide",
+      "route": "#/lab?dialog=guide",
+      "py": { "page": "page.lab", "params": {}, "subs": [["lab.guide", {}]], "workspace": null },
+      "ts": { "view": "lab", "location": "lab.guide", "params": { "dialog": "guide" } }
+    },
+    {
+      "id": "lab-guide-invalid-dialog",
+      "route": "#/lab?dialog=unknown",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "lab", "invalidParams": true }
+    },
+    {
+      "id": "settings-unknown-section",
+      "route": "#/settings/unknown",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "preferences" }
+    },
+    {
+      "id": "settings-preferences-appearance",
+      "route": "#/settings/preferences?group=appearance",
+      "py": { "page": "settings.preferences", "params": {}, "subs": [["settings.preferences.appearance", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "preferences", "location": "settings.preferences.appearance", "params": { "group": "appearance" } }
+    },
+    {
+      "id": "settings-preferences-sound",
+      "route": "#/settings/preferences?group=sound",
+      "py": { "page": "settings.preferences", "params": {}, "subs": [["settings.preferences.sound", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "preferences", "location": "settings.preferences.sound", "params": { "group": "sound" } }
+    },
+    {
+      "id": "settings-preferences-reading",
+      "route": "#/settings/preferences?group=reading",
+      "py": { "page": "settings.preferences", "params": {}, "subs": [["settings.preferences.reading", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "preferences", "location": "settings.preferences.reading", "params": { "group": "reading" } }
+    },
+    {
+      "id": "settings-notifications-permission",
+      "route": "#/settings/notifications?group=permission",
+      "py": { "page": "settings.notifications", "params": {}, "subs": [["settings.notifications.permission", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "notifications", "location": "settings.notifications.permission", "params": { "group": "permission" } }
+    },
+    {
+      "id": "settings-notifications-channels",
+      "route": "#/settings/notifications?group=channels",
+      "py": { "page": "settings.notifications", "params": {}, "subs": [["settings.notifications.channels", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "notifications", "location": "settings.notifications.channels", "params": { "group": "channels" } }
+    },
+    {
+      "id": "settings-providers-scan",
+      "route": "#/settings/providers?group=scan",
+      "py": { "page": "settings.providers", "params": {}, "subs": [["settings.providers.scan", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "providers", "location": "settings.providers.scan", "params": { "group": "scan" } }
+    },
+    {
+      "id": "settings-providers-credentials",
+      "route": "#/settings/providers?group=credentials",
+      "py": { "page": "settings.providers", "params": {}, "subs": [["settings.providers.credentials", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "providers", "location": "settings.providers.credentials", "params": { "group": "credentials" } }
+    },
+    {
+      "id": "settings-providers-tools",
+      "route": "#/settings/providers?group=tools",
+      "py": { "page": "settings.providers", "params": {}, "subs": [["settings.providers.tools", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "providers", "location": "settings.providers.tools", "params": { "group": "tools" } }
+    },
+    {
+      "id": "settings-assistant-persona",
+      "route": "#/settings/assistant?group=persona",
+      "py": { "page": "settings.assistant", "params": {}, "subs": [["settings.assistant.persona", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "assistant", "location": "settings.assistant.persona", "params": { "group": "persona" } }
+    },
+    {
+      "id": "settings-project-run-policy",
+      "route": "#/settings/project?group=run-policy",
+      "py": { "page": "settings.project", "params": {}, "subs": [["settings.project.run-policy", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "project", "location": "settings.project.run-policy", "params": { "group": "run-policy" } }
+    },
+    {
+      "id": "settings-project-roles",
+      "route": "#/settings/project?group=roles",
+      "py": { "page": "settings.project", "params": {}, "subs": [["settings.project.roles", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "project", "location": "settings.project.roles", "params": { "group": "roles" } }
+    },
+    {
+      "id": "settings-project-diagnosis",
+      "route": "#/settings/project?group=diagnosis",
+      "py": { "page": "settings.project", "params": {}, "subs": [["settings.project.diagnosis", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "project", "location": "settings.project.diagnosis", "params": { "group": "diagnosis" } }
+    },
+    {
+      "id": "settings-data-lineups",
+      "route": "#/settings/data?group=lineups",
+      "py": { "page": "settings.data", "params": {}, "subs": [["settings.data.lineups", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "data", "location": "settings.data.lineups", "params": { "group": "lineups" } }
+    },
+    {
+      "id": "settings-data-cases",
+      "route": "#/settings/data?group=cases",
+      "py": { "page": "settings.data", "params": {}, "subs": [["settings.data.cases", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "data", "location": "settings.data.cases", "params": { "group": "cases" } }
+    },
+    {
+      "id": "settings-data-session",
+      "route": "#/settings/data?group=session",
+      "py": { "page": "settings.data", "params": {}, "subs": [["settings.data.session", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "data", "location": "settings.data.session", "params": { "group": "session" } }
+    },
+    {
+      "id": "settings-data-about",
+      "route": "#/settings/data?group=about",
+      "py": { "page": "settings.data", "params": {}, "subs": [["settings.data.about", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "data", "location": "settings.data.about", "params": { "group": "about" } }
+    },
+    {
+      "id": "settings-data-pricing",
+      "route": "#/settings/data?dialog=pricing",
+      "py": { "page": "settings.data", "params": {}, "subs": [["settings.data.pricing", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "data", "location": "settings.data.pricing", "params": { "dialog": "pricing" } }
+    },
+    {
+      "id": "run-build-overview",
+      "route": "#/run/r1/build?panel=overview",
+      "py": { "page": "run.build", "params": { "runId": "r1" }, "subs": [["run.build.overview", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "location": "run.build.overview", "params": { "panel": "overview" } }
+    },
+    {
+      "id": "run-build-setup",
+      "route": "#/run/r1/build?panel=setup",
+      "py": { "page": "run.build", "params": { "runId": "r1" }, "subs": [["run.build.setup", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "location": "run.build.setup", "params": { "panel": "setup" } }
+    },
+    {
+      "id": "run-build-decision",
+      "route": "#/run/r1/build?panel=decision",
+      "py": { "page": "run.build", "params": { "runId": "r1" }, "subs": [["run.build.decision", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "location": "run.build.decision", "params": { "panel": "decision" } }
+    },
+    {
+      "id": "run-build-failure",
+      "route": "#/run/r1/build?panel=failure",
+      "py": { "page": "run.build", "params": { "runId": "r1" }, "subs": [["run.build.failure", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "location": "run.build.failure", "params": { "panel": "failure" } }
+    },
+    {
+      "id": "run-build-milestone",
+      "route": "#/run/r1/build?milestone=M1",
+      "py": { "page": "run.build", "params": { "runId": "r1" }, "subs": [["run.build.milestone", { "milestone": "M1" }]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "location": "run.build.milestone", "params": { "milestone": "M1" } }
+    },
+    {
+      "id": "run-build-export-case",
+      "route": "#/run/r1/build?dialog=export-case",
+      "py": { "page": "run.build", "params": { "runId": "r1" }, "subs": [["run.build.export-case", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "location": "run.build.export-case", "params": { "dialog": "export-case" } }
+    },
+    {
+      "id": "run-build-dock-timeline",
+      "route": "#/run/r1/build?dock=timeline",
+      "py": { "page": "run.build", "params": { "runId": "r1" }, "subs": [["run.build.dock.timeline", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "location": "run.build.dock.timeline", "params": { "dock": "timeline" } }
+    },
+    {
+      "id": "run-build-dock-terminal",
+      "route": "#/run/r1/build?dock=terminal",
+      "py": { "page": "run.build", "params": { "runId": "r1" }, "subs": [["run.build.dock.terminal", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "location": "run.build.dock.terminal", "params": { "dock": "terminal" } }
+    },
+    {
+      "id": "run-build-dock-gates",
+      "route": "#/run/r1/build?dock=gates",
+      "py": { "page": "run.build", "params": { "runId": "r1" }, "subs": [["run.build.dock.gates", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "location": "run.build.dock.gates", "params": { "dock": "gates" } }
+    },
+    {
+      "id": "run-build-dock-relay",
+      "route": "#/run/r1/build?dock=relay",
+      "py": { "page": "run.build", "params": { "runId": "r1" }, "subs": [["run.build.dock.relay", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "location": "run.build.dock.relay", "params": { "dock": "relay" } }
+    },
+    {
+      "id": "run-signoff-dock-timeline",
+      "route": "#/run/r1/signoff?dock=timeline",
+      "py": { "page": "run.signoff", "params": { "runId": "r1" }, "subs": [["run.signoff.dock.timeline", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "location": "run.signoff.dock.timeline", "params": { "dock": "timeline" } }
+    },
+    {
+      "id": "run-signoff-dock-terminal",
+      "route": "#/run/r1/signoff?dock=terminal",
+      "py": { "page": "run.signoff", "params": { "runId": "r1" }, "subs": [["run.signoff.dock.terminal", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "location": "run.signoff.dock.terminal", "params": { "dock": "terminal" } }
+    },
+    {
+      "id": "run-signoff-dock-gates",
+      "route": "#/run/r1/signoff?dock=gates",
+      "py": { "page": "run.signoff", "params": { "runId": "r1" }, "subs": [["run.signoff.dock.gates", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "location": "run.signoff.dock.gates", "params": { "dock": "gates" } }
+    },
+    {
+      "id": "run-signoff-dock-relay",
+      "route": "#/run/r1/signoff?dock=relay",
+      "py": { "page": "run.signoff", "params": { "runId": "r1" }, "subs": [["run.signoff.dock.relay", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "location": "run.signoff.dock.relay", "params": { "dock": "relay" } }
+    },
+    {
+      "id": "run-signoff-lineage",
+      "route": "#/run/r1/signoff?section=lineage",
+      "py": { "page": "run.signoff", "params": { "runId": "r1" }, "subs": [["run.signoff.lineage", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "location": "run.signoff.lineage", "params": { "section": "lineage" } }
+    },
+    {
+      "id": "run-signoff-kpis",
+      "route": "#/run/r1/signoff?section=kpis",
+      "py": { "page": "run.signoff", "params": { "runId": "r1" }, "subs": [["run.signoff.kpis", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "location": "run.signoff.kpis", "params": { "section": "kpis" } }
+    },
+    {
+      "id": "run-signoff-approvals",
+      "route": "#/run/r1/signoff?section=approvals",
+      "py": { "page": "run.signoff", "params": { "runId": "r1" }, "subs": [["run.signoff.approvals", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "location": "run.signoff.approvals", "params": { "section": "approvals" } }
+    },
+    {
+      "id": "run-signoff-evidence",
+      "route": "#/run/r1/signoff?section=evidence",
+      "py": { "page": "run.signoff", "params": { "runId": "r1" }, "subs": [["run.signoff.evidence", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "location": "run.signoff.evidence", "params": { "section": "evidence" } }
+    },
+    {
+      "id": "run-signoff-files",
+      "route": "#/run/r1/signoff?section=files",
+      "py": { "page": "run.signoff", "params": { "runId": "r1" }, "subs": [["run.signoff.files", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "location": "run.signoff.files", "params": { "section": "files" } }
+    },
+    {
+      "id": "run-signoff-task",
+      "route": "#/run/r1/signoff?task=M1-T2",
+      "py": { "page": "run.signoff", "params": { "runId": "r1" }, "subs": [["run.signoff.task", { "task": "M1-T2" }]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "location": "run.signoff.task", "params": { "task": "M1-T2" } }
+    },
+    {
+      "id": "blueprint-setup",
+      "route": "#/blueprint?panel=setup",
+      "py": { "page": "page.blueprint", "params": {}, "subs": [["blueprint.setup", {}]], "workspace": null },
+      "ts": { "view": "blueprint", "location": "blueprint.setup", "params": { "panel": "setup" } }
+    },
+    {
+      "id": "overlay-glossary",
+      "route": "#/blueprint?overlay=glossary",
+      "py": { "page": "page.blueprint", "params": {}, "subs": [["overlay.glossary", {}]], "workspace": null },
+      "ts": { "view": "blueprint", "location": "overlay.glossary", "params": { "overlay": "glossary" } }
+    },
+    {
+      "id": "overlay-glossary-term-lab",
+      "route": "#/lab?overlay=glossary&term=rfc",
+      "py": { "page": "page.lab", "params": {}, "subs": [["overlay.glossary.term", { "term": "rfc" }]], "workspace": null },
+      "ts": { "view": "lab", "location": "overlay.glossary.term", "params": { "overlay": "glossary", "term": "rfc" } }
+    },
+    {
+      "id": "overlay-briefing",
+      "route": "#/run/r1/build?overlay=briefing",
+      "py": { "page": "run.build", "params": { "runId": "r1" }, "subs": [["overlay.briefing", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "location": "overlay.briefing", "params": { "overlay": "briefing" } }
+    },
+    {
+      "id": "overlay-memory",
+      "route": "#/run/r1/signoff?overlay=memory",
+      "py": { "page": "run.signoff", "params": { "runId": "r1" }, "subs": [["overlay.memory", {}]], "workspace": null },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "location": "overlay.memory", "params": { "overlay": "memory" } }
+    },
+    {
+      "id": "overlay-inbox",
+      "route": "#/blueprint?overlay=inbox",
+      "py": { "page": "page.blueprint", "params": {}, "subs": [["overlay.inbox", {}]], "workspace": null },
+      "ts": { "view": "blueprint", "location": "overlay.inbox", "params": { "overlay": "inbox" } }
+    },
+    {
+      "id": "lab-import",
+      "route": "#/lab?dialog=import",
+      "py": { "page": "page.lab", "params": {}, "subs": [["lab.import", {}]], "workspace": null },
+      "ts": { "view": "lab", "location": "lab.import", "params": { "dialog": "import" } }
+    },
+    {
+      "id": "lab-export",
+      "route": "#/lab?dialog=export",
+      "py": { "page": "page.lab", "params": {}, "subs": [["lab.export", {}]], "workspace": null },
+      "ts": { "view": "lab", "location": "lab.export", "params": { "dialog": "export" } }
+    },
+    {
+      "id": "lab-tour",
+      "route": "#/lab?overlay=tour",
+      "py": { "page": "page.lab", "params": {}, "subs": [["lab.tour", {}]], "workspace": null },
+      "ts": { "view": "lab", "location": "lab.tour", "params": { "overlay": "tour" } }
+    },
+    {
+      "id": "encoding-space",
+      "route": "#/run/r1/build?workspace=a+b&task=a+b",
+      "py": { "page": "run.build", "params": { "runId": "r1" }, "subs": [["run.build.task", { "task": "a b" }]], "workspace": "a b" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "workspacePath": "a b", "location": "run.build.task", "params": { "task": "a b" } }
+    },
+    {
+      "id": "encoding-backslash",
+      "route": "#/run/r1/build?workspace=a%5Cb&task=a%5Cb",
+      "py": { "page": "run.build", "params": { "runId": "r1" }, "subs": [["run.build.task", { "task": "a\\b" }]], "workspace": "a\\b" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "workspacePath": "a\\b", "location": "run.build.task", "params": { "task": "a\\b" } }
+    },
+    {
+      "id": "encoding-colon",
+      "route": "#/run/r1/build?workspace=a%3Ab&task=a%3Ab",
+      "py": { "page": "run.build", "params": { "runId": "r1" }, "subs": [["run.build.task", { "task": "a:b" }]], "workspace": "a:b" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "workspacePath": "a:b", "location": "run.build.task", "params": { "task": "a:b" } }
+    },
+    {
+      "id": "encoding-tilde",
+      "route": "#/run/r1/build?workspace=a%7Eb&task=a%7Eb",
+      "py": { "page": "run.build", "params": { "runId": "r1" }, "subs": [["run.build.task", { "task": "a~b" }]], "workspace": "a~b" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "workspacePath": "a~b", "location": "run.build.task", "params": { "task": "a~b" } }
+    },
+    {
+      "id": "encoding-chinese",
+      "route": "#/run/r1/build?workspace=%E4%B8%AD%E6%96%87&task=%E4%B8%AD%E6%96%87",
+      "py": { "page": "run.build", "params": { "runId": "r1" }, "subs": [["run.build.task", { "task": "中文" }]], "workspace": "中文" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "workspacePath": "中文", "location": "run.build.task", "params": { "task": "中文" } }
+    },
+    {
+      "id": "encoding-percent",
+      "route": "#/run/r1/build?workspace=a%25b&task=a%25b",
+      "py": { "page": "run.build", "params": { "runId": "r1" }, "subs": [["run.build.task", { "task": "a%b" }]], "workspace": "a%b" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "workspacePath": "a%b", "location": "run.build.task", "params": { "task": "a%b" } }
+    },
+    {
+      "id": "settings-preferences-expression-unregistered-param",
+      "route": "#/settings/preferences?group=expression&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "preferences", "invalidParams": true }
+    },
+    {
+      "id": "settings-preferences-appearance-unregistered-param",
+      "route": "#/settings/preferences?group=appearance&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "preferences", "invalidParams": true }
+    },
+    {
+      "id": "settings-preferences-sound-unregistered-param",
+      "route": "#/settings/preferences?group=sound&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "preferences", "invalidParams": true }
+    },
+    {
+      "id": "settings-preferences-reading-unregistered-param",
+      "route": "#/settings/preferences?group=reading&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "preferences", "invalidParams": true }
+    },
+    {
+      "id": "settings-notifications-permission-unregistered-param",
+      "route": "#/settings/notifications?group=permission&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "notifications", "invalidParams": true }
+    },
+    {
+      "id": "settings-notifications-channels-unregistered-param",
+      "route": "#/settings/notifications?group=channels&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "notifications", "invalidParams": true }
+    },
+    {
+      "id": "settings-providers-scan-unregistered-param",
+      "route": "#/settings/providers?group=scan&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "providers", "invalidParams": true }
+    },
+    {
+      "id": "settings-providers-credentials-unregistered-param",
+      "route": "#/settings/providers?group=credentials&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "providers", "invalidParams": true }
+    },
+    {
+      "id": "settings-providers-tools-unregistered-param",
+      "route": "#/settings/providers?group=tools&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "providers", "invalidParams": true }
+    },
+    {
+      "id": "settings-assistant-persona-unregistered-param",
+      "route": "#/settings/assistant?group=persona&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "assistant", "invalidParams": true }
+    },
+    {
+      "id": "settings-project-run-policy-unregistered-param",
+      "route": "#/settings/project?group=run-policy&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "project", "invalidParams": true }
+    },
+    {
+      "id": "settings-project-roles-unregistered-param",
+      "route": "#/settings/project?group=roles&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "project", "invalidParams": true }
+    },
+    {
+      "id": "settings-project-diagnosis-unregistered-param",
+      "route": "#/settings/project?group=diagnosis&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "project", "invalidParams": true }
+    },
+    {
+      "id": "settings-data-lineups-unregistered-param",
+      "route": "#/settings/data?group=lineups&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "data", "invalidParams": true }
+    },
+    {
+      "id": "settings-data-cases-unregistered-param",
+      "route": "#/settings/data?group=cases&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "data", "invalidParams": true }
+    },
+    {
+      "id": "settings-data-session-unregistered-param",
+      "route": "#/settings/data?group=session&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "data", "invalidParams": true }
+    },
+    {
+      "id": "settings-data-about-unregistered-param",
+      "route": "#/settings/data?group=about&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "data", "invalidParams": true }
+    },
+    {
+      "id": "settings-data-pricing-unregistered-param",
+      "route": "#/settings/data?dialog=pricing&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "data", "invalidParams": true }
+    },
+    {
+      "id": "run-build-overview-unregistered-param",
+      "route": "#/run/r1/build?panel=overview&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "invalidParams": true }
+    },
+    {
+      "id": "run-build-setup-unregistered-param",
+      "route": "#/run/r1/build?panel=setup&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "invalidParams": true }
+    },
+    {
+      "id": "run-build-decision-unregistered-param",
+      "route": "#/run/r1/build?panel=decision&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "invalidParams": true }
+    },
+    {
+      "id": "run-build-failure-unregistered-param",
+      "route": "#/run/r1/build?panel=failure&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "invalidParams": true }
+    },
+    {
+      "id": "run-build-milestone-empty",
+      "route": "#/run/r1/build?milestone=",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "invalidParams": true }
+    },
+    {
+      "id": "run-build-export-case-unregistered-param",
+      "route": "#/run/r1/build?dialog=export-case&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "invalidParams": true }
+    },
+    {
+      "id": "run-build-dock-timeline-unregistered-param",
+      "route": "#/run/r1/build?dock=timeline&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "invalidParams": true }
+    },
+    {
+      "id": "run-build-dock-terminal-unregistered-param",
+      "route": "#/run/r1/build?dock=terminal&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "invalidParams": true }
+    },
+    {
+      "id": "run-build-dock-gates-unregistered-param",
+      "route": "#/run/r1/build?dock=gates&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "invalidParams": true }
+    },
+    {
+      "id": "run-build-dock-relay-unregistered-param",
+      "route": "#/run/r1/build?dock=relay&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "invalidParams": true }
+    },
+    {
+      "id": "run-signoff-dock-timeline-unregistered-param",
+      "route": "#/run/r1/signoff?dock=timeline&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "invalidParams": true }
+    },
+    {
+      "id": "run-signoff-dock-terminal-unregistered-param",
+      "route": "#/run/r1/signoff?dock=terminal&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "invalidParams": true }
+    },
+    {
+      "id": "run-signoff-dock-gates-unregistered-param",
+      "route": "#/run/r1/signoff?dock=gates&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "invalidParams": true }
+    },
+    {
+      "id": "run-signoff-dock-relay-unregistered-param",
+      "route": "#/run/r1/signoff?dock=relay&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "invalidParams": true }
+    },
+    {
+      "id": "run-signoff-lineage-unregistered-param",
+      "route": "#/run/r1/signoff?section=lineage&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "invalidParams": true }
+    },
+    {
+      "id": "run-signoff-kpis-unregistered-param",
+      "route": "#/run/r1/signoff?section=kpis&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "invalidParams": true }
+    },
+    {
+      "id": "run-signoff-approvals-unregistered-param",
+      "route": "#/run/r1/signoff?section=approvals&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "invalidParams": true }
+    },
+    {
+      "id": "run-signoff-evidence-unregistered-param",
+      "route": "#/run/r1/signoff?section=evidence&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "invalidParams": true }
+    },
+    {
+      "id": "run-signoff-files-unregistered-param",
+      "route": "#/run/r1/signoff?section=files&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "invalidParams": true }
+    },
+    {
+      "id": "run-signoff-task-empty",
+      "route": "#/run/r1/signoff?task=",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "invalidParams": true }
+    },
+    {
+      "id": "blueprint-setup-unregistered-param",
+      "route": "#/blueprint?panel=setup&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "blueprint", "invalidParams": true }
+    },
+    {
+      "id": "overlay-glossary-unregistered-param",
+      "route": "#/blueprint?overlay=glossary&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "blueprint", "invalidParams": true }
+    },
+    {
+      "id": "overlay-briefing-unregistered-param",
+      "route": "#/lab?overlay=briefing&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "lab", "invalidParams": true }
+    },
+    {
+      "id": "overlay-memory-unregistered-param",
+      "route": "#/run/r1/signoff?overlay=memory&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "invalidParams": true }
+    },
+    {
+      "id": "overlay-inbox-unregistered-param",
+      "route": "#/blueprint?overlay=inbox&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "blueprint", "invalidParams": true }
+    },
+    {
+      "id": "lab-import-unregistered-param",
+      "route": "#/lab?dialog=import&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "lab", "invalidParams": true }
+    },
+    {
+      "id": "lab-export-unregistered-param",
+      "route": "#/lab?dialog=export&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "lab", "invalidParams": true }
+    },
+    {
+      "id": "lab-tour-on-blueprint",
+      "route": "#/blueprint?overlay=tour",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "blueprint", "invalidParams": true }
+    },
+    {
+      "id": "run-build-two-panel-params",
+      "route": "#/run/r1/build?panel=setup&task=T1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "invalidParams": true }
+    },
+    {
+      "id": "run-build-dialog-with-overlay",
+      "route": "#/run/r1/build?dialog=export-case&overlay=glossary",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "invalidParams": true }
+    },
+    {
+      "id": "run-signoff-criterion-without-evidence",
+      "route": "#/run/r1/signoff?criterion=3",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "invalidParams": true }
+    },
+    {
+      "id": "run-signoff-criterion-with-wrong-section",
+      "route": "#/run/r1/signoff?section=kpis&criterion=3",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "invalidParams": true }
+    },
+    {
+      "id": "blueprint-dock-gates-not-in-subtree",
+      "route": "#/blueprint?dock=gates",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "blueprint", "invalidParams": true }
+    },
+    {
+      "id": "settings-preferences-overlay-not-allowed",
+      "route": "#/settings/preferences?overlay=glossary",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "preferences", "invalidParams": true }
+    },
+    {
+      "id": "lab-duplicate-parameter",
+      "route": "#/lab?dialog=guide&dialog=guide",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "lab", "invalidParams": true }
+    },
+    {
+      "id": "run-build-unregistered-param-keeps-workspace",
+      "route": "#/run/r1/build?workspace=a&foo=1",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "workspacePath": "a", "invalidParams": true }
+    },
+    {
+      "id": "run-build-empty-workspace",
+      "route": "#/run/r1/build?workspace=",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "none" }
+    },
+    {
+      "id": "run-build-duplicate-workspace",
+      "route": "#/run/r1/build?workspace=a&workspace=b",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "none" }
+    },
+    {
+      "id": "blueprint-workspace-requires-run-address",
+      "route": "#/blueprint?workspace=a",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "blueprint", "invalidParams": true }
+    },
+    {
+      "id": "blueprint-term-without-overlay",
+      "route": "#/blueprint?term=rfc",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "blueprint", "invalidParams": true }
+    },
+    {
+      "id": "blueprint-term-with-non-glossary-overlay",
+      "route": "#/blueprint?overlay=memory&term=rfc",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "blueprint", "invalidParams": true }
+    },
+    {
+      "id": "run-build-two-dock-tabs",
+      "route": "#/run/r1/build?dock=gates&dock=timeline",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "invalidParams": true }
+    },
+    {
+      "id": "blueprint-two-overlays",
+      "route": "#/blueprint?overlay=glossary&overlay=memory",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "blueprint", "invalidParams": true }
+    },
+    {
+      "id": "settings-notifications-group-from-other-page",
+      "route": "#/settings/notifications?group=expression",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "settings", "section": "notifications", "invalidParams": true }
+    },
+    {
+      "id": "run-build-unknown-panel-value",
+      "route": "#/run/r1/build?panel=unknown",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "build", "invalidParams": true }
+    },
+    {
+      "id": "run-signoff-unknown-section",
+      "route": "#/run/r1/signoff?section=unknown",
+      "py": { "error": "Invalid Studio route" },
+      "ts": { "view": "run", "runId": "r1", "stage": "signoff", "invalidParams": true }
+    }
+  ]
+}
