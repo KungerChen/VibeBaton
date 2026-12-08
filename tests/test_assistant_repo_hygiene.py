@@ -137,7 +137,7 @@ class AssistantRepoHygieneTests(unittest.TestCase):
             save.reset_mock()
 
             result = self.request(confirmed, "POST", f"cards/{card.card_id}/confirm")
-            save.assert_called_once_with(confirmed, params)
+            save.assert_called_once_with(confirmed, {**params, "source_session_id": session.session_id})
 
         self.assertEqual(result["status"], "executed")
         manual_item, = manual_store.list_items()
@@ -149,6 +149,7 @@ class AssistantRepoHygieneTests(unittest.TestCase):
             {key: value for key, value in item.items() if key not in generated_fields}
             for item in (manual_item, card_item)
         )
+        # The two paths store the same content and tags; only the card knows the conversation it came from.
         self.assertEqual(manual_fields, {**params, "source_session_id": None})
-        self.assertEqual(card_fields, manual_fields)
+        self.assertEqual(card_fields, {**params, "source_session_id": session.session_id})
         self.assertEqual(_construction_events(confirmed.repo_path), before_card_events)
