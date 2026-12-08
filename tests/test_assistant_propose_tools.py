@@ -277,6 +277,52 @@ class AssistantProposalToolsTests(AssistantChatCase):
                 self.assertIs(card["after_repo_read"], True)
                 self.assertIs(card["relaxing"], True)
 
+    def test_gate_output_from_run_tools_marks_subsequent_cards(self) -> None:
+        for read in (
+            tool_call("read", "get_task_detail", run_id=self.runs.run_a, task_id=self.runs.failed_task_id),
+            tool_call("read", "get_failure_diagnosis", run_id=self.runs.run_a),
+        ):
+            with self.subTest(tool=read.name):
+                model = ScriptedModel([
+                    ScriptedReply(tool_calls=(read, tool_call("policy", "propose_set_project_approval_policy",
+                                                             preset="final_gate_only"))),
+                    "Review the requested policy change.",
+                ])
+                with patch.object(web_assistant, "chat_completions", model.http):
+                    events = self.ask("Check the failure and show a final-gate-only policy preview")
+                self.done(events, "Review the requested policy change.")
+                reply = self.tool_replies(model)["read"]
+                self.assertTrue(reply["ok"], reply)
+                self.assertTrue(assistant._has_gate_output(reply["data"]), reply)
+                [card] = [body for event, body in events if event == "card"]
+                self.assertIs(card["after_repo_read"], True)
+                self.assertIs(card["relaxing"], True)
+
+    def test_run_tools_without_gate_output_leave_cards_unmarked(self) -> None:
+        model = ScriptedModel([
+            ScriptedReply(tool_calls=(tool_call("read", "get_failure_diagnosis", run_id=self.runs.run_b),
+                                      tool_call("policy", "propose_set_project_approval_policy",
+                                                preset="final_gate_only"))),
+            "Review the requested policy change.",
+        ])
+        with patch.object(web_assistant, "chat_completions", model.http):
+            events = self.ask("Show a final-gate-only policy preview")
+        self.done(events, "Review the requested policy change.")
+        [card] = [body for event, body in events if event == "card"]
+        self.assertIs(card["after_repo_read"], False)
+
+    def test_api_requests_use_the_assistant_timeout_instead_of_the_transport_default(self) -> None:
+        for tools in (True, False):
+            with self.subTest(tools=tools):
+                self.configure_model(tools=tools)
+                model = ScriptedModel(["A slow model still answers."])
+                with patch.object(web_assistant, "chat_completions", side_effect=model.http) as transport:
+                    self.done(self.ask("Take your time"), "A slow model still answers.")
+                self.assertTrue(transport.call_args_list)
+                for call in transport.call_args_list:
+                    self.assertEqual(call.kwargs.get("timeout_sec"), assistant.ASSISTANT_API_TIMEOUT_SEC)
+                self.assertGreater(assistant.ASSISTANT_API_TIMEOUT_SEC, 60)
+
     def test_prefetch_marks_turns_containing_gate_output(self) -> None:
         self.configure_model(tools=False)
         for view, expected in (({"run_id": self.runs.run_a, "task_id": self.runs.failed_task_id}, True),

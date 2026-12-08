@@ -48,6 +48,8 @@ class ToolContext:
     # Supply the Studio readiness snapshot for this workspace when available.
     readiness: ReadinessSnapshot | None = None
     turn: TurnState | None = field(default=None, kw_only=True)
+    # Redact this server's stored credentials, not only the default file.
+    credentials_path: Path | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -180,8 +182,13 @@ def resolve_repo_path(repo_root: Path, path: str | Path) -> Path:
     return resolved
 
 
-def finalize_result(result: ToolResult) -> ToolResult:
-    """Redact all outbound text while leaving the handler's result intact."""
+def finalize_result(result: ToolResult, literals: tuple[re.Pattern[str], ...] | None = None) -> ToolResult:
+    """Redact all outbound text while leaving the handler's result intact.
+
+    ``literals`` are the configured secret patterns; the default covers only environment and default-file keys.
+    """
+    if literals is None:
+        literals = case_export._literal_secret_patterns(None)
     home = Path.home()
     home_path = re.escape(home.as_posix())
     if home.drive:
@@ -192,7 +199,7 @@ def finalize_result(result: ToolResult) -> ToolResult:
 
     def clean_text(text: str) -> str:
         nonlocal redacted
-        text, count = case_export.redact_secrets(text, None)
+        text, count = case_export._replace_secrets(text, literals)
         redacted += count
         return home_pattern.sub("~", text)
 
@@ -253,6 +260,16 @@ REGISTRY: dict[str, ToolDef] = {
 
 
 REPO_READ_TOOLS = frozenset({"read_repo_file", "search_repo_code", "list_repo_files", "get_gate_log"})
+# These run tools carry raw gate output tails, which count as repository content when present.
+GATE_OUTPUT_TOOLS = frozenset({"get_task_detail", "get_failure_diagnosis"})
+
+
+def _has_gate_output(value: object) -> bool:
+    """Find the raw gate output tails in task details and failure diagnosis."""
+    if isinstance(value, dict):
+        tail = value.get("output_tail")
+        return (isinstance(tail, str) and bool(tail)) or any(_has_gate_output(item) for item in value.values())
+    return isinstance(value, list) and any(_has_gate_output(item) for item in value)
 
 
 def call_tool(name: str, context: ToolContext, arguments: object) -> ToolResult:
@@ -269,7 +286,10 @@ def call_tool(name: str, context: ToolContext, arguments: object) -> ToolResult:
             result = tool.handler(context, arguments)
         except RepoPathError as exc:
             result = reject(name, str(exc), exc.code)
-    return finalize_result(result)
+    if context.turn is not None and name in GATE_OUTPUT_TOOLS and _has_gate_output(result.data):
+        context.turn.after_repo_read = True
+    literals = case_export._literal_secret_patterns(None, context.credentials_path, context.config)
+    return finalize_result(result, literals)
 
 
 # Register the location directory once the shared tool contracts are defined.

@@ -26,7 +26,9 @@ from .assistant_config import AdvancedConfig, ApiConfig, AssistantConfig, _non_s
 from .assistant_memory import LogEntry, MemoryStore, append_log_entries, render_memory_section, select_for_injection
 from .assistant_probe import DefaultChoice, TierDecision
 from .assistant_profile import AssistantProfile, render_persona_section
-from .assistant_tools import REGISTRY, REPO_READ_TOOLS, AssistantView, ToolContext, ToolResult, call_tool, reject
+from .assistant_tools import (
+    REGISTRY, REPO_READ_TOOLS, AssistantView, ToolContext, ToolResult, _has_gate_output, call_tool, reject,
+)
 from .assistant_tools_run import _RunEvidenceStore, build_studio_directory
 from .assistant_transport import (
     CancelToken, ChatMessage, ContextTooLongError, TokenUsage, ToolCall, ToolSpec,
@@ -94,6 +96,8 @@ class AssistantSession:
 
 # A chat answer on a read-only CLI may take at most this long (seconds); see the call below.
 ASSISTANT_CLI_TIMEOUT_SEC = 600
+# Reasoning models may send nothing for minutes, so API reads get the same cap instead of the transport's 60 s.
+ASSISTANT_API_TIMEOUT_SEC = ASSISTANT_CLI_TIMEOUT_SEC
 
 
 class SessionRegistry:
@@ -303,6 +307,7 @@ class ChatTransport(Protocol):
         stream: bool,
         on_delta: Callable[[str], None] | None,
         cancel_token: CancelToken,
+        timeout_sec: float,
     ) -> TransportResult: ...
 
 
@@ -595,6 +600,7 @@ class _ModelCalls:
                     base_url=api.base_url, model=model, messages=messages, api_key=self.api_key,
                     headers=api.headers, effort=api.effort, tools=tools, stream=stream,
                     on_delta=receive if stream else None, cancel_token=self.cancel,
+                    timeout_sec=ASSISTANT_API_TIMEOUT_SEC,
                 )
             else:
                 target = self.channel.cli
@@ -735,14 +741,6 @@ def _prefetch(
     return facts
 
 
-def _has_gate_output(value: object) -> bool:
-    """Find the raw gate output tails in task details and failure diagnosis."""
-    if isinstance(value, dict):
-        tail = value.get("output_tail")
-        return (isinstance(tail, str) and bool(tail)) or any(_has_gate_output(item) for item in value.values())
-    return isinstance(value, list) and any(_has_gate_output(item) for item in value)
-
-
 def _tool_result(call: ToolCall, context: ToolContext) -> tuple[object, ToolResult]:
     if call.name not in REGISTRY:
         return None, call_tool(call.name, context, None)
@@ -866,6 +864,9 @@ def answer(
         if session.mode == "project" and memory_limit > 0:
             try:
                 items = MemoryStore(turn.workspace_path).list_items()
+                # Skip structurally damaged items instead of failing selection.
+                items = [item for item in items if isinstance(item, dict)
+                         and isinstance(item.get("content"), str) and isinstance(item.get("updated_at"), str)]
             except (OSError, ValueError):
                 # A damaged memory file must not stop answers; the drawer still reports it, and nothing rewrites it here.
                 items = []
@@ -902,7 +903,8 @@ def answer(
             session.view = selected
             # A changed selection must never bring earlier project facts into prefetch.
             previous = session._prompt_history if session._prompt_scope == scope else []
-        context = ToolContext(evidence, repo_root, project, selected, readiness, turn=turn)
+        context = ToolContext(evidence, repo_root, project, selected, readiness, turn=turn,
+                              credentials_path=credentials_path)
         data: dict[str, object] = {"question": message}
         if tool_tier:
             if selected.get("run_id"):

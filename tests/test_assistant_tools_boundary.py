@@ -256,6 +256,29 @@ class TestStudioContextGoldenExample(unittest.TestCase):
         self.assertNotIn(secret, json.dumps(asdict(result)))
         self.assertIn(secret, json.dumps(asdict(raw)))
 
+    def test_tool_results_redact_project_and_server_credential_literals(self) -> None:
+        header_secret = "abcd1234" + "efgh5678"
+        env_secret = "corp" + "GatewayValue987"
+        stored_secret = "stored" + "CredentialValue654"
+        credentials_path = self.context.repo_root.parent / "server-credentials.json"
+        credentials_path.write_text(json.dumps({"CORP_GATEWAY_KEY": stored_secret}), encoding="utf-8")
+        config = parse_config_dict({"providers": {"gw": {
+            "type": "http", "api_key_env": "CORP_GATEWAY_KEY", "headers": {"x-api-key": header_secret},
+        }}})
+        (self.context.repo_root / "baton.toml").write_text(
+            f'x-api-key = "{header_secret}"\nkey = "{env_secret}"\nstored = "{stored_secret}"\n', encoding="utf-8",
+        )
+        context = replace(self.context, config=config, credentials_path=credentials_path)
+
+        with patch.dict(os.environ, {"CORP_GATEWAY_KEY": env_secret}):
+            result = call_tool("read_repo_file", context, {"path": "baton.toml"})
+
+        self.assertTrue(result.ok, result.data)
+        text = json.dumps(asdict(result))
+        for secret in (header_secret, env_secret, stored_secret):
+            self.assertNotIn(secret, text)
+        self.assertGreaterEqual(result.redacted, 3)
+
     def test_redacted_keys_keep_both_values(self) -> None:
         result = finalize_result(ToolResult(ok=True, data={
             "sk-" + "firstExampleSecret": 1,

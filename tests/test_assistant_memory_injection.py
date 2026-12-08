@@ -208,6 +208,29 @@ class MemoryInjectionApiTests(AssistantChatCase):
         self.assertNotIn("Project memory", self._system_prompt(model.requests[0]))
         self.assertEqual(damaged.read_bytes(), before, "answering must not rewrite or repair the memory file")
 
+    def test_damaged_memory_items_are_skipped_without_stopping_answers(self) -> None:
+        store = MemoryStore(self.repo)
+        store.directory.mkdir(parents=True, exist_ok=True)
+        valid = _item(1, "valid-marker", 1)
+        damaged = store.directory / "memory.json"
+        damaged.write_text(json.dumps({"schema_version": 1, "items": [
+            {"id": "a", "content": "missing-updated-at"},
+            {"id": "b", "updated_at": _at(2), "content": None},
+            "not-an-item",
+            valid,
+        ]}), encoding="utf-8")
+        before = damaged.read_bytes()
+        self._save_api_settings(3_000)
+
+        model = ScriptedModel(["still answers"])
+        with patch.object(web_assistant, "chat_completions", model.http):
+            self.done(self.ask("a question"), "still answers")
+
+        self.assertEqual(len(model.requests), 1)
+        system = self._system_prompt(model.requests[0])
+        self.assertEqual(json.loads(system.rsplit("\n", 1)[1]), ["valid-marker"])
+        self.assertEqual(damaged.read_bytes(), before, "answering must not rewrite or repair the memory file")
+
     def test_out_of_range_limits_never_become_the_effective_limit(self) -> None:
         # A strict endpoint may reject with 400; the stored configuration may
         # instead fall back to the default. Either way the raw value never applies.
