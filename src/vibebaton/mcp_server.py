@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import __version__
+from . import __version__, cli_registry, credentials, workflow_recommend
 from .approval_policy import resolve_launch_policy
 from .cli_runner import check_provider_binary
 from .config import BatonConfig, HotReloadConfig, find_config_path
@@ -21,6 +21,12 @@ from .report import generate_battle_report
 from .schemas import RunStatus, is_worktree_id
 
 _EXECUTOR_EXIT_WAIT_SEC = 10.0
+
+
+class _LaunchReadinessError(ValueError):
+    def __init__(self, not_ready: list[workflow_recommend.RoleReadinessIssue]) -> None:
+        super().__init__("One or more roles have no ready provider.")
+        self.not_ready = not_ready
 
 
 def _has_symlink_or_reparse(path: Path, stop_at: Path | None = None) -> bool:
@@ -377,6 +383,16 @@ class VibeBatonMCPServer:
             if not rfc.is_file():
                 raise ValueError(f"RFC path is not a regular file: {rfc}")
 
+            credentials_path = credentials.default_credentials_path()
+            scan = cli_registry.scan_host_clis(repo, cfg, credentials_path, max_age_sec=0)
+            snapshot = workflow_recommend.build_readiness_snapshot(repo, cfg, credentials_path, scan_result=scan)
+            hints = workflow_recommend.provider_hints(snapshot, scan, cfg)
+            readiness = workflow_recommend.evaluate_role_readiness(
+                cfg, snapshot, hints, model_overrides=model_overrides,
+            )
+            if readiness.not_ready:
+                raise _LaunchReadinessError(readiness.not_ready)
+
             store = self._open_store(repo, cfg)
             if is_git_repository(repo):
                 engine = OrchestrationEngine(repo, loader, store)
@@ -399,12 +415,15 @@ class VibeBatonMCPServer:
             with store.daemon_launch(run_id, RunStatus.FAILED):
                 pid = _spawn_detached_daemon(repo, cfg_path, run_id)
             store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
-            return {
+            response: dict[str, Any] = {
                 "run_id": run_id,
                 "daemon_pid": pid,
                 "status": "STARTED",
                 "message": f"Pipeline '{run_id}' dispatched to detached background daemon (pid={pid}).",
             }
+            if readiness.warnings:
+                response["warnings"] = readiness.warnings
+            return response
 
         store = self._open_store(repo, cfg)
 
@@ -607,11 +626,17 @@ class VibeBatonMCPServer:
             }
         except Exception as exc:
             if method == "tools/call":
+                if isinstance(exc, _LaunchReadinessError):
+                    message = json.dumps({
+                        "error": str(exc), "code": "role_provider_not_ready", "not_ready": exc.not_ready,
+                    }, indent=2, ensure_ascii=False)
+                else:
+                    message = f"Error: {exc}"
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "result": {
-                        "content": [{"type": "text", "text": f"Error: {exc}"}],
+                        "content": [{"type": "text", "text": message}],
                         "isError": True,
                     },
                 }

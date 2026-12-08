@@ -145,7 +145,10 @@ class TestGuidedSessionApi(GuidedApiTestCase):
     def test_shipped_panel_with_an_unready_synthesizer_picks_ready_models_instead(self) -> None:
         claude = next(item for item in self.scan["drivers"] if item["id"] == "claude")
         claude["status"] = "installed_unauthenticated"
-        status, body = self._post("/api/runs/start", {"mode": "panel", "rfc_markdown": self.RFC})
+        status, body = self._post("/api/runs/start", {
+            "mode": "panel", "rfc_markdown": self.RFC,
+            "model_overrides": {"tactical_planner": "codex_sub:gpt-6.2-sol@high"},
+        })
         self.assertEqual(status, 201, body)
         recorded = [json.loads(e["payload_json"]) for e in self.store.get_events(body["run_id"], limit=-1)
                     if e["kind"] == "guided_launch_selection"]
@@ -154,6 +157,20 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         used = {panel["synthesizer_provider"], *(m["provider"] for m in panel["members"])}
         self.assertNotIn("claude_sub", used)
         self.assertEqual(len(panel["members"]), 3)
+
+    def test_ready_panel_still_requires_a_ready_tactical_planner(self) -> None:
+        claude = next(item for item in self.scan["drivers"] if item["id"] == "claude")
+        claude["status"] = "installed_unauthenticated"
+        status, body = self._post("/api/runs/start", {"mode": "panel", "rfc_markdown": self.RFC})
+        self.assertEqual(status, 409, body)
+        self.assertEqual(body["code"], "LAUNCH_PREFLIGHT")
+        self.assertEqual(body["codes"], ["role_provider_not_ready"])
+        self.assertEqual(body["not_ready"], [{
+            "role": "tactical_planner", "provider": "claude_sub", "reason": "not_authenticated",
+            "login_cmd": "claude auth login", "api_key_env": None,
+        }])
+        self.assertEqual(self.store.list_runs(), [])
+        self.assertEqual(self.spawn_calls, [])
 
     def _planned_specialists(self) -> list[dict]:
         snapshot = build_readiness_snapshot(self.repo, self.server.loader.current, self.credentials_path)

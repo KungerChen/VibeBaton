@@ -28,6 +28,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from tests.lineage_fixtures import LineageFixture
+from tests.readiness_fixtures import all_ready_host
 from tests.test_failure_diagnosis import EngineCliFake, FailedRun, FakeDiagnostician, ready_probe
 from vibebaton import credentials, diagnosis, web_diagnosis
 from vibebaton.db import StateStore
@@ -422,6 +423,7 @@ class WebStartAutoDiagnosisTests(_ServerCase):
     def test_web_start_diagnoses_its_failure_once(self) -> None:
         from vibebaton import cli
 
+        self.enterContext(all_ready_host())
         fixture = self.enterContext(LineageFixture())
         fixture.add_commit(".gitignore", ".baton/\n", "Ignore runtime files")
         repo = fixture.repo.resolve()

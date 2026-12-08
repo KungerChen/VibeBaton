@@ -22,6 +22,7 @@ import {
   ApiError,
   BatonApiClient,
   CrossReviewPlanChangedError,
+  DEFAULT_START_RUN_TIMEOUT_MS,
   type ApiErrorDetails,
   type ApprovalPolicySnapshot,
   type BrainstormTurnResult,
@@ -1132,6 +1133,82 @@ test('aborts a hanging startRun request after timeoutMs and rejects with status 
     await vi.advanceTimersByTimeAsync(15000);
     await rejection;
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('aborts a hanging startRun at the default 60 second deadline', async () => {
+  expect(DEFAULT_START_RUN_TIMEOUT_MS).toBe(60_000);
+  vi.useFakeTimers();
+  try {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(health))
+      .mockImplementationOnce((_url, init) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+        });
+      }));
+    const client = new BatonApiClient('', fetchImpl);
+    await client.init();
+
+    let settled = false;
+    const starting = client.startRun({ rfc_markdown: '# RFC', launch_request_id: 'key' });
+    const rejection = expect(starting).rejects.toMatchObject({ name: 'ApiError', status: 408 });
+    starting.catch(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await rejection;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('reads not_ready entries from a launch refusal and warnings from a successful launch', async () => {
+  const notReady = [{
+    role: 'tactical_planner', provider: 'claude_sub', reason: 'not_authenticated' as const,
+    login_cmd: 'claude auth login', api_key_env: null,
+  }];
+  const fetchImpl = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(health))
+    .mockResolvedValueOnce(Response.json({
+      error: 'Launch selection rejected', code: 'LAUNCH_PREFLIGHT', codes: ['role_provider_not_ready'], not_ready: notReady,
+    }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({
+      run_id: 'run-1', daemon_pid: 42, status: 'STARTED',
+      warnings: [{ code: 'role_fallback_only', role: 'tactical_planner', provider: 'claude_sub',
+        fallback: 'codex_sub', reason: 'not_authenticated', login_cmd: 'claude auth login', api_key_env: null }],
+    }));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  await expect(client.startRun({ rfc_markdown: '# RFC', launch_request_id: 'blocked' }))
+    .rejects.toMatchObject({ status: 409, data: { codes: ['role_provider_not_ready'], not_ready: notReady } });
+  await expect(client.startRun({ rfc_markdown: '# RFC', launch_request_id: 'fallback' })).resolves.toMatchObject({
+    run_id: 'run-1',
+    warnings: [expect.objectContaining({ code: 'role_fallback_only', fallback: 'codex_sub' })],
+  });
+});
+
+test('requestChanges waits past 60 seconds and returns the revision warnings', async () => {
+  vi.useFakeTimers();
+  try {
+    const revision = { run_id: 'parent', revision_run_id: 'child', status: 'SUPERSEDED', warnings: [{
+      code: 'role_fallback_only', role: 'tactical_planner', provider: 'claude_sub', fallback: 'codex_sub',
+      reason: 'not_authenticated', login_cmd: 'claude auth login', api_key_env: null,
+    }] };
+    const fetchImpl = healthyFetch().mockImplementationOnce(() => new Promise<Response>((resolve) => {
+      setTimeout(() => resolve(Response.json(revision)), 75_000);
+    }));
+    const client = new BatonApiClient('', fetchImpl);
+    await client.init();
+
+    const request = client.requestChanges('parent', 'Revise the blueprint');
+    const response = expect(request).resolves.toEqual(revision);
+    expect(fetchImpl).toHaveBeenLastCalledWith('/api/runs/parent/request-changes', jsonRequest('POST', { note: 'Revise the blueprint' }));
+    await vi.advanceTimersByTimeAsync(75_000);
+    await response;
   } finally {
     vi.useRealTimers();
   }

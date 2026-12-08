@@ -19,6 +19,7 @@ from unittest.mock import Mock, patch
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 
+from tests.readiness_fixtures import all_ready_host
 from vibebaton import __version__, credentials
 from vibebaton.db import StateStore
 from vibebaton.schemas import RunStatus
@@ -161,6 +162,7 @@ class WebFullStackTests(unittest.TestCase):
         self.assertEqual(readiness["detected_commands"], ["python -m unittest"])
 
     def test_built_studio_serves_session_and_lineage_loop(self) -> None:
+        self.enterContext(all_ready_host())
         built_index = REPO / "web" / "dist" / "index.html"
         if not built_index.is_file():
             subprocess.run(

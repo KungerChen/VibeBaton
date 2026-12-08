@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import patch
 
 from tests.lineage_fixtures import LineageFixture
+from tests.readiness_fixtures import all_ready_host
 from vibebaton import diagnosis
 from vibebaton.cli_runner import CLIResult
 from vibebaton.config import BatonConfig, DiagnosisSettings, parse_config_dict
@@ -750,10 +751,11 @@ class AutoDiagnosisHookTests(unittest.TestCase):
     def cli_run(self) -> tuple[int, str]:
         from vibebaton import cli
 
-        code = cli.main([
-            "run", "--repo", str(self.repo), "--config", str(self.config_path), "--rfc", ".baton/00_RFC.md",
-            "--plan", ".baton/plan.json", "--override", "critical_executor=codex_sub:gpt-6.2-sol@max",
-        ])
+        with all_ready_host():
+            code = cli.main([
+                "run", "--repo", str(self.repo), "--config", str(self.config_path), "--rfc", ".baton/00_RFC.md",
+                "--plan", ".baton/plan.json", "--override", "critical_executor=codex_sub:gpt-6.2-sol@max",
+            ])
         return code, self.store().get_latest_run()["id"]
 
     def test_cli_run_diagnoses_its_failure_once(self) -> None:
@@ -791,7 +793,7 @@ class AutoDiagnosisHookTests(unittest.TestCase):
             return 4242
 
         mcp = VibeBatonMCPServer(default_repo=self.repo, explicit_config=self.config_path)
-        with patch("vibebaton.mcp_server._spawn_detached_daemon", new=daemon_in_process):
+        with all_ready_host(), patch("vibebaton.mcp_server._spawn_detached_daemon", new=daemon_in_process):
             started = mcp.dispatch_tool("baton_start", {
                 "rfc_path": ".baton/00_RFC.md", "plan_path": ".baton/plan.json", "model_overrides": EXECUTOR_OVERRIDE,
             })

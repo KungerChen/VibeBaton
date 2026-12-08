@@ -4,8 +4,8 @@ import { useNodesState } from '@xyflow/react';
 import {
   ApiError, CrossReviewPlanChangedError, type ApiMode, type ApprovalPolicySummary, type BatonApiClient, type CrossReviewSnapshot,
   type FinalizeAction, type GateReceipt, type GuidedSession, type GuidedSessionPatch, type GuidedSessionSnapshot,
-  type OpenDecision, type RecommendedLineup, type RunHandoff, type RunLineageFields, type RunPanelTraceResponse,
-  type RunSnapshot, type StopAndReplanResult, type UpdateRunApprovalPolicyResult, type WorkflowLineup,
+  type OpenDecision, type RecommendedLineup, type RoleFallbackWarning, type RunHandoff, type RunLineageFields,
+  type RunPanelTraceResponse, type RunSnapshot, type StopAndReplanResult, type UpdateRunApprovalPolicyResult, type WorkflowLineup,
 } from '../../api/client';
 import { graphToFlow } from '../../engine/flowAdapter';
 import {
@@ -51,8 +51,8 @@ import {
   type GuidedDecisionOption,
 } from './GuidedDecisionModal';
 import { GuidedFailedBanner } from './GuidedFailedBanner';
-import { LaunchApprovalContext, type LaunchApprovalFields } from './GuidedLaunchBar';
-import { GuidedSetupStep, workspaceReadiness, type SetupReadinessReport } from './GuidedSetupStep';
+import { fallbackWarningText, LaunchApprovalContext, type LaunchApprovalFields } from './GuidedLaunchBar';
+import { GuidedSetupStep, workspaceReadiness, type SetupReadinessInput, type SetupReadinessReport } from './GuidedSetupStep';
 import { GuidedSignOffPanel, loadSignOffLineage, type SignOffDeliverable, type SignOffSummary } from './GuidedSignOffPanel';
 import { isCompletedTask } from './signOffOutcome';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
@@ -508,7 +508,8 @@ function pendingReplanFromSession(session: GuidedSession): { runId: string; resu
 
 /** Launch a stopped parent's revision; recover an already created child after an uncertain response. */
 export async function startReplannedRevision(client: BatonApiClient, parentId: string,
-  payload: LaunchPayload & LaunchApprovalFields, expectedWorkspace?: WorkspaceIdentity): Promise<string> {
+  payload: LaunchPayload & LaunchApprovalFields, expectedWorkspace?: WorkspaceIdentity,
+  onWarnings?: (warnings: readonly RoleFallbackWarning[]) => void): Promise<string> {
   const pendingKey = (session: GuidedSession) => asRecord(session.workflow.guided_pending_launch)?.launch_request_id;
   const revisionNote = (session: GuidedSession) => {
     const revision = asRecord(session.brainstorm.guided_revision);
@@ -561,9 +562,12 @@ export async function startReplannedRevision(client: BatonApiClient, parentId: s
     if (result.run_id !== parentId || result.status !== 'SUPERSEDED' || !result.revision_run_id) {
       throw new ApiError(409, 'The revision response did not identify the parent and child runs.', { code: 'RUN_STALE' });
     }
+    onWarnings?.(result.warnings ?? []);
     return result.revision_run_id;
   } catch (failure) {
-    if (failure instanceof ApiError && failure.code === 'WORKSPACE_CHANGED') throw failure;
+    if (failure instanceof ApiError && (failure.code === 'WORKSPACE_CHANGED' || failure.code === 'LAUNCH_PREFLIGHT')) {
+      throw failure;
+    }
     try {
       const current = await client.getGuidedSession();
       if (workspace && !sameWorkspace(workspace, current.workspace ?? null)) {
@@ -579,6 +583,33 @@ export async function startReplannedRevision(client: BatonApiClient, parentId: s
     }
     throw failure;
   }
+}
+
+/** Provider ids whose tool is ready but whose scan did not confirm a sign-in. */
+export function unverifiedProviderIds(input: SetupReadinessInput | null | undefined): string[] {
+  if (!input?.scan) return [];
+  const entries = new Map(input.scan.drivers.map((entry) => [entry.id, entry]));
+  return [...new Set(input.drivers.flatMap((driver) => {
+    const entry = entries.get(driver.id);
+    return entry?.status === 'ready' && !(entry.auth_verified ?? false) ? driver.provider_ids : [];
+  }))];
+}
+
+/** Non-blocking fallback warnings from a successful launch or revision launch. */
+export function LaunchWarningsNotice({ warnings, locale }: {
+  warnings: readonly RoleFallbackWarning[]; locale: Locale;
+}) {
+  if (!warnings.length) return null;
+  return (
+    <div className="guided-workbench__notice" role="status">
+      <div className="min-w-0 break-words">
+        <strong>{MESSAGES[locale].guided.m3.launch.fallbackTitle}</strong>
+        {warnings.map((entry) => (
+          <p key={`${entry.role}|${entry.provider}|${entry.fallback}`}>{fallbackWarningText(entry, locale)}</p>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 export function formatReplanContext(context: StopAndReplanResult): string {
@@ -863,6 +894,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const [stopBusy, setStopBusy] = useState(false);
   const [stopPending, setStopPending] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
+  const [launchWarnings, setLaunchWarnings] = useState<{ runId: string; entries: readonly RoleFallbackWarning[] } | null>(null);
   const [staleRunId, setStaleRunId] = useState<string | null>(null);
   const [settling, setSettling] = useState<StopAndReplanResult | null>(null);
   const [findingCurrent, setFindingCurrent] = useState(false);
@@ -902,6 +934,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     setCarriedDraft(undefined);
     setLineup(null);
     setRunId(null);
+    setLaunchWarnings(null);
     setViewedRunId(null);
     setStep('setup');
   }, []);
@@ -940,6 +973,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     ? statusStep ?? 'live'
     : runId ? (stopBusy || stopPending || stale ? 'live'
       : statusStep ?? (session?.active_stage === 'signoff' ? 'signoff' : 'live')) : step;
+  const launchNotice = launchWarnings?.runId === shownRunId
+    ? <LaunchWarningsNotice warnings={launchWarnings.entries} locale={locale} /> : null;
   const hasSnapshot = snapshot !== null;
   const stageMismatch = useMemo(() => hasSnapshot && runLandingRequested && shownRunRoute
     ? canonicalLandingRoute(shownRunRoute, actualStage) : null,
@@ -968,6 +1003,9 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   useEffect(() => { onPaletteTargetsChange?.(); }, [runId, followedStage, hasDock, onPaletteTargetsChange]);
   // Readiness is shown on the capsule and only ever blocks launching; it never changes the stage.
   const team = session && Object.keys(session.workflow.lineup.roles).length ? session.workflow.lineup.roles : lineup?.roles ?? null;
+  // A ready tool without an auth check still counts as ready, but its sign-in is unverified.
+  const setupInput = setupReport?.input;
+  const authUnverified = useMemo(() => unverifiedProviderIds(setupInput), [setupInput]);
   const readiness = setupReport ? workspaceReadiness(setupReport.input, team) : null;
   const checkFailed = recheckFailed || (setupReport !== null && readiness === null && !setupReport.checking);
   const setupMounted = Boolean(session || apiMode === 'demo' || (apiMode === undefined && !guidedSession.loading));
@@ -1459,7 +1497,10 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
       const revisionPayload: LaunchPayload & LaunchApprovalFields = { launch_request_id: payload.launch_request_id, lineup: payload.lineup,
         rfc_markdown: payload.rfc_markdown, mode: payload.mode, preset: payload.preset,
         criterion_bindings: payload.criterion_bindings, ...approval };
-      return startReplannedRevision(client, replanContext.run_id, revisionPayload, loadedWorkspace).then((run_id) => ({ run_id }));
+      let warnings: readonly RoleFallbackWarning[] = [];
+      const runId = await startReplannedRevision(client, replanContext.run_id, revisionPayload, loadedWorkspace,
+        (next) => { warnings = next; });
+      return warnings.length ? { run_id: runId, warnings: [...warnings] } : { run_id: runId };
     },
   }), [client, replanContext, copy.crossReview.planChanged, copy.m3.brainstorm.stale, flushSession, awaitingCrossReview, locale,
     loadedWorkspace]);
@@ -1667,6 +1708,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
       setResolvedDecisionKey(null);
       setLastSignOff(null);
       setStaleRunId(null);
+      setLaunchWarnings(null);
       setStep('setup');
       setSetupOpen(false);
       setConfirmReset(false);
@@ -1894,9 +1936,17 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                   launchBlock={launchBlock}
                   onOpenSetup={() => setSetupOpen(true)}
                   checkReadiness={checkBeforeLaunch}
-                  onLaunched={(launchedRunId) => {
+                  authUnverified={authUnverified}
+                  onLaunched={(launchedRunId, warnings) => {
                     setStaleRunId(null);
                     setResolvedDecisionKey(null);
+                    if (replanContext && onToast) {
+                      onToast(copy.m3.revision.created, 'ok');
+                      if (warnings?.length) onToast(warnings.map((entry) => fallbackWarningText(entry, locale)).join(' '), 'ok');
+                      setLaunchWarnings(null);
+                    } else {
+                      setLaunchWarnings(warnings?.length ? { runId: launchedRunId, entries: warnings } : null);
+                    }
                     setRunId(launchedRunId);
                     setStep(nextStep('brainstorm'));
                     onFollowRun(launchedRunId);
@@ -1915,6 +1965,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
 
         {shownStep === 'live' && shownRunId && (
           <div className="guided-workbench__live">
+            {launchNotice}
             {/* The banners below belong to the current run; an older run only offers the way back above. */}
             {stale ? (
               <div className="guided-workbench__notice" role="status">
@@ -2178,6 +2229,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
 
         {shownStep === 'signoff' && shownRunId && snapshot && (
           <div className="guided-workbench__stage">
+            {launchNotice}
             <div className="guided-workbench__panel">
               <GuidedSignOffPanel
                 runId={shownRunId}

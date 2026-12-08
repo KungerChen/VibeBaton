@@ -15,6 +15,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from tests.assistant_fixtures import WORKSPACE_FAST_MODEL, WORKSPACE_RUN_IDS, make_workspace_pair, snapshot_side_effects
+from tests.readiness_fixtures import all_ready_host
 from vibebaton import credentials, diagnosis, guided_session, web_assistant, web_server
 from vibebaton.assistant_actions import ACTIONS, ActionContext, Card, propose
 from vibebaton.assistant_memory import LogRecord, MemoryStore
@@ -216,6 +217,7 @@ class AssistantCardApiTests(unittest.TestCase):
         self.assertEqual([p.name for p in run_dir_b.glob("*translation*")], [])
 
     def test_stale_blueprint_start_creates_no_run_and_does_not_start_a_daemon(self) -> None:
+        self.enterContext(all_ready_host())
         _, source = self.request("GET", "/api/guided/session")
         self.assertEqual(self.request("POST", "/api/workspace/select", {"path": str(self.repo_b)})[0], 200)
         self.server.store.update_run_status(WORKSPACE_RUN_IDS[1], RunStatus.COMPLETED)

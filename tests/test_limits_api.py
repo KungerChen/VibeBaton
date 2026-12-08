@@ -26,6 +26,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from tests.readiness_fixtures import all_ready_host
 from vibebaton import credentials
 from vibebaton.config import BatonConfig, HotReloadConfig, LimitSettings
 from vibebaton.db import StateStore
@@ -72,6 +73,7 @@ class _LimitsApiTestCase(unittest.TestCase):
         for key in credentials.SUPPORTED_KEYS:
             os.environ.pop(key, None)
         os.environ["VIBEBATON_DEV_ORIGINS"] = DEV_ORIGIN
+        self.enterContext(all_ready_host())
         self.provider_probe = Mock(side_effect=_fake_provider_probe)
         self.spawn_calls: list[tuple[Path, Path, str]] = []
 

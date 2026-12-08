@@ -14,12 +14,14 @@ import {
   type CriterionBindingInput,
   type GuidedSession,
   type L0ModelsResult,
+  type LaunchNotReadyEntry,
   type ModelCatalogResponse,
   type PanelSpecialist,
   type ProjectSize,
   type ProposeBindingsResponse,
   type RecommendedLineup,
   type RfcCheckHint,
+  type RoleFallbackWarning,
   type SavedLineupProfile,
   type WorkflowLineup,
   type WorkflowMode,
@@ -60,7 +62,7 @@ export { browserStorage, loadTypewriterPref, saveTypewriterPref, TYPEWRITER_CHAN
 /** The two backend calls this step needs; inject a fake in tests or the App's shared client. */
 export interface GuidedBrainstormApi {
   brainstormChat(payload: BrainstormChatRequest): Promise<BrainstormTurnResult>;
-  startRun(payload: LaunchPayload): Promise<{ run_id: string }>;
+  startRun(payload: LaunchPayload): Promise<{ run_id: string; warnings?: RoleFallbackWarning[] }>;
 }
 
 export interface BrainstormScenario {
@@ -367,7 +369,10 @@ export interface GuidedBrainstormStepProps {
   defaultsVersion?: number;
   locale: Locale;
   lineup: RecommendedLineup;
-  onLaunched(runId: string): void;
+  /** Warnings accompany a successful launch when a role starts on its ready fallback. */
+  onLaunched(runId: string, warnings?: readonly RoleFallbackWarning[]): void;
+  /** Provider ids whose tool is ready but whose sign-in could not be verified. */
+  authUnverified?: readonly string[];
   api?: GuidedBrainstormApi;
   /** Current project folder; the conversation is kept per project in localStorage. */
   projectPath?: string | null;
@@ -635,6 +640,8 @@ export async function startKeyedLaunch(options: {
   /** Exactly what the confirmation showed; ignored when a pending payload is replayed. */
   request: LaunchRequest;
   onPrepared(payload: LaunchPayload): void;
+  /** Called after a successful start, with the fallback warnings the server returned. */
+  onWarnings?(warnings: readonly RoleFallbackWarning[]): void;
 }): Promise<string> {
   const { api, session, persistence } = options;
   let payload = options.pending;
@@ -649,6 +656,7 @@ export async function startKeyedLaunch(options: {
     options.onPrepared(payload);
   }
   const result = await api.startRun(payload);
+  options.onWarnings?.(result.warnings ?? []);
   return result.run_id;
 }
 
@@ -670,7 +678,8 @@ function GuidedBrainstormWithSession(props: GuidedBrainstormStepProps & { servic
   return <GuidedBrainstormBody {...props} guidedSession={guidedSession} />;
 }
 
-function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, services, guidedSession, onBusyChange,
+function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [], api, projectPath, services, guidedSession,
+  onBusyChange,
   labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, allowReplanLaunch = false, onOpenBudget, launchBlock = null,
   onOpenSetup, onOpenProviders, launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
   workspaceSwitchPending = false }:
@@ -706,6 +715,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const [failedText, setFailedText] = useState<string | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [launchNotReady, setLaunchNotReady] = useState<readonly LaunchNotReadyEntry[]>([]);
   const [retryError, setRetryError] = useState<string | null>(null);
   const [modelChoice, setModelChoice] = useState<string | null>(null);
   const [models, setModels] = useState<L0ModelsResult>({ models: [], auto_selected: null });
@@ -1246,12 +1256,14 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   function changeLineup(next: RecommendedLineup) {
     // A hand-edited team is kept by every later recommendation.
     const custom = { ...next, customized: true };
+    setLaunchNotReady([]);
     setSelectedLineup(custom);
     saveWorkflow(custom, mode, preset);
   }
 
   function changeMode(next: WorkflowMode) {
     if (next === 'panel' && panelError) return;
+    setLaunchNotReady([]);
     setMode(next);
     const nextPreset = next === recommendation?.mode ? recommendation.preset : null;
     setPreset(nextPreset);
@@ -1367,6 +1379,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
     setTyping(null);
     setInput('');
     setError(null);
+    setLaunchNotReady([]);
     setFailedText(null);
     setRetryError(null);
     setRecommendation(null);
@@ -1393,6 +1406,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
       onBusyChange?.(true);
       setBusyAction('launch');
       setError(null);
+      setLaunchNotReady([]);
+      let warnings: readonly RoleFallbackWarning[] = [];
       try {
         // A new launch checks the workspace and tools again first; a saved pending request is only replayed.
         // The server's own check before starting still follows.
@@ -1405,7 +1420,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
           guidedSession.save({ brainstorm: { latest_rfc_draft: request.rfc_markdown, guided_pasted_rfc: request.rfc_markdown } });
         }
         const runId = await startKeyedLaunch({ api: api ?? defaultApi(), session, persistence: guidedSession,
-          pending: pendingLaunch, request, onPrepared: setPendingLaunch });
+          pending: pendingLaunch, request, onPrepared: setPendingLaunch,
+          onWarnings: (next) => { warnings = next; } });
         // The lean switch is a choice for this run only.
         guidedSession.save({ workflow: { guided_pending_launch: null, guided_lean_flow: null } });
         await guidedSession.flush().catch(() => {});
@@ -1428,10 +1444,13 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
         setPendingLaunch(null);
         setLeanFlow(true);
         closeConfirmation();
-        onLaunched(runId);
+        if (warnings.length) onLaunched(runId, warnings);
+        else onLaunched(runId);
         return runId;
       } catch (failure) {
         if (failure instanceof ApiError && failure.code === 'LAUNCH_PREFLIGHT') {
+          const notReady = failure.data?.not_ready ?? [];
+          setLaunchNotReady(notReady);
           const fallback = failure.data?.fallback;
           if (fallback) {
             if (pasting) setPasted({ text: request.rfc_markdown, recommendation: fallback });
@@ -1448,7 +1467,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
           closeConfirmation();
           guidedSession.save({ workflow: { guided_pending_launch: null } });
           void guidedSession.flush().catch(() => {});
-          setError(m3.launch.preflightFailed);
+          if (!notReady.length) setError(m3.launch.preflightFailed);
         } else {
           setError(`${localizeGuidedError(failure, locale)} ${m3.launch.uncertain}`);
         }
@@ -1689,6 +1708,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
           <GuidedLaunchBar recommendation={shownRecommendation} lineup={selectedLineup} mode={mode}
             primary={!suppressPrimary}
             previousSize={previousSize} showSwitch={showSwitch} panelFailure={panelError}
+            notReady={launchNotReady} authUnverified={authUnverified}
             panelists={request.panelists} onPanelistsChange={setCustomPanelists}
             panelAutoTeam={panelAutoTeam}
             savedPanelists={restorablePanelists}

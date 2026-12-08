@@ -11,6 +11,7 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
+from tests.readiness_fixtures import all_ready_host
 from vibebaton import cli, web_server, workflow_recommend
 from vibebaton.config import HotReloadConfig
 from vibebaton.db import StateStore
@@ -155,6 +156,7 @@ class PanelAutoTeamSwitchTests(unittest.TestCase):
             workflow_recommend.ProviderReadiness("gemini_sub", "cli", True, False),
         ), catalog=tuple(_CATALOG_MODELS))
         resolver = self.enterContext(patch("vibebaton.panel.resolve_cli_panel_settings", side_effect=PanelPhaseError("test")))
+        self.enterContext(all_ready_host())
         readiness = self.enterContext(patch.object(workflow_recommend, "build_readiness_snapshot", return_value=snapshot))
         self.enterContext(patch.object(cli, "default_credentials_path", return_value=credentials_path))
         self.enterContext(redirect_stdout(StringIO()))

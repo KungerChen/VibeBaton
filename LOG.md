@@ -4206,3 +4206,15 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 专项门禁通过，6 个模块共 69 项（115.239 秒）。全量门禁运行 188 个模块、2,375 项（530.478 秒，跳过 12 项），原阻塞的两个模块均通过。`test_conflict_resolver_engine.py` 单独重跑通过，记为 `FLAKY`。
 - 全量退出码为 `1`。`test_cli_usage_billing.py`、`test_gate_feedback.py`、`test_gates.py`、`test_wave1_cli_sandbox.py` 单独重跑仍失败。四项在 `5ccf2a0` 的干净快照中均复现。受控探针中 `taskkill /T /F` 返回 `Access denied`，测试子进程继续运行，导致超时或取消后仍能写入完成标记，或让临时目录因占用而无法清理。
 - 补修已自测。全量门禁待具备测试子进程终止权限的编排器宿主复验。本轮补修位于当前工作树，回退基准为 `5ccf2a0`。
+
+<a id="20261208-104337-p17-m2-readiness-remediation"></a>
+### [20261208-104337-p17-m2-readiness-remediation] Phase 17 M2 发车就绪门禁补修
+
+- 2026-12-08 10:43 PST。在 `baton/8c6418/ms-m2` 按 M2 补修授权处理全量门禁反馈。起始工作树干净，基准提交为 `5a2f302`。只读核对运行 `8c6418` 的 M2 事件，开放的范围挂账为零。
+- 修复前的四模块复跑复现全部阻塞。`tests/test_cli_registry.py` 纳入 RFC 新增的 `auth_verified`，并校验认证检查成功、认证失败和仅探测到版本三种结果。两套交叉审阅测试复用全部就绪夹具，覆盖无效阵容、过期确认和重新确认后的发车。
+- `tests/test_guided_session_api.py` 为自动改组的成功用例显式指定就绪的规划者。新增 HTTP 回归验证自动会诊阵容就绪时，未认证且没有可用备用的规划者仍触发 `role_provider_not_ready`，且没有创建运行或启动守护进程。
+- 原失败的四个模块复跑 98 项通过。M2 专项门禁 19 个模块、286 项通过。前端 163 个文件、2,387 项测试通过，类型检查和生产构建通过。
+- 全量运行另外发现通用运行 API、Guided 发车和助手换工作区的发车用例依赖宿主登录状态。已在 `tests/test_web_server.py`、`tests/test_guided_api.py` 和 `tests/test_assistant_cards_api.py` 接入共享夹具，所涉 23 项用例复跑通过。
+- 补修后的全量门禁运行 189 个模块、2,408 项测试，用时 625.083 秒，跳过 12 项。七个发车相关修复模块首轮均通过。`test_conflict_resolver_engine.py` 单独重跑通过，记为 `FLAKY`。
+- 全量门禁退出码为 `1`。`test_cli_usage_billing.py`、`test_gate_feedback.py`、`test_gates.py` 与 `test_wave1_cli_sandbox.py` 的终止、取消或清理失败在 `5a2f302` 的干净快照中均复现。受控探针的 `taskkill /T /F` 返回 `Access denied`，测试子进程仍在运行。全量和基准输出分别保存在系统临时目录的 `vibebaton-p17-m2-20261208-104337-python-final.log` 和 `vibebaton-p17-m2-20261208-104337-python-baseline.log`。
+- 补修已自测，待编排器宿主全量复验和用户验收。变更位于当前工作树，Git 回退基准为 `5a2f302`。

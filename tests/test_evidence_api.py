@@ -19,6 +19,7 @@ from pathlib import Path
 # The editable install may point to the main checkout, not this worktree.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase
 from vibebaton.schemas import MilestoneSpec, PlanDAG, TaskSpec
 
@@ -31,6 +32,10 @@ RFC = (
 
 
 class EvidenceApiTests(GuidedApiTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(all_ready_host())
+
     def launch(self) -> str:
         status, body = self._post("/api/runs/start", {"rfc_markdown": RFC, "launch_request_id": "evidence-1"})
         self.assertEqual(status, 201, body)

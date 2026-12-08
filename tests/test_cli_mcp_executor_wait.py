@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.readiness_fixtures import all_ready_host
 from vibebaton import cli, mcp_server
 from vibebaton.db import ActiveRunError, StateStore
 from vibebaton.mcp_server import VibeBatonMCPServer
@@ -60,7 +61,7 @@ class TestCliMcpExecutorWait(unittest.TestCase):
             with self.assertRaises(OSError):
                 self.mcp.dispatch_tool("baton_control", {"run_id": self.run_id, "action": "resume"})
             self.assertEqual(self._status(), "PAUSED")
-            with self.assertRaises(OSError):
+            with all_ready_host(), self.assertRaises(OSError):
                 self.mcp.dispatch_tool("baton_start", {"rfc_path": "00_RFC.md"})
         latest = self.store.get_latest_run()
         self.assertEqual(latest["status"], "FAILED")
@@ -119,7 +120,7 @@ class TestCliMcpExecutorWait(unittest.TestCase):
         self.store.release_run_execution(self.run_id, self.token)
         plan = self.repo / "scope-plan.json"
         plan.write_text("{}", encoding="utf-8")
-        with patch.object(mcp_server, "_spawn_detached_daemon", side_effect=self._spawn):
+        with all_ready_host(), patch.object(mcp_server, "_spawn_detached_daemon", side_effect=self._spawn):
             result = self.mcp.dispatch_tool("baton_start", {"rfc_path": "00_RFC.md", "plan_path": plan.name})
             self.assertEqual(Path(self.store.get_run(result["run_id"])["plan_path"]), plan)
             with self.assertRaisesRegex(ValueError, "Plan file missing"):

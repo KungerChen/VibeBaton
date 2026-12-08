@@ -4,8 +4,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import {
   ApiError, BatonApiClient, type ApiMode, type CliDriver, type GuidedSession, type GuidedSessionPatch,
-  type OpenDecision, type RecommendedLineup, type RunHandoff, type RunHandoffsResponse, type RunSnapshot,
-  type StopAndReplanResult, type UpdateRunApprovalPolicyResult, type WorkflowLineup,
+  type OpenDecision, type RecommendedLineup, type RoleFallbackWarning, type RunHandoff, type RunHandoffsResponse,
+  type RunSnapshot, type StopAndReplanResult, type UpdateRunApprovalPolicyResult, type WorkflowLineup,
   type WorkspaceInfo,
 } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
@@ -34,6 +34,7 @@ import {
   canonicalLandingRoute,
   GUIDED_STEPS,
   GuidedWorkbench,
+  LaunchWarningsNotice,
   LANDING_IDS,
   landingRouteKey,
   landingStageForRun,
@@ -44,6 +45,7 @@ import {
   signOffSummaryFromSnapshot,
   stepFromRun,
   taskIdFromNodeId,
+  unverifiedProviderIds,
   useGuidedWorkbenchView,
   waitingDecision,
   type GuidedWorkbenchProps,
@@ -310,6 +312,31 @@ describe('GuidedWorkbench', () => {
     expect(workbenchSource).toContain('apiMode={apiMode}');
     expect(workbenchSource).not.toContain('guided-workbench__team-bar');
     expect(workbenchSource).not.toContain('guided-workbench__step-btn');
+  });
+
+  test('lists only ready tools whose sign-in was not verified', () => {
+    const verified = readinessInput();
+    verified.scan!.drivers[0].auth_verified = true;
+    expect(unverifiedProviderIds(verified)).toEqual([]);
+    const unverified = readinessInput();
+    unverified.scan!.drivers[0].auth_verified = false;
+    expect(unverifiedProviderIds(unverified)).toEqual(['codex']);
+    // Older scans omit the field; it reads as false.
+    expect(unverifiedProviderIds(readinessInput())).toEqual(['codex']);
+    expect(unverifiedProviderIds(readinessInput({ ready: false }))).toEqual([]);
+    expect(unverifiedProviderIds(null)).toEqual([]);
+  });
+
+  test('shows fallback warnings as a non-blocking notice after a launch', () => {
+    const warnings: RoleFallbackWarning[] = [{
+      code: 'role_fallback_only', role: 'tactical_planner', provider: 'claude_sub', fallback: 'codex_sub',
+      reason: 'not_installed', login_cmd: 'claude auth login', api_key_env: null,
+    }];
+    const html = renderToStaticMarkup(createElement(LaunchWarningsNotice, { warnings, locale: 'en' }));
+    expect(html).toContain('role="status"');
+    expect(html).toContain(MESSAGES.en.guided.m3.launch.fallbackTitle);
+    expect(html).toContain('L1 Tactical Planner is using fallback OpenAI Codex because Claude Code is not ready.');
+    expect(renderToStaticMarkup(createElement(LaunchWarningsNotice, { warnings: [], locale: 'en' }))).toBe('');
   });
 });
 
@@ -671,8 +698,13 @@ describe('GuidedWorkbench live interactions', () => {
     expect(api.brainstormChat).toHaveBeenCalledTimes(2);
   });
 
-  test.each([{ gates: undefined }, { gates: ['final_merge'] as const }])('forwards replan bindings and saved approval choice %j', async ({ gates }) => {
+  test.each([
+    { gates: undefined, hasWarnings: false },
+    { gates: ['final_merge'] as const, hasWarnings: true },
+  ])('forwards revision bindings and policy and shows the success toast %j', async ({ gates, hasWarnings }) => {
     setup(snapshot({ id: 'r1', status: 'SUPERSEDED' }));
+    const toast = vi.fn();
+    extra.onToast = toast;
     const context: StopAndReplanResult = { ok: true, status: 'SUPERSEDED', run_id: 'r1',
       failed_tasks: [], last_errors: {}, current_sha: 'abc', run_summary: 'Build failed' };
     const payload: LaunchPayload = {
@@ -684,8 +716,13 @@ describe('GuidedWorkbench live interactions', () => {
     stored.active_stage = 'blueprint';
     stored.brainstorm.replan_contexts = { r1: JSON.stringify(context) };
     stored.workflow.guided_pending_launch = { ...payload, ...(gates ? { approval_policy: gates } : {}) };
+    const warning: RoleFallbackWarning = {
+      code: 'role_fallback_only', role: 'tactical_planner', provider: 'claude_sub', fallback: 'codex_sub',
+      reason: 'not_installed', login_cmd: 'claude auth login', api_key_env: null,
+    };
+    const warnings = hasWarnings ? { warnings: [warning] } : {};
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
-      run_id: 'r1', status: 'SUPERSEDED', revision_run_id: 'r2',
+      run_id: 'r1', status: 'SUPERSEDED', revision_run_id: 'r2', ...warnings,
     }));
     const wireClient = new BatonApiClient('', fetchImpl);
     wireClient.mode = 'local';
@@ -693,14 +730,22 @@ describe('GuidedWorkbench live interactions', () => {
     api.requestChanges = wireClient.requestChanges.bind(wireClient);
 
     await mount();
-    const brainstormApi = find((node) => node.type === GuidedBrainstormStep).props.api as GuidedBrainstormApi;
-    await expect(brainstormApi.startRun(payload)).resolves.toEqual({ run_id: 'r2' });
+    const launchProps = find((node) => node.type === GuidedBrainstormStep).props;
+    const result = await (launchProps.api as GuidedBrainstormApi).startRun(payload);
+    expect(result).toEqual({ run_id: 'r2', ...warnings });
     const note = `Revised blueprint:\n\n${payload.rfc_markdown}`;
     expect(requestChanges).toHaveBeenCalledWith('r1', note, payload.criterion_bindings, ...(gates ? [gates] : []));
     expect(fetchImpl).toHaveBeenCalledWith('/api/runs/r1/request-changes', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ note, criterion_bindings: payload.criterion_bindings, approval_policy: gates }),
     });
+    await act(async () => {
+      (launchProps.onLaunched as (id: string, warnings?: readonly RoleFallbackWarning[]) => void)(result.run_id, result.warnings);
+    });
+    expect(toast).toHaveBeenNthCalledWith(1, MESSAGES.en.guided.m3.revision.created, 'ok');
+    if (hasWarnings) expect(toast).toHaveBeenNthCalledWith(2,
+      'L1 Tactical Planner is using fallback OpenAI Codex because Claude Code is not ready.', 'ok');
+    expect(toast).toHaveBeenCalledTimes(hasWarnings ? 2 : 1);
   });
 
   test('a superseded 409 removes actions and returns to the current run', async () => {
@@ -995,6 +1040,30 @@ describe('GuidedWorkbench live interactions', () => {
     expect(body().props['data-step']).toBe('brainstorm');
     expect(wizard().props.autoContinue).toBe(false);
     expect(wizardPanel().props.hidden).toBe(true);
+  });
+
+  test('shows launch warnings on the live build after a successful launch', async () => {
+    atStage('blueprint');
+    extra.onSelectRun = vi.fn();
+    const rerender = await mount();
+    const warning: RoleFallbackWarning = {
+      code: 'role_fallback_only', role: 'tactical_planner', provider: 'claude_sub', fallback: 'codex_sub',
+      reason: 'not_installed', login_cmd: 'claude auth login', api_key_env: null,
+    };
+    await act(async () => {
+      (brainstorm().props.onLaunched as (id: string, warnings?: readonly RoleFallbackWarning[]) => void)('r1', [warning]);
+    });
+    expect(body().props['data-step']).toBe('live');
+    const notice = find((node) => node.type === LaunchWarningsNotice);
+    expect(notice.props.warnings).toEqual([warning]);
+    const html = renderToStaticMarkup(createElement(LaunchWarningsNotice,
+      notice.props as Parameters<typeof LaunchWarningsNotice>[0]));
+    expect(html).toContain('role="status"');
+    expect(html).toContain(MESSAGES.en.guided.m3.launch.fallbackTitle);
+    expect(html).toContain('L1 Tactical Planner is using fallback OpenAI Codex because Claude Code is not ready.');
+
+    await land('#/run/older/build', rerender);
+    expect(elements(view).some((node) => node.type === LaunchWarningsNotice)).toBe(false);
   });
 
   test('a session left on setup with something missing opens the wizard and names the reason on the capsule', async () => {

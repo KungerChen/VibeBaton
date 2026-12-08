@@ -68,6 +68,8 @@ export interface ApiErrorDetails extends RunApprovalState {
   run_id?: string;
   run_status?: RunStatus;
   policy_version?: number;
+  /** Present on a LAUNCH_PREFLIGHT refusal when a role's primary provider is not ready. */
+  not_ready?: LaunchNotReadyEntry[];
   [key: string]: unknown;
 }
 
@@ -223,6 +225,8 @@ export interface CliScanEntry {
   prereq_missing: string[];
   reason_en: string;
   reason_zh: string;
+  /** True only when the driver's auth check passed; absent on older scans. */
+  auth_verified?: boolean;
 }
 
 export interface CliScanResult {
@@ -680,9 +684,29 @@ export type GuidedLaunchRunRequest = Omit<LaunchRunRequest, 'role_providers' | '
   cross_review?: boolean;
   cross_review_snapshot?: CrossReviewSnapshot;
 };
-export type StartRunResult =
+export type RoleReadinessReason = 'not_installed' | 'not_authenticated' | 'missing_key' | 'unknown';
+
+/** A role whose primary provider cannot run, with the applicable remediation detail. */
+export interface LaunchNotReadyEntry {
+  role: string;
+  provider: string;
+  reason: RoleReadinessReason;
+  login_cmd: string | null;
+  api_key_env: string | null;
+}
+
+/** A role that can use a ready fallback. */
+export interface RoleFallbackWarning extends LaunchNotReadyEntry {
+  code: 'role_fallback_only';
+  fallback: string;
+}
+
+type LaunchWarnings = { warnings?: RoleFallbackWarning[] };
+
+export type StartRunResult = LaunchWarnings & (
   | { run_id: string; daemon_pid: number; status: 'STARTED'; reused?: false }
-  | { run_id: string; daemon_pid: null; status: string; reused: true };
+  | { run_id: string; daemon_pid: null; status: string; reused: true }
+);
 
 export type RunTaskTestStatus = 'passed' | 'failed' | 'not_run' | 'not_configured';
 
@@ -1145,7 +1169,7 @@ export interface RunEvidenceResponse {
   task_summaries?: Record<string, string>;
 }
 
-export type RevisionResult = FinalizeResult & {
+export type RevisionResult = FinalizeResult & LaunchWarnings & {
   action: 'revise'; status: 'SUPERSEDED'; revisions_path: string;
   revision_run_id: string; revision_status: string; daemon_pid: number;
   approval_policy?: ApprovalPolicySnapshot;
@@ -1182,7 +1206,7 @@ export type ApproveAndMergeResult =
   | { kind: 'dirty_worktree'; error: ApiError; dirty_files: string[]; dirty_entries: DirtyWorktreeEntry[] };
 
 const DEMO_DOCTOR_LATENCY_MS = 5000;
-export const DEFAULT_START_RUN_TIMEOUT_MS = 15_000;
+export const DEFAULT_START_RUN_TIMEOUT_MS = 60_000;
 const CREDENTIAL_KEYS = ['GEMINI_API_KEY', 'DEEPSEEK_API_KEY', 'OPENAI_API_KEY', 'OPENCODE_API_KEY', 'ANTHROPIC_API_KEY'] as const;
 
 // Representative rows from the server's built-in catalog.

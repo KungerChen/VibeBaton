@@ -14,6 +14,7 @@ from typing import Any
 # The editable install may point to the main checkout, not this worktree.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase, _git
 from vibebaton.schemas import RunStatus
 
@@ -31,6 +32,10 @@ SUPERSEDED_REQUESTS: tuple[tuple[str, str, dict[str, Any]], ...] = (
 
 
 class TestLineageSupersededApi(GuidedApiTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(all_ready_host())
+
     def launch(self) -> str:
         status, body = self._post("/api/runs/start", {
             "rfc_markdown": "# RFC\n\nImplement the requested change.\n",

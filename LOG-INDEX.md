@@ -300,3 +300,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261208-235950-studio-copy-advisor-pass | 2026-12-08 | 全站九个界面文案与交互经 Gemini 顾问复核：采纳 106 条，检查员问题与走查发现均已修 | [LOG.md:4123](LOG.md#20261208-235950-studio-copy-advisor-pass) | 0d5e9e4..519c303 与本条记录
 20261209-003000-p17-rfc-promoted | 2026-12-09 | Phase 17 立项：发车起点、登录就绪、门禁启动失败；两轮对抗复核修正 44 处 | [LOG.md:4176](LOG.md#20261209-003000-p17-rfc-promoted) | 本条提交
 20261208-083529-p17-m1-lineage-remediation | 2026-12-08 | Phase 17 M1 发车夹具、Git 仓库探测与跨入口活动运行回归 | [LOG.md](LOG.md#20261208-083529-p17-m1-lineage-remediation) | 专项通过，全量待宿主复验
+20261208-104337-p17-m2-readiness-remediation | 2026-12-08 | Phase 17 M2 扫描字段契约、离线发车夹具与规划者前置检查回归 | [LOG.md](LOG.md#20261208-104337-p17-m2-readiness-remediation) | 已自测，全量待宿主复验

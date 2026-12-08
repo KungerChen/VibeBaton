@@ -19,6 +19,7 @@ from typing import Any
 from unittest.mock import patch
 
 from tests.lineage_fixtures import LineageFixture
+from tests.readiness_fixtures import all_ready_host
 from tests.test_failure_diagnosis import LINEUP, FailedRun, FakeDiagnostician, ready_probe, verdict
 from tests.test_failure_diagnosis_web import _RunServerCase
 from vibebaton import diagnosis
@@ -355,10 +356,11 @@ class PinnedKeysCase(unittest.TestCase):
     def cli_run(self) -> tuple[int, str]:
         from vibebaton import cli
 
-        code = cli.main([
-            "run", "--repo", str(self.repo), "--config", str(self.config_path), "--rfc", ".baton/00_RFC.md",
-            "--plan", ".baton/plan.json", "--override", "critical_executor=codex_sub:gpt-6.2-sol@max",
-        ])
+        with all_ready_host():
+            code = cli.main([
+                "run", "--repo", str(self.repo), "--config", str(self.config_path), "--rfc", ".baton/00_RFC.md",
+                "--plan", ".baton/plan.json", "--override", "critical_executor=codex_sub:gpt-6.2-sol@max",
+            ])
         return code, self.store.get_latest_run()["id"]
 
     def events(self, run_id: str, kind: str) -> list[dict[str, Any]]:

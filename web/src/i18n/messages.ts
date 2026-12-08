@@ -84,6 +84,20 @@ const GUIDED_M3_EN = {
     blocked: 'Complete the blueprint and select a ready team before starting.',
     uncertain: 'The start result is unknown. Retry with the same request to check.',
     preflightFailed: 'The selected team is no longer ready. Review the available options.',
+    notReadyTitle: 'Some roles cannot start',
+    notReady: {
+      notInstalled: (tool: string, role: string) => `${tool} for ${role} is not installed`,
+      notAuthenticated: (tool: string, role: string, command: string) =>
+        `${tool} for ${role} is not signed in. Run \`${command}\` in a terminal.`,
+      notAuthenticatedPrompt: (tool: string, role: string, command: string) =>
+        `${tool} for ${role} is not signed in. Run \`${command}\` and follow the prompts to sign in.`,
+      missingKey: (tool: string, role: string, key: string) =>
+        `${tool} for ${role} is missing an API key. Check ${key}.`,
+      unknown: (tool: string, role: string) => `${tool} for ${role} is unavailable. Run \`baton doctor\` to check.`,
+    },
+    fallbackTitle: 'Using fallback models',
+    fallbackOnly: (role: string, provider: string, fallback: string) =>
+      `${role} is using fallback ${fallback} because ${provider} is not ready.`,
     activeRun: 'A build is already active.',
     flowLean: 'Lean flow: one model builds it and another reviews it, with no separate planning step. The checks and your final sign-off still run.',
     flowFull: 'Full flow: the work is planned first, then built and reviewed.',
@@ -605,6 +619,16 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     blocked: '请先完成蓝图并选择已就绪的团队。',
     uncertain: '启动结果尚不确定，请使用同一请求重试以确认。',
     preflightFailed: '所选团队已不再就绪，请检查可用选项。',
+    notReadyTitle: '部分角色无法启动',
+    notReady: {
+      notInstalled: (tool, role) => `${role} 的 ${tool} 未安装`,
+      notAuthenticated: (tool, role, command) => `${role} 的 ${tool} 未登录：在终端运行 \`${command}\``,
+      notAuthenticatedPrompt: (tool, role, command) => `${role} 的 ${tool} 未登录：运行 \`${command}\` 并按提示登录`,
+      missingKey: (tool, role, key) => `${role} 的 ${tool} 缺少密钥：检查 ${key}`,
+      unknown: (tool, role) => `${role} 的 ${tool} 不可用，请运行 \`baton doctor\` 检查`,
+    },
+    fallbackTitle: '已使用备用模型',
+    fallbackOnly: (role, provider, fallback) => `${role} 的主工具 ${provider} 未就绪，本次运行改用备用 ${fallback}。`,
     activeRun: '已有施工正在进行。',
     flowLean: '精简流程：一个模型施工、另一个模型审查，不单独做规划；检查和最后的验收照常进行。',
     flowFull: '完整流程：先做规划，再施工和审查。',
@@ -2104,6 +2128,8 @@ export interface Messages {
       openingLogin: string;
       needsLogin: string;
       ready: string;
+      loginUnverified: string;
+      loginUnverifiedForTool: (tool: string) => string;
       missing: string;
       tiers: { official: string; community: string };
       lineupReady: string;
@@ -3468,6 +3494,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         openingLogin: 'Opening sign-in...',
         needsLogin: 'Sign-in needed',
         ready: 'Ready',
+        loginUnverified: 'Login unverified',
+        loginUnverifiedForTool: (tool) => `${tool}: Login unverified`,
         missing: 'Not installed',
         tiers: { official: 'Official', community: 'Community' },
         lineupReady: 'Your lineup is ready.',
@@ -4919,6 +4947,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         openingLogin: '正在打开登录窗口……',
         needsLogin: '需要登录',
         ready: '已就绪',
+        loginUnverified: '未核实登录',
+        loginUnverifiedForTool: (tool) => `${tool}：未核实登录`,
         missing: '未安装',
         tiers: { official: '官方', community: '社区' },
         lineupReady: '阵容已就绪。',

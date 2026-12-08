@@ -23,6 +23,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from tests.readiness_fixtures import all_ready_host
 from vibebaton import __version__, cli, credentials
 from vibebaton.config import BatonConfig, DaemonSettings, HotReloadConfig, PolicySettings
 from vibebaton.db import StateStore
@@ -1315,6 +1316,10 @@ class TestTomlRoleEditor(unittest.TestCase):
 
 class TestRunApi(WebServerTestCase):
     RFC_MARKDOWN = "# Test RFC\n\nA canvas run.\n"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(all_ready_host())
 
     def _start_run(self, **options: Any) -> str:
         status, _, result = self.send_json(

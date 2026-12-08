@@ -496,13 +496,35 @@
   font-size: var(--fs-meta);
 }
 
-.guided-launch-bar__unverified {
+.guided-launch-bar__unverified,
+.guided-launch-bar__login-unverified {
   margin-left: 0.25rem;
   padding: 0 0.25rem;
   border: 1px dashed var(--border);
   border-radius: 0.25rem;
   color: var(--muted-foreground);
   font-size: var(--fs-meta);
+}
+
+.guided-launch-bar__not-ready {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--secondary);
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+
+.guided-launch-bar__not-ready p {
+  margin: 0;
+  font-size: var(--fs-meta);
+}
+
+.guided-launch-bar__not-ready-title {
+  font-weight: var(--fw-strong);
 }
 
 .guided-launch-bar__role .guided-launch-bar__speed {

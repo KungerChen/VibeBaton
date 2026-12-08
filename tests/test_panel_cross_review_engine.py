@@ -44,8 +44,9 @@ from vibebaton.panel import (
 from vibebaton.panel_cross_review import build_confirmation_snapshot, canonical_model_key
 from vibebaton.report import compute_run_limit_state, compute_run_telemetry
 from vibebaton.schemas import RunStatus
-from vibebaton.workflow_recommend import ProviderReadiness, ReadinessSnapshot
+from vibebaton.workflow_recommend import ReadinessSnapshot
 
+from tests.readiness_fixtures import all_ready_host, make_readiness_snapshot
 from tests.test_panel_engine import PLAN, PanelEngineTestCase
 from tests.test_panel_isolation import _COMMITTED, _FAKE_CLI, _TRACKED, _USER_EDIT, _snapshot
 from tests.test_web_server import WebServerTestCase
@@ -549,6 +550,10 @@ class CrossReviewStartTest(WebServerTestCase):
     SYNTHESIZER = {"provider": "gemini_http", "model": "gemini-4-neon@medium"}
     PAYLOAD = {"mode": "panel", "rfc_markdown": RFC, "cross_review": True}
 
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(all_ready_host())
+
     def ready_team(self, *models: str) -> tuple[ReadinessSnapshot, PanelSettings]:
         settings = _settings(models)
         settings.members = [replace(member, provider="gemini_http") for member in settings.members]
@@ -556,7 +561,7 @@ class CrossReviewStartTest(WebServerTestCase):
         settings.synthesizer_model = self.SYNTHESIZER["model"]
         plan = panel_plan(settings, "auto", None)
         return ReadinessSnapshot(
-            (ProviderReadiness("gemini_http", "http", True, True),),
+            providers=make_readiness_snapshot(self.server.loader.current).providers,
             panelist_providers=("gemini_http",), synthesizer_provider="gemini_http",
             panel_members=tuple({key: member[key] for key in ("id", "perspective", "provider", "model")}
                                 for member in plan["members"]),

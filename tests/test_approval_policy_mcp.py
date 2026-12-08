@@ -10,6 +10,7 @@ from typing import Any
 from unittest.mock import patch
 
 from tests.approval_policy_fixtures import events_of_kind, make_repo_with_policy
+from tests.readiness_fixtures import all_ready_host
 from vibebaton import mcp_server
 from vibebaton.approval_policy import ALLOWED_APPROVAL_GATES, APPROVAL_PRESETS, ApprovalPolicy
 from vibebaton.db import StateStore
@@ -57,7 +58,7 @@ class _ApprovalPolicyMCPCase(unittest.TestCase):
         return result["isError"], result["content"][0]["text"]
 
     def start(self, **options: object) -> tuple[dict[str, Any], str]:
-        with patch.object(mcp_server, "_spawn_detached_daemon", side_effect=self.fake_spawn):
+        with all_ready_host(), patch.object(mcp_server, "_spawn_detached_daemon", side_effect=self.fake_spawn):
             is_error, text = self.call_tool(
                 "baton_start", {"rfc_path": ".baton/00_RFC.md", **options},
             )

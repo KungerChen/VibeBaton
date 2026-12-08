@@ -2,8 +2,9 @@ import { Term } from '../term/Term';
 import { deviceReducesMotion } from '../../lib/motion';
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type {
-  ApprovalPolicySummary, CriterionBindingInput, CrossReviewSnapshot, GuidedLaunchRunRequest, PanelSpecialist, ModelCatalogResponse,
-  ProjectSize, RecommendedLineup, SavedLineupProfile, WorkflowLineup, WorkflowMode, WorkflowRecommendation,
+  ApprovalPolicySummary, CriterionBindingInput, CrossReviewSnapshot, GuidedLaunchRunRequest, LaunchNotReadyEntry, PanelSpecialist,
+  ModelCatalogResponse, ProjectSize, RecommendedLineup, RoleFallbackWarning, SavedLineupProfile, WorkflowLineup, WorkflowMode,
+  WorkflowRecommendation,
 } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type GuidedM3Messages, type Locale } from '../../i18n/messages';
@@ -11,6 +12,7 @@ import { formatProviderDisplay, translateRole } from '../../i18n/presets';
 import { APPROVAL_GATES, APPROVAL_PRESETS, derivePreset, type ApprovalGate } from '../../policy/approvalPolicy';
 import { CrossReviewLaunchContext, needsCrossReviewConfirmation } from '../inspector/launchWizard';
 import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
+import { MarkdownInline } from '../ui/MarkdownView';
 import { Switch } from '../ui/switch';
 import { buildSnapshot, eligibility, plannedCalls } from './crossReview';
 import { CrossReviewConfirmModal } from './CrossReviewConfirmModal';
@@ -34,19 +36,64 @@ export interface TeamRow {
   tool: string;
   model: string;
   effort: string;
+  authUnverified?: true;
 }
 
 function fill(template: string, values: Record<string, string>): string {
   return template.replace(/\{(\w+)\}/g, (match, key: string) => values[key] ?? match);
 }
 
+const PROMPT_LOGIN_COMMANDS = new Set(['dsh', 'gemini', 'agy']);
+
+/** One remediation line for a blocked role, chosen by the server's reason code. */
+export function notReadyHint(entry: LaunchNotReadyEntry, locale: Locale): string {
+  const copy = MESSAGES[locale].guided.m3.launch.notReady;
+  const role = translateRole(entry.role, locale);
+  const tool = formatProviderDisplay(entry.provider);
+  if (entry.reason === 'not_installed') return copy.notInstalled(tool, role);
+  if (entry.reason === 'not_authenticated' && entry.login_cmd) {
+    const command = entry.login_cmd;
+    return PROMPT_LOGIN_COMMANDS.has(command.trim().split(/\s+/, 1)[0])
+      ? copy.notAuthenticatedPrompt(tool, role, command)
+      : copy.notAuthenticated(tool, role, command);
+  }
+  if (entry.reason === 'missing_key' && entry.api_key_env) return copy.missingKey(tool, role, entry.api_key_env);
+  return copy.unknown(tool, role);
+}
+
+/** One non-blocking line for a role that starts on its ready fallback. */
+export function fallbackWarningText(entry: RoleFallbackWarning, locale: Locale): string {
+  return MESSAGES[locale].guided.m3.launch.fallbackOnly(
+    translateRole(entry.role, locale),
+    formatProviderDisplay(entry.provider),
+    formatProviderDisplay(entry.fallback),
+  );
+}
+
+/** The preflight refusal hints, one per role the server reported. */
+export function LaunchNotReadyHints({ entries, locale }: {
+  entries: readonly LaunchNotReadyEntry[]; locale: Locale;
+}) {
+  if (!entries.length) return null;
+  return (
+    <div className="guided-launch-bar__not-ready" role="alert">
+      <p className="guided-launch-bar__not-ready-title">{MESSAGES[locale].guided.m3.launch.notReadyTitle}</p>
+      {entries.map((entry) => (
+        <p key={`${entry.role}|${entry.provider}|${entry.reason}`}>
+          <MarkdownInline text={notReadyHint(entry, locale)} />
+        </p>
+      ))}
+    </div>
+  );
+}
+
 function sizeWord(size: ProjectSize | null, copy: RecommendationCopy): string {
   return size ? copy.sizeWords[size] : copy.sizeWords.medium;
 }
 
-/** One row per role with display names only: tool, catalog model label, effort label. */
+/** One row per role with its tool, model, effort and any sign-in badge. */
 export function teamRows(lineup: Pick<RecommendedLineup, 'roles' | 'model_overrides'>, catalog: Catalog,
-  locale: Locale, defaultModel: string): TeamRow[] {
+  locale: Locale, defaultModel: string, unverifiedProviders?: ReadonlySet<string>): TeamRow[] {
   return Object.entries(lineup.roles).map(([role, provider]) => {
     const spec = parseRoleSpec(lineup.model_overrides?.[role] ?? '', provider);
     const entry = modelsForProvider(catalog.models, provider).find((model) => model.id === spec.model)
@@ -63,16 +110,17 @@ export function teamRows(lineup: Pick<RecommendedLineup, 'roles' | 'model_overri
       tool: formatProviderDisplay(provider),
       model: spec.model ? entry?.label ?? spec.model : defaultModel,
       effort: effort && speed ? `${effort} · ${speed}` : effort,
+      ...(unverifiedProviders?.has(provider) ? { authUnverified: true as const } : {}),
     };
   });
 }
 
 /** One row per panel specialist: the perspective (the shipped ones translated), tool, model and effort as display names. */
 export function panelistRows(panelists: readonly PanelSpecialist[], catalog: Catalog, locale: Locale,
-  copy: GuidedM3Messages): TeamRow[] {
+  copy: GuidedM3Messages, unverifiedProviders?: ReadonlySet<string>): TeamRow[] {
   return panelists.map((member) => ({
     ...teamRows({ roles: { [member.id]: member.provider }, model_overrides: { [member.id]: `${member.provider}:${member.model}` } },
-      catalog, locale, copy.lineup.defaultModel)[0],
+      catalog, locale, copy.lineup.defaultModel, unverifiedProviders)[0],
     roleLabel: copy.recommendation.panelPerspectives[member.perspective] ?? member.perspective,
   }));
 }
@@ -152,7 +200,8 @@ export function mergeTeamRows(rows: readonly TeamRow[], separator: string): Team
   const merged: TeamRow[] = [];
   for (const row of rows) {
     const last = merged[merged.length - 1];
-    if (last && last.tool === row.tool && last.model === row.model && last.effort === row.effort) {
+    if (last && last.tool === row.tool && last.model === row.model && last.effort === row.effort
+      && last.authUnverified === row.authUnverified) {
       merged[merged.length - 1] = { ...last, role: `${last.role}+${row.role}`, roleLabel: `${last.roleLabel}${separator}${row.roleLabel}` };
     } else {
       merged.push({ ...row });
@@ -319,6 +368,10 @@ export interface GuidedLaunchBarProps {
   showSwitch: boolean;
   /** A real panel preflight failure, if one was reported by the server. */
   panelFailure?: string | null;
+  /** Roles the server refused because their primary provider is not ready. */
+  notReady?: readonly LaunchNotReadyEntry[] | null;
+  /** Provider ids whose tool is ready but whose sign-in could not be verified. */
+  authUnverified?: readonly string[];
   /** The specialists the user chose for this run; absent while the recommended ones are used. */
   panelists?: readonly PanelSpecialist[] | null;
   /** Given while the specialists may be changed; null goes back to the recommended ones. */
@@ -368,7 +421,8 @@ export interface GuidedLaunchBarProps {
 
 /** The parent owns API calls, readiness, persisted choices, and launch idempotency. */
 export function GuidedLaunchBar({
-  recommendation, lineup, mode, previousSize, showSwitch, panelFailure, panelists, onPanelistsChange,
+  recommendation, lineup, mode, previousSize, showSwitch, panelFailure, notReady, authUnverified = [],
+  panelists, onPanelistsChange,
   panelAutoTeam = true, onPanelAutoTeamChange, savedPanelists, onRestoreSavedPanelists,
   providers, catalog, profiles, pending, disabled, locked = false, onLineupChange, onModeChange,
   onSwitch, onDismissSwitch, onLaunch, primary = true,
@@ -404,7 +458,10 @@ export function GuidedLaunchBar({
   const showPolicyPicker = canEditPolicy && effectiveGates && !pending && !savedLaunch && !confirmationView;
   const reasons = recommendationReasons(recommendation, copy.recommendation);
   const shown = shownLineup(lineup, leanTeam);
-  const rows = mergeTeamRows(teamRows(shown, catalog, locale, copy.lineup.defaultModel), locale === 'zh' ? '、' : ', ');
+  const unverifiedProviders = new Set(authUnverified);
+  const rows = mergeTeamRows(teamRows(shown, catalog, locale, copy.lineup.defaultModel, unverifiedProviders),
+    locale === 'zh' ? '、' : ', ');
+  const loginUnverifiedBadge = <span className="guided-launch-bar__login-unverified">{setup.loginUnverified}</span>;
   const lineupBudget = lineup.customized ? copy.launch.lineupCustomBudget : lineup.budget
     ? copy.launch.lineupByBudget(messages.budgetProfile.options[lineup.budget].label) : null;
   const panel = panelToggleState(panelFailure, controlsDisabled);
@@ -540,7 +597,10 @@ export function GuidedLaunchBar({
           {rows.map((row) => (
             <div key={row.role} className="guided-launch-bar__team-row" role="row">
               <span role="cell" className="guided-launch-bar__team-role">{row.roleLabel}</span>
-              <span role="cell" className="guided-launch-bar__team-tool">{row.tool}</span>
+              <span role="cell" className="guided-launch-bar__team-tool">
+                {row.tool}
+                {row.authUnverified ? loginUnverifiedBadge : null}
+              </span>
               <span role="cell" className="guided-launch-bar__team-model">{row.model}</span>
               <span role="cell" className="guided-launch-bar__team-effort">{row.effort || '—'}</span>
             </div>
@@ -642,6 +702,8 @@ export function GuidedLaunchBar({
         ) : null}
       </details>
 
+      {notReady ? <LaunchNotReadyHints entries={notReady} locale={locale} /> : null}
+
       <div className="guided-launch-bar__footer">
         <div className="guided-launch-bar__panel">
           <label className="guided-launch-bar__panel-switch">
@@ -666,8 +728,11 @@ export function GuidedLaunchBar({
             <div className="guided-launch-bar__panel-help">
               {copy.recommendation.panelMembers}
               <ul className="guided-launch-bar__confirm-team">
-                {panelistRows(specialists, catalog, locale, copy).map((row) => (
-                  <li key={row.role}>{row.roleLabel}: {[row.tool, row.model, row.effort].filter(Boolean).join(' · ')}</li>
+                {panelistRows(specialists, catalog, locale, copy, unverifiedProviders).map((row) => (
+                  <li key={row.role}>
+                    {row.roleLabel}: {[row.tool, row.model, row.effort].filter(Boolean).join(' · ')}
+                    {row.authUnverified ? loginUnverifiedBadge : null}
+                  </li>
                 ))}
               </ul>
               {panelists ? copy.recommendation.panelCustom : recommendation.panel_ranking_as_of

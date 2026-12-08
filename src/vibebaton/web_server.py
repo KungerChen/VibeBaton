@@ -97,8 +97,9 @@ from .report import compute_run_telemetry, derive_briefing, derive_inbox, genera
 from .rfc_checker import check_rfc_readiness, extract_verification_commands, generate_structured_rfc
 from .schemas import CriterionBinding, PlanDAG, RunStatus
 from .workflow_recommend import (
-    LaunchSelectionError, ReadinessSnapshot, build_readiness_snapshot, estimate_project_size, normalize_lineup,
-    plan_flow, recommend_workflow, validate_launch_selection,
+    LaunchSelectionError, ReadinessSnapshot, RoleFallbackWarning, RoleReadiness, _ready_providers,
+    build_readiness_snapshot, describe_unready_provider, estimate_project_size, evaluate_role_readiness,
+    normalize_lineup, plan_flow, provider_hints, recommend_workflow, validate_launch_selection,
 )
 
 _compute_run_telemetry_from_store = compute_run_telemetry
@@ -2224,6 +2225,25 @@ def _run_cli_registry_scan(prepared: _PreparedCliRegistryScan) -> _JsonResponse:
     return 200, {"scan": scan, "lineup": cli_registry.build_recommended_lineup(scan, prepared.config)}
 
 
+def _scan_launch_host(repo: Path, config: BatonConfig, credentials_path: Path) -> cli_registry.CliScanResult:
+    """Use the registry cache so tool refreshes and sign-in also update launch readiness."""
+    max_age = studio_settings.cli_scan_max_age_sec(credentials_path)
+    registry = cli_registry.load_cli_registry()
+    if max_age > 0:
+        drivers = registry["drivers"]
+        http_keys, keys_present = cli_registry._scan_keys(drivers, config, credentials_path)
+        key = (
+            str(credentials_path),
+            tuple((driver["id"], cli_registry.resolve_cli_binary(driver["binary"])) for driver in drivers),
+            frozenset(keys_present), frozenset(http_keys),
+        )
+        with cli_registry._SCAN_CACHE_LOCK:
+            cached = cli_registry._SCAN_CACHE.get(key)
+        if cached is not None and time.monotonic() - cached[0] <= max_age:
+            return deepcopy(cached[1])
+    return cli_registry.scan_host_clis(repo, config, credentials_path, registry=registry, max_age_sec=max_age)
+
+
 @dataclass(frozen=True)
 class _RunReadWorkspace:
     store: StateStore
@@ -3257,7 +3277,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             _SESSION_RESET_EPOCHS[key] = _SESSION_RESET_EPOCHS.get(key, 0) + 1
         self._send_json(200, {"session": session})
 
-    def _readiness(self, repo: Path | None = None, config: BatonConfig | None = None) -> ReadinessSnapshot:
+    def _readiness(self, repo: Path | None = None, config: BatonConfig | None = None, *,
+                   scan_result: cli_registry.CliScanResult | None = None) -> ReadinessSnapshot:
         if config is None:
             with self.server.config_lock:
                 config = self.server.loader.current
@@ -3267,10 +3288,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             cache = _model_catalog_cache_path(self.server.credentials_path)
             models = model_catalog.get_model_catalog(cache_path=cache)["models"]
             ranking = panel_ranking.read_panel_ranking(panel_ranking.resolve_ranking_cache_path(cache))
+            max_age = 0.0 if scan_result is not None else studio_settings.cli_scan_max_age_sec(self.server.credentials_path)
             return build_readiness_snapshot(
                 repo or self.server.repo_path, config, self.server.credentials_path, models=models,
-                panel_ranking=ranking,
-                scan_max_age_sec=studio_settings.cli_scan_max_age_sec(self.server.credentials_path),
+                panel_ranking=ranking, scan_result=scan_result, scan_max_age_sec=max_age,
             )
         except (OSError, ValueError) as exc:
             raise _SessionIOError(f"Provider readiness could not be checked: {exc}",
@@ -4048,34 +4069,61 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _BadRequest("lineup model overrides must match their role providers")
         return {**deepcopy(value), **effective}
 
-    def _preflight(self, mode: str, lineup: dict[str, Any] | None = None,
-                   panelists: Any = None, *, cross_review: bool = False) -> dict[str, Any] | None:
-        """Refuse a launch that cannot run; for a panel launch, return the panel it will run with.
+    def _preflight(
+        self, mode: str, lineup: dict[str, Any] | None = None, panelists: Any = None, *,
+        cross_review: bool = False, model_overrides: dict[str, str] | None = None,
+    ) -> tuple[dict[str, Any] | None, list[RoleFallbackWarning]]:
+        """Refuse a launch that cannot run, or return its panel plan and role warnings.
 
         ``panelists`` are the specialists the user chose for this run in place of the planned ones.
         """
-        # Legacy non-panel launches have no provider selection to check. A selected
-        # lineup and every panel launch require a fresh host/credential snapshot.
-        snapshot = self._readiness() if mode == "panel" or lineup is not None else ReadinessSnapshot(())
+        with self.server.config_lock:
+            repo, config = self.server.repo_path, self.server.loader.current
+        try:
+            scan = _scan_launch_host(repo, config, self.server.credentials_path)
+            snapshot = self._readiness(repo, config, scan_result=scan)
+            hints = provider_hints(snapshot, scan, config)
+            readiness = (
+                evaluate_role_readiness(config, snapshot, hints, model_overrides=model_overrides)
+                if lineup is None else RoleReadiness()
+            )
+        except (OSError, ValueError) as exc:
+            raise _SessionIOError(f"Provider readiness could not be checked: {exc}",
+                                  code="READINESS_UNAVAILABLE") from exc
         try:
             validate_launch_selection(mode, snapshot, lineup=lineup)  # type: ignore[arg-type]
         except LaunchSelectionError as exc:
-            if cross_review and mode == "panel" and not {"lineup_unavailable", "effort_not_allowed"}.intersection(exc.codes):
-                return None
+            if (cross_review and mode == "panel" and not readiness.not_ready
+                    and not {"lineup_unavailable", "effort_not_allowed"}.intersection(exc.codes)):
+                return None, readiness.warnings
             fallback = recommend_workflow("large" if mode == "panel" else "medium", snapshot)
             if mode == "panel" and fallback.mode == "panel":
                 fallback = recommend_workflow("medium", snapshot)
             details: dict[str, Any] = {"codes": list(exc.codes), "fallback": asdict(fallback)}
+            if readiness.not_ready:
+                details["codes"].append("role_provider_not_ready")
+                details["not_ready"] = readiness.not_ready
+            elif "lineup_unavailable" in exc.codes and lineup is not None:
+                roles = lineup.get("roles")
+                ready = set(_ready_providers(snapshot))
+                details["not_ready"] = [
+                    {"role": role, **describe_unready_provider(provider, snapshot, hints)}
+                    for role, provider in roles.items()
+                    if isinstance(role, str) and isinstance(provider, str) and provider not in ready
+                ] if isinstance(roles, dict) else []
             if exc.effort_changes:
                 # The team asks for an effort its tool does not offer: refuse, and say what would work.
                 details["effort_changes"] = list(exc.effort_changes)
                 details["suggested_lineup"] = exc.suggested_lineup
             raise _LineageError("LAUNCH_PREFLIGHT", str(exc), **details) from exc
+        if readiness.not_ready:
+            raise _LineageError("LAUNCH_PREFLIGHT", "One or more roles have no ready provider.",
+                                codes=["role_provider_not_ready"], not_ready=readiness.not_ready)
         if mode != "panel":
-            return None
+            return None, readiness.warnings
         plan = snapshot.panel_plan
         if plan is None or (panelists is None and not cross_review):
-            return plan
+            return plan, readiness.warnings
         ready = [p.provider_id for p in snapshot.providers if p.provider_ready and p.credential_ready]
         if panelists is not None:
             models = snapshot.catalog if cross_review else None
@@ -4088,12 +4136,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 raise _BadRequest(str(exc)) from exc
             if code:
                 if cross_review:
-                    return None
+                    return None, readiness.warnings
                 # No fallback: the panel itself can still run, only these choices cannot.
                 raise _LineageError("LAUNCH_PREFLIGHT", f"The chosen specialists cannot run: {code}", codes=[code])
         if cross_review and plan is not None and any(member["provider"] not in ready for member in plan["members"]):
-            return None
-        return plan
+            return None, readiness.warnings
+        return plan, readiness.warnings
 
     def _custom_panelists(self, run: dict[str, Any]) -> list[dict[str, Any]] | None:
         """The specialists the user chose when this run was launched; None when the panel was not theirs."""
@@ -4122,7 +4170,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 raise ValueError("Run model overrides are not a string mapping")
         except (TypeError, ValueError) as exc:
             raise _LineageError("RUN_STALE", f"Run model overrides are invalid: {exc}") from exc
-        return self._effective_lineup(overrides), bool(overrides), None, None
+        # Model overrides are also used by launches without a managed lineup.
+        return self._effective_lineup(overrides), False, None, None
 
     def _record_session_run(self, run: dict[str, Any], lineup: dict[str, Any], preset: str | None,
                             *, only_if_current: bool = False, stage: str = "build") -> None:
@@ -4293,7 +4342,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     raise _BadRequest("Cannot read rfc_path as UTF-8 text") from exc
             bindings = _launch_criterion_bindings(raw_bindings, markdown)
 
-        panel = self._preflight(mode, selected_lineup, payload.get("panelists"), cross_review=cross_review)
+        panel, warnings = self._preflight(mode, selected_lineup, payload.get("panelists"),
+                                          cross_review=cross_review, model_overrides=overrides)
         if cross_review:
             settings = panel_settings_from_plan(self.server.loader.current.panel, panel) if panel is not None else None
             if settings is None:
@@ -4379,7 +4429,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 self._record_session_run(run, effective_lineup, preset)
             except _SessionIOError as exc:
                 raise _SessionIOError(str(exc), run_id=run_id) from exc
-            self._send_json(201, {"run_id": run_id, "daemon_pid": pid, "status": "STARTED"})
+            response: dict[str, Any] = {"run_id": run_id, "daemon_pid": pid, "status": "STARTED"}
+            if warnings:
+                response["warnings"] = warnings
+            self._send_json(201, response)
 
     def _post_run_control(self, run_id: str) -> None:
         with self.server._launch_lock:
@@ -4638,14 +4691,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if raw_bindings is not _OMITTED_CRITERION_BINDINGS:
             child_bindings = _launch_criterion_bindings(raw_bindings, combined_rfc)
         lineup, managed, preset, lean_flow = self._run_selection(run)
+        unmanaged_overrides = json.loads(run["model_overrides_json"] or "{}") if not managed else None
         custom = self._custom_panelists(run)
         try:
             # The revision keeps the specialists the user chose, while they can still run.
-            panel = self._preflight(run["mode"], lineup if managed else None, custom)
+            panel, warnings = self._preflight(run["mode"], lineup if managed else None, custom,
+                                              model_overrides=unmanaged_overrides)
         except (_BadRequest, _LineageError) as exc:
-            if custom is None or (isinstance(exc, _LineageError) and "fallback" in exc.details):
+            if custom is None or (isinstance(exc, _LineageError) and {"fallback", "not_ready"}.intersection(exc.details)):
                 raise  # not about the chosen specialists
-            panel = self._preflight(run["mode"], lineup if managed else None)
+            panel, warnings = self._preflight(run["mode"], lineup if managed else None,
+                                              model_overrides=unmanaged_overrides)
         selection: dict[str, Any] = {"lineup": lineup, "preset": preset} if managed else {}
         if lean_flow is not None:
             selection["lean_flow"] = lean_flow  # the revision keeps the parent's choice
@@ -4654,9 +4710,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if panel is not None:
             selection["panel"] = panel
         try:
-            overrides = lineup["model_overrides"] if managed else json.loads(run["model_overrides_json"] or "{}")
-            if not isinstance(overrides, dict):
-                raise ValueError("Run model overrides are not an object")
+            overrides = lineup["model_overrides"] if managed else unmanaged_overrides
             directory = repo / ".baton" / "ui_rfcs"
             directory.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".md", dir=directory,
@@ -4702,13 +4756,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._record_session_run(store.get_run(child), lineup, preset)
         except _SessionIOError as exc:
             raise _SessionIOError(str(exc), run_id=child) from exc
-        self._send_json(200, {
+        response: dict[str, Any] = {
             "ok": True, "run_id": run_id, "action": "revise", "status": "SUPERSEDED",
             "backup_tag": None, "base_branch": run["base_ref"],
             "base_head": resolve_ref_sha(repo, f"refs/heads/{run['base_ref']}"), "revisions_path": str(revisions),
             "revision_run_id": child, "revision_status": store.get_run(child)["status"], "daemon_pid": pid,
             "approval_policy": child_policy.to_dict(),
-        })
+        }
+        if warnings:
+            response["warnings"] = warnings
+        self._send_json(200, response)
 
     def _post_run_request_changes(self, run_id: str) -> None:
         run = self.server.store.get_run(run_id)

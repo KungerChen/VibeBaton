@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict, cast
 from urllib.parse import urlsplit
@@ -109,6 +109,41 @@ class ReadinessSnapshot:
 
 
 @dataclass(frozen=True)
+class ProviderHint:
+    """Non-secret remediation details kept alongside the readiness snapshot."""
+
+    auth_verified: bool = False
+    installed: bool = False
+    login_cmd: str | None = None
+    api_key_env: str | None = None
+
+
+ReadinessReason = Literal["not_installed", "not_authenticated", "missing_key", "unknown"]
+
+
+class ProviderReadinessIssue(TypedDict):
+    provider: str
+    reason: ReadinessReason
+    login_cmd: str | None
+    api_key_env: str | None
+
+
+class RoleReadinessIssue(ProviderReadinessIssue):
+    role: str
+
+
+class RoleFallbackWarning(RoleReadinessIssue):
+    code: Literal["role_fallback_only"]
+    fallback: str
+
+
+@dataclass(frozen=True)
+class RoleReadiness:
+    not_ready: list[RoleReadinessIssue] = field(default_factory=list)
+    warnings: list[RoleFallbackWarning] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class WorkflowRecommendation:
     """The original M2-T1 recommendation fields, retained for compatibility."""
 
@@ -182,6 +217,71 @@ def _ready_providers(snapshot: ReadinessSnapshot) -> tuple[str, ...]:
         if name and all(p.provider_ready and p.credential_ready for p in records)
         and len({p.kind for p in records}) == 1
     )
+
+
+def describe_unready_provider(
+    provider: str, snapshot: ReadinessSnapshot, hints: Mapping[str, ProviderHint],
+) -> ProviderReadinessIssue:
+    """Describe a provider the caller has found unavailable."""
+    hint = hints.get(provider, ProviderHint())
+    if hint.api_key_env and not any(
+        facts.provider_id == provider and facts.kind == "http" and facts.credential_ready
+        for facts in snapshot.providers
+    ):
+        return {"provider": provider, "reason": "missing_key", "login_cmd": None, "api_key_env": hint.api_key_env}
+    if hint.login_cmd:
+        return {
+            "provider": provider, "reason": "not_authenticated" if hint.installed else "not_installed",
+            "login_cmd": hint.login_cmd, "api_key_env": None,
+        }
+    return {"provider": provider, "reason": "unknown", "login_cmd": None, "api_key_env": None}
+
+
+def evaluate_role_readiness(
+    cfg: BatonConfig,
+    snapshot: ReadinessSnapshot,
+    hints: Mapping[str, ProviderHint],
+    *,
+    model_overrides: dict[str, str] | None = None,
+) -> RoleReadiness:
+    """Evaluate a non-managed launch from its effective roles and one host snapshot."""
+    ready = set(_ready_providers(snapshot))
+    result = RoleReadiness()
+    for name in cfg.roles:
+        if name == "brainstorm_and_final_gate":
+            continue
+        if name == "conflict_resolver" and not cfg.policies.auto_resolve_merge_conflicts:
+            continue
+        role, provider = cfg.resolve_role(name, model_overrides=model_overrides)
+        if provider is None or role.provider in ready:
+            continue
+        issue: RoleReadinessIssue = {"role": name, **describe_unready_provider(role.provider, snapshot, hints)}
+        fallback = next((target.provider for target in role.fallback
+                         if target.provider in cfg.providers and target.provider in ready), None)
+        if fallback is None:
+            result.not_ready.append(issue)
+        else:
+            result.warnings.append({**issue, "code": "role_fallback_only", "fallback": fallback})
+    return result
+
+
+def format_role_readiness_hint(entry: RoleReadinessIssue, *, locale: str = "en") -> str:
+    """Render the same remediation for a blocked role or a fallback warning."""
+    role, provider, reason = entry["role"], entry["provider"], entry["reason"]
+    zh = locale.lower().startswith("zh")
+    subject = f"{role} 的 {provider}" if zh else f"Role {role}'s {provider}"
+    if reason == "not_installed":
+        return f"{subject} 未安装" if zh else f"{subject} is not installed."
+    if reason == "not_authenticated" and (cmd := entry["login_cmd"]):
+        if cmd in ("dsh", "gemini", "agy"):
+            return (f"{subject} 未登录：运行 `{cmd}` 并按提示登录" if zh else
+                    f"{subject} is not signed in. Run `{cmd}` and follow the prompts to sign in.")
+        return (f"{subject} 未登录：在终端运行 `{cmd}`" if zh else
+                f"{subject} is not signed in. Run `{cmd}` in a terminal.")
+    if reason == "missing_key" and (key := entry["api_key_env"]):
+        return f"{subject} 缺少密钥：检查 {key}" if zh else f"{subject} is missing an API key. Check {key}."
+    return (f"{subject} 不可用，请运行 `baton doctor` 检查" if zh else
+            f"{subject} is unavailable. Run `baton doctor` to check.")
 
 
 def _lineup_valid(lineup: WorkflowLineup | None, snapshot: ReadinessSnapshot) -> bool:
@@ -518,6 +618,46 @@ def _matches_driver(provider: ProviderConfig, driver: cli_registry.CliDriver) ->
     return executable == driver["binary"].lower()
 
 
+def _installed_cli(entry: cli_registry.CliScanEntry) -> bool:
+    return entry["status"] in ("ready", "installed_unauthenticated") and bool(entry["binary_path"])
+
+
+def provider_hints(
+    snapshot: ReadinessSnapshot,
+    scan: cli_registry.CliScanResult,
+    cfg: BatonConfig,
+    *,
+    registry: cli_registry.CliRegistry | None = None,
+) -> dict[str, ProviderHint]:
+    """Attach remediation details using the same driver matching as the snapshot.
+
+    For a missing CLI, the first registered recipe identifies its tool. HTTP
+    key presence and custom CLI availability carry no verified login status.
+    """
+    drivers = (registry or cli_registry.load_cli_registry())["drivers"]
+    entries = {entry["id"]: entry for entry in scan["drivers"] if _installed_cli(entry)}
+    available = {facts.provider_id for facts in snapshot.providers if facts.provider_ready}
+    hints: dict[str, ProviderHint] = {}
+    for name, provider in cfg.providers.items():
+        if provider.type == "http":
+            hints[name] = ProviderHint(installed=name in available, api_key_env=provider.api_key_env or None)
+            continue
+        registered = [driver for driver in drivers if name in driver["provider_ids"]] if provider.type == "cli" else []
+        if not registered:
+            hints[name] = ProviderHint(installed=name in available)
+            continue
+        matching = [driver for driver in registered if _matches_driver(provider, driver)]
+        installed = [driver for driver in matching if driver["id"] in entries]
+        login_driver = (installed or matching or registered)[0]
+        hints[name] = ProviderHint(
+            auth_verified=any(entries[driver["id"]]["status"] == "ready"
+                              and entries[driver["id"]].get("auth_verified", False) for driver in installed),
+            installed=bool(installed),
+            login_cmd=" ".join(login_driver["login_cmd"]),
+        )
+    return hints
+
+
 def _host_lineup(
     cfg: BatonConfig, scan: cli_registry.CliScanResult, providers: tuple[ProviderReadiness, ...],
 ) -> WorkflowLineup | None:
@@ -642,8 +782,7 @@ def build_readiness_snapshot(
             matched = [entries[driver["id"]] for driver in registry["drivers"]
                        if name in driver["provider_ids"] and _matches_driver(provider, driver)
                        and driver["id"] in entries]
-            installed = any(entry["status"] in ("ready", "installed_unauthenticated")
-                            and bool(entry["binary_path"]) for entry in matched)
+            installed = any(_installed_cli(entry) for entry in matched)
             authenticated = any(entry["status"] == "ready" and bool(entry["binary_path"]) for entry in matched)
             if not any(name in driver["provider_ids"] for driver in registry["drivers"]):
                 # Custom CLI providers have no registry driver. Use the normal

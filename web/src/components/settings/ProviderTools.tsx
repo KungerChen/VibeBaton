@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react';
-import type { BatonApiClient } from '../../api/client';
+import { Children, isValidElement, useState, type ReactNode } from 'react';
+import type { BatonApiClient, CliDriver, CliScanEntry } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import type { DriverFilter } from '../guided/GuidedSetupStep';
 import { formatProviderDisplay } from '../../i18n/presets';
@@ -22,6 +22,17 @@ function DoctorCheck({ provider, check, locale }: { provider: string; check: Doc
       {copy.layout.check}
     </Button>
   </SettingsRow>;
+}
+
+/** Ready tool rows whose scan did not confirm a sign-in, read from their `entry` prop. */
+function unverifiedLoginDrivers(children: ReactNode): CliDriver[] {
+  const drivers: CliDriver[] = [];
+  Children.forEach(children, (child) => {
+    if (!isValidElement<{ driver?: CliDriver; entry?: CliScanEntry }>(child)) return;
+    const { driver, entry } = child.props;
+    if (driver && entry?.status === 'ready' && entry.auth_verified !== true) drivers.push(driver);
+  });
+  return drivers;
 }
 
 interface ProviderToolsProps {
@@ -48,6 +59,7 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
   const copy = MESSAGES[locale].guided.setup;
   const settings = MESSAGES[locale].settings;
   const keys = new Set(['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'DEEPSEEK_API_KEY', 'OPENCODE_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', ...envKeys]);
+  const unverifiedLogins = unverifiedLoginDrivers(children);
   return <>
       {showDrivers ? (
         <section id={providersOnly ? 'settings-tools' : undefined} className="guided-setup__card">
@@ -68,6 +80,15 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
               </button> : null}
             </div>
           </div>
+          {unverifiedLogins.length ? (
+            <div className="guided-setup__row guided-setup__row--wrap" role="status">
+              {unverifiedLogins.map((driver) => (
+                <span key={driver.id} className="settings-pill" data-state="unknown">
+                  {copy.loginUnverifiedForTool(driver.name.trim() || driver.id)}
+                </span>
+              ))}
+            </div>
+          ) : null}
           {total > 0 ? (
             <div className="guided-setup__filters" role="group" aria-label={copy.scanClis}>
               {([
