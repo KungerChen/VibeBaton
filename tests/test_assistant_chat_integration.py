@@ -532,7 +532,7 @@ class AssistantChatIntegrationTests(AssistantChatCase):
             completion("A first answer. " * 40), completion("Earlier question condensed."),
             completion("Second answer."), completion("Third answer."),
         ]))
-        self.api_settings(upstream, advanced=AdvancedConfig(context_window_tokens=3800, compact_ratio=0.8))
+        self.api_settings(upstream, advanced=AdvancedConfig(context_window_tokens=4000, compact_ratio=0.8))
         session_id = self.done(self.ask(early_text), "A first answer. " * 40)["session_id"]
         self.done(self.ask("Second question", session_id=session_id), "Second answer.")
         self.done(self.ask("Third question", session_id=session_id), "Third answer.")

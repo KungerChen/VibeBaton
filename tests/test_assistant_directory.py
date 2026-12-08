@@ -30,7 +30,8 @@ class StudioDirectoryTests(unittest.TestCase):
 
     def test_locations_are_compact_and_use_allowed_templates(self) -> None:
         directory = assistant_tools_run.build_studio_directory(self.store)
-        self.assertEqual(set(directory), {"locations", "active_runs"})
+        self.assertEqual(set(directory), {"locations", "active_runs", "notes"})
+        self.assertTrue(any("navigate_now" in note for note in directory["notes"]))
         self.assertEqual(directory["active_runs"], [])
         locations = directory["locations"]
         self.assertLessEqual(len(json.dumps(locations, separators=(",", ":"))), 7000)

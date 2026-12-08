@@ -13,7 +13,7 @@ import os
 import re
 import stat
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from itertools import islice
 from pathlib import Path
 from sqlite3 import Connection
@@ -121,6 +121,25 @@ def _paired_starts(events: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
     return paired
 
 
+_PENDING_FINAL_GATE = re.compile(r"Ready for L0 final gate review before merging to '(\S+)'\.")
+
+
+def _current_summary(run: Mapping[str, object], events: Sequence[Mapping[str, object]] | None) -> str:
+    """The run summary as of now. The stored text is written when the run reaches the final gate and is
+    never rewritten, so a later approval or rollback is applied here from the final gate events."""
+    summary = str(run["summary"] or "")
+    if not _PENDING_FINAL_GATE.search(summary):
+        return summary
+    gate = next((event for event in reversed(events or ())
+                 if event["kind"] in ("final_gate_approved", "final_gate_rolled_back")), None)
+    if gate is None:
+        return summary
+    if gate["kind"] == "final_gate_approved":
+        return _PENDING_FINAL_GATE.sub(
+            lambda match: f"The final gate was approved and the run was merged into '{match.group(1)}'.", summary)
+    return _PENDING_FINAL_GATE.sub("The final gate approval was later rolled back.", summary)
+
+
 def _get_run_state(context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
     """Report the run, its milestone and task states, recent events, and limit usage."""
     name = "get_run_state"
@@ -139,7 +158,7 @@ def _get_run_state(context: ToolContext, arguments: Mapping[str, object]) -> Too
             "run_id": run_id,
             "status": run["status"],
             "mode": run["mode"],
-            "summary": run["summary"] or "",
+            "summary": _current_summary(run, events),
             "created_at": run["created_at"],
             "finished_at": run["finished_at"],
         },
@@ -551,6 +570,16 @@ class StudioDirectory(TypedDict):
 
     locations: list[list[str]]
     active_runs: list[_DirectoryRun]
+    notes: list[str]
+
+
+# The no-tool tiers learn the fence format from the fixed system prompt, which predates these features.
+_DIRECTORY_NOTES = [
+    'When the user explicitly asks to go somewhere now, put "navigate_now": true next to "open_view" in the same '
+    'block, for example {"open_view":"#/settings/project?group=roles","navigate_now":true}. Dialogs only get a link.',
+    "active_runs lists runs in progress only. For a finished run, point the user to the run history on the Build page.",
+    "Glossary term IDs are short English slugs such as gate, final-gate or worktree.",
+]
 
 
 def _run_route(run_id: str, status: str) -> str:
@@ -581,6 +610,7 @@ def build_studio_directory(store: StateStore) -> StudioDirectory:
             }
             for run in islice(active, 5)
         ],
+        "notes": list(_DIRECTORY_NOTES),
     }
 
 
@@ -598,7 +628,9 @@ def run_overview(store: StateStore, limit: int = LIST_RUNS_LIMIT) -> list[dict[s
             "run_id": run["id"],
             "status": run["status"],
             "active": run["status"] in _ACTIVE_STATUSES,
-            "summary": _summary_line(run["summary"])[:160],
+            "summary": _summary_line(_current_summary(
+                run, evidence.get_events(run["id"], limit=-1) if _PENDING_FINAL_GATE.search(run["summary"] or "")
+                else None))[:160],
             "created_at": run["created_at"],
             "current_milestone": {"milestone_id": current["id"], "title": current["title"]} if current else None,
             "tasks_passed": sum(1 for task in tasks if task["status"] == "PASSED"),

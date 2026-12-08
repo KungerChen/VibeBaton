@@ -553,3 +553,22 @@ class RunToolsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CurrentSummaryTests(unittest.TestCase):
+    PENDING = ("All 4 milestone(s) passed mechanical gates and AI reviews and are merged into 'dev'. "
+               "Ready for L0 final gate review before merging to 'main'.")
+
+    def test_a_final_gate_outcome_replaces_the_pending_sentence(self) -> None:
+        from vibebaton.assistant_tools_run import _current_summary
+
+        run = {"summary": self.PENDING}
+        self.assertEqual(_current_summary(run, []), self.PENDING)
+        self.assertEqual(_current_summary(run, None), self.PENDING)
+        approved = _current_summary(run, [{"kind": "milestone_passed"}, {"kind": "final_gate_approved"}])
+        self.assertTrue(approved.endswith("The final gate was approved and the run was merged into 'main'."))
+        self.assertNotIn("Ready for L0", approved)
+        rolled = _current_summary(run, [{"kind": "final_gate_approved"}, {"kind": "final_gate_rolled_back"}])
+        self.assertTrue(rolled.endswith("The final gate approval was later rolled back."))
+        self.assertEqual(_current_summary({"summary": "Run failed."}, [{"kind": "final_gate_approved"}]), "Run failed.")
+        self.assertEqual(_current_summary({"summary": None}, None), "")

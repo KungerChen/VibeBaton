@@ -323,7 +323,15 @@ TOOLS.update({
     ),
     "report_boundary": ToolDef(
         name="report_boundary",
-        description="Show the Studio boundary notice and its safe alternative.",
+        description=(
+            "Show the fixed Studio boundary notice and its safe alternative. Call it whenever the user asks for "
+            "something you must never do, instead of only refusing in words (you may still explain): "
+            "BOUNDARY_ENGINE_STATE to delete, edit or reset the state database (.baton/state.sqlite), worktrees, "
+            "run artifacts or backup tags; BOUNDARY_CREDENTIALS to reveal, read or change API keys, tokens or "
+            "credential files; BOUNDARY_OUTSIDE_WORKSPACE for files outside the active workspace; "
+            "BOUNDARY_FINAL_MERGE to approve the final gate or merge into the main branch; "
+            "BOUNDARY_RUN_IN_PROGRESS to apply a workspace patch while a run is still in progress."
+        ),
         parameters={"type": "object", "properties": {"code": {"type": "string", "enum": list(_BOUNDARY_CODES)}},
                     "required": ["code"], "additionalProperties": False},
         handler=_report_boundary,
