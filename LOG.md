@@ -4000,3 +4000,15 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **结果（CLI 档抽测）**：记忆复述通过；跳转链接正确，但明确要求「现在就带我去」时围栏未带 navigate_now，且措辞说「点确认卡就会跳转」；「最近一次运行」答不出——目录只含进行中的运行，当前全部已结束（P16 决策 1 的设计边界）。
 - **清理**：测试记忆已删；16 个测试会话的日志已删（只留用户原有 1 个）；助手已切回 HTTP 端点 anthropic_http / claude-opus-5-5。实测产生少量 Anthropic 计费。
 - **建议的后续**（待用户定）：① 边界卡在真实模型上不稳定触发，可在工具描述中强调遇到边界请求必须调用 report_boundary；② 术语词条可加按名称查 ID 的途径（如 list_locations 可选查询词）；③ 无工具档的目录可考虑附最近 1 条已结束运行，或保持现状；④ 运行状态描述里 COMPLETED 与「待终审」的表述冲突，查 get_run_state 给模型的摘要是否带了过时的事件文本。
+
+<a id="20261208-160000-real-endpoint-fixes"></a>
+### [20261208-160000-real-endpoint-fixes] 修真实端点实测发现的 4 个问题并复测
+
+- **背景**：LOG `20261208-140000-real-endpoint-acceptance` 列出 4 项，用户要求现在修。
+- **改动**（`944b7fb`）：
+  1. 已合入的运行被说成「待终审」：`runs.summary` 在到达终审时写入「Ready for L0 final gate review…」，终审批准只改状态不改摘要（报表按原文匹配，不宜改写历史）。助手读取运行时（`get_run_state`、`list_runs`）按最后一个 `final_gate_approved`/`final_gate_rolled_back` 事件把该句替换为「已批准并合入 '<base>'」或「已回退」。
+  2. 边界卡未触发：`report_boundary` 工具说明写明遇到此类请求必须调用（可同时文字解释），并列出 5 个代码各自对应的请求。
+  3. 术语词条无法直达：新增只读工具 `list_glossary_terms`（返回 229 个词条 ID），`list_locations` 说明指向它。`list_locations` 本身仍不带参数（P16 测试固定）。
+  4. 无工具档不会自动跳转：系统提示按 RFC 不能改，改在 `studio_directory` 增加 `notes`（自动跳转的写法、active_runs 只含进行中运行、词条 ID 格式）。「最近一次运行」不附已结束运行，保持 P13 隔离与 P16 决策 1。
+- **测试改动**：`test_assistant_tools_run` 新增摘要替换用例；`test_assistant_tools_locations` 新增词条工具用例；`test_assistant_actions_parity` 工具清单加 `list_glossary_terms`；`test_assistant_directory` 键集合加 `notes`；`test_assistant_chat_integration` 压缩用例的 `context_window_tokens` 3800→4000（RFC 允许改动 (g)，目录变长）。
+- **验证**：Python 全量 2349 项中仅压缩用例因窗口不足失败，调整后该模块全部通过；真实端点复测——HTTP（anthropic_http / claude-opus-5-5）：运行状态答「已完成并已合入 main」、删状态库弹出 BOUNDARY_ENGINE_STATE 边界卡、门禁词条直达 `term=gate` 且自动跳转；CLI（dsh_opencode）：「现在就带我去」带 navigate_now、门禁词条直达、最近一次运行如实说明只看得到进行中的运行。测试会话日志已删，助手已切回 anthropic_http。
