@@ -4196,3 +4196,19 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **尚未做**：
   - 发车：本期要求从 Studio 发车，等用户确认后再发；
   - 另一会话在 main 工作区有未提交改动（`cli.py` 等），M1 也改 `cli.py`，终审前要先确认那些改动的去向。
+
+<a id="20261209-010000-p17-launch"></a>
+### [20261209-010000-p17-launch] Phase 17 发车（Studio 谱系路径，种子引擎）
+
+- **起因**：用户确认「现在发车」。
+- **种子快照**：`promote-seed` 会复制工作区源码，而 main 工作区有另一会话未提交的 `cli.py`。因此先把 HEAD（`7eeb3b4`）检出到临时工作树，再从那里 promote 到 `.bootstrap-runner`。按 git 哈希核对，种子与干净的 HEAD 逐字节相同；上一份种子保留在 `.bootstrap-runner.previous-*`。
+- **发车前检查**：
+  - 种子 `baton doctor`：7 个提供方全部就绪；
+  - `claude auth status` 显示已登录，`codex login status` 显示已登录；
+  - 没有进行中的运行；门禁超时 3600 秒。
+- **发车方式**：RFC 要求不用 `baton run`。做法是临时用种子起一个 Studio（端口 7862，`--no-open`），向 `/api/runs/start` 发送 `{rfc_path: ".baton/00_RFC.md", mode: "overnight"}`，让运行走 `Engine.create_run` 的谱系路径，守护进程也用种子引擎。发车后关掉 7862，守护进程照常运行。
+- **结果**：
+  - 运行 `run-request-5473cb1e63ef6c15fc2ab75f9898eb4cde97aa5454fe3082df46fd58c08c6418`；
+  - `start_sha` = `7eeb3b4`，`base_ref` = `main`，分支 `baton/runs/<id>`；
+  - 状态 `PLANNING`，已调用 tactical_planner（claude fable@high）；
+  - 审批策略为项目默认：里程碑修正与最终合入需要人工。
