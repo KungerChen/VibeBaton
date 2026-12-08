@@ -1619,6 +1619,18 @@ export interface Messages {
       applyRecipe: string;
       loadCase: string;
       overwriteWarning: string;
+      errors: {
+        sizeLimit: string;
+        notTransfer: string;
+        caseSchema: string;
+        caseFields: string;
+        caseTutorialFlag: string;
+        caseMeta: string;
+        caseRedaction: string;
+        caseTraceEmpty: string;
+        caseTraceEvent: string;
+        unreachableNode(id: string): string;
+      };
     };
     exportRecipeModal: {
       title: string;
@@ -2763,6 +2775,18 @@ export const MESSAGES: Record<Locale, Messages> = {
         applyRecipe: 'Apply recipe to canvas',
         loadCase: 'Load & replay case',
         overwriteWarning: 'Continuing will replace the current canvas.',
+        errors: {
+          sizeLimit: 'Transfer payload exceeds the 4 MB size limit.',
+          notTransfer: 'Enter a recipe, replay case, or recipe share link.',
+          caseSchema: 'Case bundle must have schema_version baton-case/v1.',
+          caseFields: 'Case bundle requires case_id, title, summary, and created_at strings.',
+          caseTutorialFlag: 'isOfficialTutorial must be a boolean.',
+          caseMeta: 'Case meta requires run metrics, models, stages, and billing.',
+          caseRedaction: 'Case redaction_report requires all redaction counts and a clean flag.',
+          caseTraceEmpty: 'Case trace must contain at least one event.',
+          caseTraceEvent: 'Each trace event requires a numeric seq and timestamp, a kind, and replay fields.',
+          unreachableNode: (id) => `Unreachable node '${id}'`,
+        },
       },
       exportRecipeModal: {
         title: 'Export recipe',
@@ -4190,6 +4214,18 @@ export const MESSAGES: Record<Locale, Messages> = {
         applyRecipe: '将配方应用到画布',
         loadCase: '加载并回放案例',
         overwriteWarning: '继续操作将替换当前画布。',
+        errors: {
+          sizeLimit: '导入内容超过 4 MB 大小上限。',
+          notTransfer: '请输入配方、回放案例或配方分享链接。',
+          caseSchema: '案例文件的 schema_version 必须为 baton-case/v1。',
+          caseFields: '案例文件缺少 case_id、title、summary 或 created_at 文本字段。',
+          caseTutorialFlag: 'isOfficialTutorial 必须为布尔值。',
+          caseMeta: '案例 meta 缺少运行指标、模型、阶段或计费信息。',
+          caseRedaction: '案例 redaction_report 缺少各项脱敏计数或 clean 标记。',
+          caseTraceEmpty: '案例轨迹至少要包含一个事件。',
+          caseTraceEvent: '每个轨迹事件都需要数值型 seq 和 timestamp、kind 以及回放字段。',
+          unreachableNode: (id) => `节点“${id}”无法从任何入口到达`,
+        },
       },
       exportRecipeModal: {
         title: '导出配方',

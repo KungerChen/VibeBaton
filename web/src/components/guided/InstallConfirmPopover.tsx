@@ -40,14 +40,20 @@ export function InstallConfirmPopover({
     const onPointerDown = (event: PointerEvent) => {
       if (!rootRef.current?.contains(event.target as Node)) onCancel();
     };
+    // Capture phase: an enclosing dialog (Settings) closes itself on Escape and
+    // stops propagation, so a bubbling listener would never see the key.
+    // preventDefault also keeps a native modal <dialog> from firing cancel.
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onCancel();
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      onCancel();
     };
     document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keydown', onKeyDown, true);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open, onCancel]);
 

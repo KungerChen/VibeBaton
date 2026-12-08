@@ -51,7 +51,7 @@ function ImportTransferDialog({
     setResult(null);
     try {
       const text = await file.text();
-      if (inputId === latestInput.current) setResult(detectTransferInput(text));
+      if (inputId === latestInput.current) setResult(detectTransferInput(text, locale));
     } catch {
       if (inputId === latestInput.current) setResult({ kind: 'invalid', errors: [] });
     }
@@ -68,7 +68,7 @@ function ImportTransferDialog({
       return;
     }
     setPasteText(text);
-    setResult(text.trim() ? detectTransferInput(text) : null);
+    setResult(text.trim() ? detectTransferInput(text, locale) : null);
   }
 
   function confirmImport() {

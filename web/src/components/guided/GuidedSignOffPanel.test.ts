@@ -594,6 +594,25 @@ describe('merge outcomes', () => {
     expect(html()).not.toContain('data-outcome="merged"');
     expect(html()).toContain('run-new');
   });
+
+  test('returning to a run whose approval is still running keeps it working and cannot send a second approval', async () => {
+    const pendingOld = deferred<FinalizeResult>();
+    const pendingNew = deferred<FinalizeResult>();
+    const finalizer = vi.fn((id: string) => id === 'run-42' ? pendingOld.promise : pendingNew.promise);
+    const rerender = await mount({ finalizer });
+    await click(en.signOff.approve);
+    await rerender({ runId: 'run-new' });
+    await click(en.signOff.approve);
+    expect(finalizer).toHaveBeenCalledTimes(2);
+    await rerender({ runId: 'run-42' });
+    expect(findButton(en.signOff.approve)).toBeUndefined();
+    const working = button(en.signOff.working);
+    expect(working.props.disabled).toBe(true);
+    await act(async () => { (working.props.onClick as () => void)(); });
+    expect(finalizer).toHaveBeenCalledTimes(2);
+    await act(async () => { pendingOld.resolve(approval()); await pendingOld.promise; });
+    await act(async () => { pendingNew.resolve({ ...approval(), run_id: 'run-new' }); await pendingNew.promise; });
+  });
 });
 
 describe('revision and lifecycle', () => {

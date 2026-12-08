@@ -1,7 +1,7 @@
 import type { detectTransferInput } from '../../engine/caseReplay';
 import { formatDurationSec } from '../../engine/liveClock';
 import { validateGraph } from '../../engine/localSimulator';
-import type { Locale } from '../../i18n/messages';
+import { MESSAGES, type Locale } from '../../i18n/messages';
 
 export interface ImportPreview {
   typeBadge: 'recipe' | 'case';
@@ -15,6 +15,12 @@ export interface ImportPreview {
   taskSummary?: string;
   warnings: string[];
   overwriteWarningKey?: 'transfer.importModal.overwriteWarning';
+}
+
+// validateGraph mirrors the server validator and reports in English; its only warning is localized here.
+function localizeGraphWarning(warning: string, locale: Locale): string {
+  const unreachable = /^Unreachable node '(.*)'$/.exec(warning);
+  return unreachable ? MESSAGES[locale].transfer.importModal.errors.unreachableNode(unreachable[1]) : warning;
 }
 
 export function buildImportPreview(
@@ -47,7 +53,7 @@ export function buildImportPreview(
     edgeCount: graph.edges.length,
     validationOk: true,
     validationErrors: [],
-    warnings: validateGraph(graph).warnings,
+    warnings: validateGraph(graph).warnings.map((warning) => localizeGraphWarning(warning, locale)),
     ...overwriteWarning,
   };
   if (result.kind === 'recipe') return preview;

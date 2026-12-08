@@ -6,6 +6,7 @@ import { formatLiveEventMessage, translateEventKind } from '../../i18n/liveEvent
 import type { Locale } from '../../i18n/messages';
 import { MESSAGES } from '../../i18n/messages';
 import { formatProviderModel } from '../../i18n/presets';
+import { containTabFocus } from '../../lib/focusTrap';
 import { DrawerDetails } from './ContextDrawer';
 import { TermScope } from '../term/TermScope';
 import { localizeGuidedError } from './guidedErrors';
@@ -371,6 +372,7 @@ export function NodeDetailDrawer({
         aria-modal="true"
         aria-labelledby={headingId}
         tabIndex={-1}
+        onKeyDown={(event) => containTabFocus(event.currentTarget, event)}
       >
         {content}
       </aside>

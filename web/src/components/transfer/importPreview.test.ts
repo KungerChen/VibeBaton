@@ -49,6 +49,29 @@ describe('buildImportPreview', () => {
     });
   });
 
+  test('reads input and case errors and the unreachable-node warning in the UI language', () => {
+    const zh = MESSAGES.zh.transfer.importModal.errors;
+    expect(buildImportPreview(detectTransferInput('hello', 'zh'), 'zh').validationErrors).toEqual([zh.notTransfer]);
+    expect(buildImportPreview(detectTransferInput('{"schema_version":"baton-case/v1"}', 'zh'), 'zh').validationErrors)
+      .toEqual([zh.caseFields]);
+    expect(detectTransferInput('{"schema_version":"baton-case/v2"}', 'zh')).toEqual({ kind: 'invalid', errors: [zh.caseSchema] });
+    expect(detectTransferInput(JSON.stringify({ ...goldenCase, trace: [] }), 'zh'))
+      .toEqual({ kind: 'invalid', errors: [zh.caseTraceEmpty] });
+    expect(zh.notTransfer).not.toBe(MESSAGES.en.transfer.importModal.errors.notTransfer);
+    // English stays the default for callers that pass no locale.
+    expect(detectTransferInput('hello')).toEqual({ kind: 'invalid', errors: ['Enter a recipe, replay case, or recipe share link.'] });
+
+    const withOrphan = {
+      ...flagship_4tier,
+      nodes: [...flagship_4tier.nodes, { id: 'orphan', type: 'merge_node', label: 'Orphan', config: { max_loops: 1 } }],
+      edges: [...flagship_4tier.edges, { id: 'orphan-loop', source: 'orphan', target: 'orphan' }],
+    };
+    const result = detectTransferInput(JSON.stringify(withOrphan), 'zh');
+    expect(result.kind).toBe('recipe');
+    expect(buildImportPreview(result, 'zh').warnings).toEqual([zh.unreachableNode('orphan')]);
+    expect(buildImportPreview(result, 'en').warnings).toEqual(["Unreachable node 'orphan'"]);
+  });
+
   test('previews a flagship recipe JSON', () => {
     expect(buildImportPreview(detectTransferInput(recipeJson), 'en')).toEqual({
       typeBadge: 'recipe',

@@ -51,7 +51,8 @@ function renderMarkup(locale: 'en' | 'zh', overrides: Partial<InstallConfirmPopo
   }));
 }
 
-type Listener = (event: { key?: string; target?: TestNode }) => void;
+type KeyEventStub = { key?: string; target?: TestNode; preventDefault?: () => void; stopPropagation?: () => void };
+type Listener = (event: KeyEventStub) => void;
 
 interface FakeDocument {
   documentElement: { lang: string };
@@ -59,8 +60,8 @@ interface FakeDocument {
   createElement(tag: string): TestNode;
   createElementNS(namespace: string, tag: string): TestNode;
   createTextNode(text: string): TestNode;
-  addEventListener(type: string, listener: Listener): void;
-  removeEventListener(type: string, listener: Listener): void;
+  addEventListener(type: string, listener: Listener, options?: boolean | AddEventListenerOptions): void;
+  removeEventListener(type: string, listener: Listener, options?: boolean | EventListenerOptions): void;
 }
 
 class TestNode {
@@ -148,18 +149,24 @@ let root: Root | undefined;
 async function mount(
   locale: 'en' | 'zh',
   props: InstallConfirmPopoverProps,
-): Promise<{ container: TestNode; dispatch(type: string, event: { key?: string; target?: TestNode }): void }> {
+): Promise<{
+  container: TestNode;
+  captured: Set<string>;
+  dispatch(type: string, event: KeyEventStub): void;
+}> {
   const listeners = new Map<string, Set<Listener>>();
+  const captured = new Set<string>();
   const documentObj: FakeDocument = {
     documentElement: { lang: '' },
     title: '',
     createElement: (tag) => new TestNode(tag, documentObj),
     createElementNS: (_namespace, tag) => new TestNode(tag, documentObj),
     createTextNode: (text) => new TestNode('#text', documentObj, text),
-    addEventListener(type, listener) {
+    addEventListener(type, listener, options) {
       const bucket = listeners.get(type) ?? new Set<Listener>();
       bucket.add(listener);
       listeners.set(type, bucket);
+      if (options === true || (typeof options === 'object' && options.capture)) captured.add(type);
     },
     removeEventListener(type, listener) {
       listeners.get(type)?.delete(listener);
@@ -184,6 +191,7 @@ async function mount(
 
   return {
     container,
+    captured,
     dispatch(type, event) {
       const bucket = listeners.get(type);
       if (!bucket?.size) throw new Error(`Missing ${type} listener`);
@@ -286,7 +294,7 @@ describe('InstallConfirmPopover', () => {
     const harness = await mount('en', baseProps({ onConfirm, onCancel }));
 
     act(() => {
-      harness.dispatch('keydown', { key: 'Escape' });
+      harness.dispatch('keydown', { key: 'Escape', preventDefault: vi.fn(), stopPropagation: vi.fn() });
     });
     expect(onCancel).toHaveBeenCalledOnce();
     expect(onConfirm).not.toHaveBeenCalled();
@@ -303,5 +311,36 @@ describe('InstallConfirmPopover', () => {
     });
     expect(onCancel).toHaveBeenCalledTimes(2);
     expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  test('Escape is caught before an enclosing dialog and does not reach it', async () => {
+    const onCancel = vi.fn();
+    const harness = await mount('en', baseProps({ onCancel }));
+    const preventDefault = vi.fn();
+    const stopPropagation = vi.fn();
+
+    expect(harness.captured.has('keydown')).toBe(true);
+    act(() => {
+      harness.dispatch('keydown', { key: 'Escape', preventDefault, stopPropagation });
+    });
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(stopPropagation).toHaveBeenCalledOnce();
+
+    act(() => {
+      harness.dispatch('keydown', { key: 'Enter', preventDefault, stopPropagation });
+    });
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(stopPropagation).toHaveBeenCalledOnce();
+  });
+
+  test('on narrow screens the panel flows under the Install button instead of hanging off its end', async () => {
+    // The frontend dependencies omit @types/node, so type only the Node API used here.
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+    const css = readFileSync(new URL('./InstallConfirmPopover.css', import.meta.url), 'utf8');
+    const narrow = css.match(/@media \(max-width: 40rem\) \{([\s\S]*?)\n\}/);
+    expect(narrow).not.toBeNull();
+    expect(narrow?.[1]).toMatch(/\.guided-install-confirm \{[^}]*flex-basis: 100%/);
+    expect(narrow?.[1]).toMatch(/\.guided-install-confirm__panel \{[^}]*position: static;[^}]*width: 100%/);
   });
 });

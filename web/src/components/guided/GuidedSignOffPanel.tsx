@@ -474,7 +474,9 @@ export function useGuidedSignOffView({
   const [pendingConfirmation, setConfirmation] = useState<{ runId: string; mode: RollbackMode; target: string } | null>(null);
   const [rfcByRun, setRfcByRun] = useState(() => new Map<string, RfcSide>());
   const requestedRfcs = useRef(new Set<string>());
-  const [busy, setBusy] = useState(false);
+  // Operations are tracked per run: the user can switch runs while one is still running.
+  const [busyRuns, setBusyRuns] = useState<ReadonlySet<string>>(() => new Set());
+  const busy = busyRuns.has(runId);
   const [completed, setCompleted] = useState<{ runId: string; result: FinalizeResult } | null>(null);
   const [outcome, setOutcome] = useState<{ runId: string; result: ApproveAndMergeResult } | null>(null);
   const [stashed, setStashed] = useState<{ runId: string; info: StashedWorktreeInfo } | null>(null);
@@ -509,7 +511,16 @@ export function useGuidedSignOffView({
     if (value.run_id === runId) setEvidenceState({ runId, value });
   }, [runId]);
   const handleEvidenceError = useCallback(() => setEvidenceState({ runId, value: null }), [runId]);
-  const inFlight = useRef<string | null>(null);
+  const inFlight = useRef(new Set<string>());
+  function setRunBusy(id: string, value: boolean) {
+    setBusyRuns((current) => {
+      if (current.has(id) === value) return current;
+      const next = new Set(current);
+      if (value) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
   const opSeq = useRef(0);
   const activeOp = useRef(0);
   const onBusyChangeRef = useRef(onBusyChange);
@@ -664,7 +675,6 @@ export function useGuidedSignOffView({
     setReviseOpen(false);
     setNote('');
     setError(null);
-    setBusy(false);
     setCopiedReport(false);
     setCopiedCommand(false);
     setStashed(null);
@@ -682,7 +692,7 @@ export function useGuidedSignOffView({
     clearTimeout(copiedStashTimer.current);
     if (activeOp.current !== 0) {
       activeOp.current = 0;
-      inFlight.current = null;
+      inFlight.current.clear();
       onBusyChangeRef.current?.(false);
     }
   }, []);
@@ -804,13 +814,13 @@ export function useGuidedSignOffView({
   }
 
   async function approve(options?: { stashDirty?: boolean }) {
-    if (inFlight.current === runId || !canApprove) return;
+    if (inFlight.current.has(runId) || !canApprove) return;
     const operationRunId = runId;
     const opId = ++opSeq.current;
     activeOp.current = opId;
-    inFlight.current = operationRunId;
+    inFlight.current.add(operationRunId);
     onBusyChangeRef.current?.(true);
-    setBusy(true);
+    setRunBusy(operationRunId, true);
     setError(null);
     setOutcome(null);
     setStashed(null);
@@ -853,23 +863,23 @@ export function useGuidedSignOffView({
       if (failed) setOutcome({ runId, result: failed });
       else showFailure(failure);
     } finally {
-      if (inFlight.current === operationRunId) inFlight.current = null;
+      inFlight.current.delete(operationRunId);
       if (activeOp.current === opId) {
         activeOp.current = 0;
         onBusyChangeRef.current?.(false);
       }
-      if (currentRun.current === operationRunId) setBusy(false);
+      setRunBusy(operationRunId, false);
     }
   }
 
   async function requestRevision() {
-    if (inFlight.current === runId || !canRevise || !note.trim() || !priorRfc || !onRequestRevision) return;
+    if (inFlight.current.has(runId) || !canRevise || !note.trim() || !priorRfc || !onRequestRevision) return;
     const operationRunId = runId;
     const opId = ++opSeq.current;
     activeOp.current = opId;
-    inFlight.current = operationRunId;
+    inFlight.current.add(operationRunId);
     onBusyChangeRef.current?.(true);
-    setBusy(true);
+    setRunBusy(operationRunId, true);
     setError(null);
     try {
       const result = await onRequestRevision({ runId, prior_rfc: priorRfc, requested_changes: note.trim() });
@@ -883,17 +893,17 @@ export function useGuidedSignOffView({
     } catch (failure) {
       if (currentRun.current === operationRunId) showFailure(failure);
     } finally {
-      if (inFlight.current === operationRunId) inFlight.current = null;
+      inFlight.current.delete(operationRunId);
       if (activeOp.current === opId) {
         activeOp.current = 0;
         onBusyChangeRef.current?.(false);
       }
-      if (currentRun.current === operationRunId) setBusy(false);
+      setRunBusy(operationRunId, false);
     }
   }
 
   async function rollback() {
-    if (!confirmation || inFlight.current === runId) return;
+    if (!confirmation || inFlight.current.has(runId)) return;
     const { mode, target } = confirmation;
     const currentTarget = mode === 'undo' ? context?.preMergeSha
       : mode === 'revert_revision' ? context?.lineage.start_sha : context?.rootStartSha;
@@ -902,9 +912,9 @@ export function useGuidedSignOffView({
     const operationRunId = runId;
     const opId = ++opSeq.current;
     activeOp.current = opId;
-    inFlight.current = operationRunId;
+    inFlight.current.add(operationRunId);
     onBusyChangeRef.current?.(true);
-    setBusy(true);
+    setRunBusy(operationRunId, true);
     setError(null);
     try {
       if (mode !== 'undo') {
@@ -948,12 +958,12 @@ export function useGuidedSignOffView({
         setConfirmation(null);
       } else showFailure(failure);
     } finally {
-      if (inFlight.current === operationRunId) inFlight.current = null;
+      inFlight.current.delete(operationRunId);
       if (activeOp.current === opId) {
         activeOp.current = 0;
         onBusyChangeRef.current?.(false);
       }
-      if (currentRun.current === operationRunId) setBusy(false);
+      setRunBusy(operationRunId, false);
     }
   }
 

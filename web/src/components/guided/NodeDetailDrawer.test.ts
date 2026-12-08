@@ -443,6 +443,26 @@ function pressEscape(target: DomNode) {
   return event;
 }
 
+function pressTab(target: DomNode, shiftKey = false) {
+  const event = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Tab', shiftKey });
+  act(() => { target.dispatchEvent(event); });
+  return event;
+}
+
+function expectTabWrapsInside(panel: DomNode, document: { activeElement: DomNode | null }) {
+  // Buttons and keyboard-reachable term marks (tabindex="0").
+  const controls = collectElements(panel, (el) => (el.tagName === 'BUTTON' && !el.hasAttribute('disabled'))
+    || el.getAttribute('tabindex') === '0');
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  assert(first && last && first !== last);
+  last.focus();
+  expect(pressTab(last).defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(first);
+  expect(pressTab(first, true).defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(last);
+}
+
 describe('NodeDetailDrawer overlay keyboard and focus behavior', () => {
   test('focuses the drawer when it opens and restores the trigger after switching tasks and closing', async () => {
     const { document, renderer, trigger, drawer } = setupDrawerOverlay();
@@ -458,6 +478,26 @@ describe('NodeDetailDrawer overlay keyboard and focus behavior', () => {
 
     await act(async () => { renderer.render(drawer(null)); });
     expect(document.activeElement).toBe(trigger);
+  });
+
+  test('keeps Tab and Shift+Tab inside the modal drawer', async () => {
+    const { document, renderer, drawer } = setupDrawerOverlay();
+    await act(async () => { renderer.render(drawer(TASK_ID)); });
+    const panel = collectElements(document, (el) => el.getAttribute('role') === 'dialog')[0];
+    assert(panel);
+    expectTabWrapsInside(panel, document);
+  });
+
+  test('keeps Tab and Shift+Tab inside the guided tour popover', async () => {
+    const { document, renderer } = setupDrawerOverlay();
+    await act(async () => {
+      renderer.render(createElement(GuidedTourOverlay, {
+        steps: [TOUR_STEPS[6], TOUR_STEPS[7]], stepIndex: 0, onStepChange: vi.fn(), onClose: vi.fn(),
+      }));
+    });
+    const popover = collectElements(document, (el) => el.className === 'guided-tour__popover')[0];
+    assert(popover);
+    expectTabWrapsInside(popover, document);
   });
 
   test('ignores document Escape while a native dialog is open and handles it once that dialog closes', async () => {

@@ -730,6 +730,37 @@ describe('GuidedWorkbench live interactions', () => {
     expect(api.saveGuidedSession).not.toHaveBeenCalled();
   });
 
+  test('a workspace switch during "Go to current run" does not follow the old workspace run', async () => {
+    setup(snapshot({ id: 'r1', status: 'SUPERSEDED' }));
+    api.getRun = vi.fn(async () => snapshot({ id: 'r2', status: 'RUNNING' }));
+    await mount();
+    const reading = deferred<GuidedSession>();
+    api.getGuidedSession = vi.fn(() => reading.promise);
+    const back = find((node) => node.type === 'button' && node.props.children === 'Go to current run');
+    await act(async () => { (back.props.onClick as () => void)(); });
+    // The workbench is keyed by workspace, so a switch unmounts this instance.
+    act(() => root!.unmount());
+    root = undefined;
+    await act(async () => { reading.resolve({ ...structuredClone(stored), active_run_id: 'r2' }); });
+    expect(follow).not.toHaveBeenCalledWith('r2');
+    expect(api.saveGuidedSession).not.toHaveBeenCalled();
+  });
+
+  test('a workspace switch during Resume does not follow the old workspace run', async () => {
+    setup(snapshot({ id: 'r1', status: 'PAUSED' }));
+    const resuming = deferred<unknown>();
+    api.controlRun = vi.fn(() => resuming.promise) as unknown as BatonApiClient['controlRun'];
+    await mount();
+    follow.mockClear();
+    const resume = find((node) => node.type === 'button' && node.props.children === MESSAGES.en.guided.workbench.resumeRun);
+    await act(async () => { (resume.props.onClick as () => void)(); });
+    expect(api.controlRun).toHaveBeenCalledWith('r1', 'resume');
+    act(() => root!.unmount());
+    root = undefined;
+    await act(async () => { resuming.resolve({}); });
+    expect(follow).not.toHaveBeenCalled();
+  });
+
   test('does not send a stop request if its recovery intent cannot be saved', async () => {
     setup(snapshot({ id: 'r1', status: 'FAILED' }));
     api.stopAndReplan = vi.fn();

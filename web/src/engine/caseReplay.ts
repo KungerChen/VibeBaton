@@ -121,14 +121,14 @@ function canonicalizeNode(node: WorkflowNode): WorkflowNode {
   return validPos ? { ...node, position: validPos } : rest;
 }
 
-function parseTransferGraph(input: unknown): { graph: WorkflowGraph } | { errors: string[] } {
+function parseTransferGraph(input: unknown, locale: Locale): { graph: WorkflowGraph } | { errors: string[] } {
   // validateGraph checks the required fields of the incoming JSON.
   const graph = input as WorkflowGraph;
   const validation = validateGraph(graph);
   if (!validation.valid) return { errors: validation.errors };
 
   const badRoleIndex = graph.nodes.findIndex(({ role }) => role !== undefined && typeof role !== 'string');
-  if (badRoleIndex !== -1) return { errors: [MESSAGES.en.sidebar.roleMustBeString(badRoleIndex)] };
+  if (badRoleIndex !== -1) return { errors: [MESSAGES[locale].sidebar.roleMustBeString(badRoleIndex)] };
   return {
     graph: {
       ...graph,
@@ -168,34 +168,35 @@ export function isCaseBundleInput(parsed: unknown): parsed is BatonCaseBundle {
   return isRecord(parsed) && parsed.schema_version === CASE_SCHEMA_VERSION;
 }
 
-export function parseAndValidateCaseBundle(raw: unknown): CaseParseResult {
+export function parseAndValidateCaseBundle(raw: unknown, locale: Locale = 'en'): CaseParseResult {
+  const copy = MESSAGES[locale].transfer.importModal.errors;
   if (!isRecord(raw) || raw.schema_version !== CASE_SCHEMA_VERSION) {
-    return { ok: false, errors: ['Case bundle must have schema_version baton-case/v1.'] };
+    return { ok: false, errors: [copy.caseSchema] };
   }
 
   const { case_id, title, summary, created_at, meta, redaction_report, trace, isOfficialTutorial } = raw;
   if (typeof case_id !== 'string' || !case_id.trim()
     || typeof title !== 'string' || typeof summary !== 'string' || typeof created_at !== 'string') {
-    return { ok: false, errors: ['Case bundle requires case_id, title, summary, and created_at strings.'] };
+    return { ok: false, errors: [copy.caseFields] };
   }
   if (isOfficialTutorial !== undefined && typeof isOfficialTutorial !== 'boolean') {
-    return { ok: false, errors: ['isOfficialTutorial must be a boolean.'] };
+    return { ok: false, errors: [copy.caseTutorialFlag] };
   }
   if (!isWireCaseMeta(meta)) {
-    return { ok: false, errors: ['Case meta requires run metrics, models, stages, and billing.'] };
+    return { ok: false, errors: [copy.caseMeta] };
   }
   if (!isRedactionReport(redaction_report)) {
-    return { ok: false, errors: ['Case redaction_report requires all redaction counts and a clean flag.'] };
+    return { ok: false, errors: [copy.caseRedaction] };
   }
 
-  const result = parseTransferGraph(raw.graph);
+  const result = parseTransferGraph(raw.graph, locale);
   if ('errors' in result) return { ok: false, errors: result.errors };
 
   if (!Array.isArray(trace) || trace.length === 0) {
-    return { ok: false, errors: ['Case trace must contain at least one event.'] };
+    return { ok: false, errors: [copy.caseTraceEmpty] };
   }
   if (!trace.every(isTraceEvent)) {
-    return { ok: false, errors: ['Each trace event requires a numeric seq and timestamp, a kind, and replay fields.'] };
+    return { ok: false, errors: [copy.caseTraceEvent] };
   }
 
   const warnings = scanResidualSecrets(raw);
@@ -249,9 +250,10 @@ export function parseAndValidateCaseBundle(raw: unknown): CaseParseResult {
   };
 }
 
-export function detectTransferInput(text: string): TransferInput {
+export function detectTransferInput(text: string, locale: Locale = 'en'): TransferInput {
+  const copy = MESSAGES[locale].transfer.importModal.errors;
   if (text.length > MAX_TRANSFER_INPUT_BYTES) {
-    return { kind: 'invalid', errors: ['Transfer payload exceeds the 4 MB size limit.'] };
+    return { kind: 'invalid', errors: [copy.sizeLimit] };
   }
   const input = text.trim();
   let hash = input.startsWith(RECIPE_HASH_PREFIX) ? input : '';
@@ -281,18 +283,18 @@ export function detectTransferInput(text: string): TransferInput {
   try {
     parsed = JSON.parse(input);
   } catch {
-    return { kind: 'invalid', errors: ['Enter a recipe, replay case, or recipe share link.'] };
+    return { kind: 'invalid', errors: [copy.notTransfer] };
   }
   if (isCaseBundleInput(parsed) || (
     isRecord(parsed) && typeof parsed.schema_version === 'string' && parsed.schema_version.startsWith('baton-case/')
   )) {
-    const result = parseAndValidateCaseBundle(parsed);
+    const result = parseAndValidateCaseBundle(parsed, locale);
     return result.ok
       ? { kind: 'case', bundle: result.bundle }
       : { kind: 'invalid', errors: result.errors };
   }
 
-  const result = parseTransferGraph(parsed);
+  const result = parseTransferGraph(parsed, locale);
   return 'graph' in result
     ? { kind: 'recipe', graph: result.graph }
     : { kind: 'invalid', errors: result.errors };

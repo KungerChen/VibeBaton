@@ -131,6 +131,10 @@ export class TestElement extends TestNode {
     }
     return null;
   }
+  querySelectorAll(selector: string): TestElement[] {
+    const selectors = selector.split(',').map((part) => part.trim());
+    return collectElements(this, (el) => el !== this && selectors.some((part) => el.matchesCompound(part)));
+  }
   compareDocumentPosition(other: TestNode): number {
     if (other === this) return 0;
     const ancestors = (node: TestNode) => {

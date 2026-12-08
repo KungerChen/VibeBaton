@@ -794,6 +794,13 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const [approvalUpdate, setApprovalUpdate] = useState<{ runId: string; result: UpdateRunApprovalPolicyResult }>();
   const [lastSignOff, setLastSignOff] = useState<{ runId: string; action: FinalizeAction } | null>(null);
   const [resumeBusy, setResumeBusy] = useState(false);
+  // The workbench is keyed by workspace: once unmounted, a pending request must not
+  // follow its old run in the App-level run store, which now serves another workspace.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [resumeError, setResumeError] = useState<string | null>(null);
   const [projectLimits, setProjectLimits] = useState<RunLimits | null>(null);
   const [projectApprovalPolicy, setProjectApprovalPolicy] = useState<ApprovalPolicySummary | null>(null);
@@ -1577,6 +1584,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     setResumeError(null);
     try {
       await runClient.controlRun(runId, 'resume');
+      if (!mounted.current) return;
       setLastSignOff(null);
       onFollowRun(runId);
     } catch (failure) {
@@ -1683,6 +1691,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
       let current = selected && selected !== runId ? await runClient.getRun(selected) : null;
       if (!current || current.run?.status === 'SUPERSEDED') current = await runClient.getLatestRun();
       const currentId = runIdOf(current);
+      if (!mounted.current) return;
       if (!currentId || currentId === runId || current.run?.status === 'SUPERSEDED') {
         throw new Error(locale === 'zh' ? '没有找到更新的运行。' : 'No newer run was found.');
       }
