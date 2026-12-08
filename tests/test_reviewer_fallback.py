@@ -60,3 +60,17 @@ class ReviewerFallbackTests(EngineHarness):
             )
         self.assertIn("could not run (error)", str(raised.exception))
         self.assertEqual(self.providers_called(), ["main", "backup"])
+
+    async def test_a_rate_limit_skips_a_fallback_whose_provider_is_not_configured(self) -> None:
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        config["roles"]["milestone_reviewer"]["fallback"].insert(0, {"provider": "removed", "model": "gone"})
+        self.config_path.write_text(json.dumps(config), encoding="utf-8")
+        self.engine.config_loader.reload(force=True)
+        self.cli.side_effect = [
+            CLIResult("rate_limited", 1, "", "429", 0.1, []), CLIResult("ok", 0, VERDICT, "", 3.0, []),
+        ]
+        res, actor = await self.engine._invoke_role(
+            self.run_id(), "milestone_reviewer", "review", self.repo, "k", {}, max_rate_limit_waits=0,
+        )
+        self.assertEqual((res.status, actor), ("ok", "backup:astra"))
+        self.assertEqual(self.providers_called(), ["main", "backup"])

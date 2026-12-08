@@ -272,6 +272,24 @@ class TestStepUp(unittest.TestCase):
         self.assertEqual(compute_step_up_target("bulk", "worker@low", cfg, catalog), ("bulk", "worker@max"))
         self.assertIsNone(compute_step_up_target("bulk", "worker@max", cfg, catalog))
 
+    def test_spec_without_effort_never_steps_down_to_a_lower_effort(self) -> None:
+        cfg = parse_config_dict({
+            "providers": {
+                "claude_sub": {"type": "cli", "command": ["claude", "--model", "{model_name}", "--effort", "{effort}"]},
+                "codex_sub": {"type": "cli", "command": ["codex", "{model_name}", "{effort}"]},
+            },
+            "roles": {
+                "bulk_worker": {"provider": "claude_sub", "model": "my-sonnet"},
+                "critical_executor": {"provider": "codex_sub", "model": "gpt@max"},
+            },
+        })
+        catalog = build_model_catalog(cfg)
+
+        self.assertEqual(
+            [compute_step_up_target("claude_sub", "my-sonnet", cfg, catalog, n) for n in (1, 2, 3, 4)],
+            [("claude_sub", "my-sonnet@high"), ("claude_sub", "my-sonnet@max"), ("codex_sub", "gpt@max"), None],
+        )
+
     def test_step_up_cannot_select_offline_targets(self) -> None:
         cfg = _allocation_config()
         catalog = build_model_catalog(cfg, {"bulk": {"ok": True}})
@@ -368,9 +386,10 @@ class TestTaskDispatchAllocation(unittest.IsolatedAsyncioTestCase):
         git_ops = self.enterContext(patch.multiple(
             "vibebaton.engine", ensure_git_ready=DEFAULT, ensure_branch=DEFAULT,
             create_worktree=DEFAULT, remove_worktree=DEFAULT,
-            commit_worktree_changes=DEFAULT, merge_branch_into=DEFAULT,
+            commit_worktree_changes=DEFAULT, merge_branch_into=DEFAULT, resolve_ref_sha=DEFAULT,
         ))
         git_ops["ensure_git_ready"].return_value = "main"
+        git_ops["resolve_ref_sha"].return_value = "0" * 40
         self.enterContext(patch(
             "vibebaton.engine.check_path_whitelist", return_value=WhitelistCheckResult(True, [], []),
         ))

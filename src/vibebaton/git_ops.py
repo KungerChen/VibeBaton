@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import logging
 import os
 import re
 import shutil
@@ -14,6 +15,9 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, TypedDict
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class GitError(RuntimeError):
@@ -910,7 +914,11 @@ def merge_branch_into(
             new_head = resolve_ref_sha(merge_wt, "HEAD")
             _run_git(repo, ["update-ref", "--no-deref", f"refs/heads/{target_branch}", new_head, base_head])
     finally:
-        remove_worktree(repo, merge_wt, expected_branch=target_branch, allow_detached=True)
+        # Best effort: the target may already have advanced, and the next merge retries this cleanup.
+        try:
+            remove_worktree(repo, merge_wt, expected_branch=target_branch, allow_detached=True)
+        except (GitError, OSError) as exc:
+            _LOGGER.warning("Could not remove merge worktree %s: %s", merge_wt, exc)
 
 
 def _git_paths(worktree_dir: Path, args: list[str]) -> list[str]:

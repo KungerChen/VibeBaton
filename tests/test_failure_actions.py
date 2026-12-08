@@ -590,6 +590,15 @@ class AutoApplyEngineTests(PinnedKeysCase):
         self.assertEqual(self.payloads(run_id, "failure_auto_apply_skipped"),
                          [{"diagnosis_id": "diagnosis_2", "reason": "repeat_after_auto_apply"}])
 
+    def test_the_failure_after_an_auto_apply_retry_still_alerts_the_owner(self) -> None:
+        self.cli.stubborn = True
+
+        code, run_id = self.cli_run()
+
+        self.assertEqual((code, self.store.get_run(run_id)["status"]), (1, "FAILED"))
+        failed = [p for p in self.payloads(run_id, "human_attention_required") if p["category"] == "failed"]
+        self.assertEqual(len(failed), 2)
+
     def test_a_broken_auto_apply_never_reaches_the_caller(self) -> None:
         with patch("vibebaton.db.StateStore.retry_failed_run", side_effect=RuntimeError("boom")), \
                 self.assertLogs("vibebaton.engine", level="ERROR"):

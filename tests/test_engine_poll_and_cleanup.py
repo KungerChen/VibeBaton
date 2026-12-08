@@ -118,5 +118,17 @@ class WorktreeCleanupFailureTests(EngineHarness):
         self.assertNotIn("run_exception", [e["kind"] for e in self.store.get_events(run_id, limit=-1)])
 
 
+class TaskBranchSwitchTests(EngineHarness):
+    async def test_a_worker_that_left_its_task_branch_is_not_merged_as_passed(self) -> None:
+        # The worker ran `git checkout -b fix`: the worktree HEAD no longer matches the task branch.
+        self.git["resolve_ref_sha"].side_effect = lambda workdir, ref: "1" * 40 if ref == "HEAD" else "0" * 40
+        self.enterContext(patch.object(self.engine, "_run_milestone_gate_and_review", return_value=True))
+
+        run_id, _ = await self.run_plan(TaskSpec("T1", "Switches branch", reviewer_role=None))
+
+        self.assertEqual(self.store.get_task(run_id, "T1")["status"], TaskStatus.FAILED.value)
+        self.git["merge_branch_into"].assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

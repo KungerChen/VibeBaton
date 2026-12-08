@@ -1016,7 +1016,7 @@ class OrchestrationEngine:
                 if attempts <= max_rate_limit_waits:
                     continue
                 # Try configured fallback provider if main provider stays throttled
-                if fallback_index < len(role.fallback):
+                while fallback_index < len(role.fallback):
                     fb = role.fallback[fallback_index]
                     fallback_index += 1
                     if fb.provider in cfg.providers:
@@ -1031,8 +1031,10 @@ class OrchestrationEngine:
                             milestone_id=milestone_id,
                             message=f"Switching {role_name} to fallback {active_provider.name}/{active_model}",
                         )
-                        continue
-                return res, f"{active_provider.name}:{active_model}"
+                        break
+                else:
+                    return res, f"{active_provider.name}:{active_model}"
+                continue
 
             if res.status != "ok" and fallback_on_error:
                 failed = f"{active_provider.name}/{active_model}"
@@ -1356,7 +1358,7 @@ class OrchestrationEngine:
 
             if self._attention_run_id == run_id:
                 self._notified_episodes.difference_update(
-                    {episode for episode in self._notified_episodes if episode[0] in ("waiting_human", "paused")}
+                    {episode for episode in self._notified_episodes if episode[0] in ("waiting_human", "paused", "failed")}
                 )
 
             with suppress(Exception):
@@ -2477,6 +2479,10 @@ class OrchestrationEngine:
                     )
                     marked_passed = True
 
+                # The merge reads the task branch, so work committed elsewhere (a worker that switched
+                # branches or detached HEAD) would merge nothing and still pass.
+                if resolve_ref_sha(worktree_dir, "HEAD") != resolve_ref_sha(worktree_dir, f"refs/heads/{branch_name}"):
+                    raise GitError(f"Task worktree HEAD is not on its task branch '{branch_name}'; refusing to merge.")
                 await self._merge_with_conflict_resolution(
                     run_id=run_id,
                     source_branch=branch_name,

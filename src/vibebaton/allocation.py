@@ -163,7 +163,9 @@ def compute_step_up_target(
     current_spec, speed = split_speed(current_model)
     base_model, _, effort = current_spec.partition("@")
     current_base = current_provider, base_model
-    higher_efforts = _EFFORT_ORDER[_EFFORT_ORDER.index(effort) + 1:] if effort in _EFFORT_ORDER else ()
+    # A spec without an effort runs at the CLI's own default, so the ladder starts above medium.
+    floor = effort or "medium"
+    higher_efforts = _EFFORT_ORDER[_EFFORT_ORDER.index(floor) + 1:] if floor in _EFFORT_ORDER else ()
     rungs: list[tuple[str, str]] = []
     for higher_effort in higher_efforts:
         if higher_effort:

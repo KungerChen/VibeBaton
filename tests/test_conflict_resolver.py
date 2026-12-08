@@ -206,6 +206,17 @@ class TestMergeWithResolver(_GitRepoTestCase):
         callback.assert_not_called()
         self.assert_merge_cleanup()
 
+    def test_a_failed_cleanup_after_the_target_advanced_does_not_fail_the_merge(self) -> None:
+        self.git("switch", "-c", "clean-feature", "main")
+        self.commit_file("notes.txt", "Release notes\n", "add release notes")
+        self.git("switch", "main")
+
+        with patch("vibebaton.git_ops.remove_worktree", side_effect=GitError("worktree is locked")), \
+                self.assertLogs("vibebaton.git_ops", level="WARNING"):
+            merge_branch_into(self.repo, "clean-feature", self.target, self.message, self.worktree_root)
+
+        self.assertEqual(self.git("show", f"{self.target}:notes.txt"), "Release notes\n")
+
     def test_missing_source_reports_empty_conflict_list(self) -> None:
         resolver = Mock(return_value=True)
         with self.assertRaises(MergeConflictError) as raised:
