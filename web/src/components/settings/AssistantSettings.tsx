@@ -1,5 +1,5 @@
 import './AssistantSettings.css';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { assistantApi, assistantModelsFromError, type AssistantApiClient } from '../assistant/api';
@@ -10,9 +10,10 @@ import {
   type AssistantModelOption, type AssistantModelsResponse, type AssistantProfile, type AssistantUsage, type ProbeResponse,
 } from '../assistant/types';
 import { Button } from '../ui/button';
-import { Input, Label, Select, Textarea } from '../ui/input';
+import { Input, Select, Textarea } from '../ui/input';
 import { PersonaSettings } from './PersonaSettings';
 import { ScopeBadge } from './ScopeBadge';
+import { SettingsGroup, SettingsRow } from './SettingsLayout';
 import { formatProviderDisplay } from '../../i18n/presets';
 
 type Mode = AssistantConfig['mode'];
@@ -480,62 +481,70 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
   const destination = destinationFor(draft, config, models);
   const keyValue = keyEditing ? keyDraft : (config?.api_key_masked ?? '');
 
+  // One shared look with the other settings sections: titled cards of rows, wide controls stacked under their text.
+  const select = (fieldId: string, label: string, control: ReactNode, description?: ReactNode) =>
+    <SettingsRow label={label} htmlFor={fieldId} description={description}>{control}</SettingsRow>;
+
   return <section className="assistant-settings" data-assistant-settings="true" aria-labelledby={titleId}>
     <h3 id={titleId}>{copy.title} {scope}</h3>
     {error && <p role="alert" data-assistant-error>{error}</p>}
 
     {persona}
 
-    <p className="assistant-settings__label" id={`${id}-connection`}>{settings.connection}</p>
-    <div className="assistant-settings__modes" role="radiogroup" aria-labelledby={`${id}-connection`}>
-      {MODES.map((mode) => <label className="assistant-settings__mode" key={mode}>
-        <input
-          type="radio"
-          name={`${id}-mode`}
-          value={mode}
-          data-assistant-mode={mode}
-          checked={draft.mode === mode}
-          onChange={(event) => chooseMode(event.currentTarget.value as Mode)}
-        />
-        <span>{settings.modes[mode]}</span>
-      </label>)}
-    </div>
+    <SettingsGroup title={settings.connection}>
+      <div className="settings-item">
+        <span className="sr-only" id={`${id}-connection`}>{settings.connection}</span>
+        <div className="settings-segmented" role="radiogroup" aria-labelledby={`${id}-connection`}>
+          {MODES.map((mode) => <label key={mode}>
+            <input
+              className="sr-only"
+              type="radio"
+              name={`${id}-mode`}
+              value={mode}
+              data-assistant-mode={mode}
+              checked={draft.mode === mode}
+              onChange={(event) => chooseMode(event.currentTarget.value as Mode)}
+            />
+            <span>{settings.modes[mode]}</span>
+          </label>)}
+        </div>
+      </div>
 
-    {draft.mode === 'cli' && <section className="assistant-settings__panel" aria-label={settings.modes.cli}
-      data-assistant-cli-panel="true">
-      {clis.length === 0
-        ? <p className="assistant-settings__hint" role="status">{models === null ? settings.detectingClis : settings.noClis}</p>
-        : <div className="assistant-settings__clis" role="radiogroup" aria-label={settings.modes.cli}>
-          {clis.map((cli) => <div
-            className="assistant-settings__cli"
-            key={cli.name}
-            data-assistant-cli={cli.name}
-            data-selected={draft.cli.provider === cli.name ? 'true' : 'false'}
-          >
-            <label className="assistant-settings__choice">
-              <input
-                type="radio"
-                name={`${id}-cli`}
-                value={cli.name}
-                data-assistant-cli-choice={cli.name}
-                checked={draft.cli.provider === cli.name}
-                onChange={() => chooseCli(cli)}
-              />
-              <span>{formatProviderDisplay(cli.name)}</span>
-              <code>{cli.name}</code>
-            </label>
-            <details className="assistant-settings__args-details">
-              <summary>{settings.showArgs}</summary>
-              <code className="assistant-settings__args" data-assistant-cli-args={cli.name}>
-                {(cli.args ?? []).join(' ')}
-              </code>
-            </details>
-          </div>)}
-        </div>}
-      {selectedCli && <div className="assistant-settings__grid">
-        <div className="assistant-settings__field">
-          <Label htmlFor={`${id}-cli-model`}>{copy.model}</Label>
-          {selectedCli.models.length > 0
+      {draft.mode === 'cli' && <section className="assistant-settings__panel" aria-label={settings.modes.cli}
+        data-assistant-cli-panel="true">
+        <SettingsRow label={settings.modes.cli} stacked>
+          {clis.length === 0
+            ? <p className="assistant-settings__hint" role="status">{models === null ? settings.detectingClis : settings.noClis}</p>
+            : <div className="assistant-settings__clis" role="radiogroup" aria-label={settings.modes.cli}>
+              {clis.map((cli) => <div
+                className="assistant-settings__cli"
+                key={cli.name}
+                data-assistant-cli={cli.name}
+                data-selected={draft.cli.provider === cli.name ? 'true' : 'false'}
+              >
+                <label className="assistant-settings__choice">
+                  <input
+                    type="radio"
+                    name={`${id}-cli`}
+                    value={cli.name}
+                    data-assistant-cli-choice={cli.name}
+                    checked={draft.cli.provider === cli.name}
+                    onChange={() => chooseCli(cli)}
+                  />
+                  <span>{formatProviderDisplay(cli.name)}</span>
+                  <code>{cli.name}</code>
+                </label>
+                <details className="assistant-settings__args-details">
+                  <summary>{settings.showArgs}</summary>
+                  <code className="assistant-settings__args" data-assistant-cli-args={cli.name}>
+                    {(cli.args ?? []).join(' ')}
+                  </code>
+                </details>
+              </div>)}
+            </div>}
+        </SettingsRow>
+        {selectedCli && <>
+          {select(`${id}-cli-model`, copy.model, selectedCli.models.length > 0
             ? <Select
               id={`${id}-cli-model`}
               data-assistant-cli-model="true"
@@ -554,11 +563,8 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
               data-assistant-cli-model="true"
               value={draft.cli.model}
               onChange={(event) => update({ cli: { ...draft.cli, model: event.currentTarget.value } })}
-            />}
-        </div>
-        <div className="assistant-settings__field">
-          <Label htmlFor={`${id}-cli-effort`}>{settings.effort}</Label>
-          <Select
+            />)}
+          {select(`${id}-cli-effort`, settings.effort, <Select
             id={`${id}-cli-effort`}
             data-assistant-cli-effort="true"
             value={draft.cli.effort ?? ''}
@@ -570,147 +576,129 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
             {cliEfforts.map((effort) => <option key={effort} value={effort}>{effortName(effort)}</option>)}
             {draft.cli.effort && !cliEfforts.includes(draft.cli.effort)
               && <option value={draft.cli.effort}>{draft.cli.effort}</option>}
-          </Select>
-        </div>
-      </div>}
-      {running && <p className="assistant-settings__hint" data-assistant-shared-quota="true">
-        {settings.sharedQuota}
-      </p>}
-    </section>}
-
-    {draft.mode === 'api' && <section className="assistant-settings__panel" aria-label={settings.modes.api}
-      data-assistant-api="true">
-      <div className="assistant-settings__grid">
-        <div className="assistant-settings__field">
-          <Label htmlFor={`${id}-source`}>{settings.provider}</Label>
-          <Select
-            id={`${id}-source`}
-            data-assistant-source="true"
-            value={draft.api.source}
-            onChange={(event) => chooseSource(event.currentTarget.value)}
-          >
-            <option value="custom">{settings.custom}</option>
-            {providerNames.map((name) => <option key={name} value={name}>{name}</option>)}
-          </Select>
-        </div>
-        {draft.api.source === 'custom' && <>
-          <div className="assistant-settings__field">
-            <Label htmlFor={`${id}-base-url`}>{settings.baseUrl}</Label>
-            <Input
-              id={`${id}-base-url`}
-              type="url"
-              spellCheck={false}
-              data-assistant-base-url="true"
-              value={draft.api.base_url}
-              onChange={(event) => update({ api: { ...draft.api, base_url: event.currentTarget.value } })}
-            />
-          </div>
-          <div className="assistant-settings__field">
-            <Label htmlFor={`${id}-api-key`}>{settings.apiKey}</Label>
-            <Input
-              id={`${id}-api-key`}
-              type={keyEditing ? 'password' : 'text'}
-              autoComplete="off"
-              spellCheck={false}
-              data-assistant-api-key="true"
-              readOnly={!keyEditing}
-              value={keyValue}
-              onFocus={() => {
-                editEpoch.current += 1;
-                setKeyEditing(true);
-              }}
-              onBlur={() => { if (!keyDirty) setKeyEditing(false); }}
-              onChange={(event) => {
-                editEpoch.current += 1;
-                invalidateProbe();
-                setKeyEditing(true);
-                setKeyDirty(true);
-                setKeyDraft(event.currentTarget.value);
-              }}
-            />
-          </div>
+          </Select>)}
         </>}
-        <div className="assistant-settings__field">
-          <Label htmlFor={`${id}-model`}>{copy.model}</Label>
-          {apiModels.length > 0 && !manualApiModel
-            ? <Select
-              id={`${id}-model`}
-              data-assistant-model="true"
-              value={draft.api.model}
-              onChange={(event) => {
-                const model = apiModels.find((option) => option.id === event.currentTarget.value);
-                if (model) chooseApiModel(model);
-              }}
-            >
-              {apiModels.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
-              {draft.api.model && !selectedApiModel && <option value={draft.api.model}>{draft.api.model}</option>}
-            </Select>
-            : <Input
-              id={`${id}-model`}
-              data-assistant-model="true"
-              value={draft.api.model}
-              onChange={(event) => update({ api: { ...draft.api, model: event.currentTarget.value } })}
-            />}
-        </div>
-        <div className="assistant-settings__field">
-          <Label htmlFor={`${id}-api-effort`}>{settings.effort}</Label>
-          <Select
-            id={`${id}-api-effort`}
-            data-assistant-api-effort="true"
-            value={draft.api.effort ?? ''}
-            onChange={(event) => update({
-              api: { ...draft.api, effort: event.currentTarget.value || null },
-            })}
-          >
-            <option value="">{settings.effortDefault}</option>
-            {(selectedApiModel?.efforts ?? []).map((effort) => <option key={effort} value={effort}>{effortName(effort)}</option>)}
-            {draft.api.effort && !(selectedApiModel?.efforts ?? []).includes(draft.api.effort)
-              && <option value={draft.api.effort}>{draft.api.effort}</option>}
-          </Select>
-        </div>
-      </div>
-      {modelsErrorVisible && <p role="alert" className="assistant-settings__hint"
-        data-assistant-models-error="true">
-        {modelsError?.message}
-      </p>}
-      {draft.api.source === 'custom' && <div className="assistant-settings__field">
-        <Label htmlFor={`${id}-headers`}>{settings.headers}</Label>
-        <Textarea
-          id={`${id}-headers`}
-          rows={3}
-          spellCheck={false}
-          data-assistant-headers="true"
-          value={draft.headers}
-          placeholder={settings.headersPlaceholder}
-          onChange={(event) => update({ headers: event.currentTarget.value })}
-        />
-      </div>}
-      {probe && <section className="assistant-settings__probe" data-assistant-probe-result="true" aria-live="polite">
-        <h4>{settings.probeResult}</h4>
-        <ul role="list">
-          {PROBE_CHECKS.map((check) => <li
-            key={check}
-            data-assistant-probe-check={check}
-            data-supported={probe.probe[check] ? 'true' : 'false'}
-          >
-            <span>{settings.probeChecks[check]}</span>
-            <strong>{probe.probe[check] ? settings.supported : settings.unavailable}</strong>
-          </li>)}
-        </ul>
-        <p className="assistant-settings__tier" data-assistant-tier={probe.tier}>
-          {copy.tierLabels[tierFromDecision(probe.tier)]}
-        </p>
-        {probe.effort_fallback && <p className="assistant-settings__hint">{settings.effortFallback}</p>}
+        {running && <p className="assistant-settings__hint assistant-settings__row-note" data-assistant-shared-quota="true">
+          {settings.sharedQuota}
+        </p>}
       </section>}
-    </section>}
 
+      {draft.mode === 'api' && <section className="assistant-settings__panel" aria-label={settings.modes.api}
+        data-assistant-api="true">
+        {select(`${id}-source`, settings.provider, <Select
+          id={`${id}-source`}
+          data-assistant-source="true"
+          value={draft.api.source}
+          onChange={(event) => chooseSource(event.currentTarget.value)}
+        >
+          <option value="custom">{settings.custom}</option>
+          {providerNames.map((name) => <option key={name} value={name}>{name}</option>)}
+        </Select>)}
+        {draft.api.source === 'custom' && <>
+          {select(`${id}-base-url`, settings.baseUrl, <Input
+            id={`${id}-base-url`}
+            type="url"
+            spellCheck={false}
+            data-assistant-base-url="true"
+            value={draft.api.base_url}
+            onChange={(event) => update({ api: { ...draft.api, base_url: event.currentTarget.value } })}
+          />)}
+          {select(`${id}-api-key`, settings.apiKey, <Input
+            id={`${id}-api-key`}
+            type={keyEditing ? 'password' : 'text'}
+            autoComplete="off"
+            spellCheck={false}
+            data-assistant-api-key="true"
+            readOnly={!keyEditing}
+            value={keyValue}
+            onFocus={() => {
+              editEpoch.current += 1;
+              setKeyEditing(true);
+            }}
+            onBlur={() => { if (!keyDirty) setKeyEditing(false); }}
+            onChange={(event) => {
+              editEpoch.current += 1;
+              invalidateProbe();
+              setKeyEditing(true);
+              setKeyDirty(true);
+              setKeyDraft(event.currentTarget.value);
+            }}
+          />)}
+        </>}
+        {select(`${id}-model`, copy.model, apiModels.length > 0 && !manualApiModel
+          ? <Select
+            id={`${id}-model`}
+            data-assistant-model="true"
+            value={draft.api.model}
+            onChange={(event) => {
+              const model = apiModels.find((option) => option.id === event.currentTarget.value);
+              if (model) chooseApiModel(model);
+            }}
+          >
+            {apiModels.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
+            {draft.api.model && !selectedApiModel && <option value={draft.api.model}>{draft.api.model}</option>}
+          </Select>
+          : <Input
+            id={`${id}-model`}
+            data-assistant-model="true"
+            value={draft.api.model}
+            onChange={(event) => update({ api: { ...draft.api, model: event.currentTarget.value } })}
+          />, modelsErrorVisible && <span role="alert" className="assistant-settings__hint"
+            data-assistant-models-error="true">
+            {modelsError?.message}
+          </span>)}
+        {select(`${id}-api-effort`, settings.effort, <Select
+          id={`${id}-api-effort`}
+          data-assistant-api-effort="true"
+          value={draft.api.effort ?? ''}
+          onChange={(event) => update({
+            api: { ...draft.api, effort: event.currentTarget.value || null },
+          })}
+        >
+          <option value="">{settings.effortDefault}</option>
+          {(selectedApiModel?.efforts ?? []).map((effort) => <option key={effort} value={effort}>{effortName(effort)}</option>)}
+          {draft.api.effort && !(selectedApiModel?.efforts ?? []).includes(draft.api.effort)
+            && <option value={draft.api.effort}>{draft.api.effort}</option>}
+        </Select>)}
+        {draft.api.source === 'custom' && <SettingsRow label={settings.headers} htmlFor={`${id}-headers`} stacked>
+          <Textarea
+            id={`${id}-headers`}
+            rows={3}
+            spellCheck={false}
+            data-assistant-headers="true"
+            value={draft.headers}
+            placeholder={settings.headersPlaceholder}
+            onChange={(event) => update({ headers: event.currentTarget.value })}
+          />
+        </SettingsRow>}
+        {probe && <section className="assistant-settings__probe" data-assistant-probe-result="true" aria-live="polite">
+          <h4>{settings.probeResult}</h4>
+          <ul role="list">
+            {PROBE_CHECKS.map((check) => <li
+              key={check}
+              data-assistant-probe-check={check}
+              data-supported={probe.probe[check] ? 'true' : 'false'}
+            >
+              <span>{settings.probeChecks[check]}</span>
+              <strong>{probe.probe[check] ? settings.supported : settings.unavailable}</strong>
+            </li>)}
+          </ul>
+          <p className="assistant-settings__tier" data-assistant-tier={probe.tier}>
+            {copy.tierLabels[tierFromDecision(probe.tier)]}
+          </p>
+          {probe.effort_fallback && <p className="assistant-settings__hint">{settings.effortFallback}</p>}
+        </section>}
+      </section>}
+    </SettingsGroup>
 
-    <details className="assistant-settings__advanced" data-assistant-advanced="true">
-      <summary>{settings.advanced}</summary>
-      <div className="assistant-settings__grid">
-        <div className="assistant-settings__field">
-          <Label htmlFor={`${id}-context-window`}>{settings.contextWindow}</Label>
-          <Input
+    <section className="settings-group">
+      <div className="settings-card">
+      <details className="settings-item settings-details assistant-settings__advanced" data-assistant-advanced="true">
+        <summary>
+          <span className="settings-item__label">{settings.advanced}</span>
+        </summary>
+        <div className="assistant-settings__advanced-rows">
+          {select(`${id}-context-window`, settings.contextWindow, <Input
             id={`${id}-context-window`}
             type="number"
             min={1}
@@ -720,11 +708,8 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
             onChange={(event) => update({
               advanced: { ...draft.advanced, contextWindow: event.currentTarget.value },
             })}
-          />
-        </div>
-        <div className="assistant-settings__field">
-          <Label htmlFor={`${id}-compact-ratio`}>{settings.compactRatio}</Label>
-          <div className="assistant-settings__control">
+          />)}
+          {select(`${id}-compact-ratio`, settings.compactRatio, <div className="assistant-settings__control">
             <Input
               id={`${id}-compact-ratio`}
               type="number"
@@ -737,11 +722,8 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
               })}
             />
             <span aria-hidden="true">%</span>
-          </div>
-        </div>
-        <div className="assistant-settings__field">
-          <Label htmlFor={`${id}-tool-cap`}>{settings.toolCallCap}</Label>
-          <Input
+          </div>)}
+          {select(`${id}-tool-cap`, settings.toolCallCap, <Input
             id={`${id}-tool-cap`}
             type="number"
             min={1}
@@ -751,11 +733,8 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
             onChange={(event) => update({
               advanced: { ...draft.advanced, toolCallCap: event.currentTarget.value },
             })}
-          />
-        </div>
-        <div className="assistant-settings__field">
-          <Label htmlFor={`${id}-message-length`}>{settings.maxMessageLength}</Label>
-          <Input
+          />)}
+          {select(`${id}-message-length`, settings.maxMessageLength, <Input
             id={`${id}-message-length`}
             type="number"
             min={1}
@@ -765,27 +744,19 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
             onChange={(event) => update({
               advanced: { ...draft.advanced, maxMessageChars: event.currentTarget.value },
             })}
-          />
-        </div>
-        <div className="assistant-settings__field">
-          <Label htmlFor={`${id}-idle-hours`}>{settings.sessionIdleHours}</Label>
-          <div className="assistant-settings__control">
-            <Input
-              id={`${id}-idle-hours`}
-              type="number"
-              min={1}
-              max={720}
-              data-assistant-advanced-field="session_idle_hours"
-              value={draft.advanced.idleHours}
-              onChange={(event) => update({
-                advanced: { ...draft.advanced, idleHours: event.currentTarget.value },
-              })}
-            />
-          </div>
-        </div>
-        <div className="assistant-settings__field">
-          <Label htmlFor={`${id}-memory-inject`}>{settings.memoryInjectChars}</Label>
-          <Input
+          />)}
+          {select(`${id}-idle-hours`, settings.sessionIdleHours, <Input
+            id={`${id}-idle-hours`}
+            type="number"
+            min={1}
+            max={720}
+            data-assistant-advanced-field="session_idle_hours"
+            value={draft.advanced.idleHours}
+            onChange={(event) => update({
+              advanced: { ...draft.advanced, idleHours: event.currentTarget.value },
+            })}
+          />)}
+          {select(`${id}-memory-inject`, settings.memoryInjectChars, <Input
             id={`${id}-memory-inject`}
             type="number"
             min={0}
@@ -800,13 +771,11 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
               if (error === MEMORY_INJECT_ERRORS[locale] && memoryInRange(value)) setError('');
               update({ advanced: { ...draft.advanced, memoryInjectChars: value } });
             }}
-          />
-          <span className="assistant-settings__hint" id={`${id}-memory-inject-hint`}>
-            {settings.memoryInjectCharsHint}
-          </span>
+          />, <span id={`${id}-memory-inject-hint`}>{settings.memoryInjectCharsHint}</span>)}
         </div>
+      </details>
       </div>
-    </details>
+    </section>
 
     <div className="assistant-settings__actions">
       <Button primary data-assistant-save="true" disabled={busy !== null} onClick={() => void handleSave()}>
@@ -818,32 +787,32 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
       </Button>}
     </div>
 
-    <footer className="assistant-settings__footer" data-assistant-footer="true">
-      <p className="assistant-settings__destination">
-        <span>{copy.dataDestination}</span>
-        <strong data-assistant-destination="true">{destination || EMPTY}</strong>
-      </p>
-      <h4 className="assistant-settings__usage-title">{settings.usage}</h4>
-      <dl className="assistant-settings__usage" data-assistant-usage="true">
-        <div>
-          <dt>{settings.calls}</dt>
-          <dd data-assistant-usage="calls">{usage ? usage.calls.toLocaleString(locale) : EMPTY}</dd>
-        </div>
-        <div>
-          <dt>{settings.tokens}</dt>
-          <dd data-assistant-usage="tokens">{usage ? usage.tokens.toLocaleString(locale) : EMPTY}</dd>
-        </div>
-        <div>
-          <dt>{settings.reportedCost}</dt>
-          <dd data-assistant-usage="reportedCost">{usage ? formatCost(usage.reported_cost_usd) : EMPTY}</dd>
-        </div>
-        <div>
-          <dt>{settings.unreportedCalls}</dt>
-          <dd data-assistant-usage="unreportedCalls">
-            {usage ? usage.unreported_calls.toLocaleString(locale) : EMPTY}
-          </dd>
-        </div>
-      </dl>
-    </footer>
+    <SettingsGroup title={settings.usage}>
+      <footer className="assistant-settings__footer" data-assistant-footer="true">
+        <SettingsRow label={copy.dataDestination}>
+          <strong data-assistant-destination="true">{destination || EMPTY}</strong>
+        </SettingsRow>
+        <dl className="assistant-settings__usage" data-assistant-usage="true">
+          <div>
+            <dt>{settings.calls}</dt>
+            <dd data-assistant-usage="calls">{usage ? usage.calls.toLocaleString(locale) : EMPTY}</dd>
+          </div>
+          <div>
+            <dt>{settings.tokens}</dt>
+            <dd data-assistant-usage="tokens">{usage ? usage.tokens.toLocaleString(locale) : EMPTY}</dd>
+          </div>
+          <div>
+            <dt>{settings.reportedCost}</dt>
+            <dd data-assistant-usage="reportedCost">{usage ? formatCost(usage.reported_cost_usd) : EMPTY}</dd>
+          </div>
+          <div>
+            <dt>{settings.unreportedCalls}</dt>
+            <dd data-assistant-usage="unreportedCalls">
+              {usage ? usage.unreported_calls.toLocaleString(locale) : EMPTY}
+            </dd>
+          </div>
+        </dl>
+      </footer>
+    </SettingsGroup>
   </section>;
 }

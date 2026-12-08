@@ -213,6 +213,8 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
       <span>{persona.title}</span>
       <span className="settings-scope-badge" data-scope="local">{copy.settings.localOnly}</span>
     </h4>
+    {/* The same card as the other settings groups; the heading stays above it. */}
+    <div className="settings-card persona-settings__card">
     {readOnly && <p className="persona-settings__hint" data-persona-readonly="true">
       {copy.errors.PROFILE_PATH_UNAVAILABLE}
     </p>}
@@ -381,5 +383,6 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
         {persona.saved}
       </p>}
     </>}
+    </div>
   </section>;
 }
