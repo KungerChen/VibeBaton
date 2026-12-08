@@ -276,3 +276,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261207-201000-memory-source-session | 2026-12-07 | 经确认卡保存的记忆记下来源会话 source_session_id | [LOG.md:3836](LOG.md#20261207-201000-memory-source-session) | cbb4286 与本条记录
 20261207-213000-p16-rfc-promote | 2026-12-07 | Phase 16 立项（全站位置注册表与助手跳转，4 项按推荐值，两轮对抗复核）；修设置跳转分组时整窗滚走 | [LOG.md:3843](LOG.md#20261207-213000-p16-rfc-promote) | 6f88bbe 与本条记录
 20261207-221500-persona-custom-name | 2026-12-07 | 助手人设「自定义名字」选项可选，选择后清空名字并聚焦输入框 | [LOG.md:3852](LOG.md#20261207-221500-persona-custom-name) | 97a4dcb 与本条记录
+20261207-224500-persona-avatars-baton-vivi | 2026-12-07 | 人设新增接力棒、薇薇形象，网格 4×2 末格为自定义；P16 M2-T6 扩权 AssistantRoot.tsx | [LOG.md:3859](LOG.md#20261207-224500-persona-avatars-baton-vivi) | 5d1578a 与本条记录
