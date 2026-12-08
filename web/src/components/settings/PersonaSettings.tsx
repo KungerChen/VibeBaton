@@ -1,5 +1,5 @@
 import './PersonaSettings.css';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ApiError } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { assistantApi, type AssistantApiClient } from '../assistant/api';
@@ -120,10 +120,14 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
+  // Choosing "Custom name" keeps the picker there while the user types, even before the text differs.
+  const [customName, setCustomName] = useState(false);
+  const nameInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let current = true;
     setDraft(null);
+    setCustomName(false);
     setReadOnly(false);
     setSaved(false);
     setError('');
@@ -196,7 +200,7 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
 
   const previewName = draft?.name.trim() || persona.names.default;
   const previewAvatar: AssistantAvatar = draft ? avatarFrom(draft) : 'default';
-  const recommended = draft
+  const recommended = draft && !customName
     ? RECOMMENDED_NAMES.find((name) => persona.names[name] === draft.name) ?? ''
     : '';
 
@@ -226,16 +230,25 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
             disabled={readOnly || busy}
             onChange={(event) => {
               const chosen = RECOMMENDED_NAMES.find((name) => name === event.currentTarget.value);
-              if (chosen) update({ name: persona.names[chosen] });
+              if (chosen) {
+                setCustomName(false);
+                update({ name: persona.names[chosen] });
+                return;
+              }
+              // Custom: clear the recommended name and put the cursor in the name field.
+              setCustomName(true);
+              update({ name: '' });
+              nameInput.current?.focus();
             }}
           >
-            <option value="" disabled>{persona.customName}</option>
+            <option value="">{persona.customName}</option>
             {RECOMMENDED_NAMES.map((name) => <option key={name} value={name}>{persona.names[name]}</option>)}
           </Select>
         </div>
         <div className="persona-settings__field">
           <Label htmlFor={`${id}-name`}>{persona.name}</Label>
           <Input
+            ref={nameInput}
             id={`${id}-name`}
             data-persona-name="true"
             value={draft.name}

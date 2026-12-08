@@ -118,6 +118,23 @@ describe('PersonaSettings', () => {
     expect(primaries(container)).toHaveLength(0);
   });
 
+  test('choosing Custom name clears the recommended name and stays on Custom while typing', async () => {
+    const { container } = await mount();
+    const picker = () => byAttribute(container, 'data-persona-recommended-name', 'recommended names');
+    const custom = find(picker(), (el) => el.tagName === 'OPTION' && el.getAttribute('value') === '', 'custom option');
+    expect(custom.hasAttribute('disabled')).toBe(false);
+
+    await change(picker(), '');
+    expect(propsOf(byAttribute(container, 'data-persona-name', 'name input')).value).toBe('');
+    expect(propsOf(picker()).value).toBe('');
+
+    await change(byAttribute(container, 'data-persona-name', 'name input'), 'Mira');
+    expect(propsOf(picker()).value).toBe('');
+
+    await change(picker(), 'atlas');
+    expect(propsOf(picker()).value).toBe('atlas');
+  });
+
   test('a recommended name fills the free input and the trimmed persona is saved', async () => {
     const { container, client, onToast } = await mount();
     const copy = ASSISTANT_STRINGS.en;
