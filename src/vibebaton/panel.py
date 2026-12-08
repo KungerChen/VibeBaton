@@ -682,6 +682,12 @@ async def run_panel_phase(
             payload={"member_count": len(members), "run_id": run_id},
         )
     semaphore = asyncio.Semaphore(max(1, settings.max_concurrency))
+
+    def read_only_flags(name: str) -> list[str]:
+        """Panel calls only return text, so they never get the execution role's write access."""
+        provider = cfg.providers.get(name)
+        return read_only_cli_flags(provider) if provider is not None else []
+
     metering = {"metered_dispatch": True} if metered_dispatch else {}
 
     async def dispatch_expert(
@@ -761,6 +767,7 @@ async def run_panel_phase(
                     res = await invoke_provider(
                         provider=member.provider, model=member.model, prompt=make_prompt(repo_path),
                         artifact_key=artifact_key, fallback=list(member.fallback), cwd=repo_path,
+                        read_only_flags=read_only_flags(member.provider),
                     )
             if not result.error and res is not None:
                 if res.status != "ok":
@@ -998,6 +1005,7 @@ async def run_panel_phase(
             artifact_key="panel_synthesizer",
             fallback=[] if settings.cross_review else _role_fallback(cfg, provider, model),
             cwd=repo_path,
+            read_only_flags=read_only_flags(provider),
         )
     except RunLimitPause:
         raise

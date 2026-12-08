@@ -503,7 +503,7 @@ def validate_recommended_action(
     task_id = raw.get("task_id")
     action: dict[str, Any] = {"kind": kind, "task_id": None, "add_paths": [], "gate_timeout_sec": None, "note": note}
     if task_id is not None or kind in ("retry_with_scope", "retry_with_gate_timeout"):
-        if task_id not in failed:
+        if not isinstance(task_id, str) or task_id not in failed:
             return None, "unknown_task"
         action["task_id"] = task_id
     try:

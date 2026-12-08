@@ -261,6 +261,35 @@ class BrainstormHardeningTests(unittest.TestCase):
         self.assertEqual(failed["error"], "all targets failed")
         self.assertTrue(failed["retryable"])
 
+    def test_provider_dispatch_launches_cli_targets_read_only(self) -> None:
+        cfg = parse_config_dict({
+            "providers": {
+                "claude_sub": {"command": ["claude", "-p", "--dangerously-skip-permissions", "--model", "{model_name}"]},
+                "codex_sub": {"command": ["codex", "exec", "-s", "workspace-write", "--model", "{model_name}"]},
+                "custom": {"command": ["mytool", "--yolo"]},
+            },
+            "roles": {L0_ROLE: {
+                "provider": "claude_sub", "model": "claude-opus-5-5@medium",
+                "fallback": [{"provider": "codex_sub", "model": "gpt-6.2-astra@xhigh"},
+                             {"provider": "custom", "model": "m"}],
+            }},
+        })
+        commands: dict[str, list[str]] = {}
+
+        def invoke(_cfg: Any, provider: Any, _model: str, _prompt: str) -> tuple[str, str]:
+            commands[provider.name] = list(provider.command)
+            raise RuntimeError("unavailable")
+
+        with patch.object(brainstorm, "_invoke", side_effect=invoke):
+            runner = brainstorm._provider_dispatch(cfg, provider_ready=lambda _name: True)
+            with self.assertRaises(RuntimeError):
+                runner("prompt")
+        self.assertNotIn("--dangerously-skip-permissions", commands["claude_sub"])
+        self.assertIn("plan", commands["claude_sub"])
+        self.assertNotIn("workspace-write", commands["codex_sub"])
+        self.assertIn("read-only", commands["codex_sub"])
+        self.assertEqual(commands["custom"], ["mytool", "--yolo"])  # no read-only launcher: unchanged
+
     def test_auto_select_uses_ranked_ready_providers_and_known_models(self) -> None:
         def provider(name: str, ready: bool = True, credential: bool = True) -> ProviderReadiness:
             return ProviderReadiness(name, "cli", ready, credential)

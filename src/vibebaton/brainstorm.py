@@ -1047,6 +1047,8 @@ def _provider_dispatch(
 ) -> BrainstormDispatch | None:
     """Choose a ready role and report the actual target after its configured fallbacks."""
     from .credentials import probe_role_or_provider
+    from .engine import _panel_read_only_provider
+    from .panel_isolation import read_only_cli_flags
 
     l0_role = "brainstorm_and_final_gate"
     groups: list[list[tuple[ProviderConfig, str]]] = []
@@ -1099,7 +1101,9 @@ def _provider_dispatch(
                     if not ready(target):
                         continue
                     try:
-                        provider_used, text = invoke(cfg, target, model, prompt)
+                        # These calls only return text; keep CLIs from writing or running commands.
+                        read_only = _panel_read_only_provider(target, read_only_cli_flags(target))
+                        provider_used, text = invoke(cfg, read_only, model, prompt)
                         return provider_used, model, text
                     except Exception as exc:  # noqa: BLE001 - try the role's explicitly configured fallbacks
                         last_error = exc

@@ -510,6 +510,8 @@ class VerdictValidationTests(unittest.TestCase):
         actions = {
             "unknown_path": {"kind": "retry_with_scope", "task_id": "T1", "add_paths": ["tests/missing.py"]},
             "unknown_task": {"kind": "retry_with_scope", "task_id": "T9", "add_paths": ["tests/test_api.py"]},
+            "unknown_task_list": {"kind": "retry", "task_id": ["T1"]},
+            "unknown_task_dict": {"kind": "retry", "task_id": {"T1": 1}},
             "not_timed_out": {"kind": "retry_with_gate_timeout", "task_id": "T1", "gate_timeout_sec": 3600},
             "invalid_action": {"kind": "rm -rf"},
         }
@@ -517,7 +519,7 @@ class VerdictValidationTests(unittest.TestCase):
             with self.subTest(reason=reason):
                 result = run.diagnose(FakeDiagnostician(verdict(action=action)))
                 self.assertIsNone(result["recommended_action"])
-                self.assertEqual(result["action_rejected"], reason)
+                self.assertEqual(result["action_rejected"], reason.removesuffix("_list").removesuffix("_dict"))
                 self.assertEqual(run.payloads("failure_diagnosis_completed")[-1]["recommended_action"], None)
 
     def test_transient_with_an_exec_error_stays_transient(self) -> None:

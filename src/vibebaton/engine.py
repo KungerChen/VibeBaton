@@ -60,6 +60,7 @@ from .git_ops import (
     revert_disallowed_files,
 )
 from .notifier import AttentionEvent, AttentionNotifier, ChannelResult, should_notify
+from .panel_isolation import read_only_cli_flags
 from .panel import PANEL_SYNTHESIZED, STAGE_PANEL, build_default_panel_settings, panel_settings_from_plan, run_panel_phase
 from .report import compute_run_limit_state
 from .rfc_checker import extract_verification_commands
@@ -1603,8 +1604,10 @@ class OrchestrationEngine:
             if name not in cfg.providers:
                 continue
             active = cfg.providers[name]
-            if read_only_flags:
-                active = _panel_read_only_provider(active, read_only_flags)
+            if read_only_flags is not None:
+                # A fallback can be another CLI, so each target gets the flags of its own launcher.
+                flags = read_only_flags if name == provider else read_only_cli_flags(active)
+                active = _panel_read_only_provider(active, flags)
             res = await self._dispatch_provider(
                 run_id, cfg, artifact_key, active, target_model, prompt, cwd, artifact_key,
                 record_role=panel_cfg is not None or run_id in self._limited_runs,

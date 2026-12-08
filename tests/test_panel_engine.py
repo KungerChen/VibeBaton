@@ -180,6 +180,72 @@ class TestPanelEngine(PanelEngineTestCase):
                 self.assertFalse((self.repo / ".baton" / "runs" / run_id / "panel").exists())
 
 
+class TestPanelReadOnlyLaunch(PanelEngineTestCase):
+    def _use_write_capable_commands(self) -> None:
+        cfg_path = self.repo / ".baton" / "config.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        cfg["providers"]["claude_sub"]["command"] = ["claude", "-p", "--dangerously-skip-permissions"]
+        cfg["providers"]["codex_sub"]["command"] = ["codex", "exec", "-s", "workspace-write"]
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+        self.engine = OrchestrationEngine(repo_path=self.repo, config_loader=HotReloadConfig(cfg_path), store=self.store)
+
+    def test_specialists_and_synthesizer_run_read_only_without_cross_review(self) -> None:
+        self._use_write_capable_commands()
+        commands: dict[str, list[str]] = {}
+        inner = self._fake_invoke
+
+        async def recording(provider: Any, **kwargs: Any) -> CLIResult:
+            commands[kwargs["extra_env"]["VIBEBATON_ROLE"]] = list(provider.command)
+            return await inner(provider, **kwargs)
+
+        self._fake_invoke = recording  # type: ignore[method-assign]
+        _, status = self._execute("panel")
+        self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE)
+        panel_roles = sorted(role for role in commands if role.startswith("panel_"))
+        self.assertEqual(panel_roles, ["panel_safety", "panel_synthesizer", "panel_ux", "panel_visual"])
+        for role in panel_roles:
+            command = commands[role]
+            self.assertNotIn("--dangerously-skip-permissions", command, role)
+            self.assertNotIn("workspace-write", command, role)
+            self.assertTrue("plan" in command or "read-only" in command, (role, command))
+
+    def test_fallback_targets_get_their_own_read_only_flags(self) -> None:
+        self._use_write_capable_commands()
+        run_id = self.store.create_run(repo_path=self.repo, rfc_path=self.rfc, mode="panel")
+        launched: list[list[str]] = []
+
+        async def dispatch(_run_id: str, _cfg: Any, _key: str, provider: Any, *args: Any, **kwargs: Any) -> CLIResult:
+            launched.append(list(provider.command))
+            if provider.name == "claude_sub":
+                return CLIResult(status="error", exit_code=1, stdout="", stderr="", duration_sec=0.0, command=["x"])
+            return _ok("report")
+
+        from vibebaton.config import FallbackTarget
+        with patch.object(self.engine, "_dispatch_provider", side_effect=dispatch):
+            asyncio.run(self.engine._invoke_panel_provider(
+                run_id, provider="codex_sub", model="m", prompt="p", artifact_key="panel_x",
+                fallback=[FallbackTarget("claude_sub", "m")], cwd=self.repo,
+                read_only_flags=["--sandbox", "read-only"],
+            ))
+        self.assertEqual(launched, [["codex", "exec", "--sandbox", "read-only"]])
+
+        launched.clear()
+
+        async def rate_limited_then_ok(_run_id: str, _cfg: Any, _key: str, provider: Any, *args: Any, **kwargs: Any) -> CLIResult:
+            launched.append(list(provider.command))
+            if provider.name == "codex_sub":
+                return CLIResult(status="rate_limited", exit_code=1, stdout="", stderr="", duration_sec=0.0, command=["x"])
+            return _ok("report")
+
+        with patch.object(self.engine, "_dispatch_provider", side_effect=rate_limited_then_ok),                 patch.object(self.store, "trigger_provider_cooldown"):
+            asyncio.run(self.engine._invoke_panel_provider(
+                run_id, provider="codex_sub", model="m", prompt="p", artifact_key="panel_x",
+                fallback=[FallbackTarget("claude_sub", "m")], cwd=self.repo,
+                read_only_flags=["--sandbox", "read-only"],
+            ))
+        self.assertEqual(launched[1], ["claude", "--permission-mode", "plan", "-p"])
+
+
 class TestRecordedPanel(PanelEngineTestCase):
     PLAN = {
         "source": "auto", "ranking_as_of": "2026-11-23",
