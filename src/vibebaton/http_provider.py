@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
 
-from . import pricing
+from . import pricing, studio_settings
 from .cli_runner import CLIResult, parse_retry_after_seconds
 from .config import PricingSettings, ProviderConfig
 from .credentials import (
@@ -240,6 +240,7 @@ async def run_http_provider(
 
     url, payload, headers = build_chat_completions_request(provider, model, prompt, effort)
     headers = {"Authorization": f"Bearer {api_key}", **headers}
+    headers.update(studio_settings.anthropic_workspace_headers(url, credentials_path, headers))
     command.append(_sanitize(f"POST {endpoint.rstrip('/')}/chat/completions", provider, api_key))
     timeout_sec = hard_timeout_sec if hard_timeout_sec is not None else provider.hard_timeout_sec
     if timeout_sec is None:

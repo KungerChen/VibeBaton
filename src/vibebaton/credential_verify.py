@@ -13,7 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Literal, TypedDict
 
-from . import __version__, assistant_config
+from . import __version__, assistant_config, studio_settings
 from .config import BatonConfig
 from .credentials import SUPPORTED_KEYS, _credential_value, _read_local_credentials, default_credentials_path
 
@@ -123,6 +123,9 @@ def verify_credential(
     extra = target[2] if len(target) > 2 else {}
     if not url.startswith("https://") and not url.startswith("http://"):
         return result("unsupported", reason="no_endpoint")
+    if style != "anthropic_oauth":
+        # An organization-scoped Anthropic key names its workspace; the OAuth token is bound to its user.
+        extra = {**studio_settings.anthropic_workspace_headers(url, credentials_path, extra), **extra}
     request = urllib.request.Request(
         url, method="GET", headers={**extra, **_headers(style, key), "user-agent": _USER_AGENT},
     )

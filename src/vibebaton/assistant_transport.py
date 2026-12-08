@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Literal, NoReturn, TypedDict
 
 from .assistant_cli import run_read_only_cli as run_read_only_cli
+from .studio_settings import anthropic_workspace_headers
 
 
 @dataclass(frozen=True)
@@ -447,6 +448,7 @@ def chat_completions(
         request_headers["authorization"] = f"Bearer {api_key}"
     if headers:
         request_headers.update((name.lower(), value) for name, value in headers.items())
+    request_headers.update(anthropic_workspace_headers(base_url, None, request_headers))
 
     connection_class = (
         http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection

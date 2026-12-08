@@ -175,6 +175,9 @@ def _custom_models(api: ApiConfig, key: str | None) -> list[ModelOption] | None:
     if key:
         headers["authorization"] = f"Bearer {key}"
     headers.update((name.lower(), value) for name, value in api.headers.items())
+    from .studio_settings import anthropic_workspace_headers
+
+    headers.update(anthropic_workspace_headers(api.base_url, None, headers))
     connection = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
     try:
         with closing(connection(host, port, timeout=_MODELS_TIMEOUT_SEC)) as client:

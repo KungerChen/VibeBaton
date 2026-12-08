@@ -8,7 +8,8 @@ import { Input } from '../ui/input';
 import { SettingsGroup, SettingsRow } from './SettingsLayout';
 
 export interface CredentialSettingsProps {
-  client: Pick<BatonApiClient, 'listCredentials' | 'saveCredentials'> & Partial<Pick<BatonApiClient, 'verifyCredential'>>;
+  client: Pick<BatonApiClient, 'listCredentials' | 'saveCredentials'>
+    & Partial<Pick<BatonApiClient, 'verifyCredential' | 'getAnthropicWorkspace' | 'updateAnthropicWorkspace'>>;
   onToast(message: string, kind?: 'ok' | 'err'): void;
 }
 
@@ -112,6 +113,54 @@ export function CredentialSettings({ client, onToast }: CredentialSettingsProps)
           </>}
         </SettingsRow>;
       })}
+      <AnthropicWorkspaceRow client={client} onToast={onToast} />
     </SettingsGroup>
   );
+}
+
+/** The workspace an organization-scoped Anthropic key must name. Not a secret, so it is shown and editable. */
+function AnthropicWorkspaceRow({ client, onToast }: CredentialSettingsProps) {
+  const { messages } = useI18n();
+  const copy = messages.credentials;
+  const fieldId = useId();
+  const [saved, setSaved] = useState<string | null>(null);
+  const [value, setValue] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let current = true;
+    if (typeof client.getAnthropicWorkspace !== 'function') return () => { current = false; };
+    void client.getAnthropicWorkspace().then(({ workspace_id }) => {
+      if (current) { setSaved(workspace_id); setValue(workspace_id); }
+    }, () => {});
+    return () => { current = false; };
+  }, [client]);
+
+  async function write(next: string) {
+    if (!client.updateAnthropicWorkspace) return;
+    setBusy(true);
+    try {
+      const { workspace_id } = await client.updateAnthropicWorkspace(next);
+      setSaved(workspace_id);
+      setValue(workspace_id);
+      onToast(workspace_id ? copy.workspace.saved : copy.workspace.cleared, 'ok');
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : String(error), 'err');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (saved === null) return null;
+  return <SettingsRow label={copy.workspace.label} description={copy.workspace.help} htmlFor={fieldId} stacked>
+    <form className="settings-credential-form" data-anthropic-workspace onSubmit={(event) => {
+      event.preventDefault();
+      if (!busy && value.trim() !== saved) void write(value.trim());
+    }}>
+      <Input id={fieldId} autoComplete="off" spellCheck={false} placeholder={copy.workspace.placeholder}
+        value={value} onChange={(event) => setValue(event.currentTarget.value)} />
+      <Button type="submit" size="sm" variant="outline" disabled={busy || value.trim() === saved}>{copy.save}</Button>
+      {saved && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void write('')}>{copy.clear}</Button>}
+    </form>
+  </SettingsRow>;
 }

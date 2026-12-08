@@ -1726,6 +1726,17 @@ export class BatonApiClient {
     return this.requestJson('/api/cli-registry');
   }
 
+  /** The workspace this device sends with an organization-scoped Anthropic key; empty when unset. */
+  async getAnthropicWorkspace(): Promise<{ workspace_id: string }> {
+    if (this.mode !== 'local') return { workspace_id: '' };
+    return this.requestJson('/api/anthropic-workspace');
+  }
+
+  async updateAnthropicWorkspace(workspaceId: string): Promise<{ workspace_id: string }> {
+    if (this.mode !== 'local') return { workspace_id: workspaceId };
+    return this.requestJson('/api/anthropic-workspace', { method: 'PUT', body: { workspace_id: workspaceId } });
+  }
+
   getStudioSettings(): Promise<StudioSettings> {
     return this.requestJson('/api/studio-settings');
   }

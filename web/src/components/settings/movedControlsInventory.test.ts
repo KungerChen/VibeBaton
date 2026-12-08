@@ -404,6 +404,7 @@ describe('mounted Settings Centre', () => {
       { provider_key: 'OPENAI_API_KEY', configured: true, source: 'env', masked: '' },
       { provider_key: 'ANTHROPIC_API_KEY', configured: false, source: 'none', masked: '' },
     ]);
+    vi.spyOn(client, 'getAnthropicWorkspace').mockResolvedValue({ workspace_id: 'wrkspc_01Saved000000' });
     await renderSection('providers');
     expect(container.textContent).toContain(`OPENAI_API_KEY · ${MESSAGES.en.credentials.fromEnv}`);
     expect(container.textContent).toContain(`ANTHROPIC_API_KEY · ${MESSAGES.en.credentials.notSet}`);
@@ -418,6 +419,15 @@ describe('mounted Settings Centre', () => {
     await click(find((el) => el.attributes['data-credential-check'] === 'OPENAI_API_KEY'));
     expect(verify).toHaveBeenCalledWith('OPENAI_API_KEY');
     expect(container.textContent).toContain(`${MESSAGES.en.credentials.verify.invalid} (HTTP 401)`);
+    // The Anthropic workspace ID is a plain, editable device setting under the keys.
+    const form = find((el) => el.attributes['data-anthropic-workspace'] !== undefined);
+    const field = collectElements(form, (el) => el.tagName === 'INPUT')[0];
+    expect(field.attributes.type).toBeUndefined();
+    expect(propsOf(field).value).toBe('wrkspc_01Saved000000');
+    const update = vi.spyOn(client, 'updateAnthropicWorkspace').mockResolvedValueOnce({ workspace_id: 'wrkspc_01Newer000000' });
+    await act(async () => { (propsOf(field).onChange as (e: unknown) => void)({ currentTarget: { value: ' wrkspc_01Newer000000 ' } }); });
+    await act(async () => { (propsOf(form).onSubmit as (e: unknown) => void)({ preventDefault() {} }); });
+    expect(update).toHaveBeenCalledWith('wrkspc_01Newer000000');
     await click(find((el) => el.tagName === 'BUTTON' && propsOf(el)['aria-label'] === `${MESSAGES.en.settings.doctor} codex_sub`));
     expect(doctor).toHaveBeenCalledWith({ provider: 'codex_sub' });
     expect(container.textContent).toContain(MESSAGES.en.settings.doctorOk);

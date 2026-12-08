@@ -216,6 +216,8 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/cli-registry/scan"), "_post_cli_registry_scan"),
     ("GET", re.compile(r"/api/studio-settings"), "_get_studio_settings"),
     ("PUT", re.compile(r"/api/studio-settings"), "_put_studio_settings"),
+    ("GET", re.compile(r"/api/anthropic-workspace"), "_get_anthropic_workspace"),
+    ("PUT", re.compile(r"/api/anthropic-workspace"), "_put_anthropic_workspace"),
     ("POST", re.compile(r"/api/cli-registry/install"), "_post_cli_registry_install"),
     ("POST", re.compile(r"/api/cli-registry/login"), "_post_cli_registry_login"),
     ("GET", re.compile(r"/api/workspace/info"), "_get_workspace_info"),
@@ -2868,6 +2870,24 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._send_json(500, {"error": "Studio settings could not be saved"})
             return
         self._send_json(200, settings)
+
+    def _get_anthropic_workspace(self) -> None:
+        path = credentials.default_credentials_path(self.server.credentials_path)
+        self._send_json(200, {"workspace_id": studio_settings.load_anthropic_workspace_id(path)})
+
+    def _put_anthropic_workspace(self) -> None:
+        """Store the workspace this device sends with an organization-scoped Anthropic key (not a secret)."""
+        payload = self._read_json_body()
+        path = credentials.default_credentials_path(self.server.credentials_write_path())
+        try:
+            with self.server.config_lock:
+                value = studio_settings.save_anthropic_workspace_id(path, payload.get("workspace_id"))
+        except ValueError as exc:
+            raise _BadRequest(str(exc)) from exc
+        except OSError:
+            self._send_json(500, {"error": "Studio settings could not be saved"})
+            return
+        self._send_json(200, {"workspace_id": value})
 
     def _get_credentials(self) -> None:
         try:

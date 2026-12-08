@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 DEFAULT_CLI_SCAN_CACHE_MINUTES = 10
 MAX_CLI_SCAN_CACHE_MINUTES = 1440
+# An organization-scoped Anthropic key must name a workspace on every Claude API request.
+ANTHROPIC_API_HOST = "api.anthropic.com"
+ANTHROPIC_WORKSPACE_HEADER = "anthropic-workspace-id"
+_WORKSPACE_ID = re.compile(r"wrkspc_[A-Za-z0-9]{8,64}")
 
 
 def settings_path(credentials_path: Path) -> Path:
@@ -21,15 +27,26 @@ def _minutes(value: object) -> int:
     return DEFAULT_CLI_SCAN_CACHE_MINUTES
 
 
-def load(credentials_path: Path) -> dict[str, int]:
-    """Return the settings, falling back to defaults for a missing or malformed file."""
+def _document(credentials_path: Path) -> dict[str, object]:
     try:
         document = json.loads(settings_path(credentials_path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         document = {}
-    if not isinstance(document, dict):
-        document = {}
-    return {"cli_scan_cache_minutes": _minutes(document.get("cli_scan_cache_minutes"))}
+    return document if isinstance(document, dict) else {}
+
+
+def _write(credentials_path: Path, document: dict[str, object]) -> None:
+    path = settings_path(credentials_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False, suffix=".tmp") as handle:
+        json.dump(document, handle)
+        temporary = Path(handle.name)
+    os.replace(temporary, path)
+
+
+def load(credentials_path: Path) -> dict[str, int]:
+    """Return the settings, falling back to defaults for a missing or malformed file."""
+    return {"cli_scan_cache_minutes": _minutes(_document(credentials_path).get("cli_scan_cache_minutes"))}
 
 
 def save(credentials_path: Path, cli_scan_cache_minutes: object) -> dict[str, int]:
@@ -38,13 +55,52 @@ def save(credentials_path: Path, cli_scan_cache_minutes: object) -> dict[str, in
     if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= MAX_CLI_SCAN_CACHE_MINUTES:
         raise ValueError(f"cli_scan_cache_minutes must be an integer from 0 to {MAX_CLI_SCAN_CACHE_MINUTES}")
     settings = {"cli_scan_cache_minutes": value}
-    path = settings_path(credentials_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False, suffix=".tmp") as handle:
-        json.dump(settings, handle)
-        temporary = Path(handle.name)
-    os.replace(temporary, path)
+    # Keep the other settings stored in the same file.
+    _write(credentials_path, {**_document(credentials_path), **settings})
     return settings
+
+
+def load_anthropic_workspace_id(credentials_path: Path) -> str:
+    """The workspace ID this device sends with an organization-scoped Anthropic key, or empty."""
+    value = _document(credentials_path).get("anthropic_workspace_id")
+    return value if isinstance(value, str) and _WORKSPACE_ID.fullmatch(value) else ""
+
+
+def save_anthropic_workspace_id(credentials_path: Path, workspace_id: object) -> str:
+    """Store or clear (empty string) the workspace ID; raise ValueError for anything else."""
+    if not isinstance(workspace_id, str):
+        raise ValueError("workspace_id must be a string")
+    value = workspace_id.strip()
+    if value and not _WORKSPACE_ID.fullmatch(value):
+        raise ValueError("workspace_id must look like wrkspc_ followed by letters and digits")
+    document = _document(credentials_path)
+    if value:
+        document["anthropic_workspace_id"] = value
+    else:
+        document.pop("anthropic_workspace_id", None)
+    _write(credentials_path, document)
+    return value
+
+
+def anthropic_workspace_headers(
+    url: str, credentials_path: Path | None, existing: object = (),
+) -> dict[str, str]:
+    """The workspace header for a request to the Claude API, unless the caller already sends one.
+
+    Only requests to api.anthropic.com get it; ``existing`` is the caller's header names.
+    """
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        return {}
+    if host.lower() != ANTHROPIC_API_HOST:
+        return {}
+    if any(str(name).lower() == ANTHROPIC_WORKSPACE_HEADER for name in existing):
+        return {}
+    from .credentials import default_credentials_path
+
+    workspace_id = load_anthropic_workspace_id(default_credentials_path(credentials_path))
+    return {ANTHROPIC_WORKSPACE_HEADER: workspace_id} if workspace_id else {}
 
 
 def cli_scan_max_age_sec(credentials_path: Path | None) -> float:

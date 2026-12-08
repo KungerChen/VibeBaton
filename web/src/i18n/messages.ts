@@ -1955,6 +1955,13 @@ export interface Messages {
     checking: string;
     verify: Record<'valid' | 'invalid' | 'unknown' | 'not_set' | 'unsupported', string>;
     reasons: Record<'network' | 'rate_limited' | 'unexpected_status' | 'workspace_required' | 'no_endpoint', string>;
+    workspace: {
+      label: string;
+      help: string;
+      placeholder: string;
+      saved: string;
+      cleared: string;
+    };
   };
   wizard: {
     fields: {
@@ -3274,8 +3281,15 @@ export const MESSAGES: Record<Locale, Messages> = {
         network: 'Service unreachable',
         rate_limited: 'Rate limited, try again later',
         unexpected_status: 'Unexpected response',
-        workspace_required: 'The key was accepted, but calls must name a workspace (anthropic-workspace-id)',
+        workspace_required: 'The key was accepted, but calls must name a workspace. Enter the Anthropic workspace ID below, then check again',
         no_endpoint: 'No HTTP endpoint is set for the assistant',
+      },
+      workspace: {
+        label: 'Anthropic workspace ID',
+        help: 'Needed only for an organization-scoped Anthropic key. Copy it from the ID column on the Workspaces page of the Claude Console. Stored on this device and sent only to api.anthropic.com.',
+        placeholder: 'For example, wrkspc_...',
+        saved: 'Workspace ID saved',
+        cleared: 'Workspace ID cleared',
       },
     },
     wizard: {
@@ -4691,8 +4705,15 @@ export const MESSAGES: Record<Locale, Messages> = {
         network: '连不上服务',
         rate_limited: '请求过于频繁，稍后再试',
         unexpected_status: '服务返回了意外的响应',
-        workspace_required: '密钥已通过认证，但调用时必须指定工作区（anthropic-workspace-id）',
+        workspace_required: '密钥已通过认证，但调用时必须指定工作区。请在下方填写 Anthropic 工作区 ID 后再检查',
         no_endpoint: '助手未设置 HTTP 端点',
+      },
+      workspace: {
+        label: 'Anthropic 工作区 ID',
+        help: '只有组织级 Anthropic 密钥需要。在 Claude 控制台 Workspaces 页的 ID 列复制，以 wrkspc_ 开头。只保存在本机，只随发往 api.anthropic.com 的请求发送。',
+        placeholder: '例如 wrkspc_...',
+        saved: '工作区 ID 已保存',
+        cleared: '工作区 ID 已清除',
       },
     },
     wizard: {
