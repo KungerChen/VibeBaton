@@ -223,6 +223,8 @@
   text-align: start;
 }
 .settings-centre .settings-subnav__item:hover { color: var(--text-strong); background: var(--muted); }
+.settings-credential-form { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.settings-credential-form input { width: 16rem; max-width: 100%; }
 .settings-placeholder { padding: 0.75rem 1rem; color: var(--muted-foreground); font-size: var(--fs-meta); }
 
 @media (max-width: 40rem) {

@@ -160,9 +160,10 @@ describe('Settings Centre sections, scope labels, and moved-controls inventory',
     expect(sharedModules.length > 0 || importsSetupDirectly || setupImportsSettingsProvider).toBe(true);
     expect(providers).toMatch(/\bdoctorRole\b/);
     expect(providers).toMatch(/\b(listCredentials|configured)\b/);
-    expect(providers).not.toContain('type="password"');
-    expect(providers).not.toMatch(/\bsaveCredentials?\s*\(/);
-    expect(providers).not.toContain('.masked');
+    // Keys are entered only through the write-only credentials editor.
+    expect(providers).toMatch(/CredentialSettings/);
+    // The editor shows only the server's masked status, never a value it was given.
+    expect(sources['./CredentialSettings.tsx'] ?? '').not.toMatch(/value=\{status/);
   });
 
   test('project section hosts budget, role defaults, saved lineups, and API pricing with project scope label', () => {
@@ -212,12 +213,20 @@ describe('launch card, API key, single-overlay, and storage key invariants', () 
     expect(brainstorm).not.toMatch(/\bonPanelAutoTeamChange=/);
   });
 
-  test('neither GuidedSetupStep nor any settings file allows API key input or saving', () => {
+  // 2026-12-07: the user approved a write-only credentials editor in Settings, replacing the Phase 4
+  // "no key input in Studio" rule. Only that one component may accept or save a key, and only as a password field.
+  test('only the settings credentials editor accepts API keys, write-only', () => {
     const setupSource = sources['../guided/GuidedSetupStep.tsx'] ?? '';
+    const editor = './CredentialSettings.tsx';
     for (const [label, source] of [['../guided/GuidedSetupStep.tsx', setupSource], ...settingsFiles]) {
+      if (label === editor) continue;
       expect(source, label).not.toContain('type="password"');
       expect(source, label).not.toMatch(/\bsaveCredentials?\s*\(/);
     }
+    const editorSource = sources[editor] ?? '';
+    expect(editorSource).toContain('type="password"');
+    expect(editorSource).toContain('autoComplete="off"');
+    expect(editorSource, 'the editor shows masked status only').not.toMatch(/value=\{status/);
   });
 
   test('lib/overlay.ts exists and is wired into Modal, GlossaryDrawer, DecisionInbox, and SettingsCentre', () => {
@@ -389,10 +398,16 @@ describe('mounted Settings Centre', () => {
     vi.spyOn(client, 'getRoles').mockResolvedValue({ providers: { codex_sub: {}, openai_http: {} } } as never);
     const scan = vi.spyOn(client, 'scanCliRegistry').mockResolvedValue({ scan: { drivers: [], http_api_keys_present: ['OPENAI_API_KEY'] }, lineup: null } as never);
     const doctor = vi.spyOn(client, 'doctorRole').mockResolvedValue({ ok: true } as never);
+    vi.spyOn(client, 'listCredentials').mockResolvedValue([
+      { provider_key: 'OPENAI_API_KEY', configured: true, source: 'env', masked: '' },
+      { provider_key: 'ANTHROPIC_API_KEY', configured: false, source: 'none', masked: '' },
+    ]);
     await renderSection('providers');
-    expect(container.textContent).toContain('OPENAI_API_KEYSet');
-    expect(container.textContent).toContain('ANTHROPIC_API_KEYNot set');
+    expect(container.textContent).toContain(`OPENAI_API_KEY · ${MESSAGES.en.credentials.fromEnv}`);
+    expect(container.textContent).toContain(`ANTHROPIC_API_KEY · ${MESSAGES.en.credentials.notSet}`);
+    // No key field is open until the user chooses Set; a key set by the environment cannot be edited here.
     expect(collectElements(container, (el) => el.attributes.type === 'password')).toHaveLength(0);
+    expect(collectElements(container, (el) => el.attributes['data-credential-edit'] === 'OPENAI_API_KEY')).toHaveLength(0);
     await click(find((el) => el.tagName === 'BUTTON' && propsOf(el)['aria-label'] === `${MESSAGES.en.settings.doctor} codex_sub`));
     expect(doctor).toHaveBeenCalledWith({ provider: 'codex_sub' });
     expect(container.textContent).toContain(MESSAGES.en.settings.doctorOk);

@@ -86,7 +86,8 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
           <ul className="guided-setup__drivers">{children}</ul>
         </section>
       ) : null}
-      <SettingsGroup title={settings.env} note={settings.envHelp}>
+      {/* Settings has its own credentials editor; the read-only key list stays on the blueprint setup. */}
+      {!providersOnly && <SettingsGroup title={settings.env} note={settings.envHelp}>
         {[...keys].map((key) => {
           const configured = present?.includes(key);
           return <SettingsRow key={key} label={<code>{key}</code>}>
@@ -95,7 +96,7 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
             </span>
           </SettingsRow>;
         })}
-      </SettingsGroup>
+      </SettingsGroup>}
       {doctorRole && !!doctorProviders?.length && <SettingsGroup title={settings.doctor} note={settings.layout.doctorHelp}>
         {doctorProviders.map((provider) => <DoctorCheck key={provider} provider={provider} check={doctorRole} locale={locale} />)}
       </SettingsGroup>}

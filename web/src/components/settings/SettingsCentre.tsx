@@ -18,6 +18,7 @@ import { warmProjectCache } from './projectCache';
 import { DataSection } from './DataSection';
 import { AssistantSettings } from './AssistantSettings';
 import { CliScanCacheSetting } from './CliScanCacheSetting';
+import { CredentialSettings } from './CredentialSettings';
 
 export interface SettingsCentreProps {
   section: SettingsSection;
@@ -92,6 +93,7 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
         {section === 'notifications' && <Notifications {...{ client, permission, requestPermission, local }} />}
         {section === 'providers' && local && <>
           <CliScanCacheSetting client={client} onToast={onToast} />
+          <CredentialSettings client={client} onToast={onToast} />
           <GuidedSetupStep locale={locale} api={client} providersOnly activePrimary={false} onReady={() => {}} />
         </>}
         {section === 'assistant' && local && <AssistantSettings onToast={onToast} running={running}

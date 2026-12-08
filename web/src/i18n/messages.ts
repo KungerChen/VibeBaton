@@ -1929,6 +1929,16 @@ export interface Messages {
     keyLabels: Record<CredentialKey, string>;
     save: string;
     clear: string;
+    help: string;
+    notSet: string;
+    fromEnv: string;
+    savedAs: string;
+    set: string;
+    replace: string;
+    cancel: string;
+    placeholder: string;
+    savedToast: string;
+    clearedToast: string;
   };
   wizard: {
     fields: {
@@ -3211,6 +3221,16 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       save: 'Save',
       clear: 'Clear',
+      help: 'Saved in the credentials file on this computer, outside any repository. Studio never shows a saved value again.',
+      notSet: 'Not set',
+      fromEnv: 'Set by an environment variable',
+      savedAs: 'Saved',
+      set: 'Set',
+      replace: 'Replace',
+      cancel: 'Cancel',
+      placeholder: 'Paste the key or token',
+      savedToast: 'Credential saved',
+      clearedToast: 'Credential cleared',
     },
     wizard: {
       fields: {
@@ -4588,6 +4608,16 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       save: '保存',
       clear: '清除',
+      help: '保存在本机的凭据文件里，不在任何仓库中。保存后 Studio 不会再显示原值。',
+      notSet: '未设置',
+      fromEnv: '已由环境变量提供',
+      savedAs: '已保存',
+      set: '设置',
+      replace: '更换',
+      cancel: '取消',
+      placeholder: '粘贴密钥或令牌',
+      savedToast: '凭据已保存',
+      clearedToast: '凭据已清除',
     },
     wizard: {
       fields: {
