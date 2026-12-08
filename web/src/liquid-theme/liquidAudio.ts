@@ -34,6 +34,12 @@ type ActiveHandle = {
   nodes: AudioNode[];
 };
 
+/**
+ * Master gain at volume 1. The individual sounds peak around 0.1, so 0.18 left the preview near -41 dBFS at the
+ * default volume, effectively silent; 2.2 puts the default near -19 dBFS and full volume near -12 dBFS.
+ */
+export const MASTER_LEVEL = 2.2;
+
 export type AudioContextConstructor = new () => AudioContext;
 
 export interface LiquidAudioEngineOptions {
@@ -86,7 +92,7 @@ export class LiquidWebAudioEngine implements LiquidAudioAdapter {
       const masterFilter = ctx.createBiquadFilter();
       masterFilter.type = 'lowpass';
       masterFilter.frequency.setValueAtTime(7000, ctx.currentTime);
-      masterGain.gain.setValueAtTime(0.18 * this.volume, ctx.currentTime);
+      masterGain.gain.setValueAtTime(MASTER_LEVEL * this.volume, ctx.currentTime);
       masterGain.connect(masterFilter);
       masterFilter.connect(ctx.destination);
 
@@ -125,7 +131,7 @@ export class LiquidWebAudioEngine implements LiquidAudioAdapter {
     const now = ctx.currentTime;
     const cutoff = direction === 'to-dark' ? 5500 : 9000;
     this.masterFilter.frequency.setTargetAtTime(cutoff, now, 0.04);
-    this.masterGain.gain.setTargetAtTime(this.enabled ? 0.18 * this.volume : 0, now, 0.02);
+    this.masterGain.gain.setTargetAtTime(this.enabled ? MASTER_LEVEL * this.volume : 0, now, 0.02);
   }
 
   unlock(): Promise<void> | void {
@@ -145,7 +151,7 @@ export class LiquidWebAudioEngine implements LiquidAudioAdapter {
     if (!this.isAudible()) {
       this.stopAllActive();
     } else if (this.ctx && this.masterGain) {
-      this.masterGain.gain.setTargetAtTime(0.18 * this.volume, this.ctx.currentTime, 0.02);
+      this.masterGain.gain.setTargetAtTime(MASTER_LEVEL * this.volume, this.ctx.currentTime, 0.02);
     }
   }
 
@@ -154,7 +160,7 @@ export class LiquidWebAudioEngine implements LiquidAudioAdapter {
     if (this.volume <= 0) {
       this.stopAllActive();
     } else if (this.ctx && this.masterGain && this.enabled) {
-      this.masterGain.gain.setTargetAtTime(0.18 * this.volume, this.ctx.currentTime, 0.02);
+      this.masterGain.gain.setTargetAtTime(MASTER_LEVEL * this.volume, this.ctx.currentTime, 0.02);
     }
   }
 
@@ -254,7 +260,7 @@ export class LiquidWebAudioEngine implements LiquidAudioAdapter {
     const now = ctx.currentTime;
     const cutoff = direction === 'to-dark' ? 5500 : 9000;
     this.masterFilter?.frequency.setTargetAtTime(cutoff, now, 0.02);
-    this.masterGain.gain.setTargetAtTime(0.18 * effectiveVolume, now, 0.01);
+    this.masterGain.gain.setTargetAtTime(MASTER_LEVEL * effectiveVolume, now, 0.01);
 
     try {
       this.stopAllActive();
