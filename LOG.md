@@ -3961,3 +3961,14 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **验收审计**（独立子代理，只读）：11 条中 8 条满足，其余因审计时合并后门禁尚未出结果标为部分满足。指出凭据列表晚到时跳转会等到 10 秒超时：凭据编辑器加载后调用 `notifyLandingData()`，新增「凭据列表晚到」用例（修复前失败、修复后通过）。审计提到的 `navigate_now: false` 原样回传是 P16 测试固定的设计，前端只认 true，未改。另记两点供用户复核：上下文超长重试时保留系统与本轮消息预算以容纳目录段（`assistant.py`）；就绪向导落点通过点击开关按钮打开（只切视图、不发请求）。
 - **门禁（合并后工作树）**：Python 全量 2337 项 0 失败（1 个模块偶发、重跑通过）；前端 2323 项；类型检查；生产构建；`p16_walkthrough.mjs` 中英 × 深浅 × 1280/375 共 8 组各 74/74。
 - **待用户**：复核 RFC 末尾 7 条已拍板决策；真实模型使用位置目录的效果实测。
+
+<a id="20261208-120000-anthropic-workspace-id"></a>
+### [20261208-120000-anthropic-workspace-id] 本机 Anthropic 工作区 ID：组织级密钥自动带 anthropic-workspace-id
+
+- **背景**：用户选择实现上一条 LOG（`20261208-031500-anthropic-workspace-key`）建议的「本机工作区 ID」方案。工作区 ID 不是机密，但与具体账号绑定，不应写进会提交到仓库的 baton.toml。
+- **改动**（`57d0b44`）：
+  - `studio_settings.py` 新增 `load/save_anthropic_workspace_id`（校验 `wrkspc_` 加 8–64 位字母数字，空串清除）与 `anthropic_workspace_headers(url, credentials_path, existing)`：只在主机为 `api.anthropic.com` 且调用方未自带该头时返回。值存在凭据文件旁的 `studio_settings.json`；原 `save()` 改为保留文件里的其他字段，`load()` 返回结构不变（既有测试固定）。
+  - 自动附加的位置：引擎 HTTP 提供方调用（`http_provider`）、助手 HTTP 通道（`assistant_transport.chat_completions`，含检测连接）、助手模型列表（`web_assistant._custom_models`）、密钥检查（`credential_verify`，Claude Code OAuth 令牌不附加）。
+  - 接口 `GET/PUT /api/anthropic-workspace`；设置「工具与服务 → 凭据设置」末尾新增「Anthropic 工作区 ID」一行（明文可编辑、保存/清除、上下排列），检查结果「需要工作区」的文案改为指向这一行。
+- **测试**：新增 `tests/test_anthropic_workspace.py`（存取与校验、与扫描缓存设置共存、只对 api.anthropic.com 生效且不覆盖调用方的头、检查对 API 密钥附加而对 OAuth 不附加）；`movedControlsInventory.test.ts` 增加读取与保存断言。传输层三处的接线未单独加测试，逻辑集中在已测的辅助函数。
+- **验证**：Python 全量 2345 项（1 个模块偶发、重跑通过）、前端全量 2323 项、类型检查、构建通过；Studio 已重启；接口拒绝非法 ID；浏览器 800 宽核对新行布局。未替用户填写工作区 ID，也未用真实组织级密钥实测调用（需用户在控制台取得 ID 后填写并点「检查」）。
