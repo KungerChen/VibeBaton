@@ -608,8 +608,10 @@ export async function installWithConsent(
 /** Turns on Git for the current workspace, then re-reads the workspace info. */
 export async function initGitAndRefresh(
   api: Pick<GuidedSetupApi, 'initGitWorkspace' | 'getWorkspaceInfo'>,
+  shown?: WorkspaceInfo | null,
 ): Promise<WorkspaceInfo> {
-  await api.initGitWorkspace();
+  // The folder the page shows: the server refuses if another tab switched the workspace since.
+  await api.initGitWorkspace(shown?.generation ? { path: shown.path, generation: shown.generation } : undefined);
   return api.getWorkspaceInfo();
 }
 
@@ -1100,7 +1102,7 @@ function GuidedSetupBody({
   const initGit = () => run('git', async () => {
     const repairing = workspaceHistoryState(workspace) === 'no-commits';
     setWorkspaceFeedback(null);
-    setWorkspace(await initGitAndRefresh(api));
+    setWorkspace(await initGitAndRefresh(api, workspace));
     setWorkspaceFeedback(repairing ? copy.firstCommitDone : copy.gitEnabledDone);
   });
 

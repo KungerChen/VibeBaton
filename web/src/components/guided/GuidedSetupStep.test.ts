@@ -146,6 +146,17 @@ describe('initGitAndRefresh', () => {
     };
     await expect(initGitAndRefresh(api)).resolves.toEqual(after);
     expect(order).toEqual(['init', 'info']);
+    expect(api.initGitWorkspace).toHaveBeenCalledWith(undefined);
+  });
+
+  test('binds the request to the folder the page shows', async () => {
+    const shown: WorkspaceInfo = { path: '/repo', generation: 4, is_git_repo: false, branch: null, has_commits: false, has_rfc: false };
+    const api = {
+      initGitWorkspace: vi.fn(async () => ({ ...shown, created: true })),
+      getWorkspaceInfo: vi.fn(async () => shown),
+    };
+    await initGitAndRefresh(api, shown);
+    expect(api.initGitWorkspace).toHaveBeenCalledWith({ path: '/repo', generation: 4 });
   });
 });
 

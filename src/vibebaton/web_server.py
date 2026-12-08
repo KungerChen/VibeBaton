@@ -49,6 +49,7 @@ from .config import (
     ALLOWED_BUDGET_PROFILES,
     BatonConfig,
     HotReloadConfig,
+    PricingSettings,
     RoleConfig,
     _parse_limits,
     approval_policy_of,
@@ -1317,6 +1318,9 @@ def _open_local_path(target: Path, *, reveal: bool = False) -> None:
             executable.update((
                 ".js", ".jse", ".vbs", ".vbe", ".wsf", ".wsh", ".hta", ".lnk", ".url", ".scr", ".msi", ".msp", ".cpl",
                 ".jar", ".ps1", ".psm1", ".reg", ".scf", ".pif", ".application", ".appref-ms",
+                ".pyz", ".pyzw", ".pyc", ".chm", ".xll", ".msc", ".settingcontent-ms", ".library-ms", ".search-ms",
+                ".searchconnector-ms", ".diagcab", ".appinstaller", ".msix", ".msixbundle", ".appx", ".appxbundle",
+                ".inf", ".sct", ".wsc", ".xbap", ".vsto", ".gadget", ".psd1", ".ps1xml", ".psc1",
             ))
             name = target.name.lower().rstrip(". ")
             reveal = any(name.endswith(ext) for ext in executable)
@@ -2102,6 +2106,17 @@ def _post_run_approval_policy_locked(server: _CanvasHTTPServer, run_id: str, bod
     }
 
 
+def _workspace_pricing_settings(server: _CanvasHTTPServer) -> PricingSettings:
+    """[pricing] with relative file paths anchored to the workspace, where runs (cwd=repo) resolve them."""
+    settings = server.loader.current.pricing
+
+    def anchored(raw: str) -> str:
+        path = Path(raw).expanduser()
+        return str(server.repo_path / path) if raw and not path.is_absolute() else raw
+
+    return replace(settings, cache_path=anchored(settings.cache_path), custom_path=anchored(settings.custom_path))
+
+
 def _run_not_found(run_id: str) -> _JsonResponse:
     return 404, {"error": f"Unknown run {run_id!r}"}
 
@@ -2308,6 +2323,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def send_response(self, code: int, message: str | None = None) -> None:
         super().send_response(code, message)
         self._headers_sent = True
+        # Same-origin checks cannot stop clickjacking, so no other site may frame Studio.
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
 
     def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
         # Polling and SSE would print an access line every few seconds; keep failures unless VIBEBATON_ACCESS_LOG=1.
@@ -2790,7 +2808,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_pricing(self) -> None:
         with self.server.config_lock:
-            settings = self.server.loader.current.pricing
+            settings = _workspace_pricing_settings(self.server)
         self._send_json(200, pricing.build_pricing_catalog(settings))
 
     def _post_pricing_sync(self) -> None:
@@ -2799,7 +2817,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _BadRequest("force must be a boolean")
 
         with self.server.config_lock:
-            settings = self.server.loader.current.pricing
+            settings = _workspace_pricing_settings(self.server)
         result = pricing.sync_official_pricing(
             settings,
             force=force,
@@ -2840,7 +2858,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         updates = _validated_pricing_updates(payload.get("updates"))
 
         with self.server.config_lock:
-            settings = self.server.loader.current.pricing
+            settings = _workspace_pricing_settings(self.server)
         try:
             pricing.save_custom_pricing(settings.custom_path, updates)
         except ValueError as exc:
@@ -3345,8 +3363,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True, "path": str(target), "reveal": reveal})
 
     def _post_workspace_init_git(self) -> None:
-        self._read_json_body(optional=True)
+        expected = _expected_workspace(self._read_json_body(optional=True))
         with self.server.config_lock:
+            self._check_run_workspace(expected)
             result = _post_workspace_init_git_locked(self.server)
         self._send_json(*result)
 
@@ -5229,6 +5248,20 @@ class VibeBatonWebServer:
         assistant_profile_path: Path | None = None,
         provider_probe: _ProviderProbe | None = None,
     ) -> None:
+        bind_host = host.strip()
+        bind_host = bind_host[1:-1] if bind_host.startswith("[") and bind_host.endswith("]") else bind_host
+        if not _is_loopback_hostname(bind_host):
+            # The API has no authentication and any peer can send a loopback Host header.
+            if os.environ.get("VIBEBATON_ALLOW_REMOTE") != "1":
+                raise ValueError(
+                    f"Refusing to listen on non-loopback host {host!r}: anyone who can reach it could use the "
+                    "whole Studio API. Set VIBEBATON_ALLOW_REMOTE=1 to allow it anyway."
+                )
+            print(
+                f"WARNING: Studio is listening on {host!r} without authentication. Anyone who can reach this "
+                "address can read and change your projects, credentials and runs.",
+                file=sys.stderr, flush=True,
+            )
         self.server = create_server(
             repo_path, host, port, static_dir, config_path, daemon_spawner,
             credentials_path=credentials_path, assistant_config_path=assistant_config_path,

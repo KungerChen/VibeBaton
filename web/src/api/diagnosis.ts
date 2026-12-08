@@ -3,6 +3,7 @@
 // and the extended /retry handler in web_server.py.
 
 import type { ExpressionStyle } from '../lib/expressionStyle';
+import type { WorkspaceIdentity } from '../lib/workspaceEvents';
 
 export type DiagnosisCategory = 'transient' | 'deterministic' | 'undetermined';
 export type DiagnosisActionKind = 'retry' | 'retry_with_scope' | 'retry_with_gate_timeout' | 'stop_and_replan' | 'none';
@@ -208,6 +209,8 @@ export interface DiagnosisSettings {
 /** `GET/PUT /api/config/diagnosis`; a missing table reads as on and off. */
 export interface DiagnosisConfigResponse extends DiagnosisSettings {
   config_path: string;
+  /** The local server's workspace identity; a save echoes it so it cannot land in another project. */
+  workspace?: WorkspaceIdentity;
 }
 
 /**

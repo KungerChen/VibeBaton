@@ -379,6 +379,25 @@ class DiagnosisConfigApiTests(_ServerCase):
         self.assertEqual(tomllib.loads(self.config_path.read_text(encoding="utf-8"))["diagnosis"],
                          {"auto_on_failure": True, "auto_apply": False})
 
+    def test_put_refuses_a_workspace_switched_after_the_page_loaded(self) -> None:
+        status, body = self.request("GET", "/api/config/diagnosis")
+        self.assertEqual(status, 200)
+        stale = body["workspace"]
+        self.assertEqual(stale, {"path": str(self.repo), "generation": 1})
+        self.server.workspace_generation += 1  # another tab switched the workspace
+        before = self.config_path.read_bytes()
+
+        status, body = self.request("PUT", "/api/config/diagnosis",
+                                    {"auto_on_failure": True, "auto_apply": True, "expected_workspace": stale})
+
+        self.assertEqual((status, body.get("code")), (409, "WORKSPACE_CHANGED"), body)
+        self.assertEqual(self.config_path.read_bytes(), before)
+        current = self.request("GET", "/api/config/diagnosis")[1]["workspace"]
+        status, body = self.request("PUT", "/api/config/diagnosis",
+                                    {"auto_on_failure": True, "auto_apply": True, "expected_workspace": current})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.server.loader.current.diagnosis.auto_apply, True)
+
     def test_invalid_payloads_leave_the_file_alone(self) -> None:
         before = self.config_path.read_bytes()
         for body in ({}, {"auto_on_failure": True}, {"auto_on_failure": "true", "auto_apply": False},

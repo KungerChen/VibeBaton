@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.request import Request
 
@@ -162,6 +164,29 @@ class TestPricingApi(WebServerTestCase):
         self.assertEqual(status, 400)
         self.assertIn("Content-Length", body["error"])
         self.fetcher.assert_not_called()
+
+    def test_relative_custom_path_resolves_against_the_workspace_not_the_process_cwd(self) -> None:
+        # Runs start with cwd=repo, so Studio must read and write the same repo-relative file.
+        self.config_path.write_text(
+            '[pricing]\ncustom_path = ".baton/custom_pricing.json"\n'
+            f"cache_path = {json.dumps(str(self.cache_path))}\nauto_sync = false\n",
+            encoding="utf-8",
+        )
+        self.server.loader.reload(force=True)
+        elsewhere = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        previous = os.getcwd()
+        os.chdir(elsewhere)
+        self.addCleanup(os.chdir, previous)
+        rates = {"input_per_1m": 1.5, "output_per_1m": 6.0}
+
+        status, _, body = self.send_json("/api/pricing/custom", {"updates": {"gpt-4o": rates}}, method="PUT")
+
+        self.assertEqual(status, 200, body)
+        expected = self.repo / ".baton" / "custom_pricing.json"
+        self.assertEqual(json.loads(expected.read_text(encoding="utf-8")), {"gpt-4o": rates})
+        self.assertFalse((elsewhere / ".baton").exists())
+        self.assertEqual(Path(body["custom_path"]), expected)
+        self.assertEqual({row["model"]: row for row in body["models"]}["gpt-4o"]["source"], "custom")
 
     def test_custom_put_persists_and_clears_an_override(self) -> None:
         rates = {"input_per_1m": 1.5, "output_per_1m": 6.0, "cached_input_per_1m": 0.15}

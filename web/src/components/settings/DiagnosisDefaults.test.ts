@@ -22,10 +22,11 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function mount({ locale = 'en', initial = { auto_on_failure: true, auto_apply: false }, failRead = false }: {
+async function mount({ locale = 'en', initial = { auto_on_failure: true, auto_apply: false }, failRead = false, workspace }: {
   locale?: Locale;
   initial?: DiagnosisSettings;
   failRead?: boolean;
+  workspace?: { path: string; generation: number };
 } = {}) {
   let stored = { ...initial };
   const writes: unknown[] = [];
@@ -37,7 +38,7 @@ async function mount({ locale = 'en', initial = { auto_on_failure: true, auto_ap
       writes.push(body);
       stored = body;
     }
-    return Response.json({ ...stored, config_path: CONFIG_PATH });
+    return Response.json({ ...stored, config_path: CONFIG_PATH, ...(workspace && { workspace }) });
   });
   const client = new BatonApiClient('', fetchImpl as unknown as typeof fetch);
   client.mode = 'local';
@@ -184,6 +185,13 @@ describe('DiagnosisDefaults in the project settings', () => {
       { auto_on_failure: false, auto_apply: false },
     ]);
     expect(settingSwitch('auto_on_failure').getAttribute('aria-checked')).toBe('false');
+  });
+
+  test('a save echoes the workspace the page read, so it cannot land in a project switched to since', async () => {
+    const workspace = { path: '/project', generation: 3 };
+    const { settingSwitch, writes } = await mount({ workspace });
+    await click(settingSwitch('auto_on_failure'));
+    expect(writes).toEqual([{ auto_on_failure: false, auto_apply: false, expected_workspace: workspace }]);
   });
 
   test.each(['en', 'zh'] as const)('with automatic diagnosis off, auto apply says it has no effect and stays operable (%s)', async (locale) => {

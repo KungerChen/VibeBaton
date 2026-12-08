@@ -185,19 +185,28 @@ def get_diagnosis_config(server: Any) -> tuple[int, dict[str, Any]]:
     with server.config_lock:
         loader = server.loader
         settings = loader.current.diagnosis
-    return 200, {**asdict(settings), "config_path": str(loader.path)}
+        # A later save echoes this identity so it cannot land in a workspace switched to since.
+        workspace = {"path": str(server.repo_path), "generation": server.workspace_generation}
+    return 200, {**asdict(settings), "config_path": str(loader.path), "workspace": workspace}
 
 
 def put_diagnosis_config(server: Any, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """Write [diagnosis] the way PUT /api/config/limits writes [limits]."""
-    from .web_server import _BadRequest, _editable_config_path, _replace_config_file, _set_toml_table_literals
+    from .web_server import (
+        _BadRequest, _editable_config_path, _expected_workspace, _LineageError, _replace_config_file,
+        _set_toml_table_literals,
+    )
 
+    expected = _expected_workspace(payload)
+    payload = {key: value for key, value in payload.items() if key != "expected_workspace"}
     if set(payload) != set(_SETTINGS_KEYS) or any(type(payload[key]) is not bool for key in _SETTINGS_KEYS):
         raise _BadRequest("Send exactly auto_on_failure and auto_apply, each true or false")
     settings = DiagnosisSettings(**{key: payload[key] for key in _SETTINGS_KEYS})
     literals = {key: "true" if payload[key] else "false" for key in _SETTINGS_KEYS}
 
     with server.config_lock:
+        if expected is not None and expected != (str(server.repo_path), server.workspace_generation):
+            raise _LineageError("WORKSPACE_CHANGED", "The workspace changed before the diagnosis settings could be saved")
         loader = server.loader
         if loader.path.suffix.lower() != ".toml":
             raise _BadRequest("Diagnosis settings editing requires a TOML configuration")
@@ -226,4 +235,5 @@ def put_diagnosis_config(server: Any, payload: dict[str, Any]) -> tuple[int, dic
         if config.diagnosis != settings:
             return 500, {"error": "Reloaded diagnosis settings did not match the request"}
         server.loader = loader
-    return 200, {**asdict(config.diagnosis), "config_path": str(loader.path)}
+        workspace = {"path": str(server.repo_path), "generation": server.workspace_generation}
+    return 200, {**asdict(config.diagnosis), "config_path": str(loader.path), "workspace": workspace}

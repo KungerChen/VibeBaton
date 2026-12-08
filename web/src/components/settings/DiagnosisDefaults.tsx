@@ -56,7 +56,7 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
     inFlight.current = true;
     setSaving(true);
     try {
-      const result = await client.setDiagnosisConfig(next);
+      const result = await client.setDiagnosisConfig(next, config?.workspace);
       if (writeProjectCache(client, project, 'diagnosisConfig', result)) setConfig(result);
       onToast(copy.saved, 'ok');
     } catch (error) {

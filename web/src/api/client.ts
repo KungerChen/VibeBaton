@@ -1422,9 +1422,12 @@ export class BatonApiClient {
   }
 
   /** Writes both switches; the server rejects any other key. */
-  async setDiagnosisConfig({ auto_on_failure, auto_apply }: DiagnosisSettings): Promise<DiagnosisConfigResponse> {
+  async setDiagnosisConfig(
+    { auto_on_failure, auto_apply }: DiagnosisSettings, expectedWorkspace?: WorkspaceIdentity,
+  ): Promise<DiagnosisConfigResponse> {
     if (this.mode === 'local') {
-      return this.requestJson('/api/config/diagnosis', { method: 'PUT', body: { auto_on_failure, auto_apply } });
+      const body = { auto_on_failure, auto_apply, ...(expectedWorkspace && { expected_workspace: expectedWorkspace }) };
+      return this.requestJson('/api/config/diagnosis', { method: 'PUT', body });
     }
     this.demoDiagnosis = { auto_on_failure, auto_apply };
     return { ...this.demoDiagnosis, config_path: DEMO_ROLES_CONFIG.config_path };
@@ -1781,8 +1784,9 @@ export class BatonApiClient {
     return this.requestJson('/api/workspace/open', { method: 'POST', body: options });
   }
 
-  initGitWorkspace(): Promise<InitGitResult> {
-    return this.requestJson('/api/workspace/init-git', { method: 'POST', body: {} });
+  initGitWorkspace(expectedWorkspace?: WorkspaceIdentity): Promise<InitGitResult> {
+    const body = expectedWorkspace ? { expected_workspace: expectedWorkspace } : {};
+    return this.requestJson('/api/workspace/init-git', { method: 'POST', body });
   }
 
   getLineupProfiles(): Promise<LineupProfilesResponse> {

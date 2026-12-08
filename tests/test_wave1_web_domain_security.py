@@ -174,6 +174,16 @@ class TestOpenLocalPathNeverExecutes(unittest.TestCase):
         startfile.assert_called_once_with(str(target))
         popen.assert_not_called()
 
+    def test_windows_reveals_archive_help_and_addin_launchers(self) -> None:
+        # .pyz runs through py.exe, .chm through hh.exe and .xll loads as an Excel add-in DLL.
+        for name in ("check.pyz", "check.pyzw", "mod.pyc", "help.chm", "addin.xll", "snap.msc",
+                     "x.settingcontent-ms", "lib.library-ms", "q.search-ms", "fix.diagcab", "pkg.appinstaller",
+                     "pkg.msix", "pkg.appx"):
+            with self.subTest(name=name):
+                target, startfile, popen = self._open(name)
+                startfile.assert_not_called()
+                popen.assert_called_once_with(["explorer", f"/select,{target}"], shell=False)
+
     def test_windows_still_opens_documents_and_directories(self) -> None:
         for name in ("notes.txt", "diagram.png", "report.html"):
             with self.subTest(name=name):
@@ -469,13 +479,48 @@ class TestItem3WebServerCsrfLocksAndErrors(GuidedApiTestCase):
         self.assertFalse(web_server._allowed_origin("http://192.168.1.50:3000", "192.168.1.50:7860"))
         self.assertFalse(web_server._allowed_origin("http://192.168.1.50:7860", "0.0.0.0"))
 
-        # VibeBatonWebServer.url maps 0.0.0.0 -> 127.0.0.1
-        ui = web_server.VibeBatonWebServer(
-            self.repo, host="0.0.0.0", port=0, credentials_path=self.credentials_path
-        )
+        # VibeBatonWebServer.url maps 0.0.0.0 -> 127.0.0.1 (a non-loopback bind needs the explicit opt-in)
+        with patch.dict(os.environ, {"VIBEBATON_ALLOW_REMOTE": "1"}), patch("sys.stderr", new=io.StringIO()):
+            ui = web_server.VibeBatonWebServer(
+                self.repo, host="0.0.0.0", port=0, credentials_path=self.credentials_path
+            )
         self.addCleanup(ui.server.server_close)
         bound_port = ui.server.server_address[1]
         self.assertEqual(ui.url, f"http://127.0.0.1:{bound_port}")
+
+    def test_non_loopback_bind_is_refused_without_opt_in_and_warns_with_it(self) -> None:
+        # Any LAN peer can claim Host: 127.0.0.1, so a wildcard or LAN bind would expose the whole write API.
+        for host in ("0.0.0.0", "::", "192.168.1.50"):
+            with self.subTest(host=host), patch.dict(os.environ):
+                os.environ.pop("VIBEBATON_ALLOW_REMOTE", None)
+                with patch.object(web_server, "create_server") as create:
+                    with self.assertRaisesRegex(ValueError, "VIBEBATON_ALLOW_REMOTE"):
+                        web_server.VibeBatonWebServer(self.repo, host=host, port=0)
+                create.assert_not_called()
+        stderr = io.StringIO()
+        with patch.dict(os.environ, {"VIBEBATON_ALLOW_REMOTE": "1"}), patch("sys.stderr", new=stderr):
+            ui = web_server.VibeBatonWebServer(self.repo, host="0.0.0.0", port=0, credentials_path=self.credentials_path)
+        self.addCleanup(ui.server.server_close)
+        self.assertIn("WARNING", stderr.getvalue())
+        for host in ("127.0.0.1", "localhost", "::1", "[::1]"):
+            with self.subTest(host=host), patch.dict(os.environ), patch.object(web_server, "create_server") as create:
+                os.environ.pop("VIBEBATON_ALLOW_REMOTE", None)
+                create.return_value.server_address = ("127.0.0.1", 1)
+                web_server.VibeBatonWebServer(self.repo, host=host, port=0)
+                create.assert_called_once()
+
+    def test_every_response_forbids_framing(self) -> None:
+        # Clickjacking: a cross-site page must not be able to load Studio in an iframe.
+        for path in ("/", "/api/health", "/api/no-such-route", "/favicon.ico"):
+            with self.subTest(path=path):
+                _, headers, _ = self._request(Request(self.base + path, method="GET"))
+                self.assertEqual(headers["X-Frame-Options"], "DENY")
+                self.assertEqual(headers["Content-Security-Policy"], "frame-ancestors 'none'")
+        _, headers, _ = self._request(Request(
+            self.base + "/api/guided/session/reset", method="OPTIONS",
+            headers={"Origin": self.DEV_ORIGIN, "Access-Control-Request-Method": "POST"},
+        ))
+        self.assertEqual(headers["X-Frame-Options"], "DENY")
 
     def test_explicitly_bound_lan_host_serves_its_own_pages_but_not_other_ports(self) -> None:
         self.server.bound_host = "192.168.1.50"

@@ -414,6 +414,21 @@ class TestWorkspaceApi(GuidedApiTestCase):
         self.assertEqual(status, 200, current)
         self.assertEqual((current["path"], current["generation"]), (str(target), 2))
 
+    def test_init_git_refuses_a_workspace_switched_after_the_page_loaded(self) -> None:
+        stale = {"path": str(self.repo), "generation": 1}
+        target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.assertEqual(self._post("/api/workspace/select", {"path": str(target)})[0], 200)
+
+        status, body = self._post("/api/workspace/init-git", {"expected_workspace": stale})
+
+        self.assertEqual((status, body.get("code")), (409, "WORKSPACE_CHANGED"), body)
+        self.assertFalse((target / ".git").exists())
+        status, body = self._post(
+            "/api/workspace/init-git", {"expected_workspace": {"path": str(target), "generation": 2}},
+        )
+        self.assertEqual(status, 200, body)
+        self.assertIs(body["created"], True)
+
     def test_select_rebinds_workspace_config_for_budget_updates(self) -> None:
         target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         _init_repo(target)
