@@ -1,9 +1,11 @@
 import './App.css';
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { ApiError, BatonApiClient, type ApiMode, type BriefingResponse, type InboxResponse } from './api/client';
 import { AssistantRoot, assistantApi, assistantStore, isAssistantShortcut } from './components/assistant';
+import { openAssistantMemory } from './components/assistant/AssistantPanel';
 import { ASSISTANT_STRINGS } from './components/assistant/strings';
 import { DecisionInbox, GlossaryDrawer, GuidedWorkbench } from './components/guided';
+import { openDecisionInbox } from './components/guided/DecisionInbox';
 import { taskIdFromNodeId } from './components/guided/GuidedWorkbench';
 import { OvernightBriefingDialog } from './components/guided/OvernightBriefingDialog';
 import { SettingsCentre } from './components/settings/SettingsCentre';
@@ -31,7 +33,12 @@ import {
 } from './engine/attentionAlerts';
 import { isRunStatusActive, useLiveClock } from './engine/liveClock';
 import { I18nProvider, useI18n } from './i18n';
-import { formatRoute, parseHash, useHashRoute, type Route, type SettingsSection } from './lib/hashRoute';
+import { formatRoute, parseHash, useHashRoute, type Route, type RunRoute, type SettingsSection } from './lib/hashRoute';
+import {
+  dispatchLanding, expireLanding, hasLandingParams, LANDING_TIMEOUT_MS, landingParentLabel,
+  setLandingNavigator, setLandingNotifier, type LandingNotice,
+} from './lib/locationLanding';
+import { registerOverlayLandings } from './lib/overlayLanding';
 import { sameWorkspace, subscribeProjectDefaultsChanged, subscribeWorkspaceChanged, type WorkspaceIdentity } from './lib/workspaceEvents';
 import { createRunStore, useRunStore } from './state/runStore';
 import { leftRunLink, runToReloadAfterLink } from './lib/runLinkReload';
@@ -97,7 +104,7 @@ function AppContent() {
   const [hasOpenedLab, setHasOpenedLab] = useState(inLab);
   const lastWorkbenchRouteRef = useRef<Exclude<Route, { view: 'none' | 'lab' | 'settings' }>>({ view: 'blueprint' });
   const [glossaryState, setGlossaryState] = useState<{ open: boolean; termId?: string }>({ open: false });
-  const openGlossary = (termId?: string) => setGlossaryState({ open: true, termId });
+  const openGlossary = useCallback((termId?: string) => setGlossaryState({ open: true, termId }), []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const paletteOpenRef = useRef(paletteOpen);
   paletteOpenRef.current = paletteOpen;
@@ -118,6 +125,26 @@ function AppContent() {
   const [briefingOpen, setBriefingOpen] = useState(false);
   const briefingRequests = useRef({ sent: 0, applied: 0 });
   const { toasts, push } = useToasts();
+  const landingRequested = hasLandingParams(route);
+  const [readyRunLanding, setReadyRunLanding] = useState<RunRoute | null>(null);
+  const runLandingDeadline = useRef<{ hash: string; expiresAt: number } | null>(null);
+  const runStageReady = readyRunLanding === route;
+
+  const showLandingNote = useEffectEvent(({ route, locationId, reason }: LandingNotice) => {
+    const parent = landingParentLabel(route, locationId, locale);
+    push(messages.landing.unavailable
+      .replace('{reason}', () => messages.landing[reason])
+      .replace('{parent}', () => parent), 'err');
+  });
+
+  useEffect(() => {
+    setLandingNavigator(navigate);
+    setLandingNotifier((note) => showLandingNote(note));
+    return () => {
+      setLandingNotifier();
+      setLandingNavigator();
+    };
+  }, [navigate]);
 
   function clearRunRoute() {
     if (route.view === 'run') navigate(BLUEPRINT_ROUTE, { replace: true });
@@ -408,6 +435,38 @@ function AppContent() {
     void refreshBriefing();
   }
 
+  const openLandingBriefing = useEffectEvent(openBriefing);
+  useEffect(() => registerOverlayLandings({
+    openGlossary,
+    openBriefing: () => openLandingBriefing(),
+    openAssistantMemory,
+    openInbox: openDecisionInbox,
+  }), [openGlossary]);
+
+  useEffect(() => {
+    if (!landingRequested || mode === null || openingRunLink || route.view === 'none') {
+      runLandingDeadline.current = null;
+      return;
+    }
+    const env = { local: mode === 'local', onLab: inLab };
+    if (route.view !== 'run' || route.invalidParams || !env.local) {
+      runLandingDeadline.current = null;
+      return dispatchLanding(route, env);
+    }
+
+    // The workbench confirms the stage after it switches runs and clears the previous selection.
+    const hash = window.location.hash;
+    if (runLandingDeadline.current?.hash !== hash) {
+      runLandingDeadline.current = { hash, expiresAt: Date.now() + LANDING_TIMEOUT_MS };
+    }
+    const remainingMs = runLandingDeadline.current.expiresAt - Date.now();
+    if (runStageReady && remainingMs > 0) return dispatchLanding(route, env, remainingMs);
+    const timer = setTimeout(() => {
+      if (window.location.hash === hash) expireLanding(route);
+    }, Math.max(0, remainingMs));
+    return () => clearTimeout(timer);
+  }, [route, landingRequested, mode, openingRunLink, inLab, runStageReady]);
+
   async function markBriefingRead(runId?: string) {
     try {
       if (runId === undefined) await client.markBriefingSeen();
@@ -603,12 +662,18 @@ function AppContent() {
             onChangeRun={runStore.changeRun}
             onToast={push}
             route={inLab || openingRunLink ? null : effectiveRoute}
+            onRunLandingReady={setReadyRunLanding}
             onRouteChange={(next, opts) => {
               if (openingRunLink) return;
               if (route.view === 'settings') {
                 baseRouteRef.current = next;
                 setBaseRoute(next);
-              } else navigate(next, opts);
+              } else {
+                // A stage correction carries the same landing deadline to the new address.
+                const deadline = runLandingDeadline.current;
+                if (deadline?.hash === window.location.hash && hasLandingParams(next)) deadline.hash = formatRoute(next);
+                navigate(next, opts);
+              }
             }}
             labLineup={labLineup}
             onLabLineupDone={() => setLabLineup(null)}

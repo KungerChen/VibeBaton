@@ -2,6 +2,7 @@ import './CliScanCacheSetting.css';
 import { useEffect, useId, useState } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
+import { notifyLandingData } from '../../lib/locationLanding';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { SettingsGroup, SettingsRow } from './SettingsLayout';
@@ -40,6 +41,9 @@ export function CliScanCacheSetting({ client, onToast }: CliScanCacheSettingProp
   const value = /^\d+$/.test(draft.trim()) ? Number(draft.trim()) : NaN;
   const valid = Number.isInteger(value) && value >= 0 && value <= MAX_MINUTES;
 
+  // The group only exists once its saved value arrives; retry after that commit.
+  useEffect(() => { notifyLandingData(); }, [saved]);
+
   async function save() {
     if (!valid || saving) return;
     setSaving(true);
@@ -58,7 +62,7 @@ export function CliScanCacheSetting({ client, onToast }: CliScanCacheSettingProp
   if (failed && saved === null) return <p role="alert" data-cli-scan-cache="true">{copy.loadFailed}</p>;
   if (saved === null) return null;
   return (
-    <SettingsGroup title={messages.settings.layout.scanGroup} scope="device">
+    <SettingsGroup id="settings-scan" title={messages.settings.layout.scanGroup} scope="device">
       <form className="cli-scan-cache" data-cli-scan-cache="true" onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <SettingsRow label={copy.label} htmlFor={id}
           description={<>{copy.help}{!valid && <span role="alert" className="cli-scan-cache__error"> {copy.invalid}</span>}</>}>

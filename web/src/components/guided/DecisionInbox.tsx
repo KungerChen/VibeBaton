@@ -1,3 +1,4 @@
+import { notifyLandingData } from '../../lib/locationLanding';
 import { useExclusiveOverlay } from '../../lib/overlay';
 import './DecisionInbox.css';
 import { Inbox } from 'lucide-react';
@@ -9,6 +10,14 @@ import { Button } from '../ui/button';
 import { ShortRunId } from './ContextDrawer';
 
 export type { InboxItem } from '../../api/client';
+
+const openRequests = new Set<() => void>();
+
+/** Opens a mounted decision inbox; a landing retries once the inbox exists. */
+export function openDecisionInbox(): void | 'pending' {
+  if (openRequests.size === 0) return 'pending';
+  openRequests.forEach((request) => request());
+}
 
 interface DecisionInboxProps {
   locale: Locale;
@@ -30,6 +39,18 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, briefi
   const trigger = useRef<HTMLButtonElement>(null);
   const popoverId = useId();
   useExclusiveOverlay(popoverId, open, () => setOpen(false));
+
+  useEffect(() => {
+    const request = () => setOpen(true);
+    openRequests.add(request);
+    // A landing dispatched before this mount retries now that the inbox can consume it.
+    notifyLandingData();
+    return () => { openRequests.delete(request); };
+  }, []);
+
+  useEffect(() => {
+    if (open) notifyLandingData();
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;

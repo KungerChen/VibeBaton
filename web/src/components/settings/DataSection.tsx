@@ -60,14 +60,14 @@ export function DataSection({ client, mode, resetSession, lineup, onLineupSaved,
         <Button size="sm" variant="outline" data-open-pricing onClick={() => setPricingOpen(true)}>{layout.pricingOpen}</Button>
       </SettingsRow>
     </SettingsGroup>}
-    {pricingOpen && pricingWrite && <ProjectPricing client={client} pendingChange={pricingWrite} onClose={() => setPricingOpen(false)} />}
-    <SettingsGroup title={copy.cases} scope="device">
+    {pricingOpen && pricingWrite && <ProjectPricing id="settings-pricing" nested client={client} pendingChange={pricingWrite} onClose={() => setPricingOpen(false)} />}
+    <SettingsGroup id="settings-cases" title={copy.cases} scope="device">
       {!cases.length && <p className="settings-placeholder">{copy.emptyCases}</p>}
       {cases.map((item) => <SettingsRow key={item.case_id} label={item.title}>
         <Button size="sm" variant="ghost" aria-label={copy.remove + ' ' + item.title} onClick={() => remove(item.case_id)}>{copy.remove}</Button>
       </SettingsRow>)}
     </SettingsGroup>
-    <SettingsGroup title={session.draftTitle}>
+    <SettingsGroup id="settings-session" title={session.draftTitle}>
       <SettingsRow label={session.reset} description={confirm ? session.resetConfirm : layout.resetHelp}>
         {confirm ? (
           <span data-confirm-open="true" className="settings-item__control">
@@ -78,7 +78,7 @@ export function DataSection({ client, mode, resetSession, lineup, onLineupSaved,
       </SettingsRow>
       {failed && <p className="settings-placeholder" role="alert">{session.resetFailed}</p>}
     </SettingsGroup>
-    <SettingsGroup title={layout.about}>
+    <SettingsGroup id="settings-about" title={layout.about}>
       <SettingsRow label={copy.version}><span>{typeof client.health?.version === 'string' ? client.health.version : studioVersion}</span></SettingsRow>
       <SettingsRow label={copy.connection}><span>{mode === 'local' ? messages.header.localConnected : mode === 'demo' ? messages.header.standaloneDemo : copy.unknown}</span></SettingsRow>
       <SettingsRow label={copy.workspace}><code data-term-skip="true">{workspace?.path || copy.unknown}</code></SettingsRow>

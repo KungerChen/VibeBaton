@@ -20,6 +20,7 @@ import {
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay, formatProviderIdsInText, translateRole } from '../../i18n/presets';
 import { subscribeWorkspaceReadinessChanged } from '../../lib/workspaceEvents';
+import { BlueprintSetupLanding } from '../blueprint/BlueprintSetupLanding';
 import { ProviderTools } from '../settings/ProviderTools';
 import { localizeGuidedError } from './guidedErrors';
 import { CliSummaryBar } from './CliSummaryBar';
@@ -1275,7 +1276,7 @@ function GuidedSetupBody({
         : null;
 
   return (
-    <div className="guided-setup">
+    <BlueprintSetupLanding>
       {!providersOnly && <section className="guided-setup__card">
         <div className="guided-setup__row guided-setup__row--spread">
           <h3 className="guided-setup__title">{copy.currentFolder}</h3>
@@ -1397,6 +1398,6 @@ function GuidedSetupBody({
       {guidedSession?.error ? <p className="guided-setup__error" role="alert">{errorText(guidedSession.error, locale)}</p> : null}
 
       {error ? <p className="guided-setup__error" role="alert">{error}</p> : null}
-    </div>
+    </BlueprintSetupLanding>
   );
 }

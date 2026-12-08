@@ -34,10 +34,13 @@ function parseRate(value: string): number | null {
   return Number.isFinite(rate) && rate >= 0 ? rate : null;
 }
 
-export function ProjectPricing({ client, onClose, pendingChange }: {
+export function ProjectPricing({ client, onClose, pendingChange, id, nested }: {
   client: Pick<BatonApiClient, 'getPricing' | 'syncPricing' | 'saveCustomPricing'>;
   pendingChange: RefObject<Promise<void> | null>;
   onClose?: () => void;
+  /** Set when the dialog is the settings landing target. */
+  id?: string;
+  nested?: boolean;
 }) {
   const { locale, messages: { pricing: copy } } = useI18n();
   const project = readProjectCache(client);
@@ -172,7 +175,7 @@ export function ProjectPricing({ client, onClose, pendingChange }: {
   const invalid = draft?.submitted && rateColumns.some(([field]) => parseRate(draft.rates[field]) === null);
 
   const content = (
-      <div className="pricing-modal">
+      <div id={id} className="pricing-modal">
         <h3>{copy.title} <ScopeBadge id={scopeId} scope="device" /></h3>
         <div className="pricing-modal__sync" aria-busy={loading}>
           {cache && (
@@ -320,5 +323,5 @@ export function ProjectPricing({ client, onClose, pendingChange }: {
         </div>}
       </div>
   );
-  return onClose ? <Modal open title={copy.title} onClose={onClose}>{content}</Modal> : content;
+  return onClose ? <Modal open nested={nested} title={copy.title} onClose={onClose}>{content}</Modal> : content;
 }

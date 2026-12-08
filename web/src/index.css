@@ -433,13 +433,30 @@ html[data-liquid-vt='true']::view-transition-new(root) {
   clip-path: var(--liquid-clip-path, path('M 0 0 Z'));
 }
 
+[data-location-highlight='true'] {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  animation: location-highlight 2s ease-out;
+}
+
+@keyframes location-highlight {
+  from { outline-offset: 4px; }
+  to { outline-offset: 2px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  [data-location-highlight='true'] {
+    animation: none;
+  }
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+:root[data-motion='reduced'] [data-location-highlight='true'] {
+  animation: none;
 }
 :root[data-motion='reduced'], :root[data-motion='reduced'] *, :root[data-motion='reduced'] *::before, :root[data-motion='reduced'] *::after {
   animation-duration: 0.01ms !important;

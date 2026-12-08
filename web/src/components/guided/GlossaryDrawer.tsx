@@ -1,8 +1,10 @@
 import { TermHostProvider } from '../term/TermHost';
+import { notifyLandingData } from '../../lib/locationLanding';
 import { useExclusiveOverlay } from '../../lib/overlay';
+import { subscribeGlossaryTermRequests } from '../../lib/overlayLanding';
 import './GlossaryDrawer.css';
 import '../ui/ui.css';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   CATEGORY_LABELS,
   GLOSSARY,
@@ -80,13 +82,19 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
       })
     : [];
 
-  useEffect(() => {
-    if (!open) return;
-    setActiveId(initialTermId && GLOSSARY_BY_ID[initialTermId] ? initialTermId : GLOSSARY[0]?.id ?? null);
+  const resetSelection = useCallback((termId?: string) => {
+    setActiveId(termId && GLOSSARY_BY_ID[termId] ? termId : GLOSSARY[0]?.id ?? null);
     setQuery('');
     setCategory('all');
     setTab('plain');
-  }, [open, initialTermId]);
+  }, []);
+
+  useEffect(() => {
+    if (open) resetSelection(initialTermId);
+  }, [open, initialTermId, resetSelection]);
+
+  // A repeated deep link can select its term even if initialTermId stayed the same.
+  useEffect(() => subscribeGlossaryTermRequests(resetSelection), [resetSelection]);
 
   function showRelated(id: string) {
     setActiveId(id);
@@ -104,10 +112,15 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
     };
   }, [open]);
 
+  useEffect(() => {
+    if (open) notifyLandingData();
+  }, [active?.id, open]);
+
   return (
     <TermHostProvider><dialog data-term-host="true"
       ref={dialogRef}
       className="glossary-drawer"
+      data-glossary-term={active?.id}
       aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault();

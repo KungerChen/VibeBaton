@@ -17,11 +17,15 @@ import {
 } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { setExpressionStyle } from '../../lib/expressionStyle';
+import { parseHash } from '../../lib/hashRoute';
+import { dispatchLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/input';
 import {
   GuidedSignOffPanel,
+  LANDING_IDS,
   buildFinalizePayload,
+  landSignOffSection,
   loadSignOffLineage,
   signOffApprovalActivity,
   summarizeSignOff,
@@ -188,6 +192,9 @@ function deferred<T>() {
 }
 
 afterEach(() => {
+  dispatchLanding({ view: 'none' }, { local: true, onLab: false });
+  setLandingNavigator();
+  setLandingNotifier();
   if (root) act(() => root!.unmount());
   root = undefined;
   vi.restoreAllMocks();
@@ -1131,4 +1138,219 @@ test('when approval returns stashed info, offers one-click restore and confirms 
   await click(dirtyCopy.restoreStash);
   expect(stashRestorer).toHaveBeenCalledWith(stashSha);
   expect(html()).toContain(dirtyCopy.stashRestored);
+});
+
+describe('route landings', () => {
+  const landingReady = { loading: false, approvals: true, evidence: true, evidenceLoading: false };
+
+  type LandingTarget = {
+    attributes: Map<string, string>;
+    setAttribute(name: string, value: string): void;
+    removeAttribute(name: string): void;
+    scrollIntoView(): void;
+  };
+
+  function landingTargetElement(): LandingTarget {
+    const attributes = new Map<string, string>();
+    return {
+      attributes,
+      setAttribute: (name: string, value: string) => { attributes.set(name, value); },
+      removeAttribute: (name: string) => { attributes.delete(name); },
+      scrollIntoView: vi.fn(),
+    };
+  }
+
+  function landingTestDocument(
+    sections: Record<string, LandingTarget>,
+    rows: Record<number, LandingTarget> = {},
+  ): Document {
+    return {
+      getElementById: (sectionId: string) => sections[sectionId] ?? null,
+      querySelector: (selector: string) => {
+        const match = /^\[data-criterion="(\d+)"\]$/.exec(selector);
+        return match ? rows[Number(match[1])] ?? null : null;
+      },
+    } as unknown as Document;
+  }
+
+  test('exports one landing id per Sign-Off section and criterion', () => {
+    expect([...LANDING_IDS]).toEqual([
+      'run.signoff.lineage',
+      'run.signoff.kpis',
+      'run.signoff.approvals',
+      'run.signoff.evidence',
+      'run.signoff.files',
+      'run.signoff.criterion',
+    ]);
+  });
+
+  test('renders the five stable section ids, and only the sections the run actually shows', () => {
+    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
+      lineage: { ...lineage, approvalActivity: { human_approvals: 1 } },
+      evidenceLoader: vi.fn(),
+    })));
+    for (const id of ['signoff-lineage', 'signoff-kpis', 'signoff-approvals', 'signoff-evidence', 'signoff-files']) {
+      expect(markup).toContain(`id="${id}"`);
+    }
+    const bare = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps()));
+    expect(bare).toContain('id="signoff-lineage"');
+    expect(bare).not.toContain('id="signoff-approvals"');
+    expect(bare).not.toContain('id="signoff-evidence"');
+  });
+
+  test('waits for the run detail, then scrolls to and highlights the requested section', async () => {
+    const pending = deferred<SignOffLineage>();
+    await mount({ lineage: undefined, lineageLoader: () => pending.promise });
+    const navigate = vi.fn();
+    const note = vi.fn();
+    setLandingNavigator(navigate);
+    setLandingNotifier(note);
+    const section = landingTargetElement();
+    vi.stubGlobal('document', landingTestDocument({ 'signoff-lineage': section }));
+
+    const route = parseHash('#/run/run-42/signoff?section=lineage');
+    const cancel = dispatchLanding(route, { local: true, onLab: false });
+    try {
+      expect(note).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+      expect(section.attributes.has('data-location-highlight')).toBe(false);
+
+      await act(async () => { pending.resolve(lineage); });
+
+      expect(section.attributes.get('data-location-highlight')).toBe('true');
+      expect(note).not.toHaveBeenCalled();
+      expect(navigate).toHaveBeenCalledOnce();
+    } finally {
+      cancel?.();
+    }
+  });
+
+  test('reports a section the run did not render as section_missing', async () => {
+    await mount();
+    const navigate = vi.fn();
+    const note = vi.fn();
+    setLandingNavigator(navigate);
+    setLandingNotifier(note);
+
+    const route = parseHash('#/run/run-42/signoff?section=approvals');
+    dispatchLanding(route, { local: true, onLab: false });
+
+    expect(note).toHaveBeenCalledExactlyOnceWith({
+      route, locationId: 'run.signoff.approvals', reason: 'section_missing',
+    });
+    expect(navigate).toHaveBeenCalledOnce();
+  });
+
+  test("a landing for another run stays pending until that run's panel mounts", async () => {
+    const rerender = await mount();
+    const navigate = vi.fn();
+    const note = vi.fn();
+    setLandingNavigator(navigate);
+    setLandingNotifier(note);
+    const approvals = landingTargetElement();
+    vi.stubGlobal('document', landingTestDocument({ 'signoff-approvals': approvals }));
+
+    const route = parseHash('#/run/run-other/signoff?section=approvals');
+    const cancel = dispatchLanding(route, { local: true, onLab: false });
+    try {
+      // The mounted panel belongs to run-42, so run-other's request must not be decided by it.
+      expect(note).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+      expect(approvals.attributes.has('data-location-highlight')).toBe(false);
+
+      await rerender({
+        runId: 'run-other',
+        lineage: { ...lineage, status: 'READY_FOR_FINAL_GATE', approvalActivity: { human_approvals: 1 } },
+      });
+
+      expect(approvals.attributes.get('data-location-highlight')).toBe('true');
+      expect(note).not.toHaveBeenCalled();
+      expect(navigate).toHaveBeenCalledOnce();
+      expect(navigate.mock.calls[0][0]).toEqual({ view: 'run', runId: 'run-other', stage: 'signoff' });
+    } finally {
+      cancel?.();
+    }
+  });
+
+  test('a criterion row is highlighted; a missing row stays on the matrix with item_missing', () => {
+    const matrix = landingTargetElement();
+    const row = landingTargetElement();
+    const doc = landingTestDocument({ 'signoff-evidence': matrix }, { 2: row });
+    const reason = vi.fn();
+
+    expect(landSignOffSection(doc, 'run.signoff.criterion', { criterion: '2' }, landingReady, reason)).toBe('done');
+    expect(row.attributes.get('data-location-highlight')).toBe('true');
+    expect(reason).not.toHaveBeenCalled();
+
+    expect(landSignOffSection(doc, 'run.signoff.criterion', { criterion: '9' }, landingReady, reason))
+      .toBe('unavailable');
+    expect(reason).toHaveBeenCalledExactlyOnceWith('item_missing');
+    expect(matrix.attributes.get('data-location-highlight')).toBe('true');
+
+    // The row is already in the matrix: run history still loading must not delay reaching it.
+    const earlyRow = landingTargetElement();
+    expect(landSignOffSection(landingTestDocument({ 'signoff-evidence': matrix }, { 2: earlyRow }),
+      'run.signoff.criterion', { criterion: '2' }, { ...landingReady, loading: true }, reason)).toBe('done');
+    expect(earlyRow.attributes.get('data-location-highlight')).toBe('true');
+  });
+
+  test('a loaded matrix resolves a missing criterion while run history is still loading', async () => {
+    const pendingLineage = new Promise<SignOffLineage>(() => {});
+    await mount({ lineage: undefined, lineageLoader: () => pendingLineage, evidenceLoader: vi.fn() });
+    const matrixNode = elements(view).find((node) => node.type === EvidenceMatrix);
+    assert(matrixNode, 'Expected EvidenceMatrix');
+    await act(async () => {
+      (matrixNode.props.onEvidenceLoaded as (value: unknown) => void)({
+        run_id: 'run-42', rfc_available: true, run_level_receipts: [],
+        criteria: [{ index: 1, text: 'Only criterion', state: 'not_linked', result: null, receipts: [], files: [] }],
+        summary: { criteria: 1, passed: 0, failed: 0, files_only: 0, not_linked: 1, receipts: 0 },
+      });
+    });
+    const matrix = landingTargetElement();
+    vi.stubGlobal('document', landingTestDocument({ 'signoff-evidence': matrix }));
+    const navigate = vi.fn();
+    const note = vi.fn();
+    setLandingNavigator(navigate);
+    setLandingNotifier(note);
+
+    const route = parseHash('#/run/run-42/signoff?section=evidence&criterion=9');
+    const cancel = dispatchLanding(route, { local: true, onLab: false });
+    try {
+      // The evidence is ready; a missing row must report item_missing without waiting for lineage.
+      expect(note).toHaveBeenCalledExactlyOnceWith({
+        route, locationId: 'run.signoff.criterion', reason: 'item_missing',
+      });
+      expect(matrix.attributes.get('data-location-highlight')).toBe('true');
+      expect(navigate).toHaveBeenCalledOnce();
+      expect(navigate.mock.calls[0][0]).toEqual({ view: 'run', runId: 'run-42', stage: 'signoff' });
+    } finally {
+      cancel?.();
+    }
+  });
+
+  test('only waits for data that is still loading; absent sections and matrices are missing', () => {
+    const reason = vi.fn();
+    expect(landSignOffSection(null, 'run.signoff.lineage', {}, { ...landingReady, loading: true }, reason))
+      .toBe('pending');
+    expect(landSignOffSection(null, 'run.signoff.criterion', { criterion: '1' },
+      { ...landingReady, evidenceLoading: true }, reason)).toBe('pending');
+    expect(landSignOffSection(null, 'run.signoff.approvals', {}, { ...landingReady, approvals: false }, reason))
+      .toBe('unavailable');
+    expect(reason).toHaveBeenLastCalledWith('section_missing');
+    expect(landSignOffSection(null, 'run.signoff.evidence', {}, { ...landingReady, evidence: false }, reason))
+      .toBe('unavailable');
+    expect(landSignOffSection(null, 'run.signoff.criterion', { criterion: '1' },
+      { ...landingReady, evidence: false }, reason)).toBe('unavailable');
+    expect(landSignOffSection(null, 'run.signoff.kpis', {}, landingReady, reason)).toBe('unavailable');
+    expect(reason).toHaveBeenCalledTimes(4);
+  });
+
+  test('highlights a rendered section', () => {
+    const kpis = landingTargetElement();
+    const reason = vi.fn();
+    expect(landSignOffSection(landingTestDocument({ 'signoff-kpis': kpis }), 'run.signoff.kpis', {}, landingReady, reason))
+      .toBe('done');
+    expect(kpis.attributes.get('data-location-highlight')).toBe('true');
+    expect(reason).not.toHaveBeenCalled();
+  });
 });

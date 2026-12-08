@@ -3,6 +3,7 @@ import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import type { DiagnosisSettings } from '../../api/diagnosis';
 import { useI18n } from '../../i18n';
+import { notifyLandingData } from '../../lib/locationLanding';
 import { Button } from '../ui/button';
 import { Switch } from '../ui/switch';
 import { Modal } from '../ui/Modal';
@@ -40,6 +41,9 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
     );
     return () => { current = false; };
   }, [client]);
+
+  // The group reports loading until the config commits, so a landing retries then.
+  useEffect(() => { notifyLandingData(); }, [config]);
 
   useEffect(() => {
     if (!confirming) return;
@@ -81,7 +85,7 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
 
   return (
     <div className="diagnosis-defaults" data-diagnosis-defaults="true">
-    <SettingsGroup id="settings-diagnosis" title={copy.title} scope="project">
+    <SettingsGroup id="settings-diagnosis" loading={!config} title={copy.title} scope="project">
       {failed && !config && <p className="settings-placeholder" role="alert">{copy.loadFailed}</p>}
       {!failed && !config && <p className="settings-placeholder" role="status">{messages.settings.layout.loading}</p>}
       {config && rows.map(({ key, label, help }) => (

@@ -354,7 +354,7 @@ type LoadState =
  * Receipts can be linked by a literal citation or a confirmed binding.
  */
 export function EvidenceMatrix({ runId, runStatus, locale, loader, translations, plainTexts, plainLoading, onEvidenceLoaded,
-  onEvidenceError, onConfirmBinding, ...actions }: {
+  onEvidenceError, onConfirmBinding, id, ...actions }: {
   runId: string;
   /** Model translations of criterion text, keyed by the original. */
   translations?: Translations;
@@ -364,6 +364,8 @@ export function EvidenceMatrix({ runId, runStatus, locale, loader, translations,
   loader: EvidenceLoader;
   onEvidenceLoaded?: (evidence: RunEvidenceResponse) => void;
   onEvidenceError?(): void;
+  /** Stable anchor for a route landing; the Sign-Off page names this section. */
+  id?: string;
 } & PlainTextProps & EvidenceActions) {
   const copy = MESSAGES[locale].guided.evidence;
   const [state, setState] = useState<LoadState | null>(null);
@@ -388,7 +390,7 @@ export function EvidenceMatrix({ runId, runStatus, locale, loader, translations,
 
   const current = state?.runId === runId ? state : null;
   return (
-    <section className="evidence-matrix" aria-label={copy.title}>
+    <section className="evidence-matrix" id={id} aria-label={copy.title}>
       <h3 className="evidence-matrix__title">{copy.title}</h3>
       <p className="evidence-matrix__guide" data-field="plain-guide">{copy.plainGuide}</p>
       {current?.phase === 'ready' && current.evidence.criteria.some((row) => row.binding) ? null

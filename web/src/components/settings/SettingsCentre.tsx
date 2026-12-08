@@ -5,11 +5,13 @@ import { X } from 'lucide-react';
 import type { ApiMode, BatonApiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { SETTINGS_SECTIONS, type SettingsSection } from '../../lib/hashRoute';
+import { highlightElement, notifyLandingData, registerLanding, type LandingResult } from '../../lib/locationLanding';
 import { useExclusiveOverlay } from '../../lib/overlay';
 import { assistantStore } from '../assistant/assistantStore';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import { GuidedSetupStep } from '../guided/GuidedSetupStep';
 import type { LineupDraft } from '../guided/GuidedBrainstormStep';
+import { LANDING_IDS, landingElementId } from './SettingsLayout';
 import { Preferences } from './Preferences';
 import { Notifications } from './Notifications';
 import { ProjectDefaults } from './ProjectDefaults';
@@ -18,6 +20,8 @@ import { warmProjectCache } from './projectCache';
 import { DataSection } from './DataSection';
 import { AssistantSettings } from './AssistantSettings';
 import { CliScanCacheSetting } from './CliScanCacheSetting';
+
+export { LANDING_IDS };
 
 export interface SettingsCentreProps {
   section: SettingsSection;
@@ -34,6 +38,18 @@ export interface SettingsCentreProps {
   lineup: LineupDraft | null;
   pricingWrite: RefObject<Promise<void> | null>;
   resetSession?: () => Promise<boolean>;
+}
+
+/** The route already opened the section; scroll to its group and mark it. */
+function landSettingsGroup(locationId: string): LandingResult {
+  if (locationId === 'settings.data.pricing') {
+    (document.querySelector?.('[data-open-pricing]') as HTMLElement | null)?.click();
+    return 'done';
+  }
+  const target = document.getElementById?.(landingElementId(locationId));
+  if (!target || target.hasAttribute('data-settings-loading')) return 'pending';
+  highlightElement(target);
+  return 'done';
 }
 
 export function SettingsCentre({ section, onNavigate, onClose, client, mode, permission, requestPermission,
@@ -59,6 +75,12 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
     const active = dialog.ownerDocument.activeElement;
     if (!active || !dialog.contains(active)) activeNavRef.current?.focus();
   }, [section]);
+  useEffect(() => {
+    const unregister = LANDING_IDS.map((id) => registerLanding(id, () => landSettingsGroup(id)));
+    // Retry once this commit's registration and the section's groups are mounted.
+    queueMicrotask(notifyLandingData);
+    return () => { for (const off of unregister) off(); };
+  }, []);
   return <TermHostProvider><dialog ref={ref} role="dialog" aria-modal="true" aria-labelledby={title} className="settings-centre"
     data-settings-centre="true" data-term-host="true"
     onCancel={(event) => {

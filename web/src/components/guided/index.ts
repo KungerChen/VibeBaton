@@ -7,7 +7,13 @@ export * from './GuidedDecisionModal';
 export * from './GuidedFailedBanner';
 export * from './GuidedLaunchBar';
 export * from './GuidedSetupStep';
-export * from './GuidedSignOffPanel';
+export {
+  GuidedSignOffPanel, buildFinalizePayload, landSignOffSection, loadSignOffLineage, sanitizeReportUrl,
+  signOffApprovalActivity, summarizeSignOff, useGuidedSignOffView, verificationState,
+  type GuidedSignOffPanelProps, type SignOffDeliverable, type SignOffDigest, type SignOffFinalizer, type SignOffLineage,
+  type SignOffLineageLoader, type SignOffRevisionContext, type SignOffRevisionHandler, type SignOffRollback,
+  type SignOffSummary, type TranslationLoader, type VerificationState,
+} from './GuidedSignOffPanel';
 export * from './GuidedWorkbench';
 export * from './InstallConfirmPopover';
 export * from './L0ModelSwitcher';

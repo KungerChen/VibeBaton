@@ -20,7 +20,7 @@ function ExpressionPreferences() {
   const id = useId();
   const changed = expressionFields.some((field) => style[field] !== DEFAULT_EXPRESSION_STYLE[field]);
   return (
-    <SettingsGroup title={copy.title}>
+    <SettingsGroup id="settings-expression" title={copy.title}>
       {expressionFields.map((field) => {
         const { title, help, options } = copy[field];
         const control = id + '-' + field;
@@ -59,7 +59,7 @@ export function Preferences() {
 
   return <>
     <p className="settings-hint">{layout.deviceNote} <ScopeBadge scope="device" /></p>
-    <SettingsGroup title={layout.appearance}>
+    <SettingsGroup id="settings-appearance" title={layout.appearance}>
       <SettingsRow label={copy.theme} description={layout.themeHelp}>
         <div className="settings-segmented" role="group" aria-label={copy.theme}>{(['light', 'dark'] as const).map((value) =>
           <button key={value} type="button" data-pref-theme={value} aria-pressed={theme === value}
@@ -76,7 +76,7 @@ export function Preferences() {
       </SettingsRow>
     </SettingsGroup>
     <ExpressionPreferences />
-    <SettingsGroup title={layout.sound}>
+    <SettingsGroup id="settings-sound" title={layout.sound}>
       <SettingsRow label={messages.header.soundTitle} description={layout.soundHelp}>
         <Switch aria-label={messages.header.soundToggleLabel} checked={soundEnabled} onCheckedChange={setSoundEnabled} />
       </SettingsRow>
@@ -87,7 +87,7 @@ export function Preferences() {
         <Button size="sm" variant="outline" onClick={previewSound}>{messages.header.soundPreview}</Button>
       </SettingsRow>
     </SettingsGroup>
-    <SettingsGroup title={layout.reading}>
+    <SettingsGroup id="settings-reading" title={layout.reading}>
       <SettingsRow label={messages.guided.brainstorm.typewriter} description={layout.typewriterHelp}>
         <Switch aria-label={messages.guided.brainstorm.typewriter} checked={typewriter} onCheckedChange={setTypewriterOn} />
       </SettingsRow>

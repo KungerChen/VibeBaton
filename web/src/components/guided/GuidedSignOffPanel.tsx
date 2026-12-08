@@ -24,6 +24,13 @@ import {
 } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { useExpressionStyle } from '../../lib/expressionStyle';
+import {
+  highlightElement,
+  notifyLandingData,
+  registerLanding,
+  type LandingResult,
+  type ReasonCode,
+} from '../../lib/locationLanding';
 import type { BillingTelemetry } from '../../types/graph';
 import { formatReportedUsd, usageCoverage } from '../inspector/billingFormat';
 import { Button } from '../ui/button';
@@ -300,6 +307,92 @@ function approvalFailure(error: unknown): ApproveAndMergeResult | null {
   return null;
 }
 
+/** Route landings of the Sign-Off page, in the order its sections are rendered. */
+export const LANDING_IDS = [
+  'run.signoff.lineage',
+  'run.signoff.kpis',
+  'run.signoff.approvals',
+  'run.signoff.evidence',
+  'run.signoff.files',
+  'run.signoff.criterion',
+] as const;
+
+const LANDING_SECTION_IDS: Readonly<Record<string, string>> = {
+  'run.signoff.lineage': 'signoff-lineage',
+  'run.signoff.kpis': 'signoff-kpis',
+  'run.signoff.approvals': 'signoff-approvals',
+  'run.signoff.evidence': 'signoff-evidence',
+  'run.signoff.files': 'signoff-files',
+};
+
+type SignOffLandingState = {
+  /** The run's lineage is still being read, so the page's sections are not final yet. */
+  loading: boolean;
+  /** The run recorded approval activity, so the approvals section is rendered. */
+  approvals: boolean;
+  /** The panel renders an evidence matrix for this run. */
+  evidence: boolean;
+  /** The evidence request is still in flight, so criterion rows are not final yet. */
+  evidenceLoading: boolean;
+};
+
+/**
+ * Move to one sign-off section or criterion, or say why it cannot be reached.
+ * A section the run's data does not render is missing; only loading data is worth waiting for.
+ */
+export function landSignOffSection(
+  dom: Document | null,
+  locationId: string,
+  params: Record<string, string>,
+  state: SignOffLandingState,
+  reason: (code: ReasonCode) => void,
+): LandingResult {
+  if (locationId === 'run.signoff.criterion') {
+    if (!state.evidence) {
+      reason('section_missing');
+      return 'unavailable';
+    }
+    const matrix = dom?.getElementById('signoff-evidence') ?? null;
+    const criterion = Number(params.criterion);
+    const row = Number.isSafeInteger(criterion) && criterion > 0
+      ? dom?.querySelector(`[data-criterion="${criterion}"]`) ?? null : null;
+    if (row) {
+      highlightElement(row);
+      return 'done';
+    }
+    if (state.evidenceLoading) return 'pending';
+    if (!matrix) {
+      reason('section_missing');
+      return 'unavailable';
+    }
+    // Stay on the matrix: the criterion may appear when the blueprint is revised.
+    highlightElement(matrix);
+    reason('item_missing');
+    return 'unavailable';
+  }
+
+  // Only the other sections need the run detail; a criterion needs the evidence matrix, not history.
+  if (state.loading) return 'pending';
+
+  if (locationId === 'run.signoff.approvals' && !state.approvals) {
+    reason('section_missing');
+    return 'unavailable';
+  }
+  if (locationId === 'run.signoff.evidence' && !state.evidence) {
+    reason('section_missing');
+    return 'unavailable';
+  }
+
+  const sectionId = LANDING_SECTION_IDS[locationId];
+  const target = sectionId ? dom?.getElementById(sectionId) ?? null : null;
+  if (!target) {
+    reason('section_missing');
+    return 'unavailable';
+  }
+  highlightElement(target);
+  return 'done';
+}
+
 export interface GuidedSignOffPanelProps {
   runId: string;
   /** Current run status (e.g. READY_FOR_FINAL_GATE or COMPLETED) so actions track backend rules. */
@@ -392,7 +485,7 @@ export function useGuidedSignOffView({
     errorMessage?: string;
   } | null>(null);
   const [loaded, setLoaded] = useState<{ runId: string; value: SignOffLineage } | null>(null);
-  const [lineageError, setLineageError] = useState(false);
+  const [lineageError, setLineageError] = useState<string | null>(null);
   const [staleRun, setStaleRun] = useState<{ runId: string; superseded: boolean } | null>(null);
   const [guidance, setGuidance] = useState<{ runId: string; text: string; command: string | null } | null>(null);
   const [copiedCommand, setCopiedCommand] = useState(false);
@@ -419,6 +512,9 @@ export function useGuidedSignOffView({
   const activeOp = useRef(0);
   const onBusyChangeRef = useRef(onBusyChange);
   onBusyChangeRef.current = onBusyChange;
+  const landingState = useRef<SignOffLandingState>({
+    loading: true, approvals: false, evidence: false, evidenceLoading: false,
+  });
   const copiedReportTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const copiedCommandTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const copiedStashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -485,6 +581,13 @@ export function useGuidedSignOffView({
   const costDisplay = formatReportedUsd(summary.totalCostUsd, locale);
   const costCoverage = usageCoverage(summary.usage, locale);
   const evidence = evidenceState?.runId === runId ? evidenceState.value ?? undefined : undefined;
+  landingState.current = {
+    // An error from an earlier run must not count as this run's answer.
+    loading: !context && lineageError !== runId,
+    approvals: Boolean(context?.approvalActivity),
+    evidence: Boolean(evidenceLoader),
+    evidenceLoading: Boolean(evidenceLoader) && evidenceState?.runId !== runId,
+  };
   const [translationState, setTranslationState] = useState<{
     key: string; status: 'loading' | RunTranslationsResponse['status']; map: ReadonlyMap<string, string>;
   } | null>(null);
@@ -581,16 +684,31 @@ export function useGuidedSignOffView({
   useEffect(() => {
     let active = true;
     setLoaded(null);
-    setLineageError(false);
+    setLineageError(null);
     if (!suppliedLineage) {
       lineageLoader(runId).then((value) => {
         if (active) setLoaded({ runId, value });
       }).catch(() => {
-        if (active) setLineageError(true);
+        if (active) setLineageError(runId);
       });
     }
     return () => { active = false; };
   }, [runId, suppliedLineage, lineageLoader]);
+
+  useEffect(() => {
+    const unregister = LANDING_IDS.map((locationId) => registerLanding(locationId, ({ route, params, reason }) =>
+      route.view === 'run' && route.runId === runId
+        ? landSignOffSection(typeof document === 'undefined' ? null : document, locationId, params,
+          landingState.current, reason)
+        : 'pending'));
+    return () => { for (const remove of unregister) remove(); };
+  }, [runId]);
+
+  // A route landing can arrive before this panel mounts and before its run detail or evidence is
+  // read. Retry when either settles; this also retries once on mount.
+  useEffect(() => {
+    notifyLandingData();
+  }, [runId, loaded, lineageError, evidenceState, suppliedLineage]);
 
   // Hosts pass an inline fetcher; reload only when the run or language changes, not on every host render.
   const reportFetcherRef = useRef(reportFetcher);
@@ -885,22 +1003,24 @@ export function useGuidedSignOffView({
         </div>
       </header>
 
-      <LineageTimeMachine locale={locale} summary={lineageSummary} targets={targets}
-        outcomeCard={<SignOffOutcomeCard key={runId} outcome={signOffOutcome} evidenceStatus={evidenceStatus}
-          translationNote={translationNote}
-          structure={expressionStyle.structure} locale={locale} onOpenPreferences={onOpenExpressionStyle} />}
-        selectedKey={selected?.key ?? null} onSelect={selectTimeMachineTarget}
-        preview={preview} rfc={rfc} busy={busy} canConfirm={canConfirm}
-        onConfirm={() => void rollback()} onCancel={() => setConfirmation(null)}
-        serverChecksHead={preview?.mode === 'undo' && !context?.currentBaseSha} />
-      {lineageError ? (
+      <div id="signoff-lineage">
+        <LineageTimeMachine locale={locale} summary={lineageSummary} targets={targets}
+          outcomeCard={<SignOffOutcomeCard key={runId} outcome={signOffOutcome} evidenceStatus={evidenceStatus}
+            translationNote={translationNote}
+            structure={expressionStyle.structure} locale={locale} onOpenPreferences={onOpenExpressionStyle} />}
+          selectedKey={selected?.key ?? null} onSelect={selectTimeMachineTarget}
+          preview={preview} rfc={rfc} busy={busy} canConfirm={canConfirm}
+          onConfirm={() => void rollback()} onCancel={() => setConfirmation(null)}
+          serverChecksHead={preview?.mode === 'undo' && !context?.currentBaseSha} />
+      </div>
+      {lineageError === runId ? (
         <p className="guided-sign-off__error" role="alert">
           {locale === 'zh' ? '无法读取运行历史；回退操作不可用。' : 'Could not load run lineage; rollback is unavailable.'}
         </p>
       ) : null}
 
       <div className="guided-sign-off__summary">
-        <div className="guided-sign-off__kpis">
+        <div className="guided-sign-off__kpis" id="signoff-kpis">
           <div className="guided-sign-off__kpi" data-passed={digest.allPassed ? 'true' : 'false'}>
             <span className="guided-sign-off__kpi-label">{copy.kpiTests}</span>
             <strong className="guided-sign-off__kpi-value">{summary.testsPassed}/{summary.testsTotal}</strong>
@@ -922,12 +1042,14 @@ export function useGuidedSignOffView({
         </div>
 
         {context?.approvalActivity ? (
-          <ApprovalActivity runId={runId} counts={context.approvalActivity} revision={effectiveStatus}
-            locale={locale} receipts={gateReceipts} />
+          <div id="signoff-approvals">
+            <ApprovalActivity runId={runId} counts={context.approvalActivity} revision={effectiveStatus}
+              locale={locale} receipts={gateReceipts} />
+          </div>
         ) : null}
 
         {evidenceLoader ? <EvidenceMatrix runId={runId} runStatus={runStatus} locale={locale} loader={evidenceLoader}
-          translations={translations} plainTexts={plain?.map} plainLoading={plainLoading}
+          id="signoff-evidence" translations={translations} plainTexts={plain?.map} plainLoading={plainLoading}
           key={runId} onEvidenceLoaded={handleEvidenceLoaded} onEvidenceError={handleEvidenceError} onOpenTask={onOpenTask}
           onConfirmBinding={isStale || busy ? undefined : onConfirmBinding} canRevise={canRevise}
           onRequestChanges={(rows) => {
@@ -986,7 +1108,7 @@ export function useGuidedSignOffView({
           {originalsOpen && <ol>{originals.map((record, index) => <li key={index}>{record}</li>)}</ol>}
         </details>}
 
-        <div className="guided-sign-off__files">
+        <div className="guided-sign-off__files" id="signoff-files">
           <h3 className="guided-sign-off__files-title">{digest.changedFiles}</h3>
           {openError && <p className="guided-sign-off__error" role="alert">{copy.openFailed}</p>}
           {summary.changedFiles.length > 0 ? (

@@ -38,12 +38,12 @@ export function Notifications({ client, permission, requestPermission, local }: 
   }
   const settings = messages.settings;
   return <>
-    <SettingsGroup title={settings.permission} scope="device">
+    <SettingsGroup id="settings-permission" title={settings.permission} scope="device">
       <SettingsRow label={settings[permission]} description={permission === 'denied' ? settings.deniedHelp : settings.layout.notificationsHelp}>
         {permission === 'default' && <Button size="sm" variant="outline" onClick={requestPermission}>{messages.attention.enableDesktopAlerts}</Button>}
       </SettingsRow>
     </SettingsGroup>
-    <SettingsGroup title={settings.projectChannels} scope="project">
+    <SettingsGroup id="settings-channels" title={settings.projectChannels} scope="project">
       <SettingsRow label={settings.test} description={local ? settings.layout.channelsHelp : settings.localOnly}>
         <Button size="sm" variant="outline" disabled={busy || !local} data-notifications-test onClick={testChannels}>
           {busy ? settings.testing : settings.layout.runTest}
