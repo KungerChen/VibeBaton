@@ -3823,3 +3823,19 @@ Windows 使用 `npm.cmd` 执行前端命令。Vitest 输出 React `act(...)` 提
 
 - **RFC 草稿**：[docs/RFC_STUDIO_WORKBENCH_P16_DRAFT.md](docs/RFC_STUDIO_WORKBENCH_P16_DRAFT.md)。依据只读子代理的全站盘点（现有 13 个可寻址位置，约 100 个只能靠组件状态打开，按易/中/难分级）。设计：`studio_locations.json` 作为前后端唯一事实源、页面内位置统一用查询参数、助手 `open_view` 改为 `{location, params}` 并由服务端校验、新增 `list_locations`、破坏性位置标 `never`、抽屉优先级约束。按用户要求**只起草不立项**，末尾列出 4 项待拍板（CLI 档能否附带位置目录与运行列表——涉及修改 Phase 13 验收第 1 条；首批范围；难类点名；自动跳转范围）。
 - **顺带修复**（`4b3e7fa`）：盘点发现设置改版后，运行总览的「模型单价」按钮仍经预算回调打开「项目配置」，而单价已移到「本机数据」。改为单独回调打开 `settings/data`；发车栏的预算入口仍开「项目配置」。前端 2163 项通过。
+
+
+<a id="20261207-200000-credentials-editor"></a>
+### [20261207-200000-credentials-editor] 设置「工具与服务」增加只写的 API 密钥编辑器
+
+- **背景**：用户要求在设置里直接填 API 密钥。Phase 4 RFC 定过「Studio 不存储、不显示、不传输密钥值」，并有清单测试固定；第一次实现因此回退，用户随后明确授权推翻这条旧规则。
+- **改动**（`b030898`）：新增 `CredentialSettings.tsx`，逐个提供方显示状态（未设置 / 来自环境变量 / 已保存为掩码），可设置、替换、清除；输入框为 `type="password"`、`autoComplete="off"`，保存后不回显值；由环境变量提供的密钥只读。`ProviderTools` 在仅提供方模式下不再重复显示环境变量列表。
+- **测试改动**：`movedControlsInventory.test.ts` 的不变量改为「只有这个编辑器能输入或保存密钥，且只能是密码框、只显示掩码状态」。
+- **验证**：前端全量、类型检查、构建通过；浏览器中核对设置与清除流程。
+
+<a id="20261207-201000-memory-source-session"></a>
+### [20261207-201000-memory-source-session] 经确认卡保存的记忆记下来源会话
+
+- **背景**：Phase 15 遗留：`memory.json` 条目有 `source_session_id` 字段，但经 `save_memory` 卡保存的条目一直为空。
+- **改动**（`cbb4286`）：`_execute_memory` 在会话 ID 为真实的 32 位十六进制时附上 `source_session_id`；测试替身用的假会话 ID 不附，避免改动无关测试。`test_assistant_repo_hygiene.py` 期望相应更新。
+- **验证**：相关 Python 测试通过。

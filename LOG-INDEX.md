@@ -272,3 +272,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261207-181500-assistant-settings-copy | 2026-12-07 | 助手设置：连接方式改名并加标题、加载与无工具状态、CLI 卡片显示名与参数折叠、强度中文名、保存移到高级之后等 | [LOG.md:3804](LOG.md#20261207-181500-assistant-settings-copy) | d917e3b 与本条记录
 20261207-183000-agy-readonly-induction | 2026-12-07 | 实测 agy 助手只读：写文件、执行命令、调用 MCP 工具均被拦；MCP 服务发现与资源列表未拦，待用户定 | [LOG.md:3813](LOG.md#20261207-183000-agy-readonly-induction) | 与本条记录同一提交
 20261207-190000-p16-rfc-draft | 2026-12-07 | 起草 Phase 16 RFC（全站位置注册表与助手跳转，未立项，4 项待拍板）；修运行总览单价入口指向本机数据 | [LOG.md:3822](LOG.md#20261207-190000-p16-rfc-draft) | 4b3e7fa 与本条记录
+20261207-200000-credentials-editor | 2026-12-07 | 设置「工具与服务」增加只写的 API 密钥编辑器（经用户授权推翻 Phase 4「不收密钥」规则） | [LOG.md:3774](LOG.md#20261207-200000-credentials-editor) | b030898 与本条记录
+20261207-201000-memory-source-session | 2026-12-07 | 经确认卡保存的记忆记下来源会话 source_session_id | [LOG.md:3782](LOG.md#20261207-201000-memory-source-session) | cbb4286 与本条记录
