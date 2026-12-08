@@ -55,6 +55,9 @@
   justify-items: stretch;
   gap: 1rem;
   overflow: auto;
+  /* Visually hidden radio labels are absolutely positioned; contain them here, or they stretch the dialog
+     and jumping to a group scrolls the header and navigation out of view. */
+  position: relative;
   min-width: 0;
   padding: 1rem 1.25rem;
 }
