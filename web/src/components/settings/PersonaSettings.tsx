@@ -213,6 +213,7 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
       <span>{persona.title}</span>
       <span className="settings-scope-badge" data-scope="local">{copy.settings.localOnly}</span>
     </h4>
+    <p className="persona-settings__hint" data-persona-scope-hint="true">{persona.hint}</p>
     {/* The same card as the other settings groups; the heading stays above it. */}
     <div className="settings-card persona-settings__card">
     {readOnly && <p className="persona-settings__hint" data-persona-readonly="true">
@@ -376,7 +377,7 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
 
       <div className="persona-settings__actions">
         <Button data-persona-save="true" disabled={readOnly || busy} onClick={() => void save()}>
-          {copy.settings.save}
+          {persona.saveButton}
         </Button>
       </div>
       {saved && <p className="persona-settings__saved" role="status" data-persona-saved="true">

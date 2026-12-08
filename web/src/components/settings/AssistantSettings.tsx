@@ -451,7 +451,8 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
   }
 
   const scope = <ScopeBadge scope="device" />;
-  const persona = <PersonaSettings client={api} onSaved={onProfileSaved} onToast={onToast} />;
+  // Keyed so the form keeps its state while the rest of the section loads around it.
+  const persona = <PersonaSettings key="persona" client={api} onSaved={onProfileSaved} onToast={onToast} />;
   if (!draft) {
     return <section className="assistant-settings" data-assistant-settings="true" aria-labelledby={titleId}>
       <h3 id={titleId}>{copy.title} {scope}</h3>
@@ -489,8 +490,6 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
     <h3 id={titleId}>{copy.title} {scope}</h3>
     {error && <p role="alert" data-assistant-error>{error}</p>}
 
-    {persona}
-
     <SettingsGroup title={settings.connection}>
       <div className="settings-item">
         <span className="sr-only" id={`${id}-connection`}>{settings.connection}</span>
@@ -509,10 +508,12 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
           </label>)}
         </div>
       </div>
+      {draft.mode === 'default' && <p className="assistant-settings__hint assistant-settings__row-note"
+        data-assistant-auto-hint="true">{settings.autoHint}</p>}
 
       {draft.mode === 'cli' && <section className="assistant-settings__panel" aria-label={settings.modes.cli}
         data-assistant-cli-panel="true">
-        <SettingsRow label={settings.modes.cli} stacked>
+        <SettingsRow label={settings.modes.cli} description={settings.cliReadOnly} stacked>
           {clis.length === 0
             ? <p className="assistant-settings__hint" role="status">{models === null ? settings.detectingClis : settings.noClis}</p>
             : <div className="assistant-settings__clis" role="radiogroup" aria-label={settings.modes.cli}>
@@ -593,7 +594,7 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
         >
           <option value="custom">{settings.custom}</option>
           {providerNames.map((name) => <option key={name} value={name}>{name}</option>)}
-        </Select>)}
+        </Select>, settings.providerHint)}
         {draft.api.source === 'custom' && <>
           {select(`${id}-base-url`, settings.baseUrl, <Input
             id={`${id}-base-url`}
@@ -623,7 +624,7 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
               setKeyDirty(true);
               setKeyDraft(event.currentTarget.value);
             }}
-          />)}
+          />, settings.apiKeyHint)}
         </>}
         {select(`${id}-model`, copy.model, apiModels.length > 0 && !manualApiModel
           ? <Select
@@ -673,6 +674,10 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
         </SettingsRow>}
         {probe && <section className="assistant-settings__probe" data-assistant-probe-result="true" aria-live="polite">
           <h4>{settings.probeResult}</h4>
+          <p className="assistant-settings__tier">
+            {settings.tierPrefix}
+            <span data-assistant-tier={probe.tier}>{copy.tierLabels[tierFromDecision(probe.tier)]}</span>
+          </p>
           <ul role="list">
             {PROBE_CHECKS.map((check) => <li
               key={check}
@@ -683,19 +688,22 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
               <strong>{probe.probe[check] ? settings.supported : settings.unavailable}</strong>
             </li>)}
           </ul>
-          <p className="assistant-settings__tier" data-assistant-tier={probe.tier}>
-            {copy.tierLabels[tierFromDecision(probe.tier)]}
-          </p>
           {probe.effort_fallback && <p className="assistant-settings__hint">{settings.effortFallback}</p>}
         </section>}
       </section>}
+      <SettingsRow label={copy.dataDestination}>
+        <strong data-assistant-destination="true">{destination || EMPTY}</strong>
+      </SettingsRow>
     </SettingsGroup>
 
     <section className="settings-group">
       <div className="settings-card">
       <details className="settings-item settings-details assistant-settings__advanced" data-assistant-advanced="true">
         <summary>
-          <span className="settings-item__label">{settings.advanced}</span>
+          <span className="settings-item__text">
+            <span className="settings-item__label">{settings.advanced}</span>
+            <span className="settings-item__description">{settings.advancedHint}</span>
+          </span>
         </summary>
         <div className="assistant-settings__advanced-rows">
           {select(`${id}-context-window`, settings.contextWindow, <Input
@@ -722,7 +730,7 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
               })}
             />
             <span aria-hidden="true">%</span>
-          </div>)}
+          </div>, settings.compactRatioHint)}
           {select(`${id}-tool-cap`, settings.toolCallCap, <Input
             id={`${id}-tool-cap`}
             type="number"
@@ -755,7 +763,7 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
             onChange={(event) => update({
               advanced: { ...draft.advanced, idleHours: event.currentTarget.value },
             })}
-          />)}
+          />, settings.sessionIdleHint)}
           {select(`${id}-memory-inject`, settings.memoryInjectChars, <Input
             id={`${id}-memory-inject`}
             type="number"
@@ -786,12 +794,10 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
         {settings.probe}
       </Button>}
     </div>
+    {draft.mode === 'api' && <p className="assistant-settings__hint" data-assistant-probe-hint="true">{settings.probeHint}</p>}
 
     <SettingsGroup title={settings.usage}>
       <footer className="assistant-settings__footer" data-assistant-footer="true">
-        <SettingsRow label={copy.dataDestination}>
-          <strong data-assistant-destination="true">{destination || EMPTY}</strong>
-        </SettingsRow>
         <dl className="assistant-settings__usage" data-assistant-usage="true">
           <div>
             <dt>{settings.calls}</dt>
@@ -814,5 +820,7 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
         </dl>
       </footer>
     </SettingsGroup>
+
+    {persona}
   </section>;
 }
