@@ -367,7 +367,7 @@ const GUIDED_M3_EN = {
     verificationPassed: 'Passed',
     baselineMissing: 'Not recorded',
     actionFailed: 'Could not complete the action. The original error is available below.',
-    revertGuidance: 'Review newer commits before reverting this merge so those changes are preserved.',
+    revertGuidance: 'Run the command below in a terminal to revert only this merge and keep later commits; replace <merge-commit> with the Merged commit shown above.',
     verificationFailed: 'Failed',
     noGates: 'No gate records',
     verificationNotReturned: 'Not returned',
@@ -412,8 +412,8 @@ const GUIDED_M3_EN = {
       unlinked: 'Still needs a check or manual review.',
     },
     dirtyWorktree: {
-      title: 'Local workspace has unsaved changes',
-      explain: 'Merging now could overwrite these local files. Save them safely first, then continue merging.',
+      title: 'Uncommitted changes in the project, nothing was merged',
+      explain: 'Merging updates files in the project folder and could overwrite these changes, so nothing was touched. Stash them and merge (restore with one click afterwards), or commit or stash them yourself and click Approve & merge again.',
       modifiedTag: 'Modified',
       untrackedTag: 'New file',
       batonConfigTag: 'VibeBaton config',
@@ -451,19 +451,19 @@ const GUIDED_M3_EN = {
     revertRevision: 'Undo latest revision',
     abandonAll: 'Abandon all revisions',
     undo: 'Undo merged changes',
-    serverChecksHead: 'The server checks the current branch head before undoing the merge.',
+    serverChecksHead: 'If the base branch has newer commits after the merge, nothing is undone and a manual revert command is shown instead.',
     confirm: 'Confirm rollback',
     cancel: 'Cancel',
     working: 'Rolling back...',
     restored: 'Restored to commit',
     paused: 'The run is paused after rollback. Resume it or replan the blueprint.',
-    moved: 'The base has advanced. Review the suggested revert guidance.',
+    moved: 'The base branch has newer commits after this merge, so it cannot be undone automatically.',
   },
   drift: {
     title: 'The base branch changed',
     description: 'The result will be integrated with the current base and its checks rerun before merge.',
-    conflict: 'Resolve the listed conflicts before trying again.',
-    gateFailed: 'Review the failed checks before trying again.',
+    conflict: 'The conflict was found in an isolated worktree; your project folder was not changed. Resolve the conflicts in the files below, then try again.',
+    gateFailed: 'After integrating with the latest base, the checks below failed.',
     baseMoved: 'The base changed during approval. Retry to check the latest commit.',
     branchMoved: 'The run changed during approval. Refresh it before trying again.',
     dirty: 'Commit or stash workspace changes before approval.',
@@ -885,7 +885,7 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     verificationPassed: '通过',
     baselineMissing: '未记录基准提交',
     actionFailed: '操作未能完成，可展开查看错误原文。',
-    revertGuidance: '请先核对合并后的提交，撤销时保留后续改动。',
+    revertGuidance: '可以在终端用下面的命令只撤掉这次合并、保留后续提交；把 <merge-commit> 换成上方的「合并提交」。',
     verificationFailed: '失败',
     noGates: '无门禁记录',
     verificationNotReturned: '未返回',
@@ -930,8 +930,8 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
       unlinked: '还需要检查命令或人工核对。',
     },
     dirtyWorktree: {
-      title: '本地工作区有尚未保存的改动',
-      explain: '现在直接合并可能会覆盖你本地还没提交的文件。先安全收好这些改动，再继续合并即可。',
+      title: '项目里有未提交的改动，这次没有合并',
+      explain: '合并会更新项目目录里的文件，可能覆盖这些改动，所以这次什么都没动。可以先暂存再合并（合并后可一键恢复），也可以自己提交或暂存后再点「批准并合并」。',
       modifiedTag: '已修改',
       untrackedTag: '新文件',
       batonConfigTag: 'VibeBaton 配置',
@@ -969,19 +969,19 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     revertRevision: '撤销最近一次修改',
     abandonAll: '放弃全部修改',
     undo: '撤销已合并改动',
-    serverChecksHead: '撤销合并前，服务端会检查当前分支头。',
+    serverChecksHead: '如果合并之后基准分支又有新提交，就不会撤销，改为给出手动撤销的命令。',
     confirm: '确认回退',
     cancel: '取消',
     working: '正在回退……',
     restored: '已恢复到提交',
     paused: '回退后运行已暂停，可以继续运行或重新规划蓝图。',
-    moved: '基准分支已有新提交，请查看建议的撤销方式。',
+    moved: '合并之后基准分支又有了新提交，不能自动撤销。',
   },
   drift: {
     title: '基准分支发生变化',
     description: '合并前将改动与当前基准整合，并重新运行检查。',
-    conflict: '请先解决列出的冲突，再重试。',
-    gateFailed: '请检查失败的检查项后重试。',
+    conflict: '冲突是在隔离的工作树里检测到的，项目目录没有被改动。解决下列文件的冲突后再重试。',
+    gateFailed: '与最新基准整合后，下面的检查没通过。',
     baseMoved: '验收期间基准分支发生变化，请重试以检查最新提交。',
     branchMoved: '验收期间运行发生变化，请刷新后重试。',
     dirty: '验收前请提交或暂存工作区改动。',
@@ -2496,8 +2496,11 @@ export interface Messages {
       changedFiles: string;
       battleReport: string;
       approve: string;
+      approveInto(branch: string): string;
       revise: string;
       reviseNote: string;
+      reviseHint: string;
+      reviseSubmit: string;
       rollback: string;
       working: string;
       rollbackHint: string;
@@ -2542,6 +2545,7 @@ export interface Messages {
     };
     timeMachine: {
       title: string;
+      afterRollback: string;
       railAria: string;
       kinds: {
         original_base: string;
@@ -3937,8 +3941,11 @@ export const MESSAGES: Record<Locale, Messages> = {
         changedFiles: 'Changed files',
         battleReport: 'Open Battle Report',
         approve: 'Approve & merge',
+        approveInto: (branch) => `Approve & merge into ${branch}`,
         revise: 'Request changes',
-        reviseNote: 'Tell the team what to change (required)',
+        reviseNote: 'Write what should change (required)',
+        reviseHint: 'Submitting marks this run as superseded and returns to the blueprint with your note filled in; adjust the spec there, then launch again.',
+        reviseSubmit: 'Send back to blueprint',
         rollback: 'Roll back',
         working: 'Processing...',
         rollbackHint: 'Available after approval while no newer commits land on your main branch.',
@@ -3949,7 +3956,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         kpiTests: 'Tasks completed',
         kpiFiles: 'Changed files',
         kpiCost: 'Total spend',
-        workspaceLocation: 'Output folder',
+        workspaceLocation: 'Project folder',
         openFolder: 'Open folder',
         openFile: 'Open',
         revealFile: 'Locate',
@@ -3982,7 +3989,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         kept: (roles) => `Kept current selection for unavailable roles: ${roles}.`,
       },
       timeMachine: {
-        title: 'Revision history',
+        title: 'Revision history (pick one to roll back)',
+        afterRollback: 'After the rollback this run will be paused.',
         railAria: 'Run lineage targets',
         kinds: {
           original_base: 'Original base before all revisions',
@@ -4047,10 +4055,10 @@ export const MESSAGES: Record<Locale, Messages> = {
         markAria: 'New activity since you left',
         entryLabel: 'View since you left',
         loading: 'Loading activity...',
-        noCursor: 'No earlier visit is recorded.',
+        noCursor: 'No time away is recorded yet. Switch away from or close Studio and come back, and this lists what happened meanwhile.',
         empty: 'No new events since then.',
         since: (when) => `Since ${when}`,
-        runSince: (when) => `For this run since ${when}`,
+        runSince: (when) => `This run was read up to ${when}; only later events are listed`,
         markAll: 'Mark all as read',
         markRun: 'Mark as read',
         openBuild: 'Open in Build',
@@ -5382,8 +5390,11 @@ export const MESSAGES: Record<Locale, Messages> = {
         changedFiles: '改动的文件',
         battleReport: '打开战报',
         approve: '批准并合并',
+        approveInto: (branch) => `批准并合并到 ${branch}`,
         revise: '要求修改',
-        reviseNote: '告诉团队需要改什么（必填）',
+        reviseNote: '写下要改什么（必填）',
+        reviseHint: '提交后本次运行会标为「已由后续运行接替」，页面回到蓝图并带上你写的内容，改好规格后再发车。',
+        reviseSubmit: '退回蓝图修改',
         rollback: '回滚',
         working: '正在处理……',
         rollbackHint: '批准并合并后可用；若主分支已有新提交则自动锁定。',
@@ -5392,9 +5403,9 @@ export const MESSAGES: Record<Locale, Messages> = {
         revisedDone: '已附意见退回，运行将暂停，直到你重新启动。',
         rolledBackDone: '已回滚，主分支已恢复到批准前的状态。',
         kpiTests: '完成的任务',
-        kpiFiles: '产物文件',
+        kpiFiles: '改动文件',
         kpiCost: '本次总花费',
-        workspaceLocation: '产物目录',
+        workspaceLocation: '项目文件夹',
         openFolder: '打开项目文件夹',
         openFile: '打开',
         revealFile: '定位目录',
@@ -5427,7 +5438,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         kept: (roles) => `以下不可用角色保留了当前选择：${roles}。`,
       },
       timeMachine: {
-        title: '修订历史',
+        title: '修订历史（点选一版可回退）',
+        afterRollback: '回退后本次运行会变为「已暂停」。',
         railAria: '运行谱系回退目标',
         kinds: {
           original_base: '全部修订前的原始基线',
@@ -5492,10 +5504,10 @@ export const MESSAGES: Record<Locale, Messages> = {
         markAria: '离开期间有新动态',
         entryLabel: '查看离开期间动态',
         loading: '正在加载动态……',
-        noCursor: '没有记录更早的访问。',
+        noCursor: '还没有记录你离开的时间。切走或关掉 Studio 再回来后，这里会列出离开期间的动态。',
         empty: '此后没有新事件。',
-        since: (when) => `起算时间：${when}`,
-        runSince: (when) => `此运行起算时间：${when}`,
+        since: (when) => `自 ${when} 起`,
+        runSince: (when) => `这条运行已读到 ${when}，只列此后的事件`,
         markAll: '全部标为已读',
         markRun: '标为已读',
         openBuild: '在施工中打开',

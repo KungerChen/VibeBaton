@@ -148,6 +148,7 @@ export function LineageTimeMachine({
           <h4>{copy.rfcTitle}</h4>
           <RfcComparison locale={locale} mode={preview.mode} rfc={rfc} copy={copy} />
           {serverChecksHead && <p>{m3.rollback.serverChecksHead}</p>}
+          <p>{copy.afterRollback}</p>
           <div className="lineage-time-machine__actions">
             <Button variant="destructive" size="sm" disabled={!canConfirm || busy} onClick={onConfirm}>
               {busy ? m3.rollback.working : m3.rollback.confirm}

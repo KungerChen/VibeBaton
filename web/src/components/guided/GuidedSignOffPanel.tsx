@@ -1052,11 +1052,6 @@ export function useGuidedSignOffView({
           </div>
         </div>
 
-        <div className="guided-sign-off__tests" data-passed={digest.allPassed ? 'true' : 'false'}>
-          <span className="guided-sign-off__dot" aria-hidden="true" />
-          <span>{digest.tests}</span>
-        </div>
-
         {context?.approvalActivity ? (
           <div id="signoff-approvals">
             <ApprovalActivity runId={runId} counts={context.approvalActivity} revision={effectiveStatus}
@@ -1081,17 +1076,6 @@ export function useGuidedSignOffView({
           <div className="guided-sign-off__workspace-bar">
             <span className="guided-sign-off__workspace-label">{copy.workspaceLocation}</span>
             <code data-term-skip="true" className="guided-sign-off__workspace-path">{summary.workspacePath}</code>
-            {onOpenPath && (
-              <Button
-                variant="ghost"
-                size="xs"
-                disabled={openingKey !== null}
-                onClick={() => void triggerOpen('workspace-inline', {})}
-              >
-                <FolderOpen size={13} aria-hidden="true" />
-                {copy.openFolder}
-              </Button>
-            )}
           </div>
         )}
 
@@ -1350,7 +1334,7 @@ export function useGuidedSignOffView({
           disabled={!canApprove}
           onClick={() => void approve()}
         >
-          {busy ? copy.working : copy.approve}
+          {busy ? copy.working : baseRef ? copy.approveInto(baseRef) : copy.approve}
         </Button>
 
         {reviseOpen ? (
@@ -1372,13 +1356,17 @@ export function useGuidedSignOffView({
               autoFocus
               onChange={(event) => setNote(event.currentTarget.value)}
             />
+            <p className="guided-sign-off__report-state">{copy.reviseHint}</p>
             <Button
               variant="secondary"
               size="sm"
               disabled={!canRevise || !note.trim()}
               onClick={() => void requestRevision()}
             >
-              {copy.revise}
+              {copy.reviseSubmit}
+            </Button>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => setReviseOpen(false)}>
+              {m3.rollback.cancel}
             </Button>
           </div>
         ) : (
@@ -1399,7 +1387,7 @@ export function useGuidedSignOffView({
       </div>
       {!isApproved && !isStale && (!onRequestRevision || !priorRfc?.trim()) ? (
         <p className="guided-sign-off__report-state">
-          {locale === 'zh' ? '需要原蓝图和第 2 步修订入口才能提出修改。' : 'The original blueprint and a Step 2 revision transition are required to request changes.'}
+          {locale === 'zh' ? '当前会话里没有蓝图草稿，无法退回修改。' : 'This session has no blueprint draft, so changes cannot be requested.'}
         </p>
       ) : null}
 

@@ -710,7 +710,7 @@ describe('mounted four-stage loop', () => {
     await mount(undefined, api.withRunWorkspace(source));
 
     const copy = MESSAGES.en.guided;
-    await click(button(copy.signOff.approve));
+    await click(button(copy.signOff.approveInto('main')));
     workspace = target;
     await click(button(copy.evidence.confirmBinding));
     await click(button(copy.signOff.openFolder));
@@ -829,7 +829,7 @@ describe('mounted four-stage loop', () => {
     await click(button('Request changes'));
     const note = byClass('guided-sign-off__note');
     await act(async () => { (propsOf(note).onChange as (event: unknown) => void)({ currentTarget: { value: 'Add coverage' } }); });
-    await click(button('Request changes'));
+    await click(button('Send back to blueprint'));
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('brainstorm');
     expect(server.calls.stopAndReplan).toHaveBeenCalledOnce();
     await unmount();
@@ -869,7 +869,7 @@ describe('mounted four-stage loop', () => {
     server.runs.set('run-1', snap({ id: 'run-1', status: 'READY_FOR_FINAL_GATE', parent_run_id: null,
       base_ref: 'main', start_sha: shaA, result_sha: shaB }));
     await mount();
-    await click(button('Approve & merge'));
+    await click(button('Approve & merge into main'));
     expect(server.calls.finalizeRun).toHaveBeenCalledOnce();
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('signoff');
     await unmount(); await mount();

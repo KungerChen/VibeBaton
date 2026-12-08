@@ -553,7 +553,7 @@ describe('2. OvernightBriefingDialog & BriefingRunBlock DOM contract', () => {
     });
     const noCursorDialog = getDialog(env.container);
     expect(noCursorDialog.getAttribute('data-briefing-state')).toBe('no-cursor');
-    expect(noCursorDialog.textContent).toMatch(/no earlier visit/i);
+    expect(noCursorDialog.textContent).toMatch(/no time away is recorded/i);
     expect(collectElements(noCursorDialog, (el) => el.hasAttribute('data-briefing-run'))).toHaveLength(0);
     expect(collectElements(noCursorDialog, (el) => el.hasAttribute('data-briefing-mark-all'))).toHaveLength(0);
 

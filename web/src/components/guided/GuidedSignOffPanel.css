@@ -268,41 +268,6 @@
   min-width: 0;
 }
 
-.guided-sign-off__tests {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  min-width: 0;
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 0.7rem;
-  background: var(--muted);
-  color: var(--foreground);
-  font-size: var(--fs-body);
-  font-weight: var(--fw-strong);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-
-.guided-sign-off__tests[data-passed='true'] {
-  border-color: var(--border-strong);
-  background: var(--card);
-  color: var(--text-strong);
-}
-
-.guided-sign-off__dot {
-  flex: none;
-  width: 0.45rem;
-  height: 0.45rem;
-  border-radius: 50%;
-  background: var(--muted-foreground);
-}
-
-.guided-sign-off__tests[data-passed='true'] .guided-sign-off__dot {
-  background: var(--text-strong);
-}
-
 .guided-sign-off__files {
   display: grid;
   gap: 0.375rem;

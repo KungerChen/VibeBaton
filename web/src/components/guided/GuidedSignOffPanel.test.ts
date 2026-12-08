@@ -46,6 +46,7 @@ const C = 'c'.repeat(40);
 const M = 'd'.repeat(40);
 const LATER = 'e'.repeat(40);
 const en = MESSAGES.en.guided;
+const approveMain = en.signOff.approveInto('main');
 const summary: SignOffSummary = {
   testsPassed: 12, testsTotal: 12, changedFiles: ['src/example.ts'], reportUrl: '/api/runs/run-42/report',
 };
@@ -219,7 +220,8 @@ describe('sign-off summary', () => {
         expect(text).not.toMatch(/check|verif|检查|验证/i);
       }
       expect(markup).toContain(copy.kpiTests);
-      expect(markup).toContain(`12/12 · ${copy.testsPassed}`);
+      expect(markup).toContain('>12/12</strong>');
+      expect(markup).not.toContain(`12/12 · ${copy.testsPassed}`);
     }
     expect(summarizeSignOff(summary, 'en').tests).toBe('12/12 · All tasks completed');
     expect(summarizeSignOff({ ...summary, testsPassed: 9 }, 'zh').tests).toBe('9/12 个任务已完成');
@@ -467,7 +469,7 @@ describe('verification result', () => {
 
   test('a re-integration that returned no gates shows "No gate records" in a neutral block, apart from the merge', async () => {
     await mount({ finalizer: vi.fn(async () => ({ ...approval(true), gates: [] })) });
-    await click(en.signOff.approve);
+    await click(approveMain);
     expect(en.m3.signOff.noGates).toBe('No gate records');
     expect(MESSAGES.zh.guided.m3.signOff.noGates).toBe('无门禁记录');
     const verification = verificationBlock();
@@ -496,7 +498,7 @@ describe('verification result', () => {
     ['not_returned', undefined, en.m3.signOff.verificationNotReturned],
   ] as const)('a re-integration with %s gates shows that verification result', async (state, gates, label) => {
     await mount({ finalizer: vi.fn(async () => ({ ...approval(true), gates: gates as GateCommandResult[] | undefined })) });
-    await click(en.signOff.approve);
+    await click(approveMain);
     const verification = verificationBlock();
     assert(verification, 'Expected a verification result');
     expect(verification.state).toBe(state);
@@ -506,7 +508,7 @@ describe('verification result', () => {
 
   test('a plain merge ran no checks at merge time and shows no verification result', async () => {
     await mount();
-    await click(en.signOff.approve);
+    await click(approveMain);
     expect(outcomeBlock().props['data-outcome']).toBe('merged');
     expect(verificationBlock()).toBeNull();
   });
@@ -517,7 +519,7 @@ describe('merge outcomes', () => {
     const finalize = vi.fn(async () => approval(reintegrated));
     const finalized = vi.fn();
     await mount({ finalizer: finalize, onFinalized: finalized });
-    await click(en.signOff.approve);
+    await click(approveMain);
     expect(finalize).toHaveBeenCalledExactlyOnceWith('run-42', { action: 'approve' });
     expect(finalized).toHaveBeenCalledExactlyOnceWith(approval(reintegrated));
     expect(html()).toContain(`data-outcome="${reintegrated ? 'reintegrated' : 'merged'}"`);
@@ -532,7 +534,7 @@ describe('merge outcomes', () => {
     }); });
     const finalized = vi.fn();
     await mount({ finalizer, onFinalized: finalized });
-    await click(en.signOff.approve);
+    await click(approveMain);
     expect(html()).toContain('data-outcome="conflict"');
     expect(html()).toContain('Nothing was merged.');
     expect(html()).toContain('src/conflict.ts');
@@ -545,7 +547,7 @@ describe('merge outcomes', () => {
     const finalizer = vi.fn(async () => { throw new ApiError(409, 'gate failed', { code: 'GATE_FAILED', gates: [gate] }); });
     const finalized = vi.fn();
     await mount({ finalizer, onFinalized: finalized });
-    await click(en.signOff.approve);
+    await click(approveMain);
     expect(html()).toContain('data-outcome="gate_failed"');
     expect(html()).toContain(en.m3.signOff.gateFailed);
     expect(html()).toContain('npm test');
@@ -560,23 +562,23 @@ describe('merge outcomes', () => {
 
   test('a base-moved 409 stays retryable and does not masquerade as superseded', async () => {
     await mount({ finalizer: vi.fn(async () => { throw new ApiError(409, 'moved', { code: 'BASE_MOVED' }); }) });
-    await click(en.signOff.approve);
+    await click(approveMain);
     expect(html()).toContain(en.m3.errors.BASE_MOVED);
-    expect(button(en.signOff.approve).props.disabled).toBe(false);
+    expect(button(approveMain).props.disabled).toBe(false);
     expect(html()).not.toContain(en.m3.errors.RUN_SUPERSEDED);
   });
 
   test('a malformed successful response makes the run read-only instead of retrying an ambiguous merge', async () => {
     const finalizer = vi.fn(async () => ({ ...approval(), merged_commit: undefined }));
     await mount({ finalizer });
-    await click(en.signOff.approve);
+    await click(approveMain);
     expect(html()).toContain('Refresh the run before retrying');
-    expect(button(en.signOff.approve).props.disabled).toBe(true);
+    expect(button(approveMain).props.disabled).toBe(true);
   });
 
   test('does not claim checks passed when a reintegration response omits its gates', async () => {
     await mount({ finalizer: vi.fn(async () => ({ ...approval(true), gates: undefined })) });
-    await click(en.signOff.approve);
+    await click(approveMain);
     expect(html()).toContain('response did not include check results');
     expect(html()).toContain('data-verification="not_returned"');
     expect(html()).not.toContain('data-verification="passed"');
@@ -587,7 +589,7 @@ describe('merge outcomes', () => {
     const finalizer = vi.fn(() => pending.promise);
     const finalized = vi.fn();
     const rerender = await mount({ finalizer, onFinalized: finalized });
-    await click(en.signOff.approve);
+    await click(approveMain);
     await rerender({ runId: 'run-new' });
     await act(async () => { pending.resolve(approval()); await pending.promise; });
     expect(finalized).not.toHaveBeenCalled();
@@ -600,12 +602,12 @@ describe('merge outcomes', () => {
     const pendingNew = deferred<FinalizeResult>();
     const finalizer = vi.fn((id: string) => id === 'run-42' ? pendingOld.promise : pendingNew.promise);
     const rerender = await mount({ finalizer });
-    await click(en.signOff.approve);
+    await click(approveMain);
     await rerender({ runId: 'run-new' });
-    await click(en.signOff.approve);
+    await click(approveMain);
     expect(finalizer).toHaveBeenCalledTimes(2);
     await rerender({ runId: 'run-42' });
-    expect(findButton(en.signOff.approve)).toBeUndefined();
+    expect(findButton(approveMain)).toBeUndefined();
     const working = button(en.signOff.working);
     expect(working.props.disabled).toBe(true);
     await act(async () => { (working.props.onClick as () => void)(); });
@@ -625,26 +627,53 @@ describe('revision and lifecycle', () => {
     const textarea = elements(view).find((node) => node.type === Textarea);
     assert(textarea);
     await act(async () => { (textarea.props.onChange as (event: unknown) => void)({ currentTarget: { value: '  Add coverage  ' } }); });
-    await click(en.signOff.revise);
+    await click(en.signOff.reviseSubmit);
     expect(transition).toHaveBeenCalledExactlyOnceWith({ runId: 'run-42', prior_rfc: '# Original RFC\nKeep this scope',
       requested_changes: 'Add coverage' });
     expect(step).toBe('brainstorm');
     expect(finalize).not.toHaveBeenCalled();
     expect(html()).toContain(en.m3.errors.RUN_SUPERSEDED);
-    expect(button(en.signOff.approve).props.disabled).toBe(true);
+    expect(button(approveMain).props.disabled).toBe(true);
+  });
+
+  test('the open revise box explains the outcome, submits under its own label and can be cancelled', async () => {
+    const transition = vi.fn(async () => ({ run_id: 'run-42', status: 'SUPERSEDED' as const }));
+    await mount({ onRequestRevision: transition });
+    expect(html()).not.toContain(en.signOff.reviseHint);
+    await click(en.signOff.revise);
+    expect(html()).toContain(en.signOff.reviseHint);
+    expect(findButton(en.signOff.revise)).toBeUndefined();
+    expect(button(en.signOff.reviseSubmit).props.disabled).toBe(true);
+    await click(en.m3.rollback.cancel);
+    expect(elements(view).some((node) => node.type === Textarea)).toBe(false);
+    expect(html()).not.toContain(en.signOff.reviseHint);
+    expect(button(en.signOff.revise).props.disabled).toBe(false);
+    expect(transition).not.toHaveBeenCalled();
+  });
+
+  test('the approve button names the base branch', async () => {
+    await mount();
+    expect(button(approveMain).props.disabled).toBe(false);
+    expect(findButton(en.signOff.approve)).toBeUndefined();
+  });
+
+  test('the approve button falls back to the plain label when no base branch is recorded', async () => {
+    await mount({ lineage: { ...lineage, lineage: { ...lineage.lineage, base_ref: null } } });
+    expect(findButton(approveMain)).toBeUndefined();
+    expect(button(en.signOff.approve)).toBeDefined();
   });
 
   test('does not start a child run or claim navigation without a host revision transition and prior RFC', async () => {
     await mount({ onRequestRevision: undefined, priorRfc: undefined });
     expect(button(en.signOff.revise).props.disabled).toBe(true);
-    expect(html()).toContain('Step 2 revision transition are required');
+    expect(html()).toContain('This session has no blueprint draft, so changes cannot be requested.');
   });
 
   test.each(['RUN_SUPERSEDED', 'RUN_STALE'])('a %s 409 disables every sign-off mutation', async (code) => {
     const finalizer = vi.fn(async () => { throw new ApiError(409, 'changed', { code }); });
     await mount({ finalizer });
-    await click(en.signOff.approve);
-    expect(button(en.signOff.approve).props.disabled).toBe(true);
+    await click(approveMain);
+    expect(button(approveMain).props.disabled).toBe(true);
     expect(button(en.signOff.revise).props.disabled).toBe(true);
     expect(targetButton('base').props.disabled).toBe(true);
     expect(targetButton('run:run-parent').props.disabled).toBe(true);
@@ -653,7 +682,7 @@ describe('revision and lifecycle', () => {
 
   test('SUPERSEDED and explicitly stale runs are read-only immediately', async () => {
     const rerender = await mount({ runStatus: 'SUPERSEDED' });
-    expect(button(en.signOff.approve).props.disabled).toBe(true);
+    expect(button(approveMain).props.disabled).toBe(true);
     expect(targetButton('base').props.disabled).toBe(true);
     await rerender({ runStatus: 'READY_FOR_FINAL_GATE', stale: true });
     expect(button(en.signOff.revise).props.disabled).toBe(true);
@@ -680,6 +709,7 @@ describe('rollback', () => {
     await selectMode(mode);
     expect(rollbacker).not.toHaveBeenCalled();
     expect(confirmationHtml()).toContain(target);
+    expect(confirmationHtml()).toContain(en.timeMachine.afterRollback);
     await click(en.m3.rollback.confirm);
     expect(rollbacker).toHaveBeenCalledExactlyOnceWith('run-42', mode);
     expect(finalized).toHaveBeenCalledWith(expect.objectContaining({ action: 'rollback', restored_to: target }));
@@ -709,7 +739,7 @@ describe('rollback', () => {
     const rollbacker = vi.fn(async (runId: string, mode: RollbackMode) => ({ ok: true as const, run_id: runId,
       mode, status: 'PAUSED' as const, restored_to: B, base_branch: 'main', base_head: B }));
     await mount({ rollbacker, lineageLoader: vi.fn(async () => mergedLineage) });
-    await click(en.signOff.approve);
+    await click(approveMain);
     expect(html()).toContain('data-outcome="merged"');
     await selectMode('undo');
     await click(en.m3.rollback.confirm);
@@ -768,7 +798,7 @@ describe('rollback', () => {
     await click(en.m3.rollback.confirm);
     expect(finalized).not.toHaveBeenCalled();
     expect(html()).toContain('did not match the confirmed target');
-    expect(button(en.signOff.approve).props.disabled).toBe(true);
+    expect(button(approveMain).props.disabled).toBe(true);
   });
 
   test('cancel leaves the run unchanged, and double submission starts only one rollback', async () => {
@@ -810,7 +840,7 @@ describe('rollback', () => {
     await click(en.m3.rollback.confirm);
     expect(lineageLoader).toHaveBeenCalledExactlyOnceWith('run-42');
     expect(rollbacker).not.toHaveBeenCalled();
-    expect(button(en.signOff.approve).props.disabled).toBe(true);
+    expect(button(approveMain).props.disabled).toBe(true);
     expect(html()).toContain('changed after confirmation');
   });
 });
@@ -1034,7 +1064,7 @@ describe('inline battle report', () => {
       lineage: { ...lineage, status: 'READY_FOR_FINAL_GATE' },
     });
 
-    await click(en.signOff.approve);
+    await click(approveMain);
     expect(onBusyChange).toHaveBeenLastCalledWith(true);
 
     // Switch to run-2 while run-1's approve is still in flight, then start run-2's approve.
@@ -1042,7 +1072,7 @@ describe('inline battle report', () => {
       runId: 'run-2',
       lineage: { ...lineage, status: 'READY_FOR_FINAL_GATE' },
     });
-    await click(en.signOff.approve);
+    await click(approveMain);
     expect(finalizer).toHaveBeenCalledTimes(2);
 
     // Finishing run-1 first must NOT emit a premature onBusyChange(false) while run-2 is still active.
@@ -1103,7 +1133,7 @@ test.each(['en', 'zh'] as const)('an actual approval shows localized pass and fa
   await mount({ locale, finalizer: vi.fn(async () => ({
     ...approval(true), gates: [{ ...gate, passed: true, exit_code: 0 }, gate],
   })) });
-  await click(copy.signOff.approve);
+  await click(copy.signOff.approveInto('main'));
   const markup = verificationBlock()?.markup;
   expect(markup).toContain(copy.m3.signOff.verificationPassed + ' (0)');
   expect(markup).toContain(copy.m3.signOff.verificationFailed + ' (1)');
@@ -1124,7 +1154,7 @@ test('on 409 DIRTY_WORKTREE shows dirty files, copyable command, and one-click s
     .mockResolvedValueOnce(approval());
 
   await mount({ finalizer });
-  await click(en.signOff.approve);
+  await click(approveMain);
 
   const markup = html();
   expect(markup).toContain('data-outcome="dirty_worktree"');
@@ -1151,7 +1181,7 @@ test('when approval returns stashed info, offers one-click restore and confirms 
   const stashRestorer = vi.fn(async (sha: string) => ({ ok: true as const, restored: true as const, stash_sha: sha }));
 
   await mount({ finalizer, stashRestorer });
-  await click(en.signOff.approve);
+  await click(approveMain);
 
   expect(html()).toContain(dirtyCopy.stashedNotice(1));
   await click(dirtyCopy.restoreStash);
