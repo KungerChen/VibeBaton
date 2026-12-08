@@ -1296,6 +1296,7 @@ const SETTINGS_EN = {
     autoDiagnoseHelp: 'After a run fails, a different model reads the failure in a read-only copy of the repository and suggests what to do. Each diagnosis is a model call that counts toward the run limits.',
     autoApply: 'Apply the suggested action after a diagnosis',
     autoApplyHelp: 'When this is off, every suggested action waits for you to confirm it.',
+    autoApplyNeedsAuto: 'Turn on automatic diagnosis first; this applies only to its suggestions.',
     loadFailed: 'The diagnosis settings could not be read.',
     saved: 'Diagnosis settings saved',
     confirm: {
@@ -1442,6 +1443,7 @@ const SETTINGS_ZH: StringShape<typeof SETTINGS_EN> = {
     autoDiagnoseHelp: '运行失败后，由另一个模型在仓库的只读副本里分析失败并给出建议。每次诊断都是一次模型调用，计入运行上限。',
     autoApply: '诊断后直接执行建议的处置',
     autoApplyHelp: '关闭时，每个建议的处置都要你确认后才执行。',
+    autoApplyNeedsAuto: '需先开启自动诊断；这一项只作用于自动诊断给出的建议。',
     loadFailed: '无法读取失败诊断设置。',
     saved: '失败诊断设置已保存',
     confirm: {
@@ -2630,6 +2632,9 @@ export interface Messages {
     customModelOption: string;
     customModelInput: string;
     customModelTag: string;
+    effortDefault: string;
+    rolesNote: string;
+    policyHelp: string;
     save: string;
     saving: string;
     loadFailed: string;
@@ -4055,6 +4060,9 @@ export const MESSAGES: Record<Locale, Messages> = {
       effort: 'Effort',
       customModelOption: 'Custom model...',
       customModelInput: 'Custom model ID',
+      effortDefault: 'Default',
+      rolesNote: 'Planning assigns tasks to these models. With the balanced budget they are used as set; save or quality first may pick a cheaper or stronger model, or another effort, for a single task.',
+      policyHelp: 'Which checkpoints pause a run until you approve.',
       customModelTag: 'Custom',
       save: 'Save role',
       saving: 'Saving...',
@@ -5479,6 +5487,9 @@ export const MESSAGES: Record<Locale, Messages> = {
       effort: '思考强度',
       customModelOption: '自定义模型…',
       customModelInput: '自定义模型名',
+      effortDefault: '默认',
+      rolesNote: '规划时按这里的模型分配任务。预算档位为「均衡」时照此执行；「节省」或「质量优先」可能为单个任务改用更便宜或更强的模型，或调整思考强度。',
+      policyHelp: '运行中哪些关卡要停下来等你批准。',
       customModelTag: '自定义',
       save: '保存此角色',
       saving: '保存中…',

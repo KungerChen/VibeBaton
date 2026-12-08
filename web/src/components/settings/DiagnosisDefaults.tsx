@@ -88,19 +88,22 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
     <SettingsGroup id="settings-diagnosis" loading={!config} title={copy.title} scope="project">
       {failed && !config && <p className="settings-placeholder" role="alert">{copy.loadFailed}</p>}
       {!failed && !config && <p className="settings-placeholder" role="status">{messages.settings.layout.loading}</p>}
-      {config && rows.map(({ key, label, help }) => (
-        <SettingsRow key={key} label={<span id={`${id}-${key}`}>{label}</span>} description={<span id={`${id}-${key}-help`}>{help}</span>}>
+      {config && rows.map(({ key, label, help }) => {
+        // Applying a suggestion only follows an automatic diagnosis, so it waits for that switch.
+        const needsAuto = key === 'auto_apply' && !config.auto_on_failure;
+        return <SettingsRow key={key} label={<span id={`${id}-${key}`}>{label}</span>}
+          description={<span id={`${id}-${key}-help`}>{needsAuto ? copy.autoApplyNeedsAuto : help}</span>}>
           <Switch
             ref={key === 'auto_apply' ? autoApplySwitch : undefined}
             checked={config[key]}
             aria-labelledby={`${id}-${key}`}
             aria-describedby={`${id}-${key}-help`}
             data-diagnosis-setting={key}
-            disabled={saving}
+            disabled={saving || (needsAuto && !config.auto_apply)}
             onCheckedChange={() => toggle(key)}
           />
-        </SettingsRow>
-      ))}
+        </SettingsRow>;
+      })}
     </SettingsGroup>
       {confirming && (
         <Modal open nested title={copy.confirm.title} onClose={() => setConfirming(false)}>

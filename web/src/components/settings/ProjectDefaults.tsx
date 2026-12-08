@@ -65,6 +65,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
     : BUILTIN_MODEL_CATALOG;
   const [editedRoles, setEditedRoles] = useState<Record<string, Partial<Pick<RoleConfig, 'provider' | 'model'>>>>({});
   const [customMode, setCustomMode] = useState<Record<string, boolean>>({});
+  const [openRoles, setOpenRoles] = useState<Record<string, boolean>>({});
   const [failed, setFailed] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
   const [editedLimits, setEditedLimits] = useState<Partial<Record<RunLimitKey, string>>>({});
@@ -203,6 +204,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
               <legend className={policyGates ? 'sr-only' : 'settings-item__label'}>{policyCopy.projectTitle}</legend>
               {policyGates ? (
                 <>
+                  <p className="settings-item__description">{copy.policyHelp}</p>
                   <ApprovalPolicyPicker gates={policyGates} scope="project" disabled={saving !== null} onChange={setEditedPolicy} />
                   {(editedPolicy !== null || saving === 'approval_policy') && (
                     <Button variant="outline" size="sm" className="justify-self-start" disabled={saving !== null}
@@ -294,7 +296,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
               </details>
             ) : null}
           </SettingsGroup>
-          <SettingsGroup id="settings-roles" title={<Term id="role">{layout.rolesAndModels}</Term>} scope="project">
+          <SettingsGroup id="settings-roles" title={<Term id="role">{layout.rolesAndModels}</Term>} scope="project" note={copy.rolesNote}>
             {Object.entries(config.roles).map(([role, saved]) => {
               const edits = editedRoles[role];
               const draft = { ...saved, ...edits };
@@ -305,6 +307,14 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
               const efforts = effortOptionsFor(selectedModel, draft.provider, catalog.efforts);
               const custom = customMode[role] === true;
               const roleLabel = translateRole(role, locale);
+              // Collapsed to one summary line; an edited or custom role stays open.
+              const expanded = openRoles[role] === true || Boolean(edits) || custom;
+              const effortName = parsed.effort
+                ? messages.settings.effortNames[parsed.effort as keyof typeof messages.settings.effortNames] ?? parsed.effort
+                : copy.effortDefault;
+              const summary = [formatProviderDisplay(draft.provider), selectedModel?.label ?? parsed.model, effortName,
+                parsed.speed === FAST_SPEED ? messages.guided.setup.speedFast : ''].filter(Boolean).join(' · ');
+              const fieldsId = `${budgetGroupId}-${role}-fields`;
               return (
                 <form key={role} className="settings-item settings-role"
                   onSubmit={(event) => {
@@ -326,13 +336,18 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                     });
                   }}>
                   <div className="flex min-h-8 items-center justify-between gap-2">
-                    <p className="text-sm font-medium text-text-strong">{roleLabel}</p>
+                    <button type="button" className="settings-role__toggle" aria-expanded={expanded} aria-controls={fieldsId}
+                      onClick={() => setOpenRoles((current) => ({ ...current, [role]: !expanded }))}>
+                      <span className="text-sm font-medium text-text-strong">{roleLabel}</span>
+                      <span className="settings-role__summary" data-role-summary={role}>{summary}</span>
+                    </button>
                     {(edits || saving === role) && (
                       <Button type="submit" variant="outline" size="sm" disabled={!edits || !parsed.model.trim()}>
                         {saving === role ? copy.saving : copy.save}
                       </Button>
                     )}
                   </div>
+                  <div id={fieldsId} className="grid min-w-0 gap-2" hidden={!expanded}>
                   {/* One row of equal-height fields; anything optional goes on its own full-width line below. */}
                   <div className="grid min-w-0 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,1fr)]">
                     <label className="grid min-w-0 gap-1 text-xs">{copy.provider}<span className="sr-only"> ({copy.scope})</span>
@@ -379,7 +394,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                                 ? catalogSpec(selectedModel, draft.provider, effort, parsed.speed)
                                 : modelWithEffort(parsed.model, effort, parsed.speed) });
                             }}>
-                            {(!selectedModel || !parsed.effort) && <option value="">—</option>}
+                            {(!selectedModel || !parsed.effort) && <option value="">{copy.effortDefault}</option>}
                             {efforts.map(({ id, label }) => <option key={id} value={id}>
                               {messages.settings.effortNames[id as keyof typeof messages.settings.effortNames] ?? label}
                             </option>)}
@@ -408,6 +423,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                   {effortSourceFor(selectedModel, draft.provider) === 'default' && (
                     <p className="text-xs text-muted-foreground">{messages.guided.setup.effortUnverified}</p>
                   )}
+                  </div>
                 </form>
               );
             })}

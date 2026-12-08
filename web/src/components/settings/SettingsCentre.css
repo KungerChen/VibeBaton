@@ -245,3 +245,20 @@
 @media (max-width: 30rem) {
   .settings-expression-list__row { grid-template-columns: minmax(0, 1fr); }
 }
+/* A role reads as one line until opened: name on the left, provider, model and effort on the right. */
+.settings-centre .settings-role__toggle {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+}
+.settings-centre .settings-role__toggle::after { content: '›'; color: var(--muted-foreground); transition: transform 150ms; }
+.settings-centre .settings-role__toggle[aria-expanded='true']::after { transform: rotate(90deg); }
+.settings-role__summary { min-width: 0; color: var(--muted-foreground); font-size: var(--fs-meta); text-align: end; overflow-wrap: anywhere; }
