@@ -394,6 +394,9 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
                 data-thinking="true"
                 data-reduced-motion={reducedMotion ? 'true' : undefined}
               >
+                <span className="assistant-panel__dots" aria-hidden="true" data-thinking-dots="true">
+                  <span className="assistant-panel__dot" /><span className="assistant-panel__dot" /><span className="assistant-panel__dot" />
+                </span>
                 <span className="assistant-panel__status">{statusText}</span>
                 {elapsedSec >= 60 && <span className="assistant-panel__slow-hint">{copy.slowHint}</span>}
               </div>

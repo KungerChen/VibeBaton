@@ -929,7 +929,10 @@ describe('Phase 15 assistant surfaces', () => {
       const fillsContainer = /^(?:max-)?height$/.test(property) && value === '100%';
       const offGrid = SPACING_PROPERTY.test(property) && !fillsContainer && !usesGridSpacing(selector, value);
       const broadTransition = property.startsWith('transition') && /\ball\b/.test(value);
-      return offGrid || broadTransition || forbiddenPhase9Effect(property, value)
+      // The one looping effect allowed here: the thinking dots, which Phase 15 acceptance 13 requires
+      // until the first token arrives; they fade by opacity and stop under reduced motion.
+      const thinkingDots = selector === '.assistant-panel__dot' && /^animation/.test(property);
+      return offGrid || broadTransition || (forbiddenPhase9Effect(property, value) && !thinkingDots)
         ? [`${selector} { ${property}: ${value} }`]
         : [];
     }));

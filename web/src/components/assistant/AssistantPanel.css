@@ -173,8 +173,52 @@
 }
 
 .assistant-panel__thinking {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
   color: var(--muted-foreground);
   font-size: var(--fs-body);
+}
+
+/* Three dots fade in turn until the first words arrive (Phase 15 acceptance 13: a thinking animation
+   before the first token). Opacity only, no movement, so a system-level reduced-motion request does not stop them;
+   the Studio "Reduce motion" preference does (data-reduced-motion), leaving still dots and the status text. */
+.assistant-panel__dots {
+  display: inline-flex;
+  gap: 0.25rem;
+}
+
+.assistant-panel__dot {
+  inline-size: 0.375rem;
+  block-size: 0.375rem;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.3;
+  animation: assistant-panel-thinking 1.2s ease-in-out infinite;
+}
+
+.assistant-panel__dot:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.assistant-panel__dot:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+.assistant-panel__thinking[data-reduced-motion='true'] .assistant-panel__dot {
+  animation: none;
+}
+
+@keyframes assistant-panel-thinking {
+  0%,
+  100% {
+    opacity: 0.3;
+  }
+
+  50% {
+    opacity: 1;
+  }
 }
 
 .assistant-panel__composer {

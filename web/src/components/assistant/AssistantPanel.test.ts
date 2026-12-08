@@ -175,6 +175,8 @@ describe('AssistantPanel', () => {
 
     const thinking = () => collectElements(container, (element) => element.attributes['data-thinking'] === 'true');
     expect(thinking()).toHaveLength(1);
+    // Phase 15 acceptance 13: a thinking animation shows before the first token.
+    expect(collectElements(thinking()[0], (element) => element.attributes.class === 'assistant-panel__dot')).toHaveLength(3);
     expect(container.textContent).toContain('Thinking');
 
     const turn = turns[0];
@@ -708,6 +710,9 @@ describe('AssistantPanel', () => {
 
     const thinking = collectElements(container, (element) => element.attributes['data-thinking'] === 'true')[0];
     expect(thinking?.attributes['data-reduced-motion']).toBe('true');
+    // The dots stay (still, by CSS) so the waiting state keeps its shape; they are decoration for readers.
+    const dots = collectElements(thinking!, (element) => element.attributes['data-thinking-dots'] === 'true')[0];
+    expect(dots?.attributes['aria-hidden']).toBe('true');
 
     await act(async () => {
       await store.stop();
