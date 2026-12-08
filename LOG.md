@@ -4012,3 +4012,15 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   4. 无工具档不会自动跳转：系统提示按 RFC 不能改，改在 `studio_directory` 增加 `notes`（自动跳转的写法、active_runs 只含进行中运行、词条 ID 格式）。「最近一次运行」不附已结束运行，保持 P13 隔离与 P16 决策 1。
 - **测试改动**：`test_assistant_tools_run` 新增摘要替换用例；`test_assistant_tools_locations` 新增词条工具用例；`test_assistant_actions_parity` 工具清单加 `list_glossary_terms`；`test_assistant_directory` 键集合加 `notes`；`test_assistant_chat_integration` 压缩用例的 `context_window_tokens` 3800→4000（RFC 允许改动 (g)，目录变长）。
 - **验证**：Python 全量 2349 项中仅压缩用例因窗口不足失败，调整后该模块全部通过；真实端点复测——HTTP（anthropic_http / claude-opus-5-5）：运行状态答「已完成并已合入 main」、删状态库弹出 BOUNDARY_ENGINE_STATE 边界卡、门禁词条直达 `term=gate` 且自动跳转；CLI（dsh_opencode）：「现在就带我去」带 navigate_now、门禁词条直达、最近一次运行如实说明只看得到进行中的运行。测试会话日志已删，助手已切回 anthropic_http。
+
+<a id="20261208-171500-assistant-settings-layout"></a>
+### [20261208-171500-assistant-settings-layout] 助手设置页改用「分组卡片 + 行」版式
+
+- **背景**：LOG `20261207-181500-assistant-settings-copy` 留下的未做项：助手分区还没换成其他设置分区的分组卡片版式；用户要求现在改。
+- **改动**（`cbad3ab`）：只换容器与样式，控件、`data-*` 属性与行为不变。
+  - 人设：保留自身标题与「仅本机」徽章，标题改为与分组标题相同的小号灰字，内容放进同样的卡片。
+  - 连接方式：`SettingsGroup` 卡片；三种模式改为分段选择（单选框视觉隐藏）；提供方、模型、思考强度、地址、密钥各占一行（名称在左、控件在右）；CLI 列表、请求头、检测结果整行堆叠。
+  - 高级：去掉与折叠行同名的分组标题，改为一张可折叠卡片，展开后每项一行，数字框统一 8rem 宽。
+  - 保存与检测连接按钮位置不变；用量：卡片内「数据发往」一行加四个数字一行四列（375 宽单列，保持既有「窄屏单列堆叠」的样式测试）。
+  - 删除不再使用的样式（模式单选、旧网格与字段、目的地、用量小标题等）；`.assistant-settings h3` 收窄为直接子元素，避免波及分组标题。
+- **验证**：前端全量 2323 项（改回窄屏单列后样式测试通过）、类型检查、构建通过；浏览器 800 宽核对人设、连接（HTTP 与切到 CLI 的预览，未保存）、高级展开、用量四列；375 宽无横向溢出。浅色主题未单独截图核对（仅用主题令牌）。
