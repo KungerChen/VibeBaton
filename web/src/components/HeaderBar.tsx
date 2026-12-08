@@ -84,19 +84,21 @@ export function HeaderBar({
         )}
 
         {onOpenGlossary && (
-          <>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="header-bar__glossary-btn"
-              onClick={onOpenGlossary}
-            >
-              <BookText size={14} aria-hidden="true" />
-              <span>{messages.glossary.open}</span>
-            </Button>
-            <span className="header-bar__divider" aria-hidden="true" />
-          </>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="header-bar__glossary-btn"
+            onClick={onOpenGlossary}
+          >
+            <BookText size={14} aria-hidden="true" />
+            <span>{messages.glossary.open}</span>
+          </Button>
         )}
+        <Button variant="ghost" size="sm" role="switch" aria-checked={on} data-term-lens-toggle="true"
+          title={messages.settings.lens + ' (Alt+T)'} aria-keyshortcuts="Alt+T" onClick={toggleTermLens}>
+          <LensIcon size={18} aria-hidden="true" />{messages.settings.lens}
+        </Button>
+        <span className="header-bar__divider" aria-hidden="true" />
 
         {onOpenPalette && (
           <Button variant="ghost" size="sm" className="header-bar__palette-btn" data-palette-trigger="true"
@@ -107,10 +109,6 @@ export function HeaderBar({
             <kbd className="header-bar__palette-kbd">{paletteShortcutLabel()}</kbd>
           </Button>
         )}
-        <Button variant="ghost" size="sm" role="switch" aria-checked={on} data-term-lens-toggle="true"
-          title={messages.settings.lens + ' (Alt+T)'} aria-keyshortcuts="Alt+T" onClick={toggleTermLens}>
-          <LensIcon size={18} aria-hidden="true" />{messages.settings.lens}
-        </Button>
         {!inLab && onOpenLab && (
           <Button variant="ghost" size="sm" className="header-bar__lab-btn" onClick={onOpenLab}>
             {messages.header.lab}

@@ -9,6 +9,8 @@ export interface WorkflowSwitchPillProps {
   recommendedSize: 'small' | 'medium' | 'large' | null;
   recommendedMode?: WorkflowMode;
   disabled?: boolean;
+  /** The recommended workflow itself cannot run; shows why next to Switch. */
+  unavailable?: boolean;
   onSwitch(): void;
   onDismiss(): void;
 }
@@ -22,6 +24,7 @@ export function WorkflowSwitchPill({
   recommendedSize,
   recommendedMode,
   disabled = false,
+  unavailable = false,
   onSwitch,
   onDismiss,
 }: WorkflowSwitchPillProps) {
@@ -37,7 +40,9 @@ export function WorkflowSwitchPill({
     ? copy.switchToPanel
     : recommendedMode === 'overnight'
       ? copy.switchToOvernight
-      : copy.switchAction;
+      : recommendedMode === 'interactive'
+        ? copy.switchToInteractive
+        : copy.switchAction;
   const modeLabel = recommendedMode ? copy[recommendedMode] : null;
 
   return (
@@ -56,14 +61,14 @@ export function WorkflowSwitchPill({
           {recommendation[currentSize]} → {recommendation[recommendedSize]}
         </span>
         {modeLabel ? <span className="workflow-switch-pill__mode">{modeLabel}</span> : null}
-        {disabled ? <span id={hintId} className="workflow-switch-pill__hint">{copy.disabled}</span> : null}
+        {unavailable ? <span id={hintId} className="workflow-switch-pill__hint">{copy.disabled}</span> : null}
       </p>
       <div className="workflow-switch-pill__actions">
         <Button
           size="xs"
           variant="outline"
           disabled={disabled}
-          aria-describedby={disabled ? hintId : undefined}
+          aria-describedby={unavailable ? hintId : undefined}
           onClick={onSwitch}
         >
           {switchLabel}

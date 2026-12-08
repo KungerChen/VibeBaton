@@ -202,14 +202,15 @@ const GUIDED_M3_EN = {
   },
   workflowSwitch: {
     label: 'Workflow',
-    switchToPanel: 'Use specialist panel',
-    switchToOvernight: 'Build without the panel',
+    switchToPanel: 'Switch to specialist panel',
+    switchToOvernight: 'Switch to automatic build',
+    switchToInteractive: 'Switch to interactive',
     switchAction: 'Switch workflow',
-    dismiss: 'Dismiss',
+    dismiss: 'Keep current',
     panel: 'Specialist panel',
     overnight: 'Automatic build',
     interactive: 'Interactive',
-    disabled: 'This workflow is not ready.',
+    disabled: 'The specialist panel is not available right now.',
     changed: 'Workflow updated.',
   },
   humanGate: {
@@ -504,7 +505,7 @@ const GUIDED_M3_EN = {
   readiness: {
     ready: 'Ready',
     partial: 'Partly ready',
-    blocked: 'Blocked',
+    blocked: 'Cannot build yet',
     checking: 'Checking...',
     checkingHint: 'Checking your project folder and coding tools...',
     refresh: 'Check again',
@@ -717,14 +718,15 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
   },
   workflowSwitch: {
     label: '工作流',
-    switchToPanel: '使用专家小组',
-    switchToOvernight: '不用专家小组，直接自动施工',
-    switchAction: '切换',
-    dismiss: '忽略',
+    switchToPanel: '改用专家小组',
+    switchToOvernight: '改用自动施工',
+    switchToInteractive: '改用交互模式',
+    switchAction: '切换工作流',
+    dismiss: '保持当前',
     panel: '专家小组',
     overnight: '自动施工',
     interactive: '交互模式',
-    disabled: '此工作流尚未就绪。',
+    disabled: '专家小组暂不可用。',
     changed: '工作流已更新。',
   },
   humanGate: {
@@ -1017,7 +1019,7 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
   readiness: {
     ready: '已就绪',
     partial: '部分可用',
-    blocked: '有阻塞',
+    blocked: '还不能施工',
     checking: '正在检查……',
     checkingHint: '正在检查项目文件夹和编程工具……',
     refresh: '重新检查',
@@ -1025,7 +1027,7 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     hide: '收起',
     done: '完成',
     noGit: '这个文件夹还没开启版本记录',
-    noCommits: '项目还没有第一个保存点',
+    noCommits: '项目还没有第一份存档',
     noTeam: '还没有就绪的编程工具',
     toolsUnavailable: '未就绪：{tools}',
     checkFailed: '无法检查文件夹和工具',
@@ -1460,7 +1462,7 @@ const SETTINGS_ZH: StringShape<typeof SETTINGS_EN> = {
 
 const PALETTE_EN = {
   open: 'Command palette',
-  placeholder: 'Type to find a place or a switch',
+  placeholder: 'Search places, runs, switches or terms',
   results: 'Results',
   empty: 'Nothing matches.',
   groups: {
@@ -1487,7 +1489,7 @@ const PALETTE_EN = {
     'dock.gates': 'Dock: Gates',
     'dock.relay': 'Dock: Relay',
     'nav.glossary': 'Glossary',
-    'nav.briefing': 'Since you left',
+    'nav.briefing': 'Activity since you left',
     'switch.termLens': SETTINGS_EN.lens,
     'switch.theme': SETTINGS_EN.theme,
     'switch.language': SETTINGS_EN.language,
@@ -1499,7 +1501,7 @@ const PALETTE_EN = {
 
 const PALETTE_ZH: StringShape<typeof PALETTE_EN> = {
   open: '命令面板',
-  placeholder: '输入以查找页面或开关',
+  placeholder: '搜索页面、运行、开关或术语',
   results: '结果',
   empty: '没有匹配项。',
   groups: {
@@ -1526,7 +1528,7 @@ const PALETTE_ZH: StringShape<typeof PALETTE_EN> = {
     'dock.gates': '底栏：门禁',
     'dock.relay': '底栏：接力泳道',
     'nav.glossary': '术语表',
-    'nav.briefing': '离开期间',
+    'nav.briefing': '离开期间的动态',
     'switch.termLens': SETTINGS_ZH.lens,
     'switch.theme': SETTINGS_ZH.theme,
     'switch.language': SETTINGS_ZH.language,
@@ -3232,7 +3234,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       hostReady: 'Ready on host',
       hostMissing: 'Missing on host',
-      costTiers: { low: 'Low', medium: 'Medium', high: 'High' },
+      costTiers: { low: 'Low cost', medium: 'Medium cost', high: 'High cost' },
     },
     budgetProfile: {
       label: 'Budget profile',
@@ -4671,7 +4673,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       hostReady: '本机就绪',
       hostMissing: '本机未就绪',
-      costTiers: { low: '低', medium: '中', high: '高' },
+      costTiers: { low: '成本低', medium: '成本中', high: '成本高' },
     },
     budgetProfile: {
       label: '预算档位',

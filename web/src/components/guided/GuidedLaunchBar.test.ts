@@ -124,6 +124,17 @@ describe('GuidedLaunchBar', () => {
     expect(renderToStaticMarkup(createElement(GuidedLaunchBar, props({ showSwitch: false })))).not.toContain('workflow-switch-pill');
     expect(renderToStaticMarkup(createElement(GuidedLaunchBar, props({ previousSize: 'large' })))).not.toContain('workflow-switch-pill');
   });
+
+  test('explains a disabled size switch only when the recommended panel is unavailable', () => {
+    const hint = MESSAGES.en.guided.m3.workflowSwitch.disabled;
+    const pill = (html: string) => html.slice(html.indexOf('workflow-switch-pill'), html.indexOf('workflow-switch-pill__actions'));
+    const panel = { ...recommendation, mode: 'panel' as const };
+
+    expect(pill(renderToStaticMarkup(createElement(GuidedLaunchBar, props({ recommendation: panel }))))).toContain(hint);
+    const locked = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ recommendation: panel, panelFailure: null, pending: true })));
+    expect(pill(locked)).not.toContain(hint);
+    expect(renderToStaticMarkup(createElement(GuidedLaunchBar, props({ panelFailure: null }))).includes(hint)).toBe(false);
+  });
 });
 
 describe('effort pickers follow the server lists', () => {

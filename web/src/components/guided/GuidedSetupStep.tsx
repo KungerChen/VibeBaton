@@ -1356,7 +1356,7 @@ function GuidedSetupBody({
 
       {!providersOnly && readyCount > 0 ? (
         <CliSummaryBar scan={scanResult} scanning={isBusy} onScan={() => void scan(workspace?.path)}
-          onOpenDetails={() => setDetailsOpen(true)} />
+          onOpenDetails={() => setDetailsOpen(true)} detailsOpen={showDrivers} />
       ) : null}
       <ProviderTools locale={locale} showDrivers={showDrivers} readyCount={readyCount} total={drivers.length}
         isBusy={isBusy} scanning={scanning || busy === 'load'} onScan={() => void scan(workspace?.path)}

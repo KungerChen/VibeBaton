@@ -381,6 +381,7 @@ export function GuidedLaunchBar({
   const savedLaunch = suppliedLaunch === undefined ? approval?.saved : suppliedLaunch;
   const cardRef = useRef<HTMLElement>(null);
   const controlsDisabled = pending || locked;
+  const panelBlocked = recommendation.mode === 'panel' && !!panelFailure;
   const [draftApprovalGates, setDraftApprovalGates] = useState<ApprovalGate[]>();
   // Match the start API's legacy interactive default. A replan inherits its parent's baseline.
   const legacyInteractive = mode === 'interactive' && !approvalPolicyInherited;
@@ -518,7 +519,7 @@ export function GuidedLaunchBar({
 
       {showSwitch ? (
         <WorkflowSwitchPill currentSize={previousSize} recommendedSize={recommendation.size}
-          recommendedMode={recommendation.mode} disabled={controlsDisabled || (recommendation.mode === 'panel' && !!panelFailure)}
+          recommendedMode={recommendation.mode} disabled={controlsDisabled || panelBlocked} unavailable={panelBlocked}
           onSwitch={onSwitch} onDismiss={onDismissSwitch} />
       ) : null}
 

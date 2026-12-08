@@ -110,7 +110,7 @@ describe('WorkflowSwitchPill', () => {
   test.each([
     ['panel', 'switchToPanel'],
     ['overnight', 'switchToOvernight'],
-    ['interactive', 'switchAction'],
+    ['interactive', 'switchToInteractive'],
   ] as const)('describes a %s recommendation with the matching action', (mode, action) => {
     const copy = MESSAGES.en.guided.m3.workflowSwitch;
     const html = renderPill('en', { recommendedMode: mode });
@@ -121,9 +121,9 @@ describe('WorkflowSwitchPill', () => {
     expect(html).toContain(`data-recommended-mode="${mode}"`);
   });
 
-  test('disables only Switch and explains why while disabled', () => {
+  test('disables only Switch and explains why while the recommended workflow is unavailable', () => {
     const copy = MESSAGES.en.guided.m3.workflowSwitch;
-    const html = renderPill('en', { disabled: true });
+    const html = renderPill('en', { disabled: true, unavailable: true });
     const [switchButton, dismissButton] = vi.mocked(Button).mock.calls.map(([props]) => props);
 
     expect(visibleText(html)).toContain(copy.disabled);
@@ -131,6 +131,17 @@ describe('WorkflowSwitchPill', () => {
     const describedBy = switchButton['aria-describedby'];
     expect(describedBy).toBeTruthy();
     expect(html).toContain(`id="${describedBy}"`);
+    expect(dismissButton.disabled).toBeUndefined();
+  });
+
+  test('disables Switch without the unavailable hint while the launch card is locked', () => {
+    const copy = MESSAGES.en.guided.m3.workflowSwitch;
+    const html = renderPill('en', { disabled: true, recommendedMode: 'panel' });
+    const [switchButton, dismissButton] = vi.mocked(Button).mock.calls.map(([props]) => props);
+
+    expect(switchButton.disabled).toBe(true);
+    expect(switchButton['aria-describedby']).toBeUndefined();
+    expect(visibleText(html)).not.toContain(copy.disabled);
     expect(dismissButton.disabled).toBeUndefined();
   });
 });

@@ -40,6 +40,7 @@ function renderBar(locale: 'en' | 'zh', props: Partial<CliSummaryBarProps> = {})
       scanning: props.scanning ?? false,
       onScan: props.onScan ?? (() => {}),
       onOpenDetails: props.onOpenDetails ?? (() => {}),
+      detailsOpen: props.detailsOpen,
     }),
   }));
 }
@@ -128,5 +129,13 @@ describe('CliSummaryBar', () => {
     expect(onScan).toHaveBeenCalledOnce();
     expect(onOpenDetails).toHaveBeenCalledOnce();
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test('hides Show details while the details list is already open', () => {
+    const copy = MESSAGES.en.guided.m3.cliSummary;
+    const html = renderBar('en', { scan: scanWith(['ready']), detailsOpen: true });
+    expect(visibleText(html)).not.toContain(copy.details);
+    expect(vi.mocked(Button)).toHaveBeenCalledTimes(1);
+    expect(visibleText(html)).toContain(copy.rescan);
   });
 });

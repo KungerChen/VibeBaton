@@ -19,6 +19,8 @@ type HeaderBarTestProps = {
   onOpenLab?: () => void;
   onBackToWorkbench?: () => void;
   onOpenSettings?: () => void;
+  onOpenGlossary?: () => void;
+  onOpenPalette?: () => void;
 };
 
 function render(locale: Locale, props: HeaderBarTestProps = {}) {
@@ -49,6 +51,20 @@ describe('HeaderBar route & Lab controls', () => {
     const { html } = render('en', { inbox, onOpenSettings: vi.fn() });
     expect(html).toContain('class="header-bar__right" data-tour-id="header-controls"><span data-test="decision-inbox">');
     expect(render('en', { inbox, inLab: true }).html).not.toContain('data-test="decision-inbox"');
+  });
+
+  test('groups the term lens with the glossary, before the divider and the command palette', () => {
+    const { html } = render('en', { onOpenGlossary: vi.fn(), onOpenPalette: vi.fn(), onOpenSettings: vi.fn() });
+    const right = html.slice(html.indexOf('class="header-bar__right"'));
+    const glossary = right.indexOf('header-bar__glossary-btn');
+    const lens = right.indexOf('data-term-lens-toggle');
+    const divider = right.indexOf('header-bar__divider', lens);
+    const palette = right.indexOf('data-palette-trigger');
+    expect(glossary).toBeGreaterThan(-1);
+    expect(lens).toBeGreaterThan(glossary);
+    expect(divider).toBeGreaterThan(lens);
+    expect(palette).toBeGreaterThan(divider);
+    expect(right.slice(glossary, lens)).not.toContain('header-bar__divider');
   });
 
   test('shows the replay badge while a Lab case is active', () => {
