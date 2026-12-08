@@ -34,7 +34,7 @@ const GUIDED_M3_EN = {
   },
   installConfirm: {
     title: 'Install coding tool?',
-    description: 'This runs the installation command shown below on this computer.',
+    description: 'This runs the command below on this computer. After it installs, you usually still need to click Sign in.',
     command: 'Installation command',
     confirm: 'Install',
     cancel: 'Cancel',
@@ -59,13 +59,15 @@ const GUIDED_M3_EN = {
     failed: 'Could not load models.',
     retry: 'Retry loading models',
     change: 'Change model',
+    recommended: 'Recommended',
+    toolNotReady: 'Tool not ready',
   },
   brainstorm: {
     respondingModel: 'Responded with',
     requestedModel: 'Requested model',
     modelUnknown: 'Model not reported',
-    offlineGuard: 'The online draft was preserved. The latest reply could not be generated online.',
-    retry: 'Retry online',
+    offlineGuard: 'The model did not reply this time; the blueprint keeps the previous round.',
+    retry: 'Try again',
     retrying: 'Retrying...',
     preservedDraft: 'Your current draft is preserved.',
     stale: 'The session changed during this turn. Reload it before retrying.',
@@ -550,7 +552,7 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
   },
   installConfirm: {
     title: '安装编程工具？',
-    description: '将在本机运行下方显示的安装命令。',
+    description: '将在本机运行下面这条命令。装好后一般还要点「登录」完成授权。',
     command: '安装命令',
     confirm: '安装',
     cancel: '取消',
@@ -575,13 +577,15 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     failed: '无法加载模型。',
     retry: '重新加载模型',
     change: '切换模型',
+    recommended: '推荐',
+    toolNotReady: '工具未就绪',
   },
   brainstorm: {
     respondingModel: '实际回复模型',
     requestedModel: '请求的模型',
     modelUnknown: '未报告模型',
-    offlineGuard: '在线草稿已保留，本次未能生成在线回复。',
-    retry: '重试在线生成',
+    offlineGuard: '模型这次没有回复，蓝图保持上一轮的内容。',
+    retry: '重试',
     retrying: '正在重试……',
     preservedDraft: '当前草稿已保留。',
     stale: '本轮进行期间会话发生变化，请重新加载后再试。',
@@ -1212,8 +1216,8 @@ const SETTINGS_EN = {
   sent: 'Sent',
   failed: 'Failed',
   skipped: 'Skipped',
-  env: 'Environment variables',
-  envHelp: 'Studio reads API keys from environment variables on this machine. It never stores or displays their values.',
+  env: 'API keys',
+  envHelp: 'Only tools that use an HTTP API need one; tools you sign in to on the command line do not. This shows whether each key is set, never its value. Keys come from environment variables on this machine or from credentials saved in Settings > Tools & services.',
   set: 'Set',
   unset: 'Not set',
   doctor: 'Health check',
@@ -1359,8 +1363,8 @@ const SETTINGS_ZH: StringShape<typeof SETTINGS_EN> = {
   sent: '已发送',
   failed: '失败',
   skipped: '已跳过',
-  env: '环境变量',
-  envHelp: 'Studio 从本机的环境变量读取 API 密钥，不会保存或显示密钥值。',
+  env: 'API 密钥',
+  envHelp: '只有走 HTTP API 的工具需要；用命令行登录的工具不用填。这里只显示是否已设置，不显示密钥值；密钥来自本机环境变量，或「设置 → 工具与服务」里保存的凭据。',
   set: '已设置',
   unset: '未设置',
   doctor: '连通性自检',
@@ -2064,6 +2068,7 @@ export interface Messages {
     setup: {
       pickFolder: string;
       applyPath: string;
+      pathPlaceholder: string;
       currentFolder: string;
       browsing: string;
       switchingFolder: string;
@@ -2076,6 +2081,7 @@ export interface Messages {
       creatingFirstCommit: string;
       firstCommitDone: string;
       continueNeedsHistory: string;
+      nextStepNote: string;
       scanClis: string;
       aiTools: string;
       checkingStatus: string;
@@ -2096,7 +2102,6 @@ export interface Messages {
       tiers: { official: string; community: string };
       lineupReady: string;
       lineupMissing: string;
-      presetRecommended: string;
       presetAllProvider: (provider: string) => string;
       customizeRoles: string;
       hideCustomizeRoles: string;
@@ -2158,6 +2163,9 @@ export interface Messages {
       notSure: string;
       typewriter: string;
       restart: string;
+      restartConfirm: string;
+      restartConfirmBody: string;
+      restartConfirmAction: string;
       waitUnderstanding: string;
       waitDrafting: string;
       waitSlow: string;
@@ -3415,7 +3423,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       ],
       setup: {
         pickFolder: 'Choose project folder',
-        applyPath: 'Apply path',
+        applyPath: 'Open',
+        pathPlaceholder: 'Or paste a folder path and press Enter',
         currentFolder: 'Current project folder',
         browsing: 'Opening folder picker...',
         switchingFolder: 'Switching project folder and scanning tools...',
@@ -3423,11 +3432,12 @@ export const MESSAGES: Record<Locale, Messages> = {
         gitReady: 'Version history is on. Every change can be reviewed and undone.',
         gitMissing: 'This folder does not track version history yet. Turn it on so every change can be undone.',
         initGit: 'Turn on version history',
-        firstCommitMissing: 'This project has no first save point yet, so the build cannot start. Create one with a click; your files stay as they are.',
+        firstCommitMissing: 'This project has no first save point yet, and the build starts from one. The button below creates an empty first save point; your files are not added or changed.',
         createFirstCommit: 'Create first save point',
         creatingFirstCommit: 'Creating the first save point...',
         firstCommitDone: 'First save point created.',
-        continueNeedsHistory: 'Turn on version history above first; the build needs it to start.',
+        continueNeedsHistory: 'Finish setting up version history above first; the build needs it to start.',
+        nextStepNote: "Once the blueprint takes shape in the next step, a workflow and team are recommended for the project's size; you can then change any role's model below the chat, or load a saved team.",
         scanClis: 'Scan AI coding tools',
         aiTools: 'AI coding tools',
         checkingStatus: 'Checking',
@@ -3448,7 +3458,6 @@ export const MESSAGES: Record<Locale, Messages> = {
         tiers: { official: 'Official', community: 'Community' },
         lineupReady: 'Your lineup is ready.',
         lineupMissing: 'Install or sign in to at least one AI coding tool to build a lineup.',
-        presetRecommended: 'Recommended',
         presetAllProvider: (provider) => `All ${provider}`,
         customizeRoles: 'Customize roles',
         hideCustomizeRoles: 'Hide role editor',
@@ -3481,9 +3490,9 @@ export const MESSAGES: Record<Locale, Messages> = {
         apiKeySaved: 'API key updated and team rescanned.',
         apiKeyEnvSource: 'Environment',
         apiKeyMissing: 'Not set',
-        needsApiKeyForTeam: (envKey) => `CLI installed - add ${envKey} on the host machine to use it in your team.`,
+        needsApiKeyForTeam: (envKey) => `Installed, but ${envKey} is missing: add it in Settings > Tools & services to use it in your team.`,
         configureApiKeyAction: 'Set API key',
-        teamNeedsApiKeyNote: (names, keys) => `${names} detected locally - add ${keys} on the host machine to include it in your team.`,
+        teamNeedsApiKeyNote: (names, keys) => `${names} installed, but ${keys} is missing: add it in Settings > Tools & services to use it in your team.`,
         syncModels: 'Check latest models',
         syncingModels: 'Checking models...',
         modelsSyncedDone: (added) => (added > 0 ? `Catalog synced (${added} new models added).` : 'Model catalog is up to date.'),
@@ -3509,6 +3518,9 @@ export const MESSAGES: Record<Locale, Messages> = {
         notSure: "I'm not sure, you decide",
         typewriter: 'Typing effect',
         restart: 'Start over',
+        restartConfirm: 'Clear this conversation and the blueprint draft?',
+        restartConfirmBody: 'This cannot be undone. Runs already in progress are not affected.',
+        restartConfirmAction: 'Clear and start over',
         waitUnderstanding: 'Reading your idea...',
         waitDrafting: 'Updating the blueprint, this usually takes 10-40 seconds...',
         waitSlow: 'Taking longer than usual, still working on it...',
@@ -3526,7 +3538,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         statuses: { clear: 'Clear', assumed: 'Picked by the AI for you', open: 'Not discussed yet' },
         editItem: 'Change',
         editPrefill: (item) => `About "${item}", I want to change it to: `,
-        assumptionsTitle: 'Before you start: the AI picked these for you. Change any that are wrong.',
+        assumptionsTitle: 'The AI picked these for you. Check them before you start; to change one, click Change on that item above.',
         notReadyMissing: (items) => `Still to talk about: ${items}.`,
         notReadyCheck: 'One thing is missing: a way to check the work is done, such as a test command. Tell the AI how you would check it, or let it pick one.',
         notReadyLineup: 'Connect an AI tool in Workspace before starting.',
@@ -4854,7 +4866,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       ],
       setup: {
         pickFolder: '选择项目文件夹',
-        applyPath: '应用路径',
+        applyPath: '打开',
+        pathPlaceholder: '或粘贴文件夹路径，按回车打开',
         currentFolder: '当前项目文件夹',
         browsing: '正在打开文件夹选择窗口……',
         switchingFolder: '正在切换项目文件夹并扫描工具……',
@@ -4862,11 +4875,12 @@ export const MESSAGES: Record<Locale, Messages> = {
         gitReady: '版本记录已开启，每一处改动都可审阅、可撤销。',
         gitMissing: '这个文件夹还没有开启版本记录。开启后，每一处改动都可以撤销。',
         initGit: '开启版本记录',
-        firstCommitMissing: '这个项目还没有第一份存档，无法开始施工。点一下就能创建，你的文件不会被改动。',
-        createFirstCommit: '创建第一份存档',
-        creatingFirstCommit: '正在创建第一份存档……',
-        firstCommitDone: '第一份存档已创建。',
-        continueNeedsHistory: '请先在上方开启版本记录，施工需要它才能开始。',
+        firstCommitMissing: '这个项目还没有第一份存档，施工要从它开始。点下方按钮会创建一份空的初始存档，不会收录或改动你的文件。',
+        createFirstCommit: '创建初始存档',
+        creatingFirstCommit: '正在创建初始存档……',
+        firstCommitDone: '初始存档已创建。',
+        continueNeedsHistory: '先完成上方的版本记录准备，才能开始施工。',
+        nextStepNote: '下一步和模型聊出蓝图后，会按项目规模推荐工作流和团队；到时可以在对话下方逐个角色换模型，或套用保存过的团队方案。',
         scanClis: '扫描 AI 编程工具',
         aiTools: 'AI 编程工具',
         checkingStatus: '检测中',
@@ -4887,7 +4901,6 @@ export const MESSAGES: Record<Locale, Messages> = {
         tiers: { official: '官方', community: '社区' },
         lineupReady: '阵容已就绪。',
         lineupMissing: '请至少安装并登录一个 AI 编程工具来组成阵容。',
-        presetRecommended: '推荐搭配',
         presetAllProvider: (provider) => `全部使用 ${provider}`,
         customizeRoles: '自定义角色分工',
         hideCustomizeRoles: '收起角色分工',
@@ -4920,9 +4933,9 @@ export const MESSAGES: Record<Locale, Messages> = {
         apiKeySaved: 'API 密钥已更新，已重新扫描团队。',
         apiKeyEnvSource: '环境变量',
         apiKeyMissing: '未设置',
-        needsApiKeyForTeam: (envKey) => `已检测到 CLI，但在本机环境中设置 ${envKey} 后才能加入团队。`,
+        needsApiKeyForTeam: (envKey) => `已安装，但还缺 ${envKey}：在「设置 → 工具与服务」填好后即可加入团队。`,
         configureApiKeyAction: '去填写 API 密钥',
-        teamNeedsApiKeyNote: (names, keys) => `检测到本机已安装 ${names}，在本机环境中设置 ${keys} 后即可在团队中选用。`,
+        teamNeedsApiKeyNote: (names, keys) => `已安装 ${names}，但还缺 ${keys}：在「设置 → 工具与服务」填好后即可在团队中选用。`,
         syncModels: '检查最新模型',
         syncingModels: '正在检查更新……',
         modelsSyncedDone: (added) => (added > 0 ? `已检查模型库，新增 ${added} 个模型。` : '模型库已是最新。'),
@@ -4948,6 +4961,9 @@ export const MESSAGES: Record<Locale, Messages> = {
         notSure: '我不确定，你帮我定',
         typewriter: '打字效果',
         restart: '重新开始',
+        restartConfirm: '清空这次对话和蓝图草稿？',
+        restartConfirmBody: '清空后不能恢复，已在进行的运行不受影响。',
+        restartConfirmAction: '清空并重新开始',
         waitUnderstanding: '正在理解你的想法……',
         waitDrafting: '正在整理蓝图，通常需要 10–40 秒……',
         waitSlow: '比平时久一些，还在努力整理……',
@@ -4965,7 +4981,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         statuses: { clear: '已明确', assumed: 'AI 代你假设', open: '还没聊到' },
         editItem: '改一下',
         editPrefill: (item) => `关于「${item}」，我想改成：`,
-        assumptionsTitle: '开工前请知悉：下面几项是 AI 代你定的，不合适可以先改一下。',
+        assumptionsTitle: '下面几项是 AI 替你定的，开工前看一眼；不合适就在上面对应项点「改一下」。',
         notReadyMissing: (items) => `还有这些没聊到：${items}。`,
         notReadyCheck: '还差一个确认「做完了」的办法，比如一条测试命令。直接告诉 AI 你想怎么检查，或者让它帮你定。',
         notReadyLineup: '请先在「工作区」连接一个 AI 工具，再开工。',

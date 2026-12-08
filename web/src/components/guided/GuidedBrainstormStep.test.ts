@@ -538,6 +538,9 @@ class TestElement extends TestNode {
       ? child.tagName === 'OPTION' ? [child] : child.options : []);
   }
   focus() { this.ownerDocument.activeElement = this; }
+  open = false;
+  showModal() { this.open = true; }
+  close() { this.open = false; }
 }
 
 class TestDocument {
@@ -648,7 +651,7 @@ test('mounted step preserves, restores, launches once, and replans with failure 
   await submit();
   expect(container.textContent).toContain('Todo app');
   expect(container.textContent).not.toContain('Incorrect replacement');
-  expect(container.textContent).toContain('Retry online');
+  expect(container.textContent).toContain('Try again');
   await act(async () => {
     (reactProps(byClass('guided-brainstorm__retry')).onClick as () => void)();
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -732,6 +735,76 @@ test('mounted step preserves, restores, launches once, and replans with failure 
   expect(findNode(container, (_node, props) => props['data-current-size'] === 'medium')).toBeDefined();
   expect(reactProps(byClass('guided-launch-bar__launch')).disabled).toBe(true);
   expect(container.textContent).toContain('cannot attach the stopped run');
+  await act(async () => root.unmount());
+});
+
+test('start over asks first and only clears the conversation after confirming', async () => {
+  const document = new TestDocument();
+  vi.stubGlobal('document', document);
+  vi.stubGlobal('window', { document, HTMLIFrameElement: class {}, matchMedia: () => ({ matches: true }),
+    localStorage: memoryStorage() });
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  let session: GuidedSession = {
+    schema_version: 1, active_stage: 'blueprint', workspace_path: '/repo', active_run_id: null,
+    brainstorm: { messages: [], checklist: [], latest_rfc_draft: '', selected_l0_model: null, has_online_draft: false },
+    workflow: { mode: null, lineup: { roles: {}, model_overrides: {} }, preset: null, panel_enabled: false, launch_request_id: null },
+    open_human_gate: null, open_drawer: null,
+  };
+  const api = fakeApi([turnResult('First response', false)]);
+  const services = {
+    getGuidedSession: vi.fn(async () => structuredClone(session)),
+    saveGuidedSession: vi.fn(async (patch: Partial<GuidedSession>) => {
+      session = { ...session, ...patch,
+        brainstorm: { ...session.brainstorm, ...patch.brainstorm },
+        workflow: { ...session.workflow, ...patch.workflow,
+          lineup: { ...session.workflow.lineup, ...patch.workflow?.lineup } } };
+      return structuredClone(session);
+    }),
+    resetGuidedSession: vi.fn(async () => session),
+    getL0Models: vi.fn(async () => ({ models: [], auto_selected: null })),
+    getModelCatalog: vi.fn(async () => ({ ...BUILTIN_MODEL_CATALOG, cache: {} })),
+    getLineupProfiles: vi.fn(async () => ({ profiles: [], last_used: null })),
+    saveLineupProfile: vi.fn(),
+    deleteLineupProfile: vi.fn(),
+    saveLastUsedLineup: vi.fn(async () => ({ profiles: [], last_used: null })),
+    getRolesConfig: vi.fn(async () => ({ budget_profile: 'balanced' })),
+  };
+  const copy = MESSAGES.en.guided.brainstorm;
+  const container = document.createElement('div');
+  const root = createRoot(container as unknown as HTMLElement);
+  await act(async () => root.render(createElement(GuidedBrainstormStep, {
+    locale: 'en', lineup: LINEUP, onLaunched: () => {}, api, projectPath: '/repo', services: services as never,
+  })));
+  const byClass = (name: string) => findNode(container, (_node, props) =>
+    typeof props.className === 'string' && props.className.split(' ').includes(name));
+  const click = async (name: string) => act(async () => {
+    (reactProps(byClass(name)!).onClick as () => void)();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  await act(async () => {
+    (reactProps(byClass('guided-brainstorm__input')!).onChange as (event: unknown) => void)(
+      { target: { value: 'Build it' }, currentTarget: { value: 'Build it' } });
+  });
+  await act(async () => {
+    (reactProps(byClass('guided-brainstorm__composer')!).onSubmit as (event: unknown) => void)({ preventDefault() {} });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(container.textContent).toContain('First response');
+
+  await click('guided-brainstorm__restart');
+  expect(container.textContent).toContain(copy.restartConfirm);
+  expect(container.textContent).toContain(copy.restartConfirmBody);
+  expect(container.textContent).toContain('First response');
+  await click('guided-brainstorm__restart-cancel');
+  expect(byClass('guided-brainstorm__restart-confirm')).toBeUndefined();
+  expect(container.textContent).toContain('First response');
+  expect(services.saveGuidedSession).not.toHaveBeenCalledWith(expect.objectContaining({ brainstorm: expect.objectContaining({ messages: [] }) }));
+
+  await click('guided-brainstorm__restart');
+  await click('guided-brainstorm__restart-confirm');
+  expect(byClass('guided-brainstorm__restart-confirm')).toBeUndefined();
+  expect(container.textContent).not.toContain('First response');
+  expect(services.saveGuidedSession).toHaveBeenCalledWith(expect.objectContaining({ brainstorm: expect.objectContaining({ messages: [] }) }));
   await act(async () => root.unmount());
 });
 

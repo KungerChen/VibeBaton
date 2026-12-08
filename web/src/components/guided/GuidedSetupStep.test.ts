@@ -278,7 +278,7 @@ describe('GuidedDriverRow', () => {
       needsApiKey: 'GEMINI_API_KEY',
     });
     expect(html).toContain('GEMINI_API_KEY');
-    expect(html).toContain('host machine');
+    expect(html).toContain('Settings &gt; Tools &amp; services');
     expect(html).not.toContain('type="password"');
   });
 });
@@ -837,7 +837,7 @@ describe('GuidedSetupStep interactions', () => {
     const dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
     await screen.click(screen.button('Install', dialog));
     expect(dialog.textContent).toContain('Install failed');
-    expect(card.textContent).not.toContain(MESSAGES.en.guided.setup.login);
+    expect(card.find((node) => node.tagName === 'button' && node.textContent === MESSAGES.en.guided.setup.login)).toBeUndefined();
     expect(api.loginCli).not.toHaveBeenCalled();
   });
 
@@ -1232,9 +1232,18 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   });
 
   test('the button that hands the team on takes another label when the wizard is opened over a stage', async () => {
+    const setupScreen = await mountSetup(setupApi(['missing', 'ready']));
+    expect(setupScreen.container.textContent).toContain(MESSAGES.en.guided.setup.nextStepNote);
+    expect(setupScreen.container.find((node) => node.tagName === 'input'
+      && node.reactProps()['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!.reactProps().placeholder)
+      .toBe(MESSAGES.en.guided.setup.pathPlaceholder);
+    await setupScreen.unmount();
+
     const onReady = vi.fn();
     const screen = await mountSetup(setupApi(['missing', 'ready']), onReady, { continueLabel: 'Done' });
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.useLineup);
+    // Opened over the blueprint, there is no "next step" to describe.
+    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.nextStepNote);
     await screen.click(screen.button('Done'));
     expect(onReady).toHaveBeenCalledOnce();
   });

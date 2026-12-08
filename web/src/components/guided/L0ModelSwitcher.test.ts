@@ -90,7 +90,7 @@ describe('L0ModelSwitcher', () => {
     expect(optionTag(html, RECOMMENDED)).toContain('data-recommended="true"');
     expect(optionTag(html, RECOMMENDED)).not.toContain('disabled');
     expect(html.replaceAll('<!-- -->', '')).toContain(
-      `${MODELS[0].label} · ${MESSAGES[locale].guided.setup.presetRecommended}`,
+      `${MODELS[0].label} · ${copy.recommended}`,
     );
     expect(optionTag(html, MODELS[2].spec)).not.toContain('disabled');
     const unavailable = optionTag(html, MODELS[1].spec);
@@ -126,7 +126,7 @@ describe('L0ModelSwitcher', () => {
   test.each(['en', 'zh'] as const)('shows a truthful fallback when an unavailable model has no reason in %s', (locale) => {
     const model = { ...MODELS[1], reason: null };
     const html = renderSwitcher(locale, { models: [MODELS[0], model] });
-    expect(html).toContain(MESSAGES[locale].guided.setup.scanSummary(0, 1));
+    expect(html.replaceAll('<!-- -->', '')).toContain(`${model.label} — ${MESSAGES[locale].guided.m3.l0Model.toolNotReady}`);
     expect(optionTag(html, model.spec)).toContain('disabled=""');
     expect(html).not.toContain(MESSAGES[locale].guided.m3.l0Model.unavailable);
   });

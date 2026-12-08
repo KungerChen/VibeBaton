@@ -39,6 +39,8 @@ import { mergeDraftIntoComposer } from '../inspector/wizard/rfcDraftTools';
 import { localizeGuidedError } from './guidedErrors';
 import scenarioList from './brainstormScenarios.json';
 import { MarkdownView } from '../ui/MarkdownView';
+import { Button } from '../ui/button';
+import { Modal } from '../ui/Modal';
 import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, panelistsShareOneModel, requestFlow } from './GuidedLaunchBar';
 import { BUILTIN_MODEL_CATALOG, matchSavedProfile } from './GuidedSetupStep';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
@@ -698,6 +700,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
   const [typing, setTyping] = useState<Typing | null>(null);
   const typewriterEnabled = useTypewriterPref();
   const [showRfc, setShowRfc] = useState(false);
+  const [confirmRestart, setConfirmRestart] = useState(false);
   const [busyAction, setBusyAction] = useState<'send' | 'launch' | null>(null);
   const [pendingText, setPendingText] = useState<string | null>(null);
   const [failedText, setFailedText] = useState<string | null>(null);
@@ -1503,9 +1506,23 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, api, projectPath, se
                   loading={modelsLoading} error={modelError} catalog={catalog} onChange={changeModel} onRetry={() => setModelsAttempt((value) => value + 1)} />
               </fieldset>
               {started ? (
-                <button type="button" className="guided-brainstorm__restart" onClick={restart} disabled={busy || !!pendingLaunch}>
+                <button type="button" className="guided-brainstorm__restart" onClick={() => setConfirmRestart(true)} disabled={busy || !!pendingLaunch}>
                   {labels.restart}
                 </button>
+              ) : null}
+              {confirmRestart ? (
+                <Modal open title={labels.restartConfirm} onClose={() => setConfirmRestart(false)}>
+                  <p>{labels.restartConfirmBody}</p>
+                  <div className="guided-brainstorm__restart-actions">
+                    <Button variant="ghost" className="guided-brainstorm__restart-cancel" onClick={() => setConfirmRestart(false)}>
+                      {m3.session.cancel}
+                    </Button>
+                    <Button variant="default" primary className="guided-brainstorm__restart-confirm"
+                      onClick={() => { setConfirmRestart(false); restart(); }}>
+                      {labels.restartConfirmAction}
+                    </Button>
+                  </div>
+                </Modal>
               ) : null}
             </div>
             {!started ? (

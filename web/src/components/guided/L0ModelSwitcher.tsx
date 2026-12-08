@@ -89,7 +89,7 @@ export function L0ModelSwitcher({
   const modelSelectValue = current ? current.spec : (selectedSpec ?? '');
   const hasReady = models.some((model) => model.ready !== false);
   const selectable = !loading && !(detail && models.length === 0);
-  const unavailableReason = messages.guided.setup.scanSummary(0, 1);
+  const unavailableReason = copy.toolNotReady;
 
   function handleChange(event: ChangeEvent<HTMLSelectElement>) {
     const spec = event.currentTarget.value;
@@ -131,7 +131,7 @@ export function L0ModelSwitcher({
               title={ready ? undefined : reason}
             >
               {model.label}
-              {recommended ? ` · ${messages.guided.setup.presetRecommended}` : ''}
+              {recommended ? ` · ${copy.recommended}` : ''}
               {ready ? '' : ` — ${reason}`}
             </option>
           );

@@ -1314,6 +1314,7 @@ function GuidedSetupBody({
             className="guided-setup__input"
             value={pathInput}
             aria-label={copy.currentFolder}
+            placeholder={copy.pathPlaceholder}
             onChange={(event) => setPathInput(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !isBusy && !sessionUnavailable && pathInput.trim() !== '') {
@@ -1387,11 +1388,7 @@ function GuidedSetupBody({
                 </p>
               ) : null}
               <p className="guided-setup__lineup">{lineupNotes(effectiveLineup, locale)}</p>
-              <p className="guided-setup__reason">
-                {locale === 'zh'
-                  ? '在下一步中，L0 架构伙伴完成蓝图后会自动推荐工作流，届时你可以直接在蓝图卡底部自定义各角色模型或加载已保存的工作流方案。'
-                  : 'In the next step, VibeBaton recommends a workflow once the blueprint is ready, and lets you customize every role model or load saved presets.'}
-              </p>
+              {continueLabel === undefined ? <p className="guided-setup__reason">{copy.nextStepNote}</p> : null}
               <div className="guided-setup__team-actions">
                 <button type="button" className="guided-setup__button guided-setup__button--primary"
                   data-primary={primaryTarget === 'continue' ? 'true' : undefined}
