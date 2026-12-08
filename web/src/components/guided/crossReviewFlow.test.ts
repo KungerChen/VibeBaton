@@ -92,9 +92,11 @@ function click(target: TestElement) {
 function expectDisplayedPlan(dialog: TestElement | undefined, snapshot: CrossReviewSnapshot) {
   assert(dialog);
   expect(dialog.textContent).toContain(copy.plannedCallsChange(4, snapshot.planned_calls));
-  expect(collectElements(dialog, (el) => el.hasAttribute('data-cross-review-seat')).map((el) => el.textContent))
-    .toEqual(snapshot.seats.map(({ id, provider, model, effort }) => `${id} ${provider}:${model}@${effort}`));
-  expect(dialog.textContent).toContain(`${snapshot.synthesizer.provider}:${snapshot.synthesizer.model}`);
+  const seats = collectElements(dialog, (el) => el.hasAttribute('data-cross-review-seat'));
+  expect(seats.map((el) => [el.getAttribute('data-cross-review-seat'), el.getAttribute('title')]))
+    .toEqual(snapshot.seats.map(({ id, provider, model, effort }) => [id, `${provider}:${model}@${effort}`]));
+  expect(collectElements(dialog, (el) => el.hasAttribute('data-cross-review-synthesizer'))[0]?.getAttribute('title'))
+    .toBe(`${snapshot.synthesizer.provider}:${snapshot.synthesizer.model}`);
 }
 
 async function change(target: TestElement, selection: { value: string } | { checked: boolean }) {

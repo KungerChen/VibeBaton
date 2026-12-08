@@ -4,11 +4,16 @@ import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Modal } from '../ui/Modal';
 import { plannedCalls } from './crossReview';
+import type { TeamRow } from './GuidedLaunchBar';
 import './CrossReviewConfirmModal.css';
 
 export interface CrossReviewConfirmModalProps {
   open: boolean;
   snapshot: CrossReviewSnapshot;
+  /** Display names for each snapshot seat, in the same order (`panelistRows`). */
+  seatRows: readonly TeamRow[];
+  /** The synthesizer as display names (`synthesizerLabel`). */
+  synthesizerLabel: string;
   /** The already-formatted project limits this launch will use. */
   limits: string;
   /** The switch that opened this confirmation. */
@@ -26,12 +31,14 @@ function modelSpec(provider: string, model: string, effort = ''): string {
 export function CrossReviewConfirmModal({
   open,
   snapshot,
+  seatRows,
+  synthesizerLabel,
   limits,
   returnFocusTo,
   onConfirm,
   onCancel,
 }: CrossReviewConfirmModalProps) {
-  const { messages } = useI18n();
+  const { locale, messages } = useI18n();
   const copy = messages.guided.crossReview;
   const restoreFocus = useEffectEvent(() => {
     returnFocusTo.current?.focus({ preventScroll: true });
@@ -53,12 +60,13 @@ export function CrossReviewConfirmModal({
         <section className="cross-review-confirm__section">
           <h3 className="cross-review-confirm__heading">{copy.seats}</h3>
           <ul className="cross-review-confirm__seats" role="list">
-            {snapshot.seats.map((seat) => (
-              <li className="cross-review-confirm__seat" key={seat.id} data-cross-review-seat={seat.id}>
-                <span className="cross-review-confirm__seat-id">{seat.id}</span>{' '}
-                <code className="cross-review-confirm__spec">
-                  {modelSpec(seat.provider, seat.model, seat.effort)}
-                </code>
+            {snapshot.seats.map((seat, index) => (
+              <li className="cross-review-confirm__seat" key={seat.id} data-cross-review-seat={seat.id}
+                title={modelSpec(seat.provider, seat.model, seat.effort)}>
+                <span className="cross-review-confirm__seat-id">{seatRows[index].roleLabel}{locale === 'zh' ? '：' : ': '}</span>
+                <span className="cross-review-confirm__spec">
+                  {[seatRows[index].tool, seatRows[index].model, seatRows[index].effort].filter(Boolean).join(' · ')}
+                </span>
               </li>
             ))}
           </ul>
@@ -67,9 +75,10 @@ export function CrossReviewConfirmModal({
         <section className="cross-review-confirm__section">
           <h3 className="cross-review-confirm__heading">{copy.synthesizer}</h3>
           <p className="cross-review-confirm__synthesizer">
-            <code className="cross-review-confirm__spec" data-cross-review-synthesizer="true">
-              {modelSpec(snapshot.synthesizer.provider, snapshot.synthesizer.model)}
-            </code>
+            <span className="cross-review-confirm__spec" data-cross-review-synthesizer="true"
+              title={modelSpec(snapshot.synthesizer.provider, snapshot.synthesizer.model)}>
+              {synthesizerLabel}
+            </span>
           </p>
         </section>
 

@@ -14,8 +14,9 @@ import { CrossReviewLaunchContext } from '../inspector/launchWizard';
 import {
   applySavedPanelists, assignPanelist, flowLine, GuidedLaunchBar, launchConfirmation, mergeTeamRows, panelEffort, panelistRows,
   panelistsShareOneModel, panelToggleState, recommendationHeadline,
-  recommendationReasons, requestFlow, rfcTitle, teamRows, type GuidedLaunchBarProps, type LaunchApprovalFields,
+  recommendationReasons, requestFlow, rfcTitle, synthesizerLabel, teamRows, type GuidedLaunchBarProps, type LaunchApprovalFields,
 } from './GuidedLaunchBar';
+import { buildSnapshot } from './crossReview';
 import { initialWorkflow, isStaleRecommendation, launchRequest, refreshedRecommendation, startKeyedLaunch } from './GuidedBrainstormStep';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 
@@ -305,6 +306,8 @@ describe('launch confirmation', () => {
     // Both the suggested workflow switch and loading a saved team affect only this run.
     expect(html.match(/guided-launch-bar__scope">This run only</g)).toHaveLength(8);
     expect(html).not.toContain('class="guided-launch-bar__launch"');
+    // Without a run limits row, the budget row keeps the link to project settings.
+    expect(html).toContain('data-open-budget');
     for (const text of ['Health endpoint', 'OpenAI Codex', m3.launch.modePanel, m3.launch.flowFullSmall,
       m3.launch.flowWhy.panel_mode, 'Balanced', m3.launch.projectDefault, m3.launch.changeBudget, m3.launch.confirm,
       'The document is missing these sections: Constraints.']) {
@@ -441,6 +444,48 @@ describe('specialists the user chooses', () => {
       .not.toContain(copy.panelEdit);
   });
 
+  test('the same-model block shows on the specialist list, outside the closed editor', () => {
+    const same = planned.map((member) => ({ ...member, provider: 'claude_sub', model: 'claude-opus-5-5@medium' }));
+    const alert = `<p role="alert" class="guided-launch-bar__panel-hint">${copy.panelSameModel}</p>`;
+    const html = renderToStaticMarkup(createElement(GuidedLaunchBar, panelProps({ panelists: same })));
+    expect(html).toContain(alert);
+    expect(html.indexOf(alert)).toBeLessThan(html.indexOf('guided-launch-bar__panel-editor'));
+    // Also shown when the specialists cannot be edited at all.
+    const readOnly = renderToStaticMarkup(createElement(GuidedLaunchBar, panelProps({ panelists: same, onPanelistsChange: undefined })));
+    expect(readOnly).toContain(alert);
+  });
+
+  test('cross-review explains itself, and its dialog names specialists and synthesizer by display names', () => {
+    const m3 = MESSAGES.en.guided.m3;
+    const synthesizer = { provider: 'codex_sub', model: 'gpt-6.2-sol' };
+    const rec = { ...recommendation, panelists: planned, panel_ranking_as_of: '2026-11-23', panel_synthesizer: synthesizer };
+    const snapshot = buildSnapshot({ panelists: planned, panel_synthesizer: synthesizer });
+    assert(snapshot);
+    const render = (confirmation: NonNullable<Parameters<typeof CrossReviewLaunchContext.Provider>[0]['value']>['confirmation']) =>
+      renderToStaticMarkup(createElement(CrossReviewLaunchContext.Provider, {
+        value: { dispatch: vi.fn(), pendingSnapshot: null, updatedPlan: null, confirmation },
+        children: createElement(GuidedLaunchBar, panelProps({ recommendation: rec })),
+      }));
+    const off = render({ status: 'off', enabled: false, snapshot: null });
+    expect(off).toContain(copy.crossReviewHelp.replaceAll("'", '&#x27;'));
+    expect(off).toContain(MESSAGES.en.guided.crossReview.plannedCallsChange(4, snapshot.planned_calls).replace('>', '&gt;'));
+
+    const dialog = render({ status: 'confirming', enabled: false, snapshot, planChanged: false });
+    const seats = [...dialog.matchAll(/data-cross-review-seat="([^"]+)" title="([^"]+)">(.*?)<\/li>/g)];
+    expect(seats.map(([, id, title]) => [id, title])).toEqual(
+      snapshot.seats.map(({ id, provider, model, effort }) => [id, `${provider}:${model}@${effort}`]));
+    const rows = panelistRows(planned, BUILTIN_MODEL_CATALOG, 'en', m3);
+    seats.forEach(([, , , text], index) => {
+      expect(text).toContain(`${rows[index].roleLabel.replace('&', '&amp;')}: </span>`);
+      expect(text).toContain([rows[index].tool, rows[index].model, rows[index].effort].filter(Boolean).join(' · '));
+      expect(text).not.toMatch(/claude_sub|codex_sub/);
+    });
+    const label = synthesizerLabel(snapshot, BUILTIN_MODEL_CATALOG, 'en', m3);
+    const sol = BUILTIN_MODEL_CATALOG.models.find((entry) => entry.id === 'gpt-6.2-sol')!.label;
+    expect(label).toBe(`OpenAI Codex · ${sol}`);
+    expect(dialog).toContain(`data-cross-review-synthesizer="true" title="codex_sub:gpt-6.2-sol">${label}</span>`);
+  });
+
   test('chosen specialists replace the recommended ones on the card, with a way back', () => {
     const chosen = assignPanelist(planned, 'ux_copy', { provider: 'dsh_opencode' }, BUILTIN_MODEL_CATALOG);
     const html = renderToStaticMarkup(createElement(GuidedLaunchBar, panelProps({ panelists: chosen })));
@@ -482,6 +527,17 @@ describe('lean flow team', () => {
     const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ lineup: team })));
     expect(html.match(/<fieldset/g)).toHaveLength(4);
     expect(html).not.toContain(m3.lineup.leanNote);
+  });
+
+  test('the flow sentence and lean switch sit above the team table and the team drawer', () => {
+    const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({
+      lineup: team, leanTeam: true, flow: { text: 'Flow sentence.', reason: null }, leanFlow: { checked: true, onChange: vi.fn() },
+    })));
+    const flow = html.indexOf('guided-launch-bar__flow"');
+    expect(flow).toBeGreaterThan(-1);
+    expect(flow).toBeLessThan(html.indexOf('guided-launch-bar__team"'));
+    expect(flow).toBeLessThan(html.indexOf('guided-launch-bar__drawer"'));
+    expect(m3.lineup.leanNote).toContain('above');
   });
 
   test('the confirmation of a lean run lists the same two roles; a team without them is shown whole', () => {
@@ -583,8 +639,10 @@ describe('a panel that cannot be formed', () => {
     expect(edited).not.toContain(MESSAGES.en.guided.m3.recommendation.panelRestoreLast);
   });
 
-  test('the English panel save reminder names project settings and uses ASCII', () => {
-    expect(copy.panelSaveReminder).toContain('project settings');
+  test('the English panel save reminder says the specialists are remembered for restore and uses ASCII', () => {
+    expect(copy.panelSaveReminder).toContain('this run only');
+    expect(copy.panelSaveReminder).toContain('restore');
+    expect(copy.panelSaveReminder).not.toContain('project settings');
     for (const label of [copy.panelAutoTeam, copy.panelAutoTeamHint, copy.panelSaveReminder, copy.panelRestoreLast]) {
       expect(label).toMatch(/^[\x20-\x7e]+$/);
     }
@@ -735,15 +793,32 @@ describe('approval policy for this launch', () => {
 
   test('shows the project preset and offers the picker for this run', () => {
     const inherited = bar();
-    expect(inherited).toContain(policyCopy.currentPreset);
-    expect(inherited).toContain(policyCopy.presets.smart_guard);
-    expect(inherited).toContain(policyCopy.changeForLaunch);
+    expect(inherited).toContain(`${m3.launch.approvalPolicy}: </span><strong>${policyCopy.presets.smart_guard}</strong>`);
+    expect(inherited).toContain(`<summary>${policyCopy.changeForLaunch}<span class="guided-launch-bar__scope">${m3.launch.thisRunOnly}</span></summary>`);
     expect(inherited).toContain(policyCopy.runTitle);
     expect(inherited).toContain('data-approval-policy="smart_guard"');
     expect(inherited).not.toContain(policyCopy.useProjectDefault);
     for (const preset of ['step_by_step', 'smart_guard', 'final_gate_only']) {
       expect(inherited).toContain(`value="${preset}"`);
     }
+  });
+
+  test('the policy line says where the preset comes from: project default, this run only, or neither', () => {
+    const summary = (html: string) => /guided-launch-bar__policy-summary"[^>]*>(.*?)<\/p>/.exec(html)![1];
+    const projectDefault = `<span class="guided-launch-bar__scope">${m3.launch.projectDefault}</span>`;
+    const thisRun = `<span class="guided-launch-bar__scope">${m3.launch.thisRunOnly}</span>`;
+    expect(summary(bar())).toContain(projectDefault);
+    const retry = bar({ savedLaunch: { approval_policy: 'final_gate_only' } });
+    expect(summary(retry)).toContain(thisRun);
+    expect(summary(retry)).not.toContain(projectDefault);
+    // The legacy interactive default and a replan's inherited baseline are not the project default.
+    for (const html of [bar({ mode: 'interactive' }), bar({ approvalPolicyInherited: true })]) {
+      expect(summary(html)).not.toContain(projectDefault);
+      expect(summary(html)).not.toContain(thisRun);
+    }
+    const confirmed = bar({ confirmation: view });
+    const dt = /<dt>((?:(?!<dt)[^])*?)<\/dt>\s*<dd data-approval-confirm-preset/.exec(confirmed)![1];
+    expect(dt).toBe(`${m3.launch.approvalPolicy}${projectDefault}`);
   });
 
   test.each([
@@ -784,8 +859,8 @@ describe('approval policy for this launch', () => {
     const copy = MESSAGES[locale].approvalPolicy;
     const html = bar({ confirmation: view });
     const section = html.slice(html.indexOf('data-confirm-open'));
-    for (const label of [copy.currentPreset, copy.presets.smart_guard, copy.enabledGates, copy.hardFloor]) {
-      expect(section).toContain(label);
+    for (const label of [MESSAGES[locale].guided.m3.launch.approvalPolicy, copy.presets.smart_guard, copy.enabledGates, copy.hardFloor]) {
+      expect(section).toContain(label.replaceAll("'", '&#x27;'));
     }
     for (const gate of APPROVAL_GATES) {
       expect(section.includes(copy.kindLabels[gate]), gate).toBe(smartGuard.gates.includes(gate));

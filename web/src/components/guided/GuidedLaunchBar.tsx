@@ -2,7 +2,7 @@ import { Term } from '../term/Term';
 import { deviceReducesMotion } from '../../lib/motion';
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type {
-  ApprovalPolicySummary, CriterionBindingInput, GuidedLaunchRunRequest, PanelSpecialist, ModelCatalogResponse,
+  ApprovalPolicySummary, CriterionBindingInput, CrossReviewSnapshot, GuidedLaunchRunRequest, PanelSpecialist, ModelCatalogResponse,
   ProjectSize, RecommendedLineup, SavedLineupProfile, WorkflowLineup, WorkflowMode, WorkflowRecommendation,
 } from '../../api/client';
 import { useI18n } from '../../i18n';
@@ -74,6 +74,16 @@ export function panelistRows(panelists: readonly PanelSpecialist[], catalog: Cat
       catalog, locale, copy.lineup.defaultModel)[0],
     roleLabel: copy.recommendation.panelPerspectives[member.perspective] ?? member.perspective,
   }));
+}
+
+/** The cross-review synthesizer as display names: tool, catalog model label and effort. */
+export function synthesizerLabel(snapshot: Pick<CrossReviewSnapshot, 'synthesizer'>, catalog: Catalog, locale: Locale,
+  copy: GuidedM3Messages): string {
+  const { provider, model } = snapshot.synthesizer;
+  const spec = model.startsWith(`${provider}:`) ? model : `${provider}:${model}`;
+  const [row] = teamRows({ roles: { synthesizer: provider }, model_overrides: { synthesizer: spec } },
+    catalog, locale, copy.lineup.defaultModel);
+  return [row.tool, row.model, row.effort].filter(Boolean).join(' · ');
 }
 
 /** Medium when the tool offers it, else the nearest level above it, else the nearest below (`panel.panel_effort`). */
@@ -403,10 +413,11 @@ export function GuidedLaunchBar({
   const pendingSnapshot = crossReviewState?.status === 'off' || crossReviewState?.status === 'confirmed'
     ? crossReview?.pendingSnapshot : null;
   const plan = crossReview?.updatedPlan ?? pendingSnapshot;
-  const specialists = plan?.seats.map(({ id, provider, model, effort }) => ({
+  const seatSpecialists = (shown: CrossReviewSnapshot): PanelSpecialist[] => shown.seats.map(({ id, provider, model, effort }) => ({
     id, provider, model: effort ? `${model}@${effort}` : model,
     perspective: selectedSpecialists.find((seat) => seat.id === id)?.perspective ?? id,
-  })) ?? selectedSpecialists;
+  }));
+  const specialists = plan ? seatSpecialists(plan) : selectedSpecialists;
   const dispatchCrossReview = crossReview?.dispatch;
   const crossReviewCopy = messages.guided.crossReview;
   const snapshot = plan ?? (panelFailure ? null : buildSnapshot({ ...recommendation, panelists: [...selectedSpecialists] }));
@@ -436,6 +447,10 @@ export function GuidedLaunchBar({
   const panelChoices = [...new Set([...providers, ...specialists.map((member) => member.provider)])]
     .filter((choice) => modelsForProvider(catalog.models, choice).length > 0);
   const thisRunOnly = <span className="guided-launch-bar__scope">{copy.launch.thisRunOnly}</span>;
+  // A replan or the legacy interactive default does not use the project policy, so it gets no project-default badge.
+  const policyScope = approvalOverride !== undefined ? thisRunOnly
+    : effectivePreset && !approvalPolicyInherited && !legacyInteractive
+      ? <span className="guided-launch-bar__scope">{copy.launch.projectDefault}</span> : null;
 
   function changeApprovalPolicy(gates: ApprovalGate[]) {
     const matchesBaseline = baselineGates?.length === gates.length && gates.every((gate) => baselineGates.includes(gate));
@@ -457,7 +472,7 @@ export function GuidedLaunchBar({
 
       {!confirmation && (
         <p><Term id="budget-profile">{copy.launch.confirmBudget}</Term>: {budget ?? copy.launch.budgetLoading} &middot; <span className="guided-launch-bar__scope">{copy.launch.projectDefault}</span>
-          {onOpenBudget && <button type="button" data-open-budget className="guided-launch-bar__link" onClick={onOpenBudget}>{copy.launch.changeBudget}</button>}
+          {onOpenBudget && runLimits === undefined && <button type="button" data-open-budget className="guided-launch-bar__link" onClick={onOpenBudget}>{copy.launch.changeBudget}</button>}
         </p>
       )}
       {!confirmation && runLimits !== undefined ? (
@@ -475,13 +490,13 @@ export function GuidedLaunchBar({
         <div className="guided-launch-bar__policy" data-approval-policy={effectivePreset}>
           <p className="guided-launch-bar__policy-summary" role="status">
             {effectivePreset ? (
-              <><span>{policyCopy.currentPreset}</span>{' '}<strong>{policyCopy.presets[effectivePreset]}</strong></>
+              <><span>{copy.launch.approvalPolicy}{locale === 'zh' ? '：' : ': '}</span><strong>{policyCopy.presets[effectivePreset]}</strong></>
             ) : policyCopy.unavailable}
-            {approvalOverride !== undefined ? thisRunOnly : null}
+            {policyScope}
           </p>
           {showPolicyPicker && (
             <details className="guided-launch-bar__policy-details">
-              <summary>{policyCopy.changeForLaunch}</summary>
+              <summary>{policyCopy.changeForLaunch}{thisRunOnly}</summary>
               <ApprovalPolicyPicker gates={effectiveGates} onChange={changeApprovalPolicy} scope="run" />
               {approvalOverride !== undefined && (
                 <button type="button" className="guided-launch-bar__link" onClick={() => setDraftApprovalGates(undefined)}>
@@ -492,6 +507,21 @@ export function GuidedLaunchBar({
           )}
         </div>
       )}
+
+      {flow ? (
+        <div className="guided-launch-bar__flow">
+          <p className="guided-launch-bar__flow-text">{flow.text}</p>
+          {flow.reason ? <p className="guided-launch-bar__panel-help">{flow.reason}</p> : null}
+          {leanFlow ? (
+            <label className="guided-launch-bar__panel-switch">
+              <input type="checkbox" role="switch" checked={leanFlow.checked} disabled={controlsDisabled}
+                onChange={(event) => leanFlow.onChange(event.currentTarget.checked)} />
+              <span className="guided-launch-bar__panel-title">{copy.launch.leanSwitch}</span>
+              {thisRunOnly}
+            </label>
+          ) : null}
+        </div>
+      ) : null}
 
       {lineupBudget && (
         <p className="guided-launch-bar__lineup-budget" data-lineup-budget={lineup.customized ? 'custom' : lineup.budget}>
@@ -611,21 +641,6 @@ export function GuidedLaunchBar({
         ) : null}
       </details>
 
-      {flow ? (
-        <div className="guided-launch-bar__flow">
-          <p className="guided-launch-bar__flow-text">{flow.text}</p>
-          {flow.reason ? <p className="guided-launch-bar__panel-help">{flow.reason}</p> : null}
-          {leanFlow ? (
-            <label className="guided-launch-bar__panel-switch">
-              <input type="checkbox" role="switch" checked={leanFlow.checked} disabled={controlsDisabled}
-                onChange={(event) => leanFlow.onChange(event.currentTarget.checked)} />
-              <span className="guided-launch-bar__panel-title">{copy.launch.leanSwitch}</span>
-              {thisRunOnly}
-            </label>
-          ) : null}
-        </div>
-      ) : null}
-
       <div className="guided-launch-bar__footer">
         <div className="guided-launch-bar__panel">
           <label className="guided-launch-bar__panel-switch">
@@ -661,6 +676,9 @@ export function GuidedLaunchBar({
                   <button type="button" className="guided-setup__button" disabled={controlsDisabled}
                     onClick={onRestoreSavedPanelists}>{copy.recommendation.panelRestoreLast}</button>
                 </div>
+              ) : null}
+              {panelistsShareOneModel(specialists) ? (
+                <p role="alert" className="guided-launch-bar__panel-hint">{copy.recommendation.panelSameModel}</p>
               ) : null}
             </div>
           ) : null}
@@ -703,9 +721,6 @@ export function GuidedLaunchBar({
                   </fieldset>
                 );
               })}
-              {panelistsShareOneModel(specialists) ? (
-                <p role="alert" className="guided-launch-bar__panel-hint">{copy.recommendation.panelSameModel}</p>
-              ) : null}
               {panelists ? (
                 <>
                   <p role="status" className="guided-launch-bar__panel-hint">{copy.recommendation.panelSaveReminder}</p>
@@ -741,9 +756,12 @@ export function GuidedLaunchBar({
               </label>
               <p id={crossReviewHelp} className="guided-launch-bar__panel-help">
                 {reason ? crossReviewCopy.ineligibleReasons[reason] : snapshot && (
-                  <span className="guided-launch-bar__cross-review-calls">
-                    {crossReviewCopy.plannedCallsChange(plannedCalls(snapshot.seats.length, 0, false), snapshot.planned_calls)}
-                  </span>
+                  <>
+                    {copy.recommendation.crossReviewHelp}{' '}
+                    <span className="guided-launch-bar__cross-review-calls">
+                      {crossReviewCopy.plannedCallsChange(plannedCalls(snapshot.seats.length, 0, false), snapshot.planned_calls)}
+                    </span>
+                  </>
                 )}
               </p>
               {crossReview.updatedPlan && !crossReview.confirmation.enabled ? (
@@ -751,6 +769,8 @@ export function GuidedLaunchBar({
               ) : null}
               {crossReviewConfirm ? (
                 <CrossReviewConfirmModal open snapshot={crossReviewConfirm.snapshot}
+                  seatRows={panelistRows(seatSpecialists(crossReviewConfirm.snapshot), catalog, locale, copy)}
+                  synthesizerLabel={synthesizerLabel(crossReviewConfirm.snapshot, catalog, locale, copy)}
                   limits={runLimits ?? limitsCopy.unavailable} returnFocusTo={crossReviewSwitch}
                   onConfirm={(confirmed) => crossReview.dispatch({ type: 'confirm', snapshot: confirmed })}
                   onCancel={() => crossReview.dispatch({ type: 'cancel' })} />
@@ -790,7 +810,7 @@ export function GuidedLaunchBar({
             <dt><Term id="budget-profile">{copy.launch.confirmBudget}</Term><span className="guided-launch-bar__scope">{copy.launch.projectDefault}</span></dt>
             <dd>
               {confirmation.budget}
-              {onOpenBudget ? (
+              {onOpenBudget && confirmation.limits === undefined ? (
                 <button type="button" data-open-budget className="guided-launch-bar__link" onClick={onOpenBudget}>{copy.launch.changeBudget}</button>
               ) : null}
             </dd>
@@ -808,8 +828,8 @@ export function GuidedLaunchBar({
               </>
             ) : null}
             <dt>
-              {policyCopy.currentPreset}
-              {approvalOverride !== undefined ? thisRunOnly : null}
+              {copy.launch.approvalPolicy}
+              {policyScope}
             </dt>
             <dd data-approval-confirm-preset={effectivePreset}>
               {effectivePreset ? policyCopy.presets[effectivePreset] : policyCopy.unavailable}

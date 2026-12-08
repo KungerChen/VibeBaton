@@ -737,6 +737,8 @@ describe('4. Launch Card (GuidedLaunchBar.tsx)', () => {
 
       const mainOpenBtn = collectElements(mainLimits, (el) => 'data-open-limits' in el.attributes)[0];
       assert(mainOpenBtn, `Missing [data-open-limits] on main launch card (${locale})`);
+      // Budget and limits open the same project settings: only the limits row keeps the link.
+      expect(collectElements(dom.container, (el) => 'data-open-budget' in el.attributes)).toHaveLength(0);
       await act(async () => {
         (propsOf(mainOpenBtn).onClick as () => void)();
       });
@@ -790,6 +792,7 @@ describe('4. Launch Card (GuidedLaunchBar.tsx)', () => {
 
       const confirmOpenBtn = collectElements(dl, (el) => 'data-open-limits' in el.attributes)[0];
       assert(confirmOpenBtn, `Missing [data-open-limits] in confirmation <dl> (${locale})`);
+      expect(collectElements(dl, (el) => 'data-open-budget' in el.attributes)).toHaveLength(0);
       await act(async () => {
         (propsOf(confirmOpenBtn).onClick as () => void)();
       });

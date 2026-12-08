@@ -42,7 +42,6 @@
 
 .cross-review-confirm__spec {
   color: var(--text-strong);
-  font-family: var(--font-mono);
   font-size: var(--fs-body);
   line-height: 1.4;
   overflow-wrap: anywhere;
