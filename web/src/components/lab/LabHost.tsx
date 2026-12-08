@@ -191,6 +191,7 @@ export function LabHost({ client, active, apiMode, sharedRecipeHash, onToast, on
             stepCount={lab.stepCount}
             currentEvent={lab.currentEvent}
             disabled={lab.stepCount === 0}
+            validationFailed={lab.validation?.valid === false}
           />
         </CanvasWorkspace>
       </main>

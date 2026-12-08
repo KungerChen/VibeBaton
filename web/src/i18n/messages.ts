@@ -30,6 +30,7 @@ const GUIDED_M3_EN = {
     scanning: 'Scanning tools...',
     rescan: 'Scan again',
     details: 'Show tool details',
+    hideDetails: 'Hide tool details',
     empty: 'No coding tools found yet.',
   },
   installConfirm: {
@@ -550,6 +551,7 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     scanning: '正在扫描工具……',
     rescan: '重新扫描',
     details: '查看工具详情',
+    hideDetails: '收起工具详情',
     empty: '尚未找到编程工具。',
   },
   installConfirm: {
@@ -1493,7 +1495,7 @@ const PALETTE_EN = {
     'settings.project': `${SETTINGS_EN.title}: ${SETTINGS_EN.project}`,
     'settings.data': `${SETTINGS_EN.title}: ${SETTINGS_EN.data}`,
     'dock.timeline': 'Dock: Timeline',
-    'dock.terminal': 'Dock: Terminal',
+    'dock.terminal': 'Dock: Model calls',
     'dock.gates': 'Dock: Gates',
     'dock.relay': 'Dock: Relay',
     'nav.glossary': 'Glossary',
@@ -1532,7 +1534,7 @@ const PALETTE_ZH: StringShape<typeof PALETTE_EN> = {
     'settings.project': `${SETTINGS_ZH.title}：${SETTINGS_ZH.project}`,
     'settings.data': `${SETTINGS_ZH.title}：${SETTINGS_ZH.data}`,
     'dock.timeline': '底栏：时间线',
-    'dock.terminal': '底栏：终端',
+    'dock.terminal': '底栏：模型调用',
     'dock.gates': '底栏：门禁',
     'dock.relay': '底栏：接力泳道',
     'nav.glossary': '术语表',
@@ -2811,7 +2813,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       exportRecipeModal: {
         title: 'Export recipe',
-        assurance: 'Contains only the workflow structure and each node\'s model choice. No keys or project files.',
+        assurance: 'Contains the workflow structure and every node setting as shown on the canvas, including models and gate commands. No run records or project files. Check the JSON preview before sharing.',
         download: 'Download .baton.json',
         copyJson: 'Copy JSON',
         copyLink: 'Copy recipe link',
@@ -3154,7 +3156,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       legendEdgesTitle: 'What the edge colours mean',
       legendEdges: [
         { tone: 'normal', name: 'Forward / pass', desc: 'Normal forward handoff (labeled pass or approve; blue pulse while active, neutral once traversed).' },
-        { tone: 'retry', name: 'Self-heal / minor fix', desc: 'Sent back for rework when a check fails or review rejects (labeled fail, reject, or minor_fix); retries are capped by Max loops on the gate and reviewer nodes.' },
+        { tone: 'retry', name: 'Self-heal / minor fix', desc: 'Sent back for rework when a check fails or review rejects (labeled fail, reject, or minor_fix); the Max loops set on the retry edge itself caps the rounds; if the edge has none, the setting on a node in the loop applies.' },
         { tone: 'escalate', name: 'Circuit-breaker escalate', desc: 'Escalation handoff path (labeled escalate) handing stuck L3 tasks to L2 specialists.' },
       ],
       shortcutsTitle: 'Shortcuts & tips',
@@ -4262,7 +4264,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       exportRecipeModal: {
         title: '导出配方',
-        assurance: '只含流程结构和各节点的模型选择，不含密钥和项目文件。',
+        assurance: '包含流程结构和画布上各节点的全部设置（含模型与门禁命令），不含运行记录和项目文件。分享前请在 JSON 预览里检查一遍。',
         download: '下载 .baton.json',
         copyJson: '复制 JSON',
         copyLink: '复制配方链接',
@@ -4605,7 +4607,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       legendEdgesTitle: '连线颜色说明',
       legendEdges: [
         { tone: 'normal', name: '正常推进 / 校验通过', desc: '正常推进交接边（标有「通过」或「批准」；进行中为蓝色脉冲，已走过为中性实线）。' },
-        { tone: 'retry', name: '本地自愈 / 退回修改', desc: '检查没通过或审校驳回时退回重做（标有「失败」「驳回」或「返修」），重做次数受门禁和审校节点上的「最大循环」限制。' },
+        { tone: 'retry', name: '本地自愈 / 退回修改', desc: '检查没通过或审校驳回时退回重做（标有「失败」「驳回」或「返修」），重做次数以这条退回连线自己的「最大循环」为准；连线没设时，才用循环里节点上的设置。' },
         { tone: 'escalate', name: '熔断升级专家接管', desc: '升级交接路径（标有「升级」），在低成本节点连续阻塞时自动转交专家级模型。' },
       ],
       shortcutsTitle: '常用快捷键',

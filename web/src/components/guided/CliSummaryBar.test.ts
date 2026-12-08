@@ -1,6 +1,6 @@
 import { createElement, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type { CliScanEntry, CliScanResult, CliScanStatus } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
@@ -41,6 +41,7 @@ function renderBar(locale: 'en' | 'zh', props: Partial<CliSummaryBarProps> = {})
       onScan: props.onScan ?? (() => {}),
       onOpenDetails: props.onOpenDetails ?? (() => {}),
       detailsOpen: props.detailsOpen,
+      onCloseDetails: props.onCloseDetails,
     }),
   }));
 }
@@ -131,11 +132,17 @@ describe('CliSummaryBar', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  test('hides Show details while the details list is already open', () => {
+  test('while the details list is open the same button closes it and reports expanded', () => {
     const copy = MESSAGES.en.guided.m3.cliSummary;
-    const html = renderBar('en', { scan: scanWith(['ready']), detailsOpen: true });
+    const onCloseDetails = vi.fn();
+    const onOpenDetails = vi.fn();
+    const html = renderBar('en', { scan: scanWith(['ready']), detailsOpen: true, onCloseDetails, onOpenDetails });
+    expect(visibleText(html)).toContain(copy.hideDetails);
     expect(visibleText(html)).not.toContain(copy.details);
-    expect(vi.mocked(Button)).toHaveBeenCalledTimes(1);
-    expect(visibleText(html)).toContain(copy.rescan);
+    const toggle = vi.mocked(Button).mock.calls.map(([props]) => props).find((props) => props['aria-expanded'] === true);
+    assert(toggle, 'Expected the details toggle to report aria-expanded');
+    (toggle.onClick as () => void)();
+    expect(onCloseDetails).toHaveBeenCalledOnce();
+    expect(onOpenDetails).not.toHaveBeenCalled();
   });
 });

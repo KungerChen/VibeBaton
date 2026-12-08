@@ -9,8 +9,9 @@ export interface CliSummaryBarProps {
   scanning: boolean;
   onScan(): void;
   onOpenDetails(): void;
-  /** The details list is already open, so the Show details action is hidden. */
+  /** The details list is open: the same button then closes it, so focus never lands on a removed control. */
   detailsOpen?: boolean;
+  onCloseDetails?(): void;
 }
 
 function countStatuses(scan: CliRegistryScanResponse['scan'] | null): Record<CliScanStatus, number> {
@@ -25,7 +26,7 @@ function countStatuses(scan: CliRegistryScanResponse['scan'] | null): Record<Cli
 }
 
 /** A presentational leaf: its parent owns the scan, the details panel and all API calls. */
-export function CliSummaryBar({ scan, scanning, onScan, onOpenDetails, detailsOpen = false }: CliSummaryBarProps) {
+export function CliSummaryBar({ scan, scanning, onScan, onOpenDetails, detailsOpen = false, onCloseDetails }: CliSummaryBarProps) {
   const { messages } = useI18n();
   const copy = messages.guided.m3.cliSummary;
   const titleId = useId();
@@ -62,7 +63,10 @@ export function CliSummaryBar({ scan, scanning, onScan, onOpenDetails, detailsOp
         <Button size="sm" variant="ghost" disabled={scanning} onClick={onScan}>
           {scanning ? copy.scanning : scan ? copy.rescan : copy.scan}
         </Button>
-        {detailsOpen ? null : <Button size="sm" variant="ghost" onClick={onOpenDetails}>{copy.details}</Button>}
+        <Button size="sm" variant="ghost" aria-expanded={detailsOpen}
+          onClick={detailsOpen && onCloseDetails ? onCloseDetails : onOpenDetails}>
+          {detailsOpen && onCloseDetails ? copy.hideDetails : copy.details}
+        </Button>
       </div>
     </section>
   );

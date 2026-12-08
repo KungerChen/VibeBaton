@@ -51,6 +51,8 @@ export interface PlaybackBarProps {
   stepCount: number;
   currentEvent: GraphTraceEvent | null;
   disabled?: boolean;
+  /** The current workflow failed validation, so there is nothing to rehearse yet. */
+  validationFailed?: boolean;
 }
 
 export type NodePatch = ModelPinFields & {

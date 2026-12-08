@@ -52,6 +52,7 @@ export function PlaybackBar({
   stepCount,
   currentEvent,
   disabled = false,
+  validationFailed = false,
 }: PlaybackBarProps) {
   const { locale, messages } = useI18n();
   const scenarioHintId = useId();
@@ -79,7 +80,7 @@ export function PlaybackBar({
       ]
         .filter((part): part is string => Boolean(part))
         .join(' · ')
-    : disabled && !replayActive
+    : validationFailed && !replayActive
       ? messages.playback.waitValidation
       : messages.playback.ready;
   const eventLabel = replayActive && currentEvent?.message ? currentEvent.message : defaultEventLabel;

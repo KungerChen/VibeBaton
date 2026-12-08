@@ -118,16 +118,20 @@ describe('PlaybackBar mode clarity and transport controls', () => {
     expect(html).toMatch(/<button(?=[^>]*disabled="")(?=[^>]*aria-label="Play")[^>]*>/);
   });
 
-  test('explains that rehearsal waits for validation instead of claiming Ready when disabled', () => {
-    const disabled = renderBar({ disabled: true, stepCount: 0, stepIndex: 0 });
-    expect(disabled).toContain(MESSAGES.en.playback.waitValidation);
-    expect(disabled).not.toContain(`>${MESSAGES.en.playback.ready}<`);
+  test('says rehearsal waits for validation only when validation failed', () => {
+    const invalid = renderBar({ disabled: true, validationFailed: true, stepCount: 0, stepIndex: 0 });
+    expect(invalid).toContain(MESSAGES.en.playback.waitValidation);
+    expect(invalid).not.toContain(`>${MESSAGES.en.playback.ready}<`);
+
+    // Still validating, or the simulation itself failed: no claim about validation.
+    const pending = renderBar({ disabled: true, stepCount: 0, stepIndex: 0 });
+    expect(pending).not.toContain(MESSAGES.en.playback.waitValidation);
 
     const enabled = renderBar({ disabled: false });
     expect(enabled).toContain(`>${MESSAGES.en.playback.ready}<`);
     expect(enabled).not.toContain(MESSAGES.en.playback.waitValidation);
 
-    const replay = renderBar({ disabled: true, replayActive: true });
+    const replay = renderBar({ disabled: true, validationFailed: true, replayActive: true });
     expect(replay).not.toContain(MESSAGES.en.playback.waitValidation);
   });
 });
