@@ -16,12 +16,14 @@ export interface ApprovalPolicyPickerProps {
   disabled?: boolean;
   /** Shown after the title inside the legend, e.g. a scope badge. */
   titleAddon?: ReactNode;
+  /** One line under the title saying what the choice controls. */
+  description?: ReactNode;
 }
 
 const presets = Object.keys(APPROVAL_PRESETS) as (keyof typeof APPROVAL_PRESETS)[];
 
 /** Controlled gate selection. The caller owns persistence and the primary action. */
-export function ApprovalPolicyPicker({ gates, onChange, scope, disabled = false, titleAddon }: ApprovalPolicyPickerProps) {
+export function ApprovalPolicyPicker({ gates, onChange, scope, disabled = false, titleAddon, description }: ApprovalPolicyPickerProps) {
   const { messages } = useI18n();
   const copy = messages.approvalPolicy;
   const id = useId();
@@ -41,12 +43,14 @@ export function ApprovalPolicyPicker({ gates, onChange, scope, disabled = false,
         className="approval-policy-picker__group"
         role="radiogroup"
         aria-labelledby={`${id}-label`}
+        aria-describedby={description ? `${id}-description` : undefined}
         disabled={disabled}
       >
         <legend className="approval-policy-picker__legend" id={`${id}-label`}>
           {scope === 'project' ? copy.projectTitle : copy.runTitle}
           {titleAddon ? <> {titleAddon}</> : null}
         </legend>
+        {description ? <p className="approval-policy-picker__description" id={`${id}-description`}>{description}</p> : null}
         <div className="approval-policy-picker__options">
           {presets.map((name) => (
             <label className="approval-policy-picker__option" key={name}>

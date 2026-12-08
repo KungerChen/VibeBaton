@@ -250,7 +250,6 @@
   display: flex;
   flex: 1 1 auto;
   align-items: center;
-  justify-content: space-between;
   gap: 0.75rem;
   min-width: 0;
   padding: 0;
@@ -261,4 +260,10 @@
 }
 .settings-centre .settings-role__toggle::after { content: '›'; color: var(--muted-foreground); transition: transform 150ms; }
 .settings-centre .settings-role__toggle[aria-expanded='true']::after { transform: rotate(90deg); }
-.settings-role__summary { min-width: 0; color: var(--muted-foreground); font-size: var(--fs-meta); text-align: end; overflow-wrap: anywhere; }
+.settings-role__summary { min-width: 0; margin-inline-start: auto; color: var(--muted-foreground); font-size: var(--fs-meta); text-align: end; overflow-wrap: anywhere; }
+/* On a phone the summary moves under the name so neither has to break mid-word. */
+@media (max-width: 30rem) {
+  .settings-centre .settings-role__toggle { display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 0.125rem; }
+  .settings-centre .settings-role__toggle::after { grid-row: 1; grid-column: 2; }
+  .settings-role__summary { grid-row: 2; grid-column: 1 / -1; margin-inline-start: 0; text-align: start; }
+}

@@ -89,7 +89,8 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
       {failed && !config && <p className="settings-placeholder" role="alert">{copy.loadFailed}</p>}
       {!failed && !config && <p className="settings-placeholder" role="status">{messages.settings.layout.loading}</p>}
       {config && rows.map(({ key, label, help }) => {
-        // Applying a suggestion only follows an automatic diagnosis, so it waits for that switch.
+        // Applying a suggestion only follows an automatic diagnosis. The switch stays usable (and focusable);
+        // the description says it has no effect until automatic diagnosis is on.
         const needsAuto = key === 'auto_apply' && !config.auto_on_failure;
         return <SettingsRow key={key} label={<span id={`${id}-${key}`}>{label}</span>}
           description={<span id={`${id}-${key}-help`}>{needsAuto ? copy.autoApplyNeedsAuto : help}</span>}>
@@ -99,7 +100,7 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
             aria-labelledby={`${id}-${key}`}
             aria-describedby={`${id}-${key}-help`}
             data-diagnosis-setting={key}
-            disabled={saving || (needsAuto && !config.auto_apply)}
+            disabled={saving}
             onCheckedChange={() => toggle(key)}
           />
         </SettingsRow>;

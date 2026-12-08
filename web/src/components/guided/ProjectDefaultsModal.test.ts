@@ -168,6 +168,50 @@ describe('ProjectDefaultsModal', () => {
     expect(status.textContent).toContain(copy.presets.custom);
   });
 
+  test('the project approval picker links its one-line purpose to the radio group', async () => {
+    await mountModal();
+    const approval = collectElements(container, (el) => 'data-approval-policy' in el.attributes)[0];
+    assert(approval, 'Expected the default approval policy section');
+    const group = collectElements(approval, (el) => el.attributes.role === 'radiogroup')[0];
+    assert(group, 'Expected the preset radio group');
+    const description = collectElements(approval, (el) => el.attributes.id === group.attributes['aria-describedby'])[0];
+    expect(description?.textContent).toBe(MESSAGES.en.projectDefaults.policyHelp);
+  });
+
+  test('roles fold to a summary that matches the fields and open only when the user clicks', async () => {
+    const { updateRole } = await mountModal();
+    const toggles = collectElements(container, (el) => el.tagName === 'BUTTON' && el.attributes.class === 'settings-role__toggle');
+    expect(toggles).toHaveLength(2);
+    const [planner] = toggles;
+    const fields = () => collectElements(container, (el) => el.attributes.id === planner.attributes['aria-controls'])[0];
+    expect(planner.attributes['aria-expanded']).toBe('false');
+    expect('hidden' in fields()!.attributes).toBe(true);
+    const summary = collectElements(planner, (el) => el.attributes['data-role-summary'] === 'tactical_planner')[0];
+    expect(summary?.textContent).toBe(['Claude Code', 'sonnet', MESSAGES.en.settings.effortNames.high].join(' · '));
+
+    const clickToggle = () => act(async () => (propsOf(planner).onClick as () => void)());
+    await clickToggle();
+    expect(planner.attributes['aria-expanded']).toBe('true');
+    expect('hidden' in fields()!.attributes).toBe(false);
+
+    // An edit keeps the save button in the header, and folding is still the user's choice.
+    const effort = collectElements(fields()!, (el) => el.tagName === 'SELECT' && propsOf(el).name === 'effort')[0];
+    assert(effort, 'Expected the effort select');
+    await act(async () => (propsOf(effort).onChange as (event: unknown) => void)({ currentTarget: { value: 'medium' } }));
+    expect(summary?.textContent).toContain(MESSAGES.en.settings.effortNames.medium);
+    await clickToggle();
+    expect(planner.attributes['aria-expanded']).toBe('false');
+    const save = collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.projectDefaults.save)[0];
+    assert(save, 'Expected the role save button while folded');
+    await clickToggle();
+    await act(async () => {
+      const form = collectElements(container, (el) => el.tagName === 'FORM' && collectElements(el, (child) => child === planner).length > 0)[0];
+      (propsOf(form!).onSubmit as (event: unknown) => void)({ preventDefault() {} });
+    });
+    expect(updateRole).toHaveBeenCalledWith('tactical_planner', { model: 'sonnet@medium' }, workspace);
+    expect(planner.attributes['aria-expanded']).toBe('true');
+  });
+
   test('keeps a custom approval policy draft on save failure and reports a successful retry', async () => {
     const { updateRolesConfig, onSaved, onToast } = await mountModal();
     updateRolesConfig.mockRejectedValueOnce(new Error('Policy save failed'));

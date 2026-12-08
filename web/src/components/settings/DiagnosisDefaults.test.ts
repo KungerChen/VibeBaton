@@ -186,6 +186,19 @@ describe('DiagnosisDefaults in the project settings', () => {
     expect(settingSwitch('auto_on_failure').getAttribute('aria-checked')).toBe('false');
   });
 
+  test.each(['en', 'zh'] as const)('with automatic diagnosis off, auto apply says it has no effect and stays operable (%s)', async (locale) => {
+    const { settingSwitch, settingsPanel, writes } = await mount({ locale, initial: { auto_on_failure: false, auto_apply: true } });
+    const copy = MESSAGES[locale].settings.diagnosis;
+    const toggle = settingSwitch('auto_apply');
+    const help = collectElements(settingsPanel, (el) => el.getAttribute('id') === toggle.getAttribute('aria-describedby'))[0];
+    expect(help?.textContent).toBe(copy.autoApplyNeedsAuto);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(toggle.hasAttribute('disabled')).toBe(false);
+    await click(toggle);
+    expect(writes).toEqual([{ auto_on_failure: false, auto_apply: false }]);
+    expect(settingSwitch('auto_apply').hasAttribute('disabled')).toBe(false);
+  });
+
   test('the Chinese warning names the same consequences and one primary action', async () => {
     const { settingSwitch, confirmDialogs, button } = await mount({ locale: 'zh' });
     await click(settingSwitch('auto_apply'));

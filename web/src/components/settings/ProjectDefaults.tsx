@@ -83,6 +83,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
       setEditedPolicy(null);
       setEditedRoles({});
       setCustomMode({});
+      setOpenRoles({});
       setEditedLimits({});
       setLimitsError(null);
     }
@@ -204,8 +205,8 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
               <legend className={policyGates ? 'sr-only' : 'settings-item__label'}>{policyCopy.projectTitle}</legend>
               {policyGates ? (
                 <>
-                  <p className="settings-item__description">{copy.policyHelp}</p>
-                  <ApprovalPolicyPicker gates={policyGates} scope="project" disabled={saving !== null} onChange={setEditedPolicy} />
+                  <ApprovalPolicyPicker gates={policyGates} scope="project" description={copy.policyHelp}
+                    disabled={saving !== null} onChange={setEditedPolicy} />
                   {(editedPolicy !== null || saving === 'approval_policy') && (
                     <Button variant="outline" size="sm" className="justify-self-start" disabled={saving !== null}
                       aria-busy={saving === 'approval_policy'}
@@ -307,13 +308,18 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
               const efforts = effortOptionsFor(selectedModel, draft.provider, catalog.efforts);
               const custom = customMode[role] === true;
               const roleLabel = translateRole(role, locale);
-              // Collapsed to one summary line; an edited or custom role stays open.
-              const expanded = openRoles[role] === true || Boolean(edits) || custom;
-              const effortName = parsed.effort
+              // Collapsed to one summary line until the user opens it; fields can only be edited while open,
+              // and the save button sits in the header, so folding never hides unsaved work.
+              const expanded = openRoles[role] === true;
+              // The summary mirrors the fields: no effort when the model has none, fast only where the switch shows.
+              const effortUnsupported = Boolean(selectedModel) && !efforts.length;
+              const effortName = effortUnsupported ? '' : parsed.effort
                 ? messages.settings.effortNames[parsed.effort as keyof typeof messages.settings.effortNames] ?? parsed.effort
                 : copy.effortDefault;
+              const fastShown = !effortUnsupported && offersFastSpeed(selectedModel, draft.provider) && Boolean(parsed.effort)
+                && parsed.speed === FAST_SPEED;
               const summary = [formatProviderDisplay(draft.provider), selectedModel?.label ?? parsed.model, effortName,
-                parsed.speed === FAST_SPEED ? messages.guided.setup.speedFast : ''].filter(Boolean).join(' · ');
+                fastShown ? messages.guided.setup.speedFast : ''].filter(Boolean).join(' · ');
               const fieldsId = `${budgetGroupId}-${role}-fields`;
               return (
                 <form key={role} className="settings-item settings-role"
