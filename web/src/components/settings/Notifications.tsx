@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import type { BatonApiClient, NotificationsTestResponse } from '../../api/client';
 import { useI18n } from '../../i18n';
+import { readBrowserNotificationsEnabled, writeBrowserNotificationsEnabled } from '../../engine/attentionAlerts';
 import { Button } from '../ui/button';
+import { Switch } from '../ui/switch';
 import { SettingsGroup, SettingsRow } from './SettingsLayout';
 
 const channels = new Set(['webhook', 'desktop_toast', 'terminal_bell']);
@@ -36,11 +38,29 @@ export function Notifications({ client, permission, requestPermission, local }: 
     catch { setFailed(true); }
     finally { setBusy(false); }
   }
+  const [enabled, setEnabled] = useState(readBrowserNotificationsEnabled);
   const settings = messages.settings;
+  const layout = settings.layout;
+  // The switch shows whether alerts will actually appear: it needs both this device's choice and browser permission.
+  const on = enabled && permission === 'granted';
+  const blocked = permission === 'denied' || permission === 'unsupported';
+  const description = permission === 'denied' ? settings.deniedHelp
+    : permission === 'default' ? layout.browserNotificationsAsk
+      : permission === 'granted' && !enabled ? layout.browserNotificationsOff
+        : layout.notificationsHelp;
+  async function toggle(next: boolean) {
+    setEnabled(next);
+    writeBrowserNotificationsEnabled(next);
+    if (next && permission === 'default') await requestPermission();
+  }
   return <>
     <SettingsGroup title={settings.permission} scope="device">
-      <SettingsRow label={settings[permission]} description={permission === 'denied' ? settings.deniedHelp : settings.layout.notificationsHelp}>
-        {permission === 'default' && <Button size="sm" variant="outline" onClick={requestPermission}>{messages.attention.enableDesktopAlerts}</Button>}
+      <SettingsRow label={layout.browserNotifications} description={<>
+        <span data-notification-permission={permission}>{layout.browserPermission}: {settings[permission]}</span>
+        {' · '}{description}
+      </>}>
+        <Switch aria-label={layout.browserNotifications} checked={on} disabled={blocked}
+          data-browser-notifications onCheckedChange={(next) => void toggle(next)} />
       </SettingsRow>
     </SettingsGroup>
     <SettingsGroup title={settings.projectChannels} scope="project">

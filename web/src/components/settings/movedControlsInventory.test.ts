@@ -377,7 +377,9 @@ describe('mounted Settings Centre', () => {
         { channel: 'https://private.invalid/test', status: 'failed', reason: 'private-token' },
       ] });
     await renderSection('notifications');
-    await click(button(MESSAGES.en.attention.enableDesktopAlerts));
+    // Turning on the device switch while permission is undecided asks the browser.
+    const toggle = collectElements(container, (el) => el.attributes['data-browser-notifications'] !== undefined)[0];
+    await click(toggle);
     expect(props.requestPermission).toHaveBeenCalledOnce();
     const action = button(MESSAGES.en.settings.layout.runTest);
     await click(action);
