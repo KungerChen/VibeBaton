@@ -48,7 +48,6 @@ export function QuickStartModal({
   const { messages } = useI18n();
   const [tab, setTab] = useState<'quickstart' | 'legend' | 'tutorial'>('quickstart');
   const q = messages.quickStart;
-  const caseReplayTutorial = `${messages.transfer.sectionSubtitle} ${messages.transfer.playback.tutorialTooltip}`;
   const startTourButton = onStartTour && (
     <Button
       variant="outline"
@@ -78,7 +77,7 @@ export function QuickStartModal({
       id: 'replay',
       num: 2,
       title: q.steps.watchReplayTitle,
-      desc: `${q.steps.watchReplayDesc} ${caseReplayTutorial}`,
+      desc: q.steps.watchReplayDesc,
       onRun: onWatchReplay,
     },
     {
@@ -93,13 +92,13 @@ export function QuickStartModal({
   return (
     <Modal open={open} wide={tab === 'tutorial'} title={q.title} onClose={onClose}>
       <div className="quick-start">
+        <p className="m-0 text-sm leading-relaxed text-muted-foreground">{q.subtitle}</p>
         {startTourButton && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/35 bg-[var(--accent-soft)] p-3.5">
             <p className="m-0 text-sm font-medium text-text-strong">{messages.tour.startTourBanner}</p>
             {startTourButton}
           </div>
         )}
-        <p className="m-0 text-sm leading-relaxed text-muted-foreground">{q.subtitle}</p>
 
         <div
           className="inline-flex flex-wrap self-start rounded-xl border border-border bg-muted/85 p-1"
@@ -263,7 +262,6 @@ export function QuickStartModal({
                 </section>
               );
             })}
-            {startTourButton && <div>{startTourButton}</div>}
           </div>
         )}
 
