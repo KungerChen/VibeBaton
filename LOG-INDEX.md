@@ -283,3 +283,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261208-001500-browser-notifications-switch | 2026-12-08 | 通知设置加本机开关，关闭后不弹浏览器通知且不动权限；P16 M2-T2「19 个」计数澄清后批准 | [LOG.md:3891](LOG.md#20261208-001500-browser-notifications-switch) | 671c78f 与本条记录
 20261208-013000-credential-verify | 2026-12-08 | 凭据设置加「检查」联网确认密钥；7 个密钥中 5 个有效、Anthropic 需工作区头、助手密钥无端点可查 | [LOG.md:3900](LOG.md#20261208-013000-credential-verify) | 1c13a65 与本条记录
 20261208-014500-assistant-key-label | 2026-12-08 | 凭据列表补「助手 API 密钥（HTTP 端点）」名称 | [LOG.md:3910](LOG.md#20261208-014500-assistant-key-label) | d0e1bd4 与本条记录
+20261208-031500-anthropic-workspace-key | 2026-12-08 | Anthropic 组织级密钥需工作区头：检查带上提供方请求头；整理接入步骤与多用户处理建议 | [LOG.md:3916](LOG.md#20261208-031500-anthropic-workspace-key) | 8ab15b9 与本条记录

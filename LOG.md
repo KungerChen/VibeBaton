@@ -3912,3 +3912,12 @@ Windows 使用 `npm.cmd` 执行前端命令。Vitest 输出 React `act(...)` 提
 
 - **改动**（`d0e1bd4`）：`VIBEBATON_ASSISTANT_API_KEY` 加入 `CredentialKey` 与中英 `keyLabels`：「助手 API 密钥（HTTP 端点）」/`Assistant API Key (HTTP endpoint)`；`i18n.test.ts` 的键清单同步。此前该行直接显示变量名。
 - **验证**：i18n 与设置测试 184 项、类型检查、构建通过；浏览器中该行显示新名称。
+
+<a id="20261208-031500-anthropic-workspace-key"></a>
+### [20261208-031500-anthropic-workspace-key] Anthropic 组织级密钥的工作区：检查带上提供方请求头；给用户的接入步骤
+
+- **背景**：用户问 `ANTHROPIC_API_KEY` 的工作区怎么指定、如何在 VibeBaton 中使用，以及其他用户提供这类密钥时怎么处理。
+- **核对**（Anthropic 文档 manage-claude/api-keys「Select a workspace」）：个人密钥或服务账号密钥可限定到一个工作区或整个组织；组织级密钥每个 Claude API 请求都必须带 `anthropic-workspace-id: wrkspc_...`，否则返回 400（即我们检查到的那条）；工作区 ID 在控制台 Workspaces 页的 ID 列。OpenAI 兼容层（`https://api.anthropic.com/v1/`）同样要求该头。用用户密钥调用 Admin API 列工作区返回 403（无权限），所以 ID 需用户在控制台查看。
+- **代码事实**：baton.toml 的 HTTP 提供方支持 `headers`，`http_provider` 会随请求发送；助手「HTTP API 端点」可直接选用 baton.toml 中的 HTTP 提供方并沿用其请求头。
+- **改动**（`8ab15b9`）：`credential_verify` 在按 baton.toml HTTP 提供方检查时带上该提供方配置的请求头，配好工作区头后检查会显示有效。新增对应单测。Studio 已重启。
+- **建议（给用户）**：优先在控制台新建限定到工作区的密钥替换（无需请求头、权限最小）；保留组织级密钥则在提供方配置工作区头。对其他用户：检查结果遇到「需要工作区」时引导新建工作区密钥，或在本机（而非仓库的 baton.toml）保存工作区 ID 并自动附加——待用户决定是否实现。
