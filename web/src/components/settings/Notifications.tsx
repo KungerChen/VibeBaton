@@ -66,7 +66,7 @@ export function Notifications({ client, permission, requestPermission, local }: 
     <SettingsGroup id="settings-channels" title={settings.projectChannels} scope="project">
       <SettingsRow label={settings.test} description={local ? settings.layout.channelsHelp : settings.localOnly}>
         <Button size="sm" variant="outline" disabled={busy || !local} data-notifications-test onClick={testChannels}>
-          {busy ? settings.testing : settings.layout.runTest}
+          {busy ? settings.testing : result || failed ? settings.layout.runTestAgain : settings.layout.runTest}
         </Button>
       </SettingsRow>
       {(result || failed) && (

@@ -149,6 +149,7 @@ const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   dsh_deepseek: 'DSH',
   openai_http: 'OpenAI API',
   gemini_http: 'Gemini API',
+  anthropic_http: 'Anthropic API',
 };
 
 export function formatProviderDisplay(provider: string): string {

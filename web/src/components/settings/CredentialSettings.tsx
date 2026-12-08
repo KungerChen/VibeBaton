@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { Fragment, useEffect, useId, useState } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { notifyLandingData } from '../../lib/locationLanding';
@@ -83,8 +83,8 @@ export function CredentialSettings({ client, onToast }: CredentialSettingsProps)
         const state = status.source === 'env' ? copy.fromEnv
           : status.configured ? `${copy.savedAs} ${status.masked}` : copy.notSet;
         const result = results[key];
-        return <SettingsRow key={key} label={labels[key] ?? key} description={<><code>{key}</code> · {state}
-          {result && <span className="settings-credential-verdict" data-credential-verdict={result.status}>{' · '}{verdict(result)}</span>}</>}
+        return <Fragment key={key}><SettingsRow label={labels[key] ?? key} description={<><code>{key}</code> · {state}
+          {result && <span className="settings-credential-verdict" data-credential-verdict={result.status}>{verdict(result)}</span>}</>}
           htmlFor={editing === key ? fieldId : undefined}>
           {editing === key ? (
             <form className="settings-credential-form" onSubmit={(event) => {
@@ -111,9 +111,11 @@ export function CredentialSettings({ client, onToast }: CredentialSettingsProps)
             )}
             </>}
           </>}
-        </SettingsRow>;
+        </SettingsRow>
+        {/* An organization-scoped Anthropic key needs its workspace; show the field right under that key. */}
+        {key === 'ANTHROPIC_API_KEY' && status.configured && <AnthropicWorkspaceRow client={client} onToast={onToast} />}
+        </Fragment>;
       })}
-      <AnthropicWorkspaceRow client={client} onToast={onToast} />
     </SettingsGroup>
   );
 }

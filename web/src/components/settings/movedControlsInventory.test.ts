@@ -347,11 +347,13 @@ describe('mounted Settings Centre', () => {
     const lens = find((el) => propsOf(el)['aria-label'] === msg.settings.lens);
     expect(lens.attributes['aria-checked']).toBe('true');
     expect(storage.getItem('vibebaton.termLens')).toBeNull();
-    await click(lens);
-    expect(storage.getItem('vibebaton.termLens')).toBe('off');
+    // Known words are managed while the lens is on; turning the lens off hides that row.
     expect(container.textContent).toContain(msg.settings.layout.knownWords + (locale === 'zh' ? '（1）' : ' (1)'));
     await click(button(msg.settings.resetWords));
     expect(getKnownTermIds()).toEqual([]);
+    await click(lens);
+    expect(storage.getItem('vibebaton.termLens')).toBe('off');
+    expect(container.textContent).not.toContain(msg.settings.layout.knownWords);
     await click(find((el) => 'data-settings-close' in el.attributes));
     expect(props.onClose).toHaveBeenCalledOnce();
     await act(async () => {
@@ -419,7 +421,27 @@ describe('mounted Settings Centre', () => {
     await click(find((el) => el.attributes['data-credential-check'] === 'OPENAI_API_KEY'));
     expect(verify).toHaveBeenCalledWith('OPENAI_API_KEY');
     expect(container.textContent).toContain(`${MESSAGES.en.credentials.verify.invalid} (HTTP 401)`);
-    // The Anthropic workspace ID is a plain, editable device setting under the keys.
+    // The workspace field belongs to an Anthropic key, so it stays hidden while that key is not set.
+    expect(collectElements(container, (el) => el.attributes['data-anthropic-workspace'] !== undefined)).toHaveLength(0);
+    await click(find((el) => el.tagName === 'BUTTON' && propsOf(el)['aria-label'] === `${MESSAGES.en.settings.doctor} codex_sub`));
+    expect(doctor).toHaveBeenCalledWith({ provider: 'codex_sub' });
+    expect(container.textContent).toContain(MESSAGES.en.settings.doctorOk);
+    await click(button(MESSAGES.en.guided.setup.rescan));
+    expect(scan).toHaveBeenCalledTimes(2);
+  });
+
+  test('the Anthropic workspace ID is a plain, editable field right under a set Anthropic key', async () => {
+    setup();
+    vi.spyOn(client, 'getWorkspaceInfo').mockResolvedValue({ path: '/repo' } as never);
+    vi.spyOn(client, 'getCliRegistry').mockResolvedValue({ drivers: [] } as never);
+    vi.spyOn(client, 'getRoles').mockResolvedValue({ providers: {} } as never);
+    vi.spyOn(client, 'scanCliRegistry').mockResolvedValue({ scan: { drivers: [], http_api_keys_present: [] }, lineup: null } as never);
+    vi.spyOn(client, 'listCredentials').mockResolvedValue([
+      { provider_key: 'ANTHROPIC_API_KEY', configured: true, source: 'local_file', masked: 'sk-a••••AAAA' },
+      { provider_key: 'OPENAI_API_KEY', configured: false, source: 'none', masked: '' },
+    ]);
+    vi.spyOn(client, 'getAnthropicWorkspace').mockResolvedValue({ workspace_id: 'wrkspc_01Saved000000' });
+    await renderSection('providers');
     const form = find((el) => el.attributes['data-anthropic-workspace'] !== undefined);
     const field = collectElements(form, (el) => el.tagName === 'INPUT')[0];
     expect(field.attributes.type).toBeUndefined();
@@ -428,11 +450,6 @@ describe('mounted Settings Centre', () => {
     await act(async () => { (propsOf(field).onChange as (e: unknown) => void)({ currentTarget: { value: ' wrkspc_01Newer000000 ' } }); });
     await act(async () => { (propsOf(form).onSubmit as (e: unknown) => void)({ preventDefault() {} }); });
     expect(update).toHaveBeenCalledWith('wrkspc_01Newer000000');
-    await click(find((el) => el.tagName === 'BUTTON' && propsOf(el)['aria-label'] === `${MESSAGES.en.settings.doctor} codex_sub`));
-    expect(doctor).toHaveBeenCalledWith({ provider: 'codex_sub' });
-    expect(container.textContent).toContain(MESSAGES.en.settings.doctorOk);
-    await click(button(MESSAGES.en.guided.setup.rescan));
-    expect(scan).toHaveBeenCalledTimes(2);
   });
 
   test('project budget, role defaults, profiles and custom prices show their storage scope', async () => {
@@ -451,11 +468,11 @@ describe('mounted Settings Centre', () => {
       .toContain(MESSAGES.en.settings.projectDefault);
     // Saved lineups and model pricing live on this device, so they sit under the device data section.
     await renderSection('data');
-    for (const title of [MESSAGES.en.guided.setup.savedProfilesTitle, MESSAGES.en.settings.layout.pricing]) {
+    for (const title of [MESSAGES.en.guided.setup.savedProfilesTitle, MESSAGES.en.settings.layout.costEstimates]) {
       expect(find((el) => el.tagName === 'H3' && el.textContent.includes(title)).textContent).toContain('This device only');
     }
     const autoTeamSwitch = find((el) => el.attributes.role === 'switch'
-      && propsOf(el)['aria-label'] === MESSAGES.en.guided.m3.recommendation.panelAutoTeam);
+      && propsOf(el)['aria-label'] === MESSAGES.en.settings.layout.autoTeam);
     expect(autoTeamSwitch.attributes['aria-checked']).toBe('true');
     await click(autoTeamSwitch);
     expect(saveLastUsed).toHaveBeenCalledWith(expect.objectContaining({ ...props.lineup, panel_auto_team: false }));
@@ -551,7 +568,7 @@ describe('mounted Settings Centre', () => {
     for (const text of [goldenCase.title, 'This device only', '/sample', '4.2.1', MESSAGES.en.header.localConnected]) expect(container.textContent).toContain(text);
     await click(button(MESSAGES.en.settings.remove));
     expect(JSON.parse(storage.getItem(SAVED_CASES_KEY)!)).toEqual([]);
-    await click(button(MESSAGES.en.guided.m3.session.reset));
+    await click(button(MESSAGES.en.settings.layout.draftResetButton));
     expect(reset).not.toHaveBeenCalled();
     await click(button(MESSAGES.en.guided.m3.session.confirmReset));
     expect(reset).toHaveBeenCalledExactlyOnceWith(workspace);

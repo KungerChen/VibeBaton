@@ -180,7 +180,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
       {config && (
         <fieldset className="settings-fieldset" disabled={saving !== null}>
           <legend className="sr-only">{copy.title}</legend>
-          <SettingsGroup id="settings-run-policy" title={layout.runPolicy} scope="project" note={copy.description}>
+          <SettingsGroup id="settings-run-policy" title={layout.runPolicy} scope="project">
             <SettingsRow label={<Term id="budget-profile">{copy.budget}</Term>} description={layout.budgetHelp}>
               <div className="settings-segmented" role="radiogroup" aria-label={copy.budget}>
                 {profiles.map((profile) => (

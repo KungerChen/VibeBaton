@@ -90,8 +90,8 @@ export function ProjectLineups({ client, draft, onSaved }: { client: BatonApiCli
       <Input aria-describedby={scopeId} aria-label={setup.saveProfilePlaceholder} placeholder={setup.saveProfilePlaceholder} value={name} onChange={(event) => setName(event.target.value)} />
       <Button type="submit" size="sm" variant="outline" aria-describedby={scopeId} disabled={busy || !name.trim()}>{draft ? settings.saveCurrent : settings.saveDefaults}</Button>
     </form>
-    <SettingsRow label={m3.recommendation.panelAutoTeam} description={m3.recommendation.panelAutoTeamHint}>
-      <Switch aria-describedby={scopeId} aria-label={m3.recommendation.panelAutoTeam}
+    <SettingsRow label={settings.layout.autoTeam} description={settings.layout.autoTeamHelp}>
+      <Switch aria-describedby={scopeId} aria-label={settings.layout.autoTeam}
         checked={panelAutoTeam} disabled={busy} onCheckedChange={(on) => void toggleAutoTeam(on)} />
     </SettingsRow>
     {failed && <p className="settings-placeholder" role="alert">{settings.failed}</p>}

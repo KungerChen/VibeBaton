@@ -74,7 +74,7 @@ export function DataSection({ client, mode, resetSession, lineup, onLineupSaved,
   const layout = copy.layout;
   return <>
     {local && <ProjectLineups client={client} draft={lineup ?? null} onSaved={onLineupSaved} />}
-    {local && <SettingsGroup title={layout.pricing} scope="device">
+    {local && <SettingsGroup title={layout.costEstimates} scope="device">
       <SettingsRow label={layout.pricing} description={layout.pricingHelp}>
         <Button size="sm" variant="outline" data-open-pricing onClick={() => setPricingOpen(true)}>{layout.pricingOpen}</Button>
       </SettingsRow>
@@ -87,13 +87,13 @@ export function DataSection({ client, mode, resetSession, lineup, onLineupSaved,
       </SettingsRow>)}
     </SettingsGroup>
     <SettingsGroup id="settings-session" title={session.draftTitle}>
-      <SettingsRow label={session.reset} description={confirm ? session.resetConfirm : layout.resetHelp}>
+      <SettingsRow label={layout.draftReset} description={confirm ? session.resetConfirm : layout.resetHelp}>
         {confirm ? (
           <span data-confirm-open="true" className="settings-item__control">
             <Button size="sm" variant="outline" disabled={busy} onClick={reset}>{session.confirmReset}</Button>
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm(false)}>{session.cancel}</Button>
           </span>
-        ) : <Button size="sm" variant="outline" disabled={mode !== 'local' || (!resetSession && !workspace)} onClick={() => setConfirm(true)}>{session.reset}</Button>}
+        ) : <Button size="sm" variant="outline" disabled={mode !== 'local' || (!resetSession && !workspace)} onClick={() => setConfirm(true)}>{layout.draftResetButton}</Button>}
       </SettingsRow>
       {failed && <p className="settings-placeholder" role="alert">{session.resetFailed}</p>}
     </SettingsGroup>

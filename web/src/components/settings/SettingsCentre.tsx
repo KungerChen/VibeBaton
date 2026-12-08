@@ -112,10 +112,11 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
         {section === 'preferences' && <Preferences />}
         {section === 'notifications' && <Notifications {...{ client, permission, requestPermission, local }} />}
         {section === 'providers' && local && <>
-          <CliScanCacheSetting client={client} onToast={onToast} />
-          <CredentialSettings client={client} onToast={onToast} />
+          {/* Most-used first: the tools and their checks, then keys, then the scan cache. */}
           <GuidedSetupStep locale={locale} api={client} providersOnly deferInitialScan={landingPending}
             activePrimary={false} onReady={() => {}} />
+          <CredentialSettings client={client} onToast={onToast} />
+          <CliScanCacheSetting client={client} onToast={onToast} />
         </>}
         {section === 'assistant' && local && <AssistantSettings onToast={onToast} running={running}
           onProfileSaved={assistantStore.setProfile} />}

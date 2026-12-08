@@ -15,7 +15,8 @@ function DoctorCheck({ provider, check, locale }: { provider: string; check: Doc
     try { setStatus((await check({ provider })).ok ? 'doctorOk' : 'doctorFailed'); }
     catch { setStatus('doctorFailed'); }
   }
-  return <SettingsRow label={formatProviderDisplay(provider)} description={<code>{provider}</code>}>
+  const [before, after = ''] = copy.layout.doctorItem.split('{name}');
+  return <SettingsRow label={formatProviderDisplay(provider)} description={<>{before}<code>{provider}</code>{after}</>}>
     {status && <span role="status" className="settings-pill" data-state={status}>{copy[status]}</span>}
     <Button size="sm" variant="outline" disabled={status === 'working'} aria-label={copy.doctor + ' ' + provider} onClick={run}>
       {copy.layout.check}
@@ -97,7 +98,7 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
           </SettingsRow>;
         })}
       </SettingsGroup>}
-      {doctorRole && !!doctorProviders?.length && <SettingsGroup title={settings.doctor} note={settings.layout.doctorHelp}>
+      {doctorRole && !!doctorProviders?.length && <SettingsGroup title={settings.doctor} scope="project" note={settings.layout.doctorHelp}>
         {doctorProviders.map((provider) => <DoctorCheck key={provider} provider={provider} check={doctorRole} locale={locale} />)}
       </SettingsGroup>}
     </>;

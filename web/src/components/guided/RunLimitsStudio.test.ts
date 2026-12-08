@@ -619,7 +619,7 @@ describe('3. Settings Centre (ProjectDefaults.tsx)', () => {
     for (const [field, badValue, expectedLabel] of [
       ['max_invocations', '1.5', 'Model invocations'],
       ['max_invocations', '-1', 'Model invocations'],
-      ['max_reported_cost_usd', 'abc', 'Reported cost (USD)'],
+      ['max_reported_cost_usd', 'abc', 'Reported cost limit (USD)'],
     ] as const) {
       const { container, updateRunLimits } = await mountProjectDefaults('en');
       const form = collectElements(container, (el) => el.tagName === 'FORM' && 'data-run-limits' in el.attributes)[0];

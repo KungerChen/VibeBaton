@@ -94,10 +94,10 @@ export function Preferences() {
       <SettingsRow label={copy.lens} description={layout.lensHelp}>
         <Switch aria-label={copy.lens} checked={on} onCheckedChange={setTermLensOn} />
       </SettingsRow>
-      <SettingsRow label={layout.knownWords + count}
-        description={<>{copy.knownWordsHelp}{locale === 'en' && ' '}<Term id="local-storage">{copy.browserStorage}</Term>{locale === 'zh' ? '。' : '.'}</>}>
+      {/* Known words only matter while the lens marks terms. */}
+      {on && <SettingsRow label={layout.knownWords + count} description={<>{copy.knownWordsMarked}{' '}{copy.knownWordsHelp}{locale === 'en' && ' '}<Term id="local-storage">{copy.browserStorage}</Term>{locale === 'zh' ? '。' : '.'}</>}>
         <Button size="sm" variant="outline" disabled={!knownTermIds.length} onClick={resetKnownTerms}>{copy.resetWords}</Button>
-      </SettingsRow>
+      </SettingsRow>}
     </SettingsGroup>
   </>;
 }

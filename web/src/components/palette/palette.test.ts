@@ -1036,12 +1036,12 @@ describe('App navigation palette', () => {
     const settings = find('[data-settings-centre]');
     const copy = MESSAGES.en.guided.m3.session;
     const button = (label: string) => collectElements(settings, (el) => el.tagName === 'BUTTON' && el.textContent === label)[0];
-    clickElement(button(copy.reset));
+    clickElement(button(MESSAGES.en.settings.layout.draftResetButton));
     find('[data-confirm-open="true"]', settings);
     expect(dispatchKey(button(copy.cancel), 'k', { ctrlKey: true }).defaultPrevented).toBe(true);
     expect(palette()).toHaveLength(0);
     clickElement(button(copy.cancel));
-    dispatchKey(button(copy.reset), 'k', { ctrlKey: true });
+    dispatchKey(button(MESSAGES.en.settings.layout.draftResetButton), 'k', { ctrlKey: true });
     expect(palette()[0]?.open).toBe(true);
   });
 
