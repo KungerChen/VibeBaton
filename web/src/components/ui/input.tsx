@@ -1,5 +1,6 @@
 import type { ComponentProps } from 'react';
 import { cn } from '../../lib/utils';
+import './ui.css';
 
 export function Label({ className, ...props }: ComponentProps<'label'>) {
   return (
@@ -22,5 +23,5 @@ export function Textarea({ className, ...props }: ComponentProps<'textarea'>) {
 }
 
 export function Select({ className, ...props }: ComponentProps<'select'>) {
-  return <select className={cn(fieldBaseClass, 'h-8.5 cursor-pointer', className)} {...props} />;
+  return <select className={cn(fieldBaseClass, 'ui-select h-8.5 cursor-pointer', className)} {...props} />;
 }
