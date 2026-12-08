@@ -288,3 +288,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261208-100000-p16-final-gate-merge | 2026-12-08 | Phase 16 终审：P16 改动三方应用到 main，解 11 处冲突，全量门禁与 8 组走查通过 | [LOG.md:3951](LOG.md#20261208-100000-p16-final-gate-merge) | 本条所在合并提交
 20261208-120000-anthropic-workspace-id | 2026-12-08 | 本机 Anthropic 工作区 ID：凭据设置新增输入，发往 api.anthropic.com 的请求自动带工作区头 | [LOG.md:3965](LOG.md#20261208-120000-anthropic-workspace-id) | 57d0b44 与本条记录
 20261208-123000-anthropic-http-provider | 2026-12-08 | 本机 baton.toml 加 anthropic_http 提供方；修检查缺 anthropic-version 头 | [LOG.md:3976](LOG.md#20261208-123000-anthropic-http-provider) | 49b2d58 与本条记录
+20261208-131500-assistant-on-anthropic-http | 2026-12-08 | 助手切到 anthropic_http / claude-opus-5-5，检测连接四项通过 | [LOG.md:3984](LOG.md#20261208-131500-assistant-on-anthropic-http) | 本条记录

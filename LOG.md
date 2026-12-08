@@ -3980,3 +3980,9 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **配置**（本机 `.baton/baton.toml`，该文件含用户本机改动，按惯例不提交；修改前备份在 scratchpad `baton.toml.before-anthropic`）：在 `gemini_http` 之后加 `[providers.anthropic_http]`：`type = "http"`、`base_url = "https://api.anthropic.com/v1"`、`api_key_env = "ANTHROPIC_API_KEY"`、`max_concurrency = 1`、`cooldown_backoff_sec = [60, 300, 900]`，不写工作区头（由本机设置自动附加）。配置加载与 Studio 角色接口均能列出该提供方。
 - **修复**（`49b2d58`）：加了提供方后，检查改为按提供方以 Bearer 访问 `/v1/models`，返回 400「anthropic-version: header is required」。原生接口需要版本头，对话走的兼容接口 `/chat/completions` 不需要，所以只影响检查。`credential_verify` 对 `api.anthropic.com` 的请求补 `anthropic-version: 2023-06-01`，新增单测。重启后经提供方检查为有效（HTTP 200）。
 - **未验证**：没有发真实对话请求（会计费）；用户在助手设置中选用该提供方并「检测连接」时会发一次短请求。
+
+<a id="20261208-131500-assistant-on-anthropic-http"></a>
+### [20261208-131500-assistant-on-anthropic-http] 助手切到 anthropic_http（claude-opus-5-5），检测连接四项通过
+
+- **操作**（用户要求，本机配置、无代码改动）：先用 `POST /api/assistant/probe` 以 `{"source": "anthropic_http", "model": "claude-opus-5-5"}` 检测，plain、SSE 文本、工具、流式工具四项均通过，能力档为 `query_on_demand_stream`（可按需查项目），工作区头由本机设置自动附加。随后 `PUT /api/assistant/config` 保存：`mode = api`，`api.source = anthropic_http`，`api.model = claude-opus-5-5`，思考强度留空（兼容接口忽略 reasoning_effort）。原 CLI 设置（dsh_opencode / deepseek-v4.1-flash / high）保留在配置里，切回只需选「本机 CLI 工具」。切换前的配置备份在 scratchpad `assistant_config_before.json`。
+- **验证**：设置页显示连接方式「HTTP API 端点」、来源 anthropic_http、模型 claude-opus-5-5。检测连接发了一次短的真实请求（计入 Anthropic 账单）。
