@@ -159,7 +159,10 @@ describe('ExportBar', () => {
       selectedSessionIds: ['session-9'],
       expectedWorkspace: workspace,
     });
+    expect(container.textContent).not.toContain('Ticked:');
     await choose(container, 0, 'selected');
+    const statuses = collectElements(container, (element) => element.attributes.role === 'status');
+    expect(statuses.map((element) => element.textContent)).toEqual(['Ticked: 1 memories, 1 conversations']);
     await choose(container, 1, 'json');
     await toggleRedaction(container);
     expect(redactionSwitch(container).attributes['aria-checked']).toBe('false');
@@ -226,5 +229,7 @@ describe('ExportBar', () => {
     expect(toggle.attributes['aria-labelledby']).toBeDefined();
     expect(collectElements(container, (element) => element.attributes.id === toggle.attributes['aria-labelledby']))
       .toHaveLength(1);
+    const hint = collectElements(container, (element) => element.attributes.id === toggle.attributes['aria-describedby']);
+    expect(hint.map((element) => element.textContent)).toEqual([ASSISTANT_STRINGS.en.export.redactedHint]);
   });
 });

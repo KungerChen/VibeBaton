@@ -117,15 +117,23 @@ export function ExportBar({
             id={`${id}-redacted`}
             checked={redacted}
             aria-labelledby={`${id}-redacted-label`}
+            aria-describedby={`${id}-redacted-hint`}
             onCheckedChange={setRedacted}
           />
         </div>
       </div>
-      {emptySelection && (
+      <p className="assistant-export-bar__hint" id={`${id}-redacted-hint`}>{copy.redactedHint}</p>
+      {emptySelection ? (
         <p className="assistant-export-bar__hint" role="status">
           {ASSISTANT_STRINGS[language].errors.EMPTY_SELECTION}
         </p>
-      )}
+      ) : scope === 'selected' ? (
+        <p className="assistant-export-bar__hint" role="status">
+          {copy.selectedCount
+            .replace('{memories}', String(selectedMemoryIds.length))
+            .replace('{sessions}', String(selectedSessionIds.length))}
+        </p>
+      ) : null}
       {error !== null && <p className="assistant-export-bar__error" role="alert">{error}</p>}
       <Button
         className="assistant-export-bar__download"

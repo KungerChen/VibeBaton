@@ -333,6 +333,9 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
           </div>
         </div>
         <ModeToggle mode={state.mode} onChange={selectMode} locale={language} disabled={generating} />
+        <p className="assistant-panel__mode-hint">
+          {temporary ? copy.conversationMode.temporaryHint : copy.conversationMode.projectHint}
+        </p>
         <p className="assistant-panel__meta">
           {canSend && state.connection ? (() => {
             const connection = state.connection;

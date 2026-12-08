@@ -64,6 +64,42 @@ export function OfflineGuide({ locale, readiness = [] }: OfflineGuideProps) {
   return (
     <div className="offline-guide" aria-labelledby={titleId}>
       <h2 className="offline-guide__title" id={titleId}>{copy.tierLabels.offline}</h2>
+      <p className="offline-guide__intro">{copy.offlineGuide.intro}</p>
+
+      <section className="offline-guide__readiness" aria-labelledby={readinessId}>
+        <h3 className="offline-guide__label" id={readinessId}>{copy.offlineGuide.readiness}</h3>
+        {readiness.length === 0 ? (
+          <p className="offline-guide__empty" role="status">
+            {MESSAGES[locale].guided.m3.readiness.noTeam}
+          </p>
+        ) : (
+          <ul className="offline-guide__checklist" aria-label={copy.offlineGuide.readiness}>
+            {readiness.map((provider) => {
+              const ready = provider.provider_ready && provider.credential_ready;
+              return (
+                <li
+                  key={provider.provider_id}
+                  className="offline-guide__check"
+                  data-provider={provider.provider_id}
+                  data-ready={ready ? 'true' : 'false'}
+                >
+                  <span className="offline-guide__check-mark" aria-hidden="true">
+                    {ready ? '✓' : '✕'}
+                  </span>
+                  <span className="offline-guide__check-name">
+                    {formatProviderDisplay(provider.provider_id)}
+                  </span>
+                  <span className="offline-guide__check-status">
+                    {providerReadinessLabel(provider, locale)}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <a className="offline-guide__settings" href="#/settings/assistant">{copy.setUp}</a>
 
       <section className="offline-guide__glossary" aria-label={copy.offlineGuide.searchTerms}>
         <Input
@@ -108,41 +144,6 @@ export function OfflineGuide({ locale, readiness = [] }: OfflineGuideProps) {
           </article>
         ) : null}
       </section>
-
-      <section className="offline-guide__readiness" aria-labelledby={readinessId}>
-        <h3 className="offline-guide__label" id={readinessId}>{copy.offlineGuide.readiness}</h3>
-        {readiness.length === 0 ? (
-          <p className="offline-guide__empty" role="status">
-            {MESSAGES[locale].guided.m3.readiness.noTeam}
-          </p>
-        ) : (
-          <ul className="offline-guide__checklist" aria-label={copy.offlineGuide.readiness}>
-            {readiness.map((provider) => {
-              const ready = provider.provider_ready && provider.credential_ready;
-              return (
-                <li
-                  key={provider.provider_id}
-                  className="offline-guide__check"
-                  data-provider={provider.provider_id}
-                  data-ready={ready ? 'true' : 'false'}
-                >
-                  <span className="offline-guide__check-mark" aria-hidden="true">
-                    {ready ? '✓' : '✕'}
-                  </span>
-                  <span className="offline-guide__check-name">
-                    {formatProviderDisplay(provider.provider_id)}
-                  </span>
-                  <span className="offline-guide__check-status">
-                    {providerReadinessLabel(provider, locale)}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
-
-      <a className="offline-guide__settings" href="#/settings/assistant">{copy.setUp}</a>
     </div>
   );
 }

@@ -466,7 +466,7 @@ describe('AssistantPanel', () => {
     expect(send).not.toHaveBeenCalled();
     expect(startChat).not.toHaveBeenCalled();
     const alert = collectElements(container, (element) => element.attributes.role === 'alert')[0];
-    expect(alert?.textContent).toContain('Remove the secret before sending.');
+    expect(alert?.textContent).toContain('This message seems to contain a secret and was not sent.');
     const link = collectElements(
       container,
       (element) => element.tagName === 'A' && element.attributes.href === '#/settings/assistant',
@@ -556,6 +556,10 @@ describe('AssistantPanel', () => {
         element.attributes['data-assistant-temporary'] === 'true');
       expect(markers().map((element) => element.textContent))
         .toEqual(from === 'temporary' ? [copy.labels.temporary] : []);
+      const modeHints = () => collectElements(container, (element) =>
+        element.attributes.class === 'assistant-panel__mode-hint').map((element) => element.textContent);
+      const hintFor = (mode: typeof from) => (mode === 'temporary' ? copy.temporaryHint : copy.projectHint);
+      expect(modeHints()).toEqual([hintFor(from)]);
 
       await clickButton(container, copy.labels[to]);
 
@@ -564,6 +568,7 @@ describe('AssistantPanel', () => {
       expect(findButton(container, copy.labels[to])?.getAttribute('aria-pressed')).toBe('true');
       expect(markers().map((element) => element.textContent))
         .toEqual(to === 'temporary' ? [copy.labels.temporary] : []);
+      expect(modeHints()).toEqual([hintFor(to)]);
       expect(primaryLabels(container)).toEqual(['Send']);
     },
   );

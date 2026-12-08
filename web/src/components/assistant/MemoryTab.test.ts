@@ -230,7 +230,8 @@ describe('MemoryTab usage bar', () => {
     const used = Array.from(item.content).length;
 
     expect(container.textContent).toContain(`Memory characters (${used} stored / 40 for injection)`);
-    expect(container.textContent).toContain('Entries outside the current injection limit (2)');
+    expect(container.textContent).toContain('Over the injection limit and not given to the assistant: 2 memories');
+    expect(container.textContent).not.toContain(EN.memory.injectionOff);
     const meter = collectElements(container, (element) => element.attributes.role === 'progressbar');
     expect(meter).toHaveLength(1);
     expect(meter[0].attributes['aria-valuemin']).toBe('0');
@@ -249,6 +250,29 @@ describe('MemoryTab usage bar', () => {
     expect(container.textContent).toContain('Memory characters (12 stored / 0 for injection)');
     expect(meter.attributes['aria-valuemax']).toBe('12');
     expect(meter.attributes['aria-valuenow']).toBe('12');
+    expect(container.textContent).toContain(EN.memory.injectionOff);
+    expect(container.textContent).not.toContain('Over the injection limit');
+  });
+
+  test('omits the skipped line when every memory fits or there is nothing to inject', async () => {
+    const fits = await mount(fakeClient(overview([memoryItem('3'.repeat(32), 'Fits')], 40, 0)).client);
+    expect(collectElements(fits.container, (element) => element.attributes.class === 'assistant-memory__skipped'))
+      .toHaveLength(0);
+    act(() => root!.unmount());
+    root = undefined;
+
+    const empty = await mount(fakeClient(overview([], 0, 0)).client);
+    expect(collectElements(empty.container, (element) => element.attributes.class === 'assistant-memory__skipped'))
+      .toHaveLength(0);
+  });
+
+  test('says the project data failed to load instead of blaming the assistant', async () => {
+    const fixture = fakeClient(overview([]));
+    fixture.fetchMemory.mockRejectedValueOnce(new Error('offline'));
+    const { container } = await mount(fixture.client);
+
+    expect(container.textContent).toContain(EN.memoryDrawer.loadFailed);
+    expect(container.textContent).not.toContain(EN.requestFailed);
   });
 });
 
@@ -324,7 +348,7 @@ describe('MemoryTab editing', () => {
     expect(propsOf(editor).value).toBe('Old content');
 
     await change(editor, 'New content');
-    await click(button(row(container, item), EN.confirm));
+    await click(button(row(container, item), EN.memory.save));
 
     expect(fixture.patchMemory).toHaveBeenCalledExactlyOnceWith(item.id, {
       content: 'New content',
@@ -346,7 +370,7 @@ describe('MemoryTab editing', () => {
 
     await click(button(row(container, item), EN.memory.edit));
     await change(textarea(container, `-edit-${item.id}`), 'Conflicting content');
-    await click(button(row(container, item), EN.confirm));
+    await click(button(row(container, item), EN.memory.save));
 
     expect(container.textContent).toContain(EN.errors.MEMORY_CHANGED);
     expect(fixture.fetchMemory).toHaveBeenCalledTimes(2);
@@ -363,12 +387,12 @@ describe('MemoryTab editing', () => {
     const editor = textarea(container, `-edit-${item.id}`);
     await change(editor, '');
     expect(container.textContent).toContain(`Characters (0 / ${MEMORY_CONTENT_LIMIT})`);
-    expect(button(row(container, item), EN.confirm).hasAttribute('disabled')).toBe(true);
+    expect(button(row(container, item), EN.memory.save).hasAttribute('disabled')).toBe(true);
     expect(primaryLabels(container)).toEqual([]);
 
     await change(editor, 'Changed');
-    expect(button(row(container, item), EN.confirm).hasAttribute('disabled')).toBe(false);
-    expect(primaryLabels(container)).toEqual([EN.confirm]);
+    expect(button(row(container, item), EN.memory.save).hasAttribute('disabled')).toBe(false);
+    expect(primaryLabels(container)).toEqual([EN.memory.save]);
   });
 });
 
@@ -481,7 +505,7 @@ describe('MemoryTab keyboard and style constraints', () => {
     expect(checkbox(container, item).attributes['aria-label']).toBe(EN.memory.select);
     expect(primaryLabels(container)).toEqual([]);
     await click(button(row(container, item), EN.memory.edit));
-    expect(primaryLabels(container)).toEqual([EN.confirm]);
+    expect(primaryLabels(container)).toEqual([EN.memory.save]);
 
     const controls = collectElements(container, (element) =>
       ['BUTTON', 'INPUT', 'TEXTAREA', 'SELECT', 'A'].includes(element.tagName));
@@ -520,7 +544,7 @@ describe('MemoryTab keyboard and style constraints', () => {
     expect(primaryLabels(confirmation)).toEqual([EN.confirm]);
 
     await click(button(confirmation, EN.cancel));
-    expect(primaryLabels(container)).toEqual([EN.confirm]);
+    expect(primaryLabels(container)).toEqual([EN.memory.save]);
     expect(collectElements(container, (element) =>
       element.attributes.role === 'group' && element.attributes['aria-label'] === EN.memory.confirmClear)).toHaveLength(0);
 

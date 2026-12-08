@@ -54,6 +54,11 @@ function errorMessage(code: MemoryError, copy: MemoryCopy): string {
   return code === 'REQUEST_FAILED' ? copy.requestFailed : copy.errors[code];
 }
 
+// Reading the list is a local request, not an assistant turn, so a plain failure says so.
+function loadErrorMessage(code: MemoryError, copy: MemoryCopy): string {
+  return code === 'REQUEST_FAILED' ? copy.memoryDrawer.loadFailed : copy.errors[code];
+}
+
 interface EditingMemory {
   item: MemoryItem;
   content: string;
@@ -258,7 +263,7 @@ export function MemoryTab({ locale, client = assistantApi, workspace, onSelectio
   if (!overview && loadError) {
     return (
       <div className="assistant-memory__load-error" role="alert">
-        <p>{errorMessage(loadError, copy)}</p>
+        <p>{loadErrorMessage(loadError, copy)}</p>
         <Button variant="default" primary onClick={reload}>{copy.memoryDrawer.retry}</Button>
       </div>
     );
@@ -271,7 +276,11 @@ export function MemoryTab({ locale, client = assistantApi, workspace, onSelectio
           <p id={`${id}-usage`} className="assistant-memory__usage-text">
             {fill(copy.memory.usage, { used, limit })}
           </p>
-          <p className="assistant-memory__skipped">{fill(copy.memory.skipped, { count: skipped })}</p>
+          {limit === 0 && items.length > 0 ? (
+            <p className="assistant-memory__skipped">{copy.memory.injectionOff}</p>
+          ) : skipped > 0 ? (
+            <p className="assistant-memory__skipped">{fill(copy.memory.skipped, { count: skipped })}</p>
+          ) : null}
         </div>
         <div
           className="assistant-memory__meter"
@@ -287,7 +296,7 @@ export function MemoryTab({ locale, client = assistantApi, workspace, onSelectio
       </section>
 
       {loading ? <p className="assistant-memory__status" role="status">{copy.memoryDrawer.loading}</p> : null}
-      {loadError ? <p className="assistant-memory__error" role="alert">{errorMessage(loadError, copy)}</p> : null}
+      {loadError ? <p className="assistant-memory__error" role="alert">{loadErrorMessage(loadError, copy)}</p> : null}
       {editError ? <p className="assistant-memory__error" role="alert">{errorMessage(editError, copy)}</p> : null}
       {actionError ? <p className="assistant-memory__error" role="alert">{errorMessage(actionError, copy)}</p> : null}
 
@@ -404,7 +413,7 @@ export function MemoryTab({ locale, client = assistantApi, workspace, onSelectio
                           disabled={!editValid || busy}
                           onClick={() => { void saveEdit(); }}
                         >
-                          {copy.confirm}
+                          {copy.memory.save}
                         </Button>
                         <Button variant="ghost" disabled={busy} onClick={cancelEdit}>{copy.cancel}</Button>
                       </div>

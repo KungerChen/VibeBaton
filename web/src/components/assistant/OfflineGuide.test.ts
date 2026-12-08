@@ -115,6 +115,20 @@ describe('OfflineGuide', () => {
     expect(html).not.toContain('<textarea');
   });
 
+  test('explains why it is shown and puts readiness and setup before the glossary', () => {
+    const html = markup('en');
+    const intro = html.indexOf('The assistant cannot answer right now.');
+    const readiness = html.indexOf('Readiness checklist');
+    const settings = html.indexOf('href="#/settings/assistant"');
+    const glossary = html.indexOf('offline-guide__glossary');
+    expect(html.indexOf('Offline guide')).toBeLessThan(intro);
+    expect(intro).toBeGreaterThan(-1);
+    expect(intro).toBeLessThan(readiness);
+    expect(readiness).toBeLessThan(settings);
+    expect(settings).toBeLessThan(glossary);
+    expect(markup('zh')).toContain('助手现在无法回答。');
+  });
+
   test('uses the Chinese labels, definitions, and settings entry', () => {
     const html = markup('zh');
     expect(html).toContain('离线向导');

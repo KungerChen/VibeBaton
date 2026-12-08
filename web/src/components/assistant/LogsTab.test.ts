@@ -277,6 +277,22 @@ describe('LogsTab', () => {
     expect(container.textContent).toContain(COPY.count.replace('{count}', '5'));
   });
 
+  test('says the project data failed to load when the list or a conversation cannot be read', async () => {
+    const fixture = createClient({ sessions: SESSIONS, records: { [NEWER.session_id]: RECORDS } });
+    fixture.fetchLogs.mockRejectedValueOnce(new Error('offline'));
+    const { container } = await mountLogsTab(fixture);
+
+    expect(container.textContent).toContain(ROOT_COPY.memoryDrawer.loadFailed);
+    expect(container.textContent).not.toContain(ROOT_COPY.requestFailed);
+
+    await click(buttonByText(container, ROOT_COPY.memoryDrawer.retry));
+    fixture.fetchLog.mockRejectedValueOnce(new Error('offline'));
+    await click(openButton(container, NEWER.session_id));
+
+    expect(container.textContent).toContain(ROOT_COPY.memoryDrawer.loadFailed);
+    expect(container.textContent).not.toContain(ROOT_COPY.requestFailed);
+  });
+
   test('shows the empty-session message when an opened conversation has no records', async () => {
     const fixture = createClient({ sessions: SESSIONS, records: { [NEWER.session_id]: [] } });
     const { container } = await mountLogsTab(fixture);
