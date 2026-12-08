@@ -11,7 +11,7 @@ const POLL_MS = 3000;
 
 const copy = {
   en: {
-    title: 'Automated checks', none: 'No automated check has run here yet.',
+    title: 'Gate checks', none: 'No gate check has run here yet.',
     running: (index: number, total: number) => `Running check ${index} of ${total}`,
     elapsed: 'Elapsed', limit: 'Time limit', waiting: 'Waiting for the first output…',
     finishedWaiting: 'This check has finished. Its result is being recorded.',
@@ -21,7 +21,7 @@ const copy = {
     took: 'took', output: 'End of the output',
   },
   zh: {
-    title: '自动检查', none: '这里还没有跑过自动检查。',
+    title: '门禁检查', none: '这里还没有跑过门禁检查。',
     running: (index: number, total: number) => `正在跑第 ${index}/${total} 条检查`,
     elapsed: '已用', limit: '上限', waiting: '等待第一行输出…',
     finishedWaiting: '这条检查已经跑完，结果正在记录。',

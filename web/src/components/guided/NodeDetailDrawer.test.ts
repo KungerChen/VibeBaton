@@ -373,6 +373,8 @@ describe('NodeDetailDrawer', () => {
     expect(details?.findByAttr('data-field', 'cost')?.text).toBe('$0.04');
     expect(details?.findByAttr('data-field', 'changed-files')).toBeDefined();
     expect(details?.text).not.toContain(detail.summary);
+    const back = container.findByAttr('class', 'node-detail-drawer__close');
+    expect(back?.text).toBe(MESSAGES.en.guided.nodeDetail.backToOverview);
   });
 
   test('reads the task again when its live status changes and keeps the old detail on screen meanwhile', async () => {
@@ -407,6 +409,8 @@ describe('NodeDetailDrawer', () => {
 
     const alert = container.find('div', (node) => node.attrs.get('role') === 'alert');
     expect(alert?.text).toContain('detail endpoint unavailable');
+    expect(alert?.text).toContain(MESSAGES.en.guided.nodeDetail.loadFailed);
+    expect(alert?.text).not.toContain(MESSAGES.en.guided.nodeDetail.summary);
     expect(field(container, 'cost')).toBeUndefined();
     expect(container.findByAttr('data-term-id', 'plan-dag')).toBeUndefined();
     expect(container.text).toContain(MESSAGES.en.guided.nodeDetail.close);

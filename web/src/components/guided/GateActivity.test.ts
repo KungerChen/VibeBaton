@@ -53,7 +53,7 @@ describe('GateActivity', () => {
       runId: 'r', scope: 'milestone', targetId: 'M1', events: [started(1, 'milestone', 'M1')], receipts: [],
       active: false, locale: 'en',
     }));
-    expect(html).toContain('No automated check has run here yet.');
+    expect(html).toContain('No gate check has run here yet.');
     expect(html).not.toContain('data-field="gate-live"');
   });
 

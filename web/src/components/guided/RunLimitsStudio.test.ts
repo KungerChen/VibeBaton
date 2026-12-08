@@ -1221,6 +1221,9 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
       const html = wb.renderHtml();
       expect(html).toContain(MESSAGES[locale].guided.workbench.pausedBanner);
       expect(html).toContain(MESSAGES[locale].guided.workbench.resumeRun);
+      const actions = /<div class="guided-workbench__paused-actions">([\s\S]*?)<\/div>/.exec(html);
+      assert(actions, 'Missing paused banner actions');
+      expect(actions[1]).toContain(MESSAGES[locale].guided.m3.failed.replan.replace('&', '&amp;'));
       expect(html).not.toContain('data-limit-pause');
       expect(html).not.toContain(locale === 'en' ? 'Limit reached' : '触及上限');
 

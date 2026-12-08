@@ -782,7 +782,6 @@ export function RunOverviewPanel({
         {history && history.runs.length > 0 ? (
           <RunHistorySelect runs={history.runs} value={runId} locale={locale} onSelect={history.onSelect} />
         ) : null}
-        <p className="context-drawer__hint">{copy.overview.hint}</p>
       </div>
       <RunPlanCheck key={runId} events={overviewEvents ?? snapshot.events} historyPending={!overviewEvents} locale={locale} />
       <DrawerDetails panel="overview" locale={locale}>

@@ -327,13 +327,13 @@ export function NodeDetailDrawer({
             )}
           </div>
           <button type="button" className="node-detail-drawer__close" data-primary={primary ? 'true' : undefined} onClick={onClose}>
-            {copy.close}
+            {inline ? copy.backToOverview : copy.close}
           </button>
         </header>
 
         {hasError ? (
           <div className="node-detail-drawer__error" role="alert">
-            <p className="node-detail-drawer__error-label">{copy.summary}</p>
+            <p className="node-detail-drawer__error-label">{copy.loadFailed}</p>
             <p>{errorMessage}</p>
           </div>
         ) : detail && summary ? (

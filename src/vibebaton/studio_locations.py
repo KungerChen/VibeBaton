@@ -146,7 +146,7 @@ LOCATIONS: tuple[StudioLocation, ...] = (
 
     _entry("run.build.dock.timeline", "run.build", "tab", "时间线", "Timeline",
            path=_BUILD, query={"dock": "timeline"}),
-    _entry("run.build.dock.terminal", "run.build", "tab", "终端", "Terminal",
+    _entry("run.build.dock.terminal", "run.build", "tab", "模型调用", "Model calls",
            path=_BUILD, query={"dock": "terminal"}),
     _entry("run.build.dock.gates", "run.build", "tab", "门禁", "Gates",
            path=_BUILD, query={"dock": "gates"}),
@@ -154,7 +154,7 @@ LOCATIONS: tuple[StudioLocation, ...] = (
            path=_BUILD, query={"dock": "relay"}),
     _entry("run.signoff.dock.timeline", "run.signoff", "tab", "时间线", "Timeline",
            path=_SIGNOFF, query={"dock": "timeline"}),
-    _entry("run.signoff.dock.terminal", "run.signoff", "tab", "终端", "Terminal",
+    _entry("run.signoff.dock.terminal", "run.signoff", "tab", "模型调用", "Model calls",
            path=_SIGNOFF, query={"dock": "terminal"}),
     _entry("run.signoff.dock.gates", "run.signoff", "tab", "门禁", "Gates",
            path=_SIGNOFF, query={"dock": "gates"}),

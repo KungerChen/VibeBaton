@@ -1945,7 +1945,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
             ) : null}
             {!viewingOther && confirmingStop && !stale && !stopBusy ? (
               <div className="guided-workbench__notice" role="group" data-confirm-open="true" aria-label={copy.m3.failed.replan}>
-                <span>{locale === 'zh' ? '确认停止此运行并返回蓝图？' : 'Stop this run and return to the blueprint?'}</span>
+                <span>{locale === 'zh' ? '停止这次运行并回到蓝图？回到蓝图后会附上这次运行的摘要和出错的任务，供重新规划。' : 'Stop this run and return to the blueprint? The blueprint step will show this run\'s summary and failed tasks for replanning.'}</span>
                 <button type="button" className="guided-workbench__button guided-workbench__button--primary"
                   data-primary={primaryTarget === 'confirm_stop' ? 'true' : undefined} onClick={() => void stopAndReplan()}>
                   {copy.m3.failed.replan}
@@ -1979,7 +1979,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                     disabled={resumeBusy}
                     onClick={() => { setResumeError(null); setConfirmingStop(true); }}
                   >
-                    {copy.workbench.newBlueprint}
+                    {copy.m3.failed.replan}
                   </button>
                 </div>
                 {resumeError ? <p className="guided-workbench__error" role="alert">{resumeError}</p> : null}
@@ -2243,7 +2243,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                       onClick={() => setConfirmingStop(true)}>{copy.m3.failed.replan}</button>
                   </div>
                   {confirmingStop ? <div role="group" data-confirm-open="true" aria-label={copy.m3.failed.replan}>
-                    <span>{locale === 'zh' ? '确认停止此运行并返回蓝图？' : 'Stop this run and return to the blueprint?'}</span>{' '}
+                    <span>{locale === 'zh' ? '停止这次运行并回到蓝图？回到蓝图后会附上这次运行的摘要和出错的任务，供重新规划。' : 'Stop this run and return to the blueprint? The blueprint step will show this run\'s summary and failed tasks for replanning.'}</span>{' '}
                     <button type="button" className="guided-workbench__button" onClick={() => void stopAndReplan()}>{copy.m3.failed.replan}</button>{' '}
                     <button type="button" className="guided-workbench__button" onClick={() => setConfirmingStop(false)}>{copy.m3.lineup.cancel}</button>
                   </div> : null}

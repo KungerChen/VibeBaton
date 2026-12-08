@@ -626,8 +626,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "id": "run.build.dock.terminal",
     "parent": "run.build",
     "kind": "tab",
-    "label_zh": "终端",
-    "label_en": "Terminal",
+    "label_zh": "模型调用",
+    "label_en": "Model calls",
     "route": {
       "path": "/run/{runId}/build",
       "query": {
@@ -690,8 +690,8 @@ export const STUDIO_LOCATIONS: readonly StudioLocation[] = [
     "id": "run.signoff.dock.terminal",
     "parent": "run.signoff",
     "kind": "tab",
-    "label_zh": "终端",
-    "label_en": "Terminal",
+    "label_zh": "模型调用",
+    "label_en": "Model calls",
     "route": {
       "path": "/run/{runId}/signoff",
       "query": {

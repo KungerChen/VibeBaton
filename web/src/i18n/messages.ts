@@ -2066,7 +2066,6 @@ export interface Messages {
       pausedBanner: string;
       executorRecoveredBanner: string;
       resumeRun: string;
-      newBlueprint: string;
       currentTeamPrefix: string;
     };
     setup: {
@@ -2260,6 +2259,8 @@ export interface Messages {
       changedFiles: string;
       verdict: string;
       close: string;
+      backToOverview: string;
+      loadFailed: string;
       statuses: Record<string, string>;
       testStatuses: Record<string, string>;
       verdicts: Record<string, string>;
@@ -2309,7 +2310,6 @@ export interface Messages {
       rejectRun(shortId: string): string;
       overview: {
         title: string;
-        hint: string;
         statuses: Record<string, string>;
         statusOther(status: string): string;
         tasksDone(done: number, total: number): string;
@@ -2995,11 +2995,11 @@ export const MESSAGES: Record<Locale, Messages> = {
       taskDetailTitle: 'Task audit details',
       taskDetailModel: 'Assigned model',
       taskDetailDuration: 'Duration',
-      taskDetailCounters: (heal, reject, escalated) => `Self-heal ${heal} - Review fix ${reject} - Escalations ${escalated}`,
-      taskDetailFiles: 'Allowed files',
-      taskDetailLastError: 'Latest gate / error note',
-      taskDetailEvents: 'Task audit events',
-      taskDetailNoEvents: 'No task-specific audit events recorded.',
+      taskDetailCounters: (heal, reject, escalated) => `Fixed and retried itself ${heal} - Sent back by review ${reject} - Handed to a stronger role ${escalated}`,
+      taskDetailFiles: 'Files it may change',
+      taskDetailLastError: 'Latest error',
+      taskDetailEvents: 'Events of this task',
+      taskDetailNoEvents: 'No events recorded for this task yet.',
       startRealRun: 'Go to Guided mode to start a run',
       battleReport: 'Battle Report',
       pauseRun: 'Pause',
@@ -3413,11 +3413,10 @@ export const MESSAGES: Record<Locale, Messages> = {
       workbench: {
         stepsAria: 'Guided steps',
         waitingForRun: 'Starting the build. The task map appears as soon as the plan is ready...',
-        nodeHint: 'Click any step on the map, or the line between two steps, to read what happened there in plain words. The map only shows the run; nothing here changes it.',
-        pausedBanner: 'The run is paused. You can resume where it stopped or start a new blueprint.',
+        nodeHint: 'Read-only map: click any step or line to see what happened there.',
+        pausedBanner: 'The run is paused. Resume where it stopped, or stop the run and replan from the blueprint.',
         executorRecoveredBanner: 'The background executor exited unexpectedly. The run was paused with its progress kept; resume when ready.',
         resumeRun: 'Resume run',
-        newBlueprint: 'Start new Blueprint',
         currentTeamPrefix: 'Current team:',
       },
       steps: [
@@ -3624,6 +3623,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         changedFiles: 'Changed files',
         verdict: 'Reviewer verdict',
         close: 'Close',
+        backToOverview: 'Back to run overview',
+        loadFailed: 'Could not load the task details',
         statuses: {
           PENDING: 'PENDING',
           RUNNING: 'RUNNING',
@@ -3690,7 +3691,6 @@ export const MESSAGES: Record<Locale, Messages> = {
         rejectRun: (shortId) => `Reject and pause run ${shortId}`,
         overview: {
           title: 'Run overview',
-          hint: 'Click any step on the map, or the line between two steps, to see what happened there.',
           statuses: {
             PLANNING: 'The team is planning the work.',
             RUNNING: 'The team is working on the tasks.',
@@ -3824,11 +3824,11 @@ export const MESSAGES: Record<Locale, Messages> = {
         },
         handoff: {
           eyebrow: 'Handoff',
-          recorded: (time) => `Recorded by an event at ${time}`,
+          recorded: (time) => `Handoff recorded - ${time}`,
           unknownStatus: 'Unknown: no event records this handoff',
           recordedSummary: (from, to) => `${from} handed the work on to ${to}.`,
           unknownSummary: 'This line follows the plan only. Each item below shows what was recorded, or says Unknown.',
-          deliverables: 'Deliverables',
+          deliverables: 'Model calls',
           sides: { from: 'Handing over', to: 'Taking over' },
           callStatus: 'Result',
           viewPrompt: 'View prompt',
@@ -3846,18 +3846,18 @@ export const MESSAGES: Record<Locale, Messages> = {
           outputTail: 'End of the output',
           review: 'Review verdict',
           reviewer: 'Reviewer',
-          takeover: 'Takeover',
+          takeover: 'Current progress',
           takeoverStatus: 'Status',
-          takeoverHolder: 'Holder',
-          blocked: 'Blocking reason',
-          noBlocked: 'None recorded',
+          takeoverHolder: 'Handled by',
+          blocked: 'Latest error',
+          noBlocked: 'No error recorded',
         },
       },
       evidence: {
         title: 'Acceptance criteria and their evidence',
-        plainGuide: 'How to read this table: the left column lists each requirement from your plan, and the right column shows what the system verified. Only rows with passing automated checks are marked green; gray rows still need your own check.',
+        plainGuide: 'Left: each acceptance criterion in the blueprint. Right: the evidence found. Green means every linked gate passed, red means one failed; gray rows were not verified automatically and need your own check.',
         plainLabel: 'In plain words:',
-        note: 'One row for each numbered criterion in the blueprint of this run. A row is linked only when its own text names a gate command or a changed file word for word. Nothing here is guessed.',
+        note: 'A row is linked only when its own text names a gate command or a file word for word. Nothing is guessed.',
         summary: (passed, failed, total) => `${passed} of ${total} criteria have a gate receipt that passed`
           + (failed > 0 ? `; ${failed} have a gate receipt that failed` : ''),
         criterion: 'Criterion',
@@ -3912,18 +3912,18 @@ export const MESSAGES: Record<Locale, Messages> = {
         collapse: 'Collapse',
         noEvents: 'No events yet',
         tabsAria: 'Run activity views',
-        tabs: { timeline: 'Timeline', terminal: 'Terminal', gates: 'Gates', relay: 'Relay' },
+        tabs: { timeline: 'Timeline', terminal: 'Model calls', gates: 'Gates', relay: 'Relay' },
         timelineLimit: (limit) => `Shows the latest ${limit} events only`,
-        terminalNote: (limit) => `The prompt and output saved for each model call, not a live stream. Only calls among the latest ${limit} events are listed.`,
+        terminalNote: (limit) => `The prompt and output saved for each model call (not live). Only calls among the latest ${limit} events are listed.`,
         noCalls: 'No model calls among these events',
         output: 'Output',
         prompt: 'Prompt',
         viewMarkdown: 'Formatted',
         viewRaw: 'Raw',
         viewModeAria: 'Output display mode',
-        gatesNote: 'Every gate receipt recorded for this run',
+        gatesNote: 'Every gate result of this run, newest first',
         gatesFailed: 'Could not load the gate receipts.',
-        relayNote: 'Every model call recorded across all events of this run',
+        relayNote: 'When each model call of the whole run started and ended, one row per model',
         relayFailed: 'Could not load the relay timeline.',
       },
       signOff: {
@@ -4438,11 +4438,11 @@ export const MESSAGES: Record<Locale, Messages> = {
       taskDetailTitle: '任务审计详情',
       taskDetailModel: '分配模型',
       taskDetailDuration: '耗时',
-      taskDetailCounters: (heal, reject, escalated) => `自愈 ${heal} 次 · 退修 ${reject} 次 · 升级 ${escalated} 次`,
-      taskDetailFiles: '允许修改白名单',
-      taskDetailLastError: '最近门禁 / 异常记录',
-      taskDetailEvents: '该任务审计事件',
-      taskDetailNoEvents: '暂无该任务的专项审计事件。',
+      taskDetailCounters: (heal, reject, escalated) => `自己修复重试 ${heal} 次 · 被评审退回 ${reject} 次 · 换更强的角色 ${escalated} 次`,
+      taskDetailFiles: '允许改动的文件',
+      taskDetailLastError: '最近一次错误',
+      taskDetailEvents: '这个任务的事件',
+      taskDetailNoEvents: '这个任务还没有事件记录。',
       startRealRun: '去引导模式开始运行',
       battleReport: '战报',
       pauseRun: '暂停',
@@ -4856,11 +4856,10 @@ export const MESSAGES: Record<Locale, Messages> = {
       workbench: {
         stepsAria: '引导步骤',
         waitingForRun: '正在启动施工，计划就绪后这里会显示任务地图……',
-        nodeHint: '点地图上的任意一步，或两步之间的连线，用通俗的话查看那里发生了什么。地图只用来查看，在这里不会改动它。',
-        pausedBanner: '运行已暂停，你可以从暂停处继续运行，或重新制定一份蓝图。',
+        nodeHint: '地图只读：点任意步骤或连线，查看那里发生了什么。',
+        pausedBanner: '运行已暂停。可以从暂停处继续，或停止运行、回到蓝图重新规划。',
         executorRecoveredBanner: '后台执行进程意外中断，运行已自动暂停并保留当前进度。点击“继续运行”可从断点续跑。',
         resumeRun: '继续运行',
-        newBlueprint: '重新制定蓝图',
         currentTeamPrefix: '当前团队：',
       },
       steps: [
@@ -5067,6 +5066,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         changedFiles: '改动的文件',
         verdict: '评审结论',
         close: '关闭',
+        backToOverview: '返回运行总览',
+        loadFailed: '没能读取任务详情',
         statuses: {
           PENDING: '待运行',
           RUNNING: '运行中',
@@ -5133,7 +5134,6 @@ export const MESSAGES: Record<Locale, Messages> = {
         rejectRun: (shortId) => `驳回并暂停运行 ${shortId}`,
         overview: {
           title: '运行总览',
-          hint: '点地图上的任意一步，或两步之间的连线，查看那里发生了什么。',
           statuses: {
             PLANNING: '团队正在规划工作。',
             RUNNING: '团队正在完成各项任务。',
@@ -5267,11 +5267,11 @@ export const MESSAGES: Record<Locale, Messages> = {
         },
         handoff: {
           eyebrow: '交接',
-          recorded: (time) => `有事件记录，记录时间 ${time}`,
+          recorded: (time) => `已记录这次交接 · ${time}`,
           unknownStatus: '未知：没有事件记录这次交接',
           recordedSummary: (from, to) => `${from} 把工作交给了 ${to}。`,
           unknownSummary: '这条线只是按计划画出的。下面每一项列出记录到的内容，没有记录的写“未知”。',
-          deliverables: '交付物',
+          deliverables: '模型调用',
           sides: { from: '交出方', to: '接手方' },
           callStatus: '结果',
           viewPrompt: '查看提示词',
@@ -5289,18 +5289,18 @@ export const MESSAGES: Record<Locale, Messages> = {
           outputTail: '输出末尾',
           review: '评审结论',
           reviewer: '评审方',
-          takeover: '接管状态',
+          takeover: '当前进展',
           takeoverStatus: '状态',
-          takeoverHolder: '持有者',
-          blocked: '阻塞原因',
-          noBlocked: '没有记录',
+          takeoverHolder: '负责者',
+          blocked: '最近一次错误',
+          noBlocked: '没有错误记录',
         },
       },
       evidence: {
         title: '验收条件与证据',
-        plainGuide: '怎么看这张表：左边是蓝图里约定的每一项验收要求，右边是系统查到的实际证据。只有自动检查全部通过才会标绿；标灰的条目表示还没有自动验证，需要你结合实际效果人工确认。',
+        plainGuide: '左列是蓝图里的每条验收条件，右列是系统找到的证据：关联的门禁全部通过标绿，有失败标红；其余标灰，表示没有自动验证，需要你亲自确认。',
         plainLabel: '通俗说明：',
-        note: '本次运行的蓝图里每条编号的验收条件占一行。只有条件自己的文字里逐字写了某条门禁命令或某个改动文件，才算有关联。这里没有任何推测。',
+        note: '只有条件原文逐字写出某条门禁命令或某个文件才算关联，系统不做推测。',
         summary: (passed, failed, total) => `${total} 条验收条件中，${passed} 条有通过的门禁回执`
           + (failed > 0 ? `，${failed} 条的门禁回执是失败` : ''),
         criterion: '验收条件',
@@ -5355,18 +5355,18 @@ export const MESSAGES: Record<Locale, Messages> = {
         collapse: '收起',
         noEvents: '还没有事件',
         tabsAria: '运行动态视图',
-        tabs: { timeline: '时间线', terminal: '终端', gates: '门禁', relay: '接力泳道' },
+        tabs: { timeline: '时间线', terminal: '模型调用', gates: '门禁', relay: '接力泳道' },
         timelineLimit: (limit) => `只显示最近 ${limit} 条事件`,
-        terminalNote: (limit) => `这里是每次模型调用落盘的提示词和输出，不是实时滚动的输出；只覆盖最近 ${limit} 条事件里的调用`,
+        terminalNote: (limit) => `每次模型调用存下的提示词和输出（非实时），只含最近 ${limit} 条事件里的调用`,
         noCalls: '这些事件里没有模型调用',
         output: '输出',
         prompt: '提示词',
         viewMarkdown: '排版',
         viewRaw: '原文',
         viewModeAria: '输出显示模式',
-        gatesNote: '该运行记录的全部门禁回执',
+        gatesNote: '本次运行的全部门禁结果，最新的在最上面',
         gatesFailed: '没能读取门禁回执。',
-        relayNote: '本次运行全部事件中记录的每一次模型调用',
+        relayNote: '整个运行中每次模型调用的起止时间，按模型分行',
         relayFailed: '无法加载接力泳道时间线。',
       },
       signOff: {
