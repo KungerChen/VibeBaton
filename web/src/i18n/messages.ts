@@ -1180,13 +1180,13 @@ const SETTINGS_EN = {
     title: 'Expression style',
     reset: 'Restore defaults',
     tone: { title: 'Base style and tone', help: 'Choose how the sign-off summary addresses you.', options: {
-      direct: 'Default (direct)', friendly: 'Warm and guiding', strict: 'Strict review',
+      direct: 'Direct (default)', friendly: 'Warm and guiding', strict: 'Strict review',
     } },
     clarity: { title: 'Plain language level', help: 'Choose how much technical detail to show.', options: {
-      plain: 'Default (plain language)', balanced: 'Balanced (with key files)', technical: 'Technical (IDs and commands)',
+      plain: 'Simple (plain language)', balanced: 'Balanced (with key files)', technical: 'Technical (IDs and commands)',
     } },
     structure: { title: 'Headings and lists', help: 'Choose how the completed and pending items are laid out.', options: {
-      bullets: 'Default (concise list)', compact: 'Compact paragraph', detailed: 'Detailed sections',
+      bullets: 'Concise list (default)', compact: 'Compact paragraph', detailed: 'Detailed sections',
     } },
   },
   system: 'Follow system',
@@ -1314,13 +1314,13 @@ const SETTINGS_ZH: StringShape<typeof SETTINGS_EN> = {
     title: '表达风格',
     reset: '恢复默认',
     tone: { title: '基础风格和语气', help: '选择验收摘要汇报进度的口吻。', options: {
-      direct: '默认（干脆直接）', friendly: '温和引导', strict: '严谨审校',
+      direct: '干脆直接（默认）', friendly: '温和引导', strict: '严谨审校',
     } },
     clarity: { title: '通俗程度', help: '选择验收摘要显示多少技术细节。', options: {
-      plain: '默认（大白话，少用术语）', balanced: '适中（带关键文件名）', technical: '专业（显示编号与命令）',
+      plain: '简单（通俗易懂）', balanced: '适中（带关键文件名）', technical: '专业（显示编号与命令）',
     } },
     structure: { title: '标题和列表', help: '选择完成事项和待核对事项的排版。', options: {
-      bullets: '默认（精简清单）', compact: '紧凑段落', detailed: '展开分节详情',
+      bullets: '精简清单（默认）', compact: '紧凑段落', detailed: '展开分节详情',
     } },
   },
   system: '跟随系统',
