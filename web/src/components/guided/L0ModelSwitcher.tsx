@@ -3,7 +3,7 @@ import type { L0ModelOption, ModelCatalogResponse } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Select } from '../ui/input';
-import { effortOptionsFor, effortSourceFor, modelsForProvider } from './GuidedSetupStep';
+import { effortDisplayName, effortOptionsFor, effortSourceFor, modelsForProvider } from './GuidedSetupStep';
 import './L0ModelSwitcher.css';
 
 export interface L0ModelSwitcherOption extends L0ModelOption {
@@ -50,7 +50,7 @@ export function L0ModelSwitcher({
   onChange,
   onRetry,
 }: L0ModelSwitcherProps) {
-  const { messages } = useI18n();
+  const { locale, messages } = useI18n();
   const copy = messages.guided.m3.l0Model;
   const labelId = useId();
   const selectId = useId();
@@ -77,7 +77,8 @@ export function L0ModelSwitcher({
   // A known model whose tool takes no effort gets a note instead of a picker; unconfirmed levels are marked.
   const noEffort = !!catalog && !!activeModel && !!catalogModel && efforts.length === 0;
   const unverified = !!activeModel && effortSourceFor(catalogModel, activeModel.provider) === 'default';
-  const effortLabel = efforts.find((effort) => effort.id === selectedEffort)?.label ?? selectedEffort;
+  const effortLabel = effortDisplayName(selectedEffort,
+    efforts.find((effort) => effort.id === selectedEffort)?.label ?? selectedEffort, locale);
   const currentLabel = selectedSpec === null
     ? automaticModel ? `${copy.auto} — ${automaticModel.label}` : copy.auto
     : current
@@ -155,7 +156,7 @@ export function L0ModelSwitcher({
             <option value={selectedEffort}>{selectedEffort}</option>
           ) : null}
           {efforts.map((effort) => (
-            <option key={effort.id} value={effort.id}>{effort.label}</option>
+            <option key={effort.id} value={effort.id}>{effortDisplayName(effort.id, effort.label, locale)}</option>
           ))}
         </Select>
       ) : null}

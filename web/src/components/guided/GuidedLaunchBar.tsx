@@ -16,7 +16,7 @@ import { buildSnapshot, eligibility, plannedCalls } from './crossReview';
 import { CrossReviewConfirmModal } from './CrossReviewConfirmModal';
 import {
   applySavedLineup, assignRoleModelSpec, assignRoleProvider, coerceEffort,
-  effortOptionsFor, effortSourceFor, FAST_SPEED, modelsForProvider, offersFastSpeed, parseRoleSpec,
+  effortDisplayName, effortOptionsFor, effortSourceFor, FAST_SPEED, modelsForProvider, offersFastSpeed, parseRoleSpec,
 } from './GuidedSetupStep';
 import { WorkflowSwitchPill } from './WorkflowSwitchPill';
 import './GuidedLaunchBar.css';
@@ -52,8 +52,9 @@ export function teamRows(lineup: Pick<RecommendedLineup, 'roles' | 'model_overri
     const entry = modelsForProvider(catalog.models, provider).find((model) => model.id === spec.model)
       ?? catalog.models.find((model) => model.id === spec.model);
     const effort = spec.effort
-      ? effortOptionsFor(entry, provider, catalog.efforts).find((option) => option.id === spec.effort)?.label
-        ?? catalog.efforts.find((option) => option.id === spec.effort)?.label ?? spec.effort
+      ? effortDisplayName(spec.effort,
+        effortOptionsFor(entry, provider, catalog.efforts).find((option) => option.id === spec.effort)?.label
+          ?? catalog.efforts.find((option) => option.id === spec.effort)?.label ?? spec.effort, locale)
       : '';
     const speed = spec.speed === FAST_SPEED ? MESSAGES[locale].guided.setup.speedFast : spec.speed;
     return {
@@ -607,7 +608,7 @@ export function GuidedLaunchBar({
                     <option value="">—</option>
                     {parsed.effort && !efforts.some((effort) => effort.id === parsed.effort)
                       ? <option value={parsed.effort}>{parsed.effort}</option> : null}
-                    {efforts.map((effort) => <option key={effort.id} value={effort.id}>{effort.label}</option>)}
+                    {efforts.map((effort) => <option key={effort.id} value={effort.id}>{effortDisplayName(effort.id, effort.label, locale)}</option>)}
                   </select>
                 </label>
               )}
@@ -714,7 +715,7 @@ export function GuidedLaunchBar({
                         <select className="guided-setup__input" value={parsed.effort}
                           onChange={(event) => change({ effort: event.currentTarget.value })}>
                           {efforts.some((effort) => effort.id === parsed.effort) ? null : <option value={parsed.effort}>{parsed.effort || '—'}</option>}
-                          {efforts.map((effort) => <option key={effort.id} value={effort.id}>{effort.label}</option>)}
+                          {efforts.map((effort) => <option key={effort.id} value={effort.id}>{effortDisplayName(effort.id, effort.label, locale)}</option>)}
                         </select>
                       </label>
                     ) : <p className="guided-launch-bar__effort-none">{setup.effortUnsupported}</p>}

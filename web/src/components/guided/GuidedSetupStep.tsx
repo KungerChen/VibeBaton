@@ -290,6 +290,11 @@ export function effortOptionsFor(
   return reported.map((id) => ({ id, label: efforts.find((e) => e.id === id)?.label ?? EFFORT_LABELS[id] ?? id }));
 }
 
+/** An effort level in the interface language; levels Studio has no name for keep the catalog label. */
+export function effortDisplayName(id: string, fallback: string, locale: Locale): string {
+  return (MESSAGES[locale].settings.effortNames as Record<string, string>)[id] ?? fallback;
+}
+
 /** Where the server got a provider's effort list; `default` means nothing confirmed it. */
 export function effortSourceFor(
   entry: Pick<ModelCatalogEntry, 'effort_sources'> | undefined,

@@ -51,6 +51,16 @@ test('derives completed work from task status and actual passing receipts and ke
   expect(buildSignOffOutcome({ ...input, runStatus: 'READY_FOR_FINAL_GATE' }).intro).not.toBe(outcome.intro);
 });
 
+test('one-line titles drop Markdown emphasis instead of showing literal asterisks', () => {
+  const marked: RunEvidenceResponse = {
+    ...evidence,
+    criteria: [{ index: 0, text: '**Single source**: locations come from one registry', state: 'not_linked', result: null, receipts: [], files: [] }],
+  };
+  const outcome = buildSignOffOutcome({ ...input, evidence: marked });
+  expect(outcome.incomplete.map(({ title }) => title)).toContain('Single source: locations come from one registry');
+  expect(outcome.incomplete.some(({ title }) => title.includes('**'))).toBe(false);
+});
+
 test('expression settings expose only the evidence allowed by the requested level of detail', () => {
   const plain = buildSignOffOutcome(input);
   expect(plain.completed[0]).toMatchObject({ title: 'Add search', summary: 'Added a keyboard shortcut.', files: [], commands: [] });

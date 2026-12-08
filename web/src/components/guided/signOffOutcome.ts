@@ -38,9 +38,11 @@ function plainText(value: string, keepLines = false): string {
     .replace(/\bexit_code(?:\s*[:=]\s*-?\d+)?\b|\bgate_receipt\b/gi, '')
     .replace(/\([\s,，;；]*\)|（[\s,，;；]*）/g, '')
     .replace(/[^\S\n]+([.。,，!?！？])/g, '$1');
+  // A one-line title is shown as plain text, so Markdown emphasis would appear as literal asterisks.
   return keepLines
     ? text.replace(/\r\n?/g, '\n').replace(/[^\S\n]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim()
-    : text.replace(/\s+([.。,，!?！？])/g, '$1').replace(/\s+/g, ' ').trim();
+    : text.replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, '$2')
+      .replace(/\s+([.。,，!?！？])/g, '$1').replace(/\s+/g, ' ').trim();
 }
 
 function taskReason(status: string, copy: OutcomeCopy): string {
