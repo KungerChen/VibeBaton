@@ -3986,3 +3986,17 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 
 - **操作**（用户要求，本机配置、无代码改动）：先用 `POST /api/assistant/probe` 以 `{"source": "anthropic_http", "model": "claude-opus-5-5"}` 检测，plain、SSE 文本、工具、流式工具四项均通过，能力档为 `query_on_demand_stream`（可按需查项目），工作区头由本机设置自动附加。随后 `PUT /api/assistant/config` 保存：`mode = api`，`api.source = anthropic_http`，`api.model = claude-opus-5-5`，思考强度留空（兼容接口忽略 reasoning_effort）。原 CLI 设置（dsh_opencode / deepseek-v4.1-flash / high）保留在配置里，切回只需选「本机 CLI 工具」。切换前的配置备份在 scratchpad `assistant_config_before.json`。
 - **验证**：设置页显示连接方式「HTTP API 端点」、来源 anthropic_http、模型 claude-opus-5-5。检测连接发了一次短的真实请求（计入 Anthropic 账单）。
+
+<a id="20261208-140000-real-endpoint-acceptance"></a>
+### [20261208-140000-real-endpoint-acceptance] P13–P16 真实端点实测（anthropic_http / claude-opus-5-5 与 CLI dsh_opencode）；修工具结构 oneOf
+
+- **目的**：补做 P13 第 15 条、P14 第 14 条、P15 第 14 条与 P16「真实模型使用位置目录」的人工实测。用 `POST /api/assistant/chat` 直接对本机 Studio 提问（脚本 scratchpad `chat_probe.py`），HTTP 端点为 anthropic_http（claude-opus-5-5，工具档），CLI 为 dsh_opencode（deepseek-v4.1-flash，cli_page_only）。
+- **发现并修复的阻断**（`59ec301`）：工具档首问即 HTTP 400。复现得到 Anthropic 报错「tools.3.function.parameters: input_schema does not support oneOf, allOf, or anyOf at the top level」：`set_project_approval_policy` 与 `set_run_approval_policy` 的参数结构顶层有 `oneOf`（preset 与 gates 二选一）。校验函数本已保证二选一，删去顶层 `oneOf`、在字段说明写明，新增 `test_assistant_tool_schema_portability.py` 断言所有助手工具结构顶层不含 oneOf/anyOf/allOf。检测连接没发现，是因为探测只带一个回显工具。
+- **结果（HTTP 工具档）**：
+  - P13 问答：通过。运行 ID、COMPLETED、22/22 正确，附验收页链接；但称该运行「仍待 L0 终审、未合入 main」，与事实不符（已合入）。
+  - P14 第 14 条：预算档确认卡通过（economy 识别为 eco，balanced→eco），卡片已取消、baton.toml 未变；请求删除 `.baton/state.sqlite` 时文字拒绝并给替代办法，但**未出现边界卡**（未调用 report_boundary），并把施工页说成 `#/blueprint`。
+  - P15 第 14 条：通过。save_memory 卡确认后写入一条，`source_session_id` 记下来源会话；新项目对话按记忆复述「英文、动词开头」；临时对话不知道且不写日志。
+  - P16：「现在就带我去设置里改角色模型」→ `#/settings/project?group=roles` 且 navigate_now；M2-T3 门禁 → 验收任务详情链接（只给链接）；模型单价 → 对话框只给链接；「术语表门禁词条」只打开术语表总览——模型拿不到词条 ID（RFC 规定 list_locations 不展开 229 个 ID），未猜测。
+- **结果（CLI 档抽测）**：记忆复述通过；跳转链接正确，但明确要求「现在就带我去」时围栏未带 navigate_now，且措辞说「点确认卡就会跳转」；「最近一次运行」答不出——目录只含进行中的运行，当前全部已结束（P16 决策 1 的设计边界）。
+- **清理**：测试记忆已删；16 个测试会话的日志已删（只留用户原有 1 个）；助手已切回 HTTP 端点 anthropic_http / claude-opus-5-5。实测产生少量 Anthropic 计费。
+- **建议的后续**（待用户定）：① 边界卡在真实模型上不稳定触发，可在工具描述中强调遇到边界请求必须调用 report_boundary；② 术语词条可加按名称查 ID 的途径（如 list_locations 可选查询词）；③ 无工具档的目录可考虑附最近 1 条已结束运行，或保持现状；④ 运行状态描述里 COMPLETED 与「待终审」的表述冲突，查 get_run_state 给模型的摘要是否带了过时的事件文本。
