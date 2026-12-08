@@ -292,10 +292,11 @@ register_action(ActionDef(
     params_schema={
         "type": "object",
         "properties": {
-            "preset": {"type": "string", "enum": list(APPROVAL_PRESETS)},
-            "gates": {"type": "array", "items": {"type": "string"}},
+            "preset": {"type": "string", "enum": list(APPROVAL_PRESETS),
+                       "description": "A named preset. Give either preset or gates, not both."},
+            "gates": {"type": "array", "items": {"type": "string"},
+                      "description": "Explicit gate names. Give either preset or gates, not both."},
         },
-        "oneOf": [{"required": ["preset"]}, {"required": ["gates"]}],
         "additionalProperties": False,
     },
     scope="project",
