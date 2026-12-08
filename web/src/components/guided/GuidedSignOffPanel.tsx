@@ -425,6 +425,7 @@ export interface GuidedSignOffPanelProps {
   gateReceipts?: readonly GateReceipt[] | null;
   /** Translates task and criterion text the built-in dictionary cannot; without it the originals show. */
   translationLoader?: TranslationLoader;
+  landingPending?: boolean;
   onConfirmBinding?: ConfirmBinding;
   onOpenTask?(taskId: string): void;
   onOpenExpressionStyle?(): void;
@@ -455,6 +456,7 @@ export function useGuidedSignOffView({
   evidenceLoader,
   gateReceipts,
   translationLoader,
+  landingPending = false,
   onConfirmBinding,
   onOpenTask,
   onOpenExpressionStyle,
@@ -604,7 +606,7 @@ export function useGuidedSignOffView({
   const untranslatedKey = untranslated.join('\u0000');
   const requestedTranslations = useRef(new Set<string>());
   useEffect(() => {
-    if (!translationLoader || !untranslated.length) return;
+    if (landingPending || !translationLoader || !untranslated.length) return;
     const request = translationKey + '\u0001' + untranslatedKey;
     if (requestedTranslations.current.has(request)) return;
     requestedTranslations.current.add(request);
@@ -618,7 +620,7 @@ export function useGuidedSignOffView({
       () => setTranslationState(previous => ({ key, status: 'failed', map: previous?.key === key ? previous.map : new Map() })),
     );
     // `untranslatedKey` stands for the list; a new list for the same run asks only for the new texts.
-  }, [translationLoader, translationKey, untranslatedKey]);
+  }, [landingPending, translationLoader, translationKey, untranslatedKey]);
   const translationStatus = translationState?.key === translationKey ? translationState.status : null;
   const translationNote = !untranslated.length ? null
     : translationStatus === 'loading' ? m3.signOff.outcome.translating(untranslated.length)
@@ -629,9 +631,13 @@ export function useGuidedSignOffView({
   } | null>(null);
   const criterionTexts = [...new Set((evidence?.criteria ?? []).map(criterion => criterion.text.trim()).filter(Boolean))];
   const criterionTextsKey = criterionTexts.join('\u0000');
+  const requestedPlain = useRef<{ key: string; texts: string; loader: TranslationLoader } | null>(null);
   useEffect(() => {
-    if (!translationLoader || !criterionTexts.length) return;
+    if (landingPending || !translationLoader || !criterionTexts.length) return;
     const key = translationKey;
+    const previous = requestedPlain.current;
+    if (previous?.key === key && previous.texts === criterionTextsKey && previous.loader === translationLoader) return;
+    requestedPlain.current = { key, texts: criterionTextsKey, loader: translationLoader };
     setPlainState({ key, status: 'loading', map: new Map() });
     translationLoader(runId, locale, criterionTexts, 'plain').then(
       result => setPlainState(previous => previous?.key === key
@@ -639,7 +645,7 @@ export function useGuidedSignOffView({
       () => setPlainState(previous => previous?.key === key ? { key, status: 'failed', map: new Map() } : previous),
     );
     // `criterionTextsKey` stands for the list.
-  }, [translationLoader, translationKey, criterionTextsKey]);
+  }, [landingPending, translationLoader, translationKey, criterionTextsKey]);
   const plain = plainState?.key === translationKey ? plainState : null;
   const plainLoading = Boolean(translationLoader) && (!plain || plain.status === 'loading');
   const evidenceStatus = evidence?.rfc_available ? 'ready' : !evidenceLoader || evidenceState?.runId === runId ? 'unavailable' : 'loading';

@@ -701,6 +701,8 @@ export interface GuidedWorkbenchProps {
   /** The app keeps the workbench mounted while the Lab is open. */
   active?: boolean;
   route?: Exclude<Route, { view: 'settings' }> | null;
+  /** The address still has a one-shot landing, including on another surface. */
+  landingPending?: boolean;
   onRouteChange?: (next: Exclude<Route, { view: 'none' | 'settings' }>, opts: { replace: boolean; state?: unknown }) => void;
   /** The requested run and stage are shown, so this address can be dispatched. */
   onRunLandingReady?: (route: RunRoute) => void;
@@ -749,7 +751,8 @@ export interface GuidedWorkbenchProps {
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
 export function useGuidedWorkbenchView({ active = true, locale, client, runClient = client, apiMode, liveSnapshot, onFollowRun, onResetSession,
   onOpenBudget, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
-  onToast, route, onRouteChange, onRunLandingReady, labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
+  onToast, route, landingPending = Boolean(route && hasLandingParams(route)), onRouteChange, onRunLandingReady,
+  labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
   onOpenProviders, onOpenExpressionStyle, resetActionRef, lockGuidedSessionRef, lineupDraftRef, followedRunRef,
   onPaletteTargetsChange, onWorkspaceLoaded }: GuidedWorkbenchProps, draftRecovery?: Map<string, BlueprintDraft>) {
   const copy = MESSAGES[locale].guided;
@@ -1823,7 +1826,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
               initialRoles={lineup?.roles ?? null}
               initialModelOverrides={lineup?.model_overrides ?? null}
               onReadiness={reportSetup}
-              autoContinue={shownStep === 'setup' && advancing && !setupOpen && !resetBusy && !workspaceSwitchPending}
+              deferInitialScan={landingPending}
+              autoContinue={!landingPending && shownStep === 'setup' && advancing && !setupOpen && !resetBusy && !workspaceSwitchPending}
               continueLabel={shownStep === 'setup' ? undefined : copy.m3.readiness.done}
               onReady={(ready) => {
                 if (switchingWorkspace.current) return;
@@ -2198,6 +2202,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                 evidenceLoader={evidenceLoader}
                 gateReceipts={receipts}
                 translationLoader={translationLoader}
+                landingPending={landingPending}
                 onOpenExpressionStyle={onOpenExpressionStyle}
                 onConfirmBinding={(body) => runClient.confirmCriterionBinding(shownRunId, body).then(() => {})}
                 onOpenTask={(taskId) => setSignOffTask({ runId: shownRunId, taskId })}

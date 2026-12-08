@@ -6,7 +6,7 @@ import { I18nProvider } from '../../i18n';
 import { parseHash, type SettingsSection } from '../../lib/hashRoute';
 import { dispatchLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
 import { STUDIO_LOCATIONS } from '../../lib/locations.gen';
-import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, TestDocument, type TestElement } from '../../testSupport/reactDom';
 import type { PricingStatusResponse } from '../../types/graph';
 import { assistantApi } from '../assistant/api';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
@@ -81,12 +81,6 @@ function setup({ roles = Promise.resolve(ROLES) }: { roles?: Promise<RolesConfig
   Object.defineProperty(document, 'getElementById', {
     configurable: true,
     value: (id: string) => collectElements(container, (el) => el.getAttribute('id') === id)[0] ?? null,
-  });
-  Object.defineProperty(document, 'querySelector', {
-    configurable: true,
-    value: (selector: string) => selector === '[data-open-pricing]'
-      ? collectElements(container, (el) => el.hasAttribute('data-open-pricing'))[0] ?? null
-      : null,
   });
 
   const client = new BatonApiClient();
@@ -233,7 +227,8 @@ test('model pricing opens the existing dialog and settles the landing with setti
 
   const [opener] = collectElements(mounted.container, (el) => el.hasAttribute('data-open-pricing'));
   assert(opener, 'Missing the pricing opener');
-  (opener as unknown as { click(): void }).click = () => (propsOf(opener).onClick as () => void)();
+  const click = vi.fn();
+  (opener as unknown as { click(): void }).click = click;
 
   mounted.window.location.hash = '#/settings/data?dialog=pricing';
   const route = parseHash(mounted.window.location.hash);
@@ -242,6 +237,8 @@ test('model pricing opens the existing dialog and settles the landing with setti
   const [pricing] = mounted.findId('settings-pricing');
   assert(pricing, 'Missing the pricing dialog after the landing');
   expect(pricing.getAttribute('class')).toContain('pricing-modal');
+  expect(pricing.getAttribute('data-location-highlight')).toBe('true');
+  expect(click).not.toHaveBeenCalled();
   expect(mounted.onClose).not.toHaveBeenCalled();
   expect(navigate).toHaveBeenCalledExactlyOnceWith(
     { view: 'settings', section: 'data' },

@@ -662,6 +662,7 @@ function AppContent() {
             onChangeRun={runStore.changeRun}
             onToast={push}
             route={inLab || openingRunLink ? null : effectiveRoute}
+            landingPending={landingRequested}
             onRunLandingReady={setReadyRunLanding}
             onRouteChange={(next, opts) => {
               if (openingRunLink) return;
@@ -713,6 +714,7 @@ function AppContent() {
       {route.view === 'settings' && <SettingsCentre key={workspaceChangeCount} section={route.section} onNavigate={openSettings}
         onClose={() => { setPaletteOpen(false); closeSettings(); }}
         client={client} mode={mode} permission={notificationPermission} requestPermission={onEnableNotifications}
+        landingPending={landingRequested}
         running={run?.status === 'RUNNING' || recentRuns.some(({ status }) => status === 'RUNNING')}
         defaultsVersion={defaultsVersion} onDefaultsSaved={() => setDefaultsVersion((v) => v + 1)}
         onToast={push} pricingWrite={pricingWrite} lineup={lineupDraftRef.current}

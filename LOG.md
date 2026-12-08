@@ -3769,3 +3769,30 @@ Windows 使用 `npm.cmd` 执行前端命令。Vitest 输出 React `act(...)` 提
 - 本轮沙箱复跑 7 项门禁。定向 Python 通过 5 个模块、34 项，Node 语法检查、夹具编译、前端 153 个文件的 2,158 项测试（含 58 项样式契约）、类型检查和生产构建均通过。全量 Python 3.13.2 运行 179 个模块、2,264 项，跳过 12 项，退出码 1。`test_cli_usage_billing`、`test_gate_feedback`、`test_gates`、`test_wave1_cli_sandbox` 单独重跑仍失败，与 M3 基线一致。对本轮创建的测试子进程调用 `taskkill /T /F` 再次返回 `Access denied`。新增 Node 回归 3 项通过。M4-T3 的文档验收命令重跑输出 `docs ok`，补足早先沙箱 ACL 失败时的记录。[M4-T3 文档记录](#l0011)
 - 证据位于 `%TEMP%/vibebaton-p15-m4-review-20261207-140451/`。`fixed/matrix.json`、各用例截图和下载文件记录第 13 条，`mechanical-python.log` 保存第 15 条的宿主回执，`python-full.log`、`m3-baseline-gates.txt` 与 `taskkill-probe.log` 记录当前沙箱及基线结果。
 - 已自测，待用户验收。第 14 条待在一个真实 HTTP 端点和一个订阅 CLI 上分别保存一条约定，核对新项目对话能复述、临时对话不复述，并补记结果。[人工实测步骤](#20261207-134624-p15-m4-integration)
+
+<a id="20261207-170341-p16-m4-integration"></a>
+## 20261207-170341-p16-m4-integration 2026-12-07 Phase 16 M4 集成、全矩阵走查与门禁
+
+本轮集成验证 Studio 的位置地址、打不开时的说明和助手跳转。运行 `run-20261207-170341-550a27` 的集成分支为 `baton/550a27/m4-t5`，回退基线为 `8768080d5f13931a60d72b32aefcbab9dcd37df6`。验证于 2026-12-08 00:47 至 01:07 PST 在该工作树执行。
+
+- 模型单价地址直接打开既有对话框，等内容挂载并高亮后移除位置参数。设置落点的渲染测试核对高亮、历史替换以及没有代替用户点击打开按钮。[DataSection.tsx](web/src/components/settings/DataSection.tsx) · [SettingsCentre.tsx](web/src/components/settings/SettingsCentre.tsx) · [landing.test.ts](web/src/components/settings/landing.test.ts)
+- 位置参数存在期间，Studio 延后自动 CLI 扫描和验收翻译，包括验收条目的通俗说明。清理地址后恢复这些请求，并允许准备就绪的工作区自动进入蓝图。[App.tsx](web/src/App.tsx) · [GuidedWorkbench.tsx](web/src/components/guided/GuidedWorkbench.tsx) · [GuidedSetupStep.tsx](web/src/components/guided/GuidedSetupStep.tsx) · [GuidedSignOffPanel.tsx](web/src/components/guided/GuidedSignOffPanel.tsx)
+- 浏览器走查把页面级横向溢出计为失败，契约测试核对注册表中每个可寻址子位置都有高亮用例。修复前英文浅色移动端为 63/74，中文深色桌面端为 58/74，失败集中在单价对话框缺少高亮和上述 POST。[走查驱动](tests/browser/p16_walkthrough.mjs) · [契约测试](tests/browser/p16_walkthrough.test.mjs)
+
+| M4 门禁 | 本工作树结果 |
+| --- | --- |
+| `python scripts/gen_studio_locations.py --check` | 通过。 |
+| `python scripts/run_tests_parallel.py` | 退出码 1。184 个模块、2,323 项，跳过 12 项，4 个失败模块，0 个 FLAKY。 |
+| `npm --prefix web test` | 160 个文件、2,317 项通过，包含 58 项样式契约。 |
+| `npm --prefix web run typecheck` | 通过。 |
+| `npm --prefix web run build -- --configLoader runner` | 新生产构建通过。 |
+| `node --test tests/browser/p16_walkthrough.test.mjs` | 5 项通过。 |
+| `node tests/browser/p16_walkthrough.mjs web/dist` | 退出码 0。中英 × 深浅主题 × 1280×860／375×812 共 8 组，每组 74/74 通过。 |
+
+Chromium 158.0.8127.108 在默认启动下出现 GPU 进程崩溃。使用驱动提供的 `P16_CHROME_NO_SANDBOX=1` 在临时浏览器配置和本地夹具上完成复跑。每组有 52 个高亮用例（覆盖 50 个可寻址子位置）、12 个说明用例和 10 个助手问法，共 592 个用例和 592 张截图。复核 `result.json` 的全部用例和 576 个位置参数移除区间，页面级横向溢出和违规非 GET 请求均为 0。输出目录为 `%TEMP%/vibebaton-p16-2026-12-08T08-55-17-852Z-3oaFKL/`，`result.json` 的 SHA-256 为 `98df4e186394ef9cc1288b8782143c5e311e03327bc3cc82f0c94b4265a26019`。
+
+Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_gates` 和 `test_wave1_cli_sandbox`。单独重跑和从 `8768080` 提取的独立快照复现同样的四个失败。两个用例观察到子进程继续写入 `finished`，另两个清理测试目录时返回 `WinError 32`。本轮对专门启动的测试子进程执行 `taskkill /T /F` 返回 `Access denied`，WSL 枚举也返回 `E_ACCESSDENIED`。同一 Python 源码及测试文件的 M3 宿主回执 `run-20261207-170341-550a27/gates/milestone-M3-3dfb6734-1.log` 记录 2,323 项、0 个失败模块、11 项跳过。M4 宿主复验待执行。
+
+门禁与复现记录位于 `%TEMP%/vibebaton-p16-m4-t5-20261208-004759/`。`python-final.log`、`python-baseline.log` 和 `taskkill-probe.log` 保存 Python 结果，`probe-mobile/` 与 `probe-desktop/` 保存修复前的走查结果，`walkthrough.log` 和 `result-audit.json` 记录修复后的矩阵与复核。
+
+浏览器与前端已自测，待用户验收。真实模型使用位置目录的效果未验证，合入后由用户实测。可在有门禁日志的运行中对实际预取档或 CLI 说「打开这个运行里 `<任务 ID>` 的门禁日志」，核对返回链接指向该任务，并在点击后定位到门禁标签。

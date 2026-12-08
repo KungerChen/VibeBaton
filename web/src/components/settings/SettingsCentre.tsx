@@ -32,6 +32,7 @@ export interface SettingsCentreProps {
   permission: NotificationPermission | 'unsupported';
   requestPermission(): Promise<void>;
   running?: boolean;
+  landingPending?: boolean;
   defaultsVersion?: number;
   onDefaultsSaved?(): void;
   onToast(message: string, kind?: 'ok' | 'err'): void;
@@ -42,10 +43,6 @@ export interface SettingsCentreProps {
 
 /** The route already opened the section; scroll to its group and mark it. */
 function landSettingsGroup(locationId: string): LandingResult {
-  if (locationId === 'settings.data.pricing') {
-    (document.querySelector?.('[data-open-pricing]') as HTMLElement | null)?.click();
-    return 'done';
-  }
   const target = document.getElementById?.(landingElementId(locationId));
   if (!target || target.hasAttribute('data-settings-loading')) return 'pending';
   highlightElement(target);
@@ -53,7 +50,7 @@ function landSettingsGroup(locationId: string): LandingResult {
 }
 
 export function SettingsCentre({ section, onNavigate, onClose, client, mode, permission, requestPermission,
-  onToast, defaultsVersion, onDefaultsSaved, lineup, pricingWrite, resetSession, running }: SettingsCentreProps) {
+  onToast, defaultsVersion, onDefaultsSaved, lineup, pricingWrite, resetSession, running, landingPending }: SettingsCentreProps) {
   const { locale, messages } = useI18n();
   const copy = { ...messages.settings, assistant: ASSISTANT_STRINGS[locale].title };
   const title = useId();
@@ -76,7 +73,8 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
     if (!active || !dialog.contains(active)) activeNavRef.current?.focus();
   }, [section]);
   useEffect(() => {
-    const unregister = LANDING_IDS.map((id) => registerLanding(id, () => landSettingsGroup(id)));
+    const unregister = LANDING_IDS.filter((id) => id !== 'settings.data.pricing')
+      .map((id) => registerLanding(id, () => landSettingsGroup(id)));
     // Retry once this commit's registration and the section's groups are mounted.
     queueMicrotask(notifyLandingData);
     return () => { for (const off of unregister) off(); };
@@ -114,7 +112,8 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
         {section === 'notifications' && <Notifications {...{ client, permission, requestPermission, local }} />}
         {section === 'providers' && local && <>
           <CliScanCacheSetting client={client} onToast={onToast} />
-          <GuidedSetupStep locale={locale} api={client} providersOnly activePrimary={false} onReady={() => {}} />
+          <GuidedSetupStep locale={locale} api={client} providersOnly deferInitialScan={landingPending}
+            activePrimary={false} onReady={() => {}} />
         </>}
         {section === 'assistant' && local && <AssistantSettings onToast={onToast} running={running}
           onProfileSaved={assistantStore.setProfile} />}
