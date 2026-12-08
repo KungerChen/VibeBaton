@@ -281,3 +281,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261207-233000-expression-style-labels | 2026-12-07 | 表达风格三项默认选项改为「干脆直接（默认）」「简单（通俗易懂）」「精简清单（默认）」 | [LOG.md:3876](LOG.md#20261207-233000-expression-style-labels) | 2e2b5a1 与本条记录
 20261207-235000-sound-preview-level | 2026-12-07 | 声音试听实测 -41 dBFS 听不见，主增益 0.18 提到 2.2（约 -19 dBFS） | [LOG.md:3883](LOG.md#20261207-235000-sound-preview-level) | 1cf0d2c 与本条记录
 20261208-001500-browser-notifications-switch | 2026-12-08 | 通知设置加本机开关，关闭后不弹浏览器通知且不动权限；P16 M2-T2「19 个」计数澄清后批准 | [LOG.md:3891](LOG.md#20261208-001500-browser-notifications-switch) | 671c78f 与本条记录
+20261208-013000-credential-verify | 2026-12-08 | 凭据设置加「检查」联网确认密钥；7 个密钥中 5 个有效、Anthropic 需工作区头、助手密钥无端点可查 | [LOG.md:3900](LOG.md#20261208-013000-credential-verify) | 1c13a65 与本条记录

@@ -3896,3 +3896,13 @@ Windows 使用 `npm.cmd` 执行前端命令。Vitest 输出 React `act(...)` 提
 - **测试**：`attentionAlerts.test.ts` 新增偏好关闭时不弹、重新打开后恢复；`movedControlsInventory.test.ts` 中请求授权改为点击开关。
 - **验证**：前端全量 2166 项、构建通过；内置浏览器权限为「已阻止」，开关禁用并显示处理提示；「已允许」下的开关行为由单测覆盖，未在真实已允许的浏览器中实测。
 - **P16 运行**：M2-T2 申请计划层协调「第 19 个设置子位置未定义」。核对：RFC 设置共 18 个有地址子位置（17 个分组 + 模型单价），注册表 20 个 `settings.*` 中 2 个为确认类 `never`；任务描述的「19」是规划计数错误。按推荐批准并说明以注册表为准、不新增位置。
+
+<a id="20261208-013000-credential-verify"></a>
+### [20261208-013000-credential-verify] 凭据设置增加「检查」：向服务确认密钥有效；逐个检查用户的 7 个密钥
+
+- **背景**：用户要求在「工具与服务 → 凭据设置」加入设置后检查有效性的选项，并把已保存的密钥都检查一遍。原有「检查」只是本地预检（是否配置、地址格式），从不联网。
+- **改动**（`1c13a65`）：新模块 `credential_verify.py`，`POST /api/credentials/verify {provider_key}`。用一次只读 `GET .../models` 判断：2xx 有效、401/403 无效、429 与其他状态码为「无法确认」并附原因，网络失败为「无法确认：连不上服务」。地址优先取 baton.toml 中使用该密钥的 HTTP 提供方，其次助手 HTTP 端点，再次内置的官方地址（OpenAI、Anthropic、Gemini、DeepSeek；`OPENCODE_API_KEY` 按 `presets/dsh-headless-opencode-go.patch.yml` 用 OpenCode Go；Claude Code 长期令牌按 OAuth bearer 访问 Anthropic）。返回只含状态、HTTP 码、地址与原因代码，密钥与响应正文都不返回。前端每个已设置的密钥行有「检查」按钮（环境变量提供的也可检查），结果显示在说明行，换密钥或清除后旧结果作废。
+- **实测中修的两处**：OpenCode 首次 403「error code: 1010」，是 Cloudflare 拦截 Python 默认 User-Agent，与密钥无关（假密钥用 curl 得 401）；请求改带 `VibeBaton/<版本>` UA 后为 200。Anthropic 返回 400：假密钥得 401，说明该密钥已通过认证，400 是「未限定工作区的密钥必须带 anthropic-workspace-id 头」；单独识别为「无法确认：已通过认证但需指定工作区」，不判为无效。
+- **检查结果（2026-12-08，经 Studio 真实接口）**：GEMINI 有效、DEEPSEEK 有效、OPENAI 有效、OPENCODE（DSH 网关）有效、CLAUDE_CODE_OAUTH_TOKEN 有效；ANTHROPIC 通过认证但需要工作区头（仓库内目前没有用它的提供方）；VIBEBATON_ASSISTANT_API_KEY 无法检查，因为助手未设置 HTTP 端点（当前用本机 CLI）。
+- **测试**：新增 `tests/test_credential_verify.py`（状态映射、各服务请求头、baton.toml 提供方优先、未设置/未知/断网、工作区识别、结果不含密钥）；`movedControlsInventory.test.ts` 增加检查按钮与结果显示。
+- **验证**：Python 全量 2289 项（并行，0 失败）、前端全量 2166 项、构建通过；Studio 已重启；浏览器中点击检查显示结果。
