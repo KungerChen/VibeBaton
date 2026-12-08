@@ -295,3 +295,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261208-183000-assistant-settings-advisor | 2026-12-08 | 助手设置文案与交互经 Gemini 顾问复核：采纳 10 条、部分 1 条、不采纳 1 条 | [LOG.md:4028](LOG.md#20261208-183000-assistant-settings-advisor) | 6b1573c 与本条记录
 20261208-203000-settings-advisor-pass | 2026-12-08 | 其余五个设置分区经 Gemini 顾问复核：45 条中采纳约 28 条，其余逐条记明不采纳理由 | [LOG.md:4037](LOG.md#20261208-203000-settings-advisor-pass) | 0e5037f 与本条记录
 20261208-213000-project-config-advisor-followup | 2026-12-08 | 项目配置补做顾问暂缓项：角色折叠摘要、预算与角色说明、直接执行依赖自动诊断 | [LOG.md:4049](LOG.md#20261208-213000-project-config-advisor-followup) | 4149c8b 与本条记录
+20261208-223000-project-config-adversarial-review | 2026-12-08 | 项目配置中文与 375 宽走查，对抗式审查后修复折叠、角色说明、诊断开关与读屏关联 | [LOG.md:4059](LOG.md#20261208-223000-project-config-adversarial-review) | 8c5c052 与本条记录
