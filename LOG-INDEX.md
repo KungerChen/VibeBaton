@@ -278,3 +278,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261207-221500-persona-custom-name | 2026-12-07 | 助手人设「自定义名字」选项可选，选择后清空名字并聚焦输入框 | [LOG.md:3852](LOG.md#20261207-221500-persona-custom-name) | 97a4dcb 与本条记录
 20261207-224500-persona-avatars-baton-vivi | 2026-12-07 | 人设新增接力棒、薇薇形象，网格 4×2 末格为自定义；P16 M2-T6 扩权 AssistantRoot.tsx | [LOG.md:3859](LOG.md#20261207-224500-persona-avatars-baton-vivi) | 5d1578a 与本条记录
 20261207-231500-select-chevron | 2026-12-07 | 共享下拉框隐藏原生箭头，改画内移的「v」 | [LOG.md:3869](LOG.md#20261207-231500-select-chevron) | a8a5250 与本条记录
+20261207-233000-expression-style-labels | 2026-12-07 | 表达风格三项默认选项改为「干脆直接（默认）」「简单（通俗易懂）」「精简清单（默认）」 | [LOG.md:3876](LOG.md#20261207-233000-expression-style-labels) | 2e2b5a1 与本条记录
