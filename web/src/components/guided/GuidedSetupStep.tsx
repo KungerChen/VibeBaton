@@ -1,6 +1,6 @@
 import { clearProjectCache } from '../settings/projectCache';
 import './GuidedSetupStep.css';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import {
   BatonApiClient,
   type ApiMode,
@@ -20,6 +20,7 @@ import {
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay, formatProviderIdsInText, translateRole } from '../../i18n/presets';
 import { subscribeWorkspaceReadinessChanged } from '../../lib/workspaceEvents';
+import { BlueprintSetupLanding } from '../blueprint/BlueprintSetupLanding';
 import { ProviderTools } from '../settings/ProviderTools';
 import { localizeGuidedError } from './guidedErrors';
 import { CliSummaryBar } from './CliSummaryBar';
@@ -809,6 +810,8 @@ export interface GuidedSetupStepProps {
   onReady(lineup: RecommendedLineup): void;
   /** Resolved client mode (`null` waits until `client.init()` completes before scanning). */
   apiMode?: ApiMode | null;
+  /** Let an address finish opening before starting the automatic CLI scan. */
+  deferInitialScan?: boolean;
   /** Optional saved role->provider choices preserved when returning from Step 2. */
   initialRoles?: Record<string, string> | null;
   /** Optional saved role->`provider:model@effort` choices preserved when returning from Step 2. */
@@ -851,7 +854,8 @@ function GuidedSetupWithSession(props: GuidedSetupStepProps & { api: GuidedSetup
 }
 
 function GuidedSetupBody({
-  locale, onReady, apiMode, initialRoles = null, initialModelOverrides = null, api, guidedSession, onWorkspaceChanged,
+  locale, onReady, apiMode, deferInitialScan = false, initialRoles = null, initialModelOverrides = null,
+  api, guidedSession, onWorkspaceChanged,
   onReadiness, autoContinue = false, continueLabel, activePrimary = true, providersOnly = false,
 }: Omit<GuidedSetupStepProps, 'api' | 'guidedSession'> & { api: GuidedSetupApi; guidedSession: GuidedSessionState | null }) {
   const copy = MESSAGES[locale].guided.setup;
@@ -879,6 +883,7 @@ function GuidedSetupBody({
   const [savedProfiles, setSavedProfiles] = useState<SavedLineupProfile[]>([]);
   const [driverFilter, setDriverFilter] = useState<DriverFilter>('all');
   const [scanResult, setScanResult] = useState<CliScanResult | null>(null);
+  const [deferredScan, setDeferredScan] = useState<{ api: GuidedSetupApi; path: string } | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [installOpen, setInstallOpen] = useState<string | null>(null);
@@ -970,6 +975,18 @@ function GuidedSetupBody({
 
   const scan = useCallback((repoPath?: string) => run('scan', async () => { await scanRegistry(repoPath, true); }), [run, scanRegistry]);
 
+  const scanAfterLoad = useEffectEvent((path: string) => {
+    if (!deferInitialScan) return scanRegistry(path);
+    setDeferredScan({ api, path });
+  });
+  useEffect(() => {
+    if (deferInitialScan || !deferredScan) return;
+    setDeferredScan(null);
+    if (deferredScan.api === api && deferredScan.path === workspace?.path) {
+      void run('load', async () => { await scanRegistry(deferredScan.path); });
+    }
+  }, [api, deferInitialScan, deferredScan, run, scanRegistry, workspace?.path]);
+
   useEffect(() => {
     if (apiMode === null) return;
     let active = true;
@@ -1006,7 +1023,7 @@ function GuidedSetupBody({
           void api.getModelCatalog?.().then(applyRemoteCatalog).catch(() => {});
         });
       }
-      await scanRegistry(info.path);
+      await scanAfterLoad(info.path);
     });
     return () => { active = false; };
   }, [api, apiMode, initialModelOverrides, initialRoles, run, scanRegistry, applyRemoteCatalog, providersOnly]);
@@ -1237,7 +1254,7 @@ function GuidedSetupBody({
   const sessionUnavailable = Boolean(guidedSession && !guidedSession.session);
 
   // Until the first load has read the folder (or failed), the check is still running.
-  const checking = isBusy || (workspace === null && error === null);
+  const checking = isBusy || deferredScan !== null || (workspace === null && error === null);
   useEffect(() => {
     onReadiness?.({ input: readinessInput, checking, recheck });
   }, [checking, onReadiness, readinessInput, recheck]);
@@ -1275,7 +1292,7 @@ function GuidedSetupBody({
         : null;
 
   return (
-    <div className="guided-setup">
+    <BlueprintSetupLanding>
       {!providersOnly && <section className="guided-setup__card">
         <div className="guided-setup__row guided-setup__row--spread">
           <h3 className="guided-setup__title">{copy.currentFolder}</h3>
@@ -1397,6 +1414,6 @@ function GuidedSetupBody({
       {guidedSession?.error ? <p className="guided-setup__error" role="alert">{errorText(guidedSession.error, locale)}</p> : null}
 
       {error ? <p className="guided-setup__error" role="alert">{error}</p> : null}
-    </div>
+    </BlueprintSetupLanding>
   );
 }

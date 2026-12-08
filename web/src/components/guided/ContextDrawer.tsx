@@ -60,9 +60,16 @@ export function ShortRunId({ runId }: { runId: string }) {
 }
 
 /** The fixed side panel of Build: never a layer over the graph, never takes focus. */
-export function ContextDrawer({ locale, owner, children }: { locale: Locale; owner: DrawerOwner; children?: ReactNode }) {
+export function ContextDrawer({ locale, owner, pendingSelectionNotice = false, children }: {
+  locale: Locale; owner: DrawerOwner; pendingSelectionNotice?: boolean; children?: ReactNode;
+}) {
   return (
     <aside className="context-drawer" aria-label={MESSAGES[locale].guided.relay.drawerAria} data-owner={owner}>
+      {pendingSelectionNotice ? (
+        <p className="context-drawer__notice" role="status" data-pending-selection="true">
+          {MESSAGES[locale].landing.pendingSelection}
+        </p>
+      ) : null}
       {children}
     </aside>
   );

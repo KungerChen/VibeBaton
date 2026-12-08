@@ -20,6 +20,34 @@ const COMMAND_LABELS = {
 type CommandId = keyof typeof COMMAND_LABELS.en;
 type RunRoute = Extract<Route, { view: 'run' }>;
 
+/** Registry location each palette command opens; dynamic destinations and non-navigation switches map to null. */
+export const PALETTE_LOCATION_IDS: Record<CommandId, string | null> = {
+  'nav.blueprint': 'page.blueprint',
+  'nav.build': 'run.build',
+  'nav.signoff': 'run.signoff',
+  'nav.lab': 'page.lab',
+  'nav.workbench': null,
+  'settings.preferences': 'settings.preferences',
+  'settings.notifications': 'settings.notifications',
+  'settings.providers': 'settings.providers',
+  'settings.assistant': 'settings.assistant',
+  'settings.project': 'settings.project',
+  'settings.data': 'settings.data',
+  'dock.timeline': null,
+  'dock.terminal': null,
+  'dock.gates': null,
+  'dock.relay': null,
+  'nav.glossary': 'overlay.glossary',
+  'nav.briefing': 'overlay.briefing',
+  'switch.termLens': null,
+  'switch.theme': null,
+  'switch.language': null,
+  'switch.sound': null,
+  'switch.motion': null,
+  'switch.typewriter': null,
+  'switch.assistant': null,
+};
+
 export type PaletteRunItem = Pick<RunListItem, 'id' | 'status'>;
 export interface PaletteInboxItem {
   id: string;
@@ -100,7 +128,7 @@ function runNavigation(stage: RunRoute['stage'], keywords: readonly string[]): P
   };
 }
 
-function settingsCommand(section: Exclude<SettingsSection, 'assistant'>, keywords: readonly string[]): PaletteCommandDef {
+function settingsCommand(section: SettingsSection, keywords: readonly string[]): PaletteCommandDef {
   return {
     id: `settings.${section}`,
     group: 'navigation',
@@ -151,6 +179,7 @@ export const PALETTE_COMMAND_DEFS: readonly PaletteCommandDef[] = [
   settingsCommand('preferences', ['personal', 'device', '设备']),
   settingsCommand('notifications', ['alerts', '提醒']),
   settingsCommand('providers', ['tools', 'models', '模型']),
+  settingsCommand('assistant', ['assistant', 'persona', '助手', '人设']),
   settingsCommand('project', ['configuration', 'defaults', '默认配置']),
   settingsCommand('data', ['cases', 'storage', '存储']),
   dockCommand('timeline', ['events', 'history', '事件']),

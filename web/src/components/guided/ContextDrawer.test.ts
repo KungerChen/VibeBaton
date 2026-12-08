@@ -12,8 +12,9 @@ import { LIVE_EVENT_LIMIT } from '../../state/runStore';
 import type { LiveRunSnapshot } from '../../types/graph';
 import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
 import {
-  DrawerDetails, DrawerPanel, drawerDetailsKey, readDrawerDetails, RelayNodePanel, RunDecisionPanel,
-  RunOverviewPanel, shortRunId, ShortRunId, writeDrawerDetails, type DrawerOwner, type RunDecisionPanelProps,
+  ContextDrawer, DrawerDetails, DrawerPanel, drawerDetailsKey, readDrawerDetails, RelayNodePanel, RunDecisionPanel,
+  RunOverviewPanel, shortRunId, ShortRunId, writeDrawerDetails,
+  type DrawerOwner, type RunDecisionPanelProps,
 } from './ContextDrawer';
 import { drawerOwner } from './GuidedWorkbench';
 
@@ -62,6 +63,29 @@ describe('drawer owner', () => {
     expect(shown).not.toContain('hidden');
     expect(hidden).toContain('hidden=""');
     expect(hidden).toContain('Task body');
+  });
+});
+
+describe('pending selection note', () => {
+  test('names the selected task in both languages while a decision owns the drawer', () => {
+    const notes = {
+      en: 'Handle the pending decision first; the selected task will show afterwards',
+      zh: '请先处理待决事项，处理后会显示所选任务',
+    };
+    for (const locale of ['en', 'zh'] as const) {
+      const html = renderToStaticMarkup(createElement(ContextDrawer,
+        { locale, owner: 'decision', pendingSelectionNotice: true }, 'Drawer body'));
+      expect(html).toContain(notes[locale]);
+      expect(html).toContain('data-pending-selection="true"');
+      expect(html).toContain('Drawer body');
+    }
+  });
+
+  test('stays quiet without a pending selection', () => {
+    const html = renderToStaticMarkup(createElement(ContextDrawer,
+      { locale: 'en', owner: 'task', pendingSelectionNotice: false }, 'Drawer body'));
+    expect(html).not.toContain(MESSAGES.en.landing.pendingSelection);
+    expect(html).not.toContain('data-pending-selection');
   });
 });
 

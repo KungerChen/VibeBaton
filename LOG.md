@@ -3921,3 +3921,43 @@ Windows 使用 `npm.cmd` 执行前端命令。Vitest 输出 React `act(...)` 提
 - **代码事实**：baton.toml 的 HTTP 提供方支持 `headers`，`http_provider` 会随请求发送；助手「HTTP API 端点」可直接选用 baton.toml 中的 HTTP 提供方并沿用其请求头。
 - **改动**（`8ab15b9`）：`credential_verify` 在按 baton.toml HTTP 提供方检查时带上该提供方配置的请求头，配好工作区头后检查会显示有效。新增对应单测。Studio 已重启。
 - **建议（给用户）**：优先在控制台新建限定到工作区的密钥替换（无需请求头、权限最小）；保留组织级密钥则在提供方配置工作区头。对其他用户：检查结果遇到「需要工作区」时引导新建工作区密钥，或在本机（而非仓库的 baton.toml）保存工作区 ID 并自动附加——待用户决定是否实现。
+<a id="20261207-170341-p16-m4-integration"></a>
+## 20261207-170341-p16-m4-integration 2026-12-07 Phase 16 M4 集成、全矩阵走查与门禁
+
+本轮集成验证 Studio 的位置地址、打不开时的说明和助手跳转。运行 `run-20261207-170341-550a27` 的集成分支为 `baton/550a27/m4-t5`，回退基线为 `8768080d5f13931a60d72b32aefcbab9dcd37df6`。验证于 2026-12-08 00:47 至 01:07 PST 在该工作树执行。
+
+- 模型单价地址直接打开既有对话框，等内容挂载并高亮后移除位置参数。设置落点的渲染测试核对高亮、历史替换以及没有代替用户点击打开按钮。[DataSection.tsx](web/src/components/settings/DataSection.tsx) · [SettingsCentre.tsx](web/src/components/settings/SettingsCentre.tsx) · [landing.test.ts](web/src/components/settings/landing.test.ts)
+- 位置参数存在期间，Studio 延后自动 CLI 扫描和验收翻译，包括验收条目的通俗说明。清理地址后恢复这些请求，并允许准备就绪的工作区自动进入蓝图。[App.tsx](web/src/App.tsx) · [GuidedWorkbench.tsx](web/src/components/guided/GuidedWorkbench.tsx) · [GuidedSetupStep.tsx](web/src/components/guided/GuidedSetupStep.tsx) · [GuidedSignOffPanel.tsx](web/src/components/guided/GuidedSignOffPanel.tsx)
+- 浏览器走查把页面级横向溢出计为失败，契约测试核对注册表中每个可寻址子位置都有高亮用例。修复前英文浅色移动端为 63/74，中文深色桌面端为 58/74，失败集中在单价对话框缺少高亮和上述 POST。[走查驱动](tests/browser/p16_walkthrough.mjs) · [契约测试](tests/browser/p16_walkthrough.test.mjs)
+
+| M4 门禁 | 本工作树结果 |
+| --- | --- |
+| `python scripts/gen_studio_locations.py --check` | 通过。 |
+| `python scripts/run_tests_parallel.py` | 退出码 1。184 个模块、2,323 项，跳过 12 项，4 个失败模块，0 个 FLAKY。 |
+| `npm --prefix web test` | 160 个文件、2,317 项通过，包含 58 项样式契约。 |
+| `npm --prefix web run typecheck` | 通过。 |
+| `npm --prefix web run build -- --configLoader runner` | 新生产构建通过。 |
+| `node --test tests/browser/p16_walkthrough.test.mjs` | 5 项通过。 |
+| `node tests/browser/p16_walkthrough.mjs web/dist` | 退出码 0。中英 × 深浅主题 × 1280×860／375×812 共 8 组，每组 74/74 通过。 |
+
+Chromium 158.0.8127.108 在默认启动下出现 GPU 进程崩溃。使用驱动提供的 `P16_CHROME_NO_SANDBOX=1` 在临时浏览器配置和本地夹具上完成复跑。每组有 52 个高亮用例（覆盖 50 个可寻址子位置）、12 个说明用例和 10 个助手问法，共 592 个用例和 592 张截图。复核 `result.json` 的全部用例和 576 个位置参数移除区间，页面级横向溢出和违规非 GET 请求均为 0。输出目录为 `%TEMP%/vibebaton-p16-2026-12-08T08-55-17-852Z-3oaFKL/`，`result.json` 的 SHA-256 为 `98df4e186394ef9cc1288b8782143c5e311e03327bc3cc82f0c94b4265a26019`。
+
+Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_gates` 和 `test_wave1_cli_sandbox`。单独重跑和从 `8768080` 提取的独立快照复现同样的四个失败。两个用例观察到子进程继续写入 `finished`，另两个清理测试目录时返回 `WinError 32`。本轮对专门启动的测试子进程执行 `taskkill /T /F` 返回 `Access denied`，WSL 枚举也返回 `E_ACCESSDENIED`。同一 Python 源码及测试文件的 M3 宿主回执 `run-20261207-170341-550a27/gates/milestone-M3-3dfb6734-1.log` 记录 2,323 项、0 个失败模块、11 项跳过。M4 宿主复验待执行。
+
+门禁与复现记录位于 `%TEMP%/vibebaton-p16-m4-t5-20261208-004759/`。`python-final.log`、`python-baseline.log` 和 `taskkill-probe.log` 保存 Python 结果，`probe-mobile/` 与 `probe-desktop/` 保存修复前的走查结果，`walkthrough.log` 和 `result-audit.json` 记录修复后的矩阵与复核。
+
+浏览器与前端已自测，待用户验收。真实模型使用位置目录的效果未验证，合入后由用户实测。可在有门禁日志的运行中对实际预取档或 CLI 说「打开这个运行里 `<任务 ID>` 的门禁日志」，核对返回链接指向该任务，并在点击后定位到门禁标签。
+
+<a id="20261208-100000-p16-final-gate-merge"></a>
+### [20261208-100000-p16-final-gate-merge] Phase 16 终审：把 P16 改动应用到当前 main 并合入
+
+- **运行**：`run-20261207-170341-550a27`，4 个里程碑 22 个任务全部通过机械门禁与 AI 评审。施工期间按推荐值处理 4 次人工决策：M2-T6 扩权 `AssistantRoot.tsx`；M2-T2 澄清「19 个设置子位置」为规划计数错误（实为 18 个）；M3-T2 裁定 7000 字符预算只属于 `studio_directory.locations`、不适用于 `list_locations`；M4-T2 批准 needs_local 与 only_latest_failure 两种原因由单测覆盖，不在走查中制造状态。M3-T2 期间守护进程在等待人工时退出，批准后自动重启。
+- **合并方式**：dev 的起点是 P15 终审点 `83a9491`，不含之后 main 上的助手体验批次（`42d6fe5`）、设置与凭据等提交；而 main 上 P15 的合入提交 `7a839e7` 不以 dev 为父，直接合并会把 P15 的内容当成双方新增，产生大量假冲突。核对 `83a9491` 与 `7a839e7` 的树完全相同后，改为把 P16 的改动（`83a9491..6c03625`）三方应用到 main，再以 dev 与 main 为父生成合并提交。
+- **真实冲突 11 处**：
+  - `open_view`、跳转倒计时、`run_overview` 两边各实现了一份。功能以 P16 为准（route/location 二选一、对话框不自动打开、围栏被拒时给上一级链接），保留 main 的围栏 `navigate_now` 透传、已本地化的倒计时文案与样式；把「只有用户明确要求才自动跳转」的说明并入工具描述（参数模式保持 P16 原样，测试固定）。
+  - 删除合并后残留的 main 版「运行必须已记录」正则检查（引用了未赋值的变量，P16 的 `_view_error` 已覆盖）及其不再使用的 `re`、`unquote` 导入；删除 main 版 `autoGo` 属性、`AssistantPanel` 的传参与 `NavigateView.navigateNow`。
+  - 通知分组：main 的本机开关加上 P16 的 `settings-permission` 锚点。凭据：设置里环境变量分组按 main 隐藏，`settings-credentials` 锚点移到 main 的凭据编辑器；`landing.test.ts` 补 `listCredentials` 替身。
+  - LOG/LOG-INDEX 取并集，P16 条目补行号。
+- **验收审计**（独立子代理，只读）：11 条中 8 条满足，其余因审计时合并后门禁尚未出结果标为部分满足。指出凭据列表晚到时跳转会等到 10 秒超时：凭据编辑器加载后调用 `notifyLandingData()`，新增「凭据列表晚到」用例（修复前失败、修复后通过）。审计提到的 `navigate_now: false` 原样回传是 P16 测试固定的设计，前端只认 true，未改。另记两点供用户复核：上下文超长重试时保留系统与本轮消息预算以容纳目录段（`assistant.py`）；就绪向导落点通过点击开关按钮打开（只切视图、不发请求）。
+- **门禁（合并后工作树）**：Python 全量 2337 项 0 失败（1 个模块偶发、重跑通过）；前端 2323 项；类型检查；生产构建；`p16_walkthrough.mjs` 中英 × 深浅 × 1280/375 共 8 组各 74/74。
+- **待用户**：复核 RFC 末尾 7 条已拍板决策；真实模型使用位置目录的效果实测。

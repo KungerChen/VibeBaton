@@ -54,7 +54,7 @@ export function Notifications({ client, permission, requestPermission, local }: 
     if (next && permission === 'default') await requestPermission();
   }
   return <>
-    <SettingsGroup title={settings.permission} scope="device">
+    <SettingsGroup id="settings-permission" title={settings.permission} scope="device">
       <SettingsRow label={layout.browserNotifications} description={<>
         <span data-notification-permission={permission}>{layout.browserPermission}: {settings[permission]}</span>
         {' · '}{description}
@@ -63,7 +63,7 @@ export function Notifications({ client, permission, requestPermission, local }: 
           data-browser-notifications onCheckedChange={(next) => void toggle(next)} />
       </SettingsRow>
     </SettingsGroup>
-    <SettingsGroup title={settings.projectChannels} scope="project">
+    <SettingsGroup id="settings-channels" title={settings.projectChannels} scope="project">
       <SettingsRow label={settings.test} description={local ? settings.layout.channelsHelp : settings.localOnly}>
         <Button size="sm" variant="outline" disabled={busy || !local} data-notifications-test onClick={testChannels}>
           {busy ? settings.testing : settings.layout.runTest}

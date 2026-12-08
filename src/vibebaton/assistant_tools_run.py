@@ -14,6 +14,7 @@ import re
 import stat
 import sys
 from collections.abc import Mapping
+from itertools import islice
 from pathlib import Path
 from sqlite3 import Connection
 from threading import Lock
@@ -27,6 +28,7 @@ from .evidence import OUTPUT_TAIL_CHARS, gate_receipts
 from .gates import read_gate_live_log
 from .git_ops import _is_link_or_reparse
 from .report import compute_run_limit_state
+from .studio_locations import LOCATIONS, example_route, format_route
 
 RECENT_EVENT_LIMIT = 20
 GATE_LOG_PAGE_BYTES = 32 * 1024
@@ -537,8 +539,53 @@ _ACTIVE_STATUSES = ("RUNNING", "PLANNING", "PAUSED", "WAITING_HUMAN", "READY_FOR
 LIST_RUNS_LIMIT = 20
 
 
+class _DirectoryRun(TypedDict):
+    run_id: str
+    status: str
+    summary: str
+    route: str
+
+
+class StudioDirectory(TypedDict):
+    """Navigation data carried by one page-tier user message."""
+
+    locations: list[list[str]]
+    active_runs: list[_DirectoryRun]
+
+
+def _run_route(run_id: str, status: str) -> str:
+    location_id = "run.signoff" if status in ("READY_FOR_FINAL_GATE", "COMPLETED") else "run.build"
+    return format_route(location_id, {"runId": run_id})
+
+
+def _summary_line(summary: str | None) -> str:
+    return next(iter((summary or "").splitlines()), "")
+
+
+def build_studio_directory(store: StateStore) -> StudioDirectory:
+    """Read location templates and up to five active runs without executor recovery."""
+    recent = _RunEvidenceStore(store).list_runs(limit=50)
+    active = (run for run in recent if run["status"] in _ACTIVE_STATUSES)
+    return {
+        "locations": [
+            [entry["id"], example_route(entry["id"])]
+            for entry in LOCATIONS
+            if entry["assistant"] == "allowed"
+        ],
+        "active_runs": [
+            {
+                "run_id": run["id"],
+                "status": run["status"],
+                "summary": redact_secrets(_summary_line(run["summary"]), None)[0][:80],
+                "route": _run_route(run["id"], run["status"]),
+            }
+            for run in islice(active, 5)
+        ],
+    }
+
+
 def run_overview(store: StateStore, limit: int = LIST_RUNS_LIMIT) -> list[dict[str, object]]:
-    """Runs of this workspace, active ones first, each with its Studio route; reads without recovery."""
+    """Read this workspace's runs, active first, with task progress and Studio routes."""
     evidence = _RunEvidenceStore(store)
     runs = evidence.list_runs(limit=limit)
     runs.sort(key=lambda run: (run["status"] not in _ACTIVE_STATUSES, -(run["created_at"] or 0)))
@@ -547,17 +594,16 @@ def run_overview(store: StateStore, limit: int = LIST_RUNS_LIMIT) -> list[dict[s
         milestones = evidence.get_milestones(run["id"])
         current = next((m for m in milestones if m["status"] not in ("PASSED", "COMPLETED")), None)
         tasks = evidence.get_tasks(run["id"])
-        stage = "signoff" if run["status"] in ("READY_FOR_FINAL_GATE", "COMPLETED") else "build"
         overview.append({
             "run_id": run["id"],
             "status": run["status"],
             "active": run["status"] in _ACTIVE_STATUSES,
-            "summary": (run["summary"] or "").splitlines()[0][:160] if run["summary"] else "",
+            "summary": _summary_line(run["summary"])[:160],
             "created_at": run["created_at"],
             "current_milestone": {"milestone_id": current["id"], "title": current["title"]} if current else None,
             "tasks_passed": sum(1 for task in tasks if task["status"] == "PASSED"),
             "tasks_total": len(tasks),
-            "route": f"#/run/{run['id']}/{stage}",
+            "route": _run_route(run["id"], run["status"]),
         })
     return overview
 

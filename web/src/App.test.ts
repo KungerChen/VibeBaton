@@ -1,20 +1,155 @@
-import { act, createElement, Fragment } from 'react';
+import { act, createElement, Fragment, StrictMode, useCallback, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { assert, expect, test, vi } from 'vitest';
 import App from './App';
 import { assistantStore } from './components/assistant/assistantStore';
 import { NavigateLink } from './components/assistant/NavigateLink';
+import { GlossaryDrawer } from './components/guided';
+import { GlossaryDrawer as RealGlossaryDrawer, type GlossaryDrawerProps } from './components/guided/GlossaryDrawer';
 import type { HeaderBarProps } from './components/types';
+import * as hashRoute from './lib/hashRoute';
+import { LANDING_TIMEOUT_MS } from './lib/locationLanding';
 import { collectElements, TestDocument } from './testSupport/reactDom';
 
 vi.mock('./components/guided', () => ({
   DecisionInbox: () => null,
   GuidedWorkbench: () => null,
-  GlossaryDrawer: () => null,
+  GlossaryDrawer: vi.fn((_props: GlossaryDrawerProps) => null),
 }));
 vi.mock('./components/HeaderBar', () => ({ HeaderBar: vi.fn((_props: HeaderBarProps) => null) }));
 
 const noop = () => {};
+
+async function fetchLandingApp(path: string) {
+  switch (path) {
+    case '/api/health': return Response.json({ status: 'ok' });
+    case '/api/attention/dismissed': return Response.json({ fingerprints: [] });
+    case '/api/runs': return Response.json({ runs: [] });
+    case '/api/inbox': return Response.json({ window: 20, items: [] });
+    case '/api/briefing': return Response.json({ window: 20, cursor: null, has_attention: false, runs: [] });
+    default: throw new Error(`Unexpected request ${path}`);
+  }
+}
+
+test.each([
+  {
+    name: 'an invalid landing is consumed with a replace navigation and the existing toast',
+    address: '#/blueprint?panel=unknown', page: '#/blueprint',
+    note: '这个位置现在打不开：参数无效，已停在蓝图', wait: false,
+  },
+  {
+    name: 'a run landing expires if its stage never resolves',
+    address: '#/run/r1/build?task=T1', page: '#/run/r1/build',
+    note: '这个位置现在打不开：加载超时，已停在施工', wait: true,
+  },
+])('$name', async ({ address, page, note, wait }) => {
+  const document = new TestDocument();
+  const location = { hash: address };
+  const historyState = { settingsBase: '#/lab' };
+  const replaceState = vi.fn((_state: unknown, _title: string, hash: string) => { location.hash = hash; });
+  const browser = Object.assign(new EventTarget(), {
+    location, setInterval, clearInterval, HTMLIFrameElement: class HTMLIFrameElement {},
+    history: { state: historyState, replaceState },
+    localStorage: { getItem: () => 'zh' },
+  });
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('document', document);
+  vi.stubGlobal('window', browser);
+  vi.stubGlobal('fetch', fetchLandingApp);
+  vi.stubGlobal('EventSource', class {
+    addEventListener() {}
+    removeEventListener() {}
+    close() {}
+  });
+
+  const container = document.createElement('div');
+  const root = createRoot(container as unknown as HTMLElement);
+  try {
+    await act(async () => root.render(createElement(StrictMode, null, createElement(App))));
+    if (wait) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(LANDING_TIMEOUT_MS - 1); });
+      expect(location.hash).toBe(address);
+      expect(replaceState).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    }
+
+    expect(location.hash).toBe(page);
+    expect(replaceState).toHaveBeenCalledExactlyOnceWith(historyState, '', page);
+    const toasts = collectElements(container, (el) => el.className.includes('toast-host__item--err'));
+    expect(toasts.map((el) => el.textContent)).toEqual([note]);
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+test('opening a glossary address strips React route state and replaces the current history entry', async () => {
+  const document = new TestDocument();
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const glossary = () => collectElements(container, (el) => el.open && el.closest('dialog.glossary-drawer') === el)[0];
+  Object.assign(document, { querySelector: (selector: string) => selector === 'dialog.glossary-drawer[open]' ? glossary() ?? null : null });
+
+  const entries = ['#/lab', '#/blueprint?overlay=glossary&term=rfc'];
+  const state = { settingsBase: '#/lab', settingsFrom: '#/blueprint' };
+  const history = {
+    state,
+    get length() { return entries.length; },
+    replaceState: vi.fn((_state: unknown, _title: string, hash: string) => { entries[entries.length - 1] = hash; }),
+    pushState: vi.fn((_state: unknown, _title: string, hash: string) => { entries.push(hash); }),
+  };
+  const location = {
+    get hash() { return entries.at(-1)!; },
+    set hash(hash: string) { entries.push(hash); },
+  };
+  type Navigate = ReturnType<typeof hashRoute.useHashRoute>['navigate'];
+  const hook = vi.spyOn(hashRoute, 'useHashRoute').mockImplementation(function useTestHashRoute() {
+    const [route, setRoute] = useState(() => hashRoute.parseHash(location.hash));
+    const navigate = useCallback<Navigate>((next, opts) => {
+      const hash = hashRoute.formatRoute(next);
+      if (opts?.replace) history.replaceState(opts.state, '', hash);
+      else history.pushState(opts?.state, '', hash);
+      setRoute(hashRoute.parseHash(hash));
+    }, []);
+    return { route, navigate };
+  });
+  vi.mocked(GlossaryDrawer).mockImplementation(RealGlossaryDrawer);
+
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('document', document);
+  vi.stubGlobal('window', Object.assign(new EventTarget(), {
+    location, history, setInterval, clearInterval, HTMLIFrameElement: class HTMLIFrameElement {},
+    localStorage: { getItem: () => 'en' },
+  }));
+  vi.stubGlobal('fetch', fetchLandingApp);
+  vi.stubGlobal('EventSource', class {
+    addEventListener() {}
+    removeEventListener() {}
+    close() {}
+  });
+
+  const root = createRoot(container as unknown as HTMLElement);
+  try {
+    await act(async () => root.render(createElement(StrictMode, null, createElement(App))));
+    expect(glossary()?.getAttribute('data-glossary-term')).toBe('rfc');
+    expect(glossary()?.getAttribute('data-location-highlight')).toBe('true');
+    expect(history.replaceState).toHaveBeenCalledExactlyOnceWith(state, '', '#/blueprint');
+    expect(history.pushState).not.toHaveBeenCalled();
+    expect(history.length).toBe(2);
+    expect(entries).toEqual(['#/lab', '#/blueprint']);
+    expect(window.location.hash).toBe('#/blueprint');
+    expect(hook.mock.results.at(-1)?.value.route).toEqual(hashRoute.parseHash(window.location.hash));
+  } finally {
+    await act(async () => root.unmount());
+    vi.mocked(GlossaryDrawer).mockReset();
+    hook.mockRestore();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
 
 test('the inbox and briefing are not polled while the tab is hidden and are read again once it shows', async () => {
   const fetchImpl = vi.fn<typeof fetch>(async (path) => {

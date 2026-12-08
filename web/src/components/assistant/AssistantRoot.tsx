@@ -6,7 +6,7 @@ import { sameWorkspace, subscribeWorkspaceChanged } from '../../lib/workspaceEve
 import type { GuidedSessionSwitchLock } from '../guided/useGuidedSession';
 import { Button } from '../ui/button';
 import { assistantModelsFromError, type AssistantApiClient } from './api';
-import { AssistantPanel } from './AssistantPanel';
+import { AssistantPanel, registerAssistantMemoryPanel } from './AssistantPanel';
 import { assistantStore, useAssistantStore, type AssistantConnection, type AssistantStore } from './assistantStore';
 import { OfflineGuide } from './OfflineGuide';
 import { assistantShortcutLabel } from './shortcut';
@@ -122,7 +122,9 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
     || (currentDiscovery?.status === 'online' && tier === 'offline' && error?.code !== 'WORKSPACE_CHANGED')
     : tier === 'offline';
   const showOfflineGuide = (offline || verificationFailed) && activeAnswer === null;
+  const showPanel = !showOfflineGuide || verificationFailed || verifiedWorkspace !== null || messages.length > 0 || draft.length > 0;
   const [outlet, setOutlet] = useState<HTMLDivElement | null>(null);
+  const [memoryRequested, setMemoryRequested] = useState(false);
   const home = useRef<HTMLDivElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
   const surface = useRef<HTMLDivElement>(null);
@@ -167,6 +169,17 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
   useEffect(() => {
     if (workspaceVerification === 'failed') setDiscovery(null);
   }, [workspaceVerification]);
+
+  useEffect(() => registerAssistantMemoryPanel(() => {
+    if (!showPanel) return 'unavailable';
+    setMemoryRequested(true);
+    store.setOpen(true);
+    return 'pending';
+  }), [showPanel, store]);
+
+  useEffect(() => {
+    if (!open) setMemoryRequested(false);
+  }, [open]);
 
   useEffect(() => {
     if (!client || !open || !verifiedWorkspace || currentDiscovery) return;
@@ -304,7 +317,6 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
 
   const label = open ? copy.close : copy.open;
   const shortcut = assistantShortcutLabel();
-  const showPanel = !showOfflineGuide || verificationFailed || verifiedWorkspace !== null || messages.length > 0 || draft.length > 0;
   const offlineGuide = showOfflineGuide ? <OfflineGuide locale={locale} readiness={currentDiscovery?.readiness ?? []} /> : undefined;
   const composerNotice = client && !canSend && !offline && !activeAnswer && (
     verificationFailed ? <div className="assistant-panel__verification">
@@ -329,7 +341,8 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
           onPointerDown={startResize} />
         {showPanel ? <AssistantPanel locale={locale} store={store} lockGuidedSession={lockGuidedSession}
           canSend={canSend} verifiedWorkspace={verificationFailed ? null : verifiedWorkspace}
-          composerNotice={composerNotice} offlineGuide={offlineGuide} /> : offlineGuide}
+          composerNotice={composerNotice} offlineGuide={offlineGuide}
+          onMemoryRequestConsumed={memoryRequested ? () => setMemoryRequested(false) : undefined} /> : offlineGuide}
       </div>}
     </>, outlet)}
   </>;

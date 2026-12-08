@@ -7,6 +7,7 @@ import { BatonApiClient, type GuidedSession, type InboxItem } from '../../api/cl
 import { GLOSSARY_BY_ID } from '../../data/glossary';
 import { I18nProvider, useI18n } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
+import { STUDIO_LOCATIONS } from '../../lib/locations.gen';
 import { closeAllOverlays, openExclusiveOverlay } from '../../lib/overlay';
 import { TestDocument, type TestElement, TestNode, collectElements, propsOf } from '../../testSupport/reactDom';
 import { ThemeProvider, useTheme } from '../../theme';
@@ -38,6 +39,7 @@ import {
   type PaletteInboxItem,
   type PaletteRunItem,
 } from './index';
+import { PALETTE_LOCATION_IDS } from './registry';
 
 const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
 
@@ -63,6 +65,7 @@ const EXPECTED_COMMAND_IDS = [
   'settings.preferences',
   'settings.notifications',
   'settings.providers',
+  'settings.assistant',
   'settings.project',
   'settings.data',
   'dock.timeline',
@@ -208,6 +211,25 @@ describe('1. Command inventory & bilingual labels', () => {
       label: { en: 'Open/Close assistant', zh: '打开/收起助手' }, shortcut: assistantShortcutLabel(),
     });
   });
+
+  test('maps palette commands to existing registry locations and settings routes', () => {
+    const locations = new Map(STUDIO_LOCATIONS.map((location) => [location.id, location] as const));
+
+    for (const [commandId, locationId] of Object.entries(PALETTE_LOCATION_IDS)) {
+      if (locationId === null) continue;
+      expect(locations.has(locationId), `${commandId} -> ${locationId}`).toBe(true);
+    }
+
+    for (const { id: commandId } of PALETTE_COMMAND_DEFS) {
+      if (!commandId.startsWith('settings.')) continue;
+      const section = commandId.slice('settings.'.length);
+      const locationId = PALETTE_LOCATION_IDS[commandId];
+      assert(locationId, `Missing location for ${commandId}`);
+      const location = locations.get(locationId);
+      assert(location, `Missing registry location ${locationId}`);
+      expect(location.route?.path).toBe(`/settings/${section}`);
+    }
+  });
 });
 
 describe('2. Availability per route & mode', () => {
@@ -224,6 +246,7 @@ describe('2. Availability per route & mode', () => {
       'settings.preferences',
       'settings.notifications',
       'settings.providers',
+      'settings.assistant',
       'settings.project',
       'settings.data',
       'nav.glossary',

@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
+import { notifyLandingData } from '../../lib/locationLanding';
 import type { CredentialStatus, CredentialVerifyResult } from '../../types/graph';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -68,10 +69,13 @@ export function CredentialSettings({ client, onToast }: CredentialSettingsProps)
     }
   }
 
+  // The settings-credentials anchor appears only after the list loads; let a pending landing retry.
+  useEffect(() => { if (statuses) notifyLandingData(); }, [statuses]);
+
   if (!statuses) return null;
   const labels = copy.keyLabels as Record<string, string>;
   return (
-    <SettingsGroup title={copy.title} scope="device" note={copy.help}>
+    <SettingsGroup id="settings-credentials" title={copy.title} scope="device" note={copy.help}>
       {statuses.map((status) => {
         const key = status.provider_key;
         const fieldId = `${id}-${key}`;

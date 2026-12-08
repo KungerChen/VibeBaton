@@ -208,7 +208,7 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
     ? RECOMMENDED_NAMES.find((name) => persona.names[name] === draft.name) ?? ''
     : '';
 
-  return <section className="persona-settings" data-persona-settings="true" aria-labelledby={titleId}>
+  return <section id="settings-persona" className="persona-settings" data-persona-settings="true" aria-labelledby={titleId}>
     <h4 id={titleId}>
       <span>{persona.title}</span>
       <span className="settings-scope-badge" data-scope="local">{copy.settings.localOnly}</span>

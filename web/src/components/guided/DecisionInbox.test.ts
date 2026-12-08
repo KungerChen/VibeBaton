@@ -5,11 +5,14 @@ import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import App from '../../App';
 import appSource from '../../App.tsx?raw';
 import { MESSAGES } from '../../i18n/messages';
+import { parseHash } from '../../lib/hashRoute';
+import { dispatchLanding, setLandingNavigator } from '../../lib/locationLanding';
+import { registerOverlayLandings } from '../../lib/overlayLanding';
 import { createRunStore, type RunStore } from '../../state/runStore';
 import type { LiveRunSnapshot } from '../../types/graph';
 import { HeaderBar } from '../HeaderBar';
 import type { HeaderBarProps } from '../types';
-import { DecisionInbox, type InboxItem } from './DecisionInbox';
+import { DecisionInbox, openDecisionInbox, type InboxItem } from './DecisionInbox';
 import decisionInboxSource from './DecisionInbox.tsx?raw';
 
 vi.mock('./index', async (importOriginal) => ({
@@ -128,6 +131,11 @@ async function mountInbox(element: ReactElement) {
     createElement: (tag: string) => new TestNode(tag.toUpperCase()),
     createElementNS: (_ns: string, tag: string) => new TestNode(tag),
     createTextNode: (text: string) => new TestNode('#text', text),
+    querySelector(selector: string) {
+      return selector === '[data-decision-inbox-popover="true"]'
+        ? container.find('SECTION', (node) => node.attrs.has('data-decision-inbox-popover')) ?? null
+        : null;
+    },
     addEventListener(type: string, cb: Listener) {
       const list = documentListeners.get(type) ?? [];
       list.push(cb);
@@ -282,6 +290,51 @@ describe('DecisionInbox', () => {
     expect(onOpen).toHaveBeenCalledTimes(1);
     expect(onOpen).toHaveBeenCalledWith(targetItem);
     expect(mounted.trigger().attrs.get('aria-expanded')).toBe('false');
+  });
+
+  test('opens the popover for an external request and stays open when asked twice', async () => {
+    const onOpen = vi.fn();
+    expect(openDecisionInbox()).toBe('pending');
+    const mounted = await mountInbox(
+      createElement(DecisionInbox, { items: FIVE_ITEMS.slice(0, 2), locale: 'en', onOpen }),
+    );
+    activeMount = mounted;
+    const popovers = () => mounted.container.findAll('SECTION', (node) => node.attrs.has('data-decision-inbox-popover'));
+    expect(popovers()).toHaveLength(0);
+
+    await act(async () => { openDecisionInbox(); });
+
+    expect(mounted.trigger().attrs.get('aria-expanded')).toBe('true');
+    expect(popovers()).toHaveLength(1);
+    const [popover] = popovers();
+    expect(popover.text).toContain('aa1122');
+
+    await act(async () => { openDecisionInbox(); });
+
+    expect(mounted.trigger().attrs.get('aria-expanded')).toBe('true');
+    expect(popovers()).toEqual([popover]);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  test('resumes a pending landing when the inbox subscribes and highlights the mounted popover', async () => {
+    const navigate = vi.fn();
+    setLandingNavigator(navigate);
+    const unregister = registerOverlayLandings({
+      openInbox: openDecisionInbox, openGlossary: noop, openBriefing: noop, openAssistantMemory: noop,
+    });
+    const cancel = dispatchLanding(parseHash('#/blueprint?overlay=inbox'), { local: true, onLab: false });
+    try {
+      expect(navigate).not.toHaveBeenCalled();
+      activeMount = await mountInbox(createElement(DecisionInbox, { items: FIVE_ITEMS, locale: 'en', onOpen: noop }));
+      const popover = activeMount.container.find('SECTION', (node) => node.attrs.has('data-decision-inbox-popover'));
+
+      expect(popover?.attrs.get('data-location-highlight')).toBe('true');
+      expect(navigate).toHaveBeenCalledExactlyOnceWith({ view: 'blueprint' }, { replace: true, state: undefined });
+    } finally {
+      cancel?.();
+      unregister();
+      setLandingNavigator();
+    }
   });
 
   test('contains no mutating action imports or handlers (source-level action-free guarantee)', () => {

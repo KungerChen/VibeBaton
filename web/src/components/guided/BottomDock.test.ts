@@ -4,9 +4,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { ApiError, type GateReceipt, type RelayTimelineResponse, type RunArtifactResponse } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
+import { parseHash } from '../../lib/hashRoute';
+import { dispatchLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
 import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
-import { BottomDock, DOCK_OPEN_KEY, DOCK_TAB_KEY, modelCalls, type BottomDockProps } from './BottomDock';
+import {
+  BottomDock, DOCK_OPEN_KEY, DOCK_TAB_KEY, LANDING_IDS, isDockMounted, modelCalls, type BottomDockProps,
+} from './BottomDock';
 
 function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
   return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
@@ -57,7 +61,12 @@ function render(extra: Partial<BottomDockProps> = {}) {
   return renderToStaticMarkup(createElement(BottomDock, props(extra)));
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  dispatchLanding({ view: 'none' }, { local: true, onLab: false });
+  setLandingNavigator();
+  setLandingNotifier();
+  vi.unstubAllGlobals();
+});
 
 describe('collapsed dock', () => {
   test('is one line with the latest event and no tabs', () => {
@@ -347,8 +356,9 @@ describe('dock interactions', () => {
 
   async function renderDock(stored: Record<string, string>, extra: Partial<BottomDockProps> = {}) {
     const document = new TestDocument();
+    const storage = memoryStorage(stored);
     vi.stubGlobal('document', document);
-    vi.stubGlobal('window', { ...document.defaultView, localStorage: memoryStorage(stored) });
+    vi.stubGlobal('window', { ...document.defaultView, localStorage: storage });
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -364,7 +374,7 @@ describe('dock interactions', () => {
       assert(node, 'Expected a matching dock element');
       return node;
     };
-    return { container, rerender, one };
+    return { container, rerender, one, storage };
   }
 
   test('the timeline follows new events only while the user is at its bottom, and reopens at the bottom', async () => {
@@ -449,4 +459,135 @@ describe('dock interactions', () => {
     expect(dock.text()).toContain(`Output for ${protoKey}`);
     expect(dock.text()).toContain(`Prompt for ${protoKey}`);
   });
+
+  test('a landing waits for the dock to mount, then opens and highlights the requested tab', async () => {
+    const navigate = vi.fn();
+    const note = vi.fn();
+    setLandingNavigator(navigate);
+    setLandingNotifier(note);
+    expect(isDockMounted()).toBe(false);
+
+    const route = parseHash('#/run/run-abc123/build?dock=gates');
+    const cancel = dispatchLanding(route, { local: true, onLab: false });
+    try {
+      expect(note).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+
+      const dock = await renderDock({});
+      const tab = dock.one((el) => el.className === 'bottom-dock__tab' && el.getAttribute('data-tab') === 'gates');
+      expect(tab.getAttribute('aria-selected')).toBe('true');
+      expect(tab.attributes['data-location-highlight']).toBe('true');
+      expect(note).not.toHaveBeenCalled();
+      expect(navigate).toHaveBeenCalledOnce();
+      expect(navigate.mock.calls[0][0]).toEqual({ view: 'run', runId: 'run-abc123', stage: 'build' });
+    } finally {
+      cancel?.();
+    }
+  });
+
+  test('a landing on an already open dock selects and highlights the requested tab', async () => {
+    const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'timeline' });
+    const navigate = vi.fn();
+    const note = vi.fn();
+    setLandingNavigator(navigate);
+    setLandingNotifier(note);
+
+    await act(async () => {
+      dispatchLanding(parseHash('#/run/run-abc123/signoff?dock=relay'), { local: true, onLab: false });
+    });
+
+    const tab = dock.one((el) => el.className === 'bottom-dock__tab' && el.getAttribute('data-tab') === 'relay');
+    expect(tab.getAttribute('aria-selected')).toBe('true');
+    expect(tab.attributes['data-location-highlight']).toBe('true');
+    expect(note).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(navigate.mock.calls[0][0]).toEqual({ view: 'run', runId: 'run-abc123', stage: 'signoff' });
+  });
+
+  test("a landing for another run waits for that run's dock and leaves this one untouched", async () => {
+    const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'timeline' });
+    const navigate = vi.fn();
+    const note = vi.fn();
+    setLandingNavigator(navigate);
+    setLandingNotifier(note);
+    const tab = (target: Awaited<ReturnType<typeof renderDock>>, name: string) =>
+      target.one((el) => el.className === 'bottom-dock__tab' && el.getAttribute('data-tab') === name);
+
+    await act(async () => {
+      dispatchLanding(parseHash('#/run/run-other/build?dock=gates'), { local: true, onLab: false });
+    });
+
+    // This dock belongs to run-abc123: run-other's request must not select Gates or store choices here.
+    expect(dock.storage.setItem).not.toHaveBeenCalled();
+    expect(tab(dock, 'gates').getAttribute('aria-selected')).toBe('false');
+    expect(tab(dock, 'gates').attributes['data-location-highlight']).toBeUndefined();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(note).not.toHaveBeenCalled();
+
+    // The requested run's dock mounts and completes the still-pending landing.
+    act(() => { root!.unmount(); });
+    root = undefined;
+    const next = await renderDock({}, {
+      runId: 'run-other',
+      snapshot: { ...snapshot, run: { id: 'run-other', status: 'RUNNING' } },
+    });
+    expect(tab(next, 'gates').getAttribute('aria-selected')).toBe('true');
+    expect(tab(next, 'gates').attributes['data-location-highlight']).toBe('true');
+    expect(next.storage.values.get(DOCK_OPEN_KEY)).toBe('open');
+    expect(next.storage.values.get(DOCK_TAB_KEY)).toBe('gates');
+    expect(note).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(navigate.mock.calls[0][0]).toEqual({ view: 'run', runId: 'run-other', stage: 'build' });
+  });
+
+  test('a landing with no dock mounted stays pending without writing dock preferences', () => {
+    const storage = useStorage();
+    const navigate = vi.fn();
+    const note = vi.fn();
+    setLandingNavigator(navigate);
+    setLandingNotifier(note);
+    expect(isDockMounted()).toBe(false);
+
+    const cancel = dispatchLanding(parseHash('#/run/run-abc123/build?dock=gates'), { local: true, onLab: false });
+    try {
+      expect(storage.setItem).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+      expect(note).not.toHaveBeenCalled();
+    } finally {
+      cancel?.();
+    }
+    // Cancelling the request leaves the collapsed Timeline choice exactly as the user left it.
+    expect(storage.setItem).not.toHaveBeenCalled();
+  });
+
+  test('an unmounted dock leaves a landing pending without writing preferences', async () => {
+    const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open' });
+    act(() => { root!.unmount(); });
+    root = undefined;
+    const navigate = vi.fn();
+    const note = vi.fn();
+    setLandingNavigator(navigate);
+    setLandingNotifier(note);
+
+    act(() => {
+      dispatchLanding(parseHash('#/run/run-abc123/build?dock=relay'), { local: true, onLab: false });
+    });
+
+    expect(dock.storage.setItem).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(note).not.toHaveBeenCalled();
+  });
+});
+
+test('exports the eight dock landing ids in registry order', () => {
+  expect([...LANDING_IDS]).toEqual([
+    'run.build.dock.timeline',
+    'run.build.dock.terminal',
+    'run.build.dock.gates',
+    'run.build.dock.relay',
+    'run.signoff.dock.timeline',
+    'run.signoff.dock.terminal',
+    'run.signoff.dock.gates',
+    'run.signoff.dock.relay',
+  ]);
 });

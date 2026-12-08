@@ -80,7 +80,7 @@ export function ProjectLineups({ client, draft, onSaved }: { client: BatonApiCli
 
   const panelAutoTeam = lastUsed?.panel_auto_team !== false;
 
-  return <SettingsGroup title={<>{setup.savedProfilesTitle}<ScopeBadge id={scopeId} scope="device" /></>}>
+  return <SettingsGroup id="settings-lineups" title={<>{setup.savedProfilesTitle}<ScopeBadge id={scopeId} scope="device" /></>}>
     {profiles?.length === 0 && <p className="settings-placeholder">{settings.noProfiles}</p>}
     {profiles?.map((profile) => <SettingsRow key={profile.id} label={profile.name}>
       <Button size="sm" variant="ghost" aria-describedby={scopeId} disabled={busy} aria-label={setup.deleteProfileAria(profile.name)}

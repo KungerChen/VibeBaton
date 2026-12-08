@@ -1,24 +1,24 @@
 import './NavigateLink.css';
 import { useEffect, useState } from 'react';
 import type { Locale } from '../../i18n/messages';
-import { formatRoute, type Route } from '../../lib/hashRoute';
+import { formatRoute, locationOf, type Route } from '../../lib/hashRoute';
+import { STUDIO_LOCATIONS } from '../../lib/locations.gen';
 import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
 import { ASSISTANT_STRINGS } from './strings';
+import type { NavigateView, StudioDestination } from './types';
 
 export interface NavigateLinkProps {
-  route: Route;
+  route: NavigateView['route'] | Extract<Route, { view: 'none' }>;
   label: string;
   locale: Locale;
   /** The project the answer came from; a run link only opens there. */
   sourceWorkspace?: WorkspaceIdentity | null;
   verifiedWorkspace?: WorkspaceIdentity | null;
-  /** Present when the user asked to go there now; the same object never counts down twice. */
-  autoGo?: object;
 }
 
-/** Jumps already started or cancelled; reopening the panel must not jump again. */
-const handledJumps = new WeakSet<object>();
 const JUMP_SECONDS = 3;
+const handledJumps = new WeakSet<NavigateView['route']>();
+const dialogIds = new Set(STUDIO_LOCATIONS.filter((entry) => entry.kind === 'dialog').map((entry) => entry.id));
 
 /** A run route resolves in the verified project's store. */
 export function runRouteHint(
@@ -30,6 +30,11 @@ export function runRouteHint(
   return (verified ? copy.navigateOtherProject : copy.fromProject).replace('{project}', () => source.path);
 }
 
+function linkHref(route: StudioDestination, sourceWorkspace: NavigateLinkProps['sourceWorkspace']): string {
+  // The hash carries the project even when copied or opened in another tab.
+  return formatRoute(route.view === 'run' ? { ...route, workspacePath: sourceWorkspace?.path } : route);
+}
+
 export function NavigationEntry({ route, locale, sourceWorkspace, verifiedWorkspace, className, children }:
 Omit<NavigateLinkProps, 'label'> & { className: string; children: string }) {
   if (route.view === 'none') return null;
@@ -37,8 +42,7 @@ Omit<NavigateLinkProps, 'label'> & { className: string; children: string }) {
   if (hint) {
     return <p className={className} data-navigate-elsewhere="true">{hint}</p>;
   }
-  // The hash carries the project even when a native link is copied or opened in another tab.
-  const href = formatRoute(route.view === 'run' ? { ...route, workspacePath: sourceWorkspace?.path } : route);
+  const href = linkHref(route, sourceWorkspace);
   return (
     <a className={className} href={href} onClick={(event) => {
       // Clicking the current hash does not fire a native hashchange.
@@ -52,36 +56,46 @@ Omit<NavigateLinkProps, 'label'> & { className: string; children: string }) {
   );
 }
 
-export function NavigateLink({ label, autoGo, ...props }: NavigateLinkProps) {
-  const copy = ASSISTANT_STRINGS[props.locale];
-  const elsewhere = runRouteHint(props.route, props.sourceWorkspace, props.verifiedWorkspace, props.locale) !== null;
-  const [remaining, setRemaining] = useState<number | null>(() =>
-    autoGo && !elsewhere && props.route.view !== 'none' && !handledJumps.has(autoGo) ? JUMP_SECONDS : null);
+export function NavigateLink(props: NavigateLinkProps) {
+  const { label, locale, route, sourceWorkspace, verifiedWorkspace } = props;
+  const copy = ASSISTANT_STRINGS[locale];
+  const href = route.view !== 'none' && !runRouteHint(route, sourceWorkspace, verifiedWorkspace, locale)
+    ? linkHref(route, sourceWorkspace) : null;
+  const [jump, setJump] = useState(() => {
+    if (route.view === 'none' || !route.navigateNow || !href || route.invalidParams || handledJumps.has(route)
+      || locationOf(route).some((id) => dialogIds.has(id))) return null;
+    return { route, href, remaining: JUMP_SECONDS };
+  });
+  const active = jump?.route === route && jump.href === href;
 
   useEffect(() => {
-    if (remaining === null || !autoGo) return;
-    handledJumps.add(autoGo);
-    if (remaining <= 0) {
-      setRemaining(null);
-      if (props.route.view !== 'none') {
-        const route = props.route.view === 'run' ? { ...props.route, workspacePath: props.sourceWorkspace?.path } : props.route;
-        window.location.hash = formatRoute(route);
-      }
+    if (!jump) return;
+    if (!active) {
+      setJump(null);
       return;
     }
-    const timer = globalThis.setTimeout(() => setRemaining((value) => value === null ? null : value - 1), 1000);
+    // Consume the link when the countdown starts, including when it is cancelled or unmounted.
+    handledJumps.add(jump.route);
+    if (jump.remaining === 0) {
+      window.location.hash = jump.href;
+      setJump(null);
+      return;
+    }
+    const timer = globalThis.setTimeout(() => {
+      setJump((current) => current === jump ? { ...jump, remaining: jump.remaining - 1 } : current);
+    }, 1000);
     return () => globalThis.clearTimeout(timer);
-  }, [autoGo, props.route, props.sourceWorkspace, remaining]);
+  }, [active, jump]);
 
   return <>
     <NavigationEntry {...props} className="assistant-navigate-link">
       {`${copy.navigateOpen} ${label}`}
     </NavigationEntry>
-    {remaining !== null && (
+    {active && (
       <p className="assistant-navigate-countdown" role="status" data-navigate-countdown="true">
-        {copy.navigateGoing.replace('{label}', () => label).replace('{seconds}', String(remaining))}
+        {copy.navigateGoing.replace('{label}', () => label).replace('{seconds}', String(jump.remaining))}
         {' '}
-        <button type="button" className="assistant-navigate-cancel" onClick={() => setRemaining(null)}>{copy.navigateCancel}</button>
+        <button type="button" className="assistant-navigate-cancel" onClick={() => setJump(null)}>{copy.navigateCancel}</button>
       </p>
     )}
   </>;

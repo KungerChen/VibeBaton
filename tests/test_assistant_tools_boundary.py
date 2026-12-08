@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from vibebaton.approval_policy import APPROVAL_PRESETS
+from vibebaton.assistant import TurnState
 from vibebaton.assistant_boundaries import (
     BOUNDARY_CREDENTIALS,
     BOUNDARY_ENGINE_STATE,
@@ -18,6 +19,7 @@ from vibebaton.assistant_boundaries import (
 )
 from vibebaton.assistant_tools import (
     REGISTRY,
+    REPO_READ_TOOLS,
     RepoPathError,
     ToolContext,
     ToolResult,
@@ -207,6 +209,20 @@ class TestStudioContextGoldenExample(unittest.TestCase):
         result = call_tool("get_studio_context", replace(self.context, readiness=None), {})
         self.assertTrue(result.ok)
         self.assertEqual(result.data["readiness"], {"workspace_ready": True, "providers": None})
+
+    def test_location_directory_does_not_read_repository_or_queue_events(self) -> None:
+        turn = TurnState(workspace_path=self.context.repo_root, workspace_generation=1)
+        context = replace(self.context, turn=turn)
+        with patch.object(Path, "open", autospec=True, side_effect=Path.open) as opened:
+            result = call_tool("list_locations", context, {})
+
+        self.assertTrue(result.ok, result.data)
+        self.assertTrue(result.data["locations"])
+        self.assertNotIn("list_locations", REPO_READ_TOOLS)
+        self.assertFalse(turn.after_repo_read)
+        self.assertFalse(turn.events)
+        self.assertFalse(any(call.args[0].is_relative_to(context.repo_root) for call in opened.call_args_list))
+        self.assertEqual(self.store.mock_calls, [])
 
     def test_unknown_tools_and_invalid_arguments_return_structured_refusals(self) -> None:
         for name, arguments, reason in (

@@ -1,4 +1,4 @@
-import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { act, Children, createElement, isValidElement, useLayoutEffect, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
@@ -9,8 +9,11 @@ import {
   type WorkspaceInfo,
 } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
+import { formatRoute, parseHash } from '../../lib/hashRoute';
+import { dispatchLanding, registerLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
 import type { LiveRunSnapshot } from '../../types/graph';
 import type { RunListItem } from '../../types/graph';
+import { ExportCaseModal } from '../transfer/ExportCaseModal';
 import workbenchSource from './GuidedWorkbench.tsx?raw';
 import { BottomDock, type BottomDockProps } from './BottomDock';
 import {
@@ -28,9 +31,14 @@ import { NodeDetailDrawer } from './NodeDetailDrawer';
 import { ReadinessCapsule } from './ReadinessCapsule';
 import type { GuidedSessionState } from './useGuidedSession';
 import {
+  canonicalLandingRoute,
   GUIDED_STEPS,
   GuidedWorkbench,
+  LANDING_IDS,
+  landingRouteKey,
+  landingStageForRun,
   nextStep,
+  panelLandingFor,
   replanContextFromSession,
   runLevelDecision,
   signOffSummaryFromSnapshot,
@@ -83,6 +91,92 @@ describe('taskIdFromNodeId', () => {
     expect(taskIdFromNodeId('live-task-')).toBeNull();
     expect(taskIdFromNodeId('live-ms-M1')).toBeNull();
     expect(taskIdFromNodeId('live-planner')).toBeNull();
+  });
+});
+
+describe('landing addresses', () => {
+  test('declares the Build and Sign-Off landings this page owns', () => {
+    expect(LANDING_IDS).toEqual([
+      'run.build.overview',
+      'run.build.setup',
+      'run.build.decision',
+      'run.build.failure',
+      'run.build.task',
+      'run.build.milestone',
+      'run.build.export-case',
+      'run.signoff.task',
+    ]);
+  });
+
+  test('compares addresses without their one-shot location parameters', () => {
+    const requested = parseHash('#/run/run-1/build?panel=overview&dock=timeline&workspace=C%3A%5Cproject');
+    const canonical = parseHash('#/run/run-1/build?workspace=C%3A%5Cproject');
+    expect(landingRouteKey(requested)).toBe(landingRouteKey(canonical));
+    expect(landingRouteKey(requested)).toBe('#/run/run-1/build?workspace=C%3A%5Cproject');
+    expect(landingRouteKey(parseHash('#/run/run-1/build'))).toBe(landingRouteKey(parseHash('#/run/run-1/build?task=T1')));
+    expect(landingRouteKey(null)).toBeNull();
+    expect(landingRouteKey({ view: 'none' } as const)).toBe('none');
+  });
+
+  test('classifies the real stage from the run status', () => {
+    expect(landingStageForRun('READY_FOR_FINAL_GATE')).toBe('signoff');
+    expect(landingStageForRun(' completed ')).toBe('signoff');
+    for (const status of ['RUNNING', 'WAITING_HUMAN', 'PAUSED', 'FAILED', 'PLANNING']) {
+      expect(landingStageForRun(status), status).toBe('build');
+    }
+    expect(landingStageForRun(undefined)).toBeNull();
+    expect(landingStageForRun('')).toBeNull();
+  });
+
+  test('canonicalises a mismatched stage, keeping dock and overlay sub-locations only', () => {
+    const route = parseHash('#/run/run-1/signoff?section=evidence&criterion=2&dock=relay&overlay=glossary&term=rfc');
+    const canonical = canonicalLandingRoute(route, landingStageForRun('RUNNING'));
+    expect(canonical?.reason).toBe('stage_mismatch');
+    expect(canonical?.route).toMatchObject({
+      view: 'run', runId: 'run-1', stage: 'build',
+      params: { dock: 'relay', overlay: 'glossary', term: 'rfc' },
+    });
+    expect(canonical?.dropped).toEqual(['run.signoff.criterion']);
+    expect(formatRoute(canonical!.route)).toBe('#/run/run-1/build?dock=relay&overlay=glossary&term=rfc');
+    expect(landingRouteKey(route)).not.toBe(formatRoute(canonical!.route));
+    const linked = parseHash('#/run/run-1/signoff?section=evidence&workspace=C%3A%5Cproject');
+    expect(canonicalLandingRoute(linked, 'build')?.route).toMatchObject({
+      stage: 'build', workspacePath: 'C:\\project',
+    });
+  });
+
+  test('leaves a matching stage alone and waits while the status is unknown', () => {
+    const route = parseHash('#/run/run-1/build?panel=overview');
+    expect(canonicalLandingRoute(route, 'build')).toBeNull();
+    expect(canonicalLandingRoute(route, null)).toBeNull();
+    expect(canonicalLandingRoute({ view: 'blueprint' } as const, 'build')).toBeNull();
+  });
+});
+
+describe('panel landings', () => {
+  const decidable = { decisionPending: false, failedDecidable: true };
+
+  test('a FAILED run treats panel=decision exactly as panel=failure', () => {
+    const failure = panelLandingFor('failure', 'FAILED', decidable);
+    expect(failure).toEqual({ kind: 'failure' });
+    expect(panelLandingFor('decision', 'FAILED', decidable)).toEqual(failure);
+    expect(panelLandingFor('decision', 'FAILED', { ...decidable, decisionPending: true })).toEqual(failure);
+  });
+
+  test('failure is unavailable off a FAILED run and for an older failure', () => {
+    expect(panelLandingFor('failure', 'RUNNING', decidable)).toEqual({ kind: 'unavailable' });
+    for (const panel of ['decision', 'failure']) {
+      expect(panelLandingFor(panel, 'FAILED', { ...decidable, failedDecidable: false }))
+        .toEqual({ kind: 'unavailable', reason: 'only_latest_failure' });
+    }
+  });
+
+  test('a pending decision keeps the drawer, otherwise the overview stays with no_decision', () => {
+    expect(panelLandingFor('decision', 'WAITING_HUMAN', { ...decidable, decisionPending: true })).toEqual({ kind: 'decision' });
+    expect(panelLandingFor('decision', 'RUNNING', decidable)).toEqual({ kind: 'unavailable', reason: 'no_decision' });
+    expect(panelLandingFor('overview', 'RUNNING', decidable)).toEqual({ kind: 'overview' });
+    expect(panelLandingFor('setup', 'RUNNING', decidable)).toEqual({ kind: 'setup' });
+    expect(panelLandingFor('export-case', 'RUNNING', decidable)).toEqual({ kind: 'export-case' });
   });
 });
 
@@ -278,6 +372,7 @@ function readinessInput(options: { ready?: boolean; workspace?: Partial<Workspac
 }
 
 describe('GuidedWorkbench live interactions', () => {
+  const localStudio = { local: true, onLab: false };
   let root: Root | undefined;
   let view: ReactNode;
   let stored: GuidedSession;
@@ -295,16 +390,23 @@ describe('GuidedWorkbench live interactions', () => {
     return node;
   }
 
-  async function mount() {
+  async function mount(findTarget?: (selector: string) => Element | null) {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {} });
     const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
     root = createRoot(container as unknown as HTMLElement);
     function Probe() {
-      view = useGuidedWorkbenchView({
+      const workbench = useGuidedWorkbenchView({
         locale: 'en', client: api, apiMode: mode, liveSnapshot: current, onFollowRun: follow, onResetSession: resetSpy,
         ...extra,
       });
+      view = workbench;
+      const ref = workbench.props.ref as RefObject<HTMLDivElement | null>;
+      useLayoutEffect(() => {
+        if (!findTarget) return;
+        ref.current = { querySelector: findTarget } as unknown as HTMLDivElement;
+        return () => { ref.current = null; };
+      }, [ref]);
       return null;
     }
     await act(async () => { root!.render(createElement(Probe)); });
@@ -336,10 +438,148 @@ describe('GuidedWorkbench live interactions', () => {
   }
 
   afterEach(() => {
+    dispatchLanding({ view: 'none' }, localStudio);
+    setLandingNavigator();
+    setLandingNotifier();
     act(() => root?.unmount());
     root = undefined;
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  async function land(hash: string, rerender: () => Promise<void>) {
+    const route = parseHash(hash);
+    assert(route.view === 'run');
+    extra.route = route;
+    await rerender();
+    await act(async () => { dispatchLanding(route, localStudio); });
+  }
+
+  test('replaces a mismatched address before releasing its dock and glossary for dispatch', async () => {
+    setup(snapshot({ id: 'r1', status: 'RUNNING' }));
+    const replace = vi.fn();
+    const ready = vi.fn();
+    const navigate = vi.fn();
+    const toast = vi.fn();
+    setLandingNavigator(navigate);
+    extra.onToast = toast;
+    extra.onRouteChange = replace;
+    extra.onRunLandingReady = ready;
+    const wrongDock = vi.fn(() => 'done' as const);
+    const dock = vi.fn(() => 'done' as const);
+    const glossary = vi.fn(() => 'done' as const);
+    const cleanup = [
+      registerLanding('run.signoff.dock.relay', wrongDock),
+      registerLanding('run.build.dock.relay', dock),
+      registerLanding('overlay.glossary.term', glossary),
+    ];
+    try {
+      const rerender = await mount();
+      const state = { settingsBase: '#/run/r1/build' };
+      Object.assign(window, { history: { state } });
+      const requested = parseHash('#/run/r1/signoff?section=evidence&criterion=2&dock=relay&overlay=glossary&term=rfc');
+      assert(requested.view === 'run');
+      extra.route = requested;
+      await rerender();
+      expect(toast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Run stage has changed. Staying at Build.'), 'err');
+      const canonical = parseHash('#/run/r1/build?dock=relay&overlay=glossary&term=rfc');
+      expect(replace).toHaveBeenCalledExactlyOnceWith(canonical, { replace: true, state });
+      expect(ready).not.toHaveBeenCalled();
+
+      [extra.route] = replace.mock.calls[0];
+      await rerender();
+      expect(ready).toHaveBeenCalledExactlyOnceWith(canonical);
+      await act(async () => { dispatchLanding(ready.mock.calls[0][0], localStudio); });
+      expect(wrongDock).not.toHaveBeenCalled();
+      expect(dock).toHaveBeenCalledOnce();
+      expect(glossary).toHaveBeenCalledOnce();
+      expect(navigate).toHaveBeenCalledExactlyOnceWith({ view: 'run', runId: 'r1', stage: 'build' },
+        { replace: true, state });
+    } finally {
+      for (const stop of cleanup) stop();
+    }
+  });
+
+  test('reports stage_mismatch through the dispatcher when the workbench has no toast callback', async () => {
+    setup(relaySnapshot({}, { id: 'r1', status: 'COMPLETED' }));
+    stored.active_stage = 'signoff';
+    const notify = vi.fn();
+    setLandingNotifier(notify);
+    const rerender = await mount();
+    await land('#/run/r1/build?task=T1', rerender);
+    expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      locationId: 'run.build.task', reason: 'stage_mismatch',
+    }));
+  });
+
+  test('waits for the linked run before selecting its task and saves only the current run drawer', async () => {
+    const tasks = [{ id: 'T1', milestone_id: 'M1' }, { id: 'T2', milestone_id: 'M1' }];
+    const currentRun = relaySnapshot({ tasks }, { id: 'r1', status: 'RUNNING' });
+    setup(currentRun);
+    stored.open_drawer = { run_id: 'r1', task_id: 'T2' };
+    extra.onSelectRun = vi.fn();
+    const navigate = vi.fn();
+    setLandingNavigator(navigate);
+    const rerender = await mount();
+
+    await land('#/run/older/build?task=T2', rerender);
+    expect(extra.onSelectRun).toHaveBeenCalledExactlyOnceWith('older');
+    expect(navigate).not.toHaveBeenCalled();
+    current = relaySnapshot({ tasks }, { id: 'older', status: 'RUNNING' });
+    await rerender();
+    expect(find((node) => node.type === NodeDetailDrawer).props).toMatchObject({ runId: 'older', taskId: 'T2' });
+    expect(api.saveGuidedSession).not.toHaveBeenCalled();
+
+    navigate.mockClear();
+    await land('#/run/r1/build?task=T1', rerender);
+    expect(navigate).not.toHaveBeenCalled();
+    current = currentRun;
+    await rerender();
+    expect(find((node) => node.type === NodeDetailDrawer).props).toMatchObject({ runId: 'r1', taskId: 'T1' });
+    expect(navigate).toHaveBeenCalledTimes(1);
+    await act(async () => { vi.advanceTimersByTime(400); });
+    expect(api.saveGuidedSession).toHaveBeenCalledExactlyOnceWith({ open_drawer: { run_id: 'r1', task_id: 'T1' } });
+  });
+
+  test('opens setup, export and the Sign-Off task through their landing handlers', async () => {
+    const run = { id: 'r1', status: 'RUNNING' };
+    const tasks = [{ id: 'T1', milestone_id: 'M1' }];
+    setup(relaySnapshot({ tasks }, run));
+    const notify = vi.fn();
+    setLandingNotifier(notify);
+    const rerender = await mount();
+
+    await land('#/run/r1/build?panel=setup', rerender);
+    expect(find((node) => String(node.props.className).includes('guided-workbench__setup')).props.hidden).toBe(false);
+    await land('#/run/r1/build?dialog=export-case', rerender);
+    expect(find((node) => node.type === ExportCaseModal).props).toMatchObject({ open: true, runId: 'r1' });
+
+    current = relaySnapshot({ tasks }, { ...run, status: 'READY_FOR_FINAL_GATE' });
+    await land('#/run/r1/signoff?task=T1', rerender);
+    expect(find((node) => node.type === NodeDetailDrawer).props).toMatchObject({ runId: 'r1', taskId: 'T1' });
+    await land('#/run/r1/signoff?task=missing', rerender);
+    expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ locationId: 'run.signoff.task', reason: 'item_missing' }));
+  });
+
+  test('scrolls a failure landing to diagnosis, then to the banner after Later', async () => {
+    setup(snapshot({ id: 'r1', status: 'FAILED' }));
+    extra.onChangeRun = vi.fn();
+    const summary = { setAttribute: vi.fn(), removeAttribute: vi.fn(), scrollIntoView: vi.fn() };
+    const banner = { setAttribute: vi.fn(), removeAttribute: vi.fn(), scrollIntoView: vi.fn() };
+    const targets: Record<string, unknown> = { '.failure-diagnosis': summary, '.guided-failed-banner': banner };
+    const rerender = await mount((selector) => targets[selector] as Element ?? null);
+
+    await land('#/run/r1/build?panel=failure', rerender);
+    expect(summary.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(summary.setAttribute).toHaveBeenCalledWith('data-location-highlight', 'true');
+    expect(banner.scrollIntoView).not.toHaveBeenCalled();
+
+    await act(async () => { (find((node) => node.type === FailedRunDecisionPanel).props.onLater as () => void)(); });
+    await land('#/run/r1/build?panel=decision', rerender);
+    expect(summary.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(banner.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(banner.setAttribute).toHaveBeenCalledWith('data-location-highlight', 'true');
+    expect(elements(view).some((node) => node.type === FailedRunDecisionPanel)).toBe(false);
   });
 
   test('restores a pending gate and leaves the canvas and task inspector interactive across refresh', async () => {
@@ -933,6 +1173,23 @@ describe('GuidedWorkbench live interactions', () => {
     await act(async () => { (gate.props.onResolved as () => void)(); });
     expect(drawer().props.owner).toBe('handoff');
     expect(elements(view).some((node) => node.type === GuidedDecisionDrawer)).toBe(false);
+  });
+
+  test('task and milestone landings keep the pending decision and reveal the selection after resolution', async () => {
+    setup(relaySnapshot({ tasks: [{ id: 'T1', milestone_id: 'M1', title: 'Write', status: 'WAITING_HUMAN' }] },
+      { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'Keep it?' }));
+    const rerender = await mount();
+    await land('#/run/r1/build?task=T1', rerender);
+    expect(drawer().props.owner).toBe('decision');
+    expect(drawer().props.pendingSelectionNotice).toBe(true);
+    await land('#/run/r1/build?milestone=M1', rerender);
+    expect(drawer().props.owner).toBe('decision');
+    expect(drawer().props.pendingSelectionNotice).toBe(true);
+    const pending = find((node) => node.type === GuidedDecisionDrawer);
+    await act(async () => { (pending.props.onResolved as () => void)(); });
+    expect(drawer().props.owner).toBe('node');
+    expect(find((node) => node.type === RelayNodePanel).props.node).toMatchObject({ id: 'live-ms-M1' });
+    expect(drawer().props.pendingSelectionNotice).toBe(false);
   });
 
   test('a saved policy selects the newly exempt decision, then the fresh snapshot supplies the guarded task submission', async () => {

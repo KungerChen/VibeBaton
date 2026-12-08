@@ -119,7 +119,9 @@ class AssistantZeroSideEffectsTests(AssistantChatCase):
 
             fresh = self.guarded_question(questions[2], answers[2])
             self.assertNotEqual(later["session_id"], fresh["session_id"])
-            self.assertEqual(upstream.requests[-1].json_body["messages"][-1]["content"], questions[2])
+            current = json.loads(upstream.requests[-1].json_body["messages"][-1]["content"])
+            current.pop("studio_directory", None)
+            self.assertEqual(current, {"question": questions[2]})
             self.assertEqual(len(upstream.requests[-1].json_body["messages"]), 2)
             self.assertEqual(len(self.usage_rows()), len(upstream.requests))
 

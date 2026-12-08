@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import type { Locale } from '../../i18n/messages';
+import { notifyLandingData } from '../../lib/locationLanding';
 import { useExclusiveOverlay } from '../../lib/overlay';
 import { Button } from '../ui/button';
 import { ExportBar, type ExportBarProps } from './ExportBar';
@@ -70,6 +71,7 @@ export function MemoryDrawer({ open, onClose, locale, workspace, client }: Memor
     const opener = dialog.ownerDocument.activeElement as HTMLElement | null;
     dialog.showModal();
     closeRef.current?.focus();
+    queueMicrotask(notifyLandingData);
     return () => {
       if (dialog.open) dialog.close();
       if (opener?.isConnected) opener.focus({ preventScroll: true });

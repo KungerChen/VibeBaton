@@ -7,6 +7,7 @@ import { formatProviderDisplay, translateRole } from '../../i18n/presets';
 import type { BudgetProfile, RoleConfig, RunLimitKey, RunLimits } from '../../types/graph';
 import type { ApprovalGate } from '../../policy/approvalPolicy';
 import { sameWorkspace } from '../../lib/workspaceEvents';
+import { notifyLandingData } from '../../lib/locationLanding';
 import { Button } from '../ui/button';
 import { Input, Select } from '../ui/input';
 import { Switch } from '../ui/switch';
@@ -112,6 +113,9 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
     return () => { current = false; };
   }, [client, defaultsVersion]);
 
+  // The project groups only exist once the config arrives; retry after that commit.
+  useEffect(() => { notifyLandingData(); }, [config]);
+
   function applyConfig(change: (current: RolesConfigResponse) => RolesConfigResponse) {
     const saved = project.rolesConfig;
     if (!saved) {
@@ -169,7 +173,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
     <>
       {failed && <p role="alert">{copy.loadFailed}</p>}
       {!config && !failed && (
-        <SettingsGroup title={layout.runPolicy} scope="project">
+        <SettingsGroup id="settings-run-policy" loading title={layout.runPolicy} scope="project">
           <p className="settings-placeholder" role="status">{layout.loading}</p>
         </SettingsGroup>
       )}

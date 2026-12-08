@@ -5,11 +5,13 @@ import { X } from 'lucide-react';
 import type { ApiMode, BatonApiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { SETTINGS_SECTIONS, type SettingsSection } from '../../lib/hashRoute';
+import { highlightElement, notifyLandingData, registerLanding, type LandingResult } from '../../lib/locationLanding';
 import { useExclusiveOverlay } from '../../lib/overlay';
 import { assistantStore } from '../assistant/assistantStore';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import { GuidedSetupStep } from '../guided/GuidedSetupStep';
 import type { LineupDraft } from '../guided/GuidedBrainstormStep';
+import { LANDING_IDS, landingElementId } from './SettingsLayout';
 import { Preferences } from './Preferences';
 import { Notifications } from './Notifications';
 import { ProjectDefaults } from './ProjectDefaults';
@@ -20,6 +22,8 @@ import { AssistantSettings } from './AssistantSettings';
 import { CliScanCacheSetting } from './CliScanCacheSetting';
 import { CredentialSettings } from './CredentialSettings';
 
+export { LANDING_IDS };
+
 export interface SettingsCentreProps {
   section: SettingsSection;
   onNavigate(section: SettingsSection): void;
@@ -29,6 +33,7 @@ export interface SettingsCentreProps {
   permission: NotificationPermission | 'unsupported';
   requestPermission(): Promise<void>;
   running?: boolean;
+  landingPending?: boolean;
   defaultsVersion?: number;
   onDefaultsSaved?(): void;
   onToast(message: string, kind?: 'ok' | 'err'): void;
@@ -37,8 +42,16 @@ export interface SettingsCentreProps {
   resetSession?: () => Promise<boolean>;
 }
 
+/** The route already opened the section; scroll to its group and mark it. */
+function landSettingsGroup(locationId: string): LandingResult {
+  const target = document.getElementById?.(landingElementId(locationId));
+  if (!target || target.hasAttribute('data-settings-loading')) return 'pending';
+  highlightElement(target);
+  return 'done';
+}
+
 export function SettingsCentre({ section, onNavigate, onClose, client, mode, permission, requestPermission,
-  onToast, defaultsVersion, onDefaultsSaved, lineup, pricingWrite, resetSession, running }: SettingsCentreProps) {
+  onToast, defaultsVersion, onDefaultsSaved, lineup, pricingWrite, resetSession, running, landingPending }: SettingsCentreProps) {
   const { locale, messages } = useI18n();
   const copy = { ...messages.settings, assistant: ASSISTANT_STRINGS[locale].title };
   const title = useId();
@@ -60,6 +73,13 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
     const active = dialog.ownerDocument.activeElement;
     if (!active || !dialog.contains(active)) activeNavRef.current?.focus();
   }, [section]);
+  useEffect(() => {
+    const unregister = LANDING_IDS.filter((id) => id !== 'settings.data.pricing')
+      .map((id) => registerLanding(id, () => landSettingsGroup(id)));
+    // Retry once this commit's registration and the section's groups are mounted.
+    queueMicrotask(notifyLandingData);
+    return () => { for (const off of unregister) off(); };
+  }, []);
   return <TermHostProvider><dialog ref={ref} role="dialog" aria-modal="true" aria-labelledby={title} className="settings-centre"
     data-settings-centre="true" data-term-host="true"
     onCancel={(event) => {
@@ -94,7 +114,8 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
         {section === 'providers' && local && <>
           <CliScanCacheSetting client={client} onToast={onToast} />
           <CredentialSettings client={client} onToast={onToast} />
-          <GuidedSetupStep locale={locale} api={client} providersOnly activePrimary={false} onReady={() => {}} />
+          <GuidedSetupStep locale={locale} api={client} providersOnly deferInitialScan={landingPending}
+            activePrimary={false} onReady={() => {}} />
         </>}
         {section === 'assistant' && local && <AssistantSettings onToast={onToast} running={running}
           onProfileSaved={assistantStore.setProfile} />}

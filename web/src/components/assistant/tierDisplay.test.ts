@@ -66,3 +66,12 @@ test.each(cases)('$id resolves the shared tier and shows its labels', (testCase)
   expect(ASSISTANT_STRINGS.en.tierLabels[tier], `${testCase.id} (en)`).toBe(testCase.display.en);
   expect(ASSISTANT_STRINGS.zh.tierLabels[tier], `${testCase.id} (zh)`).toBe(testCase.display.zh);
 });
+
+test.each(['page_only', 'page_only_stream', 'cli_page_only'] as const)(
+  '%s displays the page and run list label',
+  (decision) => {
+    const tier = tierFromDecision(decision);
+    expect(ASSISTANT_STRINGS.en.tierLabels[tier]).toBe('Based on the current page and run list');
+    expect(ASSISTANT_STRINGS.zh.tierLabels[tier]).toBe('依据当前页面与运行列表');
+  },
+);

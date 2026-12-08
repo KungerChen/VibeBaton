@@ -1,11 +1,15 @@
-import { act, createElement } from 'react';
+import { act, createElement, type ReactElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { TYPEWRITER_STORAGE_KEY } from '../guided/typewriterStore';
 import type { Locale } from '../../i18n/messages';
+import { parseHash } from '../../lib/hashRoute';
+import { dispatchLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
+import { registerOverlayLandings } from '../../lib/overlayLanding';
 import { TestDocument, collectElements, propsOf, type TestElement } from '../../testSupport/reactDom';
 import { assistantApi, type AssistantApiClient, type AssistantChat } from './api';
-import { AssistantPanel } from './AssistantPanel';
+import { AssistantPanel, openAssistantMemory } from './AssistantPanel';
+import { AssistantRoot } from './AssistantRoot';
 import { createAssistantStore, type AssistantStore } from './assistantStore';
 import { ASSISTANT_STRINGS } from './strings';
 import type {
@@ -82,6 +86,13 @@ async function mountPanel(
   store: AssistantStore,
   options: { typewriter?: boolean; reducedMotion?: boolean; locale?: Locale } = {},
 ) {
+  return mountAssistant(createElement(AssistantPanel, { store, locale: options.locale ?? 'en' }), options);
+}
+
+async function mountAssistant(
+  element: ReactElement,
+  options: { typewriter?: boolean; reducedMotion?: boolean } = {},
+) {
   const document = new TestDocument();
   const values = new Map<string, string>();
   if (options.typewriter === false) values.set(TYPEWRITER_STORAGE_KEY, 'off');
@@ -104,9 +115,14 @@ async function mountPanel(
   const container = document.createElement('div');
   root = createRoot(container as unknown as HTMLElement);
   await act(async () => {
-    root!.render(createElement(AssistantPanel, { store, locale: options.locale ?? 'en' }));
+    root!.render(element);
   });
   return { container, document };
+}
+
+function memoryDrawers(document: TestDocument): TestElement[] {
+  return collectElements(document.body, (element) =>
+    element.tagName === 'DIALOG' && element.getAttribute('data-assistant-memory-drawer') === 'true');
 }
 
 async function startTurn(store: AssistantStore, text: string): Promise<{ sending: Promise<void> }> {
@@ -608,6 +624,76 @@ describe('AssistantPanel', () => {
     assert(close);
     await act(async () => { (propsOf(close).onClick as () => void)(); });
     expect(dialogs()).toHaveLength(0);
+  });
+
+  test('opens the memory drawer for repeated external requests without sending a message', async () => {
+    const { store, startChat } = scriptedChats();
+    vi.spyOn(assistantApi, 'fetchMemory').mockResolvedValue({
+      items: [], used_chars: 0, limit_chars: 3000, skipped_count: 0, workspace: WORKSPACE,
+    });
+    vi.spyOn(assistantApi, 'fetchLogs').mockResolvedValue([]);
+    const { document } = await mountPanel(store);
+    expect(memoryDrawers(document)).toHaveLength(0);
+
+    await act(async () => { openAssistantMemory(); });
+
+    expect(store.getSnapshot().open).toBe(true);
+    const [drawer] = memoryDrawers(document);
+    expect(drawer.open).toBe(true);
+    expect(drawer.textContent).toContain(ASSISTANT_STRINGS.en.memoryDrawer.title);
+
+    await act(async () => { openAssistantMemory(); });
+
+    expect(memoryDrawers(document)).toEqual([drawer]);
+    expect(startChat).not.toHaveBeenCalled();
+  });
+
+  test('opens a closed local assistant and consumes the memory request when its panel mounts', async () => {
+    const { store } = scriptedChats();
+    const client = {
+      fetchWorkspaceInfo: vi.fn().mockResolvedValue(WORKSPACE),
+      getConfig: vi.fn().mockRejectedValue(new Error('No model configured')),
+      getModels: vi.fn().mockResolvedValue({ workspace: WORKSPACE, readiness: [] }),
+    };
+    vi.spyOn(assistantApi, 'fetchMemory').mockResolvedValue({
+      items: [], used_chars: 0, limit_chars: 3000, skipped_count: 0, workspace: WORKSPACE,
+    });
+    const { document } = await mountAssistant(createElement(AssistantRoot, { store, client, locale: 'en' }));
+    expect(store.getSnapshot().open).toBe(false);
+
+    await act(async () => { openAssistantMemory(); });
+
+    expect(store.getSnapshot().open).toBe(true);
+    expect(memoryDrawers(document)).toHaveLength(1);
+    await act(async () => { store.setOpen(false); });
+    await act(async () => { store.setOpen(true); });
+    expect(memoryDrawers(document)).toHaveLength(0);
+  });
+
+  test('reports an unavailable memory landing when the demo assistant only offers the offline guide', async () => {
+    const { store } = scriptedChats();
+    const { document } = await mountAssistant(createElement(AssistantRoot, { store, locale: 'en' }));
+    const notice = vi.fn();
+    const navigate = vi.fn();
+    setLandingNotifier(notice);
+    setLandingNavigator(navigate);
+    const unregister = registerOverlayLandings({
+      openAssistantMemory, openGlossary: vi.fn(), openBriefing: vi.fn(), openInbox: vi.fn(),
+    });
+    const route = parseHash('#/lab?overlay=memory');
+    try {
+      await act(async () => { dispatchLanding(route, { local: false, onLab: true }); });
+
+      expect(store.getSnapshot().open).toBe(false);
+      expect(memoryDrawers(document)).toHaveLength(0);
+      expect(notice).toHaveBeenCalledExactlyOnceWith({ route, locationId: 'overlay.memory', reason: 'needs_local' });
+      expect(navigate).toHaveBeenCalledExactlyOnceWith({ view: 'lab' }, { replace: true, state: undefined });
+    } finally {
+      dispatchLanding({ view: 'none' }, { local: false, onLab: true });
+      unregister();
+      setLandingNavigator();
+      setLandingNotifier();
+    }
   });
 
   test('marks the thinking state as reduced when motion is reduced', async () => {

@@ -3,13 +3,17 @@ import { useEffect, useState, type RefObject } from 'react';
 import type { ApiMode, BatonApiClient, WorkspaceInfo } from '../../api/client';
 import { readSavedCases, writeSavedCases, SAVED_CASES_KEY } from '../../engine/caseReplay';
 import { useI18n } from '../../i18n';
+import { highlightElement, notifyLandingData, registerLanding } from '../../lib/locationLanding';
 import { isWorkspaceIdentity } from '../../lib/workspaceEvents';
 import { browserStorage, clearBrainstorm } from '../guided/GuidedBrainstormStep';
 import type { LineupDraft } from '../guided/GuidedBrainstormStep';
 import { Button } from '../ui/button';
 import { ProjectLineups } from './ProjectLineups';
 import { ProjectPricing } from './ProjectPricing';
-import { SettingsGroup, SettingsRow } from './SettingsLayout';
+import { landingElementId, SettingsGroup, SettingsRow } from './SettingsLayout';
+
+const pricingLocation = 'settings.data.pricing';
+const pricingId = landingElementId(pricingLocation);
 
 export function DataSection({ client, mode, resetSession, lineup, onLineupSaved, pricingWrite }: {
   client: BatonApiClient; mode: ApiMode | null; resetSession?: () => Promise<boolean>;
@@ -25,6 +29,21 @@ export function DataSection({ client, mode, resetSession, lineup, onLineupSaved,
   const [failed, setFailed] = useState(false);
   const [pricingOpen, setPricingOpen] = useState(false);
   const local = mode === 'local';
+  useEffect(() => {
+    if (!local || !pricingWrite) return;
+    const unregister = registerLanding(pricingLocation, () => {
+      if (!pricingOpen) {
+        setPricingOpen(true);
+        return 'pending';
+      }
+      const dialog = document.getElementById(pricingId);
+      if (!dialog) return 'pending';
+      highlightElement(dialog);
+      return 'done';
+    });
+    queueMicrotask(notifyLandingData);
+    return unregister;
+  }, [local, pricingOpen, pricingWrite]);
   useEffect(() => {
     let active = true;
     if (mode === 'local') void client.getWorkspaceInfo().then((info) => { if (active) setWorkspace(info); }, () => {});
@@ -60,14 +79,14 @@ export function DataSection({ client, mode, resetSession, lineup, onLineupSaved,
         <Button size="sm" variant="outline" data-open-pricing onClick={() => setPricingOpen(true)}>{layout.pricingOpen}</Button>
       </SettingsRow>
     </SettingsGroup>}
-    {pricingOpen && pricingWrite && <ProjectPricing client={client} pendingChange={pricingWrite} onClose={() => setPricingOpen(false)} />}
-    <SettingsGroup title={copy.cases} scope="device">
+    {pricingOpen && pricingWrite && <ProjectPricing id={pricingId} nested client={client} pendingChange={pricingWrite} onClose={() => setPricingOpen(false)} />}
+    <SettingsGroup id="settings-cases" title={copy.cases} scope="device">
       {!cases.length && <p className="settings-placeholder">{copy.emptyCases}</p>}
       {cases.map((item) => <SettingsRow key={item.case_id} label={item.title}>
         <Button size="sm" variant="ghost" aria-label={copy.remove + ' ' + item.title} onClick={() => remove(item.case_id)}>{copy.remove}</Button>
       </SettingsRow>)}
     </SettingsGroup>
-    <SettingsGroup title={session.draftTitle}>
+    <SettingsGroup id="settings-session" title={session.draftTitle}>
       <SettingsRow label={session.reset} description={confirm ? session.resetConfirm : layout.resetHelp}>
         {confirm ? (
           <span data-confirm-open="true" className="settings-item__control">
@@ -78,7 +97,7 @@ export function DataSection({ client, mode, resetSession, lineup, onLineupSaved,
       </SettingsRow>
       {failed && <p className="settings-placeholder" role="alert">{session.resetFailed}</p>}
     </SettingsGroup>
-    <SettingsGroup title={layout.about}>
+    <SettingsGroup id="settings-about" title={layout.about}>
       <SettingsRow label={copy.version}><span>{typeof client.health?.version === 'string' ? client.health.version : studioVersion}</span></SettingsRow>
       <SettingsRow label={copy.connection}><span>{mode === 'local' ? messages.header.localConnected : mode === 'demo' ? messages.header.standaloneDemo : copy.unknown}</span></SettingsRow>
       <SettingsRow label={copy.workspace}><code data-term-skip="true">{workspace?.path || copy.unknown}</code></SettingsRow>

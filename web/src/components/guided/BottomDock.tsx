@@ -5,6 +5,7 @@ import { formatDurationSec } from '../../engine/liveClock';
 import { formatLiveEventMessage, translateEventKind } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderModel, translateRole } from '../../i18n/presets';
+import { highlightElement, notifyLandingData, registerLanding, type LandingResult } from '../../lib/locationLanding';
 import { LIVE_EVENT_LIMIT, type RunSyncStatus } from '../../state/runStore';
 import type { LiveRunSnapshot } from '../../types/graph';
 import { MarkdownView } from '../ui/MarkdownView';
@@ -16,6 +17,32 @@ export type DockTab = 'timeline' | 'terminal' | 'gates' | 'relay';
 const DOCK_TABS: readonly DockTab[] = ['timeline', 'terminal', 'gates', 'relay'];
 export const DOCK_OPEN_KEY = 'vibebaton.dock.open';
 export const DOCK_TAB_KEY = 'vibebaton.dock.tab';
+
+/** The dock tab of each page, in registry order. */
+export const LANDING_IDS = [
+  'run.build.dock.timeline',
+  'run.build.dock.terminal',
+  'run.build.dock.gates',
+  'run.build.dock.relay',
+  'run.signoff.dock.timeline',
+  'run.signoff.dock.terminal',
+  'run.signoff.dock.gates',
+  'run.signoff.dock.relay',
+] as const;
+
+const DOCK_TAB_BY_LANDING: Readonly<Record<(typeof LANDING_IDS)[number], DockTab>> = {
+  'run.build.dock.timeline': 'timeline',
+  'run.build.dock.terminal': 'terminal',
+  'run.build.dock.gates': 'gates',
+  'run.build.dock.relay': 'relay',
+  'run.signoff.dock.timeline': 'timeline',
+  'run.signoff.dock.terminal': 'terminal',
+  'run.signoff.dock.gates': 'gates',
+  'run.signoff.dock.relay': 'relay',
+};
+
+/** The tab buttons on screen; a landing can only highlight a button that is rendered. */
+const tabButtons = new Map<DockTab, HTMLButtonElement>();
 
 type ArtifactViewMode = 'markdown' | 'raw';
 /** How close to the bottom of the timeline still counts as following the newest event. */
@@ -69,6 +96,24 @@ export function openDockTab(tab: DockTab): void {
 
 export function isDockMounted(): boolean {
   return listeners.size > 0;
+}
+
+function tabButton(tab: DockTab): HTMLButtonElement | null {
+  const remembered = tabButtons.get(tab);
+  if (remembered) return remembered;
+  if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return null;
+  return document.querySelector<HTMLButtonElement>(`.bottom-dock__tab[data-tab="${tab}"]`);
+}
+
+function landDockTab(tab: DockTab): LandingResult {
+  // A landing can only touch the preferences and buttons of a dock that is actually on screen.
+  if (!isDockMounted()) return 'pending';
+  openDockTab(tab);
+  // A collapsed dock has not rendered its tab buttons yet; the dock's open effect retries this landing.
+  const button = tabButton(tab);
+  if (!button) return 'pending';
+  highlightElement(button);
+  return 'done';
 }
 
 function text(value: unknown): string {
@@ -180,8 +225,20 @@ export function BottomDock({
     return () => { listeners.delete(setDock); };
   }, []);
 
-  // The timeline opens at the newest event.
-  useEffect(() => { followTimeline.current = true; }, [open, tab]);
+  // Register only while this run's dock is on screen. A landing for another run stays pending
+  // until that run mounts its dock, and does not change this run's expand/tab choices.
+  useEffect(() => {
+    const unregister = LANDING_IDS.map((locationId) => registerLanding(locationId, ({ route }) =>
+      route.view === 'run' && route.runId === runId
+        ? landDockTab(DOCK_TAB_BY_LANDING[locationId])
+        : 'pending'));
+    notifyLandingData();
+    return () => { for (const remove of unregister) remove(); };
+  }, [runId]);
+
+  // The timeline opens at the newest event. This also retries a landing that waited for the dock
+  // to mount or for its collapsed tabs to render.
+  useEffect(() => { followTimeline.current = true; notifyLandingData(); }, [open, tab]);
 
   // Keep the newest event in view while the timeline is open, unless the user scrolled up to read.
   useEffect(() => {
@@ -416,6 +473,10 @@ export function BottomDock({
           <div className="bottom-dock__tabs" role="tablist" aria-label={copy.tabsAria}>
             {DOCK_TABS.map((item) => (
               <button key={item} type="button" role="tab" id={`${id}-tab-${item}`} aria-selected={item === tab}
+                ref={(button: HTMLButtonElement | null) => {
+                  if (button) tabButtons.set(item, button);
+                  else tabButtons.delete(item);
+                }}
                 aria-controls={`${id}-panel`} data-tab={item} className="bottom-dock__tab" onClick={() => choose(item)}>
                 {copy.tabs[item]}
               </button>

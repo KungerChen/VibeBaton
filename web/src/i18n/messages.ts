@@ -2,6 +2,7 @@ import type { DecisionKind } from '../api/client';
 import type { CrossReviewIneligibleReason } from '../components/guided/crossReview';
 import type { TourStepId } from '../components/tour/tourSteps';
 import type { PlanLintCheck } from '../engine/planLint';
+import type { ReasonCode } from '../lib/locationLanding';
 import type { ApprovalGate, ApprovalPreset } from '../policy/approvalPolicy';
 import type { AttentionCategory, BudgetProfile, CostTier, ExecutionState, NodeType, PresetCategory, Scenario, TraceKind } from '../types/graph';
 
@@ -1460,6 +1461,7 @@ const PALETTE_EN = {
     'settings.preferences': `${SETTINGS_EN.title}: ${SETTINGS_EN.preferences}`,
     'settings.notifications': `${SETTINGS_EN.title}: ${SETTINGS_EN.notifications}`,
     'settings.providers': `${SETTINGS_EN.title}: ${SETTINGS_EN.providers}`,
+    'settings.assistant': `${SETTINGS_EN.title}: Assistant`,
     'settings.project': `${SETTINGS_EN.title}: ${SETTINGS_EN.project}`,
     'settings.data': `${SETTINGS_EN.title}: ${SETTINGS_EN.data}`,
     'dock.timeline': 'Dock: Timeline',
@@ -1498,6 +1500,7 @@ const PALETTE_ZH: StringShape<typeof PALETTE_EN> = {
     'settings.preferences': `${SETTINGS_ZH.title}：${SETTINGS_ZH.preferences}`,
     'settings.notifications': `${SETTINGS_ZH.title}：${SETTINGS_ZH.notifications}`,
     'settings.providers': `${SETTINGS_ZH.title}：${SETTINGS_ZH.providers}`,
+    'settings.assistant': `${SETTINGS_ZH.title}：助手`,
     'settings.project': `${SETTINGS_ZH.title}：${SETTINGS_ZH.project}`,
     'settings.data': `${SETTINGS_ZH.title}：${SETTINGS_ZH.data}`,
     'dock.timeline': '底栏：时间线',
@@ -1519,6 +1522,7 @@ export interface Messages {
   approvalPolicy: StringShape<typeof APPROVAL_POLICY_EN>;
   settings: StringShape<typeof SETTINGS_EN>;
   palette: StringShape<typeof PALETTE_EN>;
+  landing: { unavailable: string; pendingSelection: string } & Record<ReasonCode, string>;
   docTitle: string;
   header: {
     localConnected: string;
@@ -2626,6 +2630,19 @@ export const MESSAGES: Record<Locale, Messages> = {
     approvalPolicy: APPROVAL_POLICY_EN,
     settings: SETTINGS_EN,
     palette: PALETTE_EN,
+    landing: {
+      unavailable: 'This place cannot be opened right now: {reason}. Staying at {parent}.',
+      pendingSelection: 'Handle the pending decision first; the selected task will show afterwards',
+      needs_local: 'Needs a local Studio connection',
+      not_in_lab: 'Unavailable in Workflow Lab',
+      stage_mismatch: 'Run stage has changed',
+      no_decision: 'No decision is waiting',
+      section_missing: 'Section is unavailable',
+      item_missing: 'Item could not be found',
+      timeout: 'Loading timed out',
+      invalid_params: 'Invalid parameters',
+      only_latest_failure: 'Only the latest failure is available',
+    },
     docTitle: 'VibeBaton - Multi-Agent Workflow Canvas',
     header: {
       localConnected: 'Local mode',
@@ -4030,6 +4047,19 @@ export const MESSAGES: Record<Locale, Messages> = {
     approvalPolicy: APPROVAL_POLICY_ZH,
     settings: SETTINGS_ZH,
     palette: PALETTE_ZH,
+    landing: {
+      unavailable: '这个位置现在打不开：{reason}，已停在{parent}',
+      pendingSelection: '请先处理待决事项，处理后会显示所选任务',
+      needs_local: '需要连接本机 Studio',
+      not_in_lab: '工作流实验室内不可用',
+      stage_mismatch: '运行阶段已变化',
+      no_decision: '当前没有待处理的决策',
+      section_missing: '找不到对应的区块',
+      item_missing: '找不到指定的条目',
+      timeout: '加载超时',
+      invalid_params: '参数无效',
+      only_latest_failure: '仅可查看最近一次失败',
+    },
     docTitle: 'VibeBaton — 多智能体工作流画布',
     header: {
       localConnected: '本地模式',

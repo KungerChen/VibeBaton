@@ -561,7 +561,9 @@ class AssistantAcceptanceMatrixTests(unittest.TestCase):
         self.assertIn(early, summary_prompt)
         self.assertIn(summary, json.dumps(retry_body))
         self.assertNotIn(early, json.dumps(retry_body))
-        self.assertEqual(retry_body["messages"][-1]["content"], "A later question")
+        current = json.loads(retry_body["messages"][-1]["content"])
+        current.pop("studio_directory", None)
+        self.assertEqual(current, {"question": "A later question"})
         self.assertEqual([row["tokens"] for row in self.usage_rows()], [USAGE, None, USAGE, USAGE])
 
         dividers = [payload["divider"] for kind, payload in events

@@ -2,6 +2,7 @@ import './AssistantPanel.css';
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import type { Locale } from '../../i18n/messages';
+import { notifyLandingData } from '../../lib/locationLanding';
 import { deviceReducesMotion } from '../../lib/motion';
 import { sameWorkspace, type WorkspaceIdentity } from '../../lib/workspaceEvents';
 import { typewriterFrames } from '../guided/GuidedBrainstormStep';
@@ -26,6 +27,25 @@ import { PersonaAvatar } from './PersonaAvatar';
 import { ASSISTANT_STRINGS } from './strings';
 import { isStreamingTier, workspaceName, type ConversationMode } from './types';
 
+type OpenMemoryPanel = () => 'pending' | 'unavailable';
+let openMemoryPanel: OpenMemoryPanel | undefined;
+const memoryRequestListeners = new Set<() => void>();
+
+/** Opens the assistant if it is closed and expands its memory drawer. */
+export function openAssistantMemory(): ReturnType<OpenMemoryPanel> | void {
+  if (memoryRequestListeners.size === 0) return openMemoryPanel?.() ?? 'pending';
+  memoryRequestListeners.forEach((listener) => listener());
+}
+
+/** Register the assistant surface that can mount the panel for a memory request. */
+export function registerAssistantMemoryPanel(open: OpenMemoryPanel): () => void {
+  openMemoryPanel = open;
+  queueMicrotask(notifyLandingData);
+  return () => {
+    if (openMemoryPanel === open) openMemoryPanel = undefined;
+  };
+}
+
 export interface AssistantPanelProps {
   store?: AssistantStore;
   locale?: Locale;
@@ -34,6 +54,8 @@ export interface AssistantPanelProps {
   lockGuidedSession?(): GuidedSessionSwitchLock | undefined;
   composerNotice?: ReactNode;
   offlineGuide?: ReactNode;
+  /** Consume the memory request that opened a closed assistant surface. */
+  onMemoryRequestConsumed?(): void;
 }
 
 function lastAssistantIndex(messages: readonly AssistantMessage[]): number {
@@ -86,7 +108,7 @@ export function AssistantReply({ text, animate, replyKey }: { text: string; anim
  * owns no transport state; the store keeps the conversation across panel remounts.
  */
 export function AssistantPanel({ store, locale: localeOverride, canSend = true, verifiedWorkspace, lockGuidedSession,
-  composerNotice, offlineGuide }: AssistantPanelProps) {
+  composerNotice, offlineGuide, onMemoryRequestConsumed }: AssistantPanelProps) {
   const { locale } = useI18n();
   const language = localeOverride ?? locale;
   const copy = ASSISTANT_STRINGS[language];
@@ -132,6 +154,22 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
       observer?.disconnect();
     };
   }, []);
+
+  useEffect(() => {
+    const open = () => {
+      panelStore.setOpen(true);
+      setMemoryOpen(true);
+    };
+    memoryRequestListeners.add(open);
+    notifyLandingData();
+    return () => { memoryRequestListeners.delete(open); };
+  }, [panelStore]);
+
+  useEffect(() => {
+    if (!onMemoryRequestConsumed) return;
+    setMemoryOpen(true);
+    onMemoryRequestConsumed();
+  }, [onMemoryRequestConsumed]);
 
   useEffect(() => {
     // The persona is local to the machine, so the panel asks for it in the current UI language.
@@ -252,8 +290,7 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
           sourceWorkspace={message.sourceWorkspace} verifiedWorkspace={verifiedWorkspace} />;
       case 'navigate':
         return <NavigateLink route={message.navigate.route} label={message.navigate.label} locale={language}
-          sourceWorkspace={message.sourceWorkspace} verifiedWorkspace={verifiedWorkspace}
-          autoGo={message.navigate.navigateNow ? message.navigate : undefined} />;
+          sourceWorkspace={message.sourceWorkspace} verifiedWorkspace={verifiedWorkspace} />;
     }
   }
 

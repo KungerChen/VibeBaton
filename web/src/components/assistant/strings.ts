@@ -10,7 +10,7 @@ const en = {
   close: 'Close assistant',
   tierLabels: {
     query_on_demand: 'Can query the project on demand',
-    page_only: 'Based on the current page only',
+    page_only: 'Based on the current page and run list',
     offline: 'Offline guide',
   } satisfies Record<Tier, string>,
   dataDestination: 'Data sent to',
@@ -254,7 +254,7 @@ const zh: typeof en = {
   close: '收起助手',
   tierLabels: {
     query_on_demand: '可按需查项目',
-    page_only: '仅依据当前页面',
+    page_only: '依据当前页面与运行列表',
     offline: '离线向导',
   },
   dataDestination: '数据发往',

@@ -98,7 +98,7 @@ In **Build**, open the run overview or the pending decision to change the run's 
 
 Open the assistant from any Studio page with the button in the lower-right corner, **Ctrl+/** (**Cmd+/** on macOS), or **Open/Close assistant** in the command palette. Ask how to use Studio, or select a run or task and ask, "Why did this run stop, and what can I do now?" The assistant uses records from the current workspace to cite the task, check command, and exit code when available. It also explains what evidence is missing.
 
-Open **Settings**, select **Assistant** (`#/settings/assistant`), and choose **Default**, **CLI**, or **API key**. Default prefers a verified HTTP configuration, then a ready read-only CLI. The API channel can use a project provider or a custom endpoint. Select **Probe** to check the endpoint's capabilities. Studio reports **Can query the project on demand** or **Based on the current page only** from the probe result. The CLI channel answers with records fetched from the current view. The panel shows the model, capability tier, and data destination.
+Open **Settings**, select **Assistant** (`#/settings/assistant`), and choose **Default**, **CLI**, or **API key**. Default prefers a verified HTTP configuration, then a ready read-only CLI. The API channel can use a project provider or a custom endpoint. Select **Probe** to check the endpoint's capabilities. Studio reports **Can query the project on demand** or **Based on the current page and run list** from the probe result. The CLI channel answers with records fetched from the current view. The panel shows the model, capability tier, and data destination.
 
 Live conversations stay in memory, and you can stop generation or start a new conversation at any time. Studio tidies earlier turns automatically when needed. Expand the divider to read the original messages. A separate local usage ledger records call metadata. If no model is available, the **Offline guide** offers glossary search, a readiness checklist, and a link to settings.
 
@@ -137,6 +137,24 @@ The assistant can propose 13 allowlisted operations through the HTTP and CLI cha
 Studio validates a proposal and generates a card with the scope, before and after values where applicable, and any effects to review. When the reply finishes, select **Confirm** to execute and see a receipt or failure reason, or **Cancel** to dismiss the card. Each card executes at most once. Repeated confirmations of the same card, including network retries, return the original receipt or failure once execution finishes.
 
 A change to the workspace or the relevant state expires the preview. In the card's original workspace, select **Refresh preview** to get a new card for the current state and review it before confirming.
+
+### Locations and links
+
+The location registry is Studio's single source of addresses. `src/vibebaton/studio_locations.py` defines every page and sub-location with its id, parent, kind, bilingual labels, route, parameters, availability, and assistant access. Run `python scripts/gen_studio_locations.py` to write the typed front-end copy at `web/src/lib/locations.gen.ts`; `--check` reports a stale copy.
+
+| Part | Form | Applies to |
+| --- | --- | --- |
+| Page | `#/blueprint`, `#/lab`, `#recipe=<payload>`, `#/settings/<section>`, `#/run/<runId>/build`, or `#/run/<runId>/signoff` | Every address |
+| Primary sub-location | `panel=<id>`, `group=<id>`, or `dialog=<id>` | At most one; `task`, `milestone`, or `section` selects a specific panel or group |
+| Dock | `dock=timeline`, `terminal`, `gates`, or `relay` | Run pages |
+| Overlay | `overlay=glossary`, `briefing`, `memory`, `inbox`, or `tour` | A registered host page |
+| Run workspace | `workspace=<path>` | Run addresses only |
+
+An address is a page plus up to three sub-locations: a primary sub-location, a dock tab, and an overlay. Studio resolves the positions in registry order, highlights the target, and then removes the one-time parameters from the hash; a run address keeps only `workspace`. Unknown, duplicate, or incompatible parameters are rejected, including a dialog combined with an overlay.
+
+The assistant calls `list_locations` to read ids, kinds, labels, parameter descriptions, and example routes from the same registry. `open_view` accepts either a full `route` or a `location` id plus `params`; it validates the result before offering a link. Dialog links never open automatically, because `navigate_now` is ignored when the target is a dialog. When a target cannot be validated but Studio can determine a valid parent, it offers a labeled link to the nearest one; if the page itself cannot be recognized, it only explains the problem and offers no link. A run link retains the project that produced the answer and opens only there.
+
+To exercise the address matrix and the three assistant tiers in a browser, build Studio and run `node tests/browser/p16_walkthrough.mjs web/dist [OUTPUT]`. The run writes screenshots and `result.json` to `OUTPUT` (a temporary directory when omitted). To run a single matrix cell, pass the output directory first: `node tests/browser/p16_walkthrough.mjs web/dist p16-output zh-dark-375x812`.
 
 ### Hard boundaries
 

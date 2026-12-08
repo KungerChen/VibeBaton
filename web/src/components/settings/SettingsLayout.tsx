@@ -1,6 +1,33 @@
 import { useId, type ReactNode } from 'react';
 import { ScopeBadge } from './ScopeBadge';
 
+/** Every routable settings sub-location, in registry order. */
+export const LANDING_IDS = [
+  'settings.preferences.expression',
+  'settings.preferences.appearance',
+  'settings.preferences.sound',
+  'settings.preferences.reading',
+  'settings.notifications.permission',
+  'settings.notifications.channels',
+  'settings.providers.scan',
+  'settings.providers.credentials',
+  'settings.providers.tools',
+  'settings.assistant.persona',
+  'settings.project.run-policy',
+  'settings.project.roles',
+  'settings.project.diagnosis',
+  'settings.data.lineups',
+  'settings.data.cases',
+  'settings.data.session',
+  'settings.data.about',
+  'settings.data.pricing',
+] as const;
+
+/** The element a group landing scrolls to, e.g. settings.preferences.sound -> settings-sound. */
+export function landingElementId(locationId: string): string {
+  return 'settings-' + locationId.slice(locationId.lastIndexOf('.') + 1);
+}
+
 export interface SettingsGroupProps {
   title: ReactNode;
   /** Where these settings are stored; shown once for the whole group. */
@@ -8,14 +35,16 @@ export interface SettingsGroupProps {
   /** One quiet line under the title, e.g. which file the group writes to. */
   note?: ReactNode;
   id?: string;
+  /** True while the group's data is loading; a landing retries instead of settling. */
+  loading?: boolean;
   children: ReactNode;
 }
 
 /** A titled card of setting rows: the one layout every settings section uses. */
-export function SettingsGroup({ title, scope, note, id, children }: SettingsGroupProps) {
+export function SettingsGroup({ title, scope, note, id, loading, children }: SettingsGroupProps) {
   const titleId = useId();
   return (
-    <section className="settings-group" id={id} aria-labelledby={titleId}>
+    <section className="settings-group" id={id} data-settings-loading={loading ? 'true' : undefined} aria-labelledby={titleId}>
       <div className="settings-group__head">
         <h3 id={titleId}>{title}{scope && <ScopeBadge scope={scope} />}</h3>
         {note && <p className="settings-group__note">{note}</p>}

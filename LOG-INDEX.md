@@ -284,3 +284,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261208-013000-credential-verify | 2026-12-08 | 凭据设置加「检查」联网确认密钥；7 个密钥中 5 个有效、Anthropic 需工作区头、助手密钥无端点可查 | [LOG.md:3900](LOG.md#20261208-013000-credential-verify) | 1c13a65 与本条记录
 20261208-014500-assistant-key-label | 2026-12-08 | 凭据列表补「助手 API 密钥（HTTP 端点）」名称 | [LOG.md:3910](LOG.md#20261208-014500-assistant-key-label) | d0e1bd4 与本条记录
 20261208-031500-anthropic-workspace-key | 2026-12-08 | Anthropic 组织级密钥需工作区头：检查带上提供方请求头；整理接入步骤与多用户处理建议 | [LOG.md:3916](LOG.md#20261208-031500-anthropic-workspace-key) | 8ab15b9 与本条记录
+20261207-170341-p16-m4-integration | 2026-12-07 | Phase 16 M4 落点修复与 592 项矩阵走查 | [LOG.md:3924](LOG.md#20261207-170341-p16-m4-integration) | 浏览器与前端已自测，Python 宿主门禁与用户验收待完成
+20261208-100000-p16-final-gate-merge | 2026-12-08 | Phase 16 终审：P16 改动三方应用到 main，解 11 处冲突，全量门禁与 8 组走查通过 | [LOG.md:3951](LOG.md#20261208-100000-p16-final-gate-merge) | 本条所在合并提交

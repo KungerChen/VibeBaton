@@ -1,26 +1,27 @@
-"""Studio destinations mirrored from web/src/lib/hashRoute.ts."""
+"""Studio destinations validated through the shared location registry."""
 
 from __future__ import annotations
 
-import re
-from urllib.parse import quote, unquote
+from .studio_locations import ParsedRoute, format_route, location, parse_route
 
 
-_PAGE_LABELS = {
-    "#/blueprint": ("蓝图", "Blueprint"),
-    "#/lab": ("实验室", "Lab"),
-}
-_SETTINGS_LABELS = {
-    "preferences": ("偏好设置", "Preferences"),
-    "notifications": ("通知", "Notifications"),
-    "providers": ("模型提供方", "Providers"),
-    "assistant": ("助手", "Assistant"),
-    "project": ("项目默认", "Project"),
-    "data": ("数据", "Data"),
-}
-_RUN_LABELS = {"build": ("施工", "Build"), "signoff": ("验收", "Sign-off")}
-_RECIPE_PREFIX = "#recipe="
-_MALFORMED_ESCAPE = re.compile(r"%(?![0-9a-fA-F]{2})")
+def describe_route(parsed: ParsedRoute) -> tuple[str, str, str]:
+    """Return the canonical hash and its Chinese and English labels."""
+    page, params, subs, workspace = parsed
+    page_values = dict(params)
+    if workspace is not None:
+        page_values["workspace"] = workspace
+    canonical = format_route(page, page_values)
+    for sub_id, sub_values in subs:
+        values = {**params, **sub_values}
+        route = location(sub_id)["route"]
+        if route is not None and route["path"] is None:
+            values["page"] = page
+        _, separator, query = format_route(sub_id, values).partition("?")
+        if separator:
+            canonical += ("&" if "?" in canonical else "?") + query
+    target = location(subs[-1][0] if subs else page)
+    return canonical, target["label_zh"], target["label_en"]
 
 
 def validate_route(route: object) -> tuple[str, str, str]:
@@ -31,29 +32,7 @@ def validate_route(route: object) -> tuple[str, str, str]:
     """
     if not isinstance(route, str) or not route or any(c in route for c in "\r\n\t\0"):
         raise ValueError("Invalid Studio route.")
-    raw = route if route.startswith("#") else "#" + route
-    if raw.startswith(_RECIPE_PREFIX) and len(raw) > len(_RECIPE_PREFIX):
-        return raw, *_PAGE_LABELS["#/lab"]
-
-    path = raw.rstrip("/")
-    if path == "#/settings":
-        path = "#/settings/preferences"
-    if path in _PAGE_LABELS:
-        return path, *_PAGE_LABELS[path]
-    if path.startswith("#/settings/"):
-        section = path.removeprefix("#/settings/")
-        if section in _SETTINGS_LABELS:
-            return path, *_SETTINGS_LABELS[section]
-
-    match = re.fullmatch(r"#/run/([^/]+)/([^/]+)", path)
-    if match:
-        encoded_id, stage = match.groups()
-        if stage in _RUN_LABELS and not _MALFORMED_ESCAPE.search(encoded_id):
-            try:
-                run_id = unquote(encoded_id, errors="strict")
-                if run_id.strip():
-                    canonical_id = quote(run_id, safe="-_.!~*'()")
-                    return f"#/run/{canonical_id}/{stage}", *_RUN_LABELS[stage]
-            except UnicodeError:
-                pass
-    raise ValueError("Invalid Studio route.")
+    try:
+        return describe_route(parse_route(route))
+    except ValueError:
+        raise ValueError("Invalid Studio route.") from None

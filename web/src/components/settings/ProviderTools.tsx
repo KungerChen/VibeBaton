@@ -49,7 +49,7 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
   const keys = new Set(['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'DEEPSEEK_API_KEY', 'OPENCODE_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', ...envKeys]);
   return <>
       {showDrivers ? (
-        <section className="guided-setup__card">
+        <section id={providersOnly ? 'settings-tools' : undefined} className="guided-setup__card">
           <div className="guided-setup__row guided-setup__row--spread guided-setup__row--wrap">
             <div className="guided-setup__title-group">
               <h3 className="guided-setup__title">{copy.aiTools}</h3>

@@ -16,7 +16,11 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import { isRunLimitKey, limitPauseNotice, resumeAllowanceLabel } from '../../i18n/runLimits';
 import type { RunAction, RunSyncStatus } from '../../state/runStore';
 import type { LiveRunSnapshot, RunLimits, RunListItem } from '../../types/graph';
-import { formatRoute, type Route } from '../../lib/hashRoute';
+import { formatRoute, locationOf, type Route, type RunRoute } from '../../lib/hashRoute';
+import {
+  hasLandingParams, highlightElement, landingParentLabel, notifyLandingData, registerLanding, stripLocationParams,
+  type LandingContext, type LandingResult, type ReasonCode,
+} from '../../lib/locationLanding';
 import { gatesForPreset, isPolicyGateKind, normalizeGates } from '../../policy/approvalPolicy';
 import type { LabLineupHandoff } from '../lab/labLineup';
 import {
@@ -93,6 +97,85 @@ export function taskIdFromNodeId(nodeId: string): string | null {
   return nodeId.startsWith(LIVE_TASK_NODE_PREFIX) && nodeId.length > LIVE_TASK_NODE_PREFIX.length
     ? nodeId.slice(LIVE_TASK_NODE_PREFIX.length)
     : null;
+}
+
+export const LANDING_IDS = [
+  'run.build.overview',
+  'run.build.setup',
+  'run.build.decision',
+  'run.build.failure',
+  'run.build.task',
+  'run.build.milestone',
+  'run.build.export-case',
+  'run.signoff.task',
+] as const;
+
+/** The page stage a run belongs to, or null until the run reports a status. */
+export function landingStageForRun(runStatus: unknown): RunRoute['stage'] | null {
+  const step = stepFromRun(runStatus);
+  return step === null ? null : step === 'signoff' ? 'signoff' : 'build';
+}
+
+/** Addresses are compared without their one-shot sub-location parameters. */
+export function landingRouteKey(route: Route | null | undefined): string | null {
+  if (!route) return null;
+  if (route.view === 'none') return 'none';
+  return formatRoute(stripLocationParams(route));
+}
+
+interface StageMismatch {
+  route: RunRoute;
+  dropped: string[];
+  reason: 'stage_mismatch';
+}
+
+/** Move a run address to the stage the run is really on, keeping only its dock and overlay. */
+export function canonicalLandingRoute(route: Route, stage: RunRoute['stage'] | null): StageMismatch | null {
+  if (route.view !== 'run' || !stage || route.stage === stage) return null;
+  const { dock, overlay, term } = route.params ?? {};
+  const canonical: RunRoute = { ...route, stage };
+  delete canonical.location;
+  delete canonical.params;
+  delete canonical.invalidParams;
+  if (dock || overlay) {
+    canonical.params = { ...(dock && { dock }), ...(overlay && { overlay }),
+      ...(overlay === 'glossary' && term && { term }) };
+    canonical.location = locationOf(canonical).slice(1).at(-1);
+  }
+  const dropped = locationOf(route).slice(1).filter((id) =>
+    id.startsWith(`run.${route.stage}.`) && !id.startsWith(`run.${route.stage}.dock.`));
+  return { route: canonical, dropped, reason: 'stage_mismatch' };
+}
+
+export type PanelLanding =
+  | { kind: 'overview' }
+  | { kind: 'setup' }
+  | { kind: 'decision' }
+  | { kind: 'failure' }
+  | { kind: 'export-case' }
+  | { kind: 'unavailable'; reason?: ReasonCode };
+
+/** Resolve a panel against the run: on a FAILED run the decision panel is the failure panel. */
+export function panelLandingFor(
+  panel: string | undefined,
+  runStatus: unknown,
+  state: { decisionPending: boolean; failedDecidable: boolean },
+): PanelLanding | null {
+  switch (panel) {
+    case 'overview': return { kind: 'overview' };
+    case 'setup': return { kind: 'setup' };
+    case 'export-case': return { kind: 'export-case' };
+    case 'decision':
+    case 'failure': {
+      const failed = typeof runStatus === 'string' && runStatus.trim().toUpperCase() === 'FAILED';
+      if (failed) return state.failedDecidable
+        ? { kind: 'failure' }
+        : { kind: 'unavailable', reason: 'only_latest_failure' };
+      if (panel === 'failure') return { kind: 'unavailable' };
+      return state.decisionPending ? { kind: 'decision' } : { kind: 'unavailable', reason: 'no_decision' };
+    }
+    default: return null;
+  }
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -618,7 +701,11 @@ export interface GuidedWorkbenchProps {
   /** The app keeps the workbench mounted while the Lab is open. */
   active?: boolean;
   route?: Exclude<Route, { view: 'settings' }> | null;
-  onRouteChange?: (next: Exclude<Route, { view: 'none' | 'settings' }>, opts: { replace: boolean }) => void;
+  /** The address still has a one-shot landing, including on another surface. */
+  landingPending?: boolean;
+  onRouteChange?: (next: Exclude<Route, { view: 'none' | 'settings' }>, opts: { replace: boolean; state?: unknown }) => void;
+  /** The requested run and stage are shown, so this address can be dispatched. */
+  onRunLandingReady?: (route: RunRoute) => void;
   labLineup?: (LabLineupHandoff & { token: number }) | null;
   onLabLineupDone?: () => void;
   defaultsVersion?: number;
@@ -666,7 +753,8 @@ export interface GuidedWorkbenchProps {
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
 export function useGuidedWorkbenchView({ active = true, locale, client, runClient = client, apiMode, liveSnapshot, onFollowRun, onResetSession,
   onOpenBudget, onOpenPricing, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
-  onToast, route, onRouteChange, labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
+  onToast, route, landingPending = Boolean(route && hasLandingParams(route)), onRouteChange, onRunLandingReady,
+  labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
   onOpenProviders, onOpenExpressionStyle, resetActionRef, lockGuidedSessionRef, lineupDraftRef, followedRunRef,
   onPaletteTargetsChange, onWorkspaceLoaded }: GuidedWorkbenchProps, draftRecovery?: Map<string, BlueprintDraft>) {
   const copy = MESSAGES[locale].guided;
@@ -677,6 +765,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const [viewedRunId, setViewedRunId] = useState<string | null>(null);
   const pendingRouteRunRef = useRef<string | null>(null);
   const handledRouteKey = useRef<string | null>(null);
+  const workbenchRef = useRef<HTMLDivElement>(null);
+  const landingHandler = useRef<(context: LandingContext) => LandingResult>(() => 'pending');
   // Undefined until the first hydrated route. A later launch from Blueprint (null) pushes a history entry.
   const prevShownRunIdRef = useRef<string | null | undefined>(undefined);
   const [caseExportRunId, setCaseExportRunId] = useState<string | null>(null);
@@ -831,15 +921,22 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     && (staleRunId === runId || (snapshot?.run?.status === 'SUPERSEDED' && !stopBusy && !stopPending)));
   // Once a run exists its status decides between Build and Sign-Off (a revision re-enters Build).
   const shownStatus = snapshot?.run?.status ?? recentRuns?.find((item) => item.id === shownRunId)?.status;
-  const pausedAtSignOff = shownStatus === 'PAUSED' && (
-    (route?.view === 'run' && route.runId === shownRunId && route.stage === 'signoff')
-    || (!viewingOther && session?.active_stage === 'signoff')
-  );
+  const actualStage = landingStageForRun(shownStatus);
+  const shownRunRoute = route?.view === 'run' && route.runId === shownRunId ? route : null;
+  const runLandingRequested = Boolean(shownRunRoute && !shownRunRoute.invalidParams && hasLandingParams(shownRunRoute));
+  // A paused final gate still has its resume page on a plain Sign-Off address.
+  const pausedAtSignOff = shownStatus === 'PAUSED' && (shownRunRoute
+    ? shownRunRoute.stage === 'signoff' && !runLandingRequested
+    : !viewingOther && session?.active_stage === 'signoff');
   const statusStep = pausedAtSignOff ? 'signoff' : stepFromRun(shownStatus);
   const shownStep: GuidedStep = viewingOther
     ? statusStep ?? 'live'
     : runId ? (stopBusy || stopPending || stale ? 'live'
       : statusStep ?? (session?.active_stage === 'signoff' ? 'signoff' : 'live')) : step;
+  const hasSnapshot = snapshot !== null;
+  const stageMismatch = useMemo(() => hasSnapshot && runLandingRequested && shownRunRoute
+    ? canonicalLandingRoute(shownRunRoute, actualStage) : null,
+  [hasSnapshot, runLandingRequested, shownRunRoute, actualStage]);
   useEffect(() => {
     if (!active || shownStep !== 'brainstorm' || mode !== 'local' || typeof client.getRolesConfig !== 'function') return;
     let current = true;
@@ -997,7 +1094,6 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const nodeLabel = (id: string) => relayView?.graph.nodes.find((node) => node.id === id)?.label ?? id;
   const handoffList = handoffs?.runId === shownRunId ? handoffs.list : null;
   const receipts = handoffs?.runId === shownRunId ? handoffs.receipts : null;
-  const hasSnapshot = Boolean(snapshot);
   const lastEventId = snapshot?.events[snapshot.events.length - 1]?.id;
   const runStatus = snapshot?.run?.status;
   const panelEventCount = snapshot?.events.reduce(
@@ -1048,10 +1144,11 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     if (runId) onFollowRun(runId);
   }
 
-  const routeKey = route ? (route.view === 'none' ? 'none' : formatRoute(route)) : null;
+  const routeKey = landingRouteKey(route);
   useEffect(() => {
     if (!route || route.view === 'lab') {
       handledRouteKey.current = null;
+      pendingRouteRunRef.current = null;
       return;
     }
     if (!restoredSession.current && apiMode !== 'demo') return;
@@ -1065,11 +1162,13 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
       if (route.view === 'run' && route.runId !== runId && route.runId !== viewedRunId) {
         pendingRouteRunRef.current = route.runId;
         setViewedRunId(route.runId);
+        // Landings run after this render, so nothing of the previous run survives into them.
         setSelection(null);
         onSelectRun?.(route.runId);
         return;
       }
       if (viewedRunId && (route.view === 'blueprint' || (route.view === 'run' && route.runId === runId))) {
+        if (route.view === 'run') pendingRouteRunRef.current = route.runId;
         backToCurrent();
         return;
       }
@@ -1077,17 +1176,34 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
         onSelectRun?.(route.runId);
       }
     }
-    if (pendingRouteRunRef.current === viewedRunId) pendingRouteRunRef.current = null;
-    if (!onRouteChange || !restoredSession.current || pendingRouteRunRef.current !== null) return;
+    if (pendingRouteRunRef.current === shownRunId) pendingRouteRunRef.current = null;
+    if (!restoredSession.current || pendingRouteRunRef.current !== null) return;
+
+    const prevShownRunId = prevShownRunIdRef.current;
+    const initial = prevShownRunId === undefined;
+    if (onRouteChange) prevShownRunIdRef.current = shownRunId;
+
+    if (hasLandingParams(route)) {
+      if (stageMismatch && onRouteChange) {
+        if (onToast) {
+          const messages = MESSAGES[locale].landing;
+          const parent = landingParentLabel(stageMismatch.route, undefined, locale);
+          onToast(messages.unavailable.replace('{reason}', () => messages[stageMismatch.reason])
+            .replace('{parent}', () => parent), 'err');
+        }
+        onRouteChange(stageMismatch.route, { replace: true, state: window.history?.state });
+      } else if (!stageMismatch && runLandingRequested && shownRunRoute && snapshot && actualStage) {
+        onRunLandingReady?.(shownRunRoute);
+      }
+      return;
+    }
+    if (!onRouteChange) return;
 
     const desired: Exclude<Route, { view: 'lab' | 'none' | 'settings' }> = shownRunId && (shownStep === 'live' || shownStep === 'signoff')
       ? { view: 'run', runId: shownRunId, stage: shownStep === 'signoff' ? 'signoff' : 'build',
         ...(route.view === 'run' && route.runId === shownRunId && route.workspacePath ? { workspacePath: route.workspacePath } : {}) }
       : { view: 'blueprint' };
-    const prevShownRunId = prevShownRunIdRef.current;
-    const initial = prevShownRunId === undefined;
-    prevShownRunIdRef.current = shownRunId;
-    if (routeKey === formatRoute(desired)) return;
+    if (routeKey === landingRouteKey(desired)) return;
     const sameRun = route.view === 'run' && desired.view === 'run' && route.runId === desired.runId;
     // A loading or missing run has no stage to normalize yet.
     if (sameRun && !snapshot && !recentRuns?.some((item) => item.id === shownRunId)) return;
@@ -1096,8 +1212,9 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
       || prevShownRunId === shownRunId
       || (initial && route.view === 'blueprint' && desired.view === 'run');
     onRouteChange(desired, { replace });
-  }, [route, routeKey, onRouteChange, apiMode, hydratingSession, session, runId, viewedRunId, shownRunId,
-    shownStep, snapshot, recentRuns, onSelectRun, onFollowRun]);
+  }, [route, routeKey, actualStage, stageMismatch, runLandingRequested, shownRunRoute, locale, onToast, onRouteChange,
+    onRunLandingReady, apiMode, hydratingSession, session, runId, viewedRunId, shownRunId, shownStep, snapshot,
+    recentRuns, onSelectRun, onFollowRun]);
 
   const shownRun = useRef({ id: shownRunId, viewingOther, onSelectRun, onFollowRun });
   useLayoutEffect(() => {
@@ -1132,6 +1249,106 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     selectRelay({ kind: 'node', id: `${PANEL_SPECIALIST_NODE_PREFIX}${memberId}` });
     setFocusProposalId(proposalId);
   }
+
+  function highlightTarget(selector: string): void {
+    const target = workbenchRef.current?.querySelector(selector);
+    if (target) highlightElement(target);
+  }
+
+  function landRunLocation(context: LandingContext): LandingResult {
+    const requested = context.route;
+    // The route effect clears the prior run's selection before any landing can select a new item.
+    if (!active || requested.view !== 'run' || requested.runId !== shownRunId || !snapshot || !actualStage
+      || pendingRouteRunRef.current !== null || landingRouteKey(requested) !== handledRouteKey.current) return 'pending';
+    if (requested.stage !== actualStage) {
+      if (onRouteChange) return 'pending';
+      context.reason('stage_mismatch');
+      return 'unavailable';
+    }
+    if (shownStep !== (actualStage === 'signoff' ? 'signoff' : 'live')) return 'pending';
+
+    const isTask = context.locationId === 'run.build.task' || context.locationId === 'run.signoff.task';
+    if (isTask || context.locationId === 'run.build.milestone') {
+      const id = isTask ? context.params.task : context.params.milestone;
+      const items = isTask ? snapshot.tasks : snapshot.milestones;
+      if (!id || !items.some((item) => item.id === id)) {
+        context.reason('item_missing');
+        return 'unavailable';
+      }
+      if (requested.stage === 'signoff') {
+        if (signOffTaskId !== id) {
+          setSignOffTask({ runId: requested.runId, taskId: id });
+          return 'pending';
+        }
+        highlightTarget('.node-detail-drawer');
+        return 'done';
+      }
+      const nodeId = `${isTask ? LIVE_TASK_NODE_PREFIX : LIVE_MILESTONE_NODE_PREFIX}${id}`;
+      selectRelay({ kind: 'node', id: nodeId });
+      const nodes = workbenchRef.current?.querySelectorAll('.react-flow__node');
+      const node = Array.from(nodes ?? []).find((element) => element.getAttribute('data-id') === nodeId);
+      if (node) highlightElement(node);
+      else highlightTarget('.guided-workbench__canvas');
+      return 'done';
+    }
+
+    const panel = panelLandingFor(
+      context.locationId.slice('run.build.'.length),
+      shownStatus,
+      { decisionPending: Boolean(decisionOpen || runDecisionOpen), failedDecidable },
+    );
+    if (!panel) return 'unavailable';
+    switch (panel.kind) {
+      case 'overview':
+        selectRelay(null);
+        if (selection) return 'pending';
+        highlightTarget('.context-drawer__panel[data-panel="overview"]');
+        return 'done';
+      case 'setup':
+        if (!setupMounted) return 'pending';
+        if (!setupShown) {
+          setSetupOpen(true);
+          return 'pending';
+        }
+        highlightTarget('.guided-workbench__setup');
+        return 'done';
+      case 'decision':
+        highlightTarget('.context-drawer__panel[data-panel="decision"]');
+        return 'done';
+      case 'failure':
+        // The failure owns the drawer as soon as its snapshot arrives. "Later" leaves the banner.
+        if (failedDecisionOpen) highlightTarget('.failure-diagnosis');
+        else if (failedDecisionKey === resolvedDecisionKey || !onChangeRun) highlightTarget('.guided-failed-banner');
+        else return 'pending';
+        return 'done';
+      case 'export-case':
+        if (caseExportRunId !== requested.runId) {
+          setCaseExportRunId(requested.runId);
+          return 'pending';
+        }
+        highlightTarget('.transfer-export-case-body');
+        return 'done';
+      case 'unavailable':
+        if (panel.reason === 'no_decision') selectRelay(null);
+        if (panel.reason) context.reason(panel.reason);
+        return 'unavailable';
+    }
+  }
+
+  // The registered wrapper survives renders; this keeps the handler seeing the current run and drawer.
+  useLayoutEffect(() => {
+    landingHandler.current = landRunLocation;
+  });
+  useEffect(() => {
+    const unregister = LANDING_IDS.map((id) => registerLanding(id, (context) => landingHandler.current(context)));
+    return () => { for (const off of unregister) off(); };
+  }, []);
+  useEffect(() => {
+    queueMicrotask(notifyLandingData);
+  }, [active, route, hydratingSession, shownStep, shownRunId, snapshot, stageMismatch, selection, setupMounted,
+    setupShown, caseExportRunId, signOffTaskId, decisionOpen, runDecisionOpen, failedDecisionOpen, failedDecidable,
+    failedDecisionKey, resolvedDecisionKey]);
+
   const replanContext = replanContextFromSession(session);
   const manualRevision = replanContext && asRecord(session?.brainstorm.guided_revision)?.run_id === replanContext.run_id;
   const replanText = replanContext ? formatReplanContext(replanContext) : '';
@@ -1485,7 +1702,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   }
 
   return (
-    <div className="guided-workbench" inert={workspaceSwitchPending}>
+    <div className="guided-workbench" ref={workbenchRef} inert={workspaceSwitchPending}>
       <ol className="guided-workbench__rail" aria-label={copy.workbench.stepsAria}>
         {copy.steps.map(({ title, hint }, index) => (
           <li
@@ -1611,7 +1828,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
               initialRoles={lineup?.roles ?? null}
               initialModelOverrides={lineup?.model_overrides ?? null}
               onReadiness={reportSetup}
-              autoContinue={shownStep === 'setup' && advancing && !setupOpen && !resetBusy && !workspaceSwitchPending}
+              deferInitialScan={landingPending}
+              autoContinue={!landingPending && shownStep === 'setup' && advancing && !setupOpen && !resetBusy && !workspaceSwitchPending}
               continueLabel={shownStep === 'setup' ? undefined : copy.m3.readiness.done}
               onReady={(ready) => {
                 if (switchingWorkspace.current) return;
@@ -1767,7 +1985,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                   <GuidedLiveCanvas view={relayView} handoffs={handoffList} selection={relaySelection} locale={locale}
                     onSelect={selectRelay} />
                 </div>
-                <ContextDrawer locale={locale} owner={owner}>
+                <ContextDrawer locale={locale} owner={owner}
+                  pendingSelectionNotice={owner === 'decision' && Boolean(selectedNode && (detailTaskId || selectedMilestoneId))}>
                   {handoffsFailed ? (
                     <p className="context-drawer__notice" role="status">
                       <span>{copy.relay.handoffsFailed}</span>
@@ -1985,6 +2204,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                 evidenceLoader={evidenceLoader}
                 gateReceipts={receipts}
                 translationLoader={translationLoader}
+                landingPending={landingPending}
                 onOpenExpressionStyle={onOpenExpressionStyle}
                 onConfirmBinding={(body) => runClient.confirmCriterionBinding(shownRunId, body).then(() => {})}
                 onOpenTask={(taskId) => setSignOffTask({ runId: shownRunId, taskId })}

@@ -472,6 +472,11 @@ describe('mounted Settings Centre', () => {
     };
     Object.assign(window, { location, history, setInterval, clearInterval, matchMedia: () => ({ matches: true }) });
     vi.stubGlobal('EventSource', class extends EventTarget { close() {} });
+    // Blueprint mounts its wizard observer even when navigation only targets settings.
+    vi.stubGlobal('MutationObserver', class {
+      observe() {}
+      disconnect() {}
+    });
     const api = BatonApiClient.prototype;
     vi.spyOn(api, 'init').mockResolvedValue('local');
     vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);

@@ -152,7 +152,8 @@ function chatEvent(frame: string): ChatEvent | undefined {
     const { label } = payload;
     const route = studioDestination(payload.route);
     if (route && typeof label === 'string') {
-      return { type, session_id, navigate: payload.navigate_now === true ? { route, label, navigateNow: true } : { route, label } };
+      const navigateNow = payload.navigate_now === true && payload.navigate_now_ignored !== 'dialog';
+      return { type, session_id, navigate: { route: navigateNow ? { ...route, navigateNow: true } : route, label } };
     }
     return;
   }
