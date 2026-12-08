@@ -264,6 +264,8 @@
 
 .guided-sign-off__summary {
   display: grid;
+  /* An auto column would grow to the KPI row's minimum width and overflow a phone screen. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.75rem;
   min-width: 0;
 }

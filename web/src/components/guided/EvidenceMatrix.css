@@ -1,5 +1,8 @@
 .evidence-matrix {
   display: grid;
+  /* Keep the column inside the card on a phone; the wide table scrolls in its own wrapper. */
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 0.5rem;
   padding: 1rem;
   border: 1px solid var(--border);
