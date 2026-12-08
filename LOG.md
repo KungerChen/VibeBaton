@@ -4221,3 +4221,17 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **改动**（`f5bab72`）：恢复三个点依次淡入淡出，只改透明度、不位移，直到首字出现。Studio 自己的「减少动效」会让点静止；系统级减少动效请求不会，因为缓慢淡入淡出不是该设置防范的位移。契约测试只放行 `.assistant-panel__dot` 这一个选择器，其余循环动画照旧禁止。
 - **验证**：前端 2364 项与类型检查通过。浏览器窗格（系统报告减少动效）里核对计算样式：普通状态在动画，Studio「减少动效」时为 none。没有发真实对话。
 - **附带判断**：用户的 Studio 窗口（Edge）很可能向页面报告了「减少动效」，主题特效消失可能也是这个原因。另一会话正在加的「动效：始终开启」可以覆盖它。
+
+<a id="20261209-p17-m4t3-scope-approved"></a>
+### [20261209-p17-m4t3-scope-approved] P17 运行中：M4-T3 扩大写入范围（按推荐值批准）
+
+- **经过**：M1–M3 各自经过一轮里程碑修复后通过：
+  - M1：命令行检查顺序改变后，会诊测试的夹具里没有 RFC 文件；
+  - M2：就绪检查排在交叉审查资格检查之前，4 个测试模块被拦；修复轮只补了就绪替身与新字段断言，另有一个测试的发车请求加了 `model_overrides`（改的是输入，不是断言，终审时核对）；
+  - M3：前端晨报契约测试。
+- **决策**：M4-T3（前端环境错误显示）审查结论为 PLAN_AMENDMENT。证据矩阵与签收原因已达标，还有两处用户可见缺口：
+  - 晨报投影（`report.py` 的 `derive_briefing`）没有透传 `environment_error`，晨报仍显示退出码 127；
+  - 工作台注意力横幅对 `gate_environment_error` 返回 null。
+
+  两处都在 RFC 范围内，所需文件却不在白名单里。
+- **处理**：按推荐值批准。用 `widen_and_approve.py`（种子 PYTHONPATH）记录 `task_scope_extended`，新增 4 个路径：`src/vibebaton/report.py`、`tests/test_briefing_api.py`、`GuidedWorkbench.tsx` 及其测试。备注限定只修这两处、既有断言不放宽。守护进程重新拉起；它启动时把自身的 src 放在 PYTHONPATH 最前，因此仍用种子引擎。
