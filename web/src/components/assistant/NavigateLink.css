@@ -18,3 +18,18 @@
   text-decoration: none;
   overflow-wrap: anywhere;
 }
+
+.assistant-navigate-countdown {
+  margin: 0.25rem 0 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+.assistant-navigate-cancel {
+  padding: 0 0.25rem;
+  border: 0;
+  background: transparent;
+  color: var(--text-strong);
+  text-decoration: underline;
+  cursor: pointer;
+}

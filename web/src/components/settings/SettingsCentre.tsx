@@ -20,6 +20,7 @@ import { warmProjectCache } from './projectCache';
 import { DataSection } from './DataSection';
 import { AssistantSettings } from './AssistantSettings';
 import { CliScanCacheSetting } from './CliScanCacheSetting';
+import { CredentialSettings } from './CredentialSettings';
 
 export { LANDING_IDS };
 
@@ -112,6 +113,7 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
         {section === 'notifications' && <Notifications {...{ client, permission, requestPermission, local }} />}
         {section === 'providers' && local && <>
           <CliScanCacheSetting client={client} onToast={onToast} />
+          <CredentialSettings client={client} onToast={onToast} />
           <GuidedSetupStep locale={locale} api={client} providersOnly deferInitialScan={landingPending}
             activePrimary={false} onReady={() => {}} />
         </>}

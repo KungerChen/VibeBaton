@@ -1035,7 +1035,7 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
 };
 
 type CredentialKey = 'GEMINI_API_KEY' | 'DEEPSEEK_API_KEY' | 'OPENAI_API_KEY' | 'OPENCODE_API_KEY' | 'ANTHROPIC_API_KEY'
-  | 'CLAUDE_CODE_OAUTH_TOKEN';
+  | 'CLAUDE_CODE_OAUTH_TOKEN' | 'VIBEBATON_ASSISTANT_API_KEY';
 
 export const ATTENTION_TITLE_KEYS = {
   waiting_human: 'waitingHuman',
@@ -1181,13 +1181,13 @@ const SETTINGS_EN = {
     title: 'Expression style',
     reset: 'Restore defaults',
     tone: { title: 'Base style and tone', help: 'Choose how the sign-off summary addresses you.', options: {
-      direct: 'Default (direct)', friendly: 'Warm and guiding', strict: 'Strict review',
+      direct: 'Direct (default)', friendly: 'Warm and guiding', strict: 'Strict review',
     } },
     clarity: { title: 'Plain language level', help: 'Choose how much technical detail to show.', options: {
-      plain: 'Default (plain language)', balanced: 'Balanced (with key files)', technical: 'Technical (IDs and commands)',
+      plain: 'Simple (plain language)', balanced: 'Balanced (with key files)', technical: 'Technical (IDs and commands)',
     } },
     structure: { title: 'Headings and lists', help: 'Choose how the completed and pending items are laid out.', options: {
-      bullets: 'Default (concise list)', compact: 'Compact paragraph', detailed: 'Detailed sections',
+      bullets: 'Concise list (default)', compact: 'Compact paragraph', detailed: 'Detailed sections',
     } },
   },
   system: 'Follow system',
@@ -1241,6 +1241,10 @@ const SETTINGS_EN = {
     lensHelp: 'Mark technical terms and explain them when you point at them.',
     knownWords: 'Words you know',
     notificationsHelp: 'Studio alerts you in this browser when a run needs you or finishes.',
+    browserNotifications: 'Show browser notifications on this device',
+    browserNotificationsAsk: 'Turning this on asks the browser for permission.',
+    browserNotificationsOff: 'Studio does not show browser notifications. The browser permission is unchanged.',
+    browserPermission: 'Browser permission',
     channelsHelp: 'Sends a test message through each channel set up in baton.toml.',
     runTest: 'Send test',
     check: 'Check',
@@ -1315,13 +1319,13 @@ const SETTINGS_ZH: StringShape<typeof SETTINGS_EN> = {
     title: '表达风格',
     reset: '恢复默认',
     tone: { title: '基础风格和语气', help: '选择验收摘要汇报进度的口吻。', options: {
-      direct: '默认（干脆直接）', friendly: '温和引导', strict: '严谨审校',
+      direct: '干脆直接（默认）', friendly: '温和引导', strict: '严谨审校',
     } },
     clarity: { title: '通俗程度', help: '选择验收摘要显示多少技术细节。', options: {
-      plain: '默认（大白话，少用术语）', balanced: '适中（带关键文件名）', technical: '专业（显示编号与命令）',
+      plain: '简单（通俗易懂）', balanced: '适中（带关键文件名）', technical: '专业（显示编号与命令）',
     } },
     structure: { title: '标题和列表', help: '选择完成事项和待核对事项的排版。', options: {
-      bullets: '默认（精简清单）', compact: '紧凑段落', detailed: '展开分节详情',
+      bullets: '精简清单（默认）', compact: '紧凑段落', detailed: '展开分节详情',
     } },
   },
   system: '跟随系统',
@@ -1375,6 +1379,10 @@ const SETTINGS_ZH: StringShape<typeof SETTINGS_EN> = {
     lensHelp: '标出专业术语，指向时显示解释。',
     knownWords: '已认识的词',
     notificationsHelp: '运行需要你处理或结束时，在这个浏览器里提醒你。',
+    browserNotifications: '在此设备接收浏览器通知',
+    browserNotificationsAsk: '打开后浏览器会询问是否允许通知。',
+    browserNotificationsOff: 'Studio 不会弹出浏览器通知，浏览器权限保持不变。',
+    browserPermission: '浏览器权限',
     channelsHelp: '通过 baton.toml 里配置的每个通道发送一条测试消息。',
     runTest: '发送测试',
     check: '自检',
@@ -1933,6 +1941,20 @@ export interface Messages {
     keyLabels: Record<CredentialKey, string>;
     save: string;
     clear: string;
+    help: string;
+    notSet: string;
+    fromEnv: string;
+    savedAs: string;
+    set: string;
+    replace: string;
+    cancel: string;
+    placeholder: string;
+    savedToast: string;
+    clearedToast: string;
+    check: string;
+    checking: string;
+    verify: Record<'valid' | 'invalid' | 'unknown' | 'not_set' | 'unsupported', string>;
+    reasons: Record<'network' | 'rate_limited' | 'unexpected_status' | 'workspace_required' | 'no_endpoint', string>;
   };
   wizard: {
     fields: {
@@ -3225,9 +3247,36 @@ export const MESSAGES: Record<Locale, Messages> = {
         OPENCODE_API_KEY: 'DSH Gateway Key',
         ANTHROPIC_API_KEY: 'Anthropic API Key',
         CLAUDE_CODE_OAUTH_TOKEN: 'Claude Code token (from claude setup-token)',
+        VIBEBATON_ASSISTANT_API_KEY: 'Assistant API Key (HTTP endpoint)',
       },
       save: 'Save',
       clear: 'Clear',
+      help: 'Saved in the credentials file on this computer, outside any repository. Studio never shows a saved value again.',
+      notSet: 'Not set',
+      fromEnv: 'Set by an environment variable',
+      savedAs: 'Saved',
+      set: 'Set',
+      replace: 'Replace',
+      cancel: 'Cancel',
+      placeholder: 'Paste the key or token',
+      savedToast: 'Credential saved',
+      clearedToast: 'Credential cleared',
+      check: 'Check',
+      checking: 'Checking...',
+      verify: {
+        valid: 'Valid: the service accepted this key',
+        invalid: 'Invalid: the service rejected this key',
+        unknown: 'Could not confirm',
+        not_set: 'Not set',
+        unsupported: 'This key cannot be checked online',
+      },
+      reasons: {
+        network: 'Service unreachable',
+        rate_limited: 'Rate limited, try again later',
+        unexpected_status: 'Unexpected response',
+        workspace_required: 'The key was accepted, but calls must name a workspace (anthropic-workspace-id)',
+        no_endpoint: 'No HTTP endpoint is set for the assistant',
+      },
     },
     wizard: {
       fields: {
@@ -4615,9 +4664,36 @@ export const MESSAGES: Record<Locale, Messages> = {
         OPENCODE_API_KEY: 'DSH 网关密钥',
         ANTHROPIC_API_KEY: 'Anthropic API 密钥',
         CLAUDE_CODE_OAUTH_TOKEN: 'Claude Code 长期令牌（claude setup-token 生成）',
+        VIBEBATON_ASSISTANT_API_KEY: '助手 API 密钥（HTTP 端点）',
       },
       save: '保存',
       clear: '清除',
+      help: '保存在本机的凭据文件里，不在任何仓库中。保存后 Studio 不会再显示原值。',
+      notSet: '未设置',
+      fromEnv: '已由环境变量提供',
+      savedAs: '已保存',
+      set: '设置',
+      replace: '更换',
+      cancel: '取消',
+      placeholder: '粘贴密钥或令牌',
+      savedToast: '凭据已保存',
+      clearedToast: '凭据已清除',
+      check: '检查',
+      checking: '正在检查…',
+      verify: {
+        valid: '有效：服务已接受此密钥',
+        invalid: '无效：服务拒绝了此密钥',
+        unknown: '无法确认',
+        not_set: '未设置',
+        unsupported: '此密钥无法在线检查',
+      },
+      reasons: {
+        network: '连不上服务',
+        rate_limited: '请求过于频繁，稍后再试',
+        unexpected_status: '服务返回了意外的响应',
+        workspace_required: '密钥已通过认证，但调用时必须指定工作区（anthropic-workspace-id）',
+        no_endpoint: '助手未设置 HTTP 端点',
+      },
     },
     wizard: {
       fields: {

@@ -4,7 +4,6 @@ import type { Locale } from '../../i18n/messages';
 import { formatRoute, locationOf, type Route } from '../../lib/hashRoute';
 import { STUDIO_LOCATIONS } from '../../lib/locations.gen';
 import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
-import { Button } from '../ui/button';
 import { ASSISTANT_STRINGS } from './strings';
 import type { NavigateView, StudioDestination } from './types';
 
@@ -93,10 +92,10 @@ export function NavigateLink(props: NavigateLinkProps) {
       {`${copy.navigateOpen} ${label}`}
     </NavigationEntry>
     {active && (
-      <p role="status" data-navigate-countdown="true">
-        {locale === 'zh' ? `${jump.remaining} 秒后打开${label}` : `Opening ${label} in ${jump.remaining}s`}
+      <p className="assistant-navigate-countdown" role="status" data-navigate-countdown="true">
+        {copy.navigateGoing.replace('{label}', () => label).replace('{seconds}', String(jump.remaining))}
         {' '}
-        <Button variant="ghost" size="xs" onClick={() => setJump(null)}>{copy.cancel}</Button>
+        <button type="button" className="assistant-navigate-cancel" onClick={() => setJump(null)}>{copy.navigateCancel}</button>
       </p>
     )}
   </>;

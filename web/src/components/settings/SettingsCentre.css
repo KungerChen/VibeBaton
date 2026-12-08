@@ -55,6 +55,9 @@
   justify-items: stretch;
   gap: 1rem;
   overflow: auto;
+  /* Visually hidden radio labels are absolutely positioned; contain them here, or they stretch the dialog
+     and jumping to a group scrolls the header and navigation out of view. */
+  position: relative;
   min-width: 0;
   padding: 1rem 1.25rem;
 }
@@ -223,6 +226,10 @@
   text-align: start;
 }
 .settings-centre .settings-subnav__item:hover { color: var(--text-strong); background: var(--muted); }
+.settings-credential-form { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.settings-credential-form input { width: 16rem; max-width: 100%; }
+.settings-credential-verdict[data-credential-verdict='invalid'] { color: var(--status-failed); }
+.settings-credential-verdict[data-credential-verdict='valid'] { color: var(--text-strong); }
 .settings-placeholder { padding: 0.75rem 1rem; color: var(--muted-foreground); font-size: var(--fs-meta); }
 
 @media (max-width: 40rem) {

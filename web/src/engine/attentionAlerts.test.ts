@@ -11,6 +11,8 @@ import {
   buildAlertFingerprint,
   deriveAttentionAlert,
   dispatchBrowserNotification,
+  readBrowserNotificationsEnabled,
+  writeBrowserNotificationsEnabled,
   formatAttentionDocumentTitle,
   playAttentionChime,
   readDismissedFingerprints,
@@ -160,6 +162,26 @@ describe('dispatchBrowserNotification', () => {
 
     expect(dispatchBrowserNotification({ ...alert, title: '', message: '' }, 'zh', 'granted', NotificationCtor)).toBe(true);
     expect(calls).toEqual([{ title: '等待人工裁决', options: { body: '运行正在等待人工裁决。' } }]);
+  });
+
+  test('skips the constructor when this device turned browser notifications off, and resumes when turned on', () => {
+    const { calls, NotificationCtor } = recordNotifications();
+    const store = new Map<string, string>();
+    const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } };
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+    try {
+      expect(readBrowserNotificationsEnabled()).toBe(true);
+      writeBrowserNotificationsEnabled(false);
+      expect(dispatchBrowserNotification(alert, 'en', 'granted', NotificationCtor)).toBe(false);
+      expect(calls).toEqual([]);
+      writeBrowserNotificationsEnabled(true);
+      expect(dispatchBrowserNotification(alert, 'en', 'granted', NotificationCtor)).toBe(true);
+      expect(calls).toHaveLength(1);
+    } finally {
+      if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+      else delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
   });
 
   test.each(['denied', 'default', 'unsupported'] as const)('skips the constructor with %s permission', (permission) => {

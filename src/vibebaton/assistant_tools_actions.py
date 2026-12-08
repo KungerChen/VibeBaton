@@ -231,7 +231,6 @@ def _open_view(context: ToolContext, arguments: Mapping[str, object]) -> ToolRes
         return _reject_open_view(context, reason, (page, params, [sub for sub in subs if sub[0] == target], None))
     if context.turn is None:
         return reject("open_view", "Navigation links require a Studio chat turn.")
-
     route, label_zh, label_en = describe_route(parsed)
     label = label_zh if context.view.get("locale") == "zh" else label_en
     payload: dict[str, object] = {"route": route, "label": label}
@@ -272,7 +271,10 @@ def dispatch_fenced_proposal(context: ToolContext, block: ActionBlock) -> bool:
     if "boundary" in block:
         return call_tool("report_boundary", context, {"code": block["boundary"]}).ok
     if "open_view" in block:
-        result = call_tool("open_view", context, {"route": block["open_view"]})
+        arguments: dict[str, object] = {"route": block["open_view"]}
+        if block.get("navigate_now"):
+            arguments["navigate_now"] = True
+        result = call_tool("open_view", context, arguments)
         if result.ok:
             return True
         route, label = result.data.get("fallback_route"), result.data.get("fallback_label")
@@ -313,7 +315,8 @@ TOOLS.update({
         name="open_view",
         description=(
             "Offer a link to a Studio view. Provide either a route or a location ID with its params. "
-            "Set navigate_now to true to request automatic navigation to a non-dialog view."
+            "Set navigate_now to true only when the user explicitly asks to go there now; Studio then opens a "
+            "non-dialog view after a short countdown the user can cancel. Otherwise only a link is shown."
         ),
         parameters={"type": "object", "properties": _OPEN_VIEW_PROPERTIES, "additionalProperties": False},
         handler=_open_view,

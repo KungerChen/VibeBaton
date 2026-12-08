@@ -225,6 +225,76 @@ class TestParseCLIOutput(unittest.TestCase):
         self.assertIn("Read and follow the complete instructions in", long_cmd[-1])
         self.assertIn("prompt.md", long_cmd[-1])
 
+    def test_agy_stream_json_parsing_encoding_and_denied_actions(self) -> None:
+        from vibebaton import cli_runner
+
+        stream_stdout = _jsonl(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_type": "agent_response",
+                    "usage": {"input_tokens": 999, "output_tokens": 99, "cache_read_tokens": 99},
+                },
+            },
+            {
+                "event": "result",
+                "result": {
+                    "conversation_id": "conv-1",
+                    "status": "SUCCESS",
+                    "response": "Streamed agy answer",
+                    "usage": {"input_tokens": 2000, "output_tokens": 150, "cache_read_tokens": 500},
+                },
+            },
+        )
+        self.assertEqual(
+            parse_cli_output_and_usage(
+                stream_stdout, "", None,
+                provider_type="cli",
+                command=["agy", "--mode", "plan", "--sandbox", "--input-format", "stream-json", "--output-format", "stream-json"],
+                provider_name="agy_sub",
+            ),
+            ParsedCLIOutput("Streamed agy answer", 2000, 150, 500, structured=True, error=None),
+        )
+
+        denied_stdout = json.dumps({
+            "conversation_id": "conv-2",
+            "status": "SUCCESS",
+            "response": "",
+            "usage": {"input_tokens": 1500, "output_tokens": 50, "cache_read_tokens": 0},
+            "denied_actions": [{"action": "read_file", "display_name": "ReadFile"}],
+        })
+        denied_parsed = parse_cli_output_and_usage(
+            denied_stdout, "", None,
+            provider_type="cli",
+            command=["agy", "--mode", "plan", "--sandbox", "--output-format", "json", "-p", "x"],
+            provider_name="agy_sub",
+        )
+        self.assertEqual(denied_parsed.text, "")
+        self.assertIsNotNone(denied_parsed.error)
+        assert denied_parsed.error is not None
+        self.assertIn("read_file", denied_parsed.error)
+
+        stream_error_stdout = _jsonl({
+            "event": "result",
+            "result": {"status": "ERROR", "response": "", "error": "boom"},
+        })
+        stream_error_parsed = parse_cli_output_and_usage(
+            stream_error_stdout, "", None,
+            provider_type="cli",
+            command=["agy", "--output-format", "stream-json"],
+            provider_name="agy_sub",
+        )
+        self.assertEqual(stream_error_parsed.text, "")
+        self.assertEqual(stream_error_parsed.error, "boom")
+
+        stream_cmd = ["agy", "--mode", "plan", "--sandbox", "--input-format", "stream-json", "--output-format", "stream-json"]
+        encoded = cli_runner._encode_stdin_prompt(stream_cmd, "agy_sub", "hello")
+        self.assertEqual(json.loads(encoded), {"event": "user", "message": {"content": "hello"}})
+        self.assertTrue(encoded.endswith("\n"))
+        already = json.dumps({"event": "user", "message": {"content": "hello"}})
+        self.assertEqual(cli_runner._encode_stdin_prompt(stream_cmd, "agy_sub", already), already + "\n")
+        self.assertEqual(cli_runner._encode_stdin_prompt(["claude", "-p"], "claude_sub", "hello"), "hello")
+
     def test_example_templates_parse_with_native_json_flags(self) -> None:
         path = Path(__file__).resolve().parents[1] / "baton.example.toml"
         cfg = parse_config_dict(tomllib.loads(path.read_text(encoding="utf-8")))
@@ -241,6 +311,28 @@ class TestParseCLIOutput(unittest.TestCase):
 
 
 class TestCLIBilling(unittest.IsolatedAsyncioTestCase):
+    async def test_run_provider_cli_treats_agy_denied_actions_as_error(self) -> None:
+        denied_json = json.dumps({
+            "status": "SUCCESS",
+            "response": "",
+            "usage": {"input_tokens": 100, "output_tokens": 10, "cache_read_tokens": 0},
+            "denied_actions": [{"action": "read_file", "display_name": "ReadFile"}],
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            provider = ProviderConfig(
+                name="agy_sub", type="cli",
+                command=_python_cli(denied_json, "--output-format", "json"),
+                prompt_via="stdin",
+            )
+            res = await run_provider_cli(
+                provider, model="gemini-4-carbon@medium", prompt="diagnose",
+                workdir=root, prompt_file=root / "p.md", output_file=root / "o.json",
+            )
+        self.assertEqual(res.status, "error")
+        self.assertEqual(res.text, "")
+        self.assertIn("read_file", res.stderr)
+
     async def test_timeout_applies_while_cli_has_not_read_prompt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             wd = Path(tmp)

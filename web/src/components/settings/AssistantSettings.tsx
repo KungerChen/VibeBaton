@@ -1,6 +1,7 @@
 import './AssistantSettings.css';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
+import { MESSAGES } from '../../i18n/messages';
 import { assistantApi, assistantModelsFromError, type AssistantApiClient } from '../assistant/api';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import {
@@ -11,6 +12,8 @@ import {
 import { Button } from '../ui/button';
 import { Input, Label, Select, Textarea } from '../ui/input';
 import { PersonaSettings } from './PersonaSettings';
+import { ScopeBadge } from './ScopeBadge';
+import { formatProviderDisplay } from '../../i18n/presets';
 
 type Mode = AssistantConfig['mode'];
 
@@ -197,6 +200,8 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
   const { locale } = useI18n();
   const copy = ASSISTANT_STRINGS[locale];
   const settings = copy.settings;
+  const effortNames = MESSAGES[locale].settings.effortNames as Record<string, string>;
+  const effortName = (effort: string) => effortNames[effort] ?? effort;
   const api = client ?? assistantApi;
   const id = useId();
   const titleId = `${id}-title`;
@@ -444,7 +449,7 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
     }
   }
 
-  const scope = <span className="settings-scope-badge" data-scope="local">{settings.localOnly}</span>;
+  const scope = <ScopeBadge scope="device" />;
   const persona = <PersonaSettings client={api} onSaved={onProfileSaved} onToast={onToast} />;
   if (!draft) {
     return <section className="assistant-settings" data-assistant-settings="true" aria-labelledby={titleId}>
@@ -481,7 +486,8 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
 
     {persona}
 
-    <div className="assistant-settings__modes" role="radiogroup" aria-label={copy.title}>
+    <p className="assistant-settings__label" id={`${id}-connection`}>{settings.connection}</p>
+    <div className="assistant-settings__modes" role="radiogroup" aria-labelledby={`${id}-connection`}>
       {MODES.map((mode) => <label className="assistant-settings__mode" key={mode}>
         <input
           type="radio"
@@ -498,7 +504,7 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
     {draft.mode === 'cli' && <section className="assistant-settings__panel" aria-label={settings.modes.cli}
       data-assistant-cli-panel="true">
       {clis.length === 0
-        ? <p className="assistant-settings__hint">{settings.unavailable}</p>
+        ? <p className="assistant-settings__hint" role="status">{models === null ? settings.detectingClis : settings.noClis}</p>
         : <div className="assistant-settings__clis" role="radiogroup" aria-label={settings.modes.cli}>
           {clis.map((cli) => <div
             className="assistant-settings__cli"
@@ -515,12 +521,15 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
                 checked={draft.cli.provider === cli.name}
                 onChange={() => chooseCli(cli)}
               />
-              <span>{cli.name}</span>
-              <code>{cli.tool}</code>
+              <span>{formatProviderDisplay(cli.name)}</span>
+              <code>{cli.name}</code>
             </label>
-            <code className="assistant-settings__args" data-assistant-cli-args={cli.name}>
-              {(cli.args ?? []).join(' ')}
-            </code>
+            <details className="assistant-settings__args-details">
+              <summary>{settings.showArgs}</summary>
+              <code className="assistant-settings__args" data-assistant-cli-args={cli.name}>
+                {(cli.args ?? []).join(' ')}
+              </code>
+            </details>
           </div>)}
         </div>}
       {selectedCli && <div className="assistant-settings__grid">
@@ -557,8 +566,8 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
               cli: { ...draft.cli, effort: event.currentTarget.value || null },
             })}
           >
-            <option value="">{EMPTY}</option>
-            {cliEfforts.map((effort) => <option key={effort} value={effort}>{effort}</option>)}
+            <option value="">{settings.effortDefault}</option>
+            {cliEfforts.map((effort) => <option key={effort} value={effort}>{effortName(effort)}</option>)}
             {draft.cli.effort && !cliEfforts.includes(draft.cli.effort)
               && <option value={draft.cli.effort}>{draft.cli.effort}</option>}
           </Select>
@@ -653,8 +662,8 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
               api: { ...draft.api, effort: event.currentTarget.value || null },
             })}
           >
-            <option value="">{EMPTY}</option>
-            {(selectedApiModel?.efforts ?? []).map((effort) => <option key={effort} value={effort}>{effort}</option>)}
+            <option value="">{settings.effortDefault}</option>
+            {(selectedApiModel?.efforts ?? []).map((effort) => <option key={effort} value={effort}>{effortName(effort)}</option>)}
             {draft.api.effort && !(selectedApiModel?.efforts ?? []).includes(draft.api.effort)
               && <option value={draft.api.effort}>{draft.api.effort}</option>}
           </Select>
@@ -672,11 +681,12 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
           spellCheck={false}
           data-assistant-headers="true"
           value={draft.headers}
+          placeholder={settings.headersPlaceholder}
           onChange={(event) => update({ headers: event.currentTarget.value })}
         />
       </div>}
       {probe && <section className="assistant-settings__probe" data-assistant-probe-result="true" aria-live="polite">
-        <h4>{settings.probe}</h4>
+        <h4>{settings.probeResult}</h4>
         <ul role="list">
           {PROBE_CHECKS.map((check) => <li
             key={check}
@@ -694,15 +704,6 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
       </section>}
     </section>}
 
-    <div className="assistant-settings__actions">
-      <Button primary data-assistant-save="true" disabled={busy !== null} onClick={() => void handleSave()}>
-        {settings.save}
-      </Button>
-      {draft.mode === 'api' && <Button data-assistant-probe="true" disabled={busy !== null}
-        onClick={() => void handleProbe()}>
-        {settings.probe}
-      </Button>}
-    </div>
 
     <details className="assistant-settings__advanced" data-assistant-advanced="true">
       <summary>{settings.advanced}</summary>
@@ -780,7 +781,6 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
                 advanced: { ...draft.advanced, idleHours: event.currentTarget.value },
               })}
             />
-            <span aria-hidden="true">h</span>
           </div>
         </div>
         <div className="assistant-settings__field">
@@ -807,6 +807,16 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
         </div>
       </div>
     </details>
+
+    <div className="assistant-settings__actions">
+      <Button primary data-assistant-save="true" disabled={busy !== null} onClick={() => void handleSave()}>
+        {settings.save}
+      </Button>
+      {draft.mode === 'api' && <Button data-assistant-probe="true" disabled={busy !== null}
+        onClick={() => void handleProbe()}>
+        {settings.probe}
+      </Button>}
+    </div>
 
     <footer className="assistant-settings__footer" data-assistant-footer="true">
       <p className="assistant-settings__destination">

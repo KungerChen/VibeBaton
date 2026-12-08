@@ -59,6 +59,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem 1rem;
+  margin-top: 0.25rem;
 }
 
 .persona-settings__choice {
@@ -71,8 +72,22 @@
 
 .persona-settings__avatars {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(5.5rem, 1fr));
+  /* Eight tiles: seven built-in avatars and Custom, always two full rows. */
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.5rem;
+}
+
+.persona-settings__avatar-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  border: 1px dashed var(--border-strong);
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  font-size: var(--fs-title);
+  line-height: 1;
 }
 
 .persona-settings__avatar {
@@ -121,8 +136,7 @@
 }
 
 @media (max-width: 375px) {
-  .persona-settings__grid,
-  .persona-settings__avatars {
+  .persona-settings__grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -222,6 +222,28 @@ class RunToolsTests(unittest.TestCase):
                     self.assertTrue(result.ok, result.data)
                     self.assertEqual(self.run.store.get_run_lineage_chain(active_run), [before])
 
+    def test_list_runs_puts_active_runs_first_with_their_routes_and_writes_nothing(self) -> None:
+        done_run = self.run.store.create_run(self.run.repo, self.run.fixture.root / "rfc.md")
+        self.run.store.update_run_status(done_run, RunStatus.COMPLETED)
+        active_run = self.run.store.create_run(self.run.repo, self.run.fixture.root / "rfc.md")
+        self.run.store.update_run_status(active_run, RunStatus.RUNNING)
+        self.run.store.claim_run_execution(active_run)
+        [before] = self.run.store.get_run_lineage_chain(active_run)
+
+        with patch("vibebaton.db._is_lock_token_alive", return_value=False):
+            result = self.call_read_only("list_runs", {})
+        self.assertTrue(result.ok, result.data)
+        runs = result.data["runs"]
+        self.assertEqual(runs[0]["run_id"], active_run, "the running run comes first")
+        self.assertEqual([run["active"] for run in runs], [True, False, False])
+        by_id = {run["run_id"]: run for run in runs}
+        self.assertEqual(by_id[active_run]["route"], f"#/run/{active_run}/build")
+        self.assertEqual(by_id[done_run]["route"], f"#/run/{done_run}/signoff")
+        self.assertEqual(by_id[self.run.run_id]["status"], "FAILED")
+        self.assertEqual(by_id[self.run.run_id]["current_milestone"]["milestone_id"], "M1")
+        self.assertEqual(self.run.store.get_run_lineage_chain(active_run), [before], "stale lock was reaped")
+        self.assertFalse(call_tool("list_runs", self.context, {"limit": 3}).ok)
+
     def test_get_gate_log_pages_a_large_log_by_offset(self) -> None:
         self.live_log_path(self.log_keys[0]).write_text(self.log_text, encoding="utf-8")
 

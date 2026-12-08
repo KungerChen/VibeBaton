@@ -7,6 +7,8 @@ delegates to the same locked REST helpers used by the matching routes.
 
 from __future__ import annotations
 
+import re
+
 from collections.abc import Mapping
 
 from . import assistant_config, model_catalog
@@ -276,7 +278,10 @@ def _preview_memory(params: dict[str, object], ctx: ActionContext) -> Preview:
 def _execute_memory(params: dict[str, object], ctx: ActionContext) -> tuple[int, dict[str, object]]:
     from .web_server import _save_memory_locked
 
+    # A card comes from a conversation; record which one (a manual entry records none).
     body: dict[str, object] = {"content": params["content"]}
+    if re.fullmatch(r"[0-9a-f]{32}", ctx.session_id):
+        body["source_session_id"] = ctx.session_id
     if "tags" in params:
         body["tags"] = params["tags"]
     return _save_memory_locked(ctx.server, body)

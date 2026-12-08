@@ -1,5 +1,5 @@
 import './PersonaSettings.css';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ApiError } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { assistantApi, type AssistantApiClient } from '../assistant/api';
@@ -120,10 +120,14 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
+  // Choosing "Custom name" keeps the picker there while the user types, even before the text differs.
+  const [customName, setCustomName] = useState(false);
+  const nameInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let current = true;
     setDraft(null);
+    setCustomName(false);
     setReadOnly(false);
     setSaved(false);
     setError('');
@@ -196,7 +200,11 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
 
   const previewName = draft?.name.trim() || persona.names.default;
   const previewAvatar: AssistantAvatar = draft ? avatarFrom(draft) : 'default';
-  const recommended = draft
+  // The custom tile previews whichever custom value the user has typed.
+  const customAvatar: AssistantAvatar | null = draft?.emoji
+    ? { kind: 'emoji', value: draft.emoji }
+    : draft?.initials ? { kind: 'initials', value: draft.initials } : null;
+  const recommended = draft && !customName
     ? RECOMMENDED_NAMES.find((name) => persona.names[name] === draft.name) ?? ''
     : '';
 
@@ -226,16 +234,25 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
             disabled={readOnly || busy}
             onChange={(event) => {
               const chosen = RECOMMENDED_NAMES.find((name) => name === event.currentTarget.value);
-              if (chosen) update({ name: persona.names[chosen] });
+              if (chosen) {
+                setCustomName(false);
+                update({ name: persona.names[chosen] });
+                return;
+              }
+              // Custom: clear the recommended name and put the cursor in the name field.
+              setCustomName(true);
+              update({ name: '' });
+              nameInput.current?.focus();
             }}
           >
-            <option value="" disabled>{persona.customName}</option>
+            <option value="">{persona.customName}</option>
             {RECOMMENDED_NAMES.map((name) => <option key={name} value={name}>{persona.names[name]}</option>)}
           </Select>
         </div>
         <div className="persona-settings__field">
           <Label htmlFor={`${id}-name`}>{persona.name}</Label>
           <Input
+            ref={nameInput}
             id={`${id}-name`}
             data-persona-name="true"
             value={draft.name}
@@ -249,8 +266,41 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
 
       <fieldset className="persona-settings__group" disabled={readOnly || busy}>
         <legend>{persona.avatar}</legend>
-        <div className="persona-settings__choices">
-          {(['builtin', 'emoji', 'initials'] as const).map((kind) => <label className="persona-settings__choice"
+        <div className="persona-settings__avatars" role="radiogroup" aria-label={persona.avatar}>
+          {BUILTIN_AVATARS.map((avatar) => <label
+            className="persona-settings__avatar"
+            key={avatar}
+            data-selected={draft.avatarKind === 'builtin' && draft.avatar === avatar ? 'true' : 'false'}
+          >
+            <input
+              type="radio"
+              name={`${id}-avatar`}
+              value={avatar}
+              data-persona-builtin-avatar={avatar}
+              checked={draft.avatarKind === 'builtin' && draft.avatar === avatar}
+              onChange={() => update({ avatarKind: 'builtin', avatar })}
+            />
+            <PersonaAvatar avatar={avatar} name={persona.avatars[avatar]} size={32} />
+            <span>{persona.avatars[avatar]}</span>
+          </label>)}
+          <label className="persona-settings__avatar" data-selected={draft.avatarKind !== 'builtin' ? 'true' : 'false'}>
+            <input
+              type="radio"
+              name={`${id}-avatar`}
+              value="custom"
+              data-persona-custom-avatar="true"
+              checked={draft.avatarKind !== 'builtin'}
+              // Reopen the custom kind the user filled in last; emoji when neither has a value.
+              onChange={() => update({ avatarKind: draft.initials && !draft.emoji ? 'initials' : 'emoji' })}
+            />
+            {customAvatar
+              ? <PersonaAvatar avatar={customAvatar} name={persona.customAvatar} size={32} />
+              : <span className="persona-settings__avatar-add" aria-hidden="true">+</span>}
+            <span>{persona.customAvatar}</span>
+          </label>
+        </div>
+        {draft.avatarKind !== 'builtin' && <div className="persona-settings__choices">
+          {(['emoji', 'initials'] as const).map((kind) => <label className="persona-settings__choice"
             key={kind}>
             <input
               type="radio"
@@ -262,28 +312,10 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
             />
             <span>{persona.avatarKinds[kind]}</span>
           </label>)}
-        </div>
-        {draft.avatarKind === 'builtin' && <div className="persona-settings__avatars" role="radiogroup"
-          aria-label={persona.avatarKinds.builtin}>
-          {BUILTIN_AVATARS.map((avatar) => <label
-            className="persona-settings__avatar"
-            key={avatar}
-            data-selected={draft.avatar === avatar ? 'true' : 'false'}
-          >
-            <input
-              type="radio"
-              name={`${id}-builtin-avatar`}
-              value={avatar}
-              data-persona-builtin-avatar={avatar}
-              checked={draft.avatar === avatar}
-              onChange={() => update({ avatar })}
-            />
-            <PersonaAvatar avatar={avatar} name={persona.avatars[avatar]} size={32} />
-            <span>{persona.avatars[avatar]}</span>
-          </label>)}
         </div>}
         {draft.avatarKind === 'emoji' && <div className="persona-settings__field">
-          <Label htmlFor={`${id}-emoji`}>{persona.avatarKinds.emoji}</Label>
+          {/* The Emoji / Initials choice above already names this field. */}
+          <Label className="sr-only" htmlFor={`${id}-emoji`}>{persona.avatarKinds.emoji}</Label>
           <Input
             id={`${id}-emoji`}
             data-persona-emoji="true"
@@ -295,7 +327,8 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
           />
         </div>}
         {draft.avatarKind === 'initials' && <div className="persona-settings__field">
-          <Label htmlFor={`${id}-initials`}>{persona.avatarKinds.initials}</Label>
+          {/* The Emoji / Initials choice above already names this field. */}
+          <Label className="sr-only" htmlFor={`${id}-initials`}>{persona.avatarKinds.initials}</Label>
           <Input
             id={`${id}-initials`}
             data-persona-initials="true"

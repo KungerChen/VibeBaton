@@ -5,6 +5,7 @@ import { ApiError } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import type { Locale } from '../../i18n/messages';
 import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { MESSAGES } from '../../i18n/messages';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import type {
   AssistantConfig, AssistantConfigUpdate, AssistantModelsResponse, AssistantProfile, AssistantProfileResponse,
@@ -205,8 +206,9 @@ describe('AssistantSettings modes', () => {
     const copy = ASSISTANT_STRINGS.en;
 
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-mode'))).toHaveLength(3);
-    expect(byAttribute(container, 'data-scope', 'local-only badge').textContent)
-      .toBe(copy.settings.localOnly);
+    // The page uses the same device scope badge as every other settings section.
+    expect(byAttribute(container, 'data-scope', 'device scope badge').textContent)
+      .toBe(MESSAGES.en.settings.device);
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-cli'))).toHaveLength(0);
     expect(primaries(container)).toHaveLength(1);
 
@@ -247,7 +249,7 @@ describe('AssistantSettings modes', () => {
       byAttribute(container, 'data-assistant-cli-effort', 'CLI effort picker'),
       (el) => el.tagName === 'OPTION',
     );
-    expect(effortOptions.map((option) => option.textContent)).toEqual(['\u2014', 'low', 'high']);
+    expect(effortOptions.map((option) => option.textContent)).toEqual(['Default', 'Low', 'High']);
 
     await change(find(
       container, (el) => el.getAttribute('data-assistant-cli-choice') === 'claude_sub', 'claude choice',
@@ -259,7 +261,7 @@ describe('AssistantSettings modes', () => {
       byAttribute(container, 'data-assistant-cli-effort', 'CLI effort picker'),
       (el) => el.tagName === 'OPTION',
     );
-    expect(effortOptions.map((option) => option.textContent)).toEqual(['\u2014', 'low']);
+    expect(effortOptions.map((option) => option.textContent)).toEqual(['Default', 'Low']);
     expect(find(
       container, (el) => el.getAttribute('data-assistant-cli-args') === 'claude_sub', 'Claude CLI args',
     ).textContent.trim()).toBe('-p');

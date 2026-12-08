@@ -734,6 +734,8 @@ export interface GuidedWorkbenchProps {
   onResetSession?: () => void;
   /** Opens the place where the project budget is changed (linked from the launch confirmation). */
   onOpenBudget?: () => void;
+  /** Model pricing lives with the per-device data in Settings. */
+  onOpenPricing?: () => void;
   /** From the run store; each control below shows only when its value or callback is given. */
   recentRuns?: readonly (RunListItem & Partial<Pick<RunLineageFields, 'parent_run_id'>>)[];
   syncStatus?: RunSyncStatus;
@@ -750,7 +752,7 @@ export interface GuidedWorkbenchProps {
 
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
 export function useGuidedWorkbenchView({ active = true, locale, client, runClient = client, apiMode, liveSnapshot, onFollowRun, onResetSession,
-  onOpenBudget, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
+  onOpenBudget, onOpenPricing, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
   onToast, route, landingPending = Boolean(route && hasLandingParams(route)), onRouteChange, onRunLandingReady,
   labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
   onOpenProviders, onOpenExpressionStyle, resetActionRef, lockGuidedSessionRef, lineupDraftRef, followedRunRef,
@@ -2132,7 +2134,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                   ) : null}
                   {owner === 'overview' ? (
                     <DrawerPanel panel="overview" owner={owner}>
-                      <RunOverviewPanel onOpenPricing={onOpenBudget}
+                      <RunOverviewPanel onOpenPricing={onOpenPricing}
                         primaryAction={primaryTarget === 'overview'}
                         onExportCase={(id) => setCaseExportRunId(id)}
                         snapshot={policySnapshot ?? snapshot}

@@ -72,6 +72,10 @@ function byAttribute(container: TestElement, attribute: string, label: string): 
   return find(container, (el) => el.hasAttribute(attribute), label);
 }
 
+async function chooseCustom(container: TestElement) {
+  await change(byAttribute(container, 'data-persona-custom-avatar', 'custom tile'), 'custom');
+}
+
 function kind(container: TestElement, value: string): TestElement {
   return find(container, (el) => el.getAttribute('data-persona-avatar-kind') === value, `${value} avatar kind`);
 }
@@ -112,10 +116,30 @@ describe('PersonaSettings', () => {
     expect(propsOf(byAttribute(container, 'data-persona-personality', 'personality picker')).value)
       .toBe('warm_companion');
     expect(byAttribute(container, 'data-persona-builtin-avatar', 'builtin avatars').tagName).toBe('INPUT');
-    expect(collectElements(container, (el) => el.hasAttribute('data-persona-builtin-avatar'))).toHaveLength(5);
+    // Seven built-in avatars plus the Custom tile fill two rows of four.
+    expect(collectElements(container, (el) => el.hasAttribute('data-persona-builtin-avatar'))).toHaveLength(7);
+    expect(byAttribute(container, 'data-persona-custom-avatar', 'custom tile').tagName).toBe('INPUT');
+    expect(collectElements(container, (el) => el.hasAttribute('data-persona-avatar-kind'))).toHaveLength(0);
     expect(find(container, (el) => el.getAttribute('role') === 'img', 'avatar preview')
       .getAttribute('aria-label')).toBe('Mira');
     expect(primaries(container)).toHaveLength(0);
+  });
+
+  test('choosing Custom name clears the recommended name and stays on Custom while typing', async () => {
+    const { container } = await mount();
+    const picker = () => byAttribute(container, 'data-persona-recommended-name', 'recommended names');
+    const custom = find(picker(), (el) => el.tagName === 'OPTION' && el.getAttribute('value') === '', 'custom option');
+    expect(custom.hasAttribute('disabled')).toBe(false);
+
+    await change(picker(), '');
+    expect(propsOf(byAttribute(container, 'data-persona-name', 'name input')).value).toBe('');
+    expect(propsOf(picker()).value).toBe('');
+
+    await change(byAttribute(container, 'data-persona-name', 'name input'), 'Mira');
+    expect(propsOf(picker()).value).toBe('');
+
+    await change(picker(), 'atlas');
+    expect(propsOf(picker()).value).toBe('atlas');
   });
 
   test('a recommended name fills the free input and the trimmed persona is saved', async () => {
@@ -143,6 +167,7 @@ describe('PersonaSettings', () => {
   test('each avatar kind previews and saves its wire form', async () => {
     const { container, client } = await mount();
 
+    await chooseCustom(container);
     await change(kind(container, 'emoji'), 'emoji');
     const emoji = byAttribute(container, 'data-persona-emoji', 'emoji input');
     await change(emoji, '🦊');
@@ -159,7 +184,6 @@ describe('PersonaSettings', () => {
       avatar: { kind: 'initials', value: '米拉' },
     }));
 
-    await change(kind(container, 'builtin'), 'builtin');
     await change(find(
       container,
       (el) => el.getAttribute('data-persona-builtin-avatar') === 'robot',
@@ -212,6 +236,7 @@ describe('PersonaSettings', () => {
       .toBe(copy.persona.invalidPersonality);
 
     await change(byAttribute(container, 'data-persona-personality', 'personality picker'), 'warm_companion');
+    await chooseCustom(container);
     await change(kind(container, 'initials'), 'initials');
     await change(byAttribute(container, 'data-persona-initials', 'initials input'), 'ABC');
     await click(byAttribute(container, 'data-persona-save', 'save button'));
@@ -230,6 +255,7 @@ describe('PersonaSettings', () => {
     const { container, client } = await mount();
     const copy = ASSISTANT_STRINGS.en;
 
+    await chooseCustom(container);
     await change(kind(container, 'emoji'), 'emoji');
     const emoji = byAttribute(container, 'data-persona-emoji', 'emoji input');
     await change(emoji, '🦊\u200d');

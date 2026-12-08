@@ -15,6 +15,7 @@ import type {
   BudgetConfigResponse,
   BudgetProfile,
   CredentialStatus,
+  CredentialVerifyResult,
   CustomPricingUpdate,
   DoctorRoleRequest,
   DoctorRoleResult,
@@ -1512,6 +1513,14 @@ export class BatonApiClient {
         masked: masked ?? '',
       };
     });
+  }
+
+  /** Ask the key's service whether it accepts the stored key (one read-only request made by the local server). */
+  async verifyCredential(providerKey: string): Promise<CredentialVerifyResult> {
+    if (this.mode === 'local') {
+      return this.requestJson('/api/credentials/verify', { method: 'POST', body: { provider_key: providerKey } });
+    }
+    return { provider_key: providerKey, status: 'unsupported', http_status: null, endpoint: '', reason: 'demo' };
   }
 
   async saveCredentials(updates: Record<string, string>): Promise<CredentialStatus[]> {

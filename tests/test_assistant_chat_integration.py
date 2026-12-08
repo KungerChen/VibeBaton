@@ -19,6 +19,7 @@ from unittest.mock import patch
 from tests.assistant_fixtures import ScriptedModel, ScriptedReply
 from tests.http_mock_server import MockChatCompletionsServer, MockResponse
 from tests.test_assistant_cli import _watch_process, _write_launcher
+import vibebaton.assistant as assistant_module
 from vibebaton import assistant_config, cli_registry, cli_runner, credentials, web_assistant, web_server
 from vibebaton.assistant_boundaries import BOUNDARY_CREDENTIALS
 from vibebaton.assistant_config import AdvancedConfig, ApiConfig, AssistantConfig, AssistantMode, CliConfig, ProbeResult
@@ -482,6 +483,21 @@ class AssistantChatIntegrationTests(AssistantChatCase):
         self.assertFalse(cwd.exists())
         [row] = self.usage_rows()
         self.assertEqual((row["channel"], row["provider"], row["model"]), ("cli", "codex_sub", "fixture-cli@high"))
+
+    def test_cli_answers_use_the_assistant_timeout_not_the_build_role_timeouts(self) -> None:
+        self.seed_runs()
+        self.cli_stub(default=True)
+        seen: list[tuple[int | None, int | None]] = []
+        original = assistant_module.run_read_only_cli
+
+        def spy(provider, *args, **kwargs):  # type: ignore[no-untyped-def]
+            seen.append((provider.stall_timeout_sec, provider.hard_timeout_sec))
+            return original(provider, *args, **kwargs)
+
+        with patch.object(assistant_module, "run_read_only_cli", side_effect=spy):
+            self.done(self.ask("What failed?", view=VIEW_A), "CLI answer")
+        limit = assistant_module.ASSISTANT_CLI_TIMEOUT_SEC
+        self.assertEqual(seen, [(limit, limit)])
 
     def test_context_error_compacts_and_retries_once_with_separate_usage_rows(self) -> None:
         early_text = "original-continuity-marker " + "early data " * 300

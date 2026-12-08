@@ -141,13 +141,32 @@ export function formatAttentionDocumentTitle(
     : `${prefix.trimEnd()}] · ${baseTitle}`;
 }
 
+const BROWSER_NOTIFICATIONS_STORAGE_KEY = 'vibebaton.browserNotifications';
+
+/** The per-device switch in Settings > Notifications. On unless the user turned it off; browser permission is separate. */
+export function readBrowserNotificationsEnabled(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(BROWSER_NOTIFICATIONS_STORAGE_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+export function writeBrowserNotificationsEnabled(enabled: boolean): void {
+  try {
+    globalThis.localStorage?.setItem(BROWSER_NOTIFICATIONS_STORAGE_KEY, enabled ? 'on' : 'off');
+  } catch {
+    // Restricted storage keeps the default (on) for this page.
+  }
+}
+
 export function dispatchBrowserNotification(
   alert: RunAttentionState,
   locale: Locale,
   permission: NotificationPermission | 'unsupported',
   NotificationCtor?: typeof Notification,
 ): boolean {
-  if (permission !== 'granted') return false;
+  if (permission !== 'granted' || !readBrowserNotificationsEnabled()) return false;
   try {
     const Ctor = NotificationCtor ?? globalThis.Notification;
     if (!Ctor) return false;

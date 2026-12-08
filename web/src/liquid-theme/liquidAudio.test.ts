@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { LiquidWebAudioEngine, readStoredSoundEnabled, readStoredSoundVolume } from './liquidAudio';
+import { LiquidWebAudioEngine, MASTER_LEVEL, readStoredSoundEnabled, readStoredSoundVolume } from './liquidAudio';
 
 function makeMockAudioContextClass() {
   const oscStopCalls = { count: 0 };
@@ -106,6 +106,27 @@ describe('LiquidWebAudioEngine', () => {
     engine.onStage('splash', 'to-light', 0.3);
     engine.onProgress(0.65, 'to-light');
     engine.onComplete('to-light');
+    engine.dispose();
+  });
+
+  test('the preview is loud enough to hear at the default volume', () => {
+    const { FakeAudioContext } = makeMockAudioContextClass();
+    let context: InstanceType<typeof FakeAudioContext> | undefined;
+    const engine = new LiquidWebAudioEngine({
+      enabled: false,
+      volume: 0.45,
+      getAudioContextCtor: () => class extends FakeAudioContext {
+        constructor() { super(); context = this; }
+      } as unknown as new () => AudioContext,
+    });
+    engine.preview('to-dark');
+    // The first gain node is the master. The loudest preview layer peaks at 0.12 before the master, and at
+    // the old 0.18 master the preview measured about -41 dBFS in the browser: effectively silent.
+    const master = context!.createGain.mock.results[0].value as { gain: { value: number } };
+    expect(master.gain.value).toBeCloseTo(MASTER_LEVEL * 0.45);
+    expect(0.12 * master.gain.value).toBeGreaterThan(0.1);
+    // Full volume must stay well below clipping.
+    expect(0.12 * MASTER_LEVEL).toBeLessThan(0.5);
     engine.dispose();
   });
 

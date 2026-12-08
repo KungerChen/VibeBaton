@@ -138,6 +138,14 @@ export interface ProviderHealthSummary {
   install_hint?: string;
 }
 
+export interface CredentialVerifyResult {
+  provider_key: string;
+  status: 'valid' | 'invalid' | 'unknown' | 'not_set' | 'unsupported';
+  http_status: number | null;
+  endpoint: string;
+  reason: string;
+}
+
 export interface CredentialStatus {
   provider_key: string;
   configured: boolean;

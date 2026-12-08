@@ -100,6 +100,10 @@ function setup({ roles = Promise.resolve(ROLES) }: { roles?: Promise<RolesConfig
     scan: { drivers: [], http_api_keys_present: [], scanned_at: 1 }, lineup: null,
   } as never);
   vi.spyOn(client, 'doctorRole').mockResolvedValue({ ok: true } as never);
+  // The credentials editor (merged from main) carries the settings-credentials anchor once its list loads.
+  vi.spyOn(client, 'listCredentials').mockResolvedValue([
+    { provider_key: 'OPENAI_API_KEY', configured: false, source: 'none', masked: '' },
+  ]);
   vi.spyOn(assistantApi, 'getConfig').mockResolvedValue({
     mode: 'default',
     cli: { provider: '', model: '', effort: null },
@@ -199,6 +203,29 @@ test('project groups stay pending until the config commits, then scroll and high
     { view: 'settings', section: 'project' },
     { replace: true, state: { marker: 'settings' } },
   );
+});
+
+test('a credentials landing waits for the late credentials list, then scrolls and highlights', async () => {
+  const mounted = setup();
+  let resolveList!: (rows: Awaited<ReturnType<typeof mounted.client.listCredentials>>) => void;
+  vi.mocked(mounted.client.listCredentials).mockReturnValue(new Promise((resolve) => { resolveList = resolve; }));
+  setLandingNavigator(navigate);
+  setLandingNotifier(vi.fn());
+  await mounted.render('providers');
+  expect(mounted.findId('settings-credentials')).toHaveLength(0);
+
+  mounted.window.location.hash = '#/settings/providers?group=credentials';
+  await act(async () => { dispatchLanding(parseHash(mounted.window.location.hash), { local: true, onLab: false }); });
+  expect(navigate).not.toHaveBeenCalled();
+
+  await act(async () => {
+    resolveList([{ provider_key: 'OPENAI_API_KEY', configured: false, source: 'none', masked: '' }]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  const [target] = mounted.findId('settings-credentials');
+  assert(target, 'Missing the credentials group after the list loaded');
+  expect(target.attributes['data-location-highlight']).toBe('true');
+  expect(navigate).toHaveBeenCalledOnce();
 });
 
 test('a diagnosis landing stays pending after the config request fails', async () => {
