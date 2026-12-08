@@ -113,25 +113,25 @@ const DEFAULT_OPTIONS: readonly GuidedDecisionOption[] = [
     id: 'reject',
     label_en: 'Reject',
     label_zh: '拒绝',
-    hint_en: 'Keep this task paused until the plan is adjusted.',
-    hint_zh: '暂不继续这项任务；如需调整任务拆分或白名单，可停止并重新规划。',
+    hint_en: 'The whole run pauses here, not just this task. To change the task split or file scope, stop and replan.',
+    hint_zh: '整条运行会暂停在这里，不只是这个任务。要调整任务拆分或白名单，可以停止并重新规划。',
   },
 ];
 
 export const PLAN_AMENDMENT_OPTIONS: readonly GuidedDecisionOption[] = [
   {
     id: 'approve',
-    label_en: 'Approve within current file scope',
-    label_zh: '按当前文件范围继续放行',
-    hint_en: 'Keep the current file whitelist and pass this task on what is achievable within allowed files (deferring out-of-scope edits to integration tasks).',
-    hint_zh: '保持当前文件白名单不变，确认只考核白名单内能完成的部分并放行（超出白名单的改动留给后续集成任务；也可在下方备注说明）。',
+    label_en: 'Approve within the current allowed paths',
+    label_zh: '按当前白名单放行',
+    hint_en: 'Keep the allowed paths as they are, judge the task on what it can finish inside them, and continue; edits beyond them go to later tasks. Add a note below if needed.',
+    hint_zh: '不改白名单，只按白名单内能完成的部分验收并继续；超出的改动留给后续任务，可在下方备注说明。',
   },
   {
     id: 'reject',
-    label_en: 'Hold task',
-    label_zh: '暂不放行（保留暂停）',
-    hint_en: 'Keep the run paused here; use Stop & replan afterward if you want to widen file scope or revise the blueprint.',
-    hint_zh: '维持暂停状态；如果你希望扩大文件白名单或修改任务拆分，随后可点「停止并重新规划」返回蓝图调整。',
+    label_en: 'Hold (pauses the whole run)',
+    label_zh: '暂不放行（暂停整条运行）',
+    hint_en: 'The whole run pauses here, not just this task. To widen the allowed paths or split tasks differently, use Stop & replan afterward.',
+    hint_zh: '整条运行会暂停在这里，不只是这个任务。要扩大白名单或重拆任务，之后可点「停止并重新规划」回蓝图调整。',
   },
 ];
 
@@ -468,7 +468,6 @@ export function useGuidedDecisionContent({
 
   return (
       <div className="guided-decision" data-decision-kind={openDecision?.decision_kind}>
-        {!exempt ? <p className="guided-decision__intro">{copy.intro}</p> : null}
         {context ? (
           <div className="guided-decision__context">
             {(context.taskTitle || context.milestoneLabel) ? (
@@ -483,18 +482,18 @@ export function useGuidedDecisionContent({
                 {gateLabel ? <span className="guided-decision__tag" data-gate={context.gateStatus ?? undefined}>{gateLabel}</span> : null}
               </div>
             ) : null}
-            {distinctSummary ? (
-              <div className="guided-decision__block">
-                <span className="guided-decision__block-label">{copy.progressLabel}</span>
-                <p className="guided-decision__summary"><TermScope text={distinctSummary} locale={locale} /></p>
-              </div>
-            ) : null}
             <div className="guided-decision__block">
               <span className="guided-decision__block-label">{copy.blockerLabel}</span>
               <p className="guided-decision__question" id={questionId}>
                 <TermScope text={cleanedQuestion} locale={locale} />
               </p>
             </div>
+            {distinctSummary ? (
+              <div className="guided-decision__block">
+                <span className="guided-decision__block-label">{copy.progressLabel}</span>
+                <p className="guided-decision__summary"><TermScope text={distinctSummary} locale={locale} /></p>
+              </div>
+            ) : null}
             {context.allowedPaths && context.allowedPaths.length > 0 ? (
               <div className="guided-decision__block">
                 <span className="guided-decision__block-label">{copy.allowedPathsLabel}</span>
@@ -533,7 +532,7 @@ export function useGuidedDecisionContent({
 
         {exempt ? (
           <div className="guided-decision__policy">
-            <span className="guided-decision__block-label">{policyCopy.version(policyVersion)}</span>
+            <span className="guided-decision__block-label">{copy.exemptLead(policyVersion)}</span>
             {[...effects].map((kind) => (
               <p className="guided-decision__effect" key={kind}>{policyCopy.effects[kind]}</p>
             ))}
@@ -616,7 +615,11 @@ export function useGuidedDecisionContent({
                 ? copy.submitting
                 : exempt
                   ? policyCopy.applyPolicyAndContinue(exemptDecisions.length)
-                  : submitLabel ?? copy.submit}
+                  : choice === 'approve'
+                    ? copy.submitApprove
+                    : choice === 'reject'
+                      ? copy.submitReject
+                      : submitLabel ?? copy.submit}
             </Button>
           </div>
         </form>

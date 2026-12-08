@@ -297,7 +297,6 @@ describe('GuidedDecisionModal', () => {
     const copy = MESSAGES.en.guided.decision;
     const html = markup();
     expect(vi.mocked(Modal).mock.lastCall?.[0].title).toBe(copy.title);
-    expect(html).toContain(copy.intro);
     expect(html).toContain(copy.noteLabel);
     expect(html).toContain(copy.submit);
     expect(html).toContain('role="radiogroup"');
@@ -315,6 +314,34 @@ describe('GuidedDecisionModal', () => {
     expect(html).toContain(OPTIONS[0].hint_en);
     const submitButton = elements(modalContent()).find((node) => node.type === Button && node.props.type === 'submit');
     expect(submitButton?.props.disabled).toBe(true);
+  });
+
+  test('names the consequence of the selected option on the submit button', async () => {
+    const copy = MESSAGES.en.guided.decision;
+    const submitText = () => {
+      const button = findNode((node) => node.type === Button && node.props.type === 'submit');
+      return button.props.children;
+    };
+    await mount(decisionProps({ submitLabel: 'Reply to task M2-T10' }));
+    expect(submitText()).toBe('Reply to task M2-T10');
+
+    await chooseOption('approve');
+    expect(submitText()).toBe(copy.submitApprove);
+
+    await chooseOption('reject');
+    expect(submitText()).toBe(copy.submitReject);
+  });
+
+  test('shows the blocker before the reviewer summary', async () => {
+    await mount(decisionProps({
+      context: { kind: 'general', summary: 'Reviewer summary text.' },
+    }));
+    const copy = MESSAGES.en.guided.decision;
+    const html = markup();
+    expect(html).not.toContain('guided-decision__intro');
+    expect(html.indexOf(copy.blockerLabel)).toBeGreaterThan(-1);
+    expect(html.indexOf(copy.progressLabel)).toBeGreaterThan(html.indexOf(copy.blockerLabel));
+    expect(html.indexOf('guided-decision__summary')).toBeGreaterThan(html.indexOf('guided-decision__question'));
   });
 
   test('shows only the default approve/reject cards when no options are supplied', async () => {
@@ -452,9 +479,9 @@ describe('GuidedDecisionModal', () => {
     });
     const html = markup();
     expect(html).toContain('OOXML 编解码用例批量编写');
-    expect(html).toContain('自动自测已通过');
+    expect(html).toContain('门禁已通过');
     expect(html).toContain('范围限制：任务要求超出了本任务允许修改的文件范围');
-    expect(html).toContain('按当前文件范围继续放行');
+    expect(html).toContain('按当前白名单放行');
     expect(html).toContain('tests/cases/ooxml/ooxml_*.json');
     expect(html).not.toContain("Task(s) [&#x27;M1-T05&#x27;]");
   });
@@ -568,7 +595,7 @@ describe('GuidedDecisionModal policy awareness', () => {
     expect(html).toMatch(new RegExp(`<button[^>]*data-primary="true"[^>]*>${copy.applyPolicyAndContinue(2)}</button>`));
     expect(html).toContain(copy.effects.task_scope_amendment);
     expect(html).toContain(copy.effects.milestone_signoff);
-    expect(html).toContain(copy.version(5));
+    expect(html).toContain(MESSAGES.en.guided.decision.exemptLead(5));
     expect(html).not.toContain('type="radio"');
     expect(html).not.toContain(copy.autoApproveSameKind);
     expect(html.match(/data-primary="true"/g)).toHaveLength(1);

@@ -250,7 +250,7 @@ const GUIDED_M3_EN = {
     moreTasks: (count: number) => `Plus ${count} more`,
     attempts: 'Attempts',
     modelTime: 'Model time',
-    lastExitCode: 'Last exit code',
+    lastExitCode: 'Last gate exit code',
     notRecorded: 'Not recorded',
     loading: 'Reading the diagnosis...',
     loadFailed: 'The diagnosis could not be read.',
@@ -302,13 +302,13 @@ const GUIDED_M3_EN = {
     },
     dialog: {
       title: (shortId: string) => `Failure diagnosis for run ${shortId}`,
-      factsTitle: 'Run record (deterministic)',
+      factsTitle: 'Run record (logged facts, not model output)',
       analysisTitle: 'Model analysis',
       chatTitle: 'Follow-up questions',
       modelChoice: 'Diagnosis model',
-      readOnly: 'This conversation is read-only and never changes the repository. Confirm any fix in the side panel.',
-      avoidsFailedModel: 'Avoids the model that failed',
-      sameAsFailedModel: 'Same model as the one that failed',
+      readOnly: 'Follow-up questions are read-only and never change the repository. To retry or adjust, close this dialog and confirm in the failed-run card.',
+      avoidsFailedModel: 'The diagnosis model differs from the executor that failed',
+      sameAsFailedModel: 'The diagnosis model is the executor that failed and may share its blind spots',
       rediagnose: 'Diagnose again with the selected model',
       noReport: 'No report yet.',
       question: 'Your question',
@@ -770,7 +770,7 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     moreTasks: (count: number) => `另有 ${count} 个`,
     attempts: '尝试次数',
     modelTime: '模型用时',
-    lastExitCode: '最后退出码',
+    lastExitCode: '最后门禁退出码',
     notRecorded: '未记录',
     loading: '正在读取诊断……',
     loadFailed: '无法读取诊断。',
@@ -820,13 +820,13 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     },
     dialog: {
       title: (shortId: string) => `运行 ${shortId} 的失败诊断`,
-      factsTitle: '运行记录（确定性）',
+      factsTitle: '运行记录（系统记录，非模型推断）',
       analysisTitle: '模型分析',
       chatTitle: '追问',
       modelChoice: '诊断模型',
-      readOnly: '对话只读，不会修改仓库；处置需在抽屉里确认。',
-      avoidsFailedModel: '已避开失败执行模型',
-      sameAsFailedModel: '与失败执行模型相同',
+      readOnly: '追问只读，不会改动仓库。要重试或调整，请关闭弹窗在失败决策卡里确认。',
+      avoidsFailedModel: '诊断模型与失败时的执行模型不同',
+      sameAsFailedModel: '诊断模型就是失败时的执行模型，可能有同样的盲点',
       rediagnose: '用所选模型重新诊断',
       noReport: '还没有报告。',
       question: '你的问题',
@@ -1091,7 +1091,7 @@ const APPROVAL_POLICY_EN = {
   unavailable: 'Approval policy unavailable',
   version: (version: number) => `Policy version ${version}`,
   decisionChanged: 'The decision or approval policy changed. Review the latest state and try again.',
-  autoApproveSameKind: 'Auto-approve the same kind for the rest of this run',
+  autoApproveSameKind: 'Auto-approve this kind for the rest of this run, including ones already waiting (project default unchanged)',
   applyPolicyAndContinue: (count: number) => `Apply new policy to ${count} ${count === 1 ? 'item' : 'items'} and continue`,
   effects: {
     task_scope_amendment: 'Send eligible scope gaps to milestone close-out for repair.',
@@ -1149,7 +1149,7 @@ const APPROVAL_POLICY_ZH: StringShape<typeof APPROVAL_POLICY_EN> = {
   unavailable: '暂无审批策略',
   version: (version) => `策略版本 ${version}`,
   decisionChanged: '等待项或审批策略已变更。请核对最新状态后重试。',
-  autoApproveSameKind: '本次运行后续同类卡点自动放行',
+  autoApproveSameKind: '本次运行里这类卡点都自动放行（含正在等的，不改项目默认）',
   applyPolicyAndContinue: (count) => `按新策略放行 ${count} 项并继续`,
   effects: {
     task_scope_amendment: '将符合条件的范围缺口转交里程碑收口补齐。',
@@ -2267,8 +2267,9 @@ export interface Messages {
     };
     decision: {
       title: string;
-      intro: string;
       submit: string;
+      submitApprove: string;
+      submitReject: string;
       submitting: string;
       noteLabel: string;
       kindPlanAmendment: string;
@@ -2281,6 +2282,7 @@ export interface Messages {
       allowedPathsLabel: string;
       suggestedFixLabel: string;
       detailsToggle: (count: number) => string;
+      exemptLead: (version: number) => string;
     };
     /** Build: the read-only relay graph, the context drawer and the handoff card. */
     relay: {
@@ -3651,20 +3653,22 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       decision: {
         title: 'Your decision is needed',
-        intro: 'The run paused here and needs your call. Read the summary below, pick an option, then submit.',
         submit: 'Submit decision',
+        submitApprove: 'Approve',
+        submitReject: 'Reject and pause the run',
         submitting: 'Submitting...',
         noteLabel: 'Note for the team (optional)',
         kindPlanAmendment: 'Scope conflict: task plan exceeds allowed files',
         kindMergeConflict: 'Merge conflict needs review',
         kindGeneral: 'Confirmation needed',
-        gatePassed: 'Automated self-test passed',
-        gateFailed: 'Automated self-test failed',
-        progressLabel: 'What is already done',
-        blockerLabel: 'Why it paused for your call',
+        gatePassed: 'Gate passed',
+        gateFailed: 'Gate failed',
+        progressLabel: 'Reviewer summary',
+        blockerLabel: 'Where it is stuck',
         allowedPathsLabel: 'Files this task is allowed to edit',
         suggestedFixLabel: 'Reviewer suggestion',
-        detailsToggle: (count: number) => `View technical conflict details (${count})`,
+        detailsToggle: (count: number) => `Issues the reviewer raised (${count})`,
+        exemptLead: (version: number) => `Under the new approval policy (version ${version}), these no longer need your approval one by one:`,
       },
       relay: {
         legendAria: 'What the lines mean',
@@ -3961,7 +3965,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         copiedReport: 'Copied',
       },
       errors: {
-        dirtyWorkingTree: 'Some files have unsaved changes (dirty working tree). Commit or stash them, then try again.',
+        dirtyWorkingTree: 'The working tree has uncommitted changes (dirty working tree). Commit or stash them, then try again.',
         notReadyForFinalGate: 'This run is not waiting for final sign-off anymore. Refresh to see its latest status.',
         rollbackRequiresCompleted: 'Rollback is available only right after a merge approval.',
         rollbackMovedPastMerge: 'Your main branch already has newer commits after this merge, so automatic rollback stopped safely.',
@@ -4025,18 +4029,18 @@ export const MESSAGES: Record<Locale, Messages> = {
         label: 'Inbox',
         buttonAria: (count) => (count > 0 ? `Decision inbox (${count} open)` : 'Decision inbox (empty)'),
         empty: 'No runs currently need your input.',
-        windowNote: (window) => `Derived from the latest ${window} runs`,
+        windowNote: (window) => `Covers only the latest ${window} runs`,
         kinds: {
           waiting_human: 'Human decision',
           ready_for_final_gate: 'Ready for sign-off',
           failed: 'Run failed',
           paused: 'Run paused',
-          long_cooldown: 'Provider cooldown',
+          long_cooldown: 'Quota cooldown',
         },
         targetTask: (taskId) => `Task ${taskId}`,
         targetMilestone: (milestoneId) => `Milestone ${milestoneId}`,
         targetSignOff: 'Final sign-off',
-        targetRun: 'Run overview',
+        targetRun: 'Whole run',
       },
       briefing: {
         title: 'Since you left',
@@ -5094,20 +5098,22 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       decision: {
         title: '需要你来决定',
-        intro: '运行在这个任务上暂停了，请结合下方进展与卡点说明做出选择。',
         submit: '提交决定',
+        submitApprove: '批准',
+        submitReject: '拒绝并暂停运行',
         submitting: '正在提交……',
         noteLabel: '给团队的备注（可选）',
         kindPlanAmendment: '范围限制：任务要求超出了本任务允许修改的文件范围',
         kindMergeConflict: '合并冲突：需要人工确认如何处理',
         kindGeneral: '需要人工确认',
-        gatePassed: '自动自测已通过',
-        gateFailed: '自动自测未通过',
-        progressLabel: '当前已完成情况',
-        blockerLabel: '为什么停下来等你拍板',
+        gatePassed: '门禁已通过',
+        gateFailed: '门禁未通过',
+        progressLabel: '审校小结',
+        blockerLabel: '卡在哪里',
         allowedPathsLabel: '本任务仅被允许修改的文件',
         suggestedFixLabel: '审校建议',
-        detailsToggle: (count: number) => `展开具体技术冲突与建议（${count} 项）`,
+        detailsToggle: (count: number) => `审校指出的问题（${count} 项）`,
+        exemptLead: (version: number) => `按新的审批策略（版本 ${version}），以下卡点不用你逐项批准：`,
       },
       relay: {
         legendAria: '连线的含义',
@@ -5404,7 +5410,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         copiedReport: '已复制',
       },
       errors: {
-        dirtyWorkingTree: '有文件改动尚未提交（dirty working tree）。请先提交或暂存，再重试。',
+        dirtyWorkingTree: '工作区有未提交的改动（dirty working tree）。请先提交（commit）或储藏（git stash），再重试。',
         notReadyForFinalGate: '当前运行已不在等待终审阶段，请刷新查看最新状态。',
         rollbackRequiresCompleted: '只有在刚批准并合并后才能执行回滚。',
         rollbackMovedPastMerge: '主分支在本次合并后已有新提交，为保护后续改动，系统已停止自动回滚。',
@@ -5468,18 +5474,18 @@ export const MESSAGES: Record<Locale, Messages> = {
         label: '决策收件箱',
         buttonAria: (count) => (count > 0 ? `决策收件箱（${count} 项待处理）` : '决策收件箱（空）'),
         empty: '当前没有需要你处理的运行。',
-        windowNote: (window) => `按最近 ${window} 次运行推导`,
+        windowNote: (window) => `只检查最近 ${window} 次运行`,
         kinds: {
           waiting_human: '待人工决策',
           ready_for_final_gate: '待最终验收',
           failed: '运行失败',
           paused: '运行已暂停',
-          long_cooldown: '提供方冷却中',
+          long_cooldown: '配额冷却中',
         },
         targetTask: (taskId) => `任务 ${taskId}`,
         targetMilestone: (milestoneId) => `里程碑 ${milestoneId}`,
         targetSignOff: '最终验收',
-        targetRun: '运行总览',
+        targetRun: '整条运行',
       },
       briefing: {
         title: '离开期间',
