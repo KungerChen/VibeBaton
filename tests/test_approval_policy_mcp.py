@@ -14,6 +14,7 @@ from vibebaton import mcp_server
 from vibebaton.approval_policy import ALLOWED_APPROVAL_GATES, APPROVAL_PRESETS, ApprovalPolicy
 from vibebaton.db import StateStore
 from vibebaton.mcp_server import VibeBatonMCPServer
+from vibebaton.schemas import RunStatus
 
 _UPDATE_EVENT = "approval_policy_updated"
 _SMART_GUARD = APPROVAL_PRESETS["smart_guard"]
@@ -97,12 +98,16 @@ class ApprovalPolicyMCPLaunchTests(_ApprovalPolicyMCPCase):
                 "custom",
             ),
         )
+        previous_run_id: str | None = None
         for raw, gates, preset in cases:
             with self.subTest(approval_preset=raw):
+                if previous_run_id is not None:
+                    self.store.update_run_status(previous_run_id, RunStatus.COMPLETED)
                 payload, run_id = self.start(approval_preset=raw)
                 self.assertEqual(payload["status"], "STARTED")
                 self.assertEqual(self.store.get_run(run_id)["mode"], "overnight")
                 self.assert_snapshot(run_id, gates, preset, "explicit")
+                previous_run_id = run_id
 
     def test_invalid_preset_returns_a_tool_error_and_creates_no_run(self) -> None:
         for raw, message in _INVALID_PRESETS:

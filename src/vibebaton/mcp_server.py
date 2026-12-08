@@ -13,10 +13,10 @@ from typing import Any
 from . import __version__
 from .approval_policy import resolve_launch_policy
 from .cli_runner import check_provider_binary
-from .config import HotReloadConfig, find_config_path
+from .config import BatonConfig, HotReloadConfig, find_config_path
 from .db import ActiveRunError, StateStore
 from .engine import OrchestrationEngine
-from .git_ops import get_diff_against, resolve_ref_sha
+from .git_ops import get_diff_against, is_git_repository, resolve_ref_sha
 from .report import generate_battle_report
 from .schemas import RunStatus, is_worktree_id
 
@@ -230,13 +230,16 @@ class VibeBatonMCPServer:
         self.default_repo = (default_repo or Path.cwd()).resolve()
         self.explicit_config = explicit_config.resolve() if explicit_config else None
 
-    def _context(self, args: dict[str, Any]) -> tuple[Path, Path, HotReloadConfig, StateStore]:
+    def _context(self, args: dict[str, Any]) -> tuple[Path, Path, HotReloadConfig]:
         repo = Path(args["repo_path"]).resolve() if args.get("repo_path") else self.default_repo
         cfg_path = find_config_path(repo, explicit=self.explicit_config)
-        loader = HotReloadConfig(cfg_path)
-        db_rel = Path(loader.current.daemon.db_path)
+        return repo, cfg_path, HotReloadConfig(cfg_path)
+
+    @staticmethod
+    def _open_store(repo: Path, cfg: BatonConfig) -> StateStore:
+        db_rel = Path(cfg.daemon.db_path)
         db_path = db_rel if db_rel.is_absolute() else (repo / db_rel)
-        return repo, cfg_path, loader, StateStore(db_path, workspace=repo)
+        return StateStore(db_path, workspace=repo)
 
     def dispatch_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "baton_list_presets":
@@ -314,54 +317,13 @@ class VibeBatonMCPServer:
                 }
             return result
 
-        repo, cfg_path, loader, store = self._context(args)
+        repo, cfg_path, loader = self._context(args)
         cfg = loader.current
-
-        if name == "baton_health":
-            from .http_provider import probe_http_provider
-
-            checks: list[dict[str, Any]] = []
-            for p in cfg.providers.values():
-                if p.type == "http":
-                    ok, detail = probe_http_provider(p)
-                    checks.append(
-                        {
-                            "provider": p.name,
-                            "type": "http",
-                            "ok": ok,
-                            "binary": "",
-                            "resolved": "",
-                            "detail": detail,
-                        }
-                    )
-                else:
-                    checks.append(check_provider_binary(p))
-            return {
-                "version": __version__,
-                "repo": str(repo),
-                "config_path": str(cfg_path),
-                "providers": checks,
-                "quotas": store.get_all_quotas(),
-                "roles": {
-                    r.name: {"provider": r.provider, "model": r.model}
-                    for r in cfg.roles.values()
-                },
-            }
 
         if name == "baton_start":
             raw_rfc_arg = args.get("rfc_path")
             if not isinstance(raw_rfc_arg, str) or not raw_rfc_arg.strip() or "\0" in raw_rfc_arg:
                 raise ValueError("rfc_path must be a non-empty string")
-            raw_rfc = Path(raw_rfc_arg)
-            if not raw_rfc.is_absolute():
-                raw_rfc = repo / raw_rfc
-            rfc = raw_rfc.resolve()
-            if not rfc.is_relative_to(repo) or _has_symlink_or_reparse(raw_rfc, repo):
-                raise ValueError(f"RFC path must resolve inside repository without symlinks: {raw_rfc_arg}")
-            if not rfc.exists():
-                raise FileNotFoundError(f"RFC file not found: {rfc}")
-            if not rfc.is_file():
-                raise ValueError(f"RFC path is not a regular file: {rfc}")
 
             raw_plan_arg = args.get("plan_path")
             plan: Path | None = None
@@ -404,14 +366,36 @@ class VibeBatonMCPServer:
             except ValueError as exc:
                 raise ValueError(f"Invalid approval_preset ({exc})") from exc
 
-            run_id = store.create_run(
-                repo_path=repo,
-                rfc_path=rfc,
-                plan_path=plan,
-                mode=mode,
-                model_overrides=model_overrides,
-                approval_policy=approval_policy,
-            )
+            raw_rfc = Path(raw_rfc_arg)
+            if not raw_rfc.is_absolute():
+                raw_rfc = repo / raw_rfc
+            rfc = raw_rfc.resolve()
+            if not rfc.is_relative_to(repo) or _has_symlink_or_reparse(raw_rfc, repo):
+                raise ValueError(f"RFC path must resolve inside repository without symlinks: {raw_rfc_arg}")
+            if not rfc.exists():
+                raise FileNotFoundError(f"RFC file not found: {rfc}")
+            if not rfc.is_file():
+                raise ValueError(f"RFC path is not a regular file: {rfc}")
+
+            store = self._open_store(repo, cfg)
+            if is_git_repository(repo):
+                engine = OrchestrationEngine(repo, loader, store)
+                run_id = engine.create_run(
+                    rfc,
+                    mode=mode,
+                    plan_path=plan,
+                    model_overrides=model_overrides,
+                    approval_policy=approval_policy,
+                )
+            else:
+                run_id = store.create_run(
+                    repo_path=repo,
+                    rfc_path=rfc,
+                    plan_path=plan,
+                    mode=mode,
+                    model_overrides=model_overrides,
+                    approval_policy=approval_policy,
+                )
             with store.daemon_launch(run_id, RunStatus.FAILED):
                 pid = _spawn_detached_daemon(repo, cfg_path, run_id)
             store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
@@ -420,6 +404,39 @@ class VibeBatonMCPServer:
                 "daemon_pid": pid,
                 "status": "STARTED",
                 "message": f"Pipeline '{run_id}' dispatched to detached background daemon (pid={pid}).",
+            }
+
+        store = self._open_store(repo, cfg)
+
+        if name == "baton_health":
+            from .http_provider import probe_http_provider
+
+            checks: list[dict[str, Any]] = []
+            for p in cfg.providers.values():
+                if p.type == "http":
+                    ok, detail = probe_http_provider(p)
+                    checks.append(
+                        {
+                            "provider": p.name,
+                            "type": "http",
+                            "ok": ok,
+                            "binary": "",
+                            "resolved": "",
+                            "detail": detail,
+                        }
+                    )
+                else:
+                    checks.append(check_provider_binary(p))
+            return {
+                "version": __version__,
+                "repo": str(repo),
+                "config_path": str(cfg_path),
+                "providers": checks,
+                "quotas": store.get_all_quotas(),
+                "roles": {
+                    r.name: {"provider": r.provider, "model": r.model}
+                    for r in cfg.roles.values()
+                },
             }
 
         if name == "baton_status":

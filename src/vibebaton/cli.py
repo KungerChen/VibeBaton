@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -21,9 +22,9 @@ from .approval_policy import APPROVAL_PRESETS, KNOWN_DISABLED_PRESETS, resolve_l
 from .cli_runner import check_provider_binary, invoke_provider, run_provider_cli
 from .config import HotReloadConfig, find_config_path, parse_config_dict
 from .credentials import default_credentials_path
-from .db import StateStore, resolve_plan_file
+from .db import ActiveRunError, StateStore, resolve_plan_file
 from .engine import OrchestrationEngine
-from .git_ops import _is_link_or_reparse
+from .git_ops import GitError, _is_link_or_reparse, is_git_repository
 from .mcp_server import VibeBatonMCPServer, _await_executor_exit, _spawn_detached_daemon
 from .notifier import AttentionEvent, AttentionNotifier, mask_webhook_url
 from .report import generate_battle_report
@@ -188,29 +189,29 @@ def _read_last_used_panelists(path: Path) -> list[dict[str, Any]] | None:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    repo = Path(args.repo).resolve()
-    rfc_path = Path(args.rfc)
-    if not rfc_path.is_absolute():
-        rfc_path = (repo / rfc_path).resolve()
-
-    cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
-    loader = HotReloadConfig(cfg_path)
     try:
+        repo = Path(args.repo).resolve()
+        rfc_path = Path(args.rfc)
+        if not rfc_path.is_absolute():
+            rfc_path = (repo / rfc_path).resolve()
+
+        cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
+        loader = HotReloadConfig(cfg_path)
         plan_path = resolve_plan_file(repo, Path(args.plan)) if args.plan else None
-    except ValueError as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
-
-    overrides = _parse_overrides(args.override)
-    try:
+        overrides = _parse_overrides(args.override)
         approval_policy = resolve_launch_policy(
             args.mode,
             _parse_approval_preset(getattr(args, "approval_preset", None)),
             loader.current.policies.require_human_approval_at,
         )
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
+
+    if not rfc_path.is_file():
+        print(f"RFC file missing or not a file: {rfc_path}", file=sys.stderr)
+        return 2
+
     cli_panel_plan: dict[str, Any] | None = None
     if args.mode == "panel":
         from . import model_catalog, workflow_recommend
@@ -231,24 +232,36 @@ def cmd_run(args: argparse.Namespace) -> int:
                 last_used_panelists=last_used_panelists,
             )
         except PanelPhaseError as exc:
-            print(f"[error] {exc}")
+            print(f"[error] {exc}", file=sys.stderr)
             return 1
         members_desc = ", ".join(f"{m.perspective}={m.provider}:{m.model}" for m in panel_settings.members)
         print(f"[panel] source={cli_panel_plan.get('source')} {members_desc}")
 
-    if not rfc_path.is_file():
-        print(f"RFC file missing or not a file: {rfc_path}", file=sys.stderr)
-        return 2
+    engine: OrchestrationEngine | None = None
+    try:
+        _, store = _resolve_store(repo, cfg_path)
+        if is_git_repository(repo):
+            engine = OrchestrationEngine(repo_path=repo, config_loader=loader, store=store)
+            run_id = engine.create_run(
+                rfc_path,
+                mode=args.mode,
+                plan_path=plan_path,
+                model_overrides=overrides,
+                approval_policy=approval_policy,
+            )
+        else:
+            run_id = store.create_run(
+                repo_path=repo,
+                rfc_path=rfc_path,
+                plan_path=plan_path,
+                mode=args.mode,
+                model_overrides=overrides,
+                approval_policy=approval_policy,
+            )
+    except (ActiveRunError, GitError, ValueError, OSError, sqlite3.Error) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
 
-    _, store = _resolve_store(repo, cfg_path)
-    run_id = store.create_run(
-        repo_path=repo,
-        rfc_path=rfc_path,
-        plan_path=plan_path,
-        mode=args.mode,
-        model_overrides=overrides,
-        approval_policy=approval_policy,
-    )
     if cli_panel_plan is not None:
         store.log_event(
             run_id,
@@ -264,7 +277,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"[ok] Detached background run started: run_id={run_id} pid={pid}")
         return 0
 
-    engine = OrchestrationEngine(repo_path=repo, config_loader=loader, store=store)
+    if engine is None:
+        engine = OrchestrationEngine(repo_path=repo, config_loader=loader, store=store)
     status = asyncio.run(engine.execute_run(run_id))
     print(f"[done] run_id={run_id} final_status={status.value}")
     return 0 if status.value in ("READY_FOR_FINAL_GATE", "COMPLETED") else 1

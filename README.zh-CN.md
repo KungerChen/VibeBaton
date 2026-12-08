@@ -43,7 +43,7 @@ VibeBaton 将本机 `127.0.0.1` 的可视化 Studio 与 `baton` 命令行直接�
 
 把 VibeBaton 想象成一场**自带自动安检门的 4×100 米工程接力赛**：强模型负责拆解 RFC 与划定作用域，并发工人在独立 Git 工作树编码，确定性测试门禁把守每一次交接，最终改动由你签字后才合入 `main`。
 
-- **`L0` · 你 + 宿主架构师：** 编写并确认 RFC 契约，在终审阶段将 `dev` 合并至 `main`。
+- **`L0` · 你 + 宿主架构师：** 编写并确认 RFC 契约，在终审阶段将 `baton/runs/<id>` 合并至 `main`。
 - **`L1` · 规划师与里程碑审校者：** 将 `.baton/00_RFC.md` 编译为 `PlanDAG`，并审计已完成的里程碑。
 - **`L2` · 核心专家与单任务审校者：** 在独立工作树处理关键复杂改动，并执行逐任务审校。
 - **`L3` · 批量执行工人：** 在各自隔离工作树中并行编写常规模块与单元测试（例如 DSH）。
@@ -58,9 +58,13 @@ flowchart LR
     L3 --> G
     G -->|通过| Rev["AI 审校者"]
     G -.->|返修 / 升档| R
-    Rev --> M["合入 dev（冲突时自动消解）"]
+    Rev --> M["合入 baton/runs/#60;id#62;（冲突时自动消解）"]
     M --> Final["停在 READY_FOR_FINAL_GATE · 人类合入 main"]
 ```
+
+每次运行都在自己的 `baton/runs/<id>` 分支上施工，验收后合入 `main`。
+
+> **从旧 `dev` 流程迁移：** 只有未记录 `start_sha` 的旧运行仍使用 `[daemon] dev_branch`。旧 `dev` 分支上还有未合入的工作时，请先手工合并或另存到其他分支。
 
 ## 专家会诊模式（v1.1.0）
 
@@ -294,7 +298,7 @@ api_key_env = "DEEPSEEK_API_KEY"
 - **自备密钥与账单：** 纯本地运行、零加价代理，费用由模型提供方按你的账号直接结算。`$22.50` / `51.48M` 指标来自单次 Stage 4.8 运行（`run-20261122-232618-fc2591`）中 `34/49` 次计价 CLI 调用；[`benchmarks/`](benchmarks/) 默认以 `--mock` 运行，传入 `--live` 可做真实模型对比。
 - **守卫 ≠ 内核沙箱：** 路径白名单守卫在单轮 CLI 结束后通过 Git 工作树执行审计与回滚。宿主机流水线仅用于可信仓库；运行不可信仓库请使用 `baton sandbox init`（见[安全模型](docs/SECURITY.md)）。
 - **测试明确最出彩：** 最适合有清晰构建、Lint 或测试命令支撑的跨文件改造；单文件小修用单聊更快。
-- **人类始终掌舵：** 里程碑产物汇入 `dev`（停在 `READY_FOR_FINAL_GATE`），在人类操作者或 L0 架构师审阅合入前绝不触碰 `main`（`PLAN_AMENDMENT` 也会暂停进入 `WAITING_HUMAN`；`[policies].require_human_approval_at` 记录项目门禁策略）。
+- **人类始终掌舵：** 每次运行把完成的里程碑合入自己的 `baton/runs/<id>` 分支（停在 `READY_FOR_FINAL_GATE`），在人类操作者或 L0 架构师审阅合入前绝不触碰 `main`（`PLAN_AMENDMENT` 也会暂停进入 `WAITING_HUMAN`；`[policies].require_human_approval_at` 记录项目门禁策略）。
 
 ## 版本与文档
 

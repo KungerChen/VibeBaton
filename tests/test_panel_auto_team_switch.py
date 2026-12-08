@@ -145,6 +145,7 @@ class PanelAutoTeamSwitchTests(unittest.TestCase):
     def test_cli_run_uses_readiness_snapshot_and_saved_lineup(self) -> None:
         repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         config = _write_config(repo / "baton.toml", "[panel]\nauto_team = false\n")
+        (repo / "00_RFC.md").write_text("# RFC\n\nReview the project.\n", encoding="utf-8")
         credentials_path = repo / "credentials.json"
         lineup_path = credentials_path.with_name("lineup_profiles.json")
         snapshot = workflow_recommend.ReadinessSnapshot(providers=(

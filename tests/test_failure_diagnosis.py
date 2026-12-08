@@ -774,10 +774,11 @@ class AutoDiagnosisHookTests(unittest.TestCase):
                          "agy_sub:gemini-4-carbon@medium")
 
         from vibebaton.config import HotReloadConfig
-        from vibebaton.engine import OrchestrationEngine
+        from vibebaton.engine import OrchestrationEngine, RunTerminalError
 
         engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config_path), store)
-        self.assertEqual(asyncio.run(engine.execute_run(run_id)), RunStatus.FAILED)  # legacy early return
+        with self.assertRaises(RunTerminalError):
+            asyncio.run(engine.execute_run(run_id))
         self.assertEqual(len(self.auto_starts(run_id)), 1)
         self.assertEqual(self.cli.roles.count(diagnosis.ROLE), 1)
 

@@ -56,6 +56,7 @@ from .git_ops import (
     merge_branch_into,
     merge_branch_with_resolver,
     remove_worktree,
+    resolve_launch_base_sha,
     resolve_ref_sha,
     revert_disallowed_files,
 )
@@ -444,8 +445,10 @@ class OrchestrationEngine:
 
         def prepare(parent: dict[str, Any] | None) -> tuple[Path, str]:
             nonlocal made_snapshot, branch_target
-            target_base = (parent["base_ref"] if parent and parent.get("base_ref") else configured_base)
-            start_sha = resolve_ref_sha(self.repo_path, parent["result_sha"] if parent else f"refs/heads/{target_base}")
+            if parent is None:
+                start_sha = resolve_launch_base_sha(self.repo_path, configured_base)
+            else:
+                start_sha = resolve_ref_sha(self.repo_path, parent["result_sha"])
             content = source.read_bytes()
             snapshot.parent.mkdir(parents=True, exist_ok=True)
             with snapshot.open("xb") as handle:

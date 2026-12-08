@@ -71,12 +71,14 @@ from .gates import read_gate_live_log, run_gate_suite
 from .panel import customize_panel_plan, panel_settings_from_plan
 from .panel_cross_review import build_confirmation_snapshot, validate_snapshot
 from .git_ops import (
+    GIT_TIMEOUT_SEC,
     GitError,
     _attach_shared_node_modules,
     _detach_shared_node_modules,
     backup_tag_name,
     create_backup_tag,
     integrate_in_isolated_worktree,
+    is_git_repository,
     squash_in_isolated_worktree,
     resolve_ref_sha,
     restore_stashed_changes,
@@ -85,6 +87,7 @@ from .git_ops import (
     uncommitted_entries,
     uncommitted_paths,
 )
+from .git_ops import probe_git as _git
 from .graph_engine import SCENARIOS, simulate_graph
 from .graph_schema import GraphValidationResult, WorkflowGraph, validate_graph
 from .mcp_server import _spawn_detached_daemon
@@ -1099,22 +1102,9 @@ def _launch_criterion_bindings(rows: object, rfc_text: str) -> list[dict[str, An
     return bindings
 
 
-_GIT_TIMEOUT_SEC = 30.0
 _EXECUTOR_EXIT_WAIT_SEC = 10.0
 # Client-supplied command fields are never executed; they are only logged as ignored.
 _IGNORED_INSTALL_FIELDS = ("argv", "command", "install_cmd")
-
-
-def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
-    """Run git in ``repo``; ``None`` when git itself cannot be started."""
-    win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
-    try:
-        return subprocess.run(
-            ["git", "-C", str(repo), *args], shell=False, stdin=subprocess.DEVNULL, capture_output=True,
-            text=True, encoding="utf-8", errors="replace", timeout=_GIT_TIMEOUT_SEC, check=False, **win_no_window,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
 
 
 def _git_stdout(repo: Path, *args: str) -> str:
@@ -1199,7 +1189,7 @@ def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
                 win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
                 result = subprocess.run(["git", "-C", str(repo), "update-ref", "--stdin"],
                                         input=transaction.encode("utf-8"), capture_output=True,
-                                        timeout=_GIT_TIMEOUT_SEC, check=False, **win_no_window)
+                                        timeout=GIT_TIMEOUT_SEC, check=False, **win_no_window)
                 if result.returncode:
                     raise GitError((result.stderr or result.stdout).decode("utf-8", errors="replace").strip())
         except GitError as exc:
@@ -1267,8 +1257,7 @@ def _gate_integrated_commit(
 
 
 def _workspace_info(repo: Path) -> dict[str, Any]:
-    inside = _git(repo, "rev-parse", "--is-inside-work-tree")
-    is_git = inside is not None and inside.returncode == 0 and inside.stdout.strip() == "true"
+    is_git = is_git_repository(repo)
     branch = None
     has_commits = False
     if is_git:

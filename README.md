@@ -43,7 +43,7 @@ VibeBaton connects Studio on `127.0.0.1` and the `baton` CLI directly to the cod
 
 Think of VibeBaton as a **4×100m engineering relay with automated checkpoints**: a strong planner splits the RFC into scoped tasks, parallel workers code in isolated Git worktrees, deterministic tests guard every handoff, and you sign off before anything touches `main`.
 
-- **`L0` · You + Host Architect:** Author the RFC and sign off the final merge from `dev` to `main`.
+- **`L0` · You + Host Architect:** Author the RFC and sign off the final merge from `baton/runs/<id>` to `main`.
 - **`L1` · Planner & Milestone Reviewer:** Compile `.baton/00_RFC.md` into a `PlanDAG` and audit completed milestones.
 - **`L2` · Critical Specialist & Micro-Reviewer:** Handle complex edits and per-task reviews in isolated worktrees.
 - **`L3` · Bulk Workers:** Implement standard modules and tests in parallel isolated worktrees (e.g., DSH).
@@ -58,9 +58,13 @@ flowchart LR
     L3 --> G
     G -->|Pass| Rev["AI Reviewer"]
     G -.->|Repair / Step-Up| R
-    Rev --> M["Merge to dev (Conflict Resolver on collision)"]
+    Rev --> M["Merge to baton/runs/#60;id#62; (Conflict Resolver on collision)"]
     M --> Final["Stop: READY_FOR_FINAL_GATE · Human merges main"]
 ```
+
+Every run works on its own `baton/runs/<id>` branch and is merged into `main` after sign-off.
+
+> **Migration from the old `dev` workflow:** Only legacy runs without a recorded `start_sha` use `[daemon] dev_branch`. If work is still unmerged on an old `dev` branch, merge it by hand or save it to another branch first.
 
 ## Specialist Panel Mode (v1.1.0)
 
@@ -302,7 +306,7 @@ Expose all 9 MCP control-plane tools (`baton_health`, `baton_start`, `baton_stat
 - **Your keys & bills:** Local execution with zero markup; providers bill your accounts directly. Recorded `$22.50` / `51.48M` metrics reflect one Stage 4.8 run (`run-20261122-232618-fc2591`) on `34/49` billed CLI calls; [`benchmarks/`](benchmarks/) defaults to `--mock` and takes `--live` for live model comparisons.
 - **Guardrail ≠ Kernel Sandbox:** Path Whitelist Guard runs post-turn via Git worktrees. Run host pipelines on trusted repositories only; use `baton sandbox init` ([Security Model](docs/SECURITY.md)) for untrusted repos.
 - **Clear tests win:** Best suited to multi-file changes backed by real build, lint, or test commands; quick one-file tweaks are faster in a single chat.
-- **Human at the wheel:** Milestones collect on `dev` (`READY_FOR_FINAL_GATE`) and never touch `main` until an operator or L0 Architect reviews and merges (`PLAN_AMENDMENT` pauses in `WAITING_HUMAN`; `[policies].require_human_approval_at` records project gate policy).
+- **Human at the wheel:** Each run merges its completed milestones into its own `baton/runs/<id>` branch (`READY_FOR_FINAL_GATE`) and never touches `main` until an operator or L0 Architect reviews and merges (`PLAN_AMENDMENT` pauses in `WAITING_HUMAN`; `[policies].require_human_approval_at` records project gate policy).
 
 ## Releases & Docs
 

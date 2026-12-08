@@ -4196,3 +4196,13 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **尚未做**：
   - 发车：本期要求从 Studio 发车，等用户确认后再发；
   - 另一会话在 main 工作区有未提交改动（`cli.py` 等），M1 也改 `cli.py`，终审前要先确认那些改动的去向。
+
+<a id="20261208-083529-p17-m1-lineage-remediation"></a>
+### [20261208-083529-p17-m1-lineage-remediation] Phase 17 M1 发车谱系门禁修复
+
+- 2026-12-08 08:35 PST。按 M1 补修授权在 `baton/8c6418/ms-m1` 处理全量门禁阻塞，起始提交 `5ccf2a0`。只读核对 `8c6418` 的 M1 运行事件，开放的范围挂账为零。
+- `tests/test_approval_policy_cli.py` 的前台执行替身在返回 `COMPLETED` 前写入终态。`tests/test_panel_auto_team_switch.py` 为会诊预检补齐 RFC 文件。两项补齐夹具后，原断言全部通过（16 项）。
+- 新回归在父进程设置 `GIT_DIR` 时复现 CLI 误走旧路径，`start_sha` 为空。`src/vibebaton/git_ops.py` 的共用 Git 探测复用现有环境清理，使三处发车识别各自请求的仓库。`tests/test_cli_run_lineage.py` 另覆盖 CLI 启动后 MCP 拒绝重叠运行、待前一运行完结后从 main 启动。
+- 专项门禁通过，6 个模块共 69 项（115.239 秒）。全量门禁运行 188 个模块、2,375 项（530.478 秒，跳过 12 项），原阻塞的两个模块均通过。`test_conflict_resolver_engine.py` 单独重跑通过，记为 `FLAKY`。
+- 全量退出码为 `1`。`test_cli_usage_billing.py`、`test_gate_feedback.py`、`test_gates.py`、`test_wave1_cli_sandbox.py` 单独重跑仍失败。四项在 `5ccf2a0` 的干净快照中均复现。受控探针中 `taskkill /T /F` 返回 `Access denied`，测试子进程继续运行，导致超时或取消后仍能写入完成标记，或让临时目录因占用而无法清理。
+- 补修已自测。全量门禁待具备测试子进程终止权限的编排器宿主复验。本轮补修位于当前工作树，回退基准为 `5ccf2a0`。
