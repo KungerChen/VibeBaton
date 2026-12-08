@@ -292,3 +292,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261208-140000-real-endpoint-acceptance | 2026-12-08 | P13–P16 真实端点实测：修工具结构顶层 oneOf 致 400；记忆、确认卡、跳转通过，边界卡未触发等 4 项待定 | [LOG.md:3990](LOG.md#20261208-140000-real-endpoint-acceptance) | 59ec301 与本条记录
 20261208-160000-real-endpoint-fixes | 2026-12-08 | 修真实端点实测 4 项：终审后摘要、边界卡说明、词条 ID 工具、无工具档目录说明；复测通过 | [LOG.md:4004](LOG.md#20261208-160000-real-endpoint-fixes) | 944b7fb 与本条记录
 20261208-171500-assistant-settings-layout | 2026-12-08 | 助手设置页改用分组卡片 + 行版式（人设、连接、高级、用量） | [LOG.md:4016](LOG.md#20261208-171500-assistant-settings-layout) | cbad3ab 与本条记录
+20261208-183000-assistant-settings-advisor | 2026-12-08 | 助手设置文案与交互经 Gemini 顾问复核：采纳 10 条、部分 1 条、不采纳 1 条 | [LOG.md:4028](LOG.md#20261208-183000-assistant-settings-advisor) | 6b1573c 与本条记录
