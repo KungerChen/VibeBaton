@@ -300,3 +300,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261208-235950-studio-copy-advisor-pass | 2026-12-08 | 全站九个界面文案与交互经 Gemini 顾问复核：采纳 106 条，检查员问题与走查发现均已修 | [LOG.md:4123](LOG.md#20261208-235950-studio-copy-advisor-pass) | 0d5e9e4..519c303 与本条记录
 20261209-003000-p17-rfc-promoted | 2026-12-09 | Phase 17 立项：发车起点、登录就绪、门禁启动失败；两轮对抗复核修正 44 处 | [LOG.md:4176](LOG.md#20261209-003000-p17-rfc-promoted) | 本条提交
 20261209-010000-p17-launch | 2026-12-09 | Phase 17 发车：种子引擎经 Studio 谱系路径，起点 7eeb3b4 | [LOG.md:4200](LOG.md#20261209-010000-p17-launch) | 本条提交
+20261209-013000-assistant-thinking-dots | 2026-12-09 | 助手「思考中」恢复三点动效（P15 验收 13 的回归） | [LOG.md:4216](LOG.md#20261209-013000-assistant-thinking-dots) | f5bab72 与本条记录
