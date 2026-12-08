@@ -9,7 +9,7 @@ import { MESSAGES } from '../i18n/messages';
 import { RightInspector } from './RightInspector';
 
 describe('RightInspector guidance and auto-tab switching', () => {
-  test('renders empty-state helper hint and launch/trace quick actions in GraphDetails', () => {
+  test('renders the empty-state helper hint in GraphDetails without a trace shortcut button', () => {
     const markup = renderToStaticMarkup(createElement(RightInspector, {
       mode: 'local',
       client: new BatonApiClient(),
@@ -25,7 +25,8 @@ describe('RightInspector guidance and auto-tab switching', () => {
     }));
 
     expect(markup).toContain(MESSAGES.en.inspector.emptyHint);
-    expect(markup).toContain('Open trace &amp; live run');
+    expect(markup).not.toContain('Open trace');
+    expect(markup).not.toContain('live run');
     expect(markup).not.toContain(MESSAGES.en.inspector.startRealRun);
   });
 
@@ -103,7 +104,7 @@ describe('RightInspector guidance and auto-tab switching', () => {
         }));
       });
 
-      const traceTab = container.find('button', (el) => el.attrs.get('role') === 'tab' && el.text.includes('Trace'));
+      const traceTab = container.find('button', (el) => el.attrs.get('role') === 'tab' && el.text.includes(MESSAGES.en.inspector.tabTrace));
       expect(traceTab).toBeDefined();
       await act(async () => listeners.get('click')?.({ type: 'click', target: traceTab!, button: 0 }));
       expect(String(traceTab!.attrs.get('aria-selected'))).toBe('true');

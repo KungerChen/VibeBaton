@@ -1680,7 +1680,6 @@ export interface Messages {
       startPrefix: string;
       switcherLabel: string;
       importAnother: string;
-      resetTutorial: string;
       summaryPill(
         elapsed: string,
         passed: number,
@@ -1732,6 +1731,7 @@ export interface Messages {
     speedAria(speed: number): string;
     stepCount(step: number, total: number): string;
     ready: string;
+    waitValidation: string;
     traceKinds: Record<TraceKind, string>;
   };
   inspector: {
@@ -1746,7 +1746,6 @@ export interface Messages {
     detailsNodes: string;
     detailsEdges: string;
     emptyHint: string;
-    openTraceLive: string;
     nodeHeadingPrefix: string;
     edgeHeadingPrefix: string;
     fields: {
@@ -1756,7 +1755,9 @@ export interface Messages {
       model: string;
       maxLoops: string;
       sourceHandle: string;
+      sourceHandlePlaceholder: string;
       targetHandle: string;
+      targetHandlePlaceholder: string;
     };
     saveHotReload: string;
     canvasImmediateNote: string;
@@ -1970,6 +1971,7 @@ export interface Messages {
   nodeReadiness: {
     statuses: Record<'ready' | 'cooldown' | 'missing', string>;
     doctorButton: string;
+    demoResultNote: string;
     doctorTimeout: string;
     latency(milliseconds: number): string;
     installHint: string;
@@ -2762,7 +2764,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     },
     transfer: {
       sectionTitle: 'Save, import & share',
-      sectionSubtitle: 'Recipes (.baton.json) save workflows. Run cases (.baton-case.json) replay recorded runs.',
+      sectionSubtitle: 'A recipe (.baton.json) is the workflow itself, saved as a file or link. A run case (.baton-case.json) is a recorded run you can import and replay on the canvas.',
       recipeBadge: 'Recipe',
       caseBadge: 'Run case',
       importCard: {
@@ -2810,7 +2812,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       exportRecipeModal: {
         title: 'Export recipe',
-        assurance: 'Recipes save workflow structure and model routing.',
+        assurance: 'Contains only the workflow structure and each node\'s model choice. No keys or project files.',
         download: 'Download .baton.json',
         copyJson: 'Copy JSON',
         copyLink: 'Copy recipe link',
@@ -2846,7 +2848,6 @@ export const MESSAGES: Record<Locale, Messages> = {
         startPrefix: 'Start: ',
         switcherLabel: 'Choose a replay case',
         importAnother: 'Import another case',
-        resetTutorial: 'Return to Stage 1 tutorial',
         summaryPill: (elapsed, passed, total, { separator = ' | ', clean = true } = {}) =>
           [elapsed, `${passed}/${total} tasks`, clean ? 'sanitized replay' : 'review redaction'].join(separator),
       },
@@ -2925,8 +2926,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         escalate: (presetName) => `"${presetName}" has no reviewer escalation step, so it follows the same path as Happy path.`,
       },
       switchScenarioPreset: (presetName, scriptLabel) => `Switch to "${presetName}" to preview ${scriptLabel}`,
-      replayButton: 'Tutorial: Stage 1 (60x)',
-      replayTitle: 'Replay real Stage 1 self-hosting run (run-20261121-044454-3b1845 - 107m @ 60x)',
+      replayButton: 'Stage 1 real-run replay (60x)',
+      replayTitle: 'VibeBaton\'s real record of building its own Stage 1: 107 minutes replayed at 60x',
       exitReplay: 'Exit replay',
       play: 'Play',
       pause: 'Pause',
@@ -2936,6 +2937,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       speedAria: (speed) => `Playback speed ${speed}x`,
       stepCount: (step, total) => `Step ${step} / ${total}`,
       ready: 'Ready',
+      waitValidation: 'Rehearsal starts once the workflow passes validation',
       traceKinds: {
         node_started: 'Node started',
         node_completed: 'Node completed',
@@ -2950,15 +2952,14 @@ export const MESSAGES: Record<Locale, Messages> = {
       asideAria: 'Workflow inspector',
       tablistAria: 'Workflow inspector views',
       tabInspector: 'Inspector',
-      tabTrace: 'Trace & live run',
+      tabTrace: 'Rehearsal & replay trace',
       detailsId: 'ID',
       detailsName: 'Name',
       detailsDifficulty: 'Difficulty',
       detailsDescription: 'Description',
       detailsNodes: 'Nodes',
       detailsEdges: 'Edges',
-      emptyHint: 'Click any node or edge on the canvas to inspect or hot-swap its model.',
-      openTraceLive: 'Open trace & live run',
+      emptyHint: 'Click a node or edge on the canvas to edit its name, role, model and loop limit.',
       nodeHeadingPrefix: 'Node',
       edgeHeadingPrefix: 'Edge',
       fields: {
@@ -2967,11 +2968,13 @@ export const MESSAGES: Record<Locale, Messages> = {
         provider: 'Provider',
         model: 'Model',
         maxLoops: 'Max loops',
-        sourceHandle: 'Source handle',
+        sourceHandle: 'Route condition (source handle)',
+        sourceHandlePlaceholder: 'e.g. pass, fail, critical',
         targetHandle: 'Target handle',
+        targetHandlePlaceholder: 'usually in',
       },
       saveHotReload: 'Save to baton.toml (Hot-Reload)',
-      canvasImmediateNote: 'Field edits update this Lab recipe only. Change role defaults in Project defaults in the workbench.',
+      canvasImmediateNote: 'Edits here change only this Lab recipe, not your project. To change each role\'s default model, go to Settings > Project.',
       demoHotSwapHintPrefix: 'Run ',
       demoHotSwapHintSuffix: ' locally to hot-swap models',
       traceTitle: 'Trace',
@@ -3202,7 +3205,7 @@ export const MESSAGES: Record<Locale, Messages> = {
           hint: 'Use Replay to load the recorded run, then step through its events.',
         },
         'inspector-live-tab': {
-          title: 'Trace & live run',
+          title: 'Rehearsal & replay trace',
           description: 'Review simulation events and monitor runs in local mode.',
           hint: 'Open the highlighted tab to view the trace.',
         },
@@ -3244,7 +3247,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       filters: {
         all: 'All',
         ready_on_host: 'Ready on host',
-        same_family: 'Same-Family',
+        same_family: 'Single vendor',
         bulk_batch: 'Bulk batch',
         small_project: 'Small project',
         audit: 'Audit',
@@ -3303,7 +3306,8 @@ export const MESSAGES: Record<Locale, Messages> = {
     },
     nodeReadiness: {
       statuses: { ready: 'Ready', cooldown: 'Cooldown', missing: 'Missing' },
-      doctorButton: '5s Doctor',
+      doctorButton: 'Test connection (5s)',
+      demoResultNote: 'Demo mode: simulated result',
       doctorTimeout: 'Probe timed out after 5 seconds.',
       latency: (milliseconds) => `${milliseconds} ms latency`,
       installHint: 'Setup hint',
@@ -4100,8 +4104,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
     },
     lab: {
-      banner: 'Simulation & Recipe Lab - nothing here runs on or writes to your project',
-      launchWithLineup: 'Launch with this lineup',
+      banner: 'Lab: design and rehearse workflows here. Nothing actually runs or touches your project files.',
+      launchWithLineup: 'Use this lineup in Blueprint',
     },
     projectDefaults: {
       title: 'Project defaults',
@@ -4211,7 +4215,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     },
     transfer: {
       sectionTitle: '工作流配方与案例分享',
-      sectionSubtitle: '配方（.baton.json）保存工作流，运行案例（.baton-case.json）用于回放运行记录。',
+      sectionSubtitle: '配方（.baton.json）是工作流本身，可存成文件或链接分享；运行案例（.baton-case.json）是一次运行的记录，导入后可在画布上回放。',
       recipeBadge: '配方',
       caseBadge: '运行案例',
       importCard: {
@@ -4259,7 +4263,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       exportRecipeModal: {
         title: '导出配方',
-        assurance: '配方保存工作流结构和模型路由。',
+        assurance: '只含流程结构和各节点的模型选择，不含密钥和项目文件。',
         download: '下载 .baton.json',
         copyJson: '复制 JSON',
         copyLink: '复制配方链接',
@@ -4295,7 +4299,6 @@ export const MESSAGES: Record<Locale, Messages> = {
         startPrefix: '开始回放：',
         switcherLabel: '选择回放案例',
         importAnother: '导入其他案例',
-        resetTutorial: '返回一期示范教程',
         summaryPill: (elapsed, passed, total, { separator = ' · ', clean = true } = {}) =>
           [elapsed, `${passed}/${total} 项任务`, clean ? '脱敏回放' : '请检查脱敏结果'].join(separator),
       },
@@ -4374,8 +4377,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         escalate: (presetName) => `当前「${presetName}」模板没有设 AI 检查员升级环节，所以走法与「正常流转」相同。`,
       },
       switchScenarioPreset: (presetName, scriptLabel) => `切换到「${presetName}」看${scriptLabel}演示`,
-      replayButton: '示范教程：一期真跑',
-      replayTitle: '回放真实一期自举记录（run-20261121-044454-3b1845 · 107 分钟 @ 60×）',
+      replayButton: '一期实录回放（60×）',
+      replayTitle: 'VibeBaton 开发自己第一期的真实记录：107 分钟按 60 倍速回放',
       exitReplay: '退出回放',
       play: '播放',
       pause: '暂停',
@@ -4385,6 +4388,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       speedAria: (speed) => `回放倍速 ${speed}x`,
       stepCount: (step, total) => `步骤 ${step} / ${total}`,
       ready: '就绪',
+      waitValidation: '工作流校验通过后才能推演',
       traceKinds: {
         node_started: '节点启动',
         node_completed: '节点完成',
@@ -4399,15 +4403,14 @@ export const MESSAGES: Record<Locale, Messages> = {
       asideAria: '工作流属性面板',
       tablistAria: '属性检查视图',
       tabInspector: '属性检查',
-      tabTrace: '轨迹与实时运行',
+      tabTrace: '推演与回放轨迹',
       detailsId: '编号',
       detailsName: '名称',
       detailsDifficulty: '难度',
       detailsDescription: '说明',
       detailsNodes: '节点数',
       detailsEdges: '连线数',
-      emptyHint: '点击画布上的任意节点或连线，即可查看属性或热切换模型。',
-      openTraceLive: '查看轨迹与实时运行',
+      emptyHint: '点击画布上的节点或连线，可修改名称、角色、模型和循环次数。',
       nodeHeadingPrefix: '节点',
       edgeHeadingPrefix: '连线',
       fields: {
@@ -4416,11 +4419,13 @@ export const MESSAGES: Record<Locale, Messages> = {
         provider: '供应方',
         model: '模型',
         maxLoops: '最大循环',
-        sourceHandle: '源端口',
+        sourceHandle: '流转条件（源端口）',
+        sourceHandlePlaceholder: '如 pass、fail、critical',
         targetHandle: '目标端口',
+        targetHandlePlaceholder: '通常为 in',
       },
       saveHotReload: '保存到 baton.toml（热重载）',
-      canvasImmediateNote: '修改字段只会更新当前工作流实验室配方；角色默认配置请在工作台的「项目默认配置」中修改。',
+      canvasImmediateNote: '这里的修改只改实验室里的这份配方，不影响项目。要改项目里各角色的默认模型，去「设置 → 项目配置」。',
       demoHotSwapHintPrefix: '本地运行 ',
       demoHotSwapHintSuffix: ' 即可实时热切换模型',
       traceTitle: '执行轨迹',
@@ -4651,7 +4656,7 @@ export const MESSAGES: Record<Locale, Messages> = {
           hint: '点击「回放」加载运行记录，然后逐步查看事件。',
         },
         'inspector-live-tab': {
-          title: '轨迹与实时运行',
+          title: '推演与回放轨迹',
           description: '查看模拟事件，并在本地模式下监控真实运行。',
           hint: '打开高亮标签页查看轨迹。',
         },
@@ -4693,7 +4698,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       filters: {
         all: '全部',
         ready_on_host: '本机就绪',
-        same_family: '同家族',
+        same_family: '单一厂商',
         bulk_batch: '批量处理',
         small_project: '小型项目',
         audit: '审计',
@@ -4701,7 +4706,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       hostReady: '本机就绪',
       hostMissing: '本机未就绪',
-      costTiers: { low: '成本低', medium: '成本中', high: '成本高' },
+      costTiers: { low: '费用低', medium: '费用中', high: '费用高' },
     },
     budgetProfile: {
       label: '预算档位',
@@ -4752,7 +4757,8 @@ export const MESSAGES: Record<Locale, Messages> = {
     },
     nodeReadiness: {
       statuses: { ready: '就绪', cooldown: '冷却中', missing: '缺失' },
-      doctorButton: '5 秒诊断',
+      doctorButton: '测试连通（5 秒）',
+      demoResultNote: '演示模式，结果为模拟',
       doctorTimeout: '探测在 5 秒后超时。',
       latency: (milliseconds) => `延迟 ${milliseconds} 毫秒`,
       installHint: '配置提示',
@@ -5549,8 +5555,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
     },
     lab: {
-      banner: '工作流推演与配方实验室 —— 这里的任何操作都不会在项目中运行或写入项目文件',
-      launchWithLineup: '用这套阵容去工作台发车',
+      banner: '实验室：在这里设计和推演工作流，不会真的运行，也不会改动项目文件。',
+      launchWithLineup: '把这套阵容带到蓝图',
     },
     projectDefaults: {
       title: '项目默认配置',

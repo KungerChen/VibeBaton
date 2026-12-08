@@ -14,8 +14,8 @@ describe('replayToggleLabel', () => {
   test('reads the tutorial label while the official tutorial is active', () => {
     const label = { isCustomCaseActive: false, activeCaseTitle: 'Ignored title' };
 
-    expect(replayToggleLabel(label, MESSAGES.en)).toBe('Tutorial: Stage 1 (60x)');
-    expect(replayToggleLabel(label, MESSAGES.zh)).toBe('示范教程：一期真跑');
+    expect(replayToggleLabel(label, MESSAGES.en)).toBe('Stage 1 real-run replay (60x)');
+    expect(replayToggleLabel(label, MESSAGES.zh)).toBe('一期实录回放（60×）');
   });
 
   test('prefixes the start label with the active custom case title', () => {
@@ -33,7 +33,7 @@ describe('switcherOptions', () => {
   test('lists the official tutorial first, then every saved case', () => {
     const options = switcherOptions(savedCases, OFFICIAL_ID, messages);
 
-    expect(options.map(({ kind }) => kind)).toEqual(['case', 'case', 'case', 'import', 'reset']);
+    expect(options.map(({ kind }) => kind)).toEqual(['case', 'case', 'case', 'import']);
     expect(options[0]).toEqual({
       kind: 'case',
       value: CASE_OPTION_PREFIX + OFFICIAL_ID,
@@ -55,11 +55,11 @@ describe('switcherOptions', () => {
     expect(options.filter((option) => option.kind === 'case' && option.caseId === OFFICIAL_ID)).toHaveLength(1);
   });
 
-  test('appends the import and reset actions with stable action values', () => {
+  test('ends with the import action and offers no reset-tutorial option', () => {
     const options = switcherOptions(savedCases, OFFICIAL_ID, messages);
 
-    expect(options.at(-2)).toEqual({ kind: 'import', value: 'import', label: copy.importAnother });
-    expect(options.at(-1)).toEqual({ kind: 'reset', value: 'reset', label: copy.resetTutorial });
+    expect(options.at(-1)).toEqual({ kind: 'import', value: 'import', label: copy.importAnother });
+    expect(options.some((option) => (option.kind as string) === 'reset')).toBe(false);
   });
 
   test('prefixes case values so arbitrary case ids never collide with actions', () => {

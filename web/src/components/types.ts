@@ -40,7 +40,6 @@ export interface PlaybackBarProps {
   summaryPill?: string | null;
   onSelectReplayCase(caseId: string): void;
   onImportCaseRequest(): void;
-  onResetTutorialCase(): void;
   playing: boolean;
   onPlayPause(): void;
   onStepBack?(): void;

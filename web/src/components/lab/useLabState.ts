@@ -316,11 +316,6 @@ export function useLabState({ client, apiMode, active, locale, sharedRecipeHash,
     dispatchCaseReplay({ type: 'select_case', caseId });
   }
 
-  function handleResetTutorialCase() {
-    leaveReplay();
-    dispatchCaseReplay({ type: 'reset_tutorial' });
-  }
-
   async function onSelectPreset(id: string, previewScenario?: Scenario) {
     const request = ++latestPresetRequest.current;
     try {
@@ -533,7 +528,7 @@ export function useLabState({ client, apiMode, active, locale, sharedRecipeHash,
     activeEdgeIds, traversedEdgeIds, currentEvent, validation, trace, scenario, onScenarioSelect,
     scenarioSupport, onSwitchPresetScenario: onSelectPreset,
     replayActive, onToggleReplay, leaveReplay, activeCaseId, activeCase, savedCases, isCustomCaseActive,
-    replayCaseLabel, summaryPill, handleSelectReplayCase, handleResetTutorialCase, handleLoadCase,
+    replayCaseLabel, summaryPill, handleSelectReplayCase, handleLoadCase,
     playing, onPlayPause, stepIndex, stepCount, onJumpToStep, resetPlayback, speed, setSpeed,
     transferModal, setTransferModal, closeTransfer, handleApplyRecipe, canvasDirty,
     guideOpen, setGuideOpen, completedGuideSteps, dontShowGuide, onDontShowGuideChange,

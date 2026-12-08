@@ -10,21 +10,13 @@ import { EdgeEditor, NodeEditor } from './inspector/GraphEditor';
 import { getPresetProviderHealth } from './nodes/readiness';
 import type { NodeDoctorProps, LabInspectorProps } from './types';
 import { Badge } from './ui/badge';
-import { Button } from './ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
 
 export type RightInspectorProps = LabInspectorProps;
 
 type InspectorTab = 'inspector' | 'trace';
 
-function GraphDetails({
-  graph,
-  liveRunning,
-  onOpenTrace,
-}: Pick<LabInspectorProps, 'graph'> & {
-  liveRunning: boolean;
-  onOpenTrace(): void;
-}) {
+function GraphDetails({ graph }: Pick<LabInspectorProps, 'graph'>) {
   const { locale, messages } = useI18n();
   const difficultyLabel = graph.difficulty
     ? messages.sidebar.difficulty[graph.difficulty] ?? graph.difficulty
@@ -79,14 +71,6 @@ function GraphDetails({
         <p className="m-0 text-xs leading-relaxed text-muted-foreground">
           {messages.inspector.emptyHint}
         </p>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={onOpenTrace}>
-            {liveRunning && (
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-progress)] animate-pulse" aria-hidden="true" />
-            )}
-            <span>{messages.inspector.openTraceLive}</span>
-          </Button>
-        </div>
       </div>
     </div>
   );
@@ -297,11 +281,7 @@ export function RightInspector({
         ) : edge ? (
           <EdgeEditor key={`${graph.id}:${edge.id}`} edge={edge} onUpdateEdge={onUpdateEdge} />
         ) : (
-          <GraphDetails
-            graph={graph}
-            liveRunning={false}
-            onOpenTrace={() => setTab('trace')}
-          />
+          <GraphDetails graph={graph} />
         )}
       </section>
 

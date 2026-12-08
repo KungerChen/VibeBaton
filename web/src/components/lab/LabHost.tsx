@@ -180,7 +180,6 @@ export function LabHost({ client, active, apiMode, sharedRecipeHash, onToast, on
             summaryPill={lab.replayActive ? lab.summaryPill : null}
             onSelectReplayCase={lab.handleSelectReplayCase}
             onImportCaseRequest={() => lab.setTransferModal('import')}
-            onResetTutorialCase={lab.handleResetTutorialCase}
             playing={lab.playing}
             onPlayPause={lab.onPlayPause}
             onStepBack={() => lab.onJumpToStep(lab.stepIndex - 1)}

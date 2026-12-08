@@ -17,12 +17,11 @@ function barProps(overrides: Partial<PlaybackBarProps> = {}): PlaybackBarProps {
     activeCaseId: 'official-stage1',
     activeCaseTitle: 'Stage 1',
     isCustomCaseActive: false,
-    replayCaseLabel: 'Tutorial: Stage 1 (60×)',
+    replayCaseLabel: 'Stage 1 real-run replay (60×)',
     savedCases: [],
     summaryPill: '1h 47m · 14/14 tasks · sanitized replay',
     onSelectReplayCase: vi.fn(),
     onImportCaseRequest: vi.fn(),
-    onResetTutorialCase: vi.fn(),
     playing: false,
     onPlayPause: vi.fn(),
     onStepBack: vi.fn(),
@@ -101,7 +100,7 @@ describe('PlaybackBar mode clarity and transport controls', () => {
     const simMarkup = renderBar({ replayActive: false, summaryPill: null });
     expect(simMarkup).not.toContain('playback-bar__summary-pill');
     expect(simMarkup).not.toContain(MESSAGES.en.playback.exitReplay);
-    expect(simMarkup).toContain(`title="${MESSAGES.en.playback.replayTitle}"`);
+    expect(simMarkup).toContain(`title="${MESSAGES.en.playback.replayTitle.replaceAll("'", '&#x27;')}"`);
     expect(simMarkup).toContain(`aria-label="${MESSAGES.en.playback.stepBack}"`);
 
     const replayMarkup = renderBar({
@@ -117,5 +116,18 @@ describe('PlaybackBar mode clarity and transport controls', () => {
     const html = renderBar({ disabled: true });
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Happy path<\/button>/);
     expect(html).toMatch(/<button(?=[^>]*disabled="")(?=[^>]*aria-label="Play")[^>]*>/);
+  });
+
+  test('explains that rehearsal waits for validation instead of claiming Ready when disabled', () => {
+    const disabled = renderBar({ disabled: true, stepCount: 0, stepIndex: 0 });
+    expect(disabled).toContain(MESSAGES.en.playback.waitValidation);
+    expect(disabled).not.toContain(`>${MESSAGES.en.playback.ready}<`);
+
+    const enabled = renderBar({ disabled: false });
+    expect(enabled).toContain(`>${MESSAGES.en.playback.ready}<`);
+    expect(enabled).not.toContain(MESSAGES.en.playback.waitValidation);
+
+    const replay = renderBar({ disabled: true, replayActive: true });
+    expect(replay).not.toContain(MESSAGES.en.playback.waitValidation);
   });
 });

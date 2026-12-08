@@ -92,7 +92,7 @@ function formatDoctorInstallHint(result: DoctorRoleResult, dshHint: string): str
   return result.install_hint;
 }
 
-function DoctorControl({ client, request, onDoctorResult }: Pick<NodeDoctorProps, 'onDoctorResult'> & {
+function DoctorControl({ mode, client, request, onDoctorResult }: Pick<NodeDoctorProps, 'onDoctorResult'> & Pick<LabInspectorProps, 'mode'> & {
   client: Pick<BatonApiClient, 'doctorRole'>;
   request: DoctorRoleRequest;
 }) {
@@ -146,6 +146,7 @@ function DoctorControl({ client, request, onDoctorResult }: Pick<NodeDoctorProps
             {!result.ok && visibleInstallHint && (
               <span><strong className="text-foreground">{nodeReadiness.installHint}</strong> · {visibleInstallHint}</span>
             )}
+            {mode === 'demo' && <span>{nodeReadiness.demoResultNote}</span>}
           </>
         )}
         {feedback?.state === 'timeout' && nodeReadiness.doctorTimeout}
@@ -246,6 +247,7 @@ export function NodeEditor({
             />
           </div>
           <DoctorControl
+            mode={mode}
             client={client}
             request={request}
             onDoctorResult={onDoctorResult}
@@ -284,12 +286,14 @@ export function EdgeEditor({ edge, onUpdateEdge }: Pick<LabInspectorProps, 'onUp
           <EditableField
             name="sourceHandle"
             label={messages.inspector.fields.sourceHandle}
+            placeholder={messages.inspector.fields.sourceHandlePlaceholder}
             value={sourceHandle}
             onCommit={(value) => onUpdateEdge(id, { sourceHandle: value || undefined })}
           />
           <EditableField
             name="targetHandle"
             label={messages.inspector.fields.targetHandle}
+            placeholder={messages.inspector.fields.targetHandlePlaceholder}
             value={targetHandle}
             onCommit={(value) => onUpdateEdge(id, { targetHandle: value || undefined })}
           />

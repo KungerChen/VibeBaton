@@ -41,7 +41,6 @@ export function PlaybackBar({
   summaryPill,
   onSelectReplayCase,
   onImportCaseRequest,
-  onResetTutorialCase,
   playing,
   onPlayPause,
   onStepBack,
@@ -80,7 +79,9 @@ export function PlaybackBar({
       ]
         .filter((part): part is string => Boolean(part))
         .join(' · ')
-    : messages.playback.ready;
+    : disabled && !replayActive
+      ? messages.playback.waitValidation
+      : messages.playback.ready;
   const eventLabel = replayActive && currentEvent?.message ? currentEvent.message : defaultEventLabel;
 
   const handleReplayToggle = () => {
@@ -97,10 +98,8 @@ export function PlaybackBar({
     if (!option) return;
     if (option.kind === 'case') {
       onSelectReplayCase(option.caseId);
-    } else if (option.kind === 'import') {
-      onImportCaseRequest();
     } else {
-      onResetTutorialCase();
+      onImportCaseRequest();
     }
   };
 

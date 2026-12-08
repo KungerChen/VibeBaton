@@ -7,7 +7,7 @@ import { demoProviderHealth } from '../../data/demoConfig';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import type { WorkflowNode } from '../../types/graph';
-import { NodeEditor } from './GraphEditor';
+import { EdgeEditor, NodeEditor } from './GraphEditor';
 
 function createDomHarness(locale: 'en' | 'zh' = 'en') {
   type Listener = (event: { type: string; target: TestNode; button: number }) => void;
@@ -124,10 +124,13 @@ describe('GraphEditor DSH hints and DoctorControl stability', () => {
         }));
       });
 
-      const doctorBtn = container.find('button', (el) => el.text.includes('Doctor') || el.text.includes('诊断'));
+      const doctorBtn = container.find('button', (el) => el.text.includes(MESSAGES[locale].nodeReadiness.doctorButton));
       expect(doctorBtn).toBeDefined();
+      expect(container.text).not.toContain(MESSAGES[locale].nodeReadiness.demoResultNote);
       await act(async () => click(doctorBtn!));
 
+      // Demo mode only fakes the probe, so the result must say it is simulated.
+      expect(container.text).toContain(MESSAGES[locale].nodeReadiness.demoResultNote);
       expect(container.text).toContain('DSH');
       expect(container.text).not.toMatch(/opencode/i);
       if (locale === 'zh') {
@@ -142,7 +145,7 @@ describe('GraphEditor DSH hints and DoctorControl stability', () => {
     }
   });
 
-  test('does not remount the 5s Doctor button DOM element when model or provider changes', async () => {
+  test('does not remount the connection-test button DOM element when model or provider changes', async () => {
     const client = new BatonApiClient();
     vi.spyOn(client, 'doctorRole').mockResolvedValue({
       provider: 'dsh_opencode',
@@ -178,7 +181,7 @@ describe('GraphEditor DSH hints and DoctorControl stability', () => {
         }));
       });
 
-      const btnBefore = container.find('button', (el) => el.text.includes('5s Doctor'));
+      const btnBefore = container.find('button', (el) => el.text.includes(MESSAGES.en.nodeReadiness.doctorButton));
       expect(btnBefore).toBeDefined();
 
       // Update model prop (simulating blur commit right before mouseup click).
@@ -196,12 +199,14 @@ describe('GraphEditor DSH hints and DoctorControl stability', () => {
         }));
       });
 
-      const btnAfter = container.find('button', (el) => el.text.includes('5s Doctor'));
+      const btnAfter = container.find('button', (el) => el.text.includes(MESSAGES.en.nodeReadiness.doctorButton));
       expect(btnAfter).toBe(btnBefore);
       await act(async () => click(btnAfter!));
       expect(client.doctorRole).toHaveBeenCalledWith(expect.objectContaining({
         model: 'deepseek-v4.1-flash@max',
       }));
+      expect(container.text).toContain('10 ms latency');
+      expect(container.text).not.toContain(MESSAGES.en.nodeReadiness.demoResultNote);
     } finally {
       try {
         act(() => root.unmount());
@@ -229,8 +234,19 @@ describe('GraphEditor DSH hints and DoctorControl stability', () => {
       onToast: () => {},
       onDoctorResult: () => {},
     }));
-    expect(markup).toContain(MESSAGES.en.inspector.canvasImmediateNote);
+    expect(markup).toContain(MESSAGES.en.inspector.canvasImmediateNote.replaceAll("'", '&#x27;').replaceAll('>', '&gt;'));
     expect(markup).not.toContain(MESSAGES.en.inspector.saveHotReload);
     expect(markup).not.toContain('<form');
+  });
+
+  test('edge editor shows example values as placeholders for both handles', () => {
+    const markup = renderToStaticMarkup(createElement(EdgeEditor, {
+      edge: { id: 'e1', source: 'a', target: 'b' },
+      onUpdateEdge: () => {},
+    }));
+    const { fields } = MESSAGES.en.inspector;
+    expect(markup).toContain(fields.sourceHandle);
+    expect(markup).toContain(`placeholder="${fields.sourceHandlePlaceholder}"`);
+    expect(markup).toContain(`placeholder="${fields.targetHandlePlaceholder}"`);
   });
 });
