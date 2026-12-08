@@ -124,6 +124,7 @@ class ProviderConfig:
     api_key_env: str = "OPENAI_API_KEY"
     headers: dict[str, str] = field(default_factory=dict)
     model_pricing: dict[str, dict[str, float]] = field(default_factory=dict)
+    auth_error_regex: str = r"(failed to authenticate|not logged in|oauth\S*\s.{0,40}(expired|invalid)|\b401\b|unauthori[sz]ed)"
 
 
 @dataclass
@@ -571,6 +572,12 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
                 re.compile(rate_limit_regex, re.IGNORECASE)
             except re.error as exc:
                 raise ValueError(f"Invalid providers.{name}.rate_limit_regex: {exc}") from exc
+        auth_error_regex = str(item.get("auth_error_regex", ProviderConfig.auth_error_regex))
+        if auth_error_regex:
+            try:
+                re.compile(auth_error_regex, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(f"Invalid providers.{name}.auth_error_regex: {exc}") from exc
 
         providers[name] = ProviderConfig(
             name=name,
@@ -594,6 +601,7 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
                 str(model): {str(rate): float(value) for rate, value in rates.items()}
                 for model, rates in item.get("model_pricing", {}).items()
             },
+            auth_error_regex=auth_error_regex,
         )
 
     roles: dict[str, RoleConfig] = {}

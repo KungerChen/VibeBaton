@@ -31,6 +31,7 @@ class ApprovalPolicySnapshot(NamedTuple):
 
 DecisionKind = Literal["task_scope_amendment", "milestone_amendment", "milestone_signoff", "merge_conflict", "general"]
 DecisionSource = Literal["human", "policy_apply"]
+DECISION_DETAIL_KEYS = ("provider", "login_cmd", "api_key_env", "command", "environment_error")
 _POLICY_DECISION_KINDS = frozenset(ALLOWED_APPROVAL_GATES) - {"final_merge"}
 
 
@@ -1167,18 +1168,23 @@ class StateStore:
     def open_decision(
         self, run_id: str, kind: DecisionKind, milestone_id: str | None, task_id: str | None,
         candidate_sha: str | None, *, prompt: str | None = None, duration_sec: float | None = None,
+        reason: str | None = None, details: dict[str, Any] | None = None,
     ) -> str:
-        """Publish a decision and its waiting states in one transaction."""
+        """Publish a decision, its waiting states, and its opening event in one transaction.
+
+        The opening event carries optional reason and remediation details.
+        """
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             return self._open_decision_in_conn(
                 conn, run_id, kind, milestone_id, task_id, candidate_sha, prompt=prompt, duration_sec=duration_sec,
+                reason=reason, details=details,
             )
 
     def _open_decision_in_conn(
         self, conn: sqlite3.Connection, run_id: str, kind: DecisionKind, milestone_id: str | None,
         task_id: str | None, candidate_sha: str | None, *, prompt: str | None,
-        duration_sec: float | None = None,
+        duration_sec: float | None = None, reason: str | None = None, details: dict[str, Any] | None = None,
     ) -> str:
         if kind not in get_args(DecisionKind):
             raise ValueError(f"Unknown decision kind: {kind!r}")
@@ -1201,12 +1207,12 @@ class StateStore:
             ":status, :created_at, :consumed_at, :source)", waiting,
         )
         if task_id is not None:
-            details: dict[str, Any] = {"status": TaskStatus.WAITING_HUMAN}
+            task_fields: dict[str, Any] = {"status": TaskStatus.WAITING_HUMAN}
             if prompt is not None:
-                details["last_error"] = prompt
+                task_fields["last_error"] = prompt
             if duration_sec is not None:
-                details["duration_sec"] = duration_sec
-            self._update_task_in_conn(conn, run_id, task_id, **details)
+                task_fields["duration_sec"] = duration_sec
+            self._update_task_in_conn(conn, run_id, task_id, **task_fields)
         elif milestone_id is not None and kind != "milestone_signoff":
             conn.execute(
                 "UPDATE milestones SET status = ?, updated_at = ? WHERE run_id = ? AND id = ?",
@@ -1217,9 +1223,14 @@ class StateStore:
             "AND NOT EXISTS (SELECT 1 FROM run_stop_requests WHERE run_id = runs.id)",
             (RunStatus.WAITING_HUMAN.value, prompt, run_id, RunStatus.PAUSED.value),
         )
+        payload = self._waiting_decision_payload(waiting)
+        if reason:
+            payload["reason"] = reason
+            if details:
+                payload.update((key, details[key]) for key in DECISION_DETAIL_KEYS if key in details)
         self._log_event_in_conn(
             conn, run_id, "waiting_human_decision", task_id=task_id, milestone_id=milestone_id,
-            message=prompt or "Human decision required", payload=self._waiting_decision_payload(waiting),
+            message=prompt or "Human decision required", payload=payload,
         )
         return waiting["decision_id"]
 
@@ -1251,6 +1262,20 @@ class StateStore:
             if self._find_run_row(conn, run_id) is None:
                 return []
             return self._list_open_decisions_in_conn(conn, run_id)
+
+    def waiting_decision_payloads(self, run_id: str) -> dict[str, dict[str, Any]]:
+        """Read the immutable opening event for each decision, keyed by decision ID."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM events WHERE run_id = ? AND kind = 'waiting_human_decision' ORDER BY id",
+                (run_id,),
+            )
+            payloads: dict[str, dict[str, Any]] = {}
+            for row in rows:
+                payload = json.loads(row["payload_json"])
+                if decision_id := payload.get("decision_id"):
+                    payloads[decision_id] = payload
+            return payloads
 
     def _require_decision_run(self, conn: sqlite3.Connection, run_id: str) -> sqlite3.Row:
         run = self._find_run_row(conn, run_id)
@@ -1323,6 +1348,7 @@ class StateStore:
         self, run_id: str, decision: str, note: str = "", *, decision_id: str | None = None,
         expected_policy_version: int | None = None, idempotency_key: str | None = None,
         auto_approve_same_kind: bool = False, source: DecisionSource = "human", task_id: str | None = None,
+        require_idle_executor: bool = False,
     ) -> ResolveDecisionResult:
         """Settle a decision against the current policy and cache the transaction's response."""
         if idempotency_key is not None:
@@ -1367,6 +1393,8 @@ class StateStore:
             gates = snapshot.policy.gates if snapshot else ALLOWED_APPROVAL_GATES
             if source == "policy_apply" and (decision != "approve" or kind not in _POLICY_DECISION_KINDS or kind in gates):
                 raise ValueError(f"Current policy does not allow applying automatic approval to {kind!r}")
+            if require_idle_executor and self._executor_or_stop_pending(conn, run_id):
+                raise ActiveRunError(f"Run {run_id} is stopping or still has an executor")
 
             now = time.time()
             payload = self._consume_decision_in_conn(

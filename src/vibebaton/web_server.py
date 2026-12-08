@@ -29,7 +29,7 @@ from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import monotonic
-from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, Protocol, Sequence, TypedDict, cast
+from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, NotRequired, Protocol, Sequence, TypedDict, cast
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import (
@@ -57,6 +57,7 @@ from .config import (
     find_config_path,
 )
 from .db import (
+    DECISION_DETAIL_KEYS,
     ActiveRunError,
     DecisionConflictError,
     DecisionKind,
@@ -99,7 +100,7 @@ from .schemas import CriterionBinding, PlanDAG, RunStatus
 from .workflow_recommend import (
     LaunchSelectionError, ReadinessSnapshot, RoleFallbackWarning, RoleReadiness, _ready_providers,
     build_readiness_snapshot, describe_unready_provider, estimate_project_size, evaluate_role_readiness,
-    normalize_lineup, plan_flow, provider_hints, recommend_workflow, validate_launch_selection,
+    normalize_lineup, plan_flow, provider_hints, recommend_workflow, rescan_auth_decision, validate_launch_selection,
 )
 
 _compute_run_telemetry_from_store = compute_run_telemetry
@@ -1019,6 +1020,12 @@ class _OpenDecision(TypedDict):
     milestone_id: str | None
     task_id: str | None
     candidate_sha: str | None
+    reason: NotRequired[str]
+    provider: NotRequired[str]
+    login_cmd: NotRequired[str | None]
+    api_key_env: NotRequired[str | None]
+    command: NotRequired[str]
+    environment_error: NotRequired[str]
 
 
 class _RunApprovalState(TypedDict):
@@ -1616,21 +1623,27 @@ def _replace_config_file(path: Path, contents: bytes) -> None:
             temporary_path.unlink(missing_ok=True)
 
 
-def _open_decision_payloads(decisions: list[RunDecision]) -> list[_OpenDecision]:
-    return [
-        {
+def _open_decision_payloads(store: StateStore, decisions: list[RunDecision]) -> list[_OpenDecision]:
+    if not decisions:
+        return []
+    events = store.waiting_decision_payloads(decisions[0]["run_id"])
+    payloads: list[_OpenDecision] = []
+    for row in decisions:
+        event = events.get(row["decision_id"], {})
+        payload = {
             "decision_id": row["decision_id"], "decision_kind": row["decision_kind"],
             "milestone_id": row["milestone_id"], "task_id": row["task_id"], "candidate_sha": row["candidate_sha"],
+            **{key: event[key] for key in ("reason", *DECISION_DETAIL_KEYS) if key in event},
         }
-        for row in decisions
-    ]
+        payloads.append(cast(_OpenDecision, payload))
+    return payloads
 
 
-def _run_approval_state(state: DecisionState | None) -> _RunApprovalState:
+def _run_approval_state(store: StateStore, state: DecisionState | None) -> _RunApprovalState:
     policy = state["approval_policy"] if state else None
     return {
         "approval_policy": {key: policy[key] for key in ("gates", "preset", "version")} if policy else None,
-        "open_decisions": _open_decision_payloads(state["open_decisions"]) if state else [],
+        "open_decisions": _open_decision_payloads(store, state["open_decisions"]) if state else [],
     }
 
 
@@ -1646,6 +1659,38 @@ def _approval_request_guards(payload: dict[str, Any], *, required: bool = False)
     return version, key
 
 
+def _auth_approval_target(
+    store: StateStore, run_id: str, *, decision_id: str | None, task_id: str | None,
+    version: int | None, idempotency_key: str | None,
+) -> tuple[str, dict[str, Any]] | None:
+    """Find the single authentication decision targeted by a Web approval."""
+    state = store.get_decision_state(run_id)
+    if state is None or (version is not None and version != state["policy_version"]):
+        return None
+    targets = [
+        row["decision_id"] for row in state["open_decisions"]
+        if (task_id is None or row["task_id"] == task_id)
+        and (decision_id is None or row["decision_id"] == decision_id)
+    ]
+    if not targets:
+        return None
+    events = store.waiting_decision_payloads(run_id)
+    auth_targets = [target for target in targets if events.get(target, {}).get("reason") == "auth_expired"]
+    if not auth_targets:
+        return None
+    if idempotency_key is not None:
+        try:
+            with store._connect() as conn:
+                if store._read_idempotent_response(conn, run_id, idempotency_key, "run_status") is not None:
+                    return None
+        except ValueError as exc:
+            raise _BadRequest(str(exc)) from exc
+    if len(targets) != 1:
+        raise DecisionConflictError("Select an open decision_id", state)
+    target = auth_targets[0]
+    return target, events[target]
+
+
 def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
     run = store.get_run(run_id) if run_id is not None else None
     if run is None:
@@ -1659,7 +1704,7 @@ def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
         "events": store.get_events(run["id"], limit=-1),
         "quotas": store.get_all_quotas(),
         "telemetry": compute_run_telemetry(store, run["id"]),
-        **_run_approval_state(store.get_decision_state(run["id"])),
+        **_run_approval_state(store, store.get_decision_state(run["id"])),
     }
 
 
@@ -2091,7 +2136,7 @@ def _post_run_approval_policy_locked(server: _CanvasHTTPServer, run_id: str, bod
         raise _BadRequest(str(exc)) from exc
     return 200, {
         "version": result["version"], "gates": result["gates"], "preset": result["preset"],
-        "open_decisions": _open_decision_payloads(cast(list[RunDecision], result["open_decisions"])),
+        "open_decisions": _open_decision_payloads(store, cast(list[RunDecision], result["open_decisions"])),
         "newly_exempt_decision_ids": result["newly_exempt_decision_ids"],
     }
 
@@ -2538,7 +2583,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             state = exc.latest_state
             self._send_json(409, {
                 "error": str(exc), "code": "RUN_STATE_CONFLICT", "run_status": state["run_status"],
-                "policy_version": state["policy_version"], **_run_approval_state(state),
+                "policy_version": state["policy_version"], **_run_approval_state(self.server.store, state),
             })
         except RunTerminalError as exc:
             code = "RUN_SUPERSEDED" if exc.status == RunStatus.SUPERSEDED.value else "RUN_STALE"
@@ -3707,7 +3752,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     "total_tasks": len(tasks),
                     "passed_milestones": sum(1 for m in milestones if m["status"] == "PASSED"),
                     "total_milestones": len(milestones),
-                    **_run_approval_state(store.get_decision_state(rid)),
+                    **_run_approval_state(store, store.get_decision_state(rid)),
                 }
             )
         self._send_json(200, {"runs": items})
@@ -4515,24 +4560,41 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if source not in ("human", "policy_apply"):
             raise _BadRequest("source must be human or policy_apply")
 
-        if (
-            decision_id is not None or version is not None or idempotency_key is not None
-            or auto_approve or source == "policy_apply"
-        ):
+        legacy = decision_id is None and version is None and idempotency_key is None and not auto_approve and source == "human"
+        if legacy:
+            if store.is_stop_requested(run_id):
+                raise ActiveRunError(f"Run {run_id} is stopping for replan")
+            if decision == "approve" and run["status"] == RunStatus.WAITING_HUMAN.value:
+                _await_executor_exit(store, run_id)
+        auth_target = None
+        if decision == "approve":
+            auth_target = _auth_approval_target(
+                store, run_id, decision_id=decision_id, task_id=task_id, version=version, idempotency_key=idempotency_key,
+            )
+        if auth_target is not None:
+            # Bind implicit approvals to the same decision that was checked.
+            decision_id, event = auth_target
+            if not legacy and run["status"] == RunStatus.WAITING_HUMAN.value:
+                _await_executor_exit(store, run_id)
+            issue = rescan_auth_decision(
+                event, self.server.repo_path, self.server.loader.current, self.server.credentials_path,
+            )
+            if issue is not None:
+                self._send_json(409, {"code": "PROVIDER_STILL_NOT_READY", **issue})
+                return
+
+        if not legacy or decision_id is not None:
             try:
                 result = store.resolve_decision(
                     run_id, decision, note, decision_id=decision_id, expected_policy_version=version,
                     idempotency_key=idempotency_key, auto_approve_same_kind=auto_approve, source=source, task_id=task_id,
+                    require_idle_executor=auth_target is not None,
                 )
             except (DecisionConflictError, ActiveRunError, RunTerminalError):
                 raise
             except ValueError as exc:
                 raise _BadRequest(str(exc)) from exc
         else:
-            if store.is_stop_requested(run_id):
-                raise ActiveRunError(f"Run {run_id} is stopping for replan")
-            if decision == "approve" and run["status"] == RunStatus.WAITING_HUMAN.value:
-                _await_executor_exit(store, run_id)
             try:
                 result = store.record_human_decision(run_id, decision, note, task_id=task_id, preserve_pause=True)
             except (ActiveRunError, RunTerminalError):

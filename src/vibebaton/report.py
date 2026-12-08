@@ -10,7 +10,7 @@ from collections import defaultdict, deque
 from typing import Any, NotRequired, TypedDict
 
 from . import pricing
-from .db import StateStore
+from .db import DECISION_DETAIL_KEYS, StateStore
 
 _INVOKING_RE = re.compile(r"Invoking\s+([^\s(]+)\s*\(([^/]+)/([^)]+)\)")
 _COMPLETED_RE = re.compile(r"Completed\s+([^\s(]+)\s*\(([^/]+)/([^)]+)\)")
@@ -892,6 +892,16 @@ def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None
         created_at = float(
             attention.get("created_at") or attention.get("since") or run.get("updated_at") or run.get("created_at") or 0.0
         )
+        details: dict[str, Any] = {}
+        if kind == "waiting_human" and (decisions := store.list_open_decisions(run_id)):
+            # Keep the displayed target while it is open. An older attention event may outlive it.
+            decision = next((row for row in reversed(decisions) if row["task_id"] == task_id
+                             and (task_id is not None or row["milestone_id"] == milestone_id)), decisions[-1])
+            opening = store.waiting_decision_payloads(run_id).get(decision["decision_id"], {})
+            if opening.get("reason"):
+                milestone_id, task_id = decision["milestone_id"], decision["task_id"]
+                created_at = decision["created_at"]
+                details = {key: opening[key] for key in ("reason", *DECISION_DETAIL_KEYS) if key in opening}
         item = {
             "id": f"{run_id}|{kind}|{milestone_id or ''}|{task_id or ''}",
             "run_id": run_id,
@@ -901,6 +911,7 @@ def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None
             "message": attention.get("message", ""),
             "target": {"stage": stage, "milestone_id": milestone_id, "task_id": task_id},
             "created_at": created_at,
+            **details,
         }
         if isinstance(attention.get("limit"), dict):
             item["limit"] = attention["limit"]

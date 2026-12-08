@@ -2,16 +2,20 @@ import './GuidedDecisionModal.css';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import {
   BatonApiClient,
+  isProviderStillNotReadyError,
   type ApprovalPolicySnapshot,
   type OpenDecision,
+  type OpenDecisionDetail,
   type ResolveRunRequest,
   type RunApprovalState,
   type RunDecision,
 } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import { formatProviderDisplay } from '../../i18n/presets';
 import { isPolicyGateKind } from '../../policy/approvalPolicy';
 import { Button } from '../ui/button';
 import { Label, Textarea } from '../ui/input';
+import { MarkdownInline } from '../ui/MarkdownView';
 import { Modal } from '../ui/Modal';
 import { TermScope } from '../term/TermScope';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
@@ -199,6 +203,22 @@ function defaultOptions(): GuidedDecisionOption[] {
   return DEFAULT_OPTIONS.map((option) => ({ ...option }));
 }
 
+/** The sign-in remediation an auth-expired decision carries, or null for ordinary decisions. */
+export function authExpiredNotice(detail: OpenDecisionDetail | undefined, locale: Locale): string | null {
+  if (!detail || detail.reason !== 'auth_expired') return null;
+  const copy = MESSAGES[locale].guided.decision.authExpired;
+  const tool = detail.provider ? formatProviderDisplay(detail.provider) : copy.unknownTool;
+  if (detail.login_cmd) return copy.login(tool, detail.login_cmd);
+  if (detail.api_key_env) return copy.apiKey(tool, detail.api_key_env);
+  // A custom CLI without a registry entry has no command or key to name, but its login still expired.
+  return copy.relogin(tool);
+}
+
+/** The localized message for a resolve refusal the form shows in place, or null for other failures. */
+export function decisionErrorText(failure: unknown, locale: Locale): string | null {
+  return isProviderStillNotReadyError(failure) ? MESSAGES[locale].guided.decision.authExpired.stillNotReady : null;
+}
+
 /**
  * Live WAITING_HUMAN events may carry choices in the event row itself or in its decoded
  * `payload` / raw `payload_json`. Only approve/reject are kept; events without usable choices fall back to those defaults.
@@ -378,6 +398,7 @@ export function useGuidedDecisionContent({
   const distinctSummary = context?.summary && context.summary.trim() !== cleanedQuestion
     ? context.summary.trim()
     : null;
+  const authNotice = authExpiredNotice(openDecision, locale);
 
   useEffect(() => {
     if (!open) return;
@@ -431,6 +452,12 @@ export function useGuidedDecisionContent({
       if (submittingRef.current === submission) onResolved();
     } catch (cause) {
       if (submittingRef.current !== submission) return;
+      const stillNotReady = decisionErrorText(cause, locale);
+      if (stillNotReady) {
+        setError(stillNotReady);
+        if (settled > 0) void onConflict?.();
+        return;
+      }
       if (isDecisionConflictError(cause)) {
         const refresh: DecisionConflict = { decisionId, policyVersion: suppliedVersion };
         setConflict(refresh);
@@ -529,6 +556,12 @@ export function useGuidedDecisionContent({
             </p>
           </>
         )}
+
+        {authNotice ? (
+          <p className="guided-decision__auth" data-auth-expired="true" role="status">
+            <MarkdownInline text={authNotice} />
+          </p>
+        ) : null}
 
         {exempt ? (
           <div className="guided-decision__policy">

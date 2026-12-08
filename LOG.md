@@ -4218,3 +4218,16 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 补修后的全量门禁运行 189 个模块、2,408 项测试，用时 625.083 秒，跳过 12 项。七个发车相关修复模块首轮均通过。`test_conflict_resolver_engine.py` 单独重跑通过，记为 `FLAKY`。
 - 全量门禁退出码为 `1`。`test_cli_usage_billing.py`、`test_gate_feedback.py`、`test_gates.py` 与 `test_wave1_cli_sandbox.py` 的终止、取消或清理失败在 `5a2f302` 的干净快照中均复现。受控探针的 `taskkill /T /F` 返回 `Access denied`，测试子进程仍在运行。全量和基准输出分别保存在系统临时目录的 `vibebaton-p17-m2-20261208-104337-python-final.log` 和 `vibebaton-p17-m2-20261208-104337-python-baseline.log`。
 - 补修已自测，待编排器宿主全量复验和用户验收。变更位于当前工作树，Git 回退基准为 `5a2f302`。
+
+<a id="20261208-125054-p17-m3-auth-remediation"></a>
+### [20261208-125054-p17-m3-auth-remediation] Phase 17 M3 认证恢复与晨报门禁补修
+
+- 2026-12-08 12:50 PST。在 `baton/8c6418/ms-m3` 按 M3 补修授权处理门禁反馈。起始工作树干净，基准提交为 `53c9186`。只读核对运行 `8c6418` 的 M3 事件，开放的范围挂账为零。
+- 原晨报回归复现全局已读请求收到单运行游标。`report.py` 按当前开放决策的创建事件给收件箱和晨报附加登录详情，已关闭的提醒目标可以切换到剩余决策。`client.ts` 恢复每个读取入口一次 HTTP 请求，保留晨报游标和请求顺序的原断言。
+- 认证恢复回归复现了执行器尚未退出时，Web 返回批准成功却留下没有开放决策的等待运行。`web_server.py` 在认证批准前等待原执行器退出，`db.py` 在消费时校验执行器已退出。提供方已就绪且旧执行器仍占用时返回 `RUN_BUSY`，同一请求可以在退出后重试。
+- `tests/test_auth_failed.py` 新增两组回环 HTTP 回归，覆盖收件箱和晨报沿用当前开放决策、旧提醒仍存在时的目标更新，以及认证批准的并发拒绝与同一请求重试。
+- Python 专项门禁通过 8 个模块、155 项测试，用时 365.226 秒。审批与恢复补充检查通过 21 项。前端 163 个文件、2,412 项测试通过，类型检查和生产构建通过。
+- Python 全量门禁运行 190 个模块、2,436 项测试，用时 676.838 秒，跳过 12 项。`test_conflict_resolver_engine.py` 首轮超时，单独重跑通过，记为 `FLAKY`。`test_cli_usage_billing.py`、`test_gate_feedback.py`、`test_gates.py` 和 `test_wave1_cli_sandbox.py` 重跑仍失败，退出码为 1。
+- 上述四个模块在 `53c9186` 的干净归档中复现同样的失败。受控探针的 `taskkill /T /F` 返回 `Access denied`，测试子进程仍在运行。专项、全量和基准输出分别保存在系统临时目录的 `vibebaton-p17-m3-python-focused-final.log`、`vibebaton-p17-m3-python-full-final.log` 和 `vibebaton-p17-m3-python-baseline.log`。
+- 真实浏览器走查待验收。隔离 Chrome 探针分别遇到 GPU 进程启动失败和空白页加载超时，内置浏览器连接受当前会话的审批限制。探针已退出，递归清理临时浏览器目录的请求被执行工具策略拒绝。
+- 补修已自测，待编排器宿主全量复验和用户验收。变更位于当前工作树，Git 回退基准为 `53c9186`。

@@ -1,9 +1,9 @@
-"""Deterministic Guided recommendations and a read-only launch preflight.
+"""Deterministic Guided recommendations and provider readiness checks.
 
-``recommend_workflow`` only reads its arguments.  Host scans, configuration,
-and preset inspection belong in ``build_readiness_snapshot``.  At launch,
-build a fresh snapshot and call ``validate_launch_selection`` *before* creating
-a run or starting a daemon; a recommendation is not a reservation of readiness.
+``recommend_workflow`` only reads its arguments. At launch, build a fresh
+snapshot with ``build_readiness_snapshot`` and call ``validate_launch_selection``
+before creating a run or starting a daemon. Decision handlers use
+``rescan_auth_decision`` to check the provider named in an authentication decision.
 
 The existing lineup contract contains no previous project size.  New lineups
 therefore carry an optional ``size`` tag.  When submitting a retained lineup on
@@ -23,13 +23,16 @@ from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, cast
 from urllib.parse import urlsplit
 
 from . import cli_registry, credentials, model_catalog
 from .config import BatonConfig, ProviderConfig
 from .panel import resolve_panel
 from .rfc_checker import extract_verification_commands
+
+if TYPE_CHECKING:
+    from .db import StateStore
 
 ProjectSize = Literal["small", "medium", "large"]
 WorkflowMode = Literal["interactive", "overnight", "panel"]
@@ -267,9 +270,17 @@ def evaluate_role_readiness(
 
 def format_role_readiness_hint(entry: RoleReadinessIssue, *, locale: str = "en") -> str:
     """Render the same remediation for a blocked role or a fallback warning."""
-    role, provider, reason = entry["role"], entry["provider"], entry["reason"]
+    return format_provider_readiness_hint(entry, locale=locale, role=entry["role"])
+
+
+def format_provider_readiness_hint(
+    entry: ProviderReadinessIssue, *, locale: str = "en", role: str | None = None,
+) -> str:
+    provider, reason = entry["provider"], entry["reason"]
     zh = locale.lower().startswith("zh")
-    subject = f"{role} 的 {provider}" if zh else f"Role {role}'s {provider}"
+    subject = provider or ("此决策的提供方" if zh else "The provider for this decision")
+    if role is not None:
+        subject = f"{role} 的 {provider}" if zh else f"Role {role}'s {provider}"
     if reason == "not_installed":
         return f"{subject} 未安装" if zh else f"{subject} is not installed."
     if reason == "not_authenticated" and (cmd := entry["login_cmd"]):
@@ -620,6 +631,74 @@ def _matches_driver(provider: ProviderConfig, driver: cli_registry.CliDriver) ->
 
 def _installed_cli(entry: cli_registry.CliScanEntry) -> bool:
     return entry["status"] in ("ready", "installed_unauthenticated") and bool(entry["binary_path"])
+
+
+def rescan_auth_decision(
+    payload: Mapping[str, object], repo_path: Path, cfg: BatonConfig, credentials_path: Path | None = None,
+) -> ProviderReadinessIssue | None:
+    """Check one decision's opening event. None means approval can proceed."""
+    if payload.get("reason") != "auth_expired":
+        return None
+    name = payload.get("provider")
+    if not isinstance(name, str):
+        name = ""
+    provider = cfg.providers.get(name)
+    unknown: ProviderReadinessIssue = {"provider": name, "reason": "unknown", "login_cmd": None, "api_key_env": None}
+    if provider is None:
+        return unknown
+    if provider.type == "http":
+        key = provider.api_key_env or None
+        if key and credentials.list_present_provider_keys((key,), credentials_path):
+            return None
+        return {"provider": name, "reason": "missing_key", "login_cmd": None, "api_key_env": key}
+    if provider.type != "cli":
+        return unknown
+
+    registry = cli_registry.load_cli_registry()
+    registered = [driver for driver in registry["drivers"] if name in driver["provider_ids"]]
+    if not registered:
+        # Custom tools use the same bounded check as the launch preflight.
+        probe = credentials.probe_role_or_provider(cfg, provider=name, credentials_path=credentials_path)
+        return None if probe["ok"] else unknown
+    drivers = {driver["id"]: driver for driver in registered if _matches_driver(provider, driver)}
+    if not drivers:
+        return unknown
+    scan = cli_registry.rescan_drivers(
+        tuple(drivers), repo_path, cfg, credentials.default_credentials_path(credentials_path), registry=registry,
+    )
+    installed = [entry for entry in scan["drivers"] if _installed_cli(entry)]
+    if any(entry["status"] == "ready" for entry in installed):
+        return None
+    login_driver = drivers[installed[0]["id"]] if installed else next(iter(drivers.values()))
+    return {
+        "provider": name, "reason": "not_authenticated" if installed else "not_installed",
+        "login_cmd": " ".join(login_driver["login_cmd"]) or None, "api_key_env": None,
+    }
+
+
+def rescan_open_auth_decisions(
+    store: StateStore, run_id: str, repo_path: Path, cfg: BatonConfig,
+) -> list[ProviderReadinessIssue]:
+    """Recheck each distinct provider in a bulk approval before settling any decisions."""
+    decisions = store.list_open_decisions(run_id)
+    if not decisions:
+        return []
+    events = store.waiting_decision_payloads(run_id)
+    seen: set[str] = set()
+    issues: list[ProviderReadinessIssue] = []
+    for decision in decisions:
+        payload = events.get(decision["decision_id"], {})
+        if payload.get("reason") != "auth_expired":
+            continue
+        name = payload.get("provider")
+        if isinstance(name, str):
+            if name in seen:
+                continue
+            seen.add(name)
+        issue = rescan_auth_decision(payload, repo_path, cfg)
+        if issue is not None:
+            issues.append(issue)
+    return issues
 
 
 def provider_hints(

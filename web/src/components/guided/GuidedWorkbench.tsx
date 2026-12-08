@@ -41,7 +41,9 @@ import {
 import { clearBrainstorm, GuidedBrainstormStep, type GuidedBrainstormApi, type LaunchPayload, type LineupDraft } from './GuidedBrainstormStep';
 import { GuidedDecisionDrawer } from './GuidedDecisionDrawer';
 import {
+  authExpiredNotice,
   cleanHumanPrompt,
+  decisionErrorText,
   hasExplicitOptions,
   optionsFromEvent,
   PLAN_AMENDMENT_OPTIONS,
@@ -63,6 +65,7 @@ import { ReadinessCapsule, readinessReasonTexts } from './ReadinessCapsule';
 import { isPanelNodeId, readPanelTraceResponse } from './panelTrace';
 import { useGuidedSession, type BlueprintDraft, type GuidedSessionSwitchLock } from './useGuidedSession';
 import { Badge } from '../ui/badge';
+import { MarkdownInline } from '../ui/MarkdownView';
 
 export const GUIDED_STEPS = ['setup', 'brainstorm', 'live', 'signoff'] as const;
 export type GuidedStep = (typeof GUIDED_STEPS)[number];
@@ -1097,6 +1100,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const runDecision = runLevelDecision(policySnapshot, selectedDecision);
   const runDecisionOpen = Boolean(shownRunId && runDecision && (runDecision.record || onChangeRun) && runDecision.key !== resolvedDecisionKey
     && !stale && !stopBusy && !stopPending);
+  const authNotice = decisionOpen || runDecisionOpen ? authExpiredNotice(selectedDecision, locale) : null;
   // A failed run asks for a decision in the drawer, like a waiting one; "later" leaves only the banner. That is the
   // session's run, or the repository's latest run when it was launched elsewhere (over MCP, say); older runs only show.
   // One key per failure: a run that fails again after a retry gets a new finished_at, while the diagnosis and chat
@@ -1976,6 +1980,11 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                 </button>
               </div>
             ) : null}
+            {authNotice ? (
+              <div className="guided-workbench__notice" role="status" data-auth-expired="true">
+                <span><MarkdownInline text={authNotice} /></span>
+              </div>
+            ) : null}
             {failedDecidable && snapshot?.run?.status === 'FAILED' && !stale && (!stopPending || stopBusy) ? (
               <GuidedFailedBanner detail={failureDetail(snapshot)} busy={stopBusy || Boolean(controlsBusy)}
                 primary={primaryTarget === 'failed_banner'}
@@ -2104,7 +2113,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                         key={runDecision.key}
                         primary={primaryTarget === 'run_decision'}
                         runId={shownRunId}
-                        question={runDecision.question}
+                        question={authNotice ?? runDecision.question}
                         milestoneId={runDecision.milestoneId}
                         decisionId={runDecision.record?.decision_id}
                         decisionKind={runDecision.record?.decision_kind}
@@ -2118,12 +2127,17 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                         busy={Boolean(controlsBusy)}
                         disabled={!runSynced}
                         onDecide={async (id, action, note, options) => {
-                          const answered = options
-                            ? Boolean(await runClient.resolveRun(id, { decision: action, note, ...options }))
-                            : await onChangeRun?.(id, action, note) ?? false;
-                          if (answered) setResolvedDecisionKey(runDecision.key);
-                          if (options && answered) refreshShownRun(id);
-                          return answered;
+                          try {
+                            const answered = options
+                              ? Boolean(await runClient.resolveRun(id, { decision: action, note, ...options }))
+                              : await onChangeRun?.(id, action, note) ?? false;
+                            if (answered) setResolvedDecisionKey(runDecision.key);
+                            if (options && answered) refreshShownRun(id);
+                            return answered;
+                          } catch (failure) {
+                            const message = decisionErrorText(failure, locale);
+                            throw message ? new Error(message) : failure;
+                          }
                         }}
                       />
                     ) : null}

@@ -1275,6 +1275,87 @@ describe('GuidedWorkbench live interactions', () => {
     expect(elements(view).some((node) => node.type === GuidedDecisionDrawer)).toBe(false);
   });
 
+  test('an auth-expired decision shows its sign-in notice in the build banner', async () => {
+    const auth: OpenDecision = {
+      decision_id: 'auth-task', decision_kind: 'general', milestone_id: 'M1', task_id: 'T1', candidate_sha: null,
+      reason: 'auth_expired', provider: 'claude_sub', login_cmd: 'claude auth login', api_key_env: null,
+    };
+    const initial: RunSnapshot = {
+      ...relaySnapshot({ tasks: [{ id: 'T1', milestone_id: 'M1', title: 'Write', status: 'WAITING_HUMAN' }] },
+        { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'Sign in again' }),
+      open_decisions: [auth],
+    };
+    setup(initial);
+    await mount();
+
+    const banner = find((node) => node.props['data-auth-expired'] === 'true');
+    expect(banner.props.role).toBe('status');
+    expect(renderToStaticMarkup(createElement('div', null, banner)))
+      .toContain('Claude Code login has expired: run <code>claude auth login</code> in a terminal, then continue');
+  });
+
+  test('a custom CLI auth-expired decision without a command still shows a localized banner', async () => {
+    const auth: OpenDecision = {
+      decision_id: 'auth-custom', decision_kind: 'general', milestone_id: 'M1', task_id: 'T1', candidate_sha: null,
+      reason: 'auth_expired', provider: 'my_custom_cli', login_cmd: null, api_key_env: null,
+    };
+    const initial: RunSnapshot = {
+      ...relaySnapshot({ tasks: [{ id: 'T1', milestone_id: 'M1', title: 'Write', status: 'WAITING_HUMAN' }] },
+        { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'Sign in again' }),
+      open_decisions: [auth],
+    };
+    setup(initial);
+    await mount();
+
+    const banner = find((node) => node.props['data-auth-expired'] === 'true');
+    expect(renderToStaticMarkup(createElement('div', null, banner)))
+      .toContain('my_custom_cli login has expired: sign in again, then continue');
+  });
+
+  test('a run-level auth-expired decision repeats the localized sign-in copy inside its card', async () => {
+    const auth: OpenDecision = {
+      decision_id: 'auth-run', decision_kind: 'general', milestone_id: null, task_id: null, candidate_sha: null,
+      reason: 'auth_expired', provider: 'codex_sub', login_cmd: 'codex login', api_key_env: null,
+    };
+    const initial: RunSnapshot = {
+      ...relaySnapshot({}, { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'Sign in again' }),
+      open_decisions: [auth],
+    };
+    setup(initial);
+    extra = { locale: 'zh' };
+    await mount();
+
+    const panel = find((node) => node.type === RunDecisionPanel);
+    expect(panel.props.question).toBe('OpenAI Codex 登录已失效：在终端运行 `codex login` 后点继续');
+    const html = renderToStaticMarkup(createElement(RunDecisionPanel, panel.props as unknown as Parameters<typeof RunDecisionPanel>[0]));
+    expect(html).toContain('登录已失效');
+    expect(html).toContain('codex login');
+  });
+
+  test('a run-level approve refused as still not signed in uses the localized refusal', async () => {
+    const auth: OpenDecision = {
+      decision_id: 'auth-run', decision_kind: 'general', milestone_id: 'M1', task_id: null, candidate_sha: null,
+      reason: 'auth_expired', provider: 'codex_sub', login_cmd: 'codex login', api_key_env: null,
+    };
+    const initial: RunSnapshot = {
+      ...relaySnapshot({}, { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'Sign in again' }),
+      open_decisions: [auth],
+    };
+    setup(initial);
+    api.resolveRun = vi.fn<BatonApiClient['resolveRun']>().mockRejectedValue(new ApiError(409, 'Still not ready', {
+      code: 'PROVIDER_STILL_NOT_READY', provider: 'codex_sub', reason: 'not_authenticated',
+      login_cmd: 'codex login', api_key_env: null,
+    }));
+    await mount();
+
+    const decide = find((node) => node.type === RunDecisionPanel).props.onDecide as (
+      id: string, action: 'approve', note: string, options: Record<string, unknown>,
+    ) => Promise<boolean>;
+    await expect(decide('r1', 'approve', '', {
+      decision_id: 'auth-run', expected_policy_version: 0, idempotency_key: 'auth-key',
+    })).rejects.toThrow(MESSAGES.en.guided.decision.authExpired.stillNotReady);
+  });
+
   test('task and milestone landings keep the pending decision and reveal the selection after resolution', async () => {
     setup(relaySnapshot({ tasks: [{ id: 'T1', milestone_id: 'M1', title: 'Write', status: 'WAITING_HUMAN' }] },
       { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'Keep it?' }));

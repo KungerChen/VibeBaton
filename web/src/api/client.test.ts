@@ -23,9 +23,11 @@ import {
   BatonApiClient,
   CrossReviewPlanChangedError,
   DEFAULT_START_RUN_TIMEOUT_MS,
+  isProviderStillNotReadyError,
   type ApiErrorDetails,
   type ApprovalPolicySnapshot,
   type BrainstormTurnResult,
+  type BriefingResponse,
   type CliDriver,
   type CliInstallRequest,
   type CliInstallResult,
@@ -39,6 +41,7 @@ import {
   type GuidedSession,
   type WorkflowRecommendation,
   type InboxResponse,
+  type InboxItem,
   type InitGitResult,
   type OpenDecision,
   type RelayTimelineResponse,
@@ -1020,6 +1023,31 @@ test('uses the versioned run policy and preserves the server state on a resolve 
   ]);
 });
 
+test('keeps auth-expired decision detail and recognizes the still-not-ready resolve refusal', async () => {
+  const waiting: OpenDecision = {
+    decision_id: 'decision-auth', decision_kind: 'general', milestone_id: 'M1', task_id: 'M1-T1', candidate_sha: null,
+    reason: 'auth_expired', provider: 'claude_sub', login_cmd: 'claude auth login', api_key_env: null,
+  };
+  expectTypeOf(waiting.login_cmd).toEqualTypeOf<string | null | undefined>();
+  const refusal = {
+    error: 'Still not signed in', code: 'PROVIDER_STILL_NOT_READY', provider: 'claude_sub',
+    reason: 'not_authenticated', login_cmd: 'claude auth login', api_key_env: null,
+  } satisfies ApiErrorDetails;
+  const fetchImpl = healthyFetch()
+    .mockResolvedValueOnce(Response.json({ approval_policy: null, open_decisions: [waiting] }))
+    .mockResolvedValueOnce(Response.json(refusal, { status: 409 }));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  await expect(client.getRun('run-auth')).resolves.toMatchObject({ open_decisions: [waiting] });
+  const failure = await client.resolveRun('run-auth', {
+    decision: 'approve', decision_id: waiting.decision_id, expected_policy_version: 1, idempotency_key: 'auth-retry',
+  }).catch((cause: unknown) => cause);
+  expect(failure).toMatchObject({ status: 409, code: 'PROVIDER_STILL_NOT_READY', data: refusal });
+  expect(isProviderStillNotReadyError(failure)).toBe(true);
+  expect(isProviderStillNotReadyError(new ApiError(409, 'changed', { code: 'RUN_STATE_CONFLICT' }))).toBe(false);
+});
+
 test('launches a specialist panel run with mode panel', async () => {
   const started = { run_id: 'run-panel', daemon_pid: 4244, status: 'queued' };
   const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(started, { status: 201 }));
@@ -1401,6 +1429,57 @@ test('reads the inbox and relay timeline from their local GET endpoints', async 
     ['/api/inbox', { method: 'GET' }],
     ['/api/runs/run%20%237%2Fchild/relay-timeline', { method: 'GET' }],
   ]);
+});
+
+test('reads auth details for every inbox scope from the inbox response', async () => {
+  const waiting = (runId: string, taskId: string | null, milestoneId: string | null): InboxItem => ({
+    id: `${runId}|waiting_human|${milestoneId ?? ''}|${taskId ?? ''}`, run_id: runId, kind: 'waiting_human',
+    severity: 'warning', title: 'Human decision required', message: 'Sign in again.', created_at: 101,
+    target: { stage: 'build', milestone_id: milestoneId, task_id: taskId },
+  });
+  const detail = { reason: 'auth_expired', provider: 'claude_sub', login_cmd: 'claude auth login', api_key_env: null };
+  const inbox: InboxResponse = { window: 20, items: [
+    { ...waiting('run-task', 'T1', 'M1'), ...detail },
+    { ...waiting('run-milestone', null, 'M2'), ...detail },
+    { ...waiting('run-level', null, null), ...detail },
+    waiting('run-ordinary', 'T9', 'M2'),
+  ] };
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(inbox));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  await expect(client.getInbox()).resolves.toEqual(inbox);
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([['/api/inbox', { method: 'GET' }]]);
+});
+
+test('reads auth details for waiting items from the briefing response', async () => {
+  const runId = 'run-auth';
+  const item: InboxItem = {
+    id: `${runId}|waiting_human|M1|T1`, run_id: runId, kind: 'waiting_human', severity: 'warning',
+    title: 'Human decision required', message: 'Claude Code login has expired.', created_at: 101,
+    target: { stage: 'build', milestone_id: 'M1', task_id: 'T1' },
+    reason: 'auth_expired', provider: 'claude_sub', login_cmd: 'claude auth login', api_key_env: null,
+  };
+  const briefing: BriefingResponse = {
+    window: 20, cursor: { event_id: 1, at: 100 }, has_attention: true,
+    runs: [{
+      run_id: runId, status: 'WAITING_HUMAN', since: { event_id: 1, at: 100 }, event_count: 1,
+      first_event_id: 2, last_event_id: 2, first_event_at: 101, last_event_at: 101,
+      counts: {
+        run_completed: 0, run_failed: 0, run_paused: 0, run_resumed: 0, milestones_passed: 0,
+        milestones_rejected: 0, tasks_passed: 0, tasks_failed: 0, tasks_escalated: 0, gate_passed: 0,
+        gate_failed: 0, decisions_resolved: 0, other: 0,
+      },
+      notable_total: 0, notable: [], waiting: [item], has_failure: false, has_waiting: true,
+      target: { stage: 'build' },
+    }],
+  };
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(briefing));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  await expect(client.getBriefing()).resolves.toEqual(briefing);
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([['/api/briefing', { method: 'GET' }]]);
 });
 
 test('returns empty inbox and relay timeline responses without fetching in demo mode', async () => {

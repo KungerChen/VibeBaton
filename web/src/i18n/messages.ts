@@ -2312,6 +2312,13 @@ export interface Messages {
       suggestedFixLabel: string;
       detailsToggle: (count: number) => string;
       exemptLead: (version: number) => string;
+      authExpired: {
+        unknownTool: string;
+        login(tool: string, command: string): string;
+        apiKey(tool: string, key: string): string;
+        relogin(tool: string): string;
+        stillNotReady: string;
+      };
     };
     /** Build: the read-only relay graph, the context drawer and the handoff card. */
     relay: {
@@ -3706,6 +3713,14 @@ export const MESSAGES: Record<Locale, Messages> = {
         suggestedFixLabel: 'Reviewer suggestion',
         detailsToggle: (count: number) => `Issues the reviewer raised (${count})`,
         exemptLead: (version: number) => `Under the new approval policy (version ${version}), these no longer need your approval one by one:`,
+        authExpired: {
+          unknownTool: 'The provider',
+          login: (tool, command) =>
+            `${tool} login has expired: run \`${command}\` in a terminal, then continue`,
+          apiKey: (tool, key) => `${tool} login has expired: check ${key}, then continue`,
+          relogin: (tool) => `${tool} login has expired: sign in again, then continue`,
+          stillNotReady: 'Still not signed in',
+        },
       },
       relay: {
         legendAria: 'What the lines mean',
@@ -5159,6 +5174,13 @@ export const MESSAGES: Record<Locale, Messages> = {
         suggestedFixLabel: '审校建议',
         detailsToggle: (count: number) => `审校指出的问题（${count} 项）`,
         exemptLead: (version: number) => `按新的审批策略（版本 ${version}），以下卡点不用你逐项批准：`,
+        authExpired: {
+          unknownTool: '该提供方',
+          login: (tool, command) => `${tool} 登录已失效：在终端运行 \`${command}\` 后点继续`,
+          apiKey: (tool, key) => `${tool} 登录已失效：检查 ${key} 后点继续`,
+          relogin: (tool) => `${tool} 登录已失效：重新登录后点继续`,
+          stillNotReady: '仍未登录',
+        },
       },
       relay: {
         legendAria: '连线的含义',

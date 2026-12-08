@@ -216,7 +216,7 @@ async def run_http_provider(
     command: list[str] = []
 
     def failure(
-        status: Literal["error", "rate_limited", "timeout"],
+        status: Literal["error", "rate_limited", "timeout", "auth_failed"],
         message: str,
         exit_code: int = 1,
         *,
@@ -274,7 +274,9 @@ async def run_http_provider(
         body_text = raw.decode("utf-8", errors="replace").strip()
         if body_text:
             message = f"{message}: {body_text}"
-        if _is_rate_limited(provider, http_status, body_text):
+        if http_status == 401:
+            return failure("auth_failed", message, http_status)
+        if http_status != 403 and _is_rate_limited(provider, http_status, body_text):
             return failure(
                 "rate_limited",
                 message,

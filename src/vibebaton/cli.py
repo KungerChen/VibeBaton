@@ -353,10 +353,16 @@ def cmd_status(args: argparse.Namespace) -> int:
 def cmd_resolve(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
-    _, store = _resolve_store(repo, cfg_path)
+    loader, store = _resolve_store(repo, cfg_path)
     run = store.get_run(args.run_id)
-    if args.decision == "approve" and run and run["status"] == RunStatus.WAITING_HUMAN.value:
-        _await_executor_exit(store, args.run_id)
+    if args.decision == "approve" and run:
+        if run["status"] == RunStatus.WAITING_HUMAN.value:
+            _await_executor_exit(store, args.run_id)
+        issues = workflow_recommend.rescan_open_auth_decisions(store, args.run_id, repo, loader.current)
+        if issues:
+            for issue in issues:
+                print(f"[error] {workflow_recommend.format_provider_readiness_hint(issue)}", file=sys.stderr)
+            return 1
     store.record_human_decision(args.run_id, args.decision, args.note)
     print(f"[ok] Recorded '{args.decision}' for run {args.run_id}")
     if args.decision == "approve" and args.resume:

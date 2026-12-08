@@ -20,7 +20,7 @@ from dataclasses import replace
 from functools import partial
 from itertools import count
 from pathlib import Path, PureWindowsPath
-from typing import Any, Iterator, TypedDict
+from typing import Any, Iterator, TypedDict, TypeVar
 
 from . import cli_runner, diagnosis, evidence, plan_lint, pricing
 from .allocation import compute_step_up_target, parse_model_spec, resolve_task_allocation
@@ -79,7 +79,7 @@ from .schemas import (
     VerdictKind,
     extract_json_object,
 )
-from .workflow_recommend import plan_flow
+from .workflow_recommend import ReadinessSnapshot, plan_flow, provider_hints
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -242,7 +242,11 @@ _PLAN_FLOW_MESSAGES = {
 }
 
 
-def _caused_by_limit_pause(exc: BaseException) -> bool:
+_ExceptionT = TypeVar("_ExceptionT", bound=BaseException)
+
+
+def _caused_by(exc: BaseException, cls: type[_ExceptionT]) -> _ExceptionT | None:
+    """Find the original exception through explicit causes and implicit contexts."""
     pending: list[BaseException] = [exc]
     seen: set[int] = set()
     while pending:
@@ -250,13 +254,13 @@ def _caused_by_limit_pause(exc: BaseException) -> bool:
         if id(current) in seen:
             continue
         seen.add(id(current))
-        if isinstance(current, RunLimitPause):
-            return True
+        if isinstance(current, cls):
+            return current
         if current.__cause__ is not None:
             pending.append(current.__cause__)
         if current.__context__ is not None:
             pending.append(current.__context__)
-    return False
+    return None
 
 
 def _final_gate_summary(count: int, dev_branch: str, base_branch: str, *, has_gate_receipts: bool) -> str:
@@ -309,6 +313,21 @@ class _ProviderQuotaExhausted(RuntimeError):
     def __init__(self, actor: str, result: CLIResult) -> None:
         detail = (result.stderr or result.stdout).strip()[:300]
         super().__init__(f"Provider quota exhausted for {actor}" + (f": {detail}" if detail else ""))
+
+
+class _ProviderAuthExpired(_ProviderQuotaExhausted):
+    """Every attempted target for the role reported an authentication failure."""
+
+    def __init__(self, provider: str, *, login_cmd: str | None, api_key_env: str | None) -> None:
+        self.provider = provider
+        self.login_cmd = login_cmd
+        self.api_key_env = api_key_env
+        message = f"Provider authentication expired for {provider}."
+        if login_cmd:
+            message += f" Run `{login_cmd}`, then approve to continue."
+        elif api_key_env:
+            message += f" Check `{api_key_env}`, then approve to continue."
+        RuntimeError.__init__(self, message)
 
 
 class _ReviewerUnavailable(_ProviderQuotaExhausted):
@@ -693,12 +712,33 @@ class OrchestrationEngine:
     async def _request_human_decision(
         self, run_id: str, milestone_id: str | None, human_prompt: str, *,
         kind: DecisionKind = "general", candidate_sha: str | None = None,
+        task_id: str | None = None, duration_sec: float | None = None,
+        reason: str | None = None, details: dict[str, Any] | None = None, extra: dict[str, Any] | None = None,
     ) -> None:
         self.effective_approval_policy(run_id)
-        self.store.open_decision(run_id, kind, milestone_id, None, candidate_sha, prompt=human_prompt)
+        self.store.open_decision(
+            run_id, kind, milestone_id, task_id, candidate_sha, prompt=human_prompt, duration_sec=duration_sec,
+            reason=reason, details=details,
+        )
         await self._emit_attention(
             run_id, "waiting_human", "warning", "Human decision required", human_prompt,
-            "Review and resolve the blocker in Studio.", milestone_id=milestone_id,
+            "Review and resolve the blocker in Studio.", milestone_id=milestone_id, task_id=task_id, extra=extra,
+        )
+
+    async def _request_auth_decision(
+        self, run_id: str, exc: _ProviderAuthExpired, *, milestone_id: str | None = None,
+        task_id: str | None = None, candidate_sha: str | None = None, duration_sec: float | None = None,
+    ) -> None:
+        reason = "auth_expired"
+        details = {"provider": exc.provider, "login_cmd": exc.login_cmd, "api_key_env": exc.api_key_env}
+        extra = {"reason": reason, **details}
+        self.store.log_event(
+            run_id, "provider_auth_expired", actor=exc.provider, milestone_id=milestone_id, task_id=task_id,
+            message=str(exc), payload=extra,
+        )
+        await self._request_human_decision(
+            run_id, milestone_id, str(exc), task_id=task_id, candidate_sha=candidate_sha, duration_sec=duration_sec,
+            reason=reason, details=details, extra=extra,
         )
 
     def _latest_approval(
@@ -978,8 +1018,8 @@ class OrchestrationEngine:
     ) -> tuple[CLIResult, str]:
         """Dispatch a prompt to a logical role with hot-reload, concurrency slots & quota cooldown.
 
-        ``fallback_on_error`` also moves to the role's next fallback when a call fails for another reason
-        (an expired sign-in, a CLI that exits at once), not only after repeated rate limits.
+        Authentication failures and exhausted quota waits always advance to the next fallback.
+        ``fallback_on_error`` enables fallback for other errors on the normal dispatch path.
         """
         cfg = self.cfg
         role, provider = cfg.resolve_role(role_name, model_overrides=model_overrides)
@@ -989,16 +1029,24 @@ class OrchestrationEngine:
         system_prefix = self._load_prompt_template(role)
         full_prompt = f"{system_prefix.strip()}\n\n---\n\n{prompt}" if system_prefix.strip() else prompt
 
-        attempts = 0
+        rate_limit_attempts = 0
         active_provider = provider
         active_model = role.model
-        fallback_index = 0
+        fallbacks = iter(role.fallback)
+        following_auth_failure = False
+        last_non_auth: tuple[CLIResult, str] | None = None
 
         while True:
             res = await self._dispatch_provider(
                 run_id, cfg, role_name, active_provider, active_model, full_prompt, workdir, artifact_key,
                 record_role=True, task_id=task_id, milestone_id=milestone_id,
             )
+            actor = f"{active_provider.name}:{active_model}"
+            if res.status != "auth_failed":
+                last_non_auth = res, actor
+            if res.status == "ok":
+                self.store.reset_provider_backoff(active_provider.name, only_if_expired=True)
+                return res, actor
 
             if res.status == "rate_limited":
                 wait_sec = self.store.trigger_provider_cooldown(
@@ -1016,53 +1064,43 @@ class OrchestrationEngine:
                     message=f"{active_provider.name} hit rate limit; cooldown {wait_sec:.1f}s",
                     payload={"wait_sec": wait_sec, "model": active_model},
                 )
-                attempts += 1
-                if attempts <= max_rate_limit_waits:
+                if following_auth_failure:
+                    return res, actor
+                rate_limit_attempts += 1
+                if rate_limit_attempts <= max_rate_limit_waits:
                     continue
-                # Try configured fallback provider if main provider stays throttled
-                while fallback_index < len(role.fallback):
-                    fb = role.fallback[fallback_index]
-                    fallback_index += 1
-                    if fb.provider in cfg.providers:
-                        active_provider = cfg.providers[fb.provider]
-                        active_model = fb.model
-                        attempts = 0
-                        self.store.log_event(
-                            run_id,
-                            "role_fallback",
-                            actor=role_name,
-                            task_id=task_id,
-                            milestone_id=milestone_id,
-                            message=f"Switching {role_name} to fallback {active_provider.name}/{active_model}",
-                        )
-                        break
-                else:
-                    return res, f"{active_provider.name}:{active_model}"
-                continue
+            elif res.status != "auth_failed" and (following_auth_failure or not fallback_on_error):
+                return res, actor
 
-            if res.status != "ok" and fallback_on_error:
-                failed = f"{active_provider.name}/{active_model}"
-                while fallback_index < len(role.fallback):
-                    fb = role.fallback[fallback_index]
-                    fallback_index += 1
-                    if fb.provider in cfg.providers:
-                        active_provider = cfg.providers[fb.provider]
-                        active_model = fb.model
-                        attempts = 0
-                        self.store.log_event(
-                            run_id, "role_fallback", actor=role_name, task_id=task_id, milestone_id=milestone_id,
-                            message=f"{failed} failed ({res.status}); switching {role_name} to fallback "
-                                    f"{active_provider.name}/{active_model}",
-                            payload={"reason": res.status},
-                        )
-                        break
+            for fallback in fallbacks:
+                if fallback.provider not in cfg.providers:
+                    continue
+                target = f"{fallback.provider}/{fallback.model}"
+                if res.status == "rate_limited":
+                    message = f"Switching {role_name} to fallback {target}"
+                    payload = None
                 else:
-                    return res, f"{active_provider.name}:{active_model}"
-                continue
-
-            if res.status == "ok":
-                self.store.reset_provider_backoff(active_provider.name, only_if_expired=True)
-            return res, f"{active_provider.name}:{active_model}"
+                    message = (f"{active_provider.name}/{active_model} failed ({res.status}); switching "
+                               f"{role_name} to fallback {target}")
+                    payload = {"reason": res.status}
+                self.store.log_event(
+                    run_id, "role_fallback", actor=role_name, task_id=task_id, milestone_id=milestone_id,
+                    message=message, payload=payload,
+                )
+                active_provider = cfg.providers[fallback.provider]
+                active_model = fallback.model
+                rate_limit_attempts = 0
+                following_auth_failure = res.status == "auth_failed"
+                break
+            else:
+                if last_non_auth is not None:
+                    # A mixed chain retains the last failure the caller can handle normally.
+                    return last_non_auth
+                # The responses already establish the auth state. Use the configured login recipe.
+                hint = provider_hints(
+                    ReadinessSnapshot(()), {"drivers": [], "http_api_keys_present": [], "scanned_at": 0.0}, cfg,
+                )[provider.name]
+                raise _ProviderAuthExpired(provider.name, login_cmd=hint.login_cmd, api_key_env=hint.api_key_env)
 
     async def _run_gates(
         self, run_id: str, scope: str, target_id: str, commands: list[str], workdir: Path,
@@ -1133,8 +1171,7 @@ class OrchestrationEngine:
 
             async def resolve_conflict(merge_wt: Path, files: list[str], context: str) -> bool:
                 nonlocal attempts
-                attempts += 1
-                if attempts == 1:
+                if attempts == 0:
                     self.store.log_event(
                         run_id, "merge_conflict_detected", message=f"Merge conflict in {scope_id}",
                         payload={
@@ -1158,9 +1195,10 @@ class OrchestrationEngine:
                     role_name=role_name,
                     prompt=prompt,
                     workdir=merge_wt,
-                    artifact_key=f"merge_{scope_id}_resolve_{attempts}",
+                    artifact_key=f"merge_{scope_id}_resolve_{attempts + 1}",
                     model_overrides=json.loads(run.get("model_overrides_json") or "{}"),
                 )
+                attempts += 1
                 return res.status == "ok"
 
             def resolver(merge_wt: Path, files: list[str], context: str) -> bool:
@@ -1183,7 +1221,9 @@ class OrchestrationEngine:
                 result = await asyncio.shield(merge)
                 merged_ok = True
             except MergeConflictError as exc:
-                if _caused_by_limit_pause(exc):
+                if auth_expired := _caused_by(exc, _ProviderAuthExpired):
+                    raise auth_expired from None
+                if _caused_by(exc, RunLimitPause):
                     raise RunLimitPause() from exc
                 self.store.log_event(
                     run_id, "merge_conflict_failed", message=str(exc),
@@ -1514,6 +1554,9 @@ class OrchestrationEngine:
                 )
                 return RunStatus.READY_FOR_FINAL_GATE
 
+        except _ProviderAuthExpired as exc:
+            await self._request_auth_decision(run_id, exc, candidate_sha=run["start_sha"])
+            return RunStatus(self.store.get_run(run_id)["status"])
         except _ProviderQuotaExhausted as exc:
             await self._request_human_decision(run_id, None, str(exc), candidate_sha=run["start_sha"])
             return RunStatus(self.store.get_run(run_id)["status"])
@@ -2511,6 +2554,14 @@ class OrchestrationEngine:
             ):
                 self.store.pause_run(run_id, summary="Run limit reached")
             return False
+        except _ProviderAuthExpired as exc:
+            # Resume builds the whole interrupted attempt again in a fresh worktree.
+            self.store.update_task(run_id, spec.id, attempts=attempt - 1)
+            await self._request_auth_decision(
+                run_id, exc, task_id=spec.id, milestone_id=milestone_id,
+                candidate_sha=candidate_sha, duration_sec=time.monotonic() - start_time,
+            )
+            return False
         except (MergeConflictError, _ProviderQuotaExhausted) as exc:
             kind: DecisionKind = "general"
             if isinstance(exc, MergeConflictError):
@@ -2619,12 +2670,21 @@ class OrchestrationEngine:
                 on_merged=mark_applied,
             )
             return True
+        except _ProviderAuthExpired:
+            outcome = "auth_expired"
+            raise
         finally:
             if round_zero:
                 self.store.log_event(
                     run_id, "scope_deferred_fix_finished", actor=fix_actor, milestone_id=milestone.id,
                     message=f"Milestone {milestone.id} scope deferral integration {outcome}",
                     payload={"round": 0, "deferral_ids": deferral_ids, "status": outcome},
+                )
+            if outcome == "auth_expired":
+                self.store.log_event(
+                    run_id, "milestone_fix_round_voided", milestone_id=milestone.id,
+                    message=f"Voided milestone fix round {fix_round} after authentication expired",
+                    payload={"round": fix_round},
                 )
 
     @staticmethod
@@ -2665,25 +2725,31 @@ class OrchestrationEngine:
         max_milestone_fixes = max(0, self.cfg.policies.max_review_rejects)
         deferrals = self.store.open_scope_deferrals(run_id, milestone.id)
         deferral_ids = [item["deferral_id"] for item in deferrals]
-        fix_round = 0
-        amendment_remediation = False
+        charged_fixes: list[dict[str, Any]] = []
         scope_fix_started = scope_fix_finished = False
         for event in self.store.get_events(run_id, limit=-1):
             kind = event["kind"]
             if kind == "failure_retried":
-                fix_round = 0  # An explicit retry starts a fresh budget.
-                amendment_remediation = False
+                charged_fixes.clear()  # An explicit retry starts a fresh budget.
             if event["milestone_id"] != milestone.id:
                 continue
             if kind == "milestone_fix_round":
-                fix_round += 1
-                amendment_remediation |= json.loads(event["payload_json"]).get("decision_kind") == "milestone_amendment"
+                charged_fixes.append(json.loads(event["payload_json"]))
             elif kind == "milestone_fix_applied" and event["payload_json"] == "{}":
-                fix_round += 1  # Earlier runs recorded only applied fixes, with an empty payload.
+                charged_fixes.append({})  # Earlier runs recorded only applied fixes, with an empty payload.
+            elif kind == "milestone_fix_round_voided":
+                voided = json.loads(event["payload_json"]).get("round")
+                if voided == 0:
+                    scope_fix_started = scope_fix_finished = False
+                elif charged_fixes and charged_fixes[-1].get("round") == voided:
+                    # Fixes run sequentially, and a void is recorded before the next fix can start.
+                    charged_fixes.pop()
             elif kind == "scope_deferred_fix_started":
                 scope_fix_started = True
             elif kind == "scope_deferred_fix_finished":
                 scope_fix_finished = True
+        fix_round = len(charged_fixes)
+        amendment_remediation = any(fix.get("decision_kind") == "milestone_amendment" for fix in charged_fixes)
         round_zero = bool(deferrals) and not scope_fix_started
         if deferrals and scope_fix_started and not scope_fix_finished:
             self.store.log_event(
@@ -2863,6 +2929,12 @@ class OrchestrationEngine:
                 return False
             except (MergeConflictError, _ProviderQuotaExhausted) as exc:
                 if await self._stop_if_paused(self.store.get_run(run_id)):
+                    return False
+                if isinstance(exc, _ProviderAuthExpired):
+                    await self._request_auth_decision(
+                        run_id, exc, milestone_id=milestone.id,
+                        candidate_sha=resolve_ref_sha(self.repo_path, f"refs/heads/{milestone_branch}"),
+                    )
                     return False
                 conflict = isinstance(exc, MergeConflictError)
                 branch = exc.source_branch if conflict else milestone_branch

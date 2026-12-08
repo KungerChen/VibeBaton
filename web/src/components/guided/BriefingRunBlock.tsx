@@ -15,7 +15,9 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import { limitPauseNotice } from '../../i18n/runLimits';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { MarkdownInline } from '../ui/MarkdownView';
 import { ShortRunId } from './ContextDrawer';
+import { authExpiredNotice } from './GuidedDecisionModal';
 import './GuidedSignOffPanel.css';
 
 export interface ApprovalActivityCounts {
@@ -419,6 +421,7 @@ export function BriefingRunBlock({
                   : stage === 'signoff'
                     ? inboxCopy.targetSignOff
                     : inboxCopy.targetRun;
+              const authNotice = item.limit ? null : authExpiredNotice(item, locale);
               return (
                 <Button
                   className="overnight-briefing__waiting-item"
@@ -433,10 +436,11 @@ export function BriefingRunBlock({
                     </Badge>
                     <span>{target}</span>
                   </span>
-                  <span className="overnight-briefing__waiting-message">
-                    {item.limit
-                      ? limitPauseNotice(item.limit, locale) ?? item.message
-                      : localizeFinalGateSummary(item.message, locale)}
+                  <span className="overnight-briefing__waiting-message" data-auth-expired={authNotice ? 'true' : undefined}>
+                    {authNotice ? <MarkdownInline text={authNotice} />
+                      : item.limit
+                        ? limitPauseNotice(item.limit, locale) ?? item.message
+                        : localizeFinalGateSummary(item.message, locale)}
                   </span>
                 </Button>
               );

@@ -51,6 +51,9 @@ type = "cli"
 max_concurrency = 1
 cooldown_backoff_sec = [300, 900, 1800]
 rate_limit_regex = "(rate.?limit|usage.?limit|429|try again|overloaded|credit balance)"
+# CLI auth detection is case-insensitive. Override the default per provider
+# or set auth_error_regex = "" to disable it.
+# auth_error_regex = '(failed to authenticate|not logged in|oauth\S*\s.{0,40}(expired|invalid)|\b401\b|unauthori[sz]ed)'
 command = ["claude", "-p", "--model", "{model_name}", "--effort", "{effort}", "--dangerously-skip-permissions", "--output-format", "json"]
 prompt_via = "stdin"
 stall_timeout_sec = 900

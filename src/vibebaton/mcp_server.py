@@ -486,8 +486,13 @@ class VibeBatonMCPServer:
             decision = str(args["decision"])
             note = str(args.get("note", ""))
             run = store.get_run(rid)
-            if decision == "approve" and run and run["status"] == RunStatus.WAITING_HUMAN.value:
-                _await_executor_exit(store, rid)
+            if decision == "approve" and run:
+                if run["status"] == RunStatus.WAITING_HUMAN.value:
+                    _await_executor_exit(store, rid)
+                issues = workflow_recommend.rescan_open_auth_decisions(store, rid, repo, cfg)
+                if issues:
+                    hints = [workflow_recommend.format_provider_readiness_hint(issue) for issue in issues]
+                    raise ValueError("\n".join(hints))
             store.record_human_decision(rid, decision, note)
             pid = None
             if decision == "approve":

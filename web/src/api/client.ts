@@ -104,6 +104,30 @@ export type RunDecision = 'approve' | 'reject';
 
 export type DecisionKind = Exclude<ApprovalGate, 'final_merge'> | 'merge_conflict' | 'general';
 
+/** Why an open decision exists and how a person can clear it; absent on ordinary decisions. */
+export interface OpenDecisionDetail {
+  reason?: string;
+  provider?: string;
+  login_cmd?: string | null;
+  api_key_env?: string | null;
+}
+
+/** A resolve refusal because the provider's sign-in is still expired; the decision stays open. */
+export interface ProviderStillNotReadyDetail {
+  code: 'PROVIDER_STILL_NOT_READY';
+  provider: string;
+  reason: string;
+  login_cmd: string | null;
+  api_key_env: string | null;
+}
+
+/** True for the 409 refusal that leaves an auth-expired decision unanswered. */
+export function isProviderStillNotReadyError(failure: unknown): boolean {
+  if (typeof failure !== 'object' || failure === null) return false;
+  const error = failure as { code?: unknown; data?: { code?: unknown } };
+  return (error.code ?? error.data?.code) === 'PROVIDER_STILL_NOT_READY';
+}
+
 export interface ApprovalPolicySummary {
   gates: ApprovalGate[];
   preset: ApprovalPreset;
@@ -116,7 +140,7 @@ export interface ApprovalPolicySnapshot extends ApprovalPolicySummary {
 /** The server derives the preset name when given an explicit gate list. */
 export type ApprovalPolicyInput = keyof typeof APPROVAL_PRESETS | readonly ApprovalGate[];
 
-export interface OpenDecision {
+export interface OpenDecision extends OpenDecisionDetail {
   decision_id: string;
   decision_kind: DecisionKind;
   milestone_id: string | null;
@@ -865,7 +889,7 @@ export interface RunHandoffsResponse {
   receipts?: GateReceipt[];
 }
 
-export interface InboxItem {
+export interface InboxItem extends OpenDecisionDetail {
   id: string;
   run_id: string;
   kind: AttentionCategory;
@@ -1604,7 +1628,7 @@ export class BatonApiClient {
     if (this.mode === 'demo') {
       return Promise.resolve({ window: 20, cursor: null, has_attention: false, runs: [] });
     }
-    return this.requestJson<BriefingResponse>('/api/briefing');
+    return this.requestJson('/api/briefing');
   }
 
   markBriefingSeen(runId?: string): Promise<BriefingSeenResponse> {

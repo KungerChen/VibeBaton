@@ -66,6 +66,18 @@ describe('liveEvents i18n', () => {
     expect(formatLiveEventMessage(kind, '  ' + note + '  ', 'zh')).toEqual({ summary, rawDetail: note });
   });
 
+  test('labels an auth-failed role fallback as a login expiry in both locales', () => {
+    const payload = { reason: 'auth_failed', fallback: 'codex_sub' };
+    expect(formatLiveEventMessage('role_fallback', 'Switched to the fallback', 'en', payload))
+      .toEqual({ summary: 'Login expired, switched to the fallback model' });
+    expect(formatLiveEventMessage('role_fallback', 'Switched to the fallback', 'zh', payload))
+      .toEqual({ summary: '登录失效，已换用备用模型' });
+    expect(formatLiveEventMessage('role_fallback', '', 'zh', JSON.stringify(payload)))
+      .toEqual({ summary: '登录失效，已换用备用模型' });
+    expect(formatLiveEventMessage('role_fallback', 'Rate limited', 'en', { reason: 'rate_limited' }).summary)
+      .toBe('Rate limited');
+  });
+
   test('English mode produces zero CJK characters across all real Stage 2 events while preserving rawDetail', () => {
     for (const sample of REAL_STAGE2_SAMPLES) {
       const kindEn = translateEventKind(sample.kind, 'en');

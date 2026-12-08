@@ -337,6 +337,26 @@ describe('DecisionInbox', () => {
     }
   });
 
+  test.each([
+    ['en', 'claude_sub', 'claude auth login', null, 'Claude Code login has expired: run claude auth login in a terminal, then continue'],
+    ['zh', 'anthropic_http', null, 'ANTHROPIC_API_KEY', 'Anthropic API 登录已失效：检查 ANTHROPIC_API_KEY 后点继续'],
+    ['en', 'my_custom_cli', null, null, 'my_custom_cli login has expired: sign in again, then continue'],
+    ['zh', 'my_custom_cli', null, null, 'my_custom_cli 登录已失效：重新登录后点继续'],
+  ] as const)('shows the sign-in notice for an auth-expired item in %s', async (locale, provider, loginCmd, apiKeyEnv, notice) => {
+    const item = makeItem('waiting_human', 'run-20261129-ff1122', { stage: 'build', milestone_id: 'M1', task_id: 'T2' }, {
+      reason: 'auth_expired', provider, login_cmd: loginCmd, api_key_env: apiKeyEnv,
+    });
+    const ordinary = makeItem('waiting_human', 'run-20261129-ff3344', { stage: 'build', milestone_id: 'M1', task_id: 'T3' });
+    const mounted = await mountInbox(
+      createElement(DecisionInbox, { items: [item, ordinary], locale, onOpen: vi.fn() }),
+    );
+    activeMount = mounted;
+    await mounted.click(mounted.trigger());
+
+    expect(mounted.container.text).toContain(notice);
+    expect(mounted.container.text).toContain(ordinary.message);
+  });
+
   test('contains no mutating action imports or handlers (source-level action-free guarantee)', () => {
     const forbidden = [
       'finalizeRun',
