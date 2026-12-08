@@ -194,6 +194,7 @@ describe('i18n guarantees', () => {
         'GEMINI_API_KEY',
         'OPENAI_API_KEY',
         'OPENCODE_API_KEY',
+        'VIBEBATON_ASSISTANT_API_KEY',
       ]);
       expect(messages.credentials.keyLabels.DEEPSEEK_API_KEY, locale).toContain('DSH');
       expect(messages.credentials.keyLabels.OPENCODE_API_KEY, locale).toContain('DSH');
