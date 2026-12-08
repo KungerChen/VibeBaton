@@ -8,6 +8,7 @@ appears in it.
 from __future__ import annotations
 
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -126,9 +127,11 @@ def verify_credential(
     if style != "anthropic_oauth":
         # An organization-scoped Anthropic key names its workspace; the OAuth token is bound to its user.
         extra = {**studio_settings.anthropic_workspace_headers(url, credentials_path, extra), **extra}
-    request = urllib.request.Request(
-        url, method="GET", headers={**extra, **_headers(style, key), "user-agent": _USER_AGENT},
-    )
+    headers = {**extra, **_headers(style, key), "user-agent": _USER_AGENT}
+    if urllib.parse.urlsplit(url).hostname == studio_settings.ANTHROPIC_API_HOST:
+        # The native models endpoint needs a version header even when a provider authenticates with Bearer.
+        headers.setdefault("anthropic-version", _ANTHROPIC_VERSION)
+    request = urllib.request.Request(url, method="GET", headers=headers)
     try:
         code, body = opener(request, timeout_sec)
     except (urllib.error.URLError, TimeoutError, OSError):

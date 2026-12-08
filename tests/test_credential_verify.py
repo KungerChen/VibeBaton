@@ -71,6 +71,17 @@ class CredentialVerifyTests(unittest.TestCase):
         self.assertEqual(self.requests[0].full_url, "https://example.invalid/v1beta/openai/models")
         self.assertEqual(self.requests[0].get_header("Authorization"), f"Bearer {SECRET}")
 
+    def test_a_bearer_provider_on_the_claude_api_also_sends_the_version_header(self) -> None:
+        cfg = SimpleNamespace(providers={"anthropic_http": ProviderConfig(
+            name="anthropic_http", type="http", base_url="https://api.anthropic.com/v1",
+            api_key_env="ANTHROPIC_API_KEY")})
+        self.verify("ANTHROPIC_API_KEY", cfg=cfg)
+        self.verify("OPENAI_API_KEY")
+        anthropic, openai = self.requests
+        self.assertEqual(anthropic.get_header("Authorization"), f"Bearer {SECRET}")
+        self.assertEqual(anthropic.get_header("Anthropic-version"), "2023-06-01")
+        self.assertIsNone(openai.get_header("Anthropic-version"))
+
     def test_a_baton_toml_provider_sends_its_own_headers_with_the_check(self) -> None:
         cfg = SimpleNamespace(providers={"anthropic_http": ProviderConfig(
             name="anthropic_http", type="http", base_url="https://api.anthropic.com/v1",
