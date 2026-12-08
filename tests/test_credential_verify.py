@@ -71,6 +71,14 @@ class CredentialVerifyTests(unittest.TestCase):
         self.assertEqual(self.requests[0].full_url, "https://example.invalid/v1beta/openai/models")
         self.assertEqual(self.requests[0].get_header("Authorization"), f"Bearer {SECRET}")
 
+    def test_a_baton_toml_provider_sends_its_own_headers_with_the_check(self) -> None:
+        cfg = SimpleNamespace(providers={"anthropic_http": ProviderConfig(
+            name="anthropic_http", type="http", base_url="https://api.anthropic.com/v1",
+            api_key_env="ANTHROPIC_API_KEY", headers={"anthropic-workspace-id": "wrkspc_01TEST"})})
+        self.assertEqual(self.verify("ANTHROPIC_API_KEY", cfg=cfg)["status"], "valid")
+        self.assertEqual(self.requests[0].get_header("Anthropic-workspace-id"), "wrkspc_01TEST")
+        self.assertEqual(self.requests[0].get_header("Authorization"), f"Bearer {SECRET}")
+
     def test_missing_key_unknown_key_and_network_failure(self) -> None:
         self.assertEqual(self.verify("DEEPSEEK_API_KEY")["status"], "not_set")
         self.assertEqual(self.verify("NOT_A_KEY")["status"], "unsupported")

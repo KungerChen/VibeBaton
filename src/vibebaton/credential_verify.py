@@ -62,12 +62,15 @@ def _models_url(base_url: str) -> str:
     return base_url.rstrip("/") + "/models"
 
 
-def _endpoint_for(key_name: str, cfg: BatonConfig | None, assistant_path: Path | None) -> tuple[str, str] | None:
+def _endpoint_for(
+    key_name: str, cfg: BatonConfig | None, assistant_path: Path | None,
+) -> tuple[str, str] | tuple[str, str, dict[str, str]] | None:
     """Where to check a key: an HTTP provider in baton.toml first, then the assistant endpoint, then known services."""
     if cfg is not None:
         for provider in cfg.providers.values():
             if provider.type == "http" and provider.api_key_env == key_name and provider.base_url:
-                return _models_url(provider.base_url), "bearer"
+                # The provider's own headers (such as anthropic-workspace-id) go with the check, as with real calls.
+                return _models_url(provider.base_url), "bearer", dict(provider.headers)
     if key_name == "VIBEBATON_ASSISTANT_API_KEY":
         try:
             base_url = assistant_config.load(assistant_path).api.base_url
@@ -116,10 +119,13 @@ def verify_credential(
     target = _endpoint_for(key_name, cfg, assistant_path)
     if target is None:
         return result("unsupported", reason="no_endpoint")
-    url, style = target
+    url, style = target[0], target[1]
+    extra = target[2] if len(target) > 2 else {}
     if not url.startswith("https://") and not url.startswith("http://"):
         return result("unsupported", reason="no_endpoint")
-    request = urllib.request.Request(url, method="GET", headers={**_headers(style, key), "user-agent": _USER_AGENT})
+    request = urllib.request.Request(
+        url, method="GET", headers={**extra, **_headers(style, key), "user-agent": _USER_AGENT},
+    )
     try:
         code, body = opener(request, timeout_sec)
     except (urllib.error.URLError, TimeoutError, OSError):
