@@ -410,6 +410,14 @@ describe('mounted Settings Centre', () => {
     // No key field is open until the user chooses Set; a key set by the environment cannot be edited here.
     expect(collectElements(container, (el) => el.attributes.type === 'password')).toHaveLength(0);
     expect(collectElements(container, (el) => el.attributes['data-credential-edit'] === 'OPENAI_API_KEY')).toHaveLength(0);
+    // A set key can be checked against its service; the row shows the verdict, never the key.
+    expect(collectElements(container, (el) => el.attributes['data-credential-check'] === 'ANTHROPIC_API_KEY')).toHaveLength(0);
+    const verify = vi.spyOn(client, 'verifyCredential').mockResolvedValueOnce({
+      provider_key: 'OPENAI_API_KEY', status: 'invalid', http_status: 401, endpoint: 'https://api.openai.com/v1/models', reason: 'rejected',
+    });
+    await click(find((el) => el.attributes['data-credential-check'] === 'OPENAI_API_KEY'));
+    expect(verify).toHaveBeenCalledWith('OPENAI_API_KEY');
+    expect(container.textContent).toContain(`${MESSAGES.en.credentials.verify.invalid} (HTTP 401)`);
     await click(find((el) => el.tagName === 'BUTTON' && propsOf(el)['aria-label'] === `${MESSAGES.en.settings.doctor} codex_sub`));
     expect(doctor).toHaveBeenCalledWith({ provider: 'codex_sub' });
     expect(container.textContent).toContain(MESSAGES.en.settings.doctorOk);

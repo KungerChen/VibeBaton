@@ -200,6 +200,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/doctor/role"), "_post_doctor_role"),
     ("GET", re.compile(r"/api/credentials"), "_get_credentials"),
     ("POST", re.compile(r"/api/credentials"), "_post_credentials"),
+    ("POST", re.compile(r"/api/credentials/verify"), "_post_credentials_verify"),
     ("GET", re.compile(r"/api/attention/dismissed"), "_get_attention_dismissed"),
     ("POST", re.compile(r"/api/attention/dismiss"), "_post_attention_dismiss"),
     ("POST", re.compile(r"^/api/notifications/test$"), "_post_notifications_test"),
@@ -2892,6 +2893,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
         self.server.provider_probe_cache.invalidate(self.server.credentials_path)
         self._send_json(200, statuses)
+
+    def _post_credentials_verify(self) -> None:
+        """Ask one service whether it accepts the stored key; the reply carries the status, never the key."""
+        from . import credential_verify
+
+        key = _text_field(self._read_json_body(), "provider_key")
+        result = credential_verify.verify_credential(
+            key, cfg=self.server.loader.current, credentials_path=self.server.credentials_path,
+            assistant_path=self.server.assistant_config_path,
+        )
+        self._send_json(200, result)
 
     def _get_attention_dismissed(self) -> None:
         path = _dismissed_alerts_path(self.server.credentials_path)

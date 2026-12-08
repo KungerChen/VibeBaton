@@ -1947,6 +1947,10 @@ export interface Messages {
     placeholder: string;
     savedToast: string;
     clearedToast: string;
+    check: string;
+    checking: string;
+    verify: Record<'valid' | 'invalid' | 'unknown' | 'not_set' | 'unsupported', string>;
+    reasons: Record<'network' | 'rate_limited' | 'unexpected_status' | 'workspace_required' | 'no_endpoint', string>;
   };
   wizard: {
     fields: {
@@ -3239,6 +3243,22 @@ export const MESSAGES: Record<Locale, Messages> = {
       placeholder: 'Paste the key or token',
       savedToast: 'Credential saved',
       clearedToast: 'Credential cleared',
+      check: 'Check',
+      checking: 'Checking...',
+      verify: {
+        valid: 'Valid: the service accepted this key',
+        invalid: 'Invalid: the service rejected this key',
+        unknown: 'Could not confirm',
+        not_set: 'Not set',
+        unsupported: 'This key cannot be checked online',
+      },
+      reasons: {
+        network: 'Service unreachable',
+        rate_limited: 'Rate limited, try again later',
+        unexpected_status: 'Unexpected response',
+        workspace_required: 'The key was accepted, but calls must name a workspace (anthropic-workspace-id)',
+        no_endpoint: 'No HTTP endpoint is set for the assistant',
+      },
     },
     wizard: {
       fields: {
@@ -4626,6 +4646,22 @@ export const MESSAGES: Record<Locale, Messages> = {
       placeholder: '粘贴密钥或令牌',
       savedToast: '凭据已保存',
       clearedToast: '凭据已清除',
+      check: '检查',
+      checking: '正在检查…',
+      verify: {
+        valid: '有效：服务已接受此密钥',
+        invalid: '无效：服务拒绝了此密钥',
+        unknown: '无法确认',
+        not_set: '未设置',
+        unsupported: '此密钥无法在线检查',
+      },
+      reasons: {
+        network: '连不上服务',
+        rate_limited: '请求过于频繁，稍后再试',
+        unexpected_status: '服务返回了意外的响应',
+        workspace_required: '密钥已通过认证，但调用时必须指定工作区（anthropic-workspace-id）',
+        no_endpoint: '助手未设置 HTTP 端点',
+      },
     },
     wizard: {
       fields: {
