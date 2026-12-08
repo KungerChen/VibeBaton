@@ -28,9 +28,10 @@ describe('Assistant copy', () => {
   test('uses the agreed tier labels and context divider', () => {
     expect(ASSISTANT_STRINGS.en.tierLabels).toEqual({
       query_on_demand: 'Can query the project on demand',
-      page_only: 'Based on the current page only',
+      page_only: 'Based on the current page and run list',
       offline: 'Offline guide',
     });
+    expect(ASSISTANT_STRINGS.zh.tierLabels.page_only).toBe('依据当前页面与运行列表');
     expect(ASSISTANT_STRINGS.en.divider).toBe('Earlier conversation was tidied automatically');
   });
 

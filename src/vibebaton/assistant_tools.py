@@ -270,3 +270,7 @@ def call_tool(name: str, context: ToolContext, arguments: object) -> ToolResult:
         except RepoPathError as exc:
             result = reject(name, str(exc), exc.code)
     return finalize_result(result)
+
+
+# Register the location directory once the shared tool contracts are defined.
+from . import assistant_tools_locations as _assistant_tools_locations

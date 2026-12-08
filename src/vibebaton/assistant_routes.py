@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from .studio_locations import format_route, location, parse_route
+from .studio_locations import ParsedRoute, format_route, location, parse_route
 
 
-def _canonical_route(
-    page: str, params: dict[str, str], subs: list[tuple[str, dict[str, str]]], workspace: str | None,
-) -> str:
-    """Rebuild an address from parsed parts, keeping registry order and encoding."""
+def describe_route(parsed: ParsedRoute) -> tuple[str, str, str]:
+    """Return the canonical hash and its Chinese and English labels."""
+    page, params, subs, workspace = parsed
     page_values = dict(params)
     if workspace is not None:
         page_values["workspace"] = workspace
@@ -21,7 +20,8 @@ def _canonical_route(
         _, separator, query = format_route(sub_id, values).partition("?")
         if separator:
             canonical += ("&" if "?" in canonical else "?") + query
-    return canonical
+    target = location(subs[-1][0] if subs else page)
+    return canonical, target["label_zh"], target["label_en"]
 
 
 def validate_route(route: object) -> tuple[str, str, str]:
@@ -33,9 +33,6 @@ def validate_route(route: object) -> tuple[str, str, str]:
     if not isinstance(route, str) or not route or any(c in route for c in "\r\n\t\0"):
         raise ValueError("Invalid Studio route.")
     try:
-        page, params, subs, workspace = parse_route(route)
-        target = subs[-1][0] if subs else page
-        entry = location(target)
-        return _canonical_route(page, params, subs, workspace), entry["label_zh"], entry["label_en"]
+        return describe_route(parse_route(route))
     except ValueError:
         raise ValueError("Invalid Studio route.") from None

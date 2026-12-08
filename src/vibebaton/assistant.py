@@ -27,7 +27,7 @@ from .assistant_memory import LogEntry, MemoryStore, append_log_entries, render_
 from .assistant_probe import DefaultChoice, TierDecision
 from .assistant_profile import AssistantProfile, render_persona_section
 from .assistant_tools import REGISTRY, REPO_READ_TOOLS, AssistantView, ToolContext, ToolResult, call_tool, reject
-from .assistant_tools_run import _RunEvidenceStore
+from .assistant_tools_run import _RunEvidenceStore, build_studio_directory
 from .assistant_transport import (
     CancelToken, ChatMessage, ContextTooLongError, TokenUsage, ToolCall, ToolSpec,
     TransportError, TransportResult, run_read_only_cli,
@@ -658,7 +658,13 @@ class _ModelCalls:
         except ContextTooLongError:
             # A provider may have a smaller window than the configured estimate.
             del self.parts[first_delta:]
-            self._compact(messages, min(budget, max(1, estimate_messages_tokens(messages) // 2)))
+            total = estimate_messages_tokens(messages)
+            retained = 0
+            if proposal_context is not None:
+                # The system message and current page data are required on the retry.
+                retained = estimate_messages_tokens((messages[0], messages[-1]))
+            retry_budget = retained + (total - retained) // 2
+            self._compact(messages, min(budget, max(1, retry_budget)))
             return self._request(messages, tools, show_text=True, proposal_context=proposal_context)
 
 
@@ -873,16 +879,18 @@ def answer(
             # A changed selection must never bring earlier project facts into prefetch.
             previous = session._prompt_history if session._prompt_scope == scope else []
         context = ToolContext(evidence, repo_root, project, selected, readiness, turn=turn)
-        facts: dict[str, object] = {}
-        if tool_tier and selected.get("run_id"):
-            facts = {"run_id": selected["run_id"], "task_id": selected.get("task_id")}
-        elif not tool_tier:
+        data: dict[str, object] = {"question": message}
+        if tool_tier:
+            if selected.get("run_id"):
+                data["current_view"] = {"run_id": selected["run_id"], "task_id": selected.get("task_id")}
+        else:
             facts = _prefetch(context, failed, calls, references)
             if REPO_READ_TOOLS.intersection(facts) or _has_gate_output(facts):
                 turn.after_repo_read = True
-        current = user if not facts else replace(user, content=json.dumps({
-            "question": message, "current_view" if tool_tier else "current_view_facts": facts,
-        }, ensure_ascii=False))
+            if facts:
+                data["current_view_facts"] = facts
+            data["studio_directory"] = build_studio_directory(evidence)
+        current = replace(user, content=json.dumps(data, ensure_ascii=False)) if len(data) > 1 else user
         kernel = build_system_prompt(locale, action_fences=not tool_tier)
         memory_section = render_memory_section(memories, locale)
         persona_section = render_persona_section(profile, locale) if profile is not None else ""

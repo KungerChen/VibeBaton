@@ -139,8 +139,15 @@ class AssistantChatCase(unittest.TestCase):
             "    print('fixture ready')\n"
             "    raise SystemExit(0)\n"
             "prompt = sys.stdin.read()\n"
+            "header, separator, serialized = prompt.partition('\\n\\nConversation data (JSON):\\n')\n"
+            "messages = json.loads(serialized)\n"
+            "current = json.loads(messages[-1]['content'])\n"
+            "current.pop('studio_directory', None)\n"
+            "messages[-1]['content'] = json.dumps(current)\n"
+            "scoped_prompt = header + separator + json.dumps(messages)\n"
             "receipt = {'argv': sys.argv[1:], 'cwd': os.getcwd(), 'pid': os.getpid(),\n"
-            f"    'viewed': {RUN_A!r} in prompt and {ALPHA_COMMAND!r} in prompt, 'other': {RUN_B!r} in prompt}}\n"
+            f"    'viewed': {RUN_A!r} in scoped_prompt and {ALPHA_COMMAND!r} in scoped_prompt,\n"
+            f"    'other': {RUN_B!r} in scoped_prompt}}\n"
             f"record = Path({str(record)!r})\n"
             "pending = record.with_suffix('.tmp')\n"
             "pending.write_text(json.dumps(receipt), encoding='utf-8')\n"
@@ -411,6 +418,9 @@ class AssistantChatIntegrationTests(AssistantChatCase):
         bodies = [request.json_body for request in upstream.requests]
         for body in bodies:
             self.assertNotIn("tools", body)
+            current = json.loads(body["messages"][-1]["content"])
+            current.pop("studio_directory", None)
+            body["messages"][-1]["content"] = json.dumps(current, ensure_ascii=False)
         a, b, failed, *unselected = [body["messages"][-1]["content"] for body in bodies]
         facts = json.loads(a)["current_view_facts"]
         self.assertEqual(set(facts), {"get_task_detail", "get_run_state"})
@@ -423,7 +433,7 @@ class AssistantChatIntegrationTests(AssistantChatCase):
             self.assertNotIn(earlier, json.dumps(bodies[1]))
         self.assertEqual(set(json.loads(failed)["current_view_facts"]), {"get_run_state", "get_failure_diagnosis"})
         self.assertNotIn(RUN_B, json.dumps(bodies[2]))
-        self.assertEqual(unselected, ["Question 3", "Question 4", "Question 5"])
+        self.assertEqual([json.loads(item) for item in unselected], [{"question": f"Question {idx}"} for idx in (3, 4, 5)])
         for body in bodies[3:]:
             for marker in (RUN_A, TASK_A, RUN_B, TASK_B, "foreign-run-marker", "workspace-document-marker", str(self.repo)):
                 self.assertNotIn(marker, json.dumps(body))
@@ -491,7 +501,9 @@ class AssistantChatIntegrationTests(AssistantChatCase):
         self.assertIn(early_text, summary_request["messages"][-1]["content"])
         self.assertIn("commands and their exit codes", summary_request["messages"][-1]["content"])
         self.assertIn(summary, retry["messages"][1]["content"])
-        self.assertEqual(retry["messages"][-1]["content"], "A later question")
+        current = json.loads(retry["messages"][-1]["content"])
+        current.pop("studio_directory", None)
+        self.assertEqual(current, {"question": "A later question"})
         self.assertNotIn(early_text, json.dumps(retry))
         [divider] = [payload["divider"] for kind, payload in events if kind == "status" and "divider" in payload]
         self.assertEqual(divider["kind"], "compacted")
@@ -504,7 +516,7 @@ class AssistantChatIntegrationTests(AssistantChatCase):
             completion("A first answer. " * 40), completion("Earlier question condensed."),
             completion("Second answer."), completion("Third answer."),
         ]))
-        self.api_settings(upstream, advanced=AdvancedConfig(context_window_tokens=1500, compact_ratio=0.8))
+        self.api_settings(upstream, advanced=AdvancedConfig(context_window_tokens=3800, compact_ratio=0.8))
         session_id = self.done(self.ask(early_text), "A first answer. " * 40)["session_id"]
         self.done(self.ask("Second question", session_id=session_id), "Second answer.")
         self.done(self.ask("Third question", session_id=session_id), "Third answer.")

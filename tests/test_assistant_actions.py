@@ -21,11 +21,29 @@ from vibebaton.assistant_boundaries import (
     BOUNDARY_CREDENTIALS, BOUNDARY_ENGINE_STATE, BOUNDARY_FINAL_MERGE, BOUNDARY_OUTSIDE_WORKSPACE,
     BOUNDARY_RUN_IN_PROGRESS, boundary_text,
 )
+from vibebaton.assistant_tools_actions import TOOLS
 from vibebaton.config import ALLOWED_BUDGET_PROFILES
 from vibebaton.web_server import _CanvasHTTPServer, create_server
 
 
 BUDGET_ACTION = "set_budget_profile"
+
+
+class ActionToolSchemaTests(unittest.TestCase):
+    def test_open_view_offers_route_and_registry_location_arguments(self) -> None:
+        tool = TOOLS["open_view"]
+        self.assertEqual(tool.parameters, {
+            "type": "object",
+            "properties": {
+                "route": {"type": "string"},
+                "location": {"type": "string"},
+                "params": {"type": "object", "additionalProperties": {"type": "string"}},
+                "navigate_now": {"type": "boolean"},
+            },
+            "additionalProperties": False,
+        })
+        self.assertIn("either a route or a location ID with its params", tool.description)
+        self.assertIn("navigate_now", tool.description)
 
 
 class CardRegistryTests(unittest.TestCase):

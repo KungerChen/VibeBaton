@@ -345,7 +345,10 @@ export interface BoundaryView {
 }
 
 export interface NavigateView {
-  readonly route: StudioDestination;
+  readonly route: StudioDestination & {
+    /** Auto-open this live link once. This flag travels with the route through the panel. */
+    readonly navigateNow?: true;
+  };
   readonly label: string;
 }
 

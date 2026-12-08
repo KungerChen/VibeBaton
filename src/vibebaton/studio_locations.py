@@ -268,8 +268,17 @@ RouteParams = dict[str, str]
 ParsedRoute = tuple[str, RouteParams, list[tuple[str, RouteParams]], str | None]
 
 
-def _invalid(reason: str) -> ValueError:
-    return ValueError(f"Invalid Studio route: {reason}")
+class InvalidStudioRoute(ValueError):
+    """An address error with the known page and target available for fallback."""
+
+    def __init__(self, reason: str, *, location_id: str | None = None) -> None:
+        super().__init__(f"Invalid Studio route: {reason}")
+        self.location_id = location_id
+        self.parsed: ParsedRoute | None = None
+
+
+def _invalid(reason: str) -> InvalidStudioRoute:
+    return InvalidStudioRoute(reason)
 
 
 def location(location_id: str) -> StudioLocation:
@@ -337,7 +346,8 @@ def _parse_page(raw: str, path: str, registry: Sequence[StudioLocation]) -> tupl
                 raise _invalid("malformed runId encoding")
             try:
                 run_id = unquote(encoded_id, errors="strict")
-            except UnicodeDecodeError:
+                run_id.encode("utf-8")
+            except UnicodeError:
                 raise _invalid("malformed runId encoding") from None
             if not run_id.strip():
                 raise _invalid("runId is empty")
@@ -345,7 +355,9 @@ def _parse_page(raw: str, path: str, registry: Sequence[StudioLocation]) -> tupl
     raise _invalid("unknown page")
 
 
-def _validate_parameter(name: str, spec: LocationParam, value: str) -> None:
+def _validate_parameter(
+    name: str, spec: LocationParam, value: str, *, location_id: str | None = None,
+) -> None:
     kind = spec["type"]
     if kind == "enum":
         valid = value in spec["values"]
@@ -359,7 +371,7 @@ def _validate_parameter(name: str, spec: LocationParam, value: str) -> None:
     else:
         valid = bool(value.strip())
     if not valid:
-        raise _invalid(f"invalid value for {name!r}: {value!r}")
+        raise InvalidStudioRoute(f"invalid value for {name!r}: {value!r}", location_id=location_id)
 
 
 def _parse_subs(
@@ -393,7 +405,7 @@ def _parse_subs(
         sub_params: RouteParams = {}
         for name, spec in entry["params"].items():
             value = query[name]
-            _validate_parameter(name, spec, value)
+            _validate_parameter(name, spec, value, location_id=entry["id"])
             sub_params[name] = value
         used.update(fixed, sub_params)
         subs.append((entry["id"], sub_params))
@@ -422,15 +434,20 @@ def parse_route(route: str, *, registry: Sequence[StudioLocation] = LOCATIONS) -
     if "recipeHash" in params:
         return page["id"], params, [], None
 
-    query: RouteParams = {}
-    for name, value in parse_qsl(_query_text(raw_query), keep_blank_values=True):
-        if name in query:
-            raise _invalid(f"duplicate parameter {name!r}")
-        query[name] = value
-    workspace = query.pop("workspace", None)
-    if workspace is not None and (not workspace or "runId" not in params):
-        raise _invalid("workspace must be nonempty and used on a run address")
-    subs = _parse_subs(page, query, registry) if query else []
+    try:
+        query: RouteParams = {}
+        for name, value in parse_qsl(_query_text(raw_query), keep_blank_values=True):
+            if name in query:
+                raise _invalid(f"duplicate parameter {name!r}")
+            query[name] = value
+        workspace = query.pop("workspace", None)
+        if workspace is not None and (not workspace or "runId" not in params):
+            raise _invalid("workspace must be nonempty and used on a run address")
+        subs = _parse_subs(page, query, registry) if query else []
+    except InvalidStudioRoute as error:
+        failed = [(error.location_id, {})] if error.location_id is not None else []
+        error.parsed = (page["id"], params, failed, None)
+        raise
     return page["id"], params, subs, workspace
 
 

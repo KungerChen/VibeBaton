@@ -133,6 +133,17 @@ class FenceStripperTests(unittest.TestCase):
         ])
         self.assertEqual(stripper.malformed, 0)
 
+    def test_open_view_in_a_fence_requires_a_route_string(self) -> None:
+        payloads = (
+            '{"location": "page.blueprint"}',
+            '{"open_view": {"location": "page.blueprint", "params": {}}}',
+        )
+        text = "".join(f"{ACTION_FENCE}\n{payload}\n```\n" for payload in payloads)
+        stripper, deltas = drain([text])
+        self.assertEqual("".join(deltas), "")
+        self.assertEqual(stripper.blocks(), [])
+        self.assertEqual(stripper.malformed, len(payloads))
+
     def test_unterminated_fence_is_malformed_and_withholds_everything(self) -> None:
         for finish in ("", "\n", "\nstill inside"):
             with self.subTest(finish=repr(finish)):

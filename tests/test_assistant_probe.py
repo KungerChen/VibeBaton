@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from tests.http_mock_server import MockChatCompletionsServer, MockResponse
+from tests.test_assistant_chat_integration import AssistantChatCase
 from vibebaton import assistant_probe
 from vibebaton.assistant_config import ApiConfig, AssistantConfig, ProbeResult
 from vibebaton.assistant_probe import (
@@ -316,6 +317,24 @@ class TestProbeCombinations(unittest.TestCase):
         self.assertFalse(outcome.ready)
         self.assertEqual(outcome.calls, ())
         transport.assert_not_called()
+
+
+class TestPageTierToolExposure(AssistantChatCase):
+    def test_http_page_tiers_offer_directory_data_without_tools(self) -> None:
+        answer = "Open Blueprint."
+        for tier, stream, reply in (
+            (PAGE_ONLY, False, _completion(answer)),
+            (PAGE_ONLY_STREAM, True, _sse_text([answer])),
+        ):
+            with self.subTest(tier=tier), MockChatCompletionsServer([reply]) as endpoint:
+                self.api_settings(endpoint, stream=stream)
+                self.assertEqual(self.done(self.ask("Where can I start?"), answer)["tier"], tier)
+
+                [request] = endpoint.requests
+                body = json.loads(request.body)
+                self.assertNotIn("tools", body)
+                current = json.loads(body["messages"][-1]["content"])
+                self.assertIn(["page.blueprint", "#/blueprint"], current["studio_directory"]["locations"])
 
 
 class TestProbeFailures(unittest.TestCase):

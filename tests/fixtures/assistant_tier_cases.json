@@ -5,7 +5,7 @@
     "mode": "api",
     "cli_ready": false,
     "tier": "page_only",
-    "display": { "tier": "page_only", "en": "Based on the current page only", "zh": "仅依据当前页面" }
+    "display": { "tier": "page_only", "en": "Based on the current page and run list", "zh": "依据当前页面与运行列表" }
   },
   {
     "id": "api-streamed-text",
@@ -13,7 +13,7 @@
     "mode": "api",
     "cli_ready": false,
     "tier": "page_only_stream",
-    "display": { "tier": "page_only", "en": "Based on the current page only", "zh": "仅依据当前页面" }
+    "display": { "tier": "page_only", "en": "Based on the current page and run list", "zh": "依据当前页面与运行列表" }
   },
   {
     "id": "api-non-streamed-tools",
@@ -85,7 +85,7 @@
     "mode": "default",
     "cli_ready": true,
     "tier": "cli_page_only",
-    "display": { "tier": "page_only", "en": "Based on the current page only", "zh": "仅依据当前页面" }
+    "display": { "tier": "page_only", "en": "Based on the current page and run list", "zh": "依据当前页面与运行列表" }
   },
   {
     "id": "default-falls-back-after-failed-http",
@@ -93,7 +93,7 @@
     "mode": "default",
     "cli_ready": true,
     "tier": "cli_page_only",
-    "display": { "tier": "page_only", "en": "Based on the current page only", "zh": "仅依据当前页面" }
+    "display": { "tier": "page_only", "en": "Based on the current page and run list", "zh": "依据当前页面与运行列表" }
   },
   {
     "id": "default-offline-without-cli",
@@ -109,7 +109,7 @@
     "mode": "cli",
     "cli_ready": true,
     "tier": "cli_page_only",
-    "display": { "tier": "page_only", "en": "Based on the current page only", "zh": "仅依据当前页面" }
+    "display": { "tier": "page_only", "en": "Based on the current page and run list", "zh": "依据当前页面与运行列表" }
   },
   {
     "id": "cli-without-launcher",

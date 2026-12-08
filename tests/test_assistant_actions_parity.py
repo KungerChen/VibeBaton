@@ -15,8 +15,12 @@ import threading
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
-from tests.assistant_fixtures import make_workspace_pair
+from tests.assistant_fixtures import ScriptedModel, ScriptedReply, make_workspace_pair
+from tests.http_mock_server import MockChatCompletionsServer
+from tests.test_assistant_chat_integration import RUN_B, TASK_B, AssistantChatCase, tool_call
+from vibebaton import web_assistant
 from vibebaton.assistant_actions import ActionContext, propose
 from vibebaton.assistant_actions_config import (
     APPROVAL_POLICY_ACTION, LIMITS_ACTION, ROLE_MODEL_ACTION,
@@ -130,3 +134,61 @@ class RoleModelCardParityTests(_ActionRestParityTestCase):
             ROLE_MODEL_ACTION, {"role": "L0", "model": "gpt-6.2-sol@high", "provider": "host_native"},
             "PUT", "/api/config/roles/L0", {"model": "gpt-6.2-sol@high", "provider": "host_native"},
         )
+
+
+class NavigationToolParityTests(AssistantChatCase):
+    def test_both_tool_tiers_list_locations_and_open_validated_links(self) -> None:
+        self.seed_runs()
+        for stream, tier in ((False, "query_on_demand_typewriter"), (True, "query_on_demand_stream")):
+            with self.subTest(tier=tier), MockChatCompletionsServer([]) as endpoint:
+                self.api_settings(endpoint, stream=stream, tools=True)
+                model = ScriptedModel([
+                    ScriptedReply(tool_calls=(tool_call("directory", "list_locations"),)),
+                    ScriptedReply(tool_calls=(
+                        tool_call("task", "open_view", location="run.build.task",
+                                  params={"runId": RUN_B, "task": TASK_B}, navigate_now=True),
+                        tool_call("pricing", "open_view", route="#/settings/data?dialog=pricing", navigate_now=True),
+                    )),
+                    "Here are the links.",
+                ])
+                with patch.object(web_assistant, "chat_completions", side_effect=model.http) as transport:
+                    events = self.ask("Open the build task and show me model pricing.")
+
+                self.assertEqual(self.done(events, "Here are the links.")["tier"], tier)
+                tools = transport.call_args_list[0].kwargs["tools"]
+                self.assertCountEqual([tool.name for tool in tools], [
+                    "get_studio_context", "list_locations", "list_runs", "get_run_state", "get_task_detail",
+                    "get_gate_log", "get_plan_lint", "get_failure_diagnosis", "get_git_summary",
+                    "list_repo_files", "search_repo_code", "read_repo_file", "open_view", "report_boundary",
+                    "propose_set_budget_profile", "propose_set_project_approval_policy", "propose_set_project_limits",
+                    "propose_set_role_model", "propose_save_memory", "propose_pause_run", "propose_resume_run",
+                    "propose_set_run_approval_policy", "propose_run_role_doctor", "propose_scan_cli_registry",
+                    "propose_init_git", "propose_switch_workspace",
+                ])
+                schemas = {tool.name: tool.parameters for tool in tools}
+                self.assertEqual(schemas["list_locations"], {
+                    "type": "object", "properties": {}, "additionalProperties": False,
+                })
+                self.assertEqual(schemas["open_view"], {
+                    "type": "object", "additionalProperties": False, "properties": {
+                        "route": {"type": "string"}, "location": {"type": "string"},
+                        "params": {"type": "object", "additionalProperties": {"type": "string"}},
+                        "navigate_now": {"type": "boolean"},
+                    },
+                })
+
+                _, directory_request, navigation_request = model.requests
+                assert isinstance(directory_request, tuple) and isinstance(navigation_request, tuple)
+                directory = json.loads(directory_request[-1].content or "")
+                self.assertTrue(directory["ok"])
+                [task_location] = [item for item in directory["data"]["locations"] if item["id"] == "run.build.task"]
+                self.assertEqual(task_location["example_route"], "#/run/{runId}/build?task={taskId}")
+                task = {"route": f"#/run/{RUN_B}/build?task={TASK_B}", "label": "Build task", "navigate_now": True}
+                pricing = {"route": "#/settings/data?dialog=pricing", "label": "Model pricing"}
+                self.assertEqual([
+                    {key: value for key, value in data.items() if key != "session_id"}
+                    for event, data in events if event == "navigate"
+                ], [task, pricing])
+                pricing_reply = json.loads(navigation_request[-1].content or "")
+                self.assertTrue(pricing_reply["ok"])
+                self.assertEqual(pricing_reply["data"], {**pricing, "navigate_now_ignored": "dialog"})

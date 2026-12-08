@@ -10,15 +10,18 @@ from __future__ import annotations
 from collections.abc import Mapping
 from urllib.parse import quote
 
-from . import assistant_actions
+from . import assistant_actions, studio_locations
 from .assistant_action_fence import ACTION_FENCE_INFO, ActionBlock
 from .assistant_actions import ActionDef, ActionError
 from .assistant_boundaries import (
     BOUNDARY_CREDENTIALS, BOUNDARY_ENGINE_STATE, BOUNDARY_FINAL_MERGE,
     BOUNDARY_OUTSIDE_WORKSPACE, BOUNDARY_RUN_IN_PROGRESS, boundary_text,
 )
-from .assistant_routes import validate_route
+from .assistant_routes import describe_route
 from .assistant_tools import REGISTRY, ToolContext, ToolDef, ToolResult, call_tool, reject
+from .db import StateStore
+from .schemas import RunStatus
+from .studio_locations import InvalidStudioRoute, ParsedRoute, StudioLocation
 
 
 _CARD_LIMIT = 3
@@ -30,6 +33,14 @@ _BOUNDARY_CODES = (
     BOUNDARY_ENGINE_STATE, BOUNDARY_CREDENTIALS, BOUNDARY_OUTSIDE_WORKSPACE,
     BOUNDARY_FINAL_MERGE, BOUNDARY_RUN_IN_PROGRESS,
 )
+_OPEN_VIEW_PROPERTIES = {
+    "route": {"type": "string"},
+    "location": {"type": "string"},
+    "params": {"type": "object", "additionalProperties": {"type": "string"}},
+    "navigate_now": {"type": "boolean"},
+}
+_RUN_PAGES = {"run.build", "run.signoff"}
+_WORKSPACE_REASON = "Studio sets workspace for navigation. Omit workspace from the address and params."
 
 
 def _proposal_tool(action: ActionDef) -> ToolDef:
@@ -65,20 +76,172 @@ def _proposal_tool(action: ActionDef) -> ToolDef:
                    parameters=action.params_schema, handler=handler)
 
 
-def _open_view(context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
-    if arguments.keys() != {"route"}:
-        return reject("open_view", "Provide only the route argument.")
+def _access_error(entry: StudioLocation) -> str | None:
+    access = entry["assistant"]
+    if access != "allowed":
+        return f"Location {entry['id']!r} has assistant access {access!r}."
+    return None
+
+
+def _parse_open_view(arguments: Mapping[str, object]) -> ParsedRoute:
+    if "route" in arguments:
+        route = arguments["route"]
+        if not isinstance(route, str) or any(c in route for c in "\r\n\t\0"):
+            raise InvalidStudioRoute("expected a hash address")
+        return studio_locations.parse_route(route)
+
+    location_id = arguments["location"]
+    params = arguments.get("params", {})
+    if not isinstance(location_id, str):
+        raise InvalidStudioRoute("expected a location ID")
+    if not isinstance(params, dict) or any(
+        not isinstance(key, str) or not isinstance(value, str) for key, value in params.items()
+    ):
+        raise InvalidStudioRoute("expected params to be an object with string values")
+
+    entry = studio_locations.location(location_id)
     try:
-        route, label_zh, label_en = validate_route(arguments["route"])
-    except ValueError as exc:
-        return reject("open_view", str(exc))
+        if "workspace" in params:
+            raise InvalidStudioRoute(_WORKSPACE_REASON)
+        if reason := _access_error(entry):
+            raise InvalidStudioRoute(reason)
+        return studio_locations.parse_route(studio_locations.format_route(location_id, params))
+    except InvalidStudioRoute as error:
+        page = studio_locations.page_of(location_id)
+        target = entry["route"]
+        if target is not None and target["path"] is None:
+            host = params.get("page", page)
+            if host in target["attach_to"]:
+                page = host
+        page_params = {"runId": params["runId"]} if page in _RUN_PAGES and "runId" in params else {}
+        subs = [(location_id, {})] if location_id != page and "workspace" not in params else []
+        error.parsed = (page, page_params, subs, None)
+        raise
+
+
+def _run_page(status: str) -> str:
+    return "run.signoff" if status in {RunStatus.READY_FOR_FINAL_GATE, RunStatus.COMPLETED} else "run.build"
+
+
+def _view_error(parsed: ParsedRoute, store: StateStore) -> tuple[str, str] | None:
+    """Return the rejection reason and the location that failed validation."""
+    page, params, subs, workspace = parsed
+    if workspace is not None:
+        return _WORKSPACE_REASON, page
+    for location_id in (page, *(sub_id for sub_id, _ in subs)):
+        if reason := _access_error(studio_locations.location(location_id)):
+            return reason, location_id
+
+    run_id = params.get("runId")
+    if run_id is None:
+        return None
+    # Import on demand to preserve tool registration order.
+    from .assistant_tools_run import _RunEvidenceStore
+
+    evidence = _RunEvidenceStore(store)
+    run = evidence.get_run(run_id)
+    if run is None:
+        return f"Run {run_id!r} is not recorded in this workspace.", page
+    status = run["status"]
+    actual_page = _run_page(status)
+    if page != actual_page:
+        stage = studio_locations.location(actual_page)["label_en"]
+        return f"Run {run_id!r} is in the {stage} stage.", page
+    for sub_id, values in subs:
+        if sub_id == "run.build.failure" and status != RunStatus.FAILED:
+            return "The failure panel requires a FAILED run.", sub_id
+        if (task := values.get("task")) is not None and not any(
+            row["id"] == task for row in evidence.get_tasks(run_id)
+        ):
+            return f"Run {run_id!r} has no task {task!r}.", sub_id
+        if (milestone := values.get("milestone")) is not None and not any(
+            row["id"] == milestone for row in evidence.get_milestones(run_id)
+        ):
+            return f"Run {run_id!r} has no milestone {milestone!r}.", sub_id
+    return None
+
+
+def nearest_valid_parent(parsed: ParsedRoute, store: StateStore) -> tuple[str, str, str] | None:
+    """Return the canonical parent route and its bilingual labels for a rejected address.
+
+    The parsed parts may contain just the recognized page and rejected target.
+    """
+    page, params, subs, _ = parsed
+    if page in _RUN_PAGES:
+        from .assistant_tools_run import _RunEvidenceStore
+
+        try:
+            studio_locations.format_route(page, params)
+        except InvalidStudioRoute:
+            run = None
+        else:
+            run = _RunEvidenceStore(store).get_run(params["runId"])
+        if run is None:
+            page, params, subs = "page.blueprint", {}, []
+        elif page != (actual_page := _run_page(run["status"])):
+            page, subs = actual_page, []
+
+    target, target_params = subs[-1] if subs else (page, {})
+    for parent in dict.fromkeys((*studio_locations.parent_chain(target), page)):
+        entry = studio_locations.location(parent)
+        route = entry["route"]
+        if route is None:
+            continue
+        values = {key: value for key, value in target_params.items() if key in entry["params"]}
+        if route["path"] is None:
+            values["page"] = page
+        if page in _RUN_PAGES:
+            values.update(params)
+        try:
+            candidate = studio_locations.parse_route(studio_locations.format_route(parent, values))
+        except InvalidStudioRoute:
+            continue
+        if _view_error(candidate, store) is None:
+            return describe_route(candidate)
+    return None
+
+
+def _reject_open_view(context: ToolContext, reason: str, parsed: ParsedRoute | None) -> ToolResult:
+    result = reject("open_view", reason)
+    if parsed is not None and (fallback := nearest_valid_parent(parsed, context.store)) is not None:
+        route, label_zh, label_en = fallback
+        result.data.update(
+            fallback_route=route,
+            fallback_label=label_zh if context.view.get("locale") == "zh" else label_en,
+        )
+    return result
+
+
+def _open_view(context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
+    if arguments.keys() - _OPEN_VIEW_PROPERTIES.keys():
+        return reject("open_view", "Unexpected open_view argument.")
+    if ("route" in arguments) == ("location" in arguments):
+        return reject("open_view", "Provide exactly one of route or location.")
+    if "params" in arguments and "location" not in arguments:
+        return reject("open_view", "Provide params only with location.")
+    if "navigate_now" in arguments and not isinstance(arguments["navigate_now"], bool):
+        return reject("open_view", "navigate_now must be a boolean.")
+    try:
+        parsed = _parse_open_view(arguments)
+    except InvalidStudioRoute as error:
+        return _reject_open_view(context, str(error), error.parsed)
+    if error := _view_error(parsed, context.store):
+        reason, target = error
+        page, params, subs, _ = parsed
+        return _reject_open_view(context, reason, (page, params, [sub for sub in subs if sub[0] == target], None))
     if context.turn is None:
         return reject("open_view", "Navigation links require a Studio chat turn.")
 
+    route, label_zh, label_en = describe_route(parsed)
     label = label_zh if context.view.get("locale") == "zh" else label_en
     payload: dict[str, object] = {"route": route, "label": label}
+    ignored = "navigate_now" in arguments and any(
+        studio_locations.location(sub_id)["kind"] == "dialog" for sub_id, _ in parsed[2]
+    )
+    if "navigate_now" in arguments and not ignored:
+        payload["navigate_now"] = arguments["navigate_now"]
     context.turn.events.append(("navigate", payload))
-    return ToolResult(ok=True, data=payload)
+    return ToolResult(ok=True, data={**payload, "navigate_now_ignored": "dialog"} if ignored else payload)
 
 
 def _report_boundary(context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
@@ -109,7 +272,13 @@ def dispatch_fenced_proposal(context: ToolContext, block: ActionBlock) -> bool:
     if "boundary" in block:
         return call_tool("report_boundary", context, {"code": block["boundary"]}).ok
     if "open_view" in block:
-        return call_tool("open_view", context, {"route": block["open_view"]}).ok
+        result = call_tool("open_view", context, {"route": block["open_view"]})
+        if result.ok:
+            return True
+        route, label = result.data.get("fallback_route"), result.data.get("fallback_label")
+        if context.turn is not None and isinstance(route, str) and isinstance(label, str):
+            context.turn.events.append(("navigate", {"route": route, "label": label}))
+            return True
     return False
 
 
@@ -142,9 +311,11 @@ TOOLS: dict[str, ToolDef] = {
 TOOLS.update({
     "open_view": ToolDef(
         name="open_view",
-        description="Offer a link to a Studio view, such as #/blueprint or #/settings/project.",
-        parameters={"type": "object", "properties": {"route": {"type": "string"}},
-                    "required": ["route"], "additionalProperties": False},
+        description=(
+            "Offer a link to a Studio view. Provide either a route or a location ID with its params. "
+            "Set navigate_now to true to request automatic navigation to a non-dialog view."
+        ),
+        parameters={"type": "object", "properties": _OPEN_VIEW_PROPERTIES, "additionalProperties": False},
         handler=_open_view,
     ),
     "report_boundary": ToolDef(
