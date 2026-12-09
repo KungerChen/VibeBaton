@@ -4470,3 +4470,26 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 用户配好的角色和模型不会带到新项目（中）。
 - **建议**：下一期做「新项目首跑可靠性」，范围见试点文档「建议的下一期」，待用户拍板。
 - **其他**：Studio 已切回 VibeBaton 项目。原仓库 WorkSchedule-Automation 没有改动。
+
+<a id="20261209-051559-p19-draft"></a>
+### [20261209-051559-p19-draft] 起草 Phase 19「新项目首跑可靠性」（未立项）
+
+- **起因**：外部试点后用户说「起草 RFC」。草稿是 `docs/RFC_STUDIO_WORKBENCH_P19_DRAFT.md`，未立项。
+- **起草前核实**：
+  - 提交失败时，`_execute_task` 会在 `finally` 里删掉工作树，所以改动丢失（F09）。
+  - F08 的根因改判为：诊断提示词里带着已删除工作树的绝对路径，读取被沙箱拒绝。用同样的只读参数读工作目录内的文件可以读到；但「读目录外路径被拒」仍是推断，未用 agy 复现。
+  - `git var GIT_AUTHOR_IDENT` 在没有身份时返回 128。
+- **第一轮对抗复核**（阻断 3 / 应修 10 / 小问题 2）。最关键的一条：项目已有「默认身份」做法：
+  - `_make_first_commit` 和 `ensure_git_ready` 会写入本地 `VibeBaton <vibebaton@localhost>`；
+  - `_integrate_commits` 合并时也用这个身份；
+  - 这一行为由 `TestWorkspaceFirstCommit` 守着。
+
+  所以推荐方案从「拒绝发车」改为「沿用默认身份，补上已有提交、但没有身份的仓库」。调用点只放在 `_execute_run_claimed` 一处，发车、恢复、重试都会经过这里。其余各条都已改入草稿。
+- **第二轮对抗复核**（阻断 2 / 应修 5 / 小问题 8）：
+  - M3 的数据要经 `GuidedWorkbench` → `GuidedBrainstormStep` → `GuidedLaunchBar` 透传；
+  - `_workspace_info` 的新参数改为可选，其他调用方不受影响；
+  - 环境变量身份的语义、非 Git 工作区的处理、`--git-path` 返回相对路径、启动钩子挂在 `VibeBatonWebServer.__init__`、链接复用 `onOpenBudget` 等，都已改入。
+- **待用户拍板**（附推荐）：
+  1. 已有提交、但没有身份的仓库：沿用默认身份，还是拒绝发车；
+  2. 新项目的阵容：说明默认，还是加用户级配置，还是加「复制」按钮；
+  3. 补丁：只保存，还是自动复用。
