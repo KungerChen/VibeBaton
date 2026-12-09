@@ -4619,3 +4619,13 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **全量门禁**：`python scripts/run_tests_parallel.py` 跑完 201 个模块、2,549 项测试，跳过 12 项，退出码为 1。`test_cli_usage_billing`、`test_gate_feedback`、`test_gates` 和 `test_wave1_cli_sandbox` 各有一项单独复跑仍失败。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications` 和 `test_wave1_engine_git_db` 单独复跑通过。
 - **基线对照**：`631da4b` 的隔离源码快照复现了 `test_cli_usage_billing`、`test_gate_feedback`、`test_gates` 和 `test_wave1_cli_sandbox` 的四个进程超时或取消用例。对本轮单独创建的短时子进程执行 `taskkill /T /F` 返回 `Access denied`（退出码 1），子进程仍在运行。
 - **状态**：M2 已自测，待复审及用户验收。全量门禁待在可终止子进程的环境复验，RFC 的临时克隆人工复测安排在合入后。回退参考为本轮前的工作树提交 `631da4b`。
+
+<a id="20261209-142500-p20-merged"></a>
+### [20261209-142500-p20-merged] Phase 20 终审合入（e39fbab）
+
+- **运行**：`run-request-d64095185…e0e0`。M1、M2 均通过全部门禁与评审：M2 被驳回一次（运行摘要把超时归到错误的修复轮），修复一轮后通过。全程无人工介入。
+- **独立复核**：在运行分支 `634ffdb` 的独立工作树中，`python scripts/run_tests_parallel.py` 跑完 201 个模块、2549 项，0 失败、0 不稳定；`npm test` 163 个文件 2457 项通过；`npm run typecheck` 通过。人工读过 db/engine/diagnosis/evidence/前端 diff：重试 note 的计数在本轮 `milestone_fix_round` 事件写入之前完成，因此只在本 epoch 的第一轮非零修复中注入，与 RFC 一致。
+- **说明**：执行者 LOG 里记的四个模块"持久失败"是执行者沙箱里 `taskkill` 被拒（Access denied）造成的，在引擎门禁和独立复核中都没有复现。
+- **终审**：备份另一会话的 20 个文件后，分开暂存已跟踪文件和未跟踪文件，再调 finalize。客户端请求超时，但服务端继续跑完终审门禁，合入 `e39fbab`。还原时先 pop 未跟踪的 stash，再 pop 已跟踪的；20 个文件去掉回车后逐字节与备份一致（P20 与这些文件没有重叠）。
+- **收尾**：推送 main（c16c23c..e39fbab）、重建前端、重启 7860（health 200）、晋升种子（diagnosis.py 的 hash 与 HEAD 一致）。
+- **未做**：RFC 安排的临时克隆人工复测（用真实里程碑失败去验证诊断和带 note 重试），留待后续。
