@@ -13,10 +13,11 @@ import logging
 import re
 import threading
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 from .approval_policy import ApprovalPolicy, validate_idempotency_key
 from .cli_runner import CLIResult, invoke_provider
@@ -79,6 +80,7 @@ _ROLE_ORDER = ("brainstorm_and_final_gate", "tactical_planner", "milestone_revie
 _STALE_AFTER_SEC = 4 * 3600
 _GLOB_CHARS = set("*?[]{}")
 _JSON_BLOCK = re.compile(r"```json[ \t]*\r?\n(.*?)\r?\n[ \t]*```", re.S | re.I)
+_STALLED_REMEDIATION = re.compile(r"^Milestone .+ CLI failed \((stalled|timeout)\):")
 _STYLE_TEXT = {
     "tone": {
         "direct": "Direct: state the conclusion first, no pleasantries.",
@@ -134,6 +136,42 @@ class DiagnosisStart:
 # ----------------------------------------------------------------------
 # Deterministic facts and signals
 # ----------------------------------------------------------------------
+
+
+class _MilestoneReview(TypedDict):
+    verdict: str | None
+    summary: str
+    blocking_issues: list[Any]
+    fix_round: int | None
+    current_epoch: bool
+
+
+class _ReviewRejection(TypedDict):
+    event_id: int
+    actor: str
+    message: str
+
+
+_FixOutcome = Literal["applied", "error", "voided", "unknown"]
+_FIX_OUTCOMES: dict[str, _FixOutcome] = {
+    "milestone_fix_applied": "applied",
+    "milestone_fix_error": "error",
+    "milestone_fix_round_voided": "voided",
+}
+
+
+class _MilestoneFixRound(TypedDict):
+    round: int | None
+    outcome: _FixOutcome
+    actor: str | None
+    message: str | None
+
+
+class _MilestoneFailureFacts(TypedDict):
+    latest_review: _MilestoneReview | None
+    last_fix_artifact_key: str | None
+    review_rejections: list[_ReviewRejection]
+    fix_rounds: list[_MilestoneFixRound]
 
 
 def failure_epoch(events: Iterable[dict[str, Any]]) -> int:
@@ -275,10 +313,67 @@ def _commit_failure_summary(
     }
 
 
+def _latest_milestone_review(raw: str | None, *, current_epoch: bool) -> _MilestoneReview | None:
+    try:
+        review = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    if not isinstance(review, dict):
+        return None
+
+    summary = review.get("summary")
+    latest: _MilestoneReview = {
+        "verdict": review.get("verdict"),
+        "summary": summary[:1000] if isinstance(summary, str) else "",
+        "blocking_issues": [],
+        "fix_round": review.get("fix_round"),
+        "current_epoch": current_epoch,
+    }
+    issues = review.get("blocking_issues")
+    if isinstance(issues, list):
+        for issue in issues:
+            latest["blocking_issues"].append(issue)
+            if len(json.dumps(latest, ensure_ascii=False)) > 4000:
+                latest["blocking_issues"].pop()
+                break
+    return latest
+
+
+def _milestone_failure_facts(milestone: Mapping[str, Any], current: Iterable[dict[str, Any]]) -> _MilestoneFailureFacts:
+    milestone_id = milestone["id"]
+    artifact_prefix = f"milestone_{milestone_id}_fix_r"
+    artifact_key: str | None = None
+    rejections: deque[_ReviewRejection] = deque(maxlen=3)
+    fix_rounds: list[_MilestoneFixRound] = []
+    for event in current:
+        if event["milestone_id"] != milestone_id:
+            continue
+        kind = event["kind"]
+        if kind == "milestone_rejected":
+            rejections.append({"event_id": int(event["id"]), "actor": event["actor"], "message": event["message"][:2000]})
+        elif kind == "role_invoked" and not event["task_id"]:
+            key = _payload(event).get("artifact_key")
+            artifact_key = key if isinstance(key, str) and key.startswith(artifact_prefix) else None
+        elif kind == "milestone_fix_round":
+            fix_rounds.append({"round": _payload(event).get("round"), "outcome": "unknown", "actor": None, "message": None})
+        elif kind in _FIX_OUTCOMES and fix_rounds and fix_rounds[-1]["outcome"] == "unknown":
+            # Errors carry no round payload. Attribute the first matching result to the open round.
+            current_round = fix_rounds[-1]
+            if kind == "milestone_fix_round_voided" and _payload(event).get("round") != current_round["round"]:
+                continue
+            current_round.update(outcome=_FIX_OUTCOMES[kind], actor=event["actor"], message=event["message"][:500])
+    return {
+        "latest_review": _latest_milestone_review(milestone["review_json"], current_epoch=bool(rejections)),
+        "last_fix_artifact_key": artifact_key,
+        "review_rejections": list(rejections),
+        "fix_rounds": fix_rounds,
+    }
+
+
 def failure_facts(store: StateStore, run_id: str) -> dict[str, Any]:
     """The run record behind a failure, for display as is and as model context.
 
-    Task-level details cover the current failure only: events after the latest retry.
+    Event-based details cover the current failure only: events after the latest retry.
     """
     run = store.get_run(run_id)
     if run is None:
@@ -324,14 +419,21 @@ def failure_facts(store: StateStore, run_id: str) -> dict[str, Any]:
             task_entry["commit_failure"] = commit_failure
         failed_tasks.append(task_entry)
 
-    milestones = [{
-        "milestone_id": m["id"],
-        "status": m["status"],
-        "branch_name": m["branch_name"],
-        "gate_receipts": [
-            _receipt(r) for r in receipts if r["scope"] == "milestone" and r["target_id"] == m["id"]
-        ] if m["status"] == TaskStatus.FAILED.value else [],
-    } for m in store.get_milestones(run_id)]
+    milestones = []
+    for milestone in store.get_milestones(run_id):
+        milestone_id = milestone["id"]
+        entry: dict[str, Any] = {
+            "milestone_id": milestone_id,
+            "status": milestone["status"],
+            "branch_name": milestone["branch_name"],
+            "gate_receipts": [],
+        }
+        if milestone["status"] == TaskStatus.FAILED.value:
+            entry["gate_receipts"] = [
+                _receipt(r) for r in receipts if r["scope"] == "milestone" and r["target_id"] == milestone_id
+            ]
+            entry.update(_milestone_failure_facts(milestone, current))
+        milestones.append(entry)
 
     limit_state = compute_run_limit_state(events)
     return {
@@ -360,6 +462,8 @@ def failure_signals(facts: Mapping[str, Any]) -> dict[str, Any]:
     """Deterministic hints the model's category must agree with."""
     timed_out: list[str] = []
     out_of_scope: list[str] = []
+    milestone_review_rejected: list[str] = []
+    remediation_stalled: list[str] = []
     repeated = False
     for task in facts["failed_tasks"]:
         receipts = task["gate_receipts"]
@@ -373,15 +477,25 @@ def failure_signals(facts: Mapping[str, Any]) -> dict[str, Any]:
         if len(same) >= 2 and same[-1] == same[-2] and same[-1] not in (0, 124):
             repeated = True
     for milestone in facts["milestones"]:
+        milestone_id = milestone["milestone_id"]
         receipts = milestone["gate_receipts"]
         if receipts and receipts[-1]["exit_code"] == 124:
-            timed_out.append(milestone["milestone_id"])
+            timed_out.append(milestone_id)
+        if milestone.get("status") != TaskStatus.FAILED.value:
+            continue
+        if milestone.get("review_rejections"):
+            milestone_review_rejected.append(milestone_id)
+        rounds = milestone.get("fix_rounds")
+        if rounds and rounds[-1]["outcome"] == "error" and _STALLED_REMEDIATION.match(rounds[-1]["message"] or ""):
+            remediation_stalled.append(milestone_id)
     return {
         "timed_out": bool(timed_out),
         "timed_out_targets": timed_out,
         "exec_error": any(task["exec_errors"] for task in facts["failed_tasks"]),
         "out_of_scope_tests": sorted(out_of_scope),
         "repeated_gate_failure": repeated,
+        "milestone_review_rejected": milestone_review_rejected,
+        "remediation_stalled": remediation_stalled,
     }
 
 
@@ -713,6 +827,17 @@ def task_overlay(events: list[dict[str, Any]], task_id: str, allowed_paths: list
     return TaskOverlay(effective, "## Retry Note\n" + "\n".join(lines) if lines else "")
 
 
+def milestone_retry_note(events: list[dict[str, Any]], milestone_id: str) -> str:
+    """Return the full note section when the latest retry covered this milestone without failed tasks."""
+    retry = next((_payload(e) for e in reversed(events) if e.get("kind") == "failure_retried"), {})
+    if retry.get("task_ids") != [] or milestone_id not in (retry.get("milestone_ids") or []):
+        return ""
+    note = retry.get("note")
+    if not isinstance(note, str) or not note.strip():
+        return ""
+    return f"## Retry Note\n{_note_attribution(retry, events)}\n\n{note.strip()}\n\n"
+
+
 def auto_apply_plan(
     store: StateStore, run_id: str, result: Mapping[str, Any] | None, *, chained: bool = False,
     policy: ApprovalPolicy | None = None,
@@ -727,8 +852,16 @@ def auto_apply_plan(
     events = store.get_events(run_id, limit=-1)
     failed_ids = {task["id"] for task in store.get_tasks(run_id) if task["status"] == TaskStatus.FAILED.value}
     retry = next((_payload(e) for e in reversed(events) if e.get("kind") == "failure_retried"), {})
-    if retry.get("source") == "auto_apply" and failed_ids & set(retry.get("task_ids") or []):
-        return None, "repeat_after_auto_apply"
+    if retry.get("source") == "auto_apply":
+        task_ids = retry.get("task_ids")
+        if failed_ids & set(task_ids or []):
+            return None, "repeat_after_auto_apply"
+        milestone_ids = retry.get("milestone_ids") or []
+        if task_ids == [] and milestone_ids and any(
+            milestone["status"] == TaskStatus.FAILED.value and milestone["id"] in milestone_ids
+            for milestone in store.get_milestones(run_id)
+        ):
+            return None, "repeat_after_auto_apply"
     if chained:
         return None, "auto_apply_chain_limit"
     if _limit_reached(events):
@@ -850,6 +983,19 @@ def _task_worktree_paths(store: StateStore, run_id: str) -> list[str]:
         str(task["worktree_path"])
         for task in store.get_tasks(run_id)
         if isinstance(task.get("worktree_path"), str) and str(task["worktree_path"]).strip()
+    ]
+
+
+def _milestone_worktree_paths(
+    store: StateStore, run_id: str, worktree_root: str | Path | None,
+) -> list[str]:
+    if worktree_root is None or not str(worktree_root).strip():
+        return []
+    suffix = run_id[-6:]
+    return [
+        str(Path(worktree_root) / suffix / f"_ms_{milestone['id'].lower()}")
+        for milestone in store.get_milestones(run_id)
+        if milestone["status"] == TaskStatus.FAILED.value
     ]
 
 
@@ -1026,6 +1172,12 @@ def build_diagnosis_prompt(
         "- transient: a plain retry will likely pass (provider error, flaky environment).\n"
         "- deterministic: it fails again until the scope or plan changes.\n"
         "- undetermined: the record is not enough to tell (for example truncated output).\n"
+        "- A failed milestone whose last repair round stalled or timed out is usually transient: recommend `retry`.\n"
+        "- A failed milestone rejected by review whose last repair round did not stall or time out: "
+        "use `latest_review.blocking_issues` to decide whether the fixes fit the RFC. If they do, recommend `retry` "
+        "and put the issues the next repair round must fix first in `note`, quoting the review, within the note "
+        "limit; the category may be deterministic. If the scope or plan must change, recommend `stop_and_replan`.\n"
+        "- For a milestone-level failure (no failed tasks), omit `task_id` in `recommended_action`.\n"
         "- retry_with_scope adds concrete tracked files to the failed task's allowed_paths: no globs, "
         "no directories. Update the added files only where the task's required behavior makes an assertion "
         "obsolete; never weaken or delete assertions to hide a regression.\n"
@@ -1035,7 +1187,7 @@ def build_diagnosis_prompt(
         f"```json\n{prompt_facts}\n```\n\n"
         "## Deterministic signals\n\n"
         f"```json\n{json.dumps(signals, ensure_ascii=False, indent=2)}\n```\n\n"
-        "## Last execution output of each failed task (tail)\n\n"
+        "## Last execution output of each failed task or milestone repair (tail)\n\n"
         f"{outputs}\n\n"
         "## RFC excerpt\n\n"
         f"{rfc_excerpt or '(no RFC snapshot)'}\n"
@@ -1238,6 +1390,15 @@ def _last_outputs(
             if blob and blob["text"].strip():
                 text = blob["text"].strip()[-limit:]
                 outputs[task["task_id"]] = scrubber(text) if scrubber is not None else text
+    for milestone in facts.get("milestones", ()):
+        key = milestone.get("last_fix_artifact_key")
+        if isinstance(key, str) and is_worktree_id(key):
+            blob = _read_bounded(run_dir / "out" / f"{key}.json", tail=True)
+            if blob and blob["text"].strip():
+                text = blob["text"].strip()[-limit:]
+                outputs[f"milestone:{milestone['milestone_id']}"] = (
+                    scrubber(text) if scrubber is not None else text
+                )
     return outputs
 
 
@@ -1304,6 +1465,7 @@ async def _finish(
     snapshot = read_rfc_snapshot(run, run_dir)
     worktree_paths = _task_worktree_paths(store, run_id)
     worktree_root = _resolve_worktree_root(cfg.daemon.worktree_root, repo)
+    worktree_paths.extend(_milestone_worktree_paths(store, run_id, worktree_root))
     last_outputs = _last_outputs(
         run_dir, start.facts, worktree_paths=worktree_paths, worktree_root=worktree_root, repo=repo,
     )
@@ -1595,6 +1757,7 @@ def run_diagnosis_chat(
         facts_at = time.time()
         worktree_paths = _task_worktree_paths(store, run_id)
         worktree_root = _resolve_worktree_root(cfg.daemon.worktree_root, repo)
+        worktree_paths.extend(_milestone_worktree_paths(store, run_id, worktree_root))
         prompt = build_chat_prompt(
             facts, report, history, message, locale=locale,
             expression_style=expression_style or DEFAULT_EXPRESSION_STYLE,

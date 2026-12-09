@@ -323,3 +323,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261209-092231-p19-retest | 2026-12-09 | P19 合入后人工复测两项通过（无身份首跑、提交失败 agy 诊断） | [LOG.md:4546](LOG.md#20261209-092231-p19-retest) | 本条提交
 20261209-093217-p20-rfc-promoted | 2026-12-09 | Phase 20 立项：里程碑级失败可诊断（三项取推荐值） | [LOG.md:4567](LOG.md#20261209-093217-p20-rfc-promoted) | 本条提交
 20261209-093310-p20-launch | 2026-12-09 | Phase 20 发车（overnight，按用户新设的阵容） | [LOG.md:4588](LOG.md#20261209-093310-p20-launch) | 本条提交
+20261209-101411-p20-m1-repair-output-tail | 2026-12-09 | Phase 20 M1 修复超长日志的尾部读取 | [LOG.md](LOG.md#20261209-101411-p20-m1-repair-output-tail) | 已自测待复审，全量门禁待复验
+20261209-122218-p20-m2-repair-round-summary | 2026-12-09 | Phase 20 M2 修正运行摘要的修复轮归属 | [LOG.md](LOG.md#20261209-122218-p20-m2-repair-round-summary) | 已自测待复审，全量门禁待复验

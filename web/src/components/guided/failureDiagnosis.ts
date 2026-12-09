@@ -67,9 +67,10 @@ export function primaryFailureAction(
     if (validScope(action, facts)) {
       return { primary: 'retry_with_scope', secondary: ['retry', ...replan, 'view_diagnosis', 'later'], executable: action };
     }
+    const noted: FailureActionId[] = action?.kind === 'retry' && action.note?.trim() ? ['retry_with_note'] : [];
     return hasSession
-      ? { primary: 'replan', secondary: ['retry', 'view_diagnosis', 'later'], executable: null }
-      : { primary: 'view_diagnosis', secondary: ['retry', 'later'], executable: null };
+      ? { primary: 'replan', secondary: ['retry', ...noted, 'view_diagnosis', 'later'], executable: null }
+      : { primary: 'view_diagnosis', secondary: ['retry', ...noted, 'later'], executable: null };
   }
   return { primary: 'retry', secondary: ['diagnose', ...replan, ...(diagnosis ? ['view_diagnosis' as const] : []), 'later'], executable: null };
 }

@@ -110,6 +110,10 @@ export interface DiagnosisSignals {
   exec_error: boolean;
   out_of_scope_tests: string[];
   repeated_gate_failure: boolean;
+  /** Failed milestone IDs rejected at least once in the current failure. */
+  milestone_review_rejected?: string[];
+  /** Failed milestone IDs whose last fix round died with a stalled or timed-out CLI. */
+  remediation_stalled?: string[];
 }
 
 /** One line of `chat.jsonl`. */

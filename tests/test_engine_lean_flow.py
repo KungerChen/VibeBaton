@@ -90,6 +90,9 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
         self.gate_runs: list[list[str]] = []
         self.builds = True  # whether the build call writes greeting.txt
         self.fixes = True  # whether a milestone fix call writes greeting.txt
+        self.build_status = "ok"  # status of the build call
+        self.reviews: list[str] = []  # milestone verdicts in order; empty means PASS
+        self.fix_status = "ok"  # status of every fix call
 
     async def invoke(self, **kwargs: object) -> tuple[CLIResult, str]:
         role, key = str(kwargs["role_name"]), str(kwargs["artifact_key"])
@@ -99,9 +102,18 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
         if role == "tactical_planner":
             return ok(json.dumps(PLANNED)), "fake:fake-model"
         if role == "critical_executor":
-            if self.builds or ("_fix_" in key and self.fixes):
+            status = self.fix_status if "_fix_" in key else self.build_status
+            if status == "ok" and (self.builds or ("_fix_" in key and self.fixes)):
                 (self.workdirs[key] / "greeting.txt").write_text("Hello!\n", encoding="utf-8")
+            if status != "ok":
+                return CLIResult(
+                    status=status, exit_code=1, stdout="", stderr=f"fake {status}",
+                    duration_sec=0, command=["fake"],
+                ), "fake:fake-model"
             return ok("done"), "fake:fake-model"
+        if role == "milestone_reviewer" and self.reviews:
+            verdict = self.reviews.pop(0)
+            return ok(json.dumps({"verdict": verdict, "summary": f"Fake {verdict}"})), "fake:fake-model"
         return ok(json.dumps({"verdict": "PASS", "summary": "OK"})), "fake:fake-model"
 
     def launch(self, size: str | None = "small", *, mode: str = "overnight", **selection: object) -> str:
@@ -215,6 +227,69 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(("critical_executor", "T1_exec_2"), self.calls[failed_calls:])
         self.assertIn("failure_retried", self.kinds(run_id))
         self.assertEqual([(m["id"], m["status"]) for m in self.store.get_milestones(run_id)], [("M1", "PASSED")])
+
+    async def test_a_milestone_retry_note_reaches_the_first_fix_round_after_the_rejection(self) -> None:
+        self.reviews = ["MINOR_FIX"]
+        self.fix_status = "stalled"
+        run_id = self.launch()
+        self.assertEqual(await self.engine.execute_run(run_id), RunStatus.FAILED)
+        self.assertEqual([(m["id"], m["status"]) for m in self.store.get_milestones(run_id)], [("M1", "FAILED")])
+        failed_calls = len(self.calls)
+
+        self.reviews = []
+        self.fix_status = "ok"
+        self.assertEqual(self.store.retry_failed_run(run_id, note="Restore the pending handoff."), [])
+        status = await self.engine.resume_run(run_id)
+        self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE, self.store.get_run(run_id)["summary"])
+        # The stored rejection is used directly, so no fresh review runs before repair round 1.
+        self.assertEqual(self.calls[failed_calls:], [
+            ("critical_executor", "milestone_M1_fix_r1"),
+            ("milestone_reviewer", "milestone_M1_review_r1"),
+        ])
+        prompt = self.prompts["milestone_M1_fix_r1"]
+        self.assertIn("## Retry Note", prompt)
+        self.assertIn("Restore the pending handoff.", prompt)
+        self.assertIn("MINOR_FIX", prompt)
+        self.assertLess(prompt.index("## Retry Note"), prompt.index("## Blocking Feedback"))
+
+    async def test_a_milestone_retry_note_only_reaches_the_first_fix_round_after_a_fresh_review(self) -> None:
+        self.reviews = ["MINOR_FIX", "MINOR_FIX", "MINOR_FIX"]
+        run_id = self.launch()
+        self.assertEqual(await self.engine.execute_run(run_id), RunStatus.FAILED)
+        self.assertEqual([(m["id"], m["status"]) for m in self.store.get_milestones(run_id)], [("M1", "FAILED")])
+        failed_calls = len(self.calls)
+
+        self.reviews = ["MINOR_FIX", "MINOR_FIX", "PASS"]
+        self.assertEqual(self.store.retry_failed_run(run_id, note="Re-review the integrated branch."), [])
+        status = await self.engine.resume_run(run_id)
+        self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE, self.store.get_run(run_id)["summary"])
+        self.assertEqual(self.calls[failed_calls:], [
+            ("milestone_reviewer", "milestone_M1_review_r0"),
+            ("critical_executor", "milestone_M1_fix_r1"),
+            ("milestone_reviewer", "milestone_M1_review_r1"),
+            ("critical_executor", "milestone_M1_fix_r2"),
+            ("milestone_reviewer", "milestone_M1_review_r2"),
+        ])
+        self.assertIn("## Retry Note", self.prompts["milestone_M1_fix_r1"])
+        self.assertIn("Re-review the integrated branch.", self.prompts["milestone_M1_fix_r1"])
+        self.assertNotIn("## Retry Note", self.prompts["milestone_M1_fix_r2"])
+
+    async def test_a_task_retry_leaves_the_milestone_retry_note_out_of_the_fix_prompt(self) -> None:
+        self.build_status = "error"
+        run_id = self.launch()
+        self.assertEqual(await self.engine.execute_run(run_id), RunStatus.FAILED)
+        self.assertEqual([(t["id"], t["status"]) for t in self.store.get_tasks(run_id)], [("T1", "FAILED")])
+
+        self.build_status = "ok"
+        self.reviews = ["MINOR_FIX", "PASS"]
+        self.assertEqual(
+            self.store.retry_failed_run(run_id, note="Retry the failed task and milestone."), ["T1"],
+        )
+        status = await self.engine.resume_run(run_id)
+        self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE, self.store.get_run(run_id)["summary"])
+        prompt = self.prompts["milestone_M1_fix_r1"]
+        self.assertNotIn("## Retry Note", prompt)
+        self.assertIn("## Blocking Feedback", prompt)
 
     async def test_switch_off_no_command_or_panel_mode_uses_the_full_flow_unchanged(self) -> None:
         cases = (
