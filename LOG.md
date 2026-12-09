@@ -4505,3 +4505,12 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - `rfc_checker` 100 分；
   - 读取 AGENTS.md 和 RFC 的测试模块（`test_approval_policy_cli`、`test_failure_actions`、`test_studio_locations`）共 47 项通过；
   - 回退标签 `pre-rfc-p19-20261209`。
+
+<a id="20261209-052935-p19-launch"></a>
+### [20261209-052935-p19-launch] Phase 19 发车
+
+- **做法**：同 P18。
+  - 在干净 HEAD 的工作树上 promote-seed，`engine.py`、`git_ops.py` 与 HEAD 一致；
+  - 用种子在 7862 端口临时起 Studio，调 `/api/runs/start`（overnight），发车后关掉 7862；
+  - 角色与模型沿用用户在本地 `.baton/baton.toml` 中的配置，未改动。
+- **运行**：`run-request-971f9c2817af59c28d2c480cf38d735e04332fb6f50fa9fe3bece711ae626c9a`，start_sha = `a1ec524`（与 main HEAD 一致）；状态 PLANNING，规划员为 fable@high。
