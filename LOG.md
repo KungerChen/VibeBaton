@@ -4584,3 +4584,13 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - `test_approval_policy_cli`、`test_failure_actions`、`test_studio_locations` 共 47 项通过；
   - 回退标签 `pre-rfc-p20-20261209`。
 - **三项拍板取推荐值 A**：证据范围取评审结论、驳回、修复轮和输出尾部；note 进入修复轮，只用一次；摘要由后端写明原因。
+
+<a id="20261209-101411-p20-m1-repair-output-tail"></a>
+### [20261209-101411-p20-m1-repair-output-tail] Phase 20 M1 修复超长日志的尾部读取
+
+- **范围**：在 `baton/09e0e0/ms-m1` 处理 M1 评审阻断。评审的延后清单为空。
+- **变更**：`src/vibebaton/evidence.py` 的 `_read_bounded` 增加 `tail=True`，沿用原路径检查和 UTF-8 解码。`src/vibebaton/diagnosis.py` 的里程碑修复输出启用尾读，路径改写前截取最后 3,000 个字符。其余读取使用默认的文件前缀。
+- **复现**：`tests/test_diagnosis_milestone_facts.py` 的 P19 夹具写入 200,000 个 `A`、3,000 个汉字和 `FINAL REPAIR ERROR`。修复前 `milestone:m2` 返回 3,000 个 `A`，新增测试按预期失败。
+- **验证**：M1 的四个诊断测试模块共 66 项通过，`npm --prefix web run typecheck` 通过。`python scripts/run_tests_parallel.py` 跑完 199 个模块、2,529 项测试，12 项跳过，3 个模块单独复跑通过，4 个模块复跑仍失败，退出码为 1。
+- **全量门禁**：`test_cli_usage_billing`、`test_gate_feedback`、`test_gates`、`test_wave1_cli_sandbox` 各有一个持久失败用例。在 `88e37eb` 的隔离源码快照中复现了全部四项。用同一环境启动独立的短时子进程，`taskkill /T /F` 返回 `Access denied`（退出码 1），子进程继续运行。三个首轮失败而复跑通过的模块为 `test_conflict_resolver_engine`、`test_engine_lineage` 和 `test_wave1_engine_git_db`。
+- **状态**：M1 已自测，待复审。全量门禁在具备子进程终止权限的环境中待复验。回退参考为本轮前的 M1 工作树提交 `88e37eb`。

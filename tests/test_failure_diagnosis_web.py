@@ -235,7 +235,8 @@ class DiagnosisApiTests(_RunServerCase):
         self.assertEqual(set(task["gate_receipts"][0]), {"event_id", "command", "exit_code", "duration_sec",
                                                          "output_tail", "created_at"})
         self.assertEqual(set(body["signals"]), {"timed_out", "timed_out_targets", "exec_error", "out_of_scope_tests",
-                                                "repeated_gate_failure"})
+                                                "repeated_gate_failure", "milestone_review_rejected",
+                                                "remediation_stalled"})
 
     def test_rediagnosis_with_another_model(self) -> None:
         self.diagnose()

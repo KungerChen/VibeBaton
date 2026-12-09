@@ -256,6 +256,7 @@ class FactsAndSignalsTests(unittest.TestCase):
         self.assertEqual(signals, {
             "timed_out": False, "timed_out_targets": [], "exec_error": False,
             "out_of_scope_tests": ["tests/test_api.py"], "repeated_gate_failure": True,
+            "milestone_review_rejected": [], "remediation_stalled": [],
         })
 
     def test_signals_for_a_timeout_and_an_exec_error(self) -> None:

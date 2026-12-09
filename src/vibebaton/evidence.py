@@ -170,18 +170,24 @@ def recorded_artifact_keys(events: list[dict[str, Any]]) -> set[str]:
     }
 
 
-def _read_bounded(path: Path) -> dict[str, Any] | None:
+def _read_bounded(path: Path, *, tail: bool = False) -> dict[str, Any] | None:
+    """Read a bounded prefix or suffix of a UTF-8 artifact."""
     try:
         if path.resolve() != path.absolute() or not path.is_file():
             return None
         with path.open("rb") as handle:
+            offset = 0
+            if tail:
+                end = handle.seek(0, os.SEEK_END)
+                offset = max(0, end - ARTIFACT_MAX_BYTES)
+                handle.seek(offset)
             data = handle.read(ARTIFACT_MAX_BYTES + 1)
             size = os.fstat(handle.fileno()).st_size
     except (OSError, RuntimeError, ValueError):
         return None
     return {
         "text": data[:ARTIFACT_MAX_BYTES].decode("utf-8", errors="replace"),
-        "truncated": len(data) > ARTIFACT_MAX_BYTES,
+        "truncated": offset > 0 or len(data) > ARTIFACT_MAX_BYTES,
         "bytes": size,
     }
 
