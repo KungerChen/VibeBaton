@@ -1,4 +1,1 @@
 web/src/lib/locations.gen.ts text eol=lf
-# Both sides only ever append to the build log, so concurrent entries are kept rather than flagged as conflicts.
-LOG.md merge=union
-LOG-INDEX.md merge=union
