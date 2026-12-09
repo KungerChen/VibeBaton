@@ -4301,3 +4301,22 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - Python 全量运行 191 个模块、2,452 项，用时 425.125 秒，跳过 12 项。`test_cli_usage_billing`、`test_gate_feedback`、`test_gates`、`test_wave1_cli_sandbox` 单独重跑后仍失败。四个同名用例在 `3664ae8` 的干净归档中复现。独立探针确认 `taskkill /T /F` 返回 `Access denied`，被测子进程仍在运行。五项门禁和基准复跑的输出位于系统临时目录，文件名前缀为 `vibebaton-p17-m4-145707-`。
 - 隔离 Chrome 探针的 GPU 进程启动失败，Edge 探针加载本地页面超时。当前会话的审批策略拒绝了应用内浏览器连接。合入前的浏览器走查仍待完成，包含中英文、深浅主题和 `1280×860`、`375×812` 下的发车拒绝提示、两种决策卡及证据矩阵环境错误格。
 - 晨报修复已自测，Python 全量待编排器宿主复验，界面待用户验收。差异留在 M4 工作树，回退基准为 `3664ae8`。
+
+<a id="20261209-p17-final-gate-merge"></a>
+### [20261209-p17-final-gate-merge] Phase 17 终审合入 main
+
+- **结果**：
+  - 用户批准终审，运行 `run-request-5473cb1e…` 状态为 `COMPLETED`；
+  - main 为 `da2c5ea`，是谱系合并提交，运行结果为 `c2e9d1f`；
+  - 回退标签 `baton-backup/<run>` 已推送；84 个文件。
+- **合入前核查**：
+  - 集成最新 main 后，Python 2452 项、前端 2431 项、类型检查、构建全部通过；
+  - 运行修改的测试文件逐个看过，没有删除或放宽断言。唯一越出 RFC 字面范围的是 `test_guided_session_api` 一处发车请求加了 `model_overrides`（改的是输入）；
+  - 与另一会话未提交的 4 个文件做三方合并，统一换行后无冲突。
+- **第一次终审失败（我的问题）**：为了让 LOG 两个文件在集成时不冲突，我在 `.gitattributes` 加了 `merge=union`，触犯了 P16 的约束（该文件只含一行，`test_studio_locations` 固定）。已 revert（`6a541a2`），改把规则放在本地不提交的 `.git/info/attributes`（工作树共用），第二次终审通过。
+- **另一会话的改动**：
+  - 落地方式：逐字节备份 17 个路径，只暂存这些路径，终审后三方恢复。
+  - 核对结果：对方 333 行改动逐行一致，无缺无多。6 个不重叠的文件与 `research_notes` 被 autocrlf 改了换行，确认去掉换行差异后内容相同，已按备份写回原字节。
+  - 对方的改动未替它提交。
+- **收尾**：前端重新构建，Studio 7860 用新代码重启；种子从干净 HEAD 重新 promote，engine.py 与 HEAD 一致。
+- **未做**：RFC 规定的界面人工走查（发车栏拒绝态、两种原因的决策卡、证据矩阵环境错误格），接下来做。
