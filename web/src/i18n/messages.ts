@@ -2571,6 +2571,15 @@ export interface Messages {
       kpiTests: string;
       kpiFiles: string;
       kpiCost: string;
+      kpiHumanInterventions: string;
+      interventionDecision: string;
+      interventionFailureAction: string;
+      interventionRunControl: string;
+      interventionOutcome: string;
+      interventionPolicy: string;
+      interventionScopeExtension: string;
+      interventionRequiredSignoffs(count: number): string;
+      interventionExcludesNote: string;
       workspaceLocation: string;
       openFolder: string;
       openFile: string;
@@ -2674,6 +2683,7 @@ export interface Messages {
       openSignOff: string;
       eventCount(count: number): string;
       range(first: string, last: string): string;
+      humanInterventions: string;
       counts: {
         run_completed: string;
         run_failed: string;
@@ -4055,6 +4065,15 @@ export const MESSAGES: Record<Locale, Messages> = {
         kpiTests: 'Tasks completed',
         kpiFiles: 'Changed files',
         kpiCost: 'Total spend',
+        kpiHumanInterventions: 'Human interventions',
+        interventionDecision: 'decisions',
+        interventionFailureAction: 'failure actions',
+        interventionRunControl: 'run control',
+        interventionOutcome: 'outcomes',
+        interventionPolicy: 'policy changes',
+        interventionScopeExtension: 'scope extensions',
+        interventionRequiredSignoffs: (count) => `${count} required ${count === 1 ? 'sign-off' : 'sign-offs'}`,
+        interventionExcludesNote: 'Excludes manual changes made outside the engine',
         workspaceLocation: 'Project folder',
         openFolder: 'Open folder',
         openFile: 'Open',
@@ -4164,6 +4183,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         openSignOff: 'Open in Sign-Off',
         eventCount: (count) => `${count} ${count === 1 ? 'event' : 'events'}`,
         range: (first, last) => `${first} to ${last}`,
+        humanInterventions: 'Human interventions',
         counts: {
           run_completed: 'Run completed',
           run_failed: 'Run failed',
@@ -5539,6 +5559,15 @@ export const MESSAGES: Record<Locale, Messages> = {
         kpiTests: '完成的任务',
         kpiFiles: '改动文件',
         kpiCost: '本次总花费',
+        kpiHumanInterventions: '人工介入',
+        interventionDecision: '决策',
+        interventionFailureAction: '失败处置',
+        interventionRunControl: '运行控制',
+        interventionOutcome: '改动结果',
+        interventionPolicy: '策略修改',
+        interventionScopeExtension: '单独扩权',
+        interventionRequiredSignoffs: (count) => `终审签收 ${count} 次`,
+        interventionExcludesNote: '不含引擎外的手工修改',
         workspaceLocation: '项目文件夹',
         openFolder: '打开项目文件夹',
         openFile: '打开',
@@ -5648,6 +5677,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         openSignOff: '在验收中打开',
         eventCount: (count) => `${count} 个事件`,
         range: (first, last) => `从 ${first} 到 ${last}`,
+        humanInterventions: '人工介入',
         counts: {
           run_completed: '运行完成',
           run_failed: '运行失败',

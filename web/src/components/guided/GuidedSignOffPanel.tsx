@@ -14,6 +14,7 @@ import {
   type FinalizeResult,
   type GateReceipt,
   type GateCommandResult,
+  type HumanInterventions,
   type RestoreStashResult,
   type RollbackMode,
   type RollbackResult,
@@ -135,6 +136,24 @@ export function summarizeSignOff(summary: SignOffSummary, locale: Locale): SignO
   };
 }
 
+/** Name the non-zero categories in a fixed order, then the sign-off count and what this count leaves out. */
+function humanInterventionNote(interventions: HumanInterventions, locale: Locale): string {
+  const copy = MESSAGES[locale].guided.signOff;
+  const categories: [count: number, label: string][] = [
+    [interventions.by_category.decision, copy.interventionDecision],
+    [interventions.by_category.failure_action, copy.interventionFailureAction],
+    [interventions.by_category.run_control, copy.interventionRunControl],
+    [interventions.by_category.outcome, copy.interventionOutcome],
+    [interventions.by_category.policy, copy.interventionPolicy],
+    [interventions.by_category.scope_extension, copy.interventionScopeExtension],
+  ];
+  return [
+    ...categories.filter(([count]) => count > 0).map(([count, label]) => `${label} ${count}`),
+    copy.interventionRequiredSignoffs(interventions.required_signoffs),
+    copy.interventionExcludesNote,
+  ].join(' · ');
+}
+
 export type SignOffFinalizer = (
   runId: string,
   payload: FinalizeRequest,
@@ -157,6 +176,7 @@ export interface SignOffLineage {
   preMergeSha: string | null;
   chain?: LineageRevision[];
   approvalActivity?: ApprovalActivityCounts;
+  human_interventions?: HumanInterventions;
   /** A backend response may provide these when the base has advanced. */
   guidance?: string;
   revertCommand?: string;
@@ -262,6 +282,9 @@ export async function loadSignOffLineage(client: Pick<BatonApiClient, 'getLineag
     mergedSha: stringField(payload?.merged_commit),
     preMergeSha: stringField(payload?.pre_merge_head),
     ...(approvalActivity ? { approvalActivity } : {}),
+    ...(snapshot.human_interventions !== undefined
+      ? { human_interventions: snapshot.human_interventions }
+      : {}),
   };
 }
 
@@ -593,6 +616,7 @@ export function useGuidedSignOffView({
   const reportHref = sanitizeReportUrl(digest.reportUrl) || `/api/runs/${encodeURIComponent(runId)}/report`;
   const costDisplay = formatReportedUsd(summary.totalCostUsd, locale);
   const costCoverage = usageCoverage(summary.usage, locale);
+  const interventions = context?.human_interventions;
   const evidence = evidenceState?.runId === runId ? evidenceState.value ?? undefined : undefined;
   landingState.current = {
     // An error from an earlier run must not count as this run's answer.
@@ -1050,6 +1074,13 @@ export function useGuidedSignOffView({
             <strong className="guided-sign-off__kpi-value">{costDisplay}</strong>
             {costCoverage ? <span className="guided-sign-off__kpi-note">{costCoverage}</span> : null}
           </div>
+          {interventions ? (
+            <div className="guided-sign-off__kpi">
+              <span className="guided-sign-off__kpi-label">{copy.kpiHumanInterventions}</span>
+              <strong className="guided-sign-off__kpi-value">{interventions.total}</strong>
+              <span className="guided-sign-off__kpi-note">{humanInterventionNote(interventions, locale)}</span>
+            </div>
+          ) : null}
         </div>
 
         {context?.approvalActivity ? (

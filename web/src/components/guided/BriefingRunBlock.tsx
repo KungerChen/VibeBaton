@@ -208,6 +208,15 @@ export function ApprovalActivity({ runId, counts, revision, locale, receipts: su
   );
 }
 
+const INTERVENTION_CATEGORIES = [
+  'decision',
+  'failure_action',
+  'run_control',
+  'outcome',
+  'policy',
+  'scope_extension',
+] as const;
+
 type BriefingCountKey = keyof BriefingCounts | 'plan_lint_warnings';
 
 const COUNT_KEYS: readonly BriefingCountKey[] = [
@@ -303,8 +312,28 @@ export function BriefingRunBlock({
   const copy = MESSAGES[locale].guided.briefing;
   const inboxCopy = MESSAGES[locale].guided.inbox;
   const limitsCopy = MESSAGES[locale].guided.limits;
+  const signOffCopy = MESSAGES[locale].guided.signOff;
   const statusLabel = MESSAGES[locale].inspector.runStatuses[run.status] ?? run.status;
   const hasApprovalCounts = run.policy_auto_handled !== undefined;
+  const interventions = run.human_interventions;
+  const interventionLabels: Record<(typeof INTERVENTION_CATEGORIES)[number], string> = {
+    decision: signOffCopy.interventionDecision,
+    failure_action: signOffCopy.interventionFailureAction,
+    run_control: signOffCopy.interventionRunControl,
+    outcome: signOffCopy.interventionOutcome,
+    policy: signOffCopy.interventionPolicy,
+    scope_extension: signOffCopy.interventionScopeExtension,
+  };
+  const interventionBreakdown = interventions
+    ? INTERVENTION_CATEGORIES
+      .filter((category) => interventions.by_category[category] > 0)
+      .map((category) => `${interventionLabels[category]} ${interventions.by_category[category]}`)
+      .join(' · ')
+    : '';
+  const interventionSummary = interventions
+    ? `${copy.humanInterventions} ${interventions.total}${interventionBreakdown ? ` (${interventionBreakdown})` : ''}`
+      + ` · ${signOffCopy.interventionExcludesNote}`
+    : null;
 
   return (
     <section className="overnight-briefing__run" data-briefing-run={run.run_id}>
@@ -353,6 +382,12 @@ export function BriefingRunBlock({
         scope_deferred: run.counts.scope_deferred,
         scope_deferred_resolved: run.counts.scope_deferred_resolved,
       }} />
+
+      {interventions && (
+        <p className="overnight-briefing__note" data-briefing-human-interventions={interventions.total}>
+          {interventionSummary}
+        </p>
+      )}
 
       <section className="overnight-briefing__section" aria-label={copy.notableTitle}>
         <h4 className="overnight-briefing__section-title">{copy.notableTitle}</h4>

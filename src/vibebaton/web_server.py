@@ -91,6 +91,7 @@ from .git_ops import (
 from .git_ops import probe_git as _git
 from .graph_engine import SCENARIOS, simulate_graph
 from .graph_schema import GraphValidationResult, WorkflowGraph, validate_graph
+from .interventions import count_human_interventions
 from .mcp_server import _spawn_detached_daemon
 from .notifier import AttentionEvent, AttentionNotifier
 from . import report as _report_module
@@ -1040,6 +1041,7 @@ class _RunSnapshot(_RunApprovalState):
     events: list[dict[str, Any]]
     quotas: list[dict[str, Any]]
     telemetry: dict[str, Any] | None
+    human_interventions: NotRequired[dict[str, Any]]
 
 
 def _parse_finite_float(token: str) -> float:
@@ -1696,18 +1698,20 @@ def _auth_approval_target(
 
 
 def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
-    run = store.get_run(run_id) if run_id is not None else None
+    run = store.get_run(run_id) if run_id else None
     if run is None:
         return {"run": None, "milestones": [], "tasks": [], "events": [], "quotas": [], "telemetry": None,
                 "approval_policy": None, "open_decisions": []}
+    # SQLite LIMIT -1 retains the full append-only history for SSE.
+    events = store.get_events(run["id"], limit=-1)
     return {
         "run": run,
         "milestones": store.get_milestones(run["id"]),
         "tasks": store.get_tasks(run["id"]),
-        # SQLite LIMIT -1 retains the full append-only history for SSE.
-        "events": store.get_events(run["id"], limit=-1),
+        "events": events,
         "quotas": store.get_all_quotas(),
         "telemetry": compute_run_telemetry(store, run["id"]),
+        "human_interventions": cast(dict[str, Any], count_human_interventions(events)),
         **_run_approval_state(store, store.get_decision_state(run["id"])),
     }
 
