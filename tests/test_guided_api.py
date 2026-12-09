@@ -83,7 +83,7 @@ from types import SimpleNamespace
 from typing import Any
 from urllib.request import Request
 
-from vibebaton import brainstorm
+from vibebaton import brainstorm, web_server
 from vibebaton.brainstorm import SCENARIOS, brainstorm_turn, confirm_blueprint
 from vibebaton.cli_registry import load_cli_registry
 from vibebaton.db import StateStore
@@ -96,7 +96,7 @@ from tests.test_cli_registry import HTTP_KEY_ENVS, fake_cli_env, fake_calls
 from tests.test_web_server import WebServerTestCase
 
 WORKSPACE_FIELDS = {"path", "is_git_repo", "branch", "has_commits", "has_rfc"}
-WORKSPACE_INFO_FIELDS = WORKSPACE_FIELDS | {"generation"}
+WORKSPACE_INFO_FIELDS = WORKSPACE_FIELDS | {"generation", "config_is_default"}
 BLUEPRINT_FIELDS = {
     "title", "summary", "deliverables", "touched_areas", "verification_plan", "readiness_score", "ready_to_launch",
 }
@@ -491,6 +491,41 @@ class TestWorkspaceApi(GuidedApiTestCase):
         self.assertEqual(set(body2["workspace"]), WORKSPACE_INFO_FIELDS)
         self.assertEqual((body2["workspace"]["path"], body2["workspace"]["generation"]), (str(target), 2))
         self.assertEqual(self._get("/api/workspace/info"), (200, body2["workspace"]))
+
+    def test_config_is_default_matches_active_config_across_info_select_and_browse(self) -> None:
+        self.assertEqual(set(web_server._workspace_info(self.repo)), WORKSPACE_FIELDS)
+        self.assertEqual(
+            web_server._workspace_info(self.repo, config_path=self.example_path)["config_is_default"],
+            True,
+        )
+        self.assertEqual(
+            web_server._workspace_info(self.repo, config_path=self.config_path)["config_is_default"],
+            False,
+        )
+
+        default_repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        local_repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (local_repo / ".baton").mkdir()
+        (local_repo / ".baton" / "baton.toml").write_text(
+            self.example_path.read_text(encoding="utf-8"), encoding="utf-8",
+        )
+
+        for target, expected_default in ((default_repo, True), (local_repo, False)):
+            with self.subTest(target=target.name, expected_default=expected_default):
+                select_status, selected = self._post("/api/workspace/select", {"path": str(target)})
+                self.assertEqual(select_status, 200, selected)
+                self.assertIs(selected["config_is_default"], expected_default)
+                self.assertEqual(self._get("/api/workspace/info"), (200, selected))
+
+                self.server.folder_picker = lambda _initial, p=str(target): p
+                browse_status, browsed = self._post("/api/workspace/browse")
+                self.assertEqual(browse_status, 200, browsed)
+                self.assertIs(browsed["workspace"]["config_is_default"], expected_default)
+                self.assertEqual(self._get("/api/workspace/info"), (200, browsed["workspace"]))
+                self.assertEqual(
+                    {k: v for k, v in selected.items() if k != "generation"},
+                    {k: v for k, v in browsed["workspace"].items() if k != "generation"},
+                )
 
     def test_open_workspace_root_and_file_and_reject_traversal(self) -> None:
         opened: list[tuple[Path, bool]] = []

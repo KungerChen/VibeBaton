@@ -8,6 +8,7 @@ import { ApiError, type BlueprintCard, type BrainstormTurnResult, type Checklist
 import { MESSAGES } from '../../i18n/messages';
 import type { BudgetProfile, RfcReadinessResult } from '../../types/graph';
 import * as rfcStepModule from '../inspector/wizard/RfcStep';
+import * as launchBarModule from './GuidedLaunchBar';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import {
   appendTurn,
@@ -1355,6 +1356,25 @@ describe('paste RFC fast lane', () => {
       expect(lane.api.startRun).not.toHaveBeenCalled();
     } finally {
       renderPaste.mockRestore();
+      await act(async () => lane.root.unmount());
+    }
+  });
+
+  test('passes the default-config flag straight to the launch bar', async () => {
+    const saved = blankSession();
+    saved.brainstorm.guided_entry = 'paste';
+    saved.brainstorm.guided_pasted_rfc = RFC;
+    const renderLaunchBar = vi.spyOn(launchBarModule, 'GuidedLaunchBar');
+    const lane = await mount(saved, { configIsDefault: true });
+    try {
+      lane.services.recommendBlueprint.mockResolvedValue({ recommendation: small, readiness });
+      await lane.settle();
+      expect(renderLaunchBar.mock.lastCall?.[0].configIsDefault).toBe(true);
+      await lane.rerender({ configIsDefault: false });
+      await lane.settle();
+      expect(renderLaunchBar.mock.lastCall?.[0].configIsDefault).toBe(false);
+    } finally {
+      renderLaunchBar.mockRestore();
       await act(async () => lane.root.unmount());
     }
   });

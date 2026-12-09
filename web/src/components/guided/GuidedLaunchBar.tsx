@@ -416,6 +416,8 @@ export interface GuidedLaunchBarProps {
   budget?: string;
   /** Read-only project run limits reported by the server. */
   runLimits?: string;
+  /** This project has no config of its own yet, so the default lineup is used. */
+  configIsDefault?: boolean;
   onOpenBudget?(): void;
 }
 
@@ -426,7 +428,8 @@ export function GuidedLaunchBar({
   panelAutoTeam = true, onPanelAutoTeamChange, savedPanelists, onRestoreSavedPanelists,
   providers, catalog, profiles, pending, disabled, locked = false, onLineupChange, onModeChange,
   onSwitch, onDismissSwitch, onLaunch, primary = true,
-  flow, leanFlow, leanTeam = false, confirmation: confirmationView, onConfirm, onCancelConfirm, budget, runLimits, onOpenBudget,
+  flow, leanFlow, leanTeam = false, confirmation: confirmationView, onConfirm, onCancelConfirm, budget, runLimits,
+  configIsDefault, onOpenBudget,
   onBindingRowChange, approvalPolicy: suppliedPolicy, approvalPolicyInherited: suppliedInheritance, savedLaunch: suppliedLaunch,
 }: GuidedLaunchBarProps) {
   const { locale, messages } = useI18n();
@@ -586,6 +589,16 @@ export function GuidedLaunchBar({
           {lineupBudget}
         </p>
       )}
+      {configIsDefault ? (
+        <p>
+          {copy.launch.defaultLineupNotice}{' '}
+          {onOpenBudget ? (
+            <button type="button" data-open-project-config className="guided-launch-bar__link" onClick={onOpenBudget}>
+              {copy.launch.defaultLineupOpenConfig}
+            </button>
+          ) : null}
+        </p>
+      ) : null}
       {rows.length ? (
         <div className="guided-launch-bar__team" role="table" aria-label={copy.lineup.title}>
           <div className="guided-launch-bar__team-row guided-launch-bar__team-row--head" role="row">

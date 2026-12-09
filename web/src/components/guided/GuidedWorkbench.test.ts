@@ -455,7 +455,7 @@ describe('GuidedWorkbench live interactions', () => {
         return structuredClone(stored);
       }),
       resetGuidedSession: vi.fn(),
-      getWorkspaceInfo: vi.fn(async () => ({ path: '/repo' })),
+      getWorkspaceInfo: vi.fn(async () => ({ path: '/repo', config_is_default: false })),
       getRun: vi.fn(async () => current),
       getLatestRun: vi.fn(async () => snapshot({ id: 'r2', status: 'RUNNING' })),
       getRelayTimeline: vi.fn(async (id: string) => ({ run_id: id, calls: 0, lanes: [], range: null })),
@@ -1863,5 +1863,16 @@ describe('GuidedWorkbench live interactions', () => {
     const zhBanner = find((node) => node.props.className === 'guided-workbench__paused');
     expect(renderToStaticMarkup(zhBanner)).toContain(MESSAGES.zh.guided.workbench.executorRecoveredBanner);
     expect(renderToStaticMarkup(zhBanner)).toContain(MESSAGES.zh.guided.workbench.resumeRun);
+  });
+
+  test.each([true, false, undefined])('forwards config_is_default=%s to the brainstorm step as configIsDefault', async (config) => {
+    atStage('blueprint');
+    api.getWorkspaceInfo = vi.fn(async () => ({
+      path: '/repo', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: false,
+      ...(config === undefined ? {} : { config_is_default: config }),
+    }));
+    await mount();
+    await act(async () => {});
+    expect(brainstorm().props.configIsDefault).toBe(config === true);
   });
 });

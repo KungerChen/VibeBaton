@@ -136,6 +136,8 @@ const GUIDED_M3_EN = {
     bindingsNone: 'The document has no numbered acceptance criteria or runnable check commands.',
     bindingsClear: 'Clear',
     bindingsNoBinding: 'No binding, checked by a person',
+    defaultLineupNotice: 'This project has no config of its own yet, so the default lineup is used',
+    defaultLineupOpenConfig: 'Open project config',
   },
   lineup: {
     title: 'Team lineup',
@@ -668,6 +670,8 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     bindingsNone: '文档里没有编号的验收条件或可运行的检查命令。',
     bindingsClear: '清空',
     bindingsNoBinding: '无绑定，由人工核查',
+    defaultLineupNotice: '此项目还没有自己的配置，用的是默认阵容',
+    defaultLineupOpenConfig: '去项目配置',
   },
   lineup: {
     title: '团队阵容',

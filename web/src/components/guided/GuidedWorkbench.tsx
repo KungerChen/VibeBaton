@@ -5,7 +5,8 @@ import {
   ApiError, CrossReviewPlanChangedError, type ApiMode, type ApprovalPolicySummary, type BatonApiClient, type CrossReviewSnapshot,
   type FinalizeAction, type GateReceipt, type GuidedSession, type GuidedSessionPatch, type GuidedSessionSnapshot,
   type OpenDecision, type RecommendedLineup, type RoleFallbackWarning, type RunHandoff, type RunLineageFields,
-  type RunPanelTraceResponse, type RunSnapshot, type StopAndReplanResult, type UpdateRunApprovalPolicyResult, type WorkflowLineup,
+  type RunPanelTraceResponse, type RunSnapshot, type StopAndReplanResult, type UpdateRunApprovalPolicyResult,
+  type WorkflowLineup, type WorkspaceInfo,
 } from '../../api/client';
 import { graphToFlow } from '../../engine/flowAdapter';
 import {
@@ -839,6 +840,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const [projectLimits, setProjectLimits] = useState<RunLimits | null>(null);
   const [projectApprovalPolicy, setProjectApprovalPolicy] = useState<ApprovalPolicySummary | null>(null);
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
+  /** The workspace info read behind `workspacePath`; its `config_is_default` reaches the launch bar. */
+  const [workspaceInfo, setWorkspaceInfo] = useState<WorkspaceInfo | null>(null);
   const [workspaceGeneration, setWorkspaceGeneration] = useState(0);
   const [blueprintPanel, setBlueprintPanel] = useState<HTMLDivElement | null>(null);
   const [restoredDraftVersion, setRestoredDraftVersion] = useState(0);
@@ -933,6 +936,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     restoredSession.current = false;
     entryChecked.current = false;
     setWorkspacePath(path);
+    setWorkspaceInfo(null);
     setWorkspaceGeneration((generation) => generation + 1);
     setCarriedDraft(undefined);
     setLineup(null);
@@ -1055,12 +1059,15 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   }, [session, loadedWorkspace, onFollowRun, workspaceGeneration]);
 
   useEffect(() => {
-    // Older hosts lack the identity attached to the session snapshot.
-    if (loadedWorkspace || (shownStep !== 'signoff' && shownStep !== 'brainstorm') || typeof client.getWorkspaceInfo !== 'function') return;
+    // The session's workspace identity carries the path only, and the launch bar also needs to know
+    // whether the project still runs on the default config, so this read also serves modern hosts.
+    if ((shownStep !== 'signoff' && shownStep !== 'brainstorm') || typeof client.getWorkspaceInfo !== 'function') return;
     let active = true;
     client.getWorkspaceInfo()
       .then((info) => {
-        if (active && info?.path) setWorkspacePath(info.path);
+        if (!active || !info?.path) return;
+        setWorkspaceInfo(info);
+        setWorkspacePath(info.path);
       })
       .catch(() => {});
     return () => { active = false; };
@@ -1932,6 +1939,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                   labLineup={labLineup}
                   onLabLineupApplied={onLabLineupDone}
                   defaultsVersion={defaultsVersion}
+                  configIsDefault={workspaceInfo?.config_is_default === true}
                   onOpenBudget={onOpenBudget}
                   lineupDraftRef={lineupDraftRef}
                   onOpenProviders={onOpenProviders}
