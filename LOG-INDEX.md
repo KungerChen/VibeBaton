@@ -315,3 +315,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261208-222015-p18-final-gate-merge | 2026-12-08 | Phase 18 终审合入（657406f）；独立复核；晨报中文括号小修 | [LOG.md:4398](LOG.md#20261208-222015-p18-final-gate-merge) | 657406f、721512d 与本条记录
 20261209-040604-p18-copy-review | 2026-12-09 | P18 合入后文案复核（Gemini 顾问，采纳 6 否决 4） | [LOG.md:4420](LOG.md#20261209-040604-p18-copy-review) | 95a2455 与本条记录
 20261209-041106-next-steps-round2 | 2026-12-09 | 第二轮第一性原理分析：推荐外部试点，其次自动裁决扩权 | [LOG.md:4441](LOG.md#20261209-041106-next-steps-round2) | 本条提交
+20261209-045003-pilot-workschedule | 2026-12-09 | 外部试点 WorkSchedule：能直接合入；发现新项目首跑 4 个问题 | [LOG.md:4457](LOG.md#20261209-045003-pilot-workschedule) | 本条提交
