@@ -51,7 +51,9 @@ from .git_ops import (
     create_fresh_branch,
     create_worktree,
     ensure_branch,
+    ensure_commit_identity,
     ensure_git_ready,
+    ensure_runtime_excluded,
     get_diff_against,
     merge_branch_into,
     merge_branch_with_resolver,
@@ -487,7 +489,7 @@ class OrchestrationEngine:
             return snapshot, start_sha
 
         try:
-            return self.store.create_lineage_run(
+            created_run_id = self.store.create_lineage_run(
                 self.repo_path, rid, parent_run_id=parent_run_id, mode=mode, plan_path=plan_path,
                 model_overrides=model_overrides, prepare=prepare, base_ref=configured_base,
                 approval_policy=approval_policy, guided_launch_selection=guided_launch_selection,
@@ -501,6 +503,9 @@ class OrchestrationEngine:
                 with suppress(OSError):
                     snapshot.parent.rmdir()
             raise
+        with suppress(Exception):
+            ensure_runtime_excluded(self.repo_path, config)
+        return created_run_id
 
     async def resume_run(self, run_id: str) -> RunStatus:
         """Resume a nonterminal run after the prior executor has settled."""
@@ -1463,6 +1468,17 @@ class OrchestrationEngine:
                     # A deleted run branch must not be silently recreated at main.
                     resolve_ref_sha(self.repo_path, f"refs/heads/{dev_branch}")
                     resolve_ref_sha(self.repo_path, f"refs/heads/{run['base_ref']}")
+                if ensure_commit_identity(self.repo_path):
+                    self.store.log_event(
+                        run_id,
+                        "git_identity_defaulted",
+                        actor="engine",
+                        message=(
+                            "Set a default commit identity (VibeBaton <vibebaton@localhost>) "
+                            "in this repository's local git config; change it with git config."
+                        ),
+                        payload={"name": "VibeBaton", "email": "vibebaton@localhost"},
+                    )
                 base_branch = ensure_git_ready(
                     self.repo_path,
                     base_branch=run["base_ref"] or cfg.daemon.base_branch,

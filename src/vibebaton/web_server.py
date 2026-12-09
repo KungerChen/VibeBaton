@@ -78,6 +78,8 @@ from .git_ops import (
     _detach_shared_node_modules,
     backup_tag_name,
     create_backup_tag,
+    ensure_commit_identity,
+    ensure_runtime_excluded,
     integrate_in_isolated_worktree,
     is_git_repository,
     squash_in_isolated_worktree,
@@ -1289,21 +1291,14 @@ def _workspace_info(repo: Path) -> dict[str, Any]:
     }
 
 
-_DEFAULT_GIT_IDENTITY = (("user.name", "VibeBaton"), ("user.email", "vibebaton@localhost"))
-
-
 def _make_first_commit(repo: Path) -> str | None:
     """Give a repository without commits an empty root commit; return a short error, or None.
 
     The user's files are never staged. When git resolves no ``user.name``/``user.email`` (global or
-    local), a repo-local default identity is written first; an existing identity is never replaced.
+    local), ``ensure_commit_identity`` writes a repo-local default identity first; an existing identity
+    is never replaced.
     """
-    for key, value in _DEFAULT_GIT_IDENTITY:
-        current = _git(repo, "config", key)
-        if current is None:
-            return "git is not available"
-        if current.returncode != 0 or not current.stdout.strip():
-            _git(repo, "config", "--local", key, value)
+    ensure_commit_identity(repo)
     commit = _git(repo, "commit", "--allow-empty", "--only", "-q", "-m", "chore: initialize repository")
     if commit is None or commit.returncode != 0:
         detail = "git is not available" if commit is None else (commit.stderr or commit.stdout).strip()
@@ -2216,6 +2211,8 @@ def _switch_workspace_locked(server: _CanvasHTTPServer, target: Path) -> _JsonRe
     server.repo_path = target
     server.loader = loader
     server.store = store
+    if is_git_repository(target):
+        ensure_runtime_excluded(target, loader.current)
     server.workspace_generation += 1
     return 200, {**_workspace_info(server.repo_path), "generation": server.workspace_generation}
 
@@ -5383,6 +5380,8 @@ class VibeBatonWebServer:
             credentials_path=credentials_path, assistant_config_path=assistant_config_path,
             assistant_profile_path=assistant_profile_path, provider_probe=provider_probe,
         )
+        if is_git_repository(self.server.repo_path):
+            ensure_runtime_excluded(self.server.repo_path, self.server.loader.current)
         raw_host = host.strip()
         unbracketed = raw_host[1:-1] if raw_host.startswith("[") and raw_host.endswith("]") else raw_host
         if unbracketed in ("0.0.0.0", ""):
