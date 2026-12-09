@@ -4493,3 +4493,15 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   1. 已有提交、但没有身份的仓库：沿用默认身份，还是拒绝发车；
   2. 新项目的阵容：说明默认，还是加用户级配置，还是加「复制」按钮；
   3. 补丁：只保存，还是自动复用。
+
+<a id="20261209-052834-p19-rfc-promoted"></a>
+### [20261209-052834-p19-rfc-promoted] Phase 19 立项：新项目首跑可靠性
+
+- **起因**：用户先对草稿的三项拍板，全部取推荐值：沿用默认身份；默认阵容加说明；本期只保存补丁。随后说「立项并发车」。
+- **立项**：
+  - Phase 18 的 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P18.md`，状态改为已完成（`657406f`）；
+  - `.baton/00_RFC.md` 换为 Phase 19，相对链接已改为从 `.baton/` 出发；草稿文件删除；
+  - `AGENTS.md` 指向 P19，并在历史设计里补上 P18；
+  - `rfc_checker` 100 分；
+  - 读取 AGENTS.md 和 RFC 的测试模块（`test_approval_policy_cli`、`test_failure_actions`、`test_studio_locations`）共 47 项通过；
+  - 回退标签 `pre-rfc-p19-20261209`。

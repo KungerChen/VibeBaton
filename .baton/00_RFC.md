@@ -1,110 +1,243 @@
-# VibeBaton Studio Workbench, Phase 18: 人工介入次数
+# VibeBaton Studio Workbench, Phase 19: 新项目首跑可靠性
 
-- **状态**：已立项生效（2026-12-08，用户对草稿回复「按推荐立项」，文末各项全部取推荐值，见「已拍板决策」，待复核）。立项前经两轮对抗复核（第一轮 16 处，第二轮 10 处应修与若干小问题）。Phase 17 的 RFC 归档为 [docs/RFC_STUDIO_WORKBENCH_P17.md](../docs/RFC_STUDIO_WORKBENCH_P17.md)。
-- **来源**：`docs/NEXT_STEPS_ANALYSIS.md` 推荐的第 4 项。Phase 17 已经让运行更少需要人兜底，这一期给出一个结果指标，用来衡量这件事有没有做到、以后有没有退步。
-- **代码事实**：按 2026-12-08 的 `main`（`d8a3ea7`）核对，行号会漂移，以符号名为准。
+- **状态**：已立项生效。2026-12-09 用户对文末三项拍板，全部取推荐值；随后说「立项并发车」。Phase 18 的 RFC 归档为 [docs/RFC_STUDIO_WORKBENCH_P18.md](../docs/RFC_STUDIO_WORKBENCH_P18.md)。
+- **来源**：外部试点 [docs/PILOT_WORKSCHEDULE.md](../docs/PILOT_WORKSCHEDULE.md)。VibeBaton 第一次用在别的仓库上，就撞上了 F07、F08、F09、F03、F02。这些问题只会在「新项目、第一次运行」时出现，所以本仓库自举的 21 次运行从没碰到过。
+- **复核**：经过两轮对抗复核，都逐条对照了代码。第一轮发现阻断 3 处、应修 10 处、小问题 2 处；第二轮发现阻断 2 处、应修 5 处、小问题 8 处。全部已改入本稿。
+- **代码事实**：按 2026-12-09 的 `main`（`ce987a8`）核对。行号会漂移，以符号名为准。
 
 ### 动机
 
-VibeBaton 的价值是「交一份 RFC，中途尽量不用人管」。目前没有任何地方告诉用户：这次运行中途要他动了几次手。晨报和签收页只有「人工批准」一个数，而且只算批准，不算驳回、失败重试、恢复和扩大写入范围；战报完全没有这类数字。
+试点的结果可以直接合入，但第一次施工就失败了。失败的原因不是代码写错，而是仓库环境：没有 Git 身份，执行者改好的文件提交不上。接着，自动诊断没有给出结论；重试又让执行者把 9 分钟的活从头做了一遍。
 
-按下文口径用现有事件回算（复核员独立重算一致），最近四期的人工介入次数（不含终审签收）是：
+普通用户在新项目上第一次运行，看到的是「施工失败」加一段英文 git 报错，很可能就此放弃。这一期只解决首跑：
 
-| 运行 | 决策（含并入的扩权） | 失败处置 | 单独的运行控制 | 合计 | 引擎外操作（本期看不见） |
-| --- | --- | --- | --- | --- | --- |
-| P14 `e4dcb6` | 1 | 5 | 2 | **8** | 3 次手工修复提交 |
-| P15 `9e16dc` | 3 | 1 | 0 | **4** | 手改计划文件 |
-| P16 `550a27` | 4 | 0 | 0 | **4** | — |
-| P17 `8c6418` | 1 | 0 | 0 | **1** | — |
-
-注：`actor=human` 表示经人工通道写入的事件，不区分真人与代理操作者。P14–P17 的扩权与批准不少是 AI 操作者在用户授权期间按推荐值处理的，仍计为人工介入。
+- 能预先处理的，在发车时就处理掉；
+- 处理不了的，失败后不丢工作，诊断能拿到证据。
 
 ### 现状核对表
 
-| 议题 | 结论 | 代码事实 |
-| --- | --- | --- |
-| 人工事件写入点 | `human_decision`（批准、驳回、要求修改）、`failure_retried`、`run_resumed`/`run_paused`（Web 控制端点与助手的 pause/resume 都走 `_post_run_control_locked`）、`manual_escalation`、`revision_requested`、`final_gate_approved`、`final_gate_rolled_back`、`lineage_rolled_back`、`approval_policy_updated`（`run_baseline` 与 `run_ephemeral` 在 explicit 来源时都记 human）、`task_scope_extended`（产品代码只由 `retry_failed_run` 写；P14–P17 里随决策出现的扩权是会话临时脚本 `widen_and_approve.py` 直接写的，规则 1 的单元测试用 `store.log_event` 构造这类事件） | `db.py` `_consume_decision_in_conn`、`record_human_decision`、`retry_failed_run`、`_log_approval_policy_in_conn`；`web_server.py` 各控制端点；`assistant_actions_run.py` |
-| 重试的关联字段 | `retry_failed_run` 在一个事务里写扩展事件与 `failure_retried`，后者 `payload.applied` 带 `scope_extension_event_id`、`gate_timeout_event_id`；随后的 `run_resumed` 是另一次写入 | `db.py` `retry_failed_run`；`web_server.py` 画布重试端点 |
-| actor 不准的地方 | 人触发的「停止并重新规划」经 `engine.py` `stop_run_for_replan` 调 `db.py` `complete_run_stop`，裸 INSERT 没填 actor（默认 engine）；MCP `baton_control` 的 pause/resume 不写任何事件 | `db.py` `complete_run_stop`；`mcp_server.py` `baton_control` |
-| 旧 actor | `human_resolved` 的 actor 是 `L0 (Gemini)`，`plan_amendment_resolved` 是 `l0_gatekeeper`（都是模型）；早期有 2 条 actor 为 human 的 `run_completed`（早期终审签收） | 状态库实查 |
-| 自动恢复 | `task_step_up`、`task_escalated`、`role_fallback`、`milestone_fix_*`、`merge_conflict_resolved`、`auto_approved`（policy）、`failure_retried` 中 `source=auto_apply` 的记录 | `engine.py`、`db.py` 对应写入点 |
-| 晨报 | `derive_briefing` 按阅读游标统计窗口内事件，已有 `human_approvals`、`policy_auto_handled`；`counts` 必须满足 `sum(counts.values()) == event_count`（`test_briefing_api.py`、`test_approval_policy_report.py`、`test_failure_projection.py`、`test_limit_circuit_breaker.py` 四处） | `report.py` `derive_briefing` |
-| 战报 | `generate_battle_report` 按整个运行统计，没有人工相关的行；`tests/test_allocation.py` 逐字节比对的旧输出只有 engine 事件 | `report.py` `generate_battle_report`、`_build_en_report`、`_build_zh_report`、`_smart_allocation_summary` |
-| 签收页取数 | 没有单独的签收 API：签收页读 `GET /api/runs/{id}`（`loadSignOffLineage`），响应由 `_run_snapshot` 生成，SSE 快照也用它；其键集合被 `test_web_server.py`（两处）与 `test_limits_api.py`（一处）钉死 | `web_server.py` `_run_snapshot`；`GuidedSignOffPanel.tsx` |
-| 状态库 | `.baton/state.sqlite` 不入库（`.gitignore`），施工工作树里拿不到 | `.gitignore` |
+| 编号 | 现象 | 代码事实 |
+|---|---|---|
+| F07 | 提交时报 `Author identity unknown`，里程碑判失败 | **已有一套「默认身份」做法，只是没覆盖这种情况**：<br>• Studio 给没有提交的仓库开启版本历史时，`web_server._make_first_commit` 会在解析不到 `user.name`/`user.email` 时写入仓库本地的 `VibeBaton <vibebaton@localhost>`（`_DEFAULT_GIT_IDENTITY`），已有身份不会被覆盖；<br>• `git_ops.ensure_git_ready` 在仓库没有 HEAD 时做同样的事；<br>• `_integrate_commits` 合并时用 `-c user.name=VibeBaton -c user.email=vibebaton@localhost`；<br>• `tests/test_guided_api.py` 的 `TestWorkspaceFirstCommit` 守着这个行为（「即使机器上没有 Git 身份」）。<br>漏掉的是：**已有提交、却解析不到身份**的仓库，比如试点用的克隆。每次守护进程执行运行，包括发车、恢复，以及人工或自动诊断触发的重试，都会经过 `OrchestrationEngine._execute_run_claimed`。它在第一个任务开工前调用 `ensure_git_ready`。 |
+| F09 | 重试会从头重新调用执行者 | `OrchestrationEngine._execute_task` 中：<br>• `commit_worktree_changes`（`git_ops.py`）先 `git add -A` 暂存，再把不合格的路径 reset 掉，然后 `git commit`；<br>• 提交抛出的 `GitError` 被 `except GitError` 接住：任务标 FAILED，记 `git_error` 事件；<br>• `finally` 里的 `remove_worktree` 删掉工作树，改动随之丢失。<br>任务分支从 `milestone_branch` 切出，但兄弟任务可能在它运行期间把改动合进 `milestone_branch`；`commit_worktree_changes` 自己用 `_audit_base`（merge-base）作基准。 |
+| F08 | 诊断报 `provider_error`：agy 读文件被拒 | 试点运行的 `.baton/runs/<run>/prompts/diagnosis_1.md` 里，执行者输出带着任务工作树的绝对路径（`…/.baton/worktrees/03ed5b/t1/docs/USER_GUIDE.md`）。这个工作树已被删掉，也不在诊断的只读检出目录里，agy 读它时被沙箱拒绝，结果没有任何输出。<br>带路径的不只执行者输出（`diagnosis._last_outputs`），`failure_facts` 里的 `last_error`、`exec_errors[].message`、`gate_receipts[].output_tail` 也会有，并且经过 `json.dumps` 转义。<br>诊断的检出起点是里程碑分支（`_start_point`），提交失败的改动不在里面。<br>我用同样的只读启动参数（`--mode plan --sandbox`）读工作目录内的文件，能读到。但「读工作目录外的路径被拒」是根因这一点，只是从提示词内容推断的，还没用 agy 复现验证。 |
+| F03 | 新项目使用默认阵容，界面没有说明 | `config.find_config_path` 的顺序是：仓库内配置 → 源码检出根目录的 `baton.example.toml`（`parents[2]`）。<br>`web_server._editable_config_path` 已经会判断当前生效的配置是不是 example。<br>`_workspace_info(repo)` 返回 5 个字段，由 `tests/test_guided_api.py` 的 `WORKSPACE_INFO_FIELDS` 断言字段集合完全相等。 |
+| F02 | `.baton/` 出现在 `git status` 里 | 本仓库靠自己的 `.gitignore` 挡住运行时目录，新项目没有这些规则。<br>运行时路径包括 `guided/`、`logs/`、`runs/`、`state.sqlite*`、`ui_rfcs/`、`worktrees/`、`prompts/`、`out/`、`doctor_smoke/`（`cli.py`）。<br>其中 `db_path`、`worktree_root` 可以配置（`config.py`）。 |
 
 ## Goals
 
-1. **一个后端统一的口径**：新增纯函数 `count_human_interventions(events, *, since_event_id=None)`，只读事件，Python 一处实现；晨报、战报、签收页都用它。新指标不在前端计算（前端现有的 `signOffApprovalActivity` 保持原样）。
-  入参：`store.get_events` 的行（读 `payload_json`）；也接受已解析的 `payload` 字典，两者都有时以 `payload` 为准。夹具测试直接传夹具事件。
-2. **三处显示**：签收页 KPI 加一格「人工介入」；战报增加小节「人工介入」；晨报每个运行显示其窗口内的人工介入次数。
-3. **补齐两处漏记**：MCP 的 pause/resume 写 `run_paused`/`run_resumed`（actor human）；`complete_run_stop` 写入的 `run_stopped_for_replan` 记 actor human。
+1. **已有提交、没有身份的仓库也能跑**：沿用既有的默认身份做法，并告诉用户这件事已经发生（待拍板第 1 项）。
+2. **提交失败不丢工作**：先存成补丁，失败详情写明补丁位置，诊断也能看到补丁内容。
+3. **诊断能读到证据**：提示词里不再出现指向工作树的绝对路径；提交失败时，把补丁摘要交给诊断。
+4. **新项目的阵容来源看得见**（待拍板第 2 项）。
+5. **运行时文件不出现在用户的 `git status` 里**：只写本地的 `info/exclude`，不改仓库里跟踪的文件。
 
 ## Constraints
 
-### 口径
+### 默认身份（推荐方案）
 
-- **只认** `actor` 为 `human` 或 `operator`（`operator` 只见于外部脚本写入的早期事件），且 `payload.source` 不是 `policy`、`policy_apply`、`auto_apply` 的事件。`human_resolved`、`plan_amended`、`plan_amendment_resolved` 一律不计；不在下列 1–6 类里的 human 事件（如 `milestone_signoff_recorded`）一律不计。
-- **术语**：下文「人工事件」指满足上一条的任何事件，包括不计数的种类（如 `failure_chat_turn`、`criterion_binding_confirmed`、`final_gate_approved`）；「下一条人工事件」是在人工事件序列里按 id 紧随的一条，中间的 engine 或模型事件跳过。
-- **排序与配对**：全部按 `events.id` 排序，不用 `created_at`。先执行规则 2，再执行规则 1。
-  1. **决策**：每条 `human_decision` 计 1 次（批准、驳回、要求修改都算）。一条 human `task_scope_extended`（且不是任何 `failure_retried.payload.applied.scope_extension_event_id` 指向的事件），如果按 id 排序它之后的下一条人工事件是 `human_decision`，就并入这次决策，不要求同一任务。
-  2. **失败处置**：每条 `failure_retried` 计 1 次。并入其 `payload.applied` 指向的扩展事件；按 id 排序，它之后的下一条人工事件如果是 `run_resumed`，也并入。
-  3. **运行控制**：未被并入的 `run_paused`、`run_resumed` 各计 1 次（一次暂停和随后的恢复计 2 次），`manual_escalation`、`run_stopped_for_replan` 各计 1 次。
-  4. **改动结果**：`revision_requested`、`final_gate_rolled_back`、`lineage_rolled_back` 各计 1 次。`revision_requested` 记在父运行上，子运行的计数里看不到；先「停止并重新规划」再「要求修改」会计 2 次。
-  5. **策略修改**：只计 `scope=run_baseline` 且 `version>1` 的 human `approval_policy_updated`（发车时显式指定的 v1 不计；随决策产生的 `run_ephemeral` 记录不另计，「同类自动批准」点一次只算一次）。
-  6. **未并入的扩权**：没被规则 1、2 并入的 human `task_scope_extended` 各计 1 次。
-- **不计**：`final_gate_approved`（另列 `required_signoffs`；早期 actor 为 human 的 `run_completed` 也计入 `required_signoffs`）、`criterion_binding_confirmed`（发车前设置）、`failure_chat_turn`（只问不改）、自动恢复全部、`waiting_human_decision` 等「引擎请人」的事件。
-- **返回值**：`{"total": int, "by_category": {"decision", "failure_action", "run_control", "outcome", "policy", "scope_extension"}: int, "required_signoffs": int}`，六个键始终都在。
-- **范围**：签收页与战报按整个运行统计；晨报在 `derive_briefing` 已取到的整段运行历史上配对，只统计主事件 id 大于阅读游标 `since.event_id` 的介入（避免游标前的重试与游标后的恢复被拆开）；主事件指并入组里的 `human_decision` 或 `failure_retried`，未并入的事件就是它自己；`required_signoffs` 同样按 id 大于 `since_event_id` 过滤。子运行先按单个运行统计，不沿链累加。
-- **看不见的部分如实写明**：引擎外的手工提交、手改计划文件不计入；三处显示都附一句「不含引擎外的手工修改」，英文 `Excludes manual changes made outside the engine`。
+- **新增 `git_ops.ensure_commit_identity(repo) -> bool`**：
+  - 先用 `is_git_repository` 判断，不是 Git 仓库就直接返回 False，不调用 git config、不报错。非 Git 工作区照旧由 `ensure_git_ready` 按原来的方式失败。
+  - 用 `git config user.name`、`git config user.email` 判断，和 `_make_first_commit` 用的是同一个判定。读不到的那一项写入仓库本地配置，值为 `VibeBaton` / `vibebaton@localhost`。
+  - 已有的值一律不覆盖。
+  - 只要写入了任何一项，就返回 True。
+  - 注意：这个判定读不到 `GIT_AUTHOR_*` 等环境变量。所以只靠环境变量提供身份时，仍会写入本地身份并记事件，但提交作者仍以环境变量为准（git 的优先级如此）。这一点是有意为之，测试要按此断言。
+- **`_make_first_commit` 与 `ensure_git_ready`**：改为调用这个函数，行为不变，`TestWorkspaceFirstCommit` 照常通过。
+- **调用点**：只有一处，在 `_execute_run_claimed` 中调用 `ensure_git_ready` 之前。
+  - 发车、恢复和重试都会经过这里，所以不改 `create_run`、`web_diagnosis`、`mcp_server`。
+  - 返回 True 时，向该运行记一条事件 `git_identity_defaulted`，`actor` 为 `engine`，载荷 `{"name": "VibeBaton", "email": "vibebaton@localhost"}`。
+- **M1 不改发车预检，也不改三个入口的返回形状**：不新增 409，M1 不改 `cli.py`、`mcp_server.py`、`GuidedBrainstormStep.tsx`。
+- **事件文本与前端**：
+  - 事件 message 为英文 `Set a default commit identity (VibeBaton <vibebaton@localhost>) in this repository's local git config; change it with git config.`。
+  - 前端在 `web/src/i18n/liveEvents.ts` 的 `EVENT_KIND_LABELS` 加短标签：中文「已设默认提交身份」，英文 "Default commit identity set"。
+  - 在 `FALLBACK_SUMMARY_BY_KIND` 加中文长句：「已为此仓库设置默认提交身份 VibeBaton，可用 git config 改成你自己的。」
 
-### 输出
+### 提交失败
 
-- **签收页**：`_run_snapshot` 新增顶层键 `human_interventions`（整运行，即上述返回值）；签收页 KPI 一格显示 `total`，其下 `kpi-note` 常显非零分类与「终审签收 k 次」。无运行时（`run_id` 为空或不存在）快照不变、不含该键（TypedDict 用 `NotRequired`）。前端类型 `human_interventions?:` 为可选；`SignOffLineage` 新增可选字段，由 `loadSignOffLineage` 透传。
-- **晨报**：每个运行新增字段 `human_interventions`（完整返回值，窗口口径），与 `human_approvals` 同级，**不放进 `counts`**，四处 `sum(counts) == event_count` 不变式不变。
-- **战报**：只在 `total > 0` 时输出小节。插入点：`generate_battle_report` 中 `summary_index` 计算之后、`lines.extend(_smart_allocation_summary(...))` 之前，插入 `["", "## 人工介入", "", "- <行文>"]`（英文 `## Human interventions`）；用完整 `events`，不用 `recent_events`。类别为 0 的省略（这是规则，不是输出文字），分隔符 ` · `；k=0 时省略「另有终审签收」整句；英文 N=1 写 `1 human intervention`，k=1 写 `1 required sign-off`。中文标题「人工介入」，行文「人工介入 N 次（决策 a · 失败处置 b · 运行控制 c · 改动结果 d · 策略修改 e · 单独扩权 f）；另有终审签收 k 次。不含引擎外的手工修改。」英文标题 `Human interventions`，行文 `N human interventions (decisions a · failure actions b · run control c · outcomes d · policy changes e · scope extensions f); plus k required sign-offs. Excludes manual changes made outside the engine.`
-- **前端文案**：施工者自做中英文案；Gemini 顾问复核在合入后由操作者执行，不作为里程碑验收。
+- **范围**：只处理 `_execute_task` 里 `commit_worktree_changes` 那一次调用抛出的 `GitError`，其他位置的 `GitError` 照旧处理。
+  - 实现方式：在这次调用外包一层 try，把异常改抛成一个私有子类 `_TaskCommitError(GitError)`。现有的 `except GitError` 仍然会接住它，再在里面按类型分出补丁分支。
+- **补丁**：
+  - 在 `finally` 删除工作树之前，写出 `<run_dir>/patches/<spec.id>-attempt<n>.patch`。
+    - `<run_dir>` 即 `.baton/runs/<run>`；
+    - `n` 是任务当前的 `attempts`，重试会累加，不归零；
+    - `spec.id` 按原样，不改大小写。
+  - 内容：`git diff --cached --binary <base>`，其中 `<base>` 是 `merge-base(milestone_branch, HEAD)`。
+    - 只含 `commit_worktree_changes` 已经暂存的合格路径；`.baton/` 和范围外的路径已被它排除。
+    - 新文件在 `add -A` 时已经暂存，所以会包含在内。
+    - 如果失败发生在 `add` 之前，补丁可能缺少新文件，此时只记一条警告。
+  - 不使用临时索引：`_sanitized_git_env` 会剥掉 `GIT_INDEX_FILE`。
+- **事件**：
+  - 保留现有的 `git_error`（`engine.py` 的人工注意逻辑和 `GuidedWorkbench.tsx` 都依赖它）。
+  - 紧接着追加 `task_commit_failed`，载荷为 `{"patch": <仓库相对 POSIX 路径>, "base_sha": <base>, "files": [...], "error": <截断到 1000 字>}`。
+  - 补丁写不出来时，照样记 `task_commit_failed`，但载荷是 `patch: null`，并附 `reason`（写补丁时出的错，截断到 300 字）。
+  - 事件 message 为英文 `Commit failed; changes saved as patch <path>`；补丁写不出来时为 `Commit failed; changes could not be saved`。
+- **失败详情**：任务的 `last_error` 在原报错后追加一行 `Changes saved as patch: <仓库相对路径>`。现有的失败横幅和任务详情都直接显示 `last_error`，不改前端组件。
+- **标签**：`liveEvents.ts` 加上 `task_commit_failed` 的短标签：中文「提交失败，改动已存为补丁」，英文 "Commit failed, patch saved"。
+- 任务依旧标 FAILED，工作树照常清理。
+
+### 诊断证据
+
+- **替换的位置**：
+  - 只替换 `diagnosis._prompt_facts` 和 `_last_outputs` 的返回值，不修改 `failure_facts` 本身。`failure_facts` 会原样写进 `result.json` 和 API。
+  - `_prompt_facts` 同时被 `build_diagnosis_prompt` 和 `build_chat_prompt` 使用，两者都会受益。
+  - 替换在 `json.dumps` 之前进行，所以不用处理双反斜杠；另写一条测试，用转义后的形态确认没有漏网。
+- **替换的对象**（`<root>` 是配置里的 `worktree_root` 用 pathlib 解析后的绝对路径，它可以位于仓库之外）：
+  1. 该运行所有任务在 `tasks.worktree_path` 里记录的确切路径；
+  2. `<root>/_merge_<一个目录段>/`；
+  3. `<root>/<一个目录段>/<一个目录段>/`：覆盖任务目录、里程碑目录 `_ms_<m>`、`baton-lineage-*/worktree`、`baton-gates-*/worktree`。
+  - 每个目录段只匹配一个目录名：`[^/\\]+`。
+  - 第 1 条优先于第 2 条，第 2 条优先于第 3 条。
+- **匹配规则**：
+  - 盘符和路径不区分大小写；
+  - 正斜杠和反斜杠都算分隔符；
+  - 同时匹配 MSYS 写法（`/d/Projects/...` 对应 `D:\Projects\...`）。
+- **替换结果**：替换成空串，使剩下的部分成为仓库相对路径，余下的分隔符统一成 `/`。
+- **提示词开头加一句**：「只读当前工作目录内的文件。证据里的路径都相对于仓库根目录；不要去读其他位置的绝对路径。」
+- **补丁摘要**：只有当前一轮失败里，该任务有 `task_commit_failed` 事件时，`failure_facts` 的 `failed_tasks[]` 中对应条目才增加 `commit_failure: {patch, files, diff_head}`，其中 `diff_head` 是补丁的前 4000 个字符。没有这个事件的条目不加这个键。
+- **不改 agy 的只读启动参数。**
+
+### 运行时排除
+
+- **新增 `git_ops.ensure_runtime_excluded(repo, cfg) -> bool`**：
+  - **exclude 文件的位置**：用 `git -C <工作区> rev-parse --git-path info/exclude` 求出，以兼容链接工作树（那里的 `.git` 是一个文件）。
+    - 这条命令在主工作树里返回相对路径（从子目录调用时是 `../../.git/info/exclude`），在链接工作树里返回绝对路径。相对路径要按工作区目录解析，不能按 Python 进程的当前目录解析。
+    - `info/` 目录不存在时先创建。
+  - **前缀**：工作区是仓库的子目录时，模式要加上 `git rev-parse --show-prefix` 得到的前缀。
+  - **模式**：
+    - `<prefix>.baton/` 下的 `guided/`、`logs/`、`runs/`、`ui_rfcs/`、`prompts/`、`out/`、`doctor_smoke/`；
+    - 由配置推出的 `db_path` 加 `*`；
+    - 由配置推出的 `worktree_root/`。
+  - **不排除**：`.baton/baton.toml` 和 `.baton/00_RFC.md`。
+  - **写法**：
+    - 已存在的行不重复写；
+    - 新写入的行前面加一行注释 `# VibeBaton runtime (added automatically)`；
+    - 任何 OSError 或 GitError 都静默返回 False，不阻断流程。
+- **调用时机**：
+  - Studio 启动时的初始工作区：挂在 `VibeBatonWebServer.__init__` 上，不挂在 `create_server`。`tests/test_assistant_repo_hygiene.py` 经 `create_server` 启动后，断言 `?? .baton/state.sqlite` 仍可见，这条测试必须继续通过。
+  - `_switch_workspace_locked` 切换到 Git 工作区时。
+  - `create_run` 时。
+
+### 新项目阵容来源（推荐方案 A）
+
+- **后端**：
+  - `_workspace_info` 增加一个可选关键字参数 `config_path: Path | None = None`。只有传入时才输出 `config_is_default`，判定复用 `_editable_config_path` 里与 example 的比较。
+  - 只有 `GET /api/workspace/info`、select、browse 三处传入这个参数，三者返回相同。
+  - 其他调用方不传，返回保持不变：init-git、Studio 发车、`assistant_actions_workspace.py`、`tests/test_cli_run_lineage.py`。
+- **前端**：
+  - `web/src/api/client.ts` 的 `WorkspaceInfo` 加可选字段 `config_is_default`。
+  - **数据怎么传到发车栏**：`GuidedWorkbench.tsx` 已经调用了 `getWorkspaceInfo()`，现在多取这个字段，经 `GuidedBrainstormStep.tsx` 透传给 `GuidedLaunchBar.tsx`，作为新增的可选 prop `configIsDefault`。
+  - **发车栏显示**：`configIsDefault` 为 true 时显示一句「此项目还没有自己的配置，用的是默认阵容」，再接一个「去项目配置」链接。
+    - 这句提示独立渲染，不依赖 `lineupBudget` 是否为空。
+    - 链接复用现有的 `onOpenBudget` 回调，它已经接到 `openSettings('project')`；不经过 `palette/registry.ts`。
+  - **文案**：中英文案放在 `messages.ts` 的 `guided.m3.launch` 下，不新增顶层分组（`i18n.test.ts` 断言了 `guided.m3` 子组的集合）。
 
 ### 既有测试的允许改动（仅限以下几类，其余断言不改）
 
-- (a) `tests/test_web_server.py` 两处与 `tests/test_limits_api.py` 一处对 `GET /api/runs/{id}` 响应键集合的断言，各加入 `human_interventions` 一个键。
-- (b) `tests/test_briefing_api.py` 无需改动（它不钉运行条目的键集合）；`EXPECTED_COUNT_KEYS` 不变。
-- (c) 前端 `GuidedSignOffPanel.test.ts` 只新增 KPI 用例，现有断言不变。
+1. `tests/test_guided_api.py` 的 `WORKSPACE_INFO_FIELDS`，以及「select/browse 与 info 返回相同」的相关断言：只加 `config_is_default`。
+2. 依赖本机全局身份的测试夹具（如 `tests/assistant_fixtures.py` 只用 `-c user.name=` 临时提供身份）：可以在夹具仓库里补上本地身份，不改断言。
+3. 只 patch 了 `vibebaton.engine.ensure_git_ready`、却在非 Git 临时目录上真实执行引擎的测试（如 `test_engine_poll_and_cleanup.py`、`test_allocation.py`、`test_gate_feedback.py`）：一般不需要改，因为 `ensure_commit_identity` 遇到非 Git 目录直接返回。若仍受影响，只允许再 patch `vibebaton.engine.ensure_commit_identity`。
+4. `GuidedLaunchBar` 和 `GuidedBrainstormStep` 的 props 快照或渲染测试：只为新增的可选 prop 补默认值。
+
+### 测试隔离（无身份用例的标准写法）
+
+- 用 `mock.patch.dict(os.environ, ...)` 修改**进程级**环境：`probe_git` 和 `_run_git` 读的是 `os.environ`。
+- 必须设置：
+  - `GIT_CONFIG_GLOBAL=os.devnull`
+  - `GIT_CONFIG_NOSYSTEM=1`
+- 必须清掉：`GIT_AUTHOR_*`、`GIT_COMMITTER_*`、`EMAIL`。
+- 在测试仓库里设置 `user.useConfigOnly=true`，防止 git 用主机名拼出邮箱。
+- 「靠环境变量提供身份」的用例：四个 `GIT_AUTHOR_*` / `GIT_COMMITTER_*` 变量都要设。断言本地身份仍被写入，但提交作者是环境变量给的那个（见「默认身份」最后一条）。
 
 ### 沿用长期约束
 
-纯标准库、中英对称、英文纯 ASCII、Unslop 与令牌契约、每个可见面至多一个主按钮。
+- 不提交另一会话的文件，不读取、不打印任何密钥值。
+- 另一会话在 `messages.ts`、`GuidedLaunchBar.tsx`、`GuidedBrainstormStep.tsx`、`palette/registry.ts`、`cli.py` 等文件上有未提交的改动。本期 M3 会改前三个文件，终审合入时按以往做法，用暂存加三方恢复处理。
 
 ## Non-Goals
 
-- 用 git 启发式识别引擎外的手工提交（已验证可行但不可靠：作者都叫 VibeBaton，只能靠提交信息模板与时间圈定）。
-- 跨运行的趋势图表或「人工介入随时间变化」页面。
-- 「求助次数」（引擎请人介入的次数）的显示。
-- 区分真人与代理操作者。
-- 子运行沿链累加。
+- 发车时拒绝没有身份的仓库：待拍板第 1 项的备选，推荐方案不采用。
+- 用补丁自动恢复、跳过执行者（待拍板第 3 项）。
+- 把 pre-commit 钩子的失败反馈给执行者去自愈。
+- F05（门禁命令没采用项目文档里的测试命令）、F06（验收绑定状态矛盾）、F01（切换项目的入口难找）：都是低严重度，列入后续。
+- 修改 agy 的只读启动参数。
 
 ## Architecture & Deliverables
 
-### M1 · 口径与补记
+### M1 · 默认身份与运行时排除
 
-1. `src/vibebaton/interventions.py`：`count_human_interventions`，实现上述排序、配对与类别规则。
-2. MCP `baton_control` 的 pause/resume 写事件（actor human），与 Web 端点同序：`store.pause_run`/`resume_run` 成功后、拉起守护进程前写，message 为 `Run {action} requested via MCP`；`complete_run_stop` 的 `run_stopped_for_replan` 记 actor human。
-3. 夹具 `tests/fixtures/human_interventions/p14_p17.json`：四个运行的**全部**事件（含 engine 事件，用于验证排除规则），每条只保留 `id, kind, actor, task_id, milestone_id, created_at`，以及载荷里的 `decision, source, scope, version, decision_id, decision_kind, applied, task_ids`；去掉 `message`、`note`、`prompt`、`reason`、`added_paths`；`applied` 只保留 `scope_extension_event_id`、`gate_timeout_event_id`；没有保留键时省略 `payload`。已在立项时由本机状态库生成并提交，施工时只读。夹具里的 `failure_retried` 都没有 `applied`，因此「`applied` 指向的扩展并入」只由单元测试覆盖。
-4. 测试 `tests/test_human_interventions.py`：每类各一例；并入规则（跨任务的扩权并入决策、`applied` 指向的扩展与下一条恢复并入重试、`run_ephemeral` 不另计、v1 策略不计）；自动恢复与旧 actor 不计；晨报窗口跨游标配对；扩权与决策之间隔着 engine 事件仍并入、隔着一条 human `failure_chat_turn` 不并入；连续两条扩权再接决策时只有后一条并入；用夹具回算出 8、4、4、1。
+- **`git_ops.py`**：
+  - 新增 `ensure_commit_identity`、`ensure_runtime_excluded`；
+  - `ensure_git_ready` 改为调用 `ensure_commit_identity`。
+- **`web_server.py`**：
+  - `_make_first_commit` 改为调用 `ensure_commit_identity`；
+  - 在 `VibeBatonWebServer.__init__` 和 `_switch_workspace_locked` 中调用 `ensure_runtime_excluded`。
+- **`engine.py`**：
+  - `_execute_run_claimed` 中调用 `ensure_commit_identity`，并记录 `git_identity_defaulted`；
+  - `create_run` 中调用 `ensure_runtime_excluded`。
+- **`web/src/i18n/liveEvents.ts`**：加入新事件的标签。
+- **测试**：
+  - `tests/test_commit_identity.py`：覆盖以下情形：
+    - 无身份时，执行运行会写入默认身份并记事件，任务能提交；
+    - 有全局身份时不写；
+    - 只有其中一项时只补缺的那项；
+    - 用环境变量提供身份时：本地身份照写，提交作者取环境变量；
+    - 非 Git 工作区：不调用 git config 写入，不记事件；
+    - 在第一次执行与重试之间删掉本地身份，重试时会重新补上；
+    - `TestWorkspaceFirstCommit` 不变。
+  - `tests/test_runtime_exclude.py`：
+    - 幂等，重复调用不加重复行；
+    - 不覆盖已有内容；
+    - 链接工作树和子目录工作区的前缀正确；
+    - 配置改了 `db_path` 时模式随之变化；
+    - 写入失败时返回 False；
+    - 集成用例：在新仓库里先建 `.baton/baton.toml`，经 Studio 测试服务器切换工作区并发车，之后 `git status --porcelain -uall` 只列出 `.baton/baton.toml`。
 
-### M2 · 三处显示
+### M2 · 提交失败与诊断证据
 
-1. `_run_snapshot` 与 `derive_briefing` 加字段；战报小节按「输出」一节实现。
-2. 前端：签收页 KPI 一格、晨报运行块一行；顾问复核见「前端文案」。
-3. 测试：签收快照、晨报、战报、前端各自覆盖有与没有人工事件两种情况；战报 `total=0` 时不输出小节。
+- **`engine.py`**：补丁、`task_commit_failed`、`last_error` 追加一行。
+- **`diagnosis.py`**：
+  - 在 `_prompt_facts` 和 `_last_outputs` 的返回值上做路径替换；
+  - 提示词开头加那句说明；
+  - `failed_tasks[]` 条目加 `commit_failure` 摘要（`tests/test_failure_diagnosis_web.py` 断言了键集合；没有这个事件的条目不加键，所以那些断言不受影响）。
+- **`web/src/i18n/liveEvents.ts`**：加入 `task_commit_failed` 的标签。
+- **测试**：
+  - `tests/test_commit_failure_patch.py`：用会失败的 `commit-msg` 钩子制造提交失败；同时让兄弟任务先把改动合入 `milestone_branch`，用来验证 merge-base 选对了。断言：
+    - 补丁存在，含新文件；
+    - 在 `base_sha` 的临时 detached 工作树里 `git apply --check --binary` 通过；
+    - `git_error` 在前、`task_commit_failed` 在后，载荷正确；
+    - `last_error` 带补丁路径；
+    - 工作树已经清理。
+  - `tests/test_diagnosis_paths.py`：执行者输出和 `last_error` 里分别出现 Windows 正斜杠、反斜杠、MSYS 写法、大小写不同的盘符、里程碑目录、合并目录和谱系目录的路径。断言最终提示词（含 `json.dumps` 之后的形态）中不再有任何指向工作树的绝对前缀，`commit_failure` 摘要也在里面。
+
+### M3 · 新项目阵容来源
+
+- **后端**：`web_server.py` 中的 `_workspace_info` 及 select、browse、info 三条路径。
+- **前端**：
+  - `web/src/api/client.ts`；
+  - `GuidedWorkbench.tsx`；
+  - `GuidedBrainstormStep.tsx`（只透传 prop）；
+  - `GuidedLaunchBar.tsx` 及其测试；
+  - `messages.ts`。
+- **测试**：
+  - 配置为 example 时，`config_is_default` 为 true，仓库有自己的配置时为 false；
+  - 三个接口返回相同；
+  - 前端只在 true 时显示提示和链接，中英文案都有。
 
 ## Verification & Acceptance Criteria
 
-1. **口径**（`tests/test_human_interventions.py`）：每类计数、配对与排除规则全部符合；夹具回算四个历史运行为 8、4、4、1。
-2. **补记**：MCP pause/resume 与 `complete_run_stop` 写出 actor human 的事件。
-3. **显示**：签收快照、战报、晨报三处数值与口径函数一致，且都附「不含引擎外的手工修改」；`total=0` 时战报不输出该小节。
-4. **兼容**：`counts` 不变式、战报逐字节比对、`signOffApprovalActivity` 现有输出都不变；既有测试只按「允许改动」所列改动。
-5. **全量门禁**：Python 全量、前端测试、类型检查与生产构建全部通过。
+1. **默认身份**：已有提交、没有身份的临时仓库（按「测试隔离」的写法），经过一次执行（及一次重试）之后：
+   - 仓库本地配置里有 VibeBaton 身份，任务能提交成功；
+   - 事件里有 `git_identity_defaulted`；
+   - 已有的身份在任何情况下都不被改动；
+   - `TestWorkspaceFirstCommit` 照常通过。
+2. **运行时排除**：在新仓库里先创建 `.baton/baton.toml`，再切换工作区并发车。之后 `git status --porcelain -uall` 只列出 `.baton/baton.toml`，不列出任何运行时路径；重复执行，`info/exclude` 里不会出现重复的行。
+3. **提交失败**：按 M2 的测试断言全部成立。
+4. **诊断证据**：按 M2 的测试断言全部成立。
+5. **阵容来源**：按 M3 的测试断言全部成立。
+6. **人工复测（不作为门禁，由操作者在合入后做）**：
+   - 在 `WorkSchedule-Pilot` 上新建一个没有身份的克隆，从 Studio 发车，应当一次跑通；运行动态里能看到「已设置默认提交身份」；
+   - 用 agy 诊断一次人为造成的提交失败（例如加一个会失败的 `commit-msg` 钩子），确认能给出结论。
+7. **全量门禁**：Python 全量、前端测试、类型检查与生产构建全部通过。
 
 ```bash
 python scripts/run_tests_parallel.py
@@ -113,14 +246,21 @@ npm --prefix web run typecheck
 npm --prefix web run build -- --configLoader runner
 ```
 
-## 已拍板决策（2026-12-08，用户「按推荐立项」，全部取推荐值，待复核）
+## 待拍板（附推荐；2026-12-09 已定，全部取推荐值 A）
 
-1. 终审签收算不算介入？**定：不算**，另列「必需签收」。
-2. 驳回、要求修改算不算？**定：算**。
-3. 扩权与紧随其后的决策、重试与紧随其后的恢复，是否各合并为一次？**定：合并**（按事件顺序就近配对）。
-4. 一次暂停加随后的恢复算几次？**定：2 次**（各是一次主动操作）。
-5. 「同类自动批准」点一次算几次？**定：1 次**。
-6. 引擎外的手工提交要不要用 git 启发式计入？**定：本期不计**，只写明「不含引擎外的手工修改」。
-7. MCP 的 pause/resume 补写事件？**定：同意**，改动很小。
-8. 代理操作者（如 AI 在授权期间按推荐值批准）算不算人工介入？**定：算**，因为它代表「运行自己没能处理、需要外部介入」。
-9. 本期规模：**一期自举施工，M1–M2 两个里程碑**，从 Studio 发车（谱系路径）。
+1. **已有提交、但没有 Git 身份的仓库，怎么处理？**
+   - **A（推荐）**：沿用既有做法，自动写入仓库本地的默认身份 `VibeBaton <vibebaton@localhost>`，不覆盖已有身份，并在运行动态里告诉用户。
+     - 理由：项目已经在「初始化空仓库」时这样做，引擎合并时也一直用这个身份，所以这样做与既有行为一致；而且不需要人插手。
+   - **B**：发车时拒绝，给出中文说明和带仓库路径的命令（`git -C "<repo>" config user.name …`）。
+     - 选 B 时：「默认身份」整节改成发车预检，在三个发车入口（`baton run`、MCP `baton_start`、Studio 发车）检查，重试时在 `_execute_run_claimed` 检查并转为等人处理，检查放在路径校验之后、提供方就绪检查之前，并放在 Studio「仓库没有提交」检查之后（避免打破 `test_run_start_refuses_a_repo_without_commits`）；
+     - 前端要改 `GuidedBrainstormStep.tsx`，显示专门的文案，并把 `GuidedBrainstormStep.test.ts` 列入允许改动；
+     - MCP 的返回形状沿用 `role_provider_not_ready`。
+2. **新项目没有配置时，阵容怎么定？**
+   - **A（推荐）**：照旧用默认阵容，但在发车栏明确说明，并给出去「项目配置」的链接。
+   - **B**：加一份用户级的默认配置（与凭据放在同一目录），排在 example 之前。这会改变配置的查找顺序，影响所有入口。
+   - **C**：在 A 的基础上，加一个「从另一个项目复制角色与模型」的按钮。
+   - 立项前必须定下来，选了 B 或 C 要重写 M3。
+3. **提交失败后，补丁要不要自动复用？**
+   - **A（推荐）**：本期只保存补丁、写进失败详情、交给诊断；重试照旧从头执行。
+     - 理由：默认身份已经消除了试点实际遇到的原因；其他原因（钩子、签名、锁文件）还没有实际样本。
+   - **B**：重试时，如果有补丁、而且 `base_sha` 仍是 `milestone_branch` 的祖先，就直接应用补丁，跳过执行者。要改任务主循环，风险更高。
