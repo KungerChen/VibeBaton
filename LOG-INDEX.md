@@ -308,3 +308,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261208-144500-p17-m4-wrapup | 2026-12-08 | Phase 17 收尾：中英 README 运行与门禁补三项行为，LOG 记录 | [LOG.md](LOG.md#20261208-144500-p17-m4-wrapup) | 文档已写；验证命令受沙箱限制未执行，待宿主复验
 20261208-145707-p17-m4-remediation | 2026-12-08 | Phase 17 M4 晨报只读门禁补修及双语回归 | [LOG.md](LOG.md#20261208-145707-p17-m4-remediation) | 已自测，Python 全量待宿主复验，界面待用户验收
 20261209-p17-final-gate-merge | 2026-12-09 | Phase 17 终审合入 main（da2c5ea），另一会话改动逐行恢复 | [LOG.md:4305](LOG.md#20261209-p17-final-gate-merge) | da2c5ea 与本条记录
+20261209-p17-ui-walkthrough | 2026-12-09 | P17 界面人工走查（夹具工作区）：修门禁环境错误提示与中文标签页标题 | [LOG.md:4324](LOG.md#20261209-p17-ui-walkthrough) | a5b82a3 与本条记录

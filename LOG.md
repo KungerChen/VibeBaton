@@ -4320,3 +4320,24 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 对方的改动未替它提交。
 - **收尾**：前端重新构建，Studio 7860 用新代码重启；种子从干净 HEAD 重新 promote，engine.py 与 HEAD 一致。
 - **未做**：RFC 规定的界面人工走查（发车栏拒绝态、两种原因的决策卡、证据矩阵环境错误格），接下来做。
+
+<a id="20261209-p17-ui-walkthrough"></a>
+### [20261209-p17-ui-walkthrough] Phase 17 界面人工走查（RFC 验收第 6 条）
+
+- **做法**：在 scratchpad 建一次性夹具工作区（`p17fix/make_fixture.py`，独立 git 仓库与状态库，不碰真实项目），用真实的 `open_decision(reason=, details=)` 与 `record_gate_receipts` 造出三个运行：
+  - A：认证失效待决；
+  - B：门禁命令没能启动待决；
+  - C：待终审，其中一条验收条件只有环境错误回执。
+
+  临时 Studio（7863）指向夹具，浏览器中文界面走查。
+- **结果**：
+  - A 的顶部横幅与决策卡显示「Claude Code 登录已失效：在终端运行 `claude auth login` 后点继续」；
+  - B 的决策卡显示专门提示；
+  - C 的证据矩阵显示「环境无法运行」及说明，摘要为「1 条因环境原因无法运行」；
+  - 三页在 375 宽（深色、浅色）均无横向溢出。
+  - 发车拒绝：夹具把规划角色指到缺密钥、无备用的 HTTP 提供方，`/api/runs/start` 返回 409 `{codes: ["role_provider_not_ready"], not_ready: [{role, provider, reason: "missing_key", login_cmd: null, api_key_env}]}`，与 RFC 一致，没有建运行。发车栏的渲染由施工测试覆盖，没有在浏览器里点。
+- **走查发现并已修**（`a5b82a3`）：
+  - 门禁环境错误提示原为「门禁命令没能启动：<命令> / <原因>，处理后点继续」，改为「门禁命令 <命令> 没能启动（<原因>），排除原因后点继续。」，中英同构；
+  - 中文界面的标签页标题与浏览器通知用的是引擎写的英文标题（「提醒 Ready for final gate」），改为非英文界面用本地化的类别标题；
+  - 前端 2432 项与类型检查通过。
+- **另一会话的改动**：`messages.ts` 有其未提交改动。提交时把同一编辑同时用于工作区文件和 HEAD 版本，HEAD 版本经 `git hash-object` 与 `update-index` 写入索引，所以提交只含本条的两行，对方改动仍未提交。
