@@ -4638,3 +4638,8 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **改动**：`src/vibebaton/diagnosis.py` 只在前缀匹配时赋值。`tests/test_diagnosis_milestone_facts.py` 新增 e4dcb6 形态的用例；原「大小写不符为 None」的断言改为「大小写不符的 key 不会替换先前匹配的 key」，仍然验证大小写保持。
 - **验证**：修复前，新用例和改过的那条断言两项失败；修复后，四个诊断模块 67 项通过，全量 2555 项通过（1 项不稳定）。
 - **发现二（未改，候选下一期）**：e4dcb6 M3 的三次「驳回」里，前两次是 `Reviewer CLI error (error)`（claude_sub 评审 CLI 报错，输出 0 token），引擎把它当作评审驳回，耗掉了 `max_review_rejects` 预算，还触发了两轮不必要的修复。这才是那次失败的真正根因，P20 的诊断事实现在能把它暴露给诊断模型。回放出的运行摘要「the review rejected it after 2 repair round(s)」字面上不准确。建议：评审 CLI 出错时重试评审或换评审者，不计入驳回；摘要和信号单独区分这种情况。
+
+<a id="20261209-151500-p20-finding2-correction"></a>
+### [20261209-151500-p20-finding2-correction] 更正：评审 CLI 报错计为驳回的问题已于 dce92d6 修复
+
+- 上一条「发现二」不成立：`dce92d6`（2026-12-07，已在 main）引入了 `_ReviewerUnavailable`。现在评审调用在本角色和所有备用者上都出错时，按额度耗尽处理，运行停下等人，不再计为驳回，也不会触发修复轮。e4dcb6（2026-12-06）发生在这之前。因此不立项，只保留这条历史解释。
