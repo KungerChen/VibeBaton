@@ -3733,7 +3733,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         },
         gateEnvironmentError: {
           notice: (command, reason) =>
-            `Gate command could not start: ${command} / ${reason}; fix it, then continue`,
+            `The gate command ${command} could not start (${reason}). Fix the cause, then continue.`,
         },
       },
       relay: {
@@ -5201,7 +5201,7 @@ export const MESSAGES: Record<Locale, Messages> = {
           stillNotReady: '仍未登录',
         },
         gateEnvironmentError: {
-          notice: (command, reason) => `门禁命令没能启动：${command} / ${reason}，处理后点继续`,
+          notice: (command, reason) => `门禁命令 ${command} 没能启动（${reason}），排除原因后点继续。`,
         },
       },
       relay: {

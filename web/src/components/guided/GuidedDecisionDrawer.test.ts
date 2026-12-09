@@ -98,7 +98,7 @@ describe('GuidedDecisionDrawer', () => {
       children: createElement(GuidedDecisionDrawer, { ...props, openDecisions: [decision] }),
     }));
     expect(html).toContain('data-gate-environment-error="true"');
-    expect(html).toContain('Gate command could not start: npm test / FileNotFoundError: missing shell; fix it, then continue');
+    expect(html).toContain('The gate command npm test could not start (FileNotFoundError: missing shell). Fix the cause, then continue.');
     expect(html).not.toContain('data-auth-expired');
   });
 

@@ -523,8 +523,8 @@ describe('GuidedDecisionModal', () => {
   });
 
   test.each([
-    ['en', 'Gate command could not start: npm test / FileNotFoundError: missing shell; fix it, then continue'],
-    ['zh', '门禁命令没能启动：npm test / FileNotFoundError: missing shell，处理后点继续'],
+    ['en', 'The gate command npm test could not start (FileNotFoundError: missing shell). Fix the cause, then continue.'],
+    ['zh', '门禁命令 npm test 没能启动（FileNotFoundError: missing shell），排除原因后点继续。'],
   ] as const)('shows the gate environment error notice (%s)', async (locale, notice) => {
     await mount(decisionProps({
       locale,

@@ -152,8 +152,8 @@ describe('BriefingRunBlock auth-expired waiting', () => {
 
 describe('BriefingRunBlock gate environment waiting', () => {
   test.each([
-    ['en', 'Gate command could not start: npm test / PermissionError: shell denied; fix it, then continue'],
-    ['zh', '门禁命令没能启动：npm test / PermissionError: shell denied，处理后点继续'],
+    ['en', 'The gate command npm test could not start (PermissionError: shell denied). Fix the cause, then continue.'],
+    ['zh', '门禁命令 npm test 没能启动（PermissionError: shell denied），排除原因后点继续。'],
   ] as const)('shows the command and launch error to resolve (%s)', (locale, notice) => {
     const html = renderWaiting(locale, waitingItem({
       message: 'Raw gate notice',

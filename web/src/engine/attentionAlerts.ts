@@ -124,8 +124,10 @@ export function shouldAnnounceAttentionEpisode(
   return hydrated && fingerprint !== null && !announced.has(fingerprint);
 }
 
+/** The engine writes alert titles in English, so other locales use their own title for the category. */
 function resolveTitle(alert: RunAttentionState, locale: Locale): string {
-  return alert.title.trim() || MESSAGES[locale].attention[ATTENTION_TITLE_KEYS[alert.category]];
+  const localized = MESSAGES[locale].attention[ATTENTION_TITLE_KEYS[alert.category]];
+  return locale === 'en' ? alert.title.trim() || localized : localized;
 }
 
 export function formatAttentionDocumentTitle(

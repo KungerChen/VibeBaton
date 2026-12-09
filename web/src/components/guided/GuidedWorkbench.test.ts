@@ -1313,8 +1313,8 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test.each([
-    ['en', 'Gate command could not start: npm test / FileNotFoundError: missing shell; fix it, then continue'],
-    ['zh', '门禁命令没能启动：npm test / FileNotFoundError: missing shell，处理后点继续'],
+    ['en', 'The gate command npm test could not start (FileNotFoundError: missing shell). Fix the cause, then continue.'],
+    ['zh', '门禁命令 npm test 没能启动（FileNotFoundError: missing shell），排除原因后点继续。'],
   ] as const)('a gate environment error decision names its command and reason in the banner (%s)', async (locale, notice) => {
     const environment: OpenDecision = {
       decision_id: 'env-task', decision_kind: 'general', milestone_id: 'M1', task_id: 'T1', candidate_sha: null,

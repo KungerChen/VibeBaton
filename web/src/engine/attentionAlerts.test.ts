@@ -132,6 +132,8 @@ describe('formatAttentionDocumentTitle', () => {
     expect(formatAttentionDocumentTitle(base, alert, 'en', true)).toBe('[! Resolve the merge blocker] · VibeBaton Studio');
     expect(formatAttentionDocumentTitle(base, alert, 'en', false)).toBe('[!] · VibeBaton Studio');
     expect(formatAttentionDocumentTitle(base, { ...alert, title: '' }, 'zh', true)).toBe('[⚠ 提醒 等待人工裁决] · VibeBaton Studio');
+    // The engine's English title never leaks into the Chinese tab title.
+    expect(formatAttentionDocumentTitle(base, alert, 'zh', true)).toBe('[⚠ 提醒 等待人工裁决] · VibeBaton Studio');
   });
 
   test.each([true, false])('restores the base title with no alert on tick %s', (tickOdd) => {
