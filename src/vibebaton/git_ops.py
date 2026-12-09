@@ -105,30 +105,62 @@ def is_git_repository(repo: Path) -> bool:
     return result is not None and result.returncode == 0 and result.stdout.strip() == "true"
 
 
-def _run_git(repo: Path, args: list[str], check: bool = True, *, paths: list[str] | None = None) -> subprocess.CompletedProcess[str]:
+def _run_git_bytes(
+    repo: Path,
+    args: list[str],
+    check: bool = True,
+    *,
+    input_bytes: bytes | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    """Run git and return raw byte streams without text newline translation."""
     win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
-    input_bytes = None
-    if paths is not None:
-        args = ["--literal-pathspecs", *args, "--pathspec-from-file=-", "--pathspec-file-nul"]
-        input_bytes = ("\0".join(paths) + "\0").encode("utf-8")
-    text_options = {} if "-z" in args or paths is not None else {"text": True, "encoding": "utf-8", "errors": "replace"}
     proc = subprocess.run(
         ["git", *args],
         cwd=str(repo),
         env=_sanitized_git_env(),
         capture_output=True,
         input=input_bytes,
-        **text_options,
         check=False,
         **win_no_window,
     )
-    if isinstance(proc.stdout, bytes):
+    if check and proc.returncode != 0:
+        detail = (
+            proc.stderr.decode("utf-8", errors="replace").strip()
+            or proc.stdout.decode("utf-8", errors="replace").strip()
+        )
+        raise GitError(f"git {' '.join(args)} failed ({proc.returncode}): {detail}")
+    return proc
+
+
+def _run_git(repo: Path, args: list[str], check: bool = True, *, paths: list[str] | None = None) -> subprocess.CompletedProcess[str]:
+    input_bytes = None
+    if paths is not None:
+        args = ["--literal-pathspecs", *args, "--pathspec-from-file=-", "--pathspec-file-nul"]
+        input_bytes = ("\0".join(paths) + "\0").encode("utf-8")
+    if "-z" in args or paths is not None:
+        raw_proc = _run_git_bytes(repo, args, check=check, input_bytes=input_bytes)
         try:
             # Preserve CR and LF inside NUL-delimited Git filenames.
-            proc = subprocess.CompletedProcess(proc.args, proc.returncode, proc.stdout.decode("utf-8"),
-                                               proc.stderr.decode("utf-8", errors="replace"))
+            return subprocess.CompletedProcess(
+                raw_proc.args,
+                raw_proc.returncode,
+                raw_proc.stdout.decode("utf-8"),
+                raw_proc.stderr.decode("utf-8", errors="replace"),
+            )
         except UnicodeDecodeError as exc:
             raise GitError("Git returned a path that cannot be represented as UTF-8") from exc
+    win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=str(repo),
+        env=_sanitized_git_env(),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        **win_no_window,
+    )
     if check and proc.returncode != 0:
         raise GitError(f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}")
     return proc

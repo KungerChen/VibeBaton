@@ -40,6 +40,13 @@ MAX_ADD_PATHS = 10
 MAX_NOTE_CHARS = 4000
 MAX_ROOT_CAUSE_CHARS = 300
 MAX_CHAT_MESSAGE_CHARS = 4000
+_COMMIT_DIFF_HEAD_CHARS = 4000
+_READ_ONLY_SCOPE_INSTRUCTION = (
+    "只读当前工作目录内的文件。证据里的路径都相对于仓库根目录；不要去读其他位置的绝对路径。"
+)
+_PATH_SEGMENT_RE = r"""[^/\\\s"'`<>|?*,;]+"""
+_PATH_TAIL_RE = r"""[^\s"'`<>|?*;,():]*"""
+_BARE_WORKTREE_END_RE = r"""(?=$|[\s"'`<>()\[\]{},:;!?]|\.(?=\s|$))"""
 EXPRESSION_STYLE_OPTIONS = {
     "tone": ("direct", "friendly", "strict"),
     "clarity": ("plain", "balanced", "technical"),
@@ -231,6 +238,43 @@ def _receipt(receipt: dict[str, Any]) -> dict[str, Any]:
     return facts
 
 
+def _commit_failure_summary(
+    repo_path: str | None,
+    events: list[dict[str, Any]],
+    task_id: str,
+) -> dict[str, Any] | None:
+    """Summarize the latest ``task_commit_failed`` event in the current failure epoch, if any."""
+    commit_events = [
+        event for event in events
+        if event.get("task_id") == task_id and event.get("kind") == "task_commit_failed"
+    ]
+    if not commit_events:
+        return None
+    payload = _payload(commit_events[-1])
+    raw_patch = payload.get("patch")
+    patch = raw_patch if isinstance(raw_patch, str) else None
+    raw_files = payload.get("files")
+    files = [str(item) for item in raw_files] if isinstance(raw_files, list) else []
+    diff_head = ""
+    if patch and repo_path:
+        try:
+            repo_root = Path(repo_path).resolve()
+            patch_rel = Path(patch)
+            if not patch_rel.is_absolute():
+                candidate = (repo_root / patch_rel).resolve()
+                if candidate.is_relative_to(repo_root):
+                    blob = _read_bounded(candidate)
+                    if blob:
+                        diff_head = str(blob["text"])[:_COMMIT_DIFF_HEAD_CHARS]
+        except (OSError, RuntimeError, ValueError):
+            diff_head = ""
+    return {
+        "patch": patch,
+        "files": files,
+        "diff_head": diff_head,
+    }
+
+
 def failure_facts(store: StateStore, run_id: str) -> dict[str, Any]:
     """The run record behind a failure, for display as is and as model context.
 
@@ -259,7 +303,7 @@ def failure_facts(store: StateStore, run_id: str) -> dict[str, Any]:
             {"event_id": int(event["id"]), "message": str(event.get("message") or "")}
             for event in current if event.get("task_id") == task_id and event.get("kind") == "task_exec_error"
         ]
-        failed_tasks.append({
+        task_entry: dict[str, Any] = {
             "task_id": task_id,
             "milestone_id": task["milestone_id"],
             "title": task["title"],
@@ -274,7 +318,11 @@ def failure_facts(store: StateStore, run_id: str) -> dict[str, Any]:
             "exec_errors": exec_errors,
             "last_error": task["last_error"] or "",
             "out_of_scope_tests": _out_of_scope_tests(current, task_id),
-        })
+        }
+        commit_failure = _commit_failure_summary(run.get("repo_path"), current, task_id)
+        if commit_failure is not None:
+            task_entry["commit_failure"] = commit_failure
+        failed_tasks.append(task_entry)
 
     milestones = [{
         "milestone_id": m["id"],
@@ -783,9 +831,158 @@ def _language(locale: str) -> str:
     return "Simplified Chinese" if locale == "zh" else "English"
 
 
-def _prompt_facts(facts: Mapping[str, Any]) -> str:
+def _resolve_worktree_root(worktree_root: str | Path | None, repo: Path | None = None) -> Path | None:
+    if worktree_root is None:
+        return None
+    raw = str(worktree_root).strip()
+    if not raw:
+        return None
+    path = Path(raw)
+    if not path.is_absolute():
+        if repo is None:
+            return None
+        path = repo.resolve() / path
+    return path.resolve()
+
+
+def _task_worktree_paths(store: StateStore, run_id: str) -> list[str]:
+    return [
+        str(task["worktree_path"])
+        for task in store.get_tasks(run_id)
+        if isinstance(task.get("worktree_path"), str) and str(task["worktree_path"]).strip()
+    ]
+
+
+def _path_prefix_regex(raw_path: str) -> str | None:
+    cleaned = raw_path.strip().rstrip("/\\")
+    if not cleaned:
+        return None
+    boundary = r"(?<![A-Za-z0-9_./\\-])"
+    file_scheme = r"(?:file:/{2,3})?"
+    drive_match = re.match(r"^([A-Za-z]):(?:[\\/](.*))?$", cleaned) or re.match(
+        r"^/([A-Za-z])(?:/(.*))?$", cleaned
+    )
+    if drive_match:
+        drive = re.escape(drive_match.group(1))
+        parts = [p for p in re.split(r"[\\/]+", drive_match.group(2) or "") if p]
+        if not parts:
+            return None
+        prefix = rf"{boundary}{file_scheme}(?:{drive}:[\\/]+|/{drive}[\\/]+)"
+        return prefix + r"[\\/]+".join(re.escape(part) for part in parts)
+    parts = [p for p in re.split(r"[\\/]+", cleaned) if p]
+    if not parts:
+        return None
+    if cleaned.startswith(("\\\\", "//")):
+        prefix = rf"{boundary}(?:file:/{{2,3}}|(?!(?<=:)//))(?:[\\/]{{2,}})"
+    elif cleaned.startswith(("/", "\\")):
+        prefix = rf"{boundary}(?:file:/{{2,3}}|(?!(?<=:)//))(?:[\\/]+)"
+    else:
+        prefix = boundary
+    return prefix + r"[\\/]+".join(re.escape(part) for part in parts)
+
+
+def _build_path_scrubber(
+    *,
+    worktree_paths: Iterable[str] = (),
+    worktree_root: str | Path | None = None,
+    repo: Path | None = None,
+) -> Callable[[str], str] | None:
+    """Build a scrubber stripping exact worktree paths, ``_merge_<seg>/``, and ``<root>/<seg>/<seg>/``."""
+    exact_candidates: list[str] = []
+    seen_exact: set[str] = set()
+    for raw in worktree_paths:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        variants = [raw.strip().rstrip("/\\")]
+        if re.match(r"^[A-Za-z]:[\\/]", variants[0]) or (
+            variants[0].startswith("/") and not re.match(r"^/[A-Za-z](?:/|$)", variants[0])
+        ):
+            try:
+                variants.append(str(Path(variants[0]).resolve()).rstrip("/\\"))
+            except (OSError, RuntimeError, ValueError):
+                pass
+        for candidate in variants:
+            key = candidate.replace("\\", "/").casefold()
+            if candidate and key not in seen_exact:
+                seen_exact.add(key)
+                exact_candidates.append(candidate)
+    exact_candidates.sort(key=len, reverse=True)
+
+    exact_res = [regex for candidate in exact_candidates if (regex := _path_prefix_regex(candidate))]
+    exact_slash = [rf"{regex}[\\/]+" for regex in exact_res]
+    exact_bare = [rf"{regex}{_BARE_WORKTREE_END_RE}" for regex in exact_res]
+
+    root_slash: list[str] = []
+    root_candidates: list[str] = []
+    seen_roots: set[str] = set()
+    if worktree_root is not None:
+        raw_root = str(worktree_root).strip().rstrip("/\\")
+        if raw_root and re.match(r"^(?:[A-Za-z]:[\\/]|/)", raw_root):
+            root_candidates.append(raw_root)
+    resolved_root = _resolve_worktree_root(worktree_root, repo)
+    if resolved_root is not None:
+        root_candidates.append(str(resolved_root).rstrip("/\\"))
+    for root_candidate in root_candidates:
+        root_key = root_candidate.replace("\\", "/").casefold()
+        if not root_candidate or root_key in seen_roots:
+            continue
+        seen_roots.add(root_key)
+        root_re = _path_prefix_regex(root_candidate)
+        if root_re:
+            root_slash.append(rf"{root_re}[\\/]+_merge_{_PATH_SEGMENT_RE}[\\/]+")
+            root_slash.append(rf"{root_re}[\\/]+{_PATH_SEGMENT_RE}[\\/]+{_PATH_SEGMENT_RE}[\\/]+")
+
+    if not exact_slash and not exact_bare and not root_slash:
+        return None
+
+    parts: list[str] = []
+    if exact_slash:
+        parts.append(rf"(?:{'|'.join(exact_slash)})(?P<rest_exact>{_PATH_TAIL_RE})")
+    if exact_bare:
+        parts.append(rf"(?:{'|'.join(exact_bare)})")
+    if root_slash:
+        parts.append(rf"(?:{'|'.join(root_slash)})(?P<rest_root>{_PATH_TAIL_RE})")
+    pattern = re.compile("|".join(parts), re.IGNORECASE)
+
+    def scrub(text: str) -> str:
+        def _replace(match: re.Match[str]) -> str:
+            groups = match.groupdict()
+            rest = groups.get("rest_exact") or groups.get("rest_root") or ""
+            return re.sub(r"[\\/]+", "/", rest)
+
+        return pattern.sub(_replace, text)
+
+    return scrub
+
+
+def _scrub_value(value: Any, scrub: Callable[[str], str]) -> Any:
+    if isinstance(value, str):
+        return scrub(value)
+    if isinstance(value, Mapping):
+        return {key: _scrub_value(item, scrub) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_scrub_value(item, scrub) for item in value]
+    if isinstance(value, tuple):
+        # Normalize tuples to lists to match the JSON representation emitted by _prompt_facts.
+        return [_scrub_value(item, scrub) for item in value]
+    return value
+
+
+def _prompt_facts(
+    facts: Mapping[str, Any],
+    *,
+    worktree_paths: Iterable[str] = (),
+    worktree_root: str | Path | None = None,
+    repo: Path | None = None,
+    scrub: Callable[[str], str] | None = None,
+) -> str:
     # Usage counters change with every metered call, so the model sees only the failure itself.
-    visible = {key: value for key, value in facts.items() if key != "limit_state"}
+    visible: dict[str, Any] = {key: value for key, value in facts.items() if key != "limit_state"}
+    scrubber = scrub or _build_path_scrubber(
+        worktree_paths=worktree_paths, worktree_root=worktree_root, repo=repo,
+    )
+    if scrubber is not None:
+        visible = _scrub_value(visible, scrubber)
     return json.dumps(visible, ensure_ascii=False, indent=2)
 
 
@@ -799,11 +996,16 @@ def rfc_locale(run: Mapping[str, Any], run_dir: Path) -> str:
 def build_diagnosis_prompt(
     facts: Mapping[str, Any], signals: Mapping[str, Any], *, locale: str, expression_style: Mapping[str, str],
     last_outputs: Mapping[str, str], rfc_excerpt: str,
+    worktree_paths: Iterable[str] = (), worktree_root: str | Path | None = None, repo: Path | None = None,
 ) -> str:
     outputs = "\n\n".join(
         f"### {task_id}\n\n```text\n{text}\n```" for task_id, text in last_outputs.items()
     ) or "(none recorded)"
+    prompt_facts = _prompt_facts(
+        facts, worktree_paths=worktree_paths, worktree_root=worktree_root, repo=repo,
+    )
     return (
+        f"{_READ_ONLY_SCOPE_INSTRUCTION}\n\n"
         "# Failure diagnosis (read-only)\n\n"
         "A VibeBaton run FAILED. Diagnose why. Your working directory is a read-only checkout of the failed "
         "milestone. You may read files. Do not run code, tests or shell commands, and do not create, edit "
@@ -830,7 +1032,7 @@ def build_diagnosis_prompt(
         f"- retry_with_gate_timeout only when the task's latest gate exited 124; at most {MAX_GATE_TIMEOUT_SEC} seconds.\n\n"
         f"{_style_section(expression_style)}\n\n"
         "## Run facts (from the run record)\n\n"
-        f"```json\n{_prompt_facts(facts)}\n```\n\n"
+        f"```json\n{prompt_facts}\n```\n\n"
         "## Deterministic signals\n\n"
         f"```json\n{json.dumps(signals, ensure_ascii=False, indent=2)}\n```\n\n"
         "## Last execution output of each failed task (tail)\n\n"
@@ -843,18 +1045,23 @@ def build_diagnosis_prompt(
 def build_chat_prompt(
     facts: Mapping[str, Any], report_markdown: str, history: list[dict[str, Any]], message: str, *,
     locale: str, expression_style: Mapping[str, str],
+    worktree_paths: Iterable[str] = (), worktree_root: str | Path | None = None, repo: Path | None = None,
 ) -> str:
     turns = "\n\n".join(
         f"**{'Owner' if turn['role'] == 'user' else 'Assistant'}:**\n{turn['content']}" for turn in history
     ) or "(no earlier turns)"
+    prompt_facts = _prompt_facts(
+        facts, worktree_paths=worktree_paths, worktree_root=worktree_root, repo=repo,
+    )
     return (
+        f"{_READ_ONLY_SCOPE_INSTRUCTION}\n\n"
         "# Failure diagnosis follow-up (read-only)\n\n"
         "You answer the project owner's questions about a failed VibeBaton run. You have no repository "
         "access and cannot change anything; any action is confirmed by the owner in the Studio. Answer in "
         f"{_language(locale)} Markdown. Take numbers only from the run facts below.\n\n"
         f"{_style_section(expression_style)}\n\n"
         "## Run facts (from the run record, regenerated for this turn)\n\n"
-        f"```json\n{_prompt_facts(facts)}\n```\n\n"
+        f"```json\n{prompt_facts}\n```\n\n"
         "## Diagnosis report\n\n"
         f"{report_markdown}\n\n"
         "## Conversation so far\n\n"
@@ -1010,14 +1217,27 @@ async def _invoke_metered(
     return res
 
 
-def _last_outputs(run_dir: Path, facts: Mapping[str, Any], limit: int = 3000) -> dict[str, str]:
+def _last_outputs(
+    run_dir: Path,
+    facts: Mapping[str, Any],
+    limit: int = 3000,
+    *,
+    worktree_paths: Iterable[str] = (),
+    worktree_root: str | Path | None = None,
+    repo: Path | None = None,
+    scrub: Callable[[str], str] | None = None,
+) -> dict[str, str]:
+    scrubber = scrub or _build_path_scrubber(
+        worktree_paths=worktree_paths, worktree_root=worktree_root, repo=repo,
+    )
     outputs = {}
     for task in facts["failed_tasks"]:
         keys = [call["artifact_key"] for call in task["executions"] if "_exec_" in call["artifact_key"]]
         if keys and is_worktree_id(keys[-1]):
             blob = _read_bounded(run_dir / "out" / f"{keys[-1]}.json")
             if blob and blob["text"].strip():
-                outputs[task["task_id"]] = blob["text"].strip()[-limit:]
+                text = blob["text"].strip()[-limit:]
+                outputs[task["task_id"]] = scrubber(text) if scrubber is not None else text
     return outputs
 
 
@@ -1082,9 +1302,15 @@ async def _finish(
         return None
     signals = failure_signals(start.facts)
     snapshot = read_rfc_snapshot(run, run_dir)
+    worktree_paths = _task_worktree_paths(store, run_id)
+    worktree_root = _resolve_worktree_root(cfg.daemon.worktree_root, repo)
+    last_outputs = _last_outputs(
+        run_dir, start.facts, worktree_paths=worktree_paths, worktree_root=worktree_root, repo=repo,
+    )
     prompt = build_diagnosis_prompt(
         start.facts, signals, locale=start.locale, expression_style=start.expression_style,
-        last_outputs=_last_outputs(run_dir, start.facts), rfc_excerpt=(snapshot["text"] if snapshot else "")[:6000],
+        last_outputs=last_outputs, rfc_excerpt=(snapshot["text"] if snapshot else "")[:6000],
+        worktree_paths=worktree_paths, worktree_root=worktree_root, repo=repo,
     )
     start_point = _start_point(repo, run, start.facts)
     tree = prepare_isolated_worktree(repo, run_id, "diagnosis", f"d{start.number}", start_point=start_point)
@@ -1367,9 +1593,12 @@ def run_diagnosis_chat(
         artifact_key = f"{diagnosis_id}_chat_{turn}"
         facts = failure_facts(store, run_id)
         facts_at = time.time()
+        worktree_paths = _task_worktree_paths(store, run_id)
+        worktree_root = _resolve_worktree_root(cfg.daemon.worktree_root, repo)
         prompt = build_chat_prompt(
             facts, report, history, message, locale=locale,
             expression_style=expression_style or DEFAULT_EXPRESSION_STYLE,
+            worktree_paths=worktree_paths, worktree_root=worktree_root, repo=repo,
         )
         run_dir = run_directory(repo, run_id)
         prompt_file = run_dir / "prompts" / f"{artifact_key}.md"

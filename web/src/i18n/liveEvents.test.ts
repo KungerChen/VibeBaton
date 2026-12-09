@@ -301,6 +301,15 @@ describe('git identity events', () => {
   });
 });
 
+describe('task commit failure events', () => {
+  test.each([
+    ['en', 'Commit failed, patch saved'],
+    ['zh', '提交失败，改动已存为补丁'],
+  ] as const)('labels task_commit_failed in %s', (locale, label) => {
+    expect(translateEventKind('task_commit_failed', locale)).toBe(label);
+  });
+});
+
 describe('plan lint events', () => {
   test.each([
     {

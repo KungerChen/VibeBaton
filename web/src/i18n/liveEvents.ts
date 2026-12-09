@@ -70,6 +70,7 @@ const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   dag_deadlock: { en: 'Task Graph Deadlock', zh: '任务图出现死锁' },
   git_error: { en: 'Git Error', zh: 'Git 操作失败' },
   git_identity_defaulted: { en: 'Default commit identity set', zh: '已设默认提交身份' },
+  task_commit_failed: { en: 'Commit failed, patch saved', zh: '提交失败，改动已存为补丁' },
   backup_tag_failed: { en: 'Backup Tag Failed', zh: '备份标签创建失败' },
   run_completed: { en: 'Run Completed', zh: '运行完成' },
   run_failed: { en: 'Run Failed', zh: '运行失败' },

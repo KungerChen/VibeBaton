@@ -10,7 +10,6 @@ import logging
 import os
 import posixpath
 import re
-import subprocess
 import sys
 import time
 import uuid
@@ -45,6 +44,7 @@ from .git_ops import (
     _is_link_or_reparse,
     _matches_any_glob,
     _run_git,
+    _run_git_bytes,
     check_path_whitelist,
     commit_worktree_changes,
     create_backup_tag,
@@ -351,6 +351,10 @@ class _ReviewerUnavailable(_ProviderQuotaExhausted):
     def __init__(self, actor: str, result: CLIResult) -> None:
         detail = (result.stderr or result.stdout).strip()[:300]
         RuntimeError.__init__(self, f"Reviewer {actor} could not run ({result.status})" + (f": {detail}" if detail else ""))
+
+
+class _TaskCommitError(GitError):
+    """``commit_worktree_changes`` failed while sealing a task's changes."""
 
 
 class ReplanFailureContext(TypedDict):
@@ -2350,8 +2354,11 @@ class OrchestrationEngine:
                 # the worker's worktree before its changes are committed.
                 bind_gate_receipts = gate_res is not None and gate_res.passed and bool(gate_res.results)
                 try:
-                    commit_worktree_changes(worktree_dir, f"baton({spec.id}): {spec.title}",
-                                            base_ref=milestone_branch, allowed_paths=allowed_paths)
+                    try:
+                        commit_worktree_changes(worktree_dir, f"baton({spec.id}): {spec.title}",
+                                                base_ref=milestone_branch, allowed_paths=allowed_paths)
+                    except GitError as exc:
+                        raise _TaskCommitError(str(exc)) from exc
                     if bind_gate_receipts or (gate_res is None and reviewer_role and allowed_paths):
                         candidate_sha = resolve_ref_sha(worktree_dir, "HEAD")
                 finally:
@@ -2628,14 +2635,58 @@ class OrchestrationEngine:
             )
             return False
         except GitError as exc:
+            error_text = str(exc)
+            last_error = error_text
+            commit_failed_event: tuple[str, dict[str, Any]] | None = None
+            if isinstance(exc, _TaskCommitError):
+                patch_rel, base_sha, files, save_reason = self._save_task_commit_patch(
+                    run_id=run_id,
+                    task_id=spec.id,
+                    attempt=attempt,
+                    worktree_dir=worktree_dir,
+                    milestone_branch=milestone_branch,
+                )
+                if patch_rel is not None:
+                    last_error = f"{error_text}\nChanges saved as patch: {patch_rel}"
+                    commit_failed_event = (
+                        f"Commit failed; changes saved as patch {patch_rel}",
+                        {
+                            "patch": patch_rel,
+                            "base_sha": base_sha,
+                            "files": files,
+                            "error": error_text[:1000],
+                        },
+                    )
+                elif save_reason is not None:
+                    commit_failed_event = (
+                        "Commit failed; changes could not be saved",
+                        {
+                            "patch": None,
+                            "base_sha": base_sha,
+                            "files": files,
+                            "error": error_text[:1000],
+                            "reason": save_reason[:300],
+                        },
+                    )
+
             self.store.update_task(
                 run_id,
                 spec.id,
                 status=TaskStatus.FAILED,
-                last_error=str(exc),
+                last_error=last_error,
                 duration_sec=time.monotonic() - start_time,
             )
-            self.store.log_event(run_id, "git_error", task_id=spec.id, message=str(exc))
+            self.store.log_event(run_id, "git_error", task_id=spec.id, message=error_text)
+            if commit_failed_event is not None:
+                event_message, event_payload = commit_failed_event
+                self.store.log_event(
+                    run_id,
+                    "task_commit_failed",
+                    task_id=spec.id,
+                    milestone_id=milestone_id,
+                    message=event_message,
+                    payload=event_payload,
+                )
             return False
         finally:
             try:
@@ -2646,6 +2697,51 @@ class OrchestrationEngine:
                     run_id, "worktree_cleanup_warning", task_id=spec.id,
                     message=f"Could not remove worktree {worktree_dir}: {(str(exc).strip().splitlines() or [''])[0]}",
                 )
+
+    def _save_task_commit_patch(
+        self,
+        *,
+        run_id: str,
+        task_id: str,
+        attempt: int,
+        worktree_dir: Path,
+        milestone_branch: str,
+    ) -> tuple[str | None, str | None, list[str], str | None]:
+        """Save staged changes as a binary patch relative to ``merge-base(milestone_branch, HEAD)``."""
+        base_sha: str | None = None
+        files: list[str] = []
+        try:
+            milestone_sha = resolve_ref_sha(worktree_dir, milestone_branch)
+            base_sha = _run_git(worktree_dir, ["merge-base", milestone_sha, "HEAD"]).stdout.strip()
+            if not base_sha:
+                raise GitError(f"Could not determine merge-base between {milestone_branch} and HEAD")
+
+            diff_proc = _run_git_bytes(worktree_dir, ["diff", "--cached", "--binary", base_sha, "--"])
+
+            if not diff_proc.stdout:
+                _LOGGER.warning(
+                    "Commit failed for task %s (%s) with an empty staged diff; skipping patch creation",
+                    task_id,
+                    run_id,
+                )
+                return None, base_sha, [], None
+
+            files_proc = _run_git(worktree_dir, ["diff", "--cached", "--name-only", "-z", base_sha, "--"])
+            files = [path for path in files_proc.stdout.split("\0") if path]
+
+            patch_path = run_directory(self.repo_path, run_id) / "patches" / f"{task_id}-attempt{attempt}.patch"
+            patch_path.parent.mkdir(parents=True, exist_ok=True)
+            patch_path.write_bytes(diff_proc.stdout)
+            patch_rel = patch_path.relative_to(self.repo_path).as_posix()
+            return patch_rel, base_sha, files, None
+        except (GitError, OSError, ValueError) as save_exc:
+            _LOGGER.warning(
+                "Could not save commit failure patch for task %s (%s): %s",
+                task_id,
+                run_id,
+                save_exc,
+            )
+            return None, base_sha, files, str(save_exc)
 
     async def _apply_milestone_fix(
         self, *, run_id: str, milestone: MilestoneSpec, milestone_branch: str, fix_branch: str,
