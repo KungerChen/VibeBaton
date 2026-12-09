@@ -4542,3 +4542,24 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 7860 上的 Studio 重启，health 200；
   - promote-seed 到 HEAD，engine、git_ops、diagnosis 三个文件的哈希一致。
 - **未做**：RFC 要求的合入后人工实测还没做，包括：没有身份的试点克隆首跑；提交失败时 agy 诊断能否读到补丁。
+
+<a id="20261209-092231-p19-retest"></a>
+### [20261209-092231-p19-retest] Phase 19 合入后人工复测：两项都通过
+
+- **做法**：
+  - 从 WorkSchedule-Automation 新克隆两份：`WorkSchedule-P19a`、`WorkSchedule-P19b`。本机没有全局 Git 身份，克隆也不带本地身份。
+  - 两份各放一份极小的 RFC：在用户指南第 13 节加一句提示。RFC 放在 `.baton/ui_rfcs/`。
+  - 用 main 代码在 7863、7864 端口各起一个 Studio，再调 `/api/runs/start` 发车；角色按默认配置。
+  - P19b 另外加了一个必定失败的 `commit-msg` 钩子。
+- **复测一（无身份首跑）通过**：
+  - Studio 一启动，`info/exclude` 就写进了运行时排除项，`git status` 保持干净；
+  - 发车后第一条引擎事件是 `git_identity_defaulted`；
+  - 任务提交作者为 `VibeBaton <vibebaton@localhost>`，一次跑到终审；
+  - 终审 approve 合入克隆的 main（`7f9eef3`），全程没有引擎外操作。
+- **复测二（提交失败时的 agy 诊断）通过**：
+  - 钩子拒绝提交后，事件依次为 `git_error`、`task_commit_failed`，补丁存为 `patches/M1-T1-attempt1.patch`；
+  - 自动诊断用的是默认的 agy gemini-4-carbon，112 秒给出 `deterministic`；
+  - 根因判断正确（本地 commit-msg 钩子拦截），引用了 `commit_failure` 的证据，并建议去掉钩子后直接应用已保存的补丁，不必让模型重做；
+  - 试点时 F08 的「读文件被拒、诊断失败」没有复现。
+- **小问题（记下，不阻断）**：诊断报告里给文件做的链接，用的是诊断检出目录的绝对路径（`file:///D:/…/d1-diagnosis/…`）。P19 只改写了喂给模型的输入，没有处理模型的输出。
+- **残留**：两个克隆保留在 `D:\Projects\WorkSchedule-P19a`、`P19b`，未推送；Studio 7863、7864 已关闭。
