@@ -202,9 +202,9 @@ describe('BriefingRunBlock human interventions', () => {
     const html = renderInterventions('en', interventions);
     expect(html).toContain('Human interventions');
     expect(html).toContain('Human interventions 4 (decisions 3 · failure actions 1)');
-    expect(html).toContain('Excludes manual changes made outside the engine');
+    expect(html).toContain('Excludes files edited or Git commands run outside Studio');
     expect(html).not.toContain('run control');
-    expect(html).not.toContain('outcomes');
+    expect(html).not.toContain('rework or rollbacks');
     expect(html).not.toContain('policy changes');
     expect(html).not.toContain('scope extensions');
   });
@@ -218,7 +218,14 @@ describe('BriefingRunBlock human interventions', () => {
       required_signoffs: 0,
     });
     const line = html.split('data-briefing-human-interventions="0">')[1]?.split('</p>')[0];
-    expect(line).toBe('Human interventions 0 · Excludes manual changes made outside the engine');
+    expect(line).toBe('Human interventions 0 (fully unattended) · Excludes files edited or Git commands run outside Studio');
+  });
+
+  test('puts the interventions line ahead of the event and approval counts', () => {
+    const html = renderInterventions('en', interventions, 2);
+    expect(html.indexOf('data-briefing-human-interventions')).toBeGreaterThan(-1);
+    expect(html.indexOf('data-briefing-human-interventions')).toBeLessThan(html.indexOf('data-briefing-count='));
+    expect(html.indexOf('data-briefing-human-interventions')).toBeLessThan(html.indexOf('data-policy-count="human_approvals"'));
   });
 
   test('omits the line for a response without human_interventions and keeps approval activity', () => {
@@ -231,8 +238,8 @@ describe('BriefingRunBlock human interventions', () => {
   test('localizes the label in zh', () => {
     const html = renderInterventions('zh', interventions);
     expect(html).toContain('人工介入');
-    expect(html).toContain('不含引擎外的手工修改');
+    expect(html).toContain('不含在 Studio 外手动改文件或操作 Git');
     expect(html).not.toContain('Human interventions');
-    expect(html).toContain('人工介入 4（决策 3 · 失败处置 1）');
+    expect(html).toContain('人工介入 4 次（决策 3 · 失败处置 1） · 不含在 Studio 外手动改文件或操作 Git');
   });
 });

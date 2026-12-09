@@ -293,8 +293,8 @@ class TestBattleReportHumanInterventions(unittest.TestCase):
         expected_en_line = (
             "- 7 human interventions "
             "(decisions 1 \u00b7 failure actions 2 \u00b7 run control 1 \u00b7 "
-            "outcomes 1 \u00b7 policy changes 1 \u00b7 scope extensions 1); "
-            "plus 2 required sign-offs. Excludes manual changes made outside the engine."
+            "rework or rollbacks 1 \u00b7 policy changes 1 \u00b7 scope extensions 1); "
+            "plus 2 required sign-offs. Excludes files edited or Git commands run outside Studio."
         )
         expected_en_block = f"\n## Human interventions\n\n{expected_en_line}\n"
         self.assertIn(expected_en_block, en_report)
@@ -305,8 +305,8 @@ class TestBattleReportHumanInterventions(unittest.TestCase):
         zh_report = generate_battle_report(store, run_id, lang="zh")
         expected_zh_line = (
             "- 人工介入 7 次（决策 1 \u00b7 失败处置 2 \u00b7 运行控制 1 \u00b7 "
-            "改动结果 1 \u00b7 策略修改 1 \u00b7 单独扩权 1）；"
-            "另有终审签收 2 次。不含引擎外的手工修改。"
+            "返工/回滚 1 \u00b7 策略修改 1 \u00b7 放宽文件范围 1）；"
+            "另有终审签收 2 次。不含在 Studio 外手动改文件或操作 Git。"
         )
         expected_zh_block = f"\n## 人工介入\n\n{expected_zh_line}\n"
         self.assertIn(expected_zh_block, zh_report)
@@ -339,14 +339,14 @@ class TestBattleReportHumanInterventions(unittest.TestCase):
         self.assertIn(
             "\n## Human interventions\n\n"
             "- 2 human interventions (decisions 1 \u00b7 run control 1). "
-            "Excludes manual changes made outside the engine.\n",
+            "Excludes files edited or Git commands run outside Studio.\n",
             en_report,
         )
 
         zh_report = generate_battle_report(store, run_id, lang="zh")
         self.assertIn(
             "\n## 人工介入\n\n"
-            "- 人工介入 2 次（决策 1 \u00b7 运行控制 1）。不含引擎外的手工修改。\n",
+            "- 人工介入 2 次（决策 1 \u00b7 运行控制 1）。不含在 Studio 外手动改文件或操作 Git。\n",
             zh_report,
         )
 
@@ -365,14 +365,14 @@ class TestBattleReportHumanInterventions(unittest.TestCase):
         self.assertIn(
             "\n## Human interventions\n\n"
             "- 1 human intervention (decisions 1); plus 1 required sign-off. "
-            "Excludes manual changes made outside the engine.\n",
+            "Excludes files edited or Git commands run outside Studio.\n",
             en_report,
         )
 
         zh_report = generate_battle_report(store, run_id, lang="zh")
         self.assertIn(
             "\n## 人工介入\n\n"
-            "- 人工介入 1 次（决策 1）；另有终审签收 1 次。不含引擎外的手工修改。\n",
+            "- 人工介入 1 次（决策 1）；另有终审签收 1 次。不含在 Studio 外手动改文件或操作 Git。\n",
             zh_report,
         )
 
@@ -399,7 +399,7 @@ class TestBattleReportHumanInterventions(unittest.TestCase):
         en_report = generate_battle_report(store, run_id, lang="en")
         self.assertIn(
             "\n## Human interventions\n\n"
-            "- 1 human intervention (decisions 1). Excludes manual changes made outside the engine.\n",
+            "- 1 human intervention (decisions 1). Excludes files edited or Git commands run outside Studio.\n",
             en_report,
         )
 

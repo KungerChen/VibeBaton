@@ -1769,15 +1769,15 @@ _INTERVENTION_CATEGORY_LABELS: dict[str, tuple[tuple[str, str], ...]] = {
         ("decision", "决策"),
         ("failure_action", "失败处置"),
         ("run_control", "运行控制"),
-        ("outcome", "改动结果"),
+        ("outcome", "返工/回滚"),
         ("policy", "策略修改"),
-        ("scope_extension", "单独扩权"),
+        ("scope_extension", "放宽文件范围"),
     ),
     "en": (
         ("decision", "decisions"),
         ("failure_action", "failure actions"),
         ("run_control", "run control"),
-        ("outcome", "outcomes"),
+        ("outcome", "rework or rollbacks"),
         ("policy", "policy changes"),
         ("scope_extension", "scope extensions"),
     ),
@@ -1802,7 +1802,7 @@ def _human_interventions_section(events: list[dict[str, Any]], *, lang: str = "e
 
     if locale == "zh":
         signoff_clause = f"；另有终审签收 {signoffs} 次" if signoffs > 0 else ""
-        line = f"- 人工介入 {total} 次（{details}）{signoff_clause}。不含引擎外的手工修改。"
+        line = f"- 人工介入 {total} 次（{details}）{signoff_clause}。不含在 Studio 外手动改文件或操作 Git。"
         return ["", "## 人工介入", "", line]
 
     intervention_word = "intervention" if total == 1 else "interventions"
@@ -1813,7 +1813,7 @@ def _human_interventions_section(events: list[dict[str, Any]], *, lang: str = "e
         signoff_clause = ""
     line = (
         f"- {total} human {intervention_word} ({details}){signoff_clause}. "
-        "Excludes manual changes made outside the engine."
+        "Excludes files edited or Git commands run outside Studio."
     )
     return ["", "## Human interventions", "", line]
 

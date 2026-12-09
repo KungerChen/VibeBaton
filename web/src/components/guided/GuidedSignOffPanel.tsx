@@ -136,9 +136,10 @@ export function summarizeSignOff(summary: SignOffSummary, locale: Locale): SignO
   };
 }
 
-/** Name the non-zero categories in a fixed order, then the sign-off count and what this count leaves out. */
+/** Name the non-zero categories in a fixed order (or say none were needed), then the sign-offs and what the count leaves out. */
 function humanInterventionNote(interventions: HumanInterventions, locale: Locale): string {
   const copy = MESSAGES[locale].guided.signOff;
+  const zh = locale === 'zh';
   const categories: [count: number, label: string][] = [
     [interventions.by_category.decision, copy.interventionDecision],
     [interventions.by_category.failure_action, copy.interventionFailureAction],
@@ -147,11 +148,12 @@ function humanInterventionNote(interventions: HumanInterventions, locale: Locale
     [interventions.by_category.policy, copy.interventionPolicy],
     [interventions.by_category.scope_extension, copy.interventionScopeExtension],
   ];
-  return [
-    ...categories.filter(([count]) => count > 0).map(([count, label]) => `${label} ${count}`),
-    copy.interventionRequiredSignoffs(interventions.required_signoffs),
-    copy.interventionExcludesNote,
-  ].join(' · ');
+  const breakdown = categories.filter(([count]) => count > 0).map(([count, label]) => `${label} ${count}`).join(' · ')
+    || (interventions.total === 0 ? copy.interventionNone : '');
+  const signoffs = interventions.required_signoffs > 0
+    ? copy.interventionRequiredSignoffs(interventions.required_signoffs) : '';
+  const head = [breakdown, signoffs].filter(Boolean).join(zh ? '；' : '; ');
+  return head ? `${head}${zh ? '。' : '. '}${copy.interventionExcludesNote}` : copy.interventionExcludesNote;
 }
 
 export type SignOffFinalizer = (

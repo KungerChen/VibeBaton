@@ -484,8 +484,8 @@ describe('human interventions', () => {
     expect(markup.match(/class="guided-sign-off__kpi"/g)).toHaveLength(4);
     expect(markup).toContain(MESSAGES.en.guided.signOff.kpiHumanInterventions);
     expect(markup).toContain('guided-sign-off__kpi-value">5</strong>');
-    expect(interventionNote(markup)).toBe('decisions 3 · run control 2 · 1 required sign-off · '
-      + 'Excludes manual changes made outside the engine');
+    expect(interventionNote(markup)).toBe('decisions 3 · run control 2; plus 1 required sign-off. '
+      + 'Excludes files edited or Git commands run outside Studio');
     for (const zero of [MESSAGES.en.guided.signOff.interventionFailureAction,
       MESSAGES.en.guided.signOff.interventionOutcome, MESSAGES.en.guided.signOff.interventionPolicy,
       MESSAGES.en.guided.signOff.interventionScopeExtension]) {
@@ -493,7 +493,7 @@ describe('human interventions', () => {
     }
   });
 
-  test('a zero total keeps the cell and shows only the zero sign-off count and the exclusion', () => {
+  test('a zero total keeps the cell, says no intervention was needed and shows the exclusion', () => {
     const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
       lineage: { ...lineage, human_interventions: {
         total: 0, required_signoffs: 0,
@@ -502,7 +502,7 @@ describe('human interventions', () => {
     })));
     expect(markup).toContain(MESSAGES.en.guided.signOff.kpiHumanInterventions);
     expect(markup).toContain('guided-sign-off__kpi-value">0</strong>');
-    expect(interventionNote(markup)).toBe('0 required sign-offs · Excludes manual changes made outside the engine');
+    expect(interventionNote(markup)).toBe('fully unattended. Excludes files edited or Git commands run outside Studio');
     for (const label of [MESSAGES.en.guided.signOff.interventionDecision,
       MESSAGES.en.guided.signOff.interventionFailureAction, MESSAGES.en.guided.signOff.interventionRunControl,
       MESSAGES.en.guided.signOff.interventionOutcome, MESSAGES.en.guided.signOff.interventionPolicy,
@@ -539,7 +539,18 @@ describe('human interventions', () => {
     expect(markup).toContain(copy.kpiHumanInterventions);
     expect(markup).toContain('guided-sign-off__kpi-value">5</strong>');
     expect(interventionNote(markup))
-      .toBe('决策 3 · 运行控制 2 · 终审签收 1 次 · ' + copy.interventionExcludesNote);
+      .toBe('决策 3 · 运行控制 2；另有终审签收 1 次。' + copy.interventionExcludesNote);
+    expect(copy.interventionExcludesNote).toBe('不含在 Studio 外手动改文件或操作 Git');
+  });
+
+  test('says a zero-total run needed no intervention in Chinese and keeps the sign-off apart', () => {
+    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
+      locale: 'zh', lineage: { ...lineage, human_interventions: {
+        total: 0, required_signoffs: 1,
+        by_category: { decision: 0, failure_action: 0, run_control: 0, outcome: 0, policy: 0, scope_extension: 0 },
+      } },
+    })));
+    expect(interventionNote(markup)).toBe('全程无人值守；另有终审签收 1 次。不含在 Studio 外手动改文件或操作 Git');
   });
 });
 

@@ -2579,6 +2579,7 @@ export interface Messages {
       interventionPolicy: string;
       interventionScopeExtension: string;
       interventionRequiredSignoffs(count: number): string;
+      interventionNone: string;
       interventionExcludesNote: string;
       workspaceLocation: string;
       openFolder: string;
@@ -2683,7 +2684,7 @@ export interface Messages {
       openSignOff: string;
       eventCount(count: number): string;
       range(first: string, last: string): string;
-      humanInterventions: string;
+      humanInterventions(count: number): string;
       counts: {
         run_completed: string;
         run_failed: string;
@@ -4069,11 +4070,12 @@ export const MESSAGES: Record<Locale, Messages> = {
         interventionDecision: 'decisions',
         interventionFailureAction: 'failure actions',
         interventionRunControl: 'run control',
-        interventionOutcome: 'outcomes',
+        interventionOutcome: 'rework or rollbacks',
         interventionPolicy: 'policy changes',
         interventionScopeExtension: 'scope extensions',
-        interventionRequiredSignoffs: (count) => `${count} required ${count === 1 ? 'sign-off' : 'sign-offs'}`,
-        interventionExcludesNote: 'Excludes manual changes made outside the engine',
+        interventionRequiredSignoffs: (count) => `plus ${count} required ${count === 1 ? 'sign-off' : 'sign-offs'}`,
+        interventionNone: 'fully unattended',
+        interventionExcludesNote: 'Excludes files edited or Git commands run outside Studio',
         workspaceLocation: 'Project folder',
         openFolder: 'Open folder',
         openFile: 'Open',
@@ -4183,7 +4185,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         openSignOff: 'Open in Sign-Off',
         eventCount: (count) => `${count} ${count === 1 ? 'event' : 'events'}`,
         range: (first, last) => `${first} to ${last}`,
-        humanInterventions: 'Human interventions',
+        humanInterventions: (count) => `Human interventions ${count}`,
         counts: {
           run_completed: 'Run completed',
           run_failed: 'Run failed',
@@ -5563,11 +5565,12 @@ export const MESSAGES: Record<Locale, Messages> = {
         interventionDecision: '决策',
         interventionFailureAction: '失败处置',
         interventionRunControl: '运行控制',
-        interventionOutcome: '改动结果',
+        interventionOutcome: '返工/回滚',
         interventionPolicy: '策略修改',
-        interventionScopeExtension: '单独扩权',
-        interventionRequiredSignoffs: (count) => `终审签收 ${count} 次`,
-        interventionExcludesNote: '不含引擎外的手工修改',
+        interventionScopeExtension: '放宽文件范围',
+        interventionRequiredSignoffs: (count) => `另有终审签收 ${count} 次`,
+        interventionNone: '全程无人值守',
+        interventionExcludesNote: '不含在 Studio 外手动改文件或操作 Git',
         workspaceLocation: '项目文件夹',
         openFolder: '打开项目文件夹',
         openFile: '打开',
@@ -5677,7 +5680,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         openSignOff: '在验收中打开',
         eventCount: (count) => `${count} 个事件`,
         range: (first, last) => `从 ${first} 到 ${last}`,
-        humanInterventions: '人工介入',
+        humanInterventions: (count) => `人工介入 ${count} 次`,
         counts: {
           run_completed: '运行完成',
           run_failed: '运行失败',

@@ -328,10 +328,10 @@ export function BriefingRunBlock({
     ? INTERVENTION_CATEGORIES
       .filter((category) => interventions.by_category[category] > 0)
       .map((category) => `${interventionLabels[category]} ${interventions.by_category[category]}`)
-      .join(' · ')
+      .join(' · ') || (interventions.total === 0 ? signOffCopy.interventionNone : '')
     : '';
   const interventionSummary = interventions
-    ? `${copy.humanInterventions} ${interventions.total}${interventionBreakdown ? (locale === 'zh' ? `（${interventionBreakdown}）` : ` (${interventionBreakdown})`) : ''}`
+    ? `${copy.humanInterventions(interventions.total)}${interventionBreakdown ? (locale === 'zh' ? `（${interventionBreakdown}）` : ` (${interventionBreakdown})`) : ''}`
       + ` · ${signOffCopy.interventionExcludesNote}`
     : null;
 
@@ -354,6 +354,12 @@ export function BriefingRunBlock({
       {run.since.event_id !== cursorEventId && (
         <p className="overnight-briefing__run-since">
           {copy.runSince(formatBriefingTime(run.since.at, locale))}
+        </p>
+      )}
+
+      {interventions && (
+        <p className="overnight-briefing__note" data-briefing-human-interventions={interventions.total}>
+          {interventionSummary}
         </p>
       )}
 
@@ -382,12 +388,6 @@ export function BriefingRunBlock({
         scope_deferred: run.counts.scope_deferred,
         scope_deferred_resolved: run.counts.scope_deferred_resolved,
       }} />
-
-      {interventions && (
-        <p className="overnight-briefing__note" data-briefing-human-interventions={interventions.total}>
-          {interventionSummary}
-        </p>
-      )}
 
       <section className="overnight-briefing__section" aria-label={copy.notableTitle}>
         <h4 className="overnight-briefing__section-title">{copy.notableTitle}</h4>
