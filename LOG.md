@@ -4629,3 +4629,12 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **终审**：备份另一会话的 20 个文件后，分开暂存已跟踪文件和未跟踪文件，再调 finalize。客户端请求超时，但服务端继续跑完终审门禁，合入 `e39fbab`。还原时先 pop 未跟踪的 stash，再 pop 已跟踪的；20 个文件去掉回车后逐字节与备份一致（P20 与这些文件没有重叠）。
 - **收尾**：推送 main（c16c23c..e39fbab）、重建前端、重启 7860（health 200）、晋升种子（diagnosis.py 的 hash 与 HEAD 一致）。
 - **未做**：RFC 安排的临时克隆人工复测（用真实里程碑失败去验证诊断和带 note 重试），留待后续。
+
+<a id="20261209-150500-p20-fix-artifact-key"></a>
+### [20261209-150500-p20-fix-artifact-key] P20 合入后回放：修复修复轮输出被评审调用覆盖（0da7625）
+
+- **目的**：用真实数据验证 P20。在 `state.sqlite` 的副本上，把 e4dcb6 回退到第一次诊断开始前（删掉之后的事件，把 M3 标为 FAILED），用新代码重算 `failure_facts` 和信号。整个过程不调模型，也不写主库。
+- **发现一（已修）**：`last_fix_artifact_key` 始终为空。真实事件序列是 fix r1 → review r1 → rejected，评审调用同样没有 task_id，按 RFC 原文「最后一条无 task_id 的 role_invoked，前缀不符就为 null」会被评审调用覆盖。结果是被驳回的里程碑永远拿不到修复输出尾部，丢了 P20 一半的目的。这是 RFC 条文本身的缺陷，夹具里没有修复之后的评审调用，所以测试没抓到。改为「前缀匹配的最后一条」，与 RFC 第 59 行的意图（最后一轮修复输出）一致。
+- **改动**：`src/vibebaton/diagnosis.py` 只在前缀匹配时赋值。`tests/test_diagnosis_milestone_facts.py` 新增 e4dcb6 形态的用例；原「大小写不符为 None」的断言改为「大小写不符的 key 不会替换先前匹配的 key」，仍然验证大小写保持。
+- **验证**：修复前，新用例和改过的那条断言两项失败；修复后，四个诊断模块 67 项通过，全量 2555 项通过（1 项不稳定）。
+- **发现二（未改，候选下一期）**：e4dcb6 M3 的三次「驳回」里，前两次是 `Reviewer CLI error (error)`（claude_sub 评审 CLI 报错，输出 0 token），引擎把它当作评审驳回，耗掉了 `max_review_rejects` 预算，还触发了两轮不必要的修复。这才是那次失败的真正根因，P20 的诊断事实现在能把它暴露给诊断模型。回放出的运行摘要「the review rejected it after 2 repair round(s)」字面上不准确。建议：评审 CLI 出错时重试评审或换评审者，不计入驳回；摘要和信号单独区分这种情况。

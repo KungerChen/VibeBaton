@@ -326,3 +326,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261209-101411-p20-m1-repair-output-tail | 2026-12-09 | Phase 20 M1 修复超长日志的尾部读取 | [LOG.md](LOG.md#20261209-101411-p20-m1-repair-output-tail) | 已自测待复审，全量门禁待复验
 20261209-122218-p20-m2-repair-round-summary | 2026-12-09 | Phase 20 M2 修正运行摘要的修复轮归属 | [LOG.md](LOG.md#20261209-122218-p20-m2-repair-round-summary) | 已自测待复审，全量门禁待复验
 20261209-142500-p20-merged | 2026-12-09 | Phase 20 终审合入 | [LOG.md:4623](LOG.md#20261209-142500-p20-merged) | e39fbab
+20261209-150500-p20-fix-artifact-key | 2026-12-09 | P20 回放发现并修复修复轮输出被覆盖；记录评审 CLI 报错被计为驳回 | [LOG.md:4633](LOG.md#20261209-150500-p20-fix-artifact-key) | 0da7625
