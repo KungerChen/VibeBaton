@@ -273,6 +273,72 @@ def _final_gate_summary(count: int, dev_branch: str, base_branch: str, *, has_ga
     return summary + f"Ready for L0 final gate review before merging to '{base_branch}'."
 
 
+_FIX_CLI_STATUS_RE = re.compile(r"^Milestone .+ CLI failed \(([^)]+)\):")
+
+
+def _current_milestone_events(events: list[dict[str, Any]], milestone_id: str) -> list[dict[str, Any]]:
+    epoch_start = diagnosis._epoch_start_id(events)
+    return [
+        event for event in events
+        if int(event["id"]) > epoch_start and event.get("milestone_id") == milestone_id
+    ]
+
+
+def _latest_repair_round(events: list[dict[str, Any]]) -> Any:
+    """The round of the latest milestone fix attempt in ``events``."""
+    for event in reversed(events):
+        if event.get("kind") in ("milestone_fix_round", "scope_deferred_fix_started"):
+            payload = json.loads(event.get("payload_json") or "{}")
+            return payload.get("round", 0)
+    return 0
+
+
+def _count_non_voided_repair_rounds(events: list[dict[str, Any]]) -> int:
+    """Count started repair rounds for one milestone in the current epoch, including unfinished ones."""
+    rounds: list[tuple[Any, str]] = []
+    for event in events:
+        kind = event.get("kind")
+        payload = json.loads(event.get("payload_json") or "{}")
+        if kind == "milestone_fix_round":
+            rounds.append((payload.get("round"), "unknown"))
+        elif kind in ("milestone_fix_applied", "milestone_fix_error") and rounds and rounds[-1][1] == "unknown":
+            rounds[-1] = (rounds[-1][0], "applied" if kind == "milestone_fix_applied" else "error")
+        elif kind == "milestone_fix_round_voided" and rounds and rounds[-1][1] == "unknown":
+            if payload.get("round") == rounds[-1][0]:
+                rounds[-1] = (rounds[-1][0], "voided")
+    return sum(1 for _, outcome in rounds if outcome != "voided")
+
+
+def milestone_failure_summary(events: list[dict[str, Any]], milestone_id: str) -> str:
+    """Name the direct cause of a milestone failure from the current failure epoch.
+
+    Uses the milestone's last fix error, review rejection, or gate failure after the
+    latest ``failure_retried``; without evidence it keeps the generic wording.
+    """
+    current = _current_milestone_events(events, milestone_id)
+    cause_index = next(
+        (index for index in range(len(current) - 1, -1, -1)
+         if current[index].get("kind") in ("milestone_fix_error", "milestone_rejected", "milestone_gate_failed")),
+        None,
+    )
+    if cause_index is None:
+        return f"Milestone {milestone_id} failed."
+    cause = current[cause_index]
+    kind = cause.get("kind")
+    if kind == "milestone_fix_error":
+        fix_round = _latest_repair_round(current[:cause_index])
+        status = _FIX_CLI_STATUS_RE.match(cause.get("message") or "")
+        if status is not None and status.group(1) in ("stalled", "timeout"):
+            outcome = "stalled" if status.group(1) == "stalled" else "timed out"
+            return f"Milestone {milestone_id} failed: repair round {fix_round} {outcome}."
+        detail = status.group(1) if status is not None else "error"
+        return f"Milestone {milestone_id} failed: repair round {fix_round} failed ({detail})."
+    if kind == "milestone_rejected":
+        rounds = _count_non_voided_repair_rounds(current)
+        return f"Milestone {milestone_id} failed: the review rejected it after {rounds} repair round(s)."
+    return f"Milestone {milestone_id} failed: milestone gates failed."
+
+
 def _lean_flow_plan(rfc_text: str) -> PlanDAG:
     """The plan of a lean small run, built from its RFC without a model call.
 
@@ -1565,7 +1631,9 @@ class OrchestrationEngine:
                         current = RunStatus(current_run["status"])
                         if current in (RunStatus.WAITING_HUMAN, RunStatus.FAILED):
                             return current
-                        summary = f"Milestone {milestone.id} failed."
+                        summary = milestone_failure_summary(
+                            self.store.get_events(run_id, limit=-1), milestone.id,
+                        )
                         self.store.update_run_status(run_id, RunStatus.FAILED, summary=summary)
                         await self._emit_attention(
                             run_id, "failed", "error", "Milestone failed", summary,
@@ -2755,12 +2823,19 @@ class OrchestrationEngine:
             "## Open scope deferrals\n" + json.dumps(deferrals, indent=2, ensure_ascii=False) + "\n\n"
             if deferrals else ""
         )
+        retry_section = ""
+        if not round_zero:
+            events = self.store.get_events(run_id, limit=-1)
+            current = _current_milestone_events(events, milestone.id)
+            if _count_non_voided_repair_rounds(current) == 0:
+                retry_section = diagnosis.milestone_retry_note(events, milestone.id)
         gates_hint = "\n".join(f"- `{cmd}`" for cmd in (milestone.gate_commands or [])) or "- None"
         prompt = (
             f"# Milestone {label}: {milestone.id} — {milestone.title}\n\n"
             "Fix the blocking issues and any open scope deferrals directly in this milestone worktree. "
             "You may modify any repository path needed by the existing RFC. Add regression tests and run the gates.\n\n"
             f"{deferral_section}"
+            f"{retry_section}"
             f"## Blocking Feedback\n{feedback}\n\n"
             f"## Milestone Gate Commands\n{gates_hint}\n"
         )

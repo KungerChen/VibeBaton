@@ -4594,3 +4594,14 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **验证**：M1 的四个诊断测试模块共 66 项通过，`npm --prefix web run typecheck` 通过。`python scripts/run_tests_parallel.py` 跑完 199 个模块、2,529 项测试，12 项跳过，3 个模块单独复跑通过，4 个模块复跑仍失败，退出码为 1。
 - **全量门禁**：`test_cli_usage_billing`、`test_gate_feedback`、`test_gates`、`test_wave1_cli_sandbox` 各有一个持久失败用例。在 `88e37eb` 的隔离源码快照中复现了全部四项。用同一环境启动独立的短时子进程，`taskkill /T /F` 返回 `Access denied`（退出码 1），子进程继续运行。三个首轮失败而复跑通过的模块为 `test_conflict_resolver_engine`、`test_engine_lineage` 和 `test_wave1_engine_git_db`。
 - **状态**：M1 已自测，待复审。全量门禁在具备子进程终止权限的环境中待复验。回退参考为本轮前的 M1 工作树提交 `88e37eb`。
+
+<a id="20261209-122218-p20-m2-repair-round-summary"></a>
+### [20261209-122218-p20-m2-repair-round-summary] Phase 20 M2 修正运行摘要的修复轮归属
+
+- **范围**：2026-12-09 12:22 PST，在 `baton/09e0e0/ms-m2` 处理 M2 的评审阻断及轮次统计重复，评审的延后清单为空。
+- **变更**：`src/vibebaton/engine.py` 从当前 epoch 的最后一条失败原因出发，在该错误之前找同一里程碑的修复起点，包括零号轮。评审摘要和 Retry Note 注入共用非作废轮次统计，已开始但未结束的轮次计入。
+- **复现**：`tests/test_milestone_failure_summary.py` 的两条新增用例在修复前均失败。r1 超时后追加 r2 开始和作废事件，摘要错误地报告 r2 超时。零号轮卡住后追加 r1，摘要错误地报告 r1 卡住。
+- **已完成验证**：M2 专项门禁的 63 项测试通过，含 12 项运行摘要测试。`npm --prefix web test` 通过（163 个文件、2,457 项），前端类型检查和生产构建通过。
+- **全量门禁**：`python scripts/run_tests_parallel.py` 跑完 201 个模块、2,549 项测试，跳过 12 项，退出码为 1。`test_cli_usage_billing`、`test_gate_feedback`、`test_gates` 和 `test_wave1_cli_sandbox` 各有一项单独复跑仍失败。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications` 和 `test_wave1_engine_git_db` 单独复跑通过。
+- **基线对照**：`631da4b` 的隔离源码快照复现了 `test_cli_usage_billing`、`test_gate_feedback`、`test_gates` 和 `test_wave1_cli_sandbox` 的四个进程超时或取消用例。对本轮单独创建的短时子进程执行 `taskkill /T /F` 返回 `Access denied`（退出码 1），子进程仍在运行。
+- **状态**：M2 已自测，待复审及用户验收。全量门禁待在可终止子进程的环境复验，RFC 的临时克隆人工复测安排在合入后。回退参考为本轮前的工作树提交 `631da4b`。

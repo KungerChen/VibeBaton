@@ -827,6 +827,17 @@ def task_overlay(events: list[dict[str, Any]], task_id: str, allowed_paths: list
     return TaskOverlay(effective, "## Retry Note\n" + "\n".join(lines) if lines else "")
 
 
+def milestone_retry_note(events: list[dict[str, Any]], milestone_id: str) -> str:
+    """Return the full note section when the latest retry covered this milestone without failed tasks."""
+    retry = next((_payload(e) for e in reversed(events) if e.get("kind") == "failure_retried"), {})
+    if retry.get("task_ids") != [] or milestone_id not in (retry.get("milestone_ids") or []):
+        return ""
+    note = retry.get("note")
+    if not isinstance(note, str) or not note.strip():
+        return ""
+    return f"## Retry Note\n{_note_attribution(retry, events)}\n\n{note.strip()}\n\n"
+
+
 def auto_apply_plan(
     store: StateStore, run_id: str, result: Mapping[str, Any] | None, *, chained: bool = False,
     policy: ApprovalPolicy | None = None,
@@ -841,8 +852,16 @@ def auto_apply_plan(
     events = store.get_events(run_id, limit=-1)
     failed_ids = {task["id"] for task in store.get_tasks(run_id) if task["status"] == TaskStatus.FAILED.value}
     retry = next((_payload(e) for e in reversed(events) if e.get("kind") == "failure_retried"), {})
-    if retry.get("source") == "auto_apply" and failed_ids & set(retry.get("task_ids") or []):
-        return None, "repeat_after_auto_apply"
+    if retry.get("source") == "auto_apply":
+        task_ids = retry.get("task_ids")
+        if failed_ids & set(task_ids or []):
+            return None, "repeat_after_auto_apply"
+        milestone_ids = retry.get("milestone_ids") or []
+        if task_ids == [] and milestone_ids and any(
+            milestone["status"] == TaskStatus.FAILED.value and milestone["id"] in milestone_ids
+            for milestone in store.get_milestones(run_id)
+        ):
+            return None, "repeat_after_auto_apply"
     if chained:
         return None, "auto_apply_chain_limit"
     if _limit_reached(events):

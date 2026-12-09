@@ -1116,6 +1116,10 @@ class StateStore:
             task_ids = [r["id"] for r in conn.execute(
                 "SELECT id FROM tasks WHERE run_id = ? AND status = ? ORDER BY id", (run_id, TaskStatus.FAILED.value),
             )]
+            milestone_ids = [r["id"] for r in conn.execute(
+                "SELECT id FROM milestones WHERE run_id = ? AND status = ? ORDER BY idx",
+                (run_id, TaskStatus.FAILED.value),
+            )]
             conn.execute(
                 "UPDATE tasks SET status = ?, self_heal_count = 0, review_reject_count = 0, updated_at = ? "
                 "WHERE run_id = ? AND status = ?",
@@ -1134,7 +1138,7 @@ class StateStore:
                 )
                 return int(cursor.lastrowid)
 
-            payload: dict[str, Any] = {"task_ids": task_ids}
+            payload: dict[str, Any] = {"task_ids": task_ids, "milestone_ids": milestone_ids}
             applied = None
             if plan is not None:
                 # The approval policy in force, so a briefing can set the action beside it.

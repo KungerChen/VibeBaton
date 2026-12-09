@@ -92,6 +92,21 @@ describe('primaryFailureAction', () => {
       .toEqual({ ...plan('retry_with_scope', ['retry', 'view_diagnosis', 'later']), executable: SCOPE });
   });
 
+  test('a deterministic retry note joins the secondary actions', () => {
+    const note: DiagnosisRecommendedAction = { kind: 'retry', note: 'Update the pinned key set.' };
+    expect(primaryFailureAction(diagnosis('deterministic', note), facts(), true))
+      .toEqual({ ...plan('replan', ['retry', 'retry_with_note', 'view_diagnosis', 'later']), executable: null });
+    expect(primaryFailureAction(diagnosis('deterministic', note), facts(), false))
+      .toEqual({ ...plan('view_diagnosis', ['retry', 'retry_with_note', 'later']), executable: null });
+    // An absent or whitespace-only note leaves the panel without a note retry.
+    for (const empty of [null, '', '   ']) {
+      for (const session of [true, false]) {
+        expect(primaryFailureAction(diagnosis('deterministic', { kind: 'retry', note: empty }), facts(), session).secondary)
+          .not.toContain('retry_with_note');
+      }
+    }
+  });
+
   test('a deterministic failure without an executable suggestion offers replan with a session, else the diagnosis', () => {
     const invalid: DiagnosisRecommendedAction[] = [
       { ...SCOPE, add_paths: [] },

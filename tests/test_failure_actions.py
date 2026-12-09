@@ -54,7 +54,8 @@ class RetryTransactionTests(unittest.TestCase):
         self.assertEqual(retried, ["T1"])
         self.assertIsNone(retried.applied)
         [event] = [e for e in run.store.get_events(run.run_id, limit=-1) if e["kind"] == "failure_retried"]
-        self.assertEqual((event["actor"], event["task_id"], event["payload_json"]), ("human", None, '{"task_ids": ["T1"]}'))
+        self.assertEqual((event["actor"], event["task_id"], event["payload_json"]),
+                         ("human", None, '{"task_ids": ["T1"], "milestone_ids": ["M1"]}'))
         self.assertEqual(event["message"], "Retrying failed run (T1)")
         self.assertEqual(run.store.get_run(run.run_id)["status"], RunStatus.PAUSED.value)
 
@@ -78,7 +79,7 @@ class RetryTransactionTests(unittest.TestCase):
         self.assertEqual(retried.applied, {"scope_extension_event_id": scope_event["id"], "gate_timeout_event_id": None,
                                            "note": "Update the pinned key set only."})
         self.assertEqual(run.payloads("failure_retried"), [{
-            "task_ids": ["T1"], "note": "Update the pinned key set only.", "note_source": "diagnosis",
+            "task_ids": ["T1"], "milestone_ids": ["M1"], "note": "Update the pinned key set only.", "note_source": "diagnosis",
             "diagnosis_id": "diagnosis_1", "idempotency_key": "key-1", "source": "human", "applied": retried.applied,
         }])
         self.assertNotIn("gate_timeout_extended", run.kinds())
@@ -242,7 +243,7 @@ class RetryEndpointTests(_RunServerCase):
         self.assertEqual(status, 200, response)
         self.assertEqual(response, {"run_id": self.run.run_id, "status": "RUNNING", "retried_tasks": ["T1"],
                                     "daemon_pid": 4242})
-        self.assertEqual(self.run.payloads("failure_retried"), [{"task_ids": ["T1"]}])
+        self.assertEqual(self.run.payloads("failure_retried"), [{"task_ids": ["T1"], "milestone_ids": ["M1"]}])
 
 
 
