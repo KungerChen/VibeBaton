@@ -1668,6 +1668,22 @@ export interface Messages {
         caseTraceEmpty: string;
         caseTraceEvent: string;
         unreachableNode(id: string): string;
+        graph: {
+          notObject(path: string): string;
+          missingField(path: string, name: string): string;
+          wrongType(path: string, name: string, type: string): string;
+          unknownNodeType(type: string, path: string): string;
+          badPosition(path: string): string;
+          handlesNotStrings(path: string): string;
+          maxLoopsNotInteger(path: string): string;
+          noNodes: string;
+          duplicateNode(id: string): string;
+          duplicateEdge(id: string): string;
+          danglingSource(edge: string, node: string): string;
+          danglingTarget(edge: string, node: string): string;
+          noEntry: string;
+          unboundedCycle(path: string): string;
+        };
       };
     };
     exportRecipeModal: {
@@ -2852,6 +2868,23 @@ export const MESSAGES: Record<Locale, Messages> = {
           caseTraceEmpty: 'Case trace must contain at least one event.',
           caseTraceEvent: 'Each trace event requires a numeric seq and timestamp, a kind, and replay fields.',
           unreachableNode: (id) => `Unreachable node '${id}'`,
+          // English mirrors the validator's own wording, so English output is unchanged.
+          graph: {
+            notObject: (path) => `${path} must be a JSON object`,
+            missingField: (path, name) => `${path} is missing required field '${name}'`,
+            wrongType: (path, name, type) => `${path}.${name} must have type ${type}`,
+            unknownNodeType: (type, path) => `Unknown node type '${type}' at ${path}.type`,
+            badPosition: (path) => `${path}.position must have finite numeric x and y`,
+            handlesNotStrings: (path) => `${path} handles must be strings`,
+            maxLoopsNotInteger: (path) => `${path}.max_loops must be an integer`,
+            noNodes: 'Workflow graph must contain at least one node',
+            duplicateNode: (id) => `Duplicate node id '${id}'`,
+            duplicateEdge: (id) => `Duplicate edge id '${id}'`,
+            danglingSource: (edge, node) => `Edge '${edge}' has dangling source '${node}'`,
+            danglingTarget: (edge, node) => `Edge '${edge}' has dangling target '${node}'`,
+            noEntry: 'Workflow graph has no entry nodes',
+            unboundedCycle: (path) => `Unbounded cycle without max_loops >= 1: ${path}`,
+          },
         },
       },
       exportRecipeModal: {
@@ -4322,6 +4355,22 @@ export const MESSAGES: Record<Locale, Messages> = {
           caseTraceEmpty: '案例轨迹至少要包含一个事件。',
           caseTraceEvent: '每个轨迹事件都需要数值型 seq 和 timestamp、kind 以及回放字段。',
           unreachableNode: (id) => `节点“${id}”无法从任何入口到达`,
+          graph: {
+            notObject: (path) => `${path} 必须是 JSON 对象`,
+            missingField: (path, name) => `${path} 缺少必填字段“${name}”`,
+            wrongType: (path, name, type) => `${path}.${name} 的类型必须是 ${type}`,
+            unknownNodeType: (type, path) => `${path}.type 的节点类型“${type}”无法识别`,
+            badPosition: (path) => `${path}.position 的 x 和 y 必须是有限的数字`,
+            handlesNotStrings: (path) => `${path} 的端口名必须是字符串`,
+            maxLoopsNotInteger: (path) => `${path}.max_loops 必须是整数`,
+            noNodes: '工作流里至少要有一个节点',
+            duplicateNode: (id) => `节点 ID“${id}”重复`,
+            duplicateEdge: (id) => `连线 ID“${id}”重复`,
+            danglingSource: (edge, node) => `连线“${edge}”的起点“${node}”不存在`,
+            danglingTarget: (edge, node) => `连线“${edge}”的终点“${node}”不存在`,
+            noEntry: '工作流没有入口节点',
+            unboundedCycle: (path) => `有一个循环没有设置至少 1 次的 max_loops：${path}`,
+          },
         },
       },
       exportRecipeModal: {

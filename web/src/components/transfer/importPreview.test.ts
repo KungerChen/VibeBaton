@@ -12,7 +12,7 @@ import { Button, type ButtonProps } from '../ui/button';
 import { Textarea } from '../ui/input';
 import { Modal } from '../ui/Modal';
 import { ImportTransferModal, type ImportTransferModalProps } from './ImportTransferModal';
-import { buildImportPreview } from './importPreview';
+import { buildImportPreview, localizeGraphError } from './importPreview';
 
 vi.mock('../ui/Modal', () => ({ Modal: vi.fn(() => null) }));
 
@@ -70,6 +70,41 @@ describe('buildImportPreview', () => {
     expect(result.kind).toBe('recipe');
     expect(buildImportPreview(result, 'zh').warnings).toEqual([zh.unreachableNode('orphan')]);
     expect(buildImportPreview(result, 'en').warnings).toEqual(["Unreachable node 'orphan'"]);
+  });
+
+  test('graph validation errors read in the UI language and keep the validator wording in English', () => {
+    const en = MESSAGES.en.transfer.importModal.errors.graph;
+    const zh = MESSAGES.zh.transfer.importModal.errors.graph;
+    const samples: Array<[string, string]> = [
+      [en.notObject('nodes[0].config'), zh.notObject('nodes[0].config')],
+      [en.missingField('nodes[1]', 'id'), zh.missingField('nodes[1]', 'id')],
+      [en.wrongType('nodes[1]', 'label', 'string'), zh.wrongType('nodes[1]', 'label', 'string')],
+      [en.unknownNodeType('robot_node', 'nodes[2]'), zh.unknownNodeType('robot_node', 'nodes[2]')],
+      [en.badPosition('nodes[0]'), zh.badPosition('nodes[0]')],
+      [en.handlesNotStrings('edges[0]'), zh.handlesNotStrings('edges[0]')],
+      [en.maxLoopsNotInteger('edges[3]'), zh.maxLoopsNotInteger('edges[3]')],
+      [en.noNodes, zh.noNodes],
+      [en.duplicateNode('a'), zh.duplicateNode('a')],
+      [en.duplicateEdge('e1'), zh.duplicateEdge('e1')],
+      [en.danglingSource('e1', 'ghost'), zh.danglingSource('e1', 'ghost')],
+      [en.danglingTarget('e1', 'ghost'), zh.danglingTarget('e1', 'ghost')],
+      [en.noEntry, zh.noEntry],
+      [en.unboundedCycle('a -> b -> a'), zh.unboundedCycle('a -> b -> a')],
+    ];
+    for (const [english, chinese] of samples) {
+      expect(localizeGraphError(english, 'en')).toBe(english);
+      expect(localizeGraphError(english, 'zh')).toBe(chinese);
+    }
+    // Errors from elsewhere pass through untouched.
+    expect(localizeGraphError('Something else', 'zh')).toBe('Something else');
+
+    // The real validator's errors reach the Chinese preview translated.
+    const dangling = { ...flagship_4tier, edges: [...flagship_4tier.edges, { id: 'ghost-edge', source: 'ghost', target: flagship_4tier.nodes[0].id }] };
+    const zhErrors = buildImportPreview(detectTransferInput(JSON.stringify(dangling), 'zh'), 'zh').validationErrors;
+    expect(zhErrors).toContain(zh.danglingSource('ghost-edge', 'ghost'));
+    expect(zhErrors.join(' ')).not.toMatch(/dangling|must|Duplicate/);
+    const enErrors = buildImportPreview(detectTransferInput(JSON.stringify(dangling), 'en'), 'en').validationErrors;
+    expect(enErrors).toContain("Edge 'ghost-edge' has dangling source 'ghost'");
   });
 
   test('previews a flagship recipe JSON', () => {
