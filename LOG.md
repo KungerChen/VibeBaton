@@ -4584,3 +4584,18 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - `test_approval_policy_cli`、`test_failure_actions`、`test_studio_locations` 共 47 项通过；
   - 回退标签 `pre-rfc-p20-20261209`。
 - **三项拍板取推荐值 A**：证据范围取评审结论、驳回、修复轮和输出尾部；note 进入修复轮，只用一次；摘要由后端写明原因。
+
+<a id="20261209-093310-p20-launch"></a>
+### [20261209-093310-p20-launch] Phase 20 发车
+
+- **做法**：同 P19。
+  - 在干净 HEAD 上 promote-seed，`engine.py`、`git_ops.py`、`diagnosis.py` 与 HEAD 一致；
+  - 用种子在 7862 临时起 Studio，调 `/api/runs/start`（overnight），发车后关掉 7862。
+- **阵容**：用户新设的项目默认，未改动：
+  - L0 agy gemini-4-carbon@high；
+  - L1 规划 Claude fable@high；
+  - L1 里程碑审校 Codex gpt-6.2-astra@xhigh；
+  - L2 微观审校 agy gemini-4-neon@medium；
+  - L2 核心执行 Codex gpt-6.2-sol@high+fast；
+  - L3 DSH deepseek-v4.1-flash@max。
+- **运行**：`run-request-d64095185adbdfd5e9c46a57dc2adf64c0393d3397fac49f08f26e295b09e0e0`，start_sha = `c16c23c`（与 main HEAD 一致）。
