@@ -25,6 +25,7 @@ from typing import Any
 from unittest.mock import patch
 
 from tests.approval_policy_fixtures import events_of_kind, make_repo_with_policy
+from tests.readiness_fixtures import all_ready_host
 from tests.test_web_server import WebServerTestCase, _fake_provider_probe
 from vibebaton.approval_policy import APPROVAL_PRESETS, ApprovalPolicy
 from vibebaton.config import HotReloadConfig
@@ -115,6 +116,7 @@ class ApprovalPolicyReplanWebTests(WebServerTestCase):
         self.repo = make_repo_with_policy(tmp, _SMART_GUARD).resolve()
         # Requests send the Vite dev origin, which the server trusts only when listed here.
         self.enterContext(patch.dict(os.environ, {"VIBEBATON_DEV_ORIGINS": self.DEV_ORIGIN}))
+        self.enterContext(all_ready_host())
         self.spawn_calls: list[tuple[Path, Path, str]] = []
         self.server = create_server(
             self.repo, port=0, daemon_spawner=self.fake_spawner,

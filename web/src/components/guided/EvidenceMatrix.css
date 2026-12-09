@@ -156,6 +156,13 @@
   color: var(--status-failed);
 }
 
+/* The gate command could not start, so the row is neither a pass nor a fail and keeps neutral colour. */
+.evidence-matrix__state[data-cell='receipt_environment_error'] {
+  border-color: var(--border);
+  background: var(--muted);
+  color: var(--foreground);
+}
+
 .evidence-matrix__pass { color: var(--text-strong); }
 .evidence-matrix__fail { color: var(--status-failed); }
 

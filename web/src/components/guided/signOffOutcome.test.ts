@@ -61,6 +61,28 @@ test('one-line titles drop Markdown emphasis instead of showing literal asterisk
   expect(outcome.incomplete.some(({ title }) => title.includes('**'))).toBe(false);
 });
 
+test('an environment error stays incomplete and blocks an all-satisfied summary', () => {
+  const reason = 'PermissionError: Access is denied';
+  const environmentError: EvidenceCriterion = {
+    index: 9, text: 'The keyboard shortcut works', state: 'receipt', result: 'environment_error',
+    receipts: [{ ...passed, command: 'npm test', passed: false, exit_code: 126, environment_error: reason }],
+    files: [],
+  };
+  const mixed = buildSignOffOutcome({ ...input, evidence: { ...evidence, criteria: [evidence.criteria[0], environmentError] } });
+  expect(mixed.completed.map(({ title }) => title)).not.toContain('The keyboard shortcut works');
+  expect(mixed.incomplete.filter(({ key }) => key.startsWith('criterion-')).map(({ reason: itemReason }) => itemReason))
+    .toEqual(['Checks could not run']);
+
+  const chinese = buildSignOffOutcome({ ...input, locale: 'zh', evidence: { ...evidence, criteria: [environmentError] } });
+  expect(chinese.completed.map(({ title }) => title)).not.toContain('The keyboard shortcut works');
+  expect(chinese.incomplete.filter(({ key }) => key.startsWith('criterion-')).map(({ reason: itemReason }) => itemReason))
+    .toEqual(['检查无法运行']);
+
+  const onlyEnvironmentError = buildSignOffOutcome({ ...input, evidence: { ...evidence, criteria: [environmentError] } });
+  expect(onlyEnvironmentError.completed.map(({ title }) => title)).not.toContain('The keyboard shortcut works');
+  expect(onlyEnvironmentError.incomplete.filter(({ key }) => key.startsWith('criterion-'))).toHaveLength(1);
+});
+
 test('expression settings expose only the evidence allowed by the requested level of detail', () => {
   const plain = buildSignOffOutcome(input);
   expect(plain.completed[0]).toMatchObject({ title: 'Add search', summary: 'Added a keyboard shortcut.', files: [], commands: [] });

@@ -9,7 +9,7 @@ import { isStaleRunError } from './guidedErrors';
 
 export type EvidenceLoader = (runId: string) => Promise<RunEvidenceResponse>;
 
-export type EvidenceCell = 'receipt_passed' | 'receipt_failed' | 'files_only' | 'not_linked' | 'bound_not_run';
+export type EvidenceCell = 'receipt_passed' | 'receipt_failed' | 'receipt_environment_error' | 'files_only' | 'not_linked' | 'bound_not_run';
 
 export type ConfirmBinding = (body: Omit<CriterionBindingInput, 'source'>) => Promise<void>;
 
@@ -128,6 +128,7 @@ export function plainCriterionDescription(
 export function evidenceCell(criterion: Pick<EvidenceCriterion, 'state' | 'result' | 'receipts'>): EvidenceCell {
   if (criterion.state === 'bound_not_run') return 'bound_not_run';
   if (criterion.state === 'receipt' && criterion.receipts.length > 0) {
+    if (criterion.result === 'environment_error') return 'receipt_environment_error';
     return criterion.result === 'passed' && latestReceipts(criterion.receipts).every((receipt) => receipt.exit_code === 0)
       ? 'receipt_passed' : 'receipt_failed';
   }
@@ -161,16 +162,18 @@ function ReceiptList({ receipts, locale }: { receipts: readonly GateReceipt[]; l
     <ul className="evidence-matrix__receipts">
       {receipts.map((receipt) => {
         const passed = receipt.exit_code === 0;
+        const environmentError = receipt.environment_error;
         return (
-          <li key={receipt.event_id} data-field="receipt" data-passed={passed}>
+          <li key={receipt.event_id} data-field="receipt" data-passed={passed}
+            data-gate-environment-error={environmentError ? 'true' : undefined}>
             <code>{receipt.command}</code>
             <p>
               <strong className={passed ? 'evidence-matrix__pass' : 'evidence-matrix__fail'}>
                 {passed ? card.receiptPassed : card.receiptFailed}
-              </strong>{' · '}{card.exitCode(receipt.exit_code)}{' '}
-              <span className="evidence-matrix__exit-hint">
+              </strong>{' · '}{environmentError ? card.couldNotRun(environmentError) : card.exitCode(receipt.exit_code)}{' '}
+              {environmentError ? null : <span className="evidence-matrix__exit-hint">
                 {passed ? evidenceCopy.exitCodeOkHint : evidenceCopy.exitCodeFailHint}
-              </span>{' · '}
+              </span>}{' · '}
               <span title={receipt.target_id}>{card.scopes[receipt.scope]}{' '}
                 {formatReceiptTarget(receipt.target_id, locale)}
               </span>
@@ -248,7 +251,9 @@ export function EvidenceTable({ evidence, locale, translations, plainTexts, plai
     <>
       {evidence.criteria.length > 0 ? (
         <>
-          <p className="evidence-matrix__summary" data-field="summary">{copy.summary(passed, failed, evidence.criteria.length)}</p>
+          <p className="evidence-matrix__summary" data-field="summary">
+            {copy.summary(passed, failed, evidence.criteria.length, evidence.summary.environment_error ?? 0)}
+          </p>
           <table className="evidence-matrix__table">
             <thead>
               <tr><th scope="col"><Term id="acceptance-criteria">{copy.criterion}</Term></th><th scope="col">{copy.evidenceColumn}</th></tr>
@@ -300,6 +305,7 @@ export function EvidenceTable({ evidence, locale, translations, plainTexts, plai
                       <span className="evidence-matrix__state" data-cell={cell}>{copy.states[cell]}</span>
                       {cell === 'receipt_passed' ? <p className="evidence-matrix__note" data-field="state-note">{copy.passedNote}</p> : null}
                       {cell === 'receipt_failed' ? <p className="evidence-matrix__note" data-field="state-note">{copy.failedNote}</p> : null}
+                      {cell === 'receipt_environment_error' ? <p className="evidence-matrix__note" data-field="state-note">{copy.environmentErrorNote}</p> : null}
                       {cell === 'files_only' ? <p className="evidence-matrix__note" data-field="state-note">{copy.filesOnlyNote}</p> : null}
                       {cell === 'not_linked' ? <p className="evidence-matrix__note" data-field="state-note">{copy.notLinkedNote}</p> : null}
                       {cell === 'bound_not_run' ? <p className="evidence-matrix__note" data-field="state-note">{copy.boundNotRunNote}{' '}

@@ -105,7 +105,7 @@ def receipt_payload(scope: str, target_id: str, result: Any) -> dict[str, Any]:
     """The ``gate_receipt`` payload for one gate command result (a ``GateCommandResult`` or its dict)."""
     field = result.get if isinstance(result, dict) else lambda name: getattr(result, name)
     output = "\n".join(part.strip() for part in (field("stdout"), field("stderr")) if part.strip())
-    return {
+    payload = {
         "scope": scope,
         "target_id": target_id,
         "command": field("command"),
@@ -114,6 +114,12 @@ def receipt_payload(scope: str, target_id: str, result: Any) -> dict[str, Any]:
         "duration_sec": round(float(field("duration_sec")), 3),
         "output_tail": output[-OUTPUT_TAIL_CHARS:],
     }
+    environment_error = result.get("environment_error") if isinstance(result, dict) else getattr(
+        result, "environment_error", None,
+    )
+    if environment_error is not None:
+        payload["environment_error"] = environment_error
+    return payload
 
 
 def record_gate_receipts(
@@ -139,7 +145,7 @@ def gate_receipts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         payload = _payload(event)
         if not isinstance(payload.get("command"), str) or type(payload.get("exit_code")) is not int:
             continue
-        receipts.append({
+        receipt = {
             "event_id": event["id"],
             "scope": str(payload.get("scope") or ""),
             "target_id": str(payload.get("target_id") or ""),
@@ -150,7 +156,10 @@ def gate_receipts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "duration_sec": float(payload.get("duration_sec") or 0.0),
             "output_tail": str(payload.get("output_tail") or ""),
             "created_at": event["created_at"],
-        })
+        }
+        if isinstance(environment_error := payload.get("environment_error"), str):
+            receipt["environment_error"] = environment_error
+        receipts.append(receipt)
     return receipts
 
 
@@ -722,9 +731,12 @@ def derive_evidence(
         linked = [receipt for receipt in receipts if receipt["command"] in commands]
         files = [path for path in file_tasks if _cites_path(text, path)]
         cited_files.update(files)
+        latest_receipts = [latest[command] for command in commands if command in latest]
         result = None
-        if any(latest[command]["exit_code"] != 0 for command in commands if command in latest):
+        if any(receipt["exit_code"] != 0 and "environment_error" not in receipt for receipt in latest_receipts):
             state, result = "receipt", "failed"
+        elif any("environment_error" in receipt for receipt in latest_receipts):
+            state, result = "receipt", "environment_error"
         elif missing:
             state = "bound_not_run"
         elif linked:
@@ -752,6 +764,7 @@ def derive_evidence(
             "criteria": len(rows),
             "passed": sum(row["result"] == "passed" for row in rows),
             "failed": sum(row["result"] == "failed" for row in rows),
+            "environment_error": sum(row["result"] == "environment_error" for row in rows),
             "files_only": sum(row["state"] == "files_only" for row in rows),
             "not_linked": sum(row["state"] == "not_linked" for row in rows),
             "bound_not_run": sum(row["state"] == "bound_not_run" for row in rows),

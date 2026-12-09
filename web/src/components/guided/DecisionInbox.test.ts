@@ -337,6 +337,43 @@ describe('DecisionInbox', () => {
     }
   });
 
+  test.each([
+    ['en', 'claude_sub', 'claude auth login', null, 'Claude Code login has expired: run claude auth login in a terminal, then continue'],
+    ['zh', 'anthropic_http', null, 'ANTHROPIC_API_KEY', 'Anthropic API 登录已失效：检查 ANTHROPIC_API_KEY 后点继续'],
+    ['en', 'my_custom_cli', null, null, 'my_custom_cli login has expired: sign in again, then continue'],
+    ['zh', 'my_custom_cli', null, null, 'my_custom_cli 登录已失效：重新登录后点继续'],
+  ] as const)('shows the sign-in notice for an auth-expired item in %s', async (locale, provider, loginCmd, apiKeyEnv, notice) => {
+    const item = makeItem('waiting_human', 'run-20261129-ff1122', { stage: 'build', milestone_id: 'M1', task_id: 'T2' }, {
+      reason: 'auth_expired', provider, login_cmd: loginCmd, api_key_env: apiKeyEnv,
+    });
+    const ordinary = makeItem('waiting_human', 'run-20261129-ff3344', { stage: 'build', milestone_id: 'M1', task_id: 'T3' });
+    const mounted = await mountInbox(
+      createElement(DecisionInbox, { items: [item, ordinary], locale, onOpen: vi.fn() }),
+    );
+    activeMount = mounted;
+    await mounted.click(mounted.trigger());
+
+    expect(mounted.container.text).toContain(notice);
+    expect(mounted.container.text).toContain(ordinary.message);
+  });
+
+  test.each([
+    ['en', 'Gate command could not start: npm test / FileNotFoundError: missing shell; fix it, then continue'],
+    ['zh', '门禁命令没能启动：npm test / FileNotFoundError: missing shell，处理后点继续'],
+  ] as const)('shows the gate environment error notice in %s', async (locale, notice) => {
+    const item = makeItem('waiting_human', 'run-20261129-ff5566', { stage: 'build', milestone_id: 'M1', task_id: 'T2' }, {
+      reason: 'gate_environment_error', command: 'npm test', environment_error: 'FileNotFoundError: missing shell',
+    });
+    const mounted = await mountInbox(
+      createElement(DecisionInbox, { items: [item], locale, onOpen: vi.fn() }),
+    );
+    activeMount = mounted;
+    await mounted.click(mounted.trigger());
+
+    expect(mounted.container.text).toContain(notice);
+    expect(mounted.container.text).not.toContain('login has expired');
+  });
+
   test('contains no mutating action imports or handlers (source-level action-free guarantee)', () => {
     const forbidden = [
       'finalizeRun',

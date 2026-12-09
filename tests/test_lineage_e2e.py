@@ -23,6 +23,7 @@ from urllib.request import Request, urlopen
 # An editable install can point at a different checkout.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase, _git
 from vibebaton.config import HotReloadConfig
 from vibebaton.db import StateStore
@@ -83,6 +84,7 @@ class TestLineageEndToEnd(GuidedApiTestCase):
         self.threads: dict[str, threading.Thread] = {}
         self.outcomes: dict[str, RunStatus | BaseException] = {}
         super().setUp()
+        self.enterContext(all_ready_host())
         script = self.repo / ".baton" / "model_stub.py"
         script.write_text(_MODEL_SCRIPT, encoding="utf-8")
         command = json.dumps([sys.executable, str(script)])

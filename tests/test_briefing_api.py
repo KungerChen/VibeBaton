@@ -517,6 +517,39 @@ class TestDeriveBriefing(unittest.TestCase):
             ],
         )
 
+    def test_environment_error_gate_receipt_keeps_its_reason_and_omits_the_failure_text(self) -> None:
+        store, repo = _create_isolated_store(self)
+        _create_run_with_plan(store, repo, "run-gate-environment")
+        cursor_id = _max_event_id(store)
+        reason = "FileNotFoundError: [WinError 2] The system cannot find the file specified"
+        store.log_event(
+            "run-gate-environment",
+            "gate_receipt",
+            milestone_id="M1",
+            task_id="T1",
+            message="Gate `verify` -> FAIL (exit=127)",
+            payload={"exit_code": 127, "environment_error": reason},
+        )
+        store.log_event(
+            "run-gate-environment",
+            "gate_receipt",
+            milestone_id="M1",
+            task_id="T1",
+            message="Gate `verify` -> FAIL (exit=127)",
+            payload={"exit_code": 127},
+        )
+
+        briefing = _derive_briefing(store, {"event_id": cursor_id, "at": 100.0})
+        run_digest = briefing["runs"][0]
+        environment, failure = run_digest["notable"]
+        self.assertEqual((environment["type"], environment["kind"]), ("gate_failed", "gate_receipt"))
+        self.assertEqual((environment["exit_code"], environment["environment_error"]), (127, reason))
+        self.assertEqual(environment["message"], "")
+        self.assertNotIn("environment_error", failure)
+        self.assertEqual((failure["type"], failure["exit_code"]), ("gate_failed", 127))
+        self.assertIn("FAIL (exit=127)", failure["message"])
+        self.assertEqual(run_digest["counts"]["gate_failed"], 2)
+
     def test_window_limit_and_excludes_runs_without_new_events(self) -> None:
         store, repo = _create_isolated_store(self)
         for idx, rid in enumerate(("run-old-1", "run-old-2", "run-new-1", "run-new-2")):

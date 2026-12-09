@@ -25,6 +25,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from urllib.request import Request, urlopen
 
 from tests.http_mock_server import MockChatCompletionsServer, MockResponse
+from tests.readiness_fixtures import all_ready_host
 from vibebaton import cli, panel
 from vibebaton.allocation import compute_step_up_target, resolve_task_allocation
 from vibebaton.cli_runner import CLIResult
@@ -577,6 +578,7 @@ class TestPanelEndToEnd(unittest.TestCase):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.repo = tmp / "repo"
         self.repo.mkdir()
+        self.enterContext(all_ready_host())
         self.enterContext(patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}))
         for args in (["init", "-b", "main"], ["config", "user.email", "ci@vibebaton.local"],
                      ["config", "user.name", "VibeBaton CI"]):

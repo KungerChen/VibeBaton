@@ -102,6 +102,17 @@
   overflow-wrap: anywhere;
 }
 
+.guided-decision__auth {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--status-waiting);
+  border-radius: 0.5rem;
+  color: var(--status-waiting);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .guided-decision__paths {
   display: flex;
   flex-wrap: wrap;

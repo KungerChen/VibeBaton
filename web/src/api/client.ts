@@ -68,6 +68,8 @@ export interface ApiErrorDetails extends RunApprovalState {
   run_id?: string;
   run_status?: RunStatus;
   policy_version?: number;
+  /** Present on a LAUNCH_PREFLIGHT refusal when a role's primary provider is not ready. */
+  not_ready?: LaunchNotReadyEntry[];
   [key: string]: unknown;
 }
 
@@ -102,6 +104,34 @@ export type RunDecision = 'approve' | 'reject';
 
 export type DecisionKind = Exclude<ApprovalGate, 'final_merge'> | 'merge_conflict' | 'general';
 
+/** Why an open decision exists and how a person can clear it; absent on ordinary decisions. */
+export interface OpenDecisionDetail {
+  reason?: string;
+  provider?: string;
+  login_cmd?: string | null;
+  api_key_env?: string | null;
+  /** The gate command that could not start, when the reason is `gate_environment_error`. */
+  command?: string;
+  /** Why that command could not start, when the reason is `gate_environment_error`. */
+  environment_error?: string;
+}
+
+/** A resolve refusal because the provider's sign-in is still expired; the decision stays open. */
+export interface ProviderStillNotReadyDetail {
+  code: 'PROVIDER_STILL_NOT_READY';
+  provider: string;
+  reason: string;
+  login_cmd: string | null;
+  api_key_env: string | null;
+}
+
+/** True for the 409 refusal that leaves an auth-expired decision unanswered. */
+export function isProviderStillNotReadyError(failure: unknown): boolean {
+  if (typeof failure !== 'object' || failure === null) return false;
+  const error = failure as { code?: unknown; data?: { code?: unknown } };
+  return (error.code ?? error.data?.code) === 'PROVIDER_STILL_NOT_READY';
+}
+
 export interface ApprovalPolicySummary {
   gates: ApprovalGate[];
   preset: ApprovalPreset;
@@ -114,7 +144,7 @@ export interface ApprovalPolicySnapshot extends ApprovalPolicySummary {
 /** The server derives the preset name when given an explicit gate list. */
 export type ApprovalPolicyInput = keyof typeof APPROVAL_PRESETS | readonly ApprovalGate[];
 
-export interface OpenDecision {
+export interface OpenDecision extends OpenDecisionDetail {
   decision_id: string;
   decision_kind: DecisionKind;
   milestone_id: string | null;
@@ -223,6 +253,8 @@ export interface CliScanEntry {
   prereq_missing: string[];
   reason_en: string;
   reason_zh: string;
+  /** True only when the driver's auth check passed; absent on older scans. */
+  auth_verified?: boolean;
 }
 
 export interface CliScanResult {
@@ -680,9 +712,29 @@ export type GuidedLaunchRunRequest = Omit<LaunchRunRequest, 'role_providers' | '
   cross_review?: boolean;
   cross_review_snapshot?: CrossReviewSnapshot;
 };
-export type StartRunResult =
+export type RoleReadinessReason = 'not_installed' | 'not_authenticated' | 'missing_key' | 'unknown';
+
+/** A role whose primary provider cannot run, with the applicable remediation detail. */
+export interface LaunchNotReadyEntry {
+  role: string;
+  provider: string;
+  reason: RoleReadinessReason;
+  login_cmd: string | null;
+  api_key_env: string | null;
+}
+
+/** A role that can use a ready fallback. */
+export interface RoleFallbackWarning extends LaunchNotReadyEntry {
+  code: 'role_fallback_only';
+  fallback: string;
+}
+
+type LaunchWarnings = { warnings?: RoleFallbackWarning[] };
+
+export type StartRunResult = LaunchWarnings & (
   | { run_id: string; daemon_pid: number; status: 'STARTED'; reused?: false }
-  | { run_id: string; daemon_pid: null; status: string; reused: true };
+  | { run_id: string; daemon_pid: null; status: string; reused: true }
+);
 
 export type RunTaskTestStatus = 'passed' | 'failed' | 'not_run' | 'not_configured';
 
@@ -787,6 +839,8 @@ export interface GateReceipt {
   duration_sec: number;
   output_tail: string;
   created_at: number;
+  /** Why the command could not start; absent when it ran and returned an exit code. */
+  environment_error?: string;
 }
 
 /** Tail of the live log of one running (or finished) gate command. */
@@ -841,7 +895,7 @@ export interface RunHandoffsResponse {
   receipts?: GateReceipt[];
 }
 
-export interface InboxItem {
+export interface InboxItem extends OpenDecisionDetail {
   id: string;
   run_id: string;
   kind: AttentionCategory;
@@ -909,6 +963,8 @@ export interface BriefingNotableEvent {
   task_id: string | null;
   message: string;
   exit_code: number | null;
+  /** Why the gate command could not start; only present on an environment-error receipt. */
+  environment_error?: string;
   limit?: RunLimitReached;
 }
 
@@ -1126,7 +1182,7 @@ export interface EvidenceCriterion {
   binding?: { gate_commands: string[]; source: string; confirmed: boolean; via: 'launch' | 'event' } | null;
   proposal?: { gate_commands: string[]; source: 'model_proposed' } | null;
   missing_commands?: string[];
-  result: 'passed' | 'failed' | null;
+  result: 'passed' | 'failed' | 'environment_error' | null;
   receipts: GateReceipt[];
   files: string[];
 }
@@ -1141,11 +1197,13 @@ export interface RunEvidenceResponse {
   summary: {
     criteria: number; passed: number; failed: number; files_only: number; not_linked: number; receipts: number;
     bound_not_run?: number; proposals?: number;
+    /** Receipts that could not start because of the environment; absent from older servers, read as 0. */
+    environment_error?: number;
   };
   task_summaries?: Record<string, string>;
 }
 
-export type RevisionResult = FinalizeResult & {
+export type RevisionResult = FinalizeResult & LaunchWarnings & {
   action: 'revise'; status: 'SUPERSEDED'; revisions_path: string;
   revision_run_id: string; revision_status: string; daemon_pid: number;
   approval_policy?: ApprovalPolicySnapshot;
@@ -1182,7 +1240,7 @@ export type ApproveAndMergeResult =
   | { kind: 'dirty_worktree'; error: ApiError; dirty_files: string[]; dirty_entries: DirtyWorktreeEntry[] };
 
 const DEMO_DOCTOR_LATENCY_MS = 5000;
-export const DEFAULT_START_RUN_TIMEOUT_MS = 15_000;
+export const DEFAULT_START_RUN_TIMEOUT_MS = 60_000;
 const CREDENTIAL_KEYS = ['GEMINI_API_KEY', 'DEEPSEEK_API_KEY', 'OPENAI_API_KEY', 'OPENCODE_API_KEY', 'ANTHROPIC_API_KEY'] as const;
 
 // Representative rows from the server's built-in catalog.
@@ -1580,7 +1638,7 @@ export class BatonApiClient {
     if (this.mode === 'demo') {
       return Promise.resolve({ window: 20, cursor: null, has_attention: false, runs: [] });
     }
-    return this.requestJson<BriefingResponse>('/api/briefing');
+    return this.requestJson('/api/briefing');
   }
 
   markBriefingSeen(runId?: string): Promise<BriefingSeenResponse> {

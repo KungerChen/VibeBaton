@@ -1,7 +1,8 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test, vi } from 'vitest';
-import type { Locale } from '../../i18n/messages';
+import type { InboxItem } from '../../api/client';
+import { MESSAGES, type Locale } from '../../i18n/messages';
 import { BriefingRunBlock, type BriefingRunBlockProps } from './BriefingRunBlock';
 
 const since = { event_id: 1, at: 1764460800 };
@@ -45,6 +46,21 @@ function render(locale: Locale, warningCount?: number) {
   }));
 }
 
+function waitingItem(overrides: Partial<InboxItem> = {}): InboxItem {
+  return {
+    id: 'run-plan-check|waiting_human|M1|T2', run_id: digest.run_id, kind: 'waiting_human', severity: 'warning',
+    title: 'Human decision required', message: 'The sign-in expired.', target: { stage: 'build', milestone_id: 'M1', task_id: 'T2' },
+    created_at: since.at, ...overrides,
+  };
+}
+
+function renderWaiting(locale: Locale, item: InboxItem) {
+  return renderToStaticMarkup(createElement(BriefingRunBlock, {
+    run: { ...digest, waiting: [item], has_waiting: true }, locale, cursorEventId: since.event_id,
+    onOpenRun: vi.fn(), onOpenItem: vi.fn(), onMarkRead: vi.fn(),
+  }));
+}
+
 describe('BriefingRunBlock plan check count', () => {
   const marker = 'data-briefing-count="plan_lint_warnings"';
 
@@ -59,5 +75,95 @@ describe('BriefingRunBlock plan check count', () => {
     test('omits the row for a pre-Phase 11 response without the count', () => {
       expect(render(locale)).not.toContain(marker);
     });
+  });
+});
+
+describe('BriefingRunBlock gate receipts', () => {
+  function renderNotable(locale: Locale, environmentError?: string) {
+    const reason = environmentError ?? 'FileNotFoundError: missing shell';
+    const event = {
+      event_id: 7,
+      type: 'gate_failed' as const,
+      kind: 'gate_receipt',
+      created_at: since.at + 2,
+      milestone_id: 'M1',
+      task_id: 'T1',
+      message: 'Gate `npm test` -> FAIL (exit=127)',
+      exit_code: 127,
+      ...(environmentError ? { environment_error: reason } : {}),
+    };
+    return renderToStaticMarkup(createElement(BriefingRunBlock, {
+      run: { ...digest, notable_total: 1, notable: [event] }, locale, cursorEventId: since.event_id,
+      onOpenRun: vi.fn(), onOpenItem: vi.fn(), onMarkRead: vi.fn(),
+    }));
+  }
+
+  test.each([
+    ['en', 'Could not run: FileNotFoundError: missing shell'],
+    ['zh', '无法运行：FileNotFoundError: missing shell'],
+  ] as const)('names why a gate could not start instead of repeating its 127 exit (%s)', (locale, couldNotRun) => {
+    const html = renderNotable(locale, 'FileNotFoundError: missing shell');
+    expect(html).toContain('data-gate-environment-error="true"');
+    expect(html).toContain(couldNotRun);
+    expect(html).not.toContain(MESSAGES[locale].guided.briefing.exitCode(127));
+    expect(html).not.toContain('FAIL (exit=127)');
+  });
+
+  test.each([
+    ['en', 'Exit code 127'],
+    ['zh', '退出码 127'],
+  ] as const)('keeps the exit code and failure text of a normal command failure (%s)', (locale, exitCode) => {
+    const html = renderNotable(locale);
+    expect(html).not.toContain('data-gate-environment-error');
+    expect(html).toContain(exitCode);
+    expect(html).toContain('FAIL (exit=127)');
+  });
+});
+
+describe('BriefingRunBlock auth-expired waiting', () => {
+  test.each([
+    ['en', 'Claude Code login has expired: run <code>claude auth login</code> in a terminal, then continue'],
+    ['zh', 'Claude Code 登录已失效：在终端运行 <code>claude auth login</code> 后点继续'],
+  ] as const)('shows the sign-in notice in %s', (locale, notice) => {
+    const html = renderWaiting(locale, waitingItem({
+      reason: 'auth_expired', provider: 'claude_sub', login_cmd: 'claude auth login', api_key_env: null,
+    }));
+    expect(html).toContain('data-auth-expired="true"');
+    expect(html).toContain(notice);
+  });
+
+  test.each([
+    ['en', 'my_custom_cli login has expired: sign in again, then continue'],
+    ['zh', 'my_custom_cli 登录已失效：重新登录后点继续'],
+  ] as const)('falls back to a generic sign-in notice without a command (%s)', (locale, notice) => {
+    const html = renderWaiting(locale, waitingItem({
+      reason: 'auth_expired', provider: 'my_custom_cli', login_cmd: null, api_key_env: null,
+    }));
+    expect(html).toContain('data-auth-expired="true"');
+    expect(html).toContain(notice);
+  });
+
+  test('keeps an ordinary waiting item on its message', () => {
+    const html = renderWaiting('en', waitingItem());
+    expect(html).not.toContain('data-auth-expired');
+    expect(html).toContain('The sign-in expired.');
+  });
+});
+
+describe('BriefingRunBlock gate environment waiting', () => {
+  test.each([
+    ['en', 'Gate command could not start: npm test / PermissionError: shell denied; fix it, then continue'],
+    ['zh', '门禁命令没能启动：npm test / PermissionError: shell denied，处理后点继续'],
+  ] as const)('shows the command and launch error to resolve (%s)', (locale, notice) => {
+    const html = renderWaiting(locale, waitingItem({
+      message: 'Raw gate notice',
+      reason: 'gate_environment_error',
+      command: 'npm test',
+      environment_error: 'PermissionError: shell denied',
+    }));
+
+    expect(html).toContain('data-gate-environment-error="true"');
+    expect(html).toContain(notice);
+    expect(html).not.toContain('Raw gate notice');
   });
 });

@@ -223,9 +223,12 @@ def _out_of_scope_tests(events: Iterable[dict[str, Any]], task_id: str) -> list[
 
 
 def _receipt(receipt: dict[str, Any]) -> dict[str, Any]:
-    return {key: receipt[key] for key in (
+    facts = {key: receipt[key] for key in (
         "event_id", "command", "exit_code", "duration_sec", "output_tail", "created_at",
     )}
+    if "environment_error" in receipt:
+        facts["environment_error"] = receipt["environment_error"]
+    return facts
 
 
 def failure_facts(store: StateStore, run_id: str) -> dict[str, Any]:
@@ -315,7 +318,10 @@ def failure_signals(facts: Mapping[str, Any]) -> dict[str, Any]:
         if receipts and receipts[-1]["exit_code"] == 124:
             timed_out.append(task["task_id"])
         out_of_scope.extend(path for path in task["out_of_scope_tests"] if path not in out_of_scope)
-        same = [r["exit_code"] for r in receipts if r["command"] == task["verify_cmd"]]
+        same = [
+            r["exit_code"] for r in receipts
+            if r["command"] == task["verify_cmd"] and r.get("environment_error") is None
+        ]
         if len(same) >= 2 and same[-1] == same[-2] and same[-1] not in (0, 124):
             repeated = True
     for milestone in facts["milestones"]:

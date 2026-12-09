@@ -49,6 +49,23 @@ const OPEN_DECISION: OpenDecision = {
   candidate_sha: 'a'.repeat(40),
 };
 
+const AUTH_OPEN_DECISION: OpenDecision = {
+  ...OPEN_DECISION,
+  decision_kind: 'general',
+  reason: 'auth_expired',
+  provider: 'claude_sub',
+  login_cmd: 'claude auth login',
+  api_key_env: null,
+};
+
+const ENV_OPEN_DECISION: OpenDecision = {
+  ...OPEN_DECISION,
+  decision_kind: 'general',
+  reason: 'gate_environment_error',
+  command: 'npm test',
+  environment_error: 'FileNotFoundError: missing shell',
+};
+
 const STEP_BY_STEP_POLICY: ApprovalPolicySnapshot = {
   version: 4,
   preset: 'step_by_step',
@@ -484,6 +501,74 @@ describe('GuidedDecisionModal', () => {
     expect(html).toContain('按当前白名单放行');
     expect(html).toContain('tests/cases/ooxml/ooxml_*.json');
     expect(html).not.toContain("Task(s) [&#x27;M1-T05&#x27;]");
+  });
+
+  test.each([
+    ['en', AUTH_OPEN_DECISION, 'Claude Code login has expired: run <code>claude auth login</code> in a terminal, then continue'],
+    ['zh', { ...AUTH_OPEN_DECISION, provider: 'anthropic_http', login_cmd: null, api_key_env: 'ANTHROPIC_API_KEY' },
+      'Anthropic API 登录已失效：检查 ANTHROPIC_API_KEY 后点继续'],
+    ['en', { ...AUTH_OPEN_DECISION, provider: 'my_custom_cli', login_cmd: null, api_key_env: null },
+      'my_custom_cli login has expired: sign in again, then continue'],
+    ['zh', { ...AUTH_OPEN_DECISION, provider: 'my_custom_cli', login_cmd: null, api_key_env: null },
+      'my_custom_cli 登录已失效：重新登录后点继续'],
+  ] as const)('shows the sign-in notice of an auth-expired decision (%s)', async (locale, decision, notice) => {
+    await mount(decisionProps({
+      locale,
+      openDecisions: [decision],
+      approvalPolicy: STEP_BY_STEP_POLICY,
+    }));
+    const html = markup();
+    expect(html).toContain('data-auth-expired="true"');
+    expect(html).toContain(notice);
+  });
+
+  test.each([
+    ['en', 'Gate command could not start: npm test / FileNotFoundError: missing shell; fix it, then continue'],
+    ['zh', '门禁命令没能启动：npm test / FileNotFoundError: missing shell，处理后点继续'],
+  ] as const)('shows the gate environment error notice (%s)', async (locale, notice) => {
+    await mount(decisionProps({
+      locale,
+      openDecisions: [ENV_OPEN_DECISION],
+      approvalPolicy: STEP_BY_STEP_POLICY,
+    }));
+    const html = markup();
+    expect(html).toContain('data-gate-environment-error="true"');
+    expect(html).toContain(notice);
+    expect(html).not.toContain('data-auth-expired');
+  });
+
+  test('leaves a decision without a reason on its ordinary copy', async () => {
+    await mount(decisionProps({ openDecisions: [OPEN_DECISION], approvalPolicy: STEP_BY_STEP_POLICY }));
+    expect(markup()).not.toContain('data-auth-expired');
+  });
+
+  test('keeps the decision open and says still not signed in when the provider is not ready', async () => {
+    let fail!: (reason: unknown) => void;
+    const resolver = vi.fn((_payload: GuidedResolvePayload) => new Promise<unknown>((_resolve, reject) => {
+      fail = reject;
+    }));
+    const onResolved = vi.fn();
+    await mount(decisionProps({
+      openDecisions: [AUTH_OPEN_DECISION],
+      approvalPolicy: STEP_BY_STEP_POLICY,
+      resolver,
+      onResolved,
+    }));
+    await chooseOption('approve');
+    await submitDecision();
+    expect(resolver).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      fail(new ApiError(409, 'Provider is still not ready', {
+        code: 'PROVIDER_STILL_NOT_READY', provider: 'claude_sub', reason: 'not_authenticated',
+        login_cmd: 'claude auth login', api_key_env: null,
+      }));
+      await Promise.resolve();
+    });
+
+    expect(markup()).toContain(MESSAGES.en.guided.decision.authExpired.stillNotReady);
+    expect(onResolved).not.toHaveBeenCalled();
+    expect(findNode((node) => node.type === Button && node.props.type === 'submit').props.disabled).toBe(false);
   });
 });
 

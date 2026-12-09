@@ -7,7 +7,9 @@ import type { InboxItem } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { limitPauseNotice } from '../../i18n/runLimits';
 import { Button } from '../ui/button';
+import { MarkdownInline } from '../ui/MarkdownView';
 import { ShortRunId } from './ContextDrawer';
+import { decisionReasonNotice } from './GuidedDecisionModal';
 
 export type { InboxItem } from '../../api/client';
 
@@ -90,6 +92,7 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, briefi
                 const { task_id, milestone_id, stage } = item.target;
                 const target = task_id ? copy.targetTask(task_id) : milestone_id ? copy.targetMilestone(milestone_id)
                   : stage === 'signoff' ? copy.targetSignOff : copy.targetRun;
+                const notice = item.limit ? null : decisionReasonNotice(item, locale);
                 return (
                   <li key={item.id}>
                     <button type="button" className="decision-inbox__item" data-inbox-run={item.run_id}
@@ -102,8 +105,11 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, briefi
                         </span>
                         <span>{target}</span>
                       </span>
-                      <span className="decision-inbox__message">
-                        {item.limit ? limitPauseNotice(item.limit, locale) ?? item.message : item.message}
+                      <span className="decision-inbox__message"
+                        data-auth-expired={notice?.reason === 'auth_expired' ? 'true' : undefined}
+                        data-gate-environment-error={notice?.reason === 'gate_environment_error' ? 'true' : undefined}>
+                        {notice ? <MarkdownInline text={notice.text} />
+                          : item.limit ? limitPauseNotice(item.limit, locale) ?? item.message : item.message}
                       </span>
                     </button>
                   </li>

@@ -29,7 +29,7 @@ from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import monotonic
-from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, Protocol, Sequence, TypedDict, cast
+from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, NotRequired, Protocol, Sequence, TypedDict, cast
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import (
@@ -57,6 +57,7 @@ from .config import (
     find_config_path,
 )
 from .db import (
+    DECISION_DETAIL_KEYS,
     ActiveRunError,
     DecisionConflictError,
     DecisionKind,
@@ -71,12 +72,14 @@ from .gates import read_gate_live_log, run_gate_suite
 from .panel import customize_panel_plan, panel_settings_from_plan
 from .panel_cross_review import build_confirmation_snapshot, validate_snapshot
 from .git_ops import (
+    GIT_TIMEOUT_SEC,
     GitError,
     _attach_shared_node_modules,
     _detach_shared_node_modules,
     backup_tag_name,
     create_backup_tag,
     integrate_in_isolated_worktree,
+    is_git_repository,
     squash_in_isolated_worktree,
     resolve_ref_sha,
     restore_stashed_changes,
@@ -85,6 +88,7 @@ from .git_ops import (
     uncommitted_entries,
     uncommitted_paths,
 )
+from .git_ops import probe_git as _git
 from .graph_engine import SCENARIOS, simulate_graph
 from .graph_schema import GraphValidationResult, WorkflowGraph, validate_graph
 from .mcp_server import _spawn_detached_daemon
@@ -94,8 +98,9 @@ from .report import compute_run_telemetry, derive_briefing, derive_inbox, genera
 from .rfc_checker import check_rfc_readiness, extract_verification_commands, generate_structured_rfc
 from .schemas import CriterionBinding, PlanDAG, RunStatus
 from .workflow_recommend import (
-    LaunchSelectionError, ReadinessSnapshot, build_readiness_snapshot, estimate_project_size, normalize_lineup,
-    plan_flow, recommend_workflow, validate_launch_selection,
+    LaunchSelectionError, ReadinessSnapshot, RoleFallbackWarning, RoleReadiness, _ready_providers,
+    build_readiness_snapshot, describe_unready_provider, estimate_project_size, evaluate_role_readiness,
+    normalize_lineup, plan_flow, provider_hints, recommend_workflow, rescan_auth_decision, validate_launch_selection,
 )
 
 _compute_run_telemetry_from_store = compute_run_telemetry
@@ -1015,6 +1020,12 @@ class _OpenDecision(TypedDict):
     milestone_id: str | None
     task_id: str | None
     candidate_sha: str | None
+    reason: NotRequired[str]
+    provider: NotRequired[str]
+    login_cmd: NotRequired[str | None]
+    api_key_env: NotRequired[str | None]
+    command: NotRequired[str]
+    environment_error: NotRequired[str]
 
 
 class _RunApprovalState(TypedDict):
@@ -1099,22 +1110,9 @@ def _launch_criterion_bindings(rows: object, rfc_text: str) -> list[dict[str, An
     return bindings
 
 
-_GIT_TIMEOUT_SEC = 30.0
 _EXECUTOR_EXIT_WAIT_SEC = 10.0
 # Client-supplied command fields are never executed; they are only logged as ignored.
 _IGNORED_INSTALL_FIELDS = ("argv", "command", "install_cmd")
-
-
-def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
-    """Run git in ``repo``; ``None`` when git itself cannot be started."""
-    win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
-    try:
-        return subprocess.run(
-            ["git", "-C", str(repo), *args], shell=False, stdin=subprocess.DEVNULL, capture_output=True,
-            text=True, encoding="utf-8", errors="replace", timeout=_GIT_TIMEOUT_SEC, check=False, **win_no_window,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
 
 
 def _git_stdout(repo: Path, *args: str) -> str:
@@ -1199,7 +1197,7 @@ def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
                 win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
                 result = subprocess.run(["git", "-C", str(repo), "update-ref", "--stdin"],
                                         input=transaction.encode("utf-8"), capture_output=True,
-                                        timeout=_GIT_TIMEOUT_SEC, check=False, **win_no_window)
+                                        timeout=GIT_TIMEOUT_SEC, check=False, **win_no_window)
                 if result.returncode:
                     raise GitError((result.stderr or result.stdout).decode("utf-8", errors="replace").strip())
         except GitError as exc:
@@ -1257,6 +1255,10 @@ def _gate_integrated_commit(
             except (OSError, subprocess.SubprocessError) as exc:
                 raise _LineageError("GATE_EXECUTION_FAILED", f"Could not run configured gates: {exc}") from exc
             results = [asdict(result) for result in suite.results]
+            if environment_error := suite.environment_error:
+                raise _LineageError(
+                    "GATE_EXECUTION_FAILED", f"Could not run configured gates: {environment_error}", gates=results,
+                )
             if not suite.passed:
                 raise _LineageError("GATE_FAILED", "Integrated result failed its configured gates", gates=results)
             return results
@@ -1267,8 +1269,7 @@ def _gate_integrated_commit(
 
 
 def _workspace_info(repo: Path) -> dict[str, Any]:
-    inside = _git(repo, "rev-parse", "--is-inside-work-tree")
-    is_git = inside is not None and inside.returncode == 0 and inside.stdout.strip() == "true"
+    is_git = is_git_repository(repo)
     branch = None
     has_commits = False
     if is_git:
@@ -1626,21 +1627,27 @@ def _replace_config_file(path: Path, contents: bytes) -> None:
             temporary_path.unlink(missing_ok=True)
 
 
-def _open_decision_payloads(decisions: list[RunDecision]) -> list[_OpenDecision]:
-    return [
-        {
+def _open_decision_payloads(store: StateStore, decisions: list[RunDecision]) -> list[_OpenDecision]:
+    if not decisions:
+        return []
+    events = store.waiting_decision_payloads(decisions[0]["run_id"])
+    payloads: list[_OpenDecision] = []
+    for row in decisions:
+        event = events.get(row["decision_id"], {})
+        payload = {
             "decision_id": row["decision_id"], "decision_kind": row["decision_kind"],
             "milestone_id": row["milestone_id"], "task_id": row["task_id"], "candidate_sha": row["candidate_sha"],
+            **{key: event[key] for key in ("reason", *DECISION_DETAIL_KEYS) if key in event},
         }
-        for row in decisions
-    ]
+        payloads.append(cast(_OpenDecision, payload))
+    return payloads
 
 
-def _run_approval_state(state: DecisionState | None) -> _RunApprovalState:
+def _run_approval_state(store: StateStore, state: DecisionState | None) -> _RunApprovalState:
     policy = state["approval_policy"] if state else None
     return {
         "approval_policy": {key: policy[key] for key in ("gates", "preset", "version")} if policy else None,
-        "open_decisions": _open_decision_payloads(state["open_decisions"]) if state else [],
+        "open_decisions": _open_decision_payloads(store, state["open_decisions"]) if state else [],
     }
 
 
@@ -1656,6 +1663,38 @@ def _approval_request_guards(payload: dict[str, Any], *, required: bool = False)
     return version, key
 
 
+def _auth_approval_target(
+    store: StateStore, run_id: str, *, decision_id: str | None, task_id: str | None,
+    version: int | None, idempotency_key: str | None,
+) -> tuple[str, dict[str, Any]] | None:
+    """Find the single authentication decision targeted by a Web approval."""
+    state = store.get_decision_state(run_id)
+    if state is None or (version is not None and version != state["policy_version"]):
+        return None
+    targets = [
+        row["decision_id"] for row in state["open_decisions"]
+        if (task_id is None or row["task_id"] == task_id)
+        and (decision_id is None or row["decision_id"] == decision_id)
+    ]
+    if not targets:
+        return None
+    events = store.waiting_decision_payloads(run_id)
+    auth_targets = [target for target in targets if events.get(target, {}).get("reason") == "auth_expired"]
+    if not auth_targets:
+        return None
+    if idempotency_key is not None:
+        try:
+            with store._connect() as conn:
+                if store._read_idempotent_response(conn, run_id, idempotency_key, "run_status") is not None:
+                    return None
+        except ValueError as exc:
+            raise _BadRequest(str(exc)) from exc
+    if len(targets) != 1:
+        raise DecisionConflictError("Select an open decision_id", state)
+    target = auth_targets[0]
+    return target, events[target]
+
+
 def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
     run = store.get_run(run_id) if run_id is not None else None
     if run is None:
@@ -1669,7 +1708,7 @@ def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
         "events": store.get_events(run["id"], limit=-1),
         "quotas": store.get_all_quotas(),
         "telemetry": compute_run_telemetry(store, run["id"]),
-        **_run_approval_state(store.get_decision_state(run["id"])),
+        **_run_approval_state(store, store.get_decision_state(run["id"])),
     }
 
 
@@ -2101,7 +2140,7 @@ def _post_run_approval_policy_locked(server: _CanvasHTTPServer, run_id: str, bod
         raise _BadRequest(str(exc)) from exc
     return 200, {
         "version": result["version"], "gates": result["gates"], "preset": result["preset"],
-        "open_decisions": _open_decision_payloads(cast(list[RunDecision], result["open_decisions"])),
+        "open_decisions": _open_decision_payloads(store, cast(list[RunDecision], result["open_decisions"])),
         "newly_exempt_decision_ids": result["newly_exempt_decision_ids"],
     }
 
@@ -2233,6 +2272,25 @@ def _run_cli_registry_scan(prepared: _PreparedCliRegistryScan) -> _JsonResponse:
     scan = cli_registry.scan_host_clis(prepared.repo_path, prepared.config, prepared.credentials_path,
                                        max_age_sec=max_age)
     return 200, {"scan": scan, "lineup": cli_registry.build_recommended_lineup(scan, prepared.config)}
+
+
+def _scan_launch_host(repo: Path, config: BatonConfig, credentials_path: Path) -> cli_registry.CliScanResult:
+    """Use the registry cache so tool refreshes and sign-in also update launch readiness."""
+    max_age = studio_settings.cli_scan_max_age_sec(credentials_path)
+    registry = cli_registry.load_cli_registry()
+    if max_age > 0:
+        drivers = registry["drivers"]
+        http_keys, keys_present = cli_registry._scan_keys(drivers, config, credentials_path)
+        key = (
+            str(credentials_path),
+            tuple((driver["id"], cli_registry.resolve_cli_binary(driver["binary"])) for driver in drivers),
+            frozenset(keys_present), frozenset(http_keys),
+        )
+        with cli_registry._SCAN_CACHE_LOCK:
+            cached = cli_registry._SCAN_CACHE.get(key)
+        if cached is not None and time.monotonic() - cached[0] <= max_age:
+            return deepcopy(cached[1])
+    return cli_registry.scan_host_clis(repo, config, credentials_path, registry=registry, max_age_sec=max_age)
 
 
 @dataclass(frozen=True)
@@ -2529,7 +2587,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             state = exc.latest_state
             self._send_json(409, {
                 "error": str(exc), "code": "RUN_STATE_CONFLICT", "run_status": state["run_status"],
-                "policy_version": state["policy_version"], **_run_approval_state(state),
+                "policy_version": state["policy_version"], **_run_approval_state(self.server.store, state),
             })
         except RunTerminalError as exc:
             code = "RUN_SUPERSEDED" if exc.status == RunStatus.SUPERSEDED.value else "RUN_STALE"
@@ -3268,7 +3326,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             _SESSION_RESET_EPOCHS[key] = _SESSION_RESET_EPOCHS.get(key, 0) + 1
         self._send_json(200, {"session": session})
 
-    def _readiness(self, repo: Path | None = None, config: BatonConfig | None = None) -> ReadinessSnapshot:
+    def _readiness(self, repo: Path | None = None, config: BatonConfig | None = None, *,
+                   scan_result: cli_registry.CliScanResult | None = None) -> ReadinessSnapshot:
         if config is None:
             with self.server.config_lock:
                 config = self.server.loader.current
@@ -3278,10 +3337,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             cache = _model_catalog_cache_path(self.server.credentials_path)
             models = model_catalog.get_model_catalog(cache_path=cache)["models"]
             ranking = panel_ranking.read_panel_ranking(panel_ranking.resolve_ranking_cache_path(cache))
+            max_age = 0.0 if scan_result is not None else studio_settings.cli_scan_max_age_sec(self.server.credentials_path)
             return build_readiness_snapshot(
                 repo or self.server.repo_path, config, self.server.credentials_path, models=models,
-                panel_ranking=ranking,
-                scan_max_age_sec=studio_settings.cli_scan_max_age_sec(self.server.credentials_path),
+                panel_ranking=ranking, scan_result=scan_result, scan_max_age_sec=max_age,
             )
         except (OSError, ValueError) as exc:
             raise _SessionIOError(f"Provider readiness could not be checked: {exc}",
@@ -3697,7 +3756,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     "total_tasks": len(tasks),
                     "passed_milestones": sum(1 for m in milestones if m["status"] == "PASSED"),
                     "total_milestones": len(milestones),
-                    **_run_approval_state(store.get_decision_state(rid)),
+                    **_run_approval_state(store, store.get_decision_state(rid)),
                 }
             )
         self._send_json(200, {"runs": items})
@@ -4059,34 +4118,61 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _BadRequest("lineup model overrides must match their role providers")
         return {**deepcopy(value), **effective}
 
-    def _preflight(self, mode: str, lineup: dict[str, Any] | None = None,
-                   panelists: Any = None, *, cross_review: bool = False) -> dict[str, Any] | None:
-        """Refuse a launch that cannot run; for a panel launch, return the panel it will run with.
+    def _preflight(
+        self, mode: str, lineup: dict[str, Any] | None = None, panelists: Any = None, *,
+        cross_review: bool = False, model_overrides: dict[str, str] | None = None,
+    ) -> tuple[dict[str, Any] | None, list[RoleFallbackWarning]]:
+        """Refuse a launch that cannot run, or return its panel plan and role warnings.
 
         ``panelists`` are the specialists the user chose for this run in place of the planned ones.
         """
-        # Legacy non-panel launches have no provider selection to check. A selected
-        # lineup and every panel launch require a fresh host/credential snapshot.
-        snapshot = self._readiness() if mode == "panel" or lineup is not None else ReadinessSnapshot(())
+        with self.server.config_lock:
+            repo, config = self.server.repo_path, self.server.loader.current
+        try:
+            scan = _scan_launch_host(repo, config, self.server.credentials_path)
+            snapshot = self._readiness(repo, config, scan_result=scan)
+            hints = provider_hints(snapshot, scan, config)
+            readiness = (
+                evaluate_role_readiness(config, snapshot, hints, model_overrides=model_overrides)
+                if lineup is None else RoleReadiness()
+            )
+        except (OSError, ValueError) as exc:
+            raise _SessionIOError(f"Provider readiness could not be checked: {exc}",
+                                  code="READINESS_UNAVAILABLE") from exc
         try:
             validate_launch_selection(mode, snapshot, lineup=lineup)  # type: ignore[arg-type]
         except LaunchSelectionError as exc:
-            if cross_review and mode == "panel" and not {"lineup_unavailable", "effort_not_allowed"}.intersection(exc.codes):
-                return None
+            if (cross_review and mode == "panel" and not readiness.not_ready
+                    and not {"lineup_unavailable", "effort_not_allowed"}.intersection(exc.codes)):
+                return None, readiness.warnings
             fallback = recommend_workflow("large" if mode == "panel" else "medium", snapshot)
             if mode == "panel" and fallback.mode == "panel":
                 fallback = recommend_workflow("medium", snapshot)
             details: dict[str, Any] = {"codes": list(exc.codes), "fallback": asdict(fallback)}
+            if readiness.not_ready:
+                details["codes"].append("role_provider_not_ready")
+                details["not_ready"] = readiness.not_ready
+            elif "lineup_unavailable" in exc.codes and lineup is not None:
+                roles = lineup.get("roles")
+                ready = set(_ready_providers(snapshot))
+                details["not_ready"] = [
+                    {"role": role, **describe_unready_provider(provider, snapshot, hints)}
+                    for role, provider in roles.items()
+                    if isinstance(role, str) and isinstance(provider, str) and provider not in ready
+                ] if isinstance(roles, dict) else []
             if exc.effort_changes:
                 # The team asks for an effort its tool does not offer: refuse, and say what would work.
                 details["effort_changes"] = list(exc.effort_changes)
                 details["suggested_lineup"] = exc.suggested_lineup
             raise _LineageError("LAUNCH_PREFLIGHT", str(exc), **details) from exc
+        if readiness.not_ready:
+            raise _LineageError("LAUNCH_PREFLIGHT", "One or more roles have no ready provider.",
+                                codes=["role_provider_not_ready"], not_ready=readiness.not_ready)
         if mode != "panel":
-            return None
+            return None, readiness.warnings
         plan = snapshot.panel_plan
         if plan is None or (panelists is None and not cross_review):
-            return plan
+            return plan, readiness.warnings
         ready = [p.provider_id for p in snapshot.providers if p.provider_ready and p.credential_ready]
         if panelists is not None:
             models = snapshot.catalog if cross_review else None
@@ -4099,12 +4185,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 raise _BadRequest(str(exc)) from exc
             if code:
                 if cross_review:
-                    return None
+                    return None, readiness.warnings
                 # No fallback: the panel itself can still run, only these choices cannot.
                 raise _LineageError("LAUNCH_PREFLIGHT", f"The chosen specialists cannot run: {code}", codes=[code])
         if cross_review and plan is not None and any(member["provider"] not in ready for member in plan["members"]):
-            return None
-        return plan
+            return None, readiness.warnings
+        return plan, readiness.warnings
 
     def _custom_panelists(self, run: dict[str, Any]) -> list[dict[str, Any]] | None:
         """The specialists the user chose when this run was launched; None when the panel was not theirs."""
@@ -4133,7 +4219,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 raise ValueError("Run model overrides are not a string mapping")
         except (TypeError, ValueError) as exc:
             raise _LineageError("RUN_STALE", f"Run model overrides are invalid: {exc}") from exc
-        return self._effective_lineup(overrides), bool(overrides), None, None
+        # Model overrides are also used by launches without a managed lineup.
+        return self._effective_lineup(overrides), False, None, None
 
     def _record_session_run(self, run: dict[str, Any], lineup: dict[str, Any], preset: str | None,
                             *, only_if_current: bool = False, stage: str = "build") -> None:
@@ -4304,7 +4391,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     raise _BadRequest("Cannot read rfc_path as UTF-8 text") from exc
             bindings = _launch_criterion_bindings(raw_bindings, markdown)
 
-        panel = self._preflight(mode, selected_lineup, payload.get("panelists"), cross_review=cross_review)
+        panel, warnings = self._preflight(mode, selected_lineup, payload.get("panelists"),
+                                          cross_review=cross_review, model_overrides=overrides)
         if cross_review:
             settings = panel_settings_from_plan(self.server.loader.current.panel, panel) if panel is not None else None
             if settings is None:
@@ -4390,7 +4478,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 self._record_session_run(run, effective_lineup, preset)
             except _SessionIOError as exc:
                 raise _SessionIOError(str(exc), run_id=run_id) from exc
-            self._send_json(201, {"run_id": run_id, "daemon_pid": pid, "status": "STARTED"})
+            response: dict[str, Any] = {"run_id": run_id, "daemon_pid": pid, "status": "STARTED"}
+            if warnings:
+                response["warnings"] = warnings
+            self._send_json(201, response)
 
     def _post_run_control(self, run_id: str) -> None:
         with self.server._launch_lock:
@@ -4473,24 +4564,41 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if source not in ("human", "policy_apply"):
             raise _BadRequest("source must be human or policy_apply")
 
-        if (
-            decision_id is not None or version is not None or idempotency_key is not None
-            or auto_approve or source == "policy_apply"
-        ):
+        legacy = decision_id is None and version is None and idempotency_key is None and not auto_approve and source == "human"
+        if legacy:
+            if store.is_stop_requested(run_id):
+                raise ActiveRunError(f"Run {run_id} is stopping for replan")
+            if decision == "approve" and run["status"] == RunStatus.WAITING_HUMAN.value:
+                _await_executor_exit(store, run_id)
+        auth_target = None
+        if decision == "approve":
+            auth_target = _auth_approval_target(
+                store, run_id, decision_id=decision_id, task_id=task_id, version=version, idempotency_key=idempotency_key,
+            )
+        if auth_target is not None:
+            # Bind implicit approvals to the same decision that was checked.
+            decision_id, event = auth_target
+            if not legacy and run["status"] == RunStatus.WAITING_HUMAN.value:
+                _await_executor_exit(store, run_id)
+            issue = rescan_auth_decision(
+                event, self.server.repo_path, self.server.loader.current, self.server.credentials_path,
+            )
+            if issue is not None:
+                self._send_json(409, {"code": "PROVIDER_STILL_NOT_READY", **issue})
+                return
+
+        if not legacy or decision_id is not None:
             try:
                 result = store.resolve_decision(
                     run_id, decision, note, decision_id=decision_id, expected_policy_version=version,
                     idempotency_key=idempotency_key, auto_approve_same_kind=auto_approve, source=source, task_id=task_id,
+                    require_idle_executor=auth_target is not None,
                 )
             except (DecisionConflictError, ActiveRunError, RunTerminalError):
                 raise
             except ValueError as exc:
                 raise _BadRequest(str(exc)) from exc
         else:
-            if store.is_stop_requested(run_id):
-                raise ActiveRunError(f"Run {run_id} is stopping for replan")
-            if decision == "approve" and run["status"] == RunStatus.WAITING_HUMAN.value:
-                _await_executor_exit(store, run_id)
             try:
                 result = store.record_human_decision(run_id, decision, note, task_id=task_id, preserve_pause=True)
             except (ActiveRunError, RunTerminalError):
@@ -4649,14 +4757,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if raw_bindings is not _OMITTED_CRITERION_BINDINGS:
             child_bindings = _launch_criterion_bindings(raw_bindings, combined_rfc)
         lineup, managed, preset, lean_flow = self._run_selection(run)
+        unmanaged_overrides = json.loads(run["model_overrides_json"] or "{}") if not managed else None
         custom = self._custom_panelists(run)
         try:
             # The revision keeps the specialists the user chose, while they can still run.
-            panel = self._preflight(run["mode"], lineup if managed else None, custom)
+            panel, warnings = self._preflight(run["mode"], lineup if managed else None, custom,
+                                              model_overrides=unmanaged_overrides)
         except (_BadRequest, _LineageError) as exc:
-            if custom is None or (isinstance(exc, _LineageError) and "fallback" in exc.details):
+            if custom is None or (isinstance(exc, _LineageError) and {"fallback", "not_ready"}.intersection(exc.details)):
                 raise  # not about the chosen specialists
-            panel = self._preflight(run["mode"], lineup if managed else None)
+            panel, warnings = self._preflight(run["mode"], lineup if managed else None,
+                                              model_overrides=unmanaged_overrides)
         selection: dict[str, Any] = {"lineup": lineup, "preset": preset} if managed else {}
         if lean_flow is not None:
             selection["lean_flow"] = lean_flow  # the revision keeps the parent's choice
@@ -4665,9 +4776,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if panel is not None:
             selection["panel"] = panel
         try:
-            overrides = lineup["model_overrides"] if managed else json.loads(run["model_overrides_json"] or "{}")
-            if not isinstance(overrides, dict):
-                raise ValueError("Run model overrides are not an object")
+            overrides = lineup["model_overrides"] if managed else unmanaged_overrides
             directory = repo / ".baton" / "ui_rfcs"
             directory.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".md", dir=directory,
@@ -4713,13 +4822,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._record_session_run(store.get_run(child), lineup, preset)
         except _SessionIOError as exc:
             raise _SessionIOError(str(exc), run_id=child) from exc
-        self._send_json(200, {
+        response: dict[str, Any] = {
             "ok": True, "run_id": run_id, "action": "revise", "status": "SUPERSEDED",
             "backup_tag": None, "base_branch": run["base_ref"],
             "base_head": resolve_ref_sha(repo, f"refs/heads/{run['base_ref']}"), "revisions_path": str(revisions),
             "revision_run_id": child, "revision_status": store.get_run(child)["status"], "daemon_pid": pid,
             "approval_policy": child_policy.to_dict(),
-        })
+        }
+        if warnings:
+            response["warnings"] = warnings
+        self._send_json(200, response)
 
     def _post_run_request_changes(self, run_id: str) -> None:
         run = self.server.store.get_run(run_id)

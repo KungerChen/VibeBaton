@@ -20,6 +20,7 @@ from urllib.request import Request, urlopen
 # The editable install may point to the main checkout, not this worktree.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase, _git
 from vibebaton import web_server
 from vibebaton.evidence import gate_receipts
@@ -27,6 +28,10 @@ from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskS
 
 
 class TestGuidedLineageApi(GuidedApiTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(all_ready_host())
+
     def _request(self, request: Request) -> tuple[int, HTTPMessage, Any]:
         # Real Git integration and multiple gate subprocesses can exceed the
         # short timeout used by the other in-process API tests.

@@ -6,6 +6,10 @@ import { formatRunLimitsSummary, limitPauseNotice } from './runLimits';
 const CJK_REGEX = /[\u4e00-\u9fff]/;
 const MODEL_ALLOCATED_LABEL = { en: 'Model Allocated', zh: '模型配给' };
 const MODEL_ALLOCATED_SUMMARY = { en: 'Allocated a model for the task', zh: '已为任务分配模型' };
+const AUTH_FALLBACK_SUMMARY = {
+  en: 'Login expired, switched to the fallback model',
+  zh: '登录失效，已换用备用模型',
+};
 
 const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   run_created: { en: 'Run Created', zh: '创建运行' },
@@ -392,6 +396,9 @@ export function formatLiveEventMessage(
   if (kind === 'limit_reached') {
     const notice = limitPauseNotice(readEventPayload(payload), locale);
     if (notice) return { summary: notice };
+  }
+  if (kind === 'role_fallback' && readEventPayload(payload).reason === 'auth_failed') {
+    return { summary: AUTH_FALLBACK_SUMMARY[locale] };
   }
   const failureEvent = formatFailureEvent(kind, locale, payload);
   if (failureEvent) return failureEvent;

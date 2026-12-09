@@ -91,6 +91,7 @@ from vibebaton.git_ops import GitError, create_backup_tag, restore_backup_tag
 from vibebaton.rfc_checker import check_rfc_readiness
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 
+from tests.readiness_fixtures import all_ready_host
 from tests.test_cli_registry import HTTP_KEY_ENVS, fake_cli_env, fake_calls
 from tests.test_web_server import WebServerTestCase
 
@@ -187,7 +188,8 @@ class TestGuidedRunStartLineup(GuidedApiTestCase):
     }
 
     def _start(self, **extra: Any) -> tuple[int, Any]:
-        return self._post("/api/runs/start", {"rfc_markdown": "# RFC\n\nLineup.\n", **extra})
+        with all_ready_host():
+            return self._post("/api/runs/start", {"rfc_markdown": "# RFC\n\nLineup.\n", **extra})
 
     def test_codex_only_lineup_overrides_every_moved_role(self) -> None:
         status, body = self._start(role_providers=self.CODEX_ONLY)
@@ -587,7 +589,8 @@ class TestWorkspaceFirstCommit(GuidedApiTestCase):
     def test_run_start_refuses_a_repo_without_commits(self) -> None:
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.target)], check=True, capture_output=True)
         self._select()
-        status, body = self._post("/api/runs/start", {"rfc_markdown": "# RFC\n\nHello.\n"})
+        with all_ready_host():
+            status, body = self._post("/api/runs/start", {"rfc_markdown": "# RFC\n\nHello.\n"})
         self.assert_error((status, body), 400)
         self.assertIn("commit", body["error"])
         self.assertEqual(self.spawn_calls, [])

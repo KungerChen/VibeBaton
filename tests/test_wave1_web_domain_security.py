@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase, _git
 from tests.test_panel_case_export import _seed_panel_run
 from vibebaton import (
@@ -208,6 +209,10 @@ class TestOpenLocalPathNeverExecutes(unittest.TestCase):
 
 class TestItem2SymlinkAndPathTraversal(GuidedApiTestCase):
     """Defect 2: Symlink overwrite & path traversal across brainstorm, guided_session, panel, web, MCP, presets."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(all_ready_host())
 
     def test_confirm_blueprint_rejects_symlinked_baton_dir_and_rfc_file(self) -> None:
         outside_dir = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()

@@ -302,3 +302,8 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261209-010000-p17-launch | 2026-12-09 | Phase 17 发车：种子引擎经 Studio 谱系路径，起点 7eeb3b4 | [LOG.md:4200](LOG.md#20261209-010000-p17-launch) | 本条提交
 20261209-013000-assistant-thinking-dots | 2026-12-09 | 助手「思考中」恢复三点动效（P15 验收 13 的回归） | [LOG.md:4216](LOG.md#20261209-013000-assistant-thinking-dots) | f5bab72 与本条记录
 20261209-p17-m4t3-scope-approved | 2026-12-09 | P17 运行中 M4-T3 扩大写入范围（晨报投影、工作台横幅），按推荐值批准 | [LOG.md:4225](LOG.md#20261209-p17-m4t3-scope-approved) | 运行中，无提交
+20261208-083529-p17-m1-lineage-remediation | 2026-12-08 | Phase 17 M1 发车夹具、Git 仓库探测与跨入口活动运行回归 | [LOG.md](LOG.md#20261208-083529-p17-m1-lineage-remediation) | 专项通过，全量待宿主复验
+20261208-104337-p17-m2-readiness-remediation | 2026-12-08 | Phase 17 M2 扫描字段契约、离线发车夹具与规划者前置检查回归 | [LOG.md](LOG.md#20261208-104337-p17-m2-readiness-remediation) | 已自测，全量待宿主复验
+20261208-125054-p17-m3-auth-remediation | 2026-12-08 | Phase 17 M3 晨报与收件箱的认证详情、执行器退出后的批准重试 | [LOG.md](LOG.md#20261208-125054-p17-m3-auth-remediation) | 已自测，全量待宿主复验
+20261208-144500-p17-m4-wrapup | 2026-12-08 | Phase 17 收尾：中英 README 运行与门禁补三项行为，LOG 记录 | [LOG.md](LOG.md#20261208-144500-p17-m4-wrapup) | 文档已写；验证命令受沙箱限制未执行，待宿主复验
+20261208-145707-p17-m4-remediation | 2026-12-08 | Phase 17 M4 晨报只读门禁补修及双语回归 | [LOG.md](LOG.md#20261208-145707-p17-m4-remediation) | 已自测，Python 全量待宿主复验，界面待用户验收

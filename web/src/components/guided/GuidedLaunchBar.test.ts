@@ -3,8 +3,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import {
-  BatonApiClient, type ApprovalPolicySummary, type GuidedSession, type ModelCatalogEntry, type RecommendedLineup,
-  type WorkflowRecommendation,
+  BatonApiClient, type ApprovalPolicySummary, type GuidedSession, type LaunchNotReadyEntry, type ModelCatalogEntry,
+  type RecommendedLineup, type RoleFallbackWarning, type WorkflowRecommendation,
 } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
@@ -12,8 +12,8 @@ import { APPROVAL_GATES, gatesForPreset, type ApprovalGate } from '../../policy/
 import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
 import { CrossReviewLaunchContext } from '../inspector/launchWizard';
 import {
-  applySavedPanelists, assignPanelist, flowLine, GuidedLaunchBar, launchConfirmation, mergeTeamRows, panelEffort, panelistRows,
-  panelistsShareOneModel, panelToggleState, recommendationHeadline,
+  applySavedPanelists, assignPanelist, fallbackWarningText, flowLine, GuidedLaunchBar, LaunchNotReadyHints, launchConfirmation,
+  mergeTeamRows, notReadyHint, panelEffort, panelistRows, panelistsShareOneModel, panelToggleState, recommendationHeadline,
   recommendationReasons, requestFlow, rfcTitle, synthesizerLabel, teamRows, type GuidedLaunchBarProps, type LaunchApprovalFields,
 } from './GuidedLaunchBar';
 import { buildSnapshot } from './crossReview';
@@ -176,6 +176,83 @@ describe('recommendation display helpers', () => {
     expect(row).toEqual({ role: 'planner', roleLabel: 'planner', tool: 'OpenAI Codex', model: model.label, effort: effort.label });
     expect(teamRows({ roles: { bulk_worker: 'dsh_opencode' }, model_overrides: {} }, BUILTIN_MODEL_CATALOG, 'zh', '工具默认')[0])
       .toMatchObject({ tool: 'DSH', model: '工具默认', effort: '' });
+  });
+
+  test.each([
+    ['not_installed', 'claude_sub', null, null, 'Claude Code for L1 Tactical Planner is not installed',
+      'L1 战术规划 的 Claude Code 未安装'],
+    ['not_authenticated', 'codex_sub', 'codex login', null,
+      'OpenAI Codex for L1 Tactical Planner is not signed in. Run `codex login` in a terminal.',
+      'L1 战术规划 的 OpenAI Codex 未登录：在终端运行 `codex login`'],
+    ['missing_key', 'anthropic_http', null, 'ANTHROPIC_API_KEY',
+      'Anthropic API for L1 Tactical Planner is missing an API key. Check ANTHROPIC_API_KEY.',
+      'L1 战术规划 的 Anthropic API 缺少密钥：检查 ANTHROPIC_API_KEY'],
+    ['unknown', 'custom_cli', null, null, 'custom_cli for L1 Tactical Planner is unavailable. Run `baton doctor` to check.',
+      'L1 战术规划 的 custom_cli 不可用，请运行 `baton doctor` 检查'],
+  ] as const)('renders the %s hint for %s in both locales', (reason, provider, login_cmd, api_key_env, english, chinese) => {
+    const entry: LaunchNotReadyEntry = { role: 'tactical_planner', provider, reason, login_cmd, api_key_env };
+    expect(notReadyHint(entry, 'en')).toBe(english);
+    expect(notReadyHint(entry, 'zh')).toBe(chinese);
+  });
+
+  test.each([['dsh', 'dsh_opencode'], ['gemini', 'gemini_sub'], ['agy', 'agy_sub']])(
+    'directs the user to the interactive sign-in prompts for %s', (command, provider) => {
+      const entry: LaunchNotReadyEntry = {
+        role: 'tactical_planner', provider, reason: 'not_authenticated', login_cmd: command, api_key_env: null,
+      };
+      expect(notReadyHint(entry, 'en')).toContain(`Run \`${command}\` and follow the prompts to sign in.`);
+      expect(notReadyHint(entry, 'zh')).toContain(`运行 \`${command}\` 并按提示登录`);
+      expect(renderToStaticMarkup(createElement(LaunchNotReadyHints, { entries: [entry], locale: 'en' })))
+        .toContain(`<code>${command}</code>`);
+    },
+  );
+
+  test('lists one hint per blocked role in the launch bar', () => {
+    const entries: LaunchNotReadyEntry[] = [
+      { role: 'planner', provider: 'codex_sub', reason: 'not_installed', login_cmd: 'codex login', api_key_env: null },
+      { role: 'reviewer', provider: 'openai_http', reason: 'missing_key', login_cmd: null, api_key_env: 'OPENAI_API_KEY' },
+    ];
+    const hints = renderToStaticMarkup(createElement(LaunchNotReadyHints, { entries, locale: 'en' }));
+    expect(hints).toContain(MESSAGES.en.guided.m3.launch.notReadyTitle);
+    expect(hints.match(/guided-launch-bar__not-ready-title/g)).toHaveLength(1);
+    expect(hints).toContain(notReadyHint(entries[0], 'en'));
+    expect(hints).toContain(notReadyHint(entries[1], 'en'));
+    expect(hints.match(/<p[ >]/g)).toHaveLength(entries.length + 1);
+    const bar = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ notReady: entries })));
+    expect(bar).toContain(notReadyHint(entries[0], 'en'));
+    expect(bar).toContain(notReadyHint(entries[1], 'en'));
+  });
+
+  test('marks a ready tool whose sign-in could not be verified', () => {
+    const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ authUnverified: ['codex_sub'] })));
+    expect(html).toContain('guided-launch-bar__login-unverified');
+    expect(html).toContain(MESSAGES.en.guided.setup.loginUnverified);
+    expect(renderToStaticMarkup(createElement(GuidedLaunchBar, props())))
+      .not.toContain('guided-launch-bar__login-unverified');
+    expect(renderToStaticMarkup(createElement(GuidedLaunchBar, props({ authUnverified: [] }))))
+      .not.toContain('guided-launch-bar__login-unverified');
+  });
+
+  test('marks a selected specialist by provider ID, even when another tool has the same display name', () => {
+    const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({
+      mode: 'panel', authUnverified: ['dsh_opencode'], panelists: [
+        { id: 'one', perspective: 'product', provider: 'dsh_opencode', model: 'one' },
+        { id: 'two', perspective: 'quality', provider: 'dsh_deepseek', model: 'two' },
+      ],
+    })));
+    expect(html.match(/guided-launch-bar__login-unverified/g)).toHaveLength(1);
+    expect(html).toContain('one<span class="guided-launch-bar__login-unverified"');
+  });
+
+  test('describes a fallback warning with the role, primary tool and fallback', () => {
+    const warning: RoleFallbackWarning = {
+      code: 'role_fallback_only', role: 'tactical_planner', provider: 'claude_sub', fallback: 'codex_sub',
+      reason: 'not_installed', login_cmd: 'claude auth login', api_key_env: null,
+    };
+    expect(fallbackWarningText(warning, 'en'))
+      .toBe('L1 Tactical Planner is using fallback OpenAI Codex because Claude Code is not ready.');
+    expect(fallbackWarningText(warning, 'zh'))
+      .toBe('L1 战术规划 的主工具 Claude Code 未就绪，本次运行改用备用 OpenAI Codex。');
   });
 
   test('reasons keep backend order, fill names and stop at three', () => {

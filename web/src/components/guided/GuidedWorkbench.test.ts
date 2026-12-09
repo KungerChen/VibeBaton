@@ -4,8 +4,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import {
   ApiError, BatonApiClient, type ApiMode, type CliDriver, type GuidedSession, type GuidedSessionPatch,
-  type OpenDecision, type RecommendedLineup, type RunHandoff, type RunHandoffsResponse, type RunSnapshot,
-  type StopAndReplanResult, type UpdateRunApprovalPolicyResult, type WorkflowLineup,
+  type OpenDecision, type RecommendedLineup, type RoleFallbackWarning, type RunHandoff, type RunHandoffsResponse,
+  type RunSnapshot, type StopAndReplanResult, type UpdateRunApprovalPolicyResult, type WorkflowLineup,
   type WorkspaceInfo,
 } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
@@ -34,6 +34,7 @@ import {
   canonicalLandingRoute,
   GUIDED_STEPS,
   GuidedWorkbench,
+  LaunchWarningsNotice,
   LANDING_IDS,
   landingRouteKey,
   landingStageForRun,
@@ -44,6 +45,7 @@ import {
   signOffSummaryFromSnapshot,
   stepFromRun,
   taskIdFromNodeId,
+  unverifiedProviderIds,
   useGuidedWorkbenchView,
   waitingDecision,
   type GuidedWorkbenchProps,
@@ -310,6 +312,31 @@ describe('GuidedWorkbench', () => {
     expect(workbenchSource).toContain('apiMode={apiMode}');
     expect(workbenchSource).not.toContain('guided-workbench__team-bar');
     expect(workbenchSource).not.toContain('guided-workbench__step-btn');
+  });
+
+  test('lists only ready tools whose sign-in was not verified', () => {
+    const verified = readinessInput();
+    verified.scan!.drivers[0].auth_verified = true;
+    expect(unverifiedProviderIds(verified)).toEqual([]);
+    const unverified = readinessInput();
+    unverified.scan!.drivers[0].auth_verified = false;
+    expect(unverifiedProviderIds(unverified)).toEqual(['codex']);
+    // Older scans omit the field; it reads as false.
+    expect(unverifiedProviderIds(readinessInput())).toEqual(['codex']);
+    expect(unverifiedProviderIds(readinessInput({ ready: false }))).toEqual([]);
+    expect(unverifiedProviderIds(null)).toEqual([]);
+  });
+
+  test('shows fallback warnings as a non-blocking notice after a launch', () => {
+    const warnings: RoleFallbackWarning[] = [{
+      code: 'role_fallback_only', role: 'tactical_planner', provider: 'claude_sub', fallback: 'codex_sub',
+      reason: 'not_installed', login_cmd: 'claude auth login', api_key_env: null,
+    }];
+    const html = renderToStaticMarkup(createElement(LaunchWarningsNotice, { warnings, locale: 'en' }));
+    expect(html).toContain('role="status"');
+    expect(html).toContain(MESSAGES.en.guided.m3.launch.fallbackTitle);
+    expect(html).toContain('L1 Tactical Planner is using fallback OpenAI Codex because Claude Code is not ready.');
+    expect(renderToStaticMarkup(createElement(LaunchWarningsNotice, { warnings: [], locale: 'en' }))).toBe('');
   });
 });
 
@@ -671,8 +698,13 @@ describe('GuidedWorkbench live interactions', () => {
     expect(api.brainstormChat).toHaveBeenCalledTimes(2);
   });
 
-  test.each([{ gates: undefined }, { gates: ['final_merge'] as const }])('forwards replan bindings and saved approval choice %j', async ({ gates }) => {
+  test.each([
+    { gates: undefined, hasWarnings: false },
+    { gates: ['final_merge'] as const, hasWarnings: true },
+  ])('forwards revision bindings and policy and shows the success toast %j', async ({ gates, hasWarnings }) => {
     setup(snapshot({ id: 'r1', status: 'SUPERSEDED' }));
+    const toast = vi.fn();
+    extra.onToast = toast;
     const context: StopAndReplanResult = { ok: true, status: 'SUPERSEDED', run_id: 'r1',
       failed_tasks: [], last_errors: {}, current_sha: 'abc', run_summary: 'Build failed' };
     const payload: LaunchPayload = {
@@ -684,8 +716,13 @@ describe('GuidedWorkbench live interactions', () => {
     stored.active_stage = 'blueprint';
     stored.brainstorm.replan_contexts = { r1: JSON.stringify(context) };
     stored.workflow.guided_pending_launch = { ...payload, ...(gates ? { approval_policy: gates } : {}) };
+    const warning: RoleFallbackWarning = {
+      code: 'role_fallback_only', role: 'tactical_planner', provider: 'claude_sub', fallback: 'codex_sub',
+      reason: 'not_installed', login_cmd: 'claude auth login', api_key_env: null,
+    };
+    const warnings = hasWarnings ? { warnings: [warning] } : {};
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
-      run_id: 'r1', status: 'SUPERSEDED', revision_run_id: 'r2',
+      run_id: 'r1', status: 'SUPERSEDED', revision_run_id: 'r2', ...warnings,
     }));
     const wireClient = new BatonApiClient('', fetchImpl);
     wireClient.mode = 'local';
@@ -693,14 +730,22 @@ describe('GuidedWorkbench live interactions', () => {
     api.requestChanges = wireClient.requestChanges.bind(wireClient);
 
     await mount();
-    const brainstormApi = find((node) => node.type === GuidedBrainstormStep).props.api as GuidedBrainstormApi;
-    await expect(brainstormApi.startRun(payload)).resolves.toEqual({ run_id: 'r2' });
+    const launchProps = find((node) => node.type === GuidedBrainstormStep).props;
+    const result = await (launchProps.api as GuidedBrainstormApi).startRun(payload);
+    expect(result).toEqual({ run_id: 'r2', ...warnings });
     const note = `Revised blueprint:\n\n${payload.rfc_markdown}`;
     expect(requestChanges).toHaveBeenCalledWith('r1', note, payload.criterion_bindings, ...(gates ? [gates] : []));
     expect(fetchImpl).toHaveBeenCalledWith('/api/runs/r1/request-changes', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ note, criterion_bindings: payload.criterion_bindings, approval_policy: gates }),
     });
+    await act(async () => {
+      (launchProps.onLaunched as (id: string, warnings?: readonly RoleFallbackWarning[]) => void)(result.run_id, result.warnings);
+    });
+    expect(toast).toHaveBeenNthCalledWith(1, MESSAGES.en.guided.m3.revision.created, 'ok');
+    if (hasWarnings) expect(toast).toHaveBeenNthCalledWith(2,
+      'L1 Tactical Planner is using fallback OpenAI Codex because Claude Code is not ready.', 'ok');
+    expect(toast).toHaveBeenCalledTimes(hasWarnings ? 2 : 1);
   });
 
   test('a superseded 409 removes actions and returns to the current run', async () => {
@@ -997,6 +1042,30 @@ describe('GuidedWorkbench live interactions', () => {
     expect(wizardPanel().props.hidden).toBe(true);
   });
 
+  test('shows launch warnings on the live build after a successful launch', async () => {
+    atStage('blueprint');
+    extra.onSelectRun = vi.fn();
+    const rerender = await mount();
+    const warning: RoleFallbackWarning = {
+      code: 'role_fallback_only', role: 'tactical_planner', provider: 'claude_sub', fallback: 'codex_sub',
+      reason: 'not_installed', login_cmd: 'claude auth login', api_key_env: null,
+    };
+    await act(async () => {
+      (brainstorm().props.onLaunched as (id: string, warnings?: readonly RoleFallbackWarning[]) => void)('r1', [warning]);
+    });
+    expect(body().props['data-step']).toBe('live');
+    const notice = find((node) => node.type === LaunchWarningsNotice);
+    expect(notice.props.warnings).toEqual([warning]);
+    const html = renderToStaticMarkup(createElement(LaunchWarningsNotice,
+      notice.props as Parameters<typeof LaunchWarningsNotice>[0]));
+    expect(html).toContain('role="status"');
+    expect(html).toContain(MESSAGES.en.guided.m3.launch.fallbackTitle);
+    expect(html).toContain('L1 Tactical Planner is using fallback OpenAI Codex because Claude Code is not ready.');
+
+    await land('#/run/older/build', rerender);
+    expect(elements(view).some((node) => node.type === LaunchWarningsNotice)).toBe(false);
+  });
+
   test('a session left on setup with something missing opens the wizard and names the reason on the capsule', async () => {
     atStage('setup');
     await mount();
@@ -1204,6 +1273,113 @@ describe('GuidedWorkbench live interactions', () => {
     await act(async () => { (gate.props.onResolved as () => void)(); });
     expect(drawer().props.owner).toBe('handoff');
     expect(elements(view).some((node) => node.type === GuidedDecisionDrawer)).toBe(false);
+  });
+
+  test('an auth-expired decision shows its sign-in notice in the build banner', async () => {
+    const auth: OpenDecision = {
+      decision_id: 'auth-task', decision_kind: 'general', milestone_id: 'M1', task_id: 'T1', candidate_sha: null,
+      reason: 'auth_expired', provider: 'claude_sub', login_cmd: 'claude auth login', api_key_env: null,
+    };
+    const initial: RunSnapshot = {
+      ...relaySnapshot({ tasks: [{ id: 'T1', milestone_id: 'M1', title: 'Write', status: 'WAITING_HUMAN' }] },
+        { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'Sign in again' }),
+      open_decisions: [auth],
+    };
+    setup(initial);
+    await mount();
+
+    const banner = find((node) => node.props['data-auth-expired'] === 'true');
+    expect(banner.props.role).toBe('status');
+    expect(renderToStaticMarkup(createElement('div', null, banner)))
+      .toContain('Claude Code login has expired: run <code>claude auth login</code> in a terminal, then continue');
+  });
+
+  test('a custom CLI auth-expired decision without a command still shows a localized banner', async () => {
+    const auth: OpenDecision = {
+      decision_id: 'auth-custom', decision_kind: 'general', milestone_id: 'M1', task_id: 'T1', candidate_sha: null,
+      reason: 'auth_expired', provider: 'my_custom_cli', login_cmd: null, api_key_env: null,
+    };
+    const initial: RunSnapshot = {
+      ...relaySnapshot({ tasks: [{ id: 'T1', milestone_id: 'M1', title: 'Write', status: 'WAITING_HUMAN' }] },
+        { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'Sign in again' }),
+      open_decisions: [auth],
+    };
+    setup(initial);
+    await mount();
+
+    const banner = find((node) => node.props['data-auth-expired'] === 'true');
+    expect(renderToStaticMarkup(createElement('div', null, banner)))
+      .toContain('my_custom_cli login has expired: sign in again, then continue');
+  });
+
+  test.each([
+    ['en', 'Gate command could not start: npm test / FileNotFoundError: missing shell; fix it, then continue'],
+    ['zh', '门禁命令没能启动：npm test / FileNotFoundError: missing shell，处理后点继续'],
+  ] as const)('a gate environment error decision names its command and reason in the banner (%s)', async (locale, notice) => {
+    const environment: OpenDecision = {
+      decision_id: 'env-task', decision_kind: 'general', milestone_id: 'M1', task_id: 'T1', candidate_sha: null,
+      reason: 'gate_environment_error', command: 'npm test', environment_error: 'FileNotFoundError: missing shell',
+    };
+    const initial: RunSnapshot = {
+      ...relaySnapshot({ tasks: [{ id: 'T1', milestone_id: 'M1', title: 'Write', status: 'WAITING_HUMAN' }] },
+        { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'The gate could not start' }),
+      open_decisions: [environment],
+    };
+    setup(initial);
+    extra = { locale };
+    await mount();
+
+    const banner = find((node) => node.props['data-gate-environment-error'] === 'true');
+    expect(banner.props.role).toBe('status');
+    const html = renderToStaticMarkup(createElement('div', null, banner));
+    expect(html).toContain(notice);
+    expect(html).toContain('npm test');
+    expect(html).toContain('FileNotFoundError: missing shell');
+    expect(html).not.toContain('data-auth-expired');
+  });
+
+  test('a run-level auth-expired decision repeats the localized sign-in copy inside its card', async () => {
+    const auth: OpenDecision = {
+      decision_id: 'auth-run', decision_kind: 'general', milestone_id: null, task_id: null, candidate_sha: null,
+      reason: 'auth_expired', provider: 'codex_sub', login_cmd: 'codex login', api_key_env: null,
+    };
+    const initial: RunSnapshot = {
+      ...relaySnapshot({}, { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'Sign in again' }),
+      open_decisions: [auth],
+    };
+    setup(initial);
+    extra = { locale: 'zh' };
+    await mount();
+
+    const panel = find((node) => node.type === RunDecisionPanel);
+    expect(panel.props.question).toBe('OpenAI Codex 登录已失效：在终端运行 `codex login` 后点继续');
+    const html = renderToStaticMarkup(createElement(RunDecisionPanel, panel.props as unknown as Parameters<typeof RunDecisionPanel>[0]));
+    expect(html).toContain('登录已失效');
+    expect(html).toContain('codex login');
+  });
+
+  test('a run-level approve refused as still not signed in uses the localized refusal', async () => {
+    const auth: OpenDecision = {
+      decision_id: 'auth-run', decision_kind: 'general', milestone_id: 'M1', task_id: null, candidate_sha: null,
+      reason: 'auth_expired', provider: 'codex_sub', login_cmd: 'codex login', api_key_env: null,
+    };
+    const initial: RunSnapshot = {
+      ...relaySnapshot({}, { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'Sign in again' }),
+      open_decisions: [auth],
+    };
+    setup(initial);
+    api.resolveRun = vi.fn<BatonApiClient['resolveRun']>().mockRejectedValue(new ApiError(409, 'Still not ready', {
+      code: 'PROVIDER_STILL_NOT_READY', provider: 'codex_sub', reason: 'not_authenticated',
+      login_cmd: 'codex login', api_key_env: null,
+    }));
+    await mount();
+
+    const decide = find((node) => node.type === RunDecisionPanel).props.onDecide as (
+      id: string, action: 'approve', note: string, options: Record<string, unknown>,
+    ) => Promise<boolean>;
+    await expect(decide('r1', 'approve', '', {
+      decision_id: 'auth-run', expected_policy_version: 0, idempotency_key: 'auth-key',
+    })).rejects.toThrow(MESSAGES.en.guided.decision.authExpired.stillNotReady);
   });
 
   test('task and milestone landings keep the pending decision and reveal the selection after resolution', async () => {

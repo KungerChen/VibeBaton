@@ -2,7 +2,7 @@ import { act, Children, createElement, isValidElement, type ComponentProps, type
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
-import { ApiError } from '../../api/client';
+import { ApiError, type OpenDecision } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { Textarea } from '../ui/input';
@@ -63,6 +63,43 @@ describe('GuidedDecisionDrawer', () => {
     expect(html).toContain(`>${heading}</h2>`);
     expect(html).toMatch(new RegExp(`<button[^>]*type="submit"[^>]*>${button}</button>`));
     expect(html).not.toContain(MESSAGES[locale].guided.decision.submit);
+  });
+
+  test('shares the sign-in notice of an auth-expired decision', () => {
+    const decision: OpenDecision = {
+      decision_id: 'decision-auth', decision_kind: 'general', milestone_id: 'M1', task_id: 'T1', candidate_sha: null,
+      reason: 'auth_expired', provider: 'claude_sub', login_cmd: 'claude auth login', api_key_env: null,
+    };
+    const html = renderToStaticMarkup(createElement(I18nProvider, {
+      children: createElement(GuidedDecisionDrawer, { ...props, openDecisions: [decision] }),
+    }));
+    expect(html).toContain('data-auth-expired="true"');
+    expect(html).toContain('Claude Code login has expired: run <code>claude auth login</code> in a terminal, then continue');
+  });
+
+  test('shows a generic sign-in notice when an auth-expired decision names no command or key', () => {
+    const decision: OpenDecision = {
+      decision_id: 'decision-auth', decision_kind: 'general', milestone_id: 'M1', task_id: 'T1', candidate_sha: null,
+      reason: 'auth_expired', provider: 'my_custom_cli', login_cmd: null, api_key_env: null,
+    };
+    const html = renderToStaticMarkup(createElement(I18nProvider, {
+      children: createElement(GuidedDecisionDrawer, { ...props, openDecisions: [decision] }),
+    }));
+    expect(html).toContain('data-auth-expired="true"');
+    expect(html).toContain('my_custom_cli login has expired: sign in again, then continue');
+  });
+
+  test('shares the gate environment error notice of a command that could not start', () => {
+    const decision: OpenDecision = {
+      decision_id: 'decision-env', decision_kind: 'general', milestone_id: 'M1', task_id: 'T1', candidate_sha: null,
+      reason: 'gate_environment_error', command: 'npm test', environment_error: 'FileNotFoundError: missing shell',
+    };
+    const html = renderToStaticMarkup(createElement(I18nProvider, {
+      children: createElement(GuidedDecisionDrawer, { ...props, openDecisions: [decision] }),
+    }));
+    expect(html).toContain('data-gate-environment-error="true"');
+    expect(html).toContain('Gate command could not start: npm test / FileNotFoundError: missing shell; fix it, then continue');
+    expect(html).not.toContain('data-auth-expired');
   });
 
   test('the shared form submits once, trims the note, and reports stale runs', async () => {

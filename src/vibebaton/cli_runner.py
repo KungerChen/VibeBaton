@@ -24,9 +24,12 @@ from .config import PricingSettings, ProviderConfig
 from .model_speed import split_speed
 
 
+CLIStatus = Literal["ok", "timeout", "stalled", "rate_limited", "auth_failed", "error"]
+
+
 @dataclass
 class CLIResult:
-    status: str  # "ok" | "rate_limited" | "stalled" | "timeout" | "error"
+    status: CLIStatus
     exit_code: int
     stdout: str
     stderr: str
@@ -858,7 +861,7 @@ async def run_provider_cli(
     exit_code = proc.returncode if proc.returncode is not None else -1
     out_file_text = output_file.read_text(encoding="utf-8", errors="replace") if output_file.exists() else None
 
-    status = "ok" if exit_code == 0 else "error"
+    status: CLIStatus = "ok" if exit_code == 0 else "error"
     retry_after_sec = None
     if timed_out:
         status = "timeout"
@@ -874,7 +877,11 @@ async def run_provider_cli(
         stdout_text, stderr_text, out_file_text,
         provider_type=provider.type, command=cmd, provider_name=provider.name,
     )
-    if status == "ok" and parsed.error:
+    if status == "error" and provider.auth_error_regex:
+        auth_text = "\n".join(filter(None, (stderr_text[-4096:], parsed.error)))
+        if re.search(provider.auth_error_regex, auth_text, re.IGNORECASE):
+            status = "auth_failed"
+    elif status == "ok" and parsed.error:
         status = "error"
         if parsed.error not in stderr_text:
             stderr_text = f"{stderr_text}\n{parsed.error}" if stderr_text else parsed.error

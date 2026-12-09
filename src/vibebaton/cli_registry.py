@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 import subprocess  # contract: scan/install/login run argv lists via subprocess (tests patch it here)
 import sys
@@ -19,7 +20,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Literal, Mapping, NotRequired, TypedDict
+from typing import Any, Iterable, Literal, Mapping, NotRequired, TypedDict
 
 from . import credentials
 from .cli_runner import resolve_cli_binary  # contract: binary discovery (tests patch it here)
@@ -42,7 +43,8 @@ PREREQ_BINARIES: dict[str, tuple[str, ...]] = {
 # Characters that only mean something to a shell; argv tokens must never contain them.
 _SHELL_METACHARS = frozenset(";&|`$<>\n\r")
 _PROBE_TIMEOUT_SEC = 10.0
-_SCAN_CACHE: dict[tuple[object, ...], tuple[float, CliScanResult]] = {}
+_ScanCacheKey = tuple[str, tuple[tuple[str, str | None], ...], frozenset[str], frozenset[str]]
+_SCAN_CACHE: dict[_ScanCacheKey, tuple[float, CliScanResult]] = {}
 _SCAN_CACHE_LOCK = threading.Lock()
 _OUTPUT_TAIL_CHARS = 4000
 # Output of a failed probe that looks like a sign-in problem (vs. a broken install).
@@ -97,6 +99,7 @@ class CliScanEntry(TypedDict):
     prereq_missing: list[str]
     reason_en: str
     reason_zh: str
+    auth_verified: NotRequired[bool]  # Present on new scans. Older entries default to False.
 
 
 class CliScanResult(TypedDict):
@@ -225,11 +228,14 @@ def _find_driver(cli_id: str, registry: CliRegistry | None) -> CliDriver:
     raise KeyError(f"Unknown CLI driver: {cli_id!r}")
 
 
-def _probe(binary_path: str, argv: list[str]) -> tuple[int | None, str]:
+def _probe(
+    binary_path: str, argv: list[str], *, extra_env: Mapping[str, str] | None = None,
+) -> tuple[int | None, str]:
     """Run ``[binary_path, *argv[1:]]``; return (returncode or None if it could not run, stdout+stderr)."""
     try:
         result = subprocess.run(
             [binary_path, *argv[1:]],
+            env={**os.environ, **extra_env} if extra_env else None,
             shell=False,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -247,20 +253,18 @@ def _probe(binary_path: str, argv: list[str]) -> tuple[int | None, str]:
 
 
 def _scan_entry(
-    driver: CliDriver, keys_present: set[str], prereq_cache: dict[str, bool],
+    driver: CliDriver, keys_present: set[str], prereq_cache: Mapping[str, bool], credentials_path: Path | None,
 ) -> CliScanEntry:
     def entry(status: ScanStatus, reason_en: str, reason_zh: str, **extra: Any) -> CliScanEntry:
         result: CliScanEntry = {
             "id": driver["id"], "status": status, "binary_path": None, "version": None,
             "prereq_missing": [], "reason_en": reason_en, "reason_zh": reason_zh,
+            "auth_verified": False,
         }
         result.update(extra)  # type: ignore[typeddict-item]
         return result
 
     name = driver["name"]
-    for prereq in driver["prereq"]:
-        if prereq not in prereq_cache:
-            prereq_cache[prereq] = any(resolve_cli_binary(binary) for binary in PREREQ_BINARIES[prereq])
     prereq_missing = [prereq for prereq in driver["prereq"] if not prereq_cache[prereq]]
 
     binary_path = resolve_cli_binary(driver["binary"])
@@ -275,7 +279,14 @@ def _scan_entry(
             )
         return entry("missing", f"{name} is not installed.", f"{name} 尚未安装。")
 
-    code, output = _probe(binary_path, driver["version_cmd"])
+    extra_env = {}
+    if driver["id"] == "claude":
+        try:
+            extra_env = credentials.optional_env_for_provider("claude_sub", credentials_path)
+        except (OSError, ValueError):
+            # Account sign-in can still work when the optional local token cannot be read.
+            pass
+    code, output = _probe(binary_path, driver["version_cmd"], extra_env=extra_env)
     version_ok = code == 0
     version = next((line.strip() for line in output.splitlines() if line.strip()), None) if version_ok else None
     found = {"binary_path": binary_path, "version": version, "prereq_missing": prereq_missing}
@@ -283,14 +294,17 @@ def _scan_entry(
     auth_check = driver.get("auth_check_cmd")
     if auth_check:
         # An explicit auth check is authoritative: an env key alone does not log the CLI in.
-        auth_code, auth_output = _probe(binary_path, auth_check)
+        auth_code, auth_output = _probe(binary_path, auth_check, extra_env=extra_env)
         authenticated, failure_output = auth_code == 0, auth_output
     else:
         # Local-config CLIs (e.g. dsh): a clean version run means usable even without env keys.
         authenticated = version_ok or bool(keys_present & set(driver["env_keys"]))
         failure_output = output
     if authenticated:
-        return entry("ready", f"{name} is installed and ready.", f"{name} 已安装并可用。", **found)
+        return entry(
+            "ready", f"{name} is installed and ready.", f"{name} 已安装并可用。",
+            auth_verified=bool(auth_check), **found,
+        )
     login = " ".join(driver["login_cmd"])
     if _AUTH_ERROR_RE.search(failure_output):
         return entry(
@@ -311,6 +325,36 @@ def invalidate_scan_cache() -> None:
     """Forget the last scan, e.g. after installing a CLI or starting a sign-in."""
     with _SCAN_CACHE_LOCK:
         _SCAN_CACHE.clear()
+
+
+def _scan_keys(
+    drivers: list[CliDriver], cfg: BatonConfig | None, credentials_path: Path | None,
+) -> tuple[set[str], set[str]]:
+    http_keys = {
+        provider.api_key_env
+        for provider in (cfg.providers.values() if cfg is not None else ())
+        if provider.type == "http" and provider.api_key_env
+    } | set(credentials.SUPPORTED_KEYS)
+    all_keys = tuple(sorted(http_keys | {key for driver in drivers for key in driver["env_keys"]}))
+    return http_keys, set(credentials.list_present_provider_keys(all_keys, credentials_path))
+
+
+def _probe_drivers(
+    drivers: list[CliDriver], http_keys: set[str], keys_present: set[str], credentials_path: Path | None,
+) -> CliScanResult:
+    prereqs = dict.fromkeys(prereq for driver in drivers for prereq in driver["prereq"])
+    prereq_cache = {
+        prereq: any(resolve_cli_binary(binary) for binary in PREREQ_BINARIES[prereq]) for prereq in prereqs
+    }
+    # Each probe waits on its own subprocess, so the drivers are checked in parallel.
+    with ThreadPoolExecutor(max_workers=max(1, len(drivers))) as pool:
+        entries = list(pool.map(lambda driver: _scan_entry(driver, keys_present, prereq_cache, credentials_path),
+                                drivers))
+    return {
+        "drivers": entries,
+        "http_api_keys_present": sorted(keys_present & http_keys),
+        "scanned_at": time.time(),
+    }
 
 
 def scan_host_clis(
@@ -336,19 +380,14 @@ def scan_host_clis(
       ``env_keys`` set counts; with no ``auth_check_cmd`` a successful ``version_cmd`` is
       enough (fixes the ``dsh`` false negative when its local profile works without
       ``OPENCODE_API_KEY``). Authenticated -> ``"ready"``, else ``"installed_unauthenticated"``.
+      ``auth_verified`` records a successful explicit authentication check.
     - ``http_api_keys_present``: sorted names of API-key env vars that are set (environment or
       ``credentials_path`` local file) among ``credentials.SUPPORTED_KEYS`` and the
       ``api_key_env`` of ``cfg``'s HTTP providers. Values are never returned.
     - ``reason_en`` is pure English, ``reason_zh`` contains Chinese; ``scanned_at`` is ``time.time()``.
     """
     drivers = (registry or load_cli_registry())["drivers"]
-    http_keys = {
-        provider.api_key_env
-        for provider in (cfg.providers.values() if cfg is not None else ())
-        if provider.type == "http" and provider.api_key_env
-    } | set(credentials.SUPPORTED_KEYS)
-    all_keys = tuple(sorted(http_keys | {key for driver in drivers for key in driver["env_keys"]}))
-    keys_present = set(credentials.list_present_provider_keys(all_keys, credentials_path))
+    http_keys, keys_present = _scan_keys(drivers, cfg, credentials_path)
     # Reuse a recent scan only for the same credentials file, the same resolved binaries and the same
     # present keys: installing, removing or moving a CLI, or saving a key, changes the key.
     cache_key = (
@@ -361,21 +400,56 @@ def scan_host_clis(
             cached = _SCAN_CACHE.get(cache_key)
         if cached is not None and time.monotonic() - cached[0] <= max_age_sec:
             return copy.deepcopy(cached[1])
-    prereq_cache = {
-        prereq: any(resolve_cli_binary(binary) for binary in PREREQ_BINARIES[prereq])
-        for driver in drivers for prereq in driver["prereq"]
-    }
-    # Each probe waits on its own subprocess, so the drivers are checked in parallel.
-    with ThreadPoolExecutor(max_workers=max(1, len(drivers))) as pool:
-        entries = list(pool.map(lambda driver: _scan_entry(driver, keys_present, prereq_cache), drivers))
-    result: CliScanResult = {
-        "drivers": entries,
-        "http_api_keys_present": sorted(keys_present & http_keys),
-        "scanned_at": time.time(),
-    }
+    result = _probe_drivers(drivers, http_keys, keys_present, credentials_path)
     with _SCAN_CACHE_LOCK:
         _SCAN_CACHE.clear()
         _SCAN_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(result))
+    return result
+
+
+def rescan_drivers(
+    driver_ids: Iterable[str],
+    repo_path: Path | None = None,
+    cfg: BatonConfig | None = None,
+    credentials_path: Path | None = None,
+    *,
+    registry: CliRegistry | None = None,
+) -> CliScanResult:
+    """Return fresh entries for the requested drivers, in registry order.
+
+    Probes bypass cache reads (the equivalent of ``max_age_sec=0``). Refresh
+    matching entries in the full host cache for the same credentials and key
+    set. The cache age still describes the unprobed drivers. Unknown IDs are
+    ignored. ``repo_path`` follows the full-scan signature for launch callers.
+    """
+    requested = set(driver_ids)
+    drivers = (registry or load_cli_registry())["drivers"]
+    http_keys, keys_present = _scan_keys(drivers, cfg, credentials_path)
+    selected = [driver for driver in drivers if driver["id"] in requested]
+    result = _probe_drivers(selected, http_keys, keys_present, credentials_path)
+    refreshed = {entry["id"]: entry for entry in result["drivers"]}
+    if not refreshed:
+        return result
+
+    with _SCAN_CACHE_LOCK:
+        current = next(iter(_SCAN_CACHE.items()), None)
+        if current is None:
+            return result
+        key, (cached_at, cached) = current
+        path, binaries, cached_keys, cached_http_keys = key
+        if path != str(credentials_path) or cached_keys != keys_present or cached_http_keys != http_keys:
+            return result
+        updated: CliScanResult = {
+            **cached,
+            "drivers": [refreshed.get(entry["id"], entry) for entry in cached["drivers"]],
+        }
+        updated_binaries = tuple(
+            (driver_id, refreshed[driver_id]["binary_path"] if driver_id in refreshed else binary)
+            for driver_id, binary in binaries
+        )
+        new_entry = (cached_at, copy.deepcopy(updated))
+        del _SCAN_CACHE[key]
+        _SCAN_CACHE[(path, updated_binaries, cached_keys, cached_http_keys)] = new_entry
     return result
 
 

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -16,14 +17,14 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from . import __version__, case_export, pricing
+from . import __version__, case_export, cli_registry, model_catalog, pricing, workflow_recommend
 from .approval_policy import APPROVAL_PRESETS, KNOWN_DISABLED_PRESETS, resolve_launch_policy
 from .cli_runner import check_provider_binary, invoke_provider, run_provider_cli
 from .config import HotReloadConfig, find_config_path, parse_config_dict
 from .credentials import default_credentials_path
-from .db import StateStore, resolve_plan_file
+from .db import ActiveRunError, StateStore, resolve_plan_file
 from .engine import OrchestrationEngine
-from .git_ops import _is_link_or_reparse
+from .git_ops import GitError, _is_link_or_reparse, is_git_repository
 from .mcp_server import VibeBatonMCPServer, _await_executor_exit, _spawn_detached_daemon
 from .notifier import AttentionEvent, AttentionNotifier, mask_webhook_url
 from .report import generate_battle_report
@@ -188,67 +189,96 @@ def _read_last_used_panelists(path: Path) -> list[dict[str, Any]] | None:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    repo = Path(args.repo).resolve()
-    rfc_path = Path(args.rfc)
-    if not rfc_path.is_absolute():
-        rfc_path = (repo / rfc_path).resolve()
-
-    cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
-    loader = HotReloadConfig(cfg_path)
     try:
+        repo = Path(args.repo).resolve()
+        rfc_path = Path(args.rfc)
+        if not rfc_path.is_absolute():
+            rfc_path = (repo / rfc_path).resolve()
+
+        cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
+        loader = HotReloadConfig(cfg_path)
+        cfg = loader.current
         plan_path = resolve_plan_file(repo, Path(args.plan)) if args.plan else None
-    except ValueError as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
-
-    overrides = _parse_overrides(args.override)
-    try:
+        overrides = _parse_overrides(args.override)
         approval_policy = resolve_launch_policy(
             args.mode,
             _parse_approval_preset(getattr(args, "approval_preset", None)),
-            loader.current.policies.require_human_approval_at,
+            cfg.policies.require_human_approval_at,
         )
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
+
+    if not rfc_path.is_file():
+        print(f"RFC file missing or not a file: {rfc_path}", file=sys.stderr)
+        return 2
+
+    try:
+        credentials_path = default_credentials_path()
+        scan = cli_registry.scan_host_clis(repo, cfg, credentials_path, max_age_sec=0)
+        models = model_catalog.get_model_catalog()["models"] if args.mode == "panel" else None
+        snapshot = workflow_recommend.build_readiness_snapshot(
+            repo, cfg, credentials_path, scan_result=scan, models=models,
+        )
+        hints = workflow_recommend.provider_hints(snapshot, scan, cfg)
+        readiness = workflow_recommend.evaluate_role_readiness(cfg, snapshot, hints, model_overrides=overrides)
+    except (OSError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if readiness.not_ready:
+        for issue in readiness.not_ready:
+            hint = workflow_recommend.format_role_readiness_hint(issue)
+            print(f"[error] role_provider_not_ready {hint}", file=sys.stderr)
+        return 1
+
     cli_panel_plan: dict[str, Any] | None = None
     if args.mode == "panel":
-        from . import model_catalog, workflow_recommend
         from .panel import PanelPhaseError, resolve_cli_panel_settings
 
-        cfg_now = loader.reload()
-        credentials_path = default_credentials_path()
-        snapshot = workflow_recommend.build_readiness_snapshot(
-            repo, cfg_now, credentials_path, models=model_catalog.get_model_catalog()["models"],
-        )
         last_used_panelists = _read_last_used_panelists(credentials_path.with_name("lineup_profiles.json"))
         try:
             panel_settings, cli_panel_plan = resolve_cli_panel_settings(
-                cfg_now,
+                cfg,
                 auto_team_override=getattr(args, "auto_panel", None),
                 ready_providers=[p.provider_id for p in snapshot.providers if p.provider_ready and p.credential_ready],
                 models=snapshot.catalog,
                 last_used_panelists=last_used_panelists,
             )
         except PanelPhaseError as exc:
-            print(f"[error] {exc}")
+            print(f"[error] {exc}", file=sys.stderr)
             return 1
         members_desc = ", ".join(f"{m.perspective}={m.provider}:{m.model}" for m in panel_settings.members)
         print(f"[panel] source={cli_panel_plan.get('source')} {members_desc}")
 
-    if not rfc_path.is_file():
-        print(f"RFC file missing or not a file: {rfc_path}", file=sys.stderr)
-        return 2
+    for warning in readiness.warnings:
+        hint = workflow_recommend.format_role_readiness_hint(warning)
+        print(f"[warn] {warning['code']} {hint} Ready fallback is {warning['fallback']}.", file=sys.stderr)
 
-    _, store = _resolve_store(repo, cfg_path)
-    run_id = store.create_run(
-        repo_path=repo,
-        rfc_path=rfc_path,
-        plan_path=plan_path,
-        mode=args.mode,
-        model_overrides=overrides,
-        approval_policy=approval_policy,
-    )
+    engine: OrchestrationEngine | None = None
+    try:
+        _, store = _resolve_store(repo, cfg_path)
+        if is_git_repository(repo):
+            engine = OrchestrationEngine(repo_path=repo, config_loader=loader, store=store)
+            run_id = engine.create_run(
+                rfc_path,
+                mode=args.mode,
+                plan_path=plan_path,
+                model_overrides=overrides,
+                approval_policy=approval_policy,
+            )
+        else:
+            run_id = store.create_run(
+                repo_path=repo,
+                rfc_path=rfc_path,
+                plan_path=plan_path,
+                mode=args.mode,
+                model_overrides=overrides,
+                approval_policy=approval_policy,
+            )
+    except (ActiveRunError, GitError, ValueError, OSError, sqlite3.Error) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
     if cli_panel_plan is not None:
         store.log_event(
             run_id,
@@ -264,7 +294,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"[ok] Detached background run started: run_id={run_id} pid={pid}")
         return 0
 
-    engine = OrchestrationEngine(repo_path=repo, config_loader=loader, store=store)
+    if engine is None:
+        engine = OrchestrationEngine(repo_path=repo, config_loader=loader, store=store)
     status = asyncio.run(engine.execute_run(run_id))
     print(f"[done] run_id={run_id} final_status={status.value}")
     return 0 if status.value in ("READY_FOR_FINAL_GATE", "COMPLETED") else 1
@@ -322,10 +353,16 @@ def cmd_status(args: argparse.Namespace) -> int:
 def cmd_resolve(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     cfg_path = find_config_path(repo, explicit=Path(args.config) if args.config else None)
-    _, store = _resolve_store(repo, cfg_path)
+    loader, store = _resolve_store(repo, cfg_path)
     run = store.get_run(args.run_id)
-    if args.decision == "approve" and run and run["status"] == RunStatus.WAITING_HUMAN.value:
-        _await_executor_exit(store, args.run_id)
+    if args.decision == "approve" and run:
+        if run["status"] == RunStatus.WAITING_HUMAN.value:
+            _await_executor_exit(store, args.run_id)
+        issues = workflow_recommend.rescan_open_auth_decisions(store, args.run_id, repo, loader.current)
+        if issues:
+            for issue in issues:
+                print(f"[error] {workflow_recommend.format_provider_readiness_hint(issue)}", file=sys.stderr)
+            return 1
     store.record_human_decision(args.run_id, args.decision, args.note)
     print(f"[ok] Recorded '{args.decision}' for run {args.run_id}")
     if args.decision == "approve" and args.resume:

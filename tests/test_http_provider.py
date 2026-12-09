@@ -524,7 +524,7 @@ class TestRunHTTPProvider(unittest.IsolatedAsyncioTestCase):
             denied = await self._run(provider)
             accepted = await self._run(provider, output_file=self.output_file)
 
-        self.assertEqual((denied.status, denied.exit_code), ("error", 401))
+        self.assertEqual((denied.status, denied.exit_code), ("auth_failed", 401))
         self.assertEqual(accepted.status, "ok")
         for result in (denied, accepted):
             for field in (result.stdout, result.stderr, " ".join(result.command)):

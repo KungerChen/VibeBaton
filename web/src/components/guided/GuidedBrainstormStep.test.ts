@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError, type BlueprintCard, type BrainstormTurnResult, type ChecklistItem, type GuidedSession,
-  type BatonApiClient, type ProposeBindingsResponse, type RecommendedLineup } from '../../api/client';
+  type BatonApiClient, type LaunchNotReadyEntry, type ProposeBindingsResponse, type RecommendedLineup,
+  type RoleFallbackWarning } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import type { BudgetProfile, RfcReadinessResult } from '../../types/graph';
 import * as rfcStepModule from '../inspector/wizard/RfcStep';
@@ -86,7 +87,7 @@ function fakeApi(replies: BrainstormTurnResult[], calls: string[] = []) {
       calls.push('chat');
       return queue.shift()!;
     }),
-    startRun: vi.fn(async () => {
+    startRun: vi.fn(async (): Promise<{ run_id: string; warnings?: RoleFallbackWarning[] }> => {
       calls.push('start');
       return { run_id: 'run-42' };
     }),
@@ -1045,6 +1046,58 @@ describe('paste RFC fast lane', () => {
     expect(lane.state.session.workflow).toMatchObject({ guided_pending_launch: null, guided_lean_flow: null });
     // The pasted text is now the blueprint draft, which a later revision or replan starts from.
     expect(lane.state.session.brainstorm.latest_rfc_draft).toBe(RFC);
+    await act(async () => lane.root.unmount());
+  });
+
+  test.each([
+    ['role_provider_not_ready', ['role_provider_not_ready']],
+    ['managed lineup not_ready', ['lineup_unavailable']],
+  ] as const)('shows the server hint for a %s refusal', async (_label, codes) => {
+    const lane = await mount(blankSession());
+    await lane.type(RFC);
+    await lane.settle();
+    await lane.settle();
+    const entry: LaunchNotReadyEntry = {
+      role: 'planner', provider: 'claude_sub', reason: 'not_authenticated',
+      login_cmd: 'claude auth login', api_key_env: null,
+    };
+    lane.api.startRun.mockRejectedValueOnce(new ApiError(409, 'Launch selection rejected', {
+      code: 'LAUNCH_PREFLIGHT', codes: [...codes], not_ready: [entry],
+    }));
+    await lane.call('guided-launch-bar__launch', 'onClick');
+    await lane.call('guided-launch-bar__confirm-start', 'onClick');
+    await lane.settle();
+    expect(lane.container.textContent).toContain(MESSAGES.en.guided.m3.launch.notReadyTitle);
+    expect(lane.container.textContent).toContain('Claude Code for planner is not signed in. Run claude auth login in a terminal.');
+    expect(lane.state.session.workflow.guided_pending_launch).toBeNull();
+    expect(lane.state.session.brainstorm.guided_pasted_rfc).toBe(RFC);
+    expect(lane.onLaunched).not.toHaveBeenCalled();
+    await act(async () => lane.root.unmount());
+  });
+
+  test('shows the login unverified badge for a ready tool whose sign-in is unconfirmed', async () => {
+    const lane = await mount(blankSession(), { authUnverified: ['claude_sub'] });
+    await lane.type(RFC);
+    await lane.settle();
+    await lane.settle();
+    expect(lane.container.textContent).toContain(MESSAGES.en.guided.setup.loginUnverified);
+    await act(async () => lane.root.unmount());
+  });
+
+  test('forwards fallback warnings from a successful launch', async () => {
+    const lane = await mount(blankSession());
+    await lane.type(RFC);
+    await lane.settle();
+    await lane.settle();
+    const warning: RoleFallbackWarning = {
+      code: 'role_fallback_only', role: 'planner', provider: 'claude_sub', fallback: 'codex_sub',
+      reason: 'not_authenticated', login_cmd: 'claude auth login', api_key_env: null,
+    };
+    lane.api.startRun.mockResolvedValueOnce({ run_id: 'run-42', warnings: [warning] });
+    await lane.call('guided-launch-bar__launch', 'onClick');
+    await lane.call('guided-launch-bar__confirm-start', 'onClick');
+    await lane.settle();
+    expect(lane.onLaunched).toHaveBeenCalledWith('run-42', [warning]);
     await act(async () => lane.root.unmount());
   });
 

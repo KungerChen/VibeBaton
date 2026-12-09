@@ -84,6 +84,20 @@ const GUIDED_M3_EN = {
     blocked: 'Complete the blueprint and select a ready team before starting.',
     uncertain: 'The start result is unknown. Retry with the same request to check.',
     preflightFailed: 'The selected team is no longer ready. Review the available options.',
+    notReadyTitle: 'Some roles cannot start',
+    notReady: {
+      notInstalled: (tool: string, role: string) => `${tool} for ${role} is not installed`,
+      notAuthenticated: (tool: string, role: string, command: string) =>
+        `${tool} for ${role} is not signed in. Run \`${command}\` in a terminal.`,
+      notAuthenticatedPrompt: (tool: string, role: string, command: string) =>
+        `${tool} for ${role} is not signed in. Run \`${command}\` and follow the prompts to sign in.`,
+      missingKey: (tool: string, role: string, key: string) =>
+        `${tool} for ${role} is missing an API key. Check ${key}.`,
+      unknown: (tool: string, role: string) => `${tool} for ${role} is unavailable. Run \`baton doctor\` to check.`,
+    },
+    fallbackTitle: 'Using fallback models',
+    fallbackOnly: (role: string, provider: string, fallback: string) =>
+      `${role} is using fallback ${fallback} because ${provider} is not ready.`,
     activeRun: 'A build is already active.',
     flowLean: 'Lean flow: one model builds it and another reviews it, with no separate planning step. The checks and your final sign-off still run.',
     flowFull: 'Full flow: the work is planned first, then built and reviewed.',
@@ -408,6 +422,7 @@ const GUIDED_M3_EN = {
       taskWaiting: 'Waiting for input',
       taskSkipped: 'Skipped',
       checkFailed: 'The check failed',
+      checkEnvironmentError: 'Checks could not run',
       filesOnly: 'Related files changed. An automated check still needs to run.',
       boundNotRun: 'The selected check has yet to run.',
       unlinked: 'Still needs a check or manual review.',
@@ -605,6 +620,16 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     blocked: '请先完成蓝图并选择已就绪的团队。',
     uncertain: '启动结果尚不确定，请使用同一请求重试以确认。',
     preflightFailed: '所选团队已不再就绪，请检查可用选项。',
+    notReadyTitle: '部分角色无法启动',
+    notReady: {
+      notInstalled: (tool, role) => `${role} 的 ${tool} 未安装`,
+      notAuthenticated: (tool, role, command) => `${role} 的 ${tool} 未登录：在终端运行 \`${command}\``,
+      notAuthenticatedPrompt: (tool, role, command) => `${role} 的 ${tool} 未登录：运行 \`${command}\` 并按提示登录`,
+      missingKey: (tool, role, key) => `${role} 的 ${tool} 缺少密钥：检查 ${key}`,
+      unknown: (tool, role) => `${role} 的 ${tool} 不可用，请运行 \`baton doctor\` 检查`,
+    },
+    fallbackTitle: '已使用备用模型',
+    fallbackOnly: (role, provider, fallback) => `${role} 的主工具 ${provider} 未就绪，本次运行改用备用 ${fallback}。`,
     activeRun: '已有施工正在进行。',
     flowLean: '精简流程：一个模型施工、另一个模型审查，不单独做规划；检查和最后的验收照常进行。',
     flowFull: '完整流程：先做规划，再施工和审查。',
@@ -927,6 +952,7 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
       taskWaiting: '等待人工处理',
       taskSkipped: '本次跳过',
       checkFailed: '检查未通过',
+      checkEnvironmentError: '检查无法运行',
       filesOnly: '改了相关文件，还没跑自动检查命令确认。',
       boundNotRun: '选好的检查命令还没运行。',
       unlinked: '还需要检查命令或人工核对。',
@@ -2104,6 +2130,8 @@ export interface Messages {
       openingLogin: string;
       needsLogin: string;
       ready: string;
+      loginUnverified: string;
+      loginUnverifiedForTool: (tool: string) => string;
       missing: string;
       tiers: { official: string; community: string };
       lineupReady: string;
@@ -2286,6 +2314,16 @@ export interface Messages {
       suggestedFixLabel: string;
       detailsToggle: (count: number) => string;
       exemptLead: (version: number) => string;
+      authExpired: {
+        unknownTool: string;
+        login(tool: string, command: string): string;
+        apiKey(tool: string, key: string): string;
+        relogin(tool: string): string;
+        stillNotReady: string;
+      };
+      gateEnvironmentError: {
+        notice(command: string, reason: string): string;
+      };
     };
     /** Build: the read-only relay graph, the context drawer and the handoff card. */
     relay: {
@@ -2412,6 +2450,8 @@ export interface Messages {
         gates: string;
         noReceipts: string;
         exitCode(code: number): string;
+        /** A gate command that could not start: its reason replaces the exit code. */
+        couldNotRun(reason: string): string;
         receiptPassed: string;
         receiptFailed: string;
         scopes: Record<'task' | 'milestone' | 'merge' | 'final', string>;
@@ -2431,12 +2471,13 @@ export interface Messages {
       plainGuide: string;
       plainLabel: string;
       note: string;
-      summary(passed: number, failed: number, total: number): string;
+      summary(passed: number, failed: number, total: number, environmentError?: number): string;
       criterion: string;
       evidenceColumn: string;
-      states: Record<'receipt_passed' | 'receipt_failed' | 'files_only' | 'not_linked' | 'bound_not_run', string>;
+      states: Record<'receipt_passed' | 'receipt_failed' | 'receipt_environment_error' | 'files_only' | 'not_linked' | 'bound_not_run', string>;
       passedNote: string;
       failedNote: string;
+      environmentErrorNote: string;
       filesOnlyNote: string;
       notLinkedNote: string;
       boundNotRunNote: string;
@@ -2641,6 +2682,8 @@ export interface Messages {
       notableNone: string;
       notableMore(shown: number, total: number): string;
       exitCode(code: number): string;
+      /** A gate command that could not start: its reason replaces the exit code. */
+      couldNotRun(reason: string): string;
       waitingTitle: string;
     };
     swimlanes: {
@@ -3468,6 +3511,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         openingLogin: 'Opening sign-in...',
         needsLogin: 'Sign-in needed',
         ready: 'Ready',
+        loginUnverified: 'Login unverified',
+        loginUnverifiedForTool: (tool) => `${tool}: Login unverified`,
         missing: 'Not installed',
         tiers: { official: 'Official', community: 'Community' },
         lineupReady: 'Your lineup is ready.',
@@ -3678,6 +3723,18 @@ export const MESSAGES: Record<Locale, Messages> = {
         suggestedFixLabel: 'Reviewer suggestion',
         detailsToggle: (count: number) => `Issues the reviewer raised (${count})`,
         exemptLead: (version: number) => `Under the new approval policy (version ${version}), these no longer need your approval one by one:`,
+        authExpired: {
+          unknownTool: 'The provider',
+          login: (tool, command) =>
+            `${tool} login has expired: run \`${command}\` in a terminal, then continue`,
+          apiKey: (tool, key) => `${tool} login has expired: check ${key}, then continue`,
+          relogin: (tool) => `${tool} login has expired: sign in again, then continue`,
+          stillNotReady: 'Still not signed in',
+        },
+        gateEnvironmentError: {
+          notice: (command, reason) =>
+            `Gate command could not start: ${command} / ${reason}; fix it, then continue`,
+        },
       },
       relay: {
         legendAria: 'What the lines mean',
@@ -3853,6 +3910,7 @@ export const MESSAGES: Record<Locale, Messages> = {
           gates: 'Gate checks',
           noReceipts: 'No gate receipts',
           exitCode: (code) => `exit code ${code}`,
+          couldNotRun: (reason) => `Could not run: ${reason}`,
           receiptPassed: 'Passed',
           receiptFailed: 'Failed',
           scopes: { task: 'Task check', milestone: 'Milestone gate', merge: 'Merge gate', final: 'Final approval' },
@@ -3871,19 +3929,22 @@ export const MESSAGES: Record<Locale, Messages> = {
         plainGuide: 'Left: each acceptance criterion in the blueprint. Right: the evidence found. Green means every linked gate passed, red means one failed; gray rows were not verified automatically and need your own check.',
         plainLabel: 'In plain words:',
         note: 'A row is linked only when its own text names a gate command or a file word for word. Nothing is guessed.',
-        summary: (passed, failed, total) => `${passed} of ${total} criteria have a gate receipt that passed`
-          + (failed > 0 ? `; ${failed} have a gate receipt that failed` : ''),
+        summary: (passed, failed, total, environmentError) => `${passed} of ${total} criteria have a gate receipt that passed`
+          + (failed > 0 ? `; ${failed} have a gate receipt that failed` : '')
+          + (environmentError && environmentError > 0 ? `; ${environmentError} could not run because of the environment` : ''),
         criterion: 'Criterion',
         evidenceColumn: 'Evidence',
         states: {
           receipt_passed: 'Gate receipt: passed',
           receipt_failed: 'Gate receipt: failed',
+          receipt_environment_error: 'Could not run',
           files_only: 'Changed files only',
           not_linked: 'Not linked',
           bound_not_run: 'Bound, not run',
         },
         passedNote: 'Automated checks ran and passed, confirming this requirement is met.',
         failedNote: 'Automated checks failed, so this requirement is not met yet. Open the details below or select this row to request changes.',
+        environmentErrorNote: 'The automated check could not start because of the environment, so this requirement is neither passed nor failed. Open the details below and fix the environment, then run the check again.',
         filesOnlyNote: 'This run changed a file the criterion names. A changed file is not a check, so it does not count as passed.',
         notLinkedNote: 'This requirement does not name an automated check or changed file, so the system cannot verify it automatically. Please check it yourself.',
         boundNotRunNote: 'Automated check commands are linked to this requirement, but they have not run yet, so it is not counted as passed.',
@@ -4094,6 +4155,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         notableNone: 'No notable events',
         notableMore: (shown, total) => `Showing ${shown} of ${total} notable events`,
         exitCode: (code) => `Exit code ${code}`,
+        couldNotRun: (reason) => `Could not run: ${reason}`,
         waitingTitle: 'Waiting now',
       },
       swimlanes: {
@@ -4919,6 +4981,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         openingLogin: '正在打开登录窗口……',
         needsLogin: '需要登录',
         ready: '已就绪',
+        loginUnverified: '未核实登录',
+        loginUnverifiedForTool: (tool) => `${tool}：未核实登录`,
         missing: '未安装',
         tiers: { official: '官方', community: '社区' },
         lineupReady: '阵容已就绪。',
@@ -5129,6 +5193,16 @@ export const MESSAGES: Record<Locale, Messages> = {
         suggestedFixLabel: '审校建议',
         detailsToggle: (count: number) => `审校指出的问题（${count} 项）`,
         exemptLead: (version: number) => `按新的审批策略（版本 ${version}），以下卡点不用你逐项批准：`,
+        authExpired: {
+          unknownTool: '该提供方',
+          login: (tool, command) => `${tool} 登录已失效：在终端运行 \`${command}\` 后点继续`,
+          apiKey: (tool, key) => `${tool} 登录已失效：检查 ${key} 后点继续`,
+          relogin: (tool) => `${tool} 登录已失效：重新登录后点继续`,
+          stillNotReady: '仍未登录',
+        },
+        gateEnvironmentError: {
+          notice: (command, reason) => `门禁命令没能启动：${command} / ${reason}，处理后点继续`,
+        },
       },
       relay: {
         legendAria: '连线的含义',
@@ -5304,6 +5378,7 @@ export const MESSAGES: Record<Locale, Messages> = {
           gates: '门禁',
           noReceipts: '没有门禁回执',
           exitCode: (code) => `退出码 ${code}`,
+          couldNotRun: (reason) => `无法运行：${reason}`,
           receiptPassed: '通过',
           receiptFailed: '失败',
           scopes: { task: '任务检查', milestone: '里程碑门禁', merge: '合并门禁', final: '终审' },
@@ -5322,19 +5397,22 @@ export const MESSAGES: Record<Locale, Messages> = {
         plainGuide: '左列是蓝图里的每条验收条件，右列是系统找到的证据：关联的门禁全部通过标绿，有失败标红；其余标灰，表示没有自动验证，需要你亲自确认。',
         plainLabel: '通俗说明：',
         note: '只有条件原文逐字写出某条门禁命令或某个文件才算关联，系统不做推测。',
-        summary: (passed, failed, total) => `${total} 条验收条件中，${passed} 条有通过的门禁回执`
-          + (failed > 0 ? `，${failed} 条的门禁回执是失败` : ''),
+        summary: (passed, failed, total, environmentError) => `${total} 条验收条件中，${passed} 条有通过的门禁回执`
+          + (failed > 0 ? `，${failed} 条的门禁回执是失败` : '')
+          + (environmentError && environmentError > 0 ? `，${environmentError} 条因环境原因无法运行` : ''),
         criterion: '验收条件',
         evidenceColumn: '证据',
         states: {
           receipt_passed: '有门禁回执：通过',
           receipt_failed: '有门禁回执：失败',
+          receipt_environment_error: '环境无法运行',
           files_only: '仅有改动文件',
           not_linked: '未关联',
           bound_not_run: '已绑定但未运行',
         },
         passedNote: '系统已自动运行检查并全部通过，这条要求已验证达成。',
         failedNote: '自动检查没有通过，这条要求尚未满足。可以展开下方检查详情，或勾选此项让团队修改。',
+        environmentErrorNote: '自动检查因环境原因没能启动，这条要求既不算通过，也不算失败。可以展开下方检查详情，处理好环境后重新运行检查。',
         filesOnlyNote: '这次运行改动了这条条件提到的文件。改了文件不等于检查过，所以不计入通过。',
         notLinkedNote: '这条要求没有关联自动检查或具体文件，系统无法自动判定，需要你亲自核对实际效果。',
         boundNotRunNote: '已为这条要求指定检查命令，但这次运行尚未执行，因此暂不计入通过。',
@@ -5545,6 +5623,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         notableNone: '没有重点事件',
         notableMore: (shown, total) => `显示 ${shown} 条，共 ${total} 条重点事件`,
         exitCode: (code) => `退出码 ${code}`,
+        couldNotRun: (reason) => `无法运行：${reason}`,
         waitingTitle: '当前等待事项',
       },
       swimlanes: {

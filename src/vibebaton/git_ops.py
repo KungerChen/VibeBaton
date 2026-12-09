@@ -18,6 +18,7 @@ from typing import Any, Protocol, TypedDict
 
 
 _LOGGER = logging.getLogger(__name__)
+GIT_TIMEOUT_SEC = 30.0
 
 
 class GitError(RuntimeError):
@@ -80,6 +81,25 @@ _STRIPPED_GIT_ENV_VARS = frozenset({
 
 def _sanitized_git_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k.upper() not in _STRIPPED_GIT_ENV_VARS}
+
+
+def probe_git(repo: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
+    """Run Git with a bounded wait and return None if it cannot complete."""
+    win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
+    try:
+        return subprocess.run(
+            ["git", "-C", str(repo), *args], shell=False, stdin=subprocess.DEVNULL, capture_output=True,
+            env=_sanitized_git_env(), text=True, encoding="utf-8", errors="replace", timeout=GIT_TIMEOUT_SEC,
+            check=False, **win_no_window,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def is_git_repository(repo: Path) -> bool:
+    """Return whether repo is inside a Git worktree, including an unborn one."""
+    result = probe_git(repo, "rev-parse", "--is-inside-work-tree")
+    return result is not None and result.returncode == 0 and result.stdout.strip() == "true"
 
 
 def _run_git(repo: Path, args: list[str], check: bool = True, *, paths: list[str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -293,6 +313,18 @@ def resolve_ref_sha(repo: Path, ref: str = "main") -> str:
         if branch.returncode == 0:
             return branch.stdout.strip()
     return _run_git(repo, ["rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"]).stdout.strip()
+
+
+def resolve_launch_base_sha(repo: Path, branch: str) -> str:
+    """Resolve the configured local base branch for a new lineage run."""
+    if _branch_exists(repo, branch):
+        return resolve_ref_sha(repo, f"refs/heads/{branch}")
+    if not _run_git(repo, ["rev-list", "--all", "--max-count=1"]).stdout.strip():
+        raise GitError("This repository has no commits yet. Create the first commit before starting a run.")
+    raise GitError(
+        f"Base branch '{branch}' does not exist. Set baton.toml [daemon] base_branch "
+        "to the repository's main branch name."
+    )
 
 
 def create_run_branch_at(repo: Path, branch: str, sha: str) -> str:

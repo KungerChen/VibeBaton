@@ -8,7 +8,7 @@ from tests.test_engine_poll_and_cleanup import EngineHarness
 from vibebaton.cli_runner import CLIResult
 from vibebaton.engine import _ReviewerUnavailable
 
-AUTH_FAILED = CLIResult("error", 1, "", "Failed to authenticate: OAuth session expired", 1.8, [])
+REVIEW_FAILED = CLIResult("error", 1, "", "Review command failed", 1.8, [])
 VERDICT = json.dumps({"target_id": "M1", "reviewer": "backup", "verdict": "PASS", "summary": "ok", "confidence": 0.9,
                       "blocking_issues": [], "nitpicks": [], "escalate_reason": None})
 
@@ -34,7 +34,7 @@ class ReviewerFallbackTests(EngineHarness):
 
     async def test_an_error_moves_to_the_fallback_when_asked(self) -> None:
         run_id = self.run_id()
-        self.cli.side_effect = [AUTH_FAILED, CLIResult("ok", 0, VERDICT, "", 3.0, [])]
+        self.cli.side_effect = [REVIEW_FAILED, CLIResult("ok", 0, VERDICT, "", 3.0, [])]
         res, actor = await self.engine._invoke_role(
             run_id, "milestone_reviewer", "review", self.repo, "M1_review", {}, fallback_on_error=True,
         )
@@ -45,13 +45,13 @@ class ReviewerFallbackTests(EngineHarness):
         self.assertIn("failed (error)", switched[0]["message"])
 
     async def test_without_the_option_an_error_is_returned_as_before(self) -> None:
-        self.cli.side_effect = [AUTH_FAILED]
+        self.cli.side_effect = [REVIEW_FAILED]
         res, actor = await self.engine._invoke_role(self.run_id(), "milestone_reviewer", "review", self.repo, "k", {})
         self.assertEqual((res.status, actor), ("error", "main:opus@high"))
         self.assertEqual(self.providers_called(), ["main"])
 
     async def test_a_review_no_reviewer_could_run_stops_instead_of_rejecting(self) -> None:
-        self.cli.side_effect = [AUTH_FAILED, AUTH_FAILED]
+        self.cli.side_effect = [REVIEW_FAILED, REVIEW_FAILED]
         with self.assertRaises(_ReviewerUnavailable) as raised:
             await self.engine._run_review(
                 run_id=self.run_id(), reviewer_role="milestone_reviewer", target_id="M1", context_title="M1",
