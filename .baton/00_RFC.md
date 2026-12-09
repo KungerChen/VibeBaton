@@ -1,243 +1,181 @@
-# VibeBaton Studio Workbench, Phase 19: 新项目首跑可靠性
+# VibeBaton Studio Workbench, Phase 20: 里程碑级失败可诊断
 
-- **状态**：已立项生效。2026-12-09 用户对文末三项拍板，全部取推荐值；随后说「立项并发车」。Phase 18 的 RFC 归档为 [docs/RFC_STUDIO_WORKBENCH_P18.md](../docs/RFC_STUDIO_WORKBENCH_P18.md)。
-- **来源**：外部试点 [docs/PILOT_WORKSCHEDULE.md](../docs/PILOT_WORKSCHEDULE.md)。VibeBaton 第一次用在别的仓库上，就撞上了 F07、F08、F09、F03、F02。这些问题只会在「新项目、第一次运行」时出现，所以本仓库自举的 21 次运行从没碰到过。
-- **复核**：经过两轮对抗复核，都逐条对照了代码。第一轮发现阻断 3 处、应修 10 处、小问题 2 处；第二轮发现阻断 2 处、应修 5 处、小问题 8 处。全部已改入本稿。
-- **代码事实**：按 2026-12-09 的 `main`（`ce987a8`）核对。行号会漂移，以符号名为准。
+- **状态**：已立项生效。2026-12-09 用户授权离开期间按推荐值推进，文末三项全部取推荐值 A。Phase 19 的 RFC 归档为 [docs/RFC_STUDIO_WORKBENCH_P19.md](../docs/RFC_STUDIO_WORKBENCH_P19.md)。草稿经两轮对抗复核（诊断侧、引擎侧各一份；合计阻断 7 处、应修 11 处、小问题 9 处，全部改入）。2026-12-09 用户离开 10 小时，授权按推荐值持续优化，思路参考一篇关于 AI 协作的文章：先观察反复出现的失败模式，从根上修；用代码检查和实证代替文字规则。
+- **来源**：本仓库 22 次运行的事件记录（`.baton/state.sqlite`）。
+- **代码事实**：按 2026-12-09 的 `main`（`da0ccf6`）核对。行号会漂移，以符号名为准。
 
 ### 动机
 
-试点的结果可以直接合入，但第一次施工就失败了。失败的原因不是代码写错，而是仓库环境：没有 Git 身份，执行者改好的文件提交不上。接着，自动诊断没有给出结论；重试又让执行者把 9 分钟的活从头做了一遍。
+失败诊断（P12）上线后共触发 7 次，**6 次结论是 undetermined**，没有建议动作：
 
-普通用户在新项目上第一次运行，看到的是「施工失败」加一段英文 git 报错，很可能就此放弃。这一期只解决首跑：
-
-- 能预先处理的，在发车时就处理掉；
-- 处理不了的，失败后不丢工作，诊断能拿到证据。
-
-### 现状核对表
-
-| 编号 | 现象 | 代码事实 |
+| 运行 | 失败方式 | 诊断与人工处理 |
 |---|---|---|
-| F07 | 提交时报 `Author identity unknown`，里程碑判失败 | **已有一套「默认身份」做法，只是没覆盖这种情况**：<br>• Studio 给没有提交的仓库开启版本历史时，`web_server._make_first_commit` 会在解析不到 `user.name`/`user.email` 时写入仓库本地的 `VibeBaton <vibebaton@localhost>`（`_DEFAULT_GIT_IDENTITY`），已有身份不会被覆盖；<br>• `git_ops.ensure_git_ready` 在仓库没有 HEAD 时做同样的事；<br>• `_integrate_commits` 合并时用 `-c user.name=VibeBaton -c user.email=vibebaton@localhost`；<br>• `tests/test_guided_api.py` 的 `TestWorkspaceFirstCommit` 守着这个行为（「即使机器上没有 Git 身份」）。<br>漏掉的是：**已有提交、却解析不到身份**的仓库，比如试点用的克隆。每次守护进程执行运行，包括发车、恢复，以及人工或自动诊断触发的重试，都会经过 `OrchestrationEngine._execute_run_claimed`。它在第一个任务开工前调用 `ensure_git_ready`。 |
-| F09 | 重试会从头重新调用执行者 | `OrchestrationEngine._execute_task` 中：<br>• `commit_worktree_changes`（`git_ops.py`）先 `git add -A` 暂存，再把不合格的路径 reset 掉，然后 `git commit`；<br>• 提交抛出的 `GitError` 被 `except GitError` 接住：任务标 FAILED，记 `git_error` 事件；<br>• `finally` 里的 `remove_worktree` 删掉工作树，改动随之丢失。<br>任务分支从 `milestone_branch` 切出，但兄弟任务可能在它运行期间把改动合进 `milestone_branch`；`commit_worktree_changes` 自己用 `_audit_base`（merge-base）作基准。 |
-| F08 | 诊断报 `provider_error`：agy 读文件被拒 | 试点运行的 `.baton/runs/<run>/prompts/diagnosis_1.md` 里，执行者输出带着任务工作树的绝对路径（`…/.baton/worktrees/03ed5b/t1/docs/USER_GUIDE.md`）。这个工作树已被删掉，也不在诊断的只读检出目录里，agy 读它时被沙箱拒绝，结果没有任何输出。<br>带路径的不只执行者输出（`diagnosis._last_outputs`），`failure_facts` 里的 `last_error`、`exec_errors[].message`、`gate_receipts[].output_tail` 也会有，并且经过 `json.dumps` 转义。<br>诊断的检出起点是里程碑分支（`_start_point`），提交失败的改动不在里面。<br>我用同样的只读启动参数（`--mode plan --sandbox`）读工作目录内的文件，能读到。但「读工作目录外的路径被拒」是根因这一点，只是从提示词内容推断的，还没用 agy 复现验证。 |
-| F03 | 新项目使用默认阵容，界面没有说明 | `config.find_config_path` 的顺序是：仓库内配置 → 源码检出根目录的 `baton.example.toml`（`parents[2]`）。<br>`web_server._editable_config_path` 已经会判断当前生效的配置是不是 example。<br>`_workspace_info(repo)` 返回 5 个字段，由 `tests/test_guided_api.py` 的 `WORKSPACE_INFO_FIELDS` 断言字段集合完全相等。 |
-| F02 | `.baton/` 出现在 `git status` 里 | 本仓库靠自己的 `.gitignore` 挡住运行时目录，新项目没有这些规则。<br>运行时路径包括 `guided/`、`logs/`、`runs/`、`state.sqlite*`、`ui_rfcs/`、`worktrees/`、`prompts/`、`out/`、`doctor_smoke/`（`cli.py`）。<br>其中 `db_path`、`worktree_root` 可以配置（`config.py`）。 |
+| `run-20261206-165800-e4dcb6` M3 | 任务全部通过；里程碑每次「驳回 → 修复 r1 → 驳回 → 修复 r2 → 第 3 次驳回」后失败（`max_review_rejects = 2`） | 连续 5 次 undetermined。人工 5 次带 note 重试，但 **note 只进任务提示词，进不了里程碑修复轮** |
+| P19 `…626c9a` m2 | 评审驳回后，修复执行者卡住：`Milestone remediation CLI failed (stalled): root agent idle; waiting for 1 background task(s) to finish` | undetermined。诊断原话：事实里没有里程碑评审意见和 `milestone_fix_error` 事件 |
+| `run-20261207-063637-9e16dc` | 任务级失败 | deterministic，给出可执行建议 |
+
+唯一给出结论的那次是**任务级**失败。6 次 undetermined 全是**里程碑级**失败：没有失败任务，失败发生在评审或修复轮。
+
+根因有三处：
+
+1. `diagnosis.failure_facts`：失败任务带执行记录、门禁回执、报错与输出尾部；失败里程碑只带 `gate_receipts`。评审结论（`milestones.review_json`，含 `blocking_issues`）、驳回事件、修复轮结果和修复执行者输出都不在事实里。`failure_signals` 也只看任务和门禁超时。
+2. 重试的 note 只经 `task_overlay` 进入**任务**提示词。里程碑修复轮（`_apply_milestone_fix`）收不到。
+3. 运行摘要只写 `Milestone m2 failed.`，失败横幅看不出是评审没过、门禁没过还是修复卡住。
+
+这一期补齐这三处，让里程碑级失败的诊断与任务级一样有据可依，并让诊断的建议能真正送达下一轮修复。
 
 ## Goals
 
-1. **已有提交、没有身份的仓库也能跑**：沿用既有的默认身份做法，并告诉用户这件事已经发生（待拍板第 1 项）。
-2. **提交失败不丢工作**：先存成补丁，失败详情写明补丁位置，诊断也能看到补丁内容。
-3. **诊断能读到证据**：提示词里不再出现指向工作树的绝对路径；提交失败时，把补丁摘要交给诊断。
-4. **新项目的阵容来源看得见**（待拍板第 2 项）。
-5. **运行时文件不出现在用户的 `git status` 里**：只写本地的 `info/exclude`，不改仓库里跟踪的文件。
+1. 失败里程碑的诊断事实包含：最新评审结论（含阻塞问题）、本次重试之后的驳回事件、每一轮修复的结果、最后一轮修复执行者的输出尾部。
+2. 确定性信号能区分「评审驳回」与「修复卡住或超时」。
+3. 里程碑级失败的重试 note 能进入该里程碑重试后的第一轮修复；Studio 在诊断给出带 note 的 `retry` 时能一键带 note 重试。
+4. 运行摘要写明里程碑失败的直接原因。
+5. 用两次真实失败（e4dcb6 M3、P19 m2）的事件形态做夹具，断言以上各项。这些夹具就是本期的实证。
 
 ## Constraints
 
-### 默认身份（推荐方案）
+### 口径：当前 epoch
 
-- **新增 `git_ops.ensure_commit_identity(repo) -> bool`**：
-  - 先用 `is_git_repository` 判断，不是 Git 仓库就直接返回 False，不调用 git config、不报错。非 Git 工作区照旧由 `ensure_git_ready` 按原来的方式失败。
-  - 用 `git config user.name`、`git config user.email` 判断，和 `_make_first_commit` 用的是同一个判定。读不到的那一项写入仓库本地配置，值为 `VibeBaton` / `vibebaton@localhost`。
-  - 已有的值一律不覆盖。
-  - 只要写入了任何一项，就返回 True。
-  - 注意：这个判定读不到 `GIT_AUTHOR_*` 等环境变量。所以只靠环境变量提供身份时，仍会写入本地身份并记事件，但提交作者仍以环境变量为准（git 的优先级如此）。这一点是有意为之，测试要按此断言。
-- **`_make_first_commit` 与 `ensure_git_ready`**：改为调用这个函数，行为不变，`TestWorkspaceFirstCommit` 照常通过。
-- **调用点**：只有一处，在 `_execute_run_claimed` 中调用 `ensure_git_ready` 之前。
-  - 发车、恢复和重试都会经过这里，所以不改 `create_run`、`web_diagnosis`、`mcp_server`。
-  - 返回 True 时，向该运行记一条事件 `git_identity_defaulted`，`actor` 为 `engine`，载荷 `{"name": "VibeBaton", "email": "vibebaton@localhost"}`。
-- **M1 不改发车预检，也不改三个入口的返回形状**：不新增 409，M1 不改 `cli.py`、`mcp_server.py`、`GuidedBrainstormStep.tsx`。
-- **事件文本与前端**：
-  - 事件 message 为英文 `Set a default commit identity (VibeBaton <vibebaton@localhost>) in this repository's local git config; change it with git config.`。
-  - 前端在 `web/src/i18n/liveEvents.ts` 的 `EVENT_KIND_LABELS` 加短标签：中文「已设默认提交身份」，英文 "Default commit identity set"。
-  - 在 `FALLBACK_SUMMARY_BY_KIND` 加中文长句：「已为此仓库设置默认提交身份 VibeBaton，可用 git config 改成你自己的。」
+本 RFC 里所有「当前」，都指该运行**最近一次 `failure_retried` 之后**的事件，与 `failure_facts` 现有的 `_epoch_start_id` 口径一致。没有重试过的运行，就是全部事件。
 
-### 提交失败
+### 诊断事实（`diagnosis.failure_facts`）
 
-- **范围**：只处理 `_execute_task` 里 `commit_worktree_changes` 那一次调用抛出的 `GitError`，其他位置的 `GitError` 照旧处理。
-  - 实现方式：在这次调用外包一层 try，把异常改抛成一个私有子类 `_TaskCommitError(GitError)`。现有的 `except GitError` 仍然会接住它，再在里面按类型分出补丁分支。
-- **补丁**：
-  - 在 `finally` 删除工作树之前，写出 `<run_dir>/patches/<spec.id>-attempt<n>.patch`。
-    - `<run_dir>` 即 `.baton/runs/<run>`；
-    - `n` 是任务当前的 `attempts`，重试会累加，不归零；
-    - `spec.id` 按原样，不改大小写。
-  - 内容：`git diff --cached --binary <base>`，其中 `<base>` 是 `merge-base(milestone_branch, HEAD)`。
-    - 只含 `commit_worktree_changes` 已经暂存的合格路径；`.baton/` 和范围外的路径已被它排除。
-    - 新文件在 `add -A` 时已经暂存，所以会包含在内。
-    - 如果失败发生在 `add` 之前，补丁可能缺少新文件，此时只记一条警告。
-  - 不使用临时索引：`_sanitized_git_env` 会剥掉 `GIT_INDEX_FILE`。
-- **事件**：
-  - 保留现有的 `git_error`（`engine.py` 的人工注意逻辑和 `GuidedWorkbench.tsx` 都依赖它）。
-  - 紧接着追加 `task_commit_failed`，载荷为 `{"patch": <仓库相对 POSIX 路径>, "base_sha": <base>, "files": [...], "error": <截断到 1000 字>}`。
-  - 补丁写不出来时，照样记 `task_commit_failed`，但载荷是 `patch: null`，并附 `reason`（写补丁时出的错，截断到 300 字）。
-  - 事件 message 为英文 `Commit failed; changes saved as patch <path>`；补丁写不出来时为 `Commit failed; changes could not be saved`。
-- **失败详情**：任务的 `last_error` 在原报错后追加一行 `Changes saved as patch: <仓库相对路径>`。现有的失败横幅和任务详情都直接显示 `last_error`，不改前端组件。
-- **标签**：`liveEvents.ts` 加上 `task_commit_failed` 的短标签：中文「提交失败，改动已存为补丁」，英文 "Commit failed, patch saved"。
-- 任务依旧标 FAILED，工作树照常清理。
+- 只扩展 `status == FAILED` 的里程碑条目，其余里程碑条目形状不变。
+- 新增四个字段：
+  - `latest_review`：取该里程碑行的 `review_json`，解析后保留 `verdict`、`summary`、`blocking_issues`、`fix_round` 四个键，另加布尔值 `current_epoch`：当前 epoch 中该里程碑有 `milestone_rejected` 时为真（`review_json` 只在评审驳回或通过时写入，可能是上一个 epoch 的旧评审）。
+    - 截断：`summary` 先截到 1000 字；再从头依次保留 `blocking_issues` 的条目，直到再加一条会让 `json.dumps(latest_review, ensure_ascii=False)` 超过 4000 字为止；条目本身不截断。
+    - 没有 `review_json` 或解析失败时为 `null`。
+  - `last_fix_artifact_key`：当前 epoch 中 `milestone_id` 等于该里程碑、且 `task_id` 为空的最后一条 `role_invoked` 的 `payload.artifact_key`；只有它以 `milestone_<id>_fix_r` 开头（`<id>` 保持原始大小写，与 `engine._apply_milestone_fix` 一致）时才填，否则为 `null`。
+  - `review_rejections`：当前 epoch 中，该里程碑的 `milestone_rejected` 事件，按时间顺序，最多保留最后 3 条。每条为 `{"event_id", "actor", "message"}`，`message` 截断到 2000 字。
+  - `fix_rounds`：当前 epoch 中，该里程碑的修复轮（零号轮写的是 `scope_deferred_fix_started`，不是 `milestone_fix_round`，所以天然不计入）。
+    - 以 `milestone_fix_round` 事件为一轮的起点，`round` 取起点的 `payload.round`。
+    - 一轮的结果，取起点之后、下一个起点之前的第一条 `milestone_fix_applied` / `milestone_fix_error` / `milestone_fix_round_voided`，`outcome` 分别为 `applied` / `error` / `voided`；都没有时为 `unknown`。`milestone_fix_round_voided` 只有 `payload.round` 等于起点的 round 时才算该轮结果。
+    - `actor` 与 `message` 取结果事件的值，`message` 截断到 500 字；没有结果事件时两者都为 `null`。
+    - 注意：`milestone_fix_error` 没有 payload，所以只能按「起点到下一个起点」的区间归属，不能按 `payload.round` 分组。
+- 进模型前照旧经过 `_prompt_facts` 的路径改写，新字段一并改写。
 
-### 诊断证据
+### 输出尾部（`_last_outputs`）
 
-- **替换的位置**：
-  - 只替换 `diagnosis._prompt_facts` 和 `_last_outputs` 的返回值，不修改 `failure_facts` 本身。`failure_facts` 会原样写进 `result.json` 和 API。
-  - `_prompt_facts` 同时被 `build_diagnosis_prompt` 和 `build_chat_prompt` 使用，两者都会受益。
-  - 替换在 `json.dumps` 之前进行，所以不用处理双反斜杠；另写一条测试，用转义后的形态确认没有漏网。
-- **替换的对象**（`<root>` 是配置里的 `worktree_root` 用 pathlib 解析后的绝对路径，它可以位于仓库之外）：
-  1. 该运行所有任务在 `tasks.worktree_path` 里记录的确切路径；
-  2. `<root>/_merge_<一个目录段>/`；
-  3. `<root>/<一个目录段>/<一个目录段>/`：覆盖任务目录、里程碑目录 `_ms_<m>`、`baton-lineage-*/worktree`、`baton-gates-*/worktree`。
-  - 每个目录段只匹配一个目录名：`[^/\\]+`。
-  - 第 1 条优先于第 2 条，第 2 条优先于第 3 条。
-- **匹配规则**：
-  - 盘符和路径不区分大小写；
-  - 正斜杠和反斜杠都算分隔符；
-  - 同时匹配 MSYS 写法（`/d/Projects/...` 对应 `D:\Projects\...`）。
-- **替换结果**：替换成空串，使剩下的部分成为仓库相对路径，余下的分隔符统一成 `/`。
-- **提示词开头加一句**：「只读当前工作目录内的文件。证据里的路径都相对于仓库根目录；不要去读其他位置的绝对路径。」
-- **补丁摘要**：只有当前一轮失败里，该任务有 `task_commit_failed` 事件时，`failure_facts` 的 `failed_tasks[]` 中对应条目才增加 `commit_failure: {patch, files, diff_head}`，其中 `diff_head` 是补丁的前 4000 个字符。没有这个事件的条目不加这个键。
-- **不改 agy 的只读启动参数。**
+- 对每个失败里程碑，读取其 `last_fix_artifact_key`（见上），非空且通过 `is_worktree_id` 时读 `out/<artifact_key>.json`。不按文件名扫描目录。
+- 局限（本期接受）：同名 key 跨 epoch 会复用（重试后的 r1 仍叫 `milestone_<id>_fix_r1`），本次调用若没有写出输出文件，读到的可能是上一个 epoch 的文件。
+- 尾部 3000 字，读取与改写方式同任务输出（`_read_bounded` 加 scrubber）。输出字典的键为 `milestone:<id>`。`is_worktree_id` 只校验 artifact key，不校验这个输出键。
+- 路径改写：新增 `_milestone_worktree_paths(store, run_id, worktree_root)`，对每个 FAILED 里程碑返回 `str(Path(worktree_root) / run_id[-6:] / f"_ms_{id.lower()}")`，`worktree_root` 为空时返回空列表。在 `_finish` 和 `run_diagnosis_chat` 两处，把结果追加到 `_task_worktree_paths` 的结果之后。说明：带子路径的 `<root>/<run6>/_ms_m2/src/x.py` 已经由现有根目录规则改写，本项只为不带尾斜杠的裸路径；P19 的改写规则本身不改。
 
-### 运行时排除
+### 确定性信号（`failure_signals`）
 
-- **新增 `git_ops.ensure_runtime_excluded(repo, cfg) -> bool`**：
-  - **exclude 文件的位置**：用 `git -C <工作区> rev-parse --git-path info/exclude` 求出，以兼容链接工作树（那里的 `.git` 是一个文件）。
-    - 这条命令在主工作树里返回相对路径（从子目录调用时是 `../../.git/info/exclude`），在链接工作树里返回绝对路径。相对路径要按工作区目录解析，不能按 Python 进程的当前目录解析。
-    - `info/` 目录不存在时先创建。
-  - **前缀**：工作区是仓库的子目录时，模式要加上 `git rev-parse --show-prefix` 得到的前缀。
-  - **模式**：
-    - `<prefix>.baton/` 下的 `guided/`、`logs/`、`runs/`、`ui_rfcs/`、`prompts/`、`out/`、`doctor_smoke/`；
-    - 由配置推出的 `db_path` 加 `*`；
-    - 由配置推出的 `worktree_root/`。
-  - **不排除**：`.baton/baton.toml` 和 `.baton/00_RFC.md`。
-  - **写法**：
-    - 已存在的行不重复写；
-    - 新写入的行前面加一行注释 `# VibeBaton runtime (added automatically)`；
-    - 任何 OSError 或 GitError 都静默返回 False，不阻断流程。
-- **调用时机**：
-  - Studio 启动时的初始工作区：挂在 `VibeBatonWebServer.__init__` 上，不挂在 `create_server`。`tests/test_assistant_repo_hygiene.py` 经 `create_server` 启动后，断言 `?? .baton/state.sqlite` 仍可见，这条测试必须继续通过。
-  - `_switch_workspace_locked` 切换到 Git 工作区时。
-  - `create_run` 时。
+- 新增两个键：
+  - `milestone_review_rejected`：`review_rejections` 非空的失败里程碑 id 列表，按里程碑顺序。
+  - `remediation_stalled`：`fix_rounds` 最后一轮 `outcome == "error"`，且其 `message` 匹配正则 `^Milestone .+ CLI failed \((stalled|timeout)\):` 的失败里程碑 id 列表。
+- 已有键的含义与取值不变。
 
-### 新项目阵容来源（推荐方案 A）
+### 提示词（`build_diagnosis_prompt`）
 
-- **后端**：
-  - `_workspace_info` 增加一个可选关键字参数 `config_path: Path | None = None`。只有传入时才输出 `config_is_default`，判定复用 `_editable_config_path` 里与 example 的比较。
-  - 只有 `GET /api/workspace/info`、select、browse 三处传入这个参数，三者返回相同。
-  - 其他调用方不传，返回保持不变：init-git、Studio 发车、`assistant_actions_workspace.py`、`tests/test_cli_run_lineage.py`。
-- **前端**：
-  - `web/src/api/client.ts` 的 `WorkspaceInfo` 加可选字段 `config_is_default`。
-  - **数据怎么传到发车栏**：`GuidedWorkbench.tsx` 已经调用了 `getWorkspaceInfo()`，现在多取这个字段，经 `GuidedBrainstormStep.tsx` 透传给 `GuidedLaunchBar.tsx`，作为新增的可选 prop `configIsDefault`。
-  - **发车栏显示**：`configIsDefault` 为 true 时显示一句「此项目还没有自己的配置，用的是默认阵容」，再接一个「去项目配置」链接。
-    - 这句提示独立渲染，不依赖 `lineupBudget` 是否为空。
-    - 链接复用现有的 `onOpenBudget` 回调，它已经接到 `openSettings('project')`；不经过 `palette/registry.ts`。
-  - **文案**：中英文案放在 `messages.ts` 的 `guided.m3.launch` 下，不新增顶层分组（`i18n.test.ts` 断言了 `guided.m3` 子组的集合）。
+- 在 category 说明之后加三行英文规则：
+  - A failed milestone whose last repair round stalled or timed out is usually transient: recommend `retry`.
+  - A failed milestone rejected by review whose last repair round did not stall or time out: use `latest_review.blocking_issues` to decide whether the fixes fit the RFC. If they do, recommend `retry` and put the issues the next repair round must fix first in `note`, quoting the review, within the note limit; the category may be deterministic. If the scope or plan must change, recommend `stop_and_replan`.
+  - For a milestone-level failure (no failed tasks), omit `task_id` in `recommended_action`.（否则 `validate_recommended_action` 会以 `unknown_task` 拒绝整条建议。）
+- 小节标题 `## Last execution output of each failed task (tail)` 改为 `## Last execution output of each failed task or milestone repair (tail)`。
 
-### 既有测试的允许改动（仅限以下几类，其余断言不改）
+### 重试 note 进入修复轮
 
-1. `tests/test_guided_api.py` 的 `WORKSPACE_INFO_FIELDS`，以及「select/browse 与 info 返回相同」的相关断言：只加 `config_is_default`。
-2. 依赖本机全局身份的测试夹具（如 `tests/assistant_fixtures.py` 只用 `-c user.name=` 临时提供身份）：可以在夹具仓库里补上本地身份，不改断言。
-3. 只 patch 了 `vibebaton.engine.ensure_git_ready`、却在非 Git 临时目录上真实执行引擎的测试（如 `test_engine_poll_and_cleanup.py`、`test_allocation.py`、`test_gate_feedback.py`）：一般不需要改，因为 `ensure_commit_identity` 遇到非 Git 目录直接返回。若仍受影响，只允许再 patch `vibebaton.engine.ensure_commit_identity`。
-4. `GuidedLaunchBar` 和 `GuidedBrainstormStep` 的 props 快照或渲染测试：只为新增的可选 prop 补默认值。
+- **记录失败里程碑**：`db.StateStore.retry_failed_run` 在同一事务内、执行重置之前，按 `idx` 顺序查出状态为 FAILED 的里程碑 id，写进 `failure_retried` 载荷的 `milestone_ids` 键（列表）。这个键与 `task_ids` 并列放在载荷的基础字典里，纯重试（没有任何选项）也写。任务失败时里程碑同样是 FAILED，所以任务级重试的 `milestone_ids` 一般也不为空。只在载荷里加键，不新增表或事件。
+- **读取**：在 `diagnosis.py` 新增 `milestone_retry_note(events, milestone_id) -> str`，与 `task_overlay` 并列：
+  - 取最近一次 `failure_retried`。只有它的 `note` 非空、`milestone_id` 在其 `milestone_ids` 中、且载荷 `task_ids == []`（即里程碑级失败的重试）时，才返回完整小节；否则返回空串。
+  - 小节格式写死为 `"## Retry Note\n" + 署名行 + "\n\n" + note.strip() + "\n\n"`，署名行由 `_note_attribution` 生成。
+- **注入**：`_apply_milestone_fix` 的提示词在 `deferral_section` 之后、`## Blocking Feedback` 之前插入这一节。
+  - 只在该里程碑重试后的第一个非零修复轮注入：当前 epoch 中，该里程碑还没有任何结果不为 `voided` 的 `milestone_fix_round`（`outcome == "unknown"` 的轮次也算已用）。
+  - 被作废（`voided`）的轮次不算已用。零号轮不注入。
+  - 引擎计算 epoch 时直接调用 `diagnosis._epoch_start_id`（引擎已 `from . import diagnosis`）。
+- **两种形态都要测**（复用 `tests/test_engine_lean_flow.py` 的 `setUp`、`launch`；它的 `invoke` 评审固定返回 PASS、修复只返回 `ok`，需在 `invoke` 里增加可配置的评审结论队列和修复结果状态，例如 `self.reviews`、`self.fix_status`，默认行为不变）：
+  - P19 形态：重试后引擎直接用旧驳回意见进入 r1，r1 的提示词含 note；
+  - e4dcb6 形态：重试后先重新跑门禁和评审，评审再次驳回后才进 r1，r1 含 note，r2 不含；
+  - `task_ids` 非空的重试：修复轮不加这一节。
 
-### 测试隔离（无身份用例的标准写法）
+### Studio：带 note 重试的入口
 
-- 用 `mock.patch.dict(os.environ, ...)` 修改**进程级**环境：`probe_git` 和 `_run_git` 读的是 `os.environ`。
-- 必须设置：
-  - `GIT_CONFIG_GLOBAL=os.devnull`
-  - `GIT_CONFIG_NOSYSTEM=1`
-- 必须清掉：`GIT_AUTHOR_*`、`GIT_COMMITTER_*`、`EMAIL`。
-- 在测试仓库里设置 `user.useConfigOnly=true`，防止 git 用主机名拼出邮箱。
-- 「靠环境变量提供身份」的用例：四个 `GIT_AUTHOR_*` / `GIT_COMMITTER_*` 变量都要设。断言本地身份仍被写入，但提交作者是环境变量给的那个（见「默认身份」最后一条）。
+- `web/src/components/guided/failureDiagnosis.ts` 的 `primaryFailureAction`：在 `deterministic` 分支，当 `recommended_action?.kind === 'retry'` 且 `note` 经 `trim()` 后非空时，把 `retry_with_note` 加进 `secondary`（排在 `retry` 之后）。只影响没有 `retry_with_scope` 的两条返回：有会话时为 `['retry', 'retry_with_note', 'view_diagnosis', 'later']`，无会话时为 `['retry', 'retry_with_note', 'later']`。其余分支不变。
+- 现有确认流程（`FailureDiagnosisSummary.tsx`）已经用诊断 note 预填，并且在未改动时把 `note_source` 记为 `diagnosis`（`retryRequestFor`），本期不改组件。
+- 测试：在 `failureDiagnosis.test.ts` 加用例，覆盖 deterministic + retry + note 出现该入口、note 为空时不出现。
+
+### 自动应用的重复保护
+
+- `diagnosis.auto_apply_plan` 的 `repeat_after_auto_apply` 现在只用「失败任务 ∩ 上次重试的 `task_ids`」判断。里程碑级失败时两边都是空集，这层保护永远不会触发。
+- 补一条：最近一次 `failure_retried` 的 `source == "auto_apply"`、`task_ids == []`，且当前失败里程碑与它的 `milestone_ids` 有交集时，返回 `repeat_after_auto_apply`。
+- 自动应用的其余规则不变（`retry` 仍要求 `transient`）。
+
+### 运行摘要
+
+- 只改 `engine` 中 `summary = f"Milestone {milestone.id} failed."` 这一处。判定时用 `self.store.get_events(run_id, limit=-1)`，只看该里程碑在当前 epoch 的事件。在 `milestone_fix_error`、`milestone_rejected`、`milestone_gate_failed` 中取**最后一条**：
+  - `milestone_fix_error`，且 message 匹配上文正则：
+    - 状态为 stalled：`Milestone {id} failed: repair round {r} stalled.`
+    - 状态为 timeout：`Milestone {id} failed: repair round {r} timed out.`
+  - `milestone_fix_error`，其他状态：`Milestone {id} failed: repair round {r} failed ({status}).`。`status` 取 message 括号内的值，取不到时写 `error`。
+  - `milestone_rejected`：`Milestone {id} failed: the review rejected it after {n} repair round(s).`，`n` 为当前 epoch 中该里程碑结果不为 `voided` 的修复轮数。
+  - `milestone_gate_failed`：`Milestone {id} failed: milestone gates failed.`
+  - 其他（包括任务失败，这是目前最常见的情况）：保持 `Milestone {id} failed.`
+  - `{r}` 取所在修复轮的 round。
+- `_emit_attention` 用同一句 summary。
+- DAG 死锁摘要（`_execute_milestone` 里的 `No runnable tasks remaining`）不改。
+- 前端与 `report._localized_summary` 都不加映射，中文界面照旧显示英文摘要。
+
+### 既有测试的允许改动
+
+- `tests/test_failure_diagnosis.py::test_signals_for_a_pinned_out_of_scope_test`：期望 dict 补上两个新键，值为 `[]`。
+- `tests/test_failure_diagnosis_web.py::test_overview_keys_match_the_studio_contract`：signals 的键集合补上 `milestone_review_rejected`、`remediation_stalled`；同步在 `web/src/api/diagnosis.ts` 的 signals 类型里加两个可选字段 `milestone_review_rejected?: string[]`、`remediation_stalled?: string[]`。
+- `tests/test_failure_actions.py` 中断言 `failure_retried` 载荷整体相等的两处（含 `test_an_empty_body_is_the_plain_retry`），以及 `tests/test_p12_policy_handoff.py` 中 `plain.payloads("failure_retried")` 的一处：期望值补上 `"milestone_ids": [...]`（按夹具中 FAILED 的里程碑，一般为 `["M1"]`）。
+- 现有测试中出现的 `Milestone X failed.` 都是夹具自己写入的字符串，不需要也不允许修改。
+- 其余断言不改。
 
 ### 沿用长期约束
 
-- 不提交另一会话的文件，不读取、不打印任何密钥值。
-- 另一会话在 `messages.ts`、`GuidedLaunchBar.tsx`、`GuidedBrainstormStep.tsx`、`palette/registry.ts`、`cli.py` 等文件上有未提交的改动。本期 M3 会改前三个文件，终审合入时按以往做法，用暂存加三方恢复处理。
+- 诊断仍为只读；不新增 action kind；不改诊断目标模型的选择逻辑；不改 P19 的路径改写规则。
+- 助手工具 `get_failure_diagnosis` 原样返回 `failure_facts`，不经过路径改写。新字段与现有任务字段一样带绝对路径，这不是本期引入的问题，本期不改。
 
 ## Non-Goals
 
-- 发车时拒绝没有身份的仓库：待拍板第 1 项的备选，推荐方案不采用。
-- 用补丁自动恢复、跳过执行者（待拍板第 3 项）。
-- 把 pre-commit 钩子的失败反馈给执行者去自愈。
-- F05（门禁命令没采用项目文档里的测试命令）、F06（验收绑定状态矛盾）、F01（切换项目的入口难找）：都是低严重度，列入后续。
-- 修改 agy 的只读启动参数。
+- 不改里程碑评审本身（评审标准、驳回上限）。
+- 不处理执行者卡住的根因（agy 等后台任务），本期只让诊断看得见它。
+- 不做补丁自动复用（P19 决定「本期只保存」）。
+- 不改诊断面板布局；`primaryFailureAction` 的 secondary 列表只增加上文这一例。
+- 不处理诊断报告输出中的绝对路径链接（P19 复测记下的小问题）。
 
 ## Architecture & Deliverables
 
-### M1 · 默认身份与运行时排除
+### M1 · 里程碑失败的事实、输出与信号
 
-- **`git_ops.py`**：
-  - 新增 `ensure_commit_identity`、`ensure_runtime_excluded`；
-  - `ensure_git_ready` 改为调用 `ensure_commit_identity`。
-- **`web_server.py`**：
-  - `_make_first_commit` 改为调用 `ensure_commit_identity`；
-  - 在 `VibeBatonWebServer.__init__` 和 `_switch_workspace_locked` 中调用 `ensure_runtime_excluded`。
-- **`engine.py`**：
-  - `_execute_run_claimed` 中调用 `ensure_commit_identity`，并记录 `git_identity_defaulted`；
-  - `create_run` 中调用 `ensure_runtime_excluded`。
-- **`web/src/i18n/liveEvents.ts`**：加入新事件的标签。
-- **测试**：
-  - `tests/test_commit_identity.py`：覆盖以下情形：
-    - 无身份时，执行运行会写入默认身份并记事件，任务能提交；
-    - 有全局身份时不写；
-    - 只有其中一项时只补缺的那项；
-    - 用环境变量提供身份时：本地身份照写，提交作者取环境变量；
-    - 非 Git 工作区：不调用 git config 写入，不记事件；
-    - 在第一次执行与重试之间删掉本地身份，重试时会重新补上；
-    - `TestWorkspaceFirstCommit` 不变。
-  - `tests/test_runtime_exclude.py`：
-    - 幂等，重复调用不加重复行；
-    - 不覆盖已有内容；
-    - 链接工作树和子目录工作区的前缀正确；
-    - 配置改了 `db_path` 时模式随之变化；
-    - 写入失败时返回 False；
-    - 集成用例：在新仓库里先建 `.baton/baton.toml`，经 Studio 测试服务器切换工作区并发车，之后 `git status --porcelain -uall` 只列出 `.baton/baton.toml`。
+- `src/vibebaton/diagnosis.py`：`failure_facts`、`_last_outputs`、`failure_signals`、`build_diagnosis_prompt`，以及向 `worktree_paths` 补入 `_ms_<id>` 路径的调用点。
+- `tests/test_failure_diagnosis.py`、`tests/test_failure_diagnosis_web.py`、`web/src/api/diagnosis.ts`：按上文「允许改动」更新。
+- 新增 `tests/test_diagnosis_milestone_facts.py`，两组夹具：
+  - **e4dcb6 形态**：任务全部 PASSED；M3 为 FAILED，`review_json` 含两条 `blocking_issues`；当前 epoch 的事件为 rejected → round 1 → applied → rejected → round 2 → applied → rejected。驳回的 message 用正常评审摘要，不用旧的 `Reviewer CLI error` 格式。epoch 之前另放一组驳回与修复轮，用来验证不被计入。
+  - **P19 形态**：任务全部 PASSED；m2 为 rejected → round 1 → `milestone_fix_error`（`Milestone remediation CLI failed (stalled): root agent idle; waiting for 1 background task(s) to finish`）；`role_invoked` 的 artifact key 为 `milestone_m2_fix_r1`，对应 `out/milestone_m2_fix_r1.json` 的内容中含 `<worktree_root>/<run6>/_ms_m2/src/x.py` 与裸的 `<worktree_root>/<run6>/_ms_m2`。另放一份残留的 `out/milestone_m2_fix_r2.json`，用来验证它不被读取。
 
-### M2 · 提交失败与诊断证据
+### M2 · 重试 note 进入修复轮、带 note 重试入口、重复保护与运行摘要
 
-- **`engine.py`**：补丁、`task_commit_failed`、`last_error` 追加一行。
-- **`diagnosis.py`**：
-  - 在 `_prompt_facts` 和 `_last_outputs` 的返回值上做路径替换；
-  - 提示词开头加那句说明；
-  - `failed_tasks[]` 条目加 `commit_failure` 摘要（`tests/test_failure_diagnosis_web.py` 断言了键集合；没有这个事件的条目不加键，所以那些断言不受影响）。
-- **`web/src/i18n/liveEvents.ts`**：加入 `task_commit_failed` 的标签。
-- **测试**：
-  - `tests/test_commit_failure_patch.py`：用会失败的 `commit-msg` 钩子制造提交失败；同时让兄弟任务先把改动合入 `milestone_branch`，用来验证 merge-base 选对了。断言：
-    - 补丁存在，含新文件；
-    - 在 `base_sha` 的临时 detached 工作树里 `git apply --check --binary` 通过；
-    - `git_error` 在前、`task_commit_failed` 在后，载荷正确；
-    - `last_error` 带补丁路径；
-    - 工作树已经清理。
-  - `tests/test_diagnosis_paths.py`：执行者输出和 `last_error` 里分别出现 Windows 正斜杠、反斜杠、MSYS 写法、大小写不同的盘符、里程碑目录、合并目录和谱系目录的路径。断言最终提示词（含 `json.dumps` 之后的形态）中不再有任何指向工作树的绝对前缀，`commit_failure` 摘要也在里面。
-
-### M3 · 新项目阵容来源
-
-- **后端**：`web_server.py` 中的 `_workspace_info` 及 select、browse、info 三条路径。
-- **前端**：
-  - `web/src/api/client.ts`；
-  - `GuidedWorkbench.tsx`；
-  - `GuidedBrainstormStep.tsx`（只透传 prop）；
-  - `GuidedLaunchBar.tsx` 及其测试；
-  - `messages.ts`。
-- **测试**：
-  - 配置为 example 时，`config_is_default` 为 true，仓库有自己的配置时为 false；
-  - 三个接口返回相同；
-  - 前端只在 true 时显示提示和链接，中英文案都有。
+- `src/vibebaton/db.py`：`retry_failed_run` 的载荷加 `milestone_ids`；`tests/test_failure_actions.py`、`tests/test_p12_policy_handoff.py` 按「允许改动」更新。
+- `src/vibebaton/diagnosis.py`：`milestone_retry_note`、`auto_apply_plan` 的里程碑级重复保护。
+- `src/vibebaton/engine.py`：`_apply_milestone_fix` 注入 note；里程碑失败摘要。
+- `web/src/components/guided/failureDiagnosis.ts` 及其测试：deterministic 分支的 `retry_with_note` 入口。
+- 测试：note 注入三种情况（见上）；`milestone_ids` 写入；重复保护；摘要五种句式各一例；前端入口两例。
 
 ## Verification & Acceptance Criteria
 
-1. **默认身份**：已有提交、没有身份的临时仓库（按「测试隔离」的写法），经过一次执行（及一次重试）之后：
-   - 仓库本地配置里有 VibeBaton 身份，任务能提交成功；
-   - 事件里有 `git_identity_defaulted`；
-   - 已有的身份在任何情况下都不被改动；
-   - `TestWorkspaceFirstCommit` 照常通过。
-2. **运行时排除**：在新仓库里先创建 `.baton/baton.toml`，再切换工作区并发车。之后 `git status --porcelain -uall` 只列出 `.baton/baton.toml`，不列出任何运行时路径；重复执行，`info/exclude` 里不会出现重复的行。
-3. **提交失败**：按 M2 的测试断言全部成立。
-4. **诊断证据**：按 M2 的测试断言全部成立。
-5. **阵容来源**：按 M3 的测试断言全部成立。
-6. **人工复测（不作为门禁，由操作者在合入后做）**：
-   - 在 `WorkSchedule-Pilot` 上新建一个没有身份的克隆，从 Studio 发车，应当一次跑通；运行动态里能看到「已设置默认提交身份」；
-   - 用 agy 诊断一次人为造成的提交失败（例如加一个会失败的 `commit-msg` 钩子），确认能给出结论。
-7. **全量门禁**：Python 全量、前端测试、类型检查与生产构建全部通过。
+1. 用 e4dcb6 形态夹具调用 `failure_facts`，M3 条目应满足：
+   - `latest_review.blocking_issues` 有 2 条；
+   - `review_rejections` 有 3 条（每条 ≤ 2000 字）；
+   - `fix_rounds` 为 round 1、2，`outcome` 都是 `applied`；
+   - epoch 之前的事件不出现；
+   - `failure_signals` 中 `milestone_review_rejected == ["M3"]`，`remediation_stalled == []`。
+2. 用 P19 形态夹具：
+   - m2 条目有 1 条驳回、1 轮 `outcome == "error"`；`remediation_stalled == ["m2"]` 且 `milestone_review_rejected == ["m2"]`；`last_fix_artifact_key == "milestone_m2_fix_r1"`；
+   - `_last_outputs` 含 `milestone:m2`，内容来自 r1 而不是残留的 r2；
+   - `_ms_m2/src/x.py` 被改写为 `src/x.py`，裸的 `_ms_m2` 路径也不再以绝对路径出现。
+3. 诊断提示词包含三条新规则，`Run facts` 中能找到 `blocking_issues` 原文片段。
+4. 重试事务把重置前为 FAILED 的里程碑写进 `milestone_ids`。
+5. note 注入：P19 形态 r1 含 `## Retry Note` 与 note；e4dcb6 形态重新评审后 r1 含、r2 不含；`task_ids` 非空的重试，修复轮不含。
+6. 里程碑级的自动应用重试再次失败后，`auto_apply_plan` 返回 `repeat_after_auto_apply`。
+7. 摘要五种句式（stalled、timeout、其他错误、评审驳回、门禁失败）各一例按上文生成，无证据时保持原句。
+8. 前端：deterministic + `retry` + 非空 note 时 secondary 含 `retry_with_note`；note 为空时不含。
+9. 全量门禁通过：
 
 ```bash
 python scripts/run_tests_parallel.py
@@ -246,21 +184,16 @@ npm --prefix web run typecheck
 npm --prefix web run build -- --configLoader runner
 ```
 
+10. **人工复测（不作为门禁，合入后做）**：在临时克隆上制造一次里程碑级失败（例如里程碑门禁命令必定失败），确认诊断不再是 undetermined，运行摘要写明原因。
+
 ## 待拍板（附推荐；2026-12-09 已定，全部取推荐值 A）
 
-1. **已有提交、但没有 Git 身份的仓库，怎么处理？**
-   - **A（推荐）**：沿用既有做法，自动写入仓库本地的默认身份 `VibeBaton <vibebaton@localhost>`，不覆盖已有身份，并在运行动态里告诉用户。
-     - 理由：项目已经在「初始化空仓库」时这样做，引擎合并时也一直用这个身份，所以这样做与既有行为一致；而且不需要人插手。
-   - **B**：发车时拒绝，给出中文说明和带仓库路径的命令（`git -C "<repo>" config user.name …`）。
-     - 选 B 时：「默认身份」整节改成发车预检，在三个发车入口（`baton run`、MCP `baton_start`、Studio 发车）检查，重试时在 `_execute_run_claimed` 检查并转为等人处理，检查放在路径校验之后、提供方就绪检查之前，并放在 Studio「仓库没有提交」检查之后（避免打破 `test_run_start_refuses_a_repo_without_commits`）；
-     - 前端要改 `GuidedBrainstormStep.tsx`，显示专门的文案，并把 `GuidedBrainstormStep.test.ts` 列入允许改动；
-     - MCP 的返回形状沿用 `role_provider_not_ready`。
-2. **新项目没有配置时，阵容怎么定？**
-   - **A（推荐）**：照旧用默认阵容，但在发车栏明确说明，并给出去「项目配置」的链接。
-   - **B**：加一份用户级的默认配置（与凭据放在同一目录），排在 example 之前。这会改变配置的查找顺序，影响所有入口。
-   - **C**：在 A 的基础上，加一个「从另一个项目复制角色与模型」的按钮。
-   - 立项前必须定下来，选了 B 或 C 要重写 M3。
-3. **提交失败后，补丁要不要自动复用？**
-   - **A（推荐）**：本期只保存补丁、写进失败详情、交给诊断；重试照旧从头执行。
-     - 理由：默认身份已经消除了试点实际遇到的原因；其他原因（钩子、签名、锁文件）还没有实际样本。
-   - **B**：重试时，如果有补丁、而且 `base_sha` 仍是 `milestone_branch` 的祖先，就直接应用补丁，跳过执行者。要改任务主循环，风险更高。
+1. **证据范围**
+   - **A（推荐）**：`review_json` 的结论与阻塞问题、本 epoch 的驳回事件、修复轮结果、最后一轮修复的输出尾部。够用，量可控。
+   - B：再加历次评审的完整产物文件。信息更全，但提示词变长。
+2. **诊断的 note 是否进入修复轮**
+   - **A（推荐）**：进入，且只用一次；Studio 在 deterministic + note 时提供带 note 重试的入口。否则诊断写得再准，下一轮修复也看不到。
+   - B：不进入，只给人看。
+3. **失败摘要**
+   - **A（推荐）**：后端摘要直接写原因，前端不加映射。
+   - B：摘要不变，在前端失败横幅里另拼原因。
