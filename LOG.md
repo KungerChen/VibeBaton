@@ -4382,3 +4382,15 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - `rfc_checker` 100 分。
 - **日期更正**：本条之前的几条记录（`20261209-010000-p17-launch`、`20261209-013000-assistant-thinking-dots`、`20261209-p17-*`、`20261209-p18-draft-and-c22`）在 ID 和日期里把日期写成了 12-09，实际都是 2026-12-08。按规则不改旧条目，在此注明。
 - **尚未发车**。
+
+<a id="20261208-204313-p18-launch"></a>
+### [20261208-204313-p18-launch] Phase 18 发车
+
+- **起因**：用户说「现在发车，按照我在设置中配置的角色与模型进行施工，你继续自动处理和批准」，随后离开。
+- **角色与模型**：沿用本地 `.baton/baton.toml`（用户今天 20:40 在设置里改过，未入库），没有改动。头脑风暴与终审用 agy gemini-4-neon@medium；规划用 claude fable@high；里程碑审查用 claude opus@high；微编排用 claude-opus-5-5@medium；关键执行用 agy gemini-4-hydrogen@high；批量执行用 dsh deepseek-v4.1-flash@max。
+- **做法**：同 P17。
+  - 在干净 HEAD 工作树上 promote-seed，`engine.py` 哈希与 HEAD 一致；
+  - 用种子在 7862 端口临时起 Studio，调 `/api/runs/start`（overnight）；
+  - 发车后关掉 7862，守护进程在跑。
+- **运行**：`run-request-23e9755e0393b489e13302179518ad7713afb0035e7e3d48b838b69b3d0f12b2`，start_sha = `4717455`（= main HEAD），状态 PLANNING。
+- 另一会话未提交的 15 个文件没有动。
