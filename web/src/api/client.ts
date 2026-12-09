@@ -422,6 +422,7 @@ export interface WorkspaceInfo {
   branch: string | null;
   has_commits: boolean;
   has_rfc: boolean;
+  config_is_default?: boolean;
 }
 
 export interface BrowseWorkspaceResult {

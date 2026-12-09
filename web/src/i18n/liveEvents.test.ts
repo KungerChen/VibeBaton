@@ -281,6 +281,35 @@ describe('final gate summaries', () => {
   });
 });
 
+describe('git identity events', () => {
+  test.each([
+    {
+      locale: 'en',
+      label: 'Default commit identity set',
+      summary: 'A default commit identity (VibeBaton) was set for this repository; change it with git config.',
+    },
+    {
+      locale: 'zh',
+      label: '已设默认提交身份',
+      summary: '已为此仓库设置默认提交身份 VibeBaton，可用 git config 改成你自己的。',
+    },
+  ] as const)('labels git_identity_defaulted in $locale and resolves its fallback summary', ({
+    locale, label, summary,
+  }) => {
+    expect(translateEventKind('git_identity_defaulted', locale)).toBe(label);
+    expect(formatLiveEventMessage('git_identity_defaulted', '', locale)).toEqual({ summary });
+  });
+});
+
+describe('task commit failure events', () => {
+  test.each([
+    ['en', 'Commit failed, patch saved'],
+    ['zh', '提交失败，改动已存为补丁'],
+  ] as const)('labels task_commit_failed in %s', (locale, label) => {
+    expect(translateEventKind('task_commit_failed', locale)).toBe(label);
+  });
+});
+
 describe('plan lint events', () => {
   test.each([
     {

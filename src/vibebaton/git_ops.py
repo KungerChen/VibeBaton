@@ -14,7 +14,10 @@ import tempfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol, TypedDict
+from typing import TYPE_CHECKING, Any, Protocol, TypedDict
+
+if TYPE_CHECKING:
+    from .config import BatonConfig
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -102,30 +105,62 @@ def is_git_repository(repo: Path) -> bool:
     return result is not None and result.returncode == 0 and result.stdout.strip() == "true"
 
 
-def _run_git(repo: Path, args: list[str], check: bool = True, *, paths: list[str] | None = None) -> subprocess.CompletedProcess[str]:
+def _run_git_bytes(
+    repo: Path,
+    args: list[str],
+    check: bool = True,
+    *,
+    input_bytes: bytes | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    """Run git and return raw byte streams without text newline translation."""
     win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
-    input_bytes = None
-    if paths is not None:
-        args = ["--literal-pathspecs", *args, "--pathspec-from-file=-", "--pathspec-file-nul"]
-        input_bytes = ("\0".join(paths) + "\0").encode("utf-8")
-    text_options = {} if "-z" in args or paths is not None else {"text": True, "encoding": "utf-8", "errors": "replace"}
     proc = subprocess.run(
         ["git", *args],
         cwd=str(repo),
         env=_sanitized_git_env(),
         capture_output=True,
         input=input_bytes,
-        **text_options,
         check=False,
         **win_no_window,
     )
-    if isinstance(proc.stdout, bytes):
+    if check and proc.returncode != 0:
+        detail = (
+            proc.stderr.decode("utf-8", errors="replace").strip()
+            or proc.stdout.decode("utf-8", errors="replace").strip()
+        )
+        raise GitError(f"git {' '.join(args)} failed ({proc.returncode}): {detail}")
+    return proc
+
+
+def _run_git(repo: Path, args: list[str], check: bool = True, *, paths: list[str] | None = None) -> subprocess.CompletedProcess[str]:
+    input_bytes = None
+    if paths is not None:
+        args = ["--literal-pathspecs", *args, "--pathspec-from-file=-", "--pathspec-file-nul"]
+        input_bytes = ("\0".join(paths) + "\0").encode("utf-8")
+    if "-z" in args or paths is not None:
+        raw_proc = _run_git_bytes(repo, args, check=check, input_bytes=input_bytes)
         try:
             # Preserve CR and LF inside NUL-delimited Git filenames.
-            proc = subprocess.CompletedProcess(proc.args, proc.returncode, proc.stdout.decode("utf-8"),
-                                               proc.stderr.decode("utf-8", errors="replace"))
+            return subprocess.CompletedProcess(
+                raw_proc.args,
+                raw_proc.returncode,
+                raw_proc.stdout.decode("utf-8"),
+                raw_proc.stderr.decode("utf-8", errors="replace"),
+            )
         except UnicodeDecodeError as exc:
             raise GitError("Git returned a path that cannot be represented as UTF-8") from exc
+    win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=str(repo),
+        env=_sanitized_git_env(),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        **win_no_window,
+    )
     if check and proc.returncode != 0:
         raise GitError(f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}")
     return proc
@@ -138,6 +173,112 @@ def _branch_exists(repo: Path, branch: str) -> bool:
     return result.returncode == 0
 
 
+_DEFAULT_COMMIT_IDENTITY: tuple[tuple[str, str], ...] = (
+    ("user.name", "VibeBaton"),
+    ("user.email", "vibebaton@localhost"),
+)
+_RUNTIME_BATON_SUBDIRS: tuple[str, ...] = (
+    "guided",
+    "logs",
+    "runs",
+    "ui_rfcs",
+    "prompts",
+    "out",
+    "doctor_smoke",
+)
+_RUNTIME_EXCLUDE_COMMENT = "# VibeBaton runtime (added automatically)"
+
+
+def ensure_commit_identity(repo: Path) -> bool:
+    """Ensure ``user.name`` and ``user.email`` are resolvable for ``repo``, writing repo-local defaults if missing.
+
+    Returns ``False`` immediately without calling ``git config`` when ``is_git_repository(repo)`` is ``False``.
+    For an existing Git worktree, inspects ``git config user.name`` and ``git config user.email`` using the
+    sanitized Git environment and writes only missing or empty keys to ``--local`` config
+    (``VibeBaton`` / ``vibebaton@localhost``), never overwriting existing values. Returns ``True`` iff at
+    least one key was written.
+
+    ``GIT_AUTHOR_*`` and ``GIT_COMMITTER_*`` environment variables are intentionally not consulted: if identity
+    is provided solely via those environment variables, repo-local defaults are still written while Git's
+    commit authorship continues to follow environment variable precedence.
+    """
+    if not is_git_repository(repo):
+        return False
+    wrote = False
+    for key, value in _DEFAULT_COMMIT_IDENTITY:
+        current = _run_git(repo, ["config", key], check=False)
+        if current.returncode != 0 or not current.stdout.strip():
+            _run_git(repo, ["config", "--local", key, value])
+            wrote = True
+    return wrote
+
+
+def _repo_relative_posix(repo_resolved: Path, raw_path: str) -> str | None:
+    text = raw_path.strip()
+    if not text:
+        return None
+    candidate = Path(text)
+    resolved = candidate.resolve() if candidate.is_absolute() else (repo_resolved / candidate).resolve()
+    if not resolved.is_relative_to(repo_resolved):
+        return None
+    rel = resolved.relative_to(repo_resolved).as_posix().strip("/")
+    if not rel or rel == ".":
+        return None
+    return rel
+
+
+def ensure_runtime_excluded(repo: Path, cfg: BatonConfig) -> bool:
+    """Append VibeBaton runtime exclude patterns to the repository's ``info/exclude``.
+
+    Resolves the exclude file with ``rev-parse --git-path info/exclude`` (resolving relative paths
+    against ``repo``, not the process working directory), creates ``info/`` if absent, prefixes patterns
+    with ``rev-parse --show-prefix``, and excludes only VibeBaton runtime directories plus ``db_path*`` and
+    ``worktree_root/`` from ``cfg``. Never excludes ``.baton/baton.toml`` or ``.baton/00_RFC.md``.
+    Skips patterns already present, precedes newly added lines with
+    ``# VibeBaton runtime (added automatically)``, and swallows ``OSError`` / ``GitError`` (returning ``False``).
+    """
+    if not is_git_repository(repo):
+        return False
+    try:
+        exclude_raw = _run_git(repo, ["rev-parse", "--git-path", "info/exclude"]).stdout.strip()
+        if not exclude_raw:
+            return False
+        exclude_candidate = Path(exclude_raw)
+        exclude_path = exclude_candidate if exclude_candidate.is_absolute() else (repo / exclude_candidate)
+
+        prefix = _run_git(repo, ["rev-parse", "--show-prefix"]).stdout.strip().replace("\\", "/").lstrip("/")
+        if prefix and not prefix.endswith("/"):
+            prefix += "/"
+
+        patterns = [f"{prefix}.baton/{subdir}/" for subdir in _RUNTIME_BATON_SUBDIRS]
+        repo_resolved = repo.resolve()
+        db_rel = _repo_relative_posix(repo_resolved, cfg.daemon.db_path)
+        if db_rel:
+            patterns.append(f"{prefix}{db_rel}*")
+        wt_rel = _repo_relative_posix(repo_resolved, cfg.daemon.worktree_root)
+        if wt_rel:
+            patterns.append(f"{prefix}{wt_rel}/")
+
+        exclude_path.parent.mkdir(parents=True, exist_ok=True)
+        existing_text = exclude_path.read_text(encoding="utf-8", errors="replace") if exclude_path.exists() else ""
+        existing_lines = {line.strip() for line in existing_text.splitlines()}
+        missing: list[str] = []
+        for pattern in patterns:
+            if pattern not in existing_lines and pattern not in missing:
+                missing.append(pattern)
+
+        if not missing:
+            return True
+
+        needs_leading_newline = bool(existing_text) and not existing_text.endswith(("\n", "\r"))
+        block = ("\n" if needs_leading_newline else "") + "\n".join([_RUNTIME_EXCLUDE_COMMENT, *missing]) + "\n"
+        with exclude_path.open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write(block)
+        return True
+    except (OSError, GitError):
+        return False
+
+
 def ensure_git_ready(repo: Path, base_branch: str, dev_branch: str) -> str:
     """Verify git repo, enable longpaths on Windows, and ensure dev_branch exists."""
     _run_git(repo, ["rev-parse", "--is-inside-work-tree"])
@@ -145,10 +286,7 @@ def ensure_git_ready(repo: Path, base_branch: str, dev_branch: str) -> str:
 
     head_check = _run_git(repo, ["rev-parse", "-q", "--verify", "HEAD"], check=False)
     if head_check.returncode != 0:
-        for key, value in (("user.name", "VibeBaton"), ("user.email", "vibebaton@localhost")):
-            current_cfg = _run_git(repo, ["config", key], check=False)
-            if current_cfg.returncode != 0 or not current_cfg.stdout.strip():
-                _run_git(repo, ["config", "--local", key, value])
+        ensure_commit_identity(repo)
         _run_git(repo, ["commit", "--allow-empty", "--only", "-q", "-m", "chore: initialize repository"])
 
     # Resolve current branch if base_branch doesn't exist yet

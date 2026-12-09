@@ -45,7 +45,7 @@ function props(overrides: Partial<GuidedLaunchBarProps> = {}): GuidedLaunchBarPr
     panelFailure: MESSAGES.en.guided.m3.recommendation.reasons.synthesizer_credentials_missing,
     providers: ['codex_sub'], catalog: BUILTIN_MODEL_CATALOG,
     profiles: [{ id: 'one', name: 'My team', roles: lineup.roles, model_overrides: lineup.model_overrides!, updated_at: 1 }],
-    pending: false, disabled: false, onLineupChange: vi.fn(), onModeChange: vi.fn(),
+    pending: false, disabled: false, configIsDefault: false, onLineupChange: vi.fn(), onModeChange: vi.fn(),
     onSwitch: vi.fn(), onDismissSwitch: vi.fn(), onLaunch: vi.fn(),
     ...overrides,
   };
@@ -135,6 +135,81 @@ describe('GuidedLaunchBar', () => {
     const locked = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ recommendation: panel, panelFailure: null, pending: true })));
     expect(pill(locked)).not.toContain(hint);
     expect(renderToStaticMarkup(createElement(GuidedLaunchBar, props({ panelFailure: null }))).includes(hint)).toBe(false);
+  });
+});
+
+describe('default project lineup notice', () => {
+  test.each(['en', 'zh'] as const)('shows the notice and a project-config link in %s', (locale) => {
+    vi.stubGlobal('window', { localStorage: { getItem: () => locale } });
+    try {
+      const html = renderToStaticMarkup(createElement(I18nProvider, {
+        children: createElement(GuidedLaunchBar, props({ configIsDefault: true, onOpenBudget: vi.fn() })),
+      }));
+      const launch = MESSAGES[locale].guided.m3.launch;
+      expect(html).toContain(launch.defaultLineupNotice);
+      const button = /<button[^>]*\sdata-open-project-config[^>]*>(.*?)<\/button>/.exec(html);
+      assert(button);
+      expect(button[0]).toContain('guided-launch-bar__link');
+      expect(button[1]).toBe(launch.defaultLineupOpenConfig);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test('renders independently of the lineup budget sentence', () => {
+    const notice = MESSAGES.en.guided.m3.launch.defaultLineupNotice;
+    const withoutBudget = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ configIsDefault: true })));
+    expect(withoutBudget).toContain(notice);
+    expect(withoutBudget).not.toContain('data-lineup-budget');
+    for (const variant of [{ ...lineup, budget: 'eco' as const }, { ...lineup, customized: true }]) {
+      const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ configIsDefault: true, lineup: variant })));
+      expect(html).toContain('data-lineup-budget');
+      expect(html).toContain(notice);
+    }
+  });
+
+  test('renders neither the notice nor the link when the config is not the default', () => {
+    const launch = MESSAGES.en.guided.m3.launch;
+    for (const configIsDefault of [false, undefined]) {
+      const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ configIsDefault, onOpenBudget: vi.fn() })));
+      expect(html).not.toContain(launch.defaultLineupNotice);
+      expect(html).not.toContain(launch.defaultLineupOpenConfig);
+      expect(html).not.toContain('data-open-project-config');
+    }
+  });
+
+  test('shows the notice alone when there is no project-config action', () => {
+    const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ configIsDefault: true })));
+    expect(html).toContain(MESSAGES.en.guided.m3.launch.defaultLineupNotice);
+    expect(html).not.toContain('data-open-project-config');
+  });
+
+  test('the project-config link calls onOpenBudget', async () => {
+    const onOpenBudget = vi.fn();
+    const document = new TestDocument();
+    const window = Object.assign(new EventTarget(), document.defaultView, {
+      localStorage: { getItem: () => 'en' },
+    });
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as HTMLElement);
+    try {
+      await act(async () => root.render(createElement(I18nProvider, {
+        children: createElement(GuidedLaunchBar, props({ configIsDefault: true, onOpenBudget })),
+      })));
+      const link = collectElements(container, (element) => element.tagName === 'BUTTON'
+        && element.hasAttribute('data-open-project-config'))[0];
+      assert(link);
+      expect(link.textContent).toBe(MESSAGES.en.guided.m3.launch.defaultLineupOpenConfig);
+      await act(async () => link.dispatchEvent(new Event('click', { bubbles: true })));
+      expect(onOpenBudget).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
   });
 });
 

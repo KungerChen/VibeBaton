@@ -367,6 +367,8 @@ export interface GuidedBrainstormStepProps {
   onCarryDraft?(draft: string): void;
   onLabLineupApplied?: (kept: string[]) => void;
   defaultsVersion?: number;
+  /** This project has no config of its own yet, so the launch bar says the default lineup is used. */
+  configIsDefault?: boolean;
   locale: Locale;
   lineup: RecommendedLineup;
   /** Warnings accompany a successful launch when a role starts on its ready fallback. */
@@ -680,7 +682,7 @@ function GuidedBrainstormWithSession(props: GuidedBrainstormStepProps & { servic
 
 function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [], api, projectPath, services, guidedSession,
   onBusyChange,
-  labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, allowReplanLaunch = false, onOpenBudget, launchBlock = null,
+  labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, configIsDefault = false, allowReplanLaunch = false, onOpenBudget, launchBlock = null,
   onOpenSetup, onOpenProviders, launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
   workspaceSwitchPending = false }:
   GuidedBrainstormStepProps & { services: GuidedBrainstormServices; guidedSession: GuidedSessionState }) {
@@ -1731,7 +1733,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             leanTeam={flow !== 'inherited' && flow?.flow === 'lean'}
             confirmation={confirmation} onConfirm={launch} onCancelConfirm={closeConfirmation}
             onBindingRowChange={pendingLaunch ? undefined : changeRow}
-            budget={budgetLabel} runLimits={limitsLabel} onOpenBudget={onOpenBudget} />
+            budget={budgetLabel} runLimits={limitsLabel} onOpenBudget={onOpenBudget} configIsDefault={configIsDefault} />
         ) : null}
         {shownRecommendation && launchBlock ? (
           <div className="guided-brainstorm__failure guided-brainstorm__failure--launch-blocked" role="alert">

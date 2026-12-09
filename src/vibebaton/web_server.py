@@ -78,6 +78,8 @@ from .git_ops import (
     _detach_shared_node_modules,
     backup_tag_name,
     create_backup_tag,
+    ensure_commit_identity,
+    ensure_runtime_excluded,
     integrate_in_isolated_worktree,
     is_git_repository,
     squash_in_isolated_worktree,
@@ -1270,7 +1272,7 @@ def _gate_integrated_commit(
                 _git_stdout(repo, "worktree", "remove", "--force", "--", str(worktree))
 
 
-def _workspace_info(repo: Path) -> dict[str, Any]:
+def _workspace_info(repo: Path, *, config_path: Path | None = None) -> dict[str, Any]:
     is_git = is_git_repository(repo)
     branch = None
     has_commits = False
@@ -1280,30 +1282,26 @@ def _workspace_info(repo: Path) -> dict[str, Any]:
             branch = head.stdout.strip() or None
         verify = _git(repo, "rev-parse", "-q", "--verify", "HEAD")
         has_commits = verify is not None and verify.returncode == 0
-    return {
+    info: dict[str, Any] = {
         "path": str(repo),
         "is_git_repo": is_git,
         "branch": branch,
         "has_commits": has_commits,
         "has_rfc": (repo / RFC_RELATIVE_PATH).is_file(),
     }
-
-
-_DEFAULT_GIT_IDENTITY = (("user.name", "VibeBaton"), ("user.email", "vibebaton@localhost"))
+    if config_path is not None:
+        info["config_is_default"] = _is_example_config(config_path)
+    return info
 
 
 def _make_first_commit(repo: Path) -> str | None:
     """Give a repository without commits an empty root commit; return a short error, or None.
 
     The user's files are never staged. When git resolves no ``user.name``/``user.email`` (global or
-    local), a repo-local default identity is written first; an existing identity is never replaced.
+    local), ``ensure_commit_identity`` writes a repo-local default identity first; an existing identity
+    is never replaced.
     """
-    for key, value in _DEFAULT_GIT_IDENTITY:
-        current = _git(repo, "config", key)
-        if current is None:
-            return "git is not available"
-        if current.returncode != 0 or not current.stdout.strip():
-            _git(repo, "config", "--local", key, value)
+    ensure_commit_identity(repo)
     commit = _git(repo, "commit", "--allow-empty", "--only", "-q", "-m", "chore: initialize repository")
     if commit is None or commit.returncode != 0:
         detail = "git is not available" if commit is None else (commit.stderr or commit.stdout).strip()
@@ -1603,9 +1601,13 @@ def _set_toml_role_keys(text: str, role: str, updates: dict[str, str]) -> str:
     return _set_toml_table_keys(text, ("roles", role), updates)
 
 
-def _editable_config_path(repo: Path, active_path: Path) -> Path:
+def _is_example_config(config_path: Path) -> bool:
     example_path = (Path(__file__).resolve().parents[2] / "baton.example.toml").resolve()
-    if active_path != example_path and active_path.exists():
+    return config_path.resolve() == example_path
+
+
+def _editable_config_path(repo: Path, active_path: Path) -> Path:
+    if not _is_example_config(active_path) and active_path.exists():
         return active_path
     path = (repo / ".baton" / "baton.toml").resolve()
     if not path.is_relative_to(repo):
@@ -2204,7 +2206,9 @@ def _validate_workspace_path(raw: str) -> Path:
     return repo
 
 
-def _switch_workspace_locked(server: _CanvasHTTPServer, target: Path) -> _JsonResponse:
+def _switch_workspace_locked(
+    server: _CanvasHTTPServer, target: Path, *, include_config_default: bool = False,
+) -> _JsonResponse:
     """Rebind the workspace under the caller's launch and configuration locks."""
     explicit = getattr(server, "explicit_config_path", None)
     try:
@@ -2216,14 +2220,17 @@ def _switch_workspace_locked(server: _CanvasHTTPServer, target: Path) -> _JsonRe
     server.repo_path = target
     server.loader = loader
     server.store = store
+    if is_git_repository(target):
+        ensure_runtime_excluded(target, loader.current)
     server.workspace_generation += 1
-    return 200, {**_workspace_info(server.repo_path), "generation": server.workspace_generation}
+    config_path = loader.path if include_config_default else None
+    return 200, {**_workspace_info(server.repo_path, config_path=config_path), "generation": server.workspace_generation}
 
 
 def _current_workspace_info(server: _CanvasHTTPServer) -> dict[str, Any]:
     with server.config_lock:
-        repo, generation = server.repo_path, server.workspace_generation
-    return {**_workspace_info(repo), "generation": generation}
+        repo, generation, config_path = server.repo_path, server.workspace_generation, server.loader.path
+    return {**_workspace_info(repo, config_path=config_path), "generation": generation}
 
 
 @dataclass(frozen=True)
@@ -3375,7 +3382,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _switch_workspace(self, raw: str) -> _JsonResponse:
         target = _validate_workspace_path(raw)
         with self.server._launch_lock, self.server.config_lock:
-            return _switch_workspace_locked(self.server, target)
+            return _switch_workspace_locked(self.server, target, include_config_default=True)
 
     def _post_workspace_select(self) -> None:
         raw = _text_field(self._read_json_body(), "path")
@@ -5383,6 +5390,8 @@ class VibeBatonWebServer:
             credentials_path=credentials_path, assistant_config_path=assistant_config_path,
             assistant_profile_path=assistant_profile_path, provider_probe=provider_probe,
         )
+        if is_git_repository(self.server.repo_path):
+            ensure_runtime_excluded(self.server.repo_path, self.server.loader.current)
         raw_host = host.strip()
         unbracketed = raw_host[1:-1] if raw_host.startswith("[") and raw_host.endswith("]") else raw_host
         if unbracketed in ("0.0.0.0", ""):
