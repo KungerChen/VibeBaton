@@ -505,12 +505,14 @@ class VibeBatonMCPServer:
             action = str(args["action"])
             if action == "pause":
                 store.pause_run(rid, summary="Paused by user/host")
+                store.log_event(rid, "run_paused", actor="human", message="Run pause requested via MCP")
                 return {"run_id": rid, "status": "PAUSED"}
             if action == "resume":
                 run = store.get_run(rid)
                 if run and run["status"] == RunStatus.PAUSED.value:
                     _await_executor_exit(store, rid)
                 store.resume_run(rid)
+                store.log_event(rid, "run_resumed", actor="human", message="Run resume requested via MCP")
                 with store.daemon_launch(rid, RunStatus.PAUSED):
                     pid = _spawn_detached_daemon(repo, cfg_path, rid)
                 return {"run_id": rid, "status": "RESUMED", "daemon_pid": pid}

@@ -792,8 +792,8 @@ class StateStore:
                          (TaskStatus.FAILED.value, now, run_id, TaskStatus.RUNNING.value))
             conn.execute("UPDATE runs SET status = ?, result_sha = ?, summary = ?, updated_at = ?, finished_at = ? WHERE id = ?",
                          (RunStatus.SUPERSEDED.value, sha, row["summary"] or "Stopped for replan", now, now, run_id))
-            conn.execute("INSERT INTO events (run_id, kind, message, created_at) VALUES (?, ?, ?, ?)",
-                         (run_id, "run_stopped_for_replan", "Stopped for replan", now))
+            conn.execute("INSERT INTO events (run_id, kind, actor, message, created_at) VALUES (?, ?, ?, ?, ?)",
+                         (run_id, "run_stopped_for_replan", "human", "Stopped for replan", now))
 
     def abort_run_stop(self, run_id: str, reason: str) -> None:
         """Clear an uncompletable stop request and mark the run FAILED so the repository is not stranded."""
