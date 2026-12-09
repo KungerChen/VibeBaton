@@ -4514,3 +4514,31 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 用种子在 7862 端口临时起 Studio，调 `/api/runs/start`（overnight），发车后关掉 7862；
   - 角色与模型沿用用户在本地 `.baton/baton.toml` 中的配置，未改动。
 - **运行**：`run-request-971f9c2817af59c28d2c480cf38d735e04332fb6f50fa9fe3bece711ae626c9a`，start_sha = `a1ec524`（与 main HEAD 一致）；状态 PLANNING，规划员为 fable@high。
+
+<a id="20261209-090815-p19-merged"></a>
+### [20261209-090815-p19-merged] Phase 19 终审合入：新项目首跑可靠性
+
+- **运行经过**：
+  - m1 一次通过（4 个任务）；
+  - m2 的任务和门禁都通过，但里程碑评审驳回：诊断提示词的路径改写漏了 `file:///D:/...` 这种 URI。修复轮由 agy gemini-4-hydrogen@high 执行，跑了 1045 秒后卡在「root agent idle; waiting for 1 background task(s) to finish」，m2 失败；
+  - 自动诊断（agy gemini-4-neon@medium）结论为 undetermined。按推荐值点了「重试」，修复轮重跑 793 秒成功，评审通过；
+  - m3 一次通过（4 个任务）。
+- **人工介入**：1 次，类别为 failure_action，即那次重试。
+- **新发现**：agy 执行者会卡在「等后台任务」上，直到超时才结束；值得后续单独处理。另外我用来等诊断的循环监听了错误的事件名（实际是 `failure_diagnosis_completed`），所以没能及时发现运行已进入终审。
+- **独立复核**（在运行分支的临时工作树上）：
+  - `run_tests_parallel.py`：2517 项 OK（skipped 11，flaky 1）；
+  - `npm test`：2443 项通过；
+  - typecheck 通过；
+  - 抽查 diagnosis.py，已覆盖 file:// URI。
+- **终审**：
+  1. 21 个文件先做字节备份；
+  2. stash 已跟踪文件，并 stash -u 未跟踪的 research_notes、windows_icon.py、.baton/guided；
+  3. finalize approve，合并提交为 `f9f3308`；
+  4. 依次 pop 两个 stash，自动合并无冲突。
+  - 复核结果：另一会话的 18 个独立文件，去掉 CR 后与备份一致。重叠的 3 个文件（GuidedBrainstormStep.tsx、GuidedLaunchBar.tsx、messages.ts）里，那个会话的改动完整保留。
+- **收尾**：
+  - 推送 main（09b4fc0..f9f3308）；
+  - 前端重新构建；
+  - 7860 上的 Studio 重启，health 200；
+  - promote-seed 到 HEAD，engine、git_ops、diagnosis 三个文件的哈希一致。
+- **未做**：RFC 要求的合入后人工实测还没做，包括：没有身份的试点克隆首跑；提交失败时 agy 诊断能否读到补丁。
