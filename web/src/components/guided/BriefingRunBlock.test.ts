@@ -167,3 +167,71 @@ describe('BriefingRunBlock gate environment waiting', () => {
     expect(html).not.toContain('Raw gate notice');
   });
 });
+
+describe('BriefingRunBlock human interventions', () => {
+  const interventions = {
+    total: 4,
+    by_category: {
+      decision: 3,
+      failure_action: 1,
+      run_control: 0,
+      outcome: 0,
+      policy: 0,
+      scope_extension: 0,
+    },
+    required_signoffs: 1,
+  };
+
+  function renderInterventions(
+    locale: Locale,
+    humanInterventions?: NonNullable<BriefingRunBlockProps['run']['human_interventions']>,
+    humanApprovals?: number,
+  ) {
+    return renderToStaticMarkup(createElement(BriefingRunBlock, {
+      run: {
+        ...digest,
+        ...(humanInterventions ? { human_interventions: humanInterventions } : {}),
+        ...(humanApprovals !== undefined ? { human_approvals: humanApprovals } : {}),
+      },
+      locale, cursorEventId: since.event_id,
+      onOpenRun: vi.fn(), onOpenItem: vi.fn(), onMarkRead: vi.fn(),
+    }));
+  }
+
+  test('shows the total with only the non-zero categories and the exclusion note', () => {
+    const html = renderInterventions('en', interventions);
+    expect(html).toContain('Human interventions');
+    expect(html).toContain('Human interventions 4 (decisions 3 · failure actions 1)');
+    expect(html).toContain('Excludes manual changes made outside the engine');
+    expect(html).not.toContain('run control');
+    expect(html).not.toContain('outcomes');
+    expect(html).not.toContain('policy changes');
+    expect(html).not.toContain('scope extensions');
+  });
+
+  test('shows zero without a category breakdown', () => {
+    const html = renderInterventions('en', {
+      total: 0,
+      by_category: {
+        decision: 0, failure_action: 0, run_control: 0, outcome: 0, policy: 0, scope_extension: 0,
+      },
+      required_signoffs: 0,
+    });
+    const line = html.split('data-briefing-human-interventions="0">')[1]?.split('</p>')[0];
+    expect(line).toBe('Human interventions 0 · Excludes manual changes made outside the engine');
+  });
+
+  test('omits the line for a response without human_interventions and keeps approval activity', () => {
+    const html = renderInterventions('en', undefined, 2);
+    expect(html).not.toContain('Human interventions');
+    expect(html).toContain('data-policy-count="human_approvals"');
+    expect(html).toContain('<dt>Human approval</dt><dd>2</dd>');
+  });
+
+  test('localizes the label in zh', () => {
+    const html = renderInterventions('zh', interventions);
+    expect(html).toContain('人工介入');
+    expect(html).toContain('不含引擎外的手工修改');
+    expect(html).not.toContain('Human interventions');
+  });
+});

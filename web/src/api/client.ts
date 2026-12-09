@@ -158,7 +158,22 @@ export interface RunApprovalState {
   open_decisions?: OpenDecision[];
 }
 
-export type RunSnapshot = LiveRunSnapshot & RunApprovalState;
+export interface HumanInterventions {
+  total: number;
+  by_category: {
+    decision: number;
+    failure_action: number;
+    run_control: number;
+    outcome: number;
+    policy: number;
+    scope_extension: number;
+  };
+  required_signoffs: number;
+}
+
+export type RunSnapshot = LiveRunSnapshot & RunApprovalState & {
+  human_interventions?: HumanInterventions;
+};
 
 export interface UpdateRunApprovalPolicyRequest {
   gates: readonly ApprovalGate[];
@@ -984,6 +999,7 @@ export interface BriefingRunDigest {
   has_failure: boolean;
   has_waiting: boolean;
   target: { stage: 'build' | 'signoff' };
+  human_interventions?: HumanInterventions;
 }
 
 export interface BriefingResponse {

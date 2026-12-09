@@ -13,7 +13,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import {
   ApiError, BatonApiClient, type ArtifactText, type EvidenceCriterion, type FinalizeResult, type GateCommandResult,
-  type LineageRunSnapshot, type RollbackMode, type RunTranslationsResponse,
+  type HumanInterventions, type LineageRunSnapshot, type RollbackMode, type RunTranslationsResponse,
 } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { setExpressionStyle } from '../../lib/expressionStyle';
@@ -462,6 +462,85 @@ test('an environment error leaves the sign-off item unfinished and names the che
   expect(html()).toContain('Checks could not run');
   expect(html()).toContain('Incomplete or needs checking');
   expect(html()).not.toContain('No unfinished items recorded.');
+});
+
+describe('human interventions', () => {
+  const interventions: HumanInterventions = {
+    total: 5, required_signoffs: 1,
+    by_category: { decision: 3, failure_action: 0, run_control: 2, outcome: 0, policy: 0, scope_extension: 0 },
+  };
+
+  /** The interventions note's own text, so a category is checked where it would be written. */
+  function interventionNote(markup: string): string {
+    const match = /guided-sign-off__kpi-note">([^<]*)<\/span>/.exec(markup);
+    assert(match, 'Expected the interventions note');
+    return match[1];
+  }
+
+  test('names the non-zero categories in a fixed order, the sign-off count and what the count leaves out', () => {
+    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
+      lineage: { ...lineage, human_interventions: interventions },
+    })));
+    expect(markup.match(/class="guided-sign-off__kpi"/g)).toHaveLength(4);
+    expect(markup).toContain(MESSAGES.en.guided.signOff.kpiHumanInterventions);
+    expect(markup).toContain('guided-sign-off__kpi-value">5</strong>');
+    expect(interventionNote(markup)).toBe('decisions 3 · run control 2 · 1 required sign-off · '
+      + 'Excludes manual changes made outside the engine');
+    for (const zero of [MESSAGES.en.guided.signOff.interventionFailureAction,
+      MESSAGES.en.guided.signOff.interventionOutcome, MESSAGES.en.guided.signOff.interventionPolicy,
+      MESSAGES.en.guided.signOff.interventionScopeExtension]) {
+      expect(interventionNote(markup)).not.toContain(zero);
+    }
+  });
+
+  test('a zero total keeps the cell and shows only the zero sign-off count and the exclusion', () => {
+    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
+      lineage: { ...lineage, human_interventions: {
+        total: 0, required_signoffs: 0,
+        by_category: { decision: 0, failure_action: 0, run_control: 0, outcome: 0, policy: 0, scope_extension: 0 },
+      } },
+    })));
+    expect(markup).toContain(MESSAGES.en.guided.signOff.kpiHumanInterventions);
+    expect(markup).toContain('guided-sign-off__kpi-value">0</strong>');
+    expect(interventionNote(markup)).toBe('0 required sign-offs · Excludes manual changes made outside the engine');
+    for (const label of [MESSAGES.en.guided.signOff.interventionDecision,
+      MESSAGES.en.guided.signOff.interventionFailureAction, MESSAGES.en.guided.signOff.interventionRunControl,
+      MESSAGES.en.guided.signOff.interventionOutcome, MESSAGES.en.guided.signOff.interventionPolicy,
+      MESSAGES.en.guided.signOff.interventionScopeExtension]) {
+      expect(interventionNote(markup)).not.toContain(label);
+    }
+  });
+
+  test('a snapshot without the counts hides the cell and leaves the approval activity unchanged', () => {
+    const activity = signOffApprovalActivity([
+      { kind: 'approval_policy_updated', actor: 'engine' },
+      { kind: 'human_decision', actor: 'human', payload: { decision: 'approve', source: 'human' } },
+      { kind: 'auto_approved', actor: 'engine' },
+      { kind: 'scope_deferred', actor: 'engine' },
+      { kind: 'final_gate_approved', actor: 'human' },
+    ]);
+    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
+      lineage: { ...lineage, approvalActivity: activity },
+    })));
+    expect(markup.match(/class="guided-sign-off__kpi"/g)).toHaveLength(3);
+    expect(markup).not.toContain(MESSAGES.en.guided.signOff.kpiHumanInterventions);
+    expect(markup).not.toContain(MESSAGES.en.guided.signOff.interventionExcludesNote);
+    expect(markup).toContain('data-approval-activity="run-42"');
+    expect(markup).toContain('Human approval</dt><dd>2');
+    expect(markup).toContain('Policy auto-handled</dt><dd>2');
+    expect(markup).toContain('guided-sign-off__kpi-value">12/12</strong>');
+  });
+
+  test('renders the same counts and categories in Chinese', () => {
+    const copy = MESSAGES.zh.guided.signOff;
+    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
+      locale: 'zh', lineage: { ...lineage, human_interventions: interventions },
+    })));
+    expect(markup).toContain(copy.kpiHumanInterventions);
+    expect(markup).toContain('guided-sign-off__kpi-value">5</strong>');
+    expect(interventionNote(markup))
+      .toBe('决策 3 · 运行控制 2 · 终审签收 1 次 · ' + copy.interventionExcludesNote);
+  });
 });
 
 function outcomeBlock() {

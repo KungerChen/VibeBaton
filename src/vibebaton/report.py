@@ -11,6 +11,7 @@ from typing import Any, NotRequired, TypedDict
 
 from . import pricing
 from .db import DECISION_DETAIL_KEYS, StateStore
+from .interventions import count_human_interventions
 
 _INVOKING_RE = re.compile(r"Invoking\s+([^\s(]+)\s*\(([^/]+)/([^)]+)\)")
 _COMPLETED_RE = re.compile(r"Completed\s+([^\s(]+)\s*\(([^/]+)/([^)]+)\)")
@@ -1290,6 +1291,10 @@ def derive_briefing(
                 "counts": counts,
                 "open_scope_deferrals": sum(item["resolved_event_id"] is None for item in scope_deferrals),
                 "human_approvals": human_approvals,
+                "human_interventions": count_human_interventions(
+                    run_history,
+                    since_event_id=since["event_id"] if since else None,
+                ),
                 "policy_auto_handled": (
                     approval_counts["auto_approved"] + approval_counts["scope_deferred"] + policy_applied_approvals
                 ),
@@ -1546,6 +1551,7 @@ def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> 
         )
 
     summary_index = len(lines) - 1 if run.get("summary") else None
+    lines.extend(_human_interventions_section(events, lang=locale))
     lines.extend(_smart_allocation_summary(events, lang=locale))
     lines.extend(_token_cost_section(telemetry["billing"], telemetry["models"], lang=locale))
     lines.extend(_conflict_section(telemetry.get("conflicts"), lang=locale))
@@ -1756,6 +1762,60 @@ def _build_zh_report(
     if run.get("summary"):
         lines.extend(["", "## 运行总结", "", _localized_summary(str(run["summary"]), "zh")])
     return lines
+
+
+_INTERVENTION_CATEGORY_LABELS: dict[str, tuple[tuple[str, str], ...]] = {
+    "zh": (
+        ("decision", "决策"),
+        ("failure_action", "失败处置"),
+        ("run_control", "运行控制"),
+        ("outcome", "改动结果"),
+        ("policy", "策略修改"),
+        ("scope_extension", "单独扩权"),
+    ),
+    "en": (
+        ("decision", "decisions"),
+        ("failure_action", "failure actions"),
+        ("run_control", "run control"),
+        ("outcome", "outcomes"),
+        ("policy", "policy changes"),
+        ("scope_extension", "scope extensions"),
+    ),
+}
+
+
+def _human_interventions_section(events: list[dict[str, Any]], *, lang: str = "en") -> list[str]:
+    """Format the battle-report human-interventions section when total > 0."""
+    summary = count_human_interventions(events)
+    total = summary["total"]
+    if total <= 0:
+        return []
+
+    locale = normalize_report_lang(lang)
+    by_category = summary["by_category"]
+    signoffs = summary["required_signoffs"]
+    details = " · ".join(
+        f"{label} {by_category[category]}"
+        for category, label in _INTERVENTION_CATEGORY_LABELS[locale]
+        if by_category[category] > 0
+    )
+
+    if locale == "zh":
+        signoff_clause = f"；另有终审签收 {signoffs} 次" if signoffs > 0 else ""
+        line = f"- 人工介入 {total} 次（{details}）{signoff_clause}。不含引擎外的手工修改。"
+        return ["", "## 人工介入", "", line]
+
+    intervention_word = "intervention" if total == 1 else "interventions"
+    if signoffs > 0:
+        signoff_word = "sign-off" if signoffs == 1 else "sign-offs"
+        signoff_clause = f"; plus {signoffs} required {signoff_word}"
+    else:
+        signoff_clause = ""
+    line = (
+        f"- {total} human {intervention_word} ({details}){signoff_clause}. "
+        "Excludes manual changes made outside the engine."
+    )
+    return ["", "## Human interventions", "", line]
 
 
 def _smart_allocation_summary(events: list[dict[str, Any]], *, lang: str = "en") -> list[str]:
