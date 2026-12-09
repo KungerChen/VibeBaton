@@ -352,8 +352,10 @@ def _milestone_failure_facts(milestone: Mapping[str, Any], current: Iterable[dic
         if kind == "milestone_rejected":
             rejections.append({"event_id": int(event["id"]), "actor": event["actor"], "message": event["message"][:2000]})
         elif kind == "role_invoked" and not event["task_id"]:
+            # The reviewer is invoked after each repair, so keep the last repair key rather than the last key.
             key = _payload(event).get("artifact_key")
-            artifact_key = key if isinstance(key, str) and key.startswith(artifact_prefix) else None
+            if isinstance(key, str) and key.startswith(artifact_prefix):
+                artifact_key = key
         elif kind == "milestone_fix_round":
             fix_rounds.append({"round": _payload(event).get("round"), "outcome": "unknown", "actor": None, "message": None})
         elif kind in _FIX_OUTCOMES and fix_rounds and fix_rounds[-1]["outcome"] == "unknown":

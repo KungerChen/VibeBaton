@@ -342,7 +342,22 @@ class MilestoneFailureFactsTests(unittest.TestCase):
             fixture.run_id, "role_invoked", milestone_id="M3", payload={"artifact_key": "milestone_m3_fix_r2"},
         )
         facts = diagnosis.failure_facts(fixture.store, fixture.run_id)
-        self.assertIsNone(facts["milestones"][-1]["last_fix_artifact_key"])
+        self.assertEqual(facts["milestones"][-1]["last_fix_artifact_key"], "milestone_M3_fix_r1")
+
+    def test_artifact_survives_the_review_invoked_after_the_repair(self) -> None:
+        # e4dcb6 shape: fix r1 -> review r1 -> rejected; the review invocation has no task id either.
+        fixture = build_milestone_failure(
+            self.repo, milestone_id="M3", passed_milestone_ids=("M2",), current_events=(
+                MilestoneEvent("milestone_fix_round", payload={"round": 1}),
+                MilestoneEvent("role_invoked", payload={"artifact_key": "milestone_M3_fix_r1"}),
+                MilestoneEvent("milestone_fix_applied", "Applied remediation round 1.", EXECUTOR),
+                MilestoneEvent("role_invoked", payload={"artifact_key": "milestone_M3_review_r1"}),
+                MilestoneEvent("milestone_rejected", "Still broken.", REVIEWER),
+            ),
+        )
+
+        facts = diagnosis.failure_facts(fixture.store, fixture.run_id)
+        self.assertEqual(facts["milestones"][-1]["last_fix_artifact_key"], "milestone_M3_fix_r1")
 
     def test_prompt_facts_scrub_paths_in_nested_milestone_evidence(self) -> None:
         worktree_root = self.repo / "worktrees"
