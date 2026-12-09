@@ -331,7 +331,7 @@ export function BriefingRunBlock({
       .join(' · ')
     : '';
   const interventionSummary = interventions
-    ? `${copy.humanInterventions} ${interventions.total}${interventionBreakdown ? ` (${interventionBreakdown})` : ''}`
+    ? `${copy.humanInterventions} ${interventions.total}${interventionBreakdown ? (locale === 'zh' ? `（${interventionBreakdown}）` : ` (${interventionBreakdown})`) : ''}`
       + ` · ${signOffCopy.interventionExcludesNote}`
     : null;
 

@@ -233,5 +233,6 @@ describe('BriefingRunBlock human interventions', () => {
     expect(html).toContain('人工介入');
     expect(html).toContain('不含引擎外的手工修改');
     expect(html).not.toContain('Human interventions');
+    expect(html).toContain('人工介入 4（决策 3 · 失败处置 1）');
   });
 });
