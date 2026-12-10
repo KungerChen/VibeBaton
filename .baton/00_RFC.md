@@ -1,404 +1,746 @@
-# VibeBaton Studio Workbench, Phase 21: 终审在后台跑，看得见进度
+# VibeBaton Studio Workbench, Phase 22: 场景模式——按任务领域分配执行与审核模型
 
-- **状态**：已立项生效。Phase 20 的 RFC 归档为 [docs/RFC_STUDIO_WORKBENCH_P20.md](../docs/RFC_STUDIO_WORKBENCH_P20.md)。2026-12-09 用户离开 8 小时，授权按推荐值继续自举优化，文末三项取推荐值 A。初稿经两轮对抗复核：第一轮后端、前端各一份（阻断 10 处，应修 17 处，小问题 14 处），第二轮核对一致性（阻断 3 处，应修 12 处，小问题 7 处），已全部改入。
-- **来源**：[下一步分析](../docs/NEXT_STEPS_ANALYSIS.md) 第 8.3 节候选 C，以及 P20 终审的实测。
-- **代码事实**：按 2026-12-09 的 `main`（`2c5a3a0`）核对。行号会漂移，以符号名为准。
+- **状态**：已立项生效。Phase 21 的 RFC 归档为 [docs/RFC_STUDIO_WORKBENCH_P21.md](../docs/RFC_STUDIO_WORKBENCH_P21.md)。2026-12-09 用户提出需求并给定六组默认模型，离开前授权按推荐值自定；Phase 21 于 2026-12-10 合入后立项。文末列出期间自行拍板的决策，等用户复核。初稿经两轮对抗复核：第一轮后端、前端各一份（阻断 10 处，应修 19 处，小问题 18 处），第二轮核对一致性（阻断 2 处，应修 7 处，小问题 13 处），已全部改入。
+- **来源**：用户 2026-12-09 的需求（原话见文末「需求原文」）。
+- **代码事实**：按 2026-12-09 的 `main`（`9c28345`）核对，Phase 21 合入后又按 2026-12-10 的 `main`（`f2a8a7e`）复核：本文引用的引擎、设置、排名和前端文件在这期间没有变化，`web_server.py` 的几个落点按符号名重新核过。行号会漂移，以符号名为准。
+
+### 评审口径
+
+本期动到任务派发的并发路径：供应方槽位、冷却、多个目标依次尝试。Phase 21 的教训是，并发边界如果不先划线，修复会越补越多。所以「Constraints」里有一节「必须保证与只需接受」，把两类情形分开列了出来。里程碑评审请以那一节和验收标准为准：
+
+- 违反「必须保证」的任何一条、验收标准没有满足、或者真实的功能错误，是阻断项。
+- 「只需接受」里列出的情形不是缺陷。
+- 两张清单都没有提到的并发交错，只要不违反 Goal 7（没开场景模式时不变）和 Goal 2（场景目标失败后一定落回阵容），就不算阻断项，请写进建议。
 
 ### 动机
 
-终审批准（`POST /api/runs/{id}/finalize`，`action: "approve"`）是一个同步请求。base 有漂移时，它会在请求线程里把运行链上的门禁全部重跑一遍：
+现在一次运行里，每个角色只有一个模型：
 
-- P20 的运行 `run-request-…09e0e0` 终审在服务端跑了约 45 分钟：15 条门禁，其中两次全量回归，每次约 20 分钟。4806fec 去重后仍剩一次全量。宿主的客户端请求中途超时，服务端照样跑完并合入了，客户端只能查数据库才知道结果。
-- 整个批准过程持有服务端全局锁 `_launch_lock`（`_dispatch` 处理 `_post_run_finalize` 时加锁）。门禁跑多久，发车、暂停、改审批策略、切换工作区等请求就得等多久。
-- 终审门禁不写 `gate_started`，也不写实时日志：`_gate_integrated_commit` 调 `run_gate_suite` 时没有传 `on_command_start`。签收页只有一个「处理中」按钮。刷新页面后这个状态就丢了：运行仍是 `READY_FOR_FINAL_GATE`，批准按钮又能点，页面上看不出门禁还在跑。
-- 门禁命令没能启动时（`GATE_EXECUTION_FAILED`），签收页只显示「整合后的检查无法运行」，即使响应里带了 `gates` 也不列出来：`approvalFailure` 没有映射这个错误码。
+- Guided 发车时阵容的 `model_overrides` 覆盖全部角色，`_resolve_task_worker_model` 的第一个分支（`role_name in overrides`）直接返回阵容里的模型。所以后端、前端、文案任务都由同一个执行模型做，由同一个模型审。
+- 各家模型在不同领域的差距是实测存在的。本机 Arena 缓存（2026-12-08、12-09 的榜）：
+  - 网页开发榜（`webdev/overall`）：Claude Fable 5.2 第 1，Claude Opus 5.5 第 2，GPT-6.2 Astra 第 4，Gemini 4 Neon 第 6。
+  - 文字写作榜（`text/creative_writing`）：Gemini 4 Carbon 第 1，Claude Opus 5.5 第 2，Gemini 4 Neon 第 4，GPT-6.2 Astra 第 73。
+- 用户给定了一张按「领域 × 级别」分工的默认表，并要求：
+  - 每个场景模型不可用时都落回阵容；
+  - 可用模型够多时弹一次提醒，由系统按排名推荐分工，用户选「开启」才生效。
 
 ## Goals
 
-1. 签收页批准时，请求在同步检查结束后立即返回。集成和门禁放到 Studio 服务进程的后台线程里跑，结束后照旧写 `final_gate_approved`，或者写一个新的失败事件。
-2. 门禁期间不持有 `_launch_lock`。
-3. 进度可见：每条终审门禁都写 `gate_started`（scope 为 `final`）和实时日志；签收页显示所处阶段、第几条门禁，以及这条门禁的日志尾部。
-4. 刷新页面、换设备，或 Studio 重启后，都能从事件恢复批准状态：进行中、成功、失败或中断。
-5. 同步调用不受影响：请求不带新字段时，行为、响应和事件都与现在完全一致，现有测试不需要改。唯一的例外是 `_gate_integrated_commit` 新增的 `git worktree prune`（见「已知限制」），它对同步路径也生效，但没有可见影响。
+1. 开启场景模式的运行里，每个计划任务有一个**领域**：`backend`、`frontend` 或 `copy`。规划模型标注；没标时用确定性规则推断。领域与级别（核心、批量）组成六个**场景**。
+2. 这些运行里，任务的执行模型和逐任务审核模型取自**场景表**。场景模型用不了时（供应方冷却中、撞限额、登录失效、调用出错）不等冷却，立即改用下一个备用，最后落回阵容；落到阵容之后的等待规则与现在相同。
+3. 中、大项目的核心任务增加一次逐任务审核。评审结论本身不会让任务失败，也不会开人工决策：它只能让执行者带着意见重做，重做次数用完就照常合入，交给里程碑评审把关。
+4. 系统给出推荐分工：内置默认表里的模型可用就用，缺的按 Arena 榜补。可用模型达到门槛、用户还没表态时，Studio 弹一次提醒；用户选「开启」才生效。
+5. 用户可以在设置里开关场景模式、逐格调整、恢复推荐。
+6. 看得见：任务卡和任务列表显示领域，`task_allocated` 事件带场景。
+7. 没开场景模式的运行，行为、事件、响应和发给模型的提示都与现在一致。现有测试一个都不改。
 
 ## Constraints
 
-### 请求与适用范围
+### 术语
 
-- `POST /api/runs/{id}/finalize` 新增可选布尔字段 `background`，默认 `false`。与 `stash_dirty` 一样，对所有 action 都校验类型，不是布尔值时返回 400；但只有 lineage 运行的 approve 会用到这个值。
-- 只有 **lineage 运行**（`run["start_sha"]` 非空）的 `approve` 会走后台。legacy 运行的 approve，以及 revise、rollback，都忽略这个字段，按原来的同步路径执行，响应不变。所以带了 `background: true` 的调用方仍可能收到同步的 200。
+- **领域**（domain）：`backend`、`frontend`、`copy`。`backend` 兼作通用：脚本、配置、非界面测试等都归它。
+- **级别**（level）：`core`、`bulk`。由**这一次尝试的执行角色**决定：`critical_executor` 为 `core`，`bulk_worker` 为 `bulk`，其他角色没有场景，按阵容执行。
+- **场景**（scene）：`<domain>_<level>`，共六个：`backend_core`、`backend_bulk`、`frontend_core`、`frontend_bulk`、`copy_core`、`copy_bulk`。
+- **槽位**（slot）：`review`、`execute`。
+- **目标串**（spec）：`provider:model@effort`，可带 `+fast`；模型不收档位时是 `provider:model`。与阵容 `model_overrides` 的值同一格式。
+- **场景表**（table）：
 
-### 代码组织（防止同步路径变化）
+  ```json
+  {"frontend_core": {"review": ["claude_sub:claude-fable-5-2@high"],
+                     "execute": ["claude_sub:claude-opus-5-5@high", "agy_sub:claude-opus-5-5@high"]}}
+  ```
 
-- `_approve_lineage` 拆成两部分：
-  - **同步检查**：在请求线程里执行；
-  - **后续阶段**：模块级函数，负责漂移判断、集成、门禁和提交事务。
-- 后续阶段不接收请求 handler（`self`）。它需要的东西由同步检查阶段先取好再传入：
-  - `repo`、`store`、`chain`、`run` 快照、门禁命令列表；
-  - `worktree_root`、`gate_timeout_sec`（由热加载的配置在当时取值）；
-  - stash 信息、执行锁 token。
+  每个槽位是一个目标串列表：第一个是首选，后面的是备用，按顺序尝试；列表为空表示这个槽位直接用阵容。完整的表有六个场景、每个场景两个槽位。
+- **阵容**：运行的 `model_overrides`（Guided 发车时覆盖全部角色）加上各角色在 `baton.toml` 里的 `fallback`。本期不改它的任何行为。
+- **场景运行**：发车时带了场景表的运行（见「发车」）。下文的新逻辑只对场景运行生效。
 
-  后续阶段只返回结果 dict 或抛异常，由调用方决定是 `_send_json` 还是写事件。
-- **锁**：后续阶段接收 `commit_guard` 参数，在提交事务前后进入它：
-  - 同步路径传 `contextlib.nullcontext()`，因为 `_dispatch` 已持有 `_launch_lock`，而这把锁不可重入；
-  - 后台路径传 `server._launch_lock`。
-  - 共用代码里禁止直接引用 `_launch_lock`。
-- **可 patch 的名字**：`_gate_integrated_commit`、`_move_base_ref`、`run_gate_suite` 和 `integrate_in_isolated_worktree` 仍定义在 `web_server` 模块或从它导入，调用时通过 `web_server` 的模块全局名查找。现有测试靠 patch `web_server._gate_integrated_commit`、`web_server._move_base_ref` 和 `vibebaton.web_server.run_gate_suite` 来工作。后台逻辑如果单独放到新模块，也只能通过 `web_server` 模块调用这几个函数。
-- `_gate_integrated_commit` 新增关键字参数 `on_command_start=None`，透传给 `run_gate_suite`。同步路径传 `None`，**不写** `gate_started`。
-- **错误码**：把 `_dispatch` 里的一部分 except 分支抽成 `_error_body(exc, store) -> tuple[int, dict] | None`，同步响应和后台失败事件共用。
-  - 只覆盖这几种异常：`_SessionIOError`、`_LineageError`、`DecisionConflictError`、`RunTerminalError`、`ActiveRunError`、`GitError`。
-  - `_BodyReadError`、`_UnsupportedMediaType`、`_BadRequest` 和兜底分支，连同它们的副作用（`close_connection`、traceback、`_headers_sent` 检查），都留在 `_dispatch` 里。抽出后 `_dispatch` 的行为不变。
-  - 后台路径：`_error_body` 返回 None，或者 body 里没有 `code` 时，记为 `INTERNAL_ERROR`；`details` 取 body 去掉 `error` 和 `code` 后的部分，`details.gates` 再转换成 `BackgroundGate`。
-- **会话阶段**：`_set_session_stage` 是 handler 方法，读取的是 `self.server.repo_path`。把它的主体抽成模块级函数 `_set_session_stage_in(repo, run_id, stage)`，handler 方法改为委托调用，行为不变。后台路径在成功并退出 `commit_guard` 之后，用事先保存的 repo 调用它。
+### 新模块 `src/vibebaton/scene_mode.py`
 
-### 同步阶段（请求线程，返回 202 之前）
+只做计算：不读时钟，不访问网络，自己不读写文件（唯一的例外是快照里没有目录时调 `model_catalog.ensure_resolved`，它会读一次随包的预设文件）。包含下面「领域识别」「默认表与推荐」「校验与规范化」三节的全部函数和常量。
 
-按 `_approve_lineage` 现有的顺序和错误码执行。任何一步失败都直接返回 409，与现在相同，不写开始事件。
+### 领域识别
 
-1. 检查运行状态是否为 `READY_FOR_FINAL_GATE`，否则返回 `RUN_STALE`。
-2. 取得执行锁：`token = store.claim_run_execution(run_id)`。锁已被占用时返回 `RUN_BUSY`。
-3. 检查运行链、`result_sha`，以及结果是否是根运行 `start_sha` 的后代。
-4. 检查工作区是否有未提交改动：
-   - 没有 `stash_dirty` 时返回 `DIRTY_WORKTREE`，附带 `dirty_files`、`dirty_entries`；
-   - 有 `stash_dirty` 时立即 stash，并把 stash 信息交给后台。
+**`TaskSpec` 新增字段** `domain: str | None = None`（`schemas.py`），放在现有最后一个字段 `pinned` 之后（有测试按位置构造 `TaskSpec`）：
 
-检查通过后，按下面顺序继续：
+- `from_dict`：`data.get("domain")` 是字符串，且 `strip().lower()` 后是三个领域之一，就取这个值；其他情况（缺失、类型不对、别的字符串）一律为 `None`，不报错。
+- `to_dict`：`domain` 为 `None` 时**不输出这个键**。这样不带领域的计划序列化结果与现在逐字节相同。
+- 计划文件、`spec_json` 都通过 `to_dict` 写出，不需要别的改动。
 
-1. 在**取得执行锁之后**计算 `approval_id = "a<n>"`，`n` 是该运行已有 `final_gate_started` 的个数加 1。执行锁保证跨进程唯一。
-2. 在进程内登记表中登记 `(run_id, approval_id)`。登记表用 `threading.Lock` 保护。
-3. 写事件 `final_gate_started`：actor 为 `human`，message 为 note，payload 为 `{approval_id, stashed, result_sha, base_head}`。其中 `base_head` 是批准开始时的 base sha。
-4. 启动守护线程 `final-gate-<run_id>`。
-5. 返回 **202**：
+**规划提示**：`prompts/l1_planner.md` 不改；引擎 `_ensure_plan` 里现有的那段提示文字也不改（`tests/test_engine_lean_flow.py` 和 `tests/test_engine_project_size.py` 逐字断言了它）。只在场景运行里，往提示中追加一段，位置在 `_SMALL_PROJECT_PLAN_RULES` 那一项之后、`# Master RFC` 之前。新增模块级常量 `_SCENE_PLAN_RULES`：
 
-   ```json
-   {"ok": true, "run_id": "...", "action": "approve", "status": "READY_FOR_FINAL_GATE",
-    "approval": {"approval_id": "a1", "state": "running", "phase": "integrating",
-                 "started_at": 0.0, "result_sha": "..."}}
-   ```
+```text
+## Task domains
+- Also set every task's `domain` to one of "backend", "frontend", "copy". Use "frontend" for UI components, styles, client-side state and their tests; "copy" for work whose main output is text for people to read (documentation, README, UI strings and i18n message files, prompt templates); "backend" for everything else (server code, CLI, scripts, configuration, data, non-UI tests). When a task mixes kinds, choose the one most of its `allowed_paths` belong to.
 
-   `status` 仍是运行状态，不能写成 `running`。
-
-同步阶段出错（写 `final_gate_started` 之前）时，释放已取得的执行锁、撤销登记，返回现有的 409。stash 的处理沿用现状：现有代码在 stash 之后发现仍有残留改动时，直接抛 `DIRTY_WORKTREE`，不还原，同步检查部分保持这个行为。
-
-写 `final_gate_started` 之后，如果 `Thread.start()` 抛异常，按后台失败的收尾顺序处理（见下文），补写 `final_gate_failed`，code 为 `INTERNAL_ERROR`；HTTP 响应由 `_dispatch` 兜底返回 500。这样不会留下没有终态的开始事件。
-
-登记表和 `join_background_approvals(timeout)` 都是 `_CanvasHTTPServer` 的属性和方法，登记表在 `__init__` 里与 `_launch_lock` 一起初始化。同一进程里的多个 server 实例互不相干。
-
-### 后台阶段（线程内）
-
-- 后续阶段的 `on_command_start` 回调，为每条命令写一条 `gate_started`：
-  - actor 为 `engine`；
-  - payload 与引擎的 `_run_gates` 同构：`scope: "final"`、`target_id: run_id`、`index`、`total`、`command`、`timeout_sec`、`log_key`，另加 `approval_id`；
-  - `log_key = "final-<approval_id>-<index>"`；
-  - 实时日志写到 `<repo>/.baton/runs/<run_id>/gates/<log_key>.log`，现有的 `GET /api/runs/{id}/gate-logs/{log_key}` 不用改。
-- 回执的写入方式不变：整套门禁结束（或失败）后，由 `record_gate_receipts` 统一写入，scope 为 `final`。
-- **成功**：照旧在事务里插入 `final_gate_approved`。后台路径在插入时就把 `approval_id` 和 `changed_files` 放进 payload；同步路径的 payload 不变。之后不再改写这条事件。
-- **失败**：在 `final_gate_approved` 所在事务提交成功之前，任何异常都写事件 `final_gate_failed`。这包括事务内部抛出的 `RUN_STALE`、`BASE_MOVED`、`DIRTY_WORKTREE`。
-  - actor 为 `engine`，payload 为 `{approval_id, code, error, details}`，`code`/`error`/`details` 来自 `_error_body`。
-  - 未预料到的异常记为 `INTERNAL_ERROR`，并打印 traceback。
-  - 运行状态保持 `READY_FOR_FINAL_GATE`，`main` 不动。
-- **成功之后的异常**：`final_gate_approved` 提交后再出现异常（例如 `_set_session_stage`），只打日志，不再写 `final_gate_failed`。
-- **stash**：失败时按现有逻辑还原。后台路径还原失败时不吞掉异常，写进 `details.stash_restore_error`，同时保留 `details.stashed`，让用户能用现有的 stash 还原入口自行处理。同步路径维持现状。
-  - 门禁期间用户改了工作区时，提交前的 `_move_base_ref` 会返回 `DIRTY_WORKTREE`，`details` 要带上 `dirty_files` 和 `stashed`。
-- **收尾顺序**（固定）：
-  - 失败：还原 stash → 写 `final_gate_failed`（含 `stash_restore_error`）→ 释放执行锁 → 从登记表移除。
-  - 成功：提交含 `final_gate_approved` 的事务 → 退出 `commit_guard` → 调用 `_set_session_stage_in` → 释放执行锁 → 从登记表移除。
-- 测试在清理前调用 `join_background_approvals(timeout)`，等线程结束。
-
-### 读取批准状态
-
-新增 `GET /api/runs/{id}/approval`：
-
-- handler 签名为 `(workspace, run_id)`，走 `_dispatch` 的 GET run 路由。
-- 运行不存在时用 `_send_run_not_found` 返回。
-- 不持有 `_launch_lock`。
-
-返回值：
-
-```json
-{"run_id": "...", "approval": null}
-{"run_id": "...", "approval": {"approval_id": "a1", "state": "running", "started_at": 0.0, "result_sha": "...",
-  "phase": "gating", "gate": {"index": 2, "total": 3, "command": "...", "log_key": "final-a1-2",
-  "timeout_sec": 3600, "started_at": 0.0, "event_id": 123}}}
-{"run_id": "...", "approval": {"approval_id": "a1", "state": "succeeded", "result": {...}}}
-{"run_id": "...", "approval": {"approval_id": "a1", "state": "failed", "code": "GATE_FAILED", "error": "...", "details": {...}}}
-{"run_id": "...", "approval": {"approval_id": "a1", "state": "interrupted", "stashed": null}}
 ```
 
-- **看哪一次批准**：取该运行最近一条 `final_gate_started`，返回值里带上它的 `result_sha`。先按下面的规则判出 `state`，再决定是否返回：
-  - `running`：总是返回。
-  - `succeeded`：只在运行状态为 `COMPLETED` 时返回。
-  - `failed` 或 `interrupted`：同时满足以下三条才返回：
-    - 运行状态为 `READY_FOR_FINAL_GATE`；
-    - 它的 `result_sha` 等于运行当前的 `result_sha`；
-    - 这条 `final_gate_started` 之后没有任何 `final_gate_approved`、`final_gate_rolled_back` 或 `lineage_rolled_back`（例如之后用同步路径批准成功，或回滚过）。
-  - 其余情况一律返回 `approval: null`。
-- **`state` 的判定顺序**：
-  1. 登记表里有这个 `approval_id`，就是 `running`；即使终态事件已经写入，也以登记表为准。
-  2. 有同一 `approval_id` 的 `final_gate_approved`，就是 `succeeded`；有 `final_gate_failed`，就是 `failed`。
-  3. 都没有时，`store.has_run_executor(run_id)` 为真，就是 `running`，说明另一个 Studio 进程正在跑；否则就是 `interrupted`。
-- **`phase`**：
-  - 还没有这次批准的 `gate_started` 时为 `integrating`。没有漂移时一直停在这个值，直到结束。
-  - 之后为 `gating`。`gate` 字段取最后一条 `gate_started` 的信息；如果这是另一个进程在跑、本进程看不到细节，`gate` 可以为空。
-  - 等待提交锁和提交事务的阶段，仍然显示为 `gating`。
-- **`result`（succeeded）**：取同步 200 响应的字段。
-  - `ok`、`run_id`、`action`、`status: "COMPLETED"`、`backup_tag`、`base_branch`、`merged_commit`、`changed_files` 直接来自 `final_gate_approved` 的 payload。
-  - `base_head` 等于 `merged_commit`，与同步响应一致，**不是**`pre_merge_head`。
-  - `reintegrated` 取 payload 里的 `drifted`，`stashed` 取 payload 里的 `stashed`。
-  - `gates` 是这次批准的门禁回执：本次 `final_gate_started` 事件之后、scope 为 `final`、target 为 run_id 的回执，按顺序转成 `BackgroundGate = {command, exit_code, passed, duration_sec, output_tail, environment_error?}`。
-- **`BackgroundGate`** 就是 `evidence.receipt_payload()` 去掉 `scope` 和 `target_id` 之后的结构，不另造字段。
-- **`details.gates`（failed）**：也用 `BackgroundGate` 结构。事件 payload 里只存这个结构，不存完整的 stdout/stderr，以免事件表和 SSE 快照膨胀。
-- **`interrupted` 只在读取时判定，不补写事件。** 执行锁 token 的格式是 `pid:<pid>:<ctime>:<uuid>`。token 所属进程退出后，现有的回收逻辑会清理它；回收之后就可以再次批准，得到新的 `approval_id`。如果线程异常退出而进程还活着，锁不会被回收，所以 `finally` 里释放锁是唯一保障。
+常量以两个换行结尾，与 `_SMALL_PROJECT_PLAN_RULES` 的写法一致。
 
-### 后台批准进行中的其他入口
+**`classify_path(path: str) -> str`**：
 
-判定条件（「后台批准进行中」）满足下面任意一条：
+1. 转小写，`\` 换成 `/`，按 `/` 切成段。扩展名取最后一段里最后一个 `.` 之后的部分；最后一段没有 `.` 就没有扩展名。
+2. 扩展名属于 `{md, mdx, txt, rst}`，或任意一段等于 `docs`、`i18n`、`locales`、`locale`、`l10n` 之一：`copy`。
+3. 否则，扩展名属于 `{tsx, jsx, vue, svelte, css, scss, less, html}`，或任意一段等于 `web`、`frontend`：`frontend`。
+4. 否则 `backend`。
 
-- 本进程的登记表里有这个 run_id；
-- 同时满足三条：运行状态为 `READY_FOR_FINAL_GATE`；最近一条 `final_gate_started` 还没有同一 `approval_id` 的终态事件；`store.has_run_executor(run_id)` 为真。
+按上面顺序判断，所以 `web/src/i18n/messages.ts` 是 `copy`，`web/src/api/client.ts` 是 `frontend`，`web/**` 是 `frontend`，`**/*.md` 是 `copy`，`tests/test_x.py` 是 `backend`。
 
-只持有执行锁、但不满足以上条件的运行（例如正在施工的 RUNNING 运行），不受本节影响，暂停、恢复、停止重规划照常。
+**`majority_domain(paths: Sequence[str]) -> str | None`**：对每个路径调 `classify_path`，取出现次数最多的领域；次数相同时按 `backend`、`frontend`、`copy` 的顺序取靠前的；`paths` 为空返回 `None`。
 
-满足条件时，以下入口抛出 `ActiveRunError`：HTTP 由 `_dispatch` 映射为 409 `RUN_BUSY`；助手动作由现有的异常处理映射为 409 `CARD_FAILED`，reason 里带这条消息。不要抛 `_LineageError`，助手的动作层不捕获它。
+**`paths_in_text(text: str) -> list[str]`**：取出所有单行反引号片段（一对反引号之间，内部不含反引号和换行），保留同时满足下面三条的：
 
-需要加检查的入口：
+- 整个片段只由 `A-Z a-z 0-9 _ . * / \ -` 组成；
+- 含有 `/` 或 `\`；
+- 以「`.` 加 1 到 5 个字母或数字」结尾。
 
-- `_post_run_control_locked`（pause/resume），HTTP 和助手的 `pause_run` 都走这里。否则暂停会把运行改成 PAUSED，几十分钟后提交时变成 `RUN_STALE`。
-- `_post_run_stop_and_replan`。
-- `_post_workspace_stash_restore`：请求的 `stash_sha` 等于登记表中某次批准持有的 stash 时拒绝，其余照常。
-- `_switch_workspace_locked`：检查放在这个函数里，因为助手的切换工作区动作直接调用它，不经过 `_switch_workspace`。仓库里有任何一次后台批准在跑时，都返回 409。
+例如反引号里的 `web/src/api/client.ts` 保留；`README.md`（没有斜杠）、`GET /api/runs/{id}`（有空格和花括号）、`store.get_events`（没有斜杠）都不保留。
 
-以下入口已经被执行锁覆盖，不用加代码，只补测试：
+**`infer_domain(task: TaskSpec) -> tuple[str, str]`**，返回（领域，来源），按顺序取第一个成立的：
 
-- 同一运行的 approve 和 rollback：`claim_run_execution` 返回 `RUN_BUSY`。
-- revise 和 request_changes：`create_run` 发现父运行有在途工作时返回 `RUN_BUSY`。
+1. `task.domain` 非空：`(task.domain, "planner")`。
+2. `task.allowed_paths` 非空：`(majority_domain(task.allowed_paths), "paths")`。
+3. `paths_in_text(task.description)` 非空：`(majority_domain(这些路径), "text")`。这一条主要服务小项目的精简流程：那里没有规划调用，唯一的任务没有 `allowed_paths`，`description` 里带着整份 RFC。
+4. 否则 `("backend", "default")`。
 
-`retry` 只接受 FAILED 的运行，保持原样。不持有 `_launch_lock` 的读请求（GET 运行、SSE、门禁日志）不受影响。
+**`scene_for(domain: str, role_name: str) -> str | None`**：`critical_executor` 返回 `f"{domain}_core"`，`bulk_worker` 返回 `f"{domain}_bulk"`，其他角色返回 `None`。
 
-### Studio 签收页
+### 默认表与推荐
 
-**数据从宿主注入**
+**内置默认表** `SCENE_DEFAULTS`，每格是（目录模型 ID，思考档位）。模型是用户给定的，不换：
 
-- `GuidedSignOffPanel` 新增三个可选属性：
-  - `approvalLoader?: (runId) => Promise<RunApprovalResponse>`
-  - `gateLogLoader?: (runId, logKey) => Promise<GateLiveLog>`
-  - `approvalPollMs?: number`，默认 3000，测试时注入。
-- 两个 loader 都**不提供默认的同源实现**。`GuidedWorkbench` 从 `runClient` 传入，写法沿用现有的 `typeof runClient.x === 'function' ? … : undefined`，保证按工作区限定。
-- **没有 `approvalLoader` 时**，签收页不发 `background`，也不读初始状态，行为与现在完全一致。
+| 场景 | `review` | `execute` |
+|---|---|---|
+| `backend_core` | `gpt-6.2-astra`，`xhigh` | `gpt-6.2-sol`，`high+fast` |
+| `backend_bulk` | `gpt-6.2-sol`，`max` | `deepseek-v4.1-flash`，`max` |
+| `frontend_core` | `claude-fable-5-2`，`high` | `claude-opus-5-5`，`high` |
+| `frontend_bulk` | `claude-fable-5-2`，`medium` | `claude-opus-5-5`，`medium` |
+| `copy_core` | `gemini-4-carbon`，`medium` | `gemini-4-neon`，`medium` |
+| `copy_bulk` | `gemini-4-neon`，`high` | `gemini-4-hydrogen`，`high` |
 
-**发出批准**
+**目录**：下面各函数用到的目录都是 `snapshot.catalog`；它为 `None` 时用 `model_catalog.ensure_resolved(model_catalog.BUNDLED_MODELS)`。
 
-- `background: true` 在 `approve()` 里加上，只在有 `approvalLoader` 时加，覆盖 stash 并合入的情形。
-- `buildFinalizePayload` 的默认行为不变。`finalizeRun` 与 `stash_dirty` 一样，只在值为 true 时转发 `background`。
+**可用目标**：`usable_targets(snapshot) -> list[tuple[str, ModelCatalogEntry]]`。
 
-**区分响应**
+- 供应方取 `workflow_recommend._ready_providers(snapshot)`，保持它返回的顺序。
+- 对每个就绪供应方、每个目录条目：供应方在条目的 `providers` 里，且 `status == "latest"`，就是一个可用目标。口径与 `panel.build_auto_panel_settings` 的候选一致。
 
-- 新增类型 `FinalizeAccepted`。`finalizeRun` 和 `SignOffFinalizer` 的返回类型改为 `FinalizeResult | FinalizeAccepted`。
-- 响应体带 `approval` 对象时，进入进行中视图；**不能**写进 `completed`，也不能触发现有的 "Invalid approval response" 校验。
-- 收到 200 COMPLETED 时，照旧走同步成功分支（legacy 运行、或者假服务器，都可能这样返回）。
+**`recommend_scene_table(snapshot, ranking) -> dict`**，返回 `{"table", "sources", "ranking_as_of"}`。`sources` 的结构是 `{<scene>: {"review": <来源>, "execute": <来源>}}`，六个场景都有。按六个场景、每个场景先 `review` 后 `execute` 的顺序，逐格计算：
 
-**成功与失败共用的处理**
+1. **默认**：在目录里按 ID 找到默认模型的条目，取它的 `providers` 中已就绪的那些，保持条目里的顺序。
+   - 至少有一个时：首选是第一个就绪供应方；其余就绪供应方里类型为 `cli` 的（`ProviderReadiness.kind == "cli"`）依次作为备用，`http` 类型的不自动加入（避免订阅用尽后不知不觉改走按量计费的接口）。
+   - 每个目标串都经过 `model_catalog.normalize_spec(provider, model, effort, 目录)`，用它返回的 `spec`。供应方不支持的档位或 `+fast` 由它纠正。
+   - 来源记为 `"default"`。
+2. **按排名补位**（默认模型没有任何就绪供应方时）：
+   - 候选是可用目标里 `cost_tier` 符合这个槽位的那些：
 
-- 把同步成功分支抽成 `applyApprovalSuccess(operationRunId, result)`，同步 200 和轮询拿到 `succeeded` 都调用它。它要做的事包括：`setStashed`、`setOutcome`、`setCompleted`、`onFinalized`、重新读取 lineage，以及写 `currentBaseSha`。
-- 失败也走同一条路：把 `failed` 构造成 `new ApiError(409, error, { code, ...details })`，交给现有的 `approvalFailure`，映射不上的再交给 `showFailure`。
-  - `INTEGRATION_CONFLICT` 对应 conflict 视图，`GATE_FAILED` 对应 gate_failed 视图，`DIRTY_WORKTREE` 对应 dirty_worktree 视图（提交前仍可能出现）。
-  - `INTERNAL_ERROR` 不在 `m3.errors` 里，按现有的 `localizeGuidedError` 兜底。
+     | 级别 | 槽位 | 允许的 `cost_tier` |
+     |---|---|---|
+     | `core` | `review` | `flagship` |
+     | `core` | `execute` | `flagship`、`standard` |
+     | `bulk` | `review` | `flagship`、`standard` |
+     | `bulk` | `execute` | `standard`、`eco` |
 
-**进行中视图**
+   - 排序键：`(这个领域榜单上的名次，没有名次的排最后；供应方在就绪列表里的序号；条目的 rank；条目的 id)`。名次用 `panel_ranking.model_rank(ranking, SCENE_BOARDS[domain], entry)`。
+   - `SCENE_BOARDS = {"backend": "Agentic Code", "frontend": "Visual & Structure", "copy": "UX & Copy"}`。
+   - 算 `execute` 时，如果同一场景的 `review` 已经选了某个模型，而候选里还有别的模型，就跳过那个模型（同一场景里尽量不让一个模型自己审自己）。
+   - 选中排序第一的目标。档位取 `entry.get("provider_defaults", {}).get(provider) or entry["default_effort"]`，再经 `legal_default_effort(…, allowed_efforts(entry, provider))`。目标串用 `model_catalog.join_spec(provider, entry["id"], effort)` 拼（档位为空时不带 `@`）。备用的规则同上：同一模型的其他就绪 `cli` 供应方。
+   - 选中的模型在榜单上有名次时来源记为 `"ranking"`，否则记为 `"catalog"`。
+3. **没有候选**：这一格为空列表，来源记为 `"none"`。运行时这个槽位直接用阵容。
 
-- 位置：放在 `currentOutcome` 的位置，与 outcome 互斥。outcome 按 `{runId, …}` 存储，切换运行时不会串到别的运行上。
-- 进行中时：
-  - outcome 为空；
-  - 按钮栏照常显示，但批准、请求修改、回滚、时光机都禁用；
-  - 证据矩阵的确认绑定随 `busy` 一起禁用。
-- `integrating` 阶段：显示一行「正在把结果集成到最新的 main」。
-- `gating` 阶段：
-  - `GateActivity.tsx` 只改一处：导出 `LiveGate`。
-  - 签收页用 `{event_id, index, total, command, timeout_sec, log_key, created_at: gate.started_at}` 构造 `GateStart`，用一个 1 秒的定时器提供 `nowSec`，日志用 `gateLogLoader` 读取。
-  - 不挂整个 `GateActivity`，不改它的 scope 类型。
-  - `role="status"` 放在一个兄弟元素上，内容只有阶段名和 i/n；`LiveGate` 本身不放进 live region。
-- 提示一句：「批准完成前，请不要修改本地工作区。」
+同一格里重复的目标串只保留第一个。`ranking_as_of`：只要有一格的来源是 `"ranking"`，取 `ranking["as_of"]`；否则为 `None`。
 
-**忙状态**
+**`scene_offer(snapshot) -> dict`**，返回 `{"eligible", "usable_models", "families"}`：
 
-- `onBusyChange(true)` 只覆盖 POST 请求本身。
-- 进行中阶段只把本页的 `busyRuns` 标为忙。工作台的其他操作不禁用，由服务端的 `RUN_BUSY` 兜底，否则整个工作台会被锁几十分钟。
+- `usable_models` 是可用目标里不同模型 ID 的个数，`families` 是不同 `family` 的个数。
+- `eligible = usable_models >= SCENE_MIN_MODELS and families >= SCENE_MIN_FAMILIES`，两个常量分别是 4 和 2。只有一家模型时各领域会选到同一批模型，开启没有意义，所以要求至少两家。
 
-**轮询**
+**`target_options(snapshot) -> list[dict]`**：给界面做下拉选项用。每个可用目标一项，顺序同 `usable_targets`：
 
-- 只有收到 202 之后，或者初次读取得到 `running` 时，才开始定时轮询。间隔为 `approvalPollMs`。
-- 202 里的 `approval` 按 `integrating` 渲染，并立即发起第一次轮询。
-- 轮询绑定 `(runId, approval_id)`：
-  - `runId` 变化或组件卸载时，停止轮询、清掉定时器，并按现有的 `activeOp` 规则释放忙状态；
-  - 回到这个运行时，重新读一次，恢复状态。
-- 每次轮询都核对返回的 `approval_id`，只在返回的编号 n 大于当前跟踪的编号时，改为跟踪新的那个（另一台设备发起了新的批准）。
-- 轮询返回 `approval: null` 时，停止轮询，重新读取一次 lineage。
-- 轮询期间 SSE 推来的 `runStatus` 变化时，立刻再调用一次 loader。进行中视图还在的时候，不显示 `isApproved` 的通用文案；loader 返回 `succeeded` 后，进行中视图才消失。
-- 网络错误或 5xx：照常每 3 秒重试，显示一条不打断操作的提示（`role="status"`），不弹 alert，也不解除忙状态。
-- 404，或工作区不匹配（409）：停止轮询，交给 `showFailure`。
+```json
+{"provider": "claude_sub", "model": "claude-opus-5-5", "label": "Claude Opus 5.5", "family": "claude",
+ "efforts": ["low", "medium", "high", "xhigh", "max"], "default_effort": "medium"}
+```
 
-**打开页面或刷新时**
+`efforts` 是 `allowed_efforts(entry, provider)`；`default_effort` 的算法同上面第 2 步的档位（`efforts` 为空时是 `""`）。
 
-- 有 `approvalLoader` 时，先读一次状态。初次读取（挂载、切回这个运行）失败时，静默处理：不提示、不重试、不进入进行中视图，批准按钮按原规则可用。读取成功时：
-  - `running`：直接进入进行中视图。
-  - `failed`：在页面上显示上次失败，并标出 `started_at`。
-  - `interrupted`：显示「上次批准在完成前中断了（Studio 可能重启过）。main 可能已经包含这次结果，请先核对再重新批准。」批准按钮可用。若 `stashed` 非空，给出现有的 stash 还原入口。
-  - `succeeded`：**不**调用 `onFinalized`，也不重放结果，交给现有的 `isApproved` 渲染。
-  - 后端已经过滤掉 `result_sha` 不匹配的结果，所以过期的失败不会出现。
-- 重新批准时如果收到 `RUN_BUSY`，先读一次状态，读到 `running` 就进入进行中视图。这覆盖了另一台设备、或另一个 Studio 进程已经在批准的情况。
+### 后端领域的榜单
 
-**`GATE_EXECUTION_FAILED`**
+`panel_ranking.py`：
 
-- 动机里提到的缺口这样修，同步路径和后台路径都适用：
-  - 带 `gates` 时，沿用 `{kind: 'gate_failed', error, gates}`，不新增 kind；标题按 `error.code` 选择，`GATE_EXECUTION_FAILED` 用 `m3.errors.GATE_EXECUTION_FAILED`，其余用「检查未通过」；
-  - `GateCommandResult` 的 `stdout`、`stderr` 改为可选，并增加 `output_tail?` 和 `environment_error?`，不另建 TS 类型。`VerificationResult` 遇到 `environment_error` 时显示「无法运行：…」，不显示退出码。
-- `VerificationResult` 依次取 `stderr`、`stdout`、`output_tail` 显示。
-- 生产代码不再调用 `approveAndMerge`，它的映射不用改。
+- 新增 `EXTRA_BOARDS: dict[str, tuple[str, str]] = {"Agentic Code": ("agent_task_outcome", "code")}`。`PERSPECTIVE_BOARDS` 不动，专家小组不受影响。
+- `sync_panel_ranking` 新增关键字参数 `boards: Mapping[str, tuple[str, str]] | None = None`，为 `None` 时用 `PERSPECTIVE_BOARDS`。函数体里原来用 `PERSPECTIVE_BOARDS` 的两处改用这个参数。不传参数时行为不变，`tests/test_panel_ranking.py`、`tests/test_wave2_bulk_t3.py` 不用改。
+- 新增 `resolve_scene_ranking_cache_path(catalog_cache_path=None) -> Path`：与排名缓存同目录，文件名 `scene_ranking_cache.json`。
+- `start_daily_sync` 的循环里，在原有调用之后再调一次 `sync_panel_ranking(cache_path=<场景缓存路径>, boards=EXTRA_BOARDS, …)`，`fetcher` 的传法与原调用相同。场景缓存路径是 `Path(cache_path).with_name("scene_ranking_cache.json")`。
+- 新增 `read_scene_ranking(catalog_cache_path=None) -> dict | None`：分别用 `read_panel_ranking` 读两个缓存文件，把 `boards` 合并（同名时取场景缓存的），`as_of` 取两者较大的；两个都读不到时返回 `None`。
+- 任何一步读不到排名都只是没有名次，推荐照常进行（来源为 `"catalog"`）。
 
-**文案与无障碍**
+### 校验与规范化
 
-- 新增文案放在 `guided.m3.signOff.background.*`，例如 `integrating`、`interrupted`、`progressUnavailable`、`keepWorktree`，中英文都要有。不要再加 `locale === 'zh' ? … : …` 这样的内联文案。
-- 进行中区域：
-  - 用 `role="status"`，只在阶段或门禁序号变化时更新文字，不随每次轮询播报；
-  - 日志 `<pre>` 不放进 live region；
-  - `aria-busy` 只加在进度区域上。
-- 命令放在 `<code data-term-skip="true">` 里。
-- `interrupted` 用 `role="status"`，`failed` 沿用 `role="alert"`。
-- demo 模式下，`getRunApproval` 返回 `{run_id, approval: null}`，写法同 `getRunRfc`。
+**`validate_scene_table(raw: object) -> dict`**：返回补全后的表（六个场景、每个两个槽位，缺的补空列表），下列情况抛 `ValueError`：
+
+- 不是 dict；有六个场景之外的键；场景的值不是 dict；有 `review`、`execute` 之外的键；
+- 槽位不是字符串列表，或去重后多于 4 个；
+- 某个目标串（去掉首尾空白后）不含 `:`，或 `:` 前后有一边为空，或带 `@` 但 `@` 后为空。
+
+目标串按去掉首尾空白后的值保存；同一槽位里重复的只保留第一个（先去重，再数个数）。
+
+**`normalize_scene_table(table, snapshot) -> tuple[dict, list[dict]]`**，对一张已通过校验的表：
+
+- 目标串的供应方不在就绪供应方里：删掉，记 `{"scene", "slot", "before", "after": "", "reason": "provider_not_ready"}`。
+- 其余的经 `model_catalog.normalize_spec_string(spec, 目录)`；`changed` 为真时换成它的 `spec`，记 `{"scene", "slot", "before", "after", "reason": <它的 reason>}`。
+- 纠正之后同一槽位里出现重复的，只保留第一个。
+- 返回规范化后的表和这些记录。
+
+### 设置的存储与接口
+
+场景模式的开关和用户改过的表存在**这台设备上这个用户**的 `~/.vibebaton/studio_settings.json` 里，键是 `scene_mode`，与 `anthropic_workspace_id` 一样有自己的读写函数。推荐分工和是否达到门槛则按当前工作区的配置和就绪情况现算，随工作区变化。
+
+`studio_settings.py` 新增（对 `scene_mode` 模块的导入写在函数内部，保持这个模块顶层没有重依赖）：
+
+- `load_scene_mode(credentials_path) -> dict`，返回 `{"state": "unset" | "on" | "off", "table": dict | None}`。
+  - 文件里没有 `scene_mode`、或它不是 dict、或 `state` 不是 `"on"`/`"off"`：返回 `{"state": "unset", "table": None}`。
+  - `table` 用 `validate_scene_table` 检查，不通过时当作 `None`。
+- `save_scene_mode(credentials_path, state, table=None) -> dict`：`state` 必须是 `"on"` 或 `"off"`，`table` 必须是 `None` 或能通过 `validate_scene_table`，否则抛 `ValueError`。`table=None` 表示不保存表（跟随推荐）。写入方式与现有函数相同：`_write(credentials_path, {**_document(credentials_path), "scene_mode": {...}})`。返回值同 `load_scene_mode`。
+
+HTTP（凭据路径都用 `self.server.credentials_path`）：
+
+- `GET /api/scene-mode`，处理函数 `_get_scene_mode`。响应：
+
+  ```json
+  {"state": "unset", "customized": false,
+   "eligible": true, "usable_models": 13, "families": 4, "min_models": 4, "min_families": 2,
+   "recommended": {"table": {}, "sources": {}, "ranking_as_of": "2026-12-09"},
+   "table": {}, "adjustments": [], "options": []}
+  ```
+
+  - 就绪快照用 `self._readiness()`，排名用 `panel_ranking.read_scene_ranking(<目录缓存路径>)`。
+  - `customized`：保存了 `table`（非 `None`）。
+  - `table` 是下一次发车会用的表：保存了表时是 `normalize_scene_table(保存的表, snapshot)` 的结果，`adjustments` 是它的记录；没保存时就是推荐表，`adjustments` 为空。
+  - `options` 是 `target_options(snapshot)`。
+  - 就绪检查失败时沿用 `_readiness` 抛出的 `READINESS_UNAVAILABLE`。
+- `PUT /api/scene-mode`，处理函数 `_put_scene_mode`。请求体 `{"state": "on" | "off", "table"?: object | null}`。
+  - 处理顺序：先调 `self._readiness()`（失败就直接报错，什么都不保存）；再校验请求体；再保存；最后用同一份快照组出与 GET 相同结构的响应。
+  - 没有 `table` 键：处理函数先 `load_scene_mode` 取出已保存的表，原样再存回去。`table` 为 `null`：清掉保存的表，之后跟随推荐。
+  - `ValueError` 返回 400，`OSError` 返回 500，与 `_put_studio_settings` 相同。
+- 两个路由登记在 `ROUTES` 里 `/api/studio-settings` 旁边。
+
+### 发车
+
+`POST /api/runs/start` 新增可选字段 `scenes`（一张场景表）。`_start_run` 里：
+
+- 有 `scenes` 而没有 `lineup` 时返回 400：`scenes requires a lineup`，与 `lean_flow` 的规则相同。
+- `validate_scene_table` 抛 `ValueError` 时返回 400（`_BadRequest`）。
+- 在 `_preflight` 通过之后，另调一次 `self._readiness()` 取快照，用它调 `normalize_scene_table`。目标串被删或被纠正都不算错误，发车照常。带 `scenes` 的发车因此多一次就绪检查（有扫描缓存时很快；用户把缓存时长设为 0 时会多扫描一次），本期接受，不改 `_preflight` 的签名。
+- 规范化后至少有一个非空槽位时，写入 `selection["scenes"] = {"version": 1, "table": <规范化后的表>}`；全空时不写这个键。
+- `selection` 照旧随 `guided_launch_selection` 事件保存，所以场景表是这次运行的快照，运行中不变。
+- 服务端发车时**不读**设置里的场景模式：客户端发了什么就用什么，与阵容一致。
+- 请求不带 `scenes` 时，这一段代码不执行，响应和事件与现在相同。
+
+修订（`_request_changes`）：新增 `_run_scenes(self, run) -> dict | None`，写法照 `_custom_panelists`：读这次运行最近一条 `guided_launch_selection` 事件里的 `scenes`，是 dict 就返回，否则返回 `None`。`_request_changes` 在组 `selection` 时，父运行有 `scenes` 就原样带到子运行，写在 `lean_flow` 那一行旁边。`_run_selection` 的返回值不改。
+
+命令行、MCP 和 Pro 模式的发车没有 `guided_launch_selection`，不支持场景模式。
+
+### 引擎
+
+**读取场景表**：新增 `_run_scene_table(self, run_id) -> dict | None`。取 `self._guided_launch_selection(run_id).get("scenes")`；它是 dict、`table` 能通过 `validate_scene_table` 时返回补全后的表，其余情况返回 `None`。返回 `None` 的运行不走下面任何一条新逻辑。
+
+**计划阶段**（`_ensure_plan`）。从已有计划文件恢复的分支不变。其余路径里，场景表不为 `None` 时：
+
+- 规划流程的提示里追加 `_SCENE_PLAN_RULES`（见「领域识别」）。
+- 在计划对象建好之后、写计划文件之前（精简流程是 `_lean_flow_plan` 之后；规划流程是 `PlanDAG.from_dict` 和 `_lean_small_plan` 之后）：
+  - 对每个任务调 `infer_domain`，把领域写回 `task.domain`；
+  - 写一条事件 `scene_domains_resolved`，actor 为 `engine`，message 为 `f"Task domains: {b} backend, {f} frontend, {c} copy"`，payload 为 `{"tasks": {<task_id>: {"domain", "source"}}}`。
+
+从已有计划文件恢复时不再推断，也不再写这条事件：领域已经在计划文件里。
+
+**`_dispatch_provider` 新增关键字参数** `skip_on_cooldown: bool = False`，返回类型改为 `CLIResult | None`。它为真时，拿到供应方槽位之后、进入现有的冷却等待循环之前，如果 `self.store.get_provider_cooldown(active_provider.name) > 0`，直接返回 `None`：不等待，不写任何事件，不记 `role_invoked`。默认值下行为不变。（三家订阅通道的并发都是 1，并行的同领域任务会排在同一个槽位上；第一个撞限额后，排在后面的要靠这一条才不会进去干等。）
+
+**`_invoke_role` 新增参数** `preferred: Sequence[str] = ()`，放在现有最后一个参数 `fallback_on_error` 之后。为空时函数行为与现在完全相同。不为空时，在现有循环之前依次尝试：
+
+```python
+for spec in preferred:
+    if spec.partition(":")[0] not in cfg.providers:
+        <写 scene_fallback，target=spec，reason="provider_missing">
+        continue                      # resolve_role 遇到不认识的供应方前缀不会报错，必须先查
+    target_role, target_provider = cfg.resolve_role(role_name, model_overrides={role_name: spec})
+    if (target_provider.name, target_role.model) == (provider.name, role.model):
+        break                         # 这个目标就是阵容目标：不再尝试它和它后面的备用，交给原有流程
+    target = f"{target_provider.name}:{target_role.model}"
+    if self.store.get_provider_cooldown(target_provider.name) > 0:
+        <写 scene_fallback，reason="cooldown">
+        continue                      # 冷却中：不等，换下一个
+    res = await self._dispatch_provider(run_id, cfg, role_name, target_provider, target_role.model,
+                                        full_prompt, workdir, artifact_key, record_role=True,
+                                        task_id=task_id, milestone_id=milestone_id, skip_on_cooldown=True)
+    if res is None:
+        <写 scene_fallback，reason="cooldown">
+        continue                      # 排队期间供应方进入了冷却
+    if res.status == "ok":
+        self.store.reset_provider_backoff(target_provider.name, only_if_expired=True)
+        return res, target
+    if res.status == "rate_limited":
+        wait_sec = self.store.trigger_provider_cooldown(
+            target_provider.name, backoff_schedule=target_provider.cooldown_backoff_sec,
+            reason=(res.stderr or res.stdout)[:240], explicit_wait_sec=res.retry_after_sec)
+        <写 quota_rate_limited：actor=target_provider.name，
+         message=f"{target_provider.name} hit rate limit; cooldown {wait_sec:.1f}s"，
+         payload={"wait_sec": wait_sec, "model": target_role.model}>
+    <写 scene_fallback，reason=res.status>
+                                      # 任何失败都换下一个；全部试过后进入原有流程
+```
+
+- 限额那几行照抄现有循环里的写法，只是把 `active_provider`、`active_model` 换成这里的目标；不带现有循环里的重试计数和 `following_auth_failure`。
+- 用 `resolve_role` 解析目标串，是为了与阵容覆盖走同一套规则（包括 `claude_sub` 的模型名映射）。
+- `scene_fallback` 事件：actor 为 `role_name`，带 `task_id`、`milestone_id`，message 为 `f"{target} unavailable ({reason}); trying the next target for {role_name}"`，payload 为 `{"role": role_name, "target": target, "reason": reason}`。`reason` 是 `provider_missing`、`cooldown`，或调用返回的状态（`rate_limited`、`auth_failed`、`error`、`timeout` 等）。
+- 首选和备用都试过（或遇到 `break`）之后，进入现有流程：按阵容解析的角色目标，加上角色自己的 `fallback`，等待冷却的次数等一切照旧。**「落回阵容」就是这段原有代码**，本期不改它。
+- 执行类调用也一样：场景模型出任何错都先落回阵容，阵容也失败时才按现有规则处理（写 `task_exec_error`、升级或失败）。
+- 供应方并发槽位满时照常排队（`_provider_slot`），不算不可用。
+
+**`_run_review` 新增两个关键字参数**：`preferred: Sequence[str] = ()` 和 `max_rate_limit_waits: int | None = None`。前者原样传给 `_invoke_role`；后者不为 `None` 时传给 `_invoke_role` 的同名参数，为 `None` 时不传（用它的默认值）。
+
+把 `_run_review` 里那句 `"Reviewer returned malformed JSON"` 提成模块级常量 `_MALFORMED_REVIEW_PREFIX`，原处改为 `f"{_MALFORMED_REVIEW_PREFIX}: {exc}"`，生成的文字不变。
+
+**`_execute_task`**：函数开头取一次 `table = self._run_scene_table(run_id)`。`table` 为 `None` 时下面全部不发生。否则 `domain = spec.domain or "backend"`。（这个函数里 `spec` 是任务的 `TaskSpec`；下面用 `target_spec` 指场景表里的一个目标串。）每次尝试里：
+
+- `scene_id = scene_for(domain, current_role) if table is not None else None`。`scene_id` 为 `None` 时这次尝试按阵容执行，不带场景。下面「执行」各条都以 `scene_id` 不为 `None` 为前提。
+- **执行**：
+  - `exec_specs = table[scene_id]["execute"]`。
+  - `_resolve_task_worker_model` 照常调用，签名和内部逻辑不改。把它返回的 `(provider, model)` 另存为 `lineup_target`（没有场景时也存，值就是原来的目标）。
+  - 现有的 `dispatch_overrides` 那几行（角色不在 `overrides` 里、且目标不等于角色默认值时，把目标写进 `dispatch_overrides`）改为用 `lineup_target` 比较和取值，不用 `spec.assigned_model`。否则场景目标会被写成阵容目标，真正的阵容就丢了。没有场景时 `lineup_target` 等于原来的目标，这几行的结果不变。
+  - 在 `exec_specs` 里找第一个供应方前缀在 `cfg.providers` 里的 `target_spec`，用 `cfg.resolve_role(current_role, model_overrides={current_role: target_spec})` 解析出供应方和模型，赋给 `provider`、`model`（现有代码后面用这两个变量组 `worker_target`、`spec.assigned_model` 和 `task_allocated` 的 payload）；`reason` 改为 `f"Scene {scene_id}: {target_spec}; the lineup is the fallback."`；`pin_honored` 为 `False`。找不到这样的 `target_spec` 时这三个值都不变。
+  - `task_allocated` 的 message 格式不变（`Allocated {id} to {provider:model}`，前端按这个格式解析）；payload 在原有键之外加 `scene`、`domain`。
+  - 调 `_invoke_role` 时 `model_overrides` 是上面的 `dispatch_overrides`，另传 `preferred=exec_specs`。
+  - `schedule_step_up` 在 `scene_id` 不为 `None` 时直接返回 `False`：场景分工与阵容覆盖一样算明确指定，不做自动升档。（Guided 发车的运行里角色都在 `overrides` 中，它本来就返回 `False`；这条规则管的是角色不在 `overrides` 里的情形。）
+- **原有的逐任务审核**（`reviewer_role` 非空的分支）：只加一处，`partial(self._run_review, …)` 多传 `preferred=(table[scene_id]["review"] if table is not None and scene_id is not None else ())`。评审结论的处理、驳回计数、升级、范围修订等全部不动。
+- **升级**：批量任务升级后 `current_role` 变成 `spec.escalate_role`。它是 `critical_executor` 时，`scene_id` 自然变成同一领域的 `core`，执行和审核都改用核心那一行。这是上面规则的结果，不需要另写代码。
+
+**新增的核心任务审核**。在原有的 `if reviewer_role:` 分支之后加一个 `elif` 分支，同时满足下面各条时进入：
+
+- `table` 不为 `None`，这次尝试的 `scene_id` 以 `_core` 结尾；
+- `spec.reviewer_role is None`（规划规则第 7 条要求核心任务如此）；
+- 运行不是小项目：`self._guided_project_size(run_id) != "small"`（没有记录规模、返回 `None` 时按非小项目处理）；
+- `"micro_orchestrator" in cfg.roles`；
+- `table[scene_id]["review"]` 非空。槽位为空就不加这次审核，与没开场景模式时一样由里程碑评审把关。
+
+走到这里时机械门禁没有失败（门禁失败且没有评审者时，现有代码已在前面返回失败；任务没有 `verify_cmd` 时门禁没有运行）。分支内：
+
+```python
+self.store.update_task(run_id, spec.id, status=TaskStatus.REVIEWING)
+diff_text = get_diff_against(worktree_dir, base_ref=milestone_branch)
+try:
+    verdict = await self._run_review(
+        run_id=run_id, reviewer_role="micro_orchestrator", target_id=spec.id,
+        context_title=f"Task {spec.id}: {spec.title}", acceptance_criteria=spec.acceptance_criteria,
+        diff_text=diff_text, workdir=worktree_dir, artifact_key=f"{spec.id}_scene_review_{attempt}",
+        overrides=overrides, task_id=spec.id, milestone_id=milestone_id, allowed_paths=allowed_paths,
+        preferred=table[scene_id]["review"], max_rate_limit_waits=0,
+    )
+except (_ProviderQuotaExhausted, _ReviewerUnavailable):
+    <写 task_scene_review_unresolved，reason="reviewer_unavailable">       # 然后照常合入
+else:
+    self.store.update_task(run_id, spec.id, last_review_json=verdict.to_dict())
+    malformed = verdict.summary.startswith(_MALFORMED_REVIEW_PREFIX)
+    if verdict.verdict == VerdictKind.PASS:
+        <写 task_review_passed，actor=verdict.reviewer，message 同原有分支>   # 然后照常合入
+    elif (verdict.verdict in (VerdictKind.MINOR_FIX, VerdictKind.MAJOR_REWORK) and not malformed
+          and review_reject_count < max_rejects):
+        review_reject_count += 1
+        self_heal_count = 0                                               # 重做这一轮有完整的自愈次数
+        <持久化 review_reject_count；写 task_review_rejected，actor 和 message 同原有分支>
+        feedback_context = <与原有驳回分支相同的文字：Reviewer requested … Address every blocking_issue + 结论 JSON>
+        continue                                                          # 同一个执行者带着意见重做
+    else:
+        <写 task_scene_review_unresolved>                                  # 然后照常合入
+```
+
+- 这次审核以 `micro_orchestrator` 角色执行（用它的提示词）；首选和备用来自场景表，都不可用时落回阵容里 `micro_orchestrator` 的模型。
+- 落到阵容之后：阵容目标撞限额时不再重试（`max_rate_limit_waits=0`），直接算没有评审者。但阵容目标所在的供应方如果已经在冷却中，现有代码会先等这一次冷却结束再调用；本期不改这一点（见「已知限制」）。
+- **评审结论本身不会让任务失败，也不会开人工决策**：通过就合入；`MINOR_FIX`、`MAJOR_REWORK` 让同一个执行者重做，最多 `max_rejects` 轮；其余情况写 `task_scene_review_unresolved` 后照常合入，由里程碑评审把关（与现在核心任务的把关方式相同）。
+  - 原因：现有的驳回流程里，核心任务不能再升级，一次 `MAJOR_REWORK` 或超过上限的 `MINOR_FIX` 会直接把任务判为失败。给原本没有逐任务审核的核心任务加审，不能让评审结论变成新的失败方式。
+  - **重做的那一轮按现有规则执行**：执行、白名单检查、门禁、自愈都照旧。重做把门禁改坏、自愈次数用完仍不过时，任务会按现有规则失败。这是加审带来的剩余风险，本期接受；重做开始时把 `self_heal_count` 清零就是为了把它压低。
+- `task_scene_review_unresolved` 的 `reason`，按下表从上到下取第一个成立的：
+
+  | 情形 | `reason` |
+  |---|---|
+  | 没有评审者能运行，包括登录失效（`_ProviderAuthExpired` 是 `_ProviderQuotaExhausted` 的子类，这里有意一并接住，不开登录决策） | `reviewer_unavailable` |
+  | 评审输出不是合法 JSON（不让执行者为此重做） | `malformed_review` |
+  | 评审者返回 `PLAN_AMENDMENT` | `plan_amendment` |
+  | 重做轮数用完后仍是 `MINOR_FIX` 或 `MAJOR_REWORK` | `rejects_exhausted` |
+
+- 事件的 actor 为评审者（没有评审者时为 `engine`），带 `task_id`、`milestone_id`，message 为 `f"Scene review left open ({reason}); the milestone review decides"`，payload 为 `{"reason", "verdict", "summary", "review_reject_count"}`；没有评审结论时 `verdict`、`summary` 为 `null`。
+
+**不改的调用**：规划、里程碑评审、里程碑修复轮、冲突解决、终审、专家小组，都只用阵容。里程碑级的调用横跨多个领域，用通用的阵容更合适。
+
+### 「落回阵容」的对应关系
+
+| 场景槽位 | 以哪个角色执行 | 都不可用时用阵容里的 |
+|---|---|---|
+| `*_core.execute` | `critical_executor` | `critical_executor` 的模型及其 `fallback` |
+| `*_bulk.execute` | `bulk_worker` | `bulk_worker` 的模型及其 `fallback` |
+| `*_bulk.review` | 任务的 `reviewer_role`（默认 `micro_orchestrator`） | 该角色的模型及其 `fallback` |
+| `*_core.review`（新增的核心任务审核） | `micro_orchestrator` | `micro_orchestrator` 的模型及其 `fallback` |
+
+两种少见的情形里，`*_core.review` 不走新增的那个分支，而是走原有的逐任务审核流程（以任务自己的 `reviewer_role` 执行，评审结论按现有规则处理，可以让任务失败）：批量任务升级到 `critical_executor` 之后仍需审核时；规划模型给核心任务写了 `reviewer_role` 时。
+
+阵容本身沿用现有做法：系统按就绪情况推荐（`recommend_workflow`），或者用户手动改过的那一份。本期不另设一套。
+
+### 必须保证与只需接受
+
+**必须保证**（任何交错下都成立）：
+
+1. 没有场景表的运行不走任何新逻辑：调用次数、事件、提示文字与现在相同。
+2. 场景目标只有两种结局：某一个成功并返回；或者全部试过（或遇到与阵容相同的目标）之后进入原有的阵容流程。不会停在一个失败的场景目标上，也不会跳过阵容流程。
+3. 场景目标不等待冷却：发起前查到冷却就跳过；排队拿到槽位后查到冷却就不发起（`skip_on_cooldown`）。
+4. 新增的核心任务审核里，评审结论和评审者不可用都不会把任务置为失败，也不会开人工决策。
+5. 场景表在一次运行里不变：只从这次运行的 `guided_launch_selection` 事件读取。
+6. `task_allocated` 的 message 格式不变；它的 payload 里的 `provider`、`model` 与 message 里的目标一致。
+7. 保存场景模式不丢 `studio_settings.json` 里的其他键，写入沿用现有的原子写法。
+
+**只需接受**（不要求防住；出现时结果仍然正确，只是多花一次调用或晚一步生效）：
+
+1. 多个并行任务同时查到「供应方没有在冷却」，各自发起调用。其中一个撞限额后，已经发出的其他调用照常进行，可能各自再撞一次限额、各写一条 `scene_fallback`。不要求跨任务去重。
+2. 拿到槽位、查过冷却之后，到调用真正发出之前的那一瞬间，供应方进入冷却：这次调用照常发出。
+3. 引擎在场景审核结束与任务合入之间重启：这个任务会再执行一次、再审核一次，然后合入。不要求恰好一次。
+4. 场景目标与阵容目标在同一个供应方上：场景目标触发的冷却由阵容那一步按现有规则等完。
+5. 失败的场景目标没有记忆：登录失效、调用出错不产生冷却，后面的任务还会先试它一次。
+6. 发车时的就绪快照与运行中的实际可用情况不一致：运行中靠落回机制处理，不回头改场景表。
+7. 两个 Studio 窗口同时改设置：后保存的整张表覆盖先保存的，不合并，不做版本检查。`GET` 与 `PUT` 同时到达时，`GET` 可能返回保存前的状态。
+8. App 里连续几次读取：只保证最后采用的是最新一次读取的结果；提醒可能因此晚一次读取才出现。
+9. 修订和停止重规划沿用父运行的场景表，不看当前设置。
+
+### Studio
+
+**与未提交改动的避让**：`main` 工作区里另有一项工作的未提交改动，涉及 `GuidedBrainstormStep.tsx` 和 `GuidedLaunchBar.tsx` 的第 2 行（`../../lib/motion` 的 import）与 `prefersReducedMotion` 函数，以及 `messages.ts` 里的 `SETTINGS_EN`、`SETTINGS_ZH`。本期在这三个文件里：
+
+- 不改动第 1、2 行，新增的 import 放在 import 块的末尾；
+- 不碰 `prefersReducedMotion`；
+- 新增文案全部放在 `guided.m3.lineup.sceneMode.*`（`GUIDED_M3_EN`、`GUIDED_M3_ZH` 的 `lineup` 之下），不动 `SETTINGS_*`。不能在 `guided.m3` 下新开顶层分组：`i18n.test.ts` 把它的顶层键钉死了。
+
+**客户端**（`web/src/api/client.ts`）：
+
+- 类型 `SceneDomain = 'backend' | 'frontend' | 'copy'`、`SceneId`（六个场景）、`SceneSlots = { review: string[]; execute: string[] }`、`SceneTable = Record<SceneId, SceneSlots>`、`SceneTargetOption`（字段同 `options` 的一项）、`SceneModeResponse`（字段同 GET 响应）。
+- `getSceneMode(): Promise<SceneModeResponse>`、`updateSceneMode(body: { state: 'on' | 'off'; table?: SceneTable | null }): Promise<SceneModeResponse>`。
+- demo 模式下两者都不发请求，返回完整的 `SceneModeResponse`：`state: 'off'`、`customized: false`、`eligible: false`、两个计数为 0、两个门槛为 4 和 2、`recommended` 和 `table` 都是六个场景槽位全空的表、`sources` 为空对象、`ranking_as_of: null`、`adjustments: []`、`options: []`。
+- `GuidedLaunchRunRequest` 是联合类型：带 `lineup` 的那一支加可选的 `scenes?: SceneTable`，另一支写 `scenes?: never`。`startRun` 本来就整体转发请求体，不需要新代码。
+
+**读取与状态**（`web/src/App.tsx` 的 `AppContent`）。场景模式的状态放在 App，因为提醒要知道设置、命令面板等浮层是否开着，Workbench 不知道这些：
+
+- 状态 `sceneMode: SceneModeResponse | null`，初值 `null`。
+- 只在 `mode === 'local'` 且 `typeof client.getSceneMode === 'function'` 时读。`mode` 初值是 `null`，客户端初始化完成后才变成 `local`，所以读取的 effect 依赖里要有 `mode`。
+- 依赖：`client`、`mode`、`defaultsVersion`、`providersVersion`、`workspaceChangeCount`。也就是：进入本地模式时读一次；设置里保存过东西、离开设置（现有代码此时会同时递增 `defaultsVersion` 和 `providersVersion`）、切换了工作区之后重读。
+- 重读期间和失败时保留上一次成功读到的值；只有从未成功读到过时才是 `null`。这样场景模式已开启时，一次偶发的读取失败不会让下一次发车悄悄不带场景表。
+- 读取失败时静默处理：不提示、不重试、不弹窗。用假 `fetch`、对未知路径抛错的现有 App 测试因此不受影响。
+- 过期的响应要丢掉：给每次读取编号，只采用编号最大的那次的结果，写法照本文件里 `refreshInbox` 的 `inboxRequests`。
+- 往下传：给 `GuidedWorkbench` 传新的可选属性 `sceneTable={sceneMode?.state === 'on' ? sceneMode.table : null}`。`GuidedWorkbench` 自己**不**读场景模式（`draftActionsFlow.test.ts` 用真客户端挂载它，并断言没有发出任何请求）。
+
+**提醒**（新文件 `web/src/components/guided/SceneModeOffer.tsx`，由 `App.tsx` 渲染在 `OvernightBriefingDialog` 旁边）。`App.tsx` 从这个文件的路径直接 import 它，不经过 `./components/guided` 的桶文件（`App.test.ts` 把桶文件 mock 成只有三个导出）。
+
+- 何时打开。App 里两个布尔状态：`sceneOfferOpen`（初值 `false`）和 `sceneOfferHidden`（本次页面会话里收起过，初值 `false`）。**每次读取成功完成后判断一次**，下面各条全部成立就把 `sceneOfferOpen` 置为真；不成立就什么都不做，等下一次读取完成再判断：
+  - 这次读到的 `state === 'unset'` 且 `eligible === true`；
+  - `sceneOfferHidden` 为假；
+  - 当前不在实验室（`!inLab`）、不在打开运行链接的过程中（`!openingRunLink`）、没有待完成的落点（`!landingRequested`）；
+  - 设置没有打开（`route.view !== 'settings'`），命令面板、术语表、晨报对话框都没有打开（`!paletteOpen`、`!glossaryState.open`、`!briefingOpen`）；
+  - 此刻没有别的互斥浮层，也没有打开着的确认框：`lib/overlay.ts` 新导出的 `hasActiveOverlay()` 为假（返回模块里的 `active !== null`），且 `isPaletteBlocked(document.body)` 为假（`components/palette/shortcut.ts` 现有的函数）。`Modal` 一挂载就会把当前的互斥浮层关掉，所以要先确认没有别的浮层开着，否则会把用户正在用的收件箱、抽屉或确认框顶掉。
+- 渲染条件：`mode === 'local'`、`sceneOfferOpen` 为真、且 `sceneMode` 的 `state === 'unset'`。
+- 用户离开设置时会触发一次重读，所以「读取完成时设置开着」的情形，在设置关闭后的那次读取完成时会再判断一次。
+- 属性：
+
+  ```ts
+  interface SceneModeOfferProps {
+    locale: Locale;
+    sceneMode: SceneModeResponse;
+    onChoose: (state: 'on' | 'off') => Promise<void>;  // App 调 client.updateSceneMode，用返回值更新 sceneMode，并把 sceneOfferOpen 置假；失败时 reject
+    onHide: () => void;                                // App 把 sceneOfferOpen 置假、sceneOfferHidden 置真
+  }
+  ```
+
+- 用共用的 `Modal`（`web/src/components/ui/Modal.tsx`），挂载期间 `open` 恒为真。
+- 内容，放在一个带 `data-scene-offer` 和 `data-confirm-open="true"` 的容器里（后者让 Ctrl+K 不会在它上面打开命令面板）：
+  - 标题；
+  - 说明段落，带 `usable_models` 和 `families` 两个数，`tabIndex={-1}`；
+  - 推荐分工表：语义化的 `<table>`，表头三列（场景、审核、执行），六行，每行带 `data-scene="<scene_id>"`。每格显示首选目标的模型名和档位（档位取目标串 `@` 之后的原文，含 `+fast`），下面一行小字显示供应方 ID。模型名取 `options` 里同一 `provider`、`model` 那一项的 `label`，找不到时显示模型 ID。空的格显示「沿用阵容」；
+  - 一句后备说明；
+  - `recommended.ranking_as_of` 非空时，一句按榜补位的说明，带日期；
+  - 一句去处说明，位置名用现有文案键拼出：`settings.title`、`settings.data`、`setup.savedProfilesTitle`。
+- 两个按钮：`data-action="scene-on"` 调 `onChoose('on')`，`data-action="scene-off"` 调 `onChoose('off')`。都用 `variant="outline"`（`variant="default"` 会被当成主按钮）。
+- **只有这两个按钮会写设置。** 用 Esc、点遮罩、点关闭按钮关掉，或者被别的浮层顶掉（`Modal` 的 `onClose`），都只调 `onHide`：这次页面会话里不再显示，什么都不保存，下次打开 Studio 还会问。
+- 保存进行中：两个按钮禁用，`onClose` 不起作用。保存失败：对话框不关，在按钮上方显示一行错误（`role="alert"`，`data-scene-offer-error`），按钮恢复可用。保存成功后对话框消失。
+- 焦点：
+  - 要还回去的元素在**首次渲染时**记下（`useState(() => document.activeElement)`），不能放在 `useEffect` 里：`Modal` 的 `showModal()` 会把焦点移到关闭按钮，等到 effect 里再记就记错了。
+  - 对话框显示后把焦点移到说明段落（不放在任何按钮上，避免用户正在打字时误触）：在自己的 `useEffect` 里用 `queueMicrotask` 调段落的 `focus()`，这样排在 `Modal` 的 `showModal()` 之后。
+  - 对话框消失后，在 `queueMicrotask` 里把焦点还给记下的元素（它还在文档里时）。
+
+**发车**（`GuidedWorkbench.tsx`、`GuidedBrainstormStep.tsx`、`GuidedLaunchBar.tsx`）：
+
+- `GuidedWorkbench` 新增可选属性 `sceneTable?: SceneTable | null`，原样传给 `GuidedBrainstormStep` 的同名新属性。
+- `launchRequest` 增加一个可选的末位参数 `scenes: SceneTable | null = null`。它非空、且至少有一个槽位非空时，请求里带 `scenes`；否则请求体与现在逐键相同。`LaunchRequest` 类型加 `scenes?: SceneTable`。
+- 修订发车（`revisionLaunch` 为真）时不传 `scenes`：子运行在服务端沿用父运行的场景表。
+- `GuidedLaunchBar` 新增可选属性 `sceneModeOn?: boolean`，由 `GuidedBrainstormStep` 按**实际要发的请求**给出：`request.scenes !== undefined`（包括重放 `pendingLaunch` 的情形）。为真时：
+  - 在阵容表下方显示一行场景模式说明；
+  - 发车确认卡的 `<dl>` 里也加一项同样的说明（确认卡列出的阵容在场景模式下只是后备）。
+  - 不传或为假时不渲染任何新元素。
+- 说明那一行末尾带一个文字按钮「调整」（`data-action="scene-adjust"`），点了打开设置的「本机数据」分区。回调是新的可选属性 `onOpenSceneSettings?: () => void`，从 App（`() => openSettings('data')`）经 `GuidedWorkbench`、`GuidedBrainstormStep` 传到 `GuidedLaunchBar`；没有传时不渲染这个按钮。确认卡里不放按钮。
+- `GuidedLaunchBar` 仍不包含 `saveLineupProfile`、`deleteLineupProfile`（`movedControlsInventory.test.ts` 的要求）。
+
+**设置**（新文件 `web/src/components/settings/SceneModeSettings.tsx`，由 `ProjectLineups` 渲染在 `SettingsGroup id="settings-lineups"` 内、专家小组自动组队开关之后）：
+
+- 放在已有的分组里，不新建可寻址的分组：位置注册表（`studio_locations.py`、`locations.gen.ts`、`LANDING_IDS`）及其测试都不用改。
+- 属性：`{ client: BatonApiClient; onSaved?: () => void; describedBy?: string }`。`ProjectLineups` 把自己的 `onSaved` 和本组范围说明的元素 ID 传进来。
+- 挂载时调 `client.getSceneMode()`。读取或保存失败时，自己渲染一行 `<p className="settings-placeholder" role="alert">`，文字用 `settings.failed`，与 `ProjectLineups` 现有的失败提示相同。
+- 一个开关（`data-scene-mode-switch`）：`unset` 和 `off` 显示为关。切换时调 `updateSceneMode({ state })`。
+- **每次保存成功后调 `onSaved?.()`。** 这条回调链已经通到 App 的 `setDefaultsVersion`，App 因此重读场景模式，下一次发车用的就是新状态。
+- 下面的表、说明和按钮只在 `state === 'on'` 时渲染。
+- 分工表：六行两列（审核、执行），每格两个下拉框，选项只来自响应里的 `options`，不读目录、不扫描：
+  - 模型下拉：第一项「沿用阵容」（值为空串），其后每个 `options` 项一项，值为 `provider:model`，文字为「模型名（供应方 ID）」。当前值取这个槽位第一个目标串的 `provider:model`（用 `parseRoleSpec(spec, '')` 拆）；它不在选项里时，补一个以原值为文字的选项。
+  - 档位下拉：选项是所选项的 `efforts`。选了「沿用阵容」或 `efforts` 为空时禁用。
+  - 换模型时档位取所选项的 `default_effort`；目标串用 `formatRoleSpec(provider, model, effort)` 拼（档位为空时不带 `@`）。
+  - 改动一格时，这个槽位保存为只含一个目标串的列表（备用和 `+fast` 不保留）；选「沿用阵容」保存为空列表。以**上一次响应的 `table`** 为底替换这一格，整张表通过 `updateSceneMode({ state: 'on', table })` 保存。
+  - 保存进行中，开关、全部下拉和按钮都禁用。
+  - 每个下拉有自己的 `aria-label`（由场景名、槽位名、字段名组成），并带 `aria-describedby={describedBy}`。
+- 表下方：
+  - 一行后备说明，角色名用 `translateRole(role, locale)`；再一行 `coreReviewNote`（核心任务的审核设为「沿用阵容」时不做逐任务审核）；
+  - `adjustments` 非空时逐条列出，分两种措辞：`after` 为空串的是「现在不可用，改用阵容」；其余的是「已从 before 改为 after」；
+  - 「恢复推荐分工」按钮（`data-action="scene-restore"`，`variant="outline"`：这个设置分区里不能出现主按钮）：调 `updateSceneMode({ state: 'on', table: null })`。只在 `customized` 为真时可用。
+- 布局用 `SettingsRow`（`stacked`）和现有的工具类，不新增样式文件。
+
+**任务上的领域标记**：
+
+- 新文件 `web/src/engine/taskDomain.ts`，导出 `taskDomain(task: Record<string, unknown>): SceneDomain | null`：先看 `task.domain`，没有再解析 `task.spec_json`（字符串）里的 `domain`；只接受三个合法领域，其余返回 `null`。它不放在 `components/guided/` 下（`labIsolation.test.ts` 禁止任务卡所在的实验室代码引入那个目录）。
+- `web/src/engine/liveRunGraph.ts`：`taskDomain(task)` 不为 `null` 时给节点 `config` 加 `domain`；为 `null` 时不加这个键（现有的精确断言因此不变）。
+- 同一文件：收到 `task_scene_review_unresolved` 事件时，这个任务已有审核记录的话，把它的 `state` 置为 `rejected`（现在只有 `task_review_passed`、`task_review_rejected` 会结束「审核中」，不处理的话任务卡会一直显示审核进行中）。
+- `web/src/engine/flowAdapter.ts`：`editableConfig` 的白名单加 `domain`。
+- `web/src/components/nodes/BatonNode.tsx`：`BatonNodeData` 加 `domain?: SceneDomain`；有值时在模型标签那一行用 `NodeStatusBadge variant="secondary"` 显示领域名。那一行以及它外层内容区的渲染条件都要把 `domain` 算进去，否则还没分配模型的任务不显示。
+- `web/src/components/guided/ContextDrawer.tsx`：任务列表那一行（现在是「状态 · 层级 · 角色」）末尾加上领域名。
+- 只显示领域，不显示级别：级别已经由角色和层级表达。
+
+**文案与事件**：
+
+- 新增文案放在 `guided.m3.lineup.sceneMode.*`，中英文都要有。遵守 `i18n.test.ts` 的规则：英文只用 ASCII（不用箭头、间隔号）；中文每条都含汉字，函数型文案在参数是任意值时结果也要含汉字；不用居高临下的措辞。
+- 文案如下。已按约定请文案顾问（经 agy 的 Gemini 4 Neon High）过了一遍，逐条对照功能核实后采纳；采纳与未采纳的清单记在 LOG 里。中文名沿用用户起的「场景模式」；英文叫 Task routing，`copy` 领域的英文标签用 Writing（顾问指出 Scene 在开发者语境里容易想到别的东西，Copy 容易被看成「复制」）。
+
+  | 键（`guided.m3.lineup.sceneMode.` 之下） | 中文 | English |
+  |---|---|---|
+  | `domains.backend` / `.frontend` / `.copy` | 后端 / 前端 / 文案 | Backend / Frontend / Writing |
+  | `scenes.<scene_id>`（六项，静态） | 后端核心、后端批量、前端核心、前端批量、文案核心、文案批量 | Backend core, Backend bulk, Frontend core, Frontend bulk, Writing core, Writing bulk |
+  | `slots.review` / `.execute` | 审核 / 执行 | Review / Build |
+  | `sceneColumn` | 场景 | Task type |
+  | `useLineup` | 沿用阵容 | Lineup default |
+  | `offer.title` | 开启场景模式？ | Turn on task routing? |
+  | `offer.intro(models, families)` | 检测到 {models} 个可用模型（来自 {families} 家）。开启后，执行和逐任务审核将按任务类型分给下表模型。 | Found {models} usable models across {families} families. When on, build and per-task review route to the models below by task type. |
+  | `offer.fallback` | 场景模型不可用时，自动改用阵容里对应角色的模型。 | When a routed model is unavailable, the lineup model for that role takes over. |
+  | `offer.ranking(date)` | 部分推荐位已按 {date} 的 Arena 榜单自动补位。 | Some picks were filled using the {date} Arena leaderboard. |
+  | `offer.where(settings, section, group)` | 之后可在「{settings} > {section} > {group}」中随时开关或调整。 | Change or toggle this anytime in {settings} > {section} > {group}. |
+  | `offer.turnOn` / `offer.keepOff` | 开启 / 保持关闭 | Turn on / Keep off |
+  | `offer.saveFailed` | 没有保存成功，请再试一次。 | Could not save. Please try again. |
+  | `launchLine` | 场景模式已开启：执行和逐任务审核按任务类型分配，不可用时切回阵容。 | Task routing on: build and per-task review route by task type, with lineup fallback. |
+  | `launchAdjust` | 调整 | Adjust |
+  | `settings.switchLabel` | 场景模式 | Task routing |
+  | `settings.switchDescription` | 按任务类型分配执行和逐任务审核模型，不可用时改用阵容。 | Route build and per-task review by task type. Falls back to the lineup when unavailable. |
+  | `settings.model` / `settings.effort` | 模型 / 思考档位 | Model / Effort |
+  | `settings.cellLabel(scene, slot, field)` | {scene}的{slot}{field} | {scene}, {slot}, {field} |
+  | `settings.fallbackNote(core, bulk, review)` | 沿用阵容或模型不可用时由阵容接管：核心执行用「{core}」，批量执行用「{bulk}」，审核用「{review}」。 | Unassigned or unavailable slots use the lineup: {core} for core build, {bulk} for bulk build, {review} for review. |
+  | `settings.coreReviewNote` | 核心任务的审核设为「沿用阵容」时不做逐任务审核，由里程碑评审把关。 | A core review slot left on the lineup default gets no per-task review; the milestone review covers it. |
+  | `settings.dropped(scene, slot, target)` | {scene}（{slot}）：{target} 暂不可用，已改用阵容。 | {scene} ({slot}): {target} is unavailable; using lineup. |
+  | `settings.adjusted(scene, slot, before, after)` | {scene}（{slot}）：{before} 已调整为 {after}（原设置不受支持）。 | {scene} ({slot}): {before} changed to {after} (the saved setting is not supported). |
+  | `settings.restore` | 恢复推荐分工 | Reset to recommended |
+
+- `web/src/i18n/liveEvents.ts` 给三个新事件加名称和摘要：
+
+  | 事件 | 名称（中 / 英） | 摘要（中 / 英） |
+  |---|---|---|
+  | `scene_domains_resolved` | 任务领域已确定 / Task Domains Set | 已识别各任务所属领域，用于匹配场景模型 / Classified each task's domain for task routing |
+  | `scene_fallback` | 场景模型改用后备 / Routed Model Fallback | 场景模型不可用，已改用后备模型 / Routed model unavailable; switched to a fallback model |
+  | `task_scene_review_unresolved` | 场景审核转交评审 / Per-task Review Deferred | 逐任务审核未得出结论，已转交里程碑评审把关 / Per-task review was inconclusive; deferred to milestone review |
+
+- 新增样式（提醒对话框需要时写在 `SceneModeOffer.css`）遵守 `tokensContract.test.ts`：颜色、字号、字重只用令牌；`--fs-badge` 只能用在选择器名含 badge、pill、tag、status 等字样的规则里；不用 `--status-passed`、`--status-waiting`；间距在 4px 网格上；`components/guided` 下的源码和测试里都不用表情符号。
 
 ### 既有测试
 
-- 不改任何现有的 Python 测试，也不改任何现有的前端测试，只新增测试。
-  - 因为没有 `approvalLoader` 时签收页不发 `background`，现有签收页测试的请求体断言不受影响。
-  - `guidedLoop.test.ts` 的 sign-off workspace 用例用的是真客户端，Workbench 会注入 loader；它的 fetch 对未知路径直接抛错。按「初次读取失败时静默处理」的规则，这不影响它的断言。
-  - `SignOffFinalizer` 的返回类型放宽为联合类型后，现有测试里的 finalizer mock 返回 `FinalizeResult`，仍能通过类型检查。
+- 不改任何现有的 Python 测试和前端测试，只新增测试（在现有测试文件里追加用例算新增）。能做到这一点靠的是：
+  - `TaskSpec.to_dict` 在没有领域时不输出新键，新字段放在最后；
+  - 规划提示只在场景运行里多一段；
+  - `sync_panel_ranking` 不传 `boards` 时行为不变；
+  - 发车请求、`_dispatch_provider`、`_invoke_role`、`_run_review` 的新参数都是可选的，默认值下走原路径；
+  - 设置里不新建分组，文案不新开顶层分组；
+  - 前端的新属性都是可选的；场景模式只在 App 里、本地模式下读取，读取失败时静默。
+- 如果实现时发现某个现有测试必须改才能通过，先停下来在任务结果里说明是哪个测试、为什么，不要直接改。
 
 ### 已知限制（本期接受）
 
-- 进程在后台批准中途被杀时，`finally` 不会执行：门禁临时工作树和 git worktree 登记会残留，门禁子进程可能变成孤儿。
-  - 现有的 `git worktree prune` 只在 `git_ops.create_worktree` 的带分支路径里执行，`_gate_integrated_commit` 走不到。所以本期在 `_gate_integrated_commit` 的 `worktree add` 之前补一次 `git worktree prune`（`check=False`），残留的登记在下一次终审时就会清掉。
-- `_move_base_ref` 已经移动 ref、而 SQLite 事务还没提交时被杀，会出现 main 已前进、运行仍是 READY 的状态。同步路径本来就有这个窗口，后台化把暴露时间拉长了。`interrupted` 的提示文案已经提醒用户先核对。
+- `claude_sub`、`codex_sub`、`agy_sub` 的并发上限都是 1（`dsh_opencode` 是 4）。按默认表，前端的执行和审核都在 `claude_sub` 上，文案都在 `agy_sub` 上，所以这两类批量任务实际是串行的，也更容易撞订阅限额。撞限额时按上面的规则立即改用备用或阵容。
+- 默认表里多数场景的审核和执行是同一家的模型。里程碑评审和终审仍由阵容决定，可以是另一家。
+- 小项目精简流程的领域靠 RFC 正文里的文件路径推断，正文不写路径时归为 `backend`。
+- 在设置里改动一格会丢掉这一格的备用通道和 `+fast`；「恢复推荐分工」可以找回。
+- 预算档（`eco`、`max_quality`）只调整阵容，不调整场景表。
+- 场景审核未决而合入的任务，在读端仍按最后一次评审显示：交接视图（`evidence._review`）显示最后一次驳回，任务详情的 `review_verdict` 显示最后一次结论。任务状态是 `PASSED`，事件里有 `task_scene_review_unresolved` 说明原因。
+- 修订发车沿用父运行的场景表，但发车栏不显示场景模式那一行（请求里没有 `scenes`）。
+- 画布上还没开始的任务，沿用同角色上一次调用的模型作为预告（现有行为）。场景运行里同一角色在不同领域用不同模型，这个预告可能不准；任务开始后以 `task_allocated` 为准。
+- 场景首选恰好等于阵容目标时，这个槽位的备用不会被尝试（直接走阵容的流程）。
+- 新增的核心任务审核会让执行者重做，而重做的那一轮按现有规则执行：把门禁改坏且自愈不了时，任务会失败。评审结论本身不会。
+- 落到阵容之后的冷却等待不变。场景目标与阵容目标在同一个供应方上时，场景目标刚触发的冷却要由阵容那一步等完；新增的核心任务审核也是如此。
+- 失败的场景目标没有记忆：登录失效、调用出错不产生冷却，同一领域的每个任务、每次尝试都会先试它一次再落回，每次都记一次调用并计入运行的调用次数上限。
+- 修订和停止重规划沿用父运行的场景表；之后在设置里关掉场景模式，对它们不起作用。
+- 在设置里改过任何一格之后，保存的是整张表：其余各格停留在当时的值（包括按榜补位的结果），不再随推荐变化，直到点「恢复推荐分工」。
 
 ### 沿用长期约束
 
 - 终审仍由人签收，不新增自动批准。
-- 门禁命令集合和去重规则（4806fec）不变：只有 base 漂移时才跑门禁，没有漂移就直接推进。
-- `final_gate_approved` 原有字段的语义不变。现有读取方（报告、介入次数统计、助手工具、案例导出）都不需要改。
-- `final_gate_failed` 和 `gate_started` 的 actor 都是 `engine`，不计入人工介入次数。`final_gate_started` 的 actor 是 `human`，会进入 `interventions` 的人工条目列表；它不在计数规则里，所以不会被计数。
+- `scene_domains_resolved`、`scene_fallback` 的 actor 是 `engine` 或角色名，`task_scene_review_unresolved` 的 actor 是评审者或 `engine`，都不计入人工介入次数（`count_human_interventions` 的规则不改）。
+- 不新增 `RunStatus`、`TaskStatus`。
+- 新增的网络请求只有一条 Arena 榜单（公开数据接口，查询参数与现有请求相同，不带任何用户或项目信息），并受 `VIBEBATON_DISABLE_MODEL_SYNC=1` 控制。
 
 ## Non-Goals
 
-- 不把 revise、rollback 改为后台，它们都很快。
-- 不把终审移到运行守护进程里，只用 Studio 服务进程里的线程。
-- 不做门禁并行，也不做「只改了 LOG 就跳过门禁」之类的优化。
-- 不加新的 `RunStatus`。
-- 不改助手的工具与动作语义；只有上面列出的 pause_run 和 switch_workspace，会在后台批准期间得到 409 `CARD_FAILED`（原因为后台批准进行中）。
+- 不按历史通过率自动调整分工。本期只在事件里记下场景，为以后攒数据。
+- 不做预算档与场景表的联动。
+- 不改规划、里程碑评审、里程碑修复、终审、专家小组的模型选择。
+- 不做可配置的路径规则，不做按项目保存的场景表。
+- 命令行、MCP、Pro 模式的发车不支持场景模式。
+- 不改助手的工具与动作。
+- 不改 `.baton/baton.toml`，不改任何角色的 `fallback`，不改 `prompts/` 下的文件。
 
 ## Architecture & Deliverables
 
-### M1 · 后端：后台批准、进度事件、状态读取与并发保护
+### M1 · 领域、场景表与推荐（纯函数层）
 
-- `src/vibebaton/web_server.py`：拆分 `_approve_lineage`，抽出 `_error_body`，`_post_run_finalize` 解析 `background`，并新增：
-  - 后台线程和登记表；
-  - `join_background_approvals`；
-  - `_get_run_approval` 及其路由；
-  - `_gate_integrated_commit` 的 `on_command_start` 参数；
-  - 上面列出的各个 `RUN_BUSY` 检查。
-- `docs/guided2/lineage_contract.md`：finalize 一节补上：
-  - `background` 字段、202 响应和 `GET /approval`；
-  - 新事件 `final_gate_started`、`final_gate_failed`；
-  - 新错误码 `INTERNAL_ERROR`，并入稳定码列表；
-  - 现有但文档里没写的 `stash_dirty`。
-- 新增 `tests/test_final_gate_background.py`：
-  - 新类继承 `GuidedApiTestCase`，`setUp` 里进入 `all_ready_host()`。从 `tests/test_guided_lineage_api.py` 复制 `launch`、`commit_run`、`register_gates`、`external_commit` 四个 helper，以及 30 秒超时的 `_request`。不要继承 `TestGuidedLineageApi`，否则它的用例会被再跑一遍。
-  - **慢门禁用哨兵文件控制**，不用 sleep。测试在临时目录（不在仓库里）写一个脚本 `wait_sentinel.py`，门禁命令为 `f'"{sys.executable}" "{script}"'`。脚本内容：
+- `src/vibebaton/schemas.py`：`TaskSpec.domain`，`from_dict`、`to_dict`。
+- `src/vibebaton/scene_mode.py`（新）：常量 `DOMAINS`、`SCENE_IDS`、`SCENE_DEFAULTS`、`SCENE_BOARDS`、`SCENE_MIN_MODELS`、`SCENE_MIN_FAMILIES`；函数 `classify_path`、`majority_domain`、`paths_in_text`、`infer_domain`、`scene_for`、`usable_targets`、`recommend_scene_table`、`scene_offer`、`target_options`、`validate_scene_table`、`normalize_scene_table`。
+- `src/vibebaton/panel_ranking.py`：`EXTRA_BOARDS`、`sync_panel_ranking` 的 `boards` 参数、`resolve_scene_ranking_cache_path`、`read_scene_ranking`、`start_daily_sync` 里多一次同步。
+- 测试（新文件）：`tests/test_scene_mode.py`、`tests/test_scene_ranking.py`。
+  - 就绪快照用 `ReadinessSnapshot(providers=(ProviderReadiness(...), ...), catalog=...)` 直接构造。
+  - 目录用 `tests/test_effort_invariants.py` 的 `fixture_catalog()`（带各工具报告的档位清单，默认表里的档位在其中都合法）；需要「没有工具数据」时用同一文件的 `no_data_catalog()`。
+  - 排名用手写的 `{"as_of": ..., "boards": {...}}`，键用 `panel_ranking.normalize_model_name(...)` 生成。
+  - 这两个夹具目录里 `latest` 的模型都有档位。「不收档位的模型」那一例要在目录副本里手工把某个条目在其供应方上的 `provider_efforts` 改成空列表。
+  - 排名同步的假服务端照 `tests/test_panel_ranking.py` 的 `FakeArena` 另写一份，不从那个文件导入。
 
-    ```python
-    import pathlib, sys, time
-    sentinel = pathlib.Path(sys.argv[0]).with_name("release")
-    deadline = time.time() + 120
-    while not sentinel.exists():
-        if time.time() > deadline:
-            sys.exit(1)
-        time.sleep(0.05)
-    ```
+### M2 · 引擎路由
 
-    测试创建 `release` 文件来放行。循环自带 120 秒的截止时间，用例失败时门禁不会挂满 3600 秒。
-  - **`integrating` 阶段**：`patch.object(web_server, "integrate_in_isolated_worktree", side_effect=…)` 先等一个 `threading.Event`，再调原函数，以此把流程卡住。
-  - 等待结束靠轮询 `GET /approval`，最长 60 秒。每个用例清理前调用 `join_background_approvals`。
-  - 构造「锁已被回收」时，用一个已经退出的子进程的 pid 写 `pid:<dead>:0:x`；或者不写锁，只写 `final_gate_started`。
+- `src/vibebaton/engine.py`：`_SCENE_PLAN_RULES`、`_MALFORMED_REVIEW_PREFIX`、`_run_scene_table`、`_ensure_plan` 里的提示追加和定领域、`_dispatch_provider` 的 `skip_on_cooldown`、`_invoke_role` 的 `preferred`、`_run_review` 的两个新参数、`_execute_task` 的执行路由、审核路由和新增的核心任务审核。
+- `docs/guided2/session_contract.md`：补上三个新事件，以及 `task_allocated` 新增的两个 payload 键。
+- 这个里程碑只改引擎。场景表靠测试直接写事件放进运行里，不依赖 M3 的接口。
+- 测试（新文件）：
+  - `tests/test_scene_mode_engine.py`：继承 `tests/test_engine_poll_and_cleanup.py` 的 `EngineHarness`。
+    - 重写 `write_config`，定义多个供应方和六个角色。
+    - 建运行时传覆盖六个角色的 `model_overrides`（与 Guided 发车一致），场景表通过直接写一条 `guided_launch_selection` 事件放进运行里；需要中等规模时在这条事件的 `lineup` 里写 `"size": "medium"`。
+    - 用 `self.cli` 的调用参数（`args[0].name`、`kwargs["model"]`、`kwargs["extra_env"]["VIBEBATON_ROLE"]`）断言谁执行、谁审核。`self.cli` 默认返回空文本，会被当成 `MINOR_FIX`；评审用例要按角色返回合法的结论 JSON。
+    - 这个夹具没有 patch `get_diff_against`，审核分支会在非仓库目录跑真的 git：审核用例里把 `vibebaton.engine.get_diff_against` patch 掉。
+    - 不关心里程碑评审的用例把 `_run_milestone_gate_and_review` patch 成直接通过。
+    - 供应方冷却用 `store.trigger_provider_cooldown` 构造。任何用例都不应该真的睡眠：用 `quota_cooldown_wait` 事件不存在来证明。为此，凡是会落到阵容的用例，场景目标和阵容目标要放在**不同的供应方**上（同一供应方时，场景目标触发的冷却会让阵容那一步按现有规则等待）。
+    - `schedule_step_up` 和 `dispatch_overrides` 两条规则只在角色不在 `model_overrides` 里时才看得出区别：验收 8 最后两例的运行不给执行角色传覆盖，其余用例都传全。
+    - 计划阶段的用例（验收 12）更适合照 `tests/test_engine_lean_flow.py` 的 `launch(**selection)` 写法。
 
-### M2 · Studio：签收页进度、刷新恢复与失败映射
+### M3 · 设置存储、接口与发车
 
-- `web/src/api/client.ts`：
-  - `finalizeRun` 支持 `background`；
-  - 新增 `FinalizeAccepted`、`RunApprovalResponse` 和 `getRunApproval`，含 demo 分支；
-  - `GateCommandResult` 增加 `environment_error?` 和 `output_tail?`。
-- `web/src/components/guided/GuidedSignOffPanel.tsx`、`GuidedSignOffPanel.css`：新增两个注入属性、进行中视图、轮询、刷新恢复、`applyApprovalSuccess`，以及 `GATE_EXECUTION_FAILED` 的映射。
-- `web/src/components/guided/GateActivity.tsx`：导出 `LiveGate`，或者让 `LiveGateView` 加 `pollGateLog` 可以复用。
-- `web/src/components/guided/GuidedWorkbench.tsx`：从 `runClient` 注入两个 loader。
-- `web/src/i18n/messages.ts`：新增文案。
-- `web/src/i18n/liveEvents.ts`：给 `final_gate_started`、`final_gate_failed` 加上事件文案，否则时间线会显示原始事件名。
+- `src/vibebaton/studio_settings.py`：`load_scene_mode`、`save_scene_mode`。
+- `src/vibebaton/web_server.py`：`GET`/`PUT /api/scene-mode`、`_start_run` 的 `scenes`、`_run_scenes`、`_request_changes` 的沿用。
+- `docs/guided2/session_contract.md`：补上发车请求的 `scenes`、`guided_launch_selection.scenes` 和两个新接口。
+- 测试（新文件）：
+  - `tests/test_scene_mode_api.py`：继承 `GuidedApiTestCase`，覆盖两个接口、发车和修订。请求要包在 `all_ready_host()` 里（它把配置里的供应方全部当作就绪）。「供应方未就绪」的用例因此不能靠它造出来，二选一：目标串用一个配置里没有的供应方前缀（它不在就绪供应方里，会被记为 `provider_not_ready`）；或者照 `all_ready_host` 另写一个上下文，用 `tests/readiness_fixtures.py` 的 `make_readiness_snapshot(cfg, not_ready={…})`，并且阵容不要用到那个供应方，否则会先被发车预检拒绝。修订用例用 `tests/lineage_fixtures.py`。
+  - `tests/test_scene_mode_settings.py`：`load_scene_mode`、`save_scene_mode`。
+
+### M4 · Studio：提醒、设置、发车与领域标记
+
+- `web/src/api/client.ts`：类型、`getSceneMode`、`updateSceneMode`、`scenes` 字段。
+- `web/src/App.tsx`：读取、状态、提醒的打开条件与挂载、给 `GuidedWorkbench` 传 `sceneTable`。
+- `web/src/lib/overlay.ts`：导出 `hasActiveOverlay()`。
+- `web/src/components/guided/SceneModeOffer.tsx`（新），需要时加 `SceneModeOffer.css`。
+- `web/src/components/guided/GuidedWorkbench.tsx`：`sceneTable` 属性，往下传。
+- `web/src/components/guided/GuidedBrainstormStep.tsx`：`sceneTable` 属性、`launchRequest` 的 `scenes`、给 `GuidedLaunchBar` 传 `sceneModeOn`。
+- `web/src/components/guided/GuidedLaunchBar.tsx`：`sceneModeOn` 的两处说明。
+- `web/src/components/settings/SceneModeSettings.tsx`（新）、`ProjectLineups.tsx`（挂载并传属性）。
+- `web/src/engine/taskDomain.ts`（新）、`web/src/engine/liveRunGraph.ts`、`web/src/engine/flowAdapter.ts`、`web/src/components/nodes/BatonNode.tsx`、`web/src/components/guided/ContextDrawer.tsx`：领域标记。
+- `web/src/i18n/messages.ts`、`web/src/i18n/liveEvents.ts`：文案。
 - 测试：
-  - `GuidedSignOffPanel.test.ts`：用 `vi.fn` 注入 loader，用 `approvalPollMs` 或 fake timers 控制轮询；
-  - `client.test.ts`：覆盖请求体和 demo 模式。
+  - 新文件：`SceneModeOffer.test.ts`（照 `CrossReviewConfirmModal.test.ts` 的写法，用仓库自带的假 DOM）、`SceneModeSettings.test.ts`、`web/src/engine/taskDomain.test.ts`、`web/src/components/nodes/BatonNode.test.ts`（只测领域标记）、`web/src/App.sceneMode.test.ts`（App 层的读取、显示条件和 `sceneTable` 下传；挂 App 的写法照 `OvernightBriefingDialog.test.ts`）。
+  - 在现有测试文件里追加用例：`client.test.ts`、`GuidedBrainstormStep.test.ts`、`GuidedLaunchBar.test.ts`、`liveRunGraph.test.ts`、`flowAdapter.test.ts`、`ContextDrawer.test.ts`、`liveEvents.test.ts`。
 
 ## Verification & Acceptance Criteria
 
-1. **后台成功**：base 漂移，注册两条门禁，第一条被哨兵阻塞，带 `background: true` 批准。
-   - 哨兵还没放行时，POST 已经返回 202，响应里有 `approval.approval_id`，`status` 为 `READY_FOR_FINAL_GATE`。
-   - 用 patch 卡住集成时，`GET /approval` 返回 `running`，`phase` 为 `integrating`。
-   - 门禁被阻塞时，`GET /approval` 返回 `running`、`phase` 为 `gating`；`gate.log_key == "final-a1-1"` 的日志能通过 gate-logs 接口读到；运行状态仍为 `READY_FOR_FINAL_GATE`。
-   - 放行后，`state == "succeeded"`，`result` 满足：
-     - `merged_commit == git rev-parse main`，`base_head == merged_commit`，`reintegrated is True`；
-     - `changed_files` 等于 `git diff --name-only <pre_merge_head> <merged_commit>`；
-     - `[g.command, g.exit_code]` 与注册的门禁一致。
-   - 运行状态为 `COMPLETED`，`final_gate_approved` 带 `approval_id` 和 `changed_files`。
-2. **后台失败**：
-   - 门禁失败时，`state == "failed"`，`code == "GATE_FAILED"`，`details.gates` 用 `BackgroundGate` 结构并包含失败的那条；final 回执已写；`main` 没动；运行仍为 `READY_FOR_FINAL_GATE`。读到 failed 之后再次批准，不会收到 `RUN_BUSY`。
-   - 集成冲突时，`code == "INTEGRATION_CONFLICT"`，`details` 带 `conflicts` 和 `base_head`。
-3. **不阻塞其他请求**：门禁被哨兵阻塞期间，一个需要 `_launch_lock` 的请求能够返回。
-   - 例如对同一仓库发车，请求超时设为 10 秒，断言它在哨兵放行之前就返回了 409 `RUN_BUSY`。
-   - 这个请求无论有没有后台批准都会返回 `RUN_BUSY`，测试只证明它没有被锁卡住。
-4. **互斥**：后台批准进行中，以下请求都返回 409 `RUN_BUSY`：
-   - 对同一运行再次 approve（同步或后台）；
-   - revise、rollback；
-   - pause；
-   - stop-and-replan；
-   - 还原这次批准持有的 stash；
-   - 切换工作区：HTTP 入口返回 409；直接调用 `_switch_workspace_locked` 时 `assertRaises(ActiveRunError)`。
-   - 对照：一个持有执行锁、正在施工的 RUNNING 运行，pause 仍返回 200。
-5. **同步检查不变**：
-   - 工作区脏、且不带 `stash_dirty` 时，同步返回 `DIRTY_WORKTREE`，不写 `final_gate_started`。
-   - 带 `stash_dirty` 时：后台失败，本地改动被还原；后台成功，`result.stashed` 为真。
-6. **中断**：
-   - 只写 `final_gate_started`，没有登记、也没有执行锁时，返回 `interrupted`。
-   - 用已退出进程的 pid 写入执行锁，等锁被回收后再次批准：得到 `a2`，并且能成功。
-   - 结果换过之后（`result_sha` 不同），旧的 failed 或 interrupted 返回 `approval: null`。
-   - a1 后台失败后，又用同步路径批准成功：返回 `approval: null`，不返回 a1 failed。
-   - legacy 运行带 `background: true` 批准：同步返回 200。
-7. **同步路径不变**：不带 `background` 时，现有的 finalize 测试全部原样通过，包括：
-   - `tests/test_guided_lineage_api.py`
-   - `tests/test_lineage_e2e.py`
-   - `tests/test_gate_environment_error.py::FinalGateEnvironmentTests`
-   - `tests/test_guided_api.py`
-
-   同步路径不写 `gate_started`。
-8. **Studio**（新增测试，不改旧测试）：
-   - 有 loader 时：
-     - 批准请求带 `background: true`；
-     - 收到 202 后显示进行中视图，按钮禁用，`onBusyChange(true)` 只在 POST 期间为真；
-     - 轮询到 `succeeded`：渲染 reintegrated，门禁列表来自 `result.gates`，撤销目标可用；
-     - 轮询到 `failed` 且 code 为 `GATE_FAILED`：渲染 gate_failed；
-     - 初次读到 `running`：直接进入进行中视图；初次读到 `interrupted`：显示中断提示，批准按钮可用。
-   - 没有 loader 时：请求体与现在相同，不读状态。
-   - 带了 background 却收到 200：按同步成功处理。
-   - 切换运行或卸载后，loader 不再被调用。
-   - 返回的 `approval_id` 不一致时，改为跟踪新的那一个。
-   - 轮询期间 `runStatus` 变化后，loader 立即被再调用一次；loader 返回 `succeeded` 后，进行中视图消失。
-   - 初次读取失败时，不提示、不重试，批准按钮可用。
-   - 同步 409 `GATE_EXECUTION_FAILED` 带 `gates` 时，渲染门禁列表，标题用该错误的文案，并显示 `environment_error`。
-9. 全量门禁通过：
+1. **领域识别**（`tests/test_scene_mode.py`）：
+   - `classify_path`：`web/src/i18n/messages.ts` 为 `copy`；`web/src/api/client.ts`、`web/**`、`src/app/Button.tsx` 为 `frontend`；`docs/guide/intro.html`、`**/*.md` 为 `copy`；`src/vibebaton/engine.py`、`tests/test_x.py`、`Makefile` 为 `backend`；`WEB\Src\A.TSX` 为 `frontend`。
+   - `majority_domain`：两个前端路径加一个文案路径为 `frontend`；一个后端加一个前端为 `backend`（平局取靠前的）；空列表为 `None`。
+   - `paths_in_text`：只取出符合三条规则的片段，上文举的四个例子逐一断言。
+   - `infer_domain` 的四种来源各一例：带 `domain` 的任务为 `planner`；只有 `allowed_paths` 的为 `paths`；两者都没有、`description` 里有路径的为 `text`；都没有的为 `("backend", "default")`。
+2. **`TaskSpec`**：
+   - `domain` 为 `" Frontend "` 时解析成 `frontend`；为 `"front-end"`、`3`、缺失时解析成 `None`，不抛异常。
+   - 没有领域的任务，`to_dict()` 里没有 `domain` 键；有领域的任务往返后相等（`TaskSpec.from_dict(task.to_dict()) == task`）。
+3. **推荐**：
+   - 目录用 `fixture_catalog()`，`codex_sub`、`dsh_opencode`、`claude_sub`、`agy_sub` 都就绪时：12 个首选与默认表一致（模型、供应方、档位），来源全是 `default`；`frontend_core.execute` 为 `["claude_sub:claude-opus-5-5@high", "agy_sub:claude-opus-5-5@high"]`，`frontend_bulk.execute` 的两个目标串档位都是 `medium`；`backend_core.execute` 的首选是 `codex_sub:gpt-6.2-sol@high+fast`；`ranking_as_of` 为 `None`。
+   - 目录用 `no_data_catalog()`（各工具没有报告档位）时，`backend_core.review` 的首选是 `codex_sub:gpt-6.2-astra@high`：不合法的默认档位被纠正。
+   - `agy_sub` 不就绪、排名里 `UX & Copy` 榜上 Opus 5.5 第 2、Fable 5.2 第 6、Sonnet 5.5 第 27 时：`copy_core.review` 选 Opus 5.5，`copy_core.execute` 选 Fable 5.2（跳过已用于审核的模型），`copy_bulk.execute` 选 Sonnet 5.5（`standard`），这几格来源为 `ranking`，`ranking_as_of` 等于排名的 `as_of`。
+   - 同一情形不给排名（`None`）时，这几格仍有结果，来源为 `catalog`。
+   - 只有 `eco`、`standard` 模型就绪时，`*_core.review` 为空列表，来源为 `none`。
+   - `http` 供应方不会被自动加为备用。
+   - 不收档位的模型补位时，目标串不带 `@`，并且能通过 `validate_scene_table`。
+   - `target_options` 每项的 `efforts`、`default_effort` 与目录一致。
+4. **提醒门槛**：4 个模型、2 家时 `eligible` 为真；3 个模型，或 4 个模型同属 1 家时为假；`usable_models`、`families` 的数与构造的快照一致。
+5. **校验与规范化**：
+   - `validate_scene_table`：缺的场景和槽位被补成空列表；未知场景、未知槽位、槽位不是列表、目标串缺 `:`、一个槽位 5 个目标串，各自抛 `ValueError`；首尾空白被去掉；重复的目标串只留一个。
+   - `normalize_scene_table`：供应方未就绪的目标串被删并记录 `provider_not_ready`；档位不合法的被改成合法档位并记录；纠正后重复的只留一个。
+6. **榜单**（`tests/test_scene_ranking.py`）：
+   - `sync_panel_ranking(boards=EXTRA_BOARDS, cache_path=<场景缓存>)` 只请求 `agent_task_outcome`/`code`，结果写进场景缓存。
+   - `read_scene_ranking` 把两个缓存的榜单合并；只有一个缓存时返回那一个的内容；两个都没有时返回 `None`。
+   - `tests/test_panel_ranking.py`、`tests/test_wave2_bulk_t3.py` 原样通过。
+7. **执行路由**（`tests/test_scene_mode_engine.py`，下同）：场景运行里一个 `frontend`、`routine`、由 `bulk_worker` 执行的任务：
+   - 执行调用的供应方和模型是 `frontend_bulk.execute` 的首选；
+   - `task_allocated` 的 message 仍是 `Allocated <id> to <provider:model>`，payload 里 `scene == "frontend_bulk"`、`domain == "frontend"`；
+   - 一个 `backend`、`critical` 的任务用 `backend_core.execute`。
+8. **落回阵容**：
+   - 首选的供应方在冷却中：没有对它发起调用，没有 `quota_cooldown_wait` 事件，写了 `scene_fallback`（`reason == "cooldown"`），改用备用。
+   - 首选返回 `rate_limited`：这个供应方进入冷却，写了 `quota_rate_limited` 和 `scene_fallback`（`reason == "rate_limited"`），紧接着调用备用，中间没有等待。
+   - `_dispatch_provider(..., skip_on_cooldown=True)` 在供应方冷却中时返回 `None`，不写事件；默认参数下行为与现在相同。
+   - 首选和备用都不可用：由阵容里该角色的模型执行，返回的 actor 是阵容的目标。
+   - 首选返回 `auth_failed`：改用下一个，写 `scene_fallback`（`reason == "auth_failed"`）。
+   - 执行调用的首选返回 `error`：写 `scene_fallback`（`reason == "error"`），由阵容的模型接着执行并成功，任务通过，没有 `task_exec_error`。
+   - 目标串的供应方不在配置里：不调用，写 `scene_fallback`（`reason == "provider_missing"`）；`task_allocated` 里的目标是下一个可用的目标串或阵容目标。
+   - 场景表是 `[阵容目标, 备用]` 时：备用没有被调用，阵容目标只按原有流程调用一次。
+   - 执行角色不在 `model_overrides` 里的场景运行，场景首选返回 `error`：接着执行的是这个角色在配置里的默认模型（证明场景目标没有被写成阵容目标）。
+   - 同样的运行里门禁反复失败：没有 `task_step_up` 事件。
+9. **审核路由**：场景运行里批量任务的逐任务审核，以 `micro_orchestrator` 角色调用，供应方和模型是 `<domain>_bulk.review` 的首选；首选返回错误时改用阵容里 `micro_orchestrator` 的模型。
+10. **新增的核心任务审核**（中等规模的场景运行，核心任务 `reviewer_role` 为空）：
+    - 评审通过：多出一次以 `micro_orchestrator` 角色、`<domain>_core.review` 首选模型进行的调用，产物键是 `<task>_scene_review_1`，写 `task_review_passed`，任务合入。
+    - 评审一直返回 `MINOR_FIX`（`max_review_rejects` 为 2）：执行者共运行 3 次，评审 3 次，前两次写 `task_review_rejected`，第三次写 `task_scene_review_unresolved`（`reason == "rejects_exhausted"`），任务状态为 `PASSED` 并合入，没有 `task_escalated`。
+    - 评审返回 `MAJOR_REWORK`：同样重做而不是失败。
+    - 评审返回 `PLAN_AMENDMENT`：立即写 `task_scene_review_unresolved`（`reason == "plan_amendment"`），任务合入，没有开决策，运行没有进入 `WAITING_HUMAN`。
+    - 评审输出不是合法 JSON：写 `task_scene_review_unresolved`（`reason == "malformed_review"`），执行者只运行 1 次，任务合入。
+    - 评审者全部不可用（场景目标和阵容目标在不同的供应方上，都返回 `rate_limited`）：没有冷却等待，阵容目标只被调用一次，写 `task_scene_review_unresolved`（`reason == "reviewer_unavailable"`），任务合入。
+    - 被驳回后重做的那一轮开始时，自愈计数从 0 算起。
+    - 小项目的场景运行、`<domain>_core.review` 为空的场景运行：核心任务没有逐任务审核调用。
+11. **升级**：`frontend` 批量任务在门禁反复失败后升级到 `critical_executor`，下一次执行用 `frontend_core.execute` 的首选。
+12. **计划阶段**：
+    - 场景运行、规划流程：发给规划模型的提示里有 `_SCENE_PLAN_RULES`；`scene_domains_resolved` 的 payload 给出每个任务的领域和来源；计划文件和任务的 `spec_json` 里都有 `domain`。
+    - 场景运行、精简流程：RFC 正文里的路径以前端为主时，唯一的任务领域为 `frontend`，来源为 `text`，执行用 `frontend_core.execute`。
+    - 从已有计划文件恢复时不再写 `scene_domains_resolved`。
+13. **没开场景模式时不变**：
+    - 没有 `scenes` 的运行：规划提示与现在逐字相同；`_invoke_role` 收到的 `preferred` 为空；没有 `scene_domains_resolved`、`scene_fallback`、`task_scene_review_unresolved`；`task_allocated` 的 payload 键与现在相同；核心任务没有逐任务审核；计划文件里没有 `domain`（规划模型没有输出它时）。
+    - 现有引擎测试原样通过，包括 `tests/test_allocation.py`、`tests/test_reviewer_fallback.py`、`tests/test_auth_failed.py`、`tests/test_e2e_pipeline.py`、`tests/test_engine_lean_flow.py`、`tests/test_engine_project_size.py`。
+14. **设置与接口**（`tests/test_scene_mode_settings.py`、`tests/test_scene_mode_api.py`）：
+    - 没有保存过时 `GET` 返回 `state == "unset"`、`customized` 为假，`table` 等于 `recommended.table`，`options` 非空。
+    - `PUT {"state": "on"}` 后 `GET` 返回 `on`；再 `PUT` 一张表后 `customized` 为真；之后 `PUT {"state": "off"}`（不带 `table`）不会丢掉保存的表；`PUT {"state": "on", "table": null}` 后 `customized` 为假。
+    - `PUT` 的 `state` 不合法或表结构不合法时返回 400，文件不变。
+    - 设置文件里已有的其他键（`cli_scan_cache_minutes`、`anthropic_workspace_id`）在保存场景模式后保持不变。
+    - 保存的表里有未就绪供应方的目标串时，`GET` 的 `table` 里没有它，`adjustments` 里有对应记录。
+15. **发车与修订**：
+    - 带 `scenes` 和 `lineup` 发车：`guided_launch_selection` 事件的 payload 里有 `scenes.version == 1` 和规范化后的表。
+    - 带 `scenes` 不带 `lineup`、或 `scenes` 结构不合法：返回 400，没有创建运行。
+    - `scenes` 里的目标串供应方未就绪：发车成功，保存的表里没有它。
+    - `scenes` 规范化后全空：`guided_launch_selection` 里没有 `scenes` 键。
+    - 不带 `scenes` 发车：`guided_launch_selection` 的 payload 键与现在相同。
+    - 对带 `scenes` 的运行请求修改：子运行的 `guided_launch_selection` 带着同一张表。
+16. **Studio**：
+    - App：本地模式下读一次场景模式；读到 `unset` 且 `eligible` 时显示提醒；`on`、`off`、`eligible` 为假、读取失败、demo 模式下都不显示。
+    - App：读取完成时设置开着，或有别的互斥浮层、确认框开着：不显示，也不会把那个浮层关掉；设置关闭后重读完成，提醒出现。
+    - App：已经读到 `on` 之后，一次读取失败不改变传给 `GuidedWorkbench` 的 `sceneTable`；先发出的读取后返回时，它的结果被丢弃。
+    - 提醒：点「开启」触发 `onChoose('on')`，点「保持关闭」触发 `onChoose('off')`；按 Esc 只触发 `onHide`，不触发 `onChoose`，之后本次页面会话里不再出现；保存进行中按钮禁用；`onChoose` 失败时对话框保留并显示错误；容器带 `data-confirm-open="true"`；初始焦点不在任何按钮上。
+    - `state` 为 `on` 时，`GuidedWorkbench` 收到的 `sceneTable` 等于读到的 `table`，发车请求带同一张表；其他状态下请求体里没有 `scenes` 键；修订发车不带 `scenes`。
+    - `GuidedLaunchBar` 在 `sceneModeOn` 为真时渲染说明，确认卡里也有；不传时渲染结果与现在相同。传了 `onOpenSceneSettings` 时说明旁有「调整」按钮，点击会调用它。
+    - 设置里：开关切换发出对应的 `PUT`，成功后 `onSaved` 被调用；改一格后发出的表里这一格是单元素列表、其他格与上一次响应相同；选「沿用阵容」后这一格是空列表、档位下拉禁用；当前值不在 `options` 里时仍能显示；「恢复推荐分工」发 `{state: 'on', table: null}`，并且只在 `customized` 为真时可用；`adjustments` 的两种情况各有对应文字；`state` 不是 `on` 时不渲染表。
+    - `taskDomain`：`spec_json` 里 `domain` 为 `frontend` 时返回 `frontend`；非法值、缺失、`spec_json` 不是合法 JSON 时返回 `null`。
+    - 带领域的任务：节点 `config.domain` 有值，任务卡（包括还没有模型的）和任务列表显示领域名；不带领域的任务，节点 `config` 的键与现在相同。
+    - `task_scene_review_unresolved` 之后，任务卡上的审核状态不再是进行中。
+    - 三个新事件在时间线上有中英文名称。
+    - `i18n.test.ts`、`tokensContract.test.ts`、`movedControlsInventory.test.ts`、`landing.test.ts`、`locations.test.ts`、`labIsolation.test.ts`、`draftActionsFlow.test.ts`、`App.test.ts` 原样通过。
+17. 全量门禁通过：
 
 ```bash
 python scripts/run_tests_parallel.py
@@ -407,20 +749,51 @@ npm --prefix web run typecheck
 npm --prefix web run build -- --configLoader runner
 ```
 
-10. **人工复测**（不作为门禁，合入后做）：
-    - 在临时克隆上制造漂移，让终审带一条约 1 分钟的门禁，在 Studio 签收页批准；
-    - 页面应立即进入进行中视图，能看到第几条门禁和日志；
-    - 门禁期间刷新页面，进度仍在；
-    - 结束后显示合入结果。
+18. **人工复测**（不作为门禁，合入后做）：
+    - 打开 Studio，出现一次提醒，表里是默认分工；点「开启」后刷新，不再出现。
+    - 在临时克隆上用一份同时含后端、前端、文案任务的小 RFC 发一次中等规模的运行：任务卡上有领域标记；事件里各任务的 `task_allocated` 场景与预期一致；核心任务各有一次场景审核。
+    - 在设置里改一格、恢复推荐、关掉场景模式，回到 Guided 页不刷新直接发车，各自生效。
 
-## 待拍板（附推荐）
+## 已自行拍板的决策（待用户复核）
 
-1. **后台化范围**
-   - **A（推荐）**：只覆盖 lineage 运行的 approve，而且请求要带 `background: true`；签收页有 loader 时才发。旧调用和全部现有测试不受影响。
-   - B：lineage 运行的 approve 一律走后台。行为更统一，但现有的同步测试都要改。
-2. **进度从哪里读**
-   - **A（推荐）**：新增 `GET /api/runs/{id}/approval`，由事件、登记表和执行锁推导状态；日志复用现有的 gate-logs 接口。
-   - B：只靠 SSE 快照里的事件，前端自己推导。推导逻辑会在前端和助手各写一份，而且前端看不到登记表和执行锁。
-3. **中断怎么记**
-   - **A（推荐）**：只在读取时判定，不补写事件；另一个进程正在跑时，靠执行锁识别为 `running`。
-   - B：Studio 启动时扫描未结束的批准，补写 `final_gate_failed`（`INTERRUPTED`）。记录更完整，但多个 Studio 实例并存时可能误判。
+用户离开前授权按推荐值自定。下面每一项都取了 A。
+
+1. **核心任务的审核怎么落地**
+   - **A（已取）**：中、大项目里核心任务加一次逐任务审核，用场景表的核心审核模型；评审结论不终结任务（见「新增的核心任务审核」）。用户在上一轮已同意加审；「不终结」是核对代码后补上的，因为现有驳回流程会让核心任务直接失败。剩余风险：被驳回后重做的那一轮仍按现有规则执行，重做把门禁改坏且自愈不了时任务会失败。
+   - B：不加步骤，里程碑里任务同属一个领域时用该领域的核心审核做里程碑评审。零新增调用，但混合领域的里程碑用不到。
+2. **推荐分工怎么算**
+   - **A（已取）**：用户给的默认表优先，表里的模型不可用时才按 Arena 榜补位。
+   - B：完全按榜单排。本机数据下，智能体编码榜上 Claude 与 Gemini 都排在 GPT 前面，结果会与用户给的后端分工相反，而且三个领域会挤在同一家的订阅上。
+3. **提醒的门槛**
+   - **A（已取）**：至少 4 个可用模型，且来自至少 2 家。
+   - B：只看模型个数。只有一家时各领域会选到同一批模型，开启没有效果。
+4. **不点按钮就关掉提醒算什么**
+   - **A（已取）**：只算这次收起，什么都不保存，下次打开 Studio 再问。只有点了「开启」或「保持关闭」才记录。对话框会被别的浮层顶掉，也可能在用户打字时弹出，把这些都记成「不开启」会让人没看见就永久错过。
+   - B：算「保持关闭」，以后不再问。
+5. **场景模型出问题时等不等**
+   - **A（已取）**：冷却中、撞限额、登录失效或调用出错，都不等，立即换备用或阵容；落到阵容之后的等待规则不变。
+   - B：与阵容一样先等几轮冷却（最长约 80 分钟）再换。那样「落回阵容」实际很少发生。
+6. **设置放在哪**
+   - **A（已取）**：放进「设置 → 本机数据 → 已保存的阵容」这个已有分组，按设备保存。
+   - B：在「项目」下新建分组。要同时改位置注册表、落点清单和六处相关测试，而开关和表并不随项目保存。
+7. **任务钉选的优先级**
+   - **A（已取）**：保持现状。Guided 运行里阵容本来就压过钉选，场景表放在阵容这一层。上一轮方案里写的「钉选高于场景表」与现有行为不符，这里更正。
+   - B：让钉选压过场景表。要改 `_resolve_task_worker_model` 的分支顺序，影响没开场景模式的运行。
+8. **本机的后备阵容**
+   - **A（已取）**：不动。继续用用户在 Studio 里设的六个角色；`.baton/baton.toml` 不改。
+   - B：给 `critical_executor`、`micro_orchestrator`、`milestone_reviewer` 补上跨供应方的 `fallback`。有用，但那是用户本机的配置，而且改动会热加载进正在跑的运行，留给用户决定。
+9. **领域标注的提示加在哪**
+   - **A（已取）**：只在场景运行里往规划提示追加一段。没开场景模式的运行，发给模型的提示一个字都不变。
+   - B：写进 `prompts/l1_planner.md`，对所有运行生效。没开场景模式的计划里也会多出领域，与「没开时不变」的目标不符。
+10. **叫什么名字**
+    - **A（已取）**：中文沿用用户起的「场景模式」，英文叫 Task routing。
+    - B：文案顾问建议中文也改叫「任务分工」，理由是「场景模式」容易被理解成在几套全局方案之间切换。名字是用户起的，留给用户定；要改只动文案，不动代码里的标识符。
+11. **分工表的列顺序**
+    - **A（已取）**：审核在前、执行在后，与用户给的表一致。
+    - B：文案顾问建议按实际先后把执行放在前面，说两列容易看反。
+
+## 需求原文
+
+> 是否增加一个场景识别功能，工作流模型根据运行场景进行智能分，默认设置如下（用户可自定义）：后端核心：审核 GPT-6.2 Astra Xhigh，执行 GPT-6.2 Sol High；后端批量：审核 GPT-6.2 Sol Max，执行 DeepSeek V4.1 Flash Max；前端核心：审核 Claude Fable5.2 High，执行 Claude Opus5.5 High；前端批量：审核 Claude Fable5.2 Medium，执行 Claude Opus5.5 Medium；文案核心：审核 Gemini 4 Carbon Medium，执行 Gemini 4 Neon Medium；文案批量：审核 Gemini 4 Neon High，执行 Gemini 4 Hydrogen High。你可以根据实际情况进行调整，但是模型按照这个来。
+
+> 按推荐写草稿。但是所有模型都要有落回阵容，阵容由你推荐。我的初想法是只要检测用户有一定数量的可用模型就弹出提醒用户是否开启场景模式，系统根据排名自动识别推荐模型分工。用户选是就开启。

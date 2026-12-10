@@ -1,7 +1,7 @@
 # 项目协作入口
 
 - 现状、运行方式与结构：[README.md](README.md)。
-- 现行规范：[.baton/00_RFC.md](.baton/00_RFC.md)。Studio Workbench Phase 21（终审在后台跑，看得见进度）已于 2026-12-10 手工收尾合入（ded0758），归档见 [RFC_STUDIO_WORKBENCH_P21.md](docs/RFC_STUDIO_WORKBENCH_P21.md)；下一期立项后替换本条。验收以 RFC 中「Verification & Acceptance Criteria」为准。
+- 现行规范：[.baton/00_RFC.md](.baton/00_RFC.md)，Studio Workbench Phase 22「场景模式」：按任务领域（后端、前端、文案）和级别（核心、批量）分配执行模型与逐任务审核模型，场景模型不可用时落回阵容；可用模型够多时提醒一次，用户选「开启」才生效。验收以 RFC 中「Verification & Acceptance Criteria」为准。
 - 整体设计：[Studio 总体方案书](docs/STUDIO_MASTER_PLAN.md)（后续各期的蓝本）、[路线图](docs/ROADMAP.md)、[Guided Lineage 契约](docs/guided2/lineage_contract.md)。
 - 历史各期 RFC 与简介：[docs/RFC_HISTORY.md](docs/RFC_HISTORY.md)。
 - 施工记录：先查 [LOG-INDEX.md](LOG-INDEX.md)，再按 ID 查 [LOG.md](LOG.md)。

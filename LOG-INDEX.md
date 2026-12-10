@@ -342,3 +342,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261210-031500-p21-m1-approval-review | 2026-12-10 | Phase 21 M1 Git 回退、日志描述符和跨实例状态 | [LOG.md](LOG.md#20261210-031500-p21-m1-approval-review) | 已自测，待用户验收
 20261210-073000-p21-manual-merge | 2026-12-10 | Phase 21 自举失败后手工收尾 M1、手写 M2 并合入 | [LOG.md:4789](LOG.md#20261210-073000-p21-manual-merge) | 本条提交
 20261210-080500-p21-readme | 2026-12-10 | README 补上后台批准 | [LOG.md:4811](LOG.md#20261210-080500-p21-readme) | 本条提交
+20261210-063000-p22-rfc-promoted | 2026-12-10 | Phase 22 立项：场景模式（十一项取推荐值） | [LOG.md:4818](LOG.md#20261210-063000-p22-rfc-promoted) | 本条提交
