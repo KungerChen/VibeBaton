@@ -224,7 +224,10 @@ closes with ```` (four backticks), so inner ``` code blocks stay intact. Keep it
 in English exactly as below so the planning tools can read them.
 The RFC must start with a "# <title>" line and use exactly these second-level headings, in order:
 ## Goals              (one summary paragraph, then one "- " bullet per deliverable)
-## Constraints        ("- " bullets)
+## Constraints        ("- " bullets; when the build involves threads, background work, locks, shared git
+                      state or other processes, end this section with a "### Concurrency & Boundaries"
+                      subsection holding two lists: "Must guarantee:" the interleavings the code must handle,
+                      and "Detect and report only:" the ones it only needs to notice and report)
 ## Non-Goals          ("- " bullets)
 ## Architecture & Deliverables  ("- " bullets; wrap file paths and modules in `backticks`)
 ## Verification & Acceptance Criteria  (numbered criteria, ALWAYS plus a ```bash block with at least

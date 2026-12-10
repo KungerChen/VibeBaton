@@ -15,7 +15,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager, contextmanager, suppress
-from dataclasses import replace
+from dataclasses import asdict, replace
 from functools import partial
 from itertools import count
 from pathlib import Path, PureWindowsPath
@@ -66,7 +66,7 @@ from .notifier import AttentionEvent, AttentionNotifier, ChannelResult, should_n
 from .panel_isolation import read_only_cli_flags
 from .panel import PANEL_SYNTHESIZED, STAGE_PANEL, build_default_panel_settings, panel_settings_from_plan, run_panel_phase
 from .report import compute_run_limit_state
-from .rfc_checker import extract_verification_commands
+from .rfc_checker import extract_boundary_sections, extract_verification_commands
 from .schemas import (
     DeferredScopeItem,
     MilestoneSpec,
@@ -274,6 +274,18 @@ def _final_gate_summary(count: int, dev_branch: str, base_branch: str, *, has_ga
 
 
 _FIX_CLI_STATUS_RE = re.compile(r"^Milestone .+ CLI failed \(([^)]+)\):")
+_REVIEW_TIER_RULES = (
+    "Give every entry in `blocking_issues` a `tier`:\n"
+    "- `blocking`: it fails in real use: a defect reachable by a single process in normal order, a broken RFC "
+    "contract or acceptance criterion, a security flaw, or a regression of an existing default path. "
+    "Only these issues cause rework.\n"
+    "- `known_limitation`: it fails only when an external process, a git hook or another user of the "
+    "repository happens to run between two steps. It does not block; it is reported in the run summary. "
+    "Interleavings the RFC lists as known limitations or as detect-and-report-only are always this tier, never "
+    "`blocking`; interleavings the RFC says must be guaranteed stay `blocking`.\n"
+    "- `suggestion`: an improvement that is not a defect. It does not block.\n"
+    "If no entry is `blocking`, return `PASS`."
+)
 
 
 def _current_milestone_events(events: list[dict[str, Any]], milestone_id: str) -> list[dict[str, Any]]:
@@ -2567,7 +2579,7 @@ class OrchestrationEngine:
                             step_up_target = None
                             feedback_context = (
                                 "Reviewer requested MAJOR_REWORK and escalated this task:\n"
-                                + json.dumps(verdict.to_dict(), indent=2, ensure_ascii=False)
+                                + json.dumps(verdict.rework_dict(), indent=2, ensure_ascii=False)
                             )
                             self.store.log_event(
                                 run_id,
@@ -2587,7 +2599,7 @@ class OrchestrationEngine:
                         )
                         return False
                     else:
-                        review_json = json.dumps(verdict.to_dict(), indent=2, ensure_ascii=False)
+                        review_json = json.dumps(verdict.rework_dict(), indent=2, ensure_ascii=False)
                         review_feedback = (
                             f"Reviewer requested {verdict.verdict.value}. Address every blocking_issue:\n"
                             + review_json
@@ -2914,6 +2926,7 @@ class OrchestrationEngine:
 
     @staticmethod
     def _milestone_review_feedback(review: dict[str, Any], rfc_text: str) -> str:
+        review = {k: v for k, v in review.items() if k not in ("known_limitations", "downgraded_from")}
         feedback = json.dumps(review, indent=2, ensure_ascii=False)
         if review.get("verdict") == VerdictKind.PLAN_AMENDMENT:
             return (
@@ -3082,6 +3095,10 @@ class OrchestrationEngine:
                         "All milestone mechanical gates passed",
                         f"Gate summary:\n{gate_report}",
                         f"Master RFC excerpt:\n{rfc_text[:3000]}",
+                        *(
+                            [f"RFC concurrency boundaries and known limitations (authoritative):\n{boundaries}"]
+                            if (boundaries := extract_boundary_sections(rfc_text)) else []
+                        ),
                     ],
                     diff_text=diff_text,
                     workdir=review_wt,
@@ -3259,9 +3276,10 @@ class OrchestrationEngine:
             f"## Git Diff\n```diff\n{diff_text or '(no diff)'}\n```\n\n"
             "Return ONLY a JSON object with keys: `target_id`, `reviewer`, `verdict` "
             "(`PASS` | `MINOR_FIX` | `MAJOR_REWORK` | `PLAN_AMENDMENT`), `summary`, `confidence`, "
-            "`blocking_issues` (list of `{file, line, category, message, suggested_fix}`), "
+            "`blocking_issues` (list of `{file, line, category, message, suggested_fix, tier}`), "
             f"`nitpicks` (list of strings), `escalate_reason`{deferrals_key}.\n"
-            "IMPORTANT: Nitpicks MUST NOT cause rejection; only real defects/contract violations are blocking."
+            "IMPORTANT: Nitpicks MUST NOT cause rejection; only real defects/contract violations are blocking.\n"
+            f"{_REVIEW_TIER_RULES}"
         )
         res, actor = await self._invoke_role(
             run_id=run_id,
@@ -3288,6 +3306,18 @@ class OrchestrationEngine:
                 reviewer=actor,
                 verdict=VerdictKind.MINOR_FIX,
                 summary=f"Reviewer returned malformed JSON: {exc}",
+            )
+        if verdict.known_limitations or verdict.downgraded_from:
+            downgraded = f"; {verdict.downgraded_from} downgraded to PASS" if verdict.downgraded_from else ""
+            self.store.log_event(
+                run_id, "review_known_limitations", actor=verdict.reviewer, task_id=task_id,
+                milestone_id=milestone_id,
+                message=f"{target_id}: {len(verdict.known_limitations)} known limitation(s){downgraded}",
+                payload={
+                    "target_id": target_id, "artifact_key": artifact_key,
+                    "downgraded_from": verdict.downgraded_from,
+                    "items": [asdict(item) for item in verdict.known_limitations],
+                },
             )
         if policy_scope_note is not None and verdict.verdict == VerdictKind.PASS:
             raw_items = parsed.get("deferred_items")

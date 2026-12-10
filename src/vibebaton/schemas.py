@@ -366,6 +366,20 @@ class DeferredScopeItem:
         return asdict(self)
 
 
+_KNOWN_LIMITATION_TIERS = frozenset({"known_limitation", "known-limitation", "known limitation", "limitation"})
+_SUGGESTION_TIERS = frozenset({"suggestion", "nitpick", "nit"})
+
+
+def _issue_tier(value: object) -> str:
+    """Map a reviewer-supplied tier to blocking, known_limitation or suggestion; anything else blocks."""
+    tier = str(value or "").strip().lower()
+    if tier in _KNOWN_LIMITATION_TIERS:
+        return "known_limitation"
+    if tier in _SUGGESTION_TIERS:
+        return "suggestion"
+    return "blocking"
+
+
 @dataclass
 class ReviewVerdict:
     target_id: str
@@ -377,6 +391,10 @@ class ReviewVerdict:
     nitpicks: list[str] = field(default_factory=list)
     escalate_reason: str | None = None
     deferred_items: list[DeferredScopeItem] = field(default_factory=list)
+    # Failures that need an external process or hook to interleave: reported, never a reason to rework.
+    known_limitations: list[BlockingIssue] = field(default_factory=list)
+    # The reviewer's rejecting verdict when every issue it listed turned out to be non-blocking.
+    downgraded_from: str | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], default_target: str = "", default_reviewer: str = "") -> ReviewVerdict:
@@ -409,21 +427,56 @@ class ReviewVerdict:
                     deferred_items.append(DeferredScopeItem.from_dict(item))
                 except SchemaValidationError:
                     continue
+        nitpicks = _string_list(data, "nitpicks")
+        blocking: list[BlockingIssue] = []
+        known: list[BlockingIssue] = []
+        for item in issues:
+            issue = BlockingIssue.from_dict(item)
+            tier = _issue_tier(item.get("tier"))
+            if tier == "known_limitation":
+                known.append(issue)
+            elif tier == "suggestion":
+                nitpicks.append(issue.message)
+            else:
+                blocking.append(issue)
+        raw_known = data.get("known_limitations")
+        if isinstance(raw_known, list):
+            for item in raw_known:
+                if isinstance(item, str) and item.strip():
+                    known.append(BlockingIssue(file="", message=item.strip(), category="known_limitation"))
+                elif isinstance(item, dict):
+                    try:
+                        known.append(BlockingIssue.from_dict(item))
+                    except SchemaValidationError:
+                        continue
+        downgraded_from = str(data["downgraded_from"]) if data.get("downgraded_from") else None
+        if issues and not blocking and verdict in (VerdictKind.MINOR_FIX, VerdictKind.MAJOR_REWORK):
+            # Only blocking issues may cause rework, so a rejection that lists none of them passes.
+            downgraded_from, verdict = verdict.value, VerdictKind.PASS
         return cls(
             target_id=target,
             reviewer=str(data.get("reviewer") or default_reviewer),
             verdict=verdict,
             summary=str(data.get("summary", "")),
             confidence=confidence,
-            blocking_issues=[BlockingIssue.from_dict(item) for item in issues],
-            nitpicks=_string_list(data, "nitpicks"),
+            blocking_issues=blocking,
+            nitpicks=nitpicks,
             escalate_reason=str(data["escalate_reason"]) if data.get("escalate_reason") else None,
             deferred_items=deferred_items,
+            known_limitations=known,
+            downgraded_from=downgraded_from,
         )
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
         payload["verdict"] = self.verdict.value
+        return payload
+
+    def rework_dict(self) -> dict[str, Any]:
+        """The review as rework feedback: known limitations are reported elsewhere, not fixed."""
+        payload = self.to_dict()
+        payload.pop("known_limitations")
+        payload.pop("downgraded_from")
         return payload
 
 
