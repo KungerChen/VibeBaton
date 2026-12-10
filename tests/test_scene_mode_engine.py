@@ -261,6 +261,21 @@ class PreferredTargetTests(SceneEngineHarness):
         spawn.assert_not_awaited()
         self.assertEqual(self.events(run_id, "role_completed"), [])
 
+    async def test_subprocess_value_error_propagates_without_startup_recovery(self) -> None:
+        self.configure_cli_commands(lineup=[sys.executable, "-c", "pass"])
+        run_id = self.launch()
+        startup_error = ValueError("illegal environment variable name")
+        with (
+            patch("vibebaton.engine.run_provider_cli", new=run_provider_cli),
+            patch("vibebaton.cli_runner.asyncio.create_subprocess_exec", side_effect=startup_error) as spawn,
+            self.assertRaises(ValueError) as raised,
+        ):
+            await self.invoke(run_id)
+        self.assertIs(raised.exception, startup_error)
+        spawn.assert_awaited_once()
+        self.assertEqual(self.events(run_id, "role_completed"), [])
+        self.assert_fallbacks(run_id)
+
     async def test_subprocess_errors_unrelated_to_the_executable_still_propagate(self) -> None:
         self.configure_cli_commands(primary=[sys.executable, "-c", "pass"])
         for error in (
@@ -460,10 +475,12 @@ class ScenePlanTests(SceneEngineHarness):
             "T3": {"domain": "backend", "source": "default"},
         })
 
-    async def test_scene_lean_plan_infers_frontend_from_rfc_text(self) -> None:
+    async def test_scene_lean_plan_infers_frontend_from_rfc_text_and_routes_execution(self) -> None:
         run_id = self.launch("small", rfc_text=FRONTEND_RFC, scenes={"version": 1, "table": SCENE_TABLE})
-        await self.plan(run_id)
-        self.cli.assert_not_awaited()
+        with patch.object(self.engine, "_run_milestone_gate_and_review", return_value=True):
+            status = await self.engine.execute_run(run_id)
+        self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE, self.store.get_run(run_id)["summary"])
+        self.assertEqual(self.calls, [("critical_executor", "primary", "frontend-model")])
         self.assert_domains(run_id, "Task domains: 0 backend, 1 frontend, 0 copy", {
             "T1": {"domain": "frontend", "source": "text"},
         })
@@ -668,6 +685,61 @@ class SceneTaskTests(SceneEngineHarness):
                     self.assert_relay_calls(
                         run_id, ("critical_executor", "backend-model", "error"), ("critical_executor", model, "ok"),
                     )
+
+    async def test_invalid_provider_environment_falls_back_for_execution_and_core_review(self) -> None:
+        self.sleep.side_effect = None  # Let the CLI runner poll the completed fixture processes.
+        command = [sys.executable, "-c", "pass"]
+        real_spawn = asyncio.create_subprocess_exec
+        invalid_key = "INVALID=NAME"
+        build_role = "critical_executor"
+        review_role = "micro_orchestrator"
+
+        async def spawn_cli(*args: str, env: dict[str, str], **kwargs: Any) -> asyncio.subprocess.Process | SimpleNamespace:
+            if invalid_key in env:
+                return await real_spawn(*args, env=env, **kwargs)
+            if env["VIBEBATON_ROLE"] == build_role:
+                return completed_cli_process("built")
+            return completed_cli_process(verdict_result().text)
+
+        for failed_provider, failed_role, failed_target in (
+            ("primary", build_role, self.backend_execute),
+            ("backup", review_role, BACKUP),
+        ):
+            with self.subTest(role=failed_role):
+                config = json.loads(self.config_path.read_text(encoding="utf-8"))
+                for provider in ("primary", "backup", "lineup"):
+                    config["providers"][provider] = {
+                        "command": command,
+                        "env": {invalid_key: "fixture"} if provider == failed_provider else {},
+                    }
+                self.config_path.write_text(json.dumps(config), encoding="utf-8")
+                self.engine.config_loader.reload(force=True)
+
+                with (
+                    patch("vibebaton.engine.run_provider_cli", new=run_provider_cli),
+                    patch("vibebaton.cli_runner.asyncio.create_subprocess_exec", side_effect=spawn_cli) as spawn,
+                ):
+                    run_id = await self.execute(self.core_task, self.core_scenes)
+
+                self.assert_merged(run_id)
+                (fallback,) = self.events(run_id, "scene_fallback")
+                self.assertEqual(json.loads(fallback["payload_json"]), {
+                    "role": failed_role, "target": failed_target, "reason": "error",
+                })
+                build_target = LINEUP_OVERRIDES[build_role] if failed_role == build_role else self.backend_execute
+                review_target = LINEUP_OVERRIDES[review_role] if failed_role == review_role else BACKUP
+                expected_calls = [(build_role, build_target, "ok"), (review_role, review_target, "ok")]
+                expected_calls.insert(0 if failed_role == build_role else 1, (failed_role, failed_target, "error"))
+                self.assertEqual(
+                    [(env["VIBEBATON_ROLE"], f'{env["VIBEBATON_PROVIDER"]}:{env["VIBEBATON_MODEL"]}')
+                     for env in (call.kwargs["env"] for call in spawn.await_args_list)],
+                    [(role, target) for role, target, _ in expected_calls],
+                )
+                self.assert_relay_calls(run_id, *[
+                    (role, target.partition(":")[2], status) for role, target, status in expected_calls
+                ])
+                (review,) = self.events(run_id, "task_review_passed")
+                self.assertEqual(review["actor"], review_target)
 
     async def test_default_codex_target_without_speed_placeholder_uses_backup_or_lineup(self) -> None:
         self.sleep.side_effect = None  # Let the real CLI runner poll the completed fixture process.

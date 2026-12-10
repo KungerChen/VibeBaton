@@ -800,6 +800,17 @@ async def run_provider_cli(
             duration_sec=time.monotonic() - start,
             command=cmd,
         )
+    except ValueError as exc:
+        if not recover_startup_errors:
+            raise
+        return CLIResult(
+            status="error",
+            exit_code=126,
+            stdout="",
+            stderr=f"CLI executable could not start: {cmd[0]} ({exc})",
+            duration_sec=time.monotonic() - start,
+            command=cmd,
+        )
 
     async def send_prompt() -> None:
         if provider.prompt_via != "stdin" or proc.stdin is None:

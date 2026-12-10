@@ -4906,4 +4906,15 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - `src/vibebaton/cli_runner.py` 将模板错误和可归于可执行文件的启动错误转换为可回退结果。工作目录错误和资源耗尽继续传播，默认阵容调用沿用原有异常行为。恢复参数由内置 CLI 执行器接收。
 - `tests/test_scene_mode_engine.py` 用仓库原始 Codex 模板和注入的子进程启动错误跑 `execute_run`。修复前复现模板错误导致合入失败、`ETXTBSY` 阻止备用和阵容接管、WinError 193 令时间轴调用保持打开。修复后，相关回归与 HTTP/CLI 派发兼容检查共 13 项通过。
 - 定向门禁 `python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 8 个模块共 124 项首轮通过。按 RFC Goal 7 保持全部既有测试文件零修改。
+- 后续 M2 评审回执确认本轮两项门禁均通过，并报告非法环境变量名触发的启动异常。修复见 [20261210-145503-p22-m2-env-startup](#20261210-145503-p22-m2-env-startup)。
 - `git diff --check` 通过。验证使用子进程启动边界注入和隔离运行，真实供应商调用待验收。改动留在当前里程碑工作树，已自测，待里程碑复审与用户验收。
+
+<a id="20261210-145503-p22-m2-env-startup"></a>
+### [20261210-145503-p22-m2-env-startup] Phase 22 M2 CLI 启动参数错误回退
+
+- 2026-12-10 14:55 PST，在 `baton/7c5fbf/ms-m2` 修复评审报告的唯一阻断，评审无延期项。工作树起始干净，回退参考为 `a1792e2`。
+- `src/vibebaton/cli_runner.py` 在子进程启动边界捕获参数或环境校验抛出的 `ValueError`。启用 `recover_startup_errors` 时返回调用失败，沿用现有模型回退；默认派发会抛出原始异常。
+- `tests/test_scene_mode_engine.py` 使用含等号的供应方环境变量名复现 Windows 拒绝启动。修复前，场景执行与核心审核均进入 `FAILED`。修复后，运行实际派发给阵容模型，记录 `role_completed` 和 `scene_fallback`，任务进入 `PASSED`。另验证默认派发保留异常，以及精简流程推断出前端领域后实际调用 `frontend_core.execute` 的首选模型。
+- 3 项相关用例通过。定向门禁 `python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 退出码为 0，8 个模块共 126 项首轮通过，耗时 120.359 秒。
+- 全量门禁 `python scripts/run_tests_parallel.py` 退出码为 0，209 个模块共 2694 项，16 项跳过，0 个失败模块，耗时 537.956 秒。场景路由模块 42 项首轮通过。`test_conflict_resolver_engine` 首轮超时，单独复跑 4 项通过，门禁记为 `FLAKY`。
+- `git diff --check` 通过。验证使用本地子进程启动校验、模拟模型回复和隔离运行。改动留在当前里程碑工作树，已自测，待里程碑复审与用户验收。
