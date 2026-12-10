@@ -4643,3 +4643,10 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 ### [20261209-151500-p20-finding2-correction] 更正：评审 CLI 报错计为驳回的问题已于 dce92d6 修复
 
 - 上一条「发现二」不成立：`dce92d6`（2026-12-07，已在 main）引入了 `_ReviewerUnavailable`。现在评审调用在本角色和所有备用者上都出错时，按额度耗尽处理，运行停下等人，不再计为驳回，也不会触发修复轮。e4dcb6（2026-12-06）发生在这之前。因此不立项，只保留这条历史解释。
+
+<a id="20261209-165500-diagnosis-reply-paths"></a>
+### [20261209-165500-diagnosis-reply-paths] 诊断报告不再暴露诊断检出目录的绝对路径（4d9fe9d）
+
+- **来源**：P19 合入后复测时记下的小问题。诊断模型在隔离检出（`.baton/worktrees/<run>/d<n>-diagnosis`）里读文件，报告里的链接写成了 `file:///D:/…/d1-diagnosis/src/x.py`。这个检出在诊断结束时就删掉了，链接打不开，还泄露本机路径。
+- **改动**：`src/vibebaton/diagnosis.py` 的 `_finish` 解析模型回复前，用这个检出的路径构建 `_build_path_scrubber`，把 `file://`、正斜杠、反斜杠三种写法都改成相对仓库根的路径。改写同时作用于 report.md、root_cause、evidence 和 note。诊断聊天不走隔离检出，所以没改。
+- **验证**：`tests/test_diagnosis_paths.py` 新增用例，模型回复里同时带 `file://` 链接、反斜杠路径，root_cause 里也带绝对路径。修复前失败，修复后通过。全量回归 2556 项通过（3 项不稳定，复跑通过）。
