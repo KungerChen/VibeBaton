@@ -171,6 +171,41 @@ while not sentinel.exists():
             web_server._switch_workspace_locked(self.server, other_workspace)
         self.assertEqual(self.server.repo_path, self.repo)
 
+    def test_revision_endpoints_report_busy_before_readiness_scan(self) -> None:
+        run_id, _ = self.start_blocked_approval()
+        with patch.object(web_server, "_scan_launch_host", side_effect=OSError("scan unavailable")) as scan:
+            for endpoint, payload in (
+                ("finalize", {"action": "revise", "note": "Improve the result"}),
+                ("request-changes", {"note": "Improve the result"}),
+            ):
+                with self.subTest(endpoint=endpoint):
+                    status, body = self._post(f"/api/runs/{run_id}/{endpoint}", payload)
+                    self.assertEqual((status, body.get("code")), (409, "RUN_BUSY"), body)
+            scan.assert_not_called()
+
+    def test_failed_approval_preserves_stash_when_checkout_changes(self) -> None:
+        run_id, stash_sha = self.start_blocked_approval()
+        base_head = _git(self.repo, "rev-parse", "main")
+        # A different branch at the same commit must be protected too.
+        _git(self.repo, "checkout", "-q", "-b", "other")
+        other_file = self.repo / "other.txt"
+        other_file.write_text("other branch work", encoding="utf-8")
+        self.sentinel.touch()
+
+        failed = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+        self.assertEqual((failed["state"], failed["code"]), ("failed", "DIRTY_WORKTREE"), failed)
+        self.assertEqual(_git(self.repo, "symbolic-ref", "HEAD"), "refs/heads/other")
+        self.assertEqual(other_file.read_text(encoding="utf-8"), "other branch work")
+        self.assertFalse((self.repo / "local.txt").exists())
+        self.assertIn(stash_sha, _git(self.repo, "stash", "list", "--format=%H").splitlines())
+        details = failed["details"]
+        self.assertEqual(details["stashed"]["stash_sha"], stash_sha)
+        self.assertEqual(details["stashed"]["source_ref"], "refs/heads/main")
+        self.assertEqual(details["stashed"]["source_head"], base_head)
+        self.assertIn("checkout changed", details["stash_restore_error"])
+        self.assertIn(stash_sha, details["stash_restore_guidance"])
+        self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
+
     def test_running_run_with_executor_lock_still_pauses(self) -> None:
         run_id = self.seed_run(RunStatus.RUNNING)
         token = self.store.claim_run_execution(run_id)

@@ -1190,7 +1190,7 @@ def _checked_out_locations(repo: Path, branch: str) -> list[Path]:
 class _ApprovalRefUpdate:
     backup_tag: str
     checkout_started: bool = False
-    ref_moved: bool = False
+    publish_attempted: bool = False
 
 
 def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
@@ -1215,6 +1215,8 @@ def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
     try:
         try:
             if verify_run is None:
+                if approval_update is not None:
+                    approval_update.publish_attempted = True
                 _git_stdout(repo, "update-ref", f"refs/heads/{branch}", target, expected)
             else:
                 run_branch, run_sha = verify_run
@@ -1223,6 +1225,8 @@ def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
                 transaction = (f"start\nverify {run_ref} {run_sha}\n"
                                f"update refs/heads/{branch} {target} {expected}\nprepare\ncommit\n")
                 win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
+                if approval_update is not None:
+                    approval_update.publish_attempted = True
                 result = subprocess.run(["git", "-C", str(repo), "update-ref", "--stdin"],
                                         input=transaction.encode("utf-8"), capture_output=True,
                                         timeout=GIT_TIMEOUT_SEC, check=False, **win_no_window)
@@ -1237,8 +1241,6 @@ def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
                 if actual_run != verify_run[1]:
                     raise _LineageError("RUN_STALE", "Run branch changed during approval") from exc
             raise _LineageError("BASE_MOVED", f"{branch} changed during the operation; retry") from exc
-        if approval_update is not None:
-            approval_update.ref_moved = True
     finally:
         if on_base:
             _git_stdout(repo, "checkout", "-q", "--no-overwrite-ignore", branch)
@@ -1250,24 +1252,33 @@ def _restore_approval_base(
     """Compensate a failed publication without requiring a clean checkout."""
     base_ref = f"refs/heads/{base}"
     problems: dict[str, Any] = {}
-    if update.ref_moved and published != expected:
+
+    def read_base() -> str | None:
+        try:
+            return _git_stdout(repo, "rev-parse", "--verify", base_ref).strip()
+        except GitError as exc:
+            problems["ref_read_error"] = str(exc)
+            return None
+
+    actual = read_base()
+    rollback_checkout = update.publish_attempted and actual == published and published != expected
+    if rollback_checkout:
         try:
             _git_stdout(repo, "update-ref", base_ref, expected, published)
         except GitError as exc:
             problems["ref_rollback_error"] = str(exc)
-
-    actual = None
-    try:
-        actual = resolve_ref_sha(repo, base_ref)
-    except GitError as exc:
-        problems["ref_read_error"] = str(exc)
+        actual = read_base()
+        if actual == expected:
+            problems.pop("ref_rollback_error", None)  # The rollback itself may have timed out after committing.
+    elif update.publish_attempted and actual is not None and actual != expected:
+        problems["ref_rollback_error"] = "Base ref points to a different commit."
 
     if actual == expected and update.checkout_started:
         try:
             # A two-tree checkout preserves local changes and does not rerun post-checkout.
             head_ref = _git(repo, "symbolic-ref", "-q", "HEAD")
             if head_ref is not None and head_ref.returncode == 0 and head_ref.stdout.strip() == base_ref:
-                if update.ref_moved and published != expected:
+                if rollback_checkout:
                     _git_stdout(repo, "read-tree", "-m", "-u", published, expected)
             elif head_ref is not None and head_ref.returncode == 1 and resolve_ref_sha(repo, "HEAD") == published:
                 _git_stdout(repo, "read-tree", "-m", "-u", published, expected)
@@ -1440,7 +1451,9 @@ def _continue_lineage_approval(
                     result = _lineage_approval_result(run_id, approved, changed, gates)
                 committed = True
             except BaseException as exc:
-                if approval_update is not None and (approval_update.ref_moved or approval_update.checkout_started):
+                if approval_update is not None and (
+                    approval_update.publish_attempted or approval_update.checkout_started
+                ):
                     recovery = _restore_approval_base(repo, base, base_head, target, approval_update)
                     if recovery:
                         mapped = _error_body(exc, store)
@@ -1458,11 +1471,19 @@ def _continue_lineage_approval(
     return result
 
 
+def _approval_checkout(repo: Path) -> tuple[str | None, str]:
+    ref = _git_stdout(repo, "rev-parse", "--symbolic-full-name", "HEAD").strip()
+    head = _git_stdout(repo, "rev-parse", "--verify", "HEAD").strip()
+    return (None if ref == "HEAD" else ref), head
+
+
 def _restore_approval_stash(repo: Path, store: StateStore, stashed: dict[str, Any]) -> str | None:
     try:
         with store._connect() as conn:
             # Serialize stash reflog mutations with the workspace restore endpoint.
             conn.execute("BEGIN IMMEDIATE")
+            if "source_head" in stashed and _approval_checkout(repo) != (stashed["source_ref"], stashed["source_head"]):
+                return "The checkout changed since the stash was created."
             result = restore_stashed_changes(repo, stashed["stash_sha"])
     except Exception as exc:
         return str(exc)
@@ -1505,8 +1526,12 @@ def _record_background_approval_failure(
         ]
     if stashed is not None:
         body["stashed"] = stashed
-    if restore_error is not None:
-        body["stash_restore_error"] = restore_error
+        if restore_error is not None:
+            body["stash_restore_error"] = restore_error
+            body["stash_restore_guidance"] = (
+                f'Inspect the checkout and stash {stashed["stash_sha"]}. '
+                "Restore it from the intended checkout after resolving any conflicts."
+            )
     payload = {
         "approval_id": approval_id, "code": code, "error": error, "details": body,
     }
@@ -5091,6 +5116,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                          approval_policy: ApprovalPolicy | None = None) -> None:
         store, repo = self.server.store, self.server.repo_path
         run_id = run["id"]
+        with store._connect() as conn:
+            store._ensure_no_background_approval(conn, run_id)
         if run["status"] == RunStatus.SUPERSEDED.value and not (allow_stopped and store.is_stop_requested(run_id)):
             raise RunTerminalError(run_id, run["status"])
         self._lineage_chain(run)
@@ -5278,13 +5305,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                                         dirty_files=dirty, dirty_entries=uncommitted_entries(repo))
                 with store._connect() as conn:
                     conn.execute("BEGIN IMMEDIATE")
+                    source = _approval_checkout(repo) if background else None
                     stashed = stash_uncommitted_changes(repo, f"vibebaton-approve-{run_id}")
-                remaining = uncommitted_paths(repo)
-                if remaining:
-                    raise _LineageError("DIRTY_WORKTREE",
-                                        f"Commit or stash uncommitted changes first: {', '.join(remaining)}",
-                                        dirty_files=remaining, dirty_entries=uncommitted_entries(repo))
+                    if stashed is not None and source is not None:
+                        stashed.update(source_ref=source[0], source_head=source[1])
             try:
+                if dirty:
+                    remaining = uncommitted_paths(repo)
+                    if remaining:
+                        raise _LineageError("DIRTY_WORKTREE",
+                                            f"Commit or stash uncommitted changes first: {', '.join(remaining)}",
+                                            dirty_files=remaining, dirty_entries=uncommitted_entries(repo))
                 with server.config_lock:
                     config = server.loader.current
                 worktree_root = repo / config.daemon.worktree_root
@@ -5321,11 +5352,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                                          "command": command, "timeout_sec": gate_timeout_sec, "log_key": log_key,
                                          "approval_id": approval_id},
                             )
-                            try:
-                                run_dir = run_directory(repo, run_id)
-                            except (ValueError, RuntimeError) as exc:
-                                raise _LineageError("GATE_EXECUTION_FAILED", str(exc)) from exc
-                            return run_dir / "gates" / f"{log_key}.log"
+                            return run_directory(repo, run_id) / "gates" / f"{log_key}.log"
 
                         thread = threading.Thread(
                             target=server._run_background_approval,

@@ -263,11 +263,14 @@ approval without `background: true` keeps the synchronous `200` response above
 and writes neither `final_gate_started` nor `gate_started`.
 
 `stash_dirty` allows a lineage approval to begin with uncommitted workspace
-changes. The server stashes them and hands the stash entry to the approval; a
-failed approval restores it. Without the field, dirty work returns
-`DIRTY_WORKTREE` with `dirty_files` and `dirty_entries`. A failed restore is
-reported as `details.stash_restore_error` while `details.stashed` is retained
-for the existing stash-restore endpoint.
+changes. The server stashes them before approval. Without the field, dirty work
+returns `DIRTY_WORKTREE` with `dirty_files` and `dirty_entries`. For a failed
+background approval, the worker restores the stash only when the checkout
+matches the recorded `source_ref` and `source_head`. The `source_ref` is
+`null` for a detached HEAD. When restoration is skipped or fails,
+`details.stash_restore_error` records the reason and
+`details.stash_restore_guidance` explains recovery. `details.stashed` retains
+the source and `stash_sha` for the existing stash-restore endpoint.
 
 A lineage approval with `background: true` performs the status, execution-lock,
 lineage, result, and dirty-worktree checks in the request thread. It then
@@ -357,21 +360,23 @@ in order, converted to `BackgroundGate`.
 fields of the corresponding error response except `code` and `error`, and
 includes stash and restore error information when applicable. When the
 error response includes `gates`, each entry is converted to `BackgroundGate`
-with `output_tail`. Persisted `gate_receipt` events remain available when a
-later step fails. For example, a `DIRTY_WORKTREE` error after successful
-gates reports `dirty_files`, and the passed checks are recorded as
-`gate_receipt` events.
+with `output_tail`. A gate whose startup callback or live log fails contributes
+an `environment_error` result to `GATE_EXECUTION_FAILED` alongside any completed
+commands. Each result has a matching `gate_receipt`. If live-log writing fails
+during execution, process cleanup runs before the worker records the failure
+and releases the execution lock.
 
 A `BackgroundGate` is `evidence.receipt_payload()` with `scope` and
 `target_id` removed:
 
 ```json
-{"command": "python -m unittest", "exit_code": 0, "passed": true,
- "duration_sec": 1.0, "output_tail": "", "environment_error": "..."}
+{"command": "python -m unittest", "exit_code": 126, "passed": false,
+ "duration_sec": 0.01, "output_tail": "PermissionError: live log open denied",
+ "environment_error": "PermissionError: live log open denied"}
 ```
 
-`environment_error` is present when the environment prevented the command from
-running. The synchronous `gates` array above keeps the existing
+`environment_error` is present when gate setup or execution could not complete.
+The synchronous `gates` array above keeps the existing
 `GateCommandResult` shape.
 
 A background approval writes `final_gate_started` after registration with
@@ -382,7 +387,9 @@ start event and the execution lock's association with it commit together.
 While the lock is live, Studio instances sharing the repository return
 `409 RUN_BUSY` for pause, resume, stop and replan, rollback, revision via
 `finalize` or `request-changes`, restoration of the approval's stash, and
-switching away from the workspace. Each
+switching away from the workspace. Both revision endpoints check the approval
+lock before reading the lineage or checking provider readiness and recheck it
+in the revision creation transaction. Each
 final gate command writes `gate_started` with actor `engine` and payload
 `{scope: "final", target_id: run_id, index, total, command, timeout_sec,
 log_key, approval_id}`, where `log_key` is `final-<approval_id>-<index>`. The
@@ -401,9 +408,10 @@ recorded as `INTERNAL_ERROR` with a traceback. The worker attempts stash
 restoration once and retries transient SQLite contention when saving the
 terminal event. The execution lock stays held through that write.
 
-The run stays `READY_FOR_FINAL_GATE` after a failure. If the worker already
-published the base ref, it uses compare-and-swap to restore the pre-approval
-SHA and restores the checkout while preserving local files. If checkout
+The run stays `READY_FOR_FINAL_GATE` after a failure. After an attempted
+publication, the worker reads the base ref even when Git times out. If the ref
+points to the attempted target, the worker uses compare-and-swap to restore the
+pre-approval SHA and reconciles the checkout while preserving local files. If checkout
 recovery needs attention or an external commit prevents the ref rollback,
 `details.base_recovery` records `base_branch`, the pre-approval
 `expected_head`, the approval's `published_head`, the observed `actual_head`

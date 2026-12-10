@@ -359,8 +359,11 @@ class _GateLogPage(TypedDict):
 def _read_live_log_page(path: Path, offset: int) -> _GateLogPage:
     """Read one 32 KB page, taking size and bytes from the same file handle."""
     try:
-        with open_gate_log(path, "rb") as handle:
-            info = os.fstat(handle.fileno())
+        with open_gate_log(path, "rb") as validated, path.open("rb") as handle:
+            fd = handle.fileno()
+            info = os.fstat(fd)
+            if info.st_nlink != 1 or not os.path.sameopenfile(validated.fileno(), fd):
+                raise PermissionError(f"Gate log changed while opening: {path}")
             size = info.st_size
             if offset >= size:
                 return {"size": size, "text": "", "next_offset": None}

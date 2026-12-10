@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import subprocess
@@ -18,9 +19,10 @@ from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests.process_tree_probe import process_tree_kill_blocked
 from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase, _git
-from vibebaton import web_server
+from vibebaton import cli_runner, gates, web_server
 from vibebaton.evidence import gate_receipts
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec
 
@@ -303,6 +305,40 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
         self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
         self.assertFalse((self.repo / "feature.txt").exists())
 
+    def assert_publish_timeout_recovers(self, *, after_commit: bool) -> None:
+        run_id = self.launch()
+        target = self.commit_run(run_id, "feature.txt", "approved feature\n")
+        base_head = _git(self.repo, "rev-parse", "main")
+        original_run = subprocess.run
+        observed_heads = []
+
+        def run(argv, *args, **kwargs):
+            if argv[-2:] != ["update-ref", "--stdin"]:
+                return original_run(argv, *args, **kwargs)
+            if after_commit:
+                original_run(argv, *args, **{**kwargs, "check": True})
+            observed_heads.append(_git(self.repo, "rev-parse", "main"))
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+        with patch.object(web_server.subprocess, "run", side_effect=run):
+            status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve", "background": True})
+            self.assertEqual(status, 202, body)
+            failed = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+        self.assertEqual(failed["state"], "failed", failed)
+        self.assertEqual(observed_heads, [target if after_commit else base_head])
+        self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
+        self.assertEqual(_git(self.repo, "symbolic-ref", "HEAD"), "refs/heads/main")
+        self.assertEqual(_git(self.repo, "status", "--porcelain"), "")
+        self.assertFalse((self.repo / "feature.txt").exists())
+        self.assertEqual(self.store.get_run(run_id)["status"], "READY_FOR_FINAL_GATE")
+        self.assertFalse(self.store.has_run_executor(run_id))
+
+    def test_publish_timeout_after_ref_commit_rolls_back(self) -> None:
+        self.assert_publish_timeout_recovers(after_commit=True)
+
+    def test_publish_timeout_before_ref_commit_restores_checkout(self) -> None:
+        self.assert_publish_timeout_recovers(after_commit=False)
+
     def install_failing_checkout_hook(self, *, advance_base: bool = False) -> None:
         hook = self.repo / ".git" / "hooks" / "post-checkout"
         advance = "git commit --allow-empty -qm 'External commit' || exit 2\n" if advance_base else ""
@@ -399,6 +435,104 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
         self.assertEqual(retried["result"]["merged_commit"], _git(self.repo, "rev-parse", "main"))
         self.assertNotEqual(retried["result"]["merged_commit"], base_head)
         self.assertEqual(self.store.get_run(run_id)["status"], "COMPLETED")
+
+    def test_second_gate_log_open_failure_preserves_receipts_and_details(self) -> None:
+        run_id = self.launch()
+        self.commit_run(run_id, "feature.txt", "approved feature\n")
+        base_head = self.external_commit()
+        first = f'"{sys.executable}" -c "print(123)"'
+        self.register_gates(run_id, first, self.sentinel_command)
+        open_log = gates.open_gate_log
+
+        def open_second_log_fails(path: Path, mode: str):
+            if path.name == "final-a1-2.log" and mode == "ab":
+                raise PermissionError("second live log denied")
+            return open_log(path, mode)
+
+        with patch.object(gates, "open_gate_log", side_effect=open_second_log_fails):
+            status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve", "background": True})
+            self.assertEqual(status, 202, body)
+            failed = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+
+        self.assertEqual((failed["state"], failed["code"]), ("failed", "GATE_EXECUTION_FAILED"), failed)
+        completed, denied = failed["details"]["gates"]
+        self.assertEqual((completed["command"], completed["passed"], completed["exit_code"]), (first, True, 0))
+        self.assertIn("123", completed["output_tail"])
+        self.assertEqual((denied["command"], denied["passed"]), (self.sentinel_command, False))
+        self.assertIn("second live log denied", denied["environment_error"])
+        events = self.store.get_events(run_id, limit=-1)
+        receipts = [json.loads(event["payload_json"]) for event in events if event["kind"] == "gate_receipt"]
+        self.assertEqual(
+            receipts, [dict(gate, scope="final", target_id=run_id) for gate in (completed, denied)],
+        )
+        failed_event, = (event for event in events if event["kind"] == "final_gate_failed")
+        self.assertEqual(json.loads(failed_event["payload_json"])["details"]["gates"], [completed, denied])
+        self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
+
+    def test_gate_log_write_failure_reaps_process_before_failure_and_lock_release(self) -> None:
+        run_id = self.launch()
+        self.commit_run(run_id, "feature.txt", "approved feature\n")
+        self.external_commit()
+        command = self.sentinel_command
+        script = self.sentinel.with_name("wait_sentinel.py")
+        self.register_gates(run_id, command, "")
+        reaped, proceed = threading.Event(), threading.Event()
+        processes: list[asyncio.subprocess.Process] = []
+        create_shell = asyncio.create_subprocess_shell
+        kill_tree = cli_runner.kill_process_tree
+        direct_child = process_tree_kill_blocked() is not None
+
+        async def spawn(command, **kwargs):
+            # Sandboxed Windows can terminate a directly owned child, but denies taskkill.
+            proc = await (asyncio.create_subprocess_exec(sys.executable, str(script), **kwargs)
+                          if direct_child else create_shell(command, **kwargs))
+            processes.append(proc)
+            return proc
+
+        def kill(pid: int) -> None:
+            if direct_child:
+                processes[0].kill()
+            else:
+                kill_tree(pid)
+
+        terminate_and_reap = gates.terminate_and_reap_process
+
+        async def hold_after_reap(*args):
+            await terminate_and_reap(*args)
+            reaped.set()
+            await asyncio.to_thread(proceed.wait, 20)
+
+        close_log = gates._LiveLog.close
+
+        def close_and_fail(log, exit_code: int, duration_sec: float) -> None:
+            close_log(log, exit_code, duration_sec)
+            raise OSError("secondary close error")
+
+        with (
+            patch.object(asyncio, "create_subprocess_shell", side_effect=spawn),
+            patch.object(cli_runner, "kill_process_tree", side_effect=kill),
+            patch.object(gates, "terminate_and_reap_process", side_effect=hold_after_reap),
+            patch.object(gates._LiveLog, "write", side_effect=OSError("gate log write failed")),
+            patch.object(gates._LiveLog, "close", new=close_and_fail),
+        ):
+            try:
+                status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve", "background": True})
+                self.assertEqual(status, 202, body)
+                self.assertTrue(reaped.wait(10))
+                proc, = processes
+                self.assertIsNotNone(proc.returncode)
+                self.assertTrue(self.store.has_run_executor(run_id))
+                self.assertEqual(self._get(f"/api/runs/{run_id}/approval")[1]["approval"]["state"], "running")
+                proceed.set()
+                failed = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+                self.assertEqual((failed["state"], failed["code"]), ("failed", "GATE_EXECUTION_FAILED"), failed)
+                result, = failed["details"]["gates"]
+                self.assertIn("gate log write failed", result["environment_error"])
+                self.assertFalse(self.store.has_run_executor(run_id))
+            finally:
+                proceed.set()
+                self.sentinel.touch()
+                self.server.join_background_approvals(timeout=20)
 
     def test_background_integration_conflict_reports_conflicts_and_base_head(self) -> None:
         self.external_commit("shared.txt", "base version\n")
