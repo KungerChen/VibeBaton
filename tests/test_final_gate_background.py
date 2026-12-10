@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -359,6 +360,56 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
         self.assertEqual(self.store.get_run(run_id)["status"], "READY_FOR_FINAL_GATE")
         self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
 
+    def test_sync_integration_conflict_precedes_invalid_gate_configuration(self) -> None:
+        self.external_commit("shared.txt", "base version\n")
+        run_id = self.launch()
+        self.commit_run(run_id, "shared.txt", "run version\n")
+        base_head = self.external_commit("shared.txt", "main version\n")
+        self.register_gates(run_id, "unused", "")
+        with self.store._connect() as conn:
+            conn.execute("UPDATE milestones SET gate_commands_json = 'null' WHERE run_id = ?", (run_id,))
+
+        status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve"})
+        self.assertEqual((status, body.get("code")), (409, "INTEGRATION_CONFLICT"), body)
+        self.assertEqual(body["conflicts"], ["shared.txt"])
+        self.assertEqual(body["base_head"], base_head)
+        self.assertFalse(self.store.has_run_executor(run_id))
+
+        self.external_commit("shared.txt", "base version\n")
+        status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve"})
+        self.assertEqual((status, body.get("code")), (409, "INVALID_GATES"), body)
+
+    def test_failed_worker_retries_a_busy_execution_lock_release(self) -> None:
+        run_id = self.launch()
+        self.commit_run(run_id, "feature.txt", "approved feature\n")
+        self.external_commit()
+        command, marker = self.failing_gate()
+        marker.touch()
+        self.register_gates(run_id, command, "")
+        release = self.server.store.release_run_execution
+        busy = sqlite3.OperationalError("database is locked")
+        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+
+        def release_after_busy(run_id: str, token: str) -> None:
+            if release_attempt.call_count == 1:
+                raise busy
+            release(run_id, token)
+
+        path = f"/api/runs/{run_id}/finalize"
+        approve = {"action": "approve", "background": True}
+        with patch.object(self.server.store, "release_run_execution", side_effect=release_after_busy) as release_attempt:
+            status, body = self._post(path, approve)
+            self.assertEqual(status, 202, body)
+            failed = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+            self.assertEqual((failed["state"], failed.get("code")), ("failed", "GATE_FAILED"), failed)
+            self.assertEqual(release_attempt.call_count, 2)
+
+        marker.unlink()
+        status, body = self._post(path, approve)
+        self.assertEqual(status, 202, body)
+        succeeded = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+        self.assertEqual((succeeded["state"], succeeded["approval_id"]), ("succeeded", "a2"), succeeded)
+
     def test_approve_rejects_dirty_worktree_without_start_event(self) -> None:
         run_id = self.launch()
         self.commit_run(run_id, "feature.txt", "approved feature\n")
@@ -422,14 +473,25 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
         self.assertIsNone(body["approval"]["stashed"])
         self.assertFalse(self.store.has_run_executor(run_id))
 
+        unrelated_token = self.store.claim_run_execution(run_id)
+        try:
+            status, body = self._get(f"/api/runs/{run_id}/approval")
+            self.assertEqual((status, body["approval"]["state"]), (200, "interrupted"), body)
+        finally:
+            self.store.release_run_execution(run_id, unrelated_token)
+
         process = subprocess.Popen([sys.executable, "-c", "pass"])
         self.assertEqual(process.wait(timeout=30), 0)
         token = f"pid:{process.pid}:0:x"
         with self.store._connect() as conn:
             conn.execute("INSERT INTO run_execution_locks (run_id, token) VALUES (?, ?)", (run_id, token))
-        with self.store._connect() as conn:
-            stored = conn.execute("SELECT token FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()
-        self.assertEqual(stored["token"], token)
+            conn.execute(
+                "INSERT INTO run_background_approvals (run_id, started_event_id) "
+                "SELECT run_id, id FROM events WHERE run_id = ? AND kind = 'final_gate_started'",
+                (run_id,),
+            )
+        status, body = self._get(f"/api/runs/{run_id}/approval")
+        self.assertEqual((status, body["approval"]["state"]), (200, "interrupted"), body)
 
         status, body = self._post(f"/api/runs/{run_id}/finalize", {
             "action": "approve", "background": True, "note": "Approve again after the restart",

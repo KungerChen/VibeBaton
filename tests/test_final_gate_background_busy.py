@@ -5,10 +5,13 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPMessage
 from pathlib import Path
 from typing import Any, Callable
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -18,6 +21,8 @@ from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase, _git
 from vibebaton import web_server
 from vibebaton.db import ActiveRunError
+from vibebaton.evidence import gate_receipts
+from vibebaton.git_ops import stash_uncommitted_changes
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec
 
 
@@ -176,6 +181,187 @@ while not sentinel.exists():
             self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.PAUSED.value)
         finally:
             self.store.release_run_execution(run_id, token)
+
+    def peer_request(self, base: str, path: str, payload: dict[str, Any] | None = None) -> tuple[int, Any]:
+        request = Request(
+            base + path,
+            data=json.dumps(payload).encode("utf-8") if payload is not None else None,
+            headers={"Content-Type": "application/json", "Origin": self.DEV_ORIGIN},
+        )
+        status, _, body = self._request(request)
+        return status, body
+
+    def assert_approval_wins_control_race(self, endpoint: str, payload: dict[str, Any], method: str) -> None:
+        peer = self._create_server()
+        base = self.start_server(peer)
+        run_id = self.launch()
+        self.commit_run(run_id, "feature.txt", "approved feature\n")
+        self.external_commit()
+        self.register_gates(run_id, self.sentinel_command, "")
+        entered, proceed = threading.Event(), threading.Event()
+        write_control = getattr(peer.store, method)
+
+        def delayed_write(*args: Any, **kwargs: Any) -> Any:
+            entered.set()
+            if not proceed.wait(20):
+                raise TimeoutError("Control request was not released")
+            return write_control(*args, **kwargs)
+
+        with patch.object(peer.store, method, side_effect=delayed_write), ThreadPoolExecutor(1) as pool:
+            control = pool.submit(self.peer_request, base, f"/api/runs/{run_id}/{endpoint}", payload)
+            try:
+                self.assertTrue(entered.wait(15))
+                status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve", "background": True})
+                self.assertEqual(status, 202, body)
+                self.wait_for_blocked_gate(run_id)
+            finally:
+                proceed.set()
+            status, body = control.result(timeout=15)
+            self.assertEqual((status, body.get("code")), (409, "RUN_BUSY"), body)
+        self.assertFalse(self.store.is_stop_requested(run_id))
+        self.sentinel.touch()
+        approved = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+        self.assertEqual(approved["state"], "succeeded", approved)
+
+    def test_background_approval_wins_race_with_pause(self) -> None:
+        self.assert_approval_wins_control_race("control", {"action": "pause"}, "pause_run")
+
+    def test_background_approval_wins_race_with_stop(self) -> None:
+        self.assert_approval_wins_control_race("stop-and-replan", {"timeout_sec": 0}, "request_run_stop")
+
+    def test_pause_wins_race_before_approval_start_is_recorded(self) -> None:
+        base = self.start_server(self._create_server())
+        run_id = self.launch()
+        self.commit_run(run_id, "feature.txt", "approved feature\n")
+        self.external_commit()
+        self.register_gates(run_id, self.sentinel_command, "")
+        entered, proceed = threading.Event(), threading.Event()
+        read_gates = web_server._lineage_gate_commands
+
+        def delayed_read(*args: Any) -> list[str]:
+            entered.set()
+            if not proceed.wait(20):
+                raise TimeoutError("Approval preparation was not released")
+            return read_gates(*args)
+
+        with patch.object(web_server, "_lineage_gate_commands", side_effect=delayed_read), ThreadPoolExecutor(1) as pool:
+            approve = pool.submit(self._post, f"/api/runs/{run_id}/finalize", {"action": "approve", "background": True})
+            try:
+                self.assertTrue(entered.wait(15))
+                status, body = self.peer_request(base, f"/api/runs/{run_id}/control", {"action": "pause"})
+                self.assertEqual((status, body.get("status")), (200, "PAUSED"), body)
+            finally:
+                proceed.set()
+            status, body = approve.result(timeout=15)
+            self.assertEqual((status, body.get("code")), (409, "RUN_STALE"), body)
+        self.assertEqual(self._get(f"/api/runs/{run_id}/approval"), (200, {"run_id": run_id, "approval": None}))
+        self.assertFalse(self.store.has_run_executor(run_id))
+
+    def test_peer_cannot_undo_until_worker_releases_execution_lock(self) -> None:
+        base = self.start_server(self._create_server())
+        run_id, _ = self.start_blocked_approval()
+        commit_done, proceed = threading.Event(), threading.Event()
+        actions = (
+            (f"/api/runs/{run_id}/finalize", {"action": "rollback"}),
+            (f"/api/runs/{run_id}/rollback", {"mode": "undo"}),
+        )
+
+        def check_undo_is_busy() -> None:
+            head = _git(self.repo, "rev-parse", "main")
+            for path, payload in actions:
+                with self.subTest(path=path, head=head):
+                    status, body = self.peer_request(base, path, payload)
+                    self.assertEqual((status, body.get("code")), (409, "RUN_BUSY"), body)
+            self.assertEqual(_git(self.repo, "rev-parse", "main"), head)
+
+        def hold_session_update(*args: Any, **kwargs: Any) -> None:
+            commit_done.set()
+            if not proceed.wait(20):
+                raise TimeoutError("Approval cleanup was not released")
+
+        check_undo_is_busy()
+        with patch.object(web_server, "_set_session_stage_in", side_effect=hold_session_update):
+            try:
+                self.sentinel.touch()
+                self.assertTrue(commit_done.wait(20))
+                self.assertEqual(self.store.get_run(run_id)["status"], "COMPLETED")
+                self.assertEqual(self._get(f"/api/runs/{run_id}/approval")[1]["approval"]["state"], "running")
+                self.assertEqual(self.peer_request(base, f"/api/runs/{run_id}/approval")[1]["approval"]["state"], "running")
+                with self.assertRaises(ActiveRunError):
+                    self.store.claim_run_execution(run_id)
+                check_undo_is_busy()
+            finally:
+                proceed.set()
+                self.server.join_background_approvals(timeout=30)
+        status, body = self.peer_request(base, *actions[1])
+        self.assertEqual((status, body.get("status")), (200, "PAUSED"), body)
+
+    def test_peer_protects_held_stash_and_old_run_when_switching_workspace(self) -> None:
+        base = self.start_server(self._create_server())
+        (self.repo / "other.txt").write_text("unrelated stash", encoding="utf-8")
+        other_stash = stash_uncommitted_changes(self.repo, "unrelated")
+        self.assertIsNotNone(other_stash)
+        run_id, held_stash = self.start_blocked_approval()
+        with self.store._connect() as conn:
+            conn.executemany(
+                "INSERT INTO runs (id, repo_path, rfc_path, status, created_at, updated_at) "
+                "SELECT ?, repo_path, rfc_path, 'COMPLETED', created_at + 1, updated_at FROM runs WHERE id = ?",
+                [(f"newer-completed-{index}", run_id) for index in range(20)],
+            )
+        self.assertNotIn(run_id, [run["id"] for run in self.store.list_runs(limit=20)])
+        other_workspace = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+
+        for path, payload in (
+            ("/api/workspace/select", {"path": str(other_workspace)}),
+            ("/api/workspace/stash/restore", {"stash_sha": held_stash[:9]}),
+        ):
+            with self.subTest(path=path):
+                status, body = self.peer_request(base, path, payload)
+                self.assertEqual((status, body.get("code")), (409, "RUN_BUSY"), body)
+        self.assertFalse((self.repo / "local.txt").exists())
+        status, body = self.peer_request(base, "/api/workspace/stash/restore", {"stash_sha": other_stash["stash_sha"]})
+        self.assertEqual(status, 200, body)
+        self.assertEqual((self.repo / "other.txt").read_text(encoding="utf-8"), "unrelated stash")
+        (self.repo / "other.txt").unlink()
+        self.sentinel.touch()
+        approved = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+        self.assertEqual(approved["state"], "succeeded", approved)
+
+    def test_peer_snapshot_spanning_commit_and_release_still_reports_running(self) -> None:
+        peer = self._create_server()
+        base = self.start_server(peer)
+        run_id, _ = self.start_blocked_approval()
+        read_run = peer.store._find_run_row
+
+        def finish_approval_after_select(*args: Any) -> Any:
+            row = read_run(*args)
+            self.sentinel.touch()
+            self.server.join_background_approvals(timeout=30)
+            self.assertFalse(self.store.has_run_executor(run_id))
+            return row
+
+        path = f"/api/runs/{run_id}/approval"
+        with patch.object(peer.store, "_find_run_row", side_effect=finish_approval_after_select):
+            status, body = self.peer_request(base, path)
+        self.assertEqual((status, body["approval"]["state"]), (200, "running"), body)
+        status, body = self.peer_request(base, path)
+        self.assertEqual((status, body["approval"]["state"]), (200, "succeeded"), body)
+
+    def test_dirty_worktree_after_gate_pass_preserves_receipt_and_error_details(self) -> None:
+        run_id, stash_sha = self.start_blocked_approval()
+        base_head = _git(self.repo, "rev-parse", "main")
+        (self.repo / "during-gate.txt").write_text("another edit", encoding="utf-8")
+        self.sentinel.touch()
+
+        failed = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+        self.assertEqual((failed["state"], failed.get("code")), ("failed", "DIRTY_WORKTREE"), failed)
+        self.assertIn("during-gate.txt", failed["details"]["dirty_files"])
+        self.assertEqual(failed["details"]["stashed"]["stash_sha"], stash_sha)
+        self.assertNotIn("gates", failed["details"])
+        receipts = gate_receipts(self.store.get_events(run_id, limit=-1))
+        gate, = [receipt for receipt in receipts if receipt["scope"] == "final"]
+        self.assertTrue(gate["passed"])
+        self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
 
     def test_launch_during_blocked_gate_returns_busy_before_release(self) -> None:
         run_id, _ = self.start_blocked_approval()

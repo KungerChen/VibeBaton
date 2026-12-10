@@ -1309,9 +1309,21 @@ def _lineage_approval_result(
     return result
 
 
+def _check_lineage_approval_in_conn(
+    conn: sqlite3.Connection, run: dict[str, Any], token: str,
+) -> None:
+    run_id = run["id"]
+    current = conn.execute("SELECT status, result_sha FROM runs WHERE id = ?", (run_id,)).fetchone()
+    stop = conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
+    owner = conn.execute("SELECT token FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()
+    if (not current or current["status"] != RunStatus.READY_FOR_FINAL_GATE.value
+            or current["result_sha"] != run["result_sha"] or stop or not owner or owner["token"] != token):
+        raise _LineageError("RUN_STALE", "Run changed during approval")
+
+
 def _continue_lineage_approval(
     repo: Path, store: StateStore, chain: list[dict[str, Any]], run: dict[str, Any],
-    commands: list[str], worktree_root: Path, gate_timeout_sec: int,
+    commands: list[str] | _LineageError, worktree_root: Path, gate_timeout_sec: int,
     stashed: dict[str, Any] | None, token: str, *,
     note: str, base_head: str, result_sha: str, commit_guard: AbstractContextManager[object],
     approval_id: str | None = None,
@@ -1330,6 +1342,8 @@ def _continue_lineage_approval(
         target = integrated["integrated_sha"]
         if not target:
             raise _LineageError("INTEGRATION_FAILED", "Integration returned no commit")
+        if isinstance(commands, _LineageError):
+            raise commands
         try:
             gates = _gate_integrated_commit(
                 repo, target, commands, worktree_root, gate_timeout_sec, on_command_start=on_command_start,
@@ -1351,12 +1365,7 @@ def _continue_lineage_approval(
             try:
                 with store._connect() as conn:
                     conn.execute("BEGIN IMMEDIATE")
-                    current = conn.execute("SELECT status, result_sha FROM runs WHERE id = ?", (run_id,)).fetchone()
-                    stop = conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
-                    owner = conn.execute("SELECT token FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()
-                    if (not current or current["status"] != RunStatus.READY_FOR_FINAL_GATE.value
-                            or current["result_sha"] != run["result_sha"] or stop or not owner or owner["token"] != token):
-                        raise _LineageError("RUN_STALE", "Run changed during approval")
+                    _check_lineage_approval_in_conn(conn, run, token)
                     _validate_run_branch(repo, run)
                     if resolve_ref_sha(repo, f"refs/heads/{base}") != base_head:
                         raise _LineageError("BASE_MOVED", "Base changed during integration; retry approval")
@@ -1397,9 +1406,12 @@ def _continue_lineage_approval(
     return result
 
 
-def _restore_approval_stash(repo: Path, stashed: dict[str, Any]) -> str | None:
+def _restore_approval_stash(repo: Path, store: StateStore, stashed: dict[str, Any]) -> str | None:
     try:
-        result = restore_stashed_changes(repo, stashed["stash_sha"])
+        with store._connect() as conn:
+            # Serialize stash reflog mutations with the workspace restore endpoint.
+            conn.execute("BEGIN IMMEDIATE")
+            result = restore_stashed_changes(repo, stashed["stash_sha"])
     except Exception as exc:
         return str(exc)
     if not result.get("ok"):
@@ -1415,7 +1427,7 @@ def _record_background_approval_failure(
     repo: Path, store: StateStore, run_id: str, approval_id: str,
     stashed: dict[str, Any] | None, exc: BaseException, *, thread_start_failed: bool = False,
 ) -> None:
-    restore_error = _restore_approval_stash(repo, stashed) if stashed is not None else None
+    restore_error = _restore_approval_stash(repo, store, stashed) if stashed is not None else None
     mapped = None if thread_start_failed else _error_body(exc, store)
     body = dict(mapped[1]) if mapped else {}
     code, error = body.pop("code", None), body.pop("error", None)
@@ -2260,59 +2272,6 @@ def _await_executor_exit(store: StateStore, run_id: str) -> None:
         time.sleep(0.1)
 
 
-def _background_approval_in_progress(server: _CanvasHTTPServer, run_id: str) -> bool:
-    """True while a background final approval still owns this run's execution lock.
-
-    The registry covers a worker this process started. The recorded start event and
-    its missing terminal event cover a worker another process started, or one whose
-    registry entry is already being cleared while the durable state still says busy.
-    """
-    with server._background_approvals_lock:
-        if any(repo == server.repo_path and registered == run_id
-               for repo, registered, _ in server._background_approvals):
-            return True
-    store = server.store
-    run = store.get_run(run_id)
-    if run is None or run["status"] != RunStatus.READY_FOR_FINAL_GATE.value:
-        return False
-    if not store.has_run_executor(run_id):
-        return False
-    events = store.get_events(run_id, limit=-1)
-    starts = [event for event in events if event["kind"] == "final_gate_started"]
-    if not starts:
-        return False
-    latest = starts[-1]
-    approval_id = _json_object(latest["payload_json"]).get("approval_id")
-    return not any(
-        event["id"] > latest["id"]
-        and event["kind"] in ("final_gate_approved", "final_gate_failed")
-        and _json_object(event["payload_json"]).get("approval_id") == approval_id
-        for event in events
-    )
-
-
-def _background_approval_holds_stash(server: _CanvasHTTPServer, stash_sha: str) -> bool:
-    """True when a registered background approval stashed exactly this commit."""
-    with server._background_approvals_lock:
-        held = [
-            str(entry.stashed["stash_sha"]).lower()
-            for (repo, _, _), entry in server._background_approvals.items()
-            if repo == server.repo_path and entry.stashed and entry.stashed.get("stash_sha")
-        ]
-    return any(held_sha == stash_sha or held_sha.startswith(stash_sha) for held_sha in held)
-
-
-def _repo_has_background_approval(server: _CanvasHTTPServer) -> bool:
-    """True while any run in this repository has a background final approval in flight."""
-    with server._background_approvals_lock:
-        if any(repo == server.repo_path for repo, _, _ in server._background_approvals):
-            return True
-    return any(
-        _background_approval_in_progress(server, run["id"])
-        for run in server.store.list_runs(limit=20)
-    )
-
-
 def _validate_run_branch(repo: Path, run: dict[str, Any]) -> None:
     if not run["start_sha"]:
         return
@@ -2345,16 +2304,16 @@ def _post_run_control_locked(server: _CanvasHTTPServer, run_id: str, body: dict[
         raise _BadRequest("action must be pause or resume")
     if run["status"] == RunStatus.SUPERSEDED.value:
         raise RunTerminalError(run_id, run["status"])
-    if _background_approval_in_progress(server, run_id):
-        raise ActiveRunError(f"Run {run_id} is running a background final approval")
     if action == "pause":
         status, kind = RunStatus.PAUSED, "run_paused"
     else:
         status, kind = RunStatus.RUNNING, "run_resumed"
-    if action == "resume" and run["status"] == RunStatus.PAUSED.value:
-        # A resume right after a pause arrives while the old executor is still leaving.
-        _await_executor_exit(store, run_id)
     if action == "resume":
+        with store._connect() as conn:
+            store._ensure_no_background_approval(conn, run_id)
+        if run["status"] == RunStatus.PAUSED.value:
+            # A resume right after a pause arrives while the old executor is still leaving.
+            _await_executor_exit(store, run_id)
         if run["start_sha"]:
             _validate_run_branch(server.repo_path, run)
         store.resume_run(run_id)
@@ -2450,8 +2409,9 @@ def _switch_workspace_locked(
     server: _CanvasHTTPServer, target: Path, *, include_config_default: bool = False,
 ) -> _JsonResponse:
     """Rebind the workspace under the caller's launch and configuration locks."""
-    if _repo_has_background_approval(server):
-        raise ActiveRunError("A final approval is running in the background for this repository")
+    with server.store._connect() as conn:
+        if server.store._live_background_approvals(conn):
+            raise ActiveRunError("A final approval is running in the background for this repository")
     explicit = getattr(server, "explicit_config_path", None)
     try:
         loader = HotReloadConfig(find_config_path(target, explicit))
@@ -2552,12 +2512,6 @@ class _RunReadWorkspace:
     repo: Path
 
 
-@dataclass(frozen=True)
-class _BackgroundApproval:
-    thread: threading.Thread
-    stashed: dict[str, Any] | None
-
-
 class _CanvasHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = sys.platform != "win32"
 
@@ -2591,7 +2545,7 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
         self.workspace_generation = 1
         self._launch_lock = threading.Lock()
         self._background_approvals_lock = threading.Lock()
-        self._background_approvals: dict[tuple[Path, str, str], _BackgroundApproval] = {}
+        self._background_approvals: dict[tuple[Path, str, str], threading.Thread] = {}
         self._lifecycle_lock = threading.Lock()
         self._shown_lineup_corrections: dict[Path, set[tuple[int, int, tuple[tuple[str, str, str, str, str], ...]]]] = {}
         self._serving = False
@@ -2600,19 +2554,25 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
     def join_background_approvals(self, timeout: float | None = None) -> None:
         deadline = None if timeout is None else monotonic() + timeout
         with self._background_approvals_lock:
-            threads = [entry.thread for entry in self._background_approvals.values() if entry.thread.ident is not None]
+            threads = [thread for thread in self._background_approvals.values() if thread.ident is not None]
         for thread in threads:
             thread.join(None if deadline is None else max(0, deadline - monotonic()))
 
     def _release_approval(
         self, repo: Path, store: StateStore, run_id: str, token: str, approval_id: str | None,
     ) -> None:
-        try:
-            store.release_run_execution(run_id, token)
-        finally:
-            if approval_id is not None:
-                with self._background_approvals_lock:
-                    self._background_approvals.pop((repo, run_id, approval_id), None)
+        while True:
+            try:
+                store.release_run_execution(run_id, token)
+                break
+            except sqlite3.OperationalError as exc:
+                code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+                if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise
+                time.sleep(0.05)
+        if approval_id is not None:
+            with self._background_approvals_lock:
+                self._background_approvals.pop((repo, run_id, approval_id), None)
 
     def _run_background_approval(
         self, repo: Path, store: StateStore, run_id: str, token: str, approval_id: str,
@@ -4124,9 +4084,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_run_approval(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = workspace.store
-        # Read the run and events in one SQLite snapshot and keep registration stable
-        # while taking it. The worker can still write events and release its executor.
-        with self.server._background_approvals_lock, store._connect() as conn:
+        # Reading the lock in the same snapshot prevents a completed worker from
+        # looking interrupted if it releases its lock while this request is reading.
+        with store._connect() as conn:
             conn.execute("BEGIN")
             run = store._find_run_row(conn, run_id)
             start = conn.execute(
@@ -4136,7 +4096,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if start is not None:
                 started = _json_object(start["payload_json"])
                 approval_id = started.get("approval_id")
-                registered = (workspace.repo, run_id, approval_id) in self.server._background_approvals
+                running = any(row["id"] == start["id"] for row in store._live_background_approvals(conn, run_id))
                 rows = conn.execute(
                     "SELECT * FROM events WHERE run_id = ? AND id > ? AND kind IN "
                     "('gate_started', 'gate_receipt', 'final_gate_approved', 'final_gate_failed', "
@@ -4170,7 +4130,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 elif kind != "gate_started":
                     terminal = kind, payload
 
-        if registered or (terminal is None and store.has_run_executor(run_id)):
+        if running:
             approval.update(state="running", phase="gating" if gate else "integrating")
             if gate is not None:
                 approval["gate"] = gate
@@ -5205,15 +5165,20 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if not isinstance(raw_sha, str) or not re.fullmatch(r"[0-9a-f]{7,40}", raw_sha.strip(), re.IGNORECASE):
             raise _BadRequest("stash_sha must be a valid git commit SHA")
         sha = raw_sha.strip().lower()
-        if _background_approval_holds_stash(self.server, sha):
-            raise ActiveRunError(f"Stash {sha} belongs to a running background approval")
-        try:
-            result = restore_stashed_changes(self.server.repo_path, sha)
-        except GitError as exc:
-            if "STASH_NOT_FOUND" in str(exc):
-                raise _LineageError("STASH_NOT_FOUND",
-                                    "Saved stash entry was not found; it may have already been restored.") from exc
-            raise
+        store = self.server.store
+        with store._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for event in store._live_background_approvals(conn):
+                stashed = _json_object(event["payload_json"]).get("stashed")
+                if stashed and stashed["stash_sha"].lower().startswith(sha):
+                    raise ActiveRunError(f"Stash {sha} belongs to a running background approval")
+            try:
+                result = restore_stashed_changes(self.server.repo_path, sha)
+            except GitError as exc:
+                if "STASH_NOT_FOUND" in str(exc):
+                    raise _LineageError("STASH_NOT_FOUND",
+                                        "Saved stash entry was not found; it may have already been restored.") from exc
+                raise
         if not result.get("ok"):
             raise _LineageError(
                 "STASH_CONFLICT",
@@ -5228,6 +5193,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         server = self.server
         store, repo, run_id = server.store, server.repo_path, run["id"]
         if run["status"] != RunStatus.READY_FOR_FINAL_GATE.value:
+            with store._connect() as conn:
+                store._ensure_no_background_approval(conn, run_id)
             raise _LineageError("RUN_STALE", f"Run is {run['status']}, not READY_FOR_FINAL_GATE")
         token = store.claim_run_execution(run_id)
         approval_id: str | None = None
@@ -5248,7 +5215,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 if not stash_dirty:
                     raise _LineageError("DIRTY_WORKTREE", f"Commit or stash uncommitted changes first: {', '.join(dirty)}",
                                         dirty_files=dirty, dirty_entries=uncommitted_entries(repo))
-                stashed = stash_uncommitted_changes(repo, f"vibebaton-approve-{run_id}")
+                with store._connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    stashed = stash_uncommitted_changes(repo, f"vibebaton-approve-{run_id}")
                 remaining = uncommitted_paths(repo)
                 if remaining:
                     raise _LineageError("DIRTY_WORKTREE",
@@ -5259,7 +5228,15 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     config = server.loader.current
                 worktree_root = repo / config.daemon.worktree_root
                 gate_timeout_sec = config.policies.gate_timeout_sec
-                commands = _lineage_gate_commands(store, chain) if base_head != resolve_ref_sha(repo, root) else []
+                commands: list[str] | _LineageError = []
+                if base_head != resolve_ref_sha(repo, root):
+                    try:
+                        commands = _lineage_gate_commands(store, chain)
+                    except _LineageError as exc:
+                        if background:
+                            raise
+                        # Synchronous approval reports integration conflicts before gate configuration errors.
+                        commands = exc
                 continue_approval = partial(
                     _continue_lineage_approval, repo, store, chain, run, commands,
                     worktree_root, gate_timeout_sec, stashed, token,
@@ -5267,43 +5244,48 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 )
                 if background:
                     with store._connect() as conn:
+                        conn.execute("BEGIN IMMEDIATE")
+                        _check_lineage_approval_in_conn(conn, run, token)
                         count = conn.execute(
                             "SELECT count(*) FROM events WHERE run_id = ? AND kind = 'final_gate_started'", (run_id,),
                         ).fetchone()[0]
-                    approval_id = f"a{count + 1}"
+                        approval_id = f"a{count + 1}"
 
-                    def on_command_start(index: int, total: int, command: str) -> Path:
-                        log_key = f"final-{approval_id}-{index}"
-                        store.log_event(
-                            run_id, "gate_started", actor="engine",
-                            message=f"Gate {index}/{total} started: `{command[:200]}`",
-                            payload={"scope": "final", "target_id": run_id, "index": index, "total": total,
-                                     "command": command, "timeout_sec": gate_timeout_sec, "log_key": log_key,
-                                     "approval_id": approval_id},
+                        def on_command_start(index: int, total: int, command: str) -> Path:
+                            log_key = f"final-{approval_id}-{index}"
+                            store.log_event(
+                                run_id, "gate_started", actor="engine",
+                                message=f"Gate {index}/{total} started: `{command[:200]}`",
+                                payload={"scope": "final", "target_id": run_id, "index": index, "total": total,
+                                         "command": command, "timeout_sec": gate_timeout_sec, "log_key": log_key,
+                                         "approval_id": approval_id},
+                            )
+                            return run_directory(repo, run_id) / "gates" / f"{log_key}.log"
+
+                        thread = threading.Thread(
+                            target=server._run_background_approval,
+                            args=(repo, store, run_id, token, approval_id, stashed,
+                                  partial(continue_approval, commit_guard=server._launch_lock,
+                                          approval_id=approval_id, on_command_start=on_command_start)),
+                            name=f"final-gate-{run_id}", daemon=True,
                         )
-                        return run_directory(repo, run_id) / "gates" / f"{log_key}.log"
-
-                    thread = threading.Thread(
-                        target=server._run_background_approval,
-                        args=(repo, store, run_id, token, approval_id, stashed,
-                              partial(continue_approval, commit_guard=server._launch_lock,
-                                      approval_id=approval_id, on_command_start=on_command_start)),
-                        name=f"final-gate-{run_id}", daemon=True,
-                    )
-                    with server._background_approvals_lock:
-                        server._background_approvals[(repo, run_id, approval_id)] = _BackgroundApproval(thread, stashed)
-                    with store._connect() as conn:
+                        with server._background_approvals_lock:
+                            server._background_approvals[(repo, run_id, approval_id)] = thread
                         event_id = store._log_event_in_conn(
                             conn, run_id, "final_gate_started", actor="human", message=note,
                             payload={"approval_id": approval_id, "stashed": stashed,
                                      "result_sha": run["result_sha"], "base_head": base_head},
+                        )
+                        conn.execute(
+                            "INSERT INTO run_background_approvals (run_id, started_event_id) VALUES (?, ?)",
+                            (run_id, event_id),
                         )
                         started_at = conn.execute("SELECT created_at FROM events WHERE id = ?", (event_id,)).fetchone()[0]
                 else:
                     result = continue_approval(commit_guard=nullcontext())
             except BaseException:
                 if stashed is not None:
-                    _restore_approval_stash(repo, stashed)
+                    _restore_approval_stash(repo, store, stashed)
                 raise
 
             if approval_id is not None:
@@ -5501,10 +5483,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         store, repo, run_id = self.server.store, self.server.repo_path, run["id"]
         base = run["base_ref"]
         if mode == "undo":
-            if run["status"] != RunStatus.COMPLETED.value:
-                raise _LineageError("RUN_STALE", "Only an approved run can be undone")
             with store._connect() as conn:
                 conn.execute("BEGIN IMMEDIATE")
+                store._ensure_no_background_approval(conn, run_id)
+                if run["status"] != RunStatus.COMPLETED.value:
+                    raise _LineageError("RUN_STALE", "Only an approved run can be undone")
                 current = conn.execute("SELECT status FROM runs WHERE id = ?", (run_id,)).fetchone()
                 event = conn.execute("SELECT kind, payload_json FROM events WHERE run_id = ? "
                                      "AND kind IN ('final_gate_approved', 'final_gate_rolled_back') "
@@ -5538,6 +5521,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             backup_tag = approved.get("backup_tag")
         else:
             if run["status"] not in (RunStatus.READY_FOR_FINAL_GATE.value, RunStatus.PAUSED.value):
+                with store._connect() as conn:
+                    store._ensure_no_background_approval(conn, run_id)
                 raise _LineageError("RUN_STALE", "Unmerged rollback requires a settled run")
             token = store.claim_run_execution(run_id)
             try:
@@ -5592,8 +5577,6 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         timeout = payload.get("timeout_sec", 30.0)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 <= timeout <= 30:
             raise _BadRequest("timeout_sec must be a number between 0 and 30")
-        if _background_approval_in_progress(self.server, run_id):
-            raise ActiveRunError(f"Run {run_id} is running a background final approval")
         engine = OrchestrationEngine(self.server.repo_path, self.server.loader, self.server.store,
                                      credentials_path=self.server.credentials_path)
         try:

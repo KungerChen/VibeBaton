@@ -4716,3 +4716,14 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **决策**（取推荐值 A）：只对带 `background: true` 的 lineage approve 走后台，旧调用和现有测试都不改；进度通过新增的 `GET /api/runs/{id}/approval` 读取；中断状态在读取时判定，不补写事件。
 - **改动**：`.baton/00_RFC.md` 换成 Phase 21；Phase 20 的 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P20.md`，状态写为已完成；更新 AGENTS.md；打标签 `pre-rfc-p21-20261209`。
 - **验证**：`rfc_checker` 100 分；`test_approval_policy_cli test_failure_actions test_studio_locations` 47 项通过。
+
+<a id="20261209-202436-p21-m1-remediation"></a>
+### [20261209-202436-p21-m1-remediation] Phase 21 M1 后台批准复审整改
+
+- **范围**：2026-12-09 20:24:36 PST 开始，分支 `baton/bf346e/ms-m1`。基准 `77bc370`，工作树起始干净。按 M1 复审反馈修复八项后端与契约阻塞。
+- **复现**：在临时 Git 仓库用两个 Studio HTTP 实例及可控暂停点复现了暂停和停止抢占、回滚穿透、状态误报中断。另复现了 SQLite 锁释放失败后残留执行锁，以及同步批准把集成冲突报成门禁配置错误。
+- **实现**：执行锁关联具体的开始事件。批准开始、暂停、停止及撤销分别在 SQLite 写事务内校验。状态读取使用一致快照。stash 与工作区切换按仓库查活跃批准。SQLite 短暂争用时由批准线程重试释放。同步门禁的配置错误保留到集成成功后抛出。lineage 契约写明失败响应字段与持久化门禁回执。
+- **验证中调整**：初版使用执行锁表的新列，全量门禁的既有固定结构断言要求该表保留两列。现用外键关联表记录批准开始事件，删除执行锁时级联清理，保留旧表结构和数据。
+- **验证**：定向门禁 6 个模块、173 项通过，无失败或不稳定项。契约关键词检查输出 `missing: []`，`git diff --check` 通过。旧库探针校验执行锁表结构和 token、普通运行暂停、释放锁后关联级联清理，以及开始事件留存。
+- **全量门禁**：`python scripts/run_tests_parallel.py` 返回 0，204 个模块共 2580 项，跳过 16 项。并行阶段中冲突解析、引擎 lineage、引擎通知、Web 诊断和 Git/DB 并发模块的个别用例超时。5 个模块单独复跑均通过，脚本标记为 `FLAKY`，最终 0 个失败模块。
+- **状态**：已自测，待用户验收。回退参考为基准 `77bc370` 与本轮工作树差异。人工验收可在同一仓库打开两个 Studio 实例，从一端发起后台批准，在门禁执行和收尾期间从另一端核对进度与 `RUN_BUSY`，等待锁释放后核对终态。

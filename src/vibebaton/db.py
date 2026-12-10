@@ -162,6 +162,11 @@ CREATE TABLE IF NOT EXISTS run_execution_locks (
     token TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS run_background_approvals (
+    run_id TEXT PRIMARY KEY REFERENCES run_execution_locks(run_id) ON DELETE CASCADE,
+    started_event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS run_stop_requests (
     run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
     had_executor INTEGER NOT NULL
@@ -661,6 +666,7 @@ class StateStore:
             if not row:
                 raise ValueError(f"Run '{run_id}' not found")
             if row["status"] in _TERMINAL_RUN_STATUSES:
+                self._ensure_no_background_approval(conn, run_id)
                 raise RunTerminalError(run_id, row["status"])
             if conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone():
                 raise ActiveRunError(f"Run {run_id} is stopping for replan")
@@ -699,6 +705,25 @@ class StateStore:
             self._reap_stale_locks_in_conn(conn)
             return bool(conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone())
 
+    def _live_background_approvals(
+        self, conn: sqlite3.Connection, run_id: str | None = None,
+    ) -> list[sqlite3.Row]:
+        """Resolve approval starts owned by live executors in the caller's transaction."""
+        rows = conn.execute(
+            "SELECT events.*, locks.token FROM run_background_approvals AS approvals "
+            "JOIN run_execution_locks AS locks ON locks.run_id = approvals.run_id "
+            "JOIN events ON events.id = approvals.started_event_id AND events.run_id = approvals.run_id "
+            "JOIN runs ON runs.id = locks.run_id "
+            "WHERE events.kind = 'final_gate_started' AND (? IS NULL OR runs.repo_path = ?) "
+            "AND (? IS NULL OR locks.run_id = ?)",
+            (self.workspace, self.workspace, run_id, run_id),
+        ).fetchall()
+        return [row for row in rows if _is_lock_token_alive(row["token"])]
+
+    def _ensure_no_background_approval(self, conn: sqlite3.Connection, run_id: str) -> None:
+        if self._live_background_approvals(conn, run_id):
+            raise ActiveRunError(f"Run {run_id} is running a background final approval")
+
     def try_dispatch_task(self, run_id: str, task_id: str) -> bool:
         """Order task dispatch against a cross-process stop request."""
         with self._connect() as conn:
@@ -718,6 +743,7 @@ class StateStore:
     def request_run_stop(self, run_id: str) -> None:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            self._ensure_no_background_approval(conn, run_id)
             self._reap_stale_locks_in_conn(conn)
             row = conn.execute("SELECT status FROM runs WHERE id = ?", (run_id,)).fetchone()
             if not row:
@@ -992,6 +1018,8 @@ class StateStore:
     def pause_run(self, run_id: str, summary: str | None = None) -> None:
         """Pause a live run without reopening an approved, failed or superseded run."""
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._ensure_no_background_approval(conn, run_id)
             updated = conn.execute(
                 "UPDATE runs SET status = ?, summary = COALESCE(?, summary), updated_at = ? WHERE id = ? "
                 "AND status NOT IN (?, ?, ?) AND (? IS NULL OR repo_path = ?)",
@@ -1034,6 +1062,7 @@ class StateStore:
         """Atomically resume a settled run after any pending milestone signoff."""
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            self._ensure_no_background_approval(conn, run_id)
             self._reap_stale_locks_in_conn(conn)
             row = self._find_run_row(conn, run_id)
             if not row:

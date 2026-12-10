@@ -335,30 +335,32 @@ the approval's recorded `result_sha`, and no `final_gate_approved`,
 other case returns `approval: null`, including a run approved or rolled back
 through the synchronous path after the background start.
 
-The state is resolved in this order: an in-process registration for the
-`approval_id` means `running`, even after a terminal event is written; a
-`final_gate_approved` or `final_gate_failed` with the same `approval_id` means
-`succeeded` or `failed`; without either, a live run executor means another
-Studio process is still running the approval, so it is `running`; otherwise it
-is `interrupted`. `interrupted` is derived at read time and never written as an
-event. Once the executor lock's owning process exits and the lock is reclaimed,
-a new approval can start and receive the next `approval_id`.
+Each Studio instance reads the run, approval events, and execution lock in
+one SQLite snapshot. A live execution lock linked to this approval means
+`running` through worker cleanup, including after a terminal event is written.
+Once that lock is released or its owner has exited, a matching
+`final_gate_approved` or `final_gate_failed` yields `succeeded` or `failed`.
+An attempt with neither a live owner nor a terminal event yields
+`interrupted` at read time. The next approval receives a new `approval_id`.
 
 `phase` stays `integrating` until this approval writes its first final
 `gate_started`; it is then `gating` through the commit lock and transaction.
 `gate` is the last matching `gate_started` for the same `approval_id`, scope
-`final`, and the run as `target_id`; it may be absent when another process is
-running the approval and this process sees no gate details.
+`final`, and the run as `target_id`.
 
 For `succeeded`, `result` carries the synchronous approval fields from the
 `final_gate_approved` payload. `base_head` equals `merged_commit`,
 `reintegrated` is the payload's `drifted`, and `changed_files` comes from the
 payload. `gates` lists the `gate_receipt` events after that start with scope
 `final` and the run as `target_id`, in order, converted to `BackgroundGate`.
-`stashed` is the stash entry or `null`. For `failed`, `details` holds the same
-form of gates when gates ran, plus `stashed`, `stash_restore_error`, or
-`dirty_files` when applicable. Full stdout and stderr are not stored in the
-event payloads; each gate keeps only `output_tail`.
+`stashed` is the stash entry or `null`. For `failed`, `details` takes the
+fields of the corresponding error response except `code` and `error`, and
+includes stash and restore error information when applicable. When the
+error response includes `gates`, each entry is converted to `BackgroundGate`
+with `output_tail`. Persisted `gate_receipt` events remain available when a
+later step fails. For example, a `DIRTY_WORKTREE` error after successful
+gates reports `dirty_files`, and the passed checks are recorded as
+`gate_receipt` events.
 
 A `BackgroundGate` is `evidence.receipt_payload()` with `scope` and
 `target_id` removed:
@@ -375,7 +377,11 @@ running. The synchronous `gates` array above keeps the existing
 A background approval writes `final_gate_started` after registration with
 actor `human`, the approval note as `message`, and payload
 `{approval_id, stashed, result_sha, base_head}`. `base_head` is the base SHA
-observed at approval start and `stashed` is the stash entry or `null`. Each
+observed at approval start and `stashed` is the stash entry or `null`. The
+start event and the execution lock's association with it commit together.
+While the lock is live, Studio instances sharing the repository return
+`409 RUN_BUSY` for pause, resume, stop and replan, rollback, restoration of
+the approval's stash, and switching away from the workspace. Each
 final gate command writes `gate_started` with actor `engine` and payload
 `{scope: "final", target_id: run_id, index, total, command, timeout_sec,
 log_key, approval_id}`, where `log_key` is `final-<approval_id>-<index>`. The
