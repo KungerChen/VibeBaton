@@ -20,7 +20,7 @@ MISSING_BOUNDARIES_WARNING = (
     "the interleavings that must be guaranteed and those that only need to be detected and reported."
 )
 _BOUNDARY_HEADING = re.compile(
-    r"concurrency|boundar|known limitation|并发|边界|已知限制", re.IGNORECASE,
+    r"concurrency|boundar|known limitation|guarantee|review scope|并发|边界|已知限制|必须保证|评审口径", re.IGNORECASE,
 )
 _CONCURRENCY_WORDS = re.compile(
     r"\b(?:concurren\w*|threads?|threading|race conditions?|interleav\w*|locks?|locking|mutex)\b"

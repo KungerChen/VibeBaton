@@ -4843,3 +4843,37 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 种子快照与 HEAD 的 `engine.py`、`git_ops.py`、`web_server.py`、`diagnosis.py`、`gates.py`、`db.py` 一致。
   - `baton doctor` 七个供应方就绪；规划、核心执行、里程碑评审三个角色的冒烟调用都返回正常。
 - **未做**：README 等用户确认本期有效后再更新。
+
+<a id="20261210-063300-review-tiers"></a>
+### [20261210-063300-review-tiers] 评审意见分级：只有真实场景问题才触发返工
+
+- **起因**：Phase 21 的 M1 连续三次被里程碑评审驳回，每次都用满 2 轮返工。评审在隔离仓库里做故障注入，每轮都找出新的外部交错场景，问题集合不收敛（经过见 20261210-073000-p21-manual-merge）。两个根因：RFC 没写清「保证到哪一层」；评审没有现实性门槛，极端场景全部算阻断。另外查到，里程碑评审只拿到 RFC 的前 3000 个字符，P21 的「已知限制（本期接受）」在第 276 行，评审很可能根本没看到。
+- **分级规则**（用户 2026-12-10 确认草案）：`blocking_issues` 每项带 `tier`，取值如下。
+  - `blocking`：真实使用中会出错。单个进程按正常顺序就能触发，或违反 RFC 契约或验收标准、有安全问题、既有默认路径回归。只有这一级触发返工。
+  - `known_limitation`：只在外部进程、git 钩子或仓库的其他使用者恰好插进两个步骤之间时才出错。不阻断，记事件并写进战报。RFC 列为已知限制或「只需发现并报告」的交错，一律算这一级；RFC 写明必须保证的交错，照旧算 `blocking`。
+  - `suggestion`：不阻断，并入 `nitpicks`。
+- **改了哪些提示词**：
+  - `prompts/l1_milestone_reviewer.md`：新增第 3 条分级规则；第 4 条改为「没有 `blocking` 级问题就必须 PASS」。
+  - `engine.py` 的 `_run_review`（里程碑评审和任务评审共用）：输出格式里给 blocking_issues 加 `tier`，并附 `_REVIEW_TIER_RULES` 全文。
+  - 里程碑评审的验收标准里另附 RFC 的边界相关小节（`extract_boundary_sections`）全文，最多 6000 字，不再受前 3000 字截断影响。
+  - `brainstorm.py` 生成 RFC 的提示：涉及线程、后台、锁、共享 git 状态或其他进程时，在 Constraints 末尾写 `### Concurrency & Boundaries`，分「Must guarantee」「Detect and report only」两张清单。
+  - `rfc_format.py` 的整理提示：这一小节和约束一起逐字保留。
+- **解析与流程**：
+  - `schemas.py` 的 `ReviewVerdict`：新增 `known_limitations`、`downgraded_from` 两个字段和 `rework_dict()`。没有 `tier` 或 tier 无法识别的问题照旧算阻断，所以旧输出读出来和以前完全一样。也接受顶层的 `known_limitations` 数组（字符串或对象）。
+  - 降级兜底：评审返回 `MINOR_FIX` 或 `MAJOR_REWORK`、列了问题、但没有一条是 `blocking` 时，改为 `PASS` 并记下 `downgraded_from`。没列任何问题的驳回（例如 JSON 格式错时合成的驳回）和 `PLAN_AMENDMENT` 不动。
+  - `engine.py`：有已知限制或发生降级时，记一条 `review_known_limitations` 事件（payload 含 target_id、artifact_key、downgraded_from、items）。任务返工和里程碑返工的反馈改用不含已知限制的版本，避免修复者去追这些问题。
+  - `report.py`：战报新增「已知限制（评审未阻断）」一节，每个评审对象取最新一次评审。
+  - `rfc_checker.py`：`extract_boundary_sections` 按标题提取 concurrency、boundar、known limitation、guarantee、review scope、并发、边界、已知限制、必须保证、评审口径相关的各节，截到下一个同级或更高级标题为止，代码块里的 `#` 行不算标题。RFC 正文提到并发、线程、锁、竞态、交错却没有这类小节时，加一条提示；提示不扣分，也不影响能否过夜运行。
+- **决策**：
+  - 「并发与边界」做成 Constraints 下的可选三级小节，不做第 6 个必填章节。必填会让所有旧 RFC 和大量测试失效。放在 Constraints 下，`rfc_format` 恢复约束原文时会把它一并带回。
+  - 「RFC 已标为已知限制的场景不得阻断」只能靠提示词约束，代码没法做语义匹配。代码层的保证是 tier 字段加降级兜底。
+- **回放验证**：P21 运行 `run-request-94056a…bf346e` 最后一轮评审 `out/milestone_M1_review_r2.json` 已复制为 `tests/fixtures/review_tiers/p21_milestone_M1_review_r2.json`，见 `tests/test_review_tiers.py` 的 `P21ReplayTests`。
+  - 原输出不带 tier，照旧读成 MAJOR_REWORK、3 条阻断（兼容）。
+  - 按新规则分级：第 1 条（post-checkout 钩子把 main 移回、仍报成功）和第 2 条（外部进程在 stash push、list、pop 之间插入条目）属于外部交错，降为已知限制。第 3 条（`gates.py` 回调异常不受 `capture_command_errors` 控制，默认路径把写库错误记成门禁失败）是默认路径回归，仍阻断。结论仍是驳回，但只剩 1 条，返工范围收敛。
+  - stash 那条有个判断点：本机多个会话共用 stash 栈是真实情况。新规则下交给 RFC 作者决定，作者把它列进「必须保证」就照旧算阻断。
+- **与 P22 的关系**：P22 已立项（a7d1b68），本分支已变基到它之上。P22 不改 `prompts/`，但会在 `_run_review` 的 malformed 分支附近加 `_MALFORMED_REVIEW_PREFIX` 和两个参数，和本次加日志的位置相邻，后合入的一方预计要手工解一处小冲突。P22 新增的核心任务审核按「与原有驳回分支相同的文字」组织反馈，合并后应改用 `rework_dict()`。P22 RFC 的「评审口径」「必须保证与只需接受」「已知限制」三节都能被提取到（2284 字）。
+- **验证**：
+  - `tests/test_review_tiers.py` 新增 17 项，覆盖：旧格式兼容、分级路由、降级与不降级的边界、未知 tier 阻断、顶层 known_limitations、往返相等与返工反馈、P21 回放、边界小节提取（含中文标题和 P22 写法）、缺小节提示不扣分、战报一节、`_run_review` 记事件且提示词含分级规则。与 `test_rfc_checker` 合跑 50 项通过。
+  - 全量 `python scripts/run_tests_parallel.py`（变基前那次）：207 个模块，2633 项。`test_conflict_resolver_engine` 首跑失败、重跑通过，记为 FLAKY。`test_web_fullstack` 失败，原因是本工作树没有 `web/node_modules`，vite 找不到；把主仓库的 `node_modules` 用目录联接接进来后，单独重跑 5 项通过。变基到 a7d1b68 并放宽标题匹配后重跑全量：207 个模块 2634 项，0 失败。6 个模块首跑失败、单独重跑通过，记为 FLAKY：cli_usage_billing、conflict_resolver_engine、engine_lineage、engine_notifications、final_gate_background、wave1_engine_git_db。首跑失败都是超时或 `unable to open database file`，这一轮耗时 1085 秒，比上一轮的 583 秒慢近一倍，机器负载高。
+  - 没有在真实运行里实测评审模型是否按 tier 输出；这要等下一次自举运行的里程碑评审产物。
+- **未做**：没有合入 main，没有推送。README 等用户确认后再更新。

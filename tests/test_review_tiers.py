@@ -150,6 +150,15 @@ class BoundarySectionTests(unittest.TestCase):
         text = extract_boundary_sections("# T\n\n## 约束\n\n### 已知限制（本期接受）\n\n- 钩子交错\n\n## 非目标\n\n- 无\n")
         self.assertEqual(text, "### 已知限制（本期接受）\n\n- 钩子交错")
 
+    def test_the_phase_22_headings_are_extracted(self) -> None:
+        rfc = ("# T\n\n### 评审口径\n\n- 只看真实场景\n\n### 动机\n\n- x\n\n## Constraints\n\n"
+               "### 必须保证与只需接受\n\n- 必须：A\n\n### Studio\n\n- y\n")
+        text = extract_boundary_sections(rfc)
+        self.assertIn("只看真实场景", text)
+        self.assertIn("必须：A", text)
+        self.assertNotIn("动机", text)
+        self.assertNotIn("Studio", text)
+
     def test_concurrency_without_the_section_warns_without_changing_the_score(self) -> None:
         without = RFC_WITH_BOUNDARIES.replace("### Concurrency & Boundaries", "### Notes")
         warned, clean = check_rfc_readiness(without), check_rfc_readiness(RFC_WITH_BOUNDARIES)
