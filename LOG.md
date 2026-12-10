@@ -4864,3 +4864,13 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - `python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 退出码为 0，8 个模块共 117 项，0 项失败。
 - `python scripts/run_tests_parallel.py` 退出码为 0，209 个模块共 2685 项，16 项跳过，0 个失败模块。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_wave1_engine_git_db` 首轮触发超时或等待断言，逐一复跑通过，门禁记为 `FLAKY`。
 - `git diff --check` 通过。改动保留在里程碑工作树，已自测，待里程碑复审与用户验收。验证使用本地 CLI 和隔离 Git 仓库。
+
+<a id="20261210-092203-p22-m2-route-gate"></a>
+### [20261210-092203-p22-m2-route-gate] Phase 22 M2 引擎路由门禁修复
+
+- 2026-12-10 09:22 PST，按 M2 门禁反馈修复 `baton/7c5fbf/ms-m2` 的回归用例。起始工作树干净，基准提交为 `87bd86e`，前轮评审记录无延期项。
+- 门禁日志显示原用例在 Windows 等待子进程启动时触发 10 秒上限。原用例在本机单独运行通过，耗时 0.512 秒。
+- `tests/test_scene_mode_engine.py` 在子进程启动边界注入 WinError 193、WinError 216 和 `ENOEXEC`，逐一核对备用与阵容回退、调用顺序及事件。证据用例使用可控的进程输出，继续经过真实 CLI runner 和证据读写。新增场景与阵容审核者均登录失效时合入、无人工决策的回归。
+- 四项相关用例通过。`python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 退出码为 0，8 个模块共 118 项，全部首轮通过，耗时 125.496 秒。
+- `python scripts/run_tests_parallel.py` 退出码为 0，209 个模块共 2686 项，16 项跳过，0 个失败模块，耗时 1271.121 秒。场景路由模块 34 项首轮通过。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_wave1_engine_git_db` 单独重跑通过，门禁记为 `FLAKY`，与上一轮的模块名单一致。
+- `git diff --check` 通过。验证使用模拟 CLI 进程和隔离 Git 仓库。改动保留在当前里程碑工作树，已自测，待里程碑复审与用户验收。

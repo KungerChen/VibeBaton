@@ -9,8 +9,9 @@ import sys
 import unittest
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from tests.lineage_fixtures import LineageFixture
 from tests.test_engine_lean_flow import PLANNER_HEADER, ROLES
@@ -45,6 +46,16 @@ def cli_result(status: CLIStatus = "ok", text: str = "", *, retry_after_sec: flo
 
 def verdict_result(verdict: str = "PASS") -> CLIResult:
     return cli_result(text=json.dumps({"verdict": verdict, "summary": f"Fixture verdict: {verdict}"}))
+
+
+def completed_cli_process(stdout: str, *, returncode: int = 0) -> SimpleNamespace:
+    output = asyncio.StreamReader()
+    output.feed_data(stdout.encode("utf-8"))
+    output.feed_eof()
+    return SimpleNamespace(
+        stdin=None, stdout=output, stderr=None, returncode=returncode,
+        wait=AsyncMock(return_value=returncode),
+    )
 
 
 class SceneEngineHarness(EngineHarness):
@@ -130,20 +141,35 @@ class PreferredTargetTests(SceneEngineHarness):
 
     async def test_unstartable_cli_uses_backup_or_lineup(self) -> None:
         binary = self.repo / "invalid.exe"
-        binary.write_bytes(b"This is not an executable.")
-        binary.chmod(0o755)
         self.configure_cli_commands(
             primary=[str(binary)],
-            backup=[sys.executable, "-c", "print('backup started')"],
-            lineup=[sys.executable, "-c", "print('lineup started')"],
+            backup=[sys.executable, "-c", "pass"],
+            lineup=[sys.executable, "-c", "pass"],
         )
-        with patch("vibebaton.engine.run_provider_cli", new=run_provider_cli):
-            for targets, expected in (((PRIMARY, BACKUP), BACKUP), ((PRIMARY,), LINEUP_OVERRIDES["critical_executor"])):
-                with self.subTest(targets=targets):
+        invalid_win_exe = OSError(errno.ENOEXEC, "Invalid executable format", str(binary))
+        invalid_win_exe.winerror = 193  # type: ignore[attr-defined]
+        wrong_win_arch = OSError(errno.EINVAL, "Incompatible executable architecture", str(binary))
+        wrong_win_arch.winerror = 216  # type: ignore[attr-defined]
+        invalid_posix_exe = OSError(errno.ENOEXEC, "Exec format error", str(binary))
+        routes = (((PRIMARY, BACKUP), BACKUP), ((PRIMARY,), LINEUP_OVERRIDES["critical_executor"]))
+
+        for error in (invalid_win_exe, wrong_win_arch, invalid_posix_exe):
+            for targets, expected in routes:
+                provider = expected.partition(":")[0]
+                reply = f"{provider} started"
+                with (
+                    self.subTest(error=error, targets=targets),
+                    patch("vibebaton.engine.run_provider_cli", new=run_provider_cli),
+                    patch("vibebaton.cli_runner.asyncio.create_subprocess_exec",
+                          side_effect=[error, completed_cli_process(reply)]) as spawn,
+                ):
                     run_id = self.launch()
                     result, actor = await self.invoke(run_id, *targets)
                     self.assertEqual((result.status, actor), ("ok", expected))
-                    self.assertEqual(result.text.strip(), f"{expected.partition(':')[0]} started")
+                    self.assertEqual(result.text.strip(), reply)
+                    self.assertEqual([
+                        call.kwargs["env"]["VIBEBATON_PROVIDER"] for call in spawn.await_args_list
+                    ], ["primary", provider])
                     self.assert_fallbacks(run_id, (PRIMARY, "error"))
                     self.assertEqual([
                         json.loads(event["payload_json"])["status"] for event in self.events(run_id, "role_completed")
@@ -166,11 +192,17 @@ class PreferredTargetTests(SceneEngineHarness):
 
     async def test_fallback_artifacts_keep_each_cli_reply(self) -> None:
         self.configure_cli_commands(
-            primary=[sys.executable, "-c", "print('primary failed'); raise SystemExit(1)"],
-            backup=[sys.executable, "-c", "print('backup succeeded')"],
+            primary=[sys.executable, "-c", "pass"],
+            backup=[sys.executable, "-c", "pass"],
         )
         run_id = self.launch()
-        with patch("vibebaton.engine.run_provider_cli", new=run_provider_cli):
+        with (
+            patch("vibebaton.engine.run_provider_cli", new=run_provider_cli),
+            patch("vibebaton.cli_runner.asyncio.create_subprocess_exec", side_effect=[
+                completed_cli_process("primary failed", returncode=1),
+                completed_cli_process("backup succeeded"),
+            ]),
+        ):
             result, actor = await self.invoke(run_id, PRIMARY, BACKUP)
         self.assertEqual((result.status, actor), ("ok", BACKUP))
         events = self.store.get_events(run_id, limit=-1)
@@ -694,6 +726,20 @@ class SceneTaskTests(SceneEngineHarness):
         ])
         self.assertEqual(len(self.events(run_id, "quota_rate_limited")), 2)
         self.assertEqual(self.events(run_id, "quota_cooldown_wait"), [])
+        self.assert_unresolved(run_id, "reviewer_unavailable", None)
+
+    async def test_core_review_with_expired_logins_merges_without_a_human_decision(self) -> None:
+        self.target_results[BACKUP] = cli_result("auth_failed")
+        self.target_results[LINEUP_OVERRIDES["micro_orchestrator"]] = cli_result("auth_failed")
+
+        run_id = await self.execute(self.core_task, self.core_scenes)
+
+        self.assertEqual(self.calls, [
+            ("critical_executor", "primary", "backend-model"), ("micro_orchestrator", "backup", "alternate-model"),
+            ("micro_orchestrator", "lineup", "micro_orchestrator-lineup"),
+        ])
+        (fallback,) = self.events(run_id, "scene_fallback")
+        self.assertEqual(json.loads(fallback["payload_json"])["reason"], "auth_failed")
         self.assert_unresolved(run_id, "reviewer_unavailable", None)
 
     async def test_core_review_rejection_restores_the_self_heal_budget(self) -> None:
