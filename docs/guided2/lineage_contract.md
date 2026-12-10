@@ -243,7 +243,7 @@ Drift compares the current base with the **root** run's starting SHA. On drift,
 the server integrates the recorded result onto the observed base in a detached
 worktree and reruns every recorded task `verify_cmd` and milestone
 `gate_commands` across the lineage in a detached worktree at that exact
-integrated commit. An empty configured list yields an empty `gates` list. The
+integrated commit, running each distinct command once in first-recorded order. An empty configured list yields an empty `gates` list. The
 base ref advances only after all gates pass: a Git reference transaction checks
 both the observed base SHA and the recorded run-branch SHA. A changed base or
 run branch requires a new approval attempt. A checked-out base is synchronized

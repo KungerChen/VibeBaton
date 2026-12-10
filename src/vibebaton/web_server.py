@@ -1239,7 +1239,8 @@ def _lineage_gate_commands(store: StateStore, chain: list[dict[str, Any]]) -> li
                 commands.extend(cmd for cmd in gates if cmd.strip())
     except (KeyError, TypeError, ValueError) as exc:
         raise _LineageError("INVALID_GATES", f"Cannot read configured gates: {exc}") from exc
-    return commands
+    # A command repeated by tasks and milestones gives the same result on one commit: run it once.
+    return list(dict.fromkeys(commands))
 
 
 def _gate_integrated_commit(

@@ -233,7 +233,8 @@ class TestLineageEndToEnd(GuidedApiTestCase):
         status, approved = self._post(f"/api/runs/{third}/finalize", {"action": "approve"})
         self.assertEqual(status, 200, approved)
         self.assertTrue(approved["reintegrated"])
-        self.assertEqual(len(approved["gates"]), 6)
+        # Every run in the chain records the same task and milestone command; it runs once.
+        self.assertEqual(len(approved["gates"]), 1)
         self.assertTrue(all(gate["passed"] and "EXTERNAL_PRESENT=True" in gate["stdout"]
                             for gate in approved["gates"]), approved["gates"])
         merged = _git(self.repo, "rev-parse", "main")

@@ -178,7 +178,8 @@ class TestGuidedLineageApi(GuidedApiTestCase):
         first = self.launch()
         b = self.commit_run(first, "first.txt", "B\n")
         command = 'python -c "from pathlib import Path; assert Path(\'external.txt\').read_text().strip() == \'external\'"'
-        self.register_gates(first, command, command)
+        milestone_command = 'python -c "from pathlib import Path; assert Path(\'first.txt\').is_file()"'
+        self.register_gates(first, command, milestone_command)
         revision = self.revise(first)
         self.assertEqual(self.store.get_run(revision)["start_sha"], b)
         self.commit_run(revision, "revision.txt", "C\n")
@@ -193,11 +194,25 @@ class TestGuidedLineageApi(GuidedApiTestCase):
         # Each command the re-integration ran left a receipt on the approved run.
         receipts = gate_receipts(self.store.get_events(revision, limit=-1))
         self.assertEqual([(r["scope"], r["target_id"], r["command"], r["exit_code"]) for r in receipts],
-                         [("final", revision, command, 0)] * 2)
+                         [("final", revision, command, 0), ("final", revision, milestone_command, 0)])
         self.assertEqual(_git(self.repo, "merge-base", "--is-ancestor", external, head), "")
         self.assertTrue((self.repo / "external.txt").is_file())
         self.assertTrue((self.repo / "first.txt").is_file())
         self.assertTrue((self.repo / "revision.txt").is_file())
+
+    def test_drift_runs_each_distinct_gate_command_once(self) -> None:
+        # The same command recorded by a task and its milestone gives the same result on one commit.
+        first = self.launch()
+        self.commit_run(first, "first.txt", "B\n")
+        command = 'python -c "from pathlib import Path; assert Path(\'external.txt\').is_file()"'
+        self.register_gates(first, command, command)
+        self.external_commit()
+        status, body = self._post(f"/api/runs/{first}/finalize", {"action": "approve"})
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body["reintegrated"])
+        self.assertEqual([gate["command"] for gate in body["gates"]], [command])
+        receipts = gate_receipts(self.store.get_events(first, limit=-1))
+        self.assertEqual([(r["scope"], r["command"]) for r in receipts], [("final", command)])
 
     def test_gate_failure_and_conflict_do_not_move_main(self) -> None:
         first = self.launch()
