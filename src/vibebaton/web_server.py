@@ -3770,6 +3770,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, result)
 
     def _get_workspace_info(self) -> None:
+        if parse_qs(urlsplit(self.path).query).get("identity") == ["1"]:
+            # The assistant only checks which workspace is open; the git facts below cost three processes.
+            with self.server.config_lock:
+                repo, generation = self.server.repo_path, self.server.workspace_generation
+            self._send_json(200, {"path": str(repo), "generation": generation})
+            return
         self._send_json(200, _current_workspace_info(self.server))
 
     def _get_guided_session(self) -> None:

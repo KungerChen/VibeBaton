@@ -230,7 +230,7 @@ describe('AssistantRoot integration', () => {
     };
     const client = new AssistantApiClient(async (input) => {
       if (input === '/api/assistant/config') return Response.json(CONFIG);
-      if (input === '/api/workspace/info') return Response.json(FIRST_WORKSPACE);
+      if (input === '/api/workspace/info?identity=1') return Response.json(FIRST_WORKSPACE);
       expect(input).toBe('/api/assistant/models');
       return Response.json(status === 200 ? models : { ...models, error: 'Model listing failed' }, { status });
     });
@@ -251,16 +251,16 @@ describe('AssistantRoot integration', () => {
     const { render, launcher, click, find, query } = setup();
     let workspace = FIRST_WORKSPACE;
     const { client, store, fetch } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(workspace);
+      if (input === '/api/workspace/info?identity=1') return Response.json(workspace);
       if (input === '/api/assistant/chat') return cardReply(cardPreview('budget'));
       expect(input).toBe('/api/assistant/cards/budget/confirm');
       return Response.json({ code: 'CARD_STALE', reason: 'workspace_changed' }, { status: 409 });
     });
-    const reads = () => fetch.mock.calls.filter(([url]) => url === '/api/workspace/info');
+    const reads = () => fetch.mock.calls.filter(([url]) => url === '/api/workspace/info?identity=1');
     await render(createElement(AssistantRoot, { locale: 'en', store, client }));
     expect(reads()).toHaveLength(0);
     await click(launcher());
-    expect(reads()).toEqual([['/api/workspace/info', { method: 'GET' }]]);
+    expect(reads()).toEqual([['/api/workspace/info?identity=1', { method: 'GET' }]]);
     expect(find('[data-assistant-project]').textContent).toBe('alpha');
     await act(async () => { await store.send('Change the budget'); });
 
@@ -288,7 +288,7 @@ describe('AssistantRoot integration', () => {
     let workspace = FIRST_WORKSPACE;
     let workspaceUnavailable = false;
     const { client, store } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') {
+      if (input === '/api/workspace/info?identity=1') {
         if (workspaceUnavailable) throw new TypeError('Workspace info unavailable');
         return Response.json(workspace);
       }
@@ -354,7 +354,7 @@ describe('AssistantRoot integration', () => {
     const run = '#/run/run-alpha/signoff';
     const settings = '#/settings/providers';
     const { client, store } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(pendingRead ? await pendingRead : workspace);
+      if (input === '/api/workspace/info?identity=1') return Response.json(pendingRead ? await pendingRead : workspace);
       expect(input).toBe('/api/assistant/chat');
       return workspaceReply(workspace, [], [
         ['navigate', { route: run, label: 'Sign-Off' }],
@@ -497,7 +497,7 @@ describe('AssistantRoot integration', () => {
     const alphaUrl = 'https://alpha.example.test/v1';
     const betaUrl = 'https://beta.example.test/v1';
     const client = new AssistantApiClient(async (url, init) => {
-      if (url === '/api/workspace/info') return Response.json(workspace);
+      if (url === '/api/workspace/info?identity=1') return Response.json(workspace);
       if (url === '/api/assistant/config') return Response.json({
         ...CONFIG, mode: 'api', api: { ...CONFIG.api, source: 'shared', model: 'fixture-model' },
         probes: { [alphaUrl]: { 'fixture-model': probe }, [betaUrl]: { 'fixture-model': probe } },
@@ -540,14 +540,14 @@ describe('AssistantRoot integration', () => {
     expect(propsOf(find('textarea')).value).toBe('');
   });
 
-  test.each(['/api/workspace/info', '/api/assistant/models'])(
+  test.each(['/api/workspace/info?identity=1', '/api/assistant/models'])(
     'keeps offline tools and retries when %s cannot be reached', async (failedUrl) => {
       const { render, launcher, click, find, query } = setup();
       let workspace = FIRST_WORKSPACE;
       let unavailable = false;
       const client = new AssistantApiClient(async (url) => {
         if (unavailable && url === failedUrl) throw new TypeError('Network unavailable');
-        if (url === '/api/workspace/info') return Response.json(workspace);
+        if (url === '/api/workspace/info?identity=1') return Response.json(workspace);
         if (url === '/api/assistant/config') return Response.json(CONFIG);
         expect(url).toBe('/api/assistant/models');
         return Response.json({ ...(workspace === FIRST_WORKSPACE ? MODELS : READY_CLI), workspace, readiness: [
@@ -583,7 +583,7 @@ describe('AssistantRoot integration', () => {
     const response = new Response(new ReadableStream<Uint8Array>({ start: (controller) => { stream = controller; } }),
       { headers: { 'Content-Type': 'text/event-stream' } });
     const client = new AssistantApiClient(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(workspace);
+      if (input === '/api/workspace/info?identity=1') return Response.json(workspace);
       if (input === '/api/assistant/config') return Response.json(CONFIG);
       if (input === '/api/assistant/models') return Response.json({ ...READY_CLI, workspace });
       expect(input).toBe('/api/assistant/chat');
@@ -627,7 +627,7 @@ describe('AssistantRoot integration', () => {
     const { render, launcher, click, find, query } = setup();
     let workspace = FIRST_WORKSPACE;
     const client = new AssistantApiClient(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(workspace);
+      if (input === '/api/workspace/info?identity=1') return Response.json(workspace);
       if (input === '/api/assistant/config') return Response.json(CONFIG);
       if (input === '/api/assistant/models') return Response.json(workspace === FIRST_WORKSPACE
         ? { ...READY_CLI, workspace }
@@ -663,7 +663,7 @@ describe('AssistantRoot integration', () => {
     const switched = vi.fn();
     window.addEventListener(WORKSPACE_CHANGED_EVENT, switched);
     const { client, store, fetch } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(FIRST_WORKSPACE);
+      if (input === '/api/workspace/info?identity=1') return Response.json(FIRST_WORKSPACE);
       if (input === '/api/assistant/chat') return cardReply(cardPreview('budget'), cardPreview('switch', 'switch_workspace'));
       expect(input).toBe('/api/assistant/cards/switch/confirm');
       return Response.json({ status: 'executed', receipt: NEXT_WORKSPACE });
@@ -693,7 +693,7 @@ describe('AssistantRoot integration', () => {
     const saved = new Promise<void>((resolve) => { finishSave = resolve; });
     const flushGuidedSession = vi.fn().mockRejectedValueOnce(new Error('Draft could not be saved')).mockReturnValueOnce(saved);
     const { client, store, fetch } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(FIRST_WORKSPACE);
+      if (input === '/api/workspace/info?identity=1') return Response.json(FIRST_WORKSPACE);
       if (input === '/api/assistant/chat') return cardReply(cardPreview('switch', 'switch_workspace'));
       expect(input).toBe('/api/assistant/cards/switch/confirm');
       return Response.json({ status: 'executed', receipt: NEXT_WORKSPACE });
@@ -726,7 +726,7 @@ describe('AssistantRoot integration', () => {
     window.addEventListener(WORKSPACE_CHANGED_EVENT, switched);
     let workspace = FIRST_WORKSPACE;
     const { client, store, fetch } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(workspace);
+      if (input === '/api/workspace/info?identity=1') return Response.json(workspace);
       expect(input).toBe('/api/assistant/chat');
       return cardReply(cardPreview('switch', 'switch_workspace'));
     });
@@ -750,7 +750,7 @@ describe('AssistantRoot integration', () => {
   test('updates old cards on a manual workspace switch without reopening the panel', async () => {
     const { render, launcher, click, find } = setup();
     const { client, store } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(FIRST_WORKSPACE);
+      if (input === '/api/workspace/info?identity=1') return Response.json(FIRST_WORKSPACE);
       expect(input).toBe('/api/assistant/chat');
       return cardReply(cardPreview('budget'));
     });
@@ -812,7 +812,7 @@ describe('AssistantRoot integration', () => {
     });
     let confirmations = 0;
     const { client, store, fetch } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(workspace);
+      if (input === '/api/workspace/info?identity=1') return Response.json(workspace);
       if (input === '/api/assistant/chat') return cardReply(cardPreview('switch', 'switch_workspace'));
       expect(input).toBe('/api/assistant/cards/switch/confirm');
       if (++confirmations === 1) throw new TypeError('Request did not reach Studio');
@@ -842,7 +842,7 @@ describe('AssistantRoot integration', () => {
     const { render, launcher, click, find, window } = setup();
     let workspace = FIRST_WORKSPACE;
     const { client, store, fetch } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') {
+      if (input === '/api/workspace/info?identity=1') {
         if (workspace === NEXT_WORKSPACE) throw new TypeError('Workspace info unavailable');
         return Response.json(workspace);
       }
@@ -881,7 +881,7 @@ describe('AssistantRoot integration', () => {
     let workspace = FIRST_WORKSPACE;
     let workspaceReadFailed = false;
     const { client, store, fetch } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') {
+      if (input === '/api/workspace/info?identity=1') {
         if (workspace === NEXT_WORKSPACE && failWorkspaceRead && !workspaceReadFailed) {
           workspaceReadFailed = true;
           throw new TypeError('Workspace status unavailable');
@@ -923,7 +923,7 @@ describe('AssistantRoot integration', () => {
     const finalWorkspace = { ...NEXT_WORKSPACE, path: '/projects/gamma', generation: 9 };
     let workspace = FIRST_WORKSPACE;
     const { client, store } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(workspace);
+      if (input === '/api/workspace/info?identity=1') return Response.json(workspace);
       if (input === '/api/assistant/chat') return cardReply(cardPreview('switch', 'switch_workspace'));
       expect(input).toBe('/api/assistant/cards/switch/confirm');
       if (workspace === FIRST_WORKSPACE) {
@@ -954,7 +954,7 @@ describe('AssistantRoot integration', () => {
   test('tabs between the composer and the pending and stale card controls in transcript order', async () => {
     const { render, launcher, click, find, press, document } = setup();
     const { client, store, fetch } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(FIRST_WORKSPACE);
+      if (input === '/api/workspace/info?identity=1') return Response.json(FIRST_WORKSPACE);
       if (input === '/api/assistant/chat') return cardReply(cardPreview('budget'), cardPreview('limits', 'set_project_limits'));
       expect(input).toBe('/api/assistant/cards/budget/confirm');
       return Response.json({ code: 'CARD_STALE', reason: 'state_changed' }, { status: 409 });
@@ -965,7 +965,7 @@ describe('AssistantRoot integration', () => {
     const confirm = firstButton(find('[aria-label="Change budget profile"]'));
     assert(confirm);
     await click(confirm);
-    expect(fetch.mock.calls.filter(([url]) => url === '/api/workspace/info')).toHaveLength(1);
+    expect(fetch.mock.calls.filter(([url]) => url === '/api/workspace/info?identity=1')).toHaveLength(1);
     const composer = find('textarea');
     composer.focus();
 
@@ -1010,7 +1010,7 @@ describe('AssistantRoot integration', () => {
   test('opens the current project drawer offline and closes it before the assistant on Escape', async () => {
     const { document, render, launcher, click, find, mutate, press } = setup();
     const client = new AssistantApiClient(async (path) => {
-      if (path === '/api/workspace/info') return Response.json(FIRST_WORKSPACE);
+      if (path === '/api/workspace/info?identity=1') return Response.json(FIRST_WORKSPACE);
       if (path === '/api/assistant/config') return Response.json(CONFIG);
       if (path === '/api/assistant/models') return Response.json({ ...MODELS, workspace: FIRST_WORKSPACE });
       return new Response(null, { status: 404 });
@@ -1248,7 +1248,8 @@ describe('AssistantRoot integration', () => {
           }
           return Response.json({ roles: {}, providers: {}, budget_profile: 'balanced', limits: snapshot });
         }
-        case '/api/workspace/info': return Response.json(FIRST_WORKSPACE);
+        case '/api/workspace/info':
+        case '/api/workspace/info?identity=1': return Response.json(FIRST_WORKSPACE);
         case '/api/assistant/config': return Response.json(CONFIG);
         case '/api/assistant/models': return Response.json({ ...READY_CLI, workspace: FIRST_WORKSPACE });
         case '/api/assistant/chat': return cardReply(cardPreview('assistant-limits', 'set_project_limits'));

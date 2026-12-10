@@ -132,6 +132,15 @@ class AssistantWorkspaceSwitchTests(AssistantChatCase):
                 self.assertEqual(self.done(self.events(response), "Beta answer")["workspace"], target)
             self.assertEqual([len(model.requests) for model in models.values()], [1, 1])
 
+    def test_identity_read_names_the_workspace_without_running_git(self) -> None:
+        status, full = self.get("/api/workspace/info")
+        self.assertEqual(status, 200)
+        with patch.object(web_server, "_git", side_effect=AssertionError("git ran")), \
+                patch.object(web_server, "is_git_repository", side_effect=AssertionError("git ran")):
+            status, identity = self.get("/api/workspace/info?identity=1")
+        self.assertEqual(status, 200)
+        self.assertEqual(identity, {"path": full["path"], "generation": full["generation"]})
+
     def test_switch_from_the_second_chat_stales_the_first_chats_budget_card(self) -> None:
         self.assertEqual(self.get("/api/workspace/info")[1]["generation"], 1)
         model = ScriptedModel([
