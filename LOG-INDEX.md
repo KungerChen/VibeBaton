@@ -333,3 +333,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261209-174000-final-gate-dedupe | 2026-12-09 | 终审重新跑门禁时去掉重复命令 | [LOG.md:4673](LOG.md#20261209-174000-final-gate-dedupe) | 4806fec
 20261209-184500-gate-bytecode-experiment | 2026-12-09 | 实验：门禁禁用字节码不是变慢主因（不改） | [LOG.md:4684](LOG.md#20261209-184500-gate-bytecode-experiment) | 本条提交
 20261209-181000-sandbox-taskkill-skip | 2026-12-09 | 执行者沙箱里杀不掉子进程树的四个用例改为明确跳过 | [LOG.md:4691](LOG.md#20261209-181000-sandbox-taskkill-skip) | 2b58aa8
+20261209-184500-p21-rfc-promoted | 2026-12-09 | Phase 21 立项：终审后台化与进度（三项取推荐值） | [LOG.md:4707](LOG.md#20261209-184500-p21-rfc-promoted) | 本条提交

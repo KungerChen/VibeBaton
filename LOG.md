@@ -4703,3 +4703,16 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 宿主上：四个用例都执行并通过，没有被跳过；全量 2560 项通过。
 - **顺带**：上一条（4806fec）里新加的端到端去重用例在全量里两次被标为不稳定（清理临时目录时 `state.sqlite` 被占用），改为直接测 `_lineage_gate_commands`：两次运行、四条命令，去重后剩两条，保持首次出现的顺序。端到端的「链上相同门禁只跑一次」由 `test_lineage_e2e` 覆盖。
 - **取舍**：没有改成在执行者提示里写「不要跑全量」这种文字规则，自动检测比文字规则更可靠，宿主门禁仍是最终裁决。
+
+<a id="20261209-184500-p21-rfc-promoted"></a>
+### [20261209-184500-p21-rfc-promoted] Phase 21 立项：终审在后台跑，看得见进度（三项取推荐值）
+
+- **起因**：用户离开 8 小时，授权按推荐值继续自举优化。选题来自 [下一步分析](docs/NEXT_STEPS_ANALYSIS.md) 8.3 节的候选 C，P20 终审的实测提供了证据：同步请求在服务端跑了约 45 分钟，客户端中途超时；期间一直持有全局锁 `_launch_lock`；签收页看不到进度，刷新后状态就丢了。
+- **调研**：先由一个只读代理画出终审调用链，确认三件事：门禁期间持有全局锁；终审门禁没有 `gate_started` 和实时日志；`approvalFailure` 没有映射 `GATE_EXECUTION_FAILED`。
+- **复核**：
+  - 第一轮，后端和前端各一份，共阻断 10、应修 17、小问题 14。其中会出事的有：共用代码直接用 `_launch_lock` 会让同步路径自锁；pause 会在门禁进行中把运行改为 PAUSED；202 响应会被现有校验判成无效批准；门禁结构不一致，无法比较。
+  - 第二轮核一致性，阻断 3、应修 12、小问题 7。阻断项：`RUN_BUSY` 的判定会误伤正常的暂停；guidedLoop 用的是真客户端；旧的失败结果过滤不全。
+  - 两轮意见全部改入。草稿里一处「已核实」写错了（终审门禁路径并不执行 prune），已改正。
+- **决策**（取推荐值 A）：只对带 `background: true` 的 lineage approve 走后台，旧调用和现有测试都不改；进度通过新增的 `GET /api/runs/{id}/approval` 读取；中断状态在读取时判定，不补写事件。
+- **改动**：`.baton/00_RFC.md` 换成 Phase 21；Phase 20 的 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P20.md`，状态写为已完成；更新 AGENTS.md；打标签 `pre-rfc-p21-20261209`。
+- **验证**：`rfc_checker` 100 分；`test_approval_policy_cli test_failure_actions test_studio_locations` 47 项通过。
