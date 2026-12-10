@@ -1152,15 +1152,25 @@ class OrchestrationEngine:
         fallback_on_error: bool = False,
         preferred: Sequence[str] = (),
         recover_lineup_cli_errors: bool = False,
+        cfg: BatonConfig | None = None,
     ) -> tuple[CLIResult, str]:
         """Dispatch a prompt to a logical role with hot-reload, concurrency slots & quota cooldown.
 
         Authentication failures and exhausted quota waits always advance to the next fallback.
         ``fallback_on_error`` enables fallback for other errors on the normal dispatch path.
         """
-        cfg = self.cfg
-        role, provider = cfg.resolve_role(role_name, model_overrides=model_overrides)
-        if provider is None:
+        cfg = self.cfg if cfg is None else cfg
+        if role_name not in cfg.roles:
+            raise KeyError(f"Unknown role '{role_name}'. Available roles: {sorted(cfg.roles)}")
+        lineup_error: KeyError | None = None
+        try:
+            role, provider = cfg.resolve_role(role_name, model_overrides=model_overrides)
+        except KeyError as exc:
+            if not preferred and not recover_lineup_cli_errors:
+                raise
+            lineup_error = exc
+            role, provider = cfg.roles[role_name], None
+        if provider is None and not preferred and not recover_lineup_cli_errors:
             raise RuntimeError(f"Role '{role_name}' uses 'host_native' and cannot be invoked as a CLI subprocess.")
 
         system_prefix = self._load_prompt_template(role)
@@ -1181,7 +1191,7 @@ class OrchestrationEngine:
             if target_provider is None:
                 scene_fallback(spec, "provider_missing")
                 continue
-            if (target_provider.name, target_role.model) == (provider.name, role.model):
+            if provider is not None and (target_provider.name, target_role.model) == (provider.name, role.model):
                 break
             target = f"{target_provider.name}:{target_role.model}"
             if self.store.get_provider_cooldown(target_provider.name) > 0:
@@ -1215,6 +1225,22 @@ class OrchestrationEngine:
                     payload={"wait_sec": wait_sec, "model": target_role.model},
                 )
             scene_fallback(target, preferred_result.status)
+
+        if lineup_error is not None:
+            if recover_lineup_cli_errors:
+                raise _ReviewerUnavailable(
+                    f"{role.provider}:{role.model}",
+                    CLIResult("error", 2, "", str(lineup_error), 0.0, []),
+                ) from lineup_error
+            raise lineup_error
+        if provider is None:
+            host_msg = f"Role '{role_name}' uses 'host_native' and cannot be invoked as a CLI subprocess."
+            if recover_lineup_cli_errors:
+                raise _ReviewerUnavailable(
+                    f"host_native:{role.model}",
+                    CLIResult("error", 2, "", host_msg, 0.0, []),
+                )
+            raise RuntimeError(host_msg)
 
         rate_limit_attempts = 0
         active_provider = provider
@@ -2770,7 +2796,7 @@ class OrchestrationEngine:
                 elif (
                     table is not None and scene_id is not None and scene_id.endswith("_core")
                     and spec.reviewer_role is None and self._guided_project_size(run_id) != "small"
-                    and "micro_orchestrator" in cfg.roles and table[scene_id]["review"]
+                    and "micro_orchestrator" in (review_cfg := self.cfg).roles and table[scene_id]["review"]
                 ):
                     candidate_sha = candidate_sha or resolve_ref_sha(worktree_dir, "HEAD")
                     if candidate_sha != resolve_ref_sha(worktree_dir, f"refs/heads/{branch_name}"):
@@ -2786,6 +2812,7 @@ class OrchestrationEngine:
                             diff_text=diff_text, workdir=worktree_dir, artifact_key=f"{spec.id}_scene_review_{attempt}",
                             overrides=overrides, task_id=spec.id, milestone_id=milestone_id, allowed_paths=allowed_paths,
                             preferred=table[scene_id]["review"], max_rate_limit_waits=0, recover_lineup_cli_errors=True,
+                            cfg=review_cfg,
                         )
                     except _ProviderQuotaExhausted:
                         verdict = None
@@ -3419,6 +3446,7 @@ class OrchestrationEngine:
         preferred: Sequence[str] = (),
         max_rate_limit_waits: int | None = None,
         recover_lineup_cli_errors: bool = False,
+        cfg: BatonConfig | None = None,
     ) -> ReviewVerdict:
         criteria_md = "\n".join(f"- {c}" for c in acceptance_criteria) or "- Ensure correctness and cleanliness"
         scope_section = ""
@@ -3491,6 +3519,7 @@ class OrchestrationEngine:
             preferred=preferred,
             **({"max_rate_limit_waits": max_rate_limit_waits} if max_rate_limit_waits is not None else {}),
             **({"recover_lineup_cli_errors": True} if recover_lineup_cli_errors else {}),
+            **({"cfg": cfg} if cfg is not None else {}),
         )
         if res.status == "rate_limited":
             raise _ProviderQuotaExhausted(actor, res)

@@ -184,6 +184,8 @@ These routes use the server's currently selected workspace. A stored
 | `PUT /api/guided/session` | `{"session": <partial session object>}`. | `200 {"session": <normalized saved document>}`. |
 | `POST /api/guided/session/reset` | `{}`. | `200 {"session": <default document>}`. |
 | `GET /api/guided/l0-models` | None. | `200 {"models": [{"provider", "model", "effort", "spec", "label"}], "auto_selected": string \| null}`. |
+| `GET /api/scene-mode` | None. | `200 {"state", "customized", "eligible", "usable_models", "families", "min_models", "min_families", "recommended", "table", "adjustments", "options"}`. |
+| `PUT /api/scene-mode` | `{"state": "on" \| "off", "table"?: object \| null}`. | `200` with the same shape as `GET /api/scene-mode`. |
 
 Session writes recursively merge object fields; arrays replace their previous
 values. Within `workflow.lineup.roles` and `model_overrides`, entries merge,
@@ -265,13 +267,57 @@ session's workflow selection. A failed readiness scan returns `500` with
 offline responses retain their existing shape until a recommendation is ready.
 `POST /api/brainstorm/confirm` retains its existing contract.
 
+### Scene mode settings
+
+`GET /api/scene-mode` and `PUT /api/scene-mode` manage per-device task routing
+stored under `scene_mode` in `studio_settings.json` next to the server's
+`credentials_path`:
+
+```json
+{
+  "state": "unset",
+  "customized": false,
+  "eligible": true,
+  "usable_models": 13,
+  "families": 4,
+  "min_models": 4,
+  "min_families": 2,
+  "recommended": {"table": {}, "sources": {}, "ranking_as_of": "2026-12-09"},
+  "table": {},
+  "adjustments": [{"scene": "frontend_core", "slot": "review", "before": "...", "after": "", "reason": "provider_not_ready"}],
+  "options": [{"provider": "claude_sub", "model": "claude-opus-5-5", "label": "Claude Opus 5.5", "family": "claude", "efforts": ["low", "medium", "high", "xhigh", "max"], "default_effort": "medium"}]
+}
+```
+
+- `customized` is `true` when a custom `table` is stored (`table` is not `null`).
+- `table` is the effective table for the next launch: `normalize_scene_table` of
+  the saved table (with its `adjustments`) when customized, otherwise
+  `recommended.table` with `adjustments: []`.
+- `PUT /api/scene-mode` checks readiness first (propagating
+  `READINESS_UNAVAILABLE` without saving), validates `state` (`"on"` or `"off"`)
+  and optional `table` (`400` on invalid input, `500` on save I/O error), and
+  returns the `GET` response built from the same readiness snapshot. Omitting
+  `table` preserves any saved custom table; `"table": null` clears the custom
+  table so routing follows `recommended.table` (`customized: false`).
+
 ### Launch and lineage
 
-`POST /api/runs/start` accepts optional `lineup` and `preset` fields in addition
+`POST /api/runs/start` accepts optional `lineup`, `preset`, and `scenes` fields in addition
 to the existing launch fields. A `lineup` contains a complete `roles` map and a
 `model_overrides` map in the format above. Overrides must name the same provider
 as their role. A structured `lineup` cannot be combined with the older
-`role_providers` or `model_overrides` request fields. The server resolves and
+`role_providers` or `model_overrides` request fields. Passing `scenes` without a
+`lineup` returns `400` (`scenes requires a lineup`), and a malformed scene table
+returns `400`. When `scenes` (`{<scene_id>: {"review": [spec...], "execute": [spec...]}}`
+ across the six scene IDs, where each `spec` is `provider:model@effort` with
+optional `+fast` or `provider:model`) is supplied with `lineup`, the server
+normalizes it against a fresh readiness snapshot after preflight (dropped or
+effort-adjusted specs are not errors) and records
+`"scenes": {"version": 1, "table": <normalized>}` in the
+`guided_launch_selection` event payload whenever at least one slot remains
+non-empty (omitting the `scenes` key when every slot is empty or when `scenes`
+was not sent). The server never reads saved scene-mode settings at launch: the
+client sends the table to use. The server resolves and
 pins the selected models, validates the lineup against fresh readiness, and
 stores the effective selection, mode, preset, launch key and active run in the
 session. Repeated requests with the same `launch_request_id` return the existing
@@ -286,7 +332,8 @@ Legacy launches without a structured lineup retain their existing role
 handling; panel preflight still applies.
 
 A revision created by `finalize` or `request-changes` inherits its parent run's
-captured explicit lineup and mode, revalidates them, and records the child as
+captured explicit lineup, mode, and `guided_launch_selection.scenes` snapshot
+(when present), revalidates the lineup, and records the child as
 the active run at stage `build`. For an older run without a captured lineup,
 recorded model overrides are resolved against current configuration and
 revalidated. A run with no recorded overrides inherits its mode and defaults;

@@ -108,3 +108,32 @@ def cli_scan_max_age_sec(credentials_path: Path | None) -> float:
     if credentials_path is None:
         return 0.0
     return load(credentials_path)["cli_scan_cache_minutes"] * 60.0
+
+
+def load_scene_mode(credentials_path: Path) -> dict[str, object]:
+    """Return the saved per-device scene-mode state and validated table (or None)."""
+    from .scene_mode import validate_scene_table
+
+    raw = _document(credentials_path).get("scene_mode")
+    if not isinstance(raw, dict) or raw.get("state") not in ("on", "off"):
+        return {"state": "unset", "table": None}
+    raw_table = raw.get("table")
+    table: dict[str, dict[str, list[str]]] | None = None
+    if raw_table is not None:
+        try:
+            table = validate_scene_table(raw_table)
+        except ValueError:
+            table = None
+    return {"state": raw["state"], "table": table}
+
+
+def save_scene_mode(credentials_path: Path, state: object, table: object = None) -> dict[str, object]:
+    """Validate and atomically store scene-mode state ('on'|'off') and optional table."""
+    from .scene_mode import validate_scene_table
+
+    if state not in ("on", "off"):
+        raise ValueError("state must be 'on' or 'off'")
+    validated = validate_scene_table(table) if table is not None else None
+    saved: dict[str, object] = {"state": state, "table": validated}
+    _write(credentials_path, {**_document(credentials_path), "scene_mode": saved})
+    return saved

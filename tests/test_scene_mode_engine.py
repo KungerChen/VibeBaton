@@ -1116,6 +1116,58 @@ class SceneTaskTests(SceneEngineHarness):
         self.diff.assert_not_called()
         self.assert_merged(run_id)
 
+    async def test_core_review_handles_hot_reload_role_removal_and_host_native_lineup(self) -> None:
+        # 1. micro_orchestrator removed during task execution -> core review skipped cleanly and merged.
+        original_cli = self.cli.side_effect
+
+        async def remove_role_during_build(provider: Any, **kwargs: Any) -> CLIResult:
+            res = await original_cli(provider, **kwargs)
+            if kwargs["extra_env"]["VIBEBATON_ROLE"] == "critical_executor":
+                config = json.loads(self.config_path.read_text(encoding="utf-8"))
+                config["roles"].pop("micro_orchestrator", None)
+                self.config_path.write_text(json.dumps(config), encoding="utf-8")
+                self.engine.config_loader.reload(force=True)
+            return res
+
+        self.cli.side_effect = remove_role_during_build
+        run_id = await self.execute(self.core_task, self.core_scenes)
+        self.assertEqual(self.calls, [("critical_executor", "primary", "backend-model")])
+        self.assert_merged(run_id)
+
+        # 2. Lineup reviewer switched to host_native during build -> preferred scene reviewer still runs,
+        # and if preferred fails, core review records reviewer_unavailable and merges.
+        for scene_succeeds in (True, False):
+            with self.subTest(scene_succeeds=scene_succeeds):
+                self.write_config(poll_interval_sec=0.05)
+                self.engine.config_loader.reload(force=True)
+                self.calls.clear()
+
+                async def retire_lineup_during_build(provider: Any, **kwargs: Any) -> CLIResult:
+                    role = kwargs["extra_env"]["VIBEBATON_ROLE"]
+                    self.calls.append((role, provider.name, kwargs["model"]))
+                    if role == "critical_executor":
+                        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+                        config["roles"]["micro_orchestrator"]["provider"] = "host_native"
+                        config["providers"].pop("lineup", None)
+                        self.config_path.write_text(json.dumps(config), encoding="utf-8")
+                        self.engine.config_loader.reload(force=True)
+                        return CLIResult("ok", 0, "built", "", 0.01, ["cli"])
+                    if scene_succeeds:
+                        return verdict_result()
+                    return CLIResult("error", 1, "", "scene reviewer failed", 0.01, ["cli"])
+
+                self.cli.side_effect = retire_lineup_during_build
+                run_id = await self.execute(self.core_task, self.core_scenes)
+                self.assertEqual(self.calls, [
+                    ("critical_executor", "primary", "backend-model"),
+                    ("micro_orchestrator", "backup", "alternate-model"),
+                ])
+                if scene_succeeds:
+                    self.assertEqual(len(self.events(run_id, "task_review_passed")), 1)
+                    self.assert_merged(run_id)
+                else:
+                    self.assert_unresolved(run_id, "reviewer_unavailable", None)
+
 
 class CoreReviewMergeTests(unittest.IsolatedAsyncioTestCase):
     async def test_core_review_merges_only_the_commit_bound_to_the_gate_receipt(self) -> None:
