@@ -1189,8 +1189,9 @@ def _checked_out_locations(repo: Path, branch: str) -> list[Path]:
 @dataclass
 class _ApprovalRefUpdate:
     backup_tag: str
+    reflog_message: str
     checkout_started: bool = False
-    publish_attempted: bool = False
+    publication: Literal["not_started", "unknown", "rejected", "published"] = "not_started"
 
 
 def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
@@ -1215,8 +1216,6 @@ def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
     try:
         try:
             if verify_run is None:
-                if approval_update is not None:
-                    approval_update.publish_attempted = True
                 _git_stdout(repo, "update-ref", f"refs/heads/{branch}", target, expected)
             else:
                 run_branch, run_sha = verify_run
@@ -1225,13 +1224,20 @@ def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
                 transaction = (f"start\nverify {run_ref} {run_sha}\n"
                                f"update refs/heads/{branch} {target} {expected}\nprepare\ncommit\n")
                 win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
+                argv = ["git", "-C", str(repo), "update-ref", "--stdin"]
                 if approval_update is not None:
-                    approval_update.publish_attempted = True
-                result = subprocess.run(["git", "-C", str(repo), "update-ref", "--stdin"],
+                    # Record ownership in the same Git transaction as the ref update.
+                    argv.extend(["--create-reflog", "-m", approval_update.reflog_message])
+                    approval_update.publication = "unknown"
+                result = subprocess.run(argv,
                                         input=transaction.encode("utf-8"), capture_output=True,
                                         timeout=GIT_TIMEOUT_SEC, check=False, **win_no_window)
                 if result.returncode:
+                    if approval_update is not None and result.returncode > 0:
+                        approval_update.publication = "rejected"
                     raise GitError((result.stderr or result.stdout).decode("utf-8", errors="replace").strip())
+                if approval_update is not None:
+                    approval_update.publication = "published"
         except GitError as exc:
             if verify_run is not None:
                 try:
@@ -1261,7 +1267,16 @@ def _restore_approval_base(
             return None
 
     actual = read_base()
-    rollback_checkout = update.publish_attempted and actual == published and published != expected
+    may_have_published = update.publication in ("unknown", "published")
+    rollback_checkout = False
+    if may_have_published and actual == published and published != expected:
+        try:
+            latest = _git_stdout(repo, "reflog", "show", "-1", "--format=%gs", base_ref).strip()
+            rollback_checkout = latest == update.reflog_message
+            if not rollback_checkout:
+                problems["ref_rollback_error"] = "Could not confirm ownership of the latest base ref update."
+        except GitError as exc:
+            problems["ref_rollback_error"] = str(exc)
     if rollback_checkout:
         try:
             _git_stdout(repo, "update-ref", base_ref, expected, published)
@@ -1270,7 +1285,7 @@ def _restore_approval_base(
         actual = read_base()
         if actual == expected:
             problems.pop("ref_rollback_error", None)  # The rollback itself may have timed out after committing.
-    elif update.publish_attempted and actual is not None and actual != expected:
+    elif may_have_published and actual is not None and actual not in (expected, published):
         problems["ref_rollback_error"] = "Base ref points to a different commit."
 
     if actual == expected and update.checkout_started:
@@ -1384,6 +1399,23 @@ def _check_lineage_approval_in_conn(
         raise _LineageError("RUN_STALE", "Run changed during approval")
 
 
+def _record_final_gate_receipts(
+    store: StateStore, run_id: str, gates: list[dict[str, Any]], *, background: bool,
+) -> None:
+    if not gates:
+        return
+    if not background:
+        evidence.record_gate_receipts(store, run_id, "final", run_id, gates)
+        return
+
+    def write_batch() -> None:
+        with store._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            evidence.record_gate_receipts(store, run_id, "final", run_id, gates, conn=conn)
+
+    _retry_approval_write(write_batch)
+
+
 def _continue_lineage_approval(
     repo: Path, store: StateStore, chain: list[dict[str, Any]], run: dict[str, Any],
     commands: list[str] | _LineageError, worktree_root: Path, gate_timeout_sec: int,
@@ -1412,9 +1444,10 @@ def _continue_lineage_approval(
                 repo, target, commands, worktree_root, gate_timeout_sec, on_command_start=on_command_start,
             )
         except _LineageError as exc:
-            evidence.record_gate_receipts(store, run_id, "final", run_id, exc.details.get("gates") or [])
+            _record_final_gate_receipts(store, run_id, exc.details.get("gates") or [],
+                                        background=approval_id is not None)
             raise
-        evidence.record_gate_receipts(store, run_id, "final", run_id, gates)
+        _record_final_gate_receipts(store, run_id, gates, background=approval_id is not None)
 
     changed = _git_stdout(repo, "diff", "--name-only", base_head, target).splitlines()
     approval_update = None
@@ -1439,7 +1472,7 @@ def _continue_lineage_approval(
                         approved["stashed"] = stashed
                     if approval_id is not None:
                         approved.update(approval_id=approval_id, changed_files=changed)
-                        approval_update = _ApprovalRefUpdate(backup_tag)
+                        approval_update = _ApprovalRefUpdate(backup_tag, f"VibeBaton approval {uuid.uuid4().hex}")
                     _move_base_ref(repo, base, base_head, target, verify_run=(run_branch, result_sha),
                                    approval_update=approval_update)
                     now = time.time()
@@ -1452,7 +1485,7 @@ def _continue_lineage_approval(
                 committed = True
             except BaseException as exc:
                 if approval_update is not None and (
-                    approval_update.publish_attempted or approval_update.checkout_started
+                    approval_update.publication != "not_started" or approval_update.checkout_started
                 ):
                     recovery = _restore_approval_base(repo, base, base_head, target, approval_update)
                     if recovery:
@@ -5309,13 +5342,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     stashed = stash_uncommitted_changes(repo, f"vibebaton-approve-{run_id}")
                     if stashed is not None and source is not None:
                         stashed.update(source_ref=source[0], source_head=source[1])
+                remaining = uncommitted_paths(repo)
+                if remaining:
+                    raise _LineageError("DIRTY_WORKTREE",
+                                        f"Commit or stash uncommitted changes first: {', '.join(remaining)}",
+                                        dirty_files=remaining, dirty_entries=uncommitted_entries(repo))
             try:
-                if dirty:
-                    remaining = uncommitted_paths(repo)
-                    if remaining:
-                        raise _LineageError("DIRTY_WORKTREE",
-                                            f"Commit or stash uncommitted changes first: {', '.join(remaining)}",
-                                            dirty_files=remaining, dirty_entries=uncommitted_entries(repo))
                 with server.config_lock:
                     config = server.loader.current
                 worktree_root = repo / config.daemon.worktree_root

@@ -313,7 +313,7 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
         observed_heads = []
 
         def run(argv, *args, **kwargs):
-            if argv[-2:] != ["update-ref", "--stdin"]:
+            if "update-ref" not in argv or "--stdin" not in argv:
                 return original_run(argv, *args, **kwargs)
             if after_commit:
                 original_run(argv, *args, **{**kwargs, "check": True})
@@ -338,6 +338,49 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
 
     def test_publish_timeout_before_ref_commit_restores_checkout(self) -> None:
         self.assert_publish_timeout_recovers(after_commit=False)
+
+    def assert_external_publish_survives(self, *, timeout: bool) -> None:
+        run_id = self.launch()
+        target = self.commit_run(run_id, "feature.txt", "approved feature\n")
+        base_head = _git(self.repo, "rev-parse", "main")
+        original_run = subprocess.run
+        rejections: list[int] = []
+
+        def run(argv, *args, **kwargs):
+            if "update-ref" not in argv or "--stdin" not in argv:
+                return original_run(argv, *args, **kwargs)
+            _git(self.repo, "update-ref", "-m", "External publication", "refs/heads/main", target, base_head)
+            if timeout:
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            result = original_run(argv, *args, **kwargs)
+            rejections.append(result.returncode)
+            return result
+
+        with patch.object(web_server.subprocess, "run", side_effect=run):
+            status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve", "background": True})
+            self.assertEqual(status, 202, body)
+            failed = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+
+        self.assertEqual(failed["state"], "failed", failed)
+        if timeout:
+            recovery = failed["details"]["base_recovery"]
+            self.assertEqual(recovery["actual_head"], target)
+            self.assertIn("ownership", recovery["ref_rollback_error"])
+        else:
+            self.assertEqual(failed["code"], "BASE_MOVED", failed)
+            self.assertEqual(rejections, [128])
+        self.assertEqual(_git(self.repo, "rev-parse", "main"), target)
+        self.assertEqual(_git(self.repo, "reflog", "-1", "--format=%gs", "refs/heads/main"), "External publication")
+        self.assertEqual(_git(self.repo, "symbolic-ref", "HEAD"), "refs/heads/main")
+        self.assertEqual(_git(self.repo, "status", "--porcelain"), "")
+        self.assertEqual(self.store.get_run(run_id)["status"], "READY_FOR_FINAL_GATE")
+        self.assertFalse(self.store.has_run_executor(run_id))
+
+    def test_publish_rejection_keeps_external_publication_of_same_commit(self) -> None:
+        self.assert_external_publish_survives(timeout=False)
+
+    def test_publish_timeout_keeps_external_publication_of_same_commit(self) -> None:
+        self.assert_external_publish_survives(timeout=True)
 
     def install_failing_checkout_hook(self, *, advance_base: bool = False) -> None:
         hook = self.repo / ".git" / "hooks" / "post-checkout"
@@ -435,6 +478,43 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
         self.assertEqual(retried["result"]["merged_commit"], _git(self.repo, "rev-parse", "main"))
         self.assertNotEqual(retried["result"]["merged_commit"], base_head)
         self.assertEqual(self.store.get_run(run_id)["status"], "COMPLETED")
+
+    def test_second_gate_receipt_retries_the_batch_and_preserves_failure_output(self) -> None:
+        run_id = self.launch()
+        self.commit_run(run_id, "feature.txt", "approved feature\n")
+        self.external_commit()
+        first = f'"{sys.executable}" -c "print(\'gate passed\')"'
+        second = f'"{sys.executable}" -c "import sys; print(\'gate failed\'); sys.exit(1)"'
+        self.register_gates(run_id, first, second)
+        store = self.server.store
+        original_log_event = store._log_event_in_conn
+        attempted_commands: list[str] = []
+        retry_codes = [sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED_SHAREDCACHE]
+
+        def log_event(conn, rid, kind, **kwargs):
+            if kind == "gate_receipt":
+                command = kwargs["payload"]["command"]
+                attempted_commands.append(command)
+                if command == second and retry_codes:
+                    exc = sqlite3.OperationalError("Simulated contention writing the second receipt")
+                    exc.sqlite_errorcode = retry_codes.pop(0)
+                    raise exc
+            return original_log_event(conn, rid, kind, **kwargs)
+
+        with patch.object(store, "_log_event_in_conn", side_effect=log_event):
+            status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve", "background": True})
+            self.assertEqual(status, 202, body)
+            failed = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+
+        self.assertEqual((failed["state"], failed["code"]), ("failed", "GATE_FAILED"), failed)
+        self.assertEqual(attempted_commands, [first, second] * 3)
+        receipts = [receipt for receipt in gate_receipts(store.get_events(run_id, limit=-1))
+                    if receipt["scope"] == "final"]
+        self.assertEqual([(r["command"], r["exit_code"], r["passed"]) for r in receipts],
+                         [(first, 0, True), (second, 1, False)])
+        self.assertEqual([gate["command"] for gate in failed["details"]["gates"]], [first, second])
+        self.assertIn("gate failed", receipts[1]["output_tail"])
+        self.assertEqual(failed["details"]["gates"][1]["output_tail"], receipts[1]["output_tail"])
 
     def test_second_gate_log_open_failure_preserves_receipts_and_details(self) -> None:
         run_id = self.launch()
@@ -693,6 +773,40 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
             self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
             self.assertEqual(self.store.get_run(run_id)["status"], "READY_FOR_FINAL_GATE")
         self.server.join_background_approvals(timeout=60)
+
+    def assert_dirty_after_stash_preserves_draft(self, *, background: bool) -> None:
+        run_id = self.launch()
+        self.commit_run(run_id, "feature.txt", "approved feature\n")
+        draft = self.repo / "draft.txt"
+        draft.write_text("draft to keep", encoding="utf-8")
+        remaining = self.repo / "concurrent.txt"
+        original_stash = web_server.stash_uncommitted_changes
+
+        def stash(repo, message):
+            stashed = original_stash(repo, message)
+            remaining.write_text("concurrent edit", encoding="utf-8")
+            return stashed
+
+        payload = {"action": "approve", "stash_dirty": True}
+        if background:
+            payload["background"] = True
+        with patch.object(web_server, "stash_uncommitted_changes", side_effect=stash):
+            status, body = self._post(f"/api/runs/{run_id}/finalize", payload)
+
+        self.assertEqual(status, 409, body)
+        self.assertEqual((body["code"], body["dirty_files"]), ("DIRTY_WORKTREE", ["concurrent.txt"]))
+        self.assertFalse(draft.exists())
+        self.assertEqual(remaining.read_text(encoding="utf-8"), "concurrent edit")
+        self.assertEqual(len(_git(self.repo, "stash", "list").splitlines()), 1)
+        self.assertEqual(_git(self.repo, "show", "stash@{0}^3:draft.txt"), "draft to keep")
+        self.assertFalse(self.store.has_run_executor(run_id))
+        self.assertNotIn("final_gate_started", {event["kind"] for event in self.store.get_events(run_id, limit=-1)})
+
+    def test_sync_approval_preserves_stash_when_worktree_is_still_dirty(self) -> None:
+        self.assert_dirty_after_stash_preserves_draft(background=False)
+
+    def test_background_approval_preserves_stash_when_worktree_is_still_dirty(self) -> None:
+        self.assert_dirty_after_stash_preserves_draft(background=True)
 
     def test_background_success_reports_stashed_result(self) -> None:
         run_id = self.launch()

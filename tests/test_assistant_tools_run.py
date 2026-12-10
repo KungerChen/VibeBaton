@@ -284,20 +284,27 @@ class RunToolsTests(unittest.TestCase):
 
         reads: list[tuple[int, int]] = []
         open_path = Path.open
+        open_gate_log = assistant_tools_run.open_gate_log
 
-        def track_open(path, *args, **kwargs):
-            handle = open_path(path, *args, **kwargs)
-            if path == log_path:
-                read = handle.read
+        def track_open(path, mode):
+            handle = open_gate_log(path, mode)
+            read = handle.read
 
-                def track_read(size: int = -1) -> bytes:
-                    reads.append((handle.tell(), size))
-                    return read(size)
+            def track_read(size: int = -1) -> bytes:
+                reads.append((handle.tell(), size))
+                return read(size)
 
-                handle.read = track_read
+            handle.read = track_read
             return handle
 
-        with patch.object(Path, "open", new=track_open):
+        def reject_direct_log_open(path, *args, **kwargs):
+            self.assertNotEqual(path, log_path, "Gate log pages must use the validated handle")
+            return open_path(path, *args, **kwargs)
+
+        with (
+            patch.object(assistant_tools_run, "open_gate_log", side_effect=track_open),
+            patch.object(Path, "open", new=reject_direct_log_open),
+        ):
             second = self.call_read_only("get_gate_log", {**arguments, "offset": offset})
 
         self.assertEqual(second.data["text"], self.log_text[PAGE_BYTES:2 * PAGE_BYTES])

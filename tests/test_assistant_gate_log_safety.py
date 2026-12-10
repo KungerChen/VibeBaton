@@ -40,30 +40,38 @@ class AssistantGateLogSafetyTests(unittest.TestCase):
         read.assert_called_once()
         self.assertFalse(result.ok, result)
 
-    def test_page_read_rejects_a_different_inode_or_added_hardlink(self) -> None:
+    def test_page_read_uses_validated_file_after_path_replacement(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        open_path = Path.open
-        for change in ("replace", "link"):
-            with self.subTest(change=change):
-                log = root / f"{change}.log"
-                log.write_text("original gate log", encoding="utf-8")
-                other = root / f"{change}-other.log"
-                if change == "replace":
-                    other.write_text("replacement content", encoding="utf-8")
+        log = root / "gate.log"
+        log.write_text("original gate log", encoding="utf-8")
+        replacement = root / "replacement.log"
+        replacement.write_text("replacement content", encoding="utf-8")
+        open_log = assistant_tools_run.open_gate_log
 
-                def change_then_open(path: Path, *args, **kwargs):
-                    self.assertEqual(path, log)
-                    if change == "replace":
-                        other.replace(log)
-                    else:
-                        other.hardlink_to(log)
-                    handle = open_path(path, *args, **kwargs)
-                    handle.read = self.fail_on_read
-                    return handle
+        def open_then_replace(path: Path, mode):
+            handle = open_log(path, mode)
+            log.rename(root / "original.log")
+            replacement.replace(log)
+            return handle
 
-                with patch.object(Path, "open", new=change_then_open):
-                    with self.assertRaises(PermissionError):
-                        assistant_tools_run._read_live_log_page(log, 0)
+        with patch.object(assistant_tools_run, "open_gate_log", side_effect=open_then_replace) as opened:
+            page = assistant_tools_run._read_live_log_page(log, 0)
+        opened.assert_called_once_with(log, "rb")
+        self.assertEqual(page, {"text": "original gate log", "size": 17, "next_offset": None})
+        self.assertEqual(log.read_text(encoding="utf-8"), "replacement content")
 
-    def fail_on_read(self, *args, **kwargs):
-        self.fail("The unverified file descriptor was read")
+    def test_page_read_rejects_a_hardlink_added_after_open(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        log = root / "gate.log"
+        log.write_text("original gate log", encoding="utf-8")
+        open_log = assistant_tools_run.open_gate_log
+
+        def open_then_link(path: Path, mode):
+            handle = open_log(path, mode)
+            (root / "linked.log").hardlink_to(log)
+            handle.read = lambda *args: self.fail("Read from a file with an added hardlink")
+            return handle
+
+        with patch.object(assistant_tools_run, "open_gate_log", side_effect=open_then_link):
+            with self.assertRaises(PermissionError):
+                assistant_tools_run._read_live_log_page(log, 0)

@@ -263,8 +263,10 @@ approval without `background: true` keeps the synchronous `200` response above
 and writes neither `final_gate_started` nor `gate_started`.
 
 `stash_dirty` allows a lineage approval to begin with uncommitted workspace
-changes. The server stashes them before approval. Without the field, dirty work
-returns `DIRTY_WORKTREE` with `dirty_files` and `dirty_entries`. For a failed
+changes. The server stashes them before approval. Dirty work without this field
+returns `DIRTY_WORKTREE` with `dirty_files` and `dirty_entries`. If changes
+remain after stashing, both approval paths return the same error, keep the stash,
+and release the execution lock before any approval-start event. For a failed
 background approval, the worker restores the stash only when the checkout
 matches the recorded `source_ref` and `source_head`. The `source_ref` is
 `null` for a detached HEAD. When restoration is skipped or fails,
@@ -405,25 +407,33 @@ commits writes `final_gate_failed` with actor `engine` and payload
 `{approval_id, code, error, details}`. Known rejections such as `RUN_STALE`,
 `BASE_MOVED`, and `DIRTY_WORKTREE` keep their code; an unexpected exception is
 recorded as `INTERNAL_ERROR` with a traceback. The worker attempts stash
-restoration once and retries transient SQLite contention when saving the
-terminal event. The execution lock stays held through that write.
+restoration once and retries `SQLITE_BUSY` and `SQLITE_LOCKED` when saving the
+terminal event. Gate receipts from a background approval commit in one
+transaction. On either SQLite error, the worker retries the entire receipt
+transaction. After the receipts commit, `GATE_FAILED` and `GATE_EXECUTION_FAILED`
+retain their original `details.gates`, including output from the failed command.
+The execution lock stays held through the terminal event write.
 
-The run stays `READY_FOR_FINAL_GATE` after a failure. After an attempted
-publication, the worker reads the base ref even when Git times out. If the ref
-points to the attempted target, the worker uses compare-and-swap to restore the
-pre-approval SHA and reconciles the checkout while preserving local files. If checkout
-recovery needs attention or an external commit prevents the ref rollback,
+The run stays `READY_FOR_FINAL_GATE` after a failure. Each background Git
+publication writes a unique reflog marker with the base ref update. A Git
+rejection leaves the observed base ref in place. After a successful publication
+or a timeout, the worker can undo the ref update only when the base still
+points to the attempted target and the latest reflog entry carries the approval's
+marker. It uses compare-and-swap to restore the pre-approval SHA and reconciles
+the checkout while preserving local files. If publication ownership cannot be
+confirmed or the ref or checkout needs attention,
 `details.base_recovery` records `base_branch`, the pre-approval
 `expected_head`, the approval's `published_head`, the observed `actual_head`
 (or `null` if unreadable), `backup_tag`, and `guidance`. It includes
 `ref_rollback_error`, `ref_read_error`, or `checkout_restore_error` when
 applicable. An external commit remains on the branch.
 
-For example, the background worker publishes commit `C` over `B`. A checkout
-hook advances the base to `D` and fails. The rollback expects `C`, so the ref
-stays at `D` and `GET /approval` returns a failed approval with code `GIT_ERROR`.
-Its recovery details identify `expected_head: B`, `published_head: C`, and
-`actual_head: D` for the operator.
+For example, the background worker expects base `B` and wants to publish `C`.
+Another Git process publishes `C` first. The worker's compare-and-swap fails,
+the base stays at `C`, and `GET /approval` reports `BASE_MOVED`. If the worker
+times out during the same race, the external reflog entry identifies the ref
+update. The base stays at `C` and `details.base_recovery` identifies
+`expected_head: B`, `published_head: C`, and `actual_head: C`.
 
 After the success transaction commits, later exceptions are logged. The
 background path adds `approval_id` and `changed_files` to the existing

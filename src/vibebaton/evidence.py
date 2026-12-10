@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
+from functools import partial
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -124,13 +126,14 @@ def receipt_payload(scope: str, target_id: str, result: Any) -> dict[str, Any]:
 
 def record_gate_receipts(
     store: Any, run_id: str, scope: str, target_id: str, results: Iterable[Any],
-    *, task_id: str | None = None, milestone_id: str | None = None,
+    *, task_id: str | None = None, milestone_id: str | None = None, conn: sqlite3.Connection | None = None,
 ) -> None:
-    """Write one ``gate_receipt`` event per gate command that ran."""
+    """Write one ``gate_receipt`` per command, using the caller's transaction when supplied."""
+    log_event = store.log_event if conn is None else partial(store._log_event_in_conn, conn)
     for result in results:
         payload = receipt_payload(scope, target_id, result)
         verdict = "PASS" if payload["passed"] else f"FAIL (exit={payload['exit_code']})"
-        store.log_event(
+        log_event(
             run_id, "gate_receipt", task_id=task_id, milestone_id=milestone_id,
             message=f"Gate `{payload['command'][:200]}` -> {verdict}", payload=payload,
         )

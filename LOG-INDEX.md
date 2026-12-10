@@ -337,3 +337,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261209-202436-p21-m1-remediation | 2026-12-09 | Phase 21 M1 后台批准：跨实例并发、状态一致性、锁恢复与同步兼容 | [LOG.md](LOG.md#20261209-202436-p21-m1-remediation) | 已自测，待用户验收
 20261209-213501-p21-m1-review-repair | 2026-12-09 | Phase 21 M1 批准失败恢复、终态持久化、回执范围、修订互斥及日志访问 | [LOG.md](LOG.md#20261209-213501-p21-m1-review-repair) | 已自测，待用户验收
 20261209-232124-p21-m1-retry | 2026-12-09 | Phase 21 M1 发布超时、stash 归属、门禁失败收尾和兼容性 | [LOG.md](LOG.md#20261209-232124-p21-m1-retry) | 已自测，待用户验收
+20261210-003414-p21-m1-publication-receipts | 2026-12-10 | Phase 21 M1 发布归属、门禁回执、stash 与助手日志分页 | [LOG.md](LOG.md#20261210-003414-p21-m1-publication-receipts) | 已自测，待用户验收
