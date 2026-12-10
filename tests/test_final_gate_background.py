@@ -365,6 +365,27 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
                 self.fail("A moved ref must not be held")
         self.assertEqual(caught.exception.code, "BASE_MOVED")
 
+    def test_verified_base_hold_waits_for_a_short_lock_and_never_calls_it_moved(self) -> None:
+        ref = "refs/heads/main"
+        head = _git(self.repo, "rev-parse", ref)
+        lock = self.repo / ".git" / "refs" / "heads" / "main.lock"
+        lock.write_text("held by another process\n", encoding="utf-8")
+        timer = threading.Timer(1.0, lock.unlink)
+        timer.start()
+        try:
+            with web_server._hold_verified_ref(self.repo, ref, head):
+                pass
+        finally:
+            timer.join()
+
+        lock.write_text("held by another process\n", encoding="utf-8")
+        try:
+            with self.assertRaises(web_server.GitError):
+                with web_server._hold_verified_ref(self.repo, ref, head):
+                    self.fail("A locked ref must not be held")
+        finally:
+            lock.unlink()
+
     def test_ref_rollback_reports_hook_rejection_and_releases_ref_lock(self) -> None:
         run_id = self.launch()
         published = self.commit_run(run_id, "feature.txt", "approved feature\n")

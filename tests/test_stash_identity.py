@@ -93,6 +93,8 @@ class TestStashIdentity(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual(result.get("stash_kept"), stashed["stash_sha"])
         self.assertEqual(sorted(self.stash_shas()), sorted([stashed["stash_sha"], state["value"]]))
+        subjects = _git(self.repo, "stash", "list", "--format=%H %gs").splitlines()
+        self.assertIn(f"{state['value']} On main: external", subjects)
         self.assertEqual((self.repo / "draft.txt").read_text(encoding="utf-8"), "approval draft\n")
 
     def test_restore_still_pops_a_stash_by_sha_prefix(self) -> None:

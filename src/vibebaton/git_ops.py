@@ -412,14 +412,17 @@ def _drop_stash_entry(repo: Path, stash_sha: str) -> bool:
     if index is None:
         return False
     proc = _run_git(repo, ["stash", "drop", f"stash@{{{index}}}"], check=False)
-    dropped = re.search(r"\(([0-9a-f]{40})\)", proc.stdout + proc.stderr)
+    dropped = re.search(r"\(([0-9a-f]{40}|[0-9a-f]{64})\)", proc.stdout + proc.stderr)
     if proc.returncode != 0 or dropped is None:
         return False
     if dropped.group(1) == stash_sha:
         return True
-    # The stack moved between listing and dropping: keep the other entry and ours.
-    subject = dict(entries).get(dropped.group(1), "vibebaton restored stash")
-    _run_git(repo, ["stash", "store", "-m", subject, dropped.group(1)], check=False)
+    # The stack moved between listing and dropping: put the other entry back under its own title.
+    other = dropped.group(1)
+    title = _run_git(repo, ["log", "-1", "--format=%s", other], check=False).stdout.strip() or "restored stash"
+    stored = _run_git(repo, ["stash", "store", "-m", title, other], check=False)
+    if stored.returncode != 0:
+        raise GitError(f"A concurrent stash entry was dropped and could not be stored again; recover it with: git stash store {other}")
     return False
 
 
