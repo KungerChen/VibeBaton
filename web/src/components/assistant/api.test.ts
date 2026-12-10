@@ -136,7 +136,7 @@ describe('AssistantApiClient', () => {
     expect(fetch.mock.calls).toEqual([
       [`${url}/confirm`, { method: 'POST' }], [`${url}/confirm`, { method: 'POST' }], [`${url}/confirm`, { method: 'POST' }],
       [`${url}/refresh`, { method: 'POST' }], [`${url}/dismiss`, { method: 'POST' }],
-      ['/api/workspace/info', { method: 'GET' }],
+      ['/api/workspace/info?identity=1', { method: 'GET' }],
     ]);
   });
 

@@ -21,6 +21,9 @@ from typing import Any, Literal, NotRequired, TypedDict
 
 from .model_speed import SPEED_SEPARATOR, with_speed
 
+# A Studio, daemon or MCP process without a console would flash a terminal window for each child.
+_NO_WINDOW: dict[str, int] = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
+
 ModelStatus = Literal["latest", "legacy", "synced"]
 ModelCostTier = Literal["flagship", "standard", "eco"]
 RoleTier = Literal["L0", "L1", "L2", "L3"]
@@ -683,7 +686,7 @@ def probe_cli_models(
         try:
             proc = run(
                 [agy, "models"], capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=timeout_sec,
+                encoding="utf-8", errors="replace", timeout=timeout_sec, **_NO_WINDOW,
             )
             agy_models = parse_agy_models(proc.stdout or "") if proc.returncode == 0 else {}
             if agy_models:
@@ -695,7 +698,7 @@ def probe_cli_models(
         try:
             proc = run(
                 [gemini, "--list-models"], capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=timeout_sec,
+                encoding="utf-8", errors="replace", timeout=timeout_sec, **_NO_WINDOW,
             )
             gemini_models = parse_gemini_model_list(proc.stdout or "") if proc.returncode == 0 else []
             if gemini_models:
@@ -1256,7 +1259,7 @@ def probe_cli_declared_efforts(
     if claude:
         try:
             proc = run([claude, "--help"], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=timeout_sec)
+                       encoding="utf-8", errors="replace", timeout=timeout_sec, **_NO_WINDOW)
             efforts = parse_claude_effort_help(proc.stdout or "") if proc.returncode == 0 else None
             if efforts:
                 found["claude_sub"] = efforts

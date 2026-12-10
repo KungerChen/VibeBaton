@@ -18,6 +18,9 @@ from .allocation import parse_model_spec
 from .cli_runner import resolve_cli_binary
 from .config import BatonConfig, ProviderConfig
 
+# A Studio, daemon or MCP process without a console would flash a terminal window for each child.
+_NO_WINDOW: dict[str, int] = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
+
 
 SUPPORTED_KEYS = (
     "GEMINI_API_KEY",
@@ -260,6 +263,7 @@ def _check_cli(
             stderr=subprocess.DEVNULL,
             timeout=timeout_sec,
             check=False,
+            **_NO_WINDOW,
         )
     except FileNotFoundError:
         return False, "Provider CLI was not found."

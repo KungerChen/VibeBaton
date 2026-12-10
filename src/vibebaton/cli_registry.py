@@ -26,6 +26,9 @@ from . import credentials
 from .cli_runner import resolve_cli_binary  # contract: binary discovery (tests patch it here)
 from .config import BatonConfig, ProviderConfig
 
+# A Studio, daemon or MCP process without a console would flash a terminal window for each child.
+_NO_WINDOW: dict[str, int] = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
+
 REGISTRY_PATH = Path(__file__).resolve().parents[2] / "presets" / "cli_registry.json"
 SCHEMA_VERSION = 1
 
@@ -244,6 +247,7 @@ def _probe(
             errors="replace",
             timeout=_PROBE_TIMEOUT_SEC,
             check=False,
+            **_NO_WINDOW,
         )
     except subprocess.TimeoutExpired:
         return None, "timed out"
@@ -487,7 +491,7 @@ def run_cli_install(
     try:
         result = subprocess.run(
             argv, shell=False, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=timeout_sec, check=False,
+            encoding="utf-8", errors="replace", timeout=timeout_sec, check=False, **_NO_WINDOW,
         )
         returncode, output = result.returncode, f"{result.stdout or ''}{result.stderr or ''}"
     except subprocess.TimeoutExpired:

@@ -219,8 +219,9 @@ export class AssistantApiClient {
     return this.json(`${ROOT}/usage`);
   }
 
-  fetchWorkspaceInfo(): Promise<WorkspaceDetails> {
-    return this.json('/api/workspace/info');
+  /** Which workspace Studio has open. The identity-only read skips the git facts and returns at once. */
+  fetchWorkspaceInfo(): Promise<WorkspaceIdentity & Partial<WorkspaceDetails>> {
+    return this.json('/api/workspace/info?identity=1');
   }
 
   fetchMemory(expectedWorkspace?: WorkspaceIdentity): Promise<MemoryOverview> {
