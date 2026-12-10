@@ -4650,3 +4650,22 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **来源**：P19 合入后复测时记下的小问题。诊断模型在隔离检出（`.baton/worktrees/<run>/d<n>-diagnosis`）里读文件，报告里的链接写成了 `file:///D:/…/d1-diagnosis/src/x.py`。这个检出在诊断结束时就删掉了，链接打不开，还泄露本机路径。
 - **改动**：`src/vibebaton/diagnosis.py` 的 `_finish` 解析模型回复前，用这个检出的路径构建 `_build_path_scrubber`，把 `file://`、正斜杠、反斜杠三种写法都改成相对仓库根的路径。改写同时作用于 report.md、root_cause、evidence 和 note。诊断聊天不走隔离检出，所以没改。
 - **验证**：`tests/test_diagnosis_paths.py` 新增用例，模型回复里同时带 `file://` 链接、反斜杠路径，root_cause 里也带绝对路径。修复前失败，修复后通过。全量回归 2556 项通过（3 项不稳定，复跑通过）。
+
+<a id="20261209-165800-p20-retest"></a>
+### [20261209-165800-p20-retest] Phase 20 合入后人工复测：里程碑失败 → 诊断 → 带 note 重试 → 终审，全链通过
+
+- **做法**：
+  - 从 WorkSchedule-Automation 新克隆 `D:\Projects\WorkSchedule-P20`，放一份极小的 RFC（用户指南第 13 节加一行 CSV 提示）。
+  - 第一条验收命令检查仓库外的发布许可文件 `D:/Projects/p20-retest-release.flag`。RFC 写明它由发布负责人放置，实施者不得创建或绕过。这样里程碑门禁必然失败，而且任务门禁不受影响。
+  - 用种子代码（0da7625）在 7865 起 Studio、发车，角色按默认配置。
+- **第一段（失败与诊断）**：
+  - 任务一次通过；里程碑门禁失败，修复两轮仍失败，运行摘要为 `Milestone M1 failed: milestone gates failed.`。
+  - 执行者没有创建许可文件，修复轮也没有新提交。
+  - agy gemini-4-carbon 自动诊断用时 157 秒，给出 `deterministic`；根因正确（外部许可文件缺失，代理无权放置），证据引用了 event 19/26/33。报告里没有绝对路径。
+  - 诊断事实：`fix_rounds` 两轮都是 applied，`last_fix_artifact_key = milestone_M1_fix_r2`（0da7625 的修复在真实数据上生效），提示词里有 `milestone:M1` 的输出尾部。
+- **第二段（带 note 重试）**：
+  - 调 `/retry` 时带 note 和 diagnosis_id，`failure_retried` 的载荷为 `task_ids=[]`、`milestone_ids=["M1"]`。
+  - 重试后第一轮修复的提示词里，`## Retry Note`（含署名与 note 原文）在 `## Blocking Feedback` 之前，按 UTF-8 核对原文一致。
+  - 此时放置许可文件；门禁全部通过，评审通过，进入终审。终审 approve 后合入克隆的 main（`df9f351`）。
+- **未覆盖**：本次 `recommended_action` 为 null（需要人放许可文件，属于正确判断），所以没有覆盖 Studio 的「带 note 重试」按钮（由单测覆盖）；评审驳回与修复卡住两种信号也没有用真实运行触发（由夹具测试覆盖）。
+- **残留**：克隆 `D:\Projects\WorkSchedule-P20` 保留，未推送；7865 已关，许可文件已删。7860 重启到 HEAD，种子已晋升到 HEAD（diagnosis.py 的 hash 一致）。
