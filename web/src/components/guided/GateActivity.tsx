@@ -118,7 +118,7 @@ export function pollGateLog(
   return () => { stopped = true; clearTimeout(timer); };
 }
 
-function LiveGate({ runId, gate, locale, nowSec, loadLog }: {
+export function LiveGate({ runId, gate, locale, nowSec, loadLog }: {
   runId: string; gate: GateStart; locale: Locale; nowSec: number;
   loadLog?: (runId: string, logKey: string) => Promise<GateLiveLog>;
 }) {

@@ -46,6 +46,8 @@ const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   milestone_fix_error: { en: 'Milestone Fix Failed', zh: '里程碑修复失败' },
   milestone_gate_failed: { en: 'Milestone Gate Failed', zh: '里程碑门禁未通过' },
   ready_for_final_gate: { en: 'Ready for Sign-Off', zh: '待终审合入' },
+  final_gate_started: { en: 'Sign-Off Started', zh: '终审批准开始' },
+  final_gate_failed: { en: 'Sign-Off Failed', zh: '终审批准未完成' },
   final_gate_approved: { en: 'Sign-Off Approved', zh: '终审已批准' },
   final_gate_rolled_back: { en: 'Sign-Off Rolled Back', zh: '终审合入已回退' },
   criterion_binding_confirmed: { en: 'Criterion Binding Confirmed', zh: '已确认验收条件绑定' },

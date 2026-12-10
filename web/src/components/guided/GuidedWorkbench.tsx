@@ -1414,6 +1414,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const translationLoader = useMemo(() => typeof runClient.translateRunTexts === 'function'
     ? (id: string, lang: Locale, texts: string[], mode?: 'plain') => runClient.translateRunTexts(id, lang, texts, mode)
     : undefined, [runClient]);
+  const approvalLoader = useMemo(() => typeof runClient.getRunApproval === 'function'
+    ? (id: string) => runClient.getRunApproval(id) : undefined, [runClient]);
   const panelTraceLoader = useMemo(() => typeof runClient.getRunPanelTrace === 'function'
     ? (id: string) => runClient.getRunPanelTrace(id) : undefined, [runClient]);
   const panelNodeSelected = Boolean(selectedNode && isPanelNodeId(selectedNode.id));
@@ -2295,6 +2297,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                 onOpenTask={(taskId) => setSignOffTask({ runId: shownRunId, taskId })}
                 onOpenPath={typeof runClient.openWorkspacePath === 'function' ? (opts) => runClient.openWorkspacePath(opts) : undefined}
                 stashRestorer={typeof runClient.restoreWorkspaceStash === 'function' ? (sha) => runClient.restoreWorkspaceStash(sha) : undefined}
+                approvalLoader={approvalLoader}
+                gateLogLoader={loadGateLog}
                 onFinalized={(result) => {
                   setLastSignOff({ runId: shownRunId, action: result.action });
                   refreshShownRun(shownRunId);
