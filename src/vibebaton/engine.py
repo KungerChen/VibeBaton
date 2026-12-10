@@ -2785,7 +2785,9 @@ class OrchestrationEngine:
                             overrides=overrides, task_id=spec.id, milestone_id=milestone_id, allowed_paths=allowed_paths,
                             preferred=table[scene_id]["review"], max_rate_limit_waits=0,
                         )
-                    except (_ProviderQuotaExhausted, _ReviewerUnavailable):
+                    except (_ProviderQuotaExhausted, OSError) as exc:
+                        if isinstance(exc, OSError) and not cli_runner.is_cli_startup_error(exc):
+                            raise
                         verdict = None
                         unresolved_reason = "reviewer_unavailable"
                     else:

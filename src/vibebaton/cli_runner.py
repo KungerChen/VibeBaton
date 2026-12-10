@@ -680,6 +680,11 @@ def dsh_effort_error(provider: ProviderConfig, model: str) -> str | None:
             f"(supported: {allowed}; see presets/{model_catalog.DSH_PATCH_FILE}).")
 
 
+def is_cli_startup_error(exc: OSError) -> bool:
+    """Identify an executable failure recorded at the subprocess launch boundary."""
+    return getattr(exc, "_vibebaton_cli_startup_error", False) is True
+
+
 async def run_provider_cli(
     provider: ProviderConfig,
     *,
@@ -802,22 +807,26 @@ async def run_provider_cli(
                 duration_sec=time.monotonic() - start,
                 command=cmd,
             )
-        # CreateProcess reports invalid executables as WinError 193 or 216.
-        if recover_startup_errors and (
-            winerror in (193, 216)
+        # CreateProcess reports invalid executables (193/216) and required elevation (740).
+        executable_failed = (
+            winerror in (193, 216, 740)
             or (
                 exc.errno in (errno.ENOEXEC, errno.EISDIR, errno.EACCES)
-                and exc.filename != str(workdir) and workdir.is_dir()
+                and exc.filename != str(workdir) and os.path.isdir(workdir)
             )
-        ):
-            return CLIResult(
-                status="error",
-                exit_code=126,
-                stdout="",
-                stderr=f"CLI executable could not start: {cmd[0]} ({exc})",
-                duration_sec=time.monotonic() - start,
-                command=cmd,
-            )
+        )
+        if executable_failed:
+            if recover_startup_errors:
+                return CLIResult(
+                    status="error",
+                    exit_code=126,
+                    stdout="",
+                    stderr=f"CLI executable could not start: {cmd[0]} ({exc})",
+                    duration_sec=time.monotonic() - start,
+                    command=cmd,
+                )
+            # Keep the original exception for lineup callers and let core review identify its origin.
+            setattr(exc, "_vibebaton_cli_startup_error", True)
         raise
 
     async def send_prompt() -> None:

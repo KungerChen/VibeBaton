@@ -21,7 +21,7 @@ from vibebaton import evidence, scene_mode
 from vibebaton.cli_runner import CLIResult, CLIStatus, run_provider_cli
 from vibebaton.config import HotReloadConfig, ProviderConfig
 from vibebaton.engine import OrchestrationEngine, _SCENE_PLAN_RULES, _SMALL_PROJECT_PLAN_RULES
-from vibebaton.gates import GateSuiteResult
+from vibebaton.gates import GateCommandResult, GateSuiteResult
 from vibebaton.git_ops import _run_git
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus, TaskTier, VerdictKind
 
@@ -588,6 +588,33 @@ class SceneTaskTests(SceneEngineHarness):
         self.assertEqual(self.events(run_id, "task_exec_error"), [])
         self.assert_merged(run_id)
 
+    async def test_elevation_required_for_scene_executor_uses_backup_or_lineup(self) -> None:
+        self.sleep.side_effect = None  # Let the real CLI runner poll the completed fixture process.
+        binary = self.repo / "admin.exe"
+        command = [sys.executable, "-c", "pass"]
+        self.configure_cli_commands(primary=[str(binary)], backup=command, lineup=command)
+
+        for targets, provider in (([self.backend_execute, BACKUP], "backup"), ([self.backend_execute], "lineup")):
+            with self.subTest(provider=provider):
+                startup_error = OSError(errno.EINVAL, "The requested operation requires elevation", str(binary))
+                startup_error.winerror = 740  # type: ignore[attr-defined]
+                with (
+                    patch("vibebaton.engine.run_provider_cli", new=run_provider_cli),
+                    patch("vibebaton.cli_runner.asyncio.create_subprocess_exec",
+                          side_effect=[startup_error, completed_cli_process("built")]) as spawn,
+                ):
+                    run_id = await self.execute(self.core_task, {"backend_core": {"execute": targets}})
+
+                self.assert_merged(run_id)
+                self.assertEqual(
+                    [call.kwargs["env"]["VIBEBATON_PROVIDER"] for call in spawn.await_args_list],
+                    ["primary", provider],
+                )
+                (fallback,) = self.events(run_id, "scene_fallback")
+                self.assertEqual(json.loads(fallback["payload_json"]), {
+                    "role": "critical_executor", "target": self.backend_execute, "reason": "error",
+                })
+
     async def test_default_codex_target_without_speed_placeholder_uses_backup_or_lineup(self) -> None:
         self.sleep.side_effect = None  # Let the real CLI runner poll the completed fixture process.
         config_path = Path(__file__).resolve().parents[1] / ".baton" / "baton.toml"
@@ -825,6 +852,44 @@ class SceneTaskTests(SceneEngineHarness):
         (fallback,) = self.events(run_id, "scene_fallback")
         self.assertEqual(json.loads(fallback["payload_json"])["reason"], "auth_failed")
         self.assert_unresolved(run_id, "reviewer_unavailable", None)
+
+    async def test_core_review_with_unstartable_lineup_merges_the_verified_candidate(self) -> None:
+        self.sleep.side_effect = None  # Let the real CLI runner poll the completed fixture processes.
+        binary = self.repo / "invalid.exe"
+        command = [sys.executable, "-c", "pass"]
+        self.configure_cli_commands(primary=command, backup=command, lineup=[str(binary)])
+        self.core_task.verify_cmd = "verify"
+        passed_gate = GateSuiteResult(True, [GateCommandResult("verify", True, 0, "", "", 0.1)])
+        startup_error = OSError(errno.ENOEXEC, "Invalid executable format", str(binary))
+        startup_error.winerror = 193  # type: ignore[attr-defined]
+
+        with (
+            patch("vibebaton.engine.run_gate_suite", return_value=passed_gate),
+            patch("vibebaton.engine.run_provider_cli", new=run_provider_cli),
+            patch("vibebaton.cli_runner.asyncio.create_subprocess_exec", side_effect=[
+                completed_cli_process("built"),
+                completed_cli_process("scene reviewer failed", returncode=1),
+                startup_error,
+            ]) as spawn,
+        ):
+            run_id = await self.execute(self.core_task, self.core_scenes)
+
+        self.assert_unresolved(run_id, "reviewer_unavailable", None)
+        self.assertEqual(
+            [(call.kwargs["env"]["VIBEBATON_ROLE"], call.kwargs["env"]["VIBEBATON_PROVIDER"])
+             for call in spawn.await_args_list],
+            [("critical_executor", "primary"), ("micro_orchestrator", "backup"), ("micro_orchestrator", "lineup")],
+        )
+        (fallback,) = self.events(run_id, "scene_fallback")
+        self.assertEqual(json.loads(fallback["payload_json"]), {
+            "role": "micro_orchestrator", "target": BACKUP, "reason": "error",
+        })
+        (receipt,) = self.events(run_id, "gate_receipt")
+        payload = json.loads(receipt["payload_json"])
+        self.assertTrue(payload["passed"])
+        candidate_sha = payload["candidate_sha"]
+        self.assertEqual(self.diff.call_args.kwargs["head_ref"], candidate_sha)
+        self.assertEqual(self.git["merge_branch_into"].call_args.kwargs["source_sha"], candidate_sha)
 
     async def test_core_review_rejection_restores_the_self_heal_budget(self) -> None:
         self.core_task.verify_cmd = "verify"
