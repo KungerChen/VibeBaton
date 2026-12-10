@@ -407,7 +407,7 @@ describe('AssistantRoot integration', () => {
     assertLinks();
   });
 
-  test('requires a fresh workspace read and matching model discovery after reopening', async () => {
+  test('requires a fresh workspace read after reopening and rediscovers models behind the last result', async () => {
     const { render, launcher, click, find, query } = setup();
     const fetchWorkspaceInfo = vi.fn().mockResolvedValueOnce(FIRST_WORKSPACE).mockResolvedValueOnce(FIRST_WORKSPACE)
       .mockRejectedValueOnce(new Error('Workspace info unavailable')).mockResolvedValue(NEXT_WORKSPACE);
@@ -424,7 +424,10 @@ describe('AssistantRoot integration', () => {
 
     await click(launcher());
     await click(launcher());
-    expect(find('textarea').hasAttribute('disabled')).toBe(true);
+    // Same project: the composer works from the last discovery while the fresh one is still pending.
+    expect(getModels).toHaveBeenCalledTimes(2);
+    expect(find('textarea').hasAttribute('disabled')).toBe(false);
+    expect(find('[data-assistant-destination]').textContent).toContain('Codex');
     await act(async () => { finishAlphaDiscovery({ ...READY_CLI, workspace: FIRST_WORKSPACE }); });
     expect(find('textarea').hasAttribute('disabled')).toBe(false);
 
@@ -445,6 +448,43 @@ describe('AssistantRoot integration', () => {
     expect(find('textarea').hasAttribute('disabled')).toBe(false);
     expect(find('[data-assistant-destination]').textContent).toContain('Codex');
     expect(fetchWorkspaceInfo).toHaveBeenCalledTimes(6);
+  });
+
+  test('rediscovers before enabling the composer when the providers changed while the panel was closed', async () => {
+    const { render, launcher, click, find } = setup();
+    let finishChanged!: (models: AssistantModelsResponse) => void;
+    const getModels = vi.fn().mockResolvedValueOnce({ ...READY_CLI, workspace: FIRST_WORKSPACE })
+      .mockReturnValueOnce(new Promise((resolve) => { finishChanged = resolve; }));
+    const client = { getConfig: async () => CONFIG, getModels, fetchWorkspaceInfo: async () => FIRST_WORKSPACE };
+    const store = createAssistantStore();
+    const root = (providersVersion: number) => createElement(AssistantRoot, { locale: 'en', store, client, providersVersion });
+    await render(root(1));
+    await click(launcher());
+    expect(find('textarea').hasAttribute('disabled')).toBe(false);
+
+    await click(launcher());
+    await render(root(2));
+    await click(launcher());
+    expect(getModels).toHaveBeenCalledTimes(2);
+    expect(find('textarea').hasAttribute('disabled')).toBe(true);
+    await act(async () => { finishChanged({ ...READY_CLI, workspace: FIRST_WORKSPACE }); });
+    expect(find('textarea').hasAttribute('disabled')).toBe(false);
+  });
+
+  test('blocks the composer when the background rediscovery finds no usable model', async () => {
+    const { render, launcher, click, find, query } = setup();
+    const getModels = vi.fn().mockResolvedValueOnce({ ...READY_CLI, workspace: FIRST_WORKSPACE })
+      .mockResolvedValueOnce({ ...MODELS, workspace: FIRST_WORKSPACE });
+    const client = { getConfig: async () => CONFIG, getModels, fetchWorkspaceInfo: async () => FIRST_WORKSPACE };
+    await render(createElement(AssistantRoot, { locale: 'en', store: createAssistantStore(), client }));
+    await click(launcher());
+    expect(find('textarea').hasAttribute('disabled')).toBe(false);
+
+    await click(launcher());
+    await click(launcher());
+    expect(getModels).toHaveBeenCalledTimes(2);
+    expect(query('textarea:not([disabled])')).toBeNull();
+    expect(query('[data-assistant-destination]')).toBeNull();
   });
 
   test('keeps the input after a stale send and waits for an explicit resend to the new destination', async () => {

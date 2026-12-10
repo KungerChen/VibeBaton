@@ -112,6 +112,8 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
   const [discovery, setDiscovery] = useState<{
     workspace: WorkspaceIdentity; readiness: AssistantModelsResponse['readiness']; status: 'online' | 'offline' | 'failed';
     providersVersion: number | undefined;
+    /** Kept from before the panel was closed; a fresh discovery is replacing it in the background. */
+    stale?: boolean;
   } | null>(null);
   const verifiedWorkspace = client && workspaceVerification === 'verified' ? currentWorkspace : null;
   const currentDiscovery = discovery?.workspace === verifiedWorkspace && discovery.providersVersion === providersVersion
@@ -155,9 +157,14 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
   }
   const copy = ASSISTANT_STRINGS[locale];
 
+  const wasOpen = useRef(false);
   useEffect(() => {
+    const reopened = open && !wasOpen.current;
+    wasOpen.current = open;
     if (!open || !client) return;
-    setDiscovery(null);
+    // Reopening keeps the last working model discovery, so the composer is ready as soon as the
+    // workspace read confirms the same project. A retry or a workspace conflict starts over.
+    setDiscovery((current) => (reopened && current?.status === 'online' ? { ...current, stale: true } : null));
     void store.refreshWorkspaceInfo(client);
   }, [attempt, client, open, store]);
   useEffect(() => subscribeWorkspaceChanged(store.setCurrentWorkspace), [store]);
@@ -182,7 +189,7 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
   }, [open]);
 
   useEffect(() => {
-    if (!client || !open || !verifiedWorkspace || currentDiscovery) return;
+    if (!client || !open || !verifiedWorkspace || (currentDiscovery && !currentDiscovery.stale)) return;
     let current = true;
     const previousConnection = store.getSnapshot().connection;
     void Promise.all([client.getConfig().catch(() => null), client.getModels().catch(assistantModelsFromError)]).then(([config, options]) => {
