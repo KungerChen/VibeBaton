@@ -692,8 +692,13 @@ async def run_provider_cli(
     default_hard_timeout: int = 1800,
     extra_env: dict[str, str] | None = None,
     pricing_settings: PricingSettings | None = None,
+    recover_startup_errors: bool = False,
 ) -> CLIResult:
-    """Execute a local CLI agent asynchronously with stdin prompt passing & stall protection."""
+    """Execute a local CLI agent asynchronously with stdin prompt passing & stall protection.
+
+    Preferred scene targets opt in to error results for command preparation and
+    executable startup failures so routing can continue to the next target.
+    """
     effort_error = dsh_effort_error(provider, model)
     if effort_error:
         return CLIResult(status="error", exit_code=2, stdout="", stderr=effort_error, duration_sec=0.0, command=[])
@@ -704,14 +709,19 @@ async def run_provider_cli(
     if output_file.exists():
         output_file.unlink()
 
-    cmd = format_command_template(
-        provider.command,
-        model=model,
-        workdir=workdir,
-        prompt_file=prompt_file,
-        output_file=output_file,
-        prompt=prompt,
-    )
+    try:
+        cmd = format_command_template(
+            provider.command,
+            model=model,
+            workdir=workdir,
+            prompt_file=prompt_file,
+            output_file=output_file,
+            prompt=prompt,
+        )
+    except ValueError as exc:
+        if not recover_startup_errors:
+            raise
+        return CLIResult(status="error", exit_code=2, stdout="", stderr=str(exc), duration_sec=0.0, command=[])
     if not cmd:
         return CLIResult(
             status="error",
@@ -793,9 +803,12 @@ async def run_provider_cli(
                 command=cmd,
             )
         # CreateProcess reports invalid executables as WinError 193 or 216.
-        if winerror in (193, 216) or (
-            exc.errno in (errno.ENOEXEC, errno.EISDIR, errno.EACCES)
-            and exc.filename != str(workdir) and workdir.is_dir()
+        if recover_startup_errors and (
+            winerror in (193, 216)
+            or (
+                exc.errno in (errno.ENOEXEC, errno.EISDIR, errno.EACCES)
+                and exc.filename != str(workdir) and workdir.is_dir()
+            )
         ):
             return CLIResult(
                 status="error",

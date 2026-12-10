@@ -6,6 +6,7 @@ import asyncio
 import errno
 import json
 import sys
+import tomllib
 import unittest
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -110,6 +111,13 @@ class SceneEngineHarness(EngineHarness):
     def cool_down(self, provider: str) -> None:
         self.store.trigger_provider_cooldown(provider, backoff_schedule=[300], reason="fixture cooldown")
 
+    def configure_cli_commands(self, **commands: list[str]) -> None:
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        for provider, command in commands.items():
+            config["providers"].setdefault(provider, {})["command"] = command
+        self.config_path.write_text(json.dumps(config), encoding="utf-8")
+        self.engine.config_loader.reload(force=True)
+
 
 class PreferredTargetTests(SceneEngineHarness):
     async def invoke(self, run_id: str, *preferred: str) -> tuple[CLIResult, str]:
@@ -132,13 +140,6 @@ class PreferredTargetTests(SceneEngineHarness):
             self.assertEqual(event["message"], f"{target} unavailable ({reason}); trying the next target for {role}")
             self.assertEqual(json.loads(event["payload_json"]), {"role": role, "target": target, "reason": reason})
 
-    def configure_cli_commands(self, **commands: list[str]) -> None:
-        config = json.loads(self.config_path.read_text(encoding="utf-8"))
-        for provider, command in commands.items():
-            config["providers"][provider]["command"] = command
-        self.config_path.write_text(json.dumps(config), encoding="utf-8")
-        self.engine.config_loader.reload(force=True)
-
     async def test_unstartable_cli_uses_backup_or_lineup(self) -> None:
         binary = self.repo / "invalid.exe"
         self.configure_cli_commands(
@@ -151,9 +152,11 @@ class PreferredTargetTests(SceneEngineHarness):
         wrong_win_arch = OSError(errno.EINVAL, "Incompatible executable architecture", str(binary))
         wrong_win_arch.winerror = 216  # type: ignore[attr-defined]
         invalid_posix_exe = OSError(errno.ENOEXEC, "Exec format error", str(binary))
+        directory_exe = IsADirectoryError(errno.EISDIR, "Is a directory", str(binary))
+        denied_exe = PermissionError(errno.EACCES, "Permission denied", str(binary))
         routes = (((PRIMARY, BACKUP), BACKUP), ((PRIMARY,), LINEUP_OVERRIDES["critical_executor"]))
 
-        for error in (invalid_win_exe, wrong_win_arch, invalid_posix_exe):
+        for error in (invalid_win_exe, wrong_win_arch, invalid_posix_exe, directory_exe, denied_exe):
             for targets, expected in routes:
                 provider = expected.partition(":")[0]
                 reply = f"{provider} started"
@@ -174,6 +177,51 @@ class PreferredTargetTests(SceneEngineHarness):
                     self.assertEqual([
                         json.loads(event["payload_json"])["status"] for event in self.events(run_id, "role_completed")
                     ], ["error", "ok"])
+
+    async def test_unstartable_lineup_reviewer_propagates_without_model_retry(self) -> None:
+        role = "micro_orchestrator"
+        binary = self.repo / "invalid.exe"
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        config["roles"][role]["fallback"] = [{"provider": "backup", "model": "alternate-model"}]
+        self.config_path.write_text(json.dumps(config), encoding="utf-8")
+        self.configure_cli_commands(
+            primary=[sys.executable, "-c", "pass"],
+            lineup=[str(binary)],
+            backup=[sys.executable, "-c", "pass"],
+        )
+        invalid_win_exe = OSError(errno.ENOEXEC, "Invalid executable format", str(binary))
+        invalid_win_exe.winerror = 193  # type: ignore[attr-defined]
+
+        for preferred in ((), (PRIMARY,)):
+            with self.subTest(preferred=preferred):
+                selection = {"scenes": {"version": 1, "table": {
+                    "frontend_core": {"review": list(preferred)},
+                }}} if preferred else {}
+                run_id = self.launch(**selection)
+                before = len(self.store.get_events(run_id, limit=-1))
+                startup_outcomes = [completed_cli_process("scene failed", returncode=1)] if preferred else []
+                retry = completed_cli_process(verdict_result().text)
+                with (
+                    patch("vibebaton.engine.run_provider_cli", new=run_provider_cli),
+                    patch("vibebaton.cli_runner.asyncio.create_subprocess_exec",
+                          side_effect=[*startup_outcomes, invalid_win_exe, retry]) as spawn,
+                    self.assertRaises(OSError) as raised,
+                ):
+                    await self.engine._run_review(
+                        run_id=run_id, reviewer_role=role, target_id="T1", context_title="Settings page",
+                        acceptance_criteria=[], diff_text="", workdir=self.repo, artifact_key="T1_review_1",
+                        overrides=LINEUP_OVERRIDES, preferred=preferred,
+                    )
+                self.assertIs(raised.exception, invalid_win_exe)
+                self.assertEqual(
+                    [call.kwargs["env"]["VIBEBATON_PROVIDER"] for call in spawn.await_args_list],
+                    ["primary", "lineup"] if preferred else ["lineup"],
+                )
+                expected = ["role_invoked", "role_completed", "scene_fallback"] if preferred else []
+                self.assertEqual(
+                    [event["kind"] for event in self.store.get_events(run_id, limit=-1)[before:]],
+                    [*expected, "role_invoked"],
+                )
 
     async def test_subprocess_errors_unrelated_to_the_executable_still_propagate(self) -> None:
         self.configure_cli_commands(primary=[sys.executable, "-c", "pass"])
@@ -454,7 +502,10 @@ class SceneTaskTests(SceneEngineHarness):
         )
         self.diff = self.enterContext(patch("vibebaton.engine.get_diff_against", return_value="Fixture diff"))
         self.enterContext(patch.object(self.engine, "_run_milestone_gate_and_review", return_value=True))
-        self.enterContext(patch("vibebaton.engine.asyncio.sleep", side_effect=AssertionError("Unexpected cooldown wait")))
+        self.sleep = self.enterContext(patch(
+            "vibebaton.engine.asyncio.sleep", wraps=asyncio.sleep,
+            side_effect=AssertionError("Unexpected cooldown wait"),
+        ))
 
     async def execute(
         self, task: TaskSpec, table: scene_mode.SceneTable | None, *,
@@ -536,6 +587,39 @@ class SceneTaskTests(SceneEngineHarness):
         self.assertEqual(json.loads(fallback["payload_json"]), {"role": "bulk_worker", "target": PRIMARY, "reason": "error"})
         self.assertEqual(self.events(run_id, "task_exec_error"), [])
         self.assert_merged(run_id)
+
+    async def test_default_codex_target_without_speed_placeholder_uses_backup_or_lineup(self) -> None:
+        self.sleep.side_effect = None  # Let the real CLI runner poll the completed fixture process.
+        config_path = Path(__file__).resolve().parents[1] / ".baton" / "baton.toml"
+        with config_path.open("rb") as config_file:
+            codex_command = tomllib.load(config_file)["providers"]["codex_sub"]["command"]
+        self.configure_cli_commands(
+            codex_sub=codex_command,
+            backup=[sys.executable, "-c", "pass"],
+            lineup=[sys.executable, "-c", "pass"],
+        )
+        primary = "codex_sub:gpt-6.2-sol@high+fast"
+        for targets, provider in (([primary, BACKUP], "backup"), ([primary], "lineup")):
+            with self.subTest(provider=provider):
+                with (
+                    patch("vibebaton.engine.run_provider_cli", new=run_provider_cli),
+                    patch("vibebaton.cli_runner.asyncio.create_subprocess_exec",
+                          return_value=completed_cli_process("built")) as spawn,
+                ):
+                    run_id = await self.execute(self.core_task, {"backend_core": {"execute": targets}})
+                self.assert_merged(run_id)
+                spawn.assert_awaited_once()
+                self.assertEqual(spawn.await_args.kwargs["env"]["VIBEBATON_PROVIDER"], provider)
+                (fallback,) = self.events(run_id, "scene_fallback")
+                self.assertEqual(json.loads(fallback["payload_json"]), {
+                    "role": "critical_executor", "target": primary, "reason": "error",
+                })
+                completed = [json.loads(event["payload_json"]) for event in self.events(run_id, "role_completed")]
+                self.assertEqual(
+                    [(event["provider"], event["status"]) for event in completed],
+                    [("codex_sub", "error"), (provider, "ok")],
+                )
+                self.assertEqual(self.events(run_id, "quota_cooldown_wait"), [])
 
     async def test_missing_provider_allocates_next_configured_target_or_lineup(self) -> None:
         task = TaskSpec("T1", "Settings page", domain="frontend", reviewer_role=None)

@@ -990,6 +990,7 @@ class OrchestrationEngine:
         active_model: str, full_prompt: str, workdir: Path, artifact_key: str, *,
         record_role: bool, task_id: str | None = None, milestone_id: str | None = None,
         respect_pause: bool = False, skip_on_cooldown: bool = False, preserve_artifacts: bool = False,
+        recover_cli_startup_errors: bool = False,
     ) -> CLIResult | None:
         """Check limits, dispatch under the provider's slot and record the actual attempt."""
         rt_dir = self._runtime_dir(run_id)
@@ -1097,6 +1098,7 @@ class OrchestrationEngine:
                     "VIBEBATON_TASK_ID": task_id or "",
                     "VIBEBATON_MILESTONE_ID": milestone_id or "",
                 },
+                **({"recover_startup_errors": True} if recover_cli_startup_errors else {}),
             )
             # CLIs that reply on stdout leave no output file; save the reply the run used.
             if res.text.strip() and not (output_file.is_file() and output_file.stat().st_size):
@@ -1187,7 +1189,7 @@ class OrchestrationEngine:
             preferred_result = await self._dispatch_provider(
                 run_id, cfg, role_name, target_provider, target_role.model, full_prompt, workdir, artifact_key,
                 record_role=True, task_id=task_id, milestone_id=milestone_id, skip_on_cooldown=True,
-                preserve_artifacts=True,
+                preserve_artifacts=True, recover_cli_startup_errors=True,
             )
             if preferred_result is None:
                 scene_fallback(target, "cooldown")

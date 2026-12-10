@@ -4874,3 +4874,15 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 四项相关用例通过。`python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 退出码为 0，8 个模块共 118 项，全部首轮通过，耗时 125.496 秒。
 - `python scripts/run_tests_parallel.py` 退出码为 0，209 个模块共 2686 项，16 项跳过，0 个失败模块，耗时 1271.121 秒。场景路由模块 34 项首轮通过。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_wave1_engine_git_db` 单独重跑通过，门禁记为 `FLAKY`，与上一轮的模块名单一致。
 - `git diff --check` 通过。验证使用模拟 CLI 进程和隔离 Git 仓库。改动保留在当前里程碑工作树，已自测，待里程碑复审与用户验收。
+
+<a id="20261210-105506-p22-m2-cli-dispatch"></a>
+### [20261210-105506-p22-m2-cli-dispatch] Phase 22 M2 场景 CLI 派发边界修复
+
+- 2026-12-10 10:55 PST，在 `baton/7c5fbf/ms-m2` 按重试反馈修复两处阻断。评审无延期项，回退参考为修复前的提交 `c9d2700`。
+- 修复前用仓库 Codex 命令模板和默认 `codex_sub:gpt-6.2-sol@high+fast` 运行核心任务，模板缺少 `{speed}` 导致运行失败。另在审核阵容注入 WinError 193，复现角色备用模型被调用。
+- `src/vibebaton/engine.py` 仅为 `preferred` 循环中派发的目标启用错误转换。`src/vibebaton/cli_runner.py` 在命令格式化和可执行文件启动边界生成失败结果，由引擎记录 `role_completed` 与 `scene_fallback` 后继续路由。阵容调用沿用 M1 的异常传播行为。
+- `tests/test_scene_mode_engine.py` 从 `.baton/baton.toml` 读取原始模板，走 `execute_run` 验证备用和阵容接管。启动错误回归验证 WinError 193/216、`ENOEXEC`、`EISDIR` 和 `EACCES` 的场景回退，并核对 WinError 193 在无场景和场景回退后的阵容审核中的异常、事件与调用次数。
+- 四项相关用例通过。另从 `d03b9aa` 加载 M1 引擎和 CLI runner，与修复后的 M2 对照。无场景审核中的两版均抛出原始 WinError 193，只尝试启动阵容一次，且 `role_invoked` 事件的 actor 和 payload 一致。
+- `python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 退出码为 0。8 个模块共 120 项，全部首轮通过，耗时 125.152 秒。
+- `python scripts/run_tests_parallel.py` 退出码为 0。209 个模块共 2688 项，16 项跳过，耗时 1316.847 秒。场景路由模块 36 项首轮通过。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web` 和 `test_wave1_engine_git_db` 单独复跑均通过，门禁记为 `FLAKY`，名单与上一轮一致。
+- `git diff --check` 通过，`.baton/baton.toml` 与修复前一致。验证使用模拟子进程与隔离运行，真实供应商调用待验收。改动保留在当前里程碑工作树，已自测，待里程碑复审与用户验收。
