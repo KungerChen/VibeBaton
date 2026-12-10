@@ -1058,9 +1058,12 @@ def merge_branch_into(
     worktree_root: Path,
     *,
     on_merge_failure: Callable[[Path, subprocess.CompletedProcess[str]], None] | None = None,
+    source_sha: str | None = None,
 ) -> None:
     """Squash-merge source_branch into target_branch using a temporary detached integration worktree.
 
+    Pass a verified source SHA to keep the squash bound to that commit if the
+    named branch advances. The branch name remains available for diagnostics.
     The optional failure handler can repair a failed squash in the same worktree.
     The handler stages the repaired resolution before returning; target_branch only
     advances via compare-and-swap after validation and commit succeed. Without a
@@ -1084,7 +1087,7 @@ def merge_branch_into(
         if on_merge_failure is None:
             # Keep conflicted paths visible when rerere would stage its recorded resolution.
             merge_args.append("--no-rerere-autoupdate")
-        merge_args += ["--", f"refs/heads/{source_branch}"]
+        merge_args += ["--", source_sha if source_sha is not None else f"refs/heads/{source_branch}"]
         merge_res = _run_git(merge_wt, merge_args, check=False)
         if merge_res.returncode != 0:
             if on_merge_failure is None:

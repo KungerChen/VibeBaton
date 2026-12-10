@@ -782,12 +782,26 @@ async def run_provider_cli(
             command=cmd,
         )
     except OSError as exc:
-        if exc.errno in (errno.E2BIG, errno.ENAMETOOLONG) or getattr(exc, "winerror", None) == 206:
+        winerror = getattr(exc, "winerror", None)
+        if exc.errno in (errno.E2BIG, errno.ENAMETOOLONG) or winerror == 206:
             return CLIResult(
                 status="error",
                 exit_code=126,
                 stdout="",
                 stderr=f'CLI command line or filename is too long (recommend prompt_via = "stdin"): {exc}',
+                duration_sec=time.monotonic() - start,
+                command=cmd,
+            )
+        # CreateProcess reports invalid executables as WinError 193 or 216.
+        if winerror in (193, 216) or (
+            exc.errno in (errno.ENOEXEC, errno.EISDIR, errno.EACCES)
+            and exc.filename != str(workdir) and workdir.is_dir()
+        ):
+            return CLIResult(
+                status="error",
+                exit_code=126,
+                stdout="",
+                stderr=f"CLI executable could not start: {cmd[0]} ({exc})",
                 duration_sec=time.monotonic() - start,
                 command=cmd,
             )

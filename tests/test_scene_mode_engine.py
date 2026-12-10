@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
+import errno
 import json
+import sys
+import unittest
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from tests.lineage_fixtures import LineageFixture
 from tests.test_engine_lean_flow import PLANNER_HEADER, ROLES
 from tests.test_engine_poll_and_cleanup import EngineHarness
-from vibebaton import scene_mode
-from vibebaton.cli_runner import CLIResult, CLIStatus
-from vibebaton.config import ProviderConfig
-from vibebaton.engine import _SCENE_PLAN_RULES, _SMALL_PROJECT_PLAN_RULES
+from vibebaton import evidence, scene_mode
+from vibebaton.cli_runner import CLIResult, CLIStatus, run_provider_cli
+from vibebaton.config import HotReloadConfig, ProviderConfig
+from vibebaton.engine import OrchestrationEngine, _SCENE_PLAN_RULES, _SMALL_PROJECT_PLAN_RULES
 from vibebaton.gates import GateSuiteResult
+from vibebaton.git_ops import _run_git
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus, TaskTier, VerdictKind
 
 
@@ -96,11 +102,13 @@ class SceneEngineHarness(EngineHarness):
 
 class PreferredTargetTests(SceneEngineHarness):
     async def invoke(self, run_id: str, *preferred: str) -> tuple[CLIResult, str]:
-        with patch("vibebaton.engine.asyncio.sleep", side_effect=AssertionError("Unexpected cooldown wait")):
-            result = await self.engine._invoke_role(
+        result = await asyncio.wait_for(
+            self.engine._invoke_role(
                 run_id, "critical_executor", "Build", self.repo, "T1_exec_1", LINEUP_OVERRIDES,
                 task_id="T1", milestone_id="M1", preferred=preferred,
-            )
+            ),
+            timeout=10,
+        )
         self.assertEqual(self.events(run_id, "quota_cooldown_wait"), [])
         return result
 
@@ -112,6 +120,74 @@ class PreferredTargetTests(SceneEngineHarness):
             self.assertEqual((event["actor"], event["task_id"], event["milestone_id"]), (role, "T1", "M1"))
             self.assertEqual(event["message"], f"{target} unavailable ({reason}); trying the next target for {role}")
             self.assertEqual(json.loads(event["payload_json"]), {"role": role, "target": target, "reason": reason})
+
+    def configure_cli_commands(self, **commands: list[str]) -> None:
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        for provider, command in commands.items():
+            config["providers"][provider]["command"] = command
+        self.config_path.write_text(json.dumps(config), encoding="utf-8")
+        self.engine.config_loader.reload(force=True)
+
+    async def test_unstartable_cli_uses_backup_or_lineup(self) -> None:
+        binary = self.repo / "invalid.exe"
+        binary.write_bytes(b"This is not an executable.")
+        binary.chmod(0o755)
+        self.configure_cli_commands(
+            primary=[str(binary)],
+            backup=[sys.executable, "-c", "print('backup started')"],
+            lineup=[sys.executable, "-c", "print('lineup started')"],
+        )
+        with patch("vibebaton.engine.run_provider_cli", new=run_provider_cli):
+            for targets, expected in (((PRIMARY, BACKUP), BACKUP), ((PRIMARY,), LINEUP_OVERRIDES["critical_executor"])):
+                with self.subTest(targets=targets):
+                    run_id = self.launch()
+                    result, actor = await self.invoke(run_id, *targets)
+                    self.assertEqual((result.status, actor), ("ok", expected))
+                    self.assertEqual(result.text.strip(), f"{expected.partition(':')[0]} started")
+                    self.assert_fallbacks(run_id, (PRIMARY, "error"))
+                    self.assertEqual([
+                        json.loads(event["payload_json"])["status"] for event in self.events(run_id, "role_completed")
+                    ], ["error", "ok"])
+
+    async def test_subprocess_errors_unrelated_to_the_executable_still_propagate(self) -> None:
+        self.configure_cli_commands(primary=[sys.executable, "-c", "pass"])
+        for error in (OSError(errno.EIO, "I/O failure"), PermissionError(errno.EACCES, "cwd denied", str(self.repo))):
+            with self.subTest(error=error):
+                run_id = self.launch()
+                with (
+                    patch("vibebaton.engine.run_provider_cli", new=run_provider_cli),
+                    patch("vibebaton.cli_runner.asyncio.create_subprocess_exec", side_effect=error) as spawn,
+                    self.assertRaises(OSError) as raised,
+                ):
+                    await self.invoke(run_id, PRIMARY, BACKUP)
+                self.assertIs(raised.exception, error)
+                spawn.assert_awaited_once()
+                self.assert_fallbacks(run_id)
+
+    async def test_fallback_artifacts_keep_each_cli_reply(self) -> None:
+        self.configure_cli_commands(
+            primary=[sys.executable, "-c", "print('primary failed'); raise SystemExit(1)"],
+            backup=[sys.executable, "-c", "print('backup succeeded')"],
+        )
+        run_id = self.launch()
+        with patch("vibebaton.engine.run_provider_cli", new=run_provider_cli):
+            result, actor = await self.invoke(run_id, PRIMARY, BACKUP)
+        self.assertEqual((result.status, actor), ("ok", BACKUP))
+        events = self.store.get_events(run_id, limit=-1)
+        replies = {}
+        keys = []
+        for call in self.events(run_id, "role_invoked"):
+            key = json.loads(call["payload_json"])["artifact_key"]
+            keys.append(key)
+            artifact = evidence.read_artifact(self.engine._runtime_dir(run_id), events, key)
+            self.assertEqual(artifact["prompt"]["text"], "Build")
+            replies[call["actor"]] = artifact["output"]["text"].strip()
+        self.assertEqual(len(set(keys)), 2)
+        self.assertIn("T1_exec_1", keys)
+        self.assertEqual(replies, {
+            "critical_executor:frontend-model": "primary failed",
+            "critical_executor:alternate-model": "backup succeeded",
+        })
 
     async def test_dispatch_skips_cooldown_without_events_and_defaults_to_waiting(self) -> None:
         run_id = self.launch()
@@ -587,6 +663,25 @@ class SceneTaskTests(SceneEngineHarness):
         self.assertEqual(self.events(run_id, "task_review_rejected"), [])
         self.assert_unresolved(run_id, "malformed_review", VerdictKind.MINOR_FIX)
 
+    async def test_valid_core_rejection_can_start_with_the_parse_error_summary(self) -> None:
+        summary = "Reviewer returned malformed JSON in the worker's output."
+        replies = iter([cli_result(text=json.dumps({"verdict": "MINOR_FIX", "summary": summary})), verdict_result()])
+
+        async def scripted_cli(provider: ProviderConfig, *, model: str, **kwargs: Any) -> CLIResult:
+            if provider.name == "backup":
+                self.target_results[BACKUP] = next(replies)
+            return await self.call_cli(provider, model=model, **kwargs)
+
+        self.cli.side_effect = scripted_cli
+        run_id = await self.execute(self.core_task, self.core_scenes)
+
+        (rejected,) = self.events(run_id, "task_review_rejected")
+        self.assertEqual(rejected["message"], f"MINOR_FIX (#1): {summary}")
+        self.assertEqual(len(self.events(run_id, "task_review_passed")), 1)
+        self.assertEqual(self.events(run_id, "task_scene_review_unresolved"), [])
+        self.assertEqual(self.store.get_task(run_id, "T1")["attempts"], 2)
+        self.assert_merged(run_id)
+
     async def test_rate_limited_core_reviewers_merge_without_waiting(self) -> None:
         self.target_results[BACKUP] = cli_result("rate_limited", retry_after_sec=81)
         self.target_results[LINEUP_OVERRIDES["micro_orchestrator"]] = cli_result("rate_limited", retry_after_sec=81)
@@ -642,3 +737,66 @@ class SceneTaskTests(SceneEngineHarness):
         })
         self.diff.assert_not_called()
         self.assert_merged(run_id)
+
+
+class CoreReviewMergeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_core_review_merges_only_the_commit_bound_to_the_gate_receipt(self) -> None:
+        for verdict in ("PASS", "PLAN_AMENDMENT"):
+            with self.subTest(verdict=verdict), LineageFixture() as fixture:
+                config = fixture.root / "config.json"
+                config.write_text(json.dumps({
+                    "notifications": {"enabled": False},
+                    "policies": {"auto_resolve_merge_conflicts": verdict == "PASS"},
+                    "providers": {"worker": {}, "reviewer": {}},
+                    "roles": {
+                        "critical_executor": {"provider": "worker", "model": "worker-model"},
+                        "micro_orchestrator": {"provider": "worker", "model": "lineup-review-model"},
+                    },
+                }), encoding="utf-8")
+                store = fixture.open_db()
+                engine = OrchestrationEngine(fixture.repo, HotReloadConfig(config), store)
+                rfc = fixture.root / "rfc.md"
+                rfc.write_text("# Build\n", encoding="utf-8")
+                run_id = store.create_run(fixture.repo, rfc)
+                store.log_event(run_id, "guided_launch_selection", payload={
+                    "lineup": {"size": "medium"},
+                    "scenes": {"version": 1, "table": {"backend_core": {"review": ["reviewer:scene-model"]}}},
+                })
+                verify = f'"{sys.executable}" -c "from pathlib import Path; assert Path(\'result.txt\').read_text() == \'verified\'"'
+                task = TaskSpec(
+                    "T1", "Build", tier=TaskTier.CRITICAL, assignee_role="critical_executor", reviewer_role=None,
+                    allowed_paths=["result.txt"], verify_cmd=verify,
+                )
+                plan = PlanDAG("v1", "M", [MilestoneSpec("M1", "Build", tasks=[task])])
+                store.register_plan(run_id, plan)
+                fixture.git("branch", "milestone")
+                reviewed = []
+
+                async def cli(provider: ProviderConfig, *, workdir: Path, prompt: str, **kwargs: Any) -> CLIResult:
+                    if provider.name == "worker":
+                        (workdir / "result.txt").write_text("verified", encoding="utf-8")
+                        return cli_result()
+                    self.assertIn("+verified", prompt)
+                    reviewed.append(_run_git(workdir, ["rev-parse", "HEAD"]).stdout.strip())
+                    (workdir / "result.txt").write_text("unverified", encoding="utf-8")
+                    (workdir / "outside.txt").write_text("outside allowed_paths", encoding="utf-8")
+                    _run_git(workdir, ["add", "--", "result.txt", "outside.txt"])
+                    _run_git(workdir, ["commit", "-m", "Reviewer's extra commit"])
+                    return verdict_result(verdict)
+
+                with patch("vibebaton.engine.run_provider_cli", side_effect=cli):
+                    passed = await engine._execute_task(
+                        run_id=run_id, plan=plan, milestone_id="M1", spec=task,
+                        milestone_branch="milestone", overrides={}, catalog=[],
+                    )
+
+                self.assertTrue(passed, store.get_task(run_id, "T1")["last_error"])
+                (receipt,) = [
+                    json.loads(event["payload_json"]) for event in store.get_events(run_id, limit=-1)
+                    if event["kind"] == "gate_receipt"
+                ]
+                self.assertTrue(receipt["passed"])
+                self.assertEqual(reviewed, [receipt["candidate_sha"]])
+                self.assertEqual(fixture.git("show", "milestone:result.txt"), "verified")
+                self.assertNotIn("outside.txt", fixture.git("ls-tree", "--name-only", "milestone").splitlines())
+                self.assertEqual(store.list_open_decisions(run_id), [])

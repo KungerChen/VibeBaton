@@ -4853,3 +4853,14 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - `python scripts/run_tests_parallel.py --no-retry test_scene_mode` 在修复前复现四项评审问题。修复后运行 `python scripts/run_tests_parallel.py test_scene_mode test_scene_ranking test_panel_ranking test_wave2_bulk_t3 test_effort_invariants`，共 87 项，5 项跳过，0 项失败。跳过项为 Windows 符号链接权限限制和档位夹具的既有跳过条件。
 - `python scripts/run_tests_parallel.py` 退出码为 0。208 个模块共 2652 项，16 项跳过，0 个失败模块。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_wave1_engine_git_db` 首轮超时，单独复跑全部通过，门禁记为 `FLAKY`。
 - `git diff --check` 通过。状态为已自测，待里程碑复审与用户验收。回退参考为本轮修复前的里程碑提交 `aebfe43`。
+
+<a id="20261210-084652-p22-m2-route-remediation"></a>
+### [20261210-084652-p22-m2-route-remediation] Phase 22 M2 引擎路由评审修复
+
+- 2026-12-10 08:46 PST，在 `baton/7c5fbf/ms-m2` 修复 M2 评审的四项阻断。评审无延期事项。回退参考为修复前的里程碑提交 `100c774`。
+- `src/vibebaton/cli_runner.py` 将目标程序的启动错误转成调用失败，使场景路由继续尝试备用和阵容。进程边界之外的错误仍按原流程处理。
+- `src/vibebaton/engine.py` 和 `src/vibebaton/git_ops.py` 让核心审核的 diff 与合入共用同一候选 SHA。有机械门禁时沿用回执所记录的提交。解析失败由引擎内部的结论类型标记，合法驳回按剩余预算重做。场景调用保留首个产物键，后续派发各自保存提示和输出。
+- `tests/test_scene_mode_engine.py` 使用本地 CLI 和临时 Git 仓库覆盖启动失败回退、调用证据归属、合法驳回和审核期间分支移动。修复前复现了 `WinError 216` 导致回退中断，以及合法 `MINOR_FIX` 被误判为格式错误。
+- `python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 退出码为 0，8 个模块共 117 项，0 项失败。
+- `python scripts/run_tests_parallel.py` 退出码为 0，209 个模块共 2685 项，16 项跳过，0 个失败模块。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_wave1_engine_git_db` 首轮触发超时或等待断言，逐一复跑通过，门禁记为 `FLAKY`。
+- `git diff --check` 通过。改动保留在里程碑工作树，已自测，待里程碑复审与用户验收。验证使用本地 CLI 和隔离 Git 仓库。

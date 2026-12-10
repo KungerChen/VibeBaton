@@ -431,6 +431,10 @@ class _ReviewerUnavailable(_ProviderQuotaExhausted):
         RuntimeError.__init__(self, f"Reviewer {actor} could not run ({result.status})" + (f": {detail}" if detail else ""))
 
 
+class _MalformedReviewVerdict(ReviewVerdict):
+    """A synthetic verdict produced when the review response fails schema validation."""
+
+
 class _TaskCommitError(GitError):
     """``commit_worktree_changes`` failed while sealing a task's changes."""
 
@@ -985,12 +989,11 @@ class OrchestrationEngine:
         self, run_id: str, cfg: BatonConfig, role_name: str, active_provider: ProviderConfig,
         active_model: str, full_prompt: str, workdir: Path, artifact_key: str, *,
         record_role: bool, task_id: str | None = None, milestone_id: str | None = None,
-        respect_pause: bool = False, skip_on_cooldown: bool = False,
+        respect_pause: bool = False, skip_on_cooldown: bool = False, preserve_artifacts: bool = False,
     ) -> CLIResult | None:
         """Check limits, dispatch under the provider's slot and record the actual attempt."""
         rt_dir = self._runtime_dir(run_id)
         prompt_file = rt_dir / "prompts" / f"{artifact_key}.md"
-        output_file = rt_dir / "out" / f"{artifact_key}.json"
         async with self._provider_slot(active_provider):
             # Another in-flight request may set or extend the cooldown while this call waits.
             if skip_on_cooldown and self.store.get_provider_cooldown(active_provider.name) > 0:
@@ -1039,6 +1042,22 @@ class OrchestrationEngine:
                         task_id=task_id,
                         milestone_id=milestone_id,
                     )
+            if preserve_artifacts:
+                # Keep the logical key for the first dispatch. Reserve a new prompt file
+                # for each later dispatch, including when an interrupted attempt resumes.
+                base_key = artifact_key
+                prompt_file.parent.mkdir(parents=True, exist_ok=True)
+                for dispatch_number in count(2):
+                    try:
+                        stream = prompt_file.open("x", encoding="utf-8")
+                    except FileExistsError:
+                        artifact_key = f"{base_key}_call_{dispatch_number}"
+                        prompt_file = prompt_file.with_name(f"{artifact_key}.md")
+                        continue
+                    with stream:
+                        stream.write(full_prompt)
+                    break
+            output_file = rt_dir / "out" / f"{artifact_key}.json"
             if record_role:
                 self.store.log_event(
                     run_id,
@@ -1056,8 +1075,9 @@ class OrchestrationEngine:
                 transport_model, _, effort_suffix = active_model.partition("@")
                 effort = effort_suffix or None
                 # The CLI runner saves the prompt itself; HTTP calls need it saved here.
-                prompt_file.parent.mkdir(parents=True, exist_ok=True)
-                prompt_file.write_text(full_prompt, encoding="utf-8")
+                if not preserve_artifacts:
+                    prompt_file.parent.mkdir(parents=True, exist_ok=True)
+                    prompt_file.write_text(full_prompt, encoding="utf-8")
             res = await invoke_provider(
                 active_provider,
                 model=transport_model,
@@ -1167,6 +1187,7 @@ class OrchestrationEngine:
             preferred_result = await self._dispatch_provider(
                 run_id, cfg, role_name, target_provider, target_role.model, full_prompt, workdir, artifact_key,
                 record_role=True, task_id=task_id, milestone_id=milestone_id, skip_on_cooldown=True,
+                preserve_artifacts=True,
             )
             if preferred_result is None:
                 scene_fallback(target, "cooldown")
@@ -1202,7 +1223,7 @@ class OrchestrationEngine:
         while True:
             res = await self._dispatch_provider(
                 run_id, cfg, role_name, active_provider, active_model, full_prompt, workdir, artifact_key,
-                record_role=True, task_id=task_id, milestone_id=milestone_id,
+                record_role=True, task_id=task_id, milestone_id=milestone_id, preserve_artifacts=bool(preferred),
             )
             assert res is not None  # The lineup waits for cooldowns.
             actor = f"{active_provider.name}:{active_model}"
@@ -1311,16 +1332,18 @@ class OrchestrationEngine:
         gate_commands: list[str] | None,
         scope_id: str,
         on_merged: Callable[[], None] | None = None,
+        source_sha: str | None = None,
     ) -> MergeResult:
         """Serialize integration merges and dispatch callbacks on the engine event loop."""
         async with self._merge_lock:
             policies = self.cfg.policies
             worktree_root = self._worktree_root()
+            squash_merge = partial(merge_branch_into, source_sha=source_sha) if source_sha else merge_branch_into
             if not policies.auto_resolve_merge_conflicts:
                 try:
                     result = merge_branch_with_resolver(
                         self.repo_path, source_branch, target_branch, commit_message, worktree_root,
-                        squash_merge=merge_branch_into,
+                        squash_merge=squash_merge,
                     )
                 except MergeConflictError as exc:
                     if not exc.conflicted_files:
@@ -1381,7 +1404,7 @@ class OrchestrationEngine:
                 resolver=resolver,
                 gate_checker=gate_checker if gate_commands else None,
                 max_attempts=policies.max_conflict_resolve_attempts,
-                squash_merge=merge_branch_into,
+                squash_merge=squash_merge,
             ))
             merged_ok = False
             try:
@@ -2324,11 +2347,13 @@ class OrchestrationEngine:
         )
 
         candidate_sha: str | None = None
+        scene_candidate_sha: str | None = None
         try:
             attempt = int(previous.get("attempts") or 0)
             while True:
                 attempt += 1
                 candidate_sha = None
+                scene_candidate_sha = None
                 scene_id = scene_mode.scene_for(domain, current_role) if table is not None else None
                 exec_specs: Sequence[str] = (
                     table[scene_id]["execute"] if table is not None and scene_id is not None else ()
@@ -2743,8 +2768,12 @@ class OrchestrationEngine:
                     and spec.reviewer_role is None and self._guided_project_size(run_id) != "small"
                     and "micro_orchestrator" in cfg.roles and table[scene_id]["review"]
                 ):
+                    candidate_sha = candidate_sha or resolve_ref_sha(worktree_dir, "HEAD")
+                    if candidate_sha != resolve_ref_sha(worktree_dir, f"refs/heads/{branch_name}"):
+                        raise GitError(f"Task worktree HEAD is not on its task branch '{branch_name}'; refusing to merge.")
+                    scene_candidate_sha = candidate_sha
                     self.store.update_task(run_id, spec.id, status=TaskStatus.REVIEWING)
-                    diff_text = get_diff_against(worktree_dir, base_ref=milestone_branch)
+                    diff_text = get_diff_against(worktree_dir, base_ref=milestone_branch, head_ref=scene_candidate_sha)
                     unresolved_reason: str | None = None
                     try:
                         verdict = await self._run_review(
@@ -2759,7 +2788,7 @@ class OrchestrationEngine:
                         unresolved_reason = "reviewer_unavailable"
                     else:
                         self.store.update_task(run_id, spec.id, last_review_json=verdict.to_dict())
-                        malformed = verdict.summary.startswith(_MALFORMED_REVIEW_PREFIX)
+                        malformed = isinstance(verdict, _MalformedReviewVerdict)
                         if verdict.verdict == VerdictKind.PASS:
                             self.store.log_event(
                                 run_id, "task_review_passed", actor=verdict.reviewer, task_id=spec.id,
@@ -2827,9 +2856,10 @@ class OrchestrationEngine:
                     )
                     marked_passed = True
 
-                # The merge reads the task branch, so work committed elsewhere (a worker that switched
-                # branches or detached HEAD) would merge nothing and still pass.
-                if resolve_ref_sha(worktree_dir, "HEAD") != resolve_ref_sha(worktree_dir, f"refs/heads/{branch_name}"):
+                # A branch-based merge requires the executor's HEAD to match the task branch.
+                if scene_candidate_sha is None and (
+                    resolve_ref_sha(worktree_dir, "HEAD") != resolve_ref_sha(worktree_dir, f"refs/heads/{branch_name}")
+                ):
                     raise GitError(f"Task worktree HEAD is not on its task branch '{branch_name}'; refusing to merge.")
                 await self._merge_with_conflict_resolution(
                     run_id=run_id,
@@ -2839,6 +2869,7 @@ class OrchestrationEngine:
                     gate_commands=[spec.verify_cmd] if spec.verify_cmd else None,
                     scope_id=f"task_{spec.id}",
                     on_merged=_mark_task_passed,
+                    source_sha=scene_candidate_sha,
                 )
                 _mark_task_passed()
                 return True
@@ -2871,7 +2902,7 @@ class OrchestrationEngine:
             kind: DecisionKind = "general"
             if isinstance(exc, MergeConflictError):
                 kind = "merge_conflict"
-                candidate_sha = resolve_ref_sha(worktree_dir, "HEAD")
+                candidate_sha = scene_candidate_sha or resolve_ref_sha(worktree_dir, "HEAD")
                 self.store.log_event(run_id, "git_error", task_id=spec.id, message=str(exc))
             self.effective_approval_policy(run_id)
             self.store.open_decision(
@@ -3464,7 +3495,7 @@ class OrchestrationEngine:
             parsed = extract_json_object(res.text)
             verdict = ReviewVerdict.from_dict(parsed, default_target=target_id, default_reviewer=actor)
         except SchemaValidationError as exc:
-            return ReviewVerdict(
+            return _MalformedReviewVerdict(
                 target_id=target_id,
                 reviewer=actor,
                 verdict=VerdictKind.MINOR_FIX,
