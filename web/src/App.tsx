@@ -1,6 +1,6 @@
 import './App.css';
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { ApiError, BatonApiClient, type ApiMode, type BriefingResponse, type InboxResponse } from './api/client';
+import { ApiError, BatonApiClient, type ApiMode, type BriefingResponse, type InboxResponse, type SceneModeResponse } from './api/client';
 import { AssistantRoot, assistantApi, assistantStore, isAssistantShortcut } from './components/assistant';
 import { openAssistantMemory } from './components/assistant/AssistantPanel';
 import { ASSISTANT_STRINGS } from './components/assistant/strings';
@@ -8,6 +8,7 @@ import { DecisionInbox, GlossaryDrawer, GuidedWorkbench } from './components/gui
 import { openDecisionInbox } from './components/guided/DecisionInbox';
 import { taskIdFromNodeId } from './components/guided/GuidedWorkbench';
 import { OvernightBriefingDialog } from './components/guided/OvernightBriefingDialog';
+import { SceneModeOffer } from './components/guided/SceneModeOffer';
 import { SettingsCentre } from './components/settings/SettingsCentre';
 import { clearProjectCache, invalidateProjectRoles } from './components/settings/projectCache';
 import type { LineupDraft } from './components/guided/GuidedBrainstormStep';
@@ -39,6 +40,7 @@ import {
   setLandingNavigator, setLandingNotifier, type LandingNotice,
 } from './lib/locationLanding';
 import { registerOverlayLandings } from './lib/overlayLanding';
+import { hasActiveOverlay } from './lib/overlay';
 import { sameWorkspace, subscribeProjectDefaultsChanged, subscribeWorkspaceChanged, type WorkspaceIdentity } from './lib/workspaceEvents';
 import { createRunStore, useRunStore } from './state/runStore';
 import { leftRunLink, runToReloadAfterLink } from './lib/runLinkReload';
@@ -124,6 +126,10 @@ function AppContent() {
   const [briefing, setBriefing] = useState<BriefingResponse | null>(null);
   const [briefingOpen, setBriefingOpen] = useState(false);
   const briefingRequests = useRef({ sent: 0, applied: 0 });
+  const [sceneMode, setSceneMode] = useState<SceneModeResponse | null>(null);
+  const [sceneOfferOpen, setSceneOfferOpen] = useState(false);
+  const [sceneOfferHidden, setSceneOfferHidden] = useState(false);
+  const sceneModeRequests = useRef({ sent: 0, applied: 0 });
   const { toasts, push } = useToasts();
   const landingRequested = hasLandingParams(route);
   const [readyRunLanding, setReadyRunLanding] = useState<RunRoute | null>(null);
@@ -382,6 +388,37 @@ function AppContent() {
       void refreshBriefing();
     }
   }, [mode, recentRuns, liveRunStatus, workspaceChangeCount]);
+
+  const maybeOpenSceneOffer = useEffectEvent((response: SceneModeResponse) => {
+    if (
+      response.state === 'unset'
+      && response.eligible
+      && !sceneOfferHidden
+      && !inLab
+      && !openingRunLink
+      && !landingRequested
+      && route.view !== 'settings'
+      && !paletteOpen
+      && !glossaryState.open
+      && !briefingOpen
+      && !hasActiveOverlay()
+      && !isPaletteBlocked(typeof document !== 'undefined' ? document.body : null)
+    ) {
+      setSceneOfferOpen(true);
+    }
+  });
+
+  useEffect(() => {
+    if (mode !== 'local' || typeof client.getSceneMode !== 'function') return;
+    const requests = sceneModeRequests.current;
+    const requestId = ++requests.sent;
+    void client.getSceneMode().then((response) => {
+      if (requestId <= requests.applied) return;
+      requests.applied = requestId;
+      setSceneMode(response);
+      maybeOpenSceneOffer(response);
+    }, () => {});
+  }, [client, mode, defaultsVersion, providersVersion, workspaceChangeCount]);
 
   useEffect(() => {
     if (mode !== 'local') return;
@@ -680,6 +717,8 @@ function AppContent() {
             onLabLineupDone={() => setLabLineup(null)}
             onOpenBudget={() => openSettings('project')}
             onOpenPricing={() => openSettings('data')}
+            sceneTable={sceneMode?.state === 'on' ? sceneMode.table : null}
+            onOpenSceneSettings={() => openSettings('data')}
             onOpenExpressionStyle={() => openSettings('preferences')}
             onOpenProviders={() => openSettings('providers')}
             resetActionRef={resetActionRef}
@@ -737,6 +776,22 @@ function AppContent() {
             navigate({ view: 'run', runId: item.run_id, stage: item.target.stage });
           }}
           onMarkRead={markBriefingRead}
+        />
+      )}
+      {mode === 'local' && sceneOfferOpen && sceneMode?.state === 'unset' && (
+        <SceneModeOffer
+          locale={locale}
+          sceneMode={sceneMode}
+          onChoose={async (state) => {
+            const updated = await client.updateSceneMode({ state });
+            sceneModeRequests.current.applied = sceneModeRequests.current.sent;
+            setSceneMode(updated);
+            setSceneOfferOpen(false);
+          }}
+          onHide={() => {
+            setSceneOfferOpen(false);
+            setSceneOfferHidden(true);
+          }}
         />
       )}
       <CommandPalette open={paletteOpen} commands={commands} locale={locale} exclusive={route.view !== 'settings'}

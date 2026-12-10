@@ -157,6 +157,56 @@ const GUIDED_M3_EN = {
     unavailable: 'This selection is not ready.',
     missing: 'No complete team is available.',
     changed: 'Team updated.',
+    sceneMode: {
+      domains: {
+        backend: 'Backend',
+        frontend: 'Frontend',
+        copy: 'Writing',
+      },
+      scenes: {
+        backend_core: 'Backend core',
+        backend_bulk: 'Backend bulk',
+        frontend_core: 'Frontend core',
+        frontend_bulk: 'Frontend bulk',
+        copy_core: 'Writing core',
+        copy_bulk: 'Writing bulk',
+      },
+      slots: {
+        review: 'Review',
+        execute: 'Build',
+      },
+      sceneColumn: 'Task type',
+      useLineup: 'Lineup default',
+      offer: {
+        title: 'Turn on task routing?',
+        intro: (models: number, families: number) =>
+          `Found ${models} usable models across ${families} families. When on, build and per-task review route to the models below by task type.`,
+        fallback: 'When a routed model is unavailable, the lineup model for that role takes over.',
+        ranking: (date: string) => `Some picks were filled using the ${date} Arena leaderboard.`,
+        where: (settingsName: string, section: string, group: string) =>
+          `Change or toggle this anytime in ${settingsName} > ${section} > ${group}.`,
+        turnOn: 'Turn on',
+        keepOff: 'Keep off',
+        saveFailed: 'Could not save. Please try again.',
+      },
+      launchLine: 'Task routing on: build and per-task review route by task type, with lineup fallback.',
+      launchAdjust: 'Adjust',
+      settings: {
+        switchLabel: 'Task routing',
+        switchDescription: 'Route build and per-task review by task type. Falls back to the lineup when unavailable.',
+        model: 'Model',
+        effort: 'Effort',
+        cellLabel: (scene: string, slot: string, field: string) => `${scene}, ${slot}, ${field}`,
+        fallbackNote: (core: string, bulk: string, review: string) =>
+          `Unassigned or unavailable slots use the lineup: ${core} for core build, ${bulk} for bulk build, ${review} for review.`,
+        coreReviewNote: 'A core review slot left on the lineup default gets no per-task review; the milestone review covers it.',
+        dropped: (scene: string, slot: string, target: string) =>
+          `${scene} (${slot}): ${target} is unavailable; using lineup.`,
+        adjusted: (scene: string, slot: string, before: string, after: string) =>
+          `${scene} (${slot}): ${before} changed to ${after} (the saved setting is not supported).`,
+        restore: 'Reset to recommended',
+      },
+    },
   },
   recommendation: {
     title: 'Recommended plan',
@@ -701,6 +751,56 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     unavailable: '此选项尚未就绪。',
     missing: '没有可用的完整团队。',
     changed: '团队已更新。',
+    sceneMode: {
+      domains: {
+        backend: '后端',
+        frontend: '前端',
+        copy: '文案',
+      },
+      scenes: {
+        backend_core: '后端核心',
+        backend_bulk: '后端批量',
+        frontend_core: '前端核心',
+        frontend_bulk: '前端批量',
+        copy_core: '文案核心',
+        copy_bulk: '文案批量',
+      },
+      slots: {
+        review: '审核',
+        execute: '执行',
+      },
+      sceneColumn: '场景',
+      useLineup: '沿用阵容',
+      offer: {
+        title: '开启场景模式？',
+        intro: (models: number, families: number) =>
+          `检测到 ${models} 个可用模型（来自 ${families} 家）。开启后，执行和逐任务审核将按任务类型分给下表模型。`,
+        fallback: '场景模型不可用时，自动改用阵容里对应角色的模型。',
+        ranking: (date: string) => `部分推荐位已按 ${date} 的 Arena 榜单自动补位。`,
+        where: (settingsName: string, section: string, group: string) =>
+          `之后可在「${settingsName} > ${section} > ${group}」中随时开关或调整。`,
+        turnOn: '开启',
+        keepOff: '保持关闭',
+        saveFailed: '没有保存成功，请再试一次。',
+      },
+      launchLine: '场景模式已开启：执行和逐任务审核按任务类型分配，不可用时切回阵容。',
+      launchAdjust: '调整',
+      settings: {
+        switchLabel: '场景模式',
+        switchDescription: '按任务类型分配执行和逐任务审核模型，不可用时改用阵容。',
+        model: '模型',
+        effort: '思考档位',
+        cellLabel: (scene: string, slot: string, field: string) => `${scene}的${slot}${field}`,
+        fallbackNote: (core: string, bulk: string, review: string) =>
+          `沿用阵容或模型不可用时由阵容接管：核心执行用「${core}」，批量执行用「${bulk}」，审核用「${review}」。`,
+        coreReviewNote: '核心任务的审核设为「沿用阵容」时不做逐任务审核，由里程碑评审把关。',
+        dropped: (scene: string, slot: string, target: string) =>
+          `${scene}（${slot}）：${target} 暂不可用，已改用阵容。`,
+        adjusted: (scene: string, slot: string, before: string, after: string) =>
+          `${scene}（${slot}）：${before} 已调整为 ${after}（原设置不受支持）。`,
+        restore: '恢复推荐分工',
+      },
+    },
   },
   recommendation: {
     title: '推荐方案',

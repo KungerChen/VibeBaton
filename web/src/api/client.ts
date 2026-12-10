@@ -707,6 +707,85 @@ export type LineageRunSnapshot = Omit<RunSnapshot, 'run'> & {
   run: (Record<string, unknown> & RunLineageFields & { status?: RunStatus | (string & {}) }) | null;
 };
 
+export type SceneDomain = 'backend' | 'frontend' | 'copy';
+export type SceneId =
+  | 'backend_core'
+  | 'backend_bulk'
+  | 'frontend_core'
+  | 'frontend_bulk'
+  | 'copy_core'
+  | 'copy_bulk';
+export const SCENE_IDS: readonly SceneId[] = [
+  'backend_core',
+  'backend_bulk',
+  'frontend_core',
+  'frontend_bulk',
+  'copy_core',
+  'copy_bulk',
+];
+export interface SceneSlots {
+  review: string[];
+  execute: string[];
+}
+export type SceneTable = Record<SceneId, SceneSlots>;
+export interface SceneTargetOption {
+  provider: string;
+  model: string;
+  label: string;
+  family: string;
+  efforts: string[];
+  default_effort: string;
+}
+export interface SceneAdjustment {
+  scene: SceneId;
+  slot: 'review' | 'execute';
+  before: string;
+  after: string;
+  reason: string;
+}
+export interface SceneModeResponse {
+  state: 'unset' | 'on' | 'off';
+  customized: boolean;
+  eligible: boolean;
+  usable_models: number;
+  families: number;
+  min_models: number;
+  min_families: number;
+  recommended: {
+    table: SceneTable;
+    sources: Record<string, { review: string; execute: string }>;
+    ranking_as_of: string | null;
+  };
+  table: SceneTable;
+  adjustments: SceneAdjustment[];
+  options: SceneTargetOption[];
+}
+export function emptySceneTable(): SceneTable {
+  return {
+    backend_core: { review: [], execute: [] },
+    backend_bulk: { review: [], execute: [] },
+    frontend_core: { review: [], execute: [] },
+    frontend_bulk: { review: [], execute: [] },
+    copy_core: { review: [], execute: [] },
+    copy_bulk: { review: [], execute: [] },
+  };
+}
+function demoSceneModeResponse(state: 'unset' | 'on' | 'off' = 'off'): SceneModeResponse {
+  return {
+    state,
+    customized: false,
+    eligible: false,
+    usable_models: 0,
+    families: 0,
+    min_models: 4,
+    min_families: 2,
+    recommended: { table: emptySceneTable(), sources: {}, ranking_as_of: null },
+    table: emptySceneTable(),
+    adjustments: [],
+    options: [],
+  };
+}
+
 export type GuidedLaunchRunRequest = Omit<LaunchRunRequest, 'role_providers' | 'model_overrides'> & ({
   lineup: WorkflowLineup;
   role_providers?: never;
@@ -714,12 +793,14 @@ export type GuidedLaunchRunRequest = Omit<LaunchRunRequest, 'role_providers' | '
   /** False switches a small run back to the full flow for this run only; absent means on. */
   lean_flow?: boolean;
   criterion_bindings?: CriterionBindingInput[];
+  scenes?: SceneTable;
 } | {
   lineup?: never;
   role_providers?: Record<string, string>;
   model_overrides?: Record<string, string>;
   lean_flow?: never;
   criterion_bindings?: never;
+  scenes?: never;
 }) & {
   launch_request_id?: string;
   preset?: string | null;
@@ -1864,6 +1945,16 @@ export class BatonApiClient {
 
   updateStudioSettings(settings: StudioSettings): Promise<StudioSettings> {
     return this.requestJson('/api/studio-settings', { method: 'PUT', body: settings });
+  }
+
+  async getSceneMode(): Promise<SceneModeResponse> {
+    if (this.mode !== 'local') return demoSceneModeResponse('off');
+    return this.requestJson('/api/scene-mode');
+  }
+
+  async updateSceneMode(body: { state: 'on' | 'off'; table?: SceneTable | null }): Promise<SceneModeResponse> {
+    if (this.mode !== 'local') return demoSceneModeResponse('off');
+    return this.requestJson('/api/scene-mode', { method: 'PUT', body });
   }
 
   /** `force` skips the server's recent-scan reuse (used when the user asks for a rescan). */

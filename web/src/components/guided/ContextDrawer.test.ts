@@ -809,4 +809,48 @@ describe('run controls and run decisions name their run', () => {
     expect(onApprovalRefresh).toHaveBeenCalledWith(RUN);
     expect(panel.button(retryLabel)).toBeUndefined();
   });
+
+  test('appends localized domain label to the RunOverviewPanel task list row when task has a domain', () => {
+    const snap: LiveRunSnapshot = {
+      run: { id: RUN, status: 'RUNNING' },
+      milestones: [{ id: 'M1', idx: 0, title: 'UI', status: 'RUNNING' }],
+      tasks: [
+        {
+          id: 'M1-T1',
+          milestone_id: 'M1',
+          title: 'Build offer',
+          status: 'RUNNING',
+          tier: 'routine',
+          assignee_role: 'bulk_worker',
+          spec_json: JSON.stringify({ id: 'M1-T1', domain: 'frontend' }),
+        },
+        {
+          id: 'M1-T2',
+          milestone_id: 'M1',
+          title: 'Write copy',
+          status: 'PENDING',
+          tier: 'routine',
+          assignee_role: 'bulk_worker',
+          spec_json: JSON.stringify({ id: 'M1-T2', domain: 'copy' }),
+        },
+      ],
+      events: [],
+      quotas: [],
+    };
+    const enHtml = renderToStaticMarkup(createElement(RunOverviewPanel, {
+      snapshot: snap,
+      view: buildLiveRunGraph(snap, 'en'),
+      locale: 'en',
+    }));
+    expect(enHtml).toContain('· Frontend</span>');
+    expect(enHtml).toContain('· Writing</span>');
+
+    const zhHtml = renderToStaticMarkup(createElement(RunOverviewPanel, {
+      snapshot: snap,
+      view: buildLiveRunGraph(snap, 'zh'),
+      locale: 'zh',
+    }));
+    expect(zhHtml).toContain('· 前端</span>');
+    expect(zhHtml).toContain('· 文案</span>');
+  });
 });

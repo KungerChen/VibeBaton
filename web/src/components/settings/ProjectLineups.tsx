@@ -6,6 +6,7 @@ import type { LineupDraft } from '../guided/GuidedBrainstormStep';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { ScopeBadge } from './ScopeBadge';
+import { SceneModeSettings } from './SceneModeSettings';
 import { SettingsGroup, SettingsRow } from './SettingsLayout';
 import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 
@@ -94,6 +95,7 @@ export function ProjectLineups({ client, draft, onSaved }: { client: BatonApiCli
       <Switch aria-describedby={scopeId} aria-label={settings.layout.autoTeam}
         checked={panelAutoTeam} disabled={busy} onCheckedChange={(on) => void toggleAutoTeam(on)} />
     </SettingsRow>
+    <SceneModeSettings client={client} onSaved={onSaved} describedBy={scopeId} />
     {failed && <p className="settings-placeholder" role="alert">{settings.failed}</p>}
   </SettingsGroup>;
 }

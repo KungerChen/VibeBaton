@@ -23,6 +23,7 @@ import {
   createLaunchFlight,
   editPrefill,
   FEATURED_SCENARIO_IDS,
+  launchRequest,
   GuidedBrainstormStep,
   loadBrainstorm,
   loadTypewriterPref,
@@ -1376,6 +1377,63 @@ describe('paste RFC fast lane', () => {
     } finally {
       renderLaunchBar.mockRestore();
       await act(async () => lane.root.unmount());
+    }
+  });
+
+  test('includes scenes in launchRequest only when non-empty and not a revision launch, and passes sceneModeOn from actual request', async () => {
+    const emptyScenes = {
+      backend_core: { review: [], execute: [] },
+      backend_bulk: { review: [], execute: [] },
+      frontend_core: { review: [], execute: [] },
+      frontend_bulk: { review: [], execute: [] },
+      copy_core: { review: [], execute: [] },
+      copy_bulk: { review: [], execute: [] },
+    };
+    const activeScenes = {
+      ...emptyScenes,
+      frontend_core: { review: ['claude_sub:claude-fable-5-2@high'], execute: ['claude_sub:claude-opus-5-5@high'] },
+    };
+
+    const withoutScenes = launchRequest(RFC, small.lineup!, 'overnight', null, true, small);
+    expect('scenes' in withoutScenes).toBe(false);
+    const withEmptyScenes = launchRequest(RFC, small.lineup!, 'overnight', null, true, small, null, undefined, emptyScenes);
+    expect('scenes' in withEmptyScenes).toBe(false);
+    const withActiveScenes = launchRequest(RFC, small.lineup!, 'overnight', null, true, small, null, undefined, activeScenes);
+    expect(withActiveScenes.scenes).toEqual(activeScenes);
+
+    const saved = blankSession();
+    saved.brainstorm.guided_entry = 'paste';
+    saved.brainstorm.guided_pasted_rfc = RFC;
+    const renderLaunchBar = vi.spyOn(launchBarModule, 'GuidedLaunchBar');
+    const lane = await mount(saved, { sceneTable: activeScenes });
+    try {
+      lane.services.recommendBlueprint.mockResolvedValue({ recommendation: small, readiness });
+      await lane.settle();
+      expect(renderLaunchBar.mock.lastCall?.[0].sceneModeOn).toBe(true);
+
+      await lane.rerender({ sceneTable: null });
+      await lane.settle();
+      expect(renderLaunchBar.mock.lastCall?.[0].sceneModeOn).toBe(false);
+    } finally {
+      renderLaunchBar.mockRestore();
+      await act(async () => lane.root.unmount());
+    }
+
+    // Revision launch (has replan parent + allowReplanLaunch) never includes scenes
+    const revSession = blankSession();
+    revSession.active_run_id = 'run-parent';
+    revSession.brainstorm.replan_contexts = { 'run-parent': { run_summary: 'stopped' } };
+    revSession.brainstorm.guided_entry = 'paste';
+    revSession.brainstorm.guided_pasted_rfc = RFC;
+    const renderRevBar = vi.spyOn(launchBarModule, 'GuidedLaunchBar');
+    const revLane = await mount(revSession, { allowReplanLaunch: true, sceneTable: activeScenes });
+    try {
+      revLane.services.recommendBlueprint.mockResolvedValue({ recommendation: small, readiness });
+      await revLane.settle();
+      expect(renderRevBar.mock.lastCall?.[0].sceneModeOn).toBe(false);
+    } finally {
+      renderRevBar.mockRestore();
+      await act(async () => revLane.root.unmount());
     }
   });
 });

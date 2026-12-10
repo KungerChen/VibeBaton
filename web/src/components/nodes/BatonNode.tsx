@@ -15,6 +15,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { computeLiveSeconds, formatLiveDuration } from '../../engine/liveClock';
+import type { SceneDomain } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { formatProviderDisplay, translateHandle, translatePresetText, translateRole } from '../../i18n/presets';
 import { cn } from '../../lib/utils';
@@ -49,6 +50,7 @@ export type BatonNodeData = ModelPinFields & NodeTimingConfig & {
   reviewer_provider?: string;
   reviewer_model?: string;
   review_state?: 'running' | 'passed' | 'rejected';
+  domain?: SceneDomain;
   state: ExecutionState;
   server_now?: number;
   now_epoch_sec?: number;
@@ -102,6 +104,7 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
   const stateText = state !== 'idle' ? messages.nodeStates[state] : undefined;
   const localizedLabel = translatePresetText(label, locale);
   const localizedRole = role ? translateRole(role, locale) : undefined;
+  const domainLabel = data.domain ? messages.guided.m3.lineup.sceneMode.domains[data.domain] : undefined;
   const nodeTypeLabel = messages.nodeTypes[nodeType];
   const showReadiness = data.showReadiness !== false;
   const readinessProvider = data.readinessProvider ?? provider?.trim();
@@ -177,14 +180,14 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
         )}
       </BaseNodeHeader>
 
-      {(localizedRole || modelLabel || maxLoops !== undefined || parallelCount !== undefined || reviewerModel || showTiming) && (
+      {(localizedRole || modelLabel || domainLabel || maxLoops !== undefined || parallelCount !== undefined || reviewerModel || showTiming) && (
         <BaseNodeContent>
           {localizedRole && (
             <p className="m-0 text-xs leading-snug text-muted-foreground">
               {localizedRole}
             </p>
           )}
-          {(modelLabel || maxLoops !== undefined || parallelCount !== undefined) && (
+          {(modelLabel || domainLabel || maxLoops !== undefined || parallelCount !== undefined) && (
             <div className="flex flex-wrap items-center gap-1.5">
               {modelLabel && (
                 <span
@@ -193,6 +196,11 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
                 >
                   {modelLabel}
                 </span>
+              )}
+              {domainLabel && (
+                <NodeStatusBadge variant="secondary" data-task-domain={data.domain}>
+                  {domainLabel}
+                </NodeStatusBadge>
               )}
               {parallelCount !== undefined && (
                 <NodeStatusBadge variant="secondary" title={messages.nodeCard.parallelWorkersTitle}>

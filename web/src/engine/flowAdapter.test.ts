@@ -248,3 +248,21 @@ test('treats null or non-finite node.position as missing so layoutDepths runs an
     { x: 600, y: 0 },
   ]);
 });
+
+test('preserves legal task domain in editableConfig and omits absent or illegal domain', () => {
+  const graph: WorkflowGraph = {
+    schema_version: '1.0',
+    id: 'domains',
+    name: 'Domains',
+    nodes: [
+      { id: 't1', type: 'worker_node', label: 'T1', position: { x: 0, y: 0 }, config: { domain: 'frontend' } },
+      { id: 't2', type: 'worker_node', label: 'T2', position: { x: 300, y: 0 }, config: { domain: 'invalid' } },
+      { id: 't3', type: 'worker_node', label: 'T3', position: { x: 600, y: 0 }, config: {} },
+    ],
+    edges: [],
+  };
+  const { nodes } = graphToFlow(graph);
+  expect(nodes[0].data.domain).toBe('frontend');
+  expect('domain' in nodes[1].data).toBe(false);
+  expect('domain' in nodes[2].data).toBe(false);
+});
