@@ -384,6 +384,8 @@ async def run_gate_suite(
         try:
             live_log = on_command_start(index, len(runnable), cmd) if on_command_start else None
         except Exception as exc:
+            if not capture_command_errors:
+                raise
             res = _gate_environment_failure(cmd, exc, start)
         else:
             try:

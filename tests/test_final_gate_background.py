@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+import unittest
 from http.client import HTTPMessage
 from pathlib import Path
 from typing import Any, Callable
@@ -38,6 +39,7 @@ class TestFinalGateBackground(GuidedApiTestCase):
         script.write_text(
             """import sys
 import time
+import unittest
 from pathlib import Path
 
 sentinel = Path(sys.argv[0]).with_name("release")
@@ -319,6 +321,49 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
         self.assertEqual(_git(self.repo, "write-tree"), base_tree)
         self.assertEqual(_git(self.repo, "status", "--porcelain"), "")
         self.assertFalse((self.repo / "feature.txt").exists())
+
+    def test_base_moved_by_post_checkout_hook_is_not_reported_as_success(self) -> None:
+        run_id = self.launch()
+        self.commit_run(run_id, "feature.txt", "approved feature\n")
+        base_head = _git(self.repo, "rev-parse", "main")
+        marker = self.repo / ".git" / "moved-once"
+        hook = self.repo / ".git" / "hooks" / "post-checkout"
+        hook.write_text(
+            "#!/bin/sh\n"
+            '[ "$(git symbolic-ref -q HEAD)" = refs/heads/main ] || exit 0\n'
+            f'[ -e "{marker.as_posix()}" ] && exit 0\n'
+            f'touch "{marker.as_posix()}"\n'
+            f"git update-ref refs/heads/main {base_head}\n",
+            encoding="utf-8", newline="\n",
+        )
+        hook.chmod(0o755)
+
+        status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve", "background": True})
+        self.assertEqual(status, 202, body)
+        failed = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+        self.assertTrue(marker.exists())
+        self.assertEqual((failed["state"], failed.get("code")), ("failed", "BASE_MOVED"), failed)
+        self.assertEqual(self.store.get_run(run_id)["status"], "READY_FOR_FINAL_GATE")
+        kinds = [event["kind"] for event in self.store.get_events(run_id, limit=-1)]
+        self.assertNotIn("final_gate_approved", kinds)
+        self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
+        self.assertFalse(self.store.has_run_executor(run_id))
+
+    def test_verified_base_hold_locks_the_ref_until_released(self) -> None:
+        ref = "refs/heads/main"
+        head = _git(self.repo, "rev-parse", ref)
+        other = self.external_commit("other.txt")
+        _git(self.repo, "update-ref", ref, head)
+        with web_server._hold_verified_ref(self.repo, ref, head):
+            blocked = subprocess.run(["git", "-C", str(self.repo), "update-ref", ref, other],
+                                     capture_output=True, check=False)
+            self.assertNotEqual(blocked.returncode, 0)
+            self.assertEqual(_git(self.repo, "rev-parse", ref), head)
+        _git(self.repo, "update-ref", ref, other)
+        with self.assertRaises(web_server._LineageError) as caught:
+            with web_server._hold_verified_ref(self.repo, ref, head):
+                self.fail("A moved ref must not be held")
+        self.assertEqual(caught.exception.code, "BASE_MOVED")
 
     def test_ref_rollback_reports_hook_rejection_and_releases_ref_lock(self) -> None:
         run_id = self.launch()
@@ -1217,3 +1262,22 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
 
     def test_final_log_rejects_linked_file(self) -> None:
         self.check_redirected_gate_log(Path.hardlink_to, directory=False)
+
+
+class TestGateSuiteCallbackErrors(unittest.TestCase):
+    """A failing progress callback is a gate result only where command errors are captured."""
+
+    def test_callback_error_propagates_unless_command_errors_are_captured(self) -> None:
+        def broken_callback(index: int, total: int, command: str) -> Path | None:
+            raise sqlite3.OperationalError("database is locked")
+
+        command = f'"{sys.executable}" -c "pass"'
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(sqlite3.OperationalError):
+                asyncio.run(gates.run_gate_suite([command], Path(tmp), on_command_start=broken_callback))
+            suite = asyncio.run(gates.run_gate_suite(
+                [command], Path(tmp), on_command_start=broken_callback, capture_command_errors=True,
+            ))
+        self.assertFalse(suite.passed)
+        self.assertEqual(len(suite.results), 1)
+        self.assertIsNotNone(suite.results[0].environment_error)

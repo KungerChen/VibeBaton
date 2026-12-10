@@ -8,6 +8,7 @@ import json
 import math
 import mimetypes
 import os
+import queue
 import re
 import shutil
 import socket
@@ -1254,6 +1255,44 @@ def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
             _git_stdout(repo, "checkout", "-q", "--no-overwrite-ignore", branch)
 
 
+@contextmanager
+def _hold_verified_ref(repo: Path, ref: str, sha: str) -> Iterator[None]:
+    """Keep ``ref`` locked at ``sha`` for the body, or raise BASE_MOVED when it no longer points there."""
+    win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
+    with tempfile.TemporaryFile() as diagnostics:
+        git = subprocess.Popen(
+            ["git", "-C", str(repo), "update-ref", "--stdin"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=diagnostics,
+            env=_sanitized_git_env(), **win_no_window,
+        )
+        assert git.stdin is not None and git.stdout is not None
+        try:
+            git.stdin.write(f"start\nverify {ref} {sha}\nprepare\n".encode("utf-8"))
+            git.stdin.flush()
+            replies: queue.Queue[bytes] = queue.Queue()
+            reader = threading.Thread(
+                target=lambda: [replies.put(git.stdout.readline()) for _ in range(2)], daemon=True,
+            )
+            reader.start()
+            try:
+                lines = [replies.get(timeout=GIT_TIMEOUT_SEC) for _ in range(2)]
+            except queue.Empty as exc:
+                raise GitError("Timed out verifying the base ref.") from exc
+            if [line.strip() for line in lines] != [b"start: ok", b"prepare: ok"]:
+                raise _LineageError("BASE_MOVED", "Base changed after the approval was published; retry approval")
+            yield
+        finally:
+            # EOF aborts the verify-only transaction and releases the ref lock.
+            with suppress(OSError):
+                git.stdin.close()
+            try:
+                git.wait(timeout=GIT_TIMEOUT_SEC)
+            except subprocess.TimeoutExpired:
+                git.kill()
+                git.wait()
+            git.stdout.close()
+
+
 async def _rollback_owned_base_ref(
     repo: Path, ref: str, expected: str, published: str, reflog_message: str,
 ) -> None:
@@ -1523,7 +1562,7 @@ def _continue_lineage_approval(
     committed = False
 
     try:
-        with commit_guard:
+        with commit_guard, ExitStack() as base_hold:
             try:
                 with store._connect() as conn:
                     conn.execute("BEGIN IMMEDIATE")
@@ -1544,6 +1583,9 @@ def _continue_lineage_approval(
                         approval_update = _ApprovalRefUpdate(backup_tag, f"VibeBaton approval {uuid.uuid4().hex}")
                     _move_base_ref(repo, base, base_head, target, verify_run=(run_branch, result_sha),
                                    approval_update=approval_update)
+                    if approval_update is not None:
+                        # Checkout hooks may move the base again; hold it at target until the success commit.
+                        base_hold.enter_context(_hold_verified_ref(repo, f"refs/heads/{base}", target))
                     now = time.time()
                     conn.execute("UPDATE runs SET status = ?, updated_at = ?, finished_at = ? WHERE id = ?",
                                  (RunStatus.COMPLETED.value, now, now, run_id))
@@ -1553,6 +1595,7 @@ def _continue_lineage_approval(
                     result = _lineage_approval_result(run_id, approved, changed, gates)
                 committed = True
             except BaseException as exc:
+                base_hold.close()
                 if approval_update is not None and (
                     approval_update.publication != "not_started" or approval_update.checkout_started
                 ):
