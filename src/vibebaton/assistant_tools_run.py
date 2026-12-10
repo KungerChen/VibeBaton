@@ -25,6 +25,7 @@ from .assistant_tools import REGISTRY, ToolContext, ToolDef, ToolResult, reject
 from .case_export import redact_secrets
 from .db import StateStore, run_directory
 from .evidence import OUTPUT_TAIL_CHARS, gate_receipts
+from .gate_log_io import open_gate_log
 from .gates import read_gate_live_log
 from .git_ops import _is_link_or_reparse
 from .report import compute_run_limit_state
@@ -358,7 +359,7 @@ class _GateLogPage(TypedDict):
 def _read_live_log_page(path: Path, offset: int) -> _GateLogPage:
     """Read one 32 KB page, taking size and bytes from the same file handle."""
     try:
-        with path.open("rb") as handle:
+        with open_gate_log(path, "rb") as handle:
             info = os.fstat(handle.fileno())
             size = info.st_size
             if offset >= size:

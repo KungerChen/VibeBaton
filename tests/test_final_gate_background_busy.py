@@ -257,7 +257,7 @@ while not sentinel.exists():
         self.assertEqual(self._get(f"/api/runs/{run_id}/approval"), (200, {"run_id": run_id, "approval": None}))
         self.assertFalse(self.store.has_run_executor(run_id))
 
-    def test_peer_cannot_undo_until_worker_releases_execution_lock(self) -> None:
+    def test_peer_cannot_undo_or_revise_until_worker_releases_execution_lock(self) -> None:
         base = self.start_server(self._create_server())
         run_id, _ = self.start_blocked_approval()
         commit_done, proceed = threading.Event(), threading.Event()
@@ -265,10 +265,14 @@ while not sentinel.exists():
             (f"/api/runs/{run_id}/finalize", {"action": "rollback"}),
             (f"/api/runs/{run_id}/rollback", {"mode": "undo"}),
         )
+        revisions = (
+            (f"/api/runs/{run_id}/finalize", {"action": "revise", "note": "Improve the result"}),
+            (f"/api/runs/{run_id}/request-changes", {"note": "Improve the result"}),
+        )
 
-        def check_undo_is_busy() -> None:
+        def check_actions_are_busy() -> None:
             head = _git(self.repo, "rev-parse", "main")
-            for path, payload in actions:
+            for path, payload in (*actions, *revisions):
                 with self.subTest(path=path, head=head):
                     status, body = self.peer_request(base, path, payload)
                     self.assertEqual((status, body.get("code")), (409, "RUN_BUSY"), body)
@@ -279,7 +283,7 @@ while not sentinel.exists():
             if not proceed.wait(20):
                 raise TimeoutError("Approval cleanup was not released")
 
-        check_undo_is_busy()
+        check_actions_are_busy()
         with patch.object(web_server, "_set_session_stage_in", side_effect=hold_session_update):
             try:
                 self.sentinel.touch()
@@ -289,10 +293,14 @@ while not sentinel.exists():
                 self.assertEqual(self.peer_request(base, f"/api/runs/{run_id}/approval")[1]["approval"]["state"], "running")
                 with self.assertRaises(ActiveRunError):
                     self.store.claim_run_execution(run_id)
-                check_undo_is_busy()
+                check_actions_are_busy()
             finally:
                 proceed.set()
                 self.server.join_background_approvals(timeout=30)
+        for path, payload in revisions:
+            with self.subTest(path=path):
+                status, body = self.peer_request(base, path, payload)
+                self.assertEqual((status, body.get("code")), (409, "RUN_STALE"), body)
         status, body = self.peer_request(base, *actions[1])
         self.assertEqual((status, body.get("status")), (200, "PAUSED"), body)
 

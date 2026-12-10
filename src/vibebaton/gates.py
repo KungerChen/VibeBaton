@@ -20,6 +20,7 @@ from .cli_runner import (
     subprocess_tree_options,
     terminate_and_reap_process,
 )
+from .gate_log_io import open_gate_log
 from .git_ops import _matches_any_glob
 
 
@@ -191,8 +192,7 @@ class _LiveLog:
     """Append a running gate's output to a file, up to ``MAX_LIVE_LOG_BYTES``."""
 
     def __init__(self, path: Path) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._file: IO[bytes] = path.open("ab")
+        self._file: IO[bytes] = open_gate_log(path, "ab")
         self._written = 0
 
     def write(self, chunk: bytes) -> None:
@@ -214,12 +214,12 @@ class _LiveLog:
 def read_gate_live_log(path: Path, max_bytes: int = LIVE_LOG_TAIL_BYTES) -> dict[str, Any]:
     """Return the tail of a live gate log and whether its command has finished."""
     try:
-        size = path.stat().st_size
-    except OSError:
+        with open_gate_log(path, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            fh.seek(max(0, size - max_bytes))
+            tail = fh.read(max_bytes)
+    except FileNotFoundError:
         return {"text": "", "size": 0, "truncated": False, "finished": False, "exit_code": None}
-    with path.open("rb") as fh:
-        fh.seek(max(0, size - max_bytes))
-        tail = fh.read(max_bytes)
     footer = _LIVE_LOG_FOOTER.search(tail)
     if footer:
         tail = tail[: footer.start()]

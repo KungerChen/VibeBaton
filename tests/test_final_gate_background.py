@@ -198,6 +198,12 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
         self.assertEqual(payload["approval_id"], "a1")
         self.assertEqual(payload["changed_files"], changed_files)
 
+        self.store.log_event(run_id, "gate_receipt", payload={
+            "scope": "final", "target_id": run_id, "command": "later check",
+            "exit_code": 0, "passed": True, "duration_sec": 0.1, "output_tail": "",
+        })
+        self.assertEqual(self._get(f"/api/runs/{run_id}/approval"), (200, {"run_id": run_id, "approval": approved}))
+
     def test_sync_lineage_approve_runs_drift_gates_without_start_events(self) -> None:
         run_id = self.launch()
         self.commit_run(run_id, "feature.txt", "approved feature\n")
@@ -297,6 +303,59 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
         self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
         self.assertFalse((self.repo / "feature.txt").exists())
 
+    def install_failing_checkout_hook(self, *, advance_base: bool = False) -> None:
+        hook = self.repo / ".git" / "hooks" / "post-checkout"
+        advance = "git commit --allow-empty -qm 'External commit' || exit 2\n" if advance_base else ""
+        hook.write_text(
+            "#!/bin/sh\n"
+            '[ "$(git symbolic-ref -q HEAD)" = refs/heads/main ] || exit 0\n'
+            "printf 'keep local work' > hook-note.txt\n"
+            + advance
+            + "exit 1\n",
+            encoding="utf-8", newline="\n",
+        )
+        hook.chmod(0o755)
+
+    def test_failed_reattach_rolls_back_ref_and_preserves_hook_file(self) -> None:
+        run_id = self.launch()
+        self.commit_run(run_id, "feature.txt", "approved feature\n")
+        base_head = _git(self.repo, "rev-parse", "main")
+        self.install_failing_checkout_hook()
+
+        status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve", "background": True})
+        self.assertEqual(status, 202, body)
+        failed = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+        self.assertEqual((failed["state"], failed["code"]), ("failed", "GIT_ERROR"), failed)
+        self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
+        self.assertEqual(_git(self.repo, "symbolic-ref", "HEAD"), "refs/heads/main")
+        self.assertEqual(_git(self.repo, "status", "--porcelain"), "?? hook-note.txt")
+        self.assertEqual((self.repo / "hook-note.txt").read_text(encoding="utf-8"), "keep local work")
+        self.assertFalse((self.repo / "feature.txt").exists())
+        self.assertEqual(self.store.get_run(run_id)["status"], "READY_FOR_FINAL_GATE")
+
+    def test_failed_reattach_preserves_external_commit_and_records_recovery(self) -> None:
+        run_id = self.launch()
+        target = self.commit_run(run_id, "feature.txt", "approved feature\n")
+        base_head = _git(self.repo, "rev-parse", "main")
+        self.install_failing_checkout_hook(advance_base=True)
+
+        status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve", "background": True})
+        self.assertEqual(status, 202, body)
+        failed = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+        self.assertEqual((failed["state"], failed["code"]), ("failed", "GIT_ERROR"), failed)
+        actual = _git(self.repo, "rev-parse", "main")
+        self.assertNotEqual(actual, target)
+        self.assertEqual(_git(self.repo, "rev-parse", "main^"), target)
+        self.assertEqual(_git(self.repo, "show", "-s", "--format=%s", actual), "External commit")
+        recovery = failed["details"]["base_recovery"]
+        self.assertEqual(recovery["base_branch"], "main")
+        self.assertEqual((recovery["expected_head"], recovery["published_head"], recovery["actual_head"]),
+                         (base_head, target, actual))
+        self.assertEqual(_git(self.repo, "rev-parse", recovery["backup_tag"]), base_head)
+        self.assertTrue(recovery["ref_rollback_error"])
+        self.assertTrue(recovery["guidance"])
+        self.assertEqual(self.store.get_run(run_id)["status"], "READY_FOR_FINAL_GATE")
+
     def test_background_gate_failure_reports_details_receipts_and_allows_retry(self) -> None:
         run_id = self.launch()
         self.commit_run(run_id, "feature.txt", "approved feature\n")
@@ -359,6 +418,73 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
         self.assertFalse(self.store.has_run_executor(run_id))
         self.assertEqual(self.store.get_run(run_id)["status"], "READY_FOR_FINAL_GATE")
         self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
+
+    def test_failure_event_survives_sqlite_contention_without_restoring_stash_twice(self) -> None:
+        self.external_commit("shared.txt", "base version\n")
+        run_id = self.launch()
+        self.commit_run(run_id, "shared.txt", "run version\n")
+        base_head = self.external_commit("shared.txt", "main version\n")
+        local_file = self.repo / "local.txt"
+        local_file.write_text("my work", encoding="utf-8")
+        store = self.server.store
+        original_log_event = store.log_event
+        failure_started, database_busy = threading.Event(), threading.Event()
+        write_blocked, allow_retry = threading.Event(), threading.Event()
+        contention_codes: list[int] = []
+
+        def log_event(rid: str, kind: str, **kwargs: Any) -> None:
+            if kind != "final_gate_failed":
+                original_log_event(rid, kind, **kwargs)
+                return
+            if not contention_codes:
+                failure_started.set()
+                if not database_busy.wait(20):
+                    raise TimeoutError("Test did not lock the approval database")
+                try:
+                    original_log_event(rid, kind, **kwargs)
+                except sqlite3.OperationalError as exc:
+                    contention_codes.append(exc.sqlite_errorcode)
+                    write_blocked.set()
+                    raise
+            else:
+                if not allow_retry.wait(20):
+                    raise TimeoutError("Test did not release the approval database")
+                original_log_event(rid, kind, **kwargs)
+
+        path = f"/api/runs/{run_id}"
+        with (
+            patch.object(store, "log_event", side_effect=log_event),
+            patch.object(web_server, "_restore_approval_stash", wraps=web_server._restore_approval_stash) as restore,
+        ):
+            try:
+                status, body = self._post(f"{path}/finalize", {
+                    "action": "approve", "background": True, "stash_dirty": True,
+                })
+                self.assertEqual(status, 202, body)
+                self.assertTrue(failure_started.wait(20))
+                with self.store._connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    database_busy.set()
+                    self.assertTrue(write_blocked.wait(20))
+                    self.assertEqual([code & 0xFF for code in contention_codes], [sqlite3.SQLITE_BUSY])
+                    self.assertEqual(self._get(f"{path}/approval")[1]["approval"]["state"], "running")
+            finally:
+                database_busy.set()
+                allow_retry.set()
+                self.server.join_background_approvals(timeout=30)
+            self.assertEqual(restore.call_count, 1)
+
+        status, snapshot = self._get(f"{path}/approval")
+        self.assertEqual(status, 200, snapshot)
+        failed = snapshot["approval"]
+        self.assertEqual((failed["state"], failed["code"]), ("failed", "INTEGRATION_CONFLICT"), failed)
+        self.assertEqual(failed["details"]["conflicts"], ["shared.txt"])
+        self.assertEqual(failed["details"]["base_head"], base_head)
+        self.assertEqual(local_file.read_text(encoding="utf-8"), "my work")
+        failures = [event for event in self.store.get_events(run_id, limit=-1)
+                    if event["kind"] == "final_gate_failed"]
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(json.loads(failures[0]["payload_json"])["details"], failed["details"])
 
     def test_sync_integration_conflict_precedes_invalid_gate_configuration(self) -> None:
         self.external_commit("shared.txt", "base version\n")
@@ -558,3 +684,69 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
         self.assertEqual(self._get(f"/api/runs/{run_id}/approval"),
                          (200, {"run_id": run_id, "approval": None}))
         self.assertEqual(self.store.get_run(run_id)["status"], "COMPLETED")
+
+    def test_sync_reapproval_after_background_undo_does_not_reuse_old_approval(self) -> None:
+        run_id = self.launch()
+        self.commit_run(run_id, "feature.txt", "first result\n")
+        self.external_commit()
+        command, _ = self.failing_gate()
+        self.register_gates(run_id, command, "")
+        path = f"/api/runs/{run_id}"
+
+        status, body = self._post(f"{path}/finalize", {"action": "approve", "background": True})
+        self.assertEqual(status, 202, body)
+        succeeded = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+        self.assertEqual(succeeded["state"], "succeeded", succeeded)
+        self.assertEqual(len(succeeded["result"]["gates"]), 1)
+        status, body = self._post(f"{path}/rollback", {"mode": "undo"})
+        self.assertEqual((status, body.get("status")), (200, "PAUSED"), body)
+        self.assertEqual(self._get(f"{path}/approval"), (200, {"run_id": run_id, "approval": None}))
+
+        self.commit_run(run_id, "feature.txt", "second result\n")
+        status, body = self._post(f"{path}/finalize", {"action": "approve"})
+        self.assertEqual((status, body.get("status")), (200, "COMPLETED"), body)
+        self.assertNotEqual(body["merged_commit"], succeeded["result"]["merged_commit"])
+        self.assertEqual(len(body["gates"]), 1)
+        self.assertEqual(self._get(f"{path}/approval"), (200, {"run_id": run_id, "approval": None}))
+
+    def check_redirected_gate_log(self, redirect: Callable[[Path, Path], None], *, directory: bool) -> None:
+        run_id = self.launch()
+        self.commit_run(run_id, "feature.txt", "approved feature\n")
+        base_head = self.external_commit()
+        command, _ = self.failing_gate()
+        self.register_gates(run_id, command, "")
+        outside = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        key = "final-a1-1"
+        external_log = outside / f"{key}.log"
+        external_log.write_bytes(b"outside the run")
+        gates = self.repo / ".baton" / "runs" / run_id / "gates"
+        if directory:
+            redirect(gates, outside)
+        else:
+            gates.mkdir(parents=True, exist_ok=True)
+            redirect(gates / external_log.name, external_log)
+
+        path = f"/api/runs/{run_id}"
+        status, body = self._post(f"{path}/finalize", {"action": "approve", "background": True})
+        self.assertEqual(status, 202, body)
+        failed = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+        self.assertEqual((failed["state"], failed.get("code")), ("failed", "GATE_EXECUTION_FAILED"), failed)
+        self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
+        self.assertEqual(external_log.read_bytes(), b"outside the run")
+        self.assert_error(self._get(f"{path}/gate-logs/{key}"), 404)
+
+    def test_final_log_rejects_redirected_directory(self) -> None:
+        def redirect(path: Path, target: Path) -> None:
+            if sys.platform == "win32":
+                result = subprocess.run(
+                    ["cmd.exe", "/d", "/c", "mklink", "/J", str(path), str(target)],
+                    check=False, capture_output=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+            else:
+                path.symlink_to(target, target_is_directory=True)
+
+        self.check_redirected_gate_log(redirect, directory=True)
+
+    def test_final_log_rejects_linked_file(self) -> None:
+        self.check_redirected_gate_log(Path.hardlink_to, directory=False)

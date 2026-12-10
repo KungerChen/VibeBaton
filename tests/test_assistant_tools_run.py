@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from tests.test_failure_diagnosis import VERIFY, FailedRun, FakeDiagnostician
-from vibebaton import assistant_tools_run
+from vibebaton import assistant_tools_run, gates
 from vibebaton.assistant_tools import REGISTRY, ToolContext, ToolResult, call_tool
 from vibebaton.config import parse_config_dict
 from vibebaton.diagnosis import failure_facts
@@ -283,10 +283,10 @@ class RunToolsTests(unittest.TestCase):
         self.assertEqual(offset, PAGE_BYTES)
 
         reads: list[tuple[int, int]] = []
-        open_path = Path.open
+        open_log = assistant_tools_run.open_gate_log
 
-        def track_open(path, *args, **kwargs):
-            handle = open_path(path, *args, **kwargs)
+        def track_open(path, mode):
+            handle = open_log(path, mode)
             if path == log_path:
                 read = handle.read
 
@@ -297,12 +297,35 @@ class RunToolsTests(unittest.TestCase):
                 handle.read = track_read
             return handle
 
-        with patch.object(Path, "open", new=track_open):
+        with (
+            patch.object(assistant_tools_run, "open_gate_log", new=track_open),
+            patch.object(gates, "open_gate_log", new=track_open),
+        ):
             second = self.call_read_only("get_gate_log", {**arguments, "offset": offset})
 
         self.assertEqual(second.data["text"], self.log_text[PAGE_BYTES:2 * PAGE_BYTES])
         self.assertIn((PAGE_BYTES, PAGE_BYTES), reads)
         self.assertTrue(all(start >= PAGE_BYTES and 0 < size <= PAGE_BYTES for start, size in reads), reads)
+
+    def test_get_gate_log_rejects_a_link_swapped_in_after_path_validation(self) -> None:
+        path = self.live_log_path(self.log_keys[0])
+        path.write_text("gate output", encoding="utf-8")
+        outside = self.run.repo / "outside.log"
+        outside.write_text("outside the run", encoding="utf-8")
+        read_live_log = assistant_tools_run.read_gate_live_log
+
+        def replace_then_read(log_path: Path):
+            self.assertEqual(log_path, path)
+            log_path.unlink()
+            log_path.hardlink_to(outside)
+            return read_live_log(log_path)
+
+        with patch.object(assistant_tools_run, "read_gate_live_log", side_effect=replace_then_read):
+            result = self.call_read_only("get_gate_log", {
+                "run_id": self.run.run_id, "log_key": self.log_keys[0],
+            })
+
+        self.assertFalse(result.ok, result)
 
     def test_get_gate_log_keeps_bytes_when_the_log_grows_between_reads(self) -> None:
         path = self.live_log_path(self.log_keys[0])

@@ -327,13 +327,12 @@ plus one of these five state shapes:
  "result_sha": "B", "stashed": null}
 ```
 
-The visibility rules use that latest start: `running` is always returned;
-`succeeded` only while the run is `COMPLETED`; `failed` and `interrupted` only
-while the run is `READY_FOR_FINAL_GATE`, its current `result_sha` still equals
-the approval's recorded `result_sha`, and no `final_gate_approved`,
-`final_gate_rolled_back`, or `lineage_rolled_back` follows that start. Every
-other case returns `approval: null`, including a run approved or rolled back
-through the synchronous path after the background start.
+The visibility rules use that latest start. A live owner returns `running`.
+A matching success remains visible while the run is `COMPLETED` and that
+approval is still current. A failure or interruption remains visible while the
+run is `READY_FOR_FINAL_GATE` with the same `result_sha` as the start. A
+rollback or another approval supersedes the attempt. Superseded attempts and
+all other cases return `approval: null`.
 
 Each Studio instance reads the run, approval events, and execution lock in
 one SQLite snapshot. A live execution lock linked to this approval means
@@ -351,8 +350,9 @@ An attempt with neither a live owner nor a terminal event yields
 For `succeeded`, `result` carries the synchronous approval fields from the
 `final_gate_approved` payload. `base_head` equals `merged_commit`,
 `reintegrated` is the payload's `drifted`, and `changed_files` comes from the
-payload. `gates` lists the `gate_receipt` events after that start with scope
-`final` and the run as `target_id`, in order, converted to `BackgroundGate`.
+payload. `gates` lists the `gate_receipt` events between that start and its
+matching `final_gate_approved` with scope `final` and the run as `target_id`,
+in order, converted to `BackgroundGate`.
 `stashed` is the stash entry or `null`. For `failed`, `details` takes the
 fields of the corresponding error response except `code` and `error`, and
 includes stash and restore error information when applicable. When the
@@ -380,25 +380,46 @@ actor `human`, the approval note as `message`, and payload
 observed at approval start and `stashed` is the stash entry or `null`. The
 start event and the execution lock's association with it commit together.
 While the lock is live, Studio instances sharing the repository return
-`409 RUN_BUSY` for pause, resume, stop and replan, rollback, restoration of
-the approval's stash, and switching away from the workspace. Each
+`409 RUN_BUSY` for pause, resume, stop and replan, rollback, revision via
+`finalize` or `request-changes`, restoration of the approval's stash, and
+switching away from the workspace. Each
 final gate command writes `gate_started` with actor `engine` and payload
 `{scope: "final", target_id: run_id, index, total, command, timeout_sec,
 log_key, approval_id}`, where `log_key` is `final-<approval_id>-<index>`. The
 live log is `.baton/runs/<run_id>/gates/<log_key>.log`; the existing
-`GET /api/runs/{id}/gate-logs/{log_key}` endpoint serves it. These per-gate
-events are written only on the background path.
+`GET /api/runs/{id}/gate-logs/{log_key}` endpoint serves it. Log readers and
+writers open regular files without following symbolic links or Windows
+reparse points. Linked or unreadable logs return `404`; a log that has yet
+to be created reads as empty. These per-gate events are written only on the
+background path.
 
 Once `final_gate_started` is written, a failure before `final_gate_approved`
 commits writes `final_gate_failed` with actor `engine` and payload
 `{approval_id, code, error, details}`. Known rejections such as `RUN_STALE`,
 `BASE_MOVED`, and `DIRTY_WORKTREE` keep their code; an unexpected exception is
-recorded as `INTERNAL_ERROR` with a traceback. The run stays
-`READY_FOR_FINAL_GATE` and the base ref does not move. After the success
-transaction commits, later exceptions are logged only and do not write
-`final_gate_failed`. The background path adds `approval_id` and `changed_files`
-to the existing `final_gate_approved` payload; the synchronous payload is
-unchanged.
+recorded as `INTERNAL_ERROR` with a traceback. The worker attempts stash
+restoration once and retries transient SQLite contention when saving the
+terminal event. The execution lock stays held through that write.
+
+The run stays `READY_FOR_FINAL_GATE` after a failure. If the worker already
+published the base ref, it uses compare-and-swap to restore the pre-approval
+SHA and restores the checkout while preserving local files. If checkout
+recovery needs attention or an external commit prevents the ref rollback,
+`details.base_recovery` records `base_branch`, the pre-approval
+`expected_head`, the approval's `published_head`, the observed `actual_head`
+(or `null` if unreadable), `backup_tag`, and `guidance`. It includes
+`ref_rollback_error`, `ref_read_error`, or `checkout_restore_error` when
+applicable. An external commit remains on the branch.
+
+For example, the background worker publishes commit `C` over `B`. A checkout
+hook advances the base to `D` and fails. The rollback expects `C`, so the ref
+stays at `D` and `GET /approval` returns a failed approval with code `GIT_ERROR`.
+Its recovery details identify `expected_head: B`, `published_head: C`, and
+`actual_head: D` for the operator.
+
+After the success transaction commits, later exceptions are logged. The
+background path adds `approval_id` and `changed_files` to the existing
+`final_gate_approved` payload.
 
 `GET /api/runs/{run_id}/rfc` reads the recorded `rfc_snapshot_path` or the
 run's `.baton/runs/{run_id}/00_RFC.md` when that field is empty. `rfc` is

@@ -604,6 +604,7 @@ class StateStore:
                 if not row or row["repo_path"] != repo:
                     raise ValueError(f"Parent run {parent_run_id} not found in this repository")
                 parent = dict(row)
+                self._ensure_no_background_approval(conn, parent_run_id)
                 stop = conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (parent_run_id,)).fetchone()
                 if parent["status"] in (RunStatus.COMPLETED, RunStatus.FAILED):
                     raise RunTerminalError(parent_run_id, parent["status"])

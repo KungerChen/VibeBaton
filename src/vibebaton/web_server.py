@@ -1186,9 +1186,16 @@ def _checked_out_locations(repo: Path, branch: str) -> list[Path]:
     return paths
 
 
+@dataclass
+class _ApprovalRefUpdate:
+    backup_tag: str
+    checkout_started: bool = False
+    ref_moved: bool = False
+
+
 def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
                    *, verify_run: tuple[str, str] | None = None,
-                   on_ref_moved: Callable[[], None] | None = None) -> None:
+                   approval_update: _ApprovalRefUpdate | None = None) -> None:
     """Move a base ref with compare-and-swap and synchronize our checkout."""
     _git_stdout(repo, "check-ref-format", f"refs/heads/{branch}")
     locations = _checked_out_locations(repo, branch)
@@ -1200,6 +1207,8 @@ def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
                             dirty_files=dirty, dirty_entries=uncommitted_entries(repo))
     on_base = repo.resolve() in locations
     if on_base:
+        if approval_update is not None:
+            approval_update.checkout_started = True
         # Materialize the exact target before publishing its ref. Git's normal
         # checkout overwrites ignored files unless explicitly told to protect them.
         _git_stdout(repo, "checkout", "-q", "--no-overwrite-ignore", "--detach", target)
@@ -1228,11 +1237,54 @@ def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
                 if actual_run != verify_run[1]:
                     raise _LineageError("RUN_STALE", "Run branch changed during approval") from exc
             raise _LineageError("BASE_MOVED", f"{branch} changed during the operation; retry") from exc
-        if on_ref_moved is not None:
-            on_ref_moved()
+        if approval_update is not None:
+            approval_update.ref_moved = True
     finally:
         if on_base:
             _git_stdout(repo, "checkout", "-q", "--no-overwrite-ignore", branch)
+
+
+def _restore_approval_base(
+    repo: Path, base: str, expected: str, published: str, update: _ApprovalRefUpdate,
+) -> dict[str, Any]:
+    """Compensate a failed publication without requiring a clean checkout."""
+    base_ref = f"refs/heads/{base}"
+    problems: dict[str, Any] = {}
+    if update.ref_moved and published != expected:
+        try:
+            _git_stdout(repo, "update-ref", base_ref, expected, published)
+        except GitError as exc:
+            problems["ref_rollback_error"] = str(exc)
+
+    actual = None
+    try:
+        actual = resolve_ref_sha(repo, base_ref)
+    except GitError as exc:
+        problems["ref_read_error"] = str(exc)
+
+    if actual == expected and update.checkout_started:
+        try:
+            # A two-tree checkout preserves local changes and does not rerun post-checkout.
+            head_ref = _git(repo, "symbolic-ref", "-q", "HEAD")
+            if head_ref is not None and head_ref.returncode == 0 and head_ref.stdout.strip() == base_ref:
+                if update.ref_moved and published != expected:
+                    _git_stdout(repo, "read-tree", "-m", "-u", published, expected)
+            elif head_ref is not None and head_ref.returncode == 1 and resolve_ref_sha(repo, "HEAD") == published:
+                _git_stdout(repo, "read-tree", "-m", "-u", published, expected)
+                _git_stdout(repo, "symbolic-ref", "HEAD", base_ref)
+            else:
+                raise GitError("HEAD changed during checkout. Inspect the current branch and working tree.")
+        except GitError as exc:
+            problems["checkout_restore_error"] = str(exc)
+
+    if not problems and actual == expected:
+        return {}
+    return {
+        "base_branch": base, "expected_head": expected, "published_head": published,
+        "actual_head": actual, "backup_tag": update.backup_tag, **problems,
+        "guidance": "Inspect the base history and git status. Review the recorded SHAs before restoring "
+                    "the checkout or reverting the approval. Preserve subsequent commits and local files.",
+    }
 
 
 def _lineage_gate_commands(store: StateStore, chain: list[dict[str, Any]]) -> list[str]:
@@ -1354,11 +1406,8 @@ def _continue_lineage_approval(
         evidence.record_gate_receipts(store, run_id, "final", run_id, gates)
 
     changed = _git_stdout(repo, "diff", "--name-only", base_head, target).splitlines()
-    ref_moved = committed = False
-
-    def mark_ref_moved() -> None:
-        nonlocal ref_moved
-        ref_moved = True
+    approval_update = None
+    committed = False
 
     try:
         with commit_guard:
@@ -1379,10 +1428,9 @@ def _continue_lineage_approval(
                         approved["stashed"] = stashed
                     if approval_id is not None:
                         approved.update(approval_id=approval_id, changed_files=changed)
-                        _move_base_ref(repo, base, base_head, target, verify_run=(run_branch, result_sha),
-                                       on_ref_moved=mark_ref_moved)
-                    else:
-                        _move_base_ref(repo, base, base_head, target, verify_run=(run_branch, result_sha))
+                        approval_update = _ApprovalRefUpdate(backup_tag)
+                    _move_base_ref(repo, base, base_head, target, verify_run=(run_branch, result_sha),
+                                   approval_update=approval_update)
                     now = time.time()
                     conn.execute("UPDATE runs SET status = ?, updated_at = ?, finished_at = ? WHERE id = ?",
                                  (RunStatus.COMPLETED.value, now, now, run_id))
@@ -1391,13 +1439,17 @@ def _continue_lineage_approval(
                                  (run_id, "final_gate_approved", "human", note, json.dumps(approved), now))
                     result = _lineage_approval_result(run_id, approved, changed, gates)
                 committed = True
-            except BaseException:
-                if ref_moved and target != base_head:
-                    # Use compare-and-swap so compensation preserves any later external commit.
-                    try:
-                        _move_base_ref(repo, base, target, base_head)
-                    except Exception:
-                        traceback.print_exc()
+            except BaseException as exc:
+                if approval_update is not None and (approval_update.ref_moved or approval_update.checkout_started):
+                    recovery = _restore_approval_base(repo, base, base_head, target, approval_update)
+                    if recovery:
+                        mapped = _error_body(exc, store)
+                        if mapped is None:
+                            traceback.print_exception(exc)
+                        body = dict(mapped[1]) if mapped else {}
+                        code = body.pop("code", "INTERNAL_ERROR")
+                        error = body.pop("error", "Internal server error")
+                        raise _LineageError(code, error, **body, base_recovery=recovery) from exc
                 raise
     except BaseException:
         if not committed or approval_id is None:
@@ -1423,6 +1475,18 @@ def _background_gate(receipt: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in receipt.items() if key not in ("scope", "target_id")}
 
 
+def _retry_approval_write(write: Callable[[], None]) -> None:
+    while True:
+        try:
+            write()
+            return
+        except sqlite3.OperationalError as exc:
+            code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+            if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            time.sleep(0.05)
+
+
 def _record_background_approval_failure(
     repo: Path, store: StateStore, run_id: str, approval_id: str,
     stashed: dict[str, Any] | None, exc: BaseException, *, thread_start_failed: bool = False,
@@ -1443,9 +1507,10 @@ def _record_background_approval_failure(
         body["stashed"] = stashed
     if restore_error is not None:
         body["stash_restore_error"] = restore_error
-    store.log_event(run_id, "final_gate_failed", actor="engine", payload={
+    payload = {
         "approval_id": approval_id, "code": code, "error": error, "details": body,
-    })
+    }
+    _retry_approval_write(partial(store.log_event, run_id, "final_gate_failed", actor="engine", payload=payload))
 
 
 def _workspace_info(repo: Path, *, config_path: Path | None = None) -> dict[str, Any]:
@@ -2561,15 +2626,7 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
     def _release_approval(
         self, repo: Path, store: StateStore, run_id: str, token: str, approval_id: str | None,
     ) -> None:
-        while True:
-            try:
-                store.release_run_execution(run_id, token)
-                break
-            except sqlite3.OperationalError as exc:
-                code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
-                if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-                    raise
-                time.sleep(0.05)
+        _retry_approval_write(partial(store.release_run_execution, run_id, token))
         if approval_id is not None:
             with self._background_approvals_lock:
                 self._background_approvals.pop((repo, run_id, approval_id), None)
@@ -4079,8 +4136,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if not recorded:
             self._send_json(404, {"error": f"Run {run_id!r} recorded no gate log {log_key!r}"})
             return
-        log_path = Path(run["repo_path"]) / ".baton" / "runs" / run_id / "gates" / f"{log_key}.log"
-        self._send_json(200, {"run_id": run_id, "log_key": log_key, **read_gate_live_log(log_path)})
+        try:
+            log_path = run_directory(Path(run["repo_path"]), run_id) / "gates" / f"{log_key}.log"
+            log = read_gate_live_log(log_path)
+        except (OSError, ValueError, RuntimeError):
+            self._send_json(404, {"error": f"Run {run_id!r} cannot read gate log {log_key!r}"})
+            return
+        self._send_json(200, {"run_id": run_id, "log_key": log_key, **log})
 
     def _get_run_approval(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = workspace.store
@@ -4115,34 +4177,33 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
         approval = {"approval_id": approval_id, "started_at": start["created_at"], "result_sha": started.get("result_sha")}
         terminal = gate = None
+        gates = []
         superseded = False
         for event in events:
             kind = event["kind"]
-            if kind in ("final_gate_approved", "final_gate_rolled_back", "lineage_rolled_back"):
+            if kind in ("final_gate_rolled_back", "lineage_rolled_back"):
                 superseded = True
-            if kind in ("gate_started", "final_gate_approved", "final_gate_failed"):
-                payload = _json_object(event["payload_json"])
-                if payload.get("approval_id") != approval_id:
-                    continue
-                if kind == "gate_started" and payload.get("scope") == "final" and payload.get("target_id") == run_id:
+                continue
+            payload = _json_object(event["payload_json"])
+            if kind in ("final_gate_approved", "final_gate_failed"):
+                if terminal is None and payload.get("approval_id") == approval_id:
+                    terminal = kind, payload
+                elif kind == "final_gate_approved":
+                    superseded = True
+            elif terminal is None and payload.get("scope") == "final" and payload.get("target_id") == run_id:
+                if kind == "gate_receipt":
+                    gates.append(_background_gate(payload))
+                elif payload.get("approval_id") == approval_id:
                     gate = {key: payload[key] for key in ("index", "total", "command", "log_key", "timeout_sec")}
                     gate.update(started_at=event["created_at"], event_id=event["id"])
-                elif kind != "gate_started":
-                    terminal = kind, payload
 
         if running:
             approval.update(state="running", phase="gating" if gate else "integrating")
             if gate is not None:
                 approval["gate"] = gate
         elif terminal is not None and terminal[0] == "final_gate_approved":
-            if run["status"] == RunStatus.COMPLETED.value:
+            if run["status"] == RunStatus.COMPLETED.value and not superseded:
                 approved = terminal[1]
-                gates = []
-                for event in events:
-                    if event["kind"] == "gate_receipt":
-                        receipt = _json_object(event["payload_json"])
-                        if receipt.get("scope") == "final" and receipt.get("target_id") == run_id:
-                            gates.append(_background_gate(receipt))
                 result = _lineage_approval_result(run_id, approved, approved["changed_files"], gates)
                 result["stashed"] = approved.get("stashed")
                 approval.update(state="succeeded", result=result)
@@ -5260,7 +5321,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                                          "command": command, "timeout_sec": gate_timeout_sec, "log_key": log_key,
                                          "approval_id": approval_id},
                             )
-                            return run_directory(repo, run_id) / "gates" / f"{log_key}.log"
+                            try:
+                                run_dir = run_directory(repo, run_id)
+                            except (ValueError, RuntimeError) as exc:
+                                raise _LineageError("GATE_EXECUTION_FAILED", str(exc)) from exc
+                            return run_dir / "gates" / f"{log_key}.log"
 
                         thread = threading.Thread(
                             target=server._run_background_approval,
