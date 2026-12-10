@@ -1509,8 +1509,11 @@ async def _finish(
         return None
 
     assert res is not None
+    # The model reads files in its isolated checkout; link them repo-relative, as the prompt shows them.
+    reply_scrubber = _build_path_scrubber(worktree_paths=[str(tree.path)])
+    reply = reply_scrubber(res.text) if reply_scrubber is not None else res.text
     parsed = parse_diagnosis_output(
-        res.text, facts=start.facts, signals=signals, tracked_paths=_tracked_paths(repo, start_point),
+        reply, facts=start.facts, signals=signals, tracked_paths=_tracked_paths(repo, start_point),
     )
     if not parsed["narrative"] and parsed["parse_error"]:
         fail("invalid_output", "The reply had no narrative and no valid JSON verdict")

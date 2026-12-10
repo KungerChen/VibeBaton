@@ -13,7 +13,7 @@ from typing import Any
 from unittest.mock import patch
 
 from tests.lineage_fixtures import LineageFixture
-from tests.test_failure_diagnosis import EXECUTOR, FakeDiagnostician, LINEUP, VERIFY, always_ready
+from tests.test_failure_diagnosis import EXECUTOR, FailedRun, FakeDiagnostician, LINEUP, VERIFY, always_ready, verdict
 from vibebaton import diagnosis
 from vibebaton.config import BatonConfig, parse_config_dict
 from vibebaton.db import run_directory
@@ -266,6 +266,34 @@ class DiagnosisPathsTests(unittest.TestCase):
 
         # Ensure agy launch arguments were not changed.
         self.assertEqual(read_only_cli_flags(cfg.providers["agy_sub"]), ["--mode", "plan", "--sandbox"])
+
+    def test_report_rewrites_links_into_the_diagnosis_checkout(self) -> None:
+        # P19 retest: the model linked files by the absolute path of its own isolated checkout.
+        run = FailedRun(self)
+
+        class CheckoutLinks(FakeDiagnostician):
+            async def __call__(self, provider: Any, *, workdir: Path, **kwargs: Any) -> Any:
+                tree = Path(workdir).resolve()
+                self.reply = verdict(narrative=(
+                    f"See [api]({tree.as_uri()}/src/api.py) and `{tree}\\tests\\test_api.py`."
+                ))
+                self.reply = self.reply.replace(
+                    "A pinned test outside allowed_paths.", f"Pinned by {tree.as_posix()}/tests/test_api.py",
+                )
+                self.tree = tree
+                return await super().__call__(provider, workdir=workdir, **kwargs)
+
+        fake = CheckoutLinks()
+        result = run.diagnose(fake)
+        assert result is not None
+        report = (run.run_dir / "diagnosis" / "diagnosis_1" / "report.md").read_text(encoding="utf-8")
+        self.assertIn("[api](src/api.py)", report)
+        self.assertIn("`tests/test_api.py`", report)
+        self.assertEqual(result["root_cause"], "Pinned by tests/test_api.py")
+        for text in (report, json.dumps(result, ensure_ascii=False)):
+            self.assertNotIn("file://", text)
+            for variant in _path_variants(fake.tree):
+                self.assertNotIn(variant.casefold(), text.casefold())
 
     def test_scrubber_handles_synthetic_d_drive_msys_and_priority_order(self) -> None:
         outside_root = r"D:\Projects\OutsideWT"
