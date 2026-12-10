@@ -1,10 +1,15 @@
 # 项目协作入口
 
-- 当前能力、运行方式与结构见 [README.md](README.md)。
-- 现行规范为 [Studio Workbench Phase 21 RFC](.baton/00_RFC.md)，覆盖「终审在后台跑，看得见进度」（依据是 P20 终审：同步请求在服务端跑了约 45 分钟，期间持有全局锁，签收页没有进度，刷新就丢）。内容包括：`finalize` 的 approve 可带 `background: true`，lineage 运行返回 202 后在 Studio 服务进程的后台线程里集成并跑门禁；终审门禁写 `gate_started`（scope `final`）与实时日志；新增 `GET /api/runs/{id}/approval` 与事件 `final_gate_started`、`final_gate_failed`；后台批准期间的 pause、停止重规划、stash 还原、切换工作区返回 `RUN_BUSY`；签收页显示进度、刷新后恢复，并映射 `GATE_EXECUTION_FAILED`。不带新字段时同步路径不变。本期验收见 [RFC 验收标准与命令](.baton/00_RFC.md#verification--acceptance-criteria)。
-- 整体设计见 [Studio 总体方案书](docs/STUDIO_MASTER_PLAN.md)（后续各期的蓝本）、[路线图](docs/ROADMAP.md) 和 [Guided Lineage 契约](docs/guided2/lineage_contract.md)。运行失败后的模型诊断与受控处置见直接在分支实现、未经自举运行的 [Studio Workbench Phase 12 RFC](docs/RFC_STUDIO_WORKBENCH_P12.md)。历史设计见 [Studio Workbench Phase 20 RFC](docs/RFC_STUDIO_WORKBENCH_P20.md)（里程碑级失败可诊断：诊断事实补评审结论、修复轮与修复输出尾部，信号 `milestone_review_rejected`、`remediation_stalled`，重试 note 进入修复轮，运行摘要写明原因）、[Studio Workbench Phase 19 RFC](docs/RFC_STUDIO_WORKBENCH_P19.md)（新项目首跑可靠性：默认提交身份、运行时排除、提交失败存补丁与诊断证据、默认阵容说明；来源见 [外部试点](docs/PILOT_WORKSCHEDULE.md)）、[Studio Workbench Phase 18 RFC](docs/RFC_STUDIO_WORKBENCH_P18.md)（人工介入次数：口径函数 `count_human_interventions`，夹具回算 P14–P17 为 8、4、4、1）、[Studio Workbench Phase 17 RFC](docs/RFC_STUDIO_WORKBENCH_P17.md)（无人值守运行的可靠性：发车起点、登录就绪、门禁命令没能启动；立项依据见 [下一步分析](docs/NEXT_STEPS_ANALYSIS.md)）、[Studio Workbench Phase 16 RFC](docs/RFC_STUDIO_WORKBENCH_P16.md)（全站位置注册表与助手跳转，[Phase 16 浏览器驱动](tests/browser/p16_walkthrough.mjs)）、[Studio Workbench Phase 15 RFC](docs/RFC_STUDIO_WORKBENCH_P15.md)（助手记忆、聊天日志与人设，[M4 门禁与人工实测记录](LOG.md#20261207-140451-p15-m4-remediation)，[Phase 15 浏览器驱动](tests/browser/p15_walkthrough.mjs)）、[Studio Workbench Phase 14 RFC](docs/RFC_STUDIO_WORKBENCH_P14.md)、[Studio Workbench Phase 13 RFC](docs/RFC_STUDIO_WORKBENCH_P13.md)、[Studio Workbench Phase 11 RFC](docs/RFC_STUDIO_WORKBENCH_P11.md)、[Studio Workbench Phase 10 RFC](docs/RFC_STUDIO_WORKBENCH_P10.md)、[Studio Workbench Phase 9 RFC](docs/RFC_STUDIO_WORKBENCH_P9.md)、[Studio Workbench Phase 8 RFC](docs/RFC_STUDIO_WORKBENCH_P8.md)、[Studio Workbench Phase 7 RFC](docs/RFC_STUDIO_WORKBENCH_P7.md)、[Studio Workbench Phase 6 RFC](docs/RFC_STUDIO_WORKBENCH_P6.md)、[Studio Workbench Phase 5 RFC](docs/RFC_STUDIO_WORKBENCH_P5.md)、[Studio Workbench Phase 4 RFC](docs/RFC_STUDIO_WORKBENCH_P4.md)、[Studio Workbench Phase 3 RFC](docs/RFC_STUDIO_WORKBENCH_P3.md)、[Studio Workbench Phase 2 RFC](docs/RFC_STUDIO_WORKBENCH_P2.md)、[Studio Workbench Phase 1 RFC](docs/RFC_STUDIO_WORKBENCH_P1.md)、[Guided Mode 2.0 RFC](docs/guided2/RFC_GUIDED_MODE_2.md) 和 [阶段 3 RFC](docs/RFC_STAGE3_DRAFT.md)。
-- 施工记录先查 [LOG-INDEX.md](LOG-INDEX.md)，再按 ID 查 [LOG.md](LOG.md)。
-- Phase 10 的项目默认、单次发车覆盖、运行中放行及挂账回执入口见 [README 审批策略](README.md#approval-policy)。第 15 条的端到端走查使用 [Phase 10 浏览器驱动](tests/browser/p10_walkthrough.mjs)。
-- Python 实现在 `src/vibebaton/`，回归测试在 `tests/`，Studio 前端在 `web/`。
-- 在仓库根目录验证 Python 前，确保 `PYTHONPATH` 优先指向当前工作树的 `src`。PowerShell 可运行 `$env:PYTHONPATH = Join-Path (Get-Location) 'src'`，然后运行 `python -m unittest discover -s tests`（串行，约 28 分钟）。全量回归优先用 `python scripts/run_tests_parallel.py`：每个测试模块单独开进程并行跑，约 4 分钟；它自己会把 `src` 放到 `PYTHONPATH` 最前；失败的模块会单独重跑一次，重跑通过的记为 FLAKY、不算失败。自举运行的 RFC 写里程碑门禁时也用这条命令。
-- 前端构建在 `web/` 运行 `npm run build`。若 `node_modules` 是只读共享链接，可用 `npm run build -- --configLoader runner` 避免默认配置加载器向链接目标写临时文件。
+- 现状、运行方式与结构：[README.md](README.md)。
+- 现行规范：[.baton/00_RFC.md](.baton/00_RFC.md)。Studio Workbench Phase 21（终审在后台跑，看得见进度）已于 2026-12-10 手工收尾合入（ded0758），归档见 [RFC_STUDIO_WORKBENCH_P21.md](docs/RFC_STUDIO_WORKBENCH_P21.md)；下一期立项后替换本条。验收以 RFC 中「Verification & Acceptance Criteria」为准。
+- 整体设计：[Studio 总体方案书](docs/STUDIO_MASTER_PLAN.md)（后续各期的蓝本）、[路线图](docs/ROADMAP.md)、[Guided Lineage 契约](docs/guided2/lineage_contract.md)。
+- 历史各期 RFC 与简介：[docs/RFC_HISTORY.md](docs/RFC_HISTORY.md)。
+- 施工记录：先查 [LOG-INDEX.md](LOG-INDEX.md)，再按 ID 查 [LOG.md](LOG.md)。
+- 代码位置：Python 实现在 `src/vibebaton/`，回归测试在 `tests/`，Studio 前端在 `web/`。
+
+## 验证
+
+- 在仓库根目录跑 Python 前，让 `PYTHONPATH` 优先指向当前工作树的 `src`。PowerShell：`$env:PYTHONPATH = Join-Path (Get-Location) 'src'`。
+- 全量回归优先用 `python scripts/run_tests_parallel.py`：每个测试模块单独开进程并行跑，约 4 分钟；它自己会把 `src` 放到 `PYTHONPATH` 最前；失败的模块会单独重跑一次，重跑通过的记为 FLAKY、不算失败。自举运行的 RFC 写里程碑门禁时也用这条命令。
+- 串行全量：`python -m unittest discover -s tests`（约 28 分钟）。
+- 前端构建：在 `web/` 运行 `npm run build`。若 `node_modules` 是只读共享链接，用 `npm run build -- --configLoader runner`，避免默认配置加载器向链接目标写临时文件。

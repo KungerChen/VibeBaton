@@ -4785,3 +4785,25 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - Windows 上的直接回归通过 26 项。M1 专项门禁 6 个模块、198 项通过，无失败或不稳定模块。契约关键词检查输出 `missing: []`，原分页测试与 `main` 一致。
 - 全量门禁 `python scripts/run_tests_parallel.py` 返回 0。205 个模块执行 2609 项，跳过 16 项，无失败或不稳定模块。真实 Git 钩子的通过和拒绝路径均已验证，拒绝时保留 stderr 诊断并释放 ref 锁。
 - 已在 Windows 隔离 Git、SQLite 和 HTTP 环境自测，待用户验收。可在同一隔离仓库打开两个 Studio 实例，从一端发起后台批准，从另一端观察批准状态，确认两个实例最终均显示成功且 `main` 指向返回的提交。回退参考为基准 `777a25d` 与本轮工作树差异。
+
+<a id="20261210-073000-p21-manual-merge"></a>
+### [20261210-073000-p21-manual-merge] Phase 21 自举失败后手工收尾 M1、手写 M2 并合入
+
+- **起因**：自举运行 `run-request-94056a…bf346e`（起点 9c28345）的 M1 三次失败：每次 2 轮返工后仍被里程碑评审驳回，第 2、3 次是按 diagnosis_1、diagnosis_2 带说明重试。机械门禁每次都通过；评审每轮都在隔离仓库里用故障注入找出新的并发交错场景，问题集合不收敛（只有「既有测试不许改」一条反复出现）。按事先定的熔断规则第三次失败后停止重试，用户选择人工接手，并让我把 M2 前端也写完。
+- **M1 收尾**（分支 `p21-manual-fix`，自 32530f7 起）：
+  - `gates.py`：进度回调异常与命令异常共用 `capture_command_errors` 开关，默认路径照旧抛出（fe4fcff）。
+  - `web_server.py`：新增 `_hold_verified_ref`，后台批准在 checkout 及其钩子结束后，用 `update-ref --stdin` 的 verify+prepare 锁住基准 ref，一直持有到 SQLite 成功事件提交；基准已被移动时报 `BASE_MOVED`，运行保持待终审。异常路径先释放锁再回退，避免与回退事务互锁（fe4fcff）。拿锁时最多等 5 秒，仍拿不到且 ref 还在目标上时报加锁失败，不再误报 `BASE_MOVED` 而回退一次已成功的发布（735a3cc）。
+  - `git_ops.py`：stash 创建取「push 后新增、且带本次消息」的那一条；恢复改为 `stash apply <完整 SHA>`，只删除确认是自己的栈条目；列出与删除之间栈被别人改动、误删了别人的条目时，按该条目原标题放回，放回失败就报错并给出恢复命令（fe4fcff、735a3cc）。
+- **M2 手写**（eb7825a）：`client.ts` 加 `background`、`FinalizeAccepted`、`RunApprovalResponse`、`getRunApproval`（demo 返回 null）；`GuidedSignOffPanel` 加 `approvalLoader`、`gateLogLoader`、`approvalPollMs`，202 后显示进行中视图（集成中，或正在跑的检查与实时日志），轮询跟随更新的 approval 编号，SSE 推来状态变化时立即再读，网络错误静默重试；成功、失败与同步路径共用处理；打开或刷新时恢复 running、failed、interrupted；`GATE_EXECUTION_FAILED` 带 gates 时显示检查列表和「无法运行」原因。`GuidedWorkbench` 注入两个 loader，`LiveGate` 导出，新增中英文案与两个事件文案。
+- **决策**：
+  - 没有走系统终审：运行已是 FAILED，终审入口不接受。用 `git merge --no-ff` 手工合入，提交说明写明来历。
+  - 运行记录保持 FAILED：引擎状态机不允许 FAILED → SUPERSEDED，没有绕过去直接改库；改为记一条 `manual_merge_recorded` 事件，写明合入提交。
+  - 独立评审：运行用的评审模型在本机 codex 账号下不可用（`model_not_found`），改由一个只拿到代码和原评审意见的子代理复核。它确认第 1、3 项已修，第 2 项还剩 stash 放回丢标题和放回失败静默两处，已在 735a3cc 修掉。
+  - 已知限制（不阻断）：钩子把基准移回原提交后，工作区停在目标内容上但没有说明；恢复后 stash 条目仍保留时，界面不提示 `stash_kept`。
+- **验证**：
+  - 新增测试：`tests/test_stash_identity.py`（4 项，含真实 git 进程在创建、恢复和删除前插队）；`tests/test_final_gate_background.py` 增加 post-checkout 钩子移回基准、ref 锁的持有与等待、回调异常开关；前端 `GuidedSignOffPanel.background.test.ts`（11 项）、`client.background.test.ts`（3 项）。每个后端修复都先在旧代码上确认测试失败。没有改任何既有测试。
+  - 全量：`python scripts/run_tests_parallel.py` 206 个模块 2617 项通过（3 个模块首跑失败、重跑通过；其中 `test_guided_api`、`test_engine_notifications` 单独再跑 118 项通过）；`npm test` 2471 项通过；`npm run typecheck` 通过；前端构建通过。
+  - 真实浏览器走查：用分支代码在 7871 起 Studio，接临时仓库里的待签收、基准漂移、门禁慢的运行。点批准后显示「正在对集成后的结果跑第 1/2 条检查」和实时日志，按钮禁用；强制刷新后进度自动恢复；放行门禁后自动显示「已整合并合并」，临时仓库 main 出现合并提交。
+  - 合并时主工作区先字节备份，再暂存另一会话的未提交改动和未跟踪文件（含 P22 草稿），合并后还原。还原时我的备份脚本把合并后的 `messages.ts` 覆盖成了合并前版本；用三方合并重新叠加，核对另一会话的改动逐行一致（只差 20 行偏移），其余 20 个文件与备份逐字节一致。
+- **文档**：P21 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P21.md` 并改写状态；按用户批准精简 `AGENTS.md`，历史各期 RFC 与简介原样迁到新文件 `docs/RFC_HISTORY.md`。README 等用户确认本轮有效后再更新。
+- **后续**：为降低再次三连驳回的风险，建议把「保证到哪一层 / 已知限制」写进 RFC 模板，评审意见分级后只有真实场景问题才阻断（待用户决定）。

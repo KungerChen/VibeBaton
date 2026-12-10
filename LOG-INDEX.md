@@ -340,3 +340,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261210-003414-p21-m1-publication-receipts | 2026-12-10 | Phase 21 M1 发布归属、门禁回执、stash 与助手日志分页 | [LOG.md](LOG.md#20261210-003414-p21-m1-publication-receipts) | 已自测，待用户验收
 20261210-022200-p21-m1-event-5435 | 2026-12-10 | Phase 21 M1 回退归属、门禁清理、批准登记与兼容性 | [LOG.md](LOG.md#20261210-022200-p21-m1-event-5435) | 已自测，待用户验收
 20261210-031500-p21-m1-approval-review | 2026-12-10 | Phase 21 M1 Git 回退、日志描述符和跨实例状态 | [LOG.md](LOG.md#20261210-031500-p21-m1-approval-review) | 已自测，待用户验收
+20261210-073000-p21-manual-merge | 2026-12-10 | Phase 21 自举失败后手工收尾 M1、手写 M2 并合入 | [LOG.md:4789](LOG.md#20261210-073000-p21-manual-merge) | 本条提交

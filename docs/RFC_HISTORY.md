@@ -1,0 +1,31 @@
+# 历次 RFC 索引
+
+各期 RFC 的入口与一句话简介，按期号倒序。现行规范在 [.baton/00_RFC.md](../.baton/00_RFC.md)；施工过程见 [LOG-INDEX.md](../LOG-INDEX.md)。
+
+| 期 | 文档 | 简介 | 浏览器走查 |
+|---|---|---|---|
+| P21 | [RFC_STUDIO_WORKBENCH_P21.md](RFC_STUDIO_WORKBENCH_P21.md) | 终审在后台跑，看得见进度（依据是 P20 终审：同步请求在服务端跑了约 45 分钟，期间持有全局锁，签收页没有进度，刷新就丢）：`finalize` 的 approve 可带 `background: true`，lineage 运行返回 202 后在 Studio 服务进程的后台线程里集成并跑门禁；终审门禁写 `gate_started`（scope `final`）与实时日志；新增 `GET /api/runs/{id}/approval` 与事件 `final_gate_started`、`final_gate_failed`；后台批准期间的 pause、停止重规划、stash 还原、切换工作区返回 `RUN_BUSY`；签收页显示进度、刷新后恢复，并映射 `GATE_EXECUTION_FAILED`。不带新字段时同步路径不变。自举运行 M1 三次被评审驳回，M1 手工收尾、M2 手写后合入（ded0758） | — |
+| P20 | [RFC_STUDIO_WORKBENCH_P20.md](RFC_STUDIO_WORKBENCH_P20.md) | 里程碑级失败可诊断：诊断事实补评审结论、修复轮与修复输出尾部，信号 `milestone_review_rejected`、`remediation_stalled`，重试 note 进入修复轮，运行摘要写明原因 | — |
+| P19 | [RFC_STUDIO_WORKBENCH_P19.md](RFC_STUDIO_WORKBENCH_P19.md) | 新项目首跑可靠性：默认提交身份、运行时排除、提交失败存补丁与诊断证据、默认阵容说明；来源见 [外部试点](PILOT_WORKSCHEDULE.md) | — |
+| P18 | [RFC_STUDIO_WORKBENCH_P18.md](RFC_STUDIO_WORKBENCH_P18.md) | 人工介入次数：口径函数 `count_human_interventions`，夹具回算 P14–P17 为 8、4、4、1 | — |
+| P17 | [RFC_STUDIO_WORKBENCH_P17.md](RFC_STUDIO_WORKBENCH_P17.md) | 无人值守运行的可靠性：发车起点、登录就绪、门禁命令没能启动；立项依据见 [下一步分析](NEXT_STEPS_ANALYSIS.md) | — |
+| P16 | [RFC_STUDIO_WORKBENCH_P16.md](RFC_STUDIO_WORKBENCH_P16.md) | 全站位置注册表与助手跳转 | [p16_walkthrough.mjs](../tests/browser/p16_walkthrough.mjs) |
+| P15 | [RFC_STUDIO_WORKBENCH_P15.md](RFC_STUDIO_WORKBENCH_P15.md) | 助手记忆、聊天日志与人设；[M4 门禁与人工实测记录](../LOG.md#20261207-140451-p15-m4-remediation) | [p15_walkthrough.mjs](../tests/browser/p15_walkthrough.mjs) |
+| P14 | [RFC_STUDIO_WORKBENCH_P14.md](RFC_STUDIO_WORKBENCH_P14.md) | 助手 I-b | — |
+| P13 | [RFC_STUDIO_WORKBENCH_P13.md](RFC_STUDIO_WORKBENCH_P13.md) | 助手 I-a | — |
+| P12 | [RFC_STUDIO_WORKBENCH_P12.md](RFC_STUDIO_WORKBENCH_P12.md) | 运行失败后的模型诊断与受控处置；直接在分支实现，未经自举运行 | — |
+| P11 | [RFC_STUDIO_WORKBENCH_P11.md](RFC_STUDIO_WORKBENCH_P11.md) | — | — |
+| P10 | [RFC_STUDIO_WORKBENCH_P10.md](RFC_STUDIO_WORKBENCH_P10.md) | 审批策略：项目默认、单次发车覆盖、运行中放行及挂账回执入口，见 [README 审批策略](../README.md#approval-policy)；第 15 条的端到端走查用浏览器驱动 | [p10_walkthrough.mjs](../tests/browser/p10_walkthrough.mjs) |
+| P9 | [RFC_STUDIO_WORKBENCH_P9.md](RFC_STUDIO_WORKBENCH_P9.md) | — | — |
+| P8 | [RFC_STUDIO_WORKBENCH_P8.md](RFC_STUDIO_WORKBENCH_P8.md) | — | — |
+| P7 | [RFC_STUDIO_WORKBENCH_P7.md](RFC_STUDIO_WORKBENCH_P7.md) | — | — |
+| P6 | [RFC_STUDIO_WORKBENCH_P6.md](RFC_STUDIO_WORKBENCH_P6.md) | — | — |
+| P5 | [RFC_STUDIO_WORKBENCH_P5.md](RFC_STUDIO_WORKBENCH_P5.md) | — | — |
+| P4 | [RFC_STUDIO_WORKBENCH_P4.md](RFC_STUDIO_WORKBENCH_P4.md) | — | — |
+| P3 | [RFC_STUDIO_WORKBENCH_P3.md](RFC_STUDIO_WORKBENCH_P3.md) | — | — |
+| P2 | [RFC_STUDIO_WORKBENCH_P2.md](RFC_STUDIO_WORKBENCH_P2.md) | — | — |
+| P1 | [RFC_STUDIO_WORKBENCH_P1.md](RFC_STUDIO_WORKBENCH_P1.md) | — | — |
+| Guided 2.0 | [guided2/RFC_GUIDED_MODE_2.md](guided2/RFC_GUIDED_MODE_2.md) | — | — |
+| 阶段 3 | [RFC_STAGE3_DRAFT.md](RFC_STAGE3_DRAFT.md) | — | — |
+
+简介栏写「—」的，是原 AGENTS.md 里没有附简介的各期；需要时看对应 RFC 的开头。
