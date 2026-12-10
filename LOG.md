@@ -4687,3 +4687,19 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **疑问**：运行内的 `run_tests_parallel` 门禁要 15–20 分钟（P20 从 14.5 分钟涨到 20.7 分钟），单独跑约 6–12 分钟。门禁环境自种子起就设了 `PYTHONDONTWRITEBYTECODE=1`，怀疑约 200 个模块进程每次都从源码重新编译。
 - **实验**：在两个全新工作树上各跑一次全量，代码都是 HEAD。A 设 `PYTHONDONTWRITEBYTECODE=1`（与门禁一致），用时 725 秒；B 改设 `PYTHONPYCACHEPREFIX`（缓存放在工作树外），用时 675 秒。两次都只有 `test_web_fullstack` 失败（新工作树没有前端构建产物，主仓库里通过）。
 - **结论**：只快约 7%，不是主因，所以不改门禁环境。运行内变慢更可能来自同时运行的执行者和其他会话抢占 CPU，没有进一步查证。
+
+<a id="20261209-181000-sandbox-taskkill-skip"></a>
+### [20261209-181000-sandbox-taskkill-skip] 执行者沙箱里杀不掉子进程树的四个用例改为明确跳过（2b58aa8）
+
+- **观察**：从 P14 到 P20，LOG 里有约 10 处执行者报告 `test_cli_usage_billing`、`test_gate_feedback`、`test_gates`、`test_wave1_cli_sandbox` 四个模块「持久失败」（见 L3452、L3747、L3945、L4245、L4257、L4269、L4301、L4609、L4619）。每次执行者都要建干净快照、写探针、对照基线，耗时还写出「全量门禁待复验」的结论，这些结论随运行一起合入 main。宿主机上的引擎门禁每次都通过。
+- **复现**：用 `codex sandbox -P :workspace`（不调模型）在 Codex 的 Windows 沙箱里直接跑。`taskkill /T /F` 返回 1（拒绝访问），子进程继续运行。在 HEAD 上跑这四个模块，恰好 4 个用例失败：
+  - `test_gates.test_cancelled_gate_stops_its_worker`
+  - `test_gate_feedback.test_timeout_keeps_partial_output`
+  - `test_cli_usage_billing.test_timeout_applies_while_cli_has_not_read_prompt`
+  - `test_wave1_cli_sandbox.test_3c_escaped_grandchild_holding_pipes_does_not_hang_cli_or_gate`
+- **改动**：新增 `tests/process_tree_probe.py`。每个进程只探测一次：起一个子进程，用 `taskkill /T /F` 终止，看它是否在 5 秒内退出。终止不了时，上面四个用例调 `skipTest` 并写明原因（「宿主门禁会跑这条」以及 taskkill 的输出）。非 Windows 和能终止的环境不受影响。新增 `tests/test_process_tree_probe.py` 测探针本身。
+- **验证**：
+  - 沙箱里：改动前 58 项、2 失败 2 错误；改动后 61 项全部 OK，跳过 4 项，跳过原因含「拒绝访问」。
+  - 宿主上：四个用例都执行并通过，没有被跳过；全量 2560 项通过。
+- **顺带**：上一条（4806fec）里新加的端到端去重用例在全量里两次被标为不稳定（清理临时目录时 `state.sqlite` 被占用），改为直接测 `_lineage_gate_commands`：两次运行、四条命令，去重后剩两条，保持首次出现的顺序。端到端的「链上相同门禁只跑一次」由 `test_lineage_e2e` 覆盖。
+- **取舍**：没有改成在执行者提示里写「不要跑全量」这种文字规则，自动检测比文字规则更可靠，宿主门禁仍是最终裁决。
