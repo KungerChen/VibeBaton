@@ -296,3 +296,84 @@ successful stop-and-replan sets it to `blueprint`. A failed action does not
 advance the session. A session write failure after a run starts returns `500`
 with its `run_id`; retry a keyed launch with the same key to restore the session.
 For a revision, inspect the returned child `run_id` before taking another action.
+
+## Run events
+
+Scene runs may write the three events below and may add two optional
+`task_allocated` payload keys.
+
+### `scene_domains_resolved`
+
+Written once for a scene run after the plan is built and before the plan file
+is written. Restoring from an existing plan file neither infers domains nor
+writes this event.
+
+| Field | Value |
+| --- | --- |
+| Actor | `engine` |
+| Message | `Task domains: {b} backend, {f} frontend, {c} copy` |
+| Payload | `{"tasks": {<task_id>: {"domain": "...", "source": "..."}}}` |
+
+`b`, `f`, and `c` are the numbers of tasks in the backend, frontend, and copy
+domains. Each task's `domain` is `backend`, `frontend`, or `copy`; `source`
+records the first rule that applied: `planner` (the planner set the domain),
+`paths` (the majority domain of `allowed_paths`), `text` (the majority domain
+of single-line backticked paths in the task description), or `default`
+(`backend` when none of the above applies).
+
+### `scene_fallback`
+
+Written when a scene target for a role is unavailable or a call to it does not
+succeed, before trying the next target. The event carries `task_id` and
+`milestone_id`.
+
+| Field | Value |
+| --- | --- |
+| Actor | Role name. |
+| Message | `{target} unavailable ({reason}); trying the next target for {role}` |
+| Payload | `{"role": "...", "target": "...", "reason": "..."}` |
+
+`reason` is `provider_missing` when the target names a provider that is not
+configured, `cooldown` when the provider is cooling down (before or after
+acquiring its slot), or the status returned by the call, such as
+`rate_limited`, `auth_failed`, `error`, or `timeout`. After the scene targets
+are exhausted, the role continues with the lineup and the lineup's own
+fallbacks.
+
+### `task_scene_review_unresolved`
+
+Written when the per-task scene review of a core task leaves no usable
+verdict. The task still merges and the milestone review decides. The event
+carries `task_id` and `milestone_id`.
+
+| Field | Value |
+| --- | --- |
+| Actor | The reviewer, or `engine` when no reviewer produced a verdict. |
+| Message | `Scene review left open ({reason}); the milestone review decides` |
+| Payload | `{"reason": "...", "verdict": ..., "summary": ..., "review_reject_count": 0}` |
+
+`reason` is the first case that applies: `reviewer_unavailable` (no reviewer
+could run, including sign-in expiry), `malformed_review` (the review output
+was not valid JSON), `plan_amendment` (the verdict was `PLAN_AMENDMENT`), or
+`rejects_exhausted` (the rework limit was reached and the verdict is still
+`MINOR_FIX` or `MAJOR_REWORK`). `verdict` and `summary` are `null` when no
+reviewer produced a verdict; otherwise they carry the verdict value (for
+example `MINOR_FIX`) and its summary. `review_reject_count` is the number of
+rework rounds already used.
+
+### `task_allocated`
+
+The message format is unchanged: `Allocated {task_id} to {provider}:{model}`.
+
+| Payload key | Meaning |
+| --- | --- |
+| `task_id`, `provider`, `model`, `reason`, `budget_profile`, `pinned` | Existing keys; unchanged. |
+| `scene` | Present only in scene runs: the scene ID, `<domain>_<tier>`, for example `frontend_bulk`. |
+| `domain` | Present only in scene runs: `backend`, `frontend`, or `copy`. |
+
+A run without a scene table keeps the existing payload and writes neither
+`scene` nor `domain`.
+
+None of `scene_domains_resolved`, `scene_fallback`, or
+`task_scene_review_unresolved` counts as a human intervention: they are
+written by the engine or a model role, and they never open a human decision.
