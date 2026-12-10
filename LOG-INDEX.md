@@ -330,3 +330,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261209-151500-p20-finding2-correction | 2026-12-09 | 更正：评审报错计为驳回已在 dce92d6 修复 | [LOG.md:4642](LOG.md#20261209-151500-p20-finding2-correction) | 本条提交
 20261209-165500-diagnosis-reply-paths | 2026-12-09 | 诊断报告改写诊断检出的绝对路径 | [LOG.md:4647](LOG.md#20261209-165500-diagnosis-reply-paths) | 4d9fe9d
 20261209-165800-p20-retest | 2026-12-09 | Phase 20 合入后人工复测全链通过 | [LOG.md:4654](LOG.md#20261209-165800-p20-retest) | 本条提交
+20261209-174000-final-gate-dedupe | 2026-12-09 | 终审重新跑门禁时去掉重复命令 | [LOG.md:4673](LOG.md#20261209-174000-final-gate-dedupe) | 4806fec

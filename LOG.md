@@ -4669,3 +4669,14 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 此时放置许可文件；门禁全部通过，评审通过，进入终审。终审 approve 后合入克隆的 main（`df9f351`）。
 - **未覆盖**：本次 `recommended_action` 为 null（需要人放许可文件，属于正确判断），所以没有覆盖 Studio 的「带 note 重试」按钮（由单测覆盖）；评审驳回与修复卡住两种信号也没有用真实运行触发（由夹具测试覆盖）。
 - **残留**：克隆 `D:\Projects\WorkSchedule-P20` 保留，未推送；7865 已关，许可文件已删。7860 重启到 HEAD，种子已晋升到 HEAD（diagnosis.py 的 hash 一致）。
+
+<a id="20261209-174000-final-gate-dedupe"></a>
+### [20261209-174000-final-gate-dedupe] 终审重新跑门禁时，相同命令只跑一次（4806fec）
+
+- **观察**：统计最近 5 次完成的运行，门禁占了大量墙钟时间。P20 共 4.8 小时，其中门禁 2.73 小时。终审时只要 base 有漂移（哪怕只多了一条 LOG 提交），就会把运行链上每个任务的 `verify_cmd` 和每个里程碑的 `gate_commands` 全部重跑，重复的命令也照跑：P20 终审跑了两次全量（约 40 分钟），8c6418 终审 51 条命令里有 27 条重复（全量跑了 5 次）。同一条命令在同一个集成提交上的结果相同，重复跑只耗时间。
+- **改动**：`src/vibebaton/web_server.py` 的 `_lineage_gate_commands` 按首次出现的顺序去重。`docs/guided2/lineage_contract.md` 补一句「每条不同的命令跑一次，按首次记录的顺序」。
+- **测试**：
+  - `tests/test_guided_lineage_api.py`：原用例让任务和里程碑用同一条命令并断言跑 2 次；现改为两条不同的命令，仍然证明继承的任务门禁和里程碑门禁都会跑。另新增用例：命令相同时只跑一次、只留一张回执。新用例在修复前失败。
+  - `tests/test_lineage_e2e.py`：三次运行用的是同一条假门禁，断言从 6 改为 1。
+- **验证**：两个 lineage 模块 25 项、6 项通过，全量 2557 项中只有 `test_lineage_e2e` 在改断言前失败（就是上面那条）。`test_conflict_resolver_engine` 是已知的不稳定用例，复跑通过。
+- **没做**：base 只多了与运行无关的提交（比如 LOG）时，终审能不能跳过重跑门禁。这在一般情况下不安全，没有动。
