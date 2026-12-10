@@ -1259,43 +1259,52 @@ async def _rollback_owned_base_ref(
 ) -> None:
     """Lock the ref with a Git CAS before checking which process published it."""
     win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
-    git = await asyncio.create_subprocess_exec(
-        "git", "-C", str(repo), "update-ref", "--stdin",
-        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-        env=_sanitized_git_env(), **win_no_window,
-    )
-    assert git.stdin is not None and git.stdout is not None
-    try:
-        git.stdin.write(f"start\nupdate {ref} {expected} {published}\nprepare\n".encode("utf-8"))
-        await git.stdin.drain()
-        start = await asyncio.wait_for(git.stdout.readline(), GIT_TIMEOUT_SEC)
-        prepared = await asyncio.wait_for(git.stdout.readline(), GIT_TIMEOUT_SEC)
-        if start.strip() != b"start: ok" or prepared.strip() != b"prepare: ok":
-            detail = (start + prepared).decode("utf-8", errors="replace").strip()
-            raise GitError(f"Could not prepare base ref rollback: {detail}")
-
-        latest = _git_stdout(repo, "reflog", "show", "-1", "--format=%gs", ref).rstrip("\r\n")
-        owns_ref = latest == reflog_message
-        output, _ = await asyncio.wait_for(
-            git.communicate(b"commit\n" if owns_ref else b"abort\n"), GIT_TIMEOUT_SEC,
+    # Git and its hooks can write diagnostics while stdout carries the protocol.
+    # Spool stderr to a file so even a verbose hook can finish during prepare.
+    with tempfile.TemporaryFile() as diagnostics:
+        git = await asyncio.create_subprocess_exec(
+            "git", "-C", str(repo), "update-ref", "--stdin",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=diagnostics,
+            env=_sanitized_git_env(), **win_no_window,
         )
-        if not owns_ref:
-            raise GitError("Could not confirm ownership of the latest base ref update.")
-        if git.returncode != 0 or output.strip() != b"commit: ok":
-            detail = output.decode("utf-8", errors="replace").strip()
-            raise GitError(f"Could not commit base ref rollback: {detail}")
-    except TimeoutError as exc:
-        raise GitError("Timed out waiting for the base ref rollback transaction.") from exc
-    finally:
-        if git.returncode is None:
-            # EOF lets Git abort a prepared transaction and clean up its lock.
-            git.stdin.close()
-            try:
-                await asyncio.wait_for(git.wait(), GIT_TIMEOUT_SEC)
-            except TimeoutError:
-                with suppress(ProcessLookupError):
-                    git.kill()
-                await git.wait()
+        assert git.stdin is not None and git.stdout is not None
+
+        def failure(message: str, output: bytes) -> GitError:
+            diagnostics.seek(0)
+            detail = (diagnostics.read() or output).decode("utf-8", errors="replace").strip()
+            return GitError(f"{message}: {detail}")
+
+        try:
+            git.stdin.write(f"start\nupdate {ref} {expected} {published}\nprepare\n".encode("utf-8"))
+            await git.stdin.drain()
+            start = await asyncio.wait_for(git.stdout.readline(), GIT_TIMEOUT_SEC)
+            prepared = await asyncio.wait_for(git.stdout.readline(), GIT_TIMEOUT_SEC)
+            if start.strip() != b"start: ok" or prepared.strip() != b"prepare: ok":
+                git.stdin.close()
+                output, _ = await asyncio.wait_for(git.communicate(), GIT_TIMEOUT_SEC)
+                raise failure("Could not prepare base ref rollback", start + prepared + output)
+
+            latest = _git_stdout(repo, "reflog", "show", "-1", "--format=%gs", ref).rstrip("\r\n")
+            owns_ref = latest == reflog_message
+            output, _ = await asyncio.wait_for(
+                git.communicate(b"commit\n" if owns_ref else b"abort\n"), GIT_TIMEOUT_SEC,
+            )
+            if not owns_ref:
+                raise GitError("Could not confirm ownership of the latest base ref update.")
+            if git.returncode != 0 or output.strip() != b"commit: ok":
+                raise failure("Could not commit base ref rollback", output)
+        except TimeoutError as exc:
+            raise GitError("Timed out waiting for the base ref rollback transaction.") from exc
+        finally:
+            if git.returncode is None:
+                # EOF lets Git abort a prepared transaction and clean up its lock.
+                git.stdin.close()
+                try:
+                    await asyncio.wait_for(git.wait(), GIT_TIMEOUT_SEC)
+                except TimeoutError:
+                    with suppress(ProcessLookupError):
+                        git.kill()
+                    await git.wait()
 
 
 def _restore_approval_base(
@@ -4293,16 +4302,36 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 started = _json_object(start["payload_json"])
                 approval_id = started.get("approval_id")
                 with self.server._background_approvals_lock:
-                    running = (workspace.repo, run_id, approval_id) in self.server._background_approvals
-                if not running:
-                    running = any(row["id"] == start["id"] for row in store._live_background_approvals(conn, run_id))
+                    locally_running = (workspace.repo, run_id, approval_id) in self.server._background_approvals
                 rows = conn.execute(
                     "SELECT * FROM events WHERE run_id = ? AND id > ? AND kind IN "
                     "('gate_started', 'gate_receipt', 'final_gate_approved', 'final_gate_failed', "
                     "'final_gate_rolled_back', 'lineage_rolled_back') ORDER BY id",
                     (run_id, start["id"]),
                 )
-                events = [dict(event) for event in rows]
+                terminal = gate = None
+                gates = []
+                superseded = False
+                for event in rows:
+                    kind = event["kind"]
+                    if kind in ("final_gate_rolled_back", "lineage_rolled_back"):
+                        superseded = True
+                        continue
+                    payload = _json_object(event["payload_json"])
+                    if kind in ("final_gate_approved", "final_gate_failed"):
+                        if terminal is None and payload.get("approval_id") == approval_id:
+                            terminal = kind, payload
+                        elif kind == "final_gate_approved":
+                            superseded = True
+                    elif terminal is None and payload.get("scope") == "final" and payload.get("target_id") == run_id:
+                        if kind == "gate_receipt":
+                            gates.append(_background_gate(payload))
+                        elif payload.get("approval_id") == approval_id:
+                            gate = {key: payload[key] for key in ("index", "total", "command", "log_key", "timeout_sec")}
+                            gate.update(started_at=event["created_at"], event_id=event["id"])
+                peer_running = not locally_running and terminal is None and any(
+                    row["id"] == start["id"] for row in store._live_background_approvals(conn, run_id)
+                )
 
         if run is None:
             self._send_run_not_found(run_id)
@@ -4313,28 +4342,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return
 
         approval = {"approval_id": approval_id, "started_at": start["created_at"], "result_sha": started.get("result_sha")}
-        terminal = gate = None
-        gates = []
-        superseded = False
-        for event in events:
-            kind = event["kind"]
-            if kind in ("final_gate_rolled_back", "lineage_rolled_back"):
-                superseded = True
-                continue
-            payload = _json_object(event["payload_json"])
-            if kind in ("final_gate_approved", "final_gate_failed"):
-                if terminal is None and payload.get("approval_id") == approval_id:
-                    terminal = kind, payload
-                elif kind == "final_gate_approved":
-                    superseded = True
-            elif terminal is None and payload.get("scope") == "final" and payload.get("target_id") == run_id:
-                if kind == "gate_receipt":
-                    gates.append(_background_gate(payload))
-                elif payload.get("approval_id") == approval_id:
-                    gate = {key: payload[key] for key in ("index", "total", "command", "log_key", "timeout_sec")}
-                    gate.update(started_at=event["created_at"], event_id=event["id"])
-
-        if running:
+        if locally_running or peer_running:
             approval.update(state="running", phase="gating" if gate else "integrating")
             if gate is not None:
                 approval["gate"] = gate

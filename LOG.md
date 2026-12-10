@@ -4774,3 +4774,14 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - Git 环境调整前的全量门禁返回 0。205 模块共 2606 项，跳过 16 项，冲突解析模块单独复跑通过。
 - 最终全量门禁 `python scripts/run_tests_parallel.py` 返回 0。205 个模块共 2607 项，跳过 16 项，零失败、零不稳定模块。契约关键词门禁和原版分页用例的无差异检查均通过。
 - 已在 Windows 隔离 Git、SQLite 和 HTTP 环境自测，待用户验收。可在隔离仓库对有基线漂移且第二条门禁会失败的运行发起后台批准，从 `GET /approval` 核对 `running` 到 `GATE_FAILED` 的转换和两条命令结果。回退参考为基准 `d31e1bd` 与本轮工作树差异。
+
+<a id="20261210-031500-p21-m1-approval-review"></a>
+### [20261210-031500-p21-m1-approval-review] Phase 21 M1 修复 Git 回退、日志描述符和跨实例状态
+
+- 2026-12-10 03:15 PST 开始。分支 `baton/bf346e/ms-m1`，基准 `777a25d`，工作树起始干净。本轮覆盖 M1 复审指出的三项阻塞。
+- 三项问题均在基准实现上复现。真实 Git 钩子的 stderr 审计输出使 SQLite 写入失败后 `main` 留在发布提交。已写入批准终态、执行锁仍持有时，另一 Studio 实例返回 `running`。日志路径参数重复转换返回了不同描述符。
+- `web_server.py` 从 stdout 读取 Git 事务应答，将 stderr 写入临时文件供失败诊断，并在持有 ref 锁时核对 reflog 归属。批准状态在同一 SQLite 快照内按本实例登记、匹配终态、执行锁的顺序判定。冲突写操作继续检查执行锁。
+- `assistant_tools_run.py` 每个非空页只复制一个已校验的描述符，打开失败时由调用方关闭。回归覆盖重复读取、打开失败及描述符关闭，原分页范围测试保持原样。`docs/guided2/lineage_contract.md` 同步了读取顺序。
+- Windows 上的直接回归通过 26 项。M1 专项门禁 6 个模块、198 项通过，无失败或不稳定模块。契约关键词检查输出 `missing: []`，原分页测试与 `main` 一致。
+- 全量门禁 `python scripts/run_tests_parallel.py` 返回 0。205 个模块执行 2609 项，跳过 16 项，无失败或不稳定模块。真实 Git 钩子的通过和拒绝路径均已验证，拒绝时保留 stderr 诊断并释放 ref 锁。
+- 已在 Windows 隔离 Git、SQLite 和 HTTP 环境自测，待用户验收。可在同一隔离仓库打开两个 Studio 实例，从一端发起后台批准，从另一端观察批准状态，确认两个实例最终均显示成功且 `main` 指向返回的提交。回退参考为基准 `777a25d` 与本轮工作树差异。

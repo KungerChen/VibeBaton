@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import operator
+import os
 import tempfile
 import unittest
+from contextlib import suppress
 from pathlib import Path
 from unittest.mock import patch
 
@@ -75,3 +78,47 @@ class AssistantGateLogSafetyTests(unittest.TestCase):
         with patch.object(assistant_tools_run, "open_gate_log", side_effect=open_then_link):
             with self.assertRaises(PermissionError):
                 assistant_tools_run._read_live_log_page(log, 0)
+
+    def test_each_page_closes_its_single_duplicate_even_when_open_fails(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        log = root / "gate.log"
+        log.write_text("gate output", encoding="utf-8")
+        dup, open_path = os.dup, Path.open
+        duplicates: list[int] = []
+
+        def track_dup(fd: int) -> int:
+            duplicate = dup(fd)
+            duplicates.append(duplicate)
+            return duplicate
+
+        for fail_open in (False, True):
+            def open_page(path: Path, *args, **kwargs):
+                # Windows io.open may convert the same argument more than once.
+                first, second = operator.index(path), operator.index(path)
+                self.assertEqual(first, second)
+                if fail_open:
+                    raise PermissionError("Simulated page open failure")
+                return open_path(path, *args, **kwargs)
+
+            with (
+                self.subTest(fail_open=fail_open),
+                patch.object(os, "dup", side_effect=track_dup),
+                patch.object(Path, "open", new=open_page),
+            ):
+                try:
+                    for _ in range(30):
+                        if fail_open:
+                            with self.assertRaisesRegex(PermissionError, "Simulated page open failure"):
+                                assistant_tools_run._read_live_log_page(log, 0)
+                        else:
+                            page = assistant_tools_run._read_live_log_page(log, 0)
+                            self.assertEqual(page["text"], "gate output")
+                    self.assertEqual(len(duplicates), 30)
+                    for fd in set(duplicates):
+                        with self.assertRaises(OSError):
+                            os.fstat(fd)
+                finally:
+                    for fd in set(duplicates):
+                        with suppress(OSError):
+                            os.close(fd)
+                    duplicates.clear()

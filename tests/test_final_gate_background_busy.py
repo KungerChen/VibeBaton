@@ -319,13 +319,17 @@ while not sentinel.exists():
                 raise TimeoutError("Approval cleanup was not released")
 
         check_actions_are_busy()
+        path = f"/api/runs/{run_id}/approval"
+        self.assertEqual(self.peer_request(base, path)[1]["approval"]["state"], "running")
         with patch.object(web_server, "_set_session_stage_in", side_effect=hold_session_update):
             try:
                 self.sentinel.touch()
                 self.assertTrue(commit_done.wait(20))
                 self.assertEqual(self.store.get_run(run_id)["status"], "COMPLETED")
-                self.assertEqual(self._get(f"/api/runs/{run_id}/approval")[1]["approval"]["state"], "running")
-                self.assertEqual(self.peer_request(base, f"/api/runs/{run_id}/approval")[1]["approval"]["state"], "running")
+                self.assertEqual(self._get(path)[1]["approval"]["state"], "running")
+                status, peer = self.peer_request(base, path)
+                self.assertEqual((status, peer["approval"]["state"]), (200, "succeeded"), peer)
+                self.assertEqual(peer["approval"]["result"]["merged_commit"], _git(self.repo, "rev-parse", "main"))
                 with self.assertRaises(ActiveRunError):
                     self.store.claim_run_execution(run_id)
                 check_actions_are_busy()

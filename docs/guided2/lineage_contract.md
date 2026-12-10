@@ -332,22 +332,24 @@ plus one of these five state shapes:
  "result_sha": "B", "stashed": null}
 ```
 
-The visibility rules use that latest start. A live owner returns `running`.
-A matching success remains visible while the run is `COMPLETED` and that
-approval is still current. A failure or interruption remains visible while the
-run is `READY_FOR_FINAL_GATE` with the same `result_sha` as the start. A
-rollback or another approval supersedes the attempt. Superseded attempts and
-all other cases return `approval: null`.
+The visibility rules use that latest start. A matching success remains
+visible while the run is `COMPLETED` and that approval is still current.
+A failure or interruption remains visible while the run is
+`READY_FOR_FINAL_GATE` with the same `result_sha` as the start. A rollback or
+another approval supersedes the attempt. Superseded attempts and all other
+cases return `approval: null`.
 
 Each Studio instance reads the run, approval events, and execution lock in
 one SQLite snapshot. The instance that started the worker first checks its own
 registry for the repository, run ID, and approval ID. It reports `running` until
 that entry is removed, including the interval between execution-lock release
-and registry removal. A peer instance uses the live execution lock linked to
-the approval. Once ownership ends, a matching `final_gate_approved` or
-`final_gate_failed` yields `succeeded` or `failed`.
-An attempt with neither a live owner nor a terminal event yields
-`interrupted` at read time. The next approval receives a new `approval_id`.
+and registry removal. With no local registration, a matching
+`final_gate_approved` or `final_gate_failed` yields `succeeded` or `failed`
+under the visibility rules above. When no matching terminal event exists,
+the live execution lock linked to the approval yields `running`, and the
+absence of a live lock yields `interrupted` under the same visibility rules.
+Conflicting writes still check the execution lock independently. The next
+approval receives a new `approval_id`.
 
 `phase` stays `integrating` until this approval writes its first final
 `gate_started`; it is then `gating` through the commit lock and transaction.

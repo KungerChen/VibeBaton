@@ -362,8 +362,7 @@ class _OpenedGateLogPath(type(Path())):
     _validated_fd: int
 
     def __index__(self) -> int:
-        # Path.open delegates to io.open, which accepts a descriptor and owns its close.
-        return os.dup(self._validated_fd)
+        return self._validated_fd
 
     def __fspath__(self) -> str:
         raise OSError("Gate log pages must open the validated descriptor")
@@ -380,8 +379,14 @@ def _read_live_log_page(path: Path, offset: int) -> _GateLogPage:
             if offset >= size:
                 return {"size": size, "text": "", "next_offset": None}
             opened_path = _OpenedGateLogPath(path)
-            opened_path._validated_fd = validated.fileno()
-            with opened_path.open("rb") as handle:
+            opened_path._validated_fd = os.dup(validated.fileno())
+            try:
+                # Transfer ownership only when the raw FileIO opens successfully.
+                handle = opened_path.open("rb", buffering=0)
+            except BaseException:
+                os.close(opened_path._validated_fd)
+                raise
+            with handle:
                 encoding = _gate_log_encoding(path, handle, info)
                 handle.seek(offset)
                 length = min(GATE_LOG_PAGE_BYTES, size - offset)

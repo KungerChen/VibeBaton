@@ -287,10 +287,20 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
         self.assertEqual(self.store.get_run(run_id)["status"], "READY_FOR_FINAL_GATE")
         self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
 
-    def test_approval_transaction_failure_restores_base_ref(self) -> None:
+    def test_approval_transaction_failure_restores_base_with_auditing_ref_hook(self) -> None:
         run_id = self.launch()
         self.commit_run(run_id, "feature.txt", "approved feature\n")
         base_head = _git(self.repo, "rev-parse", "main")
+        base_tree = _git(self.repo, "write-tree")
+        hook = self.repo / ".git" / "hooks" / "reference-transaction"
+        hook.write_text(
+            "#!/bin/sh\n"
+            '[ "$1" = prepared ] || exit 0\n'
+            "printf 'reference transaction audit\\n' >&2\n"
+            "exit 0\n",
+            encoding="utf-8", newline="\n",
+        )
+        hook.chmod(0o755)
         with self.store._connect() as conn:
             conn.execute(
                 "CREATE TRIGGER reject_approval BEFORE INSERT ON events WHEN NEW.kind = 'final_gate_approved' "
@@ -301,10 +311,38 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
         self.assertEqual(status, 202, body)
         failed = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
         self.assertEqual((failed["state"], failed["code"]), ("failed", "INTERNAL_ERROR"), failed)
+        self.assertNotIn("base_recovery", failed["details"], failed)
         self.assertFalse(self.store.has_run_executor(run_id))
         self.assertEqual(self.store.get_run(run_id)["status"], "READY_FOR_FINAL_GATE")
         self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
+        self.assertEqual(_git(self.repo, "symbolic-ref", "HEAD"), "refs/heads/main")
+        self.assertEqual(_git(self.repo, "write-tree"), base_tree)
+        self.assertEqual(_git(self.repo, "status", "--porcelain"), "")
         self.assertFalse((self.repo / "feature.txt").exists())
+
+    def test_ref_rollback_reports_hook_rejection_and_releases_ref_lock(self) -> None:
+        run_id = self.launch()
+        published = self.commit_run(run_id, "feature.txt", "approved feature\n")
+        ref = "refs/heads/main"
+        expected = _git(self.repo, "rev-parse", ref)
+        message = "VibeBaton approval test"
+        _git(self.repo, "update-ref", "-m", message, ref, published, expected)
+        hook = self.repo / ".git" / "hooks" / "reference-transaction"
+        hook.write_text(
+            "#!/bin/sh\n"
+            '[ "$1" = prepared ] || exit 0\n'
+            "printf 'reference transaction veto\\n' >&2\n"
+            "exit 1\n",
+            encoding="utf-8", newline="\n",
+        )
+        hook.chmod(0o755)
+        with self.assertRaisesRegex(web_server.GitError, "reference transaction veto"):
+            asyncio.run(web_server._rollback_owned_base_ref(self.repo, ref, expected, published, message))
+        self.assertEqual(_git(self.repo, "rev-parse", ref), published)
+
+        hook.unlink()
+        asyncio.run(web_server._rollback_owned_base_ref(self.repo, ref, expected, published, message))
+        self.assertEqual(_git(self.repo, "rev-parse", ref), expected)
 
     def assert_publish_timeout_recovers(self, *, after_commit: bool) -> None:
         run_id = self.launch()
