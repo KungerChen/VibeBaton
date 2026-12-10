@@ -2260,6 +2260,59 @@ def _await_executor_exit(store: StateStore, run_id: str) -> None:
         time.sleep(0.1)
 
 
+def _background_approval_in_progress(server: _CanvasHTTPServer, run_id: str) -> bool:
+    """True while a background final approval still owns this run's execution lock.
+
+    The registry covers a worker this process started. The recorded start event and
+    its missing terminal event cover a worker another process started, or one whose
+    registry entry is already being cleared while the durable state still says busy.
+    """
+    with server._background_approvals_lock:
+        if any(repo == server.repo_path and registered == run_id
+               for repo, registered, _ in server._background_approvals):
+            return True
+    store = server.store
+    run = store.get_run(run_id)
+    if run is None or run["status"] != RunStatus.READY_FOR_FINAL_GATE.value:
+        return False
+    if not store.has_run_executor(run_id):
+        return False
+    events = store.get_events(run_id, limit=-1)
+    starts = [event for event in events if event["kind"] == "final_gate_started"]
+    if not starts:
+        return False
+    latest = starts[-1]
+    approval_id = _json_object(latest["payload_json"]).get("approval_id")
+    return not any(
+        event["id"] > latest["id"]
+        and event["kind"] in ("final_gate_approved", "final_gate_failed")
+        and _json_object(event["payload_json"]).get("approval_id") == approval_id
+        for event in events
+    )
+
+
+def _background_approval_holds_stash(server: _CanvasHTTPServer, stash_sha: str) -> bool:
+    """True when a registered background approval stashed exactly this commit."""
+    with server._background_approvals_lock:
+        held = [
+            str(entry.stashed["stash_sha"]).lower()
+            for (repo, _, _), entry in server._background_approvals.items()
+            if repo == server.repo_path and entry.stashed and entry.stashed.get("stash_sha")
+        ]
+    return any(held_sha == stash_sha or held_sha.startswith(stash_sha) for held_sha in held)
+
+
+def _repo_has_background_approval(server: _CanvasHTTPServer) -> bool:
+    """True while any run in this repository has a background final approval in flight."""
+    with server._background_approvals_lock:
+        if any(repo == server.repo_path for repo, _, _ in server._background_approvals):
+            return True
+    return any(
+        _background_approval_in_progress(server, run["id"])
+        for run in server.store.list_runs(limit=20)
+    )
+
+
 def _validate_run_branch(repo: Path, run: dict[str, Any]) -> None:
     if not run["start_sha"]:
         return
@@ -2292,6 +2345,8 @@ def _post_run_control_locked(server: _CanvasHTTPServer, run_id: str, body: dict[
         raise _BadRequest("action must be pause or resume")
     if run["status"] == RunStatus.SUPERSEDED.value:
         raise RunTerminalError(run_id, run["status"])
+    if _background_approval_in_progress(server, run_id):
+        raise ActiveRunError(f"Run {run_id} is running a background final approval")
     if action == "pause":
         status, kind = RunStatus.PAUSED, "run_paused"
     else:
@@ -2395,6 +2450,8 @@ def _switch_workspace_locked(
     server: _CanvasHTTPServer, target: Path, *, include_config_default: bool = False,
 ) -> _JsonResponse:
     """Rebind the workspace under the caller's launch and configuration locks."""
+    if _repo_has_background_approval(server):
+        raise ActiveRunError("A final approval is running in the background for this repository")
     explicit = getattr(server, "explicit_config_path", None)
     try:
         loader = HotReloadConfig(find_config_path(target, explicit))
@@ -5148,6 +5205,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if not isinstance(raw_sha, str) or not re.fullmatch(r"[0-9a-f]{7,40}", raw_sha.strip(), re.IGNORECASE):
             raise _BadRequest("stash_sha must be a valid git commit SHA")
         sha = raw_sha.strip().lower()
+        if _background_approval_holds_stash(self.server, sha):
+            raise ActiveRunError(f"Stash {sha} belongs to a running background approval")
         try:
             result = restore_stashed_changes(self.server.repo_path, sha)
         except GitError as exc:
@@ -5533,6 +5592,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         timeout = payload.get("timeout_sec", 30.0)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 <= timeout <= 30:
             raise _BadRequest("timeout_sec must be a number between 0 and 30")
+        if _background_approval_in_progress(self.server, run_id):
+            raise ActiveRunError(f"Run {run_id} is running a background final approval")
         engine = OrchestrationEngine(self.server.repo_path, self.server.loader, self.server.store,
                                      credentials_path=self.server.credentials_path)
         try:
