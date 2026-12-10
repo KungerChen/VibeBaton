@@ -45,12 +45,19 @@ PERSPECTIVE_BOARDS: dict[str, tuple[str, str]] = {
     # Whether claims hold up. No Arena board measures security review, so "Safety" has no rank of its own.
     "Source & Safety": ("text_factuality", "overall"),
 }
+# The board the backend scenario's models are ranked by. Kept apart from the panel's perspectives.
+EXTRA_BOARDS: dict[str, tuple[str, str]] = {"Agentic Code": ("agent_task_outcome", "code")}
 _LOCK = threading.Lock()
 
 
 def resolve_ranking_cache_path(catalog_cache_path: str | Path | None = None) -> Path:
     """The ranking cache sits next to the model catalog cache."""
     return resolve_catalog_cache_path(catalog_cache_path).with_name("panel_ranking_cache.json")
+
+
+def resolve_scene_ranking_cache_path(catalog_cache_path: str | Path | None = None) -> Path:
+    """The scene ranking cache sits next to the panel ranking cache."""
+    return resolve_catalog_cache_path(catalog_cache_path).with_name("scene_ranking_cache.json")
 
 
 def normalize_model_name(name: str) -> str:
@@ -155,9 +162,23 @@ def read_panel_ranking(cache_path: str | Path) -> dict[str, Any] | None:
     return {"as_of": max(str(board.get("as_of") or "") for board in usable.values()), "boards": usable}
 
 
+def read_scene_ranking(catalog_cache_path: str | Path | None = None) -> dict[str, Any] | None:
+    """The panel and scene caches merged, the scene cache winning a shared board; None when neither reads."""
+    panel = read_panel_ranking(resolve_ranking_cache_path(catalog_cache_path))
+    scene = read_panel_ranking(resolve_scene_ranking_cache_path(catalog_cache_path))
+    readings = [ranking for ranking in (panel, scene) if ranking is not None]
+    if not readings:
+        return None
+    boards: dict[str, Any] = {}
+    for ranking in readings:
+        boards.update(ranking["boards"])
+    return {"as_of": max(ranking["as_of"] for ranking in readings), "boards": boards}
+
+
 def sync_panel_ranking(
     *,
     cache_path: str | Path,
+    boards: Mapping[str, tuple[str, str]] | None = None,
     fetcher: CatalogFetcher = _default_fetcher,
     now_fn: Callable[[], float] = time.time,
     timeout_sec: float = DEFAULT_SYNC_TIMEOUT_SEC,
@@ -177,15 +198,16 @@ def sync_panel_ranking(
         if (isinstance(fetched_at, (int, float)) and not future
                 and now - fetched_at < DAILY_SYNC_INTERVAL_SEC):
             return cache
+        boards = PERSPECTIVE_BOARDS if boards is None else boards
         previous = cache.get("boards") if isinstance(cache.get("boards"), dict) else {}
-        boards = {name: board for name, board in previous.items() if name in PERSPECTIVE_BOARDS}
+        current = {name: board for name, board in previous.items() if name in boards}
         errors: list[str] = []
-        for perspective, (config, category) in PERSPECTIVE_BOARDS.items():
+        for perspective, (config, category) in boards.items():
             try:
-                boards[perspective] = _fetch_board(config, category, fetcher, timeout_sec, pause)
+                current[perspective] = _fetch_board(config, category, fetcher, timeout_sec, pause)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 errors.append(f"{config}/{category}: {type(exc).__name__}: {exc}"[:200])
-        cache = {"fetched_at": fetched_at if errors else now, "boards": boards,
+        cache = {"fetched_at": fetched_at if errors else now, "boards": current,
                  "last_error": "; ".join(errors)[:600] or None}
         try:
             _write_cache(path, cache)
@@ -204,6 +226,8 @@ def start_daily_sync(
     def loop() -> None:
         while not stop_event.is_set():
             sync_panel_ranking(cache_path=cache_path, **({"fetcher": fetcher} if fetcher else {}))
+            sync_panel_ranking(cache_path=Path(cache_path).with_name("scene_ranking_cache.json"),
+                               boards=EXTRA_BOARDS, **({"fetcher": fetcher} if fetcher else {}))
             if stop_event.wait(HOURLY_CHECK_INTERVAL_SEC):
                 return
 

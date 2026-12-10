@@ -4843,3 +4843,13 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 种子快照与 HEAD 的 `engine.py`、`git_ops.py`、`web_server.py`、`diagnosis.py`、`gates.py`、`db.py` 一致。
   - `baton doctor` 七个供应方就绪；规划、核心执行、里程碑评审三个角色的冒烟调用都返回正常。
 - **未做**：README 等用户确认本期有效后再更新。
+
+<a id="20261210-071607-p22-m1-scene-remediation"></a>
+### [20261210-071607-p22-m1-scene-remediation] Phase 22 M1 场景模式评审修复
+
+- 2026-12-10 07:16 PST，按 M1 评审在 `baton/7c5fbf/ms-m1` 修复四项问题。评审无延期事项。
+- `src/vibebaton/scene_mode.py` 仅用任务描述推断文本领域，逐行配对反引号。场景表校验复用 `split_spec` 拒绝空白模型 ID，允许合法的无档位目标。默认推荐和排名补位共用场景表的四项上限，按现有顺序去重后保留首选和最多三个备用。
+- `tests/test_scene_mode.py` 逐一断言 RFC 的四个反引号示例，补测标题与描述冲突、仅标题含路径、LF 和 CRLF 下的未闭合反引号、空模型及无档位目标。用五个就绪 CLI 验证默认与排名补位的顺序、去重和整表校验。
+- `python scripts/run_tests_parallel.py --no-retry test_scene_mode` 在修复前复现四项评审问题。修复后运行 `python scripts/run_tests_parallel.py test_scene_mode test_scene_ranking test_panel_ranking test_wave2_bulk_t3 test_effort_invariants`，共 87 项，5 项跳过，0 项失败。跳过项为 Windows 符号链接权限限制和档位夹具的既有跳过条件。
+- `python scripts/run_tests_parallel.py` 退出码为 0。208 个模块共 2652 项，16 项跳过，0 个失败模块。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_wave1_engine_git_db` 首轮超时，单独复跑全部通过，门禁记为 `FLAKY`。
+- `git diff --check` 通过。状态为已自测，待里程碑复审与用户验收。回退参考为本轮修复前的里程碑提交 `aebfe43`。
