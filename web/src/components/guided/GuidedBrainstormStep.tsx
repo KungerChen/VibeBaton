@@ -33,6 +33,7 @@ import { formatRunLimitsSummary } from '../../i18n/runLimits';
 import type { LabLineupHandoff } from '../lab/labLineup';
 import { applyLabLineup } from './labLineupBridge';
 import { checkRfcReadiness } from '../../api/offlineRfc';
+import type { SceneTable } from '../../api/client';
 import type { BudgetProfile, RunLimits } from '../../types/graph';
 import { decideRfcSkip } from '../inspector/launchWizard';
 import { translateRfcSection } from '../inspector/wizard/messages';
@@ -389,6 +390,8 @@ export interface GuidedBrainstormStepProps {
   allowReplanLaunch?: boolean;
   /** Opens the place where the project budget is changed (linked from the launch confirmation). */
   onOpenBudget?(): void;
+  sceneTable?: SceneTable | null;
+  onOpenSceneSettings?(): void;
   onOpenProviders?(): void;
   launchBlockCode?: string;
   lineupDraftRef?: React.RefObject<LineupDraft | null>;
@@ -423,6 +426,7 @@ export interface LaunchRequest {
   /** Present only when the user chose the panel's specialists for this run. */
   panelists?: PanelSpecialist[];
   criterion_bindings?: CriterionBindingInput[];
+  scenes?: SceneTable;
 }
 export type LaunchPayload = LaunchRequest & { launch_request_id: string };
 
@@ -444,15 +448,24 @@ export function refreshedRecommendation(current: WorkflowRecommendation | null,
   return { ...current, ...panel };
 }
 
+function hasNonEmptySceneSlot(scenes: SceneTable | null | undefined): scenes is SceneTable {
+  if (!scenes) return false;
+  return Object.values(scenes).some(
+    (slots) => (slots?.review?.length ?? 0) > 0 || (slots?.execute?.length ?? 0) > 0,
+  );
+}
+
 /** The request for the current choices: `lean_flow: false` only when the switch is off and the run would be lean. */
 export function launchRequest(rfcMarkdown: string, lineup: WorkflowLineup, mode: WorkflowMode, preset: string | null,
   leanFlow: boolean, recommendation: Pick<WorkflowRecommendation, 'size' | 'flow'> | null,
-  panelists: PanelSpecialist[] | null = null, bindings?: LaunchBindings): LaunchRequest {
+  panelists: PanelSpecialist[] | null = null, bindings?: LaunchBindings,
+  scenes: SceneTable | null = null): LaunchRequest {
   const boundRows = bindings?.rows.flatMap(({ criterion_index, criterion_text, gate_commands, source }) =>
     source !== 'none' && gate_commands.length ? [{ criterion_index, criterion_text, gate_commands: [...gate_commands], source }] : []);
   const request: LaunchRequest = { rfc_markdown: rfcMarkdown, mode, lineup, preset,
     ...(boundRows?.length ? { criterion_bindings: boundRows } : {}),
-    ...(mode === 'panel' && panelists ? { panelists } : {}) };
+    ...(mode === 'panel' && panelists ? { panelists } : {}),
+    ...(hasNonEmptySceneSlot(scenes) ? { scenes } : {}) };
   return !leanFlow && requestFlow(request, recommendation)?.flow === 'lean' ? { ...request, lean_flow: false } : request;
 }
 
@@ -682,7 +695,7 @@ function GuidedBrainstormWithSession(props: GuidedBrainstormStepProps & { servic
 
 function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [], api, projectPath, services, guidedSession,
   onBusyChange,
-  labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, configIsDefault = false, allowReplanLaunch = false, onOpenBudget, launchBlock = null,
+  labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, configIsDefault = false, allowReplanLaunch = false, onOpenBudget, sceneTable = null, onOpenSceneSettings, launchBlock = null,
   onOpenSetup, onOpenProviders, launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
   workspaceSwitchPending = false }:
   GuidedBrainstormStepProps & { services: GuidedBrainstormServices; guidedSession: GuidedSessionState }) {
@@ -994,7 +1007,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
 
   const { bindings, changeRow } = useBindingDraft(reviewedRfc && !pendingLaunch ? markdown : null, services);
   const request = pendingLaunch ?? launchRequest(markdown, chosen, mode, preset,
-    leanFlow, activeRecommendation, panelistsForRun, bindings);
+    leanFlow, activeRecommendation, panelistsForRun, bindings, revisionLaunch ? null : sceneTable);
   const flow = revisionLaunch ? 'inherited' : requestFlow(request, activeRecommendation);
   // A saved tagged lineup can also become stale while the blueprint is unmounted.
   const budgetChanged = selectedLineup.ready && !selectedLineup.customized && selectedLineup.budget
@@ -1733,6 +1746,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             leanTeam={flow !== 'inherited' && flow?.flow === 'lean'}
             confirmation={confirmation} onConfirm={launch} onCancelConfirm={closeConfirmation}
             onBindingRowChange={pendingLaunch ? undefined : changeRow}
+            sceneModeOn={request.scenes !== undefined}
+            onOpenSceneSettings={onOpenSceneSettings}
             budget={budgetLabel} runLimits={limitsLabel} onOpenBudget={onOpenBudget} configIsDefault={configIsDefault} />
         ) : null}
         {shownRecommendation && launchBlock ? (

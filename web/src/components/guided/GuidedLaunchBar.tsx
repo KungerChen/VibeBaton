@@ -419,6 +419,8 @@ export interface GuidedLaunchBarProps {
   /** This project has no config of its own yet, so the default lineup is used. */
   configIsDefault?: boolean;
   onOpenBudget?(): void;
+  sceneModeOn?: boolean;
+  onOpenSceneSettings?: () => void;
 }
 
 /** The parent owns API calls, readiness, persisted choices, and launch idempotency. */
@@ -429,7 +431,7 @@ export function GuidedLaunchBar({
   providers, catalog, profiles, pending, disabled, locked = false, onLineupChange, onModeChange,
   onSwitch, onDismissSwitch, onLaunch, primary = true,
   flow, leanFlow, leanTeam = false, confirmation: confirmationView, onConfirm, onCancelConfirm, budget, runLimits,
-  configIsDefault, onOpenBudget,
+  configIsDefault, onOpenBudget, sceneModeOn, onOpenSceneSettings,
   onBindingRowChange, approvalPolicy: suppliedPolicy, approvalPolicyInherited: suppliedInheritance, savedLaunch: suppliedLaunch,
 }: GuidedLaunchBarProps) {
   const { locale, messages } = useI18n();
@@ -619,6 +621,24 @@ export function GuidedLaunchBar({
             </div>
           ))}
         </div>
+      ) : null}
+      {sceneModeOn ? (
+        <p className="guided-launch-bar__drawer-note" data-scene-launch-note="true">
+          {copy.lineup.sceneMode.launchLine}
+          {onOpenSceneSettings ? (
+            <>
+              {' '}
+              <button
+                type="button"
+                data-action="scene-adjust"
+                className="guided-launch-bar__link"
+                onClick={onOpenSceneSettings}
+              >
+                {copy.lineup.sceneMode.launchAdjust}
+              </button>
+            </>
+          ) : null}
+        </p>
       ) : null}
 
       {showSwitch ? (
@@ -879,6 +899,12 @@ export function GuidedLaunchBar({
                 ))}
               </ul>
             </dd>
+            {sceneModeOn ? (
+              <>
+                <dt>{copy.lineup.sceneMode.settings.switchLabel}</dt>
+                <dd data-scene-confirm-note="true">{copy.lineup.sceneMode.launchLine}</dd>
+              </>
+            ) : null}
             <dt>{copy.launch.confirmMode}{thisRunOnly}</dt>
             <dd>{confirmation.mode}</dd>
             <dt>{copy.launch.confirmFlow}{thisRunOnly}</dt>

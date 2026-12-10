@@ -692,8 +692,13 @@ async def run_provider_cli(
     default_hard_timeout: int = 1800,
     extra_env: dict[str, str] | None = None,
     pricing_settings: PricingSettings | None = None,
+    recover_startup_errors: bool = False,
 ) -> CLIResult:
-    """Execute a local CLI agent asynchronously with stdin prompt passing & stall protection."""
+    """Execute a local CLI agent asynchronously with stdin prompt passing & stall protection.
+
+    Scene routing can opt in to error results for command preparation and
+    executable startup failures so routing can continue to the next target.
+    """
     effort_error = dsh_effort_error(provider, model)
     if effort_error:
         return CLIResult(status="error", exit_code=2, stdout="", stderr=effort_error, duration_sec=0.0, command=[])
@@ -704,14 +709,19 @@ async def run_provider_cli(
     if output_file.exists():
         output_file.unlink()
 
-    cmd = format_command_template(
-        provider.command,
-        model=model,
-        workdir=workdir,
-        prompt_file=prompt_file,
-        output_file=output_file,
-        prompt=prompt,
-    )
+    try:
+        cmd = format_command_template(
+            provider.command,
+            model=model,
+            workdir=workdir,
+            prompt_file=prompt_file,
+            output_file=output_file,
+            prompt=prompt,
+        )
+    except ValueError as exc:
+        if not recover_startup_errors:
+            raise
+        return CLIResult(status="error", exit_code=2, stdout="", stderr=str(exc), duration_sec=0.0, command=[])
     if not cmd:
         return CLIResult(
             status="error",
@@ -763,35 +773,44 @@ async def run_provider_cli(
             stderr=asyncio.subprocess.PIPE,
             **subprocess_tree_options(),
         )
-    except FileNotFoundError as exc:
-        if getattr(exc, "winerror", None) == 206 or exc.errno == errno.ENAMETOOLONG:
-            return CLIResult(
-                status="error",
-                exit_code=126,
-                stdout="",
-                stderr=f'CLI command line or filename is too long (recommend prompt_via = "stdin"): {exc}',
-                duration_sec=time.monotonic() - start,
-                command=cmd,
-            )
+    except OSError as exc:
+        if recover_startup_errors and (
+            not os.path.isdir(workdir)
+            or exc.filename == str(workdir)
+            or exc.errno in (errno.ENOMEM, errno.EAGAIN, errno.EMFILE, errno.ENFILE)
+        ):
+            raise
+        winerror = getattr(exc, "winerror", None)
+        if exc.errno in (errno.E2BIG, errno.ENAMETOOLONG) or winerror == 206:
+            exit_code = 126
+            detail = f'CLI command line or filename is too long (recommend prompt_via = "stdin"): {exc}'
+        elif isinstance(exc, FileNotFoundError):
+            exit_code = 127
+            detail = f"CLI executable not found: {cmd[0]} ({exc})"
+        elif recover_startup_errors:
+            exit_code = 126
+            detail = f"CLI executable could not start: {cmd[0]} ({exc})"
+        else:
+            raise
         return CLIResult(
             status="error",
-            exit_code=127,
+            exit_code=exit_code,
             stdout="",
-            stderr=f"CLI executable not found: {cmd[0]} ({exc})",
+            stderr=detail,
             duration_sec=time.monotonic() - start,
             command=cmd,
         )
-    except OSError as exc:
-        if exc.errno in (errno.E2BIG, errno.ENAMETOOLONG) or getattr(exc, "winerror", None) == 206:
-            return CLIResult(
-                status="error",
-                exit_code=126,
-                stdout="",
-                stderr=f'CLI command line or filename is too long (recommend prompt_via = "stdin"): {exc}',
-                duration_sec=time.monotonic() - start,
-                command=cmd,
-            )
-        raise
+    except ValueError as exc:
+        if not recover_startup_errors:
+            raise
+        return CLIResult(
+            status="error",
+            exit_code=126,
+            stdout="",
+            stderr=f"CLI executable could not start: {cmd[0]} ({exc})",
+            duration_sec=time.monotonic() - start,
+            command=cmd,
+        )
 
     async def send_prompt() -> None:
         if provider.prompt_via != "stdin" or proc.stdin is None:
@@ -959,6 +978,8 @@ async def invoke_provider(
     if output_file is None:
         raise ValueError("CLI providers require an output file.")
     execute_cli = run_provider_cli if cli_executor is None else cli_executor
+    if execute_cli is not run_provider_cli:
+        kwargs.pop("recover_startup_errors", None)
     from .credentials import optional_env_for_provider  # credentials imports this module
 
     optional_env = optional_env_for_provider(provider.name, credentials_path)

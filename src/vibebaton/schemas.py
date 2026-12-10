@@ -77,6 +77,9 @@ def _string_list(data: dict[str, Any], key: str) -> list[str]:
     return list(items)
 
 
+_TASK_DOMAINS = ("backend", "frontend", "copy")
+
+
 @dataclass
 class TaskSpec:
     id: str
@@ -96,6 +99,7 @@ class TaskSpec:
     assigned_model: str | None = None
     allocation_reason: str | None = None
     pinned: bool = False
+    domain: str | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> TaskSpec:
@@ -117,6 +121,8 @@ class TaskSpec:
         default_assignee = "critical_executor" if tier == TaskTier.CRITICAL else "bulk_worker"
         default_reviewer = None if tier == TaskTier.CRITICAL else "micro_orchestrator"
 
+        raw_domain = data.get("domain")
+        domain = raw_domain.strip().lower() if isinstance(raw_domain, str) else None
         assigned_model = data.get("assigned_model")
         allocation_reason = data.get("allocation_reason")
         pinned = data.get("pinned", False)
@@ -155,11 +161,14 @@ class TaskSpec:
             assigned_model=assigned_model,
             allocation_reason=allocation_reason,
             pinned=pinned,
+            domain=domain if domain in _TASK_DOMAINS else None,
         )
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
         payload["tier"] = self.tier.value
+        if self.domain is None:
+            del payload["domain"]
         return payload
 
 

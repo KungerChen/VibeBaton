@@ -10,6 +10,7 @@ import { groupFindingsByCheck, latestPlanLint } from '../../engine/planLint';
 import { translateTier } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderModel, translateRole } from '../../i18n/presets';
+import { taskDomain } from '../../engine/taskDomain';
 import { isRunLimitKey, limitPauseNotice, limitUsageRows, resumeAllowanceLabel } from '../../i18n/runLimits';
 import { gatesForPreset, isPolicyGateKind, type ApprovalGate } from '../../policy/approvalPolicy';
 import { LIVE_EVENT_LIMIT } from '../../state/runStore';
@@ -858,6 +859,8 @@ export function RunOverviewPanel({
                 const taskId = text(task.id, `task-${index}`);
                 const taskStatus = text(task.status);
                 const role = text(task.current_role ?? task.assignee_role);
+                const domain = taskDomain(task);
+                const domainLabel = domain ? MESSAGES[locale].guided.m3.lineup.sceneMode.domains[domain] : '';
                 const timing = telemetry?.task_timings?.[taskId];
                 const taskActive = isActive && timing?.is_active === true && Number.isFinite(timing.started_at);
                 const seconds = timing ? computeLiveSeconds(timing.duration_sec, serverNow, taskActive, now) : count(task.duration_sec);
@@ -869,7 +872,7 @@ export function RunOverviewPanel({
                         <strong>{taskId} {text(task.title)}</strong>
                         <span className="context-drawer__label">
                           {[inspector.runStatuses[taskStatus] ?? taskStatus, task.tier ? translateTier(text(task.tier), locale) : '',
-                            role ? translateRole(role, locale) : ''].filter(Boolean).join(' · ')}
+                            role ? translateRole(role, locale) : '', domainLabel].filter(Boolean).join(' · ')}
                         </span>
                       </span>
                       <span className="context-drawer__row-value">{formatDurationSec(seconds, locale, taskActive)}</span>

@@ -4843,3 +4843,78 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 种子快照与 HEAD 的 `engine.py`、`git_ops.py`、`web_server.py`、`diagnosis.py`、`gates.py`、`db.py` 一致。
   - `baton doctor` 七个供应方就绪；规划、核心执行、里程碑评审三个角色的冒烟调用都返回正常。
 - **未做**：README 等用户确认本期有效后再更新。
+
+<a id="20261210-071607-p22-m1-scene-remediation"></a>
+### [20261210-071607-p22-m1-scene-remediation] Phase 22 M1 场景模式评审修复
+
+- 2026-12-10 07:16 PST，按 M1 评审在 `baton/7c5fbf/ms-m1` 修复四项问题。评审无延期事项。
+- `src/vibebaton/scene_mode.py` 仅用任务描述推断文本领域，逐行配对反引号。场景表校验复用 `split_spec` 拒绝空白模型 ID，允许合法的无档位目标。默认推荐和排名补位共用场景表的四项上限，按现有顺序去重后保留首选和最多三个备用。
+- `tests/test_scene_mode.py` 逐一断言 RFC 的四个反引号示例，补测标题与描述冲突、仅标题含路径、LF 和 CRLF 下的未闭合反引号、空模型及无档位目标。用五个就绪 CLI 验证默认与排名补位的顺序、去重和整表校验。
+- `python scripts/run_tests_parallel.py --no-retry test_scene_mode` 在修复前复现四项评审问题。修复后运行 `python scripts/run_tests_parallel.py test_scene_mode test_scene_ranking test_panel_ranking test_wave2_bulk_t3 test_effort_invariants`，共 87 项，5 项跳过，0 项失败。跳过项为 Windows 符号链接权限限制和档位夹具的既有跳过条件。
+- `python scripts/run_tests_parallel.py` 退出码为 0。208 个模块共 2652 项，16 项跳过，0 个失败模块。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_wave1_engine_git_db` 首轮超时，单独复跑全部通过，门禁记为 `FLAKY`。
+- `git diff --check` 通过。状态为已自测，待里程碑复审与用户验收。回退参考为本轮修复前的里程碑提交 `aebfe43`。
+
+<a id="20261210-084652-p22-m2-route-remediation"></a>
+### [20261210-084652-p22-m2-route-remediation] Phase 22 M2 引擎路由评审修复
+
+- 2026-12-10 08:46 PST，在 `baton/7c5fbf/ms-m2` 修复 M2 评审的四项阻断。评审无延期事项。回退参考为修复前的里程碑提交 `100c774`。
+- `src/vibebaton/cli_runner.py` 将目标程序的启动错误转成调用失败，使场景路由继续尝试备用和阵容。进程边界之外的错误仍按原流程处理。
+- `src/vibebaton/engine.py` 和 `src/vibebaton/git_ops.py` 让核心审核的 diff 与合入共用同一候选 SHA。有机械门禁时沿用回执所记录的提交。解析失败由引擎内部的结论类型标记，合法驳回按剩余预算重做。场景调用保留首个产物键，后续派发各自保存提示和输出。
+- `tests/test_scene_mode_engine.py` 使用本地 CLI 和临时 Git 仓库覆盖启动失败回退、调用证据归属、合法驳回和审核期间分支移动。修复前复现了 `WinError 216` 导致回退中断，以及合法 `MINOR_FIX` 被误判为格式错误。
+- `python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 退出码为 0，8 个模块共 117 项，0 项失败。
+- `python scripts/run_tests_parallel.py` 退出码为 0，209 个模块共 2685 项，16 项跳过，0 个失败模块。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_wave1_engine_git_db` 首轮触发超时或等待断言，逐一复跑通过，门禁记为 `FLAKY`。
+- `git diff --check` 通过。改动保留在里程碑工作树，已自测，待里程碑复审与用户验收。验证使用本地 CLI 和隔离 Git 仓库。
+
+<a id="20261210-092203-p22-m2-route-gate"></a>
+### [20261210-092203-p22-m2-route-gate] Phase 22 M2 引擎路由门禁修复
+
+- 2026-12-10 09:22 PST，按 M2 门禁反馈修复 `baton/7c5fbf/ms-m2` 的回归用例。起始工作树干净，基准提交为 `87bd86e`，前轮评审记录无延期项。
+- 门禁日志显示原用例在 Windows 等待子进程启动时触发 10 秒上限。原用例在本机单独运行通过，耗时 0.512 秒。
+- `tests/test_scene_mode_engine.py` 在子进程启动边界注入 WinError 193、WinError 216 和 `ENOEXEC`，逐一核对备用与阵容回退、调用顺序及事件。证据用例使用可控的进程输出，继续经过真实 CLI runner 和证据读写。新增场景与阵容审核者均登录失效时合入、无人工决策的回归。
+- 四项相关用例通过。`python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 退出码为 0，8 个模块共 118 项，全部首轮通过，耗时 125.496 秒。
+- `python scripts/run_tests_parallel.py` 退出码为 0，209 个模块共 2686 项，16 项跳过，0 个失败模块，耗时 1271.121 秒。场景路由模块 34 项首轮通过。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_wave1_engine_git_db` 单独重跑通过，门禁记为 `FLAKY`，与上一轮的模块名单一致。
+- `git diff --check` 通过。验证使用模拟 CLI 进程和隔离 Git 仓库。改动保留在当前里程碑工作树，已自测，待里程碑复审与用户验收。
+
+<a id="20261210-105506-p22-m2-cli-dispatch"></a>
+### [20261210-105506-p22-m2-cli-dispatch] Phase 22 M2 场景 CLI 派发边界修复
+
+- 2026-12-10 10:55 PST，在 `baton/7c5fbf/ms-m2` 按重试反馈修复两处阻断。评审无延期项，回退参考为修复前的提交 `c9d2700`。
+- 修复前用仓库 Codex 命令模板和默认 `codex_sub:gpt-6.2-sol@high+fast` 运行核心任务，模板缺少 `{speed}` 导致运行失败。另在审核阵容注入 WinError 193，复现角色备用模型被调用。
+- `src/vibebaton/engine.py` 仅为 `preferred` 循环中派发的目标启用错误转换。`src/vibebaton/cli_runner.py` 在命令格式化和可执行文件启动边界生成失败结果，由引擎记录 `role_completed` 与 `scene_fallback` 后继续路由。阵容调用沿用 M1 的异常传播行为。
+- `tests/test_scene_mode_engine.py` 从 `.baton/baton.toml` 读取原始模板，走 `execute_run` 验证备用和阵容接管。启动错误回归验证 WinError 193/216、`ENOEXEC`、`EISDIR` 和 `EACCES` 的场景回退，并核对 WinError 193 在无场景和场景回退后的阵容审核中的异常、事件与调用次数。
+- 四项相关用例通过。另从 `d03b9aa` 加载 M1 引擎和 CLI runner，与修复后的 M2 对照。无场景审核中的两版均抛出原始 WinError 193，只尝试启动阵容一次，且 `role_invoked` 事件的 actor 和 payload 一致。
+- `python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 退出码为 0。8 个模块共 120 项，全部首轮通过，耗时 125.152 秒。
+- `python scripts/run_tests_parallel.py` 退出码为 0。209 个模块共 2688 项，16 项跳过，耗时 1316.847 秒。场景路由模块 36 项首轮通过。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web` 和 `test_wave1_engine_git_db` 单独复跑均通过，门禁记为 `FLAKY`，名单与上一轮一致。
+- `git diff --check` 通过，`.baton/baton.toml` 与修复前一致。验证使用模拟子进程与隔离运行，真实供应商调用待验收。改动保留在当前里程碑工作树，已自测，待里程碑复审与用户验收。
+
+<a id="20261210-115042-p22-m2-cli-startup"></a>
+### [20261210-115042-p22-m2-cli-startup] Phase 22 M2 CLI 启动失败回退
+
+- 2026-12-10 11:50 PST，在 `baton/7c5fbf/ms-m2` 修复里程碑评审报告中的两处阻断。评审未登记延期事项，回退参考为修复前的提交 `388dd04`。
+- `src/vibebaton/cli_runner.py` 将场景目标的 WinError 740 转为可回退的调用结果。阵容派发继续抛出原始启动异常，由 CLI 启动处标明错误来源。
+- `src/vibebaton/engine.py` 在新增核心审核中将这类启动异常记为 `reviewer_unavailable`，随后合入候选 SHA。有门禁回执时使用回执绑定的 SHA，审核结论留待里程碑评审。
+- `tests/test_scene_mode_engine.py` 通过 `execute_run` 覆盖备用接管、直接回到阵容以及场景评审和阵容评审均不可用。修复前复现 WinError 740 导致两个分支失败、WinError 193 导致审核未决事件缺失。修复后两项新用例和两项异常传播用例通过，确认调用顺序、回退事件、合入 SHA 及无人工决策。
+- `python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 退出码为 0。8 个模块共 122 项，全部首轮通过，耗时 128.855 秒。
+- `python scripts/run_tests_parallel.py` 退出码为 0。209 个模块共 2690 项，16 项跳过，0 个失败模块，耗时 1375.141 秒。场景路由模块 38 项首轮通过。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web` 和 `test_wave1_engine_git_db` 首轮出现超时或等待断言，单独重跑均通过，门禁记为 `FLAKY`，名单与上一轮一致。
+- `git diff --check` 通过。验证使用子进程启动边界注入和隔离运行，真实供应商调用待验收。改动留在当前里程碑工作树，已自测，待里程碑复审与用户验收。
+
+<a id="20261210-131837-p22-m2-cli-recovery"></a>
+### [20261210-131837-p22-m2-cli-recovery] Phase 22 M2 统一场景 CLI 失败处理
+
+- 2026-12-10 13:18 PST，在 `baton/7c5fbf/ms-m2` 处理评审事件 5625。工作树起始干净，基准提交为 `fed7eaa`。通过状态库只读快照核对该里程碑的未关闭范围延期，共 0 项。
+- `src/vibebaton/engine.py` 仅在新增核心任务场景审核中为阵容启用 CLI 错误恢复。统一派发记录失败调用的 `role_completed`，并沿用阵容审核回退。审核无结论时记录 `task_scene_review_unresolved`，合入门禁回执绑定的候选 SHA。
+- `src/vibebaton/cli_runner.py` 将模板错误和可归于可执行文件的启动错误转换为可回退结果。工作目录错误和资源耗尽继续传播，默认阵容调用沿用原有异常行为。恢复参数由内置 CLI 执行器接收。
+- `tests/test_scene_mode_engine.py` 用仓库原始 Codex 模板和注入的子进程启动错误跑 `execute_run`。修复前复现模板错误导致合入失败、`ETXTBSY` 阻止备用和阵容接管、WinError 193 令时间轴调用保持打开。修复后，相关回归与 HTTP/CLI 派发兼容检查共 13 项通过。
+- 定向门禁 `python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 8 个模块共 124 项首轮通过。按 RFC Goal 7 保持全部既有测试文件零修改。
+- 后续 M2 评审回执确认本轮两项门禁均通过，并报告非法环境变量名触发的启动异常。修复见 [20261210-145503-p22-m2-env-startup](#20261210-145503-p22-m2-env-startup)。
+- `git diff --check` 通过。验证使用子进程启动边界注入和隔离运行，真实供应商调用待验收。改动留在当前里程碑工作树，已自测，待里程碑复审与用户验收。
+
+<a id="20261210-145503-p22-m2-env-startup"></a>
+### [20261210-145503-p22-m2-env-startup] Phase 22 M2 CLI 启动参数错误回退
+
+- 2026-12-10 14:55 PST，在 `baton/7c5fbf/ms-m2` 修复评审报告的唯一阻断，评审无延期项。工作树起始干净，回退参考为 `a1792e2`。
+- `src/vibebaton/cli_runner.py` 在子进程启动边界捕获参数或环境校验抛出的 `ValueError`。启用 `recover_startup_errors` 时返回调用失败，沿用现有模型回退；默认派发会抛出原始异常。
+- `tests/test_scene_mode_engine.py` 使用含等号的供应方环境变量名复现 Windows 拒绝启动。修复前，场景执行与核心审核均进入 `FAILED`。修复后，运行实际派发给阵容模型，记录 `role_completed` 和 `scene_fallback`，任务进入 `PASSED`。另验证默认派发保留异常，以及精简流程推断出前端领域后实际调用 `frontend_core.execute` 的首选模型。
+- 3 项相关用例通过。定向门禁 `python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 退出码为 0，8 个模块共 126 项首轮通过，耗时 120.359 秒。
+- 全量门禁 `python scripts/run_tests_parallel.py` 退出码为 0，209 个模块共 2694 项，16 项跳过，0 个失败模块，耗时 537.956 秒。场景路由模块 42 项首轮通过。`test_conflict_resolver_engine` 首轮超时，单独复跑 4 项通过，门禁记为 `FLAKY`。
+- `git diff --check` 通过。验证使用本地子进程启动校验、模拟模型回复和隔离运行。改动留在当前里程碑工作树，已自测，待里程碑复审与用户验收。

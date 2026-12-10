@@ -13,7 +13,7 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import replace
 from functools import partial
@@ -21,10 +21,11 @@ from itertools import count
 from pathlib import Path, PureWindowsPath
 from typing import Any, Iterator, TypedDict, TypeVar
 
-from . import cli_runner, diagnosis, evidence, plan_lint, pricing
+from . import diagnosis, evidence, plan_lint, pricing, scene_mode
 from .allocation import compute_step_up_target, parse_model_spec, resolve_task_allocation
 from .approval_policy import ApprovalPolicy, derive_preset, normalize_gates, resolve_launch_policy
 from .cli_runner import CLIResult, invoke_provider
+from .cli_runner import run_provider_cli as _default_cli_executor
 from .config import (
     BatonConfig,
     FallbackTarget,
@@ -232,6 +233,18 @@ _SMALL_PROJECT_PLAN_RULES = (
     "- The milestone `gate_commands` must include the RFC's verification command(s).\n\n"
 )
 
+_SCENE_PLAN_RULES = (
+    "## Task domains\n"
+    '- Also set every task\'s `domain` to one of "backend", "frontend", "copy". '
+    'Use "frontend" for UI components, styles, client-side state and their tests; '
+    '"copy" for work whose main output is text for people to read (documentation, README, UI strings '
+    'and i18n message files, prompt templates); "backend" for everything else (server code, CLI, scripts, '
+    'configuration, data, non-UI tests). When a task mixes kinds, choose the one most of its '
+    '`allowed_paths` belong to.\n\n'
+)
+
+_MALFORMED_REVIEW_PREFIX = "Reviewer returned malformed JSON"
+
 # Event message for each flow a small Guided run can get (``plan_flow`` reason codes).
 _PLAN_FLOW_MESSAGES = {
     "small_rfc_has_verification": (
@@ -419,6 +432,10 @@ class _ReviewerUnavailable(_ProviderQuotaExhausted):
         RuntimeError.__init__(self, f"Reviewer {actor} could not run ({result.status})" + (f": {detail}" if detail else ""))
 
 
+class _MalformedReviewVerdict(ReviewVerdict):
+    """A synthetic verdict produced when the review response fails schema validation."""
+
+
 class _TaskCommitError(GitError):
     """``commit_worktree_changes`` failed while sealing a task's changes."""
 
@@ -431,9 +448,8 @@ class ReplanFailureContext(TypedDict):
     run_summary: str
 
 
-async def run_provider_cli(provider: ProviderConfig, **kwargs: Any) -> CLIResult:
-    """Keep the engine's CLI hook backed by the shared runner."""
-    return await cli_runner.run_provider_cli(provider, **kwargs)
+# Keep the engine's CLI executor hook. The default dispatch resolves the shared runner at call time.
+run_provider_cli = _default_cli_executor
 
 
 @contextmanager
@@ -973,15 +989,17 @@ class OrchestrationEngine:
         self, run_id: str, cfg: BatonConfig, role_name: str, active_provider: ProviderConfig,
         active_model: str, full_prompt: str, workdir: Path, artifact_key: str, *,
         record_role: bool, task_id: str | None = None, milestone_id: str | None = None,
-        respect_pause: bool = False,
-    ) -> CLIResult:
+        respect_pause: bool = False, skip_on_cooldown: bool = False, preserve_artifacts: bool = False,
+        recover_cli_startup_errors: bool = False,
+    ) -> CLIResult | None:
         """Check limits, dispatch under the provider's slot and record the actual attempt."""
         rt_dir = self._runtime_dir(run_id)
         prompt_file = rt_dir / "prompts" / f"{artifact_key}.md"
-        output_file = rt_dir / "out" / f"{artifact_key}.json"
         async with self._provider_slot(active_provider):
             # Another in-flight request may set or extend the cooldown while this call waits.
-            while (cooldown := self.store.get_provider_cooldown(active_provider.name)) > 0:
+            if skip_on_cooldown and self.store.get_provider_cooldown(active_provider.name) > 0:
+                return None
+            while not skip_on_cooldown and (cooldown := self.store.get_provider_cooldown(active_provider.name)) > 0:
                 task = self.store.get_task(run_id, task_id) if task_id else None
                 if task is not None:
                     self.store.update_task(run_id, task_id, status=TaskStatus.COOLDOWN)
@@ -1025,6 +1043,22 @@ class OrchestrationEngine:
                         task_id=task_id,
                         milestone_id=milestone_id,
                     )
+            if preserve_artifacts:
+                # Keep the logical key for the first dispatch. Reserve a new prompt file
+                # for each later dispatch, including when an interrupted attempt resumes.
+                base_key = artifact_key
+                prompt_file.parent.mkdir(parents=True, exist_ok=True)
+                for dispatch_number in count(2):
+                    try:
+                        stream = prompt_file.open("x", encoding="utf-8")
+                    except FileExistsError:
+                        artifact_key = f"{base_key}_call_{dispatch_number}"
+                        prompt_file = prompt_file.with_name(f"{artifact_key}.md")
+                        continue
+                    with stream:
+                        stream.write(full_prompt)
+                    break
+            output_file = rt_dir / "out" / f"{artifact_key}.json"
             if record_role:
                 self.store.log_event(
                     run_id,
@@ -1042,8 +1076,9 @@ class OrchestrationEngine:
                 transport_model, _, effort_suffix = active_model.partition("@")
                 effort = effort_suffix or None
                 # The CLI runner saves the prompt itself; HTTP calls need it saved here.
-                prompt_file.parent.mkdir(parents=True, exist_ok=True)
-                prompt_file.write_text(full_prompt, encoding="utf-8")
+                if not preserve_artifacts:
+                    prompt_file.parent.mkdir(parents=True, exist_ok=True)
+                    prompt_file.write_text(full_prompt, encoding="utf-8")
             res = await invoke_provider(
                 active_provider,
                 model=transport_model,
@@ -1053,7 +1088,7 @@ class OrchestrationEngine:
                 prompt_file=prompt_file,
                 output_file=output_file,
                 credentials_path=self.credentials_path,
-                cli_executor=run_provider_cli,
+                cli_executor=None if run_provider_cli is _default_cli_executor else run_provider_cli,
                 pricing_settings=cfg.pricing,
                 default_stall_timeout=cfg.daemon.default_stall_timeout_sec,
                 default_hard_timeout=cfg.daemon.default_hard_timeout_sec,
@@ -1063,6 +1098,7 @@ class OrchestrationEngine:
                     "VIBEBATON_TASK_ID": task_id or "",
                     "VIBEBATON_MILESTONE_ID": milestone_id or "",
                 },
+                **({"recover_startup_errors": True} if recover_cli_startup_errors else {}),
             )
             # CLIs that reply on stdout leave no output file; save the reply the run used.
             if res.text.strip() and not (output_file.is_file() and output_file.stat().st_size):
@@ -1114,19 +1150,97 @@ class OrchestrationEngine:
         milestone_id: str | None = None,
         max_rate_limit_waits: int = 4,
         fallback_on_error: bool = False,
+        preferred: Sequence[str] = (),
+        recover_lineup_cli_errors: bool = False,
+        cfg: BatonConfig | None = None,
     ) -> tuple[CLIResult, str]:
         """Dispatch a prompt to a logical role with hot-reload, concurrency slots & quota cooldown.
 
         Authentication failures and exhausted quota waits always advance to the next fallback.
         ``fallback_on_error`` enables fallback for other errors on the normal dispatch path.
         """
-        cfg = self.cfg
-        role, provider = cfg.resolve_role(role_name, model_overrides=model_overrides)
-        if provider is None:
+        cfg = self.cfg if cfg is None else cfg
+        if role_name not in cfg.roles:
+            raise KeyError(f"Unknown role '{role_name}'. Available roles: {sorted(cfg.roles)}")
+        lineup_error: KeyError | None = None
+        try:
+            role, provider = cfg.resolve_role(role_name, model_overrides=model_overrides)
+        except KeyError as exc:
+            if not preferred and not recover_lineup_cli_errors:
+                raise
+            lineup_error = exc
+            role, provider = cfg.roles[role_name], None
+        if provider is None and not preferred and not recover_lineup_cli_errors:
             raise RuntimeError(f"Role '{role_name}' uses 'host_native' and cannot be invoked as a CLI subprocess.")
 
         system_prefix = self._load_prompt_template(role)
         full_prompt = f"{system_prefix.strip()}\n\n---\n\n{prompt}" if system_prefix.strip() else prompt
+
+        def scene_fallback(target: str, reason: str) -> None:
+            self.store.log_event(
+                run_id, "scene_fallback", actor=role_name, task_id=task_id, milestone_id=milestone_id,
+                message=f"{target} unavailable ({reason}); trying the next target for {role_name}",
+                payload={"role": role_name, "target": target, "reason": reason},
+            )
+
+        for spec in preferred:
+            if spec.partition(":")[0] not in cfg.providers:
+                scene_fallback(spec, "provider_missing")
+                continue
+            target_role, target_provider = cfg.resolve_role(role_name, model_overrides={role_name: spec})
+            if target_provider is None:
+                scene_fallback(spec, "provider_missing")
+                continue
+            if provider is not None and (target_provider.name, target_role.model) == (provider.name, role.model):
+                break
+            target = f"{target_provider.name}:{target_role.model}"
+            if self.store.get_provider_cooldown(target_provider.name) > 0:
+                scene_fallback(target, "cooldown")
+                continue
+            preferred_result = await self._dispatch_provider(
+                run_id, cfg, role_name, target_provider, target_role.model, full_prompt, workdir, artifact_key,
+                record_role=True, task_id=task_id, milestone_id=milestone_id, skip_on_cooldown=True,
+                preserve_artifacts=True, recover_cli_startup_errors=True,
+            )
+            if preferred_result is None:
+                scene_fallback(target, "cooldown")
+                continue
+            if preferred_result.status == "ok":
+                self.store.reset_provider_backoff(target_provider.name, only_if_expired=True)
+                return preferred_result, target
+            if preferred_result.status == "rate_limited":
+                wait_sec = self.store.trigger_provider_cooldown(
+                    target_provider.name,
+                    backoff_schedule=target_provider.cooldown_backoff_sec,
+                    reason=(preferred_result.stderr or preferred_result.stdout)[:240],
+                    explicit_wait_sec=preferred_result.retry_after_sec,
+                )
+                self.store.log_event(
+                    run_id,
+                    "quota_rate_limited",
+                    actor=target_provider.name,
+                    task_id=task_id,
+                    milestone_id=milestone_id,
+                    message=f"{target_provider.name} hit rate limit; cooldown {wait_sec:.1f}s",
+                    payload={"wait_sec": wait_sec, "model": target_role.model},
+                )
+            scene_fallback(target, preferred_result.status)
+
+        if lineup_error is not None:
+            if recover_lineup_cli_errors:
+                raise _ReviewerUnavailable(
+                    f"{role.provider}:{role.model}",
+                    CLIResult("error", 2, "", str(lineup_error), 0.0, []),
+                ) from lineup_error
+            raise lineup_error
+        if provider is None:
+            host_msg = f"Role '{role_name}' uses 'host_native' and cannot be invoked as a CLI subprocess."
+            if recover_lineup_cli_errors:
+                raise _ReviewerUnavailable(
+                    f"host_native:{role.model}",
+                    CLIResult("error", 2, "", host_msg, 0.0, []),
+                )
+            raise RuntimeError(host_msg)
 
         rate_limit_attempts = 0
         active_provider = provider
@@ -1138,8 +1252,10 @@ class OrchestrationEngine:
         while True:
             res = await self._dispatch_provider(
                 run_id, cfg, role_name, active_provider, active_model, full_prompt, workdir, artifact_key,
-                record_role=True, task_id=task_id, milestone_id=milestone_id,
+                record_role=True, task_id=task_id, milestone_id=milestone_id, preserve_artifacts=bool(preferred),
+                recover_cli_startup_errors=recover_lineup_cli_errors,
             )
+            assert res is not None  # The lineup waits for cooldowns.
             actor = f"{active_provider.name}:{active_model}"
             if res.status != "auth_failed":
                 last_non_auth = res, actor
@@ -1246,16 +1362,18 @@ class OrchestrationEngine:
         gate_commands: list[str] | None,
         scope_id: str,
         on_merged: Callable[[], None] | None = None,
+        source_sha: str | None = None,
     ) -> MergeResult:
         """Serialize integration merges and dispatch callbacks on the engine event loop."""
         async with self._merge_lock:
             policies = self.cfg.policies
             worktree_root = self._worktree_root()
+            squash_merge = partial(merge_branch_into, source_sha=source_sha) if source_sha else merge_branch_into
             if not policies.auto_resolve_merge_conflicts:
                 try:
                     result = merge_branch_with_resolver(
                         self.repo_path, source_branch, target_branch, commit_message, worktree_root,
-                        squash_merge=merge_branch_into,
+                        squash_merge=squash_merge,
                     )
                 except MergeConflictError as exc:
                     if not exc.conflicted_files:
@@ -1316,7 +1434,7 @@ class OrchestrationEngine:
                 resolver=resolver,
                 gate_checker=gate_checker if gate_commands else None,
                 max_attempts=policies.max_conflict_resolve_attempts,
-                squash_merge=merge_branch_into,
+                squash_merge=squash_merge,
             ))
             merged_ok = False
             try:
@@ -1776,6 +1894,7 @@ class OrchestrationEngine:
                 record_role=panel_cfg is not None or run_id in self._limited_runs,
                 respect_pause=panel_cfg is not None,
             )
+            assert res is not None  # Panel calls wait for cooldowns.
             if res.status == "rate_limited":
                 self.store.trigger_provider_cooldown(
                     name,
@@ -1803,6 +1922,15 @@ class OrchestrationEngine:
             return payload if isinstance(payload, dict) else {}
         return {}
 
+    def _run_scene_table(self, run_id: str) -> scene_mode.SceneTable | None:
+        scenes = self._guided_launch_selection(run_id).get("scenes")
+        if not isinstance(scenes, dict):
+            return None
+        try:
+            return scene_mode.validate_scene_table(scenes.get("table"))
+        except ValueError:
+            return None
+
     def _guided_project_size(self, run_id: str) -> str | None:
         """Project size the Guided page launched this run with, from its ``guided_launch_selection`` event.
 
@@ -1824,6 +1952,21 @@ class OrchestrationEngine:
                 message=(f"Small-project plan is larger than suggested: {len(plan.milestones)} milestones, "
                          f"{task_count} tasks (suggested 1 milestone, at most {_SMALL_PROJECT_MAX_TASKS} tasks)."),
             )
+
+    def _resolve_scene_domains(self, run_id: str, plan: PlanDAG) -> None:
+        tasks: dict[str, dict[str, str]] = {}
+        counts = dict.fromkeys(scene_mode.DOMAINS, 0)
+        for milestone in plan.milestones:
+            for task in milestone.tasks:
+                domain, source = scene_mode.infer_domain(task)
+                task.domain = domain
+                tasks[task.id] = {"domain": domain, "source": source}
+                counts[domain] += 1
+        b, f, c = counts["backend"], counts["frontend"], counts["copy"]
+        self.store.log_event(
+            run_id, "scene_domains_resolved", actor="engine",
+            message=f"Task domains: {b} backend, {f} frontend, {c} copy", payload={"tasks": tasks},
+        )
 
     def _lint_registered_plan(self, run_id: str, plan: PlanDAG) -> None:
         """Record advisory diagnostics when the registered plan hash changes."""
@@ -1879,6 +2022,7 @@ class OrchestrationEngine:
         plan_out = self._runtime_dir(run_id) / "01_PLAN.dag.json"
 
         size = self._guided_project_size(run_id)
+        scene_table = self._run_scene_table(run_id)
         if size == "small":
             # The per-run switch is on unless the launch turned it off.
             lean_flow = self._guided_launch_selection(run_id).get("lean_flow") is not False
@@ -1887,6 +2031,8 @@ class OrchestrationEngine:
                                  payload={"flow": flow, "reason": reason})
             if flow == "lean":
                 plan = _lean_flow_plan(rfc_text)
+                if scene_table is not None:
+                    self._resolve_scene_domains(run_id, plan)
                 plan_out.write_text(json.dumps(plan.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
                 current = self.store.get_run(run_id)["status"]
                 status = RunStatus.PAUSED if current == RunStatus.PAUSED else RunStatus.RUNNING
@@ -1900,6 +2046,7 @@ class OrchestrationEngine:
             "Write ONLY valid JSON (or save it to VIBEBATON_OUTPUT_FILE) matching keys:\n"
             "`rfc_version`, `complexity_tier`, `summary`, `milestones[{id, title, reviewer_role, gate_commands, tasks[{id, title, description, tier, assignee_role, reviewer_role, depends_on, allowed_paths, golden_example, acceptance_criteria, verify_cmd}]}]`.\n\n"
             + (_SMALL_PROJECT_PLAN_RULES if size == "small" else "")
+            + (_SCENE_PLAN_RULES if scene_table is not None else "")
             + f"# Master RFC\n\n{rfc_text}"
         )
 
@@ -1926,6 +2073,8 @@ class OrchestrationEngine:
                     plan = PlanDAG.from_dict(parsed)
                     if size == "small":
                         self._lean_small_plan(run_id, plan, actor)
+                    if scene_table is not None:
+                        self._resolve_scene_domains(run_id, plan)
                     plan_out.write_text(json.dumps(plan.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
                     current = self.store.get_run(run_id)["status"]
                     status = RunStatus.PAUSED if current == RunStatus.PAUSED else RunStatus.RUNNING
@@ -2151,6 +2300,8 @@ class OrchestrationEngine:
         overrides: dict[str, str],
         catalog: list[ModelCapability],
     ) -> bool:
+        table = self._run_scene_table(run_id)
+        domain = spec.domain or "backend"
         start_time = time.monotonic()
         branch_name = f"baton/{run_id[-6:]}/{spec.id.lower()}"
         worktree_dir = self._worktree_root() / run_id[-6:] / spec.id.lower()
@@ -2193,7 +2344,7 @@ class OrchestrationEngine:
 
         def schedule_step_up(feedback: str) -> bool:
             nonlocal step_up_target, feedback_context
-            if pin_honored or current_role in overrides:
+            if scene_id is not None or pin_honored or current_role in overrides:
                 return False
             for rung in count(1):
                 target = compute_step_up_target(*worker_target, cfg, catalog, attempt=rung)
@@ -2226,11 +2377,17 @@ class OrchestrationEngine:
         )
 
         candidate_sha: str | None = None
+        scene_candidate_sha: str | None = None
         try:
             attempt = int(previous.get("attempts") or 0)
             while True:
                 attempt += 1
                 candidate_sha = None
+                scene_candidate_sha = None
+                scene_id = scene_mode.scene_for(domain, current_role) if table is not None else None
+                exec_specs: Sequence[str] = (
+                    table[scene_id]["execute"] if table is not None and scene_id is not None else ()
+                )
                 reviewer_role = spec.reviewer_role if not escalated or review_after_escalation else None
                 task_prompt = self._build_task_prompt(
                     spec, worktree_dir, feedback_context, human_approval=human_approval, overlay=overlay,
@@ -2239,6 +2396,14 @@ class OrchestrationEngine:
                 provider, model, reason, pin_honored = self._resolve_task_worker_model(
                     planned_task, cfg, catalog, current_role, overrides, step_up_target,
                 )
+                lineup_target = provider, model
+                for target_spec in exec_specs:
+                    if target_spec.partition(":")[0] in cfg.providers:
+                        scene_role, _ = cfg.resolve_role(current_role, model_overrides={current_role: target_spec})
+                        provider, model = scene_role.provider, scene_role.model
+                        reason = f"Scene {scene_id}: {target_spec}; the lineup is the fallback."
+                        pin_honored = False
+                        break
                 worker_target = provider, model
                 tried_targets.add(worker_target)
                 spec.assigned_model = ":".join(worker_target)
@@ -2254,18 +2419,21 @@ class OrchestrationEngine:
                     escalated=1 if escalated else 0,
                     spec_json=json.dumps(spec.to_dict(), ensure_ascii=False),
                 )
+                allocation_payload = {
+                    "task_id": spec.id, "provider": provider, "model": model, "reason": reason,
+                    "budget_profile": cfg.policies.budget_profile, "pinned": spec.pinned,
+                }
+                if scene_id is not None:
+                    allocation_payload.update(scene=scene_id, domain=domain)
                 self.store.log_event(
                     run_id, "task_allocated", task_id=spec.id, milestone_id=milestone_id,
                     message=f"Allocated {spec.id} to {spec.assigned_model}",
-                    payload={
-                        "task_id": spec.id, "provider": provider, "model": model, "reason": reason,
-                        "budget_profile": cfg.policies.budget_profile, "pinned": spec.pinned,
-                    },
+                    payload=allocation_payload,
                 )
                 role = cfg.roles[current_role]
                 dispatch_overrides = overrides
-                if current_role not in overrides and worker_target != (role.provider, role.model):
-                    dispatch_overrides = {**overrides, current_role: spec.assigned_model}
+                if current_role not in overrides and lineup_target != (role.provider, role.model):
+                    dispatch_overrides = {**overrides, current_role: ":".join(lineup_target)}
                 res, actor = await self._invoke_role(
                     run_id=run_id,
                     role_name=current_role,
@@ -2275,6 +2443,7 @@ class OrchestrationEngine:
                     model_overrides=dispatch_overrides,
                     task_id=spec.id,
                     milestone_id=milestone_id,
+                    preferred=exec_specs,
                 )
                 # A quota fallback may have actually executed this attempt on another model.
                 actual_provider, _, actual_model = actor.partition(":")
@@ -2460,6 +2629,7 @@ class OrchestrationEngine:
                         task_id=spec.id,
                         milestone_id=milestone_id,
                         allowed_paths=allowed_paths,
+                        preferred=(table[scene_id]["review"] if table is not None and scene_id is not None else ()),
                     )
                     verdict = await review(artifact_key=f"{spec.id}_review_{attempt}", human_approval=human_approval)
                     self.store.update_task(run_id, spec.id, last_review_json=verdict.to_dict())
@@ -2623,6 +2793,73 @@ class OrchestrationEngine:
                             duration_sec=time.monotonic() - start_time,
                         )
                         return False
+                elif (
+                    table is not None and scene_id is not None and scene_id.endswith("_core")
+                    and spec.reviewer_role is None and self._guided_project_size(run_id) != "small"
+                    and "micro_orchestrator" in (review_cfg := self.cfg).roles and table[scene_id]["review"]
+                ):
+                    candidate_sha = candidate_sha or resolve_ref_sha(worktree_dir, "HEAD")
+                    if candidate_sha != resolve_ref_sha(worktree_dir, f"refs/heads/{branch_name}"):
+                        raise GitError(f"Task worktree HEAD is not on its task branch '{branch_name}'; refusing to merge.")
+                    scene_candidate_sha = candidate_sha
+                    self.store.update_task(run_id, spec.id, status=TaskStatus.REVIEWING)
+                    diff_text = get_diff_against(worktree_dir, base_ref=milestone_branch, head_ref=scene_candidate_sha)
+                    unresolved_reason: str | None = None
+                    try:
+                        verdict = await self._run_review(
+                            run_id=run_id, reviewer_role="micro_orchestrator", target_id=spec.id,
+                            context_title=f"Task {spec.id}: {spec.title}", acceptance_criteria=spec.acceptance_criteria,
+                            diff_text=diff_text, workdir=worktree_dir, artifact_key=f"{spec.id}_scene_review_{attempt}",
+                            overrides=overrides, task_id=spec.id, milestone_id=milestone_id, allowed_paths=allowed_paths,
+                            preferred=table[scene_id]["review"], max_rate_limit_waits=0, recover_lineup_cli_errors=True,
+                            cfg=review_cfg,
+                        )
+                    except _ProviderQuotaExhausted:
+                        verdict = None
+                        unresolved_reason = "reviewer_unavailable"
+                    else:
+                        self.store.update_task(run_id, spec.id, last_review_json=verdict.to_dict())
+                        malformed = isinstance(verdict, _MalformedReviewVerdict)
+                        if verdict.verdict == VerdictKind.PASS:
+                            self.store.log_event(
+                                run_id, "task_review_passed", actor=verdict.reviewer, task_id=spec.id,
+                                milestone_id=milestone_id, message=verdict.summary or "PASS",
+                            )
+                        elif (
+                            verdict.verdict in (VerdictKind.MINOR_FIX, VerdictKind.MAJOR_REWORK)
+                            and not malformed and review_reject_count < max_rejects
+                        ):
+                            review_reject_count += 1
+                            self_heal_count = 0
+                            self.store.update_task(
+                                run_id, spec.id, review_reject_count=review_reject_count, self_heal_count=self_heal_count,
+                            )
+                            self.store.log_event(
+                                run_id, "task_review_rejected", actor=verdict.reviewer, task_id=spec.id,
+                                milestone_id=milestone_id,
+                                message=f"{verdict.verdict.value} (#{review_reject_count}): {verdict.summary}",
+                            )
+                            feedback_context = (
+                                f"Reviewer requested {verdict.verdict.value}. Address every blocking_issue:\n"
+                                + json.dumps(verdict.to_dict(), indent=2, ensure_ascii=False)
+                            )
+                            continue
+                        elif malformed:
+                            unresolved_reason = "malformed_review"
+                        elif verdict.verdict == VerdictKind.PLAN_AMENDMENT:
+                            unresolved_reason = "plan_amendment"
+                        else:
+                            unresolved_reason = "rejects_exhausted"
+                    if unresolved_reason is not None:
+                        self.store.log_event(
+                            run_id, "task_scene_review_unresolved", actor=verdict.reviewer if verdict else "engine",
+                            task_id=spec.id, milestone_id=milestone_id,
+                            message=f"Scene review left open ({unresolved_reason}); the milestone review decides",
+                            payload={
+                                "reason": unresolved_reason, "verdict": verdict.verdict.value if verdict else None,
+                                "summary": verdict.summary if verdict else None, "review_reject_count": review_reject_count,
+                            },
+                        )
 
                 # 4. Merge verified branch into milestone branch
                 marked_passed = False
@@ -2650,9 +2887,10 @@ class OrchestrationEngine:
                     )
                     marked_passed = True
 
-                # The merge reads the task branch, so work committed elsewhere (a worker that switched
-                # branches or detached HEAD) would merge nothing and still pass.
-                if resolve_ref_sha(worktree_dir, "HEAD") != resolve_ref_sha(worktree_dir, f"refs/heads/{branch_name}"):
+                # A branch-based merge requires the executor's HEAD to match the task branch.
+                if scene_candidate_sha is None and (
+                    resolve_ref_sha(worktree_dir, "HEAD") != resolve_ref_sha(worktree_dir, f"refs/heads/{branch_name}")
+                ):
                     raise GitError(f"Task worktree HEAD is not on its task branch '{branch_name}'; refusing to merge.")
                 await self._merge_with_conflict_resolution(
                     run_id=run_id,
@@ -2662,6 +2900,7 @@ class OrchestrationEngine:
                     gate_commands=[spec.verify_cmd] if spec.verify_cmd else None,
                     scope_id=f"task_{spec.id}",
                     on_merged=_mark_task_passed,
+                    source_sha=scene_candidate_sha,
                 )
                 _mark_task_passed()
                 return True
@@ -2694,7 +2933,7 @@ class OrchestrationEngine:
             kind: DecisionKind = "general"
             if isinstance(exc, MergeConflictError):
                 kind = "merge_conflict"
-                candidate_sha = resolve_ref_sha(worktree_dir, "HEAD")
+                candidate_sha = scene_candidate_sha or resolve_ref_sha(worktree_dir, "HEAD")
                 self.store.log_event(run_id, "git_error", task_id=spec.id, message=str(exc))
             self.effective_approval_policy(run_id)
             self.store.open_decision(
@@ -3204,6 +3443,10 @@ class OrchestrationEngine:
         human_approval: dict[str, str] | None = None,
         policy_scope_note: str | None = None,
         pending_scope_deferrals: list[dict[str, Any]] | None = None,
+        preferred: Sequence[str] = (),
+        max_rate_limit_waits: int | None = None,
+        recover_lineup_cli_errors: bool = False,
+        cfg: BatonConfig | None = None,
     ) -> ReviewVerdict:
         criteria_md = "\n".join(f"- {c}" for c in acceptance_criteria) or "- Ensure correctness and cleanliness"
         scope_section = ""
@@ -3273,6 +3516,10 @@ class OrchestrationEngine:
             task_id=task_id,
             milestone_id=milestone_id,
             fallback_on_error=True,
+            preferred=preferred,
+            **({"max_rate_limit_waits": max_rate_limit_waits} if max_rate_limit_waits is not None else {}),
+            **({"recover_lineup_cli_errors": True} if recover_lineup_cli_errors else {}),
+            **({"cfg": cfg} if cfg is not None else {}),
         )
         if res.status == "rate_limited":
             raise _ProviderQuotaExhausted(actor, res)
@@ -3283,11 +3530,11 @@ class OrchestrationEngine:
             parsed = extract_json_object(res.text)
             verdict = ReviewVerdict.from_dict(parsed, default_target=target_id, default_reviewer=actor)
         except SchemaValidationError as exc:
-            return ReviewVerdict(
+            return _MalformedReviewVerdict(
                 target_id=target_id,
                 reviewer=actor,
                 verdict=VerdictKind.MINOR_FIX,
-                summary=f"Reviewer returned malformed JSON: {exc}",
+                summary=f"{_MALFORMED_REVIEW_PREFIX}: {exc}",
             )
         if policy_scope_note is not None and verdict.verdict == VerdictKind.PASS:
             raw_items = parsed.get("deferred_items")

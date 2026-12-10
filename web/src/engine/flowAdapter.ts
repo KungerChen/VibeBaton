@@ -1,4 +1,5 @@
 import type { Edge } from '@xyflow/react';
+import type { SceneDomain } from '../api/client';
 import type { BatonFlowNode } from '../components/nodes/BatonNode';
 import type { ExecutionState, WorkflowGraph, WorkflowNode } from '../types/graph';
 
@@ -48,7 +49,7 @@ function layoutDepths(graph: WorkflowGraph): Map<string, number> {
 function editableConfig(config: WorkflowNode['config']) {
   const {
     provider, model, max_loops, concurrency, pinned, assigned_model,
-    duration_sec, started_at, is_timing_active, reviewer_provider, reviewer_model, review_state,
+    duration_sec, started_at, is_timing_active, reviewer_provider, reviewer_model, review_state, domain,
   } = config ?? {};
   return {
     provider: typeof provider === 'string' ? provider : undefined,
@@ -64,6 +65,8 @@ function editableConfig(config: WorkflowNode['config']) {
     reviewer_model: typeof reviewer_model === 'string' ? reviewer_model : undefined,
     review_state: review_state === 'running' || review_state === 'passed' || review_state === 'rejected'
       ? review_state as 'running' | 'passed' | 'rejected' : undefined,
+    domain: domain === 'backend' || domain === 'frontend' || domain === 'copy'
+      ? domain as SceneDomain : undefined,
   };
 }
 

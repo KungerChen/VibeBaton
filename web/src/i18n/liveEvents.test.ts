@@ -347,3 +347,36 @@ describe('plan lint events', () => {
     }
   });
 });
+
+describe('scene mode events', () => {
+  test.each([
+    {
+      kind: 'scene_domains_resolved',
+      enLabel: 'Task Domains Set',
+      zhLabel: '任务领域已确定',
+      enSummary: "Classified each task's domain for task routing",
+      zhSummary: '已识别各任务所属领域，用于匹配场景模型',
+    },
+    {
+      kind: 'scene_fallback',
+      enLabel: 'Routed Model Fallback',
+      zhLabel: '场景模型改用后备',
+      enSummary: 'Routed model unavailable; switched to a fallback model',
+      zhSummary: '场景模型不可用，已改用后备模型',
+    },
+    {
+      kind: 'task_scene_review_unresolved',
+      enLabel: 'Per-task Review Deferred',
+      zhLabel: '场景审核转交评审',
+      enSummary: 'Per-task review was inconclusive; deferred to milestone review',
+      zhSummary: '逐任务审核未得出结论，已转交里程碑评审把关',
+    },
+  ])('localizes $kind in the label and summary tables for en and zh', ({
+    kind, enLabel, zhLabel, enSummary, zhSummary,
+  }) => {
+    expect(translateEventKind(kind, 'en')).toBe(enLabel);
+    expect(translateEventKind(kind, 'zh')).toBe(zhLabel);
+    expect(formatLiveEventMessage(kind, '', 'en')).toEqual({ summary: enSummary });
+    expect(formatLiveEventMessage(kind, '', 'zh')).toEqual({ summary: zhSummary });
+  });
+});

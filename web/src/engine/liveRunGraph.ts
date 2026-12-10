@@ -10,6 +10,7 @@ import type {
   WorkflowNode,
 } from '../types/graph';
 import { computeLiveSeconds } from './liveClock';
+import { taskDomain } from './taskDomain';
 
 export const LIVE_GRAPH_ID = '__live_run__';
 
@@ -189,7 +190,7 @@ function extractActorAssignments(snapshot: LiveRunSnapshot): {
       const match = /^Allocated\s+\S+\s+to\s+(\S+)$/.exec(msg);
       const parsed = match ? parseProviderModel(match[1]) : {};
       if (parsed.provider || parsed.model) byTaskId.set(taskId, parsed);
-    } else if ((kind === 'task_review_passed' || kind === 'task_review_rejected') && taskId) {
+    } else if ((kind === 'task_review_passed' || kind === 'task_review_rejected' || kind === 'task_scene_review_unresolved') && taskId) {
       const review = reviewByTaskId.get(taskId);
       if (review) reviewByTaskId.set(taskId, { ...review, state: kind === 'task_review_passed' ? 'passed' : 'rejected' });
     } else if ((kind === 'task_model_allocated' || kind === 'task_step_up') && msg.startsWith('{')) {
@@ -416,6 +417,7 @@ export function buildLiveRunGraph(
       const nodeId = `live-task-${taskId}`;
       const concurrency = taskAssign?.provider ? options.providerConcurrency?.[taskAssign.provider] : undefined;
       const review = reviewByTaskId.get(taskId);
+      const domain = taskDomain(task);
       nodes.push({
         id: nodeId,
         type: 'worker_node',
@@ -424,6 +426,7 @@ export function buildLiveRunGraph(
         position: { x: baseX + col * LIVE_COLUMN_GAP, y: rowY },
         config: {
           ...nodeConfig(taskAssign, telemetry?.task_timings?.[taskId]),
+          ...(domain ? { domain } : {}),
           ...(concurrency !== undefined && concurrency > 1 ? { concurrency } : {}),
           ...(review ? { reviewer_provider: review.provider, reviewer_model: review.model, review_state: review.state } : {}),
         },

@@ -652,4 +652,36 @@ describe('live task executor and reviewer', () => {
     expect(config).toMatchObject({ provider: 'codex_sub', model: 'gpt-6.2-sol@max', review_state: 'rejected' });
     expect(config?.concurrency).toBeUndefined();
   });
+
+  test('sets config.domain only when task has a legal domain and ends review-in-progress on task_scene_review_unresolved', () => {
+    const withoutDomain = buildLiveRunGraph({
+      run: { id: 'r1', status: 'RUNNING' },
+      milestones: [{ id: 'M1', idx: 0, title: 'M1', status: 'RUNNING' }],
+      tasks: [{ id: 'M1-T1', milestone_id: 'M1', title: 'Build', status: 'RUNNING', assignee_role: 'critical_executor' }],
+      events: [
+        { kind: 'role_invoked', task_id: 'M1-T1', message: 'Invoking micro_orchestrator (codex_sub/gpt-6.2-astra@xhigh)' },
+        { kind: 'task_scene_review_unresolved', task_id: 'M1-T1', message: 'Scene review left open (rejects_exhausted); the milestone review decides' },
+      ],
+      quotas: [],
+    }, 'en');
+    const noDomainCfg = taskConfig(withoutDomain)!;
+    expect('domain' in noDomainCfg).toBe(false);
+    expect(noDomainCfg.review_state).toBe('rejected');
+
+    const withDomain = buildLiveRunGraph({
+      run: { id: 'r2', status: 'RUNNING' },
+      milestones: [{ id: 'M1', idx: 0, title: 'M1', status: 'RUNNING' }],
+      tasks: [{
+        id: 'M1-T1',
+        milestone_id: 'M1',
+        title: 'UI',
+        status: 'PENDING',
+        assignee_role: 'bulk_worker',
+        spec_json: JSON.stringify({ id: 'M1-T1', domain: 'frontend' }),
+      }],
+      events: [],
+      quotas: [],
+    }, 'en');
+    expect(taskConfig(withDomain)?.domain).toBe('frontend');
+  });
 });

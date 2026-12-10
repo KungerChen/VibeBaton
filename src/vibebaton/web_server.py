@@ -35,7 +35,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import (
     __version__, assistant_config, brainstorm, case_export, cli_registry, credentials, evidence, guided_session,
-    model_catalog, panel_ranking, presets, pricing, rfc_format, studio_settings, translation, web_assistant,
+    model_catalog, panel_ranking, presets, pricing, rfc_format, scene_mode, studio_settings, translation, web_assistant,
     web_assistant_memory, web_assistant_profile, web_diagnosis,
 )
 from .approval_policy import (
@@ -227,6 +227,8 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/cli-registry/scan"), "_post_cli_registry_scan"),
     ("GET", re.compile(r"/api/studio-settings"), "_get_studio_settings"),
     ("PUT", re.compile(r"/api/studio-settings"), "_put_studio_settings"),
+    ("GET", re.compile(r"/api/scene-mode"), "_get_scene_mode"),
+    ("PUT", re.compile(r"/api/scene-mode"), "_put_scene_mode"),
     ("GET", re.compile(r"/api/anthropic-workspace"), "_get_anthropic_workspace"),
     ("PUT", re.compile(r"/api/anthropic-workspace"), "_put_anthropic_workspace"),
     ("POST", re.compile(r"/api/cli-registry/install"), "_post_cli_registry_install"),
@@ -3439,6 +3441,57 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return
         self._send_json(200, settings)
 
+    def _scene_mode_payload(self, snapshot: ReadinessSnapshot, saved: dict[str, Any]) -> dict[str, Any]:
+        cache_path = _model_catalog_cache_path(self.server.credentials_path)
+        ranking = panel_ranking.read_scene_ranking(cache_path)
+        recommended = scene_mode.recommend_scene_table(snapshot, ranking)
+        offer = scene_mode.scene_offer(snapshot)
+        saved_table = saved["table"]
+        if saved_table is not None:
+            table, adjustments = scene_mode.normalize_scene_table(saved_table, snapshot)
+        else:
+            table, adjustments = recommended["table"], []
+        return {
+            "state": saved["state"],
+            "customized": saved_table is not None,
+            "eligible": offer["eligible"],
+            "usable_models": offer["usable_models"],
+            "families": offer["families"],
+            "min_models": scene_mode.SCENE_MIN_MODELS,
+            "min_families": scene_mode.SCENE_MIN_FAMILIES,
+            "recommended": recommended,
+            "table": table,
+            "adjustments": adjustments,
+            "options": scene_mode.target_options(snapshot),
+        }
+
+    def _get_scene_mode(self) -> None:
+        snapshot = self._readiness()
+        saved = studio_settings.load_scene_mode(self.server.credentials_path)
+        self._send_json(200, self._scene_mode_payload(snapshot, saved))
+
+    def _put_scene_mode(self) -> None:
+        snapshot = self._readiness()
+        payload = self._read_json_body()
+        unknown = sorted(set(payload) - {"state", "table"})
+        if unknown:
+            raise _BadRequest(f"Unknown scene-mode field(s): {', '.join(unknown)}")
+        try:
+            with self.server.config_lock:
+                if "table" in payload:
+                    table_to_save = payload["table"]
+                else:
+                    table_to_save = studio_settings.load_scene_mode(self.server.credentials_path)["table"]
+                saved = studio_settings.save_scene_mode(
+                    self.server.credentials_path, payload.get("state"), table_to_save,
+                )
+        except ValueError as exc:
+            raise _BadRequest(str(exc)) from exc
+        except OSError:
+            self._send_json(500, {"error": "Scene mode settings could not be saved"})
+            return
+        self._send_json(200, self._scene_mode_payload(snapshot, saved))
+
     def _get_anthropic_workspace(self) -> None:
         path = credentials.default_credentials_path(self.server.credentials_path)
         self._send_json(200, {"workspace_id": studio_settings.load_anthropic_workspace_id(path)})
@@ -4775,6 +4828,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 return None
         return None
 
+    def _run_scenes(self, run: dict[str, Any]) -> dict[str, Any] | None:
+        """The scene-routing snapshot captured when this run was launched, or None."""
+        for event in reversed(self.server.store.get_events(run["id"], limit=-1)):
+            if event["kind"] == "guided_launch_selection":
+                scenes = _json_object(event["payload_json"]).get("scenes")
+                return scenes if isinstance(scenes, dict) else None
+        return None
+
     def _run_selection(self, run: dict[str, Any]) -> tuple[dict[str, Any], bool, str | None, bool | None]:
         """``(lineup, managed, preset, lean_flow)``; ``lean_flow`` is None unless the launch chose it."""
         for event in reversed(self.server.store.get_events(run["id"], limit=-1)):
@@ -4929,6 +4990,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 raise _BadRequest("lean_flow must be a boolean")
             if selected_lineup is None:
                 raise _BadRequest("lean_flow requires a lineup")
+        validated_scenes = None
+        if "scenes" in payload:
+            if selected_lineup is None:
+                raise _BadRequest("scenes requires a lineup")
+            try:
+                validated_scenes = scene_mode.validate_scene_table(payload["scenes"])
+            except ValueError as exc:
+                raise _BadRequest(str(exc)) from exc
         if "criterion_bindings" in payload and selected_lineup is None:
             raise _BadRequest("criterion_bindings requires a lineup")
         overrides = selected_lineup["model_overrides"] if selected_lineup is not None else self._lineup_overrides(payload)
@@ -4983,6 +5052,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         selection: dict[str, Any] = {"lineup": effective_lineup, "preset": preset} if selected_lineup is not None else {}
         if "lean_flow" in payload:
             selection["lean_flow"] = payload["lean_flow"]
+        if validated_scenes is not None:
+            normalized_scenes, _ = scene_mode.normalize_scene_table(validated_scenes, self._readiness())
+            if any(specs for slots in normalized_scenes.values() for specs in slots.values()):
+                selection["scenes"] = {"version": 1, "table": normalized_scenes}
         if bindings is not None:
             selection["criterion_bindings"] = bindings
         if panel is not None:
@@ -5338,6 +5411,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         selection: dict[str, Any] = {"lineup": lineup, "preset": preset} if managed else {}
         if lean_flow is not None:
             selection["lean_flow"] = lean_flow  # the revision keeps the parent's choice
+        parent_scenes = self._run_scenes(run)
+        if parent_scenes is not None:
+            selection["scenes"] = parent_scenes
         if child_bindings is not None:
             selection["criterion_bindings"] = child_bindings
         if panel is not None:

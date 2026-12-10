@@ -2,6 +2,10 @@ import { useEffect, useRef } from 'react';
 
 let active: { id: string; close(): void } | null = null;
 
+export function hasActiveOverlay(): boolean {
+  return active !== null;
+}
+
 export function closeActiveOverlay(exceptId?: string) {
   if (!active || active.id === exceptId) return;
   const previous = active;

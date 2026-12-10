@@ -1128,4 +1128,30 @@ describe('approval policy for this launch', () => {
       approval_policy: ['task_scope_amendment', 'milestone_amendment', 'final_merge'],
     });
   });
+
+  test('renders task-routing note, adjust button, and confirmation item only when sceneModeOn is true', async () => {
+    const onOpenSceneSettings = vi.fn();
+    const { container, render } = await renderInteractive({});
+
+    // Omitted -> identical output (no scene note, no adjust button)
+    expect(collectElements(container, (el) => el.attributes['data-scene-launch-note'] === 'true')).toEqual([]);
+    expect(collectElements(container, (el) => el.attributes['data-action'] === 'scene-adjust')).toEqual([]);
+
+    // sceneModeOn without callback -> note and confirmation item rendered, no adjust button
+    await render({ sceneModeOn: true, confirmation: view });
+    const [note] = collectElements(container, (el) => el.attributes['data-scene-launch-note'] === 'true');
+    const [confirmItem] = collectElements(container, (el) => el.attributes['data-scene-confirm-note'] === 'true');
+    expect(note?.textContent).toContain(m3.lineup.sceneMode.launchLine);
+    expect(confirmItem?.textContent).toContain(m3.lineup.sceneMode.launchLine);
+    expect(collectElements(container, (el) => el.attributes['data-action'] === 'scene-adjust')).toEqual([]);
+
+    // With onOpenSceneSettings -> adjust button rendered outside confirmation card and invokes callback
+    await render({ sceneModeOn: true, onOpenSceneSettings, confirmation: view });
+    const adjustButtons = collectElements(container, (el) => el.attributes['data-action'] === 'scene-adjust');
+    expect(adjustButtons.length).toBe(1);
+    await act(async () => {
+      adjustButtons[0].dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
+    });
+    expect(onOpenSceneSettings).toHaveBeenCalledTimes(1);
+  });
 });

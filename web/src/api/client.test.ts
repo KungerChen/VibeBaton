@@ -1617,3 +1617,59 @@ test('finalizeRun forwards stash_dirty only when true and restoreWorkspaceStash 
     ['/api/workspace/stash/restore', jsonRequest('POST', { stash_sha: '1234567890abcdef' })],
   ]);
 });
+
+test('getSceneMode and updateSceneMode call /api/scene-mode in local mode and return inert response in demo mode', async () => {
+  const empty = {
+    backend_core: { review: [], execute: [] },
+    backend_bulk: { review: [], execute: [] },
+    frontend_core: { review: [], execute: [] },
+    frontend_bulk: { review: [], execute: [] },
+    copy_core: { review: [], execute: [] },
+    copy_bulk: { review: [], execute: [] },
+  };
+  const sample = {
+    state: 'unset' as const,
+    customized: false,
+    eligible: true,
+    usable_models: 5,
+    families: 2,
+    min_models: 4,
+    min_families: 2,
+    recommended: { table: empty, sources: {}, ranking_as_of: null },
+    table: empty,
+    adjustments: [],
+    options: [],
+  };
+  const fetchImpl = healthyFetch()
+    .mockResolvedValueOnce(Response.json(sample))
+    .mockResolvedValueOnce(Response.json({ ...sample, state: 'on' }));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  await expect(client.getSceneMode()).resolves.toEqual(sample);
+  await expect(client.updateSceneMode({ state: 'on', table: null })).resolves.toMatchObject({ state: 'on' });
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([
+    ['/api/scene-mode', { method: 'GET' }],
+    ['/api/scene-mode', jsonRequest('PUT', { state: 'on', table: null })],
+  ]);
+
+  const demoFetch = vi.fn<typeof fetch>().mockRejectedValue(new Error('offline'));
+  const demo = new BatonApiClient('', demoFetch);
+  await demo.init();
+  demoFetch.mockClear();
+  await expect(demo.getSceneMode()).resolves.toEqual({
+    state: 'off',
+    customized: false,
+    eligible: false,
+    usable_models: 0,
+    families: 0,
+    min_models: 4,
+    min_families: 2,
+    recommended: { table: empty, sources: {}, ranking_as_of: null },
+    table: empty,
+    adjustments: [],
+    options: [],
+  });
+  await expect(demo.updateSceneMode({ state: 'on' })).resolves.toMatchObject({ state: 'off', eligible: false });
+  expect(demoFetch).not.toHaveBeenCalled();
+});
