@@ -331,3 +331,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261209-165500-diagnosis-reply-paths | 2026-12-09 | 诊断报告改写诊断检出的绝对路径 | [LOG.md:4647](LOG.md#20261209-165500-diagnosis-reply-paths) | 4d9fe9d
 20261209-165800-p20-retest | 2026-12-09 | Phase 20 合入后人工复测全链通过 | [LOG.md:4654](LOG.md#20261209-165800-p20-retest) | 本条提交
 20261209-174000-final-gate-dedupe | 2026-12-09 | 终审重新跑门禁时去掉重复命令 | [LOG.md:4673](LOG.md#20261209-174000-final-gate-dedupe) | 4806fec
+20261209-184500-gate-bytecode-experiment | 2026-12-09 | 实验：门禁禁用字节码不是变慢主因（不改） | [LOG.md:4684](LOG.md#20261209-184500-gate-bytecode-experiment) | 本条提交

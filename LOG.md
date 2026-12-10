@@ -4680,3 +4680,10 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - `tests/test_lineage_e2e.py`：三次运行用的是同一条假门禁，断言从 6 改为 1。
 - **验证**：两个 lineage 模块 25 项、6 项通过，全量 2557 项中只有 `test_lineage_e2e` 在改断言前失败（就是上面那条）。`test_conflict_resolver_engine` 是已知的不稳定用例，复跑通过。
 - **没做**：base 只多了与运行无关的提交（比如 LOG）时，终审能不能跳过重跑门禁。这在一般情况下不安全，没有动。
+
+<a id="20261209-184500-gate-bytecode-experiment"></a>
+### [20261209-184500-gate-bytecode-experiment] 实验：门禁禁用字节码不是运行内全量变慢的主因（不改）
+
+- **疑问**：运行内的 `run_tests_parallel` 门禁要 15–20 分钟（P20 从 14.5 分钟涨到 20.7 分钟），单独跑约 6–12 分钟。门禁环境自种子起就设了 `PYTHONDONTWRITEBYTECODE=1`，怀疑约 200 个模块进程每次都从源码重新编译。
+- **实验**：在两个全新工作树上各跑一次全量，代码都是 HEAD。A 设 `PYTHONDONTWRITEBYTECODE=1`（与门禁一致），用时 725 秒；B 改设 `PYTHONPYCACHEPREFIX`（缓存放在工作树外），用时 675 秒。两次都只有 `test_web_fullstack` 失败（新工作树没有前端构建产物，主仓库里通过）。
+- **结论**：只快约 7%，不是主因，所以不改门禁环境。运行内变慢更可能来自同时运行的执行者和其他会话抢占 CPU，没有进一步查证。
