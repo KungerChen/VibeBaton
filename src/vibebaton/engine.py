@@ -2247,6 +2247,8 @@ class OrchestrationEngine:
         overrides: dict[str, str],
         catalog: list[ModelCapability],
     ) -> bool:
+        table = self._run_scene_table(run_id)
+        domain = spec.domain or "backend"
         start_time = time.monotonic()
         branch_name = f"baton/{run_id[-6:]}/{spec.id.lower()}"
         worktree_dir = self._worktree_root() / run_id[-6:] / spec.id.lower()
@@ -2289,7 +2291,7 @@ class OrchestrationEngine:
 
         def schedule_step_up(feedback: str) -> bool:
             nonlocal step_up_target, feedback_context
-            if pin_honored or current_role in overrides:
+            if scene_id is not None or pin_honored or current_role in overrides:
                 return False
             for rung in count(1):
                 target = compute_step_up_target(*worker_target, cfg, catalog, attempt=rung)
@@ -2327,6 +2329,10 @@ class OrchestrationEngine:
             while True:
                 attempt += 1
                 candidate_sha = None
+                scene_id = scene_mode.scene_for(domain, current_role) if table is not None else None
+                exec_specs: Sequence[str] = (
+                    table[scene_id]["execute"] if table is not None and scene_id is not None else ()
+                )
                 reviewer_role = spec.reviewer_role if not escalated or review_after_escalation else None
                 task_prompt = self._build_task_prompt(
                     spec, worktree_dir, feedback_context, human_approval=human_approval, overlay=overlay,
@@ -2335,6 +2341,14 @@ class OrchestrationEngine:
                 provider, model, reason, pin_honored = self._resolve_task_worker_model(
                     planned_task, cfg, catalog, current_role, overrides, step_up_target,
                 )
+                lineup_target = provider, model
+                for target_spec in exec_specs:
+                    if target_spec.partition(":")[0] in cfg.providers:
+                        scene_role, _ = cfg.resolve_role(current_role, model_overrides={current_role: target_spec})
+                        provider, model = scene_role.provider, scene_role.model
+                        reason = f"Scene {scene_id}: {target_spec}; the lineup is the fallback."
+                        pin_honored = False
+                        break
                 worker_target = provider, model
                 tried_targets.add(worker_target)
                 spec.assigned_model = ":".join(worker_target)
@@ -2350,18 +2364,21 @@ class OrchestrationEngine:
                     escalated=1 if escalated else 0,
                     spec_json=json.dumps(spec.to_dict(), ensure_ascii=False),
                 )
+                allocation_payload = {
+                    "task_id": spec.id, "provider": provider, "model": model, "reason": reason,
+                    "budget_profile": cfg.policies.budget_profile, "pinned": spec.pinned,
+                }
+                if scene_id is not None:
+                    allocation_payload.update(scene=scene_id, domain=domain)
                 self.store.log_event(
                     run_id, "task_allocated", task_id=spec.id, milestone_id=milestone_id,
                     message=f"Allocated {spec.id} to {spec.assigned_model}",
-                    payload={
-                        "task_id": spec.id, "provider": provider, "model": model, "reason": reason,
-                        "budget_profile": cfg.policies.budget_profile, "pinned": spec.pinned,
-                    },
+                    payload=allocation_payload,
                 )
                 role = cfg.roles[current_role]
                 dispatch_overrides = overrides
-                if current_role not in overrides and worker_target != (role.provider, role.model):
-                    dispatch_overrides = {**overrides, current_role: spec.assigned_model}
+                if current_role not in overrides and lineup_target != (role.provider, role.model):
+                    dispatch_overrides = {**overrides, current_role: ":".join(lineup_target)}
                 res, actor = await self._invoke_role(
                     run_id=run_id,
                     role_name=current_role,
@@ -2371,6 +2388,7 @@ class OrchestrationEngine:
                     model_overrides=dispatch_overrides,
                     task_id=spec.id,
                     milestone_id=milestone_id,
+                    preferred=exec_specs,
                 )
                 # A quota fallback may have actually executed this attempt on another model.
                 actual_provider, _, actual_model = actor.partition(":")
@@ -2556,6 +2574,7 @@ class OrchestrationEngine:
                         task_id=spec.id,
                         milestone_id=milestone_id,
                         allowed_paths=allowed_paths,
+                        preferred=(table[scene_id]["review"] if table is not None and scene_id is not None else ()),
                     )
                     verdict = await review(artifact_key=f"{spec.id}_review_{attempt}", human_approval=human_approval)
                     self.store.update_task(run_id, spec.id, last_review_json=verdict.to_dict())
@@ -2719,6 +2738,68 @@ class OrchestrationEngine:
                             duration_sec=time.monotonic() - start_time,
                         )
                         return False
+                elif (
+                    table is not None and scene_id is not None and scene_id.endswith("_core")
+                    and spec.reviewer_role is None and self._guided_project_size(run_id) != "small"
+                    and "micro_orchestrator" in cfg.roles and table[scene_id]["review"]
+                ):
+                    self.store.update_task(run_id, spec.id, status=TaskStatus.REVIEWING)
+                    diff_text = get_diff_against(worktree_dir, base_ref=milestone_branch)
+                    unresolved_reason: str | None = None
+                    try:
+                        verdict = await self._run_review(
+                            run_id=run_id, reviewer_role="micro_orchestrator", target_id=spec.id,
+                            context_title=f"Task {spec.id}: {spec.title}", acceptance_criteria=spec.acceptance_criteria,
+                            diff_text=diff_text, workdir=worktree_dir, artifact_key=f"{spec.id}_scene_review_{attempt}",
+                            overrides=overrides, task_id=spec.id, milestone_id=milestone_id, allowed_paths=allowed_paths,
+                            preferred=table[scene_id]["review"], max_rate_limit_waits=0,
+                        )
+                    except (_ProviderQuotaExhausted, _ReviewerUnavailable):
+                        verdict = None
+                        unresolved_reason = "reviewer_unavailable"
+                    else:
+                        self.store.update_task(run_id, spec.id, last_review_json=verdict.to_dict())
+                        malformed = verdict.summary.startswith(_MALFORMED_REVIEW_PREFIX)
+                        if verdict.verdict == VerdictKind.PASS:
+                            self.store.log_event(
+                                run_id, "task_review_passed", actor=verdict.reviewer, task_id=spec.id,
+                                milestone_id=milestone_id, message=verdict.summary or "PASS",
+                            )
+                        elif (
+                            verdict.verdict in (VerdictKind.MINOR_FIX, VerdictKind.MAJOR_REWORK)
+                            and not malformed and review_reject_count < max_rejects
+                        ):
+                            review_reject_count += 1
+                            self_heal_count = 0
+                            self.store.update_task(
+                                run_id, spec.id, review_reject_count=review_reject_count, self_heal_count=self_heal_count,
+                            )
+                            self.store.log_event(
+                                run_id, "task_review_rejected", actor=verdict.reviewer, task_id=spec.id,
+                                milestone_id=milestone_id,
+                                message=f"{verdict.verdict.value} (#{review_reject_count}): {verdict.summary}",
+                            )
+                            feedback_context = (
+                                f"Reviewer requested {verdict.verdict.value}. Address every blocking_issue:\n"
+                                + json.dumps(verdict.to_dict(), indent=2, ensure_ascii=False)
+                            )
+                            continue
+                        elif malformed:
+                            unresolved_reason = "malformed_review"
+                        elif verdict.verdict == VerdictKind.PLAN_AMENDMENT:
+                            unresolved_reason = "plan_amendment"
+                        else:
+                            unresolved_reason = "rejects_exhausted"
+                    if unresolved_reason is not None:
+                        self.store.log_event(
+                            run_id, "task_scene_review_unresolved", actor=verdict.reviewer if verdict else "engine",
+                            task_id=spec.id, milestone_id=milestone_id,
+                            message=f"Scene review left open ({unresolved_reason}); the milestone review decides",
+                            payload={
+                                "reason": unresolved_reason, "verdict": verdict.verdict.value if verdict else None,
+                                "summary": verdict.summary if verdict else None, "review_reject_count": review_reject_count,
+                            },
+                        )
 
                 # 4. Merge verified branch into milestone branch
                 marked_passed = False

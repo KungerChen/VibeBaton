@@ -14,7 +14,8 @@ from vibebaton import scene_mode
 from vibebaton.cli_runner import CLIResult, CLIStatus
 from vibebaton.config import ProviderConfig
 from vibebaton.engine import _SCENE_PLAN_RULES, _SMALL_PROJECT_PLAN_RULES
-from vibebaton.schemas import PlanDAG, RunStatus, VerdictKind
+from vibebaton.gates import GateSuiteResult
+from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus, TaskTier, VerdictKind
 
 
 PRIMARY = "primary:frontend-model"
@@ -330,3 +331,314 @@ class SceneReviewTests(SceneEngineHarness):
             ("micro_orchestrator", "lineup", "micro_orchestrator-lineup"),
             ("micro_orchestrator", "backup", "alternate-model"),
         ])
+
+
+class SceneTaskTests(SceneEngineHarness):
+    backend_execute = "primary:backend-model"
+    core_scenes: scene_mode.SceneTable = {
+        "backend_core": {"execute": [backend_execute], "review": [BACKUP]},
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.core_task = TaskSpec(
+            "T1", "Build API", tier=TaskTier.CRITICAL, assignee_role="critical_executor", reviewer_role=None,
+        )
+        self.diff = self.enterContext(patch("vibebaton.engine.get_diff_against", return_value="Fixture diff"))
+        self.enterContext(patch.object(self.engine, "_run_milestone_gate_and_review", return_value=True))
+        self.enterContext(patch("vibebaton.engine.asyncio.sleep", side_effect=AssertionError("Unexpected cooldown wait")))
+
+    async def execute(
+        self, task: TaskSpec, table: scene_mode.SceneTable | None, *,
+        size: str = "medium", model_overrides: dict[str, str] | None = None,
+    ) -> str:
+        plan_path = self.repo / "task-plan.json"
+        plan = PlanDAG("v1", "M", [MilestoneSpec("M1", "Build", tasks=[task])])
+        plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
+        selection = {"scenes": {"version": 1, "table": table}} if table is not None else {}
+        run_id = self.launch(size, plan_path=plan_path, model_overrides=model_overrides, **selection)
+        await self.engine.execute_run(run_id)
+        return run_id
+
+    def assert_merged(self, run_id: str) -> None:
+        run = self.store.get_run(run_id)
+        self.assertEqual(run["status"], RunStatus.READY_FOR_FINAL_GATE.value, run["summary"])
+        self.assertEqual(self.store.get_task(run_id, "T1")["status"], TaskStatus.PASSED.value)
+        (event,) = self.events(run_id, "task_passed")
+        self.assertEqual((event["task_id"], event["milestone_id"]), ("T1", "M1"))
+        self.assertEqual(self.store.list_open_decisions(run_id), [])
+        self.assertEqual(self.events(run_id, "waiting_human_decision"), [])
+
+    def script_reviews(self, *verdicts: VerdictKind) -> None:
+        replies = iter(verdicts)
+
+        async def scripted_cli(
+            provider: ProviderConfig, *, model: str, prompt: str, extra_env: dict[str, str], **kwargs: object,
+        ) -> CLIResult:
+            if extra_env["VIBEBATON_ROLE"] == "micro_orchestrator":
+                self.role_results["micro_orchestrator"] = verdict_result(next(replies).value)
+            return await self.call_cli(provider, model=model, prompt=prompt, extra_env=extra_env, **kwargs)
+
+        self.cli.side_effect = scripted_cli
+
+    def assert_unresolved(
+        self, run_id: str, reason: str, verdict: VerdictKind | None, *, rejects: int = 0,
+    ) -> None:
+        (event,) = self.events(run_id, "task_scene_review_unresolved")
+        task = self.store.get_task(run_id, "T1")
+        saved = json.loads(task["last_review_json"]) if verdict is not None else None
+        actor = saved["reviewer"] if saved is not None else "engine"
+        self.assertEqual((event["actor"], event["task_id"], event["milestone_id"]), (actor, "T1", "M1"))
+        self.assertEqual(event["message"], f"Scene review left open ({reason}); the milestone review decides")
+        self.assertEqual(json.loads(event["payload_json"]), {
+            "reason": reason, "verdict": verdict.value if verdict is not None else None,
+            "summary": saved["summary"] if saved is not None else None, "review_reject_count": rejects,
+        })
+        if saved is not None:
+            self.assertEqual(saved["verdict"], verdict.value)
+        self.assertEqual(task["review_reject_count"], rejects)
+        self.assert_merged(run_id)
+
+    async def test_frontend_bulk_allocation_keeps_message_format_and_describes_scene(self) -> None:
+        task = TaskSpec("T1", "Settings page", domain="frontend", reviewer_role=None)
+        table = {"frontend_bulk": {"execute": [PRIMARY, BACKUP], "review": []}}
+
+        run_id = await self.execute(task, table)
+
+        self.assertEqual(self.calls, [("bulk_worker", "primary", "frontend-model")])
+        (allocation,) = self.events(run_id, "task_allocated")
+        self.assertEqual(allocation["message"], f"Allocated T1 to {PRIMARY}")
+        self.assertEqual(json.loads(allocation["payload_json"]), {
+            "task_id": "T1", "provider": "primary", "model": "frontend-model", "budget_profile": "balanced",
+            "reason": f"Scene frontend_bulk: {PRIMARY}; the lineup is the fallback.",
+            "pinned": False, "scene": "frontend_bulk", "domain": "frontend",
+        })
+        self.assert_merged(run_id)
+
+    async def test_execution_error_falls_back_to_lineup(self) -> None:
+        task = TaskSpec("T1", "Settings page", domain="frontend", reviewer_role=None)
+        self.target_results[PRIMARY] = cli_result("error")
+
+        run_id = await self.execute(task, {"frontend_bulk": {"execute": [PRIMARY]}})
+
+        self.assertEqual(self.calls, [
+            ("bulk_worker", "primary", "frontend-model"), ("bulk_worker", "lineup", "bulk_worker-lineup"),
+        ])
+        (fallback,) = self.events(run_id, "scene_fallback")
+        self.assertEqual(json.loads(fallback["payload_json"]), {"role": "bulk_worker", "target": PRIMARY, "reason": "error"})
+        self.assertEqual(self.events(run_id, "task_exec_error"), [])
+        self.assert_merged(run_id)
+
+    async def test_missing_provider_allocates_next_configured_target_or_lineup(self) -> None:
+        task = TaskSpec("T1", "Settings page", domain="frontend", reviewer_role=None)
+        missing = "missing:frontend-model"
+        for targets, provider, model in (
+            ([missing, BACKUP], "backup", "alternate-model"),
+            ([missing], "lineup", "bulk_worker-lineup"),
+        ):
+            with self.subTest(targets=targets):
+                self.calls.clear()
+                run_id = await self.execute(task, {"frontend_bulk": {"execute": targets}})
+
+                self.assertEqual(self.calls, [("bulk_worker", provider, model)])
+                (allocation,) = self.events(run_id, "task_allocated")
+                payload = json.loads(allocation["payload_json"])
+                self.assertEqual((payload["provider"], payload["model"]), (provider, model))
+                self.assertEqual(allocation["message"], f"Allocated T1 to {provider}:{model}")
+                (fallback,) = self.events(run_id, "scene_fallback")
+                self.assertEqual(json.loads(fallback["payload_json"]), {
+                    "role": "bulk_worker", "target": missing, "reason": "provider_missing",
+                })
+                self.assert_merged(run_id)
+
+    async def test_execution_error_falls_back_to_resolved_pin_without_role_override(self) -> None:
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        config["roles"]["bulk_worker"]["fallback"] = [{"provider": "lineup", "model": "pinned-model"}]
+        self.config_path.write_text(json.dumps(config), encoding="utf-8")
+        self.engine.config_loader.reload(force=True)
+        task = TaskSpec(
+            "T1", "Settings page", domain="frontend", reviewer_role=None,
+            assigned_model="lineup:pinned-model", pinned=True,
+        )
+        self.target_results[PRIMARY] = cli_result("error")
+
+        run_id = await self.execute(task, {"frontend_bulk": {"execute": [PRIMARY]}}, model_overrides={})
+
+        self.assertEqual(self.calls, [
+            ("bulk_worker", "primary", "frontend-model"), ("bulk_worker", "lineup", "pinned-model"),
+        ])
+        self.assertEqual(len(self.events(run_id, "scene_fallback")), 1)
+        self.assert_merged(run_id)
+
+    async def test_unoverridden_role_uses_config_default_and_does_not_step_up(self) -> None:
+        task = TaskSpec(
+            "T1", "Settings page", domain="frontend", reviewer_role=None, verify_cmd="verify", max_self_heal=1,
+        )
+        table = {"frontend_bulk": {"execute": [PRIMARY]}, "frontend_core": {"execute": [BACKUP]}}
+        overrides = {role: target for role, target in LINEUP_OVERRIDES.items() if role != "bulk_worker"}
+        self.target_results[PRIMARY] = cli_result("error")
+        passing = GateSuiteResult(True, [])
+        failing = GateSuiteResult(False, [])
+        with (
+            patch("vibebaton.engine.run_gate_suite", side_effect=[failing, failing, passing]),
+            patch("vibebaton.engine.compute_step_up_target", return_value=("configured", "higher-effort")) as step_up,
+        ):
+            run_id = await self.execute(task, table, model_overrides=overrides)
+
+        self.assertEqual(self.calls, [
+            ("bulk_worker", "primary", "frontend-model"), ("bulk_worker", "configured", "bulk_worker-default"),
+            ("bulk_worker", "primary", "frontend-model"), ("bulk_worker", "configured", "bulk_worker-default"),
+            ("critical_executor", "backup", "alternate-model"),
+        ])
+        self.assertEqual(len(self.events(run_id, "mechanical_gate_caught")), 2)
+        self.assertEqual(len(self.events(run_id, "task_escalated")), 1)
+        self.assertEqual(self.events(run_id, "task_step_up"), [])
+        step_up.assert_not_called()
+        allocations = [json.loads(e["payload_json"]) for e in self.events(run_id, "task_allocated")]
+        self.assertEqual([p["scene"] for p in allocations], ["frontend_bulk", "frontend_bulk", "frontend_core"])
+        self.assert_merged(run_id)
+
+    async def test_bulk_review_prefers_scene_and_falls_back_to_lineup_on_error(self) -> None:
+        task = TaskSpec("T1", "Settings page", domain="frontend")
+        table = {"frontend_bulk": {"execute": [PRIMARY], "review": [BACKUP]}}
+        preferred_calls = [("bulk_worker", "primary", "frontend-model"), ("micro_orchestrator", "backup", "alternate-model")]
+        for result, expected in (
+            (verdict_result(), preferred_calls),
+            (cli_result("error"), preferred_calls + [("micro_orchestrator", "lineup", "micro_orchestrator-lineup")]),
+        ):
+            with self.subTest(status=result.status):
+                self.calls.clear()
+                self.target_results[BACKUP] = result
+                run_id = await self.execute(task, table)
+
+                self.assertEqual(self.calls, expected)
+                fallbacks = [json.loads(e["payload_json"]) for e in self.events(run_id, "scene_fallback")]
+                self.assertEqual(fallbacks, [] if result.status == "ok" else [
+                    {"role": "micro_orchestrator", "target": BACKUP, "reason": "error"},
+                ])
+                (passed,) = self.events(run_id, "task_review_passed")
+                self.assertEqual(passed["actor"], ":".join(expected[-1][1:]))
+                self.assert_merged(run_id)
+
+    async def test_backend_core_pass_uses_scene_execution_and_scene_review_artifact(self) -> None:
+        run_id = await self.execute(self.core_task, self.core_scenes)
+
+        self.assertEqual(self.calls, [
+            ("critical_executor", "primary", "backend-model"), ("micro_orchestrator", "backup", "alternate-model"),
+        ])
+        (allocation,) = self.events(run_id, "task_allocated")
+        payload = json.loads(allocation["payload_json"])
+        self.assertEqual((payload["scene"], payload["domain"]), ("backend_core", "backend"))
+        worker, reviewer = self.events(run_id, "role_invoked")
+        self.assertEqual(json.loads(worker["payload_json"])["artifact_key"], "T1_exec_1")
+        self.assertEqual(json.loads(reviewer["payload_json"])["artifact_key"], "T1_scene_review_1")
+        (passed,) = self.events(run_id, "task_review_passed")
+        self.assertEqual((passed["actor"], passed["message"]), (BACKUP, "Fixture verdict: PASS"))
+        self.diff.assert_called_once()
+        self.assertIn("Fixture diff", self.prompts["micro_orchestrator"])
+        self.assert_merged(run_id)
+
+    async def test_core_minor_fix_retries_twice_then_merges(self) -> None:
+        self.core_task.max_review_rejects = 2
+        self.target_results[BACKUP] = verdict_result("MINOR_FIX")
+
+        run_id = await self.execute(self.core_task, self.core_scenes)
+
+        self.assertEqual(self.calls, [
+            ("critical_executor", "primary", "backend-model"), ("micro_orchestrator", "backup", "alternate-model"),
+        ] * 3)
+        self.assertEqual([e["message"] for e in self.events(run_id, "task_review_rejected")], [
+            "MINOR_FIX (#1): Fixture verdict: MINOR_FIX", "MINOR_FIX (#2): Fixture verdict: MINOR_FIX",
+        ])
+        self.assertIn("Reviewer requested MINOR_FIX. Address every blocking_issue:", self.prompts["critical_executor"])
+        self.assertEqual(self.events(run_id, "task_escalated"), [])
+        self.assert_unresolved(run_id, "rejects_exhausted", VerdictKind.MINOR_FIX, rejects=2)
+
+    async def test_core_major_rework_retries_with_the_same_executor(self) -> None:
+        self.script_reviews(VerdictKind.MAJOR_REWORK, VerdictKind.PASS)
+
+        run_id = await self.execute(self.core_task, self.core_scenes)
+
+        self.assertEqual(self.calls, [
+            ("critical_executor", "primary", "backend-model"), ("micro_orchestrator", "backup", "alternate-model"),
+        ] * 2)
+        self.assertIn("Reviewer requested MAJOR_REWORK. Address every blocking_issue:", self.prompts["critical_executor"])
+        (rejected,) = self.events(run_id, "task_review_rejected")
+        self.assertEqual(rejected["message"], "MAJOR_REWORK (#1): Fixture verdict: MAJOR_REWORK")
+        self.assertEqual(len(self.events(run_id, "task_review_passed")), 1)
+        self.assertEqual(self.events(run_id, "task_escalated"), [])
+        self.assert_merged(run_id)
+
+    async def test_core_plan_amendment_merges_without_a_human_decision(self) -> None:
+        self.target_results[BACKUP] = verdict_result("PLAN_AMENDMENT")
+
+        run_id = await self.execute(self.core_task, self.core_scenes)
+
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.events(run_id, "plan_amendment_requested"), [])
+        self.assert_unresolved(run_id, "plan_amendment", VerdictKind.PLAN_AMENDMENT)
+
+    async def test_malformed_core_review_merges_on_the_first_attempt(self) -> None:
+        self.target_results[BACKUP] = cli_result(text="invalid JSON")
+
+        run_id = await self.execute(self.core_task, self.core_scenes)
+
+        self.assertEqual([role for role, _, _ in self.calls], ["critical_executor", "micro_orchestrator"])
+        self.assertEqual(self.events(run_id, "task_review_rejected"), [])
+        self.assert_unresolved(run_id, "malformed_review", VerdictKind.MINOR_FIX)
+
+    async def test_rate_limited_core_reviewers_merge_without_waiting(self) -> None:
+        self.target_results[BACKUP] = cli_result("rate_limited", retry_after_sec=81)
+        self.target_results[LINEUP_OVERRIDES["micro_orchestrator"]] = cli_result("rate_limited", retry_after_sec=81)
+
+        run_id = await self.execute(self.core_task, self.core_scenes)
+
+        self.assertEqual(self.calls, [
+            ("critical_executor", "primary", "backend-model"), ("micro_orchestrator", "backup", "alternate-model"),
+            ("micro_orchestrator", "lineup", "micro_orchestrator-lineup"),
+        ])
+        self.assertEqual(len(self.events(run_id, "quota_rate_limited")), 2)
+        self.assertEqual(self.events(run_id, "quota_cooldown_wait"), [])
+        self.assert_unresolved(run_id, "reviewer_unavailable", None)
+
+    async def test_core_review_rejection_restores_the_self_heal_budget(self) -> None:
+        self.core_task.verify_cmd = "verify"
+        self.core_task.max_self_heal = 1
+        self.script_reviews(VerdictKind.MINOR_FIX, VerdictKind.PASS)
+        passing = GateSuiteResult(True, [])
+        failing = GateSuiteResult(False, [])
+
+        with patch("vibebaton.engine.run_gate_suite", side_effect=[failing, passing, failing, passing]):
+            run_id = await self.execute(self.core_task, self.core_scenes)
+
+        self.assertEqual([role for role, _, _ in self.calls], [
+            "critical_executor", "critical_executor", "micro_orchestrator",
+        ] * 2)
+        self.assertEqual(len(self.events(run_id, "mechanical_gate_caught")), 2)
+        self.assertEqual(len(self.events(run_id, "task_review_rejected")), 1)
+        self.assertEqual(self.store.get_task(run_id, "T1")["self_heal_count"], 1)
+        self.assert_merged(run_id)
+
+    async def test_core_review_is_skipped_for_small_runs_and_empty_review_slots(self) -> None:
+        for size, table in (
+            ("small", self.core_scenes),
+            ("medium", {"backend_core": {"execute": [self.backend_execute], "review": []}}),
+        ):
+            with self.subTest(size=size):
+                self.calls.clear()
+                run_id = await self.execute(self.core_task, table, size=size)
+
+                self.assertEqual(self.calls, [("critical_executor", "primary", "backend-model")])
+                self.diff.assert_not_called()
+                self.assert_merged(run_id)
+
+    async def test_core_without_scenes_keeps_allocation_payload_and_has_no_task_review(self) -> None:
+        run_id = await self.execute(self.core_task, None)
+
+        self.assertEqual(self.calls, [("critical_executor", "lineup", "critical_executor-lineup")])
+        (allocation,) = self.events(run_id, "task_allocated")
+        self.assertEqual(set(json.loads(allocation["payload_json"])), {
+            "task_id", "provider", "model", "reason", "budget_profile", "pinned",
+        })
+        self.diff.assert_not_called()
+        self.assert_merged(run_id)
