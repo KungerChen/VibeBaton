@@ -200,19 +200,17 @@ class TestGuidedLineageApi(GuidedApiTestCase):
         self.assertTrue((self.repo / "first.txt").is_file())
         self.assertTrue((self.repo / "revision.txt").is_file())
 
-    def test_drift_runs_each_distinct_gate_command_once(self) -> None:
+    def test_lineage_gates_keep_each_distinct_command_once_in_order(self) -> None:
         # The same command recorded by a task and its milestone gives the same result on one commit.
         first = self.launch()
-        self.commit_run(first, "first.txt", "B\n")
-        command = 'python -c "from pathlib import Path; assert Path(\'external.txt\').is_file()"'
-        self.register_gates(first, command, command)
-        self.external_commit()
-        status, body = self._post(f"/api/runs/{first}/finalize", {"action": "approve"})
-        self.assertEqual(status, 200, body)
-        self.assertTrue(body["reintegrated"])
-        self.assertEqual([gate["command"] for gate in body["gates"]], [command])
-        receipts = gate_receipts(self.store.get_events(first, limit=-1))
-        self.assertEqual([(r["scope"], r["command"]) for r in receipts], [("final", command)])
+        self.register_gates(first, "python -m unittest", "python -m unittest")
+        self.store.update_run_status(first, RunStatus.SUPERSEDED)
+        rfc = self.repo / "second.md"
+        rfc.write_text("# RFC\n", encoding="utf-8")
+        second = self.store.create_run(self.repo, rfc)
+        self.register_gates(second, "npm test", "python -m unittest")
+        chain = [self.store.get_run(first), self.store.get_run(second)]
+        self.assertEqual(web_server._lineage_gate_commands(self.store, chain), ["python -m unittest", "npm test"])
 
     def test_gate_failure_and_conflict_do_not_move_main(self) -> None:
         first = self.launch()

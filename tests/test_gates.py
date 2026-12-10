@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.process_tree_probe import require_process_tree_kill
 from vibebaton.gates import (
     _decode_process_output,
     _find_windows_posix_bash,
@@ -23,6 +24,7 @@ _REPO = Path(__file__).resolve().parents[1]
 
 class GateCancellationTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancelled_gate_stops_its_worker(self) -> None:
+        require_process_tree_kill(self)
         with tempfile.TemporaryDirectory() as tmp:
             workdir = Path(tmp)
             (workdir / "worker.py").write_text(

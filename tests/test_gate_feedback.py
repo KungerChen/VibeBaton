@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import DEFAULT, patch
 
+from tests.process_tree_probe import require_process_tree_kill
 from vibebaton.cli_runner import CLIResult
 from vibebaton.config import HotReloadConfig
 from vibebaton.db import StateStore
@@ -205,6 +206,7 @@ class OutOfScopeFailingTestsTests(unittest.TestCase):
 
 class GateTimeoutOutputTests(unittest.IsolatedAsyncioTestCase):
     async def test_timeout_keeps_partial_output(self) -> None:
+        require_process_tree_kill(self)
         with tempfile.TemporaryDirectory() as tmp:
             workdir = Path(tmp)
             (workdir / "hang.py").write_text(

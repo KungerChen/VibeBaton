@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 from zipfile import ZipFile
 
+from tests.process_tree_probe import require_process_tree_kill
 from vibebaton import cli_runner, desktop_app, gates, sandbox
 from vibebaton.config import ProviderConfig, parse_config_dict
 
@@ -363,6 +364,7 @@ class TestDefect3SubprocessLifecycleAndMemoryBounds(unittest.IsolatedAsyncioTest
             fake_stdin.close.assert_called()
 
     async def test_3c_escaped_grandchild_holding_pipes_does_not_hang_cli_or_gate(self) -> None:
+        require_process_tree_kill(self)
         with tempfile.TemporaryDirectory() as tmp:
             wd = Path(tmp)
             pid_file = wd / "grandchild.pid"

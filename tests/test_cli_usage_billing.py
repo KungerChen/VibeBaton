@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.process_tree_probe import require_process_tree_kill
 from vibebaton import pricing
 from vibebaton.cli_runner import ParsedCLIOutput, invoke_provider, parse_cli_output_and_usage, run_provider_cli
 from vibebaton.config import HotReloadConfig, PricingSettings, ProviderConfig, parse_config_dict
@@ -334,6 +335,7 @@ class TestCLIBilling(unittest.IsolatedAsyncioTestCase):
         self.assertIn("read_file", res.stderr)
 
     async def test_timeout_applies_while_cli_has_not_read_prompt(self) -> None:
+        require_process_tree_kill(self)
         with tempfile.TemporaryDirectory() as tmp:
             wd = Path(tmp)
             script = "import time; from pathlib import Path; time.sleep(1.5); Path('finished').touch()"
