@@ -13,7 +13,7 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import replace
 from functools import partial
@@ -21,7 +21,7 @@ from itertools import count
 from pathlib import Path, PureWindowsPath
 from typing import Any, Iterator, TypedDict, TypeVar
 
-from . import cli_runner, diagnosis, evidence, plan_lint, pricing
+from . import cli_runner, diagnosis, evidence, plan_lint, pricing, scene_mode
 from .allocation import compute_step_up_target, parse_model_spec, resolve_task_allocation
 from .approval_policy import ApprovalPolicy, derive_preset, normalize_gates, resolve_launch_policy
 from .cli_runner import CLIResult, invoke_provider
@@ -231,6 +231,18 @@ _SMALL_PROJECT_PLAN_RULES = (
     "`gate_commands`, the milestone review and the final gate check the work.\n"
     "- The milestone `gate_commands` must include the RFC's verification command(s).\n\n"
 )
+
+_SCENE_PLAN_RULES = (
+    "## Task domains\n"
+    '- Also set every task\'s `domain` to one of "backend", "frontend", "copy". '
+    'Use "frontend" for UI components, styles, client-side state and their tests; '
+    '"copy" for work whose main output is text for people to read (documentation, README, UI strings '
+    'and i18n message files, prompt templates); "backend" for everything else (server code, CLI, scripts, '
+    'configuration, data, non-UI tests). When a task mixes kinds, choose the one most of its '
+    '`allowed_paths` belong to.\n\n'
+)
+
+_MALFORMED_REVIEW_PREFIX = "Reviewer returned malformed JSON"
 
 # Event message for each flow a small Guided run can get (``plan_flow`` reason codes).
 _PLAN_FLOW_MESSAGES = {
@@ -973,15 +985,17 @@ class OrchestrationEngine:
         self, run_id: str, cfg: BatonConfig, role_name: str, active_provider: ProviderConfig,
         active_model: str, full_prompt: str, workdir: Path, artifact_key: str, *,
         record_role: bool, task_id: str | None = None, milestone_id: str | None = None,
-        respect_pause: bool = False,
-    ) -> CLIResult:
+        respect_pause: bool = False, skip_on_cooldown: bool = False,
+    ) -> CLIResult | None:
         """Check limits, dispatch under the provider's slot and record the actual attempt."""
         rt_dir = self._runtime_dir(run_id)
         prompt_file = rt_dir / "prompts" / f"{artifact_key}.md"
         output_file = rt_dir / "out" / f"{artifact_key}.json"
         async with self._provider_slot(active_provider):
             # Another in-flight request may set or extend the cooldown while this call waits.
-            while (cooldown := self.store.get_provider_cooldown(active_provider.name)) > 0:
+            if skip_on_cooldown and self.store.get_provider_cooldown(active_provider.name) > 0:
+                return None
+            while not skip_on_cooldown and (cooldown := self.store.get_provider_cooldown(active_provider.name)) > 0:
                 task = self.store.get_task(run_id, task_id) if task_id else None
                 if task is not None:
                     self.store.update_task(run_id, task_id, status=TaskStatus.COOLDOWN)
@@ -1114,6 +1128,7 @@ class OrchestrationEngine:
         milestone_id: str | None = None,
         max_rate_limit_waits: int = 4,
         fallback_on_error: bool = False,
+        preferred: Sequence[str] = (),
     ) -> tuple[CLIResult, str]:
         """Dispatch a prompt to a logical role with hot-reload, concurrency slots & quota cooldown.
 
@@ -1128,6 +1143,55 @@ class OrchestrationEngine:
         system_prefix = self._load_prompt_template(role)
         full_prompt = f"{system_prefix.strip()}\n\n---\n\n{prompt}" if system_prefix.strip() else prompt
 
+        def scene_fallback(target: str, reason: str) -> None:
+            self.store.log_event(
+                run_id, "scene_fallback", actor=role_name, task_id=task_id, milestone_id=milestone_id,
+                message=f"{target} unavailable ({reason}); trying the next target for {role_name}",
+                payload={"role": role_name, "target": target, "reason": reason},
+            )
+
+        for spec in preferred:
+            if spec.partition(":")[0] not in cfg.providers:
+                scene_fallback(spec, "provider_missing")
+                continue
+            target_role, target_provider = cfg.resolve_role(role_name, model_overrides={role_name: spec})
+            if target_provider is None:
+                scene_fallback(spec, "provider_missing")
+                continue
+            if (target_provider.name, target_role.model) == (provider.name, role.model):
+                break
+            target = f"{target_provider.name}:{target_role.model}"
+            if self.store.get_provider_cooldown(target_provider.name) > 0:
+                scene_fallback(target, "cooldown")
+                continue
+            preferred_result = await self._dispatch_provider(
+                run_id, cfg, role_name, target_provider, target_role.model, full_prompt, workdir, artifact_key,
+                record_role=True, task_id=task_id, milestone_id=milestone_id, skip_on_cooldown=True,
+            )
+            if preferred_result is None:
+                scene_fallback(target, "cooldown")
+                continue
+            if preferred_result.status == "ok":
+                self.store.reset_provider_backoff(target_provider.name, only_if_expired=True)
+                return preferred_result, target
+            if preferred_result.status == "rate_limited":
+                wait_sec = self.store.trigger_provider_cooldown(
+                    target_provider.name,
+                    backoff_schedule=target_provider.cooldown_backoff_sec,
+                    reason=(preferred_result.stderr or preferred_result.stdout)[:240],
+                    explicit_wait_sec=preferred_result.retry_after_sec,
+                )
+                self.store.log_event(
+                    run_id,
+                    "quota_rate_limited",
+                    actor=target_provider.name,
+                    task_id=task_id,
+                    milestone_id=milestone_id,
+                    message=f"{target_provider.name} hit rate limit; cooldown {wait_sec:.1f}s",
+                    payload={"wait_sec": wait_sec, "model": target_role.model},
+                )
+            scene_fallback(target, preferred_result.status)
+
         rate_limit_attempts = 0
         active_provider = provider
         active_model = role.model
@@ -1140,6 +1204,7 @@ class OrchestrationEngine:
                 run_id, cfg, role_name, active_provider, active_model, full_prompt, workdir, artifact_key,
                 record_role=True, task_id=task_id, milestone_id=milestone_id,
             )
+            assert res is not None  # The lineup waits for cooldowns.
             actor = f"{active_provider.name}:{active_model}"
             if res.status != "auth_failed":
                 last_non_auth = res, actor
@@ -1776,6 +1841,7 @@ class OrchestrationEngine:
                 record_role=panel_cfg is not None or run_id in self._limited_runs,
                 respect_pause=panel_cfg is not None,
             )
+            assert res is not None  # Panel calls wait for cooldowns.
             if res.status == "rate_limited":
                 self.store.trigger_provider_cooldown(
                     name,
@@ -1803,6 +1869,15 @@ class OrchestrationEngine:
             return payload if isinstance(payload, dict) else {}
         return {}
 
+    def _run_scene_table(self, run_id: str) -> scene_mode.SceneTable | None:
+        scenes = self._guided_launch_selection(run_id).get("scenes")
+        if not isinstance(scenes, dict):
+            return None
+        try:
+            return scene_mode.validate_scene_table(scenes.get("table"))
+        except ValueError:
+            return None
+
     def _guided_project_size(self, run_id: str) -> str | None:
         """Project size the Guided page launched this run with, from its ``guided_launch_selection`` event.
 
@@ -1824,6 +1899,21 @@ class OrchestrationEngine:
                 message=(f"Small-project plan is larger than suggested: {len(plan.milestones)} milestones, "
                          f"{task_count} tasks (suggested 1 milestone, at most {_SMALL_PROJECT_MAX_TASKS} tasks)."),
             )
+
+    def _resolve_scene_domains(self, run_id: str, plan: PlanDAG) -> None:
+        tasks: dict[str, dict[str, str]] = {}
+        counts = dict.fromkeys(scene_mode.DOMAINS, 0)
+        for milestone in plan.milestones:
+            for task in milestone.tasks:
+                domain, source = scene_mode.infer_domain(task)
+                task.domain = domain
+                tasks[task.id] = {"domain": domain, "source": source}
+                counts[domain] += 1
+        b, f, c = counts["backend"], counts["frontend"], counts["copy"]
+        self.store.log_event(
+            run_id, "scene_domains_resolved", actor="engine",
+            message=f"Task domains: {b} backend, {f} frontend, {c} copy", payload={"tasks": tasks},
+        )
 
     def _lint_registered_plan(self, run_id: str, plan: PlanDAG) -> None:
         """Record advisory diagnostics when the registered plan hash changes."""
@@ -1879,6 +1969,7 @@ class OrchestrationEngine:
         plan_out = self._runtime_dir(run_id) / "01_PLAN.dag.json"
 
         size = self._guided_project_size(run_id)
+        scene_table = self._run_scene_table(run_id)
         if size == "small":
             # The per-run switch is on unless the launch turned it off.
             lean_flow = self._guided_launch_selection(run_id).get("lean_flow") is not False
@@ -1887,6 +1978,8 @@ class OrchestrationEngine:
                                  payload={"flow": flow, "reason": reason})
             if flow == "lean":
                 plan = _lean_flow_plan(rfc_text)
+                if scene_table is not None:
+                    self._resolve_scene_domains(run_id, plan)
                 plan_out.write_text(json.dumps(plan.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
                 current = self.store.get_run(run_id)["status"]
                 status = RunStatus.PAUSED if current == RunStatus.PAUSED else RunStatus.RUNNING
@@ -1900,6 +1993,7 @@ class OrchestrationEngine:
             "Write ONLY valid JSON (or save it to VIBEBATON_OUTPUT_FILE) matching keys:\n"
             "`rfc_version`, `complexity_tier`, `summary`, `milestones[{id, title, reviewer_role, gate_commands, tasks[{id, title, description, tier, assignee_role, reviewer_role, depends_on, allowed_paths, golden_example, acceptance_criteria, verify_cmd}]}]`.\n\n"
             + (_SMALL_PROJECT_PLAN_RULES if size == "small" else "")
+            + (_SCENE_PLAN_RULES if scene_table is not None else "")
             + f"# Master RFC\n\n{rfc_text}"
         )
 
@@ -1926,6 +2020,8 @@ class OrchestrationEngine:
                     plan = PlanDAG.from_dict(parsed)
                     if size == "small":
                         self._lean_small_plan(run_id, plan, actor)
+                    if scene_table is not None:
+                        self._resolve_scene_domains(run_id, plan)
                     plan_out.write_text(json.dumps(plan.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
                     current = self.store.get_run(run_id)["status"]
                     status = RunStatus.PAUSED if current == RunStatus.PAUSED else RunStatus.RUNNING
@@ -3204,6 +3300,8 @@ class OrchestrationEngine:
         human_approval: dict[str, str] | None = None,
         policy_scope_note: str | None = None,
         pending_scope_deferrals: list[dict[str, Any]] | None = None,
+        preferred: Sequence[str] = (),
+        max_rate_limit_waits: int | None = None,
     ) -> ReviewVerdict:
         criteria_md = "\n".join(f"- {c}" for c in acceptance_criteria) or "- Ensure correctness and cleanliness"
         scope_section = ""
@@ -3273,6 +3371,8 @@ class OrchestrationEngine:
             task_id=task_id,
             milestone_id=milestone_id,
             fallback_on_error=True,
+            preferred=preferred,
+            **({"max_rate_limit_waits": max_rate_limit_waits} if max_rate_limit_waits is not None else {}),
         )
         if res.status == "rate_limited":
             raise _ProviderQuotaExhausted(actor, res)
@@ -3287,7 +3387,7 @@ class OrchestrationEngine:
                 target_id=target_id,
                 reviewer=actor,
                 verdict=VerdictKind.MINOR_FIX,
-                summary=f"Reviewer returned malformed JSON: {exc}",
+                summary=f"{_MALFORMED_REVIEW_PREFIX}: {exc}",
             )
         if policy_scope_note is not None and verdict.verdict == VerdictKind.PASS:
             raw_items = parsed.get("deferred_items")
