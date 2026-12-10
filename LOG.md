@@ -4897,3 +4897,13 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - `python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 退出码为 0。8 个模块共 122 项，全部首轮通过，耗时 128.855 秒。
 - `python scripts/run_tests_parallel.py` 退出码为 0。209 个模块共 2690 项，16 项跳过，0 个失败模块，耗时 1375.141 秒。场景路由模块 38 项首轮通过。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web` 和 `test_wave1_engine_git_db` 首轮出现超时或等待断言，单独重跑均通过，门禁记为 `FLAKY`，名单与上一轮一致。
 - `git diff --check` 通过。验证使用子进程启动边界注入和隔离运行，真实供应商调用待验收。改动留在当前里程碑工作树，已自测，待里程碑复审与用户验收。
+
+<a id="20261210-131837-p22-m2-cli-recovery"></a>
+### [20261210-131837-p22-m2-cli-recovery] Phase 22 M2 统一场景 CLI 失败处理
+
+- 2026-12-10 13:18 PST，在 `baton/7c5fbf/ms-m2` 处理评审事件 5625。工作树起始干净，基准提交为 `fed7eaa`。通过状态库只读快照核对该里程碑的未关闭范围延期，共 0 项。
+- `src/vibebaton/engine.py` 仅在新增核心任务场景审核中为阵容启用 CLI 错误恢复。统一派发记录失败调用的 `role_completed`，并沿用阵容审核回退。审核无结论时记录 `task_scene_review_unresolved`，合入门禁回执绑定的候选 SHA。
+- `src/vibebaton/cli_runner.py` 将模板错误和可归于可执行文件的启动错误转换为可回退结果。工作目录错误和资源耗尽继续传播，默认阵容调用沿用原有异常行为。恢复参数由内置 CLI 执行器接收。
+- `tests/test_scene_mode_engine.py` 用仓库原始 Codex 模板和注入的子进程启动错误跑 `execute_run`。修复前复现模板错误导致合入失败、`ETXTBSY` 阻止备用和阵容接管、WinError 193 令时间轴调用保持打开。修复后，相关回归与 HTTP/CLI 派发兼容检查共 13 项通过。
+- 定向门禁 `python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 8 个模块共 124 项首轮通过。按 RFC Goal 7 保持全部既有测试文件零修改。
+- `git diff --check` 通过。验证使用子进程启动边界注入和隔离运行，真实供应商调用待验收。改动留在当前里程碑工作树，已自测，待里程碑复审与用户验收。

@@ -29,6 +29,7 @@ from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskS
 PRIMARY = "primary:frontend-model"
 BACKUP = "backup:alternate-model"
 LINEUP_OVERRIDES = {role: f"lineup:{role}-lineup" for role in ROLES}
+CODEX_FAST = "codex_sub:gpt-6.2-sol@high+fast"
 SCENE_TABLE = {"frontend_core": {"execute": [PRIMARY, BACKUP], "review": [BACKUP]}}
 FRONTEND_RFC = (
     "# Improve the settings page\n\n"
@@ -117,6 +118,25 @@ class SceneEngineHarness(EngineHarness):
             config["providers"].setdefault(provider, {})["command"] = command
         self.config_path.write_text(json.dumps(config), encoding="utf-8")
         self.engine.config_loader.reload(force=True)
+
+    def configure_codex_cli(self, **commands: list[str]) -> None:
+        config_path = Path(__file__).resolve().parents[1] / ".baton" / "baton.toml"
+        with config_path.open("rb") as config_file:
+            codex_command = tomllib.load(config_file)["providers"]["codex_sub"]["command"]
+        self.configure_cli_commands(codex_sub=codex_command, **commands)
+
+    def assert_relay_calls(self, run_id: str, *expected: tuple[str, str, str]) -> None:
+        timeline = evidence.derive_relay_timeline(self.store.get_events(run_id, limit=-1))
+        bars = [bar for lane in timeline["lanes"] for bar in lane["bars"]]
+        bars.sort(key=lambda bar: bar["event_id"])
+        self.assertEqual(
+            [(bar["role"], bar["model"], bar["status"]) for bar in bars],
+            list(expected),
+        )
+        self.assertEqual(
+            [(bar["task_id"], bar["milestone_id"], bar["open"]) for bar in bars],
+            [("T1", "M1", False)] * len(expected),
+        )
 
 
 class PreferredTargetTests(SceneEngineHarness):
@@ -223,9 +243,34 @@ class PreferredTargetTests(SceneEngineHarness):
                     [*expected, "role_invoked"],
                 )
 
+    async def test_lineup_reviewer_template_error_still_propagates_without_core_recovery(self) -> None:
+        self.configure_codex_cli()
+        role = "micro_orchestrator"
+        overrides = {**LINEUP_OVERRIDES, role: CODEX_FAST}
+        run_id = self.launch(model_overrides=overrides)
+        with (
+            patch("vibebaton.engine.run_provider_cli", new=run_provider_cli),
+            patch("vibebaton.cli_runner.asyncio.create_subprocess_exec") as spawn,
+            self.assertRaisesRegex(ValueError, r"\{speed\}"),
+        ):
+            await self.engine._run_review(
+                run_id=run_id, reviewer_role=role, target_id="T1", context_title="Settings page",
+                acceptance_criteria=[], diff_text="", workdir=self.repo, artifact_key="T1_review_1",
+                overrides=overrides,
+            )
+        spawn.assert_not_awaited()
+        self.assertEqual(self.events(run_id, "role_completed"), [])
+
     async def test_subprocess_errors_unrelated_to_the_executable_still_propagate(self) -> None:
         self.configure_cli_commands(primary=[sys.executable, "-c", "pass"])
-        for error in (OSError(errno.EIO, "I/O failure"), PermissionError(errno.EACCES, "cwd denied", str(self.repo))):
+        for error in (
+            OSError(errno.EAGAIN, "Process quota exceeded"),
+            OSError(errno.ENOMEM, "Out of memory"),
+            OSError(errno.EMFILE, "Too many open files"),
+            OSError(errno.ENFILE, "System file table full"),
+            PermissionError(errno.EACCES, "cwd denied", str(self.repo)),
+            FileNotFoundError(errno.ENOENT, "cwd missing", str(self.repo)),
+        ):
             with self.subTest(error=error):
                 run_id = self.launch()
                 with (
@@ -500,6 +545,9 @@ class SceneTaskTests(SceneEngineHarness):
         self.core_task = TaskSpec(
             "T1", "Build API", tier=TaskTier.CRITICAL, assignee_role="critical_executor", reviewer_role=None,
         )
+        self.git["create_worktree"].side_effect = (
+            lambda _repo, workdir, *_args, **_kwargs: workdir.mkdir(parents=True, exist_ok=True)
+        )
         self.diff = self.enterContext(patch("vibebaton.engine.get_diff_against", return_value="Fixture diff"))
         self.enterContext(patch.object(self.engine, "_run_milestone_gate_and_review", return_value=True))
         self.sleep = self.enterContext(patch(
@@ -588,44 +636,46 @@ class SceneTaskTests(SceneEngineHarness):
         self.assertEqual(self.events(run_id, "task_exec_error"), [])
         self.assert_merged(run_id)
 
-    async def test_elevation_required_for_scene_executor_uses_backup_or_lineup(self) -> None:
+    async def test_scene_executor_startup_errors_use_backup_or_lineup(self) -> None:
         self.sleep.side_effect = None  # Let the real CLI runner poll the completed fixture process.
         binary = self.repo / "admin.exe"
         command = [sys.executable, "-c", "pass"]
         self.configure_cli_commands(primary=[str(binary)], backup=command, lineup=command)
 
-        for targets, provider in (([self.backend_execute, BACKUP], "backup"), ([self.backend_execute], "lineup")):
-            with self.subTest(provider=provider):
-                startup_error = OSError(errno.EINVAL, "The requested operation requires elevation", str(binary))
-                startup_error.winerror = 740  # type: ignore[attr-defined]
+        elevation_error = OSError(errno.EINVAL, "The requested operation requires elevation", str(binary))
+        elevation_error.winerror = 740  # type: ignore[attr-defined]
+        busy_error = OSError(errno.ETXTBSY, "Text file busy", str(binary))
+        routes = (([self.backend_execute, BACKUP], BACKUP), ([self.backend_execute], LINEUP_OVERRIDES["critical_executor"]))
+        for startup_error in (elevation_error, busy_error):
+            for targets, target in routes:
+                provider, _, model = target.partition(":")
                 with (
+                    self.subTest(error=startup_error, target=target),
                     patch("vibebaton.engine.run_provider_cli", new=run_provider_cli),
                     patch("vibebaton.cli_runner.asyncio.create_subprocess_exec",
                           side_effect=[startup_error, completed_cli_process("built")]) as spawn,
                 ):
                     run_id = await self.execute(self.core_task, {"backend_core": {"execute": targets}})
-
-                self.assert_merged(run_id)
-                self.assertEqual(
-                    [call.kwargs["env"]["VIBEBATON_PROVIDER"] for call in spawn.await_args_list],
-                    ["primary", provider],
-                )
-                (fallback,) = self.events(run_id, "scene_fallback")
-                self.assertEqual(json.loads(fallback["payload_json"]), {
-                    "role": "critical_executor", "target": self.backend_execute, "reason": "error",
-                })
+                    self.assert_merged(run_id)
+                    self.assertEqual(
+                        [call.kwargs["env"]["VIBEBATON_PROVIDER"] for call in spawn.await_args_list],
+                        ["primary", provider],
+                    )
+                    (fallback,) = self.events(run_id, "scene_fallback")
+                    self.assertEqual(json.loads(fallback["payload_json"]), {
+                        "role": "critical_executor", "target": self.backend_execute, "reason": "error",
+                    })
+                    self.assert_relay_calls(
+                        run_id, ("critical_executor", "backend-model", "error"), ("critical_executor", model, "ok"),
+                    )
 
     async def test_default_codex_target_without_speed_placeholder_uses_backup_or_lineup(self) -> None:
         self.sleep.side_effect = None  # Let the real CLI runner poll the completed fixture process.
-        config_path = Path(__file__).resolve().parents[1] / ".baton" / "baton.toml"
-        with config_path.open("rb") as config_file:
-            codex_command = tomllib.load(config_file)["providers"]["codex_sub"]["command"]
-        self.configure_cli_commands(
-            codex_sub=codex_command,
+        self.configure_codex_cli(
             backup=[sys.executable, "-c", "pass"],
             lineup=[sys.executable, "-c", "pass"],
         )
-        primary = "codex_sub:gpt-6.2-sol@high+fast"
+        primary = CODEX_FAST
         for targets, provider in (([primary, BACKUP], "backup"), ([primary], "lineup")):
             with self.subTest(provider=provider):
                 with (
@@ -745,6 +795,8 @@ class SceneTaskTests(SceneEngineHarness):
         self.assertEqual(self.calls, [
             ("critical_executor", "primary", "backend-model"), ("micro_orchestrator", "backup", "alternate-model"),
         ])
+        for call in self.cli.await_args_list:
+            self.assertNotIn("recover_startup_errors", call.kwargs)
         (allocation,) = self.events(run_id, "task_allocated")
         payload = json.loads(allocation["payload_json"])
         self.assertEqual((payload["scene"], payload["domain"]), ("backend_core", "backend"))
@@ -884,12 +936,71 @@ class SceneTaskTests(SceneEngineHarness):
         self.assertEqual(json.loads(fallback["payload_json"]), {
             "role": "micro_orchestrator", "target": BACKUP, "reason": "error",
         })
+        self.assert_relay_calls(
+            run_id, ("critical_executor", "backend-model", "ok"),
+            ("micro_orchestrator", "alternate-model", "error"),
+            ("micro_orchestrator", "micro_orchestrator-lineup", "error"),
+        )
         (receipt,) = self.events(run_id, "gate_receipt")
         payload = json.loads(receipt["payload_json"])
         self.assertTrue(payload["passed"])
         candidate_sha = payload["candidate_sha"]
         self.assertEqual(self.diff.call_args.kwargs["head_ref"], candidate_sha)
         self.assertEqual(self.git["merge_branch_into"].call_args.kwargs["source_sha"], candidate_sha)
+
+    async def test_core_review_with_codex_template_error_merges_or_uses_lineup_fallback(self) -> None:
+        self.sleep.side_effect = None  # Let the real CLI runner poll the completed fixture processes.
+        command = [sys.executable, "-c", "pass"]
+        self.configure_codex_cli(primary=command, backup=command, lineup=command)
+        role = "micro_orchestrator"
+        overrides = {**LINEUP_OVERRIDES, role: CODEX_FAST}
+        self.core_task.verify_cmd = "verify"
+        passed_gate = GateSuiteResult(True, [GateCommandResult("verify", True, 0, "", "", 0.1)])
+
+        for with_fallback in (False, True):
+            with self.subTest(with_fallback=with_fallback):
+                config = json.loads(self.config_path.read_text(encoding="utf-8"))
+                config["roles"][role]["fallback"] = (
+                    [{"provider": "lineup", "model": "lineup-reviewer"}] if with_fallback else []
+                )
+                self.config_path.write_text(json.dumps(config), encoding="utf-8")
+                self.engine.config_loader.reload(force=True)
+                replies = [completed_cli_process("built"), completed_cli_process("scene reviewer failed", returncode=1)]
+                expected_providers = ["primary", "backup"]
+                expected_calls = [
+                    ("critical_executor", "backend-model", "ok"), (role, "alternate-model", "error"),
+                    (role, CODEX_FAST.partition(":")[2], "error"),
+                ]
+                if with_fallback:
+                    replies.append(completed_cli_process(verdict_result().text))
+                    expected_providers.append("lineup")
+                    expected_calls.append((role, "lineup-reviewer", "ok"))
+                with (
+                    patch("vibebaton.engine.run_gate_suite", return_value=passed_gate),
+                    patch("vibebaton.engine.run_provider_cli", new=run_provider_cli),
+                    patch("vibebaton.cli_runner.asyncio.create_subprocess_exec", side_effect=replies) as spawn,
+                ):
+                    run_id = await self.execute(self.core_task, self.core_scenes, model_overrides=overrides)
+
+                self.assertEqual(
+                    [call.kwargs["env"]["VIBEBATON_PROVIDER"] for call in spawn.await_args_list], expected_providers,
+                )
+                (fallback,) = self.events(run_id, "scene_fallback")
+                self.assertEqual(json.loads(fallback["payload_json"]), {
+                    "role": role, "target": BACKUP, "reason": "error",
+                })
+                self.assert_relay_calls(run_id, *expected_calls)
+                if with_fallback:
+                    (passed,) = self.events(run_id, "task_review_passed")
+                    self.assertEqual(passed["actor"], "lineup:lineup-reviewer")
+                    self.assertEqual(self.events(run_id, "task_scene_review_unresolved"), [])
+                    self.assert_merged(run_id)
+                else:
+                    self.assert_unresolved(run_id, "reviewer_unavailable", None)
+                (receipt,) = self.events(run_id, "gate_receipt")
+                candidate_sha = json.loads(receipt["payload_json"])["candidate_sha"]
+                self.assertEqual(self.diff.call_args.kwargs["head_ref"], candidate_sha)
+                self.assertEqual(self.git["merge_branch_into"].call_args.kwargs["source_sha"], candidate_sha)
 
     async def test_core_review_rejection_restores_the_self_heal_budget(self) -> None:
         self.core_task.verify_cmd = "verify"

@@ -21,10 +21,11 @@ from itertools import count
 from pathlib import Path, PureWindowsPath
 from typing import Any, Iterator, TypedDict, TypeVar
 
-from . import cli_runner, diagnosis, evidence, plan_lint, pricing, scene_mode
+from . import diagnosis, evidence, plan_lint, pricing, scene_mode
 from .allocation import compute_step_up_target, parse_model_spec, resolve_task_allocation
 from .approval_policy import ApprovalPolicy, derive_preset, normalize_gates, resolve_launch_policy
 from .cli_runner import CLIResult, invoke_provider
+from .cli_runner import run_provider_cli as _default_cli_executor
 from .config import (
     BatonConfig,
     FallbackTarget,
@@ -447,9 +448,8 @@ class ReplanFailureContext(TypedDict):
     run_summary: str
 
 
-async def run_provider_cli(provider: ProviderConfig, **kwargs: Any) -> CLIResult:
-    """Keep the engine's CLI hook backed by the shared runner."""
-    return await cli_runner.run_provider_cli(provider, **kwargs)
+# Keep the engine's CLI executor hook. The default dispatch resolves the shared runner at call time.
+run_provider_cli = _default_cli_executor
 
 
 @contextmanager
@@ -1088,7 +1088,7 @@ class OrchestrationEngine:
                 prompt_file=prompt_file,
                 output_file=output_file,
                 credentials_path=self.credentials_path,
-                cli_executor=run_provider_cli,
+                cli_executor=None if run_provider_cli is _default_cli_executor else run_provider_cli,
                 pricing_settings=cfg.pricing,
                 default_stall_timeout=cfg.daemon.default_stall_timeout_sec,
                 default_hard_timeout=cfg.daemon.default_hard_timeout_sec,
@@ -1151,6 +1151,7 @@ class OrchestrationEngine:
         max_rate_limit_waits: int = 4,
         fallback_on_error: bool = False,
         preferred: Sequence[str] = (),
+        recover_lineup_cli_errors: bool = False,
     ) -> tuple[CLIResult, str]:
         """Dispatch a prompt to a logical role with hot-reload, concurrency slots & quota cooldown.
 
@@ -1226,6 +1227,7 @@ class OrchestrationEngine:
             res = await self._dispatch_provider(
                 run_id, cfg, role_name, active_provider, active_model, full_prompt, workdir, artifact_key,
                 record_role=True, task_id=task_id, milestone_id=milestone_id, preserve_artifacts=bool(preferred),
+                recover_cli_startup_errors=recover_lineup_cli_errors,
             )
             assert res is not None  # The lineup waits for cooldowns.
             actor = f"{active_provider.name}:{active_model}"
@@ -2783,11 +2785,9 @@ class OrchestrationEngine:
                             context_title=f"Task {spec.id}: {spec.title}", acceptance_criteria=spec.acceptance_criteria,
                             diff_text=diff_text, workdir=worktree_dir, artifact_key=f"{spec.id}_scene_review_{attempt}",
                             overrides=overrides, task_id=spec.id, milestone_id=milestone_id, allowed_paths=allowed_paths,
-                            preferred=table[scene_id]["review"], max_rate_limit_waits=0,
+                            preferred=table[scene_id]["review"], max_rate_limit_waits=0, recover_lineup_cli_errors=True,
                         )
-                    except (_ProviderQuotaExhausted, OSError) as exc:
-                        if isinstance(exc, OSError) and not cli_runner.is_cli_startup_error(exc):
-                            raise
+                    except _ProviderQuotaExhausted:
                         verdict = None
                         unresolved_reason = "reviewer_unavailable"
                     else:
@@ -3418,6 +3418,7 @@ class OrchestrationEngine:
         pending_scope_deferrals: list[dict[str, Any]] | None = None,
         preferred: Sequence[str] = (),
         max_rate_limit_waits: int | None = None,
+        recover_lineup_cli_errors: bool = False,
     ) -> ReviewVerdict:
         criteria_md = "\n".join(f"- {c}" for c in acceptance_criteria) or "- Ensure correctness and cleanliness"
         scope_section = ""
@@ -3489,6 +3490,7 @@ class OrchestrationEngine:
             fallback_on_error=True,
             preferred=preferred,
             **({"max_rate_limit_waits": max_rate_limit_waits} if max_rate_limit_waits is not None else {}),
+            **({"recover_lineup_cli_errors": True} if recover_lineup_cli_errors else {}),
         )
         if res.status == "rate_limited":
             raise _ProviderQuotaExhausted(actor, res)

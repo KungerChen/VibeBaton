@@ -680,11 +680,6 @@ def dsh_effort_error(provider: ProviderConfig, model: str) -> str | None:
             f"(supported: {allowed}; see presets/{model_catalog.DSH_PATCH_FILE}).")
 
 
-def is_cli_startup_error(exc: OSError) -> bool:
-    """Identify an executable failure recorded at the subprocess launch boundary."""
-    return getattr(exc, "_vibebaton_cli_startup_error", False) is True
-
-
 async def run_provider_cli(
     provider: ProviderConfig,
     *,
@@ -701,7 +696,7 @@ async def run_provider_cli(
 ) -> CLIResult:
     """Execute a local CLI agent asynchronously with stdin prompt passing & stall protection.
 
-    Preferred scene targets opt in to error results for command preparation and
+    Scene routing can opt in to error results for command preparation and
     executable startup failures so routing can continue to the next target.
     """
     effort_error = dsh_effort_error(provider, model)
@@ -778,56 +773,33 @@ async def run_provider_cli(
             stderr=asyncio.subprocess.PIPE,
             **subprocess_tree_options(),
         )
-    except FileNotFoundError as exc:
-        if getattr(exc, "winerror", None) == 206 or exc.errno == errno.ENAMETOOLONG:
-            return CLIResult(
-                status="error",
-                exit_code=126,
-                stdout="",
-                stderr=f'CLI command line or filename is too long (recommend prompt_via = "stdin"): {exc}',
-                duration_sec=time.monotonic() - start,
-                command=cmd,
-            )
+    except OSError as exc:
+        if recover_startup_errors and (
+            not os.path.isdir(workdir)
+            or exc.filename == str(workdir)
+            or exc.errno in (errno.ENOMEM, errno.EAGAIN, errno.EMFILE, errno.ENFILE)
+        ):
+            raise
+        winerror = getattr(exc, "winerror", None)
+        if exc.errno in (errno.E2BIG, errno.ENAMETOOLONG) or winerror == 206:
+            exit_code = 126
+            detail = f'CLI command line or filename is too long (recommend prompt_via = "stdin"): {exc}'
+        elif isinstance(exc, FileNotFoundError):
+            exit_code = 127
+            detail = f"CLI executable not found: {cmd[0]} ({exc})"
+        elif recover_startup_errors:
+            exit_code = 126
+            detail = f"CLI executable could not start: {cmd[0]} ({exc})"
+        else:
+            raise
         return CLIResult(
             status="error",
-            exit_code=127,
+            exit_code=exit_code,
             stdout="",
-            stderr=f"CLI executable not found: {cmd[0]} ({exc})",
+            stderr=detail,
             duration_sec=time.monotonic() - start,
             command=cmd,
         )
-    except OSError as exc:
-        winerror = getattr(exc, "winerror", None)
-        if exc.errno in (errno.E2BIG, errno.ENAMETOOLONG) or winerror == 206:
-            return CLIResult(
-                status="error",
-                exit_code=126,
-                stdout="",
-                stderr=f'CLI command line or filename is too long (recommend prompt_via = "stdin"): {exc}',
-                duration_sec=time.monotonic() - start,
-                command=cmd,
-            )
-        # CreateProcess reports invalid executables (193/216) and required elevation (740).
-        executable_failed = (
-            winerror in (193, 216, 740)
-            or (
-                exc.errno in (errno.ENOEXEC, errno.EISDIR, errno.EACCES)
-                and exc.filename != str(workdir) and os.path.isdir(workdir)
-            )
-        )
-        if executable_failed:
-            if recover_startup_errors:
-                return CLIResult(
-                    status="error",
-                    exit_code=126,
-                    stdout="",
-                    stderr=f"CLI executable could not start: {cmd[0]} ({exc})",
-                    duration_sec=time.monotonic() - start,
-                    command=cmd,
-                )
-            # Keep the original exception for lineup callers and let core review identify its origin.
-            setattr(exc, "_vibebaton_cli_startup_error", True)
-        raise
 
     async def send_prompt() -> None:
         if provider.prompt_via != "stdin" or proc.stdin is None:
@@ -995,6 +967,8 @@ async def invoke_provider(
     if output_file is None:
         raise ValueError("CLI providers require an output file.")
     execute_cli = run_provider_cli if cli_executor is None else cli_executor
+    if execute_cli is not run_provider_cli:
+        kwargs.pop("recover_startup_errors", None)
     from .credentials import optional_env_for_provider  # credentials imports this module
 
     optional_env = optional_env_for_provider(provider.name, credentials_path)
