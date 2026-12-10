@@ -810,6 +810,8 @@ export interface FinalizeRequest {
   note?: string;
   /** When true, safely stash uncommitted changes before approving and merging. */
   stash_dirty?: boolean;
+  /** When true, a lineage approval answers 202 and integrates and gates in the background. */
+  background?: boolean;
 }
 
 export interface FinalizeResult {
@@ -839,9 +841,50 @@ export interface GateCommandResult {
   command: string;
   passed: boolean;
   exit_code: number;
-  stdout: string;
-  stderr: string;
+  stdout?: string;
+  stderr?: string;
+  /** Background approvals report the bounded output tail instead of full streams. */
+  output_tail?: string;
+  /** Why the command could not start; absent when it ran and returned an exit code. */
+  environment_error?: string;
   duration_sec: number;
+}
+
+/** The 202 answer of a background approval: the work continues on the server. */
+export interface FinalizeAccepted {
+  ok: true;
+  run_id: string;
+  action: 'approve';
+  status: string;
+  approval: { approval_id: string; state: 'running'; phase: 'integrating' | 'gating'; started_at: number; result_sha: string };
+}
+
+export interface RunApprovalGate {
+  index: number;
+  total: number;
+  command: string;
+  log_key: string;
+  timeout_sec: number;
+  started_at: number;
+  event_id: number;
+}
+
+export type RunApproval =
+  | { approval_id: string; state: 'running'; started_at: number; result_sha: string;
+    phase: 'integrating' | 'gating'; gate?: RunApprovalGate | null }
+  | { approval_id: string; state: 'succeeded'; started_at?: number; result_sha?: string; result: FinalizeResult }
+  | { approval_id: string; state: 'failed'; started_at?: number; result_sha?: string;
+    code: string; error: string; details?: Record<string, unknown> }
+  | { approval_id: string; state: 'interrupted'; started_at?: number; result_sha?: string;
+    stashed?: StashedWorktreeInfo | null };
+
+export interface RunApprovalResponse {
+  run_id: string;
+  approval: RunApproval | null;
+}
+
+export function isFinalizeAccepted(value: FinalizeResult | FinalizeAccepted): value is FinalizeAccepted {
+  return isRecord((value as FinalizeAccepted).approval);
 }
 
 /** A recorded `gate_receipt` event: one command a gate suite ran. */
@@ -2038,10 +2081,20 @@ export class BatonApiClient {
     });
   }
 
-  finalizeRun(runId: string, { action, note = '', stash_dirty }: FinalizeRequest): Promise<FinalizeResult> {
+  finalizeRun(
+    runId: string, { action, note = '', stash_dirty, background }: FinalizeRequest,
+  ): Promise<FinalizeResult | FinalizeAccepted> {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/finalize`, {
-      method: 'POST', body: { action, note, ...(stash_dirty ? { stash_dirty: true } : {}) },
+      method: 'POST', body: {
+        action, note, ...(stash_dirty ? { stash_dirty: true } : {}), ...(background ? { background: true } : {}),
+      },
     });
+  }
+
+  /** The latest background approval of a run that still applies to its current result, or null. */
+  getRunApproval(runId: string): Promise<RunApprovalResponse> {
+    if (this.mode === 'demo') return Promise.resolve({ run_id: runId, approval: null });
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/approval`);
   }
 
   requestChanges(

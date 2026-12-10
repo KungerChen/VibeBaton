@@ -11,8 +11,14 @@ import {
   type DirtyWorktreeEntry,
   type FinalizeAction,
   type FinalizeRequest,
+  type FinalizeAccepted,
   type FinalizeResult,
+  type GateLiveLog,
   type GateReceipt,
+  isFinalizeAccepted,
+  type RunApproval,
+  type RunApprovalGate,
+  type RunApprovalResponse,
   type GateCommandResult,
   type HumanInterventions,
   type RestoreStashResult,
@@ -45,6 +51,7 @@ import { LineageTimeMachine, type RfcSide } from './LineageTimeMachine';
 import { OutcomeSummary, SignOffOutcomeCard } from './SignOffOutcomeCard';
 import { isCrossLanguage, needsTranslation } from './engineeringText';
 import { buildSignOffOutcome } from './signOffOutcome';
+import { LiveGate, type GateStart } from './GateActivity';
 import { lineageTargets, rollbackPreview, type LineageRevision, type LineageTargetInput, type TimeMachineTarget } from './lineageTargets';
 
 /** One finished deliverable/task summary shown clearly to users at sign-off. */
@@ -98,13 +105,14 @@ export function verificationState(gates: unknown): VerificationState {
 export function buildFinalizePayload(
   action: FinalizeAction,
   note: string,
-  options?: { stash_dirty?: boolean },
+  options?: { stash_dirty?: boolean; background?: boolean },
 ): FinalizeRequest {
   const trimmed = note.trim();
   return {
     action,
     ...(trimmed ? { note: trimmed } : {}),
     ...(options?.stash_dirty ? { stash_dirty: true } : {}),
+    ...(options?.background ? { background: true } : {}),
   };
 }
 
@@ -159,10 +167,12 @@ function humanInterventionNote(interventions: HumanInterventions, locale: Locale
 export type SignOffFinalizer = (
   runId: string,
   payload: FinalizeRequest,
-) => Promise<FinalizeResult>;
+) => Promise<FinalizeResult | FinalizeAccepted>;
+export type SignOffApprovalLoader = (runId: string) => Promise<RunApprovalResponse>;
+export type SignOffGateLogLoader = (runId: string, logKey: string) => Promise<GateLiveLog>;
 
 /** Default finalizer for the same-origin Studio API. Callers may inject their own client call. */
-async function finalizeRun(runId: string, payload: FinalizeRequest): Promise<FinalizeResult> {
+async function finalizeRun(runId: string, payload: FinalizeRequest): Promise<FinalizeResult | FinalizeAccepted> {
   const client = new BatonApiClient();
   await client.init();
   return client.finalizeRun(runId, payload);
@@ -302,6 +312,24 @@ async function restoreWorkspaceStash(stashSha: string): Promise<RestoreStashResu
   return client.restoreWorkspaceStash(stashSha);
 }
 
+/** A background approval's number: `a3` is newer than `a2`. */
+function approvalNumber(approvalId: string): number {
+  const match = /^a(\d+)$/.exec(approvalId);
+  return match ? Number(match[1]) : 0;
+}
+
+/** A failed background approval as the error the synchronous request would have thrown. */
+function approvalError(approval: Extract<RunApproval, { state: 'failed' }>): ApiError {
+  return new ApiError(409, approval.error, { ...(approval.details ?? {}), code: approval.code });
+}
+
+function gateStart(gate: RunApprovalGate): GateStart {
+  return {
+    event_id: gate.event_id, index: gate.index, total: gate.total, command: gate.command,
+    timeout_sec: gate.timeout_sec, log_key: gate.log_key, created_at: gate.started_at,
+  };
+}
+
 /** Keep recoverable approval failures separate from transport/lifecycle errors. */
 function approvalFailure(error: unknown): ApproveAndMergeResult | null {
   if (!(error instanceof ApiError) || error.status !== 409) return null;
@@ -310,7 +338,7 @@ function approvalFailure(error: unknown): ApproveAndMergeResult | null {
     && data.conflicts.every((path) => typeof path === 'string') && typeof data.base_head === 'string') {
     return { kind: 'conflict', error, conflicts: data.conflicts, base_head: data.base_head };
   }
-  if (error.code === 'GATE_FAILED' && Array.isArray(data?.gates)) {
+  if ((error.code === 'GATE_FAILED' || error.code === 'GATE_EXECUTION_FAILED') && Array.isArray(data?.gates)) {
     return { kind: 'gate_failed', error, gates: data.gates };
   }
   if (error.code === 'DIRTY_WORKTREE') {
@@ -455,6 +483,10 @@ export interface GuidedSignOffPanelProps {
   onOpenTask?(taskId: string): void;
   onOpenExpressionStyle?(): void;
   stashRestorer?: (stashSha: string) => Promise<RestoreStashResult>;
+  /** Reads the run's background approval; without it approvals stay synchronous and no state is read. */
+  approvalLoader?: SignOffApprovalLoader;
+  gateLogLoader?: SignOffGateLogLoader;
+  approvalPollMs?: number;
 }
 
 /**
@@ -489,6 +521,9 @@ export function useGuidedSignOffView({
   initialReportMarkdown = null,
   onBusyChange,
   stashRestorer = restoreWorkspaceStash,
+  approvalLoader,
+  gateLogLoader,
+  approvalPollMs = 3000,
 }: GuidedSignOffPanelProps) {
   const copy = MESSAGES[locale].guided.signOff;
   const m3 = MESSAGES[locale].guided.m3;
@@ -501,7 +536,17 @@ export function useGuidedSignOffView({
   const requestedRfcs = useRef(new Set<string>());
   // Operations are tracked per run: the user can switch runs while one is still running.
   const [busyRuns, setBusyRuns] = useState<ReadonlySet<string>>(() => new Set());
-  const busy = busyRuns.has(runId);
+  // A background approval in progress, tracked per run and approval.
+  const [tracked, setTracked] = useState<{
+    runId: string; approvalId: string; phase: 'integrating' | 'gating'; gate: RunApprovalGate | null;
+  } | null>(null);
+  const [pollTrouble, setPollTrouble] = useState<string | null>(null);
+  const [lastApproval, setLastApproval] = useState<{
+    runId: string; kind: 'failed' | 'interrupted'; startedAt: number | null;
+  } | null>(null);
+  const [nowSec, setNowSec] = useState(() => Date.now() / 1000);
+  const trackedRun = tracked?.runId === runId ? tracked : null;
+  const busy = busyRuns.has(runId) || Boolean(trackedRun);
   const [completed, setCompleted] = useState<{ runId: string; result: FinalizeResult } | null>(null);
   const [outcome, setOutcome] = useState<{ runId: string; result: ApproveAndMergeResult } | null>(null);
   const [stashed, setStashed] = useState<{ runId: string; info: StashedWorktreeInfo } | null>(null);
@@ -777,6 +822,74 @@ export function useGuidedSignOffView({
     return () => { active = false; };
   }, [runId, locale, hasReportFetcher]);
 
+  // Hosts may pass a new loader on every render; read it through a ref.
+  const approvalLoaderRef = useRef(approvalLoader);
+  approvalLoaderRef.current = approvalLoader;
+  const handleApprovalRef = useRef(handleApproval);
+  handleApprovalRef.current = handleApproval;
+  const showFailureRef = useRef(showFailure);
+  showFailureRef.current = showFailure;
+  const pollNow = useRef<(() => void) | null>(null);
+  const hasApprovalLoader = Boolean(approvalLoader);
+
+  // On open, refresh or a switch back to this run, restore the background approval it may have.
+  useEffect(() => {
+    setLastApproval(null);
+    setPollTrouble(null);
+    const load = approvalLoaderRef.current;
+    if (!load) return undefined;
+    let active = true;
+    const operationRunId = runId;
+    load(operationRunId).then((response) => {
+      if (active) handleApprovalRef.current(operationRunId, response.approval, true);
+    }, () => { /* A failed first read changes nothing: the approve button follows its usual rules. */ });
+    return () => { active = false; };
+  }, [runId, hasApprovalLoader]);
+
+  const trackedKey = trackedRun ? `${trackedRun.runId}\u0000${trackedRun.approvalId}` : null;
+  useEffect(() => {
+    if (!trackedKey) return undefined;
+    const operationRunId = runId;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => { clearTimeout(timer); timer = setTimeout(tick, approvalPollMs); };
+    function tick() {
+      const load = approvalLoaderRef.current;
+      if (!load) return;
+      clearTimeout(timer);
+      load(operationRunId).then((response) => {
+        if (stopped) return;
+        setPollTrouble(null);
+        handleApprovalRef.current(operationRunId, response.approval, false);
+        if (response.approval?.state === 'running') schedule();
+      }, (failure: unknown) => {
+        if (stopped) return;
+        if (failure instanceof ApiError && (failure.status === 404 || failure.status === 409)) {
+          setTracked((current) => current?.runId === operationRunId ? null : current);
+          setPollTrouble(null);
+          showFailureRef.current(failure);
+          return;
+        }
+        setPollTrouble(operationRunId);
+        schedule();
+      });
+    }
+    pollNow.current = tick;
+    tick();
+    return () => { stopped = true; clearTimeout(timer); pollNow.current = null; };
+  }, [trackedKey, approvalPollMs]);
+
+  // A status change pushed by the server while the approval runs is worth an immediate read.
+  useEffect(() => { pollNow.current?.(); }, [runStatus]);
+
+  const gating = trackedRun?.phase === 'gating' && trackedRun.gate !== null;
+  useEffect(() => {
+    if (!gating) return undefined;
+    setNowSec(Date.now() / 1000);
+    const timer = setInterval(() => setNowSec(Date.now() / 1000), 1000);
+    return () => clearInterval(timer);
+  }, [gating]);
+
   async function loadRfc(id: string) {
     if (!rfcLoader || requestedRfcs.current.has(id)) return;
     requestedRfcs.current.add(id);
@@ -839,6 +952,82 @@ export function useGuidedSignOffView({
     setError({ cause: failure });
   }
 
+  /** The result of a successful approval, from the synchronous answer or a background poll. */
+  async function applyApprovalSuccess(operationRunId: string, result: FinalizeResult) {
+    if (result.run_id !== operationRunId || result.action !== 'approve' || result.status !== 'COMPLETED'
+      || !result.merged_commit) {
+      setStaleRun({ runId: operationRunId, superseded: false });
+      throw new Error('Invalid approval response. Refresh the run before retrying.');
+    }
+    if (result.stashed && result.stashed.stash_sha) {
+      setStashed({ runId: operationRunId, info: result.stashed });
+    }
+    const success: ApprovalSuccessResult = { ...result, action: 'approve', status: 'COMPLETED',
+      merged_commit: result.merged_commit, changed_files: result.changed_files ?? [] };
+    setOutcome({ runId: operationRunId, result: result.reintegrated
+      ? { kind: 'reintegrated', result: { ...success, reintegrated: true, gates: result.gates ?? [] } }
+      : { kind: 'merged', result: { ...success, reintegrated: false } } });
+    setCompleted({ runId: operationRunId, result });
+    setConfirmation(null);
+    setReviseOpen(false);
+    onFinalized(result);
+    // The approval response reports the head at the time of merge. The event supplies
+    // the exact pre-merge target; neither the root nor the revision start is a substitute.
+    try {
+      const fresh = await lineageLoader(operationRunId);
+      if (currentRun.current === operationRunId && fresh.status === 'COMPLETED'
+        && fresh.mergedSha === result.merged_commit) {
+        setLoaded({ runId: operationRunId, value: { ...fresh, currentBaseSha: result.base_head } });
+      }
+    } catch { /* A missing target keeps undo disabled until authoritative data is available. */ }
+  }
+
+  function showApprovalFailure(operationRunId: string, failure: unknown) {
+    const failed = approvalFailure(failure);
+    if (failed) setOutcome({ runId: operationRunId, result: failed });
+    else showFailure(failure);
+  }
+
+  /** Apply what the server reports about the run's background approval. */
+  function handleApproval(operationRunId: string, approval: RunApproval | null, initial: boolean) {
+    if (currentRun.current !== operationRunId) return;
+    if (approval?.state === 'running') {
+      setTracked((current) => {
+        const same = current?.runId === operationRunId;
+        // Another device may start a newer approval; never go back to an older one.
+        if (same && approvalNumber(approval.approval_id) < approvalNumber(current.approvalId)) return current;
+        return { runId: operationRunId, approvalId: approval.approval_id, phase: approval.phase, gate: approval.gate ?? null };
+      });
+      return;
+    }
+    setTracked((current) => current?.runId === operationRunId ? null : current);
+    setPollTrouble(null);
+    if (!approval) {
+      if (!initial) {
+        lineageLoader(operationRunId).then((value) => {
+          if (currentRun.current === operationRunId) setLoaded({ runId: operationRunId, value });
+        }, () => {});
+      }
+      return;
+    }
+    if (approval.state === 'succeeded') {
+      // On open or refresh the run is already COMPLETED; the approved view shows it without replaying.
+      if (!initial) {
+        void applyApprovalSuccess(operationRunId, approval.result).catch((failure) => {
+          if (currentRun.current === operationRunId) showFailure(failure);
+        });
+      }
+      return;
+    }
+    if (approval.state === 'failed') {
+      if (initial) setLastApproval({ runId: operationRunId, kind: 'failed', startedAt: approval.started_at ?? null });
+      showApprovalFailure(operationRunId, approvalError(approval));
+      return;
+    }
+    setLastApproval({ runId: operationRunId, kind: 'interrupted', startedAt: approval.started_at ?? null });
+    if (approval.stashed?.stash_sha) setStashed({ runId: operationRunId, info: approval.stashed });
+  }
+
   async function approve(options?: { stashDirty?: boolean }) {
     if (inFlight.current.has(runId) || !canApprove) return;
     const operationRunId = runId;
@@ -851,43 +1040,38 @@ export function useGuidedSignOffView({
     setOutcome(null);
     setStashed(null);
     setStashRestoreState(null);
+    setLastApproval(null);
     try {
       const result = await finalizer(
         operationRunId,
-        buildFinalizePayload('approve', '', options?.stashDirty ? { stash_dirty: true } : undefined),
+        buildFinalizePayload('approve', '', {
+          stash_dirty: options?.stashDirty, background: Boolean(approvalLoader),
+        }),
       );
       if (currentRun.current !== operationRunId) return;
-      if (result.run_id !== operationRunId || result.action !== 'approve' || result.status !== 'COMPLETED'
-        || !result.merged_commit) {
-        setStaleRun({ runId, superseded: false });
-        throw new Error('Invalid approval response. Refresh the run before retrying.');
-      }
-      if (result.stashed && result.stashed.stash_sha) {
-        setStashed({ runId: operationRunId, info: result.stashed });
-      }
-      const success: ApprovalSuccessResult = { ...result, action: 'approve', status: 'COMPLETED',
-        merged_commit: result.merged_commit, changed_files: result.changed_files ?? [] };
-      setOutcome({ runId, result: result.reintegrated
-        ? { kind: 'reintegrated', result: { ...success, reintegrated: true, gates: result.gates ?? [] } }
-        : { kind: 'merged', result: { ...success, reintegrated: false } } });
-      setCompleted({ runId, result });
-      setConfirmation(null);
-      setReviseOpen(false);
-      onFinalized(result);
-      // The approval response reports the head at the time of merge. The event supplies
-      // the exact pre-merge target; neither the root nor the revision start is a substitute.
-      try {
-        const fresh = await lineageLoader(operationRunId);
-        if (currentRun.current === operationRunId && fresh.status === 'COMPLETED'
-          && fresh.mergedSha === result.merged_commit) {
-          setLoaded({ runId, value: { ...fresh, currentBaseSha: result.base_head } });
+      if (isFinalizeAccepted(result)) {
+        if (result.run_id !== operationRunId) {
+          setStaleRun({ runId: operationRunId, superseded: false });
+          throw new Error('Invalid approval response. Refresh the run before retrying.');
         }
-      } catch { /* A missing target keeps undo disabled until authoritative data is available. */ }
+        setTracked({ runId: operationRunId, approvalId: result.approval.approval_id, phase: 'integrating', gate: null });
+        return;
+      }
+      await applyApprovalSuccess(operationRunId, result);
     } catch (failure) {
       if (currentRun.current !== operationRunId) return;
-      const failed = approvalFailure(failure);
-      if (failed) setOutcome({ runId, result: failed });
-      else showFailure(failure);
+      if (approvalLoader && failure instanceof ApiError && failure.code === 'RUN_BUSY') {
+        // Another device or Studio process may already be approving this run.
+        try {
+          const current = await approvalLoader(operationRunId);
+          if (current.approval?.state === 'running') {
+            handleApproval(operationRunId, current.approval, false);
+            return;
+          }
+        } catch { /* Fall through to the busy error. */ }
+        if (currentRun.current !== operationRunId) return;
+      }
+      showApprovalFailure(operationRunId, failure);
     } finally {
       inFlight.current.delete(operationRunId);
       if (activeOp.current === opId) {
@@ -956,7 +1140,7 @@ export function useGuidedSignOffView({
       }
       // Legacy runs use the guarded finalize rollback; explicit modes require lineage.
       const legacy = mode === 'undo' && !context?.lineage.start_sha
-        ? await finalizer(operationRunId, buildFinalizePayload('rollback', '')) : null;
+        ? await finalizer(operationRunId, buildFinalizePayload('rollback', '')) as FinalizeResult : null;
       const result = legacy ? { ...legacy, mode } : await rollbacker(operationRunId, mode);
       if (currentRun.current !== operationRunId) return;
       if (result.run_id !== operationRunId || result.mode !== mode || result.status !== 'PAUSED'
@@ -1016,7 +1200,7 @@ export function useGuidedSignOffView({
   }
 
   return (
-    <section className="guided-sign-off" aria-label={copy.title} aria-busy={busy || undefined}>
+    <section className="guided-sign-off" aria-label={copy.title} aria-busy={busyRuns.has(runId) || undefined}>
       <header className="guided-sign-off__header">
         <div className="guided-sign-off__heading">
           <h2 className="guided-sign-off__title"><Term id="sign-off">{copy.title}</Term></h2>
@@ -1205,8 +1389,31 @@ export function useGuidedSignOffView({
         )}
       </div>
 
-      {currentOutcome ? (
+      {trackedRun ? (
+        <div className="guided-sign-off__progress" data-approval-phase={trackedRun.phase} aria-busy="true"
+          aria-label={m3.signOff.background.progressLabel}>
+          <p className="guided-sign-off__progress-status" role="status">
+            {trackedRun.phase === 'gating' && trackedRun.gate
+              ? m3.signOff.background.gating(trackedRun.gate.index, trackedRun.gate.total)
+              : m3.signOff.background.integrating}
+          </p>
+          {trackedRun.phase === 'gating' && trackedRun.gate ? (
+            <LiveGate runId={runId} gate={gateStart(trackedRun.gate)} locale={locale} nowSec={nowSec}
+              loadLog={gateLogLoader} />
+          ) : null}
+          <p className="guided-sign-off__report-state">{m3.signOff.background.keepWorktree}</p>
+          {pollTrouble === runId ? (
+            <p className="guided-sign-off__report-state" role="status">{m3.signOff.background.progressUnavailable}</p>
+          ) : null}
+        </div>
+      ) : currentOutcome ? (
         <>
+          {lastApproval?.runId === runId && lastApproval.kind === 'failed' ? (
+            <p className="guided-sign-off__report-state">
+              {m3.signOff.background.failedAt(lastApproval.startedAt
+                ? new Date(lastApproval.startedAt * 1000).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US') : '—')}
+            </p>
+          ) : null}
           {/* The merge result says only what happened to the branch; checks are the separate verification result. */}
           <div className={currentOutcome.kind === 'conflict' || currentOutcome.kind === 'gate_failed'
             || currentOutcome.kind === 'dirty_worktree'
@@ -1339,7 +1546,8 @@ export function useGuidedSignOffView({
               </>
             ) : (
               <>
-                <strong>{m3.signOff.gateFailed}</strong>
+                <strong>{currentOutcome.error.code === 'GATE_EXECUTION_FAILED'
+                  ? m3.errors.GATE_EXECUTION_FAILED : m3.signOff.gateFailed}</strong>
                 <p>{m3.drift.gateFailed}</p>
               </>
             )}
@@ -1347,7 +1555,19 @@ export function useGuidedSignOffView({
           {currentOutcome.kind === 'reintegrated' ? <VerificationResult gates={completedResult?.gates} locale={locale} />
             : currentOutcome.kind === 'gate_failed' ? <VerificationResult gates={currentOutcome.gates} locale={locale} /> : null}
         </>
-      ) : isApproved ? <p className="guided-sign-off__done" role="status">{m3.signOff.merged}</p> : null}
+      ) : isApproved ? <p className="guided-sign-off__done" role="status">{m3.signOff.merged}</p>
+        : lastApproval?.runId === runId && lastApproval.kind === 'interrupted' ? (
+          <div className="guided-sign-off__notice" role="status" data-approval-state="interrupted">
+            <p>{m3.signOff.background.interrupted}</p>
+            {currentStashed && currentStashRestore?.status !== 'restored' ? (
+              <Button variant="secondary" size="xs" disabled={currentStashRestore?.status === 'restoring'}
+                onClick={() => void restoreStash(currentStashed.stash_sha)}>
+                {currentStashRestore?.status === 'restoring'
+                  ? m3.signOff.dirtyWorktree.restoringStash : m3.signOff.dirtyWorktree.restoreStash}
+              </Button>
+            ) : currentStashRestore?.status === 'restored' ? <p>{m3.signOff.dirtyWorktree.stashRestored}</p> : null}
+          </div>
+        ) : null}
       {completedResult?.action === 'rollback' ? (
         <p className="guided-sign-off__done" role="status">{m3.rollback.restored}: <code data-term-skip="true">{completedResult.restored_to}</code></p>
       ) : null}
@@ -1467,8 +1687,11 @@ function VerificationResult({ gates, locale }: { gates: unknown; locale: Locale 
       {state === 'not_returned' ? <p>{copy.verificationNotReturnedHint}</p> : null}
       {listed.length ? <ul>{listed.map((gate, index) => (
         <li key={`${gate.command}-${index}`}>
-          <code>{gate.command}</code> — {gatePassed(gate) ? copy.verificationPassed : copy.verificationFailed} ({gate.exit_code})
-          {(gate.stderr || gate.stdout) ? <details><summary>{copy.outcome.originals}</summary><pre>{gate.stderr || gate.stdout}</pre></details> : null}
+          <code data-term-skip="true">{gate.command}</code> — {gatePassed(gate) ? copy.verificationPassed : copy.verificationFailed}
+          {gate.environment_error ? <> ({copy.background.couldNotRun(gate.environment_error)})</> : <> ({gate.exit_code})</>}
+          {(gate.stderr || gate.stdout || gate.output_tail) ? (
+            <details><summary>{copy.outcome.originals}</summary><pre>{gate.stderr || gate.stdout || gate.output_tail}</pre></details>
+          ) : null}
         </li>
       ))}</ul> : null}
     </section>

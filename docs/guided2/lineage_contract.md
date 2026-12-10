@@ -194,7 +194,8 @@ outside a Git repository retain the legacy canvas behavior.
 | `GET /api/runs/{run_id}/rfc` | Run ID | `200 {run_id, rfc}` with the immutable RFC snapshot saved for that run. |
 | `POST /api/runs/{id}/finalize` | `{action: "revise", note: string}` | The revision response below; the parent is `SUPERSEDED`. |
 | `POST /api/runs/{id}/request-changes` | `{note: string}` | Same revision response; also accepts a settled run stopped for replan. |
-| `POST /api/runs/{id}/finalize` | `{action: "approve", note?: string}` | The approval response below; requires `READY_FOR_FINAL_GATE`. |
+| `POST /api/runs/{id}/finalize` | `{action: "approve", note?: string, stash_dirty?: boolean, background?: boolean}` | The approval response below; requires `READY_FOR_FINAL_GATE`. A lineage approval with `background: true` returns `202` with an `approval` object instead. |
+| `GET /api/runs/{id}/approval` | Run ID | `200 {run_id, approval}`; `approval` is `null` or the latest approval state below. |
 | `POST /api/runs/{id}/rollback` | `{mode: "revert_revision" \| "abandon_all" \| "undo", note?: string}` | `{ok: true, run_id, mode, status: "PAUSED", restored_to, base_branch, base_head}`. |
 | `POST /api/runs/{id}/finalize` | `{action: "rollback", note?: string}` | Merged `undo`, with the legacy `action` and `backup_tag` fields retained. |
 | `POST /api/runs/{id}/stop-and-replan` | `{timeout_sec?: number}` | `{ok: true, status: "SUPERSEDED", run_id, failed_tasks, last_errors, current_sha, run_summary}`. |
@@ -253,6 +254,210 @@ Git ref movement and the SQLite completion event are separate commits. If the
 server stops or an I/O error occurs between them, inspect the base reflog, run
 branch, and events before retrying finalization.
 
+A lineage approval may run in the background. `POST /api/runs/{id}/finalize`
+accepts two optional boolean fields for that: `stash_dirty` and `background`,
+both `false` by default. A non-boolean value returns `400` for either field on
+every action. Only a lineage approval uses them: a legacy approval, `revise`,
+and `rollback` ignore both and keep their synchronous responses, and a lineage
+approval without `background: true` keeps the synchronous `200` response above
+and writes neither `final_gate_started` nor `gate_started`.
+
+`stash_dirty` allows a lineage approval to begin with uncommitted workspace
+changes. The server stashes them before approval. Dirty work without this field
+returns `DIRTY_WORKTREE` with `dirty_files` and `dirty_entries`. If changes
+remain after stashing, both approval paths return the same error, keep the stash,
+and release the execution lock before any approval-start event. For a failed
+background approval, the worker restores the stash only when the checkout
+matches the recorded `source_ref` and `source_head`. The `source_ref` is
+`null` for a detached HEAD. When restoration is skipped or fails,
+`details.stash_restore_error` records the reason and
+`details.stash_restore_guidance` explains recovery. `details.stashed` retains
+the source and `stash_sha` for the existing stash-restore endpoint.
+
+A lineage approval with `background: true` performs the status, execution-lock,
+lineage, result, and dirty-worktree checks in the request thread. It then
+registers the approval for this server process, writes `final_gate_started`,
+starts a `final-gate-<run_id>` daemon thread, and returns `202`:
+
+```json
+{
+  "ok": true, "run_id": "child", "action": "approve",
+  "status": "READY_FOR_FINAL_GATE",
+  "approval": {
+    "approval_id": "a1", "state": "running", "phase": "integrating",
+    "started_at": 1764200000.0, "result_sha": "B"
+  }
+}
+```
+
+`status` is the run's status and is never `running`. `approval_id` is `a<n>`,
+where `n` is one more than the run's existing `final_gate_started` count; the
+execution lock keeps it unique across Studio processes. Integration and gates
+run without `_launch_lock`; only the short completion transaction takes it. If
+the thread cannot be started after `final_gate_started` is written, the server
+records `final_gate_failed` with `INTERNAL_ERROR` and returns the generic `500`
+response.
+
+`GET /api/runs/{id}/approval` reports the latest `final_gate_started` for a
+run without holding `_launch_lock`; an unknown run returns `404`. The response
+is `{"run_id": string, "approval": null | object}`; a run with no
+`final_gate_started` has `approval: null`. Every non-null approval has
+`approval_id`, `started_at`, and the `result_sha` recorded at approval start,
+plus one of these five state shapes:
+
+```json
+{"approval_id": "a1", "state": "running", "started_at": 1764200000.0,
+ "result_sha": "B", "phase": "integrating"}
+{"approval_id": "a1", "state": "running", "started_at": 1764200000.0,
+ "result_sha": "B", "phase": "gating",
+ "gate": {"index": 2, "total": 3, "command": "...",
+          "log_key": "final-a1-2", "timeout_sec": 3600,
+          "started_at": 1764200000.0, "event_id": 123}}
+{"approval_id": "a1", "state": "succeeded", "started_at": 1764200000.0,
+ "result_sha": "B",
+ "result": {"ok": true, "run_id": "child", "action": "approve",
+            "status": "COMPLETED", "backup_tag": "baton-backup/child",
+            "base_branch": "main", "base_head": "M", "merged_commit": "M",
+            "changed_files": ["feature.txt"], "reintegrated": true,
+            "gates": [{"command": "python -m unittest", "exit_code": 0,
+                       "passed": true, "duration_sec": 1.0,
+                       "output_tail": ""}],
+            "stashed": null}}
+{"approval_id": "a1", "state": "failed", "started_at": 1764200000.0,
+ "result_sha": "B", "code": "GATE_FAILED", "error": "...",
+ "details": {"gates": [{"command": "python -m unittest", "exit_code": 7,
+                        "passed": false, "duration_sec": 1.0,
+                        "output_tail": "..."}]}}
+{"approval_id": "a1", "state": "interrupted", "started_at": 1764200000.0,
+ "result_sha": "B", "stashed": null}
+```
+
+The visibility rules use that latest start. A matching success remains
+visible while the run is `COMPLETED` and that approval is still current.
+A failure or interruption remains visible while the run is
+`READY_FOR_FINAL_GATE` with the same `result_sha` as the start. A rollback or
+another approval supersedes the attempt. Superseded attempts and all other
+cases return `approval: null`.
+
+Each Studio instance reads the run, approval events, and execution lock in
+one SQLite snapshot. The instance that started the worker first checks its own
+registry for the repository, run ID, and approval ID. It reports `running` until
+that entry is removed, including the interval between execution-lock release
+and registry removal. With no local registration, a matching
+`final_gate_approved` or `final_gate_failed` yields `succeeded` or `failed`
+under the visibility rules above. When no matching terminal event exists,
+the live execution lock linked to the approval yields `running`, and the
+absence of a live lock yields `interrupted` under the same visibility rules.
+Conflicting writes still check the execution lock independently. The next
+approval receives a new `approval_id`.
+
+`phase` stays `integrating` until this approval writes its first final
+`gate_started`; it is then `gating` through the commit lock and transaction.
+`gate` is the last matching `gate_started` for the same `approval_id`, scope
+`final`, and the run as `target_id`.
+
+For `succeeded`, `result` carries the synchronous approval fields from the
+`final_gate_approved` payload. `base_head` equals `merged_commit`,
+`reintegrated` is the payload's `drifted`, and `changed_files` comes from the
+payload. `gates` lists the `gate_receipt` events between that start and its
+matching `final_gate_approved` with scope `final` and the run as `target_id`,
+in order, converted to `BackgroundGate`.
+`stashed` is the stash entry or `null`. For `failed`, `details` takes the
+fields of the corresponding error response except `code` and `error`, and
+includes stash and restore error information when applicable. When the
+error response includes `gates`, each entry is converted to `BackgroundGate`
+with `output_tail`. A gate whose startup callback or live log fails contributes
+an `environment_error` result to `GATE_EXECUTION_FAILED` alongside any completed
+commands. Each result has a matching `gate_receipt`. If live-log writing fails
+during execution, process cleanup runs before the worker records the failure
+and releases the execution lock.
+
+A `BackgroundGate` is `evidence.receipt_payload()` with `scope` and
+`target_id` removed:
+
+```json
+{"command": "python -m unittest", "exit_code": 126, "passed": false,
+ "duration_sec": 0.01, "output_tail": "PermissionError: live log open denied",
+ "environment_error": "PermissionError: live log open denied"}
+```
+
+`environment_error` is present when gate setup or execution could not complete.
+The synchronous `gates` array above keeps the existing
+`GateCommandResult` shape. If a command raises an OS or subprocess exception
+to the synchronous suite, the response is `409 GATE_EXECUTION_FAILED` with
+`code` and `error` only, and the suite writes zero `gate_receipt` events.
+
+A background approval writes `final_gate_started` after registration with
+actor `human`, the approval note as `message`, and payload
+`{approval_id, stashed, result_sha, base_head}`. `base_head` is the base SHA
+observed at approval start and `stashed` is the stash entry or `null`. The
+start event and the execution lock's association with it commit together.
+While the lock is live, Studio instances sharing the repository return
+`409 RUN_BUSY` for pause, resume, stop and replan, rollback, revision via
+`finalize` or `request-changes`, restoration of the approval's stash, and
+switching away from the workspace. The initiating instance continues to
+protect those operations and repeat approval while its registry entry exists.
+Both revision endpoints check approval ownership before reading the lineage
+or checking provider readiness and recheck the execution lock in the revision
+creation transaction. Each final gate command writes `gate_started` with
+actor `engine` and payload
+`{scope: "final", target_id: run_id, index, total, command, timeout_sec,
+log_key, approval_id}`, where `log_key` is `final-<approval_id>-<index>`. The
+live log is `.baton/runs/<run_id>/gates/<log_key>.log`; the existing
+`GET /api/runs/{id}/gate-logs/{log_key}` endpoint serves it. Log readers and
+writers open regular files without following symbolic links or Windows
+reparse points. Linked or unreadable logs return `404`; a log that has yet
+to be created reads as empty. These per-gate events are written only on the
+background path.
+
+Once `final_gate_started` is written, a failure before `final_gate_approved`
+commits writes `final_gate_failed` with actor `engine` and payload
+`{approval_id, code, error, details}`. Known rejections such as `RUN_STALE`,
+`BASE_MOVED`, and `DIRTY_WORKTREE` keep their code; an unexpected exception is
+recorded as `INTERNAL_ERROR` with a traceback. The worker attempts stash
+restoration once and retries `SQLITE_BUSY` and `SQLITE_LOCKED` when saving the
+terminal event. Gate receipts from a background approval commit in one
+transaction. On either SQLite error, the worker retries the entire receipt
+transaction. After the receipts commit, `GATE_FAILED` and `GATE_EXECUTION_FAILED`
+retain their original `details.gates`, including output from the failed command.
+If worktree or temporary-directory cleanup also fails,
+`details.worktree_cleanup_error` records `{worktree, errors: string[]}` with
+the worktree path and cleanup errors. When the gates pass and cleanup fails,
+the worker records their receipts and returns `GIT_ERROR` before publication.
+The execution lock stays held through the terminal event write.
+
+The run stays `READY_FOR_FINAL_GATE` after a failure. Each background Git
+publication writes a unique reflog marker with the base ref update. A Git
+rejection leaves the observed base ref in place. After a successful publication
+or a timeout, the worker can undo the ref update only when the base still
+points to the attempted target and the latest reflog entry carries the approval's
+marker. It prepares a Git ref transaction with the attempted target as the
+expected current SHA, reads the reflog while Git holds the ref lock, then
+commits on a match or aborts on a mismatch. Both ref transactions use the
+selected repository even if the Studio process inherited Git repository
+environment variables. After a successful rollback it
+reconciles the checkout while preserving local files. If publication ownership
+cannot be confirmed or the ref or checkout needs attention,
+`details.base_recovery` records `base_branch`, the pre-approval
+`expected_head`, the approval's `published_head`, the observed `actual_head`
+(or `null` if unreadable), `backup_tag`, and `guidance`. It includes
+`ref_rollback_error`, `ref_read_error`, or `checkout_restore_error` when
+applicable. An external commit remains on the branch.
+
+For example, the background worker expects base `B` and wants to publish `C`.
+Another Git process publishes `C` first. The worker's compare-and-swap fails,
+the base stays at `C`, and `GET /approval` reports `BASE_MOVED`. If the worker
+times out during the same race, the external reflog entry identifies the ref
+update. The base stays at `C` and `details.base_recovery` identifies
+`expected_head: B`, `published_head: C`, and `actual_head: C`.
+The same rule preserves an external republication of `C` after the worker
+publishes `C` and another process reverts it to `B`. The rollback transaction
+sees the external reflog entry for `C` under the ref lock and aborts.
+
+After the success transaction commits, later exceptions are logged. The
+background path adds `approval_id` and `changed_files` to the existing
+`final_gate_approved` payload.
+
 `GET /api/runs/{run_id}/rfc` reads the recorded `rfc_snapshot_path` or the
 run's `.baton/runs/{run_id}/00_RFC.md` when that field is empty. `rfc` is
 `{text: string, truncated: boolean, bytes: number}` for a readable snapshot
@@ -282,11 +487,11 @@ Stable codes include `RUN_SUPERSEDED`, `RUN_STALE`, `RUN_BUSY`, `STOP_PENDING`,
 `INTEGRATION_CONFLICT`, `GATE_FAILED`, `GATE_EXECUTION_FAILED`, `INVALID_GATES`,
 `BASE_MOVED`, `BASE_CHECKED_OUT`, `DIRTY_WORKTREE`, `MERGE_NOT_HEAD`,
 `LAUNCH_KEY_CONFLICT`, `LAUNCH_FAILED`, `REVISION_FAILED`, `INTEGRATION_FAILED`,
-and `GIT_ERROR`. Conflict responses add `conflicts: [string]` and `base_head`;
-gate failures add `gates: [GateCommandResult]`; `MERGE_NOT_HEAD` adds
-`merged_commit`, `base_head`, and `guidance`. A stop timeout retains the stop
-request and must be retried after execution settles. Malformed input returns
-400 and unknown run IDs return 404.
+`GIT_ERROR`, and `INTERNAL_ERROR`. Conflict responses add `conflicts: [string]`
+and `base_head`; gate failures add `gates: [GateCommandResult]`;
+`MERGE_NOT_HEAD` adds `merged_commit`, `base_head`, and `guidance`. A stop
+timeout retains the stop request and must be retried after execution settles.
+Malformed input returns 400 and unknown run IDs return 404.
 
 ### Implementation record: 20261126-070746-m1-t4-guided-lineage-api
 

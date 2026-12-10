@@ -334,8 +334,13 @@ def stash_uncommitted_changes(repo: Path, message: str) -> dict[str, Any] | None
     if not dirty:
         return None
     snapshot = _read_stashed_files(repo, dirty)
+    before = {sha for sha, _ in _stash_entries(repo)}
     _run_git(repo, ["stash", "push", "-u", "-m", message], paths=dirty)
-    stash_sha = _run_git(repo, ["rev-parse", "--verify", "stash@{0}"]).stdout.strip()
+    # Another Git process may push its own stash right after ours: pick the new entry carrying our message.
+    created = [sha for sha, subject in _stash_entries(repo) if sha not in before and subject.endswith(f": {message}")]
+    if len(created) != 1:
+        raise GitError("Could not identify the stash just created; the changes are kept in the stash list.")
+    stash_sha = created[0]
     try:
         root = _stash_snapshot_dir(repo, stash_sha)
         for name, data in snapshot.items():
@@ -389,28 +394,54 @@ def _restore_exact_bytes(repo: Path, stash_sha: str) -> None:
     shutil.rmtree(root, ignore_errors=True)
 
 
+def _stash_entries(repo: Path) -> list[tuple[str, str]]:
+    """``(commit sha, reflog subject)`` for each stash entry, newest first."""
+    listed = _run_git(repo, ["stash", "list", "--format=%H%x00%gs"], check=False)
+    entries = []
+    for line in listed.stdout.splitlines():
+        if "\x00" in line:
+            commit_sha, subject = line.split("\x00", 1)
+            entries.append((commit_sha.strip().lower(), subject))
+    return entries
+
+
+def _drop_stash_entry(repo: Path, stash_sha: str) -> bool:
+    """Drop the stack entry holding ``stash_sha``; put back any other entry a concurrent change made us drop."""
+    entries = _stash_entries(repo)
+    index = next((i for i, (sha, _) in enumerate(entries) if sha == stash_sha), None)
+    if index is None:
+        return False
+    proc = _run_git(repo, ["stash", "drop", f"stash@{{{index}}}"], check=False)
+    dropped = re.search(r"\(([0-9a-f]{40}|[0-9a-f]{64})\)", proc.stdout + proc.stderr)
+    if proc.returncode != 0 or dropped is None:
+        return False
+    if dropped.group(1) == stash_sha:
+        return True
+    # The stack moved between listing and dropping: put the other entry back under its own title.
+    other = dropped.group(1)
+    title = _run_git(repo, ["log", "-1", "--format=%s", other], check=False).stdout.strip() or "restored stash"
+    stored = _run_git(repo, ["stash", "store", "-m", title, other], check=False)
+    if stored.returncode != 0:
+        raise GitError(f"A concurrent stash entry was dropped and could not be stored again; recover it with: git stash store {other}")
+    return False
+
+
 def restore_stashed_changes(repo: Path, stash_sha: str) -> dict[str, Any]:
-    """Restore a previously created stash by commit SHA using ``git stash pop``."""
+    """Restore a previously created stash by commit SHA: apply that object, then drop its own entry."""
     sha = stash_sha.strip().lower()
     if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
         raise GitError("Invalid stash identifier")
-    listed = _run_git(repo, ["stash", "list", "--format=%H%x00%gd"], check=False)
-    ref: str | None = None
-    full_sha = sha
-    for line in listed.stdout.splitlines():
-        if "\x00" not in line:
-            continue
-        commit_sha, candidate_ref = line.split("\x00", 1)
-        if commit_sha.strip().lower() == sha or commit_sha.strip().lower().startswith(sha):
-            ref = candidate_ref.strip()
-            full_sha = commit_sha.strip().lower()
-            break
-    if not ref:
+    full_sha = next((entry for entry, _ in _stash_entries(repo) if entry.startswith(sha)), None)
+    if full_sha is None:
         raise GitError("STASH_NOT_FOUND")
-    proc = _run_git(repo, ["stash", "pop", ref], check=False)
+    # Apply the stash object itself: stack positions move when another process pushes or drops a stash.
+    proc = _run_git(repo, ["stash", "apply", full_sha], check=False)
     if proc.returncode == 0:
         _restore_exact_bytes(repo, full_sha)
-        return {"ok": True, "restored": True, "conflicts": []}
+        result: dict[str, Any] = {"ok": True, "restored": True, "conflicts": []}
+        if not _drop_stash_entry(repo, full_sha):
+            result["stash_kept"] = full_sha
+        return result
     conflicts = _run_git(repo, ["diff", "--name-only", "--diff-filter=U"], check=False).stdout.splitlines()
     return {
         "ok": False,

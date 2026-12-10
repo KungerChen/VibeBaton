@@ -7,9 +7,11 @@ import locale
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
@@ -20,6 +22,7 @@ from .cli_runner import (
     subprocess_tree_options,
     terminate_and_reap_process,
 )
+from .gate_log_io import open_gate_log
 from .git_ops import _matches_any_glob
 
 
@@ -191,8 +194,7 @@ class _LiveLog:
     """Append a running gate's output to a file, up to ``MAX_LIVE_LOG_BYTES``."""
 
     def __init__(self, path: Path) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._file: IO[bytes] = path.open("ab")
+        self._file: IO[bytes] = open_gate_log(path, "ab")
         self._written = 0
 
     def write(self, chunk: bytes) -> None:
@@ -207,19 +209,21 @@ class _LiveLog:
             self._file.flush()
 
     def close(self, exit_code: int, duration_sec: float) -> None:
-        self._file.write(f"\n[vibebaton] gate exit {exit_code} after {duration_sec:.1f}s\n".encode("utf-8"))
-        self._file.close()
+        try:
+            self._file.write(f"\n[vibebaton] gate exit {exit_code} after {duration_sec:.1f}s\n".encode("utf-8"))
+        finally:
+            self._file.close()
 
 
 def read_gate_live_log(path: Path, max_bytes: int = LIVE_LOG_TAIL_BYTES) -> dict[str, Any]:
     """Return the tail of a live gate log and whether its command has finished."""
     try:
-        size = path.stat().st_size
-    except OSError:
+        with open_gate_log(path, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            fh.seek(max(0, size - max_bytes))
+            tail = fh.read(max_bytes)
+    except FileNotFoundError:
         return {"text": "", "size": 0, "truncated": False, "finished": False, "exit_code": None}
-    with path.open("rb") as fh:
-        fh.seek(max(0, size - max_bytes))
-        tail = fh.read(max_bytes)
     footer = _LIVE_LOG_FOOTER.search(tail)
     if footer:
         tail = tail[: footer.start()]
@@ -268,11 +272,25 @@ async def run_gate_command(
         result = await _run_gate_command(command, workdir, timeout_sec, live, start)
     except BaseException:
         if live is not None:
-            live.close(-1, time.monotonic() - start)
+            with suppress(OSError):
+                live.close(-1, time.monotonic() - start)
         raise
     if live is not None:
         live.close(result.exit_code, result.duration_sec)
     return result
+
+
+def _gate_environment_failure(command: str, exc: Exception, start: float) -> GateCommandResult:
+    error = f"{type(exc).__name__}: {exc}"
+    return GateCommandResult(
+        command=command,
+        passed=False,
+        exit_code=126 if isinstance(exc, PermissionError) else 127,
+        stdout="",
+        stderr=error,
+        duration_sec=time.monotonic() - start,
+        environment_error=error,
+    )
 
 
 async def _run_gate_command(
@@ -312,35 +330,30 @@ async def _run_gate_command(
                 **tree_options,
             )
     except OSError as exc:
-        environment_error = f"{type(exc).__name__}: {exc}"
-        return GateCommandResult(
-            command=command,
-            passed=False,
-            exit_code=126 if isinstance(exc, PermissionError) else 127,
-            stdout="",
-            stderr=environment_error,
-            duration_sec=time.monotonic() - start,
-            environment_error=environment_error,
-        )
-    finished = asyncio.gather(
-        _drain_gate_stream(proc.stdout, live=live),
-        _drain_gate_stream(proc.stderr, live=live),
-        proc.wait(),
+        return _gate_environment_failure(command, exc, start)
+    child_tasks = (
+        asyncio.create_task(_drain_gate_stream(proc.stdout, live=live)),
+        asyncio.create_task(_drain_gate_stream(proc.stderr, live=live)),
+        asyncio.create_task(proc.wait()),
     )
+    finished = asyncio.gather(*child_tasks)
+    deadline = asyncio.timeout(timeout_sec)
     try:
-        stdout_b, stderr_b, _ = await asyncio.wait_for(asyncio.shield(finished), timeout=timeout_sec)
+        async with deadline:
+            stdout_b, stderr_b, _ = await asyncio.shield(finished)
         exit_code = proc.returncode if proc.returncode is not None else -1
-    except asyncio.TimeoutError:
-        await terminate_and_reap_process(proc, finished, POST_KILL_WAIT_SEC)
+    except BaseException as exc:
+        # gather can fail before the other stream and proc.wait() have finished.
+        cleanup = asyncio.gather(*child_tasks, return_exceptions=True) if finished.done() else finished
+        await terminate_and_reap_process(proc, cleanup, POST_KILL_WAIT_SEC)
+        if not isinstance(exc, TimeoutError) or not deadline.expired():
+            raise
         stdout_b, stderr_b = b"", b""
         # Keep what the killed command printed when its pipes closed in time, so the hang is locatable.
         if finished.done() and not finished.cancelled() and finished.exception() is None:
             stdout_b, stderr_b, _ = finished.result()
         stderr_b += (b"\n" if stderr_b else b"") + f"Gate command timed out after {timeout_sec}s".encode("utf-8")
         exit_code = 124
-    except asyncio.CancelledError:
-        await terminate_and_reap_process(proc, finished, POST_KILL_WAIT_SEC)
-        raise
 
     duration = time.monotonic() - start
     return GateCommandResult(
@@ -356,17 +369,31 @@ async def _run_gate_command(
 async def run_gate_suite(
     commands: list[str], workdir: Path, timeout_sec: int = 1800,
     on_command_start: Callable[[int, int, str], Path | None] | None = None,
+    *, capture_command_errors: bool = False,
 ) -> GateSuiteResult:
     """Run a sequence of deterministic verification commands, stopping on the first failure.
 
     ``on_command_start(index, total, command)`` runs before each command (1-based index) and may return
     the path of a live log for that command.
+    Background final approval captures command exceptions to keep earlier results available for receipts.
     """
     results: list[GateCommandResult] = []
     runnable = [cmd for cmd in commands if cmd.strip()]
     for index, cmd in enumerate(runnable, 1):
-        live_log = on_command_start(index, len(runnable), cmd) if on_command_start else None
-        res = await run_gate_command(cmd, workdir=workdir, timeout_sec=timeout_sec, live_log=live_log)
+        start = time.monotonic()
+        try:
+            live_log = on_command_start(index, len(runnable), cmd) if on_command_start else None
+        except Exception as exc:
+            if not capture_command_errors:
+                raise
+            res = _gate_environment_failure(cmd, exc, start)
+        else:
+            try:
+                res = await run_gate_command(cmd, workdir=workdir, timeout_sec=timeout_sec, live_log=live_log)
+            except (OSError, subprocess.SubprocessError) as exc:
+                if not capture_command_errors:
+                    raise
+                res = _gate_environment_failure(cmd, exc, start)
         results.append(res)
         if not res.passed:
             return GateSuiteResult(passed=False, results=results)
