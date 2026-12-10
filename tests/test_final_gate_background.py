@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -382,6 +383,70 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
     def test_publish_timeout_keeps_external_publication_of_same_commit(self) -> None:
         self.assert_external_publish_survives(timeout=True)
 
+    def test_ref_rollback_checks_ownership_while_the_ref_is_locked(self) -> None:
+        run_id = self.launch()
+        published = self.commit_run(run_id, "feature.txt", "approved feature\n")
+        expected = _git(self.repo, "rev-parse", "main")
+        ref = "refs/heads/main"
+        update = web_server._ApprovalRefUpdate("backup", "VibeBaton approval test", publication="published")
+        git_stdout = web_server._git_stdout
+        for external_first in (True, False):
+            with self.subTest(external_first=external_first):
+                _git(self.repo, "update-ref", "-m", update.reflog_message, ref, published, expected)
+                writes = []
+
+                def git(repo, *args):
+                    result = git_stdout(repo, *args)
+                    trigger = ("rev-parse", "--verify", ref) if external_first else (
+                        "reflog", "show", "-1", "--format=%gs", ref,
+                    )
+                    if args == trigger and not writes:
+                        revert = subprocess.run(
+                            ["git", "-C", str(repo), "-c", "core.filesRefLockTimeout=0", "update-ref",
+                             "-m", "External revert", ref, expected, published],
+                            capture_output=True, timeout=10,
+                        )
+                        writes.append(revert)
+                        if revert.returncode == 0:
+                            _git(repo, "update-ref", "-m", "External republication", ref, published, expected)
+                    return result
+
+                with patch.object(web_server, "_git_stdout", side_effect=git):
+                    recovery = web_server._restore_approval_base(self.repo, "main", expected, published, update)
+
+                revert, = writes
+                if external_first:
+                    self.assertEqual(revert.returncode, 0, revert.stderr)
+                    self.assertIn("ownership", recovery["ref_rollback_error"])
+                    self.assertEqual(recovery["actual_head"], published)
+                    self.assertEqual(_git(self.repo, "reflog", "-1", "--format=%gs", ref), "External republication")
+                    _git(self.repo, "update-ref", ref, expected, published)
+                else:
+                    self.assertNotEqual(revert.returncode, 0)
+                    self.assertIn(b".lock", revert.stderr)
+                    self.assertEqual(recovery, {})
+                self.assertEqual(_git(self.repo, "rev-parse", ref), expected)
+
+    def test_compare_and_swap_transactions_use_the_selected_repository(self) -> None:
+        run_id = self.launch()
+        target = self.commit_run(run_id, "feature.txt", "approved feature\n")
+        expected = _git(self.repo, "rev-parse", "main")
+        other = Path(self.enterContext(tempfile.TemporaryDirectory())) / "other.git"
+        _git(self.repo, "init", "--bare", str(other))
+        update = web_server._ApprovalRefUpdate("backup", "VibeBaton approval test")
+
+        with patch.dict(os.environ, {"GIT_DIR": str(other)}):
+            web_server._move_base_ref(
+                self.repo, "main", expected, target, verify_run=(f"baton/runs/{run_id}", target),
+                approval_update=update,
+            )
+            self.assertEqual(web_server.resolve_ref_sha(self.repo, "refs/heads/main"), target)
+            self.assertEqual(web_server._restore_approval_base(self.repo, "main", expected, target, update), {})
+
+        self.assertEqual(_git(self.repo, "rev-parse", "main"), expected)
+        self.assertEqual(_git(other, "for-each-ref"), "")
+        self.assertEqual(_git(self.repo, "status", "--porcelain"), "")
+
     def install_failing_checkout_hook(self, *, advance_base: bool = False) -> None:
         hook = self.repo / ".git" / "hooks" / "post-checkout"
         advance = "git commit --allow-empty -qm 'External commit' || exit 2\n" if advance_base else ""
@@ -547,6 +612,122 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
         )
         failed_event, = (event for event in events if event["kind"] == "final_gate_failed")
         self.assertEqual(json.loads(failed_event["payload_json"])["details"]["gates"], [completed, denied])
+        self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
+
+    def test_sync_gate_io_exception_keeps_legacy_response_and_no_receipts(self) -> None:
+        run_id = self.launch()
+        self.commit_run(run_id, "feature.txt", "approved feature\n")
+        base_head = self.external_commit()
+        first = f'"{sys.executable}" -c "print(123)"'
+        self.register_gates(run_id, first, self.sentinel_command)
+        run_gate = gates.run_gate_command
+
+        async def run(command, **kwargs):
+            if command == self.sentinel_command:
+                raise PermissionError("second command denied")
+            return await run_gate(command, **kwargs)
+
+        with patch.object(gates, "run_gate_command", side_effect=run):
+            status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve"})
+
+        self.assertEqual((status, body), (409, {
+            "code": "GATE_EXECUTION_FAILED", "error": "Could not run configured gates: second command denied",
+        }))
+        events = self.store.get_events(run_id, limit=-1)
+        self.assertFalse(gate_receipts(events))
+        self.assertFalse(any(event["kind"] == "gate_started" for event in events))
+        self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
+
+    def assert_gate_results_survive_cleanup_failure(self, *, execution_error: bool) -> None:
+        run_id = self.launch()
+        self.commit_run(run_id, "feature.txt", "approved feature\n")
+        base_head = self.external_commit()
+        first, second = (f'"{sys.executable}" -c "print(123)"', f'"{sys.executable}" -c "raise SystemExit(7)"')
+        self.register_gates(run_id, first, second)
+        git_stdout, run_gate = web_server._git_stdout, gates.run_gate_command
+        worktrees = []
+
+        def git(repo, *args):
+            if args[:2] == ("worktree", "remove") and Path(args[-1]).parent.name.startswith("baton-gates-"):
+                worktrees.append(args[-1])
+                raise web_server.GitError("gate worktree remove denied")
+            return git_stdout(repo, *args)
+
+        async def run(command, **kwargs):
+            if execution_error and command == second:
+                raise PermissionError("second command denied")
+            return await run_gate(command, **kwargs)
+
+        with (patch.object(web_server, "_git_stdout", side_effect=git),
+              patch.object(gates, "run_gate_command", side_effect=run)):
+            status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve", "background": True})
+            self.assertEqual(status, 202, body)
+            failed = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+
+        self.assertEqual((failed["state"], failed["code"]),
+                         ("failed", "GATE_EXECUTION_FAILED" if execution_error else "GATE_FAILED"), failed)
+        completed, rejected = failed["details"]["gates"]
+        self.assertEqual((completed["command"], completed["exit_code"]), (first, 0))
+        self.assertEqual(rejected["command"], second)
+        if execution_error:
+            self.assertIn("second command denied", rejected["environment_error"])
+        else:
+            self.assertEqual(rejected["exit_code"], 7)
+        worktree, = worktrees
+        self.assertEqual(failed["details"]["worktree_cleanup_error"], {
+            "worktree": worktree, "errors": ["gate worktree remove denied"],
+        })
+        events = self.store.get_events(run_id, limit=-1)
+        self.assertEqual(len([event for event in events if event["kind"] == "gate_started"]), 2)
+        self.assertEqual(
+            [json.loads(event["payload_json"]) for event in events if event["kind"] == "gate_receipt"],
+            [dict(result, scope="final", target_id=run_id) for result in (completed, rejected)],
+        )
+        self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
+        self.assertEqual(self.store.get_run(run_id)["status"], "READY_FOR_FINAL_GATE")
+
+    def test_background_gate_failure_preserves_receipts_when_worktree_removal_fails(self) -> None:
+        self.assert_gate_results_survive_cleanup_failure(execution_error=False)
+
+    def test_background_gate_execution_error_survives_worktree_removal_failure(self) -> None:
+        self.assert_gate_results_survive_cleanup_failure(execution_error=True)
+
+    def test_successful_gate_receipt_survives_detach_and_temp_cleanup_errors(self) -> None:
+        run_id = self.launch()
+        self.commit_run(run_id, "feature.txt", "approved feature\n")
+        base_head = self.external_commit()
+        command = f'"{sys.executable}" -c "print(123)"'
+        self.register_gates(run_id, command, "")
+        cleanup, detach = tempfile.TemporaryDirectory.cleanup, web_server._detach_shared_node_modules
+        worktrees = []
+
+        def failing_detach(worktree: Path) -> None:
+            if worktree.parent.name.startswith("baton-gates-"):
+                worktrees.append(str(worktree))
+                raise PermissionError("detach denied")
+            detach(worktree)
+
+        def failing_cleanup(temp_dir: tempfile.TemporaryDirectory) -> None:
+            cleanup(temp_dir)
+            if Path(temp_dir.name).name.startswith("baton-gates-"):
+                raise PermissionError("temporary directory cleanup denied")
+
+        with (patch.object(web_server, "_detach_shared_node_modules", side_effect=failing_detach),
+              patch.object(tempfile.TemporaryDirectory, "cleanup", new=failing_cleanup)):
+            status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve", "background": True})
+            self.assertEqual(status, 202, body)
+            failed = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+
+        self.assertEqual((failed["state"], failed["code"]), ("failed", "GIT_ERROR"), failed)
+        worktree, = worktrees
+        self.assertEqual(failed["details"]["worktree_cleanup_error"], {
+            "worktree": worktree, "errors": ["detach denied", "temporary directory cleanup denied"],
+        })
+        result, = failed["details"]["gates"]
+        self.assertEqual((result["command"], result["exit_code"], result["passed"]), (command, 0, True))
+        events = self.store.get_events(run_id, limit=-1)
+        self.assertEqual([json.loads(event["payload_json"]) for event in events if event["kind"] == "gate_receipt"],
+                         [dict(result, scope="final", target_id=run_id)])
         self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
 
     def test_gate_log_write_failure_reaps_process_before_failure_and_lock_release(self) -> None:

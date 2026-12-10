@@ -370,6 +370,57 @@ while not sentinel.exists():
         approved = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
         self.assertEqual(approved["state"], "succeeded", approved)
 
+    def test_local_registration_protects_run_and_stash_after_execution_lock_release(self) -> None:
+        base = self.start_server(self._create_server())
+        run_id, stash_sha = self.start_blocked_approval()
+        lock_released, proceed = threading.Event(), threading.Event()
+        release = self.server.store.release_run_execution
+        other_workspace = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+
+        def release_then_wait(*args):
+            release(*args)
+            lock_released.set()
+            if not proceed.wait(30):
+                raise TimeoutError("Approval cleanup was not released")
+
+        with patch.object(self.server.store, "release_run_execution", side_effect=release_then_wait):
+            try:
+                self.sentinel.touch()
+                self.assertTrue(lock_released.wait(20))
+                self.assertFalse(self.store.has_run_executor(run_id))
+                self.assertEqual(self.store.get_run(run_id)["status"], "COMPLETED")
+                path = f"/api/runs/{run_id}/approval"
+                self.assertEqual(self.peer_request(base, path)[1]["approval"]["state"], "succeeded")
+                approval = self._get(path)[1]["approval"]
+                self.assertEqual((approval["state"], approval["approval_id"]), ("running", "a1"), approval)
+                for path, payload in (
+                    (f"/api/runs/{run_id}/control", {"action": "pause"}),
+                    (f"/api/runs/{run_id}/control", {"action": "resume"}),
+                    (f"/api/runs/{run_id}/stop-and-replan", {"timeout_sec": 0}),
+                    (f"/api/runs/{run_id}/finalize", {"action": "approve", "background": True}),
+                    (f"/api/runs/{run_id}/rollback", {"mode": "undo"}),
+                    (f"/api/runs/{run_id}/request-changes", {"note": "Revise"}),
+                    ("/api/workspace/stash/restore", {"stash_sha": stash_sha[:9]}),
+                    ("/api/workspace/select", {"path": str(other_workspace)}),
+                ):
+                    with self.subTest(path=path, payload=payload):
+                        status, body = self._post(path, payload)
+                        self.assertEqual((status, body.get("code")), (409, "RUN_BUSY"), body)
+            finally:
+                proceed.set()
+                self.server.join_background_approvals(timeout=30)
+
+        status, body = self._get(f"/api/runs/{run_id}/approval")
+        self.assertEqual((status, body["approval"]["state"]), (200, "succeeded"), body)
+        status, body = self._post("/api/workspace/stash/restore", {"stash_sha": stash_sha})
+        self.assertEqual(status, 200, body)
+        self.assertEqual((self.repo / "local.txt").read_text(encoding="utf-8"), "local work")
+        status, body = self._post(f"/api/runs/{run_id}/rollback", {"mode": "undo"})
+        self.assertEqual((status, body.get("code")), (409, "DIRTY_WORKTREE"), body)
+        (self.repo / "local.txt").unlink()
+        status, body = self._post(f"/api/runs/{run_id}/rollback", {"mode": "undo"})
+        self.assertEqual((status, body.get("status")), (200, "PAUSED"), body)
+
     def test_peer_snapshot_spanning_commit_and_release_still_reports_running(self) -> None:
         peer = self._create_server()
         base = self.start_server(peer)

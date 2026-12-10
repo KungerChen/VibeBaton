@@ -21,7 +21,7 @@ import tomllib
 import traceback
 import uuid
 from concurrent.futures import Future
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal, InvalidOperation
@@ -76,6 +76,7 @@ from .git_ops import (
     GitError,
     _attach_shared_node_modules,
     _detach_shared_node_modules,
+    _sanitized_git_env,
     backup_tag_name,
     create_backup_tag,
     ensure_commit_identity,
@@ -1231,7 +1232,8 @@ def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
                     approval_update.publication = "unknown"
                 result = subprocess.run(argv,
                                         input=transaction.encode("utf-8"), capture_output=True,
-                                        timeout=GIT_TIMEOUT_SEC, check=False, **win_no_window)
+                                        env=_sanitized_git_env(), timeout=GIT_TIMEOUT_SEC,
+                                        check=False, **win_no_window)
                 if result.returncode:
                     if approval_update is not None and result.returncode > 0:
                         approval_update.publication = "rejected"
@@ -1250,6 +1252,50 @@ def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
     finally:
         if on_base:
             _git_stdout(repo, "checkout", "-q", "--no-overwrite-ignore", branch)
+
+
+async def _rollback_owned_base_ref(
+    repo: Path, ref: str, expected: str, published: str, reflog_message: str,
+) -> None:
+    """Lock the ref with a Git CAS before checking which process published it."""
+    win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
+    git = await asyncio.create_subprocess_exec(
+        "git", "-C", str(repo), "update-ref", "--stdin",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        env=_sanitized_git_env(), **win_no_window,
+    )
+    assert git.stdin is not None and git.stdout is not None
+    try:
+        git.stdin.write(f"start\nupdate {ref} {expected} {published}\nprepare\n".encode("utf-8"))
+        await git.stdin.drain()
+        start = await asyncio.wait_for(git.stdout.readline(), GIT_TIMEOUT_SEC)
+        prepared = await asyncio.wait_for(git.stdout.readline(), GIT_TIMEOUT_SEC)
+        if start.strip() != b"start: ok" or prepared.strip() != b"prepare: ok":
+            detail = (start + prepared).decode("utf-8", errors="replace").strip()
+            raise GitError(f"Could not prepare base ref rollback: {detail}")
+
+        latest = _git_stdout(repo, "reflog", "show", "-1", "--format=%gs", ref).rstrip("\r\n")
+        owns_ref = latest == reflog_message
+        output, _ = await asyncio.wait_for(
+            git.communicate(b"commit\n" if owns_ref else b"abort\n"), GIT_TIMEOUT_SEC,
+        )
+        if not owns_ref:
+            raise GitError("Could not confirm ownership of the latest base ref update.")
+        if git.returncode != 0 or output.strip() != b"commit: ok":
+            detail = output.decode("utf-8", errors="replace").strip()
+            raise GitError(f"Could not commit base ref rollback: {detail}")
+    except TimeoutError as exc:
+        raise GitError("Timed out waiting for the base ref rollback transaction.") from exc
+    finally:
+        if git.returncode is None:
+            # EOF lets Git abort a prepared transaction and clean up its lock.
+            git.stdin.close()
+            try:
+                await asyncio.wait_for(git.wait(), GIT_TIMEOUT_SEC)
+            except TimeoutError:
+                with suppress(ProcessLookupError):
+                    git.kill()
+                await git.wait()
 
 
 def _restore_approval_base(
@@ -1271,20 +1317,11 @@ def _restore_approval_base(
     rollback_checkout = False
     if may_have_published and actual == published and published != expected:
         try:
-            latest = _git_stdout(repo, "reflog", "show", "-1", "--format=%gs", base_ref).strip()
-            rollback_checkout = latest == update.reflog_message
-            if not rollback_checkout:
-                problems["ref_rollback_error"] = "Could not confirm ownership of the latest base ref update."
-        except GitError as exc:
-            problems["ref_rollback_error"] = str(exc)
-    if rollback_checkout:
-        try:
-            _git_stdout(repo, "update-ref", base_ref, expected, published)
-        except GitError as exc:
+            asyncio.run(_rollback_owned_base_ref(repo, base_ref, expected, published, update.reflog_message))
+            rollback_checkout = True
+        except (GitError, OSError, subprocess.SubprocessError) as exc:
             problems["ref_rollback_error"] = str(exc)
         actual = read_base()
-        if actual == expected:
-            problems.pop("ref_rollback_error", None)  # The rollback itself may have timed out after committing.
     elif may_have_published and actual is not None and actual not in (expected, published):
         problems["ref_rollback_error"] = "Base ref points to a different commit."
 
@@ -1340,21 +1377,38 @@ def _lineage_gate_commands(store: StateStore, chain: list[dict[str, Any]]) -> li
 
 def _gate_integrated_commit(
     repo: Path, sha: str, commands: list[str], worktree_root: Path, timeout_sec: int,
-    *, on_command_start: Callable[[int, int, str], Path | None] | None = None,
+    *, background: bool = False,
+    on_command_start: Callable[[int, int, str], Path | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Run the recorded commands against the exact integrated commit."""
     worktree_root.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="baton-gates-", dir=worktree_root) as temp_dir:
-        worktree = Path(temp_dir) / "worktree"
-        added = False
+    cleanup_errors: list[str] = []
+
+    def cleanup(action: Callable[[], object]) -> None:
         try:
+            action()
+        except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+            if not background:
+                raise
+            cleanup_errors.append(str(exc))
+
+    def remove_worktree() -> None:
+        _detach_shared_node_modules(worktree)
+        _git_stdout(repo, "worktree", "remove", "--force", "--", str(worktree))
+
+    try:
+        with ExitStack() as stack:
+            temp_dir = tempfile.TemporaryDirectory(prefix="baton-gates-", dir=worktree_root)
+            stack.callback(cleanup, temp_dir.cleanup)
+            worktree = Path(temp_dir.name) / "worktree"
             _git(repo, "worktree", "prune")
             _git_stdout(repo, "worktree", "add", "--detach", "--", str(worktree), sha)
-            added = True
+            stack.callback(cleanup, remove_worktree)
             _attach_shared_node_modules(repo, worktree)
             try:
                 suite = asyncio.run(run_gate_suite(
                     commands, workdir=worktree, timeout_sec=timeout_sec, on_command_start=on_command_start,
+                    capture_command_errors=background,
                 ))
             except (OSError, subprocess.SubprocessError) as exc:
                 raise _LineageError("GATE_EXECUTION_FAILED", f"Could not run configured gates: {exc}") from exc
@@ -1365,11 +1419,16 @@ def _gate_integrated_commit(
                 )
             if not suite.passed:
                 raise _LineageError("GATE_FAILED", "Integrated result failed its configured gates", gates=results)
-            return results
-        finally:
-            if added:
-                _detach_shared_node_modules(worktree)
-                _git_stdout(repo, "worktree", "remove", "--force", "--", str(worktree))
+    except _LineageError as exc:
+        if cleanup_errors:
+            exc.details["worktree_cleanup_error"] = {"worktree": str(worktree), "errors": cleanup_errors}
+        raise
+    if cleanup_errors:
+        raise _LineageError(
+            "GIT_ERROR", cleanup_errors[0], gates=results,
+            worktree_cleanup_error={"worktree": str(worktree), "errors": cleanup_errors},
+        )
+    return results
 
 
 def _lineage_approval_result(
@@ -1441,7 +1500,8 @@ def _continue_lineage_approval(
             raise commands
         try:
             gates = _gate_integrated_commit(
-                repo, target, commands, worktree_root, gate_timeout_sec, on_command_start=on_command_start,
+                repo, target, commands, worktree_root, gate_timeout_sec,
+                background=approval_id is not None, on_command_start=on_command_start,
             )
         except _LineageError as exc:
             _record_final_gate_receipts(store, run_id, exc.details.get("gates") or [],
@@ -2425,6 +2485,7 @@ def _post_run_control_locked(server: _CanvasHTTPServer, run_id: str, body: dict[
     action = body.get("action")
     if action not in ("pause", "resume"):
         raise _BadRequest("action must be pause or resume")
+    server._ensure_no_local_background_approval(run_id)
     if run["status"] == RunStatus.SUPERSEDED.value:
         raise RunTerminalError(run_id, run["status"])
     if action == "pause":
@@ -2532,6 +2593,9 @@ def _switch_workspace_locked(
     server: _CanvasHTTPServer, target: Path, *, include_config_default: bool = False,
 ) -> _JsonResponse:
     """Rebind the workspace under the caller's launch and configuration locks."""
+    with server._background_approvals_lock:
+        if any(repo == server.repo_path for repo, _, _ in server._background_approvals):
+            raise ActiveRunError("A final approval is running in the background for this repository")
     with server.store._connect() as conn:
         if server.store._live_background_approvals(conn):
             raise ActiveRunError("A final approval is running in the background for this repository")
@@ -2635,6 +2699,12 @@ class _RunReadWorkspace:
     repo: Path
 
 
+@dataclass(frozen=True)
+class _BackgroundApproval:
+    thread: threading.Thread
+    stash_sha: str | None
+
+
 class _CanvasHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = sys.platform != "win32"
 
@@ -2668,7 +2738,7 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
         self.workspace_generation = 1
         self._launch_lock = threading.Lock()
         self._background_approvals_lock = threading.Lock()
-        self._background_approvals: dict[tuple[Path, str, str], threading.Thread] = {}
+        self._background_approvals: dict[tuple[Path, str, str], _BackgroundApproval] = {}
         self._lifecycle_lock = threading.Lock()
         self._shown_lineup_corrections: dict[Path, set[tuple[int, int, tuple[tuple[str, str, str, str, str], ...]]]] = {}
         self._serving = False
@@ -2677,9 +2747,15 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
     def join_background_approvals(self, timeout: float | None = None) -> None:
         deadline = None if timeout is None else monotonic() + timeout
         with self._background_approvals_lock:
-            threads = [thread for thread in self._background_approvals.values() if thread.ident is not None]
+            threads = [entry.thread for entry in self._background_approvals.values() if entry.thread.ident is not None]
         for thread in threads:
             thread.join(None if deadline is None else max(0, deadline - monotonic()))
+
+    def _ensure_no_local_background_approval(self, run_id: str) -> None:
+        with self._background_approvals_lock:
+            if any(repo == self.repo_path and active_run == run_id
+                   for repo, active_run, _ in self._background_approvals):
+                raise ActiveRunError(f"Run {run_id} has a final approval running in the background")
 
     def _release_approval(
         self, repo: Path, store: StateStore, run_id: str, token: str, approval_id: str | None,
@@ -4216,7 +4292,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if start is not None:
                 started = _json_object(start["payload_json"])
                 approval_id = started.get("approval_id")
-                running = any(row["id"] == start["id"] for row in store._live_background_approvals(conn, run_id))
+                with self.server._background_approvals_lock:
+                    running = (workspace.repo, run_id, approval_id) in self.server._background_approvals
+                if not running:
+                    running = any(row["id"] == start["id"] for row in store._live_background_approvals(conn, run_id))
                 rows = conn.execute(
                     "SELECT * FROM events WHERE run_id = ? AND id > ? AND kind IN "
                     "('gate_started', 'gate_receipt', 'final_gate_approved', 'final_gate_failed', "
@@ -5149,6 +5228,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                          approval_policy: ApprovalPolicy | None = None) -> None:
         store, repo = self.server.store, self.server.repo_path
         run_id = run["id"]
+        self.server._ensure_no_local_background_approval(run_id)
         with store._connect() as conn:
             store._ensure_no_background_approval(conn, run_id)
         if run["status"] == RunStatus.SUPERSEDED.value and not (allow_stopped and store.is_stop_requested(run_id)):
@@ -5286,7 +5366,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if not isinstance(raw_sha, str) or not re.fullmatch(r"[0-9a-f]{7,40}", raw_sha.strip(), re.IGNORECASE):
             raise _BadRequest("stash_sha must be a valid git commit SHA")
         sha = raw_sha.strip().lower()
-        store = self.server.store
+        server = self.server
+        with server._background_approvals_lock:
+            if any(repo == server.repo_path and entry.stash_sha and entry.stash_sha.lower().startswith(sha)
+                   for (repo, _, _), entry in server._background_approvals.items()):
+                raise ActiveRunError(f"Stash {sha} belongs to a running background approval")
+        store = server.store
         with store._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             for event in store._live_background_approvals(conn):
@@ -5313,6 +5398,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     ) -> None:
         server = self.server
         store, repo, run_id = server.store, server.repo_path, run["id"]
+        server._ensure_no_local_background_approval(run_id)
         if run["status"] != RunStatus.READY_FOR_FINAL_GATE.value:
             with store._connect() as conn:
                 store._ensure_no_background_approval(conn, run_id)
@@ -5394,7 +5480,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                             name=f"final-gate-{run_id}", daemon=True,
                         )
                         with server._background_approvals_lock:
-                            server._background_approvals[(repo, run_id, approval_id)] = thread
+                            server._background_approvals[(repo, run_id, approval_id)] = _BackgroundApproval(
+                                thread=thread, stash_sha=stashed["stash_sha"] if stashed is not None else None,
+                            )
                         event_id = store._log_event_in_conn(
                             conn, run_id, "final_gate_started", actor="human", message=note,
                             payload={"approval_id": approval_id, "stashed": stashed,
@@ -5605,6 +5693,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _rollback_lineage(self, run: dict[str, Any], mode: str, note: str,
                           *, legacy_response: bool = False) -> None:
         store, repo, run_id = self.server.store, self.server.repo_path, run["id"]
+        self.server._ensure_no_local_background_approval(run_id)
         base = run["base_ref"]
         if mode == "undo":
             with store._connect() as conn:
@@ -5701,6 +5790,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         timeout = payload.get("timeout_sec", 30.0)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 <= timeout <= 30:
             raise _BadRequest("timeout_sec must be a number between 0 and 30")
+        self.server._ensure_no_local_background_approval(run_id)
         engine = OrchestrationEngine(self.server.repo_path, self.server.loader, self.server.store,
                                      credentials_path=self.server.credentials_path)
         try:

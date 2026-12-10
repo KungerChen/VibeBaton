@@ -356,22 +356,38 @@ class _GateLogPage(TypedDict):
     next_offset: int | None
 
 
+class _OpenedGateLogPath(type(Path())):
+    """Keep the log path for Path.open callers while opening only a validated descriptor."""
+
+    _validated_fd: int
+
+    def __index__(self) -> int:
+        # Path.open delegates to io.open, which accepts a descriptor and owns its close.
+        return os.dup(self._validated_fd)
+
+    def __fspath__(self) -> str:
+        raise OSError("Gate log pages must open the validated descriptor")
+
+
 def _read_live_log_page(path: Path, offset: int) -> _GateLogPage:
     """Read one 32 KB page, taking size and bytes from the same file handle."""
     try:
-        with open_gate_log(path, "rb") as handle:
-            info = os.fstat(handle.fileno())
+        with open_gate_log(path, "rb") as validated:
+            info = os.fstat(validated.fileno())
             if info.st_nlink != 1:
                 raise PermissionError(f"Gate log link count changed while opening: {path}")
             size = info.st_size
             if offset >= size:
                 return {"size": size, "text": "", "next_offset": None}
-            encoding = _gate_log_encoding(path, handle, info)
-            handle.seek(offset)
-            length = min(GATE_LOG_PAGE_BYTES, size - offset)
-            page = handle.read(length)
-            if len(page) < length:
-                size = os.fstat(handle.fileno()).st_size
+            opened_path = _OpenedGateLogPath(path)
+            opened_path._validated_fd = validated.fileno()
+            with opened_path.open("rb") as handle:
+                encoding = _gate_log_encoding(path, handle, info)
+                handle.seek(offset)
+                length = min(GATE_LOG_PAGE_BYTES, size - offset)
+                page = handle.read(length)
+                if len(page) < length:
+                    size = os.fstat(handle.fileno()).st_size
     except FileNotFoundError:
         return {"size": 0, "text": "", "next_offset": None}
     reached_end = len(page) < length or offset + len(page) >= size

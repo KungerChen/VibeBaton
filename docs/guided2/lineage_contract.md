@@ -340,10 +340,12 @@ rollback or another approval supersedes the attempt. Superseded attempts and
 all other cases return `approval: null`.
 
 Each Studio instance reads the run, approval events, and execution lock in
-one SQLite snapshot. A live execution lock linked to this approval means
-`running` through worker cleanup, including after a terminal event is written.
-Once that lock is released or its owner has exited, a matching
-`final_gate_approved` or `final_gate_failed` yields `succeeded` or `failed`.
+one SQLite snapshot. The instance that started the worker first checks its own
+registry for the repository, run ID, and approval ID. It reports `running` until
+that entry is removed, including the interval between execution-lock release
+and registry removal. A peer instance uses the live execution lock linked to
+the approval. Once ownership ends, a matching `final_gate_approved` or
+`final_gate_failed` yields `succeeded` or `failed`.
 An attempt with neither a live owner nor a terminal event yields
 `interrupted` at read time. The next approval receives a new `approval_id`.
 
@@ -379,7 +381,9 @@ A `BackgroundGate` is `evidence.receipt_payload()` with `scope` and
 
 `environment_error` is present when gate setup or execution could not complete.
 The synchronous `gates` array above keeps the existing
-`GateCommandResult` shape.
+`GateCommandResult` shape. If a command raises an OS or subprocess exception
+to the synchronous suite, the response is `409 GATE_EXECUTION_FAILED` with
+`code` and `error` only, and the suite writes zero `gate_receipt` events.
 
 A background approval writes `final_gate_started` after registration with
 actor `human`, the approval note as `message`, and payload
@@ -389,10 +393,12 @@ start event and the execution lock's association with it commit together.
 While the lock is live, Studio instances sharing the repository return
 `409 RUN_BUSY` for pause, resume, stop and replan, rollback, revision via
 `finalize` or `request-changes`, restoration of the approval's stash, and
-switching away from the workspace. Both revision endpoints check the approval
-lock before reading the lineage or checking provider readiness and recheck it
-in the revision creation transaction. Each
-final gate command writes `gate_started` with actor `engine` and payload
+switching away from the workspace. The initiating instance continues to
+protect those operations and repeat approval while its registry entry exists.
+Both revision endpoints check approval ownership before reading the lineage
+or checking provider readiness and recheck the execution lock in the revision
+creation transaction. Each final gate command writes `gate_started` with
+actor `engine` and payload
 `{scope: "final", target_id: run_id, index, total, command, timeout_sec,
 log_key, approval_id}`, where `log_key` is `final-<approval_id>-<index>`. The
 live log is `.baton/runs/<run_id>/gates/<log_key>.log`; the existing
@@ -412,6 +418,10 @@ terminal event. Gate receipts from a background approval commit in one
 transaction. On either SQLite error, the worker retries the entire receipt
 transaction. After the receipts commit, `GATE_FAILED` and `GATE_EXECUTION_FAILED`
 retain their original `details.gates`, including output from the failed command.
+If worktree or temporary-directory cleanup also fails,
+`details.worktree_cleanup_error` records `{worktree, errors: string[]}` with
+the worktree path and cleanup errors. When the gates pass and cleanup fails,
+the worker records their receipts and returns `GIT_ERROR` before publication.
 The execution lock stays held through the terminal event write.
 
 The run stays `READY_FOR_FINAL_GATE` after a failure. Each background Git
@@ -419,9 +429,13 @@ publication writes a unique reflog marker with the base ref update. A Git
 rejection leaves the observed base ref in place. After a successful publication
 or a timeout, the worker can undo the ref update only when the base still
 points to the attempted target and the latest reflog entry carries the approval's
-marker. It uses compare-and-swap to restore the pre-approval SHA and reconciles
-the checkout while preserving local files. If publication ownership cannot be
-confirmed or the ref or checkout needs attention,
+marker. It prepares a Git ref transaction with the attempted target as the
+expected current SHA, reads the reflog while Git holds the ref lock, then
+commits on a match or aborts on a mismatch. Both ref transactions use the
+selected repository even if the Studio process inherited Git repository
+environment variables. After a successful rollback it
+reconciles the checkout while preserving local files. If publication ownership
+cannot be confirmed or the ref or checkout needs attention,
 `details.base_recovery` records `base_branch`, the pre-approval
 `expected_head`, the approval's `published_head`, the observed `actual_head`
 (or `null` if unreadable), `backup_tag`, and `guidance`. It includes
@@ -434,6 +448,9 @@ the base stays at `C`, and `GET /approval` reports `BASE_MOVED`. If the worker
 times out during the same race, the external reflog entry identifies the ref
 update. The base stays at `C` and `details.base_recovery` identifies
 `expected_head: B`, `published_head: C`, and `actual_head: C`.
+The same rule preserves an external republication of `C` after the worker
+publishes `C` and another process reverts it to `B`. The rollback transaction
+sees the external reflog entry for `C` under the ref lock and aborts.
 
 After the success transaction commits, later exceptions are logged. The
 background path adds `approval_id` and `changed_files` to the existing

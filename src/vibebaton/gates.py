@@ -369,11 +369,13 @@ async def _run_gate_command(
 async def run_gate_suite(
     commands: list[str], workdir: Path, timeout_sec: int = 1800,
     on_command_start: Callable[[int, int, str], Path | None] | None = None,
+    *, capture_command_errors: bool = False,
 ) -> GateSuiteResult:
     """Run a sequence of deterministic verification commands, stopping on the first failure.
 
     ``on_command_start(index, total, command)`` runs before each command (1-based index) and may return
     the path of a live log for that command.
+    Background final approval captures command exceptions to keep earlier results available for receipts.
     """
     results: list[GateCommandResult] = []
     runnable = [cmd for cmd in commands if cmd.strip()]
@@ -387,6 +389,8 @@ async def run_gate_suite(
             try:
                 res = await run_gate_command(cmd, workdir=workdir, timeout_sec=timeout_sec, live_log=live_log)
             except (OSError, subprocess.SubprocessError) as exc:
+                if not capture_command_errors:
+                    raise
                 res = _gate_environment_failure(cmd, exc, start)
         results.append(res)
         if not res.passed:
