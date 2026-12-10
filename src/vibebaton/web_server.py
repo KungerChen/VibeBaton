@@ -21,7 +21,7 @@ import tomllib
 import traceback
 import uuid
 from concurrent.futures import Future
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal, InvalidOperation
@@ -256,6 +256,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/runs/([^/]+)/relay-timeline"), "_get_run_relay_timeline"),
     ("GET", re.compile(r"/api/runs/([^/]+)/artifacts/([^/]+)"), "_get_run_artifact"),
     ("GET", re.compile(r"/api/runs/([^/]+)/gate-logs/([^/]+)"), "_get_run_gate_log"),
+    ("GET", re.compile(r"/api/runs/([^/]+)/approval"), "_get_run_approval"),
     ("GET", re.compile(r"/api/runs/([^/]+)/panel-trace"), "_get_run_panel_trace"),
     ("GET", re.compile(r"/api/runs/([^/]+)/evidence"), "_get_run_evidence"),
     ("GET", re.compile(r"/api/runs/([^/]+)/rfc"), "_get_run_rfc"),
@@ -871,6 +872,19 @@ def _save_guided_session(repo: Path, session: dict[str, Any]) -> None:
         raise _SessionIOError(f"Guided session could not be saved: {exc}") from exc
 
 
+def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc: str = "") -> None:
+    with _session_lock(repo):
+        session = _load_guided_session(repo)
+        if session["active_run_id"] != run_id:
+            return
+        session["active_stage"] = stage
+        if stage == "blueprint" and recovered_rfc and not str(session["brainstorm"].get("latest_rfc_draft") or "").strip():
+            session["brainstorm"]["latest_rfc_draft"] = recovered_rfc
+        session["open_human_gate"] = None
+        session["open_drawer"] = None
+        _save_guided_session(repo, session)
+
+
 def _brainstorm_content_changed(current: dict[str, Any], previous: dict[str, Any]) -> bool:
     return any(current[field] != previous[field] for field in (
         "messages", "checklist", "latest_rfc_draft", "has_online_draft",
@@ -1173,7 +1187,8 @@ def _checked_out_locations(repo: Path, branch: str) -> list[Path]:
 
 
 def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
-                   *, verify_run: tuple[str, str] | None = None) -> None:
+                   *, verify_run: tuple[str, str] | None = None,
+                   on_ref_moved: Callable[[], None] | None = None) -> None:
     """Move a base ref with compare-and-swap and synchronize our checkout."""
     _git_stdout(repo, "check-ref-format", f"refs/heads/{branch}")
     locations = _checked_out_locations(repo, branch)
@@ -1213,6 +1228,8 @@ def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
                 if actual_run != verify_run[1]:
                     raise _LineageError("RUN_STALE", "Run branch changed during approval") from exc
             raise _LineageError("BASE_MOVED", f"{branch} changed during the operation; retry") from exc
+        if on_ref_moved is not None:
+            on_ref_moved()
     finally:
         if on_base:
             _git_stdout(repo, "checkout", "-q", "--no-overwrite-ignore", branch)
@@ -1245,6 +1262,7 @@ def _lineage_gate_commands(store: StateStore, chain: list[dict[str, Any]]) -> li
 
 def _gate_integrated_commit(
     repo: Path, sha: str, commands: list[str], worktree_root: Path, timeout_sec: int,
+    *, on_command_start: Callable[[int, int, str], Path | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Run the recorded commands against the exact integrated commit."""
     worktree_root.mkdir(parents=True, exist_ok=True)
@@ -1252,11 +1270,14 @@ def _gate_integrated_commit(
         worktree = Path(temp_dir) / "worktree"
         added = False
         try:
+            _git(repo, "worktree", "prune")
             _git_stdout(repo, "worktree", "add", "--detach", "--", str(worktree), sha)
             added = True
             _attach_shared_node_modules(repo, worktree)
             try:
-                suite = asyncio.run(run_gate_suite(commands, workdir=worktree, timeout_sec=timeout_sec))
+                suite = asyncio.run(run_gate_suite(
+                    commands, workdir=worktree, timeout_sec=timeout_sec, on_command_start=on_command_start,
+                ))
             except (OSError, subprocess.SubprocessError) as exc:
                 raise _LineageError("GATE_EXECUTION_FAILED", f"Could not run configured gates: {exc}") from exc
             results = [asdict(result) for result in suite.results]
@@ -1271,6 +1292,148 @@ def _gate_integrated_commit(
             if added:
                 _detach_shared_node_modules(worktree)
                 _git_stdout(repo, "worktree", "remove", "--force", "--", str(worktree))
+
+
+def _lineage_approval_result(
+    run_id: str, approved: Mapping[str, Any], changed_files: list[str], gates: list[dict[str, Any]],
+) -> dict[str, Any]:
+    target = approved["merged_commit"]
+    result: dict[str, Any] = {
+        "ok": True, "run_id": run_id, "action": "approve", "status": "COMPLETED",
+        "backup_tag": approved["backup_tag"], "base_branch": approved["base_branch"],
+        "base_head": target, "merged_commit": target, "changed_files": changed_files,
+        "reintegrated": approved["drifted"], "gates": gates,
+    }
+    if "stashed" in approved:
+        result["stashed"] = approved["stashed"]
+    return result
+
+
+def _continue_lineage_approval(
+    repo: Path, store: StateStore, chain: list[dict[str, Any]], run: dict[str, Any],
+    commands: list[str], worktree_root: Path, gate_timeout_sec: int,
+    stashed: dict[str, Any] | None, token: str, *,
+    note: str, base_head: str, result_sha: str, commit_guard: AbstractContextManager[object],
+    approval_id: str | None = None,
+    on_command_start: Callable[[int, int, str], Path | None] | None = None,
+) -> dict[str, Any]:
+    run_id, base = run["id"], run["base_ref"]
+    run_branch = OrchestrationEngine.run_branch(run_id)
+    drifted = base_head != resolve_ref_sha(repo, chain[0]["start_sha"])
+    gates: list[dict[str, Any]] = []
+    target = result_sha
+    if drifted:
+        integrated = integrate_in_isolated_worktree(repo, base_head, result_sha, worktree_root=worktree_root)
+        if integrated["conflicts"]:
+            raise _LineageError("INTEGRATION_CONFLICT", "Run conflicts with the current base",
+                                conflicts=integrated["conflicts"], base_head=base_head)
+        target = integrated["integrated_sha"]
+        if not target:
+            raise _LineageError("INTEGRATION_FAILED", "Integration returned no commit")
+        try:
+            gates = _gate_integrated_commit(
+                repo, target, commands, worktree_root, gate_timeout_sec, on_command_start=on_command_start,
+            )
+        except _LineageError as exc:
+            evidence.record_gate_receipts(store, run_id, "final", run_id, exc.details.get("gates") or [])
+            raise
+        evidence.record_gate_receipts(store, run_id, "final", run_id, gates)
+
+    changed = _git_stdout(repo, "diff", "--name-only", base_head, target).splitlines()
+    ref_moved = committed = False
+
+    def mark_ref_moved() -> None:
+        nonlocal ref_moved
+        ref_moved = True
+
+    try:
+        with commit_guard:
+            try:
+                with store._connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    current = conn.execute("SELECT status, result_sha FROM runs WHERE id = ?", (run_id,)).fetchone()
+                    stop = conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
+                    owner = conn.execute("SELECT token FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()
+                    if (not current or current["status"] != RunStatus.READY_FOR_FINAL_GATE.value
+                            or current["result_sha"] != run["result_sha"] or stop or not owner or owner["token"] != token):
+                        raise _LineageError("RUN_STALE", "Run changed during approval")
+                    _validate_run_branch(repo, run)
+                    if resolve_ref_sha(repo, f"refs/heads/{base}") != base_head:
+                        raise _LineageError("BASE_MOVED", "Base changed during integration; retry approval")
+                    backup_tag = create_backup_tag(repo, run_id, base_head)
+                    approved: dict[str, Any] = {
+                        "backup_tag": backup_tag, "base_branch": base,
+                        "dev_branch": run_branch, "merged_commit": target,
+                        "pre_merge_head": base_head, "drifted": drifted,
+                    }
+                    if stashed is not None:
+                        approved["stashed"] = stashed
+                    if approval_id is not None:
+                        approved.update(approval_id=approval_id, changed_files=changed)
+                        _move_base_ref(repo, base, base_head, target, verify_run=(run_branch, result_sha),
+                                       on_ref_moved=mark_ref_moved)
+                    else:
+                        _move_base_ref(repo, base, base_head, target, verify_run=(run_branch, result_sha))
+                    now = time.time()
+                    conn.execute("UPDATE runs SET status = ?, updated_at = ?, finished_at = ? WHERE id = ?",
+                                 (RunStatus.COMPLETED.value, now, now, run_id))
+                    conn.execute("INSERT INTO events (run_id, kind, actor, message, payload_json, created_at) "
+                                 "VALUES (?, ?, ?, ?, ?, ?)",
+                                 (run_id, "final_gate_approved", "human", note, json.dumps(approved), now))
+                    result = _lineage_approval_result(run_id, approved, changed, gates)
+                committed = True
+            except BaseException:
+                if ref_moved and target != base_head:
+                    # Use compare-and-swap so compensation preserves any later external commit.
+                    try:
+                        _move_base_ref(repo, base, target, base_head)
+                    except Exception:
+                        traceback.print_exc()
+                raise
+    except BaseException:
+        if not committed or approval_id is None:
+            raise
+        traceback.print_exc()
+    return result
+
+
+def _restore_approval_stash(repo: Path, stashed: dict[str, Any]) -> str | None:
+    try:
+        result = restore_stashed_changes(repo, stashed["stash_sha"])
+    except Exception as exc:
+        return str(exc)
+    if not result.get("ok"):
+        return str(result.get("error") or "Restoring stashed changes produced conflicts.")
+    return None
+
+
+def _background_gate(receipt: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in receipt.items() if key not in ("scope", "target_id")}
+
+
+def _record_background_approval_failure(
+    repo: Path, store: StateStore, run_id: str, approval_id: str,
+    stashed: dict[str, Any] | None, exc: BaseException, *, thread_start_failed: bool = False,
+) -> None:
+    restore_error = _restore_approval_stash(repo, stashed) if stashed is not None else None
+    mapped = None if thread_start_failed else _error_body(exc, store)
+    body = dict(mapped[1]) if mapped else {}
+    code, error = body.pop("code", None), body.pop("error", None)
+    if not code:
+        code, error = "INTERNAL_ERROR", "Internal server error"
+        if not thread_start_failed:
+            traceback.print_exception(exc)
+    if "gates" in body:
+        body["gates"] = [
+            _background_gate(evidence.receipt_payload("final", run_id, gate)) for gate in body["gates"]
+        ]
+    if stashed is not None:
+        body["stashed"] = stashed
+    if restore_error is not None:
+        body["stash_restore_error"] = restore_error
+    store.log_event(run_id, "final_gate_failed", actor="engine", payload={
+        "approval_id": approval_id, "code": code, "error": error, "details": body,
+    })
 
 
 def _workspace_info(repo: Path, *, config_path: Path | None = None) -> dict[str, Any]:
@@ -1840,6 +2003,27 @@ def _save_ui_rfc(repo: Path, markdown: str) -> Path:
 _JsonResponse = tuple[int, dict[str, Any]]
 
 
+def _error_body(exc: BaseException, store: StateStore) -> _JsonResponse | None:
+    if isinstance(exc, _SessionIOError):
+        return 500, {"error": str(exc), "code": exc.code, **exc.details}
+    if isinstance(exc, _LineageError):
+        return 409, {"error": str(exc), "code": exc.code, **exc.details}
+    if isinstance(exc, DecisionConflictError):
+        state = exc.latest_state
+        return 409, {
+            "error": str(exc), "code": "RUN_STATE_CONFLICT", "run_status": state["run_status"],
+            "policy_version": state["policy_version"], **_run_approval_state(store, state),
+        }
+    if isinstance(exc, RunTerminalError):
+        code = "RUN_SUPERSEDED" if exc.status == RunStatus.SUPERSEDED.value else "RUN_STALE"
+        return 409, {"error": str(exc), "code": code}
+    if isinstance(exc, ActiveRunError):
+        return 409, {"error": str(exc), "code": "RUN_BUSY"}
+    if isinstance(exc, GitError):
+        return 409, {"error": str(exc), "code": "GIT_ERROR"}
+    return None
+
+
 def _save_memory_locked(server: _CanvasHTTPServer, body: dict[str, Any]) -> _JsonResponse:
     """Save one item for the current workspace. The caller holds config_lock."""
     content = body.get("content")
@@ -2311,6 +2495,12 @@ class _RunReadWorkspace:
     repo: Path
 
 
+@dataclass(frozen=True)
+class _BackgroundApproval:
+    thread: threading.Thread
+    stashed: dict[str, Any] | None
+
+
 class _CanvasHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = sys.platform != "win32"
 
@@ -2343,10 +2533,48 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
         self.config_lock = threading.Lock()
         self.workspace_generation = 1
         self._launch_lock = threading.Lock()
+        self._background_approvals_lock = threading.Lock()
+        self._background_approvals: dict[tuple[Path, str, str], _BackgroundApproval] = {}
         self._lifecycle_lock = threading.Lock()
         self._shown_lineup_corrections: dict[Path, set[tuple[int, int, tuple[tuple[str, str, str, str, str], ...]]]] = {}
         self._serving = False
         super().__init__(address, _CanvasRequestHandler)
+
+    def join_background_approvals(self, timeout: float | None = None) -> None:
+        deadline = None if timeout is None else monotonic() + timeout
+        with self._background_approvals_lock:
+            threads = [entry.thread for entry in self._background_approvals.values() if entry.thread.ident is not None]
+        for thread in threads:
+            thread.join(None if deadline is None else max(0, deadline - monotonic()))
+
+    def _release_approval(
+        self, repo: Path, store: StateStore, run_id: str, token: str, approval_id: str | None,
+    ) -> None:
+        try:
+            store.release_run_execution(run_id, token)
+        finally:
+            if approval_id is not None:
+                with self._background_approvals_lock:
+                    self._background_approvals.pop((repo, run_id, approval_id), None)
+
+    def _run_background_approval(
+        self, repo: Path, store: StateStore, run_id: str, token: str, approval_id: str,
+        stashed: dict[str, Any] | None, continue_approval: Callable[[], dict[str, Any]],
+    ) -> None:
+        try:
+            try:
+                continue_approval()
+            except BaseException as exc:
+                _record_background_approval_failure(repo, store, run_id, approval_id, stashed, exc)
+            else:
+                _set_session_stage_in(repo, run_id, "signoff")
+        except BaseException:
+            traceback.print_exc()
+        finally:
+            try:
+                self._release_approval(repo, store, run_id, token, approval_id)
+            except Exception:
+                traceback.print_exc()
 
     def provider_checks(
         self, config: BatonConfig, providers: Iterable[str]
@@ -2591,23 +2819,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._send_json(415, {"error": str(exc)})
         except _BadRequest as exc:
             self._send_json(400, {"error": str(exc)})
-        except _SessionIOError as exc:
-            self._send_json(500, {"error": str(exc), "code": exc.code, **exc.details})
-        except _LineageError as exc:
-            self._send_json(409, {"error": str(exc), "code": exc.code, **exc.details})
-        except DecisionConflictError as exc:
-            state = exc.latest_state
-            self._send_json(409, {
-                "error": str(exc), "code": "RUN_STATE_CONFLICT", "run_status": state["run_status"],
-                "policy_version": state["policy_version"], **_run_approval_state(self.server.store, state),
-            })
-        except RunTerminalError as exc:
-            code = "RUN_SUPERSEDED" if exc.status == RunStatus.SUPERSEDED.value else "RUN_STALE"
-            self._send_json(409, {"error": str(exc), "code": code})
-        except ActiveRunError as exc:
-            self._send_json(409, {"error": str(exc), "code": "RUN_BUSY"})
-        except GitError as exc:
-            self._send_json(409, {"error": str(exc), "code": "GIT_ERROR"})
+        except (_SessionIOError, _LineageError, DecisionConflictError, RunTerminalError, ActiveRunError, GitError) as exc:
+            mapped = _error_body(exc, self.server.store)
+            assert mapped is not None
+            self._send_json(*mapped)
         except Exception:
             traceback.print_exc()
             self.close_connection = True
@@ -3850,6 +4065,81 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         log_path = Path(run["repo_path"]) / ".baton" / "runs" / run_id / "gates" / f"{log_key}.log"
         self._send_json(200, {"run_id": run_id, "log_key": log_key, **read_gate_live_log(log_path)})
 
+    def _get_run_approval(self, workspace: _RunReadWorkspace, run_id: str) -> None:
+        store = workspace.store
+        # Read the run and events in one SQLite snapshot and keep registration stable
+        # while taking it. The worker can still write events and release its executor.
+        with self.server._background_approvals_lock, store._connect() as conn:
+            conn.execute("BEGIN")
+            run = store._find_run_row(conn, run_id)
+            start = conn.execute(
+                "SELECT * FROM events WHERE run_id = ? AND kind = 'final_gate_started' ORDER BY id DESC LIMIT 1",
+                (run_id,),
+            ).fetchone() if run else None
+            if start is not None:
+                started = _json_object(start["payload_json"])
+                approval_id = started.get("approval_id")
+                registered = (workspace.repo, run_id, approval_id) in self.server._background_approvals
+                rows = conn.execute(
+                    "SELECT * FROM events WHERE run_id = ? AND id > ? AND kind IN "
+                    "('gate_started', 'gate_receipt', 'final_gate_approved', 'final_gate_failed', "
+                    "'final_gate_rolled_back', 'lineage_rolled_back') ORDER BY id",
+                    (run_id, start["id"]),
+                )
+                events = [dict(event) for event in rows]
+
+        if run is None:
+            self._send_run_not_found(run_id)
+            return
+        response: dict[str, Any] = {"run_id": run_id, "approval": None}
+        if start is None:
+            self._send_json(200, response)
+            return
+
+        approval = {"approval_id": approval_id, "started_at": start["created_at"], "result_sha": started.get("result_sha")}
+        terminal = gate = None
+        superseded = False
+        for event in events:
+            kind = event["kind"]
+            if kind in ("final_gate_approved", "final_gate_rolled_back", "lineage_rolled_back"):
+                superseded = True
+            if kind in ("gate_started", "final_gate_approved", "final_gate_failed"):
+                payload = _json_object(event["payload_json"])
+                if payload.get("approval_id") != approval_id:
+                    continue
+                if kind == "gate_started" and payload.get("scope") == "final" and payload.get("target_id") == run_id:
+                    gate = {key: payload[key] for key in ("index", "total", "command", "log_key", "timeout_sec")}
+                    gate.update(started_at=event["created_at"], event_id=event["id"])
+                elif kind != "gate_started":
+                    terminal = kind, payload
+
+        if registered or (terminal is None and store.has_run_executor(run_id)):
+            approval.update(state="running", phase="gating" if gate else "integrating")
+            if gate is not None:
+                approval["gate"] = gate
+        elif terminal is not None and terminal[0] == "final_gate_approved":
+            if run["status"] == RunStatus.COMPLETED.value:
+                approved = terminal[1]
+                gates = []
+                for event in events:
+                    if event["kind"] == "gate_receipt":
+                        receipt = _json_object(event["payload_json"])
+                        if receipt.get("scope") == "final" and receipt.get("target_id") == run_id:
+                            gates.append(_background_gate(receipt))
+                result = _lineage_approval_result(run_id, approved, approved["changed_files"], gates)
+                result["stashed"] = approved.get("stashed")
+                approval.update(state="succeeded", result=result)
+        elif (run["status"] == RunStatus.READY_FOR_FINAL_GATE.value
+              and run["result_sha"] == started.get("result_sha") and not superseded):
+            if terminal is not None:
+                approval.update(state="failed", **{key: terminal[1][key] for key in ("code", "error", "details")})
+            else:
+                approval.update(state="interrupted", stashed=started.get("stashed"))
+
+        if "state" in approval:
+            response["approval"] = approval
+        self._send_json(200, response)
+
     def _get_run_panel_trace(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = workspace.store
         run = store.get_run(run_id)
@@ -4297,16 +4587,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _set_session_stage(self, run_id: str, stage: str) -> None:
         repo = self.server.repo_path
         recovered_rfc = self._recover_run_rfc_text(run_id) if stage == "blueprint" else ""
-        with _session_lock(repo):
-            session = _load_guided_session(repo)
-            if session["active_run_id"] != run_id:
-                return
-            session["active_stage"] = stage
-            if stage == "blueprint" and recovered_rfc and not str(session["brainstorm"].get("latest_rfc_draft") or "").strip():
-                session["brainstorm"]["latest_rfc_draft"] = recovered_rfc
-            session["open_human_gate"] = None
-            session["open_drawer"] = None
-            _save_guided_session(repo, session)
+        _set_session_stage_in(repo, run_id, stage, recovered_rfc=recovered_rfc)
 
     def _existing_launch(self, request_id: str, deterministic_id: str) -> dict[str, Any] | None:
         store = self.server.store
@@ -4882,11 +5163,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             )
         self._send_json(200, {"ok": True, "restored": True, "stash_sha": sha})
 
-    def _approve_lineage(self, run: dict[str, Any], note: str, *, stash_dirty: bool = False) -> None:
-        store, repo, run_id = self.server.store, self.server.repo_path, run["id"]
+    def _approve_lineage(
+        self, run: dict[str, Any], note: str, *, stash_dirty: bool = False, background: bool = False,
+    ) -> None:
+        server = self.server
+        store, repo, run_id = server.store, server.repo_path, run["id"]
         if run["status"] != RunStatus.READY_FOR_FINAL_GATE.value:
             raise _LineageError("RUN_STALE", f"Run is {run['status']}, not READY_FOR_FINAL_GATE")
         token = store.claim_run_execution(run_id)
+        approval_id: str | None = None
+        handed_off = False
         try:
             chain = self._lineage_chain(run)
             if not run["result_sha"]:
@@ -4899,7 +5185,6 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 raise _LineageError("RUN_STALE", "Run result does not descend from its recorded base")
             dirty = uncommitted_paths(repo)
             stashed: dict[str, Any] | None = None
-            approved_ok = False
             if dirty:
                 if not stash_dirty:
                     raise _LineageError("DIRTY_WORKTREE", f"Commit or stash uncommitted changes first: {', '.join(dirty)}",
@@ -4911,79 +5196,77 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                                         f"Commit or stash uncommitted changes first: {', '.join(remaining)}",
                                         dirty_files=remaining, dirty_entries=uncommitted_entries(repo))
             try:
-                drifted = base_head != resolve_ref_sha(repo, root)
-                gates: list[dict[str, Any]] = []
-                if drifted:
-                    worktree_root = Path(self.server.loader.current.daemon.worktree_root)
-                    if not worktree_root.is_absolute():
-                        worktree_root = repo / worktree_root
-                    integrated = integrate_in_isolated_worktree(repo, base_head, result_sha, worktree_root=worktree_root)
-                    if integrated["conflicts"]:
-                        raise _LineageError("INTEGRATION_CONFLICT", "Run conflicts with the current base",
-                                            conflicts=integrated["conflicts"], base_head=base_head)
-                    target = integrated["integrated_sha"]
-                    if not target:
-                        raise _LineageError("INTEGRATION_FAILED", "Integration returned no commit")
-                    try:
-                        gates = _gate_integrated_commit(
-                            repo, target, _lineage_gate_commands(store, chain), worktree_root,
-                            self.server.loader.current.policies.gate_timeout_sec,
+                with server.config_lock:
+                    config = server.loader.current
+                worktree_root = repo / config.daemon.worktree_root
+                gate_timeout_sec = config.policies.gate_timeout_sec
+                commands = _lineage_gate_commands(store, chain) if base_head != resolve_ref_sha(repo, root) else []
+                continue_approval = partial(
+                    _continue_lineage_approval, repo, store, chain, run, commands,
+                    worktree_root, gate_timeout_sec, stashed, token,
+                    note=note, base_head=base_head, result_sha=result_sha,
+                )
+                if background:
+                    with store._connect() as conn:
+                        count = conn.execute(
+                            "SELECT count(*) FROM events WHERE run_id = ? AND kind = 'final_gate_started'", (run_id,),
+                        ).fetchone()[0]
+                    approval_id = f"a{count + 1}"
+
+                    def on_command_start(index: int, total: int, command: str) -> Path:
+                        log_key = f"final-{approval_id}-{index}"
+                        store.log_event(
+                            run_id, "gate_started", actor="engine",
+                            message=f"Gate {index}/{total} started: `{command[:200]}`",
+                            payload={"scope": "final", "target_id": run_id, "index": index, "total": total,
+                                     "command": command, "timeout_sec": gate_timeout_sec, "log_key": log_key,
+                                     "approval_id": approval_id},
                         )
-                    except _LineageError as exc:
-                        # A failing re-integration gate is evidence too: keep its receipts before refusing.
-                        evidence.record_gate_receipts(store, run_id, "final", run_id, exc.details.get("gates") or [])
-                        raise
-                    evidence.record_gate_receipts(store, run_id, "final", run_id, gates)
+                        return run_directory(repo, run_id) / "gates" / f"{log_key}.log"
+
+                    thread = threading.Thread(
+                        target=server._run_background_approval,
+                        args=(repo, store, run_id, token, approval_id, stashed,
+                              partial(continue_approval, commit_guard=server._launch_lock,
+                                      approval_id=approval_id, on_command_start=on_command_start)),
+                        name=f"final-gate-{run_id}", daemon=True,
+                    )
+                    with server._background_approvals_lock:
+                        server._background_approvals[(repo, run_id, approval_id)] = _BackgroundApproval(thread, stashed)
+                    with store._connect() as conn:
+                        event_id = store._log_event_in_conn(
+                            conn, run_id, "final_gate_started", actor="human", message=note,
+                            payload={"approval_id": approval_id, "stashed": stashed,
+                                     "result_sha": run["result_sha"], "base_head": base_head},
+                        )
+                        started_at = conn.execute("SELECT created_at FROM events WHERE id = ?", (event_id,)).fetchone()[0]
                 else:
-                    target = result_sha
-                changed = _git_stdout(repo, "diff", "--name-only", base_head, target).splitlines()
-                with store._connect() as conn:
-                    conn.execute("BEGIN IMMEDIATE")
-                    current = conn.execute("SELECT status, result_sha FROM runs WHERE id = ?", (run_id,)).fetchone()
-                    stop = conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
-                    owner = conn.execute("SELECT token FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()
-                    if (not current or current["status"] != RunStatus.READY_FOR_FINAL_GATE.value
-                            or current["result_sha"] != run["result_sha"] or stop or not owner or owner["token"] != token):
-                        raise _LineageError("RUN_STALE", "Run changed during approval")
-                    _validate_run_branch(self.server.repo_path, run)
-                    if resolve_ref_sha(repo, f"refs/heads/{base}") != base_head:
-                        raise _LineageError("BASE_MOVED", "Base changed during integration; retry approval")
-                    backup_tag = create_backup_tag(repo, run_id, base_head)
-                    _move_base_ref(repo, base, base_head, target,
-                                   verify_run=(OrchestrationEngine.run_branch(run_id), result_sha))
-                    now = time.time()
-                    conn.execute("UPDATE runs SET status = ?, updated_at = ?, finished_at = ? WHERE id = ?",
-                                 (RunStatus.COMPLETED.value, now, now, run_id))
-                    approval: dict[str, Any] = {
-                        "backup_tag": backup_tag, "base_branch": base,
-                        "dev_branch": OrchestrationEngine.run_branch(run_id), "merged_commit": target,
-                        "pre_merge_head": base_head, "drifted": drifted,
-                    }
-                    if stashed is not None:
-                        approval["stashed"] = stashed
-                    conn.execute("INSERT INTO events (run_id, kind, actor, message, payload_json, created_at) "
-                                 "VALUES (?, ?, ?, ?, ?, ?)",
-                                 (run_id, "final_gate_approved", "human", note, json.dumps(approval), now))
-                approved_ok = True
+                    result = continue_approval(commit_guard=nullcontext())
             except BaseException:
-                if stashed is not None and not approved_ok:
-                    try:
-                        restore_stashed_changes(repo, stashed["stash_sha"])
-                    except Exception:
-                        pass
+                if stashed is not None:
+                    _restore_approval_stash(repo, stashed)
                 raise
-            self._set_session_stage(run_id, "signoff")
-            response_body: dict[str, Any] = {
-                "ok": True, "run_id": run_id, "action": "approve", "status": "COMPLETED",
-                "backup_tag": backup_tag, "base_branch": base, "base_head": target,
-                "merged_commit": target, "changed_files": changed,
-                "reintegrated": drifted, "gates": gates,
-            }
-            if stashed is not None:
-                response_body["stashed"] = stashed
-            self._send_json(200, response_body)
+
+            if approval_id is not None:
+                try:
+                    with server._background_approvals_lock:
+                        thread.start()
+                except BaseException as exc:
+                    _record_background_approval_failure(repo, store, run_id, approval_id, stashed, exc,
+                                                        thread_start_failed=True)
+                    raise RuntimeError("Could not start background approval") from exc
+                handed_off = True
+                self._send_json(202, {
+                    "ok": True, "run_id": run_id, "action": "approve", "status": RunStatus.READY_FOR_FINAL_GATE.value,
+                    "approval": {"approval_id": approval_id, "state": "running", "phase": "integrating",
+                                 "started_at": started_at, "result_sha": run["result_sha"]},
+                })
+            else:
+                self._set_session_stage(run_id, "signoff")
+                self._send_json(200, result)
         finally:
-            store.release_run_execution(run_id, token)
+            if not handed_off:
+                server._release_approval(repo, store, run_id, token, approval_id)
 
     def _post_run_finalize(self, run_id: str) -> None:
         store = self.server.store
@@ -5001,6 +5284,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         stash_dirty = payload.get("stash_dirty", False)
         if not isinstance(stash_dirty, bool):
             raise _BadRequest("stash_dirty must be a boolean")
+        background = payload.get("background", False)
+        if not isinstance(background, bool):
+            raise _BadRequest("background must be a boolean")
         if action == "revise" and not note.strip():
             raise _BadRequest("revise requires a non-empty note")
         if run["status"] == RunStatus.SUPERSEDED.value:
@@ -5011,7 +5297,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if action == "revise":
                 self._request_changes(run, note)
             elif action == "approve":
-                self._approve_lineage(run, note, stash_dirty=stash_dirty)
+                self._approve_lineage(run, note, stash_dirty=stash_dirty, background=background)
             else:
                 self._rollback_lineage(run, "undo", note, legacy_response=True)
             return

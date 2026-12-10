@@ -1,0 +1,282 @@
+"""Exercise background and synchronous final approval over HTTP with real Git."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import threading
+import time
+from http.client import HTTPMessage
+from pathlib import Path
+from typing import Any, Callable
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from tests.readiness_fixtures import all_ready_host
+from tests.test_guided_api import GuidedApiTestCase, _git
+from vibebaton import web_server
+from vibebaton.evidence import gate_receipts
+from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec
+
+
+class TestFinalGateBackground(GuidedApiTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(all_ready_host())
+        script_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.sentinel = script_dir / "release"
+        script = script_dir / "wait_sentinel.py"
+        script.write_text(
+            """import sys
+import time
+from pathlib import Path
+
+sentinel = Path(sys.argv[0]).with_name("release")
+deadline = time.monotonic() + 120
+print("Waiting for release", flush=True)
+while not sentinel.exists():
+    if time.monotonic() >= deadline:
+        sys.exit(1)
+    time.sleep(0.05)
+""",
+            encoding="utf-8",
+        )
+        self.sentinel_command = f'"{sys.executable}" "{script}"'
+
+    def tearDown(self) -> None:
+        try:
+            self.sentinel.touch()
+            self.server.join_background_approvals(timeout=60)
+        finally:
+            super().tearDown()
+
+    def _request(self, request: Request) -> tuple[int, HTTPMessage, Any]:
+        try:
+            response = urlopen(request, timeout=30)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            return response.status, response.headers, json.loads(response.read())
+
+    def launch(self, key: str = "launch-1") -> str:
+        status, body = self._post("/api/runs/start", {
+            "rfc_markdown": "# RFC\n\nImplement the requested change.\n",
+            "launch_request_id": key,
+        })
+        self.assertEqual(status, 201, body)
+        return body["run_id"]
+
+    def commit_run(self, run_id: str, filename: str, content: str) -> str:
+        _git(self.repo, "checkout", "-q", f"baton/runs/{run_id}")
+        (self.repo / filename).write_text(content, encoding="utf-8")
+        _git(self.repo, "add", "-f", "--", filename)
+        _git(self.repo, "commit", "-q", "-m", filename)
+        sha = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "checkout", "-q", "main")
+        self.store.set_run_result_sha(run_id, sha)
+        self.store.update_run_status(run_id, RunStatus.READY_FOR_FINAL_GATE)
+        return sha
+
+    def register_gates(self, run_id: str, task_command: str, milestone_command: str) -> None:
+        self.store.register_plan(run_id, PlanDAG(
+            rfc_version="v1", complexity_tier="S", milestones=[MilestoneSpec(
+                id="M1", title="Tests", gate_commands=[milestone_command], tasks=[
+                    TaskSpec(id="M1-T1", title="Check result", description="Check result",
+                             verify_cmd=task_command)
+                ],
+            )],
+        ))
+
+    def external_commit(self, filename: str = "external.txt", text: str = "external\n") -> str:
+        (self.repo / filename).write_text(text, encoding="utf-8")
+        _git(self.repo, "add", "--", filename)
+        _git(self.repo, "commit", "-q", "-m", "external")
+        return _git(self.repo, "rev-parse", "main")
+
+    def wait_for_approval(
+        self, run_id: str, predicate: Callable[[dict[str, Any]], bool], timeout: float = 60,
+    ) -> dict[str, Any]:
+        deadline = time.monotonic() + timeout
+        while True:
+            status, body = self._get(f"/api/runs/{run_id}/approval")
+            self.assertEqual(status, 200, body)
+            approval = body["approval"]
+            if approval is not None and predicate(approval):
+                return approval
+            if time.monotonic() >= deadline:
+                self.fail(f"Approval condition not reached for {run_id}: {body}")
+            time.sleep(0.05)
+
+    def test_background_approval_reports_integration_live_gates_and_success(self) -> None:
+        run_id = self.launch()
+        result_sha = self.commit_run(run_id, "feature.txt", "approved feature\n")
+        base_head = self.external_commit()
+        second_command = f'"{sys.executable}" -V'
+        self.register_gates(run_id, self.sentinel_command, second_command)
+        release_integration = threading.Event()
+        integrate = web_server.integrate_in_isolated_worktree
+
+        def wait_then_integrate(*args: Any, **kwargs: Any) -> Any:
+            if not release_integration.wait(timeout=60):
+                raise TimeoutError("Test did not release integration")
+            return integrate(*args, **kwargs)
+
+        def has_live_gate_output(approval: dict[str, Any]) -> bool:
+            if approval.get("phase") != "gating":
+                return False
+            gate = approval["gate"]
+            self.assertEqual(gate["log_key"], "final-a1-1")
+            status, log = self._get(f"/api/runs/{run_id}/gate-logs/{gate['log_key']}")
+            self.assertEqual(status, 200, log)
+            self.assertFalse(log["finished"], log)
+            return "Waiting for release" in log["text"]
+
+        with patch.object(web_server, "integrate_in_isolated_worktree", side_effect=wait_then_integrate):
+            try:
+                status, body = self._post(f"/api/runs/{run_id}/finalize", {
+                    "action": "approve", "background": True, "note": "Approve in the background",
+                })
+                self.assertEqual(status, 202, body)
+                self.assertEqual(body["status"], "READY_FOR_FINAL_GATE")
+                self.assertFalse(self.sentinel.exists())
+                integrating = self.wait_for_approval(run_id, lambda approval: approval["state"] == "running")
+                self.assertEqual(integrating, body["approval"])
+                self.assertEqual(integrating["phase"], "integrating")
+                self.assertEqual(integrating["approval_id"], "a1")
+                self.assertEqual(integrating["result_sha"], result_sha)
+
+                release_integration.set()
+                gating = self.wait_for_approval(run_id, has_live_gate_output)
+                self.assertEqual(gating["state"], "running")
+                self.assertEqual(
+                    (gating["gate"]["index"], gating["gate"]["total"], gating["gate"]["command"]),
+                    (1, 2, self.sentinel_command),
+                )
+                self.assertEqual(self.store.get_run(run_id)["status"], "READY_FOR_FINAL_GATE")
+                self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
+            finally:
+                release_integration.set()
+                self.sentinel.touch()
+
+        approved = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+        self.assertEqual(approved["state"], "succeeded", approved)
+        result = approved["result"]
+        merged = _git(self.repo, "rev-parse", "main")
+        self.assertEqual((result["merged_commit"], result["base_head"]), (merged, merged))
+        self.assertIs(result["reintegrated"], True)
+        changed_files = _git(self.repo, "diff", "--name-only", base_head, merged).splitlines()
+        self.assertEqual(result["changed_files"], changed_files)
+        self.assertEqual([(gate["command"], gate["exit_code"]) for gate in result["gates"]],
+                         [(self.sentinel_command, 0), (second_command, 0)])
+        self.assertEqual(set(result["gates"][0]), {"command", "exit_code", "passed", "duration_sec", "output_tail"})
+        self.assertEqual(self.store.get_run(run_id)["status"], "COMPLETED")
+        events = self.store.get_events(run_id, limit=-1)
+        started, = [event for event in events if event["kind"] == "final_gate_started"]
+        self.assertEqual((started["actor"], started["message"]), ("human", "Approve in the background"))
+        approved_event, = [event for event in events if event["kind"] == "final_gate_approved"]
+        payload = json.loads(approved_event["payload_json"])
+        self.assertEqual(payload["approval_id"], "a1")
+        self.assertEqual(payload["changed_files"], changed_files)
+
+    def test_sync_lineage_approve_runs_drift_gates_without_start_events(self) -> None:
+        run_id = self.launch()
+        self.commit_run(run_id, "feature.txt", "approved feature\n")
+        self.external_commit()
+        command = f'"{sys.executable}" -V'
+        self.register_gates(run_id, command, "")
+        status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["status"], "COMPLETED")
+        self.assertEqual([gate["command"] for gate in body["gates"]], [command])
+        events = self.store.get_events(run_id, limit=-1)
+        self.assertTrue({"gate_started", "final_gate_started"}.isdisjoint(event["kind"] for event in events))
+        approved, = [event for event in events if event["kind"] == "final_gate_approved"]
+        self.assertEqual(set(json.loads(approved["payload_json"])), {
+            "backup_tag", "base_branch", "dev_branch", "merged_commit", "pre_merge_head", "drifted",
+        })
+        self.assertEqual(self._get(f"/api/runs/{run_id}/approval"), (200, {"run_id": run_id, "approval": None}))
+
+    def test_legacy_approve_accepts_background_flag_and_returns_200(self) -> None:
+        run_id = self.seed_run(RunStatus.READY_FOR_FINAL_GATE)
+        _git(self.repo, "checkout", "-q", "-b", "dev")
+        self.external_commit("legacy.txt", "legacy feature\n")
+        _git(self.repo, "checkout", "-q", "main")
+        status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve", "background": True})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["status"], "COMPLETED")
+        self.assertEqual(body["changed_files"], ["legacy.txt"])
+        self.assertEqual(self._get(f"/api/runs/{run_id}/approval"), (200, {"run_id": run_id, "approval": None}))
+
+    def test_failed_background_gate_restores_stash_and_releases_executor(self) -> None:
+        run_id = self.launch()
+        self.commit_run(run_id, "feature.txt", "approved feature\n")
+        base_head = self.external_commit()
+        command = f'"{sys.executable}" -c "raise SystemExit(7)"'
+        self.register_gates(run_id, command, "")
+        local = self.repo / "local.txt"
+        local.write_text("local work", encoding="utf-8")
+
+        status, body = self._post(f"/api/runs/{run_id}/finalize", {
+            "action": "approve", "background": True, "stash_dirty": True,
+        })
+        self.assertEqual(status, 202, body)
+        failed = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+        self.assertEqual((failed["state"], failed.get("code")), ("failed", "GATE_FAILED"), failed)
+        self.assertEqual(local.read_text(encoding="utf-8"), "local work")
+        self.assertTrue(failed["details"]["stashed"]["stash_sha"])
+        gate, = failed["details"]["gates"]
+        self.assertEqual((gate["command"], gate["exit_code"], gate["passed"]), (command, 7, False))
+        self.assertEqual(set(gate), {"command", "exit_code", "passed", "duration_sec", "output_tail"})
+        events = self.store.get_events(run_id, limit=-1)
+        self.assertEqual([receipt["exit_code"] for receipt in gate_receipts(events) if receipt["scope"] == "final"], [7])
+        failed_event, = [event for event in events if event["kind"] == "final_gate_failed"]
+        self.assertEqual(failed_event["actor"], "engine")
+        self.assertEqual(json.loads(failed_event["payload_json"]), {
+            key: failed[key] for key in ("approval_id", "code", "error", "details")
+        })
+        self.assertFalse(self.store.has_run_executor(run_id))
+        self.assertEqual(self.store.get_run(run_id)["status"], "READY_FOR_FINAL_GATE")
+        self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
+
+    def test_thread_start_failure_records_terminal_failure_before_returning_500(self) -> None:
+        run_id = self.launch()
+        self.commit_run(run_id, "feature.txt", "approved feature\n")
+        base_head = _git(self.repo, "rev-parse", "main")
+        start_thread = threading.Thread.start
+
+        def start(thread: threading.Thread) -> None:
+            if thread.name == f"final-gate-{run_id}":
+                raise RuntimeError("Simulated thread startup failure")
+            start_thread(thread)
+
+        with patch.object(threading.Thread, "start", start):
+            status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve", "background": True})
+        self.assertEqual((status, body), (500, {"error": "Internal server error"}))
+        failed = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+        self.assertEqual((failed["state"], failed["code"], failed["approval_id"]), ("failed", "INTERNAL_ERROR", "a1"))
+        self.assertFalse(self.store.has_run_executor(run_id))
+        self.assertEqual(self.store.get_run(run_id)["status"], "READY_FOR_FINAL_GATE")
+        self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
+
+    def test_approval_transaction_failure_restores_base_ref(self) -> None:
+        run_id = self.launch()
+        self.commit_run(run_id, "feature.txt", "approved feature\n")
+        base_head = _git(self.repo, "rev-parse", "main")
+        with self.store._connect() as conn:
+            conn.execute(
+                "CREATE TRIGGER reject_approval BEFORE INSERT ON events WHEN NEW.kind = 'final_gate_approved' "
+                "BEGIN SELECT RAISE(ABORT, 'Simulated approval write failure'); END"
+            )
+
+        status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve", "background": True})
+        self.assertEqual(status, 202, body)
+        failed = self.wait_for_approval(run_id, lambda approval: approval["state"] != "running")
+        self.assertEqual((failed["state"], failed["code"]), ("failed", "INTERNAL_ERROR"), failed)
+        self.assertFalse(self.store.has_run_executor(run_id))
+        self.assertEqual(self.store.get_run(run_id)["status"], "READY_FOR_FINAL_GATE")
+        self.assertEqual(_git(self.repo, "rev-parse", "main"), base_head)
+        self.assertFalse((self.repo / "feature.txt").exists())
