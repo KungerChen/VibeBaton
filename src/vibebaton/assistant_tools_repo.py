@@ -28,6 +28,9 @@ from .assistant_tools import (
     resolve_repo_path,
 )
 
+# A Studio, daemon or MCP process without a console would flash a terminal window for each child.
+_NO_WINDOW: dict[str, int] = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
+
 _LIST_PAGE_SIZE = 200
 _SEARCH_PAGE_SIZE = 100
 _MAX_LINE_BYTES = 2000
@@ -304,6 +307,7 @@ def _run_git(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
         timeout=_GIT_TIMEOUT_SEC,
         check=False,
         env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+        **_NO_WINDOW,
     )
 
 

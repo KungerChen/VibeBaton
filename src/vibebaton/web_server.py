@@ -1794,6 +1794,7 @@ def _pick_workspace_directory(initial_dir: Path) -> str | None:
                 text=True,
                 timeout=180,
                 check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # the dialog shows; its console does not
             )
             if proc.returncode == 0:
                 picked = proc.stdout.strip()
