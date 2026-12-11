@@ -1,0 +1,404 @@
+/* The run's code changes and line notes on the sign-off page. */
+
+.signoff-diff {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.signoff-diff__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.signoff-diff__totals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+.signoff-diff__count {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.signoff-diff__count [data-kind='del'] {
+  color: var(--status-failed);
+}
+
+.signoff-diff__views {
+  display: inline-flex;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel-subtle);
+}
+
+.signoff-diff__view {
+  padding: 0.25rem 0.5rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+
+.signoff-diff__view[aria-checked='true'] {
+  background: var(--card);
+  color: var(--text-strong);
+  box-shadow: var(--shadow-xs);
+}
+
+.signoff-diff__view:focus-visible,
+.signoff-diff__toggle:focus-visible,
+.signoff-diff__line-button:focus-visible,
+.signoff-diff__note-link:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.signoff-diff__files,
+.signoff-diff__group,
+.signoff-diff__subgroup {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.signoff-diff__subgroup {
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--border);
+}
+
+.signoff-diff__group-title,
+.signoff-diff__notes-title {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+}
+
+.signoff-diff__subgroup-title {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-medium);
+}
+
+.signoff-diff__file {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--card);
+}
+
+.signoff-diff__file-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.5rem;
+  min-width: 0;
+  padding: 0.375rem 0.5rem;
+}
+
+.signoff-diff__toggle {
+  display: inline-flex;
+  flex: 1 1 12rem;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-strong);
+  text-align: left;
+  cursor: pointer;
+}
+
+.signoff-diff__path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+}
+
+.signoff-diff__badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.signoff-diff__badge {
+  padding: 0 0.375rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-subtle);
+  color: var(--muted-foreground);
+  font-size: var(--fs-badge);
+  line-height: 1.6;
+}
+
+.signoff-diff__badge[data-reason='review_flagged'],
+.signoff-diff__badge[data-reason='reworked'] {
+  border-color: var(--border-strong);
+  color: var(--text-strong);
+}
+
+.signoff-diff__file-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.signoff-diff__file-body {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0 0.5rem 0.5rem;
+}
+
+.signoff-diff__deferred {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.signoff-diff__notice,
+.signoff-diff__empty {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+}
+
+.signoff-diff__notice[data-tone='error'] {
+  color: var(--status-failed);
+}
+
+.signoff-diff__scroll {
+  min-width: 0;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.signoff-diff__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+}
+
+.signoff-diff__hunk td,
+.signoff-diff__num,
+.signoff-diff__code {
+  font-family: var(--font-mono);
+}
+
+.signoff-diff__hunk td {
+  padding: 0.25rem 0.5rem;
+  background: var(--panel-subtle);
+  color: var(--muted-foreground);
+  white-space: pre;
+}
+
+.signoff-diff__num {
+  width: 1%;
+  min-width: 2.5rem;
+  padding: 0 0.5rem;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  vertical-align: top;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.signoff-diff__line-button {
+  padding: 0 0.25rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.signoff-diff__line-button:hover:not(:disabled) {
+  color: var(--text-strong);
+  text-decoration: underline;
+}
+
+.signoff-diff__line-button:disabled {
+  cursor: not-allowed;
+}
+
+.signoff-diff__code {
+  width: 100%;
+  padding: 0 0.5rem;
+  color: var(--text-strong);
+  white-space: pre;
+}
+
+.signoff-diff__sign {
+  display: inline-block;
+  width: 1ch;
+  margin-right: 0.5rem;
+  color: var(--muted-foreground);
+  user-select: none;
+}
+
+.signoff-diff__line[data-line-type='add'] {
+  background: var(--accent-soft);
+}
+
+.signoff-diff__line[data-line-type='del'] {
+  background: var(--status-failed-soft);
+}
+
+.signoff-diff__line[data-annotated='true'] > .signoff-diff__num:first-child {
+  box-shadow: inset 3px 0 0 var(--ring);
+}
+
+.signoff-diff__line[data-selected='true'] > .signoff-diff__code {
+  box-shadow: inset 2px 0 0 var(--ring);
+}
+
+.signoff-diff__clipped {
+  margin-left: 0.5rem;
+  padding: 0 0.25rem;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--muted-foreground);
+}
+
+.signoff-diff__note-row > td {
+  padding: 0.5rem;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-subtle);
+}
+
+.signoff-diff__annotation,
+.signoff-diff__editor {
+  position: sticky;
+  left: 0.5rem;
+  display: grid;
+  gap: 0.25rem;
+  max-width: 40rem;
+  white-space: normal;
+}
+
+.signoff-diff__annotation {
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--ring);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+}
+
+.signoff-diff__annotation-range,
+.signoff-diff__editor-title {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+.signoff-diff__annotation-text,
+.signoff-diff__note-text {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.signoff-diff__annotation-actions,
+.signoff-diff__editor-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+}
+
+.signoff-diff__editor-count {
+  margin-right: auto;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+.signoff-diff__editor-count[data-over='true'] {
+  color: var(--status-failed);
+}
+
+.signoff-diff__notes {
+  display: grid;
+  gap: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
+}
+
+.signoff-diff__note-list {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.signoff-diff__note-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.25rem 0.5rem;
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.signoff-diff__note-link {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-strong);
+  font-size: var(--fs-meta);
+  text-align: left;
+  cursor: pointer;
+}
+
+.signoff-diff__note-link code {
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+}
+
+.signoff-diff__note-link:hover {
+  text-decoration: underline;
+}
+
+.signoff-diff__note-text {
+  grid-column: 1 / -1;
+}

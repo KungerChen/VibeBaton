@@ -2757,6 +2757,64 @@ export interface Messages {
       battleReportFailed: string;
       copyReport: string;
       copiedReport: string;
+      /** The code changes of the run on the sign-off page, and line notes on them. */
+      diff: {
+        title: string;
+        fileCount(count: number): string;
+        lineCounts(additions: number, deletions: number): string;
+        noChanges: string;
+        unavailable: {
+          legacy_run: string;
+          no_result: string;
+          commits_missing: string;
+        };
+        loadError: string;
+        viewLabel: string;
+        viewPriority: string;
+        viewTask: string;
+        /** `title` may be empty; then only the ID shows. The same holds for the reasons below. */
+        milestoneHeading(milestoneId: string, title: string): string;
+        taskHeading(taskId: string, title: string): string;
+        milestoneFixes: string;
+        otherChanges: string;
+        reasons: {
+          reviewFlaggedTask(taskId: string, title: string): string;
+          reviewFlaggedMilestone(milestoneId: string, title: string): string;
+          reworkedTask(taskId: string, title: string): string;
+          reworkedMilestone(milestoneId: string, round: number, title: string): string;
+          coreTask(taskId: string, title: string): string;
+          docs: string;
+          test: string;
+          routine: string;
+        };
+        binary: string;
+        noHunks: string;
+        deferred: string;
+        loadFull: string;
+        loadingFull: string;
+        loadFailed: string;
+        retry: string;
+        truncated: string;
+        lineClipped: string;
+        annotateLineNew(line: number): string;
+        annotateLineOld(line: number): string;
+        /** Read out on a line that a note covers. */
+        lineAnnotated: string;
+        rangeNew(start: number, end: number): string;
+        rangeOld(start: number, end: number): string;
+        noteLabel: string;
+        save: string;
+        cancel: string;
+        edit: string;
+        remove: string;
+        charCount(count: number, limit: number): string;
+        notesTitle(count: number): string;
+        notesHint: string;
+        storageUnavailable: string;
+        limitCount(limit: number): string;
+        limitText(limit: number): string;
+        limitCompiled(limit: number): string;
+      };
     };
     errors: {
       dirtyWorkingTree: string;
@@ -2919,6 +2977,10 @@ export interface Messages {
     empty: string;
   };
 }
+
+/** A milestone or task of the sign-off diff with its title, or the ID alone when it has no title. English stays ASCII. */
+const planItemEn = (id: string, title: string): string => (title ? `${id} - ${title}` : `${id}`);
+const planItemZh = (id: string, title: string): string => (title ? `${id} · ${title}` : `${id}`);
 
 export const MESSAGES: Record<Locale, Messages> = {
   en: {
@@ -4290,6 +4352,61 @@ export const MESSAGES: Record<Locale, Messages> = {
         battleReportFailed: 'Could not load inline battle report.',
         copyReport: 'Copy report',
         copiedReport: 'Copied',
+        diff: {
+          title: 'Code changes',
+          fileCount: (count) => `${count} ${count === 1 ? 'file' : 'files'}`,
+          lineCounts: (additions, deletions) => `${additions} lines added, ${deletions} lines removed`,
+          noChanges: 'This run made no code changes.',
+          unavailable: {
+            legacy_run: 'This run was started by an older version, so its code changes cannot be shown here.',
+            no_result: 'This run has no finished result yet, so there are no code changes to show.',
+            commits_missing: 'The commits of this run are no longer in the repository, so its code changes cannot be shown.',
+          },
+          loadError: 'Could not load the code changes. The file list below is still complete.',
+          viewLabel: 'View',
+          viewPriority: 'By priority',
+          viewTask: 'By task',
+          milestoneHeading: (milestoneId, title) => `Milestone ${planItemEn(milestoneId, title)}`,
+          taskHeading: (taskId, title) => `Task ${planItemEn(taskId, title)}`,
+          milestoneFixes: 'Milestone fixes',
+          otherChanges: 'Other changes',
+          reasons: {
+            reviewFlaggedTask: (taskId, title) => `Flagged in review: task ${planItemEn(taskId, title)}`,
+            reviewFlaggedMilestone: (milestoneId, title) => `Flagged in review: milestone ${planItemEn(milestoneId, title)}`,
+            reworkedTask: (taskId, title) => `Reworked: task ${planItemEn(taskId, title)}`,
+            reworkedMilestone: (milestoneId, round, title) => `Reworked: milestone ${planItemEn(milestoneId, title)}, round ${round}`,
+            coreTask: (taskId, title) => `Core work: task ${planItemEn(taskId, title)}`,
+            docs: 'Docs or generated',
+            test: 'Tests',
+            routine: 'Routine',
+          },
+          binary: 'Binary file. Its content is not shown.',
+          noHunks: 'No text changes to show, for example only the file permissions changed.',
+          deferred: 'This file has many changes, so they are not shown by default.',
+          loadFull: 'Load all changes',
+          loadingFull: 'Loading...',
+          loadFailed: 'Could not load the changes of this file.',
+          retry: 'Try again',
+          truncated: 'This file is too long. Only the first part is shown.',
+          lineClipped: 'line shortened',
+          annotateLineNew: (line) => `Add a note on line ${line} (after the change)`,
+          annotateLineOld: (line) => `Add a note on line ${line} (before the change)`,
+          lineAnnotated: 'Has a note',
+          rangeNew: (start, end) => `${start === end ? `Line ${start}` : `Lines ${start}-${end}`} (after the change)`,
+          rangeOld: (start, end) => `${start === end ? `Line ${start}` : `Lines ${start}-${end}`} (before the change)`,
+          noteLabel: 'Your note',
+          save: 'Save note',
+          cancel: 'Cancel',
+          edit: 'Edit',
+          remove: 'Delete',
+          charCount: (count, limit) => `${count}/${limit} characters`,
+          notesTitle: (count) => `Line notes (${count})`,
+          notesHint: 'Click a line number to leave a note on that line. To cover several lines, hold Shift and click another line number in the same column (before or after the change) within the same @@ section.',
+          storageUnavailable: 'Drafts will not be saved on this computer.',
+          limitCount: (limit) => `You have reached ${limit} notes. Delete one before adding another.`,
+          limitText: (limit) => `A note can be at most ${limit} characters.`,
+          limitCompiled: (limit) => `All notes together exceed ${limit} characters, so the change request cannot be sent. Shorten or delete some notes.`,
+        },
       },
       errors: {
         dirtyWorkingTree: 'The working tree has uncommitted changes (dirty working tree). Commit or stash them, then try again.',
@@ -5823,6 +5940,61 @@ export const MESSAGES: Record<Locale, Messages> = {
         battleReportFailed: '在线战报加载失败，可点击右上角「打开战报」查看。',
         copyReport: '复制战报',
         copiedReport: '已复制',
+        diff: {
+          title: '代码改动',
+          fileCount: (count) => `${count} 个文件`,
+          lineCounts: (additions, deletions) => `增加 ${additions} 行，删除 ${deletions} 行`,
+          noChanges: '本轮没有代码改动。',
+          unavailable: {
+            legacy_run: '这次运行由旧版本发起，无法在这里显示代码改动。',
+            no_result: '这次运行还没有最终结果，暂时没有代码改动可显示。',
+            commits_missing: '仓库里已找不到这次运行的提交，无法显示代码改动。',
+          },
+          loadError: '没能加载代码改动，下面的文件列表仍然完整。',
+          viewLabel: '查看方式',
+          viewPriority: '按优先级',
+          viewTask: '按任务',
+          milestoneHeading: (milestoneId, title) => `里程碑 ${planItemZh(milestoneId, title)}`,
+          taskHeading: (taskId, title) => `任务 ${planItemZh(taskId, title)}`,
+          milestoneFixes: '里程碑修复',
+          otherChanges: '其他改动',
+          reasons: {
+            reviewFlaggedTask: (taskId, title) => `评审点名：任务 ${planItemZh(taskId, title)}`,
+            reviewFlaggedMilestone: (milestoneId, title) => `评审点名：里程碑 ${planItemZh(milestoneId, title)}`,
+            reworkedTask: (taskId, title) => `返修：任务 ${planItemZh(taskId, title)}`,
+            reworkedMilestone: (milestoneId, round, title) => `返修：里程碑 ${planItemZh(milestoneId, title)}，第 ${round} 轮`,
+            coreTask: (taskId, title) => `核心改动：任务 ${planItemZh(taskId, title)}`,
+            docs: '文档或生成文件',
+            test: '测试',
+            routine: '常规改动',
+          },
+          binary: '二进制文件，不显示内容。',
+          noHunks: '没有可显示的文字改动，例如只改了文件权限。',
+          deferred: '这个文件改动较多，默认不显示内容。',
+          loadFull: '加载全部改动',
+          loadingFull: '正在加载……',
+          loadFailed: '没能加载这个文件的改动。',
+          retry: '重试',
+          truncated: '这个文件太长，只显示了前面一部分。',
+          lineClipped: '此行过长，已截断',
+          annotateLineNew: (line) => `给改后第 ${line} 行写批注`,
+          annotateLineOld: (line) => `给改前第 ${line} 行写批注`,
+          lineAnnotated: '这一行有批注',
+          rangeNew: (start, end) => `${start === end ? `第 ${start} 行` : `第 ${start}-${end} 行`}（改后）`,
+          rangeOld: (start, end) => `${start === end ? `第 ${start} 行` : `第 ${start}-${end} 行`}（改前）`,
+          noteLabel: '你的批注',
+          save: '保存批注',
+          cancel: '取消',
+          edit: '编辑',
+          remove: '删除',
+          charCount: (count, limit) => `${count}/${limit} 个字符`,
+          notesTitle: (count) => `逐行批注（${count}）`,
+          notesHint: '点行号可以给这一行写批注。要一次选中多行，按住 Shift 再点同一个 @@ 小节里、同一列（都是改前或都是改后）的另一个行号。',
+          storageUnavailable: '草稿不会保存到本机。',
+          limitCount: (limit) => `批注已达 ${limit} 条上限，删掉一条才能再加。`,
+          limitText: (limit) => `一条批注最多 ${limit} 个字符。`,
+          limitCompiled: (limit) => `全部批注合计超过 ${limit} 个字符，无法提交修改意见，请删减一些。`,
+        },
       },
       errors: {
         dirtyWorkingTree: '工作区有未提交的改动（dirty working tree）。请先提交（commit）或储藏（git stash），再重试。',

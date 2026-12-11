@@ -1347,6 +1347,80 @@ export interface RunEvidenceResponse {
   task_summaries?: Record<string, string>;
 }
 
+/** Why a changed file is ranked where it is: its marks, then one category reason. */
+export type RunDiffReason =
+  | { kind: 'review_flagged'; source: 'task' | 'milestone'; id: string }
+  | { kind: 'reworked'; task_id: string }
+  | { kind: 'reworked'; milestone_id: string; round: number }
+  | { kind: 'core_task'; task_id: string }
+  | { kind: 'docs' }
+  | { kind: 'test' }
+  | { kind: 'routine' };
+
+export interface RunDiffLine {
+  type: 'context' | 'add' | 'del';
+  /** Line number in the old file; null on an added line. */
+  old: number | null;
+  /** Line number in the new file; null on a deleted line. */
+  new: number | null;
+  text: string;
+  /** The server cut the line short. */
+  clipped?: boolean;
+}
+
+export interface RunDiffHunk {
+  old_start: number;
+  old_lines: number;
+  new_start: number;
+  new_lines: number;
+  header: string;
+  lines: RunDiffLine[];
+}
+
+export interface RunDiffFile {
+  path: string;
+  status: 'added' | 'modified' | 'deleted';
+  binary: boolean;
+  additions: number;
+  deletions: number;
+  /** 1 (needs the most attention) to 5. */
+  priority: number;
+  reasons: RunDiffReason[];
+  task_ids: string[];
+  milestone_ids: string[];
+  /** Null for a binary or deferred file; empty when the change has no hunk (mode or submodule only). */
+  hunks: RunDiffHunk[] | null;
+  /** Too large for the default response: read it with the `file` parameter. */
+  deferred: boolean;
+  /** A per-file read stopped at its line limit. */
+  truncated: boolean;
+}
+
+export interface RunDiffTask {
+  id: string;
+  /** May be empty. */
+  title: string;
+}
+
+/** A milestone of the run's plan with its tasks, both in plan order. */
+export interface RunDiffMilestone {
+  id: string;
+  /** May be empty. */
+  title: string;
+  tasks: RunDiffTask[];
+}
+
+/** One run's own changes, from its start commit to its result commit. */
+export interface RunDiffResponse {
+  run_id: string;
+  base_sha: string;
+  head_sha: string;
+  totals: { files: number; additions: number; deletions: number };
+  files: RunDiffFile[];
+  /** The plan's milestones in order, which the by-task view groups and sorts by; also in a per-file response. */
+  milestones: RunDiffMilestone[];
+}
+
 export type RevisionResult = FinalizeResult & LaunchWarnings & {
   action: 'revise'; status: 'SUPERSEDED'; revisions_path: string;
   revision_run_id: string; revision_status: string; daemon_pid: number;
@@ -2155,6 +2229,19 @@ export class BatonApiClient {
   getRunRfc(runId: string): Promise<{ run_id: string; rfc: ArtifactText | null }> {
     if (this.mode === 'demo') return Promise.resolve({ run_id: runId, rfc: null });
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/rfc`);
+  }
+
+  /**
+   * The run's code changes; with `file`, that one changed file in full. Unavailable diffs reject with
+   * 409 `DIFF_UNAVAILABLE` and a `reason`; the standalone demo rejects the same way with reason `demo`.
+   */
+  getRunDiff(runId: string, file?: string): Promise<RunDiffResponse> {
+    if (this.mode === 'demo') {
+      return Promise.reject(new ApiError(409, 'Code changes are not available in the standalone demo',
+        { code: 'DIFF_UNAVAILABLE', reason: 'demo' }));
+    }
+    const query = file === undefined ? '' : `?file=${encodeURIComponent(file)}`;
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/diff${query}`);
   }
 
   /** Consultation record and bounded report texts, by run id only. */
