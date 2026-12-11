@@ -2511,6 +2511,7 @@ export interface Messages {
           RUN_BUSY: string;
           HANDOFF_UNAVAILABLE: string;
           PROVIDER_NOT_READY: string;
+          INVALID_INPUT: string;
         };
       };
       decisionTitle(taskId: string): string;
@@ -3986,6 +3987,7 @@ export const MESSAGES: Record<Locale, Messages> = {
             RUN_BUSY: 'The run is busy or waiting for a decision. Check its status before trying again.',
             HANDOFF_UNAVAILABLE: 'Manual takeover is unavailable for this run.',
             PROVIDER_NOT_READY: 'The selected model provider is not ready. Choose another model or check its connection in Workspace.',
+            INVALID_INPUT: 'Check the input (notes are limited to 4,000 characters) and try again.',
           },
         },
         decisionTitle: (taskId) => `Task ${taskId} needs a decision from you`,
@@ -5518,6 +5520,7 @@ export const MESSAGES: Record<Locale, Messages> = {
             RUN_BUSY: '当前运行正在处理任务或等待决策，请查看运行状态后再试。',
             HANDOFF_UNAVAILABLE: '当前运行无法人工接手。',
             PROVIDER_NOT_READY: '所选模型的提供方尚未就绪。请选择其他模型，或在「工作区」检查连接。',
+            INVALID_INPUT: '输入参数无效（说明最多 4,000 字），请检查后再试。',
           },
         },
         decisionTitle: (taskId) => `任务 ${taskId} 需要你做一个决定`,

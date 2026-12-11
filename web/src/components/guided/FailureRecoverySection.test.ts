@@ -285,11 +285,37 @@ describe('failed run recovery', () => {
     await focus();
     expect(view.field('handoff-status').props.children).toBe(EN.status.ahead(1));
     expect(view.find('role', 'alert')).toBeUndefined();
-    expect(client.getRunHandoff).toHaveBeenCalledTimes(6);
+    await toggle(false);
+    const missing = response(worktree({ worktree_exists: false, ahead_commits: 0, can_return: false }));
+    client.getRunHandoff.mockResolvedValueOnce(missing);
+    await focus();
+    expect(view.takeover().props.open).toBe(true);
+    await toggle(false);
+    client.getRunHandoff.mockResolvedValueOnce(missing);
+    await focus();
+    expect(view.takeover().props.open).toBe(false);
+    expect(client.getRunHandoff).toHaveBeenCalledTimes(8);
 
     act(() => root?.unmount());
     root = undefined;
     expect(removeEventListener).toHaveBeenCalledWith('focus', addEventListener.mock.calls[0][1]);
+  });
+
+  test('maps 400 validation errors on handoff return distinctly from handoff unavailability', async () => {
+    const client = fakeClient(response(worktree({ ahead_commits: 1, can_return: true })));
+    const view = await mountRecovery(client, { locale: 'zh' });
+    client.postRunHandoff.mockRejectedValueOnce(new ApiError(400, 'note exceeds 4000 characters'));
+    await view.click('handoff_return');
+    expect(view.get('role', 'alert').props.children).toBe(ZH.errors.INVALID_INPUT);
+  });
+
+  test('maps 400 validation errors on retry with model distinctly from provider readiness', async () => {
+    const client = fakeClient(response(null));
+    const view = await mountRecovery(client, { locale: 'zh' });
+    await view.click('open_retry_with_model');
+    client.retryRun.mockRejectedValueOnce(new ApiError(400, 'invalid retry_model'));
+    await view.click('submit_retry_with_model');
+    expect(view.get('role', 'alert').props.children).toBe(ZH.errors.INVALID_INPUT);
   });
 });
 

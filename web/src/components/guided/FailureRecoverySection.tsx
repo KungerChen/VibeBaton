@@ -34,7 +34,10 @@ function updatedSnapshot(previous: Snapshot | null, data: RunHandoffResponse): S
   const handoff = data.handoff;
   // Preserve manual toggles until a refresh detects new local work.
   const open = !!handoff && (before
-    ? !!sameRun?.open || (handoff.dirty && !before.dirty) || (handoff.ahead_commits > 0 && before.ahead_commits === 0)
+    ? !!sameRun?.open
+      || (handoff.dirty && !before.dirty)
+      || (handoff.ahead_commits > 0 && before.ahead_commits === 0)
+      || (!handoff.worktree_exists && before.worktree_exists)
     : handoff.dirty || handoff.ahead_commits > 0 || !handoff.worktree_exists);
   return { data, open };
 }
@@ -50,7 +53,10 @@ function recoveryError(failure: unknown, action: RecoveryAction, copy: RecoveryC
   const code = typeof failure === 'object' && failure !== null && 'code' in failure && typeof failure.code === 'string'
     ? failure.code.toUpperCase() : undefined;
   if (code && Object.hasOwn(copy.errors, code)) return code as RecoveryError;
-  if (typeof failure === 'object' && failure !== null && 'status' in failure && failure.status === 409) return 'RUN_BUSY';
+  const status = typeof failure === 'object' && failure !== null && 'status' in failure && typeof failure.status === 'number'
+    ? failure.status : undefined;
+  if (status === 400) return 'INVALID_INPUT';
+  if (status === 409) return 'RUN_BUSY';
   return action === 'retry' ? 'PROVIDER_NOT_READY' : 'HANDOFF_UNAVAILABLE';
 }
 
@@ -221,7 +227,7 @@ export function FailureRecoverySection({ runId, locale, blocked, diagnosis }: Fa
           </label>
           <label className="context-drawer__field">
             {copy.modelNoteLabel}
-            <textarea className="run-decision__note" value={draft.note} disabled={!!submitting}
+            <textarea className="run-decision__note" maxLength={4000} value={draft.note} disabled={!!submitting}
               onChange={(event) => setDraft({ ...draft, note: event.currentTarget.value })} />
           </label>
           <p className="failure-diagnosis__caveat">{copy.scopeNote}</p>
@@ -259,7 +265,7 @@ export function FailureRecoverySection({ runId, locale, blocked, diagnosis }: Fa
                 <p className="failure-diagnosis__status" data-field="handoff-status">{handoffStatus(handoff, copy.status)}</p>
                 <label className="context-drawer__field">
                   {copy.reviewNoteLabel}
-                  <textarea className="run-decision__note" value={reviewNote} disabled={submitting === 'return'}
+                  <textarea className="run-decision__note" maxLength={4000} value={reviewNote} disabled={submitting === 'return'}
                     onChange={(event) => setReviewNote(event.currentTarget.value)} />
                 </label>
                 <div className="failure-recovery__actions">

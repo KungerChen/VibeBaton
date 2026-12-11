@@ -241,17 +241,27 @@ export interface PostRunHandoffRequest {
   idempotency_key?: string;
 }
 
+export interface HandoffApplied {
+  handoff_sha: string | null;
+  note: string | null;
+}
+
 /** Prepare returns worktree status. Return starts a daemon or replays a previous return. */
 export type PostRunHandoffResult =
   | { run_id: string; handoff: RunHandoffInfo }
-  | (RetryRunResult & {
+  | (Omit<RetryRunResult, 'applied'> & {
       status: 'RUNNING';
       milestone_id: string;
       handoff_sha: string;
       daemon_pid: number;
+      applied?: HandoffApplied | null;
       replayed?: never;
     })
-  | (RetryRunResult & { replayed: true; daemon_pid?: never });
+  | (Omit<RetryRunResult, 'applied'> & {
+      applied?: HandoffApplied | null;
+      replayed: true;
+      daemon_pid?: never;
+    });
 
 /** The project's `[diagnosis]` table; `PUT /api/config/diagnosis` takes exactly these two keys. */
 export interface DiagnosisSettings {
