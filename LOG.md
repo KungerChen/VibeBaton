@@ -5208,3 +5208,35 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - `rfc_checker` 自检 100 分、无警告。按新的施工方式，这项检查只作草稿自检。
 - **自行拍板的 12 项决策**（列在 RFC 末尾，待用户复核）：差异只看本轮增量；审阅器放进现有区块不新增落点；评审点名取每一轮的原始产物；里程碑级返修从里程碑分支的修复提交取；任务级返修用事件判断；编译结果用英文标题；只有批注也能提交；批注同时进蓝图页输入和修订说明末尾；只在能发起修订时开放批注；增删行底色用现有的两个令牌；各项体量数值；不做语法高亮和并排视图。
 - **未做**：界面文案的 Gemini 顾问复核放在 M3 定稿时做；README 等用户确认后再改。
+
+<a id="20261211-143306-p24-merged"></a>
+### [20261211-143306-p24-merged] Phase 24 完成：签收页代码变更审阅与逐行批注（宿主直接施工，未自举）
+
+- **目的**：`.baton/00_RFC.md`（Phase 24）。签收页直接看本轮运行的代码差异，按确定性规则排序，点行号写批注，要求修改时批注原样进入修订运行的修订说明。
+- **施工方式**：第一期不自举。宿主会话（Fable 5.2 High）定计划、裁决审查意见、终审；三个里程碑的实现和三轮审查后的修正由 Opus 5.5 XHigh 子代理完成，文案定稿与文档同步由 Opus 5.5 Medium 完成，每个里程碑由 Fable 5.2 Medium 做只读审查。M1 与 M2 在两个工作树里并行，随后合到 `feat/p24-signoff-diff`。
+- **改了什么**：
+  - 后端：新增 `src/vibebaton/signoff_diff.py` 与 `GET /api/runs/{id}/diff`（`web_server.py` 一条路由、一个处理函数）。按 `start_sha` 与 `result_sha` 取两点差异；类别与标记决定五级优先级；单文件 800 行、合计 6,000 行、200 个文件以内内联，其余按 `?file=` 加载；响应带里程碑与任务的对照表。
+  - 前端：新增 `SignoffDiffViewer.tsx`、`SignoffDiffViewer.css`、`signoffAnnotations.ts`；`client.ts` 加类型与 `getRunDiff`；`messages.ts` 在 `guided.signOff.diff` 下加文案。
+  - 接线：`GuidedSignOffPanel.tsx` 在 `#signoff-files` 里渲染审阅器，持有批注钩子；`GuidedWorkbench.tsx` 把 `line_annotations` 存进会话的 `guided_revision`，并在 `revisionNote` 末尾原样追加。
+  - 文档：`docs/guided2/session_contract.md` 新增「Sign-off diff」小节；RFC 随审查意见同步修订。
+  - 测试：新增 `tests/test_signoff_diff.py`、`tests/test_signoff_diff_api.py`、`tests/test_signoff_annotations_revision.py`、`SignoffDiffViewer.test.ts`、`signoffAnnotations.test.ts`，以及 `GuidedSignOffPanel.test.ts`、`GuidedWorkbench.test.ts`、`liveEvents` 以外各处的新增用例；前后端共用 `tests/fixtures/signoff_annotations/` 下的编译格式夹具。既有用例没有改动。
+- **审查发现并修掉的问题**（都有实验或测试复现）：
+  - M1：读取运行会顺带清理已死进程的执行锁，改用只读读取；路径含方括号时被 Git 当成通配模式，命令加 `--literal-pathspecs`；类型变更的补丁有两节，原来只留一节；用户开了 `diff.suppressBlankEmpty` 时行号错位；里程碑日志靠十六进制形状识别提交，改用明确的分隔格式；评审路径改为按已知的工作树前缀去除。
+  - M2：不能批注时已打开的输入框会丢字；清草稿依赖副作用，组件卸载后会残留；提交期间批注清单变空；每敲一个字整个审阅器重渲染；任务归属里程碑靠编号前缀推断，改为接口给对照表。
+  - M3：批注原话里的标题、列表、命令块，以及以 `test-`、`验收-` 开头的路径，会被子运行 RFC 的验收条目与验收命令提取函数当真。原话与引用都放进围栏，标题加 `Note on` 前缀。
+  - 终审：最终全量回归发现一次修正往 `.gitattributes` 加了一行，而 `tests/test_studio_locations.py` 把它钉死为一行。已还原，改为前端读夹具时统一换行。
+- **决策**：RFC 末尾列了 15 项自行拍板的决策，待用户复核。施工中新增的三项是：接口带里程碑与任务的对照表；批注进围栏、标题加前缀；文案经 Gemini 顾问复核后 12 条文案建议全部采纳，交互建议采纳一条（提示批准合入不带批注）、两条已满足、两条不采纳。
+- **已知问题**（写进 RFC 的「只需接受」）：
+  - 提交修订在停止请求发出之前失败时，页面回到签收页但不显示失败原因（本期之前就有）。
+  - 本地存储不可用时，提交失败一次批注会丢。
+  - 批注路径含 `concurrency` 这类字样时，这条批注会被当成边界小节多送给里程碑评审。
+- **验证**：
+  - Python 全量（`feat/p24-signoff-diff` 的 `196445a`，干净工作树）：219 个模块 2,870 项，775 秒，0 失败，2 个模块在负载下首次失败、重跑通过（`test_conflict_resolver_engine`、`test_engine_lineage`，与本期改动无关，此前各轮也出现）。
+  - 前端：175 个文件 2,640 项通过，`tsc --noEmit` 无错误，`npm run build -- --configLoader runner` 成功。
+  - 浏览器走查：用测试夹具起一个进程内的 Studio（本分支代码，守护进程用替身），在临时仓库里造一次待终审的谱系运行。确认：差异显示、原因徽标、按优先级与按任务两种视图、大文件按需加载（1,046 行）、单行与多行批注、刷新后草稿保留、中英文与深浅主题；只带批注提交修订后，会话里的 `guided_revision` 含 `line_annotations`，`guided_input` 以批注块结尾，运行变为已接替，本地草稿被清除。加载 1,047 行后输入一个字符的同步处理耗时中位数 0.4 毫秒。
+  - 走查中发现并修掉一处：有批注时总体意见可以不填，输入框的占位文字仍写着必填。
+- **未验证**：
+  - 没有用真实模型走完「回蓝图改写、重新发车、子运行读到批注」这最后一段，这一段由后端测试和工作台测试覆盖。
+  - 批注的编辑与删除、从批注清单定位到代码行，只有单元测试，没有在浏览器里点过。
+  - 没有在真实的大型运行上看过差异（本仓库已完成的谱系运行都有 `start_sha`，可以在重启后的 Studio 里打开查看）。
+- **提交**：`feat/p24-signoff-diff` 的 13 个提交（含本条），快进合入 `main`。
