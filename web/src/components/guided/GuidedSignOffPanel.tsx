@@ -1682,9 +1682,12 @@ export function useGuidedSignOffView({
         </Button>
 
         {lineNotes.length > 0 ? (
-          <span className="guided-sign-off__report-state" data-annotation-count={lineNotes.length}>
-            {copy.diff.notesTitle(lineNotes.length)}
-          </span>
+          <>
+            <span className="guided-sign-off__report-state" data-annotation-count={lineNotes.length}>
+              {copy.diff.notesTitle(lineNotes.length)}
+            </span>
+            <span className="guided-sign-off__report-state">{copy.diff.notesApproveHint}</span>
+          </>
         ) : null}
 
         {reviseOpen ? (

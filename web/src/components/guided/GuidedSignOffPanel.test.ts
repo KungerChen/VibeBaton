@@ -1808,18 +1808,21 @@ describe('code changes and line notes', () => {
       expect(viewer()?.props.canAnnotate).toBe(false);
       expect(draftTouched(readOnly)).toBe(false);
       expect(actionsHtml()).not.toContain(diffCopy.notesTitle(2));
+      expect(actionsHtml()).not.toContain(diffCopy.notesApproveHint);
     }
   });
 
   test('the action bar counts the notes and the open revise box says they go along', async () => {
     await mountWith({ diffLoader: vi.fn(async () => runDiff()) }, draftStorage(TWO_NOTES));
     expect(actionsHtml()).toContain(diffCopy.notesTitle(2));
+    expect(actionsHtml().indexOf(diffCopy.notesApproveHint)).toBeGreaterThan(actionsHtml().indexOf(diffCopy.notesTitle(2)));
     expect(html()).not.toContain(diffCopy.notesIncluded(2));
     await click(en.signOff.revise);
     expect(html()).toContain(diffCopy.notesIncluded(2));
 
     await mountWith({ diffLoader: vi.fn(async () => runDiff()) }, draftStorage());
     expect(actionsHtml()).not.toContain(diffCopy.notesTitle(0));
+    expect(actionsHtml()).not.toContain(diffCopy.notesApproveHint);
     await click(en.signOff.revise);
     expect(html()).not.toContain(diffCopy.notesIncluded(0));
   });

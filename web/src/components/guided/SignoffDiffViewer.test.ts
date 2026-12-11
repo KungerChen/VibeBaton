@@ -223,7 +223,7 @@ describe('views', () => {
     expect(badges).toEqual([EN.reasons.reviewFlaggedTask('M1-T1', 'Parse patches'), EN.reasons.reworkedMilestone('M2', 2, '')]);
     expect(badges).toEqual(['Flagged in review: task M1-T1 - Parse patches', 'Reworked: milestone M2, round 2']);
     const bigBadges = view.inside(view.section('src/big.py'), (el) => 'data-reason' in el.attributes).map((el) => el.textContent);
-    expect(bigBadges).toEqual(['Core work: task M1-T2']);
+    expect(bigBadges).toEqual(['Core task: M1-T2']);
     const radios = view.all((el) => el.attributes.role === 'radio');
     expect(radios.map((el) => [el.textContent, el.attributes['aria-checked']])).toEqual([
       [EN.viewPriority, 'true'], [EN.viewTask, 'false'],
@@ -728,11 +728,17 @@ describe('copy', () => {
       expect(copy.reasons.reworkedMilestone('M2', 3, 'Viewer')).toContain('3');
     });
 
+  test('the English line counts say line for one and lines otherwise', () => {
+    expect(EN.lineCounts(1, 3)).toBe('1 line added, 3 lines removed');
+    expect(EN.lineCounts(2, 1)).toBe('2 lines added, 1 line removed');
+    expect(EN.lineCounts(0, 0)).toBe('0 lines added, 0 lines removed');
+  });
+
   test('the compiled limit speaks of the change request, and Chinese counts characters one way', () => {
     expect(EN.limitCompiled(40000)).toContain('change request');
     for (const text of [ZH.charCount(4, 2000), ZH.limitText(2000), ZH.limitCompiled(40000)]) expect(text).toContain('个字符');
-    expect(ZH.notesHint).toContain('@@');
-    expect(EN.notesHint).toContain('@@');
+    expect(ZH.notesHint).toContain('同一改动段');
+    expect(EN.notesHint).toContain('same change block');
   });
 });
 
