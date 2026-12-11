@@ -657,8 +657,9 @@ export function useGuidedSignOffView({
   const diffLoaderRef = useRef(diffLoader);
   diffLoaderRef.current = diffLoader;
   const hasDiffLoader = Boolean(diffLoader);
+  const [diffAttempt, setDiffAttempt] = useState(0);
   useEffect(() => {
-    // Hosts pass an inline loader; read it again only when the run changes or a loader appears.
+    // Hosts pass an inline loader; read it again only when the run changes, a loader appears or the user retries.
     const load = diffLoaderRef.current;
     if (!load) return undefined;
     let active = true;
@@ -668,10 +669,19 @@ export function useGuidedSignOffView({
       (failure: unknown) => { if (active) setDiffLoad({ runId: operationRunId, failure }); },
     );
     return () => { active = false; };
-  }, [runId, hasDiffLoader]);
+  }, [runId, hasDiffLoader, diffAttempt]);
   const currentDiffLoad = diffLoader && diffLoad?.runId === runId ? diffLoad : null;
   const diff = currentDiffLoad && 'diff' in currentDiffLoad ? currentDiffLoad.diff : null;
-  const diffNotice = currentDiffLoad && 'failure' in currentDiffLoad ? diffFailureNotice(currentDiffLoad.failure, locale) : null;
+  const diffFailure = currentDiffLoad && 'failure' in currentDiffLoad ? currentDiffLoad.failure : undefined;
+  const diffNotice = currentDiffLoad && 'failure' in currentDiffLoad ? diffFailureNotice(diffFailure, locale) : null;
+  // Another read can help after a general failure; an unavailable diff stays unavailable.
+  const diffRetryable = Boolean(diffNotice)
+    && !(diffFailure instanceof ApiError && diffFailure.code === 'DIFF_UNAVAILABLE');
+  function retryDiff() {
+    // Back to loading: the plain list shows until the new answer arrives.
+    setDiffLoad(null);
+    setDiffAttempt((attempt) => attempt + 1);
+  }
   // Notes are open only where they have somewhere to go: a revisable run whose diff is on screen.
   const canAnnotate = canRevise && diff !== null;
   const annotations = useSignoffAnnotations({ runId, headSha: diff?.head_sha ?? '', enabled: canAnnotate });
@@ -1397,7 +1407,14 @@ export function useGuidedSignOffView({
           <h3 className="guided-sign-off__files-title">
             {diff ? `${copy.changedFiles} (${diff.totals.files})` : digest.changedFiles}
           </h3>
-          {diffNotice ? <p className="guided-sign-off__report-state" data-diff-notice="true">{diffNotice}</p> : null}
+          {diffNotice ? (
+            <p className="guided-sign-off__report-state" data-diff-notice="true">
+              {diffNotice}
+              {diffRetryable ? <>{' '}<Button variant="secondary" size="xs" data-action="retry" onClick={retryDiff}>
+                {copy.diff.retry}
+              </Button></> : null}
+            </p>
+          ) : null}
           {openError && <p className="guided-sign-off__error" role="alert">{copy.openFailed}</p>}
           {diff && diffLoader ? (
             <SignoffDiffViewer diff={diff} locale={locale} loadFile={(path) => diffLoader(runId, path)}

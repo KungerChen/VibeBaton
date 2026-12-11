@@ -8,7 +8,7 @@ acceptance criteria as without it, whatever the user wrote in a note.
 
 from __future__ import annotations
 
-import re
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -54,45 +54,39 @@ python -m unittest tests.test_hello
 ```
 """
 
-# A note can hold anything: here a heading the RFC reader knows, bullets, a shell fence and a numbered list.
-TRICKY_TEXT = """Before merging, make sure of this:
+# The acceptance list runs straight into the next heading: no blank line closes its last item.
+TIGHT_BLUEPRINT = """# Hello tool, revised
+
+## Goals
+
+Print a greeting twice.
+
 ## Verification & Acceptance Criteria
-- the retry stays bounded
-- the log names the run
+
 ```bash
-python -m unittest tests.test_extra
-npm test
+python -m unittest tests.test_hello
 ```
-1. Run the new check.
-2. Compare the output."""
 
-ANNOTATIONS = (
-    ("src/vibebaton/handoff.py", "120-124", "new",
-     "+    wt_path = takeover_worktree_path(repo, root, run_id, milestone_id)\n+    return wt_path",
-     "这里要先校验路径在工作树根目录之内。"),
-    # A heading for a path under tests/ is read as an acceptance heading; the fences keep that harmless.
-    ("tests/test_handoff.py", "8", "new", "+    self.assertTrue(path.exists())", TRICKY_TEXT),
-    ("docs/guide.md", "3", "old", "-Use ```bash fences.", "Keep the `bash` hint."),
-)
+1. The tool prints hello twice.
+2. The log names the run.
+## Notes
 
+Keep the greeting short.
+"""
 
-def _fence(text: str) -> str:
-    return "`" * max(3, max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
-
-
-def _annotation(path: str, lines: str, side: str, quote: str, text: str) -> str:
-    """One note exactly as ``compileLineAnnotations`` in web/src/components/guided/signoffAnnotations.ts writes it."""
-    quote_fence, text_fence = _fence(quote), _fence(text)
-    return (f"### {path}:{lines} ({side})\n\n{quote_fence}diff\n{quote}\n{quote_fence}\n\n"
-            f"{text_fence}text\n{text}\n{text_fence}")
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "signoff_annotations"
+# The block exactly as ``compileLineAnnotations`` (web/src/components/guided/signoffAnnotations.ts) writes
+# it for the notes in annotations.json; signoffAnnotations.test.ts checks that it still does.
+BLOCK = (FIXTURES / "compiled.md").read_text(encoding="utf-8")
+# Paths that begin like an acceptance heading ("test-utils/", "验收-", "tests/"), Chinese, backticks, and
+# a note holding a heading the RFC reader knows, bullets, a shell fence and a numbered list.
+ANNOTATIONS: list[dict[str, Any]] = json.loads((FIXTURES / "annotations.json").read_text(encoding="utf-8"))["annotations"]
+TRICKY_TEXT = next(note["text"] for note in ANNOTATIONS if note["id"] == "tricky")
 
 
-BLOCK = "\n\n".join(["## Line annotations", *(_annotation(*note) for note in ANNOTATIONS)])
-
-
-def _note(*, with_annotations: bool) -> str:
+def _note(*, with_annotations: bool, blueprint: str = REVISED_BLUEPRINT) -> str:
     """The revision note as ``revisionNote`` in GuidedWorkbench.tsx joins it."""
-    parts = ["Tighten the greeting.", f"Revised blueprint:\n\n{REVISED_BLUEPRINT}"]
+    parts = ["Tighten the greeting.", f"Revised blueprint:\n\n{blueprint}"]
     return "\n\n".join([*parts, BLOCK] if with_annotations else parts)
 
 
@@ -127,10 +121,9 @@ class SignoffAnnotationsRevisionTests(GuidedApiTestCase):
         child = self.revise("with-notes", _note(with_annotations=True))
         revisions = (self.repo / ".baton" / "runs" / child["id"] / "revisions.md").read_text(encoding="utf-8")
         self.assertIn(BLOCK, revisions)
-        for path, lines, side, quote, text in ANNOTATIONS:
-            self.assertIn(f"### {path}:{lines} ({side})", revisions)
-            self.assertIn(quote, revisions)
-            self.assertIn(text, revisions)
+        for note in ANNOTATIONS:
+            for value in (note["path"], note["quote"], note["text"]):
+                self.assertIn(value, revisions)
         self.assertTrue(revisions.rstrip("\n").endswith(BLOCK))
         self.assertIn(BLOCK, self.child_rfc(child))
 
@@ -152,9 +145,27 @@ class SignoffAnnotationsRevisionTests(GuidedApiTestCase):
         ])
         self.assertEqual(acceptance_criteria(noted), criteria)
 
-        # The same note outside its fence would have added both a command and criteria: the input is a real test.
-        text_fence = _fence(TRICKY_TEXT)
-        unfenced = noted.replace(f"{text_fence}text\n{TRICKY_TEXT}\n{text_fence}", TRICKY_TEXT)
-        self.assertNotEqual(unfenced, noted)
+        # The same note outside a fence would have added both a command and criteria: the input is a real test.
+        unfenced = f"{noted.rstrip()}\n\n{TRICKY_TEXT}\n"
         self.assertIn("python -m unittest tests.test_extra", extract_verification_commands(unfenced))
         self.assertIn("Run the new check.", [item["text"] for item in acceptance_criteria(unfenced)])
+
+    def test_a_note_heading_never_joins_an_acceptance_item_left_open_by_the_blueprint(self) -> None:
+        # A note heading that read as an acceptance heading ("### test-utils/a.py:1 (new)", "### 验收-报告.md:...")
+        # added its tail to the blueprint's last acceptance item when no blank line closed that item.
+        plain_child = self.revise("tight-plain", _note(with_annotations=False, blueprint=TIGHT_BLUEPRINT))
+        plain = self.child_rfc(plain_child)
+        self.store.update_run_status(plain_child["id"], RunStatus.FAILED)  # frees the repository for the next launch
+        noted = self.child_rfc(self.revise("tight-noted", _note(with_annotations=True, blueprint=TIGHT_BLUEPRINT)))
+        self.assertIn(BLOCK, noted)
+        self.assertIn("test-utils/a.py", noted)
+        self.assertIn("验收-报告.md", noted)
+
+        criteria = acceptance_criteria(plain)
+        self.assertEqual([item["text"] for item in criteria], [
+            "The tool prints hello.", "The tests pass.", "The tool prints hello twice.", "The log names the run.",
+        ])
+        self.assertEqual(acceptance_criteria(noted), criteria)
+        commands = extract_verification_commands(plain)
+        self.assertEqual(commands, ["python -m unittest discover -s tests", "python -m unittest tests.test_hello"])
+        self.assertEqual(extract_verification_commands(noted), commands)

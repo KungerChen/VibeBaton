@@ -62,6 +62,8 @@ function codeFence(quote: string): string {
  * model reads them; each note's own words are kept as written. Empty without notes; no final newline.
  * A note's words sit in a `text` fence: the revision RFC is read for its acceptance criteria and
  * verification commands, and a heading, list or shell fence the user typed must not count as either.
+ * Each heading starts with `Note on` so that no path (`tests/...`, `test-utils/...`, `验收-...`) makes it
+ * read as an acceptance heading.
  */
 export function compileLineAnnotations(annotations: readonly LineAnnotation[], fileOrder: readonly string[]): string {
   if (annotations.length === 0) return '';
@@ -70,7 +72,7 @@ export function compileLineAnnotations(annotations: readonly LineAnnotation[], f
     const fence = codeFence(annotation.quote);
     const text = annotation.text.trim();
     const textFence = codeFence(text);
-    return `### ${annotation.path}:${range} (${annotation.side})\n\n${fence}diff\n${annotation.quote}\n${fence}\n\n`
+    return `### Note on ${annotation.path}:${range} (${annotation.side})\n\n${fence}diff\n${annotation.quote}\n${fence}\n\n`
       + `${textFence}text\n${text}\n${textFence}`;
   });
   return ['## Line annotations', ...blocks].join('\n\n');

@@ -1,11 +1,13 @@
-import { act, Children, createElement, isValidElement, useLayoutEffect, type ReactElement, type ReactNode, type RefObject } from 'react';
+import {
+  act, Children, createElement, isValidElement, useEffect, useLayoutEffect, type ReactElement, type ReactNode, type RefObject,
+} from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import {
   ApiError, BatonApiClient, type ApiMode, type CliDriver, type GuidedSession, type GuidedSessionPatch,
   type OpenDecision, type RecommendedLineup, type RoleFallbackWarning, type RunHandoff, type RunHandoffsResponse,
-  type RunSnapshot, type StopAndReplanResult, type UpdateRunApprovalPolicyResult, type WorkflowLineup,
+  type RunDiffResponse, type RunSnapshot, type StopAndReplanResult, type UpdateRunApprovalPolicyResult, type WorkflowLineup,
   type WorkspaceInfo,
 } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
@@ -52,8 +54,10 @@ import {
   type GuidedWorkbenchProps,
   type RelaySelection,
 } from './GuidedWorkbench';
-import type { SignOffRevisionHandler } from './GuidedSignOffPanel';
-import { compileLineAnnotations } from './signoffAnnotations';
+import { useGuidedSignOffView, type GuidedSignOffPanelProps, type SignOffRevisionHandler } from './GuidedSignOffPanel';
+import { SignoffDiffViewer, type SignoffDiffViewerProps } from './SignoffDiffViewer';
+import { compileLineAnnotations, draftKey } from './signoffAnnotations';
+import { Button } from '../ui/button';
 
 /** Two line notes as the sign-off page compiles them for a revision. */
 const LINE_NOTES = compileLineAnnotations([
@@ -1934,6 +1938,93 @@ describe('GuidedWorkbench live interactions', () => {
         requested_changes: 'Add coverage' }));
       expect(saved.guided_input).toBe('Add coverage');
     }
+  });
+
+  // The real sign-off hook runs inside the real workbench hook; only the DOM is left out, as everywhere here.
+  test('a revision that fails before the stop is sent brings Sign-Off back with its line notes', async () => {
+    setup(snapshot({ id: 'r1', status: 'READY_FOR_FINAL_GATE' }));
+    stored.active_stage = 'signoff';
+    const head = 'b'.repeat(40);
+    const diff: RunDiffResponse = { run_id: 'r1', base_sha: 'a'.repeat(40), head_sha: head, milestones: [],
+      totals: { files: 1, additions: 2, deletions: 0 },
+      files: [{ path: 'src/app.ts', status: 'modified', binary: false, additions: 2, deletions: 0, priority: 4,
+        reasons: [{ kind: 'routine' }], task_ids: [], milestone_ids: [], deferred: false, truncated: false,
+        hunks: [{ old_start: 0, old_lines: 0, new_start: 1, new_lines: 2, header: '@@ -0,0 +1,2 @@', lines: [
+          { type: 'add', old: null, new: 1, text: 'const a = 1;' }, { type: 'add', old: null, new: 2, text: 'const b = 2;' },
+        ] }] }] };
+    Object.assign(api, {
+      getRunDiff: vi.fn(async () => diff),
+      getLineageRun: vi.fn(async () => ({ run: { id: 'r1', status: 'READY_FOR_FINAL_GATE', parent_run_id: null,
+        base_ref: 'main', start_sha: 'a'.repeat(40), result_sha: head }, events: [] })),
+      stopAndReplan: vi.fn(),
+    });
+    const drafts = new Map<string, string>();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('window', Object.assign(new EventTarget(), {
+      HTMLIFrameElement: class HTMLIFrameElement {},
+      localStorage: { getItem: (key: string) => drafts.get(key) ?? null,
+        setItem: (key: string, value: string) => { drafts.set(key, value); },
+        removeItem: (key: string) => { drafts.delete(key); } },
+    }));
+    let signOff: ReactNode = null;
+    let signOffMounts = 0;
+    function SignOff(props: GuidedSignOffPanelProps) {
+      useEffect(() => { signOffMounts += 1; }, []);
+      signOff = useGuidedSignOffView(props);
+      return null;
+    }
+    // The page is mounted exactly while the workbench renders it, so leaving Sign-Off unmounts it.
+    function Host() {
+      view = useGuidedWorkbenchView({ locale: 'en', client: api, liveSnapshot: current, onFollowRun: follow,
+        onResetSession: resetSpy });
+      const panel = elements(view).find((node) => node.type === GuidedSignOffPanel);
+      if (!panel) signOff = null;
+      return panel ? createElement(SignOff, panel.props as unknown as GuidedSignOffPanelProps) : null;
+    }
+    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
+    root = createRoot(container as unknown as HTMLElement);
+    await act(async () => { root!.render(createElement(Host)); });
+    await act(async () => {});
+    const signOffCopy = MESSAGES.en.guided.signOff;
+    const viewer = () => elements(signOff).find((node) => node.type === SignoffDiffViewer) as
+      ReactElement<SignoffDiffViewerProps> | undefined;
+    const press = async (label: string) => {
+      const node = elements(signOff).find((item) => item.type === Button && item.props.children === label);
+      assert(node, `Expected button: ${label}`);
+      await act(async () => { (node.props.onClick as () => void)(); });
+    };
+    expect(signOffMounts).toBe(1);
+    expect(viewer()?.props.canAnnotate).toBe(true);
+    await act(async () => {
+      viewer()!.props.annotations.add({ path: 'src/app.ts', side: 'new', start: 1, end: 2,
+        quote: '+const a = 1;\n+const b = 2;', text: 'Use one constant.' });
+    });
+    await act(async () => {
+      viewer()!.props.annotations.add({ path: 'src/app.ts', side: 'new', start: 2, end: 2,
+        quote: '+const b = 2;', text: '这一行要保留。' });
+    });
+    const notes = viewer()!.props.annotations.annotations;
+    expect(notes.map(({ text }) => text)).toEqual(['Use one constant.', '这一行要保留。']);
+    expect(JSON.parse(drafts.get(draftKey('r1'))!)).toEqual({ head_sha: head, annotations: notes });
+
+    // stopAndReplan turns busy first, so Sign-Off leaves the screen while the session is read.
+    const read = deferred<GuidedSession>();
+    vi.mocked(api.getGuidedSession).mockReturnValueOnce(read.promise);
+    await press(signOffCopy.revise);
+    await press(signOffCopy.reviseSubmit);
+    expect(elements(view).some((node) => node.type === GuidedSignOffPanel)).toBe(false);
+    expect(signOff).toBeNull();
+
+    await act(async () => { read.reject(new Error('session read failed')); });
+    await act(async () => {});
+    expect(api.stopAndReplan).not.toHaveBeenCalled();
+    expect(signOffMounts).toBe(2);
+    expect(viewer()?.props.canAnnotate).toBe(true);
+    expect(viewer()?.props.annotations.annotations).toEqual(notes);
+    const actions = elements(signOff).find((node) => node.props.className === 'guided-sign-off__actions');
+    assert(actions, 'Expected the sign-off action bar');
+    expect(renderToStaticMarkup(actions)).toContain(signOffCopy.diff.notesTitle(2));
+    expect(JSON.parse(drafts.get(draftKey('r1'))!).annotations).toEqual(notes);
   });
 });
 

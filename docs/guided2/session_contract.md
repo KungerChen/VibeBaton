@@ -344,8 +344,9 @@ advance the session. A session write failure after a run starts returns `500`
 with its `run_id`; retry a keyed launch with the same key to restore the session.
 For a revision, inspect the returned child `run_id` before taking another action.
 A revision note may end with a `## Line annotations` block compiled from the
-sign-off page's line annotations; it reaches the child run's `revisions.md`
-and RFC like the rest of the note.
+sign-off page's line annotations, in which each note's own words sit in a `text`
+fence and each note's heading starts with `Note on`; it reaches the child run's
+`revisions.md` and RFC like the rest of the note.
 
 ### Failure handoff and retry
 

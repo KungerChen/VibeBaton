@@ -1674,6 +1674,62 @@ describe('code changes and line notes', () => {
     expect(section.indexOf(diffCopy.loadError)).toBeLessThan(section.indexOf(PLAIN_LIST));
   });
 
+  /** The retry button inside the files section, if there is one. */
+  function diffRetry() {
+    const section = elements(view).find((item) => item.props.id === 'signoff-files');
+    assert(section, 'Expected the changed files section');
+    return elements(section).find((node) => node.type === Button && node.props.children === diffCopy.retry);
+  }
+
+  test.each([
+    ['a network failure', new Error('offline')],
+    ['a server error', new ApiError(500, 'Git failed', { code: 'GIT_ERROR' })],
+  ])('after %s a plain retry button beside the general note loads the diff again', async (_name, failure) => {
+    const again = pending<RunDiffResponse>();
+    const loader = vi.fn<(runId: string, file?: string) => Promise<RunDiffResponse>>()
+      .mockRejectedValueOnce(failure).mockReturnValueOnce(again.promise);
+    await mountWith({ diffLoader: loader }, draftStorage());
+    const retry = diffRetry();
+    assert(retry, 'Expected a retry button');
+    expect(retry.props.primary).toBeUndefined();
+    expect(filesSection()).toMatch(new RegExp(`data-diff-notice="true">${diffCopy.loadError} <button[^>]*>${diffCopy.retry}</button></p>`));
+
+    await act(async () => { (retry.props.onClick as () => void)(); });
+    expect(loader).toHaveBeenCalledTimes(2);
+    expect(loader).toHaveBeenLastCalledWith('run-42');
+    // While the second read runs, the section is the plain list again, without the note or a second button.
+    expect(filesSection()).not.toContain(diffCopy.loadError);
+    expect(diffRetry()).toBeUndefined();
+    await act(async () => { again.resolve(runDiff()); });
+    expect(viewer()).toBeDefined();
+  });
+
+  test('a retry that fails again offers the retry again', async () => {
+    const loader = vi.fn(async (): Promise<RunDiffResponse> => { throw new Error('offline'); });
+    await mountWith({ diffLoader: loader }, draftStorage());
+    await act(async () => { (diffRetry()!.props.onClick as () => void)(); });
+    expect(loader).toHaveBeenCalledTimes(2);
+    expect(filesSection()).toContain(diffCopy.loadError);
+    expect(diffRetry()).toBeDefined();
+  });
+
+  test.each(['legacy_run', 'no_result', 'commits_missing', 'something_new', 'demo'])(
+    'an unavailable diff (%s) offers no retry', async (reason) => {
+      await mountWith({ diffLoader: vi.fn(async () => {
+        throw new ApiError(409, 'Code changes are unavailable', { code: 'DIFF_UNAVAILABLE', reason });
+      }) });
+      expect(diffRetry()).toBeUndefined();
+      expect(filesSection()).not.toContain(diffCopy.retry);
+    });
+
+  test('a new diffLoader function on every render still reads the run once', async () => {
+    const read = vi.fn(async (_runId: string, file?: string) => file ? runDiff([diffFile(file)]) : runDiff());
+    const rerender = await mountWith({ diffLoader: (id, file) => read(id, file) }, draftStorage());
+    for (let index = 0; index < 3; index += 1) await rerender({ diffLoader: (id, file) => read(id, file) });
+    expect(read).toHaveBeenCalledExactlyOnceWith('run-42', undefined);
+    expect(viewer()).toBeDefined();
+  });
+
   test('a loaded diff replaces the list with the viewer; the heading counts its files and the KPI stays', async () => {
     const diff = runDiff();
     const loader = vi.fn(async (_runId: string, file?: string) => file ? runDiff([diffFile(file)]) : diff);
@@ -1777,7 +1833,7 @@ describe('code changes and line notes', () => {
     await typeNote('  Add coverage  ');
     await click(en.signOff.reviseSubmit);
     const compiled = compileLineAnnotations(TWO_NOTES, diff.files.map((file) => file.path));
-    expect(compiled.startsWith('## Line annotations\n\n### src/example.ts:1 (old)')).toBe(true);
+    expect(compiled.startsWith('## Line annotations\n\n### Note on src/example.ts:1 (old)')).toBe(true);
     expect(transition).toHaveBeenCalledExactlyOnceWith({ runId: 'run-42', prior_rfc: '# Original RFC\nKeep this scope',
       requested_changes: 'Add coverage', line_annotations: compiled });
     expect(storage.data.has(draftKey('run-42'))).toBe(false);

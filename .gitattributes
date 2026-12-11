@@ -1,1 +1,2 @@
 web/src/lib/locations.gen.ts text eol=lf
+tests/fixtures/signoff_annotations/** text eol=lf

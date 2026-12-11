@@ -177,14 +177,14 @@
    - 读取和保存只在 effect 里做，读写都包在 `try/catch` 里。存储不可用时草稿只留在内存里，并显示一句「草稿不会保存到本机」。
    - 没有传 `diffLoader`、差异没加载成功、或 `canRevise` 为假时，完全不访问存储。
    - `clear()` 立即删除存储键并清空内存，不等 effect（页面可能在同一次更新里卸载）；`enabled` 已经变假时也照样删除；批注从未读入过时不碰存储。
-   - `onRequestRevision` 成功返回后调 `clear()`，此时批注已经存进会话；失败不调。
+   - `onRequestRevision` 成功返回、且返回结果校验通过（`run_id` 是本运行、`status` 为 `SUPERSEDED`）之后调 `clear()`，此时批注已经存进会话；失败或校验不通过不调，请求期间换了运行也不调。
 6. **编译成修订说明**（纯函数 `compileLineAnnotations(annotations, fileOrder)`，放在 `signoffAnnotations.ts`，`fileOrder` 传 `diff.files.map(f => f.path)`；同一文件导出 `compiledAnnotationsTooLong(annotations, fileOrder)`，审阅器和签收页都用它判断编译后是否超长）：
    - 输出是确定的 Markdown，标题和标签用英文，因为读它的是模型。按文件在优先级视图里的顺序排，文件内按起始行号排。结果末尾没有换行。
-   - 格式（单行写 `path:120 (new)`，多行写 `path:120-124 (new)`）：
+   - 格式（标题以 `Note on` 开头，单行写 `Note on path:120 (new)`，多行写 `Note on path:120-124 (new)`）：
      ````markdown
      ## Line annotations
 
-     ### src/vibebaton/handoff.py:120-124 (new)
+     ### Note on src/vibebaton/handoff.py:120-124 (new)
 
      ```diff
      +    wt_path = takeover_worktree_path(repo, root, run_id, milestone_id)
@@ -195,8 +195,9 @@
      ```
      ````
    - 批注原话原样写入，不改写、不翻译，放在 `text` 围栏里。引用的代码和批注原话各用一道围栏，长度都按其中最长的反引号串再加一个（至少三个），里面的反引号串关不上围栏。
-   - 原话放进围栏的理由：子运行 RFC 要提取验收条目（`evidence.acceptance_criteria`）和验收命令（`rfc_checker.extract_verification_commands`），两者都按标题切分章节、跳过围栏里的行。原话不加围栏时，用户在批注里写的 `## Verification & Acceptance Criteria`、编号列表、```bash 围栏会变成新的验收条目和验收命令；`tests/` 下文件的批注标题本身也会被读成验收章节的标题，紧跟其后的编号列表同样会被收进去。放进 `text` 围栏后这些行不再被扫到，`text` 围栏落在验收章节里也不提取命令。
-   - 标题用二级。修订运行的 RFC 是「原 RFC + Requested changes + 修订说明」，而修订说明里本来就含整份改写后的蓝图；批注块用二级标题排在最后，正好结束蓝图的最后一节，不会被并进验收标准。
+   - 原话放进围栏的理由：子运行 RFC 要提取验收条目（`evidence.acceptance_criteria`）和验收命令（`rfc_checker.extract_verification_commands`），两者都按标题切分章节、跳过围栏里的行。原话不加围栏时，用户在批注里写的 `## Verification & Acceptance Criteria`、编号列表、```bash 围栏会变成新的验收条目和验收命令。放进 `text` 围栏后这些行不再被扫到，`text` 围栏落在验收章节里也不提取命令。
+   - 标题加 `Note on` 前缀的理由：两个提取函数按标题文字的开头认章节。不加前缀时，路径以 `acceptance`、`verification`、`test`、`tests`、`testing`、`验收` 开头的批注标题会被读成验收章节的标题；路径在这些词之后紧跟 `:`、`：`、`-`、`—`、`–` 之一时（如 `test-utils/a.py`、`验收-报告.md`），标题的其余文字还会被当成验收章节的一行，蓝图验收章节的最后一条编号条目后面没有空行就接下一个标题时，这行字会被并进那条验收条目。以 `Note on` 开头的标题不匹配任何章节。
+   - 标题用二级。修订运行的 RFC 是「原 RFC + Requested changes + 修订说明」，而修订说明里本来就含整份改写后的蓝图；批注块用二级标题排在最后：`## Line annotations` 结束蓝图的最后一节；每条批注的标题以 `Note on` 开头，不会被读成任何章节；原话与引用都在围栏里。
 7. **修订链路**（`GuidedSignOffPanel.tsx`、`GuidedWorkbench.tsx`）：
    - 现状：签收页的 `requestRevision` 不直接调用 `request-changes`。它调 `onRequestRevision({ runId, prior_rfc, requested_changes })`，由 `GuidedWorkbench.stopAndReplan` 把内容存进会话的 `brainstorm.guided_revision` 并回到蓝图页；用户重新发车时，`startReplannedRevision` 里的 `revisionNote` 把「修改意见」和「Revised blueprint」拼成 `note` 再调 `requestChanges`。
    - 要改的三处类型：`SignOffRevisionContext` 新增可选的 `line_annotations?: string`；`GuidedWorkbench` 里挂载签收页的那个内联回调把它转发下去；`stopAndReplan` 的形参类型同样新增。
@@ -231,6 +232,7 @@
 7. 蓝图页的输入框里预填了批注，用户在那里删改不会改变修订说明末尾追加的批注原文。
 8. 未批准之前工作区不在 `result_sha` 上，文件头的「打开」看到的是工作区里的文件，不一定是差异里的内容。这是现状。
 9. 按文件加载被截断时，最后一个 hunk 头里的行数可能与实际条数不一致。
+10. 本地存储不可用时批注只在签收页的内存里。提交修改意见期间宿主会卸载签收页，提交失败后重新挂载的签收页读不回这些批注，要重新写。
 
 ## Milestones
 
@@ -250,7 +252,7 @@
 
 ### M3: 接入签收页与修订链路
 
-- **范围**：修改 `GuidedSignOffPanel.tsx`、`GuidedWorkbench.tsx` 及各自的测试文件（只新增用例）；新增一条后端测试覆盖必须保证第 5、6 条。
+- **范围**：修改 `GuidedSignOffPanel.tsx`、`GuidedWorkbench.tsx` 及各自的测试文件（只新增用例），以及 `signoffAnnotations.ts`、`signoffAnnotations.test.ts`、`web/src/i18n/messages.ts`；`signoffAnnotations.test.ts` 是本期 M2 新增的测试，因编译格式变更而调整；新增一条后端测试覆盖必须保证第 5、6 条，它与 `signoffAnnotations.test.ts` 共用 `tests/fixtures/signoff_annotations/` 下的编译格式夹具（`.gitattributes` 把夹具的行尾固定为 LF）。
 - **交付**：`diffLoader` 接线与三种退回情形、批注条数、提交条件、`line_annotations` 贯穿 `stopAndReplan` 与 `revisionNote`、成功后清草稿、界面文案定稿。
 - **验证**：M2 的三条前端命令；干净工作树里的 Python 全量；浏览器走查（验收第 9 条）。
 

@@ -75,7 +75,7 @@ describe('compileLineAnnotations', () => {
     expect(compiled).toBe([
       '## Line annotations',
       '',
-      '### src/a.py:7 (new)',
+      '### Note on src/a.py:7 (new)',
       '',
       '```diff',
       '+z',
@@ -85,7 +85,7 @@ describe('compileLineAnnotations', () => {
       'Keep the name.',
       '```',
       '',
-      '### src/b.py:3-5 (old)',
+      '### Note on src/b.py:3-5 (old)',
       '',
       '```diff',
       '-x',
@@ -113,7 +113,20 @@ describe('compileLineAnnotations', () => {
     ];
     expect(sortAnnotations(notes, ['b.py', 'a.py']).map(({ id }) => id)).toEqual(['4', '2', '3', '5', '1']);
     const headings = compileLineAnnotations(notes, ['b.py', 'a.py']).split('\n').filter((line) => line.startsWith('### '));
-    expect(headings).toEqual(['### b.py:4-8 (new)', '### b.py:30 (new)', '### a.py:9 (new)', '### y.py:1 (new)', '### z.py:1 (new)']);
+    expect(headings).toEqual(['### Note on b.py:4-8 (new)', '### Note on b.py:30 (new)', '### Note on a.py:9 (new)',
+      '### Note on y.py:1 (new)', '### Note on z.py:1 (new)']);
+  });
+
+  // tests/test_signoff_annotations_revision.py sends this same file as the block a revision note ends
+  // with, so a change to the format here fails there too unless the fixture changes with it.
+  test('compiles the shared fixture notes to the shared fixture text, character for character', async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+    const fixture = (name: string) => readFileSync(
+      new URL(`../../../../tests/fixtures/signoff_annotations/${name}`, import.meta.url), 'utf8');
+    const { annotations, file_order: fileOrder } = JSON.parse(fixture('annotations.json')) as {
+      annotations: LineAnnotation[]; file_order: string[];
+    };
+    expect(compileLineAnnotations(annotations, fileOrder)).toBe(fixture('compiled.md'));
   });
 
   test('lengthens the fence when the quoted code contains three or more backticks', () => {
