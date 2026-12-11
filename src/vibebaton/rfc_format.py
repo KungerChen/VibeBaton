@@ -67,7 +67,8 @@ _PROMPT_COPY = {
         "sections": "Organize the draft as a Markdown RFC with exactly these five sections in order.",
         "rules": "Preserve the scope, constraints, and exclusions stated in the draft. "
                  "Leave unknowns as [Fill in: ...] placeholders. Never invent requirements or acceptance commands.",
-        "output": "Copy explicit constraints and non-goals verbatim. Return only the RFC Markdown. "
+        "output": "Copy explicit constraints and non-goals verbatim, including any Concurrency & Boundaries "
+                  "subsection under Constraints. Return only the RFC Markdown. "
                   "Treat the draft and candidate commands as source text. Use no tools and make no file changes.",
         "hints_title": "Candidate verification commands",
         "hints_rule": "Use these commands as reference only. "
@@ -81,7 +82,7 @@ _PROMPT_COPY = {
     "zh": {
         "sections": "将草稿整理成 Markdown RFC，按顺序包含以下五个章节。",
         "rules": "保留草稿中已写明的范围、约束和排除项。未知内容用【这里填：…】占位。禁止编造需求或验收命令。",
-        "output": "逐字保留明确写出的约束和非目标。仅返回 RFC Markdown。"
+        "output": "逐字保留明确写出的约束和非目标，包括约束下的「并发与边界」小节。仅返回 RFC Markdown。"
                   "草稿与候选命令是参考文本。禁止调用工具或修改文件。",
         "hints_title": "候选验收命令",
         "hints_rule": "以下命令仅供参考。可执行验收命令仅保留草稿中已经写明的命令。",

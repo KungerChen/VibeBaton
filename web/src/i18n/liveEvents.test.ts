@@ -381,6 +381,19 @@ describe('scene mode events', () => {
   });
 });
 
+describe('review tier events', () => {
+  test('localizes the known-limitations event label and fallback summary', () => {
+    expect(translateEventKind('review_known_limitations', 'en')).toBe('Known Limitations Noted');
+    expect(translateEventKind('review_known_limitations', 'zh')).toBe('记录已知限制');
+    expect(formatLiveEventMessage('review_known_limitations', '', 'en')).toEqual({
+      summary: 'Review noted known limitations that do not block',
+    });
+    expect(formatLiveEventMessage('review_known_limitations', '', 'zh')).toEqual({
+      summary: '评审记录了不阻断的已知限制',
+    });
+  });
+});
+
 describe('milestone remediation round events', () => {
   test('localizes milestone_fix_round and milestone_fix_round_voided labels and fallback summaries', () => {
     expect(translateEventKind('milestone_fix_round', 'en')).toBe('Milestone Fix Started');

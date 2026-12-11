@@ -1,0 +1,32 @@
+{
+  "target_id": "M1",
+  "reviewer": "L1 Milestone Reviewer",
+  "verdict": "MAJOR_REWORK",
+  "summary": "提交 32530f7 的三项机械门禁均已通过。本轮在隔离环境复现了三项阻断问题：后台批准可能在 main 已回退时报告成功，批准可能认领或恢复其他人的 stash，普通门禁的事件写入错误会被误报为命令执行失败。",
+  "confidence": 0.99,
+  "blocking_issues": [
+    {
+      "file": "src/vibebaton/web_server.py",
+      "line": 1548,
+      "category": "批准状态一致性",
+      "message": "_move_base_ref 发布目标后会重新 checkout 基准分支。若基准 ref 在 checkout 期间再次移动，代码仍以先前的 target 写入 COMPLETED 和 final_gate_approved。实测中，一个正常退出的 post-checkout 钩子将 main 移回批准前的 SHA，随后 GET /approval 返回 succeeded，且 result.merged_commit 指向 main 已不再包含的提交。",
+      "suggested_fix": "在后台路径中，等 checkout 及其钩子结束后，用 Git ref 验证事务确认基准仍指向 target，并将验证保护保持到 SQLite 成功事件提交。若基准已移动，保留外部更新并记录 BASE_MOVED。补充上述钩子场景，断言运行保持 READY_FOR_FINAL_GATE，且没有成功事件。"
+    },
+    {
+      "file": "src/vibebaton/web_server.py",
+      "line": 5436,
+      "category": "stash 归属与恢复",
+      "message": "创建和失败恢复都依赖可变的 stash 栈序号，SQLite 写锁只能协调 Studio 实例。真实 Git 交错验证了两个后果：另一个进程在 stash push 后推入条目，批准会把外部条目的 SHA 记为自己的；另一个进程在恢复的 stash list 与 pop 之间推入条目，worker 会弹出外部草稿并报告恢复成功，而批准原有的草稿仍留在栈中。",
+      "suggested_fix": "创建时用本次批准独有的标识确定实际创建的 stash 对象。恢复时按已验证的完整 SHA 应用内容，仅在能保证删除对象身份时清理栈条目，否则保留条目并返回恢复信息。分别覆盖创建和恢复期间由独立 Git 进程推入 stash 的场景，核对工作区文件和剩余 stash 的身份。"
+    },
+    {
+      "file": "src/vibebaton/gates.py",
+      "line": 386,
+      "category": "既有门禁行为回归",
+      "message": "run_gate_suite 无条件捕获 on_command_start 的异常，即使 capture_command_errors=False 也会转换为命令失败。实测让进度回调抛出 sqlite3.OperationalError，默认调用返回退出码 127，命令实际未启动。普通任务和里程碑使用这个默认路径，会把事件写入故障记成门禁环境故障，并进入人工处置流程。",
+      "suggested_fix": "让回调异常与命令异常使用同一个 capture_command_errors 开关。默认路径继续传播原异常，后台终审路径保留已完成回执并生成环境错误结果。用同一个失败回调分别断言两种模式的结果。"
+    }
+  ],
+  "nitpicks": [],
+  "escalate_reason": null
+}

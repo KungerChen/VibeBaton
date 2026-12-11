@@ -367,3 +367,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261211-114000-p23-merged-and-closed | 2026-12-11 | Phase 23 终审合入与收尾：人工接手交还、换模型重试及 Phase 24–29 交接总计划 | [LOG.md:5066](LOG.md#20261211-114000-p23-merged-and-closed) | 本条提交
 20261211-090206-assistant-stream-pacing | 2026-12-11 | 修复助手流式回答的打字机效果：按打字节奏匀速显示 | [LOG.md:5078](LOG.md#20261211-090206-assistant-stream-pacing) | 5ad85fc
 20261211-103532-gate-speedup | 2026-12-11 | 门禁提速：git 调用少起一个进程，并行脚本失败立即复核并可提前结束 | [LOG.md:5098](LOG.md#20261211-103532-gate-speedup) | 本条提交
+20261210-063300-review-tiers | 2026-12-10 | 评审意见分级：只有真实场景问题才触发返工 | [LOG.md:5133](LOG.md#20261210-063300-review-tiers) | d455392、9213ae5
+20261211-121023-review-tiers-merged | 2026-12-11 | 合入评审意见分级分支，并补上与 Phase 22、Phase 23 的衔接 | [LOG.md:5167](LOG.md#20261211-121023-review-tiers-merged) | 本条提交

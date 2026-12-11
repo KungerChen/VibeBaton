@@ -1552,6 +1552,7 @@ def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> 
 
     summary_index = len(lines) - 1 if run.get("summary") else None
     lines.extend(_human_interventions_section(events, lang=locale))
+    lines.extend(_known_limitations_section(events, lang=locale))
     lines.extend(_smart_allocation_summary(events, lang=locale))
     lines.extend(_token_cost_section(telemetry["billing"], telemetry["models"], lang=locale))
     lines.extend(_conflict_section(telemetry.get("conflicts"), lang=locale))
@@ -1816,6 +1817,30 @@ def _human_interventions_section(events: list[dict[str, Any]], *, lang: str = "e
         "Excludes files edited or Git commands run outside Studio."
     )
     return ["", "## Human interventions", "", line]
+
+
+def _known_limitations_section(events: list[dict[str, Any]], *, lang: str = "en") -> list[str]:
+    """List the non-blocking known limitations from each target's latest review."""
+    latest: dict[str, dict[str, Any]] = {}
+    for event in events:
+        if event["kind"] == "review_known_limitations":
+            payload = _parse_json_payload(event.get("payload_json"))
+            latest[str(payload.get("target_id") or "")] = payload
+    rows: list[str] = []
+    for target, payload in latest.items():
+        items = payload.get("items")
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict) or not str(item.get("message") or "").strip():
+                continue
+            where = str(item.get("file") or "")
+            if where and item.get("line") is not None:
+                where += f":{item['line']}"
+            location = f" `{where}`" if where else ""
+            rows.append(f"- **{target}**{location} {' '.join(str(item['message']).split())}")
+    if not rows:
+        return []
+    title = "## 已知限制（评审未阻断）" if normalize_report_lang(lang) == "zh" else "## Known limitations (not blocking)"
+    return ["", title, "", *rows]
 
 
 def _smart_allocation_summary(events: list[dict[str, Any]], *, lang: str = "en") -> list[str]:

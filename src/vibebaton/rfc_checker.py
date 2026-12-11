@@ -15,6 +15,19 @@ _UNFILLED_SLOT_WARNING = "Unfilled placeholder slots found outside fenced code b
 _MISSING_VERIFICATION_COMMAND_WARNING = (
     "Put full verification commands in a fenced code block in the acceptance section."
 )
+MISSING_BOUNDARIES_WARNING = (
+    "The RFC involves concurrency. Add a \"Concurrency & Boundaries\" subsection under Constraints listing "
+    "the interleavings that must be guaranteed and those that only need to be detected and reported."
+)
+_BOUNDARY_HEADING = re.compile(
+    r"concurrency|boundar|known limitation|guarantee|review scope|并发|边界|已知限制|必须保证|评审口径", re.IGNORECASE,
+)
+_CONCURRENCY_WORDS = re.compile(
+    r"\b(?:concurren\w*|threads?|threading|race conditions?|interleav\w*|locks?|locking|mutex)\b"
+    r"|并发|线程|竞态|加锁|交错",
+    re.IGNORECASE,
+)
+_BOUNDARIES_MAX_CHARS = 6000
 
 _SECTION_PATTERNS = {
     "goal": re.compile(r"^(?:(?:goals?|objectives?)\b|目标)", re.IGNORECASE),
@@ -315,6 +328,33 @@ def _strip_fenced_blocks(text: str) -> str:
     return "\n".join(kept)
 
 
+def extract_boundary_sections(rfc_text: str) -> str:
+    """Return every concurrency, boundary or known-limitation section of the RFC, headings included."""
+    chunks: list[list[str]] = []
+    active_level: int | None = None
+    fence: tuple[str, int, str] | None = None
+    for line in rfc_text.splitlines():
+        heading = None
+        if fence is not None:
+            if _closes_fence(line, fence):
+                fence = None
+        elif (opening := _opening_fence(line)) is not None:
+            fence = opening
+        else:
+            heading = _HEADING_RE.match(line)
+        if heading is not None:
+            level = len(line.lstrip(" ")) - len(line.lstrip(" ").lstrip("#"))
+            if active_level is not None and level <= active_level:
+                active_level = None
+            if active_level is None and _BOUNDARY_HEADING.search(heading.group("label")):
+                active_level = level
+                chunks.append([])
+        if active_level is not None:
+            chunks[-1].append(line)
+    text = "\n\n".join("\n".join(chunk).strip() for chunk in chunks)
+    return text if len(text) <= _BOUNDARIES_MAX_CHARS else text[:_BOUNDARIES_MAX_CHARS].rstrip() + "\n…"
+
+
 def check_rfc_readiness(rfc_text: str) -> RFCReadiness:
     """Score the RFC and check whether its acceptance commands are ready to run."""
     sections, headings, detected_commands, acceptance_blocks, populated = _parse_document(rfc_text)
@@ -349,6 +389,8 @@ def check_rfc_readiness(rfc_text: str) -> RFCReadiness:
         warnings.append(_UNFILLED_SLOT_WARNING)
     if not has_verification_commands and (detected_commands or "acceptance" in populated):
         warnings.append(_MISSING_VERIFICATION_COMMAND_WARNING)
+    if _CONCURRENCY_WORDS.search(scannable) and not extract_boundary_sections(rfc_text):
+        warnings.append(MISSING_BOUNDARIES_WARNING)
 
     return {
         "score": score,
