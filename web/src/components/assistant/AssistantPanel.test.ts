@@ -283,6 +283,71 @@ describe('AssistantPanel', () => {
     expect(container.textContent).toContain('A complete reply.');
   });
 
+  test('paces a streamed burst at typing speed and keeps pacing after the stream ends', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const { store, turns } = scriptedChats();
+    store.setConnection(STREAM_CONNECTION);
+    const { container } = await mountPanel(store);
+    const { sending } = await startTurn(store, 'Explain a relay race');
+    // A fast model sends a whole reply within a few network chunks.
+    const reply = `${'Each runner carries the baton for one leg. '.repeat(6)}The last runner finishes the race.`;
+    const ending = 'finishes the race.';
+
+    const turn = turns[0];
+    await act(async () => {
+      turn.emit({
+        type: 'status', session_id: 'session-1', phase: 'answering', channel: 'api',
+        tier: 'query_on_demand_stream', provider: 'custom', model: 'fixture-model',
+      });
+      turn.emit({ type: 'delta', session_id: 'session-1', text: reply });
+    });
+    // The first words show at once, so a reply never waits behind the pacing.
+    expect(collectElements(container, (element) => element.attributes['data-thinking'] === 'true')).toHaveLength(0);
+    expect(container.textContent).toContain('Each runner');
+    expect(container.textContent).not.toContain(ending);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(container.textContent).toContain('Each runner carries the baton for one leg. Each');
+    expect(container.textContent).not.toContain(ending);
+
+    await act(async () => {
+      turn.emit({
+        type: 'done', session_id: 'session-1', text: reply, stopped: false,
+        tier: 'query_on_demand_stream', references: [], usage: null, reported_cost_usd: null,
+      });
+      turn.finish();
+      await sending;
+    });
+    // The finished message continues from where the stream was, without jumping to the end or starting over.
+    expect(collectElements(container, (element) => element.attributes['data-role'] === 'assistant')).toHaveLength(1);
+    expect(container.textContent).toContain('Each runner carries the baton for one leg. Each');
+    expect(container.textContent).not.toContain(ending);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(container.textContent).toContain(ending);
+  });
+
+  test.each([
+    ['the typewriter preference is off', { typewriter: false }],
+    ['motion is reduced', { reducedMotion: true }],
+  ])('shows a streamed burst at once when %s', async (_name, options) => {
+    const { store, turns } = scriptedChats();
+    store.setConnection(STREAM_CONNECTION);
+    const { container } = await mountPanel(store, options);
+    const { sending } = await startTurn(store, 'Explain a relay race');
+    const reply = `${'Each runner carries the baton for one leg. '.repeat(6)}The last runner finishes the race.`;
+
+    await act(async () => {
+      turns[0].emit({ type: 'delta', session_id: 'session-1', text: reply });
+    });
+    expect(container.textContent).toContain('finishes the race.');
+
+    await act(async () => {
+      await store.stop();
+      await sending;
+    });
+  });
+
   test('renders exactly one data-primary button per state: Stop while generating, Send otherwise', async () => {
     const { store, turns } = scriptedChats();
     store.setConnection(STREAM_CONNECTION);

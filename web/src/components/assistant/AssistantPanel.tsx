@@ -24,6 +24,7 @@ import { MemoryDrawer } from './MemoryDrawer';
 import { ModeToggle } from './ModeToggle';
 import { NavigateLink } from './NavigateLink';
 import { PersonaAvatar } from './PersonaAvatar';
+import { revealedText, useSteadyReveal } from './steadyReveal';
 import { ASSISTANT_STRINGS } from './strings';
 import { isStreamingTier, workspaceName, type ConversationMode } from './types';
 
@@ -185,6 +186,20 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
   const typewriterReply = typewriterEnabled && !reducedMotion && !streamingTier;
   const animateReplies = typewriterReply && !generating;
   const latestAssistant = lastAssistantIndex(state.messages);
+  // A streaming tier shows text as it arrives. A fast model sends a whole reply in a few chunks, so the
+  // panel releases it at typing speed, and the finished message carries on from where the stream was.
+  const paceStream = typewriterEnabled && !reducedMotion && streamingTier;
+  const stream = useRef({ turn: 0, generating: false, repliesBefore: -1, tail: null as AssistantMessage | null });
+  if (generating !== stream.current.generating) {
+    if (generating) Object.assign(stream.current, { turn: stream.current.turn + 1, repliesBefore: latestAssistant, tail: null });
+    // A turn stopped before any text adds no reply; an older reply must not be revealed again.
+    else stream.current.tail = latestAssistant > stream.current.repliesBefore ? state.messages[latestAssistant] : null;
+    stream.current.generating = generating;
+  }
+  const tail = stream.current.tail !== null && stream.current.tail === state.messages[latestAssistant] ? stream.current.tail : null;
+  const shown = useSteadyReveal(
+    answer ? answer.text : tail?.role === 'assistant' ? tail.content : '', stream.current.turn, paceStream, generating,
+  );
   const primaryCardId = latestPendingCard(state)?.cardId;
   const workspace = state.currentWorkspace;
   const profile = state.profile;
@@ -266,7 +281,9 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
         if (!origin && !message.content && !message.stopped) return null;
         return <>
           {origin}
-          {message.content ? <AssistantReply text={message.content} animate={animateReplies && index === latestAssistant} replyKey={message} /> : null}
+          {!message.content ? null : message === tail && shown < message.content.length
+            ? <MarkdownView markdown={revealedText(message.content, shown)} />
+            : <AssistantReply text={message.content} animate={animateReplies && index === latestAssistant} replyKey={message} />}
           {message.stopped ? <p className="assistant-panel__stopped">{copy.stopped}</p> : null}
         </>;
       }
@@ -386,7 +403,7 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
           >
             {renderOrigin(answer.workspace)}
             {answer.text && !typewriterReply ? (
-              <MarkdownView markdown={answer.text} />
+              <MarkdownView markdown={revealedText(answer.text, shown)} />
             ) : (
               <div
                 className="assistant-panel__thinking"
