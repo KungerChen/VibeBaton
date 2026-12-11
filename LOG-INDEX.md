@@ -356,4 +356,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261210-160500-fix-milestone-remediation-display | 2026-12-10 | 修复里程碑修复轮在施工画布与时间线上不可见的问题 | [LOG.md:4956](LOG.md#20261210-160500-fix-milestone-remediation-display) | e37d584 与本条记录
 20261210-160600-next-steps-candidates | 2026-12-10 | 下一步分析补充对照 Mira、T3 Code、Orca 的候选项 | [LOG.md:4965](LOG.md#20261210-160600-next-steps-candidates) | 0ff9e13 与本条记录
 20261210-162500-p22-readme-closeout | 2026-12-10 | Phase 22 最终收尾：同步中英文 README 场景模式并清理交接文档 | [LOG.md:4970](LOG.md#20261210-162500-p22-readme-closeout) | 3013e0a
-20261210-163000-p22-gemini-copy-adopted | 2026-12-10 | 采纳 Gemini 文案顾问两条建议：中文定名「任务分工」、分工表执行列在前 | [LOG.md:4979](LOG.md#20261210-163000-p22-gemini-copy-adopted) | 本条提交
+20261210-163000-p22-gemini-copy-adopted | 2026-12-10 | 采纳 Gemini 文案顾问两条建议：中文定名「任务分工」、分工表执行列在前 | [LOG.md:4979](LOG.md#20261210-163000-p22-gemini-copy-adopted) | 7114d8b
+20261210-165500-p23-rfc-promoted | 2026-12-10 | Phase 23 立项：失败面板人工接手交还与换模型重试（五项取推荐值） | [LOG.md:4987](LOG.md#20261210-165500-p23-rfc-promoted) | 本条提交

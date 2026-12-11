@@ -4984,5 +4984,16 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 中文界面与事件文案由「场景模式 / 场景 / 场景模型」统一改为「任务分工 / 任务类型 / 分工模型」（只动文案与 `README.zh-CN.md`，不动代码与接口标识符 `sceneMode` / `scene_mode` / `/api/scene-mode`，与英文 `Task routing` 对齐）。
   - `SceneModeOffer.tsx` 与 `SceneModeSettings.tsx` 分工表按实际先后将「执行 / Build」列放在「审核 / Review」列之前，新增 `SceneModeOffer.test.ts` 与 `SceneModeSettings.test.ts` 中英文表头与列序断言。
 
+<a id="20261210-165500-p23-rfc-promoted"></a>
+### [20261210-165500-p23-rfc-promoted] Phase 23 立项：失败面板人工接手交还与换模型重试（五项取推荐值）
 
+- **来源与授权**：按 `docs/NEXT_STEPS_ANALYSIS.md` 第 9.1 节用户已确认候选 1（「人工接手再交还」）与第 9.2 节（「换模型重试」），并在用户离开期间授权窗口内按推荐值立项推进。立项前对 `7114d8b` 打标签 `pre-rfc-p23-20261210`；Phase 22 的 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P22.md` 并登记到 `docs/RFC_HISTORY.md`。
+- **范围概要**（拆为 3 个里程碑）：
+  - **M1 后端接手目录、交还恢复与换模型派发**：新增 `src/vibebaton/handoff.py`（`inspect_handoff`、`prepare_takeover_worktree`、`assert_takeover_worktrees_clean`、`cleanup_takeover_worktrees`）；运行在规划后因任务或里程碑失败落库 `FAILED` 时自动在 `<worktree_root>/<短ID>/takeover-<里程碑>` 检出失败里程碑分支；`StateStore.return_handoff_run` 在校验干净与新提交后卸载接手目录（保留分支与新提交、先解绑 `web/node_modules` 联接），将失败任务标为 `PASSED`、清空旧 `review_json` 并从剩余 `PENDING` 任务 / 机械门禁 / 里程碑评审恢复运行直至 `READY_FOR_FINAL_GATE`；`diagnosis.py`、`db.py`、`engine.py` 支持单次 `retry_model` 覆盖（任务执行压过任务分工表与阵容，里程碑级覆盖 `critical_executor`，规划失败覆盖 `tactical_planner`）。
+  - **M2 HTTP 接口与契约文档**：新增纯只读 `GET /api/runs/{id}/handoff` 与 `POST /api/runs/{id}/handoff`（`prepare` / `return`，不动 `GET /api/runs/{id}/diagnosis` 的既有键集合）；扩展 `POST /api/runs/{id}/retry` 支持 `retry_model`（含提供方就绪检查 `409 PROVIDER_NOT_READY`）与脏接手目录保护（`409 WORKTREE_DIRTY`）。
+  - **M3 Studio 失败面板与时间线**：在 `ContextDrawer.tsx` 的 `FailedRunDecisionPanel` 内新增 `FailureRecoverySection.tsx`（不动 `FailureDiagnosisSummary` 的按钮列表与主按钮，双语文案挂在 `guided.relay.failureRecovery`，避开主工作区未提交的 `SETTINGS_*` 与引导组件），并在 `liveEvents.ts` 本地化交还与换模型重试事件。
+- **前置复核**：
+  - **Gemini 4 Neon High 文案与交互只读顾问**：采纳 `<details>` 默认折叠「人工接手」（脏、有新提交或目录缺失时自动展开）、`window focus` 自动静默刷新 Git 状态、未满足条件时直接禁用「交还并继续」而非点击后弹错、统一中文「接手目录」/ 英文 `worktree` 措辞、英文未提交文件与新提交单复数分句、换模型下拉对失败过的模型标 `（上次失败）` / `(failed)` 并默认预选其他模型。
+  - **独立对抗与语义一致性审计**：发现并修入 5 处阻断项（`scene_mode.target_options` 真实符号名、`_post_run_stop_and_replan` / `stop_run_for_replan` 清理落点、磁盘目录被外部删除时 `wt_path.is_dir()` 防 `FileNotFoundError` 与 `git worktree prune` 恢复、`update_run_status(..., FAILED)` 落库后再创建接手目录、400/409 前置校验全部通过后再卸载接手目录）与 5 处澄清项（M3 新增测试文件边界、Windows worktree 路径比对、里程碑/规划失败的 `failed_models` 提取、任务内升级角色不重复套用已失败的 `retry_model`、`FailureDiagnosis.css` 4px 倍数与 `HAN_PATTERN` 扫描红线）。`rfc_checker` 得分 **100**（`safe_for_overnight: true`，0 警告）。
+- **自行拍板的 5 项决策（全取推荐值 A，待用户回来复核）**：直接检出在里程碑分支上、任务级失败同样开放接手交还、换模型重试为单次 `overlay` 覆盖、「人工接手」默认折叠并失焦切回自动刷新、与「签收页看 diff 批注」（Phase 24）分期实施。
 

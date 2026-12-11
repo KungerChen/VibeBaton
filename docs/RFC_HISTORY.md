@@ -4,6 +4,7 @@
 
 | 期 | 文档 | 简介 | 浏览器走查 |
 |---|---|---|---|
+| P22 | [RFC_STUDIO_WORKBENCH_P22.md](RFC_STUDIO_WORKBENCH_P22.md) | 任务分工（原称场景模式，`Task routing`）：按任务领域（后端、前端、文案）× 级别（核心、批量）分配执行与逐任务审核模型（执行列在前、审核列在后，默认表优先、缺位按 Arena 榜补位）；可用模型达到 2 家 4 型号且未表态时提醒一次；中大型项目核心任务加一次不终结任务的逐任务审核；分工模型不可用、冷却或报错时不等冷却立即切备用并落回阵容；新增 `src/vibebaton/scene_mode.py`、`GET/PUT /api/scene-mode` 及事件 `scene_domains_resolved`、`scene_fallback`、`task_scene_review_unresolved`。M1 自举通过，M2 三连退回后在独立分支完成 M2–M4 并经独立盲审与全量门禁合入（`a63357d`、`7114d8b`） | — |
 | P21 | [RFC_STUDIO_WORKBENCH_P21.md](RFC_STUDIO_WORKBENCH_P21.md) | 终审在后台跑，看得见进度（依据是 P20 终审：同步请求在服务端跑了约 45 分钟，期间持有全局锁，签收页没有进度，刷新就丢）：`finalize` 的 approve 可带 `background: true`，lineage 运行返回 202 后在 Studio 服务进程的后台线程里集成并跑门禁；终审门禁写 `gate_started`（scope `final`）与实时日志；新增 `GET /api/runs/{id}/approval` 与事件 `final_gate_started`、`final_gate_failed`；后台批准期间的 pause、停止重规划、stash 还原、切换工作区返回 `RUN_BUSY`；签收页显示进度、刷新后恢复，并映射 `GATE_EXECUTION_FAILED`。不带新字段时同步路径不变。自举运行 M1 三次被评审驳回，M1 手工收尾、M2 手写后合入（ded0758） | — |
 | P20 | [RFC_STUDIO_WORKBENCH_P20.md](RFC_STUDIO_WORKBENCH_P20.md) | 里程碑级失败可诊断：诊断事实补评审结论、修复轮与修复输出尾部，信号 `milestone_review_rejected`、`remediation_stalled`，重试 note 进入修复轮，运行摘要写明原因 | — |
 | P19 | [RFC_STUDIO_WORKBENCH_P19.md](RFC_STUDIO_WORKBENCH_P19.md) | 新项目首跑可靠性：默认提交身份、运行时排除、提交失败存补丁与诊断证据、默认阵容说明；来源见 [外部试点](PILOT_WORKSCHEDULE.md) | — |
