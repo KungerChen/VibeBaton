@@ -1,6 +1,6 @@
 """HTTP contract of the sign-off diff (Phase 24 M1).
 
-    GET /api/runs/<id>/diff[?file=<path>]  -> 200 {run_id, base_sha, head_sha, totals, files};
+    GET /api/runs/<id>/diff[?file=<path>]  -> 200 {run_id, base_sha, head_sha, totals, milestones, files};
                                               404 unknown run; 400 a file that is not a changed path;
                                               409 {code: "DIFF_UNAVAILABLE", reason: legacy_run | no_result |
                                                    commits_missing}
@@ -21,6 +21,7 @@ from urllib.parse import quote
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tests.test_guided_api import GuidedApiTestCase, _git
+from vibebaton import db
 from vibebaton.schemas import MilestoneSpec, PlanDAG, TaskSpec
 
 
@@ -174,6 +175,34 @@ class SignoffDiffApiTests(GuidedApiTestCase):
         self.assertEqual(status, 200, body)
         self.assertEqual(snapshot(), before)
 
+    def test_reading_the_diff_leaves_a_dead_executor_lock_to_its_owner(self) -> None:
+        run_id = self.new_run()
+        self.store.register_plan(run_id, PlanDAG(rfc_version="v1", complexity_tier="S", milestones=[
+            MilestoneSpec(id="M1", title="One", tasks=[TaskSpec(id="M1-T1", title="Task")]),
+        ]))
+        head = self.commit("Result", {"src/a.py": b"a\n"})
+        self.lineage(run_id, self.start, head)
+        process = subprocess.Popen([sys.executable, "-c", "pass"])
+        self.assertEqual(process.wait(timeout=30), 0)
+        token = f"pid:{process.pid}:0:x"
+        self.assertFalse(db._is_lock_token_alive(token))
+        # Reaping this lock would pause the run, reset the task and write an executor_recovered event.
+        with self.store._connect() as conn:
+            conn.execute("UPDATE runs SET status = 'RUNNING' WHERE id = ?", (run_id,))
+            conn.execute("UPDATE tasks SET status = 'RUNNING' WHERE run_id = ?", (run_id,))
+            conn.execute("INSERT INTO run_execution_locks (run_id, token) VALUES (?, ?)", (run_id, token))
+
+        def tables() -> tuple[list[tuple[Any, ...]], ...]:
+            with self.store._connect() as conn:
+                return tuple([tuple(row) for row in conn.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+                             for table in ("runs", "tasks", "milestones", "events", "run_execution_locks"))
+
+        before = tables()
+        for file in (None, "src/a.py"):
+            status, body = self.get_diff(run_id, file)
+            self.assertEqual(status, 200, body)
+        self.assertEqual(tables(), before)
+
     def test_unavailable_runs_return_409_with_a_reason(self) -> None:
         head = self.commit("Result", {"src/a.py": b"a\n"})
         runs = {reason: self.new_run() for reason in ("legacy_run", "legacy_no_result", "no_result",
@@ -201,7 +230,8 @@ class SignoffDiffApiTests(GuidedApiTestCase):
         status, body = self.get_diff(run_id)
         self.assertEqual(status, 200, body)
         self.assertEqual(body, {"run_id": run_id, "base_sha": self.start, "head_sha": head,
-                                "totals": {"files": 0, "additions": 0, "deletions": 0}, "files": []})
+                                "totals": {"files": 0, "additions": 0, "deletions": 0}, "milestones": [],
+                                "files": []})
 
     def test_a_deferred_file_loads_by_name_and_other_paths_are_400(self) -> None:
         run_id = self.new_run()
@@ -221,13 +251,29 @@ class SignoffDiffApiTests(GuidedApiTestCase):
 
         secret = "Guided test repo"
         for file in ("README.md", "../README.md", "src/../README.md", str(self.repo / "README.md"),
-                     str(self.repo / "src" / "big.py"), "/src/big.py", ".baton/state.sqlite", "src\\big.py"):
+                     str(self.repo / "src" / "big.py"), "/src/big.py", ".baton/state.sqlite", "src\\big.py",
+                     "SRC/BIG.PY", "src/Big.py", "src/[b]ig.py", "src/*.py", ""):
             status, body = self.get_diff(run_id, file)
             self.assertEqual(status, 400, (file, body))
             self.assertIsInstance(body["error"], str)
             self.assertNotIn(secret, str(body))
-        status, body = self._get(f"/api/runs/{run_id}/diff?file=src/big.py&file=src/small.py")
-        self.assertEqual(status, 400, body)
+        for query in ("file=src/big.py&file=src/small.py", "file=&file=src/big.py", "file=", "file"):
+            status, body = self._get(f"/api/runs/{run_id}/diff?{query}")
+            self.assertEqual(status, 400, (query, body))
+
+    def test_both_responses_carry_the_milestones_and_their_tasks(self) -> None:
+        run_id = self.new_run()
+        self.store.register_plan(run_id, PlanDAG(rfc_version="v1", complexity_tier="S", milestones=[
+            MilestoneSpec(id="M1", title="后端差异模块", tasks=[TaskSpec(id="M1-T1", title="解析补丁")]),
+            MilestoneSpec(id="M2", title="Viewer", tasks=[]),
+        ]))
+        head = self.commit("Result", {"src/a.py": b"a\n"})
+        self.lineage(run_id, self.start, head)
+        expected = [{"id": "M1", "title": "后端差异模块", "tasks": [{"id": "M1-T1", "title": "解析补丁"}]},
+                    {"id": "M2", "title": "Viewer", "tasks": []}]
+        for file in (None, "src/a.py"):
+            status, body = self.get_diff(run_id, file)
+            self.assertEqual((status, body["milestones"]), (200, expected), body)
 
 
 if __name__ == "__main__":

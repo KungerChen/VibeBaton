@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import re
+import stat
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from . import git_ops
 from .db import StateStore
@@ -21,14 +23,19 @@ from .schemas import SchemaValidationError, extract_json_object
 MAX_FILE_INLINE_LINES = 800
 # Changed lines of all files inlined in the default response, in ranked order.
 MAX_INLINE_LINES = 6_000
+# Files whose patch the default response reads, in ranked order.
+MAX_INLINE_FILES = 200
 # Characters kept of one diff line.
 MAX_LINE_CHARS = 2_000
 # Diff lines returned for one file loaded on its own.
 MAX_FILE_LINES = 20_000
+# Raw review artifacts larger than this are not read.
+MAX_REVIEW_BYTES = 1_048_576
 
-_QUOTE_PATH = ["-c", "core.quotePath=false"]
+# Raw non-ASCII paths, a blank context line printed as " " whatever the user's configuration, and paths that
+# are never globs or pathspec magic.
+_GIT_OPTIONS = ["-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false", "--literal-pathspecs"]
 _HUNK_RE = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-_SHA_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _STATUSES = {"A": "added", "D": "deleted"}
 _LINE_TYPES = {" ": "context", "+": "add", "-": "del"}
 _DOC_SUFFIXES = (".md", ".lock", ".gen.ts", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico")
@@ -63,19 +70,20 @@ def parse_name_status(text: str) -> dict[str, str]:
     return {tokens[i + 1]: _STATUSES.get(tokens[i][:1], "modified") for i in range(0, len(tokens) - 1, 2)}
 
 
-def parse_patch(text: str, path: str, limit: int = MAX_FILE_LINES) -> tuple[list[dict[str, Any]], bool]:
-    """Parse the hunks of one file's unified diff; also return whether lines past ``limit`` were dropped."""
-    lines = [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]
-    starts = [index for index, line in enumerate(lines) if line.startswith("diff --git ")]
-    if len(starts) > 1:
-        # A path with glob characters is also a pathspec for other files; keep its own section.
-        first = next((index for index in starts if lines[index] == f"diff --git a/{path} b/{path}"), starts[0])
-        lines = lines[first:next((index for index in starts if index > first), len(lines))]
+def parse_patch(text: str, limit: int = MAX_FILE_LINES) -> tuple[list[dict[str, Any]], bool]:
+    """Parse the hunks of one file's unified diff; also return whether lines past ``limit`` were dropped.
 
+    A type change prints two sections for the same path, a deletion and an addition; both are kept.
+    """
     hunks: list[dict[str, Any]] = []
     current: list[dict[str, Any]] | None = None
     count = old = new = 0
-    for line in lines:
+    for line in text.split("\n"):
+        if line.endswith("\r"):
+            line = line[:-1]
+        if line.startswith("diff --git "):
+            current = None  # the next section's "---" and "+++" headers belong to no hunk
+            continue
         match = _HUNK_RE.match(line)
         if match is not None:
             if count >= limit:
@@ -108,21 +116,23 @@ def parse_patch(text: str, path: str, limit: int = MAX_FILE_LINES) -> tuple[list
 
 
 def parse_log(text: str) -> list[tuple[str, list[str]]]:
-    """Split ``log --format=%H%x00%s --name-only -z`` output into (subject, paths) per commit."""
-    tokens = text.split("\0")
+    """Split ``log --format=%x00%H%x00%s --name-only -z`` output into (subject, paths) per commit.
+
+    Every commit starts with an empty record followed by its SHA and subject; a path is never empty. Git puts
+    a newline before a commit's first path.
+    """
+    records = text.split("\0")
     commits: list[tuple[str, list[str]]] = []
     index = 0
-    while index + 1 < len(tokens):
-        subject, paths = tokens[index + 1], []
-        index += 2
-        # Git starts a commit's path list with a newline; a commit without paths has none.
-        if index < len(tokens) and tokens[index].startswith("\n"):
-            paths.append(tokens[index][1:])
-            index += 1
-            while index < len(tokens) and tokens[index] and not _SHA_RE.fullmatch(tokens[index]):
-                paths.append(tokens[index])
-                index += 1
-        commits.append((subject, paths))
+    while index < len(records):
+        if not records[index] and index + 2 < len(records):
+            commits.append((records[index + 2], []))
+            index += 3
+            continue
+        if records[index] and commits:
+            paths = commits[-1][1]
+            paths.append(records[index] if paths else records[index].removeprefix("\n"))
+        index += 1
     return commits
 
 
@@ -136,15 +146,23 @@ def file_category(path: str) -> str:
     return "production"
 
 
-def normalize_review_path(value: str, repo: Path) -> str:
-    """Bring a reviewer's free-form ``file`` to a repository-relative path."""
+def normalize_review_path(value: str, roots: Sequence[str]) -> str | None:
+    """Bring a reviewer's free-form ``file`` to a repository-relative path.
+
+    An absolute path loses the first of ``roots`` it starts with (case-insensitively on Windows); one under
+    none of them is ``None``.
+    """
     path = value.replace("\\", "/")
     if path.startswith("./"):
         path = path[2:]
-    root = str(repo).replace("\\", "/").rstrip("/") + "/"
-    if path.startswith(root):
-        path = path[len(root):]
-    return re.sub(r":\d+\Z", "", path)
+    path = re.sub(r":\d+\Z", "", path)
+    if not (path.startswith("/") or re.match(r"[A-Za-z]:/", path)):
+        return path
+    for root in roots:
+        prefix = root.replace("\\", "/").rstrip("/") + "/"
+        if os.path.normcase(path[:len(prefix)]) == os.path.normcase(prefix):
+            return path[len(prefix):]
+    return None
 
 
 def run_diff(store: StateStore, run: Mapping[str, Any], *, file: str | None = None) -> dict[str, Any]:
@@ -155,13 +173,17 @@ def run_diff(store: StateStore, run: Mapping[str, Any], *, file: str | None = No
     if not head:
         raise DiffUnavailable("no_result", "The run has no result commit yet")
     repo = Path(run["repo_path"])
-    for sha in (base, head):
-        if git_ops._run_git_bytes(repo, ["cat-file", "-e", f"{sha}^{{commit}}"], check=False).returncode != 0:
-            raise DiffUnavailable("commits_missing", f"Commit {sha} is not in the repository")
+    try:
+        for sha in (base, head):
+            if git_ops._run_git_bytes(repo, ["cat-file", "-e", f"{sha}^{{commit}}"], check=False).returncode != 0:
+                raise DiffUnavailable("commits_missing", f"Commit {sha} is not in the repository")
+    except OSError as exc:
+        # Git cannot start in a repository directory that no longer exists.
+        raise DiffUnavailable("commits_missing", f"The repository cannot be read: {exc}") from exc
 
-    counts = parse_numstat(_git_text(repo, [*_QUOTE_PATH, "diff", "--numstat", "-z", "--no-renames", base, head]))
+    counts = parse_numstat(_git_text(repo, [*_GIT_OPTIONS, "diff", "--numstat", "-z", "--no-renames", base, head]))
     statuses = parse_name_status(
-        _git_text(repo, [*_QUOTE_PATH, "diff", "--name-status", "-z", "--no-renames", base, head]),
+        _git_text(repo, [*_GIT_OPTIONS, "diff", "--name-status", "-z", "--no-renames", base, head]),
     )
     if file is not None and file not in counts:
         raise UnknownDiffFile("file must be a path changed by this run")
@@ -172,7 +194,9 @@ def run_diff(store: StateStore, run: Mapping[str, Any], *, file: str | None = No
     ]
     totals = {"files": len(files), "additions": sum(entry["additions"] for entry in files),
               "deletions": sum(entry["deletions"] for entry in files)}
-    _rank(store, run, repo, base, files)
+    tasks = store.get_tasks(run["id"])
+    milestones = store.get_milestones(run["id"])
+    _rank(store, run, repo, base, files, tasks, milestones)
     for entry in files:
         entry.update(hunks=None, deferred=False, truncated=False)
     files.sort(key=lambda entry: (entry["priority"], -(entry["additions"] + entry["deletions"]), entry["path"]))
@@ -180,19 +204,32 @@ def run_diff(store: StateStore, run: Mapping[str, Any], *, file: str | None = No
     if file is not None:
         files = [entry for entry in files if entry["path"] == file]
         if not files[0]["binary"]:
-            files[0]["hunks"], files[0]["truncated"] = _patch(repo, base, head, file)
+            files[0]["hunks"], files[0]["truncated"] = _patch(repo, base, head, files[0])
     else:
-        inline, overflow = 0, False
+        inline = patched = 0
+        overflow = False
         for entry in files:
             changed = entry["additions"] + entry["deletions"]
-            if changed <= MAX_FILE_INLINE_LINES and inline + changed > MAX_INLINE_LINES:
+            # A binary file or one without changed lines reads no patch and takes no slot.
+            reads_patch = not entry["binary"] and 0 < changed <= MAX_FILE_INLINE_LINES
+            if reads_patch and (inline + changed > MAX_INLINE_LINES or patched == MAX_INLINE_FILES):
                 overflow = True
             if overflow or changed > MAX_FILE_INLINE_LINES:
                 entry["deferred"] = True
             elif not entry["binary"]:
-                entry["hunks"], entry["truncated"] = _patch(repo, base, head, entry["path"])
+                entry["hunks"], entry["truncated"] = _patch(repo, base, head, entry)
                 inline += changed
-    return {"run_id": run["id"], "base_sha": base, "head_sha": head, "totals": totals, "files": files}
+                patched += reads_patch
+    return {
+        "run_id": run["id"], "base_sha": base, "head_sha": head, "totals": totals,
+        "milestones": [
+            {"id": milestone["id"], "title": milestone["title"],
+             "tasks": [{"id": task["id"], "title": task["title"]} for task in tasks
+                       if task["milestone_id"] == milestone["id"]]}
+            for milestone in milestones
+        ],
+        "files": files,
+    }
 
 
 def _git_text(repo: Path, args: list[str]) -> str:
@@ -203,20 +240,23 @@ def _git_text(repo: Path, args: list[str]) -> str:
     return proc.stdout.decode("utf-8", errors="replace")
 
 
-def _patch(repo: Path, base: str, head: str, path: str) -> tuple[list[dict[str, Any]], bool]:
+def _patch(repo: Path, base: str, head: str, entry: Mapping[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+    if entry["additions"] + entry["deletions"] == 0:
+        return [], False  # an empty file added or deleted, or a mode change: Git prints no hunk
     text = _git_text(repo, [
-        *_QUOTE_PATH, "diff", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv", "-U3",
-        "--src-prefix=a/", "--dst-prefix=b/", base, head, "--", path,
+        *_GIT_OPTIONS, "diff", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv", "-U3",
+        "--src-prefix=a/", "--dst-prefix=b/", base, head, "--", entry["path"],
     ])
-    return parse_patch(text, path)
+    return parse_patch(text)
 
 
-def _rank(store: StateStore, run: Mapping[str, Any], repo: Path, base: str, files: list[dict[str, Any]]) -> None:
+def _rank(
+    store: StateStore, run: Mapping[str, Any], repo: Path, base: str, files: list[dict[str, Any]],
+    tasks: list[dict[str, Any]], milestones: list[dict[str, Any]],
+) -> None:
     """Add ``priority``, ``reasons``, ``task_ids`` and ``milestone_ids`` to each file."""
     run_id = run["id"]
     paths = {entry["path"] for entry in files}
-    tasks = store.get_tasks(run_id)
-    milestones = store.get_milestones(run_id)
     task_rows = {task["id"]: task for task in tasks}
     order = {("task", task["id"]): index for index, task in enumerate(tasks)}
     order.update({("milestone", milestone["id"]): index for index, milestone in enumerate(milestones)})
@@ -232,8 +272,14 @@ def _rank(store: StateStore, run: Mapping[str, Any], repo: Path, base: str, file
         if event["kind"] == "task_review_rejected":
             reworked_tasks.add(task_id)
         elif event["kind"] == "task_changes":
+            try:
+                payload = json.loads(event["payload_json"])
+            except ValueError:
+                continue
+            if not isinstance(payload, dict):
+                continue
             change_events[task_id] = change_events.get(task_id, 0) + 1
-            for path in json.loads(event["payload_json"]).get("changed_files") or []:
+            for path in payload.get("changed_files") or []:
                 if isinstance(path, str) and path in paths and task_id not in file_tasks.setdefault(path, []):
                     file_tasks[path].append(task_id)
     reworked_tasks.update(task_id for task_id, number in change_events.items() if number >= 2)
@@ -267,15 +313,34 @@ def _rank(store: StateStore, run: Mapping[str, Any], repo: Path, base: str, file
         if owner is None:
             continue
         try:
+            info = (out_dir / name).stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_REVIEW_BYTES:
+                continue
             verdicts.append((*owner, extract_json_object((out_dir / name).read_text(encoding="utf-8"))))
         except (OSError, UnicodeError, SchemaValidationError, ValueError):
             continue
+
+    # Reviewers run in temporary worktrees, so an absolute path starts with the worktree the review came from:
+    # a task's own, or the milestone review worktree beside the task worktrees. The repository root also counts.
+    worktree_parents = list(dict.fromkeys(
+        str(Path(task["worktree_path"]).parent) for task in tasks if task["worktree_path"]
+    ))
+    roots: dict[tuple[str, str], list[str]] = {
+        ("task", task["id"]): [*([task["worktree_path"]] if task["worktree_path"] else []), str(repo)]
+        for task in tasks
+    }
+    roots.update({
+        ("milestone", milestone["id"]): [
+            *(str(Path(parent) / f"_ms_{milestone['id'].lower()}") for parent in worktree_parents), str(repo),
+        ]
+        for milestone in milestones
+    })
     flagged: dict[str, set[tuple[str, str]]] = {}
     for source, owner, verdict in verdicts:
         issues = verdict.get("blocking_issues") if isinstance(verdict, dict) else None
         for issue in issues if isinstance(issues, list) else []:
             if isinstance(issue, dict) and isinstance(issue.get("file"), str):
-                path = normalize_review_path(issue["file"], repo)
+                path = normalize_review_path(issue["file"], roots[(source, owner)])
                 if path in paths:
                     flagged.setdefault(path, set()).add((source, owner))
 
@@ -285,7 +350,7 @@ def _rank(store: StateStore, run: Mapping[str, Any], repo: Path, base: str, file
         if not milestone["branch_name"]:
             continue
         proc = git_ops._run_git_bytes(repo, [
-            *_QUOTE_PATH, "log", f"{base}..refs/heads/{milestone['branch_name']}", "--format=%H%x00%s",
+            *_GIT_OPTIONS, "log", f"{base}..refs/heads/{milestone['branch_name']}", "--format=%x00%H%x00%s",
             "--name-only", "-z", "--no-renames",
         ], check=False)
         if proc.returncode != 0:

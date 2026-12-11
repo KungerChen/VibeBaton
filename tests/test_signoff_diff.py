@@ -9,6 +9,8 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
 # The editable install may point to the main checkout, not this worktree.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -36,6 +38,24 @@ def commit(fixture: LineageFixture, message: str, files: dict[str, bytes | None]
     return fixture.git("rev-parse", "HEAD")
 
 
+def plumb(fixture: LineageFixture, parent: str, files: dict[str, tuple[str, bytes]]) -> str:
+    """Commit ``files`` (mode and content per path) over ``parent`` with Git plumbing and return the SHA.
+
+    Windows cannot check out a symbolic link without extra rights, so this never touches the worktree.
+    """
+    fixture.git("read-tree", parent)
+    blob_file = fixture.root / "blob"
+    for path, (mode, data) in files.items():
+        blob_file.write_bytes(data)
+        blob = fixture.git("hash-object", "-w", "--no-filters", str(blob_file))
+        fixture.git("update-index", "--add", "--cacheinfo", mode, blob, path)
+    return fixture.git("commit-tree", fixture.git("write-tree"), "-p", parent, "-m", "Plumbing commit")
+
+
+def rows(lines: list[dict]) -> list[tuple]:
+    return [(line["type"], line["old"], line["new"], line["text"]) for line in lines]
+
+
 class ParseTests(unittest.TestCase):
     def test_numstat_and_name_status_split_on_nul_only(self) -> None:
         self.assertEqual(
@@ -54,7 +74,7 @@ class ParseTests(unittest.TestCase):
             "@@ -1 +1 @@\n-old\r\n+new\r\n\\ No newline at end of file\n"
             "@@ -10,2 +10,3 @@ def f():\n ctx\x0cfeed\n+add\u2028sep\n ctx2\n"
         )
-        hunks, truncated = signoff_diff.parse_patch(text, "f.py")
+        hunks, truncated = signoff_diff.parse_patch(text)
         self.assertFalse(truncated)
         self.assertEqual(hunks, [
             {"old_start": 1, "old_lines": 1, "new_start": 1, "new_lines": 1, "header": "@@ -1 +1 @@", "lines": [
@@ -71,12 +91,12 @@ class ParseTests(unittest.TestCase):
 
     def test_a_change_without_hunks_has_an_empty_list(self) -> None:
         text = "diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n"
-        self.assertEqual(signoff_diff.parse_patch(text, "run.sh"), ([], False))
+        self.assertEqual(signoff_diff.parse_patch(text), ([], False))
 
     def test_long_lines_are_clipped_and_many_lines_truncated(self) -> None:
         long = "x" * (signoff_diff.MAX_LINE_CHARS + 500)
         text = f"@@ -0,0 +1,4 @@\n+{long}\n+b\n+c\n+d\n"
-        hunks, truncated = signoff_diff.parse_patch(text, "f.txt", limit=3)
+        hunks, truncated = signoff_diff.parse_patch(text, limit=3)
         self.assertTrue(truncated)
         lines = hunks[0]["lines"]
         self.assertEqual(len(lines), 3)
@@ -84,27 +104,35 @@ class ParseTests(unittest.TestCase):
         self.assertNotIn("clipped", lines[1])
         # A cut that falls on a hunk boundary still reports the lines it dropped.
         text = "@@ -1 +1 @@\n-a\n+b\n@@ -9 +9 @@\n-c\n+d\n"
-        hunks, truncated = signoff_diff.parse_patch(text, "f.txt", limit=2)
+        hunks, truncated = signoff_diff.parse_patch(text, limit=2)
         self.assertEqual((len(hunks), truncated), (1, True))
-        self.assertEqual(signoff_diff.parse_patch(text, "f.txt", limit=4)[1], False)
+        self.assertEqual(signoff_diff.parse_patch(text, limit=4)[1], False)
 
-    def test_only_the_section_of_the_requested_path_is_read(self) -> None:
-        # A path with glob characters is also a pathspec that matches other files.
+    def test_every_section_is_read_and_its_headers_stay_out_of_hunks(self) -> None:
+        # A type change prints a deletion and an addition of the same path.
         text = (
-            "diff --git a/[ab].txt b/[ab].txt\n--- a/[ab].txt\n+++ b/[ab].txt\n@@ -1 +1 @@\n-x\n+y\n"
-            "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-p\n+q\n"
+            "diff --git a/x b/x\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/x\n+++ /dev/null\n"
+            "@@ -1 +0,0 @@\n-old\n"
+            "diff --git a/x b/x\nnew file mode 120000\nindex 0000000..2222222\n--- /dev/null\n+++ b/x\n"
+            "@@ -0,0 +1 @@\n+target\n\\ No newline at end of file\n"
         )
-        self.assertEqual([line["text"] for line in signoff_diff.parse_patch(text, "a.txt")[0][0]["lines"]], ["p", "q"])
-        self.assertEqual([line["text"] for line in signoff_diff.parse_patch(text, "[ab].txt")[0][0]["lines"]], ["x", "y"])
+        hunks, truncated = signoff_diff.parse_patch(text)
+        self.assertFalse(truncated)
+        self.assertEqual([rows(hunk["lines"]) for hunk in hunks],
+                         [[("del", 1, None, "old")], [("add", None, 1, "target")]])
 
     def test_log_records_split_into_subject_and_paths(self) -> None:
-        sha = ["a" * 40, "b" * 40, "c" * 40]
+        sha = ["a" * 40, "b" * 40, "c" * 40, "d" * 40]
+        # Each commit starts with an empty record; a path can look like a commit ID or start with a newline.
         text = (
-            f"{sha[0]}\x00fix(M1): remediation (round 2)\x00\nsrc/a.py\x00{sha[1]}\x00empty\x00"
-            f"{sha[2]}\x00other\x00\nb c.py\x00中文.py\x00"
+            f"\x00{sha[0]}\x00fix(M1): remediation (round 2)\x00\nsrc/a.py\x00{sha[1]}\x00"
+            f"\x00{sha[1]}\x00empty\x00"
+            f"\x00{sha[2]}\x00\x00\n\nnewline.py\x00"
+            f"\x00{sha[3]}\x00other\x00\nb c.py\x00中文.py\x00"
         )
         self.assertEqual(signoff_diff.parse_log(text), [
-            ("fix(M1): remediation (round 2)", ["src/a.py"]), ("empty", []), ("other", ["b c.py", "中文.py"]),
+            ("fix(M1): remediation (round 2)", ["src/a.py", sha[1]]), ("empty", []), ("", ["\nnewline.py"]),
+            ("other", ["b c.py", "中文.py"]),
         ])
         self.assertEqual(signoff_diff.parse_log(""), [])
 
@@ -121,11 +149,19 @@ class CategoryAndPathTests(unittest.TestCase):
         self.assertEqual({path: signoff_diff.file_category(path) for path in cases}, cases)
 
     def test_review_paths_are_normalized_before_matching(self) -> None:
-        repo = Path("C:/work/repo") if sys.platform == "win32" else Path("/work/repo")
-        root = str(repo)
-        for value in ("./src/x.py", "src\\x.py", "src/x.py:12", f"{root}/src/x.py", f"{root}\\src\\x.py:7", "src/x.py"):
-            self.assertEqual(signoff_diff.normalize_review_path(value, repo), "src/x.py", value)
-        self.assertEqual(signoff_diff.normalize_review_path("src/x.py:12:3", repo), "src/x.py:12")
+        root = str(Path("C:/work/repo") if sys.platform == "win32" else Path("/work/repo"))
+        worktree = str(Path("C:/wt/abc123/m1-t1") if sys.platform == "win32" else Path("/wt/abc123/m1-t1"))
+        roots = [worktree, root]
+        for value in ("./src/x.py", "src\\x.py", "src/x.py:12", f"{root}/src/x.py", f"{root}\\src\\x.py:7", "src/x.py",
+                      f"{worktree}/src/x.py", f"{worktree}\\src\\x.py:3"):
+            self.assertEqual(signoff_diff.normalize_review_path(value, roots), "src/x.py", value)
+        self.assertEqual(signoff_diff.normalize_review_path("src/x.py:12:3", roots), "src/x.py:12")
+        # An absolute path under none of the roots is ignored, however it ends.
+        for value in ("/elsewhere/src/x.py", "D:/elsewhere/src/x.py", f"{root}-old/src/x.py"):
+            self.assertIsNone(signoff_diff.normalize_review_path(value, roots), value)
+        self.assertIsNone(signoff_diff.normalize_review_path(f"{root}/src/x.py", [worktree]))
+        if sys.platform == "win32":
+            self.assertEqual(signoff_diff.normalize_review_path("c:/WORK/repo/src/x.py", roots), "src/x.py")
 
 
 class RunDiffTestCase(unittest.TestCase):
@@ -203,6 +239,64 @@ class RankingTests(RunDiffTestCase):
         self.assertEqual((files["src/own.py"]["task_ids"], files["src/own.py"]["milestone_ids"]), (["M1-T1"], ["M1"]))
         self.assertEqual((files["src/loose.py"]["task_ids"], files["src/loose.py"]["milestone_ids"]), ([], []))
 
+    def test_both_responses_list_milestones_with_their_tasks(self) -> None:
+        self.store.register_plan(self.run_id, PlanDAG(rfc_version="v1", complexity_tier="S", milestones=[
+            MilestoneSpec(id="M1", title="后端差异模块", tasks=[
+                TaskSpec(id="M1-T2", title="Rank"), TaskSpec(id="M1-T1", title="解析补丁"),
+            ]),
+            MilestoneSpec(id="M2", title="Viewer", tasks=[]),
+            MilestoneSpec(id="M3", title="Wiring", tasks=[TaskSpec(id="M3-T1", title="Panel")]),
+        ]))
+        self.finish({"src/a.py": numbered(1)})
+        expected = [
+            {"id": "M1", "title": "后端差异模块", "tasks": [
+                {"id": "M1-T1", "title": "解析补丁"}, {"id": "M1-T2", "title": "Rank"},
+            ]},
+            {"id": "M2", "title": "Viewer", "tasks": []},
+            {"id": "M3", "title": "Wiring", "tasks": [{"id": "M3-T1", "title": "Panel"}]},
+        ]
+        self.assertEqual(self.diff()["milestones"], expected)
+        self.assertEqual(self.diff("src/a.py")["milestones"], expected)
+
+
+class GitOutputTests(RunDiffTestCase):
+    def test_a_path_with_glob_characters_reads_only_its_own_patch(self) -> None:
+        self.finish({"src/[id].tsx": b"bracket\n", "src/i.tsx": b"i\n", "src/d.tsx": b"d\n",
+                     "notes/空 格 [1].txt": "中文\n".encode("utf-8")})
+        expected = {"src/[id].tsx": "bracket", "src/i.tsx": "i", "src/d.tsx": "d", "notes/空 格 [1].txt": "中文"}
+        for body in (self.diff(), *(self.diff(path) for path in expected)):
+            for entry in body["files"]:
+                self.assertEqual([rows(hunk["lines"]) for hunk in entry["hunks"]],
+                                 [[("add", None, 1, expected[entry["path"]])]], entry["path"])
+
+    def test_a_type_change_keeps_the_deleted_and_the_added_lines(self) -> None:
+        base = commit(self.fx, "Base", {"src/link.py": b"one\ntwo\n"})
+        link = plumb(self.fx, base, {"src/link.py": ("120000", b"target.py")})
+        back = plumb(self.fx, link, {"src/link.py": ("100644", "三\n".encode("utf-8"))})
+        for start, head, expected in (
+            (base, link, [("del", 1, None, "one"), ("del", 2, None, "two"), ("add", None, 1, "target.py")]),
+            (link, back, [("del", 1, None, "target.py"), ("add", None, 1, "三")]),
+        ):
+            self.store.set_run_lineage(self.run_id, parent_run_id=None, base_ref="main", start_sha=start)
+            self.store.set_run_result_sha(self.run_id, head)
+            for body in (self.diff(), self.diff("src/link.py")):
+                [entry] = body["files"]
+                lines = [line for hunk in entry["hunks"] for line in hunk["lines"]]
+                self.assertEqual(rows(lines), expected)
+                self.assertEqual((entry["status"], entry["additions"], entry["deletions"]),
+                                 ("modified", sum(row[0] == "add" for row in expected),
+                                  sum(row[0] == "del" for row in expected)))
+
+    def test_blank_context_lines_keep_their_numbers_when_git_suppresses_them(self) -> None:
+        self.fx.git("config", "--local", "diff.suppressBlankEmpty", "true")
+        base = commit(self.fx, "Base", {"src/gaps.py": b"a\n\nb\n\nc\n"})
+        self.store.set_run_lineage(self.run_id, parent_run_id=None, base_ref="main", start_sha=base)
+        self.finish({"src/gaps.py": b"a\n\nB\n\nc\n"})
+        expected = [("context", 1, 1, "a"), ("context", 2, 2, ""), ("del", 3, None, "b"), ("add", None, 3, "B"),
+                    ("context", 4, 4, ""), ("context", 5, 5, "c")]
+        for body in (self.diff(), self.diff("src/gaps.py")):
+            self.assertEqual(rows(body["files"][0]["hunks"][0]["lines"]), expected)
+
 
 class ReviewFlagTests(RunDiffTestCase):
     def test_review_records_and_raw_review_artifacts_flag_changed_files(self) -> None:
@@ -257,6 +351,49 @@ class ReviewFlagTests(RunDiffTestCase):
         self.assertEqual(self.diff()["files"][0]["reasons"],
                          [{"kind": "review_flagged", "source": "task", "id": "M1-T1"}])
 
+    def flagged(self) -> dict[str, list[dict]]:
+        return {path: [reason for reason in entry["reasons"] if reason["kind"] == "review_flagged"]
+                for path, entry in self.by_path(self.diff()).items()}
+
+    def test_only_regular_artifacts_up_to_one_mebibyte_are_read(self) -> None:
+        self.plan(M1=[TaskSpec(id="M1-T1", title="One")])
+        self.finish({"src/a.py": numbered(1), "src/b.py": numbered(1)})
+        out = self.out_dir()
+        for name, path, size in (("M1-T1_review_1.json", "src/a.py", 1_048_576),
+                                 ("M1-T1_review_2.json", "src/b.py", 1_048_577)):
+            text = json.dumps({"blocking_issues": [{"file": path}]})
+            (out / name).write_text(text + " " * (size - len(text)), encoding="utf-8")
+            self.assertEqual((out / name).stat().st_size, size)
+        (out / "M1-T1_review_3.json").mkdir()
+        self.assertEqual(self.flagged(), {
+            "src/a.py": [{"kind": "review_flagged", "source": "task", "id": "M1-T1"}], "src/b.py": [],
+        })
+
+    def test_absolute_paths_match_through_the_worktree_the_reviewer_ran_in(self) -> None:
+        self.plan(M1=[TaskSpec(id="M1-T1", title="One"), TaskSpec(id="M1-T2", title="Two")])
+        # The engine puts task worktrees and the milestone review worktree side by side.
+        root = self.fx.root / "worktrees" / self.run_id[-6:]
+        task_worktree = str(root / "m1-t1")
+        self.store.update_task(self.run_id, "M1-T1", worktree_path=task_worktree)
+        self.finish({f"src/{name}.py": numbered(1) for name in "abcd"})
+        # On Windows the drive letter changes case; a POSIX path starts with "/" and stays as it is.
+        other_drive_case = task_worktree[0].swapcase() + task_worktree[1:]
+        elsewhere = str(self.fx.root / "elsewhere" / "src" / "d.py")
+        out = self.out_dir()
+        (out / "M1-T1_review_1.json").write_text(json.dumps({"blocking_issues": [
+            {"file": str(Path(task_worktree) / "src" / "a.py")},
+            {"file": other_drive_case.replace("\\", "/") + "/src/b.py:3"},
+            {"file": elsewhere},
+        ]}), encoding="utf-8")
+        (out / "milestone_M1_review_r1.json").write_text(json.dumps({"blocking_issues": [
+            {"file": str(root / "_ms_m1" / "src" / "c.py")}, {"file": elsewhere},
+        ]}), encoding="utf-8")
+        task, milestone = ({"kind": "review_flagged", "source": "task", "id": "M1-T1"},
+                           {"kind": "review_flagged", "source": "milestone", "id": "M1"})
+        self.assertEqual(self.flagged(), {
+            "src/a.py": [task], "src/b.py": [task], "src/c.py": [milestone], "src/d.py": [],
+        })
+
 
 class ReworkTests(RunDiffTestCase):
     def test_task_rework_comes_from_events_not_counters(self) -> None:
@@ -303,6 +440,48 @@ class ReworkTests(RunDiffTestCase):
         files = self.by_path(self.diff())
         self.assertEqual((files["src/a.py"]["reasons"], files["src/a.py"]["milestone_ids"]), ([{"kind": "routine"}], []))
 
+    def test_a_path_named_like_a_commit_id_stays_with_its_commit(self) -> None:
+        self.plan(M1=[TaskSpec(id="M1-T1", title="One")])
+        branch = self.store.get_milestones(self.run_id)[0]["branch_name"]
+        commit_like = "0123456789abcdef" * 2 + "01234567"
+        # Git lists paths in byte order, so the commit-like name is neither the first path nor the last.
+        names = ["0000_first.py", commit_like, "src/after.py"]
+        self.fx.git("checkout", "-q", "-b", branch, self.start)
+        commit(self.fx, "fix(M1): remediation (round 1)", {name: b"1\n" for name in names})
+        commit(self.fx, "fix(M1): remediation (round 2)", {"src/later.py": b"2\n"})
+        self.fx.git("checkout", "-q", "main")
+        self.finish({name: b"final\n" for name in (*names, "src/later.py")})
+        files = self.by_path(self.diff())
+        for path, number in ((names[0], 1), (names[1], 1), (names[2], 1), ("src/later.py", 2)):
+            self.assertEqual(files[path]["reasons"], [{"kind": "reworked", "milestone_id": "M1", "round": number}], path)
+
+    def test_task_rework_comes_before_milestone_rework(self) -> None:
+        self.plan(M1=[TaskSpec(id="M1-T1", title="One")])
+        branch = self.store.get_milestones(self.run_id)[0]["branch_name"]
+        self.changes("M1-T1", "src/a.py")
+        self.changes("M1-T1", "src/a.py")
+        self.fx.git("checkout", "-q", "-b", branch, self.start)
+        commit(self.fx, "fix(M1): remediation (round 1)", {"src/a.py": b"1\n"})
+        self.fx.git("checkout", "-q", "main")
+        self.finish({"src/a.py": b"final\n"})
+        self.assertEqual(self.by_path(self.diff())["src/a.py"]["reasons"], [
+            {"kind": "reworked", "task_id": "M1-T1"}, {"kind": "reworked", "milestone_id": "M1", "round": 1},
+        ])
+
+    def test_task_changes_events_with_an_unreadable_payload_are_skipped(self) -> None:
+        self.plan(M1=[TaskSpec(id="M1-T1", title="One")])
+        with self.store._connect() as conn:
+            for payload in ("", "not json", "[]", '"src/a.py"', "null"):
+                conn.execute(
+                    "INSERT INTO events (run_id, task_id, milestone_id, kind, payload_json, created_at) "
+                    "VALUES (?, 'M1-T1', 'M1', 'task_changes', ?, 0)", (self.run_id, payload),
+                )
+        self.changes("M1-T1", "src/a.py")
+        self.finish({"src/a.py": numbered(1)})
+        [entry] = self.diff()["files"]
+        # Only the readable event counts, so the task changed the file once and was not reworked.
+        self.assertEqual((entry["task_ids"], entry["reasons"]), (["M1-T1"], [{"kind": "routine"}]))
+
 
 class SizeLimitTests(RunDiffTestCase):
     def test_a_large_file_is_deferred_and_loads_on_its_own(self) -> None:
@@ -345,6 +524,57 @@ class SizeLimitTests(RunDiffTestCase):
         self.assertEqual(sum(len(hunk["lines"]) for hunk in huge["hunks"]), 20_000)
         self.assertEqual(huge["hunks"][0]["header"], "@@ -0,0 +1,20100 @@")
 
+    def test_line_limits_at_their_boundaries(self) -> None:
+        # 801 lines is deferred on its own; 800 lines and a running total of exactly 6,000 are inlined.
+        files = {**{f"src/f{index}.py": numbered(800) for index in range(1, 8)}, "src/g.py": numbered(400),
+                 "src/over.py": numbered(801)}
+        self.finish(files)
+        body = self.diff()
+        self.assertEqual([(entry["path"], entry["deferred"]) for entry in body["files"]], [
+            ("src/over.py", True), *((f"src/f{index}.py", False) for index in range(1, 8)), ("src/g.py", False),
+        ])
+        inline = [entry for entry in body["files"] if entry["hunks"] is not None]
+        self.assertEqual(sum(entry["additions"] for entry in inline), 6000)
+        self.assertTrue(all(len(entry["hunks"][0]["lines"]) == entry["additions"] for entry in inline))
+
+        # One more line passes the total: that file and every later one are deferred, even one that would fit.
+        self.finish({"src/g.py": numbered(401), "src/z.py": numbered(1)})
+        body = self.diff()
+        self.assertEqual([entry["path"] for entry in body["files"] if entry["deferred"]],
+                         ["src/over.py", "src/g.py", "src/z.py"])
+        self.assertEqual(sum(entry["additions"] for entry in body["files"] if entry["hunks"] is not None), 5600)
+
+    def test_a_line_of_exactly_two_thousand_characters_is_kept_whole(self) -> None:
+        self.finish({"src/wide.py": ("中" * 2000 + "\n" + "中" * 2001 + "\n").encode("utf-8")})
+        for body in (self.diff(), self.diff("src/wide.py")):
+            exact, over = body["files"][0]["hunks"][0]["lines"]
+            self.assertEqual((exact["text"], "clipped" in exact), ("中" * 2000, False))
+            self.assertEqual((over["text"], over["clipped"]), ("中" * 2000, True))
+
+    def test_patches_after_the_two_hundredth_are_deferred_and_empty_changes_start_no_git(self) -> None:
+        self.plan(M1=[TaskSpec(id="M1-T1", title="One")])
+        # A review flag ranks the empty file first, so it would use up a slot if it counted.
+        self.store.update_task(self.run_id, "M1-T1", last_review_json={"blocking_issues": [{"file": "src/empty.py"}]})
+        names = [f"src/f{index:03}.py" for index in range(1, 202)]
+        self.finish({**{name: b"x\n" for name in names}, "src/empty.py": b""})
+        calls: list[list[str]] = []
+        run_git_bytes = signoff_diff.git_ops._run_git_bytes
+
+        def spy(repo: Path, args: list[str], check: bool = True, **kwargs: Any) -> Any:
+            calls.append(list(args))
+            return run_git_bytes(repo, args, check, **kwargs)
+
+        with patch.object(signoff_diff.git_ops, "_run_git_bytes", spy):
+            body = self.diff()
+            single = self.diff("src/empty.py")
+        self.assertEqual([args[args.index("--") + 1] for args in calls if "--" in args], names[:200])
+        self.assertEqual(body["files"][0]["path"], "src/empty.py")
+        for entry in (body["files"][0], single["files"][0]):
+            self.assertEqual((entry["additions"], entry["deletions"], entry["hunks"], entry["deferred"]),
+                             (0, 0, [], False))
+        self.assertEqual([entry["path"] for entry in body["files"] if entry["deferred"]], [names[200]])
+        self.assertTrue(all(entry["hunks"] for entry in body["files"][1:201]))
+
     def test_binary_files_have_no_hunks_or_counts(self) -> None:
         self.finish({"assets/logo.png": b"\x89PNG\r\n\x1a\n\x00\x00binary"})
         for body in (self.diff(), self.diff("assets/logo.png")):
@@ -370,11 +600,17 @@ class AvailabilityTests(RunDiffTestCase):
                 signoff_diff.run_diff(self.store, {**run, "start_sha": start, "result_sha": result})
             self.assertEqual(caught.exception.reason, reason)
 
+    def test_a_missing_repository_directory_means_commits_missing(self) -> None:
+        run = {**self.store.get_run(self.run_id), "result_sha": self.start, "repo_path": str(self.fx.root / "gone")}
+        with self.assertRaises(signoff_diff.DiffUnavailable) as caught:
+            signoff_diff.run_diff(self.store, run)
+        self.assertEqual(caught.exception.reason, "commits_missing")
+
     def test_the_same_tree_is_an_empty_diff(self) -> None:
         self.finish({})
         self.assertEqual(self.diff(), {
             "run_id": self.run_id, "base_sha": self.start, "head_sha": self.store.get_run(self.run_id)["result_sha"],
-            "totals": {"files": 0, "additions": 0, "deletions": 0}, "files": [],
+            "totals": {"files": 0, "additions": 0, "deletions": 0}, "milestones": [], "files": [],
         })
 
 

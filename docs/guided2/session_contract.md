@@ -496,12 +496,19 @@ It is the two-dot tree difference between the run's `start_sha` and
 parent's `result_sha`, so a revision shows its own increment. The route only
 reads Git objects, the state store and the run's review artifacts: it creates
 or removes no worktree, changes no ref, writes no event, run row, task,
-milestone or run file. An unknown run returns `404`.
+milestone or run file. It reads the run without reaping a dead executor's
+lock, which would otherwise pause the run, reset its tasks and write an
+`executor_recovered` event. An unknown run returns `404`.
 
 | Query | Success |
 | --- | --- |
-| None. | `200 {"run_id", "base_sha", "head_sha", "totals": {"files", "additions", "deletions"}, "files": [<file>]}`. `files` is empty when both commits have the same tree. |
-| `file=<path>` | The same shape with only that file and its complete hunks; `totals` still covers the whole run. A `file` that is not exactly one of the changed paths, or more than one `file`, returns `400`. |
+| None. | `200 {"run_id", "base_sha", "head_sha", "totals": {"files", "additions", "deletions"}, "milestones": [<milestone>], "files": [<file>]}`. `files` is empty when both commits have the same tree. |
+| `file=<path>` | The same shape with only that file and its complete hunks; `totals` and `milestones` still cover the whole run. A `file` that is not exactly one of the changed paths (including an empty value or a different letter case), or more than one `file`, returns `400`. |
+
+`milestones` maps the run's milestones to their tasks for the by-task view: a
+milestone has `id`, `title` and `tasks`, a list of `{"id", "title"}`.
+Milestones follow plan order and tasks follow the state store's order under
+their own milestone; a milestone without tasks has `tasks: []`.
 
 A file has `path`, `status` (`added`, `modified` or `deleted`; a rename is a
 deletion and an addition), `binary`, `additions`, `deletions`, `priority`,
@@ -510,7 +517,9 @@ hunk has `old_start`, `old_lines`, `new_start`, `new_lines`, `header` and
 `lines`; a line has `type` (`context`, `add` or `del`), `old` and `new` line
 numbers (`null` on the side it does not exist), `text`, and `"clipped": true`
 when the text was cut. A binary file has `hunks: null` and zero counts; a
-change without hunks has `hunks: []`.
+change without hunks has `hunks: []`, and so does a file with no changed lines
+(`0 0` in `--numstat`), whose patch is never read. A type change (a file
+becoming a symbolic link, or back) keeps the deleted and the added lines.
 
 `reasons` lists the file's marks, then its category: `review_flagged`
 (`source: "task" | "milestone"`, `id`; a blocking issue of a stored or raw
@@ -527,8 +536,17 @@ priority, then by changed lines (most first), then by path. `task_ids` follow
 | --- | --- | --- |
 | Changed lines of one file (`--numstat` additions plus deletions) | 800 | The default response has `hunks: null` and `deferred: true` for the file. |
 | Changed lines of the files inlined in the default response, in sorted order | 6,000 | The file that would pass the total and every later file are `deferred`. |
+| Files whose patch the default response reads, in sorted order | 200 | The next file that needs a patch and every later file are `deferred`, as with the line total. A binary file or a file with no changed lines needs no patch and takes no slot. |
 | Characters of one line | 2,000 | The text is cut and the line has `"clipped": true`. |
 | Lines of a file loaded with `file` | 20,000 | Lines are cut at a line boundary and `truncated` is `true`; the last hunk header can count more lines than are returned. |
+| Bytes of one raw review artifact | 1,048,576 (1 MiB) | A larger artifact, or one that is not a regular file, is not read and flags no file. |
+
+A reviewer's `file` is compared after turning backslashes into slashes and
+dropping a leading `./` and a trailing `:<line>`. An absolute path loses the
+prefix of the worktree its review ran in: the task's `worktree_path` for a task
+review, `_ms_<milestone id in lower case>` beside the task worktrees for a
+milestone review, or the repository root; the comparison ignores letter case on
+Windows. An absolute path under none of these flags nothing.
 
 When no diff is available the route returns
 `409 {"error": string, "code": "DIFF_UNAVAILABLE", "reason": string}`. The
@@ -538,7 +556,9 @@ first matching reason applies:
 | --- | --- |
 | `legacy_run` | The run has no `start_sha`. |
 | `no_result` | The run has no `result_sha`. |
-| `commits_missing` | The start or result commit is not in the repository. |
+| `commits_missing` | The start or result commit is not in the repository, or the repository directory no longer exists. |
+
+Any other Git failure returns `409 {"error": string, "code": "GIT_ERROR"}`.
 
 ## Run events
 

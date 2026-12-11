@@ -4618,16 +4618,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"run_id": run_id, **table})
 
     def _get_run_diff(self, workspace: _RunReadWorkspace, run_id: str) -> None:
-        store = workspace.store
-        run = store.get_run(run_id)
+        # StateStore.get_run may reap stale execution locks; this route only reads.
+        run = _HandoffReadStore(workspace.store).get_run(run_id)
         if run is None:
             self._send_run_not_found(run_id)
             return
-        files = parse_qs(urlsplit(self.path).query).get("file")
+        files = parse_qs(urlsplit(self.path).query, keep_blank_values=True).get("file")
         if files is not None and len(files) != 1:
             raise _BadRequest("Provide at most one file")
         try:
-            body = signoff_diff.run_diff(store, run, file=files[0] if files else None)
+            body = signoff_diff.run_diff(workspace.store, run, file=files[0] if files else None)
         except signoff_diff.DiffUnavailable as exc:
             raise _LineageError("DIFF_UNAVAILABLE", str(exc), reason=exc.reason) from exc
         except signoff_diff.UnknownDiffFile as exc:
