@@ -90,14 +90,31 @@ def _sanitized_git_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k.upper() not in _STRIPPED_GIT_ENV_VARS}
 
 
+def _process_has_console() -> bool:
+    import ctypes
+
+    return ctypes.windll.kernel32.GetConsoleCP() != 0
+
+
+def _no_window_options() -> dict[str, int]:
+    """Keep a Git child from opening a console window on Windows.
+
+    A process with no console gets a visible one for every console child, so those calls ask for a hidden
+    console, which starts one more process (conhost.exe) per Git call. A process that already has a console,
+    shown or hidden, shares it with its children and needs nothing.
+    """
+    if sys.platform != "win32" or _process_has_console():
+        return {}
+    return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+
+
 def probe_git(repo: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
     """Run Git with a bounded wait and return None if it cannot complete."""
-    win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
     try:
         return subprocess.run(
             ["git", "-C", str(repo), *args], shell=False, stdin=subprocess.DEVNULL, capture_output=True,
             env=_sanitized_git_env(), text=True, encoding="utf-8", errors="replace", timeout=GIT_TIMEOUT_SEC,
-            check=False, **win_no_window,
+            check=False, **_no_window_options(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -117,7 +134,6 @@ def _run_git_bytes(
     input_bytes: bytes | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run git and return raw byte streams without text newline translation."""
-    win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
     proc = subprocess.run(
         ["git", *args],
         cwd=str(repo),
@@ -125,7 +141,7 @@ def _run_git_bytes(
         capture_output=True,
         input=input_bytes,
         check=False,
-        **win_no_window,
+        **_no_window_options(),
     )
     if check and proc.returncode != 0:
         detail = (
@@ -153,7 +169,6 @@ def _run_git(repo: Path, args: list[str], check: bool = True, *, paths: list[str
             )
         except UnicodeDecodeError as exc:
             raise GitError("Git returned a path that cannot be represented as UTF-8") from exc
-    win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
     proc = subprocess.run(
         ["git", *args],
         cwd=str(repo),
@@ -163,7 +178,7 @@ def _run_git(repo: Path, args: list[str], check: bool = True, *, paths: list[str
         encoding="utf-8",
         errors="replace",
         check=False,
-        **win_no_window,
+        **_no_window_options(),
     )
     if check and proc.returncode != 0:
         raise GitError(f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}")

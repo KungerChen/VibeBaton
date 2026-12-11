@@ -1,4 +1,4 @@
-"""scripts/run_tests_parallel.py: summary lines, exit code, and one solo retry of failed modules."""
+"""scripts/run_tests_parallel.py: summary lines, exit code, rechecks of failed modules and the early stop."""
 
 from __future__ import annotations
 
@@ -23,6 +23,26 @@ FLAKY = (
     "            MARK.touch()\n"
     "            self.fail('first run')\n"
 )
+# Fails its first two runs in this tree: in the pool and on the recheck that follows at once.
+FAILS_TWICE = (
+    "import unittest\nfrom pathlib import Path\n"
+    "RUNS = Path(__file__).with_name('twice.runs')\n"
+    "class T(unittest.TestCase):\n"
+    "    def test_third_time(self):\n"
+    "        runs = len(RUNS.read_text()) if RUNS.exists() else 0\n"
+    "        RUNS.write_text('x' * (runs + 1))\n"
+    "        if runs < 2:\n"
+    "            self.fail(f'run {runs + 1}')\n"
+)
+# Leaves a file behind when it runs.
+RECORD = (
+    "import unittest\nfrom pathlib import Path\n"
+    "class T(unittest.TestCase):\n"
+    "    def test_a(self):\n"
+    "        Path(__file__).with_name('later.ran').touch()\n"
+)
+# The script starts the largest files first.
+PADDING = "#" + "x" * 2000 + "\n"
 
 
 class RunTestsParallelTests(unittest.TestCase):
@@ -60,6 +80,32 @@ class RunTestsParallelTests(unittest.TestCase):
         result = self.run_script({"test_flaky": FLAKY}, "--no-retry")
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("FAILED: test_flaky.py", result.stdout)
+
+    def test_a_confirmed_failure_stops_modules_that_have_not_started(self) -> None:
+        # One job at a time, largest file first: the failing module runs before the other one starts.
+        result = self.run_script({"test_first": FAIL + PADDING, "test_later": RECORD}, "-j", "1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("FAILED: test_first.py", result.stdout)
+        self.assertIn("NOT RUN: test_later.py", result.stdout)
+        self.assertRegex(result.stdout, r"(?m)^FAILED \(modules=1, not_run=1\)$")
+        self.assertFalse(self.ran_marker(result).exists(), result.stdout)
+
+    def test_keep_going_runs_every_module_after_a_failure(self) -> None:
+        result = self.run_script({"test_first": FAIL + PADDING, "test_later": RECORD}, "-j", "1", "--keep-going")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertRegex(result.stdout, r"(?m)^FAILED \(modules=1\)$")
+        self.assertTrue(self.ran_marker(result).exists(), result.stdout)
+
+    def test_a_module_that_only_passes_alone_is_flaky_and_the_rest_still_runs(self) -> None:
+        result = self.run_script({"test_first": FAILS_TWICE + PADDING, "test_later": RECORD}, "-j", "1")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("FLAKY: test_first.py", result.stdout)
+        self.assertRegex(result.stdout, r"(?m)^OK \(flaky=1\)$")
+        self.assertTrue(self.ran_marker(result).exists(), result.stdout)
+
+    def ran_marker(self, result: subprocess.CompletedProcess[str]) -> Path:
+        root = Path(result.args[result.args.index("--root") + 1])
+        return root / "tests" / "later.ran"
 
 
 if __name__ == "__main__":
