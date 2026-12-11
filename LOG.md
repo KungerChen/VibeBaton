@@ -5219,7 +5219,7 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 前端：新增 `SignoffDiffViewer.tsx`、`SignoffDiffViewer.css`、`signoffAnnotations.ts`；`client.ts` 加类型与 `getRunDiff`；`messages.ts` 在 `guided.signOff.diff` 下加文案。
   - 接线：`GuidedSignOffPanel.tsx` 在 `#signoff-files` 里渲染审阅器，持有批注钩子；`GuidedWorkbench.tsx` 把 `line_annotations` 存进会话的 `guided_revision`，并在 `revisionNote` 末尾原样追加。
   - 文档：`docs/guided2/session_contract.md` 新增「Sign-off diff」小节；RFC 随审查意见同步修订。
-  - 测试：新增 `tests/test_signoff_diff.py`、`tests/test_signoff_diff_api.py`、`tests/test_signoff_annotations_revision.py`、`SignoffDiffViewer.test.ts`、`signoffAnnotations.test.ts`，以及 `GuidedSignOffPanel.test.ts`、`GuidedWorkbench.test.ts`、`liveEvents` 以外各处的新增用例；前后端共用 `tests/fixtures/signoff_annotations/` 下的编译格式夹具。既有用例没有改动。
+  - 测试：新增 `tests/test_signoff_diff.py`、`tests/test_signoff_diff_api.py`、`tests/test_signoff_annotations_revision.py`、`SignoffDiffViewer.test.ts`、`signoffAnnotations.test.ts`，以及 `GuidedSignOffPanel.test.ts`、`GuidedWorkbench.test.ts` 里的新增用例；前后端共用 `tests/fixtures/signoff_annotations/` 下的编译格式夹具。既有用例没有改动。
 - **审查发现并修掉的问题**（都有实验或测试复现）：
   - M1：读取运行会顺带清理已死进程的执行锁，改用只读读取；路径含方括号时被 Git 当成通配模式，命令加 `--literal-pathspecs`；类型变更的补丁有两节，原来只留一节；用户开了 `diff.suppressBlankEmpty` 时行号错位；里程碑日志靠十六进制形状识别提交，改用明确的分隔格式；评审路径改为按已知的工作树前缀去除。
   - M2：不能批注时已打开的输入框会丢字；清草稿依赖副作用，组件卸载后会残留；提交期间批注清单变空；每敲一个字整个审阅器重渲染；任务归属里程碑靠编号前缀推断，改为接口给对照表。
@@ -5239,4 +5239,4 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 没有用真实模型走完「回蓝图改写、重新发车、子运行读到批注」这最后一段，这一段由后端测试和工作台测试覆盖。
   - 批注的编辑与删除、从批注清单定位到代码行，只有单元测试，没有在浏览器里点过。
   - 没有在真实的大型运行上看过差异（本仓库已完成的谱系运行都有 `start_sha`，可以在重启后的 Studio 里打开查看）。
-- **提交**：`feat/p24-signoff-diff` 的 13 个提交（含本条），快进合入 `main`。
+- **提交**：`feat/p24-signoff-diff` 上的各个提交（含本条），快进合入 `main`。
