@@ -121,8 +121,10 @@ describe('compileLineAnnotations', () => {
   // with, so a change to the format here fails there too unless the fixture changes with it.
   test('compiles the shared fixture notes to the shared fixture text, character for character', async () => {
     const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+    // A Windows checkout may hold the fixture with CRLF line endings; the compiled text always uses LF.
     const fixture = (name: string) => readFileSync(
-      new URL(`../../../../tests/fixtures/signoff_annotations/${name}`, import.meta.url), 'utf8');
+      new URL(`../../../../tests/fixtures/signoff_annotations/${name}`, import.meta.url), 'utf8',
+    ).replace(/\r\n/g, '\n');
     const { annotations, file_order: fileOrder } = JSON.parse(fixture('annotations.json')) as {
       annotations: LineAnnotation[]; file_order: string[];
     };

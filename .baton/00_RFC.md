@@ -254,7 +254,7 @@
 
 ### M3: 接入签收页与修订链路
 
-- **范围**：修改 `GuidedSignOffPanel.tsx`、`GuidedWorkbench.tsx` 及各自的测试文件（只新增用例），以及 `signoffAnnotations.ts`、`signoffAnnotations.test.ts`、`web/src/i18n/messages.ts`；`signoffAnnotations.test.ts` 是本期 M2 新增的测试，因编译格式变更而调整；新增一条后端测试覆盖必须保证第 5、6 条，它与 `signoffAnnotations.test.ts` 共用 `tests/fixtures/signoff_annotations/` 下的编译格式夹具（`.gitattributes` 把夹具的行尾固定为 LF）。
+- **范围**：修改 `GuidedSignOffPanel.tsx`、`GuidedWorkbench.tsx` 及各自的测试文件（只新增用例），以及 `signoffAnnotations.ts`、`signoffAnnotations.test.ts`、`web/src/i18n/messages.ts`；`signoffAnnotations.test.ts` 是本期 M2 新增的测试，因编译格式变更而调整；新增一条后端测试覆盖必须保证第 5、6 条，它与 `signoffAnnotations.test.ts` 共用 `tests/fixtures/signoff_annotations/` 下的编译格式夹具（前端读取时把 CRLF 统一成 LF；`.gitattributes` 被 `tests/test_studio_locations.py` 钉死为一行，不能为夹具加规则）。
 - **交付**：`diffLoader` 接线与三种退回情形、批注条数、提交条件、`line_annotations` 贯穿 `stopAndReplan` 与 `revisionNote`、成功后清草稿、界面文案定稿。
 - **验证**：M2 的三条前端命令；干净工作树里的 Python 全量；浏览器走查（验收第 9 条）。
 
