@@ -42,6 +42,8 @@ const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   quota_cooldown_wait: { en: 'Waiting for Quota', zh: '等待配额恢复' },
   milestone_passed: { en: 'Milestone Passed', zh: '里程碑通过' },
   milestone_rejected: { en: 'Milestone Rejected', zh: '里程碑退回' },
+  milestone_fix_round: { en: 'Milestone Fix Started', zh: '开始里程碑修复' },
+  milestone_fix_round_voided: { en: 'Milestone Fix Voided', zh: '修复轮不计次' },
   milestone_fix_applied: { en: 'Fix Applied', zh: '应用修复' },
   milestone_fix_error: { en: 'Milestone Fix Failed', zh: '里程碑修复失败' },
   milestone_gate_failed: { en: 'Milestone Gate Failed', zh: '里程碑门禁未通过' },
@@ -130,6 +132,8 @@ const FALLBACK_SUMMARY_BY_KIND: Record<string, { en: string; zh: string }> = {
   task_review_rejected: { en: 'Review requested fixes', zh: '微观审校退回修复' },
   milestone_passed: { en: 'Milestone review passed', zh: '里程碑审校通过' },
   milestone_rejected: { en: 'Milestone review requested fixes', zh: '里程碑审校退回（需修复）' },
+  milestone_fix_round: { en: 'Started milestone remediation round', zh: '已开始里程碑修复轮' },
+  milestone_fix_round_voided: { en: 'Milestone remediation round was not counted', zh: '本次里程碑修复不计入轮次' },
   milestone_fix_applied: { en: 'Milestone fix applied', zh: '已应用里程碑修复' },
   criterion_binding_confirmed: { en: 'Acceptance criterion binding confirmed', zh: '验收条件绑定已确认' },
   run_paused: { en: 'Run was paused', zh: '运行已暂停' },
@@ -505,6 +509,28 @@ export function formatLiveEventMessage(
     return {
       summary: locale === 'en' ? trimmed : `已对分支 ${branch} 应用第 ${round} 轮修复`,
     };
+  }
+
+  match = /^Started milestone remediation round\s+(\d+)$/i.exec(trimmed);
+  if (match) {
+    const [, round] = match;
+    return {
+      summary: locale === 'en' ? trimmed : `开始第 ${round} 轮里程碑修复`,
+    };
+  }
+
+  match = /^Voided milestone fix round\s+(\d+)\s+after\s+(.+)$/i.exec(trimmed);
+  if (match) {
+    const [, round, reason] = match;
+    if (locale === 'en') return { summary: trimmed };
+    const normalized = reason.trim().toLowerCase();
+    if (normalized === 'authentication expired') {
+      return { summary: `登录失效，第 ${round} 轮里程碑修复不计入轮次` };
+    }
+    if (normalized === 'a gate command could not start') {
+      return { summary: `门禁命令无法启动，第 ${round} 轮里程碑修复不计入轮次` };
+    }
+    return { summary: `第 ${round} 轮里程碑修复不计入轮次`, rawDetail: trimmed };
   }
 
   match = /^Escalated to\s+([a-z0-9_]+)$/i.exec(trimmed);

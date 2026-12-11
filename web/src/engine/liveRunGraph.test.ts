@@ -685,3 +685,121 @@ describe('live task executor and reviewer', () => {
     expect(taskConfig(withDomain)?.domain).toBe('frontend');
   });
 });
+
+describe('live milestone remediation rounds', () => {
+  const baseEvents = [
+    { id: 1, kind: 'plan_registered', message: 'Plan registered' },
+    { id: 2, kind: 'role_invoked', milestone_id: 'M1', message: 'Invoking milestone_reviewer (claude_sub/opus@max)' },
+    { id: 3, kind: 'role_completed', milestone_id: 'M1', message: 'Completed milestone_reviewer (claude_sub/opus@max) in 12.0s (ok)' },
+    { id: 4, kind: 'milestone_rejected', milestone_id: 'M1', message: 'Needs fix in engine routing' },
+    {
+      id: 5,
+      kind: 'milestone_fix_round',
+      milestone_id: 'M1',
+      message: 'Started milestone remediation round 1',
+      payload_json: JSON.stringify({ round: 1 }),
+    },
+    {
+      id: 6,
+      kind: 'role_invoked',
+      milestone_id: 'M1',
+      task_id: null,
+      message: 'Invoking critical_executor (codex_sub/gpt-6.2-sol@high+fast)',
+    },
+  ];
+
+  test('marks a running milestone in remediation as retrying with the fix executor and round number', () => {
+    const snapshot: LiveRunSnapshot = {
+      run: { id: 'run-fix', status: 'RUNNING' },
+      milestones: [{ id: 'M1', title: 'Engine Routing and Fallback Guardrails', status: 'RUNNING' }],
+      tasks: [{ id: 'M1-T1', milestone_id: 'M1', title: 'Route tasks', status: 'PASSED', current_role: 'bulk_worker' }],
+      events: baseEvents,
+      quotas: [],
+    };
+
+    const viewZh = buildLiveRunGraph(snapshot, 'zh');
+    const msNodeZh = viewZh.graph.nodes.find((node) => node.id === 'live-ms-M1');
+    expect(viewZh.nodeStates['live-ms-M1']).toBe('retrying');
+    expect(msNodeZh?.role).toBe('critical_executor');
+    expect(msNodeZh?.config).toMatchObject({
+      provider: 'codex_sub',
+      model: 'gpt-6.2-sol@high+fast',
+      fix_round: 1,
+    });
+    expect(msNodeZh?.label).toContain('（第 1 轮修复）');
+
+    const viewEn = buildLiveRunGraph(snapshot, 'en');
+    const msNodeEn = viewEn.graph.nodes.find((node) => node.id === 'live-ms-M1');
+    expect(viewEn.nodeStates['live-ms-M1']).toBe('retrying');
+    expect(msNodeEn?.label).toContain('(Fix #1)');
+
+    const noop = () => {};
+    const flow = graphToFlow(viewEn.graph, viewEn.nodeStates);
+    const canvas = renderToStaticMarkup(createElement(CanvasWorkspace, {
+      ...flow,
+      onNodesChange: noop,
+      onEdgesChange: noop,
+      onConnect: noop,
+      onSelectionChange: noop,
+      activeEdgeIds: viewEn.activeEdgeIds,
+      traversedEdgeIds: viewEn.traversedEdgeIds,
+    }));
+    expect(canvas).toContain('baton-node--retrying');
+    expect(canvas).toContain('RETRY');
+    expect(canvas).toContain('L2 Critical Executor');
+    expect(canvas).toContain('OpenAI Codex / gpt-6.2-sol@high+fast');
+    expect(canvas).toContain('(Fix #1)');
+
+    const roleStates = deriveLiveRoleStates(flagship_4tier, snapshot);
+    const l1Reviewer = flagship_4tier.nodes.find((node) => node.role === 'milestone_reviewer')!;
+    const l2Critical = flagship_4tier.nodes.find((node) => node.role === 'critical_executor')!;
+    expect(roleStates[l2Critical.id]).toBe('retrying');
+    expect(roleStates[l1Reviewer.id]).not.toBe('active');
+  });
+
+  test('returns the milestone node to active milestone_reviewer when re-review starts or voided', () => {
+    const rereviewing: LiveRunSnapshot = {
+      run: { id: 'run-fix', status: 'RUNNING' },
+      milestones: [{ id: 'M1', title: 'Engine Routing', status: 'RUNNING' }],
+      tasks: [{ id: 'M1-T1', milestone_id: 'M1', title: 'Route tasks', status: 'PASSED', current_role: 'bulk_worker' }],
+      events: [
+        ...baseEvents,
+        { id: 7, kind: 'role_completed', milestone_id: 'M1', message: 'Completed critical_executor (codex_sub/gpt-6.2-sol@high+fast) in 45.0s (ok)' },
+        { id: 8, kind: 'milestone_fix_applied', milestone_id: 'M1', message: 'Applied remediation round 1 onto milestone/fix-m1', payload_json: JSON.stringify({ round: 1 }) },
+        { id: 9, kind: 'role_invoked', milestone_id: 'M1', message: 'Invoking milestone_reviewer (claude_sub/opus@max)' },
+      ],
+      quotas: [],
+    };
+
+    const view = buildLiveRunGraph(rereviewing, 'zh');
+    const msNode = view.graph.nodes.find((node) => node.id === 'live-ms-M1');
+    expect(view.nodeStates['live-ms-M1']).toBe('active');
+    expect(msNode?.role).toBe('milestone_reviewer');
+    expect(msNode?.config).toEqual({ provider: 'claude_sub', model: 'opus@max' });
+    expect(msNode?.label).toBe('M1 · Engine Routing');
+
+    const roleStates = deriveLiveRoleStates(flagship_4tier, rereviewing);
+    const l1Reviewer = flagship_4tier.nodes.find((node) => node.role === 'milestone_reviewer')!;
+    const l2Critical = flagship_4tier.nodes.find((node) => node.role === 'critical_executor')!;
+    expect(roleStates[l1Reviewer.id]).toBe('active');
+    expect(roleStates[l2Critical.id]).toBe('passed');
+
+    const voided: LiveRunSnapshot = {
+      ...rereviewing,
+      events: [
+        ...baseEvents,
+        {
+          id: 7,
+          kind: 'milestone_fix_round_voided',
+          milestone_id: 'M1',
+          message: 'Voided milestone fix round 1 after authentication expired',
+          payload_json: JSON.stringify({ round: 1 }),
+        },
+      ],
+    };
+    const voidedView = buildLiveRunGraph(voided, 'zh');
+    expect(voidedView.nodeStates['live-ms-M1']).toBe('active');
+    expect(voidedView.graph.nodes.find((node) => node.id === 'live-ms-M1')?.role).toBe('milestone_reviewer');
+  });
+});
+

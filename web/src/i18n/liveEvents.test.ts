@@ -380,3 +380,57 @@ describe('scene mode events', () => {
     expect(formatLiveEventMessage(kind, '', 'zh')).toEqual({ summary: zhSummary });
   });
 });
+
+describe('milestone remediation round events', () => {
+  test('localizes milestone_fix_round and milestone_fix_round_voided labels and fallback summaries', () => {
+    expect(translateEventKind('milestone_fix_round', 'en')).toBe('Milestone Fix Started');
+    expect(translateEventKind('milestone_fix_round', 'zh')).toBe('开始里程碑修复');
+    expect(formatLiveEventMessage('milestone_fix_round', '', 'en')).toEqual({
+      summary: 'Started milestone remediation round',
+    });
+    expect(formatLiveEventMessage('milestone_fix_round', '', 'zh')).toEqual({
+      summary: '已开始里程碑修复轮',
+    });
+
+    expect(translateEventKind('milestone_fix_round_voided', 'en')).toBe('Milestone Fix Voided');
+    expect(translateEventKind('milestone_fix_round_voided', 'zh')).toBe('修复轮不计次');
+    expect(formatLiveEventMessage('milestone_fix_round_voided', '', 'en')).toEqual({
+      summary: 'Milestone remediation round was not counted',
+    });
+    expect(formatLiveEventMessage('milestone_fix_round_voided', '', 'zh')).toEqual({
+      summary: '本次里程碑修复不计入轮次',
+    });
+  });
+
+  test('localizes engine messages for milestone_fix_round and milestone_fix_round_voided with round numbers', () => {
+    expect(
+      formatLiveEventMessage('milestone_fix_round', 'Started milestone remediation round 2', 'en'),
+    ).toEqual({ summary: 'Started milestone remediation round 2' });
+    expect(
+      formatLiveEventMessage('milestone_fix_round', 'Started milestone remediation round 2', 'zh'),
+    ).toEqual({ summary: '开始第 2 轮里程碑修复' });
+
+    expect(
+      formatLiveEventMessage(
+        'milestone_fix_round_voided',
+        'Voided milestone fix round 1 after authentication expired',
+        'en',
+      ),
+    ).toEqual({ summary: 'Voided milestone fix round 1 after authentication expired' });
+    expect(
+      formatLiveEventMessage(
+        'milestone_fix_round_voided',
+        'Voided milestone fix round 1 after authentication expired',
+        'zh',
+      ),
+    ).toEqual({ summary: '登录失效，第 1 轮里程碑修复不计入轮次' });
+    expect(
+      formatLiveEventMessage(
+        'milestone_fix_round_voided',
+        'Voided milestone fix round 1 after a gate command could not start',
+        'zh',
+      ),
+    ).toEqual({ summary: '门禁命令无法启动，第 1 轮里程碑修复不计入轮次' });
+  });
+});
+

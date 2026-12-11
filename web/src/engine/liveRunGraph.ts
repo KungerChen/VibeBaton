@@ -152,9 +152,79 @@ export function mapRunStatusToExecutionState(status: unknown): ExecutionState {
 
 type Assignment = { provider?: string; model?: string };
 type TaskReview = Assignment & { state: 'running' | 'passed' | 'rejected' };
+type MilestoneRemediation = {
+  fixing: boolean;
+  round?: number;
+  fixRole?: string;
+  fixAssign?: Assignment;
+  reviewerAssign?: Assignment;
+  completedFixRoles: Set<string>;
+};
 
 /** Roles that only review a task's result; their calls never replace the task's executor. */
 const TASK_REVIEW_ROLES = new Set(['micro_orchestrator']);
+
+function extractMilestoneRemediation(events: readonly Record<string, unknown>[]): Map<string, MilestoneRemediation> {
+  const byMilestone = new Map<string, MilestoneRemediation>();
+  const ensure = (msId: string): MilestoneRemediation => {
+    let item = byMilestone.get(msId);
+    if (!item) {
+      item = { fixing: false, completedFixRoles: new Set() };
+      byMilestone.set(msId, item);
+    }
+    return item;
+  };
+
+  for (const event of events) {
+    const kind = asText(event.kind);
+    if (kind === 'failure_retried') {
+      for (const item of byMilestone.values()) {
+        item.fixing = false;
+        item.round = undefined;
+      }
+      continue;
+    }
+    const msId = asText(event.milestone_id);
+    if (!msId) continue;
+    const taskId = asText(event.task_id);
+    const msg = asText(event.message);
+    if (kind === 'milestone_fix_round') {
+      const entry = ensure(msId);
+      const payload = readEventPayload(event);
+      const rawRound = payload.round;
+      const msgRound = /\bround\s+(\d+)\b/i.exec(msg);
+      entry.fixing = true;
+      entry.round = typeof rawRound === 'number' && Number.isFinite(rawRound) && rawRound > 0
+        ? rawRound
+        : (msgRound ? Number(msgRound[1]) : 1);
+      entry.fixRole = 'critical_executor';
+      entry.fixAssign = undefined;
+    } else if (kind === 'milestone_fix_round_voided' || kind === 'milestone_passed') {
+      ensure(msId).fixing = false;
+    } else if (kind === 'milestone_fix_applied') {
+      const entry = ensure(msId);
+      entry.completedFixRoles.add(entry.fixRole ?? 'critical_executor');
+    } else if ((kind === 'role_invoked' || kind === 'role_completed') && !taskId) {
+      const match = /^(?:Invoking|Completed)\s+([a-z0-9_]+)\s*\(([^)]+)\)/i.exec(msg);
+      if (!match) continue;
+      const [, role, target] = match;
+      const parsed = parseProviderModel(target);
+      const entry = ensure(msId);
+      if (role === 'milestone_reviewer') {
+        if (parsed.provider || parsed.model) entry.reviewerAssign = parsed;
+        if (kind === 'role_invoked') {
+          if (entry.fixing && entry.fixRole) entry.completedFixRoles.add(entry.fixRole);
+          entry.fixing = false;
+        }
+      } else {
+        entry.fixRole = role;
+        if (parsed.provider || parsed.model) entry.fixAssign = parsed;
+        if (kind === 'role_completed') entry.completedFixRoles.add(role);
+      }
+    }
+  }
+  return byMilestone;
+}
 
 function extractActorAssignments(snapshot: LiveRunSnapshot): {
   byTaskId: Map<string, Assignment>;
@@ -237,6 +307,7 @@ export function buildLiveRunGraph(
   const runId = asText(run.id) || 'run-live';
   const runStatus = asText(run.status).toUpperCase();
   const { byTaskId, byRole, reviewByTaskId } = extractActorAssignments(snapshot);
+  const milestoneRemediation = extractMilestoneRemediation(snapshot.events);
   const { telemetry } = snapshot;
   const stages = telemetry?.stages ?? [];
 
@@ -473,20 +544,34 @@ export function buildLiveRunGraph(
       });
     }
 
-    const reviewerAssign = byRole.get('milestone_reviewer');
+    const remediation = milestoneRemediation.get(msId);
+    const baseMsState = mapRunStatusToExecutionState(ms.status);
+    const isFixing = Boolean(remediation?.fixing && baseMsState === 'active');
+    const activeMsRole = isFixing ? (remediation?.fixRole ?? 'critical_executor') : 'milestone_reviewer';
+    const reviewerAssign = isFixing
+      ? (remediation?.fixAssign ?? byRole.get(activeMsRole))
+      : (remediation?.reviewerAssign ?? byRole.get('milestone_reviewer'));
     const reviewerTiming = stages.find((stage) => stage.kind === 'milestone' && stage.id === msId);
     const centerY = msTasks.length > 0 ? ((tallest - 1) * LIVE_ROW_GAP) / 2 : 120;
     const reviewerX = baseX + (lastColumn + 1) * LIVE_COLUMN_GAP;
     milestoneX = reviewerX + LIVE_COLUMN_GAP;
+    const fixRound = remediation?.round ?? 1;
+    const fixSuffix = isFixing
+      ? (locale === 'en' ? ` (Fix #${fixRound})` : `（第 ${fixRound} 轮修复）`)
+      : '';
+    const msLabel = isFixing
+      ? `${truncateLabel(`${msId} · ${msTitle}`, Math.max(12, 38 - fixSuffix.length))}${fixSuffix}`
+      : truncateLabel(`${msId} · ${msTitle}`, 38);
+    const msConfig = nodeConfig(reviewerAssign, reviewerTiming);
     nodes.push({
       id: reviewerId,
       type: 'reviewer_node',
-      label: truncateLabel(`${msId} · ${msTitle}`, 38),
-      role: 'milestone_reviewer',
+      label: msLabel,
+      role: activeMsRole,
       position: { x: reviewerX, y: centerY },
-      config: nodeConfig(reviewerAssign, reviewerTiming),
+      config: isFixing ? { ...msConfig, fix_round: fixRound } : msConfig,
     });
-    nodeStates[reviewerId] = mapRunStatusToExecutionState(ms.status);
+    nodeStates[reviewerId] = isFixing ? 'retrying' : baseMsState;
 
     prevReviewerId = reviewerId;
     prevSourceHandle = 'approve';
@@ -596,11 +681,23 @@ export function deriveLiveRoleStates(
     }
   }
 
-  for (const ms of snapshot.milestones) {
-    const msState = mapRunStatusToExecutionState(ms.status);
-    if (msState === 'active') activeRoles.add('milestone_reviewer');
-    else if (msState === 'passed') passedRoles.add('milestone_reviewer');
+  const milestoneRemediation = extractMilestoneRemediation(snapshot.events);
+  for (const rem of milestoneRemediation.values()) {
+    for (const completedRole of rem.completedFixRoles) {
+      passedRoles.add(completedRole);
+    }
   }
+  snapshot.milestones.forEach((ms, idx) => {
+    const msId = asText(ms.id) || `M${idx + 1}`;
+    const msState = mapRunStatusToExecutionState(ms.status);
+    const rem = milestoneRemediation.get(msId);
+    if (msState === 'active') {
+      if (rem?.fixing) retryingRoles.add(rem.fixRole ?? 'critical_executor');
+      else activeRoles.add('milestone_reviewer');
+    } else if (msState === 'passed') {
+      passedRoles.add('milestone_reviewer');
+    }
+  });
 
   if (runStatus === 'READY_FOR_FINAL_GATE' || runStatus === 'WAITING_HUMAN') {
     activeRoles.add('brainstorm_and_final_gate');
