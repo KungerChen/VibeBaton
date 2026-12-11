@@ -5062,3 +5062,15 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - `docs/guided2/session_contract.md` 记录冲突响应、事务顺序和刷新重试示例。定向门禁 5 个模块共 235 项通过，用时 157.008 秒。终审模块的两项引用锁专项测试通过。
 - 全量门禁 `python scripts/run_tests_parallel.py` 退出码 0，215 个模块共 2,799 项，跳过 16 项，用时 2,410.235 秒。以下 9 个模块首轮失败、单独复跑通过，脚本标为 FLAKY：`test_assistant_actions`、`test_assistant_cards_api`、`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_guided_lineage_api`、`test_lineage_e2e`、`test_wave1_engine_git_db`。接手 API 25 项、接手引擎 65 项、后台终审 41 项均在首轮通过。
 - `git diff --check` 通过。工作树保留本轮未提交差异，回退参考为 `2169523`。已自测，待里程碑复审和用户验收。此次 HTTP 回归使用真实 Git 和 SQLite、模拟守护进程。
+
+<a id="20261211-114000-p23-merged-and-closed"></a>
+### [20261211-114000-p23-merged-and-closed] Phase 23 终审合入与收尾：失败面板人工接手交还、换模型重试与 Phase 24–29 交接总计划
+
+- **运行与里程碑推进**（自举运行 `run-request-d5bf0471…822ee3`，起点 `8774a43`）：
+  - **M1 后端接手目录、交还恢复与换模型派发**（`1b9256e` -> `0b115b61`）：交付 `src/vibebaton/handoff.py`、`StateStore.return_handoff_run`、`retry_failed_run(..., retry_model=...)` 及引擎自动备接手目录、非强制脏保护卸载、`--no-optional-locks` 纯只读状态检查、跨运行 `vibebaton_owner` 归属隔离与未注册目录处理；定向 166 项与全量 214 模块 2,774 项测试全绿，经 `claude_sub:claude-fable-5-2@high` 独立复审 `PASS` 后合入运行分支。
+  - **M2 HTTP 接口与契约文档**（`861ac55` -> `fa47ef50`）：交付纯只读 `GET /api/runs/{id}/handoff`、`POST /api/runs/{id}/handoff`（`prepare` / `return`，含 Git 引用锁与集成分支祖先复核）、`POST /api/runs/{id}/retry` 的 `retry_model` 实时就绪校验与脏接手目录保护，更新 `docs/guided2/session_contract.md`；`M2-T2` 按用户中途指令热切换至 `claude_sub:claude-opus-5-5@medium` 完成；全量 215 模块 2,799 项测试全绿，经 `claude_sub:claude-fable-5-2@high` 独立复审 `PASS` 后合入运行分支。
+  - **M3 Studio 失败面板与时间线**（`298dcc7` -> `5869b23`）：交付 `FailureRecoverySection.tsx`、`FailureRecoverySection.test.ts`、`liveEvents.handoff.test.ts` 及双语文案 `guided.relay.failureRecovery`（`M3-T3` 由 `claude_sub:claude-opus-5-5@medium` 执行）；引擎内四道门禁全绿并通过 `claude_sub:claude-fable-5-2@high` 里程碑评审到达 `READY_FOR_FINAL_GATE`，随后经 `codex_sub:gpt-6.2-astra@xhigh` 联合复审补齐外部删目录 `focus` 自动展开、400 参数校验提示及 `PostRunHandoffResult` 类型三处细节（前端 172 个测试文件 2,527 项全绿，`tsc --noEmit` 与 `vite build` 通过）。
+- **L0 独立盲审、终审合入与收尾**：
+  - 独立 L0 子代理逐条核对 8 项「必须保证」与 8 项验收标准（既有测试文件零修改、`GET /api/runs/{id}/diagnosis` 键集合零改动），结论 **`PASS`（0 阻断）**。
+  - 经种子服务 `POST /api/runs/{id}/finalize`（`approve`）合入 `main`（`5869b23`），运行 `822ee3` 进入 `COMPLETED`。
+  - 同步更新 `README.md`、`README.zh-CN.md`、`docs/NEXT_STEPS_ANALYSIS.md`，新增跨模型交接总计划 `docs/UPCOMING_PHASES_PLAN.md`（覆盖 Phase 24–Phase 29），更新 `.bootstrap-runner` 种子引擎并推送 `origin/main`；主工作区并行会话的全部未提交与未跟踪文件按 SHA-256 与三方无冲突合并完整还原并通过差异校验。

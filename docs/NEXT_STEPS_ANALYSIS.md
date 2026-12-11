@@ -159,3 +159,7 @@
 - **Orca**：`stablyai/orca`（官方仓库与 `orca.dev` 文档）。
 - **Mira**：`mira.pro`（原名 Mirasim，对象认定把握约八九成；目前仅有官网资料，未找到独立第三方评测）。
 
+### 9.5 Phase 23 落地与后续总排期（2026-12-11 更新）
+
+- **Phase 23 已合入 `main`**（`5869b23`）：完成「人工接手再交还」（`src/vibebaton/handoff.py`、`GET/POST /api/runs/{id}/handoff`、`FailureRecoverySection.tsx`）与「换模型重试」（`POST /api/runs/{id}/retry` 可选 `retry_model`）。
+- **Phase 24–Phase 29 跨模型交接总体计划**：已整理为独立文档 [UPCOMING_PHASES_PLAN.md](UPCOMING_PHASES_PLAN.md)（依次为 Phase 24 未运行节点单点改模型 + 规划后暂停调图 + 里程碑原生双审、Phase 25 签收页看 Diff 与逐行批注、Phase 26 模型实时输出流与收件箱阻塞计数、Phase 27 工作树通用预置与外部项目试点、Phase 28 配额重置时刻解析与精准休眠、Phase 29 外网认证与手机最小闭环）。
