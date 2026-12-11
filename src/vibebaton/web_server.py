@@ -35,8 +35,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import (
     __version__, assistant_config, brainstorm, case_export, cli_registry, credentials, diagnosis, evidence, guided_session,
-    handoff, model_catalog, panel_ranking, presets, pricing, rfc_format, scene_mode, studio_settings, translation, web_assistant,
-    web_assistant_memory, web_assistant_profile, web_diagnosis,
+    handoff, model_catalog, panel_ranking, presets, pricing, rfc_format, scene_mode, signoff_diff, studio_settings,
+    translation, web_assistant, web_assistant_memory, web_assistant_profile, web_diagnosis,
 )
 from .approval_policy import (
     ApprovalPolicy, normalize_gates, resolve_launch_policy, resolve_preset_name, validate_idempotency_key,
@@ -264,6 +264,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/runs/([^/]+)/approval"), "_get_run_approval"),
     ("GET", re.compile(r"/api/runs/([^/]+)/panel-trace"), "_get_run_panel_trace"),
     ("GET", re.compile(r"/api/runs/([^/]+)/evidence"), "_get_run_evidence"),
+    ("GET", re.compile(r"/api/runs/([^/]+)/diff"), "_get_run_diff"),
     ("GET", re.compile(r"/api/runs/([^/]+)/rfc"), "_get_run_rfc"),
     ("GET", re.compile(r"/api/runs/([^/]+)/diagnosis"), "_get_run_diagnosis"),
     ("GET", re.compile(r"/api/runs/([^/]+)/handoff"), "_get_run_handoff"),
@@ -4615,6 +4616,23 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             del table["summary"]["bound_not_run"]
             del table["summary"]["proposals"]
         self._send_json(200, {"run_id": run_id, **table})
+
+    def _get_run_diff(self, workspace: _RunReadWorkspace, run_id: str) -> None:
+        store = workspace.store
+        run = store.get_run(run_id)
+        if run is None:
+            self._send_run_not_found(run_id)
+            return
+        files = parse_qs(urlsplit(self.path).query).get("file")
+        if files is not None and len(files) != 1:
+            raise _BadRequest("Provide at most one file")
+        try:
+            body = signoff_diff.run_diff(store, run, file=files[0] if files else None)
+        except signoff_diff.DiffUnavailable as exc:
+            raise _LineageError("DIFF_UNAVAILABLE", str(exc), reason=exc.reason) from exc
+        except signoff_diff.UnknownDiffFile as exc:
+            raise _BadRequest(str(exc)) from exc
+        self._send_json(200, body)
 
     def _post_run_confirm_criterion_binding(self, run_id: str) -> None:
         store = self.server.store

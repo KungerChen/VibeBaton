@@ -343,6 +343,9 @@ successful stop-and-replan sets it to `blueprint`. A failed action does not
 advance the session. A session write failure after a run starts returns `500`
 with its `run_id`; retry a keyed launch with the same key to restore the session.
 For a revision, inspect the returned child `run_id` before taking another action.
+A revision note may end with a `## Line annotations` block compiled from the
+sign-off page's line annotations; it reaches the child run's `revisions.md`
+and RFC like the rest of the note.
 
 ### Failure handoff and retry
 
@@ -484,6 +487,58 @@ The first successful request returns HTTP 200.
   }
 }
 ```
+
+### Sign-off diff
+
+`GET /api/runs/{id}/diff` returns a run's code changes for the sign-off page.
+It is the two-dot tree difference between the run's `start_sha` and
+`result_sha`, whatever the run status; a revision's `start_sha` is its
+parent's `result_sha`, so a revision shows its own increment. The route only
+reads Git objects, the state store and the run's review artifacts: it creates
+or removes no worktree, changes no ref, writes no event, run row, task,
+milestone or run file. An unknown run returns `404`.
+
+| Query | Success |
+| --- | --- |
+| None. | `200 {"run_id", "base_sha", "head_sha", "totals": {"files", "additions", "deletions"}, "files": [<file>]}`. `files` is empty when both commits have the same tree. |
+| `file=<path>` | The same shape with only that file and its complete hunks; `totals` still covers the whole run. A `file` that is not exactly one of the changed paths, or more than one `file`, returns `400`. |
+
+A file has `path`, `status` (`added`, `modified` or `deleted`; a rename is a
+deletion and an addition), `binary`, `additions`, `deletions`, `priority`,
+`reasons`, `task_ids`, `milestone_ids`, `hunks`, `deferred` and `truncated`. A
+hunk has `old_start`, `old_lines`, `new_start`, `new_lines`, `header` and
+`lines`; a line has `type` (`context`, `add` or `del`), `old` and `new` line
+numbers (`null` on the side it does not exist), `text`, and `"clipped": true`
+when the text was cut. A binary file has `hunks: null` and zero counts; a
+change without hunks has `hunks: []`.
+
+`reasons` lists the file's marks, then its category: `review_flagged`
+(`source: "task" | "milestone"`, `id`; a blocking issue of a stored or raw
+review verdict names the file), `reworked` (`task_id`, or `milestone_id` and
+`round` for a remediation commit on a milestone branch that still exists) and
+`core_task` (`task_id` of a critical task, production code only), followed by
+`docs`, `test`, or `routine` for production code without marks. `priority` is
+1 for `review_flagged`, 2 for `reworked`, 3 for `core_task`, 4 for tests and
+production code, and 5 for documents and generated files. Files are sorted by
+priority, then by changed lines (most first), then by path. `task_ids` follow
+`task_changes` events in first-seen order; `milestone_ids` follow plan order.
+
+| Size limit | Value | Effect |
+| --- | --- | --- |
+| Changed lines of one file (`--numstat` additions plus deletions) | 800 | The default response has `hunks: null` and `deferred: true` for the file. |
+| Changed lines of the files inlined in the default response, in sorted order | 6,000 | The file that would pass the total and every later file are `deferred`. |
+| Characters of one line | 2,000 | The text is cut and the line has `"clipped": true`. |
+| Lines of a file loaded with `file` | 20,000 | Lines are cut at a line boundary and `truncated` is `true`; the last hunk header can count more lines than are returned. |
+
+When no diff is available the route returns
+`409 {"error": string, "code": "DIFF_UNAVAILABLE", "reason": string}`. The
+first matching reason applies:
+
+| `reason` | Condition |
+| --- | --- |
+| `legacy_run` | The run has no `start_sha`. |
+| `no_result` | The run has no `result_sha`. |
+| `commits_missing` | The start or result commit is not in the repository. |
 
 ## Run events
 
