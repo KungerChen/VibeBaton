@@ -350,3 +350,8 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261210-115042-p22-m2-cli-startup | 2026-12-10 | Phase 22 M2 修复场景执行与核心审核的 CLI 启动失败回退 | [LOG.md](LOG.md#20261210-115042-p22-m2-cli-startup) | 定向和全量门禁通过，待复审与用户验收
 20261210-131837-p22-m2-cli-recovery | 2026-12-10 | Phase 22 M2 统一 CLI 失败回退，补全审核证据并绑定合入 SHA | [LOG.md](LOG.md#20261210-131837-p22-m2-cli-recovery) | 两项门禁通过，复审发现启动参数错误
 20261210-145503-p22-m2-env-startup | 2026-12-10 | Phase 22 M2 回退启动参数错误，补齐精简流程模型断言 | [LOG.md](LOG.md#20261210-145503-p22-m2-env-startup) | 定向和全量门禁通过，待复审与用户验收
+20261210-063500-p22-launch | 2026-12-10 | Phase 22 发车（overnight，种子引擎谱系路径，起点 a7d1b68） | [LOG.md:4922](LOG.md#20261210-063500-p22-launch) | 本条提交
+20261210-154000-p22-manual-merge | 2026-12-10 | Phase 22 自举 M2 三连退回熔断后完成 M2–M4、独立复核、合入与人工复测 | [LOG.md:4928](LOG.md#20261210-154000-p22-manual-merge) | a63357d 与本条记录
+20261210-160000-fix-no-terminal-assistant-reopen | 2026-12-10 | 合入修复分支：消除探测子进程终端闪现与助手重开卡顿 | [LOG.md:4948](LOG.md#20261210-160000-fix-no-terminal-assistant-reopen) | 313294f 与本条记录
+20261210-160500-fix-milestone-remediation-display | 2026-12-10 | 修复里程碑修复轮在施工画布与时间线上不可见的问题 | [LOG.md:4956](LOG.md#20261210-160500-fix-milestone-remediation-display) | e37d584 与本条记录
+20261210-160600-next-steps-candidates | 2026-12-10 | 下一步分析补充对照 Mira、T3 Code、Orca 的候选项 | [LOG.md:4965](LOG.md#20261210-160600-next-steps-candidates) | 0ff9e13 与本条记录

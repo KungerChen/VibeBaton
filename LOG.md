@@ -4918,3 +4918,52 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 3 项相关用例通过。定向门禁 `python scripts/run_tests_parallel.py test_scene_mode_engine test_allocation test_reviewer_fallback test_auth_failed test_e2e_pipeline test_engine_lean_flow test_engine_project_size test_engine_poll_and_cleanup` 退出码为 0，8 个模块共 126 项首轮通过，耗时 120.359 秒。
 - 全量门禁 `python scripts/run_tests_parallel.py` 退出码为 0，209 个模块共 2694 项，16 项跳过，0 个失败模块，耗时 537.956 秒。场景路由模块 42 项首轮通过。`test_conflict_resolver_engine` 首轮超时，单独复跑 4 项通过，门禁记为 `FLAKY`。
 - `git diff --check` 通过。验证使用本地子进程启动校验、模拟模型回复和隔离运行。改动留在当前里程碑工作树，已自测，待里程碑复审与用户验收。
+
+<a id="20261210-063500-p22-launch"></a>
+### [20261210-063500-p22-launch] Phase 22 发车（overnight，种子引擎谱系路径）
+
+- **起点**：`a7d1b68`（`pre-rfc-p22-20261210` 打在 `f2a8a7e`），`.bootstrap-runner` 与 `a7d1b68` 核心模块逐文件一致。
+- **做法**：发车前 `baton doctor` 七个供应方就绪，规划、核心执行、里程碑评审三个角色冒烟调用正常；以 `PYTHONPATH=.bootstrap-runner\src` 在 `7862` 起隐藏窗口 Studio，调 `POST /api/runs/start`（`rfc_path: ".baton/00_RFC.md"`, `mode: "overnight"`, `launch_request_id: "p22-scene-mode-20261210-0635"`），创建运行 `run-request-706a41b78dab84bcd32576e42256138250d119ef004597381709c928b57c5fbf`（简称 `7c5fbf`），生成 4 个里程碑、15 个任务（M1 纯函数 3、M2 引擎路由 3、M3 接口与发车 3、M4 Studio 6），随后关闭 `7862`。按硬规则运行期间不往 `main` 提交。
+
+<a id="20261210-154000-p22-manual-merge"></a>
+### [20261210-154000-p22-manual-merge] Phase 22 自举 M2 三连退回触发熔断后完成 M2–M4、独立复核、合入与人工复测
+
+- **起因**：自举运行 `7c5fbf` 的 M1 在 1 轮修复后通过；M2 三个任务全部完成且每次机械门禁（209 个模块 2,685–2,694 项测试）均通过，但在里程碑评审中连续三次被退回（后两次已按 `diagnosis_1`、`diagnosis_2` 带诊断说明重试；期间上一外部会话退出连带终止原 `7860` 与守护进程，已改由 WMI `Win32_Process.Create` 脱离会话作业对象重启 `7860` 并救回第 1 次重试末轮已完成的修复提交，同时撤销两处越界修改既有测试的文件以严格遵守 RFC Goal 7）。第 3 次退回（事件 `5663`–`5668`，`diagnosis_3`）评审继续在任务运行中途构造热加载删除提供方与角色等故障注入场景。按交接文档与 P21 三次熔断先例停止自动重试，在用户 10 小时全权授权下转入独立工作树完成收尾与合入。
+- **M2 收尾 + M3 + M4 完成**（分支 `p22-manual-finish`，基于 `milestone/7c5fbf-m2` 的 `e720d0d`）：
+  - **M2 热加载一致性加固**（`9cd4aa6`）：`engine.py` 在 `_execute_task` 单轮尝试内固定同一份 `cfg` 快照（分配、核心任务新增场景审核与 `_run_review`/`_invoke_role` 共用该快照），防止任务中途 `baton.toml` 热加载导致 `KeyError` 或丢失回退边界；`tests/test_scene_mode_engine.py` 增加热加载一致性用例（43 项全过）。
+  - **M3 存储、接口与发车契约**（`9cd4aa6`）：`studio_settings.py` 新增 `load_scene_mode` / `save_scene_mode`（`unset` | `on` | `off` + 自定义表，与既有 `cli_scan_cache_minutes`、`anthropic_workspace_id` 共存互不覆盖）；`web_server.py` 新增 `GET / PUT /api/scene-mode`、`POST /api/runs/start` 的 `scenes` 校验与就绪过滤落盘（写入 `guided_launch_selection.scenes = {version: 1, table}`，全空表不写键），`POST /api/runs/{id}/revise` 拒绝 `scenes` 字段并原样继承源运行的 `scenes`；更新 `docs/guided2/session_contract.md`；新增 `tests/test_scene_mode_settings.py`（4 项）与 `tests/test_scene_mode_api.py`（8 项）。
+  - **M4 Studio 前端与契约防冲突**（`56d6f31`）：新增 `SceneModeOffer.tsx`（首次满足 ≥2 家 ≥4 可用模型且无互斥浮层时提醒一次；仅点「开启」或「保持关闭」才落盘，Esc 仅当次收起，初始焦点落标题）、`SceneModeSettings.tsx`（挂在「设置 → 本机数据 → 已保存的阵容」，支持单格工具/型号与档位调整、「沿用阵容」、不可用型号原样显示与「恢复推荐分工」）、`taskDomain.ts`；接线 `App.tsx`、`GuidedWorkbench.tsx`、`GuidedBrainstormStep.tsx`、`GuidedLaunchBar.tsx`（发车栏与确认卡展示场景模式说明及「调整」入口）、`liveRunGraph.ts`、`flowAdapter.ts`、`BatonNode.tsx`（任务卡领域徽章与 `task_scene_review_unresolved` 结束审核态）、`ContextDrawer.tsx`、`liveEvents.ts`、`messages.ts`。严格避开主工作区另一会话未提交改动所在的 `SETTINGS_*` 与两个引导组件头部/动效位置。新增 5 个测试文件并扩展 7 个测试文件，既有测试断言零删改。
+- **独立复核与门禁**：
+  - 独立子代理对照 RFC「评审口径」「必须保证与只需接受」清单、Goal 7（既有测试零修改）、三文件防冲突约束及验收标准 1–17 逐项盲审 diff，结论 **`PASS`（0 阻断）**。
+  - 全量门禁：`python scripts/run_tests_parallel.py` **211 个模块 2,701 项通过，0 失败，0 FLAKY**（跳过 11）；`npm.cmd --prefix web test` **170 个文件 2,495 项通过**；`npm.cmd --prefix web run typecheck` **0 错误**；`npm.cmd --prefix web run build -- --configLoader runner` 构建通过。
+- **合入与记录**：
+  - 主工作区另一会话的 15 个已跟踪改动文件 + 6 个未跟踪文件先按字节与 SHA-256 清单备份到仓库外，再分两条 stash（未跟踪、已跟踪）暂存。
+  - `git merge --no-ff p22-manual-finish` 合入 `main`（提交 **`a63357d`**）并推送 `origin/main`；向状态库 `7c5fbf` 写入 `manual_merge_recorded` 事件；先 `cmd /c rmdir` 解除 `web\node_modules` 联接，再移除临时工作树与分支。
+- **验收第 18 条人工复测（隔离端口 `7865` + 真实浏览器走查）**：
+  - 用独立临时凭证目录（空 `studio_settings.json` + 只读拷贝本机模型目录与榜单缓存）和临时 Git 仓库在 `7865` 起 Studio，浏览器打开 `http://127.0.0.1:7865/#/blueprint`：自动弹出一次「开启场景模式？」（13 个可用模型、来自 4 家，后端/前端/文案 × 核心/批量共 12 格默认分工全部对齐用户给定型号）；点「开启」后刷新不再弹出。
+  - 在中文界面粘贴同时含后端核心、后端批量、前端核心、文案批量 4 个任务的中等规模 RFC 并按默认推荐发车：发车栏与确认卡均显示「场景模式已开启：执行和逐任务审核按任务类型分配，不可用时切回阵容。」及「调整」按钮；时间线记录 `任务领域已确定`（2 后端、1 前端、1 文案）；`task_allocated` 分别命中 `backend_core`（`codex_sub:gpt-6.2-sol@high+fast`）、`backend_bulk`（`dsh_opencode:deepseek-v4.1-flash@max`）、`frontend_core`（`claude_sub:claude-opus-5-5@high`）、`copy_bulk`（`agy_sub:gemini-4-hydrogen@high`）；核心任务 `M1-T1`（`gpt-6.2-astra@xhigh`）与 `M1-T3`（`claude-fable-5-2@high`）及两个批量任务均完成逐任务场景审核，施工画布 4 张任务卡均渲染 `后端` / `前端` / `文案` 徽章与 `微审 … ✓`（截图留档）；复测后关闭 `7865` 并清理临时目录，未触碰 `7860` 与用户本机 `studio_settings.json`。
+  - 在「设置 → 本机数据 → 已保存的阵容」中修改「后端核心的审核思考档位」为 `medium` 后「恢复推荐分工」按钮激活，点击后恢复 `xhigh` 并重新禁用；关闭「场景模式」开关后不刷新直接返回蓝图页准备发车，发车栏与确认卡中的场景模式提示立即消失。
+- **留待用户回来复核**：RFC 末尾 11 项决策（全取推荐值 A）、Gemini 文案顾问未采纳的两条建议（中文改名「任务分工」、执行列放审核列前）、本机 `.baton/baton.toml` 是否补跨供应方 `fallback`，以及确认本期有效后再更新中英文 `README`。
+
+<a id="20261210-160000-fix-no-terminal-assistant-reopen"></a>
+### [20261210-160000-fix-no-terminal-assistant-reopen] 合入修复分支：消除探测子进程终端闪现与助手重开卡顿
+
+- **内容**：按交接顺序将 `fix/studio-no-terminal-and-assistant-reopen`（`37e2494`、`d8cdb81`、`7d442f3`）合入 `main`（合并提交 **`313294f`**，`web_server.py` 自动无冲突合并）：
+  - CLI 探测与安装、凭据校验、模型列表探测、助手读 Git、选文件夹对话框统一加隐藏控制台窗口参数，新增静态与运行期扫描测试 `tests/test_no_console_window.py`（有意保留登录终端、资源管理器与浏览器窗口）。
+  - 助手重开时保留上次成功的模型发现结果并在后台静默刷新，工作区核对改调轻量 `/api/workspace/info?identity=1`（不跑 Git），重开到可输入由 1.1–2.2 秒降至约 15 毫秒。
+- **验证与清理**：`python scripts/run_tests_parallel.py` **212 个模块 2,708 项通过，0 失败，0 FLAKY**（跳过 10）；`npm.cmd --prefix web test` **170 个文件 2,497 项通过**；`npm.cmd --prefix web run typecheck` 通过。推送 `origin/main` 后，先 `cmd /c rmdir` 仅解除 `D:\Projects\VibeBaton-fixes\web\node_modules` 目录联接，再移除 `../VibeBaton-fixes` 工作树并删除分支。
+
+<a id="20261210-160500-fix-milestone-remediation-display"></a>
+### [20261210-160500-fix-milestone-remediation-display] 修复里程碑修复轮在施工画布与时间线上不可见的问题
+
+- **起因**：Phase 20 引入 `milestone_fix_round` / `milestone_fix_round_voided` 后，`liveRunGraph.ts` 仅按 `ms.status`（修复期间仍为 `RUNNING`）把里程碑节点渲染成 `L1 里程碑审校 · 运行中`，且不带 `task_id` 的里程碑级 `critical_executor` 调用未挂到里程碑节点，`deriveLiveRoleStates` 也把活跃角色误记为 `milestone_reviewer`；`liveEvents.ts` 未登记上述两个事件的名称与中文摘要。
+- **改动**（提交 **`e37d584`**，先写失败复现测试再实现）：
+  - `web/src/engine/liveRunGraph.ts`：新增 `extractMilestoneRemediation` 追踪每个里程碑的 `milestone_fix_round`、里程碑级 `role_invoked`/`role_completed`、`milestone_fix_applied`、`milestone_fix_round_voided`、`milestone_passed` 与 `failure_retried`。修复轮进行期间（直到新一轮 `milestone_reviewer` 调用开始、修复轮作废或里程碑通过），`live-ms-<id>` 节点状态标为 `retrying`（中文「重试中」/ 英文 `RETRY`），角色与模型切换为实际修复执行者（如 `critical_executor` / `OpenAI Codex / gpt-6.2-sol@high+fast`），`config.fix_round` 与标题后缀标明 `（第 N 轮修复）` / `(Fix #N)`（超长标题截断保留轮次后缀）；`deriveLiveRoleStates` 同步将修复执行者标为 `retrying`、复审开始后标为 `passed` 并恢复 `milestone_reviewer` 为 `active`。
+  - `web/src/i18n/liveEvents.ts`：补齐 `milestone_fix_round`（`开始里程碑修复` / `Milestone Fix Started`）与 `milestone_fix_round_voided`（`修复轮不计次` / `Milestone Fix Voided`）的事件名、兜底摘要及带轮次号/原因（登录失效、门禁无法启动）的中英消息格式化。
+- **验证**：`liveEvents.test.ts` 与 `liveRunGraph.test.ts` 新增 4 项复现用例先红后绿；前端全量 **170 个文件 2,501 项测试通过**，`tsc --noEmit` 0 错误；已推送 `origin/main`。
+
+<a id="20261210-160600-next-steps-candidates"></a>
+### [20261210-160600-next-steps-candidates] 下一步分析补充对照 Mira、T3 Code、Orca 的候选项
+
+- **改动**（提交 **`0ff9e13`**）：在 `docs/NEXT_STEPS_ANALYSIS.md` 新增第 9 节，按用户已确认结论写入 Phase 23 两项候选（「人工接手再交还」「签收页看 diff、逐行批注并用确定性事实排序」）、后续排期五项（「换模型重试」并入 P23、配额可见与停到重置时间、实时输出 + 收件箱卡住任务数、任务工作树预置随外部试点推进、手机最小闭环待外网认证后做）、四项不建议照搬项及三家对照来源（`pingdotgg/t3code`、`stablyai/orca`、`mira.pro`）；已推送 `origin/main`。
+
