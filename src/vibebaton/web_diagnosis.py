@@ -17,14 +17,16 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import diagnosis
 from .config import BatonConfig, DiagnosisSettings, HotReloadConfig
-from .db import StateStore
+from .db import RetriedTasks, StateStore
 from .diagnosis import DiagnosisError, DiagnosisSkipped
 from .schemas import RunStatus
 
 # Serializes the in-progress check with the start event across request threads.
 _START_LOCK = threading.Lock()
 _SETTINGS_KEYS = ("auto_on_failure", "auto_apply")
-_RETRY_KEYS = ("note", "note_source", "diagnosis_id", "idempotency_key", "scope_extension", "gate_timeout_sec")
+_RETRY_KEYS = (
+    "note", "note_source", "diagnosis_id", "idempotency_key", "scope_extension", "gate_timeout_sec", "retry_model",
+)
 
 
 def _not_found(run_id: str) -> tuple[int, dict[str, Any]]:
@@ -156,25 +158,39 @@ def retry_options(payload: dict[str, Any]) -> dict[str, Any]:
     unknown = sorted(set(payload) - set(_RETRY_KEYS))
     if unknown:
         raise _BadRequest(f"Unknown retry field(s): {', '.join(unknown)}")
-    return {key: payload[key] for key in _RETRY_KEYS if payload.get(key) is not None}
+    return {key: payload[key] for key in _RETRY_KEYS if key in payload
+            and (key == "retry_model" or payload[key] is not None)}
 
 
-def retry_replay(store: Any, run_id: str, options: dict[str, Any]) -> dict[str, Any] | None:
+def retry_replay(
+    store: StateStore, run_id: str, options: dict[str, Any], *, handoff_mode: bool = False,
+) -> dict[str, Any] | None:
     """The response to a retry whose idempotency_key was already used, or ``None``."""
     key = options.get("idempotency_key")
     retried = diagnosis.find_retry_replay(store.get_events(run_id, limit=-1), key) if key is not None else None
     if retried is None:
         return None
-    return {"run_id": run_id, "status": store.get_run(run_id)["status"], "retried_tasks": retried.get("task_ids") or [],
+    run = store.get_run(run_id)
+    if run is None:
+        return None
+    if (retried.get("mode") == "handoff") != handoff_mode:
+        mode = "non-handoff retry" if handoff_mode else "handoff"
+        raise DiagnosisError("idempotency_key_conflict", f"idempotency_key was already used for a {mode}.")
+    return {"run_id": run_id, "status": run["status"], "retried_tasks": retried.get("task_ids") or [],
             "applied": retried.get("applied"), "replayed": True}
 
 
-def retry_failed_run(store: Any, run_id: str, options: dict[str, Any]) -> Any:
+def retry_failed_run(
+    store: StateStore, run_id: str, options: dict[str, Any], cfg: BatonConfig | None = None,
+    *, before_retry: Callable[[], None] | None = None, resume_message: str | None = None,
+) -> RetriedTasks:
     """``store.retry_failed_run`` with a rejected option as 400, or 409 DIAGNOSIS_STALE."""
     from .web_server import _BadRequest, _LineageError
 
     try:
-        return store.retry_failed_run(run_id, **options)
+        return store.retry_failed_run(
+            run_id, cfg=cfg, before_retry=before_retry, resume_message=resume_message, **options,
+        )
     except DiagnosisError as exc:
         if exc.code == "diagnosis_stale":
             raise _LineageError("DIAGNOSIS_STALE", str(exc)) from exc

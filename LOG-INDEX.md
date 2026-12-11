@@ -362,3 +362,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261210-190811-p23-m1-sync-approval-cleanup | 2026-12-10 | Phase 23 M1 同步审批在回复成功前释放执行锁 | [LOG.md](LOG.md#20261210-190811-p23-m1-sync-approval-cleanup) | 两项门禁通过，待复审和用户验收
 20261210-204000-p23-m1-takeover-retry-safety | 2026-12-10 | Phase 23 M1 接手目录保护、重试状态恢复与换模型派发 | [LOG.md](LOG.md#20261210-204000-p23-m1-takeover-retry-safety) | 两项门禁通过，待复审和用户验收
 20261210-221508-p23-m1-takeover-resume | 2026-12-10 | Phase 23 M1 构建产物卸载、独立工作树隔离与模型升档恢复 | [LOG.md](LOG.md#20261210-221508-p23-m1-takeover-resume) | 两项门禁通过，待复审和用户验收
+20261211-063400-p23-m2-http-remediation | 2026-12-11 | Phase 23 M2 重试草稿保护、事务内恢复准入、换模型就绪刷新 | [LOG.md](LOG.md#20261211-063400-p23-m2-http-remediation) | 两项门禁通过，待复审和用户验收
+20261211-080237-p23-m2-handoff-ref | 2026-12-11 | Phase 23 M2 校验并锁定交还提交 | [LOG.md](LOG.md#20261211-080237-p23-m2-handoff-ref) | 两项门禁通过，待复审和用户验收

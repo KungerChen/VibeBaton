@@ -5041,3 +5041,24 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 定向门禁首轮的接手模块有一条 mock 断言仍使用旧卸载参数，脚本自动复跑在断言更新前已启动。补齐断言后重新执行指定命令，退出码 0。6 个模块共 164 项通过，接手模块 63 项，耗时 628.321 秒。
 - 全量门禁 `python scripts/run_tests_parallel.py` 退出码 0，214 个模块共 2,772 项，跳过 16 项，耗时 2,737.569 秒。接手模块首轮使用旧断言，单独复跑使用更新后的测试，63 项全部通过。其余首轮失败的 8 个模块也全部复跑通过。脚本将 9 个模块标为 FLAKY。
 - 其余复跑模块为 `test_assistant_actions`、`test_assistant_cards_api`、`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_lineage_e2e`、`test_wave1_engine_git_db`。与 Phase 23 立项提交 `8774a43` 比对，立项时已有测试零修改。状态为已自测，待里程碑复审和用户验收。
+
+<a id="20261211-063400-p23-m2-http-remediation"></a>
+### [20261211-063400-p23-m2-http-remediation] Phase 23 M2 HTTP 契约复审修复
+
+- 2026-12-11 06:34 PST，在 `baton/822ee3/ms-m2` 修复评审列出的三项阻塞，开放范围延期为 0 项。初始工作树干净，基线为 `7b26ff3`。
+- `web_server.py`、`web_diagnosis.py`、`db.py` 让重试和交还共用恢复准入检查。SQLite 写事务在卸载前检查执行锁、停止请求、后台终审、人工决策、旧式待签收记录和同仓活动运行。受保护卸载复查晚到草稿，事务提交 `RUNNING` 状态和恢复事件后启动守护进程。
+- 换模型 POST 绕过 CLI 就绪缓存，GET 使用正常缓存策略。`docs/guided2/session_contract.md` 记录错误码、状态副作用与调用顺序，HTTP 契约增加换模型重试示例。
+- `tests/test_handoff_and_retry_model_api.py` 使用隔离 Git 仓库、真实 SQLite 与就绪缓存，以及模拟 CLI 和守护进程。基线 21 项中有 4 项按预期失败，覆盖晚到草稿及认证过期时错误返回 200，以及两类 `RUN_BUSY` 响应后接手目录已被卸载。另加交还检查提交期间出现停止请求的用例，验证事务内重新准入。
+- 指定定向门禁通过，5 个模块共 232 项，含接手 API 22 项，用时 130.440 秒。将契约示例的 JSON 请求发往隔离 HTTP 服务，实际响应逐字段匹配示例，接手目录已释放。Python 编译检查与 `git diff --check` 通过。
+- 全量门禁 `python scripts/run_tests_parallel.py` 退出码 0，215 个模块共 2,796 项，跳过 16 项，用时 2,170.250 秒。8 个并行首轮失败的模块均单独复跑通过，脚本标记为 FLAKY，分别是 `test_assistant_actions`、`test_assistant_cards_api`、`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_lineage_e2e`、`test_wave1_engine_git_db`。
+- 已自测，待里程碑复审和用户验收。接手 API 验证使用模拟提供方和守护进程，实际账号与守护进程的恢复流程待验收。
+
+<a id="20261211-080237-p23-m2-handoff-ref"></a>
+### [20261211-080237-p23-m2-handoff-ref] Phase 23 M2 校验交还提交
+
+- 2026-12-11 08:02 PST，在 `baton/822ee3/ms-m2` 修复复审指出的交还提交竞态，基线为 `2169523`。评审未列出开放范围延期项。
+- `web_server.py` 在 SQLite 事务内复用 Git 引用锁。里程碑分支指向已检查的提交时才释放接手目录，引用锁持有到事务提交。分支回到基准返回 `409 NO_HANDOFF_COMMIT`，分支改指其他提交或消失返回 `409 INVALID_HANDOFF_BASE` 并提示刷新。
+- `tests/test_handoff_and_retry_model_api.py` 用隔离 Git 仓库、真实 HTTP/SQLite 和模拟守护进程复现。修复前，分支重置到基准和移至新提交都错误返回 `200`。修复后三项回归通过，覆盖两类冲突的状态保留、刷新后复用幂等键成功交还，以及记录交还事件时外部 Git 进程无法移动引用。
+- `docs/guided2/session_contract.md` 记录冲突响应、事务顺序和刷新重试示例。定向门禁 5 个模块共 235 项通过，用时 157.008 秒。终审模块的两项引用锁专项测试通过。
+- 全量门禁 `python scripts/run_tests_parallel.py` 退出码 0，215 个模块共 2,799 项，跳过 16 项，用时 2,410.235 秒。以下 9 个模块首轮失败、单独复跑通过，脚本标为 FLAKY：`test_assistant_actions`、`test_assistant_cards_api`、`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_guided_lineage_api`、`test_lineage_e2e`、`test_wave1_engine_git_db`。接手 API 25 项、接手引擎 65 项、后台终审 41 项均在首轮通过。
+- `git diff --check` 通过。工作树保留本轮未提交差异，回退参考为 `2169523`。已自测，待里程碑复审和用户验收。此次 HTTP 回归使用真实 Git 和 SQLite、模拟守护进程。

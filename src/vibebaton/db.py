@@ -338,6 +338,10 @@ class ActiveRunError(ValueError):
     """A conflicting run, executor, or pending stop prevents this operation."""
 
 
+class RunNotFailedError(ValueError):
+    """A failed-run transition was requested after the run left FAILED."""
+
+
 class RetriedTasks(list[str]):
     """The task IDs a retry reset or resolved, plus what it applied (``None`` for a plain retry)."""
 
@@ -1060,31 +1064,35 @@ class StateStore:
                      (run_id, message, now))
         return message
 
+    def _ensure_resume_admission(self, conn: sqlite3.Connection, row: sqlite3.Row) -> None:
+        """Check blockers shared by normal resumption and resumption from FAILED."""
+        run_id = row["id"]
+        self._ensure_no_background_approval(conn, run_id)
+        self._reap_stale_locks_in_conn(conn)
+        if self._executor_or_stop_pending(conn, run_id):
+            raise ActiveRunError(f"Run {run_id} is stopping or still has an executor")
+        open_decisions = self._list_open_decisions_in_conn(conn, run_id)
+        signoff = self._pending_milestone_signoff(conn, run_id)
+        if any(item["decision_kind"] == "milestone_signoff" for item in open_decisions) or (
+            signoff is not None and not json.loads(signoff["payload_json"]).get("decision_id")
+        ):
+            raise ActiveRunError(f"Run {run_id} requires milestone signoff before resuming")
+        if open_decisions:
+            raise ActiveRunError(f"Run {run_id} has open human decisions")
+        conflict = self._conflicting_run(conn, row)
+        if conflict:
+            raise ActiveRunError(f"Repository already has active run {conflict}")
+
     def resume_run(self, run_id: str) -> None:
         """Atomically resume a settled run after any pending milestone signoff."""
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            self._ensure_no_background_approval(conn, run_id)
-            self._reap_stale_locks_in_conn(conn)
             row = self._find_run_row(conn, run_id)
             if not row:
                 raise ValueError(f"Run '{run_id}' not found")
             if row["status"] in _TERMINAL_RUN_STATUSES:
                 raise RunTerminalError(run_id, row["status"])
-            if (conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
-                or conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()):
-                raise ActiveRunError(f"Run {run_id} is stopping or still has an executor")
-            open_decisions = self._list_open_decisions_in_conn(conn, run_id)
-            signoff = self._pending_milestone_signoff(conn, run_id)
-            if any(item["decision_kind"] == "milestone_signoff" for item in open_decisions) or (
-                signoff is not None and not json.loads(signoff["payload_json"]).get("decision_id")
-            ):
-                raise ActiveRunError(f"Run {run_id} requires milestone signoff before resuming")
-            if open_decisions:
-                raise ActiveRunError(f"Run {run_id} has open human decisions")
-            conflict = self._conflicting_run(conn, row)
-            if conflict:
-                raise ActiveRunError(f"Repository already has active run {conflict}")
+            self._ensure_resume_admission(conn, row)
             conn.execute("UPDATE runs SET status = ?, updated_at = ? WHERE id = ?",
                          (RunStatus.RUNNING.value, time.time(), run_id))
 
@@ -1104,10 +1112,12 @@ class StateStore:
         retry_model: str | None = None,
         cfg: BatonConfig | None = None,
         before_retry: Callable[[], None] | None = None,
+        resume_message: str | None = None,
     ) -> RetriedTasks:
-        """Reopen a FAILED run as PAUSED: failed tasks and milestones go back to PENDING with fresh retry budgets.
+        """Reopen a FAILED run: failed tasks and milestones go back to PENDING with fresh retry budgets.
 
-        Returns the reset task IDs. The caller resumes the run afterwards. The optional parts (a
+        Returns the reset task IDs. By default the run is left PAUSED. With ``resume_message`` it
+        becomes RUNNING and records ``run_resumed`` in the same transaction. The optional parts (a
         note for the next prompt, a scope extension, a longer gate timeout, a model override) are validated and
         recorded as events in the same transaction; a known ``idempotency_key`` returns the earlier
         result without writing. ``before_retry`` runs after validation and before writing the retry.
@@ -1136,13 +1146,8 @@ class StateStore:
                         )
                     return RetriedTasks(replay.get("task_ids") or [], applied=replay.get("applied"), replayed=True)
             if row["status"] != RunStatus.FAILED.value:
-                raise ValueError(f"Run {run_id} is {row['status']}, not FAILED")
-            if (conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
-                    or conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()):
-                raise ActiveRunError(f"Run {run_id} is stopping or still has an executor")
-            conflict = self._conflicting_run(conn, row)
-            if conflict:
-                raise ActiveRunError(f"Repository already has active run {conflict}")
+                raise RunNotFailedError(f"Run {run_id} is {row['status']}, not FAILED")
+            self._ensure_resume_admission(conn, row)
             plan = None
             if extended:
                 plan = diagnosis.plan_retry(
@@ -1169,8 +1174,9 @@ class StateStore:
             )
             conn.execute("UPDATE milestones SET status = ?, updated_at = ? WHERE run_id = ? AND status = ?",
                          (TaskStatus.PENDING.value, now, run_id, TaskStatus.FAILED.value))
+            status = RunStatus.RUNNING if resume_message is not None else RunStatus.PAUSED
             conn.execute("UPDATE runs SET status = ?, finished_at = NULL, updated_at = ? WHERE id = ?",
-                         (RunStatus.PAUSED.value, now, run_id))
+                         (status.value, now, run_id))
 
             def insert(kind: str, message: str, payload: dict[str, Any], task_id: str | None = None) -> int:
                 cursor = conn.execute(
@@ -1211,6 +1217,8 @@ class StateStore:
                 if retry_model is not None:
                     applied["retry_model"] = payload["retry_model"] = plan["retry_model"]
             insert("failure_retried", f"Retrying failed run ({', '.join(task_ids) or 'no failed tasks'})", payload)
+            if resume_message is not None:
+                self._log_event_in_conn(conn, run_id, "run_resumed", actor=actor, message=resume_message)
         return RetriedTasks(task_ids, applied=applied)
 
     def interrupt_retry_for_takeover(self, run_id: str, reason: str) -> bool:
@@ -1278,8 +1286,15 @@ class StateStore:
         handoff_sha: str,
         note: str | None = None,
         idempotency_key: str | None = None,
+        before_return: Callable[[], None] | None = None,
+        resume_message: str | None = None,
     ) -> RetriedTasks:
-        """Record a verified manual commit and pause the failed run for resumption."""
+        """Record a verified manual commit and reopen the failed run.
+
+        Run ``before_return`` after validating admission and the milestone, inside the write
+        transaction. With ``resume_message`` the run becomes RUNNING and records ``run_resumed``.
+        Otherwise it is left PAUSED.
+        """
         from . import diagnosis  # diagnosis imports this module
 
         with self._connect() as conn:
@@ -1311,16 +1326,8 @@ class StateStore:
                     return RetriedTasks(replay.get("task_ids") or [], applied=replay.get("applied"), replayed=True)
 
             if row["status"] != RunStatus.FAILED.value:
-                raise ValueError(f"Run {run_id} is {row['status']}, not FAILED")
-            if self._list_open_decisions_in_conn(conn, run_id):
-                raise ActiveRunError(f"Run {run_id} has open human decisions")
-            self._reap_stale_locks_in_conn(conn)
-            if (conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
-                    or conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()):
-                raise ActiveRunError(f"Run {run_id} is stopping or still has an executor")
-            conflict = self._conflicting_run(conn, row)
-            if conflict:
-                raise ActiveRunError(f"Repository already has active run {conflict}")
+                raise RunNotFailedError(f"Run {run_id} is {row['status']}, not FAILED")
+            self._ensure_resume_admission(conn, row)
 
             now = time.time()
             milestone = conn.execute(
@@ -1329,6 +1336,8 @@ class StateStore:
             )
             if milestone.rowcount != 1:
                 raise ValueError(f"Run {run_id} has no milestone {milestone_id!r}")
+            if before_return is not None:
+                before_return()
 
             failed_tasks = (run_id, milestone_id, TaskStatus.FAILED.value)
             resolved_task_ids = [r["id"] for r in conn.execute(
@@ -1341,8 +1350,9 @@ class StateStore:
             )
             conn.execute("UPDATE milestones SET status = ?, updated_at = ? WHERE run_id = ? AND status = ?",
                          (TaskStatus.PENDING.value, now, run_id, TaskStatus.FAILED.value))
+            status = RunStatus.RUNNING if resume_message is not None else RunStatus.PAUSED
             conn.execute("UPDATE runs SET status = ?, finished_at = NULL, updated_at = ? WHERE id = ?",
-                         (RunStatus.PAUSED.value, now, run_id))
+                         (status.value, now, run_id))
 
             receipt = {"branch_name": branch_name, "baseline_sha": baseline_sha, "handoff_sha": handoff_sha}
             applied = {"handoff_sha": handoff_sha, "note": clean_note}
@@ -1363,6 +1373,8 @@ class StateStore:
                     "diagnosis_id": None, "idempotency_key": idempotency_key, "applied": applied,
                 },
             )
+            if resume_message is not None:
+                self._log_event_in_conn(conn, run_id, "run_resumed", actor="human", message=resume_message)
         return RetriedTasks(resolved_task_ids, applied=applied)
 
     def open_decision(

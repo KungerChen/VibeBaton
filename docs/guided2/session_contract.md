@@ -344,6 +344,147 @@ advance the session. A session write failure after a run starts returns `500`
 with its `run_id`; retry a keyed launch with the same key to restore the session.
 For a revision, inspect the returned child `run_id` before taking another action.
 
+### Failure handoff and retry
+
+These routes act on a `FAILED` run in the server's selected workspace. An
+unknown run returns `404`. Conflicts return `409 {"error": string, "code": string}`;
+`WORKTREE_DIRTY` also carries `dirty_files`.
+
+| Method and route | Request | Success |
+| --- | --- | --- |
+| `GET /api/runs/{id}/handoff` | None. | `200 {"run_id", "handoff": <handoff object> \| null, "failed_models": [string], "retry_models": [option]}`. |
+| `POST /api/runs/{id}/handoff` | `{"action": "prepare" \| "return", "note"?: string, "idempotency_key"?: string}`. | `prepare`: `200 {"run_id", "handoff": <handoff object>}`. `return`: `200 {"run_id", "status": "RUNNING", "milestone_id", "handoff_sha", "retried_tasks", "daemon_pid", "applied"}`. |
+| `POST /api/runs/{id}/retry` | Existing optional fields plus `"retry_model"?: string`. | Unchanged: `200 {"run_id", "status": "RUNNING", "retried_tasks", "daemon_pid", "applied"?}`; `applied.retry_model` echoes an accepted override. |
+
+The handoff object describes the run's first failed milestone and always has
+these 13 keys. It is `null` when the run is not `FAILED`, belongs to another
+repository, or has no failed milestone whose branch still exists. Reading it
+never creates, prunes, or removes a worktree.
+
+| Key | Meaning |
+| --- | --- |
+| `milestone_id` | The failed milestone. |
+| `branch_name` | The milestone branch checked out in the takeover worktree. |
+| `worktree_path` | Absolute takeover worktree path: `<worktree_root>/<last 6 characters of the run ID>/takeover-<lowercased milestone ID>`, or the path recorded by an earlier preparation. |
+| `worktree_exists` | Boolean: the path is a registered linked worktree and a directory. |
+| `baseline_sha` | Branch head recorded by the first `handoff_worktree_prepared` event of this failure, or the current head when none exists. |
+| `head_sha` | Current head of the milestone branch. |
+| `ahead_commits` | Commits made since `baseline_sha` (at least `1` after an amend or rebase replaced the baseline); `0` when unchanged or when the base is invalid. |
+| `dirty` | Boolean: the takeover worktree has uncommitted changes. |
+| `dirty_files` | Paths with uncommitted changes, including untracked files. |
+| `valid_base` | Boolean: the branch descends from the run's development branch and, when the worktree exists, it is on that branch at `head_sha` and is not owned by another run. |
+| `can_return` | Boolean: not `dirty`, `head_sha` differs from `baseline_sha`, `valid_base`, and the worktree is not locked. |
+| `failed_task_ids` | IDs of the milestone's `FAILED` tasks. |
+| `pending_task_ids` | IDs of the milestone's `PENDING` tasks. |
+
+`failed_models` is the sorted list of `provider:model` strings that ran the
+failed work in the current failure. `retry_models` lists ready targets as
+`{"provider", "model", "label", "family", "efforts", "default_effort"}`. When
+the failure involves a failed task or milestone, HTTP providers are omitted
+because the retry must edit files in a worktree; a planning failure keeps them.
+
+`action: "prepare"` checks out the failed milestone branch in the takeover
+worktree, or reuses the existing checkout, and returns the handoff object. The
+first preparation in a failure, or one that recreates a missing checkout,
+writes `handoff_worktree_prepared`; later calls keep the recorded
+`baseline_sha`. The engine also prepares the worktree automatically when a run
+fails after planning. Conflicts: `RUN_NOT_FAILED`; `HANDOFF_UNAVAILABLE` (no
+failed milestone branch, an invalid worktree root, a redirected or non-empty
+takeover path, or a worktree owned by another run); `INVALID_HANDOFF_BASE`
+(the registered worktree is not on the milestone branch or cannot be verified).
+
+`action: "return"` hands the committed work back. The checks run in this
+order; each failure returns `409` and changes nothing:
+
+| Code | Condition |
+| --- | --- |
+| `RUN_NOT_FAILED` | The run is not `FAILED`. |
+| `RUN_BUSY` | Another run in the repository is active, or this run is stopping, has an executor, has open human decisions, has a pending legacy milestone signoff, or has a pending background approval. |
+| `HANDOFF_UNAVAILABLE` | No failed milestone is available for handoff. |
+| `WORKTREE_DIRTY` | The takeover worktree has uncommitted changes; `dirty_files` lists them. |
+| `INVALID_HANDOFF_BASE` | `valid_base` is false, or the milestone branch moved to a different commit or disappeared during return. Refresh `GET /api/runs/{id}/handoff` before trying again. |
+| `NO_HANDOFF_COMMIT` | The milestone branch points to `baseline_sha` at inspection or when the server rechecks the ref. Commit the changes before returning. |
+
+A run whose branch no longer matches its record returns the existing branch
+conflict. The SQLite write transaction rechecks resume admission. The server
+then verifies and locks the milestone ref at the inspected `head_sha` before
+releasing the clean takeover worktree. If the ref moved, the server preserves
+the checkout and failed state. The ref stays locked through the transaction
+commit. The transaction marks the milestone's `FAILED` tasks `PASSED`, returns
+failed milestones to `PENDING`, sets the run to `RUNNING`, and writes `manual_handoff_returned`,
+`failure_retried` with `mode: "handoff"`, and `run_resumed` in that order.
+After the transaction commits, the server starts a daemon. The daemon
+resumes from the remaining pending tasks, the automatic gates, and the
+milestone review, then runs the later milestones. `applied` is
+`{"handoff_sha", "note"}`, where `note` is the trimmed note or `null`. An
+unknown body key, another `action`, a `note` longer than the retry note limit,
+or an invalid `idempotency_key` returns `400`.
+
+Repeating `return` with the same `idempotency_key` replays the original
+handoff without changing the run:
+`200 {"run_id", "status", "retried_tasks", "applied", "replayed": true}`.
+Reusing a `/retry` key for a handoff return, or a handoff key on `/retry`,
+returns `400`.
+
+For example, if the milestone branch is reset to `baseline_sha` while
+processing `{"action":"return","idempotency_key":"return-m1"}`, the server
+responds with `409` and this body. After making a new commit, the caller can
+refresh the handoff status and resubmit with the same key.
+
+```json
+{
+  "code": "NO_HANDOFF_COMMIT",
+  "error": "Commit your changes in the takeover worktree before returning it"
+}
+```
+
+`retry_model` on `POST /api/runs/{id}/retry` selects a model for this retry
+only, in the form `provider:model[@effort[+speed]]`, for example
+`codex:gpt-5@high+fast`. It applies to the failed tasks' executor, to a failed
+milestone's fix executor (`critical_executor`) when no task failed, or to the planner when no task or
+milestone failed. It does not change the lineup or later retries.
+
+| Status | Condition |
+| --- | --- |
+| `400` | `retry_model` is not a string of that form (including `null`, whitespace inside, or more than 256 characters), names an unconfigured provider, or names an HTTP provider when a failed task or milestone needs worktree edits. |
+| `409 RUN_NOT_FAILED` | The run is no longer `FAILED` when the request is admitted. |
+| `409 PROVIDER_NOT_READY` | The configured provider fails the readiness scan performed for this POST. GET may use a cached scan to list options. |
+| `409 WORKTREE_DIRTY` | A takeover worktree of the run has uncommitted changes. Every `/retry` performs a preflight before `RUN_NOT_FAILED` and another check at worktree removal. |
+| `409 RUN_BUSY` | The run is blocked by the same resume admission checks as handoff return. |
+
+After admission and option validation, `/retry` releases clean takeover
+worktrees within the SQLite write transaction and keeps their milestone
+branches. The transaction resets failed work, sets the run to `RUNNING`, and
+writes `failure_retried` and `run_resumed`. The daemon starts after commit. A
+rejected `/retry` with `RUN_BUSY`, `PROVIDER_NOT_READY`, or `WORKTREE_DIRTY`
+preserves the failed run, its tasks and milestones, and the takeover
+worktree. A successful stop-and-replan also removes takeover worktrees and
+keeps their milestone branches.
+
+For a failed task `T1` and a ready configured `codex_sub` provider, send
+`POST /api/runs/run-example/retry` with the following JSON body.
+
+```json
+{"retry_model": "codex_sub:gpt-6.2-sol@high", "idempotency_key": "retry-t1-codex"}
+```
+
+The first successful request returns HTTP 200.
+
+```json
+{
+  "run_id": "run-example",
+  "status": "RUNNING",
+  "retried_tasks": ["T1"],
+  "daemon_pid": 4242,
+  "applied": {
+    "scope_extension_event_id": null,
+    "gate_timeout_event_id": null,
+    "note": null,
+    "retry_model": "codex_sub:gpt-6.2-sol@high"
+  }
+}
+```
+
 ## Run events
 
 Scene runs may write the three events below and may add two optional
@@ -424,3 +565,45 @@ A run without a scene table keeps the existing payload and writes neither
 None of `scene_domains_resolved`, `scene_fallback`, or
 `task_scene_review_unresolved` counts as a human intervention: they are
 written by the engine or a model role, and they never open a human decision.
+
+Failure handoff and retry write the two events below and add two optional
+`failure_retried` payload keys.
+
+### `handoff_worktree_prepared`
+
+Written when a takeover worktree is first prepared for a failure, or when a
+missing checkout is recreated. The event carries `milestone_id`.
+
+| Field | Value |
+| --- | --- |
+| Actor | `engine` for automatic preparation; `human` for `POST /api/runs/{id}/handoff` with `action: "prepare"`. |
+| Message | `Prepared takeover worktree for {milestone_id} at {worktree_path}` |
+| Payload | `{"milestone_id": "...", "branch_name": "...", "worktree_path": "...", "baseline_sha": "...", "failure_epoch": ...}` |
+
+`baseline_sha` is the branch head at the first preparation in this failure and
+stays the same on later preparations. `failure_epoch` identifies the failure.
+
+### `manual_handoff_returned`
+
+Written by a successful handoff return, immediately before its
+`failure_retried` event. The event carries `milestone_id`.
+
+| Field | Value |
+| --- | --- |
+| Actor | `human` |
+| Message | `Handed back manual commit {short handoff_sha} on {branch_name}` |
+| Payload | `{"milestone_id": "...", "branch_name": "...", "baseline_sha": "...", "handoff_sha": "...", "resolved_task_ids": [...], "note"?: "..."}` |
+
+`resolved_task_ids` are the milestone's tasks that were `FAILED` and are now
+`PASSED`. `note` is present only when a non-empty note was given.
+
+### `failure_retried`
+
+| Payload key | Meaning |
+| --- | --- |
+| `task_ids`, `milestone_ids`, `note`, `note_source`, `diagnosis_id`, `idempotency_key`, `source`, `applied`, and other existing keys | Existing keys; unchanged. |
+| `mode` | `"handoff"` for a handoff return; absent for every other retry. A handoff event also carries `branch_name`, `baseline_sha`, and `handoff_sha`, and its message is `Resumed {milestone_id} after manual handoff ({short handoff_sha})`. |
+| `retry_model` | Present only when `/retry` accepted a `retry_model`: the trimmed `provider:model[@effort[+speed]]` string, also copied to `applied.retry_model`. A handoff never carries it. |
+
+A `handoff_worktree_prepared` event written by the engine is not a human
+intervention and never opens a human decision.

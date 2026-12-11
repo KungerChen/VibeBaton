@@ -34,8 +34,8 @@ from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, NotRequi
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import (
-    __version__, assistant_config, brainstorm, case_export, cli_registry, credentials, evidence, guided_session,
-    model_catalog, panel_ranking, presets, pricing, rfc_format, scene_mode, studio_settings, translation, web_assistant,
+    __version__, assistant_config, brainstorm, case_export, cli_registry, credentials, diagnosis, evidence, guided_session,
+    handoff, model_catalog, panel_ranking, presets, pricing, rfc_format, scene_mode, studio_settings, translation, web_assistant,
     web_assistant_memory, web_assistant_profile, web_diagnosis,
 )
 from .approval_policy import (
@@ -64,6 +64,7 @@ from .db import (
     DecisionKind,
     DecisionState,
     RunDecision,
+    RunNotFailedError,
     RunTerminalError,
     StateStore,
     run_directory,
@@ -101,7 +102,7 @@ from .notifier import AttentionEvent, AttentionNotifier
 from . import report as _report_module
 from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report, list_scope_deferrals
 from .rfc_checker import check_rfc_readiness, extract_verification_commands, generate_structured_rfc
-from .schemas import CriterionBinding, PlanDAG, RunStatus
+from .schemas import CriterionBinding, PlanDAG, RunStatus, TaskStatus
 from .workflow_recommend import (
     LaunchSelectionError, ReadinessSnapshot, RoleFallbackWarning, RoleReadiness, _ready_providers,
     build_readiness_snapshot, describe_unready_provider, estimate_project_size, evaluate_role_readiness,
@@ -265,6 +266,8 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/runs/([^/]+)/evidence"), "_get_run_evidence"),
     ("GET", re.compile(r"/api/runs/([^/]+)/rfc"), "_get_run_rfc"),
     ("GET", re.compile(r"/api/runs/([^/]+)/diagnosis"), "_get_run_diagnosis"),
+    ("GET", re.compile(r"/api/runs/([^/]+)/handoff"), "_get_run_handoff"),
+    ("POST", re.compile(r"/api/runs/([^/]+)/handoff"), "_post_run_handoff"),
     ("POST", re.compile(r"/api/runs/([^/]+)/diagnosis"), "_post_run_diagnosis"),
     ("POST", re.compile(r"/api/runs/([^/]+)/diagnosis/chat"), "_post_run_diagnosis_chat"),
     ("GET", re.compile(r"/api/runs/([^/]+)"), "_get_run"),
@@ -1258,8 +1261,10 @@ def _move_base_ref(repo: Path, branch: str, expected: str, target: str,
 
 
 @contextmanager
-def _hold_verified_ref(repo: Path, ref: str, sha: str) -> Iterator[None]:
-    """Keep ``ref`` locked at ``sha`` for the body, or raise BASE_MOVED when it no longer points there."""
+def _hold_verified_ref(
+    repo: Path, ref: str, sha: str, *, on_moved: Callable[[str | None], _LineageError] | None = None,
+) -> Iterator[None]:
+    """Keep ``ref`` locked at ``sha`` for the body, with a conflict if it no longer points there."""
     win_no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
     with tempfile.TemporaryFile() as diagnostics:
         # Wait out a short-lived lock (gc, pack-refs) instead of mistaking it for a moved base.
@@ -1280,12 +1285,16 @@ def _hold_verified_ref(repo: Path, ref: str, sha: str) -> Iterator[None]:
             try:
                 lines = [replies.get(timeout=GIT_TIMEOUT_SEC) for _ in range(2)]
             except queue.Empty as exc:
-                raise GitError("Timed out verifying the base ref.") from exc
+                raise GitError(f"Timed out verifying {ref}.") from exc
             if [line.strip() for line in lines] != [b"start: ok", b"prepare: ok"]:
-                if resolve_ref_sha(repo, ref) == sha:
+                actual = _git(repo, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}")
+                actual_sha = actual.stdout.strip() if actual is not None and actual.returncode == 0 else None
+                if actual_sha == sha:
                     diagnostics.seek(0)
                     detail = diagnostics.read().decode("utf-8", errors="replace").strip()
-                    raise GitError(f"Could not lock the base ref to confirm the approval: {detail}")
+                    raise GitError(f"Could not lock {ref}: {detail}")
+                if on_moved is not None:
+                    raise on_moved(actual_sha)
                 raise _LineageError("BASE_MOVED", "Base changed after the approval was published; retry approval")
             yield
         finally:
@@ -2259,6 +2268,8 @@ _JsonResponse = tuple[int, dict[str, Any]]
 
 
 def _error_body(exc: BaseException, store: StateStore) -> _JsonResponse | None:
+    if isinstance(exc, handoff.HandoffConflictError):
+        exc = _LineageError(exc.code, exc.message, **(exc.details or {}))
     if isinstance(exc, _SessionIOError):
         return 500, {"error": str(exc), "code": exc.code, **exc.details}
     if isinstance(exc, _LineageError):
@@ -2274,6 +2285,8 @@ def _error_body(exc: BaseException, store: StateStore) -> _JsonResponse | None:
         return 409, {"error": str(exc), "code": code}
     if isinstance(exc, ActiveRunError):
         return 409, {"error": str(exc), "code": "RUN_BUSY"}
+    if isinstance(exc, RunNotFailedError):
+        return 409, {"error": str(exc), "code": "RUN_NOT_FAILED"}
     if isinstance(exc, GitError):
         return 409, {"error": str(exc), "code": "GIT_ERROR"}
     return None
@@ -2757,6 +2770,18 @@ def _scan_launch_host(repo: Path, config: BatonConfig, credentials_path: Path) -
 class _RunReadWorkspace:
     store: StateStore
     repo: Path
+    loader: HotReloadConfig
+
+
+class _HandoffReadStore(StateStore):
+    """Use the initialized store without reaping executor locks while reading failure facts."""
+
+    def __init__(self, store: StateStore) -> None:
+        self.db_path = store.db_path
+        self.workspace = store.workspace
+
+    def get_run(self, run_id: str) -> dict[str, Any] | None:
+        return handoff._read_run(self, run_id)
 
 
 @dataclass(frozen=True)
@@ -3063,10 +3088,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     # Keep the verified data source while building and sending the response outside the lock.
                     with self.server.config_lock:
                         self._check_run_workspace(expected)
-                        workspace = _RunReadWorkspace(self.server.store, self.server.repo_path)
+                        workspace = _RunReadWorkspace(self.server.store, self.server.repo_path, self.server.loader)
                     handler(workspace, *match.groups())
                 elif expected is not None or handler_name in (
-                    "_post_run_retry", "_post_run_resolve", "_post_run_finalize", "_post_run_request_changes",
+                    "_post_run_retry", "_post_run_handoff", "_post_run_resolve", "_post_run_finalize",
+                    "_post_run_request_changes",
                     "_post_run_rollback", "_post_run_stop_and_replan", "_post_run_confirm_criterion_binding",
                     "_post_workspace_stash_restore",
                 ):
@@ -3085,9 +3111,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._send_json(exc.status, {"error": str(exc)})
         except _UnsupportedMediaType as exc:
             self._send_json(415, {"error": str(exc)})
-        except _BadRequest as exc:
+        except (_BadRequest, diagnosis.DiagnosisError) as exc:
             self._send_json(400, {"error": str(exc)})
-        except (_SessionIOError, _LineageError, DecisionConflictError, RunTerminalError, ActiveRunError, GitError) as exc:
+        except (
+            _SessionIOError, _LineageError, DecisionConflictError, RunTerminalError, ActiveRunError, RunNotFailedError,
+            GitError,
+            handoff.HandoffConflictError,
+        ) as exc:
             mapped = _error_body(exc, self.server.store)
             assert mapped is not None
             self._send_json(*mapped)
@@ -3879,7 +3909,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"session": session})
 
     def _readiness(self, repo: Path | None = None, config: BatonConfig | None = None, *,
-                   scan_result: cli_registry.CliScanResult | None = None) -> ReadinessSnapshot:
+                   scan_result: cli_registry.CliScanResult | None = None,
+                   force_refresh: bool = False) -> ReadinessSnapshot:
         if config is None:
             with self.server.config_lock:
                 config = self.server.loader.current
@@ -3889,7 +3920,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             cache = _model_catalog_cache_path(self.server.credentials_path)
             models = model_catalog.get_model_catalog(cache_path=cache)["models"]
             ranking = panel_ranking.read_panel_ranking(panel_ranking.resolve_ranking_cache_path(cache))
-            max_age = 0.0 if scan_result is not None else studio_settings.cli_scan_max_age_sec(self.server.credentials_path)
+            max_age = (0.0 if force_refresh or scan_result is not None
+                       else studio_settings.cli_scan_max_age_sec(self.server.credentials_path))
             return build_readiness_snapshot(
                 repo or self.server.repo_path, config, self.server.credentials_path, models=models,
                 panel_ranking=ranking, scan_result=scan_result, scan_max_age_sec=max_age,
@@ -4493,6 +4525,41 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_run_diagnosis(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         self._send_json(*web_diagnosis.get_run_diagnosis(workspace.store, run_id, self.path))
+
+    def _get_run_handoff(self, workspace: _RunReadWorkspace, run_id: str) -> None:
+        store = _HandoffReadStore(workspace.store)
+        run = store.get_run(run_id)
+        if run is None:
+            self._send_run_not_found(run_id)
+            return
+
+        cfg = workspace.loader.current
+        info = handoff.inspect_handoff(store, workspace.repo, cfg, run_id)
+        facts = diagnosis.failure_facts(store, run_id)
+        failed_models = diagnosis.failed_models(facts)
+        failed_milestone = next(
+            (m["milestone_id"] for m in facts["milestones"] if m["status"] == TaskStatus.FAILED.value), None,
+        )
+        if not facts["failed_tasks"] and run["status"] == RunStatus.FAILED.value:
+            events = store.get_events(run_id, limit=-1)
+            epoch_start = diagnosis._epoch_start_id(events)
+            role = "critical_executor" if failed_milestone is not None else "tactical_planner"
+            for event in events:
+                if event["kind"] != "role_completed" or event["id"] <= epoch_start:
+                    continue
+                if failed_milestone is not None and event["milestone_id"] != failed_milestone:
+                    continue
+                payload = evidence._payload(event)
+                provider, model = payload.get("provider"), payload.get("model")
+                if payload.get("role") == role and isinstance(provider, str) and isinstance(model, str):
+                    failed_models.add(f"{provider}:{model}")
+
+        options = scene_mode.target_options(self._readiness(workspace.repo, cfg))
+        if facts["failed_tasks"] or failed_milestone is not None:
+            options = [option for option in options if cfg.providers[option["provider"]].type != "http"]
+        self._send_json(200, {
+            "run_id": run_id, "handoff": info, "failed_models": sorted(failed_models), "retry_models": options,
+        })
 
     def _capture_diagnosis_workspace(self) -> tuple[StateStore, BatonConfig, Path]:
         # Check and capture together before any provider probe or model call.
@@ -5136,6 +5203,102 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 result = _post_run_control_locked(self.server, run_id, self._read_json_body())
         self._send_json(*result)
 
+    def _post_run_handoff(self, run_id: str) -> None:
+        payload = self._read_json_body()
+        unknown = sorted(payload.keys() - {"action", "note", "idempotency_key"})
+        if unknown:
+            raise _BadRequest(f"Unknown handoff field(s): {', '.join(unknown)}")
+        action = payload.get("action")
+        if action not in ("prepare", "return"):
+            raise _BadRequest("action must be prepare or return")
+        key = None
+        if "idempotency_key" in payload:
+            try:
+                key = validate_idempotency_key(payload["idempotency_key"])
+            except ValueError as exc:
+                raise _BadRequest(str(exc)) from exc
+        note = payload.get("note")
+        if "note" in payload and (not isinstance(note, str) or len(note) > diagnosis.MAX_NOTE_CHARS):
+            raise _BadRequest(f"note must be text of at most {diagnosis.MAX_NOTE_CHARS} characters.")
+
+        store, repo, loader = self.server.store, self.server.repo_path, self.server.loader
+        if action == "prepare":
+            if store.get_run(run_id) is None:
+                self._send_run_not_found(run_id)
+                return
+            info = handoff.prepare_takeover_worktree(store, repo, loader.current, run_id, actor="human")
+            self._send_json(200, {"run_id": run_id, "handoff": info})
+            return
+
+        replay = web_diagnosis.retry_replay(store, run_id, payload, handoff_mode=True)
+        if replay is not None:
+            self._send_json(200, replay)
+            return
+        with store._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = store._find_run_row(conn, run_id)
+            if row is None:
+                self._send_run_not_found(run_id)
+                return
+            if row["status"] != RunStatus.FAILED.value:
+                raise _LineageError("RUN_NOT_FAILED", f"Run {run_id} is {row['status']}, not FAILED")
+            store._ensure_resume_admission(conn, row)
+        if row["start_sha"]:
+            _validate_run_branch(repo, dict(row))
+
+        cfg = loader.current
+        info = handoff.inspect_handoff(store, repo, cfg, run_id)
+        if info is None:
+            raise _LineageError("HANDOFF_UNAVAILABLE", "The run has no failed milestone available for handoff")
+        if info["dirty"]:
+            raise _LineageError("WORKTREE_DIRTY", "Takeover worktree has uncommitted changes",
+                                dirty_files=info["dirty_files"])
+        if not info["valid_base"]:
+            raise _LineageError("INVALID_HANDOFF_BASE", "The takeover worktree is not based on the run branch")
+        branch_name, head_sha, baseline_sha = info["branch_name"], info["head_sha"], info["baseline_sha"]
+
+        def handoff_ref_conflict(actual_sha: str | None) -> _LineageError:
+            if actual_sha == baseline_sha:
+                return _LineageError("NO_HANDOFF_COMMIT", "Commit your changes in the takeover worktree before returning it")
+            return _LineageError("INVALID_HANDOFF_BASE", "The milestone branch changed during handoff. Please refresh and try again.")
+
+        if head_sha == baseline_sha:
+            raise handoff_ref_conflict(head_sha)
+
+        dev_branch = f"baton/runs/{run_id}" if row["start_sha"] else cfg.daemon.dev_branch
+        with ExitStack() as ref_hold:
+            def release_takeover() -> None:
+                # Admission holds the SQLite writer lock. Keep the verified ref through its commit.
+                ref_hold.enter_context(_hold_verified_ref(
+                    repo, f"refs/heads/{branch_name}", head_sha, on_moved=handoff_ref_conflict,
+                ))
+                dev_probe = _git(repo, "rev-parse", "--verify", "--end-of-options", f"refs/heads/{dev_branch}^{{commit}}")
+                if dev_probe is not None and dev_probe.returncode == 0:
+                    dev_sha = dev_probe.stdout.strip()
+                    if not handoff._is_ancestor(repo, dev_sha, head_sha):
+                        raise _LineageError(
+                            "INVALID_HANDOFF_BASE", "The takeover worktree is not based on the run branch",
+                        )
+                handoff.cleanup_takeover_worktrees(store, repo, cfg, run_id, refuse_dirty=True)
+
+            retried = store.return_handoff_run(
+                run_id, milestone_id=info["milestone_id"], branch_name=branch_name,
+                baseline_sha=baseline_sha, handoff_sha=head_sha, note=note, idempotency_key=key,
+                before_return=release_takeover, resume_message="Run resumed after manual handoff",
+            )
+        if retried.replayed:
+            self._send_json(200, web_diagnosis.retry_replay(store, run_id, payload, handoff_mode=True) or {})
+            return
+        pid = self._spawn_run_daemon(run_id, RunStatus.PAUSED)
+        if pid is None:
+            return
+        store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
+        self._send_json(200, {
+            "run_id": run_id, "status": RunStatus.RUNNING.value, "milestone_id": info["milestone_id"],
+            "handoff_sha": head_sha, "retried_tasks": list(retried), "daemon_pid": pid,
+            "applied": retried.applied,
+        })
+
     def _post_run_retry(self, run_id: str) -> None:
         """Retry a FAILED run from its failed tasks and milestones, in a fresh detached daemon."""
         store = self.server.store
@@ -5151,16 +5314,29 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if replay is not None:
             self._send_json(200, replay)
             return
+        repo, cfg = self.server.repo_path, self.server.loader.current
+        handoff.assert_takeover_worktrees_clean(store, repo, cfg, run_id)
         if run["status"] != RunStatus.FAILED.value:
             raise _LineageError("RUN_NOT_FAILED", f"Run {run_id} is {run['status']}, not FAILED")
         if run["start_sha"]:
-            _validate_run_branch(self.server.repo_path, run)
-        task_ids = web_diagnosis.retry_failed_run(store, run_id, options)
+            _validate_run_branch(repo, run)
+        if "retry_model" in options:
+            needs_edits = (
+                any(task["status"] == TaskStatus.FAILED.value for task in store.get_tasks(run_id))
+                or any(milestone["status"] == TaskStatus.FAILED.value for milestone in store.get_milestones(run_id))
+            )
+            retry_model = diagnosis.validate_retry_model(options["retry_model"], cfg, needs_worktree_edits=needs_edits)
+            provider = retry_model.partition(":")[0]
+            if provider not in _ready_providers(self._readiness(repo, cfg, force_refresh=True)):
+                raise _LineageError("PROVIDER_NOT_READY", f"Provider {provider!r} is not ready")
+        task_ids = web_diagnosis.retry_failed_run(
+            store, run_id, options, cfg=cfg,
+            before_retry=lambda: handoff.cleanup_takeover_worktrees(store, repo, cfg, run_id, refuse_dirty=True),
+            resume_message="Run retry requested from the canvas",
+        )
         if task_ids.replayed:  # an earlier request with the same key won the transaction
             self._send_json(200, web_diagnosis.retry_replay(store, run_id, options) or {})
             return
-        store.resume_run(run_id)
-        store.log_event(run_id, "run_resumed", actor="human", message="Run retry requested from the canvas")
         pid = self._spawn_run_daemon(run_id, RunStatus.PAUSED)
         if pid is None:
             return
@@ -5941,6 +6117,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if isinstance(exc, (RunTerminalError, ActiveRunError)):
                 raise
             raise _LineageError("RUN_STALE", str(exc)) from exc
+        with suppress(Exception):
+            handoff.cleanup_takeover_worktrees(
+                self.server.store, self.server.repo_path, self.server.loader.current, run_id, refuse_dirty=False,
+            )
         self._set_session_stage(run_id, "blueprint")
         policy = self.server.store.inherited_approval_policy(run_id) or self._launch_approval_policy(run["mode"], {})
         self._send_json(200, {"ok": True, "status": "SUPERSEDED", **context, "approval_policy": policy.to_dict()})
