@@ -8,6 +8,7 @@ import {
   MAX_COMPILED_CHARS,
   annotationQuote,
   compileLineAnnotations,
+  compiledAnnotationsTooLong,
   draftKey,
   readDraft,
   sortAnnotations,
@@ -122,6 +123,19 @@ describe('compileLineAnnotations', () => {
   test('keeps the note text word for word', () => {
     const text = 'Keep `foo()`; do not rename **bar**.\nSecond line, 第二行。';
     expect(compileLineAnnotations([note({ text })], []).endsWith(`\n\n${text}`)).toBe(true);
+  });
+
+  test('compiledAnnotationsTooLong is true only past 40,000 compiled characters', () => {
+    const notes = Array.from({ length: 38 }, (_, index) => note({ id: `n${index}`, start: index + 1, end: index + 1, text: 'y'.repeat(900) }));
+    const missing = MAX_COMPILED_CHARS - compileLineAnnotations(notes, []).length;
+    expect(missing).toBeGreaterThan(0);
+    expect(900 + missing).toBeLessThanOrEqual(MAX_ANNOTATION_CHARS);
+    const exact = [...notes.slice(0, -1), { ...notes[notes.length - 1], text: 'y'.repeat(900 + missing) }];
+    expect(compileLineAnnotations(exact, []).length).toBe(MAX_COMPILED_CHARS);
+    expect(compiledAnnotationsTooLong(exact, [])).toBe(false);
+    const over = [...notes.slice(0, -1), { ...notes[notes.length - 1], text: 'y'.repeat(901 + missing) }];
+    expect(compiledAnnotationsTooLong(over, [])).toBe(true);
+    expect(compiledAnnotationsTooLong([], [])).toBe(false);
   });
 });
 
@@ -240,6 +254,35 @@ describe('useSignoffAnnotations', () => {
     await render({ enabled: false });
     await act(async () => controller.clear());
     expect(storage.data.has(draftKey('run-1'))).toBe(false);
+    expect(controller.annotations).toEqual([]);
+  });
+
+  test('clear() removes the saved draft at once, even when the page goes away in the same update', async () => {
+    const storage = memoryStorage({ [draftKey('run-1')]: JSON.stringify({ head_sha: HEAD, annotations: [note()] }) });
+    await mount({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    act(() => {
+      controller.clear();
+      root!.unmount();
+    });
+    root = undefined;
+    expect(storage.data.has(draftKey('run-1'))).toBe(false);
+  });
+
+  test('clear() leaves storage alone when the notes were never loaded', async () => {
+    const storage = memoryStorage({ [draftKey('run-1')]: JSON.stringify({ head_sha: HEAD, annotations: [note()] }) });
+    await mount({ runId: 'run-1', headSha: HEAD, enabled: false }, storage);
+    await act(async () => controller.clear());
+    expect(storage.removeItem).not.toHaveBeenCalled();
+    expect(storage.data.has(draftKey('run-1'))).toBe(true);
+  });
+
+  test('a storage that refuses removal does not break clear()', async () => {
+    const storage = { ...memoryStorage({ [draftKey('run-1')]: JSON.stringify({ head_sha: HEAD, annotations: [note()] }) }),
+      removeItem: vi.fn(() => { throw new Error('denied'); }) };
+    await mount({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    await act(async () => controller.clear());
+    expect(storage.removeItem).toHaveBeenCalledOnce();
+    expect(controller.annotations).toEqual([]);
   });
 
   test('a draft for another result commit is dropped', async () => {
@@ -271,12 +314,20 @@ describe('useSignoffAnnotations', () => {
     expect(controller.annotations).toHaveLength(1);
   });
 
-  test('turning off and on again keeps the notes in memory without reading storage again', async () => {
+  test('turned off, the notes stay readable but cannot change; turned on again, storage is not read again', async () => {
     const storage = memoryStorage();
     const render = await mount({ runId: 'run-1', headSha: HEAD, enabled: true }, storage);
     await act(async () => controller.add({ ...draft, text: 'Survives a busy moment.' }));
+    const saved = controller.annotations;
+    const writes = storage.setItem.mock.calls.length;
     await render({ enabled: false });
-    expect(controller.annotations).toEqual([]);
+    expect(controller.annotations).toEqual(saved);
+    await act(async () => controller.add({ ...draft, text: 'Ignored.' }));
+    await act(async () => controller.update(saved[0].id, 'Ignored.'));
+    await act(async () => controller.remove(saved[0].id));
+    expect(controller.annotations).toEqual(saved);
+    expect(storage.setItem).toHaveBeenCalledTimes(writes);
+    expect(storage.removeItem).not.toHaveBeenCalled();
     await render({ enabled: true });
     expect(controller.annotations.map(({ text }) => text)).toEqual(['Survives a busy moment.']);
     expect(storage.getItem).toHaveBeenCalledTimes(1);

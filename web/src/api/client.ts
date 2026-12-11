@@ -1396,6 +1396,20 @@ export interface RunDiffFile {
   truncated: boolean;
 }
 
+export interface RunDiffTask {
+  id: string;
+  /** May be empty. */
+  title: string;
+}
+
+/** A milestone of the run's plan with its tasks, both in plan order. */
+export interface RunDiffMilestone {
+  id: string;
+  /** May be empty. */
+  title: string;
+  tasks: RunDiffTask[];
+}
+
 /** One run's own changes, from its start commit to its result commit. */
 export interface RunDiffResponse {
   run_id: string;
@@ -1403,6 +1417,8 @@ export interface RunDiffResponse {
   head_sha: string;
   totals: { files: number; additions: number; deletions: number };
   files: RunDiffFile[];
+  /** The plan's milestones in order, which the by-task view groups and sorts by; also in a per-file response. */
+  milestones: RunDiffMilestone[];
 }
 
 export type RevisionResult = FinalizeResult & LaunchWarnings & {

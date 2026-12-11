@@ -71,6 +71,11 @@ export function compileLineAnnotations(annotations: readonly LineAnnotation[], f
   return ['## Line annotations', ...blocks].join('\n\n');
 }
 
+/** True when the compiled notes pass `MAX_COMPILED_CHARS` and so cannot be sent with a revision. */
+export function compiledAnnotationsTooLong(annotations: readonly LineAnnotation[], fileOrder: readonly string[]): boolean {
+  return annotations.length > 0 && compileLineAnnotations(annotations, fileOrder).length > MAX_COMPILED_CHARS;
+}
+
 export function draftKey(runId: string): string {
   return STORAGE_PREFIX + runId;
 }
@@ -140,19 +145,29 @@ export interface SignoffAnnotationsOptions {
   runId: string;
   /** The diff's `head_sha`; a draft saved against another result commit is dropped. */
   headSha: string;
-  /** False while the run cannot be revised or its diff is not loaded: storage is not touched and the list is empty. */
+  /**
+   * True while the run can be revised and its diff is loaded. Only then is storage read or written, and
+   * only then do `add`, `update` and `remove` take effect. Turning it off keeps the notes in memory.
+   */
   enabled: boolean;
 }
 
 export interface SignoffAnnotationsController {
-  /** In the order they were written. */
+  /**
+   * The notes in memory for this run and result commit, in the order they were written, also while
+   * `enabled` is off; empty until the hook has been enabled once. Whether to show them is the caller's call.
+   */
   annotations: readonly LineAnnotation[];
-  /** Ignored at the 100-note limit, or when the trimmed text is empty or over 2,000 characters. */
+  /** Ignored while disabled, at the 100-note limit, or when the trimmed text is empty or over 2,000 characters. */
   add(annotation: Omit<LineAnnotation, 'id'>): void;
-  /** Ignored when the trimmed text is empty or over 2,000 characters. */
+  /** Ignored while disabled, or when the trimmed text is empty or over 2,000 characters. */
   update(id: string, text: string): void;
+  /** Ignored while disabled. */
   remove(id: string): void;
-  /** Drop every note and the saved draft; also works after the run stopped being revisable. */
+  /**
+   * Drop every note and remove the saved draft at once, also after the run stopped being revisable.
+   * Storage is left alone when the notes were never loaded.
+   */
   clear(): void;
   /** False when notes cannot be saved on this computer and live only in memory. */
   storageAvailable: boolean;
@@ -199,9 +214,9 @@ export function useSignoffAnnotations({ runId, headSha, enabled }: SignoffAnnota
     if (!writeDraft(browserStorage(), draft.runId, draft.headSha, draft.annotations)) setStorageAvailable(false);
   }, [draft]);
 
-  const change = useCallback((next: (annotations: readonly LineAnnotation[]) => readonly LineAnnotation[], always = false) => {
+  const change = useCallback((next: (annotations: readonly LineAnnotation[]) => readonly LineAnnotation[]) => {
     const target = live.current;
-    if (!target.enabled && !always) return;
+    if (!target.enabled) return;
     setDraft((previous) => {
       if (!previous || previous.runId !== target.runId || previous.headSha !== target.headSha) return previous;
       const annotations = next(previous.annotations);
@@ -227,9 +242,16 @@ export function useSignoffAnnotations({ runId, headSha, enabled }: SignoffAnnota
   }, [change]);
 
   const clear = useCallback(() => {
-    change((list) => list.length === 0 ? list : NO_ANNOTATIONS, true);
-  }, [change]);
+    const target = live.current;
+    const current = latestDraft.current;
+    if (!current || current.runId !== target.runId || current.headSha !== target.headSha) return;
+    // Removed here rather than by the write effect, which never runs if the page unmounts in this update.
+    try { browserStorage()?.removeItem(draftKey(target.runId)); } catch { /* Nothing more to do. */ }
+    setDraft((previous) => previous && previous.runId === target.runId && previous.headSha === target.headSha
+      // Memory and storage agree again, so there is nothing to write back.
+      ? { ...previous, annotations: NO_ANNOTATIONS, edits: 0 } : previous);
+  }, []);
 
-  const annotations = enabled && draft?.runId === runId && draft.headSha === headSha ? draft.annotations : NO_ANNOTATIONS;
+  const annotations = draft?.runId === runId && draft.headSha === headSha ? draft.annotations : NO_ANNOTATIONS;
   return { annotations, add, update, remove, clear, storageAvailable, limitReached: annotations.length >= MAX_ANNOTATIONS };
 }

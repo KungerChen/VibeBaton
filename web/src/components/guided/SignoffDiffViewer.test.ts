@@ -2,13 +2,15 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
-import { ApiError, BatonApiClient, type RunDiffFile, type RunDiffResponse } from '../../api/client';
+import { ApiError, BatonApiClient, type RunDiffFile, type RunDiffMilestone, type RunDiffResponse } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { collectElements, findAncestor, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
 import { SignoffDiffViewer, groupFilesByTask, type SignoffDiffViewerProps } from './SignoffDiffViewer';
 import {
   MAX_ANNOTATION_CHARS,
   MAX_ANNOTATIONS,
+  MAX_COMPILED_CHARS,
+  compileLineAnnotations,
   draftKey,
   useSignoffAnnotations,
   type LineAnnotation,
@@ -72,13 +74,31 @@ const FILES: RunDiffFile[] = [
   file('docs/guide.md', { priority: 5, truncated: true, reasons: [{ kind: 'docs' }] }),
 ];
 
-function diffOf(files: RunDiffFile[] = FILES): RunDiffResponse {
+/** The plan's order, which the task view follows; M1-T3 and M3 changed no file and do not show. */
+const MILESTONES: RunDiffMilestone[] = [
+  { id: 'M1', title: 'Backend diff module', tasks: [
+    { id: 'M1-T1', title: 'Parse patches' }, { id: 'M1-T2', title: '' }, { id: 'M1-T3', title: 'No files' },
+  ] },
+  { id: 'M2', title: '', tasks: [{ id: 'M2-T1', title: 'Viewer' }] },
+  { id: 'M3', title: 'Nothing changed', tasks: [{ id: 'M3-T1', title: 'Idle' }] },
+];
+
+function diffOf(files: RunDiffFile[] = FILES, milestones: RunDiffMilestone[] = MILESTONES): RunDiffResponse {
   return {
-    run_id: 'run-42', base_sha: 'b'.repeat(40), head_sha: HEAD, files,
+    run_id: 'run-42', base_sha: 'b'.repeat(40), head_sha: HEAD, files, milestones,
     totals: { files: files.length, additions: files.reduce((sum, item) => sum + item.additions, 0),
       deletions: files.reduce((sum, item) => sum + item.deletions, 0) },
   };
 }
+
+const TWO_HUNKS: RunDiffFile['hunks'] = [
+  { old_start: 1, old_lines: 1, new_start: 1, new_lines: 2, header: '@@ -1 +1,2 @@', lines: [
+    { type: 'context', old: 1, new: 1, text: 'top' }, { type: 'add', old: null, new: 2, text: 'added near the top' },
+  ] },
+  { old_start: 20, old_lines: 1, new_start: 21, new_lines: 2, header: '@@ -20 +21,2 @@', lines: [
+    { type: 'context', old: 20, new: 21, text: 'bottom' }, { type: 'add', old: null, new: 22, text: 'added near the bottom' },
+  ] },
+];
 
 function memoryStorage(seed: Record<string, string> = {}) {
   const data = new Map(Object.entries(seed));
@@ -102,6 +122,8 @@ type HarnessProps = Omit<SignoffDiffViewerProps, 'annotations'>;
 
 let root: Root | undefined;
 let controller: SignoffAnnotationsController;
+/** How often the viewer read the notes, which it does once per render. */
+let viewerReads = 0;
 
 afterEach(() => {
   if (root) act(() => root!.unmount());
@@ -111,8 +133,21 @@ afterEach(() => {
 });
 
 function Harness(props: HarnessProps) {
-  controller = useSignoffAnnotations({ runId: props.diff.run_id, headSha: props.diff.head_sha, enabled: props.canAnnotate });
-  return createElement(SignoffDiffViewer, { ...props, annotations: controller });
+  const current = useSignoffAnnotations({ runId: props.diff.run_id, headSha: props.diff.head_sha, enabled: props.canAnnotate });
+  controller = current;
+  const annotations: SignoffAnnotationsController = {
+    ...current,
+    get annotations() {
+      viewerReads += 1;
+      return current.annotations;
+    },
+  };
+  return createElement(SignoffDiffViewer, { ...props, annotations });
+}
+
+/** A boolean, so a failure does not make the runner print two whole test DOM trees. */
+function hasFocus(element: TestElement | undefined) {
+  return element !== undefined && (document as unknown as TestDocument).activeElement === element;
 }
 
 /** Without `storage` the window has no localStorage, as in the sign-off tests. */
@@ -124,7 +159,7 @@ async function mount(overrides: Partial<HarnessProps> = {}, storage?: object) {
   vi.stubGlobal('window', {
     document, HTMLIFrameElement: class HTMLIFrameElement {}, ...(storage ? { localStorage: storage } : {}),
   });
-  const props: HarnessProps = {
+  let props: HarnessProps = {
     diff: diffOf(), locale: 'en', canAnnotate: true,
     loadFile: vi.fn(async (path: string) => diffOf([file(path, { additions: 900, deletions: 0, hunks: BIG_HUNKS })])),
     ...overrides,
@@ -132,6 +167,10 @@ async function mount(overrides: Partial<HarnessProps> = {}, storage?: object) {
   const container = document.createElement('div');
   root = createRoot(container as unknown as HTMLElement);
   await act(async () => { root!.render(createElement(Harness, props)); });
+  const rerender = async (next: Partial<HarnessProps>) => {
+    props = { ...props, ...next };
+    await act(async () => { root!.render(createElement(Harness, props)); });
+  };
 
   const all = (predicate: (el: TestElement) => boolean) => collectElements(container, predicate);
   const sections = (path: string) => all((el) => el.tagName === 'SECTION' && el.attributes['data-diff-file'] === path);
@@ -148,15 +187,26 @@ async function mount(overrides: Partial<HarnessProps> = {}, storage?: object) {
     assert(el, 'Missing element to click');
     await act(async () => { (propsOf(el).onClick as (event: object) => void)({ shiftKey: false, currentTarget: el, ...event }); });
   };
+  const keyDown = async (el: TestElement | undefined, key: string, event: object = {}) => {
+    assert(el, 'Missing element for the key');
+    await act(async () => {
+      (propsOf(el).onKeyDown as (event: object) => void)({
+        key, keyCode: key === 'Escape' ? 27 : 0, nativeEvent: { isComposing: false }, currentTarget: el,
+        preventDefault: () => undefined, stopPropagation: () => undefined, ...event,
+      });
+    });
+  };
   const textarea = () => all((el) => el.tagName === 'TEXTAREA')[0];
   const type = async (value: string) => {
     const field = textarea();
     assert(field, 'Missing note field');
     await act(async () => { (propsOf(field).onChange as (event: object) => void)({ currentTarget: { value } }); });
   };
+  const button = (name: string) => all((el) => el.attributes['data-action'] === name)[0];
+  const editorTitle = () => all((el) => (el.attributes.class ?? '').split(' ').includes('signoff-diff__editor-title'))[0]?.textContent;
   const isOpen = (path: string) => section(path).attributes['data-open'] === 'true';
-  return { container, props, all, sections, section, inside, action, lineButton, click, textarea, type, isOpen,
-    text: () => container.textContent };
+  return { container, props, rerender, all, sections, section, inside, action, lineButton, click, keyDown, textarea, type,
+    hasField: () => textarea() !== undefined, button, editorTitle, isOpen, text: () => container.textContent };
 }
 
 describe('views', () => {
@@ -170,8 +220,10 @@ describe('views', () => {
     expect(view.text()).toContain(EN.lineCounts(totals.additions, totals.deletions));
     expect(view.text()).toContain(`+${totals.additions} -${totals.deletions}`);
     const badges = view.inside(view.section('src/core.py'), (el) => 'data-reason' in el.attributes).map((el) => el.textContent);
-    expect(badges).toEqual([EN.reasons.reviewFlaggedTask('M1-T1'), EN.reasons.reworkedMilestone('M2', 2)]);
-    expect(badges[1]).toBe('Milestone M2 fix, round 2');
+    expect(badges).toEqual([EN.reasons.reviewFlaggedTask('M1-T1', 'Parse patches'), EN.reasons.reworkedMilestone('M2', 2, '')]);
+    expect(badges).toEqual(['Flagged in review: task M1-T1 - Parse patches', 'Reworked: milestone M2, round 2']);
+    const bigBadges = view.inside(view.section('src/big.py'), (el) => 'data-reason' in el.attributes).map((el) => el.textContent);
+    expect(bigBadges).toEqual(['Core work: task M1-T2']);
     const radios = view.all((el) => el.attributes.role === 'radio');
     expect(radios.map((el) => [el.textContent, el.attributes['aria-checked']])).toEqual([
       [EN.viewPriority, 'true'], [EN.viewTask, 'false'],
@@ -199,23 +251,40 @@ describe('views', () => {
       ['other', ['scripts/run.sh', 'assets/logo.png', 'docs/guide.md']],
     ]);
     expect(view.sections('src/core.py')).toHaveLength(3);
-    for (const heading of [EN.milestoneHeading('M1'), EN.taskHeading('M1-T2'), EN.milestoneFixes, EN.otherChanges]) {
-      expect(view.text()).toContain(heading);
-    }
+    expect(view.all((el) => el.tagName === 'H4' && el.attributes.class === 'signoff-diff__group-title').map((el) => el.textContent)).toEqual([
+      'Milestone M1 - Backend diff module', 'Milestone M2', EN.otherChanges,
+    ]);
+    expect(view.all((el) => el.tagName === 'H5').map((el) => el.textContent)).toEqual([
+      'Task M1-T1 - Parse patches', 'Task M1-T2', EN.milestoneFixes, 'Task M2-T1 - Viewer', EN.milestoneFixes,
+    ]);
   });
 
-  test('groups follow milestone order and place a task without the usual prefix by its files', () => {
+  test('groups and orders by the plan\'s milestones and tasks, not by their IDs', () => {
     const grouped = groupFilesByTask([
       file('a.py', { task_ids: ['setup'], milestone_ids: ['M10'] }),
       file('b.py', { task_ids: ['M2-T1'], milestone_ids: ['M2'] }),
       file('c.py', { task_ids: ['setup', 'M2-T1'], milestone_ids: ['M2', 'M10'] }),
+      file('d.py', { task_ids: ['gone'], milestone_ids: ['M2'] }),
+      file('e.py', { task_ids: ['gone'], milestone_ids: ['M9'] }),
+      file('f.py'),
+      file('g.py', { task_ids: ['M2-T2'], milestone_ids: ['M2'] }),
+    ], [
+      { id: 'M10', title: 'Setup', tasks: [{ id: 'setup', title: 'Scaffold' }] },
+      { id: 'M2', title: '', tasks: [{ id: 'M2-T2', title: 'Second' }, { id: 'M2-T1', title: 'First' }, { id: 'M2-T3', title: 'Empty' }] },
+      { id: 'M7', title: 'Empty', tasks: [] },
     ]);
-    expect(grouped.milestones.map((group) => [group.milestoneId, group.tasks.map((task) => [task.taskId,
-      task.files.map(({ path }) => path)]), group.fixes.map(({ path }) => path)])).toEqual([
-      ['M2', [['M2-T1', ['b.py', 'c.py']]], []],
-      ['M10', [['setup', ['a.py', 'c.py']]], []],
+    expect(grouped.milestones.map((group) => [group.milestoneId, group.title, group.tasks.map((task) => [task.taskId,
+      task.title, task.files.map(({ path }) => path)]), group.fixes.map(({ path }) => path)])).toEqual([
+      ['M10', 'Setup', [['setup', 'Scaffold', ['a.py', 'c.py']]], []],
+      ['M2', '', [['M2-T2', 'Second', ['g.py']], ['M2-T1', 'First', ['b.py', 'c.py']]], ['d.py']],
     ]);
-    expect(grouped.other).toEqual([]);
+    expect(grouped.other.map(({ path }) => path)).toEqual(['e.py', 'f.py']);
+  });
+
+  test('without a plan every file is another change', () => {
+    const grouped = groupFilesByTask(FILES, []);
+    expect(grouped.milestones).toEqual([]);
+    expect(grouped.other).toEqual(FILES);
   });
 
   test('renders in Chinese', async () => {
@@ -226,8 +295,24 @@ describe('views', () => {
     }));
     expect(markup).toContain(ZH.viewPriority);
     expect(markup).toContain(ZH.viewTask);
-    expect(markup).toContain(ZH.reasons.reworkedMilestone('M2', 2));
-    expect(markup).toContain('里程碑 M2 第 2 轮修复');
+    expect(markup).toContain(ZH.reasons.reworkedMilestone('M2', 2, ''));
+    expect(markup).toContain('返修：里程碑 M2，第 2 轮');
+    expect(markup).toContain('评审点名：任务 M1-T1 · Parse patches');
+  });
+
+  test('the view switch moves with the arrow keys', async () => {
+    const view = await mount();
+    const radio = (name: string) => view.all((el) => el.attributes['data-view'] === name)[0];
+    await view.keyDown(radio('priority'), 'Enter');
+    expect(radio('priority').attributes['aria-checked']).toBe('true');
+    await view.keyDown(radio('priority'), 'ArrowRight');
+    expect([radio('priority').attributes['aria-checked'], radio('task').attributes['aria-checked']]).toEqual(['false', 'true']);
+    expect([radio('priority').attributes.tabindex, radio('task').attributes.tabindex]).toEqual(['-1', '0']);
+    expect(hasFocus(radio('task'))).toBe(true);
+    expect(view.all((el) => el.attributes['data-group'] === 'other')).toHaveLength(1);
+    await view.keyDown(radio('task'), 'ArrowUp');
+    expect(radio('priority').attributes['aria-checked']).toBe('true');
+    expect(hasFocus(radio('priority'))).toBe(true);
   });
 
   test('a run without code changes says so', async () => {
@@ -290,6 +375,8 @@ describe('files', () => {
     expect(view.section('assets/logo.png').textContent).toContain(EN.binary);
     expect(view.section('scripts/run.sh').textContent).toContain(EN.noHunks);
     expect(view.section('docs/guide.md').textContent).toContain(EN.truncated);
+    expect(view.action(view.section('docs/guide.md'), 'load') === undefined).toBe(true);
+    expect(view.action(view.section('docs/guide.md'), 'retry') === undefined).toBe(true);
     expect(view.action(view.section('src/old.py'), 'open')).toBeUndefined();
     expect(view.action(view.section('src/old.py'), 'reveal')).toBeUndefined();
     await view.click(view.action(view.section('src/retry.py'), 'open'));
@@ -313,7 +400,7 @@ describe('line notes', () => {
     const view = await mount({}, storage);
     expect(view.text()).toContain(EN.notesHint);
     const button = view.lineButton('src/core.py', 'new', 12);
-    expect(button.attributes['aria-label']).toBe(EN.annotateLine(12));
+    expect(button.attributes['aria-label']).toBe(EN.annotateLineNew(12));
     await view.click(button);
     expect(view.text()).toContain(EN.rangeNew(12, 12));
     await view.type('  Why the new call?  ');
@@ -356,6 +443,122 @@ describe('line notes', () => {
     expect(view.text()).toContain(EN.rangeNew(1, 1));
   });
 
+  test('Shift and a click in another block of the same file starts a new one-line selection', async () => {
+    const view = await mount({ diff: diffOf([file('src/two.py', { priority: 1, hunks: TWO_HUNKS })]) });
+    await view.click(view.lineButton('src/two.py', 'new', 2));
+    await view.click(view.lineButton('src/two.py', 'new', 22), { shiftKey: true });
+    expect(view.editorTitle()).toBe(EN.rangeNew(22, 22));
+    await view.click(view.lineButton('src/two.py', 'new', 21), { shiftKey: true });
+    expect(view.editorTitle()).toBe(EN.rangeNew(21, 22));
+  });
+
+  test('saving, cancelling or opening a note to edit forgets where a Shift range would start', async () => {
+    const view = await mount({}, seeded([note({ id: 'n9', path: 'src/retry.py', start: 1, end: 1, text: 'Retry note.' })]));
+    await view.click(view.lineButton('src/core.py', 'old', 11));
+    await view.type('First.');
+    await view.click(view.button('save'));
+    await view.click(view.lineButton('src/core.py', 'old', 13), { shiftKey: true });
+    expect(view.editorTitle()).toBe(EN.rangeOld(13, 13));
+
+    await view.click(view.button('cancel'));
+    await view.click(view.lineButton('src/core.py', 'old', 11), { shiftKey: true });
+    expect(view.editorTitle()).toBe(EN.rangeOld(11, 11));
+
+    await view.click(view.action(view.section('src/retry.py'), 'edit'));
+    await view.click(view.button('cancel'));
+    await view.click(view.lineButton('src/core.py', 'old', 13), { shiftKey: true });
+    expect(view.editorTitle()).toBe(EN.rangeOld(13, 13));
+  });
+
+  test('cancel closes the field without a note; Esc does the same; both hand focus back to the line', async () => {
+    const view = await mount();
+    await view.click(view.lineButton('src/core.py', 'old', 11));
+    await view.type('Never mind.');
+    await view.click(view.button('cancel'));
+    expect(view.hasField()).toBe(false);
+    expect(controller.annotations).toEqual([]);
+    expect(hasFocus(view.lineButton('src/core.py', 'old', 11))).toBe(true);
+
+    await view.click(view.lineButton('src/core.py', 'new', 10));
+    await view.type('Dropped.');
+    await view.keyDown(view.textarea(), 'Escape', { nativeEvent: { isComposing: true }, keyCode: 229 });
+    expect(view.hasField()).toBe(true);
+    await view.keyDown(view.textarea(), 'Escape');
+    expect(view.hasField()).toBe(false);
+    expect(controller.annotations).toEqual([]);
+    expect(hasFocus(view.lineButton('src/core.py', 'new', 10))).toBe(true);
+
+    await view.click(view.lineButton('src/core.py', 'new', 10));
+    expect(propsOf(view.textarea()).value).toBe('');
+  });
+
+  test('saving hands focus back to the line that opened the field, or to the end of an edited note', async () => {
+    const view = await mount();
+    await view.click(view.lineButton('src/core.py', 'new', 12));
+    await view.click(view.lineButton('src/core.py', 'new', 10), { shiftKey: true });
+    await view.type('Whole function.');
+    await view.click(view.button('save'));
+    expect(hasFocus(view.lineButton('src/core.py', 'new', 10))).toBe(true);
+
+    await view.click(view.action(view.section('src/core.py'), 'edit'));
+    expect(hasFocus(view.textarea())).toBe(true);
+    await view.type('Whole function, again.');
+    await view.click(view.button('save'));
+    expect(controller.annotations.map(({ text }) => text)).toEqual(['Whole function, again.']);
+    expect(hasFocus(view.lineButton('src/core.py', 'new', 12))).toBe(true);
+  });
+
+  test('a note being written hides while notes are not allowed and comes back with its text', async () => {
+    const view = await mount({}, seeded([note({ id: 'n9', path: 'src/retry.py', start: 1, end: 1, text: 'Earlier note.' })]));
+    await view.click(view.lineButton('src/core.py', 'new', 12));
+    await view.type('Half written');
+    await view.rerender({ canAnnotate: false });
+    expect(view.hasField()).toBe(false);
+    expect(view.all((el) => 'data-line-side' in el.attributes).length).toBe(0);
+    expect(view.text()).not.toContain('Earlier note.');
+    expect(view.text()).not.toContain(EN.notesTitle(1));
+    expect(controller.annotations).toHaveLength(1);
+
+    await view.rerender({ canAnnotate: true });
+    expect(propsOf(view.textarea()).value).toBe('Half written');
+    expect(view.editorTitle()).toBe(EN.rangeNew(12, 12));
+    await view.click(view.button('save'));
+    expect(controller.annotations.map(({ text, start }) => [text, start])).toEqual([['Earlier note.', 1], ['Half written', 12]]);
+
+    await view.click(view.action(view.section('src/retry.py'), 'edit'));
+    await view.type('Earlier note, edited');
+    await view.rerender({ canAnnotate: false });
+    expect(view.hasField()).toBe(false);
+    await view.rerender({ canAnnotate: true });
+    expect(propsOf(view.textarea()).value).toBe('Earlier note, edited');
+  });
+
+  test('typing a note does not render the viewer again; saving does', async () => {
+    const view = await mount();
+    await view.click(view.lineButton('src/core.py', 'new', 12));
+    const before = viewerReads;
+    await view.type('W');
+    await view.type('Wh');
+    await view.type('x'.repeat(MAX_ANNOTATION_CHARS + 1));
+    expect(view.text()).toContain(EN.limitText(MAX_ANNOTATION_CHARS));
+    await view.type('Why?');
+    expect(viewerReads).toBe(before);
+    expect(propsOf(view.textarea()).value).toBe('Why?');
+    expect(view.text()).toContain(EN.charCount(4, MAX_ANNOTATION_CHARS));
+    await view.click(view.button('save'));
+    expect(viewerReads).toBeGreaterThan(before);
+    expect(controller.annotations.map(({ text }) => text)).toEqual(['Why?']);
+  });
+
+  test('line numbers say which side they count, and a line with a note says so in words', async () => {
+    const view = await mount({}, seeded([note()]));
+    expect(view.lineButton('src/core.py', 'new', 12).attributes['aria-label']).toBe(EN.annotateLineNew(12));
+    expect(view.lineButton('src/core.py', 'old', 11).attributes['aria-label']).toBe(EN.annotateLineOld(11));
+    expect(EN.annotateLineNew(12)).not.toBe(EN.annotateLineOld(12));
+    const rows = view.inside(view.section('src/core.py'), (el) => el.tagName === 'TR' && 'data-line-type' in el.attributes);
+    expect(rows.map((row) => row.textContent.includes(EN.lineAnnotated))).toEqual([false, false, false, false, true, false]);
+  });
+
   test('a note can be edited from its line and deleted from the list, which also finds its file', async () => {
     const view = await mount({}, seeded([note(), note({ id: 'n2', path: 'src/retry.py', start: 1, end: 1, text: 'Second.' })]));
     expect(controller.annotations).toHaveLength(2);
@@ -385,7 +588,24 @@ describe('line notes', () => {
     expect(loadFile).toHaveBeenCalledExactlyOnceWith('src/big.py');
     await view.click(view.action(view.section('src/big.py'), 'toggle'));
     const row = view.inside(view.section('src/big.py'), (el) => el.tagName === 'TR' && el.attributes['data-annotated'] === 'true');
-    expect(row.map((el) => el.textContent)).toEqual(['2+second big line']);
+    expect(row.map((el) => el.textContent)).toEqual([`${EN.lineAnnotated}2+second big line`]);
+  });
+
+  test('when loading a deferred file with a note fails by itself, it can be tried again by hand', async () => {
+    let fail = true;
+    const loadFile = vi.fn(async (path: string) => {
+      if (fail) throw new ApiError(500, 'boom');
+      return diffOf([file(path, { hunks: BIG_HUNKS })]);
+    });
+    const view = await mount({ loadFile }, seeded([note({ path: 'src/big.py', start: 2, end: 2, quote: '+second big line' })]));
+    expect(loadFile).toHaveBeenCalledOnce();
+    await view.click(view.action(view.section('src/big.py'), 'toggle'));
+    expect(view.section('src/big.py').textContent).toContain(EN.loadFailed);
+    expect(loadFile).toHaveBeenCalledOnce();
+    fail = false;
+    await view.click(view.action(view.section('src/big.py'), 'retry'));
+    expect(loadFile).toHaveBeenCalledTimes(2);
+    expect(view.inside(view.section('src/big.py'), (el) => el.attributes['data-annotated'] === 'true')).toHaveLength(1);
   });
 
   test('at 100 notes no line takes another and the reason is shown', async () => {
@@ -421,6 +641,19 @@ describe('line notes', () => {
     expect(fine.text()).not.toContain(EN.limitCompiled(40000));
   });
 
+  test('the compiled limit is the shared one: exactly 40,000 characters pass, one more does not', async () => {
+    const notes = Array.from({ length: 37 }, (_, index) => note({ id: `n${index}`, start: 12, end: 12, text: 'y'.repeat(1000) }));
+    const fileOrder = FILES.map(({ path }) => path);
+    const missing = MAX_COMPILED_CHARS - compileLineAnnotations(notes, fileOrder).length;
+    expect(1001 + missing).toBeLessThanOrEqual(MAX_ANNOTATION_CHARS);
+    const withLast = (length: number) => [...notes.slice(0, -1), { ...notes[notes.length - 1], text: 'y'.repeat(length) }];
+    expect(compileLineAnnotations(withLast(1000 + missing), fileOrder).length).toBe(MAX_COMPILED_CHARS);
+    const exact = await mount({}, seeded(withLast(1000 + missing)));
+    expect(exact.text()).not.toContain(EN.limitCompiled(MAX_COMPILED_CHARS));
+    const over = await mount({}, seeded(withLast(1001 + missing)));
+    expect(over.text()).toContain(EN.limitCompiled(MAX_COMPILED_CHARS));
+  });
+
   test('without revision rights line numbers are plain text, no draft shows and storage is untouched', async () => {
     const storage = seeded([note()]);
     const view = await mount({ canAnnotate: false }, storage);
@@ -445,6 +678,18 @@ describe('line notes', () => {
     expect(withStorage.text()).not.toContain(EN.storageUnavailable);
   });
 
+  test('when saving a draft fails, the viewer says drafts are not kept on this computer', async () => {
+    const storage = { ...memoryStorage(), setItem: vi.fn(() => { throw new Error('quota'); }) };
+    const view = await mount({}, storage);
+    expect(view.text()).not.toContain(EN.storageUnavailable);
+    await view.click(view.lineButton('src/core.py', 'new', 12));
+    await view.type('Not saved here.');
+    await view.click(view.button('save'));
+    expect(storage.setItem).toHaveBeenCalled();
+    expect(view.text()).toContain(EN.storageUnavailable);
+    expect(view.text()).toContain('Not saved here.');
+  });
+
   test('every line button is a real button reachable by keyboard', async () => {
     const view = await mount();
     const buttons = view.inside(view.section('src/core.py'), (el) => 'data-line-side' in el.attributes);
@@ -463,6 +708,31 @@ describe('copy', () => {
     expect(copy.limitCount(100)).toContain('100');
     expect(copy.limitText(2000)).toContain('2000');
     expect(copy.limitCompiled(40000)).toContain('40000');
+  });
+
+  // English copy must stay ASCII, so it writes `ID - title` where Chinese writes `ID · title`.
+  test.each([['en', ' - '], ['zh', ' · ']] as [Locale, string][])('the %s headings and badges give an ID with its title, or the ID alone',
+    (locale, separator) => {
+      const copy = MESSAGES[locale].guided.signOff.diff;
+      expect(copy.milestoneHeading('M1', 'Setup')).toContain(`M1${separator}Setup`);
+      expect(copy.taskHeading('M1-T1', 'Parse')).toContain(`M1-T1${separator}Parse`);
+      for (const text of [copy.milestoneHeading('M1', ''), copy.taskHeading('M1-T1', ''), copy.reasons.coreTask('M1-T1', '')]) {
+        expect(text).not.toContain(separator);
+      }
+      for (const badge of [copy.reasons.reviewFlaggedTask('M1-T1', 'Parse'), copy.reasons.reworkedTask('M1-T1', 'Parse'),
+        copy.reasons.coreTask('M1-T1', 'Parse')]) {
+        expect(badge).toContain(`M1-T1${separator}Parse`);
+      }
+      expect(copy.reasons.reviewFlaggedMilestone('M2', 'Viewer')).toContain(`M2${separator}Viewer`);
+      expect(copy.reasons.reworkedMilestone('M2', 3, 'Viewer')).toContain(`M2${separator}Viewer`);
+      expect(copy.reasons.reworkedMilestone('M2', 3, 'Viewer')).toContain('3');
+    });
+
+  test('the compiled limit speaks of the change request, and Chinese counts characters one way', () => {
+    expect(EN.limitCompiled(40000)).toContain('change request');
+    for (const text of [ZH.charCount(4, 2000), ZH.limitText(2000), ZH.limitCompiled(40000)]) expect(text).toContain('个字符');
+    expect(ZH.notesHint).toContain('@@');
+    expect(EN.notesHint).toContain('@@');
   });
 });
 

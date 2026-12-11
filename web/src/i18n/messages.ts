@@ -2772,16 +2772,17 @@ export interface Messages {
         viewLabel: string;
         viewPriority: string;
         viewTask: string;
-        milestoneHeading(milestoneId: string): string;
-        taskHeading(taskId: string): string;
+        /** `title` may be empty; then only the ID shows. The same holds for the reasons below. */
+        milestoneHeading(milestoneId: string, title: string): string;
+        taskHeading(taskId: string, title: string): string;
         milestoneFixes: string;
         otherChanges: string;
         reasons: {
-          reviewFlaggedTask(taskId: string): string;
-          reviewFlaggedMilestone(milestoneId: string): string;
-          reworkedTask(taskId: string): string;
-          reworkedMilestone(milestoneId: string, round: number): string;
-          coreTask(taskId: string): string;
+          reviewFlaggedTask(taskId: string, title: string): string;
+          reviewFlaggedMilestone(milestoneId: string, title: string): string;
+          reworkedTask(taskId: string, title: string): string;
+          reworkedMilestone(milestoneId: string, round: number, title: string): string;
+          coreTask(taskId: string, title: string): string;
           docs: string;
           test: string;
           routine: string;
@@ -2795,7 +2796,10 @@ export interface Messages {
         retry: string;
         truncated: string;
         lineClipped: string;
-        annotateLine(line: number): string;
+        annotateLineNew(line: number): string;
+        annotateLineOld(line: number): string;
+        /** Read out on a line that a note covers. */
+        lineAnnotated: string;
         rangeNew(start: number, end: number): string;
         rangeOld(start: number, end: number): string;
         noteLabel: string;
@@ -2973,6 +2977,10 @@ export interface Messages {
     empty: string;
   };
 }
+
+/** A milestone or task of the sign-off diff with its title, or the ID alone when it has no title. English stays ASCII. */
+const planItemEn = (id: string, title: string): string => (title ? `${id} - ${title}` : `${id}`);
+const planItemZh = (id: string, title: string): string => (title ? `${id} · ${title}` : `${id}`);
 
 export const MESSAGES: Record<Locale, Messages> = {
   en: {
@@ -4358,16 +4366,16 @@ export const MESSAGES: Record<Locale, Messages> = {
           viewLabel: 'View',
           viewPriority: 'By priority',
           viewTask: 'By task',
-          milestoneHeading: (milestoneId) => `Milestone ${milestoneId}`,
-          taskHeading: (taskId) => `Task ${taskId}`,
+          milestoneHeading: (milestoneId, title) => `Milestone ${planItemEn(milestoneId, title)}`,
+          taskHeading: (taskId, title) => `Task ${planItemEn(taskId, title)}`,
           milestoneFixes: 'Milestone fixes',
           otherChanges: 'Other changes',
           reasons: {
-            reviewFlaggedTask: (taskId) => `Flagged in review of ${taskId}`,
-            reviewFlaggedMilestone: (milestoneId) => `Flagged in milestone ${milestoneId} review`,
-            reworkedTask: (taskId) => `Reworked in ${taskId}`,
-            reworkedMilestone: (milestoneId, round) => `Milestone ${milestoneId} fix, round ${round}`,
-            coreTask: (taskId) => `Core task ${taskId}`,
+            reviewFlaggedTask: (taskId, title) => `Flagged in review: task ${planItemEn(taskId, title)}`,
+            reviewFlaggedMilestone: (milestoneId, title) => `Flagged in review: milestone ${planItemEn(milestoneId, title)}`,
+            reworkedTask: (taskId, title) => `Reworked: task ${planItemEn(taskId, title)}`,
+            reworkedMilestone: (milestoneId, round, title) => `Reworked: milestone ${planItemEn(milestoneId, title)}, round ${round}`,
+            coreTask: (taskId, title) => `Core work: task ${planItemEn(taskId, title)}`,
             docs: 'Docs or generated',
             test: 'Tests',
             routine: 'Routine',
@@ -4381,7 +4389,9 @@ export const MESSAGES: Record<Locale, Messages> = {
           retry: 'Try again',
           truncated: 'This file is too long. Only the first part is shown.',
           lineClipped: 'line shortened',
-          annotateLine: (line) => `Add a note on line ${line}`,
+          annotateLineNew: (line) => `Add a note on line ${line} (after the change)`,
+          annotateLineOld: (line) => `Add a note on line ${line} (before the change)`,
+          lineAnnotated: 'Has a note',
           rangeNew: (start, end) => `${start === end ? `Line ${start}` : `Lines ${start}-${end}`} (after the change)`,
           rangeOld: (start, end) => `${start === end ? `Line ${start}` : `Lines ${start}-${end}`} (before the change)`,
           noteLabel: 'Your note',
@@ -4391,11 +4401,11 @@ export const MESSAGES: Record<Locale, Messages> = {
           remove: 'Delete',
           charCount: (count, limit) => `${count}/${limit} characters`,
           notesTitle: (count) => `Line notes (${count})`,
-          notesHint: 'Click a line number to leave a note on that line. Hold Shift and click another line in the same block to cover several lines.',
+          notesHint: 'Click a line number to leave a note on that line. To cover several lines, hold Shift and click another line number in the same column (before or after the change) within the same @@ section.',
           storageUnavailable: 'Drafts will not be saved on this computer.',
           limitCount: (limit) => `You have reached ${limit} notes. Delete one before adding another.`,
           limitText: (limit) => `A note can be at most ${limit} characters.`,
-          limitCompiled: (limit) => `All notes together exceed ${limit} characters, so the changes cannot be sent. Shorten or delete some notes.`,
+          limitCompiled: (limit) => `All notes together exceed ${limit} characters, so the change request cannot be sent. Shorten or delete some notes.`,
         },
       },
       errors: {
@@ -5944,16 +5954,16 @@ export const MESSAGES: Record<Locale, Messages> = {
           viewLabel: '查看方式',
           viewPriority: '按优先级',
           viewTask: '按任务',
-          milestoneHeading: (milestoneId) => `里程碑 ${milestoneId}`,
-          taskHeading: (taskId) => `任务 ${taskId}`,
+          milestoneHeading: (milestoneId, title) => `里程碑 ${planItemZh(milestoneId, title)}`,
+          taskHeading: (taskId, title) => `任务 ${planItemZh(taskId, title)}`,
           milestoneFixes: '里程碑修复',
           otherChanges: '其他改动',
           reasons: {
-            reviewFlaggedTask: (taskId) => `评审点名：${taskId}`,
-            reviewFlaggedMilestone: (milestoneId) => `里程碑 ${milestoneId} 评审点名`,
-            reworkedTask: (taskId) => `返修过：${taskId}`,
-            reworkedMilestone: (milestoneId, round) => `里程碑 ${milestoneId} 第 ${round} 轮修复`,
-            coreTask: (taskId) => `核心任务 ${taskId}`,
+            reviewFlaggedTask: (taskId, title) => `评审点名：任务 ${planItemZh(taskId, title)}`,
+            reviewFlaggedMilestone: (milestoneId, title) => `评审点名：里程碑 ${planItemZh(milestoneId, title)}`,
+            reworkedTask: (taskId, title) => `返修：任务 ${planItemZh(taskId, title)}`,
+            reworkedMilestone: (milestoneId, round, title) => `返修：里程碑 ${planItemZh(milestoneId, title)}，第 ${round} 轮`,
+            coreTask: (taskId, title) => `核心改动：任务 ${planItemZh(taskId, title)}`,
             docs: '文档或生成文件',
             test: '测试',
             routine: '常规改动',
@@ -5967,7 +5977,9 @@ export const MESSAGES: Record<Locale, Messages> = {
           retry: '重试',
           truncated: '这个文件太长，只显示了前面一部分。',
           lineClipped: '此行过长，已截断',
-          annotateLine: (line) => `给第 ${line} 行写批注`,
+          annotateLineNew: (line) => `给改后第 ${line} 行写批注`,
+          annotateLineOld: (line) => `给改前第 ${line} 行写批注`,
+          lineAnnotated: '这一行有批注',
           rangeNew: (start, end) => `${start === end ? `第 ${start} 行` : `第 ${start}-${end} 行`}（改后）`,
           rangeOld: (start, end) => `${start === end ? `第 ${start} 行` : `第 ${start}-${end} 行`}（改前）`,
           noteLabel: '你的批注',
@@ -5975,9 +5987,9 @@ export const MESSAGES: Record<Locale, Messages> = {
           cancel: '取消',
           edit: '编辑',
           remove: '删除',
-          charCount: (count, limit) => `${count}/${limit} 字`,
+          charCount: (count, limit) => `${count}/${limit} 个字符`,
           notesTitle: (count) => `逐行批注（${count}）`,
-          notesHint: '点行号可以给这一行写批注；按住 Shift 再点同一段里的另一行，可以一次选中多行。',
+          notesHint: '点行号可以给这一行写批注。要一次选中多行，按住 Shift 再点同一个 @@ 小节里、同一列（都是改前或都是改后）的另一个行号。',
           storageUnavailable: '草稿不会保存到本机。',
           limitCount: (limit) => `批注已达 ${limit} 条上限，删掉一条才能再加。`,
           limitText: (limit) => `一条批注最多 ${limit} 个字符。`,
