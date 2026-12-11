@@ -2812,6 +2812,7 @@ export interface Messages {
         notesHint: string;
         /** In the action bar next to the note count: approving does not send the notes. */
         notesApproveHint: string;
+        noteOptional: string;
         /** In the open revise box: the line notes are sent along with the change request. */
         notesIncluded(count: number): string;
         storageUnavailable: string;
@@ -4408,6 +4409,7 @@ export const MESSAGES: Record<Locale, Messages> = {
           notesTitle: (count) => `Line notes (${count})`,
           notesHint: 'Click a line number to add a note. To select multiple lines, hold Shift and click another line number in the same column (before or after) within the same change block.',
           notesApproveHint: 'Notes are sent only with a change request. Approving does not include them.',
+          noteOptional: 'Describe the overall change (optional when you have line notes)',
           notesIncluded: (count) => `Your ${count} line ${count === 1 ? 'note' : 'notes'} will be sent with this change request.`,
           storageUnavailable: 'Cannot save locally. Unsubmitted notes will be lost if you refresh or close this page.',
           limitCount: (limit) => `You have reached the ${limit}-note limit. Delete a note before adding another.`,
@@ -5998,6 +6000,7 @@ export const MESSAGES: Record<Locale, Messages> = {
           notesTitle: (count) => `逐行批注（${count}）`,
           notesHint: '点击行号即可写批注。要选中多行，按住 Shift 再点同一改动段、同一列（改前或改后）的另一个行号。',
           notesApproveHint: '批注只在要求修改时提交，批准合入不会带上它们。',
+          noteOptional: '写下总体修改意见（已有批注时可以不填）',
           notesIncluded: (count) => `你写的 ${count} 条逐行批注会随修改意见一起提交。`,
           storageUnavailable: '无法暂存到本机，刷新或关闭页面后未提交的批注会丢失。',
           limitCount: (limit) => `批注已达 ${limit} 条上限，请先删除一条再添加。`,

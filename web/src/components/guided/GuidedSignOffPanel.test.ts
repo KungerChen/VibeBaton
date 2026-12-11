@@ -1819,12 +1819,16 @@ describe('code changes and line notes', () => {
     expect(html()).not.toContain(diffCopy.notesIncluded(2));
     await click(en.signOff.revise);
     expect(html()).toContain(diffCopy.notesIncluded(2));
+    // The overall note is optional once there are line notes, so the box must not call it required.
+    expect(html()).toContain(`placeholder="${diffCopy.noteOptional}"`);
+    expect(html()).not.toContain(`placeholder="${en.signOff.reviseNote}"`);
 
     await mountWith({ diffLoader: vi.fn(async () => runDiff()) }, draftStorage());
     expect(actionsHtml()).not.toContain(diffCopy.notesTitle(0));
     expect(actionsHtml()).not.toContain(diffCopy.notesApproveHint);
     await click(en.signOff.revise);
     expect(html()).not.toContain(diffCopy.notesIncluded(0));
+    expect(html()).toContain(`placeholder="${en.signOff.reviseNote}"`);
   });
 
   test('two notes go to the host as line_annotations after the overall note; success clears the draft', async () => {

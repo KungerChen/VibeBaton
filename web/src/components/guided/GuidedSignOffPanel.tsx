@@ -1704,7 +1704,7 @@ export function useGuidedSignOffView({
               className="guided-sign-off__note"
               value={note}
               aria-label={copy.revise}
-              placeholder={copy.reviseNote}
+              placeholder={lineNotes.length > 0 ? copy.diff.noteOptional : copy.reviseNote}
               disabled={!canRevise}
               autoFocus
               onChange={(event) => setNote(event.currentTarget.value)}
