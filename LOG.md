@@ -5191,3 +5191,20 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 定向：`test_review_tiers`（20 项，其中 3 项是这次新增的）、`test_scene_mode_engine`、`test_rfc_checker`、`test_engine_lean_flow`、`test_handoff_and_retry_model_engine` 通过。
   - 前端：`liveEvents.test.ts` 67 项通过，`tsc --noEmit` 无错误。衔接改动之后前端全量在提交前重跑一遍，结果见提交。
 - **未验证**：没有用真实模型跑过带层级的评审；评审模型是否会按提示词正确标层级，没有数据。
+
+<a id="20261211-121258-p24-rfc-promoted"></a>
+### [20261211-121258-p24-rfc-promoted] Phase 24 立项：签收页代码变更审阅与逐行批注（十二项取推荐值，不再自举）
+
+- **来源与授权**：`docs/UPCOMING_PHASES_PLAN.md` 第 2 节与 `docs/NEXT_STEPS_ANALYSIS.md` 9.1 第 2 项（用户已确认的候选）。用户 2026-12-11 授权按推荐值持续推进直到说「停止」，并决定 Phase 23 之后不再自举：宿主会话（Fable 5.2 High）定计划、拍板、终审；Fable 5.2 Medium 做代码审查；Opus 5.5 XHigh 做核心实现；Opus 5.5 Medium 做批量工作。
+- **立项动作**：对 `bd4038a` 打标签 `pre-rfc-p24-20261211`；Phase 23 的 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P23.md` 并登记到 `docs/RFC_HISTORY.md`；`.baton/00_RFC.md` 换成 Phase 24；`AGENTS.md` 的现行规范一行改为 Phase 24，新增「施工方式」一节写明不再自举；`docs/UPCOMING_PHASES_PLAN.md` 1.1 标出已完成的前置事项。
+- **范围概要**（3 个里程碑）：
+  - **M1 后端**：新增 `src/vibebaton/signoff_diff.py` 与只读接口 `GET /api/runs/<built-in function id>/diff`。按 `start_sha` 与 `result_sha` 两个提交取本轮增量；文件按类别与标记（评审点名、经历过返修、核心任务）排出五级优先级；单文件 800 行、合计 6,000 行以内内联，其余按文件加载。
+  - **M2 前端**：新增 `SignoffDiffViewer`，按优先级或按里程碑与任务两种视图；点行号写单行或多行批注，草稿存浏览器本地；`compileLineAnnotations` 把批注编译成确定的 Markdown。
+  - **M3 接线**：审阅器放进签收页现有的 `#signoff-files` 区块；批注经 `stopAndReplan` 存入会话，在 `revisionNote` 末尾原样追加，随修订说明进入子运行。
+- **前置复核**：
+  - 起草前派 Opus 5.5 Medium 做了一次签收页与修订链路的只读调研，纠正了两处错误认识：签收页点「要求修改」不直接调用修订接口，而是先回蓝图页；引擎内部的合入都是 squash，修复轮提交只留在里程碑分支上。
+  - 草稿交 Fable 5.2 Medium 对照代码复核：阻断 5（Git 封装是文本模式会切错行、没有现成的评审产物解析函数、截断文件的按钮死循环、加载失败形态有两种读法、测试环境没有 `localStorage`）、应改 17、小问题 11，逐条裁决后改入第 2 版。
+  - Phase 23 与评审意见分级合入后，点名的符号按 `bd4038a` 重新核对，签收页相关文件未被改动。
+  - `rfc_checker` 自检 100 分、无警告。按新的施工方式，这项检查只作草稿自检。
+- **自行拍板的 12 项决策**（列在 RFC 末尾，待用户复核）：差异只看本轮增量；审阅器放进现有区块不新增落点；评审点名取每一轮的原始产物；里程碑级返修从里程碑分支的修复提交取；任务级返修用事件判断；编译结果用英文标题；只有批注也能提交；批注同时进蓝图页输入和修订说明末尾；只在能发起修订时开放批注；增删行底色用现有的两个令牌；各项体量数值；不做语法高亮和并排视图。
+- **未做**：界面文案的 Gemini 顾问复核放在 M3 定稿时做；README 等用户确认后再改。

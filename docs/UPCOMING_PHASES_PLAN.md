@@ -27,10 +27,10 @@ VibeBaton 的核心目标是：**开发者提交一份 RFC，多模型通宵自�
 
 ### 1.1 前置事项（不占期次编号）
 
-1. **Phase 23 收尾**：终审合入、推送、写 LOG、重新 `promote-seed`。
-2. **合入「评审意见分级」分支** `claude/nervous-hawking-d3174a`（提交 `d455392`、`9213ae5`）：评审把每条意见标为阻断、已知限制或建议，只有阻断项触发返工。该分支基于 Phase 22 合入前的 `main`，改了 `engine.py`、`schemas.py`、`prompts/l1_milestone_reviewer.md`、`report.py`、`rfc_checker.py` 等 11 个文件，合入时要变基、处理与 Phase 22 和 Phase 23 的冲突并跑全量回归。本项目不再自举之后，退回次数的数据不会再从自己的开发里来，要靠外部试点（Phase 27）和用户实际使用时的运行记录来观察。
+1. **Phase 23 收尾**（已完成，2026-12-11 11:36 合入 `bc6d89c`）：终审合入、推送、写 LOG、重新 `promote-seed`。
+2. **合入「评审意见分级」分支**（已完成，2026-12-11 合并提交 `bd4038a`，见 LOG `20261211-121023-review-tiers-merged`）`claude/nervous-hawking-d3174a`（提交 `d455392`、`9213ae5`）：评审把每条意见标为阻断、已知限制或建议，只有阻断项触发返工。该分支基于 Phase 22 合入前的 `main`，改了 `engine.py`、`schemas.py`、`prompts/l1_milestone_reviewer.md`、`report.py`、`rfc_checker.py` 等 11 个文件，合入时要变基、处理与 Phase 22 和 Phase 23 的冲突并跑全量回归。本项目不再自举之后，退回次数的数据不会再从自己的开发里来，要靠外部试点（Phase 27）和用户实际使用时的运行记录来观察。
 3. **配额样本调查**（Phase 28 的立项前提，可与任一期并行）：做法见 6.3。
-4. **同步项目入口文档**：`AGENTS.md` 的验证一节还写着自举运行的门禁约定，接手后改成 8.2 的施工方式；README 里涉及开发方式的说明等用户确认后再改。
+4. **同步项目入口文档**（`AGENTS.md` 已随 Phase 24 立项更新；README 仍待用户确认）：`AGENTS.md` 的验证一节还写着自举运行的门禁约定，接手后改成 8.2 的施工方式；README 里涉及开发方式的说明等用户确认后再改。
 
 5. **小修：Anthropic 接口的思考强度不生效**（2026-12-11 发现）。助手和 `anthropic_http` 提供方走的是 `https://api.anthropic.com/v1/chat/completions` 这个 OpenAI 兼容层，强度用 `reasoning_effort` 发送（`assistant_transport.py`、`http_provider.py`）。Anthropic 官方文档写明兼容层对 `reasoning_effort` 是「Ignored」，所以设置里选什么强度都不起作用，模型一律按自己的默认强度运行。修法二选一：对 `api.anthropic.com` 改用原生 Messages 接口并以 `output_config.effort` 发送强度；或者在界面上对这个来源隐藏强度选择并写明「由模型默认决定」。
 6. **小修：全量门禁提速**（2026-12-11 已做，见 LOG `20261211-103532-gate-speedup`，改动待 Phase 23 合入后提交）。实测根因不是下面说的测试互相争抢，而是每次启动进程都要排队等 Windows Defender 扫描；最终做的是 `git` 调用少起一个 `conhost.exe`、并行脚本失败立即重跑并可提前结束，加上用户给 `git.exe` 加的 Defender 排除项，全量从 36 到 38 分钟降到约 9 分钟。遗留两项：终审合入路径上重复的 `rev-parse` 可以合并（占那类测试进程启动的一半）；`tests/test_scene_mode_engine.py` 在读到本机 `.baton/baton.toml` 时会失控占用内存，原因未查明。以下是当初的记录。`AGENTS.md` 写全量回归约 4 分钟，Phase 23 运行里实测是 36 到 38 分钟（2,133 秒、2,257 秒）。日志显示：215 个模块按 14 路并行，10 个模块各超过 10 分钟，最慢的 `test_handoff_and_retry_model_engine.py` 并行时 1,756 秒，单独跑只要两三分钟；另有 8 个模块并行时失败、单独重跑全过。原因是重型集成测试（建 Git 仓库、开子进程）互相争抢。要做的事：实测不同并行度下的总时长；给重型模块单独限流；拆分最慢的文件；失败的模块改为立即单独复核，确认是真失败就提前结束并报告已知的失败清单。
