@@ -29,13 +29,16 @@
 2. **不可用时**返回 `409`，`code` 为 `DIFF_UNAVAILABLE`，并带 `reason`。按下面的顺序判定，命中第一条就返回：
    - `legacy_run`：没有 `start_sha`（状态库里 26 次运行有 19 次属于这种）。
    - `no_result`：没有 `result_sha`。
-   - `commits_missing`：`git cat-file -e <sha>^{commit}` 对两个提交中的任何一个失败。
+   - `commits_missing`：`git cat-file -e <sha>^{commit}` 对两个提交中的任何一个失败；仓库目录已经不存在、启动 Git 抛出 `OSError` 时也归为这一条。Git 以非零退出码失败的其他情况返回 `409 GIT_ERROR`。
 3. **差异范围**：`start_sha` 与 `result_sha` 两个提交之间的树差异（两点语义，不是 `git_ops.get_diff_against` 的三点语义）。按提交取，不受运行分支之后是否前进影响。修订运行的 `start_sha` 等于父运行的 `result_sha`，所以看到的是这一轮的增量。
 4. **Git 的调用方式**（这一条写死，不留选择）：
    - 新模块里不出现 `subprocess`，一律调 `git_ops._run_git_bytes(repo, args, check=False)` 取字节输出。不从 `web_server` 导入任何东西，避免循环导入。
-   - 所有 `diff` 与 `log` 调用都带 `-c core.quotePath=false`，让非 ASCII 路径原样输出，与 `task_changes` 里的路径一致。
+   - 所有 `diff` 与 `log` 调用都在子命令之前带同一组全局参数 `-c core.quotePath=false -c diff.suppressBlankEmpty=false --literal-pathspecs`：
+     - `core.quotePath=false` 让非 ASCII 路径原样输出，与 `task_changes` 里的路径一致。
+     - `diff.suppressBlankEmpty=false`：用户全局打开这个配置时，空的上下文行会输出成完全空行，后面的行号整体错位。
+     - `--literal-pathspecs` 是 git 的全局选项，必须放在 `diff`、`log` 之前。它让路径只按字面匹配：`src/[id].tsx` 不会当作通配符再匹配上 `src/i.tsx`，所以补丁里只有这一个文件。
    - 文件清单：`diff --numstat -z --no-renames <start> <result>` 取增删行数（二进制文件的两个数是 `-`），`diff --name-status -z --no-renames <start> <result>` 取状态。两者都按 NUL 切分。
-   - 补丁正文：对每个要内联的文件单独调一次 `diff --no-color --no-renames --no-ext-diff --no-textconv -U3 --src-prefix=a/ --dst-prefix=b/ <start> <result> -- <path>`。
+   - 补丁正文：对每个要内联的文件单独调一次 `diff --no-color --no-renames --no-ext-diff --no-textconv -U3 --src-prefix=a/ --dst-prefix=b/ <start> <result> -- <path>`。类型变更（文件变成符号链接或反过来）时同一路径输出两节，一删一增，两节的内容都收进来：遇到以 `diff --git ` 开头的行就结束当前 hunk，之后的 `---`、`+++`、`index` 等头部行不进入任何 hunk。不按路径挑选某一节。
    - 解码与切行：输出按 UTF-8、`errors="replace"` 解码；只按 `\n` 切行，每行末尾至多去掉一个 `\r`。不用 `str.splitlines()`，它会在换页符和 Unicode 行分隔符处切行。
 5. **默认响应**（不带 `file` 参数）：
    ```json
@@ -44,6 +47,9 @@
      "base_sha": "<start_sha>",
      "head_sha": "<result_sha>",
      "totals": { "files": 12, "additions": 340, "deletions": 57 },
+     "milestones": [
+       { "id": "M1", "title": "后端差异模块", "tasks": [ { "id": "M1-T1", "title": "解析补丁" } ] }
+     ],
      "files": [
        {
          "path": "src/vibebaton/handoff.py",
@@ -72,6 +78,7 @@
    }
    ```
    - 没有任何改动时返回 `200`，`files` 为空数组。
+   - `milestones` 是里程碑与任务的对照表，供按任务视图显示标题：取自 `store.get_milestones(run_id)`（按 `idx` 顺序）和 `store.get_tasks(run_id)`（按状态库返回的顺序，归到各自的 `milestone_id` 下）。没有任务的里程碑也列出，`tasks` 为空数组。按文件加载的响应同样带这个字段。
    - `status` 取 `added`、`modified`、`deleted`。`--name-status` 的 `A` 对应 `added`，`D` 对应 `deleted`，其余（包括类型变更 `T`）都算 `modified`。因为用了 `--no-renames`，改名显示为一删一增。
    - 行的 `type` 取 `context`、`add`、`del`。`\ No newline at end of file` 标记行不进入 `lines`。
    - hunk 头省略行数时（如 `@@ -1 +1 @@`）行数按 1 处理。
@@ -80,6 +87,8 @@
 6. **体量保护**（常量集中在 `signoff_diff.py` 顶部）。这里的「改动行数」统一指 `--numstat` 给出的增加行数加删除行数，在取补丁之前就能知道：
    - 单个文件的改动行数超过 800：不取它的补丁，`hunks` 为 `null`，`deferred` 为真。
    - 按排序后的顺序累计内联文件的改动行数；加上当前文件会超过 6,000 时，当前文件和它后面的全部文件都设为 `deferred`。
+   - 按排序后的顺序数内联取补丁的文件（`MAX_INLINE_FILES = 200`）；已经取满 200 个时，下一个要取补丁的文件和它后面的全部文件都设为 `deferred`。这一条与上一条任一满足即触发，处理相同。要取补丁的文件指不是二进制、改动行数在 1 到 800 之间的文件。
+   - `--numstat` 给出 `0 0` 且不是二进制的文件（新增或删除空文件、仅权限变更），不取补丁，不起 git 进程，直接给 `hunks: []`，也不占上一条的 200 个名额。
    - 单行文本超过 2,000 个字符就截断，该行带 `"clipped": true`。
 7. **按文件加载**：`GET /api/runs/{id}/diff?file=<path>` 返回同样的外层结构，`files` 里只有这一个文件，带完整的 `hunks`，`totals` 仍是整次运行的合计。
    - `lines` 的总条数超过 20,000 时在行的边界截断，`truncated` 为真。截断后最后一个 hunk 头里的行数可能与实际条数不一致，这一点按现状接受。
@@ -99,16 +108,22 @@
 9. **评审点名的来源**：
    - `milestones.review_json` 与 `tasks.last_review_json`（JSON 对象，取其中的 `blocking_issues`）。
    - 运行目录 `out/` 下每一轮评审的原始产物。文件名用状态库里已知的任务 ID 和里程碑 ID 拼出来匹配：`^<任务ID>_(review|scene_review|scope_review)_\d+(_call_\d+)?\.json$` 与 `^milestone_<里程碑ID>_review_r\d+(_call_\d+)?\.json$`。ID 要先做正则转义。
-   - 原始产物是模型的原文回复。解析方式：读成文本，调 `schemas.extract_json_object`，从结果里取 `blocking_issues`，逐项只读 `file`。不调 `ReviewVerdict.from_dict`，它对其他字段的严格校验会连带丢掉 `file` 有效的条目。读文件或解析抛出 `OSError`、`UnicodeError`、`SchemaValidationError`、`ValueError` 时跳过这一份，不报错。
-   - `file` 是模型自由填写的，比较前先归一化：反斜杠换成正斜杠，去掉开头的 `./`，去掉仓库根目录的绝对路径前缀，去掉末尾的 `:<数字>`。归一化后与改动清单里的路径精确比较，对不上就忽略。
+   - 原始产物是模型的原文回复。读之前先 `stat`：不是普通文件的跳过，大于 1 MiB（1,048,576 字节）的跳过。解析方式：读成文本，调 `schemas.extract_json_object`，从结果里取 `blocking_issues`，逐项只读 `file`。不调 `ReviewVerdict.from_dict`，它对其他字段的严格校验会连带丢掉 `file` 有效的条目。读文件或解析抛出 `OSError`、`UnicodeError`、`SchemaValidationError`、`ValueError` 时跳过这一份，不报错。
+   - `file` 是模型自由填写的，比较前先归一化：反斜杠换成正斜杠，去掉开头的 `./`，去掉末尾的 `:<数字>`。评审模型在临时工作树里运行，写出的绝对路径前缀是工作树路径，所以绝对路径按来源剥前缀，依次尝试下面几个，比较时在 Windows 上不分大小写：
+     - 任务级评审：该任务的 `tasks.worktree_path`。
+     - 里程碑级评审：任一任务 `worktree_path` 的父目录下的 `_ms_<里程碑ID小写>`。引擎里里程碑评审工作树就在这个位置（`engine.py` 里的 `review_wt`）。
+     - 仓库根目录。
+
+     剥不掉的绝对路径忽略。归一化后与改动清单里的路径精确比较，对不上就忽略，不做后缀匹配。
    - `nitpicks` 是纯字符串，不参与。
 10. **返修的判定**：
     - 任务级：该任务有两条以上 `task_changes` 事件，或有 `task_review_rejected` 事件。不用 `tasks` 表里的计数列，失败后重试会把它们清零。
-    - 里程碑级：在里程碑分支 `milestones.branch_name` 存在时，取 `log <start_sha>..refs/heads/<branch> --format=%H%x00%s --name-only -z --no-renames`，挑出标题以 `fix(<里程碑ID>): remediation (round ` 开头的提交（字符串前缀比较，不用正则），轮次从标题里解析，这些提交改过的路径算返修。分支不存在时跳过，不报错。
+    - 里程碑级：在里程碑分支 `milestones.branch_name` 存在时，取 `log <start_sha>..refs/heads/<branch> --format=%x00%H%x00%s --name-only -z --no-renames`（前面带第 4 条的全局参数），挑出标题以 `fix(<里程碑ID>): remediation (round ` 开头的提交（字符串前缀比较，不用正则），轮次从标题里解析，这些提交改过的路径算返修。分支不存在时跳过，不报错。
+    - 日志的解析不靠内容猜测。输出形如 `\0<sha>\0<标题>\0\n<路径>\0<路径>\0\0<sha>\0<标题>\0…`，每个提交前有一个空记录。按 NUL 切分；遇到空记录且后面还有至少两个记录，就按位置取 SHA 和标题；其余是路径，每个提交的第一个路径去掉一个前导换行。不按「40 或 64 位十六进制」识别提交，文件名也可能长这样。
     - 范围延期整合（标题是 `scope deferral integration`）和人工接手的提交不算返修。
 11. **归属**：`task_ids` 取自 `task_changes` 事件，按首次出现的顺序。`milestone_ids` 是这些任务所属的里程碑加上里程碑级返修的里程碑，按里程碑顺序。差异里有、但两者都对不上的文件，两个数组都为空。
-12. **只读**：不创建或删除工作树，不改 Git 引用，不新增事件，不改 `runs`、`tasks`、`milestones` 三张表，不写运行目录。
-13. **路由与处理函数**：在 `ROUTES` 里 `_get_run_evidence` 一带加一条 `("GET", re.compile(r"/api/runs/([^/]+)/diff"), "_get_run_diff")`。`_get_run_diff(self, workspace: _RunReadWorkspace, run_id)` 照 `_get_run_evidence` 的写法：运行不存在调 `_send_run_not_found`；查询参数用 `parse_qs(urlsplit(self.path).query)` 读取；不可用抛 `_LineageError("DIFF_UNAVAILABLE", 说明, reason=...)`；非法 `file` 抛 `_BadRequest`。
+12. **只读**：不创建或删除工作树，不改 Git 引用，不新增事件，不改 `runs`、`tasks`、`milestones` 三张表，不写运行目录。`StateStore.get_run` 会顺带清理已死进程留下的执行锁（改 `runs`、`tasks`，写 `executor_recovered` 事件），所以读取运行改用 `_HandoffReadStore(workspace.store).get_run(run_id)`，与 Phase 23 的 `_get_run_handoff` 相同。传给 `run_diff` 的仍是 `workspace.store`，它只调 `get_tasks`、`get_milestones`、`get_events`，这些不清理执行锁。
+13. **路由与处理函数**：在 `ROUTES` 里 `_get_run_evidence` 一带加一条 `("GET", re.compile(r"/api/runs/([^/]+)/diff"), "_get_run_diff")`。`_get_run_diff(self, workspace: _RunReadWorkspace, run_id)` 照 `_get_run_evidence` 的写法：运行用第 12 条的方式读取，不存在调 `_send_run_not_found`；查询参数用 `parse_qs(urlsplit(self.path).query, keep_blank_values=True)` 读取，`file` 为空值或出现多次都返回 `400`；不可用抛 `_LineageError("DIFF_UNAVAILABLE", 说明, reason=...)`；非法 `file` 抛 `_BadRequest`。
 14. **契约文档**：在 `docs/guided2/session_contract.md` 的「Guided HTTP contract」下新增「Sign-off diff」小节，登记这个接口、`file` 参数、三种 `reason` 和体量保护的数值；在「Launch and lineage」里补一句：修订说明的末尾可以带一个批注块。
 
 ### 前端：`SignoffDiffViewer` 与签收页
@@ -190,7 +205,7 @@
 
 1. `GET /api/runs/{id}/diff` 只读：调用前后 Git 引用、工作树列表、事件数都不变，`runs`、`tasks`、`milestones` 三张表不变。
 2. `file` 参数只能取改动清单里的路径，不能借它读到任何其他文件。
-3. 默认响应的体量有上限：内联文件的改动行数合计不超过 6,000，单行不超过 2,000 个字符。
+3. 默认响应的体量有上限：内联文件的改动行数合计不超过 6,000，内联取补丁的文件不超过 200 个，单行不超过 2,000 个字符。
 4. 不传 `diffLoader` 时签收页的渲染与现在一致；没有批注时，传给修订链路的对象不多出任何键，修订说明的字符串与现在完全相同。
 5. 批注的路径、行号、引用的代码和原话，一字不差地出现在子运行的 `revisions.md` 里。
 6. 带批注块的修订说明不改变子运行 RFC 里验收命令和验收条目的提取结果。
@@ -234,20 +249,31 @@
 ## Verification & Acceptance Criteria
 
 1. **差异正确**：在测试用的 Git 仓库里造一次运行，含新增、修改、删除各一个文件，一个二进制文件，一个带 CRLF 行尾的文件，一个路径含空格和中文的文件。`GET /api/runs/{id}/diff` 返回的状态、增删行数、每行的新旧行号与 `git diff` 的结果一致；CRLF 文件的每行文本末尾没有 `\r`；中文路径原样返回。
-2. **只读**：调用前后 `git for-each-ref`、`git worktree list` 的输出和事件数完全相同。
-3. **不可用与空差异**：三种不可用情况各返回 `409 DIFF_UNAVAILABLE` 和对应的 `reason`，两个 SHA 都没有时是 `legacy_run`；运行不存在返回 `404`；两个提交的树相同时返回 `200` 且 `files` 为空。
+   - 路径含方括号的文件（如 `src/[id].tsx`，旁边另有 `src/i.tsx`）只返回自己的内容。
+   - 文件变成符号链接或反过来时，删除行和新增行都在。
+   - 仓库配置打开 `diff.suppressBlankEmpty` 时，空的上下文行和后面各行的行号不错位。
+   - 默认响应和按文件加载的响应都带 `milestones`，没有任务的里程碑 `tasks` 为空数组。
+2. **只读**：调用前后 `git for-each-ref`、`git worktree list` 的输出和事件数完全相同。状态库里有已死进程留下的执行锁时，调用前后锁、事件数和 `runs`、`tasks`、`milestones` 三张表都不变。
+3. **不可用与空差异**：三种不可用情况各返回 `409 DIFF_UNAVAILABLE` 和对应的 `reason`，两个 SHA 都没有时是 `legacy_run`，仓库目录不存在时是 `commits_missing`；运行不存在返回 `404`；两个提交的树相同时返回 `200` 且 `files` 为空。
 4. **类别、标记与排序**：
    - 夹具里五级文件各一个，返回顺序为 1 到 5 级。
    - 被评审点名的文档排第一级，`reasons` 是 `review_flagged` 加 `docs`。
    - 核心任务的测试文件排第四级，`reasons` 只有 `test`。
    - 评审产物里的 `file` 写成 `./src/x.py`、`src\x.py`、`src/x.py:12` 都能对上 `src/x.py`；内容损坏的产物被跳过。
+   - 评审产物里的 `file` 写成任务工作树或里程碑评审工作树下的绝对路径能对上，盘符大小写不同也能对上；另一个目录下同名文件的绝对路径对不上。
+   - 大于 1 MiB 或不是普通文件的评审产物被跳过，恰好 1 MiB 的照常读取。
    - 文件名带 `_call_2` 后缀的产物被读到；`M1-T2_scope_review_1.json` 归到任务 `M1-T2`。
    - 里程碑分支不存在时不报错，只是少了里程碑级返修。
+   - 返修提交里有一个文件名是 40 位十六进制字符的文件时，它和它之后的路径都归到这个提交。
+   - 同一文件同时有任务级和里程碑级返修时，`reasons` 里任务级在前。
+   - `payload_json` 为空、不是合法 JSON 或不是对象的事件被跳过，接口不返回 `500`。
 5. **体量保护**：
    - 一个改动 900 行的文件在默认响应里 `deferred` 为真、`hunks` 为 `null`，带 `file` 参数能取到完整内容。
-   - 多个文件累计超过 6,000 行时，从会超出的那个文件起全部 `deferred`。
-   - 超过 2,000 字符的行被截断并带 `clipped`；超过 20,000 条的按文件加载带 `truncated`。
-   - `file` 传改动清单以外的路径（包括 `../` 形式和绝对路径）返回 `400`。
+   - 恰好 800 行的文件内联，801 行的 `deferred`。
+   - 多个文件累计超过 6,000 行时，从会超出的那个文件起全部 `deferred`；累计恰好 6,000 行时全部内联。
+   - 第 201 个要取补丁的文件 `deferred`；`--numstat` 为 `0 0` 的文件 `hunks` 为空数组，不起 git 进程，也不占 200 个名额。
+   - 超过 2,000 字符的行被截断并带 `clipped`，恰好 2,000 字符的不截断；超过 20,000 条的按文件加载带 `truncated`。
+   - `file` 传改动清单以外的路径（包括 `../` 形式、绝对路径和大小写变体）或空值返回 `400`。
 6. **审阅器**：
    - 两种视图都能渲染；多任务文件在每个任务下出现；只有里程碑归属的文件在「里程碑修复」下；无归属的在「其他改动」下。
    - 优先级 1、2 的文件默认展开且不超过 5 个。
