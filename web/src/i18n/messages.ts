@@ -2476,6 +2476,43 @@ export interface Messages {
       notRecorded: string;
       handoffsFailed: string;
       retry: string;
+      failureRecovery: {
+        retryWithModel: string;
+        confirmTitle: string;
+        modelLabel: string;
+        effortLabel: string;
+        modelNoteLabel: string;
+        scopeNote: string;
+        submitRetry: string;
+        cancel: string;
+        failedSuffix: string;
+        manualTakeover: string;
+        noWorktreeHint: string;
+        prepare: string;
+        preparing: string;
+        worktreePath: string;
+        milestoneBranch: string;
+        copy: string;
+        copied: string;
+        status: {
+          invalidBase: string;
+          dirty(count: number): string;
+          ahead(count: number): string;
+          awaitingCommit: string;
+        };
+        reviewNoteLabel: string;
+        refresh: string;
+        handBack: string;
+        errors: {
+          WORKTREE_DIRTY: string;
+          NO_HANDOFF_COMMIT: string;
+          INVALID_HANDOFF_BASE: string;
+          RUN_NOT_FAILED: string;
+          RUN_BUSY: string;
+          HANDOFF_UNAVAILABLE: string;
+          PROVIDER_NOT_READY: string;
+        };
+      };
       decisionTitle(taskId: string): string;
       replyToTask(taskId: string): string;
       /** Names the run a task decision belongs to, next to its short ID. */
@@ -3914,6 +3951,43 @@ export const MESSAGES: Record<Locale, Messages> = {
         notRecorded: 'Not recorded',
         handoffsFailed: 'Could not load the handoff records. Lines without a loaded record stay dashed.',
         retry: 'Try again',
+        failureRecovery: {
+          retryWithModel: 'Retry with another model',
+          confirmTitle: 'Confirm retry with another model',
+          modelLabel: 'Model',
+          effortLabel: 'Thinking effort',
+          modelNoteLabel: 'Note for the model (optional)',
+          scopeNote: 'Only this retry uses the selected model; later tasks keep their assigned models.',
+          submitRetry: 'Retry with this model',
+          cancel: 'Cancel',
+          failedSuffix: ' (failed)',
+          manualTakeover: 'Manual takeover',
+          noWorktreeHint: 'No takeover worktree yet. Prepare one to edit and commit locally, then hand back to resume.',
+          prepare: 'Prepare worktree',
+          preparing: 'Preparing...',
+          worktreePath: 'Worktree path',
+          milestoneBranch: 'Milestone branch',
+          copy: 'Copy',
+          copied: 'Copied',
+          status: {
+            invalidBase: 'Current branch or base does not match the milestone branch. Switch back before handing back.',
+            dirty: (count) => `${count} uncommitted ${count === 1 ? 'file' : 'files'} detected. Commit or discard changes before handing back.`,
+            ahead: (count) => `${count} new ${count === 1 ? 'commit' : 'commits'} ready to hand back.`,
+            awaitingCommit: 'Edit and commit in this worktree, then hand it back to resume from automated checks and milestone review.',
+          },
+          reviewNoteLabel: 'Note for milestone review (optional)',
+          refresh: 'Refresh status',
+          handBack: 'Hand back & continue',
+          errors: {
+            WORKTREE_DIRTY: 'The takeover worktree has uncommitted changes. Commit or discard them before continuing.',
+            NO_HANDOFF_COMMIT: 'Commit your changes in the takeover worktree before handing it back.',
+            INVALID_HANDOFF_BASE: 'Current branch or base does not match the milestone branch. Switch back before handing back.',
+            RUN_NOT_FAILED: 'The run is no longer in a failed state. Refresh its status.',
+            RUN_BUSY: 'The run is busy or waiting for a decision. Check its status before trying again.',
+            HANDOFF_UNAVAILABLE: 'Manual takeover is unavailable for this run.',
+            PROVIDER_NOT_READY: 'The selected model provider is not ready. Choose another model or check its connection in Workspace.',
+          },
+        },
         decisionTitle: (taskId) => `Task ${taskId} needs a decision from you`,
         replyToTask: (taskId) => `Reply to task ${taskId}`,
         inRun: 'Run',
@@ -5409,6 +5483,43 @@ export const MESSAGES: Record<Locale, Messages> = {
         notRecorded: '未记录',
         handoffsFailed: '没能读取交接记录。没有读到记录的连线仍画成虚线。',
         retry: '重试',
+        failureRecovery: {
+          retryWithModel: '换模型重试',
+          confirmTitle: '确认换模型重试',
+          modelLabel: '模型',
+          effortLabel: '思考档位',
+          modelNoteLabel: '给模型的说明（可选）',
+          scopeNote: '仅本次重试改用所选模型，后续任务保持原模型分工。',
+          submitRetry: '用所选模型重试',
+          cancel: '取消',
+          failedSuffix: '（上次失败）',
+          manualTakeover: '人工接手',
+          noWorktreeHint: '尚未准备接手目录。创建后可在本地修改并提交，再交还继续运行。',
+          prepare: '准备接手目录',
+          preparing: '准备中...',
+          worktreePath: '接手目录',
+          milestoneBranch: '里程碑分支',
+          copy: '复制',
+          copied: '已复制',
+          status: {
+            invalidBase: '当前分支或基准与里程碑分支不一致，请切回原里程碑分支后再交还。',
+            dirty: (count) => `检测到 ${count} 个未提交文件。请先提交或还原改动后再交还。`,
+            ahead: (count) => `检测到 ${count} 个新提交，可以交还并继续运行。`,
+            awaitingCommit: '在该目录修改并提交（git commit）后点击「交还并继续」，将从自动检查和里程碑评审恢复运行。',
+          },
+          reviewNoteLabel: '给里程碑评审的说明（可选）',
+          refresh: '刷新状态',
+          handBack: '交还并继续',
+          errors: {
+            WORKTREE_DIRTY: '接手目录有未提交的改动。请先提交或还原改动后再继续。',
+            NO_HANDOFF_COMMIT: '请在接手目录提交改动后再交还。',
+            INVALID_HANDOFF_BASE: '当前分支或基准与里程碑分支不一致，请切回原里程碑分支后再交还。',
+            RUN_NOT_FAILED: '当前运行已离开失败状态，请刷新状态。',
+            RUN_BUSY: '当前运行正在处理任务或等待决策，请查看运行状态后再试。',
+            HANDOFF_UNAVAILABLE: '当前运行无法人工接手。',
+            PROVIDER_NOT_READY: '所选模型的提供方尚未就绪。请选择其他模型，或在「工作区」检查连接。',
+          },
+        },
         decisionTitle: (taskId) => `任务 ${taskId} 需要你做一个决定`,
         replyToTask: (taskId) => `回复任务 ${taskId}`,
         inRun: '运行',

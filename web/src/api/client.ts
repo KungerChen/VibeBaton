@@ -44,9 +44,12 @@ import type {
   DiagnosisChatResult,
   DiagnosisConfigResponse,
   DiagnosisSettings,
+  PostRunHandoffRequest,
+  PostRunHandoffResult,
   RetryRunRequest,
   RetryRunResult,
   RunDiagnosisResponse,
+  RunHandoffResponse,
   StartRunDiagnosisRequest,
   StartRunDiagnosisResult,
 } from './diagnosis';
@@ -1900,6 +1903,20 @@ export class BatonApiClient {
   /** Reopen a FAILED run from its failed tasks and milestones; the optional fields carry a confirmed diagnosis action. */
   retryRun(id: string, body?: RetryRunRequest): Promise<RetryRunResult> {
     return this.requestJson(`/api/runs/${encodeURIComponent(id)}/retry`, { method: 'POST', body: body ?? {} });
+  }
+
+  async getRunHandoff(runId: string): Promise<RunHandoffResponse> {
+    if (this.mode !== 'local') return { run_id: runId, handoff: null, failed_models: [], retry_models: [] };
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/handoff`);
+  }
+
+  /**
+   * @example Update the worktree shown in the failure panel after preparing it.
+   * const result = await client.postRunHandoff(runId, { action: 'prepare' });
+   * if ('handoff' in result) setHandoff(result.handoff);
+   */
+  postRunHandoff(runId: string, body: PostRunHandoffRequest): Promise<PostRunHandoffResult> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/handoff`, { method: 'POST', body });
   }
 
   getRunDiagnosis(runId: string): Promise<RunDiagnosisResponse> {

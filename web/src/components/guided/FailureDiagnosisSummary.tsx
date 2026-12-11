@@ -15,7 +15,7 @@ import './FailureDiagnosis.css';
 
 export type FailureDiagnosisClient = Pick<
   BatonApiClient, 'getRunDiagnosis' | 'startRunDiagnosis' | 'sendDiagnosisChat' | 'retryRun' | 'getL0Models'
->;
+> & Partial<Pick<BatonApiClient, 'getRunHandoff' | 'postRunHandoff'>>;
 
 /** What the failed-run panel needs to read and act on the run's diagnosis. */
 export interface FailureDiagnosisBinding {

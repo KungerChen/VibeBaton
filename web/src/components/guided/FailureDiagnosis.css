@@ -251,6 +251,62 @@
   justify-content: flex-end;
 }
 
+.failure-recovery,
+.failure-recovery__confirm,
+.failure-recovery__takeover-body {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.failure-recovery {
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
+}
+
+.failure-recovery__confirm {
+  padding-inline-start: 0.75rem;
+  border-inline-start: 2px solid var(--border-strong);
+}
+
+.failure-recovery__takeover > summary {
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+
+.failure-recovery__takeover-body {
+  padding-top: 0.5rem;
+}
+
+.failure-recovery__worktree-field {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+.failure-recovery__worktree-field code {
+  min-width: 0;
+  color: var(--text-strong);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.failure-recovery__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.failure-recovery :is(summary, button, select, textarea):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
 /* On a phone-width screen the dialog takes the full viewport width. */
 @media (max-width: 480px) {
   .modal:has(.failure-diagnosis-dialog) {

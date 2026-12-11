@@ -22,6 +22,7 @@ import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
 import { useTermRegistry } from '../term/TermHost';
 import { TermScope } from '../term/TermScope';
 import { FailureDiagnosisSummary, type FailureDiagnosisBinding } from './FailureDiagnosisSummary';
+import { FailureRecoverySection } from './FailureRecoverySection';
 import { cleanHumanPrompt } from './GuidedDecisionModal';
 import { closeAllOverlays } from '../../lib/overlay';
 import { Badge } from '../ui/badge';
@@ -948,6 +949,7 @@ export function FailedRunDecisionPanel({
         <FailureDiagnosisSummary runId={runId} shortId={shortRunId(runId)} locale={locale} blocked={blocked}
           primary={primary} binding={diagnosis} onRetry={() => onRetry(runId)} onStopAndReplan={onStopAndReplan}
           onLater={onLater} />
+        <FailureRecoverySection key={runId} runId={runId} locale={locale} blocked={blocked} diagnosis={diagnosis} />
         <p className="context-drawer__hint">{copy.retryHint}</p>
         {onStopAndReplan ? <p className="context-drawer__hint">{copy.replanHint}</p> : null}
         <p className="run-decision__question" data-tone="failed">{detail?.trim() || copy.noDetails}</p>

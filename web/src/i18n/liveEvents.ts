@@ -88,6 +88,8 @@ const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   gate_timeout_extended: { en: 'Gate Timeout Extended', zh: '门禁超时已延长' },
   failure_auto_apply_skipped: { en: 'Automatic Action Skipped', zh: '未自动处置' },
   failure_retried: { en: 'Failure Retried', zh: '失败后重试' },
+  handoff_worktree_prepared: { en: 'Takeover Worktree Ready', zh: '接手目录已就绪' },
+  manual_handoff_returned: { en: 'Handed Back', zh: '已交还修改' },
   scene_domains_resolved: { en: 'Task Domains Set', zh: '任务领域已确定' },
   scene_fallback: { en: 'Routed Model Fallback', zh: '分工模型改用后备' },
   task_scene_review_unresolved: { en: 'Per-task Review Deferred', zh: '逐任务审核转交评审' },
@@ -166,6 +168,8 @@ const FALLBACK_SUMMARY_BY_KIND: Record<string, { en: string; zh: string }> = {
   gate_timeout_extended: { en: 'Gate timeout extended', zh: '门禁超时已延长' },
   failure_auto_apply_skipped: { en: 'The suggested action was not applied automatically', zh: '建议的处置未自动执行' },
   failure_retried: { en: 'Failed work retried', zh: '已重试失败的工作' },
+  handoff_worktree_prepared: { en: 'Prepared takeover worktree for manual edits', zh: '已准备人工接手目录' },
+  manual_handoff_returned: { en: 'Handed back with manual changes', zh: '已交还修改并继续' },
 };
 
 const AUTO_APPLY_SKIP_REASONS: Record<string, { en: string; zh: string }> = {
@@ -199,6 +203,10 @@ function payloadList(value: unknown): string[] {
 
 /** Phase 11 failure-diagnosis events read their payload; an automatic action never reads as a person's approval. */
 function formatFailureEvent(kind: string, locale: Locale, payload: unknown): FormattedLiveEvent | null {
+  // Handoff messages carry worktree paths; always show the fixed summary instead.
+  if (kind === 'handoff_worktree_prepared' || kind === 'manual_handoff_returned') {
+    return { summary: FALLBACK_SUMMARY_BY_KIND[kind][locale] };
+  }
   const data = readEventPayload(payload);
   if (!Object.keys(data).length) return null;
   const en = locale === 'en';
@@ -258,10 +266,17 @@ function formatFailureEvent(kind: string, locale: Locale, payload: unknown): For
       return { summary: detail ? (en ? `${head}: ${detail}` : `${head}：${detail}`) : head };
     }
     case 'failure_retried': {
+      const startedBy = auto ? attribution : (en ? 'Started by you' : '由你发起');
+      if (data.mode === 'handoff') {
+        return { summary: [FALLBACK_SUMMARY_BY_KIND.manual_handoff_returned[locale], startedBy].join(' · ') };
+      }
       const tasks = payloadList(data.task_ids);
-      const head = FALLBACK_SUMMARY_BY_KIND[kind][locale];
+      const model = formatProviderReferences(payloadText(data.retry_model));
+      const head = model
+        ? (en ? `Failed work retried with ${model}` : `已改用 ${model} 重试失败的工作`)
+        : FALLBACK_SUMMARY_BY_KIND[kind][locale];
       const summary = tasks.length ? (en ? `${head} (${tasks.join(', ')})` : `${head}（${tasks.join('、')}）`) : head;
-      return { summary: [summary, auto ? attribution : (en ? 'Started by you' : '由你发起')].join(' · ') };
+      return { summary: [summary, startedBy].join(' · ') };
     }
     default:
       return null;

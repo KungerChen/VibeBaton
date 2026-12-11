@@ -4,6 +4,7 @@
 
 import type { ExpressionStyle } from '../lib/expressionStyle';
 import type { WorkspaceIdentity } from '../lib/workspaceEvents';
+import type { SceneTargetOption } from './client';
 
 export type DiagnosisCategory = 'transient' | 'deterministic' | 'undetermined';
 export type DiagnosisActionKind = 'retry' | 'retry_with_scope' | 'retry_with_gate_timeout' | 'stop_and_replan' | 'none';
@@ -174,7 +175,7 @@ export interface DiagnosisChatResult {
 }
 
 /**
- * M2's optional `/retry` fields; an empty body keeps today's behaviour. The server answers 400 for any other key, an
+ * Optional `/retry` fields; an empty body keeps today's behaviour. The server answers 400 for any other key, an
  * empty `task_id`, a `gate_timeout_sec` that is not a whole number above the timeout in force, or a `diagnosis` note
  * without its `diagnosis_id`, so a field with nothing to say is left out rather than sent empty.
  */
@@ -185,6 +186,8 @@ export interface RetryRunRequest {
   idempotency_key?: string;
   scope_extension?: { task_id: string; add_paths: string[] };
   gate_timeout_sec?: number;
+  /** One retry only, as `provider:model` or `provider:model@effort[+speed]`. */
+  retry_model?: string;
 }
 
 /**
@@ -200,9 +203,55 @@ export interface RetryRunResult {
     scope_extension_event_id: number | null;
     gate_timeout_event_id: number | null;
     note: string | null;
+    retry_model?: string | null;
+    handoff_sha?: string | null;
   } | null;
   replayed?: boolean;
 }
+
+/** The failed milestone's branch and takeover worktree, as observed by the server. */
+export interface RunHandoffInfo {
+  milestone_id: string;
+  branch_name: string;
+  worktree_path: string;
+  worktree_exists: boolean;
+  baseline_sha: string;
+  head_sha: string;
+  ahead_commits: number;
+  dirty: boolean;
+  dirty_files: string[];
+  valid_base: boolean;
+  can_return: boolean;
+  failed_task_ids: string[];
+  pending_task_ids: string[];
+}
+
+export type RetryModelOption = SceneTargetOption;
+
+export interface RunHandoffResponse {
+  run_id: string;
+  handoff: RunHandoffInfo | null;
+  failed_models: string[];
+  retry_models: RetryModelOption[];
+}
+
+export interface PostRunHandoffRequest {
+  action: 'prepare' | 'return';
+  note?: string;
+  idempotency_key?: string;
+}
+
+/** Prepare returns worktree status. Return starts a daemon or replays a previous return. */
+export type PostRunHandoffResult =
+  | { run_id: string; handoff: RunHandoffInfo }
+  | (RetryRunResult & {
+      status: 'RUNNING';
+      milestone_id: string;
+      handoff_sha: string;
+      daemon_pid: number;
+      replayed?: never;
+    })
+  | (RetryRunResult & { replayed: true; daemon_pid?: never });
 
 /** The project's `[diagnosis]` table; `PUT /api/config/diagnosis` takes exactly these two keys. */
 export interface DiagnosisSettings {
