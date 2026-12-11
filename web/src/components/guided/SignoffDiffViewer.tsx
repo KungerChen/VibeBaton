@@ -1,0 +1,529 @@
+import './SignoffDiffViewer.css';
+import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { ChevronDown, ChevronRight, ExternalLink, FolderOpen } from 'lucide-react';
+import type { RunDiffFile, RunDiffHunk, RunDiffLine, RunDiffReason, RunDiffResponse } from '../../api/client';
+import { MESSAGES, type Locale, type Messages } from '../../i18n/messages';
+import { Button } from '../ui/button';
+import { Textarea } from '../ui/input';
+import {
+  MAX_ANNOTATION_CHARS,
+  MAX_ANNOTATIONS,
+  MAX_COMPILED_CHARS,
+  annotationQuote,
+  compileLineAnnotations,
+  sortAnnotations,
+  type AnnotationSide,
+  type LineAnnotation,
+  type SignoffAnnotationsController,
+} from './signoffAnnotations';
+
+type DiffCopy = Messages['guided']['signOff']['diff'];
+type ViewMode = 'priority' | 'task';
+
+export interface SignoffDiffViewerProps {
+  diff: RunDiffResponse;
+  locale: Locale;
+  /** Reads one changed file in full, for a deferred file: `(path) => diffLoader(runId, path)`. */
+  loadFile(path: string): Promise<RunDiffResponse>;
+  /** The page's notes, from `useSignoffAnnotations`; the viewer shows and edits them but does not own them. */
+  annotations: SignoffAnnotationsController;
+  /** Only while the run can be revised: otherwise line numbers are plain text and no note or count shows. */
+  canAnnotate: boolean;
+  /** Opens a changed file, or reveals it in the file manager; without it the file headers offer neither. */
+  onOpenPath?: (options: { path?: string; reveal?: boolean }) => Promise<unknown>;
+}
+
+export interface TaskGroup { taskId: string; files: RunDiffFile[] }
+export interface MilestoneGroup {
+  milestoneId: string;
+  tasks: TaskGroup[];
+  /** Files this milestone changed outside its tasks: its fix rounds. */
+  fixes: RunDiffFile[];
+}
+
+const byNaturalOrder = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true });
+
+/**
+ * Files by milestone, then task; a file of several tasks shows under each. A task belongs to the
+ * milestone its ID starts with (`M1-T2` to `M1`), otherwise to the first milestone listed by every
+ * file of the task. Files with neither a task nor a milestone, or whose task fits no milestone, are `other`.
+ */
+export function groupFilesByTask(files: readonly RunDiffFile[]): { milestones: MilestoneGroup[]; other: RunDiffFile[] } {
+  const milestoneIds = [...new Set(files.flatMap((file) => file.milestone_ids))].sort(byNaturalOrder);
+  const taskMilestone = new Map<string, string | null>();
+  for (const taskId of new Set(files.flatMap((file) => file.task_ids))) {
+    const prefixed = milestoneIds.filter((id) => taskId.startsWith(`${id}-`)).sort((a, b) => b.length - a.length)[0];
+    const taskFiles = files.filter((file) => file.task_ids.includes(taskId));
+    taskMilestone.set(taskId, prefixed
+      ?? milestoneIds.find((id) => taskFiles.every((file) => file.milestone_ids.includes(id))) ?? null);
+  }
+  const groups = new Map(milestoneIds.map((id) => [id, { tasks: new Map<string, RunDiffFile[]>(), fixes: [] as RunDiffFile[] }]));
+  const other: RunDiffFile[] = [];
+  for (const file of files) {
+    const own = new Set<string>();
+    let placed = false;
+    for (const taskId of file.task_ids) {
+      const milestoneId = taskMilestone.get(taskId);
+      const group = milestoneId ? groups.get(milestoneId) : undefined;
+      if (!milestoneId || !group) continue;
+      own.add(milestoneId);
+      group.tasks.set(taskId, [...group.tasks.get(taskId) ?? [], file]);
+      placed = true;
+    }
+    for (const milestoneId of file.milestone_ids) {
+      if (own.has(milestoneId)) continue;
+      groups.get(milestoneId)?.fixes.push(file);
+      placed = true;
+    }
+    if (!placed) other.push(file);
+  }
+  return {
+    milestones: milestoneIds.map((milestoneId) => {
+      const group = groups.get(milestoneId)!;
+      return {
+        milestoneId,
+        tasks: [...group.tasks.keys()].sort(byNaturalOrder).map((taskId) => ({ taskId, files: group.tasks.get(taskId)! })),
+        fixes: group.fixes,
+      };
+    }).filter((group) => group.tasks.length > 0 || group.fixes.length > 0),
+    other,
+  };
+}
+
+function reasonLabel(reason: RunDiffReason, copy: DiffCopy['reasons']): string {
+  switch (reason.kind) {
+    case 'review_flagged':
+      return reason.source === 'milestone' ? copy.reviewFlaggedMilestone(reason.id) : copy.reviewFlaggedTask(reason.id);
+    case 'reworked':
+      return 'milestone_id' in reason ? copy.reworkedMilestone(reason.milestone_id, reason.round) : copy.reworkedTask(reason.task_id);
+    case 'core_task':
+      return copy.coreTask(reason.task_id);
+    default:
+      return copy[reason.kind];
+  }
+}
+
+function rangeLabel(copy: DiffCopy, side: AnnotationSide, start: number, end: number): string {
+  return side === 'new' ? copy.rangeNew(start, end) : copy.rangeOld(start, end);
+}
+
+function sideNumber(line: RunDiffLine, side: AnnotationSide): number | null {
+  return side === 'new' ? line.new : line.old;
+}
+
+function LineCounts({ additions, deletions, copy }: { additions: number; deletions: number; copy: DiffCopy }) {
+  return (
+    <span className="signoff-diff__count">
+      <span className="sr-only">{copy.lineCounts(additions, deletions)}</span>
+      <span aria-hidden="true"><span data-kind="add">+{additions}</span> <span data-kind="del">-{deletions}</span></span>
+    </span>
+  );
+}
+
+/** The run's code changes with line notes, on the sign-off page. */
+export function SignoffDiffViewer(props: SignoffDiffViewerProps) {
+  // Another run or result commit starts with fresh view state.
+  return <DiffViewer key={`${props.diff.run_id}\u0000${props.diff.head_sha}`} {...props} />;
+}
+
+type FileLoad = { state: 'loading' } | { state: 'failed' } | { state: 'ready'; file: RunDiffFile };
+
+const NO_NOTES: readonly LineAnnotation[] = [];
+
+interface Editor {
+  /** The file instance the editor opened in; the task view can show one file several times. */
+  instance: string;
+  path: string;
+  side: AnnotationSide;
+  start: number;
+  end: number;
+  quote: string;
+  /** The note being edited, or null for a new one. */
+  id: string | null;
+  text: string;
+}
+
+function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPath }: SignoffDiffViewerProps) {
+  const signOffCopy = MESSAGES[locale].guided.signOff;
+  const copy = signOffCopy.diff;
+  const [view, setView] = useState<ViewMode>('priority');
+  const [openOverrides, setOpenOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const [loads, setLoads] = useState<ReadonlyMap<string, FileLoad>>(() => new Map());
+  const [editor, setEditor] = useState<Editor | null>(null);
+  const [opening, setOpening] = useState<string | null>(null);
+  const [openFailed, setOpenFailed] = useState(false);
+  const [focusRequest, setFocusRequest] = useState<{ path: string } | null>(null);
+  const anchor = useRef<{ instance: string; hunk: number; side: AnnotationSide; line: number } | null>(null);
+  const requested = useRef(new Set<string>());
+  const toggles = useRef(new Map<string, HTMLButtonElement>());
+  const viewButtons = useRef<Partial<Record<ViewMode, HTMLButtonElement | null>>>({});
+
+  const notes = canAnnotate ? annotations.annotations : NO_NOTES;
+  const limitReached = canAnnotate && annotations.limitReached;
+  const fileOrder = diff.files.map((file) => file.path);
+  const compiledTooLong = notes.length > 0 && compileLineAnnotations(notes, fileOrder).length > MAX_COMPILED_CHARS;
+  const defaultOpen = new Set(diff.files.filter((file) => file.priority <= 2).slice(0, 5).map((file) => file.path));
+  const isOpen = (path: string) => openOverrides.get(path) ?? defaultOpen.has(path);
+
+  async function loadFull(path: string) {
+    if (loads.get(path)?.state === 'loading') return;
+    requested.current.add(path);
+    setLoads((current) => new Map(current).set(path, { state: 'loading' }));
+    try {
+      const full = (await loadFile(path)).files.find((file) => file.path === path);
+      if (!full) throw new Error(`The response does not contain ${path}.`);
+      setLoads((current) => new Map(current).set(path, { state: 'ready', file: full }));
+    } catch {
+      setLoads((current) => new Map(current).set(path, { state: 'failed' }));
+    }
+  }
+
+  // A deferred file with notes loads by itself, so its notes can sit on their lines.
+  useEffect(() => {
+    for (const file of diff.files) {
+      if (file.deferred && !requested.current.has(file.path) && notes.some((note) => note.path === file.path)) {
+        void loadFull(file.path);
+      }
+    }
+    // `loadFull` reads only refs and setters that do not change between renders.
+  }, [diff.files, notes]);
+
+  useEffect(() => {
+    if (!focusRequest) return;
+    const toggle = toggles.current.get(focusRequest.path);
+    toggle?.scrollIntoView?.({ block: 'start' });
+    toggle?.focus();
+  }, [focusRequest]);
+
+  function setOpen(path: string, open: boolean) {
+    setOpenOverrides((current) => new Map(current).set(path, open));
+  }
+
+  function locate(path: string) {
+    setOpen(path, true);
+    setFocusRequest({ path });
+  }
+
+  async function openPath(key: string, options: { path: string; reveal: boolean }) {
+    if (!onOpenPath || opening !== null) return;
+    setOpening(key);
+    setOpenFailed(false);
+    try {
+      await onOpenPath(options);
+    } catch {
+      setOpenFailed(true);
+    } finally {
+      setOpening(null);
+    }
+  }
+
+  function selectLine(instance: string, path: string, hunkIndex: number, hunk: RunDiffHunk, side: AnnotationSide,
+    line: number, shift: boolean) {
+    if (!canAnnotate || limitReached) return;
+    const from = anchor.current;
+    const extend = shift && from !== null && from.instance === instance && from.hunk === hunkIndex && from.side === side;
+    const start = extend ? Math.min(from.line, line) : line;
+    const end = extend ? Math.max(from.line, line) : line;
+    if (!extend) anchor.current = { instance, hunk: hunkIndex, side, line };
+    setEditor((current) => ({
+      instance, path, side, start, end, quote: annotationQuote(hunk.lines, side, start, end), id: null,
+      text: current && current.id === null && current.instance === instance ? current.text : '',
+    }));
+  }
+
+  function save() {
+    if (!editor) return;
+    const text = editor.text.trim();
+    if (!text || text.length > MAX_ANNOTATION_CHARS) return;
+    if (editor.id) annotations.update(editor.id, text);
+    else annotations.add({ path: editor.path, side: editor.side, start: editor.start, end: editor.end, text, quote: editor.quote });
+    setEditor(null);
+  }
+
+  function remove(id: string) {
+    annotations.remove(id);
+    setEditor((current) => current?.id === id ? null : current);
+  }
+
+  function moveView(event: KeyboardEvent<HTMLButtonElement>) {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    event.preventDefault();
+    const next: ViewMode = view === 'priority' ? 'task' : 'priority';
+    setView(next);
+    viewButtons.current[next]?.focus();
+  }
+
+  function renderEditor(current: Editor) {
+    const length = current.text.trim().length;
+    const tooLong = length > MAX_ANNOTATION_CHARS;
+    return (
+      <div className="signoff-diff__editor">
+        <p className="signoff-diff__editor-title">{rangeLabel(copy, current.side, current.start, current.end)}</p>
+        <Textarea className="signoff-diff__editor-field" value={current.text} rows={3} autoFocus aria-label={copy.noteLabel}
+          onChange={(event) => {
+            const text = event.currentTarget.value;
+            setEditor((open) => open && { ...open, text });
+          }} />
+        {tooLong && <p className="signoff-diff__notice" data-tone="error" role="alert">{copy.limitText(MAX_ANNOTATION_CHARS)}</p>}
+        <div className="signoff-diff__editor-foot">
+          <span className="signoff-diff__editor-count" data-over={tooLong ? 'true' : undefined}>
+            {copy.charCount(length, MAX_ANNOTATION_CHARS)}
+          </span>
+          <Button variant="secondary" size="xs" data-action="save" disabled={length === 0 || tooLong} onClick={save}>
+            {copy.save}
+          </Button>
+          <Button variant="ghost" size="xs" data-action="cancel" onClick={() => setEditor(null)}>{copy.cancel}</Button>
+        </div>
+      </div>
+    );
+  }
+
+  function renderNote(note: LineAnnotation, instance: string) {
+    if (editor?.id === note.id && editor.instance === instance) return renderEditor(editor);
+    return (
+      <div className="signoff-diff__annotation" data-annotation={note.id}>
+        <p className="signoff-diff__annotation-range">{rangeLabel(copy, note.side, note.start, note.end)}</p>
+        <p className="signoff-diff__annotation-text">{note.text}</p>
+        <div className="signoff-diff__annotation-actions">
+          <Button variant="ghost" size="xs" data-action="edit"
+            onClick={() => setEditor({ instance, path: note.path, side: note.side, start: note.start, end: note.end,
+              quote: note.quote, id: note.id, text: note.text })}>
+            {copy.edit}
+          </Button>
+          <Button variant="ghost" size="xs" data-action="remove" onClick={() => remove(note.id)}>{copy.remove}</Button>
+        </div>
+      </div>
+    );
+  }
+
+  function renderHunks(file: RunDiffFile, hunks: RunDiffHunk[], instance: string) {
+    const fileNotes = notes.filter((note) => note.path === file.path);
+    const editing = editor?.instance === instance ? editor : null;
+    return (
+      <div className="signoff-diff__scroll">
+        <table className="signoff-diff__table">
+          <tbody>
+            {hunks.map((hunk, hunkIndex) => (
+              <Fragment key={hunkIndex}>
+                <tr className="signoff-diff__hunk"><td colSpan={3}>{hunk.header}</td></tr>
+                {hunk.lines.map((line, index) => {
+                  const side: AnnotationSide = line.type === 'del' ? 'old' : 'new';
+                  const number = sideNumber(line, side);
+                  const covers = (start: number, end: number, onSide: AnnotationSide) => {
+                    const value = sideNumber(line, onSide);
+                    return value !== null && value >= start && value <= end;
+                  };
+                  const annotated = fileNotes.some((note) => covers(note.start, note.end, note.side));
+                  const selected = editing !== null && editing.id === null && covers(editing.start, editing.end, editing.side);
+                  const anchored = fileNotes.filter((note) => sideNumber(line, note.side) === note.end);
+                  const editorHere = editing !== null && editing.id === null && sideNumber(line, editing.side) === editing.end;
+                  const lineCell = number !== null && canAnnotate ? (
+                    <button type="button" className="signoff-diff__line-button" data-line-side={side} data-line-number={number}
+                      aria-label={copy.annotateLine(number)} disabled={limitReached}
+                      onClick={(event) => selectLine(instance, file.path, hunkIndex, hunk, side, number, event.shiftKey)}>
+                      {number}
+                    </button>
+                  ) : number;
+                  return (
+                    <Fragment key={index}>
+                      <tr className="signoff-diff__line" data-line-type={line.type}
+                        data-annotated={annotated ? 'true' : undefined} data-selected={selected ? 'true' : undefined}>
+                        <td className="signoff-diff__num">{side === 'old' ? lineCell : line.old}</td>
+                        <td className="signoff-diff__num">{side === 'new' ? lineCell : line.new}</td>
+                        <td className="signoff-diff__code">
+                          <span className="signoff-diff__sign">{line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}</span>
+                          {line.text}
+                          {line.clipped ? <span className="signoff-diff__clipped">{copy.lineClipped}</span> : null}
+                        </td>
+                      </tr>
+                      {anchored.map((note) => (
+                        <tr key={note.id} className="signoff-diff__note-row"><td colSpan={3}>{renderNote(note, instance)}</td></tr>
+                      ))}
+                      {editorHere && (
+                        <tr className="signoff-diff__note-row"><td colSpan={3}>{renderEditor(editing)}</td></tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </Fragment>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+
+  function renderBody(file: RunDiffFile, instance: string): ReactNode {
+    const load = loads.get(file.path);
+    const shown = load?.state === 'ready' ? load.file : file;
+    let content: ReactNode;
+    if (shown.binary) {
+      content = <p className="signoff-diff__notice">{copy.binary}</p>;
+    } else if (shown.hunks === null) {
+      content = (
+        <div className="signoff-diff__deferred">
+          <p className="signoff-diff__notice">{copy.deferred}</p>
+          {load?.state === 'failed' ? (
+            <>
+              <p className="signoff-diff__notice" data-tone="error" role="alert">{copy.loadFailed}</p>
+              <Button variant="secondary" size="xs" data-action="retry" onClick={() => void loadFull(file.path)}>{copy.retry}</Button>
+            </>
+          ) : (
+            <Button variant="secondary" size="xs" data-action="load" disabled={load?.state === 'loading'}
+              onClick={() => void loadFull(file.path)}>
+              {load?.state === 'loading' ? copy.loadingFull : copy.loadFull}
+            </Button>
+          )}
+        </div>
+      );
+    } else if (shown.hunks.length === 0) {
+      content = <p className="signoff-diff__notice">{copy.noHunks}</p>;
+    } else {
+      content = renderHunks(file, shown.hunks, instance);
+    }
+    return (
+      <div className="signoff-diff__file-body">
+        {content}
+        {shown.truncated && <p className="signoff-diff__notice">{copy.truncated}</p>}
+      </div>
+    );
+  }
+
+  // The first instance of each file takes the focus when a note in the list is followed to it.
+  const located = new Set<string>();
+  function renderFile(file: RunDiffFile, group: string) {
+    const instance = `${group}\u0000${file.path}`;
+    const open = isOpen(file.path);
+    const first = !located.has(file.path);
+    located.add(file.path);
+    return (
+      <section key={instance} className="signoff-diff__file" data-diff-file={file.path} data-open={open ? 'true' : 'false'}>
+        <div className="signoff-diff__file-head">
+          <button type="button" className="signoff-diff__toggle" data-action="toggle" aria-expanded={open}
+            onClick={() => setOpen(file.path, !open)}
+            ref={first ? (element) => {
+              if (element) toggles.current.set(file.path, element);
+              else toggles.current.delete(file.path);
+            } : undefined}>
+            {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+            <code className="signoff-diff__path">{file.path}</code>
+          </button>
+          <LineCounts additions={file.additions} deletions={file.deletions} copy={copy} />
+          {file.reasons.length > 0 && (
+            <ul className="signoff-diff__badges">
+              {file.reasons.map((reason, index) => (
+                <li key={index} className="signoff-diff__badge" data-reason={reason.kind}>{reasonLabel(reason, copy.reasons)}</li>
+              ))}
+            </ul>
+          )}
+          {onOpenPath && file.status !== 'deleted' && (
+            <div className="signoff-diff__file-actions">
+              <Button variant="ghost" size="xs" data-action="open" disabled={opening !== null}
+                onClick={() => void openPath(`open:${file.path}`, { path: file.path, reveal: false })}>
+                <ExternalLink size={12} aria-hidden="true" />
+                {signOffCopy.openFile}
+              </Button>
+              <Button variant="ghost" size="xs" data-action="reveal" disabled={opening !== null}
+                onClick={() => void openPath(`reveal:${file.path}`, { path: file.path, reveal: true })}>
+                <FolderOpen size={12} aria-hidden="true" />
+                {signOffCopy.revealFile}
+              </Button>
+            </div>
+          )}
+        </div>
+        {open && renderBody(file, instance)}
+      </section>
+    );
+  }
+
+  function renderFiles(files: readonly RunDiffFile[], group: string) {
+    return <div className="signoff-diff__files">{files.map((file) => renderFile(file, group))}</div>;
+  }
+
+  function renderTaskView() {
+    const { milestones, other } = groupFilesByTask(diff.files);
+    return (
+      <>
+        {milestones.map(({ milestoneId, tasks, fixes }) => (
+          <section key={milestoneId} className="signoff-diff__group" data-group={`milestone:${milestoneId}`}>
+            <h4 className="signoff-diff__group-title">{copy.milestoneHeading(milestoneId)}</h4>
+            {tasks.map(({ taskId, files }) => (
+              <section key={taskId} className="signoff-diff__subgroup" data-group={`task:${taskId}`}>
+                <h5 className="signoff-diff__subgroup-title">{copy.taskHeading(taskId)}</h5>
+                {renderFiles(files, `task:${milestoneId}:${taskId}`)}
+              </section>
+            ))}
+            {fixes.length > 0 && (
+              <section className="signoff-diff__subgroup" data-group={`fixes:${milestoneId}`}>
+                <h5 className="signoff-diff__subgroup-title">{copy.milestoneFixes}</h5>
+                {renderFiles(fixes, `fixes:${milestoneId}`)}
+              </section>
+            )}
+          </section>
+        ))}
+        {other.length > 0 && (
+          <section className="signoff-diff__group" data-group="other">
+            <h4 className="signoff-diff__group-title">{copy.otherChanges}</h4>
+            {renderFiles(other, 'other')}
+          </section>
+        )}
+      </>
+    );
+  }
+
+  if (diff.files.length === 0) {
+    return (
+      <section className="signoff-diff" aria-label={copy.title} data-term-skip="true">
+        <p className="signoff-diff__empty">{copy.noChanges}</p>
+      </section>
+    );
+  }
+
+  const sorted = sortAnnotations(notes, fileOrder);
+  return (
+    <section className="signoff-diff" aria-label={copy.title} data-term-skip="true">
+      <div className="signoff-diff__bar">
+        <p className="signoff-diff__totals">
+          <span>{copy.fileCount(diff.totals.files)}</span>
+          <LineCounts additions={diff.totals.additions} deletions={diff.totals.deletions} copy={copy} />
+        </p>
+        <div className="signoff-diff__views" role="radiogroup" aria-label={copy.viewLabel}>
+          {(['priority', 'task'] as const).map((option) => (
+            <button key={option} type="button" role="radio" className="signoff-diff__view" data-view={option}
+              aria-checked={view === option} tabIndex={view === option ? 0 : -1}
+              ref={(element) => { viewButtons.current[option] = element; }}
+              onClick={() => setView(option)} onKeyDown={moveView}>
+              {option === 'priority' ? copy.viewPriority : copy.viewTask}
+            </button>
+          ))}
+        </div>
+      </div>
+      {openFailed && <p className="signoff-diff__notice" data-tone="error" role="alert">{signOffCopy.openFailed}</p>}
+      {view === 'priority' ? renderFiles(diff.files, 'priority') : renderTaskView()}
+      {canAnnotate && (
+        <section className="signoff-diff__notes" aria-label={copy.notesTitle(sorted.length)}>
+          <h4 className="signoff-diff__notes-title">{copy.notesTitle(sorted.length)}</h4>
+          {!annotations.storageAvailable && <p className="signoff-diff__notice">{copy.storageUnavailable}</p>}
+          {limitReached && <p className="signoff-diff__notice" role="status">{copy.limitCount(MAX_ANNOTATIONS)}</p>}
+          {compiledTooLong && (
+            <p className="signoff-diff__notice" data-tone="error" role="alert">{copy.limitCompiled(MAX_COMPILED_CHARS)}</p>
+          )}
+          {sorted.length === 0 ? <p className="signoff-diff__notice">{copy.notesHint}</p> : (
+            <ol className="signoff-diff__note-list">
+              {sorted.map((note) => (
+                <li key={note.id} className="signoff-diff__note-item" data-annotation-item={note.id}>
+                  <button type="button" className="signoff-diff__note-link" data-action="locate" onClick={() => locate(note.path)}>
+                    <code>{note.path}</code>
+                    <span>{rangeLabel(copy, note.side, note.start, note.end)}</span>
+                  </button>
+                  <Button variant="ghost" size="xs" data-action="remove" onClick={() => remove(note.id)}>{copy.remove}</Button>
+                  <p className="signoff-diff__note-text">{note.text}</p>
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
+      )}
+    </section>
+  );
+}
