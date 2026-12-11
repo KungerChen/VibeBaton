@@ -355,3 +355,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261210-160000-fix-no-terminal-assistant-reopen | 2026-12-10 | 合入修复分支：消除探测子进程终端闪现与助手重开卡顿 | [LOG.md:4948](LOG.md#20261210-160000-fix-no-terminal-assistant-reopen) | 313294f 与本条记录
 20261210-160500-fix-milestone-remediation-display | 2026-12-10 | 修复里程碑修复轮在施工画布与时间线上不可见的问题 | [LOG.md:4956](LOG.md#20261210-160500-fix-milestone-remediation-display) | e37d584 与本条记录
 20261210-160600-next-steps-candidates | 2026-12-10 | 下一步分析补充对照 Mira、T3 Code、Orca 的候选项 | [LOG.md:4965](LOG.md#20261210-160600-next-steps-candidates) | 0ff9e13 与本条记录
+20261210-162500-p22-readme-closeout | 2026-12-10 | Phase 22 最终收尾：同步中英文 README 场景模式并清理交接文档 | [LOG.md:4970](LOG.md#20261210-162500-p22-readme-closeout) | 本条提交

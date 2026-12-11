@@ -4967,3 +4967,13 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 
 - **改动**（提交 **`0ff9e13`**）：在 `docs/NEXT_STEPS_ANALYSIS.md` 新增第 9 节，按用户已确认结论写入 Phase 23 两项候选（「人工接手再交还」「签收页看 diff、逐行批注并用确定性事实排序」）、后续排期五项（「换模型重试」并入 P23、配额可见与停到重置时间、实时输出 + 收件箱卡住任务数、任务工作树预置随外部试点推进、手机最小闭环待外网认证后做）、四项不建议照搬项及三家对照来源（`pingdotgg/t3code`、`stablyai/orca`、`mira.pro`）；已推送 `origin/main`。
 
+<a id="20261210-162500-p22-readme-closeout"></a>
+### [20261210-162500-p22-readme-closeout] Phase 22 最终收尾：同步中英文 README 场景模式并清理交接文档
+
+- **起因**：用户要求最终收尾也直接按推荐值一并完成、不要停下等待审阅。
+- **决策与收尾**：
+  - Phase 22 全部自定决策维持推荐值 A（含中文名保持「场景模式」/ 英文 `Task routing`、分工表审核列在前执行列在后、`.baton/baton.toml` 不改动）。
+  - `README.md` 与 `README.zh-CN.md` 补上 **Task routing** / **场景模式** 条目与 `GET/PUT /api/scene-mode` 接口说明（对齐 `docs/guided2/session_contract.md` 与 Phase 22 RFC 的接口名、事件名与回退规则）。
+  - 按交接文档约定删除已完成使命的未跟踪临时文件 `docs/HANDOFF_P22_SESSION.md`（另一项工作的 15 个已跟踪改动、`research_notes/`、`src/vibebaton/windows_icon.py` 全部原样保留）。
+
+
