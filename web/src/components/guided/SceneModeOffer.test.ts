@@ -128,12 +128,26 @@ describe('SceneModeOffer', () => {
     expect(rows.map((r) => r.attributes['data-scene'])).toEqual([
       'backend_core', 'backend_bulk', 'frontend_core', 'frontend_bulk', 'copy_core', 'copy_bulk',
     ]);
+    const headers = collectElements(offer, (el) => el.tagName === 'TH').map((el) => el.textContent);
+    expect(headers).toEqual(['Task type', 'Build', 'Review']);
+    const firstRowSlots = collectElements(rows[0], (el) => Boolean(el.attributes['data-slot'])).map(
+      (el) => el.attributes['data-slot'],
+    );
+    expect(firstRowSlots).toEqual(['execute', 'review']);
+
     expect(offer.textContent).toContain('GPT-6.2 Sol @ high+fast');
     expect(offer.textContent).toContain('Lineup default');
     expect(offer.textContent).not.toContain('Arena leaderboard');
 
     expect(doc.activeElement?.tagName).not.toBe('BUTTON');
     expect(doc.activeElement?.className).toContain('scene-mode-offer__intro');
+
+    act(() => root?.unmount());
+    root = undefined;
+    const zhMount = await mountOffer({ locale: 'zh' });
+    expect(zhMount.container.textContent).toContain('开启任务分工？');
+    const zhHeaders = collectElements(zhMount.container, (el) => el.tagName === 'TH').map((el) => el.textContent);
+    expect(zhHeaders).toEqual(['任务类型', '执行', '审核']);
   });
 
   test('shows ranking line only when ranking_as_of is set', async () => {

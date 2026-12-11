@@ -20,7 +20,7 @@ export interface SceneModeSettingsProps {
   describedBy?: string;
 }
 
-const SLOTS = ['review', 'execute'] as const;
+const SLOTS = ['execute', 'review'] as const;
 type SlotName = (typeof SLOTS)[number];
 
 function cloneTableWithCell(base: SceneTable, scene: SceneId, slot: SlotName, specs: string[]): SceneTable {
@@ -124,8 +124,8 @@ export function SceneModeSettings({ client, onSaved, describedBy }: SceneModeSet
                 <thead>
                   <tr>
                     <th scope="col" className="py-1 pr-2 text-left font-medium">{copy.sceneColumn}</th>
-                    <th scope="col" className="py-1 px-2 text-left font-medium">{copy.slots.review}</th>
-                    <th scope="col" className="py-1 pl-2 text-left font-medium">{copy.slots.execute}</th>
+                    <th scope="col" className="py-1 px-2 text-left font-medium">{copy.slots.execute}</th>
+                    <th scope="col" className="py-1 pl-2 text-left font-medium">{copy.slots.review}</th>
                   </tr>
                 </thead>
                 <tbody>

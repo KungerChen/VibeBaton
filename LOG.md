@@ -4976,4 +4976,13 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - `README.md` 与 `README.zh-CN.md` 补上 **Task routing** / **场景模式** 条目与 `GET/PUT /api/scene-mode` 接口说明（对齐 `docs/guided2/session_contract.md` 与 Phase 22 RFC 的接口名、事件名与回退规则）。
   - 按交接文档约定删除已完成使命的未跟踪临时文件 `docs/HANDOFF_P22_SESSION.md`（另一项工作的 15 个已跟踪改动、`research_notes/`、`src/vibebaton/windows_icon.py` 全部原样保留）。
 
+<a id="20261210-163000-p22-gemini-copy-adopted"></a>
+### [20261210-163000-p22-gemini-copy-adopted] 采纳 Gemini 文案顾问两条建议：中文定名「任务分工」、分工表执行列在前
+
+- **起因**：用户明确批准一并采纳 Gemini 文案顾问此前留待确认的两条建议，并在完成后继续推进后续期。
+- **改动**：
+  - 中文界面与事件文案由「场景模式 / 场景 / 场景模型」统一改为「任务分工 / 任务类型 / 分工模型」（只动文案与 `README.zh-CN.md`，不动代码与接口标识符 `sceneMode` / `scene_mode` / `/api/scene-mode`，与英文 `Task routing` 对齐）。
+  - `SceneModeOffer.tsx` 与 `SceneModeSettings.tsx` 分工表按实际先后将「执行 / Build」列放在「审核 / Review」列之前，新增 `SceneModeOffer.test.ts` 与 `SceneModeSettings.test.ts` 中英文表头与列序断言。
+
+
 

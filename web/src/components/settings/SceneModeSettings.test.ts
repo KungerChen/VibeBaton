@@ -144,6 +144,14 @@ describe('SceneModeSettings', () => {
     expect(updateSceneMode).toHaveBeenCalledWith({ state: 'on' });
     expect(onSaved).toHaveBeenCalledTimes(1);
     expect(collectElements(container, (el) => el.tagName === 'TABLE').length).toBe(1);
+    const headers = collectElements(container, (el) => el.tagName === 'TH').map((el) => el.textContent);
+    expect(headers).toEqual(['Task type', 'Build', 'Review']);
+    const [firstRow] = collectElements(container, (el) => el.attributes['data-scene-row'] === 'backend_core');
+    assert(firstRow);
+    const cellSlots = collectElements(firstRow, (el) => Boolean(el.attributes['data-scene-cell'])).map(
+      (el) => el.attributes['data-scene-cell'],
+    );
+    expect(cellSlots).toEqual(['backend_core.execute', 'backend_core.review']);
   });
 
   test('changing a cell sends single-element list while preserving other cells, choosing lineup sends [] and disables effort, and displays non-option values', async () => {

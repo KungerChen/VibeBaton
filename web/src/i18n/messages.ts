@@ -769,13 +769,13 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
         review: '审核',
         execute: '执行',
       },
-      sceneColumn: '场景',
+      sceneColumn: '任务类型',
       useLineup: '沿用阵容',
       offer: {
-        title: '开启场景模式？',
+        title: '开启任务分工？',
         intro: (models: number, families: number) =>
           `检测到 ${models} 个可用模型（来自 ${families} 家）。开启后，执行和逐任务审核将按任务类型分给下表模型。`,
-        fallback: '场景模型不可用时，自动改用阵容里对应角色的模型。',
+        fallback: '分工模型不可用时，自动改用阵容里对应角色的模型。',
         ranking: (date: string) => `部分推荐位已按 ${date} 的 Arena 榜单自动补位。`,
         where: (settingsName: string, section: string, group: string) =>
           `之后可在「${settingsName} > ${section} > ${group}」中随时开关或调整。`,
@@ -783,10 +783,10 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
         keepOff: '保持关闭',
         saveFailed: '没有保存成功，请再试一次。',
       },
-      launchLine: '场景模式已开启：执行和逐任务审核按任务类型分配，不可用时切回阵容。',
+      launchLine: '任务分工已开启：执行和逐任务审核按任务类型分配，不可用时切回阵容。',
       launchAdjust: '调整',
       settings: {
-        switchLabel: '场景模式',
+        switchLabel: '任务分工',
         switchDescription: '按任务类型分配执行和逐任务审核模型，不可用时改用阵容。',
         model: '模型',
         effort: '思考档位',

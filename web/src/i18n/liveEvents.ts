@@ -89,8 +89,8 @@ const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   failure_auto_apply_skipped: { en: 'Automatic Action Skipped', zh: '未自动处置' },
   failure_retried: { en: 'Failure Retried', zh: '失败后重试' },
   scene_domains_resolved: { en: 'Task Domains Set', zh: '任务领域已确定' },
-  scene_fallback: { en: 'Routed Model Fallback', zh: '场景模型改用后备' },
-  task_scene_review_unresolved: { en: 'Per-task Review Deferred', zh: '场景审核转交评审' },
+  scene_fallback: { en: 'Routed Model Fallback', zh: '分工模型改用后备' },
+  task_scene_review_unresolved: { en: 'Per-task Review Deferred', zh: '逐任务审核转交评审' },
 };
 
 const TIER_LABELS: Record<string, { en: string; zh: string }> = {
@@ -145,8 +145,8 @@ const FALLBACK_SUMMARY_BY_KIND: Record<string, { en: string; zh: string }> = {
   gate_started: { en: 'Gate command started', zh: '门禁命令开始运行' },
   git_identity_defaulted: { en: 'A default commit identity (VibeBaton) was set for this repository; change it with git config.', zh: '已为此仓库设置默认提交身份 VibeBaton，可用 git config 改成你自己的。' },
   plan_flow_selected: { en: 'Execution flow selected', zh: '已选择执行流程' },
-  scene_domains_resolved: { en: "Classified each task's domain for task routing", zh: '已识别各任务所属领域，用于匹配场景模型' },
-  scene_fallback: { en: 'Routed model unavailable; switched to a fallback model', zh: '场景模型不可用，已改用后备模型' },
+  scene_domains_resolved: { en: "Classified each task's domain for task routing", zh: '已识别各任务所属领域，用于匹配任务分工' },
+  scene_fallback: { en: 'Routed model unavailable; switched to a fallback model', zh: '分工模型不可用，已改用后备模型' },
   task_scene_review_unresolved: { en: 'Per-task review was inconclusive; deferred to milestone review', zh: '逐任务审核未得出结论，已转交里程碑评审把关' },
   run_completed: { en: 'Run has completed', zh: '运行已完成' },
   run_failed: { en: 'Run failed', zh: '运行失败' },

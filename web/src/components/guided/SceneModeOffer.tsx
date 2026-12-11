@@ -94,33 +94,33 @@ export function SceneModeOffer({ locale, sceneMode, onChoose, onHide }: SceneMod
             <thead>
               <tr>
                 <th scope="col" className="scene-mode-offer__th">{copy.sceneColumn}</th>
-                <th scope="col" className="scene-mode-offer__th">{copy.slots.review}</th>
                 <th scope="col" className="scene-mode-offer__th">{copy.slots.execute}</th>
+                <th scope="col" className="scene-mode-offer__th">{copy.slots.review}</th>
               </tr>
             </thead>
             <tbody>
               {SCENE_IDS.map((sceneId: SceneId) => {
                 const slots = recTable[sceneId] ?? { review: [], execute: [] };
-                const reviewTarget = describePreferredTarget(slots.review, sceneMode.options);
                 const executeTarget = describePreferredTarget(slots.execute, sceneMode.options);
+                const reviewTarget = describePreferredTarget(slots.review, sceneMode.options);
                 return (
                   <tr key={sceneId} data-scene={sceneId}>
                     <td className="scene-mode-offer__td scene-mode-offer__scene-name">{copy.scenes[sceneId]}</td>
-                    <td className="scene-mode-offer__td">
-                      {reviewTarget ? (
+                    <td className="scene-mode-offer__td" data-slot="execute">
+                      {executeTarget ? (
                         <div className="scene-mode-offer__target">
-                          <span className="scene-mode-offer__model">{reviewTarget.modelAndEffort}</span>
-                          <span className="scene-mode-offer__provider">{reviewTarget.provider}</span>
+                          <span className="scene-mode-offer__model">{executeTarget.modelAndEffort}</span>
+                          <span className="scene-mode-offer__provider">{executeTarget.provider}</span>
                         </div>
                       ) : (
                         <span className="scene-mode-offer__lineup">{copy.useLineup}</span>
                       )}
                     </td>
-                    <td className="scene-mode-offer__td">
-                      {executeTarget ? (
+                    <td className="scene-mode-offer__td" data-slot="review">
+                      {reviewTarget ? (
                         <div className="scene-mode-offer__target">
-                          <span className="scene-mode-offer__model">{executeTarget.modelAndEffort}</span>
-                          <span className="scene-mode-offer__provider">{executeTarget.provider}</span>
+                          <span className="scene-mode-offer__model">{reviewTarget.modelAndEffort}</span>
+                          <span className="scene-mode-offer__provider">{reviewTarget.provider}</span>
                         </div>
                       ) : (
                         <span className="scene-mode-offer__lineup">{copy.useLineup}</span>
