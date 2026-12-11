@@ -60,13 +60,18 @@ function codeFence(quote: string): string {
 /**
  * The notes as the Markdown block appended to a revision note. Headings stay in English because a
  * model reads them; each note's own words are kept as written. Empty without notes; no final newline.
+ * A note's words sit in a `text` fence: the revision RFC is read for its acceptance criteria and
+ * verification commands, and a heading, list or shell fence the user typed must not count as either.
  */
 export function compileLineAnnotations(annotations: readonly LineAnnotation[], fileOrder: readonly string[]): string {
   if (annotations.length === 0) return '';
   const blocks = sortAnnotations(annotations, fileOrder).map((annotation) => {
     const range = annotation.start === annotation.end ? `${annotation.start}` : `${annotation.start}-${annotation.end}`;
     const fence = codeFence(annotation.quote);
-    return `### ${annotation.path}:${range} (${annotation.side})\n\n${fence}diff\n${annotation.quote}\n${fence}\n\n${annotation.text.trim()}`;
+    const text = annotation.text.trim();
+    const textFence = codeFence(text);
+    return `### ${annotation.path}:${range} (${annotation.side})\n\n${fence}diff\n${annotation.quote}\n${fence}\n\n`
+      + `${textFence}text\n${text}\n${textFence}`;
   });
   return ['## Line annotations', ...blocks].join('\n\n');
 }

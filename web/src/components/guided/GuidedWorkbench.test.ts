@@ -43,6 +43,7 @@ import {
   replanContextFromSession,
   runLevelDecision,
   signOffSummaryFromSnapshot,
+  startReplannedRevision,
   stepFromRun,
   taskIdFromNodeId,
   unverifiedProviderIds,
@@ -51,6 +52,14 @@ import {
   type GuidedWorkbenchProps,
   type RelaySelection,
 } from './GuidedWorkbench';
+import type { SignOffRevisionHandler } from './GuidedSignOffPanel';
+import { compileLineAnnotations } from './signoffAnnotations';
+
+/** Two line notes as the sign-off page compiles them for a revision. */
+const LINE_NOTES = compileLineAnnotations([
+  { id: 'a', path: 'src/app.ts', side: 'new', start: 3, end: 4, quote: '+const a = 1;\n+const b = 2;', text: 'Use one constant.' },
+  { id: 'b', path: 'tests/app.test.ts', side: 'old', start: 9, end: 9, quote: '-expect(a).toBe(1);', text: '这条断言要保留。' },
+], ['src/app.ts', 'tests/app.test.ts']);
 
 function snapshot(run: Record<string, unknown> | null, extra: Partial<LiveRunSnapshot> = {}): LiveRunSnapshot {
   return { run, milestones: [], tasks: [], events: [], quotas: [], ...extra };
@@ -1874,5 +1883,113 @@ describe('GuidedWorkbench live interactions', () => {
     await mount();
     await act(async () => {});
     expect(brainstorm().props.configIsDefault).toBe(config === true);
+  });
+
+  test('Sign-Off reads code changes only through a client that can read them', async () => {
+    setup(snapshot({ id: 'r1', status: 'READY_FOR_FINAL_GATE' }));
+    stored.active_stage = 'signoff';
+    await mount();
+    expect(find((node) => node.type === GuidedSignOffPanel).props.diffLoader).toBeUndefined();
+    act(() => root!.unmount());
+    root = undefined;
+
+    setup(snapshot({ id: 'r1', status: 'READY_FOR_FINAL_GATE' }));
+    stored.active_stage = 'signoff';
+    const diff = { run_id: 'r1', base_sha: 'a', head_sha: 'b', totals: { files: 0, additions: 0, deletions: 0 },
+      files: [], milestones: [] };
+    api.getRunDiff = vi.fn(async () => diff);
+    await mount();
+    const loader = find((node) => node.type === GuidedSignOffPanel).props.diffLoader as
+      (runId: string, file?: string) => Promise<unknown>;
+    await expect(loader('r1')).resolves.toBe(diff);
+    await expect(loader('r1', 'src/a.ts')).resolves.toBe(diff);
+    expect(api.getRunDiff).toHaveBeenNthCalledWith(1, 'r1', undefined);
+    expect(api.getRunDiff).toHaveBeenNthCalledWith(2, 'r1', 'src/a.ts');
+  });
+
+  test.each([
+    ['with line notes', LINE_NOTES],
+    ['without line notes', undefined],
+  ])('a revision requested %s keeps the overall note apart and gives Blueprint both', async (_name, notes) => {
+    setup(snapshot({ id: 'r1', status: 'READY_FOR_FINAL_GATE' }));
+    stored.active_stage = 'signoff';
+    const context: StopAndReplanResult = { ok: true, status: 'SUPERSEDED', run_id: 'r1',
+      failed_tasks: [], last_errors: {}, current_sha: 'abc', run_summary: '' };
+    api.stopAndReplan = vi.fn(async () => context);
+    await mount();
+    const panel = find((node) => node.type === GuidedSignOffPanel);
+    const request = panel.props.onRequestRevision as SignOffRevisionHandler;
+    await act(async () => {
+      await expect(request({ runId: 'r1', prior_rfc: '# Original RFC', requested_changes: 'Add coverage',
+        ...(notes ? { line_annotations: notes } : {}) })).resolves.toEqual(context);
+    });
+    expect(api.stopAndReplan).toHaveBeenCalledExactlyOnceWith('r1');
+    const saved = stored.brainstorm as Record<string, unknown>;
+    if (notes) {
+      expect(JSON.parse(saved.guided_revision as string)).toEqual({ run_id: 'r1', prior_rfc: '# Original RFC',
+        requested_changes: 'Add coverage', line_annotations: notes });
+      expect(saved.guided_input).toBe(`Add coverage\n\n${notes}`);
+    } else {
+      expect(saved.guided_revision).toBe(JSON.stringify({ run_id: 'r1', prior_rfc: '# Original RFC',
+        requested_changes: 'Add coverage' }));
+      expect(saved.guided_input).toBe('Add coverage');
+    }
+  });
+});
+
+describe('startReplannedRevision with line notes', () => {
+  const payload: LaunchPayload = {
+    launch_request_id: 'revision-key', rfc_markdown: '# Revised RFC', mode: 'overnight', preset: null,
+    lineup: { roles: readyTeam.roles, model_overrides: {} },
+  };
+  const NOTE_BEFORE = 'Add coverage\n\nRevised blueprint:\n\n# Revised RFC';
+
+  function revisionSession(lineAnnotations?: string): GuidedSession {
+    const session = buildSession();
+    session.active_stage = 'blueprint';
+    session.workflow.guided_pending_launch = { ...payload };
+    session.brainstorm.replan_contexts = { r1: JSON.stringify({ ok: true, status: 'SUPERSEDED', run_id: 'r1',
+      failed_tasks: [], last_errors: {}, current_sha: 'abc', run_summary: '' }) };
+    session.brainstorm.guided_revision = JSON.stringify({ run_id: 'r1', prior_rfc: '# Original RFC',
+      requested_changes: 'Add coverage', ...(lineAnnotations ? { line_annotations: lineAnnotations } : {}) });
+    return session;
+  }
+
+  test.each([
+    ['ends with the compiled notes', LINE_NOTES, `${NOTE_BEFORE}\n\n${LINE_NOTES}`],
+    ['is unchanged without notes', undefined, NOTE_BEFORE],
+  ])('the note sent with the revision %s', async (_name, notes, expected) => {
+    const session = revisionSession(notes);
+    const requestChanges = vi.fn(async () => ({ run_id: 'r1', status: 'SUPERSEDED', revision_run_id: 'r2' }));
+    const client = { getGuidedSession: vi.fn(async () => structuredClone(session)), requestChanges } as unknown as BatonApiClient;
+    await expect(startReplannedRevision(client, 'r1', payload)).resolves.toBe('r2');
+    expect(requestChanges).toHaveBeenCalledExactlyOnceWith('r1', expected);
+  });
+
+  test.each([
+    ['the note with its notes', `${NOTE_BEFORE}\n\n${LINE_NOTES}`, true],
+    ['the note without its notes', NOTE_BEFORE, false],
+  ])('after a lost answer, a parent that recorded %s is recognised only when it matches', async (_name, message, recovered) => {
+    const session = revisionSession(LINE_NOTES);
+    const requestChanges = vi.fn(async () => { throw new ApiError(502, 'Response lost'); });
+    const saveGuidedSession = vi.fn(async (patch: GuidedSessionPatch) =>
+      merge(structuredClone(session) as unknown as Record<string, unknown>, patch as Record<string, unknown>));
+    const client = {
+      getGuidedSession: vi.fn(async () => structuredClone(session)), requestChanges, saveGuidedSession,
+      listLineageRuns: vi.fn(async () => [{ id: 'r2', parent_run_id: 'r1' }]),
+      getLineageRun: vi.fn(async (id: string) => id === 'r2'
+        ? { run: { id: 'r2', parent_run_id: 'r1' }, events: [] }
+        : { run: { id: 'r1', parent_run_id: null }, events: [
+          { kind: 'revision_requested', message, payload: { revision_run_id: 'r2' } },
+        ] }),
+    } as unknown as BatonApiClient;
+    const result = startReplannedRevision(client, 'r1', payload);
+    if (recovered) {
+      await expect(result).resolves.toBe('r2');
+      expect(saveGuidedSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ active_run_id: 'r2' }), undefined);
+    } else {
+      await expect(result).rejects.toThrow('Response lost');
+      expect(saveGuidedSession).not.toHaveBeenCalled();
+    }
   });
 });

@@ -519,7 +519,10 @@ export async function startReplannedRevision(client: BatonApiClient, parentId: s
     const revision = asRecord(session.brainstorm.guided_revision);
     const requested = revision?.run_id === parentId && typeof revision.requested_changes === 'string'
       ? revision.requested_changes.trim() : '';
-    return [requested, `Revised blueprint:\n\n${payload.rfc_markdown}`].filter(Boolean).join('\n\n');
+    // The sign-off page's line notes go last and as compiled, so no rewrite of the blueprint changes them.
+    const annotations = revision?.run_id === parentId && typeof revision.line_annotations === 'string'
+      ? revision.line_annotations : '';
+    return [requested, `Revised blueprint:\n\n${payload.rfc_markdown}`, annotations].filter(Boolean).join('\n\n');
   };
   const latest = await client.getGuidedSession();
   const workspace = latest.workspace;
@@ -1651,7 +1654,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     }
   }
 
-  async function stopAndReplan(revision?: { prior_rfc: string; requested_changes: string }) {
+  async function stopAndReplan(revision?: { prior_rfc: string; requested_changes: string; line_annotations?: string }) {
     if (!runId || stopInFlight.current || resetBusy || resetInFlight.current || stale || !session) return;
     stopInFlight.current = true;
     setConfirmingStop(false);
@@ -1669,8 +1672,11 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
       }
       saveSession({ replan_pending: { [runId]: JSON.stringify({ run_id: runId, result: null }) },
         workflow: { guided_pending_launch: null, launch_request_id: null, guided_launch_parent: null },
+        // Blueprint shows the line notes under the overall note; the revision keeps them apart for its note.
         ...(revision ? { brainstorm: { guided_revision: JSON.stringify({ run_id: runId, ...revision }),
-          guided_input: revision.requested_changes, guided_draft_parent_run_id: null } } : {}) });
+          guided_input: revision.line_annotations
+            ? `${revision.requested_changes}\n\n${revision.line_annotations}` : revision.requested_changes,
+          guided_draft_parent_run_id: null } } : {}) });
       const saved = await flushSession();
       if (saved.active_run_id !== runId) {
         setStaleRunId(runId);
@@ -2278,12 +2284,14 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                 lineageLoader={lineageLoader}
                 rollbacker={(id, mode) => runClient.rollbackRun(id, mode)}
                 rfcLoader={typeof runClient.getRunRfc === 'function' ? (id) => runClient.getRunRfc(id).then((r) => r.rfc) : undefined}
+                diffLoader={typeof runClient.getRunDiff === 'function' ? (id, file) => runClient.getRunDiff(id, file) : undefined}
                 childRunIds={recentRuns?.filter((r) => r.parent_run_id === shownRunId).map((r) => r.id)}
                 onBusyChange={setChildBusy}
-                onRequestRevision={async ({ runId: id, prior_rfc, requested_changes }) => {
+                onRequestRevision={async ({ runId: id, prior_rfc, requested_changes, line_annotations }) => {
                   // Only the current run can be revised; an older run shown here gets no new abilities.
                   if (id !== runId) throw new Error(copy.m3.errors.RUN_STALE);
-                  const result = await stopAndReplan({ prior_rfc, requested_changes });
+                  const result = await stopAndReplan({ prior_rfc, requested_changes,
+                    ...(line_annotations ? { line_annotations } : {}) });
                   if (!result) throw new Error(copy.m3.errors.RUN_STALE);
                   return result;
                 }}

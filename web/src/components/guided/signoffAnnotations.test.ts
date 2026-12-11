@@ -81,7 +81,9 @@ describe('compileLineAnnotations', () => {
       '+z',
       '```',
       '',
+      '```text',
       'Keep the name.',
+      '```',
       '',
       '### src/b.py:3-5 (old)',
       '',
@@ -90,7 +92,9 @@ describe('compileLineAnnotations', () => {
       ' y',
       '```',
       '',
+      '```text',
       '这里要先校验路径。',
+      '```',
     ].join('\n'));
     expect(compiled.endsWith('\n')).toBe(false);
   });
@@ -122,7 +126,25 @@ describe('compileLineAnnotations', () => {
 
   test('keeps the note text word for word', () => {
     const text = 'Keep `foo()`; do not rename **bar**.\nSecond line, 第二行。';
-    expect(compileLineAnnotations([note({ text })], []).endsWith(`\n\n${text}`)).toBe(true);
+    expect(compileLineAnnotations([note({ text })], []).endsWith(`\n\n\`\`\`text\n${text}\n\`\`\``)).toBe(true);
+  });
+
+  // A revision RFC is read for its acceptance criteria and verification commands; a note is fenced so
+  // that what the user wrote there, headings, lists and code included, is never read as either.
+  test('fences the note text, longer than any backtick run in it, so its headings, lists and code stay inside', () => {
+    const text = [
+      'Before merging:',
+      '## Verification & Acceptance Criteria',
+      '- the retry stays bounded',
+      '```bash',
+      'npm test',
+      '```',
+      '1. Run the new check.',
+    ].join('\n');
+    const compiled = compileLineAnnotations([note({ text })], []);
+    expect(compiled.endsWith(`\n\n\`\`\`\`text\n${text}\n\`\`\`\``)).toBe(true);
+    expect(compileLineAnnotations([note({ text: 'Two `` and five ````` backticks.' })], []))
+      .toContain('\n``````text\nTwo `` and five ````` backticks.\n``````');
   });
 
   test('compiledAnnotationsTooLong is true only past 40,000 compiled characters', () => {

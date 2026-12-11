@@ -2810,6 +2810,8 @@ export interface Messages {
         charCount(count: number, limit: number): string;
         notesTitle(count: number): string;
         notesHint: string;
+        /** In the open revise box: the line notes are sent along with the change request. */
+        notesIncluded(count: number): string;
         storageUnavailable: string;
         limitCount(limit: number): string;
         limitText(limit: number): string;
@@ -4402,6 +4404,7 @@ export const MESSAGES: Record<Locale, Messages> = {
           charCount: (count, limit) => `${count}/${limit} characters`,
           notesTitle: (count) => `Line notes (${count})`,
           notesHint: 'Click a line number to leave a note on that line. To cover several lines, hold Shift and click another line number in the same column (before or after the change) within the same @@ section.',
+          notesIncluded: (count) => `Your ${count} line ${count === 1 ? 'note' : 'notes'} will be sent with this change request.`,
           storageUnavailable: 'Drafts will not be saved on this computer.',
           limitCount: (limit) => `You have reached ${limit} notes. Delete one before adding another.`,
           limitText: (limit) => `A note can be at most ${limit} characters.`,
@@ -5990,6 +5993,7 @@ export const MESSAGES: Record<Locale, Messages> = {
           charCount: (count, limit) => `${count}/${limit} 个字符`,
           notesTitle: (count) => `逐行批注（${count}）`,
           notesHint: '点行号可以给这一行写批注。要一次选中多行，按住 Shift 再点同一个 @@ 小节里、同一列（都是改前或都是改后）的另一个行号。',
+          notesIncluded: (count) => `你写的 ${count} 条逐行批注会随修改意见一起提交。`,
           storageUnavailable: '草稿不会保存到本机。',
           limitCount: (limit) => `批注已达 ${limit} 条上限，删掉一条才能再加。`,
           limitText: (limit) => `一条批注最多 ${limit} 个字符。`,

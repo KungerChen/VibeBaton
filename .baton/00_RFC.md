@@ -143,7 +143,7 @@
 - 新样式放在独立的 `SignoffDiffViewer.css`，不改 `GuidedSignOffPanel.css`。不改 `index.css`，不新增全局令牌。
 - 不动 `web/src/i18n/messages.ts` 里的 `SETTINGS_EN` 与 `SETTINGS_ZH` 区域。
 
-1. **API 客户端**（`web/src/api/client.ts`）：新增类型 `RunDiffResponse`、`RunDiffFile`、`RunDiffHunk`、`RunDiffLine`、`RunDiffReason`，以及 `BatonApiClient.getRunDiff(runId, file?)`。本地模式调 `requestJson`，`file` 用 `encodeURIComponent` 拼进查询串。演示模式返回一个被拒绝的 `ApiError`，状态 409，`code` 为 `DIFF_UNAVAILABLE`，`reason` 为 `demo`。
+1. **API 客户端**（`web/src/api/client.ts`）：新增类型 `RunDiffResponse`、`RunDiffFile`、`RunDiffHunk`、`RunDiffLine`、`RunDiffReason`、`RunDiffMilestone`、`RunDiffTask`，以及 `BatonApiClient.getRunDiff(runId, file?)`。本地模式调 `requestJson`，`file` 用 `encodeURIComponent` 拼进查询串。演示模式返回一个被拒绝的 `ApiError`，状态 409，`code` 为 `DIFF_UNAVAILABLE`，`reason` 为 `demo`。
 2. **签收页接线**：`GuidedSignOffPanelProps` 新增可选的 `diffLoader?: (runId: string, file?: string) => Promise<RunDiffResponse>`。加载器成功时返回数据，失败时抛出。
    - `GuidedWorkbench` 挂载签收页时，照旁边的 `rfcLoader` 写：`typeof runClient.getRunDiff === 'function'` 才传。
    - 不传、加载中、加载失败这三种情况，`#signoff-files` 都渲染现在的路径列表。
@@ -151,8 +151,10 @@
    - 加载成功时渲染 `SignoffDiffViewer`，区块标题里的文件数改用 `totals.files`。页面上方的指标数字不变。
    - 没有改动（`files` 为空）时显示一句「本轮没有代码改动」。
 3. **新组件 `web/src/components/guided/SignoffDiffViewer.tsx`**：
+   - 属性：`diff`、`locale`、`loadFile(path)`（签收页传 `(path) => diffLoader(runId, path)`）、`annotations`（`useSignoffAnnotations` 返回的控制对象，组件只显示和编辑批注，不持有）、`canAnnotate`、可选的 `onOpenPath`。
    - 顶部一行：总计（文件数、增加行数、删除行数）和视图切换。视图切换是两个按钮组成的单选组：「按优先级」与「按任务」，默认按优先级。
-   - 按任务视图：按里程碑分组，组内再按任务分组。一个文件属于多个任务时在每个任务下各出现一次。只有里程碑归属、没有任务归属的文件，放在该里程碑组内的「里程碑修复」小组。两种归属都没有的文件归到最后的「其他改动」。
+   - 按任务视图：按响应里的对照表 `milestones` 分组，里程碑和组内的任务都按对照表的顺序排，不按 ID 猜。一个文件的 `task_ids` 含某个任务时放在这个任务下，属于多个任务时在每个任务下各出现一次。`milestone_ids` 含某个里程碑、但 `task_ids` 里没有这个里程碑的任务的文件，放在该里程碑组内的「里程碑修复」小组。归属对不上对照表里任何里程碑和任务的文件归到最后的「其他改动」。没有文件的里程碑和任务不显示。
+   - 分组标题带前缀：里程碑组是「里程碑 M1 · 标题」（英文 `Milestone M1 - title`），任务组是「任务 M1-T1 · 标题」（英文 `Task M1-T1 - title`）。ID 与标题之间中文用 ` · `、英文用 ` - ` 分隔；对照表里标题为空时只显示 ID。原因徽标里的任务和里程碑同样写成「ID · 标题」或 `ID - title`。
    - 文件头：路径、增删行数、原因徽标、折叠开关。每种 `kind` 一个本地化名称，里程碑和轮次写在徽标里。优先级 1 和 2 的文件默认展开，但最多展开前 5 个；其余默认折叠。
    - 文件头保留现有的「打开」和「在资源管理器显示」两个动作；`status` 为 `deleted` 的文件不显示这两个动作。
    - `deferred` 的文件：显示一句说明和「加载完整改动」按钮，点击调 `diffLoader(runId, path)`。加载失败在该文件内显示一句说明，可重试。
@@ -160,7 +162,7 @@
    - 差异正文：新旧两列行号加一列文本，等宽字体，横向可滚动，不做语法高亮。增加行底色用 `--accent-soft`，删除行底色用 `--status-failed-soft`，行首另有 `+`、`-`，不只靠颜色区分。
    - 二进制文件、没有 hunk 的改动各显示一句说明。
 4. **逐行批注**：
-   - **开放条件**：只有签收页的 `canRevise` 为真时才能批注。为假时行号是普通文本，不显示草稿，也不显示批注条数。
+   - **开放条件**：只有签收页的 `canRevise` 为真且差异已加载成功时才能批注，这个值作为 `canAnnotate` 传给组件。为假时行号是普通文本，不显示草稿，也不显示批注条数。
    - 行号是按钮。增加行和上下文行取新文件行号（`new` 侧），删除行取旧文件行号（`old` 侧）。点击打开该行下方的批注输入框。
    - 多行：按住 Shift 再点同一个 hunk 里同一侧的另一行。批注覆盖的范围是「该侧行号落在起止行号之间的所有行」：`new` 侧包括其间的增加行和上下文行，`old` 侧包括其间的删除行和上下文行。
    - 一条批注的数据：`{ id, path, side, start, end, text, quote }`。`quote` 是覆盖范围内各行的原文，每行带类型前缀（`+`、`-` 或一个空格）；超过 6 行时只留前 6 行，再加一行 `... (N more lines)`。
@@ -169,11 +171,14 @@
    - 有批注的 `deferred` 文件在挂载时自动按文件加载，保证批注能显示在行上。
    - **上限与各自的后果**：满 100 条不能再新增；单条超过 2,000 个字符不能保存；编译后的文本超过 40,000 个字符不能提交。三种情况各有一句说明。
 5. **本地草稿**（`web/src/components/guided/signoffAnnotations.ts`）：
+   - 签收页持有钩子 `useSignoffAnnotations({ runId, headSha, enabled })`，`headSha` 取差异的 `head_sha`，`enabled` 与 `canAnnotate` 是同一个值。
+   - 钩子返回的 `annotations` 始终是内存里的清单，`enabled` 为假时也照样返回；`enabled` 只决定是否访问存储，以及增、改、删是否生效。`enabled` 由真变假（例如提交期间页面忙）时批注留在内存里，再变回真时不重新读存储。显示与否由调用方按 `canAnnotate` 决定。
    - 键为 `vibebaton.signoff.annotations.v1:<runId>`，值里带 `head_sha`。读到的 `head_sha` 与当前差异的 `head_sha` 不一致时丢弃草稿。
-   - 只在 effect 里读写存储，读写都包在 `try/catch` 里。存储不可用时草稿只留在内存里，并显示一句「草稿不会保存到本机」。
+   - 读取和保存只在 effect 里做，读写都包在 `try/catch` 里。存储不可用时草稿只留在内存里，并显示一句「草稿不会保存到本机」。
    - 没有传 `diffLoader`、差异没加载成功、或 `canRevise` 为假时，完全不访问存储。
-   - `onRequestRevision` 成功返回后清除草稿，此时批注已经存进会话；失败不清。
-6. **编译成修订说明**（纯函数 `compileLineAnnotations`，放在 `signoffAnnotations.ts`）：
+   - `clear()` 立即删除存储键并清空内存，不等 effect（页面可能在同一次更新里卸载）；`enabled` 已经变假时也照样删除；批注从未读入过时不碰存储。
+   - `onRequestRevision` 成功返回后调 `clear()`，此时批注已经存进会话；失败不调。
+6. **编译成修订说明**（纯函数 `compileLineAnnotations(annotations, fileOrder)`，放在 `signoffAnnotations.ts`，`fileOrder` 传 `diff.files.map(f => f.path)`；同一文件导出 `compiledAnnotationsTooLong(annotations, fileOrder)`，审阅器和签收页都用它判断编译后是否超长）：
    - 输出是确定的 Markdown，标题和标签用英文，因为读它的是模型。按文件在优先级视图里的顺序排，文件内按起始行号排。结果末尾没有换行。
    - 格式（单行写 `path:120 (new)`，多行写 `path:120-124 (new)`）：
      ````markdown
@@ -185,9 +190,12 @@
      +    wt_path = takeover_worktree_path(repo, root, run_id, milestone_id)
      ```
 
+     ```text
      这里要先校验路径在工作树根目录之内。
+     ```
      ````
-   - 批注原话原样写入，不改写、不翻译。引用的代码里如果含有三个反引号，围栏改用更长的反引号串。
+   - 批注原话原样写入，不改写、不翻译，放在 `text` 围栏里。引用的代码和批注原话各用一道围栏，长度都按其中最长的反引号串再加一个（至少三个），里面的反引号串关不上围栏。
+   - 原话放进围栏的理由：子运行 RFC 要提取验收条目（`evidence.acceptance_criteria`）和验收命令（`rfc_checker.extract_verification_commands`），两者都按标题切分章节、跳过围栏里的行。原话不加围栏时，用户在批注里写的 `## Verification & Acceptance Criteria`、编号列表、```bash 围栏会变成新的验收条目和验收命令；`tests/` 下文件的批注标题本身也会被读成验收章节的标题，紧跟其后的编号列表同样会被收进去。放进 `text` 围栏后这些行不再被扫到，`text` 围栏落在验收章节里也不提取命令。
    - 标题用二级。修订运行的 RFC 是「原 RFC + Requested changes + 修订说明」，而修订说明里本来就含整份改写后的蓝图；批注块用二级标题排在最后，正好结束蓝图的最后一节，不会被并进验收标准。
 7. **修订链路**（`GuidedSignOffPanel.tsx`、`GuidedWorkbench.tsx`）：
    - 现状：签收页的 `requestRevision` 不直接调用 `request-changes`。它调 `onRequestRevision({ runId, prior_rfc, requested_changes })`，由 `GuidedWorkbench.stopAndReplan` 把内容存进会话的 `brainstorm.guided_revision` 并回到蓝图页；用户重新发车时，`startReplannedRevision` 里的 `revisionNote` 把「修改意见」和「Revised blueprint」拼成 `note` 再调 `requestChanges`。
@@ -275,7 +283,7 @@
    - 超过 2,000 字符的行被截断并带 `clipped`，恰好 2,000 字符的不截断；超过 20,000 条的按文件加载带 `truncated`。
    - `file` 传改动清单以外的路径（包括 `../` 形式、绝对路径和大小写变体）或空值返回 `400`。
 6. **审阅器**：
-   - 两种视图都能渲染；多任务文件在每个任务下出现；只有里程碑归属的文件在「里程碑修复」下；无归属的在「其他改动」下。
+   - 两种视图都能渲染；按任务视图里的里程碑和任务按对照表的顺序排，分组标题带「里程碑」「任务」前缀；多任务文件在每个任务下出现；只有里程碑归属的文件在「里程碑修复」下；归属对不上对照表的在「其他改动」下；没有文件的里程碑和任务不显示。
    - 优先级 1、2 的文件默认展开且不超过 5 个。
    - 点击行号能添加批注，Shift 点击能选多行，`quote` 带类型前缀。
    - 满 100 条时不能新增，单条超长不能保存，编译后超长不能提交，三种情况各有说明。
@@ -285,7 +293,7 @@
 8. **修订链路**：
    - 带两条批注点「要求修改」后，会话里的 `guided_revision` 含 `line_annotations`，其中的 `requested_changes` 不含批注；重新发车时 `requestChanges` 收到的 `note` 以编译后的批注块结尾。
    - 不加批注走同样的流程：回调参数和 `guided_revision` 都没有 `line_annotations` 这个键，`note` 与本期之前完全相同。
-   - 后端测试：把带批注块的 `note` 交给 `_request_changes`，子运行的 `revisions.md` 里能逐字找到批注的路径、行号、引用代码和原话；子运行 RFC 提取出的验收命令和验收条目与不带批注时相同。
+   - 后端测试：把带批注块的 `note` 交给 `_request_changes`，子运行的 `revisions.md` 里能逐字找到批注的路径、行号、引用代码和原话；子运行 RFC 提取出的验收命令和验收条目与不带批注时相同，批注原话里含 `## Verification & Acceptance Criteria`、`- ` 列表、```bash 围栏和编号列表、批注落在 `tests/` 下的文件时也相同。
 9. **浏览器走查**：在本机 Studio 打开一次已完成的谱系运行的签收页，确认差异能显示、两种视图能切换、中英文界面都正常、深浅两种主题下增删行都能分辨。再用一次待终审的运行确认能添加和删除批注、刷新后草稿还在。
 10. **全量门禁**：
     ```bash

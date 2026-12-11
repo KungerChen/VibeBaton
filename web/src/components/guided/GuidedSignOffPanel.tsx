@@ -25,6 +25,7 @@ import {
   type RollbackMode,
   type RollbackResult,
   type RunLineageFields,
+  type RunDiffResponse,
   type RunEvidenceResponse,
   type RunTranslationsResponse,
   type StashedWorktreeInfo,
@@ -53,6 +54,14 @@ import { isCrossLanguage, needsTranslation } from './engineeringText';
 import { buildSignOffOutcome } from './signOffOutcome';
 import { LiveGate, type GateStart } from './GateActivity';
 import { lineageTargets, rollbackPreview, type LineageRevision, type LineageTargetInput, type TimeMachineTarget } from './lineageTargets';
+import { SignoffDiffViewer } from './SignoffDiffViewer';
+import {
+  MAX_COMPILED_CHARS,
+  compileLineAnnotations,
+  compiledAnnotationsTooLong,
+  useSignoffAnnotations,
+  type LineAnnotation,
+} from './signoffAnnotations';
 
 /** One finished deliverable/task summary shown clearly to users at sign-off. */
 export interface SignOffDeliverable {
@@ -198,6 +207,23 @@ export interface SignOffRevisionContext {
   runId: string;
   prior_rfc: string;
   requested_changes: string;
+  /** The compiled line notes (`compileLineAnnotations`); the key is absent when there are none. */
+  line_annotations?: string;
+}
+
+/** The overall note sent when the user wrote only line notes; a model reads it, so it stays in English. */
+const ONLY_LINE_ANNOTATIONS = 'Apply the line annotations below.';
+const NO_LINE_ANNOTATIONS: readonly LineAnnotation[] = [];
+
+/** Why the run's code changes are not shown, said above the file list; the standalone demo says nothing. */
+function diffFailureNotice(failure: unknown, locale: Locale): string | null {
+  const copy = MESSAGES[locale].guided.signOff.diff;
+  if (failure instanceof ApiError && failure.code === 'DIFF_UNAVAILABLE') {
+    const reason = failure.data?.reason;
+    if (reason === 'demo') return null;
+    if (reason === 'legacy_run' || reason === 'no_result' || reason === 'commits_missing') return copy.unavailable[reason];
+  }
+  return copy.loadError;
 }
 
 /** The host must supersede the run and navigate to Step 2 with this context. */
@@ -460,6 +486,11 @@ export interface GuidedSignOffPanelProps {
   lineageLoader?: SignOffLineageLoader;
   rollbacker?: SignOffRollback;
   rfcLoader?: (runId: string) => Promise<ArtifactText | null>;
+  /**
+   * Reads the run's code changes, or with `file` one changed file in full; rejects when it cannot.
+   * Without it the page lists the changed files only and never reads line-note drafts.
+   */
+  diffLoader?: (runId: string, file?: string) => Promise<RunDiffResponse>;
   childRunIds?: readonly string[];
   /** The RFC for this run and a host-provided Step 2 transition are both required for revision. */
   priorRfc?: string | null;
@@ -504,6 +535,7 @@ export function useGuidedSignOffView({
   lineageLoader = loadLineage,
   rollbacker = rollbackRun,
   rfcLoader,
+  diffLoader,
   childRunIds = [],
   priorRfc,
   onRequestRevision,
@@ -620,6 +652,32 @@ export function useGuidedSignOffView({
   const canApprove = !busy && !isStale && effectiveStatus === 'READY_FOR_FINAL_GATE'
     && context?.status === 'READY_FOR_FINAL_GATE';
   const canRevise = canApprove && Boolean(priorRfc?.trim() && onRequestRevision);
+  // The run's code changes, tagged with the run they belong to: an answer for another run never shows.
+  const [diffLoad, setDiffLoad] = useState<{ runId: string; diff: RunDiffResponse } | { runId: string; failure: unknown } | null>(null);
+  const diffLoaderRef = useRef(diffLoader);
+  diffLoaderRef.current = diffLoader;
+  const hasDiffLoader = Boolean(diffLoader);
+  useEffect(() => {
+    // Hosts pass an inline loader; read it again only when the run changes or a loader appears.
+    const load = diffLoaderRef.current;
+    if (!load) return undefined;
+    let active = true;
+    const operationRunId = runId;
+    load(operationRunId).then(
+      (loaded) => { if (active) setDiffLoad({ runId: operationRunId, diff: loaded }); },
+      (failure: unknown) => { if (active) setDiffLoad({ runId: operationRunId, failure }); },
+    );
+    return () => { active = false; };
+  }, [runId, hasDiffLoader]);
+  const currentDiffLoad = diffLoader && diffLoad?.runId === runId ? diffLoad : null;
+  const diff = currentDiffLoad && 'diff' in currentDiffLoad ? currentDiffLoad.diff : null;
+  const diffNotice = currentDiffLoad && 'failure' in currentDiffLoad ? diffFailureNotice(currentDiffLoad.failure, locale) : null;
+  // Notes are open only where they have somewhere to go: a revisable run whose diff is on screen.
+  const canAnnotate = canRevise && diff !== null;
+  const annotations = useSignoffAnnotations({ runId, headSha: diff?.head_sha ?? '', enabled: canAnnotate });
+  const lineNotes = canAnnotate ? annotations.annotations : NO_LINE_ANNOTATIONS;
+  const diffFileOrder = diff ? diff.files.map((file) => file.path) : [];
+  const lineNotesTooLong = compiledAnnotationsTooLong(lineNotes, diffFileOrder);
   const canRollback = !busy && !isStale && Boolean(context?.lineage.result_sha)
     && (effectiveStatus === 'READY_FOR_FINAL_GATE' || effectiveStatus === 'PAUSED')
     && (context?.status === 'READY_FOR_FINAL_GATE' || context?.status === 'PAUSED');
@@ -1083,7 +1141,15 @@ export function useGuidedSignOffView({
   }
 
   async function requestRevision() {
-    if (inFlight.current.has(runId) || !canRevise || !note.trim() || !priorRfc || !onRequestRevision) return;
+    const requested = note.trim();
+    if (inFlight.current.has(runId) || !canRevise || (!requested && lineNotes.length === 0) || lineNotesTooLong
+      || !priorRfc || !onRequestRevision) return;
+    // Compiled now: turning busy closes the notes until the request settles.
+    const compiled = compileLineAnnotations(lineNotes, diffFileOrder);
+    const revision: SignOffRevisionContext = {
+      runId, prior_rfc: priorRfc, requested_changes: requested || ONLY_LINE_ANNOTATIONS,
+      ...(compiled ? { line_annotations: compiled } : {}),
+    };
     const operationRunId = runId;
     const opId = ++opSeq.current;
     activeOp.current = opId;
@@ -1092,13 +1158,15 @@ export function useGuidedSignOffView({
     setRunBusy(operationRunId, true);
     setError(null);
     try {
-      const result = await onRequestRevision({ runId, prior_rfc: priorRfc, requested_changes: note.trim() });
+      const result = await onRequestRevision(revision);
       if (currentRun.current !== operationRunId) return;
       if (result.run_id !== operationRunId || result.status !== 'SUPERSEDED') {
         setStaleRun({ runId, superseded: false });
         throw new Error('The revision response did not confirm this run. Refresh its status.');
       }
       setStaleRun({ runId, superseded: true });
+      // The notes are in the session now; the draft has done its job.
+      annotations.clear();
       setReviseOpen(false);
     } catch (failure) {
       if (currentRun.current === operationRunId) showFailure(failure);
@@ -1326,9 +1394,15 @@ export function useGuidedSignOffView({
         </details>}
 
         <div className="guided-sign-off__files" id="signoff-files">
-          <h3 className="guided-sign-off__files-title">{digest.changedFiles}</h3>
+          <h3 className="guided-sign-off__files-title">
+            {diff ? `${copy.changedFiles} (${diff.totals.files})` : digest.changedFiles}
+          </h3>
+          {diffNotice ? <p className="guided-sign-off__report-state" data-diff-notice="true">{diffNotice}</p> : null}
           {openError && <p className="guided-sign-off__error" role="alert">{copy.openFailed}</p>}
-          {summary.changedFiles.length > 0 ? (
+          {diff && diffLoader ? (
+            <SignoffDiffViewer diff={diff} locale={locale} loadFile={(path) => diffLoader(runId, path)}
+              annotations={annotations} canAnnotate={canAnnotate} onOpenPath={onOpenPath} />
+          ) : summary.changedFiles.length > 0 ? (
             <ul className="guided-sign-off__file-list">
               {summary.changedFiles.map((file) => (
                 <li key={file} className="guided-sign-off__file">
@@ -1590,6 +1664,12 @@ export function useGuidedSignOffView({
           {busy ? copy.working : baseRef ? copy.approveInto(baseRef) : copy.approve}
         </Button>
 
+        {lineNotes.length > 0 ? (
+          <span className="guided-sign-off__report-state" data-annotation-count={lineNotes.length}>
+            {copy.diff.notesTitle(lineNotes.length)}
+          </span>
+        ) : null}
+
         {reviseOpen ? (
           <div
             className="guided-sign-off__revise"
@@ -1610,10 +1690,16 @@ export function useGuidedSignOffView({
               onChange={(event) => setNote(event.currentTarget.value)}
             />
             <p className="guided-sign-off__report-state">{copy.reviseHint}</p>
+            {lineNotes.length > 0 ? (
+              <p className="guided-sign-off__report-state">{copy.diff.notesIncluded(lineNotes.length)}</p>
+            ) : null}
+            {lineNotesTooLong ? (
+              <p className="guided-sign-off__error">{copy.diff.limitCompiled(MAX_COMPILED_CHARS)}</p>
+            ) : null}
             <Button
               variant="secondary"
               size="sm"
-              disabled={!canRevise || !note.trim()}
+              disabled={!canRevise || (!note.trim() && lineNotes.length === 0) || lineNotesTooLong}
               onClick={() => void requestRevision()}
             >
               {copy.reviseSubmit}

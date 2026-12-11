@@ -39,6 +39,9 @@ import { EvidenceMatrix, criteriaChangeNote } from './EvidenceMatrix';
 import { signOffDeliverablesFromSnapshot } from './GuidedWorkbench';
 import { SignOffOutcomeCard } from './SignOffOutcomeCard';
 import { LineageTimeMachine, type LineageTimeMachineProps } from './LineageTimeMachine';
+import type { RunDiffFile, RunDiffResponse } from '../../api/client';
+import { SignoffDiffViewer, type SignoffDiffViewerProps } from './SignoffDiffViewer';
+import { MAX_COMPILED_CHARS, compileLineAnnotations, draftKey, type LineAnnotation } from './signoffAnnotations';
 
 const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);
@@ -1514,5 +1517,336 @@ describe('route landings', () => {
       .toBe('done');
     expect(kpis.attributes.get('data-location-highlight')).toBe('true');
     expect(reason).not.toHaveBeenCalled();
+  });
+});
+
+describe('code changes and line notes', () => {
+  const diffCopy = en.signOff.diff;
+  const HEAD = 'f'.repeat(40);
+  const ONLY_NOTES = 'Apply the line annotations below.';
+
+  function diffFile(path: string, overrides: Partial<RunDiffFile> = {}): RunDiffFile {
+    return {
+      path, status: 'modified', binary: false, additions: 1, deletions: 1, priority: 4, reasons: [{ kind: 'routine' }],
+      task_ids: [], milestone_ids: [], deferred: false, truncated: false, ...overrides,
+      hunks: overrides.hunks === undefined ? [{ old_start: 1, old_lines: 1, new_start: 1, new_lines: 1, header: '@@ -1 +1 @@',
+        lines: [{ type: 'del', old: 1, new: null, text: `old ${path}` }, { type: 'add', old: null, new: 1, text: `new ${path}` }] }]
+        : overrides.hunks,
+    };
+  }
+
+  function runDiff(files: RunDiffFile[] = [diffFile('src/example.ts'), diffFile('src/other.ts'), diffFile('src/third.ts')],
+    runId = 'run-42'): RunDiffResponse {
+    return { run_id: runId, base_sha: B, head_sha: HEAD, files, milestones: [],
+      totals: { files: files.length, additions: files.length, deletions: files.length } };
+  }
+
+  function lineNote(overrides: Partial<LineAnnotation> = {}): LineAnnotation {
+    return { id: 'n1', path: 'src/example.ts', side: 'new', start: 1, end: 1, text: 'Rename this.', quote: '+new src/example.ts',
+      ...overrides };
+  }
+
+  const TWO_NOTES = [
+    lineNote({ id: 'b', path: 'src/other.ts', text: 'Keep the old name here.', quote: '+new src/other.ts' }),
+    lineNote({ id: 'a', side: 'old', quote: '-old src/example.ts', text: '这一行不要删。' }),
+  ];
+
+  function draftStorage(notes: readonly LineAnnotation[] = [], runId = 'run-42') {
+    const data = new Map<string, string>(notes.length
+      ? [[draftKey(runId), JSON.stringify({ head_sha: HEAD, annotations: notes })]] : []);
+    return {
+      data,
+      getItem: vi.fn((key: string) => data.get(key) ?? null),
+      setItem: vi.fn((key: string, value: string) => { data.set(key, value); }),
+      removeItem: vi.fn((key: string) => { data.delete(key); }),
+    };
+  }
+
+  /** Whether anything read or wrote a line-note draft; other settings may use the same storage. */
+  function draftTouched(storage: ReturnType<typeof draftStorage>) {
+    return [...storage.getItem.mock.calls, ...storage.setItem.mock.calls, ...storage.removeItem.mock.calls]
+      .some(([key]) => key.startsWith('vibebaton.signoff.annotations'));
+  }
+
+  /** Like `mount`, with the given storage; without one the window has no localStorage at all. */
+  async function mountWith(overrides: Partial<GuidedSignOffPanelProps>, storage?: ReturnType<typeof draftStorage>) {
+    if (root) act(() => root!.unmount());
+    props = defaultProps(overrides);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('window', Object.assign(new EventTarget(), {
+      HTMLIFrameElement: class HTMLIFrameElement {}, ...(storage ? { localStorage: storage } : {}),
+    }));
+    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
+    root = createRoot(container as unknown as HTMLElement);
+    function Probe() { view = useGuidedSignOffView(props); return null; }
+    await act(async () => { root!.render(createElement(Probe)); });
+    return async (next: Partial<GuidedSignOffPanelProps>) => {
+      props = { ...props, ...next };
+      await act(async () => { root!.render(createElement(Probe)); });
+    };
+  }
+
+  function pending<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
+    return { promise, resolve, reject };
+  }
+
+  function viewer() {
+    return elements(view).find((node) => node.type === SignoffDiffViewer) as
+      ReactElement<SignoffDiffViewerProps> | undefined;
+  }
+
+  function filesSection() {
+    const node = elements(view).find((item) => item.props.id === 'signoff-files');
+    assert(node, 'Expected the changed files section');
+    return renderToStaticMarkup(node);
+  }
+
+  function actionsHtml() {
+    const node = elements(view).find((item) => item.props.className === 'guided-sign-off__actions');
+    assert(node, 'Expected the action bar');
+    return renderToStaticMarkup(node);
+  }
+
+  async function typeNote(value: string) {
+    const textarea = elements(view).find((node) => node.type === Textarea);
+    assert(textarea, 'Expected the revise box');
+    await act(async () => { (textarea.props.onChange as (event: unknown) => void)({ currentTarget: { value } }); });
+  }
+
+  const PLAIN_LIST = '<ul class="guided-sign-off__file-list"><li class="guided-sign-off__file"><code data-term-skip="true">'
+    + 'src/example.ts</code></li></ul>';
+
+  test('without a diff loader the files section is the plain list and no draft is read', async () => {
+    const storage = draftStorage(TWO_NOTES);
+    await mountWith({}, storage);
+    expect(filesSection()).toBe('<div class="guided-sign-off__files" id="signoff-files"><h3 class="guided-sign-off__files-title">'
+      + `${en.signOff.changedFiles} (1)</h3>${PLAIN_LIST}</div>`);
+    expect(viewer()).toBeUndefined();
+    expect(actionsHtml()).not.toContain(diffCopy.notesTitle(2));
+    expect(draftTouched(storage)).toBe(false);
+    // The sign-off tests that pass no loader run with no localStorage at all.
+    await mountWith({});
+    expect(filesSection()).toContain(PLAIN_LIST);
+  });
+
+  test('while the diff loads, and when the demo has none, the files section stays exactly as without a loader', async () => {
+    await mountWith({});
+    const plain = filesSection();
+    const loading = pending<RunDiffResponse>();
+    const loader = vi.fn(() => loading.promise);
+    const storage = draftStorage(TWO_NOTES);
+    await mountWith({ diffLoader: loader }, storage);
+    expect(loader).toHaveBeenCalledExactlyOnceWith('run-42');
+    expect(filesSection()).toBe(plain);
+    expect(viewer()).toBeUndefined();
+    expect(draftTouched(storage)).toBe(false);
+
+    await act(async () => {
+      loading.reject(new ApiError(409, 'Not in the demo', { code: 'DIFF_UNAVAILABLE', reason: 'demo' }));
+    });
+    expect(filesSection()).toBe(plain);
+    expect(draftTouched(storage)).toBe(false);
+  });
+
+  test.each(['legacy_run', 'no_result', 'commits_missing'] as const)(
+    'an unavailable diff (%s) names its reason above the full list', async (reason) => {
+      await mountWith({ diffLoader: vi.fn(async () => {
+        throw new ApiError(409, 'Code changes are unavailable', { code: 'DIFF_UNAVAILABLE', reason });
+      }) });
+      const section = filesSection();
+      expect(section).toContain(diffCopy.unavailable[reason]);
+      expect(section.indexOf(diffCopy.unavailable[reason])).toBeLessThan(section.indexOf(PLAIN_LIST));
+      expect(section).not.toContain(diffCopy.loadError);
+      expect(viewer()).toBeUndefined();
+    });
+
+  test.each([
+    ['a network failure', new Error('offline')],
+    ['a server error', new ApiError(500, 'Git failed', { code: 'GIT_ERROR' })],
+    ['an unknown reason', new ApiError(409, 'Unavailable', { code: 'DIFF_UNAVAILABLE', reason: 'something_new' })],
+  ])('%s shows the general load error above the full list', async (_name, failure) => {
+    await mountWith({ diffLoader: vi.fn(async () => { throw failure; }) });
+    const section = filesSection();
+    expect(section).toContain(diffCopy.loadError);
+    expect(section.indexOf(diffCopy.loadError)).toBeLessThan(section.indexOf(PLAIN_LIST));
+  });
+
+  test('a loaded diff replaces the list with the viewer; the heading counts its files and the KPI stays', async () => {
+    const diff = runDiff();
+    const loader = vi.fn(async (_runId: string, file?: string) => file ? runDiff([diffFile(file)]) : diff);
+    await mountWith({ diffLoader: loader }, draftStorage());
+    const node = viewer();
+    assert(node, 'Expected the diff viewer');
+    expect(node.props).toMatchObject({ diff, locale: 'en', canAnnotate: true });
+    const section = filesSection();
+    expect(section).toContain(`${en.signOff.changedFiles} (3)</h3>`);
+    expect(section).not.toContain('guided-sign-off__file-list');
+    expect(html()).toContain(`${en.signOff.kpiFiles}</span><strong class="guided-sign-off__kpi-value">1</strong>`);
+    await expect(node.props.loadFile('src/other.ts')).resolves.toMatchObject({ files: [{ path: 'src/other.ts' }] });
+    expect(loader).toHaveBeenLastCalledWith('run-42', 'src/other.ts');
+  });
+
+  test('an empty diff says the run made no code changes', async () => {
+    await mountWith({ diffLoader: vi.fn(async () => runDiff([])) }, draftStorage());
+    const section = filesSection();
+    expect(section).toContain(diffCopy.noChanges);
+    expect(section).toContain(`${en.signOff.changedFiles} (0)</h3>`);
+    expect(section).not.toContain('guided-sign-off__file-list');
+  });
+
+  test('switching runs reloads the diff and never shows the other run\'s diff, failure or notes', async () => {
+    const first = pending<RunDiffResponse>();
+    const second = pending<RunDiffResponse>();
+    const third = pending<RunDiffResponse>();
+    const loader = vi.fn<(runId: string, file?: string) => Promise<RunDiffResponse>>()
+      .mockReturnValue(new Promise<RunDiffResponse>(() => {}))
+      .mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockReturnValueOnce(third.promise);
+    const storage = draftStorage(TWO_NOTES);
+    const rerender = await mountWith({ diffLoader: loader }, storage);
+    await rerender({ runId: 'run-new' });
+    expect(loader).toHaveBeenNthCalledWith(2, 'run-new');
+    // The old run's answer arrives late: it must not show on the new run.
+    await act(async () => { first.resolve(runDiff()); });
+    expect(viewer()).toBeUndefined();
+    expect(filesSection()).toContain(PLAIN_LIST);
+    expect(draftTouched(storage)).toBe(false);
+    await act(async () => {
+      second.reject(new ApiError(409, 'Old run', { code: 'DIFF_UNAVAILABLE', reason: 'legacy_run' }));
+    });
+    expect(filesSection()).toContain(diffCopy.unavailable.legacy_run);
+
+    await rerender({ runId: 'run-42' });
+    expect(loader).toHaveBeenNthCalledWith(3, 'run-42');
+    expect(filesSection()).not.toContain(diffCopy.unavailable.legacy_run);
+    expect(filesSection()).toContain(PLAIN_LIST);
+    expect(viewer()).toBeUndefined();
+    await act(async () => { third.resolve(runDiff()); });
+    expect(viewer()?.props.annotations.annotations.map(({ id }) => id)).toEqual(['b', 'a']);
+
+    // A diff of the new run that loaded earlier is not carried over either.
+    await rerender({ runId: 'run-new' });
+    expect(viewer()).toBeUndefined();
+  });
+
+  test('notes need the right to revise and a loaded diff; only then is the draft read', async () => {
+    const loading = pending<RunDiffResponse>();
+    const storage = draftStorage(TWO_NOTES);
+    await mountWith({ diffLoader: () => loading.promise }, storage);
+    expect(draftTouched(storage)).toBe(false);
+    await act(async () => { loading.resolve(runDiff()); });
+    expect(storage.getItem).toHaveBeenCalledWith(draftKey('run-42'));
+    expect(viewer()?.props.canAnnotate).toBe(true);
+    expect(viewer()?.props.annotations.annotations).toEqual(TWO_NOTES);
+
+    for (const overrides of [
+      { priorRfc: undefined },
+      { onRequestRevision: undefined },
+      { runStatus: 'COMPLETED', lineage: mergedLineage },
+      { stale: true },
+    ] satisfies Partial<GuidedSignOffPanelProps>[]) {
+      const readOnly = draftStorage(TWO_NOTES);
+      await mountWith({ diffLoader: vi.fn(async () => runDiff()), ...overrides }, readOnly);
+      expect(viewer()?.props.canAnnotate).toBe(false);
+      expect(draftTouched(readOnly)).toBe(false);
+      expect(actionsHtml()).not.toContain(diffCopy.notesTitle(2));
+    }
+  });
+
+  test('the action bar counts the notes and the open revise box says they go along', async () => {
+    await mountWith({ diffLoader: vi.fn(async () => runDiff()) }, draftStorage(TWO_NOTES));
+    expect(actionsHtml()).toContain(diffCopy.notesTitle(2));
+    expect(html()).not.toContain(diffCopy.notesIncluded(2));
+    await click(en.signOff.revise);
+    expect(html()).toContain(diffCopy.notesIncluded(2));
+
+    await mountWith({ diffLoader: vi.fn(async () => runDiff()) }, draftStorage());
+    expect(actionsHtml()).not.toContain(diffCopy.notesTitle(0));
+    await click(en.signOff.revise);
+    expect(html()).not.toContain(diffCopy.notesIncluded(0));
+  });
+
+  test('two notes go to the host as line_annotations after the overall note; success clears the draft', async () => {
+    const diff = runDiff();
+    const storage = draftStorage(TWO_NOTES);
+    const transition = vi.fn(async () => ({ run_id: 'run-42', status: 'SUPERSEDED' as const }));
+    await mountWith({ diffLoader: vi.fn(async () => diff), onRequestRevision: transition }, storage);
+    await click(en.signOff.revise);
+    await typeNote('  Add coverage  ');
+    await click(en.signOff.reviseSubmit);
+    const compiled = compileLineAnnotations(TWO_NOTES, diff.files.map((file) => file.path));
+    expect(compiled.startsWith('## Line annotations\n\n### src/example.ts:1 (old)')).toBe(true);
+    expect(transition).toHaveBeenCalledExactlyOnceWith({ runId: 'run-42', prior_rfc: '# Original RFC\nKeep this scope',
+      requested_changes: 'Add coverage', line_annotations: compiled });
+    expect(storage.data.has(draftKey('run-42'))).toBe(false);
+    expect(viewer()?.props.annotations.annotations).toEqual([]);
+    expect(html()).toContain(en.m3.errors.RUN_SUPERSEDED);
+  });
+
+  test('a failed request keeps the draft and the notes for another try', async () => {
+    const storage = draftStorage(TWO_NOTES);
+    const transition = vi.fn(async (): Promise<{ run_id: string; status: 'SUPERSEDED' }> => {
+      throw new Error('session write failed');
+    });
+    await mountWith({ diffLoader: vi.fn(async () => runDiff()), onRequestRevision: transition }, storage);
+    await click(en.signOff.revise);
+    await click(en.signOff.reviseSubmit);
+    expect(transition).toHaveBeenCalledOnce();
+    expect(html()).toContain('session write failed');
+    expect(storage.data.has(draftKey('run-42'))).toBe(true);
+    expect(viewer()?.props.annotations.annotations).toEqual(TWO_NOTES);
+    expect(button(en.signOff.reviseSubmit).props.disabled).toBe(false);
+    expect(actionsHtml()).toContain(diffCopy.notesTitle(2));
+  });
+
+  test('with notes and no overall note the request reads the fixed English sentence', async () => {
+    const diff = runDiff();
+    const transition = vi.fn(async () => ({ run_id: 'run-42', status: 'SUPERSEDED' as const }));
+    await mountWith({ diffLoader: vi.fn(async () => diff), onRequestRevision: transition }, draftStorage(TWO_NOTES));
+    await click(en.signOff.revise);
+    await typeNote('   ');
+    expect(button(en.signOff.reviseSubmit).props.disabled).toBe(false);
+    await click(en.signOff.reviseSubmit);
+    expect(transition).toHaveBeenCalledExactlyOnceWith({ runId: 'run-42', prior_rfc: '# Original RFC\nKeep this scope',
+      requested_changes: ONLY_NOTES, line_annotations: compileLineAnnotations(TWO_NOTES, diff.files.map((file) => file.path)) });
+  });
+
+  test('without notes a loaded diff adds no key to the request', async () => {
+    const transition = vi.fn(async () => ({ run_id: 'run-42', status: 'SUPERSEDED' as const }));
+    await mountWith({ diffLoader: vi.fn(async () => runDiff()), onRequestRevision: transition }, draftStorage());
+    await click(en.signOff.revise);
+    expect(button(en.signOff.reviseSubmit).props.disabled).toBe(true);
+    await typeNote('Add coverage');
+    await click(en.signOff.reviseSubmit);
+    expect(transition).toHaveBeenCalledExactlyOnceWith({ runId: 'run-42', prior_rfc: '# Original RFC\nKeep this scope',
+      requested_changes: 'Add coverage' });
+    expect(Object.keys((transition.mock.calls[0] as unknown[])[0] as object)).not.toContain('line_annotations');
+  });
+
+  test('notes that compile past the limit disable the submit and say why', async () => {
+    const notes = Array.from({ length: 25 }, (_, index) => lineNote({ id: `n${index}`, text: 'y'.repeat(1900) }));
+    const diff = runDiff();
+    expect(compileLineAnnotations(notes, diff.files.map((file) => file.path)).length).toBeGreaterThan(MAX_COMPILED_CHARS);
+    const transition = vi.fn(async () => ({ run_id: 'run-42', status: 'SUPERSEDED' as const }));
+    await mountWith({ diffLoader: vi.fn(async () => diff), onRequestRevision: transition }, draftStorage(notes));
+    await click(en.signOff.revise);
+    await typeNote('Add coverage');
+    const submit = button(en.signOff.reviseSubmit);
+    expect(submit.props.disabled).toBe(true);
+    expect(actionsHtml()).toContain(diffCopy.limitCompiled(MAX_COMPILED_CHARS));
+    await act(async () => { (submit.props.onClick as () => void)(); });
+    expect(transition).not.toHaveBeenCalled();
+  });
+
+  test('waiting for sign-off with the viewer and notes shown, the page still has one primary button', async () => {
+    await mountWith({ diffLoader: vi.fn(async () => runDiff()) }, draftStorage(TWO_NOTES));
+    expect(viewer()).toBeDefined();
+    const markup = html();
+    expect(markup).toContain('data-diff-file="src/example.ts"');
+    expect(markup.match(/data-primary="true"/g)).toHaveLength(1);
+    await click(en.signOff.revise);
+    expect(html().match(/data-primary="true"/g)).toHaveLength(1);
   });
 });
