@@ -358,3 +358,7 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261210-162500-p22-readme-closeout | 2026-12-10 | Phase 22 最终收尾：同步中英文 README 场景模式并清理交接文档 | [LOG.md:4970](LOG.md#20261210-162500-p22-readme-closeout) | 3013e0a
 20261210-163000-p22-gemini-copy-adopted | 2026-12-10 | 采纳 Gemini 文案顾问两条建议：中文定名「任务分工」、分工表执行列在前 | [LOG.md:4979](LOG.md#20261210-163000-p22-gemini-copy-adopted) | 7114d8b
 20261210-165500-p23-rfc-promoted | 2026-12-10 | Phase 23 立项：失败面板人工接手交还与换模型重试（五项取推荐值） | [LOG.md:4987](LOG.md#20261210-165500-p23-rfc-promoted) | 本条提交
+20261210-180900-p23-m1-handoff-remediation | 2026-12-10 | Phase 23 M1 修复自动重试草稿保护、交还门禁顺序、批量卸载检查和路径边界 | [LOG.md](LOG.md#20261210-180900-p23-m1-handoff-remediation) | 两项门禁通过，待复审和用户验收
+20261210-190811-p23-m1-sync-approval-cleanup | 2026-12-10 | Phase 23 M1 同步审批在回复成功前释放执行锁 | [LOG.md](LOG.md#20261210-190811-p23-m1-sync-approval-cleanup) | 两项门禁通过，待复审和用户验收
+20261210-204000-p23-m1-takeover-retry-safety | 2026-12-10 | Phase 23 M1 接手目录保护、重试状态恢复与换模型派发 | [LOG.md](LOG.md#20261210-204000-p23-m1-takeover-retry-safety) | 两项门禁通过，待复审和用户验收
+20261210-221508-p23-m1-takeover-resume | 2026-12-10 | Phase 23 M1 构建产物卸载、独立工作树隔离与模型升档恢复 | [LOG.md](LOG.md#20261210-221508-p23-m1-takeover-resume) | 两项门禁通过，待复审和用户验收

@@ -5653,12 +5653,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     "approval": {"approval_id": approval_id, "state": "running", "phase": "integrating",
                                  "started_at": started_at, "result_sha": run["result_sha"]},
                 })
-            else:
-                self._set_session_stage(run_id, "signoff")
-                self._send_json(200, result)
+                return
+            self._set_session_stage(run_id, "signoff")
         finally:
             if not handed_off:
                 server._release_approval(repo, store, run_id, token, approval_id)
+        # Report synchronous completion only after releasing the execution lock.
+        self._send_json(200, result)
 
     def _post_run_finalize(self, run_id: str) -> None:
         store = self.server.store

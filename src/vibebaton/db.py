@@ -10,7 +10,7 @@ import sqlite3
 import sys
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -19,6 +19,7 @@ from typing import Any, Callable, Iterator, Literal, NamedTuple, TypedDict, cast
 from .approval_policy import (
     ALLOWED_APPROVAL_GATES, ApprovalPolicy, derive_preset, normalize_gates, validate_idempotency_key,
 )
+from .config import BatonConfig
 from .schemas import PlanDAG, RunStatus, TaskStatus, is_worktree_id
 
 
@@ -338,7 +339,7 @@ class ActiveRunError(ValueError):
 
 
 class RetriedTasks(list[str]):
-    """The task IDs a retry reset, plus what an extended retry applied (``None`` for a plain one)."""
+    """The task IDs a retry reset or resolved, plus what it applied (``None`` for a plain retry)."""
 
     def __init__(self, task_ids: Sequence[str], *, applied: dict[str, Any] | None = None, replayed: bool = False) -> None:
         super().__init__(task_ids)
@@ -1100,17 +1101,21 @@ class StateStore:
         actor: str = "human",
         source: str = "human",
         setting: str | None = None,
+        retry_model: str | None = None,
+        cfg: BatonConfig | None = None,
+        before_retry: Callable[[], None] | None = None,
     ) -> RetriedTasks:
         """Reopen a FAILED run as PAUSED: failed tasks and milestones go back to PENDING with fresh retry budgets.
 
         Returns the reset task IDs. The caller resumes the run afterwards. The optional parts (a
-        note for the next prompt, a scope extension, a longer gate timeout) are validated and
+        note for the next prompt, a scope extension, a longer gate timeout, a model override) are validated and
         recorded as events in the same transaction; a known ``idempotency_key`` returns the earlier
-        result without writing. Raises ``diagnosis.DiagnosisError`` for a rejected option.
+        result without writing. ``before_retry`` runs after validation and before writing the retry.
+        Raises ``diagnosis.DiagnosisError`` for a rejected option.
         """
         from . import diagnosis  # diagnosis imports this module
 
-        options = (note, note_source, diagnosis_id, scope_extension, gate_timeout_sec, idempotency_key)
+        options = (note, note_source, diagnosis_id, scope_extension, gate_timeout_sec, idempotency_key, retry_model)
         extended = source != "human" or any(option is not None for option in options)
         now = time.time()
         with self._connect() as conn:
@@ -1125,6 +1130,10 @@ class StateStore:
             if idempotency_key is not None:
                 replay = diagnosis.find_retry_replay(events, idempotency_key)
                 if replay is not None:
+                    if replay.get("mode") == "handoff":
+                        raise diagnosis.DiagnosisError(
+                            "idempotency_key_conflict", "idempotency_key was already used for a handoff.",
+                        )
                     return RetriedTasks(replay.get("task_ids") or [], applied=replay.get("applied"), replayed=True)
             if row["status"] != RunStatus.FAILED.value:
                 raise ValueError(f"Run {run_id} is {row['status']}, not FAILED")
@@ -1142,6 +1151,7 @@ class StateStore:
                     [dict(r) for r in conn.execute("SELECT * FROM milestones WHERE run_id = ?", (run_id,))],
                     note=note, note_source=note_source, diagnosis_id=diagnosis_id, scope_extension=scope_extension,
                     gate_timeout_sec=gate_timeout_sec, idempotency_key=idempotency_key,
+                    retry_model=retry_model, cfg=cfg,
                 )
             task_ids = [r["id"] for r in conn.execute(
                 "SELECT id FROM tasks WHERE run_id = ? AND status = ? ORDER BY id", (run_id, TaskStatus.FAILED.value),
@@ -1150,6 +1160,8 @@ class StateStore:
                 "SELECT id FROM milestones WHERE run_id = ? AND status = ? ORDER BY idx",
                 (run_id, TaskStatus.FAILED.value),
             )]
+            if before_retry is not None:
+                before_retry()
             conn.execute(
                 "UPDATE tasks SET status = ?, self_heal_count = 0, review_reject_count = 0, updated_at = ? "
                 "WHERE run_id = ? AND status = ?",
@@ -1196,8 +1208,162 @@ class StateStore:
                     **({"setting": setting} if setting else {}),
                     **({"policy_version": signature["policy_version"]} if "policy_version" in signature else {}),
                 )
+                if retry_model is not None:
+                    applied["retry_model"] = payload["retry_model"] = plan["retry_model"]
             insert("failure_retried", f"Retrying failed run ({', '.join(task_ids) or 'no failed tasks'})", payload)
         return RetriedTasks(task_ids, applied=applied)
+
+    def interrupt_retry_for_takeover(self, run_id: str, reason: str) -> bool:
+        """Restore failure targets when takeover cleanup blocks execution before dispatch."""
+        from . import diagnosis  # diagnosis imports this module
+
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            run = self._find_run_row(conn, run_id)
+            if run is None or run["status"] not in (RunStatus.PENDING.value, RunStatus.RUNNING.value):
+                return False
+            if conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone():
+                return False
+            retry = conn.execute(
+                "SELECT id, payload_json FROM events WHERE run_id = ? AND kind = 'failure_retried' "
+                "ORDER BY id DESC LIMIT 1", (run_id,),
+            ).fetchone()
+            if retry is None:
+                return False
+            payload = json.loads(retry["payload_json"])
+            if payload.get("mode") == "handoff" or not payload.get("milestone_ids"):
+                return False
+            # A milestone that already started in this retry must keep the progress it made.
+            milestones = {
+                row["id"]: row["status"] for row in conn.execute(
+                    "SELECT id, status FROM milestones WHERE run_id = ?", (run_id,),
+                )
+            }
+            if any(milestones.get(mid) != TaskStatus.PENDING.value for mid in payload["milestone_ids"]):
+                return False
+            now = time.time()
+            for table, ids in (("milestones", payload["milestone_ids"]), ("tasks", payload.get("task_ids", []))):
+                conn.executemany(
+                    f"UPDATE {table} SET status = ?, updated_at = ? WHERE run_id = ? AND id = ? AND status = ?",
+                    [(TaskStatus.FAILED.value, now, run_id, item, TaskStatus.PENDING.value) for item in ids],
+                )
+            conn.execute(
+                "UPDATE runs SET status = ?, finished_at = ?, updated_at = ? WHERE id = ?",
+                (RunStatus.FAILED.value, now, now, run_id),
+            )
+            # Retain the attempt in the timeline while withdrawing its replay key, epoch and retry overlays.
+            conn.execute(
+                "UPDATE events SET kind = 'failure_retry_interrupted', message = ?, payload_json = ? WHERE id = ?",
+                (reason, json.dumps({**payload, "reason": reason}, ensure_ascii=False), retry["id"]),
+            )
+            applied = payload.get("applied") or {}
+            for key, kind in (
+                ("scope_extension_event_id", diagnosis.SCOPE_EXTENDED),
+                ("gate_timeout_event_id", diagnosis.GATE_TIMEOUT_EXTENDED),
+            ):
+                if event_id := applied.get(key):
+                    conn.execute(
+                        "UPDATE events SET kind = ? WHERE id = ? AND run_id = ? AND kind = ?",
+                        (f"{kind}_withdrawn", event_id, run_id, kind),
+                    )
+        return True
+
+    def return_handoff_run(
+        self,
+        run_id: str,
+        *,
+        milestone_id: str,
+        branch_name: str,
+        baseline_sha: str,
+        handoff_sha: str,
+        note: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> RetriedTasks:
+        """Record a verified manual commit and pause the failed run for resumption."""
+        from . import diagnosis  # diagnosis imports this module
+
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if idempotency_key is not None:
+                try:
+                    validate_idempotency_key(idempotency_key)
+                except ValueError as exc:
+                    raise diagnosis.DiagnosisError("invalid_idempotency_key", str(exc)) from exc
+            if note is not None and (not isinstance(note, str) or len(note) > diagnosis.MAX_NOTE_CHARS):
+                raise diagnosis.DiagnosisError(
+                    "invalid_note", f"note must be text of at most {diagnosis.MAX_NOTE_CHARS} characters.",
+                )
+            clean_note = (note.strip() or None) if note is not None else None
+
+            row = self._find_run_row(conn, run_id)
+            if not row:
+                raise ValueError(f"Run '{run_id}' not found")
+            if idempotency_key is not None:
+                events = [dict(r) for r in conn.execute(
+                    "SELECT * FROM events WHERE run_id = ? AND kind = 'failure_retried' ORDER BY id", (run_id,),
+                )]
+                replay = diagnosis.find_retry_replay(events, idempotency_key)
+                if replay is not None:
+                    if replay.get("mode") != "handoff":
+                        raise diagnosis.DiagnosisError(
+                            "idempotency_key_conflict", "idempotency_key was already used for a non-handoff retry.",
+                        )
+                    return RetriedTasks(replay.get("task_ids") or [], applied=replay.get("applied"), replayed=True)
+
+            if row["status"] != RunStatus.FAILED.value:
+                raise ValueError(f"Run {run_id} is {row['status']}, not FAILED")
+            if self._list_open_decisions_in_conn(conn, run_id):
+                raise ActiveRunError(f"Run {run_id} has open human decisions")
+            self._reap_stale_locks_in_conn(conn)
+            if (conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
+                    or conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()):
+                raise ActiveRunError(f"Run {run_id} is stopping or still has an executor")
+            conflict = self._conflicting_run(conn, row)
+            if conflict:
+                raise ActiveRunError(f"Repository already has active run {conflict}")
+
+            now = time.time()
+            milestone = conn.execute(
+                "UPDATE milestones SET status = ?, review_json = NULL, updated_at = ? WHERE run_id = ? AND id = ?",
+                (TaskStatus.PENDING.value, now, run_id, milestone_id),
+            )
+            if milestone.rowcount != 1:
+                raise ValueError(f"Run {run_id} has no milestone {milestone_id!r}")
+
+            failed_tasks = (run_id, milestone_id, TaskStatus.FAILED.value)
+            resolved_task_ids = [r["id"] for r in conn.execute(
+                "SELECT id FROM tasks WHERE run_id = ? AND milestone_id = ? AND status = ? ORDER BY id", failed_tasks,
+            )]
+            conn.execute(
+                "UPDATE tasks SET status = ?, last_error = NULL, updated_at = ? "
+                "WHERE run_id = ? AND milestone_id = ? AND status = ?",
+                (TaskStatus.PASSED.value, now, *failed_tasks),
+            )
+            conn.execute("UPDATE milestones SET status = ?, updated_at = ? WHERE run_id = ? AND status = ?",
+                         (TaskStatus.PENDING.value, now, run_id, TaskStatus.FAILED.value))
+            conn.execute("UPDATE runs SET status = ?, finished_at = NULL, updated_at = ? WHERE id = ?",
+                         (RunStatus.PAUSED.value, now, run_id))
+
+            receipt = {"branch_name": branch_name, "baseline_sha": baseline_sha, "handoff_sha": handoff_sha}
+            applied = {"handoff_sha": handoff_sha, "note": clean_note}
+            self._log_event_in_conn(
+                conn, run_id, "manual_handoff_returned", actor="human", milestone_id=milestone_id,
+                message=f"Handed back manual commit {handoff_sha[:7]} on {branch_name}",
+                payload={
+                    "milestone_id": milestone_id, **receipt, "resolved_task_ids": resolved_task_ids,
+                    **({"note": clean_note} if clean_note else {}),
+                },
+            )
+            self._log_event_in_conn(
+                conn, run_id, "failure_retried", actor="human",
+                message=f"Resumed {milestone_id} after manual handoff ({handoff_sha[:7]})",
+                payload={
+                    "task_ids": resolved_task_ids, "milestone_ids": [milestone_id], "source": "human", "mode": "handoff",
+                    **receipt, "note": clean_note, "note_source": "human" if clean_note else None,
+                    "diagnosis_id": None, "idempotency_key": idempotency_key, "applied": applied,
+                },
+            )
+        return RetriedTasks(resolved_task_ids, applied=applied)
 
     def open_decision(
         self, run_id: str, kind: DecisionKind, milestone_id: str | None, task_id: str | None,

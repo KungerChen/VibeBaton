@@ -28,6 +28,10 @@ class GitError(RuntimeError):
     """Raised when a git command fails."""
 
 
+class WorktreeDirtyError(GitError):
+    """Git refused to remove a linked checkout with local changes."""
+
+
 class MergeConflictError(GitError):
     """A squash merge could not complete its conflict resolution."""
 
@@ -663,6 +667,34 @@ def _is_link_or_reparse(path: Path) -> bool:
     return bool(callable(is_junc) and is_junc())
 
 
+def validate_worktree_root(repo: Path, raw_root: str | Path) -> Path:
+    """Validate the configured path before resolving it for worktree operations."""
+    if not raw_root or not str(raw_root).strip():
+        raise ValueError("worktree_root must not be empty")
+    root = Path(raw_root)
+    if ".." in root.parts:
+        raise ValueError(f"worktree_root must not contain '..' traversal: {raw_root!r}")
+    repo_resolved = repo.resolve()
+    if root.is_absolute():
+        if _is_link_or_reparse(root):
+            raise ValueError(f"worktree_root must not be a symlink or reparse point: {raw_root!r}")
+        candidate = root.resolve()
+    else:
+        cur = repo_resolved
+        for part in root.parts:
+            cur = cur / part
+            if _is_link_or_reparse(cur) and not cur.resolve().is_relative_to(repo_resolved):
+                raise ValueError(f"worktree_root escapes repository via link: {raw_root!r}")
+        candidate = (repo_resolved / root).resolve()
+        if not candidate.is_relative_to(repo_resolved):
+            raise ValueError(f"Relative worktree_root escapes repository: {raw_root!r}")
+    if candidate == repo_resolved or repo_resolved.is_relative_to(candidate):
+        raise ValueError(f"worktree_root cannot be repository root or its ancestor: {raw_root!r}")
+    if candidate.is_relative_to(repo_resolved / ".git"):
+        raise ValueError(f"worktree_root cannot be inside .git: {raw_root!r}")
+    return candidate
+
+
 def _target_escapes_worktree(wt_resolved: Path, link_parent: Path, raw_target: str | Path) -> bool:
     target_str = str(raw_target)
     for prefix in ("\\\\?\\", "\\??\\"):
@@ -805,7 +837,7 @@ def create_worktree(
     if worktree_dir.exists() and (not worktree_dir.is_dir() or any(worktree_dir.iterdir())):
         if branch_name is None:
             raise GitError(f"Detached worktree destination is occupied: '{worktree_dir}'")
-        remove_worktree(repo, worktree_dir, expected_branch=branch_name)
+        remove_worktree(repo, worktree_dir, expected_branch=branch_name, force=True)
 
     worktree_dir.parent.mkdir(parents=True, exist_ok=True)
     if branch_name is None:
@@ -824,9 +856,22 @@ def create_worktree(
     return worktree_dir
 
 
+def create_takeover_worktree(repo: Path, worktree_dir: Path, branch_name: str) -> Path:
+    """Check out an existing branch without replacing a checkout or moving a ref."""
+    if worktree_dir.absolute() != worktree_dir.resolve() or _is_link_or_reparse(worktree_dir):
+        raise GitError(f"Refusing redirected worktree path '{worktree_dir}'")
+    worktree_dir.parent.mkdir(parents=True, exist_ok=True)
+    _run_git(repo, ["worktree", "add", "--", str(worktree_dir), branch_name])
+    _attach_shared_node_modules(repo, worktree_dir)
+    return worktree_dir
+
+
 def remove_worktree(repo: Path, worktree_dir: Path, branch_name: str | None = None,
-                    *, expected_branch: str | None = None, allow_detached: bool = False) -> None:
-    """Cleanly remove a git worktree and optionally delete its short-lived branch."""
+                    *, expected_branch: str | None = None, allow_detached: bool = False,
+                    force: bool | None = None, discard_untracked_artifacts: bool = False) -> None:
+    """Remove a linked checkout. Guarded removal retaining its branch defaults to Git's clean check."""
+    if force is None:
+        force = branch_name is not None or expected_branch is None or allow_detached
     worktree_dir = worktree_dir.absolute()
     if worktree_dir != worktree_dir.resolve() or _is_link_or_reparse(worktree_dir):
         raise GitError(f"Refusing redirected worktree path '{worktree_dir}'")
@@ -845,8 +890,21 @@ def remove_worktree(repo: Path, worktree_dir: Path, branch_name: str | None = No
         if not worktree_dir.exists():
             return
         raise GitError(f"Refusing to remove unowned worktree directory '{worktree_dir}'")
-    _detach_shared_node_modules(worktree_dir)
-    _run_git(repo, ["worktree", "remove", "--force", "--", str(worktree_dir)])
+    shared = worktree_dir / "web" / "node_modules"
+    shared_mount = _is_link_or_reparse(shared) and shared.resolve() == (repo / "web" / "node_modules").resolve()
+    if force or shared_mount:
+        _detach_shared_node_modules(worktree_dir)
+    try:
+        if discard_untracked_artifacts and not force and worktree_dir.is_dir():
+            _discard_untracked_worktree_artifacts(worktree_dir)
+        flags = ["--force"] if force else []
+        _run_git(repo, ["worktree", "remove", *flags, "--", str(worktree_dir)])
+    except (GitError, OSError) as exc:
+        if shared_mount and worktree_dir.is_dir():
+            _attach_shared_node_modules(repo, worktree_dir)
+        if isinstance(exc, GitError) and not force and "contains modified or untracked files" in str(exc):
+            raise WorktreeDirtyError(str(exc)) from exc
+        raise
     if branch_name:
         _run_git(repo, ["branch", "-D", branch_name], check=False)
 
@@ -911,6 +969,46 @@ def list_changed_files(worktree_dir: Path, base_ref: str = "HEAD") -> list[str]:
             files.add(entry[3:].rstrip("/"))
     files.update(_scan_worktree_link_escapes(worktree_dir))
     return sorted(f for f in files if f and not _is_ephemeral_artifact(f))
+
+
+def _worktree_status(worktree_dir: Path) -> list[str]:
+    return _git_paths(worktree_dir, ["--no-optional-locks", "status", "--porcelain", "-uall", "--no-renames", "-z"])
+
+
+def _is_untracked_worktree_artifact(worktree_dir: Path, entry: str) -> bool:
+    path = entry[3:].rstrip("/")
+    # A directory entry can identify an embedded Git repository. Keep it for the user.
+    return entry.startswith("?? ") and _is_ephemeral_artifact(path) and (
+        not entry.endswith("/") or _is_link_or_reparse(worktree_dir / path)
+    )
+
+
+def _discard_untracked_worktree_artifacts(worktree_dir: Path) -> None:
+    """Unlink generated entries individually before Git checks the checkout for removal."""
+    for entry in _worktree_status(worktree_dir):
+        if not _is_untracked_worktree_artifact(worktree_dir, entry):
+            continue
+        path = worktree_dir / entry[3:].rstrip("/")
+        if not path.is_relative_to(worktree_dir) or path.parent.resolve() != path.parent:
+            continue
+        try:
+            info = path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if sys.platform == "win32" and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT:
+            path.rmdir()
+        elif not stat.S_ISDIR(info.st_mode):
+            path.unlink(missing_ok=True)
+
+
+def list_uncommitted_files(worktree_dir: Path) -> list[str]:
+    """Read uncommitted changes and link escapes without refreshing the index."""
+    files = {
+        entry[3:].rstrip("/") for entry in _worktree_status(worktree_dir)
+        if not _is_untracked_worktree_artifact(worktree_dir, entry)
+    }
+    files.update(_scan_worktree_link_escapes(worktree_dir))
+    return sorted(files)
 
 
 def _audit_base(worktree_dir: Path, base_ref: str) -> str:

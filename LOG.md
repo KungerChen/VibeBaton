@@ -4997,3 +4997,47 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - **独立对抗与语义一致性审计**：发现并修入 5 处阻断项（`scene_mode.target_options` 真实符号名、`_post_run_stop_and_replan` / `stop_run_for_replan` 清理落点、磁盘目录被外部删除时 `wt_path.is_dir()` 防 `FileNotFoundError` 与 `git worktree prune` 恢复、`update_run_status(..., FAILED)` 落库后再创建接手目录、400/409 前置校验全部通过后再卸载接手目录）与 5 处澄清项（M3 新增测试文件边界、Windows worktree 路径比对、里程碑/规划失败的 `failed_models` 提取、任务内升级角色不重复套用已失败的 `retry_model`、`FailureDiagnosis.css` 4px 倍数与 `HAN_PATTERN` 扫描红线）。`rfc_checker` 得分 **100**（`safe_for_overnight: true`，0 警告）。
 - **自行拍板的 5 项决策（全取推荐值 A，待用户回来复核）**：直接检出在里程碑分支上、任务级失败同样开放接手交还、换模型重试为单次 `overlay` 覆盖、「人工接手」默认折叠并失焦切回自动刷新、与「签收页看 diff 批注」（Phase 24）分期实施。
 
+<a id="20261210-180900-p23-m1-handoff-remediation"></a>
+### [20261210-180900-p23-m1-handoff-remediation] Phase 23 M1 接手目录与交还恢复复审修复
+
+- 2026-12-10 18:09 PST 起，在 `baton/822ee3/ms-m1` 处理 M1 评审的四项阻塞，差异起点为 `2c17e79`。
+- 自动诊断写入重试前检查所有接手目录，存在草稿时保留失败状态并记录跳过原因。里程碑启动前复查，卸载流程先检查整组目录的分支、锁和未提交文件，再执行卸载或剪枝。接手模块和引擎共用根目录校验，合法的绝对根目录仍可使用。
+- 交还目标的首次门禁直接检验人工提交及依赖它的后续任务结果。评审逐项确认延期事项，门禁或评审报错才启动修复轮。同步现行 RFC 的相关约定。
+- 修复前在隔离 Git 仓库和 SQLite 中复现了重试后草稿丢失、首轮门禁前误派修复模型、拒绝清理时先卸载其他目录，以及非法根目录触发 Git 写操作。回归证据集中在 `tests/test_handoff_and_retry_model_engine.py`。
+- 定向门禁通过，共 6 个模块、150 项测试，其中接手与换模型模块 49 项。使用真实临时 Git 工作树与 SQLite，模型调用由测试替身提供。`git diff --check` 通过。对 Phase 23 的立项提交 `8774a43` 比对测试目录，差异仅为本期新增的接手与换模型测试文件。
+- 全量门禁 `python scripts/run_tests_parallel.py` 退出码 0。213 个模块，共 2,757 项测试，16 项跳过。以下 6 个模块在并行首轮出现超时，按门禁默认流程单独复跑后全部通过，记为 FLAKY。`test_assistant_cards_api`、`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_wave1_engine_git_db`。
+- 状态为已自测，待里程碑复审和用户验收。回退参考为实际存在的评审前提交 `2c17e79`。
+
+<a id="20261210-190811-p23-m1-sync-approval-cleanup"></a>
+### [20261210-190811-p23-m1-sync-approval-cleanup] Phase 23 M1 全量门禁修复同步审批执行锁释放顺序
+
+- 2026-12-10 19:08 PST，在 `baton/822ee3/ms-m1` 处理全量门禁报告的 Windows `state.sqlite` 文件占用。起始工作树干净，回退参考为 `637f39e`。通过只读状态库快照核对本次运行，M1 开放范围延期为 0 项。
+- `src/vibebaton/web_server.py` 将同步 lineage 审批的 HTTP 200 移到执行锁释放及 SQLite 连接关闭之后。异步审批仍由后台线程释放锁，提交后立即返回 HTTP 202。
+- 新增 `tests/test_sync_approval_lifecycle.py`。回环 HTTP 和真实临时 Git 仓库的回归用例在发送成功响应时读取执行锁，基线读到仍有锁，修复后读到锁已释放。
+- M1 定向门禁退出码 0，6 个模块共 150 项测试通过，耗时 266.520 秒。新增回归单独运行通过。此前阻断全量门禁的 `test_final_gate_background` 在本轮全量并行首轮 41 项全部通过。
+- 全量门禁 `python scripts/run_tests_parallel.py` 退出码 0，214 个模块共 2,758 项，跳过 16 项，耗时 1,660.477 秒。以下 5 个模块通过门禁自动单独重跑，记为 FLAKY。`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_wave1_engine_git_db`。
+- `git diff --check` 通过。对 Phase 23 立项提交 `8774a43` 比对，既有测试文件零修改。状态为已自测，待里程碑复审和用户验收。
+
+<a id="20261210-204000-p23-m1-takeover-retry-safety"></a>
+### [20261210-204000-p23-m1-takeover-retry-safety] Phase 23 M1 接手目录保护与重试复审修复
+
+- 2026-12-10 晚间 PST，在 `baton/822ee3/ms-m1` 修复评审报告和重试说明中的 M1 阻塞。起始工作树干净，回退参考为 `471a127`。评审列出的开放范围延期为 0 项。
+- `handoff.py` 按准备事件和 Git 注册信息定位接手目录，保留当前失败轮最早的接手基准。并发准备共用 SQLite 写事务，Git 仅检出已有分支。受保护卸载由 Git 复检草稿，拒绝时恢复共享依赖挂载。状态查询的 Git 命令关闭可选索引写入。
+- `db.py` 与 `engine.py` 在自动重试落库前执行受保护卸载。引擎续跑遇到卸载冲突时恢复失败目标，撤回本次重试的幂等回执和覆盖，并保留原接手基准。任务续跑从持久化升级事件恢复派发角色，重试事务拒绝复用交还幂等键。
+- 基线回归复现晚到草稿丢失、改根路径后漏检、加锁目录导致重试先落库、续跑重复使用失败模型及反向幂等冲突。Git 2.55.0 for Windows 的隔离探针还确认 `git diff --no-optional-locks` 会刷新索引，改用关闭可选锁的 `git status --porcelain` 检查接手目录。
+- 现行 RFC 中的 HTTP 重试步骤使用 `before_retry` 接入受保护卸载，供后续里程碑集成。
+- 回归集中在 `tests/test_handoff_and_retry_model_engine.py`，使用临时 Git 工作树、SQLite 和模拟提供方。定向首轮还发现复用准备目录时漏校验配置根目录，以及新用例沿用了另一方向的幂等断言。修正后，非法根目录仍被拒绝，两个方向各自校验冲突。
+- 修订后的五项重点复验通过，覆盖并发准备、完整索引字节比对与链接逃逸、加锁跳过重试、晚到草稿交还及升级后恢复派发。最新版本的 M1 定向门禁退出码 0，6 个模块共 159 项测试通过，其中接手模块 58 项，耗时 482.705 秒。
+- 全量门禁 `python scripts/run_tests_parallel.py` 退出码 0，214 个模块共 2,767 项，跳过 16 项，耗时 2,654.347 秒。接手模块首轮使用修订前的实现，脚本随后用修订后的代码单独复跑，58 项通过。另有 7 个模块在并行阶段超时，单独复跑通过。脚本将这 8 个模块标为 FLAKY，超时模块为 `test_assistant_cards_api`、`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_lineage_e2e`、`test_wave1_engine_git_db`。
+- `git diff --check` 与 Python 编译检查通过。本轮测试差异仅在指定模块新增用例和导入。状态为已自测，待里程碑复审和用户验收。
+
+<a id="20261210-221508-p23-m1-takeover-resume"></a>
+### [20261210-221508-p23-m1-takeover-resume] Phase 23 M1 接手卸载与升档恢复复审修复
+
+- 2026-12-10 晚间 PST，在 `baton/822ee3/ms-m1` 修复本轮评审的三个阻塞。起始工作树干净，回退参考为 `0a5c2a2`。从本次运行的 SQLite 只读快照确认 M1 范围延期事件为 0 项。
+- `git_ops.py` 和 `handoff.py` 对未跟踪构建产物使用同一过滤规则。卸载前只移除符合规则的未跟踪产物，并由 Git 检查晚到草稿。已暂存或跟踪的文件继续受保护。普通工作树上的已通过里程碑分支由 Git 在实际检出时检查占用。
+- `engine.py` 从最近一次重试之后的任务事件恢复模型升档。角色升级会清除上一角色的升档目标，恢复派发沿用升级后的角色分工。
+- 使用临时 Git 工作树、SQLite 和模拟提供方复现三个阻塞。基线出现两项错误和一项失败，角色升级接管用例通过。修复后六项重点回归全部通过，包含暂存产物同名文件和晚到草稿保护。回归集中在 `tests/test_handoff_and_retry_model_engine.py`。`git diff --check` 与 Python 编译检查通过。
+- 定向门禁首轮的接手模块有一条 mock 断言仍使用旧卸载参数，脚本自动复跑在断言更新前已启动。补齐断言后重新执行指定命令，退出码 0。6 个模块共 164 项通过，接手模块 63 项，耗时 628.321 秒。
+- 全量门禁 `python scripts/run_tests_parallel.py` 退出码 0，214 个模块共 2,772 项，跳过 16 项，耗时 2,737.569 秒。接手模块首轮使用旧断言，单独复跑使用更新后的测试，63 项全部通过。其余首轮失败的 8 个模块也全部复跑通过。脚本将 9 个模块标为 FLAKY。
+- 其余复跑模块为 `test_assistant_actions`、`test_assistant_cards_api`、`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_lineage_e2e`、`test_wave1_engine_git_db`。与 Phase 23 立项提交 `8774a43` 比对，立项时已有测试零修改。状态为已自测，待里程碑复审和用户验收。

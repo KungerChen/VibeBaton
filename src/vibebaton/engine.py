@@ -17,11 +17,11 @@ from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import replace
 from functools import partial
-from itertools import count
+from itertools import count, takewhile
 from pathlib import Path, PureWindowsPath
 from typing import Any, Iterator, TypedDict, TypeVar
 
-from . import diagnosis, evidence, plan_lint, pricing, scene_mode
+from . import diagnosis, evidence, handoff, plan_lint, pricing, scene_mode
 from .allocation import compute_step_up_target, parse_model_spec, resolve_task_allocation
 from .approval_policy import ApprovalPolicy, derive_preset, normalize_gates, resolve_launch_policy
 from .cli_runner import CLIResult, invoke_provider
@@ -56,12 +56,14 @@ from .git_ops import (
     ensure_git_ready,
     ensure_runtime_excluded,
     get_diff_against,
+    is_git_repository,
     merge_branch_into,
     merge_branch_with_resolver,
     remove_worktree,
     resolve_launch_base_sha,
     resolve_ref_sha,
     revert_disallowed_files,
+    validate_worktree_root,
 )
 from .notifier import AttentionEvent, AttentionNotifier, ChannelResult, should_notify
 from .panel_isolation import read_only_cli_flags
@@ -650,6 +652,13 @@ class OrchestrationEngine:
                     raise
             self.store.complete_run_stop(run_id, sha)
             sha = self.store.get_run(run_id)["result_sha"]
+        try:
+            handoff.cleanup_takeover_worktrees(self.store, self.repo_path, self.cfg, run_id, refuse_dirty=False)
+        except Exception as exc:
+            self.store.log_event(
+                run_id, "worktree_cleanup_warning", actor="engine",
+                message=f"Could not clean up takeover worktrees after stopping for replan: {exc}",
+            )
         tasks = self.store.get_tasks(run_id)
         return {
             "run_id": run_id,
@@ -904,32 +913,7 @@ class OrchestrationEngine:
         return None
 
     def _validate_worktree_root(self, raw_root: str) -> Path:
-        if not raw_root or not raw_root.strip():
-            raise ValueError("worktree_root must not be empty")
-        root = Path(raw_root)
-        if ".." in root.parts:
-            raise ValueError(f"worktree_root must not contain '..' traversal: {raw_root!r}")
-        repo_resolved = self.repo_path.resolve()
-        if root.is_absolute():
-            if _is_link_or_reparse(root):
-                raise ValueError(f"worktree_root must not be a symlink or reparse point: {raw_root!r}")
-            candidate = root.resolve()
-        else:
-            cur = repo_resolved
-            for part in root.parts:
-                cur = cur / part
-                if os.path.lexists(cur) and _is_link_or_reparse(cur):
-                    if not cur.resolve().is_relative_to(repo_resolved):
-                        raise ValueError(f"worktree_root escapes repository via link: {raw_root!r}")
-            candidate = (repo_resolved / root).resolve()
-            if not candidate.is_relative_to(repo_resolved):
-                raise ValueError(f"Relative worktree_root escapes repository: {raw_root!r}")
-        if candidate == repo_resolved or repo_resolved.is_relative_to(candidate):
-            raise ValueError(f"worktree_root cannot be repository root or its ancestor: {raw_root!r}")
-        git_dir = repo_resolved / ".git"
-        if candidate == git_dir or candidate.is_relative_to(git_dir):
-            raise ValueError(f"worktree_root cannot be inside .git: {raw_root!r}")
-        return candidate
+        return validate_worktree_root(self.repo_path, raw_root)
 
     def _worktree_root(self) -> Path:
         return self._validate_worktree_root(self.cfg.daemon.worktree_root)
@@ -1552,7 +1536,15 @@ class OrchestrationEngine:
             try:
                 retried = self.store.retry_failed_run(
                     run_id, **plan, actor="engine", source="auto_apply", setting=diagnosis.AUTO_APPLY_SETTING,
+                    before_retry=lambda: handoff.cleanup_takeover_worktrees(
+                        self.store, self.repo_path, self.cfg, run_id,
+                    ),
                 )
+            except handoff.HandoffConflictError as exc:
+                reason = "takeover_worktree_dirty" if exc.code == "WORKTREE_DIRTY" else "takeover_worktree_unavailable"
+                plan, detail = None, str(exc)[:300]
+            except (GitError, OSError) as exc:
+                plan, reason, detail = None, "takeover_worktree_unavailable", str(exc)[:300]
             except ValueError as exc:  # a rejected option, a busy run, or a run that left FAILED
                 plan, reason, detail = None, "retry_rejected", str(exc)[:300]
             else:
@@ -1582,6 +1574,12 @@ class OrchestrationEngine:
                 return RunStatus.WAITING_HUMAN
 
             cfg = self.config_loader.reload(force=True)
+            try:
+                handoff.cleanup_takeover_worktrees(self.store, self.repo_path, cfg, run_id)
+            except (GitError, OSError, handoff.HandoffConflictError) as exc:
+                if self.store.interrupt_retry_for_takeover(run_id, str(exc)):
+                    return RunStatus.FAILED
+                raise
             events = self.store.get_events(run_id, limit=-1)
             prior_state = compute_run_limit_state(events)
             is_resume = (
@@ -1752,12 +1750,10 @@ class OrchestrationEngine:
                         summary = milestone_failure_summary(
                             self.store.get_events(run_id, limit=-1), milestone.id,
                         )
-                        self.store.update_run_status(run_id, RunStatus.FAILED, summary=summary)
-                        await self._emit_attention(
-                            run_id, "failed", "error", "Milestone failed", summary,
-                            "Inspect the milestone and its tasks in Studio.", milestone_id=milestone.id,
+                        return await self._fail_milestone(
+                            run_id, milestone.id, summary, title="Milestone failed",
+                            action_hint="Inspect the milestone and its tasks in Studio.",
                         )
-                        return RunStatus.FAILED
 
                 # Stage 3: Ready for L0 Final Gate
                 if await self._stop_if_paused(self.store.get_run(run_id)):
@@ -1812,6 +1808,24 @@ class OrchestrationEngine:
                 run_id, "failed", "error", "Run failed", summary, "Inspect the run events in Studio.",
             )
             return RunStatus.FAILED
+
+    async def _fail_milestone(
+        self, run_id: str, milestone_id: str, summary: str, *, title: str, action_hint: str,
+    ) -> RunStatus:
+        self.store.update_run_status(run_id, RunStatus.FAILED, summary=summary)
+        status = RunStatus(self.store.get_run(run_id)["status"])
+        if status != RunStatus.FAILED:
+            return status  # A concurrent stop can leave the run PAUSED.
+        try:
+            if is_git_repository(self.repo_path):
+                handoff.prepare_takeover_worktree(self.store, self.repo_path, self.cfg, run_id, actor="engine")
+        except (GitError, OSError, handoff.HandoffConflictError) as exc:
+            self.store.log_event(
+                run_id, "worktree_cleanup_warning", actor="engine", milestone_id=milestone_id,
+                message=f"Could not prepare takeover worktree: {exc}",
+            )
+        await self._emit_attention(run_id, "failed", "error", title, summary, action_hint, milestone_id=milestone_id)
+        return status
 
     async def _ensure_panel_spec(self, run_id: str, rfc_text: str) -> str:
         """Run 00_PANEL once and return the master spec; on resume reuse the saved one.
@@ -2050,6 +2064,10 @@ class OrchestrationEngine:
             + f"# Master RFC\n\n{rfc_text}"
         )
 
+        planner_model = diagnosis.planner_retry_model(self.store.get_events(run_id, limit=-1))
+        if planner_model and planner_model.partition(":")[0] in self.cfg.providers:
+            overrides = {**overrides, "tactical_planner": planner_model}
+
         last_err = ""
         for attempt in range(1, 3):
             attempt_prompt = prompt if not last_err else (
@@ -2207,10 +2225,9 @@ class OrchestrationEngine:
                     )
                     self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED)
                     summary = f"Milestone {milestone.id}: {message}"
-                    self.store.update_run_status(run_id, RunStatus.FAILED, summary=summary)
-                    await self._emit_attention(
-                        run_id, "failed", "error", "Milestone DAG deadlock", summary,
-                        "Inspect task dependencies in the plan.", milestone_id=milestone.id,
+                    await self._fail_milestone(
+                        run_id, milestone.id, summary, title="Milestone DAG deadlock",
+                        action_hint="Inspect task dependencies in the plan.",
                     )
                     return False
 
@@ -2321,10 +2338,30 @@ class OrchestrationEngine:
         approval = self._latest_approval(run_id, task_id=spec.id)
         human_approval = approval if approval and approval["source"] == "human" else None
         # Retries layer scope extensions and a note over the immutable plan entry.
-        overlay = diagnosis.task_overlay(self.store.get_events(run_id, limit=-1), spec.id, spec.allowed_paths)
+        events = self.store.get_events(run_id, limit=-1)
+        overlay = diagnosis.task_overlay(events, spec.id, spec.allowed_paths)
+        escalated_in_retry = False
+        step_up_target: tuple[str, str] | None = None
+        if overlay.retry_model:
+            # A later role escalation clears any step-up made for the previous role.
+            for event in takewhile(lambda event: event["kind"] != "failure_retried", reversed(events)):
+                if event["task_id"] != spec.id:
+                    continue
+                if event["kind"] == "task_escalated":
+                    escalated_in_retry = True
+                    break
+                if event["kind"] == "task_step_up" and step_up_target is None:
+                    target = evidence._payload(event).get("to")
+                    if isinstance(target, str):
+                        provider, _, model = target.partition(":")
+                        if provider and model:
+                            step_up_target = provider, model
         allowed_paths = overlay.allowed_paths
-        escalated = bool(previous.get("escalated"))
-        current_role = previous["current_role"] if escalated else spec.assignee_role
+        escalated = bool(previous.get("escalated")) or escalated_in_retry
+        current_role = (
+            spec.escalate_role if escalated_in_retry
+            else previous["current_role"] if escalated else spec.assignee_role
+        )
         self_heal_count = int(previous.get("self_heal_count") or 0)
         review_reject_count = int(previous.get("review_reject_count") or 0)
         # A mechanical escalation or a scoped rework still needs a reviewer after a restart.
@@ -2334,12 +2371,11 @@ class OrchestrationEngine:
                 json.loads(event["payload_json"]).get("reason") == "mechanical_gate_failure"
                 or event["message"].endswith(" after gate failures")
             ))
-            for event in self.store.get_events(run_id, task_id=spec.id, limit=-1)
+            for event in events if event["task_id"] == spec.id
         )
         policy_review_attempted = False
         feedback_context = ""
         planned_task = replace(spec)
-        step_up_target: tuple[str, str] | None = None
         tried_targets: set[tuple[str, str]] = set()
 
         def schedule_step_up(feedback: str) -> bool:
@@ -2393,17 +2429,32 @@ class OrchestrationEngine:
                     spec, worktree_dir, feedback_context, human_approval=human_approval, overlay=overlay,
                 )
                 cfg = self.cfg
-                provider, model, reason, pin_honored = self._resolve_task_worker_model(
-                    planned_task, cfg, catalog, current_role, overrides, step_up_target,
-                )
-                lineup_target = provider, model
-                for target_spec in exec_specs:
-                    if target_spec.partition(":")[0] in cfg.providers:
-                        scene_role, _ = cfg.resolve_role(current_role, model_overrides={current_role: target_spec})
-                        provider, model = scene_role.provider, scene_role.model
-                        reason = f"Scene {scene_id}: {target_spec}; the lineup is the fallback."
-                        pin_honored = False
-                        break
+                dispatch_overrides = overrides
+                retry_model = overlay.retry_model
+                if (
+                    retry_model and step_up_target is None and not escalated_in_retry
+                    and retry_model.partition(":")[0] in cfg.providers
+                ):
+                    retry_role, _ = cfg.resolve_role(current_role, model_overrides={current_role: retry_model})
+                    provider, model = retry_role.provider, retry_role.model
+                    reason = f"Retry model selected after failure: {retry_model}."
+                    pin_honored = False
+                    dispatch_overrides = {**overrides, current_role: retry_model}
+                    exec_specs = ()
+                else:
+                    provider, model, reason, pin_honored = self._resolve_task_worker_model(
+                        planned_task, cfg, catalog, current_role, overrides, step_up_target,
+                    )
+                    role = cfg.roles[current_role]
+                    if current_role not in overrides and (provider, model) != (role.provider, role.model):
+                        dispatch_overrides = {**overrides, current_role: ":".join((provider, model))}
+                    for target_spec in exec_specs:
+                        if target_spec.partition(":")[0] in cfg.providers:
+                            scene_role, _ = cfg.resolve_role(current_role, model_overrides={current_role: target_spec})
+                            provider, model = scene_role.provider, scene_role.model
+                            reason = f"Scene {scene_id}: {target_spec}; the lineup is the fallback."
+                            pin_honored = False
+                            break
                 worker_target = provider, model
                 tried_targets.add(worker_target)
                 spec.assigned_model = ":".join(worker_target)
@@ -2430,10 +2481,6 @@ class OrchestrationEngine:
                     message=f"Allocated {spec.id} to {spec.assigned_model}",
                     payload=allocation_payload,
                 )
-                role = cfg.roles[current_role]
-                dispatch_overrides = overrides
-                if current_role not in overrides and lineup_target != (role.provider, role.model):
-                    dispatch_overrides = {**overrides, current_role: ":".join(lineup_target)}
                 res, actor = await self._invoke_role(
                     run_id=run_id,
                     role_name=current_role,
@@ -2458,6 +2505,7 @@ class OrchestrationEngine:
                     if not escalated and current_role != spec.escalate_role:
                         escalated = True
                         current_role = spec.escalate_role
+                        escalated_in_retry = True
                         step_up_target = None
                         feedback_context = f"Previous worker failed to run cleanly:\n{err_msg}"
                         self.store.log_event(
@@ -2489,6 +2537,7 @@ class OrchestrationEngine:
                     if not escalated and current_role != spec.escalate_role:
                         escalated = True
                         current_role = spec.escalate_role
+                        escalated_in_retry = True
                         step_up_target = None
                         feedback_context = msg
                         self.store.log_event(
@@ -2565,6 +2614,7 @@ class OrchestrationEngine:
                             escalated = True
                             review_after_escalation = True
                             current_role = spec.escalate_role
+                            escalated_in_retry = True
                             step_up_target = None
                             self_heal_count = 0
                             feedback_context = (
@@ -2734,6 +2784,7 @@ class OrchestrationEngine:
                         if current_role != spec.escalate_role:
                             escalated = True
                             current_role = spec.escalate_role
+                            escalated_in_retry = True
                             step_up_target = None
                             feedback_context = (
                                 "Reviewer requested MAJOR_REWORK and escalated this task:\n"
@@ -2771,6 +2822,7 @@ class OrchestrationEngine:
                         if current_role != spec.escalate_role:
                             escalated = True
                             current_role = spec.escalate_role
+                            escalated_in_retry = True
                             step_up_target = None
                             feedback_context = (
                                 f"Worker exceeded max review rejections ({max_rejects}). "
@@ -3063,11 +3115,14 @@ class OrchestrationEngine:
             if deferrals else ""
         )
         retry_section = ""
+        events = self.store.get_events(run_id, limit=-1)
         if not round_zero:
-            events = self.store.get_events(run_id, limit=-1)
             current = _current_milestone_events(events, milestone.id)
             if _count_non_voided_repair_rounds(current) == 0:
                 retry_section = diagnosis.milestone_retry_note(events, milestone.id)
+        retry_model = diagnosis.milestone_retry_model(events, milestone.id)
+        if retry_model and retry_model.partition(":")[0] in self.cfg.providers:
+            overrides = {**overrides, "critical_executor": retry_model}
         gates_hint = "\n".join(f"- `{cmd}`" for cmd in (milestone.gate_commands or [])) or "- None"
         prompt = (
             f"# Milestone {label}: {milestone.id} — {milestone.title}\n\n"
@@ -3190,11 +3245,13 @@ class OrchestrationEngine:
         deferrals = self.store.open_scope_deferrals(run_id, milestone.id)
         deferral_ids = [item["deferral_id"] for item in deferrals]
         charged_fixes: list[dict[str, Any]] = []
+        latest_retry: dict[str, Any] = {}
         scope_fix_started = scope_fix_finished = False
         for event in self.store.get_events(run_id, limit=-1):
             kind = event["kind"]
             if kind == "failure_retried":
                 charged_fixes.clear()  # An explicit retry starts a fresh budget.
+                latest_retry = json.loads(event["payload_json"])
             if event["milestone_id"] != milestone.id:
                 continue
             if kind == "milestone_fix_round":
@@ -3212,9 +3269,16 @@ class OrchestrationEngine:
                 scope_fix_started = True
             elif kind == "scope_deferred_fix_finished":
                 scope_fix_finished = True
+        handoff_criteria: list[str] = []
+        note = latest_retry.get("note")
+        returned_by_owner = (
+            latest_retry.get("mode") == "handoff" and milestone.id in (latest_retry.get("milestone_ids") or [])
+        )
+        if returned_by_owner and isinstance(note, str) and note.strip():
+            handoff_criteria.append(f"Project owner handoff note:\n{note.strip()}")
         fix_round = len(charged_fixes)
         amendment_remediation = any(fix.get("decision_kind") == "milestone_amendment" for fix in charged_fixes)
-        round_zero = bool(deferrals) and not scope_fix_started
+        round_zero = bool(deferrals) and not scope_fix_started and not returned_by_owner
         if deferrals and scope_fix_started and not scope_fix_finished:
             self.store.log_event(
                 run_id, "scope_deferred_fix_finished", milestone_id=milestone.id,
@@ -3321,6 +3385,7 @@ class OrchestrationEngine:
                         "All milestone mechanical gates passed",
                         f"Gate summary:\n{gate_report}",
                         f"Master RFC excerpt:\n{rfc_text[:3000]}",
+                        *handoff_criteria,
                     ],
                     diff_text=diff_text,
                     workdir=review_wt,
@@ -3330,6 +3395,7 @@ class OrchestrationEngine:
                     human_approval=milestone_approval,
                     pending_scope_deferrals=deferrals,
                 )
+                handoff_criteria.clear()
 
                 if await self._stop_if_paused(self.store.get_run(run_id)):
                     return False

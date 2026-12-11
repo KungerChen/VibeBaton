@@ -713,6 +713,28 @@ def _latest_task_exit_code(events: list[dict[str, Any]], task_id: str) -> int | 
     return codes[-1] if codes else None
 
 
+def validate_retry_model(
+    retry_model: object, cfg: BatonConfig | None = None, *, needs_worktree_edits: bool = True,
+) -> str:
+    """Validate a one-time model override for the stage being retried."""
+    spec = retry_model.strip() if isinstance(retry_model, str) else ""
+    provider, _, model_spec = spec.partition(":")
+    model, effort_separator, effort = model_spec.partition("@")
+    if (
+        not provider or not model or (effort_separator and not effort)
+        or len(spec) > 256 or any(char.isspace() for char in spec)
+    ):
+        raise DiagnosisError("invalid_retry_model", "retry_model must be a valid provider:model[@effort] string.")
+    if cfg is not None:
+        if provider not in cfg.providers:
+            raise DiagnosisError("unknown_retry_provider", f"Provider {provider!r} is not configured.")
+        if needs_worktree_edits and cfg.providers[provider].type == "http":
+            raise DiagnosisError(
+                "http_provider_cannot_edit", f"Provider {provider!r} is HTTP-only and cannot edit files in a worktree.",
+            )
+    return spec
+
+
 def plan_retry(
     repo: Path,
     events: list[dict[str, Any]],
@@ -725,6 +747,8 @@ def plan_retry(
     scope_extension: object = None,
     gate_timeout_sec: object = None,
     idempotency_key: object = None,
+    retry_model: object = None,
+    cfg: BatonConfig | None = None,
 ) -> dict[str, Any]:
     """Validate the optional parts of a retry of a FAILED run against its record.
 
@@ -786,10 +810,14 @@ def plan_retry(
             gate_timeout_sec, latest_exit_code=124 if timed_out else None, current_timeout_sec=previous_timeout,
         )
         gate = {"timeout_sec": timeout, "previous_timeout_sec": previous_timeout, "task_ids": timed_out}
+    selected_model = None
+    if retry_model is not None:
+        needs_worktree_edits = bool(failed) or any(m["status"] == TaskStatus.FAILED.value for m in milestones)
+        selected_model = validate_retry_model(retry_model, cfg, needs_worktree_edits=needs_worktree_edits)
     return {
         "note": note, "note_source": (note_source or "human") if note else None,
         "diagnosis_id": diagnosis_id, "idempotency_key": idempotency_key, "failure_epoch": epoch,
-        "scope": scope, "gate": gate,
+        "scope": scope, "gate": gate, "retry_model": selected_model,
     }
 
 
@@ -799,6 +827,16 @@ class TaskOverlay:
 
     allowed_paths: list[str]
     retry_note: str  # the whole "## Retry Note" section, or ""
+    retry_model: str | None = None
+
+
+def _latest_retry(events: list[dict[str, Any]]) -> dict[str, Any]:
+    return next((_payload(e) for e in reversed(events) if e.get("kind") == "failure_retried"), {})
+
+
+def _retry_model(retry: Mapping[str, Any]) -> str | None:
+    model = retry.get("retry_model")
+    return model if isinstance(model, str) and model else None
 
 
 def _note_attribution(retry: Mapping[str, Any], events: list[dict[str, Any]]) -> str:
@@ -814,11 +852,14 @@ def _note_attribution(retry: Mapping[str, Any], events: list[dict[str, Any]]) ->
 
 
 def task_overlay(events: list[dict[str, Any]], task_id: str, allowed_paths: list[str]) -> TaskOverlay:
-    """The task's effective allowed_paths, and the note of the latest retry when that retry covered it."""
+    """Return the task's effective scope and its applicable settings from the latest retry."""
     effective = effective_allowed_paths(allowed_paths, events, task_id)
-    retry = next((_payload(e) for e in reversed(events) if e.get("kind") == "failure_retried"), {})
+    retry = _latest_retry(events)
+    model = None
     lines: list[str] = []
     if task_id in (retry.get("task_ids") or []):
+        if retry.get("mode") != "handoff":
+            model = _retry_model(retry)
         note = retry.get("note")
         if isinstance(note, str) and note.strip():
             lines += [_note_attribution(retry, events), "", note.strip()]
@@ -826,18 +867,38 @@ def task_overlay(events: list[dict[str, Any]], task_id: str, allowed_paths: list
         if added:
             listed = ", ".join(f"`{path}`" for path in added)
             lines += ([""] if lines else []) + [f"A retry added {listed} to this task's allowed_paths. {SCOPE_RULE}"]
-    return TaskOverlay(effective, "## Retry Note\n" + "\n".join(lines) if lines else "")
+    return TaskOverlay(effective, "## Retry Note\n" + "\n".join(lines) if lines else "", model)
 
 
 def milestone_retry_note(events: list[dict[str, Any]], milestone_id: str) -> str:
     """Return the full note section when the latest retry covered this milestone without failed tasks."""
-    retry = next((_payload(e) for e in reversed(events) if e.get("kind") == "failure_retried"), {})
+    retry = _latest_retry(events)
     if retry.get("task_ids") != [] or milestone_id not in (retry.get("milestone_ids") or []):
         return ""
     note = retry.get("note")
     if not isinstance(note, str) or not note.strip():
         return ""
     return f"## Retry Note\n{_note_attribution(retry, events)}\n\n{note.strip()}\n\n"
+
+
+def milestone_retry_model(events: list[dict[str, Any]], milestone_id: str) -> str | None:
+    """Return the latest override for a milestone retry without failed tasks."""
+    retry = _latest_retry(events)
+    if (
+        retry.get("mode") == "handoff"
+        or retry.get("task_ids") != []
+        or milestone_id not in (retry.get("milestone_ids") or [])
+    ):
+        return None
+    return _retry_model(retry)
+
+
+def planner_retry_model(events: list[dict[str, Any]]) -> str | None:
+    """Return the latest override for a retry that has no failed tasks or milestones."""
+    retry = _latest_retry(events)
+    if retry.get("task_ids") == [] and retry.get("milestone_ids") == []:
+        return _retry_model(retry)
+    return None
 
 
 def auto_apply_plan(
