@@ -5426,4 +5426,4 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - **验收第 8 条走查（独立端口 `7876`，临时双运行夹具）**：由浏览器工具核验通过（`BROWSER_HOST_FACTS` 确认访问 `http://127.0.0.1:7876`，0 阻塞，0 控制台/网络报错）。确认任务抽屉 `M1-T1` 实时追加并自动贴底、上滚锁定并显示「回到最新」/「Back to latest」且点击恢复贴底、「原始输出」/「Raw output」切换正常；底坞「模型调用」页签在 `1440×900` 并排与 `860×720` 堆叠下均为单滚动条（仅 `<pre>` 滚动）；调用完成并删去 `.log` 后两处仍保留已显示文字并显示「这次调用已结束。」/「This call has ended.」，再次点击底坞该调用切换为读取已保存产物（`Output` / `Prompt`）；收件箱与决策卡均正确显示阻塞计数（`卡住本里程碑 2 个任务，后面还有 1 个里程碑、2 个任务在等`），中英文与深浅主题正常。
   - **最小真实任务实测（独立端口 `7877`，临时仓库 `$env:TEMP\p26-real-smoke`）**：单次发车使用真实 `codex_sub`（`gpt-6.2-sol@max` 规划 279.5s → `gpt-6.2-sol@high+fast` 执行 `T1` 39.2s → `gpt-6.2-astra@xhigh` 任务评审 14.2s → `claude_sub/claude-opus-5-5@medium` 里程碑评审 11.3s），一路跑通至 `READY_FOR_FINAL_GATE`（`T1` `PASSED`），且成功后 `<run_dir>/live/` 自动清空。注：浏览器子代理在 279.5s 规划阶段被用户手动取消（未收到 `7877` 的 `BROWSER_HOST_FACTS`；取消前子代理记录看到底坞「模型调用」里真实 Codex 事件持续新增并滚动）。结束后已停掉 7877 服务并删除临时目录。
 - **待决清单**：无阻断合入的待决项。默认命令模板与 `README.md` 按要求均未动，待用户确认本期有效后再另行更新。
-- **提交**：`feat/p26-local-closeout` 已推送到 `origin`，未合入 `main`。
+- **提交**：用户确认后将 `feat/p26-local-closeout` 快进合入 `main` 并推送。
