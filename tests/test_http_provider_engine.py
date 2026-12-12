@@ -295,6 +295,7 @@ class TestHTTPProviderEngine(unittest.IsolatedAsyncioTestCase):
                 "VIBEBATON_TASK_ID": "T1",
                 "VIBEBATON_MILESTONE_ID": "M1",
             },
+            live_file=self.run_dir / "live" / "task-T1.log",
         )
         self.assertEqual(json.loads(self._event("role_completed")["payload_json"]), {
             "role": "bulk_worker",

@@ -1076,6 +1076,12 @@ class OrchestrationEngine:
                     prompt_file.parent.mkdir(parents=True, exist_ok=True)
                     prompt_file.write_text(full_prompt, encoding="utf-8")
             self._check_dispatch_pause(run_id)
+            # Output left under this key belongs to an earlier call; the new call must not inherit it.
+            live_file = rt_dir / "live" / f"{artifact_key}.log"
+            try:
+                live_file.unlink(missing_ok=True)
+            except OSError:
+                pass
             if record_role:
                 self.store.log_event(
                     run_id,
@@ -1107,6 +1113,7 @@ class OrchestrationEngine:
                     "VIBEBATON_MILESTONE_ID": milestone_id or "",
                 },
                 **({"recover_startup_errors": True} if recover_cli_startup_errors else {}),
+                **({} if active_provider.type == "http" else {"live_file": live_file}),
             )
             # CLIs that reply on stdout leave no output file; save the reply the run used.
             if res.text.strip() and not (output_file.is_file() and output_file.stat().st_size):
@@ -1144,6 +1151,12 @@ class OrchestrationEngine:
                     ),
                     payload=payload,
                 )
+            if res.status == "ok":
+                # The reply is in the artifacts now. A failed call keeps its live output for diagnosis.
+                try:
+                    live_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
             return res
 
     async def _invoke_role(

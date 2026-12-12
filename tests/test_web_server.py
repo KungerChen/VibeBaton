@@ -1348,7 +1348,7 @@ class TestRunApi(WebServerTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(set(snapshot), {
             "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
-            "human_interventions",
+            "human_interventions", "decision_blocking",
         })
         self.assertIsNotNone(snapshot["telemetry"])
         self.assertIn("elapsed_sec", snapshot["telemetry"])
@@ -1614,7 +1614,7 @@ class TestRunApi(WebServerTestCase):
         snapshot = json.loads(data.removeprefix("data: "))
         self.assertEqual(set(snapshot), {
             "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
-            "human_interventions",
+            "human_interventions", "decision_blocking",
         })
         self.assertEqual(snapshot["run"]["id"], run_id)
 

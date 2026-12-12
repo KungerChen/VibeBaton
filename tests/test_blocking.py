@@ -1,7 +1,8 @@
 """Blocked counts of an open decision (Phase 26 M1).
 
-``blocking.blocked_scope`` is a pure function over the run's task and milestone rows. Every inbox
-item carries its result as ``blocked``. The API cases use a real SQLite run behind a loopback server.
+``blocking.blocked_scope`` is a pure function over the run's task and milestone rows. The run
+snapshot carries it per open decision as ``decision_blocking``; every inbox item carries it as
+``blocked``. The API cases use a real SQLite run behind a loopback server.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from tests.test_guided_api import GuidedApiTestCase
 from vibebaton import blocking
 from vibebaton.blocking import blocked_scope
 from vibebaton.report import derive_inbox
-from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec
+from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 
 ZERO = {"in_milestone": 0, "later_milestones": 0, "later_tasks": 0}
 
@@ -151,7 +152,7 @@ class BlockedScopeTests(unittest.TestCase):
 
 
 class BlockingApiTests(GuidedApiTestCase):
-    """``blocked`` on inbox items."""
+    """``decision_blocking`` in the run snapshot and ``blocked`` on inbox items."""
 
     def seed_blocked_run(self) -> str:
         rfc = self.repo / ".baton" / "00_RFC.md"
@@ -178,6 +179,48 @@ class BlockingApiTests(GuidedApiTestCase):
             run_id, "general", milestone_id, task_id, None, prompt=f"Task {task_id} needs a decision",
             reason="auth_expired", details={"provider": "fixture"},
         )
+
+    def test_snapshot_maps_each_open_decision_to_its_scope(self) -> None:
+        run_id = self.seed_blocked_run()
+        status, body = self._get(f"/api/runs/{run_id}")
+        self.assertEqual(status, 200, body)
+        # Nothing is open: an empty object.
+        self.assertEqual(body["decision_blocking"], {})
+        self.assertEqual(body["open_decisions"], [])
+
+        first = self.wait_on_task(run_id, "M1-T1", "M1")
+        second = self.wait_on_task(run_id, "M1-T4", "M1")
+        state = self.store.get_decision_state(run_id)
+        assert state is not None
+        # What the snapshot listed for these decisions before this phase, built by the function it still uses.
+        expected_decisions = self.json_round_trip(self.open_decision_payloads(state))
+
+        status, body = self._get(f"/api/runs/{run_id}")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["open_decisions"], expected_decisions)
+        self.assertEqual(sorted(body["decision_blocking"]), sorted(row["decision_id"] for row in body["open_decisions"]))
+        self.assertEqual(body["decision_blocking"], {
+            first: {"in_milestone": 3, "later_milestones": 1, "later_tasks": 2},
+            second: {"in_milestone": 1, "later_milestones": 1, "later_tasks": 2},
+        })
+        for item in body["open_decisions"]:
+            self.assertEqual(set(item) & {"blocked", "decision_blocking", "in_milestone"}, set(), item)
+
+        # The same snapshot is served for the latest run.
+        status, latest = self._get("/api/runs/latest")
+        self.assertEqual(status, 200, latest)
+        self.assertEqual(latest["decision_blocking"], body["decision_blocking"])
+        self.assertEqual(latest["open_decisions"], expected_decisions)
+
+    def test_snapshot_follows_task_progress(self) -> None:
+        run_id = self.seed_blocked_run()
+        decision_id = self.wait_on_task(run_id, "M1-T2", "M1")
+        self.store.update_task(run_id, "M1-T1", status=TaskStatus.PASSED)
+        self.store.update_task(run_id, "M1-T3", status=TaskStatus.SKIPPED)
+        status, body = self._get(f"/api/runs/{run_id}")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["decision_blocking"],
+                         {decision_id: {"in_milestone": 1, "later_milestones": 1, "later_tasks": 2}})
 
     def test_inbox_items_carry_blocked_and_keep_their_order(self) -> None:
         older = self.seed_blocked_run()
@@ -233,6 +276,11 @@ class BlockingApiTests(GuidedApiTestCase):
     @staticmethod
     def json_round_trip(value: Any) -> Any:
         return json.loads(json.dumps(value))
+
+    def open_decision_payloads(self, state: Any) -> Any:
+        from vibebaton.web_server import _open_decision_payloads
+
+        return _open_decision_payloads(self.store, state["open_decisions"])
 
 
 if __name__ == "__main__":

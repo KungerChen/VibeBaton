@@ -388,7 +388,7 @@ class TestLimitsRunSnapshotApi(_LimitsApiTestCase):
         run_id = started["run_id"]
         snapshot_keys = {
             "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
-            "human_interventions",
+            "human_interventions", "decision_blocking",
         }
         approval_policy = {"preset": "final_gate_only", "gates": ["final_merge"], "version": 1}
 

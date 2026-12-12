@@ -669,23 +669,26 @@ not apply to it.
 
 ### Live output
 
-A provider CLI call can copy what its child process writes to stdout into a
-file while it runs (the `live_file` argument of `run_provider_cli` and
-`invoke_provider`), and a read-only route serves that file from a byte offset
-as readable text. The copy does not take part in the call: its result, usage,
-rate-limit classification and timeouts are the same with and without it, and a
-file that cannot be opened or written only ends the copy.
+While a provider CLI runs, the engine copies what the child process writes to
+stdout into a file in the run directory, and a read-only route serves that
+file from a byte offset as readable text. The copy does not take part in the
+call: its result, usage, rate-limit classification and timeouts are the same
+with and without it, and a file that cannot be opened or written only ends the
+copy.
 
-The file of a call is `<run_dir>/live/<artifact_key>.log`, where `<run_dir>` is
-the run's directory under the runtime root. A call to an HTTP provider has
-none.
+The file is `<run_dir>/live/<artifact_key>.log`, where `<run_dir>` is the run's
+directory under the runtime root. Only calls dispatched for a role or a panel
+seat have one; failure diagnosis, the assistant and brainstorm calls do not,
+and neither does a call to an HTTP provider.
 
 | Moment | What happens to the file |
 | --- | --- |
+| Before `role_invoked` is logged | A file left at the path by an earlier call with the same key is deleted, for every provider type. |
 | After the child process has started | The file is created and opened for appending as a single-link regular file; a symbolic link is not followed. |
 | Each stdout block | Appended unchanged and flushed. stderr is not written. Nothing is redacted: the bytes are those the call's artifact holds afterwards. |
 | At 16 MiB | Writing stops; the call goes on. |
 | After the child process is reaped | The file is closed, also after a timeout, a kill or a cancellation. |
+| After `role_completed` | Deleted when the status is `ok`; kept for any other status, and when the call raised or was cancelled. |
 
 `GET /api/runs/{id}/live-output` takes these query parameters:
 
@@ -760,15 +763,20 @@ one of the wrong type, shows nothing.
 
 Every other event of a recognised tool shows nothing.
 
-Each item of `GET /api/inbox` carries `blocked`, always an object, which says
-how much unfinished work the item holds up:
+The run snapshot (`GET /api/runs/{id}`, `GET /api/runs/latest` and the
+`snapshot` stream frame) carries a top-level `decision_blocking`: an object
+keyed by the `decision_id` of each open decision, `{}` when none is open. The
+items of `open_decisions` are unchanged. Each item of `GET /api/inbox` carries
+`blocked`, always an object. Both hold the same counts, which say how much
+unfinished work the decision or the item holds up:
 
 ```json
 {"in_milestone": 3, "later_milestones": 2, "later_tasks": 7}
 ```
 
 Unfinished means a status other than `PASSED` and `SKIPPED`; milestones are
-ordered by `idx`. For an item with a task, `in_milestone` counts the
+ordered by `idx`. The target is the decision's or the item's `task_id` and
+`milestone_id`. For an item with a task, `in_milestone` counts the
 unfinished tasks of the task's own milestone that can be reached from it
 along `depends_on`, in any number of steps and including the task itself;
 dependencies on tasks of other milestones are ignored, as the scheduler
@@ -781,11 +789,11 @@ gives three zeros. The counts never change the order of the inbox.
 
 #### Streaming output from Claude and AGY
 
-The default Codex command prints one JSON event per line, so its output
-reaches the live file as the call goes on. The default Claude and AGY commands
-print once at the end, so their live file stays empty until the call finishes.
-The default command templates are left as they are, because the runner does
-three things that suit a single final JSON document and not a stream:
+The default Codex command prints one JSON event per line, so its output is
+live as shipped. The default Claude and AGY commands print once at the end, so
+their live file stays empty until the call finishes. The default command
+templates are left as they are, because the runner does three things that suit
+a single final JSON document and not a stream:
 
 - When a call exits non-zero, the rate-limit pattern is searched in all of
   stdout and stderr. Every Claude stream holds a `rate_limit_event`, which the

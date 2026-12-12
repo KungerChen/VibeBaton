@@ -47,6 +47,7 @@ from .assistant import SessionRegistry, _has_suspected_secret
 from .assistant_actions import CardRegistry
 from .assistant_memory import InvalidId, InvalidMemory, MemoryFull, MemoryStore
 from .assistant_profile import default_profile_path
+from .blocking import blocked_scope
 from .brainstorm import RFC_RELATIVE_PATH, auto_select_l0_model, brainstorm_turn, confirm_blueprint
 from .config import (
     ALLOWED_BUDGET_PROFILES,
@@ -1071,6 +1072,7 @@ class _RunSnapshot(_RunApprovalState):
     quotas: list[dict[str, Any]]
     telemetry: dict[str, Any] | None
     human_interventions: NotRequired[dict[str, Any]]
+    decision_blocking: NotRequired[dict[str, dict[str, int]]]
 
 
 def _parse_finite_float(token: str) -> float:
@@ -2168,6 +2170,7 @@ def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
     events = store.get_events(run["id"], limit=-1)
     milestones = store.get_milestones(run["id"])
     tasks = store.get_tasks(run["id"])
+    approval = _run_approval_state(store, store.get_decision_state(run["id"]))
     return {
         "run": run,
         "milestones": milestones,
@@ -2176,7 +2179,14 @@ def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
         "quotas": store.get_all_quotas(),
         "telemetry": compute_run_telemetry(run, milestones, tasks, events),
         "human_interventions": cast(dict[str, Any], count_human_interventions(events)),
-        **_run_approval_state(store, store.get_decision_state(run["id"])),
+        **approval,
+        # Kept beside open_decisions: those items are compared whole and shared with the approval routes.
+        "decision_blocking": {
+            decision["decision_id"]: blocked_scope(
+                tasks, milestones, task_id=decision["task_id"], milestone_id=decision["milestone_id"],
+            )
+            for decision in approval["open_decisions"]
+        },
     }
 
 

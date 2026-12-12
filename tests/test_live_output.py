@@ -1,6 +1,7 @@
-"""Live output of a running model call (Phase 26 M1): the tee and the reader.
+"""Live output of a running model call (Phase 26 M1): the tee, the engine wiring and the reader.
 
     cli_runner.run_provider_cli(..., live_file=path)   stdout is appended to ``path`` as it arrives
+    engine._dispatch_provider                          names ``<run_dir>/live/<artifact_key>.log``
     live_output.render_line / read_chunk               readable text from a byte offset
 
 Child processes are stand-ins started with ``sys.executable``; no model CLI runs. The stand-ins
@@ -26,6 +27,7 @@ from unittest.mock import AsyncMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tests.process_tree_probe import require_process_tree_kill
+from tests.test_engine_poll_and_cleanup import EngineHarness
 from vibebaton import cli_runner, gate_log_io, live_output
 from vibebaton.cli_runner import CLIResult, invoke_provider, run_provider_cli
 from vibebaton.config import ProviderConfig
@@ -886,6 +888,187 @@ class LiveTeeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("live_file", transport.await_args.kwargs)
         self.assertEqual(len(seen), 2)
         self.assertFalse(self.live.exists())
+
+
+# --------------------------------------------------------------------------------------------
+# Engine wiring
+# --------------------------------------------------------------------------------------------
+
+OK = CLIResult("ok", 0, "reply", "", 0, [])
+FAILED = CLIResult("error", 1, "partial", "boom", 0, [])
+
+
+class _ScriptedCli:
+    """Stands in for ``run_provider_cli``: tees like the real runner, then returns the next result."""
+
+    def __init__(self, *results: CLIResult) -> None:
+        self.results = list(results)
+        self.calls: list[dict[str, Any]] = []
+        self.stale: list[bool | None] = []
+
+    async def run(self, provider: ProviderConfig, **kwargs: Any) -> CLIResult:
+        self.calls.append(kwargs)
+        if not self.results:
+            raise AssertionError(f"unexpected provider call number {len(self.calls)}")
+        live_file = kwargs.get("live_file")
+        self.stale.append(None if live_file is None else live_file.exists())
+        if live_file is not None:
+            live_file.parent.mkdir(parents=True, exist_ok=True)
+            with live_file.open("ab") as stream:
+                stream.write(f"output of call {len(self.calls)}\n".encode())
+        return self.results.pop(0)
+
+
+class LiveEngineWiringTests(EngineHarness):
+    def write_config(self, *, poll_interval_sec: float) -> None:
+        self.config_path.write_text(json.dumps({
+            "daemon": {"prevent_sleep_windows": False, "poll_interval_sec": poll_interval_sec},
+            "notifications": {"enabled": False}, "pricing": {"auto_sync": False},
+            "providers": {
+                "worker": {},
+                "gateway": {"type": "http", "base_url": "http://127.0.0.1:9/v1", "api_key_env": "LIVE_TEST_KEY"},
+            },
+            "roles": {"bulk_worker": {"provider": "worker", "model": "flash@low"}},
+        }), encoding="utf-8")
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.run_id = self.store.create_run(self.repo, self.rfc_path)
+        self.live_dir = self.engine._runtime_dir(self.run_id) / "live"
+        self.http = self.enterContext(patch("vibebaton.http_provider.run_http_provider", AsyncMock(return_value=OK)))
+        self.at_event: list[tuple[str, bool]] = []
+        real_log_event = self.store.log_event
+
+        def log_event(run_id: str, kind: str, *args: Any, **kwargs: Any) -> None:
+            if kind in ("role_invoked", "role_completed"):
+                self.at_event.append((kind, self.live().exists()))
+            real_log_event(run_id, kind, *args, **kwargs)
+
+        self.key = "T1_exec_1"
+        self.enterContext(patch.object(self.store, "log_event", side_effect=log_event))
+
+    async def dispatch(self, provider: str = "worker", key: str | None = None, **kwargs: Any) -> CLIResult | None:
+        cfg = self.engine.cfg
+        self.key = key or self.key
+        return await self.engine._dispatch_provider(
+            self.run_id, cfg, "bulk_worker", cfg.providers[provider], "flash@low", "Build", self.repo,
+            self.key, record_role=True, task_id="T1", milestone_id="M1", **kwargs,
+        )
+
+    def live(self, key: str | None = None) -> Path:
+        return self.live_dir / f"{key or self.key}.log"
+
+    async def test_cli_call_gets_the_live_file_and_http_does_not(self) -> None:
+        cli = _ScriptedCli(OK)
+        self.cli.side_effect = cli.run
+        self.assertEqual(await self.dispatch(), OK)
+        self.assertEqual(cli.calls[0]["live_file"], self.live())
+        self.assertEqual(self.live().parent.parent, self.engine._runtime_dir(self.run_id))
+
+        self.assertEqual(await self.dispatch("gateway", "T1_review_1"), OK)
+        self.http.assert_awaited_once()
+        self.assertNotIn("live_file", self.http.await_args.kwargs)
+        self.assertEqual(len(cli.calls), 1)
+        self.assertFalse(self.live("T1_review_1").exists())
+
+    async def test_file_goes_after_success_and_stays_after_failure(self) -> None:
+        cli = _ScriptedCli(OK, FAILED, CLIResult("rate_limited", 1, "", "429", 0, []))
+        self.cli.side_effect = cli.run
+        await self.dispatch(key="T1_exec_1")
+        self.assertFalse(self.live("T1_exec_1").exists())
+        # The file is removed only after role_completed is recorded.
+        self.assertEqual(self.at_event, [("role_invoked", False), ("role_completed", True)])
+
+        await self.dispatch(key="T1_exec_2")
+        self.assertEqual(self.live("T1_exec_2").read_bytes(), b"output of call 2\n")
+        await self.dispatch(key="T1_exec_3")
+        self.assertEqual(self.live("T1_exec_3").read_bytes(), b"output of call 3\n")
+
+    async def test_redispatch_of_a_key_starts_without_the_old_file(self) -> None:
+        cli = _ScriptedCli(FAILED, FAILED)
+        self.cli.side_effect = cli.run
+        await self.dispatch()
+        self.assertEqual(self.live().read_bytes(), b"output of call 1\n")
+        self.at_event.clear()
+
+        await self.dispatch()
+        # Gone before role_invoked was recorded, so the new call never owns the old output.
+        self.assertEqual(self.at_event, [("role_invoked", False), ("role_completed", True)])
+        self.assertEqual(cli.stale, [False, False])
+        self.assertEqual(self.live().read_bytes(), b"output of call 2\n")
+
+    async def test_redispatch_through_http_also_removes_the_old_file(self) -> None:
+        cli = _ScriptedCli(FAILED)
+        self.cli.side_effect = cli.run
+        await self.dispatch()
+        self.assertTrue(self.live().exists())
+        self.at_event.clear()
+
+        stale_at_http_call: list[bool] = []
+
+        async def http_call(provider: ProviderConfig, **kwargs: Any) -> CLIResult:
+            stale_at_http_call.append(self.live().exists())
+            return CLIResult("error", 1, "", "gateway down", 0, [])
+
+        self.http.side_effect = http_call
+        await self.dispatch("gateway")
+        self.assertEqual(stale_at_http_call, [False])
+        self.assertEqual(self.at_event, [("role_invoked", False), ("role_completed", False)])
+        self.assertFalse(self.live().exists())
+
+    async def test_stale_path_that_cannot_be_removed_does_not_stop_the_call(self) -> None:
+        self.live().mkdir(parents=True)  # unlink cannot remove a directory
+        cli_calls: list[Path] = []
+
+        async def executor(provider: ProviderConfig, **kwargs: Any) -> CLIResult:
+            cli_calls.append(kwargs["live_file"])
+            if len(cli_calls) > 1:
+                raise AssertionError("more calls than the test makes")
+            return OK
+
+        self.cli.side_effect = executor
+        self.assertEqual(await self.dispatch(), OK)
+        self.assertEqual(cli_calls, [self.live()])
+        self.assertTrue(self.live().is_dir())
+
+    async def test_unrecorded_call_still_cleans_up(self) -> None:
+        cli = _ScriptedCli(OK)
+        self.cli.side_effect = cli.run
+        cfg = self.engine.cfg
+        await self.engine._dispatch_provider(
+            self.run_id, cfg, "panel_member", cfg.providers["worker"], "flash@low", "Review", self.repo,
+            "panel_member_1", record_role=False,
+        )
+        self.assertEqual(cli.calls[0]["live_file"], self.live("panel_member_1"))
+        self.assertFalse(self.live("panel_member_1").exists())
+        self.assertEqual(self.at_event, [])
+
+    async def test_real_runner_writes_and_the_engine_cleans_up(self) -> None:
+        """End to end with the real runner and a stand-in child: a failed call keeps its output."""
+        def configure(exit_code: int) -> None:
+            config = json.loads(self.config_path.read_text(encoding="utf-8"))
+            config["providers"]["worker"] = {
+                "command": printing_child(b"line one\nline two\n", stderr=b"noise\n", exit_code=exit_code),
+                "prompt_via": "stdin",
+            }
+            self.config_path.write_text(json.dumps(config), encoding="utf-8")
+            self.engine.config_loader.reload(force=True)
+
+        with patch("vibebaton.engine.run_provider_cli", cli_runner.run_provider_cli):
+            configure(exit_code=1)
+            failed = await self.dispatch()
+            self.assertEqual((failed.status, failed.stdout), ("error", "line one\nline two\n"))
+            self.assertEqual(self.live().read_bytes(), b"line one\nline two\n")
+
+            configure(exit_code=0)
+            self.at_event.clear()
+            passed = await self.dispatch()
+            self.assertEqual((passed.status, passed.stdout), ("ok", "line one\nline two\n"))
+            self.assertEqual(self.at_event, [("role_invoked", False), ("role_completed", True)])
+            self.assertFalse(self.live().exists())
+        kinds = [event["kind"] for event in self.store.get_events(self.run_id, limit=-1)
+                 if event["kind"].startswith("role_")]
+        self.assertEqual(kinds, ["role_invoked", "role_completed"] * 2)
 
 
 if __name__ == "__main__":

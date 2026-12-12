@@ -111,7 +111,7 @@ class TestRunSnapshotHumanInterventions(unittest.TestCase):
 
         snapshot = _run_snapshot(store, run_id)
 
-        self.assertEqual(set(snapshot), _BASELINE_SNAPSHOT_KEYS | {"human_interventions"})
+        self.assertEqual(set(snapshot), _BASELINE_SNAPSHOT_KEYS | {"human_interventions", "decision_blocking"})
         expected = count_human_interventions(snapshot["events"])
         self.assertEqual(snapshot["human_interventions"], expected)
         self.assertEqual(
