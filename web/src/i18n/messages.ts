@@ -1864,6 +1864,8 @@ export interface Messages {
   nodeCard: {
     parallelWorkersTitle: string;
     microReview: string;
+    /** Marks a node whose models were chosen by hand for this run. */
+    manual: string;
   };
   liveClock: {
     live: string;
@@ -3220,6 +3222,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     nodeCard: {
       parallelWorkersTitle: 'Parallel workers',
       microReview: 'Micro review',
+      manual: 'Manual',
     },
     liveClock: {
       live: 'LIVE',
@@ -4850,6 +4853,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     nodeCard: {
       parallelWorkersTitle: '并发执行数',
       microReview: '微审',
+      manual: '手动',
     },
     liveClock: {
       live: '实时计时',

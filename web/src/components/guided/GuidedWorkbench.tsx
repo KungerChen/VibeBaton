@@ -7,6 +7,7 @@ import {
   type OpenDecision, type RecommendedLineup, type RoleFallbackWarning, type RunHandoff, type RunLineageFields,
   type RunPanelTraceResponse, type RunSnapshot, type SceneTable, type StopAndReplanResult, type UpdateRunApprovalPolicyResult,
   type WorkflowLineup, type WorkspaceInfo,
+  type NodeModelsResponse, type PutNodeModelRequest,
 } from '../../api/client';
 import { graphToFlow } from '../../engine/flowAdapter';
 import {
@@ -62,6 +63,7 @@ import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import { HandoffCard } from './HandoffCard';
 import { GateActivity } from './GateActivity';
 import { NodeDetailDrawer, taskCostReported } from './NodeDetailDrawer';
+import { manualModelsTitle, nodeModelChoice, NodeModelEditor } from './NodeModelEditor';
 import { ReadinessCapsule, readinessReasonTexts } from './ReadinessCapsule';
 import { isPanelNodeId, readPanelTraceResponse } from './panelTrace';
 import { useGuidedSession, type BlueprintDraft, type GuidedSessionSwitchLock } from './useGuidedSession';
@@ -674,12 +676,28 @@ export function relayStructureKey(view: LiveRunGraphView): string {
   return [...view.graph.nodes.map((node) => node.id), ...view.graph.edges.map((edge) => edge.id)].join('|');
 }
 
+/** A milestone in one of these can no longer change its models. */
+const CLOSED_MILESTONE_STATUSES = new Set(['PASSED', 'FAILED', 'SKIPPED']);
+
+/** The canvas nodes whose models were chosen by hand, each with what its "Manual" mark says. */
+function manualModelMarks(data: NodeModelsResponse, locale: Locale): Record<string, string> {
+  const marks: Record<string, string> = {};
+  for (const [prefix, rows] of [[LIVE_TASK_NODE_PREFIX, data.tasks], [LIVE_MILESTONE_NODE_PREFIX, data.milestones]] as const) {
+    for (const row of rows) {
+      const title = manualModelsTitle(nodeModelChoice(row), data.options, locale);
+      if (title) marks[`${prefix}${row.id}`] = title;
+    }
+  }
+  return marks;
+}
+
 /** The read-only live relay graph of Build: clicking only selects; nothing here edits the graph. */
 export function GuidedLiveCanvas({
   view,
   handoffs,
   selection,
   locale,
+  manualModels,
   onSelect,
 }: {
   view: LiveRunGraphView;
@@ -687,12 +705,16 @@ export function GuidedLiveCanvas({
   handoffs: readonly RunHandoff[] | null;
   selection: RelaySelection | null;
   locale: Locale;
+  /** Node ID to the models chosen by hand for it; those nodes show a "Manual" mark. */
+  manualModels?: Readonly<Record<string, string>>;
   onSelect(selection: RelaySelection | null): void;
 }) {
   const flow = useMemo(() => {
     const { nodes, edges } = graphToFlow(projectLiveRunCanvas(view.graph).graph, view.nodeStates);
-    return { nodes, ...relayEdges(edges, handoffs, view.activeEdgeIds, view.traversedEdgeIds) };
-  }, [view, handoffs]);
+    const marked = manualModels ? nodes.map((node) => manualModels[node.id]
+      ? { ...node, data: { ...node.data, manual_models: manualModels[node.id] } } : node) : nodes;
+    return { nodes: marked, ...relayEdges(edges, handoffs, view.activeEdgeIds, view.traversedEdgeIds) };
+  }, [view, handoffs, manualModels]);
   const [nodes, setNodes, onNodesChange] = useNodesState<BatonFlowNode>(flow.nodes);
 
   useEffect(() => {
@@ -1189,6 +1211,52 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     }, () => { if (active) setHandoffsFailed(true); });
     return () => { active = false; };
   }, [runClient, shownRunId, shownStep, hasSnapshot, lastEventId, runStatus, handoffsAttempt]);
+
+  // The models chosen by hand, read again on a node_model_updated event, after a save and when the run status
+  // moves; late answers are dropped. Without the call, or after a failed read, there is no editor and no mark.
+  const [nodeModels, setNodeModels] = useState<{ runId: string; data: NodeModelsResponse } | null>(null);
+  const [nodeModelsAttempt, setNodeModelsAttempt] = useState(0);
+  const lastNodeModelEventId = snapshot?.events.reduce<unknown>(
+    (last, event) => event.kind === 'node_model_updated' ? event.id : last, undefined);
+  useEffect(() => {
+    if (shownStep !== 'live' || !shownRunId || !hasSnapshot || typeof runClient.getNodeModels !== 'function') return;
+    let active = true;
+    runClient.getNodeModels(shownRunId).then(
+      (data) => { if (active) setNodeModels({ runId: shownRunId, data }); },
+      () => { if (active) setNodeModels(null); },
+    );
+    return () => { active = false; };
+  }, [runClient, shownRunId, shownStep, hasSnapshot, lastNodeModelEventId, runStatus, nodeModelsAttempt]);
+  const shownNodeModels = nodeModels?.runId === shownRunId ? nodeModels.data : null;
+  const manualModels = useMemo(() => shownNodeModels ? manualModelMarks(shownNodeModels, locale) : undefined,
+    [shownNodeModels, locale]);
+
+  async function saveNodeModel(id: string, body: PutNodeModelRequest) {
+    try {
+      const saved = await runClient.putNodeModel(id, body);
+      setNodeModels({ runId: id, data: saved });
+      setNodeModelsAttempt((attempt) => attempt + 1);
+    } catch (failure) {
+      // The node started since the last read: read again, and the editor turns read-only.
+      if (failure instanceof ApiError && failure.code === 'NODE_NOT_EDITABLE') setNodeModelsAttempt((attempt) => attempt + 1);
+      throw failure;
+    }
+  }
+
+  /** The model editor beside a task's details or a milestone's panel, when the server reported that node. */
+  function nodeModelEditor(kind: 'task' | 'milestone', id: string) {
+    const row = kind === 'task' ? shownNodeModels?.tasks.find((item) => item.id === id)
+      : shownNodeModels?.milestones.find((item) => item.id === id);
+    if (!shownNodeModels || !row || !shownRunId) return null;
+    // A dispatch moves neither the run status nor the events, so the server's answer can be stale: the live status decides too.
+    const live = (kind === 'task' ? snapshot?.tasks : snapshot?.milestones)?.find((item) => item.id === id)?.status;
+    const liveEditable = kind === 'task' ? live === 'PENDING' : typeof live === 'string' && !CLOSED_MILESTONE_STATUSES.has(live);
+    const runId = shownRunId;
+    return (
+      <NodeModelEditor key={`${kind}:${id}`} locale={locale} current={nodeModelChoice(row)} options={shownNodeModels.options}
+        editable={shownNodeModels.editable && row.editable && liveEditable} onSave={(body) => saveNodeModel(runId, body)} />
+    );
+  }
 
   /** Opens another run from the run history: shown here only, the session and the current run stay as they are. */
   function viewRun(id: string) {
@@ -2074,7 +2142,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
               <div className="guided-workbench__live-main">
                 <div className="guided-workbench__canvas">
                   <GuidedLiveCanvas view={relayView} handoffs={handoffList} selection={relaySelection} locale={locale}
-                    onSelect={selectRelay} />
+                    manualModels={manualModels} onSelect={selectRelay} />
                 </div>
                 <ContextDrawer locale={locale} owner={owner}
                   pendingSelectionNotice={owner === 'decision' && Boolean(selectedNode && (detailTaskId || selectedMilestoneId))}>
@@ -2194,6 +2262,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                         events: snapshot.events.filter((event) => event.task_id === detailTaskId),
                       } : undefined}
                     />
+                    {detailTaskId ? nodeModelEditor('task', detailTaskId) : null}
                     {detailTaskId ? (
                       <GateActivity runId={shownRunId} scope="task" targetId={detailTaskId} locale={locale}
                         events={snapshot.events} receipts={receipts} nowSec={liveNowSec} loadLog={loadGateLog}
@@ -2213,6 +2282,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                         focusProposalId={focusProposalId}
                         onSelectProposal={selectProposal}
                       />
+                      {selectedMilestoneId ? nodeModelEditor('milestone', selectedMilestoneId) : null}
                       {selectedMilestoneId ? (
                         <GateActivity runId={shownRunId} scope="milestone" targetId={selectedMilestoneId} locale={locale}
                           events={snapshot.events} receipts={receipts} nowSec={liveNowSec} loadLog={loadGateLog}
