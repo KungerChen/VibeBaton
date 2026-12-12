@@ -113,6 +113,13 @@
   overflow-wrap: anywhere;
 }
 
+/* How much work the decision holds up. */
+.guided-decision__blocked {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
 .guided-decision__paths {
   display: flex;
   flex-wrap: wrap;

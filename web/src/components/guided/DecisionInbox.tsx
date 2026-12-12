@@ -4,6 +4,7 @@ import './DecisionInbox.css';
 import { Inbox } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { InboxItem } from '../../api/client';
+import { formatBlockedScope } from '../../i18n/blockedScope';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { limitPauseNotice } from '../../i18n/runLimits';
 import { Button } from '../ui/button';
@@ -93,6 +94,7 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, briefi
                 const target = task_id ? copy.targetTask(task_id) : milestone_id ? copy.targetMilestone(milestone_id)
                   : stage === 'signoff' ? copy.targetSignOff : copy.targetRun;
                 const notice = item.limit ? null : decisionReasonNotice(item, locale);
+                const holdsUp = formatBlockedScope(item.blocked, locale);
                 return (
                   <li key={item.id}>
                     <button type="button" className="decision-inbox__item" data-inbox-run={item.run_id}
@@ -111,6 +113,7 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, briefi
                         {notice ? <MarkdownInline text={notice.text} />
                           : item.limit ? limitPauseNotice(item.limit, locale) ?? item.message : item.message}
                       </span>
+                      {holdsUp ? <span className="decision-inbox__blocked" data-field="blocked">{holdsUp}</span> : null}
                     </button>
                   </li>
                 );

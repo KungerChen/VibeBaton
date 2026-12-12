@@ -11,6 +11,7 @@ import {
   type WorkspaceInfo,
 } from '../../api/client';
 import type { NodeModelsResponse } from '../../api/client';
+import type { BlockedScope, LiveOutputChunk } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { formatRoute, parseHash } from '../../lib/hashRoute';
 import { dispatchLanding, registerLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
@@ -26,6 +27,7 @@ import {
 import type { FailureDiagnosisBinding } from './FailureDiagnosisSummary';
 import { GuidedDecisionDrawer, type GuidedDecisionDrawerProps } from './GuidedDecisionDrawer';
 import { HandoffCard } from './HandoffCard';
+import { LiveCallOutput, type LiveCallOutputProps } from './LiveCallOutput';
 import { GuidedFailedBanner } from './GuidedFailedBanner';
 import { GuidedBrainstormStep, type GuidedBrainstormApi, type LaunchPayload } from './GuidedBrainstormStep';
 import { GuidedSetupStep, type SetupReadinessInput, type SetupReadinessReport } from './GuidedSetupStep';
@@ -2293,6 +2295,201 @@ describe('GuidedWorkbench live interactions', () => {
     assert(actions, 'Expected the sign-off action bar');
     expect(renderToStaticMarkup(actions)).toContain(signOffCopy.diff.notesTitle(2));
     expect(JSON.parse(drafts.get(draftKey('r1'))!).annotations).toEqual(notes);
+  });
+
+  describe('live output of the call a task or milestone runs', () => {
+    const quiet: LiveOutputChunk = { call: null, running: false, available: false, offset: 0, text: '', eof: true, reset: false,
+      capped: false };
+    const liveOutputs = () => elements(view).filter((node) => node.type === LiveCallOutput) as
+      unknown as ReactElement<LiveCallOutputProps>[];
+    /** The live output inside the drawer panel that is in front; a hidden panel does not count. */
+    const liveOutputIn = (panel: 'task' | 'node') => {
+      const shown = shownPanel(panel);
+      assert(shown, `Expected the ${panel} panel in front`);
+      return elements(shown.props.children as ReactNode).find((node) => node.type === LiveCallOutput) as
+        ReactElement<LiveCallOutputProps> | undefined;
+    };
+    const withLiveOutput = () => {
+      const getRunLiveOutput = vi.fn<BatonApiClient['getRunLiveOutput']>().mockResolvedValue(quiet);
+      api.getRunLiveOutput = getRunLiveOutput;
+      return getRunLiveOutput;
+    };
+
+    test.each(['RUNNING', 'REVIEWING'])('the drawer of a task that is %s follows its current call', async (status) => {
+      setup(plannedSnapshot(status));
+      const getRunLiveOutput = withLiveOutput();
+      await mount();
+      expect(liveOutputs()).toEqual([]);
+
+      await select({ kind: 'node', id: 'live-task-T2' });
+      expect(drawer().props.owner).toBe('task');
+      const output = liveOutputIn('task');
+      assert(output, 'Expected the live output in the task drawer');
+      expect(liveOutputs()).toEqual([output]);
+      expect(output.props).toMatchObject({ mode: 'target', enabled: true, locale: 'en' });
+      // Mounting reads nothing here: the component under test is not rendered by this probe.
+      expect(getRunLiveOutput).not.toHaveBeenCalled();
+      await expect(output.props.load(12, true)).resolves.toBe(quiet);
+      expect(getRunLiveOutput).toHaveBeenCalledExactlyOnceWith('r1', { target: 'T2', offset: 12, raw: true });
+    });
+
+    test.each(['PENDING', 'PASSED', 'GATE_CHECKING', 'FAILED'])('the drawer of a task that is %s has no live output', async (status) => {
+      setup(plannedSnapshot(status));
+      withLiveOutput();
+      await mount();
+      await select({ kind: 'node', id: 'live-task-T2' });
+      expect(drawer().props.owner).toBe('task');
+      expect(find((node) => node.type === NodeDetailDrawer).props.taskId).toBe('T2');
+      expect(liveOutputs()).toEqual([]);
+    });
+
+    test('the live output leaves the drawer when the task stops running and returns for its review', async () => {
+      setup(plannedSnapshot('RUNNING'));
+      withLiveOutput();
+      const rerender = await mount();
+      await select({ kind: 'node', id: 'live-task-T2' });
+      const first = liveOutputIn('task');
+      assert(first, 'Expected the live output while the task runs');
+
+      current = plannedSnapshot('GATE_CHECKING');
+      await rerender();
+      expect(liveOutputs()).toEqual([]);
+      current = plannedSnapshot('REVIEWING');
+      await rerender();
+      // The same task: the view keeps its identity, so only the status decides whether it is there.
+      expect(liveOutputIn('task')?.key).toBe(first.key);
+      current = plannedSnapshot('PASSED');
+      await rerender();
+      expect(liveOutputs()).toEqual([]);
+    });
+
+    test('each task gets its own view, and a task hidden behind a decision is not read', async () => {
+      const decision: OpenDecision = { decision_id: 'task-1', decision_kind: 'task_scope_amendment', milestone_id: 'M1',
+        task_id: 'T1', candidate_sha: 'task-sha' };
+      setup({
+        ...relaySnapshot({ tasks: [{ id: 'T1', milestone_id: 'M1', status: 'WAITING_HUMAN' },
+          { id: 'T2', milestone_id: 'M1', status: 'RUNNING' }, { id: 'T3', milestone_id: 'M1', status: 'REVIEWING' }] },
+        { id: 'r1', status: 'WAITING_HUMAN' }),
+        approval_policy: { version: 1, preset: 'step_by_step',
+          gates: ['task_scope_amendment', 'milestone_amendment', 'milestone_signoff', 'final_merge'] },
+        open_decisions: [decision],
+      } as RunSnapshot);
+      const getRunLiveOutput = withLiveOutput();
+      await mount();
+      await select({ kind: 'node', id: 'live-task-T2' });
+      // The decision stays in front; the task panel behind it is hidden, so its output is not read.
+      expect(drawer().props.owner).toBe('decision');
+      expect(shownPanel('task')).toBeUndefined();
+      const hidden = liveOutputs();
+      expect(hidden).toHaveLength(1);
+      expect(hidden[0].props.enabled).toBe(false);
+
+      await select({ kind: 'node', id: 'live-task-T3' });
+      const other = liveOutputs();
+      expect(other).toHaveLength(1);
+      expect(other[0].key).not.toBe(hidden[0].key);
+      await other[0].props.load(0, false);
+      expect(getRunLiveOutput).toHaveBeenCalledExactlyOnceWith('r1', { target: 'T3', offset: 0, raw: false });
+    });
+
+    test('the drawer of a running milestone follows its current call; a milestone that is not running has none', async () => {
+      setup(plannedSnapshot('PASSED'));
+      const getRunLiveOutput = withLiveOutput();
+      const rerender = await mount();
+      await select({ kind: 'node', id: 'live-ms-M1' });
+      expect(drawer().props.owner).toBe('node');
+      const output = liveOutputIn('node');
+      assert(output, 'Expected the live output in the milestone drawer');
+      expect(liveOutputs()).toEqual([output]);
+      expect(output.props).toMatchObject({ mode: 'target', enabled: true, locale: 'en' });
+      await output.props.load(40, false);
+      expect(getRunLiveOutput).toHaveBeenCalledExactlyOnceWith('r1', { target: 'M1', offset: 40, raw: false });
+
+      for (const status of ['PENDING', 'PASSED', 'FAILED']) {
+        current = { ...plannedSnapshot('PASSED'), milestones: [{ id: 'M1', title: 'Core', status }] };
+        await rerender();
+        expect(find((node) => node.type === RelayNodePanel).props.node).toMatchObject({ id: 'live-ms-M1' });
+        expect(liveOutputs()).toEqual([]);
+      }
+    });
+
+    test('a client without live output leaves both drawers and the dock as they were', async () => {
+      setup(plannedSnapshot('RUNNING'));
+      expect(api.getRunLiveOutput).toBeUndefined();
+      await mount();
+      await select({ kind: 'node', id: 'live-task-T2' });
+      expect(drawer().props.owner).toBe('task');
+      expect(liveOutputs()).toEqual([]);
+      await select({ kind: 'node', id: 'live-ms-M1' });
+      expect(drawer().props.owner).toBe('node');
+      expect(liveOutputs()).toEqual([]);
+      expect(find((node) => node.type === BottomDock).props.loadLiveOutput).toBeUndefined();
+    });
+
+    test('the dock asks for the live output of one call of the shown run', async () => {
+      setup(plannedSnapshot('RUNNING'));
+      const getRunLiveOutput = withLiveOutput();
+      await mount();
+      const { loadLiveOutput } = find((node) => node.type === BottomDock).props as Pick<BottomDockProps, 'loadLiveOutput'>;
+      assert(loadLiveOutput, 'Expected the dock to get the live loader');
+      await expect(loadLiveOutput(412, 0, false)).resolves.toBe(quiet);
+      await loadLiveOutput(412, 96, true);
+      expect(getRunLiveOutput.mock.calls).toEqual([
+        ['r1', { call: 412, offset: 0, raw: false }], ['r1', { call: 412, offset: 96, raw: true }],
+      ]);
+    });
+  });
+
+  describe('how much work an open decision holds up', () => {
+    const blocking: Record<string, BlockedScope> = {
+      'task-1': { in_milestone: 3, later_milestones: 2, later_tasks: 7 },
+      'milestone-1': { in_milestone: 0, later_milestones: 1, later_tasks: 4 },
+    };
+    const task: OpenDecision = { decision_id: 'task-1', decision_kind: 'task_scope_amendment', milestone_id: 'M1',
+      task_id: 'T1', candidate_sha: 'task-sha' };
+    const milestone: OpenDecision = { ...task, decision_id: 'milestone-1', task_id: null, decision_kind: 'milestone_amendment' };
+    const waiting = (open: OpenDecision, extra: Partial<RunSnapshot> = {}): RunSnapshot => ({
+      ...relaySnapshot({ tasks: [{ id: 'T1', milestone_id: 'M1', status: open.task_id ? 'WAITING_HUMAN' : 'PASSED' }] },
+        { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'Choose' }),
+      approval_policy: { version: 1, preset: 'step_by_step',
+        gates: ['task_scope_amendment', 'milestone_amendment', 'milestone_signoff', 'final_merge'] },
+      open_decisions: [open],
+      ...extra,
+    });
+
+    test('the task decision and the run decision card get the counts of the snapshot', async () => {
+      setup(waiting(task, { decision_blocking: blocking }));
+      await mount();
+      expect(shownPanel('decision')).toBeDefined();
+      expect(find((node) => node.type === GuidedDecisionDrawer).props).toMatchObject({
+        decisionId: 'task-1', decisionBlocking: blocking,
+      });
+      act(() => root!.unmount());
+      root = undefined;
+
+      setup(waiting(milestone, { decision_blocking: blocking }));
+      await mount();
+      expect(shownPanel('decision')).toBeDefined();
+      expect(find((node) => node.type === RunDecisionPanel).props).toMatchObject({
+        decisionId: 'milestone-1', decisionBlocking: blocking,
+      });
+    });
+
+    test('a snapshot without the counts shows both decisions as before', async () => {
+      setup(waiting(task));
+      await mount();
+      const drawerProps = find((node) => node.type === GuidedDecisionDrawer).props;
+      expect(drawerProps.decisionId).toBe('task-1');
+      expect(drawerProps.decisionBlocking).toBeUndefined();
+      act(() => root!.unmount());
+      root = undefined;
+
+      setup(waiting(milestone));
+      await mount();
+      const panelProps = find((node) => node.type === RunDecisionPanel).props;
+      expect(panelProps.decisionId).toBe('milestone-1');
+      expect(panelProps.decisionBlocking).toBeUndefined();
+    });
   });
 });
 

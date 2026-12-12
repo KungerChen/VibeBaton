@@ -374,6 +374,33 @@ describe('DecisionInbox', () => {
     expect(mounted.container.text).not.toContain('login has expired');
   });
 
+  test.each([
+    ['en', 'Holds up 3 tasks in this milestone, plus 2 later milestones with 7 tasks.'],
+    ['zh', '卡住本里程碑 3 个任务，后面还有 2 个里程碑、7 个任务在等'],
+  ] as const)('says under an item how much work it holds up, and nothing for zero or missing counts (%s)', async (locale, sentence) => {
+    const target = { stage: 'build', milestone_id: 'M1', task_id: 'T2' } as const;
+    const items = [
+      makeItem('waiting_human', 'run-20261212-ab0001', target, { blocked: { in_milestone: 3, later_milestones: 2, later_tasks: 7 } }),
+      makeItem('paused', 'run-20261212-ab0002', target, { blocked: { in_milestone: 0, later_milestones: 0, later_tasks: 0 } }),
+      // An older server sends no count.
+      makeItem('failed', 'run-20261212-ab0003', target),
+    ];
+    const mounted = await mountInbox(createElement(DecisionInbox, { items, locale, onOpen: vi.fn() }));
+    activeMount = mounted;
+    await mounted.click(mounted.trigger());
+
+    const popover = mounted.container.find('SECTION', (node) => node.attrs.has('data-decision-inbox-popover'));
+    assert(popover, 'Expected the open inbox popover');
+    const rows = popover.findAll('BUTTON', (node) => node.attrs.has('data-inbox-run'));
+    expect(rows.map((row) => row.attrs.get('data-inbox-run'))).toEqual(items.map((item) => item.run_id));
+    const lines = rows.map((row) => row.findAll('SPAN', (node) => node.attrs.get('data-field') === 'blocked').map((node) => node.text));
+    expect(lines).toEqual([[sentence], [], []]);
+    // The sentence is the row's last line, right under its message.
+    expect(rows[0].children.slice(-2).map((node) => node.attrs.get('class')))
+      .toEqual(['decision-inbox__message', 'decision-inbox__blocked']);
+    expect(rows[0].text).toContain(items[0].message);
+  });
+
   test('contains no mutating action imports or handlers (source-level action-free guarantee)', () => {
     const forbidden = [
       'finalizeRun',

@@ -716,6 +716,36 @@ describe('run controls and run decisions name their run', () => {
     expect(onDecide).toHaveBeenLastCalledWith(RUN, 'approve', '', { ...options, auto_approve_same_kind: true });
   });
 
+  test.each([
+    ['en', 'Holds up 3 tasks in this milestone, plus 2 later milestones with 7 tasks.'],
+    ['zh', '卡住本里程碑 3 个任务，后面还有 2 个里程碑、7 个任务在等'],
+  ] as const)('the run decision card says how much work its own decision holds up (%s)', (locale, sentence) => {
+    const card = (extra: Partial<RunDecisionPanelProps>) => renderToStaticMarkup(createElement(RunDecisionPanel, {
+      runId: RUN, question: 'Change the plan?', milestoneId: 'M1', locale, busy: false,
+      decisionKind: 'milestone_amendment', decisionId: 'd1', approvalPolicy: POLICY, onDecide: vi.fn(async () => true), ...extra,
+    }));
+    const decisionBlocking = {
+      d1: { in_milestone: 3, later_milestones: 2, later_tasks: 7 },
+      d2: { in_milestone: 9, later_milestones: 9, later_tasks: 9 },
+      idle: { in_milestone: 0, later_milestones: 0, later_tasks: 0 },
+    };
+    const html = card({ decisionBlocking });
+    expect(html).toContain(`<p class="run-decision__blocked" data-field="blocked">${sentence}</p>`);
+    expect(html.match(/data-field="blocked"/g)).toHaveLength(1);
+    // The sentence sits between the question and the note field, and the card still offers its two answers.
+    expect(html.indexOf('Change the plan?')).toBeLessThan(html.indexOf('data-field="blocked"'));
+    expect(html.indexOf('data-field="blocked"')).toBeLessThan(html.indexOf('<textarea'));
+    expect(html).toContain(MESSAGES[locale].guided.relay.approveRun('ff00aa'));
+
+    // Nothing for all zeros, for a decision the snapshot does not count, and for a snapshot without the field.
+    for (const extra of [{ decisionBlocking, decisionId: 'idle' }, { decisionBlocking, decisionId: 'other' },
+      { decisionBlocking, decisionId: 'constructor' }, { decisionBlocking, decisionId: null }, {}]) {
+      const none = card(extra);
+      expect(none).not.toContain('data-field="blocked"');
+      expect(none).toContain(MESSAGES[locale].guided.relay.approveRun('ff00aa'));
+    }
+  });
+
   test.each(['merge_conflict', 'general', null] as const)('%s has no same-kind opt-in', (decisionKind) => {
     const html = renderToStaticMarkup(createElement(RunDecisionPanel, {
       runId: RUN, question: 'Change the plan?', milestoneId: 'M1', locale: 'en', busy: false,

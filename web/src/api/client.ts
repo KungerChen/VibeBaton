@@ -175,8 +175,17 @@ export interface HumanInterventions {
   required_signoffs: number;
 }
 
+/** How much unfinished work one open decision or inbox item holds up. */
+export interface BlockedScope {
+  in_milestone: number;
+  later_milestones: number;
+  later_tasks: number;
+}
+
 export type RunSnapshot = LiveRunSnapshot & RunApprovalState & {
   human_interventions?: HumanInterventions;
+  /** By `decision_id` of each open decision; absent from older servers. */
+  decision_blocking?: Record<string, BlockedScope>;
 };
 
 export interface UpdateRunApprovalPolicyRequest {
@@ -1000,6 +1009,33 @@ export interface GateLiveLog {
   exit_code: number | null;
 }
 
+/** The model call a live output read belongs to: one `role_invoked` event. */
+export interface LiveOutputCall {
+  id: number;
+  artifact_key: string | null;
+  role: string;
+  model: string;
+  task_id: string | null;
+  milestone_id: string | null;
+  started_at: number;
+}
+
+/** The next part of a model call's output so far; `offset` is where the following read starts. */
+export interface LiveOutputChunk {
+  /** null when the target has not started a model call yet. */
+  call: LiveOutputCall | null;
+  running: boolean;
+  /** false when the call has no live output file (never had one, or it was removed after the call succeeded). */
+  available: boolean;
+  offset: number;
+  text: string;
+  eof: boolean;
+  /** The read started over from the beginning; drop what was shown before. */
+  reset: boolean;
+  /** The output reached the recording limit; what came later was not recorded. */
+  capped: boolean;
+}
+
 export interface HandoffNodeRef {
   kind: 'panel' | 'planner' | 'task' | 'milestone' | 'final_gate';
   id: string | null;
@@ -1055,6 +1091,8 @@ export interface InboxItem extends OpenDecisionDetail {
   };
   created_at: number;
   limit?: RunLimitAttention;
+  /** Absent from older servers. */
+  blocked?: BlockedScope;
 }
 
 export interface InboxResponse {
@@ -2260,6 +2298,26 @@ export class BatonApiClient {
   /** The server answers 404 for a key no `gate_started` event of this run recorded. */
   getRunGateLog(runId: string, logKey: string): Promise<GateLiveLog> {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/gate-logs/${encodeURIComponent(logKey)}`);
+  }
+
+  /**
+   * The live output of one running model call: the newest call of a task or milestone (`target`), or one
+   * `role_invoked` event (`call`). The standalone demo has no calls.
+   */
+  getRunLiveOutput(
+    runId: string, options: { target?: string; call?: number; offset: number; raw?: boolean },
+  ): Promise<LiveOutputChunk> {
+    if (this.mode === 'demo') {
+      return Promise.resolve({
+        call: null, running: false, available: false, offset: 0, text: '', eof: true, reset: false, capped: false,
+      });
+    }
+    const query = new URLSearchParams();
+    if (options.target !== undefined) query.set('target', options.target);
+    if (options.call !== undefined) query.set('call', String(options.call));
+    query.set('offset', String(options.offset));
+    if (options.raw) query.set('raw', '1');
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/live-output?${query}`);
   }
 
   getRunEvidence(runId: string): Promise<RunEvidenceResponse> {

@@ -457,6 +457,11 @@
   background: var(--status-failed-soft);
 }
 
+/* How much work the decision holds up. */
+.run-decision__blocked {
+  font-variant-numeric: tabular-nums;
+}
+
 /* The shared decision form and task details sit inside the drawer without their own panel chrome. */
 .context-drawer .guided-decision-drawer {
   padding: 0;

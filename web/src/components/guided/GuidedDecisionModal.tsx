@@ -4,12 +4,14 @@ import {
   BatonApiClient,
   isProviderStillNotReadyError,
   type ApprovalPolicySnapshot,
+  type BlockedScope,
   type OpenDecision,
   type OpenDecisionDetail,
   type ResolveRunRequest,
   type RunApprovalState,
   type RunDecision,
 } from '../../api/client';
+import { formatBlockedScope } from '../../i18n/blockedScope';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
 import { isPolicyGateKind } from '../../policy/approvalPolicy';
@@ -91,6 +93,8 @@ export interface GuidedDecisionModalProps {
    * taskId supplies decision_id and decision_kind.
    */
   openDecisions?: readonly OpenDecision[];
+  /** The snapshot's blocked counts by decision ID; the form shows the one of its own decision. */
+  decisionBlocking?: Readonly<Record<string, BlockedScope>>;
   /** Effective run approval policy; its version is submitted and its gates identify exemptions. */
   approvalPolicy?: ApprovalPolicySnapshot | null;
   /** Optional server preview of the decisions exempted by the latest policy switch. */
@@ -380,6 +384,7 @@ export function useGuidedDecisionContent({
   disabled = false,
   decisionId: selectedDecisionId,
   openDecisions,
+  decisionBlocking,
   approvalPolicy,
   newlyExemptDecisionIds,
   onConflict,
@@ -400,6 +405,7 @@ export function useGuidedDecisionContent({
   const openDecision = openDecisionFor(openDecisions, taskId, selectedDecisionId);
   const planSignoff = openDecision?.decision_kind === 'plan_signoff' ? copy.planSignoff : null;
   const decisionId = openDecision?.decision_id;
+  const holdsUp = formatBlockedScope(decisionId ? decisionBlocking?.[decisionId] : undefined, locale);
   const suppliedVersion = approvalPolicy?.version ?? 0;
   const conflictMatches = conflict?.decisionId === decisionId && conflict?.policyVersion === suppliedVersion;
   const refreshed = conflictMatches ? conflict?.snapshot : undefined;
@@ -610,6 +616,8 @@ export function useGuidedDecisionContent({
             <MarkdownInline text={reasonNotice.text} />
           </p>
         ) : null}
+
+        {holdsUp ? <p className="guided-decision__blocked" data-field="blocked">{holdsUp}</p> : null}
 
         {exempt ? (
           <div className="guided-decision__policy">

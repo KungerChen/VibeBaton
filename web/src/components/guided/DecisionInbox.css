@@ -113,6 +113,13 @@
   overflow-wrap: anywhere;
 }
 
+/* How much work the item holds up, under its message. */
+.decision-inbox__blocked {
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
 .decision-inbox__note {
   margin: 0;
   padding: 0.5rem 1rem;
