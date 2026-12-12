@@ -2266,6 +2266,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                       costReported={detailTaskId ? taskCostReported(snapshot.events, detailTaskId) : undefined}
                       fetcher={(id, taskId) => runClient.getRunTaskDetail(id, taskId, locale)}
                       onClose={() => selectRelay(null)}
+                      backLabel={planSignoffAside ? MESSAGES[locale].guided.decision.planSignoff.back : undefined}
                       audit={detailTaskId ? {
                         task: snapshot.tasks.find((task) => task.id === detailTaskId) ?? null,
                         events: snapshot.events.filter((event) => event.task_id === detailTaskId),

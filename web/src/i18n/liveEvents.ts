@@ -94,7 +94,7 @@ const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   scene_domains_resolved: { en: 'Task Domains Set', zh: '任务领域已确定' },
   scene_fallback: { en: 'Routed Model Fallback', zh: '分工模型改用后备' },
   task_scene_review_unresolved: { en: 'Per-task Review Deferred', zh: '逐任务审核转交评审' },
-  node_model_updated: { en: 'Node Models Changed', zh: '节点模型已调整' },
+  node_model_updated: { en: 'Models Changed', zh: '模型已调整' },
 };
 
 const TIER_LABELS: Record<string, { en: string; zh: string }> = {
@@ -173,7 +173,7 @@ const FALLBACK_SUMMARY_BY_KIND: Record<string, { en: string; zh: string }> = {
   failure_retried: { en: 'Failed work retried', zh: '已重试失败的工作' },
   handoff_worktree_prepared: { en: 'Prepared takeover worktree for manual edits', zh: '已准备人工接手目录' },
   manual_handoff_returned: { en: 'Handed back with manual changes', zh: '已交还修改并继续' },
-  node_model_updated: { en: 'Models of a task or milestone were changed by hand', zh: '已手动调整任务或里程碑的模型' },
+  node_model_updated: { en: 'Manually changed models for a task or milestone', zh: '已手动调整任务或里程碑的模型' },
 };
 
 const AUTO_APPLY_SKIP_REASONS: Record<string, { en: string; zh: string }> = {

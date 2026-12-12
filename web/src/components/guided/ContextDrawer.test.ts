@@ -825,7 +825,7 @@ describe('run controls and run decisions name their run', () => {
       });
       const html = panel.html();
       expect(html).toContain('data-decision-kind="plan_signoff"');
-      for (const text of [plan.title, plan.hint, plan.approve, plan.reject]) expect(html).toContain(text);
+      for (const text of [plan.title, plan.hint, plan.approve, plan.reject]) expect(html).toContain(text.replaceAll('"', '&quot;'));
       for (const text of [relayCopy.runDecisionTitle('ff00aa'), relayCopy.runDecisionHint, relayCopy.approveRun('ff00aa'),
         relayCopy.rejectRun('ff00aa'), policyCopy.autoApproveSameKind, policyCopy.changeForRun, policyCopy.runTitle]) {
         expect(html).not.toContain(text);

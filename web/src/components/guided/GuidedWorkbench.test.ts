@@ -1686,6 +1686,27 @@ describe('GuidedWorkbench live interactions', () => {
     expect(drawer().props.owner).toBe('overview');
   });
 
+  test('while plan_signoff waits, the task panel back button names the decision card; otherwise it keeps its label', async () => {
+    const plan: OpenDecision = { decision_id: 'plan-1', decision_kind: 'plan_signoff', milestone_id: null, task_id: null,
+      candidate_sha: null };
+    setup({ ...plannedSnapshot('PENDING', { id: 'r1', status: 'WAITING_HUMAN',
+      human_prompt: 'The plan is ready: 1 milestones, 2 tasks.' }), open_decisions: [plan] } as RunSnapshot);
+    api.getNodeModels = vi.fn(async () => nodeModelsOf());
+    await mount();
+    await select({ kind: 'node', id: 'live-task-T2' });
+    expect(drawer().props.owner).toBe('task');
+    expect(find((node) => node.type === NodeDetailDrawer).props.backLabel)
+      .toBe(MESSAGES.en.guided.decision.planSignoff.back);
+
+    act(() => root?.unmount());
+    setup(plannedSnapshot());
+    api.getNodeModels = vi.fn(async () => nodeModelsOf());
+    await mount();
+    await select({ kind: 'node', id: 'live-task-T2' });
+    expect(drawer().props.owner).toBe('task');
+    expect(find((node) => node.type === NodeDetailDrawer).props.backLabel).toBeUndefined();
+  });
+
   test('any other run decision keeps the drawer while a node is selected', async () => {
     const amendment: OpenDecision = { decision_id: 'amend-1', decision_kind: 'milestone_amendment', milestone_id: 'M1',
       task_id: null, candidate_sha: null };
