@@ -3000,6 +3000,15 @@ export interface Messages {
     };
     /** How much work an open decision holds up; at least one of the three counts is above zero. */
     blockedScope(inMilestone: number, laterMilestones: number, laterTasks: number): string;
+    quota: {
+      sectionTitle: string;
+      pillReset(provider: string, clock: string): string;
+      pillCooldown(provider: string, remaining: string): string;
+      pillBilling(provider: string): string;
+      drawerWaitingReset(provider: string, remaining: string, clock: string): string;
+      drawerCooldown(provider: string, remaining: string): string;
+      drawerBilling(provider: string): string;
+    };
   };
   lab: {
     banner: string;
@@ -4678,6 +4687,16 @@ export const MESSAGES: Record<Locale, Messages> = {
         const here = inMilestone > 0 ? `${count(inMilestone, 'task')} in this milestone` : '';
         return `Holds up ${[here, later].filter(Boolean).join(', plus ')}.`;
       },
+      quota: {
+        sectionTitle: 'Provider Quotas',
+        pillReset: (provider, clock) => `${provider}: resets ${clock}`,
+        pillCooldown: (provider, remaining) => `${provider}: cooldown ${remaining}`,
+        pillBilling: (provider) => `${provider}: credit exhausted`,
+        drawerWaitingReset: (provider, remaining, clock) =>
+          `${provider} waiting for quota reset in ${remaining} (at ${clock}); auto-resumes then, or switch model above.`,
+        drawerCooldown: (provider, remaining) => `${provider} rate-limited; retrying in ${remaining}.`,
+        drawerBilling: (provider) => `${provider} credit or monthly cap exhausted; top up or switch provider.`,
+      },
     },
     lab: {
       banner: 'Lab: design and rehearse workflows here. Nothing actually runs or touches your project files.',
@@ -6343,6 +6362,16 @@ export const MESSAGES: Record<Locale, Messages> = {
         const later = [laterMilestones > 0 ? `${laterMilestones} 个里程碑` : '', laterTasks > 0 ? `${laterTasks} 个任务` : '']
           .filter(Boolean).join('、');
         return [here, later ? `后面还有 ${later}在等` : ''].filter(Boolean).join('，');
+      },
+      quota: {
+        sectionTitle: '供应方配额',
+        pillReset: (provider, clock) => `${provider} ${clock} 重置`,
+        pillCooldown: (provider, remaining) => `${provider} 冷却剩余 ${remaining}`,
+        pillBilling: (provider) => `${provider} 额度耗尽`,
+        drawerWaitingReset: (provider, remaining, clock) =>
+          `${provider} 限额冷却中，剩余 ${remaining}（预计 ${clock} 重置并自动续跑；也可在上方改派模型立即唤醒）。`,
+        drawerCooldown: (provider, remaining) => `${provider} 限流冷却中，剩余 ${remaining} 后自动重试。`,
+        drawerBilling: (provider) => `${provider} 余额或月度硬上限已耗尽，请充值或改派其他供应方。`,
       },
     },
     lab: {

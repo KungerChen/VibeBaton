@@ -28,6 +28,7 @@ import type {
   PricingModelEntry,
   PricingStatusResponse,
   PricingSyncResponse,
+  ProviderQuotaEntry,
   RfcReadinessResult,
   RoleConfig,
   RolesConfigResponse as BaseRolesConfigResponse,
@@ -56,6 +57,7 @@ import type {
 import { checkRfcReadiness } from './offlineRfc';
 
 export type ApiMode = 'local' | 'demo';
+export type { ProviderQuotaEntry };
 
 /** Known error details are retained alongside any future server fields. */
 export interface ApiErrorDetails extends RunApprovalState {
@@ -2541,6 +2543,42 @@ export class BatonApiClient {
 
   streamUrl(): string {
     return `${this.baseUrl}${this.workspaceRequestPath('/api/runs/stream')}`;
+  }
+
+  private parseQuotaRows(raw: unknown): ProviderQuotaEntry[] {
+    if (!Array.isArray(raw)) return [];
+    const parsed: ProviderQuotaEntry[] = [];
+    for (const item of raw) {
+      if (!isRecord(item) || typeof item.provider !== 'string') continue;
+      parsed.push({
+        provider: item.provider,
+        cooldown_until: typeof item.cooldown_until === 'number' ? item.cooldown_until : 0,
+        consecutive_429s: typeof item.consecutive_429s === 'number' ? item.consecutive_429s : 0,
+        last_rate_limit_at: typeof item.last_rate_limit_at === 'number' ? item.last_rate_limit_at : null,
+        updated_at: typeof item.updated_at === 'number' ? item.updated_at : null,
+        reset_at: typeof item.reset_at === 'number' ? item.reset_at : null,
+        quota_kind: typeof item.quota_kind === 'string' ? item.quota_kind : 'unknown',
+        rate_limit_summary: typeof item.rate_limit_summary === 'string' ? item.rate_limit_summary : '',
+      });
+    }
+    return parsed;
+  }
+
+  cachedQuotas(): ProviderQuotaEntry[] {
+    return this.parseQuotaRows(this.health?.quotas);
+  }
+
+  async refreshQuotas(signal?: AbortSignal): Promise<ProviderQuotaEntry[]> {
+    if (this.mode === 'demo') return [];
+    const controller = signal ? null : new AbortController();
+    const effectiveSignal = signal ?? controller!.signal;
+    try {
+      const health = await this.probeHealth(effectiveSignal);
+      if (health) this.health = health;
+      return this.parseQuotaRows(health?.quotas);
+    } catch {
+      return [];
+    }
   }
 
   private workspaceRequestPath(path: string): string {

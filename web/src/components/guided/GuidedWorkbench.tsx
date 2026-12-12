@@ -10,6 +10,7 @@ import {
   type NodeModelsResponse, type PutNodeModelRequest,
 } from '../../api/client';
 import { graphToFlow } from '../../engine/flowAdapter';
+import { useLiveClock } from '../../engine/liveClock';
 import {
   buildLiveRunGraph, PANEL_SPECIALIST_NODE_PREFIX, projectLiveRunCanvas, type LiveRunGraphView,
 } from '../../engine/liveRunGraph';
@@ -17,7 +18,7 @@ import { handoffForEdge, relayEdges } from '../../engine/relayHandoffs';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { isRunLimitKey, limitPauseNotice, resumeAllowanceLabel } from '../../i18n/runLimits';
 import type { RunAction, RunSyncStatus } from '../../state/runStore';
-import type { LiveRunSnapshot, RunLimits, RunListItem } from '../../types/graph';
+import type { LiveRunSnapshot, ProviderQuotaEntry, RunLimits, RunListItem } from '../../types/graph';
 import { formatRoute, locationOf, type Route, type RunRoute } from '../../lib/hashRoute';
 import {
   hasLandingParams, highlightElement, landingParentLabel, notifyLandingData, registerLanding, stripLocationParams,
@@ -66,6 +67,7 @@ import { LiveCallOutput } from './LiveCallOutput';
 import { NodeDetailDrawer, taskCostReported } from './NodeDetailDrawer';
 import { manualModelsTitle, nodeModelChoice, NodeModelEditor } from './NodeModelEditor';
 import { ReadinessCapsule, readinessReasonTexts } from './ReadinessCapsule';
+import { activeProviderQuotas, QuotaStatusSection } from './QuotaStatus';
 import { isPanelNodeId, readPanelTraceResponse } from './panelTrace';
 import { useGuidedSession, type BlueprintDraft, type GuidedSessionSwitchLock } from './useGuidedSession';
 import { Badge } from '../ui/badge';
@@ -981,9 +983,25 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     void setupReport.recheck().then((fresh) => setRecheckFailed(fresh === null));
   }, [providersVersion, setupReport]);
   const reportSetup = useCallback((report: SetupReadinessReport) => setSetupReport(report), []);
+  const [healthQuotas, setHealthQuotas] = useState<ProviderQuotaEntry[]>(() => (
+    apiMode !== 'demo' && typeof client?.cachedQuotas === 'function' ? client.cachedQuotas() : []
+  ));
+  useEffect(() => {
+    if (apiMode === 'demo') {
+      setHealthQuotas([]);
+      return;
+    }
+    if (typeof client?.cachedQuotas === 'function') {
+      setHealthQuotas(client.cachedQuotas());
+    }
+  }, [apiMode, client, workspaceGeneration]);
 
   // Only the shown run's own snapshot is shown; another run's snapshot never stands in for it.
   const snapshot = shownRunId && runIdOf(liveSnapshot) === shownRunId ? liveSnapshot : null;
+  const topQuotas = snapshot ? snapshot.quotas : healthQuotas;
+  const hasActiveTopQuotas = activeProviderQuotas(topQuotas, Math.floor(Date.now() / 1000)).length > 0;
+  const localQuotaClock = useLiveClock(liveNowSec === undefined && hasActiveTopQuotas, snapshot?.telemetry?.server_now);
+  const quotaNowSec = liveNowSec ?? localQuotaClock;
   const limitPause = snapshot?.telemetry?.limit_state?.limit_pause ?? null;
   const limitsCopy = copy.limits;
   const limitNotice = limitPause ? limitPauseNotice(limitPause, locale) ?? limitPause.message : null;
@@ -1260,7 +1278,9 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     if (!shownNodeModels || !row || !shownRunId) return null;
     // A dispatch moves neither the run status nor the events, so the server's answer can be stale: the live status decides too.
     const live = (kind === 'task' ? snapshot?.tasks : snapshot?.milestones)?.find((item) => item.id === id)?.status;
-    const liveEditable = kind === 'task' ? live === 'PENDING' : typeof live === 'string' && !CLOSED_MILESTONE_STATUSES.has(live);
+    const liveEditable = kind === 'task'
+      ? (live === 'PENDING' || live === 'COOLDOWN')
+      : typeof live === 'string' && !CLOSED_MILESTONE_STATUSES.has(live);
     const runId = shownRunId;
     return (
       <NodeModelEditor key={`${kind}:${id}`} locale={locale} current={nodeModelChoice(row)} options={shownNodeModels.options}
@@ -1902,8 +1922,14 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
           ) : null}
           <ReadinessCapsule locale={locale} readiness={readiness} failed={checkFailed} checking={setupReport?.checking ?? true}
             workspacePath={setupReport?.input.workspace?.path ?? workspacePath} expanded={setupShown}
+            quotas={topQuotas} nowSec={quotaNowSec}
             onToggle={() => setSetupOpen((open) => !open)}
-            onRefresh={() => { if (setupReport) void setupReport.recheck().then((fresh) => setRecheckFailed(fresh === null)); }} />
+            onRefresh={() => {
+              if (setupReport) void setupReport.recheck().then((fresh) => setRecheckFailed(fresh === null));
+              if (apiMode !== 'demo' && typeof client?.refreshQuotas === 'function') {
+                void client.refreshQuotas().then(setHealthQuotas);
+              }
+            }} />
           {session ? (confirmReset ? <div role="group" data-confirm-open="true" aria-label={copy.m3.session.reset}>
             <span>{copy.m3.session.resetConfirm}</span>{' '}
             <button type="button" className="guided-workbench__button" disabled={resetBusy || childBusy || stopBusy || stopPending}
@@ -2281,6 +2307,9 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                       } : undefined}
                     />
                     {detailTaskId ? nodeModelEditor('task', detailTaskId) : null}
+                    {detailTaskId && String(snapshot.tasks.find((task) => task.id === detailTaskId)?.status) === 'COOLDOWN' ? (
+                      <QuotaStatusSection locale={locale} quotas={snapshot.quotas} nowSec={quotaNowSec} />
+                    ) : null}
                     {detailTaskId && loadLiveOutput
                       && ['RUNNING', 'REVIEWING'].includes(String(snapshot.tasks.find((task) => task.id === detailTaskId)?.status)) ? (
                       <LiveCallOutput key={`${shownRunId}:${detailTaskId}`} mode="target" enabled={owner === 'task'} locale={locale}

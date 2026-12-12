@@ -114,6 +114,27 @@
   outline-offset: 2px;
 }
 
+.readiness-capsule__quotas {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.readiness-capsule__quota-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--text-strong);
+  font-size: var(--fs-badge);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
 @keyframes readiness-capsule-spin {
   to {
     transform: rotate(360deg);

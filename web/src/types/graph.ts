@@ -389,6 +389,17 @@ export interface RunTelemetry {
   limit_state?: RunLimitState | null;
 }
 
+export interface ProviderQuotaEntry {
+  provider: string;
+  cooldown_until: number;
+  consecutive_429s: number;
+  last_rate_limit_at?: number | null;
+  updated_at?: number | null;
+  reset_at: number | null;
+  quota_kind: string;
+  rate_limit_summary: string;
+}
+
 export interface LiveRunSnapshot {
   run: Record<string, unknown> | null;
   milestones: Record<string, unknown>[];

@@ -13,7 +13,7 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Iterable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import asdict, replace
 from functools import partial
@@ -408,9 +408,23 @@ class StopRunTimeoutError(TimeoutError):
 
 
 class _ProviderQuotaExhausted(RuntimeError):
-    def __init__(self, actor: str, result: CLIResult) -> None:
-        detail = result.failure_excerpt(300)
-        super().__init__(f"Provider quota exhausted for {actor}" + (f": {detail}" if detail else ""))
+    def __init__(self, actor: str, result: CLIResult, *, reason: str = "") -> None:
+        detail = reason or result.quota_summary or result.failure_excerpt(300)
+        prefix = (
+            f"Provider billing/quota balance exhausted for {actor}"
+            if result.quota_kind == "billing_exhausted"
+            else f"Provider quota exhausted for {actor}"
+        )
+        super().__init__(prefix + (f": {detail}" if detail else ""))
+
+
+class _NodeModelReassigned(Exception):
+    """Internal control signal when a waiting node is manually reassigned to a ready provider."""
+
+    def __init__(self, provider: ProviderConfig, model: str) -> None:
+        super().__init__(f"{provider.name}:{model}")
+        self.provider = provider
+        self.model = model
 
 
 class _ProviderAuthExpired(_ProviderQuotaExhausted):
@@ -988,12 +1002,65 @@ class OrchestrationEngine:
         if self.store.get_run(run_id)["status"] == RunStatus.PAUSED or self.store.is_stop_requested(run_id):
             raise RunLimitPause()
 
-    async def _wait_provider_cooldown(self, run_id: str, provider: str, remaining: float) -> None:
+    def _provider_quota_row(self, provider: str) -> Mapping[str, Any] | None:
+        getter = getattr(self.store, "get_provider_quota", None)
+        if not callable(getter):
+            return None
+        row = getter(provider)
+        return row if isinstance(row, Mapping) else None
+
+    def _provider_is_billing_exhausted(self, provider: str) -> bool:
+        row = self._provider_quota_row(provider)
+        return bool(row and row.get("quota_kind") == "billing_exhausted")
+
+    def _reassigned_ready_node_model(
+        self,
+        run_id: str,
+        cfg: BatonConfig,
+        current_provider: str,
+        *,
+        role_name: str,
+        task_id: str | None,
+        milestone_id: str | None,
+    ) -> tuple[ProviderConfig, str] | None:
+        events = self.store.get_events(run_id, limit=-1)
+        spec: str | None = None
+        if task_id:
+            nm = diagnosis.node_models(events, "task", task_id)
+            spec = nm.review_model if role_name in ("micro_orchestrator", "milestone_reviewer") else nm.execute_model
+        elif milestone_id:
+            nm = diagnosis.node_models(events, "milestone", milestone_id)
+            spec = nm.fix_model if role_name in ("critical_executor", "bulk_worker") else nm.review_model
+        if not spec:
+            return None
+        prov = spec.partition(":")[0]
+        if prov == current_provider or prov not in cfg.providers:
+            return None
+        if self.store.get_provider_cooldown(prov) > 0 or self._provider_is_billing_exhausted(prov):
+            return None
+        new_role, new_provider = cfg.resolve_role(role_name, model_overrides={role_name: spec})
+        if new_provider is None:
+            return None
+        return new_provider, new_role.model
+
+    async def _wait_provider_cooldown(
+        self,
+        run_id: str,
+        provider: str,
+        remaining: float,
+        *,
+        wake_check: Callable[[], bool] | None = None,
+    ) -> bool:
         # Interrupt long waits without logging the same cooldown on each poll.
         while remaining > 0:
+            if wake_check is not None and wake_check():
+                return True
             await asyncio.sleep(min(remaining, 0.5))
             self._check_dispatch_pause(run_id)
+            if wake_check is not None and wake_check():
+                return True
             remaining = self.store.get_provider_cooldown(provider)
+        return False
 
     async def _dispatch_provider(
         self, run_id: str, cfg: BatonConfig, role_name: str, active_provider: ProviderConfig,
@@ -1011,23 +1078,89 @@ class OrchestrationEngine:
             if skip_on_cooldown and self.store.get_provider_cooldown(active_provider.name) > 0:
                 return None
             while not skip_on_cooldown and (cooldown := self.store.get_provider_cooldown(active_provider.name)) > 0:
+                quota_row = self._provider_quota_row(active_provider.name)
+                reset_at_val = float(quota_row.get("reset_at") or 0.0) if quota_row else 0.0
+                max_sleep = cfg.policies.max_quota_sleep_sec
+                if reset_at_val > 0.0 and cooldown > max_sleep:
+                    raise _ProviderQuotaExhausted(
+                        f"{active_provider.name}:{active_model}",
+                        CLIResult(
+                            "rate_limited",
+                            1,
+                            "",
+                            str(quota_row.get("rate_limit_summary") or "") if quota_row else "",
+                            0.0,
+                            [],
+                            quota_kind="window_cooldown",
+                            reset_at=reset_at_val,
+                            reliable_reset=True,
+                        ),
+                        reason=(
+                            f"cooldown {cooldown:.0f}s until reset exceeds "
+                            f"policies.max_quota_sleep_sec ({max_sleep}s)"
+                        ),
+                    )
+                if max_sleep > 0 and cooldown > max_sleep:
+                    raise _ProviderQuotaExhausted(
+                        f"{active_provider.name}:{active_model}",
+                        CLIResult(
+                            "rate_limited",
+                            1,
+                            "",
+                            str(quota_row.get("rate_limit_summary") or "") if quota_row else "",
+                            0.0,
+                            [],
+                            quota_kind="window_cooldown",
+                        ),
+                        reason=f"cooldown {cooldown:.0f}s exceeds policies.max_quota_sleep_sec ({max_sleep}s)",
+                    )
                 task = self.store.get_task(run_id, task_id) if task_id else None
                 if task is not None:
                     self.store.update_task(run_id, task_id, status=TaskStatus.COOLDOWN)
-                message = f"Waiting {cooldown:.1f}s for {active_provider.name} quota cooldown"
+                has_reset = reset_at_val > 0.0
+                if has_reset:
+                    wait_event_kind = "quota_waiting_until_reset"
+                    message = f"Sleeping {cooldown:.1f}s until {active_provider.name} quota resets"
+                    wait_payload: dict[str, Any] = {
+                        "provider": active_provider.name,
+                        "model": active_model,
+                        "wait_sec": cooldown,
+                        "reset_at": reset_at_val,
+                    }
+                else:
+                    wait_event_kind = "quota_cooldown_wait"
+                    message = f"Waiting {cooldown:.1f}s for {active_provider.name} quota cooldown"
+                    wait_payload = {"wait_sec": cooldown}
                 self.store.log_event(
                     run_id,
-                    "quota_cooldown_wait",
+                    wait_event_kind,
                     actor=active_provider.name,
                     task_id=task_id,
                     milestone_id=milestone_id,
                     message=message,
-                    payload={"wait_sec": cooldown},
+                    payload=wait_payload,
                 )
+                reassigned: tuple[ProviderConfig, str] | None = None
+
+                def wake_on_reassigned() -> bool:
+                    nonlocal reassigned
+                    reassigned = self._reassigned_ready_node_model(
+                        run_id,
+                        cfg,
+                        active_provider.name,
+                        role_name=role_name,
+                        task_id=task_id,
+                        milestone_id=milestone_id,
+                    )
+                    return reassigned is not None
+
                 try:
                     if cooldown >= cfg.notifications.on_long_cooldown_sec > 0:
-                        await asyncio.gather(
-                            self._wait_provider_cooldown(run_id, active_provider.name, cooldown),
+                        wait_task = self._wait_provider_cooldown(
+                            run_id, active_provider.name, cooldown, wake_check=wake_on_reassigned,
+                        )
+                        woken_early, _ = await asyncio.gather(
+                            wait_task,
                             self._emit_attention(
                                 run_id, "long_cooldown", "warning", "Provider quota cooldown", message,
                                 "The run will retry automatically after the cooldown.",
@@ -1035,12 +1168,16 @@ class OrchestrationEngine:
                             ),
                         )
                     else:
-                        await self._wait_provider_cooldown(run_id, active_provider.name, cooldown)
+                        woken_early = await self._wait_provider_cooldown(
+                            run_id, active_provider.name, cooldown, wake_check=wake_on_reassigned,
+                        )
                 finally:
                     if self._attention_run_id == run_id:
                         self._notified_episodes.discard(("long_cooldown", milestone_id or "", task_id or ""))
                     if task is not None:
                         self.store.update_task(run_id, task["id"], status=task["status"])
+                if woken_early and reassigned is not None:
+                    raise _NodeModelReassigned(reassigned[0], reassigned[1])
 
             if run_id in self._limited_runs:
                 state = compute_run_limit_state(self.store.get_events(run_id, limit=-1))
@@ -1217,14 +1354,26 @@ class OrchestrationEngine:
             if provider is not None and (target_provider.name, target_role.model) == (provider.name, role.model):
                 break
             target = f"{target_provider.name}:{target_role.model}"
+            if self._provider_is_billing_exhausted(target_provider.name):
+                scene_fallback(target, "billing_exhausted")
+                continue
             if self.store.get_provider_cooldown(target_provider.name) > 0:
                 scene_fallback(target, "cooldown")
                 continue
-            preferred_result = await self._dispatch_provider(
-                run_id, cfg, role_name, target_provider, target_role.model, full_prompt, workdir, artifact_key,
-                record_role=True, task_id=task_id, milestone_id=milestone_id, skip_on_cooldown=True,
-                preserve_artifacts=True, recover_cli_startup_errors=True,
-            )
+            try:
+                preferred_result = await self._dispatch_provider(
+                    run_id, cfg, role_name, target_provider, target_role.model, full_prompt, workdir, artifact_key,
+                    record_role=True, task_id=task_id, milestone_id=milestone_id, skip_on_cooldown=True,
+                    preserve_artifacts=True, recover_cli_startup_errors=True,
+                )
+            except _NodeModelReassigned as reassigned:
+                target_provider = reassigned.provider
+                target_role = replace(target_role, provider=reassigned.provider.name, model=reassigned.model)
+                preferred_result = await self._dispatch_provider(
+                    run_id, cfg, role_name, target_provider, target_role.model, full_prompt, workdir, artifact_key,
+                    record_role=True, task_id=task_id, milestone_id=milestone_id, skip_on_cooldown=True,
+                    preserve_artifacts=True, recover_cli_startup_errors=True,
+                )
             if preferred_result is None:
                 scene_fallback(target, "cooldown")
                 continue
@@ -1237,17 +1386,32 @@ class OrchestrationEngine:
                     backoff_schedule=target_provider.cooldown_backoff_sec,
                     reason=preferred_result.failure_excerpt(240),
                     explicit_wait_sec=preferred_result.retry_after_sec,
+                    reset_at=preferred_result.reset_at if preferred_result.reliable_reset else None,
+                    quota_kind=preferred_result.quota_kind or "window_cooldown",
+                    rate_limit_summary=preferred_result.quota_summary,
                 )
+                q_payload: dict[str, Any] = {"wait_sec": wait_sec, "model": target_role.model}
+                if preferred_result.quota_kind == "billing_exhausted":
+                    q_payload["quota_kind"] = "billing_exhausted"
+                elif preferred_result.reliable_reset and preferred_result.reset_at is not None:
+                    q_payload["reset_at"] = preferred_result.reset_at
                 self.store.log_event(
                     run_id,
                     "quota_rate_limited",
                     actor=target_provider.name,
                     task_id=task_id,
                     milestone_id=milestone_id,
-                    message=f"{target_provider.name} hit rate limit; cooldown {wait_sec:.1f}s",
-                    payload={"wait_sec": wait_sec, "model": target_role.model},
+                    message=(
+                        f"{target_provider.name} billing quota exhausted"
+                        if preferred_result.quota_kind == "billing_exhausted"
+                        else f"{target_provider.name} hit rate limit; cooldown {wait_sec:.1f}s"
+                    ),
+                    payload=q_payload,
                 )
-            scene_fallback(target, preferred_result.status)
+            scene_fallback(
+                target,
+                "billing_exhausted" if preferred_result.quota_kind == "billing_exhausted" else preferred_result.status,
+            )
 
         if lineup_error is not None:
             if recover_lineup_cli_errors:
@@ -1268,16 +1432,76 @@ class OrchestrationEngine:
         rate_limit_attempts = 0
         active_provider = provider
         active_model = role.model
-        fallbacks = iter(role.fallback)
+        remaining_fallbacks = list(role.fallback)
         following_auth_failure = False
         last_non_auth: tuple[CLIResult, str] | None = None
 
+        def _ready_fallback_available() -> bool:
+            for fb in remaining_fallbacks:
+                if fb.provider not in cfg.providers:
+                    continue
+                if self.store.get_provider_cooldown(fb.provider) <= 0 and not self._provider_is_billing_exhausted(fb.provider):
+                    return True
+            return False
+
+        def _pop_next_fallback(skip_unavailable: bool = False) -> FallbackTarget | None:
+            while remaining_fallbacks:
+                fb = remaining_fallbacks.pop(0)
+                if fb.provider not in cfg.providers:
+                    continue
+                if skip_unavailable and (
+                    self.store.get_provider_cooldown(fb.provider) > 0
+                    or self._provider_is_billing_exhausted(fb.provider)
+                ):
+                    continue
+                return fb
+            return None
+
         while True:
-            res = await self._dispatch_provider(
-                run_id, cfg, role_name, active_provider, active_model, full_prompt, workdir, artifact_key,
-                record_role=True, task_id=task_id, milestone_id=milestone_id, preserve_artifacts=bool(preferred),
-                recover_cli_startup_errors=recover_lineup_cli_errors,
-            )
+            if remaining_fallbacks and (
+                self.store.get_provider_cooldown(active_provider.name) > 0
+                or self._provider_is_billing_exhausted(active_provider.name)
+            ) and _ready_fallback_available():
+                next_fb = _pop_next_fallback(skip_unavailable=True)
+                if next_fb is not None:
+                    reason_tag = "billing_exhausted" if self._provider_is_billing_exhausted(active_provider.name) else "cooldown"
+                    target = f"{next_fb.provider}/{next_fb.model}"
+                    self.store.log_event(
+                        run_id,
+                        "role_fallback",
+                        actor=role_name,
+                        task_id=task_id,
+                        milestone_id=milestone_id,
+                        message=f"Switching {role_name} to fallback {target}",
+                        payload={"reason": reason_tag},
+                    )
+                    active_provider = cfg.providers[next_fb.provider]
+                    active_model = next_fb.model
+                    rate_limit_attempts = 0
+                    continue
+
+            try:
+                res = await self._dispatch_provider(
+                    run_id, cfg, role_name, active_provider, active_model, full_prompt, workdir, artifact_key,
+                    record_role=True, task_id=task_id, milestone_id=milestone_id, preserve_artifacts=bool(preferred),
+                    recover_cli_startup_errors=recover_lineup_cli_errors,
+                )
+            except _NodeModelReassigned as reassigned:
+                old_target = f"{active_provider.name}/{active_model}"
+                active_provider = reassigned.provider
+                active_model = reassigned.model
+                rate_limit_attempts = 0
+                following_auth_failure = False
+                self.store.log_event(
+                    run_id,
+                    "role_fallback",
+                    actor=role_name,
+                    task_id=task_id,
+                    milestone_id=milestone_id,
+                    message=f"Switching {role_name} from cooling {old_target} to reassigned {active_provider.name}/{active_model}",
+                    payload={"reason": "node_model_updated", "model": f"{active_provider.name}:{active_model}"},
+                )
+                continue
             assert res is not None  # The lineup waits for cooldowns.
             actor = f"{active_provider.name}:{active_model}"
             if res.status != "auth_failed":
@@ -1287,36 +1511,78 @@ class OrchestrationEngine:
                 return res, actor
 
             if res.status == "rate_limited":
+                is_billing = res.quota_kind == "billing_exhausted"
                 wait_sec = self.store.trigger_provider_cooldown(
                     active_provider.name,
                     backoff_schedule=active_provider.cooldown_backoff_sec,
                     reason=res.failure_excerpt(240),
                     explicit_wait_sec=res.retry_after_sec,
+                    reset_at=res.reset_at if res.reliable_reset else None,
+                    quota_kind=res.quota_kind or "window_cooldown",
+                    rate_limit_summary=res.quota_summary,
                 )
+                q_payload: dict[str, Any] = {"wait_sec": wait_sec, "model": active_model}
+                if is_billing:
+                    q_payload["quota_kind"] = "billing_exhausted"
+                elif res.reliable_reset and res.reset_at is not None:
+                    q_payload["reset_at"] = res.reset_at
                 self.store.log_event(
                     run_id,
                     "quota_rate_limited",
                     actor=active_provider.name,
                     task_id=task_id,
                     milestone_id=milestone_id,
-                    message=f"{active_provider.name} hit rate limit; cooldown {wait_sec:.1f}s",
-                    payload={"wait_sec": wait_sec, "model": active_model},
+                    message=(
+                        f"{active_provider.name} billing quota exhausted"
+                        if is_billing
+                        else f"{active_provider.name} hit rate limit; cooldown {wait_sec:.1f}s"
+                    ),
+                    payload=q_payload,
                 )
                 if following_auth_failure:
                     return res, actor
-                rate_limit_attempts += 1
-                if rate_limit_attempts <= max_rate_limit_waits:
-                    continue
+                if is_billing:
+                    # Hard balance exhaustion never enters a cooldown loop; try next fallback or escalate immediately.
+                    pass
+                elif res.reliable_reset and res.reset_at is not None:
+                    if _ready_fallback_available():
+                        # Zero-wait switch to an already-ready fallback rather than sleeping until reset.
+                        pass
+                    elif max_rate_limit_waits == 0:
+                        if not remaining_fallbacks:
+                            return res, actor
+                    elif wait_sec <= cfg.policies.max_quota_sleep_sec:
+                        # No ready fallback: sleep until deterministic reset without burning retry budgets.
+                        continue
+                    else:
+                        if not any(
+                            fb.provider in cfg.providers
+                            and not self._provider_is_billing_exhausted(fb.provider)
+                            and self.store.get_provider_cooldown(fb.provider) <= cfg.policies.max_quota_sleep_sec
+                            for fb in remaining_fallbacks
+                        ):
+                            raise _ProviderQuotaExhausted(
+                                actor,
+                                res,
+                                reason=(
+                                    f"cooldown {wait_sec:.0f}s until reset exceeds "
+                                    f"policies.max_quota_sleep_sec ({cfg.policies.max_quota_sleep_sec}s)"
+                                ),
+                            )
+                else:
+                    rate_limit_attempts += 1
+                    if rate_limit_attempts <= max_rate_limit_waits:
+                        continue
             elif res.status != "auth_failed" and (following_auth_failure or not fallback_on_error):
                 return res, actor
 
-            for fallback in fallbacks:
-                if fallback.provider not in cfg.providers:
-                    continue
+            next_fb = _pop_next_fallback(skip_unavailable=False)
+            if next_fb is not None:
+                fallback = next_fb
                 target = f"{fallback.provider}/{fallback.model}"
                 if res.status == "rate_limited":
                     message = f"Switching {role_name} to fallback {target}"
-                    payload = None
+                    payload = {"reason": "billing_exhausted"} if res.quota_kind == "billing_exhausted" else None
                 else:
                     message = (f"{active_provider.name}/{active_model} failed ({res.status}); switching "
                                f"{role_name} to fallback {target}")
@@ -1329,7 +1595,6 @@ class OrchestrationEngine:
                 active_model = fallback.model
                 rate_limit_attempts = 0
                 following_auth_failure = res.status == "auth_failed"
-                break
             else:
                 if last_non_auth is not None:
                     # A mixed chain retains the last failure the caller can handle normally.
@@ -2597,7 +2862,13 @@ class OrchestrationEngine:
                     err_msg = f"CLI execution failed ({res.status}): {res.failure_excerpt(500)}"
                     self.store.update_task(run_id, spec.id, last_error=err_msg)
                     self.store.log_event(run_id, "task_exec_error", actor=actor, task_id=spec.id, message=err_msg)
-                    if not escalated and current_role != spec.escalate_role:
+                    same_provider_billing = (
+                        res.status == "rate_limited"
+                        and res.quota_kind == "billing_exhausted"
+                        and spec.escalate_role in cfg.roles
+                        and cfg.roles[spec.escalate_role].provider == actual_provider
+                    )
+                    if not escalated and current_role != spec.escalate_role and not same_provider_billing:
                         escalated = True
                         current_role = spec.escalate_role
                         escalated_in_retry = True

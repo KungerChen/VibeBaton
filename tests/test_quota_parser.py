@@ -337,5 +337,283 @@ class ProviderQuotasMigrationTests(unittest.TestCase):
             self.assertEqual((cleared["cooldown_until"], cleared["reset_at"], cleared["quota_kind"]), (0.0, 0.0, ""))
 
 
+class PolicyQuotaConfigTests(unittest.TestCase):
+    def test_max_quota_sleep_sec_defaults_and_validation(self) -> None:
+        from vibebaton.config import PolicySettings, parse_config_dict
+
+        default_cfg = parse_config_dict({})
+        self.assertEqual(default_cfg.policies.max_quota_sleep_sec, PolicySettings.max_quota_sleep_sec)
+        self.assertEqual(default_cfg.policies.max_quota_sleep_sec, 21600)
+
+        zero_cfg = parse_config_dict({"policies": {"max_quota_sleep_sec": 0}})
+        self.assertEqual(zero_cfg.policies.max_quota_sleep_sec, 0)
+
+        for bad in (-1, True, "60"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_config_dict({"policies": {"max_quota_sleep_sec": bad}})
+
+
+class EngineQuotaSleepAndEscalationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        import subprocess
+        from vibebaton.config import HotReloadConfig
+        from vibebaton.engine import OrchestrationEngine
+        from vibebaton.schemas import PlanDAG
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve()
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        subprocess.run(["git", "init", "-b", "main"], cwd=self.repo, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=self.repo, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@local"], cwd=self.repo, check=True, capture_output=True)
+        (self.repo / "app.txt").write_text("base\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=self.repo, check=True, capture_output=True)
+        self.rfc = self.repo / ".baton" / "00_RFC.md"
+        self.rfc.parent.mkdir(parents=True, exist_ok=True)
+        self.rfc.write_text("# Demo RFC\nImplement feature.\n", encoding="utf-8")
+        self.cfg_path = self.root / "baton.json"
+        self.db_path = self.root / "state.sqlite"
+        self._HotReloadConfig = HotReloadConfig
+        self._OrchestrationEngine = OrchestrationEngine
+        self._PlanDAG = PlanDAG
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _make_engine(self, *, max_quota_sleep_sec: int = 21600, with_fallback: bool = True):
+        roles = {
+            role: {
+                "provider": "claude_sub",
+                "model": "claude-opus-5-5@medium",
+                **(
+                    {"fallback": [{"provider": "codex_sub", "model": "gpt-6.2-sol@max"}]}
+                    if with_fallback and role == "critical_executor"
+                    else {}
+                ),
+            }
+            for role in (
+                "tactical_planner",
+                "critical_executor",
+                "bulk_worker",
+                "micro_orchestrator",
+                "milestone_reviewer",
+                "conflict_resolver",
+                "brainstorm_and_final_gate",
+            )
+        }
+        self.cfg_path.write_text(
+            json.dumps({
+                "daemon": {"prevent_sleep_windows": False, "poll_interval_sec": 0.05},
+                "notifications": {"enabled": False},
+                "pricing": {"auto_sync": False},
+                "policies": {"max_quota_sleep_sec": max_quota_sleep_sec},
+                "providers": {
+                    "claude_sub": {"command": ["claude"], "max_concurrency": 1, "cooldown_backoff_sec": [300]},
+                    "codex_sub": {"command": ["codex"], "max_concurrency": 1, "cooldown_backoff_sec": [300]},
+                },
+                "roles": roles,
+            }),
+            encoding="utf-8",
+        )
+        store = StateStore(self.db_path, workspace=self.repo)
+        return self._OrchestrationEngine(self.repo, self._HotReloadConfig(self.cfg_path), store)
+
+    async def test_ready_fallback_switches_zero_wait_on_reliable_window_cooldown(self) -> None:
+        import time as time_mod
+
+        engine = self._make_engine(with_fallback=True)
+        run_id = engine.store.create_run(self.repo, self.rfc)
+        calls: list[str] = []
+
+        async def fake_invoke(provider, **kwargs):
+            calls.append(provider.name)
+            if provider.name == "claude_sub":
+                return CLIResult(
+                    "rate_limited",
+                    1,
+                    "",
+                    "five_hour limit",
+                    0.1,
+                    [],
+                    retry_after_sec=600.0,
+                    quota_kind="window_cooldown",
+                    reset_at=time_mod.time() + 600.0,
+                    quota_summary="five_hour limit",
+                    reliable_reset=True,
+                )
+            return CLIResult("ok", 0, "done on codex", "", 0.2, [])
+
+        with patch("vibebaton.engine.invoke_provider", side_effect=fake_invoke):
+            res, actor = await engine._invoke_role(
+                run_id, "critical_executor", "Do work", self.repo, "T1_exec_1", {}, task_id="T1", milestone_id="M1",
+            )
+
+        self.assertEqual((res.status, actor), ("ok", "codex_sub:gpt-6.2-sol@max"))
+        self.assertEqual(calls, ["claude_sub", "codex_sub"])
+        kinds = [e["kind"] for e in engine.store.get_events(run_id, limit=-1)]
+        self.assertNotIn("quota_waiting_until_reset", kinds)
+        self.assertIn("role_fallback", kinds)
+
+    async def test_sleep_until_reset_within_limit_logs_event_and_zero_interventions(self) -> None:
+        import asyncio
+        import time as time_mod
+        from vibebaton.interventions import count_human_interventions
+        from vibebaton.schemas import RunStatus, TaskStatus
+
+        engine = self._make_engine(max_quota_sleep_sec=21600, with_fallback=False)
+        run_id = engine.store.create_run(self.repo, self.rfc)
+        plan = self._PlanDAG.from_dict({
+            "milestones": [{
+                "id": "M1",
+                "title": "M1",
+                "tasks": [{"id": "T1", "title": "Task", "assignee_role": "critical_executor"}],
+            }]
+        })
+        engine.store.register_plan(run_id, plan)
+        engine.store.update_run_status(run_id, RunStatus.RUNNING)
+        engine.store.update_task(run_id, "T1", status=TaskStatus.RUNNING)
+
+        seen_statuses: list[str] = []
+        attempt = 0
+
+        async def fake_invoke(provider, **kwargs):
+            nonlocal attempt
+            attempt += 1
+            if attempt == 1:
+                return CLIResult(
+                    "rate_limited",
+                    1,
+                    "",
+                    "five_hour limit",
+                    0.1,
+                    [],
+                    quota_kind="window_cooldown",
+                    reset_at=time_mod.time() + 1800.0,
+                    quota_summary="five_hour limit",
+                    reliable_reset=True,
+                )
+            return CLIResult("ok", 0, "resumed after reset", "", 0.2, [])
+
+        async def fake_sleep(_sec: float) -> None:
+            task_row = engine.store.get_task(run_id, "T1")
+            if task_row:
+                seen_statuses.append(task_row["status"])
+            engine.store.reset_provider_backoff("claude_sub")
+
+        with patch("vibebaton.engine.invoke_provider", side_effect=fake_invoke), patch(
+            "vibebaton.engine.asyncio.sleep", side_effect=fake_sleep,
+        ):
+            res, actor = await asyncio.wait_for(
+                engine._invoke_role(
+                    run_id, "critical_executor", "Work", self.repo, "T1_exec_1", {}, task_id="T1", milestone_id="M1",
+                ),
+                timeout=5,
+            )
+
+        self.assertEqual((res.status, actor), ("ok", "claude_sub:claude-opus-5-5@medium"))
+        self.assertIn(TaskStatus.COOLDOWN.value, seen_statuses)
+        events = engine.store.get_events(run_id, limit=-1)
+        wait_events = [e for e in events if e["kind"] == "quota_waiting_until_reset"]
+        self.assertEqual(len(wait_events), 1)
+        self.assertEqual(count_human_interventions(events)["total"], 0)
+
+    async def test_manual_node_model_update_wakes_cooldown_immediately(self) -> None:
+        import asyncio
+        import time as time_mod
+        from vibebaton.schemas import RunStatus, TaskStatus
+
+        engine = self._make_engine(max_quota_sleep_sec=21600, with_fallback=False)
+        run_id = engine.store.create_run(self.repo, self.rfc)
+        plan = self._PlanDAG.from_dict({
+            "milestones": [{
+                "id": "M1",
+                "title": "M1",
+                "tasks": [{"id": "T1", "title": "Task", "assignee_role": "critical_executor"}],
+            }]
+        })
+        engine.store.register_plan(run_id, plan)
+        engine.store.update_run_status(run_id, RunStatus.RUNNING)
+        engine.store.update_task(run_id, "T1", status=TaskStatus.RUNNING)
+        engine.store.trigger_provider_cooldown(
+            "claude_sub", [300], "five_hour limit", reset_at=time_mod.time() + 3600.0,
+        )
+
+        called: list[str] = []
+
+        async def fake_invoke(provider, **kwargs):
+            called.append(provider.name)
+            return CLIResult("ok", 0, "ok via codex", "", 0.1, [])
+
+        async def reassign_soon() -> None:
+            while not [e for e in engine.store.get_events(run_id, limit=-1) if e["kind"] == "quota_waiting_until_reset"]:
+                await asyncio.sleep(0.02)
+            result = engine.store.record_node_models(
+                run_id, "task", "T1", {"execute_model": "codex_sub:gpt-6.2-sol@max"}, message="switch to codex",
+            )
+            self.assertEqual(result, "recorded")
+
+        with patch("vibebaton.engine.invoke_provider", side_effect=fake_invoke):
+            reassigned_task = asyncio.create_task(reassign_soon())
+            res, actor = await asyncio.wait_for(
+                engine._invoke_role(
+                    run_id, "critical_executor", "Work", self.repo, "T1_exec_1", {}, task_id="T1", milestone_id="M1",
+                ),
+                timeout=5,
+            )
+            await reassigned_task
+
+        self.assertEqual((res.status, actor), ("ok", "codex_sub:gpt-6.2-sol@max"))
+        self.assertEqual(called, ["codex_sub"])
+
+    async def test_billing_exhausted_and_over_limit_wait_go_straight_to_waiting_human(self) -> None:
+        import time as time_mod
+        from vibebaton.engine import _ProviderQuotaExhausted
+
+        engine = self._make_engine(max_quota_sleep_sec=600, with_fallback=False)
+        run_id = engine.store.create_run(self.repo, self.rfc)
+
+        with patch(
+            "vibebaton.engine.invoke_provider",
+            return_value=CLIResult(
+                "rate_limited",
+                402,
+                "",
+                "Insufficient Balance",
+                0.1,
+                [],
+                quota_kind="billing_exhausted",
+                quota_summary="Insufficient Balance",
+            ),
+        ):
+            res, _ = await engine._invoke_role(
+                run_id, "critical_executor", "Work", self.repo, "T1_billing", {}, task_id="T1", milestone_id="M1",
+            )
+            self.assertEqual(res.quota_kind, "billing_exhausted")
+            q_events = [e for e in engine.store.get_events(run_id, limit=-1) if e["kind"] == "quota_waiting_until_reset"]
+            self.assertEqual(q_events, [])
+
+        over_limit_result = CLIResult(
+            "rate_limited",
+            1,
+            "",
+            "weekly limit",
+            0.1,
+            [],
+            quota_kind="window_cooldown",
+            reset_at=time_mod.time() + 86400.0,
+            quota_summary="weekly limit",
+            reliable_reset=True,
+        )
+        with patch("vibebaton.engine.invoke_provider", return_value=over_limit_result):
+            with self.assertRaises(_ProviderQuotaExhausted) as exc_info:
+                await engine._invoke_role(
+                    run_id, "milestone_reviewer", "Review", self.repo, "M1_review", {}, milestone_id="M1",
+                )
+            self.assertIn("max_quota_sleep_sec", str(exc_info.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
+

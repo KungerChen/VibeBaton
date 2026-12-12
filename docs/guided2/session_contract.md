@@ -961,3 +961,38 @@ during execution and was automatically reverted to its seeded bytes.
 `preset_file_modified_reverted` is not a human intervention and never opens a
 human decision.
 
+## Provider Quota Visibility & Sleep-Until-Reset
+
+### `provider_quotas` Schema & API Projection
+
+`StateStore.get_all_quotas()` (exposed under `"quotas"` in `/api/health`,
+`/api/runs/{id}`, and `/api/runs/stream` SSE snapshots) returns each tracked
+provider record with:
+
+| Field | Type & meaning |
+| --- | --- |
+| `provider` | Provider ID string. |
+| `cooldown_until` | Unix epoch seconds (`0.0` when ready or `billing_exhausted`). |
+| `remaining_sec` | Computed non-negative seconds remaining (`max(0.0, cooldown_until - now)`). |
+| `reset_at` | Deterministic vendor-reported reset Unix seconds (`0.0` when unavailable or unreliable). |
+| `quota_kind` | `"window_cooldown"`, `"billing_exhausted"`, or `""`. |
+| `rate_limit_summary` | Sanitized short excerpt or limit type (`five_hour`, etc.). |
+
+### `quota_waiting_until_reset`
+
+Written by the engine (under the provider actor) when all targets for a role
+are in `window_cooldown` and a deterministic `reset_at` falls within
+`policies.max_quota_sleep_sec` (default `21600` seconds / 6 hours).
+
+| Field | Value |
+| --- | --- |
+| Actor | Provider ID (not `"human"` / `"operator"`) |
+| Context | Optional `task_id` / `milestone_id` (`TaskStatus.COOLDOWN`) |
+| Message | `Sleeping {wait_sec:.1f}s until {provider} quota resets` |
+| Payload | `{"provider": "...", "model": "...", "wait_sec": float, "reset_at": float}` |
+
+`quota_waiting_until_reset` is not a human intervention (`count_human_interventions`
+ignores it) and wakes immediately on run pause, stop, or a manual `node_model_updated`
+reassignment to a non-cooling, non-exhausted provider.
+
+

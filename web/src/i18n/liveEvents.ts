@@ -1,4 +1,5 @@
 import type { AttentionCategory } from '../types/graph';
+import { formatDurationSec } from '../engine/liveClock';
 import { ATTENTION_TITLE_KEYS, MESSAGES, type Locale } from './messages';
 import { formatProviderDisplay, translateRole } from './presets';
 import { formatRunLimitsSummary, limitPauseNotice } from './runLimits';
@@ -40,6 +41,7 @@ const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   whitelist_violation: { en: 'Whitelist Reverted', zh: '越界回滚' },
   quota_rate_limited: { en: 'Quota Cooldown', zh: '限流冷却' },
   quota_cooldown_wait: { en: 'Waiting for Quota', zh: '等待配额恢复' },
+  quota_waiting_until_reset: { en: 'Waiting Until Reset', zh: '停到配额重置' },
   milestone_passed: { en: 'Milestone Passed', zh: '里程碑通过' },
   milestone_rejected: { en: 'Milestone Rejected', zh: '里程碑退回' },
   review_known_limitations: { en: 'Known Limitations Noted', zh: '记录已知限制' },
@@ -132,6 +134,10 @@ const FALLBACK_SUMMARY_BY_KIND: Record<string, { en: string; zh: string }> = {
   mechanical_gate_caught: { en: 'Mechanical gate rejected the result', zh: '机械门禁拦截了本次结果' },
   whitelist_violation: { en: 'Changes outside the allowlist were reverted', zh: '超出白名单的改动已回滚' },
   quota_rate_limited: { en: 'Provider rate limited; waiting for cooldown', zh: '供应方触发限流，等待冷却' },
+  quota_waiting_until_reset: {
+    en: 'All providers rate-limited; sleeping until quota reset',
+    zh: '无可用备用供应方，休眠等待配额重置',
+  },
   task_review_passed: { en: 'Micro-review passed', zh: '微观审校通过' },
   task_review_rejected: { en: 'Review requested fixes', zh: '微观审校退回修复' },
   milestone_passed: { en: 'Milestone review passed', zh: '里程碑审校通过' },
@@ -430,6 +436,57 @@ export function formatLiveEventMessage(
   if (kind === 'limit_reached') {
     const notice = limitPauseNotice(readEventPayload(payload), locale);
     if (notice) return { summary: notice };
+  }
+  if (kind === 'quota_waiting_until_reset') {
+    const data = readEventPayload(payload);
+    const provider = typeof data.provider === 'string' ? formatProviderDisplay(data.provider) : '';
+    const waitSec = typeof data.wait_sec === 'number' && Number.isFinite(data.wait_sec) ? Math.max(0, data.wait_sec) : 0;
+    const resetAt = typeof data.reset_at === 'number' && Number.isFinite(data.reset_at) && data.reset_at > 0
+      ? data.reset_at
+      : null;
+    const resetClock = resetAt !== null
+      ? (() => {
+        const dt = new Date(resetAt * 1000);
+        return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+      })()
+      : null;
+    const duration = formatDurationSec(waitSec, locale, true);
+    if (locale === 'en') {
+      const target = provider || 'Provider';
+      const atClock = resetClock ? ` (resets ${resetClock})` : '';
+      return {
+        summary: `No fallback ready; sleeping ${duration} until ${target} quota resets${atClock}`,
+      };
+    }
+    const target = provider || '当前供应方';
+    const atClock = resetClock ? `（预计 ${resetClock} 重置）` : '';
+    return {
+      summary: `无可用备用，休眠 ${duration} 等待 ${target} 配额重置${atClock}`,
+    };
+  }
+  if (kind === 'quota_rate_limited') {
+    const data = readEventPayload(payload);
+    const quotaKind = typeof data.quota_kind === 'string' ? data.quota_kind : '';
+    const provider = typeof data.provider === 'string' ? formatProviderDisplay(data.provider) : '';
+    if (quotaKind === 'billing_exhausted') {
+      const target = provider || (locale === 'en' ? 'Provider' : '供应方');
+      return {
+        summary: locale === 'en'
+          ? `${target} credit or monthly cap exhausted`
+          : `${target} 余额或月度硬上限已耗尽`,
+      };
+    }
+    if (typeof data.reset_at === 'number' && Number.isFinite(data.reset_at) && data.reset_at > 0) {
+      const dt = new Date(data.reset_at * 1000);
+      const clock = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+      const waitSec = typeof data.wait_sec === 'number' && Number.isFinite(data.wait_sec) ? Math.max(0, data.wait_sec) : 0;
+      const target = provider || (locale === 'en' ? 'Provider' : '供应方');
+      return {
+        summary: locale === 'en'
+          ? `${target} rate-limited; resets at ${clock} (${formatDurationSec(waitSec, locale, true)})`
+          : `${target} 触发限流，预计 ${clock} 重置（剩余 ${formatDurationSec(waitSec, locale, true)}）`,
+      };
+    }
   }
   if (kind === 'role_fallback' && readEventPayload(payload).reason === 'auth_failed') {
     return { summary: AUTH_FALLBACK_SUMMARY[locale] };

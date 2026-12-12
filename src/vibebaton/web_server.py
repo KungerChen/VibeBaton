@@ -2800,7 +2800,7 @@ def _node_models_body(
         "editable": editable,
         "tasks": [
             {"id": task["id"], "title": task["title"], "milestone_id": task["milestone_id"], "status": task["status"],
-             "editable": editable and task["status"] == TaskStatus.PENDING.value, **chosen("task", task["id"])}
+             "editable": editable and task["status"] in (TaskStatus.PENDING.value, TaskStatus.COOLDOWN.value), **chosen("task", task["id"])}
             for task in store.get_tasks(run_id)
         ],
         "milestones": [

@@ -2135,8 +2135,8 @@ class StateStore:
     ) -> Literal["recorded", "not_found", "not_editable"]:
         """Append a node's complete model choice in the transaction that checks the node can still use it.
 
-        A task changes only while PENDING: dispatch makes it RUNNING in its own transaction before the
-        engine reads the events, so every accepted write reaches the task's next execution. A milestone
+        A task changes while PENDING or COOLDOWN: dispatch makes it RUNNING in its own transaction before the
+        engine reads the events, or wakes immediately from COOLDOWN when reassigned. A milestone
         changes until it settles; its next review or fix reads the choice. Dead executors' locks are left alone.
         """
         with self._connect() as conn:
@@ -2157,7 +2157,7 @@ class StateStore:
             if row is None:
                 return "not_found"
             if (
-                row["status"] != TaskStatus.PENDING if node_kind == "task"
+                row["status"] not in (TaskStatus.PENDING, TaskStatus.COOLDOWN) if node_kind == "task"
                 else row["status"] in (TaskStatus.PASSED, TaskStatus.FAILED, TaskStatus.SKIPPED)
             ):
                 return "not_editable"

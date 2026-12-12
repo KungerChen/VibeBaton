@@ -5521,3 +5521,21 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **立项 RFC**：依据 [docs/UPCOMING_PHASES_PLAN.md](docs/UPCOMING_PHASES_PLAN.md) 第 6 节与前置调研 [docs/QUOTA_RESET_SURVEY.md](docs/QUOTA_RESET_SURVEY.md) 写出 Phase 28 规范 [.baton/00_RFC.md](.baton/00_RFC.md)，`rfc_checker.check_rfc_readiness` 检查得 `100/100`、`safe_for_overnight=True`、`warnings=[]`。
 - **同步文档**：更新 [AGENTS.md](AGENTS.md)、[README.md](README.md) 与 [README.zh-CN.md](README.zh-CN.md)。
 - **验证**：`python -m unittest tests.test_release_collateral tests.test_stdlib_only`。
+
+<a id="20261212-p28-quota-reset"></a>
+### [20261212-p28-quota-reset] Phase 28（M1+M2）：多厂商配额解析、撞限额停到重置时间与 Studio 配额展示
+
+- **分支与工作树**：在干净工作树 `D:\Projects\VibeBaton-small-fixes` 从 `origin/main`（`b143ff0`）开出 `feat/p28-quota-reset`，未改动主工作区 `D:\Projects\VibeBaton`（保留该工作区既有未提交会话文件）。
+- **M1 后端解析与存储（提交 `7e77ce0`）**：
+  - [src/vibebaton/quota_parser.py](src/vibebaton/quota_parser.py)：新增纯标准库多厂商配额解析器（`QuotaKind`、`QuotaInfo`、`parse_quota_signal`、`parse_go_duration_seconds`、`parse_iso_or_epoch_timestamp`、`parse_relative_duration_seconds`、`parse_google_retry_delay_seconds`、`has_billing_exhaustion_signal`）；解析 Claude 相对时长与带时区日期时间、Codex/OpenAI Epoch/ISO 与 Go `Retry-After`、Anthropic/OpenAI 限流响应头、Google `RetryInfo.retryDelay`，严格拒绝无时区墙钟时间并区分 `window_cooldown` 与 `billing_exhausted`。
+  - [src/vibebaton/cli_runner.py](src/vibebaton/cli_runner.py) & [src/vibebaton/http_provider.py](src/vibebaton/http_provider.py)：修复 DSH 流式类型误判（补齐 `_KNOWN_STREAM_BENIGN_TYPES` 并在 `_event_error_excerpt` 仅放行真实报错事件）、扩展 `CLIResult`（`quota_kind`/`reset_at`/`quota_summary`/`reliable_reset`）、HTTP `402` 与 `insufficient_quota` 识别（保留 `_post_chat_completions` 返回签名并新增 `_post_chat_completions_with_headers` 透传限流头）。
+  - [src/vibebaton/db.py](src/vibebaton/db.py) & [src/vibebaton/web_server.py](src/vibebaton/web_server.py)：`provider_quotas` 增量迁移三列（`reset_at`/`quota_kind`/`rate_limit_summary`），SSE 快照签名纳入 `reset_at` 与 `quota_kind`。
+- **M2 调度策略与 Studio 可见性**：
+  - [src/vibebaton/config.py](src/vibebaton/config.py) & [baton.example.toml](baton.example.toml)：新增 `PolicySettings.max_quota_sleep_sec: int = 21600`（`>= 0` 且拒绝布尔值）。
+  - [src/vibebaton/engine.py](src/vibebaton/engine.py)、[src/vibebaton/db.py](src/vibebaton/db.py)、[src/vibebaton/web_server.py](src/vibebaton/web_server.py)、[docs/guided2/session_contract.md](docs/guided2/session_contract.md)：可靠窗口限流时备用优先零等待切走；无可用备用且在 `max_quota_sleep_sec` 上限内进入精准休眠并在事件线记录 `quota_waiting_until_reset`（零 `human_interventions` 计数）；`billing_exhausted` 或超限等待快速转入 `WAITING_HUMAN`；允许对处于 `TaskStatus.COOLDOWN` 的节点单点改派模型并立即唤醒执行；保持 `quota_rate_limited` 既有负载键向后兼容。
+  - 前端（[web/src/types/graph.ts](web/src/types/graph.ts)、[web/src/api/client.ts](web/src/api/client.ts)、[web/src/i18n/messages.ts](web/src/i18n/messages.ts)、[web/src/i18n/liveEvents.ts](web/src/i18n/liveEvents.ts)、[web/src/components/guided/QuotaStatus.tsx](web/src/components/guided/QuotaStatus.tsx)、[web/src/components/guided/ReadinessCapsule.tsx](web/src/components/guided/ReadinessCapsule.tsx) / [.css](web/src/components/guided/ReadinessCapsule.css)、[web/src/components/guided/ContextDrawer.tsx](web/src/components/guided/ContextDrawer.tsx) / [.css](web/src/components/guided/ContextDrawer.css)、[web/src/components/guided/GuidedWorkbench.tsx](web/src/components/guided/GuidedWorkbench.tsx)）：在顶栏就绪胶囊展示中性配额状态条与局部重置时间，在运行总览与 `COOLDOWN` 任务抽屉展示实时倒计时及可编辑改派控件，本地化 `quota_waiting_until_reset` / `billing_exhausted` / `reset_at` 事件。
+- **验证**：
+  - 新增测试：[tests/test_quota_parser.py](tests/test_quota_parser.py)（15 项覆盖解析器、DSH 流式、`provider_quotas` 迁移与引擎休眠/唤醒/升级）与 [web/src/components/guided/QuotaStatus.test.ts](web/src/components/guided/QuotaStatus.test.ts)（5 项）。
+  - 隔离浏览器走查（`127.0.0.1:7878`）：造 `claude_sub` 窗口重置（`13:51`）与 `openai_http` 额度耗尽状态并挂载 `COOLDOWN` 任务 `T1`，先查出两处实跑缺陷并当场修复（SQLite `updated_at` 读取及前端 `COOLDOWN` 节点可编辑放行），复查 EN/ZH 双语顶栏胶囊、Build 抽屉实时倒计时与 `T1` 模型选择器均正常、`0` 控制台与接口错误。
+  - 前端门禁：`npm.cmd run typecheck` 零错误、`npm.cmd test` **180 个文件 2,785 项全通过**、`npm.cmd run build -- --configLoader runner` 构建成功（2.98s）。
+  - Python 全量（`python scripts/run_tests_parallel.py --keep-going`）：**228 个模块 3,070 项，0 失败，13 跳过，5 项并行负载波动重跑独跑通过（`test_assistant_actions.py`、`test_conflict_resolver_engine.py`、`test_engine_notifications.py`、`test_final_gate_background.py`、`test_lineage_e2e.py`）**，耗时 1,368.0s；日志写入后再验证 `tests.test_release_collateral tests.test_stdlib_only`。

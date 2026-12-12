@@ -62,6 +62,7 @@ class PolicySettings:
     auto_resolve_merge_conflicts: bool = True
     max_conflict_resolve_attempts: int = 1
     gate_timeout_sec: int = 1800
+    max_quota_sleep_sec: int = 21600
 
 
 class ApprovalPolicySummary(TypedDict):
@@ -577,6 +578,9 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
     gate_timeout_sec = int(p_raw.get("gate_timeout_sec", PolicySettings.gate_timeout_sec))
     if gate_timeout_sec <= 0:
         raise ValueError("Invalid policies.gate_timeout_sec. It must be a positive number of seconds.")
+    raw_max_quota_sleep = p_raw.get("max_quota_sleep_sec", PolicySettings.max_quota_sleep_sec)
+    if type(raw_max_quota_sleep) is not int or raw_max_quota_sleep < 0:
+        raise ValueError("Invalid policies.max_quota_sleep_sec. Expected a whole number >= 0.")
     policies = PolicySettings(
         machine_gate_before_ai_review=bool(p_raw.get("machine_gate_before_ai_review", True)),
         max_self_heal_attempts=int(p_raw.get("max_self_heal_attempts", 2)),
@@ -590,6 +594,7 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
             p_raw.get("max_conflict_resolve_attempts", PolicySettings.max_conflict_resolve_attempts)
         ),
         gate_timeout_sec=gate_timeout_sec,
+        max_quota_sleep_sec=raw_max_quota_sleep,
     )
 
     n_raw = raw.get("notifications", {})

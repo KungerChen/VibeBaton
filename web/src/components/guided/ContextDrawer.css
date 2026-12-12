@@ -476,3 +476,13 @@
     border-top: 1px solid var(--border);
   }
 }
+
+.context-drawer__quota-badge {
+  padding: 0.125rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

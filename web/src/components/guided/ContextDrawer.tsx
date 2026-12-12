@@ -4,7 +4,7 @@ import {
   ApiError, type ApprovalPolicySnapshot, type BatonApiClient, type BlockedScope, type DecisionKind, type OpenDecision, type ResolveRunRequest,
   type RunApprovalState, type RunSnapshot, type UpdateRunApprovalPolicyRequest, type UpdateRunApprovalPolicyResult,
 } from '../../api/client';
-import { computeLiveSeconds, formatDurationSec, isRunStatusActive } from '../../engine/liveClock';
+import { computeLiveSeconds, formatDurationSec, isRunStatusActive, useLiveClock } from '../../engine/liveClock';
 import type { LiveRunGraphView } from '../../engine/liveRunGraph';
 import { groupFindingsByCheck, latestPlanLint } from '../../engine/planLint';
 import { formatBlockedScope } from '../../i18n/blockedScope';
@@ -29,6 +29,7 @@ import { closeAllOverlays } from '../../lib/overlay';
 import { Badge } from '../ui/badge';
 import { PanelTraceDetails, PanelTraceSection, type PanelTraceLoadState } from './PanelTraceSection';
 import { isPanelNodeId } from './panelTrace';
+import { activeProviderQuotas, QuotaStatusSection } from './QuotaStatus';
 
 /** Who the drawer shows, in priority order: a pending decision, the selected object, the run overview. */
 export type DrawerOwner = 'decision' | 'task' | 'node' | 'handoff' | 'overview';
@@ -676,6 +677,8 @@ export function RunOverviewPanel({
   // The telemetry already counts up to server_now, so the clock adds only the time since then.
   const isActive = isRunStatusActive(status) && liveNowSec !== undefined && Number.isFinite(serverNow);
   const now = liveNowSec ?? 0;
+  const fallbackNow = useLiveClock(liveNowSec === undefined && activeProviderQuotas(snapshot.quotas, Math.floor(Date.now() / 1000)).length > 0, serverNow);
+  const quotaNowSec = liveNowSec ?? fallbackNow;
   const elapsed = computeLiveSeconds(telemetry?.elapsed_sec ?? 0, serverNow, isActive, now);
   const billing = telemetry?.billing && (telemetry.billing.has_exact_billing === true || (telemetry.billing.total_calls ?? 0) > 0)
     ? telemetry.billing : null;
@@ -787,6 +790,7 @@ export function RunOverviewPanel({
           <RunHistorySelect runs={history.runs} value={runId} locale={locale} onSelect={history.onSelect} />
         ) : null}
       </div>
+      <QuotaStatusSection locale={locale} quotas={snapshot.quotas} nowSec={quotaNowSec} />
       <RunPlanCheck key={runId} events={overviewEvents ?? snapshot.events} historyPending={!overviewEvents} locale={locale} />
       <DrawerDetails panel="overview" locale={locale}>
         {telemetry && telemetry.stages.length > 0 ? (
