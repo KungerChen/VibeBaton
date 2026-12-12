@@ -87,6 +87,7 @@ class NodeModelEngineCase(handoff_tests.HandoffRunCase, unittest.IsolatedAsyncio
         self.calls: list[handoff_tests.ProviderCall] = []
         self.replies: dict[tuple[str, str], list[CLIResult]] = {}
         self.on_call: Callable[[handoff_tests.ProviderCall], None] | None = None
+        self.max_calls: int | None = None
         self.enterContext(patch("vibebaton.engine.run_provider_cli", side_effect=self.call_provider))
         self.plan.milestones[0].tasks[1].depends_on = ["M1-T1"]
         for milestone in self.plan.milestones:
@@ -116,6 +117,9 @@ class NodeModelEngineCase(handoff_tests.HandoffRunCase, unittest.IsolatedAsyncio
         )
         call = handoff_tests.ProviderCall(role, f"{provider.name}:{model}", task_id, milestone_id, prompt)
         self.calls.append(call)
+        if self.max_calls is not None and len(self.calls) > self.max_calls:
+            # A retry loop that never ends must fail the test rather than spin.
+            raise AssertionError(f"More than {self.max_calls} provider calls: {self.calls[-3:]}")
         if self.on_call is not None:
             self.on_call(call)
         if scripted := self.replies.get((role, task_id or milestone_id)):
@@ -207,6 +211,7 @@ class TaskExecuteModelTests(NodeModelEngineCase):
         retry = "selected:one-retry"
         self.store.retry_failed_run(self.run_id, retry_model=retry, cfg=self.engine.cfg)
         self.set_models("task", "M1-T1", execute_model=MANUAL)
+        self.max_calls = 10
         self.store.resume_run(self.run_id)
         await self.execute(RunStatus.FAILED)
 
@@ -225,6 +230,7 @@ class TaskExecuteModelTests(NodeModelEngineCase):
         self.fail_first_task_gate(max_self_heal=1)
         self.use_plan()
         self.set_models("task", "M1-T1", execute_model=MANUAL)
+        self.max_calls = 10
         await self.execute(RunStatus.FAILED)
 
         self.assertEqual(self.targets("M1-T1"), [("bulk_worker", MANUAL)] * 2 + [("critical_executor", MANUAL)] * 2)
@@ -307,6 +313,17 @@ class ReviewModelTests(NodeModelEngineCase):
 
         self.assertEqual(self.reviews("micro_orchestrator"), [])
         self.assertEqual(self.targets("M1-T1"), [("bulk_worker", MANUAL)])
+
+    async def test_a_review_model_does_not_add_a_scene_review(self) -> None:
+        task = self.plan.milestones[0].tasks[0]
+        task.tier, task.assignee_role, task.domain = TaskTier.CRITICAL, "critical_executor", "backend"
+        self.use_plan()
+        self.use_scenes({"backend_core": {"execute": ["scene:normal"], "review": []}})
+        self.set_models("task", "M1-T1", review_model=REVIEWER)
+        await self.execute(RunStatus.READY_FOR_FINAL_GATE)
+
+        self.assertEqual(self.targets("M1-T1"), [("critical_executor", "scene:normal")])
+        self.assertEqual(self.reviews("micro_orchestrator"), [])
 
     async def test_milestone_review_model_applies_from_the_next_review(self) -> None:
         self.configure_engine(max_review_rejects=1)

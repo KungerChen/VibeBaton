@@ -236,6 +236,8 @@ class NodeModelsWriteTests(NodeModelsApiCase):
         cases = [
             ({"execute": "codex_sub"}, 400, "invalid_model"),
             ({"execute": "codex_sub:gpt 6.2-sol"}, 400, "invalid_model"),
+            ({"execute": " codex_sub:gpt-6.2-sol@high "}, 400, "invalid_model"),
+            ({"review": "agy_sub:gemini-4-carbon@medium\n"}, 400, "invalid_model"),
             ({"execute": "codex_sub:" + "x" * 256}, 400, "invalid_model"),
             ({"execute": "codex_sub:gpt-6.2-sol@"}, 400, "invalid_model"),
             ({"execute": "unknown:model"}, 400, "unknown_provider"),

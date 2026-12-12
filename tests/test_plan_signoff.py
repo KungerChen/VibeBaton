@@ -120,6 +120,8 @@ class PlanSignoffEngineTests(node_tests.NodeModelEngineCase):
         self.assertEqual([call.role for call in self.calls], ["tactical_planner"])
         self.assertEqual(self.of_kind("task_allocated"), [])
         self.assertEqual({task["status"] for task in self.store.get_tasks(self.run_id)}, {"PENDING"})
+        # The engine returned at the pause point: no milestone was started.
+        self.assertEqual({milestone["status"] for milestone in self.store.get_milestones(self.run_id)}, {"PENDING"})
 
     async def test_a_run_launched_with_false_never_asks(self) -> None:
         self.choose_pause(False)

@@ -746,9 +746,9 @@ def validate_retry_model(
 
 
 def validate_node_model(model: object, cfg: BatonConfig, *, needs_worktree_edits: bool) -> str:
-    """Check the form and provider of a model chosen for one task or milestone."""
+    """Check the form and provider of a model chosen for one task or milestone; it is stored as sent."""
     spec = _model_spec(model)
-    if spec is None:
+    if spec is None or spec != model:
         raise DiagnosisError(
             "invalid_model", "Write the model as provider:model[@effort[+speed]], without spaces, in 256 characters or fewer.",
         )
