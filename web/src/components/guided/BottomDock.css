@@ -201,6 +201,7 @@
   display: grid;
   flex: 1;
   grid-template-columns: minmax(14rem, 22rem) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 0.5rem;
   min-height: 0;
 }

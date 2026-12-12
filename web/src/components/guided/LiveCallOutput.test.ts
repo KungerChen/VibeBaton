@@ -647,5 +647,15 @@ describe('LiveCallOutput', () => {
     expect(view.latestButton()).toBeDefined();
     await scrollTo(el, 1300 - 200 - 30);
     expect(view.latestButton()).toBeUndefined();
+
+    // Starting a new call on the same target resumes auto-follow even if the user scrolled up on the old call.
+    await scrollTo(el, 400);
+    expect(view.latestButton()).toBeDefined();
+    await source.answer(chunk('review begins\n', 14, { call: callOf(413, 'milestone_reviewer') }));
+    // The poller discards the answer read at the old offset and re-reads the new call from 0.
+    expect(source.load.mock.calls.at(-1)).toEqual([0, false]);
+    await source.answer(chunk('review begins\n', 14, { call: callOf(413, 'milestone_reviewer') }));
+    expect(view.latestButton()).toBeUndefined();
+    expect(el.scrollTop).toBe(1300);
   });
 });

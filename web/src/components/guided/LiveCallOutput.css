@@ -85,6 +85,7 @@
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-height: 0;
 }
 
 .live-call-output[data-mode='call'] > * {
@@ -93,7 +94,7 @@
 
 .live-call-output[data-mode='call'] .live-call-output__text {
   flex: 1;
-  min-height: 4rem;
+  min-height: 3rem;
   max-height: none;
 }
 

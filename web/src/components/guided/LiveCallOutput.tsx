@@ -173,12 +173,17 @@ export function LiveCallOutputView({ view, mode, locale, raw, onRawChange }: {
   const output = useRef<HTMLPreElement>(null);
   const [following, setFollowing] = useState(true);
   const { call, text, phase } = view;
+  const callId = call?.id ?? null;
+  // A new call on the same target starts back at the newest output even if the user scrolled up earlier.
+  useEffect(() => {
+    setFollowing(true);
+  }, [callId]);
   // Keep the newest output in view unless the user scrolled up to read; cleared output is followed again.
   useEffect(() => {
     const el = output.current;
     if (!el) setFollowing(true);
     else if (following) el.scrollTop = el.scrollHeight;
-  }, [text, following]);
+  }, [text, following, callId]);
   // The drawer's sections sit one level above the dock's parts.
   const Heading = mode === 'target' ? 'h3' : 'h4';
   const state = phase === 'none' ? copy.noCall : phase === 'unavailable' ? copy.unavailable
