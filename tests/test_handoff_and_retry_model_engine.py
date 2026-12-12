@@ -88,7 +88,8 @@ class HandoffRunCase(unittest.TestCase):
         )
         self.plan = PlanDAG("v1", "Manual recovery", [
             MilestoneSpec("M1", "Recover tasks", tasks=[
-                TaskSpec("M1-T1", "Implement recovery"), TaskSpec("M1-T2", "Follow up"),
+                TaskSpec("M1-T1", "Implement recovery"),
+                TaskSpec("M1-T2", "Follow up", depends_on=["M1-T1"]),
             ]),
             MilestoneSpec("M2", "Run next milestone", tasks=[TaskSpec("M2-T1", "Continue")]),
         ])
@@ -895,7 +896,6 @@ class HandoffRetryEngineTests(HandoffRunCase, unittest.IsolatedAsyncioTestCase):
         self.calls: list[ProviderCall] = []
         self.replies: dict[tuple[str, str], CLIResult] = {}
         self.cli = self.enterContext(patch("vibebaton.engine.run_provider_cli", side_effect=self.call_provider))
-        self.plan.milestones[0].tasks[1].depends_on = ["M1-T1"]
         for milestone in self.plan.milestones:
             for task in milestone.tasks:
                 task.reviewer_role = None
@@ -1006,7 +1006,10 @@ class HandoffRetryEngineTests(HandoffRunCase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.git("show", f"{self.cfg.daemon.dev_branch}:recovery.txt"), "Manual repair\n")
 
     async def test_deadlock_prepares_takeover_before_its_single_failure_notification(self) -> None:
-        self.plan.milestones[0].tasks[0].depends_on = ["M1-T2"]
+        # Exercise a stored cycle, not a plan file that diverges from the registered tasks.
+        first = self.plan.milestones[0].tasks[0]
+        first.depends_on = ["M1-T2"]
+        self.store.update_task(self.run_id, first.id, spec_json=json.dumps(first.to_dict()))
         self.use_plan()
         with patch.object(PlanDAG, "validate_graph", return_value=None):
             await self.execute(RunStatus.FAILED)
