@@ -120,9 +120,15 @@ export function NodeModelEditor({ locale, current, options, editable, onSave }: 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const savePending = useRef(false);
-  // A draft belongs to the saved choice it started from; a newer saved choice replaces it.
-  const values = draft?.base === savedKey ? draft.values : saved;
   const slots = SLOTS[kind];
+  // A draft lives while the saved choice it started from stays and the lists still offer each pick in it.
+  // Otherwise it is dropped for good, so an abandoned pick never comes back with a later refetch.
+  const draftValid = draft !== null && draft.base === savedKey && slots.every(([slot, list]) => {
+    const value = draft.values[slot] ?? null;
+    return value === null || value === saved[slot] || matchOption(value, options[list]) !== null;
+  });
+  if (draft && !draftValid) setDraft(null);
+  const values = draftValid ? draft.values : saved;
   const changed = slots.some(([slot]) => values[slot] !== saved[slot]);
   const hasChoice = slots.some(([slot]) => saved[slot]);
   const title = kind === 'task' ? copy.taskTitle : copy.milestoneTitle;

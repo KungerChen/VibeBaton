@@ -148,6 +148,32 @@ describe('NodeModelEditor', () => {
     });
   });
 
+  test('an unapplied pick is dropped once the saved choice changes, and does not come back with the old choice', async () => {
+    const editor = await mount();
+    await editor.choose('execute_model', 'model', 'codex_sub:gpt-6.2-sol');
+    expect(editor.disabled('apply')).toBe(false);
+    await editor.render({ current: { ...TASK, execute_model: 'claude_sub:claude-opus-5-5@high' } });
+    expect(editor.value('execute_model', 'model')).toBe('claude_sub:claude-opus-5-5');
+    expect(editor.disabled('apply')).toBe(true);
+    await editor.render({ current: TASK });
+    expect(editor.value('execute_model', 'model')).toBe('');
+    expect(editor.disabled('apply')).toBe(true);
+    expect(editor.onSave).not.toHaveBeenCalled();
+  });
+
+  test('a pick whose model left the lists is dropped, so Apply cannot send it', async () => {
+    const editor = await mount();
+    await editor.choose('execute_model', 'model', 'codex_sub:gpt-6.2-sol');
+    await editor.render({ options: { ...OPTIONS, execute: [OPUS] } });
+    expect(editor.value('execute_model', 'model')).toBe('');
+    expect(editor.disabled('apply')).toBe(true);
+    // The model coming back to the lists does not bring the abandoned pick back.
+    await editor.render({ options: OPTIONS });
+    expect(editor.value('execute_model', 'model')).toBe('');
+    expect(editor.disabled('apply')).toBe(true);
+    expect(editor.onSave).not.toHaveBeenCalled();
+  });
+
   test('a milestone offers its review and fix models; the fix model comes from the execution list', async () => {
     const editor = await mount({ current: MILESTONE });
     expect(editor.container.textContent).toContain(EN.milestoneTitle);

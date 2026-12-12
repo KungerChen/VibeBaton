@@ -1173,7 +1173,10 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const loadGateLog = typeof runClient.getRunGateLog === 'function'
     ? (id: string, key: string) => runClient.getRunGateLog(id, key) : undefined;
   const relaySelection = selectedEdge || selectedNode ? selection : null;
-  const owner = drawerOwner(decisionOpen || runDecisionOpen || failedDecisionOpen, relaySelection);
+  // The stop after planning exists to change node models: a selected node opens in front of its card,
+  // and clearing the selection shows the card again. Every other decision keeps the drawer.
+  const planSignoffAside = runDecision?.record?.decision_kind === 'plan_signoff' && Boolean(selectedNode);
+  const owner = drawerOwner(decisionOpen || (runDecisionOpen && !planSignoffAside) || failedDecisionOpen, relaySelection);
   const nodeLabel = (id: string) => relayView?.graph.nodes.find((node) => node.id === id)?.label ?? id;
   const handoffList = handoffs?.runId === shownRunId ? handoffs.list : null;
   const receipts = handoffs?.runId === shownRunId ? handoffs.receipts : null;
@@ -1234,6 +1237,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   async function saveNodeModel(id: string, body: PutNodeModelRequest) {
     try {
       const saved = await runClient.putNodeModel(id, body);
+      // An answer that arrives after another run is shown must not replace that run's models.
+      if (shownRun.current.id !== id) return;
       setNodeModels({ runId: id, data: saved });
       setNodeModelsAttempt((attempt) => attempt + 1);
     } catch (failure) {
@@ -1442,6 +1447,10 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
         highlightTarget('.guided-workbench__setup');
         return 'done';
       case 'decision':
+        if (planSignoffAside) {
+          selectRelay(null);
+          return 'pending';
+        }
         highlightTarget('.context-drawer__panel[data-panel="decision"]');
         return 'done';
       case 'failure':
