@@ -5513,3 +5513,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **试点报告与验证**：
   - 写入 [docs/PILOT_AI_BOT.md](docs/PILOT_AI_BOT.md)（含 Run 1/Run 2 对照与 F01–F04 摩擦记录）。
   - 验证：`python -m unittest tests.test_gates tests.test_release_collateral tests.test_stdlib_only` 通过（此前 `test_gates + test_gate_feedback + test_gate_environment_error + test_worktree_presets + test_stdlib_only` 52 项全通过）。
+
+<a id="20261212-p28-rfc-promoted"></a>
+### [20261212-p28-rfc-promoted] Phase 28 立项（配额可见性与撞限额停到重置时间）
+
+- **基线标签与归档**：在 `ea08eca` 打标签 `pre-rfc-p28-20261212` 并推送至远端；将 Phase 27 `.baton/00_RFC.md` 归档为 [docs/RFC_STUDIO_WORKBENCH_P27.md](docs/RFC_STUDIO_WORKBENCH_P27.md)（标记已合入与 `AI_BOT-Pilot` 走查结论），同步登记 [docs/RFC_HISTORY.md](docs/RFC_HISTORY.md)。
+- **立项 RFC**：依据 [docs/UPCOMING_PHASES_PLAN.md](docs/UPCOMING_PHASES_PLAN.md) 第 6 节与前置调研 [docs/QUOTA_RESET_SURVEY.md](docs/QUOTA_RESET_SURVEY.md) 写出 Phase 28 规范 [.baton/00_RFC.md](.baton/00_RFC.md)，`rfc_checker.check_rfc_readiness` 检查得 `100/100`、`safe_for_overnight=True`、`warnings=[]`。
+- **同步文档**：更新 [AGENTS.md](AGENTS.md)、[README.md](README.md) 与 [README.zh-CN.md](README.zh-CN.md)。
+- **验证**：`python -m unittest tests.test_release_collateral tests.test_stdlib_only`。
