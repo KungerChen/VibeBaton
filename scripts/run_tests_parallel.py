@@ -81,10 +81,13 @@ def main():
     paths.sort(key=lambda p: p.stat().st_size, reverse=True)  # heaviest first keeps the tail short
 
     env = dict(os.environ)
-    # On Windows patch.dict restores an empty value as a missing variable. A later
-    # Git command then rejects the entire inherited sequence of configuration pairs.
-    if sys.platform == "win32" and any(key.startswith("GIT_CONFIG_VALUE_") and not value
-                                       for key, value in env.items()):
+    # On Windows patch.dict restores an empty value as a missing variable, and some Python builds drop
+    # an empty variable as soon as it is set. A later Git command then rejects the entire inherited
+    # sequence of configuration pairs, so a pair whose value is empty or already missing switches it off.
+    count = env.get("GIT_CONFIG_COUNT", "")
+    if sys.platform == "win32" and count.isdecimal() and any(
+        not env.get(f"GIT_CONFIG_VALUE_{index}") for index in range(int(count))
+    ):
         env["GIT_CONFIG_COUNT"] = "0"
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(root / "src"), env.get("PYTHONPATH")]))
 
