@@ -13,7 +13,7 @@ import { Input, Select } from '../ui/input';
 import { Switch } from '../ui/switch';
 import { ApprovalPolicyPicker } from './ApprovalPolicyPicker';
 import { SettingsGroup, SettingsRow } from './SettingsLayout';
-import { invalidateProjectRoles, readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
+import { invalidateProjectModelCatalog, invalidateProjectRoles, readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 import {
   BUILTIN_MODEL_CATALOG, coerceEffort, effortOptionsFor, effortSourceFor, FAST_SPEED, modelsForProvider,
   normalizeRoleEffort, offersFastSpeed, parseRoleSpec, withSpeed,
@@ -21,7 +21,7 @@ import {
 
 export interface ProjectDefaultsProps {
   locale?: Locale;
-  client: Pick<BatonApiClient, 'getRolesConfig' | 'updateRole' | 'updateRolesConfig' | 'setBudgetProfile' | 'updateRunLimits'> & Partial<Pick<BatonApiClient, 'getModelCatalog'>>;
+  client: Pick<BatonApiClient, 'getRolesConfig' | 'updateRole' | 'updateRolesConfig' | 'setBudgetProfile' | 'updateRunLimits'> & Partial<Pick<BatonApiClient, 'getModelCatalog' | 'syncModelCatalog'>>;
   defaultsVersion?: number;
   onToast(message: string, kind?: 'ok' | 'err'): void;
   onSaved?: () => void;
@@ -77,6 +77,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
   const savedPolicy = config?.policies?.approval_policy;
   const policyGates = savedPolicy && (editedPolicy ?? savedPolicy.gates);
   const inFlight = useRef(false);
+  const seenDefaultsVersion = useRef(defaultsVersion);
 
   const loadConfig = useEffectEvent((updated: RolesConfigResponse) => {
     if (!sameWorkspace(workspace ?? null, updated.workspace ?? null)) {
@@ -95,12 +96,16 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
     let current = true;
     const getCatalog = client.getModelCatalog?.bind(client);
     if (getCatalog) {
+      if (defaultsVersion !== seenDefaultsVersion.current) {
+        seenDefaultsVersion.current = defaultsVersion;
+        invalidateProjectModelCatalog(client);
+      }
       void refreshProjectCache(client, 'modelCatalog', getCatalog).then(() => {
         if (current) setRemoteCatalog(readProjectCache(client).modelCatalog);
       }).catch(() => {});
     }
     return () => { current = false; };
-  }, [client]);
+  }, [client, defaultsVersion]);
 
   useEffect(() => {
     let current = true;
@@ -298,6 +303,40 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
             ) : null}
           </SettingsGroup>
           <SettingsGroup id="settings-roles" title={<Term id="role">{layout.rolesAndModels}</Term>} scope="project" note={copy.rolesNote}>
+            {typeof client.syncModelCatalog === 'function' ? (
+              <div className="settings-item settings-role flex items-center justify-end pb-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={saving !== null}
+                  onClick={() => {
+                    const syncCatalog = client.syncModelCatalog;
+                    if (!syncCatalog) return;
+                    void save('syncModels', async () => {
+                      const res = await syncCatalog.call(client, true);
+                      invalidateProjectModelCatalog(client);
+                      if (res.catalog) {
+                        await refreshProjectCache(client, 'modelCatalog', async () => res.catalog);
+                        setRemoteCatalog(res.catalog);
+                      } else if (client.getModelCatalog) {
+                        await refreshProjectCache(client, 'modelCatalog', () => client.getModelCatalog!());
+                        setRemoteCatalog(readProjectCache(client).modelCatalog);
+                      }
+                      if (res.ok) onSaved?.();
+                      onToast(
+                        res.ok
+                          ? messages.guided.setup.modelsSyncedDone(res.added_count)
+                          : messages.guided.setup.modelsSyncFailed,
+                        res.ok ? 'ok' : 'err',
+                      );
+                    });
+                  }}
+                >
+                  {saving === 'syncModels' ? messages.guided.setup.syncingModels : messages.guided.setup.syncModels}
+                </Button>
+              </div>
+            ) : null}
             {Object.entries(config.roles).map(([role, saved]) => {
               const edits = editedRoles[role];
               const draft = { ...saved, ...edits };

@@ -175,10 +175,34 @@ def _catalog(snapshot: ReadinessSnapshot) -> Sequence[ModelCatalogEntry]:
     return model_catalog.ensure_resolved(model_catalog.BUNDLED_MODELS)
 
 
+_FAMILY_LATEST_FLOOR: dict[str, tuple[int, ...]] = {}
+for _bundled_entry in model_catalog.BUNDLED_MODELS:
+    if _bundled_entry["status"] != "latest":
+        continue
+    _ver = model_catalog._model_version(_bundled_entry["id"])
+    if not _ver:
+        continue
+    _fam = _bundled_entry["family"]
+    if _fam not in _FAMILY_LATEST_FLOOR or _ver < _FAMILY_LATEST_FLOOR[_fam]:
+        _FAMILY_LATEST_FLOOR[_fam] = _ver
+
+
+def _is_usable_entry(entry: ModelCatalogEntry) -> bool:
+    if entry["status"] == "latest":
+        return True
+    if entry["status"] != "synced":
+        return False
+    version = model_catalog._model_version(entry["id"])
+    if not version:
+        return False
+    floor = _FAMILY_LATEST_FLOOR.get(entry["family"])
+    return floor is None or version >= floor
+
+
 def _usable_targets(ready: Sequence[str], catalog: Sequence[ModelCatalogEntry]) -> list[_Target]:
     return [
         (provider, entry) for provider in ready for entry in catalog
-        if provider in entry["providers"] and entry["status"] == "latest"
+        if provider in entry["providers"] and _is_usable_entry(entry)
     ]
 
 

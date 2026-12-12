@@ -368,6 +368,7 @@ export interface GuidedBrainstormStepProps {
   onCarryDraft?(draft: string): void;
   onLabLineupApplied?: (kept: string[]) => void;
   defaultsVersion?: number;
+  providersVersion?: number;
   /** This project has no config of its own yet, so the launch bar says the default lineup is used. */
   configIsDefault?: boolean;
   locale: Locale;
@@ -698,7 +699,7 @@ function GuidedBrainstormWithSession(props: GuidedBrainstormStepProps & { servic
 
 function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [], api, projectPath, services, guidedSession,
   onBusyChange,
-  labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, configIsDefault = false, allowReplanLaunch = false, onOpenBudget, sceneTable = null, onOpenSceneSettings, launchBlock = null,
+  labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, providersVersion, configIsDefault = false, allowReplanLaunch = false, onOpenBudget, sceneTable = null, onOpenSceneSettings, launchBlock = null,
   onOpenSetup, onOpenProviders, launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
   workspaceSwitchPending = false }:
   GuidedBrainstormStepProps & { services: GuidedBrainstormServices; guidedSession: GuidedSessionState }) {
@@ -740,7 +741,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const [modelsLoading, setModelsLoading] = useState(true);
   const [modelError, setModelError] = useState<string | null>(null);
   const [modelsAttempt, setModelsAttempt] = useState(0);
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [catalog, setCatalog] = useState<Catalog>(BUILTIN_MODEL_CATALOG);
+  const lastModelVersions = useRef({ defaults: defaultsVersion ?? 0, providers: providersVersion ?? 0 });
+  const lastAutoModelRefresh = useRef(Date.now());
   const [profiles, setProfiles] = useState<SavedLineupProfile[]>([]);
   const [selectedLineup, setSelectedLineup] = useState<RecommendedLineup>(lineup);
   const [mode, setMode] = useState<WorkflowMode>('overnight');
@@ -797,11 +801,39 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
 
   useEffect(() => {
     let active = true;
-    setCatalogLoaded(false);
+    if (catalogAttempt === 0) setCatalogLoaded(false);
     void services.getModelCatalog().then((result) => { if (active) setCatalog(result); }).catch(() => {})
       .finally(() => { if (active) setCatalogLoaded(true); });
     return () => { active = false; };
-  }, [services]);
+  }, [services, catalogAttempt]);
+
+  useEffect(() => {
+    const nextDefaults = defaultsVersion ?? 0;
+    const nextProviders = providersVersion ?? 0;
+    if (nextDefaults === lastModelVersions.current.defaults && nextProviders === lastModelVersions.current.providers) return;
+    lastModelVersions.current = { defaults: nextDefaults, providers: nextProviders };
+    lastAutoModelRefresh.current = Date.now();
+    setModelsAttempt((n) => n + 1);
+    setCatalogAttempt((n) => n + 1);
+  }, [defaultsVersion, providersVersion]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const refreshModels = () => {
+      if (busy || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+      const now = Date.now();
+      if (now - lastAutoModelRefresh.current < 60_000) return;
+      lastAutoModelRefresh.current = now;
+      setModelsAttempt((n) => n + 1);
+      setCatalogAttempt((n) => n + 1);
+    };
+    window.addEventListener?.('focus', refreshModels);
+    if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', refreshModels);
+    return () => {
+      window.removeEventListener?.('focus', refreshModels);
+      if (typeof document !== 'undefined') document.removeEventListener?.('visibilitychange', refreshModels);
+    };
+  }, [busy]);
 
   useEffect(() => {
     let active = true;

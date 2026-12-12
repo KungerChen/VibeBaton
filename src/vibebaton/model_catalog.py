@@ -489,7 +489,7 @@ def _rank_catalog(entries: list[ModelCatalogEntry]) -> list[ModelCatalogEntry]:
 
 def _classify_remote_model(model_id: str, row: Mapping[str, Any]) -> ModelCatalogEntry | None:
     lower = model_id.lower()
-    if any(skip in lower for skip in ("embed", "tts", "whisper", "dall-e", "realtime", "audio", "moderation", "image", "sora")):
+    if any(skip in lower for skip in ("embed", "tts", "whisper", "dall-e", "realtime", "audio", "moderation", "image", "sora", "transcribe", "instruct")):
         return None
     # Mythos is only open to approved organisations, so a Claude subscription cannot call it.
     if lower.startswith("claude-mythos"):
@@ -715,6 +715,147 @@ def probe_cli_models(
     return found
 
 
+DEFAULT_VENDOR_PROBE_TIMEOUT_SEC = 10.0
+_VENDOR_API_SOURCES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("openai", "https://api.openai.com/v1/models", ("OPENAI_API_KEY",)),
+    ("anthropic", "https://api.anthropic.com/v1/models", ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")),
+    ("gemini", "https://generativelanguage.googleapis.com/v1beta/models", ("GEMINI_API_KEY",)),
+    ("deepseek", "https://api.deepseek.com/models", ("DEEPSEEK_API_KEY",)),
+)
+
+
+def _vendor_raw_model_ids(vendor: str, payload: Any) -> list[str]:
+    if not isinstance(payload, Mapping):
+        return []
+    if vendor == "gemini":
+        items = payload.get("models")
+        if not isinstance(items, list):
+            return []
+        ids: list[str] = []
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            methods = item.get("supportedGenerationMethods")
+            if isinstance(methods, list) and "generateContent" not in methods:
+                continue
+            name = item.get("name")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            model_id = name.strip().removeprefix("models/")
+            if model_id:
+                ids.append(model_id)
+        return list(dict.fromkeys(ids))
+    items = payload.get("data")
+    if not isinstance(items, list):
+        return []
+    ids = [
+        item["id"].strip()
+        for item in items
+        if isinstance(item, Mapping) and isinstance(item.get("id"), str) and item["id"].strip()
+    ]
+    return list(dict.fromkeys(ids))
+
+
+def parse_vendor_models_payload(vendor: str, payload: Any) -> list[ModelCatalogEntry]:
+    """Classify first-party models from a vendor ``/models`` JSON payload."""
+    raw_ids = _vendor_raw_model_ids(vendor, payload)
+    known = set(raw_ids)
+    bundled_ids = {entry["id"] for entry in BUNDLED_MODELS}
+    discovered: list[ModelCatalogEntry] = []
+    for model_id in raw_ids:
+        if model_id in bundled_ids or _is_noise(model_id, known):
+            continue
+        entry = _classify_remote_model(model_id, {"litellm_provider": vendor, "mode": "chat"})
+        if entry is not None:
+            discovered.append(entry)
+    return discovered
+
+
+def _vendor_probe_env(
+    env: Mapping[str, str] | None,
+    credentials_path: Path | None,
+) -> dict[str, str]:
+    if env is not None:
+        return dict(env)
+    merged: dict[str, str] = {}
+    try:
+        from .credentials import _read_local_credentials, default_credentials_path
+
+        path = credentials_path or default_credentials_path()
+        creds = _read_local_credentials(path)
+        for key, value in creds.get("env", {}).items():
+            if isinstance(key, str) and isinstance(value, str) and value.strip():
+                merged[key] = value.strip()
+    except Exception:
+        pass
+    for key, value in os.environ.items():
+        if value.strip():
+            merged[key] = value.strip()
+    return merged
+
+
+def _build_vendor_models_request(vendor: str, url: str, token: str) -> urllib.request.Request:
+    headers: dict[str, str] = {"Accept": "application/json", "User-Agent": "VibeBaton/1.0"}
+    if vendor == "anthropic":
+        from .anthropic_messages import apply_anthropic_headers
+
+        headers = apply_anthropic_headers(headers, api_key=token, url=url)
+    elif vendor == "gemini":
+        headers["x-goog-api-key"] = token
+    else:
+        headers["Authorization"] = f"Bearer {token}"
+    return urllib.request.Request(url, headers=headers, method="GET")
+
+
+def _fetch_json_request(
+    request: urllib.request.Request,
+    timeout_sec: float,
+    opener: Callable[..., Any] | None,
+) -> Any:
+    if opener is not None:
+        with opener(request, timeout=timeout_sec) as response:
+            raw = response.read(_MAX_FEED_BYTES + 1)
+    else:
+        custom = urllib.request.build_opener(_SafeRedirectHandler()) if _STDLIB_URLOPEN is urllib.request.urlopen else None
+        open_fn = custom.open if custom is not None else _STDLIB_URLOPEN
+        with open_fn(request, timeout=timeout_sec) as response:
+            raw = response.read(_MAX_FEED_BYTES + 1)
+    if isinstance(raw, (bytes, bytearray)):
+        if len(raw) > _MAX_FEED_BYTES:
+            raise ValueError(f"Vendor models response exceeded {_MAX_FEED_BYTES} bytes.")
+        text = raw.decode("utf-8", errors="replace")
+    else:
+        text = str(raw)
+    return json.loads(text)
+
+
+def probe_vendor_api_models(
+    *,
+    env: Mapping[str, str] | None = None,
+    credentials_path: Path | None = None,
+    timeout_sec: float = DEFAULT_VENDOR_PROBE_TIMEOUT_SEC,
+    opener: Callable[..., Any] | None = None,
+) -> list[ModelCatalogEntry]:
+    """Query configured first-party ``/models`` endpoints; failures on one vendor leave others intact."""
+    resolved_env = _vendor_probe_env(env, credentials_path)
+    discovered: list[ModelCatalogEntry] = []
+    seen_ids: set[str] = set()
+    for vendor, url, env_keys in _VENDOR_API_SOURCES:
+        token = next((resolved_env.get(k, "").strip() for k in env_keys if resolved_env.get(k, "").strip()), "")
+        if not token:
+            continue
+        try:
+            req = _build_vendor_models_request(vendor, url, token)
+            payload = _fetch_json_request(req, timeout_sec, opener)
+            for entry in parse_vendor_models_payload(vendor, payload):
+                if entry["id"] not in seen_ids:
+                    seen_ids.add(entry["id"])
+                    discovered.append(entry)
+        except (OSError, ValueError, RecursionError):
+            continue
+    return discovered
+
+
 def _apply_cli_models(models: list[ModelCatalogEntry], cli_models: CliModels) -> list[ModelCatalogEntry]:
     """Make each CLI-reported provider list exactly the CLI's models; other providers are untouched."""
     by_id = {entry["id"]: entry for entry in models}
@@ -756,6 +897,8 @@ class _CatalogCache(TypedDict):
     feed_efforts: NotRequired[dict[str, list[str]]]
     # {provider: {model_id: speed tiers}} the subscription CLIs advertise (Codex's ``additional_speed_tiers``).
     cli_speeds: NotRequired[CliModels]
+    # Models discovered from configured first-party vendor ``/models`` endpoints.
+    vendor_models: NotRequired[list[ModelCatalogEntry]]
 
 
 def _read_cli_models(raw: Any) -> CliModels:
@@ -773,9 +916,29 @@ def _read_cli_models(raw: Any) -> CliModels:
 _CACHE_REQUIRED_KEYS = ("cli_models", "cli_declared", "feed_efforts", "cli_speeds")
 
 
+def _read_catalog_entries(raw: Any) -> list[ModelCatalogEntry]:
+    entries: list[ModelCatalogEntry] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            continue
+        entries.append({
+            "id": item["id"],
+            "label": str(item.get("label") or item["id"]),
+            "family": str(item.get("family") or "other"),
+            "providers": [str(p) for p in item.get("providers", []) if isinstance(p, str)],
+            "status": "synced",
+            "cost_tier": item.get("cost_tier") if item.get("cost_tier") in ("flagship", "standard", "eco") else "standard",
+            "rank": int(item.get("rank", 50)),
+            "efforts": list(DEFAULT_EFFORTS),
+            "default_effort": str(item.get("default_effort") or "high"),
+            "provider_efforts": {},
+        })
+    return entries
+
+
 def _read_catalog_cache(path: Path) -> _CatalogCache:
     empty: _CatalogCache = {"fetched_at": None, "models": [], "retired_ids": [], "cli_models": {}, "last_error": None,
-                            "cli_declared": {}, "feed_efforts": {}, "cli_speeds": {}}
+                            "cli_declared": {}, "feed_efforts": {}, "cli_speeds": {}, "vendor_models": []}
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, OSError, ValueError, RecursionError):
@@ -792,33 +955,17 @@ def _read_catalog_cache(path: Path) -> _CatalogCache:
     if not isinstance(raw_retired, list):
         raw_retired = []
     retired = [item for item in raw_retired if isinstance(item, str)]
-    raw_models = payload.get("models")
-    entries: list[ModelCatalogEntry] = []
-    for item in raw_models if isinstance(raw_models, list) else []:
-        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
-            continue
-        entries.append({
-            "id": item["id"],
-            "label": str(item.get("label") or item["id"]),
-            "family": str(item.get("family") or "other"),
-            "providers": [str(p) for p in item.get("providers", []) if isinstance(p, str)],
-            "status": "synced",
-            "cost_tier": item.get("cost_tier") if item.get("cost_tier") in ("flagship", "standard", "eco") else "standard",
-            "rank": int(item.get("rank", 50)),
-            "efforts": list(DEFAULT_EFFORTS),
-            "default_effort": str(item.get("default_effort") or "high"),
-            "provider_efforts": {},
-        })
     last_error = payload.get("last_error")
     return {
         "fetched_at": fetched,
-        "models": entries,
+        "models": _read_catalog_entries(payload.get("models")),
         "retired_ids": retired,
         "cli_models": _read_cli_models(payload.get("cli_models")),
         "last_error": last_error if isinstance(last_error, str) else None,
         "cli_declared": _read_effort_map(payload.get("cli_declared")),
         "feed_efforts": _read_effort_map(payload.get("feed_efforts")),
         "cli_speeds": _read_cli_models(payload.get("cli_speeds")),
+        "vendor_models": _read_catalog_entries(payload.get("vendor_models")),
     }
 
 
@@ -862,56 +1009,22 @@ def _merge_catalog(synced: list[ModelCatalogEntry], retired_ids: Sequence[str] =
     return merged
 
 
-def sync_model_catalog(
+_UNSET_CODEX_PATH: Any = object()
+_UNSET_DECLARED_PROBE: Any = object()
+
+
+def _collect_local_and_vendor_probes(
+    previous: _CatalogCache,
     *,
-    force: bool = False,
-    cache_path: str | Path | None = None,
-    source_url: str = DEFAULT_CATALOG_SOURCE_URL,
-    timeout_sec: float = DEFAULT_SYNC_TIMEOUT_SEC,
-    fetcher: Callable[[str, float], bytes | str | Mapping[str, Any]] | None = None,
-    now_fn: Callable[[], float] = time.time,
     cli_probe: Callable[[], CliModels] | None = None,
     declared_probe: Callable[[], dict[str, list[str]]] | None = None,
     speed_probe: Callable[[], CliModels] | None = None,
-) -> dict[str, Any]:
-    """Fetch the public model feed once per 24h; models the feed has retired are hidden, failures are kept in the cache.
-
-    ``cli_probe`` (``probe_cli_models`` in the Studio server) refreshes the subscription CLIs' own model lists
-    in the same pass; without it the previously cached lists are kept.
-    """
-    resolved_cache = resolve_catalog_cache_path(cache_path)
-    now = now_fn()
-    fetched_at = _read_catalog_cache(resolved_cache)["fetched_at"]
-    age_sec = None if fetched_at is None else max(0.0, now - fetched_at)
-    future = fetched_at is not None and fetched_at > now + FUTURE_TIMESTAMP_TOLERANCE_SEC
-    stale = (fetched_at is None or future
-             or (age_sec is not None and age_sec >= DAILY_SYNC_INTERVAL_SEC))
-
-    if os.environ.get("VIBEBATON_DISABLE_MODEL_SYNC") == "1" and not force:
-        return {
-            "ok": True,
-            "fetched": False,
-            "skipped_fresh": True,
-            "added_count": 0,
-            "error": None,
-            "catalog": get_model_catalog(cache_path=resolved_cache, now_fn=now_fn),
-        }
-
-    if not force and not stale:
-        return {
-            "ok": True,
-            "fetched": False,
-            "skipped_fresh": True,
-            "added_count": 0,
-            "error": None,
-            "catalog": get_model_catalog(cache_path=resolved_cache, now_fn=now_fn),
-        }
-
-    fn = fetcher or _default_fetcher
-    previous_cache = _read_catalog_cache(resolved_cache)
-    cli_models = previous_cache["cli_models"]
-    cli_declared = previous_cache.get("cli_declared", {})
-    cli_speeds = previous_cache.get("cli_speeds", {})
+    vendor_probe: Callable[[], list[ModelCatalogEntry]] | None = None,
+) -> tuple[CliModels, dict[str, list[str]], CliModels, list[ModelCatalogEntry]]:
+    cli_models = previous["cli_models"]
+    cli_declared = previous.get("cli_declared", {})
+    cli_speeds = previous.get("cli_speeds", {})
+    vendor_models = list(previous.get("vendor_models", []))
     if speed_probe is not None:
         try:
             cli_speeds = speed_probe()
@@ -927,6 +1040,117 @@ def sync_model_catalog(
             cli_declared = declared_probe()
         except Exception:
             pass
+    if vendor_probe is not None:
+        try:
+            vendor_models = list(vendor_probe())
+        except Exception:
+            pass
+    return cli_models, cli_declared, cli_speeds, vendor_models
+
+
+def refresh_local_catalog(
+    *,
+    cache_path: str | Path | None = None,
+    now_fn: Callable[[], float] = time.time,
+    cli_probe: Callable[[], CliModels] | None = probe_cli_models,
+    declared_probe: Any = _UNSET_DECLARED_PROBE,
+    speed_probe: Callable[[], CliModels] | None = probe_cli_speed_tiers,
+    vendor_probe: Callable[[], list[ModelCatalogEntry]] | None = None,
+    codex_cache_path: Any = _UNSET_CODEX_PATH,
+) -> dict[str, Any]:
+    """Refresh locally discovered CLI/vendor models without disturbing the 24h feed timestamp."""
+    resolved_cache = resolve_catalog_cache_path(cache_path)
+    previous = _read_catalog_cache(resolved_cache)
+    effective_declared = probe_cli_declared_efforts if declared_probe is _UNSET_DECLARED_PROBE else declared_probe
+    cli_models, cli_declared, cli_speeds, vendor_models = _collect_local_and_vendor_probes(
+        previous, cli_probe=cli_probe, declared_probe=effective_declared, speed_probe=speed_probe, vendor_probe=vendor_probe,
+    )
+    updated: _CatalogCache = {
+        **previous,
+        "cli_models": cli_models,
+        "cli_declared": cli_declared,
+        "cli_speeds": cli_speeds,
+        "vendor_models": vendor_models,
+    }
+    if updated != previous:
+        try:
+            with _CACHE_LOCK:
+                _write_catalog_cache(resolved_cache, updated)
+        except OSError:
+            pass
+    return get_model_catalog(cache_path=resolved_cache, now_fn=now_fn, codex_cache_path=codex_cache_path)
+
+
+def sync_model_catalog(
+    *,
+    force: bool = False,
+    cache_path: str | Path | None = None,
+    source_url: str = DEFAULT_CATALOG_SOURCE_URL,
+    timeout_sec: float = DEFAULT_SYNC_TIMEOUT_SEC,
+    fetcher: Callable[[str, float], bytes | str | Mapping[str, Any]] | None = None,
+    now_fn: Callable[[], float] = time.time,
+    cli_probe: Callable[[], CliModels] | None = None,
+    declared_probe: Callable[[], dict[str, list[str]]] | None = None,
+    speed_probe: Callable[[], CliModels] | None = None,
+    vendor_probe: Callable[[], list[ModelCatalogEntry]] | None = None,
+    codex_cache_path: Any = _UNSET_CODEX_PATH,
+) -> dict[str, Any]:
+    """Fetch the public model feed once per 24h; models the feed has retired are hidden, failures are kept in the cache.
+
+    ``cli_probe`` (``probe_cli_models`` in the Studio server) refreshes the subscription CLIs' own model lists
+    and ``vendor_probe`` queries configured first-party ``/models`` endpoints.
+    """
+    resolved_cache = resolve_catalog_cache_path(cache_path)
+    now = now_fn()
+    previous_cache = _read_catalog_cache(resolved_cache)
+    fetched_at = previous_cache["fetched_at"]
+    age_sec = None if fetched_at is None else max(0.0, now - fetched_at)
+    future = fetched_at is not None and fetched_at > now + FUTURE_TIMESTAMP_TOLERANCE_SEC
+    stale = (fetched_at is None or future
+             or (age_sec is not None and age_sec >= DAILY_SYNC_INTERVAL_SEC))
+
+    if os.environ.get("VIBEBATON_DISABLE_MODEL_SYNC") == "1" and not force:
+        return {
+            "ok": True,
+            "fetched": False,
+            "skipped_fresh": True,
+            "added_count": 0,
+            "error": None,
+            "catalog": get_model_catalog(cache_path=resolved_cache, now_fn=now_fn, codex_cache_path=codex_cache_path),
+        }
+
+    before_ids = {
+        m["id"]
+        for m in get_model_catalog(cache_path=resolved_cache, now_fn=now_fn, codex_cache_path=codex_cache_path)["models"]
+    }
+
+    if not force and not stale:
+        if any(probe is not None for probe in (cli_probe, declared_probe, speed_probe, vendor_probe)):
+            catalog = refresh_local_catalog(
+                cache_path=resolved_cache,
+                now_fn=now_fn,
+                cli_probe=cli_probe,
+                declared_probe=declared_probe,
+                speed_probe=speed_probe,
+                vendor_probe=vendor_probe,
+                codex_cache_path=codex_cache_path,
+            )
+        else:
+            catalog = get_model_catalog(cache_path=resolved_cache, now_fn=now_fn, codex_cache_path=codex_cache_path)
+        after_ids = {m["id"] for m in catalog["models"]}
+        return {
+            "ok": True,
+            "fetched": False,
+            "skipped_fresh": True,
+            "added_count": len(after_ids - before_ids),
+            "error": None,
+            "catalog": catalog,
+        }
+
+    fn = fetcher or _default_fetcher
+    cli_models, cli_declared, cli_speeds, vendor_models = _collect_local_and_vendor_probes(
+        previous_cache, cli_probe=cli_probe, declared_probe=declared_probe, speed_probe=speed_probe, vendor_probe=vendor_probe,
+    )
     try:
         raw = fn(source_url, timeout_sec)
         payload = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw) if not isinstance(raw, Mapping) else raw
@@ -962,14 +1186,16 @@ def sync_model_catalog(
                 resolved_cache,
                 {"fetched_at": now, "models": discovered, "retired_ids": retired_ids,
                  "cli_models": cli_models, "last_error": None,
-                 "cli_declared": cli_declared, "feed_efforts": feed_efforts, "cli_speeds": cli_speeds},
+                 "cli_declared": cli_declared, "feed_efforts": feed_efforts,
+                 "cli_speeds": cli_speeds, "vendor_models": vendor_models},
             )
-        catalog = get_model_catalog(cache_path=resolved_cache, now_fn=now_fn)
+        catalog = get_model_catalog(cache_path=resolved_cache, now_fn=now_fn, codex_cache_path=codex_cache_path)
+        after_ids = {m["id"] for m in catalog["models"]}
         return {
             "ok": True,
             "fetched": True,
             "skipped_fresh": False,
-            "added_count": len(discovered),
+            "added_count": len(after_ids - before_ids),
             "error": None,
             "catalog": catalog,
         }
@@ -980,7 +1206,8 @@ def sync_model_catalog(
                 previous = _read_catalog_cache(resolved_cache)
                 _write_catalog_cache(
                     resolved_cache,
-                    {**previous, "cli_models": cli_models, "cli_declared": cli_declared, "cli_speeds": cli_speeds,
+                    {**previous, "cli_models": cli_models, "cli_declared": cli_declared,
+                     "cli_speeds": cli_speeds, "vendor_models": vendor_models,
                      "last_error": str(exc) or type(exc).__name__},
                 )
         except OSError:
@@ -991,22 +1218,52 @@ def sync_model_catalog(
             "skipped_fresh": False,
             "added_count": 0,
             "error": str(exc),
-            "catalog": get_model_catalog(cache_path=resolved_cache, now_fn=now_fn),
+            "catalog": get_model_catalog(cache_path=resolved_cache, now_fn=now_fn, codex_cache_path=codex_cache_path),
         }
 
 
+def _effective_codex_cache_path(resolved_cache: Path, codex_cache_path: Any) -> Path | None:
+    if codex_cache_path is not _UNSET_CODEX_PATH:
+        return Path(codex_cache_path).resolve() if codex_cache_path is not None else None
+    if os.environ.get("VIBEBATON_DISABLE_MODEL_SYNC") == "1":
+        return None
+    if resolved_cache != resolve_catalog_cache_path(None).resolve():
+        return None
+    return _default_codex_cache_path().resolve()
+
+
 @functools.lru_cache(maxsize=8)
-def _catalog_snapshot(path: Path, _revision: tuple[int, int] | None) -> tuple[dict[str, Any], float | None, str | None]:
+def _catalog_snapshot(
+    path: Path,
+    _revision: tuple[int, int] | None,
+    codex_path: Path | None = None,
+    _codex_revision: tuple[int, int] | None = None,
+) -> tuple[dict[str, Any], float | None, str | None]:
     """Combine the bundled catalog and the current on-disk revision once."""
     cached = _read_catalog_cache(path)
+    cli_models = cached["cli_models"]
+    cli_speeds = cached.get("cli_speeds", {})
+    if codex_path is not None and _codex_revision is not None:
+        try:
+            codex_payload = json.loads(codex_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            codex_payload = None
+        if codex_payload is not None:
+            live_codex = parse_codex_models_cache(codex_payload)
+            if live_codex:
+                cli_models = {**cli_models, "codex_sub": live_codex}
+            live_speeds = parse_codex_speed_tiers(codex_payload)
+            if live_speeds:
+                cli_speeds = {**cli_speeds, "codex_sub": live_speeds}
+    synced_entries = [*cached["models"], *cached.get("vendor_models", [])]
     models = resolve_catalog_efforts(
         _rank_catalog(
-            _apply_cli_models(_merge_catalog(cached["models"], cached["retired_ids"]), cached["cli_models"]),
+            _apply_cli_models(_merge_catalog(synced_entries, cached["retired_ids"]), cli_models),
         ),
-        cli_models=cached["cli_models"],
+        cli_models=cli_models,
         cli_declared=cached.get("cli_declared", {}),
         feed_efforts=cached.get("feed_efforts", {}),
-        cli_speeds=cached.get("cli_speeds", {}),
+        cli_speeds=cli_speeds,
     )
     snapshot = {
         "models": models,
@@ -1021,10 +1278,12 @@ def get_model_catalog(
     *,
     cache_path: str | Path | None = None,
     now_fn: Callable[[], float] = time.time,
+    codex_cache_path: Any = _UNSET_CODEX_PATH,
 ) -> dict[str, Any]:
     """Return the ranked catalog with freshness metadata for the current request."""
     requested_path = resolve_catalog_cache_path(cache_path)
     resolved_cache = requested_path.resolve()
+    resolved_codex = _effective_codex_cache_path(resolved_cache, codex_cache_path)
     # Serialize with sync's atomic replacement and avoid duplicate builds on concurrent cold reads.
     with _CACHE_LOCK:
         try:
@@ -1032,7 +1291,14 @@ def get_model_catalog(
             revision = (stat.st_mtime_ns, stat.st_size)
         except OSError:
             revision = None
-        snapshot, fetched_at, last_error = _catalog_snapshot(resolved_cache, revision)
+        codex_revision: tuple[int, int] | None = None
+        if resolved_codex is not None:
+            try:
+                cstat = resolved_codex.stat()
+                codex_revision = (cstat.st_mtime_ns, cstat.st_size)
+            except OSError:
+                codex_revision = None
+        snapshot, fetched_at, last_error = _catalog_snapshot(resolved_cache, revision, resolved_codex, codex_revision)
 
     now = now_fn()
     age_sec = None if fetched_at is None else round(max(0.0, now - fetched_at), 1)
@@ -1060,14 +1326,23 @@ def start_daily_sync(
     cli_probe: Callable[[], CliModels] = probe_cli_models,
     declared_probe: Callable[[], dict[str, list[str]]] | None = None,
     speed_probe: Callable[[], CliModels] | None = None,
+    vendor_probe: Callable[[], list[ModelCatalogEntry]] | None = None,
 ) -> threading.Thread | None:
     """Check right away and then hourly in a daemon thread; ``sync_model_catalog`` only fetches once 24h old."""
     if os.environ.get("VIBEBATON_DISABLE_MODEL_SYNC") == "1":
         return None
     wait = wait_fn or (lambda event, seconds: event.wait(seconds))
+    real_cli = cli_probe is probe_cli_models
+    effective_declared = declared_probe if declared_probe is not None else (probe_cli_declared_efforts if real_cli else None)
+    effective_speed = speed_probe if speed_probe is not None else (probe_cli_speed_tiers if real_cli else None)
+    effective_vendor_probe = (
+        vendor_probe if vendor_probe is not None
+        else (probe_vendor_api_models if real_cli and fetcher is None else None)
+    )
     kwargs: dict[str, Any] = {"cache_path": cache_path, "now_fn": now_fn, "cli_probe": cli_probe,
-                              "declared_probe": declared_probe or probe_cli_declared_efforts,
-                              "speed_probe": speed_probe or probe_cli_speed_tiers}
+                              "declared_probe": effective_declared,
+                              "speed_probe": effective_speed,
+                              "vendor_probe": effective_vendor_probe}
     if fetcher is not None:
         kwargs["fetcher"] = fetcher
 

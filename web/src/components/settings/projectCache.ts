@@ -68,6 +68,12 @@ export function invalidateProjectRoles(client: object): void {
   delete pending.rolesConfig;
 }
 
+export function invalidateProjectModelCatalog(client: object): void {
+  const { data, pending } = cacheFor(client);
+  delete data.modelCatalog;
+  delete pending.modelCatalog;
+}
+
 export function warmProjectCache(client: BatonApiClient) {
   const cached = readProjectCache(client);
   if (!cached.rolesConfig) void refreshProjectCache(client, 'rolesConfig', () => client.getRolesConfig()).catch(() => {});

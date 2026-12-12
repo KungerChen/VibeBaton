@@ -1238,6 +1238,19 @@ class TestCredentialsApi(WebServerTestCase):
         self.assertEqual(kwargs["cache_path"], self.credentials_path.resolve().parent / "model_catalog_cache.json")
         self.assertIs(kwargs["stop_event"], ui.server.shutdown_event)
 
+    def test_forced_cli_scan_refreshes_catalog_cache(self) -> None:
+        self.server.cli_model_probe = lambda: {"codex_sub": {"gpt-6.3-astra": ["low", "medium", "high"]}}
+        self.server.cli_declared_probe = lambda: {}
+        self.server.cli_speed_probe = lambda: {"codex_sub": {"gpt-6.3-astra": ["fast"]}}
+        with patch.dict(os.environ, {"VIBEBATON_DISABLE_MODEL_SYNC": "0"}):
+            scan_status, _, _ = self.send_json("/api/cli-registry/scan", {"force": True})
+            cat_status, _, cat_body = self._request(Request(self.base + "/api/models/catalog"))
+        self.assertEqual(scan_status, 200)
+        self.assertEqual(cat_status, 200)
+        by_id = {m["id"]: m for m in cat_body["models"]}
+        self.assertIn("gpt-6.3-astra", by_id)
+        self.assertIn("codex_sub", by_id["gpt-6.3-astra"]["providers"])
+
 
 class TestRFCApi(WebServerTestCase):
     def test_brainstorm_generates_a_document_that_the_check_endpoint_can_score(self) -> None:

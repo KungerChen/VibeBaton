@@ -409,8 +409,10 @@ function AppContent() {
     }
   });
 
-  useEffect(() => {
+  const lastSceneRefresh = useRef(0);
+  const refreshSceneMode = useEffectEvent(() => {
     if (mode !== 'local' || typeof client.getSceneMode !== 'function') return;
+    lastSceneRefresh.current = Date.now();
     const requests = sceneModeRequests.current;
     const requestId = ++requests.sent;
     void client.getSceneMode().then((response) => {
@@ -419,6 +421,10 @@ function AppContent() {
       setSceneMode(response);
       maybeOpenSceneOffer(response);
     }, () => {});
+  });
+
+  useEffect(() => {
+    refreshSceneMode();
   }, [client, mode, defaultsVersion, providersVersion, workspaceChangeCount]);
 
   useEffect(() => {
@@ -431,13 +437,22 @@ function AppContent() {
       refreshInbox();
       void refreshBriefing();
     }, 5000);
+    const maybeRefreshScene = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (Date.now() - lastSceneRefresh.current >= 60_000) refreshSceneMode();
+    };
     const onVisibility = () => {
-      if (document.visibilityState !== 'hidden') refreshInbox();
+      if (document.visibilityState !== 'hidden') {
+        refreshInbox();
+        maybeRefreshScene();
+      }
     };
     document.addEventListener?.('visibilitychange', onVisibility);
+    window.addEventListener?.('focus', maybeRefreshScene);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener?.('visibilitychange', onVisibility);
+      window.removeEventListener?.('focus', maybeRefreshScene);
       inboxSequence.applied = inboxSequence.sent;
       briefingSequence.applied = briefingSequence.sent;
     };

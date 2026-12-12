@@ -1,4 +1,4 @@
-import { clearProjectCache } from '../settings/projectCache';
+import { clearProjectCache, invalidateProjectModelCatalog } from '../settings/projectCache';
 import './GuidedSetupStep.css';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import {
@@ -837,6 +837,7 @@ export interface GuidedSetupStepProps {
   continueLabel?: string;
   activePrimary?: boolean;
   providersOnly?: boolean;
+  onCatalogSynced?: () => void;
 }
 
 function hasSessionApi(api: GuidedSetupApi): api is GuidedSetupApi & GuidedSessionApi {
@@ -863,7 +864,7 @@ function GuidedSetupWithSession(props: GuidedSetupStepProps & { api: GuidedSetup
 function GuidedSetupBody({
   locale, onReady, apiMode, deferInitialScan = false, initialRoles = null, initialModelOverrides = null,
   api, guidedSession, onWorkspaceChanged,
-  onReadiness, autoContinue = false, continueLabel, activePrimary = true, providersOnly = false,
+  onReadiness, autoContinue = false, continueLabel, activePrimary = true, providersOnly = false, onCatalogSynced,
 }: Omit<GuidedSetupStepProps, 'api' | 'guidedSession'> & { api: GuidedSetupApi; guidedSession: GuidedSessionState | null }) {
   const copy = MESSAGES[locale].guided.setup;
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
@@ -907,6 +908,7 @@ function GuidedSetupBody({
   const installInFlight = useRef(false);
   const [logins, setLogins] = useState<Record<string, CliLoginResult>>({});
   const [workspaceFeedback, setWorkspaceFeedback] = useState<string | null>(null);
+  const [modelsFeedback, setModelsFeedback] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const busyGeneration = useRef(0);
   const [error, setError] = useState<string | null>(null);
@@ -924,6 +926,10 @@ function GuidedSetupBody({
     }
   }, [locale]);
 
+  const applyRemoteCatalog = useCallback((catalog: ModelCatalogResponse) => {
+    setModelCatalog(catalog);
+  }, []);
+
   /** Resolves with the scan it applied, or undefined when a newer scan or an unmount replaced it. */
   /** `force` asks the server for a fresh scan instead of a recent one (explicit rescans and sign-in refreshes). */
   const scanRegistry = useCallback((repoPath?: string, force = false): Promise<CliRegistryScanResponse | undefined> => {
@@ -940,6 +946,15 @@ function GuidedSetupBody({
       setInstallOpen((current) => current && result.scan.drivers.some((entry) => entry.id === current && entry.status === 'missing') ? current : null);
       setHttpApiKeysPresent(result.scan.http_api_keys_present);
       setLineup(result.lineup);
+      if (force) {
+        invalidateProjectModelCatalog(api);
+        const catalogPromise = api.getModelCatalog?.();
+        if (catalogPromise) {
+          void catalogPromise.then((catalog) => {
+            if (mounted.current && catalog) applyRemoteCatalog(catalog);
+          }).catch(() => {});
+        }
+      }
       return result;
     }).finally(() => {
       if (scanInFlight.current?.promise === promise) {
@@ -949,7 +964,7 @@ function GuidedSetupBody({
     });
     scanInFlight.current = { path: repoPath, generation, promise };
     return promise;
-  }, [api]);
+  }, [api, applyRemoteCatalog]);
 
   useEffect(() => {
     mounted.current = true;
@@ -976,9 +991,24 @@ function GuidedSetupBody({
     return () => window.removeEventListener('focus', onFocus);
   }, [locale, scanRegistry]);
 
-  const applyRemoteCatalog = useCallback((catalog: ModelCatalogResponse) => {
-    setModelCatalog(catalog);
-  }, []);
+  const syncModels = useCallback(() => {
+    if (typeof api.syncModelCatalog !== 'function') return Promise.resolve();
+    const syncCatalog = api.syncModelCatalog;
+    return run('syncModels', async () => {
+      setModelsFeedback(null);
+      try {
+        const res = await syncCatalog(true);
+        if (!mounted.current) return;
+        if (res.catalog) applyRemoteCatalog(res.catalog);
+        invalidateProjectModelCatalog(api);
+        onCatalogSynced?.();
+        setModelsFeedback(res.ok ? copy.modelsSyncedDone(res.added_count) : copy.modelsSyncFailed);
+      } catch {
+        if (!mounted.current) return;
+        setModelsFeedback(copy.modelsSyncFailed);
+      }
+    });
+  }, [api, applyRemoteCatalog, copy, locale, onCatalogSynced, run]);
 
   const scan = useCallback((repoPath?: string) => run('scan', async () => { await scanRegistry(repoPath, true); }), [run, scanRegistry]);
 
@@ -1367,6 +1397,8 @@ function GuidedSetupBody({
       ) : null}
       <ProviderTools locale={locale} showDrivers={showDrivers} readyCount={readyCount} total={drivers.length}
         isBusy={isBusy} scanning={scanning || busy === 'load'} onScan={() => void scan(workspace?.path)}
+        onSyncModels={typeof api.syncModelCatalog === 'function' ? () => void syncModels() : undefined}
+        syncingModels={busy === 'syncModels'}
         onCollapse={() => { setDetailsOpen(false); setInstallOpen(null); }} providersOnly={providersOnly}
         driverFilter={driverFilter} setDriverFilter={setDriverFilter}
         envKeys={drivers.flatMap((driver) => driver.env_keys)} present={scanResult ? httpApiKeysPresent : null}
@@ -1384,6 +1416,7 @@ function GuidedSetupBody({
                 onInstall={() => install(driver)} onLogin={() => void login(driver)} />
             ))}
       </ProviderTools>
+      {modelsFeedback ? <p className="guided-setup__done-note" role="status">{modelsFeedback}</p> : null}
       {!providersOnly && effectiveLineup ? (
         <section className="guided-setup__card" data-ready={effectiveLineup.ready}>
           {effectiveLineup.ready ? (

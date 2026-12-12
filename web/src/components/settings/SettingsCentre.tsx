@@ -114,7 +114,7 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
         {section === 'providers' && local && <>
           {/* Most-used first: the tools and their checks, then keys, then the scan cache. */}
           <GuidedSetupStep locale={locale} api={client} providersOnly deferInitialScan={landingPending}
-            activePrimary={false} onReady={() => {}} />
+            activePrimary={false} onReady={() => {}} onCatalogSynced={onDefaultsSaved} />
           <CredentialSettings client={client} onToast={onToast} />
           <CliScanCacheSetting client={client} onToast={onToast} />
         </>}

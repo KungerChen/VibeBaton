@@ -5447,3 +5447,27 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 前端（`D:\Projects\VibeBaton-small-fixes\web`）：`npm.cmd run typecheck` 零错误、`npm.cmd run build -- --configLoader runner` 成功（5.06s）、`npm.cmd test` 178 个文件 2,773 项全部通过。
   - Python 全量（`python scripts/run_tests_parallel.py --keep-going`）：**226 个模块 3,040 项，0 失败，13 跳过，2 项并行负载超时重跑单测通过（`test_conflict_resolver_engine.py` 23.3s、`test_engine_lineage.py` 37.4s）**，耗时 1,031.9s（较 `08ed7a3` 基线 225 模块 3,027 项新增 1 个模块 +13 项用例）。
 - **提交**：用户确认后将 `fix/stream-json-and-anthropic-effort` 快进合入 `main` 并推送。
+
+<a id="20261212-live-model-catalog-refresh"></a>
+### [20261212-live-model-catalog-refresh] 修复新发布模型（如 GPT-6.3 Astra）在 Studio 不及时刷新问题
+
+- **分支与工作树**：从 `origin/main`（`8f364c5`）在干净工作树 `D:\Projects\VibeBaton-small-fixes` 开出 `fix/live-model-catalog-refresh`，未改动主工作区 `D:\Projects\VibeBaton`。
+- **根因定位（4 层）**：
+  1. 本机 `~/.codex/models_cache.json` 已包含 `gpt-6.3-astra`（`visibility="list"`、`low..ultra`、`fast` 加速档），但 `~/.vibebaton/model_catalog_cache.json` 上次拉取不足 24h 且上游 LiteLLM feed 尚未收录；`start_daily_sync` 在缓存未满 24h 时直接跳过 `probe_cli_models()`，`get_model_catalog()` 也未读取实时本地 Codex 缓存。
+  2. 原先缺少直连官方 `/models` 接口（OpenAI / Anthropic / Gemini / DeepSeek）的模型探测，仅靠每日拉取 LiteLLM feed。
+  3. [src/vibebaton/scene_mode.py](src/vibebaton/scene_mode.py) 中 `_usable_targets` 只认 `status == "latest"`，把自动发现的 `"synced"` 新代际模型（如 `gpt-6.3-astra`）全部过滤掉。
+  4. 前端「重新扫描」仅刷新 CLI 就绪状态未重读模型目录；设置页项目默认/模型组与工具页缺少「检查最新模型」手动触发与项目缓存失效；工作台（含 L0 选择器）与场景模式也未在配置版本变化或切回页签时自动刷新。
+- **修复内容**：
+  - [src/vibebaton/model_catalog.py](src/vibebaton/model_catalog.py)：
+    - 新增本地 `~/.codex/models_cache.json` 实时叠加（通过 `_effective_codex_cache_path` + `_catalog_snapshot` 的文件指纹缓存，隔离测试自定义路径与 `VIBEBATON_DISABLE_MODEL_SYNC=1`），发现新模型即刻反映在 `GET /api/models/catalog` 与排序首位（`GPT-6.3 Astra`、`openai` rank 1）。
+    - 新增 `parse_vendor_models_payload`、`probe_vendor_api_models` 与 `refresh_local_catalog`，支持用已配凭据/环境变量查询 OpenAI / Anthropic / Gemini / DeepSeek 第一方 `/models`（单家失败不影响其余厂商），并在 `_classify_remote_model` 中过滤 `transcribe`/`instruct`。
+    - 将 `"vendor_models"` 写入缓存结构（复用 `_read_catalog_entries`，不列入 `_CACHE_REQUIRED_KEYS` 以兼容既有缓存），允许 `<24h` 缓存下的 `sync_model_catalog` 跳过远程 LiteLLM feed 的同时照常刷新本地 CLI 与官方 `/models` 探针，并按前后模型 ID 差集统计 `added_count`；`start_daily_sync` 仅在真实 `probe_cli_models` 且无自定义 `fetcher` 时挂载默认真实探针。
+  - [src/vibebaton/scene_mode.py](src/vibebaton/scene_mode.py)：从 `BUNDLED_MODELS` 提取各家族 `_FAMILY_LATEST_FLOOR`，`_is_usable_entry` 允许不低于该代际版本号的 `"synced"` 模型进入场景表可选项，同时继续排除旧代际 `"synced"` 模型。
+  - [src/vibebaton/web_server.py](src/vibebaton/web_server.py)：抽出 `_catalog_probe_kwargs`，为 `POST /api/models/catalog/sync` 和后台 `start_daily_sync` 接入 `vendor_probe`；当 `POST /api/cli-registry/scan` 带 `force: true` 时调用 `refresh_local_catalog` 同步刷新本地 CLI 模型目录。
+  - 前端：[web/src/components/settings/projectCache.ts](web/src/components/settings/projectCache.ts)（新增 `invalidateProjectModelCatalog`）、[web/src/components/settings/ProviderTools.tsx](web/src/components/settings/ProviderTools.tsx) & [web/src/components/guided/GuidedSetupStep.tsx](web/src/components/guided/GuidedSetupStep.tsx)（接入「检查最新模型」按钮与状态反馈，强扫后失效并重拉目录）、[web/src/components/settings/ProjectDefaults.tsx](web/src/components/settings/ProjectDefaults.tsx) & [web/src/components/settings/SettingsCentre.tsx](web/src/components/settings/SettingsCentre.tsx)（响应版本失效缓存并在 `#settings-roles` 提供刷新入口）、[web/src/components/guided/GuidedBrainstormStep.tsx](web/src/components/guided/GuidedBrainstormStep.tsx) & [web/src/components/guided/GuidedWorkbench.tsx](web/src/components/guided/GuidedWorkbench.tsx) & [web/src/App.tsx](web/src/App.tsx)（在版本变化及 60s 节流的切回窗口/可见性事件时自动刷新模型目录、L0 模型列表与场景模式，兼容无 `addEventListener` 的单测假 `window`）。
+- **验证**：
+  - 回归用例：新增 [tests/test_model_catalog.py](tests/test_model_catalog.py) `LiveModelDiscoveryTests`（3 项）、[tests/test_scene_mode.py](tests/test_scene_mode.py)（+1）、[tests/test_web_server.py](tests/test_web_server.py)（+1）、[web/src/components/settings/ProviderTools.test.ts](web/src/components/settings/ProviderTools.test.ts)（+1）、[web/src/components/guided/GuidedSetupStep.test.ts](web/src/components/guided/GuidedSetupStep.test.ts)（+1）。
+  - 实机冒烟：`model_catalog.get_model_catalog()` 实机返回 `('gpt-6.3-astra', 'GPT-6.3 Astra', ['codex_sub'], ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], ['fast'])` 为 OpenAI 第 1 位。
+  - 前端：`npm.cmd run typecheck` 零错误、`npm.cmd test` **178 个文件 2,775 项全通过**、`npm.cmd run build -- --configLoader runner` 构建成功（4.96s）。
+  - Python 全量（`python scripts/run_tests_parallel.py --keep-going`）：**226 个模块 3,045 项，0 失败，13 跳过，1 项并行超时重跑单测通过（`test_conflict_resolver_engine.py` 27.6s）**，耗时 803.1s。
+- **待用户确认**：待用户确认后将 `fix/live-model-catalog-refresh` 合入 `main` 并推送（主工作区重启 `7860` Studio 并构建 `web/dist` 后即可立即看到 `GPT-6.3 Astra`）。

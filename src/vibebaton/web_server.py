@@ -332,6 +332,28 @@ def _model_catalog_cache_path(credentials_path: Path | None) -> Path:
     return base.parent / "model_catalog_cache.json"
 
 
+def _catalog_probe_kwargs(server: Any, *, include_vendor: bool = True) -> dict[str, Any]:
+    cli_probe = getattr(server, "cli_model_probe", model_catalog.probe_cli_models)
+    real_cli = cli_probe is model_catalog.probe_cli_models
+    fetcher = getattr(server, "pricing_fetcher", None)
+    kwargs: dict[str, Any] = {
+        "cli_probe": cli_probe,
+        # Ask the real CLIs for their declared efforts only alongside the real model probe.
+        "declared_probe": getattr(server, "cli_declared_probe", None) or (
+            model_catalog.probe_cli_declared_efforts if real_cli else None
+        ),
+        "speed_probe": getattr(server, "cli_speed_probe", None) or (
+            model_catalog.probe_cli_speed_tiers if real_cli else None
+        ),
+    }
+    if include_vendor:
+        vendor_probe = getattr(server, "vendor_model_probe", None)
+        if vendor_probe is None and real_cli and fetcher is None:
+            vendor_probe = lambda: model_catalog.probe_vendor_api_models(credentials_path=server.credentials_path)
+        kwargs["vendor_probe"] = vendor_probe
+    return kwargs
+
+
 # Files that do not make a folder a project yet (for the blueprint size estimate).
 _SCAFFOLD_NAMES = re.compile(r"^(?:\.git|\.baton|\.gitignore|\.gitattributes|readme(?:\..*)?|license(?:\..*)?)$", re.IGNORECASE)
 
@@ -3500,18 +3522,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _BadRequest("force must be a boolean")
         cache_path = _model_catalog_cache_path(self.server.credentials_path)
         fetcher = getattr(self.server, "pricing_fetcher", None)
-        cli_probe = getattr(self.server, "cli_model_probe", model_catalog.probe_cli_models)
         kwargs: dict[str, Any] = {
             "force": force,
             "cache_path": cache_path,
-            "cli_probe": cli_probe,
-            # Ask the real CLIs for their declared efforts only alongside the real model probe.
-            "declared_probe": getattr(self.server, "cli_declared_probe", None) or (
-                model_catalog.probe_cli_declared_efforts if cli_probe is model_catalog.probe_cli_models else None
-            ),
-            "speed_probe": getattr(self.server, "cli_speed_probe", None) or (
-                model_catalog.probe_cli_speed_tiers if cli_probe is model_catalog.probe_cli_models else None
-            ),
+            **_catalog_probe_kwargs(self.server, include_vendor=True),
         }
         if fetcher is not None:
             kwargs["fetcher"] = fetcher
@@ -3893,7 +3907,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         force = body.get("force") is True
         with self.server.config_lock:
             _, prepared = _post_cli_registry_scan_locked(self.server, repo_path or self.server.repo_path, force)
-        self._send_json(*_run_cli_registry_scan(prepared))
+        status_code, payload = _run_cli_registry_scan(prepared)
+        if force and status_code == 200 and os.environ.get("VIBEBATON_DISABLE_MODEL_SYNC") != "1":
+            model_catalog.refresh_local_catalog(
+                cache_path=_model_catalog_cache_path(self.server.credentials_path),
+                **_catalog_probe_kwargs(self.server, include_vendor=False),
+            )
+        self._send_json(status_code, payload)
 
     @staticmethod
     def _cli_id(payload: Mapping[str, Any]) -> str:
@@ -6537,7 +6557,11 @@ class VibeBatonWebServer:
 
     def serve_forever(self) -> None:
         cache = _model_catalog_cache_path(self.server.credentials_path)
-        model_catalog.start_daily_sync(cache_path=cache, stop_event=self.server.shutdown_event)
+        model_catalog.start_daily_sync(
+            cache_path=cache,
+            stop_event=self.server.shutdown_event,
+            vendor_probe=lambda: model_catalog.probe_vendor_api_models(credentials_path=self.server.credentials_path),
+        )
         panel_ranking.start_daily_sync(
             cache_path=panel_ranking.resolve_ranking_cache_path(cache), stop_event=self.server.shutdown_event,
         )

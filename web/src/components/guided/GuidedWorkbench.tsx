@@ -2031,6 +2031,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                   labLineup={labLineup}
                   onLabLineupApplied={onLabLineupDone}
                   defaultsVersion={defaultsVersion}
+                  providersVersion={providersVersion}
                   configIsDefault={workspaceInfo?.config_is_default === true}
                   onOpenBudget={onOpenBudget}
                   sceneTable={sceneTable}

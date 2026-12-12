@@ -1260,4 +1260,23 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     await mountSetup(api, noGit, { autoContinue: true });
     expect(noGit).not.toHaveBeenCalled();
   });
+
+  test('checking latest models syncs the catalog and rescanning refreshes the catalog', async () => {
+    const getModelCatalog = vi.fn(async () => ({ ...BUILTIN_MODEL_CATALOG, cache: {} }));
+    const syncModelCatalog = vi.fn(async () => ({
+      ok: true, fetched: true, skipped_fresh: false, added_count: 0, error: null,
+      catalog: { ...BUILTIN_MODEL_CATALOG, cache: {} },
+    }));
+    const api = { ...setupApi(['ready', 'ready']), getModelCatalog, syncModelCatalog };
+    const screen = await mountSetup(api, vi.fn(), { providersOnly: true });
+    expect(syncModelCatalog).not.toHaveBeenCalled();
+    await screen.click(screen.button(MESSAGES.en.guided.setup.syncModels));
+    expect(syncModelCatalog).toHaveBeenCalledWith(true);
+    expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.modelsSyncedDone(0));
+
+    const catalogCallsBeforeScan = getModelCatalog.mock.calls.length;
+    await screen.click(screen.button(MESSAGES.en.guided.setup.rescan));
+    expect(getModelCatalog.mock.calls.length).toBeGreaterThan(catalogCallsBeforeScan);
+    await screen.unmount();
+  });
 });

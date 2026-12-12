@@ -435,3 +435,30 @@ class SceneOptionsAndNormalizationTests(unittest.TestCase):
             },
         ])
         self.assertEqual(len(table["frontend_core"]["execute"]), 4)
+
+    def test_synced_current_generation_models_are_usable_while_legacy_synced_are_excluded(self) -> None:
+        catalog = list(fixture_catalog())
+        new_flagship = {
+            "id": "gpt-6.3-astra",
+            "label": "GPT-6.3 Astra",
+            "family": "openai",
+            "providers": ["codex_sub", "openai_http"],
+            "status": "synced",
+            "cost_tier": "flagship",
+            "rank": 1,
+            "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"],
+            "default_effort": "medium",
+            "provider_efforts": {"codex_sub": ["low", "medium", "high", "xhigh", "max", "ultra"]},
+            "provider_defaults": {"codex_sub": "medium"},
+        }
+        old_synced = {
+            **new_flagship,
+            "id": "gpt-3.5-turbo",
+            "label": "GPT-3.5 Turbo",
+            "cost_tier": "eco",
+            "rank": 99,
+        }
+        snapshot = _scene_snapshot([new_flagship, *catalog, old_synced], agy_ready=False)
+        option_ids = [opt["model"] for opt in scene_mode.target_options(snapshot) if opt["provider"] == "codex_sub"]
+        self.assertIn("gpt-6.3-astra", option_ids)
+        self.assertNotIn("gpt-3.5-turbo", option_ids)

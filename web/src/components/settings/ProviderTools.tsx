@@ -43,6 +43,8 @@ interface ProviderToolsProps {
   isBusy: boolean;
   scanning: boolean;
   onScan(): void;
+  onSyncModels?: () => void;
+  syncingModels?: boolean;
   onCollapse(): void;
   providersOnly: boolean;
   driverFilter: DriverFilter;
@@ -54,7 +56,8 @@ interface ProviderToolsProps {
   children: ReactNode;
 }
 
-export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, scanning, onScan, onCollapse,
+export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, scanning, onScan,
+  onSyncModels, syncingModels = false, onCollapse,
   providersOnly, driverFilter, setDriverFilter, envKeys, present, doctorProviders, doctorRole, children }: ProviderToolsProps) {
   const copy = MESSAGES[locale].guided.setup;
   const settings = MESSAGES[locale].settings;
@@ -74,6 +77,11 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
               <button type="button" className="guided-setup__button" disabled={isBusy} onClick={onScan}>
                 {scanning ? copy.scanning : copy.rescan}
               </button>
+              {onSyncModels ? (
+                <button type="button" className="guided-setup__button" disabled={isBusy} onClick={onSyncModels}>
+                  {syncingModels ? copy.syncingModels : copy.syncModels}
+                </button>
+              ) : null}
               {!providersOnly && readyCount > 0 ? <button type="button" className="guided-setup__button"
                 onClick={onCollapse}>
                 {MESSAGES[locale].glossary.close}
