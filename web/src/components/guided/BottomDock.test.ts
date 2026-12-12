@@ -3,10 +3,12 @@ import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { ApiError, type GateReceipt, type RelayTimelineResponse, type RunArtifactResponse } from '../../api/client';
+import type { LiveOutputChunk } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { parseHash } from '../../lib/hashRoute';
 import { dispatchLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
 import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { findAncestor } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
 import {
   BottomDock, DOCK_OPEN_KEY, DOCK_TAB_KEY, LANDING_IDS, isDockMounted, modelCalls, type BottomDockProps,
@@ -589,6 +591,209 @@ describe('dock interactions', () => {
     expect(dock.storage.setItem).not.toHaveBeenCalled();
     expect(navigate).not.toHaveBeenCalled();
     expect(note).not.toHaveBeenCalled();
+  });
+
+  describe('live output of a running call', () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    const live = MESSAGES.en.guided.liveOutput;
+    const savedReply: RunArtifactResponse = { run_id: 'run-abc123', artifact_key: 'plan_attempt_1',
+      output: { text: 'Saved reply', truncated: false, bytes: 11 }, prompt: null };
+
+    function liveChunk(text: string, offset: number, extra: Partial<LiveOutputChunk> = {}): LiveOutputChunk {
+      return {
+        call: { id: 2, artifact_key: 'plan_attempt_1', role: 'tactical_planner', model: 'sonnet', task_id: null,
+          milestone_id: null, started_at: 101 },
+        running: true, available: true, offset, text, eof: true, reset: false, capped: false, ...extra,
+      };
+    }
+
+    /** A dock on the Terminal tab whose live answers the test hands out one by one. */
+    async function liveDock(extra: Partial<BottomDockProps> = {}) {
+      vi.useFakeTimers();
+      const waiting: { resolve(value: LiveOutputChunk): void; reject(reason: Error): void }[] = [];
+      const loadLiveOutput = vi.fn((_call: number, _offset: number, _raw: boolean) =>
+        new Promise<LiveOutputChunk>((resolve, reject) => { waiting.push({ resolve, reject }); }));
+      const loadArtifact = vi.fn().mockResolvedValue(savedReply);
+      const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' },
+        { loadArtifact, loadLiveOutput, ...extra });
+      const all = (predicate: (el: TestElement) => boolean) => collectElements(dock.container, predicate);
+      const press = async (el: TestElement) => { await act(async () => { (propsOf(el).onClick as () => void)(); }); };
+      return {
+        ...dock, loadLiveOutput, loadArtifact, press,
+        open: (eventId: number) => press(dock.one((el) => el.getAttribute('data-call') === String(eventId))),
+        row: (eventId: number) => dock.one((el) => el.getAttribute('data-call') === String(eventId)),
+        async answer(value: LiveOutputChunk | Error) {
+          const next = waiting.shift();
+          assert(next, 'Expected a live request on its way');
+          await act(async () => { if (value instanceof Error) next.reject(value); else next.resolve(value); });
+        },
+        tick: (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); }),
+        artifact: () => dock.one((el) => el.getAttribute('data-field') === 'artifact'),
+        liveView: () => all((el) => el.getAttribute('data-field') === 'live-output')[0],
+        liveText: () => all((el) => el.getAttribute('data-field') === 'live-output-text')[0],
+        tabs: () => all((el) => el.getAttribute('role') === 'tab').map((el) => el.getAttribute('data-tab')),
+      };
+    }
+
+    test('opening a running call follows its output inside the Terminal panel and reads no saved output', async () => {
+      const dock = await liveDock();
+      expect(dock.loadLiveOutput).not.toHaveBeenCalled();
+
+      await dock.open(2);
+      expect(dock.loadLiveOutput.mock.calls).toEqual([[2, 0, false]]);
+      expect(dock.row(2).getAttribute('aria-pressed')).toBe('true');
+      expect(dock.artifact().textContent).toBe(relay.handoff.loading);
+      expect(dock.liveView()).toBeUndefined();
+
+      // The call runs: the view takes over and reads the call itself, every two seconds.
+      await dock.answer(liveChunk('thinking\n', 9));
+      expect(dock.loadLiveOutput.mock.calls.at(-1)).toEqual([2, 0, false]);
+      await dock.answer(liveChunk('thinking\n', 9));
+      const view = dock.liveView();
+      assert(view, 'Expected the live output');
+      expect(view.getAttribute('data-mode')).toBe('call');
+      expect(dock.liveText()?.textContent).toBe('thinking\n');
+      // It sits in the output area of the Terminal tab's own panel, beside the list of calls.
+      expect(dock.artifact().contains(view)).toBe(true);
+      const panel = findAncestor(view, (el) => el.getAttribute('role') === 'tabpanel');
+      expect(panel?.getAttribute('data-tab')).toBe('terminal');
+      expect(dock.container.contains(dock.row(2))).toBe(true);
+
+      await dock.tick(2000);
+      expect(dock.loadLiveOutput.mock.calls.at(-1)).toEqual([2, 9, false]);
+      await dock.answer(liveChunk('writing the plan\n', 26));
+      expect(dock.liveText()?.textContent).toBe('thinking\nwriting the plan\n');
+
+      expect(dock.loadArtifact).not.toHaveBeenCalled();
+      expect(dock.tabs()).toEqual(['timeline', 'terminal', 'gates', 'relay']);
+    });
+
+    test('an ended call keeps its text and says so; opening it again reads its saved output', async () => {
+      const dock = await liveDock();
+      await dock.open(2);
+      await dock.answer(liveChunk('', 0));
+      await dock.answer(liveChunk('last line\n', 10));
+      await dock.tick(2000);
+      // The call succeeded and its live file was removed.
+      await dock.answer(liveChunk('', 10, { running: false, available: false }));
+      expect(dock.liveText()?.textContent).toBe('last line\n');
+      expect(dock.liveView()?.getAttribute('data-phase')).toBe('ended');
+      expect(dock.artifact().textContent).toContain(live.ended);
+      // Nothing changes by itself: no more live reads and no saved output.
+      await dock.tick(60_000);
+      expect(dock.loadLiveOutput).toHaveBeenCalledTimes(3);
+      expect(dock.loadArtifact).not.toHaveBeenCalled();
+      expect(dock.liveText()?.textContent).toBe('last line\n');
+
+      // Asked again, the call no longer runs, so its saved output is read. The text stays until the answer.
+      await dock.open(2);
+      expect(dock.liveText()?.textContent).toBe('last line\n');
+      await dock.answer(liveChunk('', 0, { running: false, available: false }));
+      expect(dock.loadArtifact.mock.calls).toEqual([['plan_attempt_1']]);
+      expect(dock.liveView()).toBeUndefined();
+      expect(dock.artifact().textContent).toContain('Saved reply');
+      await dock.tick(60_000);
+      expect(dock.loadLiveOutput).toHaveBeenCalledTimes(4);
+    });
+
+    test('a call still running when opened again stays on its live output', async () => {
+      const dock = await liveDock();
+      await dock.open(2);
+      await dock.answer(liveChunk('', 0));
+      await dock.answer(liveChunk('step 1\n', 7));
+      const text = dock.liveText();
+      await dock.open(2);
+      expect(dock.liveText()).toBe(text);
+      await dock.answer(liveChunk('step 1\n', 7));
+      // The same view goes on from where it was; it is not started over.
+      expect(dock.liveText()).toBe(text);
+      expect(dock.loadArtifact).not.toHaveBeenCalled();
+      await dock.tick(2000);
+      expect(dock.loadLiveOutput.mock.calls.at(-1)).toEqual([2, 7, false]);
+    });
+
+    test.each([
+      ['is not running', liveChunk('', 0, { running: false, available: false })],
+      ['is over and its output can still be read', liveChunk('all of it\n', 10, { running: false })],
+      ['cannot be asked about', new Error('live output is not served')],
+    ])('opening a call that %s reads its saved output', async (_case, answer) => {
+      const dock = await liveDock();
+      await dock.open(2);
+      expect(dock.loadArtifact).not.toHaveBeenCalled();
+      await dock.answer(answer);
+      expect(dock.loadArtifact.mock.calls).toEqual([['plan_attempt_1']]);
+      expect(dock.artifact().textContent).toContain('Saved reply');
+      expect(dock.liveView()).toBeUndefined();
+      expect(dock.row(2).getAttribute('aria-pressed')).toBe('true');
+      await dock.tick(60_000);
+      expect(dock.loadLiveOutput).toHaveBeenCalledTimes(1);
+    });
+
+    test.each([
+      ['that it runs', liveChunk('late\n', 5)],
+      ['that it does not run', liveChunk('', 0, { running: false, available: false })],
+    ])('an answer %s about a call left for another is dropped', async (_case, late) => {
+      const dock = await liveDock();
+      await dock.open(2);
+      await dock.open(3);
+      expect(dock.loadLiveOutput.mock.calls).toEqual([[2, 0, false], [3, 0, false]]);
+      // Call 2 answers late, but call 3 is the one on screen and still being asked about.
+      await dock.answer(late);
+      expect(dock.liveView()).toBeUndefined();
+      expect(dock.row(3).getAttribute('aria-pressed')).toBe('true');
+      expect(dock.row(2).getAttribute('aria-pressed')).toBe('false');
+      expect(dock.artifact().textContent).toBe(relay.handoff.loading);
+      expect(dock.loadArtifact).not.toHaveBeenCalled();
+      await dock.answer(liveChunk('', 0, { running: false, available: false }));
+      // Call 3 recorded no saved output, as before.
+      expect(dock.artifact().textContent).toBe(relay.notRecorded);
+      expect(dock.loadArtifact).not.toHaveBeenCalled();
+      expect(dock.loadLiveOutput).toHaveBeenCalledTimes(2);
+    });
+
+    test('leaving the Terminal tab stops the reading, and the call is opened afresh on return', async () => {
+      const dock = await liveDock();
+      await dock.open(2);
+      await dock.answer(liveChunk('', 0));
+      await dock.answer(liveChunk('step 1\n', 7));
+      const tab = (name: string) => dock.one((el) => el.getAttribute('role') === 'tab' && el.getAttribute('data-tab') === name);
+
+      await dock.press(tab('gates'));
+      expect(dock.liveView()).toBeUndefined();
+      await dock.tick(60_000);
+      expect(dock.loadLiveOutput).toHaveBeenCalledTimes(2);
+
+      await dock.press(tab('terminal'));
+      expect(dock.liveView()).toBeUndefined();
+      expect(dock.row(2).getAttribute('aria-pressed')).toBe('false');
+      expect(dock.artifact().textContent).toBe('');
+      await dock.tick(60_000);
+      expect(dock.loadLiveOutput).toHaveBeenCalledTimes(2);
+
+      // A call asked about when the tab was left is not shown later either.
+      await dock.open(2);
+      await dock.press(tab('gates'));
+      await dock.answer(liveChunk('step 1\nstep 2\n', 14));
+      await dock.press(tab('terminal'));
+      expect(dock.liveView()).toBeUndefined();
+      expect(dock.row(2).getAttribute('aria-pressed')).toBe('false');
+    });
+
+    test('a saved output opened without the live loader is unchanged by the tab', async () => {
+      const loadArtifact = vi.fn().mockResolvedValue(savedReply);
+      const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' }, { loadArtifact });
+      const press = async (el: TestElement) => { await act(async () => { (propsOf(el).onClick as () => void)(); }); };
+      const tab = (name: string) => dock.one((el) => el.getAttribute('role') === 'tab' && el.getAttribute('data-tab') === name);
+      await press(dock.one((el) => el.getAttribute('data-call') === '2'));
+      expect(loadArtifact.mock.calls).toEqual([['plan_attempt_1']]);
+      await press(tab('gates'));
+      await press(tab('terminal'));
+      // The selection and the text read earlier are still there, as before this change.
+      expect(dock.one((el) => el.getAttribute('data-call') === '2').getAttribute('aria-pressed')).toBe('true');
+      expect(dock.container.textContent).toContain('Saved reply');
+      expect(collectElements(dock.container, (el) => el.getAttribute('data-field') === 'live-output')).toEqual([]);
+    });
   });
 });
 

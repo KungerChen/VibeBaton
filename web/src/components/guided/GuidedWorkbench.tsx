@@ -62,6 +62,7 @@ import { isCompletedTask } from './signOffOutcome';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import { HandoffCard } from './HandoffCard';
 import { GateActivity } from './GateActivity';
+import { LiveCallOutput } from './LiveCallOutput';
 import { NodeDetailDrawer, taskCostReported } from './NodeDetailDrawer';
 import { manualModelsTitle, nodeModelChoice, NodeModelEditor } from './NodeModelEditor';
 import { ReadinessCapsule, readinessReasonTexts } from './ReadinessCapsule';
@@ -1172,6 +1173,10 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     ? selectedNode.id.slice(LIVE_MILESTONE_NODE_PREFIX.length) || null : null;
   const loadGateLog = typeof runClient.getRunGateLog === 'function'
     ? (id: string, key: string) => runClient.getRunGateLog(id, key) : undefined;
+  // An older client has no live output; the drawers and the dock then stay as they were.
+  const loadLiveOutput = typeof runClient.getRunLiveOutput === 'function'
+    ? (id: string, query: { target?: string; call?: number; offset: number; raw: boolean }) => runClient.getRunLiveOutput(id, query)
+    : undefined;
   const relaySelection = selectedEdge || selectedNode ? selection : null;
   // The stop after planning exists to change node models: a selected node opens in front of its card,
   // and clearing the selection shows the card again. Every other decision keeps the drawer.
@@ -2184,6 +2189,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                           taskId={decision.taskId}
                           decisionId={decision.record?.decision_id}
                           openDecisions={openDecisions}
+                          decisionBlocking={snapshot.decision_blocking}
                           approvalPolicy={policy}
                           newlyExemptDecisionIds={newlyExemptDecisionIds}
                           disabled={!runSynced || Boolean(controlsBusy)}
@@ -2218,6 +2224,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                         decisionKind={runDecision.record?.decision_kind}
                         approvalPolicy={policy}
                         openDecisions={openDecisions}
+                        decisionBlocking={snapshot.decision_blocking}
                         newlyExemptDecisionIds={newlyExemptDecisionIds}
                         client={runClient}
                         onPolicyUpdated={onPolicyUpdated}
@@ -2273,6 +2280,11 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                       } : undefined}
                     />
                     {detailTaskId ? nodeModelEditor('task', detailTaskId) : null}
+                    {detailTaskId && loadLiveOutput
+                      && ['RUNNING', 'REVIEWING'].includes(String(snapshot.tasks.find((task) => task.id === detailTaskId)?.status)) ? (
+                      <LiveCallOutput key={`${shownRunId}:${detailTaskId}`} mode="target" enabled={owner === 'task'} locale={locale}
+                        load={(offset, raw) => loadLiveOutput(shownRunId, { target: detailTaskId, offset, raw })} />
+                    ) : null}
                     {detailTaskId ? (
                       <GateActivity runId={shownRunId} scope="task" targetId={detailTaskId} locale={locale}
                         events={snapshot.events} receipts={receipts} nowSec={liveNowSec} loadLog={loadGateLog}
@@ -2293,6 +2305,11 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                         onSelectProposal={selectProposal}
                       />
                       {selectedMilestoneId ? nodeModelEditor('milestone', selectedMilestoneId) : null}
+                      {selectedMilestoneId && loadLiveOutput
+                        && snapshot.milestones.find((ms) => ms.id === selectedMilestoneId)?.status === 'RUNNING' ? (
+                        <LiveCallOutput key={`${shownRunId}:${selectedMilestoneId}`} mode="target" enabled locale={locale}
+                          load={(offset, raw) => loadLiveOutput(shownRunId, { target: selectedMilestoneId, offset, raw })} />
+                      ) : null}
                       {selectedMilestoneId ? (
                         <GateActivity runId={shownRunId} scope="milestone" targetId={selectedMilestoneId} locale={locale}
                           events={snapshot.events} receipts={receipts} nowSec={liveNowSec} loadLog={loadGateLog}
@@ -2444,6 +2461,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
             reconnecting={reconnecting}
             loadArtifact={(key) => runClient.getRunArtifact(shownRunId, key)}
             loadRelayTimeline={loadRelayTimeline}
+            loadLiveOutput={loadLiveOutput && ((call, offset, raw) => loadLiveOutput(shownRunId, { call, offset, raw }))}
           />
         ) : null}
         </TermHost>

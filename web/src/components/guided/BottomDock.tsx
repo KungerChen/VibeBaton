@@ -1,6 +1,8 @@
 import './BottomDock.css';
 import { memo, useEffect, useId, useRef, useState } from 'react';
-import { ApiError, type GateReceipt, type RelayTimelineResponse, type RunArtifactResponse } from '../../api/client';
+import {
+  ApiError, type GateReceipt, type LiveOutputChunk, type RelayTimelineResponse, type RunArtifactResponse,
+} from '../../api/client';
 import { formatDurationSec } from '../../engine/liveClock';
 import { formatLiveEventMessage, translateEventKind } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
@@ -11,6 +13,7 @@ import type { LiveRunSnapshot } from '../../types/graph';
 import { MarkdownView } from '../ui/MarkdownView';
 import { browserStorage } from './ContextDrawer';
 import { localizeGuidedError } from './guidedErrors';
+import { LiveCallOutput } from './LiveCallOutput';
 import { RelaySwimlanes } from './RelaySwimlanes';
 
 export type DockTab = 'timeline' | 'terminal' | 'gates' | 'relay';
@@ -192,6 +195,8 @@ export interface BottomDockProps {
   reconnecting?: boolean;
   loadArtifact(artifactKey: string): Promise<RunArtifactResponse>;
   loadRelayTimeline?: () => Promise<RelayTimelineResponse>;
+  /** Reads the live output of one model call by its event id. Without it, a call always opens its saved output. */
+  loadLiveOutput?: (callId: number, offset: number, raw: boolean) => Promise<LiveOutputChunk>;
 }
 
 /**
@@ -200,6 +205,7 @@ export interface BottomDockProps {
  */
 export function BottomDock({
   runId, snapshot, receipts, receiptsFailed = false, locale, signOff = false, syncStatus, reconnecting, loadArtifact, loadRelayTimeline,
+  loadLiveOutput,
 }: BottomDockProps) {
   const messages = MESSAGES[locale];
   const copy = messages.guided.dock;
@@ -212,6 +218,9 @@ export function BottomDock({
     () => Object.create(null) as Record<string, ArtifactState>,
   );
   const [relayState, setRelayState] = useState<RelayState | null>(null);
+  // The call whose live output is asked for (`live` false) or followed (`live` true).
+  const [liveCall, setLiveCall] = useState<{ id: number; live: boolean } | null>(null);
+  const liveAsk = useRef(0);
   const timeline = useRef<HTMLOListElement>(null);
   const followTimeline = useRef(true);
   const events = snapshot.events;
@@ -258,6 +267,17 @@ export function BottomDock({
     return () => { active = false; };
   }, [open, tab, runId, latestId, runStatus, loadRelayTimeline]);
 
+  // A live view ends with the Terminal tab. Its call is deselected, so opening it again asks afresh
+  // whether it still runs instead of following a call that ended meanwhile.
+  const terminalShown = open && tab === 'terminal';
+  useEffect(() => {
+    if (terminalShown || !liveCall) return;
+    liveAsk.current += 1;
+    setLiveCall(null);
+    setShownCall((shown) => (shown === liveCall.id ? null : shown));
+  }, [terminalShown, liveCall]);
+  useEffect(() => () => { liveAsk.current += 1; }, []);
+
   function toggle() {
     setDock({ open: !open, tab });
     remember(DOCK_OPEN_KEY, open ? 'closed' : 'open');
@@ -293,9 +313,29 @@ export function BottomDock({
     );
   }
 
+  /** Follow the call's live output while it runs; a call that does not run opens its saved output. */
+  function openLiveOrSavedCall(call: ModelCall, load: NonNullable<BottomDockProps['loadLiveOutput']>) {
+    setShownCall(call.eventId);
+    // A call already followed stays on screen while it is asked again.
+    setLiveCall((live) => (live?.id === call.eventId ? live : { id: call.eventId, live: false }));
+    const ask = ++liveAsk.current;
+    load(call.eventId, 0, false).then((chunk) => chunk.running, () => false).then((running) => {
+      if (ask !== liveAsk.current) return;
+      setLiveCall(running ? { id: call.eventId, live: true } : null);
+      if (!running) openCall(call);
+    });
+  }
+
   function artifactView() {
     const call = calls.find((item) => item.eventId === shownCall);
     if (!call) return null;
+    if (loadLiveOutput && liveCall?.id === call.eventId) {
+      if (!liveCall.live) return <p className="bottom-dock__muted">{relay.handoff.loading}</p>;
+      return (
+        <LiveCallOutput key={call.eventId} mode="call" enabled locale={locale}
+          load={(offset, raw) => loadLiveOutput(call.eventId, offset, raw)} />
+      );
+    }
     const state = call.artifactKey
       ? (Object.hasOwn(artifacts, call.artifactKey) ? artifacts[call.artifactKey] : undefined)
       : { phase: 'missing' as const };
@@ -375,7 +415,8 @@ export function BottomDock({
               {calls.map((call) => (
                 <li key={call.eventId}>
                   <button type="button" className="bottom-dock__call" data-call={call.eventId}
-                    aria-pressed={shownCall === call.eventId} onClick={() => openCall(call)}>
+                    aria-pressed={shownCall === call.eventId}
+                    onClick={() => (loadLiveOutput ? openLiveOrSavedCall(call, loadLiveOutput) : openCall(call))}>
                     {call.at !== null ? <time className="bottom-dock__time">{clock(call.at, locale)}</time> : null}
                     <strong>{translateRole(call.role, locale)}</strong>
                     <code>{formatProviderModel(null, call.model) || relay.unknown}</code>
