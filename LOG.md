@@ -5471,3 +5471,13 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 前端：`npm.cmd run typecheck` 零错误、`npm.cmd test` **178 个文件 2,775 项全通过**、`npm.cmd run build -- --configLoader runner` 构建成功（4.96s）。
   - Python 全量（`python scripts/run_tests_parallel.py --keep-going`）：**226 个模块 3,045 项，0 失败，13 跳过，1 项并行超时重跑单测通过（`test_conflict_resolver_engine.py` 27.6s）**，耗时 803.1s。
 - **提交**：用户确认后将 `fix/live-model-catalog-refresh`（`df4d89c`）快进合入 `main` 并推送。
+
+<a id="20261212-p27-rfc-promoted"></a>
+### [20261212-p27-rfc-promoted] Phase 27 立项、Phase 28 配额调研与旧工作树清理
+
+- **清理旧工作树**：先解除各自 `web\node_modules` Windows 联接、确认主仓库 `D:\Projects\VibeBaton\web\node_modules\vitest` 完好后，安全移除 `D:\Projects\VibeBaton-p26`、`D:\Projects\VibeBaton-p26-web` 与 `D:\Projects\VibeBaton-p26-closeout` 并执行 `git worktree prune`。
+- **Phase 28 前置配额调研**（[docs/QUOTA_RESET_SURVEY.md](docs/QUOTA_RESET_SURVEY.md)）：核实 `.baton/state.sqlite` 全部 5 次 `quota_rate_limited` 记录、`provider_quotas`、`.baton/runs/*`、`~/.codex/sessions` 与各家格式，查明 `codex_sub` `last_reason` 实为历史截断与归零不清空字段、`dsh_opencode` `#2856` 确为 stdout 误命中，定下分提供方精准休眠与硬性欠费拆分方案。
+- **立项与同步文档**：
+  - 将 Phase 26 `.baton/00_RFC.md` 归档为 [docs/RFC_STUDIO_WORKBENCH_P26.md](docs/RFC_STUDIO_WORKBENCH_P26.md) 并登记 [docs/RFC_HISTORY.md](docs/RFC_HISTORY.md)。
+  - 按 [docs/UPCOMING_PHASES_PLAN.md](docs/UPCOMING_PHASES_PLAN.md) 第 5 节立项 Phase 27「任务工作树通用预置与外部真实项目试点」（[.baton/00_RFC.md](.baton/00_RFC.md)，`rfc_checker.check_rfc_readiness` 100/100），用户确认：预置 `copy_files` 副本被改写视为越界还原并记事件、合入后外部试点目标选定为 **`AI_BOT`**。
+  - 在 `56f46f7` 打标签 `pre-rfc-p27-20261212`，并同步更新 [AGENTS.md](AGENTS.md)、[README.md](README.md) 与 [README.zh-CN.md](README.zh-CN.md)。

@@ -383,3 +383,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261212-014300-p26-local-closeout | 2026-12-12 | Phase 26 本机收尾：补齐真实样例、AGY 换行与底坞滚动修复、Windows 全量与走查通过 | [LOG.md:5406](LOG.md#20261212-014300-p26-local-closeout) | 本条提交（已快进合入 main 并推送）
 20261212-small-fixes-stream-json-and-anthropic-effort | 2026-12-12 | 两项小修：api.anthropic.com 原生 Messages 思考强度 + Claude/AGY 流式输出前提与默认模板切换 | [LOG.md:5431](LOG.md#20261212-small-fixes-stream-json-and-anthropic-effort) | 本条提交（已快进合入 main 并推送）
 20261212-live-model-catalog-refresh | 2026-12-12 | 修复新发布模型（GPT-6.3 Astra 等）不及时刷新：实时 Codex 叠加、官方 /models 探针、场景过滤与前端刷新 | [LOG.md:5451](LOG.md#20261212-live-model-catalog-refresh) | 本条提交（已快进合入 main 并推送）
+20261212-p27-rfc-promoted | 2026-12-12 | Phase 27 立项（AI_BOT 试点）、Phase 28 配额调研、旧工作树清理与文档同步 | [LOG.md:5475](LOG.md#20261212-p27-rfc-promoted) | 本条提交（已快进合入 main 并推送）

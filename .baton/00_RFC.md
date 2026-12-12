@@ -1,6 +1,6 @@
 # VibeBaton Studio Workbench, Phase 27: 任务工作树通用预置与外部真实项目试点
 
-- **状态**：草稿（2026-12-12，待用户确认后立项生效）。Phase 26 的 RFC 已归档为 [docs/RFC_STUDIO_WORKBENCH_P26.md](../docs/RFC_STUDIO_WORKBENCH_P26.md)。
+- **状态**：已立项生效（2026-12-12，用户已确认设计决策并指定外部试点目标为 `AI_BOT`）。Phase 26 的 RFC 已归档为 [docs/RFC_STUDIO_WORKBENCH_P26.md](../docs/RFC_STUDIO_WORKBENCH_P26.md)。
 - **来源**：`docs/UPCOMING_PHASES_PLAN.md` 第 5 节。
 - **代码事实**：按 `main`（`56f46f7`）核对。实现与审查以符号名为准。
 - **施工方式**：不自举。宿主（Fable 5.2 High）定计划并终审；核心实现交 Opus 5.5 XHigh，批量工作与测试交 Opus 5.5 Medium，代码审查交 Fable 5.2 Medium。见 `docs/UPCOMING_PHASES_PLAN.md` 8.2。
@@ -104,7 +104,7 @@ npm --prefix web run typecheck
 npm --prefix web run build -- --configLoader runner
 ```
 
-## 待用户确认的设计决策
+## 已确认的设计决策
 
-1. **`.env.test` 等副本被任务改写后的处置**：本草案采用「视为越界改动并还原+记事件，不计入提交」（推荐）；若希望允许某些测试中动态追加配置，可在后续单设开关。
-2. **外部试点目标仓库选型**：待 Phase 27 合入 `main` 后，人工验收试点拟优先选用您指定的一个外部真实项目（如 `WorkSchedule`、`PMP Navigator` 或 `AI_BOT`），确认后再开启实操试点。
+1. **`.env.test` 等副本被任务改写后的处置**：视为越界改动，自动还原初始预置字节并记录 `preset_file_modified_reverted` 事件，绝不提交进分支（2026-12-12 用户确认）。
+2. **外部试点目标仓库**：Phase 27 合入 `main` 后，人工验收试点正式选定 **`AI_BOT`**（2026-12-12 用户确认）。
