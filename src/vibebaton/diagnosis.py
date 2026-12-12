@@ -901,6 +901,38 @@ def planner_retry_model(events: list[dict[str, Any]]) -> str | None:
     return None
 
 
+# The two model keys each node kind carries in its node_model_updated payload, in payload order.
+NODE_MODEL_FIELDS = {"task": ("execute_model", "review_model"), "milestone": ("review_model", "fix_model")}
+
+
+@dataclass(frozen=True)
+class NodeModels:
+    """The models a person chose for one task or milestone; None keeps the default."""
+
+    execute_model: str | None = None  # task
+    review_model: str | None = None  # task and milestone
+    fix_model: str | None = None  # milestone
+
+
+def node_models(events: Iterable[dict[str, Any]], node_kind: str, target_id: str) -> NodeModels:
+    """Return the node's choice from its latest valid ``node_model_updated`` event.
+
+    Each event carries the node's complete choice, so the last one wins. An event whose payload
+    is not an object, names another node, or has a model that is neither a string nor null is skipped.
+    """
+    found = NodeModels()
+    for event in events:
+        if event.get("kind") != "node_model_updated":
+            continue
+        payload = _payload(event)
+        if payload.get("node_kind") != node_kind or payload.get("target_id") != target_id:
+            continue
+        models = {key: payload.get(key) for key in NODE_MODEL_FIELDS.get(node_kind, ())}
+        if all(value is None or isinstance(value, str) for value in models.values()):
+            found = NodeModels(**models)
+    return found
+
+
 def auto_apply_plan(
     store: StateStore, run_id: str, result: Mapping[str, Any] | None, *, chained: bool = False,
     policy: ApprovalPolicy | None = None,
