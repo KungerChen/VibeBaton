@@ -1,7 +1,7 @@
 # 项目协作入口
 
 - 现状、运行方式与结构：[README.md](README.md)。
-- 现行规范：[.baton/00_RFC.md](.baton/00_RFC.md)，Studio Workbench Phase 25「未运行节点单点改模型与规划后暂停」：任务开跑前可单独指定执行模型和逐任务评审模型，里程碑结束前可单独指定评审模型和修复模型，存为只追加的 `node_model_updated` 事件，引擎启动节点时读取，不用暂停或重启运行；发车时可选「规划完成后暂停」，规划器出图后先停下，调好节点、确认后才开跑。验收以 RFC 中「Verification & Acceptance Criteria」为准。
+- 现行规范：[.baton/00_RFC.md](.baton/00_RFC.md)，Studio Workbench Phase 26「运行中模型调用的实时输出与阻塞计数」：模型调用运行时把 stdout 旁路写进运行目录，只读接口 `GET /api/runs/{id}/live-output` 按偏移返回整理成可读文字的新增部分，运行中节点的抽屉和底坞终端页签跟随显示；决策卡和收件箱显示这一项卡住本里程碑几个任务、后面还有多少在等。本期不改默认命令模板。验收以 RFC 中「Verification & Acceptance Criteria」为准。
 - 整体设计：[Studio 总体方案书](docs/STUDIO_MASTER_PLAN.md)（后续各期的蓝本）、[路线图](docs/ROADMAP.md)、[Guided Lineage 契约](docs/guided2/lineage_contract.md)。
 - 历史各期 RFC 与简介：[docs/RFC_HISTORY.md](docs/RFC_HISTORY.md)。
 - 施工记录：先查 [LOG-INDEX.md](LOG-INDEX.md)，再按 ID 查 [LOG.md](LOG.md)。

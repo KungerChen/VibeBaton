@@ -5332,3 +5332,18 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 中文界面下，决策卡里服务端生成的那句提示仍是英文；所有决策类型都是这样。
   - `tests/test_node_models_engine.py` 一个模块要跑两分钟左右，慢在每条用例起约 150 次 git 进程。
 - **提交**：`feat/p25-integration` 上的各个提交（含本条），快进合入 `main`。
+
+<a id="20261211-222409-p26-rfc-promoted"></a>
+### [20261211-222409-p26-rfc-promoted] Phase 26 立项：运行中模型调用的实时输出与阻塞计数
+
+- **目的**：按 `docs/UPCOMING_PHASES_PLAN.md` 第 4 节立项 Phase 26。Phase 25 的 RFC 归档为 `docs/RFC_STUDIO_WORKBENCH_P25.md`，`.baton/00_RFC.md` 换成 Phase 26。回退标签 `pre-rfc-p26-20261211` 打在立项前的 `main`（`b5eba2c`）。
+- **起草过程**：Opus 5.5 Medium 做只读代码调研；宿主用最便宜的模型在本机各跑一次极短的提示，抓到 Claude Code 2.1.317 与 agy 1.5.29 流式输出的真实事件，据此写整理规则，并裁剪成不含本机信息的测试夹具；Fable 5.2 Medium 对照代码复核一轮（阻断 6、应改 10、小问题 7），逐条裁决后全部改入。
+- **与计划稿不同的三处**：
+  - 不改默认命令模板。复核发现把 Claude 和 AGY 改成流式会带出三个运行器问题：失败的 Claude 调用被限流正则误判（流里每次都有 `rate_limit_event`）；stdout 的 16 MiB 累积上限保留的是开头，会丢掉结尾的结果；失败说明取 stdout 开头，会变成初始化事件。三件事记进计划文件 1.1 第 7 条，处理完再改默认值。
+  - 去掉「里程碑门禁日志看不到」。调研说里程碑的全量门禁是合并阶段跑的、抽屉对不上；复核查明它的事件本来就带里程碑编号，抽屉已经能显示。看不到的只有冲突解决之后重跑的门禁。
+  - 可读整理放在读取时做，落盘只写原始字节；不脱敏（与现有产物接口一致）。
+- **实测确认**：Claude 的 `--output-format stream-json` 在 `--print` 下必须带 `--verbose`，否则报错退出；AGY 带 `-p` 参数时可以直接用 `stream-json`；两份真实输出经现有的 `parse_cli_output_and_usage` 解析出的文字和用量都正确。
+- **顺带发现，待用户确认**：从命令行直接执行 `codex exec --json` 时三个模型名都被拒绝（`model_not_in_accessible_catalog`）。原因未查明，没有继续重试。Codex 的整理规则因此没有真实样例，按文档和现有测试里的形状写。记进计划文件 1.1 第 8 条。
+- **决策**：RFC 末尾列了 11 项自行拍板的决策，待用户复核。
+- **施工安排**：M1（旁路落盘、整理、接口、阻塞计数）与 M2（实时输出组件、接入、阻塞计数显示）各由一个 Opus 5.5 XHigh 子代理在独立工作树里并行实现；各由 Fable 5.2 Medium 审查；宿主裁决并终审。
+- **验证**：`rfc_checker.check_rfc_readiness` 得 100 分，无缺失章节、无警告；提取出的验收命令是全量门禁的四条。实现尚未开始。
