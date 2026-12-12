@@ -377,6 +377,17 @@ describe('NodeDetailDrawer', () => {
     expect(back?.text).toBe(MESSAGES.en.guided.nodeDetail.backToOverview);
   });
 
+  test('inline, a back label replaces the run overview label; without one the button keeps its label', async () => {
+    const back = (container: Awaited<ReturnType<typeof renderDrawer>>['container']) =>
+      container.findByAttr('class', 'node-detail-drawer__close')?.text;
+    const custom = await renderDrawer({ fetcher: vi.fn(async () => detail), inline: true,
+      backLabel: MESSAGES.en.guided.decision.planSignoff.back });
+    expect(back(custom.container)).toBe('Back to plan confirmation');
+    act(() => root?.unmount());
+    const plain = await renderDrawer({ fetcher: vi.fn(async () => detail), inline: true });
+    expect(back(plain.container)).toBe(MESSAGES.en.guided.nodeDetail.backToOverview);
+  });
+
   test('reads the task again when its live status changes and keeps the old detail on screen meanwhile', async () => {
     const running = { ...detail, status: 'RUNNING' };
     const finished = deferred<RunTaskDetail>();

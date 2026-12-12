@@ -51,7 +51,7 @@ describe('BatonNode manual model mark', () => {
   test('shows a neutral Manual mark with what was chosen on hover, and nothing without a choice', () => {
     const title = 'Execution model: Claude Code / Claude Opus 5.5 · High';
     const marked = renderNode({ manual_models: title, state: 'idle' });
-    expect(marked).toMatch(/<span[^>]*data-manual-models="true"[^>]*>Manual<\/span>/);
+    expect(marked).toMatch(/<span[^>]*data-manual-models="true"[^>]*>Custom model<\/span>/);
     expect(marked).toContain(`title="${title}"`);
     expect(marked).not.toMatch(/data-manual-models="true"[^>]*class="[^"]*status-/);
     expect(renderNode({})).not.toContain('data-manual-models');

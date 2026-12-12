@@ -112,7 +112,7 @@ const GUIDED_M3_EN = {
     flowInherited: 'A revision keeps the flow setting of the previous run.',
     leanSwitch: 'Use the lean flow',
     pauseAfterPlan: 'Pause after planning',
-    pauseAfterPlanHint: 'The run stops once the plan is ready, so you can change task and milestone models before the first task starts.',
+    pauseAfterPlanHint: 'The run pauses once the plan is ready so you can change task and milestone models, then confirm to start building.',
     thisRunOnly: 'This run only',
     projectDefault: 'Project default',
     approvalPolicy: 'Approval policy',
@@ -708,7 +708,7 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     flowInherited: '修订沿用上一次运行的流程设置。',
     leanSwitch: '用精简流程',
     pauseAfterPlan: '规划完成后暂停',
-    pauseAfterPlanHint: '规划完成后先停下，你可以在第一个任务开始前调整任务和里程碑的模型，确认后再开始施工。',
+    pauseAfterPlanHint: '规划完成后运行会先暂停，你可以调整任务和里程碑的模型，确认后再开始施工。',
     thisRunOnly: '仅本次运行',
     projectDefault: '项目默认',
     approvalPolicy: '审批策略',
@@ -2483,6 +2483,8 @@ export interface Messages {
         reject: string;
         rejectHint: string;
         effect: string;
+        /** The task panel's back button while this decision is open; it returns to the decision card. */
+        back: string;
       };
     };
     /** Build: the read-only relay graph, the context drawer and the handoff card. */
@@ -3226,7 +3228,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     nodeCard: {
       parallelWorkersTitle: 'Parallel workers',
       microReview: 'Micro review',
-      manual: 'Manual',
+      manual: 'Custom model',
     },
     liveClock: {
       live: 'LIVE',
@@ -4050,12 +4052,13 @@ export const MESSAGES: Record<Locale, Messages> = {
         },
         planSignoff: {
           title: 'Plan ready',
-          hint: 'Before the first task starts, you can open a task or milestone on the canvas and change its model. Not yet pauses the run, and resuming it starts the build without asking again.',
+          hint: 'Before the first task starts, you can open a task or milestone on the canvas to change its models. "Pause for now" pauses the run; resuming it later starts the build without asking again.',
           approve: 'Confirm and start building',
-          approveHint: 'The first task starts with the models set now.',
-          reject: 'Not yet',
+          approveHint: 'Starts the first task with the current model settings.',
+          reject: 'Pause for now',
           rejectHint: 'The run pauses. Resuming it starts the build without asking again.',
           effect: 'Start building with the current plan.',
+          back: 'Back to plan confirmation',
         },
       },
       relay: {
@@ -4110,7 +4113,7 @@ export const MESSAGES: Record<Locale, Messages> = {
           taskTitle: 'Models for this task',
           milestoneTitle: 'Models for this milestone',
           taskHint: 'Changes apply when this task starts.',
-          milestoneHint: 'Changes apply from the next review or fix of this milestone.',
+          milestoneHint: 'Changes apply starting with the next review or fix.',
           executeModel: 'Execution model',
           taskReviewModel: 'Per-task review model',
           taskReviewNote: 'Used only if this task has its own review.',
@@ -4121,16 +4124,16 @@ export const MESSAGES: Record<Locale, Messages> = {
           useDefault: 'Use default',
           apply: 'Apply',
           reset: 'Reset to defaults',
-          saveFailed: 'Could not save the models.',
+          saveFailed: 'Could not save model settings.',
           errors: {
-            NODE_NOT_EDITABLE: 'This task or milestone has already started or finished, so its models can no longer change.',
-            RUN_STALE: 'This run has finished, so its models can no longer change.',
-            RUN_SUPERSEDED: 'A newer run replaced this one, so its models can no longer change.',
+            NODE_NOT_EDITABLE: 'This task has started or this milestone has finished, so its models can no longer be changed.',
+            RUN_STALE: 'This run has finished, so models can no longer be changed.',
+            RUN_SUPERSEDED: 'This run was replaced by a newer one, so models can no longer be changed.',
             PROVIDER_NOT_READY: 'That tool is not ready. Check it in Workspace & tools, then try again.',
             unknown_provider: 'That tool is not set up for this project.',
-            http_provider_cannot_edit: 'An API model can review but cannot build or fix. Choose another model.',
-            invalid_model: 'That model or thinking effort is not offered here. Choose one from the list.',
-            invalid_request: 'The change was not accepted. Refresh and try again.',
+            http_provider_cannot_edit: 'This model can only review, not execute tasks or fix. Choose another model.',
+            invalid_model: 'This model or thinking effort is not available. Choose one from the list.',
+            invalid_request: 'Could not apply this change. Refresh and try again.',
           },
         },
         decisionTitle: (taskId) => `Task ${taskId} needs a decision from you`,
@@ -4857,7 +4860,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     nodeCard: {
       parallelWorkersTitle: '并发执行数',
       microReview: '微审',
-      manual: '手动',
+      manual: '自选模型',
     },
     liveClock: {
       live: '实时计时',
@@ -5679,12 +5682,13 @@ export const MESSAGES: Record<Locale, Messages> = {
         },
         planSignoff: {
           title: '规划已完成',
-          hint: '第一个任务开始前，可以在画布上点开任务或里程碑调整模型。选「先不开始」会暂停运行，之后继续运行时直接开始施工，不再询问。',
+          hint: '第一个任务开始前，可以在画布上点开任务或里程碑调整模型。选「先暂停」会暂停运行，之后继续运行时直接开始施工，不再询问。',
           approve: '确认并开始施工',
-          approveHint: '第一个任务会用现在设好的模型开始。',
-          reject: '先不开始',
+          approveHint: '按当前模型设置开始第一个任务。',
+          reject: '先暂停',
           rejectHint: '运行会暂停。之后继续运行时直接开始施工，不再询问。',
-          effect: '按当前计划开始施工。',
+          effect: '按当前规划开始施工。',
+          back: '返回规划确认',
         },
       },
       relay: {
@@ -5739,7 +5743,7 @@ export const MESSAGES: Record<Locale, Messages> = {
           taskTitle: '这个任务的模型',
           milestoneTitle: '这个里程碑的模型',
           taskHint: '改动在这个任务开始时生效。',
-          milestoneHint: '改动从这个里程碑的下一次评审或修复起生效。',
+          milestoneHint: '改动从下一次评审或修复起生效。',
           executeModel: '执行模型',
           taskReviewModel: '逐任务评审模型',
           taskReviewNote: '只在这个任务有逐任务评审时生效。',
@@ -5750,16 +5754,16 @@ export const MESSAGES: Record<Locale, Messages> = {
           useDefault: '沿用默认',
           apply: '应用',
           reset: '恢复默认',
-          saveFailed: '没能保存模型设置。',
+          saveFailed: '未能保存模型设置。',
           errors: {
-            NODE_NOT_EDITABLE: '这个任务或里程碑已经开始或结束，模型不能再改。',
-            RUN_STALE: '这次运行已经结束，模型不能再改。',
+            NODE_NOT_EDITABLE: '这个任务已开始或这个里程碑已结束，模型不能再改。',
+            RUN_STALE: '这次运行已结束，模型不能再改。',
             RUN_SUPERSEDED: '这次运行已被新的运行替代，模型不能再改。',
             PROVIDER_NOT_READY: '这个工具还没就绪。请在「工作区与工具」里检查后再试。',
             unknown_provider: '这个项目没有配置这个工具。',
-            http_provider_cannot_edit: 'API 模型只能评审，不能执行或修复。请换一个模型。',
-            invalid_model: '这里不提供这个模型或思考强度，请从列表里选。',
-            invalid_request: '这次修改没有被接受。请刷新后再试。',
+            http_provider_cannot_edit: '这个模型只能评审，不能执行任务或修复。请换一个模型。',
+            invalid_model: '这个模型或思考强度不可用，请从列表里选择。',
+            invalid_request: '无法应用这次修改，请刷新后再试。',
           },
         },
         decisionTitle: (taskId) => `任务 ${taskId} 需要你做一个决定`,
