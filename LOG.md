@@ -5446,4 +5446,4 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 定向 Python（14 个相关模块）：318 项全部通过（跳过 5 项符号链接权限用例，0 失败，111.9s）。
   - 前端（`D:\Projects\VibeBaton-small-fixes\web`）：`npm.cmd run typecheck` 零错误、`npm.cmd run build -- --configLoader runner` 成功（5.06s）、`npm.cmd test` 178 个文件 2,773 项全部通过。
   - Python 全量（`python scripts/run_tests_parallel.py --keep-going`）：**226 个模块 3,040 项，0 失败，13 跳过，2 项并行负载超时重跑单测通过（`test_conflict_resolver_engine.py` 23.3s、`test_engine_lineage.py` 37.4s）**，耗时 1,031.9s（较 `08ed7a3` 基线 225 模块 3,027 项新增 1 个模块 +13 项用例）。
-- **提交**：提交于分支 `fix/stream-json-and-anthropic-effort` 并推送远端，尚未合入 `main`。
+- **提交**：用户确认后将 `fix/stream-json-and-anthropic-effort` 快进合入 `main` 并推送。
