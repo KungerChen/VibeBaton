@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, NoReturn, TypedDict
 
+from . import anthropic_messages
 from .assistant_cli import run_read_only_cli as run_read_only_cli
 from .studio_settings import anthropic_workspace_headers
 
@@ -148,7 +149,7 @@ def _shutdown_socket(sock: socket.socket) -> None:
         pass
 
 
-def _endpoint_address(base_url: str, resource: str) -> tuple[str, str, int | None, str]:
+def _endpoint_address(base_url: str, resource: str, *, anthropic: bool = False) -> tuple[str, str, int | None, str]:
     cleaned = base_url.strip()
     try:
         parts = urllib.parse.urlsplit(cleaned)
@@ -162,7 +163,11 @@ def _endpoint_address(base_url: str, resource: str) -> tuple[str, str, int | Non
         or any(char.isspace() for char in cleaned)
     ):
         raise TransportError(_INVALID_BASE_URL)
-    path = f"{parts.path.rstrip('/')}/{resource}"
+    path = (
+        anthropic_messages.messages_resource_path(parts.path)
+        if anthropic
+        else f"{parts.path.rstrip('/')}/{resource}"
+    )
     if parts.query:
         path = f"{path}?{parts.query}"
     return parts.scheme, host, port, path
@@ -438,17 +443,29 @@ def chat_completions(
     if cancel_token is not None and cancel_token.cancelled:
         return TransportResult(cancelled=True)
 
-    scheme, host, port, path = _endpoint_address(base_url, "chat/completions")
-    payload = _request_payload(model, messages, tools, effort, stream)
+    anthropic = anthropic_messages.is_anthropic_api(base_url)
+    scheme, host, port, path = _endpoint_address(base_url, "messages" if anthropic else "chat/completions", anthropic=anthropic)
+    payload = (
+        anthropic_messages.build_messages_payload(model, messages, tools, effort, stream)
+        if anthropic
+        else _request_payload(model, messages, tools, effort, stream)
+    )
     encoded = json.dumps(payload).encode("utf-8")
     request_headers = {"content-type": "application/json"}
     if stream:
         request_headers["accept"] = "text/event-stream"
-    if api_key:
-        request_headers["authorization"] = f"Bearer {api_key}"
-    if headers:
-        request_headers.update((name.lower(), value) for name, value in headers.items())
-    request_headers.update(anthropic_workspace_headers(base_url, None, request_headers))
+    if anthropic:
+        if headers:
+            request_headers.update((name.lower(), value) for name, value in headers.items())
+        request_headers = anthropic_messages.apply_anthropic_headers(
+            request_headers, api_key=api_key, url=base_url, credentials_path=None, lowercase=True,
+        )
+    else:
+        if api_key:
+            request_headers["authorization"] = f"Bearer {api_key}"
+        if headers:
+            request_headers.update((name.lower(), value) for name, value in headers.items())
+        request_headers.update(anthropic_workspace_headers(base_url, None, request_headers))
 
     connection_class = (
         http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
@@ -474,6 +491,10 @@ def chat_completions(
                 return TransportResult(cancelled=True)
             if not 200 <= response.status < 300:
                 _raise_http_error(response)
+            if anthropic:
+                if stream:
+                    return anthropic_messages.read_messages_stream(response, cancel_token, on_delta)
+                return anthropic_messages.read_messages_completion(response, cancel_token)
             if stream:
                 return _read_stream(response, cancel_token, on_delta)
             return _read_completion(response, cancel_token)

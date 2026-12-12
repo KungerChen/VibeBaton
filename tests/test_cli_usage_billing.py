@@ -301,9 +301,10 @@ class TestParseCLIOutput(unittest.TestCase):
         cfg = parse_config_dict(tomllib.loads(path.read_text(encoding="utf-8")))
         claude = cfg.providers["claude_sub"].command
         mode_index = claude.index("--output-format") + 1
-        self.assertEqual(claude[mode_index], "json")
+        self.assertEqual(claude[mode_index], "stream-json")
+        self.assertIn("--verbose", claude)
         agy = cfg.providers["agy_sub"].command
-        self.assertEqual(agy[agy.index("--output-format") + 1], "json")
+        self.assertEqual(agy[agy.index("--output-format") + 1], "stream-json")
         self.assertEqual(cfg.roles["brainstorm_and_final_gate"].provider, "agy_sub")
         self.assertEqual(cfg.roles["brainstorm_and_final_gate"].model, "gemini-4-carbon@medium")
         self.assertIn("--json", cfg.providers["codex_sub"].command)

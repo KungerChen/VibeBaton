@@ -1636,7 +1636,7 @@ async def _finish(
         if tree_is_dirty(tree):
             reason = "read_only_violation"
         elif res.status != "ok":
-            reason, detail = "provider_error", (res.stderr or res.stdout)[:300]
+            reason, detail = "provider_error", res.failure_excerpt(300)
     except IsolationError as exc:
         reason, detail = "isolation_error", exc.reason
     finally:

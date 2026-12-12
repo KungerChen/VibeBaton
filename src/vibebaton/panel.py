@@ -617,7 +617,7 @@ def _usage(res: CLIResult | None) -> dict[str, Any]:
 
 
 def _failure_reason(res: CLIResult) -> str:
-    return _preview(f"{res.status} (exit {res.exit_code}): {res.stderr or res.text}", 300)
+    return _preview(f"{res.status} (exit {res.exit_code}): {res.failure_excerpt(300) or res.text}", 300)
 
 
 def _is_recorded_file(path: Path, recorded_path: object) -> bool:

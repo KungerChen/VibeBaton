@@ -332,6 +332,6 @@ def run_read_only_cli(
     if result is None:
         return ReadOnlyCliResult(model=spec, text="", usage=None, cancelled=True)
     if result.status != "ok":
-        raise RuntimeError(f"{provider.name} returned {result.status}: {(result.stderr or result.stdout)[:200]}")
+        raise RuntimeError(f"{provider.name} returned {result.status}: {result.failure_excerpt(200)}")
     text = _agy_markdown(result.stdout) if tool == "agy" else result.text
     return ReadOnlyCliResult(model=spec, text=text, usage=_usage(result, tool), cancelled=False)

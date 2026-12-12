@@ -1148,7 +1148,7 @@ def _invoke(
             default_hard_timeout=cfg.daemon.default_hard_timeout_sec,
         ))
     if result.status != "ok":
-        raise RuntimeError(f"{provider.name} returned {result.status}: {(result.stderr or result.stdout)[:200]}")
+        raise RuntimeError(f"{provider.name} returned {result.status}: {result.failure_excerpt(200)}")
     return provider.name, result.text
 
 

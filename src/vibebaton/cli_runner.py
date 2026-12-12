@@ -14,13 +14,14 @@ import sys
 import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import BinaryIO, Literal, cast
 
 from vibebaton import RESOURCE_ROOT
-from . import pricing
+from . import live_output, pricing
 from .config import PricingSettings, ProviderConfig
 from .gate_log_io import open_gate_log
 from .live_output import MAX_LIVE_OUTPUT_BYTES
@@ -52,6 +53,47 @@ class CLIResult:
         if self.parsed_text is not None:
             return self.parsed_text
         return self.output_file_text or self.stdout
+
+    def failure_excerpt(self, limit: int | None = 500) -> str:
+        """Return a readable diagnostic excerpt from stderr or structured stdout."""
+        def clip(value: str) -> str:
+            return value if limit is None else value[:limit]
+
+        if self.stderr and self.stderr.strip():
+            return clip(self.stderr.strip())
+        if not self.stdout or not self.stdout.strip():
+            return ""
+        raw = self.stdout.strip()
+        tail = raw[-262_144:]
+        if len(raw) > 262_144 and "\n" in tail:
+            # Drop the likely chopped first JSON line when inspecting only the stream tail.
+            tail = tail.split("\n", 1)[1]
+
+        doc = _json_object(tail)
+        events = [doc] if doc is not None else [
+            event for line in tail.splitlines() if (event := _json_object(line)) is not None
+        ]
+        if not events:
+            return clip(raw)
+
+        for event in reversed(events):
+            err = _event_error_excerpt(event)
+            if err:
+                return clip(err)
+
+        if self.parsed_text and self.parsed_text != self.stdout and self.parsed_text.strip():
+            return clip(self.parsed_text.strip())
+
+        rendered: list[str] = []
+        for event in events:
+            piece = live_output.render_line(json.dumps(event, ensure_ascii=False))
+            if piece and piece.strip() and piece.strip() != "[done]":
+                rendered.append(piece.strip())
+        if rendered:
+            joined = "\n".join(rendered)
+            return joined if limit is None or len(joined) <= limit else joined[-limit:]
+
+        return clip(f"CLI exited with status {self.status} (code {self.exit_code}) before producing a result")
 
 
 @dataclass(frozen=True)
@@ -209,7 +251,21 @@ def _parse_claude_output(events: list[_JSONEvent], file_text: str | None, stdout
     completion = sum(_token_count(usage, "output_tokens") for usage in blocks)
     result_text = result.get("result")
     text = file_text or (result_text if isinstance(result_text, str) else "") or stdout
-    return ParsedCLIOutput(text, prompt, completion, cached, structured=True)
+    claude_error: str | None = None
+    if result.get("is_error") is True:
+        errors_val = result.get("errors")
+        joined_errors = (
+            "; ".join(item.strip() for item in errors_val if isinstance(item, str) and item.strip())
+            if isinstance(errors_val, list)
+            else ""
+        )
+        claude_error = (
+            (result_text.strip() if isinstance(result_text, str) and result_text.strip() else "")
+            or joined_errors
+            or (str(result.get("error")).strip() if isinstance(result.get("error"), str) else "")
+            or "claude reported an error"
+        )
+    return ParsedCLIOutput(text, prompt, completion, cached, structured=True, error=claude_error)
 
 
 def _parse_codex_output(events: list[_JSONEvent], file_text: str | None, stdout: str) -> ParsedCLIOutput:
@@ -419,6 +475,171 @@ def parse_cli_output_and_usage(
     if output_format == "agy":
         return _parse_agy_output(events, file_text, stdout)
     return ParsedCLIOutput(stdout)
+
+
+def _extract_error_strings(value: object) -> list[str]:
+    if isinstance(value, str) and value.strip():
+        return [value.strip()]
+    if isinstance(value, dict):
+        parts: list[str] = []
+        for key in ("message", "error", "detail", "reason", "status"):
+            if isinstance(v := value.get(key), str) and v.strip():
+                parts.append(v.strip())
+        return parts
+    if isinstance(value, list):
+        parts = []
+        for item in value:
+            parts.extend(_extract_error_strings(item))
+        return parts
+    return []
+
+
+def _event_error_excerpt(event: _JSONEvent) -> str:
+    kind = event.get("type")
+    name = event.get("event")
+
+    if kind == "result" and (
+        event.get("is_error") is True
+        or str(event.get("subtype", "")).startswith("error")
+        or isinstance(event.get("error"), str)
+    ):
+        parts = _extract_error_strings(event.get("result")) + _extract_error_strings(event.get("errors")) + _extract_error_strings(event.get("error"))
+        return "; ".join(dict.fromkeys(parts))
+    if kind == "assistant" and (event.get("error") or event.get("isApiErrorMessage")):
+        parts = _extract_error_strings(event.get("error"))
+        message = event.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "text" and isinstance(t := block.get("text"), str) and t.strip():
+                    parts.append(t.strip())
+        return "; ".join(dict.fromkeys(parts))
+    if kind == "rate_limit_event":
+        info = event.get("rate_limit_info")
+        if isinstance(info, dict) and str(info.get("status", "")).lower() not in ("allowed", "allowed_warning", "ok", ""):
+            return json.dumps(info, ensure_ascii=False)
+        return ""
+
+    if name == "result" or ("status" in event and any(k in event for k in ("response", "error", "denied_actions"))):
+        body = event.get("result") if name == "result" else event
+        if isinstance(body, dict):
+            if str(body.get("status", "")).upper() != "SUCCESS":
+                parts = _extract_error_strings(body.get("error")) or _extract_error_strings(body.get("status"))
+                return "; ".join(parts)
+            denied = body.get("denied_actions")
+            if isinstance(denied, list) and denied:
+                return f"agy denied actions: {len(denied)}"
+        return ""
+
+    if kind in ("turn.failed", "error"):
+        parts = _extract_error_strings(event.get("message")) + _extract_error_strings(event.get("error"))
+        return "; ".join(dict.fromkeys(parts))
+    if kind == "item.completed" and isinstance(item := event.get("item"), dict) and item.get("type") == "error":
+        return "; ".join(_extract_error_strings(item.get("message")) + _extract_error_strings(item.get("error")))
+
+    if "error" in event or "errors" in event:
+        parts = _extract_error_strings(event.get("error")) + _extract_error_strings(event.get("errors"))
+        return "; ".join(dict.fromkeys(parts))
+    return ""
+
+
+_KNOWN_STREAM_BENIGN_TYPES = frozenset((
+    "system", "user", "assistant", "result", "rate_limit_event",
+    "thread.started", "turn.started", "turn.completed", "turn.failed",
+    "item.started", "item.updated", "item.completed", "error",
+))
+_KNOWN_AGY_EVENTS = frozenset(("init", "step_update", "result"))
+
+
+def _rate_limit_haystack(stdout_text: str, stderr_text: str) -> str:
+    """Filter benign JSONL stream events from rate-limit matching while preserving errors and plain text."""
+    pieces: list[str] = []
+    if stderr_text:
+        pieces.append(stderr_text)
+    if not stdout_text:
+        return "\n".join(pieces)
+
+    doc = _json_object(stdout_text)
+    if doc is not None:
+        err = _event_error_excerpt(doc)
+        if err:
+            pieces.append(err)
+        elif doc.get("type") not in _KNOWN_STREAM_BENIGN_TYPES and doc.get("event") not in _KNOWN_AGY_EVENTS and "status" not in doc:
+            pieces.append(stdout_text)
+        return "\n".join(pieces)
+
+    lines = stdout_text.splitlines()
+    for index, line in enumerate(lines):
+        event = _json_object(line)
+        if event is None:
+            # When 16 MiB capture trimmed the head of a JSONL stream, skip a truncated partial first JSON line.
+            if (
+                index == 0
+                and len(lines) > 1
+                and line.rstrip().endswith("}")
+                and any(_json_object(candidate) is not None for candidate in lines[1:5])
+            ):
+                continue
+            if line:
+                pieces.append(line)
+            continue
+        err = _event_error_excerpt(event)
+        if err:
+            pieces.append(err)
+        elif (
+            event.get("type") not in _KNOWN_STREAM_BENIGN_TYPES
+            and event.get("event") not in _KNOWN_AGY_EVENTS
+            and not ("status" in event and any(k in event for k in ("response", "error", "denied_actions")))
+        ):
+            pieces.append(line)
+    return "\n".join(pieces)
+
+
+class _TailBuffer:
+    """Bounded byte buffer keeping the newest ``limit`` bytes cleanly aligned on UTF-8 lead bytes."""
+
+    def __init__(self, limit: int) -> None:
+        self._limit = max(0, limit)
+        self._chunks: deque[bytes] = deque()
+        self._size = 0
+        self.truncated = False
+
+    def append(self, chunk: bytes) -> None:
+        if not chunk or self._limit == 0:
+            return
+        if len(chunk) >= self._limit:
+            self._chunks.clear()
+            self._chunks.append(chunk[-self._limit:])
+            self._size = self._limit
+            self.truncated = True
+            return
+        self._chunks.append(chunk)
+        self._size += len(chunk)
+        while self._size > self._limit:
+            head = self._chunks[0]
+            excess = self._size - self._limit
+            if len(head) <= excess:
+                self._chunks.popleft()
+                self._size -= len(head)
+            else:
+                self._chunks[0] = head[excess:]
+                self._size -= excess
+            self.truncated = True
+
+    def decode(self) -> str:
+        if not self._chunks:
+            return ""
+        data = b"".join(self._chunks)
+        if self.truncated:
+            drop = 0
+            while drop < 3 and drop < len(data) and 0x80 <= data[drop] <= 0xBF:
+                drop += 1
+            if drop:
+                data = data[drop:]
+        text = data.decode("utf-8", errors="replace")
+        while len(text.encode("utf-8")) > self._limit and text:
+            text = text[1:]
+        return text
 
 
 _RETRY_AFTER_RE = re.compile(
@@ -835,8 +1056,8 @@ async def run_provider_cli(
             except OSError:
                 pass
 
-    stdout_chunks: list[bytes] = []
-    stderr_chunks: list[bytes] = []
+    stdout_chunks = _TailBuffer(MAX_CAPTURE_BYTES)
+    stderr_chunks = _TailBuffer(MAX_CAPTURE_BYTES)
     last_activity = time.monotonic()
     live: BinaryIO | None = None
     live_bytes = 0
@@ -872,19 +1093,15 @@ async def run_provider_cli(
         except OSError:
             _close_live()
 
-    async def _drain(stream: asyncio.StreamReader | None, bucket: list[bytes]) -> None:
+    async def _drain(stream: asyncio.StreamReader | None, bucket: _TailBuffer) -> None:
         nonlocal last_activity
         if stream is None:
             return
-        captured = 0
         while True:
             chunk = await stream.read(4096)
             if not chunk:
                 break
-            if captured < MAX_CAPTURE_BYTES:
-                keep = chunk[: MAX_CAPTURE_BYTES - captured]
-                bucket.append(keep)
-                captured += len(keep)
+            bucket.append(chunk)
             last_activity = time.monotonic()
             if bucket is stdout_chunks:
                 _write_live(chunk)
@@ -922,8 +1139,8 @@ async def run_provider_cli(
             _close_live()
 
     duration = time.monotonic() - start
-    stdout_text = b"".join(stdout_chunks).decode("utf-8", errors="replace")
-    stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+    stdout_text = stdout_chunks.decode()
+    stderr_text = stderr_chunks.decode()
     exit_code = proc.returncode if proc.returncode is not None else -1
     out_file_text = output_file.read_text(encoding="utf-8", errors="replace") if output_file.exists() else None
 
@@ -934,10 +1151,10 @@ async def run_provider_cli(
     elif stalled:
         status = "stalled"
     elif exit_code != 0 and provider.rate_limit_regex:
-        combined = f"{stdout_text}\n{stderr_text}"
-        if re.search(provider.rate_limit_regex, combined, re.IGNORECASE):
+        haystack = _rate_limit_haystack(stdout_text, stderr_text)
+        if re.search(provider.rate_limit_regex, haystack, re.IGNORECASE):
             status = "rate_limited"
-            retry_after_sec = parse_retry_after_seconds(combined)
+            retry_after_sec = parse_retry_after_seconds(haystack)
 
     parsed = parse_cli_output_and_usage(
         stdout_text, stderr_text, out_file_text,

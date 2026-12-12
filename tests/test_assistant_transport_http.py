@@ -447,3 +447,197 @@ class TestChatCompletionsHTTP(unittest.TestCase):
         self.assertEqual(raised.exception.reason, "The conversation exceeded the model's context window")
         self.assertNotIn(secret, str(raised.exception))
         self.assertNotIn(endpoint, str(raised.exception))
+
+
+class _FakeHTTPSResponse:
+    def __init__(self, *, status: int = 200, body: bytes = b"") -> None:
+        self.status = status
+        self._stream = memoryview(body)
+        self._pos = 0
+
+    def read(self, n: int = -1) -> bytes:
+        if n < 0:
+            chunk = bytes(self._stream[self._pos:])
+            self._pos = len(self._stream)
+            return chunk
+        chunk = bytes(self._stream[self._pos:self._pos + n])
+        self._pos += len(chunk)
+        return chunk
+
+    def readline(self) -> bytes:
+        if self._pos >= len(self._stream):
+            return b""
+        buf = bytes(self._stream[self._pos:])
+        idx = buf.find(b"\n")
+        if idx < 0:
+            self._pos = len(self._stream)
+            return buf
+        line = buf[:idx + 1]
+        self._pos += len(line)
+        return line
+
+    def __enter__(self) -> _FakeHTTPSResponse:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+
+class TestAnthropicMessagesTransport(unittest.TestCase):
+    def _fake_connection_factory(self, recorded: list[dict[str, object]], response: _FakeHTTPSResponse):
+        class _FakeConn:
+            default_port = 443
+
+            def __init__(self, host: str, port: int, timeout: float = 0) -> None:
+                self.host = host
+                self.port = port
+                self.timeout = timeout
+                self.sock = None
+
+            def connect(self) -> None:
+                return None
+
+            def request(self, method: str, path: str, body: bytes | None = None, headers: dict[str, str] | None = None) -> None:
+                recorded.append({
+                    "host": self.host,
+                    "port": self.port,
+                    "method": method,
+                    "path": path,
+                    "body": body,
+                    "headers": dict(headers or {}),
+                })
+
+            def getresponse(self) -> _FakeHTTPSResponse:
+                return response
+
+            def close(self) -> None:
+                return None
+
+        return _FakeConn
+
+    def test_non_stream_messages_api_coalesces_tool_results_and_sends_output_config(self) -> None:
+        recorded: list[dict[str, object]] = []
+        reply = {
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": "secret chain"},
+                {"type": "text", "text": "Checking now."},
+                {"type": "tool_use", "id": "toolu_next", "name": "list_runs", "input": {"limit": 5}},
+            ],
+            "stop_reason": "tool_use",
+            "usage": {"input_tokens": 60, "cache_creation_input_tokens": 20, "cache_read_input_tokens": 40, "output_tokens": 15},
+        }
+        messages = [
+            ChatMessage(role="system", content="System rule 1."),
+            ChatMessage(role="system", content="System rule 2."),
+            ChatMessage(role="user", content="Compare runs A and B."),
+            ChatMessage(
+                role="assistant",
+                content=None,
+                tool_calls=[
+                    ToolCall(id="toolu_1", name="get_run_state", arguments='{"run_id":"A"}'),
+                    ToolCall(id="toolu_2", name="get_run_state", arguments='{"run_id":"B"}'),
+                ],
+            ),
+            ChatMessage(role="tool", content='{"run":"A"}', tool_call_id="toolu_1"),
+            ChatMessage(role="tool", content='{"run":"B"}', tool_call_id="toolu_2"),
+        ]
+        params = {"type": "object", "properties": {"limit": {"type": "integer"}}}
+        fake_cls = self._fake_connection_factory(recorded, _FakeHTTPSResponse(body=json.dumps(reply).encode("utf-8")))
+
+        with patch("http.client.HTTPSConnection", fake_cls):
+            result = chat_completions(
+                base_url="https://api.anthropic.com/v1",
+                api_key="sk-ant-api03-secret",
+                model="claude-sonnet-4-6",
+                messages=messages,
+                tools=[ToolSpec(name="list_runs", description="List runs.", parameters=params)],
+                effort="high",
+            )
+
+        self.assertEqual(len(recorded), 1)
+        req = recorded[0]
+        self.assertEqual((req["host"], req["method"], req["path"]), ("api.anthropic.com", "POST", "/v1/messages"))
+        req_headers = req["headers"]
+        self.assertEqual(req_headers["x-api-key"], "sk-ant-api03-secret")
+        self.assertEqual(req_headers["anthropic-version"], "2023-06-01")
+        self.assertNotIn("authorization", req_headers)
+
+        body = json.loads(req["body"])
+        self.assertEqual(body["system"], "System rule 1.\n\nSystem rule 2.")
+        self.assertEqual(body["output_config"], {"effort": "high"})
+        self.assertNotIn("reasoning_effort", body)
+        self.assertEqual(body["tools"], [{"name": "list_runs", "description": "List runs.", "input_schema": params}])
+        self.assertEqual(len(body["messages"]), 3)
+        self.assertEqual(body["messages"][1]["role"], "assistant")
+        self.assertEqual(body["messages"][1]["content"], [
+            {"type": "tool_use", "id": "toolu_1", "name": "get_run_state", "input": {"run_id": "A"}},
+            {"type": "tool_use", "id": "toolu_2", "name": "get_run_state", "input": {"run_id": "B"}},
+        ])
+        self.assertEqual(body["messages"][2], {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": '{"run":"A"}'},
+                {"type": "tool_result", "tool_use_id": "toolu_2", "content": '{"run":"B"}'},
+            ],
+        })
+
+        self.assertEqual(result.text, "Checking now.")
+        self.assertEqual(result.tool_calls, [ToolCall(id="toolu_next", name="list_runs", arguments='{"limit":5}')])
+        self.assertEqual(result.usage, {"prompt_tokens": 120, "completion_tokens": 15})
+        self.assertEqual(result.finish_reason, "tool_calls")
+
+    def test_streaming_messages_api_reads_text_tool_use_and_usage(self) -> None:
+        sse_frames = [
+            ("message_start", {"type": "message_start", "message": {"usage": {"input_tokens": 25, "cache_read_input_tokens": 100, "output_tokens": 0}}}),
+            ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}),
+            ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "pondering"}}),
+            ("content_block_start", {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}),
+            ("content_block_delta", {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Hello "}}),
+            ("content_block_delta", {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "world."}}),
+            ("content_block_start", {"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "toolu_stream", "name": "probe_echo", "input": {}}}),
+            ("content_block_delta", {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": '{"value":'}}),
+            ("content_block_delta", {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": '"ok"}'}}),
+            ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 33}}),
+            ("message_stop", {"type": "message_stop"}),
+        ]
+        wire = "".join(f"event: {ev}\ndata: {json.dumps(data)}\n\n" for ev, data in sse_frames).encode("utf-8")
+        recorded: list[dict[str, object]] = []
+        deltas: list[str] = []
+        fake_cls = self._fake_connection_factory(recorded, _FakeHTTPSResponse(body=wire))
+
+        with patch("http.client.HTTPSConnection", fake_cls):
+            result = chat_completions(
+                base_url="https://api.anthropic.com/v1",
+                api_key="sk-ant-api03-secret",
+                model="claude-sonnet-4-6",
+                messages=[ChatMessage(role="user", content="Hi")],
+                effort="max",
+                stream=True,
+                on_delta=deltas.append,
+            )
+
+        self.assertEqual(deltas, ["Hello ", "world."])
+        self.assertEqual(result.text, "Hello world.")
+        self.assertEqual(result.tool_calls, [ToolCall(id="toolu_stream", name="probe_echo", arguments='{"value":"ok"}')])
+        self.assertEqual(result.usage, {"prompt_tokens": 125, "completion_tokens": 33})
+        self.assertEqual(result.finish_reason, "tool_calls")
+
+    def test_custom_models_uses_anthropic_headers_for_api_anthropic(self) -> None:
+        from vibebaton.assistant_config import ApiConfig
+        from vibebaton.web_assistant import _custom_models
+
+        recorded: list[dict[str, object]] = []
+        body = json.dumps({"data": [{"id": "claude-sonnet-4-6"}]}).encode("utf-8")
+        fake_cls = self._fake_connection_factory(recorded, _FakeHTTPSResponse(body=body))
+
+        with patch("http.client.HTTPSConnection", fake_cls):
+            models = _custom_models(ApiConfig(base_url="https://api.anthropic.com/v1", model="claude-sonnet-4-6"), "sk-ant-api03-key")
+
+        self.assertEqual(models, [{"id": "claude-sonnet-4-6", "label": "claude-sonnet-4-6", "efforts": []}])
+        self.assertEqual(recorded[0]["headers"]["x-api-key"], "sk-ant-api03-key")
+        self.assertEqual(recorded[0]["headers"]["anthropic-version"], "2023-06-01")
+        self.assertNotIn("authorization", recorded[0]["headers"])
+

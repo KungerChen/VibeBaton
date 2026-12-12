@@ -620,6 +620,31 @@ class TestChooseDefault(unittest.TestCase):
         self.assertEqual(choice.tier, QUERY_ON_DEMAND_TYPEWRITER)
         self.assertEqual(choice.probe, _record(tools=True))
 
+    def test_probe_retries_without_effort_when_output_config_is_rejected(self) -> None:
+        from vibebaton.assistant_transport import TransportResult
+
+        seen_efforts: list[str | None] = []
+
+        def transport(**kwargs):
+            effort = kwargs.get("effort")
+            seen_efforts.append(effort)
+            if effort is not None:
+                raise TransportError("Unsupported parameter: output_config.effort")
+            return TransportResult(
+                text=PROBE_VALUE if len(seen_efforts) > 3 else "4",
+                usage={"prompt_tokens": 10, "completion_tokens": 3},
+            )
+
+        outcome = probe_endpoint(
+            ApiConfig(base_url="https://api.anthropic.com/v1", model="claude-3-5-haiku-20241022", effort="high"),
+            "sk-ant-api03-secret",
+            transport=transport,
+        )
+        self.assertTrue(outcome.plain)
+        self.assertTrue(outcome.effort_fallback)
+        self.assertEqual(seen_efforts[0], "high")
+        self.assertEqual(seen_efforts[1:], [None, None, None, None])
+
 
 if __name__ == "__main__":
     unittest.main()

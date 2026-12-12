@@ -13,9 +13,10 @@ import urllib.parse
 import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal
 
-from . import pricing, studio_settings
+from . import anthropic_messages, pricing, studio_settings
 from .cli_runner import CLIResult, parse_retry_after_seconds
 from .config import PricingSettings, ProviderConfig
 from .credentials import (
@@ -73,10 +74,24 @@ def compute_token_cost_usd(
 def build_chat_completions_request(
     provider: ProviderConfig, model: str, prompt: str, effort: str | None,
 ) -> tuple[str, bytes, dict[str, str]]:
-    """Build the completion URL, JSON bytes, and configured request headers."""
+    """Build the target URL, JSON bytes, and configured request headers."""
     base = urllib.parse.urlsplit(provider.base_url.strip())
+    if anthropic_messages.is_anthropic_api(provider.base_url):
+        path = anthropic_messages.messages_resource_path(base.path)
+        url = base._replace(path=path, fragment="").geturl()
+        payload = anthropic_messages.build_messages_payload(
+            model=model,
+            messages=(SimpleNamespace(role="user", content=prompt, tool_calls=(), tool_call_id=None),),  # type: ignore[arg-type]
+            effort=effort,
+        )
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        headers.update(provider.headers)
+        if not any(name.lower() == "anthropic-version" for name in headers):
+            headers["anthropic-version"] = anthropic_messages.ANTHROPIC_VERSION
+        return url, json.dumps(payload).encode("utf-8"), headers
+
     url = base._replace(path=f"{base.path.rstrip('/')}/chat/completions", fragment="").geturl()
-    payload: dict[str, object] = {
+    payload = {
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
     }
@@ -244,10 +259,21 @@ async def run_http_provider(
     if error:
         return failure("error", _INVALID_BASE_URL)
 
+    anthropic = anthropic_messages.is_anthropic_api(provider.base_url)
     url, payload, headers = build_chat_completions_request(provider, model, prompt, effort)
-    headers = {"Authorization": f"Bearer {api_key}", **headers}
-    headers.update(studio_settings.anthropic_workspace_headers(url, credentials_path, headers))
-    command.append(_sanitize(f"POST {endpoint.rstrip('/')}/chat/completions", provider, api_key))
+    if anthropic:
+        headers = anthropic_messages.apply_anthropic_headers(
+            headers, api_key=api_key, url=url, credentials_path=credentials_path,
+        )
+        endpoint_parts = urllib.parse.urlsplit(endpoint)
+        target_endpoint = endpoint_parts._replace(
+            path=anthropic_messages.messages_resource_path(endpoint_parts.path),
+        ).geturl()
+        command.append(_sanitize(f"POST {target_endpoint}", provider, api_key))
+    else:
+        headers = {"Authorization": f"Bearer {api_key}", **headers}
+        headers.update(studio_settings.anthropic_workspace_headers(url, credentials_path, headers))
+        command.append(_sanitize(f"POST {endpoint.rstrip('/')}/chat/completions", provider, api_key))
     timeout_sec = hard_timeout_sec if hard_timeout_sec is not None else provider.hard_timeout_sec
     if timeout_sec is None:
         timeout_sec = _DEFAULT_HARD_TIMEOUT_SEC
@@ -271,9 +297,14 @@ async def run_http_provider(
     message = f"HTTP {http_status}"
     if http_status == 200:
         try:
-            completion = _parse_completion_with_usage(raw)
+            completion = (
+                anthropic_messages.parse_messages_completion_for_provider(raw)
+                if anthropic
+                else _parse_completion_with_usage(raw)
+            )
         except (ValueError, RecursionError) as exc:
-            message = f"Malformed Chat Completions response: {exc}"
+            kind = "Messages" if anthropic else "Chat Completions"
+            message = f"Malformed {kind} response: {exc}"
 
     # Valid completions can mention rate limits or contain 429 in their usage.
     if completion is None:

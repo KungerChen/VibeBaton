@@ -171,13 +171,20 @@ def _custom_models(api: ApiConfig, key: str | None) -> list[ModelOption] | None:
         scheme, host, port, path = _endpoint_address(api.base_url, "models")
     except TransportError as exc:
         raise _BadRequest(exc.reason) from exc
-    headers = {"accept": "application/json"}
-    if key:
-        headers["authorization"] = f"Bearer {key}"
-    headers.update((name.lower(), value) for name, value in api.headers.items())
+    from . import anthropic_messages
     from .studio_settings import anthropic_workspace_headers
 
-    headers.update(anthropic_workspace_headers(api.base_url, None, headers))
+    headers = {"accept": "application/json"}
+    if anthropic_messages.is_anthropic_api(api.base_url):
+        headers.update((name.lower(), value) for name, value in api.headers.items())
+        headers = anthropic_messages.apply_anthropic_headers(
+            headers, api_key=key, url=api.base_url, lowercase=True,
+        )
+    else:
+        if key:
+            headers["authorization"] = f"Bearer {key}"
+        headers.update((name.lower(), value) for name, value in api.headers.items())
+        headers.update(anthropic_workspace_headers(api.base_url, None, headers))
     connection = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
     try:
         with closing(connection(host, port, timeout=_MODELS_TIMEOUT_SEC)) as client:

@@ -5427,3 +5427,23 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - **最小真实任务实测（独立端口 `7877`，临时仓库 `$env:TEMP\p26-real-smoke`）**：单次发车使用真实 `codex_sub`（`gpt-6.2-sol@max` 规划 279.5s → `gpt-6.2-sol@high+fast` 执行 `T1` 39.2s → `gpt-6.2-astra@xhigh` 任务评审 14.2s → `claude_sub/claude-opus-5-5@medium` 里程碑评审 11.3s），一路跑通至 `READY_FOR_FINAL_GATE`（`T1` `PASSED`），且成功后 `<run_dir>/live/` 自动清空。注：浏览器子代理在 279.5s 规划阶段被用户手动取消（未收到 `7877` 的 `BROWSER_HOST_FACTS`；取消前子代理记录看到底坞「模型调用」里真实 Codex 事件持续新增并滚动）。结束后已停掉 7877 服务并删除临时目录。
 - **待决清单**：无阻断合入的待决项。默认命令模板与 `README.md` 按要求均未动，待用户确认本期有效后再另行更新。
 - **提交**：用户确认后将 `feat/p26-local-closeout` 快进合入 `main` 并推送。
+
+<a id="20261212-small-fixes-stream-json-and-anthropic-effort"></a>
+### [20261212-small-fixes-stream-json-and-anthropic-effort] 两项小修：Anthropic 原生 Messages 接口思考强度 + Claude/AGY 默认流式输出
+
+- **目的**：按用户要求完成 [docs/UPCOMING_PHASES_PLAN.md](docs/UPCOMING_PHASES_PLAN.md) 1.1 第 5、7 项两处小修，独立在分支 `fix/stream-json-and-anthropic-effort` 上验证后等待用户确认再合入 `main`。
+- **分支与工作树**：从 `origin/main`（`08ed7a3`）开出 `fix/stream-json-and-anthropic-effort`（工作树 `D:\Projects\VibeBaton-small-fixes`，挂载 `web/node_modules` 联接）。不动主工作区 `D:\Projects\VibeBaton`。
+- **小修 1（Anthropic HTTP 思考强度生效，1.1 第 5 项）**：
+  - 采用第一种修法：在 [src/vibebaton/anthropic_messages.py](src/vibebaton/anthropic_messages.py) 实现 `api.anthropic.com` 原生 Messages 接口转换与请求/响应解析，并接入 [src/vibebaton/http_provider.py](src/vibebaton/http_provider.py)、[src/vibebaton/assistant_transport.py](src/vibebaton/assistant_transport.py)、[src/vibebaton/assistant_probe.py](src/vibebaton/assistant_probe.py) 与 [src/vibebaton/web_assistant.py](src/vibebaton/web_assistant.py)。
+  - 仅当 `base_url` 主机为 `api.anthropic.com` 时切换至 `POST /v1/messages`，通过 `output_config: {"effort": effort}` 发送思考强度；按模型家族设置必填 `max_tokens`（Claude 3 旧系列 `4096`、3.5/3.7 为 `8192`、Claude 4/5 及后续 `32000`）；系统消息提至顶层 `system`，连续 `tool` 消息合并为单条 `user` 的 `tool_result` 块；支持标准 `x-api-key`（含工作区头 `anthropic-workspace-id`）与 OAuth `sk-ant-oat*`（`Authorization: Bearer` + `anthropic-beta: oauth-2025-04-20`，不带工作区头）；计费用量将 `input_tokens + cache_creation_input_tokens + cache_read_input_tokens` 归入 `prompt_tokens`、`cache_read_input_tokens` 记为 `cached_tokens`；支持非流式与 SSE 流式（忽略 `thinking`/`thinking_delta`，拼接 `text`/`text_delta` 与 `tool_use`/`input_json_delta`）；`assistant_probe._effort_retry` 同步识别 `output_config` 报错回退。其余非 `api.anthropic.com` 提供方保持 OpenAI 兼容层 `/chat/completions` 不变。
+- **小修 2（流式输出前置三件事与 Claude/AGY 默认模板切换，1.1 第 7 项）**：
+  - **(a) 过滤正常流式事件的限流误判**（`cli_runner._rate_limit_haystack`）：非零退出时保留全部 `stderr` 与非 JSON 行，过滤正常的 JSONL 流式事件（包含 `"status": "allowed"` / `"allowed_warning"` / `"ok"` 的 `rate_limit_event`、`system`、`user` 工具回显等），仅抽取真实报错事件与未识别的非正常负载后再匹配 `rate_limit_regex`；同时在 `_parse_claude_output` 中补充 `is_error: true` 错误提取。
+  - **(b) 内存保留末尾 16 MiB 输出**（`cli_runner._TailBuffer`）：把 `stdout`/`stderr` 缓冲改为保留最新 `MAX_CAPTURE_BYTES`（16 MiB）字节的尾部有界队列，在头部截断时剔除开头残余 UTF-8 续字节（`0x80..0xBF`）确保不超字节上限且不丢流末尾的 `result` 与 `usage` 事件；`live_file` 仍顺序写入至 `MAX_LIVE_OUTPUT_BYTES`。
+  - **(c) 结构化失败摘要**（`CLIResult.failure_excerpt`）：当 `stderr` 为空时，优先从 `stdout` 尾部最多 256 KiB 的结构化 JSON/JSONL 事件逆序提取报错信息（其次取 `parsed_text` 或经 `live_output.render_line` 整理的可读尾部），避免把长 `system/init` JSON 截作失败原因；已接入 `engine.py`（8 处）、`diagnosis.py`、`assistant_cli.py`、`brainstorm.py` 与 `panel.py`。
+  - **(d) 切换默认模板并同步测试与文档**：将 `baton.example.toml` 与 `presets/cli_registry.json` 的 `claude` / `claude_sub` 模板改为 `--output-format stream-json --verbose`、`agy` / `agy_sub` 改为 `--output-format stream-json`（`.baton/baton.toml` 未改）；更新 `tests/test_cli_usage_billing.py`、`docs/guided2/session_contract.md` 与 `docs/UPCOMING_PHASES_PLAN.md`。
+- **验证**：
+  - 单元测试补充：`tests/test_http_provider.py`（+3）、`tests/test_assistant_transport_http.py`（+3）、`tests/test_assistant_probe.py`（+1），以及新建 `tests/test_cli_runner_stream_json.py`（6 项覆盖 a/b/c 三件事）。
+  - 定向 Python（14 个相关模块）：318 项全部通过（跳过 5 项符号链接权限用例，0 失败，111.9s）。
+  - 前端（`D:\Projects\VibeBaton-small-fixes\web`）：`npm.cmd run typecheck` 零错误、`npm.cmd run build -- --configLoader runner` 成功（5.06s）、`npm.cmd test` 178 个文件 2,773 项全部通过。
+  - Python 全量（`python scripts/run_tests_parallel.py --keep-going`）：**226 个模块 3,040 项，0 失败，13 跳过，2 项并行负载超时重跑单测通过（`test_conflict_resolver_engine.py` 23.3s、`test_engine_lineage.py` 37.4s）**，耗时 1,031.9s（较 `08ed7a3` 基线 225 模块 3,027 项新增 1 个模块 +13 项用例）。
+- **提交**：提交于分支 `fix/stream-json-and-anthropic-effort` 并推送远端，尚未合入 `main`。

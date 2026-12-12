@@ -250,7 +250,7 @@ def _effort_retry(error: TransportError | OSError) -> Literal["explicit", "possi
     if status in _HTTP_FAILURE_REASONS:
         return None
     reason = error.reason.lower()
-    if "reasoning_effort" in reason or "reasoning effort" in reason:
+    if "reasoning_effort" in reason or "reasoning effort" in reason or "output_config" in reason:
         return "explicit"
     # The HTTP transport discards provider error bodies. For an ambiguous
     # validation failure, dropping effort is confirmed only if the retry returns.

@@ -789,33 +789,13 @@ gives three zeros. The counts never change the order of the inbox.
 
 #### Streaming output from Claude and AGY
 
-The default Codex command prints one JSON event per line, so its output is
-live as shipped. The default Claude and AGY commands print once at the end, so
-their live file stays empty until the call finishes. The default command
-templates are left as they are, because the runner does three things that suit
-a single final JSON document and not a stream:
+Codex (`--json`), Claude (`--output-format stream-json --verbose`), and AGY (`--output-format stream-json`) all stream JSON events per line in the shipped default command templates, so their live output files update continuously while a call runs.
 
-- When a call exits non-zero, the rate-limit pattern is searched in all of
-  stdout and stderr. Every Claude stream holds a `rate_limit_event`, which the
-  example configuration's pattern matches, so any failed Claude call would be
-  taken for a rate limit and wait for the cooldown.
-- stdout is kept in memory up to 16 MiB and the rest is dropped. A stream
-  repeats tool results in its events, so a long task can pass the limit, and
-  then the last event, which holds the result and the usage, is lost.
-- The engine uses the first 500 characters of stdout as the failure excerpt in
-  several places, and the first event of a stream is a long initialisation
-  event.
+Three runner and engine safeguards make streaming safe for default templates:
 
-A workspace can opt in by editing its own command:
-
-- AGY: change `--output-format json` to `--output-format stream-json` and
-  leave the other arguments as they are. This works, and the existing parser
-  gets the text and the usage right. The cost is the third point: failure
-  excerpts become hard to read.
-- Claude: change to `--output-format stream-json` and add `--verbose`;
-  without `--verbose` the CLI exits with an error. The existing parser gets
-  the text and the usage right, but all three points apply, and the rate-limit
-  misclassification changes how failures are handled. Not recommended yet.
+- When a call exits non-zero, `cli_runner` filters benign stream telemetry and progress records (including Claude `rate_limit_event` with `"status": "allowed"` and `"user"` tool results) before matching `rate_limit_regex`, so only real rate-limit errors or unstructured error lines trigger cooldowns.
+- stdout and stderr are retained in memory as bounded tail buffers of up to `MAX_CAPTURE_BYTES` (16 MiB), keeping the end of a long stream (including its final `result` and cumulative `usage` event) instead of truncating the tail.
+- Failure excerpts extract structured end-of-stream error details via `CLIResult.failure_excerpt()` when `stderr` is empty, avoiding long initial `system/init` JSON records.
 
 ## Run events
 

@@ -407,7 +407,7 @@ class StopRunTimeoutError(TimeoutError):
 
 class _ProviderQuotaExhausted(RuntimeError):
     def __init__(self, actor: str, result: CLIResult) -> None:
-        detail = (result.stderr or result.stdout).strip()[:300]
+        detail = result.failure_excerpt(300)
         super().__init__(f"Provider quota exhausted for {actor}" + (f": {detail}" if detail else ""))
 
 
@@ -443,7 +443,7 @@ class _ReviewerUnavailable(_ProviderQuotaExhausted):
     """
 
     def __init__(self, actor: str, result: CLIResult) -> None:
-        detail = (result.stderr or result.stdout).strip()[:300]
+        detail = result.failure_excerpt(300)
         RuntimeError.__init__(self, f"Reviewer {actor} could not run ({result.status})" + (f": {detail}" if detail else ""))
 
 
@@ -1233,7 +1233,7 @@ class OrchestrationEngine:
                 wait_sec = self.store.trigger_provider_cooldown(
                     target_provider.name,
                     backoff_schedule=target_provider.cooldown_backoff_sec,
-                    reason=(preferred_result.stderr or preferred_result.stdout)[:240],
+                    reason=preferred_result.failure_excerpt(240),
                     explicit_wait_sec=preferred_result.retry_after_sec,
                 )
                 self.store.log_event(
@@ -1288,7 +1288,7 @@ class OrchestrationEngine:
                 wait_sec = self.store.trigger_provider_cooldown(
                     active_provider.name,
                     backoff_schedule=active_provider.cooldown_backoff_sec,
-                    reason=(res.stderr or res.stdout)[:240],
+                    reason=res.failure_excerpt(240),
                     explicit_wait_sec=res.retry_after_sec,
                 )
                 self.store.log_event(
@@ -1968,7 +1968,7 @@ class OrchestrationEngine:
                 self.store.trigger_provider_cooldown(
                     name,
                     backoff_schedule=active.cooldown_backoff_sec,
-                    reason=(res.stderr or res.stdout)[:240],
+                    reason=res.failure_excerpt(240),
                     explicit_wait_sec=res.retry_after_sec,
                 )
                 continue
@@ -2157,7 +2157,7 @@ class OrchestrationEngine:
             if res.status == "rate_limited":
                 raise _ProviderQuotaExhausted(actor, res)
             if res.status != "ok":
-                last_err = f"Planner CLI failed ({res.status}): {res.stderr or res.stdout}"
+                last_err = f"Planner CLI failed ({res.status}): {res.failure_excerpt(500)}"
             else:
                 try:
                     parsed = extract_json_object(res.text)
@@ -2588,7 +2588,7 @@ class OrchestrationEngine:
                     tried_targets.add(worker_target)
 
                 if res.status != "ok":
-                    err_msg = f"CLI execution failed ({res.status}): {(res.stderr or res.stdout)[:500]}"
+                    err_msg = f"CLI execution failed ({res.status}): {res.failure_excerpt(500)}"
                     self.store.update_task(run_id, spec.id, last_error=err_msg)
                     self.store.log_event(run_id, "task_exec_error", actor=actor, task_id=spec.id, message=err_msg)
                     if not escalated and current_role != spec.escalate_role:
@@ -3267,7 +3267,7 @@ class OrchestrationEngine:
                 outcome = fix_res.status
                 if outcome == "rate_limited":
                     raise _ProviderQuotaExhausted(fix_actor, fix_res)
-                details = (fix_res.stderr or fix_res.stdout)[:500]
+                details = fix_res.failure_excerpt(500)
                 self.store.log_event(
                     run_id, "milestone_fix_error", actor=fix_actor, milestone_id=milestone.id,
                     message=f"Milestone {label.lower()} CLI failed ({outcome}): {details}",

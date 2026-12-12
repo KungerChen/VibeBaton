@@ -54,7 +54,7 @@ rate_limit_regex = "(rate.?limit|usage.?limit|429|try again|overloaded|credit ba
 # CLI auth detection is case-insensitive. Override the default per provider
 # or set auth_error_regex = "" to disable it.
 # auth_error_regex = '(failed to authenticate|not logged in|oauth\S*\s.{0,40}(expired|invalid)|\b401\b|unauthori[sz]ed)'
-command = ["claude", "-p", "--model", "{model_name}", "--effort", "{effort}", "--dangerously-skip-permissions", "--output-format", "json"]
+command = ["claude", "-p", "--model", "{model_name}", "--effort", "{effort}", "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"]
 prompt_via = "stdin"
 stall_timeout_sec = 900
 hard_timeout_sec = 2400
@@ -87,7 +87,7 @@ type = "cli"
 max_concurrency = 1
 cooldown_backoff_sec = [60, 300, 900]
 rate_limit_regex = "(rate.?limit|usage.?limit|quota|429|RESOURCE_EXHAUSTED|too many requests|overloaded)"
-command = ["agy", "--model", "{model_name}", "--effort", "{effort}", "--dangerously-skip-permissions", "--output-format", "json", "-p", "{prompt}"]
+command = ["agy", "--model", "{model_name}", "--effort", "{effort}", "--dangerously-skip-permissions", "--output-format", "stream-json", "-p", "{prompt}"]
 prompt_via = "arg"
 stall_timeout_sec = 900
 hard_timeout_sec = 2400
