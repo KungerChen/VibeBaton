@@ -259,16 +259,17 @@ def prepare_takeover_worktree(
                 )
         head_sha = git_ops.resolve_ref_sha(repo, branch_ref)
         needs_checkout = fields is None or not wt_path.is_dir()
+        preset_kwargs = {"worktree_settings": cfg.worktree} if cfg.worktree.explicit else {}
         if needs_checkout:
             if fields is not None:
-                git_ops.remove_worktree(repo, wt_path, expected_branch=branch_name)
+                git_ops.remove_worktree(repo, wt_path, expected_branch=branch_name, **preset_kwargs)
             elif wt_path.exists() or git_ops._is_link_or_reparse(wt_path):
                 if git_ops._is_link_or_reparse(wt_path) or not wt_path.is_dir() or any(wt_path.iterdir()):
                     raise HandoffConflictError(
                         "HANDOFF_UNAVAILABLE", f"Takeover path '{wt_path}' already exists and is not empty.",
                     )
             try:
-                git_ops.create_takeover_worktree(repo, wt_path, branch_name)
+                git_ops.create_takeover_worktree(repo, wt_path, branch_name, **preset_kwargs)
             except git_ops.GitError:
                 wt_path, fields = _locate_takeover(repo, cfg, run_id, milestone, events, _linked_worktrees(repo))
                 if fields is None or not wt_path.is_dir() or f"branch {branch_ref}" not in fields:
@@ -364,9 +365,11 @@ def cleanup_takeover_worktrees(
         if refuse_dirty and wt_path.is_dir():
             _assert_clean(wt_path)
         try:
+            preset_kwargs = {"worktree_settings": cfg.worktree} if cfg.worktree.explicit else {}
             git_ops.remove_worktree(
                 repo, wt_path, branch_name=None, expected_branch=branch_name if refuse_dirty else None,
                 allow_detached=not refuse_dirty, discard_untracked_artifacts=refuse_dirty,
+                **preset_kwargs,
             )
         except git_ops.WorktreeDirtyError as exc:
             _assert_clean(wt_path)

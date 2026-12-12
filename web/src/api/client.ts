@@ -706,6 +706,35 @@ export interface L0ModelsResult {
   auto_selected: string | null;
 }
 
+export interface EditableVenvWarning {
+  venv_dir: string;
+  source: string;
+  target: string;
+}
+
+export interface WorktreePresetCandidates {
+  shared_dirs: string[];
+  copy_files: string[];
+}
+
+export interface WorktreePresetsResponse {
+  workspace: WorkspaceIdentity;
+  config_path: string;
+  explicit: boolean;
+  shared_dirs: string[];
+  copy_files: string[];
+  effective_shared_dirs: string[];
+  candidates: WorktreePresetCandidates;
+  missing_shared_dirs: string[];
+  missing_copy_files: string[];
+  editable_venv_warnings: EditableVenvWarning[];
+}
+
+export interface UpdateWorktreePresetsInput {
+  shared_dirs: string[];
+  copy_files: string[];
+}
+
 export type RunStatus = 'PENDING' | 'PLANNING' | 'RUNNING' | 'PAUSED' | 'WAITING_HUMAN'
   | 'READY_FOR_FINAL_GATE' | 'COMPLETED' | 'FAILED' | 'SUPERSEDED';
 export interface RunLineageFields {
@@ -2165,6 +2194,52 @@ export class BatonApiClient {
   initGitWorkspace(expectedWorkspace?: WorkspaceIdentity): Promise<InitGitResult> {
     const body = expectedWorkspace ? { expected_workspace: expectedWorkspace } : {};
     return this.requestJson('/api/workspace/init-git', { method: 'POST', body });
+  }
+
+  getWorktreePresets(): Promise<WorktreePresetsResponse> {
+    if (this.mode === 'demo') {
+      return Promise.resolve({
+        workspace: { path: '/demo/repo', generation: 1 },
+        config_path: '/demo/repo/.baton/baton.toml',
+        explicit: false,
+        shared_dirs: [],
+        copy_files: [],
+        effective_shared_dirs: [],
+        candidates: { shared_dirs: [], copy_files: [] },
+        missing_shared_dirs: [],
+        missing_copy_files: [],
+        editable_venv_warnings: [],
+      });
+    }
+    return this.requestJson('/api/workspace/worktree-presets');
+  }
+
+  updateWorktreePresets(
+    input: UpdateWorktreePresetsInput,
+    expectedWorkspace?: WorkspaceIdentity,
+  ): Promise<WorktreePresetsResponse> {
+    if (this.mode === 'demo') {
+      return Promise.resolve({
+        workspace: expectedWorkspace ?? { path: '/demo/repo', generation: 1 },
+        config_path: '/demo/repo/.baton/baton.toml',
+        explicit: true,
+        shared_dirs: [...input.shared_dirs],
+        copy_files: [...input.copy_files],
+        effective_shared_dirs: [...input.shared_dirs],
+        candidates: { shared_dirs: [], copy_files: [] },
+        missing_shared_dirs: [],
+        missing_copy_files: [],
+        editable_venv_warnings: [],
+      });
+    }
+    return this.requestJson('/api/workspace/worktree-presets', {
+      method: 'PUT',
+      body: {
+        shared_dirs: input.shared_dirs,
+        copy_files: input.copy_files,
+        ...(expectedWorkspace ? { expected_workspace: expectedWorkspace } : {}),
+      },
+    });
   }
 
   getLineupProfiles(): Promise<LineupProfilesResponse> {

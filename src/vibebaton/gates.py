@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import locale
 import os
 import re
@@ -10,7 +11,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -293,16 +294,94 @@ def _gate_environment_failure(command: str, exc: Exception, start: float) -> Gat
     )
 
 
+def detect_editable_venv_warnings(repo: Path, extra_dirs: Sequence[str] = ()) -> list[dict[str, str]]:
+    """Detect virtual environments under ``repo`` containing editable installs pointing into ``repo``."""
+    repo_root = repo.resolve()
+    venv_rels = list(dict.fromkeys([".venv", "venv", *(d.strip().replace("\\", "/").strip("/") for d in extra_dirs if d.strip())]))
+    warnings: list[dict[str, str]] = []
+    seen_venvs: set[str] = set()
+    for rel in venv_rels:
+        venv_path = repo_root / rel
+        if not (venv_path / "pyvenv.cfg").is_file():
+            continue
+        try:
+            venv_resolved = venv_path.resolve()
+        except OSError:
+            continue
+        if not venv_resolved.is_relative_to(repo_root):
+            continue
+        site_packages: list[Path] = []
+        win_sp = venv_resolved / "Lib" / "site-packages"
+        if win_sp.is_dir():
+            site_packages.append(win_sp)
+        lib_dir = venv_resolved / "lib"
+        if lib_dir.is_dir():
+            for child in lib_dir.iterdir():
+                sp = child / "site-packages"
+                if child.is_dir() and child.name.startswith("python") and sp.is_dir():
+                    site_packages.append(sp)
+        for sp in site_packages:
+            if rel in seen_venvs:
+                break
+            for pth in sorted(sp.glob("*.pth")):
+                try:
+                    lines = pth.read_text(encoding="utf-8", errors="replace").splitlines()
+                except OSError:
+                    continue
+                for line in lines:
+                    entry = line.strip()
+                    if not entry or entry.startswith(("#", "import ")):
+                        continue
+                    try:
+                        target = Path(entry).resolve()
+                    except OSError:
+                        continue
+                    if target == repo_root or target.is_relative_to(repo_root):
+                        warnings.append({"venv_dir": rel, "source": pth.name, "target": str(target)})
+                        seen_venvs.add(rel)
+                        break
+                if rel in seen_venvs:
+                    break
+            if rel in seen_venvs:
+                continue
+            for dist_info in sorted(sp.glob("*.dist-info")):
+                direct_url = dist_info / "direct_url.json"
+                if not direct_url.is_file():
+                    continue
+                try:
+                    payload = json.loads(direct_url.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                dir_info = payload.get("dir_info")
+                url = payload.get("url")
+                if not (isinstance(dir_info, dict) and dir_info.get("editable") is True and isinstance(url, str)):
+                    continue
+                raw_path = url.removeprefix("file://")
+                if sys.platform == "win32" and len(raw_path) >= 3 and raw_path[0] == "/" and raw_path[2] == ":":
+                    raw_path = raw_path[1:]
+                try:
+                    target = Path(raw_path).resolve()
+                except OSError:
+                    continue
+                if target == repo_root or target.is_relative_to(repo_root):
+                    warnings.append({"venv_dir": rel, "source": dist_info.name, "target": str(target)})
+                    seen_venvs.add(rel)
+                    break
+    return warnings
+
+
 async def _run_gate_command(
     command: str, workdir: Path, timeout_sec: int, live: _LiveLog | None, start: float,
 ) -> GateCommandResult:
     env = os.environ.copy()
     env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
     env.setdefault("PYTHONUTF8", "1")
-    src_dir = workdir / "src"
-    if src_dir.is_dir():
-        existing_pp = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing_pp}" if existing_pp else str(src_dir)
+    priority_dirs = [str(p) for p in (workdir / "src", workdir) if p.is_dir()]
+    if priority_dirs:
+        existing_parts = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
+        env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys([*priority_dirs, *existing_parts]))
     exec_cmd = command
     bash_path: str | None = None
     if sys.platform == "win32":

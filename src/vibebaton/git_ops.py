@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import fnmatch
+import hashlib
+import json
 import logging
 import os
 import re
@@ -17,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, TypedDict
 
 if TYPE_CHECKING:
-    from .config import BatonConfig
+    from .config import BatonConfig, WorktreeSettings
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -640,38 +642,408 @@ def create_fresh_branch(repo: Path, branch_name: str, start_point: str) -> None:
     _run_git(repo, ["branch", "--", branch_name, resolve_ref_sha(repo, start_point)])
 
 
-def _attach_shared_node_modules(repo: Path, worktree_dir: Path) -> None:
-    """Mount repo's pre-warmed web/node_modules into a worktree via junction/symlink so frontend gates run offline."""
-    repo_nm = (repo / "web" / "node_modules").resolve()
-    wt_web = worktree_dir.resolve() / "web"
-    wt_nm = wt_web / "node_modules"
-    if not repo_nm.is_dir() or not wt_web.is_dir() or wt_web.resolve() != wt_web or os.path.lexists(wt_nm):
+_PRESET_META_FILE = "vibebaton_presets.json"
+_PRESET_BLOB_DIR = "vibebaton_preset_blobs"
+
+
+def effective_worktree_presets(settings: WorktreeSettings | None = None) -> tuple[list[str], list[str]]:
+    """Return ``(shared_dirs, copy_files)``, defaulting to ``['web/node_modules']`` when unconfigured."""
+    if settings is None or not settings.explicit:
+        return ["web/node_modules"], []
+    return list(settings.shared_dirs), list(settings.copy_files)
+
+
+def _preset_meta_path(worktree_dir: Path) -> Path | None:
+    if not worktree_dir.is_dir():
+        return None
+    res = _run_git(worktree_dir, ["rev-parse", "--git-path", _PRESET_META_FILE], check=False)
+    if res.returncode != 0 or not res.stdout.strip():
+        return None
+    raw = Path(res.stdout.strip())
+    candidate = raw if raw.is_absolute() else (worktree_dir / raw)
+    try:
+        return candidate.resolve()
+    except OSError:
+        return None
+
+
+def _load_preset_meta(worktree_dir: Path) -> dict[str, Any]:
+    empty: dict[str, Any] = {"shared_dirs": [], "shared_targets": {}, "copy_files": {}, "created_dirs": []}
+    meta_path = _preset_meta_path(worktree_dir)
+    if meta_path is None:
+        return empty
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, ValueError, RecursionError):
+        return empty
+    if not isinstance(data, dict):
+        return empty
+    return {
+        "shared_dirs": [p for p in data.get("shared_dirs", []) if isinstance(p, str)],
+        "shared_targets": {
+            k: v for k, v in (data.get("shared_targets") or {}).items()
+            if isinstance(k, str) and isinstance(v, str)
+        } if isinstance(data.get("shared_targets"), dict) else {},
+        "copy_files": {
+            k: v for k, v in (data.get("copy_files") or {}).items()
+            if isinstance(k, str) and isinstance(v, str)
+        } if isinstance(data.get("copy_files"), dict) else {},
+        "created_dirs": [p for p in data.get("created_dirs", []) if isinstance(p, str)],
+    }
+
+
+def _save_preset_meta(worktree_dir: Path, meta: dict[str, Any]) -> None:
+    meta_path = _preset_meta_path(worktree_dir)
+    if meta_path is None:
         return
+    try:
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _parent_chain_safe(root_resolved: Path, rel_posix: str) -> bool:
+    cur = root_resolved
+    parts = rel_posix.split("/")[:-1]
+    for part in parts:
+        cur = cur / part
+        if not os.path.lexists(cur):
+            return True
+        if _is_link_or_reparse(cur) or not cur.is_dir():
+            return False
+    return True
+
+
+def _create_dir_link(target: Path, link: Path) -> bool:
     if sys.platform == "win32":
         from _winapi import CreateJunction
 
         try:
-            CreateJunction(str(repo_nm), str(wt_nm))
+            CreateJunction(str(target), str(link))
+            return True
         except OSError:
-            return  # The shared dependency mount is optional.
-    else:
-        os.symlink(repo_nm, wt_nm, target_is_directory=True)
+            return False
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return True
+    except OSError:
+        return False
+
+
+def _unlink_dir_link(link: Path) -> bool:
+    try:
+        info = link.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    if sys.platform == "win32" and getattr(info, "st_reparse_tag", 0) == stat.IO_REPARSE_TAG_MOUNT_POINT:
+        try:
+            os.rmdir(link)
+            return True
+        except OSError:
+            return False
+    if stat.S_ISLNK(info.st_mode) or link.is_symlink():
+        try:
+            link.unlink(missing_ok=True)
+            return True
+        except OSError:
+            return False
+    return False
+
+
+def _ensure_real_parent_dirs(wt_resolved: Path, rel_posix: str, created_dirs: list[str]) -> Path | None:
+    cur = wt_resolved
+    parts = rel_posix.split("/")[:-1]
+    for idx, part in enumerate(parts):
+        cur = cur / part
+        sub_rel = "/".join(parts[: idx + 1])
+        if os.path.lexists(cur):
+            if _is_link_or_reparse(cur) or not cur.is_dir():
+                return None
+        else:
+            cur.mkdir()
+            if sub_rel not in created_dirs:
+                created_dirs.append(sub_rel)
+    return cur
+
+
+def _file_sha256(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def apply_worktree_presets(
+    repo: Path,
+    worktree_dir: Path,
+    settings: WorktreeSettings | None = None,
+    *,
+    include_copy_files: bool = True,
+) -> None:
+    """Mount configured ``shared_dirs`` links and optionally copy ``copy_files`` into ``worktree_dir``."""
+    repo_root = repo.resolve()
+    wt_root = worktree_dir.resolve()
+    shared_dirs, copy_files = effective_worktree_presets(settings)
+    meta = _load_preset_meta(wt_root)
+    recorded_shared: list[str] = list(meta["shared_dirs"])
+    shared_targets: dict[str, str] = dict(meta["shared_targets"])
+    copy_map: dict[str, str] = dict(meta["copy_files"])
+    created_dirs: list[str] = list(meta["created_dirs"])
+    meta_path = _preset_meta_path(wt_root)
+    blob_dir = (meta_path.parent / _PRESET_BLOB_DIR) if meta_path is not None else None
+
+    for rel in shared_dirs:
+        src = repo_root / rel
+        if not src.is_dir():
+            continue
+        try:
+            src_resolved = src.resolve()
+        except OSError:
+            continue
+        if not src_resolved.is_relative_to(repo_root) or src_resolved == repo_root:
+            continue
+        if not _parent_chain_safe(wt_root, rel):
+            continue
+        dst = wt_root / rel
+        if not dst.parent.is_dir():
+            continue
+        if os.path.lexists(dst):
+            if _is_link_or_reparse(dst):
+                try:
+                    if dst.resolve() == src_resolved:
+                        if rel not in recorded_shared:
+                            recorded_shared.append(rel)
+                        shared_targets[rel] = str(src_resolved)
+                except OSError:
+                    pass
+            continue
+        if _create_dir_link(src_resolved, dst):
+            if rel not in recorded_shared:
+                recorded_shared.append(rel)
+            shared_targets[rel] = str(src_resolved)
+
+    if include_copy_files:
+        for rel in copy_files:
+            src = repo_root / rel
+            if not os.path.lexists(src) or _is_link_or_reparse(src) or not src.is_file():
+                continue
+            try:
+                src_resolved = src.resolve()
+            except OSError:
+                continue
+            if not src_resolved.is_relative_to(repo_root):
+                continue
+            if not _parent_chain_safe(wt_root, rel):
+                continue
+            dst = wt_root / rel
+            if os.path.lexists(dst):
+                continue
+            if _ensure_real_parent_dirs(wt_root, rel, created_dirs) is None:
+                continue
+            try:
+                raw = src.read_bytes()
+                digest = hashlib.sha256(raw).hexdigest()
+                if blob_dir is not None:
+                    blob_dir.mkdir(parents=True, exist_ok=True)
+                    blob_file = blob_dir / digest
+                    if not blob_file.exists():
+                        blob_file.write_bytes(raw)
+                dst.write_bytes(raw)
+                copy_map[rel] = digest
+            except OSError:
+                continue
+
+    if recorded_shared or copy_map or created_dirs or meta_path is not None and meta_path.exists():
+        _save_preset_meta(wt_root, {
+            "shared_dirs": recorded_shared,
+            "shared_targets": shared_targets,
+            "copy_files": copy_map,
+            "created_dirs": created_dirs,
+        })
+
+
+def detach_worktree_presets(worktree_dir: Path, settings: WorktreeSettings | None = None) -> list[str]:
+    """Safely unlink any mounted shared dependency links without deleting shared targets."""
+    if not worktree_dir.is_dir():
+        return []
+    wt_root = worktree_dir.resolve()
+    meta = _load_preset_meta(wt_root)
+    default_dirs, _ = effective_worktree_presets(settings)
+    candidates = list(dict.fromkeys([*meta["shared_dirs"], *default_dirs, "web/node_modules"]))
+    candidates.sort(key=lambda rel: -rel.count("/"))
+    detached: list[str] = []
+    for rel in candidates:
+        if not _parent_chain_safe(wt_root, rel):
+            continue
+        link = wt_root / rel
+        if _unlink_dir_link(link):
+            detached.append(rel)
+    return detached
+
+
+def mounted_worktree_shared_dirs(worktree_dir: Path) -> list[str]:
+    """Return preset ``shared_dirs`` currently mounted inside ``worktree_dir``."""
+    mounted, _, _ = _inspect_worktree_presets(worktree_dir)
+    return sorted(mounted)
+
+
+def _inspect_worktree_presets(worktree_dir: Path) -> tuple[set[str], set[str], set[str]]:
+    """Return ``(mounted_shared_dirs, unmodified_copy_files, modified_copy_files)``."""
+    if not worktree_dir.is_dir():
+        return set(), set(), set()
+    meta = _load_preset_meta(worktree_dir)
+    wt_root = worktree_dir.resolve()
+    mounted: set[str] = set()
+    for rel in meta["shared_dirs"]:
+        if not _parent_chain_safe(wt_root, rel):
+            continue
+        dst = wt_root / rel
+        if os.path.lexists(dst) and _is_link_or_reparse(dst):
+            expected_target = meta["shared_targets"].get(rel)
+            if expected_target is not None:
+                try:
+                    if dst.resolve() != Path(expected_target):
+                        continue
+                except OSError:
+                    continue
+            mounted.add(rel)
+
+    unmodified: set[str] = set()
+    modified: set[str] = set()
+    copy_map: dict[str, str] = meta["copy_files"]
+    if copy_map:
+        staged = set(_git_paths(worktree_dir, ["--no-optional-locks", "diff", "--cached", "--name-only", "-z"]))
+        tracked = set(_git_paths(worktree_dir, ["--no-optional-locks", "ls-files", "-z"]))
+        for rel, expected_sha in copy_map.items():
+            if not _parent_chain_safe(wt_root, rel):
+                modified.add(rel)
+                continue
+            dst = wt_root / rel
+            if rel in staged or rel in tracked:
+                modified.add(rel)
+                continue
+            if not os.path.lexists(dst) or _is_link_or_reparse(dst) or not dst.is_file():
+                modified.add(rel)
+                continue
+            if _file_sha256(dst) == expected_sha:
+                unmodified.add(rel)
+            else:
+                modified.add(rel)
+    return mounted, unmodified, modified
+
+
+def restore_modified_preset_files(worktree_dir: Path) -> list[str]:
+    """Restore any modified, staged, or deleted preset ``copy_files`` back to their seeded bytes."""
+    if not worktree_dir.is_dir():
+        return []
+    meta = _load_preset_meta(worktree_dir)
+    copy_map: dict[str, str] = meta["copy_files"]
+    if not copy_map:
+        return []
+    meta_path = _preset_meta_path(worktree_dir)
+    blob_dir = (meta_path.parent / _PRESET_BLOB_DIR) if meta_path is not None else None
+    wt_root = worktree_dir.resolve()
+    _, unmodified, _ = _inspect_worktree_presets(worktree_dir)
+    restored: list[str] = []
+    created_dirs = list(meta["created_dirs"])
+    for rel, expected_sha in sorted(copy_map.items()):
+        if rel in unmodified:
+            continue
+        blob = (blob_dir / expected_sha) if blob_dir is not None else None
+        if blob is None or not blob.is_file():
+            continue
+        _run_git(
+            worktree_dir,
+            ["--literal-pathspecs", "rm", "-r", "-f", "--cached", "--ignore-unmatch", "--", rel],
+            check=False,
+        )
+        dst = wt_root / rel
+        if os.path.lexists(dst):
+            _safe_remove_entry(dst)
+        # Re-establish safe parent dirs if a component was replaced with a symlink or file.
+        cur = wt_root
+        for part in rel.split("/")[:-1]:
+            cur = cur / part
+            if os.path.lexists(cur) and (_is_link_or_reparse(cur) or not cur.is_dir()):
+                _safe_remove_entry(cur)
+        if _ensure_real_parent_dirs(wt_root, rel, created_dirs) is None:
+            continue
+        dst.write_bytes(blob.read_bytes())
+        restored.append(rel)
+    if restored:
+        _save_preset_meta(wt_root, {**meta, "created_dirs": created_dirs})
+    return restored
+
+
+def _is_preset_shared_path(rel_path: str, mounted_dirs: set[str]) -> bool:
+    norm = rel_path.removeprefix("./").rstrip("/")
+    return norm in mounted_dirs or any(norm.startswith(m + "/") for m in mounted_dirs)
+
+
+def detect_worktree_preset_candidates(repo: Path) -> dict[str, list[str]]:
+    """Suggest safe dependency junctions and local untracked test configs for ``repo``."""
+    repo_root = repo.resolve()
+    shared_candidates: list[str] = []
+    copy_candidates: list[str] = []
+
+    def _add_shared(rel: str) -> None:
+        p = repo_root / rel
+        if os.path.lexists(p) and not _is_link_or_reparse(p) and p.is_dir() and rel not in shared_candidates:
+            shared_candidates.append(rel)
+
+    for rel in (".venv", "venv", "node_modules", "target", "vendor"):
+        _add_shared(rel)
+    try:
+        children = sorted(repo_root.iterdir(), key=lambda item: item.name)
+    except OSError:
+        children = []
+    for child in children:
+        name = child.name
+        if name in (".git", ".baton") or _is_link_or_reparse(child) or not child.is_dir():
+            continue
+        _add_shared(f"{name}/node_modules")
+        _add_shared(f"{name}/.venv")
+        if name in ("packages", "apps", "services"):
+            try:
+                subchildren = sorted(child.iterdir(), key=lambda item: item.name)
+            except OSError:
+                subchildren = []
+            for sub in subchildren:
+                if _is_link_or_reparse(sub) or not sub.is_dir():
+                    continue
+                _add_shared(f"{name}/{sub.name}/node_modules")
+
+    tracked: set[str] = set()
+    if is_git_repository(repo_root):
+        tracked = set(_git_paths(repo_root, ["--no-optional-locks", "ls-files", "-z"]))
+
+    def _add_copy(rel: str) -> None:
+        if rel in tracked:
+            return
+        p = repo_root / rel
+        if os.path.lexists(p) and not _is_link_or_reparse(p) and p.is_file() and rel not in copy_candidates:
+            copy_candidates.append(rel)
+
+    for rel in (".env.test", ".env.test.local", ".env.local", "config/local.test.json"):
+        _add_copy(rel)
+    for child in children:
+        name = child.name
+        if name in (".git", ".baton") or _is_link_or_reparse(child) or not child.is_dir():
+            continue
+        _add_copy(f"{name}/.env.test")
+
+    return {"shared_dirs": sorted(shared_candidates), "copy_files": sorted(copy_candidates)}
+
+
+def _attach_shared_node_modules(repo: Path, worktree_dir: Path) -> None:
+    """Mount repo's pre-warmed web/node_modules into a worktree via junction/symlink so frontend gates run offline."""
+    apply_worktree_presets(repo, worktree_dir, None, include_copy_files=False)
 
 
 def _detach_shared_node_modules(worktree_dir: Path) -> None:
-    """Safely unlink any mounted web/node_modules junction/symlink without deleting the shared target."""
-    wt_web = worktree_dir.resolve() / "web"
-    if wt_web.resolve() != wt_web:
-        return
-    wt_nm = wt_web / "node_modules"
-    try:
-        info = wt_nm.lstat()
-    except (FileNotFoundError, NotADirectoryError):
-        return
-    if sys.platform == "win32" and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT:
-        os.rmdir(wt_nm)
-    elif wt_nm.is_symlink():
-        wt_nm.unlink(missing_ok=True)
+    """Safely unlink any mounted shared dependency links without deleting shared targets."""
+    detach_worktree_presets(worktree_dir)
 
 
 def _is_link_or_reparse(path: Path) -> bool:
@@ -853,6 +1225,8 @@ def create_worktree(
     worktree_dir: Path,
     branch_name: str | None,
     start_point: str,
+    *,
+    worktree_settings: WorktreeSettings | None = None,
 ) -> Path:
     """Create a branch worktree, or a detached checkout when branch_name is None."""
     if worktree_dir.absolute() != worktree_dir.resolve() or _is_link_or_reparse(worktree_dir):
@@ -860,7 +1234,7 @@ def create_worktree(
     if worktree_dir.exists() and (not worktree_dir.is_dir() or any(worktree_dir.iterdir())):
         if branch_name is None:
             raise GitError(f"Detached worktree destination is occupied: '{worktree_dir}'")
-        remove_worktree(repo, worktree_dir, expected_branch=branch_name, force=True)
+        remove_worktree(repo, worktree_dir, expected_branch=branch_name, force=True, worktree_settings=worktree_settings)
 
     worktree_dir.parent.mkdir(parents=True, exist_ok=True)
     if branch_name is None:
@@ -875,23 +1249,30 @@ def create_worktree(
     start_sha = resolve_ref_sha(repo, start_point)
     # Reset stale branch left behind by a crashed run to start_point (-B refuses if checked out elsewhere).
     _run_git(repo, ["worktree", "add", "-B", branch_name, "--", str(worktree_dir), start_sha])
-    _attach_shared_node_modules(repo, worktree_dir)
+    apply_worktree_presets(repo, worktree_dir, worktree_settings, include_copy_files=True)
     return worktree_dir
 
 
-def create_takeover_worktree(repo: Path, worktree_dir: Path, branch_name: str) -> Path:
+def create_takeover_worktree(
+    repo: Path,
+    worktree_dir: Path,
+    branch_name: str,
+    *,
+    worktree_settings: WorktreeSettings | None = None,
+) -> Path:
     """Check out an existing branch without replacing a checkout or moving a ref."""
     if worktree_dir.absolute() != worktree_dir.resolve() or _is_link_or_reparse(worktree_dir):
         raise GitError(f"Refusing redirected worktree path '{worktree_dir}'")
     worktree_dir.parent.mkdir(parents=True, exist_ok=True)
     _run_git(repo, ["worktree", "add", "--", str(worktree_dir), branch_name])
-    _attach_shared_node_modules(repo, worktree_dir)
+    apply_worktree_presets(repo, worktree_dir, worktree_settings, include_copy_files=True)
     return worktree_dir
 
 
 def remove_worktree(repo: Path, worktree_dir: Path, branch_name: str | None = None,
                     *, expected_branch: str | None = None, allow_detached: bool = False,
-                    force: bool | None = None, discard_untracked_artifacts: bool = False) -> None:
+                    force: bool | None = None, discard_untracked_artifacts: bool = False,
+                    worktree_settings: WorktreeSettings | None = None) -> None:
     """Remove a linked checkout. Guarded removal retaining its branch defaults to Git's clean check."""
     if force is None:
         force = branch_name is not None or expected_branch is None or allow_detached
@@ -913,10 +1294,12 @@ def remove_worktree(repo: Path, worktree_dir: Path, branch_name: str | None = No
         if not worktree_dir.exists():
             return
         raise GitError(f"Refusing to remove unowned worktree directory '{worktree_dir}'")
+    mounted_dirs, _, _ = _inspect_worktree_presets(worktree_dir)
     shared = worktree_dir / "web" / "node_modules"
-    shared_mount = _is_link_or_reparse(shared) and shared.resolve() == (repo / "web" / "node_modules").resolve()
+    legacy_mount = _is_link_or_reparse(shared) and shared.resolve() == (repo / "web" / "node_modules").resolve()
+    shared_mount = bool(mounted_dirs) or legacy_mount
     if force or shared_mount:
-        _detach_shared_node_modules(worktree_dir)
+        detach_worktree_presets(worktree_dir, worktree_settings)
     try:
         if discard_untracked_artifacts and not force and worktree_dir.is_dir():
             _discard_untracked_worktree_artifacts(worktree_dir)
@@ -924,7 +1307,7 @@ def remove_worktree(repo: Path, worktree_dir: Path, branch_name: str | None = No
         _run_git(repo, ["worktree", "remove", *flags, "--", str(worktree_dir)])
     except (GitError, OSError) as exc:
         if shared_mount and worktree_dir.is_dir():
-            _attach_shared_node_modules(repo, worktree_dir)
+            apply_worktree_presets(repo, worktree_dir, worktree_settings, include_copy_files=False)
         if isinstance(exc, GitError) and not force and "contains modified or untracked files" in str(exc):
             raise WorktreeDirtyError(str(exc)) from exc
         raise
@@ -949,8 +1332,9 @@ def _is_ephemeral_artifact(rel_path: str) -> bool:
     return norm.endswith((".pyc", ".pyo"))
 
 
-def _scan_worktree_link_escapes(worktree_dir: Path) -> set[str]:
+def _scan_worktree_link_escapes(worktree_dir: Path, *, mounted_dirs: set[str] | None = None) -> set[str]:
     wt_resolved = worktree_dir.resolve()
+    exempt = _inspect_worktree_presets(worktree_dir)[0] if mounted_dirs is None else mounted_dirs
     escapes: set[str] = set()
     stack: list[tuple[Path, str]] = [(wt_resolved, "")]
     while stack:
@@ -965,7 +1349,7 @@ def _scan_worktree_link_escapes(worktree_dir: Path) -> set[str]:
             if not prefix and name == ".git":
                 continue
             rel = f"{prefix}/{name}" if prefix else name
-            if _is_ephemeral_artifact(rel):
+            if _is_ephemeral_artifact(rel) or _is_preset_shared_path(rel, exempt):
                 continue
             entry_path = Path(entry.path)
             if _is_link_or_reparse(entry_path):
@@ -982,6 +1366,7 @@ def _scan_worktree_link_escapes(worktree_dir: Path) -> set[str]:
 
 def list_changed_files(worktree_dir: Path, base_ref: str = "HEAD") -> list[str]:
     """Return all modified, staged, or untracked relative POSIX paths inside a worktree."""
+    mounted_dirs, unmodified_copies, modified_copies = _inspect_worktree_presets(worktree_dir)
     base = _audit_base(worktree_dir, base_ref)
     diff = ["diff", "--no-renames", "--name-only", "-z"]
     files = {f.rstrip("/") for f in _git_paths(worktree_dir, [*diff, base, "--"])}
@@ -990,8 +1375,14 @@ def list_changed_files(worktree_dir: Path, base_ref: str = "HEAD") -> list[str]:
     for entry in _git_paths(worktree_dir, ["status", "--porcelain", "-uall", "--no-renames", "-z"]):
         if entry.startswith("?? ") and entry.endswith("/"):
             files.add(entry[3:].rstrip("/"))
-    files.update(_scan_worktree_link_escapes(worktree_dir))
-    return sorted(f for f in files if f and not _is_ephemeral_artifact(f))
+    files.update(_scan_worktree_link_escapes(worktree_dir, mounted_dirs=mounted_dirs))
+    files.update(modified_copies)
+    return sorted(
+        f for f in files
+        if f and not _is_ephemeral_artifact(f)
+        and not _is_preset_shared_path(f, mounted_dirs)
+        and f not in unmodified_copies
+    )
 
 
 def _worktree_status(worktree_dir: Path) -> list[str]:
@@ -1007,11 +1398,14 @@ def _is_untracked_worktree_artifact(worktree_dir: Path, entry: str) -> bool:
 
 
 def _discard_untracked_worktree_artifacts(worktree_dir: Path) -> None:
-    """Unlink generated entries individually before Git checks the checkout for removal."""
+    """Unlink generated entries and unmodified preset copies before Git checks the checkout for removal."""
+    meta = _load_preset_meta(worktree_dir)
+    _, unmodified_copies, _ = _inspect_worktree_presets(worktree_dir)
     for entry in _worktree_status(worktree_dir):
-        if not _is_untracked_worktree_artifact(worktree_dir, entry):
+        rel = entry[3:].rstrip("/")
+        if not (_is_untracked_worktree_artifact(worktree_dir, entry) or (entry.startswith("?? ") and rel in unmodified_copies)):
             continue
-        path = worktree_dir / entry[3:].rstrip("/")
+        path = worktree_dir / rel
         if not path.is_relative_to(worktree_dir) or path.parent.resolve() != path.parent:
             continue
         try:
@@ -1022,15 +1416,28 @@ def _discard_untracked_worktree_artifacts(worktree_dir: Path) -> None:
             path.rmdir()
         elif not stat.S_ISDIR(info.st_mode):
             path.unlink(missing_ok=True)
+    for rel_dir in sorted(meta["created_dirs"], key=lambda d: -d.count("/")):
+        dir_path = worktree_dir / rel_dir
+        try:
+            if dir_path.is_dir() and not _is_link_or_reparse(dir_path):
+                dir_path.rmdir()
+        except OSError:
+            pass
 
 
 def list_uncommitted_files(worktree_dir: Path) -> list[str]:
     """Read uncommitted changes and link escapes without refreshing the index."""
-    files = {
-        entry[3:].rstrip("/") for entry in _worktree_status(worktree_dir)
-        if not _is_untracked_worktree_artifact(worktree_dir, entry)
-    }
-    files.update(_scan_worktree_link_escapes(worktree_dir))
+    mounted_dirs, unmodified_copies, modified_copies = _inspect_worktree_presets(worktree_dir)
+    files: set[str] = set()
+    for entry in _worktree_status(worktree_dir):
+        if _is_untracked_worktree_artifact(worktree_dir, entry):
+            continue
+        rel = entry[3:].rstrip("/")
+        if entry.startswith("?? ") and (_is_preset_shared_path(rel, mounted_dirs) or rel in unmodified_copies):
+            continue
+        files.add(rel)
+    files.update(_scan_worktree_link_escapes(worktree_dir, mounted_dirs=mounted_dirs))
+    files.update(modified_copies)
     return sorted(files)
 
 
@@ -1063,11 +1470,13 @@ def check_path_whitelist(
     allowed_paths: list[str],
     base_ref: str = "HEAD",
 ) -> WhitelistCheckResult:
-    """Enforce physical write-scope guard: reject edits outside allowed_paths and escaping links."""
+    """Enforce physical write-scope guard: reject edits outside allowed_paths, escaping links, and modified presets."""
+    mounted_dirs, _, modified_copies = _inspect_worktree_presets(worktree_dir)
     changed = list_changed_files(worktree_dir, base_ref=base_ref)
     violations = [
         f for f in changed
-        if _has_symlink_or_reparse_escape(worktree_dir, f)
+        if (not _is_preset_shared_path(f, mounted_dirs) and _has_symlink_or_reparse_escape(worktree_dir, f))
+        or f in modified_copies
         or (bool(allowed_paths) and not _matches_any_glob(f, allowed_paths))
     ]
     return WhitelistCheckResult(ok=len(violations) == 0, changed_files=changed, violations=violations)
@@ -1075,9 +1484,16 @@ def check_path_whitelist(
 
 def revert_disallowed_files(worktree_dir: Path, violations: list[str], base_ref: str = "HEAD") -> None:
     """Restore or delete files that violated the allowed_paths whitelist."""
+    meta = _load_preset_meta(worktree_dir)
+    preset_copy_keys = set(meta["copy_files"])
+    if any(v.replace("\\", "/").removeprefix("./").rstrip("/") in preset_copy_keys for v in violations):
+        restore_modified_preset_files(worktree_dir)
+    remaining = [v for v in violations if v.replace("\\", "/").removeprefix("./").rstrip("/") not in preset_copy_keys]
+    if not remaining:
+        return
     restore_ref = _audit_base(worktree_dir, base_ref)
     root = worktree_dir.resolve()
-    for raw_rel in violations:
+    for raw_rel in remaining:
         clean = raw_rel.replace("\\", "/").removeprefix("./").rstrip("/")
         name = Path(clean)
         if not clean or name.is_absolute() or name.anchor or not name.parts or ".." in name.parts:
@@ -1135,10 +1551,15 @@ def revert_disallowed_files(worktree_dir: Path, violations: list[str], base_ref:
 
 def commit_worktree_changes(worktree_dir: Path, message: str, *, base_ref: str = "HEAD",
                             allowed_paths: list[str] | None = None) -> bool:
-    """Commit the in-scope changes and keep runtime files out of the result, including earlier worker commits."""
+    """Commit the in-scope changes and keep runtime and preset files out of the result."""
+    mounted_dirs, _, _ = _inspect_worktree_presets(worktree_dir)
+    preset_copy_keys = set(_load_preset_meta(worktree_dir)["copy_files"])
+
     def eligible(path: str) -> bool:
         return (
             not _is_ephemeral_artifact(path)
+            and not _is_preset_shared_path(path, mounted_dirs)
+            and path not in preset_copy_keys
             and not _has_symlink_or_reparse_escape(worktree_dir, path)
             and (not allowed_paths or _matches_any_glob(path, allowed_paths))
         )
@@ -1339,6 +1760,7 @@ def merge_branch_with_resolver(
     gate_checker: Callable[[Path], bool] | None = None,
     max_attempts: int = 1,
     squash_merge: _SquashMerge = merge_branch_into,
+    worktree_settings: WorktreeSettings | None = None,
 ) -> MergeResult:
     """Squash-merge in an isolated worktree, with bounded conflict resolution retries.
 
@@ -1427,16 +1849,19 @@ def merge_branch_with_resolver(
             resolved_tree = _run_git(merge_wt, ["write-tree"]).stdout.strip()
             # Recreate the disposable checkout from the staged tree. Even ignored files or an
             # unstaged edit left by the resolver could otherwise change the gate's result.
-            remove_worktree(repo, merge_wt, expected_branch=target_branch, allow_detached=True)
-            create_worktree(repo, merge_wt, None, base_head)
+            remove_worktree(
+                repo, merge_wt, expected_branch=target_branch, allow_detached=True,
+                worktree_settings=worktree_settings,
+            )
+            create_worktree(repo, merge_wt, None, base_head, worktree_settings=worktree_settings)
             _run_git(merge_wt, ["read-tree", "--reset", "-u", resolved_tree])
             try:
-                _attach_shared_node_modules(repo, merge_wt)
+                apply_worktree_presets(repo, merge_wt, worktree_settings, include_copy_files=True)
                 passed = gate_checker(merge_wt)
             except Exception as exc:
                 raise MergeConflictError(source_branch, target_branch, conflicted, reason="gate checker failed") from exc
             finally:
-                _detach_shared_node_modules(merge_wt)
+                detach_worktree_presets(merge_wt, worktree_settings)
             if not passed:
                 raise MergeConflictError(source_branch, target_branch, conflicted, reason="gate rejected resolution")
             if (resolve_ref_sha(merge_wt, "HEAD") != base_head

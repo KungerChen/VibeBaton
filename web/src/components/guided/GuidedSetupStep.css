@@ -165,6 +165,15 @@
   color: var(--status-waiting);
 }
 
+.guided-setup__presets {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  margin-top: 0.25rem;
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--border);
+}
+
 .guided-setup__next {
   color: var(--muted-foreground);
 }

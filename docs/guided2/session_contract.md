@@ -919,3 +919,45 @@ Written by a successful handoff return, immediately before its
 
 A `handoff_worktree_prepared` event written by the engine is not a human
 intervention and never opens a human decision.
+
+## Worktree Presets & Guard Events
+
+### `GET /api/workspace/worktree-presets`
+
+Returns the active `[worktree]` configuration for the currently selected
+workspace, auto-detected dependency/test-config candidates, missing configured
+entries, and editable `.venv` warnings.
+
+- Response `200`:
+  `{"workspace": {"path": "...", "generation": N}, "config_path": "...", "explicit": bool, "shared_dirs": [...], "copy_files": [...], "effective_shared_dirs": [...], "candidates": {"shared_dirs": [...], "copy_files": [...]}, "missing_shared_dirs": [...], "missing_copy_files": [...], "editable_venv_warnings": [{"venv_dir": "...", "source": "...", "target": "..."}]}`
+- When `[worktree]` is not configured (`explicit: false`), `effective_shared_dirs`
+  includes `"web/node_modules"` if that directory exists in the workspace.
+
+### `PUT /api/workspace/worktree-presets`
+
+Validates and atomically writes `[worktree]` (`shared_dirs`, `copy_files`) into
+the workspace's active `.baton/baton.toml` while preserving comments and all
+other TOML tables, then hot-reloads server config.
+
+- Request body: `{"shared_dirs": [...], "copy_files": [...], "expected_workspace"?: {"path": "...", "generation": N}}`
+- Rejects unsafe/overlapping paths with `400`, or stale `expected_workspace`
+  with `409` (`WORKSPACE_CHANGED`).
+- Response `200`: same payload shape as `GET /api/workspace/worktree-presets`
+  (with `explicit: true`).
+
+### `preset_file_modified_reverted`
+
+Written by the engine when a seeded `copy_files` copy inside a task or
+milestone-fix worktree was modified, deleted, staged, or turned into a link
+during execution and was automatically reverted to its seeded bytes.
+
+| Field | Value |
+| --- | --- |
+| Actor | `engine` |
+| Context | Task or milestone fix (`task_id` / `milestone_id`) |
+| Message | `Restored modified preset file(s): [...]` |
+| Payload | `{"files": [...]}` |
+
+`preset_file_modified_reverted` is not a human intervention and never opens a
+human decision.
+

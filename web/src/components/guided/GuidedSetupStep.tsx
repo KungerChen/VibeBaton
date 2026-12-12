@@ -16,6 +16,7 @@ import {
   type SavedLineupProfile,
   type TierRecommendation,
   type WorkspaceInfo,
+  type WorktreePresetsResponse,
 } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay, formatProviderIdsInText, translateRole } from '../../i18n/presets';
@@ -36,6 +37,7 @@ export type GuidedSetupApi = Pick<
   'browseWorkspace' | 'getRoles' | 'doctorRole' | 'getModelCatalog' | 'syncModelCatalog'
   | 'getLineupProfiles' | 'saveLineupProfile' | 'deleteLineupProfile' | 'saveLastUsedLineup'
   | 'getGuidedSession' | 'saveGuidedSession' | 'resetGuidedSession'
+  | 'getWorktreePresets' | 'updateWorktreePresets'
 >>;
 
 let defaultApi: GuidedSetupApi | null = null;
@@ -908,6 +910,7 @@ function GuidedSetupBody({
   const installInFlight = useRef(false);
   const [logins, setLogins] = useState<Record<string, CliLoginResult>>({});
   const [workspaceFeedback, setWorkspaceFeedback] = useState<string | null>(null);
+  const [worktreePresets, setWorktreePresets] = useState<WorktreePresetsResponse | null>(null);
   const [modelsFeedback, setModelsFeedback] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const busyGeneration = useRef(0);
@@ -1028,18 +1031,22 @@ function GuidedSetupBody({
     if (apiMode === null) return;
     let active = true;
     void run('load', async () => {
-      const [info, registry, rolesCfg, remoteCatalog, lineupStore] = await Promise.all([
+      const [info, registry, rolesCfg, remoteCatalog, lineupStore, presetsInfo] = await Promise.all([
         api.getWorkspaceInfo(),
         api.getCliRegistry(),
         api.getRoles ? api.getRoles().catch(() => null) : Promise.resolve(null),
         !providersOnly && api.getModelCatalog ? api.getModelCatalog().catch(() => null) : Promise.resolve(null),
         !providersOnly && api.getLineupProfiles ? api.getLineupProfiles().catch(() => null) : Promise.resolve(null),
+        !providersOnly && typeof api.getWorktreePresets === 'function'
+          ? api.getWorktreePresets().catch(() => null)
+          : Promise.resolve(null),
       ]);
       if (!active) return;
       setWorkspace(info);
       setPathInput(info.path);
       setDrivers(registry.drivers);
       setConfiguredProviders(rolesCfg ? Object.keys(rolesCfg.providers) : undefined);
+      setWorktreePresets(presetsInfo);
       if (lineupStore) {
         setSavedProfiles(lineupStore.profiles);
         setSavedCorrections(lineupStore.corrections ?? []);
@@ -1072,6 +1079,15 @@ function GuidedSetupBody({
     const rolesCfg = await api.getRoles().catch(() => null);
     setConfiguredProviders(rolesCfg ? Object.keys(rolesCfg.providers) : undefined);
   }, [api]);
+
+  const refreshWorktreePresets = useCallback(async () => {
+    if (providersOnly || typeof api.getWorktreePresets !== 'function') {
+      setWorktreePresets(null);
+      return;
+    }
+    const info = await api.getWorktreePresets().catch(() => null);
+    if (mounted.current) setWorktreePresets(info);
+  }, [api, providersOnly]);
 
   const rememberWorkspace = async ({ path, generation }: WorkspaceInfo) => {
     if (!guidedSession) return;
@@ -1111,7 +1127,7 @@ function GuidedSetupBody({
     }
     setWorkspaceSaved(true);
     onWorkspaceChanged?.(info);
-    await Promise.all([scanRegistry(info.path), refreshRolesConfig()]);
+    await Promise.all([scanRegistry(info.path), refreshRolesConfig(), refreshWorktreePresets()]);
     setWorkspaceFeedback(copy.folderSelected);
   };
 
@@ -1139,6 +1155,20 @@ function GuidedSetupBody({
     setWorkspaceFeedback(null);
     setWorkspace(await initGitAndRefresh(api, workspace));
     setWorkspaceFeedback(repairing ? copy.firstCommitDone : copy.gitEnabledDone);
+  });
+
+  const applyRecommendedWorktreePresets = () => run('worktreePresets', async () => {
+    if (!worktreePresets || typeof api.updateWorktreePresets !== 'function') return;
+    const nextShared = [...new Set([...worktreePresets.shared_dirs, ...worktreePresets.candidates.shared_dirs])];
+    const nextCopy = [...new Set([...worktreePresets.copy_files, ...worktreePresets.candidates.copy_files])];
+    const updated = await api.updateWorktreePresets(
+      { shared_dirs: nextShared, copy_files: nextCopy },
+      worktreePresets.workspace,
+    );
+    if (!mounted.current) return;
+    setWorktreePresets(updated);
+    clearProjectCache(api);
+    setWorkspaceFeedback(MESSAGES[locale].projectDefaults.worktreePresets.applySuccess);
   });
 
   const install = (driver: CliDriver) => {
@@ -1327,6 +1357,22 @@ function GuidedSetupBody({
       : busy === 'git'
         ? copy.initializingGit
         : null;
+  const wtCopy = MESSAGES[locale].projectDefaults.worktreePresets;
+  const hasWorktreeCandidates = Boolean(
+    worktreePresets && (worktreePresets.candidates.shared_dirs.length > 0 || worktreePresets.candidates.copy_files.length > 0),
+  );
+  const hasUnappliedWorktreeCandidates = Boolean(
+    worktreePresets && hasWorktreeCandidates && (
+      !worktreePresets.explicit
+      || worktreePresets.candidates.shared_dirs.some((item) => !worktreePresets.shared_dirs.includes(item))
+      || worktreePresets.candidates.copy_files.some((item) => !worktreePresets.copy_files.includes(item))
+    ),
+  );
+  const showWorktreePresetsCard = Boolean(
+    !providersOnly && !needsGit && worktreePresets && (
+      hasUnappliedWorktreeCandidates || worktreePresets.editable_venv_warnings.length > 0
+    ),
+  );
 
   return (
     <BlueprintSetupLanding>
@@ -1387,6 +1433,38 @@ function GuidedSetupBody({
               ? (busy === 'git' ? copy.creatingFirstCommit : copy.createFirstCommit)
               : (busy === 'git' ? copy.initializingGit : copy.initGit)}
           </button>
+        ) : null}
+        {showWorktreePresetsCard && worktreePresets ? (
+          <div className="guided-setup__presets" data-guided-worktree-presets="true">
+            <div className="guided-setup__row guided-setup__row--spread guided-setup__row--wrap">
+              <span className="guided-setup__role-label">{wtCopy.title}</span>
+              {hasUnappliedWorktreeCandidates && typeof api.updateWorktreePresets === 'function' ? (
+                <button
+                  type="button"
+                  className="guided-setup__button"
+                  data-guided-apply-worktree-presets="true"
+                  disabled={isBusy || sessionUnavailable}
+                  onClick={() => void applyRecommendedWorktreePresets()}
+                >
+                  {wtCopy.applyRecommended}
+                </button>
+              ) : null}
+            </div>
+            {hasWorktreeCandidates ? (
+              <p className="guided-setup__reason">
+                {wtCopy.candidatesLabel}{' '}
+                {[...worktreePresets.candidates.shared_dirs, ...worktreePresets.candidates.copy_files].join(', ')}
+              </p>
+            ) : null}
+            {(worktreePresets.copy_files.length > 0 || worktreePresets.candidates.copy_files.length > 0) ? (
+              <p className="guided-setup__reason">{wtCopy.copyFilesSecurityNote}</p>
+            ) : null}
+            {worktreePresets.editable_venv_warnings.length > 0 ? (
+              <p className="guided-setup__reason" data-guided-editable-warning="true">
+                {wtCopy.editableVenvWarning(worktreePresets.editable_venv_warnings.map((w) => w.venv_dir).join(', '))}
+              </p>
+            ) : null}
+          </div>
         ) : null}
       </section>}
 

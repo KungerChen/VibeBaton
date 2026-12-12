@@ -1,4 +1,4 @@
-import type { BatonApiClient, LineupProfilesResponse, ModelCatalogResponse, RolesConfigResponse } from '../../api/client';
+import type { BatonApiClient, LineupProfilesResponse, ModelCatalogResponse, RolesConfigResponse, WorktreePresetsResponse } from '../../api/client';
 import type { DiagnosisConfigResponse } from '../../api/diagnosis';
 import type { PricingStatusResponse } from '../../types/graph';
 
@@ -9,6 +9,7 @@ interface ProjectSettingsData {
   lineupProfiles: LineupProfilesResponse;
   pricing: PricingStatusResponse;
   diagnosisConfig: DiagnosisConfigResponse;
+  worktreePresets: WorktreePresetsResponse;
 }
 
 interface ProjectSettingsCache {

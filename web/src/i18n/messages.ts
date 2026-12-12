@@ -3023,6 +3023,25 @@ export interface Messages {
     save: string;
     saving: string;
     loadFailed: string;
+    worktreePresets: {
+      title: string;
+      note: string;
+      sharedDirsLabel: string;
+      sharedDirsHelp: string;
+      copyFilesLabel: string;
+      copyFilesHelp: string;
+      copyFilesSecurityNote: string;
+      candidatesLabel: string;
+      applyRecommended: string;
+      applySuccess: string;
+      editableVenvWarning: (dirs: string) => string;
+      missingPathsWarning: (paths: string) => string;
+      legacyFallbackNote: string;
+      save: string;
+      saving: string;
+      saved: string;
+      loadFailed: string;
+    };
   };
   glossary: {
     open: string;
@@ -4682,6 +4701,25 @@ export const MESSAGES: Record<Locale, Messages> = {
       save: 'Save role',
       saving: 'Saving...',
       loadFailed: 'Could not load project defaults.',
+      worktreePresets: {
+        title: 'Task worktree presets',
+        note: 'Writes [worktree] in .baton/baton.toml so every task worktree reuses shared dependencies and receives test configs.',
+        sharedDirsLabel: 'Shared dependency directories',
+        sharedDirsHelp: 'One relative path per line (e.g. .venv, web/node_modules). Linked into each task worktree without copying.',
+        copyFilesLabel: 'Copied test configuration files',
+        copyFilesHelp: 'One relative path per line (e.g. .env.test). Unmodified copies stay hidden from git diffs and task commits.',
+        copyFilesSecurityNote: 'Task models can read files copied into the worktree. Only include local test configs here, never production secrets.',
+        candidatesLabel: 'Detected in workspace:',
+        applyRecommended: 'Apply recommended presets',
+        applySuccess: 'Recommended worktree presets saved.',
+        editableVenvWarning: (dirs) => `Editable install detected in ${dirs} pointing to the main workspace; VibeBaton puts each task worktree src/ and root first on PYTHONPATH so gates import worktree code.`,
+        missingPathsWarning: (paths) => `Not found in workspace: ${paths}`,
+        legacyFallbackNote: 'Using default web/node_modules sharing until [worktree] is saved explicitly.',
+        save: 'Save worktree presets',
+        saving: 'Saving...',
+        saved: 'Worktree presets saved.',
+        loadFailed: 'Could not load worktree presets.',
+      },
     },
     glossary: {
       open: 'Glossary',
@@ -6329,6 +6367,25 @@ export const MESSAGES: Record<Locale, Messages> = {
       save: '保存此角色',
       saving: '保存中…',
       loadFailed: '无法加载项目默认配置。',
+      worktreePresets: {
+        title: '任务工作树预置',
+        note: '写入 .baton/baton.toml 的 [worktree]，让任务工作树自动共享依赖目录并复制本地测试配置。',
+        sharedDirsLabel: '共享依赖目录',
+        sharedDirsHelp: '每行填一个相对路径（如 .venv、web/node_modules），以目录联接挂载进工作树，不重复拷贝。',
+        copyFilesLabel: '复制测试配置文件',
+        copyFilesHelp: '每行填一个相对路径（如 .env.test），未改动时不会污染 git 状态或被提交进分支。',
+        copyFilesSecurityNote: '注意：任务模型可读取复制到工作树内的文件，只可放入本地测试配置，严禁填入生产密钥。',
+        candidatesLabel: '工作区自动探测到：',
+        applyRecommended: '应用推荐预置',
+        applySuccess: '已保存推荐的工作树预置。',
+        editableVenvWarning: (dirs) => `检测到 ${dirs} 存在指向主仓库的可编辑安装；VibeBaton 会将任务工作树的 src/ 与根目录放在 PYTHONPATH 首位，确保门禁测到工作树代码。`,
+        missingPathsWarning: (paths) => `当前工作区未找到以下配置路径：${paths}`,
+        legacyFallbackNote: '尚未显式保存 [worktree] 配置，当前兼容默认共享 web/node_modules。',
+        save: '保存工作树预置',
+        saving: '保存中…',
+        saved: '工作树预置已保存。',
+        loadFailed: '无法加载工作树预置配置。',
+      },
     },
     glossary: {
       open: '术语表',

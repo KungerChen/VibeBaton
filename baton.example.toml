@@ -11,6 +11,13 @@ default_stall_timeout_sec = 300
 default_hard_timeout_sec = 1800
 poll_interval_sec = 1.0
 
+# Optional task worktree presets (omit to keep automatic web/node_modules sharing when present).
+# Never run package installers inside a task worktree against shared_dirs; copy_files are readable
+# by coding agents, so include only local test configs (no production secrets).
+# [worktree]
+# shared_dirs = ["web/node_modules", ".venv"]
+# copy_files = [".env.test"]
+
 [policies]
 machine_gate_before_ai_review = true
 max_self_heal_attempts = 2

@@ -16,6 +16,7 @@ import { Preferences } from './Preferences';
 import { Notifications } from './Notifications';
 import { ProjectDefaults } from './ProjectDefaults';
 import { DiagnosisDefaults } from './DiagnosisDefaults';
+import { WorktreePresetsSettings } from './WorktreePresetsSettings';
 import { warmProjectCache } from './projectCache';
 import { DataSection } from './DataSection';
 import { AssistantSettings } from './AssistantSettings';
@@ -124,6 +125,7 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
           <p className="settings-hint">{messages.settings.appliesImmediately}</p>
           <ProjectDefaults client={client} onToast={onToast} defaultsVersion={defaultsVersion} onSaved={onDefaultsSaved} />
           <DiagnosisDefaults client={client} onToast={onToast} />
+          <WorktreePresetsSettings client={client} onToast={onToast} />
         </>}
         {!local && (section === 'project' || section === 'providers' || section === 'assistant') && <p>{mode === null ? copy.working : copy.localOnly}</p>}
         {section === 'data' && <DataSection client={client} mode={mode} resetSession={resetSession} lineup={lineup} onLineupSaved={onDefaultsSaved} pricingWrite={pricingWrite} />}

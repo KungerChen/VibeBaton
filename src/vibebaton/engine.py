@@ -60,9 +60,11 @@ from .git_ops import (
     is_git_repository,
     merge_branch_into,
     merge_branch_with_resolver,
+    mounted_worktree_shared_dirs,
     remove_worktree,
     resolve_launch_base_sha,
     resolve_ref_sha,
+    restore_modified_preset_files,
     revert_disallowed_files,
     validate_worktree_root,
 )
@@ -1394,7 +1396,7 @@ class OrchestrationEngine:
                 try:
                     result = merge_branch_with_resolver(
                         self.repo_path, source_branch, target_branch, commit_message, worktree_root,
-                        squash_merge=squash_merge,
+                        squash_merge=squash_merge, worktree_settings=self.cfg.worktree,
                     )
                 except MergeConflictError as exc:
                     if not exc.conflicted_files:
@@ -1456,6 +1458,7 @@ class OrchestrationEngine:
                 gate_checker=gate_checker if gate_commands else None,
                 max_attempts=policies.max_conflict_resolve_attempts,
                 squash_merge=squash_merge,
+                worktree_settings=self.cfg.worktree,
             ))
             merged_ok = False
             try:
@@ -2477,7 +2480,10 @@ class OrchestrationEngine:
 
         # Create isolated worktree from the latest milestone branch (synchronized under merge_lock)
         async with self._merge_lock:
-            create_worktree(self.repo_path, worktree_dir, branch_name, start_point=milestone_branch)
+            create_worktree(
+                self.repo_path, worktree_dir, branch_name, start_point=milestone_branch,
+                worktree_settings=self.cfg.worktree,
+            )
 
         self.store.update_task(
             run_id,
@@ -2611,6 +2617,13 @@ class OrchestrationEngine:
                 # 1. Path Whitelist Physical Guard
                 wl = check_path_whitelist(worktree_dir, allowed_paths, base_ref=milestone_branch)
                 if not wl.ok:
+                    restored_presets = restore_modified_preset_files(worktree_dir)
+                    if restored_presets:
+                        self.store.log_event(
+                            run_id, "preset_file_modified_reverted", task_id=spec.id, milestone_id=milestone_id,
+                            message=f"Restored modified preset file(s): {restored_presets}",
+                            payload={"files": restored_presets},
+                        )
                     revert_disallowed_files(worktree_dir, wl.violations, base_ref=milestone_branch)
                     msg = (
                         f"Path whitelist violation! Modified forbidden file(s): {wl.violations}. "
@@ -3151,7 +3164,10 @@ class OrchestrationEngine:
             return False
         finally:
             try:
-                remove_worktree(self.repo_path, worktree_dir, branch_name=branch_name)
+                remove_worktree(
+                    self.repo_path, worktree_dir, branch_name=branch_name,
+                    worktree_settings=self.cfg.worktree,
+                )
             except (GitError, OSError) as exc:
                 # A leftover process can hold the directory on Windows; the task outcome stands.
                 self.store.log_event(
@@ -3274,6 +3290,13 @@ class OrchestrationEngine:
                 )
                 return False
 
+            restored_presets = restore_modified_preset_files(workdir)
+            if restored_presets:
+                self.store.log_event(
+                    run_id, "preset_file_modified_reverted", milestone_id=milestone.id,
+                    message=f"Restored modified preset file(s): {restored_presets}",
+                    payload={"files": restored_presets},
+                )
             message = f"fix({milestone.id}): {label.lower()} (round {fix_round})"
             commit_worktree_changes(workdir, message, base_ref=milestone_branch)
 
@@ -3426,7 +3449,10 @@ class OrchestrationEngine:
                     f"Configure a mechanical gate for milestone {milestone.id} to verify its open scope deferrals.",
                 )
                 return False
-            create_worktree(self.repo_path, review_wt, fix_branch, milestone_branch)
+            create_worktree(
+                self.repo_path, review_wt, fix_branch, milestone_branch,
+                worktree_settings=self.cfg.worktree,
+            )
             try:
                 if round_zero or pending_fix_feedback:
                     if not round_zero:
@@ -3601,7 +3627,10 @@ class OrchestrationEngine:
                 return False
             finally:
                 try:
-                    remove_worktree(self.repo_path, review_wt, branch_name=fix_branch)
+                    remove_worktree(
+                        self.repo_path, review_wt, branch_name=fix_branch,
+                        worktree_settings=self.cfg.worktree,
+                    )
                 except (GitError, OSError) as exc:
                     # A leftover process can hold the directory on Windows; the milestone outcome stands.
                     self.store.log_event(
@@ -3782,6 +3811,15 @@ class OrchestrationEngine:
             )
         if spec.verify_cmd:
             parts.append(f"## Verification Command\n`{spec.verify_cmd}`")
+        shared_dirs = mounted_worktree_shared_dirs(worktree_dir)
+        if shared_dirs:
+            listed_dirs = ", ".join(f"`{d}`" for d in shared_dirs)
+            parts.append(
+                "## Shared Worktree Dependencies\n"
+                f"Shared directories linked from the main repository: {listed_dirs}. "
+                "Do NOT run dependency installation or upgrade commands (such as `npm install`, "
+                "`pip install`, or `poetry update`) inside this task worktree."
+            )
         if spec.golden_example:
             try:
                 root = worktree_dir.resolve()

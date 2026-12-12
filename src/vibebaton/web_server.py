@@ -55,10 +55,12 @@ from .config import (
     HotReloadConfig,
     PricingSettings,
     RoleConfig,
+    WorktreeSettings,
     _parse_limits,
     approval_policy_of,
     build_model_catalog,
     find_config_path,
+    validate_worktree_paths,
 )
 from .db import (
     DECISION_DETAIL_KEYS,
@@ -73,7 +75,7 @@ from .db import (
     run_directory,
 )
 from .engine import OrchestrationEngine, StopRunTimeoutError
-from .gates import read_gate_live_log, run_gate_suite
+from .gates import detect_editable_venv_warnings, read_gate_live_log, run_gate_suite
 from .panel import customize_panel_plan, panel_settings_from_plan
 from .panel_cross_review import build_confirmation_snapshot, validate_snapshot
 from .git_ops import (
@@ -82,8 +84,12 @@ from .git_ops import (
     _attach_shared_node_modules,
     _detach_shared_node_modules,
     _sanitized_git_env,
+    apply_worktree_presets,
     backup_tag_name,
     create_backup_tag,
+    detach_worktree_presets,
+    detect_worktree_preset_candidates,
+    effective_worktree_presets,
     ensure_commit_identity,
     ensure_runtime_excluded,
     integrate_in_isolated_worktree,
@@ -242,6 +248,8 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/workspace/browse"), "_post_workspace_browse"),
     ("POST", re.compile(r"/api/workspace/open"), "_post_workspace_open"),
     ("POST", re.compile(r"/api/workspace/init-git"), "_post_workspace_init_git"),
+    ("GET", re.compile(r"/api/workspace/worktree-presets"), "_get_workspace_worktree_presets"),
+    ("PUT", re.compile(r"/api/workspace/worktree-presets"), "_put_workspace_worktree_presets"),
     ("POST", re.compile(r"/api/workspace/stash/restore"), "_post_workspace_stash_restore"),
     ("GET", re.compile(r"/api/guided/session"), "_get_guided_session"),
     ("PUT", re.compile(r"/api/guided/session"), "_put_guided_session"),
@@ -1473,6 +1481,7 @@ def _gate_integrated_commit(
     repo: Path, sha: str, commands: list[str], worktree_root: Path, timeout_sec: int,
     *, background: bool = False,
     on_command_start: Callable[[int, int, str], Path | None] | None = None,
+    worktree_settings: WorktreeSettings | None = None,
 ) -> list[dict[str, Any]]:
     """Run the recorded commands against the exact integrated commit."""
     worktree_root.mkdir(parents=True, exist_ok=True)
@@ -1487,6 +1496,8 @@ def _gate_integrated_commit(
             cleanup_errors.append(str(exc))
 
     def remove_worktree() -> None:
+        if worktree_settings is not None and worktree_settings.explicit:
+            detach_worktree_presets(worktree, worktree_settings)
         _detach_shared_node_modules(worktree)
         _git_stdout(repo, "worktree", "remove", "--force", "--", str(worktree))
 
@@ -1498,7 +1509,7 @@ def _gate_integrated_commit(
             _git(repo, "worktree", "prune")
             _git_stdout(repo, "worktree", "add", "--detach", "--", str(worktree), sha)
             stack.callback(cleanup, remove_worktree)
-            _attach_shared_node_modules(repo, worktree)
+            apply_worktree_presets(repo, worktree, worktree_settings)
             try:
                 suite = asyncio.run(run_gate_suite(
                     commands, workdir=worktree, timeout_sec=timeout_sec, on_command_start=on_command_start,
@@ -1576,6 +1587,7 @@ def _continue_lineage_approval(
     note: str, base_head: str, result_sha: str, commit_guard: AbstractContextManager[object],
     approval_id: str | None = None,
     on_command_start: Callable[[int, int, str], Path | None] | None = None,
+    worktree_settings: WorktreeSettings | None = None,
 ) -> dict[str, Any]:
     run_id, base = run["id"], run["base_ref"]
     run_branch = OrchestrationEngine.run_branch(run_id)
@@ -1596,6 +1608,7 @@ def _continue_lineage_approval(
             gates = _gate_integrated_commit(
                 repo, target, commands, worktree_root, gate_timeout_sec,
                 background=approval_id is not None, on_command_start=on_command_start,
+                worktree_settings=worktree_settings,
             )
         except _LineageError as exc:
             _record_final_gate_receipts(store, run_id, exc.details.get("gates") or [],
@@ -2584,6 +2597,80 @@ def _put_config_limits_locked(server: _CanvasHTTPServer, body: dict[str, Any]) -
         return 500, {"error": "Reloaded limits did not match the requested limits"}
     server.loader = loader
     return 200, {"limits": asdict(config.limits), "config_path": str(loader.path)}
+
+
+def _worktree_presets_payload(
+    repo: Path, config_path: Path, settings: WorktreeSettings, generation: int,
+) -> dict[str, Any]:
+    effective_shared, _ = effective_worktree_presets(settings)
+    return {
+        "workspace": {"path": str(repo), "generation": generation},
+        "config_path": str(config_path),
+        "explicit": settings.explicit,
+        "shared_dirs": list(settings.shared_dirs),
+        "copy_files": list(settings.copy_files),
+        "effective_shared_dirs": [rel for rel in effective_shared if (repo / rel).is_dir()],
+        "candidates": detect_worktree_preset_candidates(repo),
+        "missing_shared_dirs": [rel for rel in settings.shared_dirs if not (repo / rel).is_dir()],
+        "missing_copy_files": [rel for rel in settings.copy_files if not (repo / rel).is_file()],
+        "editable_venv_warnings": detect_editable_venv_warnings(repo, settings.shared_dirs),
+    }
+
+
+def _put_worktree_presets(server: ThreadingHTTPServer, payload: dict[str, Any]) -> _JsonResponse:
+    expected_workspace = _expected_workspace(payload)
+    body = {key: value for key, value in payload.items() if key != "expected_workspace"}
+    if set(body) != {"shared_dirs", "copy_files"}:
+        raise _BadRequest("Send shared_dirs and copy_files arrays")
+    raw_shared, raw_copy = body["shared_dirs"], body["copy_files"]
+    if not isinstance(raw_shared, list) or any(not isinstance(item, str) for item in raw_shared):
+        raise _BadRequest("shared_dirs must be a list of relative path strings")
+    if not isinstance(raw_copy, list) or any(not isinstance(item, str) for item in raw_copy):
+        raise _BadRequest("copy_files must be a list of relative path strings")
+    try:
+        settings = validate_worktree_paths(raw_shared, raw_copy)
+    except ValueError as exc:
+        raise _BadRequest(str(exc)) from exc
+
+    literals = {
+        "shared_dirs": json.dumps(settings.shared_dirs, ensure_ascii=False),
+        "copy_files": json.dumps(settings.copy_files, ensure_ascii=False),
+    }
+
+    with server.config_lock:
+        if expected_workspace is not None and expected_workspace != (str(server.repo_path), server.workspace_generation):
+            raise _LineageError("WORKSPACE_CHANGED", "The workspace changed before the worktree presets could be saved")
+        loader = server.loader
+        if loader.path.suffix.lower() != ".toml":
+            raise _BadRequest("Worktree presets editing requires a TOML configuration")
+        try:
+            config_path = _editable_config_path(server.repo_path, loader.path)
+            if loader.path != config_path and config_path.exists():
+                return 409, {"error": "A different repo-local baton.toml already exists"}
+            original = loader.path.read_bytes().decode("utf-8")
+            try:
+                updated = _set_toml_table_literals(original, "worktree", literals, create=True)
+                expected_toml = tomllib.loads(original, parse_float=str)
+                table = expected_toml.setdefault("worktree", {})
+                if not isinstance(table, dict):
+                    raise TypeError("worktree is not a TOML table")
+                table.update({"shared_dirs": settings.shared_dirs, "copy_files": settings.copy_files})
+                if tomllib.loads(updated, parse_float=str) != expected_toml:
+                    raise ValueError("The edit did not change exactly the [worktree] keys")
+            except (TypeError, ValueError) as exc:
+                raise _BadRequest(f"Cannot edit worktree presets ({exc})") from exc
+            _replace_config_file(config_path, updated.encode("utf-8"))
+            if loader.path != config_path:
+                loader = HotReloadConfig(config_path)
+            config = loader.reload(force=True)
+        except OSError as exc:
+            return 500, {"error": f"Cannot save the worktree presets ({exc})"}
+        if config.worktree != settings:
+            return 500, {"error": "Reloaded worktree presets did not match the request"}
+        server.loader = loader
+        return 200, _worktree_presets_payload(
+            server.repo_path, loader.path, config.worktree, server.workspace_generation,
+        )
 
 
 def _await_executor_exit(store: StateStore, run_id: str) -> None:
@@ -4112,6 +4199,20 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._check_run_workspace(expected)
             result = _post_workspace_init_git_locked(self.server)
         self._send_json(*result)
+
+    def _get_workspace_worktree_presets(self) -> None:
+        with self.server.config_lock:
+            payload = _worktree_presets_payload(
+                self.server.repo_path,
+                self.server.loader.path,
+                self.server.loader.current.worktree,
+                self.server.workspace_generation,
+            )
+        self._send_json(200, payload)
+
+    def _put_workspace_worktree_presets(self) -> None:
+        payload = self._read_json_body()
+        self._send_json(*_put_worktree_presets(self.server, payload))
 
     def _lineup_overrides(self, payload: dict[str, Any], config: BatonConfig | None = None) -> dict[str, str]:
         """``model_overrides`` plus the Guided lineup's ``role_providers`` turned into overrides."""
@@ -6052,6 +6153,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     _continue_lineage_approval, repo, store, chain, run, commands,
                     worktree_root, gate_timeout_sec, stashed, token,
                     note=note, base_head=base_head, result_sha=result_sha,
+                    worktree_settings=config.worktree,
                 )
                 if background:
                     with store._connect() as conn:

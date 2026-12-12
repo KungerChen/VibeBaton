@@ -216,6 +216,15 @@ class DiagnosisSettings:
 
 
 @dataclass
+class WorktreeSettings:
+    """Optional [worktree] section: shared dependency junctions and pre-seeded test configs."""
+
+    shared_dirs: list[str] = field(default_factory=list)
+    copy_files: list[str] = field(default_factory=list)
+    explicit: bool = False
+
+
+@dataclass
 class BatonConfig:
     daemon: DaemonSettings
     policies: PolicySettings
@@ -227,6 +236,7 @@ class BatonConfig:
     panel: PanelSettings = field(default_factory=PanelSettings)
     limits: LimitSettings = field(default_factory=LimitSettings)
     diagnosis: DiagnosisSettings = field(default_factory=DiagnosisSettings)
+    worktree: WorktreeSettings = field(default_factory=WorktreeSettings)
 
     def resolve_role_name(self, preferred: str, *fallbacks: str) -> str:
         """Return the first configured role in preference order."""
@@ -472,9 +482,75 @@ def _parse_diagnosis(raw: object) -> DiagnosisSettings:
     return DiagnosisSettings(**raw)
 
 
+def normalize_worktree_relpath(raw: object, *, field_name: str) -> str:
+    """Validate and normalize a repository-relative POSIX path for ``[worktree]`` entries."""
+    if not isinstance(raw, str):
+        raise ValueError(f"Invalid {field_name}: expected a string path.")
+    cleaned = raw.strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    cleaned = cleaned.rstrip("/")
+    if not cleaned or cleaned == ".":
+        raise ValueError(f"Invalid {field_name} {raw!r}: path cannot be empty.")
+    if cleaned.startswith("/") or Path(cleaned).anchor:
+        raise ValueError(f"Invalid {field_name} {raw!r}: path must be relative to the repository.")
+    parts = cleaned.split("/")
+    if ":" in parts[0]:
+        raise ValueError(f"Invalid {field_name} {raw!r}: drive paths are not allowed.")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"Invalid {field_name} {raw!r}: path traversal and empty segments are not allowed.")
+    if parts[0].casefold() in (".git", ".baton"):
+        raise ValueError(f"Invalid {field_name} {raw!r}: '.git' and '.baton' entries are forbidden.")
+    return "/".join(parts)
+
+
+def _normalize_worktree_list(raw: object, *, field_name: str) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError(f"Invalid {field_name}. Expected a list of strings.")
+    return list(dict.fromkeys(normalize_worktree_relpath(item, field_name=field_name) for item in raw))
+
+
+def validate_worktree_paths(shared_dirs: list[str], copy_files: list[str]) -> WorktreeSettings:
+    """Normalize and cross-validate ``shared_dirs`` and ``copy_files`` for an explicit ``[worktree]``."""
+    dirs = _normalize_worktree_list(shared_dirs, field_name="worktree.shared_dirs")
+    files = _normalize_worktree_list(copy_files, field_name="worktree.copy_files")
+    for idx, a in enumerate(dirs):
+        for b in dirs[idx + 1:]:
+            if a.startswith(b + "/") or b.startswith(a + "/"):
+                raise ValueError(f"Invalid worktree.shared_dirs: '{a}' overlaps nested path '{b}'.")
+    for idx, a in enumerate(files):
+        for b in files[idx + 1:]:
+            if a.startswith(b + "/") or b.startswith(a + "/"):
+                raise ValueError(f"Invalid worktree.copy_files: '{a}' cannot overlap '{b}'.")
+    for s in dirs:
+        for f in files:
+            if f == s or f.startswith(s + "/") or s.startswith(f + "/"):
+                raise ValueError(f"Invalid worktree presets: copy_files '{f}' overlaps shared_dirs '{s}'.")
+    return WorktreeSettings(shared_dirs=dirs, copy_files=files, explicit=True)
+
+
+def _parse_worktree(raw: object) -> WorktreeSettings:
+    if raw is None:
+        return WorktreeSettings()
+    if not isinstance(raw, Mapping):
+        raise ValueError("Invalid worktree. Expected a table.")
+    for key in raw:
+        if key not in ("shared_dirs", "copy_files"):
+            raise ValueError(
+                f"Invalid worktree.{key}: unknown key. Expected shared_dirs or copy_files."
+            )
+    return validate_worktree_paths(
+        _normalize_worktree_list(raw.get("shared_dirs"), field_name="worktree.shared_dirs"),
+        _normalize_worktree_list(raw.get("copy_files"), field_name="worktree.copy_files"),
+    )
+
+
 def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> BatonConfig:
     for section in (
         "daemon", "policies", "providers", "roles", "pricing", "notifications", "panel", "limits", "diagnosis",
+        "worktree",
     ):
         if section in raw and not isinstance(raw[section], dict):
             raise ValueError(f"Invalid {section}. Expected a table.")
@@ -627,6 +703,7 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
         panel=_parse_panel(raw.get("panel"), providers),
         limits=_parse_limits(raw.get("limits")),
         diagnosis=_parse_diagnosis(raw.get("diagnosis")),
+        worktree=_parse_worktree(raw.get("worktree")),
     )
 
 

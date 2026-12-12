@@ -52,9 +52,21 @@ function setup() {
   const catalogs = vi.spyOn(client, 'getModelCatalog').mockResolvedValue({ ...BUILTIN_MODEL_CATALOG, cache: {} } as never);
   const lineups = vi.spyOn(client, 'getLineupProfiles').mockResolvedValue(profile('First lineup'));
   const prices = vi.spyOn(client, 'getPricing').mockResolvedValue(pricing);
-  // The project page also reads the failure-diagnosis settings; keep that read off the stubbed fetch.
+  // The project page also reads the failure-diagnosis and worktree-preset settings; keep those reads off the stubbed fetch.
   vi.spyOn(client, 'getDiagnosisConfig').mockResolvedValue({
     auto_on_failure: true, auto_apply: false, config_path: '.baton/baton.toml',
+  });
+  vi.spyOn(client, 'getWorktreePresets').mockResolvedValue({
+    workspace: { path: '/test', generation: 1 },
+    config_path: '.baton/baton.toml',
+    explicit: false,
+    shared_dirs: [],
+    copy_files: [],
+    effective_shared_dirs: [],
+    candidates: { shared_dirs: [], copy_files: [] },
+    missing_shared_dirs: [],
+    missing_copy_files: [],
+    editable_venv_warnings: [],
   });
   const settings: SettingsCentreProps = {
     section: 'project', client, mode: 'local', permission: 'default', lineup: null,
