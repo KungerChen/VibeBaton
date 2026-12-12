@@ -5470,4 +5470,4 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 实机冒烟：`model_catalog.get_model_catalog()` 实机返回 `('gpt-6.3-astra', 'GPT-6.3 Astra', ['codex_sub'], ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], ['fast'])` 为 OpenAI 第 1 位。
   - 前端：`npm.cmd run typecheck` 零错误、`npm.cmd test` **178 个文件 2,775 项全通过**、`npm.cmd run build -- --configLoader runner` 构建成功（4.96s）。
   - Python 全量（`python scripts/run_tests_parallel.py --keep-going`）：**226 个模块 3,045 项，0 失败，13 跳过，1 项并行超时重跑单测通过（`test_conflict_resolver_engine.py` 27.6s）**，耗时 803.1s。
-- **待用户确认**：待用户确认后将 `fix/live-model-catalog-refresh` 合入 `main` 并推送（主工作区重启 `7860` Studio 并构建 `web/dist` 后即可立即看到 `GPT-6.3 Astra`）。
+- **提交**：用户确认后将 `fix/live-model-catalog-refresh`（`df4d89c`）快进合入 `main` 并推送。
