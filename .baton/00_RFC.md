@@ -1,305 +1,335 @@
-# VibeBaton Studio Workbench, Phase 24: 签收页代码变更审阅与逐行批注
+# VibeBaton Studio Workbench, Phase 25: 未运行节点单点改模型与规划后暂停
 
-- **状态**：已立项生效（2026-12-11）。Phase 23 的 RFC 归档为 [docs/RFC_STUDIO_WORKBENCH_P23.md](../docs/RFC_STUDIO_WORKBENCH_P23.md)。由宿主会话（Fable 5.2 High）起草；经 Fable 5.2 Medium 对照代码做了一轮事实与语义一致性复核（阻断 5、应改 17、小问题 11），已逐条裁决并改入；Phase 23 与评审意见分级合入后按 `main`（`bd4038a`）重新核对过点名的符号。用户已授权按推荐值推进，文末列出自行拍板的决策供复核。
-- **来源**：`docs/UPCOMING_PHASES_PLAN.md` 第 2 节；`docs/NEXT_STEPS_ANALYSIS.md` 9.1 第 2 项（用户已确认的候选）；Phase 23 RFC 决策 5。
-- **代码事实**：按 `main`（`bd4038a`）核对。实现与审查以符号名为准，行号只作提示。
+- **状态**：已立项生效（2026-12-11）。Phase 24 的 RFC 归档为 [docs/RFC_STUDIO_WORKBENCH_P24.md](../docs/RFC_STUDIO_WORKBENCH_P24.md)。由宿主会话（Fable 5.2 High）起草；经 Fable 5.2 Medium 对照代码复核一轮（阻断 2、应改 13、小问题 7），已逐条裁决并改入。用户已授权按推荐值推进，文末列出自行拍板的决策供复核。
+- **来源**：`docs/UPCOMING_PHASES_PLAN.md` 第 3 节（3.2 第 1、2、4 条与 3.3、3.4）。里程碑双审不在本期。
+- **代码事实**：按 `main`（`7a9c618`）核对。实现与审查以符号名为准，行号只作提示。
 - **施工方式**：不自举。宿主定计划并终审；核心实现交 Opus 5.5 XHigh，批量工作交 Opus 5.5 Medium，代码审查交 Fable 5.2 Medium。见 `docs/UPCOMING_PHASES_PLAN.md` 8.2。
-- **施工基线**：从 `main`（`bd4038a` 之后的立项提交）开一个独立分支和工作树施工。主工作区里别的会话未提交的文件不会出现在这个工作树里；合回 `main` 时按既有做法先按字节备份那些文件。
+- **施工基线**：从 `main` 的立项提交开独立分支和工作树施工。主工作区里别的会话未提交的文件（含 `GuidedBrainstormStep.tsx`、`GuidedLaunchBar.tsx`、`messages.ts`）不会出现在工作树里；合回 `main` 时按既有做法先按字节备份、合入后原样还原并逐行核对。
 
 ## 动机
 
-终审签收页现在只有交付摘要、证据矩阵和一个改动文件的路径列表（`#signoff-files`）。用户在批准合入或要求修改之前看不到代码改了什么，只能去外部工具里看。要求修改时也只能写一段总体意见，没法指到具体的文件和行。
+Phase 22 能按场景批量分配模型，Phase 23 能在节点失败后换模型重试。中间缺一块：节点还没开跑时，用户没法只给某一个任务或里程碑换模型。想换只能改分工表或运行阵容，影响面是一整类节点。
+
+另外，任务节点是规划器跑完才生成的。规划一结束引擎就直接开跑第一个任务，用户来不及在它开跑前调整。
 
 ## Goals
 
-1. **在签收页直接看本轮运行的代码改动**：按文件展示 unified diff，带新旧行号。
-2. **最需要人看的文件排在前面**：只用状态库、运行目录和 Git 里已有的事实排序，不调用模型，并在文件头标出排到这里的原因。
-3. **两种视图**：按优先级看全部文件；按里程碑和任务分组看。
-4. **逐行批注**：点行号给单行或连续多行写批注，草稿保存在浏览器本地，刷新不丢。
-5. **批注原样进入修订运行**：点「要求修改」后，批注的文件、行号、引用的代码和原话一字不差地出现在修订运行的修订说明里。
-6. **零回归**：不提供差异加载器时签收页与现在完全一样；没有批注时，传给修订链路的对象和修订说明的字符串与现在完全相同。
+1. **任务开跑前可以单独指定模型**：执行模型和逐任务评审模型。
+2. **里程碑结束前可以单独指定模型**：里程碑评审模型和修复模型，从下一次评审或修复起生效。
+3. **不用暂停或重启运行**：前面的节点在跑时改后面的节点，引擎启动那个节点时读到最新的指定。
+4. **发车时可选「规划完成后暂停」**：规划器画出整张图后先停下，用户调好节点、确认后才开跑第一个任务。默认关闭。
+5. **在画布上操作**：点开节点就能改，改过的节点有标记，时间线有记录。
+6. **零回归**：一次运行没有 `node_model_updated` 事件、也没有打开规划后暂停时，引擎的调度、模型选择和事件序列与现在完全相同。
 
 ## Constraints
 
-本期只加一个只读接口、一个前端组件，并在现有的修订链路上多带一个可选字段。不改引擎调度，不改 `request-changes` 接口。
+本期不改表结构，不改审批门禁的清单与预设，不做里程碑双审。
 
-### 后端：`src/vibebaton/signoff_diff.py` 与 `GET /api/runs/{id}/diff`
+### 事件 `node_model_updated`
 
-1. **适用范围**：运行的 `start_sha` 与 `result_sha` 都非空就提供差异，不看运行状态。`result_sha` 有四个写入点：进入 `READY_FOR_FINAL_GATE`（`StateStore.mark_run_ready`）、停止并重新规划、未合入回滚、`set_run_result_sha`。由此有两个后果，都按现状接受：中途停止的运行显示的是停止时的半成品差异；回滚后两个提交的树相同，差异为空。
-2. **不可用时**返回 `409`，`code` 为 `DIFF_UNAVAILABLE`，并带 `reason`。按下面的顺序判定，命中第一条就返回：
-   - `legacy_run`：没有 `start_sha`（状态库里 26 次运行有 19 次属于这种）。
-   - `no_result`：没有 `result_sha`。
-   - `commits_missing`：`git cat-file -e <sha>^{commit}` 对两个提交中的任何一个失败；仓库目录已经不存在、启动 Git 抛出 `OSError` 时也归为这一条。Git 以非零退出码失败的其他情况返回 `409 GIT_ERROR`。
-3. **差异范围**：`start_sha` 与 `result_sha` 两个提交之间的树差异（两点语义，不是 `git_ops.get_diff_against` 的三点语义）。按提交取，不受运行分支之后是否前进影响。修订运行的 `start_sha` 等于父运行的 `result_sha`，所以看到的是这一轮的增量。
-4. **Git 的调用方式**（这一条写死，不留选择）：
-   - 新模块里不出现 `subprocess`，一律调 `git_ops._run_git_bytes(repo, args, check=False)` 取字节输出。不从 `web_server` 导入任何东西，避免循环导入。
-   - 所有 `diff` 与 `log` 调用都在子命令之前带同一组全局参数 `-c core.quotePath=false -c diff.suppressBlankEmpty=false --literal-pathspecs`：
-     - `core.quotePath=false` 让非 ASCII 路径原样输出，与 `task_changes` 里的路径一致。
-     - `diff.suppressBlankEmpty=false`：用户全局打开这个配置时，空的上下文行会输出成完全空行，后面的行号整体错位。
-     - `--literal-pathspecs` 是 git 的全局选项，必须放在 `diff`、`log` 之前。它让路径只按字面匹配：`src/[id].tsx` 不会当作通配符再匹配上 `src/i.tsx`，所以补丁里只有这一个文件。
-   - 文件清单：`diff --numstat -z --no-renames <start> <result>` 取增删行数（二进制文件的两个数是 `-`），`diff --name-status -z --no-renames <start> <result>` 取状态。两者都按 NUL 切分。
-   - 补丁正文：对每个要内联的文件单独调一次 `diff --no-color --no-renames --no-ext-diff --no-textconv -U3 --src-prefix=a/ --dst-prefix=b/ <start> <result> -- <path>`。类型变更（文件变成符号链接或反过来）时同一路径输出两节，一删一增，两节的内容都收进来：遇到以 `diff --git ` 开头的行就结束当前 hunk，之后的 `---`、`+++`、`index` 等头部行不进入任何 hunk。不按路径挑选某一节。
-   - 解码与切行：输出按 UTF-8、`errors="replace"` 解码；只按 `\n` 切行，每行末尾至多去掉一个 `\r`。不用 `str.splitlines()`，它会在换页符和 Unicode 行分隔符处切行。
-5. **默认响应**（不带 `file` 参数）：
-   ```json
-   {
-     "run_id": "run-...",
-     "base_sha": "<start_sha>",
-     "head_sha": "<result_sha>",
-     "totals": { "files": 12, "additions": 340, "deletions": 57 },
-     "milestones": [
-       { "id": "M1", "title": "后端差异模块", "tasks": [ { "id": "M1-T1", "title": "解析补丁" } ] }
-     ],
-     "files": [
-       {
-         "path": "src/vibebaton/handoff.py",
-         "status": "added",
-         "binary": false,
-         "additions": 120,
-         "deletions": 0,
-         "priority": 2,
-         "reasons": [
-           { "kind": "reworked", "milestone_id": "M1", "round": 2 },
-           { "kind": "core_task", "task_id": "M1-T1" }
-         ],
-         "task_ids": ["M1-T1"],
-         "milestone_ids": ["M1"],
-         "hunks": [
-           {
-             "old_start": 0, "old_lines": 0, "new_start": 1, "new_lines": 120,
-             "header": "@@ -0,0 +1,120 @@",
-             "lines": [ { "type": "add", "old": null, "new": 1, "text": "\"\"\"Takeover worktrees.\"\"\"" } ]
-           }
-         ],
-         "deferred": false,
-         "truncated": false
-       }
-     ]
-   }
-   ```
-   - 没有任何改动时返回 `200`，`files` 为空数组。
-   - `milestones` 是里程碑与任务的对照表，供按任务视图显示标题：取自 `store.get_milestones(run_id)`（按 `idx` 顺序）和 `store.get_tasks(run_id)`（按状态库返回的顺序，归到各自的 `milestone_id` 下）。没有任务的里程碑也列出，`tasks` 为空数组。按文件加载的响应同样带这个字段。
-   - `status` 取 `added`、`modified`、`deleted`。`--name-status` 的 `A` 对应 `added`，`D` 对应 `deleted`，其余（包括类型变更 `T`）都算 `modified`。因为用了 `--no-renames`，改名显示为一删一增。
-   - 行的 `type` 取 `context`、`add`、`del`。`\ No newline at end of file` 标记行不进入 `lines`。
-   - hunk 头省略行数时（如 `@@ -1 +1 @@`）行数按 1 处理。
-   - 二进制文件：`binary` 为真，`hunks` 为 `null`，`additions` 与 `deletions` 为 0。
-   - 没有 hunk 的改动（仅权限变更、子模块指针）：`hunks` 为空数组。
-6. **体量保护**（常量集中在 `signoff_diff.py` 顶部）。这里的「改动行数」统一指 `--numstat` 给出的增加行数加删除行数，在取补丁之前就能知道：
-   - 单个文件的改动行数超过 800：不取它的补丁，`hunks` 为 `null`，`deferred` 为真。
-   - 按排序后的顺序累计内联文件的改动行数；加上当前文件会超过 6,000 时，当前文件和它后面的全部文件都设为 `deferred`。
-   - 按排序后的顺序数内联取补丁的文件（`MAX_INLINE_FILES = 200`）；已经取满 200 个时，下一个要取补丁的文件和它后面的全部文件都设为 `deferred`。这一条与上一条任一满足即触发，处理相同。要取补丁的文件指不是二进制、改动行数在 1 到 800 之间的文件。
-   - `--numstat` 给出 `0 0` 且不是二进制的文件（新增或删除空文件、仅权限变更），不取补丁，不起 git 进程，直接给 `hunks: []`，也不占上一条的 200 个名额。
-   - 单行文本超过 2,000 个字符就截断，该行带 `"clipped": true`。
-7. **按文件加载**：`GET /api/runs/{id}/diff?file=<path>` 返回同样的外层结构，`files` 里只有这一个文件，带完整的 `hunks`，`totals` 仍是整次运行的合计。
-   - `lines` 的总条数超过 20,000 时在行的边界截断，`truncated` 为真。截断后最后一个 hunk 头里的行数可能与实际条数不一致，这一点按现状接受。
-   - `file` 必须与改动清单里的某个路径完全相同，否则返回 `400`。这条规则同时保证不能借这个接口读取改动清单以外的文件。
-8. **类别与标记**。每个文件有一个类别和零到多个标记：
-   - **类别**（三选一，按这个顺序判定）：
-     1. 文档与生成物 `docs`：`docs/` 下的文件、`*.md`、锁文件（`package-lock.json`、`*.lock`）、`*.gen.ts`、图片（`.png`、`.jpg`、`.jpeg`、`.gif`、`.webp`、`.svg`、`.ico`）。
-     2. 测试 `test`：`tests/` 下的文件、文件名形如 `test_*.py`、`*.test.ts`、`*.test.tsx`。
-     3. 其余都是生产代码。
-   - **标记**：
-     - `review_flagged`（评审点名）：路径出现在本次运行任何一份评审结论的 `blocking_issues[].file` 里。字段 `{ kind, source: "task" | "milestone", id }`，按 `(source, id)` 去重。来源见第 9 条。
-     - `reworked`（经历过返修）：任务级为 `{ kind, task_id }`，里程碑级为 `{ kind, milestone_id, round }`，各自按这些字段去重。判定见第 10 条。
-     - `core_task`（核心任务）：路径出现在 `tier == "critical"` 的任务的 `task_changes` 里，且类别是生产代码。字段 `{ kind, task_id }`。
-   - **`reasons`** 等于全部标记，后面跟一个类别原因：类别是文档时加 `{ kind: "docs" }`，是测试时加 `{ kind: "test" }`；是生产代码且没有任何标记时加 `{ kind: "routine" }`，有标记时不加。
-   - **`priority`** 取下列各项里的最小值：有 `review_flagged` 为 1；有 `reworked` 为 2；有 `core_task` 为 3；类别是测试或生产代码为 4；类别是文档为 5。
-   - **排序**：`priority` 升序；同级内按改动行数从多到少；再按路径升序。
-9. **评审点名的来源**：
-   - `milestones.review_json` 与 `tasks.last_review_json`（JSON 对象，取其中的 `blocking_issues`）。
-   - 运行目录 `out/` 下每一轮评审的原始产物。文件名用状态库里已知的任务 ID 和里程碑 ID 拼出来匹配：`^<任务ID>_(review|scene_review|scope_review)_\d+(_call_\d+)?\.json$` 与 `^milestone_<里程碑ID>_review_r\d+(_call_\d+)?\.json$`。ID 要先做正则转义。
-   - 原始产物是模型的原文回复。读之前先 `stat`：不是普通文件的跳过，大于 1 MiB（1,048,576 字节）的跳过。解析方式：读成文本，调 `schemas.extract_json_object`，从结果里取 `blocking_issues`，逐项只读 `file`。不调 `ReviewVerdict.from_dict`，它对其他字段的严格校验会连带丢掉 `file` 有效的条目。读文件或解析抛出 `OSError`、`UnicodeError`、`SchemaValidationError`、`ValueError` 时跳过这一份，不报错。
-   - `file` 是模型自由填写的，比较前先归一化：反斜杠换成正斜杠，去掉开头的 `./`，去掉末尾的 `:<数字>`。评审模型在临时工作树里运行，写出的绝对路径前缀是工作树路径，所以绝对路径按来源剥前缀，依次尝试下面几个，比较时在 Windows 上不分大小写：
-     - 任务级评审：该任务的 `tasks.worktree_path`。
-     - 里程碑级评审：任一任务 `worktree_path` 的父目录下的 `_ms_<里程碑ID小写>`。引擎里里程碑评审工作树就在这个位置（`engine.py` 里的 `review_wt`）。
-     - 仓库根目录。
+节点的手动指定存成只追加的事件，写在 `events` 表里。每条事件带这个节点的**完整**指定；同一节点以最后一条为准。
 
-     剥不掉的绝对路径忽略。归一化后与改动清单里的路径精确比较，对不上就忽略，不做后缀匹配。
-   - `nitpicks` 是纯字符串，不参与。
-10. **返修的判定**：
-    - 任务级：该任务有两条以上 `task_changes` 事件，或有 `task_review_rejected` 事件。不用 `tasks` 表里的计数列，失败后重试会把它们清零。
-    - 里程碑级：在里程碑分支 `milestones.branch_name` 存在时，取 `log <start_sha>..refs/heads/<branch> --format=%x00%H%x00%s --name-only -z --no-renames`（前面带第 4 条的全局参数），挑出标题以 `fix(<里程碑ID>): remediation (round ` 开头的提交（字符串前缀比较，不用正则），轮次从标题里解析，这些提交改过的路径算返修。分支不存在时跳过，不报错。
-    - 日志的解析不靠内容猜测。输出形如 `\0<sha>\0<标题>\0\n<路径>\0<路径>\0\0<sha>\0<标题>\0…`，每个提交前有一个空记录。按 NUL 切分；遇到空记录且后面还有至少两个记录，就按位置取 SHA 和标题；其余是路径，每个提交的第一个路径去掉一个前导换行。不按「40 或 64 位十六进制」识别提交，文件名也可能长这样。
-    - 范围延期整合（标题是 `scope deferral integration`）和人工接手的提交不算返修。
-11. **归属**：`task_ids` 取自 `task_changes` 事件，按首次出现的顺序。`milestone_ids` 是这些任务所属的里程碑加上里程碑级返修的里程碑，按里程碑顺序。差异里有、但两者都对不上的文件，两个数组都为空。
-12. **只读**：不创建或删除工作树，不改 Git 引用，不新增事件，不改 `runs`、`tasks`、`milestones` 三张表，不写运行目录。`StateStore.get_run` 会顺带清理已死进程留下的执行锁（改 `runs`、`tasks`，写 `executor_recovered` 事件），所以读取运行改用 `_HandoffReadStore(workspace.store).get_run(run_id)`，与 Phase 23 的 `_get_run_handoff` 相同。传给 `run_diff` 的仍是 `workspace.store`，它只调 `get_tasks`、`get_milestones`、`get_events`，这些不清理执行锁。
-13. **路由与处理函数**：在 `ROUTES` 里 `_get_run_evidence` 一带加一条 `("GET", re.compile(r"/api/runs/([^/]+)/diff"), "_get_run_diff")`。`_get_run_diff(self, workspace: _RunReadWorkspace, run_id)` 照 `_get_run_evidence` 的写法：运行用第 12 条的方式读取，不存在调 `_send_run_not_found`；查询参数用 `parse_qs(urlsplit(self.path).query, keep_blank_values=True)` 读取，`file` 为空值或出现多次都返回 `400`；不可用抛 `_LineageError("DIFF_UNAVAILABLE", 说明, reason=...)`；非法 `file` 抛 `_BadRequest`。
-14. **契约文档**：在 `docs/guided2/session_contract.md` 的「Guided HTTP contract」下新增「Sign-off diff」小节，登记这个接口、`file` 参数、三种 `reason` 和体量保护的数值；在「Launch and lineage」里补一句：修订说明的末尾可以带一个批注块。
+- 任务节点：事件的 `task_id` 列为任务编号，`milestone_id` 列为所属里程碑。载荷：
+  ```json
+  {"node_kind": "task", "target_id": "M3-T1",
+   "execute_model": "claude_sub:claude-opus-5-5@high",
+   "review_model": null}
+  ```
+- 里程碑节点：事件的 `milestone_id` 列为里程碑编号，`task_id` 为空。载荷：
+  ```json
+  {"node_kind": "milestone", "target_id": "M2",
+   "review_model": "claude_sub:claude-fable-5-2@high",
+   "fix_model": null}
+  ```
+- 模型写成 `provider:model@effort`，可带 `+speed`，与 Phase 23 的 `retry_model` 同一种写法。`null` 表示这一项沿用默认。两项都是 `null` 等于恢复默认。
+- `actor` 为 `human`。`message` 用一句英文说明改了什么，例如 `M3-T1 execute model set to claude_sub:claude-opus-5-5@high`、`M2 models reset to defaults`。
 
-### 前端：`SignoffDiffViewer` 与签收页
+`src/vibebaton/diagnosis.py` 新增纯函数，从事件列表算出某个节点当前的指定，做法与 `task_overlay`、`milestone_retry_model` 相同：
 
-**既有测试的约束**（复核时逐条对过代码）：
+```python
+@dataclass(frozen=True)
+class NodeModels:
+    execute_model: str | None = None   # 任务
+    review_model: str | None = None    # 任务与里程碑
+    fix_model: str | None = None       # 里程碑
 
-- `GuidedSignOffPanel.test.ts` 钉死了签收页的落点 id（6 个）和 5 个 section id。本期不新增落点，审阅器放在现有的 `#signoff-files` 区块内。
-- `i18n.test.ts` 只钉死 `guided.m3` 的顶层分组。新文案挂在 `guided.signOff.diff` 下，要同时改 `interface Messages`、英文、中文三处。中英键对称；英文不含中日韩字符；中文每一条字符串或函数返回值都至少含一个汉字。测试会用 `(2, 3)` 调用每个文案函数，所以文案函数的参数只能是数字或能容忍数字的类型，不能假设是对象。
-- `tokensContract.test.ts` 对所有 CSS 生效的规则：
-  - 不写十六进制或 `rgb` 颜色，不写裸字号字重，不用 `text-transform: uppercase`。十六进制规则也扫非测试的 TS 与 TSX，代码里不要出现 `'#add'` 这样像颜色的字符串。
-  - `--status-passed*` 与 `--status-waiting*` 各有文件白名单，新 CSS 不在其中，不能用。
-  - `--fs-badge` 只能用在选择器名含 `badge`、`pill`、`count`、`tag`、`chip`、`status`、`kbd`、`live`、`shortcut` 的规则里。
-  - 选择器名里不要出现 `tier`、`handle`、`preset`、`squircle`、`port-tag`、`difficulty` 再配 `--status-*`。
-  - `components/guided` 下（包括测试文件）不出现表情符号。
-  - 签收页在待终审状态只能有一个 `data-primary` 按钮。审阅器里的按钮都不是主按钮。
-- 多处测试用的假客户端没有 `getRunDiff` 方法，签收页相关的测试环境里 `window` 也没有 `localStorage`。下面第 2 条和第 5 条的规定由此而来。
-- 新样式放在独立的 `SignoffDiffViewer.css`，不改 `GuidedSignOffPanel.css`。不改 `index.css`，不新增全局令牌。
-- 不动 `web/src/i18n/messages.ts` 里的 `SETTINGS_EN` 与 `SETTINGS_ZH` 区域。
+def node_models(events, node_kind: str, target_id: str) -> NodeModels
+```
 
-1. **API 客户端**（`web/src/api/client.ts`）：新增类型 `RunDiffResponse`、`RunDiffFile`、`RunDiffHunk`、`RunDiffLine`、`RunDiffReason`、`RunDiffMilestone`、`RunDiffTask`，以及 `BatonApiClient.getRunDiff(runId, file?)`。本地模式调 `requestJson`，`file` 用 `encodeURIComponent` 拼进查询串。演示模式返回一个被拒绝的 `ApiError`，状态 409，`code` 为 `DIFF_UNAVAILABLE`，`reason` 为 `demo`。
-2. **签收页接线**：`GuidedSignOffPanelProps` 新增可选的 `diffLoader?: (runId: string, file?: string) => Promise<RunDiffResponse>`。加载器成功时返回数据，失败时抛出。
-   - `GuidedWorkbench` 挂载签收页时，照旁边的 `rfcLoader` 写：`typeof runClient.getRunDiff === 'function'` 才传。
-   - 不传、加载中、加载失败这三种情况，`#signoff-files` 都渲染现在的路径列表。
-   - 失败且是 `DIFF_UNAVAILABLE` 时，在列表上方用一句话说明原因。`legacy_run`、`no_result`、`commits_missing` 各一句；`demo` 不显示说明。其他失败显示一句通用说明，说明旁有「重试」按钮，点击重新加载；三种不可用原因不给重试。
-   - 加载成功时渲染 `SignoffDiffViewer`，区块标题里的文件数改用 `totals.files`。页面上方的指标数字不变。
-   - 没有改动（`files` 为空）时显示一句「本轮没有代码改动」。
-3. **新组件 `web/src/components/guided/SignoffDiffViewer.tsx`**：
-   - 属性：`diff`、`locale`、`loadFile(path)`（签收页传 `(path) => diffLoader(runId, path)`）、`annotations`（`useSignoffAnnotations` 返回的控制对象，组件只显示和编辑批注，不持有）、`canAnnotate`、可选的 `onOpenPath`。
-   - 顶部一行：总计（文件数、增加行数、删除行数）和视图切换。视图切换是两个按钮组成的单选组：「按优先级」与「按任务」，默认按优先级。
-   - 按任务视图：按响应里的对照表 `milestones` 分组，里程碑和组内的任务都按对照表的顺序排，不按 ID 猜。一个文件的 `task_ids` 含某个任务时放在这个任务下，属于多个任务时在每个任务下各出现一次。`milestone_ids` 含某个里程碑、但 `task_ids` 里没有这个里程碑的任务的文件，放在该里程碑组内的「里程碑修复」小组。归属对不上对照表里任何里程碑和任务的文件归到最后的「其他改动」。没有文件的里程碑和任务不显示。
-   - 分组标题带前缀：里程碑组是「里程碑 M1 · 标题」（英文 `Milestone M1 - title`），任务组是「任务 M1-T1 · 标题」（英文 `Task M1-T1 - title`）。ID 与标题之间中文用 ` · `、英文用 ` - ` 分隔；对照表里标题为空时只显示 ID。原因徽标里的任务和里程碑同样写成「ID · 标题」或 `ID - title`。
-   - 文件头：路径、增删行数、原因徽标、折叠开关。每种 `kind` 一个本地化名称，里程碑和轮次写在徽标里。优先级 1 和 2 的文件默认展开，但最多展开前 5 个；其余默认折叠。
-   - 文件头保留现有的「打开」和「在资源管理器显示」两个动作；`status` 为 `deleted` 的文件不显示这两个动作。
-   - `deferred` 的文件：显示一句说明和「加载完整改动」按钮，点击调 `diffLoader(runId, path)`。加载失败在该文件内显示一句说明，可重试。
-   - `truncated` 的文件：在正文末尾显示一句说明，不给按钮。
-   - 差异正文：新旧两列行号加一列文本，等宽字体，横向可滚动，不做语法高亮。增加行底色用 `--accent-soft`，删除行底色用 `--status-failed-soft`，行首另有 `+`、`-`，不只靠颜色区分。
-   - 二进制文件、没有 hunk 的改动各显示一句说明。
-4. **逐行批注**：
-   - **开放条件**：只有签收页的 `canRevise` 为真且差异已加载成功时才能批注，这个值作为 `canAnnotate` 传给组件。为假时行号是普通文本，不显示草稿，也不显示批注条数。有批注时，操作栏在条数后面提示「批注只在要求修改时提交，批准合入不会带上它们」。
-   - 行号是按钮。增加行和上下文行取新文件行号（`new` 侧），删除行取旧文件行号（`old` 侧）。点击打开该行下方的批注输入框。
-   - 多行：按住 Shift 再点同一个 hunk 里同一侧的另一行。批注覆盖的范围是「该侧行号落在起止行号之间的所有行」：`new` 侧包括其间的增加行和上下文行，`old` 侧包括其间的删除行和上下文行。
-   - 一条批注的数据：`{ id, path, side, start, end, text, quote }`。`quote` 是覆盖范围内各行的原文，每行带类型前缀（`+`、`-` 或一个空格）；超过 6 行时只留前 6 行，再加一行 `... (N more lines)`。
-   - 可以保存、编辑、删除。有批注的行在行号旁有标记，批注显示在对应行的下方。
-   - **批注清单**：审阅器底部列出全部批注（路径与行号、原话、删除按钮），不依赖文件是否展开。点一条定位到对应文件。
-   - 有批注的 `deferred` 文件在挂载时自动按文件加载，保证批注能显示在行上。
-   - **上限与各自的后果**：满 100 条不能再新增；单条超过 2,000 个字符不能保存；编译后的文本超过 40,000 个字符不能提交。三种情况各有一句说明。
-5. **本地草稿**（`web/src/components/guided/signoffAnnotations.ts`）：
-   - 签收页持有钩子 `useSignoffAnnotations({ runId, headSha, enabled })`，`headSha` 取差异的 `head_sha`，`enabled` 与 `canAnnotate` 是同一个值。
-   - 钩子返回的 `annotations` 始终是内存里的清单，`enabled` 为假时也照样返回；`enabled` 只决定是否访问存储，以及增、改、删是否生效。`enabled` 由真变假（例如提交期间页面忙）时批注留在内存里，再变回真时不重新读存储。显示与否由调用方按 `canAnnotate` 决定。
-   - 键为 `vibebaton.signoff.annotations.v1:<runId>`，值里带 `head_sha`。读到的 `head_sha` 与当前差异的 `head_sha` 不一致时丢弃草稿。
-   - 读取和保存只在 effect 里做，读写都包在 `try/catch` 里。存储不可用时草稿只留在内存里，并显示一句「草稿不会保存到本机」。
-   - 没有传 `diffLoader`、差异没加载成功、或 `canRevise` 为假时，完全不访问存储。
-   - `clear()` 立即删除存储键并清空内存，不等 effect（页面可能在同一次更新里卸载）；`enabled` 已经变假时也照样删除；批注从未读入过时不碰存储。
-   - `onRequestRevision` 成功返回、且返回结果校验通过（`run_id` 是本运行、`status` 为 `SUPERSEDED`）之后调 `clear()`，此时批注已经存进会话；失败或校验不通过不调，请求期间换了运行也不调。
-6. **编译成修订说明**（纯函数 `compileLineAnnotations(annotations, fileOrder)`，放在 `signoffAnnotations.ts`，`fileOrder` 传 `diff.files.map(f => f.path)`；同一文件导出 `compiledAnnotationsTooLong(annotations, fileOrder)`，审阅器和签收页都用它判断编译后是否超长）：
-   - 输出是确定的 Markdown，标题和标签用英文，因为读它的是模型。按文件在优先级视图里的顺序排，文件内按起始行号排。结果末尾没有换行。
-   - 格式（标题以 `Note on` 开头，单行写 `Note on path:120 (new)`，多行写 `Note on path:120-124 (new)`）：
-     ````markdown
-     ## Line annotations
+载荷不是对象、`node_kind` 或 `target_id` 对不上、某一项不是字符串也不是 `null` 的事件被跳过，不抛异常。没有匹配事件时返回全为 `None` 的 `NodeModels`。
 
-     ### Note on src/vibebaton/handoff.py:120-124 (new)
+### 引擎怎么用
 
-     ```diff
-     +    wt_path = takeover_worktree_path(repo, root, run_id, milestone_id)
-     ```
+**任务执行模型**（`_execute_task`）。从函数开头已经读出的那份 `events` 算 `node_models(events, "task", task.id)`。在尝试循环里，Phase 23 的 `retry_model` 分支之后、`_resolve_task_worker_model` 之前插入一个分支：
 
-     ```text
-     这里要先校验路径在工作树根目录之内。
-     ```
-     ````
-   - 批注原话原样写入，不改写、不翻译，放在 `text` 围栏里。引用的代码和批注原话各用一道围栏，长度都按其中最长的反引号串再加一个（至少三个），里面的反引号串关不上围栏。
-   - 原话放进围栏的理由：子运行 RFC 要提取验收条目（`evidence.acceptance_criteria`）和验收命令（`rfc_checker.extract_verification_commands`），两者都按标题切分章节、跳过围栏里的行。原话不加围栏时，用户在批注里写的 `## Verification & Acceptance Criteria`、编号列表、```bash 围栏会变成新的验收条目和验收命令。放进 `text` 围栏后这些行不再被扫到，`text` 围栏落在验收章节里也不提取命令。
-   - 标题加 `Note on` 前缀的理由：两个提取函数按标题文字的开头认章节。不加前缀时，路径以 `acceptance`、`verification`、`test`、`tests`、`testing`、`验收` 开头的批注标题会被读成验收章节的标题；路径在这些词之后紧跟 `:`、`：`、`-`、`—`、`–` 之一时（如 `test-utils/a.py`、`验收-报告.md`），标题的其余文字还会被当成验收章节的一行，蓝图验收章节的最后一条编号条目后面没有空行就接下一个标题时，这行字会被并进那条验收条目。以 `Note on` 开头的标题不匹配任何章节。
-   - 标题用二级。修订运行的 RFC 是「原 RFC + Requested changes + 修订说明」，而修订说明里本来就含整份改写后的蓝图；批注块用二级标题排在最后：`## Line annotations` 结束蓝图的最后一节；每条批注的标题以 `Note on` 开头，不会被读成任何章节；原话与引用都在围栏里。
-7. **修订链路**（`GuidedSignOffPanel.tsx`、`GuidedWorkbench.tsx`）：
-   - 现状：签收页的 `requestRevision` 不直接调用 `request-changes`。它调 `onRequestRevision({ runId, prior_rfc, requested_changes })`，由 `GuidedWorkbench.stopAndReplan` 把内容存进会话的 `brainstorm.guided_revision` 并回到蓝图页；用户重新发车时，`startReplannedRevision` 里的 `revisionNote` 把「修改意见」和「Revised blueprint」拼成 `note` 再调 `requestChanges`。
-   - 要改的三处类型：`SignOffRevisionContext` 新增可选的 `line_annotations?: string`；`GuidedWorkbench` 里挂载签收页的那个内联回调把它转发下去；`stopAndReplan` 的形参类型同样新增。
-   - 签收页：有批注时，操作栏显示批注条数；「提交修改意见」在总体意见非空或有批注时可用。总体意见为空而有批注时，`requested_changes` 取固定的英文句子 `Apply the line annotations below.`。
-   - `stopAndReplan`：`guided_revision` 里的 `requested_changes` 只存总体意见，批注单独存在 `line_annotations` 里；`guided_input` 取「总体意见 + 空行 + 批注块」，让蓝图页改写蓝图时也能看到批注。
-   - `revisionNote`：在现有两段之后追加第三段 `line_annotations`（原样，不裁剪），三段用空行连接，空段略过。
-   - **兼容性**：没有批注时，回调参数、`guided_revision` 的 JSON 都不带 `line_annotations` 这个键（不是空字符串，也不是 `null`），`guided_input` 和 `revisionNote` 的结果与现在完全相同。`startReplannedRevision` 的恢复逻辑靠 `event.message === revisionNote(session)` 匹配，两边用同一个函数，加了批注之后仍然成立。
-   - `request-changes` 接口和 `_request_changes` 不改。批注随 `note` 写进子运行的 `revisions.md`，也会进入子运行的 RFC 正文。
-8. **界面文案**：先自己写一版，再按既有约定请 Gemini 文案顾问过一遍，核实后采纳。
+- 先定义「本次尝试的手动模型」：`execute_model` 不为空且它的提供方在本次尝试读到的 `cfg.providers` 里，就是它；否则为空。配置是每次尝试重新读的，所以这个值按尝试计算。
+- 条件：`retry_model` 分支没有命中，且本次尝试的手动模型不为空。这个分支不看 `step_up_target`：从事件恢复出来的自动升档目标也压不过手动指定。
+- 效果与 `retry_model` 分支同形：`dispatch_overrides = {**overrides, current_role: execute_model}`，本次尝试不套用分工表（`exec_specs = ()`），不算计划内钉选生效（`pin_honored = False`）。`task_allocated` 事件的 `reason` 写 `node model set by the user`。
+- 它对这个任务的每一次尝试都生效，角色升档之后也一样（升档只换角色，模型仍是手动指定的）。
+- 本次尝试的手动模型不为空时，`schedule_step_up` 返回假，不安排自动升档，也不写 `task_step_up` 事件。这一条对命中 `retry_model` 的尝试同样适用，否则下一次尝试会带着升档目标落进手动分支，时间线上留下一条没有发生的升档。理由与运行阵容覆盖相同：这是用户明确的选择。
+
+由此，任务执行模型的优先级从高到低是：
+
+1. 失败后的单次 `retry_model`（Phase 23；升档或自动升档后不再生效，现状）。
+2. 本期的手动指定 `execute_model`。
+3. 分工表（Phase 22；开启且目标提供方已配置时套在下面各级之上）。
+4. 运行阵容对该角色的覆盖。
+5. 重试用尽后的自动升档目标（只在没有分工表、阵容覆盖和生效的钉选时出现）。
+6. 计划内钉选模型。
+7. `baton.toml` 的角色路由与预算档分配。
+
+第 3 到第 7 级是现状，本期不改它们之间的先后。
+
+**逐任务评审模型**。逐任务评审有两条路径：规划器给了 `reviewer_role` 时的微审（范围评审复用同一套参数），以及分工表核心场景下用 `micro_orchestrator` 的场景评审。`review_model` 不为空且提供方已配置时，两条路径调用 `_run_review` 都改为 `overrides = {**overrides, <该次评审的角色>: review_model}`、`preferred = ()`。它只换模型，不改变评审做不做：本来没有逐任务评审的任务，指定了也不会多出一次评审。
+
+**里程碑评审模型**（`_run_milestone_gate_and_review`）。每次调用里程碑评审之前重新读一次事件，算 `node_models(events, "milestone", milestone.id)`。`review_model` 不为空且提供方已配置时，这次评审用 `overrides = {**overrides, milestone.reviewer_role: review_model}`。
+
+**里程碑修复模型**（`_apply_milestone_fix`）。该函数已经在每轮修复前读事件。先按现状套用 `milestone_retry_model`；它没有命中时，`fix_model` 不为空且提供方已配置，则 `overrides = {**overrides, "critical_executor": fix_model}`。这个函数也用于第零轮的范围延期整合，`fix_model` 对那一次调用同样生效。
+
+四处共同的规则：
+
+- 指定的提供方在引擎读取时已经不在配置里，就当作没有指定，与 `retry_model` 的现状一致。
+- 指定的提供方在冷却中或调用返回错误时，沿用 `_invoke_role` 对阵容覆盖的现有处理（等待冷却或走该角色的备用链），本期不新增逻辑。命令模板填不进去的写法（强度不被接受、提供方命令里没有 `{speed}` 却带了 `+speed`）不属于这一类：它会让 `format_command_template` 抛 `ValueError`，任务执行和里程碑修复不恢复这种错误，运行会直接失败。所以这类写法必须在写入时拒绝，见「HTTP 接口」。
+- 实际用了哪个模型，由现有的 `role_invoked` 等事件记录，本期不新增「已生效」事件。
+
+### 什么时候能改
+
+写入由 `StateStore` 的一个新方法完成，在**同一个** `BEGIN IMMEDIATE` 事务里检查状态并追加事件（用 `_log_event_in_conn`）：
+
+- 运行的状态是 `COMPLETED` 或 `SUPERSEDED` 时拒绝：抛现有的 `RunTerminalError`，按现有映射返回 `409 RUN_STALE` 或 `409 RUN_SUPERSEDED`。其他状态都可以改，包括 `WAITING_HUMAN`、`PAUSED`、`FAILED`。`GET` 里运行级的 `editable` 就是这个条件。
+- **任务**：`tasks.status` 是 `PENDING` 才能改，否则 `409 NODE_NOT_EDITABLE`。任务从 `PENDING` 变成 `RUNNING` 发生在 `StateStore.try_dispatch_task` 的事务里，引擎在这之后才读事件，所以两边严格有先后：返回 200 的写入一定被这个任务接下来的那次执行读到（读到之后是否采用按优先级和提供方是否仍在配置里决定）；派发之后的写入一定被拒绝。
+- **里程碑**：`milestones.status` 不是 `PASSED`、`FAILED`、`SKIPPED` 就能改，否则 `409 NODE_NOT_EDITABLE`。里程碑在第一个任务开跑前就变成 `RUNNING`，评审和修复要晚得多，所以不能照搬「只有 `PENDING` 能改」。改动从引擎下一次调用评审或修复起生效；正在进行的那一次调用不受影响。
+- 节点不存在：`404`。
+- 这个方法不清理已死进程留下的执行锁，也不把它们的任务放回 `PENDING`。守护进程崩溃后还停在 `RUNNING` 的任务，要等现有的恢复路径把它放回 `PENDING` 之后才能改。
+
+`PENDING` 不等于从没跑过：失败重试、恢复和人工放行都会把任务放回 `PENDING`。这些任务同样可以改，下一次执行生效。
+
+### HTTP 接口
+
+两条路由加进 `web_server.py` 的 `ROUTES`。
+
+**`GET /api/runs/{id}/node-models`**，只读：
+
+```json
+{
+  "run_id": "…",
+  "editable": true,
+  "tasks": [
+    {"id": "M1-T1", "title": "…", "milestone_id": "M1", "status": "PENDING",
+     "editable": true, "execute_model": null, "review_model": null}
+  ],
+  "milestones": [
+    {"id": "M1", "title": "…", "status": "RUNNING",
+     "editable": true, "review_model": null, "fix_model": null}
+  ],
+  "options": {"execute": [ … ], "review": [ … ]}
+}
+```
+
+- `editable`（运行级）为假时所有节点的 `editable` 都为假。
+- 各节点的模型字段是当前的手动指定，没有就是 `null`。本期不计算「不指定时会用哪个模型」。
+- `options.review` 是 `scene_mode.target_options` 对当前就绪情况的结果；`options.execute` 是它去掉 `http` 类型提供方之后的结果。任务执行模型和里程碑修复模型从 `execute` 里选，两种评审模型从 `review` 里选。就绪情况用缓存的扫描结果，不强制重新扫描。
+- 运行没有计划（还在规划）时 `tasks`、`milestones` 为空数组。运行不存在返回 `404`。
+- 处理函数名为 `_get_run_node_models`，第一个参数是 `workspace`（`/api/runs/` 下 `GET` 的分发约定）。读取运行用只读方式，不触发执行锁清理（与 `_get_run_diff` 相同）。
+
+**`PUT /api/runs/{id}/node-models`**，请求体是一个节点的完整指定：
+
+```json
+{"node_kind": "task", "target_id": "M3-T1", "execute_model": "…", "review_model": null}
+{"node_kind": "milestone", "target_id": "M2", "review_model": null, "fix_model": "…"}
+```
+
+处理函数名为 `_put_run_node_models`，加进分发器里要拿 `_launch_lock` 并检查 `expected_workspace` 的那份处理函数清单（与 `_post_run_retry`、`_post_run_resolve` 并列）。
+
+- 该类节点的两个模型键都必须出现，值是字符串或 `null`；除 `node_kind`、`target_id`、这两个模型键和可选的 `expected_workspace` 之外多出别的键、缺键、类型不对，返回 `400`，`code` 为 `invalid_request`。
+- **只校验与节点当前指定不同的那些项**。没有改动的项原样保留，即使它的提供方现在未就绪或已不在可选项里；否则一个失效的旧指定会让另一项也改不了。
+- 每个要校验的非空模型：
+  - 长度不超过 256、不含空白、能拆出提供方和模型名，否则 `400 invalid_model`。
+  - 提供方不在配置里：`400 unknown_provider`。
+  - `execute_model`、`fix_model` 用了 `http` 类型的提供方：`400 http_provider_cannot_edit`。
+  - 提供方已配置但当前未就绪：`409 PROVIDER_NOT_READY`（与失败重试接口一致）。
+  - 去掉强度和速度之后，必须是对应可选项清单（执行与修复用 `options.execute`，评审用 `options.review`）里的一项，带了强度时强度必须在该项的 `efforts` 里，否则 `400 invalid_model`。
+  - 带 `+speed` 时，速度按 `model_speed` 的现有规则解析，且该提供方的命令模板里必须有 `{speed}`，否则 `400 invalid_model`。
+- `400` 的响应体由处理函数自己发，形如 `{"error": "…", "code": "…"}`（先例是 RFC 排版接口）。错误信息自己写，不复用提到 `retry_model` 的那些句子。
+- 检查顺序：请求体形状（400）→ 运行不存在（404）→ 模型校验（400）→ 就绪（409）→ 事务内的节点不存在（404）与状态检查（409）。
+- 整个请求只取一次就绪快照，既用于校验也用于响应；用缓存的扫描结果，不强制重新扫描。
+- 任何被拒绝的请求都不写事件。
+- 成功返回 `200`，响应体与 `GET` 相同（写入后的最新状态）。
+- 与上一条事件内容完全相同的写入照常追加事件，不做去重。
+
+`docs/guided2/session_contract.md` 新增「Node models」小节，写明两条接口、事件载荷、优先级和可改条件。
+
+### 规划后暂停
+
+**发车选项**。发车请求（与 `lean_flow` 同一处校验和保存）新增可选的布尔字段 `pause_after_plan`：
+
+- 不是布尔值返回 `400`。它不要求同时提供 `lineup`。
+- 为真时写进这次运行的 `guided_launch_selection` 事件载荷；为假或缺省时不写这个键。
+- 修订运行沿用父运行的选择：从父运行最后一条 `guided_launch_selection` 事件的载荷里直接读这个键，不依赖载荷里有没有 `lineup`（`lean_flow` 的继承只在有 `lineup` 时才读得到，这里不能照搬 `_run_selection` 的写法），写进子运行的选择里。
+
+**决策类型**。`db.py` 的 `DecisionKind` 新增 `"plan_signoff"`。它**不**加进 `approval_policy.ALLOWED_APPROVAL_GATES`，因此：
+
+- 审批预设（含「逐步确认」）、已保存的策略、`baton.toml` 的 `require_human_approval_at`、设置页和运行中的审批策略面板都不变。
+- 它不属于 `_POLICY_DECISION_KINDS`，没有「同类自动放行」。
+
+**引擎**。在主流程里计划已就绪、运行被置为 `RUNNING` 之后、进入里程碑循环之前：
+
+- 发车选项里 `pause_after_plan` 不为真时，这段代码什么都不做。
+- 为真时调用 `StateStore` 的新方法 `wait_for_plan_signoff(run_id, prompt)`。它在一个 `BEGIN IMMEDIATE` 事务里依次判断，返回三种结果之一：
+  - 这次运行已经有过 `plan_signoff` 决策（不论是否已解决、结果如何，查 `run_decisions.decision_kind`）：返回「已确认过」，不改任何东西。引擎继续进入里程碑循环。
+  - 运行不是 `RUNNING`，或有停止请求：返回「不能等待」，不改任何东西。引擎读出运行当前的状态并返回，不进入里程碑循环（对照 `milestone_signoff` 处的做法），避免恰好在这个间隙到来的暂停或停止被越过。
+  - 否则用 `_open_decision_in_conn` 打开 `plan_signoff` 决策（运行变为 `WAITING_HUMAN`），返回「已打开」。引擎发出与其他决策相同的提醒，随后返回，守护进程退出。
+- 提示语是一句英文，带里程碑数和任务数，例如 `The plan is ready: 3 milestones, 11 tasks. Adjust node models if needed, then confirm to start.`
+- 用户批准后走现有的 `/api/runs/{id}/resolve`：运行回到 `RUNNING`，新的守护进程启动，这次检查发现已有 `plan_signoff` 决策，直接进入里程碑循环。
+- 用户拒绝时沿用现有语义：运行变为 `PAUSED`。之后恢复运行会直接开跑，不再问第二次。
+- 预先提供计划的运行、精简流程的运行同样在这个位置暂停。
+
+### 前端
+
+**接口与类型**（`web/src/api/client.ts`）：`NodeModelsResponse` 等类型，`getNodeModels(runId)`、`putNodeModel(runId, body)`；`DecisionKind` 加 `'plan_signoff'`；发车请求类型加 `pause_after_plan?: boolean`。`messages.ts` 里 `approvalPolicy.effects` 的 `satisfies Record<DecisionKind, string>` 改为 `Record<Exclude<DecisionKind, 'plan_signoff'>, string>`；按决策类型取 `kindLabels`、`effects` 的三处（`ContextDrawer.tsx` 一处、`GuidedDecisionModal.tsx` 两处）对 `plan_signoff` 走专门的文案，不索引这两组。演示模式下 `getNodeModels` 返回 `editable: false` 的空结果，`putNodeModel` 拒绝。
+
+**节点模型编辑器**（新组件 `web/src/components/guided/NodeModelEditor.tsx` 及样式、测试）。以属性接收一个节点的当前指定、可选项和保存回调：
+
+- 每个可指定的项一行：一个模型下拉框和一个思考强度下拉框。模型下拉的第一项是「沿用默认」。选了模型后强度默认取该选项的 `default_effort`，可在它的 `efforts` 里改。
+- 已有的指定如果不在可选项里（提供方当前未就绪，或带 `+speed`），下拉框里仍显示它的原文，并保持不变，除非用户改选。
+- 改动不会立即发送。有未保存的改动时「应用」按钮可用；「恢复默认」把两项都设回沿用默认并立即保存。没有改动的项提交时原样带上当前的指定。
+- 保存中禁用控件；失败时在编辑器内显示接口返回的原因（按 `code` 给出本地化说明，未知的显示原文），已填的选择保留。失败原因是 `NODE_NOT_EDITABLE` 时，宿主重新取一次节点模型，编辑器随之变为只读。
+- 节点不可改时不渲染下拉框，只读显示当前指定（没有指定就不显示这个区块）。
+- 任务节点的两项是「执行模型」「逐任务评审模型」，后者下面有一句说明：只在这个任务有逐任务评审时生效。里程碑节点的两项是「评审模型」「修复模型」。
+
+**接入画布**（`GuidedWorkbench.tsx`、`ContextDrawer.tsx`、`BatonNode.tsx`）：
+
+- 运行处于施工画布时取一次 `getNodeModels`；收到 `node_model_updated` 实时事件、保存成功、运行状态变化时重新取。取失败时不显示编辑器，画布其余部分照常。调用前先判断 `typeof runClient.getNodeModels === 'function'`（与 `getRunDiff` 的做法相同），既有测试里不带这个方法的客户端照常工作。
+- 任务被派发时既不改运行状态也不发 `node_model_updated`，所以接口返回的 `editable` 会过时。前端因此再套一层：节点可改 = 接口返回的 `editable` 为真，**并且**画布实时快照里这个节点的状态符合可改条件（任务为 `PENDING`；里程碑不是 `PASSED`、`FAILED`、`SKIPPED`）。
+- 编辑器渲染在 `GuidedWorkbench.tsx` 组装抽屉内容的地方，作为任务详情（`NodeDetailDrawer`）和里程碑面板（`RelayNodePanel`）旁边的并列区块；不改这两个组件的内部。
+- 有手动指定的节点在画布卡片上显示一个「手动」小标（英文 `Manual`），带 `title` 说明指定了什么。小标不用通过或等待状态的颜色令牌。
+
+**发车栏**（`GuidedLaunchBar.tsx` 与 `GuidedBrainstormStep.tsx`）：发车请求由 `GuidedBrainstormStep.tsx` 的 `launchRequest()` 组装，开关的状态也放在那里，以属性传给发车栏，做法对照精简流程开关。
+
+- 开关「规划完成后暂停」（英文 `Pause after planning`）形态与精简流程开关相同（`input role="switch"`），下面一句说明。它固定渲染在审批策略那一块的正下方，不依赖精简流程开关是否出现（那个开关只在符合精简条件的小项目上才有）。
+- 默认关闭。打开时发车请求带 `pause_after_plan: true`，关闭时不带这个键。
+- 修订发车时不渲染这个开关，由服务端沿用父运行的选择。
+- 开关的状态不存进引导会话，每次进入发车步骤都是关闭。
+
+**决策卡**（`ContextDrawer.tsx` 的 `RunDecisionPanel`，以及 `GuidedDecisionModal.tsx`）：`plan_signoff` 决策用专门的标题、提示语和按钮文字（标题「规划已完成」，批准按钮「确认并开始施工」，拒绝按钮「先不开始」），不渲染审批策略编辑器，也没有「同类自动放行」（`isPolicyGateKind` 对它本来就为假）。它的文案不放进 `approvalPolicy.kindLabels` 和 `effects`（这两组被 `i18n.test.ts` 钉死为门禁清单加两个固定类型）。
+
+**文案位置**：`guided.m3` 下的分组集合被 `i18n.test.ts` 钉死，本期不在它下面新增分组。新文案放进已有的分组，或放在 `guided.m3` 之外；以 `i18n.test.ts` 不改就通过为准。
+
+**时间线**（`web/src/i18n/liveEvents.ts`）：`node_model_updated` 有中英文标签和兜底摘要。
+
+界面文案在 M3 定稿时请 Gemini 顾问复核。
 
 ### 必须保证与只需接受
 
 **必须保证（违反任一条为阻断项）**：
 
-1. `GET /api/runs/{id}/diff` 只读：调用前后 Git 引用、工作树列表、事件数都不变，`runs`、`tasks`、`milestones` 三张表不变。
-2. `file` 参数只能取改动清单里的路径，不能借它读到任何其他文件。
-3. 默认响应的体量有上限：内联文件的改动行数合计不超过 6,000，内联取补丁的文件不超过 200 个，单行不超过 2,000 个字符。
-4. 不传 `diffLoader` 时签收页的渲染与现在一致；没有批注时，传给修订链路的对象不多出任何键，修订说明的字符串与现在完全相同。
-5. 批注的路径、行号、引用的代码和原话，一字不差地出现在子运行的 `revisions.md` 里。
-6. 带批注块的修订说明不改变子运行 RFC 里验收命令和验收条目的提取结果。
-7. 新模块不直接调用 `subprocess`，不从 `web_server` 导入。
-8. 既有测试全部通过。既有测试文件原则上不改；如果某条钉死的测试非改不可，先停下来向宿主说明理由。
+1. 一次运行没有 `node_model_updated` 事件、发车选项里没有 `pause_after_plan` 时，引擎的行为与现在相同：既有的引擎测试不改就通过。
+2. 任务执行模型的优先级符合「引擎怎么用」里的七级顺序：`retry_model` 压过手动指定，手动指定压过分工表、阵容、自动升档、钉选和默认路由。
+3. 手动指定的评审模型不改变评审是否发生，只改变用哪个模型。
+4. `PUT` 的状态检查与事件追加在同一个事务里：对任务返回 200 的写入一定被该任务接下来的那次执行读到；任务已派发之后的写入返回 409 且不写事件。
+5. `PUT` 校验不过（格式、未知提供方、`http` 提供方用于执行或修复、不在可选项里、强度或速度填不进命令模板、提供方未就绪、节点或运行状态不允许）时不写任何事件。接口接受的写法不会让引擎在填命令模板时抛错。
+6. 打开规划后暂停时，在 `plan_signoff` 决策被批准之前没有任何任务被派发；每次运行最多打开一次这个决策。
+7. 运行停在 `plan_signoff` 决策上时，`PUT` 能改任务和里程碑的指定，批准后的执行读到这些指定并按优先级采用。
+8. `GET /api/runs/{id}/node-models` 只读：调用前后事件数、`runs`、`tasks`、`milestones` 和执行锁都不变。
+9. `approval_policy.ALLOWED_APPROVAL_GATES`、`APPROVAL_PRESETS` 和前端的 `APPROVAL_GATES`、`POLICY_GATE_KINDS` 不变。
+10. 既有测试全部通过。既有测试文件原则上只新增用例；某条钉死的测试非改不可时，先停下来向宿主说明理由。
 
 **只需接受（不算缺陷）**：
 
-1. 没有 `start_sha` 的旧运行不提供差异，签收页说明原因并保留原来的路径列表。
-2. 里程碑分支被清理后，里程碑级的返修标不出来。范围延期整合和人工接手的提交不算返修。
-3. 改名显示为一删一增。
-4. 批注草稿只存在当前浏览器里，清除浏览器数据会丢。
-5. 只看本轮运行的增量，不提供整条谱系的累计差异。
-6. 不做语法高亮，不做并排对比视图。
-7. 蓝图页的输入框里预填了批注，用户在那里删改不会改变修订说明末尾追加的批注原文。
-8. 未批准之前工作区不在 `result_sha` 上，文件头的「打开」看到的是工作区里的文件，不一定是差异里的内容。这是现状。
-9. 按文件加载被截断时，最后一个 hunk 头里的行数可能与实际条数不一致。
-10. 本地存储不可用时批注只在签收页的内存里。提交修改意见期间宿主会卸载签收页，提交失败后重新挂载的签收页读不回这些批注，要重新写。
-11. 批注标题里的路径如果含有 `concurrency`、`boundar`、`guarantee` 这类字样，`rfc_checker.extract_boundary_sections` 会把这一条批注当成边界小节的一部分交给里程碑评审。这只是多给了评审一段上下文，不影响验收命令和验收条目。
-12. 提交修订在停止请求发出之前失败时，页面回到签收页但不显示失败原因。这是本期之前就有的行为。
+1. 任务一旦派发就不能再改；想换模型要等它失败后走 Phase 23 的换模型重试。
+2. 里程碑的指定对正在进行的那次评审或修复不生效，从下一次起生效。
+3. 接口和界面不显示「不指定时会用哪个模型」；那要重算分工表、阵容、钉选和预算档，本期不做。
+4. 指定的提供方后来从配置里删掉时，指定被静默忽略，不发事件。
+5. 指定了逐任务评审模型、但这个任务没有逐任务评审时，指定不起作用，界面只有一句静态说明。
+6. 规划后暂停被拒绝后运行变为 `PAUSED`，恢复运行会直接开跑，不再确认。
+7. 规划后暂停只能在发车时选，运行中不能开关。
+8. 界面的强度下拉不提供 `+speed`；接口接受带 `+speed` 的写法（提供方命令模板支持时）。
+9. 不做里程碑双审；里程碑的评审模型只有一个。
+10. 手动指定不跨运行继承：修订运行的节点是重新规划的，不带父运行的指定。
+11. 接口只接受可选项清单里的模型（就绪提供方上目录里的模型），不接受目录之外的自定义模型名。
+12. 守护进程崩溃后停在 `RUNNING` 的任务，在现有恢复路径把它放回 `PENDING` 之前不能改。
+13. 批准 `plan_signoff` 的请求恰好赶在退出中的守护进程还持有执行锁时到达，运行可能停在 `WAITING_HUMAN` 而没有新的守护进程。这与 `milestone_signoff` 现有的情况相同，本期不处理。
+14. 就绪情况用缓存的扫描结果，可能比实际滞后；写入时就绪、执行时不可用的提供方，按引擎现有的冷却与备用处理。
 
 ## Milestones
 
-### M1: 后端差异模块与只读接口
+### M1: 事件覆盖与引擎读取
 
-- **范围**：新增 `src/vibebaton/signoff_diff.py`、`tests/test_signoff_diff.py`、`tests/test_signoff_diff_api.py`；修改 `src/vibebaton/web_server.py`（一条路由、一个处理函数）、`docs/guided2/session_contract.md`。
-- **交付**：清单与补丁的解析、类别与标记、排序、体量保护、按文件加载、三种不可用原因、空差异。
+- **范围**：修改 `src/vibebaton/diagnosis.py`（`NodeModels`、`node_models`）、`src/vibebaton/engine.py`（四处读取）；新增 `tests/test_node_models_engine.py`。
+- **交付**：纯函数及其单元测试；任务执行、两条逐任务评审路径、里程碑评审、里程碑修复四处的读取；优先级与零回归的引擎测试。
 - **验证**：
-  - `python scripts/run_tests_parallel.py test_signoff_diff test_signoff_diff_api test_web_server test_no_console_window test_evidence`
+  - `python scripts/run_tests_parallel.py test_node_models_engine test_scene_mode_engine test_handoff_and_retry_model_engine test_engine_lineage test_review_tiers`
   - 里程碑结束时在干净工作树里跑 `python scripts/run_tests_parallel.py`。
 
-### M2: 差异审阅器与逐行批注
+### M2: 写入接口与规划后暂停
 
-- **范围**：新增 `SignoffDiffViewer.tsx`、`SignoffDiffViewer.css`、`SignoffDiffViewer.test.ts`、`signoffAnnotations.ts`、`signoffAnnotations.test.ts`；修改 `web/src/api/client.ts`、`web/src/i18n/messages.ts`（只动 `guided.signOff`）。
-- **交付**：两种视图、原因徽标、折叠与按需加载、行号选择、批注的增删改、批注清单、本地草稿、三种上限提示、编译函数。本里程碑的组件以属性接收数据，不接签收页。
-- **验证**：`npm --prefix web test`、`npm --prefix web run typecheck`、`npm --prefix web run build -- --configLoader runner`。
+- **范围**：修改 `src/vibebaton/db.py`（写入方法、`DecisionKind`、`wait_for_plan_signoff`）、`src/vibebaton/web_server.py`（两条路由、发车选项与修订继承）、`src/vibebaton/engine.py`（暂停点）、`src/vibebaton/diagnosis.py`（模型写法的校验，可泛化 `validate_retry_model`，其现有行为与报错文字不变）、`docs/guided2/session_contract.md`；新增 `tests/test_node_models_api.py`、`tests/test_plan_signoff.py`。
+- **交付**：`GET`/`PUT` 接口及全部校验；写入与派发的先后保证；发车选项的校验、保存与修订继承；暂停、批准、拒绝后恢复三条路径。
+- **验证**：
+  - `python scripts/run_tests_parallel.py test_node_models_api test_plan_signoff test_node_models_engine test_approval_policy test_approval_policy_signoff test_approval_policy_resolve_api test_web_server test_guided_api`
+  - 里程碑结束时在干净工作树里跑 `python scripts/run_tests_parallel.py`。
 
-### M3: 接入签收页与修订链路
+### M3: 画布编辑器、发车开关与决策卡
 
-- **范围**：修改 `GuidedSignOffPanel.tsx`、`GuidedWorkbench.tsx` 及各自的测试文件（只新增用例），以及 `signoffAnnotations.ts`、`signoffAnnotations.test.ts`、`web/src/i18n/messages.ts`；`signoffAnnotations.test.ts` 是本期 M2 新增的测试，因编译格式变更而调整；新增一条后端测试覆盖必须保证第 5、6 条，它与 `signoffAnnotations.test.ts` 共用 `tests/fixtures/signoff_annotations/` 下的编译格式夹具（前端读取时把 CRLF 统一成 LF；`.gitattributes` 被 `tests/test_studio_locations.py` 钉死为一行，不能为夹具加规则）。
-- **交付**：`diffLoader` 接线与三种退回情形、批注条数、提交条件、`line_annotations` 贯穿 `stopAndReplan` 与 `revisionNote`、成功后清草稿、界面文案定稿。
-- **验证**：M2 的三条前端命令；干净工作树里的 Python 全量；浏览器走查（验收第 9 条）。
+- **范围**：新增 `NodeModelEditor.tsx` 及样式、测试；修改 `web/src/api/client.ts`、`GuidedWorkbench.tsx`、`ContextDrawer.tsx`、`GuidedDecisionModal.tsx`、`BatonNode.tsx`（及样式）、`GuidedLaunchBar.tsx`、`GuidedBrainstormStep.tsx`、`web/src/i18n/messages.ts`、`web/src/i18n/liveEvents.ts`，以及各自的测试文件（只新增用例）。
+- **交付**：编辑器、画布接入、手动小标、发车开关、`plan_signoff` 决策卡、时间线标签、文案定稿。
+- **验证**：`npm --prefix web test`、`npm --prefix web run typecheck`、`npm --prefix web run build -- --configLoader runner`；浏览器走查（验收第 9 条）。
+
+M3 按本文的接口形状施工，可以与 M1、M2 并行；M1、M2 都改 `engine.py`，按顺序做。
 
 ## Verification & Acceptance Criteria
 
-1. **差异正确**：在测试用的 Git 仓库里造一次运行，含新增、修改、删除各一个文件，一个二进制文件，一个带 CRLF 行尾的文件，一个路径含空格和中文的文件。`GET /api/runs/{id}/diff` 返回的状态、增删行数、每行的新旧行号与 `git diff` 的结果一致；CRLF 文件的每行文本末尾没有 `\r`；中文路径原样返回。
-   - 路径含方括号的文件（如 `src/[id].tsx`，旁边另有 `src/i.tsx`）只返回自己的内容。
-   - 文件变成符号链接或反过来时，删除行和新增行都在。
-   - 仓库配置打开 `diff.suppressBlankEmpty` 时，空的上下文行和后面各行的行号不错位。
-   - 默认响应和按文件加载的响应都带 `milestones`，没有任务的里程碑 `tasks` 为空数组。
-2. **只读**：调用前后 `git for-each-ref`、`git worktree list` 的输出和事件数完全相同。状态库里有已死进程留下的执行锁时，调用前后锁、事件数和 `runs`、`tasks`、`milestones` 三张表都不变。
-3. **不可用与空差异**：三种不可用情况各返回 `409 DIFF_UNAVAILABLE` 和对应的 `reason`，两个 SHA 都没有时是 `legacy_run`，仓库目录不存在时是 `commits_missing`；运行不存在返回 `404`；两个提交的树相同时返回 `200` 且 `files` 为空。
-4. **类别、标记与排序**：
-   - 夹具里五级文件各一个，返回顺序为 1 到 5 级。
-   - 被评审点名的文档排第一级，`reasons` 是 `review_flagged` 加 `docs`。
-   - 核心任务的测试文件排第四级，`reasons` 只有 `test`。
-   - 评审产物里的 `file` 写成 `./src/x.py`、`src\x.py`、`src/x.py:12` 都能对上 `src/x.py`；内容损坏的产物被跳过。
-   - 评审产物里的 `file` 写成任务工作树或里程碑评审工作树下的绝对路径能对上，盘符大小写不同也能对上；另一个目录下同名文件的绝对路径对不上。
-   - 大于 1 MiB 或不是普通文件的评审产物被跳过，恰好 1 MiB 的照常读取。
-   - 文件名带 `_call_2` 后缀的产物被读到；`M1-T2_scope_review_1.json` 归到任务 `M1-T2`。
-   - 里程碑分支不存在时不报错，只是少了里程碑级返修。
-   - 返修提交里有一个文件名是 40 位十六进制字符的文件时，它和它之后的路径都归到这个提交。
-   - 同一文件同时有任务级和里程碑级返修时，`reasons` 里任务级在前。
-   - `payload_json` 为空、不是合法 JSON 或不是对象的事件被跳过，接口不返回 `500`。
-5. **体量保护**：
-   - 一个改动 900 行的文件在默认响应里 `deferred` 为真、`hunks` 为 `null`，带 `file` 参数能取到完整内容。
-   - 恰好 800 行的文件内联，801 行的 `deferred`。
-   - 多个文件累计超过 6,000 行时，从会超出的那个文件起全部 `deferred`；累计恰好 6,000 行时全部内联。
-   - 第 201 个要取补丁的文件 `deferred`；`--numstat` 为 `0 0` 的文件 `hunks` 为空数组，不起 git 进程，也不占 200 个名额。
-   - 超过 2,000 字符的行被截断并带 `clipped`，恰好 2,000 字符的不截断；超过 20,000 条的按文件加载带 `truncated`。
-   - `file` 传改动清单以外的路径（包括 `../` 形式、绝对路径和大小写变体）或空值返回 `400`。
-6. **审阅器**：
-   - 两种视图都能渲染；按任务视图里的里程碑和任务按对照表的顺序排，分组标题带「里程碑」「任务」前缀；多任务文件在每个任务下出现；只有里程碑归属的文件在「里程碑修复」下；归属对不上对照表的在「其他改动」下；没有文件的里程碑和任务不显示。
-   - 优先级 1、2 的文件默认展开且不超过 5 个。
-   - 点击行号能添加批注，Shift 点击能选多行，`quote` 带类型前缀。
-   - 满 100 条时不能新增，单条超长不能保存，编译后超长不能提交，三种情况各有说明。
-   - `canRevise` 为假时行号不是按钮，也不访问本地存储。
-   - 本地存储不可用时组件照常渲染，并显示草稿不会保存的说明。
-7. **签收页接线**：不传 `diffLoader`、加载中、加载失败都渲染原来的路径列表；三种 `reason` 各有对应的说明；空差异显示「本轮没有代码改动」。
-8. **修订链路**：
-   - 带两条批注点「要求修改」后，会话里的 `guided_revision` 含 `line_annotations`，其中的 `requested_changes` 不含批注；重新发车时 `requestChanges` 收到的 `note` 以编译后的批注块结尾。
-   - 不加批注走同样的流程：回调参数和 `guided_revision` 都没有 `line_annotations` 这个键，`note` 与本期之前完全相同。
-   - 后端测试：把带批注块的 `note` 交给 `_request_changes`，子运行的 `revisions.md` 里能逐字找到批注的路径、行号、引用代码和原话；子运行 RFC 提取出的验收命令和验收条目与不带批注时相同，批注原话里含 `## Verification & Acceptance Criteria`、`- ` 列表、```bash 围栏和编号列表、批注落在 `tests/` 下的文件时也相同。
-   - 修订蓝图的验收章节最后一条后面不空行就接下一个标题、批注路径以 `test-`、`验收-` 开头时，子运行 RFC 提取出的验收条目与验收命令与不带批注时相同。
-9. **浏览器走查**：在本机 Studio 打开一次已完成的谱系运行的签收页，确认差异能显示、两种视图能切换、中英文界面都正常、深浅两种主题下增删行都能分辨。再用一次待终审的运行确认能添加和删除批注、刷新后草稿还在。
+1. **纯函数**：
+   - 同一节点多条事件以最后一条为准；别的节点、别的 `node_kind` 的事件不影响结果。
+   - 两项都是 `null` 的事件之后，结果与没有事件相同。
+   - 载荷不是合法 JSON、不是对象、字段类型不对的事件被跳过。
+2. **任务执行模型**（引擎测试，用脚本化的 CLI 替身记录每次调用的提供方和模型）：
+   - 只有手动指定时，任务用指定的模型执行。
+   - 同时有分工表、运行阵容覆盖和计划内钉选时，仍用手动指定的模型；去掉手动指定后恢复为分工表的目标。
+   - 同时有 `retry_model` 时用 `retry_model`。
+   - 任务失败重试时每次尝试都用手动指定的模型；重试用尽后不发生自动升档，也没有 `task_step_up` 事件。
+   - 同时有手动指定和 `retry_model` 时，`retry_model` 那次尝试之后也没有 `task_step_up` 事件。
+   - 事件里已有自动升档目标的任务，加上手动指定后用手动指定的模型。
+   - 指定的提供方不在配置里时，按没有指定处理。
+3. **评审与里程碑**：
+   - 有 `reviewer_role` 的任务，逐任务评审用指定的评审模型；分工表核心场景的场景评审同样。
+   - 没有逐任务评审的任务指定了评审模型，评审调用次数仍为零。
+   - 里程碑评审用指定的评审模型；第一次评审退回后改指定，第二次评审用新的模型。
+   - 里程碑修复用指定的修复模型；同时有 `milestone_retry_model` 时用后者；第零轮的范围延期整合也用指定的修复模型。
+4. **零回归**：没有 `node_model_updated` 事件、没有 `pause_after_plan` 的运行，事件种类的序列与本期之前一致（用既有引擎测试覆盖，不改这些测试）。
+5. **写入接口**：
+   - `PENDING` 的任务写入成功，事件的 `task_id`、`milestone_id`、`actor`、载荷符合约定；`GET` 随后返回这份指定。
+   - `RUNNING`、`PASSED` 的任务返回 `409 NODE_NOT_EDITABLE`；`RUNNING` 的里程碑写入成功；`PASSED` 的里程碑返回 `409`。
+   - 运行为 `COMPLETED`、`SUPERSEDED` 时分别返回 `409 RUN_STALE`、`409 RUN_SUPERSEDED`；`FAILED`、`PAUSED`、`WAITING_HUMAN` 时可以写。
+   - 格式不对、未知提供方、`execute_model` 或 `fix_model` 用 `http` 提供方各返回 `400` 和对应的 `code`；`review_model` 用 `http` 提供方可以写。
+   - 模型不在可选项里、强度不在该项的 `efforts` 里、提供方命令模板没有 `{speed}` 却带 `+speed`，各返回 `400 invalid_model`；命令模板有 `{speed}` 时带 `+speed` 可以写。
+   - 提供方未就绪返回 `409 PROVIDER_NOT_READY`。
+   - 节点已有一项指定的提供方现在未就绪时，只改另一项的请求成功，旧的那一项原样保留在新事件里。
+   - 缺键、多键、节点不存在、运行不存在各返回 `400`、`400`、`404`、`404`。
+   - 不带 `expected_workspace` 的请求也经过 `_launch_lock`。
+   - 以上每种被拒绝的情况，事件数都不变。
+   - 先后保证：对同一个任务，在 `try_dispatch_task` 之前提交的写入被随后的执行采用；之后的写入返回 `409`。
+6. **只读**：`GET` 调用前后事件数、`runs`、`tasks`、`milestones` 三张表和执行锁不变；状态库里有已死进程留下的执行锁时也一样。
+7. **规划后暂停**：
+   - 发车带 `pause_after_plan: true`：规划完成后运行为 `WAITING_HUMAN`，有一个打开的 `plan_signoff` 决策，没有任务被派发，计划文件已写出。
+   - 此时 `PUT` 给第一个任务指定模型成功；批准决策后任务用这个模型执行。
+   - 批准后再次进入主流程不再打开决策。
+   - 进入暂停点时运行已不是 `RUNNING` 或已有停止请求：不打开决策，引擎返回运行当前的状态，没有任务被派发。
+   - 拒绝后运行为 `PAUSED`；恢复后直接开跑，不再打开决策。
+   - 不带这个选项的运行没有 `plan_signoff` 决策。
+   - `pause_after_plan` 不是布尔值返回 `400`；不带 `lineup` 也能用；修订运行沿用父运行的选择，父运行发车时没有 `lineup` 也一样。
+   - 精简流程的运行同样会暂停。
+   - `ALLOWED_APPROVAL_GATES`、`APPROVAL_PRESETS` 的既有断言不改就通过。
+8. **前端**：
+   - 编辑器：选模型后强度取默认值；改动后「应用」可用，点击后回调收到完整的指定；「恢复默认」回调收到两个 `null`；不在可选项里的已有指定照原文显示并在未改动时原样提交；不可改时没有下拉框；保存失败时显示说明且选择保留。
+   - 任务抽屉和里程碑面板在节点可改时渲染编辑器；`getNodeModels` 失败或客户端没有这个方法时不渲染，画布照常。
+   - 接口返回 `editable: true` 而实时快照里任务已是 `RUNNING` 时，编辑器为只读；保存返回 `NODE_NOT_EDITABLE` 后重新取并变为只读。
+   - 有指定的节点卡片有「手动」小标，没有指定的没有。
+   - 发车栏开关默认关闭；打开后发车请求带 `pause_after_plan: true`，关闭时请求里没有这个键；没有精简流程开关时它照样出现；修订发车时不出现。
+   - `plan_signoff` 决策在抽屉决策卡和决策弹窗里都用专门的标题和按钮文字，没有「同类自动放行」，没有审批策略编辑器。
+   - `node_model_updated` 在时间线上有中英文标签。
+   - `tokensContract.test.ts`、`i18n.test.ts`、`oldShellRemoval.test.ts` 不改就通过。
+9. **浏览器走查**：用测试夹具起一个进程内的 Studio（守护进程用替身），造一次停在 `plan_signoff` 的运行。确认：画布上能点开待运行的任务和里程碑并指定模型、小标出现、刷新后指定还在、恢复默认后小标消失；决策卡的标题与按钮正确，批准后运行继续；发车栏的开关在中英文和深浅主题下都正常。
 10. **全量门禁**：
     ```bash
     python scripts/run_tests_parallel.py
@@ -311,18 +341,18 @@
 
 ## 已自行拍板的决策（待用户复核）
 
-1. **差异范围取本轮运行的增量**，不做整条谱系的累计差异。理由：签收的对象就是这一轮；累计差异可以以后加一个切换。
-2. **审阅器放在现有的 `#signoff-files` 区块里**，不新增页面落点。理由：落点 id 被三处测试和一个生成文件钉死，新增要同时改 `studio_locations.py` 及其生成物，收益不大。
-3. **评审点名的来源包含每一轮评审的原始产物**，解析不出来就跳过。理由：运行能走到签收，最后一次评审必然是通过的，只看最后一次就永远标不出「曾被点名」。
-4. **里程碑级返修从里程碑分支上的修复提交取**，分支不在就不标。理由：引擎内部的合入都是 squash，运行分支上没有这些提交；为此去改引擎记录文件清单超出了本期范围。
-5. **任务级返修用事件判断**，不用 `tasks` 表里的计数。理由：失败后重试会把计数清零。
-6. **批注编译结果用英文标题**，批注原话不动。理由：读它的是规划和执行模型。
-7. **只有批注、没有总体意见时也能提交**，总体意见用一句固定的英文代替。理由：逐行批注本身已经是完整的修改要求。
-8. **批注同时进入蓝图页的输入和修订说明的末尾**。理由：前者让改写蓝图时能参考，后者保证原文不经模型改写就到达修订运行。代价是「只需接受」第 7 条。
-9. **只在能发起修订时开放批注**。理由：提交不了的批注没有去处。
-10. **增加行用 `--accent-soft`、删除行用 `--status-failed-soft`**，不新增全局令牌。理由：通过状态和等待状态的颜色令牌有文件白名单，改 `index.css` 会碰到别的会话未提交的改动。
-11. **体量数值**：单文件 800 行内联、默认响应共 6,000 行、按文件加载 20,000 条、单行 2,000 字符；批注 100 条、每条 2,000 字符、编译后 40,000 字符。理由：让默认响应保持在几百 KB 以内，批注总量远小于会话文档的 2 MiB 上限。
-12. **不做语法高亮和并排视图**。理由：前端没有相关依赖，引入会明显增加体积和工作量，先把审阅和批注做通。
-13. **接口响应带一份里程碑与任务的对照表**，审阅器按它分组，不从任务编号推断。理由：任务编号是自由字符串，推断会分错组。
-14. **批注原话和引用的代码都放进围栏，批注标题以 `Note on` 开头**。理由：实测不加保护时，原话里的标题、列表、命令块和某些路径会被子运行 RFC 的验收条目与验收命令提取函数当真。
-15. **界面文案经 Gemini 顾问复核**：12 条文案建议全部采纳；交互建议采纳「提示批准合入不带批注」（用一句说明，不弹确认框）；不采纳「跨改动段多选时的即时提示」和「总字数进度条」。理由：后两项会增加界面元素，而静态说明和超限提示已经覆盖。
+1. **规划后暂停做成发车选项，不加进审批门禁清单**。理由：加进清单会让「逐步确认」预设和旧的交互模式自动带上它，已保存的四门禁策略会被识别成「自定义」，它还会获得「同类自动放行」，而这个决策每次运行只出现一次。做成发车选项不动任何既有的门禁、预设和它们的测试。代价是运行中不能开关（只需接受第 7 条）。
+2. **里程碑在结束前都能改，不限于 `PENDING`**。理由：里程碑在第一个任务开跑前就是 `RUNNING`，照搬「只有 `PENDING` 能改」等于几乎不能改。改成下一次评审或修复起生效之后，评审反复退回时可以直接换评审模型，不用等里程碑失败。
+3. **任务只在 `PENDING` 时能改，包括被放回 `PENDING` 的任务**。理由：引擎在任务派发后只读一次事件；`PENDING` 是唯一能与派发严格分出先后的状态。
+4. **手动指定的执行模型对任务的每次尝试都生效，并关闭自动升档**。理由：用户点名了模型，引擎不应该在重试时悄悄换掉。这与运行阵容覆盖的现有处理一致。
+5. **逐任务评审只能换模型，不提供「关闭评审」**。理由：关闭评审会削弱质量保证，而且要同时抑制两条评审路径，风险与收益不相称。以后有需要再加。
+6. **里程碑评审模型只有一个**，载荷用 `review_model` 而不是数组。理由：双审暂缓；现在的代码里评审是一个角色，不是模型列表。日后做双审时再扩展载荷。
+7. **不计算「默认会用哪个模型」**。理由：要在接口里重算分工表、阵容、钉选和预算档，和引擎里的逻辑容易走样。
+8. **每条事件带节点的完整指定**，`PUT` 的请求体也是完整指定。理由：以最后一条为准，读取和校验都最简单，不用按字段合并。
+9. **不可改时统一返回 `NODE_NOT_EDITABLE`**，不用计划稿里的 `NODE_NOT_PENDING`。理由：里程碑的可改条件不是 `PENDING`。
+10. **`plan_signoff` 被拒绝后恢复运行直接开跑**。理由：沿用现有决策被拒绝的语义，不为它单独设计第二次确认。
+11. **修订运行沿用父运行的 `pause_after_plan`**。理由：与 `lean_flow` 一样，修订保持父运行的发车选择；读取方式不同，它不依赖 `lineup`。
+12. **接口只接受可选项清单里的模型，并校验强度与速度**。理由：填不进命令模板的写法会让运行在派发时直接失败，这种错误引擎不恢复，必须挡在写入时。代价是不能指定目录之外的自定义模型名。
+13. **只校验改动过的项**。理由：请求体是完整指定，不这样做的话，一项失效的旧指定会让另一项也改不了。
+14. **就绪检查用缓存的扫描结果**。理由：失败重试接口每次强制重扫，放在这里会让每次保存都等一轮 CLI 扫描；滞后的后果由引擎现有的冷却与备用处理兜住。
+15. **发车开关的状态不存进引导会话**。理由：它是一次性的选择，默认关闭最不容易让人意外停在规划后。
