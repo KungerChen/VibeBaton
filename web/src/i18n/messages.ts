@@ -1231,7 +1231,7 @@ const APPROVAL_POLICY_EN = {
     final_merge: 'Final approval before merging into main',
     merge_conflict: 'Merge conflict',
     general: 'General decision',
-  } satisfies Record<ApprovalGate | DecisionKind, string>,
+  } satisfies Record<ApprovalGate | Exclude<DecisionKind, 'plan_signoff'>, string>,
   hardFloor: "Always on, whatever the preset: changes stay inside each task's allowed paths (physical whitelist) and the symlink guard blocks links that escape them; the run pauses at a run limit ([limits]); Git merge conflicts and the final merge always need your decision.",
   changeForLaunch: 'Change approval policy',
   changeForRun: 'Change policy for this run',
@@ -1251,7 +1251,7 @@ const APPROVAL_POLICY_EN = {
     milestone_signoff: 'Record the milestone sign-off so the next milestone can start.',
     merge_conflict: 'Resolve the Git merge conflict before continuing.',
     general: 'Review the blocker and decide whether the run can continue.',
-  } satisfies Record<DecisionKind, string>,
+  } satisfies Record<Exclude<DecisionKind, 'plan_signoff'>, string>,
   humanApproval: 'Human approval',
   policyAutoHandled: 'Policy auto-handled',
   openDeferrals: (count: number) => `Open scope deferrals (${count})`,
@@ -2463,6 +2463,16 @@ export interface Messages {
       };
       gateEnvironmentError: {
         notice(command: string, reason: string): string;
+      };
+      /** The stop after planning that the launch option asks for; not an approval gate. */
+      planSignoff: {
+        title: string;
+        hint: string;
+        approve: string;
+        approveHint: string;
+        reject: string;
+        rejectHint: string;
+        effect: string;
       };
     };
     /** Build: the read-only relay graph, the context drawer and the handoff card. */
@@ -4007,6 +4017,15 @@ export const MESSAGES: Record<Locale, Messages> = {
         gateEnvironmentError: {
           notice: (command, reason) =>
             `The gate command ${command} could not start (${reason}). Fix the cause, then continue.`,
+        },
+        planSignoff: {
+          title: 'Plan ready',
+          hint: 'Before the first task starts, you can open a task or milestone on the canvas and change its model. Not yet pauses the run, and resuming it starts the build without asking again.',
+          approve: 'Confirm and start building',
+          approveHint: 'The first task starts with the models set now.',
+          reject: 'Not yet',
+          rejectHint: 'The run pauses. Resuming it starts the build without asking again.',
+          effect: 'Start building with the current plan.',
         },
       },
       relay: {
@@ -5599,6 +5618,15 @@ export const MESSAGES: Record<Locale, Messages> = {
         },
         gateEnvironmentError: {
           notice: (command, reason) => `门禁命令 ${command} 没能启动（${reason}），排除原因后点继续。`,
+        },
+        planSignoff: {
+          title: '规划已完成',
+          hint: '第一个任务开始前，可以在画布上点开任务或里程碑调整模型。选「先不开始」会暂停运行，之后继续运行时直接开始施工，不再询问。',
+          approve: '确认并开始施工',
+          approveHint: '第一个任务会用现在设好的模型开始。',
+          reject: '先不开始',
+          rejectHint: '运行会暂停。之后继续运行时直接开始施工，不再询问。',
+          effect: '按当前计划开始施工。',
         },
       },
       relay: {

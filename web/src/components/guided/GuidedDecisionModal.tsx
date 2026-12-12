@@ -203,6 +203,22 @@ function defaultOptions(): GuidedDecisionOption[] {
   return DEFAULT_OPTIONS.map((option) => ({ ...option }));
 }
 
+/** The stop after planning always answers with its own two choices. */
+function planSignoffOptions(): GuidedDecisionOption[] {
+  const en = MESSAGES.en.guided.decision.planSignoff;
+  const zh = MESSAGES.zh.guided.decision.planSignoff;
+  return [
+    { id: 'approve', label_en: en.approve, label_zh: zh.approve, hint_en: en.approveHint, hint_zh: zh.approveHint },
+    { id: 'reject', label_en: en.reject, label_zh: zh.reject, hint_en: en.rejectHint, hint_zh: zh.rejectHint },
+  ];
+}
+
+/** The open decision a form answers: the latest one of its task, or the one it is pinned to. */
+function openDecisionFor(openDecisions: readonly OpenDecision[] | undefined, taskId: string, decisionId?: string) {
+  return openDecisions?.filter((decision) => decision.task_id === taskId
+    && (decisionId === undefined || decision.decision_id === decisionId)).at(-1);
+}
+
 /** The sign-in remediation an auth-expired decision carries, or null for ordinary decisions. */
 export function authExpiredNotice(detail: OpenDecisionDetail | undefined, locale: Locale): string | null {
   if (!detail || detail.reason !== 'auth_expired') return null;
@@ -381,8 +397,8 @@ export function useGuidedDecisionContent({
   const [conflict, setConflict] = useState<DecisionConflict>();
   const submittingRef = useRef<symbol | null>(null);
   const idempotencyKeys = useRef(new Map<string, string>());
-  const openDecision = openDecisions?.filter((decision) => decision.task_id === taskId
-    && (selectedDecisionId === undefined || decision.decision_id === selectedDecisionId)).at(-1);
+  const openDecision = openDecisionFor(openDecisions, taskId, selectedDecisionId);
+  const planSignoff = openDecision?.decision_kind === 'plan_signoff' ? copy.planSignoff : null;
   const decisionId = openDecision?.decision_id;
   const suppliedVersion = approvalPolicy?.version ?? 0;
   const conflictMatches = conflict?.decisionId === decisionId && conflict?.policyVersion === suppliedVersion;
@@ -408,10 +424,11 @@ export function useGuidedDecisionContent({
   const fallbackOptions = context?.kind === 'plan_amendment'
     ? PLAN_AMENDMENT_OPTIONS.map((option) => ({ ...option }))
     : defaultOptions();
-  const visibleOptions = options.length > 0 ? options : fallbackOptions;
+  const visibleOptions = planSignoff ? planSignoffOptions() : options.length > 0 ? options : fallbackOptions;
   const canSubmit = !disabled && !decisionUnavailable && (exempt || visibleOptions.some((option) => option.id === choice));
   const cleanedQuestion = cleanHumanPrompt(question, taskId);
-  const kindLabel = openDecision ? policyCopy.kindLabels[openDecision.decision_kind] : context
+  const kindLabel = openDecision ? openDecision.decision_kind === 'plan_signoff'
+    ? copy.planSignoff.title : policyCopy.kindLabels[openDecision.decision_kind] : context
     ? context.kind === 'plan_amendment'
       ? copy.kindPlanAmendment
       : context.kind === 'merge_conflict'
@@ -598,7 +615,9 @@ export function useGuidedDecisionContent({
           <div className="guided-decision__policy">
             <span className="guided-decision__block-label">{copy.exemptLead(policyVersion)}</span>
             {[...effects].map((kind) => (
-              <p className="guided-decision__effect" key={kind}>{policyCopy.effects[kind]}</p>
+              <p className="guided-decision__effect" key={kind}>
+                {kind === 'plan_signoff' ? copy.planSignoff.effect : policyCopy.effects[kind]}
+              </p>
             ))}
           </div>
         ) : (
@@ -680,9 +699,9 @@ export function useGuidedDecisionContent({
                 : exempt
                   ? policyCopy.applyPolicyAndContinue(exemptDecisions.length)
                   : choice === 'approve'
-                    ? copy.submitApprove
+                    ? planSignoff?.approve ?? copy.submitApprove
                     : choice === 'reject'
-                      ? copy.submitReject
+                      ? planSignoff?.reject ?? copy.submitReject
                       : submitLabel ?? copy.submit}
             </Button>
           </div>
@@ -695,7 +714,9 @@ export function useGuidedDecisionContent({
 export function GuidedDecisionModal(props: GuidedDecisionModalProps) {
   const content = useGuidedDecisionContent(props);
   if (!props.open) return null;
-  return <Modal open={props.open} title={MESSAGES[props.locale].guided.decision.title} onClose={ignoreClose}>
+  const copy = MESSAGES[props.locale].guided.decision;
+  const planSignoff = openDecisionFor(props.openDecisions, props.taskId, props.decisionId)?.decision_kind === 'plan_signoff';
+  return <Modal open={props.open} title={planSignoff ? copy.planSignoff.title : copy.title} onClose={ignoreClose}>
     <div data-confirm-open="true">{content}</div>
   </Modal>;
 }

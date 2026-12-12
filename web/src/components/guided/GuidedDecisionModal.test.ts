@@ -800,3 +800,39 @@ describe('GuidedDecisionModal policy awareness', () => {
     }
   });
 });
+
+describe('GuidedDecisionModal plan_signoff', () => {
+  test.each(['en', 'zh'] as const)('uses its own title, choices and button text, without the same-kind opt-in (%s)', async (locale) => {
+    const plan = MESSAGES[locale].guided.decision.planSignoff;
+    const resolver = vi.fn(async (_payload: GuidedResolvePayload) => ({ ok: true }));
+    await mount(decisionProps({
+      locale,
+      openDecisions: [{ ...OPEN_DECISION, decision_kind: 'plan_signoff' }],
+      approvalPolicy: STEP_BY_STEP_POLICY,
+      resolver,
+    }));
+
+    expect(vi.mocked(Modal).mock.lastCall?.[0].title).toBe(plan.title);
+    const html = markup();
+    expect(html).toContain('data-decision-kind="plan_signoff"');
+    for (const text of [plan.title, plan.approve, plan.approveHint, plan.reject, plan.rejectHint]) expect(html).toContain(text);
+    for (const text of [OPTIONS[0].label_en, OPTIONS[0].label_zh, MESSAGES[locale].approvalPolicy.autoApproveSameKind]) {
+      expect(html).not.toContain(text);
+    }
+    expect(sameKindCheckbox()).toBeUndefined();
+
+    const submitText = () => findNode((node) => node.type === Button).props.children;
+    await chooseOption('approve');
+    expect(submitText()).toBe(plan.approve);
+    await chooseOption('reject');
+    expect(submitText()).toBe(plan.reject);
+    await submitDecision();
+    expect(resolver).toHaveBeenCalledOnce();
+    expect(resolver.mock.calls[0][0]).toMatchObject({ choice: 'reject', decisionId: 'decision-1', autoApproveSameKind: false });
+  });
+
+  test('other decisions keep the general title', async () => {
+    await mount(decisionProps({ openDecisions: [OPEN_DECISION], approvalPolicy: STEP_BY_STEP_POLICY }));
+    expect(vi.mocked(Modal).mock.lastCall?.[0].title).toBe(MESSAGES.en.guided.decision.title);
+  });
+});

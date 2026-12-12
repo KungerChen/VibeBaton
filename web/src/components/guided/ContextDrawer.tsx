@@ -422,7 +422,8 @@ function PolicyApplyEffects({ ids, decisions, locale }: {
   const kinds = new Set(decisions?.filter(({ decision_id }) => ids.includes(decision_id)).map(({ decision_kind }) => decision_kind));
   return kinds.size > 0 ? (
     <ul className="context-drawer__rows">
-      {[...kinds].map((kind) => <li key={kind}>{MESSAGES[locale].approvalPolicy.effects[kind]}</li>)}
+      {[...kinds].map((kind) => <li key={kind}>{kind === 'plan_signoff'
+        ? MESSAGES[locale].guided.decision.planSignoff.effect : MESSAGES[locale].approvalPolicy.effects[kind]}</li>)}
     </ul>
   ) : null;
 }
@@ -985,6 +986,8 @@ export function RunDecisionPanel({
   const decisionBlocked = blocked || Boolean(decisionId
     && (application.settled?.has(decisionId) || (currentDecisions && !currentDecision)));
   const kind = currentDecision?.decision_kind ?? decisionKind;
+  // The stop after planning is a launch option, not an approval gate: its own copy and no policy editor.
+  const planSignoff = kind === 'plan_signoff' ? messages.guided.decision.planSignoff : null;
   const expectedVersion = version ?? 0;
   const sameKind = sameKindVersion === expectedVersion;
   const showSameKind = Boolean(decisionId) && isPolicyGateKind(kind);
@@ -1028,12 +1031,12 @@ export function RunDecisionPanel({
   return (
     <div className="run-decision" data-run={runId} data-decision-kind={kind ?? undefined}>
       <header className="context-drawer__head">
-        <h2 className="context-drawer__title">{copy.runDecisionTitle(short)}</h2>
+        <h2 className="context-drawer__title">{planSignoff ? planSignoff.title : copy.runDecisionTitle(short)}</h2>
       </header>
       <div className="context-drawer__upper">
         {milestoneId ? <p>{copy.runDecisionMilestone(milestoneId)}</p> : null}
         {question ? <p className="run-decision__question"><TermScope text={cleanHumanPrompt(question)} locale={locale} /></p> : null}
-        <p className="context-drawer__hint">{copy.runDecisionHint}</p>
+        <p className="context-drawer__hint">{planSignoff ? planSignoff.hint : copy.runDecisionHint}</p>
         <label className="context-drawer__label" htmlFor={noteId}>{messages.inspector.decisionNote}</label>
         <textarea id={noteId} className="run-decision__note" rows={3} value={note} disabled={decisionBlocked}
           onChange={(event) => setDraft({ key: draftKey, note: event.currentTarget.value, sameKindVersion })} />
@@ -1045,7 +1048,7 @@ export function RunDecisionPanel({
             <span>{approvalCopy.autoApproveSameKind}</span>
           </label>
         ) : null}
-        {editor}
+        {planSignoff ? null : editor}
         {showApply ? <PolicyApplyEffects ids={application.remaining} decisions={currentDecisions} locale={locale} /> : null}
         {application.error || decisionError ? (
           <p className="context-drawer__policy-error" role="alert">{application.error || decisionError}</p>
@@ -1054,10 +1057,11 @@ export function RunDecisionPanel({
           <button type="button" className="context-drawer__button context-drawer__button--primary"
             disabled={showApply ? blocked || !application.canApply : decisionBlocked} data-primary={primary ? 'true' : undefined}
             onClick={() => showApply ? application.apply(decisionId ? { decisionId, text: note } : undefined) : decide('approve')}>
-            {showApply ? approvalCopy.applyPolicyAndContinue(application.remaining.length) : copy.approveRun(short)}
+            {showApply ? approvalCopy.applyPolicyAndContinue(application.remaining.length)
+              : planSignoff ? planSignoff.approve : copy.approveRun(short)}
           </button>
           <button type="button" className="context-drawer__button" disabled={decisionBlocked}
-            onClick={() => decide('reject')}>{copy.rejectRun(short)}</button>
+            onClick={() => decide('reject')}>{planSignoff ? planSignoff.reject : copy.rejectRun(short)}</button>
         </div>
       </div>
     </div>

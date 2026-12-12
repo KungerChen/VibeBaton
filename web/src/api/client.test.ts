@@ -1673,3 +1673,54 @@ test('getSceneMode and updateSceneMode call /api/scene-mode in local mode and re
   await expect(demo.updateSceneMode({ state: 'on' })).resolves.toMatchObject({ state: 'off', eligible: false });
   expect(demoFetch).not.toHaveBeenCalled();
 });
+
+test('node models are read and replaced one node at a time on the run, tagged with its workspace', async () => {
+  const workspace = { path: '/project-a', generation: 4 };
+  const response = {
+    run_id: 'run 1/x', editable: true,
+    tasks: [{ id: 'M1-T1', title: 'Write', milestone_id: 'M1', status: 'PENDING', editable: true,
+      execute_model: 'claude_sub:claude-opus-5-5@high', review_model: null }],
+    milestones: [{ id: 'M1', title: 'Core', status: 'RUNNING', editable: true, review_model: null, fix_model: null }],
+    options: { execute: [], review: [] },
+  };
+  const fetchImpl = healthyFetch().mockImplementation(async () => Response.json(response));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+  const task = { node_kind: 'task', target_id: 'M1-T1', execute_model: 'claude_sub:claude-opus-5-5@high', review_model: null } as const;
+  const milestone = { node_kind: 'milestone', target_id: 'M1', review_model: null, fix_model: null } as const;
+
+  await expect(client.getNodeModels('run 1/x')).resolves.toEqual(response);
+  await expect(client.putNodeModel('run 1/x', task)).resolves.toEqual(response);
+  await client.withRunWorkspace(workspace).putNodeModel('run 1/x', milestone);
+  const query = new URLSearchParams({ expected_workspace: JSON.stringify(workspace) }).toString();
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([
+    ['/api/runs/run%201%2Fx/node-models', { method: 'GET' }],
+    ['/api/runs/run%201%2Fx/node-models', jsonRequest('PUT', task)],
+    [`/api/runs/run%201%2Fx/node-models?${query}`, { ...jsonRequest('PUT', milestone), cache: 'no-store' }],
+  ]);
+});
+
+test('the standalone demo reads no node models and refuses to change them, without a request', async () => {
+  const fetchImpl = vi.fn<typeof fetch>();
+  const demo = new BatonApiClient('', fetchImpl);
+  await expect(demo.getNodeModels('run-1')).resolves.toEqual({
+    run_id: 'run-1', editable: false, tasks: [], milestones: [], options: { execute: [], review: [] },
+  });
+  await expect(demo.putNodeModel('run-1', { node_kind: 'task', target_id: 'T1', execute_model: null, review_model: null }))
+    .rejects.toBeInstanceOf(ApiError);
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+test('the start request carries pause_after_plan as given', async () => {
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json({ run_id: 'run-9' }));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+  const payload = {
+    launch_request_id: 'key-1', rfc_markdown: '# RFC', mode: 'overnight' as const, preset: null,
+    lineup: { roles: { planner: 'codex_sub' }, model_overrides: {} }, pause_after_plan: true,
+  };
+  await expect(client.startRun(payload)).resolves.toEqual({ run_id: 'run-9' });
+  const [path, init] = fetchImpl.mock.calls[1];
+  expect(path).toBe('/api/runs/start');
+  expect(JSON.parse(String(init?.body))).toEqual(payload);
+});
