@@ -4,6 +4,7 @@
 
 | 期 | 文档 | 简介 | 浏览器走查 |
 |---|---|---|---|
+| P26 | [RFC_STUDIO_WORKBENCH_P26.md](RFC_STUDIO_WORKBENCH_P26.md) | 运行中模型调用的实时输出与阻塞计数：`cli_runner.run_provider_cli` 旁路写 stdout 至 `<run_dir>/live/<artifact_key>.log`（限 16 MiB）、`live_output.py` 整理 Claude/Codex/AGY 输出并按偏移增量读取、`GET /api/runs/{id}/live-output`、`LiveCallOutput` 抽屉与底坞「终端」页签实时跟随、`blocking.py` 确定性计算收件箱与决策卡阻塞计数；本机补齐真实样例与 AGY/滚动修复后合入 `08ed7a3` | ✓（本机 7876 走查） |
 | P23 | [RFC_STUDIO_WORKBENCH_P23.md](RFC_STUDIO_WORKBENCH_P23.md) | 失败面板人工接手交还与换模型重试：运行在规划后失败时自动检出里程碑接手目录（`takeover-<里程碑>`），人工修改并提交后在失败面板点「交还并继续」，从剩余待办、机械门禁与里程碑评审恢复并跑完后续里程碑；接手目录有未提交改动时交还与重试都返回 `409 WORKTREE_DIRTY`；`POST /api/runs/{id}/retry` 新增单次生效的 `retry_model`。自举运行在 M1、M2 上各熔断后由人工接手完成 | — |
 | P24 | [RFC_STUDIO_WORKBENCH_P24.md](RFC_STUDIO_WORKBENCH_P24.md) | 签收页代码变更审阅与逐行批注：新增只读接口 `GET /api/runs/{id}/diff`，按文件返回本轮运行的差异，按确定性规则（评审点名、经历过返修、核心任务、其余代码与测试、文档）分五级排序并标出原因，带体量上限与按文件加载；签收页可按优先级或按里程碑与任务查看，点行号给单行或多行写批注，草稿存在浏览器本地；要求修改时批注原样进入修订运行的修订说明。第一期由宿主会话直接施工，不自举。 |
 | P25 | [RFC_STUDIO_WORKBENCH_P25.md](RFC_STUDIO_WORKBENCH_P25.md) | 未运行节点单点改模型与规划后暂停：任务开跑前可单独指定执行模型和逐任务评审模型，里程碑结束前可单独指定评审模型和修复模型，存为只追加的 `node_model_updated` 事件，引擎启动节点时读取；`GET`、`PUT /api/runs/{id}/node-models`；发车选项 `pause_after_plan` 让规划完成后先停在 `plan_signoff` 决策上，调好节点、确认后才开跑；画布抽屉里的模型编辑器与「自选模型」小标。 |
