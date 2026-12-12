@@ -11,6 +11,7 @@ from decimal import Decimal
 from typing import Any, NotRequired, TypedDict
 
 from . import pricing
+from .blocking import blocked_scope
 from .db import DECISION_DETAIL_KEYS, StateStore
 from .interventions import count_human_interventions
 
@@ -913,6 +914,9 @@ def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None
             "message": attention.get("message", ""),
             "target": {"stage": stage, "milestone_id": milestone_id, "task_id": task_id},
             "created_at": created_at,
+            "blocked": blocked_scope(
+                store.get_tasks(run_id), store.get_milestones(run_id), task_id=task_id, milestone_id=milestone_id,
+            ),
             **details,
         }
         if isinstance(attention.get("limit"), dict):

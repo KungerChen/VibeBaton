@@ -667,6 +667,148 @@ paused or asked to stop at that moment. `plan_signoff` is not an approval gate:
 presets, saved policies, `require_human_approval_at` and same-kind approval do
 not apply to it.
 
+### Live output
+
+A provider CLI call can copy what its child process writes to stdout into a
+file while it runs (the `live_file` argument of `run_provider_cli` and
+`invoke_provider`), and a read-only route serves that file from a byte offset
+as readable text. The copy does not take part in the call: its result, usage,
+rate-limit classification and timeouts are the same with and without it, and a
+file that cannot be opened or written only ends the copy.
+
+The file of a call is `<run_dir>/live/<artifact_key>.log`, where `<run_dir>` is
+the run's directory under the runtime root. A call to an HTTP provider has
+none.
+
+| Moment | What happens to the file |
+| --- | --- |
+| After the child process has started | The file is created and opened for appending as a single-link regular file; a symbolic link is not followed. |
+| Each stdout block | Appended unchanged and flushed. stderr is not written. Nothing is redacted: the bytes are those the call's artifact holds afterwards. |
+| At 16 MiB | Writing stops; the call goes on. |
+| After the child process is reaped | The file is closed, also after a timeout, a kill or a cancellation. |
+
+`GET /api/runs/{id}/live-output` takes these query parameters:
+
+| Parameter | Meaning |
+| --- | --- |
+| `target` | A task id or a milestone id. The call is the run's last `role_invoked` whose `task_id` equals it, or that has no `task_id` and whose `milestone_id` equals it. A milestone id therefore selects milestone-level calls (review, fix) only, never the calls of its tasks. |
+| `call` | The integer id of one `role_invoked` event of the run. |
+| `offset` | A non-negative integer byte offset; default `0`. |
+| `raw` | `1` returns the lines as written instead of the readable text. |
+
+Exactly one of `target` and `call` is required. Neither, both, an empty
+`target`, a `call` that is not an integer, or an `offset` that is not a
+non-negative integer returns `400`; an integer of more than 18 digits counts
+as malformed. An unknown run and a `call` that names no `role_invoked` of the
+run return `404`. A `target` with no call yet returns `200` with `"call":
+null`.
+
+```json
+{
+  "call": {"id": 412, "artifact_key": "M1-T1_exec_1", "role": "critical_executor",
+           "model": "gpt-6.2-sol@high", "task_id": "M1-T1", "milestone_id": "M1",
+           "started_at": 1797050000.0},
+  "running": true,
+  "available": true,
+  "offset": 18233,
+  "text": "...",
+  "eof": true,
+  "reset": false,
+  "capped": false
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `call` | The selected call, or `null`. `role` and `model` are the event's actor split at its first colon; `started_at` is the event's `created_at`; `artifact_key`, `task_id` and `milestone_id` may be `null`. |
+| `running` | True when the run is `PLANNING`, `RUNNING` or `WAITING_HUMAN`, the event has no paired `role_completed`, and no later `role_invoked` has the same actor, task and milestone. A cancelled call has no `role_completed`, so the last condition ends it. |
+| `available` | False when there is nothing to read: the file is absent, is a symbolic link or has a second name, the event has no usable `artifact_key`, or a later `role_invoked` reused the key, so the file belongs to that call. |
+| `offset` | The byte offset to send with the next request. |
+| `text` | The text for the bytes between the request's offset and the returned one. |
+| `eof` | True when the returned offset is the file's size at the time of the read. |
+| `reset` | True when the request's offset was past the end of the file; the read then started at `0` and the client drops what it has shown. |
+| `capped` | True when the file has reached 16 MiB, so later output was not recorded. |
+
+With `"call": null` the other keys are `running: false, available: false,
+offset: 0, text: "", eof: true, reset: false, capped: false`. When the call is
+not available, `text` is empty, `offset` is the request's own, `eof` is true
+and `reset` and `capped` are false; `running` is still reported as above. The
+route only reads: it writes no event and no file, and it reads the run without
+reaping a dead executor's lock.
+
+One request reads at most 256 KiB and returns complete lines only. A partial
+last line waits for the next request, unless the call is no longer running;
+then it is returned too. A line longer than the window is not held in memory:
+once its end is in the file, or the call has ended, the text is the single
+line `[line longer than 256 KiB skipped]`. Each line is decoded as UTF-8 with
+replacement characters and loses a trailing `\r`. With `raw=1` each line is
+returned as it is, cut at 2,000 characters.
+
+Otherwise each line becomes zero or more lines of text. A line that is not
+JSON is shown, cut at 2,000 characters; JSON that is not an object shows
+nothing. An object is matched against the tools in the order below, by the
+listed values only. The markers `>`, `·`, `[done]`, `[error]`, `[failed]`,
+`exit`, `edit` and `search` are fixed and not translated. A missing field, or
+one of the wrong type, shows nothing.
+
+| Tool | Recognised by | Shown |
+| --- | --- | --- |
+| AGY | Top-level `event` is `init`, `step_update` or `result`; the fields are in the object of the same name. | `step_update` with `step_type: "agent_response"` and a string `text_delta`: the delta as it is, with no line break, so the pieces of a reply join up; a line break follows the delta whose `state` is `DONE`. `step_update` with `step_type: "tool"` and `state: "ACTIVE"`: `> <tool_name> <tool_info.parameters as compact JSON, at most 160 characters>`. `result`: `[done]` when `status` is `SUCCESS`, else `[error] <status>`. |
+| Codex | Top-level `type` is `thread.started`, `turn.started`, `turn.completed`, `turn.failed`, `item.started`, `item.updated`, `item.completed` or `error`. | `item.started` of a `command_execution`: `> <command, at most 300>`. `item.completed` by `item.type`: `agent_message` its `text`; `reasoning` `· <text, at most 300>`; `command_execution` `  exit <code>` when `exit_code` is a non-zero integer; `file_change` `> edit <the changes[].path values joined with ", ", at most 300>`; `mcp_tool_call` `> <server>.<tool>`; `web_search` `> search <query, at most 300>`; `error` `[error] <message, at most 500>`. `error`: `[error] <message, at most 500>`. `turn.failed`: `[failed]`. |
+| Claude | Top-level `type` is `system`, `assistant`, `user`, `result` or `rate_limit_event`. | `assistant`: for each block of `message.content` in order, a `text` block's text, and for a `tool_use` block `> <name> <input as compact JSON, at most 160>`. `system` with `subtype: "task_summary"` and a non-empty string `detail`: `· <detail>`. `result`: `[error] <result, at most 500>` when `is_error` is true, else `[done]`. |
+| Any other object | | The first of the top-level `text`, `message`, `content` and `delta` that is a string, cut at 2,000 characters. |
+
+Every other event of a recognised tool shows nothing.
+
+Each item of `GET /api/inbox` carries `blocked`, always an object, which says
+how much unfinished work the item holds up:
+
+```json
+{"in_milestone": 3, "later_milestones": 2, "later_tasks": 7}
+```
+
+Unfinished means a status other than `PASSED` and `SKIPPED`; milestones are
+ordered by `idx`. For an item with a task, `in_milestone` counts the
+unfinished tasks of the task's own milestone that can be reached from it
+along `depends_on`, in any number of steps and including the task itself;
+dependencies on tasks of other milestones are ignored, as the scheduler
+ignores them. For an item with a milestone and no task, it counts the
+milestone's unfinished tasks. `later_milestones` and `later_tasks` count the
+unfinished milestones after that milestone and their unfinished tasks. For an
+item with neither, `in_milestone` is `0` and the two later counts cover every
+unfinished milestone. An id that matches no row, or a run without a plan,
+gives three zeros. The counts never change the order of the inbox.
+
+#### Streaming output from Claude and AGY
+
+The default Codex command prints one JSON event per line, so its output
+reaches the live file as the call goes on. The default Claude and AGY commands
+print once at the end, so their live file stays empty until the call finishes.
+The default command templates are left as they are, because the runner does
+three things that suit a single final JSON document and not a stream:
+
+- When a call exits non-zero, the rate-limit pattern is searched in all of
+  stdout and stderr. Every Claude stream holds a `rate_limit_event`, which the
+  example configuration's pattern matches, so any failed Claude call would be
+  taken for a rate limit and wait for the cooldown.
+- stdout is kept in memory up to 16 MiB and the rest is dropped. A stream
+  repeats tool results in its events, so a long task can pass the limit, and
+  then the last event, which holds the result and the usage, is lost.
+- The engine uses the first 500 characters of stdout as the failure excerpt in
+  several places, and the first event of a stream is a long initialisation
+  event.
+
+A workspace can opt in by editing its own command:
+
+- AGY: change `--output-format json` to `--output-format stream-json` and
+  leave the other arguments as they are. This works, and the existing parser
+  gets the text and the usage right. The cost is the third point: failure
+  excerpts become hard to read.
+- Claude: change to `--output-format stream-json` and add `--verbose`;
+  without `--verbose` the CLI exits with an error. The existing parser gets
+  the text and the usage right, but all three points apply, and the rate-limit
+  misclassification changes how failures are handled. Not recommended yet.
+
 ## Run events
 
 Scene runs may write the three events below and may add two optional
