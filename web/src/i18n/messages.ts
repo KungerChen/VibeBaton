@@ -2986,6 +2986,20 @@ export interface Messages {
       duration(sec: string): string;
       callsSummary(calls: number, models: number): string;
     };
+    liveOutput: {
+      title: string;
+      regionAria: string;
+      raw: string;
+      backToLatest: string;
+      noCall: string;
+      unavailable: string;
+      waiting: string;
+      ended: string;
+      capped: string;
+      earlierOmitted: string;
+    };
+    /** How much work an open decision holds up; at least one of the three counts is above zero. */
+    blockedScope(inMilestone: number, laterMilestones: number, laterTasks: number): string;
   };
   lab: {
     banner: string;
@@ -4625,6 +4639,26 @@ export const MESSAGES: Record<Locale, Messages> = {
         duration: (sec) => `Duration: ${sec}`,
         callsSummary: (calls, models) => `${calls} call(s) across ${models} model lane(s)`,
       },
+      liveOutput: {
+        title: 'Live output',
+        regionAria: 'Live output of the model call',
+        raw: 'Raw output',
+        backToLatest: 'Back to latest',
+        noCall: 'No model call has started here yet.',
+        unavailable: 'This call has no live output.',
+        waiting: 'The call is running but has printed nothing yet. Some tools only print when they finish.',
+        ended: 'This call has ended.',
+        capped: 'The output is too long. The rest was not recorded.',
+        earlierOmitted: 'Earlier output is not shown.',
+      },
+      blockedScope: (inMilestone, laterMilestones, laterTasks) => {
+        const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+        const later = laterMilestones > 0
+          ? `${count(laterMilestones, 'later milestone')}${laterTasks > 0 ? ` with ${count(laterTasks, 'task')}` : ''}`
+          : laterTasks > 0 ? count(laterTasks, 'later task') : '';
+        const here = inMilestone > 0 ? `${count(inMilestone, 'task')} in this milestone` : '';
+        return `Holds up ${[here, later].filter(Boolean).join(', plus ')}.`;
+      },
     },
     lab: {
       banner: 'Lab: design and rehearse workflows here. Nothing actually runs or touches your project files.',
@@ -6253,6 +6287,24 @@ export const MESSAGES: Record<Locale, Messages> = {
         openEnded: '未记录结束时间',
         duration: (sec) => `耗时：${sec}`,
         callsSummary: (calls, models) => `共 ${models} 条模型泳道、${calls} 次调用`,
+      },
+      liveOutput: {
+        title: '实时输出',
+        regionAria: '模型调用的实时输出',
+        raw: '原始输出',
+        backToLatest: '回到最新',
+        noCall: '这里还没有开始模型调用。',
+        unavailable: '这次调用没有实时输出。',
+        waiting: '调用正在运行，还没有输出。有些工具要到结束时才输出。',
+        ended: '这次调用已结束。',
+        capped: '输出太长，后面的没有记录。',
+        earlierOmitted: '较早的输出已省略。',
+      },
+      blockedScope: (inMilestone, laterMilestones, laterTasks) => {
+        const here = inMilestone > 0 ? `卡住本里程碑 ${inMilestone} 个任务` : '';
+        const later = [laterMilestones > 0 ? `${laterMilestones} 个里程碑` : '', laterTasks > 0 ? `${laterTasks} 个任务` : '']
+          .filter(Boolean).join('、');
+        return [here, later ? `后面还有 ${later}在等` : ''].filter(Boolean).join('，');
       },
     },
     lab: {

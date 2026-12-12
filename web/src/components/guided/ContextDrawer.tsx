@@ -1,12 +1,13 @@
 import './ContextDrawer.css';
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  ApiError, type ApprovalPolicySnapshot, type BatonApiClient, type DecisionKind, type OpenDecision, type ResolveRunRequest,
+  ApiError, type ApprovalPolicySnapshot, type BatonApiClient, type BlockedScope, type DecisionKind, type OpenDecision, type ResolveRunRequest,
   type RunApprovalState, type RunSnapshot, type UpdateRunApprovalPolicyRequest, type UpdateRunApprovalPolicyResult,
 } from '../../api/client';
 import { computeLiveSeconds, formatDurationSec, isRunStatusActive } from '../../engine/liveClock';
 import type { LiveRunGraphView } from '../../engine/liveRunGraph';
 import { groupFindingsByCheck, latestPlanLint } from '../../engine/planLint';
+import { formatBlockedScope } from '../../i18n/blockedScope';
 import { translateTier } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderModel, translateRole } from '../../i18n/presets';
@@ -914,6 +915,8 @@ export interface RunDecisionPanelProps extends DrawerApprovalProps {
   decisionId?: string | null;
   approvalPolicy?: ApprovalPolicySnapshot | null;
   openDecisions?: readonly OpenDecision[];
+  /** The snapshot's blocked counts by decision ID; the panel shows the one of its own decision. */
+  decisionBlocking?: Readonly<Record<string, BlockedScope>>;
   /** Forward the supplied guards to resolveRun and return true once the server accepts the answer. */
   onDecide(runId: string, action: 'approve' | 'reject', note: string, options?: RunDecisionOptions): Promise<boolean>;
   client?: RunApprovalClient;
@@ -962,7 +965,7 @@ export function FailedRunDecisionPanel({
 /** A decision of the whole run that names no task, for example a milestone review asking to change the plan. */
 export function RunDecisionPanel({
   runId, question, milestoneId, locale, busy, disabled = false, primary = true,
-  decisionKind, decisionId, approvalPolicy, newlyExemptDecisionIds, openDecisions,
+  decisionKind, decisionId, approvalPolicy, newlyExemptDecisionIds, openDecisions, decisionBlocking,
   onDecide, client, onPolicyUpdated, onApprovalRefresh,
 }: RunDecisionPanelProps) {
   const messages = MESSAGES[locale];
@@ -992,6 +995,7 @@ export function RunDecisionPanel({
   const sameKind = sameKindVersion === expectedVersion;
   const showSameKind = Boolean(decisionId) && isPolicyGateKind(kind);
   const showApply = application.remaining.length > 0;
+  const holdsUp = formatBlockedScope(decisionId ? decisionBlocking?.[decisionId] : undefined, locale);
 
   async function decide(action: 'approve' | 'reject') {
     if (decisionBlocked || submitPending.current) return;
@@ -1036,6 +1040,7 @@ export function RunDecisionPanel({
       <div className="context-drawer__upper">
         {milestoneId ? <p>{copy.runDecisionMilestone(milestoneId)}</p> : null}
         {question ? <p className="run-decision__question"><TermScope text={cleanHumanPrompt(question)} locale={locale} /></p> : null}
+        {holdsUp ? <p className="run-decision__blocked" data-field="blocked">{holdsUp}</p> : null}
         <p className="context-drawer__hint">{planSignoff ? planSignoff.hint : copy.runDecisionHint}</p>
         <label className="context-drawer__label" htmlFor={noteId}>{messages.inspector.decisionNote}</label>
         <textarea id={noteId} className="run-decision__note" rows={3} value={note} disabled={decisionBlocked}

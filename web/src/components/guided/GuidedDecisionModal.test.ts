@@ -537,6 +537,39 @@ describe('GuidedDecisionModal', () => {
     expect(html).not.toContain('data-auth-expired');
   });
 
+  test.each([
+    ['en', 'Holds up 3 tasks in this milestone, plus 2 later milestones with 7 tasks.'],
+    ['zh', '卡住本里程碑 3 个任务，后面还有 2 个里程碑、7 个任务在等'],
+  ] as const)('says how much work the task decision holds up, from the snapshot count of its own decision (%s)', async (locale, sentence) => {
+    const decisionBlocking = {
+      'decision-1': { in_milestone: 3, later_milestones: 2, later_tasks: 7 },
+      'decision-2': { in_milestone: 9, later_milestones: 9, later_tasks: 9 },
+    };
+    await mount(decisionProps({ locale, openDecisions: [OPEN_DECISION], approvalPolicy: STEP_BY_STEP_POLICY, decisionBlocking }));
+    const html = markup();
+    expect(html).toContain(`<p class="guided-decision__blocked" data-field="blocked">${sentence}</p>`);
+    expect(html.match(/data-field="blocked"/g)).toHaveLength(1);
+    // It reads before the choices, and the form still offers them.
+    expect(html.indexOf('data-field="blocked"')).toBeLessThan(html.indexOf('role="radiogroup"'));
+    expect(html.match(/type="radio"/g)).toHaveLength(2);
+  });
+
+  test.each([
+    ['all three counts are zero', { 'decision-1': { in_milestone: 0, later_milestones: 0, later_tasks: 0 } }],
+    ['the snapshot counts other decisions only', { 'decision-2': { in_milestone: 3, later_milestones: 2, later_tasks: 7 } }],
+    ['the snapshot has no counts', undefined],
+  ])('shows no blocked sentence when %s', async (_case, decisionBlocking) => {
+    await mount(decisionProps({ openDecisions: [OPEN_DECISION], approvalPolicy: STEP_BY_STEP_POLICY, decisionBlocking }));
+    const html = markup();
+    expect(html).not.toContain('data-field="blocked"');
+    expect(html.match(/type="radio"/g)).toHaveLength(2);
+  });
+
+  test('a legacy decision without an open record shows no blocked sentence', async () => {
+    await mount(decisionProps({ decisionBlocking: { 'decision-1': { in_milestone: 3, later_milestones: 2, later_tasks: 7 } } }));
+    expect(markup()).not.toContain('data-field="blocked"');
+  });
+
   test('leaves a decision without a reason on its ordinary copy', async () => {
     await mount(decisionProps({ openDecisions: [OPEN_DECISION], approvalPolicy: STEP_BY_STEP_POLICY }));
     expect(markup()).not.toContain('data-auth-expired');
