@@ -400,6 +400,74 @@ describe('the flow this run will use', () => {
       expect(build(false, extra), JSON.stringify(extra)).not.toHaveProperty('lean_flow');
     }
   });
+
+  test('the request carries pause_after_plan true only when that switch is on', () => {
+    const build = (pause?: boolean) => launchRequest('# RFC', { ...smallLineup, size: 'medium' }, 'overnight', null, true,
+      { size: 'medium', flow: 'full' }, null, undefined, null, pause);
+    expect(build(true)).toEqual({
+      rfc_markdown: '# RFC', mode: 'overnight', lineup: { ...smallLineup, size: 'medium' }, preset: null, pause_after_plan: true,
+    });
+    expect(build(false)).not.toHaveProperty('pause_after_plan');
+    expect(build()).not.toHaveProperty('pause_after_plan');
+  });
+});
+
+describe('pause after planning switch', () => {
+  const launch = MESSAGES.en.guided.m3.launch;
+  const policy: ApprovalPolicySummary = { gates: gatesForPreset('smart_guard'), preset: 'smart_guard' };
+
+  test.each(['en', 'zh'] as const)('sits right below the approval policy, off by default, even without the lean switch (%s)', (locale) => {
+    vi.stubGlobal('window', { localStorage: { getItem: () => locale } });
+    try {
+      const copy = MESSAGES[locale].guided.m3.launch;
+      const onChange = vi.fn();
+      const html = renderToStaticMarkup(createElement(I18nProvider, {
+        children: createElement(GuidedLaunchBar, props({
+          approvalPolicy: policy, flow: { text: 'Flow sentence.', reason: null }, leanFlow: null,
+          pauseAfterPlan: { checked: false, onChange },
+        })),
+      }));
+      const block = html.slice(html.indexOf('data-pause-after-plan'));
+      expect(html.indexOf('data-approval-policy')).toBeLessThan(html.indexOf('data-pause-after-plan'));
+      expect(html.indexOf('data-pause-after-plan')).toBeLessThan(html.indexOf('guided-launch-bar__flow"'));
+      expect(block).toMatch(/^[^>]*>\s*<label class="guided-launch-bar__panel-switch"><input type="checkbox" role="switch"/);
+      expect(block.slice(0, block.indexOf('</label>'))).not.toContain('checked=""');
+      expect(block).toContain(copy.pauseAfterPlan);
+      expect(block).toContain(copy.pauseAfterPlanHint);
+      expect(html).not.toContain(copy.leanSwitch);
+      expect(onChange).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test('reports its change, shows when on, and is absent when not given (a revision)', async () => {
+    const onChange = vi.fn();
+    const document = new TestDocument();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('window', { document, HTMLIFrameElement: class HTMLIFrameElement {} });
+    const container = document.createElement('div');
+    const root = createRoot(container as unknown as HTMLElement);
+    const pauseSwitch = () => {
+      const [block] = collectElements(container, (el) => el.getAttribute('data-pause-after-plan') !== null);
+      return block && collectElements(block, (el) => el.tagName === 'INPUT')[0];
+    };
+    try {
+      await act(async () => root.render(createElement(GuidedLaunchBar, props({ pauseAfterPlan: { checked: true, onChange } }))));
+      expect(propsOf(pauseSwitch()!)).toMatchObject({ checked: true, role: 'switch', disabled: false });
+      (propsOf(pauseSwitch()!).onChange as (event: object) => void)({ currentTarget: { checked: false } });
+      expect(onChange).toHaveBeenCalledWith(false);
+      await act(async () => root.render(createElement(GuidedLaunchBar, props({ pauseAfterPlan: { checked: false, onChange }, pending: true }))));
+      expect(propsOf(pauseSwitch()!).disabled).toBe(true);
+      await act(async () => root.render(createElement(GuidedLaunchBar, props({ pauseAfterPlan: null }))));
+      expect(pauseSwitch()).toBeUndefined();
+      expect(container.textContent).not.toContain(launch.pauseAfterPlan);
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('launch confirmation', () => {

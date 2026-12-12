@@ -810,6 +810,37 @@ describe('run controls and run decisions name their run', () => {
     expect(panel.button(retryLabel)).toBeUndefined();
   });
 
+  test.each(['en', 'zh'] as const)('a plan_signoff card has its own title, hint and buttons, and no policy editor or same-kind opt-in (%s)',
+    async (locale) => {
+      const plan = MESSAGES[locale].guided.decision.planSignoff;
+      const relayCopy = MESSAGES[locale].guided.relay;
+      const policyCopy = MESSAGES[locale].approvalPolicy;
+      const onDecide = vi.fn(async () => true);
+      const updateRunApprovalPolicy = vi.fn();
+      const panel = await probe(RunDecisionPanel, {
+        runId: RUN, question: 'The plan is ready: 2 milestones, 5 tasks.', milestoneId: null, locale, busy: false,
+        decisionKind: 'plan_signoff', decisionId: 'plan-1', approvalPolicy: POLICY,
+        openDecisions: [{ ...open('plan-1', 'plan_signoff'), milestone_id: null }],
+        client: { updateRunApprovalPolicy, resolveRun: vi.fn() }, onDecide,
+      });
+      const html = panel.html();
+      expect(html).toContain('data-decision-kind="plan_signoff"');
+      for (const text of [plan.title, plan.hint, plan.approve, plan.reject]) expect(html).toContain(text);
+      for (const text of [relayCopy.runDecisionTitle('ff00aa'), relayCopy.runDecisionHint, relayCopy.approveRun('ff00aa'),
+        relayCopy.rejectRun('ff00aa'), policyCopy.autoApproveSameKind, policyCopy.changeForRun, policyCopy.runTitle]) {
+        expect(html).not.toContain(text);
+      }
+      expect(panel.inputs()).toEqual([]);
+      expect(panel.html().match(/data-primary="true"/g)).toHaveLength(1);
+      await panel.click(plan.approve);
+      expect(onDecide).toHaveBeenLastCalledWith(RUN, 'approve', '', {
+        decision_id: 'plan-1', expected_policy_version: 1, idempotency_key: expect.any(String),
+      });
+      await panel.click(plan.reject);
+      expect(onDecide).toHaveBeenLastCalledWith(RUN, 'reject', '', expect.objectContaining({ decision_id: 'plan-1' }));
+      expect(updateRunApprovalPolicy).not.toHaveBeenCalled();
+    });
+
   test('appends localized domain label to the RunOverviewPanel task list row when task has a domain', () => {
     const snap: LiveRunSnapshot = {
       run: { id: RUN, status: 'RUNNING' },

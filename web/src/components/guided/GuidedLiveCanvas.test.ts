@@ -102,6 +102,22 @@ describe('the read-only relay graph', () => {
     expect(node(task.nodes, 'live-planner')?.className).toBeUndefined();
     expect(task.edges.some((item) => item.className?.includes('selected'))).toBe(false);
   });
+
+  test('a node with models chosen by hand carries a Manual mark that says what was chosen; the others carry none', async () => {
+    const { CanvasWorkspace } = await vi.importActual<typeof import('../CanvasWorkspace')>('../CanvasWorkspace');
+    const title = 'Execution model: OpenAI Codex / GPT-6.2 Sol · High';
+    renderToStaticMarkup(createElement(GuidedLiveCanvas, {
+      view, handoffs, selection: null, locale: 'en', onSelect: vi.fn(), manualModels: { 'live-task-T1': title },
+    }));
+    assert(canvas);
+    expect(node(canvas.nodes, 'live-task-T1')?.data.manual_models).toBe(title);
+    expect(node(canvas.nodes, 'live-ms-M1')?.data).not.toHaveProperty('manual_models');
+    const markup = renderToStaticMarkup(createElement(CanvasWorkspace, canvas));
+    expect(markup.match(/data-manual-models="true"/g)).toHaveLength(1);
+    expect(markup).toContain(`title="${title}"`);
+    expect(markup).toContain(`>${MESSAGES.en.nodeCard.manual}</span>`);
+    expect(draw(null).props.nodes.some((item) => 'manual_models' in item.data)).toBe(false);
+  });
 });
 
 describe('fitting the graph again when it grows', () => {

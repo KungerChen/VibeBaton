@@ -262,6 +262,16 @@
   background: var(--muted);
 }
 
+.guided-launch-bar__pause {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--muted);
+}
+
 .guided-launch-bar__flow-text {
   margin: 0;
   color: var(--text-strong);

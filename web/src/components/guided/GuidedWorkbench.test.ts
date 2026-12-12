@@ -10,6 +10,7 @@ import {
   type RunDiffResponse, type RunSnapshot, type StopAndReplanResult, type UpdateRunApprovalPolicyResult, type WorkflowLineup,
   type WorkspaceInfo,
 } from '../../api/client';
+import type { NodeModelsResponse } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { formatRoute, parseHash } from '../../lib/hashRoute';
 import { dispatchLanding, registerLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
@@ -30,6 +31,7 @@ import { GuidedBrainstormStep, type GuidedBrainstormApi, type LaunchPayload } fr
 import { GuidedSetupStep, type SetupReadinessInput, type SetupReadinessReport } from './GuidedSetupStep';
 import { GuidedSignOffPanel } from './GuidedSignOffPanel';
 import { NodeDetailDrawer } from './NodeDetailDrawer';
+import { NodeModelEditor, type NodeModelEditorProps } from './NodeModelEditor';
 import { ReadinessCapsule } from './ReadinessCapsule';
 import type { GuidedSessionState } from './useGuidedSession';
 import {
@@ -1484,6 +1486,222 @@ describe('GuidedWorkbench live interactions', () => {
     expect(relay().props.handoffs).toEqual(second);
   });
 
+  function nodeModelsOf(overrides: Partial<NodeModelsResponse> = {}): NodeModelsResponse {
+    return {
+      run_id: 'r1', editable: true,
+      tasks: [
+        { id: 'T1', title: 'Write', milestone_id: 'M1', status: 'PASSED', editable: false,
+          execute_model: 'codex_sub:gpt-6.2-sol@high', review_model: null },
+        { id: 'T2', title: 'Check', milestone_id: 'M1', status: 'PENDING', editable: true, execute_model: null, review_model: null },
+      ],
+      milestones: [{ id: 'M1', title: 'Core', status: 'RUNNING', editable: true, review_model: null, fix_model: null }],
+      options: { execute: [], review: [] },
+      ...overrides,
+    };
+  }
+  const plannedSnapshot = (t2 = 'PENDING', run: Record<string, unknown> = { id: 'r1', status: 'RUNNING' }) => relaySnapshot({
+    tasks: [{ id: 'T1', milestone_id: 'M1', title: 'Write', status: 'PASSED' }, { id: 'T2', milestone_id: 'M1', title: 'Check', status: t2 }],
+  }, run);
+  const modelEditor = () => elements(view).find((node) => node.type === NodeModelEditor) as
+    ReactElement<NodeModelEditorProps> | undefined;
+
+  test('the task drawer and the milestone panel carry the model editor; marked nodes are the ones chosen by hand', async () => {
+    setup(plannedSnapshot());
+    const read = vi.fn(async (_runId: string) => nodeModelsOf());
+    api.getNodeModels = read;
+    await mount();
+    expect(read).toHaveBeenCalledExactlyOnceWith('r1');
+    expect(relay().props.manualModels).toEqual({ 'live-task-T1': 'Execution model: OpenAI Codex / gpt-6.2-sol@high' });
+    expect(modelEditor()).toBeUndefined();
+
+    await select({ kind: 'node', id: 'live-task-T2' });
+    expect(drawer().props.owner).toBe('task');
+    expect(modelEditor()?.props).toMatchObject({
+      editable: true, options: { execute: [], review: [] },
+      current: { node_kind: 'task', target_id: 'T2', execute_model: null, review_model: null },
+    });
+    await select({ kind: 'node', id: 'live-ms-M1' });
+    expect(drawer().props.owner).toBe('node');
+    expect(modelEditor()?.props).toMatchObject({
+      editable: true, current: { node_kind: 'milestone', target_id: 'M1', review_model: null, fix_model: null },
+    });
+    await select({ kind: 'node', id: 'live-task-T1' });
+    expect(modelEditor()?.props.editable).toBe(false);
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  test('the live status also decides: a task the server still calls editable is read-only once it runs', async () => {
+    setup(plannedSnapshot('RUNNING'));
+    api.getNodeModels = vi.fn(async () => nodeModelsOf());
+    await mount();
+    await select({ kind: 'node', id: 'live-task-T2' });
+    expect(modelEditor()?.props.editable).toBe(false);
+    for (const status of ['PASSED', 'FAILED', 'SKIPPED']) {
+      act(() => root?.unmount());
+      setup(relaySnapshot({ milestones: [{ id: 'M1', title: 'Core', status }] }));
+      api.getNodeModels = vi.fn(async () => nodeModelsOf());
+      await mount();
+      await select({ kind: 'node', id: 'live-ms-M1' });
+      expect(modelEditor()?.props.editable, status).toBe(false);
+    }
+    act(() => root?.unmount());
+    setup(plannedSnapshot());
+    api.getNodeModels = vi.fn(async () => nodeModelsOf({ editable: false }));
+    await mount();
+    await select({ kind: 'node', id: 'live-task-T2' });
+    expect(modelEditor()?.props.editable).toBe(false);
+  });
+
+  test('a save shows the answer and reads again; NODE_NOT_EDITABLE reads again and the editor turns read-only', async () => {
+    setup(plannedSnapshot());
+    const read = vi.fn(async (_runId: string) => nodeModelsOf());
+    api.getNodeModels = read;
+    const saved = nodeModelsOf({ tasks: [nodeModelsOf().tasks[0],
+      { ...nodeModelsOf().tasks[1], execute_model: 'claude_sub:claude-opus-5-5@high' }] });
+    const put = vi.fn<BatonApiClient['putNodeModel']>().mockResolvedValueOnce(saved);
+    api.putNodeModel = put;
+    await mount();
+    await select({ kind: 'node', id: 'live-task-T2' });
+    const body = { node_kind: 'task', target_id: 'T2', execute_model: 'claude_sub:claude-opus-5-5@high', review_model: null } as const;
+    read.mockReturnValueOnce(new Promise(() => {}));
+    await act(async () => { await modelEditor()!.props.onSave(body); });
+    expect(put).toHaveBeenCalledExactlyOnceWith('r1', body);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(modelEditor()?.props.current).toMatchObject({ execute_model: 'claude_sub:claude-opus-5-5@high' });
+    expect(Object.keys(relay().props.manualModels as object)).toEqual(['live-task-T1', 'live-task-T2']);
+
+    put.mockRejectedValueOnce(new ApiError(409, 'Task T2 is RUNNING', { code: 'NODE_NOT_EDITABLE' }));
+    read.mockResolvedValueOnce(nodeModelsOf({ tasks: [nodeModelsOf().tasks[0], { ...nodeModelsOf().tasks[1], editable: false }] }));
+    let refusal: unknown;
+    await act(async () => { await modelEditor()!.props.onSave(body).catch((failure: unknown) => { refusal = failure; }); });
+    expect(refusal).toBeInstanceOf(ApiError);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(modelEditor()?.props.editable).toBe(false);
+
+    put.mockRejectedValueOnce(new ApiError(400, 'bad model', { code: 'invalid_model' }));
+    await act(async () => { await modelEditor()!.props.onSave(body).catch(() => {}); });
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  test('a node_model_updated event and a status change read the choices again', async () => {
+    setup(plannedSnapshot());
+    const read = vi.fn(async (_runId: string) => nodeModelsOf());
+    api.getNodeModels = read;
+    const rerender = await mount();
+    const updated = { id: 7, kind: 'node_model_updated', task_id: 'T2' };
+    current = { ...plannedSnapshot(), events: [...plannedSnapshot().events, { id: 6, kind: 'task_started', task_id: 'T2' }] };
+    await rerender();
+    expect(read).toHaveBeenCalledOnce();
+    current = { ...plannedSnapshot(), events: [...plannedSnapshot().events, updated] };
+    await rerender();
+    expect(read).toHaveBeenCalledTimes(2);
+    const paused = plannedSnapshot('PENDING', { id: 'r1', status: 'PAUSED' });
+    current = { ...paused, events: [...paused.events, updated] };
+    await rerender();
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  test('without the call, or when it fails, there is no editor and no mark, and the canvas works as before', async () => {
+    setup(plannedSnapshot());
+    await mount();
+    await select({ kind: 'node', id: 'live-task-T2' });
+    expect(drawer().props.owner).toBe('task');
+    expect(find((node) => node.type === NodeDetailDrawer).props.taskId).toBe('T2');
+    expect(modelEditor()).toBeUndefined();
+    expect(relay().props.manualModels).toBeUndefined();
+
+    act(() => root?.unmount());
+    setup(plannedSnapshot());
+    api.getNodeModels = vi.fn(async () => { throw new ApiError(500, 'boom'); });
+    await mount();
+    await select({ kind: 'node', id: 'live-ms-M1' });
+    expect(find((node) => node.type === RelayNodePanel).props.node).toMatchObject({ id: 'live-ms-M1' });
+    expect(modelEditor()).toBeUndefined();
+    expect(relay().props.manualModels).toBeUndefined();
+  });
+
+  /** A drawer panel the owner puts in front; DrawerPanel hides every panel that is not the owner. */
+  const shownPanel = (panel: string) => elements(view).find((node) => typeof node.type === 'function'
+    && node.type.name === 'DrawerPanel' && node.props.panel === panel && node.props.owner === panel);
+
+  test('a run waiting on plan_signoff answers it in the run decision card', async () => {
+    const plan: OpenDecision = { decision_id: 'plan-1', decision_kind: 'plan_signoff', milestone_id: null, task_id: null,
+      candidate_sha: null };
+    setup({ ...plannedSnapshot('PENDING', { id: 'r1', status: 'WAITING_HUMAN',
+      human_prompt: 'The plan is ready: 1 milestones, 2 tasks.' }), open_decisions: [plan] } as RunSnapshot);
+    api.getNodeModels = vi.fn(async () => nodeModelsOf());
+    api.resolveRun = vi.fn<BatonApiClient['resolveRun']>().mockResolvedValue({ run_id: 'r1', decision: 'approve', daemon_pid: null });
+    const rerender = await mount();
+    expect(drawer().props.owner).toBe('decision');
+    expect(shownPanel('decision')).toBeDefined();
+    expect(find((node) => node.type === RunDecisionPanel).props).toMatchObject({
+      decisionKind: 'plan_signoff', decisionId: 'plan-1', milestoneId: null,
+    });
+    expect(elements(view).some((node) => node.type === GuidedDecisionDrawer)).toBe(false);
+
+    // While the decision waits, a selected task shows its details and model editor in front.
+    await select({ kind: 'node', id: 'live-task-T2' });
+    expect(drawer().props.owner).toBe('task');
+    expect(drawer().props.pendingSelectionNotice).toBe(false);
+    expect(shownPanel('decision')).toBeUndefined();
+    const taskPanel = shownPanel('task');
+    assert(taskPanel, 'Expected the task panel in front');
+    expect(elements(taskPanel.props.children as ReactNode).find((node) => node.type === NodeModelEditor)?.props)
+      .toMatchObject({ editable: true, current: { node_kind: 'task', target_id: 'T2' } });
+
+    // So does a selected milestone, with its panel and editor.
+    await select({ kind: 'node', id: 'live-ms-M1' });
+    expect(drawer().props.owner).toBe('node');
+    const milestonePanel = shownPanel('node');
+    assert(milestonePanel, 'Expected the milestone panel in front');
+    expect(elements(milestonePanel.props.children as ReactNode).find((node) => node.type === NodeModelEditor)?.props)
+      .toMatchObject({ editable: true, current: { node_kind: 'milestone', target_id: 'M1' } });
+
+    // A line carries no editor, so the decision stays in front; clearing the selection brings it back too.
+    await select({ kind: 'edge', id: 'live-edge-live-planner-to-live-task-T1' });
+    expect(drawer().props.owner).toBe('decision');
+    await select({ kind: 'node', id: 'live-ms-M1' });
+    await select(null);
+    expect(drawer().props.owner).toBe('decision');
+    expect(shownPanel('decision')).toBeDefined();
+
+    // The decision's own address brings the card back in front of a selected node.
+    await select({ kind: 'node', id: 'live-ms-M1' });
+    await land('#/run/r1/build?panel=decision', rerender);
+    expect(drawer().props.owner).toBe('decision');
+    extra.route = undefined;
+    await rerender();
+
+    // The task's own back button also returns to the card, which then approves the plan.
+    await select({ kind: 'node', id: 'live-task-T2' });
+    expect(drawer().props.owner).toBe('task');
+    await act(async () => { (find((node) => node.type === NodeDetailDrawer).props.onClose as () => void)(); });
+    expect(drawer().props.owner).toBe('decision');
+    const decide = find((node) => node.type === RunDecisionPanel).props.onDecide as (
+      id: string, action: 'approve', note: string, options: Record<string, unknown>,
+    ) => Promise<boolean>;
+    const options = { decision_id: 'plan-1', expected_policy_version: 0, idempotency_key: 'plan-key' };
+    await act(async () => { expect(await decide('r1', 'approve', '', options)).toBe(true); });
+    expect(api.resolveRun).toHaveBeenCalledExactlyOnceWith('r1', { decision: 'approve', note: '', ...options });
+    expect(drawer().props.owner).toBe('overview');
+  });
+
+  test('any other run decision keeps the drawer while a node is selected', async () => {
+    const amendment: OpenDecision = { decision_id: 'amend-1', decision_kind: 'milestone_amendment', milestone_id: 'M1',
+      task_id: null, candidate_sha: null };
+    setup({ ...plannedSnapshot('PENDING', { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'Change the plan?' }),
+      open_decisions: [amendment] } as RunSnapshot);
+    api.getNodeModels = vi.fn(async () => nodeModelsOf());
+    await mount();
+    for (const id of ['live-task-T2', 'live-ms-M1']) {
+      await select({ kind: 'node', id });
+      expect(drawer().props.owner, id).toBe('decision');
+      expect(drawer().props.pendingSelectionNotice, id).toBe(true);
+      expect(shownPanel('decision'), id).toBeDefined();
+    }
+    expect(shownPanel('task')).toBeUndefined();
+  });
+
   const relayCopy = MESSAGES.en.guided.relay;
   const OLD = 'run-old-abc123';
   const recentRuns: RunListItem[] = [
@@ -1503,6 +1721,35 @@ describe('GuidedWorkbench live interactions', () => {
     extra = { recentRuns, syncStatus: 'synced', controlsBusy: false, ...store, ...more };
     return store;
   }
+
+  test('a model save answered after another run is shown leaves that run\'s models alone', async () => {
+    setup(plannedSnapshot());
+    useStore();
+    const older = nodeModelsOf({ run_id: OLD });
+    api.getNodeModels = vi.fn(async (runId: string) => runId === OLD ? older : nodeModelsOf());
+    const answer = deferred<NodeModelsResponse>();
+    api.putNodeModel = vi.fn(() => answer.promise);
+    const rerender = await mount();
+    await select({ kind: 'node', id: 'live-task-T2' });
+    const chosen = 'claude_sub:claude-opus-5-5@high';
+    const saving = modelEditor()!.props.onSave({ node_kind: 'task', target_id: 'T2', execute_model: chosen, review_model: null });
+    await select(null);
+    await viewOld();
+    current = plannedSnapshot('PENDING', { id: OLD, status: 'RUNNING' });
+    await rerender();
+    await select({ kind: 'node', id: 'live-task-T2' });
+    expect(modelEditor()?.props.current).toMatchObject({ target_id: 'T2', execute_model: null });
+
+    // Any later read stays unanswered, so only the late save answer could change what is shown.
+    vi.mocked(api.getNodeModels).mockImplementation(() => new Promise(() => {}));
+    const [t1, t2] = nodeModelsOf().tasks;
+    await act(async () => {
+      answer.resolve(nodeModelsOf({ tasks: [t1, { ...t2, execute_model: chosen }] }));
+      await saving;
+    });
+    expect(modelEditor()?.props.current).toMatchObject({ target_id: 'T2', execute_model: null });
+    expect(Object.keys(relay().props.manualModels as object)).toEqual(['live-task-T1']);
+  });
 
   test('outside Build the run history sits in the top row: a run can be opened from Sign-Off and from Blueprint', async () => {
     const topHistory = () => elements(view).find((node) => node.type === RunHistorySelect);

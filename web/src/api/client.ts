@@ -105,7 +105,8 @@ type WirePricingSyncResponse = Omit<PricingSyncResponse, 'catalog'> & {
 
 export type RunDecision = 'approve' | 'reject';
 
-export type DecisionKind = Exclude<ApprovalGate, 'final_merge'> | 'merge_conflict' | 'general';
+/** `plan_signoff` comes from the launch option to pause after planning; it is not an approval gate. */
+export type DecisionKind = Exclude<ApprovalGate, 'final_merge'> | 'merge_conflict' | 'general' | 'plan_signoff';
 
 /** Why an open decision exists and how a person can clear it; absent on ordinary decisions. */
 export interface OpenDecisionDetail {
@@ -811,6 +812,8 @@ export type GuidedLaunchRunRequest = Omit<LaunchRunRequest, 'role_providers' | '
   panelists?: readonly Pick<PanelSpecialist, 'id' | 'provider' | 'model'>[];
   cross_review?: boolean;
   cross_review_snapshot?: CrossReviewSnapshot;
+  /** True stops the run with a `plan_signoff` decision once the plan is ready; absent means it starts right away. */
+  pause_after_plan?: boolean;
 };
 export type RoleReadinessReason = 'not_installed' | 'not_authenticated' | 'missing_key' | 'unknown';
 
@@ -1420,6 +1423,43 @@ export interface RunDiffResponse {
   /** The plan's milestones in order, which the by-task view groups and sorts by; also in a per-file response. */
   milestones: RunDiffMilestone[];
 }
+
+/** A task's models chosen by hand for this run; null uses the default. Written as `provider:model@effort`, maybe `+speed`. */
+export interface NodeModelsTask {
+  id: string;
+  title: string;
+  milestone_id: string;
+  status: string;
+  editable: boolean;
+  execute_model: string | null;
+  review_model: string | null;
+}
+
+/** A milestone's review and fix models chosen by hand for this run; null uses the default. */
+export interface NodeModelsMilestone {
+  id: string;
+  title: string;
+  status: string;
+  editable: boolean;
+  review_model: string | null;
+  fix_model: string | null;
+}
+
+/** `GET /api/runs/{id}/node-models`; the PUT answers with the same body after it saved. */
+export interface NodeModelsResponse {
+  run_id: string;
+  /** False while the run is finished or replaced; every node is then read-only too. */
+  editable: boolean;
+  tasks: NodeModelsTask[];
+  milestones: NodeModelsMilestone[];
+  /** Execution and fix models come from `execute`, both kinds of review model from `review`. */
+  options: { execute: SceneTargetOption[]; review: SceneTargetOption[] };
+}
+
+/** One node's whole choice; both of its model keys are always sent. */
+export type PutNodeModelRequest =
+  | { node_kind: 'task'; target_id: string; execute_model: string | null; review_model: string | null }
+  | { node_kind: 'milestone'; target_id: string; review_model: string | null; fix_model: string | null };
 
 export type RevisionResult = FinalizeResult & LaunchWarnings & {
   action: 'revise'; status: 'SUPERSEDED'; revisions_path: string;
@@ -2242,6 +2282,19 @@ export class BatonApiClient {
     }
     const query = file === undefined ? '' : `?file=${encodeURIComponent(file)}`;
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/diff${query}`);
+  }
+
+  /** The models chosen by hand for the run's tasks and milestones; the standalone demo has none and allows no change. */
+  getNodeModels(runId: string): Promise<NodeModelsResponse> {
+    if (this.mode === 'demo') {
+      return Promise.resolve({ run_id: runId, editable: false, tasks: [], milestones: [], options: { execute: [], review: [] } });
+    }
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/node-models`);
+  }
+
+  /** Replaces one node's choice; refusals carry a `code`, such as 409 `NODE_NOT_EDITABLE` once a task has started. */
+  putNodeModel(runId: string, body: PutNodeModelRequest): Promise<NodeModelsResponse> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/node-models`, { method: 'PUT', body });
   }
 
   /** Consultation record and bounded report texts, by run id only. */

@@ -447,3 +447,19 @@ describe('milestone remediation round events', () => {
   });
 });
 
+
+describe('node model events', () => {
+  test('node_model_updated has a label in both languages, and its English note stays readable in Chinese', () => {
+    expect(translateEventKind('node_model_updated', 'en')).toBe('Node Models Changed');
+    expect(translateEventKind('node_model_updated', 'zh')).toBe('节点模型已调整');
+    expect(formatLiveEventMessage('node_model_updated', '', 'en')).toEqual({
+      summary: 'Models of a task or milestone were changed by hand',
+    });
+    const message = 'M3-T1 execute model set to claude_sub:claude-opus-5-5@high';
+    expect(formatLiveEventMessage('node_model_updated', message, 'en')).toEqual({ summary: message });
+    expect(formatLiveEventMessage('node_model_updated', message, 'zh')).toEqual({
+      summary: '已手动调整任务或里程碑的模型', rawDetail: message,
+    });
+    expect(formatLiveEventMessage('node_model_updated', 'M2 models reset to defaults', 'zh').summary).toBe('已手动调整任务或里程碑的模型');
+  });
+});

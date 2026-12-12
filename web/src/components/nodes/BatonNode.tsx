@@ -51,6 +51,8 @@ export type BatonNodeData = ModelPinFields & NodeTimingConfig & {
   reviewer_model?: string;
   review_state?: 'running' | 'passed' | 'rejected';
   domain?: SceneDomain;
+  /** What the models chosen by hand for this run are; set only on nodes that have such a choice. */
+  manual_models?: string;
   state: ExecutionState;
   server_now?: number;
   now_epoch_sec?: number;
@@ -161,6 +163,11 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
                 className={state === 'active' ? 'baton-node__badge--active' : state === 'passed' ? 'baton-node__badge--passed' : undefined}
               >
                 <span>{stateText}</span>
+              </NodeStatusBadge>
+            )}
+            {data.manual_models && (
+              <NodeStatusBadge variant="outline" title={data.manual_models} data-manual-models="true">
+                {messages.nodeCard.manual}
               </NodeStatusBadge>
             )}
           </div>

@@ -1,0 +1,26 @@
+.node-model-editor__slot {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.node-model-editor__slot legend {
+  padding: 0;
+  color: var(--text-strong);
+  font-weight: var(--fw-medium);
+}
+
+.node-model-editor__pickers {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 0.5rem;
+}
+
+.node-model-editor__error {
+  margin: 0;
+  color: var(--status-failed);
+  overflow-wrap: anywhere;
+}
