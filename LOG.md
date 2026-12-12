@@ -5370,3 +5370,20 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **与 RFC 不同之处**：见 `docs/P26_CLOUD_HANDOFF.md` 的同名小节（后端 5 条、前端 6 条，都是 RFC 没说到的边界情况）。
 - **注意**：本机会话在用量上限重置后如果继续在本机工作树施工，会与云端这份重复。先定用哪一份。
 - **提交**：三个 `-cloud` 分支都已推到 GitHub，没有合进 `main`，等用户复核。
+
+<a id="20261211-233500-p26-cloud-wiring"></a>
+### [20261211-233500-p26-cloud-wiring] Phase 26：引擎接线与快照 `decision_blocking` 提交，改了五处既有断言
+
+- **目的**：上一条里以补丁形式搁置的两处实现，用户 2026-12-11 23:24 同意后提交到 `feat/p26-integration-cloud`。此前真实运行不会写出实时文件，决策卡不显示阻塞计数。
+- **改了什么**：
+  - `engine._dispatch_provider`：记 `role_invoked` 之前删除 `<run_dir>/live/<artifact_key>.log`；CLI 提供方的调用传 `live_file`，HTTP 不传；`role_completed` 之后状态为成功时删文件，其他状态保留。
+  - `web_server._run_snapshot`：新增顶层 `decision_blocking`，键是每个打开的决策的 `decision_id`；`open_decisions` 各项没有动。没有运行（`run` 为 `null`）的快照不带这个字段。
+  - `session_contract.md` 的「Live output」小节补上文件生命周期和 `decision_blocking`。
+  - 新测试：`tests/test_live_output.py` 的 `LiveEngineWiringTests` 7 条，`tests/test_blocking.py` 的快照 2 条。
+- **改动的既有断言（本期仅此五处）**：
+  - `tests/test_http_provider_engine.py` 的 `test_cli_dispatch_preserves_runner_arguments_and_audit_payload` 加 `live_file=…`。原因：它断言传给 `run_provider_cli` 的完整参数，RFC 要求多传这一个。
+  - `tests/test_web_server.py` 两处、`tests/test_limits_api.py` 一处、`tests/test_human_interventions_display.py` 一处的快照键集合各加 `"decision_blocking"`。原因：它们断言快照的完整键集合。试过「只在有打开的决策时才带这个字段」，`test_limits_api.py` 里有一条带着打开的决策，仍然不过，所以没有绕开的办法。
+- **决策**：RFC「必须保证」第 10 条要求这类改动先问，所以先搁置、问过用户再提交。两个补丁文件已从分支里删掉。
+- **验证**（云端 Linux）：联调分支 Python 全量 225 个模块 3,027 项，105 秒；失败的 4 个模块与 `main` 基线相同（`test_desktop_app`、`test_runtime_exclude`、`test_web_fullstack`、`test_win32_no_window`），没有新增，没有 FLAKY。前端没有改动，结果同上一条。
+- **未验证**：同上一条（Windows、真实样例、浏览器走查、代码审查、文案复核）。
+- **提交**：`feat/p26-integration-cloud`，已推送，未合进 `main`。
