@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from functools import partial
 from html import unescape
 from http.client import HTTPMessage, HTTPResponse
@@ -1625,6 +1625,35 @@ class TestRunApi(WebServerTestCase):
         self.assertTrue(data.startswith(b"data: "))
         self.assertEqual(stream.readline(), b"\n")
         return event.removeprefix(b"event: "), json.loads(data.removeprefix(b"data: "))
+
+    def test_stream_releases_database_before_writing_or_waiting(self) -> None:
+        self._start_run()
+        store = self.server.store
+        connect = store._connect
+        write = _CanvasRequestHandler._write_sse
+        open_connections = set()
+        held_at_write = []
+
+        @contextmanager
+        def tracked_connect():
+            with connect() as conn:
+                open_connections.add(conn)
+                try:
+                    yield conn
+                finally:
+                    open_connections.remove(conn)
+
+        def tracked_write(handler, event, payload):
+            held_at_write.append(len(open_connections))
+            write(handler, event, payload)
+
+        with patch.object(store, "_connect", tracked_connect), patch.object(
+            _CanvasRequestHandler, "_write_sse", tracked_write,
+        ):
+            with urlopen(self.base + "/api/runs/stream", timeout=8) as stream:
+                self.assertEqual(self._read_sse_frame(stream)[0], b"snapshot")
+                self.assertEqual(held_at_write, [0])
+                self.server.shutdown()
 
     def test_idle_stream_skips_history_and_wakes_for_a_commit(self) -> None:
         run_id = self._start_run()

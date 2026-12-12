@@ -4774,20 +4774,31 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             quotas_sig,
         )
 
+    @classmethod
+    def _stream_changed(cls, store: StateStore, previous: _RunSnapshot, signature: tuple[Any, ...]) -> bool:
+        """Poll the append-only event tail and live state without holding SQLite open between frames."""
+        run = store.get_latest_run()
+        if run is None:
+            return previous["run"] is not None
+        run_id = run["id"]
+        if run_id != (previous["run"] or {}).get("id"):
+            return True
+        with store._connect() as conn:
+            last_id = conn.execute("SELECT MAX(id) FROM events WHERE run_id = ?", (run_id,)).fetchone()[0]
+        events = previous["events"]
+        if last_id != (events[-1]["id"] if events else None):
+            return True
+        # A task may advance without a new event. Quotas can expire without any database write.
+        return cls._sse_snapshot_signature({
+            **previous, "run": run, "milestones": store.get_milestones(run_id),
+            "tasks": store.get_tasks(run_id), "quotas": store.get_all_quotas(),
+        }) != signature
+
     def _get_run_stream(self, expected: tuple[str, int] | None) -> None:
         once = "1" in parse_qs(urlsplit(self.path).query).get("once", [])
         with self.server.config_lock:
             self._check_run_workspace(expected)
             store = self.server.store
-        with ExitStack() as connections:
-            self._stream_snapshots(store, expected, once, connections)
-
-    def _stream_snapshots(self, store: StateStore, expected: tuple[str, int] | None, once: bool,
-                          connections: ExitStack) -> None:
-        # SQLite data_version is comparable only on the same connection. Read it before
-        # building the snapshot so a concurrent commit always triggers the next poll.
-        watcher = connections.enter_context(store._connect())
-        version = watcher.execute("PRAGMA data_version").fetchone()[0]
         previous = _latest_run_snapshot(store)
         previous_sig = self._sse_snapshot_signature(previous)
         try:
@@ -4806,19 +4817,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 if expected is not None:
                     with self.server.config_lock:
                         self._check_run_workspace(expected)
-                else:
-                    current_store = self.server.store
-                    if current_store is not store:
-                        connections.close()
-                        store = current_store
-                        watcher = connections.enter_context(store._connect())
-                        version = None
-                next_version = watcher.execute("PRAGMA data_version").fetchone()[0]
-                # Time alone can expire a quota. Also recheck at the keep-alive interval.
-                if (next_version == version and time.monotonic() - last_write < 15
-                        and not any(q.get("remaining_sec", 0) > 0 for q in previous["quotas"])):
+                current_store = store if expected is not None else self.server.store
+                if current_store is store and not self._stream_changed(store, previous, previous_sig):
+                    if time.monotonic() - last_write >= 15:
+                        self.wfile.write(b": keep-alive\n\n")
+                        self.wfile.flush()
+                        last_write = time.monotonic()
                     continue
-                version = next_version
+                store = current_store
                 current = _latest_run_snapshot(store)
                 current_sig = self._sse_snapshot_signature(current)
                 before, after = previous["run"] or {}, current["run"] or {}
@@ -4831,11 +4837,6 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                         self._write_sse("event", event)
                     previous = current
                     previous_sig = current_sig
-                    last_write = time.monotonic()
-                elif time.monotonic() - last_write >= 15:
-                    # An idle write also gives the socket a chance to detect a disconnect.
-                    self.wfile.write(b": keep-alive\n\n")
-                    self.wfile.flush()
                     last_write = time.monotonic()
         except (ConnectionError, _LineageError):
             pass
