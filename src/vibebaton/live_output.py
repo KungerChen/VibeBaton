@@ -1,0 +1,203 @@
+"""Readable text from the live output file of a running model call.
+
+The runner tees a provider CLI's stdout into ``<run_dir>/live/<artifact_key>.log`` unchanged.
+Reading turns each JSON event line of Codex, Claude or AGY into what the model said and which
+tool it called. The functions here only read the named file and keep no state.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from .gate_log_io import open_gate_log
+
+MAX_LIVE_OUTPUT_BYTES = 16 * 1024 * 1024
+READ_WINDOW_BYTES = 262_144
+MAX_LINE_CHARS = 2_000
+LONG_LINE_NOTICE = "[line longer than 256 KiB skipped]\n"
+
+_SCAN_BLOCK_BYTES = 65_536
+_AGY_EVENTS = frozenset(("init", "step_update", "result"))
+_CODEX_TYPES = frozenset((
+    "thread.started", "turn.started", "turn.completed", "turn.failed",
+    "item.started", "item.updated", "item.completed", "error",
+))
+_CLAUDE_TYPES = frozenset(("system", "assistant", "user", "result", "rate_limit_event"))
+_GENERIC_TEXT_KEYS = ("text", "message", "content", "delta")
+
+
+def _line(prefix: str, value: object, limit: int | None = None) -> str:
+    """One display line, or nothing when the event lacks the string it should show."""
+    return f"{prefix}{value[:limit]}\n" if isinstance(value, str) else ""
+
+
+def _call_line(name: object, holder: object, key: str) -> str:
+    """``> <tool> <arguments as compact JSON>`` for a tool call whose arguments are ``holder[key]``."""
+    if not isinstance(name, str) or not isinstance(holder, dict) or key not in holder:
+        return ""
+    try:
+        arguments = json.dumps(holder[key], ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        return ""
+    return f"> {name} {arguments[:160]}\n"
+
+
+def _render_agy(event: dict[str, Any]) -> str:
+    # AGY nests each event's fields in an object named after the event.
+    body = event.get(event["event"])
+    if not isinstance(body, dict):
+        return ""
+    if event["event"] == "result":
+        status = body.get("status")
+        return "[done]\n" if status == "SUCCESS" else _line("[error] ", status, 500)
+    if event["event"] != "step_update":
+        return ""
+    step_type, state = body.get("step_type"), body.get("state")
+    if step_type == "agent_response":
+        delta = body.get("text_delta")
+        if not isinstance(delta, str):
+            return ""
+        # Deltas are pieces of one reply; only the last one ends the line.
+        return delta + "\n" if state == "DONE" else delta
+    if step_type == "tool" and state == "ACTIVE":
+        return _call_line(body.get("tool_name"), body.get("tool_info"), "parameters")
+    return ""
+
+
+def _render_codex(event: dict[str, Any]) -> str:
+    kind = event["type"]
+    if kind == "error":
+        return _line("[error] ", event.get("message"), 500)
+    if kind == "turn.failed":
+        return "[failed]\n"
+    item = event.get("item")
+    if not isinstance(item, dict):
+        return ""
+    item_type = item.get("type")
+    if kind == "item.started":
+        return _line("> ", item.get("command"), 300) if item_type == "command_execution" else ""
+    if kind != "item.completed":
+        return ""
+    if item_type == "agent_message":
+        return _line("", item.get("text"))
+    if item_type == "reasoning":
+        return _line("· ", item.get("text"), 300)
+    if item_type == "command_execution":
+        code = item.get("exit_code")
+        return f"  exit {code}\n" if type(code) is int and code != 0 else ""
+    if item_type == "file_change":
+        changes = item.get("changes")
+        paths = [change["path"] for change in changes
+                 if isinstance(change, dict) and isinstance(change.get("path"), str)] if isinstance(changes, list) else []
+        return _line("> edit ", ", ".join(paths), 300) if paths else ""
+    if item_type == "mcp_tool_call":
+        server, tool = item.get("server"), item.get("tool")
+        return f"> {server}.{tool}\n" if isinstance(server, str) and isinstance(tool, str) else ""
+    if item_type == "web_search":
+        return _line("> search ", item.get("query"), 300)
+    if item_type == "error":
+        return _line("[error] ", item.get("message"), 500)
+    return ""
+
+
+def _render_claude(event: dict[str, Any]) -> str:
+    kind = event["type"]
+    if kind == "assistant":
+        message = event.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        parts: list[str] = []
+        for block in content if isinstance(content, list) else ():
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "text":
+                parts.append(_line("", block.get("text")))
+            elif block.get("type") == "tool_use":
+                parts.append(_call_line(block.get("name"), block, "input"))
+        return "".join(parts)
+    if kind == "system":
+        detail = event.get("detail")
+        return _line("· ", detail) if event.get("subtype") == "task_summary" and detail else ""
+    if kind == "result":
+        return _line("[error] ", event.get("result"), 500) if event.get("is_error") else "[done]\n"
+    return ""
+
+
+def render_line(line: str) -> str:
+    """Display text for one raw output line: a model's words, a tool call, or nothing.
+
+    A returned line ends with a newline. An AGY reply delta is the one exception, so the pieces of
+    a sentence join up. Missing or mistyped fields give an empty string, never an exception.
+    """
+    try:
+        event = json.loads(line)
+    except (ValueError, RecursionError):
+        return line[:MAX_LINE_CHARS] + "\n"
+    if not isinstance(event, dict):
+        return ""
+    # Each tool is recognised only by the listed values; anything else falls through to the generic rule.
+    name, kind = event.get("event"), event.get("type")
+    if isinstance(name, str) and name in _AGY_EVENTS:
+        return _render_agy(event)
+    if isinstance(kind, str) and kind in _CODEX_TYPES:
+        return _render_codex(event)
+    if isinstance(kind, str) and kind in _CLAUDE_TYPES:
+        return _render_claude(event)
+    for key in _GENERIC_TEXT_KEYS:
+        if isinstance(event.get(key), str):
+            return event[key][:MAX_LINE_CHARS] + "\n"
+    return ""
+
+
+def read_chunk(
+    path: Path, offset: int, *, finished: bool, raw: bool, limit: int = READ_WINDOW_BYTES,
+) -> dict[str, Any]:
+    """Read complete lines from byte ``offset`` and return their display text and the next offset.
+
+    A trailing partial line waits for the next read unless the call has ``finished``. ``reset`` says
+    the offset was past the end and reading restarted at 0. ``available`` is false when the file
+    cannot be opened as a single-link regular file.
+    """
+    try:
+        with open_gate_log(path, "rb") as stream:
+            # Work on the size seen now; bytes appended meanwhile belong to the next read.
+            size = os.fstat(stream.fileno()).st_size
+            reset = offset > size
+            start = 0 if reset else max(offset, 0)
+            stream.seek(start)
+            window = stream.read(min(limit, size - start))
+            end = start + len(window)
+            cut = window.rfind(b"\n") + 1
+            skipped = False
+            if cut == 0 and end < size:
+                # The line is longer than the window: skip it instead of holding it in memory.
+                while end < size and cut == 0:
+                    block = stream.read(min(_SCAN_BLOCK_BYTES, size - end))
+                    if not block:
+                        break
+                    found = block.find(b"\n")
+                    cut = end + found + 1 - start if found >= 0 else 0
+                    end += len(block)
+                skipped = cut > 0 or finished
+                window = b""
+    except (OSError, ValueError):
+        return {"available": False, "offset": offset, "text": "", "eof": True, "reset": False, "capped": False}
+
+    if skipped:
+        text = LONG_LINE_NOTICE
+        next_offset = start + cut if cut else size
+    else:
+        if finished and end == size:
+            cut = len(window)
+        lines = window[:cut].split(b"\n")
+        if lines[-1] == b"":
+            lines.pop()
+        decoded = (line.decode("utf-8", errors="replace").rstrip("\r") for line in lines)
+        text = "".join(line[:MAX_LINE_CHARS] + "\n" if raw else render_line(line) for line in decoded)
+        next_offset = start + cut
+    return {
+        "available": True, "offset": next_offset, "text": text, "eof": next_offset == size,
+        "reset": reset, "capped": size >= MAX_LIVE_OUTPUT_BYTES,
+    }

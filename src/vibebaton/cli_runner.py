@@ -17,11 +17,13 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import Literal, cast
+from typing import BinaryIO, Literal, cast
 
 from vibebaton import RESOURCE_ROOT
 from . import pricing
 from .config import PricingSettings, ProviderConfig
+from .gate_log_io import open_gate_log
+from .live_output import MAX_LIVE_OUTPUT_BYTES
 from .model_speed import split_speed
 
 
@@ -697,11 +699,13 @@ async def run_provider_cli(
     extra_env: dict[str, str] | None = None,
     pricing_settings: PricingSettings | None = None,
     recover_startup_errors: bool = False,
+    live_file: Path | None = None,
 ) -> CLIResult:
     """Execute a local CLI agent asynchronously with stdin prompt passing & stall protection.
 
     Scene routing can opt in to error results for command preparation and
     executable startup failures so routing can continue to the next target.
+    ``live_file`` receives a copy of stdout as it arrives; failing to write it never affects the call.
     """
     effort_error = dsh_effort_error(provider, model)
     if effort_error:
@@ -834,6 +838,39 @@ async def run_provider_cli(
     stdout_chunks: list[bytes] = []
     stderr_chunks: list[bytes] = []
     last_activity = time.monotonic()
+    live: BinaryIO | None = None
+    live_bytes = 0
+
+    def _close_live() -> None:
+        nonlocal live
+        if live is not None:
+            stream, live = live, None
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    def _write_live(chunk: bytes) -> None:
+        nonlocal live_bytes
+        keep = chunk[: max(MAX_LIVE_OUTPUT_BYTES - live_bytes, 0)]
+        if live is None or not keep:
+            return
+        try:
+            live.write(keep)
+            live.flush()
+            live_bytes += len(keep)
+        except OSError:
+            # The copy is best effort: stop writing it and let the call go on.
+            _close_live()
+
+    if live_file is not None:
+        try:
+            live_file.parent.mkdir(parents=True, exist_ok=True)
+            live = open_gate_log(live_file, "ab")
+            # Count what an undeleted earlier file already holds toward the limit.
+            live_bytes = os.fstat(live.fileno()).st_size
+        except OSError:
+            _close_live()
 
     async def _drain(stream: asyncio.StreamReader | None, bucket: list[bytes]) -> None:
         nonlocal last_activity
@@ -849,6 +886,8 @@ async def run_provider_cli(
                 bucket.append(keep)
                 captured += len(keep)
             last_activity = time.monotonic()
+            if bucket is stdout_chunks:
+                _write_live(chunk)
 
     finished = asyncio.gather(send_prompt(), _drain(proc.stdout, stdout_chunks),
                               _drain(proc.stderr, stderr_chunks), proc.wait())
@@ -875,8 +914,12 @@ async def run_provider_cli(
         else:
             await asyncio.shield(finished)
     finally:
-        if not reaped and (not finished.done() or proc.returncode is None):
-            await terminate_and_reap_process(proc, finished)
+        try:
+            if not reaped and (not finished.done() or proc.returncode is None):
+                await terminate_and_reap_process(proc, finished)
+        finally:
+            # Only after the child is reaped, so nothing it printed is lost and the file can be deleted.
+            _close_live()
 
     duration = time.monotonic() - start
     stdout_text = b"".join(stdout_chunks).decode("utf-8", errors="replace")
@@ -950,6 +993,7 @@ async def invoke_provider(
     credentials_path: Path | None = None,
     cli_executor: Callable[..., Awaitable[CLIResult]] | None = None,
     pricing_settings: PricingSettings | None = None,
+    live_file: Path | None = None,
     **kwargs,
 ) -> CLIResult:
     """Dispatch HTTP with explicit effort or CLI with the original model spec.
@@ -958,6 +1002,7 @@ async def invoke_provider(
     ``cli_executor`` preserves caller-supplied CLI execution hooks.
     ``pricing_settings`` supplies CLI rate overrides and pricing file paths.
     HTTP uses the explicit timeout, provider timeout, or caller default in that order.
+    ``live_file`` is passed to the CLI executor only; HTTP calls have no live output.
     """
     if provider.type == "http":
         from . import http_provider
@@ -993,6 +1038,9 @@ async def invoke_provider(
     # Legacy executors receive their original keyword arguments with default pricing.
     if pricing_settings and (pricing_settings.custom or pricing_settings.cache_path or pricing_settings.custom_path):
         kwargs["pricing_settings"] = pricing_settings
+    # Executors written before live output existed are called exactly as before when none is asked for.
+    if live_file is not None:
+        kwargs["live_file"] = live_file
     return await execute_cli(
         provider,
         prompt=prompt,
