@@ -5387,3 +5387,18 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **验证**（云端 Linux）：联调分支 Python 全量 225 个模块 3,027 项，105 秒；失败的 4 个模块与 `main` 基线相同（`test_desktop_app`、`test_runtime_exclude`、`test_web_fullstack`、`test_win32_no_window`），没有新增，没有 FLAKY。前端没有改动，结果同上一条。
 - **未验证**：同上一条（Windows、真实样例、浏览器走查、代码审查、文案复核）。
 - **提交**：`feat/p26-integration-cloud`，已推送，未合进 `main`。
+
+<a id="20261211-233200-p26-cloud-merged"></a>
+### [20261211-233200-p26-cloud-merged] Phase 26 云端实现合入 main（用户决定；Windows、真实样例、走查未做）
+
+- **目的**：用户 2026-12-11 23:29 看过云端的测试结果后回复「合并」。`feat/p26-integration-cloud` 快进合入 `main`。合入前确认过远端 `main` 仍是立项提交 `90bc079`，没有别的新提交。
+- **决策**：云端宿主建议过先不合（没在 Windows 上跑过，Claude 与 AGY 的整理规则没见过真实输出），用户选择合并。因此本条如实记录：**合入时下列各项都没有做**，不能把合入当成它们已经通过。
+- **合入时没做的**：
+  - Windows 上的全量门禁和前端三条命令。
+  - 两份真实样例夹具（只在本机 `D:\Projects\VibeBaton-p26\tests\fixtures\live_output\`）没有进仓库，`RealSampleTests` 两条用例跳过。
+  - 浏览器走查（RFC 验收第 8 条）、两边的代码审查、文案的顾问复核。
+  - README 没动。
+- **验证**：合入的内容与 `20261211-233500-p26-cloud-wiring` 验证过的树相比，只多了本条、索引和交接文件的文字改动。那一次的结果：Python 全量 225 个模块 3,027 项，失败的 4 个模块与 `main` 基线相同；前端 178 个文件 2,773 项通过，类型检查和构建通过。
+- **回退**：出问题时回到立项提交 `90bc079`（`git revert` 合入的各提交，或按需检出）。回退标签 `pre-rfc-p26-20261211` 指向立项之前。
+- **接下来**：见 `docs/P26_CLOUD_HANDOFF.md` 的「下一步」和文末的提示词。本机宿主会话在用量上限重置后如果恢复，它工作树里的半成品不要再合进来；要先拉取 `main`。
+- **提交**：本条所在的提交，快进合入 `main` 并推送。

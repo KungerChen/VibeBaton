@@ -10,13 +10,15 @@
 - 云端会话从 GitHub 上的 `90bc079` 重新实现了 M1 和 M2。**云端没有用到本机那两个工作树里的任何东西**，分支名加了 `-cloud` 后缀，避免撞名。
 - 本机会话在上限重置后如果继续在本机工作树施工，两边会各做一份。**先决定用哪一份，再继续。**
 
-## 分支（都已推到 GitHub，都没有合进 main）
+**更新（2026-12-11 23:30）：用户看过云端的测试结果后说「合并」，`feat/p26-integration-cloud` 已快进合入 `main`。下面列的未做项都还没做，合入不代表它们已经验证过。**
+
+## 分支（都已推到 GitHub）
 
 | 分支 | 内容 | 顶端提交 |
 | --- | --- | --- |
 | `feat/p26-live-output-cloud` | 后端 M1 的前三个提交（不含引擎接线和快照字段） | `9133784` |
 | `feat/p26-live-output-web-cloud` | 前端 M2（四个提交） | `766d11b` |
-| `feat/p26-integration-cloud` | **以这个为准。** 上面两个合在一起，加引擎接线、快照的 `decision_blocking`、这份交接和 LOG | 看 `git log -1` |
+| `feat/p26-integration-cloud` | **已快进合入 `main`。** 上面两个合在一起，加引擎接线、快照的 `decision_blocking`、这份交接和 LOG | 看 `git log -1` |
 
 ## 做完了什么
 
@@ -59,7 +61,7 @@ RFC 第 10 条规定钉死的既有测试非改不可时先问。引擎接线和
 
 ### 3. 没在 Windows 上跑过
 
-云端是 Linux、Python 3.13。Windows 相关的行为（追加写的文件能被别的进程同时读、关闭后能删除、硬超时那条测试）没有实测。合入前要在本机干净工作树里跑一遍全量和前端三条命令。
+云端是 Linux、Python 3.13。Windows 相关的行为（追加写的文件能被别的进程同时读、关闭后能删除、硬超时那条测试）没有实测。已经合入 `main`，请尽快在本机干净工作树里跑一遍全量和前端三条命令；出问题时可以回退到立项提交 `90bc079`。
 
 ### 4. 浏览器走查没做（验收第 8 条）
 
@@ -91,7 +93,7 @@ RFC 第 10 条规定钉死的既有测试非改不可时先问。引擎接线和
 
 ## 验证方式（可以亲手跑）
 
-在 `feat/p26-integration-cloud` 的干净检出里：
+在 `main`（或 `feat/p26-integration-cloud`，两者相同）的干净检出里：
 
 ```bash
 # 后端：本期新增的三个模块加 RFC 点名的六个
@@ -116,24 +118,24 @@ npm run build -- --configLoader runner
 1. 把两份真实夹具从本机复制进来并提交，跑 `test_live_output`，按结果修整理规则。
 2. 在 Windows 本机干净工作树里跑全量门禁四条。
 3. 代码审查、文案复核、浏览器走查（验收第 8 条）。
-4. 用户复核后合入 `main`，更新 LOG 的状态；README 等用户确认后再改。
+4. README 等用户确认本期有效后再改。
 
 ## 可复制的开工提示词
 
 ```text
 接手 VibeBaton Phase 26（运行中模型调用的实时输出与阻塞计数）的收尾。
 
-先读：仓库分支 feat/p26-integration-cloud 上的 docs/P26_CLOUD_HANDOFF.md（交接全文）、.baton/00_RFC.md（规范）、AGENTS.md（怎么跑测试）、LOG.md 里的 20261211-232051-p26-cloud-takeover 和 20261211-233500-p26-cloud-wiring。
+先读：main 上的 docs/P26_CLOUD_HANDOFF.md（交接全文）、.baton/00_RFC.md（规范）、AGENTS.md（怎么跑测试）、LOG.md 里的 20261211-232051-p26-cloud-takeover、20261211-233500-p26-cloud-wiring 和 20261211-233200-p26-cloud-merged。
 
-现状：后端 M1 和前端 M2 已在云端实现，完整的一份在 feat/p26-integration-cloud（以它为准），没有合进 main。我已同意并改过五处钉死的既有断言（交接文件里列了），不要再改别的既有断言。本机 D:\Projects\VibeBaton-p26 和 D:\Projects\VibeBaton-p26-web 里可能有上一个会话没提交的半成品，不要和云端这份混用；以云端分支为准，除非我另说。
+现状：后端 M1 和前端 M2 已在云端实现，并已合进 main（只在云端 Linux 上测过）。我已同意并改过五处钉死的既有断言（交接文件里列了），不要再改别的既有断言。本机 D:\Projects\VibeBaton-p26 和 D:\Projects\VibeBaton-p26-web 里可能有上一个会话没提交的半成品，不要和 main 上这份混用；以 main 为准，除非我另说。
 
 按顺序做：
-1. 从 origin/feat/p26-integration-cloud 开一个新工作树继续，不在主工作区直接改。
+1. 拉取最新的 main，从它开一个新分支和新工作树继续，不在主工作区直接改。
 2. 把本机 D:\Projects\VibeBaton-p26\tests\fixtures\live_output\ 下的 claude_stream.jsonl 和 agy_stream.jsonl 复制到新工作树的同一路径并提交（不要改内容），跑 test_live_output；RealSampleTests 两条如果失败，按真实样例修 live_output.py 的整理规则，不要改样例。
 3. 在 Windows 上跑全量门禁：python scripts/run_tests_parallel.py；web/ 下 npm test、npm run typecheck、npm run build -- --configLoader runner。
 4. 做 RFC 验收第 8 条的浏览器走查，重点看底坞终端页签里实时输出区域的滚动。
 5. 每一步的结果记进 LOG.md 并更新 LOG-INDEX.md。
 
-界限：不推 main、不合并，合并前先问我；不改默认命令模板（baton.example.toml、presets/cli_registry.json、.baton/baton.toml）；既有测试文件只加用例；不运行任何模型命令行，测试只用替身子进程；README 等我确认本期有效后再改；SPEC 不动。
+界限：新改动只推到新分支，不直接推 main，合并前先问我；不改默认命令模板（baton.example.toml、presets/cli_registry.json、.baton/baton.toml）；既有测试文件只加用例；不运行任何模型命令行，测试只用替身子进程；README 等我确认本期有效后再改；SPEC 不动。
 收尾要给出实际跑出来的测试数字和我可以亲手验证的步骤。
 ```

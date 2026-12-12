@@ -379,3 +379,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261211-222409-p26-rfc-promoted | 2026-12-11 | Phase 26 立项：运行中模型调用的实时输出与阻塞计数 | [LOG.md:5336](LOG.md#20261211-222409-p26-rfc-promoted) | 本条提交
 20261211-232051-p26-cloud-takeover | 2026-12-11 | Phase 26 云端接手：后端 M1 与前端 M2 实现完，两处待用户决定，未合入 | [LOG.md:5351](LOG.md#20261211-232051-p26-cloud-takeover) | 已自测待用户验收，未合入 main
 20261211-233500-p26-cloud-wiring | 2026-12-11 | Phase 26：引擎接线与快照 decision_blocking 提交，改了五处既有断言（用户已同意） | [LOG.md:5374](LOG.md#20261211-233500-p26-cloud-wiring) | 已自测待用户验收，未合入 main
+20261211-233200-p26-cloud-merged | 2026-12-11 | Phase 26 云端实现合入 main（用户决定；Windows、真实样例、走查未做） | [LOG.md:5391](LOG.md#20261211-233200-p26-cloud-merged) | 已合入 main，待本机验证与用户验收
