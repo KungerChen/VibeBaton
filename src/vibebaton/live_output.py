@@ -61,7 +61,7 @@ def _render_agy(event: dict[str, Any]) -> str:
         if not isinstance(delta, str):
             return ""
         # Deltas are pieces of one reply; only the last one ends the line.
-        return delta + "\n" if state == "DONE" else delta
+        return delta if state != "DONE" or delta.endswith("\n") else delta + "\n"
     if step_type == "tool" and state == "ACTIVE":
         return _call_line(body.get("tool_name"), body.get("tool_info"), "parameters")
     return ""

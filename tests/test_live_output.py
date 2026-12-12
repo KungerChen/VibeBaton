@@ -157,6 +157,7 @@ class RenderLineTests(unittest.TestCase):
         # A delta never ends the line by itself; only DONE does.
         self.assertEqual(step(step_type="agent_response", state="ACTIVE", text_delta="half"), "half")
         self.assertEqual(step(step_type="agent_response", state="DONE", text_delta="end"), "end\n")
+        self.assertEqual(step(step_type="agent_response", state="DONE", text_delta="end\n"), "end\n")
         self.assertEqual(step(step_type="agent_response", state="DONE", text_delta=""), "\n")
         self.assertEqual(step(step_type="agent_response", state="DONE"), "")
         params = {"path": "p" * 300}
@@ -364,7 +365,7 @@ class RealSampleTests(unittest.TestCase):
             if event.get("event") == "step_update" and isinstance(event["step_update"].get("text_delta"), str)
         ]
         self.assertGreater(len(deltas), 1, "the sample's reply does not arrive in several deltas")
-        sentence = "".join(deltas)
+        sentence = "".join(deltas).rstrip("\n")
         self.assertNotIn("\n", sentence)
         rendered = render_all(lines)
         self.assertFalse(rendered.startswith("\n"), "the reply starts with an empty line")
