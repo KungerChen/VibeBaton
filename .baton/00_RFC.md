@@ -144,14 +144,14 @@ def node_models(events, node_kind: str, target_id: str) -> NodeModels
 - 该类节点的两个模型键都必须出现，值是字符串或 `null`；除 `node_kind`、`target_id`、这两个模型键和可选的 `expected_workspace` 之外多出别的键、缺键、类型不对，返回 `400`，`code` 为 `invalid_request`。
 - **只校验与节点当前指定不同的那些项**。没有改动的项原样保留，即使它的提供方现在未就绪或已不在可选项里；否则一个失效的旧指定会让另一项也改不了。
 - 每个要校验的非空模型：
-  - 长度不超过 256、不含空白、能拆出提供方和模型名，否则 `400 invalid_model`。
+  - 长度不超过 256、不含空白（首尾的空白也算，存下来的值与发来的值逐字相同）、能拆出提供方和模型名，否则 `400 invalid_model`。
   - 提供方不在配置里：`400 unknown_provider`。
   - `execute_model`、`fix_model` 用了 `http` 类型的提供方：`400 http_provider_cannot_edit`。
   - 提供方已配置但当前未就绪：`409 PROVIDER_NOT_READY`（与失败重试接口一致）。
   - 去掉强度和速度之后，必须是对应可选项清单（执行与修复用 `options.execute`，评审用 `options.review`）里的一项，带了强度时强度必须在该项的 `efforts` 里，否则 `400 invalid_model`。
   - 带 `+speed` 时，速度按 `model_speed` 的现有规则解析，且该提供方的命令模板里必须有 `{speed}`，否则 `400 invalid_model`。
 - `400` 的响应体由处理函数自己发，形如 `{"error": "…", "code": "…"}`（先例是 RFC 排版接口）。错误信息自己写，不复用提到 `retry_model` 的那些句子。
-- 检查顺序：请求体形状（400）→ 运行不存在（404）→ 模型校验（400）→ 就绪（409）→ 事务内的节点不存在（404）与状态检查（409）。
+- 检查顺序：请求体形状（400）→ 运行不存在（404）→ 模型的写法、未知提供方、`http` 提供方（400）→ 就绪（409）→ 可选项、强度与速度（400）→ 事务内的节点不存在（404）与状态检查（409）。可选项清单只含就绪的提供方，所以就绪要排在可选项检查之前，否则报不出「未就绪」。`expected_workspace` 写在查询串里时由分发器先检查，它的 `409 WORKSPACE_CHANGED` 排在请求体形状的 `400` 之前。
 - 整个请求只取一次就绪快照，既用于校验也用于响应；用缓存的扫描结果，不强制重新扫描。
 - 任何被拒绝的请求都不写事件。
 - 成功返回 `200`，响应体与 `GET` 相同（写入后的最新状态）。
@@ -201,8 +201,8 @@ def node_models(events, node_kind: str, target_id: str) -> NodeModels
 
 - 运行处于施工画布时取一次 `getNodeModels`；收到 `node_model_updated` 实时事件、保存成功、运行状态变化时重新取。取失败时不显示编辑器，画布其余部分照常。调用前先判断 `typeof runClient.getNodeModels === 'function'`（与 `getRunDiff` 的做法相同），既有测试里不带这个方法的客户端照常工作。
 - 任务被派发时既不改运行状态也不发 `node_model_updated`，所以接口返回的 `editable` 会过时。前端因此再套一层：节点可改 = 接口返回的 `editable` 为真，**并且**画布实时快照里这个节点的状态符合可改条件（任务为 `PENDING`；里程碑不是 `PASSED`、`FAILED`、`SKIPPED`）。
-- 编辑器渲染在 `GuidedWorkbench.tsx` 组装抽屉内容的地方，作为任务详情（`NodeDetailDrawer`）和里程碑面板（`RelayNodePanel`）旁边的并列区块；不改这两个组件的内部。
-- 有手动指定的节点在画布卡片上显示一个「手动」小标（英文 `Manual`），带 `title` 说明指定了什么。小标不用通过或等待状态的颜色令牌。
+- 编辑器渲染在 `GuidedWorkbench.tsx` 组装抽屉内容的地方，作为任务详情（`NodeDetailDrawer`）和里程碑面板（`RelayNodePanel`）旁边的并列区块；不改这两个组件的内部，只给 `NodeDetailDrawer` 加一个可选的 `backLabel` 属性（见「决策卡」）。
+- 有手动指定的节点在画布卡片上显示一个「自选模型」小标（英文 `Custom model`），带 `title` 说明指定了什么。不叫「手动」，是因为在自动施工的画布上它容易被读成这个任务需要人工介入。小标不用通过或等待状态的颜色令牌。
 
 **发车栏**（`GuidedLaunchBar.tsx` 与 `GuidedBrainstormStep.tsx`）：发车请求由 `GuidedBrainstormStep.tsx` 的 `launchRequest()` 组装，开关的状态也放在那里，以属性传给发车栏，做法对照精简流程开关。
 
@@ -211,7 +211,7 @@ def node_models(events, node_kind: str, target_id: str) -> NodeModels
 - 修订发车时不渲染这个开关，由服务端沿用父运行的选择。
 - 开关的状态不存进引导会话，每次进入发车步骤都是关闭。
 
-**决策卡**（`ContextDrawer.tsx` 的 `RunDecisionPanel`，以及 `GuidedDecisionModal.tsx`）：`plan_signoff` 决策用专门的标题、提示语和按钮文字（标题「规划已完成」，批准按钮「确认并开始施工」，拒绝按钮「先不开始」），不渲染审批策略编辑器，也没有「同类自动放行」（`isPolicyGateKind` 对它本来就为假）。它的文案不放进 `approvalPolicy.kindLabels` 和 `effects`（这两组被 `i18n.test.ts` 钉死为门禁清单加两个固定类型）。
+**决策卡**（`ContextDrawer.tsx` 的 `RunDecisionPanel`，以及 `GuidedDecisionModal.tsx`）：`plan_signoff` 决策用专门的标题、提示语和按钮文字（标题「规划已完成」，批准按钮「确认并开始施工」，拒绝按钮「先暂停」），不渲染审批策略编辑器，也没有「同类自动放行」（`isPolicyGateKind` 对它本来就为假）。它的文案不放进 `approvalPolicy.kindLabels` 和 `effects`（这两组被 `i18n.test.ts` 钉死为门禁清单加两个固定类型）。 停在这个决策期间，用户点开画布上的节点时抽屉显示节点面板（含编辑器），点空白处、任务面板的返回按钮或决策链接回到决策卡；这时任务面板的返回按钮文字是「返回规划确认」。其他决策类型打开时，抽屉仍由决策卡占据，行为不变。
 
 **文案位置**：`guided.m3` 下的分组集合被 `i18n.test.ts` 钉死，本期不在它下面新增分组。新文案放进已有的分组，或放在 `guided.m3` 之外；以 `i18n.test.ts` 不改就通过为准。
 
@@ -250,6 +250,8 @@ def node_models(events, node_kind: str, target_id: str) -> NodeModels
 12. 守护进程崩溃后停在 `RUNNING` 的任务，在现有恢复路径把它放回 `PENDING` 之前不能改。
 13. 批准 `plan_signoff` 的请求恰好赶在退出中的守护进程还持有执行锁时到达，运行可能停在 `WAITING_HUMAN` 而没有新的守护进程。这与 `milestone_signoff` 现有的情况相同，本期不处理。
 14. 就绪情况用缓存的扫描结果，可能比实际滞后；写入时就绪、执行时不可用的提供方，按引擎现有的冷却与备用处理。
+15. 一项带 `+speed` 的指定被接受之后，运行中途有人把该提供方命令模板里的 `{speed}` 删掉，再只改同一节点的另一项时，这项旧指定不会被重新校验，执行时填模板会报错。这是「只校验改动过的项」的代价，需要运行中改配置才会遇到。
+16. 界面不显示「不指定时会用哪个模型」，离开抽屉时不提示未保存的改动。
 
 ## Milestones
 
@@ -272,7 +274,7 @@ def node_models(events, node_kind: str, target_id: str) -> NodeModels
 ### M3: 画布编辑器、发车开关与决策卡
 
 - **范围**：新增 `NodeModelEditor.tsx` 及样式、测试；修改 `web/src/api/client.ts`、`GuidedWorkbench.tsx`、`ContextDrawer.tsx`、`GuidedDecisionModal.tsx`、`BatonNode.tsx`（及样式）、`GuidedLaunchBar.tsx`、`GuidedBrainstormStep.tsx`、`web/src/i18n/messages.ts`、`web/src/i18n/liveEvents.ts`，以及各自的测试文件（只新增用例）。
-- **交付**：编辑器、画布接入、手动小标、发车开关、`plan_signoff` 决策卡、时间线标签、文案定稿。
+- **交付**：编辑器、画布接入、自选模型小标、发车开关、`plan_signoff` 决策卡、时间线标签、文案定稿。
 - **验证**：`npm --prefix web test`、`npm --prefix web run typecheck`、`npm --prefix web run build -- --configLoader runner`；浏览器走查（验收第 9 条）。
 
 M3 按本文的接口形状施工，可以与 M1、M2 并行；M1、M2 都改 `engine.py`，按顺序做。
@@ -324,9 +326,10 @@ M3 按本文的接口形状施工，可以与 M1、M2 并行；M1、M2 都改 `e
    - 编辑器：选模型后强度取默认值；改动后「应用」可用，点击后回调收到完整的指定；「恢复默认」回调收到两个 `null`；不在可选项里的已有指定照原文显示并在未改动时原样提交；不可改时没有下拉框；保存失败时显示说明且选择保留。
    - 任务抽屉和里程碑面板在节点可改时渲染编辑器；`getNodeModels` 失败或客户端没有这个方法时不渲染，画布照常。
    - 接口返回 `editable: true` 而实时快照里任务已是 `RUNNING` 时，编辑器为只读；保存返回 `NODE_NOT_EDITABLE` 后重新取并变为只读。
-   - 有指定的节点卡片有「手动」小标，没有指定的没有。
+   - 有指定的节点卡片有「自选模型」小标，没有指定的没有。
    - 发车栏开关默认关闭；打开后发车请求带 `pause_after_plan: true`，关闭时请求里没有这个键；没有精简流程开关时它照样出现；修订发车时不出现。
    - `plan_signoff` 决策在抽屉决策卡和决策弹窗里都用专门的标题和按钮文字，没有「同类自动放行」，没有审批策略编辑器。
+   - 停在 `plan_signoff` 决策时选中任务或里程碑，抽屉显示带编辑器的节点面板且不被隐藏；取消选中回到决策卡；其他决策类型打开时选中节点，抽屉仍是决策卡。
    - `node_model_updated` 在时间线上有中英文标签。
    - `tokensContract.test.ts`、`i18n.test.ts`、`oldShellRemoval.test.ts` 不改就通过。
 9. **浏览器走查**：用测试夹具起一个进程内的 Studio（守护进程用替身），造一次停在 `plan_signoff` 的运行。确认：画布上能点开待运行的任务和里程碑并指定模型、小标出现、刷新后指定还在、恢复默认后小标消失；决策卡的标题与按钮正确，批准后运行继续；发车栏的开关在中英文和深浅主题下都正常。
@@ -356,3 +359,5 @@ M3 按本文的接口形状施工，可以与 M1、M2 并行；M1、M2 都改 `e
 13. **只校验改动过的项**。理由：请求体是完整指定，不这样做的话，一项失效的旧指定会让另一项也改不了。
 14. **就绪检查用缓存的扫描结果**。理由：失败重试接口每次强制重扫，放在这里会让每次保存都等一轮 CLI 扫描；滞后的后果由引擎现有的冷却与备用处理兜住。
 15. **发车开关的状态不存进引导会话**。理由：它是一次性的选择，默认关闭最不容易让人意外停在规划后。
+16. **界面文案经 Gemini 顾问复核**：16 条文案建议采纳，其中画布小标由「手动」改为「自选模型」，拒绝按钮由「先不开始」改为「先暂停」，「不能再改」的提示改为分别说明任务已开始和里程碑已结束。决策卡提示语里「暂停后恢复会直接开跑」那半句没有按建议删掉，因为抽屉里的决策卡不显示按钮说明。交互建议采纳一条（停在规划确认期间任务面板的返回按钮改为「返回规划确认」）；两条现状已满足；不采纳三条（显示默认模型、离开抽屉时确认未保存改动、画布顶部常驻提示条）。
+17. **停在规划确认期间，选中的节点占据抽屉**。理由：审查发现原实现里决策卡一直占着抽屉，用户点节点打不开编辑器，而这正是规划后暂停要解决的场景。只对 `plan_signoff` 这样做，其他决策不变。
