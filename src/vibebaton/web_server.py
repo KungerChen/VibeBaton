@@ -36,7 +36,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from vibebaton import RESOURCE_ROOT
 from . import (
     __version__, assistant_config, brainstorm, case_export, cli_registry, credentials, diagnosis, evidence, guided_session,
-    handoff, model_catalog, panel_ranking, presets, pricing, rfc_format, scene_mode, signoff_diff, studio_settings,
+    handoff, live_output, model_catalog, panel_ranking, presets, pricing, rfc_format, scene_mode, signoff_diff,
+    studio_settings,
     translation, web_assistant, web_assistant_memory, web_assistant_profile, web_diagnosis,
 )
 from .approval_policy import (
@@ -103,7 +104,7 @@ from .notifier import AttentionEvent, AttentionNotifier
 from . import report as _report_module
 from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report, list_scope_deferrals
 from .rfc_checker import check_rfc_readiness, extract_verification_commands, generate_structured_rfc
-from .schemas import CriterionBinding, PlanDAG, RunStatus, TaskStatus
+from .schemas import CriterionBinding, PlanDAG, RunStatus, TaskStatus, is_worktree_id
 from .workflow_recommend import (
     LaunchSelectionError, ReadinessSnapshot, RoleFallbackWarning, RoleReadiness, _ready_providers,
     build_readiness_snapshot, describe_unready_provider, estimate_project_size, evaluate_role_readiness,
@@ -262,6 +263,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/runs/([^/]+)/relay-timeline"), "_get_run_relay_timeline"),
     ("GET", re.compile(r"/api/runs/([^/]+)/artifacts/([^/]+)"), "_get_run_artifact"),
     ("GET", re.compile(r"/api/runs/([^/]+)/gate-logs/([^/]+)"), "_get_run_gate_log"),
+    ("GET", re.compile(r"/api/runs/([^/]+)/live-output"), "_get_run_live_output"),
     ("GET", re.compile(r"/api/runs/([^/]+)/approval"), "_get_run_approval"),
     ("GET", re.compile(r"/api/runs/([^/]+)/panel-trace"), "_get_run_panel_trace"),
     ("GET", re.compile(r"/api/runs/([^/]+)/evidence"), "_get_run_evidence"),
@@ -4495,6 +4497,63 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": f"Run {run_id!r} cannot read gate log {log_key!r}"})
             return
         self._send_json(200, {"run_id": run_id, "log_key": log_key, **log})
+
+    def _get_run_live_output(self, workspace: _RunReadWorkspace, run_id: str) -> None:
+        """Readable output of one model call from a byte offset, read from the file the runner appends to."""
+        # StateStore.get_run may reap stale execution locks; this route only reads.
+        run = _HandoffReadStore(workspace.store).get_run(run_id)
+        if run is None:
+            self._send_run_not_found(run_id)
+            return
+        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+        targets, call_ids, offsets = query.get("target", []), query.get("call", []), query.get("offset", ["0"])
+        if len(targets) + len(call_ids) != 1 or targets == [""]:
+            raise _BadRequest("Provide exactly one of target or call")
+        if call_ids and re.fullmatch(r"-?[0-9]{1,18}", call_ids[0], re.ASCII) is None:
+            raise _BadRequest("call must be an integer event ID")
+        if len(offsets) != 1 or re.fullmatch(r"[0-9]{1,18}", offsets[0], re.ASCII) is None:
+            raise _BadRequest("offset must be a non-negative integer")
+        offset = int(offsets[0])
+
+        calls = evidence._invocations(workspace.store.get_events(run_id, limit=-1))
+        if call_ids:
+            call = next((item for item in calls if item["event_id"] == int(call_ids[0])), None)
+            if call is None:
+                self._send_json(404, {"error": f"Run {run_id!r} recorded no model call {call_ids[0]}"})
+                return
+        else:
+            # A milestone ID matches only milestone-level calls, never the calls of its tasks.
+            call = next((item for item in reversed(calls) if item["task_id"] == targets[0]
+                         or (not item["task_id"] and item["milestone_id"] == targets[0])), None)
+        body: dict[str, Any] = {"call": None, "running": False, "available": False, "offset": 0, "text": "",
+                                "eof": True, "reset": False, "capped": False}
+        if call is None:
+            self._send_json(200, body)
+            return
+
+        later = calls[calls.index(call) + 1:]
+        target = (call["role"], call["model"], call["task_id"] or "", call["milestone_id"] or "")
+        # A cancelled or crashed call never completes; a newer call of the same actor and target ends it.
+        running = (
+            run["status"] in (RunStatus.PLANNING.value, RunStatus.RUNNING.value, RunStatus.WAITING_HUMAN.value)
+            and call["completed_at"] is None
+            and not any(target == (other["role"], other["model"], other["task_id"] or "", other["milestone_id"] or "")
+                        for other in later)
+        )
+        key = call["artifact_key"]
+        body.update(
+            call={"id": call["event_id"], "artifact_key": key, "role": call["role"], "model": call["model"],
+                  "task_id": call["task_id"], "milestone_id": call["milestone_id"], "started_at": call["created_at"]},
+            running=running, offset=offset,
+        )
+        # The file belongs to the newest call recorded under its key; an older call has no live output left.
+        if key is not None and is_worktree_id(key) and not any(other["artifact_key"] == key for other in later):
+            try:
+                path = run_directory(Path(run["repo_path"]), run_id) / "live" / f"{key}.log"
+                body.update(live_output.read_chunk(path, offset, finished=not running, raw=query.get("raw") == ["1"]))
+            except (OSError, ValueError, RuntimeError):
+                pass
+        self._send_json(200, body)
 
     def _get_run_approval(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = workspace.store
