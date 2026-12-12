@@ -94,7 +94,7 @@
 
 .live-call-output[data-mode='call'] .live-call-output__text {
   flex: 1;
-  min-height: 3rem;
+  min-height: 0;
   max-height: none;
 }
 
