@@ -1714,6 +1714,25 @@ class OrchestrationEngine:
                 if await self._stop_if_paused(self.store.get_run(run_id)):
                     return RunStatus.PAUSED
 
+                # A launch may ask to stop here once per run, so nodes can be adjusted before the first task.
+                if self._guided_launch_selection(run_id).get("pause_after_plan") is True:
+                    tasks = sum(len(milestone.tasks) for milestone in plan.milestones)
+                    milestones = len(plan.milestones)
+                    prompt = (
+                        f"The plan is ready: {milestones} milestone{'s' if milestones != 1 else ''}, "
+                        f"{tasks} task{'s' if tasks != 1 else ''}. "
+                        "Adjust node models if needed, then confirm to start."
+                    )
+                    outcome = self.store.wait_for_plan_signoff(run_id, prompt)
+                    if outcome == "opened":
+                        await self._emit_attention(
+                            run_id, "waiting_human", "warning", "Plan signoff required", prompt,
+                            "Adjust node models in Studio, then approve to start.",
+                            extra={"decision_kind": "plan_signoff"},
+                        )
+                    if outcome != "decided":
+                        return RunStatus(self.store.get_run(run_id)["status"])
+
                 # Stage 2: Milestones
                 for index, milestone in enumerate(plan.milestones):
                     m_rows = {m["id"]: m for m in self.store.get_milestones(run_id)}

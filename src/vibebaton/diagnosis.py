@@ -20,12 +20,13 @@ from pathlib import Path
 from typing import Any, Literal, TypedDict
 
 from .approval_policy import ApprovalPolicy, validate_idempotency_key
-from .cli_runner import CLIResult, invoke_provider
+from .cli_runner import CLIResult, format_command_template, invoke_provider
 from .config import BatonConfig, ProviderConfig
 from .db import StateStore, run_directory
 from .evidence import _payload, _read_bounded, gate_receipts, read_rfc_snapshot
 from .git_ops import GitError, _git_paths, _matches_any_glob, resolve_ref_sha
 from .guided_session import load_session
+from .model_speed import split_speed, with_speed
 from .panel_isolation import IsolationError, prepare_isolated_worktree, read_only_cli_flags, reset_and_remove, tree_is_dirty
 from .report import compute_run_limit_state
 from .schemas import RunStatus, TaskStatus, is_worktree_id
@@ -713,18 +714,27 @@ def _latest_task_exit_code(events: list[dict[str, Any]], task_id: str) -> int | 
     return codes[-1] if codes else None
 
 
-def validate_retry_model(
-    retry_model: object, cfg: BatonConfig | None = None, *, needs_worktree_edits: bool = True,
-) -> str:
-    """Validate a one-time model override for the stage being retried."""
-    spec = retry_model.strip() if isinstance(retry_model, str) else ""
+def _model_spec(raw: object) -> str | None:
+    """The trimmed ``provider:model[@effort]`` string, or None when ``raw`` is not one."""
+    spec = raw.strip() if isinstance(raw, str) else ""
     provider, _, model_spec = spec.partition(":")
     model, effort_separator, effort = model_spec.partition("@")
     if (
         not provider or not model or (effort_separator and not effort)
         or len(spec) > 256 or any(char.isspace() for char in spec)
     ):
+        return None
+    return spec
+
+
+def validate_retry_model(
+    retry_model: object, cfg: BatonConfig | None = None, *, needs_worktree_edits: bool = True,
+) -> str:
+    """Validate a one-time model override for the stage being retried."""
+    spec = _model_spec(retry_model)
+    if spec is None:
         raise DiagnosisError("invalid_retry_model", "retry_model must be a valid provider:model[@effort] string.")
+    provider = spec.partition(":")[0]
     if cfg is not None:
         if provider not in cfg.providers:
             raise DiagnosisError("unknown_retry_provider", f"Provider {provider!r} is not configured.")
@@ -733,6 +743,46 @@ def validate_retry_model(
                 "http_provider_cannot_edit", f"Provider {provider!r} is HTTP-only and cannot edit files in a worktree.",
             )
     return spec
+
+
+def validate_node_model(model: object, cfg: BatonConfig, *, needs_worktree_edits: bool) -> str:
+    """Check the form and provider of a model chosen for one task or milestone."""
+    spec = _model_spec(model)
+    if spec is None:
+        raise DiagnosisError(
+            "invalid_model", "Write the model as provider:model[@effort[+speed]], without spaces, in 256 characters or fewer.",
+        )
+    provider = spec.partition(":")[0]
+    if provider not in cfg.providers:
+        raise DiagnosisError("unknown_provider", f"No provider named {provider!r} is configured.")
+    if needs_worktree_edits and cfg.providers[provider].type == "http":
+        raise DiagnosisError(
+            "http_provider_cannot_edit", f"{provider!r} answers over HTTP only; executing or fixing needs a worktree.",
+        )
+    return spec
+
+
+def validate_offered_model(spec: str, options: Iterable[Mapping[str, Any]], provider: ProviderConfig) -> None:
+    """Accept a listed model and effort, and only a speed the provider's command template can carry.
+
+    The engine does not recover from a spec its command template rejects: the run would fail when the node starts.
+    """
+    base, speed = split_speed(spec)
+    provider_name, _, model_spec = base.partition(":")
+    model, _, effort = model_spec.partition("@")
+    option = next((item for item in options if (item["provider"], item["model"]) == (provider_name, model)), None)
+    if option is None:
+        raise DiagnosisError("invalid_model", f"{provider_name}:{model} is not among the models offered for this node.")
+    if effort and effort not in option["efforts"]:
+        raise DiagnosisError("invalid_model", f"{provider_name}:{model} does not offer the effort {effort!r}.")
+    try:
+        if with_speed(base, speed) != spec:
+            raise ValueError("A '+' must be followed by a speed.")
+        format_command_template(
+            provider.command, model=spec.partition(":")[2], workdir=Path(), prompt_file=Path(), output_file=Path(),
+        )
+    except ValueError as exc:
+        raise DiagnosisError("invalid_model", f"{spec} cannot run on {provider_name!r}: {exc}") from exc
 
 
 def plan_retry(

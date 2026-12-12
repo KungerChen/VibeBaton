@@ -30,7 +30,10 @@ class ApprovalPolicySnapshot(NamedTuple):
     event_id: int
 
 
-DecisionKind = Literal["task_scope_amendment", "milestone_amendment", "milestone_signoff", "merge_conflict", "general"]
+# plan_signoff is a launch option, not an approval gate, so it is not in ALLOWED_APPROVAL_GATES.
+DecisionKind = Literal[
+    "task_scope_amendment", "milestone_amendment", "milestone_signoff", "merge_conflict", "general", "plan_signoff",
+]
 DecisionSource = Literal["human", "policy_apply"]
 DECISION_DETAIL_KEYS = ("provider", "login_cmd", "api_key_env", "command", "environment_error")
 _POLICY_DECISION_KINDS = frozenset(ALLOWED_APPROVAL_GATES) - {"final_merge"}
@@ -1980,6 +1983,23 @@ class StateStore:
             (run_id, RunStatus.RUNNING.value),
         ).fetchone() is not None
 
+    def wait_for_plan_signoff(self, run_id: str, prompt: str) -> Literal["decided", "cannot_wait", "opened"]:
+        """Open the run's single plan signoff, atomically with the checks that it may wait.
+
+        ``decided``: the run already had one, open or settled, and nothing changes. ``cannot_wait``:
+        the run is not RUNNING or is stopping, so a pause or stop that just arrived is not passed over.
+        """
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute(
+                "SELECT 1 FROM run_decisions WHERE run_id = ? AND decision_kind = 'plan_signoff'", (run_id,),
+            ).fetchone():
+                return "decided"
+            if not self._can_wait_for_milestone(conn, run_id):
+                return "cannot_wait"
+            self._open_decision_in_conn(conn, run_id, "plan_signoff", None, None, None, prompt=prompt)
+            return "opened"
+
     def complete_milestone(
         self, run_id: str, milestone_id: str, *, review: dict[str, Any], reviewer: str, message: str,
         deferral_ids: Sequence[str], milestone_commit_sha: str | None,
@@ -2097,6 +2117,45 @@ class StateStore:
                          "VALUES (?, ?, ?, 'manual_escalation', 'human', ?, ?)",
                          (run_id, task_id, task["milestone_id"], f"Manually escalated to {role}", now))
         return role
+
+    def record_node_models(
+        self, run_id: str, node_kind: Literal["task", "milestone"], target_id: str,
+        models: dict[str, str | None], *, message: str,
+    ) -> Literal["recorded", "not_found", "not_editable"]:
+        """Append a node's complete model choice in the transaction that checks the node can still use it.
+
+        A task changes only while PENDING: dispatch makes it RUNNING in its own transaction before the
+        engine reads the events, so every accepted write reaches the task's next execution. A milestone
+        changes until it settles; its next review or fix reads the choice. Dead executors' locks are left alone.
+        """
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            run = self._find_run_row(conn, run_id)
+            if run is None:
+                return "not_found"
+            if run["status"] in (RunStatus.COMPLETED, RunStatus.SUPERSEDED):
+                raise RunTerminalError(run_id, run["status"])
+            if node_kind == "task":
+                row = conn.execute(
+                    "SELECT status, milestone_id FROM tasks WHERE run_id = ? AND id = ?", (run_id, target_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT status, id AS milestone_id FROM milestones WHERE run_id = ? AND id = ?", (run_id, target_id),
+                ).fetchone()
+            if row is None:
+                return "not_found"
+            if (
+                row["status"] != TaskStatus.PENDING if node_kind == "task"
+                else row["status"] in (TaskStatus.PASSED, TaskStatus.FAILED, TaskStatus.SKIPPED)
+            ):
+                return "not_editable"
+            self._log_event_in_conn(
+                conn, run_id, "node_model_updated", actor="human", message=message,
+                task_id=target_id if node_kind == "task" else None, milestone_id=row["milestone_id"],
+                payload={"node_kind": node_kind, "target_id": target_id, **models},
+            )
+            return "recorded"
 
     # ------------------------------------------------------------------
     # Provider Subscription Quota Cooldowns
