@@ -1726,6 +1726,25 @@ class OrchestrationEngine:
                 if await self._stop_if_paused(self.store.get_run(run_id)):
                     return RunStatus.PAUSED
 
+                # A launch may ask to stop here once per run, so nodes can be adjusted before the first task.
+                if self._guided_launch_selection(run_id).get("pause_after_plan") is True:
+                    tasks = sum(len(milestone.tasks) for milestone in plan.milestones)
+                    milestones = len(plan.milestones)
+                    prompt = (
+                        f"The plan is ready: {milestones} milestone{'s' if milestones != 1 else ''}, "
+                        f"{tasks} task{'s' if tasks != 1 else ''}. "
+                        "Adjust node models if needed, then confirm to start."
+                    )
+                    outcome = self.store.wait_for_plan_signoff(run_id, prompt)
+                    if outcome == "opened":
+                        await self._emit_attention(
+                            run_id, "waiting_human", "warning", "Plan signoff required", prompt,
+                            "Adjust node models in Studio, then approve to start.",
+                            extra={"decision_kind": "plan_signoff"},
+                        )
+                    if outcome != "decided":
+                        return RunStatus(self.store.get_run(run_id)["status"])
+
                 # Stage 2: Milestones
                 for index, milestone in enumerate(plan.milestones):
                     m_rows = {m["id"]: m for m in self.store.get_milestones(run_id)}
@@ -2381,6 +2400,8 @@ class OrchestrationEngine:
         # Retries layer scope extensions and a note over the immutable plan entry.
         events = self.store.get_events(run_id, limit=-1)
         overlay = diagnosis.task_overlay(events, spec.id, spec.allowed_paths)
+        # Read after dispatch, so it includes every choice accepted while the task was PENDING.
+        node = diagnosis.node_models(events, "task", spec.id)
         escalated_in_retry = False
         step_up_target: tuple[str, str] | None = None
         if overlay.retry_model:
@@ -2421,7 +2442,8 @@ class OrchestrationEngine:
 
         def schedule_step_up(feedback: str) -> bool:
             nonlocal step_up_target, feedback_context
-            if scene_id is not None or pin_honored or current_role in overrides:
+            # A model the user chose for this task is never stepped up, as with a lineup override.
+            if scene_id is not None or pin_honored or current_role in overrides or manual_model:
                 return False
             for rung in count(1):
                 target = compute_step_up_target(*worker_target, cfg, catalog, attempt=rung)
@@ -2472,6 +2494,11 @@ class OrchestrationEngine:
                 cfg = self.cfg
                 dispatch_overrides = overrides
                 retry_model = overlay.retry_model
+                # The config is reread every attempt, so a removed provider drops the user's choice here.
+                manual_model = (
+                    node.execute_model
+                    if node.execute_model and node.execute_model.partition(":")[0] in cfg.providers else None
+                )
                 if (
                     retry_model and step_up_target is None and not escalated_in_retry
                     and retry_model.partition(":")[0] in cfg.providers
@@ -2481,6 +2508,14 @@ class OrchestrationEngine:
                     reason = f"Retry model selected after failure: {retry_model}."
                     pin_honored = False
                     dispatch_overrides = {**overrides, current_role: retry_model}
+                    exec_specs = ()
+                elif manual_model:
+                    # Even a step-up restored from the events yields to the user's choice.
+                    manual_role, _ = cfg.resolve_role(current_role, model_overrides={current_role: manual_model})
+                    provider, model = manual_role.provider, manual_role.model
+                    reason = "node model set by the user"
+                    pin_honored = False
+                    dispatch_overrides = {**overrides, current_role: manual_model}
                     exec_specs = ()
                 else:
                     provider, model, reason, pin_honored = self._resolve_task_worker_model(
@@ -2707,6 +2742,11 @@ class OrchestrationEngine:
                 if reviewer_role:
                     self.store.update_task(run_id, spec.id, status=TaskStatus.REVIEWING)
                     diff_text = get_diff_against(worktree_dir, base_ref=milestone_branch)
+                    # The user's reviewer replaces the lineup and scene reviewers; it never adds a review.
+                    manual_review = (
+                        node.review_model
+                        if node.review_model and node.review_model.partition(":")[0] in cfg.providers else None
+                    )
                     review = partial(
                         self._run_review,
                         run_id=run_id,
@@ -2716,11 +2756,14 @@ class OrchestrationEngine:
                         acceptance_criteria=spec.acceptance_criteria,
                         diff_text=diff_text,
                         workdir=worktree_dir,
-                        overrides=overrides,
+                        overrides={**overrides, reviewer_role: manual_review} if manual_review else overrides,
                         task_id=spec.id,
                         milestone_id=milestone_id,
                         allowed_paths=allowed_paths,
-                        preferred=(table[scene_id]["review"] if table is not None and scene_id is not None else ()),
+                        preferred=(
+                            () if manual_review
+                            else table[scene_id]["review"] if table is not None and scene_id is not None else ()
+                        ),
                     )
                     verdict = await review(artifact_key=f"{spec.id}_review_{attempt}", human_approval=human_approval)
                     self.store.update_task(run_id, spec.id, last_review_json=verdict.to_dict())
@@ -2898,14 +2941,19 @@ class OrchestrationEngine:
                     self.store.update_task(run_id, spec.id, status=TaskStatus.REVIEWING)
                     diff_text = get_diff_against(worktree_dir, base_ref=milestone_branch, head_ref=scene_candidate_sha)
                     unresolved_reason: str | None = None
+                    manual_review = (
+                        node.review_model
+                        if node.review_model and node.review_model.partition(":")[0] in review_cfg.providers else None
+                    )
                     try:
                         verdict = await self._run_review(
                             run_id=run_id, reviewer_role="micro_orchestrator", target_id=spec.id,
                             context_title=f"Task {spec.id}: {spec.title}", acceptance_criteria=spec.acceptance_criteria,
                             diff_text=diff_text, workdir=worktree_dir, artifact_key=f"{spec.id}_scene_review_{attempt}",
-                            overrides=overrides, task_id=spec.id, milestone_id=milestone_id, allowed_paths=allowed_paths,
-                            preferred=table[scene_id]["review"], max_rate_limit_waits=0, recover_lineup_cli_errors=True,
-                            cfg=review_cfg,
+                            overrides={**overrides, "micro_orchestrator": manual_review} if manual_review else overrides,
+                            task_id=spec.id, milestone_id=milestone_id, allowed_paths=allowed_paths,
+                            preferred=() if manual_review else table[scene_id]["review"], max_rate_limit_waits=0,
+                            recover_lineup_cli_errors=True, cfg=review_cfg,
                         )
                     except _ProviderQuotaExhausted:
                         verdict = None
@@ -3162,8 +3210,11 @@ class OrchestrationEngine:
             if _count_non_voided_repair_rounds(current) == 0:
                 retry_section = diagnosis.milestone_retry_note(events, milestone.id)
         retry_model = diagnosis.milestone_retry_model(events, milestone.id)
+        fix_model = diagnosis.node_models(events, "milestone", milestone.id).fix_model
         if retry_model and retry_model.partition(":")[0] in self.cfg.providers:
             overrides = {**overrides, "critical_executor": retry_model}
+        elif fix_model and fix_model.partition(":")[0] in self.cfg.providers:
+            overrides = {**overrides, "critical_executor": fix_model}
         gates_hint = "\n".join(f"- `{cmd}`" for cmd in (milestone.gate_commands or [])) or "- None"
         prompt = (
             f"# Milestone {label}: {milestone.id} — {milestone.title}\n\n"
@@ -3417,6 +3468,14 @@ class OrchestrationEngine:
                     return False
 
                 diff_text = get_diff_against(self.repo_path, base_ref=dev_branch, head_ref=milestone_branch)
+                # Reread before every review: a choice made after a rejection applies to the next review.
+                review_model = diagnosis.node_models(
+                    self.store.get_events(run_id, limit=-1), "milestone", milestone.id,
+                ).review_model
+                if review_model and review_model.partition(":")[0] in self.cfg.providers:
+                    review_overrides = {**overrides, milestone.reviewer_role: review_model}
+                else:
+                    review_overrides = overrides
                 verdict = await self._run_review(
                     run_id=run_id,
                     reviewer_role=milestone.reviewer_role,
@@ -3436,7 +3495,7 @@ class OrchestrationEngine:
                     diff_text=diff_text,
                     workdir=review_wt,
                     artifact_key=f"milestone_{milestone.id}_review_r{fix_round}",
-                    overrides=overrides,
+                    overrides=review_overrides,
                     milestone_id=milestone.id,
                     human_approval=milestone_approval,
                     pending_scope_deferrals=deferrals,

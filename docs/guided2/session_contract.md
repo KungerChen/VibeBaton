@@ -564,6 +564,106 @@ first matching reason applies:
 
 Any other Git failure returns `409 {"error": string, "code": "GIT_ERROR"}`.
 
+### Node models
+
+A person can choose the model of one task that has not started, or of one
+milestone that has not settled, while the run goes on. A task has an execute
+model and a per-task review model; a milestone has a review model and a fix
+model. A choice is written as `provider:model[@effort[+speed]]`; `null` keeps
+the default.
+
+| Method and route | Request | Success |
+| --- | --- | --- |
+| `GET /api/runs/{id}/node-models` | None. | `200 {"run_id", "editable", "tasks": [<task>], "milestones": [<milestone>], "options": {"execute": [option], "review": [option]}}`. |
+| `PUT /api/runs/{id}/node-models` | One node's complete choice: `{"node_kind": "task", "target_id", "execute_model", "review_model"}` or `{"node_kind": "milestone", "target_id", "review_model", "fix_model"}`, plus an optional `expected_workspace`. | `200` with the `GET` body after the write. |
+
+A task is `{"id", "title", "milestone_id", "status", "editable",
+"execute_model", "review_model"}`; a milestone is `{"id", "title", "status",
+"editable", "review_model", "fix_model"}`. The model keys hold the current
+choice or `null`; the routes do not compute which model a node would use
+without one. Tasks follow the state store's order and milestones plan order;
+both lists are empty while the run is still planning. An option has the shape
+of a `retry_models` option. `options.review` lists the ready targets from the
+cached readiness scan; `options.execute`, used for execute and fix models,
+leaves out HTTP providers. `GET` only reads: it writes no event and changes no
+run, task, milestone or executor lock, and it reads the run without reaping a
+dead executor's lock. An unknown run returns `404` for both methods.
+
+The run-level `editable` is false when the run is `COMPLETED` or
+`SUPERSEDED`, and then every node's `editable` is false too. Otherwise a task
+is editable while it is `PENDING`, including a task returned to `PENDING` by a
+retry, a resume or an approval; a milestone is editable until it is `PASSED`,
+`FAILED` or `SKIPPED`. A `PUT` checks these conditions and appends its event
+in one SQLite transaction. Dispatch moves a task from `PENDING` to `RUNNING` in
+its own transaction before the engine reads the events, so a `200` for a task
+is always read by the task's next execution and a write after dispatch is
+refused. A milestone choice applies from the next review or fix; a call already
+running is not affected. A task left `RUNNING` by a crashed daemon becomes
+editable only after the existing recovery returns it to `PENDING`.
+
+`PUT` checks run in this order, and a rejected request writes no event:
+
+| Status | Condition |
+| --- | --- |
+| `400 invalid_request` | The body is not an object, `node_kind` is not `task` or `milestone`, `target_id` is not a non-empty string, a model key of that kind is missing or is neither a string nor `null`, another key is present, or `expected_workspace` is malformed. |
+| `409 WORKSPACE_CHANGED` | `expected_workspace` names another workspace. |
+| `404` | The run is unknown. |
+| `400 invalid_model` | A model is not of the form above, has whitespace, or is longer than 256 characters. |
+| `400 unknown_provider` | A model names a provider that is not configured. |
+| `400 http_provider_cannot_edit` | An execute or fix model names an HTTP provider. A review model may. |
+| `409 PROVIDER_NOT_READY` | A model's provider is configured but not ready in the cached scan. |
+| `400 invalid_model` | Without its effort and speed the model is not in the matching option list, its effort is not in that option's `efforts`, or its `+speed` is malformed or the provider's command template has no `{speed}`. |
+| `409 RUN_STALE` / `409 RUN_SUPERSEDED` | The run is `COMPLETED` or `SUPERSEDED`. `FAILED`, `PAUSED` and `WAITING_HUMAN` runs accept writes. |
+| `404` | The node does not exist in the run. |
+| `409 NODE_NOT_EDITABLE` | The task is not `PENDING`, or the milestone has settled. |
+
+Only a model that differs from the node's current choice is checked; an
+unchanged one is kept as it is, even when its provider is no longer ready. One
+readiness snapshot, from the cached scan, serves the checks and the response.
+A write identical to the previous one is still appended.
+
+Each accepted `PUT` appends `node_model_updated` with actor `human`. A task
+event carries `task_id` and its `milestone_id`; a milestone event carries
+`milestone_id` only. The payload is the node's complete choice, for example
+`{"node_kind": "task", "target_id": "M3-T1", "execute_model":
+"claude_sub:claude-opus-5-5@high", "review_model": null}`, and the latest event
+of a node wins. The message names the chosen models, for example `M3-T1 execute
+model set to claude_sub:claude-opus-5-5@high`, or reads `M2 models reset to
+defaults` when both are `null`. The engine reads the choice when it starts the
+node and ignores a choice whose provider has left the configuration; the
+existing `task_allocated` and `role_invoked` events record what ran.
+
+A task's execute model ranks below a failure retry's one-time `retry_model`
+and above the scene table, the run lineup, the automatic step-up after
+exhausted retries, the planner's pinned model and the `baton.toml` routing. It
+applies to every attempt of the task, after a role escalation too, and no
+automatic step-up is scheduled while it applies. The `task_allocated` reason
+is `node model set by the user`. A per-task review model replaces the lineup
+and scene reviewers of the planner's per-task review and of the scene review
+of a core task; it never adds a review to a task that has none. A milestone's
+review model is used by each later milestone review. Its fix model is used by
+each later fix round, including the scope-deferral integration, unless the
+latest retry chose a `retry_model` for the milestone.
+
+#### Pause after planning
+
+`POST /api/runs/start` accepts an optional boolean `pause_after_plan`; any
+other type returns `400`. It needs no `lineup`. When `true` it is recorded in
+the `guided_launch_selection` payload; `false` or an absent key records
+nothing. A revision copies `pause_after_plan: true` from its parent's latest
+`guided_launch_selection` payload, with or without a lineup.
+
+Such a run stops once its plan is registered and the plan file is written,
+before the first task, with a `plan_signoff` decision (no milestone or task)
+whose prompt reads `The plan is ready: {m} milestones, {t} tasks. Adjust node
+models if needed, then confirm to start.` A pre-supplied or lean-flow plan stops
+the same way. Approving it through `/resolve` starts the run; rejecting it
+pauses the run, and a later resume starts without asking again. The engine
+opens at most one `plan_signoff` per run, and opens none when the run was
+paused or asked to stop at that moment. `plan_signoff` is not an approval gate:
+presets, saved policies, `require_human_approval_at` and same-kind approval do
+not apply to it.
+
 ## Run events
 
 Scene runs may write the three events below and may add two optional

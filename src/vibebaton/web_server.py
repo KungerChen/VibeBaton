@@ -266,6 +266,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/runs/([^/]+)/panel-trace"), "_get_run_panel_trace"),
     ("GET", re.compile(r"/api/runs/([^/]+)/evidence"), "_get_run_evidence"),
     ("GET", re.compile(r"/api/runs/([^/]+)/diff"), "_get_run_diff"),
+    ("GET", re.compile(r"/api/runs/([^/]+)/node-models"), "_get_run_node_models"),
     ("GET", re.compile(r"/api/runs/([^/]+)/rfc"), "_get_run_rfc"),
     ("GET", re.compile(r"/api/runs/([^/]+)/diagnosis"), "_get_run_diagnosis"),
     ("GET", re.compile(r"/api/runs/([^/]+)/handoff"), "_get_run_handoff"),
@@ -277,6 +278,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/runs/([^/]+)/control"), "_post_run_control"),
     ("POST", re.compile(r"/api/runs/([^/]+)/retry"), "_post_run_retry"),
     ("POST", re.compile(r"/api/runs/([^/]+)/resolve"), "_post_run_resolve"),
+    ("PUT", re.compile(r"/api/runs/([^/]+)/node-models"), "_put_run_node_models"),
     ("POST", re.compile(r"/api/runs/([^/]+)/approval-policy"), "_post_run_approval_policy"),
     ("POST", re.compile(r"/api/runs/([^/]+)/finalize"), "_post_run_finalize"),
     ("POST", re.compile(r"/api/runs/([^/]+)/request-changes"), "_post_run_request_changes"),
@@ -2652,6 +2654,43 @@ def _run_not_found(run_id: str) -> _JsonResponse:
     return 404, {"error": f"Unknown run {run_id!r}"}
 
 
+def _node_model_options(cfg: BatonConfig, snapshot: ReadinessSnapshot) -> dict[str, list[Any]]:
+    """Executing and fixing need a worktree, so HTTP providers are offered for reviews only."""
+    review = scene_mode.target_options(snapshot)
+    return {"execute": [option for option in review if cfg.providers[option["provider"]].type != "http"],
+            "review": review}
+
+
+def _node_models_body(
+    store: StateStore, run: dict[str, Any], cfg: BatonConfig, snapshot: ReadinessSnapshot,
+) -> dict[str, Any]:
+    """Each node's current choice and whether it may still change, read without side effects."""
+    run_id = run["id"]
+    events = store.get_events(run_id, limit=-1)
+    editable = run["status"] not in (RunStatus.COMPLETED.value, RunStatus.SUPERSEDED.value)
+    settled = (TaskStatus.PASSED.value, TaskStatus.FAILED.value, TaskStatus.SKIPPED.value)
+
+    def chosen(node_kind: str, target_id: str) -> dict[str, str | None]:
+        models = diagnosis.node_models(events, node_kind, target_id)
+        return {key: getattr(models, key) for key in diagnosis.NODE_MODEL_FIELDS[node_kind]}
+
+    return {
+        "run_id": run_id,
+        "editable": editable,
+        "tasks": [
+            {"id": task["id"], "title": task["title"], "milestone_id": task["milestone_id"], "status": task["status"],
+             "editable": editable and task["status"] == TaskStatus.PENDING.value, **chosen("task", task["id"])}
+            for task in store.get_tasks(run_id)
+        ],
+        "milestones": [
+            {"id": milestone["id"], "title": milestone["title"], "status": milestone["status"],
+             "editable": editable and milestone["status"] not in settled, **chosen("milestone", milestone["id"])}
+            for milestone in store.get_milestones(run_id)
+        ],
+        "options": _node_model_options(cfg, snapshot),
+    }
+
+
 def _post_workspace_init_git_locked(server: _CanvasHTTPServer) -> _JsonResponse:
     repo = server.repo_path
     info = _workspace_info(repo)
@@ -3122,7 +3161,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     handler(workspace, *match.groups())
                 elif expected is not None or handler_name in (
                     "_post_run_retry", "_post_run_handoff", "_post_run_resolve", "_post_run_finalize",
-                    "_post_run_request_changes",
+                    "_post_run_request_changes", "_put_run_node_models",
                     "_post_run_rollback", "_post_run_stop_and_replan", "_post_run_confirm_criterion_binding",
                     "_post_workspace_stash_restore",
                 ):
@@ -4663,6 +4702,15 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _BadRequest(str(exc)) from exc
         self._send_json(200, body)
 
+    def _get_run_node_models(self, workspace: _RunReadWorkspace, run_id: str) -> None:
+        # StateStore.get_run may reap stale execution locks; this route only reads.
+        run = _HandoffReadStore(workspace.store).get_run(run_id)
+        if run is None:
+            self._send_run_not_found(run_id)
+            return
+        cfg = workspace.loader.current
+        self._send_json(200, _node_models_body(workspace.store, run, cfg, self._readiness(workspace.repo, cfg)))
+
     def _post_run_confirm_criterion_binding(self, run_id: str) -> None:
         store = self.server.store
         run = store.get_run(run_id)
@@ -5134,6 +5182,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 raise _BadRequest("lean_flow must be a boolean")
             if selected_lineup is None:
                 raise _BadRequest("lean_flow requires a lineup")
+        if "pause_after_plan" in payload and not isinstance(payload["pause_after_plan"], bool):
+            raise _BadRequest("pause_after_plan must be a boolean")
         validated_scenes = None
         if "scenes" in payload:
             if selected_lineup is None:
@@ -5196,6 +5246,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         selection: dict[str, Any] = {"lineup": effective_lineup, "preset": preset} if selected_lineup is not None else {}
         if "lean_flow" in payload:
             selection["lean_flow"] = payload["lean_flow"]
+        if payload.get("pause_after_plan") is True:
+            selection["pause_after_plan"] = True
         if validated_scenes is not None:
             normalized_scenes, _ = scene_mode.normalize_scene_table(validated_scenes, self._readiness())
             if any(specs for slots in normalized_scenes.values() for specs in slots.values()):
@@ -5510,6 +5562,62 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return
         self._send_json(200, {"run_id": run_id, "decision": decision, "daemon_pid": pid})
 
+    def _put_run_node_models(self, run_id: str) -> None:
+        """Record one node's complete model choice. A rejected request writes no event."""
+        try:
+            payload = self._read_json_body()
+            node_kind, target_id = payload.get("node_kind"), payload.get("target_id")
+            fields = diagnosis.NODE_MODEL_FIELDS.get(node_kind) if isinstance(node_kind, str) else None
+            if (
+                fields is None or not isinstance(target_id, str) or not target_id
+                or set(payload) - {"expected_workspace"} != {"node_kind", "target_id", *fields}
+                or any(payload[key] is not None and not isinstance(payload[key], str) for key in fields)
+            ):
+                raise _BadRequest(
+                    "Send node_kind (task or milestone), target_id, and that node's two model keys as strings or null",
+                )
+            expected = _expected_workspace(payload)
+        except _BadRequest as exc:
+            self._send_json(400, {"error": str(exc), "code": "invalid_request"})
+            return
+        self._check_run_workspace(expected)
+        store = self.server.store
+        if _HandoffReadStore(store).get_run(run_id) is None:
+            self._send_run_not_found(run_id)
+            return
+        cfg = self.server.loader.current
+        current = diagnosis.node_models(store.get_events(run_id, limit=-1), node_kind, target_id)
+        models = {key: payload[key] for key in fields}
+        # An unchanged choice is kept as it is, so one that went stale cannot block the other key.
+        changed = [key for key in fields if models[key] is not None and models[key] != getattr(current, key)]
+        snapshot = self._readiness(self.server.repo_path, cfg)
+        options = _node_model_options(cfg, snapshot)
+        try:
+            for key in changed:
+                models[key] = diagnosis.validate_node_model(models[key], cfg, needs_worktree_edits=key != "review_model")
+            ready = set(_ready_providers(snapshot))
+            for key in changed:
+                provider = models[key].partition(":")[0]
+                if provider not in ready:
+                    raise _LineageError("PROVIDER_NOT_READY", f"Provider {provider!r} is not ready")
+            for key in changed:
+                provider = models[key].partition(":")[0]
+                offered = options["review" if key == "review_model" else "execute"]
+                diagnosis.validate_offered_model(models[key], offered, cfg.providers[provider])
+        except diagnosis.DiagnosisError as exc:
+            self._send_json(400, {"error": str(exc), "code": exc.code})
+            return
+        chosen = [f"{key.replace('_model', ' model')} set to {value}" for key, value in models.items() if value is not None]
+        message = f"{target_id} {', '.join(chosen)}" if chosen else f"{target_id} models reset to defaults"
+        outcome = store.record_node_models(run_id, node_kind, target_id, models, message=message)
+        if outcome == "not_found":
+            self._send_json(404, {"error": f"Unknown {node_kind} {target_id!r} in run {run_id!r}"})
+            return
+        if outcome == "not_editable":
+            raise _LineageError("NODE_NOT_EDITABLE", f"{target_id} has started or settled; its models can no longer change")
+        run = _HandoffReadStore(store).get_run(run_id)
+        self._send_json(200, _node_models_body(store, run, cfg, snapshot))
+
     def _post_run_approval_policy(self, run_id: str) -> None:
         with self.server._launch_lock:
             self._check_run_workspace(getattr(self, "_run_expected", None))
@@ -5664,6 +5772,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         selection: dict[str, Any] = {"lineup": lineup, "preset": preset} if managed else {}
         if lean_flow is not None:
             selection["lean_flow"] = lean_flow  # the revision keeps the parent's choice
+        # Read the parent's launch directly: _run_selection only reports choices made with a lineup.
+        if next((_json_object(event["payload_json"]).get("pause_after_plan") is True
+                 for event in reversed(store.get_events(run_id, limit=-1))
+                 if event["kind"] == "guided_launch_selection"), False):
+            selection["pause_after_plan"] = True
         parent_scenes = self._run_scenes(run)
         if parent_scenes is not None:
             selection["scenes"] = parent_scenes
