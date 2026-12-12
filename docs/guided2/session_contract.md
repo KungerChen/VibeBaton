@@ -601,7 +601,10 @@ refused. A milestone choice applies from the next review or fix; a call already
 running is not affected. A task left `RUNNING` by a crashed daemon becomes
 editable only after the existing recovery returns it to `PENDING`.
 
-`PUT` checks run in this order, and a rejected request writes no event:
+`PUT` checks run in this order, and a rejected request writes no event. The
+order assumes `expected_workspace` is in the body; one sent as
+`?expected_workspace=` in the query is checked before the body is read, so its
+`409 WORKSPACE_CHANGED` comes before any body-shape `400`.
 
 | Status | Condition |
 | --- | --- |
