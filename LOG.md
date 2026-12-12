@@ -5402,3 +5402,28 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **回退**：出问题时回到立项提交 `90bc079`（`git revert` 合入的各提交，或按需检出）。回退标签 `pre-rfc-p26-20261211` 指向立项之前。
 - **接下来**：见 `docs/P26_CLOUD_HANDOFF.md` 的「下一步」和文末的提示词。本机宿主会话在用量上限重置后如果恢复，它工作树里的半成品不要再合进来；要先拉取 `main`。
 - **提交**：本条所在的提交，快进合入 `main` 并推送。
+
+<a id="20261212-014300-p26-local-closeout"></a>
+### [20261212-014300-p26-local-closeout] Phase 26 本机收尾：补齐真实样例、代码与文案复核、Windows 全量与浏览器走查
+
+- **目的**：按交接清单在 Windows 本机干净工作树里完成 Phase 26（运行中模型调用的实时输出与阻塞计数）收尾，在合入 `main` 前停下等待确认。
+- **分支与工作树**：从 `origin/main`（`30f123d`）开出 `feat/p26-local-closeout`（工作树 `D:\Projects\VibeBaton-p26-closeout`，挂载 `web/node_modules` 联接）。不动主工作区 `D:\Projects\VibeBaton`，也不合入或删除旧工作树 `D:\Projects\VibeBaton-p26`、`D:\Projects\VibeBaton-p26-web`。
+- **步骤 2（真实样例与整理规则）**：
+  - 将 `D:\Projects\VibeBaton-p26\tests\fixtures\live_output\` 下的 `claude_stream.jsonl` 与 `agy_stream.jsonl` 原样（SHA-256 一致）复制并提交到同路径（`87be180`）。
+  - `test_claude_stream_sample` 直接通过；`test_agy_stream_sample` 失败，因为真实 `agy_stream.jsonl` 末条 `state: "DONE"` 的 `text_delta` 自带结尾换行（`" is banana.\"\n"`），原规则再补一个 `\n` 会多出空行，且 Phase 26 新增的该条用例用 `assertNotIn("\n", "".join(deltas))` 把末尾换行也判成了失败。
+  - 修复（`401e629`）：在 `src/vibebaton/live_output.py` 的 `_render_agy` 改为仅在 `delta` 不以 `\n` 结尾时才补换行；在 `docs/guided2/session_contract.md` 同步该说明；在 `tests/test_live_output.py` 补充单元测试用例并让 Phase 26 新增的 `test_agy_stream_sample` 对拼接句子做 `rstrip("\n")` 后校验中间无换行。`test_live_output.py` 42 项通过（仅跳过系统符号链接权限 1 项）。
+- **步骤 3 & 4（代码审查、双语文案复核与界面滚动修复）**：
+  - 核对 `90bc079..HEAD`：默认命令模板（`baton.example.toml`、`presets/cli_registry.json`、`.baton/baton.toml`）和 `README.md` 均未改动；既有测试仅改过云端经用户同意的 5 处断言，未再改别的既有断言。
+  - 审查并修复三处问题（`e2c99c5`、`e80d364`）：
+    1. 更新 `web/src/i18n/messages.ts` 中英文 `guided.dock.terminalNote`（去掉不再准确的「（非实时）」/`(not live)` 提示）。
+    2. 修复 `web/src/components/guided/LiveCallOutput.tsx` 的 `LiveCallOutputView`：在 `target` 模式下同一节点切换到下一次调用（`call.id` 变化）时重置 `following = true`，并在 `LiveCallOutput.test.ts` 补齐测试（含先弃用旧偏移答复、重读新调用偏移 0 的两轮应答断言）。
+    3. 补上 `web/src/components/guided/BottomDock.css` 中 `.bottom-dock__terminal` 的 `grid-template-rows: minmax(0, 1fr)`，并在初次浏览器走查发现 `862px` 宽度下堆叠布局因 `<pre>` 的 `min-height: 3rem` 超出 89.4px 行高导致外层 `[data-field="artifact"]` 出现双滚动条后，将 `.live-call-output[data-mode='call']` 设为 `min-height: 0`、其 `__text` 设为 `min-height: 0`（`e80d364`）。
+- **步骤 3B（Windows 全量验证与基线对比）**：
+  - 前端（`e80d364` 后）：`npm.cmd test` **178 个文件 2,773 项全部通过**（`90bc079` 基线：176 文件 2,691 项）；`npm.cmd run typecheck` 零错误；`npm.cmd run build -- --configLoader runner` 成功（3.01s）。
+  - Python 全量（`e2c99c5` 干净工作树，已带 `web/dist`）：`python scripts/run_tests_parallel.py --keep-going` 跑 **225 个模块 3,027 项，0 失败，13 跳过，2 项并行负载超时重跑通过（`test_conflict_resolver_engine.py`、`test_lineage_e2e.py`）**，耗时 1,077.1s（`90bc079` 云端基线 222 模块 2,947 项；`ee53547` 本机 Phase 25 基线 222 模块 2,939 项，`test_conflict_resolver_engine` 同样负载重跑通过）。云端跳过的 4 个模块（`test_desktop_app`、`test_runtime_exclude`、`test_web_fullstack`、`test_win32_no_window`）在 Windows 上全部通过；`test_live_output`（42）、`test_live_output_api`（22）、`test_blocking`（16）全部通过。
+  - `e80d364` 重建 `web/dist` 后定向复跑 `test_web_fullstack`、`test_live_output`、`test_live_output_api`、`test_blocking`：4 个模块 85 项在 17.2s 内全部通过（跳过 2 项符号链接权限检查）。
+- **步骤 5（浏览器走查与最小真实任务）**：
+  - **验收第 8 条走查（独立端口 `7876`，临时双运行夹具）**：由浏览器工具核验通过（`BROWSER_HOST_FACTS` 确认访问 `http://127.0.0.1:7876`，0 阻塞，0 控制台/网络报错）。确认任务抽屉 `M1-T1` 实时追加并自动贴底、上滚锁定并显示「回到最新」/「Back to latest」且点击恢复贴底、「原始输出」/「Raw output」切换正常；底坞「模型调用」页签在 `1440×900` 并排与 `860×720` 堆叠下均为单滚动条（仅 `<pre>` 滚动）；调用完成并删去 `.log` 后两处仍保留已显示文字并显示「这次调用已结束。」/「This call has ended.」，再次点击底坞该调用切换为读取已保存产物（`Output` / `Prompt`）；收件箱与决策卡均正确显示阻塞计数（`卡住本里程碑 2 个任务，后面还有 1 个里程碑、2 个任务在等`），中英文与深浅主题正常。
+  - **最小真实任务实测（独立端口 `7877`，临时仓库 `$env:TEMP\p26-real-smoke`）**：单次发车使用真实 `codex_sub`（`gpt-6.2-sol@max` 规划 279.5s → `gpt-6.2-sol@high+fast` 执行 `T1` 39.2s → `gpt-6.2-astra@xhigh` 任务评审 14.2s → `claude_sub/claude-opus-5-5@medium` 里程碑评审 11.3s），一路跑通至 `READY_FOR_FINAL_GATE`（`T1` `PASSED`），且成功后 `<run_dir>/live/` 自动清空。注：浏览器子代理在 279.5s 规划阶段被用户手动取消（未收到 `7877` 的 `BROWSER_HOST_FACTS`；取消前子代理记录看到底坞「模型调用」里真实 Codex 事件持续新增并滚动）。结束后已停掉 7877 服务并删除临时目录。
+- **待决清单**：无阻断合入的待决项。默认命令模板与 `README.md` 按要求均未动，待用户确认本期有效后再另行更新。
+- **提交**：`feat/p26-local-closeout` 已推送到 `origin`，未合入 `main`。

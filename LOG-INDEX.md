@@ -380,3 +380,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261211-232051-p26-cloud-takeover | 2026-12-11 | Phase 26 云端接手：后端 M1 与前端 M2 实现完，两处待用户决定，未合入 | [LOG.md:5351](LOG.md#20261211-232051-p26-cloud-takeover) | 已自测待用户验收，未合入 main
 20261211-233500-p26-cloud-wiring | 2026-12-11 | Phase 26：引擎接线与快照 decision_blocking 提交，改了五处既有断言（用户已同意） | [LOG.md:5374](LOG.md#20261211-233500-p26-cloud-wiring) | 已自测待用户验收，未合入 main
 20261211-233200-p26-cloud-merged | 2026-12-11 | Phase 26 云端实现合入 main（用户决定；Windows、真实样例、走查未做） | [LOG.md:5391](LOG.md#20261211-233200-p26-cloud-merged) | 已合入 main，待本机验证与用户验收
+20261212-014300-p26-local-closeout | 2026-12-12 | Phase 26 本机收尾：补齐真实样例、AGY 换行与底坞滚动修复、Windows 全量与走查通过 | [LOG.md:5406](LOG.md#20261212-014300-p26-local-closeout) | 已推送 feat/p26-local-closeout，待用户确认合入 main
