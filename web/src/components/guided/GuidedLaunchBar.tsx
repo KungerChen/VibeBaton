@@ -400,6 +400,8 @@ export interface GuidedLaunchBarProps {
   leanFlow?: { checked: boolean; onChange(checked: boolean): void } | null;
   /** This run uses the lean flow: the team table and editor list only the roles it calls. */
   leanTeam?: boolean;
+  /** The switch to stop once the plan is ready; absent for a revision, which keeps its parent's choice. */
+  pauseAfterPlan?: { checked: boolean; onChange(checked: boolean): void } | null;
   /** When set, the card lists what will take effect and asks to confirm in place of the start button. */
   confirmation?: LaunchConfirmation | null;
   onBindingRowChange?(criterionIndex: number, commands: string[], criterionText?: string): void;
@@ -433,6 +435,7 @@ export function GuidedLaunchBar({
   flow, leanFlow, leanTeam = false, confirmation: confirmationView, onConfirm, onCancelConfirm, budget, runLimits,
   configIsDefault, onOpenBudget, sceneModeOn, onOpenSceneSettings,
   onBindingRowChange, approvalPolicy: suppliedPolicy, approvalPolicyInherited: suppliedInheritance, savedLaunch: suppliedLaunch,
+  pauseAfterPlan,
 }: GuidedLaunchBarProps) {
   const { locale, messages } = useI18n();
   const copy = messages.guided.m3;
@@ -441,6 +444,7 @@ export function GuidedLaunchBar({
   const setup = messages.guided.setup;
   const panelHint = useId();
   const panelHelp = useId();
+  const pauseHelp = useId();
   const crossReviewLabel = useId();
   const crossReviewHelp = useId();
   const crossReviewSwitch = useRef<HTMLButtonElement>(null);
@@ -570,6 +574,17 @@ export function GuidedLaunchBar({
           )}
         </div>
       )}
+      {pauseAfterPlan ? (
+        <div className="guided-launch-bar__pause" data-pause-after-plan>
+          <label className="guided-launch-bar__panel-switch">
+            <input type="checkbox" role="switch" checked={pauseAfterPlan.checked} disabled={controlsDisabled}
+              aria-describedby={pauseHelp} onChange={(event) => pauseAfterPlan.onChange(event.currentTarget.checked)} />
+            <span className="guided-launch-bar__panel-title">{copy.launch.pauseAfterPlan}</span>
+            {thisRunOnly}
+          </label>
+          <p id={pauseHelp} className="guided-launch-bar__panel-help">{copy.launch.pauseAfterPlanHint}</p>
+        </div>
+      ) : null}
 
       {flow ? (
         <div className="guided-launch-bar__flow">

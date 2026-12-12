@@ -1436,6 +1436,69 @@ describe('paste RFC fast lane', () => {
       await act(async () => revLane.root.unmount());
     }
   });
+
+  test('the pause switch starts off on every visit, is not kept in the session, and sends pause_after_plan only when on', async () => {
+    const pauseSwitch = (lane: { byClass(name: string): TestNode }) =>
+      findNode(lane.byClass('guided-launch-bar__pause'), (node) => node.nodeName === 'INPUT')!;
+    const turnOn = async (lane: { byClass(name: string): TestNode }) => act(async () => {
+      (reactProps(pauseSwitch(lane)).onChange as (event: object) => void)({ currentTarget: { checked: true } });
+    });
+
+    const off = await mount(blankSession());
+    await off.type(RFC);
+    await off.settle();
+    await off.settle();
+    expect(reactProps(pauseSwitch(off)).checked).toBe(false);
+    await off.call('guided-launch-bar__launch', 'onClick');
+    await off.call('guided-launch-bar__confirm-start', 'onClick');
+    await off.settle();
+    expect(off.api.startRun).toHaveBeenCalledExactlyOnceWith(expect.not.objectContaining({ pause_after_plan: expect.anything() }));
+    await act(async () => off.root.unmount());
+
+    const lane = await mount(blankSession());
+    await lane.type(RFC);
+    await lane.settle();
+    await lane.settle();
+    await turnOn(lane);
+    expect(reactProps(pauseSwitch(lane)).checked).toBe(true);
+    await lane.settle();
+    expect(JSON.stringify(lane.state.session)).not.toContain('pause');
+    // Leaving the launch step and coming back starts with the switch off again.
+    const root = await lane.remount();
+    await lane.settle();
+    await lane.settle();
+    expect(reactProps(pauseSwitch(lane)).checked).toBe(false);
+    await turnOn(lane);
+    await lane.call('guided-launch-bar__launch', 'onClick');
+    expect(reactProps(pauseSwitch(lane)).checked).toBe(true);
+    await lane.call('guided-launch-bar__confirm-start', 'onClick');
+    await lane.settle();
+    expect(lane.api.startRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ rfc_markdown: RFC, pause_after_plan: true }));
+    await act(async () => root.unmount());
+  });
+
+  test('a revision launch shows no pause switch and sends no pause_after_plan', async () => {
+    const revising = blankSession();
+    revising.active_run_id = 'run-1';
+    revising.brainstorm.latest_rfc_draft = RFC;
+    revising.brainstorm.replan_contexts = { 'run-1': JSON.stringify({ run_summary: 'Failed', failed_tasks: [], last_errors: {} }) };
+    revising.workflow = { ...revising.workflow, mode: 'overnight', lineup: small.lineup };
+    const renderBar = vi.spyOn(launchBarModule, 'GuidedLaunchBar');
+    const lane = await mount(revising, { allowReplanLaunch: true });
+    try {
+      await lane.settle();
+      await lane.settle();
+      expect(renderBar.mock.lastCall?.[0].pauseAfterPlan).toBeNull();
+      expect(lane.find('guided-launch-bar__pause')).toBeUndefined();
+      await lane.call('guided-launch-bar__launch', 'onClick');
+      await lane.call('guided-launch-bar__confirm-start', 'onClick');
+      await lane.settle();
+      expect(lane.api.startRun).toHaveBeenCalledExactlyOnceWith(expect.not.objectContaining({ pause_after_plan: expect.anything() }));
+    } finally {
+      renderBar.mockRestore();
+      await act(async () => lane.root.unmount());
+    }
+  });
 });
 
 /*

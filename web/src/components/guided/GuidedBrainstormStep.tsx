@@ -427,6 +427,8 @@ export interface LaunchRequest {
   panelists?: PanelSpecialist[];
   criterion_bindings?: CriterionBindingInput[];
   scenes?: SceneTable;
+  /** Present only when the run stops for a confirmation once its plan is ready. */
+  pause_after_plan?: true;
 }
 export type LaunchPayload = LaunchRequest & { launch_request_id: string };
 
@@ -459,13 +461,14 @@ function hasNonEmptySceneSlot(scenes: SceneTable | null | undefined): scenes is 
 export function launchRequest(rfcMarkdown: string, lineup: WorkflowLineup, mode: WorkflowMode, preset: string | null,
   leanFlow: boolean, recommendation: Pick<WorkflowRecommendation, 'size' | 'flow'> | null,
   panelists: PanelSpecialist[] | null = null, bindings?: LaunchBindings,
-  scenes: SceneTable | null = null): LaunchRequest {
+  scenes: SceneTable | null = null, pauseAfterPlan = false): LaunchRequest {
   const boundRows = bindings?.rows.flatMap(({ criterion_index, criterion_text, gate_commands, source }) =>
     source !== 'none' && gate_commands.length ? [{ criterion_index, criterion_text, gate_commands: [...gate_commands], source }] : []);
   const request: LaunchRequest = { rfc_markdown: rfcMarkdown, mode, lineup, preset,
     ...(boundRows?.length ? { criterion_bindings: boundRows } : {}),
     ...(mode === 'panel' && panelists ? { panelists } : {}),
-    ...(hasNonEmptySceneSlot(scenes) ? { scenes } : {}) };
+    ...(hasNonEmptySceneSlot(scenes) ? { scenes } : {}),
+    ...(pauseAfterPlan ? { pause_after_plan: true as const } : {}) };
   return !leanFlow && requestFlow(request, recommendation)?.flow === 'lean' ? { ...request, lean_flow: false } : request;
 }
 
@@ -767,6 +770,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const [recommendAttempt, setRecommendAttempt] = useState(0);
   const [recommendedDefaultsVersion, setRecommendedDefaultsVersion] = useState(defaultsVersion);
   const [leanFlow, setLeanFlow] = useState(true);
+  // Off each time the launch step opens; unlike the lean switch it is not kept in the guided session.
+  const [pauseAfterPlan, setPauseAfterPlan] = useState(false);
   const [confirmationState, setConfirmationState] = useState<{ rfc: string; open: boolean } | null>(null);
   const [budget, setBudget] = useState<BudgetProfile | 'unavailable' | null>(null);
   const [runLimits, setRunLimits] = useState<RunLimits | null | undefined>(null);
@@ -1007,7 +1012,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
 
   const { bindings, changeRow } = useBindingDraft(reviewedRfc && !pendingLaunch ? markdown : null, services);
   const request = pendingLaunch ?? launchRequest(markdown, chosen, mode, preset,
-    leanFlow, activeRecommendation, panelistsForRun, bindings, revisionLaunch ? null : sceneTable);
+    leanFlow, activeRecommendation, panelistsForRun, bindings, revisionLaunch ? null : sceneTable,
+    !revisionLaunch && pauseAfterPlan);
   const flow = revisionLaunch ? 'inherited' : requestFlow(request, activeRecommendation);
   // A saved tagged lineup can also become stale while the blueprint is unmounted.
   const budgetChanged = selectedLineup.ready && !selectedLineup.customized && selectedLineup.budget
@@ -1744,6 +1750,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             leanFlow={flow !== 'inherited' && flow?.switchable
               ? { checked: request.lean_flow !== false, onChange: changeLeanFlow } : null}
             leanTeam={flow !== 'inherited' && flow?.flow === 'lean'}
+            pauseAfterPlan={revisionLaunch ? null
+              : { checked: request.pause_after_plan === true, onChange: setPauseAfterPlan }}
             confirmation={confirmation} onConfirm={launch} onCancelConfirm={closeConfirmation}
             onBindingRowChange={pendingLaunch ? undefined : changeRow}
             sceneModeOn={request.scenes !== undefined}
