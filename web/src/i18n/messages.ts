@@ -1199,6 +1199,10 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
 type CredentialKey = 'GEMINI_API_KEY' | 'DEEPSEEK_API_KEY' | 'OPENAI_API_KEY' | 'OPENCODE_API_KEY' | 'ANTHROPIC_API_KEY'
   | 'CLAUDE_CODE_OAUTH_TOKEN' | 'VIBEBATON_ASSISTANT_API_KEY';
 
+/** The refusals of `PUT /api/runs/{id}/node-models` that the node model editor explains. */
+export type NodeModelErrorCode = 'NODE_NOT_EDITABLE' | 'RUN_STALE' | 'RUN_SUPERSEDED' | 'PROVIDER_NOT_READY'
+  | 'unknown_provider' | 'http_provider_cannot_edit' | 'invalid_model' | 'invalid_request';
+
 export const ATTENTION_TITLE_KEYS = {
   waiting_human: 'waitingHuman',
   ready_for_final_gate: 'readyForFinalGate',
@@ -2523,6 +2527,25 @@ export interface Messages {
           PROVIDER_NOT_READY: string;
           INVALID_INPUT: string;
         };
+      };
+      /** Models chosen by hand for one task or milestone that has not run yet. */
+      nodeModels: {
+        taskTitle: string;
+        milestoneTitle: string;
+        taskHint: string;
+        milestoneHint: string;
+        executeModel: string;
+        taskReviewModel: string;
+        taskReviewNote: string;
+        reviewModel: string;
+        fixModel: string;
+        model: string;
+        effort: string;
+        useDefault: string;
+        apply: string;
+        reset: string;
+        saveFailed: string;
+        errors: Record<NodeModelErrorCode, string>;
       };
       decisionTitle(taskId: string): string;
       replyToTask(taskId: string): string;
@@ -4074,6 +4097,33 @@ export const MESSAGES: Record<Locale, Messages> = {
             HANDOFF_UNAVAILABLE: 'Manual takeover is unavailable for this run.',
             PROVIDER_NOT_READY: 'The selected model provider is not ready. Choose another model or check its connection in Workspace.',
             INVALID_INPUT: 'Check the input (notes are limited to 4,000 characters) and try again.',
+          },
+        },
+        nodeModels: {
+          taskTitle: 'Models for this task',
+          milestoneTitle: 'Models for this milestone',
+          taskHint: 'Changes apply when this task starts.',
+          milestoneHint: 'Changes apply from the next review or fix of this milestone.',
+          executeModel: 'Execution model',
+          taskReviewModel: 'Per-task review model',
+          taskReviewNote: 'Used only if this task has its own review.',
+          reviewModel: 'Review model',
+          fixModel: 'Fix model',
+          model: 'Model',
+          effort: 'Thinking effort',
+          useDefault: 'Use default',
+          apply: 'Apply',
+          reset: 'Reset to defaults',
+          saveFailed: 'Could not save the models.',
+          errors: {
+            NODE_NOT_EDITABLE: 'This task or milestone has already started or finished, so its models can no longer change.',
+            RUN_STALE: 'This run has finished, so its models can no longer change.',
+            RUN_SUPERSEDED: 'A newer run replaced this one, so its models can no longer change.',
+            PROVIDER_NOT_READY: 'That tool is not ready. Check it in Workspace & tools, then try again.',
+            unknown_provider: 'That tool is not set up for this project.',
+            http_provider_cannot_edit: 'An API model can review but cannot build or fix. Choose another model.',
+            invalid_model: 'That model or thinking effort is not offered here. Choose one from the list.',
+            invalid_request: 'The change was not accepted. Refresh and try again.',
           },
         },
         decisionTitle: (taskId) => `Task ${taskId} needs a decision from you`,
@@ -5675,6 +5725,33 @@ export const MESSAGES: Record<Locale, Messages> = {
             HANDOFF_UNAVAILABLE: '当前运行无法人工接手。',
             PROVIDER_NOT_READY: '所选模型的提供方尚未就绪。请选择其他模型，或在「工作区」检查连接。',
             INVALID_INPUT: '输入参数无效（说明最多 4,000 字），请检查后再试。',
+          },
+        },
+        nodeModels: {
+          taskTitle: '这个任务的模型',
+          milestoneTitle: '这个里程碑的模型',
+          taskHint: '改动在这个任务开始时生效。',
+          milestoneHint: '改动从这个里程碑的下一次评审或修复起生效。',
+          executeModel: '执行模型',
+          taskReviewModel: '逐任务评审模型',
+          taskReviewNote: '只在这个任务有逐任务评审时生效。',
+          reviewModel: '评审模型',
+          fixModel: '修复模型',
+          model: '模型',
+          effort: '思考强度',
+          useDefault: '沿用默认',
+          apply: '应用',
+          reset: '恢复默认',
+          saveFailed: '没能保存模型设置。',
+          errors: {
+            NODE_NOT_EDITABLE: '这个任务或里程碑已经开始或结束，模型不能再改。',
+            RUN_STALE: '这次运行已经结束，模型不能再改。',
+            RUN_SUPERSEDED: '这次运行已被新的运行替代，模型不能再改。',
+            PROVIDER_NOT_READY: '这个工具还没就绪。请在「工作区与工具」里检查后再试。',
+            unknown_provider: '这个项目没有配置这个工具。',
+            http_provider_cannot_edit: 'API 模型只能评审，不能执行或修复。请换一个模型。',
+            invalid_model: '这里不提供这个模型或思考强度，请从列表里选。',
+            invalid_request: '这次修改没有被接受。请刷新后再试。',
           },
         },
         decisionTitle: (taskId) => `任务 ${taskId} 需要你做一个决定`,
