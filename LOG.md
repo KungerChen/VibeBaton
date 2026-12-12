@@ -5347,3 +5347,26 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **决策**：RFC 末尾列了 11 项自行拍板的决策，待用户复核。
 - **施工安排**：M1（旁路落盘、整理、接口、阻塞计数）与 M2（实时输出组件、接入、阻塞计数显示）各由一个 Opus 5.5 XHigh 子代理在独立工作树里并行实现；各由 Fable 5.2 Medium 审查；宿主裁决并终审。
 - **验证**：`rfc_checker.check_rfc_readiness` 得 100 分，无缺失章节、无警告；提取出的验收命令是全量门禁的四条。实现尚未开始。
+
+<a id="20261211-232051-p26-cloud-takeover"></a>
+### [20261211-232051-p26-cloud-takeover] Phase 26 云端接手：后端 M1 与前端 M2 实现完，两处待用户决定，未合入
+
+- **目的**：本机宿主会话派出的后端、前端两个实现代理开工约 7 分钟后撞上 5 小时用量上限，都没有提交。用户要求云端会话接手。云端从 GitHub 上的立项提交 `90bc079` 按 `.baton/00_RFC.md` 重新实现，没有用到本机工作树里的半成品。
+- **施工方式**：云端宿主会话读规范和原会话的两份代理说明，派后端、前端两个子代理在两个工作树里并行实现；宿主合并、跑全量、写交接。分支名加 `-cloud` 后缀，避免与本机的 `feat/p26-live-output`、`feat/p26-live-output-web` 撞名。
+- **改了什么**：
+  - 后端（`feat/p26-live-output-cloud`，`9d64b58`、`2f77be2`、`9133784`）：`cli_runner` 的 `live_file` 旁路落盘；新模块 `live_output.py`（`render_line`、`read_chunk`）；`GET /api/runs/{id}/live-output`；新模块 `blocking.py`；收件箱项的 `blocked`；`session_contract.md` 的「Live output」小节；三个新测试模块。
+  - 前端（`feat/p26-live-output-web-cloud`，`38e08b8`、`031cf2f`、`28c0e82`、`766d11b`）：`getRunLiveOutput` 与类型；`LiveCallOutput` 组件；任务与里程碑抽屉、底坞终端页签接入；阻塞计数的一句话与三处显示；中英文文案。
+  - 联调（`feat/p26-integration-cloud`）：两个分支合并，无冲突（改动路径不重叠）；交接文件 `docs/P26_CLOUD_HANDOFF.md`。
+- **决策**：
+  - **两处实现没有提交，以未应用的补丁形式放在 `docs/p26_cloud_handoff/`**。原因：引擎接线要给 `test_http_provider_engine.py` 一条断言完整调用参数的既有测试加 `live_file`；快照的 `decision_blocking` 要给四处断言快照完整键集合的既有测试加一个键。RFC「必须保证」第 10 条规定这种情况先停下来说明，所以等用户决定。代价是在此之前真实运行不会写出实时文件，决策卡不显示阻塞计数。
+  - **不编造真实样例**。`tests/fixtures/live_output/` 的两份夹具只在本机（未跟踪）。依赖它们的两条用例在文件不在时跳过；Claude 与 AGY 的规则另用按 RFC 文字构造的事件覆盖，用例名写明是构造的。
+  - **不改默认命令模板、不动 README**，与 RFC 和用户的约定一致。
+- **验证**（云端 Linux，Python 3.13，Node 22；没有在 Windows 上跑）：
+  - Python 全量，联调分支：225 个模块 3,018 项，107 秒，4 个模块失败。同一台机器上 `main`（`90bc079`）的基线：222 个模块 2,947 项，失败的是同样 4 个模块（`test_desktop_app`、`test_runtime_exclude`、`test_web_fullstack`、`test_win32_no_window`），依赖 Windows 或已构建的前端。没有新增失败，没有 FLAKY。
+  - RFC 点名的九个模块（后端分支）：254 项通过，跳过 6 项，其中 2 项是缺真实夹具。
+  - 两个补丁都应用后的后端树：225 个模块 3,027 项，失败的仍是同样 4 个模块。
+  - 前端（前端分支）：基线 176 个文件 2,691 项；现在 178 个文件 2,773 项全部通过；`tsc --noEmit` 无错误；`npm run build -- --configLoader runner` 成功。
+- **未验证 / 没做**：Windows 上的行为；真实 Claude、AGY 输出的整理；浏览器走查（验收第 8 条，云端没有浏览器）；两边的代码审查；文案的顾问复核。
+- **与 RFC 不同之处**：见 `docs/P26_CLOUD_HANDOFF.md` 的同名小节（后端 5 条、前端 6 条，都是 RFC 没说到的边界情况）。
+- **注意**：本机会话在用量上限重置后如果继续在本机工作树施工，会与云端这份重复。先定用哪一份。
+- **提交**：三个 `-cloud` 分支都已推到 GitHub，没有合进 `main`，等用户复核。
