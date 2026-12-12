@@ -48,6 +48,8 @@ _WINDOWS_EXPLICIT_SHELL = re.compile(
     r"^\s*(?:cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?)\b",
     re.IGNORECASE,
 )
+_REL_POSIX_EXECUTABLE = re.compile(r"^(?:\.\.?|[A-Za-z0-9_.-]+)(?:/[A-Za-z0-9_.-]+)+$")
+_QUOTED_POSIX_EXECUTABLE = re.compile(r"^(?:\.\.?|[A-Za-z]:|[A-Za-z0-9_. -]+)(?:/[A-Za-z0-9_. -]+)+$")
 _POSIX_SHELL_PATTERNS = (
     re.compile(r"(?:^|[;&|()])\s*if\s+\[\[?"),
     re.compile(r"(?:^|;)\s*(?:then|elif|fi)\b"),
@@ -97,6 +99,72 @@ def _looks_like_posix_shell(command: str) -> bool:
     if not stripped or _WINDOWS_EXPLICIT_SHELL.match(stripped):
         return False
     return any(pattern.search(stripped) for pattern in _POSIX_SHELL_PATTERNS)
+
+
+def _normalize_windows_cmd_executables(command: str) -> str:
+    """Normalize leading relative POSIX executable paths (e.g. `.venv/Scripts/python.exe`) for cmd.exe."""
+    if not command or _WINDOWS_EXPLICIT_SHELL.match(command):
+        return command
+    out: list[str] = []
+    in_quotes = False
+    at_cmd_start = True
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if in_quotes:
+            out.append(ch)
+            if ch == '"':
+                in_quotes = False
+            i += 1
+            continue
+        if at_cmd_start:
+            if ch.isspace() or ch == "(":
+                out.append(ch)
+                i += 1
+                continue
+            if ch == '"':
+                close = command.find('"', i + 1)
+                if close != -1:
+                    inner = command[i + 1 : close]
+                    if _QUOTED_POSIX_EXECUTABLE.fullmatch(inner):
+                        out.append(f'"{inner.replace("/", "\\")}"')
+                        at_cmd_start = False
+                        i = close + 1
+                        continue
+                in_quotes = True
+                at_cmd_start = False
+                out.append(ch)
+                i += 1
+                continue
+            j = i
+            while j < n and not command[j].isspace() and command[j] not in "&|<>()\"'":
+                j += 1
+            token = command[i:j]
+            if token and _REL_POSIX_EXECUTABLE.fullmatch(token):
+                out.append(token.replace("/", "\\"))
+            else:
+                out.append(token)
+            at_cmd_start = False
+            i = j
+            continue
+        if ch == '"':
+            in_quotes = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch in "&|":
+            if i + 1 < n and command[i + 1] == ch:
+                out.append(command[i : i + 2])
+                i += 2
+            else:
+                out.append(ch)
+                i += 1
+            at_cmd_start = True
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def _decode_process_output(data: bytes) -> str:
@@ -389,6 +457,7 @@ async def _run_gate_command(
             bash_path = _find_windows_posix_bash()
         if bash_path is None:
             exec_cmd = re.sub(r"([<>]\s*)/dev/null\b", r"\1NUL", exec_cmd)
+            exec_cmd = _normalize_windows_cmd_executables(exec_cmd)
             # The subprocess shell supplies cmd.exe. Quote the Python source for that shell.
             inline_python = _WINDOWS_INLINE_PYTHON_GATE.fullmatch(exec_cmd)
             if inline_python:

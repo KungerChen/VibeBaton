@@ -5499,3 +5499,17 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 前端门禁（`D:\Projects\VibeBaton-small-fixes\web`）：`npm.cmd run typecheck` 零错误、`npm.cmd test` **179 个文件 2,780 项全通过**（较 `a7df19c` 新增 1 个文件 +5 项用例）、`npm.cmd run build -- --configLoader runner` 构建成功（3.04s）。
   - Python 全量（`python scripts/run_tests_parallel.py --keep-going`）：**227 个模块 3,053 项，0 失败，13 跳过，2 项并行负载超时重跑单测通过（`test_lineage_e2e.py` 125.9s、`test_conflict_resolver_engine.py` 27.5s）**，耗时 1,010.5s（较 `a7df19c` 226 模块 3,045 项新增 1 个模块 +8 项用例）。
 - **待决 / 下一步**：等待用户确认将 `feat/p27-worktree-presets` 合入 `main` 后，以 `AI_BOT` 开展合入后外部真实项目试点验收。
+
+<a id="20261212-p27-pilot-ai-bot"></a>
+### [20261212-p27-pilot-ai-bot] Phase 27 外部真实项目试点（`AI_BOT-Pilot`）与 Windows 门禁前导正斜杠修复
+
+- **分支与工作树**：在干净工作树 `D:\Projects\VibeBaton-small-fixes` 从 `origin/main`（`d50621e`）开出 `fix/p27-pilot-win-gate-and-report`，主工作区未受影响。
+- **试点实跑过程与发现**：
+  - 准备隔离试点仓库 `D:\Projects\AI_BOT-Pilot`（脱敏 `AiGet.py`，拷贝 303.2 MB `.venv`，保留无 `user.name`/`user.email` 起点 `0abdda3`，造未入库 `.env.test` 与 `Config/Config.yaml`；原 `D:\Projects\AI_BOT` 零改动）。
+  - 通过独立 Studio（`:7877`）界面完成目录切换、就绪区一键「应用推荐预置」（`.venv`、`.env.test`）、设置页追加 `Config/Config.yaml`、3 轮头脑风暴发车。
+  - **Run 1 暴露真缺陷**：`T1` 在挂载 `.venv` 工作树中正常通过 12/12 单测且未提交 `.env.test`/`Config/Config.yaml`，但里程碑门禁 `.venv/Scripts/python.exe -m unittest discover -s tests -v` 在 Windows `cmd.exe` 下因前导正斜杠被识别为开关分隔符立即报错退出（`0.02s`）。
+  - **当场修复**（[src/vibebaton/gates.py](src/vibebaton/gates.py) & [tests/test_gates.py](tests/test_gates.py)）：新增 `_normalize_windows_cmd_executables`，仅对 Windows 非 Git Bash 路径下命令开头及 `&`/`&&`/`|`/`||` 后紧跟的相对正斜杠可执行路径（含双引号形式）将 `/` 转为 `\`，保持 `GateCommandResult.command` 原字符串不变；补齐单元测试与真实 `.cmd` 门禁集成测试。
+  - **Run 2 一次通过闭环**：`run-20261212-112625-a1a57a4eda344d8ea3072686f7d4884d` 在 `271.3s`（`4m 31s`）进入签收（里程碑门禁 `1.0s` 一次通过、L1 `claude-opus-5-5@medium` `PASS`），执行期 `0` 人工介入，费用 `$0.3151`，签收 Diff 仅含 `AiGet.py` 与 `tests/test_aiget.py`，批准合入 `AI_BOT-Pilot` `main`（`4004d1d`），本地重跑 `6/6` 单测通过且 `.venv` 依赖完好。
+- **试点报告与验证**：
+  - 写入 [docs/PILOT_AI_BOT.md](docs/PILOT_AI_BOT.md)（含 Run 1/Run 2 对照与 F01–F04 摩擦记录）。
+  - 验证：`python -m unittest tests.test_gates tests.test_release_collateral tests.test_stdlib_only` 通过（此前 `test_gates + test_gate_feedback + test_gate_environment_error + test_worktree_presets + test_stdlib_only` 52 项全通过）。

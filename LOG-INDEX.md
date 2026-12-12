@@ -385,3 +385,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261212-live-model-catalog-refresh | 2026-12-12 | 修复新发布模型（GPT-6.3 Astra 等）不及时刷新：实时 Codex 叠加、官方 /models 探针、场景过滤与前端刷新 | [LOG.md:5451](LOG.md#20261212-live-model-catalog-refresh) | 本条提交（已快进合入 main 并推送）
 20261212-p27-rfc-promoted | 2026-12-12 | Phase 27 立项（AI_BOT 试点）、Phase 28 配额调研、旧工作树清理与文档同步 | [LOG.md:5475](LOG.md#20261212-p27-rfc-promoted) | 本条提交（已快进合入 main 并推送）
 20261212-p27-worktree-presets | 2026-12-12 | Phase 27（M1+M2）：`[worktree]` 通用预置配置、安全挂载解绑、副本还原事件、PYTHONPATH 优先、探测/保存接口与 Studio 设置 | [LOG.md:5485](LOG.md#20261212-p27-worktree-presets) | 全量门禁通过，分支待确认合入 main（合入后用 AI_BOT 试点）
+20261212-p27-pilot-ai-bot | 2026-12-12 | Phase 27 外部真实项目试点（`AI_BOT-Pilot`）：发现并修复 Windows `cmd.exe` 前导正斜杠门禁路径缺陷，Run 2 零干预一次通过并合入 | [LOG.md:5503](LOG.md#20261212-p27-pilot-ai-bot) | 本条提交（含 `gates.py` 修复，已合并推送 `main`）

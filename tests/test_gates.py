@@ -15,6 +15,7 @@ from vibebaton.gates import (
     _decode_process_output,
     _find_windows_posix_bash,
     _looks_like_posix_shell,
+    _normalize_windows_cmd_executables,
     run_gate_command,
 )
 
@@ -123,6 +124,20 @@ class WindowsPythonGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.passed, f"stderr={result.stderr!r} stdout={result.stdout!r}")
         self.assertEqual(result.exit_code, 0)
 
+    async def test_forward_slash_relative_executable_runs_under_cmd_exe(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp)
+            script = workdir / ".venv_sim" / "Scripts" / "run.cmd"
+            script.parent.mkdir(parents=True)
+            script.write_text("@echo off\necho WIN_FORWARD_OK %1\n", encoding="utf-8")
+            command = ".venv_sim/Scripts/run.cmd tests/sub"
+            result = await run_gate_command(command, workdir, timeout_sec=30)
+
+        self.assertEqual(result.command, command)
+        self.assertTrue(result.passed, result.stderr)
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn("WIN_FORWARD_OK tests/sub", result.stdout)
+
 
 class PosixGateDetectionAndDecodingTests(unittest.TestCase):
     def test_looks_like_posix_shell_classification(self) -> None:
@@ -155,3 +170,25 @@ class PosixGateDetectionAndDecodingTests(unittest.TestCase):
             "vibebaton.gates.locale.getpreferredencoding", return_value="cp936"
         ):
             self.assertEqual(_decode_process_output(gbk_bytes), "此时不应有 -f。")
+
+    def test_normalize_windows_cmd_executables(self) -> None:
+        self.assertEqual(
+            _normalize_windows_cmd_executables(".venv/Scripts/python.exe -m unittest discover -s tests/sub -v"),
+            r".venv\Scripts\python.exe -m unittest discover -s tests/sub -v",
+        )
+        self.assertEqual(
+            _normalize_windows_cmd_executables("a/b.exe && ./c/d.cmd"),
+            r"a\b.exe && .\c\d.cmd",
+        )
+        self.assertEqual(
+            _normalize_windows_cmd_executables('".venv/Scripts/python.exe" -m unittest discover -s tests/sub'),
+            r'".venv\Scripts\python.exe" -m unittest discover -s tests/sub',
+        )
+        self.assertEqual(
+            _normalize_windows_cmd_executables('cmd /c ".venv/Scripts/python.exe -V"'),
+            'cmd /c ".venv/Scripts/python.exe -V"',
+        )
+        self.assertEqual(
+            _normalize_windows_cmd_executables("python -c \"print('https://a/b')\""),
+            "python -c \"print('https://a/b')\"",
+        )
