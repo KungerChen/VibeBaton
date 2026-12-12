@@ -1,0 +1,214 @@
+diff --git a/docs/guided2/session_contract.md b/docs/guided2/session_contract.md
+index 1a04a71..adc0600 100644
+--- a/docs/guided2/session_contract.md
++++ b/docs/guided2/session_contract.md
+@@ -760,15 +760,20 @@ one of the wrong type, shows nothing.
+ 
+ Every other event of a recognised tool shows nothing.
+ 
+-Each item of `GET /api/inbox` carries `blocked`, always an object, which says
+-how much unfinished work the item holds up:
++The run snapshot (`GET /api/runs/{id}`, `GET /api/runs/latest` and the
++`snapshot` stream frame) carries a top-level `decision_blocking`: an object
++keyed by the `decision_id` of each open decision, `{}` when none is open. The
++items of `open_decisions` are unchanged. Each item of `GET /api/inbox` carries
++`blocked`, always an object. Both hold the same counts, which say how much
++unfinished work the decision or the item holds up:
+ 
+ ```json
+ {"in_milestone": 3, "later_milestones": 2, "later_tasks": 7}
+ ```
+ 
+ Unfinished means a status other than `PASSED` and `SKIPPED`; milestones are
+-ordered by `idx`. For an item with a task, `in_milestone` counts the
++ordered by `idx`. The target is the decision's or the item's `task_id` and
++`milestone_id`. For an item with a task, `in_milestone` counts the
+ unfinished tasks of the task's own milestone that can be reached from it
+ along `depends_on`, in any number of steps and including the task itself;
+ dependencies on tasks of other milestones are ignored, as the scheduler
+diff --git a/src/vibebaton/web_server.py b/src/vibebaton/web_server.py
+index f080645..ad5abf7 100644
+--- a/src/vibebaton/web_server.py
++++ b/src/vibebaton/web_server.py
+@@ -47,6 +47,7 @@ from .assistant import SessionRegistry, _has_suspected_secret
+ from .assistant_actions import CardRegistry
+ from .assistant_memory import InvalidId, InvalidMemory, MemoryFull, MemoryStore
+ from .assistant_profile import default_profile_path
++from .blocking import blocked_scope
+ from .brainstorm import RFC_RELATIVE_PATH, auto_select_l0_model, brainstorm_turn, confirm_blueprint
+ from .config import (
+     ALLOWED_BUDGET_PROFILES,
+@@ -1071,6 +1072,7 @@ class _RunSnapshot(_RunApprovalState):
+     quotas: list[dict[str, Any]]
+     telemetry: dict[str, Any] | None
+     human_interventions: NotRequired[dict[str, Any]]
++    decision_blocking: NotRequired[dict[str, dict[str, int]]]
+ 
+ 
+ def _parse_finite_float(token: str) -> float:
+@@ -2168,6 +2170,7 @@ def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
+     events = store.get_events(run["id"], limit=-1)
+     milestones = store.get_milestones(run["id"])
+     tasks = store.get_tasks(run["id"])
++    approval = _run_approval_state(store, store.get_decision_state(run["id"]))
+     return {
+         "run": run,
+         "milestones": milestones,
+@@ -2176,7 +2179,14 @@ def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
+         "quotas": store.get_all_quotas(),
+         "telemetry": compute_run_telemetry(run, milestones, tasks, events),
+         "human_interventions": cast(dict[str, Any], count_human_interventions(events)),
+-        **_run_approval_state(store, store.get_decision_state(run["id"])),
++        **approval,
++        # Kept beside open_decisions: those items are compared whole and shared with the approval routes.
++        "decision_blocking": {
++            decision["decision_id"]: blocked_scope(
++                tasks, milestones, task_id=decision["task_id"], milestone_id=decision["milestone_id"],
++            )
++            for decision in approval["open_decisions"]
++        },
+     }
+ 
+ 
+diff --git a/tests/test_blocking.py b/tests/test_blocking.py
+index 8562e63..fc50b95 100644
+--- a/tests/test_blocking.py
++++ b/tests/test_blocking.py
+@@ -1,7 +1,8 @@
+ """Blocked counts of an open decision (Phase 26 M1).
+ 
+-``blocking.blocked_scope`` is a pure function over the run's task and milestone rows. Every inbox
+-item carries its result as ``blocked``. The API cases use a real SQLite run behind a loopback server.
++``blocking.blocked_scope`` is a pure function over the run's task and milestone rows. The run
++snapshot carries it per open decision as ``decision_blocking``; every inbox item carries it as
++``blocked``. The API cases use a real SQLite run behind a loopback server.
+ """
+ 
+ from __future__ import annotations
+@@ -22,7 +23,7 @@ from tests.test_guided_api import GuidedApiTestCase
+ from vibebaton import blocking
+ from vibebaton.blocking import blocked_scope
+ from vibebaton.report import derive_inbox
+-from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec
++from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
+ 
+ ZERO = {"in_milestone": 0, "later_milestones": 0, "later_tasks": 0}
+ 
+@@ -151,7 +152,7 @@ class BlockedScopeTests(unittest.TestCase):
+ 
+ 
+ class BlockingApiTests(GuidedApiTestCase):
+-    """``blocked`` on inbox items."""
++    """``decision_blocking`` in the run snapshot and ``blocked`` on inbox items."""
+ 
+     def seed_blocked_run(self) -> str:
+         rfc = self.repo / ".baton" / "00_RFC.md"
+@@ -179,6 +180,48 @@ class BlockingApiTests(GuidedApiTestCase):
+             reason="auth_expired", details={"provider": "fixture"},
+         )
+ 
++    def test_snapshot_maps_each_open_decision_to_its_scope(self) -> None:
++        run_id = self.seed_blocked_run()
++        status, body = self._get(f"/api/runs/{run_id}")
++        self.assertEqual(status, 200, body)
++        # Nothing is open: an empty object.
++        self.assertEqual(body["decision_blocking"], {})
++        self.assertEqual(body["open_decisions"], [])
++
++        first = self.wait_on_task(run_id, "M1-T1", "M1")
++        second = self.wait_on_task(run_id, "M1-T4", "M1")
++        state = self.store.get_decision_state(run_id)
++        assert state is not None
++        # What the snapshot listed for these decisions before this phase, built by the function it still uses.
++        expected_decisions = self.json_round_trip(self.open_decision_payloads(state))
++
++        status, body = self._get(f"/api/runs/{run_id}")
++        self.assertEqual(status, 200, body)
++        self.assertEqual(body["open_decisions"], expected_decisions)
++        self.assertEqual(sorted(body["decision_blocking"]), sorted(row["decision_id"] for row in body["open_decisions"]))
++        self.assertEqual(body["decision_blocking"], {
++            first: {"in_milestone": 3, "later_milestones": 1, "later_tasks": 2},
++            second: {"in_milestone": 1, "later_milestones": 1, "later_tasks": 2},
++        })
++        for item in body["open_decisions"]:
++            self.assertEqual(set(item) & {"blocked", "decision_blocking", "in_milestone"}, set(), item)
++
++        # The same snapshot is served for the latest run.
++        status, latest = self._get("/api/runs/latest")
++        self.assertEqual(status, 200, latest)
++        self.assertEqual(latest["decision_blocking"], body["decision_blocking"])
++        self.assertEqual(latest["open_decisions"], expected_decisions)
++
++    def test_snapshot_follows_task_progress(self) -> None:
++        run_id = self.seed_blocked_run()
++        decision_id = self.wait_on_task(run_id, "M1-T2", "M1")
++        self.store.update_task(run_id, "M1-T1", status=TaskStatus.PASSED)
++        self.store.update_task(run_id, "M1-T3", status=TaskStatus.SKIPPED)
++        status, body = self._get(f"/api/runs/{run_id}")
++        self.assertEqual(status, 200, body)
++        self.assertEqual(body["decision_blocking"],
++                         {decision_id: {"in_milestone": 1, "later_milestones": 1, "later_tasks": 2}})
++
+     def test_inbox_items_carry_blocked_and_keep_their_order(self) -> None:
+         older = self.seed_blocked_run()
+         self.wait_on_task(older, "M1-T1", "M1")
+@@ -234,6 +277,11 @@ class BlockingApiTests(GuidedApiTestCase):
+     def json_round_trip(value: Any) -> Any:
+         return json.loads(json.dumps(value))
+ 
++    def open_decision_payloads(self, state: Any) -> Any:
++        from vibebaton.web_server import _open_decision_payloads
++
++        return _open_decision_payloads(self.store, state["open_decisions"])
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/tests/test_human_interventions_display.py b/tests/test_human_interventions_display.py
+index 5401b93..5a7a0c9 100644
+--- a/tests/test_human_interventions_display.py
++++ b/tests/test_human_interventions_display.py
+@@ -111,7 +111,7 @@ class TestRunSnapshotHumanInterventions(unittest.TestCase):
+ 
+         snapshot = _run_snapshot(store, run_id)
+ 
+-        self.assertEqual(set(snapshot), _BASELINE_SNAPSHOT_KEYS | {"human_interventions"})
++        self.assertEqual(set(snapshot), _BASELINE_SNAPSHOT_KEYS | {"human_interventions", "decision_blocking"})
+         expected = count_human_interventions(snapshot["events"])
+         self.assertEqual(snapshot["human_interventions"], expected)
+         self.assertEqual(
+diff --git a/tests/test_limits_api.py b/tests/test_limits_api.py
+index 682cba1..459d89e 100644
+--- a/tests/test_limits_api.py
++++ b/tests/test_limits_api.py
+@@ -388,7 +388,7 @@ class TestLimitsRunSnapshotApi(_LimitsApiTestCase):
+         run_id = started["run_id"]
+         snapshot_keys = {
+             "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
+-            "human_interventions",
++            "human_interventions", "decision_blocking",
+         }
+         approval_policy = {"preset": "final_gate_only", "gates": ["final_merge"], "version": 1}
+ 
+diff --git a/tests/test_web_server.py b/tests/test_web_server.py
+index aa005c7..7ce6f68 100644
+--- a/tests/test_web_server.py
++++ b/tests/test_web_server.py
+@@ -1348,7 +1348,7 @@ class TestRunApi(WebServerTestCase):
+         self.assertEqual(status, 200)
+         self.assertEqual(set(snapshot), {
+             "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
+-            "human_interventions",
++            "human_interventions", "decision_blocking",
+         })
+         self.assertIsNotNone(snapshot["telemetry"])
+         self.assertIn("elapsed_sec", snapshot["telemetry"])
+@@ -1614,7 +1614,7 @@ class TestRunApi(WebServerTestCase):
+         snapshot = json.loads(data.removeprefix("data: "))
+         self.assertEqual(set(snapshot), {
+             "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
+-            "human_interventions",
++            "human_interventions", "decision_blocking",
+         })
+         self.assertEqual(snapshot["run"]["id"], run_id)
+ 
