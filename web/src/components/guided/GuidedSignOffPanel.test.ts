@@ -1522,7 +1522,7 @@ describe('route landings', () => {
 
 describe('code changes and line notes', () => {
   const diffCopy = en.signOff.diff;
-  const HEAD = 'f'.repeat(40);
+  const HEAD = C;
   const ONLY_NOTES = 'Apply the line annotations below.';
 
   function diffFile(path: string, overrides: Partial<RunDiffFile> = {}): RunDiffFile {
@@ -1751,6 +1751,38 @@ describe('code changes and line notes', () => {
     expect(section).toContain(diffCopy.noChanges);
     expect(section).toContain(`${en.signOff.changedFiles} (0)</h3>`);
     expect(section).not.toContain('guided-sign-off__file-list');
+  });
+
+  test('reverting a revision refreshes the same run at its restored commit and clears the old files', async () => {
+    const loader = vi.fn().mockResolvedValueOnce(runDiff([diffFile('before-c.ts')]))
+      .mockResolvedValueOnce({ ...runDiff([]), head_sha: B });
+    await mountWith({ diffLoader: loader });
+    expect(filesSection()).toContain('before-c.ts');
+    await selectMode('revert_revision');
+    await click(en.m3.rollback.confirm);
+    expect(html()).toContain(en.m3.rollback.restored);
+    expect(loader.mock.calls).toEqual([['run-42'], ['run-42']]);
+    expect(viewer()?.props.diff.head_sha).toBe(B);
+    expect(filesSection()).toContain(diffCopy.noChanges);
+    expect(filesSection()).not.toContain('before-c.ts');
+  });
+
+  test('a late diff for the old result never replaces the new result of the same run', async () => {
+    const old = pending<RunDiffResponse>();
+    const loader = vi.fn().mockReturnValueOnce(old.promise).mockResolvedValueOnce({ ...runDiff([]), head_sha: B });
+    const rerender = await mountWith({ diffLoader: loader });
+    await rerender({ lineage: { ...lineage, lineage: { ...lineage.lineage, result_sha: B } } });
+    await act(async () => { old.resolve(runDiff([diffFile('old.ts')])); });
+    expect(viewer()?.props.diff.head_sha).toBe(B);
+    expect(filesSection()).not.toContain('old.ts');
+  });
+
+  test('a response for a different result commit cannot open the editor or load drafts', async () => {
+    const storage = draftStorage(TWO_NOTES);
+    await mountWith({ diffLoader: async () => ({ ...runDiff(), head_sha: LATER }) }, storage);
+    expect(viewer()).toBeUndefined();
+    expect(diffRetry()).toBeDefined();
+    expect(draftTouched(storage)).toBe(false);
   });
 
   test('switching runs reloads the diff and never shows the other run\'s diff, failure or notes', async () => {

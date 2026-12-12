@@ -1,5 +1,5 @@
 import './App.css';
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { ApiError, BatonApiClient, type ApiMode, type BriefingResponse, type InboxResponse, type SceneModeResponse } from './api/client';
 import { AssistantRoot, assistantApi, assistantStore, isAssistantShortcut } from './components/assistant';
 import { openAssistantMemory } from './components/assistant/AssistantPanel';
@@ -19,7 +19,6 @@ import { buildPaletteCommands, CommandPalette, isPaletteBlocked, paletteShortcut
 import { TermLensRoot, closeTermLensPopover } from './components/term/TermLensRoot';
 import { setTermLensOn, toggleTermLens, useTermLensStore } from './components/term/termStore';
 import { HeaderBar } from './components/HeaderBar';
-import { LabHost } from './components/lab/LabHost';
 import type { LabLineupHandoff } from './components/lab/labLineup';
 import { ToastHost, useToasts } from './components/ui/Toast';
 import {
@@ -46,6 +45,8 @@ import { createRunStore, useRunStore } from './state/runStore';
 import { leftRunLink, runToReloadAfterLink } from './lib/runLinkReload';
 import { ThemeProvider, useTheme } from './theme';
 import type { LiveRunSnapshot } from './types/graph';
+
+const LabHost = lazy(() => import('./components/lab/LabHost').then(({ LabHost }) => ({ default: LabHost })));
 
 const BLUEPRINT_ROUTE = { view: 'blueprint' } as const;
 
@@ -732,24 +733,26 @@ function AppContent() {
         </div>
       )}
       {hasOpenedLab && (
-        <LabHost
-          client={client}
-          apiMode={mode}
-          active={inLab}
-          sharedRecipeHash={effectiveRoute.view === 'lab' ? effectiveRoute.recipeHash : undefined}
-          onLaunchWithLineup={mode === 'local' ? (handoff) => {
-            setLabLineup({ ...handoff, token: Date.now() });
-            navigate({ view: 'blueprint' });
-          } : undefined}
-          onToast={push}
-          renderHeader={(lab) => (
-            <HeaderBar mode={mode ?? 'demo'}
-              graphName={lab.graphName} replayActive={lab.replayActive} inLab
-              onBackToWorkbench={() => navigate(lastWorkbenchRouteRef.current)}
-              onOpenPalette={openPalette}
-              onOpenSettings={() => openSettings('preferences')} onOpenGuide={lab.onOpenGuide} onOpenGlossary={() => openGlossary()} />
-          )}
-        />
+        <Suspense fallback={<div role="status">{locale === 'zh' ? '正在加载实验室…' : 'Loading Lab…'}</div>}>
+          <LabHost
+            client={client}
+            apiMode={mode}
+            active={inLab}
+            sharedRecipeHash={effectiveRoute.view === 'lab' ? effectiveRoute.recipeHash : undefined}
+            onLaunchWithLineup={mode === 'local' ? (handoff) => {
+              setLabLineup({ ...handoff, token: Date.now() });
+              navigate({ view: 'blueprint' });
+            } : undefined}
+            onToast={push}
+            renderHeader={(lab) => (
+              <HeaderBar mode={mode ?? 'demo'}
+                graphName={lab.graphName} replayActive={lab.replayActive} inLab
+                onBackToWorkbench={() => navigate(lastWorkbenchRouteRef.current)}
+                onOpenPalette={openPalette}
+                onOpenSettings={() => openSettings('preferences')} onOpenGuide={lab.onOpenGuide} onOpenGlossary={() => openGlossary()} />
+            )}
+          />
+        </Suspense>
       )}
       {route.view === 'settings' && <SettingsCentre key={workspaceChangeCount} section={route.section} onNavigate={openSettings}
         onClose={() => { setPaletteOpen(false); closeSettings(); }}

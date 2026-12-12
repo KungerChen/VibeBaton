@@ -287,6 +287,26 @@ class GitOutputTests(RunDiffTestCase):
                                  ("modified", sum(row[0] == "add" for row in expected),
                                   sum(row[0] == "del" for row in expected)))
 
+    def test_batched_hunks_match_single_files_including_type_changes_and_multiple_sections(self) -> None:
+        original = numbered(24)
+        base = commit(self.fx, "Base", {"a.py": original, "link": b"old\n", "z.md": b"previous\n"})
+        head = plumb(self.fx, base, {
+            "a.py": ("100644", original.replace(b"line 1\n", b"first\n").replace(b"line 24\n", b"last\n")),
+            "link": ("120000", b"a.py"),
+            "z.md": ("100644", b"diff --git a/foo b/foo\n"),
+            "--[1] b/name.txt": ("100644", b"x" * 3000),
+        })
+        self.store.set_run_lineage(self.run_id, parent_run_id=None, base_ref="main", start_sha=base)
+        self.store.set_run_result_sha(self.run_id, head)
+        with patch.object(signoff_diff, "_patch", wraps=signoff_diff._patch) as individual:
+            entries = self.by_path(self.diff())
+        individual.assert_not_called()
+        self.assertEqual(len(entries["a.py"]["hunks"]), 2)
+        self.assertEqual(len(entries["link"]["hunks"]), 2)
+        self.assertTrue(entries["--[1] b/name.txt"]["hunks"][0]["lines"][0]["clipped"])
+        for path, entry in entries.items():
+            self.assertEqual(entry, self.diff(path)["files"][0], path)
+
     def test_blank_context_lines_keep_their_numbers_when_git_suppresses_them(self) -> None:
         self.fx.git("config", "--local", "diff.suppressBlankEmpty", "true")
         base = commit(self.fx, "Base", {"src/gaps.py": b"a\n\nb\n\nc\n"})
@@ -567,13 +587,26 @@ class SizeLimitTests(RunDiffTestCase):
         with patch.object(signoff_diff.git_ops, "_run_git_bytes", spy):
             body = self.diff()
             single = self.diff("src/empty.py")
-        self.assertEqual([args[args.index("--") + 1] for args in calls if "--" in args], names[:200])
+        batches = [args[args.index("--") + 1:] for args in calls if "--" in args]
+        self.assertEqual([path for batch in batches for path in batch], names[:200])
+        self.assertEqual(len(batches), 1)
         self.assertEqual(body["files"][0]["path"], "src/empty.py")
         for entry in (body["files"][0], single["files"][0]):
             self.assertEqual((entry["additions"], entry["deletions"], entry["hunks"], entry["deferred"]),
                              (0, 0, [], False))
         self.assertEqual([entry["path"] for entry in body["files"] if entry["deferred"]], [names[200]])
         self.assertTrue(all(entry["hunks"] for entry in body["files"][1:201]))
+
+    def test_batch_limits_count_old_and_new_sizes_and_argument_bytes(self) -> None:
+        base = commit(self.fx, "Base", {"a": b"old bytes\n"})
+        self.store.set_run_lineage(self.run_id, parent_run_id=None, base_ref="main", start_sha=base)
+        head = self.finish({"a": b"A\n", "b": b"B\n", "c": b"C\n", "d": b"D\n"})
+        entries = self.diff()["files"]
+        with patch.object(signoff_diff, "_MAX_BATCH_BYTES", 12), \
+                patch.object(signoff_diff, "_MAX_BATCH_PATH_BYTES", 8):
+            batches = list(signoff_diff._patch_batches(self.fx.repo, base, head, entries))
+            self.assertEqual([[e["path"] for e in batch] for batch in batches], [["a"], ["b", "c"], ["d"]])
+            self.assertEqual(self.diff()["files"], entries)
 
     def test_binary_files_have_no_hunks_or_counts(self) -> None:
         self.finish({"assets/logo.png": b"\x89PNG\r\n\x1a\n\x00\x00binary"})

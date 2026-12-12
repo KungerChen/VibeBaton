@@ -220,6 +220,31 @@ export function createRunStore({
       }
     }
 
+    // SSE follows the most recently created run. A retried older run can still be executing.
+    let polling = false;
+    async function pollSelectedRun() {
+      const { selectedRunId: id, latestRunId, snapshot } = state;
+      if (polling || !id || !latestRunId || id === latestRunId || id !== runIdOf(snapshot)
+        || state.controlsBusy || state.syncStatus === 'loading'
+        || !['PENDING', 'PLANNING', 'RUNNING', 'WAITING_HUMAN', 'PAUSED'].includes(String(snapshot?.run?.status))) return;
+      const seq = requestSeq;
+      const stillSelected = () => active && requestSeq === seq && state.selectedRunId === id && state.latestRunId !== id;
+      polling = true;
+      try {
+        const updated = withRecentEvents(await client.getRun(id));
+        if (!stillSelected() || runIdOf(updated) !== id) return;
+        adopt(updated);
+        if (updated.run?.status !== snapshot?.run?.status) refreshRecentRuns(stillSelected);
+      } catch (error) {
+        if (stillSelected() && state.syncStatus !== 'error') {
+          setState({ syncStatus: 'error' });
+          onError(error);
+        }
+      } finally {
+        polling = false;
+      }
+    }
+    const pollTimer = setInterval(() => void pollSelectedRun(), 3000);
     source.addEventListener('snapshot', receiveSnapshot);
     source.addEventListener('event', receiveEvent);
     source.onopen = () => setState({ reconnecting: false });
@@ -229,6 +254,7 @@ export function createRunStore({
     };
     closeStream = () => {
       active = false;
+      clearInterval(pollTimer);
       source.removeEventListener('snapshot', receiveSnapshot);
       source.removeEventListener('event', receiveEvent);
       source.onopen = null;

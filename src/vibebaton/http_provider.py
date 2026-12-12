@@ -169,6 +169,11 @@ def parse_chat_completions_response(body: bytes) -> tuple[str, int, int, int]:
     Omitted usage fields default to zero. Malformed JSON, missing text, and
     invalid counts raise ``ValueError``.
     """
+    return _parse_completion_with_usage(body)[:4]
+
+
+def _parse_completion_with_usage(body: bytes) -> tuple[str, int, int, int, bool]:
+    """Keep missing usage distinct from explicitly reported zero counts for billing."""
     data = json.loads(body)
     try:
         text = data["choices"][0]["message"]["content"]
@@ -179,7 +184,7 @@ def parse_chat_completions_response(body: bytes) -> tuple[str, int, int, int]:
 
     usage = data.get("usage")
     if usage is None:
-        return text, 0, 0, 0
+        return text, 0, 0, 0, False
     if not isinstance(usage, dict):
         raise ValueError("Chat Completions usage must be an object.")
     details = usage.get("prompt_tokens_details")
@@ -195,7 +200,8 @@ def parse_chat_completions_response(body: bytes) -> tuple[str, int, int, int]:
         raise ValueError("Chat Completions token counts must be non-negative integers.")
     if cached_tokens > prompt_tokens:
         raise ValueError("Chat Completions cached tokens exceed prompt tokens.")
-    return text, prompt_tokens, completion_tokens, cached_tokens
+    reported = "prompt_tokens" in usage or "completion_tokens" in usage
+    return text, prompt_tokens, completion_tokens, cached_tokens, reported
 
 
 async def run_http_provider(
@@ -265,7 +271,7 @@ async def run_http_provider(
     message = f"HTTP {http_status}"
     if http_status == 200:
         try:
-            completion = parse_chat_completions_response(raw)
+            completion = _parse_completion_with_usage(raw)
         except (ValueError, RecursionError) as exc:
             message = f"Malformed Chat Completions response: {exc}"
 
@@ -285,9 +291,11 @@ async def run_http_provider(
             )
         return failure("error", message, http_status)
 
-    text, prompt_tokens, completion_tokens, cached_tokens = completion
+    text, prompt_tokens, completion_tokens, cached_tokens, reported = completion
     text = _sanitize(text, provider, api_key)
-    if pricing_settings and (pricing_settings.custom or pricing_settings.cache_path or pricing_settings.custom_path):
+    if not reported:
+        cost_usd = None
+    elif pricing_settings and (pricing_settings.custom or pricing_settings.cache_path or pricing_settings.custom_path):
         cost_usd = pricing.compute_token_cost_usd(
             model,
             prompt_tokens,

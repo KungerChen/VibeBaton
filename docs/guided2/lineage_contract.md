@@ -82,7 +82,10 @@ arrays of strings. A task's golden example is read from its own worktree.
 
 A supplied plan file is required at launch and execution. Relative plan
 paths are resolved in the selected repository first, with an existing file
-relative to the caller's working directory accepted as a fallback.
+relative to the caller's working directory accepted as a fallback. Once a plan
+is registered, resuming checks milestone order, task IDs, milestone assignments
+and dependency sets against the recorded plan. A mismatch stops execution with
+instructions to restore the plan or replan. Model choices may change independently.
 
 ## SHA vocabulary
 
@@ -273,6 +276,13 @@ matches the recorded `source_ref` and `source_head`. The `source_ref` is
 `details.stash_restore_error` records the reason and
 `details.stash_restore_guidance` explains recovery. `details.stashed` retains
 the source and `stash_sha` for the existing stash-restore endpoint.
+
+Successful and interrupted background approval reads return `stashed: null`
+once the saved entry is gone. A checkout mismatch sets `restore_allowed: false`
+and `restore_guidance` on the stash object. The restore endpoint rechecks
+the original branch and expected commit, allowing the approved merge to
+advance that branch. A mismatch returns `409 STASH_CHECKOUT_CHANGED`.
+Restoration includes the Git index. A conflict keeps the stash for recovery.
 
 A lineage approval with `background: true` performs the status, execution-lock,
 lineage, result, and dirty-worktree checks in the request thread. It then

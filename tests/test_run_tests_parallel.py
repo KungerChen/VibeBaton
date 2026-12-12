@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "run_tests_parallel.py"
 
@@ -55,6 +57,28 @@ class RunTestsParallelTests(unittest.TestCase):
             [sys.executable, str(SCRIPT), "--root", str(root), "-j", "2", *args],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         )
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows deletes restored empty environment variables")
+    def test_inherited_empty_git_config_does_not_break_later_git_commands(self) -> None:
+        module = """import os, subprocess, unittest
+from unittest.mock import patch
+
+class TestGit(unittest.TestCase):
+    def test_probe(self):
+        with patch.dict(os.environ):
+            pass
+        subprocess.run(["git", "init", "-q"], check=True)
+"""
+        inherited = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "audit.empty", "GIT_CONFIG_VALUE_0": ""}
+        with patch.dict(os.environ, inherited):
+            result = self.run_script({"test_git": module})
+            self.assertEqual(os.environ["GIT_CONFIG_COUNT"], "1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_empty_suite_cannot_pass_a_gate(self) -> None:
+        result = self.run_script({})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No test_*.py modules found", result.stderr)
 
     def test_all_passing_prints_unittest_style_totals(self) -> None:
         result = self.run_script({"test_one": PASS, "test_two": SKIP})

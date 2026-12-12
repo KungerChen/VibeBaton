@@ -64,6 +64,61 @@ class TestStashIdentity(unittest.TestCase):
         self.assertNotEqual(stashed["stash_sha"], state["value"])
         self.assertEqual(_git(self.repo, "show", f"{stashed['stash_sha']}:draft.txt"), "approval draft")
 
+    def test_index_only_draft_survives_worktree_reverted_to_head(self) -> None:
+        draft = self.repo / "draft.txt"
+        original = draft.read_bytes()
+        draft.write_bytes(b"staged draft\n")
+        _git(self.repo, "add", "draft.txt")
+        staged = _git(self.repo, "write-tree")
+        draft.write_bytes(original)
+        stash = git_ops.stash_uncommitted_changes(self.repo, "index-only")
+        self.assertEqual(_git(self.repo, "status", "--porcelain"), "")
+        result = git_ops.restore_stashed_changes(self.repo, stash["stash_sha"])
+        self.assertTrue(result["restored"], result)
+        self.assertEqual(_git(self.repo, "write-tree"), staged)
+        self.assertEqual(draft.read_bytes(), original)
+        self.assertFalse(self.stash_shas())
+
+    def test_restore_keeps_the_index_separate_from_working_and_untracked_files(self) -> None:
+        draft = self.repo / "draft.txt"
+        draft.write_bytes(b"staged A\n")
+        (self.repo / "other.txt").write_bytes(b"only staged\n")
+        _git(self.repo, "add", "draft.txt", "other.txt")
+        original_tree = _git(self.repo, "write-tree")
+        draft.write_bytes(b"working B\n")
+        (self.repo / "new.txt").write_bytes(b"untracked\n")
+
+        stashed = git_ops.stash_uncommitted_changes(self.repo, "approve")
+        assert stashed is not None
+        result = git_ops.restore_stashed_changes(self.repo, stashed["stash_sha"])
+
+        self.assertTrue(result["restored"], result)
+        self.assertEqual(_git(self.repo, "write-tree"), original_tree)
+        self.assertEqual(draft.read_bytes(), b"working B\n")
+        self.assertEqual((self.repo / "other.txt").read_bytes(), b"only staged\n")
+        self.assertEqual((self.repo / "new.txt").read_bytes(), b"untracked\n")
+        self.assertEqual(self.stash_shas(), [])
+
+    def test_index_conflict_keeps_the_stash_and_its_snapshot(self) -> None:
+        draft = self.repo / "draft.txt"
+        draft.write_bytes(b"staged A\n")
+        _git(self.repo, "add", "draft.txt")
+        draft.write_bytes(b"working B\n")
+        stashed = git_ops.stash_uncommitted_changes(self.repo, "approve")
+        assert stashed is not None
+        sha = stashed["stash_sha"]
+        draft.write_bytes(b"new base\n")
+        _git(self.repo, "commit", "-am", "changed base")
+
+        result = git_ops.restore_stashed_changes(self.repo, sha)
+
+        self.assertFalse(result["restored"])
+        self.assertTrue(result["error"])
+        self.assertEqual(self.stash_shas(), [sha])
+        self.assertEqual(_git(self.repo, "show", f"{sha}^2:draft.txt"), "staged A")
+        self.assertEqual(_git(self.repo, "show", ":draft.txt"), "new base")
+        self.assertEqual((git_ops._stash_snapshot_dir(self.repo, sha) / "draft.txt").read_bytes(), b"working B\n")
+
     def test_restore_applies_and_drops_only_its_own_stash(self) -> None:
         (self.repo / "draft.txt").write_text("approval draft\n", encoding="utf-8")
         stashed = git_ops.stash_uncommitted_changes(self.repo, "vibebaton-approve-run")

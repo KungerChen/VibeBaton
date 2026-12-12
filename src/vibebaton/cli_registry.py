@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Iterable, Literal, Mapping, NotRequired, TypedDict
 
+from vibebaton import RESOURCE_ROOT
 from . import credentials
 from .cli_runner import resolve_cli_binary  # contract: binary discovery (tests patch it here)
 from .config import BatonConfig, ProviderConfig
@@ -29,7 +30,7 @@ from .config import BatonConfig, ProviderConfig
 # A Studio, daemon or MCP process without a console would flash a terminal window for each child.
 _NO_WINDOW: dict[str, int] = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
 
-REGISTRY_PATH = Path(__file__).resolve().parents[2] / "presets" / "cli_registry.json"
+REGISTRY_PATH = RESOURCE_ROOT / "presets" / "cli_registry.json"
 SCHEMA_VERSION = 1
 
 REQUIRED_DRIVER_IDS = ("claude", "codex", "dsh", "gemini", "opencode", "aider", "qwen", "copilot")

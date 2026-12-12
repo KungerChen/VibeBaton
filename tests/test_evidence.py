@@ -80,6 +80,15 @@ class EvidenceTableTests(unittest.TestCase):
     def rows(self, events: list[dict]) -> dict:
         return evidence.derive_evidence(RFC, events)
 
+    def test_script_name_suffix_is_not_a_receipt_for_the_parent_script(self) -> None:
+        for citation, result in (("npm run test:e2e.", None), ("`npm run test:e2e`.", None),
+                                 ("npm run test.", "passed"), ("npm run test: must pass.", "passed")):
+            with self.subTest(citation=citation):
+                table = evidence.derive_evidence(
+                    "## Verification & Acceptance Criteria\n1. Run " + citation, [receipt(1, "npm run test", 0)],
+                )
+                self.assertEqual(table["criteria"][0]["result"], result)
+
     def test_three_states_and_only_receipts_count(self) -> None:
         table = self.rows([
             event(1, "task_changes", {"changed_files": ["greeting.txt", "docs/notes.md"]}, task_id="T1"),

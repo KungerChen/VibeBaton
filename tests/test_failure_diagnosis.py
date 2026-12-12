@@ -34,6 +34,19 @@ from vibebaton.panel_isolation import IsolatedTree, prepare_isolated_worktree, r
 from vibebaton.report import compute_run_limit_state
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 
+
+class InterruptedInvocationTests(unittest.TestCase):
+    def test_resume_uses_latest_invocation_for_the_same_milestone(self) -> None:
+        def call(index, milestone, key=None):
+            return {"id": index, "created_at": index, "actor": "worker:mock", "task_id": "T1",
+                    "milestone_id": milestone, "kind": "role_invoked" if key else "role_completed",
+                    "payload_json": json.dumps({"artifact_key": key} if key else {"status": "ok"})}
+
+        events = [call(1, "M1", "interrupted"), call(2, "M1", "retry"),
+                  call(3, "M2", "other"), call(4, "M1"), call(5, "M2")]
+        self.assertEqual([c["artifact_key"] for c in diagnosis._model_calls(events)], ["retry", "other"])
+
+
 VERIFY = "python -m unittest tests.test_api"
 EXECUTOR = "critical_executor:gpt-6.2-sol@max"
 # The lineup of run-20261204-181955-26e68a, reduced to the roles the target choice reads.

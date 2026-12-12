@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import tempfile
@@ -11,11 +12,12 @@ from typing import Any
 from unittest.mock import patch
 
 from tests.http_mock_server import MockChatCompletionsServer, MockResponse
-from vibebaton.cli_runner import CLIResult
+from vibebaton.cli_runner import CLIResult, parse_retry_after_seconds
 from vibebaton.config import HotReloadConfig
 from vibebaton.db import StateStore
 from vibebaton.engine import OrchestrationEngine
-from vibebaton.report import compute_run_telemetry, generate_battle_report
+from vibebaton.report import compute_run_limit_state, compute_run_telemetry, generate_battle_report
+from vibebaton.schemas import RunLimitPause, RunStatus
 
 
 _KEY_ENV = "VIBEBATON_ENGINE_TEST_KEY"
@@ -56,6 +58,7 @@ class TestHTTPProviderEngine(unittest.IsolatedAsyncioTestCase):
         config_path = self.repo / "baton.json"
         config_path.write_text(json.dumps({
             "daemon": {"default_stall_timeout_sec": 3, "default_hard_timeout_sec": 5},
+            "notifications": {"enabled": False}, "pricing": {"auto_sync": False},
             "providers": {
                 "gateway": {
                     "type": "http",
@@ -138,6 +141,116 @@ class TestHTTPProviderEngine(unittest.IsolatedAsyncioTestCase):
         payload = json.loads(self._event("role_completed")["payload_json"])
         self.assertEqual(payload["cost_usd"], 0.0)
         self.assertTrue({"prompt_tokens", "completion_tokens", "cached_tokens"}.isdisjoint(payload))
+        self.assertEqual(compute_run_telemetry(self.store, self.run_id)["billing"]["reported_calls"], 1)
+        self.assertEqual(self._limit_state()["usage"]["unreported_cost_invocations"], 0)
+
+    def _limit_state(self) -> dict[str, Any]:
+        return compute_run_limit_state(self.store.get_events(self.run_id, limit=-1))
+
+    async def test_missing_usage_with_known_pricing_leaves_cost_unknown(self) -> None:
+        responses = [MockResponse.from_json({
+            "choices": [{"message": {"content": "OK"}}], **extra,
+        }) for extra in ({}, {"usage": None}, {"usage": {}})]
+        with MockChatCompletionsServer(responses) as server:
+            engine = self._make_engine(server.base_url)
+            for _ in range(3):
+                result, _ = await self._invoke(engine)
+                self.assertEqual(result.status, "ok")
+                self.assertIsNone(result.cost_usd)
+        billing = compute_run_telemetry(self.store, self.run_id)["billing"]
+        self.assertEqual((billing["reported_calls"], billing["total_calls"]), (0, 3))
+        self.assertFalse(billing["has_exact_billing"])
+        self.assertIsNone(billing["total_cost_usd"])
+        self.assertEqual(self._limit_state()["usage"]["unreported_cost_invocations"], 3)
+
+    async def test_cost_limit_stops_at_ten_dimes_and_allows_a_new_allowance(self) -> None:
+        limits = {"max_reported_cost_usd": 1.0}
+        self.store.log_event(self.run_id, "limits_in_force", payload=limits)
+        with MockChatCompletionsServer([_completion(50000, 0, 0) for _ in range(11)]) as server:
+            engine = self._make_engine(server.base_url)
+            engine._limited_runs.add(self.run_id)
+            for _ in range(9):
+                await self._invoke(engine)
+            self.assertIsNone(self._limit_state()["reached"])
+            await self._invoke(engine)
+            with self.assertRaises(RunLimitPause):
+                await self._invoke(engine)
+            self.assertEqual(len(server.requests), 10)
+            self.assertEqual(self._limit_state()["reached"]["measured_value"], 1.0)
+            self.store.resume_run(self.run_id)
+            self.store.log_event(self.run_id, "limits_in_force", payload=limits)
+            await self._invoke(engine)
+            self.assertEqual(len(server.requests), 11)
+            self.assertEqual(self._limit_state()["usage"]["reported_cost_usd"], 0.1)
+
+    async def test_pause_interrupts_cooldown_before_dispatch(self) -> None:
+        engine = self._make_engine()
+        self.store.update_run_status(self.run_id, RunStatus.RUNNING)
+        self.store.trigger_provider_cooldown("gateway", [30], "rate limit")
+        with patch("vibebaton.engine.invoke_provider") as dispatch:
+            waiting = asyncio.create_task(self._invoke(engine))
+            await asyncio.sleep(0)
+            self._event("quota_cooldown_wait")
+            self.store.pause_run(self.run_id)
+            with self.assertRaises(RunLimitPause):
+                await asyncio.wait_for(waiting, timeout=2)
+            dispatch.assert_not_awaited()
+        self.assertNotIn("role_invoked", [e["kind"] for e in self.store.get_events(self.run_id)])
+
+    async def test_pause_while_saving_http_prompt_blocks_dispatch(self) -> None:
+        engine = self._make_engine()
+        write_text = Path.write_text
+
+        def save_and_pause(path: Path, *args: Any, **kwargs: Any) -> int:
+            written = write_text(path, *args, **kwargs)
+            self.store.pause_run(self.run_id)
+            return written
+
+        with patch.object(Path, "write_text", save_and_pause), patch(
+            "vibebaton.engine.invoke_provider", return_value=CLIResult("ok", 0, "", "", 0, []),
+        ) as dispatch:
+            with self.assertRaises(RunLimitPause):
+                await self._invoke(engine)
+            dispatch.assert_not_awaited()
+        self.assertNotIn("role_invoked", [e["kind"] for e in self.store.get_events(self.run_id)])
+
+    async def test_replan_drains_current_call_and_blocks_queued_call(self) -> None:
+        engine = self._make_engine()
+        started = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def busy(*args: Any, **kwargs: Any) -> CLIResult:
+            started.set()
+            await finish.wait()
+            return CLIResult("ok", 0, "Done", "", 1.0, [])
+
+        with patch("vibebaton.engine.invoke_provider", side_effect=busy) as dispatch:
+            current = asyncio.create_task(self._invoke(engine))
+            await asyncio.wait_for(started.wait(), timeout=2)
+            queued = asyncio.create_task(self._invoke(engine))
+            await asyncio.sleep(0)
+            self.store.request_run_stop(self.run_id)
+            finish.set()
+            self.assertEqual((await current)[0].status, "ok")
+            with self.assertRaises(RunLimitPause):
+                await asyncio.wait_for(queued, timeout=2)
+            dispatch.assert_awaited_once()
+        self._event("role_invoked")
+        self._event("role_completed")
+
+    async def test_retry_after_milliseconds_and_unit_boundaries(self) -> None:
+        for unit, expected in (("500ms", 0.5), ("500 milliseconds", 0.5), ("1 millisecond", 0.001),
+                               ("2 sec", 2), ("2 seconds", 2), ("2m", 120), ("2 minutes", 120),
+                               ("2 months", None), ("2something", None), ("2msx", None)):
+            with self.subTest(unit=unit):
+                self.assertEqual(parse_retry_after_seconds("try again in " + unit), expected)
+        response = MockResponse.from_json(
+            {"error": {"message": "try again in 500ms"}}, status=429, headers={"Retry-After": "invalid"},
+        )
+        with MockChatCompletionsServer([response]) as server:
+            result, _ = await self._invoke(self._make_engine(server.base_url))
+        self.assertEqual(result.retry_after_sec, 0.5)
+        self.assertEqual(json.loads(self._event("quota_rate_limited")["payload_json"])["wait_sec"], 0.5)
 
     async def test_http_retry_after_sets_provider_cooldown_and_audit_event(self) -> None:
         throttled = MockResponse.from_json(

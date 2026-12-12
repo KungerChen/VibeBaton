@@ -13,7 +13,7 @@ import os
 import re
 import stat
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 from . import git_ops
 from .db import StateStore
@@ -25,6 +25,10 @@ MAX_FILE_INLINE_LINES = 800
 MAX_INLINE_LINES = 6_000
 # Files whose patch the default response reads, in ranked order.
 MAX_INLINE_FILES = 200
+# Bound the combined old and new file sizes in a patch batch, even for a single very long line.
+_MAX_BATCH_BYTES = 4 * 1024 * 1024
+# Leave room for executable, options and quoting in Windows' command line.
+_MAX_BATCH_PATH_BYTES = 16_000
 # Characters kept of one diff line.
 MAX_LINE_CHARS = 2_000
 # Diff lines returned for one file loaded on its own.
@@ -206,20 +210,24 @@ def run_diff(store: StateStore, run: Mapping[str, Any], *, file: str | None = No
         if not files[0]["binary"]:
             files[0]["hunks"], files[0]["truncated"] = _patch(repo, base, head, files[0])
     else:
-        inline = patched = 0
+        pending: list[dict[str, Any]] = []
+        inline = 0
         overflow = False
         for entry in files:
             changed = entry["additions"] + entry["deletions"]
             # A binary file or one without changed lines reads no patch and takes no slot.
             reads_patch = not entry["binary"] and 0 < changed <= MAX_FILE_INLINE_LINES
-            if reads_patch and (inline + changed > MAX_INLINE_LINES or patched == MAX_INLINE_FILES):
+            if reads_patch and (inline + changed > MAX_INLINE_LINES or len(pending) == MAX_INLINE_FILES):
                 overflow = True
             if overflow or changed > MAX_FILE_INLINE_LINES:
                 entry["deferred"] = True
-            elif not entry["binary"]:
-                entry["hunks"], entry["truncated"] = _patch(repo, base, head, entry)
+            elif reads_patch:
+                pending.append(entry)
                 inline += changed
-                patched += reads_patch
+            elif not entry["binary"]:
+                entry["hunks"] = []
+        for batch in _patch_batches(repo, base, head, pending):
+            _load_batch(repo, base, head, batch)
     return {
         "run_id": run["id"], "base_sha": base, "head_sha": head, "totals": totals,
         "milestones": [
@@ -240,14 +248,85 @@ def _git_text(repo: Path, args: list[str]) -> str:
     return proc.stdout.decode("utf-8", errors="replace")
 
 
+_PATCH_OPTIONS = [
+    *_GIT_OPTIONS, "diff", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv", "-U3",
+    "--src-prefix=a/", "--dst-prefix=b/",
+]
+
+
 def _patch(repo: Path, base: str, head: str, entry: Mapping[str, Any]) -> tuple[list[dict[str, Any]], bool]:
     if entry["additions"] + entry["deletions"] == 0:
         return [], False  # an empty file added or deleted, or a mode change: Git prints no hunk
-    text = _git_text(repo, [
-        *_GIT_OPTIONS, "diff", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv", "-U3",
-        "--src-prefix=a/", "--dst-prefix=b/", base, head, "--", entry["path"],
-    ])
-    return parse_patch(text)
+    return parse_patch(_git_text(repo, [*_PATCH_OPTIONS, base, head, "--", entry["path"]]))
+
+
+def _patch_batches(
+    repo: Path, base: str, head: str, entries: list[dict[str, Any]],
+) -> Iterator[list[dict[str, Any]]]:
+    if len(entries) <= 1:
+        if entries:
+            yield entries
+        return
+
+    # Query just the selected blobs. Keep names that cannot be sent on a single line in their own batch.
+    requests = [
+        (entry["path"], sha) for entry in entries if "\n" not in entry["path"] and "\r" not in entry["path"]
+        for sha, absent in ((base, "added"), (head, "deleted")) if entry["status"] != absent
+    ]
+    sizes: dict[str, int] = {}
+    if requests:
+        proc = git_ops._run_git_bytes(
+            repo, ["cat-file", "--batch-check=%(objectsize)"],
+            input_bytes="".join(f"{sha}:{path}\n" for path, sha in requests).encode("utf-8"), check=False,
+        )
+        records = proc.stdout.splitlines()
+        if proc.returncode == 0 and len(records) == len(requests):
+            for (path, _), size in zip(requests, records):
+                sizes[path] = sizes.get(path, 0) + (int(size) if size.isdigit() else _MAX_BATCH_BYTES)
+
+    batch: list[dict[str, Any]] = []
+    content_size = command_size = 0
+    for entry in entries:
+        path = entry["path"]
+        size = sizes.get(path, _MAX_BATCH_BYTES)
+        arg_size = len(path.encode("utf-8")) + 3
+        if batch and (content_size + size > _MAX_BATCH_BYTES or command_size + arg_size > _MAX_BATCH_PATH_BYTES):
+            yield batch
+            batch = []
+            content_size = command_size = 0
+        batch.append(entry)
+        content_size += size
+        command_size += arg_size
+    if batch:
+        yield batch
+
+
+def _load_batch(repo: Path, base: str, head: str, entries: list[dict[str, Any]]) -> None:
+    if len(entries) > 1:
+        # Git emits its NUL-delimited raw records and patch sections in the same order.
+        # Do not split or unquote the filenames printed in the human-readable headers.
+        text = _git_text(repo, [
+            *_PATCH_OPTIONS, "--raw", "-z", "--patch", base, head, "--", *(entry["path"] for entry in entries),
+        ])
+        raw, _, patch = text.partition("\0\0")
+        fields = raw.split("\0")
+        starts = [match.start() for match in re.finditer(r"(?m)^diff --git ", patch)]
+        spans: dict[str, tuple[int, int]] = {}
+        position = 0
+        for info, path in zip(fields[::2], fields[1::2]):
+            end = position + (2 if info.endswith(" T") else 1)  # a type change prints delete and add sections
+            spans[path] = (position, end)
+            position = end
+        if position == len(starts) and all(entry["path"] in spans for entry in entries):
+            starts.append(len(patch))
+            for entry in entries:
+                start, end = spans[entry["path"]]
+                entry["hunks"], entry["truncated"] = parse_patch(patch[starts[start]:starts[end]])
+            return
+
+    # A single path needs no section matching. Also use it for unexpected Git output.
+    for entry in entries:
+        entry["hunks"], entry["truncated"] = _patch(repo, base, head, entry)
 
 
 def _rank(

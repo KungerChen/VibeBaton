@@ -54,6 +54,21 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.addCleanup(self.scan_patch.stop)
         self.enterContext(patch.dict(os.environ, {name: "" for name in brainstorm.OFFLINE_ENV_VARS}))
 
+    def test_session_limit_rejects_partial_update_and_protects_existing_oversize_file(self) -> None:
+        status, _ = self.put_session({"brainstorm": {"has_online_draft": True, "latest_rfc_draft": "x" * 1100000}})
+        self.assertEqual(status, 200)
+        path = self.repo / ".baton/guided/session.json"
+        saved = path.read_bytes()
+        self.assertEqual(self.put_session({"brainstorm": {
+            "messages": [{"role": "user", "content": "y" * 1000000}]}})[0], 400)
+        self.assertEqual(path.read_bytes(), saved)
+        oversized = saved + b" " * 1100000
+        path.write_bytes(oversized)
+        self.assertEqual(self.put_session({"open_drawer": None})[0], 500)
+        self.assertEqual(path.read_bytes(), oversized)
+        self.assertEqual(self._post("/api/guided/session/reset", {})[0], 200)
+        self.assertEqual(guided_session.load_session(self.repo), guided_session.default_session())
+
     def put_session(self, update: dict) -> tuple[int, dict]:
         status, _, body = self.send_json("/api/guided/session", {"session": update}, method="PUT")
         return status, body

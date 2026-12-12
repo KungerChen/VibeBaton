@@ -28,7 +28,6 @@ import {
   type RunDiffResponse,
   type RunEvidenceResponse,
   type RunTranslationsResponse,
-  type StashedWorktreeInfo,
 } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { useExpressionStyle } from '../../lib/expressionStyle';
@@ -349,6 +348,21 @@ function approvalError(approval: Extract<RunApproval, { state: 'failed' }>): Api
   return new ApiError(409, approval.error, { ...(approval.details ?? {}), code: approval.code });
 }
 
+/** The approval outcome and the local changes can require different actions. */
+function approvalStash(runId: string, value: unknown, failure?: Record<string, unknown>) {
+  const info = eventPayload(value);
+  const sha = stringField(info?.stash_sha);
+  const error = stringField(failure?.stash_restore_error);
+  // Failed approvals also record the stash when automatic restoration succeeded.
+  if (failure ? !error : !sha) return null;
+  return {
+    runId, sha, error,
+    fileCount: Array.isArray(info?.files) ? info.files.length : 0,
+    blocked: Boolean(error) || info?.restore_allowed === false,
+    guidance: stringField(failure?.stash_restore_guidance) ?? stringField(info?.restore_guidance),
+  };
+}
+
 function gateStart(gate: RunApprovalGate): GateStart {
   return {
     event_id: gate.event_id, index: gate.index, total: gate.total, command: gate.command,
@@ -578,15 +592,14 @@ export function useGuidedSignOffView({
   } | null>(null);
   const [nowSec, setNowSec] = useState(() => Date.now() / 1000);
   const trackedRun = tracked?.runId === runId ? tracked : null;
-  const busy = busyRuns.has(runId) || Boolean(trackedRun);
   const [completed, setCompleted] = useState<{ runId: string; result: FinalizeResult } | null>(null);
   const [outcome, setOutcome] = useState<{ runId: string; result: ApproveAndMergeResult } | null>(null);
-  const [stashed, setStashed] = useState<{ runId: string; info: StashedWorktreeInfo } | null>(null);
+  const [stashed, setStashed] = useState<ReturnType<typeof approvalStash>>(null);
   const [showAllDirty, setShowAllDirty] = useState(false);
   const [copiedStashCmd, setCopiedStashCmd] = useState(false);
   const [stashRestoreState, setStashRestoreState] = useState<{
     runId: string;
-    status: 'idle' | 'restoring' | 'restored' | 'conflict' | 'not_found' | 'error';
+    status: 'restoring' | 'restored' | 'conflict' | 'not_found' | 'blocked' | 'error';
     conflicts?: string[];
     errorMessage?: string;
   } | null>(null);
@@ -639,8 +652,11 @@ export function useGuidedSignOffView({
   const confirmation = pendingConfirmation?.runId === runId ? pendingConfirmation : null;
   const completedResult = completed?.runId === runId ? completed.result : null;
   const currentOutcome = outcome?.runId === runId ? outcome.result : null;
-  const currentStashed = stashed?.runId === runId ? stashed.info : null;
+  const currentStashed = stashed?.runId === runId ? stashed : null;
   const currentStashRestore = stashRestoreState?.runId === runId ? stashRestoreState : null;
+  const busy = busyRuns.has(runId) || Boolean(trackedRun) || currentStashRestore?.status === 'restoring';
+  const stashBlocked = currentStashed?.blocked || currentStashRestore?.status === 'blocked'
+    || completedResult?.action === 'rollback';
   const currentGuidance = guidance?.runId === runId ? guidance : null;
   const effectiveStatus = completedResult?.status ?? runStatus ?? context?.status ?? '';
   const isSuperseded = (staleRun?.runId === runId && staleRun.superseded) || runStatus === 'SUPERSEDED'
@@ -652,25 +668,36 @@ export function useGuidedSignOffView({
   const canApprove = !busy && !isStale && effectiveStatus === 'READY_FOR_FINAL_GATE'
     && context?.status === 'READY_FOR_FINAL_GATE';
   const canRevise = canApprove && Boolean(priorRfc?.trim() && onRequestRevision);
-  // The run's code changes, tagged with the run they belong to: an answer for another run never shows.
-  const [diffLoad, setDiffLoad] = useState<{ runId: string; diff: RunDiffResponse } | { runId: string; failure: unknown } | null>(null);
+  // Reverting a revision changes the result commit without changing the run ID.
+  const diffHead = context?.lineage.result_sha ?? null;
+  const lineagePending = !context && lineageError !== runId;
+  const [diffLoad, setDiffLoad] = useState<(
+    { runId: string; head: string | null } & ({ diff: RunDiffResponse } | { failure: unknown })
+  ) | null>(null);
   const diffLoaderRef = useRef(diffLoader);
   diffLoaderRef.current = diffLoader;
   const hasDiffLoader = Boolean(diffLoader);
   const [diffAttempt, setDiffAttempt] = useState(0);
   useEffect(() => {
-    // Hosts pass an inline loader; read it again only when the run changes, a loader appears or the user retries.
+    // Inline loaders change identity on every render. Read once per result, or on explicit retry.
     const load = diffLoaderRef.current;
-    if (!load) return undefined;
+    if (!load || lineagePending) return undefined;
     let active = true;
-    const operationRunId = runId;
-    load(operationRunId).then(
-      (loaded) => { if (active) setDiffLoad({ runId: operationRunId, diff: loaded }); },
-      (failure: unknown) => { if (active) setDiffLoad({ runId: operationRunId, failure }); },
+    const target = { runId, head: diffHead };
+    load(runId).then(
+      (diff) => {
+        if (!active) return;
+        if (diff.run_id !== runId || (diffHead && diff.head_sha !== diffHead)) {
+          setDiffLoad({ ...target, failure: new Error('Diff does not match the current run result.') });
+          return;
+        }
+        setDiffLoad({ ...target, diff });
+      },
+      (failure: unknown) => { if (active) setDiffLoad({ ...target, failure }); },
     );
     return () => { active = false; };
-  }, [runId, hasDiffLoader, diffAttempt]);
-  const currentDiffLoad = diffLoader && diffLoad?.runId === runId ? diffLoad : null;
+  }, [runId, diffHead, lineagePending, hasDiffLoader, diffAttempt]);
+  const currentDiffLoad = diffLoader && diffLoad?.runId === runId && diffLoad.head === diffHead ? diffLoad : null;
   const diff = currentDiffLoad && 'diff' in currentDiffLoad ? currentDiffLoad.diff : null;
   const diffFailure = currentDiffLoad && 'failure' in currentDiffLoad ? currentDiffLoad.failure : undefined;
   const diffNotice = currentDiffLoad && 'failure' in currentDiffLoad ? diffFailureNotice(diffFailure, locale) : null;
@@ -908,8 +935,11 @@ export function useGuidedSignOffView({
     if (!load) return undefined;
     let active = true;
     const operationRunId = runId;
+    const openedAt = opSeq.current;
     load(operationRunId).then((response) => {
-      if (active) handleApprovalRef.current(operationRunId, response.approval, true);
+      if (active && response.run_id === operationRunId && openedAt === opSeq.current) {
+        handleApprovalRef.current(operationRunId, response.approval, true);
+      }
     }, () => { /* A failed first read changes nothing: the approve button follows its usual rules. */ });
     return () => { active = false; };
   }, [runId, hasApprovalLoader]);
@@ -927,6 +957,11 @@ export function useGuidedSignOffView({
       clearTimeout(timer);
       load(operationRunId).then((response) => {
         if (stopped) return;
+        if (response.run_id !== operationRunId) {
+          setPollTrouble(operationRunId);
+          schedule();
+          return;
+        }
         setPollTrouble(null);
         handleApprovalRef.current(operationRunId, response.approval, false);
         if (response.approval?.state === 'running') schedule();
@@ -1027,9 +1062,7 @@ export function useGuidedSignOffView({
       setStaleRun({ runId: operationRunId, superseded: false });
       throw new Error('Invalid approval response. Refresh the run before retrying.');
     }
-    if (result.stashed && result.stashed.stash_sha) {
-      setStashed({ runId: operationRunId, info: result.stashed });
-    }
+    setStashed(approvalStash(operationRunId, result.stashed));
     const success: ApprovalSuccessResult = { ...result, action: 'approve', status: 'COMPLETED',
       merged_commit: result.merged_commit, changed_files: result.changed_files ?? [] };
     setOutcome({ runId: operationRunId, result: result.reintegrated
@@ -1051,6 +1084,9 @@ export function useGuidedSignOffView({
   }
 
   function showApprovalFailure(operationRunId: string, failure: unknown) {
+    if (failure instanceof ApiError && failure.data) {
+      setStashed(approvalStash(operationRunId, failure.data.stashed, failure.data));
+    }
     const failed = approvalFailure(failure);
     if (failed) setOutcome({ runId: operationRunId, result: failed });
     else showFailure(failure);
@@ -1079,8 +1115,14 @@ export function useGuidedSignOffView({
       return;
     }
     if (approval.state === 'succeeded') {
-      // On open or refresh the run is already COMPLETED; the approved view shows it without replaying.
-      if (!initial) {
+      // A refresh restores only the pending local changes. The host already handled completion.
+      if (initial) {
+        const { result } = approval;
+        if (result.run_id === operationRunId && result.action === 'approve' && result.status === 'COMPLETED'
+          && result.merged_commit && (!context?.mergedSha || context.mergedSha === result.merged_commit)) {
+          setStashed(approvalStash(operationRunId, result.stashed));
+        }
+      } else {
         void applyApprovalSuccess(operationRunId, approval.result).catch((failure) => {
           if (currentRun.current === operationRunId) showFailure(failure);
         });
@@ -1093,7 +1135,7 @@ export function useGuidedSignOffView({
       return;
     }
     setLastApproval({ runId: operationRunId, kind: 'interrupted', startedAt: approval.started_at ?? null });
-    if (approval.stashed?.stash_sha) setStashed({ runId: operationRunId, info: approval.stashed });
+    setStashed(approvalStash(operationRunId, approval.stashed));
   }
 
   async function approve(options?: { stashDirty?: boolean }) {
@@ -1255,8 +1297,11 @@ export function useGuidedSignOffView({
     }
   }
 
-  async function restoreStash(stashSha: string) {
+  async function restoreStash() {
+    const stashSha = currentStashed?.sha;
+    if (!stashSha || busy || stashBlocked || isStale || inFlight.current.has(runId)) return;
     const operationRunId = runId;
+    inFlight.current.add(operationRunId);
     setStashRestoreState({ runId: operationRunId, status: 'restoring' });
     try {
       await stashRestorer(stashSha);
@@ -1271,9 +1316,14 @@ export function useGuidedSignOffView({
         setStashRestoreState({ runId: operationRunId, status: 'conflict', conflicts });
       } else if (failure instanceof ApiError && failure.code === 'STASH_NOT_FOUND') {
         setStashRestoreState({ runId: operationRunId, status: 'not_found' });
+      } else if (failure instanceof ApiError && failure.code === 'STASH_CHECKOUT_CHANGED') {
+        setStashRestoreState({ runId: operationRunId, status: 'blocked',
+          errorMessage: stringField(failure.data?.guidance) ?? failure.message });
       } else {
         setStashRestoreState({ runId: operationRunId, status: 'error', errorMessage: localizeGuidedError(failure, locale) });
       }
+    } finally {
+      inFlight.current.delete(operationRunId);
     }
   }
 
@@ -1520,43 +1570,6 @@ export function useGuidedSignOffView({
                   <p>{locale === 'zh' ? '基准分支在运行期间发生变化；本次结果已与新基准整合。'
                     : 'The base branch advanced during this run; the result was integrated with the updated base.'}</p>
                 ) : null}
-                {currentStashed ? (
-                  <div className="guided-sign-off__stash-banner" data-stash-status={currentStashRestore?.status ?? 'pending'}>
-                    {currentStashRestore?.status === 'restored' ? (
-                      <p>{m3.signOff.dirtyWorktree.stashRestored}</p>
-                    ) : currentStashRestore?.status === 'conflict' ? (
-                      <>
-                        <p>{m3.signOff.dirtyWorktree.stashConflict}</p>
-                        {currentStashRestore.conflicts?.length ? (
-                          <ul className="guided-sign-off__dirty-list">
-                            {currentStashRestore.conflicts.map((path) => (
-                              <li key={path}><code data-term-skip="true">{path}</code></li>
-                            ))}
-                          </ul>
-                        ) : null}
-                      </>
-                    ) : currentStashRestore?.status === 'not_found' ? (
-                      <p>{m3.signOff.dirtyWorktree.stashNotFound}</p>
-                    ) : (
-                      <>
-                        <p>{m3.signOff.dirtyWorktree.stashedNotice(currentStashed.files.length)}</p>
-                        {currentStashRestore?.status === 'error' && currentStashRestore.errorMessage ? (
-                          <p>{currentStashRestore.errorMessage}</p>
-                        ) : null}
-                        <Button
-                          variant="secondary"
-                          size="xs"
-                          disabled={currentStashRestore?.status === 'restoring'}
-                          onClick={() => void restoreStash(currentStashed.stash_sha)}
-                        >
-                          {currentStashRestore?.status === 'restoring'
-                            ? m3.signOff.dirtyWorktree.restoringStash
-                            : m3.signOff.dirtyWorktree.restoreStash}
-                        </Button>
-                      </>
-                    )}
-                  </div>
-                ) : null}
               </>
             ) : currentOutcome.kind === 'dirty_worktree' ? (
               <>
@@ -1650,15 +1663,53 @@ export function useGuidedSignOffView({
         : lastApproval?.runId === runId && lastApproval.kind === 'interrupted' ? (
           <div className="guided-sign-off__notice" role="status" data-approval-state="interrupted">
             <p>{m3.signOff.background.interrupted}</p>
-            {currentStashed && currentStashRestore?.status !== 'restored' ? (
-              <Button variant="secondary" size="xs" disabled={currentStashRestore?.status === 'restoring'}
-                onClick={() => void restoreStash(currentStashed.stash_sha)}>
-                {currentStashRestore?.status === 'restoring'
-                  ? m3.signOff.dirtyWorktree.restoringStash : m3.signOff.dirtyWorktree.restoreStash}
-              </Button>
-            ) : currentStashRestore?.status === 'restored' ? <p>{m3.signOff.dirtyWorktree.stashRestored}</p> : null}
           </div>
         ) : null}
+      {currentStashed && !trackedRun ? (
+        <div className="guided-sign-off__notice guided-sign-off__stash-banner"
+          role={stashBlocked || currentStashRestore?.status === 'conflict' ? 'alert' : 'status'}
+          data-stash-status={currentStashRestore?.status ?? (stashBlocked ? 'blocked' : 'pending')}>
+          {currentStashRestore?.status === 'restored' ? (
+            <p>{m3.signOff.dirtyWorktree.stashRestored}</p>
+          ) : currentStashRestore?.status === 'not_found' ? (
+            <p>{m3.signOff.dirtyWorktree.stashNotFound}</p>
+          ) : (
+            <>
+              {currentStashed.sha && <code data-term-skip="true">stash {currentStashed.sha}</code>}
+              {currentStashRestore?.status === 'conflict' ? (
+                <>
+                  <p>{m3.signOff.dirtyWorktree.stashConflict}</p>
+                  {currentStashRestore.conflicts?.length ? (
+                    <ul className="guided-sign-off__dirty-list">
+                      {currentStashRestore.conflicts.map((path) => (
+                        <li key={path}><code data-term-skip="true">{path}</code></li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </>
+              ) : stashBlocked ? (
+                <>
+                  {currentStashed.error && <p>{currentStashed.error}</p>}
+                  <p>{currentStashRestore?.errorMessage ?? currentStashed.guidance}</p>
+                  <p>{locale === 'zh' ? '请在原工作区核对当前分支和暂存记录，解决冲突后再恢复本地改动。'
+                    : 'Check the branch and stash in the original workspace. Resolve any conflicts before restoring local changes.'}</p>
+                  <code data-term-skip="true">git status</code>
+                  <code data-term-skip="true">git stash list --format="%H %gs"</code>
+                </>
+              ) : (
+                <>
+                  <p>{m3.signOff.dirtyWorktree.stashedNotice(currentStashed.fileCount)}</p>
+                  {currentStashRestore?.errorMessage && <p>{currentStashRestore.errorMessage}</p>}
+                  <Button variant="secondary" size="xs" disabled={busy || isStale} onClick={() => void restoreStash()}>
+                    {currentStashRestore?.status === 'restoring'
+                      ? m3.signOff.dirtyWorktree.restoringStash : m3.signOff.dirtyWorktree.restoreStash}
+                  </Button>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      ) : null}
       {completedResult?.action === 'rollback' ? (
         <p className="guided-sign-off__done" role="status">{m3.rollback.restored}: <code data-term-skip="true">{completedResult.restored_to}</code></p>
       ) : null}

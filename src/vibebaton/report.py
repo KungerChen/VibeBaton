@@ -7,6 +7,7 @@ import math
 import re
 import time
 from collections import defaultdict, deque
+from decimal import Decimal
 from typing import Any, NotRequired, TypedDict
 
 from . import pricing
@@ -350,7 +351,7 @@ def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
 
     invocations = 0
     raw_duration_sec = 0.0
-    raw_cost_usd = 0.0
+    raw_cost_usd = Decimal(0)
     unreported_cost_invocations = 0
     for event in events:
         if int(event["id"]) <= baseline_event_id:
@@ -375,7 +376,7 @@ def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
                 continue
             cost_val = _parse_cost_usd(payload.get("cost_usd"))
             if cost_val is not None:
-                raw_cost_usd += cost_val
+                raw_cost_usd += Decimal(str(cost_val))
             else:
                 unreported_cost_invocations += 1
 
@@ -383,7 +384,7 @@ def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
         "invocations": invocations,
         "model_duration_sec": round(raw_duration_sec, 3),
         "model_minutes": round(raw_duration_sec / 60.0, 4),
-        "reported_cost_usd": round(raw_cost_usd, 6),
+        "reported_cost_usd": round(float(raw_cost_usd), 6),
         "unreported_cost_invocations": unreported_cost_invocations,
     }
 
@@ -408,7 +409,7 @@ def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
             }
         elif (
             limits["max_reported_cost_usd"] > 0
-            and raw_cost_usd >= limits["max_reported_cost_usd"]
+            and raw_cost_usd >= Decimal(str(limits["max_reported_cost_usd"]))
         ):
             reached = {
                 "limit": "max_reported_cost_usd",

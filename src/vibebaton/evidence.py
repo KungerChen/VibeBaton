@@ -628,6 +628,9 @@ def _command_ends_cleanly(text: str, end: int) -> bool:
     char = text[end]
     if char.isalnum() or char == "_":
         return False
+    if char == ":":
+        # npm script names such as test:e2e must match the whole command.
+        return end + 1 == len(text) or text[end + 1].isspace()
     if char in "./\\-":
         if char != ".":
             return False

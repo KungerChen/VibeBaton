@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Literal, cast
 
+from vibebaton import RESOURCE_ROOT
 from . import pricing
 from .config import PricingSettings, ProviderConfig
 from .model_speed import split_speed
@@ -419,7 +420,8 @@ def parse_cli_output_and_usage(
 
 
 _RETRY_AFTER_RE = re.compile(
-    r"(?:retry|try again|wait|reset)\s*(?:after|in)?\s*(\d+)\s*(s|sec|secs|seconds|m|min|mins|minutes)",
+    r"(?:retry|try again|wait|reset)\s*(?:after|in)?\s*(\d+)\s*"
+    r"(milliseconds?|ms|seconds?|secs?|s|minutes?|mins?|m)\b",
     re.IGNORECASE,
 )
 
@@ -430,6 +432,8 @@ def parse_retry_after_seconds(text: str) -> float | None:
         return None
     amount = int(match.group(1))
     unit = match.group(2).lower()
+    if unit == "ms" or unit.startswith("millisecond"):
+        return amount / 1000
     if unit.startswith("m"):
         return float(amount * 60)
     return float(amount)
@@ -592,7 +596,7 @@ def format_command_template(
         "workdir": str(workdir),
         "prompt_file": str(prompt_file),
         "output_file": str(output_file),
-        "package_root": str(Path(__file__).resolve().parents[2]),
+        "package_root": str(RESOURCE_ROOT),
         "prompt": prompt_arg,
     }
     placeholder_re = re.compile(r"\{(" + "|".join(re.escape(k) for k in mapping) + r")\}")

@@ -60,6 +60,91 @@ class EngineHarness(unittest.IsolatedAsyncioTestCase):
         return run_id, await self.engine.execute_run(run_id)
 
 
+class PlannerCooldownTests(EngineHarness):
+    async def _start_waiting_planner(self) -> tuple[str, asyncio.Task[RunStatus]]:
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        config["roles"]["tactical_planner"] = config["roles"]["bulk_worker"]
+        self.config_path.write_text(json.dumps(config), encoding="utf-8")
+        run_id = self.store.create_run(self.repo, self.rfc_path)
+        self.store.trigger_provider_cooldown("worker", [600], "rate limited")
+        running = asyncio.create_task(self.engine.execute_run(run_id))
+        await asyncio.sleep(0)
+        self.assertIn("quota_cooldown_wait", [e["kind"] for e in self.store.get_events(run_id)])
+        return run_id, running
+
+    async def test_pause_interrupts_planner_without_failing_run(self) -> None:
+        run_id, running = await self._start_waiting_planner()
+        self.store.pause_run(run_id)
+        self.assertEqual(await asyncio.wait_for(running, 3), RunStatus.PAUSED)
+        self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.PAUSED)
+        self.cli.assert_not_awaited()
+
+    async def test_stop_for_replan_settles_waiting_planner_without_dispatch(self) -> None:
+        run_id, running = await self._start_waiting_planner()
+        await self.engine.stop_run_for_replan(run_id, timeout_sec=3)
+        self.assertEqual(await running, RunStatus.PAUSED)
+        self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.SUPERSEDED)
+        self.cli.assert_not_awaited()
+
+
+class ResumePlanTests(EngineHarness):
+    def setUp(self) -> None:
+        super().setUp()
+        self.plan = PlanDAG("v1", "M", [
+            MilestoneSpec("M1", "First", tasks=[TaskSpec("A", "One"), TaskSpec("B", "Two")]),
+            MilestoneSpec("M2", "Second", tasks=[TaskSpec("C", "Three")]),
+        ])
+        self.path = self.repo / "plan.json"
+        self.path.write_text(json.dumps(self.plan.to_dict()), encoding="utf-8")
+        self.run_id = self.store.create_run(self.repo, self.rfc_path, plan_path=self.path)
+        self.store.register_plan(self.run_id, self.plan)
+        self.store.update_task(self.run_id, "A", status=TaskStatus.PASSED)
+        self.store.pause_run(self.run_id)
+
+    async def test_resume_rejects_removed_task_before_milestone_gate(self) -> None:
+        self.plan.milestones[0].tasks.pop(0)
+        self.path.write_text(json.dumps(self.plan.to_dict()), encoding="utf-8")
+        with patch.object(self.engine, "_run_milestone_gate_and_review", return_value=True) as gate:
+            self.assertEqual(await self.engine.resume_run(self.run_id), RunStatus.FAILED)
+            gate.assert_not_awaited()
+        self.assertIn("replan", self.store.get_run(self.run_id)["summary"])
+        self.assertEqual(self.store.get_task(self.run_id, "B")["status"], TaskStatus.PENDING)
+        self.cli.assert_not_awaited()
+
+    async def test_resume_rejects_changed_dependencies_membership_or_milestone_order(self) -> None:
+        self.store.resume_run(self.run_id)
+        for change in ("dependency", "membership", "order"):
+            with self.subTest(change=change):
+                plan = PlanDAG.from_dict(self.plan.to_dict())
+                first, second = plan.milestones
+                if change == "dependency":
+                    first.tasks[1].depends_on = ["A"]
+                elif change == "membership":
+                    second.tasks.append(first.tasks.pop())
+                else:
+                    plan.milestones.reverse()
+                self.path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "replan"):
+                    await self.engine._ensure_plan(self.run_id, self.store.get_run(self.run_id), "# Demo", {})
+
+    async def test_resume_allows_old_defaults_model_changes_and_dependency_reordering(self) -> None:
+        old_spec = self.plan.milestones[0].tasks[1].to_dict()
+        del old_spec["depends_on"]
+        self.store.update_task(self.run_id, "B", spec_json=json.dumps(old_spec))
+        spec = self.plan.milestones[1].tasks[0]
+        spec.depends_on = ["B", "A"]
+        self.store.update_task(self.run_id, "C", spec_json=json.dumps(spec.to_dict()))
+        spec.depends_on.reverse()
+        self.store.log_event(self.run_id, "node_model_updated", task_id="B", milestone_id="M1", payload={
+            "node_kind": "task", "target_id": "B", "execute_model": "worker:new", "review_model": None,
+        })
+        self.plan.milestones[0].tasks[1].assigned_model = "worker:new"
+        self.path.write_text(json.dumps(self.plan.to_dict()), encoding="utf-8")
+        self.store.resume_run(self.run_id)
+        loaded = await self.engine._ensure_plan(self.run_id, self.store.get_run(self.run_id), "# Demo", {})
+        self.assertEqual(loaded.milestones[0].tasks[1].assigned_model, "worker:new")
+
+
 class SchedulerPollIntervalTests(EngineHarness):
     async def test_scheduler_wakes_at_the_configured_poll_interval(self) -> None:
         async def slow_worker(*args: object, **kwargs: object) -> CLIResult:

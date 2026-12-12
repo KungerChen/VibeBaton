@@ -63,6 +63,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict
 
+from vibebaton import RESOURCE_ROOT
 from . import model_catalog
 from .cli_runner import CLIResult
 from .config import BatonConfig, FallbackTarget, PanelMemberConfig, PanelSettings, build_model_catalog
@@ -119,7 +120,7 @@ _CITATION_LINE_SUFFIX_RE = re.compile(r":(\d+)(-\d+)?(:\d+)?$|#L\d+(-L?\d+)?$")
 _CITATION_PATH_RE = re.compile(r"[A-Za-z0-9_.\-/~@+:]+$")
 _DECISIONS_MARKER_RE = re.compile(r"^##[ \t]+Consultation Decisions[ \t]*\r?$", re.MULTILINE)
 _DECISIONS_FENCE_RE = re.compile(r"\s*(?:`{3,}|~{3,})[A-Za-z0-9_.-]*\s*$")
-_PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+_PACKAGE_ROOT = RESOURCE_ROOT
 
 
 @dataclass

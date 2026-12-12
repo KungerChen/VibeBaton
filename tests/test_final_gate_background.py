@@ -1117,6 +1117,21 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
         self.assertEqual(_git(self.repo, "rev-parse", "main"), result_sha)
         self.assertEqual(self.store.get_run(run_id)["status"], "COMPLETED")
 
+        _git(self.repo, "switch", "-c", "other")
+        approval_url = f"/api/runs/{run_id}/approval"
+        pending = self._get(approval_url)[1]["approval"]["result"]["stashed"]
+        self.assertFalse(pending["restore_allowed"])
+        self.assertIn("refs/heads/main", pending["restore_guidance"])
+        restore = "/api/workspace/stash/restore"
+        payload = {"stash_sha": stashed["stash_sha"]}
+        status, body = self._post(restore, payload)
+        self.assertEqual((status, body.get("code")), (409, "STASH_CHECKOUT_CHANGED"))
+        self.assertFalse(local.exists())
+        _git(self.repo, "switch", "main")
+        self.assertEqual(self._post(restore, payload)[0], 200)
+        self.assertEqual(local.read_text(encoding="utf-8"), "local work")
+        self.assertIsNone(self._get(approval_url)[1]["approval"]["result"]["stashed"])
+
     def test_interrupted_approval_and_dead_executor_lock_allow_reapproval(self) -> None:
         run_id = self.launch()
         result_sha = self.commit_run(run_id, "feature.txt", "approved feature\n")

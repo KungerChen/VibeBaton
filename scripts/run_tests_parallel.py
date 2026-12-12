@@ -76,9 +76,16 @@ def main():
         paths = [tests_dir / f"{Path(m).stem}.py" for m in args.modules]
     else:
         paths = list(tests_dir.glob("test_*.py"))
+    if not paths:
+        parser.error(f"No test_*.py modules found in {tests_dir}")
     paths.sort(key=lambda p: p.stat().st_size, reverse=True)  # heaviest first keeps the tail short
 
     env = dict(os.environ)
+    # On Windows patch.dict restores an empty value as a missing variable. A later
+    # Git command then rejects the entire inherited sequence of configuration pairs.
+    if sys.platform == "win32" and any(key.startswith("GIT_CONFIG_VALUE_") and not value
+                                       for key, value in env.items()):
+        env["GIT_CONFIG_COUNT"] = "0"
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(root / "src"), env.get("PYTHONPATH")]))
 
     started = time.monotonic()

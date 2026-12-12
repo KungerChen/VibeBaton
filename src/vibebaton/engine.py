@@ -21,6 +21,7 @@ from itertools import count, takewhile
 from pathlib import Path, PureWindowsPath
 from typing import Any, Iterator, TypedDict, TypeVar
 
+from vibebaton import RESOURCE_ROOT
 from . import diagnosis, evidence, handoff, plan_lint, pricing, scene_mode
 from .allocation import compute_step_up_target, parse_model_spec, resolve_task_allocation
 from .approval_policy import ApprovalPolicy, derive_preset, normalize_gates, resolve_launch_policy
@@ -500,7 +501,7 @@ class OrchestrationEngine:
         self.repo_path = repo_path.resolve()
         self.config_loader = config_loader
         self.store = store
-        self.package_root = (package_root or Path(__file__).resolve().parents[2]).resolve()
+        self.package_root = (package_root or RESOURCE_ROOT).resolve()
         self.credentials_path = credentials_path
         self.notifier = notifier if notifier is not None else AttentionNotifier(credentials_path=self.credentials_path)
         self._attention_run_id: str | None = None
@@ -981,17 +982,29 @@ class OrchestrationEngine:
                 return resolved.read_text(encoding="utf-8")
         return ""
 
+    def _check_dispatch_pause(self, run_id: str) -> None:
+        if self.store.get_run(run_id)["status"] == RunStatus.PAUSED or self.store.is_stop_requested(run_id):
+            raise RunLimitPause()
+
+    async def _wait_provider_cooldown(self, run_id: str, provider: str, remaining: float) -> None:
+        # Interrupt long waits without logging the same cooldown on each poll.
+        while remaining > 0:
+            await asyncio.sleep(min(remaining, 0.5))
+            self._check_dispatch_pause(run_id)
+            remaining = self.store.get_provider_cooldown(provider)
+
     async def _dispatch_provider(
         self, run_id: str, cfg: BatonConfig, role_name: str, active_provider: ProviderConfig,
         active_model: str, full_prompt: str, workdir: Path, artifact_key: str, *,
         record_role: bool, task_id: str | None = None, milestone_id: str | None = None,
-        respect_pause: bool = False, skip_on_cooldown: bool = False, preserve_artifacts: bool = False,
+        skip_on_cooldown: bool = False, preserve_artifacts: bool = False,
         recover_cli_startup_errors: bool = False,
     ) -> CLIResult | None:
         """Check limits, dispatch under the provider's slot and record the actual attempt."""
         rt_dir = self._runtime_dir(run_id)
         prompt_file = rt_dir / "prompts" / f"{artifact_key}.md"
         async with self._provider_slot(active_provider):
+            self._check_dispatch_pause(run_id)
             # Another in-flight request may set or extend the cooldown while this call waits.
             if skip_on_cooldown and self.store.get_provider_cooldown(active_provider.name) > 0:
                 return None
@@ -1012,7 +1025,7 @@ class OrchestrationEngine:
                 try:
                     if cooldown >= cfg.notifications.on_long_cooldown_sec > 0:
                         await asyncio.gather(
-                            asyncio.sleep(cooldown),
+                            self._wait_provider_cooldown(run_id, active_provider.name, cooldown),
                             self._emit_attention(
                                 run_id, "long_cooldown", "warning", "Provider quota cooldown", message,
                                 "The run will retry automatically after the cooldown.",
@@ -1020,15 +1033,13 @@ class OrchestrationEngine:
                             ),
                         )
                     else:
-                        await asyncio.sleep(cooldown)
+                        await self._wait_provider_cooldown(run_id, active_provider.name, cooldown)
                 finally:
                     if self._attention_run_id == run_id:
                         self._notified_episodes.discard(("long_cooldown", milestone_id or "", task_id or ""))
                     if task is not None:
                         self.store.update_task(run_id, task["id"], status=task["status"])
 
-            if respect_pause and self.store.get_run(run_id)["status"] == RunStatus.PAUSED:
-                raise RunLimitPause()
             if run_id in self._limited_runs:
                 state = compute_run_limit_state(self.store.get_events(run_id, limit=-1))
                 if state["reached"] is not None:
@@ -1055,6 +1066,16 @@ class OrchestrationEngine:
                         stream.write(full_prompt)
                     break
             output_file = rt_dir / "out" / f"{artifact_key}.json"
+            transport_model = active_model
+            effort: str | None = None
+            if active_provider.type == "http":
+                transport_model, _, effort_suffix = active_model.partition("@")
+                effort = effort_suffix or None
+                # The CLI runner saves the prompt itself; HTTP calls need it saved here.
+                if not preserve_artifacts:
+                    prompt_file.parent.mkdir(parents=True, exist_ok=True)
+                    prompt_file.write_text(full_prompt, encoding="utf-8")
+            self._check_dispatch_pause(run_id)
             if record_role:
                 self.store.log_event(
                     run_id,
@@ -1066,15 +1087,6 @@ class OrchestrationEngine:
                     # Names this call's prompt and output files under the run directory.
                     payload={"artifact_key": artifact_key},
                 )
-            transport_model = active_model
-            effort: str | None = None
-            if active_provider.type == "http":
-                transport_model, _, effort_suffix = active_model.partition("@")
-                effort = effort_suffix or None
-                # The CLI runner saves the prompt itself; HTTP calls need it saved here.
-                if not preserve_artifacts:
-                    prompt_file.parent.mkdir(parents=True, exist_ok=True)
-                    prompt_file.write_text(full_prompt, encoding="utf-8")
             res = await invoke_provider(
                 active_provider,
                 model=transport_model,
@@ -1918,7 +1930,6 @@ class OrchestrationEngine:
             res = await self._dispatch_provider(
                 run_id, cfg, artifact_key, active, target_model, prompt, cwd, artifact_key,
                 record_role=panel_cfg is not None or run_id in self._limited_runs,
-                respect_pause=panel_cfg is not None,
             )
             assert res is not None  # Panel calls wait for cooldowns.
             if res.status == "rate_limited":
@@ -2037,8 +2048,26 @@ class OrchestrationEngine:
         if plan_path_str:
             raw = json.loads(Path(plan_path_str).read_text(encoding="utf-8"))
             plan = PlanDAG.from_dict(raw)
-            if not self.store.get_milestones(run_id):
+            registered = self.store.get_milestones(run_id)
+            if not registered:
                 self.store.register_plan(run_id, plan)
+            else:
+                # The scheduler uses persisted task states. Model choices may change on
+                # resume, but every task must still belong to the same dependency graph.
+                stored_tasks = {
+                    (row["milestone_id"], row["id"]): set(json.loads(row["spec_json"]).get("depends_on", []))
+                    for row in self.store.get_tasks(run_id)
+                }
+                planned_tasks = {
+                    (milestone.id, task.id): set(task.depends_on)
+                    for milestone in plan.milestones for task in milestone.tasks
+                }
+                if ([row["id"] for row in registered] != [m.id for m in plan.milestones]
+                        or stored_tasks != planned_tasks):
+                    raise SchemaValidationError(
+                        "Milestone order, task IDs or dependencies differ from the registered plan. "
+                        "Restore the original plan or replan before resuming."
+                    )
             self._lint_registered_plan(run_id, plan)
             return plan
 
@@ -2196,7 +2225,7 @@ class OrchestrationEngine:
                         )
                     return False
 
-                if len(done_ids) == len(tasks_by_id):
+                if done_ids == tasks_by_id.keys():
                     break
 
                 # Schedule all ready tasks whose dependencies are satisfied

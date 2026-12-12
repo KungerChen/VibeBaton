@@ -196,7 +196,7 @@ def _validated_session_path(repo_path: str | Path) -> Path:
     return path
 
 
-def load_session(repo_path: str | Path) -> GuidedSession:
+def load_session(repo_path: str | Path, *, strict_size: bool = False) -> GuidedSession:
     """Load a workspace session; missing or corrupt documents yield defaults.
 
     Other filesystem errors propagate so callers can distinguish unreadable
@@ -207,7 +207,9 @@ def load_session(repo_path: str | Path) -> GuidedSession:
         with path.open("rb") as stream:
             raw = stream.read(_MAX_SESSION_BYTES + 1)
         if len(raw) > _MAX_SESSION_BYTES:
-            raise ValueError("Guided session document exceeds maximum size")
+            if strict_size:
+                raise OSError("Saved session exceeds 2 MiB. Back up .baton/guided/session.json before resetting.")
+            return default_session()
         return _normalize_session(
             json.loads(raw.decode("utf-8"), parse_constant=_invalid_json_constant)
         )
@@ -228,6 +230,8 @@ def save_session(repo_path: str | Path, session: GuidedSession) -> None:
             json.dump(document, stream, ensure_ascii=False, indent=2, allow_nan=False)
             stream.write("\n")
             stream.flush()
+            if os.fstat(stream.fileno()).st_size > _MAX_SESSION_BYTES:
+                raise ValueError("Guided session exceeds 2 MiB. Shorten the draft or conversation before saving.")
             os.fsync(stream.fileno())
         path = _validated_session_path(repo_path)
         os.replace(temp_path, path)

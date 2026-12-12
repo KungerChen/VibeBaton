@@ -45,6 +45,9 @@ function response(approval: RunApproval | null, runId = 'run-42'): RunApprovalRe
   return { run_id: runId, approval };
 }
 
+const stashed = { stash_sha: '1'.repeat(40), files: ['notes.md'], message: 'local work' };
+const dirty = en.m3.signOff.dirtyWorktree;
+
 const running = (approvalId = 'a1', extra: Partial<Extract<RunApproval, { state: 'running' }>> = {}): RunApproval => ({
   approval_id: approvalId, state: 'running', started_at: 1, result_sha: C, phase: 'integrating', ...extra,
 });
@@ -167,6 +170,70 @@ describe('background approval on the sign-off page', () => {
     expect(html()).toContain('data-outcome="gate_failed"');
     expect(html()).toContain('boom');
     expect(button(approveMain).props.disabled).toBe(false);
+  });
+
+  test('a refreshed approval exposes the remaining stash without replaying completion or restoration', async () => {
+    const stashRestorer = vi.fn(async (sha: string) => ({ ok: true as const, restored: true as const, stash_sha: sha }));
+    const approvalLoader = async () => response({
+      approval_id: 'a1', state: 'succeeded', result: { ...succeededResult(), stashed },
+    });
+    await mount({ approvalLoader, stashRestorer, runStatus: 'COMPLETED', lineage: { ...lineage, status: 'COMPLETED', mergedSha: M } });
+    expect(html()).toContain(en.m3.signOff.merged);
+    expect(html()).toContain(stashed.stash_sha);
+    expect(props.onFinalized).not.toHaveBeenCalled();
+    expect(stashRestorer).not.toHaveBeenCalled();
+    await click(dirty.restoreStash);
+    expect(stashRestorer).toHaveBeenCalledExactlyOnceWith(stashed.stash_sha);
+    expect(html()).toContain(dirty.stashRestored);
+    expect(html()).not.toContain(dirty.restoreStash);
+  });
+
+  test('a failed automatic restoration shows the stash and guidance independently of the gate failure', async () => {
+    const details = {
+      gates: [{ ...passedGate, passed: false, exit_code: 1 }], stashed,
+      stash_restore_error: 'The checkout changed.', stash_restore_guidance: 'Inspect the original branch.',
+    };
+    const failed = response({ approval_id: 'a1', state: 'failed', code: 'GATE_FAILED', error: 'Gate failed', details });
+    const stashRestorer = vi.fn();
+    await mount({ approvalLoader: async () => failed, stashRestorer });
+    expect(html()).toContain('data-outcome="gate_failed"');
+    expect(html()).toContain(details.stash_restore_error);
+    expect(html()).toContain(details.stash_restore_guidance);
+    expect(html()).toContain(stashed.stash_sha);
+    expect(html()).not.toContain(dirty.restoreStash);
+    expect(stashRestorer).not.toHaveBeenCalled();
+  });
+
+  test('a failed approval with successful automatic recovery never offers the old stash', async () => {
+    const approvalLoader = async () => response({
+      approval_id: 'a1', state: 'failed', code: 'GATE_FAILED', error: 'Gate failed', details: { gates: [], stashed },
+    });
+    await mount({ approvalLoader });
+    expect(html()).toContain('data-outcome="gate_failed"');
+    expect(html()).not.toContain('stash-banner');
+  });
+
+  test('a blocked stash offers guidance only, including when the checkout changed after the page opened', async () => {
+    const guidance = 'Review the checkout before restoring.';
+    const approvalLoader = vi.fn().mockResolvedValueOnce(response(running())).mockResolvedValue(response({
+      approval_id: 'a1', state: 'succeeded', result: { ...succeededResult(), stashed },
+    }));
+    const stashRestorer = vi.fn(async () => {
+      throw new ApiError(409, 'Checkout moved', { code: 'STASH_CHECKOUT_CHANGED', guidance });
+    });
+    const rerender = await mount({ approvalLoader, stashRestorer });
+    await click(dirty.restoreStash);
+    expect(html()).toContain(guidance);
+    expect(html()).not.toContain(dirty.restoreStash);
+    const blocked = { ...stashed, restore_allowed: false, restore_guidance: guidance };
+    await rerender({ runId: 'run-other', approvalLoader: async () => response(null, 'run-other') });
+    await rerender({ runId: 'run-42', runStatus: 'COMPLETED', approvalLoader: async () => response({
+      approval_id: 'a1', state: 'succeeded', result: { ...succeededResult(), stashed: blocked },
+    }) });
+    expect(html()).toContain(guidance);
+    expect(html()).toContain(stashed.stash_sha);
+    expect(html()).not.toContain(dirty.restoreStash);
+    expect(stashRestorer).toHaveBeenCalledOnce();
   });
 
   test('an interrupted approval read on open is explained and leaves approve available', async () => {

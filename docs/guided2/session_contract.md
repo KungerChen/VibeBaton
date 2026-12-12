@@ -190,8 +190,11 @@ These routes use the server's currently selected workspace. A stored
 Session writes recursively merge object fields; arrays replace their previous
 values. Within `workflow.lineup.roles` and `model_overrides`, entries merge,
 an entry with `null` removes that entry, and `{}` clears the map. Unknown fields survive.
-Invalid writes return `400 {"error": string}` and leave the stored document
-unchanged. Once an online draft exists, a partial write cannot clear its flag
+The merged document, including JSON formatting, must fit in 2 MiB of UTF-8.
+Invalid or oversized writes return `400 {"error": string}` and leave the stored
+document unchanged. If a previously saved document already exceeds the limit,
+Studio reports a session I/O error until the file is recovered or explicitly reset.
+Once an online draft exists, a partial write cannot clear its flag
 or replace the draft with an empty string; reset explicitly discards it.
 Session I/O failures return `500` with `code: "SESSION_IO_ERROR"`. Within one
 server process, updates to a workspace are serialized even across server

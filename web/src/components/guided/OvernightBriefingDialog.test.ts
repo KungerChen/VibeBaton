@@ -812,7 +812,8 @@ describe('3. Mounted <App /> briefing integration', () => {
     vi.spyOn(api, 'getRun').mockImplementation(async (id) => ({
       run: {
         id,
-        status: runs.find((item) => item.id === id)?.status ?? 'RUNNING',
+        status: runs.find((item) => item.id === id)?.status
+          ?? briefing.runs.find((item) => item.run_id === id)?.status ?? 'RUNNING',
         parent_run_id: null,
         base_ref: null,
         start_sha: null,
@@ -864,11 +865,11 @@ describe('3. Mounted <App /> briefing integration', () => {
 
     // Opening briefing closes any active exclusive overlay
     const closeGlossarySpy = vi.fn();
-    openExclusiveOverlay('glossary', closeGlossarySpy);
+    await act(async () => openExclusiveOverlay('glossary', closeGlossarySpy));
 
     const inboxTrigger = app.find('button[aria-expanded]', app.find('.decision-inbox'));
     clickElement(inboxTrigger);
-    clickElement(app.find('button[data-briefing-entry="true"]'));
+    await act(async () => clickElement(app.find('button[data-briefing-entry="true"]')));
 
     expect(closeGlossarySpy).toHaveBeenCalledOnce();
     expect(app.briefings()).toHaveLength(1);
@@ -891,24 +892,24 @@ describe('3. Mounted <App /> briefing integration', () => {
     // 1. DecisionInbox route for WAITING_ITEM_A
     const inboxTrigger = app.find('button[aria-expanded]', app.find('.decision-inbox'));
     clickElement(inboxTrigger);
-    clickElement(app.find('[data-inbox-run="run-a"]'));
+    await act(async () => clickElement(app.find('[data-inbox-run="run-a"]')));
     const inboxHash = window.location.hash;
     expect(inboxHash).toBe('#/run/run-a/build');
 
     // Navigate away so we observe briefing navigation clearly
     clickElement(app.find('button[data-palette-trigger="true"]'));
-    clickElement(app.find('[data-palette-option="nav.lab"]'));
+    await act(async () => clickElement(app.find('[data-palette-option="nav.lab"]')));
     expect(window.location.hash).toBe('#/lab');
 
     // Return to workbench via palette and open briefing
     clickElement(app.find('button[data-palette-trigger="true"]'));
-    clickElement(app.find('[data-palette-option="nav.workbench"]'));
+    await act(async () => clickElement(app.find('[data-palette-option="nav.workbench"]')));
     clickElement(app.find('button[data-palette-trigger="true"]'));
-    clickElement(app.find('[data-palette-option="nav.briefing"]'));
+    await act(async () => clickElement(app.find('[data-palette-option="nav.briefing"]')));
     expect(app.briefings()).toHaveLength(1);
 
     // Click waiting item inside briefing -> exact same hash as DecisionInbox and dialog closes
-    clickElement(app.find(`[data-briefing-waiting="${WAITING_ITEM_A.id}"]`, app.briefings()[0]));
+    await act(async () => clickElement(app.find(`[data-briefing-waiting="${WAITING_ITEM_A.id}"]`, app.briefings()[0])));
     expect(window.location.hash).toBe(inboxHash);
     expect(app.briefings()).toHaveLength(0);
 
@@ -916,7 +917,7 @@ describe('3. Mounted <App /> briefing integration', () => {
     clickElement(app.find('button[aria-expanded]', app.find('.decision-inbox')));
     clickElement(app.find('button[data-briefing-entry="true"]'));
     const runC = app.find('[data-briefing-run="run-c"]', app.briefings()[0]);
-    clickElement(app.find('[data-briefing-open="true"]', runC));
+    await act(async () => clickElement(app.find('[data-briefing-open="true"]', runC)));
     expect(window.location.hash).toBe('#/run/run-c/signoff');
     expect(app.briefings()).toHaveLength(0);
   });

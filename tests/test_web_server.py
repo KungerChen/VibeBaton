@@ -1626,6 +1626,21 @@ class TestRunApi(WebServerTestCase):
         self.assertEqual(stream.readline(), b"\n")
         return event.removeprefix(b"event: "), json.loads(data.removeprefix(b"data: "))
 
+    def test_idle_stream_skips_history_and_wakes_for_a_commit(self) -> None:
+        run_id = self._start_run()
+        store = self.server.store
+        with patch.object(store, "get_events", wraps=store.get_events) as reads:
+            with urlopen(self.base + "/api/runs/stream", timeout=8) as stream:
+                self.assertEqual(self._read_sse_frame(stream)[0], b"snapshot")
+                self.assertEqual(reads.call_count, 1)
+                time.sleep(1.3)
+                self.assertEqual(reads.call_count, 1)
+                store.log_event(run_id, "wake_stream")
+                event, snapshot = self._read_sse_frame(stream)
+                self.assertEqual(event, b"snapshot")
+                self.assertEqual(snapshot["events"][-1]["kind"], "wake_stream")
+                self.server.shutdown()
+
     def test_live_stream_emits_status_changes_and_new_events_then_closes_on_shutdown(self) -> None:
         run_id = self._start_run()
         store = StateStore(self.repo / ".baton" / "state.sqlite")

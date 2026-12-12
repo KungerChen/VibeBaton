@@ -366,6 +366,16 @@ describe('files', () => {
     expect(view.section('src/big.py').textContent).not.toContain(EN.deferred);
   });
 
+  test('a deferred file from another commit cannot be mixed into the current diff', async () => {
+    const view = await mount({
+      loadFile: async (path) => ({ ...diffOf([file(path, { hunks: BIG_HUNKS })]), head_sha: 'a'.repeat(40) }),
+    });
+    await view.click(view.action(view.section('src/big.py'), 'toggle'));
+    await view.click(view.action(view.section('src/big.py'), 'load'));
+    expect(view.section('src/big.py').textContent).toContain(EN.loadFailed);
+    expect(view.section('src/big.py').textContent).not.toContain('second big line');
+  });
+
   test('explains binary, hunk-less and truncated files, and offers no open actions on a deleted file', async () => {
     const onOpenPath = vi.fn(async () => undefined);
     const view = await mount({ onOpenPath });

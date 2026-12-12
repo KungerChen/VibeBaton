@@ -22,6 +22,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, NoReturn
 
+from vibebaton import RESOURCE_ROOT
 from vibebaton.graph_schema import GraphValidationResult, WorkflowGraph, validate_graph
 
 PRESET_SUFFIX = ".baton.json"
@@ -59,7 +60,7 @@ class PresetSummary:
 
 def presets_dir() -> Path:
     """Return the repository ``presets/`` directory, falling back to the working directory."""
-    package_presets = Path(__file__).resolve().parents[2] / "presets"
+    package_presets = RESOURCE_ROOT / "presets"
     if package_presets.is_dir():
         return package_presets
     return Path.cwd() / "presets"

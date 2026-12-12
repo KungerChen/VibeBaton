@@ -29,5 +29,10 @@ dev = ["pytest>=8.0"]
 [project.scripts]
 baton = "vibebaton.cli:main"
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.setuptools]
+packages = ["vibebaton", "vibebaton._assets"]
+package-dir = { vibebaton = "src/vibebaton", "vibebaton._assets" = "." }
+include-package-data = false
+
+[tool.setuptools.package-data]
+"vibebaton._assets" = ["baton.example.toml", "presets/*.json", "presets/*.yml", "prompts/*.md"]

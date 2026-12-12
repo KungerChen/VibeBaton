@@ -214,6 +214,53 @@ describe('runStore stream', () => {
 });
 
 describe('runStore follow latest', () => {
+  test('updates a retried earlier run while SSE remains on a newer failed run', async () => {
+    vi.useFakeTimers();
+    const { store, source, client } = setup();
+    try {
+      store.connect();
+      source().emit('snapshot', snapshot('new', 'FAILED'));
+      client.getRun.mockResolvedValueOnce(snapshot('old', 'FAILED'));
+      await store.selectRun('old');
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(client.getRun).toHaveBeenCalledTimes(1);
+      await store.changeRun('old', 'retry');
+      client.getRun.mockResolvedValueOnce(snapshot('old', 'READY_FOR_FINAL_GATE'));
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(store.getState().snapshot?.run?.status).toBe('READY_FOR_FINAL_GATE');
+      expect(store.getState().latestRunId).toBe('new');
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(client.getRun).toHaveBeenCalledTimes(3);
+    } finally {
+      store.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  test('a delayed historical poll cannot replace another selection or update after disconnect', async () => {
+    vi.useFakeTimers();
+    const { store, source, client } = setup();
+    try {
+      store.connect();
+      source().emit('snapshot', snapshot('latest', 'FAILED'));
+      await store.selectRun('old');
+      const waiting = deferred<LiveRunSnapshot>();
+      client.getRun.mockReturnValueOnce(waiting.promise);
+      await vi.advanceTimersByTimeAsync(6100);
+      expect(client.getRun).toHaveBeenCalledTimes(2);
+      await store.selectRun('next');
+      waiting.resolve(snapshot('old', 'COMPLETED'));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(store.getState().snapshot?.run?.id).toBe('next');
+      store.disconnect();
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(client.getRun).toHaveBeenCalledTimes(3);
+    } finally {
+      store.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
   test('moves to a newer run while following the latest run', () => {
     const { store, source } = setup();
     store.connect();

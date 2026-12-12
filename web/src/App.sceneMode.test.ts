@@ -54,9 +54,11 @@ const EMPTY_BRIEFING: BriefingResponse = {
 
 let root: Root | undefined;
 
-afterEach(() => {
-  closeAllOverlays();
-  act(() => root?.unmount());
+afterEach(async () => {
+  await act(async () => {
+    closeAllOverlays();
+    root?.unmount();
+  });
   root = undefined;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -238,8 +240,10 @@ describe('App scene mode integration', () => {
       expect(findOffer(env.container)).toBeUndefined();
       expect(closeOther).not.toHaveBeenCalled();
 
-      closeAllOverlays();
-      act(() => root?.unmount());
+      await act(async () => {
+        closeAllOverlays();
+        root?.unmount();
+      });
       root = undefined;
       vi.restoreAllMocks();
     }

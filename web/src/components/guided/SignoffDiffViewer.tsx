@@ -220,7 +220,11 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
     requested.current.add(path);
     setLoads((current) => new Map(current).set(path, { state: 'loading' }));
     try {
-      const full = (await loadFile(path)).files.find((file) => file.path === path);
+      const response = await loadFile(path);
+      if (response.run_id !== diff.run_id || response.head_sha !== diff.head_sha || response.base_sha !== diff.base_sha) {
+        throw new Error('File does not belong to the displayed diff.');
+      }
+      const full = response.files.find((file) => file.path === path);
       if (!full) throw new Error(`The response does not contain ${path}.`);
       setLoads((current) => new Map(current).set(path, { state: 'ready', file: full }));
     } catch {

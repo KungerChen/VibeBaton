@@ -354,7 +354,14 @@ def stash_uncommitted_changes(repo: Path, message: str) -> dict[str, Any] | None
         return None
     snapshot = _read_stashed_files(repo, dirty)
     before = {sha for sha, _ in _stash_entries(repo)}
-    _run_git(repo, ["stash", "push", "-u", "-m", message], paths=dirty)
+    try:
+        _run_git(repo, ["stash", "push", "-u", "-m", message], paths=dirty)
+    except GitError as exc:
+        # Git 2.55 can write the stash and reset the index, then reject an empty
+        # path-limited worktree patch when only the index differed from HEAD.
+        if "No valid patches in input" not in str(exc) or uncommitted_paths(repo):
+            raise
+        # Still require a unique new stash with our exact message below.
     # Another Git process may push its own stash right after ours: pick the new entry carrying our message.
     created = [sha for sha, subject in _stash_entries(repo) if sha not in before and subject.endswith(f": {message}")]
     if len(created) != 1:
@@ -454,7 +461,8 @@ def restore_stashed_changes(repo: Path, stash_sha: str) -> dict[str, Any]:
     if full_sha is None:
         raise GitError("STASH_NOT_FOUND")
     # Apply the stash object itself: stack positions move when another process pushes or drops a stash.
-    proc = _run_git(repo, ["stash", "apply", full_sha], check=False)
+    # A partially staged file can have two different drafts. Keep the stash on an index conflict.
+    proc = _run_git(repo, ["stash", "apply", "--index", full_sha], check=False)
     if proc.returncode == 0:
         _restore_exact_bytes(repo, full_sha)
         result: dict[str, Any] = {"ok": True, "restored": True, "conflicts": []}
@@ -1416,7 +1424,12 @@ def merge_branch_with_resolver(
             raise MergeConflictError(source_branch, target_branch, conflicted, reason="resolution attempts exhausted")
 
         if gate_checker is not None:
-            resolved_tree = _run_git(merge_wt, ["write-tree"]).stdout
+            resolved_tree = _run_git(merge_wt, ["write-tree"]).stdout.strip()
+            # Recreate the disposable checkout from the staged tree. Even ignored files or an
+            # unstaged edit left by the resolver could otherwise change the gate's result.
+            remove_worktree(repo, merge_wt, expected_branch=target_branch, allow_detached=True)
+            create_worktree(repo, merge_wt, None, base_head)
+            _run_git(merge_wt, ["read-tree", "--reset", "-u", resolved_tree])
             try:
                 _attach_shared_node_modules(repo, merge_wt)
                 passed = gate_checker(merge_wt)
@@ -1426,7 +1439,8 @@ def merge_branch_with_resolver(
                 _detach_shared_node_modules(merge_wt)
             if not passed:
                 raise MergeConflictError(source_branch, target_branch, conflicted, reason="gate rejected resolution")
-            if resolve_ref_sha(merge_wt, "HEAD") != base_head or _run_git(merge_wt, ["write-tree"]).stdout != resolved_tree:
+            if (resolve_ref_sha(merge_wt, "HEAD") != base_head
+                    or _run_git(merge_wt, ["write-tree"]).stdout.strip() != resolved_tree):
                 raise MergeConflictError(source_branch, target_branch, conflicted, reason="gate changed staged resolution")
 
     squash_merge(repo, source_branch, target_branch, commit_message, worktree_root, on_merge_failure=handle_failed_merge)

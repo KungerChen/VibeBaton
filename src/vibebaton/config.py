@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
+from vibebaton import RESOURCE_ROOT
 from .approval_policy import APPROVAL_PRESETS, derive_preset, normalize_gates
 from .model_speed import split_speed
 from .schemas import is_panel_member_id
@@ -644,7 +645,7 @@ def find_config_path(repo_dir: Path, explicit: Path | None = None) -> Path:
         repo_dir / ".baton" / "config.json",
         repo_dir / "baton.json",
         repo_dir / ".baton" / "config.yaml",
-        Path(__file__).resolve().parents[2] / "baton.example.toml",
+        RESOURCE_ROOT / "baton.example.toml",
     ]
     for path in candidates:
         if path.exists():

@@ -67,6 +67,18 @@ class GuidedSessionTests(unittest.TestCase):
             "open_drawer": {"run_id": "run-123", "task_id": "M2-T1"},
         }
 
+    def test_serialized_utf8_limit_preserves_protected_draft(self) -> None:
+        saved = self.example_session()
+        save_session(self.repo, saved)
+        original = self.path.read_bytes()
+        with patch("vibebaton.guided_session._MAX_SESSION_BYTES", len(original)):
+            save_session(self.repo, saved)
+            saved["brainstorm"]["messages"].append({"role": "user", "content": "增加说明"})
+            with self.assertRaisesRegex(ValueError, "2 MiB"):
+                save_session(self.repo, saved)
+            self.assertEqual(self.path.read_bytes(), original)
+            self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
     def test_complete_document_round_trips_and_is_utf8_json(self) -> None:
         session = self.example_session()
         session["brainstorm"]["messages"][0]["content"] = "增加状态接口。"

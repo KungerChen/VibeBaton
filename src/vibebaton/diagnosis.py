@@ -229,20 +229,20 @@ def effective_gate_timeout(events: Iterable[dict[str, Any]]) -> int:
 
 def _model_calls(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Pair each ``role_invoked`` with the ``role_completed`` its call wrote."""
-    pending: dict[tuple[Any, str], list[str]] = {}
+    pending: dict[tuple[Any, Any, str], str] = {}
     calls: list[dict[str, Any]] = []
     for event in events:
         kind = event.get("kind")
-        slot = (event.get("task_id"), str(event.get("actor") or ""))
+        slot = (event.get("task_id"), event.get("milestone_id"), str(event.get("actor") or ""))
         if kind == "role_invoked":
-            pending.setdefault(slot, []).append(str(_payload(event).get("artifact_key") or ""))
+            # A resumed call supersedes an interrupted invocation in the same timeline slot.
+            pending[slot] = str(_payload(event).get("artifact_key") or "")
         elif kind == "role_completed":
             payload = _payload(event)
-            keys = pending.get(slot) or []
             calls.append({
                 "event_id": int(event["id"]),
                 "task_id": event.get("task_id"),
-                "artifact_key": keys.pop(0) if keys else "",
+                "artifact_key": pending.pop(slot, ""),
                 "role": payload.get("role"),
                 "model": f"{payload.get('provider')}:{payload.get('model')}",
                 "status": payload.get("status"),

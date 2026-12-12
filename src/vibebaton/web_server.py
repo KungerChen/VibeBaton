@@ -33,6 +33,7 @@ from time import monotonic
 from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, NotRequired, Protocol, Sequence, TypedDict, cast
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from vibebaton import RESOURCE_ROOT
 from . import (
     __version__, assistant_config, brainstorm, case_export, cli_registry, credentials, diagnosis, evidence, guided_session,
     handoff, model_catalog, panel_ranking, presets, pricing, rfc_format, scene_mode, signoff_diff, studio_settings,
@@ -864,7 +865,7 @@ def _session_lock(repo: Path) -> threading.RLock:
 
 def _load_guided_session(repo: Path) -> dict[str, Any]:
     try:
-        return guided_session.load_session(repo)
+        return guided_session.load_session(repo, strict_size=True)
     except ValueError as exc:
         raise _BadRequest(str(exc)) from exc
     except OSError as exc:
@@ -1639,6 +1640,32 @@ def _approval_checkout(repo: Path) -> tuple[str | None, str]:
     return (None if ref == "HEAD" else ref), head
 
 
+def _approval_stash_guidance(repo: Path, stashed: dict[str, Any], approved: dict[str, Any]) -> str | None:
+    """A successful approval may itself have advanced the original checkout."""
+    if "source_head" not in stashed:
+        return None
+    source = stashed.get("source_ref")
+    expected = stashed["source_head"]
+    if source and source == f"refs/heads/{approved.get('base_branch')}" and approved.get("merged_commit"):
+        expected = approved["merged_commit"]
+    if _approval_checkout(repo) == (source, expected):
+        return None
+    return f"Check out {source or 'detached HEAD'} at {expected} before restoring stash {stashed['stash_sha']}."
+
+
+def _pending_approval_stash(repo: Path, approved: dict[str, Any]) -> dict[str, Any] | None:
+    stashed = approved.get("stashed")
+    if not stashed:
+        return None
+    try:
+        if stashed["stash_sha"] not in _git_stdout(repo, "stash", "list", "--format=%H").splitlines():
+            return None
+        guidance = _approval_stash_guidance(repo, stashed, approved)
+    except GitError as exc:
+        guidance = str(exc)
+    return {**stashed, "restore_allowed": False, "restore_guidance": guidance} if guidance else stashed
+
+
 def _restore_approval_stash(repo: Path, store: StateStore, stashed: dict[str, Any]) -> str | None:
     try:
         with store._connect() as conn:
@@ -2031,7 +2058,7 @@ def _set_toml_role_keys(text: str, role: str, updates: dict[str, str]) -> str:
 
 
 def _is_example_config(config_path: Path) -> bool:
-    example_path = (Path(__file__).resolve().parents[2] / "baton.example.toml").resolve()
+    example_path = (RESOURCE_ROOT / "baton.example.toml").resolve()
     return config_path.resolve() == example_path
 
 
@@ -2133,15 +2160,17 @@ def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
     if run is None:
         return {"run": None, "milestones": [], "tasks": [], "events": [], "quotas": [], "telemetry": None,
                 "approval_policy": None, "open_decisions": []}
-    # SQLite LIMIT -1 retains the full append-only history for SSE.
+    # Reuse the same history for the response and its telemetry.
     events = store.get_events(run["id"], limit=-1)
+    milestones = store.get_milestones(run["id"])
+    tasks = store.get_tasks(run["id"])
     return {
         "run": run,
-        "milestones": store.get_milestones(run["id"]),
-        "tasks": store.get_tasks(run["id"]),
+        "milestones": milestones,
+        "tasks": tasks,
         "events": events,
         "quotas": store.get_all_quotas(),
-        "telemetry": compute_run_telemetry(store, run["id"]),
+        "telemetry": compute_run_telemetry(run, milestones, tasks, events),
         "human_interventions": cast(dict[str, Any], count_human_interventions(events)),
         **_run_approval_state(store, store.get_decision_state(run["id"])),
     }
@@ -4323,7 +4352,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             rid = str(run["id"])
             milestones = store.get_milestones(rid)
             tasks = store.get_tasks(rid)
-            telemetry = compute_run_telemetry(store, rid)
+            telemetry = compute_run_telemetry(run, milestones, tasks, store.get_events(rid, limit=-1))
             items.append(
                 {
                     "id": rid,
@@ -4491,14 +4520,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if run["status"] == RunStatus.COMPLETED.value and not superseded:
                 approved = terminal[1]
                 result = _lineage_approval_result(run_id, approved, approved["changed_files"], gates)
-                result["stashed"] = approved.get("stashed")
+                result["stashed"] = _pending_approval_stash(workspace.repo, approved)
                 approval.update(state="succeeded", result=result)
         elif (run["status"] == RunStatus.READY_FOR_FINAL_GATE.value
               and run["result_sha"] == started.get("result_sha") and not superseded):
             if terminal is not None:
                 approval.update(state="failed", **{key: terminal[1][key] for key in ("code", "error", "details")})
             else:
-                approval.update(state="interrupted", stashed=started.get("stashed"))
+                approval.update(state="interrupted", stashed=_pending_approval_stash(workspace.repo, started))
 
         if "state" in approval:
             response["approval"] = approval
@@ -4750,6 +4779,15 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         with self.server.config_lock:
             self._check_run_workspace(expected)
             store = self.server.store
+        with ExitStack() as connections:
+            self._stream_snapshots(store, expected, once, connections)
+
+    def _stream_snapshots(self, store: StateStore, expected: tuple[str, int] | None, once: bool,
+                          connections: ExitStack) -> None:
+        # SQLite data_version is comparable only on the same connection. Read it before
+        # building the snapshot so a concurrent commit always triggers the next poll.
+        watcher = connections.enter_context(store._connect())
+        version = watcher.execute("PRAGMA data_version").fetchone()[0]
         previous = _latest_run_snapshot(store)
         previous_sig = self._sse_snapshot_signature(previous)
         try:
@@ -4768,7 +4806,20 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 if expected is not None:
                     with self.server.config_lock:
                         self._check_run_workspace(expected)
-                current = _latest_run_snapshot(store if expected is not None else self.server.store)
+                else:
+                    current_store = self.server.store
+                    if current_store is not store:
+                        connections.close()
+                        store = current_store
+                        watcher = connections.enter_context(store._connect())
+                        version = None
+                next_version = watcher.execute("PRAGMA data_version").fetchone()[0]
+                # Time alone can expire a quota. Also recheck at the keep-alive interval.
+                if (next_version == version and time.monotonic() - last_write < 15
+                        and not any(q.get("remaining_sec", 0) > 0 for q in previous["quotas"])):
+                    continue
+                version = next_version
+                current = _latest_run_snapshot(store)
                 current_sig = self._sse_snapshot_signature(current)
                 before, after = previous["run"] or {}, current["run"] or {}
                 same_run = before.get("id") == after.get("id")
@@ -5711,6 +5762,20 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 stashed = _json_object(event["payload_json"]).get("stashed")
                 if stashed and stashed["stash_sha"].lower().startswith(sha):
                     raise ActiveRunError(f"Stash {sha} belongs to a running background approval")
+            # Recheck the checkout on the write path, even if the page still shows an older result.
+            records = conn.execute(
+                "SELECT payload_json FROM events WHERE kind IN ('final_gate_approved', 'final_gate_started') "
+                "AND instr(payload_json, ?) > 0 ORDER BY id DESC", (sha,),
+            )
+            for record in records:
+                approval = _json_object(record["payload_json"])
+                stashed = approval.get("stashed")
+                if stashed and stashed["stash_sha"].lower().startswith(sha):
+                    guidance = _approval_stash_guidance(self.server.repo_path, stashed, approval)
+                    if guidance:
+                        raise _LineageError("STASH_CHECKOUT_CHANGED", guidance, guidance=guidance)
+                    sha = stashed["stash_sha"]
+                    break
             try:
                 result = restore_stashed_changes(self.server.repo_path, sha)
             except GitError as exc:

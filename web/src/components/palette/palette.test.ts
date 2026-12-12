@@ -1600,17 +1600,17 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
     // Click inbox item via DecisionInbox UI
     const inboxTrigger = first.find('button', first.find('.decision-inbox'));
     clickElement(inboxTrigger);
-    clickElement(first.find('[data-inbox-run="run-signoff-2"]'));
+    await act(async () => clickElement(first.find('[data-inbox-run="run-signoff-2"]')));
     const inboxUiHash = window.location.hash;
     expect(inboxUiHash).toBe('#/run/run-signoff-2/signoff');
 
     // Navigate away via another inbox.* palette command, then return via the matching inbox.* command
     clickElement(first.find('button[data-palette-trigger="true"]'));
-    clickElement(first.find('[data-palette-option="inbox.run-build-1:waiting_human"]'));
+    await act(async () => clickElement(first.find('[data-palette-option="inbox.run-build-1:waiting_human"]')));
     expect(window.location.hash).toBe('#/run/run-build-1/build');
 
     clickElement(first.find('button[data-palette-trigger="true"]'));
-    clickElement(first.find('[data-palette-option="inbox.run-signoff-2:ready_for_final_gate"]'));
+    await act(async () => clickElement(first.find('[data-palette-option="inbox.run-signoff-2:ready_for_final_gate"]')));
     expect(window.location.hash).toBe(inboxUiHash);
 
     await act(async () => root?.unmount());
@@ -1632,11 +1632,11 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
     expect(historyUiHash).toBe('#/run/run-signoff-2/signoff');
 
     clickElement(second.find('button[data-palette-trigger="true"]'));
-    clickElement(second.find('[data-palette-option="run.run-build-1"]'));
+    await act(async () => clickElement(second.find('[data-palette-option="run.run-build-1"]')));
     expect(window.location.hash).toBe('#/run/run-build-1/build');
 
     clickElement(second.find('button[data-palette-trigger="true"]'));
-    clickElement(second.find('[data-palette-option="run.run-signoff-2"]'));
+    await act(async () => clickElement(second.find('[data-palette-option="run.run-signoff-2"]')));
     expect(window.location.hash).toBe(historyUiHash);
   });
 
@@ -1644,7 +1644,7 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
     const { find, palette } = await mountAppM2({
       storage: { 'vibebaton.termLens': 'off' },
     });
-    markTermKnown('milestone');
+    await act(async () => { markTermKnown('milestone'); });
 
     clickElement(find('button[data-palette-trigger="true"]'));
     const input = find('[role="combobox"]', palette()[0]);

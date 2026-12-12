@@ -17,6 +17,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from vibebaton import RESOURCE_ROOT
 from . import __version__, case_export, cli_registry, model_catalog, pricing, workflow_recommend
 from .approval_policy import APPROVAL_PRESETS, KNOWN_DISABLED_PRESETS, resolve_launch_policy
 from .cli_runner import check_provider_binary, invoke_provider, run_provider_cli
@@ -47,7 +48,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     baton_dir = repo / ".baton"
     baton_dir.mkdir(parents=True, exist_ok=True)
     target_cfg = baton_dir / "baton.toml"
-    example_cfg = _package_root() / "baton.example.toml"
+    example_cfg = RESOURCE_ROOT / "baton.example.toml"
 
     if target_cfg.exists() and not args.force:
         print(f"[skip] Config already exists: {target_cfg} (use --force to overwrite)")

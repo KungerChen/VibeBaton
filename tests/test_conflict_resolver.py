@@ -152,6 +152,49 @@ class TestMergeWithResolver(_GitRepoTestCase):
         self.assertEqual(self.git("diff", "--name-only", f"{self.target}^", self.target), f"{self.file}\n")
         self.assert_merge_cleanup()
 
+    def test_gate_cannot_pass_on_an_untracked_resolver_helper(self) -> None:
+        def resolver(worktree, files, context):
+            (worktree / self.file).write_text(self.both, encoding="utf-8")
+            (worktree / "helper.txt").write_text("required\n", encoding="utf-8")
+            return True
+
+        def gate(worktree):
+            return (worktree / "helper.txt").exists() and (worktree / self.file).read_text() == self.both
+
+        with self.assertRaisesRegex(MergeConflictError, "gate rejected resolution"):
+            merge_branch_with_resolver(
+                self.repo, self.source, self.target, self.message, self.worktree_root,
+                resolver=resolver, gate_checker=gate,
+            )
+        self.assert_target_preserved()
+
+    def test_gate_and_target_see_the_same_tracked_and_ignored_files(self) -> None:
+        self.git("switch", self.target)
+        self.commit_file("tracked.txt", "original\n", "target file")
+        self.commit_file(".gitignore", "ignored.txt\n", "ignore scratch file")
+        self.git("switch", "main")
+
+        def resolver(worktree, files, context):
+            (worktree / self.file).write_text(self.both, encoding="utf-8")
+            (worktree / "tracked.txt").write_text("unstaged\n", encoding="utf-8")
+            (worktree / "ignored.txt").write_text("scratch\n", encoding="utf-8")
+            return True
+
+        def gate(worktree):
+            return (
+                (worktree / self.file).read_text() == self.both
+                and (worktree / "tracked.txt").read_text() == "original\n"
+                and not (worktree / "ignored.txt").exists()
+            )
+
+        merge_branch_with_resolver(
+            self.repo, self.source, self.target, self.message, self.worktree_root,
+            resolver=resolver, gate_checker=gate,
+        )
+        self.assert_merge_cleanup()
+        self.git("switch", self.target)
+        self.assertTrue(gate(self.repo))
+
     def test_gate_output_is_not_committed_with_the_staged_resolution(self) -> None:
         def resolver(worktree, files, context):
             (worktree / self.file).write_text(self.both, encoding="utf-8")
