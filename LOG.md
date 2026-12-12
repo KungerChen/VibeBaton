@@ -5240,3 +5240,20 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 批注的编辑与删除、从批注清单定位到代码行，只有单元测试，没有在浏览器里点过。
   - 没有在真实的大型运行上看过差异（本仓库已完成的谱系运行都有 `start_sha`，可以在重启后的 Studio 里打开查看）。
 - **提交**：`feat/p24-signoff-diff` 上的各个提交（含本条），快进合入 `main`。
+
+<a id="20261211-192111-scene-test-hermetic"></a>
+### [20261211-192111-scene-test-hermetic] 查明并修掉全量回归占满内存的原因：一条测试读了本机配置
+
+- **目的**：2026-12-11 上午在主工作区跑全量回归时，`tests/test_scene_mode_engine.py` 的进程 20 分钟涨到 83 GB，把系统内存耗尽（见 `20261211-103532-gate-speedup`）。当时只知道与本机的 `.baton/baton.toml` 有关，没查到是哪段代码。
+- **根因**（带 1.5 GB 内存上限重现，12 秒触顶，导出调用栈定位）：
+  - `configure_codex_cli` 从检出目录自己的 `.baton/baton.toml` 读 Codex 命令模板。已提交的版本没有 `{speed}` 占位符，三条用例靠这一点触发「带速度档的模型配不上模板」的报错。
+  - 主工作区的本机配置给命令加了 `service_tier="{speed}"`，报错不再发生。`test_lineup_reviewer_template_error_still_propagates_without_core_recovery` 于是把一个没有设定行为的进程替身交给真实的 `run_provider_cli`。
+  - `cli_runner.py` 的 `_drain` 循环读输出直到读到空。替身的 `read()` 永远返回一个非空的替身对象，而且不让出事件循环，超时检查轮不到执行；替身每被调用一次就记一条调用记录，内存因此无限增长。
+  - 产品代码没有这个问题：真实进程的输出流在结束时返回空字节。
+- **改了什么**：
+  - `tests/test_scene_mode_engine.py`：命令模板写成测试里的常量 `CODEX_COMMAND_WITHOUT_SPEED`，不再读检出目录的配置，去掉不再使用的 `tomllib` 导入；出事的那条用例给进程创建的替身加了 `side_effect`，万一被调用会立即报错而不是空转。断言没有改。
+  - `AGENTS.md`：全量回归只在干净工作树里跑的理由改写（仍然保留这条约定，因为主工作区有未提交的改动）。
+  - `docs/UPCOMING_PHASES_PLAN.md`：Phase 24 标为已完成；门禁提速标为已提交；决策 2 记下 Phase 25 直接立项的依据。
+- **放弃的做法**：在 `_drain` 里加读取次数上限。真实的流不会出现这种情况，为测试替身改产品代码不值得。
+- **验证**：在带本机配置的主工作区里，用带内存上限的包装脚本跑整个模块，43 项通过，用时 116 秒，没有触顶；改之前同样的命令 12 秒涨到 1.5 GB。`tests/test_panel.py`（另一处读检出目录配置的测试，只做解析）26 项通过。
+- **顺带完成的 Phase 24 收尾**：本机 Studio（7860 端口）已重启并加载评审意见分级与 Phase 24 的代码；用 Phase 23 的真实运行（`…822ee3`）调 `GET /api/runs/{id}/diff`，返回 23 个文件、新增 4,402 行，四个优先级都有文件，用时 2.3 秒。工作树 `D:\Projects\VibeBaton-p24` 和分支 `feat/p24-signoff-diff`、`feat/p24-signoff-diff-web` 已删除。

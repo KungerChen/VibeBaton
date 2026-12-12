@@ -18,6 +18,6 @@
 - 全量回归优先用 `python scripts/run_tests_parallel.py`：每个测试模块单独开进程并行跑，它自己会把 `src` 放到 `PYTHONPATH` 最前。产品里的里程碑门禁也用这条命令。
   - 耗时取决于进程启动有多快。本机 2026-12-11 实测 212 个模块约 9 分钟（Windows Defender 已把 `git.exe` 列为排除进程）；没有排除项、用旧脚本时是 36 到 38 分钟。
   - 失败的模块立即重跑一次，通过的记为 FLAKY、不算失败。连续失败两次就不再启动新模块，等在跑的结束后单独再跑一次：仍失败则提前结束并列出 `NOT RUN`，通过则记为 FLAKY 并继续。要完整的失败清单时加 `--keep-going`。
-  - 只在干净的工作树里跑全量（先给它挂上 `web/node_modules` 联接）。主工作区带着本机的 `.baton/baton.toml`，`tests/test_scene_mode_engine.py` 读到它会失败并失控占用内存。
+  - 只在干净的工作树里跑全量（先给它挂上 `web/node_modules` 联接）。主工作区里有别的会话未提交的改动和本机配置，测试结果不代表已提交的代码；2026-12-11 一条读本机 `.baton/baton.toml` 的测试曾因此失控占满内存（已修，见 LOG `20261211-192111-scene-test-hermetic`）。
 - 串行全量：`python -m unittest discover -s tests`（约 28 分钟）。
 - 前端构建：在 `web/` 运行 `npm run build`。若 `node_modules` 是只读共享链接，用 `npm run build -- --configLoader runner`，避免默认配置加载器向链接目标写临时文件。

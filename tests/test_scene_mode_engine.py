@@ -6,7 +6,6 @@ import asyncio
 import errno
 import json
 import sys
-import tomllib
 import unittest
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -30,6 +29,12 @@ PRIMARY = "primary:frontend-model"
 BACKUP = "backup:alternate-model"
 LINEUP_OVERRIDES = {role: f"lineup:{role}-lineup" for role in ROLES}
 CODEX_FAST = "codex_sub:gpt-6.2-sol@high+fast"
+# A Codex command written before the `{speed}` placeholder existed. It is spelled out here: a test that
+# reads the checkout's own .baton/baton.toml behaves differently on a machine whose copy was edited.
+CODEX_COMMAND_WITHOUT_SPEED = [
+    "codex", "exec", "--json", "--model", "{model_name}", "-c", 'model_reasoning_effort="{effort}"',
+    "-s", "workspace-write", "-c", 'approval_policy="never"', "-o", "{output_file}", "-",
+]
 SCENE_TABLE = {"frontend_core": {"execute": [PRIMARY, BACKUP], "review": [BACKUP]}}
 FRONTEND_RFC = (
     "# Improve the settings page\n\n"
@@ -120,10 +125,7 @@ class SceneEngineHarness(EngineHarness):
         self.engine.config_loader.reload(force=True)
 
     def configure_codex_cli(self, **commands: list[str]) -> None:
-        config_path = Path(__file__).resolve().parents[1] / ".baton" / "baton.toml"
-        with config_path.open("rb") as config_file:
-            codex_command = tomllib.load(config_file)["providers"]["codex_sub"]["command"]
-        self.configure_cli_commands(codex_sub=codex_command, **commands)
+        self.configure_cli_commands(codex_sub=CODEX_COMMAND_WITHOUT_SPEED, **commands)
 
     def assert_relay_calls(self, run_id: str, *expected: tuple[str, str, str]) -> None:
         timeline = evidence.derive_relay_timeline(self.store.get_events(run_id, limit=-1))
@@ -250,7 +252,10 @@ class PreferredTargetTests(SceneEngineHarness):
         run_id = self.launch(model_overrides=overrides)
         with (
             patch("vibebaton.engine.run_provider_cli", new=run_provider_cli),
-            patch("vibebaton.cli_runner.asyncio.create_subprocess_exec") as spawn,
+            patch(
+                "vibebaton.cli_runner.asyncio.create_subprocess_exec",
+                side_effect=AssertionError("the CLI must not start"),  # a bare mock process never ends
+            ) as spawn,
             self.assertRaisesRegex(ValueError, r"\{speed\}"),
         ):
             await self.engine._run_review(
