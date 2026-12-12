@@ -60,6 +60,7 @@ import {
   type UpdateRunApprovalPolicyResult,
   type WorkspaceInfo,
 } from './client';
+import type { BlockedScope, LiveOutputChunk } from './client';
 
 const health = { status: 'ok', version: 'test' };
 
@@ -1723,4 +1724,43 @@ test('the start request carries pause_after_plan as given', async () => {
   const [path, init] = fetchImpl.mock.calls[1];
   expect(path).toBe('/api/runs/start');
   expect(JSON.parse(String(init?.body))).toEqual(payload);
+});
+
+test('getRunLiveOutput asks by target or by call, with the offset and raw only when wanted', async () => {
+  const runId = 'run #7/child';
+  const chunk: LiveOutputChunk = {
+    call: { id: 412, artifact_key: 'M1-T1_exec_1', role: 'critical_executor', model: 'gpt-6.2-sol@high',
+      task_id: 'M1-T1', milestone_id: 'M1', started_at: 1797050000 },
+    running: true, available: true, offset: 18233, text: '> npm test\n', eof: true, reset: false, capped: false,
+  };
+  const fetchImpl = healthyFetch().mockImplementation(async () => Response.json(chunk));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  await expect(client.getRunLiveOutput(runId, { target: 'M1-T1', offset: 0 })).resolves.toEqual(chunk);
+  await client.getRunLiveOutput(runId, { target: 'M1 T1', offset: 18233, raw: false });
+  await client.getRunLiveOutput(runId, { call: 412, offset: 7, raw: true });
+  const base = '/api/runs/run%20%237%2Fchild/live-output';
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([
+    [`${base}?target=M1-T1&offset=0`, { method: 'GET' }],
+    [`${base}?target=M1+T1&offset=18233`, { method: 'GET' }],
+    [`${base}?call=412&offset=7&raw=1`, { method: 'GET' }],
+  ]);
+});
+
+test('getRunLiveOutput answers that no call has started without fetching in demo mode', async () => {
+  const fetchImpl = vi.fn<typeof fetch>();
+  const demo = new BatonApiClient('', fetchImpl);
+  await expect(demo.getRunLiveOutput('run-1', { target: 'T1', offset: 40, raw: true })).resolves.toEqual({
+    call: null, running: false, available: false, offset: 0, text: '', eof: true, reset: false, capped: false,
+  });
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+test('the run snapshot and inbox items may carry blocked counts, and older servers may omit them', () => {
+  const blocked: BlockedScope = { in_milestone: 3, later_milestones: 2, later_tasks: 7 };
+  expectTypeOf<RunSnapshot['decision_blocking']>().toEqualTypeOf<Record<string, BlockedScope> | undefined>();
+  expectTypeOf<InboxItem['blocked']>().toEqualTypeOf<BlockedScope | undefined>();
+  const snapshot: RunSnapshot = { run: null, milestones: [], tasks: [], events: [], quotas: [], decision_blocking: { d1: blocked } };
+  expect(snapshot.decision_blocking?.d1).toEqual(blocked);
 });
