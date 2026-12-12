@@ -143,7 +143,10 @@ CREATE TABLE IF NOT EXISTS provider_quotas (
     backoff_step INTEGER NOT NULL DEFAULT 0,
     cooldown_hits INTEGER NOT NULL DEFAULT 0,
     last_reason TEXT NOT NULL DEFAULT '',
-    updated_at REAL NOT NULL
+    updated_at REAL NOT NULL,
+    reset_at REAL NOT NULL DEFAULT 0.0,
+    quota_kind TEXT NOT NULL DEFAULT '',
+    rate_limit_summary TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -430,6 +433,14 @@ class StateStore:
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_launch_request_id "
                 "ON runs(launch_request_id) WHERE launch_request_id IS NOT NULL"
             )
+            quota_columns = {row["name"] for row in conn.execute("PRAGMA table_info(provider_quotas)")}
+            for col_name, col_def in (
+                ("reset_at", "REAL NOT NULL DEFAULT 0.0"),
+                ("quota_kind", "TEXT NOT NULL DEFAULT ''"),
+                ("rate_limit_summary", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in quota_columns:
+                    conn.execute(f"ALTER TABLE provider_quotas ADD COLUMN {col_name} {col_def}")
 
     # ------------------------------------------------------------------
     # Runs
@@ -2180,8 +2191,24 @@ class StateStore:
             for r in rows:
                 item = dict(r)
                 item["remaining_sec"] = max(0.0, float(item["cooldown_until"]) - now)
+                item.setdefault("reset_at", 0.0)
+                item.setdefault("quota_kind", "")
+                item.setdefault("rate_limit_summary", "")
                 result.append(item)
             return result
+
+    def get_provider_quota(self, provider: str) -> dict[str, Any] | None:
+        now = time.time()
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM provider_quotas WHERE provider = ?", (provider,)).fetchone()
+            if not row:
+                return None
+            item = dict(row)
+            item["remaining_sec"] = max(0.0, float(item["cooldown_until"]) - now)
+            item.setdefault("reset_at", 0.0)
+            item.setdefault("quota_kind", "")
+            item.setdefault("rate_limit_summary", "")
+            return item
 
     def trigger_provider_cooldown(
         self,
@@ -2189,37 +2216,83 @@ class StateStore:
         backoff_schedule: list[int],
         reason: str,
         explicit_wait_sec: float | None = None,
+        *,
+        reset_at: float | None = None,
+        quota_kind: str = "window_cooldown",
+        rate_limit_summary: str = "",
+        reset_buffer_sec: float = 15.0,
     ) -> float:
         """Record a subscription rate-limit event and return applied wait seconds."""
+        normalized_kind = quota_kind if quota_kind in ("window_cooldown", "billing_exhausted") else "window_cooldown"
+        summary_text = (rate_limit_summary or reason)[:300]
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             now = time.time()
             row = conn.execute(
-                "SELECT backoff_step, cooldown_hits, cooldown_until FROM provider_quotas WHERE provider = ?",
+                "SELECT backoff_step, cooldown_hits, cooldown_until, reset_at FROM provider_quotas WHERE provider = ?",
                 (provider,),
             ).fetchone()
             step = int(row["backoff_step"]) if row else 0
             hits = int(row["cooldown_hits"]) if row else 0
-            if explicit_wait_sec is not None and math.isfinite(explicit_wait_sec) and explicit_wait_sec > 0:
+            if normalized_kind == "billing_exhausted":
+                conn.execute(
+                    """
+                    INSERT INTO provider_quotas (
+                        provider, cooldown_until, backoff_step, cooldown_hits,
+                        last_reason, updated_at, reset_at, quota_kind, rate_limit_summary
+                    )
+                    VALUES (?, 0.0, ?, ?, ?, ?, 0.0, 'billing_exhausted', ?)
+                    ON CONFLICT(provider) DO UPDATE SET
+                        cooldown_until = 0.0,
+                        backoff_step = excluded.backoff_step,
+                        cooldown_hits = excluded.cooldown_hits,
+                        last_reason = excluded.last_reason,
+                        updated_at = excluded.updated_at,
+                        reset_at = 0.0,
+                        quota_kind = 'billing_exhausted',
+                        rate_limit_summary = excluded.rate_limit_summary
+                    """,
+                    (provider, step + 1, hits + 1, reason[:300], now, summary_text),
+                )
+                return 0.0
+
+            effective_reset_at = (
+                float(reset_at)
+                if (reset_at is not None and math.isfinite(reset_at) and reset_at > now)
+                else 0.0
+            )
+            if effective_reset_at > 0.0:
+                wait_sec = (effective_reset_at - now) + max(0.0, float(reset_buffer_sec))
+                if explicit_wait_sec is not None and math.isfinite(explicit_wait_sec) and explicit_wait_sec > 0:
+                    wait_sec = max(wait_sec, float(explicit_wait_sec))
+            elif explicit_wait_sec is not None and math.isfinite(explicit_wait_sec) and explicit_wait_sec > 0:
                 wait_sec = float(explicit_wait_sec)
             else:
                 schedule = backoff_schedule or [60, 300, 900]
                 wait_sec = float(schedule[min(step, len(schedule) - 1)])
             if row and math.isfinite(row["cooldown_until"]):
-                wait_sec = max(wait_sec, row["cooldown_until"] - now)
+                wait_sec = max(wait_sec, float(row["cooldown_until"]) - now)
+            if row and math.isfinite(row["reset_at"]) and float(row["reset_at"]) > now:
+                effective_reset_at = max(effective_reset_at, float(row["reset_at"]))
             until = now + wait_sec
             conn.execute(
                 """
-                INSERT INTO provider_quotas (provider, cooldown_until, backoff_step, cooldown_hits, last_reason, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO provider_quotas (
+                    provider, cooldown_until, backoff_step, cooldown_hits,
+                    last_reason, updated_at, reset_at, quota_kind, rate_limit_summary
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(provider) DO UPDATE SET
                     cooldown_until = excluded.cooldown_until,
                     backoff_step = excluded.backoff_step,
                     cooldown_hits = excluded.cooldown_hits,
                     last_reason = excluded.last_reason,
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at,
+                    reset_at = excluded.reset_at,
+                    quota_kind = excluded.quota_kind,
+                    rate_limit_summary = excluded.rate_limit_summary
                 """,
-                (provider, until, step + 1, hits + 1, reason[:300], now),
+                (provider, until, step + 1, hits + 1, reason[:300], now, effective_reset_at, normalized_kind, summary_text),
             )
         return wait_sec
 
@@ -2228,12 +2301,18 @@ class StateStore:
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO provider_quotas (provider, cooldown_until, backoff_step, cooldown_hits, last_reason, updated_at)
-                VALUES (?, 0.0, 0, 0, '', ?)
+                INSERT INTO provider_quotas (
+                    provider, cooldown_until, backoff_step, cooldown_hits,
+                    last_reason, updated_at, reset_at, quota_kind, rate_limit_summary
+                )
+                VALUES (?, 0.0, 0, 0, '', ?, 0.0, '', '')
                 ON CONFLICT(provider) DO UPDATE SET
                     cooldown_until = 0.0,
                     backoff_step = 0,
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at,
+                    reset_at = 0.0,
+                    quota_kind = '',
+                    rate_limit_summary = ''
                 WHERE ? = 0 OR provider_quotas.cooldown_until <= excluded.updated_at
                 """,
                 (provider, now, only_if_expired),

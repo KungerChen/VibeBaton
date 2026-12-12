@@ -4997,6 +4997,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     quota.get("provider"),
                     quota.get("cooldown_until"),
                     quota.get("cooldown_hits"),
+                    quota.get("reset_at", 0.0),
+                    quota.get("quota_kind", ""),
                     round(float(quota.get("remaining_sec") or 0.0)) > 0,
                 )
                 for quota in snapshot["quotas"]

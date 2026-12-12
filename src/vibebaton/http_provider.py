@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
 
-from . import anthropic_messages, pricing, studio_settings
+from . import anthropic_messages, pricing, quota_parser, studio_settings
 from .cli_runner import CLIResult, parse_retry_after_seconds
 from .config import PricingSettings, ProviderConfig
 from .credentials import (
@@ -126,13 +126,27 @@ def _sanitize(message: str, provider: ProviderConfig, api_key: str | None) -> st
 
 
 def _is_rate_limited(provider: ProviderConfig, status: int, body_text: str) -> bool:
-    if status == 429 or "insufficient_quota" in body_text.lower():
+    if status in (402, 429) or quota_parser.has_billing_exhaustion_signal(body_text, http_status=status):
         return True
     pattern = provider.rate_limit_regex
     try:
         return bool(pattern and re.search(pattern, body_text, re.IGNORECASE))
     except re.error:
         return False
+
+
+def _extract_rate_limit_headers(response_headers: object) -> dict[str, str]:
+    if response_headers is None:
+        return {}
+    getter = getattr(response_headers, "get", None)
+    if not callable(getter):
+        return {}
+    collected: dict[str, str] = {}
+    for name in quota_parser.RATE_LIMIT_HEADER_NAMES:
+        val = getter(name)
+        if isinstance(val, str) and val.strip():
+            collected[name] = val.strip()
+    return collected
 
 
 def _retry_after_sec(value: str | None, body_text: str) -> float | None:
@@ -149,9 +163,9 @@ def _retry_after_sec(value: str | None, body_text: str) -> float | None:
         return None
 
 
-def _post_chat_completions(
+def _post_chat_completions_with_headers(
     url: str, payload: bytes, headers: Mapping[str, str], timeout_sec: float,
-) -> tuple[int, str | None, bytes]:
+) -> tuple[int, dict[str, str], bytes]:
     request = urllib.request.Request(url, data=payload, method="POST")
     # A provider may use any header name for authentication. Bind all configured
     # values to this request so urllib never copies them to a redirect target.
@@ -167,15 +181,21 @@ def _post_chat_completions(
             final_parts = urllib.parse.urlsplit(final_url)
             if final_parts.scheme not in ("http", "https") or not final_parts.hostname:
                 raise ValueError("HTTP provider redirected to an unsupported URL.")
-        response_headers = response.headers
-        retry_after = response_headers.get("Retry-After") if response_headers is not None else None
+        rate_headers = _extract_rate_limit_headers(response.headers)
         try:
             raw = response.read(_MAX_RESPONSE_BYTES + 1)
         except TypeError:
             raw = response.read()
         if isinstance(raw, (bytes, bytearray)) and len(raw) > _MAX_RESPONSE_BYTES:
             raise ValueError(f"HTTP response exceeded {_MAX_RESPONSE_BYTES} bytes.")
-        return response.status, retry_after, raw
+        return response.status, rate_headers, raw
+
+
+def _post_chat_completions(
+    url: str, payload: bytes, headers: Mapping[str, str], timeout_sec: float,
+) -> tuple[int, str | None, bytes]:
+    status, rate_headers, raw = _post_chat_completions_with_headers(url, payload, headers, timeout_sec)
+    return status, rate_headers.get("retry-after"), raw
 
 
 def parse_chat_completions_response(body: bytes) -> tuple[str, int, int, int]:
@@ -242,6 +262,10 @@ async def run_http_provider(
         exit_code: int = 1,
         *,
         retry_after_sec: float | None = None,
+        quota_kind: str = "",
+        reset_at: float | None = None,
+        quota_summary: str = "",
+        reliable_reset: bool = False,
     ) -> CLIResult:
         return CLIResult(
             status=status,
@@ -251,6 +275,10 @@ async def run_http_provider(
             duration_sec=time.monotonic() - started,
             command=command,
             retry_after_sec=retry_after_sec,
+            quota_kind=quota_kind,
+            reset_at=reset_at,
+            quota_summary=_sanitize(quota_summary, provider, api_key)[:300] if quota_summary else "",
+            reliable_reset=reliable_reset,
         )
 
     if not api_key:
@@ -279,8 +307,8 @@ async def run_http_provider(
         timeout_sec = _DEFAULT_HARD_TIMEOUT_SEC
 
     try:
-        http_status, retry_after_header, raw = await asyncio.wait_for(
-            asyncio.to_thread(_post_chat_completions, url, payload, headers, timeout_sec),
+        http_status, rate_headers, raw = await asyncio.wait_for(
+            asyncio.to_thread(_post_chat_completions_with_headers, url, payload, headers, timeout_sec),
             timeout=timeout_sec,
         )
     except (OSError, ValueError, http.client.HTTPException) as exc:
@@ -314,11 +342,28 @@ async def run_http_provider(
         if http_status == 401:
             return failure("auth_failed", message, http_status)
         if http_status != 403 and _is_rate_limited(provider, http_status, body_text):
+            quota_info = quota_parser.parse_quota_signal(
+                provider.name,
+                provider_type="http",
+                base_url=provider.base_url,
+                stderr=body_text,
+                headers=rate_headers,
+                http_status=http_status,
+            )
+            retry_after_val = (
+                quota_info.retry_after_sec
+                if quota_info.retry_after_sec is not None
+                else _retry_after_sec(rate_headers.get("retry-after"), body_text)
+            )
             return failure(
                 "rate_limited",
                 message,
                 http_status,
-                retry_after_sec=_retry_after_sec(retry_after_header, body_text),
+                retry_after_sec=retry_after_val,
+                quota_kind=quota_info.quota_kind or "window_cooldown",
+                reset_at=quota_info.reset_at,
+                quota_summary=quota_info.summary,
+                reliable_reset=quota_info.reliable_reset,
             )
         return failure("error", message, http_status)
 

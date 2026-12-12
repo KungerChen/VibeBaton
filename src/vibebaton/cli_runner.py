@@ -21,7 +21,7 @@ from pathlib import Path, PureWindowsPath
 from typing import BinaryIO, Literal, cast
 
 from vibebaton import RESOURCE_ROOT
-from . import live_output, pricing
+from . import live_output, pricing, quota_parser
 from .config import PricingSettings, ProviderConfig
 from .gate_log_io import open_gate_log
 from .live_output import MAX_LIVE_OUTPUT_BYTES
@@ -46,6 +46,10 @@ class CLIResult:
     cached_tokens: int = 0
     cost_usd: float | None = None
     parsed_text: str | None = None
+    quota_kind: str = ""
+    reset_at: float | None = None
+    quota_summary: str = ""
+    reliable_reset: bool = False
 
     @property
     def text(self) -> str:
@@ -534,6 +538,9 @@ def _event_error_excerpt(event: _JSONEvent) -> str:
     if kind in ("turn.failed", "error"):
         parts = _extract_error_strings(event.get("message")) + _extract_error_strings(event.get("error"))
         return "; ".join(dict.fromkeys(parts))
+    if kind == "status" and str(event.get("status", "")).lower() in ("error", "failed"):
+        parts = _extract_error_strings(event.get("message")) + _extract_error_strings(event.get("error"))
+        return "; ".join(dict.fromkeys(parts))
     if kind == "item.completed" and isinstance(item := event.get("item"), dict) and item.get("type") == "error":
         return "; ".join(_extract_error_strings(item.get("message")) + _extract_error_strings(item.get("error")))
 
@@ -547,6 +554,8 @@ _KNOWN_STREAM_BENIGN_TYPES = frozenset((
     "system", "user", "assistant", "result", "rate_limit_event",
     "thread.started", "turn.started", "turn.completed", "turn.failed",
     "item.started", "item.updated", "item.completed", "error",
+    "session", "status", "tool_call", "tool_result", "step_start", "step_finish",
+    "text", "message", "assistant_message", "final", "done",
 ))
 _KNOWN_AGY_EVENTS = frozenset(("init", "step_update", "result"))
 
@@ -1146,15 +1155,36 @@ async def run_provider_cli(
 
     status: CLIStatus = "ok" if exit_code == 0 else "error"
     retry_after_sec = None
+    quota_kind = ""
+    reset_at: float | None = None
+    quota_summary = ""
+    reliable_reset = False
     if timed_out:
         status = "timeout"
     elif stalled:
         status = "stalled"
-    elif exit_code != 0 and provider.rate_limit_regex:
+    elif exit_code != 0:
         haystack = _rate_limit_haystack(stdout_text, stderr_text)
-        if re.search(provider.rate_limit_regex, haystack, re.IGNORECASE):
+        billing_signal = quota_parser.has_billing_exhaustion_signal(haystack)
+        rate_matched = bool(provider.rate_limit_regex and re.search(provider.rate_limit_regex, haystack, re.IGNORECASE))
+        if billing_signal or rate_matched:
             status = "rate_limited"
-            retry_after_sec = parse_retry_after_seconds(haystack)
+            quota_info = quota_parser.parse_quota_signal(
+                provider.name,
+                provider_type=provider.type,
+                base_url=provider.base_url,
+                stdout=stdout_text,
+                stderr=stderr_text,
+            )
+            quota_kind = quota_info.quota_kind or "window_cooldown"
+            reset_at = quota_info.reset_at
+            quota_summary = quota_info.summary
+            reliable_reset = quota_info.reliable_reset
+            retry_after_sec = (
+                quota_info.retry_after_sec
+                if quota_info.retry_after_sec is not None
+                else parse_retry_after_seconds(haystack)
+            )
 
     parsed = parse_cli_output_and_usage(
         stdout_text, stderr_text, out_file_text,
@@ -1196,6 +1226,10 @@ async def run_provider_cli(
         cached_tokens=parsed.cached_tokens,
         cost_usd=cost_usd,
         parsed_text=parsed.text if parsed.structured else None,
+        quota_kind=quota_kind,
+        reset_at=reset_at,
+        quota_summary=quota_summary,
+        reliable_reset=reliable_reset,
     )
 
 

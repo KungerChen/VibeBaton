@@ -1,0 +1,341 @@
+"""Multi-vendor quota reset, billing exhaustion, DSH haystack, and DB migration tests."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from tests.http_mock_server import MockChatCompletionsServer, MockResponse
+from vibebaton.cli_runner import (
+    CLIResult,
+    _rate_limit_haystack,
+    run_provider_cli,
+)
+from vibebaton.config import ProviderConfig
+from vibebaton.db import StateStore
+from vibebaton.http_provider import run_http_provider
+from vibebaton.quota_parser import (
+    parse_go_duration_seconds,
+    parse_iso_or_epoch_timestamp,
+    parse_quota_signal,
+)
+
+
+class QuotaParserTests(unittest.TestCase):
+    def test_go_duration_and_timestamp_helpers(self) -> None:
+        self.assertEqual(parse_go_duration_seconds("6m0s"), 360.0)
+        self.assertAlmostEqual(parse_go_duration_seconds("1h2m3.5s") or 0.0, 3723.5)
+        self.assertAlmostEqual(parse_go_duration_seconds("250ms") or 0.0, 0.25)
+        self.assertIsNone(parse_go_duration_seconds("-5s"))
+        self.assertIsNone(parse_go_duration_seconds("6 minutes"))
+
+        self.assertEqual(parse_iso_or_epoch_timestamp(1797063000), 1797063000.0)
+        self.assertEqual(parse_iso_or_epoch_timestamp(1797063000000), 1797063000.0)
+        self.assertIsNotNone(parse_iso_or_epoch_timestamp("2026-12-12T18:00:00Z"))
+        self.assertIsNone(parse_iso_or_epoch_timestamp("2026-12-12T18:00:00"))
+        self.assertIsNone(parse_iso_or_epoch_timestamp("4:12 PM"))
+
+    def test_claude_rate_limit_event_resets_at_and_wall_clock_rejection(self) -> None:
+        now = 1797059400.0
+        stream = "\n".join([
+            json.dumps({"type": "system", "subtype": "init"}),
+            json.dumps({
+                "type": "rate_limit_event",
+                "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1797063000},
+            }),
+            json.dumps({"type": "result", "is_error": True, "result": "You've hit your limit · resets 5pm"}),
+        ])
+        info = parse_quota_signal("claude_sub", stdout=stream, now=now)
+        self.assertEqual(info.quota_kind, "window_cooldown")
+        self.assertEqual(info.reset_at, 1797063000.0)
+        self.assertTrue(info.reliable_reset)
+        self.assertIn("five_hour", info.summary)
+
+        wall_only = parse_quota_signal("claude_sub", stderr="You've hit your session limit · resets 5pm", now=now)
+        self.assertEqual(wall_only.quota_kind, "window_cooldown")
+        self.assertIsNone(wall_only.reset_at)
+        self.assertFalse(wall_only.reliable_reset)
+        self.assertIn("resets 5pm", wall_only.summary)
+
+        billing = parse_quota_signal("claude_sub", stderr="API Error: Your credit balance is too low to access Anthropic", now=now)
+        self.assertEqual(billing.quota_kind, "billing_exhausted")
+        self.assertIsNone(billing.reset_at)
+        self.assertFalse(billing.reliable_reset)
+
+    def test_codex_timestamps_relative_wall_clock_and_spend_control(self) -> None:
+        now = 1797650000.0
+        iso_event = json.dumps({
+            "type": "error",
+            "error": {"code": "usage_limit_exceeded", "retry_after_timestamp": "2026-12-19T12:00:00Z", "message": "Usage limit reached"},
+        })
+        iso_info = parse_quota_signal("codex_sub", stdout=iso_event, now=now)
+        self.assertEqual(iso_info.quota_kind, "window_cooldown")
+        self.assertIsNotNone(iso_info.reset_at)
+        self.assertTrue(iso_info.reliable_reset)
+
+        epoch_event = json.dumps({
+            "type": "event_msg",
+            "payload": {"type": "token_count", "rate_limits": {"primary": {"resets_at": 1797653459, "window_minutes": 10080}}},
+        })
+        epoch_info = parse_quota_signal("codex_sub", stdout=epoch_event, now=now)
+        self.assertEqual(epoch_info.reset_at, 1797653459.0)
+        self.assertTrue(epoch_info.reliable_reset)
+
+        rel_info = parse_quota_signal("codex_sub", stderr="Rate limit reached. Please try again in 6.514s.", now=now)
+        self.assertEqual(rel_info.quota_kind, "window_cooldown")
+        self.assertAlmostEqual(rel_info.retry_after_sec or 0.0, 6.514)
+        self.assertAlmostEqual(rel_info.reset_at or 0.0, now + 6.514)
+        self.assertTrue(rel_info.reliable_reset)
+
+        wall_only = parse_quota_signal("codex_sub", stderr="You have hit your usage limit; try again at 4:12 PM.", now=now)
+        self.assertIsNone(wall_only.reset_at)
+        self.assertFalse(wall_only.reliable_reset)
+
+        spend_ctrl = parse_quota_signal("codex_sub", stdout=json.dumps({"spend_control_reached": True}), now=now)
+        self.assertEqual(spend_ctrl.quota_kind, "billing_exhausted")
+        self.assertFalse(spend_ctrl.reliable_reset)
+
+    def test_agy_gemini_and_dsh_stay_countdown_only_and_detect_402_billing(self) -> None:
+        now = 1797059400.0
+        gemini_err = json.dumps({
+            "error": {
+                "code": 429,
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "16s"}],
+            },
+        })
+        gem_info = parse_quota_signal("agy_sub", stderr=gemini_err, now=now)
+        self.assertEqual(gem_info.quota_kind, "window_cooldown")
+        self.assertEqual(gem_info.retry_after_sec, 16.0)
+        self.assertIsNone(gem_info.reset_at)
+        self.assertFalse(gem_info.reliable_reset)
+
+        dsh_402 = parse_quota_signal(
+            "dsh_opencode",
+            stdout=json.dumps({"type": "error", "error": {"data": {"statusCode": 402, "message": "Insufficient Balance"}}}),
+            http_status=402,
+            now=now,
+        )
+        self.assertEqual(dsh_402.quota_kind, "billing_exhausted")
+        self.assertFalse(dsh_402.reliable_reset)
+
+    def test_anthropic_and_openai_http_headers(self) -> None:
+        now = 1700000000.0
+        anthropic = parse_quota_signal(
+            "anthropic_http",
+            provider_type="http",
+            base_url="https://api.anthropic.com/v1",
+            headers={
+                "retry-after": "30",
+                "anthropic-ratelimit-requests-reset": "2026-12-12T18:00:00Z",
+                "anthropic-ratelimit-tokens-reset": "2026-12-12T18:05:00Z",
+            },
+            http_status=429,
+            now=now,
+        )
+        self.assertEqual(anthropic.quota_kind, "window_cooldown")
+        self.assertTrue(anthropic.reliable_reset)
+        self.assertEqual(anthropic.retry_after_sec, 30.0)
+        self.assertEqual(anthropic.reset_at, parse_iso_or_epoch_timestamp("2026-12-12T18:05:00Z"))
+
+        openai_tokens = parse_quota_signal(
+            "openai_http",
+            provider_type="http",
+            base_url="https://api.openai.com/v1",
+            stderr=json.dumps({"error": {"message": "Rate limit reached for tokens per min"}}),
+            headers={"x-ratelimit-reset-requests": "6m0s", "x-ratelimit-reset-tokens": "1h2m3.5s"},
+            http_status=429,
+            now=now,
+        )
+        self.assertEqual(openai_tokens.quota_kind, "window_cooldown")
+        self.assertTrue(openai_tokens.reliable_reset)
+        self.assertAlmostEqual(openai_tokens.retry_after_sec or 0.0, 3723.5)
+        self.assertAlmostEqual(openai_tokens.reset_at or 0.0, now + 3723.5)
+
+        openai_billing = parse_quota_signal(
+            "openai_http",
+            provider_type="http",
+            base_url="https://api.openai.com/v1",
+            stderr=json.dumps({"error": {"code": "insufficient_quota", "message": "You exceeded your current quota"}}),
+            http_status=429,
+            now=now,
+        )
+        self.assertEqual(openai_billing.quota_kind, "billing_exhausted")
+        self.assertIsNone(openai_billing.reset_at)
+        self.assertFalse(openai_billing.reliable_reset)
+
+
+class DshHaystackAndCliRunnerTests(unittest.TestCase):
+    def test_rate_limit_haystack_ignores_benign_dsh_events_and_keeps_errors(self) -> None:
+        benign_dsh = "\n".join([
+            json.dumps({"type": "session", "sessionId": "session-0fec4ca6"}),
+            json.dumps({"type": "tool_call", "name": "read", "arguments": {"path": "src/quota.py"}}),
+            json.dumps({"type": "tool_result", "content": "HTTP 429 test rate_limit quota fixture string"}),
+            json.dumps({"type": "text", "text": "Edited rate_limit test assertions; Win32 5 ACL failed."}),
+            json.dumps({"type": "step_finish", "reason": "stop"}),
+        ])
+        filtered = _rate_limit_haystack(benign_dsh, "")
+        self.assertEqual(filtered.strip(), "")
+
+        error_dsh = "\n".join([
+            benign_dsh,
+            json.dumps({"type": "error", "error": {"message": "Insufficient Balance", "statusCode": 402}}),
+        ])
+        haystack = _rate_limit_haystack(error_dsh, "")
+        self.assertIn("Insufficient Balance", haystack)
+
+
+class DshCliRunnerSubprocessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_run_provider_cli_does_not_misclassify_benign_dsh_stream(self) -> None:
+        script = (
+            "import json, sys; "
+            "print(json.dumps({'type': 'session', 'sessionId': 's1'})); "
+            "print(json.dumps({'type': 'tool_result', 'content': 'tests check 429 quota rate_limit'})); "
+            "sys.exit(1)"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            provider = ProviderConfig(
+                "dsh_opencode",
+                command=[__import__("sys").executable, "-c", script],
+                prompt_via="stdin",
+            )
+            result = await run_provider_cli(
+                provider,
+                prompt="hi",
+                model="deepseek",
+                output_file=root / "out.json",
+                workdir=root,
+                prompt_file=root / "prompt.md",
+            )
+        self.assertEqual(result.status, "error")
+
+    async def test_run_provider_cli_extracts_claude_resets_at(self) -> None:
+        future_ts = 1897063000
+        script = (
+            "import json, sys; "
+            f"print(json.dumps({{'type': 'rate_limit_event', 'rate_limit_info': {{'status': 'rejected', 'rateLimitType': 'five_hour', 'resetsAt': {future_ts}}}}})); "
+            "print(json.dumps({'type': 'result', 'is_error': True, 'result': 'Rate limit reached'})); "
+            "sys.exit(1)"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            provider = ProviderConfig(
+                "claude_sub",
+                command=[__import__("sys").executable, "-c", script],
+                prompt_via="stdin",
+            )
+            result = await run_provider_cli(
+                provider,
+                prompt="hi",
+                model="claude-opus-5-5",
+                output_file=root / "out.json",
+                workdir=root,
+                prompt_file=root / "prompt.md",
+            )
+        self.assertEqual(result.status, "rate_limited")
+        self.assertEqual(result.quota_kind, "window_cooldown")
+        self.assertEqual(result.reset_at, float(future_ts))
+        self.assertTrue(result.reliable_reset)
+
+
+class HttpProviderHeaderForwardingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_anthropic_and_openai_headers_propagate_to_cli_result(self) -> None:
+        responses = [
+            MockResponse(
+                status=429,
+                body=b'{"error":{"message":"rate limit"}}',
+                headers={"anthropic-ratelimit-requests-reset": "2029-12-12T18:00:00Z", "retry-after": "15"},
+            ),
+            MockResponse(
+                status=402,
+                body=b'{"error":{"message":"Insufficient Balance"}}',
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp, MockChatCompletionsServer(responses) as server:
+            creds = Path(tmp) / "creds.json"
+            creds.write_text(json.dumps({"TEST_KEY": "sk-test-1234567890"}), encoding="utf-8")
+            ant_provider = ProviderConfig(
+                "anthropic_http", type="http", base_url=server.base_url, api_key_env="TEST_KEY",
+            )
+            res1 = await run_http_provider(
+                ant_provider, prompt="hi", model="claude", effort=None, output_file=None,
+                cwd=Path(tmp), credentials_path=creds,
+            )
+            res2 = await run_http_provider(
+                ant_provider, prompt="hi", model="claude", effort=None, output_file=None,
+                cwd=Path(tmp), credentials_path=creds,
+            )
+        self.assertEqual(res1.status, "rate_limited")
+        self.assertEqual(res1.quota_kind, "window_cooldown")
+        self.assertTrue(res1.reliable_reset)
+        self.assertEqual(res1.reset_at, parse_iso_or_epoch_timestamp("2029-12-12T18:00:00Z"))
+        self.assertEqual(res1.retry_after_sec, 15.0)
+
+        self.assertEqual((res2.status, res2.exit_code, res2.quota_kind), ("rate_limited", 402, "billing_exhausted"))
+        self.assertIsNone(res2.reset_at)
+        self.assertFalse(res2.reliable_reset)
+
+
+class ProviderQuotasMigrationTests(unittest.TestCase):
+    def test_legacy_six_column_provider_quotas_migrates_and_tracks_reset_and_billing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "state.sqlite"
+            conn = sqlite3.connect(str(db_path))
+            conn.execute(
+                """
+                CREATE TABLE provider_quotas (
+                    provider TEXT PRIMARY KEY,
+                    cooldown_until REAL NOT NULL DEFAULT 0.0,
+                    backoff_step INTEGER NOT NULL DEFAULT 0,
+                    cooldown_hits INTEGER NOT NULL DEFAULT 0,
+                    last_reason TEXT NOT NULL DEFAULT '',
+                    updated_at REAL NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "INSERT INTO provider_quotas VALUES ('codex_sub', 0.0, 0, 4, 'legacy', 1700000000.0)"
+            )
+            conn.commit()
+            conn.close()
+
+            store = StateStore(db_path)
+            quotas = {q["provider"]: q for q in store.get_all_quotas()}
+            self.assertEqual(quotas["codex_sub"]["cooldown_hits"], 4)
+            self.assertEqual(quotas["codex_sub"]["reset_at"], 0.0)
+            self.assertEqual(quotas["codex_sub"]["quota_kind"], "")
+            self.assertEqual(quotas["codex_sub"]["rate_limit_summary"], "")
+
+            future_reset = 1997063000.0
+            wait = store.trigger_provider_cooldown(
+                "claude_sub", [60], "five_hour limit", reset_at=future_reset, rate_limit_summary="five_hour limit",
+            )
+            self.assertGreater(wait, 1000.0)
+            claude_q = store.get_provider_quota("claude_sub")
+            assert claude_q is not None
+            self.assertEqual(claude_q["reset_at"], future_reset)
+            self.assertEqual(claude_q["quota_kind"], "window_cooldown")
+            self.assertEqual(claude_q["rate_limit_summary"], "five_hour limit")
+
+            billing_wait = store.trigger_provider_cooldown(
+                "openai_http", [60], "insufficient_quota", quota_kind="billing_exhausted",
+            )
+            self.assertEqual(billing_wait, 0.0)
+            self.assertEqual(store.get_provider_cooldown("openai_http"), 0.0)
+            openai_q = store.get_provider_quota("openai_http")
+            assert openai_q is not None
+            self.assertEqual(openai_q["quota_kind"], "billing_exhausted")
+
+            store.reset_provider_backoff("claude_sub")
+            cleared = store.get_provider_quota("claude_sub")
+            assert cleared is not None
+            self.assertEqual((cleared["cooldown_until"], cleared["reset_at"], cleared["quota_kind"]), (0.0, 0.0, ""))
+
+
+if __name__ == "__main__":
+    unittest.main()
