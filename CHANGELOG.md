@@ -198,7 +198,7 @@ isolation, and turnkey Windows installation.
 
 - DSH branding is unified across CLI output, Studio labels, battle reports, and documentation.
 
-## [v1.0.4] - 2026-11-22
+## [v1.0.4] - 2026-11-23
 
 ### Added
 
@@ -215,7 +215,7 @@ isolation, and turnkey Windows installation.
 - Quick Start and the beginner tutorial explain what Recipes and Run Cases contain and how to
   replay a shared case. [Beginner tutorial](docs/TUTORIAL.md)
 
-## [v1.1.0] - 2026-11-23
+## [v1.1.0] - 2026-11-24
 
 ### Added
 
