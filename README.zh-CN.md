@@ -105,7 +105,7 @@ flowchart TB
 
 <img src="docs/assets/studio-overview.png" alt="VibeBaton v1.3.0 Studio 施工界面，展示蓝图/施工/验收导航、实时 PlanDAG 图、绿色就绪胶囊与右侧实时输出抽屉。" width="100%" />
 
-<p align="center"><em><code>v1.3.0</code> 施工页（<code>#/run/&lt;id&gt;/build</code>）：三阶段导航、顶栏就绪胶囊、实时任务 DAG、右侧流式输出抽屉与底栏时间线摘要。</em></p>
+<p align="center"><em><code>v1.3.0</code> 施工页（<code>#/run/&lt;id&gt;/build</code>）：三阶段导航、顶栏就绪胶囊、实时任务 DAG、右侧流式输出抽屉与底栏时间线摘要。截图取自由替身 CLI 驱动的演示运行，未调用任何模型。</em></p>
 
 ### 引导模式（`1 蓝图` · `2 施工` · `3 验收`）
 

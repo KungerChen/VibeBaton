@@ -105,7 +105,7 @@ What goes wrong when several agents share one repository, and what VibeBaton doe
 
 <img src="docs/assets/studio-overview.png" alt="VibeBaton v1.3.0 Studio Build view showing Blueprint/Build/Sign-Off navigation, live PlanDAG graph, and task detail drawer with streaming CLI output." width="100%" />
 
-<p align="center"><em><code>v1.3.0</code> Build stage (<code>#/run/&lt;id&gt;/build</code>): 3-stage navigation, top readiness capsule, interactive task DAG, live streaming output drawer, and bottom event strip.</em></p>
+<p align="center"><em><code>v1.3.0</code> Build stage (<code>#/run/&lt;id&gt;/build</code>): 3-stage navigation, top readiness capsule, interactive task DAG, live streaming output drawer, and bottom event strip. Captured from a demo run driven by stand-in CLIs; no model was called.</em></p>
 
 ### Guided Mode (`1 Blueprint` · `2 Build` · `3 Sign-Off`)
 

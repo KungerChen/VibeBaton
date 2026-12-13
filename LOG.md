@@ -5686,3 +5686,12 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 没有用真实的手机或隧道走一遍，「远端」是用回环请求加转发头和真实配对会话模拟的。
   - `test_assistant_cards_api` 单独跑三遍时失败过一遍，没抓到报错，随后连跑 6 遍全过；判断是机器负载，没有证据。
 - **提交**：`765b6e7`、`8ad0bd1`，以及本条所在的文档提交。
+<a id="20261212-studio-overview-reshoot"></a>
+### [20261212-studio-overview-reshoot] 重拍施工页截图
+
+- **目的**：上一条复审里留下的问题：[studio-overview.png](docs/assets/studio-overview.png) 的 DAG 节点小到看不清，画布大半是空的。用户要求重拍。
+- **做法**：在 `main` 的临时干净工作树里构建前端，起一个隔离的 Studio 服务（7885 端口，用户级状态放临时目录）；演示仓库 `D:\Projects\checkout-service` 的 CLI 提供方全部指向替身脚本，不调用任何模型。替身规划出 2 个里程碑 4 个任务，T1、T2 正常完成，T3 先逐行输出再挂起，让运行停在「T3 执行中」。用无头 Chrome 经 DevTools 协议以 1280×800、2 倍像素比截图：把 T3 移到画布中央，按节点实际宽度把缩放调到约 180 px，再点开 T3 抽屉。
+- **为什么放大而不是全图适配**：8 个节点排成一行，全图适配时每个节点只有约 70 px 宽，这正是原图看不清的原因。放大后画面里是 M1、T3、T4 三个完整节点，全图由右下角小地图交代。
+- **改了哪些文件**：[docs/assets/studio-overview.png](docs/assets/studio-overview.png)（2560×1600，372 KB）；[README.md](README.md)、[README.zh-CN.md](README.zh-CN.md) 的图注各加一句，说明截图取自替身 CLI 驱动的演示运行（节点上显示的是配置里的模型名，实际没有调用）。
+- **GitHub Release**：用户同时要求补建 `v1.1.0`–`v1.3.0` 的 Release。动手时发现这三个 Release 已经存在（创建于 2026-12-13 06:54 UTC，不是本会话创建的），本会话的创建请求被 GitHub 以标签已存在拒绝，没有产生重复。现在 Latest 是 `v1.3.0`。
+- **验证**：新图逐张目视检查（节点文字、运行状态、实时输出、小地图都清晰）；`tests.test_release_collateral tests.test_desktop_app` 通过。演示服务、无头浏览器、替身进程均已停止，演示仓库已删除。第一次演示运行因替身计划里任务级别写成 `bulk`（合法值是 `critical` / `routine`）而规划失败，改正后重跑成功，与产品无关。
