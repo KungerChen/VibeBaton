@@ -1,7 +1,7 @@
 # 项目协作入口
 
 - 现状、运行方式与结构：[README.md](README.md)。
-- 现行规范：[.baton/00_RFC.md](.baton/00_RFC.md)，Studio Workbench Phase 29.1「桌面会话」：远程访问开启后，请求不再因为看起来来自本机就算桌面，而要带一个只有在这台电脑上才能拿到的桌面会话（打开开关的浏览器直接获得；`baton ui` 与新增的 `baton open` 用一次性口令打开窗口）；远程访问关闭时一切不变。本期应用户要求用 VibeBaton 自举运行施工，是下面「施工方式」的一次例外。验收以 RFC 中「Verification & Acceptance Criteria」为准。
+- 现行规范：[.baton/00_RFC.md](.baton/00_RFC.md)，Studio Workbench Phase 30「新手上路」：只有 DeepSeek 官方密钥的人用 DSH 跑通工作流（新增提供方 `dsh_deepseek`，密钥送达，就绪判断看密钥是否到位）；引导第一步对所有工具通用的三项改进（前置条件的下载链接与一键安装、密钥当场填写、缺密钥如实显示）；现有用户各角色的分配不变。不自举。验收以 RFC 中「Verification & Acceptance Criteria」为准。
 - 整体设计：[Studio 总体方案书](docs/STUDIO_MASTER_PLAN.md)（后续各期的蓝本）、[路线图](docs/ROADMAP.md)、[Guided Lineage 契约](docs/guided2/lineage_contract.md)。
 - 历史各期 RFC 与简介：[docs/RFC_HISTORY.md](docs/RFC_HISTORY.md)。
 - 施工记录：先查 [LOG-INDEX.md](LOG-INDEX.md)，再按 ID 查 [LOG.md](LOG.md)。

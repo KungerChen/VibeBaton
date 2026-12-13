@@ -5834,3 +5834,21 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **运行记录**：运行 `9e76e0` 留在 `READY_FOR_FINAL_GATE`，没有直接改状态库。手工合入后它的结果已经在 `main` 里；之后在产品里点批准会先在 `main` 上跑全部门禁，要等上面两处失败修掉才能通过。
 - **自行拍板的决策**：12 项，列在 `.baton/00_RFC.md` 末尾，待用户复核。
 - **README**：未更新，等用户确认。
+
+<a id="20261213-072022-p30-onboarding-launch"></a>
+### [20261213-072022-p30-onboarding-launch] Phase 30「新手上路」立项
+
+- **目的**：让只有 DeepSeek 官方密钥的人用 DeepSeek Harness（DSH）跑通工作流。用户 2026-12-13 在「新手上路」和「默认模型机制」之间选了先做前者，并定了四件事：以 DSH 为准、没有 DSH 就引导安装；WorkBuddy 留到后面；引导界面要通用，不为某个厂商或工具单开入口，不牺牲现有用户的体验；前置条件既给下载链接也给一键安装。界面文案按用户给的 8 条规则写。
+- **改了哪些文件**：`.baton/00_RFC.md` 换成 Phase 30 规范；Phase 29.1 规范归档为 `docs/RFC_STUDIO_WORKBENCH_P29_1.md`；`AGENTS.md`、`docs/RFC_HISTORY.md`、`docs/UPCOMING_PHASES_PLAN.md`（「默认模型机制」顺延为 Phase 31 建议，助手第一批顺延为 Phase 32 建议）。回退标签 `pre-rfc-p30-20261213` 打在 `eecdf74`。
+- **立项前的核对与实测**：
+  - DSH 0.2.2-rc.5 不带补丁、只给 `DEEPSEEK_API_KEY`，能在临时仓库里写文件，事件格式与 `_parse_dsh_output` 一致。
+  - 只覆盖 `agent-default-model` 的补丁能按 `VIBEBATON_MODEL` 选型号和强度：`deepseek-v4-pro@high`、`deepseek-flash@max` 通过，错误的强度报 `UNSUPPORTED_REASONING_EFFORT`，错误的型号报 `INVALID_REQUEST`。
+  - DeepSeek 官方接口现在只接受 `deepseek-flash` 和 `deepseek-v4-pro`。npm 上有 `@deepseek-ai/dsh`。
+  - WorkBuddy 只查了文档（引擎是 CodeBuddy Code，有无头模式），没有实测，本期不做。
+- **决策原因**：
+  - 草稿共 6 版，Fable 5.2 Medium 对照代码复核三轮，查出 5、3、2 项阻断。主要的几项：发车时 `_lineup_overrides` 会因新提供方没被角色引用而报 400；「有密钥才可用」要三处同口径；给 DeepSeek 在 L0 到 L2 加推荐条目会改掉两把密钥都有的 DSH 用户的阵容；读本机 DSH 凭据文件会让 66 个测试文件的结果随机器变；确认弹层拿不到当前平台的安装命令。
+  - 放弃了「接入 DeepSeek」专用卡（第 1、2 版），改为对工具列表和密钥列表的通用改进。
+  - 放弃了让 `dsh_opencode` 一律要求密钥在环境变量或 Studio 里的做法，改为同样认 DSH 凭据文件 `refs` 里登记的密钥名，现有用户不变。
+  - 「只有接口密钥也报就绪」「单一提供方提示」「花费预估」「VibeBaton 自身的安装包」不在本期。Python 只给下载链接。
+- **验证情况**：规范检查器 100 分（只查结构）。上面列的实测是已验证的。未验证：第 6 版的修订没有再复核；强度表只测了 `high` 和 `max`；一键安装 Node.js 没法在缺它的机器上实测；全新电脑上 DSH 的首次运行。
+- **施工方式**：不自举。独立分支与工作树，Opus 5.5 Medium 施工，Fable 5.2 Medium 审查，宿主会话终审。

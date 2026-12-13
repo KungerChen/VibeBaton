@@ -410,3 +410,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261213-032030-windows-regression-main | 2026-12-13 | Windows 全量回归优化合入主线，验证并发调度、工作树隔离与进程回收 | [LOG.md](LOG.md#20261213-032030-windows-regression-main) | 合并自测通过，待用户验收
 20261212-233546-p29-1-run-launch | 2026-12-12 | Phase 29.1 发车（overnight，种子引擎谱系路径）与两次人工接手 | [LOG.md](LOG.md#20261212-233546-p29-1-run-launch) | 见条目
 20261213-042112-p29-1-final-review | 2026-12-13 | Phase 29.1 桌面会话终审通过，合入本地 main（未推送） | [LOG.md](LOG.md#20261213-042112-p29-1-final-review) | 见条目
+20261213-072022-p30-onboarding-launch | 2026-12-13 | Phase 30「新手上路」立项（DSH 与 DeepSeek 官方密钥，引导第一步通用改进） | [LOG.md](LOG.md#20261213-072022-p30-onboarding-launch) | 见条目
