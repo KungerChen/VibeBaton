@@ -83,12 +83,18 @@ class StudioSettingsTests(unittest.TestCase):
         self.credentials_path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "credentials.json"
 
     def test_default_is_ten_minutes(self) -> None:
-        self.assertEqual(studio_settings.load(self.credentials_path), {"cli_scan_cache_minutes": 10})
+        self.assertEqual(
+            studio_settings.load(self.credentials_path),
+            {"cli_scan_cache_minutes": 10, "show_console_on_launch": False},
+        )
         self.assertEqual(studio_settings.cli_scan_max_age_sec(self.credentials_path), 600.0)
         self.assertEqual(studio_settings.cli_scan_max_age_sec(None), 0.0)
 
     def test_save_validates_and_round_trips(self) -> None:
-        self.assertEqual(studio_settings.save(self.credentials_path, 0), {"cli_scan_cache_minutes": 0})
+        self.assertEqual(
+            studio_settings.save(self.credentials_path, 0),
+            {"cli_scan_cache_minutes": 0, "show_console_on_launch": False},
+        )
         self.assertEqual(studio_settings.cli_scan_max_age_sec(self.credentials_path), 0.0)
         for bad in (-1, 1441, 2.5, True, "10", None):
             with self.subTest(value=bad), self.assertRaises(ValueError):

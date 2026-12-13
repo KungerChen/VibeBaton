@@ -102,6 +102,24 @@ describe('deriveAttentionAlert', () => {
     expect(deriveAttentionAlert({ ...runningSnapshot, run: null })).toBeNull();
     expect(deriveAttentionAlert(null)).toBeNull();
   });
+
+  test.each([
+    'WAITING_HUMAN',
+    'PAUSED',
+    'FAILED',
+    'READY_FOR_FINAL_GATE',
+  ])('returns null for archived %s runs with or without telemetry attention', (status) => {
+    expect(deriveAttentionAlert({
+      ...runningSnapshot,
+      telemetry: { ...telemetry, attention: null },
+      run: { status, archived_at: 1797050123, summary: 'Archived run summary.' },
+    })).toBeNull();
+    expect(deriveAttentionAlert({
+      ...runningSnapshot,
+      telemetry: { ...telemetry, attention: alert },
+      run: { status, archived_at: 1797050123 },
+    })).toBeNull();
+  });
 });
 
 describe('buildAlertFingerprint', () => {

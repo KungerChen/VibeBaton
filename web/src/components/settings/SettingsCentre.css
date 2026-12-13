@@ -274,3 +274,44 @@
   .settings-centre .settings-role__toggle::after { grid-row: 1; grid-column: 2; }
   .settings-role__summary { grid-row: 2; grid-column: 1 / -1; margin-inline-start: 0; text-align: start; }
 }
+.settings-desktop__confirm {
+  display: grid;
+  gap: 0.75rem;
+  font-size: var(--fs-body);
+  line-height: 1.5;
+}
+.settings-desktop__confirm p {
+  margin: 0;
+  color: var(--foreground);
+}
+.settings-desktop__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+.settings-restart-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 1.5rem;
+  background: var(--backdrop);
+}
+.settings-restart-card {
+  display: grid;
+  gap: 0.375rem;
+  min-width: min(22rem, 100%);
+  padding: 1.25rem 1.5rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 0.75rem;
+  background: var(--card);
+  color: var(--text-strong);
+  text-align: center;
+  box-shadow: var(--shadow-lg);
+}
+.settings-restart-card p {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}

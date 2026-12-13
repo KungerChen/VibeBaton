@@ -180,9 +180,13 @@ class TestLauncherAndGifCollateral(unittest.TestCase):
 
     def test_launch_script_stops_stale_ui_and_rebuilds_outdated_dist(self) -> None:
         ps1_text = (REPO_ROOT / "scripts" / "launch-studio.ps1").read_text(encoding="utf-8")
-        self.assertIn("vibebaton\\s+ui", ps1_text)
-        self.assertIn("Stop-Process", ps1_text)
-        self.assertIn("LastWriteTimeUtc", ps1_text)
+        pyw_text = (REPO_ROOT / "scripts" / "launch_studio.pyw").read_text(encoding="utf-8")
+        launcher_text = (REPO_ROOT / "src" / "vibebaton" / "studio_launcher.py").read_text(encoding="utf-8")
+        self.assertIn("launch_studio.pyw", ps1_text)
+        self.assertIn("studio_launcher", pyw_text)
+        self.assertIn("_stop_existing_studio_on_port", launcher_text)
+        self.assertIn("Stop-Process", launcher_text)
+        self.assertIn("needs_web_build", launcher_text)
 
 
 class TestUpgradeRefreshSemantics(unittest.TestCase):

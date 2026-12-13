@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 
 DEFAULT_CLI_SCAN_CACHE_MINUTES = 10
 MAX_CLI_SCAN_CACHE_MINUTES = 1440
+DEFAULT_SHOW_CONSOLE_ON_LAUNCH = False
+_UNSET = object()
 # An organization-scoped Anthropic key must name a workspace on every Claude API request.
 ANTHROPIC_API_HOST = "api.anthropic.com"
 ANTHROPIC_WORKSPACE_HEADER = "anthropic-workspace-id"
@@ -25,6 +27,10 @@ def _minutes(value: object) -> int:
     if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_CLI_SCAN_CACHE_MINUTES:
         return value
     return DEFAULT_CLI_SCAN_CACHE_MINUTES
+
+
+def _show_console(value: object) -> bool:
+    return value if isinstance(value, bool) else DEFAULT_SHOW_CONSOLE_ON_LAUNCH
 
 
 def _document(credentials_path: Path) -> dict[str, object]:
@@ -44,20 +50,42 @@ def _write(credentials_path: Path, document: dict[str, object]) -> None:
     os.replace(temporary, path)
 
 
-def load(credentials_path: Path) -> dict[str, int]:
+def load_show_console_on_launch(credentials_path: Path) -> bool:
+    """Return whether launching Studio opens a visible console window on Windows."""
+    return _show_console(_document(credentials_path).get("show_console_on_launch"))
+
+
+def load(credentials_path: Path) -> dict[str, int | bool]:
     """Return the settings, falling back to defaults for a missing or malformed file."""
-    return {"cli_scan_cache_minutes": _minutes(_document(credentials_path).get("cli_scan_cache_minutes"))}
+    doc = _document(credentials_path)
+    return {
+        "cli_scan_cache_minutes": _minutes(doc.get("cli_scan_cache_minutes")),
+        "show_console_on_launch": _show_console(doc.get("show_console_on_launch")),
+    }
 
 
-def save(credentials_path: Path, cli_scan_cache_minutes: object) -> dict[str, int]:
-    """Validate and atomically write the settings; raise ValueError for an out-of-range value."""
-    value = cli_scan_cache_minutes
-    if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= MAX_CLI_SCAN_CACHE_MINUTES:
-        raise ValueError(f"cli_scan_cache_minutes must be an integer from 0 to {MAX_CLI_SCAN_CACHE_MINUTES}")
-    settings = {"cli_scan_cache_minutes": value}
+def save(
+    credentials_path: Path,
+    cli_scan_cache_minutes: object = _UNSET,
+    *,
+    show_console_on_launch: object = _UNSET,
+) -> dict[str, int | bool]:
+    """Validate and atomically write the settings; raise ValueError for an invalid value."""
+    if cli_scan_cache_minutes is _UNSET and show_console_on_launch is _UNSET:
+        raise ValueError("At least one Studio setting must be provided")
+    updates: dict[str, object] = {}
+    if cli_scan_cache_minutes is not _UNSET:
+        value = cli_scan_cache_minutes
+        if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= MAX_CLI_SCAN_CACHE_MINUTES:
+            raise ValueError(f"cli_scan_cache_minutes must be an integer from 0 to {MAX_CLI_SCAN_CACHE_MINUTES}")
+        updates["cli_scan_cache_minutes"] = value
+    if show_console_on_launch is not _UNSET:
+        if not isinstance(show_console_on_launch, bool):
+            raise ValueError("show_console_on_launch must be a boolean")
+        updates["show_console_on_launch"] = show_console_on_launch
     # Keep the other settings stored in the same file.
-    _write(credentials_path, {**_document(credentials_path), **settings})
-    return settings
+    _write(credentials_path, {**_document(credentials_path), **updates})
+    return load(credentials_path)
 
 
 def load_anthropic_workspace_id(credentials_path: Path) -> str:

@@ -11,6 +11,7 @@ import { Button } from '../ui/button';
 import { ProjectLineups } from './ProjectLineups';
 import { ProjectPricing } from './ProjectPricing';
 import { RemoteAccessSettings } from './RemoteAccessSettings';
+import { DesktopSettings } from './DesktopSettings';
 import { landingElementId, SettingsGroup, SettingsRow } from './SettingsLayout';
 
 const pricingLocation = 'settings.data.pricing';
@@ -75,6 +76,7 @@ export function DataSection({ client, mode, resetSession, lineup, onLineupSaved,
   }
   const layout = copy.layout;
   return <>
+    {local && <DesktopSettings client={client} onToast={onToast} />}
     {local && <RemoteAccessSettings client={client} onToast={onToast} />}
     {local && <ProjectLineups client={client} draft={lineup ?? null} onSaved={onLineupSaved} />}
     {local && <SettingsGroup title={layout.costEstimates} scope="device">

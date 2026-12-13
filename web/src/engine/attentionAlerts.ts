@@ -34,10 +34,12 @@ const CHIME_FREQUENCIES: Record<AttentionCategory, readonly [number, number]> = 
 };
 
 export function deriveAttentionAlert(snapshot: LiveRunSnapshot | null): RunAttentionState | null {
+  const run = snapshot?.run;
+  if (run && run.archived_at != null) return null;
+
   const attention = snapshot?.telemetry?.attention;
   if (attention) return attention;
 
-  const run = snapshot?.run;
   if (!run || typeof run.status !== 'string') return null;
   const legacy = LEGACY_RUN_ATTENTION.get(run.status);
   if (!legacy) return null;

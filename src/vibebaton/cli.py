@@ -756,9 +756,11 @@ def cmd_ui(args: argparse.Namespace) -> int:
     from .desktop_app import launch_studio_window
     from .web_server import VibeBatonWebServer
 
+    disconnect_grace = float(getattr(args, "disconnect_grace_sec", 8.0))
     server = VibeBatonWebServer(
         Path(args.repo), host=args.host, port=args.port,
         assistant_profile_path=getattr(args, "assistant_profile_path", None),
+        exit_on_disconnect_sec=disconnect_grace if getattr(args, "exit_on_disconnect", False) else None,
     )
     try:
         print(f"Listening on {server.url}", flush=True)
@@ -1041,6 +1043,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--app",
         action="store_true",
         help="Open Studio in a standalone desktop window (Edge/Chrome --app mode)",
+    )
+    p_ui.add_argument(
+        "--exit-on-disconnect",
+        action="store_true",
+        help="Stop the Studio server shortly after all browser windows disconnect",
+    )
+    p_ui.add_argument(
+        "--disconnect-grace-sec",
+        type=float,
+        default=8.0,
+        help="Grace period in seconds before exiting after the last Studio window closes",
     )
     p_ui.set_defaults(func=cmd_ui)
 

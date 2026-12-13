@@ -10,6 +10,7 @@ import mimetypes
 import os
 import queue
 import re
+import select
 import shutil
 import socket
 import sqlite3
@@ -247,6 +248,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/cli-registry/scan"), "_post_cli_registry_scan"),
     ("GET", re.compile(r"/api/studio-settings"), "_get_studio_settings"),
     ("PUT", re.compile(r"/api/studio-settings"), "_put_studio_settings"),
+    ("POST", re.compile(r"/api/studio/restart"), "_post_studio_restart"),
     ("GET", re.compile(r"/api/scene-mode"), "_get_scene_mode"),
     ("PUT", re.compile(r"/api/scene-mode"), "_put_scene_mode"),
     ("GET", re.compile(r"/api/anthropic-workspace"), "_get_anthropic_workspace"),
@@ -894,6 +896,7 @@ _LOCAL_DESKTOP_ONLY_HANDLERS = frozenset({
     # The assistant configuration stores the API key and names the endpoint the server will call.
     "_put_assistant_config",
     "_post_assistant_probe",
+    "_post_studio_restart",
 })
 
 
@@ -994,6 +997,16 @@ class _UnsupportedMediaType(_BadRequest):
 
 
 _LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _is_socket_closed(conn: socket.socket) -> bool:
+    try:
+        readable, _, _ = select.select([conn], [], [], 0)
+        if not readable:
+            return False
+        return conn.recv(1, socket.MSG_PEEK) == b""
+    except OSError:
+        return True
 
 
 def _is_loopback_hostname(hostname: str | None) -> bool:
@@ -3061,6 +3074,8 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
     cli_model_probe: Callable[[], model_catalog.CliModels]
     folder_picker: Callable[[Path], str | None] | None
     remote_auth: web_auth.RemoteAuthManager
+    exit_on_disconnect_sec: float | None
+    restart_spawner: Callable[[Path, int], None] | None
 
     def server_bind(self) -> None:
         # On Windows SO_REUSEADDR lets a second server bind the same port while the old process keeps traffic;
@@ -3079,9 +3094,41 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
         self._background_approvals_lock = threading.Lock()
         self._background_approvals: dict[tuple[Path, str, str], _BackgroundApproval] = {}
         self._lifecycle_lock = threading.Lock()
+        self._client_lifecycle_lock = threading.Lock()
+        self._active_stream_clients = 0
+        self._had_stream_client = False
+        self._last_client_disconnected_at: float | None = None
+        self._restart_requested = False
         self._shown_lineup_corrections: dict[Path, set[tuple[int, int, tuple[tuple[str, str, str, str, str], ...]]]] = {}
         self._serving = False
+        self.exit_on_disconnect_sec = None
+        self.restart_spawner = None
         super().__init__(address, _CanvasRequestHandler)
+
+    def _note_stream_connected(self) -> None:
+        with self._client_lifecycle_lock:
+            self._active_stream_clients += 1
+            self._had_stream_client = True
+            self._last_client_disconnected_at = None
+
+    def _note_stream_disconnected(self) -> None:
+        with self._client_lifecycle_lock:
+            self._active_stream_clients = max(0, self._active_stream_clients - 1)
+            if self._active_stream_clients == 0:
+                self._last_client_disconnected_at = monotonic()
+
+    def _should_auto_exit_on_disconnect(self) -> bool:
+        grace = self.exit_on_disconnect_sec
+        if grace is None:
+            return False
+        with self._client_lifecycle_lock:
+            return (
+                self._had_stream_client
+                and self._active_stream_clients == 0
+                and not self._restart_requested
+                and self._last_client_disconnected_at is not None
+                and (monotonic() - self._last_client_disconnected_at) >= grace
+            )
 
     def join_background_approvals(self, timeout: float | None = None) -> None:
         deadline = None if timeout is None else monotonic() + timeout
@@ -4097,15 +4144,50 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _put_studio_settings(self) -> None:
         payload = self._read_json_body()
+        kwargs: dict[str, object] = {}
+        save_args: list[object] = []
+        if "cli_scan_cache_minutes" in payload:
+            save_args.append(payload.get("cli_scan_cache_minutes"))
+        if "show_console_on_launch" in payload:
+            kwargs["show_console_on_launch"] = payload.get("show_console_on_launch")
         try:
             with self.server.config_lock:
-                settings = studio_settings.save(self.server.credentials_path, payload.get("cli_scan_cache_minutes"))
+                settings = studio_settings.save(self.server.credentials_path, *save_args, **kwargs)
         except ValueError as exc:
             raise _BadRequest(str(exc)) from exc
         except OSError:
             self._send_json(500, {"error": "Studio settings could not be saved"})
             return
         self._send_json(200, settings)
+
+    def _post_studio_restart(self) -> None:
+        self._read_json_body(optional=True)
+        with self.server._client_lifecycle_lock:
+            self.server._restart_requested = True
+        port = int(self.server.server_address[1])
+        repo_path = self.server.repo_path
+        if self.server.restart_spawner is not None:
+            self.server.restart_spawner(repo_path, port)
+        else:
+            from . import studio_launcher
+
+            studio_launcher.spawn_restart_launcher(
+                repo_path=repo_path,
+                port=port,
+                wait_pid=os.getpid(),
+                credentials_path=self.server.credentials_path,
+                exit_on_disconnect=self.server.exit_on_disconnect_sec is not None,
+            )
+        self._send_json(202, {"ok": True, "restarting": True, "port": port})
+
+        def _trigger_shutdown() -> None:
+            self.server.shutdown_event.set()
+            with suppress(Exception):
+                self.server.shutdown()
+
+        timer = threading.Timer(0.15, _trigger_shutdown)
+        timer.daemon = True
+        timer.start()
 
     def _scene_mode_payload(self, snapshot: ReadinessSnapshot, saved: dict[str, Any]) -> dict[str, Any]:
         cache_path = _model_catalog_cache_path(self.server.credentials_path)
@@ -5514,6 +5596,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             store = self.server.store
         previous = _latest_run_snapshot(store)
         previous_sig = self._sse_snapshot_signature(previous)
+        if not once:
+            self.server._note_stream_connected()
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -5526,7 +5610,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 return
 
             last_write = time.monotonic()
-            while not self.server.shutdown_event.wait(1.0):
+            grace = self.server.exit_on_disconnect_sec
+            wait_step = min(1.0, max(0.05, grace / 3.0)) if grace is not None else 1.0
+            while not self.server.shutdown_event.wait(wait_step):
+                if grace is not None and _is_socket_closed(self.connection):
+                    break
                 if expected is not None:
                     with self.server.config_lock:
                         self._check_run_workspace(expected)
@@ -5554,6 +5642,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except (ConnectionError, _LineageError):
             pass
         finally:
+            if not once:
+                self.server._note_stream_disconnected()
             self.close_connection = True
 
     def _spawn_run_daemon(self, run_id: str, failure_status: RunStatus) -> int | None:
@@ -7116,6 +7206,8 @@ def create_server(
     pricing_fetcher: pricing.PricingFetcher | None = None,
     folder_picker: Callable[[Path], str | None] | None = None,
     notifier: AttentionNotifier | None = None,
+    exit_on_disconnect_sec: float | None = None,
+    restart_spawner: Callable[[Path, int], None] | None = None,
 ) -> _CanvasHTTPServer:
     """Bind a server for the repository and initialize its shared context."""
     repo_path = repo_path.resolve()
@@ -7152,6 +7244,10 @@ def create_server(
     server.pricing_fetcher = pricing_fetcher
     server.folder_picker = folder_picker
     server.remote_auth = remote_auth
+    if exit_on_disconnect_sec is not None and exit_on_disconnect_sec < 0:
+        raise ValueError("exit_on_disconnect_sec must be non-negative")
+    server.exit_on_disconnect_sec = exit_on_disconnect_sec
+    server.restart_spawner = restart_spawner
     return server
 
 
@@ -7171,6 +7267,8 @@ class VibeBatonWebServer:
         assistant_config_path: Path | None = None,
         assistant_profile_path: Path | None = None,
         provider_probe: _ProviderProbe | None = None,
+        exit_on_disconnect_sec: float | None = None,
+        restart_spawner: Callable[[Path, int], None] | None = None,
     ) -> None:
         bind_host = host.strip()
         bind_host = bind_host[1:-1] if bind_host.startswith("[") and bind_host.endswith("]") else bind_host
@@ -7204,6 +7302,7 @@ class VibeBatonWebServer:
             repo_path, host, port, static_dir, config_path, daemon_spawner,
             credentials_path=credentials_path, assistant_config_path=assistant_config_path,
             assistant_profile_path=assistant_profile_path, provider_probe=provider_probe,
+            exit_on_disconnect_sec=exit_on_disconnect_sec, restart_spawner=restart_spawner,
         )
         if is_git_repository(self.server.repo_path):
             ensure_runtime_excluded(self.server.repo_path, self.server.loader.current)
@@ -7229,6 +7328,20 @@ class VibeBatonWebServer:
         panel_ranking.start_daily_sync(
             cache_path=panel_ranking.resolve_ranking_cache_path(cache), stop_event=self.server.shutdown_event,
         )
+        grace = self.server.exit_on_disconnect_sec
+        if grace is not None:
+            interval = min(0.25, max(0.05, grace / 4.0))
+
+            def _watch_disconnect() -> None:
+                while not self.server.shutdown_event.wait(interval):
+                    if self.server._should_auto_exit_on_disconnect():
+                        self.server.shutdown_event.set()
+                        with suppress(Exception):
+                            self.server.shutdown()
+                        return
+
+            watcher = threading.Thread(target=_watch_disconnect, name="studio-disconnect-watcher", daemon=True)
+            watcher.start()
         self.server.serve_forever()
 
     def shutdown(self) -> None:

@@ -2056,3 +2056,26 @@ test('archiveRun and unarchiveRun post to the run archive endpoints', async () =
     ],
   ]);
 });
+
+test('updateStudioSettings and restartStudio call the host studio endpoints', async () => {
+  const updated = { cli_scan_cache_minutes: 10, show_console_on_launch: true };
+  const restarted = { ok: true, restarting: true, port: 7860 };
+  const fetchImpl = healthyFetch()
+    .mockResolvedValueOnce(Response.json(updated))
+    .mockResolvedValueOnce(Response.json(restarted, { status: 202 }));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  await expect(client.updateStudioSettings({ show_console_on_launch: true })).resolves.toEqual(updated);
+  await expect(client.restartStudio()).resolves.toEqual(restarted);
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([
+    [
+      '/api/studio-settings',
+      expect.objectContaining({ method: 'PUT', body: JSON.stringify({ show_console_on_launch: true }) }),
+    ],
+    [
+      '/api/studio/restart',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({}) }),
+    ],
+  ]);
+});

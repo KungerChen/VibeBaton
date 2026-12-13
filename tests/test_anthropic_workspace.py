@@ -21,7 +21,10 @@ class AnthropicWorkspaceSettingTests(unittest.TestCase):
         studio_settings.save(self.creds, 30)
         self.assertEqual(studio_settings.save_anthropic_workspace_id(self.creds, f"  {WORKSPACE} "), WORKSPACE)
         self.assertEqual(studio_settings.load_anthropic_workspace_id(self.creds), WORKSPACE)
-        self.assertEqual(studio_settings.load(self.creds), {"cli_scan_cache_minutes": 30})
+        self.assertEqual(
+            studio_settings.load(self.creds),
+            {"cli_scan_cache_minutes": 30, "show_console_on_launch": False},
+        )
         # Saving the scan cache later keeps the workspace ID in the same file.
         studio_settings.save(self.creds, 5)
         self.assertEqual(studio_settings.load_anthropic_workspace_id(self.creds), WORKSPACE)
