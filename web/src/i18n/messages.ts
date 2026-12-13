@@ -2244,6 +2244,7 @@ export interface Messages {
       nodeHint: string;
       pausedBanner: string;
       executorRecoveredBanner: string;
+      archivedNotice: string;
       resumeRun: string;
       currentTeamPrefix: string;
     };
@@ -2934,6 +2935,12 @@ export interface Messages {
       targetMilestone(milestoneId: string): string;
       targetSignOff: string;
       targetRun: string;
+      archive: string;
+      unarchive: string;
+      archived: string;
+      archivedToast: string;
+      unarchivedToast: string;
+      archiveAria(runId: string): string;
     };
     briefing: {
       title: string;
@@ -3892,6 +3899,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         nodeHint: 'Read-only map: click any step or line to see what happened there.',
         pausedBanner: 'The run is paused. Resume where it stopped, or stop the run and replan from the blueprint.',
         executorRecoveredBanner: 'The background executor exited unexpectedly. The run was paused with its progress kept; resume when ready.',
+        archivedNotice: 'Archived (read-only)',
         resumeRun: 'Resume run',
         currentTeamPrefix: 'Current team:',
       },
@@ -4682,6 +4690,12 @@ export const MESSAGES: Record<Locale, Messages> = {
         targetMilestone: (milestoneId) => `Milestone ${milestoneId}`,
         targetSignOff: 'Final sign-off',
         targetRun: 'Whole run',
+        archive: 'Archive',
+        unarchive: 'Unarchive',
+        archived: 'Archived',
+        archivedToast: 'Archived',
+        unarchivedToast: 'Unarchived',
+        archiveAria: (runId) => `Archive run ${runId}`,
       },
       briefing: {
         title: 'Since you left',
@@ -5640,6 +5654,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         nodeHint: '点击任意节点或连线查看详情',
         pausedBanner: '运行已暂停，可随时继续或停止并重新规划。',
         executorRecoveredBanner: '后台进程意外中断，已暂停并保留进度，点击「继续运行」可断点续跑。',
+        archivedNotice: '已归档，当前为只读状态',
         resumeRun: '继续运行',
         currentTeamPrefix: '当前团队：',
       },
@@ -6427,6 +6442,12 @@ export const MESSAGES: Record<Locale, Messages> = {
         targetMilestone: (milestoneId) => `里程碑 ${milestoneId}`,
         targetSignOff: '最终验收',
         targetRun: '整次运行',
+        archive: '归档',
+        unarchive: '取消归档',
+        archived: '已归档',
+        archivedToast: '已归档',
+        unarchivedToast: '已取消归档',
+        archiveAria: (runId) => `归档运行 ${runId}`,
       },
       briefing: {
         title: '离开期间',

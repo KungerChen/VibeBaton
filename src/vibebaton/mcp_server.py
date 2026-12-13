@@ -181,14 +181,15 @@ class VibeBatonMCPServer:
         },
         {
             "name": "baton_control",
-            "description": "Pause, resume, or manually escalate a task to the specialist tier.",
+            "description": "Pause, resume, archive, unarchive a run, or manually escalate a task to the specialist tier.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "repo_path": {"type": "string"},
                     "run_id": {"type": "string"},
-                    "action": {"type": "string", "enum": ["pause", "resume", "escalate_task"]},
+                    "action": {"type": "string", "enum": ["pause", "resume", "escalate_task", "archive", "unarchive"]},
                     "task_id": {"type": "string"},
+                    "reason": {"type": "string", "description": "Optional reason when archiving a run."},
                 },
                 "required": ["run_id", "action"],
             },
@@ -520,6 +521,20 @@ class VibeBatonMCPServer:
                 tid = str(args.get("task_id", ""))
                 target_role = store.escalate_task(rid, tid)
                 return {"run_id": rid, "task_id": tid, "escalated_to": target_role}
+            if action == "archive":
+                raw_reason = args.get("reason")
+                if raw_reason is not None and (not isinstance(raw_reason, str) or len(raw_reason) > 500):
+                    raise ValueError("reason must be a string of at most 500 characters")
+                run = store.archive_run(rid, reason=raw_reason, actor="mcp")
+                return {
+                    "run_id": rid,
+                    "status": run["status"],
+                    "archived_at": run.get("archived_at"),
+                    "archive_reason": run.get("archive_reason"),
+                }
+            if action == "unarchive":
+                run = store.unarchive_run(rid, actor="mcp")
+                return {"run_id": rid, "status": run["status"], "archived_at": None}
             raise ValueError(f"Unsupported control action: {action}")
 
         if name == "baton_final_package":

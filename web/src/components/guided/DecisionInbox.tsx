@@ -1,7 +1,7 @@
 import { notifyLandingData } from '../../lib/locationLanding';
 import { useExclusiveOverlay } from '../../lib/overlay';
 import './DecisionInbox.css';
-import { Inbox } from 'lucide-react';
+import { Archive, Inbox } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { InboxItem } from '../../api/client';
 import { formatBlockedScope } from '../../i18n/blockedScope';
@@ -27,17 +27,20 @@ interface DecisionInboxProps {
   items: readonly InboxItem[];
   window?: number;
   onOpen(item: InboxItem): void;
+  onArchive?(item: InboxItem): void | Promise<void>;
   briefing?: {
     attention: boolean;
     onOpen(): void;
   };
 }
 
-export function DecisionInbox({ locale, items, window: runWindow, onOpen, briefing }: DecisionInboxProps) {
+export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArchive, briefing }: DecisionInboxProps) {
   const copy = MESSAGES[locale].guided.inbox;
   const briefingCopy = MESSAGES[locale].guided.briefing;
   const limitsCopy = MESSAGES[locale].guided.limits;
   const [open, setOpen] = useState(false);
+  const [archivingRuns, setArchivingRuns] = useState<ReadonlySet<string>>(() => new Set());
+  const archivingRef = useRef(new Set<string>());
   const container = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const popoverId = useId();
@@ -73,6 +76,20 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, briefi
     };
   }, [open]);
 
+  async function handleArchive(item: InboxItem) {
+    if (!onArchive || archivingRef.current.has(item.run_id)) return;
+    archivingRef.current.add(item.run_id);
+    setArchivingRuns(new Set(archivingRef.current));
+    try {
+      await onArchive(item);
+    } catch {
+      // Host reports archive failures via toast.
+    } finally {
+      archivingRef.current.delete(item.run_id);
+      setArchivingRuns(new Set(archivingRef.current));
+    }
+  }
+
   return (
     <div className="decision-inbox" ref={container}>
       <Button ref={trigger} size="sm" aria-expanded={open ? 'true' : 'false'} aria-controls={open ? popoverId : undefined}
@@ -96,7 +113,7 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, briefi
                 const notice = item.limit ? null : decisionReasonNotice(item, locale);
                 const holdsUp = formatBlockedScope(item.blocked, locale);
                 return (
-                  <li key={item.id}>
+                  <li key={item.id} className="decision-inbox__row">
                     <button type="button" className="decision-inbox__item" data-inbox-run={item.run_id}
                       onClick={() => { setOpen(false); onOpen(item); }}>
                       <span className="decision-inbox__item-heading">
@@ -115,6 +132,19 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, briefi
                       </span>
                       {holdsUp ? <span className="decision-inbox__blocked" data-field="blocked">{holdsUp}</span> : null}
                     </button>
+                    {onArchive && (
+                      <button
+                        type="button"
+                        className="decision-inbox__archive"
+                        data-archive-run={item.run_id}
+                        aria-label={copy.archiveAria(item.run_id)}
+                        disabled={archivingRuns.has(item.run_id)}
+                        onClick={() => void handleArchive(item)}
+                      >
+                        <Archive size={13} aria-hidden="true" />
+                        <span>{copy.archive}</span>
+                      </button>
+                    )}
                   </li>
                 );
               })}

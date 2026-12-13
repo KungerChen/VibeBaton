@@ -92,7 +92,9 @@ CREATE TABLE IF NOT EXISTS runs (
     human_decision TEXT,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
-    finished_at REAL
+    finished_at REAL,
+    archived_at REAL,
+    archive_reason TEXT
 );
 
 CREATE TABLE IF NOT EXISTS milestones (
@@ -207,6 +209,9 @@ _LINEAGE_COLUMNS = ("parent_run_id", "base_ref", "start_sha", "result_sha", "lau
 _ACTIVE_RUN_STATUSES = (
     RunStatus.PENDING, RunStatus.PLANNING, RunStatus.RUNNING, RunStatus.PAUSED,
     RunStatus.WAITING_HUMAN, RunStatus.READY_FOR_FINAL_GATE,
+)
+_ARCHIVEABLE_RUN_STATUSES = (
+    RunStatus.WAITING_HUMAN, RunStatus.PAUSED, RunStatus.READY_FOR_FINAL_GATE, RunStatus.FAILED,
 )
 _TERMINAL_RUN_STATUSES = (RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.SUPERSEDED)
 _BUSY_TASK_STATUSES = (TaskStatus.RUNNING, TaskStatus.GATE_CHECKING, TaskStatus.REVIEWING, TaskStatus.COOLDOWN)
@@ -426,9 +431,11 @@ class StateStore:
             # executescript commits first, so start a transaction afterwards.
             conn.execute("BEGIN IMMEDIATE")
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(runs)")}
-            for column in (*_LINEAGE_COLUMNS, "rfc_snapshot_path"):
+            for column in (*_LINEAGE_COLUMNS, "rfc_snapshot_path", "archive_reason"):
                 if column not in columns:
                     conn.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT")
+            if "archived_at" not in columns:
+                conn.execute("ALTER TABLE runs ADD COLUMN archived_at REAL")
             conn.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_launch_request_id "
                 "ON runs(launch_request_id) WHERE launch_request_id IS NOT NULL"
@@ -499,11 +506,11 @@ class StateStore:
         """Find other reservations or executors in the same repository."""
         StateStore._reap_stale_locks_in_conn(conn)
         placeholders = ", ".join("?" for _ in _ACTIVE_RUN_STATUSES)
-        status_test = f"status IN ({placeholders})"
+        status_test = f"(archived_at IS NULL AND status IN ({placeholders}))"
         if not run["start_sha"]:
             # Legacy callers retain their historical queued-run behavior, but
             # must not overlap a lineage run or a live executor.
-            status_test = f"(start_sha IS NOT NULL AND {status_test})"
+            status_test = f"(archived_at IS NULL AND start_sha IS NOT NULL AND status IN ({placeholders}))"
         row = conn.execute(
             f"SELECT id FROM runs WHERE repo_path = ? AND id != ? AND ({status_test} "
             "OR EXISTS (SELECT 1 FROM run_execution_locks WHERE run_id = runs.id) "
@@ -537,7 +544,7 @@ class StateStore:
                 placeholders = ", ".join("?" for _ in _ACTIVE_RUN_STATUSES)
                 active = conn.execute(
                     f"SELECT id FROM runs WHERE repo_path = ? AND "
-                    f"((start_sha IS NOT NULL AND status IN ({placeholders})) "
+                    f"((archived_at IS NULL AND start_sha IS NOT NULL AND status IN ({placeholders})) "
                     "OR EXISTS (SELECT 1 FROM run_execution_locks WHERE run_id = runs.id) "
                     "OR (status != ? AND EXISTS (SELECT 1 FROM run_stop_requests WHERE run_id = runs.id))) LIMIT 1",
                     (str(repo_path.resolve()), *(s.value for s in _ACTIVE_RUN_STATUSES), RunStatus.SUPERSEDED.value),
@@ -602,7 +609,7 @@ class StateStore:
             self._reap_stale_locks_in_conn(conn)
             placeholders = ", ".join("?" for _ in _ACTIVE_RUN_STATUSES)
             active = conn.execute(
-                f"SELECT id FROM runs WHERE repo_path = ? AND (status IN ({placeholders}) "
+                f"SELECT id FROM runs WHERE repo_path = ? AND ((archived_at IS NULL AND status IN ({placeholders})) "
                 "OR EXISTS (SELECT 1 FROM run_execution_locks WHERE run_id = runs.id) "
                 "OR (status != ? AND EXISTS (SELECT 1 FROM run_stop_requests WHERE run_id = runs.id)))",
                 (repo, *(s.value for s in _ACTIVE_RUN_STATUSES), RunStatus.SUPERSEDED.value),
@@ -625,6 +632,8 @@ class StateStore:
                 parent = dict(row)
                 self._ensure_no_background_approval(conn, parent_run_id)
                 stop = conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (parent_run_id,)).fetchone()
+                if parent["archived_at"] is not None:
+                    raise RunTerminalError(parent_run_id, "ARCHIVED")
                 if parent["status"] in (RunStatus.COMPLETED, RunStatus.FAILED):
                     raise RunTerminalError(parent_run_id, parent["status"])
                 if parent["status"] == RunStatus.SUPERSEDED and not stop:
@@ -748,8 +757,9 @@ class StateStore:
         """Order task dispatch against a cross-process stop request."""
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT status FROM runs WHERE id = ?", (run_id,)).fetchone()
-            if (not row or row["status"] == RunStatus.PAUSED or row["status"] in _TERMINAL_RUN_STATUSES
+            row = conn.execute("SELECT status, archived_at FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if (not row or row["archived_at"] is not None or row["status"] == RunStatus.PAUSED
+                or row["status"] in _TERMINAL_RUN_STATUSES
                 or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()):
                 return False
             updated = conn.execute("UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND id = ?",
@@ -765,9 +775,11 @@ class StateStore:
             conn.execute("BEGIN IMMEDIATE")
             self._ensure_no_background_approval(conn, run_id)
             self._reap_stale_locks_in_conn(conn)
-            row = conn.execute("SELECT status FROM runs WHERE id = ?", (run_id,)).fetchone()
+            row = conn.execute("SELECT status, archived_at FROM runs WHERE id = ?", (run_id,)).fetchone()
             if not row:
                 raise ValueError(f"Run '{run_id}' not found")
+            if row["archived_at"] is not None:
+                raise RunTerminalError(run_id, "ARCHIVED")
             existing = conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
             if row["status"] == RunStatus.COMPLETED or (row["status"] == RunStatus.SUPERSEDED and not existing):
                 raise RunTerminalError(run_id, row["status"])
@@ -900,6 +912,65 @@ class StateStore:
         """Supersede an active run; repeated calls on a superseded run are a no-op."""
         self.update_run_status(run_id, RunStatus.SUPERSEDED)
 
+    def archive_run(self, run_id: str, *, reason: str | None = None, actor: str = "human") -> dict[str, Any]:
+        """Archive a settled/blocked run without deleting worktrees or losing audit history."""
+        clean_reason = reason.strip() if isinstance(reason, str) and reason.strip() else None
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._reap_stale_locks_in_conn(conn)
+            row = self._find_run_row(conn, run_id)
+            if row is None:
+                raise ValueError(f"Run '{run_id}' not found")
+            if row["archived_at"] is not None:
+                return dict(row)
+            self._ensure_no_background_approval(conn, run_id)
+            if self._executor_or_stop_pending(conn, run_id):
+                raise ActiveRunError(f"Run {run_id} is stopping or still has an executor")
+            status = row["status"]
+            if status in (RunStatus.RUNNING.value, RunStatus.PLANNING.value, RunStatus.PENDING.value):
+                raise ActiveRunError(f"Run {run_id} must be paused before archiving")
+            if status not in (s.value for s in _ARCHIVEABLE_RUN_STATUSES):
+                raise RunTerminalError(run_id, status)
+            now = time.time()
+            conn.execute(
+                "UPDATE runs SET archived_at = ?, archive_reason = ?, updated_at = ? WHERE id = ?",
+                (now, clean_reason, now, run_id),
+            )
+            payload = {"reason": clean_reason} if clean_reason else {}
+            self._log_event_in_conn(
+                conn, run_id, "run_archived", actor=actor,
+                message=clean_reason or "Run archived", payload=payload,
+            )
+            updated = self._find_run_row(conn, run_id)
+            assert updated is not None
+            return dict(updated)
+
+    def unarchive_run(self, run_id: str, *, actor: str = "human") -> dict[str, Any]:
+        """Restore a previously archived run if doing so does not conflict with an active run."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._reap_stale_locks_in_conn(conn)
+            row = self._find_run_row(conn, run_id)
+            if row is None:
+                raise ValueError(f"Run '{run_id}' not found")
+            if row["archived_at"] is None:
+                return dict(row)
+            if row["status"] in (s.value for s in _ACTIVE_RUN_STATUSES):
+                conflict = self._conflicting_run(conn, row)
+                if conflict:
+                    raise ActiveRunError(f"Repository already has active run {conflict}")
+            now = time.time()
+            conn.execute(
+                "UPDATE runs SET archived_at = NULL, archive_reason = NULL, updated_at = ? WHERE id = ?",
+                (now, run_id),
+            )
+            self._log_event_in_conn(
+                conn, run_id, "run_unarchived", actor=actor, message="Run unarchived", payload={},
+            )
+            updated = self._find_run_row(conn, run_id)
+            assert updated is not None
+            return dict(updated)
+
     def get_run_by_launch_request_id(self, request_id: str) -> dict[str, Any] | None:
         """Look up the run claimed by a non-null launch request ID."""
         with self._connect() as conn:
@@ -912,7 +983,7 @@ class StateStore:
         with self._connect() as conn:
             self._reap_stale_locks_safely(conn)
             row = conn.execute(
-                f"SELECT * FROM runs WHERE status IN ({placeholders}) AND (? IS NULL OR repo_path = ?) "
+                f"SELECT * FROM runs WHERE archived_at IS NULL AND status IN ({placeholders}) AND (? IS NULL OR repo_path = ?) "
                 "ORDER BY created_at DESC, rowid DESC LIMIT 1",
                 (*(status.value for status in _ACTIVE_RUN_STATUSES), self.workspace, self.workspace),
             ).fetchone()
@@ -992,12 +1063,12 @@ class StateStore:
                         raise ActiveRunError(f"Repository already has active run {conflict}")
             if status == RunStatus.SUPERSEDED:
                 placeholders = ", ".join("?" for _ in _ACTIVE_RUN_STATUSES)
-                where = (f"status IN ({placeholders}) AND NOT EXISTS "
+                where = (f"archived_at IS NULL AND status IN ({placeholders}) AND NOT EXISTS "
                          "(SELECT 1 FROM run_stop_requests WHERE run_id = runs.id) AND NOT EXISTS "
                          "(SELECT 1 FROM run_execution_locks WHERE run_id = runs.id)")
                 values.extend(item.value for item in _ACTIVE_RUN_STATUSES)
             else:
-                where = "status != ?"
+                where = "archived_at IS NULL AND status != ?"
                 values.append(RunStatus.SUPERSEDED.value)
                 if status in (RunStatus.PLANNING, RunStatus.RUNNING):
                     where += " AND status != ?"
@@ -1009,7 +1080,9 @@ class StateStore:
                     where += " AND NOT EXISTS (SELECT 1 FROM run_stop_requests WHERE run_id = runs.id)"
             updated = conn.execute(f"UPDATE runs SET {', '.join(fields)} WHERE id = ? AND {where}", values)
             if updated.rowcount == 0:
-                row = conn.execute("SELECT status FROM runs WHERE id = ?", (run_id,)).fetchone()
+                row = conn.execute("SELECT status, archived_at FROM runs WHERE id = ?", (run_id,)).fetchone()
+                if row and row["archived_at"] is not None:
+                    raise RunTerminalError(run_id, "ARCHIVED")
                 if row and row["status"] == RunStatus.SUPERSEDED.value:
                     if status == RunStatus.SUPERSEDED:
                         return
@@ -1042,7 +1115,7 @@ class StateStore:
             self._ensure_no_background_approval(conn, run_id)
             updated = conn.execute(
                 "UPDATE runs SET status = ?, summary = COALESCE(?, summary), updated_at = ? WHERE id = ? "
-                "AND status NOT IN (?, ?, ?) AND (? IS NULL OR repo_path = ?)",
+                "AND archived_at IS NULL AND status NOT IN (?, ?, ?) AND (? IS NULL OR repo_path = ?)",
                 (RunStatus.PAUSED.value, summary, time.time(), run_id, *(s.value for s in _TERMINAL_RUN_STATUSES),
                  self.workspace, self.workspace),
             )
@@ -1050,6 +1123,8 @@ class StateStore:
                 row = self._find_run_row(conn, run_id)
                 if row is None:
                     raise ValueError(f"Run '{run_id}' not found")
+                if row["archived_at"] is not None:
+                    raise RunTerminalError(run_id, "ARCHIVED")
                 raise RunTerminalError(run_id, row["status"])
 
     @contextmanager
@@ -1104,6 +1179,8 @@ class StateStore:
             row = self._find_run_row(conn, run_id)
             if not row:
                 raise ValueError(f"Run '{run_id}' not found")
+            if row["archived_at"] is not None:
+                raise RunTerminalError(run_id, "ARCHIVED")
             if row["status"] in _TERMINAL_RUN_STATUSES:
                 raise RunTerminalError(run_id, row["status"])
             self._ensure_resume_admission(conn, row)
@@ -1148,6 +1225,8 @@ class StateStore:
             row = self._find_run_row(conn, run_id)
             if not row:
                 raise ValueError(f"Run '{run_id}' not found")
+            if row["archived_at"] is not None:
+                raise RunTerminalError(run_id, "ARCHIVED")
             events = [dict(r) for r in conn.execute(
                 "SELECT * FROM events WHERE run_id = ? ORDER BY id", (run_id,),
             )] if extended else []
@@ -1478,7 +1557,9 @@ class StateStore:
     @staticmethod
     def _list_open_decisions_in_conn(conn: sqlite3.Connection, run_id: str) -> list[RunDecision]:
         rows = conn.execute(
-            "SELECT * FROM run_decisions WHERE run_id = ? AND status = 'open' ORDER BY created_at, rowid", (run_id,),
+            "SELECT d.* FROM run_decisions d JOIN runs r ON r.id = d.run_id "
+            "WHERE d.run_id = ? AND d.status = 'open' AND r.archived_at IS NULL ORDER BY d.created_at, d.rowid",
+            (run_id,),
         )
         return [cast(RunDecision, dict(row)) for row in rows]
 
@@ -1507,6 +1588,8 @@ class StateStore:
         run = self._find_run_row(conn, run_id)
         if run is None:
             raise ValueError(f"Run '{run_id}' not found")
+        if run["archived_at"] is not None:
+            raise RunTerminalError(run_id, "ARCHIVED")
         return run
 
     @staticmethod
@@ -2110,6 +2193,8 @@ class StateStore:
             run = self._find_run_row(conn, run_id)
             if run is None:
                 raise ValueError(f"Run '{run_id}' not found")
+            if run["archived_at"] is not None:
+                raise RunTerminalError(run_id, "ARCHIVED")
             if run["status"] in _TERMINAL_RUN_STATUSES:
                 raise RunTerminalError(run_id, run["status"])
             if conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone():

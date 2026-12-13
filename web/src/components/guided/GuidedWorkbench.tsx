@@ -812,13 +812,14 @@ export interface GuidedWorkbenchProps {
   onSelectRun?: (runId: string) => void;
   /** Pause, resume, approve or reject the named run; resolves true once the server took it. */
   onChangeRun?: (runId: string, action: RunAction, note?: string) => Promise<boolean>;
+  onRunArchivedChange?: () => void;
   onToast?: (message: string, kind?: 'ok' | 'err') => void;
 }
 
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
 export function useGuidedWorkbenchView({ active = true, locale, client, runClient = client, apiMode, liveSnapshot, onFollowRun, onResetSession,
   onOpenBudget, onOpenPricing, sceneTable, onOpenSceneSettings, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
-  onToast, route, landingPending = Boolean(route && hasLandingParams(route)), onRouteChange, onRunLandingReady,
+  onRunArchivedChange, onToast, route, landingPending = Boolean(route && hasLandingParams(route)), onRouteChange, onRunLandingReady,
   labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
   onOpenProviders, onOpenExpressionStyle, resetActionRef, lockGuidedSessionRef, lineupDraftRef, followedRunRef,
   onPaletteTargetsChange, onWorkspaceLoaded }: GuidedWorkbenchProps, draftRecovery?: Map<string, BlueprintDraft>) {
@@ -942,6 +943,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   }, [rawSaveSession, guidedSession.canSave]);
   const [resetError, setResetError] = useState<string | null>(null);
   const [childBusy, setChildBusy] = useState(false);
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const archiveInFlight = useRef(false);
   const hasSession = session !== null;
   useImperativeHandle(lockGuidedSessionRef, () => () => {
     if (switchingWorkspace.current || resetInFlight.current || stopInFlight.current || childBusy) {
@@ -1014,6 +1017,15 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     && (staleRunId === runId || (snapshot?.run?.status === 'SUPERSEDED' && !stopBusy && !stopPending)));
   // Once a run exists its status decides between Build and Sign-Off (a revision re-enters Build).
   const shownStatus = snapshot?.run?.status ?? recentRuns?.find((item) => item.id === shownRunId)?.status;
+  const shownArchivedAt = snapshot?.run?.archived_at ?? recentRuns?.find((item) => item.id === shownRunId)?.archived_at ?? null;
+  const isArchived = shownArchivedAt != null;
+  const archiveReason = typeof snapshot?.run?.archive_reason === 'string' && snapshot.run.archive_reason.trim()
+    ? snapshot.run.archive_reason.trim() : null;
+  const canArchive = Boolean(
+    !isArchived && !stale && shownRunId && snapshot?.run
+    && ['WAITING_HUMAN', 'PAUSED', 'READY_FOR_FINAL_GATE', 'FAILED'].includes(String(shownStatus ?? ''))
+    && typeof runClient.archiveRun === 'function',
+  );
   const actualStage = landingStageForRun(shownStatus);
   const shownRunRoute = route?.view === 'run' && route.runId === shownRunId ? route : null;
   const runLandingRequested = Boolean(shownRunRoute && !shownRunRoute.invalidParams && hasLandingParams(shownRunRoute));
@@ -1740,6 +1752,42 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     else if (viewedRunId) primaryTarget = 'back_to_current';
   }
 
+  async function archiveShownRun() {
+    if (!shownRunId || archiveInFlight.current || typeof runClient.archiveRun !== 'function') return;
+    archiveInFlight.current = true;
+    setArchiveBusy(true);
+    try {
+      await runClient.archiveRun(shownRunId);
+      if (!mounted.current) return;
+      refreshShownRun(shownRunId);
+      onRunArchivedChange?.();
+      onToast?.(copy.inbox.archivedToast, 'ok');
+    } catch (failure) {
+      if (mounted.current) onToast?.(localizeGuidedError(failure, locale), 'err');
+    } finally {
+      archiveInFlight.current = false;
+      if (mounted.current) setArchiveBusy(false);
+    }
+  }
+
+  async function unarchiveShownRun() {
+    if (!shownRunId || archiveInFlight.current || typeof runClient.unarchiveRun !== 'function') return;
+    archiveInFlight.current = true;
+    setArchiveBusy(true);
+    try {
+      await runClient.unarchiveRun(shownRunId);
+      if (!mounted.current) return;
+      refreshShownRun(shownRunId);
+      onRunArchivedChange?.();
+      onToast?.(copy.inbox.unarchivedToast, 'ok');
+    } catch (failure) {
+      if (mounted.current) onToast?.(localizeGuidedError(failure, locale), 'err');
+    } finally {
+      archiveInFlight.current = false;
+      if (mounted.current) setArchiveBusy(false);
+    }
+  }
+
   async function resumeRun() {
     if (!runId || resumeBusy) return;
     setResumeBusy(true);
@@ -1900,7 +1948,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
 
       <section className="guided-workbench__body" data-step={shownStep}>
         <TermHost className="guided-workbench__terms" stageTerms={STAGE_TERMS[shownStep === 'setup' || shownStep === 'brainstorm' ? 'blueprint' : shownStep]}>
-        {setupMounted || labLineup || (shownStep === 'live' && (snapshot || !viewingOther)) ? <div className="guided-workbench__notice guided-workbench__session-bar">
+        {setupMounted || labLineup || (canArchive && (shownStep === 'live' || shownStep === 'signoff')) || (shownStep === 'live' && (snapshot || !viewingOther)) ? <div className="guided-workbench__notice guided-workbench__session-bar">
           {shownStep === 'live' && (snapshot || !viewingOther) ? (
             <p id={liveHintId} className="guided-workbench__bar-hint" role={snapshot ? undefined : 'status'}>
               {snapshot ? copy.workbench.nodeHint : copy.workbench.waitingForRun}
@@ -1925,6 +1973,13 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
             <div className="guided-workbench__history">
               <RunHistorySelect runs={recentRuns} value={shownRunId ?? ''} locale={locale} onSelect={viewRun} />
             </div>
+          ) : null}
+          {canArchive && shownRunId && (shownStep === 'live' || shownStep === 'signoff') ? (
+            <button type="button" className="guided-workbench__button" data-archive-run={shownRunId}
+              disabled={archiveBusy || Boolean(controlsBusy) || stopBusy || childBusy}
+              onClick={() => void archiveShownRun()}>
+              {copy.inbox.archive}
+            </button>
           ) : null}
           <ReadinessCapsule locale={locale} readiness={readiness} failed={checkFailed} checking={setupReport?.checking ?? true}
             workspacePath={setupReport?.input.workspace?.path ?? workspacePath} expanded={setupShown}
@@ -2122,7 +2177,18 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                 <span><MarkdownInline text={reasonNotice.text} /></span>
               </div>
             ) : null}
-            {failedDecidable && snapshot?.run?.status === 'FAILED' && !stale && (!stopPending || stopBusy) ? (
+            {isArchived && shownRunId ? (
+              <div className="guided-workbench__notice" role="status" data-archived-banner="true">
+                <span>{archiveReason ? `${copy.workbench.archivedNotice} · ${archiveReason}` : copy.workbench.archivedNotice}</span>
+                {typeof runClient.unarchiveRun === 'function' ? (
+                  <button type="button" className="guided-workbench__button" data-unarchive-run={shownRunId}
+                    disabled={archiveBusy} onClick={() => void unarchiveShownRun()}>
+                    {copy.inbox.unarchive}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            {failedDecidable && !isArchived && snapshot?.run?.status === 'FAILED' && !stale && (!stopPending || stopBusy) ? (
               <GuidedFailedBanner detail={failureDetail(snapshot)} busy={stopBusy || Boolean(controlsBusy)}
                 primary={primaryTarget === 'failed_banner'}
                 onRetry={onChangeRun && shownRunId ? () => void onChangeRun(shownRunId, 'retry') : undefined}
@@ -2153,7 +2219,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
               </div>
             ) : null}
             {!viewingOther && stopError ? <p className="guided-workbench__error" role="alert">{stopError}</p> : null}
-            {!viewingOther && pausedBannerText && !stale && !stopBusy && !stopPending ? (
+            {!viewingOther && !isArchived && pausedBannerText && !stale && !stopBusy && !stopPending ? (
               <div className="guided-workbench__paused" role="status">
                 {limitPause && limitNotice ? (
                   <span data-limit-pause={limitPause.limit}>
@@ -2206,7 +2272,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                           locale={locale}
                           policy={policy}
                           decisions={openDecisions}
-                          disabled={!runSynced || Boolean(controlsBusy)}
+                          disabled={!runSynced || Boolean(controlsBusy) || isArchived}
                           client={runClient}
                           onPolicyUpdated={onPolicyUpdated}
                           onApprovalRefresh={refreshShownRun}
@@ -2222,7 +2288,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                           decisionBlocking={snapshot.decision_blocking}
                           approvalPolicy={policy}
                           newlyExemptDecisionIds={newlyExemptDecisionIds}
-                          disabled={!runSynced || Boolean(controlsBusy)}
+                          disabled={!runSynced || Boolean(controlsBusy) || isArchived}
                           question={decision.question}
                           options={decision.options}
                           context={decision.context}
@@ -2261,7 +2327,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                         onApprovalRefresh={refreshShownRun}
                         locale={locale}
                         busy={Boolean(controlsBusy)}
-                        disabled={!runSynced}
+                        disabled={!runSynced || isArchived}
                         onDecide={async (id, action, note, options) => {
                           try {
                             const answered = options
@@ -2285,7 +2351,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                         detail={failureDetail(snapshot)}
                         locale={locale}
                         busy={Boolean(controlsBusy)}
-                        disabled={!runSynced}
+                        disabled={!runSynced || isArchived}
                         onRetry={(id) => void onChangeRun(id, 'retry')}
                         onStopAndReplan={session && !viewingOther ? () => setConfirmingStop(true) : undefined}
                         onLater={() => setResolvedDecisionKey(failedDecisionKey)}
@@ -2396,9 +2462,21 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
         {shownStep === 'signoff' && shownRunId && snapshot && (
           <div className="guided-workbench__stage">
             {launchNotice}
+            {isArchived && (
+              <div className="guided-workbench__notice" role="status" data-archived-banner="true">
+                <span>{archiveReason ? `${copy.workbench.archivedNotice} · ${archiveReason}` : copy.workbench.archivedNotice}</span>
+                {typeof runClient.unarchiveRun === 'function' ? (
+                  <button type="button" className="guided-workbench__button" data-unarchive-run={shownRunId}
+                    disabled={archiveBusy} onClick={() => void unarchiveShownRun()}>
+                    {copy.inbox.unarchive}
+                  </button>
+                ) : null}
+              </div>
+            )}
             <div className="guided-workbench__panel">
               <GuidedSignOffPanel
                 runId={shownRunId}
+                archived={isArchived}
                 primary={primaryTarget === 'signoff'}
                 runStatus={typeof snapshot.run?.status === 'string' ? snapshot.run.status : undefined}
                 summary={{
@@ -2450,7 +2528,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                 costReported={signOffTaskId ? taskCostReported(snapshot.events, signOffTaskId) : undefined}
                 fetcher={(id, tid) => runClient.getRunTaskDetail(id, tid, locale)}
                 onClose={() => setSignOffTask(null)} />
-              {!viewingOther && snapshot.run?.status === 'PAUSED' && !stale && !stopBusy && !stopPending ? (
+              {!viewingOther && !isArchived && snapshot.run?.status === 'PAUSED' && !stale && !stopBusy && !stopPending ? (
                 <div className="guided-workbench__paused" role="status">
                   {limitPause && limitNotice ? (
                     <span data-limit-pause={limitPause.limit}>

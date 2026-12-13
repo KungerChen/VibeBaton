@@ -177,6 +177,8 @@ def _compute_run_attention(
     events: list[dict[str, Any]],
     now: float,
 ) -> _RunAttention | None:
+    if run.get("archived_at") is not None:
+        return None
     if run_status in _BLOCKING_RUN_STATUSES:
         category = run_status.lower()
         if run_status == "PAUSED":
@@ -875,6 +877,8 @@ def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None
     """List current attention items from the most recent runs, newest attention first."""
     items: list[dict[str, Any]] = []
     for run in store.list_runs(limit=limit):
+        if run.get("archived_at") is not None:
+            continue
         if str(run.get("status") or "").upper() in {"SUPERSEDED", "COMPLETED", "PENDING"}:
             continue
         run_id = str(run["id"])
@@ -1110,6 +1114,8 @@ def derive_briefing(
 
     runs: list[dict[str, Any]] = []
     for run in recent_runs:
+        if run.get("archived_at") is not None:
+            continue
         run_id = str(run["id"])
         run_position = _briefing_position(raw_runs_map.get(run_id))
         since = workspace_position

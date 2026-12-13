@@ -492,6 +492,18 @@ function AppContent() {
     void refreshBriefing();
   }
 
+  async function archiveInboxItem(item: { run_id: string }) {
+    try {
+      await client.archiveRun(item.run_id);
+      refreshInbox();
+      void refreshBriefing();
+      void runStore.refresh();
+      push(messages.guided.inbox.archivedToast, 'ok');
+    } catch (error) {
+      push(errorMessage(error), 'err');
+    }
+  }
+
   const openLandingBriefing = useEffectEvent(openBriefing);
   useEffect(() => registerOverlayLandings({
     openGlossary,
@@ -752,6 +764,7 @@ function AppContent() {
               inbox={mode === 'local' ? (
                 <DecisionInbox locale={locale} items={inboxState.items} window={inboxState.window}
                   briefing={{ attention: briefing?.has_attention ?? false, onOpen: openBriefing }}
+                  onArchive={archiveInboxItem}
                   onOpen={(item) => navigate({ view: 'run', runId: item.run_id, stage: item.target.stage })} />
               ) : undefined}
               onOpenSettings={() => openSettings('preferences')} onOpenLab={() => navigate({ view: 'lab' })}
@@ -775,6 +788,7 @@ function AppContent() {
             controlsBusy={controlsBusy}
             onSelectRun={(id) => { if (!openingRunLink) void runStore.selectRun(id); }}
             onChangeRun={runStore.changeRun}
+            onRunArchivedChange={() => { refreshInbox(); void refreshBriefing(); void runStore.refresh(); }}
             onToast={push}
             route={inLab || openingRunLink ? null : effectiveRoute}
             landingPending={landingRequested}

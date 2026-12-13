@@ -307,6 +307,8 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/runs/([^/]+)/rollback"), "_post_run_rollback"),
     ("POST", re.compile(r"/api/runs/([^/]+)/translations"), "_post_run_translations"),
     ("POST", re.compile(r"/api/runs/([^/]+)/stop-and-replan"), "_post_run_stop_and_replan"),
+    ("POST", re.compile(r"/api/runs/([^/]+)/archive"), "_post_run_archive"),
+    ("POST", re.compile(r"/api/runs/([^/]+)/unarchive"), "_post_run_unarchive"),
 ]
 
 _TOML_KEY_ASSIGNMENT = re.compile(
@@ -2757,6 +2759,8 @@ def _post_run_control_locked(server: _CanvasHTTPServer, run_id: str, body: dict[
     if action not in ("pause", "resume"):
         raise _BadRequest("action must be pause or resume")
     server._ensure_no_local_background_approval(run_id)
+    if run.get("archived_at") is not None:
+        raise RunTerminalError(run_id, "ARCHIVED")
     if run["status"] == RunStatus.SUPERSEDED.value:
         raise RunTerminalError(run_id, run["status"])
     if action == "pause":
@@ -3492,6 +3496,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     "_post_run_retry", "_post_run_handoff", "_post_run_resolve", "_post_run_finalize",
                     "_post_run_request_changes", "_put_run_node_models",
                     "_post_run_rollback", "_post_run_stop_and_replan", "_post_run_confirm_criterion_binding",
+                    "_post_run_archive", "_post_run_unarchive",
                     "_post_workspace_stash_restore",
                 ):
                     with self.server._launch_lock:
@@ -4967,6 +4972,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     "created_at": run["created_at"],
                     "updated_at": run["updated_at"],
                     "finished_at": run.get("finished_at"),
+                    "archived_at": run.get("archived_at"),
+                    "archive_reason": run.get("archive_reason"),
                     "parent_run_id": run.get("parent_run_id"),
                     "base_ref": run.get("base_ref"),
                     "start_sha": run.get("start_sha"),
@@ -5971,9 +5978,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
         store, repo, loader = self.server.store, self.server.repo_path, self.server.loader
         if action == "prepare":
-            if store.get_run(run_id) is None:
+            existing_run = store.get_run(run_id)
+            if existing_run is None:
                 self._send_run_not_found(run_id)
                 return
+            if existing_run.get("archived_at") is not None:
+                raise RunTerminalError(run_id, "ARCHIVED")
             info = handoff.prepare_takeover_worktree(store, repo, loader.current, run_id, actor="human")
             self._send_json(200, {"run_id": run_id, "handoff": info})
             return
@@ -5988,6 +5998,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if row is None:
                 self._send_run_not_found(run_id)
                 return
+            if row["archived_at"] is not None:
+                raise RunTerminalError(run_id, "ARCHIVED")
             if row["status"] != RunStatus.FAILED.value:
                 raise _LineageError("RUN_NOT_FAILED", f"Run {run_id} is {row['status']}, not FAILED")
             store._ensure_resume_admission(conn, row)
@@ -6472,6 +6484,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if run is None:
             self._send_run_not_found(run_id)
             return
+        if run.get("archived_at") is not None:
+            raise RunTerminalError(run_id, "ARCHIVED")
         payload = self._read_json_body()
         note = payload.get("note")
         if not isinstance(note, str) or not note.strip():
@@ -6695,6 +6709,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return
         if run["status"] == RunStatus.SUPERSEDED.value:
             raise RunTerminalError(run_id, run["status"])
+        if run.get("archived_at") is not None:
+            raise RunTerminalError(run_id, "ARCHIVED")
         if store.is_stop_requested(run_id):
             raise ActiveRunError(f"Run {run_id} is stopping for replan")
         if run["start_sha"]:
@@ -6846,6 +6862,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _BadRequest("note must be a string")
         if run["status"] == RunStatus.SUPERSEDED.value:
             raise RunTerminalError(run_id, run["status"])
+        if run.get("archived_at") is not None:
+            raise RunTerminalError(run_id, "ARCHIVED")
         if not run["start_sha"]:
             raise _LineageError("RUN_STALE", "Explicit rollback modes require a lineage run")
         self._rollback_lineage(run, mode, note)
@@ -6946,6 +6964,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if run is None:
             self._send_run_not_found(run_id)
             return
+        if run.get("archived_at") is not None:
+            raise RunTerminalError(run_id, "ARCHIVED")
         payload = self._read_json_body()
         timeout = payload.get("timeout_sec", 30.0)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 <= timeout <= 30:
@@ -6968,6 +6988,43 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._set_session_stage(run_id, "blueprint")
         policy = self.server.store.inherited_approval_policy(run_id) or self._launch_approval_policy(run["mode"], {})
         self._send_json(200, {"ok": True, "status": "SUPERSEDED", **context, "approval_policy": policy.to_dict()})
+
+    def _post_run_archive(self, run_id: str) -> None:
+        if self.server.store.get_run(run_id) is None:
+            self._send_run_not_found(run_id)
+            return
+        payload = self._read_json_body(optional=True)
+        reason = payload.get("reason")
+        if reason is not None and (not isinstance(reason, str) or len(reason) > 500):
+            raise _BadRequest("reason must be a string of at most 500 characters")
+        self.server._ensure_no_local_background_approval(run_id)
+        run = self.server.store.archive_run(run_id, reason=reason, actor="human")
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "run_id": run_id,
+                "status": run["status"],
+                "archived_at": run.get("archived_at"),
+                "archive_reason": run.get("archive_reason"),
+            },
+        )
+
+    def _post_run_unarchive(self, run_id: str) -> None:
+        if self.server.store.get_run(run_id) is None:
+            self._send_run_not_found(run_id)
+            return
+        run = self.server.store.unarchive_run(run_id, actor="human")
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "run_id": run_id,
+                "status": run["status"],
+                "archived_at": None,
+                "archive_reason": None,
+            },
+        )
 
     def _serve_static(self, raw_path: str, path: str) -> None:
         relative = Path(path.lstrip("/") or "index.html")

@@ -498,12 +498,15 @@ export function RunHistorySelect({ runs, value, locale, onSelect }: {
       <select onMouseDown={closeAllOverlays} onFocus={closeAllOverlays} className="context-drawer__select" value={value} onChange={(event) => onSelect(event.currentTarget.value)}>
         {/* No run is shown yet (Blueprint): an empty choice, so that picking any run is a change. */}
         {runs.some((item) => item.id === value) ? null : <option value="">-</option>}
-        {runs.map((item) => (
-          <option key={item.id} value={item.id}>
-            {inspector.runHistoryOption(item.id, inspector.runStatuses[item.status] ?? item.status,
-              item.passed_tasks, item.total_tasks, formatDurationSec(item.elapsed_sec, locale))}
-          </option>
-        ))}
+        {runs.map((item) => {
+          const base = inspector.runHistoryOption(item.id, inspector.runStatuses[item.status] ?? item.status,
+            item.passed_tasks, item.total_tasks, formatDurationSec(item.elapsed_sec, locale));
+          return (
+            <option key={item.id} value={item.id}>
+              {item.archived_at != null ? `${base} · ${MESSAGES[locale].guided.inbox.archived}` : base}
+            </option>
+          );
+        })}
       </select>
     </label>
   );
@@ -671,6 +674,7 @@ export function RunOverviewPanel({
   const runId = text(snapshot.run?.id);
   const short = shortRunId(runId);
   const status = typeof snapshot.run?.status === 'string' ? snapshot.run.status : '';
+  const isArchived = snapshot.run?.archived_at != null;
   const done = snapshot.tasks.filter((task) => task.status === 'PASSED').length;
   const working = view.graph.nodes.filter((node) => view.nodeStates[node.id] === 'active').map((node) => node.label);
   const telemetry = snapshot.telemetry ?? null;
@@ -695,12 +699,12 @@ export function RunOverviewPanel({
     return { active, durationSec: computeLiveSeconds(item.duration_sec, serverNow, active, now) };
   });
   const modelLiveTotal = modelTimings.reduce((sum, { durationSec }) => sum + durationSec, 0);
-  const pauseOrResume = controls && runId && (status === 'RUNNING' || status === 'PAUSED') ? controls : null;
+  const pauseOrResume = !isArchived && controls && runId && (status === 'RUNNING' || status === 'PAUSED') ? controls : null;
   const reportClient = hasRunReportClient(client) ? client : null;
-  const waiting = status === 'WAITING_HUMAN';
+  const waiting = !isArchived && status === 'WAITING_HUMAN';
   const { editor, openDecisions, blocked: approvalBusy, application } = useDrawerApprovalPolicy({
     runId, locale, client, snapshotPolicy: snapshot.approval_policy, snapshotDecisions: snapshot.open_decisions,
-    canEdit: Boolean(runId && (waiting || isRunStatusActive(status) || status === 'PENDING' || status === 'PAUSED')),
+    canEdit: Boolean(!isArchived && runId && (waiting || isRunStatusActive(status) || status === 'PENDING' || status === 'PAUSED')),
     disabled: Boolean(controls && (controls.busy || !controls.synced)), waiting,
     newlyExemptDecisionIds, onPolicyUpdated, onApprovalRefresh,
   });

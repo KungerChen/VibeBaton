@@ -2491,6 +2491,56 @@ describe('GuidedWorkbench live interactions', () => {
       expect(panelProps.decisionBlocking).toBeUndefined();
     });
   });
+
+  describe('archiving and unarchiving runs', () => {
+    test('archiveable run shows Archive button and calls archiveRun with toast and refresh', async () => {
+      setup(relaySnapshot({}, { id: 'r1', status: 'PAUSED' }));
+      const archiveRun = vi.fn(async () => ({
+        ok: true as const, run_id: 'r1', status: 'PAUSED', archived_at: 1797050123,
+      }));
+      const onToast = vi.fn();
+      const onRunArchivedChange = vi.fn();
+      api = { ...api, archiveRun } as unknown as BatonApiClient;
+      extra = { onToast, onRunArchivedChange };
+
+      await mount();
+      const button = find((node) => node.type === 'button' && node.props['data-archive-run'] === 'r1');
+      await act(async () => {
+        (button.props.onClick as () => void)();
+      });
+
+      expect(archiveRun).toHaveBeenCalledWith('r1');
+      expect(onRunArchivedChange).toHaveBeenCalledTimes(1);
+      expect(onToast).toHaveBeenCalledWith(MESSAGES.en.guided.inbox.archivedToast, 'ok');
+      expect(follow).toHaveBeenCalledWith('r1');
+    });
+
+    test('archived run shows read-only banner with Unarchive action and suppresses paused banner', async () => {
+      setup(relaySnapshot({}, { id: 'r1', status: 'PAUSED', archived_at: 1797050123, archive_reason: 'External handoff' }));
+      const unarchiveRun = vi.fn(async () => ({
+        ok: true as const, run_id: 'r1', status: 'PAUSED', archived_at: null,
+      }));
+      const onToast = vi.fn();
+      const onRunArchivedChange = vi.fn();
+      api = { ...api, archiveRun: vi.fn(), unarchiveRun } as unknown as BatonApiClient;
+      extra = { onToast, onRunArchivedChange };
+
+      await mount();
+      const banner = find((node) => node.props['data-archived-banner'] === 'true');
+      expect(banner.props.children).toBeTruthy();
+      expect(elements(view).some((node) => node.props['data-archive-run'] === 'r1')).toBe(false);
+      expect(elements(view).some((node) => node.props.className === 'guided-workbench__paused')).toBe(false);
+
+      const unarchiveButton = find((node) => node.type === 'button' && node.props['data-unarchive-run'] === 'r1');
+      await act(async () => {
+        (unarchiveButton.props.onClick as () => void)();
+      });
+
+      expect(unarchiveRun).toHaveBeenCalledWith('r1');
+      expect(onRunArchivedChange).toHaveBeenCalledTimes(1);
+      expect(onToast).toHaveBeenCalledWith(MESSAGES.en.guided.inbox.unarchivedToast, 'ok');
+    });
+  });
 });
 
 describe('startReplannedRevision with line notes', () => {

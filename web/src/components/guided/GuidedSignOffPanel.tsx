@@ -511,6 +511,7 @@ export interface GuidedSignOffPanelProps {
   priorRfc?: string | null;
   onRequestRevision?: SignOffRevisionHandler;
   stale?: boolean;
+  archived?: boolean;
   primary?: boolean;
   /** Fetches markdown Battle Report inline so users can read it directly inside Guided Mode. */
   reportFetcher?: (runId: string, locale: Locale) => Promise<string>;
@@ -555,6 +556,7 @@ export function useGuidedSignOffView({
   priorRfc,
   onRequestRevision,
   stale = false,
+  archived = false,
   primary = true,
   reportFetcher,
   evidenceLoader,
@@ -666,7 +668,7 @@ export function useGuidedSignOffView({
   const staleNow = useRef(isStale);
   staleNow.current = isStale;
   const isApproved = effectiveStatus === 'COMPLETED';
-  const canApprove = !busy && !isStale && effectiveStatus === 'READY_FOR_FINAL_GATE'
+  const canApprove = !busy && !isStale && !archived && effectiveStatus === 'READY_FOR_FINAL_GATE'
     && context?.status === 'READY_FOR_FINAL_GATE';
   const canRevise = canApprove && Boolean(priorRfc?.trim() && onRequestRevision);
   // Reverting a revision changes the result commit without changing the run ID.
@@ -716,10 +718,10 @@ export function useGuidedSignOffView({
   const lineNotes = canAnnotate ? annotations.annotations : NO_LINE_ANNOTATIONS;
   const diffFileOrder = diff ? diff.files.map((file) => file.path) : [];
   const lineNotesTooLong = compiledAnnotationsTooLong(lineNotes, diffFileOrder);
-  const canRollback = !busy && !isStale && Boolean(context?.lineage.result_sha)
+  const canRollback = !busy && !isStale && !archived && Boolean(context?.lineage.result_sha)
     && (effectiveStatus === 'READY_FOR_FINAL_GATE' || effectiveStatus === 'PAUSED')
     && (context?.status === 'READY_FOR_FINAL_GATE' || context?.status === 'PAUSED');
-  const canUndo = !busy && !isStale && isApproved && !currentGuidance && !context?.guidance
+  const canUndo = !busy && !isStale && !archived && isApproved && !currentGuidance && !context?.guidance
     && Boolean(context?.mergedSha && context.preMergeSha
       && (!context.currentBaseSha || context.mergedSha.toLowerCase() === context.currentBaseSha.toLowerCase()));
   const confirmationTarget = confirmation?.mode === 'undo' ? context?.preMergeSha
@@ -1797,7 +1799,7 @@ export function useGuidedSignOffView({
         )}
 
       </div>
-      {!isApproved && !isStale && (!onRequestRevision || !priorRfc?.trim()) ? (
+      {!isApproved && !isStale && !archived && (!onRequestRevision || !priorRfc?.trim()) ? (
         <p className="guided-sign-off__report-state">
           {locale === 'zh' ? '当前会话中无蓝图草稿，无法退回修改。' : 'This session has no blueprint draft, so changes cannot be requested.'}
         </p>

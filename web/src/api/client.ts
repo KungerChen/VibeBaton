@@ -766,6 +766,8 @@ export interface RunLineageFields {
   start_sha: string | null;
   result_sha: string | null;
   launch_request_id?: string | null;
+  archived_at?: number | null;
+  archive_reason?: string | null;
 }
 export type LineageRunListItem = Omit<RunListItem, 'status'> & RunLineageFields & { status: RunStatus | (string & {}) };
 export type LineageRunSnapshot = Omit<RunSnapshot, 'run'> & {
@@ -1575,6 +1577,13 @@ export interface StopAndReplanResult {
   current_sha: string;
   run_summary: string;
   approval_policy?: ApprovalPolicySnapshot;
+}
+export interface ArchiveRunResult {
+  ok: true;
+  run_id: string;
+  status: RunStatus | (string & {});
+  archived_at: number | null;
+  archive_reason?: string | null;
 }
 export type ApprovalSuccessResult = FinalizeResult & {
   action: 'approve'; status: 'COMPLETED'; merged_commit: string; changed_files: string[];
@@ -2668,6 +2677,18 @@ export class BatonApiClient {
   stopAndReplan(runId: string, timeoutSec?: number): Promise<StopAndReplanResult> {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/stop-and-replan`, {
       method: 'POST', body: timeoutSec === undefined ? {} : { timeout_sec: timeoutSec },
+    });
+  }
+
+  archiveRun(runId: string, reason?: string): Promise<ArchiveRunResult> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/archive`, {
+      method: 'POST', body: reason === undefined ? {} : { reason },
+    });
+  }
+
+  unarchiveRun(runId: string): Promise<ArchiveRunResult> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/unarchive`, {
+      method: 'POST', body: {},
     });
   }
 

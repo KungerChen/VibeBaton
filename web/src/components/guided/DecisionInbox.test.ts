@@ -292,6 +292,43 @@ describe('DecisionInbox', () => {
     expect(mounted.trigger().attrs.get('aria-expanded')).toBe('false');
   });
 
+  test('renders sibling archive button when onArchive is passed and calls it without triggering onOpen', async () => {
+    const onOpen = vi.fn();
+    let release!: () => void;
+    const onArchive = vi.fn(
+      () => new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    const mounted = await mountInbox(
+      createElement(DecisionInbox, { items: FIVE_ITEMS.slice(0, 2), locale: 'en', onOpen, onArchive }),
+    );
+    activeMount = mounted;
+
+    await mounted.click(mounted.trigger());
+    const targetItem = FIVE_ITEMS[0];
+    const archiveButton = mounted.container.find(
+      'BUTTON',
+      (node) => node.attrs.get('data-archive-run') === targetItem.run_id,
+    );
+    assert(archiveButton, 'Expected a sibling archive button for the inbox item');
+    expect(archiveButton.parentNode?.tagName).toBe('LI');
+    expect(archiveButton.attrs.get('aria-label')).toBe(MESSAGES.en.guided.inbox.archiveAria(targetItem.run_id));
+
+    await mounted.click(archiveButton);
+    expect(onArchive).toHaveBeenCalledTimes(1);
+    expect(onArchive).toHaveBeenCalledWith(targetItem);
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(
+      mounted.container.find('BUTTON', (node) => node.attrs.get('data-archive-run') === targetItem.run_id)?.attrs.get('disabled'),
+    ).toBe('');
+
+    await act(async () => { release(); });
+    expect(
+      mounted.container.find('BUTTON', (node) => node.attrs.get('data-archive-run') === targetItem.run_id)?.attrs.has('disabled'),
+    ).toBe(false);
+  });
+
   test('opens the popover for an external request and stays open when asked twice', async () => {
     const onOpen = vi.fn();
     expect(openDecisionInbox()).toBe('pending');

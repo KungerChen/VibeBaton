@@ -2007,3 +2007,38 @@ test('the run snapshot and inbox items may carry blocked counts, and older serve
   const snapshot: RunSnapshot = { run: null, milestones: [], tasks: [], events: [], quotas: [], decision_blocking: { d1: blocked } };
   expect(snapshot.decision_blocking?.d1).toEqual(blocked);
 });
+
+test('archiveRun and unarchiveRun post to the run archive endpoints', async () => {
+  const archived = {
+    ok: true as const,
+    run_id: 'run #7/child',
+    status: 'PAUSED',
+    archived_at: 1797050123,
+    archive_reason: 'Handled externally',
+  };
+  const unarchived = {
+    ok: true as const,
+    run_id: 'run #7/child',
+    status: 'PAUSED',
+    archived_at: null,
+    archive_reason: null,
+  };
+  const fetchImpl = healthyFetch()
+    .mockResolvedValueOnce(Response.json(archived))
+    .mockResolvedValueOnce(Response.json(unarchived));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  await expect(client.archiveRun('run #7/child', 'Handled externally')).resolves.toEqual(archived);
+  await expect(client.unarchiveRun('run #7/child')).resolves.toEqual(unarchived);
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([
+    [
+      '/api/runs/run%20%237%2Fchild/archive',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ reason: 'Handled externally' }) }),
+    ],
+    [
+      '/api/runs/run%20%237%2Fchild/unarchive',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({}) }),
+    ],
+  ]);
+});

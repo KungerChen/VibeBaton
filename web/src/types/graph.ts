@@ -300,6 +300,8 @@ export interface RunListItem {
   created_at: number | null;
   updated_at: number | null;
   finished_at: number | null;
+  archived_at?: number | null;
+  archive_reason?: string | null;
   elapsed_sec: number;
   passed_tasks: number;
   total_tasks: number;
