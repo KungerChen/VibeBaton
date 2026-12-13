@@ -79,7 +79,7 @@ class Win32NoWindowTests(unittest.TestCase):
 
     def test_gate_and_cli_runner_pass_create_no_window_on_win32(self) -> None:
         fake_proc = MagicMock()
-        fake_proc.returncode = 0
+        fake_proc.returncode = None
         fake_proc.stdin = None
         fake_proc.stdout = AsyncMock()
         fake_proc.stdout.read = AsyncMock(return_value=b"")
@@ -88,7 +88,11 @@ class Win32NoWindowTests(unittest.TestCase):
         fake_proc.stderr.read = AsyncMock(return_value=b"")
         fake_proc.stderr.readline = AsyncMock(return_value=b"")
         fake_proc.communicate = AsyncMock(return_value=(b"ok\n", b""))
-        fake_proc.wait = AsyncMock(return_value=0)
+        async def wait_for_exit():
+            fake_proc.returncode = 0
+            return 0
+
+        fake_proc.wait = wait_for_exit
 
         with tempfile.TemporaryDirectory() as tmp:
             workdir = Path(tmp)
@@ -111,8 +115,10 @@ class Win32NoWindowTests(unittest.TestCase):
                 command=["python", "-V"],
                 prompt_via="arg",
             )
+            fake_proc.returncode = None
             with (
                 patch.object(cli_runner.sys, "platform", "win32"),
+                patch.object(cli_runner, "_WindowsJob") as cli_job,
                 patch.object(cli_runner.subprocess, "CREATE_NO_WINDOW", FAKE_NO_WINDOW, create=True),
                 patch.object(cli_runner.asyncio, "create_subprocess_exec", AsyncMock(return_value=fake_proc)) as exec_mock,
             ):
@@ -126,7 +132,10 @@ class Win32NoWindowTests(unittest.TestCase):
                         output_file=workdir / "o.txt",
                     )
                 )
-            self.assertEqual(exec_mock.call_args.kwargs.get("creationflags"), FAKE_NO_WINDOW)
+            self.assertEqual(exec_mock.call_args.kwargs.get("creationflags"), FAKE_NO_WINDOW | 0x00000004)
+            cli_job.return_value.start.assert_called_once_with(fake_proc._transport, allow_unassigned=True)
+            cli_job.return_value.release.assert_called_once_with()
+            cli_job.return_value.terminate.assert_not_called()
 
 
 if __name__ == "__main__":

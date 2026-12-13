@@ -1,4 +1,4 @@
-"""Windows gate job ownership, fallback and cleanup using only fixture children."""
+"""Windows gate and CLI job ownership, fallback and cleanup using only fixture children."""
 
 from __future__ import annotations
 
@@ -12,8 +12,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.test_assistant_cli import _watch_process
-from vibebaton import cli_runner, gates
+from vibebaton import assistant_cli, cli_runner, gates
 from vibebaton._windows_job import _WindowsJob
+from vibebaton.assistant_transport import CancelToken
+from vibebaton.config import ProviderConfig
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows process jobs")
@@ -37,7 +39,7 @@ Path("finished").touch()
 """, encoding="utf-8",
         )
 
-    def track_job(self, *, require_assignment: bool = True) -> _WindowsJob:
+    def track_job(self, owner=gates, *, require_assignment: bool = True) -> _WindowsJob:
         if not hasattr(ctypes.WinDLL("ntdll"), "NtResumeProcess"):
             self.skipTest("Host lacks NtResumeProcess")
         try:
@@ -59,7 +61,7 @@ Path("finished").touch()
                 return assigned
 
             self.enterContext(patch.object(job._kernel, "AssignProcessToJobObject", require_job))
-        self.enterContext(patch.object(gates, "_WindowsJob", return_value=job))
+        self.enterContext(patch.object(owner, "_WindowsJob", return_value=job))
         close = self.enterContext(patch.object(job._kernel, "CloseHandle", wraps=job._kernel.CloseHandle))
         self.addCleanup(close.assert_called_once_with, job._handle)
         return job
@@ -87,14 +89,148 @@ Path("finished").touch()
                 await asyncio.sleep(0.02)
         return int(ready.read_text())
 
-    async def test_normal_exit_releases_handle_and_leaves_background_service_running(self) -> None:
-        self.track_job()
+    async def run_cli(self, script: str, **kwargs) -> cli_runner.CLIResult:
+        return await cli_runner.run_provider_cli(
+            ProviderConfig("fixture", command=[sys.executable, script], prompt_via="stdin"),
+            model="fixture", prompt="a" * 1_000_000, workdir=self.root,
+            prompt_file=self.root / "prompt.txt", output_file=self.root / "response.txt", **kwargs,
+        )
+
+    async def test_cli_cancellation_after_root_exit_stops_descendant_with_inherited_pipes(self) -> None:
+        self.track_job(cli_runner)
+        (self.root / "launch.py").write_text(
+            'import subprocess, sys\nsubprocess.Popen([sys.executable, "worker.py"], close_fds=False)\n',
+            encoding="utf-8",
+        )
+        children = []
+        spawn = asyncio.create_subprocess_exec
+
+        async def collect(*args, **kwargs):
+            proc = await spawn(*args, **kwargs)
+            children.append(proc)
+            return proc
+
+        with patch.object(asyncio, "create_subprocess_exec", collect), patch.object(cli_runner, "_taskkill") as kill:
+            task = asyncio.create_task(self.run_cli("launch.py"))
+            try:
+                pid = await self.wait_until_ready(task)
+                async with asyncio.timeout(10):
+                    while children[0].returncode is None:
+                        await asyncio.sleep(0.02)
+                with _watch_process(pid) as alive:
+                    self.assertTrue(alive())
+                    self.assertTrue(task.cancel())
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+                    self.assertFalse(alive())
+                    kill.assert_not_called()
+            finally:
+                (self.root / "release").touch()
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def test_stalled_cli_terminates_its_job_while_stdin_is_blocked(self) -> None:
+        job = self.track_job(cli_runner)
+        with patch.object(job, "terminate", wraps=job.terminate) as stop, patch.object(cli_runner, "_taskkill") as kill:
+            result = await self.run_cli("worker.py", default_stall_timeout=1, default_hard_timeout=20)
+        self.assertEqual(result.status, "stalled")
+        self.assertIn("running", result.stdout)
+        stop.assert_called_once_with()
+        kill.assert_not_called()
+
+    async def test_cli_without_job_api_starts_once_with_no_window(self) -> None:
+        (self.root / "echo.py").write_text("import sys; print(len(sys.stdin.read()))", encoding="utf-8")
+        with (
+            patch.object(cli_runner, "_WindowsJob", side_effect=OSError("jobs unavailable")),
+            patch.object(asyncio, "create_subprocess_exec", wraps=asyncio.create_subprocess_exec) as launch,
+        ):
+            result = await self.run_cli("echo.py")
+        self.assertEqual(result.status, "ok", result.stderr)
+        self.assertEqual(result.stdout.strip(), "1000000")
+        launch.assert_awaited_once()
+        self.assertEqual(launch.call_args.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
+
+    async def test_assistant_alone_starts_and_releases_its_job(self) -> None:
+        job = self.track_job(assistant_cli)
+        with (
+            patch.object(cli_runner, "_WindowsJob", side_effect=AssertionError("nested job")),
+            patch.object(job, "start", wraps=job.start) as start,
+        ):
+            result = await assistant_cli._invoke_cancellable(
+                ProviderConfig("fixture", command=[sys.executable, "-c", "print('done')"], prompt_via="stdin"),
+                model="fixture", effort=None, prompt="hello", cancel=CancelToken(), cwd=self.root,
+                prompt_file=self.root / "prompt.txt", output_file=self.root / "response.txt",
+            )
+        self.assertEqual(result.status, "ok", result.stderr)
+        self.assertEqual(result.stdout.strip(), "done")
+        start.assert_called_once()
+
+    def write_background_service(self) -> None:
         (self.root / "launch.py").write_text(
             """import subprocess, sys
 subprocess.Popen([sys.executable, "worker.py"], stdin=subprocess.DEVNULL,
                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 """, encoding="utf-8",
         )
+
+    async def test_cli_cancel_after_process_and_pipes_finish_stops_background_service(self) -> None:
+        self.track_job(cli_runner)
+        self.write_background_service()
+        drained = asyncio.Event()
+        hold = asyncio.Event()
+        gather, sleep = asyncio.gather, asyncio.sleep
+
+        def observe(*args, **kwargs):
+            finished = gather(*args, **kwargs)
+            if asyncio.current_task() is task:
+                finished.add_done_callback(lambda _: drained.set())
+            return finished
+
+        async def hold_poll(delay):
+            if asyncio.current_task() is task and delay == 0.1:
+                await hold.wait()
+            else:
+                await sleep(delay)
+
+        with patch.object(asyncio, "gather", observe), patch.object(asyncio, "sleep", hold_poll):
+            task = asyncio.create_task(self.run_cli("launch.py"))
+            try:
+                pid = await self.wait_until_ready(task)
+                await asyncio.wait_for(drained.wait(), 10)
+                with _watch_process(pid) as alive:
+                    self.assertTrue(alive())
+                    self.assertTrue(task.cancel())
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+                    # TerminateJobObject can return just before the final process handle signals.
+                    async with asyncio.timeout(0.5):
+                        while alive():
+                            await sleep(0.01)
+                    self.assertFalse((self.root / "finished").exists())
+            finally:
+                task.cancel()
+                await gather(task, return_exceptions=True)
+                (self.root / "release").touch()
+
+    async def test_cli_normal_exit_preserves_background_service(self) -> None:
+        self.track_job(cli_runner)
+        self.write_background_service()
+        try:
+            result = await self.run_cli("launch.py")
+            self.assertEqual(result.status, "ok", result.stderr)
+            with _watch_process(await self.wait_until_ready()) as alive:
+                self.assertTrue(alive())
+                (self.root / "release").touch()
+                async with asyncio.timeout(10):
+                    while alive():
+                        await asyncio.sleep(0.02)
+                self.assertTrue((self.root / "finished").exists())
+        finally:
+            (self.root / "release").touch()
+
+    async def test_normal_exit_releases_handle_and_leaves_background_service_running(self) -> None:
+        self.track_job()
+        self.write_background_service()
         gate = asyncio.create_task(gates.run_gate_command(f'"{sys.executable}" launch.py', self.root))
         try:
             result = await asyncio.wait_for(gate, 10)

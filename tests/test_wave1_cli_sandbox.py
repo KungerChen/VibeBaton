@@ -400,7 +400,9 @@ while time.monotonic() < deadline and not os.path.exists('fixture-aborted'):
 
             def _cleanup_grandchild(pid, alive) -> None:
                 if alive():
-                    cli_runner.kill_process_tree(pid)
+                    # This fixture can outlive its process group. Signal it without launching another tool.
+                    timing.mark(f"release surviving fixture pid={pid}")
+                    (wd / "fixture-aborted").touch()
                 # Exit notification can lag termination. This cleanup is outside both 4.5s checks.
                 deadline = time.monotonic() + 0.5
                 while alive():
@@ -426,13 +428,19 @@ while time.monotonic() < deadline and not os.path.exists('fixture-aborted'):
                     )
                     raise
 
-            create_exec = asyncio.create_subprocess_exec
+            start_cli = cli_runner._start_cli_process
             wait_for_gate = gates._wait_for_gate
 
             async def _start_cli(*args, **kwargs):
-                proc = await create_exec(*args, **kwargs)
-                await _ready(proc)
-                return proc
+                proc, job = await start_cli(*args, **kwargs)
+                try:
+                    await _ready(proc, job)
+                except BaseException:
+                    # The caller has not yet received this job to release it.
+                    if job is not None:
+                        job.release()
+                    raise
+                return proc, job
 
             async def _wait_for_gate(proc, command, timeout_sec, live, start, job):
                 # The Windows shell is suspended until job.start() returns.
@@ -447,7 +455,7 @@ while time.monotonic() < deadline and not os.path.exists('fixture-aborted'):
                     prompt_via="arg",
                     hard_timeout_sec=1,
                 )
-                with patch.object(asyncio, "create_subprocess_exec", _start_cli):
+                with patch.object(cli_runner, "_start_cli_process", _start_cli):
                     cli_res = await asyncio.wait_for(
                         cli_runner.run_provider_cli(
                             provider,
@@ -463,6 +471,7 @@ while time.monotonic() < deadline and not os.path.exists('fixture-aborted'):
                 self.assertTrue(pid_file.exists(), "CLI grandchild did not start")
                 cleanup.close()
                 pid_file.unlink()
+                (wd / "fixture-aborted").unlink(missing_ok=True)
 
                 # 2) Gate runner must not hang past timeout_sec + bounded post-kill wait
                 with patch.object(gates, "_wait_for_gate", _wait_for_gate):

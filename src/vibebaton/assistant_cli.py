@@ -232,6 +232,7 @@ async def _invoke_cancellable(
             cwd=cwd,
             prompt_file=prompt_file,
             output_file=output_file,
+            **({"_managed_job": job} if job is not None else {}),
         ))
         try:
             while cancel is not None and not task.done():

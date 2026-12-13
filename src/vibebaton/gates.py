@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
 
-from ._windows_job import _CREATE_SUSPENDED, _WindowsJob
+from ._windows_job import _CREATE_SUSPENDED, _WindowsJob, _resume_job_child
 from .cli_runner import (
     MAX_CAPTURE_BYTES,
     POST_KILL_WAIT_SEC,
@@ -505,18 +505,8 @@ async def _run_gate_command(
                     cwd=cwd, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                     **tree_options,
                 )
-            if job is not None and getattr(proc, "pid", None) is not None:
-                try:
-                    # If nested jobs are forbidden, resume this same child and fall back to taskkill.
-                    if not job.start(proc._transport, allow_unassigned=True):
-                        job = None
-                except BaseException:
-                    # The initial thread is still suspended. It cannot have descendants yet.
-                    with suppress(ProcessLookupError):
-                        proc.kill()
-                    with suppress(TimeoutError):
-                        await asyncio.wait_for(proc.wait(), POST_KILL_WAIT_SEC)
-                    raise
+            if job is not None and not await _resume_job_child(job, proc, POST_KILL_WAIT_SEC):
+                job = None
         except OSError as exc:
             return _gate_environment_failure(command, exc, start)
         return await _wait_for_gate(proc, command, timeout_sec, live, start, job)

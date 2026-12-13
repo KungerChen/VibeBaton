@@ -17,13 +17,14 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import BinaryIO, Literal, cast
 
 from vibebaton import RESOURCE_ROOT
 from . import live_output, pricing, quota_parser
-from ._windows_job import _WindowsJob
+from ._windows_job import _CREATE_SUSPENDED, _WindowsJob, _resume_job_child
 from .config import PricingSettings, ProviderConfig
 from .gate_log_io import open_gate_log
 from .live_output import MAX_LIVE_OUTPUT_BYTES
@@ -954,6 +955,36 @@ def dsh_effort_error(provider: ProviderConfig, model: str) -> str | None:
             f"(supported: {allowed}; see presets/{model_catalog.DSH_PATCH_FILE}).")
 
 
+async def _start_cli_process(
+    cmd: list[str], workdir: Path, env: dict[str, str], use_stdin: bool, managed_job: _WindowsJob | None,
+) -> tuple[asyncio.subprocess.Process, _WindowsJob | None]:
+    """Return the running process and its job. The assistant owns its own launch and job lifetime."""
+    options = subprocess_tree_options()
+    job = None
+    if sys.platform == "win32" and managed_job is None:
+        with suppress(OSError, AttributeError):
+            job = _WindowsJob()
+    if job is not None:
+        options["creationflags"] |= _CREATE_SUSPENDED
+    assigned = False
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=str(workdir),
+            env=env,
+            stdin=asyncio.subprocess.PIPE if use_stdin else asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            **options,
+        )
+        if job is not None:
+            assigned = await _resume_job_child(job, proc, POST_KILL_WAIT_SEC)
+        return proc, job if assigned else managed_job
+    finally:
+        if job is not None and not assigned:
+            job.release()
+
+
 async def run_provider_cli(
     provider: ProviderConfig,
     *,
@@ -968,6 +999,7 @@ async def run_provider_cli(
     pricing_settings: PricingSettings | None = None,
     recover_startup_errors: bool = False,
     live_file: Path | None = None,
+    _managed_job: _WindowsJob | None = None,
 ) -> CLIResult:
     """Execute a local CLI agent asynchronously with stdin prompt passing & stall protection.
 
@@ -1040,15 +1072,7 @@ async def run_provider_cli(
     start = time.monotonic()
 
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=str(workdir),
-            env=env,
-            stdin=asyncio.subprocess.PIPE if provider.prompt_via == "stdin" else asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            **subprocess_tree_options(),
-        )
+        proc, job = await _start_cli_process(cmd, workdir, env, provider.prompt_via == "stdin", _managed_job)
     except OSError as exc:
         if recover_startup_errors and (
             not os.path.isdir(workdir)
@@ -1158,7 +1182,7 @@ async def run_provider_cli(
 
     timed_out = False
     stalled = False
-    reaped = False
+    owns_job = job is not None and job is not _managed_job
 
     try:
         while not finished.done():
@@ -1172,18 +1196,21 @@ async def run_provider_cli(
             if now - last_activity > stall_limit:
                 stalled = True
                 break
-        if timed_out or stalled:
-            reaped = True
-            await terminate_and_reap_process(proc, finished)
-        else:
+        if not timed_out and not stalled:
             await asyncio.shield(finished)
+    except BaseException:
+        # The pipes may have closed while we were polling. A background descendant can still be alive.
+        if owns_job or not finished.done() or proc.returncode is None:
+            await terminate_and_reap_process(proc, finished, job=job)
+        raise
+    else:
+        if timed_out or stalled:
+            await terminate_and_reap_process(proc, finished, job=job)
     finally:
-        try:
-            if not reaped and (not finished.done() or proc.returncode is None):
-                await terminate_and_reap_process(proc, finished)
-        finally:
-            # Only after the child is reaped, so nothing it printed is lost and the file can be deleted.
-            _close_live()
+        # Only after the child is reaped, so nothing it printed is lost and the file can be deleted.
+        _close_live()
+        if owns_job:
+            job.release()
 
     duration = time.monotonic() - start
     stdout_text = stdout_chunks.decode()

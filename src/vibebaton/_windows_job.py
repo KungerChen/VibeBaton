@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+from contextlib import suppress
 from ctypes import wintypes
 
 _CREATE_SUSPENDED = 0x00000004
@@ -57,3 +58,18 @@ class _WindowsJob:
     def release(self) -> None:
         """Close the job handle without stopping intentionally backgrounded processes."""
         self._kernel.CloseHandle(self._handle)
+
+
+async def _resume_job_child(job: _WindowsJob, proc: asyncio.subprocess.Process, wait_sec: float) -> bool:
+    """Resume exactly once, even if a restricted host forbids nested jobs."""
+    if getattr(proc, "pid", None) is None or proc.returncode is not None:
+        return False
+    try:
+        return job.start(proc._transport, allow_unassigned=True)
+    except BaseException:
+        # The initial thread is still suspended. It cannot have descendants yet.
+        with suppress(ProcessLookupError):
+            proc.kill()
+        with suppress(TimeoutError):
+            await asyncio.wait_for(proc.wait(), wait_sec)
+        raise
