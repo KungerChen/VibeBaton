@@ -154,6 +154,13 @@ const en = {
   setUp: 'Set up the assistant',
   copyCode: 'Copy code',
   copied: 'Copied',
+  alerts: {
+    note: 'Note',
+    tip: 'Tip',
+    important: 'Important',
+    warning: 'Warning',
+    caution: 'Caution',
+  },
   actionLabels: {
     set_budget_profile: 'Change budget profile',
     set_project_approval_policy: 'Change project approval policy',
@@ -417,6 +424,13 @@ const zh: typeof en = {
   setUp: '配置助手',
   copyCode: '复制代码',
   copied: '已复制',
+  alerts: {
+    note: '注',
+    tip: '提示',
+    important: '重要',
+    warning: '警告',
+    caution: '注意',
+  },
   actionLabels: {
     set_budget_profile: '更改预算档位',
     set_project_approval_policy: '更改项目审批策略',

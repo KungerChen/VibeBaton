@@ -101,7 +101,8 @@ export function AssistantReply({ text, animate, replyKey }: { text: string; anim
     return () => globalThis.clearInterval(timer);
   }, [animating, frames, intervalMs]);
 
-  return <MarkdownView markdown={animating ? frames[Math.min(step, frames.length - 1)] : text} />;
+  const isStreaming = animating && step < frames.length - 1;
+  return <MarkdownView markdown={animating ? frames[Math.min(step, frames.length - 1)] : text} breaks streaming={isStreaming} />;
 }
 
 /**
@@ -282,7 +283,7 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
         return <>
           {origin}
           {!message.content ? null : message === tail && shown < message.content.length
-            ? <MarkdownView markdown={revealedText(message.content, shown)} />
+            ? <MarkdownView markdown={revealedText(message.content, shown)} breaks streaming />
             : <AssistantReply text={message.content} animate={animateReplies && index === latestAssistant} replyKey={message} />}
           {message.stopped ? <p className="assistant-panel__stopped">{copy.stopped}</p> : null}
         </>;
@@ -414,7 +415,7 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
           >
             {renderOrigin(answer.workspace)}
             {answer.text && !typewriterReply ? (
-              <MarkdownView markdown={revealedText(answer.text, shown)} />
+              <MarkdownView markdown={revealedText(answer.text, shown)} breaks streaming />
             ) : (
               <div
                 className="assistant-panel__thinking"

@@ -1,0 +1,339 @@
+import {
+  Check,
+  CircleAlert,
+  Info,
+  Lightbulb,
+  OctagonAlert,
+  TriangleAlert,
+} from 'lucide-react';
+import { Fragment, memo, type ReactNode } from 'react';
+import type { Locale } from '../../../i18n/messages';
+import { ASSISTANT_STRINGS } from '../../assistant/strings';
+import { TermScope } from '../../term/TermScope';
+import { getTableExplicitAlignments } from './blocks';
+import { tokenizeInlineMarkdown } from './inline';
+import { MathFormula } from './math';
+import type { AlertKind, LinkDefinition, MarkdownBlock } from './types';
+
+const MAX_INLINE_DEPTH = 6;
+const CJK_BOUNDARY_RE = /[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF]/;
+const COMMAND_LANG_RE = /^(?:sh|bash|zsh|powershell|pwsh|cmd)$/i;
+
+export interface RenderInlineOptions {
+  breaks?: boolean;
+  definitions?: ReadonlyMap<string, LinkDefinition>;
+  disableLinks?: boolean;
+  allowLinks?: boolean;
+  termLocale?: Locale;
+  allowBr?: boolean;
+  depth?: number;
+}
+
+function normalizeTextLineBreaks(value: string, breaks: boolean): ReactNode {
+  if (!value.includes('\n')) return value;
+  if (breaks) {
+    const parts = value.split('\n');
+    return parts.map((part, idx) => (
+      <Fragment key={idx}>
+        {idx > 0 ? <br /> : null}
+        {part}
+      </Fragment>
+    ));
+  }
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    if (value[i] === '\n') {
+      const prev = value[i - 1];
+      const next = value[i + 1];
+      if (prev && next && CJK_BOUNDARY_RE.test(prev) && CJK_BOUNDARY_RE.test(next)) {
+        continue;
+      }
+      out += ' ';
+    } else {
+      out += value[i];
+    }
+  }
+  return out;
+}
+
+function renderTextLeaf(value: string, options: RenderInlineOptions): ReactNode {
+  if (!value) return value;
+  const breaks = options.breaks ?? false;
+  if (options.termLocale && !options.disableLinks) {
+    if (breaks && value.includes('\n')) {
+      return value.split('\n').map((part, idx) => (
+        <Fragment key={idx}>
+          {idx > 0 ? <br /> : null}
+          {part ? <TermScope text={part} locale={options.termLocale} /> : null}
+        </Fragment>
+      ));
+    }
+    const normalized = normalizeTextLineBreaks(value, false);
+    return typeof normalized === 'string'
+      ? <TermScope text={normalized} locale={options.termLocale} />
+      : normalized;
+  }
+  return normalizeTextLineBreaks(value, breaks);
+}
+
+export function renderInlineContent(text: string, options: RenderInlineOptions = {}): ReactNode {
+  const depth = options.depth ?? 0;
+  if (depth >= MAX_INLINE_DEPTH) {
+    return renderTextLeaf(text, options);
+  }
+  const tokens = tokenizeInlineMarkdown(text, {
+    definitions: options.definitions,
+    allowBr: options.allowBr ?? true,
+    allowLinks: options.allowLinks ?? true,
+  });
+
+  if (tokens.length === 1 && tokens[0].kind === 'text') {
+    return renderTextLeaf(tokens[0].value, options);
+  }
+
+  const childOpts: RenderInlineOptions = { ...options, depth: depth + 1 };
+
+  return tokens.map((token, idx) => {
+    switch (token.kind) {
+      case 'text':
+        return <Fragment key={idx}>{renderTextLeaf(token.value, options)}</Fragment>;
+      case 'code':
+        return <code key={idx}>{token.value}</code>;
+      case 'br':
+        return <br key={idx} />;
+      case 'math':
+        return <MathFormula key={idx} tex={token.value} displayMode={false} />;
+      case 'bold':
+        return <strong key={idx}>{renderInlineContent(token.value, childOpts)}</strong>;
+      case 'italic':
+        return <em key={idx}>{renderInlineContent(token.value, childOpts)}</em>;
+      case 'strike':
+        return <del key={idx}>{renderInlineContent(token.value, childOpts)}</del>;
+      case 'link': {
+        const inner = token.label === token.href
+          ? token.label
+          : renderInlineContent(token.label, { ...childOpts, allowLinks: false });
+        if (options.disableLinks) {
+          return <Fragment key={idx}>{inner}</Fragment>;
+        }
+        return (
+          <a
+            key={idx}
+            href={token.href}
+            title={token.title}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {inner}
+          </a>
+        );
+      }
+    }
+  });
+}
+
+function renderAlertIcon(alert: AlertKind): ReactNode {
+  const props = { size: 15, className: 'markdown-view__alert-icon', 'aria-hidden': true as const };
+  switch (alert) {
+    case 'note':
+      return <Info {...props} />;
+    case 'tip':
+      return <Lightbulb {...props} />;
+    case 'important':
+      return <CircleAlert {...props} />;
+    case 'warning':
+      return <TriangleAlert {...props} />;
+    case 'caution':
+      return <OctagonAlert {...props} />;
+  }
+}
+
+export interface BlockRenderContext {
+  locale: Locale;
+  breaks: boolean;
+  disableLinks: boolean;
+  showCopyButton: boolean;
+  termLocale?: Locale;
+  definitions: ReadonlyMap<string, LinkDefinition>;
+  copied: { path: string; code: string } | null;
+  onCopy: (path: string, code: string) => void;
+}
+
+const RenderBlock = memo(function RenderBlock({
+  block,
+  path,
+  ctx,
+}: {
+  block: MarkdownBlock;
+  path: string;
+  ctx: BlockRenderContext;
+}) {
+  const labels = ASSISTANT_STRINGS[ctx.locale];
+  const inlineOpts: RenderInlineOptions = {
+    breaks: ctx.breaks,
+    definitions: ctx.definitions,
+    disableLinks: ctx.disableLinks,
+    termLocale: ctx.termLocale,
+  };
+
+  switch (block.kind) {
+    case 'heading': {
+      const Tag = `h${block.level}` as const;
+      return <Tag>{renderInlineContent(block.text, inlineOpts)}</Tag>;
+    }
+    case 'paragraph':
+      return <p>{renderInlineContent(block.text, inlineOpts)}</p>;
+    case 'hr':
+      return <hr />;
+    case 'math':
+      return <MathFormula tex={block.tex} displayMode pending={block.open === true} />;
+    case 'code': {
+      const canCopy = ctx.showCopyButton && !ctx.disableLinks;
+      const hasLanguage = block.language !== '';
+      const copiedNow = ctx.copied?.path === path && ctx.copied.code === block.code;
+      const isCommand = COMMAND_LANG_RE.test(block.language);
+      return (
+        <div className="markdown-view__code">
+          {(hasLanguage || canCopy) && (
+            <div className="markdown-view__code-head">
+              {hasLanguage ? (
+                <span className="markdown-view__code-tag">{block.language}</span>
+              ) : (
+                <span className="markdown-view__code-spacer" aria-hidden="true" />
+              )}
+              {canCopy ? (
+                <button
+                  type="button"
+                  className="markdown-view__copy"
+                  data-copied={copiedNow ? 'true' : undefined}
+                  aria-label={copiedNow ? labels.copied : labels.copyCode}
+                  onClick={() => ctx.onCopy(path, block.code)}
+                >
+                  {copiedNow ? labels.copied : labels.copyCode}
+                </button>
+              ) : null}
+            </div>
+          )}
+          <pre data-command={isCommand || undefined}>
+            <code>{block.code}</code>
+          </pre>
+        </div>
+      );
+    }
+    case 'blockquote': {
+      const body = block.blocks && block.blocks.length > 0
+        ? block.blocks.map((child, idx) => (
+          <RenderBlock key={idx} block={child} path={`${path}.${idx}`} ctx={ctx} />
+        ))
+        : renderInlineContent(block.text, inlineOpts);
+
+      if (block.alert) {
+        return (
+          <div className="markdown-view__alert" data-alert={block.alert} role="note">
+            <p className="markdown-view__alert-title">
+              {renderAlertIcon(block.alert)}
+              <span>{labels.alerts[block.alert]}</span>
+            </p>
+            <div className="markdown-view__alert-body">{body}</div>
+          </div>
+        );
+      }
+      return <blockquote>{body}</blockquote>;
+    }
+    case 'list': {
+      const ListTag = block.ordered ? 'ol' : 'ul';
+      return (
+        <ListTag start={block.ordered && block.start && block.start !== 1 ? block.start : undefined}>
+          {block.items.map((item, itemIdx) => {
+            const check = block.checks?.[itemIdx] ?? null;
+            const nested = block.children?.[itemIdx] ?? null;
+            const isTask = check !== null;
+            return (
+              <li
+                key={itemIdx}
+                data-task={isTask ? (check ? 'checked' : 'unchecked') : undefined}
+              >
+                {isTask ? (
+                  <span className="markdown-view__task-row">
+                    <span
+                      className="markdown-view__task-box"
+                      data-checked={check ? 'true' : undefined}
+                      aria-hidden="true"
+                    >
+                      {check ? <Check size={12} /> : null}
+                    </span>
+                    <span className="markdown-view__task-label">
+                      {renderInlineContent(item, inlineOpts)}
+                    </span>
+                  </span>
+                ) : (
+                  renderInlineContent(item, inlineOpts)
+                )}
+                {nested && nested.length > 0
+                  ? nested.map((child, childIdx) => (
+                    <RenderBlock
+                      key={childIdx}
+                      block={child}
+                      path={`${path}.${itemIdx}.${childIdx}`}
+                      ctx={ctx}
+                    />
+                  ))
+                  : null}
+              </li>
+            );
+          })}
+        </ListTag>
+      );
+    }
+    case 'table': {
+      const explicit = getTableExplicitAlignments(block)?.explicitAlignments;
+      // Report tables mix counts, rates and durations with missing-value placeholders.
+      // Explicit author colons (:---, :---:, ---:) take precedence over numeric heuristics.
+      const alignments = block.alignments.map((alignment, column) => {
+        if (explicit?.[column]) return alignment;
+        const values = block.rows
+          .map((row) => row[column].replace(/^[*`]+|[*`]+$/g, ''))
+          .filter((value) => value && !['—', 'N/A', '暂无'].includes(value));
+        const numeric = values.length > 0 && values.every((value) =>
+          /^[+-]?\d[\d,]*(?:\.\d+)?(?:%|ms|s|\/\d+)?$/.test(value),
+        );
+        return numeric ? 'right' : alignment;
+      });
+      return (
+        <div className="markdown-view__table-wrap">
+          <table className="markdown-view__table">
+            <thead>
+              <tr>
+                {block.headers.map((header, colIdx) => (
+                  <th key={colIdx} style={{ textAlign: alignments[colIdx] }}>
+                    {renderInlineContent(header, inlineOpts)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {block.rows.map((row, rowIdx) => (
+                <tr key={rowIdx}>
+                  {row.map((cell, colIdx) => (
+                    <td key={colIdx} style={{ textAlign: alignments[colIdx] }}>
+                      {renderInlineContent(cell, inlineOpts)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+  }
+});
+
+export function renderBlocks(
+  blocks: MarkdownBlock[],
+  ctx: BlockRenderContext,
+): ReactNode {
+  return blocks.map((block, index) => (
+    <RenderBlock key={index} block={block} path={String(index)} ctx={ctx} />
+  ));
+}

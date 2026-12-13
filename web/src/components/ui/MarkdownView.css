@@ -4,6 +4,17 @@
   color: var(--foreground);
   font-size: var(--fs-body);
   line-height: 1.65;
+  min-width: 0;
+}
+
+.markdown-view[data-compact='true'] {
+  gap: 0.5rem;
+  line-height: 1.55;
+}
+
+[data-markdown='block'] {
+  white-space: normal;
+  min-width: 0;
 }
 
 .markdown-view > :first-child {
@@ -17,7 +28,9 @@
 .markdown-view h1,
 .markdown-view h2,
 .markdown-view h3,
-.markdown-view h4 {
+.markdown-view h4,
+.markdown-view h5,
+.markdown-view h6 {
   margin: 0.375rem 0 0;
   color: var(--text-strong);
   line-height: 1.35;
@@ -36,10 +49,21 @@
   font-weight: var(--fw-strong);
 }
 
-.markdown-view h3,
-.markdown-view h4 {
+.markdown-view h3 {
   font-size: var(--fs-title);
   font-weight: var(--fw-strong);
+}
+
+.markdown-view h4,
+.markdown-view h5,
+.markdown-view h6 {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+}
+
+.markdown-view h5,
+.markdown-view h6 {
+  color: var(--muted-foreground);
 }
 
 .markdown-view p {
@@ -55,32 +79,126 @@
   padding-inline-start: 1.25rem;
 }
 
+.markdown-view ul {
+  list-style-type: disc;
+}
+
+.markdown-view ul ul {
+  list-style-type: circle;
+  margin-block-start: 0.25rem;
+}
+
+.markdown-view ul ul ul {
+  list-style-type: square;
+}
+
+.markdown-view ol {
+  list-style-type: decimal;
+}
+
+.markdown-view ol ol,
+.markdown-view ul ol,
+.markdown-view ol ul {
+  margin-block-start: 0.25rem;
+}
+
+.markdown-view li > p {
+  margin: 0.25rem 0 0;
+}
+
+.markdown-view li > p:first-child {
+  margin-top: 0;
+}
+
+.markdown-view li[data-task] {
+  list-style: none;
+  margin-inline-start: -1.125rem;
+}
+
+.markdown-view__task-row {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.markdown-view__task-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 0.875rem;
+  height: 0.875rem;
+  margin-top: 0.25rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 0.25rem;
+  background: var(--card);
+  color: var(--primary-foreground);
+}
+
+.markdown-view__task-box[data-checked='true'] {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+
+.markdown-view__task-label {
+  min-width: 0;
+}
+
 .markdown-view li > strong,
-.markdown-view strong {
+.markdown-view strong,
+.markdown-inline strong {
   color: var(--text-strong);
   font-weight: var(--fw-strong);
 }
 
-.markdown-view code {
+.markdown-view del,
+.markdown-inline del {
+  color: var(--muted-foreground);
+  text-decoration: line-through;
+}
+
+.markdown-view code,
+.markdown-inline code {
   padding: 0.125rem 0.375rem;
   border: 1px solid var(--border);
   border-radius: 0.375rem;
   background: var(--muted);
   color: var(--text-strong);
-  font-family: inherit;
+  font-family: var(--font-mono);
   font-size: var(--fs-body);
+  overflow-wrap: anywhere;
 }
 
 .markdown-view__code {
   display: grid;
-  gap: 0.375rem;
+  gap: 0.25rem;
   min-width: 0;
+}
+
+.markdown-view__code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.markdown-view__code-tag {
+  padding: 0.0625rem 0.375rem;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--fs-badge);
+  font-weight: var(--fw-medium);
 }
 
 .markdown-view pre {
   margin: 0;
   padding: 0.75rem 1rem;
-  font-family: inherit;
+  font-family: var(--font-mono);
+  tab-size: 2;
   overflow-x: auto;
   border: 1px solid var(--border);
   border-radius: 0.625rem;
@@ -88,7 +206,6 @@
 }
 
 .markdown-view__copy {
-  justify-self: end;
   padding: 0.125rem 0.375rem;
   border: 1px solid var(--border);
   border-radius: 0.375rem;
@@ -123,16 +240,91 @@
   border: 0;
   background: transparent;
   color: var(--text-strong);
+  font-family: var(--font-mono);
   font-size: var(--fs-body);
+  overflow-wrap: normal;
 }
 
 .markdown-view blockquote {
+  display: grid;
+  gap: 0.5rem;
   margin: 0;
   padding: 0.5rem 1rem;
   border-inline-start: 3px solid var(--primary);
   border-radius: 0 0.5rem 0.5rem 0;
   background: var(--accent);
   color: var(--foreground);
+}
+
+.markdown-view__alert {
+  display: grid;
+  gap: 0.375rem;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid var(--border);
+  border-inline-start: 3px solid var(--border-strong);
+  border-radius: 0.5rem;
+  background: var(--muted);
+}
+
+.markdown-view__alert-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+}
+
+.markdown-view__alert-body {
+  display: grid;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.markdown-view__alert[data-alert='note'] {
+  border-inline-start-color: var(--status-progress-border);
+  background: var(--status-progress-soft);
+}
+
+.markdown-view__alert[data-alert='note'] .markdown-view__alert-icon {
+  color: var(--status-progress);
+}
+
+.markdown-view__alert[data-alert='tip'] {
+  border-inline-start-color: var(--primary);
+  background: var(--accent);
+}
+
+.markdown-view__alert[data-alert='tip'] .markdown-view__alert-icon {
+  color: var(--primary);
+}
+
+.markdown-view__alert[data-alert='important'] {
+  border-inline-start-color: var(--border-strong);
+  background: var(--muted);
+}
+
+.markdown-view__alert[data-alert='important'] .markdown-view__alert-icon {
+  color: var(--text-strong);
+}
+
+.markdown-view__alert[data-alert='warning'] {
+  border-inline-start-color: var(--status-failed-border);
+  background: var(--muted);
+}
+
+.markdown-view__alert[data-alert='warning'] .markdown-view__alert-icon {
+  color: var(--status-failed);
+}
+
+.markdown-view__alert[data-alert='caution'] {
+  border-inline-start-color: var(--status-failed);
+  background: var(--status-failed-soft);
+}
+
+.markdown-view__alert[data-alert='caution'] .markdown-view__alert-icon {
+  color: var(--status-failed);
 }
 
 .markdown-view hr {
@@ -142,7 +334,8 @@
   border-top: 1px solid var(--border);
 }
 
-.markdown-view a {
+.markdown-view a,
+.markdown-inline a {
   color: var(--primary);
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -150,13 +343,15 @@
 
 .markdown-view__table-wrap {
   overflow-x: auto;
+  min-width: 0;
   border: 1px solid var(--border);
   border-radius: 0.625rem;
   background: var(--card);
 }
 
 .markdown-view__table {
-  width: 100%;
+  width: max-content;
+  min-width: 100%;
   border-collapse: collapse;
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-body);
@@ -167,6 +362,12 @@
   padding: 0.5rem 0.75rem;
   border-bottom: 1px solid var(--border);
   vertical-align: top;
+}
+
+.markdown-view__table td {
+  max-width: 28rem;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 .markdown-view__table th {
@@ -188,4 +389,71 @@
 
 .markdown-view__table tbody tr:last-child td {
   border-bottom: 0;
+}
+
+.markdown-view__math-block {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-block: 0.25rem;
+  min-width: 0;
+}
+
+.markdown-view__math-inline {
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+  vertical-align: middle;
+}
+
+.markdown-view__math-pending,
+.markdown-view__math-error {
+  font-family: var(--font-mono);
+  color: var(--muted-foreground);
+}
+
+.markdown-document {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.markdown-document__head {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.markdown-document__modes {
+  display: inline-flex;
+  gap: 0.25rem;
+}
+
+.markdown-document__mode {
+  padding: 0.125rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: var(--card);
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+
+.markdown-document__mode[aria-pressed='true'] {
+  border-color: var(--border-strong);
+  background: var(--selected-bg);
+  color: var(--text-strong);
+}
+
+.markdown-document__mode:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.markdown-document__raw {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: var(--fs-body);
 }

@@ -389,12 +389,6 @@
   white-space: nowrap;
 }
 
-.assistant-panel__message .markdown-view__table {
-  width: max-content;
-  min-width: 100%;
-  max-width: none;
-}
-
 /* The workspace check usually takes well under a second; only show it if it takes longer. */
 .assistant-panel__status--delayed {
   visibility: hidden;
