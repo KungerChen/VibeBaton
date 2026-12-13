@@ -5695,3 +5695,16 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **改了哪些文件**：[docs/assets/studio-overview.png](docs/assets/studio-overview.png)（2560×1600，372 KB）；[README.md](README.md)、[README.zh-CN.md](README.zh-CN.md) 的图注各加一句，说明截图取自替身 CLI 驱动的演示运行（节点上显示的是配置里的模型名，实际没有调用）。
 - **GitHub Release**：用户同时要求补建 `v1.1.0`–`v1.3.0` 的 Release。动手时发现这三个 Release 已经存在（创建于 2026-12-13 06:54 UTC，不是本会话创建的），本会话的创建请求被 GitHub 以标签已存在拒绝，没有产生重复。现在 Latest 是 `v1.3.0`。
 - **验证**：新图逐张目视检查（节点文字、运行状态、实时输出、小地图都清晰）；`tests.test_release_collateral tests.test_desktop_app` 通过。演示服务、无头浏览器、替身进程均已停止，演示仓库已删除。第一次演示运行因替身计划里任务级别写成 `bulk`（合法值是 `critical` / `routine`）而规划失败，改正后重跑成功，与产品无关。
+
+<a id="20261212-233258-p29-1-desktop-session-launch"></a>
+### [20261212-233258-p29-1-desktop-session-launch] Phase 29.1 立项：桌面会话；按用户要求改用 VibeBaton 自举运行施工
+
+- **目的**：2026-12-12 修掉助手接口缺口时，审查发现「认本机」的判断在同机转发下可以被绕过（记在 `docs/UPCOMING_PHASES_PLAN.md` 1.1 第 10 条第一项）。用户看了三种做法后批准方案一：远程访问开启后，桌面身份只认桌面会话。随后用户要求这项工作用 VibeBaton 自己来跑，并先调整默认模型。
+- **规范**：先在 Phase 29 的规范末尾写了「补充规范：桌面会话」（`dc91765`）。为了让运行有一份独立的规范，本条把它整理成 `.baton/00_RFC.md`（Phase 29.1），规则没有变；Phase 29 的规范归档为 `docs/RFC_STUDIO_WORKBENCH_P29.md`。它改写了 Phase 29「已开启外网后桌面仍零登录」这条保证，用户已批准。
+- **施工方式的变化**：先派了两个子代理（后端与启动器、前端）并行实现；用户改为要求用 VibeBaton 跑之后，两个子代理在还没写出任何改动时被停掉，工作树和分支已删。`AGENTS.md` 里「从 Phase 24 起不再自举」的约定不变，本期是用户点名的一次例外。
+- **发车前按用户要求改的模型**（只改了主工作区里本机的 `.baton/baton.toml`，这个文件有未提交的本机配置，没有提交）：
+  - 3 处备用模型 `gpt-6.2-astra@xhigh+fast` 改为 `gpt-6.3-astra@xhigh+fast`（头脑风暴与终审、规划、里程碑评审三个角色的备用链），思考强度和速度档不变。
+  - 1 处备用模型 `gpt-6.2-sol@max` 改为 `gpt-6.3-astra@high`（批量角色的备用）。
+  - 各角色的主模型在此之前已经是：规划 `claude_sub:fable@high`、里程碑评审 `codex_sub:gpt-6.3-astra@xhigh`、核心执行 `codex_sub:gpt-6.3-astra@high`、微审 `agy_sub:gemini-4-neon@medium`、头脑风暴与终审 `agy_sub:gemini-4-carbon@high`、批量 `dsh_opencode:deepseek-v4.1-flash@max`，没有动。
+  - 没有改的：随产品发布的预设（`presets/*.baton.json`）、已提交的 `.baton/baton.toml` 与 `baton.example.toml` 里的默认值仍是 GPT-6.2；本机「上次使用的阵容」里还有 `gpt-6.2-sol@max`，这次发车不使用它。
+- **发车做法**：见本条之后的发车记录。发车后运行期间不往 `main` 提交。
