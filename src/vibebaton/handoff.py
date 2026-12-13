@@ -87,8 +87,9 @@ def _write_worktree_owner(wt_path: Path, run_id: str) -> None:
         (git_dir / _OWNER_MARKER).write_text(run_id, encoding="utf-8")
 
 
-def _read_worktree_owner(wt_path: Path) -> str | None:
-    git_dir = _worktree_git_dir(wt_path)
+def _read_worktree_owner(wt_path: Path, git_dir: Path | None) -> str | None:
+    if git_dir is None:
+        git_dir = _worktree_git_dir(wt_path)
     marker = git_dir / _OWNER_MARKER if git_dir is not None else None
     if marker is not None and marker.is_file():
         value = marker.read_text(encoding="utf-8").strip()
@@ -111,7 +112,7 @@ def _first_prepared(events: list[dict[str, Any]], milestone_id: str) -> dict[str
 def _locate_takeover(
     repo: Path, cfg: BatonConfig, run_id: str, milestone: dict[str, Any],
     events: list[dict[str, Any]], worktrees: dict[Path, list[str]],
-) -> tuple[Path, list[str] | None]:
+) -> tuple[Path, list[str] | None, Path | None]:
     milestone_id, branch_name = milestone["id"], milestone["branch_name"]
     configured_path = takeover_worktree_path(repo, cfg.daemon.worktree_root, run_id, milestone_id)
     recorded = set()
@@ -137,17 +138,22 @@ def _locate_takeover(
     path = (next(iter(recorded)) if recorded else configured_path).resolve()
     # Git checks branch occupancy when preparing a checkout. Cleanup owns only registered paths.
     fields = worktrees.get(path)
+    git_dir = None
     if fields is not None and path.is_dir():
-        checkout = git_ops.probe_git(path, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir")
         common = git_ops._run_git(
             repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"],
         ).stdout.strip()
+        checkout = git_ops.probe_git(
+            path, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--git-dir",
+        )
+        paths = checkout.stdout.splitlines() if checkout is not None and checkout.returncode == 0 else []
         if (
-            checkout is None or checkout.returncode != 0
-            or [Path(line).resolve() for line in checkout.stdout.splitlines()] != [path, Path(common).resolve()]
+            len(paths) != 3 or not Path(paths[2]).is_absolute()
+            or [Path(line).resolve() for line in paths[:2]] != [path, Path(common).resolve()]
         ):
             raise HandoffConflictError("INVALID_HANDOFF_BASE", f"Cannot verify takeover checkout at '{path}'.")
-    return path, fields
+        git_dir = Path(paths[2])
+    return path, fields, git_dir
 
 
 def _is_locked(fields: list[str]) -> bool:
@@ -179,14 +185,14 @@ def inspect_handoff(store: StateStore, repo: Path, cfg: BatonConfig, run_id: str
     head_sha = git_ops.resolve_ref_sha(repo, branch_ref)
     events = store.get_events(run_id, limit=-1)
     baseline_sha = _baseline_sha(_first_prepared(events, milestone_id), head_sha)
-    wt_path, fields = _locate_takeover(repo, cfg, run["id"], milestone, events, _linked_worktrees(repo))
+    wt_path, fields, git_dir = _locate_takeover(repo, cfg, run["id"], milestone, events, _linked_worktrees(repo))
     worktree_exists = fields is not None and wt_path.is_dir()
     branch_checked_out = True
     dirty_files: list[str] = []
     if fields is not None:
         branch_checked_out = f"branch {branch_ref}" in fields
         if worktree_exists:
-            owner = _read_worktree_owner(wt_path)
+            owner = _read_worktree_owner(wt_path, git_dir)
             branch_checked_out = (
                 branch_checked_out
                 and (owner is None or owner == run["id"])
@@ -248,11 +254,11 @@ def prepare_takeover_worktree(
         branch_ref = f"refs/heads/{branch_name}"
         events = store.get_events(run_id, limit=-1)
         prepared = _first_prepared(events, milestone_id)
-        wt_path, fields = _locate_takeover(repo, cfg, run_id, milestone, events, _linked_worktrees(repo))
+        wt_path, fields, git_dir = _locate_takeover(repo, cfg, run_id, milestone, events, _linked_worktrees(repo))
         if fields is not None and f"branch {branch_ref}" not in fields:
             raise HandoffConflictError("INVALID_HANDOFF_BASE", f"Takeover worktree is not on branch {branch_name!r}.")
         if fields is not None and wt_path.is_dir():
-            owner = _read_worktree_owner(wt_path)
+            owner = _read_worktree_owner(wt_path, git_dir)
             if owner is not None and owner != run_id:
                 raise HandoffConflictError(
                     "HANDOFF_UNAVAILABLE", f"Takeover worktree '{wt_path}' belongs to another run.",
@@ -271,7 +277,7 @@ def prepare_takeover_worktree(
             try:
                 git_ops.create_takeover_worktree(repo, wt_path, branch_name, **preset_kwargs)
             except git_ops.GitError:
-                wt_path, fields = _locate_takeover(repo, cfg, run_id, milestone, events, _linked_worktrees(repo))
+                wt_path, fields, _ = _locate_takeover(repo, cfg, run_id, milestone, events, _linked_worktrees(repo))
                 if fields is None or not wt_path.is_dir() or f"branch {branch_ref}" not in fields:
                     raise
         _write_worktree_owner(wt_path, run_id)
@@ -317,10 +323,10 @@ def _registered_takeovers(
     has_own_prepare = any(ev["kind"] == "handoff_worktree_prepared" for ev in events)
     takeovers = []
     for milestone in milestones:
-        path, fields = _locate_takeover(repo, cfg, run["id"], milestone, events, worktrees)
+        path, fields, git_dir = _locate_takeover(repo, cfg, run["id"], milestone, events, worktrees)
         if fields is None:
             continue
-        owner = _read_worktree_owner(path)
+        owner = _read_worktree_owner(path, git_dir)
         if owner is not None and owner != run["id"]:
             continue
         if owner is None and not has_own_prepare:

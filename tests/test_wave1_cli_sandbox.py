@@ -10,13 +10,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 from zipfile import ZipFile
 
 from tests.process_tree_probe import require_process_tree_kill
+from tests.test_assistant_cli import _watch_process
+from tests.timing_diagnostics import Timeline
 from vibebaton import cli_runner, desktop_app, gates, sandbox
 from vibebaton.config import ProviderConfig, parse_config_dict
 
@@ -369,61 +373,115 @@ class TestDefect3SubprocessLifecycleAndMemoryBounds(unittest.IsolatedAsyncioTest
             wd = Path(tmp)
             pid_file = wd / "grandchild.pid"
             spawner = wd / "spawner.py"
-            # Spawn an escaped grandchild that inherits stdout/stderr pipes and outlives the parent.
+            # Publish the PID only after the descendant has used both inherited pipes.
+            child = """import os, time
+os.write(1, b'spawned')
+os.write(2, b'ready')
+with open('grandchild.tmp', 'x', encoding='ascii') as marker:
+    marker.write(str(os.getpid()))
+os.replace('grandchild.tmp', 'grandchild.pid')
+deadline = time.monotonic() + 8
+while time.monotonic() < deadline and not os.path.exists('fixture-aborted'):
+    time.sleep(0.02)
+"""
             spawner.write_text(
                 "import subprocess, sys\n"
-                "from pathlib import Path\n"
-                "kw = {'close_fds': False}\n"
-                "if sys.platform != 'win32':\n"
-                "    kw['start_new_session'] = True\n"
-                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'], **kw)\n"
-                f"Path({str(pid_file)!r}).write_text(str(child.pid), encoding='utf-8')\n"
-                "sys.stdout.write('spawned\\n')\n"
-                "sys.stdout.flush()\n"
-                "sys.exit(0)\n",
+                f"subprocess.Popen([sys.executable, '-S', '-c', {child!r}], close_fds=False, "
+                "start_new_session=sys.platform != 'win32')\n",
                 encoding="utf-8",
             )
 
-            def _cleanup_grandchild() -> None:
-                if pid_file.exists():
-                    try:
-                        gpid = int(pid_file.read_text(encoding="utf-8").strip())
-                        cli_runner.kill_process_tree(gpid)
-                    except OSError:
-                        pass
+            timing = Timeline()
+            self.enterContext(timing.watch(asyncio, "create_subprocess_exec"))
+            self.enterContext(timing.watch(asyncio, "create_subprocess_shell"))
+            self.enterContext(timing.watch(cli_runner, "kill_process_tree"))
+            self.enterContext(timing.watch(cli_runner, "terminate_and_reap_process"))
+            self.enterContext(timing.watch(gates, "terminate_and_reap_process"))
 
-            try:
+            def _cleanup_grandchild(pid, alive) -> None:
+                if alive():
+                    # This fixture can outlive its process group. Signal it without launching another tool.
+                    timing.mark(f"release surviving fixture pid={pid}")
+                    (wd / "fixture-aborted").touch()
+                # Exit notification can lag termination. This cleanup is outside both 4.5s checks.
+                deadline = time.monotonic() + 0.5
+                while alive():
+                    remaining = deadline - time.monotonic()
+                    self.assertGreater(remaining, 0, "Escaped grandchild survived cleanup")
+                    time.sleep(min(0.02, remaining))
+
+            async def _ready(proc, job=None) -> None:
+                try:
+                    while not pid_file.exists():
+                        self.assertIn(proc.returncode, (None, 0), "Spawner failed before child was ready")
+                        await asyncio.sleep(0.01)
+                    pid = int(pid_file.read_text(encoding="ascii"))
+                    timing.mark(f"grandchild ready pid={pid}")
+                    alive = cleanup.enter_context(_watch_process(pid))
+                    cleanup.callback(_cleanup_grandchild, pid, alive)
+                    self.assertTrue(alive(), "Grandchild exited before the timeout test")
+                except BaseException:
+                    # A detached child can outlive its parent before we have its PID.
+                    (wd / "fixture-aborted").touch()
+                    await cli_runner.terminate_and_reap_process(
+                        proc, asyncio.create_task(proc.communicate()), job=job,
+                    )
+                    raise
+
+            start_cli = cli_runner._start_cli_process
+            wait_for_gate = gates._wait_for_gate
+
+            async def _start_cli(*args, **kwargs):
+                proc, job = await start_cli(*args, **kwargs)
+                try:
+                    await _ready(proc, job)
+                except BaseException:
+                    # The caller has not yet received this job to release it.
+                    if job is not None:
+                        job.release()
+                    raise
+                return proc, job
+
+            async def _wait_for_gate(proc, command, timeout_sec, live, start, job):
+                # The Windows shell is suspended until job.start() returns.
+                await _ready(proc, job)
+                return await wait_for_gate(proc, command, timeout_sec, live, start, job)
+
+            with timing.diagnose(), ExitStack() as cleanup:
                 # 1) CLI runner must not hang past hard_timeout + bounded post-kill wait
                 provider = ProviderConfig(
                     name="leaky_cli",
-                    command=[sys.executable, str(spawner)],
+                    command=[sys.executable, "-S", str(spawner)],
                     prompt_via="arg",
                     hard_timeout_sec=1,
                 )
-                cli_res = await asyncio.wait_for(
-                    cli_runner.run_provider_cli(
-                        provider,
-                        model="test-model",
-                        prompt="hi",
-                        workdir=wd,
-                        prompt_file=wd / "p.md",
-                        output_file=wd / "o.txt",
-                    ),
-                    timeout=4.5,
-                )
+                with patch.object(cli_runner, "_start_cli_process", _start_cli):
+                    cli_res = await asyncio.wait_for(
+                        cli_runner.run_provider_cli(
+                            provider,
+                            model="test-model",
+                            prompt="hi",
+                            workdir=wd,
+                            prompt_file=wd / "p.md",
+                            output_file=wd / "o.txt",
+                        ),
+                        timeout=4.5,
+                    )
                 self.assertEqual(cli_res.status, "timeout")
-                _cleanup_grandchild()
-                pid_file.unlink(missing_ok=True)
+                self.assertTrue(pid_file.exists(), "CLI grandchild did not start")
+                cleanup.close()
+                pid_file.unlink()
+                (wd / "fixture-aborted").unlink(missing_ok=True)
 
                 # 2) Gate runner must not hang past timeout_sec + bounded post-kill wait
-                gate_res = await asyncio.wait_for(
-                    gates.run_gate_command(f'"{sys.executable}" "{spawner}"', wd, timeout_sec=1),
-                    timeout=4.5,
-                )
+                with patch.object(gates, "_wait_for_gate", _wait_for_gate):
+                    gate_res = await asyncio.wait_for(
+                        gates.run_gate_command(f'"{sys.executable}" -S "{spawner}"', wd, timeout_sec=1),
+                        timeout=4.5,
+                    )
                 self.assertFalse(gate_res.passed)
                 self.assertEqual(gate_res.exit_code, 124)
-            finally:
-                _cleanup_grandchild()
+                self.assertTrue(pid_file.exists(), "Gate grandchild did not start")
 
     async def test_3d_runaway_stdout_is_bounded_in_cli_and_gate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

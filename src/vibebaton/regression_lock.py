@@ -1,0 +1,175 @@
+"""Coordinate full Python regressions across linked worktrees on this machine."""
+
+from __future__ import annotations
+
+import asyncio
+import errno
+import hashlib
+import os
+import re
+import shlex
+import tempfile
+import time
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import ExitStack, asynccontextmanager, contextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import BinaryIO
+
+from .git_ops import probe_git
+
+_GATE_SLOT = "_VIBEBATON_REGRESSION_GATE"
+_ACTIVE = "_VIBEBATON_REGRESSION_ACTIVE"
+_POLL = 0.2
+
+
+def _key(path: Path) -> str:
+    return hashlib.sha256(os.fsencode(os.path.normcase(path.resolve()))).hexdigest()
+
+
+def regression_state_dir(root: Path) -> Path:
+    """Return a writable directory shared by the repository's worktrees."""
+    git_dir = root / ".git"
+    if git_dir.is_dir() and not (git_dir / "commondir").exists():
+        directory = git_dir / "vibebaton-regression"
+    elif git_dir.exists():
+        result = probe_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if result is None or result.returncode or not result.stdout.strip():
+            raise OSError("Cannot resolve the Git common directory for full regression")
+        directory = Path(result.stdout.rstrip("\r\n")) / "vibebaton-regression"
+    else:
+        # Exported sources and the runner's temporary --root fixtures have no .git.
+        directory = Path(tempfile.gettempdir()) / "vibebaton-regression" / _key(root)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return directory
+
+
+def _try_lock(file: BinaryIO) -> bool:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            file.seek(0)
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+            return False
+        raise
+    return True
+
+
+def _status(message: str) -> str:
+    return f"[vibebaton] {datetime.now().astimezone().isoformat(timespec='seconds')} full regression {message}"
+
+
+def _wait_steps(
+    stack: ExitStack, directory: Path, env: dict[str, str], report: Callable[[str], None], *, gate: bool,
+) -> Iterator[float | None]:
+    """The gate reserves admission. Only its runner may skip admission, never execution."""
+    key = _key(directory)
+    active = env.get(_ACTIVE, "").split()
+    if key in active:
+        raise OSError("Recursive full regression in the same repository")
+    reservation, _, waited = env.pop(_GATE_SLOT, "").partition(":")
+    delegated = not gate and reservation == key and bool(re.fullmatch(r"\d{1,10}(?:\.\d+)?", waited))
+    started = time.monotonic()
+    queued = False
+    # Always acquire in this order. Closing the non-inheritable handles also
+    # releases the OS locks on cancellation or process death. Never unlink them.
+    for name in (("execution",) if delegated else ("admission", "execution")):
+        handle = stack.enter_context((directory / f"{name}.lock").open("a+b"))
+        while not _try_lock(handle):
+            if not queued:
+                report(_status("queued behind another run"))
+                queued = True
+            yield
+    elapsed = time.monotonic() - started
+    if gate:
+        # Keep admission until the command exits. The child holds execution
+        # itself, so killing the gate alone cannot admit a competing full run.
+        handle.close()
+        env[_GATE_SLOT] = f"{key}:{elapsed:.6f}"
+        stack.callback(env.pop, _GATE_SLOT, None)
+    else:
+        env[_ACTIVE] = " ".join([*active, key])
+        if active:
+            stack.callback(env.__setitem__, _ACTIVE, " ".join(active))
+        else:
+            stack.callback(env.pop, _ACTIVE, None)
+        if delegated:
+            elapsed += float(waited)
+    report(_status(f"starting after {elapsed:.3f}s in queue"))
+    yield elapsed
+
+
+@contextmanager
+def full_run_slot(root: Path, env: dict[str, str], report: Callable[[str], None]) -> Iterator[float]:
+    """Hold the execution lock for the complete run, including all retries."""
+    with ExitStack() as stack:
+        for elapsed in _wait_steps(stack, regression_state_dir(root), env, report, gate=False):
+            if elapsed is None:
+                time.sleep(_POLL)
+            else:
+                yield elapsed
+
+
+def _full_run_root(command: str, workdir: Path) -> Path | None:
+    """Recognize direct invocations only. Shell wrappers still lock in the script."""
+    if "run_tests_parallel.py" not in command.lower() or any(ch in command for ch in "&|;<>\r\n"):
+        return None
+    try:
+        # Join quotes after '=' while keeping Windows path separators literal.
+        lexer = shlex.shlex(command, posix=True)
+        lexer.whitespace_split = True
+        lexer.commenters = lexer.escape = ""
+        if os.name == "nt":
+            lexer.quotes = '"'
+        words = [word.replace("\\", "/") for word in lexer]
+    except ValueError:
+        return None
+    if len(words) < 2 or not re.fullmatch(r"(?:py|python[\d.]*)(?:\.exe)?", Path(words[0]).name, re.I):
+        return None
+    args = iter(words[1:])
+    for word in args:
+        if word in ("-X", "-W"):
+            next(args, None)
+        elif not re.fullmatch(r"-(?:[BuEsSIqOv]+|[XW].+|3(?:\.\d+)?)", word):
+            break
+    else:
+        return None
+    script = Path(word)
+    if tuple(part.lower() for part in script.parts[-2:]) != ("scripts", "run_tests_parallel.py"):
+        return None
+    root = (workdir / script).resolve().parents[1]
+    for arg in args:
+        if arg in ("--keep-going", "--no-retry") or re.fullmatch(r"-j=?\d+", arg):
+            continue
+        option, sep, value = arg.partition("=")
+        if option not in ("-j", "--heavy-jobs", "--metrics-dir", "--root"):
+            return None
+        value = value if sep else next(args, "")
+        if not value or value.startswith("-"):
+            return None
+        if option in ("-j", "--heavy-jobs") and not value.isdecimal():
+            return None
+        if option == "--root":
+            root = (workdir / value).resolve()
+    return root
+
+
+@asynccontextmanager
+async def gate_run_slot(
+    command: str, workdir: Path, env: dict[str, str], report: Callable[[str], None],
+) -> AsyncIterator[None]:
+    root = _full_run_root(command, workdir)
+    with ExitStack() as stack:
+        if root is not None:
+            directory = await asyncio.to_thread(regression_state_dir, root)
+            for elapsed in _wait_steps(stack, directory, env, report, gate=True):
+                if elapsed is None:
+                    await asyncio.sleep(_POLL)
+        yield

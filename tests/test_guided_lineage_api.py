@@ -182,10 +182,13 @@ class TestGuidedLineageApi(GuidedApiTestCase):
         self.register_gates(first, command, milestone_command)
         revision = self.revise(first)
         self.assertEqual(self.store.get_run(revision)["start_sha"], b)
-        self.commit_run(revision, "revision.txt", "C\n")
+        result = self.commit_run(revision, "revision.txt", "C\n")
         external = self.external_commit()
-        status, body = self._post(f"/api/runs/{revision}/finalize", {"action": "approve"})
+        with patch.object(web_server, "resolve_ref_sha", wraps=web_server.resolve_ref_sha) as resolve:
+            status, body = self._post(f"/api/runs/{revision}/finalize", {"action": "approve"})
         self.assertEqual(status, 200, body)
+        # One result check before integration and a fresh check after the gates, before publication.
+        self.assertEqual(sum(call.args[1:] == (result,) for call in resolve.call_args_list), 2)
         head = _git(self.repo, "rev-parse", "main")
         self.assertEqual(body["merged_commit"], head)
         self.assertTrue(body["reintegrated"])
@@ -433,7 +436,12 @@ class TestGuidedLineageApi(GuidedApiTestCase):
 
     def test_changed_run_branch_is_rejected_as_stale(self) -> None:
         first = self.launch()
-        self.commit_run(first, "feature.txt", "B\n")
+        result = self.commit_run(first, "feature.txt", "B\n")
+        # Even a name that looks like a full object ID must retain local branch precedence.
+        _git(self.repo, "update-ref", f"refs/heads/{result}", "refs/heads/main")
+        status, body = self._post(f"/api/runs/{first}/finalize", {"action": "approve"})
+        self.assertEqual((status, body.get("code")), (409, "RUN_STALE"), body)
+        _git(self.repo, "update-ref", "-d", f"refs/heads/{result}")
         _git(self.repo, "checkout", "-q", f"baton/runs/{first}")
         (self.repo / "late.txt").write_text("late\n", encoding="utf-8")
         _git(self.repo, "add", "late.txt")

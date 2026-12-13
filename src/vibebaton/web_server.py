@@ -2710,13 +2710,16 @@ def _await_executor_exit(store: StateStore, run_id: str) -> None:
         time.sleep(0.1)
 
 
-def _validate_run_branch(repo: Path, run: dict[str, Any]) -> None:
+def _validate_run_branch(repo: Path, run: dict[str, Any]) -> str | None:
+    """Return the verified result for this check only. Revalidate after any gate or wait."""
     if not run["start_sha"]:
-        return
+        return None
     try:
         actual = resolve_ref_sha(repo, f"refs/heads/{OrchestrationEngine.run_branch(run['id'])}")
-        if run["result_sha"] and actual != resolve_ref_sha(repo, run["result_sha"]):
+        result = resolve_ref_sha(repo, run["result_sha"]) if run["result_sha"] else None
+        if result is not None and actual != result:
             raise _LineageError("RUN_STALE", "Run branch no longer matches its recorded result")
+        return result
     except GitError as exc:
         raise _LineageError("RUN_STALE", f"Run branch or recorded result is unavailable: {exc}") from exc
 
@@ -6221,7 +6224,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             },
         )
 
-    def _lineage_chain(self, run: dict[str, Any]) -> list[dict[str, Any]]:
+    def _lineage_chain(self, run: dict[str, Any]) -> tuple[list[dict[str, Any]], str | None]:
         try:
             chain = self.server.store.get_run_lineage_chain(run["id"])
         except ValueError as exc:
@@ -6232,8 +6235,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if (not parent["result_sha"] or child["start_sha"] != parent["result_sha"]
                     or child["base_ref"] != chain[0]["base_ref"]):
                 raise _LineageError("RUN_STALE", "Run lineage does not match its parent results")
-        _validate_run_branch(self.server.repo_path, run)
-        return chain
+        return chain, _validate_run_branch(self.server.repo_path, run)
 
     def _request_changes(self, run: dict[str, Any], note: str, *, allow_stopped: bool = False,
                          raw_bindings: object = _OMITTED_CRITERION_BINDINGS,
@@ -6441,12 +6443,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         approval_id: str | None = None
         handed_off = False
         try:
-            chain = self._lineage_chain(run)
-            if not run["result_sha"]:
+            chain, result_sha = self._lineage_chain(run)
+            if result_sha is None:
                 raise _LineageError("RUN_STALE", "Run has no recorded result")
             base, root = run["base_ref"], chain[0]["start_sha"]
             base_head = resolve_ref_sha(repo, f"refs/heads/{base}")
-            result_sha = resolve_ref_sha(repo, run["result_sha"])
             ancestor = _git(repo, "merge-base", "--is-ancestor", root, result_sha)
             if ancestor is None or ancestor.returncode != 0:
                 raise _LineageError("RUN_STALE", "Run result does not descend from its recorded base")
@@ -6797,7 +6798,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 raise _LineageError("RUN_STALE", "Unmerged rollback requires a settled run")
             token = store.claim_run_execution(run_id)
             try:
-                chain = self._lineage_chain(run)
+                chain, _ = self._lineage_chain(run)
                 if not run["result_sha"]:
                     raise _LineageError("RUN_STALE", "Run has no recorded result to roll back")
                 if mode == "revert_revision" and len(chain) < 2:

@@ -668,8 +668,11 @@ def _preset_meta_path(worktree_dir: Path) -> Path | None:
 
 
 def _load_preset_meta(worktree_dir: Path) -> dict[str, Any]:
+    return _read_preset_meta(_preset_meta_path(worktree_dir))
+
+
+def _read_preset_meta(meta_path: Path | None) -> dict[str, Any]:
     empty: dict[str, Any] = {"shared_dirs": [], "shared_targets": {}, "copy_files": {}, "created_dirs": []}
-    meta_path = _preset_meta_path(worktree_dir)
     if meta_path is None:
         return empty
     try:
@@ -785,12 +788,12 @@ def apply_worktree_presets(
     repo_root = repo.resolve()
     wt_root = worktree_dir.resolve()
     shared_dirs, copy_files = effective_worktree_presets(settings)
-    meta = _load_preset_meta(wt_root)
+    meta_path = _preset_meta_path(wt_root)
+    meta = _read_preset_meta(meta_path)
     recorded_shared: list[str] = list(meta["shared_dirs"])
     shared_targets: dict[str, str] = dict(meta["shared_targets"])
     copy_map: dict[str, str] = dict(meta["copy_files"])
     created_dirs: list[str] = list(meta["created_dirs"])
-    meta_path = _preset_meta_path(wt_root)
     blob_dir = (meta_path.parent / _PRESET_BLOB_DIR) if meta_path is not None else None
 
     for rel in shared_dirs:
@@ -868,9 +871,12 @@ def detach_worktree_presets(worktree_dir: Path, settings: WorktreeSettings | Non
     if not worktree_dir.is_dir():
         return []
     wt_root = worktree_dir.resolve()
-    meta = _load_preset_meta(wt_root)
+    return _detach_shared_dirs(wt_root, _load_preset_meta(wt_root)["shared_dirs"], settings)
+
+
+def _detach_shared_dirs(wt_root: Path, recorded: list[str], settings: WorktreeSettings | None) -> list[str]:
     default_dirs, _ = effective_worktree_presets(settings)
-    candidates = list(dict.fromkeys([*meta["shared_dirs"], *default_dirs, "web/node_modules"]))
+    candidates = list(dict.fromkeys([*recorded, *default_dirs, "web/node_modules"]))
     candidates.sort(key=lambda rel: -rel.count("/"))
     detached: list[str] = []
     for rel in candidates:
@@ -888,11 +894,14 @@ def mounted_worktree_shared_dirs(worktree_dir: Path) -> list[str]:
     return sorted(mounted)
 
 
-def _inspect_worktree_presets(worktree_dir: Path) -> tuple[set[str], set[str], set[str]]:
+def _inspect_worktree_presets(
+    worktree_dir: Path, *, meta: dict[str, Any] | None = None,
+) -> tuple[set[str], set[str], set[str]]:
     """Return ``(mounted_shared_dirs, unmodified_copy_files, modified_copy_files)``."""
     if not worktree_dir.is_dir():
         return set(), set(), set()
-    meta = _load_preset_meta(worktree_dir)
+    if meta is None:
+        meta = _load_preset_meta(worktree_dir)
     wt_root = worktree_dir.resolve()
     mounted: set[str] = set()
     for rel in meta["shared_dirs"]:
@@ -937,14 +946,14 @@ def restore_modified_preset_files(worktree_dir: Path) -> list[str]:
     """Restore any modified, staged, or deleted preset ``copy_files`` back to their seeded bytes."""
     if not worktree_dir.is_dir():
         return []
-    meta = _load_preset_meta(worktree_dir)
+    meta_path = _preset_meta_path(worktree_dir)
+    meta = _read_preset_meta(meta_path)
     copy_map: dict[str, str] = meta["copy_files"]
     if not copy_map:
         return []
-    meta_path = _preset_meta_path(worktree_dir)
     blob_dir = (meta_path.parent / _PRESET_BLOB_DIR) if meta_path is not None else None
     wt_root = worktree_dir.resolve()
-    _, unmodified, _ = _inspect_worktree_presets(worktree_dir)
+    _, unmodified, _ = _inspect_worktree_presets(worktree_dir, meta=meta)
     restored: list[str] = []
     created_dirs = list(meta["created_dirs"])
     for rel, expected_sha in sorted(copy_map.items()):
@@ -1294,12 +1303,13 @@ def remove_worktree(repo: Path, worktree_dir: Path, branch_name: str | None = No
         if not worktree_dir.exists():
             return
         raise GitError(f"Refusing to remove unowned worktree directory '{worktree_dir}'")
-    mounted_dirs, _, _ = _inspect_worktree_presets(worktree_dir)
+    meta = _load_preset_meta(worktree_dir)
+    mounted_dirs, _, _ = _inspect_worktree_presets(worktree_dir, meta=meta)
     shared = worktree_dir / "web" / "node_modules"
     legacy_mount = _is_link_or_reparse(shared) and shared.resolve() == (repo / "web" / "node_modules").resolve()
     shared_mount = bool(mounted_dirs) or legacy_mount
-    if force or shared_mount:
-        detach_worktree_presets(worktree_dir, worktree_settings)
+    if (force or shared_mount) and worktree_dir.is_dir():
+        _detach_shared_dirs(worktree_dir, meta["shared_dirs"], worktree_settings)
     try:
         if discard_untracked_artifacts and not force and worktree_dir.is_dir():
             _discard_untracked_worktree_artifacts(worktree_dir)
@@ -1366,7 +1376,13 @@ def _scan_worktree_link_escapes(worktree_dir: Path, *, mounted_dirs: set[str] | 
 
 def list_changed_files(worktree_dir: Path, base_ref: str = "HEAD") -> list[str]:
     """Return all modified, staged, or untracked relative POSIX paths inside a worktree."""
-    mounted_dirs, unmodified_copies, modified_copies = _inspect_worktree_presets(worktree_dir)
+    return _list_changed_files(worktree_dir, base_ref, _inspect_worktree_presets(worktree_dir))
+
+
+def _list_changed_files(
+    worktree_dir: Path, base_ref: str, presets: tuple[set[str], set[str], set[str]],
+) -> list[str]:
+    mounted_dirs, unmodified_copies, modified_copies = presets
     base = _audit_base(worktree_dir, base_ref)
     diff = ["diff", "--no-renames", "--name-only", "-z"]
     files = {f.rstrip("/") for f in _git_paths(worktree_dir, [*diff, base, "--"])}
@@ -1400,7 +1416,7 @@ def _is_untracked_worktree_artifact(worktree_dir: Path, entry: str) -> bool:
 def _discard_untracked_worktree_artifacts(worktree_dir: Path) -> None:
     """Unlink generated entries and unmodified preset copies before Git checks the checkout for removal."""
     meta = _load_preset_meta(worktree_dir)
-    _, unmodified_copies, _ = _inspect_worktree_presets(worktree_dir)
+    _, unmodified_copies, _ = _inspect_worktree_presets(worktree_dir, meta=meta)
     for entry in _worktree_status(worktree_dir):
         rel = entry[3:].rstrip("/")
         if not (_is_untracked_worktree_artifact(worktree_dir, entry) or (entry.startswith("?? ") and rel in unmodified_copies)):
@@ -1471,8 +1487,9 @@ def check_path_whitelist(
     base_ref: str = "HEAD",
 ) -> WhitelistCheckResult:
     """Enforce physical write-scope guard: reject edits outside allowed_paths, escaping links, and modified presets."""
-    mounted_dirs, _, modified_copies = _inspect_worktree_presets(worktree_dir)
-    changed = list_changed_files(worktree_dir, base_ref=base_ref)
+    presets = _inspect_worktree_presets(worktree_dir)
+    mounted_dirs, _, modified_copies = presets
+    changed = _list_changed_files(worktree_dir, base_ref, presets)
     violations = [
         f for f in changed
         if (not _is_preset_shared_path(f, mounted_dirs) and _has_symlink_or_reparse_escape(worktree_dir, f))
@@ -1552,8 +1569,9 @@ def revert_disallowed_files(worktree_dir: Path, violations: list[str], base_ref:
 def commit_worktree_changes(worktree_dir: Path, message: str, *, base_ref: str = "HEAD",
                             allowed_paths: list[str] | None = None) -> bool:
     """Commit the in-scope changes and keep runtime and preset files out of the result."""
-    mounted_dirs, _, _ = _inspect_worktree_presets(worktree_dir)
-    preset_copy_keys = set(_load_preset_meta(worktree_dir)["copy_files"])
+    meta = _load_preset_meta(worktree_dir)
+    mounted_dirs, _, _ = _inspect_worktree_presets(worktree_dir, meta=meta)
+    preset_copy_keys = set(meta["copy_files"])
 
     def eligible(path: str) -> bool:
         return (
