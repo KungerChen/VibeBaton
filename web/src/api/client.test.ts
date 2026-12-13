@@ -1,4 +1,8 @@
+import { act, createElement, StrictMode, useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
 import { expect, expectTypeOf, test, vi } from 'vitest';
+import { useHashRoute, type Route } from '../lib/hashRoute';
+import { TestDocument } from '../testSupport/reactDom';
 import { presetToItem, specialist_panel, starter_2tier } from '../data/presets';
 import goldenCase from '../engine/__fixtures__/goldenCase.json';
 import { filterPresets } from '../components/recipePlaza';
@@ -23,6 +27,7 @@ import {
   BatonApiClient,
   CrossReviewPlanChangedError,
   DEFAULT_START_RUN_TIMEOUT_MS,
+  extractDesktopCode,
   isProviderStillNotReadyError,
   type ApiErrorDetails,
   type ApprovalPolicySnapshot,
@@ -71,6 +76,178 @@ function healthyFetch() {
 function jsonRequest(method: 'POST' | 'PUT', body: object): RequestInit {
   return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
 }
+
+test.each([
+  ['?desktop=abc', 'abc', ''],
+  ['#/x?desktop=abc', 'abc', '#/x'],
+  ['?lang=zh&desktop=a%2Bb&tab=1#/x?run=2', 'a+b', '?lang=zh&tab=1#/x?run=2'],
+  ['?q=a%20b#/x?tab=1&desktop=abc&run=2', 'abc', '?q=a%20b#/x?tab=1&run=2'],
+  ['?desktop=first&desktop=second#/x?desktop=third', 'first', '#/x'],
+  ['?desktop=#/x?desktop=abc', 'abc', '#/x'],
+  ['?desktop=abc#', 'abc', '#'],
+  ['#desktop=abc', 'abc', ''],
+  ['?pair=abc#/x', null, '?pair=abc#/x'],
+])('extractDesktopCode strips only desktop parameters from %s', (suffix, code, cleaned) => {
+  const base = 'http://localhost:7860/';
+  expect(extractDesktopCode(base + suffix)).toEqual({ code, cleanedHref: base + cleaned });
+});
+
+const desktopSession = {
+  session_id: 'dsk-1', label: 'This computer', kind: 'desktop',
+  created_at: 1, last_seen_at: 2, expires_at: 3,
+};
+
+test('init erases the desktop code before exchanging it and probing health', async () => {
+  const replaceState = vi.fn();
+  const base = 'http://localhost:7860';
+  vi.stubGlobal('window', {
+    location: { href: `${base}/?desktop=abc&lang=zh#/x` }, history: { replaceState },
+  });
+  vi.stubGlobal('navigator', { userAgent: 'A'.repeat(100) });
+  try {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ authenticated: true, session: desktopSession }))
+      .mockResolvedValueOnce(Response.json(health));
+    const client = new BatonApiClient(base, fetchImpl);
+    expect(client.desktopLoginFailed).toBe(false);
+    const initializing = client.init();
+    expect(replaceState).toHaveBeenCalledExactlyOnceWith(null, '', `${base}/?lang=zh#/x`);
+    expect(replaceState).toHaveBeenCalledBefore(fetchImpl);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await expect(initializing).resolves.toBe('local');
+    expect(fetchImpl.mock.calls).toEqual([
+      [`${base}/api/remote-auth/desktop-login`, jsonRequest('POST', { code: 'abc', device_label: 'A'.repeat(80) })],
+      [`${base}/api/health`, { method: 'GET', signal: expect.any(AbortSignal) }],
+    ]);
+    expect(client.desktopLoginFailed).toBe(false);
+    expect(client.health).toEqual(health);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test.each([false, true])('settings startup exchanges the code before health and preserves the group (StrictMode=%s)', async (strict) => {
+  const clean = 'http://localhost/?lang=zh#/settings/data?group=lineups';
+  const location = new URL(clean + '&desktop=abc');
+  const state = { settingsBase: '#/lab' };
+  const replaceState = vi.fn((_state: unknown, _title: string, url: string) => {
+    location.href = new URL(url, location).href;
+  });
+  const document = new TestDocument();
+  vi.stubGlobal('document', document);
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { location, history: { state, replaceState } }));
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const fetchImpl = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ authenticated: true, session: desktopSession }))
+    .mockResolvedValueOnce(Response.json(health));
+  const root = createRoot(document.createElement('div') as unknown as HTMLElement);
+  try {
+    // Load the client with the launch URL in place, then follow AppContent's hook order.
+    vi.resetModules();
+    const { BatonApiClient } = await import('./client');
+    const routes: Route[] = [];
+    function Startup() {
+      const [client] = useState(() => new BatonApiClient('', fetchImpl));
+      const initialization = useRef<ReturnType<typeof client.init> | null>(null);
+      routes.push(useHashRoute().route);
+      useEffect(() => { initialization.current ??= client.init(); }, [client]);
+      return null;
+    }
+    const app = createElement(Startup);
+    await act(async () => root.render(strict ? createElement(StrictMode, null, app) : app));
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(['/api/remote-auth/desktop-login', '/api/health']);
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toMatchObject({ code: 'abc' });
+    expect(replaceState).toHaveBeenCalledExactlyOnceWith(state, '', clean);
+    expect(replaceState).toHaveBeenCalledBefore(fetchImpl);
+    expect(location.href).toBe(clean);
+    expect(routes[0]).toEqual({
+      view: 'settings', section: 'data', location: 'settings.data.lineups', params: { group: 'lineups' },
+    });
+
+    const laterFetch = healthyFetch();
+    await new BatonApiClient('', laterFetch).init();
+    expect(laterFetch.mock.calls.map(([url]) => url)).toEqual(['/api/health']);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+test('only the Studio origin can consume a pending launch code', async () => {
+  const location = new URL('http://localhost:7860/#/settings/data?desktop=abc');
+  const replaceState = (_state: unknown, _title: string, href: string) => { location.href = href; };
+  vi.stubGlobal('window', { location, history: { replaceState } });
+  try {
+    vi.resetModules();
+    const { BatonApiClient } = await import('./client');
+    expect(location.hash).toBe('#/settings/data');
+    const other = healthyFetch();
+    await new BatonApiClient('http://localhost:7861', other).init();
+    expect(other.mock.calls.map(([url]) => url)).toEqual(['http://localhost:7861/api/health']);
+
+    const local = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ code: 'INVALID_DESKTOP_CODE' }, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ status: 'auth_required' }, { status: 401 }));
+    const client = new BatonApiClient(location.origin, local);
+    await client.init();
+    expect(local.mock.calls.map(([url]) => url)).toEqual([
+      'http://localhost:7860/api/remote-auth/desktop-login', 'http://localhost:7860/api/health',
+    ]);
+    expect(client.desktopLoginFailed).toBe(true);
+    expect(client.authRequired).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('init still detects required authentication after a rejected desktop code', async () => {
+  const replaceState = vi.fn();
+  vi.stubGlobal('window', {
+    location: { href: 'http://localhost/#/x?desktop=expired' }, history: { replaceState },
+  });
+  try {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ code: 'INVALID_DESKTOP_CODE' }, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ status: 'auth_required' }, { status: 401 }));
+    const client = new BatonApiClient('', fetchImpl);
+    await expect(client.init()).resolves.toBe('local');
+    expect(replaceState).toHaveBeenCalledExactlyOnceWith(null, '', 'http://localhost/#/x');
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(['/api/remote-auth/desktop-login', '/api/health']);
+    expect(client.desktopLoginFailed).toBe(true);
+    expect(client.authRequired).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('init leaves a pairing URL alone and only probes health without a desktop code', async () => {
+  const replaceState = vi.fn();
+  vi.stubGlobal('window', {
+    location: { href: 'http://localhost/?pair=abc' }, history: { replaceState },
+  });
+  try {
+    const fetchImpl = healthyFetch();
+    const client = new BatonApiClient('', fetchImpl);
+    await expect(client.init()).resolves.toBe('local');
+    expect(client.desktopLoginFailed).toBe(false);
+    expect(replaceState).not.toHaveBeenCalled();
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith('/api/health', { method: 'GET', signal: expect.any(AbortSignal) });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('desktopLogin returns the issued session before the first health probe', async () => {
+  const fetchImpl = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ authenticated: true, session: desktopSession }));
+  const client = new BatonApiClient('', fetchImpl);
+  const session = await client.desktopLogin('abc');
+  expect(session).toEqual(desktopSession);
+  expectTypeOf(session.kind).toEqualTypeOf<'desktop' | 'remote' | undefined>();
+  type Entry = Awaited<ReturnType<typeof client.getRemoteAccessConfig>>['sessions'][number];
+  expectTypeOf<Entry['kind']>().toEqualTypeOf<typeof session.kind>();
+  expectTypeOf<Entry['current']>().toEqualTypeOf<boolean | undefined>();
+});
 
 test('proposeBindings posts the exact RFC with the supplied cancellation signal', async () => {
   const markdown = '# Checks\n1. Import works.\n';

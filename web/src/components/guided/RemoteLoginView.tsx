@@ -6,10 +6,15 @@ import { MESSAGES } from '../../i18n/messages';
 import { Button } from '../ui/button';
 
 export interface RemoteLoginViewProps {
-  client: Pick<BatonApiClient, 'loginRemote' | 'transportAllowed'>;
+  client: Pick<BatonApiClient, 'loginRemote' | 'transportAllowed' | 'desktopLoginFailed'>;
   locale: Locale;
   onChangeLocale: (locale: Locale) => void;
   onAuthenticated: () => void | Promise<void>;
+}
+
+/** True for hostnames that mean this machine, including the bracketed IPv6 loopback. */
+export function isLoopbackHostname(hostname: string): boolean {
+  return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]' || hostname === '::1';
 }
 
 /** Extract and strip `?pair=...` from query or hash so one-time pairing codes never stay in URL history. */
@@ -41,6 +46,8 @@ function mapLoginError(err: unknown, copy: (typeof MESSAGES)['en']['guided']['re
 /** Minimal mobile/remote pairing login screen shown before loading any workspace/run data. */
 export function RemoteLoginView({ client, locale, onChangeLocale, onAuthenticated }: RemoteLoginViewProps) {
   const copy = MESSAGES[locale].guided.remoteAccess;
+  const showDesktopUseHere = typeof window !== 'undefined'
+    && isLoopbackHostname(window.location?.hostname ?? '');
   const inputId = useId();
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
@@ -92,6 +99,16 @@ export function RemoteLoginView({ client, locale, onChangeLocale, onAuthenticate
 
         {error ? (
           <p className="remote-login__error" role="alert" data-field="login-error">{error}</p>
+        ) : null}
+
+        {showDesktopUseHere ? (
+          <div className="remote-login__desktop-hint" data-desktop-use-here="true">
+            <h2 className="remote-login__desktop-title">{copy.desktopUseHereTitle}</h2>
+            <p className="remote-login__desktop-body">{copy.desktopUseHereBody}</p>
+            {client.desktopLoginFailed ? (
+              <p className="remote-login__desktop-expired" role="status">{copy.desktopCodeExpired}</p>
+            ) : null}
+          </div>
         ) : null}
 
         <form

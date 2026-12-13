@@ -155,7 +155,11 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
           <p className="remote-access__note" data-field="desktop-only">{copy.desktopOnlyNote}</p>
         ) : config ? (
           <>
-            <SettingsRow label={copy.enableLabel} description={copy.enableDesc} htmlFor={enableId}>
+            <SettingsRow
+              label={copy.enableLabel}
+              description={`${copy.enableDesc} ${copy.enableHintDesktop}`}
+              htmlFor={enableId}
+            >
               <SwitchControl
                 id={enableId}
                 label={copy.enableLabel}
@@ -268,15 +272,20 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
               <div className="remote-access__devices-head">
                 <h4 className="remote-access__devices-title">{copy.devicesTitle(config.sessions.length)}</h4>
                 {config.sessions.length > 0 ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    data-remote-revoke-all="true"
-                    disabled={busy}
-                    onClick={() => void revoke()}
-                  >
-                    {copy.revokeAll}
-                  </Button>
+                  <div className="remote-access__devices-actions">
+                    <span className="remote-access__devices-hint" data-field="revoke-all-hint">
+                      {copy.revokeAllHint}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      data-remote-revoke-all="true"
+                      disabled={busy}
+                      onClick={() => void revoke()}
+                    >
+                      {copy.revokeAll}
+                    </Button>
+                  </div>
                 ) : null}
               </div>
               {config.sessions.length === 0 ? (
@@ -286,12 +295,26 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
                   {config.sessions.map((item) => (
                     <li key={item.session_id} className="remote-access__device-item" data-session-id={item.session_id}>
                       <div>
-                        <div>{item.label}</div>
+                        <div className="remote-access__device-label">
+                          <span>{item.label}</span>
+                          {item.kind === 'desktop' ? (
+                            <span className="remote-access__device-tag" data-field="desktop-session-tag">
+                              {copy.desktopSessionTag}
+                            </span>
+                          ) : null}
+                          {item.current ? (
+                            <span className="remote-access__device-tag" data-field="current-session-tag">
+                              {copy.currentSessionTag}
+                            </span>
+                          ) : null}
+                        </div>
                         <div className="remote-access__device-meta">{item.session_id}</div>
                       </div>
-                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void revoke(item.session_id)}>
-                        {copy.revokeOne}
-                      </Button>
+                      {item.current ? null : (
+                        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void revoke(item.session_id)}>
+                          {copy.revokeOne}
+                        </Button>
+                      )}
                     </li>
                   ))}
                 </ul>

@@ -135,3 +135,32 @@
   font-size: var(--fs-meta);
   font-variant-numeric: tabular-nums;
 }
+
+.remote-access__devices-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.remote-access__devices-hint {
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+.remote-access__device-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.remote-access__device-tag {
+  padding: 0 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: var(--fs-badge);
+  font-weight: var(--fw-medium);
+}

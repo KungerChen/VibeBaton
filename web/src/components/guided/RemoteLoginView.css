@@ -38,6 +38,35 @@
   line-height: 1.45;
 }
 
+.remote-login__desktop-hint {
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--background);
+}
+
+.remote-login__desktop-title {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-medium);
+}
+
+.remote-login__desktop-body {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  line-height: 1.45;
+}
+
+.remote-login__desktop-expired {
+  margin: 0;
+  color: var(--status-failed);
+  font-size: var(--fs-meta);
+}
+
 .remote-login__form {
   display: grid;
   gap: 0.75rem;

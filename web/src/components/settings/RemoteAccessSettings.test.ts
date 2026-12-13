@@ -107,6 +107,68 @@ describe('RemoteAccessSettings', () => {
     });
     expect(container.textContent).toContain(MESSAGES.zh.guided.remoteAccess.desktopOnlyNote);
   });
+
+  test('tags desktop and current sessions and hides revoke for the current session', async () => {
+    const { container } = setupDom();
+    vi.stubGlobal('window', new EventTarget());
+    const client = new BatonApiClient();
+    client.mode = 'local';
+    vi.spyOn(client, 'getRemoteAccessConfig').mockResolvedValue(baseConfig({
+      enabled: true,
+      sessions: [
+        { session_id: 'desk-current', label: 'This Browser', created_at: 1000, last_seen_at: 1001, expires_at: 999999, kind: 'desktop', current: true },
+        { session_id: 'desk-other', label: 'Other Browser', created_at: 1000, last_seen_at: 1002, expires_at: 999999, kind: 'desktop' },
+        { session_id: 'phone-1', label: 'Pixel 9', created_at: 1000, last_seen_at: 1003, expires_at: 999999, kind: 'remote' },
+      ],
+    }));
+
+    root = createRoot(container as unknown as HTMLElement);
+    await act(async () => {
+      root!.render(createElement(I18nProvider, null, createElement(RemoteAccessSettings, { client, locale: 'zh' })));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    const copy = MESSAGES.zh.guided.remoteAccess;
+    const items = collectElements(container, (el) => el.hasAttribute('data-session-id'));
+    const item = (id: string) => items.find((el) => el.getAttribute('data-session-id') === id)!;
+
+    const current = item('desk-current');
+    expect(current.textContent).toContain(copy.desktopSessionTag);
+    expect(current.textContent).toContain(copy.currentSessionTag);
+    expect(collectElements(current, (el) => el.tagName === 'BUTTON')).toHaveLength(0);
+
+    const otherDesktop = item('desk-other');
+    expect(otherDesktop.textContent).toContain(copy.desktopSessionTag);
+    expect(otherDesktop.textContent).not.toContain(copy.currentSessionTag);
+    expect(collectElements(otherDesktop, (el) => el.tagName === 'BUTTON')).toHaveLength(1);
+
+    const phone = item('phone-1');
+    expect(phone.textContent).not.toContain(copy.desktopSessionTag);
+    expect(phone.textContent).not.toContain(copy.currentSessionTag);
+    expect(collectElements(phone, (el) => el.tagName === 'BUTTON')).toHaveLength(1);
+  });
+
+  test('explains phone-only revoke-all and appends the desktop enable hint', async () => {
+    const { container } = setupDom();
+    vi.stubGlobal('window', new EventTarget());
+    const client = new BatonApiClient();
+    client.mode = 'local';
+    vi.spyOn(client, 'getRemoteAccessConfig').mockResolvedValue(baseConfig({
+      enabled: true,
+      sessions: [{ session_id: 'rem-abc123', label: 'Pixel 9', created_at: 1000, last_seen_at: 1001, expires_at: 999999 }],
+    }));
+
+    root = createRoot(container as unknown as HTMLElement);
+    await act(async () => {
+      root!.render(createElement(I18nProvider, null, createElement(RemoteAccessSettings, { client, locale: 'zh' })));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    const copy = MESSAGES.zh.guided.remoteAccess;
+    const revokeHint = collectElements(container, (el) => el.getAttribute('data-field') === 'revoke-all-hint')[0];
+    expect(revokeHint?.textContent).toBe(copy.revokeAllHint);
+    expect(container.textContent).toContain(`${copy.enableDesc} ${copy.enableHintDesktop}`);
+  });
 });
 
 describe('RemoteLoginView', () => {

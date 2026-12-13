@@ -29,10 +29,11 @@ import type {
   PricingStatusResponse,
   PricingSyncResponse,
   ProviderQuotaEntry,
-  RemoteAccessConfigResponse,
+  RemoteAccessConfigResponse as BaseRemoteAccessConfigResponse,
   RemoteAuthHealthInfo,
-  RemoteAuthSessionStatus,
+  RemoteAuthSessionStatus as BaseRemoteAuthSessionStatus,
   RemotePairingResult,
+  RemoteSessionEntry,
   RfcReadinessResult,
   RoleConfig,
   RolesConfigResponse as BaseRolesConfigResponse,
@@ -63,11 +64,21 @@ import { checkRfcReadiness } from './offlineRfc';
 export type ApiMode = 'local' | 'demo';
 export type {
   ProviderQuotaEntry,
-  RemoteAccessConfigResponse,
   RemoteAuthHealthInfo,
-  RemoteAuthSessionStatus,
   RemotePairingResult,
 };
+
+export interface RemoteAuthSessionInfo extends RemoteSessionEntry {
+  kind?: 'desktop' | 'remote';
+}
+
+export interface RemoteAuthSessionStatus extends BaseRemoteAuthSessionStatus {
+  session?: RemoteAuthSessionInfo | null;
+}
+
+export interface RemoteAccessConfigResponse extends BaseRemoteAccessConfigResponse {
+  sessions: Array<RemoteAuthSessionInfo & { current?: boolean }>;
+}
 
 /** Known error details are retained alongside any future server fields. */
 export interface ApiErrorDetails extends RunApprovalState {
@@ -1661,12 +1672,68 @@ export interface NotificationsTestResponse {
   channels: NotificationChannelTestResult[];
 }
 
+const DESKTOP_LOGIN_PATH = '/api/remote-auth/desktop-login';
+
+/** Prefer the first nonempty query code, but strip every copy from both URL sections. */
+export function extractDesktopCode(href: string): { code: string | null; cleanedHref: string } {
+  let code: string | null = null;
+  function strip(part: string, isHash = false): string {
+    const start = part.indexOf('?');
+    if (start < 0 && !isHash) return part;
+    // Filter the original pairs so unrelated parameters keep their exact encoding.
+    const pairs = part.slice(start + 1).split('&').filter((pair) => {
+      const value = new URLSearchParams(pair).get('desktop');
+      if (value === null) return true;
+      if (value && !code) code = value;
+      return false;
+    });
+    if (!pairs.length) return start < 0 ? '' : part.slice(0, start);
+    return part.slice(0, start + 1) + pairs.join('&');
+  }
+
+  const hashAt = href.indexOf('#');
+  const base = strip(hashAt < 0 ? href : href.slice(0, hashAt));
+  const fragment = hashAt < 0 ? '' : href.slice(hashAt);
+  if (fragment.length <= 1) return { code, cleanedHref: base + fragment };
+  const hash = strip(fragment.slice(1), true);
+  return { code, cleanedHref: hash ? `${base}#${hash}` : base };
+}
+
+function takeDesktopCodeFromUrl(): string | null {
+  if (typeof window === 'undefined' || !window.location?.href || !window.history?.replaceState) return null;
+  const { code, cleanedHref } = extractDesktopCode(window.location.href);
+  if (cleanedHref !== window.location.href) {
+    window.history.replaceState(window.history.state ?? null, '', cleanedHref);
+  }
+  return code;
+}
+
+// Settings normalizes its hash before AppContent's init effect. Capture the launch
+// code before React renders, without giving it to a discarded StrictMode render.
+let launchDesktopCode: string | null = null;
+try {
+  launchDesktopCode = takeDesktopCodeFromUrl();
+} catch {
+  // If history is blocked, let init retry and report the failure without blocking startup.
+}
+
+function takeDesktopCode(baseUrl: string): string | null {
+  if (typeof window === 'undefined' || !window.location?.href) return null;
+  const page = new URL(window.location.href);
+  if (baseUrl && new URL(baseUrl, page).origin !== page.origin) return null;
+  const code = launchDesktopCode ?? takeDesktopCodeFromUrl();
+  launchDesktopCode = null;
+  return code;
+}
+
 export class BatonApiClient {
   mode: ApiMode = 'demo';
   health: Record<string, unknown> | null = null;
   authRequired = false;
   transportAllowed = true;
   remoteAuthInfo: RemoteAuthHealthInfo | null = null;
+  private desktopExchangeFailed = false;
+
   private readonly baseUrl: string;
   private demoBudgetProfile: BudgetProfile = 'balanced';
   private demoLimits: RunLimits = {
@@ -1687,12 +1754,17 @@ export class BatonApiClient {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
   }
 
+  get desktopLoginFailed(): boolean {
+    return this.desktopExchangeFailed;
+  }
+
   /** Bind run requests and their Sign-Off workspace actions to a verified project. */
   withRunWorkspace(workspace: WorkspaceIdentity): BatonApiClient {
     const client = new BatonApiClient(this.baseUrl, this.fetchImpl, workspace);
     client.mode = this.mode;
     client.health = this.health;
     client.authRequired = this.authRequired;
+    client.desktopExchangeFailed = this.desktopExchangeFailed;
     client.transportAllowed = this.transportAllowed;
     client.remoteAuthInfo = this.remoteAuthInfo;
     return client;
@@ -1709,8 +1781,15 @@ export class BatonApiClient {
 
   async init(): Promise<ApiMode> {
     this.authRequired = false;
+    this.desktopExchangeFailed = false;
     this.transportAllowed = true;
     this.remoteAuthInfo = null;
+    try {
+      const code = takeDesktopCode(this.baseUrl);
+      if (code) await this.desktopLogin(code);
+    } catch {
+      this.desktopExchangeFailed = true;
+    }
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       const controller = new AbortController();
@@ -2632,6 +2711,14 @@ export class BatonApiClient {
     });
   }
 
+  async desktopLogin(code: string): Promise<RemoteAuthSessionInfo> {
+    const { session } = await this.requestJson<{ session: RemoteAuthSessionInfo }>(DESKTOP_LOGIN_PATH, {
+      method: 'POST',
+      body: { code, device_label: globalThis.navigator?.userAgent?.slice(0, 80) },
+    });
+    return session;
+  }
+
   async logoutRemote(): Promise<void> {
     if (this.mode === 'demo') return;
     await this.requestJson('/api/remote-auth/logout', { method: 'POST', body: {} });
@@ -2700,7 +2787,8 @@ export class BatonApiClient {
     signal?: AbortSignal,
     plainGet = false,
   ): Promise<T> {
-    if (this.mode === 'demo') throw new ApiError(0, 'Not available in standalone demo');
+    // Desktop login runs before the health probe can establish local mode.
+    if (this.mode === 'demo' && path !== DESKTOP_LOGIN_PATH) throw new ApiError(0, 'Not available in standalone demo');
 
     const init = write ? {
       method: write.method,

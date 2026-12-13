@@ -5754,3 +5754,12 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - `src/vibebaton/cli.py` 在远程访问开启时用服务端的回环主机名规则检查窗口地址。具体局域网地址只打开原网址，提示改用回环或通配绑定。`--no-open` 对可用地址按实际端口生成命令，7860 保留原提示。远程访问关闭时行为不变。
 - `python -m unittest -v tests.test_baton_open` 11 项通过。门禁 `python scripts/run_tests_parallel.py test_desktop_session test_baton_open test_desktop_app test_no_console_window test_stdlib_only test_cli_run_lineage` 6 个模块、102 项首轮通过，耗时 106.219 秒，无失败、重试或未运行模块。
 - 临时回环实例按提示执行 `baton open --port 52662`，拦截窗口调用后用真实 HTTP 兑换口令并携带 Cookie 读取桌面配置，均返回 200。局域网与通配绑定用隔离模拟验证。已自测，待用户验收。全量回归和浏览器走查留待本期终审。
+
+<a id="20261213-033059-m3-settings-desktop-login"></a>
+### [20261213-033059-m3-settings-desktop-login] Phase 29.1 M3 设置页启动时保留桌面口令和分组
+
+- 2026-12-13 03:30 PST，分支 `baton/9e76e0/ms-m3-frontend-desktop-login`。按 M3 评审修复启动顺序。回退参考为本轮两个前端文件相对 `68cd5c6` 的差异。
+- `web/src/api/client.test.ts` 用真实 `useHashRoute()` 复现。修复前，普通模式和 StrictMode 打开带桌面口令的设置页都只请求了 `/api/health`。路由在初始化前清除了哈希查询串。
+- `web/src/api/client.ts` 在 React 首次渲染前提取并抹去口令，保留其余参数和历史记录状态。首个同源客户端在 `init()` 中取走口令，等待兑换后再探测健康状态。新增 3 项测试覆盖首次解析保留 `group=lineups`、兑换顺序、后续初始化不重兑、其他端口无法取走口令及兑换失败状态。
+- PowerShell 禁止运行 `npm.ps1`，改用 `npm.cmd`。前端门禁 `npm.cmd --prefix web test` 183 个文件、2830 项通过，`npm.cmd --prefix web run typecheck`、`npm.cmd --prefix web run build -- --configLoader runner` 和 `git diff --check` 通过。Vite 提示主包超过 500 kB。
+- 另用临时测试在测试 DOM 挂载 StrictMode 下的 App，模拟兑换失败和健康探测要求登录。两个请求发出时均保留分组，登录页显示口令失效提示和 `baton open`。该项通过，临时文件已清理。当前会话无可连接的浏览器，真实浏览器登录和手机配对按 RFC 留给宿主终审。已自测，待用户验收。

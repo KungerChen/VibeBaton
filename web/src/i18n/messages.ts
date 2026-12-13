@@ -3014,6 +3014,7 @@ export interface Messages {
       groupNote: string;
       enableLabel: string;
       enableDesc: string;
+      enableHintDesktop: string;
       loopbackBindNote(port: number): string;
       plaintextLanLabel: string;
       plaintextLanWarning: string;
@@ -3031,11 +3032,17 @@ export interface Messages {
       copiedLink: string;
       devicesTitle(count: number): string;
       noDevices: string;
+      desktopSessionTag: string;
+      currentSessionTag: string;
       revokeAll: string;
+      revokeAllHint: string;
       revokeOne: string;
       desktopOnlyNote: string;
       loginTitle: string;
       loginSubtitle: string;
+      desktopUseHereTitle: string;
+      desktopUseHereBody: string;
+      desktopCodeExpired: string;
       plaintextBlocked: string;
       codeLabel: string;
       codePlaceholder: string;
@@ -4758,7 +4765,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         groupTitle: 'Remote & Mobile Access',
         groupNote: 'Pair your phone over Tailscale, an HTTPS tunnel, or approved LAN access.',
         enableLabel: 'Enable remote authentication',
-        enableDesc: 'Require one-time pairing and session cookies for non-loopback requests. Local 127.0.0.1 stays instant.',
+        enableDesc: 'Remote devices must pair with a one-time code. This browser stays signed in.',
+        enableHintDesktop: 'Once enabled, reopen Studio in other browsers on this computer using the VibeBaton Studio launcher.',
         loopbackBindNote: (port) =>
           `Studio is currently bound to 127.0.0.1:${port}. Use a local tunnel (e.g. Cloudflare Tunnel) or restart with baton ui --host 0.0.0.0 --port ${port} for Tailscale/LAN.`,
         plaintextLanLabel: 'Allow plaintext LAN HTTP',
@@ -4777,11 +4785,17 @@ export const MESSAGES: Record<Locale, Messages> = {
         copiedLink: 'Copied',
         devicesTitle: (count) => `Paired devices (${count})`,
         noDevices: 'No paired mobile sessions.',
+        desktopSessionTag: 'This computer',
+        currentSessionTag: 'Current',
         revokeAll: 'Revoke all devices',
+        revokeAllHint: 'Only phones will be signed out. Desktop sessions stay active.',
         revokeOne: 'Revoke',
         desktopOnlyNote: 'Remote access settings can only be changed on desktop localhost.',
         loginTitle: 'Pair This Device',
         loginSubtitle: 'Enter the 12-character one-time code from VibeBaton Desktop Settings -> Data.',
+        desktopUseHereTitle: 'Use on this computer',
+        desktopUseHereBody: 'Reopen Studio from the VibeBaton Studio launcher or run baton open in a terminal.',
+        desktopCodeExpired: 'This code has expired. Please reopen Studio.',
         plaintextBlocked: 'Plaintext LAN HTTP is disabled. Connect via Tailscale / HTTPS tunnel, or enable plaintext LAN in Desktop Settings.',
         codeLabel: 'Pairing code',
         codePlaceholder: 'XXXX-XXXX-XXXX',
@@ -6492,7 +6506,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         groupTitle: '远程与手机访问',
         groupNote: '通过 Tailscale、HTTPS 隧道或经确认的局域网在手机端配对使用 Studio。',
         enableLabel: '开启远程访问认证',
-        enableDesc: '所有非本机回环请求都必须先扫码配对并持有效会话 Cookie，本机 127.0.0.1 继续免登录直连。',
+        enableDesc: '远程设备需使用一次性配对码登录，当前浏览器会保持登录。',
+        enableHintDesktop: '开启后，这台电脑上的其他浏览器需要通过 VibeBaton Studio 启动器重新打开 Studio。',
         loopbackBindNote: (port) =>
           `当前服务仅监听本机回环 127.0.0.1:${port}。通过本机隧道访问无需重启；如需 Tailscale/局域网直连，请使用 baton ui --host 0.0.0.0 --port ${port} 启动。`,
         plaintextLanLabel: '允许局域网明文 HTTP 访问',
@@ -6511,11 +6526,17 @@ export const MESSAGES: Record<Locale, Messages> = {
         copiedLink: '已复制',
         devicesTitle: (count) => `已配对设备（${count} 台）`,
         noDevices: '暂无已配对的远程设备。',
+        desktopSessionTag: '这台电脑',
+        currentSessionTag: '当前',
         revokeAll: '全部吊销下线',
+        revokeAllHint: '「全部吊销下线」只会吊销手机会话。',
         revokeOne: '移除',
         desktopOnlyNote: '远程访问设置仅限在本机桌面端修改。',
         loginTitle: '手机端扫码配对',
         loginSubtitle: '请输入 VibeBaton 桌面端「设置 → 数据」里显示的一次性 12 位配对码。',
+        desktopUseHereTitle: '在这台电脑上使用',
+        desktopUseHereBody: '请从 VibeBaton Studio 启动器重新打开 Studio，或在终端运行 baton open。',
+        desktopCodeExpired: '口令已失效，请重新打开 Studio。',
         plaintextBlocked: '局域网明文 HTTP 访问已禁用。请改用 Tailscale / HTTPS 隧道，或在桌面端设置中勾选允许明文局域网。',
         codeLabel: '一次性配对码',
         codePlaceholder: '输入配对码，如 XXXX-XXXX-XXXX',
