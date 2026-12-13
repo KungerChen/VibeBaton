@@ -738,7 +738,9 @@ def driver_keys_needed(
             pid for pid in (driver["provider_ids"] if driver else ())
             if pid in cfg.providers and _matches_driver(cfg.providers[pid], driver)
         ] if entry["status"] == "ready" else []
-        if matched and not any(credentials.provider_keys_ready(pid, keys, refs) for pid in matched):
+        if matched and not any(
+            credentials.provider_keys_ready(pid, keys, refs, cfg.providers[pid].env) for pid in matched
+        ):
             needed[entry["id"]] = list(dict.fromkeys(
                 key for pid in matched for key in credentials.PROVIDER_KEY_MAP.get(pid, ())
             ))
@@ -837,7 +839,7 @@ def _provider_runnable(
     if provider.type == "http":
         return provider.api_key_env in keys
     return _matches_driver(provider, driver) and credentials.provider_keys_ready(
-        provider.name, keys, frozenset(dsh_refs),
+        provider.name, keys, frozenset(dsh_refs), provider.env,
     )
 
 

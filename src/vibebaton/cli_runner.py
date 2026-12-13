@@ -1349,12 +1349,14 @@ async def invoke_provider(
         DSH_CREDENTIAL_PROVIDERS, optional_env_for_provider, read_dsh_credential_refs, resolve_env_for_provider,
     )
 
-    # Required keys only when nothing else supplies them: not in the environment, and not registered in
-    # DSH's own credential store for a provider that reads it. An unreadable store means no key.
+    # Required keys only when nothing else supplies them: not in the environment, not set in the provider's
+    # configured env (extra_env would override it), and not registered in DSH's own credential store for a
+    # provider that reads it. An unreadable store means no key.
     try:
         required_env = resolve_env_for_provider(provider.name, credentials_path)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):  # RuntimeError: no home directory can be determined
         required_env = {}
+    required_env = {key: value for key, value in required_env.items() if not provider.env.get(key)}
     if required_env and provider.name in DSH_CREDENTIAL_PROVIDERS:
         refs = read_dsh_credential_refs()
         required_env = {key: value for key, value in required_env.items() if key not in refs}

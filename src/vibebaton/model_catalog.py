@@ -1409,8 +1409,16 @@ def _legal_pick(provider: str, model: str, effort: str, models: Sequence[ModelCa
     return {"provider": provider, "model": model, "effort": normalized["effort"]}
 
 
+# Fallback effort by provider and tier where the generic one would land badly: dsh_deepseek has no medium,
+# and medium normalizes to low there (low and high are equally close and the lower one wins).
+_PROVIDER_TIER_FALLBACK_EFFORT: dict[str, dict[RoleTier, str]] = {
+    "dsh_deepseek": {"L0": "high", "L1": "high"},
+}
+
+
 def _provider_tier_fallback(provider: str, tier: RoleTier, models: Sequence[ModelCatalogEntry]) -> dict[str, str]:
-    effort = "medium" if tier in ("L0", "L1") else "max"
+    generic = "medium" if tier in ("L0", "L1") else "max"
+    effort = _PROVIDER_TIER_FALLBACK_EFFORT.get(provider, {}).get(tier, generic)
     provider_models = sorted((m for m in models if provider in m["providers"]), key=lambda m: m["rank"])
     if not provider_models:
         return {"provider": provider, "model": "", "effort": effort}

@@ -76,8 +76,8 @@ them. Responses never contain key values, only key names.
   - every `scan.drivers[i]` has `keys_needed: string[]`. It is non-empty only
     when the tool is `ready`, at least one configured provider matches the
     tool's binary, and none of those providers has its required key in place
-    (environment, Studio credentials, or DSH's own credential store for
-    providers that read it). It lists their key names in the registry's
+    (environment, Studio credentials, the provider's `env` in `baton.toml`,
+    or DSH's own credential store for providers that read it). It lists their key names in the registry's
     `provider_ids` order; any one of them is enough. A tool is ready only when
     `status === 'ready'` and `keys_needed` is empty.
   - `lineup.providers_ready: string[]` lists the providers a lineup may use:
@@ -97,6 +97,12 @@ them. Responses never contain key values, only key names.
   The route stays desktop-only. After a successful install, and before a
   forced scan, a Windows server appends new registry `Path` directories to its
   own `PATH`; rescan to see the result.
+- A role whose tier has no recommendation for the only ready provider falls
+  back to that provider's model by cost tier (`model_catalog._provider_tier_fallback`,
+  mirrored by `recommendRoleSpec`). The fallback effort is `medium` for L0/L1
+  and `max` for L2/L3, except where `_PROVIDER_TIER_FALLBACK_EFFORT` lists one:
+  `dsh_deepseek` uses `high` for L0 and L1. The result is still normalized
+  against the provider's efforts.
 
 ## Leaf component props
 

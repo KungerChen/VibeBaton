@@ -701,15 +701,21 @@ def provider_hints(
     cfg: BatonConfig,
     *,
     registry: cli_registry.CliRegistry | None = None,
+    dsh_refs: Iterable[str] | None = None,
 ) -> dict[str, ProviderHint]:
     """Attach remediation details using the same driver matching as the snapshot.
 
     For a missing CLI, the first registered recipe identifies its tool. HTTP
     key presence and custom CLI availability carry no verified login status.
+    An installed CLI whose required keys are not in place (the snapshot's
+    ``credentials.provider_keys_ready`` rule) names the first missing key in
+    ``api_key_env``; ``dsh_refs`` defaults to the key names in DSH's credential file.
     """
     drivers = (registry or cli_registry.load_cli_registry())["drivers"]
     entries = {entry["id"]: entry for entry in scan["drivers"] if _installed_cli(entry)}
     available = {facts.provider_id for facts in snapshot.providers if facts.provider_ready}
+    keys = set(scan["http_api_keys_present"])
+    refs: frozenset[str] | None = None if dsh_refs is None else frozenset(dsh_refs)
     hints: dict[str, ProviderHint] = {}
     for name, provider in cfg.providers.items():
         if provider.type == "http":
@@ -722,11 +728,19 @@ def provider_hints(
         matching = [driver for driver in registered if _matches_driver(provider, driver)]
         installed = [driver for driver in matching if driver["id"] in entries]
         login_driver = (installed or matching or registered)[0]
+        missing_key = None
+        if installed and name in credentials.PROVIDER_KEY_MAP:
+            if refs is None:
+                refs = credentials.read_dsh_credential_refs()
+            if not credentials.provider_keys_ready(name, keys, refs, provider.env):
+                missing_key = next(key for key in credentials.PROVIDER_KEY_MAP[name]
+                                   if key not in keys and not provider.env.get(key))
         hints[name] = ProviderHint(
             auth_verified=any(entries[driver["id"]]["status"] == "ready"
                               and entries[driver["id"]].get("auth_verified", False) for driver in installed),
             installed=bool(installed),
             login_cmd=" ".join(login_driver["login_cmd"]),
+            api_key_env=missing_key,
         )
     return hints
 
@@ -861,7 +875,7 @@ def build_readiness_snapshot(
                        and driver["id"] in entries]
             installed = any(_installed_cli(entry) for entry in matched)
             authenticated = any(entry["status"] == "ready" and bool(entry["binary_path"]) for entry in matched) \
-                and credentials.provider_keys_ready(name, keys, refs)
+                and credentials.provider_keys_ready(name, keys, refs, provider.env)
             if not any(name in driver["provider_ids"] for driver in registry["drivers"]):
                 # Custom CLI providers have no registry driver. Use the normal
                 # provider check; never use this fallback to bypass a known

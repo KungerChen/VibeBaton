@@ -100,6 +100,10 @@ class RunPrereqInstallTests(unittest.TestCase):
             kwargs = fakes["run"].call_args.kwargs
             self.assertIs(kwargs["shell"], False)
             self.assertEqual(kwargs["timeout"], 900.0)
+            # The same no-window flag as tool installs (none on other systems).
+            self.assertEqual(kwargs.get("creationflags"), cli_registry._NO_WINDOW.get("creationflags"))
+            if os.name == "nt":
+                self.assertEqual(kwargs["creationflags"], cli_registry.subprocess.CREATE_NO_WINDOW)
             fakes["refresh_path"].assert_called_once_with()
         self.assertEqual(result, {"id": "node", "ok": True, "command": NODE_WIN, "returncode": 0, "output": "installed\n"})
 

@@ -22,7 +22,14 @@ from unittest.mock import patch
 from vibebaton import assistant_cli, cli_registry, credentials, model_catalog, rfc_format, web_server
 from vibebaton.cli_runner import CLIResult, invoke_provider
 from vibebaton.config import HotReloadConfig, ProviderConfig
-from vibebaton.workflow_recommend import build_readiness_snapshot, validate_launch_selection
+from vibebaton.workflow_recommend import (
+    RoleReadiness,
+    build_readiness_snapshot,
+    evaluate_role_readiness,
+    format_role_readiness_hint,
+    provider_hints,
+    validate_launch_selection,
+)
 
 from tests.test_cli_registry import fake_cli_env
 
@@ -154,20 +161,51 @@ class ProviderDefinitionTests(unittest.TestCase):
 
 
 class KeyDeliveryTests(_IsolatedCase):
-    def invoke(self, name: str, *, extra_env: dict[str, str] | None = None) -> dict[str, Any]:
+    def invoke(
+        self, name: str, *, extra_env: dict[str, str] | None = None, provider_env: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         seen: dict[str, Any] = {}
 
         async def executor(provider, **kwargs):
             seen.update(kwargs)
             return CLIResult(status="ok", exit_code=0, stdout="", stderr="", duration_sec=0.0, command=[])
 
-        provider = ProviderConfig(name=name, command=["dsh", "-"])
+        provider = ProviderConfig(name=name, command=["dsh", "-"], env=dict(provider_env or {}))
         asyncio.run(invoke_provider(
             provider, prompt="hi", model="deepseek-flash@high", effort=None, output_file=self.directory / "o.json",
             cwd=self.directory, credentials_path=self.credentials_path, cli_executor=executor,
             prompt_file=self.directory / "p.md", extra_env={"VIBEBATON_ROLE": "x", **(extra_env or {})},
         ))
         return seen["extra_env"]
+
+    def test_no_home_directory_means_no_key_and_the_call_still_runs(self) -> None:
+        # Path.home() raises RuntimeError when no home directory can be determined.
+        with patch.object(credentials, "default_credentials_path", side_effect=RuntimeError("no home")):
+            self.assertEqual(self.invoke("dsh_deepseek"), {"VIBEBATON_ROLE": "x"})
+
+    def test_a_legacy_executor_without_extra_env_gets_no_key_and_is_still_called(self) -> None:
+        self.save(DEEPSEEK_API_KEY=DEEPSEEK_VALUE)
+        calls: list[dict[str, Any]] = []
+
+        async def legacy(provider, *, prompt, model, output_file, workdir, prompt_file):
+            calls.append({"model": model, "prompt_file": prompt_file})
+            return CLIResult(status="ok", exit_code=0, stdout="", stderr="", duration_sec=0.0, command=[])
+
+        result = asyncio.run(invoke_provider(
+            ProviderConfig(name="dsh_deepseek", command=["dsh", "-"]), prompt="hi", model="deepseek-flash@high",
+            effort=None, output_file=self.directory / "o.json", cwd=self.directory,
+            credentials_path=self.credentials_path, cli_executor=legacy, prompt_file=self.directory / "p.md",
+        ))
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(calls, [{"model": "deepseek-flash@high", "prompt_file": self.directory / "p.md"}])
+
+    def test_a_key_set_in_the_provider_env_is_not_injected(self) -> None:
+        self.save(DEEPSEEK_API_KEY=DEEPSEEK_VALUE)
+        self.assertEqual(self.invoke("dsh_deepseek", provider_env={"DEEPSEEK_API_KEY": "from-config"}),
+                         {"VIBEBATON_ROLE": "x"})
+        # An empty value in the provider env supplies nothing.
+        self.assertEqual(self.invoke("dsh_deepseek", provider_env={"DEEPSEEK_API_KEY": ""})["DEEPSEEK_API_KEY"],
+                         DEEPSEEK_VALUE)
 
     def test_locally_saved_deepseek_key_is_injected(self) -> None:
         self.save(DEEPSEEK_API_KEY=DEEPSEEK_VALUE)
@@ -229,6 +267,13 @@ class KeyDeliveryTests(_IsolatedCase):
             "DEEPSEEK_API_KEY": DEEPSEEK_VALUE, "VIBEBATON_MODEL": "deepseek-v4-pro@high",
             "VIBEBATON_PROVIDER": "dsh_deepseek",
         })
+        # A key configured in the provider's env reaches the child; the saved one does not override it.
+        asyncio.run(invoke_provider(
+            dataclasses.replace(provider, env={"DEEPSEEK_API_KEY": "from-config"}), prompt="hi",
+            model="deepseek-v4-pro@high", effort=None, output_file=self.directory / "out.json", cwd=self.directory,
+            credentials_path=self.credentials_path, prompt_file=self.directory / "prompt.md",
+        ))
+        self.assertEqual(json.loads(report.read_text(encoding="utf-8"))["DEEPSEEK_API_KEY"], "from-config")
 
 
 class ReadOnlyLauncherTests(unittest.TestCase):
@@ -314,11 +359,19 @@ class CatalogTests(_IsolatedCase):
 
     def test_dsh_deepseek_alone_fills_every_tier_with_legal_specs(self) -> None:
         resolved = model_catalog.ensure_resolved(model_catalog.BUNDLED_MODELS)
-        for tier in ("L0", "L1", "L2", "L3"):
+        expected = {
+            "L0": ("deepseek-v4-pro", "high"), "L1": ("deepseek-v4-pro", "high"),
+            "L2": ("deepseek-v4-pro", "max"), "L3": ("deepseek-flash", "max"),
+        }
+        for tier, (model, effort) in expected.items():
             with self.subTest(tier=tier):
                 pick = model_catalog.recommend_role_assignment("x", ["dsh_deepseek"], resolved, tier=tier)
-                self.assertEqual(pick["model"], "deepseek-flash" if tier == "L3" else "deepseek-v4-pro")
-                self.assertIn(pick["effort"], MEASURED_EFFORTS)
+                self.assertEqual(pick, {"provider": "dsh_deepseek", "model": model, "effort": effort})
+
+    def test_fallback_effort_table_leaves_dsh_opencode_unchanged(self) -> None:
+        resolved = model_catalog.ensure_resolved(model_catalog.BUNDLED_MODELS)
+        pick = model_catalog.recommend_role_assignment("x", ["dsh_opencode"], resolved, tier="L0")
+        self.assertEqual(pick, {"provider": "dsh_opencode", "model": "deepseek-v4.1-flash", "effort": "low"})
 
 
 class KeyRuleTests(_IsolatedCase):
@@ -331,6 +384,29 @@ class KeyRuleTests(_IsolatedCase):
         self.assertTrue(ready("dsh_opencode", set(), {"OPENCODE_API_KEY"}))
         self.assertFalse(ready("dsh_opencode", set(), {"DEEPSEEK_API_KEY"}))
         self.assertEqual(credentials.DSH_CREDENTIAL_PROVIDERS, frozenset({"dsh_opencode"}))
+        # A non-empty value in the provider's configured env counts as well.
+        self.assertTrue(ready("dsh_deepseek", set(), (), {"DEEPSEEK_API_KEY": "x"}))
+        self.assertFalse(ready("dsh_deepseek", set(), (), {"DEEPSEEK_API_KEY": ""}))
+        self.assertFalse(ready("dsh_deepseek", set(), (), {"OPENCODE_API_KEY": "x"}))
+
+    def write_dsh_credentials(self, text: str, encoding: str = "utf-8") -> frozenset[str]:
+        self.dsh_credentials.parent.mkdir(parents=True, exist_ok=True)
+        self.dsh_credentials.write_bytes(text.encode(encoding))
+        return credentials.read_dsh_credential_refs()
+
+    def test_refs_reader_skips_a_utf8_bom(self) -> None:
+        self.assertEqual(self.write_dsh_credentials("refs:\n  OPENCODE_API_KEY: x\n", "utf-8-sig"),
+                         frozenset({"OPENCODE_API_KEY"}))
+
+    def test_refs_reader_reads_only_a_top_level_refs_block(self) -> None:
+        self.assertEqual(self.write_dsh_credentials(
+            "profiles:\n  work:\n    refs:\n      OPENCODE_API_KEY: x\n"
+            "refs:\n  DEEPSEEK_API_KEY: x\n"
+        ), frozenset({"DEEPSEEK_API_KEY"}))
+
+    def test_refs_reader_ignores_flow_style_and_utf16(self) -> None:
+        self.assertEqual(self.write_dsh_credentials("refs: {OPENCODE_API_KEY: x}\n"), frozenset())
+        self.assertEqual(self.write_dsh_credentials("refs:\n  OPENCODE_API_KEY: x\n", "utf-16"), frozenset())
 
     def test_refs_reader_lists_only_key_names_under_refs(self) -> None:
         self.dsh_credentials.parent.mkdir(parents=True)
@@ -410,7 +486,64 @@ class ReadinessAndLaunchTests(_IsolatedCase):
             self.assertIn(effort, MEASURED_EFFORTS)
         self.assertEqual(lineup["model_overrides"]["bulk_worker"], "dsh_deepseek:deepseek-flash@max")
         validate_launch_selection("overnight", snapshot, lineup=lineup)
+        # The launch preflight's role check passes too when every role carries its own model.
+        hints = provider_hints(snapshot, body["scan"], self.cfg)
+        self.assertEqual(evaluate_role_readiness(self.cfg, snapshot, hints, model_overrides=lineup["model_overrides"]),
+                         RoleReadiness())
         self.assertNotIn(DEEPSEEK_VALUE, repr(snapshot))
+
+    def config_launch_readiness(self) -> RoleReadiness:
+        """Launch by the example config (bulk_worker on dsh_opencode) with DSH, Claude and Codex installed."""
+        with fake_cli_env(installed={"node", "dsh", "claude", "codex"}, authenticated={"claude", "codex"}):
+            scan = cli_registry.scan_host_clis(self.repo, self.cfg, self.credentials_path)
+        snapshot = build_readiness_snapshot(self.repo, self.cfg, self.credentials_path, scan_result=scan)
+        return evaluate_role_readiness(self.cfg, snapshot, provider_hints(snapshot, scan, self.cfg))
+
+    def test_launch_without_the_dsh_key_names_the_key_not_a_sign_in(self) -> None:
+        result = self.config_launch_readiness()
+        self.assertEqual(result.not_ready, [])
+        self.assertEqual(result.warnings, [{
+            "code": "role_fallback_only", "role": "bulk_worker", "provider": "dsh_opencode", "fallback": "codex_sub",
+            "reason": "missing_key", "login_cmd": None, "api_key_env": "OPENCODE_API_KEY",
+        }])
+        self.assertEqual(format_role_readiness_hint(result.warnings[0], locale="zh"),
+                         "bulk_worker 的 dsh_opencode 缺少密钥：检查 OPENCODE_API_KEY")
+
+    def test_launch_with_the_dsh_key_in_place_has_no_hint(self) -> None:
+        def in_environment() -> None:
+            os.environ["OPENCODE_API_KEY"] = OPENCODE_VALUE
+
+        def in_provider_env() -> None:
+            opencode = dataclasses.replace(self.cfg.providers["dsh_opencode"], env={"OPENCODE_API_KEY": OPENCODE_VALUE})
+            self.cfg = dataclasses.replace(self.cfg, providers={**self.cfg.providers, "dsh_opencode": opencode})
+
+        for label, place in (
+            ("environment", in_environment),
+            ("local credentials", lambda: self.save(OPENCODE_API_KEY=OPENCODE_VALUE)),
+            ("refs", lambda: self.write_refs("OPENCODE_API_KEY")),
+            ("provider env", in_provider_env),
+        ):
+            with self.subTest(place=label):
+                os.environ.pop("OPENCODE_API_KEY", None)
+                self.credentials_path.unlink(missing_ok=True)
+                self.dsh_credentials.unlink(missing_ok=True)
+                self.cfg = _example_config()
+                cli_registry.invalidate_scan_cache()
+                place()
+                self.assertEqual(self.config_launch_readiness(), RoleReadiness())
+
+    def test_a_key_only_in_the_provider_env_makes_the_provider_ready(self) -> None:
+        deepseek = dataclasses.replace(self.cfg.providers["dsh_deepseek"], env={"DEEPSEEK_API_KEY": DEEPSEEK_VALUE})
+        self.cfg = dataclasses.replace(self.cfg, providers={**self.cfg.providers, "dsh_deepseek": deepseek})
+        with fake_cli_env(installed={"node", "dsh"}):
+            body = self.scan_response()
+            snapshot = build_readiness_snapshot(self.repo, self.cfg, self.credentials_path, scan_result=body["scan"])
+        self.assertEqual(self.keys_needed(body)["dsh"], [])
+        self.assertEqual(body["lineup"]["providers_ready"], ["dsh_deepseek"])
+        by_name = {p.provider_id: p for p in snapshot.providers}
+        self.assertTrue(by_name["dsh_deepseek"].credential_ready)
+        self.assertFalse(by_name["dsh_opencode"].credential_ready)
+        self.assertNotIn(DEEPSEEK_VALUE, json.dumps(body))
 
     def test_dsh_without_any_key_backs_no_provider_and_names_both_keys(self) -> None:
         with fake_cli_env(installed={"node", "dsh"}):
@@ -502,6 +635,43 @@ class ReadinessAndLaunchTests(_IsolatedCase):
         partial = {**payload, "model_overrides": dict.fromkeys(roles[1:], "dsh_deepseek:deepseek-v4-pro@high")}
         with self.assertRaises(web_server._BadRequest):
             web_server._CanvasRequestHandler._lineup_overrides(SimpleNamespace(), partial, self.cfg)
+
+
+class ProbeTests(_IsolatedCase):
+    """``probe_role_or_provider`` reaches the same key verdict as the scan and the readiness snapshot."""
+
+    def probe(self, name: str, cfg: Any = None) -> dict[str, Any]:
+        return credentials.probe_role_or_provider(
+            cfg or _example_config(), provider=name, health_checker=lambda provider, timeout: (True, "ok"),
+            credentials_path=self.credentials_path,
+        )
+
+    def test_a_key_only_in_dsh_refs_passes(self) -> None:
+        self.write_refs("OPENCODE_API_KEY")
+        self.assertEqual((self.probe("dsh_opencode")["ok"], self.probe("dsh_opencode")["detail"]), (True, "ok"))
+        # refs do not count for a provider that does not read DSH's store.
+        self.write_refs("DEEPSEEK_API_KEY")
+        self.assertIs(self.probe("dsh_deepseek")["ok"], False)
+
+    def test_a_key_only_in_the_provider_env_passes(self) -> None:
+        cfg = _example_config()
+        deepseek = dataclasses.replace(cfg.providers["dsh_deepseek"], env={"DEEPSEEK_API_KEY": DEEPSEEK_VALUE})
+        cfg = dataclasses.replace(cfg, providers={**cfg.providers, "dsh_deepseek": deepseek})
+        self.assertIs(self.probe("dsh_deepseek", cfg)["ok"], True)
+
+    def test_a_key_nowhere_still_reports_missing_credentials(self) -> None:
+        for name, key in (("dsh_opencode", "OPENCODE_API_KEY"), ("dsh_deepseek", "DEEPSEEK_API_KEY")):
+            with self.subTest(provider=name):
+                result = self.probe(name)
+                self.assertEqual((result["ok"], result["detail"]), (False, "Required credentials are missing."))
+                self.assertEqual(result["install_hint"], f"Set {key} in the environment or local credentials store.")
+
+    def test_a_key_in_the_environment_or_local_store_passes_as_before(self) -> None:
+        self.save(DEEPSEEK_API_KEY=DEEPSEEK_VALUE)
+        os.environ["OPENCODE_API_KEY"] = OPENCODE_VALUE
+        for name in ("dsh_opencode", "dsh_deepseek"):
+            with self.subTest(provider=name):
+                self.assertEqual((self.probe(name)["ok"], self.probe(name)["detail"]), (True, "ok"))
 
 
 class ExistingUsersTests(_IsolatedCase):
