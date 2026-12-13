@@ -249,6 +249,13 @@ export interface RolesConfigUpdateResult {
 /** Host-level Studio settings (`~/.vibebaton/studio_settings.json`). */
 export interface StudioSettings {
   cli_scan_cache_minutes: number;
+  show_console_on_launch?: boolean;
+}
+
+export interface RestartStudioResult {
+  ok: boolean;
+  restarting: boolean;
+  port: number;
 }
 
 export interface RolesConfigResponse extends BaseRolesConfigResponse {
@@ -2282,8 +2289,13 @@ export class BatonApiClient {
     return this.requestJson('/api/studio-settings');
   }
 
-  updateStudioSettings(settings: StudioSettings): Promise<StudioSettings> {
+  updateStudioSettings(settings: Partial<StudioSettings>): Promise<StudioSettings> {
     return this.requestJson('/api/studio-settings', { method: 'PUT', body: settings });
+  }
+
+  restartStudio(): Promise<RestartStudioResult> {
+    if (this.mode !== 'local') return Promise.resolve({ ok: true, restarting: true, port: 7860 });
+    return this.requestJson('/api/studio/restart', { method: 'POST', body: {} });
   }
 
   async getSceneMode(): Promise<SceneModeResponse> {
