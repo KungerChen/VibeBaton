@@ -15,6 +15,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from tests.assistant_fixtures import WORKSPACE_FAST_MODEL, WORKSPACE_RUN_IDS, make_workspace_pair, snapshot_side_effects
+from tests.loopback_http import LoopbackHTTPConnection
 from tests.readiness_fixtures import all_ready_host
 from tests.timing_diagnostics import Timeline
 from vibebaton import credentials, diagnosis, guided_session, web_assistant, web_server
@@ -60,11 +61,11 @@ class AssistantCardApiTests(unittest.TestCase):
         data = None
         if body is not None:
             request_headers["Content-Type"] = "application/json"
-            data = json.dumps(body)
+            data = json.dumps(body).encode("utf-8")
         route = "switch" if path == "/api/workspace/select" else method
         self.timing.mark(f"{route} request")
         with (self.timing.diagnose(self.server.store),
-              closing(http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)) as client):
+              closing(LoopbackHTTPConnection("127.0.0.1", self.server.server_port, timeout=10)) as client):
             client.request(method, path, data, request_headers)
             with client.getresponse() as response:
                 result = json.load(response)
@@ -144,6 +145,7 @@ class AssistantCardApiTests(unittest.TestCase):
 
         def delayed_send(handler: web_server._CanvasRequestHandler, status: int, payload: dict[str, object]) -> None:
             if handler.path == route and status == 200:
+                self.timing.mark("report response waiting for release")
                 writing.set()
                 if not release.wait(10):
                     raise TimeoutError("Test did not release the report response")
@@ -151,7 +153,12 @@ class AssistantCardApiTests(unittest.TestCase):
 
         with (patch.object(web_server._CanvasRequestHandler, "_send_json", delayed_send),
               patch.object(web_server, "generate_battle_report", return_value="Report from A") as generate,
-              ThreadPoolExecutor(max_workers=2) as pool):
+              self.timing.watch(web_assistant, "post_card_confirm"),
+              self.timing.watch(web_server, "_switch_workspace_locked"),
+              self.timing.watch(StateStore, "_init_schema"),
+              self.timing.watch(web_server, "ensure_runtime_excluded"),
+              self.timing.watch(web_server, "_workspace_info"),
+              ThreadPoolExecutor(max_workers=2) as pool, self.timing.diagnose(store_a, self.run_id)):
             report = pool.submit(self.request, "GET", route)
             try:
                 self.assertTrue(writing.wait(5), "Report did not reach the response writer")
@@ -159,10 +166,12 @@ class AssistantCardApiTests(unittest.TestCase):
                 paused = pool.submit(self.request, "POST", control, {"action": "pause"})
                 status, result = paused.result(timeout=5)
                 self.assertEqual((status, result.get("status")), (200, "PAUSED"), result)
+                self.timing.mark("submit workspace switch")
                 status, receipt = pool.submit(self.card_request, switch.card_id, "confirm").result(timeout=5)
                 self.assertEqual((status, receipt.get("status")), (200, "executed"), receipt)
                 self.assertFalse(report.done())
             finally:
+                self.timing.mark("release report response")
                 release.set()
             self.assertEqual(report.result(timeout=5), (200, {
                 "run_id": self.run_id, "battle_report_markdown": "Report from A",

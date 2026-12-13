@@ -15,7 +15,7 @@ import unittest
 from contextlib import contextmanager, redirect_stdout
 from functools import partial
 from html import unescape
-from http.client import HTTPMessage, HTTPResponse
+from http.client import HTTPConnection, HTTPMessage, HTTPResponse
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -23,6 +23,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from tests.loopback_http import LoopbackHTTPConnection, open_loopback_request
 from tests.readiness_fixtures import all_ready_host
 from vibebaton import __version__, cli, credentials
 from vibebaton.config import BatonConfig, DaemonSettings, HotReloadConfig, PolicySettings
@@ -91,6 +92,29 @@ def _fake_provider_probe(
     }
 
 
+class LoopbackRequestTests(unittest.TestCase):
+    def test_only_small_loopback_bodies_are_sent_with_headers(self) -> None:
+        def writes(connection_type, host, body, headers, chunked):
+            client = connection_type(host, 8080)
+            client.sock = Mock()
+            client.request("POST", "/api/assistant/probe", body, headers, encode_chunked=chunked)
+            return [call.args[0] for call in client.sock.sendall.call_args_list]
+
+        for host, body, headers, chunked, combine in (
+            ("127.0.0.1", b"{}", {"Host": "rebound.example"}, False, True),
+            ("127.0.0.1", b"x" * 4096, {}, False, True),
+            ("127.0.0.1", b"x" * 4097, {}, False, False),
+            ("127.0.0.1", b"{}", {"Transfer-Encoding": "chunked"}, True, False),
+            ("127.0.0.1", b"2\r\n{}\r\n0\r\n\r\n", {"Transfer-Encoding": "chunked"}, False, False),
+            ("example.invalid", b"{}", {}, False, False),
+        ):
+            with self.subTest(host=host, size=len(body), chunked=chunked):
+                original = writes(HTTPConnection, host, body, headers, chunked)
+                actual = writes(LoopbackHTTPConnection, host, body, headers, chunked)
+                self.assertEqual(actual, [b"".join(original)] if combine else original)
+                self.assertEqual(len(actual) == 1, combine)
+
+
 class WebServerTestCase(unittest.TestCase):
     """Run each test against a fresh loopback server and a temporary repository."""
 
@@ -138,7 +162,7 @@ class WebServerTestCase(unittest.TestCase):
 
     def _request(self, request: Request) -> tuple[int, HTTPMessage, Any]:
         try:
-            response = urlopen(request, timeout=30)
+            response = open_loopback_request(request, timeout=30)
         except HTTPError as exc:
             response = exc
         with response:
