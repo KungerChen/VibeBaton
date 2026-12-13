@@ -6,12 +6,16 @@ import asyncio
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import chdir
 from pathlib import Path
 from unittest.mock import patch
 
 from tests.process_tree_probe import require_process_tree_kill
+from tests.test_assistant_cli import _watch_process
+from tests.timing_diagnostics import Timeline
+from vibebaton import cli_runner, gates
 from vibebaton.gates import (
     _decode_process_output,
     _find_windows_posix_bash,
@@ -30,21 +34,67 @@ class GateCancellationTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             workdir = Path(tmp)
             (workdir / "worker.py").write_text(
-                "import time\nfrom pathlib import Path\n"
-                "Path('started').touch()\ntime.sleep(1)\nPath('finished').touch()\n",
+                """import os
+import time
+from pathlib import Path
+
+def publish(name, value):
+    tmp = Path(name + ".tmp")
+    tmp.write_text(value, encoding="ascii")
+    tmp.replace(name)
+
+publish("started", f"{os.getpid()} {time.monotonic_ns()}")
+deadline = time.monotonic() + 10
+while not Path("release").exists():
+    if time.monotonic() >= deadline:
+        raise TimeoutError("parent did not release worker")
+    time.sleep(0.005)
+time.sleep(1)
+publish("finished", str(time.monotonic_ns()))
+""",
                 encoding="utf-8",
             )
-            gate = asyncio.create_task(run_gate_command(f'"{sys.executable}" worker.py', workdir))
-            async with asyncio.timeout(10):
-                while not (workdir / "started").exists():
-                    if gate.done():
-                        self.fail(str(gate.result()))
-                    await asyncio.sleep(0.02)
-            gate.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await gate
-            await asyncio.sleep(1.1)
-            self.assertFalse((workdir / "finished").exists())
+            timing = Timeline()
+            with (timing.diagnose(), timing.watch(cli_runner, "kill_process_tree"),
+                  timing.watch(gates, "terminate_and_reap_process")):
+                gate = asyncio.create_task(run_gate_command(f'"{sys.executable}" worker.py', workdir))
+                cancel_deadline = None
+                try:
+                    started = workdir / "started"
+                    async with asyncio.timeout(10):
+                        while not started.exists():
+                            if gate.done():
+                                self.fail(str(gate.result()))
+                            await asyncio.sleep(0.02)
+                    pid, ready_ns = map(int, started.read_text(encoding="ascii").split())
+                    timing.mark(f"worker pid={pid} ready_ns={ready_ns}")
+                    with _watch_process(pid) as alive:
+                        self.assertTrue(alive())
+                        cancel_ns = time.monotonic_ns()
+                        cancel_deadline = cancel_ns / 1e9 + 4.5
+                        self.assertTrue(gate.cancel())
+                        timing.mark(f"cancel_requested_ns={cancel_ns}")
+                        # Start the original one-second write window only once cancellation is queued.
+                        (workdir / "release").touch()
+                        # A blocked event loop may resume after the timer, so check elapsed time too.
+                        await asyncio.wait({gate}, timeout=max(0, cancel_deadline - time.monotonic()))
+                        returned_ns = time.monotonic_ns()
+                        timing.mark(f"cancel_wait_end_ns={returned_ns} done={gate.done()} alive={alive()}")
+                        self.assertTrue(gate.done(), "Gate cancellation did not finish within 4.5s")
+                        with self.assertRaises(asyncio.CancelledError):
+                            gate.result()
+                        self.assertLessEqual((returned_ns - cancel_ns) / 1e9, 4.5, "Gate cancellation exceeded 4.5s")
+                        await asyncio.sleep(1.1)
+                        finished = workdir / "finished"
+                        if finished.exists():
+                            timing.mark(f"finished_ns={int(finished.read_text(encoding='ascii'))}")
+                        self.assertFalse(finished.exists())
+                        self.assertFalse(alive(), "Gate worker survived cancellation")
+                finally:
+                    if not gate.done():
+                        gate.cancel()
+                        remaining = 4.5 if cancel_deadline is None else max(0, cancel_deadline - time.monotonic())
+                        await asyncio.wait({gate}, timeout=remaining)
 
 
 @unittest.skipUnless(sys.platform == "win32", "Requires cmd.exe")

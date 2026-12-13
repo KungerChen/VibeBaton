@@ -10,16 +10,17 @@ export interface ModeToggleProps {
   onChange(mode: ConversationMode): void;
   locale: Locale;
   disabled?: boolean;
+  describedBy?: string;
 }
 
 /**
  * The two conversation scopes. A scope belongs to a server session, so the store answers a
  * switch by starting a new conversation rather than changing the current one.
  */
-export function ModeToggle({ mode, onChange, locale, disabled = false }: ModeToggleProps) {
+export function ModeToggle({ mode, onChange, locale, disabled = false, describedBy }: ModeToggleProps) {
   const copy = ASSISTANT_STRINGS[locale].conversationMode;
   return (
-    <div className="assistant-mode-toggle" role="group" aria-label={copy.label}>
+    <div className="assistant-mode-toggle" role="group" aria-label={copy.label} aria-describedby={describedBy}>
       {MODES.map((option) => (
         <button
           key={option}

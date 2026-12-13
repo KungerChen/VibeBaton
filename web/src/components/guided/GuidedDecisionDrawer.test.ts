@@ -53,7 +53,7 @@ describe('GuidedDecisionDrawer', () => {
 
   test.each([
     ['en', 'Task T3 needs a decision from you', 'Reply to task T3'],
-    ['zh', '任务 T3 需要你做一个决定', '回复任务 T3'],
+    ['zh', '任务 T3 待人工决策', '回复任务 T3'],
   ] as const)('in the context drawer the heading and the submit button name the task (%s)', (locale, heading, button) => {
     const relay = MESSAGES[locale].guided.relay;
     expect([relay.decisionTitle('T3'), relay.replyToTask('T3')]).toEqual([heading, button]);

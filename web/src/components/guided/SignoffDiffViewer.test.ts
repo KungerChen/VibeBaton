@@ -297,7 +297,7 @@ describe('views', () => {
     expect(markup).toContain(ZH.viewTask);
     expect(markup).toContain(ZH.reasons.reworkedMilestone('M2', 2, ''));
     expect(markup).toContain('返修：里程碑 M2，第 2 轮');
-    expect(markup).toContain('评审点名：任务 M1-T1 · Parse patches');
+    expect(markup).toContain('评审标记：任务 M1-T1 · Parse patches');
   });
 
   test('the view switch moves with the arrow keys', async () => {
@@ -747,7 +747,7 @@ describe('copy', () => {
   test('the compiled limit speaks of the change request, and Chinese counts characters one way', () => {
     expect(EN.limitCompiled(40000)).toContain('change request');
     for (const text of [ZH.charCount(4, 2000), ZH.limitText(2000), ZH.limitCompiled(40000)]) expect(text).toContain('个字符');
-    expect(ZH.notesHint).toContain('同一改动段');
+    expect(ZH.notesHint).toContain('Shift');
     expect(EN.notesHint).toContain('same change block');
   });
 });

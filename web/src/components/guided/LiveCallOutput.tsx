@@ -135,13 +135,15 @@ export interface LiveCallOutputProps {
   /** Reading runs only while enabled. */
   enabled: boolean;
   locale: Locale;
+  /** Single-line header showing role · model, status, and raw toggle (for BottomDock). */
+  compactHeader?: boolean;
 }
 
 /**
  * Follows the output of a running model call as plain text. Shows nothing until the first answer,
  * so a server without live output leaves the page as it was.
  */
-export function LiveCallOutput({ load, mode, enabled, locale }: LiveCallOutputProps) {
+export function LiveCallOutput({ load, mode, enabled, locale, compactHeader = false }: LiveCallOutputProps) {
   const [view, setView] = useState<LiveOutputView | null>(null);
   const [raw, setRaw] = useState(false);
   // The caller may pass a new function on every render; reading restarts only for the reasons below.
@@ -157,7 +159,7 @@ export function LiveCallOutput({ load, mode, enabled, locale }: LiveCallOutputPr
   }, [enabled, mode, raw]);
   if (!view) return null;
   return (
-    <LiveCallOutputView view={view} mode={mode} locale={locale} raw={raw}
+    <LiveCallOutputView view={view} mode={mode} locale={locale} raw={raw} compactHeader={compactHeader}
       onRawChange={(next) => {
         setRaw(next);
         // The other form of the same output is read again from its beginning.
@@ -166,8 +168,9 @@ export function LiveCallOutput({ load, mode, enabled, locale }: LiveCallOutputPr
   );
 }
 
-export function LiveCallOutputView({ view, mode, locale, raw, onRawChange }: {
+export function LiveCallOutputView({ view, mode, locale, raw, onRawChange, compactHeader = false }: {
   view: LiveOutputView; mode: LiveOutputMode; locale: Locale; raw: boolean; onRawChange(raw: boolean): void;
+  compactHeader?: boolean;
 }) {
   const copy = MESSAGES[locale].guided.liveOutput;
   const output = useRef<HTMLPreElement>(null);
@@ -188,21 +191,38 @@ export function LiveCallOutputView({ view, mode, locale, raw, onRawChange }: {
   const Heading = mode === 'target' ? 'h3' : 'h4';
   const state = phase === 'none' ? copy.noCall : phase === 'unavailable' ? copy.unavailable
     : phase === 'waiting' ? copy.waiting : phase === 'ended' ? copy.ended : null;
+  const identity = call ? (
+    <>
+      {translateRole(call.role, locale)}
+      {call.model ? <> · <code>{formatProviderModel(null, call.model)}</code></> : null}
+    </>
+  ) : null;
   return (
     <section className="live-call-output" data-field="live-output" data-mode={mode} data-phase={phase}>
-      <div className="live-call-output__head">
-        <Heading>{copy.title}</Heading>
-        <label className="live-call-output__raw">
-          <input type="checkbox" checked={raw} onChange={(event) => onRawChange(event.currentTarget.checked)} />
-          <span>{copy.raw}</span>
-        </label>
-      </div>
-      {call ? (
-        <p className="live-call-output__meta">
-          {translateRole(call.role, locale)}{call.model ? <> · <code>{formatProviderModel(null, call.model)}</code></> : null}
-        </p>
-      ) : null}
-      {state ? <p className="live-call-output__state" role="status">{state}</p> : null}
+      {compactHeader ? (
+        <div className="live-call-output__head live-call-output__head--compact">
+          <div className="live-call-output__head-identity">
+            {identity ? <span className="live-call-output__meta live-call-output__meta--inline">{identity}</span> : null}
+            {state ? <span className="live-call-output__state-pill" role="status">{state}</span> : null}
+          </div>
+          <label className="live-call-output__raw">
+            <input type="checkbox" checked={raw} onChange={(event) => onRawChange(event.currentTarget.checked)} />
+            <span>{copy.raw}</span>
+          </label>
+        </div>
+      ) : (
+        <>
+          <div className="live-call-output__head">
+            <Heading>{copy.title}</Heading>
+            <label className="live-call-output__raw">
+              <input type="checkbox" checked={raw} onChange={(event) => onRawChange(event.currentTarget.checked)} />
+              <span>{copy.raw}</span>
+            </label>
+          </div>
+          {identity ? <p className="live-call-output__meta">{identity}</p> : null}
+          {state ? <p className="live-call-output__state" role="status">{state}</p> : null}
+        </>
+      )}
       {view.trimmed ? <p className="live-call-output__note" data-field="live-output-trimmed">{copy.earlierOmitted}</p> : null}
       {text ? (
         <pre ref={output} className="live-call-output__text" data-field="live-output-text" tabIndex={0}

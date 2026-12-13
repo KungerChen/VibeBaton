@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-import ctypes
 import json
 import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
 from contextlib import ExitStack, closing, suppress
-from ctypes import wintypes
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol, TypedDict
 
+from ._windows_job import _CREATE_SUSPENDED, _WindowsJob
 from .cli_runner import CLIResult, _DSH_USAGE_KEYS, _json_object, invoke_provider, kill_process_tree
 from .config import ProviderConfig
 from .rfc_format import _READ_ONLY_CLI_ARGS, _agy_markdown
@@ -23,7 +22,7 @@ from .rfc_format import _READ_ONLY_CLI_ARGS, _agy_markdown
 # the running CLI within one poll interval.
 _CANCEL_POLL_SEC = 0.05
 _TASKKILL_TIMEOUT_SEC = 0.75
-_CREATE_SUSPENDED = 0x00000004
+
 
 class CancellationSignal(Protocol):
     """The part of ``assistant_transport.CancelToken`` this helper observes."""
@@ -131,49 +130,6 @@ def _workspace(root: Path, cwd_factory: Callable[[Path], Path] | None) -> Path:
     return workspace
 
 
-class _WindowsJob:
-    """Keep the CLI tree terminable by handle when taskkill cannot reach it."""
-
-    def __init__(self) -> None:
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.CreateJobObjectW.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR)
-        kernel.CreateJobObjectW.restype = wintypes.HANDLE
-        kernel.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
-        kernel.AssignProcessToJobObject.restype = wintypes.BOOL
-        kernel.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
-        kernel.TerminateJobObject.restype = wintypes.BOOL
-        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
-        kernel.CloseHandle.restype = wintypes.BOOL
-        # Popen keeps the process handle and closes the initial thread handle.
-        self._resume = ctypes.WinDLL("ntdll").NtResumeProcess
-        self._resume.argtypes = (wintypes.HANDLE,)
-        self._resume.restype = wintypes.LONG
-        self._kernel = kernel
-        self._handle = kernel.CreateJobObjectW(None, None)
-        if not self._handle:
-            raise ctypes.WinError(ctypes.get_last_error())
-
-    def start(self, child: asyncio.SubprocessTransport) -> None:
-        process = child.get_extra_info("subprocess")
-        handle = int(process._handle)
-        if not self._kernel.AssignProcessToJobObject(self._handle, handle):
-            raise ctypes.WinError(ctypes.get_last_error())
-        # Joining before resuming covers descendants started immediately by the CLI.
-        status = self._resume(handle)
-        if status:
-            raise OSError(f"Could not resume the CLI process (NTSTATUS 0x{status & 0xFFFFFFFF:08x})")
-
-    def terminate(self) -> None:
-        if not self._kernel.TerminateJobObject(self._handle, 1):
-            raise ctypes.WinError(ctypes.get_last_error())
-
-    def close(self) -> None:
-        try:
-            self.terminate()
-        finally:
-            self._kernel.CloseHandle(self._handle)
-
-
 def _stop_process(child: asyncio.SubprocessTransport, job: _WindowsJob | None) -> None:
     try:
         if job is None:
@@ -276,6 +232,7 @@ async def _invoke_cancellable(
             cwd=cwd,
             prompt_file=prompt_file,
             output_file=output_file,
+            **({"_managed_job": job} if job is not None else {}),
         ))
         try:
             while cancel is not None and not task.done():

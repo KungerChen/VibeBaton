@@ -35,12 +35,12 @@ test.each([
   {
     name: 'an invalid landing is consumed with a replace navigation and the existing toast',
     address: '#/blueprint?panel=unknown', page: '#/blueprint',
-    note: '这个位置现在打不开：参数无效，已停在蓝图', wait: false,
+    note: '无法打开目标位置：参数无效，已停留在蓝图', wait: false,
   },
   {
     name: 'a run landing expires if its stage never resolves',
     address: '#/run/r1/build?task=T1', page: '#/run/r1/build',
-    note: '这个位置现在打不开：加载超时，已停在施工', wait: true,
+    note: '无法打开目标位置：加载超时，已停留在施工', wait: true,
   },
 ])('$name', async ({ address, page, note, wait }) => {
   const document = new TestDocument();

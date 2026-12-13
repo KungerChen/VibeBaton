@@ -92,6 +92,17 @@ class WorktreeConfigTests(unittest.TestCase):
 
 
 class WorktreePresetLifecycleTests(unittest.TestCase):
+    def test_each_inspection_reads_its_own_metadata_and_corrupt_json_grants_no_exemptions(self) -> None:
+        wt = Path("checkout")
+        good = json.dumps({"copy_files": {"seed": "f" * 64}})
+        with (
+            patch.object(git_ops, "_preset_meta_path", return_value=Path("metadata.json")) as locate,
+            patch.object(Path, "read_text", side_effect=[good, "{", "[]", good]),
+        ):
+            for expected in ({"seed": "f" * 64}, {}, {}, {"seed": "f" * 64}):
+                self.assertEqual(git_ops._load_preset_meta(wt)["copy_files"], expected)
+            self.assertEqual(locate.call_count, 4)
+
     def test_shared_dirs_mount_and_detach_via_metadata_protecting_main_repo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -144,12 +155,16 @@ class WorktreePresetLifecycleTests(unittest.TestCase):
             self.assertEqual((wt / "config" / "local.test.json").read_text(encoding="utf-8"), '{"mode": "test"}\n')
             self.assertEqual(git_ops.list_changed_files(wt, base_ref="main"), [])
             self.assertEqual(git_ops.list_uncommitted_files(wt), [])
-            self.assertTrue(git_ops.check_path_whitelist(wt, ["src/**"], base_ref="main").ok)
+            with patch.object(git_ops, "_preset_meta_path", wraps=git_ops._preset_meta_path) as locate:
+                self.assertTrue(git_ops.check_path_whitelist(wt, ["src/**"], base_ref="main").ok)
+                locate.assert_called_once_with(wt)
 
             # Unmodified copy files stay out of task commits while real changes commit cleanly.
             (wt / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
             self.assertEqual(git_ops.list_changed_files(wt, base_ref="main"), ["src/app.py"])
-            self.assertTrue(git_ops.commit_worktree_changes(wt, "feat: update app", base_ref="main", allowed_paths=["src/**"]))
+            with patch.object(git_ops, "_preset_meta_path", wraps=git_ops._preset_meta_path) as locate:
+                self.assertTrue(git_ops.commit_worktree_changes(wt, "feat: update app", base_ref="main", allowed_paths=["src/**"]))
+                locate.assert_called_once_with(wt)
             committed = subprocess.run(
                 ["git", "show", "--name-only", "--pretty=format:", "HEAD"], cwd=wt, capture_output=True, text=True, check=True,
             ).stdout.split()

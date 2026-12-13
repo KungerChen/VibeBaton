@@ -1,58 +1,158 @@
 """Run each tests/test_*.py module in its own process, several at a time.
 
-Each module runs as `python -m unittest discover -s tests -p <file>` from the
-repo root, with the repo's src prepended to PYTHONPATH. Output is shown only
-for modules that fail. A module that runs zero tests counts as a failure.
+Run from the repo root with its src prepended to PYTHONPATH. A module that
+runs zero tests counts as a failure. Full runs queue across linked worktrees,
+then use recent first-run durations to schedule long modules early.
 
-Some tests time real work and fail only while the machine is busy, so a module
-that fails is run again at once. If it passes then, it is reported as FLAKY and
-does not fail the run. If it fails again, no further modules are started; when
-the running ones have finished, it gets one more run on its own:
+On failure, rerun the whole module. If it passes, report FLAKY. Otherwise
+stop dispatch, drain the pool and check it once more on its own. Resume on
+recovery, or report the remaining modules as NOT RUN on confirmed failure.
 
-- it fails alone too: the run ends there. The modules that never started are
-  listed as NOT RUN, and the failures reported are the ones known so far.
-- it passes alone: it is FLAKY, and the remaining modules run.
+--keep-going covers all modules before solo checks. It defers the first
+recheck of heavy modules until the pool is idle. --no-retry takes the first
+failure as final. --metrics-dir records each attempt in a per-run JSONL file
+including direct subprocess.run Git timings in the module interpreter.
 
---keep-going runs every module before those solo runs, for a complete list of
-failures. --no-retry takes the first failure of a module as final.
-
-The last lines follow unittest's format (`Ran N tests in Xs`, then `OK (...)` or
-`FAILED (...)`), so gate receipts and Studio read them like a serial run.
-
-Usage: python scripts/run_tests_parallel.py [-j N] [--keep-going] [--no-retry] [module ...]
+The final unittest-style summary is consumed by gate receipts and Studio.
 """
 
 import argparse
+import hashlib
+import json
+import math
 import os
 import re
+import socket
+import statistics
 import subprocess
 import sys
-import threading
+import tempfile
 import time
-from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+import uuid
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_JOBS = 14
+sys.path[:0] = [str(DEFAULT_ROOT / "src"), str(Path(__file__).resolve().parent)]
+import regression_metrics as metrics
+from vibebaton.regression_lock import full_run_slot, regression_state_dir
+
+DEFAULT_JOBS = 8 if sys.platform == "win32" else 14
+# The first two groups cover the 14 concurrency probes and modules with >=500 direct Git calls
+# in the first full Windows profile (baa482e, first attempts only).
+# The final pair exercises CLI stub readiness and process cleanup after timeout.
+GIT_HEAVY_CALLS = 500
+HEAVY = frozenset("""
+    test_assistant_cards_api test_wave1_engine_git_db test_engine_lineage
+    test_wave1_cli_sandbox test_engine_notifications test_failure_diagnosis_web
+    test_final_gate_background test_gates test_conflict_resolver_engine
+    test_lineage_e2e test_handoff_and_retry_model_engine test_node_models_engine
+    test_approval_policy_milestone test_engine_lean_flow
+
+    test_failure_actions test_handoff_and_retry_model_api test_limit_circuit_breaker
+    test_failure_diagnosis test_guided_api test_guided_lineage_api test_conflict_resolver
+    test_final_gate_background_busy test_approval_policy_web test_plan_signoff
+    test_approval_policy_deferral test_signoff_diff test_approval_policy_negative
+    test_plan_lint_engine test_gate_receipts test_approval_policy_signoff
+    test_commit_identity test_commit_failure_patch
+
+    test_assistant_chat_integration test_cli_usage_billing
+""".split())
+# File size alone starts some of the longest modules late on a cold checkout.
+COLD_PRIORITY = {
+    "test_handoff_and_retry_model_engine": 4, "test_node_models_engine": 3,
+    "test_final_gate_background": 2, "test_failure_actions": 1,
+}
 
 
-def run_module(root, path, env):
-    started = time.monotonic()
-    proc = subprocess.run(
-        [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", path.name],
-        cwd=root,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
-    # Keep raw bytes: the child encodes per PYTHONIOENCODING/locale, so pass them through untouched.
-    ran = re.search(rb"^Ran (\d+) tests? in", proc.stdout, re.M)
-    skipped = re.search(rb"skipped=(\d+)", proc.stdout)
-    tests = int(ran.group(1)) if ran else 0
-    ok = proc.returncode == 0 and tests > 0
-    return path.name, ok, tests, int(skipped.group(1)) if skipped else 0, time.monotonic() - started, proc.stdout
+def history_path(root):
+    host = hashlib.sha256(socket.gethostname().encode()).hexdigest()[:16]
+    return regression_state_dir(root) / f"history-{sys.platform}-{host}.json"
+
+
+def read_history(path):
+    try:
+        runs = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(runs, list):
+            return [run for run in runs[-5:] if isinstance(run, dict) and all(
+                type(value) in (float, int) and math.isfinite(value) and value >= 0 for value in run.values()
+            )]
+    except (OSError, ValueError, OverflowError):
+        pass  # History is only a scheduling hint.
+    return []
+
+
+def append_history(path, history, values):
+    try:
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(history[-4:] + [values]), encoding="utf-8")
+        temporary.replace(path)
+    except OSError as exc:
+        print(f"Could not save scheduling history ({type(exc).__name__})", file=sys.stderr)
+
+
+def medians(history):
+    names = {name for run in history for name in run}
+    return {name: statistics.median(run[name] for run in history if name in run) for name in names}
+
+
+def sort_modules(paths, history, heavy_modules):
+    times = medians(history)
+
+    def priority(path):
+        if path.name in times:
+            return 2, times[path.name], 0
+        return int(path.stem in heavy_modules), COLD_PRIORITY.get(path.stem, 0), path.stat().st_size
+
+    paths.sort(key=priority, reverse=True)
+
+
+def commit_id(root, env):
+    if not (root / ".git").exists():
+        return None
+    try:
+        proc = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], env=env, cwd=root,
+                              capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
+        if proc.returncode == 0 and re.fullmatch(rb"[0-9a-f]{40,64}", proc.stdout.strip()):
+            return proc.stdout.strip().decode("ascii")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def run_module(root, path, env, scratch, measure):
+    data_path = scratch / f"{uuid.uuid4().hex}.json"
+    command = [sys.executable, metrics.__file__, str(data_path), "metrics" if measure else "plain",
+               "discover", "-s", "tests", "-p", path.name]
+    record = {"module": path.name, "started_at": metrics.local_now(), "start_monotonic": time.monotonic()}
+    try:
+        with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+            output, _ = proc.communicate()
+            record.update(pid=proc.pid, exit_code=proc.returncode)
+    except OSError as exc:
+        output = f"Could not launch module: {exc}\n".encode("utf-8")
+        record.update(pid=None, exit_code=None, launch_error=type(exc).__name__)
+    record.update(end_monotonic=time.monotonic(), ended_at=metrics.local_now())
+    record["seconds"] = record["end_monotonic"] - record["start_monotonic"]
+    # A test may print a convincing unittest summary or exit before discovery finishes.
+    # Count only the structured result returned by this attempt's runner.
+    samples = []
+    try:
+        data = json.loads(data_path.read_text(encoding="utf-8"))
+        tests, skipped = data["tests"], data["skipped"]
+        if type(tests) is not int or type(skipped) is not int or min(tests, skipped) < 0:
+            raise ValueError("invalid unittest counts")
+        record.update(tests=tests, skipped=skipped, ok=record["exit_code"] == 0 and tests > 0 and data["ok"] is True)
+        if measure:
+            record.update(failed_ids=data["failed_ids"], git=metrics.git_stats(data["git_samples"]))
+            samples = data["git_samples"]
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        record.update(tests=0, skipped=0, ok=False, git=None, failed_ids=None, result_error=type(exc).__name__)
+        if "launch_error" not in record:
+            output += b"\nNo valid unittest result received from child.\n"
+    return record, output, samples
 
 
 def show_output(name, output, label):
@@ -61,89 +161,144 @@ def show_output(name, output, label):
     print(f"\n===== end {name} =====", flush=True)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("-j", type=int, default=DEFAULT_JOBS, help=f"modules to run at once (default {DEFAULT_JOBS})")
-    parser.add_argument("--keep-going", action="store_true", help="run every module even after a failure is confirmed")
-    parser.add_argument("--no-retry", action="store_true", help="do not rerun failed modules")
-    parser.add_argument("--root", type=Path, default=DEFAULT_ROOT, help=argparse.SUPPRESS)
-    parser.add_argument("modules", nargs="*", help="restrict to these modules, e.g. test_engine or tests/test_engine.py")
-    args = parser.parse_args()
-    root = args.root.resolve()
-    tests_dir = root / "tests"
+def run_suite(args, root, paths, env, wait_sec):
+    history_file = None if args.modules else history_path(root)
+    history = read_history(history_file) if history_file else []
+    git_file = history_file.with_name("git-counts-" + history_file.name) if history_file else None
+    git_history = read_history(git_file) if git_file else []
+    heavy_modules = HEAVY | {Path(name).stem for name, calls in medians(git_history).items()
+                             if calls >= GIT_HEAVY_CALLS}
+    sort_modules(paths, history, heavy_modules)
+    with ExitStack() as stack:
+        scratch = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        stream = None
+        if args.metrics_dir:
+            args.metrics_dir.mkdir(parents=True, exist_ok=True)
+            run_id = uuid.uuid4().hex
+            stream = stack.enter_context((args.metrics_dir / f"{run_id}.jsonl").open("x", encoding="utf-8"))
+            common = dict(run_id=run_id, commit=commit_id(root, env), jobs=args.j,
+                          heavy_jobs=args.heavy_jobs, runner_pid=os.getpid(), queue_seconds=wait_sec)
 
-    if args.modules:
-        paths = [tests_dir / f"{Path(m).stem}.py" for m in args.modules]
-    else:
-        paths = list(tests_dir.glob("test_*.py"))
-    if not paths:
-        parser.error(f"No test_*.py modules found in {tests_dir}")
-    paths.sort(key=lambda p: p.stat().st_size, reverse=True)  # heaviest first keeps the tail short
+        def emit(event, **fields):
+            if stream:
+                print(json.dumps(dict(common, event=event, **fields)), file=stream, flush=True)
 
-    env = dict(os.environ)
-    # On Windows patch.dict restores an empty value as a missing variable, and some Python builds drop
-    # an empty variable as soon as it is set. A later Git command then rejects the entire inherited
-    # sequence of configuration pairs, so a pair whose value is empty or already missing switches it off.
-    count = env.get("GIT_CONFIG_COUNT", "")
-    if sys.platform == "win32" and count.isdecimal() and any(
-        not env.get(f"GIT_CONFIG_VALUE_{index}") for index in range(int(count))
-    ):
-        env["GIT_CONFIG_COUNT"] = "0"
-    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(root / "src"), env.get("PYTHONPATH")]))
+        def run(path):
+            return run_module(root, path, env, scratch, bool(args.metrics_dir))
 
-    started = time.monotonic()
+        started = time.monotonic()
+        emit("start", started_at=metrics.local_now(), start_monotonic=started, modules=len(paths),
+             keep_going=args.keep_going, no_retry=args.no_retry, full_run=not args.modules)
+        status, first_times, first_counts = dispatch(args, paths, run, emit, started, heavy_modules)
+        if history_file and len(first_times) == len(paths):
+            append_history(history_file, history, first_times)
+            if len(first_counts) == len(paths):
+                append_history(git_file, git_history, first_counts)
+        return status
+
+
+def dispatch(args, paths, run, emit, started, heavy_modules):
+    # Only the dispatcher mutates the queues, totals, or JSONL stream.
+    queue = paths.copy()
     results = {}
+    first_times = {}
+    first_counts = {}
+    first_samples = []
     flaky = []
-    queue = deque(paths)
-    failed_twice = []  # failed in the pool and on the recheck; each gets a solo run once the pool is idle
-    lock = threading.Lock()  # guards the lists above and keeps one module's output together
-    stop = threading.Event()
+    deferred = []
+    failed_twice = []
+    samples = []
+    first_failure = confirmed_failure = None
+    serial_seconds = 0.0
+    missing_metrics = 0
 
-    def attempt(path, tag, label):
-        name, ok, tests, skipped, seconds, output = run_module(root, path, env)
-        with lock:
-            results[name] = (ok, tests, skipped)
-            print(f"{tag} {'ok  ' if ok else 'FAIL'} {name:<45} {tests:>4} tests {seconds:7.1f}s", flush=True)
-            if not ok:
-                show_output(name, output, label)
+    def finish(outcome, number, tag, serial=False):
+        nonlocal first_failure, confirmed_failure, missing_metrics, serial_seconds
+        record, output, timings = outcome
+        name, ok = record["module"], record["ok"]
+        results[name] = record
+        if number == 1:
+            first_times[name] = record["seconds"]
+            if record.get("git") is not None:
+                first_counts[name] = record["git"]["count"]
+            first_samples.extend(timings)
+        if serial:
+            serial_seconds += record["seconds"]
+        if args.metrics_dir and record["git"] is None:
+            missing_metrics += 1
+            print(f"Missing child metrics for {name}", file=sys.stderr, flush=True)
+        samples.extend(timings)
+        if not ok:
+            elapsed = record["end_monotonic"] - started
+            if first_failure is None or elapsed < first_failure:
+                first_failure = elapsed
+            if args.no_retry or number == 3 or "launch_error" in record:
+                if confirmed_failure is None or elapsed < confirmed_failure:
+                    confirmed_failure = elapsed
+        emit("attempt", **record, attempt=number, serial=serial, heavy=Path(name).stem in heavy_modules)
+        print(f"{tag} {'ok  ' if ok else 'FAIL'} {name:<45} {record['tests']:>4} tests {record['seconds']:7.1f}s",
+              flush=True)
+        if not ok:
+            show_output(name, output, ("parallel run", "recheck", "solo run")[number - 1])
+        elif number > 1:
+            flaky.append(name)
         return ok
 
-    def worker():
-        while True:
-            with lock:
-                if stop.is_set() or not queue:
-                    return
-                path = queue.popleft()
-                tag = f"[{len(paths) - len(queue):>3}/{len(paths)}]"
-            if attempt(path, tag, "parallel run"):
-                continue
-            passed_recheck = not args.no_retry and attempt(path, "[recheck]", "recheck")
-            with lock:
-                if passed_recheck:
-                    flaky.append(path.name)
-                    continue
-                failed_twice.append(path)
-                if not args.keep_going:
-                    stop.set()
+    with ThreadPoolExecutor(max_workers=args.j) as pool:
+        while queue and confirmed_failure is None:
+            active = {}
+            heavy_count = 0
+            while active or queue:
+                while queue and len(active) < args.j:
+                    if not args.keep_going and (failed_twice or confirmed_failure is not None):
+                        break
+                    index = next((i for i, p in enumerate(queue)
+                                  if heavy_count < args.heavy_jobs or p.stem not in heavy_modules), None)
+                    if index is None:
+                        break  # Only heavy modules remain; wait for a slot.
+                    path = queue.pop(index)
+                    heavy_count += path.stem in heavy_modules
+                    tag = f"[{len(paths) - len(queue):>3}/{len(paths)}]"
+                    active[pool.submit(run, path)] = (path, 1, tag)
+                if not active:
+                    break
+                done, _ = wait(active, return_when=FIRST_COMPLETED)
+                for future in done:
+                    path, number, tag = active.pop(future)
+                    heavy = path.stem in heavy_modules
+                    heavy_count -= heavy
+                    if finish(future.result(), number, tag):
+                        continue
+                    if args.no_retry or "launch_error" in results[path.name]:
+                        continue
+                    if number == 2:
+                        failed_twice.append(path)
+                    elif heavy and args.keep_going:
+                        deferred.append(path)
+                    else:
+                        heavy_count += heavy
+                        active[pool.submit(run, path)] = (path, 2, "[recheck]")
 
-    confirmed = False
-    while queue and not confirmed:
-        stop.clear()
-        with ThreadPoolExecutor(max_workers=args.j) as pool:
-            for job in [pool.submit(worker) for _ in range(args.j)]:
-                job.result()
-        while failed_twice:
-            path = failed_twice.pop()
-            if not args.no_retry and attempt(path, "[solo]   ", "solo run"):
-                flaky.append(path.name)
-            else:
-                confirmed = True
+            for path in deferred:
+                passed = finish(run(path), 2, "[recheck]", serial=True)
+                if not passed and "launch_error" not in results[path.name]:
+                    failed_twice.append(path)
+            deferred.clear()
+            while failed_twice:
+                path = failed_twice.pop()
+                finish(run(path), 3, "[solo]   ", serial=True)
 
-    failed = sorted(n for n, (ok, _, _) in results.items() if not ok)
+    failed = sorted(name for name, result in results.items() if not result["ok"])
     not_run = sorted(path.name for path in queue)
-    total_tests = sum(tests for _, tests, _ in results.values())
-    total_skipped = sum(skipped for _, _, skipped in results.values())
-    wall = time.monotonic() - started
+    total_tests = sum(result["tests"] for result in results.values())
+    total_skipped = sum(result["skipped"] for result in results.values())
+    ended = time.monotonic()
+    wall = ended - started
+    emit("summary", ended_at=metrics.local_now(), end_monotonic=ended, seconds=wall, tests=total_tests,
+         skipped=total_skipped, flaky=sorted(flaky), failed=failed, not_run=not_run, exit_code=int(bool(failed)),
+         first_failure_seconds=first_failure, confirmed_failure_seconds=confirmed_failure,
+         serial_seconds=serial_seconds, missing_metrics=missing_metrics,
+         git=metrics.git_stats(samples), first_git=metrics.git_stats(first_samples))
     print(f"\n{len(paths)} modules, {len(failed)} failed, {len(flaky)} flaky, {len(not_run)} not run (-j {args.j})")
     for name in sorted(flaky):
         print(f"FLAKY: {name}")
@@ -160,8 +315,52 @@ def main():
         print(f"FAILED (modules={len(failed)}{''.join(', ' + n for n in notes)})")
     else:
         print("OK" + (f" ({', '.join(notes)})" if notes else ""))
-    sys.exit(1 if failed else 0)
+    return int(bool(failed)), first_times, first_counts
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("-j", type=int, default=DEFAULT_JOBS, help=f"modules to run at once (default {DEFAULT_JOBS})")
+    parser.add_argument("--heavy-jobs", type=int, help="concurrent heavy modules (default 4 on Windows, otherwise -j)")
+    parser.add_argument("--metrics-dir", type=Path, help="directory for one JSONL file per run")
+    parser.add_argument("--keep-going", action="store_true", help="run every module even after a failure is confirmed")
+    parser.add_argument("--no-retry", action="store_true", help="do not rerun failed modules")
+    parser.add_argument("--root", type=Path, default=DEFAULT_ROOT, help=argparse.SUPPRESS)
+    parser.add_argument("modules", nargs="*", help="restrict to these modules, e.g. test_engine or tests/test_engine.py")
+    args = parser.parse_args()
+    if args.heavy_jobs is None:
+        args.heavy_jobs = 4 if sys.platform == "win32" else args.j
+    if args.j < 1 or args.heavy_jobs < 1:
+        parser.error("-j and --heavy-jobs must be positive")
+    args.heavy_jobs = min(args.j, args.heavy_jobs)
+    root = args.root.resolve()
+    tests_dir = root / "tests"
+
+    env = dict(os.environ)
+    # On Windows patch.dict restores an empty value as a missing variable, and some Python builds drop
+    # an empty variable as soon as it is set. A later Git command then rejects the entire inherited
+    # sequence of configuration pairs, so a pair whose value is empty or already missing switches it off.
+    count = env.get("GIT_CONFIG_COUNT", "")
+    if sys.platform == "win32" and count.isdecimal() and any(
+        not env.get(f"GIT_CONFIG_VALUE_{index}") for index in range(int(count))
+    ):
+        env["GIT_CONFIG_COUNT"] = "0"
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(root / "src"), env.get("PYTHONPATH")]))
+
+    slot = nullcontext(0.0) if args.modules else full_run_slot(root, env, report=lambda msg: print(msg, flush=True))
+    with slot as wait_sec:
+        # A queued checkout can change before this invocation receives its slot.
+        if args.modules:
+            paths = list(dict.fromkeys(tests_dir / f"{Path(m).stem}.py" for m in args.modules))
+        else:
+            paths = list(tests_dir.glob("test_*.py"))
+        if not paths:
+            parser.error(f"No test_*.py modules found in {tests_dir}")
+        for path in paths:
+            if not path.is_file():
+                parser.error(f"Missing test module: {path.name}")
+        return run_suite(args, root, paths, env, wait_sec)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

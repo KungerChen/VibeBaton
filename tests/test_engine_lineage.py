@@ -44,6 +44,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from tests.lineage_fixtures import LineageFixture
+from tests.timing_diagnostics import Timeline
 from vibebaton.cli_runner import CLIResult
 from vibebaton.git_ops import GitError
 from vibebaton.config import HotReloadConfig
@@ -396,6 +397,27 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.engine.execute_run(second), RunStatus.FAILED)
         self.assertIn("RFC file missing", self.store.get_run(second)["summary"])
 
+    async def _start_until_entered(
+        self, run_id: str, entered: asyncio.Event, release: asyncio.Event | None = None,
+    ) -> asyncio.Task[RunStatus]:
+        timing = Timeline()
+        self.enterContext(timing.engine_steps())
+        self.enterContext(timing.watch(self.store, "try_dispatch_task"))
+        runner = asyncio.create_task(self.engine.execute_run(run_id))
+
+        async def settle() -> None:
+            if release is not None:
+                release.set()
+            if not runner.done():
+                runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+        self.addAsyncCleanup(settle)
+        with timing.diagnose(self.store, run_id):
+            timing.mark("waiting for worker or planner entry")
+            await asyncio.wait_for(entered.wait(), 5)
+        return runner
+
     async def test_stop_waits_for_task_writes_and_prevents_new_dispatch(self) -> None:
         run_id = self.create()
         entered = asyncio.Event()
@@ -411,8 +433,7 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
             return False
 
         with patch.object(self.engine, "_execute_task", side_effect=worker):
-            runner = asyncio.create_task(self.engine.execute_run(run_id))
-            await asyncio.wait_for(entered.wait(), 5)
+            runner = await self._start_until_entered(run_id, entered, release)
             with self.assertRaises(ActiveRunError):
                 self.store.mark_run_superseded(run_id)
             stopper = asyncio.create_task(self.engine.stop_run_for_replan(run_id, timeout_sec=5))
@@ -442,8 +463,7 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
             await release.wait()
             return True
         with patch.object(self.engine, "_execute_task", side_effect=worker):
-            runner = asyncio.create_task(self.engine.execute_run(run_id))
-            await asyncio.wait_for(entered.wait(), 5)
+            runner = await self._start_until_entered(run_id, entered, release)
             with self.assertRaises(StopRunTimeoutError):
                 await self.engine.stop_run_for_replan(run_id, timeout_sec=0.05)
             self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.PAUSED)
@@ -496,8 +516,7 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
             return True
 
         with patch.object(self.engine, "_execute_task", side_effect=worker):
-            runner = asyncio.create_task(self.engine.execute_run(run_id))
-            await asyncio.wait_for(entered.wait(), 5)
+            runner = await self._start_until_entered(run_id, entered, release)
             for _ in range(200):
                 if self.store.get_run(run_id)["status"] == RunStatus.FAILED:
                     break
@@ -536,8 +555,7 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
             return PlanDAG.from_dict(PLAN)
         with patch.object(self.engine, "_ensure_plan", side_effect=plan), \
              patch.object(self.engine, "_execute_milestone", AsyncMock()) as milestone:
-            runner = asyncio.create_task(self.engine.execute_run(run_id))
-            await asyncio.wait_for(entered.wait(), 5)
+            runner = await self._start_until_entered(run_id, entered, release)
             other = OrchestrationEngine(self.repo, self.engine.config_loader, StateStore(self.store.db_path))
             stopper = asyncio.create_task(other.stop_run_for_replan(run_id, timeout_sec=5))
             for _ in range(100):
@@ -562,8 +580,7 @@ class EngineLineageCase(unittest.IsolatedAsyncioTestCase):
             return True
 
         with patch.object(self.engine, "_execute_task", side_effect=worker):
-            runner = asyncio.create_task(self.engine.execute_run(run_id))
-            await asyncio.wait_for(entered.wait(), 5)
+            runner = await self._start_until_entered(run_id, entered)
             self.assertEqual(self.store.get_task(run_id, "T1")["status"], TaskStatus.RUNNING)
             self.store.update_run_status(run_id, RunStatus.PAUSED)
             self.assertEqual(await asyncio.wait_for(runner, 5), RunStatus.PAUSED)

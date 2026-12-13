@@ -53,13 +53,21 @@
   grid-auto-rows: max-content;
   align-content: start;
   justify-items: stretch;
-  gap: 1rem;
+  gap: 1.5rem;
   overflow: auto;
   /* Visually hidden radio labels are absolutely positioned; contain them here, or they stretch the dialog
      and jumping to a group scrolls the header and navigation out of view. */
   position: relative;
   min-width: 0;
-  padding: 1rem 1.25rem;
+  padding: 1.25rem 1.75rem 2rem;
+}
+.settings-section-head {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.settings-section-head > h2 {
+  margin: 0;
 }
 .settings-content h2, .settings-content h3, .settings-pref legend {
   font-size: var(--fs-title);
@@ -123,7 +131,6 @@
 }
 
 /* --- Shared settings layout: titled groups of rows (SettingsLayout.tsx). --- */
-.settings-content { gap: 1.5rem; padding: 1.25rem 1.75rem 2rem; }
 .settings-content > h2 { margin-bottom: -0.5rem; }
 .settings-group { display: grid; gap: 0.5rem; min-width: 0; }
 .settings-group__head h3 {

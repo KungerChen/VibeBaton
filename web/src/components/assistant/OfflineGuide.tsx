@@ -25,19 +25,13 @@ export function searchGuideGlossary(query: string, locale: Locale): GlossaryEntr
   return [...matches, ...other.filter((entry) => !seen.has(entry.id))];
 }
 
-/** HTTP readiness means endpoint configuration and an API key, not an installed CLI or a sign-in. */
-const HTTP_READINESS_COPY: Record<Locale, { checkEndpoint: string; apiKey: string }> = {
-  en: { checkEndpoint: 'Check endpoint settings', apiKey: 'API key needed' },
-  zh: { checkEndpoint: '检查端点配置', apiKey: '需要设置 API Key' },
-};
-
 /** The checklist status for one provider, worded for a CLI tool or an HTTP endpoint. */
 export function providerReadinessLabel(provider: AssistantProviderReadiness, locale: Locale): string {
   const copy = MESSAGES[locale].guided.m3.cliSummary;
   if (provider.kind === 'http') {
-    const httpCopy = HTTP_READINESS_COPY[locale];
+    const httpCopy = ASSISTANT_STRINGS[locale].offlineGuide;
     if (!provider.provider_ready) return httpCopy.checkEndpoint;
-    if (!provider.credential_ready) return httpCopy.apiKey;
+    if (!provider.credential_ready) return httpCopy.apiKeyNeeded;
     return copy.ready;
   }
   if (!provider.provider_ready) return copy.missing;

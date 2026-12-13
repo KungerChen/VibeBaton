@@ -417,7 +417,7 @@ describe('GuidedBrainstormStep render', () => {
 
   test('opens with one sentence box, a few examples and the rest folded away', () => {
     const zh = render('zh');
-    expect(zh).toContain('用一句话说说你想做什么');
+    expect(zh).toContain('简要描述目标需求');
     expect(zh).toContain('更多灵感');
     expect(zh).toContain('<details class="guided-brainstorm__more">');
     for (const item of BRAINSTORM_SCENARIOS) expect(zh).toContain(item.title_zh);

@@ -94,7 +94,7 @@
 }
 
 /* Wide screens: the open panel docks to the right edge and the page shrinks beside it, so nothing is covered. */
-@media (min-width: 1280px) {
+@media (min-width: 1440px) {
   #root:has(.assistant-root[data-open='true']:not(dialog .assistant-root)) {
     padding-inline-end: var(--assistant-dock-width, 30rem);
   }

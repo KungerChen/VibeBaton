@@ -334,11 +334,11 @@ describe('createLiveOutputPoller', () => {
 describe('LiveCallOutputView', () => {
   const noop = () => undefined;
   const viewOf = (answers: LiveOutputChunk[]) => answers.reduce(applyLiveChunk, EMPTY_LIVE_OUTPUT);
-  const html = (view: LiveOutputView, locale: 'en' | 'zh' = 'en', extra: { mode?: 'target' | 'call'; raw?: boolean } = {}) =>
+  const html = (view: LiveOutputView, locale: 'en' | 'zh' = 'en', extra: { mode?: 'target' | 'call'; raw?: boolean; compactHeader?: boolean } = {}) =>
     renderToStaticMarkup(createElement(LiveCallOutputView, {
-      view, locale, mode: extra.mode ?? 'target', raw: extra.raw ?? false, onRawChange: noop,
+      view, locale, mode: extra.mode ?? 'target', raw: extra.raw ?? false, compactHeader: extra.compactHeader ?? false, onRawChange: noop,
     }));
-  const stateOf = (markup: string) => /<p class="live-call-output__state" role="status">([^<]*)<\/p>/.exec(markup)?.[1];
+  const stateOf = (markup: string) => /class="live-call-output__state(?:-pill)?" role="status">([^<]*)<\/(?:p|span)>/.exec(markup)?.[1];
 
   test.each([
     ['none', [NO_CALL], EN.noCall, ZH.noCall],
@@ -363,11 +363,11 @@ describe('LiveCallOutputView', () => {
       earlierOmitted: 'Earlier output is not shown.',
     });
     expect(ZH).toMatchObject({
-      noCall: '这里还没有开始模型调用。',
-      unavailable: '这次调用没有实时输出。',
-      waiting: '调用正在运行，还没有输出。有些工具要到结束时才输出。',
-      ended: '这次调用已结束。',
-      capped: '输出太长，后面的没有记录。',
+      noCall: '暂无模型调用。',
+      unavailable: '本次调用无实时输出。',
+      waiting: '运行中，暂无输出（部分工具仅在结束时输出）',
+      ended: '本次调用已结束。',
+      capped: '输出过长，后续内容已截断',
       earlierOmitted: '较早的输出已省略。',
     });
   });
@@ -432,6 +432,17 @@ describe('LiveCallOutputView', () => {
     expect(html(view, 'en', { mode: 'target' })).toContain(`<h3>${EN.title}</h3>`);
     expect(html(view, 'en', { mode: 'call' })).toContain(`<h4>${EN.title}</h4>`);
     expect(html(view, 'en', { mode: 'call' })).toContain('data-mode="call"');
+  });
+
+  test('compactHeader drops the generic title while keeping role, model, state and raw toggle on one row', () => {
+    const view = viewOf([chunk('a\n', 2), gone(2)]);
+    const markup = html(view, 'en', { mode: 'call', compactHeader: true });
+    expect(markup).not.toContain(`<h4>${EN.title}</h4>`);
+    expect(markup).toContain('live-call-output__head--compact');
+    expect(markup).toContain('L2 Critical Executor');
+    expect(markup).toContain('gpt-6.2-sol@high');
+    expect(markup).toContain(EN.ended);
+    expect(markup).toContain(EN.raw);
   });
 });
 

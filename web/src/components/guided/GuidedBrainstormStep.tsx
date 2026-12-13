@@ -1746,7 +1746,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         ) : null}
         {(pasting ? !!rfc.markdown.trim() && !!pasted : canLaunch(card) && !!recommendation && !revisionPending) && replanLaunchBlocked ? (
           <p className="guided-brainstorm__hint" role="note">{zh
-            ? '当前启动接口无法连接已停止的上一轮，修订蓝图已保留，暂不能安全启动。'
+            ? '当前无法关联已停止的上一轮运行；修订后的蓝图已保留，暂不能安全启动。'
             : 'The start endpoint cannot attach the stopped run. The revised blueprint is saved until it can be started safely.'}</p>
         ) : null}
         {labLineupApplied && (

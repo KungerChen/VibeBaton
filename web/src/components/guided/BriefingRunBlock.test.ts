@@ -123,7 +123,7 @@ describe('BriefingRunBlock gate receipts', () => {
 describe('BriefingRunBlock auth-expired waiting', () => {
   test.each([
     ['en', 'Claude Code login has expired: run <code>claude auth login</code> in a terminal, then continue'],
-    ['zh', 'Claude Code 登录已失效：在终端运行 <code>claude auth login</code> 后点继续'],
+    ['zh', 'Claude Code 登录已失效：请在终端运行 <code>claude auth login</code> 后点击「继续」'],
   ] as const)('shows the sign-in notice in %s', (locale, notice) => {
     const html = renderWaiting(locale, waitingItem({
       reason: 'auth_expired', provider: 'claude_sub', login_cmd: 'claude auth login', api_key_env: null,
@@ -134,7 +134,7 @@ describe('BriefingRunBlock auth-expired waiting', () => {
 
   test.each([
     ['en', 'my_custom_cli login has expired: sign in again, then continue'],
-    ['zh', 'my_custom_cli 登录已失效：重新登录后点继续'],
+    ['zh', 'my_custom_cli 登录已失效：请重新登录后点击「继续」'],
   ] as const)('falls back to a generic sign-in notice without a command (%s)', (locale, notice) => {
     const html = renderWaiting(locale, waitingItem({
       reason: 'auth_expired', provider: 'my_custom_cli', login_cmd: null, api_key_env: null,
@@ -153,7 +153,7 @@ describe('BriefingRunBlock auth-expired waiting', () => {
 describe('BriefingRunBlock gate environment waiting', () => {
   test.each([
     ['en', 'The gate command npm test could not start (PermissionError: shell denied). Fix the cause, then continue.'],
-    ['zh', '门禁命令 npm test 没能启动（PermissionError: shell denied），排除原因后点继续。'],
+    ['zh', '门禁命令 npm test 启动失败（PermissionError: shell denied），请排除故障后点击「继续」。'],
   ] as const)('shows the command and launch error to resolve (%s)', (locale, notice) => {
     const html = renderWaiting(locale, waitingItem({
       message: 'Raw gate notice',

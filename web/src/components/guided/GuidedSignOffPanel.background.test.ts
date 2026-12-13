@@ -137,7 +137,8 @@ describe('background approval on the sign-off page', () => {
     // Busy covers only the request; the first poll reports the running gate.
     expect(onBusyChange.mock.calls).toEqual([[true], [false]]);
     expect(inProgress()).toBe(true);
-    expect(html()).toContain(en.m3.signOff.background.gating(1, 2));
+    expect(html()).toContain('Running check 1 of 2');
+    expect(html()).toContain('npm test');
     expect(props.onFinalized).not.toHaveBeenCalled();
     await rerenderStatus();
     await settle();

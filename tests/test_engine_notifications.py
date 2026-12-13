@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import patch
 
 from tests.test_core import _init_temp_git_repo
+from tests.timing_diagnostics import Timeline
 from vibebaton.cli_runner import CLIResult
 from vibebaton.config import HotReloadConfig, NotificationSettings, ProviderConfig
 from vibebaton.db import StateStore
@@ -440,12 +441,15 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
         self.assertIn("quota_cooldown_wait", event_kinds)
 
     async def test_notifier_failure_does_not_change_status_or_hang(self) -> None:
+        timing = Timeline()
         notifier = RecordingNotifier(raise_on_notify=True)
         engine = self.enterContext(_make_engine(self.tmp_path, _pipeline_runner(), notifier))
         self.rfc_path.write_text("# RFC\nAdd the feature.\n", encoding="utf-8")
         run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
+        timing.mark("repository and run created")
 
-        with self.assertLogs("vibebaton.engine", level="WARNING"):
+        with (timing.diagnose(engine.store, run_id), timing.engine_steps(), timing.watch(notifier, "notify"),
+              self.assertLogs("vibebaton.engine", level="WARNING")):
             status = await asyncio.wait_for(engine.execute_run(run_id), timeout=30)
 
         self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE)

@@ -13,7 +13,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.process_tree_probe import require_process_tree_kill
-from vibebaton import pricing
+from tests.timing_diagnostics import Timeline
+from vibebaton import cli_runner, pricing
 from vibebaton.cli_runner import ParsedCLIOutput, invoke_provider, parse_cli_output_and_usage, run_provider_cli
 from vibebaton.config import HotReloadConfig, PricingSettings, ProviderConfig, parse_config_dict
 from vibebaton.db import StateStore
@@ -339,14 +340,23 @@ class TestCLIBilling(unittest.IsolatedAsyncioTestCase):
         require_process_tree_kill(self)
         with tempfile.TemporaryDirectory() as tmp:
             wd = Path(tmp)
-            script = "import time; from pathlib import Path; time.sleep(1.5); Path('finished').touch()"
+            script = ("import time; from pathlib import Path; time.sleep(1.5); "
+                      "Path('finished').write_text(str(time.monotonic_ns()))")
             provider = ProviderConfig(name="slow", command=[sys.executable, "-c", script], prompt_via="stdin")
-            result = await run_provider_cli(
-                provider, model="local", prompt="a" * 1_000_000, workdir=wd,
-                prompt_file=wd / "prompt.md", output_file=wd / "output.json", default_hard_timeout=1,
-            )
-            self.assertEqual(result.status, "timeout")
-            self.assertFalse((wd / "finished").exists())
+            timing = Timeline()
+            with (
+                timing.diagnose(), timing.watch(cli_runner, "_start_cli_process"),
+                timing.watch(cli_runner, "terminate_and_reap_process"), timing.watch(cli_runner, "_taskkill"),
+            ):
+                result = await run_provider_cli(
+                    provider, model="local", prompt="a" * 1_000_000, workdir=wd,
+                    prompt_file=wd / "prompt.md", output_file=wd / "output.json", default_hard_timeout=1,
+                )
+                self.assertEqual(result.status, "timeout")
+                finished = wd / "finished"
+                if finished.exists():
+                    timing.mark(f"finished_ns={finished.read_text(encoding='ascii')}")
+                self.assertFalse(finished.exists())
 
     def setUp(self) -> None:
         self.enterContext(patch.dict(os.environ, {"VIBEBATON_DISABLE_PRICING_SYNC": "1"}))

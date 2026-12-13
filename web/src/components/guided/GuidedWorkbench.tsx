@@ -1,5 +1,5 @@
 import './GuidedWorkbench.css';
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useNodesState } from '@xyflow/react';
 import {
   ApiError, CrossReviewPlanChangedError, type ApiMode, type ApprovalPolicySummary, type BatonApiClient, type CrossReviewSnapshot,
@@ -1051,6 +1051,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   useLayoutEffect(() => {
     if (followedRunRef) followedRunRef.current = runId === null ? null : { runId, stage: followedStage };
   }, [followedRunRef, runId, followedStage]);
+  const liveHintId = useId();
   const hasDock = (shownStep === 'live' || shownStep === 'signoff') && !!shownRunId && !!snapshot;
   // An already-open palette must also see changes that arrive after App rendered.
   useEffect(() => { onPaletteTargetsChange?.(); }, [runId, followedStage, hasDock, onPaletteTargetsChange]);
@@ -1899,7 +1900,12 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
 
       <section className="guided-workbench__body" data-step={shownStep}>
         <TermHost className="guided-workbench__terms" stageTerms={STAGE_TERMS[shownStep === 'setup' || shownStep === 'brainstorm' ? 'blueprint' : shownStep]}>
-        {setupMounted || labLineup ? <div className="guided-workbench__notice guided-workbench__session-bar">
+        {setupMounted || labLineup || (shownStep === 'live' && (snapshot || !viewingOther)) ? <div className="guided-workbench__notice guided-workbench__session-bar">
+          {shownStep === 'live' && (snapshot || !viewingOther) ? (
+            <p id={liveHintId} className="guided-workbench__bar-hint" role={snapshot ? undefined : 'status'}>
+              {snapshot ? copy.workbench.nodeHint : copy.workbench.waitingForRun}
+            </p>
+          ) : null}
           {labLineup && (shownStep !== 'brainstorm' || !lineup) && (
             <div role="status">{copy.labLineup.waiting}{' '}
               <button type="button" className="guided-workbench__button" onClick={onLabLineupDone}>{copy.labLineup.discard}</button>
@@ -1977,7 +1983,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
           </div>
         ) : null}
         {shownStep === 'setup' && !session && (guidedSession.loading || apiMode === null) ? (
-          <p className="guided-workbench__hint" role="status">{locale === 'zh' ? '正在加载会话……' : 'Loading session…'}</p>
+          <p className="guided-workbench__hint" role="status">{locale === 'zh' ? '正在加载会话…' : 'Loading session…'}</p>
         ) : null}
         {shownStep === 'setup' && setupMounted && !setupShown ? (
           <p className="guided-workbench__hint" role="status">{copy.m3.readiness.checkingHint}</p>
@@ -2127,16 +2133,16 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
             ) : null}
             {!viewingOther && stopPending && !stopBusy && !stale ? (
               <div className="guided-workbench__notice" role="status">
-                <span>{locale === 'zh' ? '停止请求已提交，需确认运行完成停止后才能重新规划。' : 'The stop was requested. Confirm it has settled before replanning.'}</span>
+                <span>{locale === 'zh' ? '停止请求已提交，请确认运行已完全停止后再重新规划。' : 'The stop was requested. Confirm it has settled before replanning.'}</span>
                 <button type="button" className="guided-workbench__button" data-primary={primaryTarget === 'retry_stop' ? 'true' : undefined}
                   onClick={() => void stopAndReplan()}>
-                  {locale === 'zh' ? '重试确认停止' : 'Retry stop'}
+                  {locale === 'zh' ? '重新确认停止' : 'Retry stop'}
                 </button>
               </div>
             ) : null}
             {!viewingOther && confirmingStop && !stale && !stopBusy ? (
               <div className="guided-workbench__notice" role="group" data-confirm-open="true" aria-label={copy.m3.failed.replan}>
-                <span>{locale === 'zh' ? '停止这次运行并回到蓝图？回到蓝图后会附上这次运行的摘要和出错的任务，供重新规划。' : 'Stop this run and return to the blueprint? The blueprint step will show this run\'s summary and failed tasks for replanning.'}</span>
+                <span>{locale === 'zh' ? '停止当前运行并返回蓝图？返回后将附上本次运行摘要及失败任务，供重新规划。' : 'Stop this run and return to the blueprint? The blueprint step will show this run\'s summary and failed tasks for replanning.'}</span>
                 <button type="button" className="guided-workbench__button guided-workbench__button--primary"
                   data-primary={primaryTarget === 'confirm_stop' ? 'true' : undefined} onClick={() => void stopAndReplan()}>
                   {copy.m3.failed.replan}
@@ -2176,12 +2182,9 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                 {resumeError ? <p className="guided-workbench__error" role="alert">{resumeError}</p> : null}
               </div>
             ) : null}
-            {snapshot || !viewingOther ? (
-              <p className="guided-workbench__hint">{snapshot ? copy.workbench.nodeHint : copy.workbench.waitingForRun}</p>
-            ) : null}
             {snapshot && relayView && (
               <div className="guided-workbench__live-main">
-                <div className="guided-workbench__canvas">
+                <div className="guided-workbench__canvas" aria-describedby={liveHintId}>
                   <GuidedLiveCanvas view={relayView} handoffs={handoffList} selection={relaySelection} locale={locale}
                     manualModels={manualModels} onSelect={selectRelay} />
                 </div>
@@ -2462,7 +2465,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                       onClick={() => setConfirmingStop(true)}>{copy.m3.failed.replan}</button>
                   </div>
                   {confirmingStop ? <div role="group" data-confirm-open="true" aria-label={copy.m3.failed.replan}>
-                    <span>{locale === 'zh' ? '停止这次运行并回到蓝图？回到蓝图后会附上这次运行的摘要和出错的任务，供重新规划。' : 'Stop this run and return to the blueprint? The blueprint step will show this run\'s summary and failed tasks for replanning.'}</span>{' '}
+                    <span>{locale === 'zh' ? '停止当前运行并返回蓝图？返回后将附上本次运行摘要及失败任务，供重新规划。' : 'Stop this run and return to the blueprint? The blueprint step will show this run\'s summary and failed tasks for replanning.'}</span>{' '}
                     <button type="button" className="guided-workbench__button" onClick={() => void stopAndReplan()}>{copy.m3.failed.replan}</button>{' '}
                     <button type="button" className="guided-workbench__button" onClick={() => setConfirmingStop(false)}>{copy.m3.lineup.cancel}</button>
                   </div> : null}
@@ -2492,6 +2495,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
             loadArtifact={(key) => runClient.getRunArtifact(shownRunId, key)}
             loadRelayTimeline={loadRelayTimeline}
             loadLiveOutput={loadLiveOutput && ((call, offset, raw) => loadLiveOutput(shownRunId, { call, offset, raw }))}
+            loadGateLog={loadGateLog}
+            nowSec={liveNowSec}
           />
         ) : null}
         </TermHost>

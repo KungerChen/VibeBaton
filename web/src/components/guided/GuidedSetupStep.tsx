@@ -1389,7 +1389,6 @@ function GuidedSetupBody({
             {busy === 'browse' ? copy.browsing : copy.pickFolder}
           </button>
         </div>
-        {workspace ? <p className="guided-setup__path" data-term-skip="true"><code>{workspace.path}</code></p> : null}
         <div className="guided-setup__row">
           <input
             className="guided-setup__input"
@@ -1404,6 +1403,16 @@ function GuidedSetupBody({
               }
             }}
           />
+          {workspace && pathInput.trim() !== workspace.path ? (
+            <button
+              type="button"
+              className="guided-setup__button"
+              disabled={isBusy || sessionUnavailable}
+              onClick={() => setPathInput(workspace.path)}
+            >
+              {copy.resetPath}
+            </button>
+          ) : null}
           <button
             type="button"
             className="guided-setup__button"

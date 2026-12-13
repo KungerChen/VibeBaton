@@ -111,8 +111,8 @@ describe('the Sign-Off evidence matrix', () => {
 
   test('the Chinese copy names the same three states', () => {
     const shown = text(draw(evidence({ criteria: ROWS }), 'zh'));
-    for (const label of ['有门禁回执：通过', '有门禁回执：失败', '仅有改动文件', '未关联', '运行级回执']) expect(shown).toContain(label);
-    expect(shown).toContain('4 条验收条件中，1 条有通过的门禁回执，1 条的门禁回执是失败');
+    for (const label of ['门禁回执：通过', '门禁回执：失败', '仅有改动文件', '未关联', '运行级回执']) expect(shown).toContain(label);
+    expect(shown).toContain('共 4 条验收条件：1 条门禁通过，1 条门禁失败');
   });
 
   test('receipt targets keep their identifier in Chinese and name milestones, tasks and the final gate', () => {

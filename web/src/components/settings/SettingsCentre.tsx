@@ -109,7 +109,14 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
       </Fragment>)}
       </nav>
       <section className="settings-content" key={section} aria-label={copy[section]}>
-        {(section !== 'assistant' || !local) && <h2>{copy[section]}</h2>}
+        {(section !== 'assistant' || !local) && (
+          section === 'project' && local ? (
+            <div className="settings-section-head">
+              <h2>{copy[section]}</h2>
+              <p className="settings-hint">{messages.settings.appliesImmediately}</p>
+            </div>
+          ) : <h2>{copy[section]}</h2>
+        )}
         {section === 'preferences' && <Preferences />}
         {section === 'notifications' && <Notifications {...{ client, permission, requestPermission, local }} />}
         {section === 'providers' && local && <>
@@ -122,7 +129,6 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
         {section === 'assistant' && local && <AssistantSettings onToast={onToast} running={running}
           onProfileSaved={assistantStore.setProfile} />}
         {section === 'project' && local && <>
-          <p className="settings-hint">{messages.settings.appliesImmediately}</p>
           <ProjectDefaults client={client} onToast={onToast} defaultsVersion={defaultsVersion} onSaved={onDefaultsSaved} />
           <DiagnosisDefaults client={client} onToast={onToast} />
           <WorktreePresetsSettings client={client} onToast={onToast} />

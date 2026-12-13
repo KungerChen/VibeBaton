@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import contextmanager
 from http.client import HTTPMessage
 from pathlib import Path
 from typing import Any, Callable
@@ -23,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tests.process_tree_probe import process_tree_kill_blocked
 from tests.readiness_fixtures import all_ready_host
+from tests.timing_diagnostics import Timeline
 from tests.test_guided_api import GuidedApiTestCase, _git
 from vibebaton import cli_runner, gates, web_server
 from vibebaton.evidence import gate_receipts
@@ -31,8 +33,11 @@ from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec
 
 class TestFinalGateBackground(GuidedApiTestCase):
     def setUp(self) -> None:
+        self.timing = Timeline()
         super().setUp()
+        self.timing.mark("repository created")
         self.enterContext(all_ready_host())
+        self._observe_approval_resources()
         script_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.sentinel = script_dir / "release"
         script = script_dir / "wait_sentinel.py"
@@ -54,20 +59,66 @@ while not sentinel.exists():
         )
         self.sentinel_command = f'"{sys.executable}" "{script}"'
 
+    def _observe_approval_resources(self) -> None:
+        # A timed-out synchronous approval can still be using SQLite in its HTTP handler.
+        self.handlers: list[threading.Thread] = []
+        self.connections: set[sqlite3.Connection] = set()
+        request = self.server.process_request_thread
+        connect = type(self.store)._connect
+
+        def tracked_request(*args):
+            self.handlers.append(threading.current_thread())
+            self.timing.mark("HTTP handler start")
+            try:
+                request(*args)
+            finally:
+                self.timing.mark("HTTP handler end")
+
+        @contextmanager
+        def tracked_connect(store):
+            opened = None
+            try:
+                with connect(store) as conn:
+                    self.connections.add(conn)
+                    self.timing.mark(f"SQLite opened, open={len(self.connections)}")
+                    opened = conn
+                    yield conn
+            finally:
+                if opened is not None:
+                    self.connections.remove(opened)
+                    self.timing.mark(f"SQLite closed, open={len(self.connections)}")
+
+        self.enterContext(patch.object(self.server, "process_request_thread", tracked_request))
+        self.enterContext(patch.object(type(self.store), "_connect", tracked_connect))
+        self.enterContext(self.timing.watch(self.server, "_run_background_approval"))
+        self.enterContext(self.timing.watch(web_server, "_continue_lineage_approval"))
+
     def tearDown(self) -> None:
         try:
             self.sentinel.touch()
-            self.server.join_background_approvals(timeout=60)
+            with self.timing.diagnose(self.store):
+                deadline = time.monotonic() + 60
+                for thread in self.handlers:
+                    thread.join(max(0, deadline - time.monotonic()))
+                self.server.join_background_approvals(timeout=max(0, deadline - time.monotonic()))
+                active = [thread.ident for thread in self.handlers if thread.is_alive()]
+                with self.server._background_approvals_lock:
+                    active.extend(item.thread.ident for item in self.server._background_approvals.values()
+                                  if item.thread.is_alive())
+                self.assertEqual(active, [], "HTTP or approval threads still running")
+                self.assertEqual(len(self.connections), 0, "SQLite still in use before temporary repo cleanup")
         finally:
             super().tearDown()
 
     def _request(self, request: Request) -> tuple[int, HTTPMessage, Any]:
-        try:
-            response = urlopen(request, timeout=30)
-        except HTTPError as exc:
-            response = exc
-        with response:
-            return response.status, response.headers, json.loads(response.read())
+        with self.timing.diagnose(self.store):
+            self.timing.mark(f"HTTP {request.get_method()}")
+            try:
+                response = urlopen(request, timeout=30)
+            except HTTPError as exc:
+                response = exc
+            with response:
+                return response.status, response.headers, json.loads(response.read())
 
     def launch(self, key: str = "launch-1") -> str:
         status, body = self._post("/api/runs/start", {
@@ -851,6 +902,7 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
             # Sandboxed Windows can terminate a directly owned child, but denies taskkill.
             proc = await (asyncio.create_subprocess_exec(sys.executable, str(script), **kwargs)
                           if direct_child else create_shell(command, **kwargs))
+            self.timing.mark(f"gate pid={proc.pid}")
             processes.append(proc)
             return proc
 
@@ -863,7 +915,9 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
         terminate_and_reap = gates.terminate_and_reap_process
 
         async def hold_after_reap(*args):
+            self.timing.mark("process cleanup started")
             await terminate_and_reap(*args)
+            self.timing.mark("process cleanup completed")
             reaped.set()
             await asyncio.to_thread(proceed.wait, 20)
 
@@ -883,7 +937,8 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
             try:
                 status, body = self._post(f"/api/runs/{run_id}/finalize", {"action": "approve", "background": True})
                 self.assertEqual(status, 202, body)
-                self.assertTrue(reaped.wait(10))
+                with self.timing.diagnose(self.store, run_id):
+                    self.assertTrue(reaped.wait(10), "Gate process not reaped in 10s")
                 proc, = processes
                 self.assertIsNotNone(proc.returncode)
                 self.assertTrue(self.store.has_run_executor(run_id))

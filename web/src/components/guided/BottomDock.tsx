@@ -1,7 +1,7 @@
 import './BottomDock.css';
 import { memo, useEffect, useId, useRef, useState } from 'react';
 import {
-  ApiError, type GateReceipt, type LiveOutputChunk, type RelayTimelineResponse, type RunArtifactResponse,
+  ApiError, type GateLiveLog, type GateReceipt, type LiveOutputChunk, type RelayTimelineResponse, type RunArtifactResponse,
 } from '../../api/client';
 import { formatDurationSec } from '../../engine/liveClock';
 import { formatLiveEventMessage, translateEventKind } from '../../i18n/liveEvents';
@@ -12,6 +12,7 @@ import { LIVE_EVENT_LIMIT, type RunSyncStatus } from '../../state/runStore';
 import type { LiveRunSnapshot } from '../../types/graph';
 import { MarkdownView } from '../ui/MarkdownView';
 import { browserStorage } from './ContextDrawer';
+import { LiveGate, runningGates, testSummary, type GateScope } from './GateActivity';
 import { localizeGuidedError } from './guidedErrors';
 import { LiveCallOutput } from './LiveCallOutput';
 import { RelaySwimlanes } from './RelaySwimlanes';
@@ -183,6 +184,28 @@ function setArtifactRecord(
   return next;
 }
 
+type GateSelection =
+  | { kind: 'live'; scope: GateScope; targetId: string; eventId: number }
+  | { kind: 'receipt'; eventId: number }
+  | null;
+
+const gateUiCopy = {
+  en: {
+    running: 'Running',
+    backToList: 'Back to list',
+    noOutput: 'No output recorded.',
+    runningBadge: (count: number) => `${count} running`,
+    announced: (verdict: string, scope: string, target: string) => `${scope} ${target}: ${verdict}`,
+  },
+  zh: {
+    running: '运行中',
+    backToList: '返回列表',
+    noOutput: '暂无输出内容',
+    runningBadge: (count: number) => `${count} 条运行中`,
+    announced: (verdict: string, scope: string, target: string) => `${scope} ${target}：${verdict}`,
+  },
+} as const;
+
 export interface BottomDockProps {
   runId: string;
   snapshot: LiveRunSnapshot;
@@ -197,6 +220,9 @@ export interface BottomDockProps {
   loadRelayTimeline?: () => Promise<RelayTimelineResponse>;
   /** Reads the live output of one model call by its event id. Without it, a call always opens its saved output. */
   loadLiveOutput?: (callId: number, offset: number, raw: boolean) => Promise<LiveOutputChunk>;
+  /** Reads the live log of one running gate command. */
+  loadGateLog?: (runId: string, logKey: string) => Promise<GateLiveLog>;
+  nowSec?: number;
 }
 
 /**
@@ -205,11 +231,12 @@ export interface BottomDockProps {
  */
 export function BottomDock({
   runId, snapshot, receipts, receiptsFailed = false, locale, signOff = false, syncStatus, reconnecting, loadArtifact, loadRelayTimeline,
-  loadLiveOutput,
+  loadLiveOutput, loadGateLog, nowSec,
 }: BottomDockProps) {
   const messages = MESSAGES[locale];
   const copy = messages.guided.dock;
   const relay = messages.guided.relay;
+  const gateCopy = gateUiCopy[locale];
   const id = useId();
   const [{ open, tab }, setDock] = useState(readDock);
   const [shownCall, setShownCall] = useState<number | null>(null);
@@ -220,6 +247,11 @@ export function BottomDock({
   const [relayState, setRelayState] = useState<RelayState | null>(null);
   // The call whose live output is asked for (`live` false) or followed (`live` true).
   const [liveCall, setLiveCall] = useState<{ id: number; live: boolean } | null>(null);
+  const [gateSelection, setGateSelection] = useState<GateSelection>(null);
+  const [gateSelectionLocked, setGateSelectionLocked] = useState(false);
+  const [gateDetailOpen, setGateDetailOpen] = useState(false);
+  const [gateAnnouncement, setGateAnnouncement] = useState('');
+  const prevRunningRef = useRef<Array<{ scope: GateScope; target_id: string; event_id: number }>>([]);
   const liveAsk = useRef(0);
   const timeline = useRef<HTMLOListElement>(null);
   const followTimeline = useRef(true);
@@ -228,6 +260,8 @@ export function BottomDock({
   const latestId = latest?.id;
   const runStatus = snapshot.run?.status;
   const calls = modelCalls(events);
+  const activeGates = runningGates(snapshot, receipts);
+  const sortedReceipts = receipts ? [...receipts].reverse() : [];
 
   useEffect(() => {
     listeners.add(setDock);
@@ -266,6 +300,41 @@ export function BottomDock({
     );
     return () => { active = false; };
   }, [open, tab, runId, latestId, runStatus, loadRelayTimeline]);
+
+  // Keep gate selection in place when a running gate completes and its receipt lands, and announce transitions.
+  useEffect(() => {
+    const prevRunning = prevRunningRef.current;
+    prevRunningRef.current = activeGates.map((g) => ({ scope: g.scope, target_id: g.target_id, event_id: g.event_id }));
+    for (const prev of prevRunning) {
+      const stillRunning = activeGates.some(
+        (g) => g.scope === prev.scope && g.target_id === prev.target_id && g.event_id === prev.event_id,
+      );
+      if (stillRunning) continue;
+      const completed = sortedReceipts.find(
+        (r) => r.scope === prev.scope && r.target_id === prev.target_id && r.event_id > prev.event_id,
+      );
+      if (completed) {
+        const verdict = completed.exit_code === 0 ? relay.handoff.receiptPassed : relay.handoff.receiptFailed;
+        setGateAnnouncement(gateCopy.announced(verdict, relay.handoff.scopes[completed.scope], completed.target_id));
+      }
+    }
+    if (gateSelection?.kind === 'live') {
+      const stillLive = activeGates.some(
+        (g) => g.scope === gateSelection.scope && g.target_id === gateSelection.targetId && g.event_id === gateSelection.eventId,
+      );
+      if (!stillLive) {
+        const match = sortedReceipts.find(
+          (r) => r.scope === gateSelection.scope && r.target_id === gateSelection.targetId && r.event_id > gateSelection.eventId,
+        );
+        setGateSelection(match ? { kind: 'receipt', eventId: match.event_id } : null);
+      }
+    } else if (!gateSelectionLocked && activeGates.length > 0) {
+      const top = activeGates[0];
+      if (!gateSelection || gateSelection.kind !== 'live' || gateSelection.eventId !== top.event_id) {
+        setGateSelection({ kind: 'live', scope: top.scope, targetId: top.target_id, eventId: top.event_id });
+      }
+    }
+  }, [activeGates, sortedReceipts, gateSelection, gateSelectionLocked, gateCopy, relay.handoff.receiptFailed, relay.handoff.receiptPassed, relay.handoff.scopes]);
 
   // A live view ends with the Terminal tab. Its call is deselected, so opening it again asks afresh
   // whether it still runs instead of following a call that ended meanwhile.
@@ -332,7 +401,7 @@ export function BottomDock({
     if (loadLiveOutput && liveCall?.id === call.eventId) {
       if (!liveCall.live) return <p className="bottom-dock__muted">{relay.handoff.loading}</p>;
       return (
-        <LiveCallOutput key={call.eventId} mode="call" enabled locale={locale}
+        <LiveCallOutput key={call.eventId} mode="call" enabled locale={locale} compactHeader
           load={(offset, raw) => loadLiveOutput(call.eventId, offset, raw)} />
       );
     }
@@ -375,7 +444,6 @@ export function BottomDock({
   function timelinePanel() {
     return (
       <>
-        <p className="bottom-dock__note">{copy.timelineLimit(LIVE_EVENT_LIMIT)}</p>
         {events.length ? (
           <ol ref={timeline} className="bottom-dock__scroll bottom-dock__timeline" aria-label={messages.inspector.eventLogAria}
             onScroll={(event) => {
@@ -408,7 +476,6 @@ export function BottomDock({
   function terminalPanel() {
     return (
       <>
-        <p className="bottom-dock__note">{copy.terminalNote(LIVE_EVENT_LIMIT)}</p>
         {calls.length ? (
           <div className="bottom-dock__terminal">
             <ul className="bottom-dock__scroll bottom-dock__calls">
@@ -433,35 +500,110 @@ export function BottomDock({
   }
 
   function gatesPanel() {
+    const resolvedLive = gateSelection?.kind === 'live'
+      ? activeGates.find(
+          (g) => g.scope === gateSelection.scope && g.target_id === gateSelection.targetId && g.event_id === gateSelection.eventId,
+        ) ?? (!gateSelectionLocked ? activeGates[0] : undefined)
+      : (!gateSelectionLocked ? activeGates[0] : undefined);
+    const resolvedReceipt = resolvedLive
+      ? undefined
+      : gateSelection?.kind === 'receipt'
+        ? sortedReceipts.find((r) => r.event_id === gateSelection.eventId) ?? sortedReceipts[0]
+        : sortedReceipts[0];
+
+    const hasItems = activeGates.length > 0 || sortedReceipts.length > 0;
+    const detailSummary = resolvedReceipt ? testSummary(resolvedReceipt.output_tail) : null;
+
     return (
       <>
-        <p className="bottom-dock__note">{copy.gatesNote}</p>
-        {receipts && receipts.length ? (
-          <ul className="bottom-dock__scroll bottom-dock__receipts">
-            {[...receipts].reverse().map((receipt) => {
-              const passed = receipt.exit_code === 0;
-              const environmentError = receipt.environment_error;
-              return (
-                <li data-field="receipt" data-passed={passed} key={receipt.event_id} className="bottom-dock__receipt"
-                  data-gate-environment-error={environmentError ? 'true' : undefined}>
-                  <p>
-                    <strong className={passed ? 'bottom-dock__pass' : 'bottom-dock__fail'}>
-                      {passed ? relay.handoff.receiptPassed : relay.handoff.receiptFailed}
-                    </strong>
-                    {` · ${relay.handoff.scopes[receipt.scope]} `}<code>{receipt.target_id}</code>
-                    {` · ${environmentError ? relay.handoff.couldNotRun(environmentError) : relay.handoff.exitCode(receipt.exit_code)} · ${formatDurationSec(receipt.duration_sec, locale)}`}
+        <span className="bottom-dock__sr-only" role="status" aria-live="polite">{gateAnnouncement}</span>
+        {hasItems ? (
+          <div className="bottom-dock__terminal bottom-dock__gates" data-detail-open={gateDetailOpen ? 'true' : 'false'}>
+            <ul className="bottom-dock__scroll bottom-dock__calls bottom-dock__gate-list">
+              {activeGates.map((gate) => {
+                const selected = resolvedLive?.scope === gate.scope
+                  && resolvedLive.target_id === gate.target_id
+                  && resolvedLive.event_id === gate.event_id;
+                return (
+                  <li key={`live-${gate.scope}-${gate.target_id}-${gate.event_id}`} data-field="gate-live-row">
+                    <button type="button" className="bottom-dock__call bottom-dock__gate-row"
+                      aria-pressed={selected}
+                      onClick={() => {
+                        setGateSelection({ kind: 'live', scope: gate.scope, targetId: gate.target_id, eventId: gate.event_id });
+                        setGateSelectionLocked(true);
+                        setGateDetailOpen(true);
+                      }}>
+                      <span className="bottom-dock__gate-live-dot" aria-hidden="true" />
+                      <strong className="bottom-dock__gate-live-label">{gateCopy.running}</strong>
+                      <span>{relay.handoff.scopes[gate.scope]}</span>
+                      <code>{gate.target_id}</code>
+                      <span>{`${gate.index}/${gate.total}`}</span>
+                      <code className="bottom-dock__gate-cmd">{gate.command}</code>
+                    </button>
+                  </li>
+                );
+              })}
+              {sortedReceipts.map((receipt) => {
+                const passed = receipt.exit_code === 0;
+                const environmentError = receipt.environment_error;
+                const selected = resolvedReceipt?.event_id === receipt.event_id;
+                return (
+                  <li data-field="receipt" data-passed={passed} key={receipt.event_id}
+                    data-gate-environment-error={environmentError ? 'true' : undefined}>
+                    <button type="button" className="bottom-dock__call bottom-dock__gate-row"
+                      aria-pressed={selected}
+                      onClick={() => {
+                        setGateSelection({ kind: 'receipt', eventId: receipt.event_id });
+                        setGateSelectionLocked(true);
+                        setGateDetailOpen(true);
+                      }}>
+                      <strong className={passed ? 'bottom-dock__pass' : 'bottom-dock__fail'}>
+                        {passed ? relay.handoff.receiptPassed : relay.handoff.receiptFailed}
+                      </strong>
+                      <span>{relay.handoff.scopes[receipt.scope]}</span>
+                      <code>{receipt.target_id}</code>
+                      <span>{environmentError ? relay.handoff.couldNotRun(environmentError) : relay.handoff.exitCode(receipt.exit_code)}</span>
+                      <span>{formatDurationSec(receipt.duration_sec, locale)}</span>
+                      <code className="bottom-dock__gate-cmd">{receipt.command}</code>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="bottom-dock__scroll bottom-dock__artifact bottom-dock__gate-detail" data-field="gate-detail">
+              <button type="button" className="bottom-dock__gate-back" onClick={() => setGateDetailOpen(false)}>
+                {gateCopy.backToList}
+              </button>
+              {resolvedLive ? (
+                <div className="bottom-dock__gate-live-wrap">
+                  <p className="bottom-dock__gate-detail-meta">
+                    <span>{relay.handoff.scopes[resolvedLive.scope]}</span>{' '}
+                    <code>{resolvedLive.target_id}</code>
                   </p>
-                  <code className="bottom-dock__command">{receipt.command}</code>
-                  {receipt.output_tail ? (
-                    <details>
-                      <summary>{relay.handoff.outputTail}</summary>
-                      <pre className="bottom-dock__text">{receipt.output_tail}</pre>
-                    </details>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
+                  <LiveGate runId={runId} gate={resolvedLive} locale={locale}
+                    nowSec={nowSec ?? Date.now() / 1000} loadLog={loadGateLog} fillHeight />
+                </div>
+              ) : resolvedReceipt ? (
+                <div className="bottom-dock__gate-receipt-detail">
+                  <p className="bottom-dock__gate-detail-meta">
+                    <strong className={resolvedReceipt.exit_code === 0 ? 'bottom-dock__pass' : 'bottom-dock__fail'}>
+                      {resolvedReceipt.exit_code === 0 ? relay.handoff.receiptPassed : relay.handoff.receiptFailed}
+                    </strong>
+                    {` · ${relay.handoff.scopes[resolvedReceipt.scope]} `}<code>{resolvedReceipt.target_id}</code>
+                    {` · ${resolvedReceipt.environment_error
+                      ? relay.handoff.couldNotRun(resolvedReceipt.environment_error)
+                      : relay.handoff.exitCode(resolvedReceipt.exit_code)} · ${formatDurationSec(resolvedReceipt.duration_sec, locale)}`}
+                  </p>
+                  <code className="bottom-dock__command">{resolvedReceipt.command}</code>
+                  {detailSummary ? <p className="bottom-dock__gate-summary">{detailSummary}</p> : null}
+                  {resolvedReceipt.output_tail ? (
+                    <pre className="bottom-dock__text bottom-dock__gate-tail" tabIndex={0} role="region"
+                      aria-label={relay.handoff.outputTail}>{resolvedReceipt.output_tail}</pre>
+                  ) : <p className="bottom-dock__muted">{gateCopy.noOutput}</p>}
+                </div>
+              ) : null}
+            </div>
+          </div>
         ) : receiptsFailed ? <p className="bottom-dock__muted">{copy.gatesFailed}</p>
           : receipts === null ? <p className="bottom-dock__muted">{relay.handoff.loading}</p>
             : <p className="bottom-dock__muted" data-field="receipts">{relay.handoff.noReceipts}</p>}
@@ -473,13 +615,20 @@ export function BottomDock({
     const current = relayState?.runId === runId ? relayState : null;
     return (
       <>
-        <p className="bottom-dock__note">{copy.relayNote}</p>
         {current?.timeline ? <RelaySwimlanes locale={locale} timeline={current.timeline} />
           : !loadRelayTimeline || current ? <p className="bottom-dock__error" role="alert">{copy.relayFailed}</p>
             : <p className="bottom-dock__muted" role="status">{relay.handoff.loading}</p>}
       </>
     );
   }
+
+  const activeNote = tab === 'timeline'
+    ? copy.timelineLimit(LIVE_EVENT_LIMIT)
+    : tab === 'terminal'
+      ? copy.terminalNote(LIVE_EVENT_LIMIT)
+      : tab === 'gates'
+        ? copy.gatesNote
+        : copy.relayNote;
 
   const latestItem = latest ? describe(latest) : null;
   const latestSummary = !signOff && latestItem?.rawDetail && latestItem.rawDetail !== latestItem.summary
@@ -513,19 +662,28 @@ export function BottomDock({
       </div>
       {open ? (
         <div id={`${id}-body`} className="bottom-dock__body">
-          <div className="bottom-dock__tabs" role="tablist" aria-label={copy.tabsAria}>
-            {DOCK_TABS.map((item) => (
-              <button key={item} type="button" role="tab" id={`${id}-tab-${item}`} aria-selected={item === tab}
-                ref={(button: HTMLButtonElement | null) => {
-                  if (button) tabButtons.set(item, button);
-                  else tabButtons.delete(item);
-                }}
-                aria-controls={`${id}-panel`} data-tab={item} className="bottom-dock__tab" onClick={() => choose(item)}>
-                {copy.tabs[item]}
-              </button>
-            ))}
+          <div className="bottom-dock__tabs-bar">
+            <div className="bottom-dock__tabs" role="tablist" aria-label={copy.tabsAria}>
+              {DOCK_TABS.map((item) => (
+                <button key={item} type="button" role="tab" id={`${id}-tab-${item}`} aria-selected={item === tab}
+                  ref={(button: HTMLButtonElement | null) => {
+                    if (button) tabButtons.set(item, button);
+                    else tabButtons.delete(item);
+                  }}
+                  aria-controls={`${id}-panel`} data-tab={item} className="bottom-dock__tab" onClick={() => choose(item)}>
+                  {copy.tabs[item]}
+                  {item === 'gates' && activeGates.length > 0 ? (
+                    <span className="bottom-dock__tab-count" aria-label={gateCopy.runningBadge(activeGates.length)}>
+                      {activeGates.length}
+                    </span>
+                  ) : null}
+                </button>
+              ))}
+            </div>
+            <p id={`${id}-note`} className="bottom-dock__note" title={activeNote}>{activeNote}</p>
           </div>
-          <div id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-tab-${tab}`} data-tab={tab} className="bottom-dock__panel">
+          <div id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-tab-${tab}`} aria-describedby={`${id}-note`}
+            data-tab={tab} className="bottom-dock__panel">
             {tab === 'timeline' ? timelinePanel() : tab === 'terminal' ? terminalPanel()
               : tab === 'gates' ? gatesPanel() : relayPanel()}
           </div>

@@ -2,7 +2,7 @@ import { act, Children, createElement, isValidElement, type ReactElement, type R
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
-import { ApiError, type GateReceipt, type RelayTimelineResponse, type RunArtifactResponse } from '../../api/client';
+import { ApiError, type GateLiveLog, type GateReceipt, type RelayTimelineResponse, type RunArtifactResponse } from '../../api/client';
 import type { LiveOutputChunk } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { parseHash } from '../../lib/hashRoute';
@@ -160,8 +160,13 @@ describe('expanded dock', () => {
     expect(rows[0][0]).toContain(relay.handoff.scopes.milestone);
     expect(rows[0][0]).toContain('M1');
     expect(rows[0][0]).toContain('2.5s');
-    expect(rows[0][0]).toContain('tail 11');
+    // The newest receipt is auto-selected in the right detail pane, which renders its output tail.
+    expect(html).toContain('tail 11');
     expect(rows[1][0]).toContain(relay.handoff.receiptPassed);
+    // Right-aligned note sits in the tabs header and is linked via aria-describedby on the tabpanel.
+    const noteMatch = /<p id="([^"]+)" class="bottom-dock__note"[^>]*>([^<]+)<\/p>/.exec(html);
+    expect(noteMatch?.[2]).toBe(copy.gatesNote);
+    expect(html).toContain(`aria-describedby="${noteMatch?.[1]}"`);
   });
 
   test('a startup failure names its reason instead of the exit code, while a normal 127 failure keeps it', () => {
@@ -793,6 +798,53 @@ describe('dock interactions', () => {
       expect(dock.one((el) => el.getAttribute('data-call') === '2').getAttribute('aria-pressed')).toBe('true');
       expect(dock.container.textContent).toContain('Saved reply');
       expect(collectElements(dock.container, (el) => el.getAttribute('data-field') === 'live-output')).toEqual([]);
+    });
+
+    test('gates tab shows running gate live output in the detail pane and hands off seamlessly to its receipt', async () => {
+      vi.useFakeTimers();
+      const log: GateLiveLog = {
+        run_id: 'run-abc123', log_key: 'task-T1-k-1', text: 'running test_one...\n', size: 20,
+        truncated: false, finished: false, exit_code: null,
+      };
+      const loadGateLog = vi.fn().mockResolvedValue(log);
+      const liveSnapshot: LiveRunSnapshot = {
+        ...snapshot,
+        tasks: [{ id: 'T1', status: 'GATE_CHECKING' }],
+        events: [
+          ...snapshot.events,
+          {
+            id: 10, kind: 'gate_started', created_at: 200,
+            payload_json: JSON.stringify({
+              scope: 'task', target_id: 'T1', index: 1, total: 2,
+              command: 'pytest -q', timeout_sec: 120, log_key: 'task-T1-k-1',
+            }),
+          },
+        ],
+      };
+      const dock = await renderDock(
+        { [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'gates' },
+        { snapshot: liveSnapshot, receipts: [receipt(5, 0)], loadGateLog, nowSec: 215 },
+      );
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+      expect(loadGateLog).toHaveBeenCalledWith('run-abc123', 'task-T1-k-1');
+      // Running count badge appears on the Gates tab button.
+      const gatesTab = dock.one((el) => el.getAttribute('role') === 'tab' && el.getAttribute('data-tab') === 'gates');
+      expect(gatesTab.textContent).toContain('1');
+      // Live gate row is pinned above completed receipts and its live output appears in the detail pane.
+      const detail = dock.one((el) => el.getAttribute('data-field') === 'gate-detail');
+      expect(detail.textContent).toContain('pytest -q');
+      expect(detail.textContent).toContain('running test_one...');
+
+      // When the running gate finishes and its receipt arrives, selection stays on that receipt without jumping.
+      const completedReceipt = receipt(11, 0, { command: 'pytest -q', output_tail: '1 passed in 15.2s' });
+      await dock.rerender({
+        snapshot: { ...liveSnapshot, tasks: [{ id: 'T1', status: 'PASSED' }] },
+        receipts: [receipt(5, 0), completedReceipt],
+      });
+      const updatedDetail = dock.one((el) => el.getAttribute('data-field') === 'gate-detail');
+      expect(updatedDetail.textContent).toContain('1 passed in 15.2s');
+      expect(dock.one((el) => el.getAttribute('role') === 'status').textContent).toContain('T1');
     });
   });
 });

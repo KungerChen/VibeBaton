@@ -16,6 +16,32 @@
   gap: 0.25rem 0.5rem;
 }
 
+.live-call-output__head--compact {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.live-call-output__head-identity {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.live-call-output__meta--inline {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-call-output__state-pill {
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
 .live-call-output__head :is(h3, h4) {
   margin: 0;
   color: var(--text-strong);

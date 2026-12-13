@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { GateLiveLog, GateReceipt } from '../../api/client';
 import { formatDurationSec } from '../../engine/liveClock';
-import { GateActivity, LiveGateView, pollGateLog, runningGate, testSummary } from './GateActivity';
+import type { LiveRunSnapshot } from '../../types/graph';
+import { GateActivity, LiveGateView, pollGateLog, runningGate, runningGates, testSummary } from './GateActivity';
 
 const started = (id: number, scope: string, target: string, index = 1, total = 1) => ({
   id, kind: 'gate_started', created_at: 1000,
@@ -24,6 +25,63 @@ describe('runningGate', () => {
     expect(runningGate(events, [receipt(4, 'M1')], 'milestone', 'M1')).toBeNull();
     expect(runningGate(events, [receipt(4, 'M2')], 'milestone', 'M1')).toMatchObject({ event_id: 2 });
     expect(runningGate(events, null, 'milestone', 'M9')).toBeNull();
+  });
+});
+
+describe('runningGates', () => {
+  const snapshotOf = (
+    overrides: Partial<LiveRunSnapshot> = {},
+  ): LiveRunSnapshot => ({
+    run: { id: 'run-1', status: 'RUNNING' },
+    milestones: [],
+    tasks: [],
+    quotas: [],
+    events: [],
+    ...overrides,
+  });
+
+  test('collects concurrent running tasks, active milestones, and final gate newest first, excluding closed ones', () => {
+    const events = [
+      started(1, 'task', 'T1', 1, 2),
+      started(2, 'task', 'T2', 1, 1),
+      started(3, 'milestone', 'M1', 1, 1),
+      started(4, 'task', 'T_DONE', 1, 1),
+      { id: 5, kind: 'final_gate_started', created_at: 1005 },
+      started(6, 'final', 'run-1', 1, 2),
+    ];
+    const snapshot = snapshotOf({
+      run: { id: 'run-1', status: 'READY_FOR_FINAL_GATE' },
+      tasks: [
+        { id: 'T1', status: 'GATE_CHECKING' },
+        { id: 'T2', status: 'GATE_CHECKING' },
+        { id: 'T_DONE', status: 'PASSED' },
+      ],
+      milestones: [
+        { id: 'M1', status: 'RUNNING' },
+      ],
+      events,
+    });
+    const receipts: GateReceipt[] = [
+      { ...receipt(7, 'T2', 0), scope: 'task' },
+    ];
+    expect(runningGates(snapshot, receipts).map((g) => `${g.scope}:${g.target_id}:${g.event_id}`)).toEqual([
+      'final:run-1:6',
+      'milestone:M1:3',
+      'task:T1:1',
+    ]);
+  });
+
+  test('closes a final gate once final_gate_failed or final_gate_approved lands after it', () => {
+    const events = [
+      { id: 5, kind: 'final_gate_started', created_at: 1005 },
+      started(6, 'final', 'run-1', 1, 2),
+      { id: 8, kind: 'final_gate_failed', created_at: 1008 },
+    ];
+    const snapshot = snapshotOf({
+      run: { id: 'run-1', status: 'READY_FOR_FINAL_GATE' },
+      events,
+    });
+    expect(runningGates(snapshot, [])).toEqual([]);
   });
 });
 

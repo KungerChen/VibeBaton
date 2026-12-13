@@ -8,9 +8,9 @@ const scope = (in_milestone: number, later_milestones: number, later_tasks: numb
 
 describe('formatBlockedScope', () => {
   test('says what waits in this milestone and after it, in Chinese', () => {
-    expect(formatBlockedScope(scope(3, 2, 7), 'zh')).toBe('卡住本里程碑 3 个任务，后面还有 2 个里程碑、7 个任务在等');
-    expect(formatBlockedScope(scope(0, 2, 7), 'zh')).toBe('后面还有 2 个里程碑、7 个任务在等');
-    expect(formatBlockedScope(scope(3, 0, 0), 'zh')).toBe('卡住本里程碑 3 个任务');
+    expect(formatBlockedScope(scope(3, 2, 7), 'zh')).toBe('阻塞本里程碑 3 个任务，后续还有 2 个里程碑、7 个任务等待执行');
+    expect(formatBlockedScope(scope(0, 2, 7), 'zh')).toBe('后续还有 2 个里程碑、7 个任务等待执行');
+    expect(formatBlockedScope(scope(3, 0, 0), 'zh')).toBe('阻塞本里程碑 3 个任务');
   });
 
   test('says the same in English, in ASCII only', () => {
@@ -26,7 +26,7 @@ describe('formatBlockedScope', () => {
   test('uses the singular for one, and leaves out a part that counts nothing', () => {
     expect(formatBlockedScope(scope(1, 1, 1), 'en')).toBe('Holds up 1 task in this milestone, plus 1 later milestone with 1 task.');
     expect(formatBlockedScope(scope(0, 1, 0), 'en')).toBe('Holds up 1 later milestone.');
-    expect(formatBlockedScope(scope(0, 1, 0), 'zh')).toBe('后面还有 1 个里程碑在等');
+    expect(formatBlockedScope(scope(0, 1, 0), 'zh')).toBe('后续还有 1 个里程碑等待执行');
   });
 
   test.each(['en', 'zh'] as const)('says nothing when all three are zero or the count is missing (%s)', (locale) => {
