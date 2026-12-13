@@ -497,7 +497,7 @@ describe('GuidedDecisionModal', () => {
     const html = markup();
     expect(html).toContain('OOXML 编解码用例批量编写');
     expect(html).toContain('门禁已通过');
-    expect(html).toContain('范围限制：任务要求超出了本任务允许修改的文件范围');
+    expect(html).toContain('范围限制：任务需求超出允许修改的文件范围');
     expect(html).toContain('按当前白名单放行');
     expect(html).toContain('tests/cases/ooxml/ooxml_*.json');
     expect(html).not.toContain("Task(s) [&#x27;M1-T05&#x27;]");
@@ -506,11 +506,11 @@ describe('GuidedDecisionModal', () => {
   test.each([
     ['en', AUTH_OPEN_DECISION, 'Claude Code login has expired: run <code>claude auth login</code> in a terminal, then continue'],
     ['zh', { ...AUTH_OPEN_DECISION, provider: 'anthropic_http', login_cmd: null, api_key_env: 'ANTHROPIC_API_KEY' },
-      'Anthropic API 登录已失效：检查 ANTHROPIC_API_KEY 后点继续'],
+      'Anthropic API 登录已失效：请检查 ANTHROPIC_API_KEY 后点击「继续」'],
     ['en', { ...AUTH_OPEN_DECISION, provider: 'my_custom_cli', login_cmd: null, api_key_env: null },
       'my_custom_cli login has expired: sign in again, then continue'],
     ['zh', { ...AUTH_OPEN_DECISION, provider: 'my_custom_cli', login_cmd: null, api_key_env: null },
-      'my_custom_cli 登录已失效：重新登录后点继续'],
+      'my_custom_cli 登录已失效：请重新登录后点击「继续」'],
   ] as const)('shows the sign-in notice of an auth-expired decision (%s)', async (locale, decision, notice) => {
     await mount(decisionProps({
       locale,
@@ -524,7 +524,7 @@ describe('GuidedDecisionModal', () => {
 
   test.each([
     ['en', 'The gate command npm test could not start (FileNotFoundError: missing shell). Fix the cause, then continue.'],
-    ['zh', '门禁命令 npm test 没能启动（FileNotFoundError: missing shell），排除原因后点继续。'],
+    ['zh', '门禁命令 npm test 启动失败（FileNotFoundError: missing shell），请排除故障后点击「继续」。'],
   ] as const)('shows the gate environment error notice (%s)', async (locale, notice) => {
     await mount(decisionProps({
       locale,
@@ -539,7 +539,7 @@ describe('GuidedDecisionModal', () => {
 
   test.each([
     ['en', 'Holds up 3 tasks in this milestone, plus 2 later milestones with 7 tasks.'],
-    ['zh', '卡住本里程碑 3 个任务，后面还有 2 个里程碑、7 个任务在等'],
+    ['zh', '阻塞本里程碑 3 个任务，后续还有 2 个里程碑、7 个任务等待执行'],
   ] as const)('says how much work the task decision holds up, from the snapshot count of its own decision (%s)', async (locale, sentence) => {
     const decisionBlocking = {
       'decision-1': { in_milestone: 3, later_milestones: 2, later_tasks: 7 },

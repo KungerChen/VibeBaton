@@ -339,9 +339,9 @@ describe('DecisionInbox', () => {
 
   test.each([
     ['en', 'claude_sub', 'claude auth login', null, 'Claude Code login has expired: run claude auth login in a terminal, then continue'],
-    ['zh', 'anthropic_http', null, 'ANTHROPIC_API_KEY', 'Anthropic API 登录已失效：检查 ANTHROPIC_API_KEY 后点继续'],
+    ['zh', 'anthropic_http', null, 'ANTHROPIC_API_KEY', 'Anthropic API 登录已失效：请检查 ANTHROPIC_API_KEY 后点击「继续」'],
     ['en', 'my_custom_cli', null, null, 'my_custom_cli login has expired: sign in again, then continue'],
-    ['zh', 'my_custom_cli', null, null, 'my_custom_cli 登录已失效：重新登录后点继续'],
+    ['zh', 'my_custom_cli', null, null, 'my_custom_cli 登录已失效：请重新登录后点击「继续」'],
   ] as const)('shows the sign-in notice for an auth-expired item in %s', async (locale, provider, loginCmd, apiKeyEnv, notice) => {
     const item = makeItem('waiting_human', 'run-20261129-ff1122', { stage: 'build', milestone_id: 'M1', task_id: 'T2' }, {
       reason: 'auth_expired', provider, login_cmd: loginCmd, api_key_env: apiKeyEnv,
@@ -359,7 +359,7 @@ describe('DecisionInbox', () => {
 
   test.each([
     ['en', 'The gate command npm test could not start (FileNotFoundError: missing shell). Fix the cause, then continue.'],
-    ['zh', '门禁命令 npm test 没能启动（FileNotFoundError: missing shell），排除原因后点继续。'],
+    ['zh', '门禁命令 npm test 启动失败（FileNotFoundError: missing shell），请排除故障后点击「继续」。'],
   ] as const)('shows the gate environment error notice in %s', async (locale, notice) => {
     const item = makeItem('waiting_human', 'run-20261129-ff5566', { stage: 'build', milestone_id: 'M1', task_id: 'T2' }, {
       reason: 'gate_environment_error', command: 'npm test', environment_error: 'FileNotFoundError: missing shell',
@@ -376,7 +376,7 @@ describe('DecisionInbox', () => {
 
   test.each([
     ['en', 'Holds up 3 tasks in this milestone, plus 2 later milestones with 7 tasks.'],
-    ['zh', '卡住本里程碑 3 个任务，后面还有 2 个里程碑、7 个任务在等'],
+    ['zh', '阻塞本里程碑 3 个任务，后续还有 2 个里程碑、7 个任务等待执行'],
   ] as const)('says under an item how much work it holds up, and nothing for zero or missing counts (%s)', async (locale, sentence) => {
     const target = { stage: 'build', milestone_id: 'M1', task_id: 'T2' } as const;
     const items = [

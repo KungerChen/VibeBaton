@@ -115,14 +115,14 @@ const DEFAULT_OPTIONS: readonly GuidedDecisionOption[] = [
     label_en: 'Approve',
     label_zh: '批准',
     hint_en: 'Accept this direction and let the team continue.',
-    hint_zh: '同意继续推进，让团队按当前范围和你的备注往下执行。',
+    hint_zh: '同意继续推进，按当前范围及所填备注执行。',
   },
   {
     id: 'reject',
     label_en: 'Reject',
     label_zh: '拒绝',
     hint_en: 'The whole run pauses here, not just this task. To change the task split or file scope, stop and replan.',
-    hint_zh: '整条运行会暂停在这里，不只是这个任务。要调整任务拆分或白名单，可以停止并重新规划。',
+    hint_zh: '整次运行将在此暂停，不仅限于当前任务。如需调整任务拆分或白名单，可停止并重新规划。',
   },
 ];
 
@@ -137,9 +137,9 @@ export const PLAN_AMENDMENT_OPTIONS: readonly GuidedDecisionOption[] = [
   {
     id: 'reject',
     label_en: 'Hold (pauses the whole run)',
-    label_zh: '暂不放行（暂停整条运行）',
+    label_zh: '暂不放行（暂停整次运行）',
     hint_en: 'The whole run pauses here, not just this task. To widen the allowed paths or split tasks differently, use Stop & replan afterward.',
-    hint_zh: '整条运行会暂停在这里，不只是这个任务。要扩大白名单或重拆任务，之后可点「停止并重新规划」回蓝图调整。',
+    hint_zh: '整次运行将在此暂停，不仅限于当前任务。如需扩大白名单或重新拆分任务，随后可点击「停止并重新规划」返回蓝图调整。',
   },
 ];
 

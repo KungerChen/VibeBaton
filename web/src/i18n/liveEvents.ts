@@ -14,14 +14,14 @@ const AUTH_FALLBACK_SUMMARY = {
 
 const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   run_created: { en: 'Run Created', zh: '创建运行' },
-  guided_launch_selection: { en: 'Launch Selection', zh: '已记录发车配置' },
+  guided_launch_selection: { en: 'Launch Selection', zh: '已记录启动配置' },
   daemon_spawned: { en: 'Daemon Started', zh: '守护进程已启动' },
   daemon_spawn_failed: { en: 'Daemon Start Failed', zh: '守护进程启动失败' },
   executor_recovered: { en: 'Executor Interrupted', zh: '执行进程中断' },
   plan_generated: { en: 'Plan Generated', zh: '生成计划' },
   plan_registered: { en: 'Plan Registered', zh: '注册任务图' },
-  plan_lint_reported: { en: 'Plan check completed', zh: '计划体检完成' },
-  plan_lint_failed: { en: 'Plan check failed', zh: '计划体检出错' },
+  plan_lint_reported: { en: 'Plan check completed', zh: '计划检查完成' },
+  plan_lint_failed: { en: 'Plan check failed', zh: '计划检查失败' },
   role_invoked: { en: 'Role Invoked', zh: '调用角色' },
   role_completed: { en: 'Role Completed', zh: '角色完成' },
   task_allocated: MODEL_ALLOCATED_LABEL,
@@ -41,7 +41,7 @@ const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   whitelist_violation: { en: 'Whitelist Reverted', zh: '越界回滚' },
   quota_rate_limited: { en: 'Quota Cooldown', zh: '限流冷却' },
   quota_cooldown_wait: { en: 'Waiting for Quota', zh: '等待配额恢复' },
-  quota_waiting_until_reset: { en: 'Waiting Until Reset', zh: '停到配额重置' },
+  quota_waiting_until_reset: { en: 'Waiting Until Reset', zh: '暂停至配额重置' },
   milestone_passed: { en: 'Milestone Passed', zh: '里程碑通过' },
   milestone_rejected: { en: 'Milestone Rejected', zh: '里程碑退回' },
   review_known_limitations: { en: 'Known Limitations Noted', zh: '记录已知限制' },
@@ -163,8 +163,8 @@ const FALLBACK_SUMMARY_BY_KIND: Record<string, { en: string; zh: string }> = {
   run_failed: { en: 'Run failed', zh: '运行失败' },
   plan_generated: { en: 'Execution plan saved', zh: '执行计划已生成' },
   plan_registered: { en: 'Execution plan registered', zh: '执行计划已注册' },
-  plan_lint_reported: { en: 'Plan check recorded its findings', zh: '计划体检已记录发现' },
-  plan_lint_failed: { en: 'Plan check could not run', zh: '计划体检未能执行' },
+  plan_lint_reported: { en: 'Plan check recorded its findings', zh: '计划检查已记录结果' },
+  plan_lint_failed: { en: 'Plan check could not run', zh: '计划检查未能执行' },
   run_created: { en: 'Run initialized', zh: '运行已初始化' },
   task_exec_error: { en: 'Worker execution failed', zh: '执行器运行异常' },
   ready_for_final_gate: { en: 'All milestones passed; awaiting final gate sign-off', zh: '全部里程碑通过，等待 L0 终审合入' },
@@ -190,12 +190,12 @@ const AUTO_APPLY_SKIP_REASONS: Record<string, { en: string; zh: string }> = {
   superseded: { en: 'the diagnosis belongs to an earlier failure', zh: '诊断属于更早的一次失败' },
   undetermined: { en: 'the cause is unclear', zh: '原因无法判定' },
   no_action: { en: 'the diagnosis suggested no action', zh: '诊断没有给出处置建议' },
-  requires_confirmation: { en: 'this action always needs your confirmation', zh: '该处置始终需要你确认' },
+  requires_confirmation: { en: 'this action always needs your confirmation', zh: '该处置始终需要人工确认' },
   category_mismatch: { en: 'the action does not fit the failure category', zh: '处置与失败类别不符' },
   path_not_in_out_of_scope_tests: { en: 'a file is not a failing test outside the allowed paths', zh: '有文件不在白名单外的失败测试中' },
   not_timed_out: { en: 'the last gate run did not time out', zh: '最近一次门禁没有超时' },
   retry_rejected: { en: 'the retry was refused', zh: '重试被拒绝' },
-  already_applied: { en: 'this action was already applied for this failure', zh: '本次失败已执行过这项处置' },
+  already_applied: { en: 'this action was already applied for this failure', zh: '本次失败已执行过该处置' },
 };
 
 const ENGINE_UNDER_SETTING = {
@@ -268,7 +268,7 @@ function formatFailureEvent(kind: string, locale: Locale, payload: unknown): For
     case 'gate_timeout_extended': {
       const seconds = data.timeout_sec;
       if (typeof seconds !== 'number') return withAttribution(FALLBACK_SUMMARY_BY_KIND[kind][locale]);
-      return withAttribution(en ? `Gate timeout extended to ${seconds} seconds` : `门禁超时已延长到 ${seconds} 秒`);
+      return withAttribution(en ? `Gate timeout extended to ${seconds} seconds` : `门禁超时已延长至 ${seconds} 秒`);
     }
     case 'failure_auto_apply_skipped': {
       const head = FALLBACK_SUMMARY_BY_KIND[kind][locale];
@@ -276,7 +276,7 @@ function formatFailureEvent(kind: string, locale: Locale, payload: unknown): For
       return { summary: detail ? (en ? `${head}: ${detail}` : `${head}：${detail}`) : head };
     }
     case 'failure_retried': {
-      const startedBy = auto ? attribution : (en ? 'Started by you' : '由你发起');
+      const startedBy = auto ? attribution : (en ? 'Started by you' : '手动发起');
       if (data.mode === 'handoff') {
         return { summary: [FALLBACK_SUMMARY_BY_KIND.manual_handoff_returned[locale], startedBy].join(' · ') };
       }
@@ -461,7 +461,7 @@ export function formatLiveEventMessage(
     const target = provider || '当前供应方';
     const atClock = resetClock ? `（预计 ${resetClock} 重置）` : '';
     return {
-      summary: `无可用备用，休眠 ${duration} 等待 ${target} 配额重置${atClock}`,
+      summary: `无可用备用供应方，休眠 ${duration} 等待 ${target} 配额重置${atClock}`,
     };
   }
   if (kind === 'quota_rate_limited') {

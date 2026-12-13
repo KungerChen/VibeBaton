@@ -1983,7 +1983,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
           </div>
         ) : null}
         {shownStep === 'setup' && !session && (guidedSession.loading || apiMode === null) ? (
-          <p className="guided-workbench__hint" role="status">{locale === 'zh' ? '正在加载会话……' : 'Loading session…'}</p>
+          <p className="guided-workbench__hint" role="status">{locale === 'zh' ? '正在加载会话…' : 'Loading session…'}</p>
         ) : null}
         {shownStep === 'setup' && setupMounted && !setupShown ? (
           <p className="guided-workbench__hint" role="status">{copy.m3.readiness.checkingHint}</p>
@@ -2133,16 +2133,16 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
             ) : null}
             {!viewingOther && stopPending && !stopBusy && !stale ? (
               <div className="guided-workbench__notice" role="status">
-                <span>{locale === 'zh' ? '停止请求已提交，需确认运行完成停止后才能重新规划。' : 'The stop was requested. Confirm it has settled before replanning.'}</span>
+                <span>{locale === 'zh' ? '停止请求已提交，请确认运行已完全停止后再重新规划。' : 'The stop was requested. Confirm it has settled before replanning.'}</span>
                 <button type="button" className="guided-workbench__button" data-primary={primaryTarget === 'retry_stop' ? 'true' : undefined}
                   onClick={() => void stopAndReplan()}>
-                  {locale === 'zh' ? '重试确认停止' : 'Retry stop'}
+                  {locale === 'zh' ? '重新确认停止' : 'Retry stop'}
                 </button>
               </div>
             ) : null}
             {!viewingOther && confirmingStop && !stale && !stopBusy ? (
               <div className="guided-workbench__notice" role="group" data-confirm-open="true" aria-label={copy.m3.failed.replan}>
-                <span>{locale === 'zh' ? '停止这次运行并回到蓝图？回到蓝图后会附上这次运行的摘要和出错的任务，供重新规划。' : 'Stop this run and return to the blueprint? The blueprint step will show this run\'s summary and failed tasks for replanning.'}</span>
+                <span>{locale === 'zh' ? '停止当前运行并返回蓝图？返回后将附上本次运行摘要及失败任务，供重新规划。' : 'Stop this run and return to the blueprint? The blueprint step will show this run\'s summary and failed tasks for replanning.'}</span>
                 <button type="button" className="guided-workbench__button guided-workbench__button--primary"
                   data-primary={primaryTarget === 'confirm_stop' ? 'true' : undefined} onClick={() => void stopAndReplan()}>
                   {copy.m3.failed.replan}
@@ -2465,7 +2465,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                       onClick={() => setConfirmingStop(true)}>{copy.m3.failed.replan}</button>
                   </div>
                   {confirmingStop ? <div role="group" data-confirm-open="true" aria-label={copy.m3.failed.replan}>
-                    <span>{locale === 'zh' ? '停止这次运行并回到蓝图？回到蓝图后会附上这次运行的摘要和出错的任务，供重新规划。' : 'Stop this run and return to the blueprint? The blueprint step will show this run\'s summary and failed tasks for replanning.'}</span>{' '}
+                    <span>{locale === 'zh' ? '停止当前运行并返回蓝图？返回后将附上本次运行摘要及失败任务，供重新规划。' : 'Stop this run and return to the blueprint? The blueprint step will show this run\'s summary and failed tasks for replanning.'}</span>{' '}
                     <button type="button" className="guided-workbench__button" onClick={() => void stopAndReplan()}>{copy.m3.failed.replan}</button>{' '}
                     <button type="button" className="guided-workbench__button" onClick={() => setConfirmingStop(false)}>{copy.m3.lineup.cancel}</button>
                   </div> : null}

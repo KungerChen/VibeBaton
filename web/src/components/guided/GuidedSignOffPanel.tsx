@@ -1790,7 +1790,7 @@ export function useGuidedSignOffView({
       </div>
       {!isApproved && !isStale && (!onRequestRevision || !priorRfc?.trim()) ? (
         <p className="guided-sign-off__report-state">
-          {locale === 'zh' ? '当前会话里没有蓝图草稿，无法退回修改。' : 'This session has no blueprint draft, so changes cannot be requested.'}
+          {locale === 'zh' ? '当前会话中无蓝图草稿，无法退回修改。' : 'This session has no blueprint draft, so changes cannot be requested.'}
         </p>
       ) : null}
 

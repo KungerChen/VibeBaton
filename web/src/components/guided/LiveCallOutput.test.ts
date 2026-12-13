@@ -363,10 +363,10 @@ describe('LiveCallOutputView', () => {
       earlierOmitted: 'Earlier output is not shown.',
     });
     expect(ZH).toMatchObject({
-      noCall: '这里还没有开始模型调用。',
-      unavailable: '这次调用没有实时输出。',
+      noCall: '暂无模型调用。',
+      unavailable: '本次调用无实时输出。',
       waiting: '运行中，暂无输出（部分工具仅在结束时输出）',
-      ended: '这次调用已结束。',
+      ended: '本次调用已结束。',
       capped: '输出过长，后续内容已截断',
       earlierOmitted: '较早的输出已省略。',
     });

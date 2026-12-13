@@ -64,11 +64,11 @@ const approvalActivityCopy = {
     receiptUnavailable: 'Milestone gate receipt unavailable',
   },
   zh: {
-    title: '审批记录', deferrals: '范围挂账', openDeferrals: '未销账的范围挂账',
+    title: '审批记录', deferrals: '范围缺口', openDeferrals: '待补齐的范围缺口',
     decisionsResolved: '已处理的裁决',
     sourceTask: '来源任务', milestone: '里程碑', criteria: '验收条款',
-    pending: '待销账', closed: '已销账', viewReceipt: '查看里程碑门禁回执',
-    loading: '正在读取范围挂账', unavailable: '无法读取范围挂账',
+    pending: '待补齐', closed: '已补齐', viewReceipt: '查看里程碑门禁回执',
+    loading: '正在读取范围缺口', unavailable: '无法读取范围缺口',
     receiptUnavailable: '里程碑门禁回执不可用',
   },
 } satisfies Record<Locale, Record<string, string>>;

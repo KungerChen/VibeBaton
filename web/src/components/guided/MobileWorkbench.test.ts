@@ -119,7 +119,7 @@ describe('MobileWorkbench', () => {
     });
 
     expect(container.textContent).toContain('Claude Code');
-    expect(container.textContent).toContain('卡住本里程碑 2 个任务');
+    expect(container.textContent).toContain('阻塞本里程碑 2 个任务');
     expect(container.textContent).toContain('Applying patch...');
 
     const approveBtn = collectElements(container, (el) => el.getAttribute('data-mobile-decision') === 'approve')[0];

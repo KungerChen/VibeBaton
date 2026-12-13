@@ -134,7 +134,7 @@ describe('OfflineGuide', () => {
     expect(html).toContain('离线向导');
     expect(html).toContain('搜索 Studio 术语');
     expect(html).toContain('就绪清单');
-    expect(html).toContain('去设置助手');
+    expect(html).toContain('配置助手');
     expect(html).toContain('已就绪');
     expect(html).toContain('需要登录');
     expect(html).toContain('未安装');

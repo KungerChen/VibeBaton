@@ -297,7 +297,7 @@ describe('views', () => {
     expect(markup).toContain(ZH.viewTask);
     expect(markup).toContain(ZH.reasons.reworkedMilestone('M2', 2, ''));
     expect(markup).toContain('返修：里程碑 M2，第 2 轮');
-    expect(markup).toContain('评审点名：任务 M1-T1 · Parse patches');
+    expect(markup).toContain('评审标记：任务 M1-T1 · Parse patches');
   });
 
   test('the view switch moves with the arrow keys', async () => {

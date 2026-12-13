@@ -62,11 +62,11 @@ describe('Phase 11 failure events', () => {
     expect(summary('failure_diagnosis_failed', 'zh')).toContain('结果已作废');
     expect(summary('failure_chat_turn', 'zh')).toBe('第 2 轮诊断追问已回复');
     expect(summary('task_scope_extended', 'en')).toBe('Added 1 file to the allowed paths of M1-T1: tests/test_api.py');
-    expect(summary('gate_timeout_extended', 'zh')).toBe('门禁超时已延长到 3600 秒');
+    expect(summary('gate_timeout_extended', 'zh')).toBe('门禁超时已延长至 3600 秒');
     expect(summary('failure_auto_apply_skipped', 'en'))
       .toBe('The suggested action was not applied automatically: the same task failed again after an automatic action');
     expect(summary('failure_retried', 'en')).toBe('Failed work retried (M1-T1) · Started by you');
-    expect(summary('failure_retried', 'zh')).toBe('已重试失败任务（M1-T1） · 由你发起');
+    expect(summary('failure_retried', 'zh')).toBe('已重试失败任务（M1-T1） · 手动发起');
   });
 
   test.each(['task_scope_extended', 'gate_timeout_extended', 'failure_retried'])(

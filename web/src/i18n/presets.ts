@@ -2,7 +2,7 @@ import type { Locale } from './messages';
 
 export const EN_TO_ZH_PRESET_TEXT: Record<string, string> = {
   // Preset names
-  'Flagship 4-Tier Factory': '旗舰四层工业工厂',
+  'Flagship 4-Tier Factory': '旗舰四层开发工厂',
   'Starter 2-Tier Flow': '极简入门双层流',
   'Solo Coder 3-Tier Flow': '个人开发三层流',
   'Review-Only Audit': '只读审计流水线',
@@ -15,7 +15,7 @@ export const EN_TO_ZH_PRESET_TEXT: Record<string, string> = {
   'Antigravity brainstorm & final sign-off -> Claude planning & milestone gate -> Codex critical execution & micro-review -> DSH parallel bulk execution. Built for commercial full-stack projects and overnight unattended runs.':
     'Antigravity 头脑风暴与终审 → Claude 规划与里程碑把关 → Codex 核心攻坚与微审 → DSH 高并发批量执行，适合中大型商业级项目与通宵无人值守。',
   'Lowest-cost setup. One API or CLI runs planning, parallel coding, automated tests, and human preview sign-off.':
-    '成本最低的配置：一个 API 或 CLI 就能完成规划、并发编程、自动测试和人工预览验收。',
+    '最低成本配置：单个 API 或 CLI 即可完成规划、并发编程、自动测试与人工预览验收。',
   'Claude plans tasks, DSH implements code, and Codex reviews changes before merging for final human sign-off.':
     'Claude 拆解任务，DSH 编写代码，Codex 审校，通过测试与审校后合入分支，由用户最终验收。',
   'Read-only audit pipeline: runs automated tests and lint checks, followed by Codex security micro-review and Claude Opus architecture review. Never modifies code; hands findings to a human for final sign-off.':
@@ -27,7 +27,7 @@ export const EN_TO_ZH_PRESET_TEXT: Record<string, string> = {
   'DSH plans batches and executes them across parallel workers. Automated tests check each batch before human sign-off.':
     'DSH 划分批次，再并行执行任务。自动测试逐批验证结果，再交由用户验收。',
   'A read-only specialist panel audits the RFC from three perspectives in parallel. A Claude Sonnet synthesizer merges their reports into one plan, isolated DSH workers implement it, and a mechanical gate plus AI review feed final human sign-off.':
-    '只读专家组从三个视角并行审阅需求规格；Claude Sonnet 综合者将各方报告合并为统一方案，由隔离的 DSH 执行者实现，再经机械门禁与 AI 审校后交由用户最终验收。',
+    '只读专家组从三个视角并行审阅需求规格；Claude Sonnet 汇总各方报告形成统一方案，由隔离环境的 DSH 工作节点实现，再经机械门禁与 AI 审校后交由用户最终验收。',
 
   // flagship_4tier nodes
   'L0 Brainstorm (Antigravity)': 'L0 头脑风暴 (Antigravity)',
@@ -79,8 +79,8 @@ export const EN_TO_ZH_PRESET_TEXT: Record<string, string> = {
   'UX & Copy Specialist': '体验与文案专家',
   'Visual & Structure Specialist': '视觉与结构专家',
   'Source & Safety Specialist': '源码与安全专家',
-  'Synthesizer': '综合者',
-  'Isolated Workers': '隔离执行者',
+  'Synthesizer': '方案汇总',
+  'Isolated Workers': '隔离工作节点',
   'Mechanical Gate': '机械门禁',
   'AI Reviewer': 'AI 审校',
 };
@@ -104,7 +104,7 @@ const ROLE_LABELS_ZH: Record<string, string> = {
   micro_orchestrator: 'L2 微观审校',
   bulk_worker: 'L3 并发批量执行',
   specialist_reviewer: '会诊专家',
-  synthesizer: '会诊综合者',
+  synthesizer: '会诊汇总',
 };
 
 const HANDLE_LABELS_ZH: Record<string, string> = {

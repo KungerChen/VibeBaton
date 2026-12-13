@@ -718,7 +718,7 @@ describe('run controls and run decisions name their run', () => {
 
   test.each([
     ['en', 'Holds up 3 tasks in this milestone, plus 2 later milestones with 7 tasks.'],
-    ['zh', '卡住本里程碑 3 个任务，后面还有 2 个里程碑、7 个任务在等'],
+    ['zh', '阻塞本里程碑 3 个任务，后续还有 2 个里程碑、7 个任务等待执行'],
   ] as const)('the run decision card says how much work its own decision holds up (%s)', (locale, sentence) => {
     const card = (extra: Partial<RunDecisionPanelProps>) => renderToStaticMarkup(createElement(RunDecisionPanel, {
       runId: RUN, question: 'Change the plan?', milestoneId: 'M1', locale, busy: false,

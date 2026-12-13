@@ -315,16 +315,16 @@ describe('plan lint events', () => {
     {
       kind: 'plan_lint_reported',
       enLabel: 'Plan check completed',
-      zhLabel: '计划体检完成',
+      zhLabel: '计划检查完成',
       enSummary: 'Plan check recorded its findings',
-      zhSummary: '计划体检已记录发现',
+      zhSummary: '计划检查已记录结果',
     },
     {
       kind: 'plan_lint_failed',
       enLabel: 'Plan check failed',
-      zhLabel: '计划体检出错',
+      zhLabel: '计划检查失败',
       enSummary: 'Plan check could not run',
-      zhSummary: '计划体检未能执行',
+      zhSummary: '计划检查未能执行',
     },
   ])('localizes $kind in the label and summary tables for en and zh', ({
     kind, enLabel, zhLabel, enSummary, zhSummary,

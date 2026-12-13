@@ -339,7 +339,7 @@ describe('recommendation display helpers', () => {
     expect(recommendationReasons({ ...recommendation, explanation_codes: ['mystery'] }, copy)).toEqual([copy.unknownReason]);
     const zh = MESSAGES.zh.guided.m3.recommendation;
     expect(recommendationHeadline({ ...recommendation, reason_code: 'small_eco', size: 'small' }, zh))
-      .toBe('这是个小项目，建议用精简团队自动施工。');
+      .toBe('评估为小型项目，建议使用精简团队自动施工。');
     expect(recommendationHeadline({ ...recommendation, lineup: null }, copy)).toBe(copy.headlines.no_lineup);
   });
 
