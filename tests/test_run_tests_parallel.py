@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+from vibebaton.regression_lock import full_run_slot, regression_state_dir
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "run_tests_parallel.py"
 
@@ -126,6 +131,225 @@ class TestGit(unittest.TestCase):
         self.assertIn("FLAKY: test_first.py", result.stdout)
         self.assertRegex(result.stdout, r"(?m)^OK \(flaky=1\)$")
         self.assertTrue(self.ran_marker(result).exists(), result.stdout)
+
+    def measured(self, modules, *args):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        result = self.run_script(modules, "--metrics-dir", str(directory), *args)
+        files = list(directory.glob("*.jsonl"))
+        self.assertEqual(len(files), 1, result.stderr)
+        rows = [json.loads(line) for line in files[0].read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(rows[0]["event"], "start")
+        self.assertEqual(rows[-1]["event"], "summary", result.stderr)
+        self.assertEqual(rows[-1]["exit_code"], result.returncode)
+        self.assertEqual({row["run_id"] for row in rows}, {files[0].stem})
+        return result, rows[1:-1], rows[-1]
+
+    def test_empty_module_and_no_retry_keep_going_still_fail(self) -> None:
+        result, attempts, summary = self.measured(
+            {"test_empty": "# empty\n", "test_fails": FAIL, "test_other": SKIP},
+            "--no-retry", "--keep-going",
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(summary["failed"], ["test_empty.py", "test_fails.py"])
+        self.assertEqual(summary["tests"], 3)
+        self.assertEqual(summary["skipped"], 1)
+        self.assertEqual(summary["not_run"], [])
+        self.assertEqual([a["attempt"] for a in attempts], [1, 1, 1])
+        self.assertIsNotNone(summary["confirmed_failure_seconds"])
+
+    def test_metrics_keep_attempts_but_do_not_record_private_arguments_or_output(self) -> None:
+        source = """import unittest, subprocess
+class T(unittest.TestCase):
+    def test_fail(self):
+        subprocess.run(["git", "-c", "probe.secret=PRIVATE_ARG", "version"], check=True)
+        with self.subTest(token="PRIVATE_DATA"):
+            self.fail("PRIVATE_OUTPUT")
+"""
+        with patch.dict(os.environ, {"PRIVATE_ENV": "PRIVATE_VALUE"}):
+            result, attempts, summary = self.measured({"test_gates": source}, "--keep-going")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("PRIVATE_OUTPUT", result.stdout)
+        self.assertNotIn("PRIVATE_", json.dumps([attempts, summary]))
+        self.assertEqual([a["attempt"] for a in attempts], [1, 2, 3])
+        self.assertEqual([a["serial"] for a in attempts], [False, True, True])
+        for row in attempts:
+            self.assertGreater(row["pid"], 0)
+            self.assertEqual(row["exit_code"], 1)
+            self.assertEqual(row["failed_ids"], ["test_gates.T.test_fail"])
+            self.assertEqual(row["git"]["verbs"], {"version": 1})
+            self.assertGreater(row["end_monotonic"], row["start_monotonic"])
+            self.assertTrue(row["started_at"] and row["ended_at"])
+        self.assertEqual(summary["git"]["count"], 3)
+        self.assertEqual(summary["first_git"]["count"], 1)
+        self.assertEqual(summary["git"]["p95_ms"], max(a["git"]["p95_ms"] for a in attempts))
+        self.assertEqual(summary["tests"], 1)
+        self.assertGreater(summary["confirmed_failure_seconds"], summary["first_failure_seconds"])
+
+    def test_heavy_recheck_is_deferred_and_counts_once_on_recovery(self) -> None:
+        result, attempts, summary = self.measured(
+            {"test_gates": FAILS_TWICE + PADDING, "test_small": FLAKY}, "-j", "1", "--keep-going",
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual([(a["module"], a["attempt"]) for a in attempts], [
+            ("test_gates.py", 1), ("test_small.py", 1), ("test_small.py", 2),
+            ("test_gates.py", 2), ("test_gates.py", 3),
+        ])
+        self.assertEqual(summary["tests"], 2)
+        self.assertEqual(summary["flaky"], ["test_gates.py", "test_small.py"])
+        self.assertIsNone(summary["confirmed_failure_seconds"])
+        self.assertGreater(summary["serial_seconds"], 0)
+
+    def test_heavy_limit_allows_light_module_to_run_while_heavy_slot_busy(self) -> None:
+        wait_for_light = """import time, unittest
+from pathlib import Path
+class T(unittest.TestCase):
+    def test_overlap(self):
+        deadline = time.monotonic() + 15
+        while not Path(__file__).with_name("later.ran").exists():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.02)
+"""
+        result, attempts, _ = self.measured(
+            {"test_gates": wait_for_light + PADDING, "test_lineage_e2e": PASS, "test_small": RECORD},
+            "--heavy-jobs", "1", "--no-retry",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        rows = {row["module"]: row for row in attempts}
+        first = rows["test_gates.py"]
+        self.assertLess(rows["test_small.py"]["start_monotonic"], first["end_monotonic"])
+        self.assertGreaterEqual(rows["test_lineage_e2e.py"]["start_monotonic"], first["end_monotonic"])
+
+    def test_history_uses_last_five_first_runs_and_targeted_runs_leave_it_untouched(self) -> None:
+        result = self.run_script({"test_big": PASS + PADDING, "test_small": PASS}, "-j", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        root = self.ran_marker(result).parents[1]
+        history, = regression_state_dir(root).glob("history-*.json")
+        runs = [{"test_big.py": n, "test_small.py": 5} for n in [99, 99, 99, 1, 1, 1]]
+        history.write_text(json.dumps(runs), encoding="utf-8")
+        full = subprocess.run(result.args, capture_output=True, text=True, timeout=60)
+        self.assertEqual(full.returncode, 0, full.stderr)
+        self.assertLess(full.stdout.index("test_small.py"), full.stdout.index("test_big.py"))
+        before = history.read_bytes()
+        self.assertEqual(json.loads(before)[:-1], runs[-4:])
+        # Acquiring the same repository's full slot must not delay a targeted invocation.
+        with full_run_slot(root, {}, lambda _: None):
+            target = subprocess.run([*result.args, "test_big", "tests/test_big.py"],
+                                    capture_output=True, text=True, timeout=30)
+        self.assertEqual(target.returncode, 0, target.stderr)
+        self.assertIn("Ran 2 tests", target.stdout)
+        self.assertEqual(history.read_bytes(), before)
+
+    def test_full_runner_reports_queue_then_starts_after_slot_release(self) -> None:
+        self.check_queued_run(add_failure=False)
+
+    def test_full_runner_discovers_failure_added_while_queued(self) -> None:
+        self.check_queued_run(add_failure=True)
+
+    def check_queued_run(self, *, add_failure: bool) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "tests").mkdir()
+        (root / "tests" / "test_light.py").write_text(RECORD, encoding="utf-8")
+        log = root / "runner.log"
+        with log.open("wb") as stream, full_run_slot(root, {}, lambda _: None):
+            child = subprocess.Popen(
+                [sys.executable, str(SCRIPT), "--root", str(root), "--metrics-dir", str(root),
+                 "--keep-going", "--no-retry"],
+                stdout=stream, stderr=subprocess.STDOUT,
+            )
+            self.addCleanup(child.wait, 30)
+            self.addCleanup(child.kill)
+            deadline = time.monotonic() + 20
+            while "queued" not in log.read_text(encoding="utf-8", errors="replace"):
+                self.assertIsNone(child.poll(), log.read_bytes())
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.02)
+            self.assertFalse((root / "tests" / "later.ran").exists())
+            if add_failure:
+                (root / "tests" / "test_late.py").write_text(FAIL, encoding="utf-8")
+        self.assertEqual(child.wait(timeout=30), int(add_failure), log.read_bytes())
+        if add_failure:
+            self.assertIn(b"FAILED: test_late.py", log.read_bytes())
+        self.assertTrue((root / "tests" / "later.ran").exists())
+        first = next(root.glob("*.jsonl")).read_text(encoding="utf-8").splitlines()[0]
+        self.assertGreater(json.loads(first)["queue_seconds"], 0)
+
+    def test_metrics_and_plain_discovery_ignore_spoofed_output_and_include_fixture_failures(self) -> None:
+        modules = {
+            "test_empty": "print('Ran 99 tests in 0.1s\\n\\nOK (skipped=77)')\n",
+            "test_bad": SKIP + """
+def tearDownModule():
+    raise RuntimeError("PRIVATE_TEXT")
+
+class Bad(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        raise RuntimeError("PRIVATE_TEXT")
+    def test_unreached(self): pass
+
+class Last(unittest.TestCase):
+    @classmethod
+    def tearDownClass(cls):
+        raise RuntimeError("PRIVATE_TEXT")
+    def test_a(self):
+        print("Ran 99 tests in 0.1s\\n\\nOK (skipped=77)")
+""",
+            "test_before": PASS + "def setUpModule(): raise RuntimeError('PRIVATE_TEXT')\n",
+        }
+        flags = ("--no-retry", "--keep-going")
+        plain = self.run_script(modules, *flags)
+        measured, attempts, summary = self.measured(modules, *flags)
+        for result in (plain, measured):
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("Ran 99 tests", result.stdout)
+            self.assertRegex(result.stdout, r"Ran 3 tests in [\d.]+s\n\nFAILED \(modules=3, skipped=1\)")
+        self.assertEqual(summary["tests"], 3)
+        self.assertEqual(summary["skipped"], 1)
+        self.assertNotIn("PRIVATE_TEXT", json.dumps(attempts))
+        rows = {a["module"]: a for a in attempts}
+        self.assertEqual(rows["test_empty.py"]["tests"], 0)
+        self.assertEqual(rows["test_bad.py"]["failed_ids"], [
+            "setUpClass (test_bad.Bad)", "tearDownClass (test_bad.Last)", "tearDownModule (test_bad)",
+        ])
+        self.assertEqual(rows["test_before.py"]["failed_ids"], ["setUpModule (test_before)"])
+
+    def test_missing_child_result_cannot_pass_even_with_successful_looking_output(self) -> None:
+        source = """import os
+print("Ran 99 tests in 0.1s\\n\\nOK", flush=True)
+os._exit(0)
+"""
+        result, attempts, summary = self.measured({"test_early_exit": source}, "--no-retry")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(summary["missing_metrics"], 1)
+        self.assertEqual(summary["tests"], 0)
+        self.assertEqual(attempts[0]["exit_code"], 0)
+        self.assertGreater(attempts[0]["pid"], 0)
+        self.assertFalse(attempts[0]["ok"])
+
+    def test_launch_error_is_not_retried_or_counted_as_success(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "tests").mkdir()
+        (root / "tests" / "test_ok.py").write_text(PASS, encoding="utf-8")
+        with patch.object(sys, "path", sys.path.copy()):
+            run = runpy.run_path(str(SCRIPT))["main"]
+        argv = [str(SCRIPT), "--root", str(root), "--metrics-dir", str(root), "test_ok"]
+        with patch.object(sys, "argv", argv), patch("sys.stdout"), patch("sys.stderr"), \
+                patch("subprocess.Popen", side_effect=FileNotFoundError("PRIVATE_PATH")) as popen:
+            self.assertEqual(run(), 1)
+            popen.assert_called_once()
+        text = next(root.glob("*.jsonl")).read_text(encoding="utf-8")
+        self.assertNotIn("PRIVATE_PATH", text)
+        _, attempt, summary = map(json.loads, text.splitlines())
+        self.assertEqual(attempt["launch_error"], "FileNotFoundError")
+        self.assertIsNone(attempt["exit_code"])
+        self.assertEqual(summary["missing_metrics"], 1)
+        self.assertEqual(summary["failed"], ["test_ok.py"])
+
+    def test_invalid_concurrency_is_rejected(self) -> None:
+        for flag in ("-j", "--heavy-jobs"):
+            with self.subTest(flag=flag):
+                result = self.run_script({"test_ok": PASS}, flag, "0")
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("must be positive", result.stderr)
 
     def ran_marker(self, result: subprocess.CompletedProcess[str]) -> Path:
         root = Path(result.args[result.args.index("--root") + 1])
