@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -697,6 +698,17 @@ def cmd_pricing(args: argparse.Namespace) -> int:
 
 
 _DEFAULT_STUDIO_PORT = 7860
+# Printed by baton ui and baton open when --app found no Edge/Chrome; the tests keep both identical.
+_APP_FALLBACK_NOTICE = "[info] No Edge/Chrome app-mode browser found; opened in default browser."
+
+
+def _studio_listening(port: int) -> bool:
+    # A sign-in code for a port where nothing listens would only expire unused.
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return True
+    except OSError:
+        return False
 
 
 def _desktop_login_target(url: str) -> SplitResult | None:
@@ -777,12 +789,22 @@ def cmd_open(args: argparse.Namespace, *, launch: Callable[..., object] | None =
         from .desktop_app import launch_studio_window
 
         launch = launch_studio_window
-    code = web_auth.issue_desktop_code(default_credentials_path().resolve())
-    launch(
+    if not _studio_listening(args.port):
+        start = "baton ui" if args.port == _DEFAULT_STUDIO_PORT else f"baton ui --port {args.port}"
+        print(f"Error: no VibeBaton Studio is listening on port {args.port}. Start it with: {start}", file=sys.stderr)
+        return 1
+    try:
+        code = web_auth.issue_desktop_code(default_credentials_path().resolve())
+    except OSError as exc:
+        print(f"Error: could not write the desktop sign-in code: {exc}", file=sys.stderr)
+        return 2
+    mode = launch(
         f"http://127.0.0.1:{args.port}/?desktop={code}",
         app_mode=bool(args.app),
         open_browser=webbrowser.open,
     )
+    if mode == "browser_fallback":
+        print(_APP_FALLBACK_NOTICE, flush=True)
     return 0
 
 

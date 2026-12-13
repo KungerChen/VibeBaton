@@ -1074,8 +1074,8 @@ class DesktopSessionServerTests(GuidedApiTestCase):
         # fault in `modes`, injected during the first request only.
         rows = [
             ("read config", True, "GET", self.CONFIG, "desktop", None, (200, 200), (200, 200), (200, 200)),
-            # Once enabled, repeating the request without the cookie it set is no longer the desktop.
-            ("enable", False, "PUT", self.CONFIG, None, {"enabled": True}, (500, 200), (500, 200), (200, 403)),
+            # Once enabled, the cookie the new session replaced is no longer the desktop.
+            ("enable", False, "PUT", self.CONFIG, "desktop", {"enabled": True}, (500, 200), (500, 200), (200, 403)),
             ("disable", True, "PUT", self.CONFIG, "desktop", {"enabled": False}, (500, 200), (200, 200), (200, 200)),
             ("change flags", True, "PUT", self.CONFIG, "desktop", {"allow_remote_finalize": True},
              (500, 200), (200, 200), (200, 200)),
@@ -1133,15 +1133,70 @@ class DesktopSessionServerTests(GuidedApiTestCase):
         code = web_auth.issue_desktop_code(self.credentials_path)
         headers, login = self._http("POST", self.LOGIN, body={"code": code})
         desktop = self._desktop_headers(headers)
+        old_token = desktop["Cookie"].split("=", 1)[1]
+        with patch.object(web_auth, "_write_private_json", side_effect=PermissionError(13, "denied")), \
+                patch("sys.stderr"):
+            failed, _ = self._http("PUT", self.CONFIG, body={"enabled": True}, headers=desktop, status=500)
+        self.assertNotIn("Set-Cookie", failed)
+        self.assertEqual(self.server.remote_auth.session_id_for_snapshot(old_token), login["session"]["session_id"])
         headers, config = self._http("PUT", self.CONFIG, body={"enabled": True}, headers=desktop)
         fresh = self._desktop_headers(headers)
         self.assertNotEqual(fresh, desktop)
-        current, = [s for s in config["sessions"] if s["current"]]
+        # The new session replaces the one the browser presented, in the same write.
+        current, = config["sessions"]
+        self.assertTrue(current["current"])
         self.assertEqual(current["kind"], "desktop")
         self.assertNotEqual(current["session_id"], login["session"]["session_id"])
-        self._http("GET", self.CONFIG, headers=desktop)
+        self._http("GET", self.CONFIG, headers=desktop, status=403, error="LOCAL_DESKTOP_ONLY")
         _, snapshot = self._http("GET", self.CONFIG, headers=fresh)
         self.assertEqual(snapshot["sessions"], config["sessions"])
+
+    def test_redeeming_again_from_the_same_browser_replaces_its_desktop_session(self) -> None:
+        self.server.remote_auth.update_config(enabled=True)
+        code = web_auth.issue_desktop_code(self.credentials_path)
+        old = self._desktop_headers(self._http("POST", self.LOGIN, body={"code": code})[0])
+        code = web_auth.issue_desktop_code(self.credentials_path)
+        headers, login = self._http("POST", self.LOGIN, body={"code": code, "device_label": " "}, headers=old)
+        new = self._desktop_headers(headers)
+        self.assertEqual(login["session"]["label"], "This computer")
+        _, config = self._http("GET", self.CONFIG, headers=new)
+        self.assertEqual([(s["session_id"], s["current"]) for s in config["sessions"]],
+                         [(login["session"]["session_id"], True)])
+        self._http("GET", self.CONFIG, headers=old, status=403, error="LOCAL_DESKTOP_ONLY")
+
+    def test_redeeming_with_a_phone_or_unknown_cookie_removes_nothing(self) -> None:
+        auth = self.server.remote_auth
+        auth.update_config(enabled=True)
+        desktop, _ = auth.issue_desktop_session()
+        phone, phone_meta = auth.exchange_pairing_code(
+            auth.create_pairing_code("https://studio.example.com")["pairing_code"], client_ip="100.64.1.9"
+        )
+        for presented in (phone, "unknown-token"):
+            with self.subTest(presented=presented[:7]):
+                code = web_auth.issue_desktop_code(self.credentials_path)
+                self._http("POST", self.LOGIN, body={"code": code},
+                           headers={"Cookie": f"{web_auth.COOKIE_NAME}={presented}"})
+        self.assertEqual(auth.session_id_for_snapshot(phone), phone_meta["session_id"])
+        self.assertIsNotNone(auth.session_id_for_snapshot(desktop))
+        self.assertEqual(len(auth.get_config_snapshot()["sessions"]), 4)
+
+    def test_failed_redeem_keeps_the_presented_desktop_session(self) -> None:
+        self.server.remote_auth.update_config(enabled=True)
+        code = web_auth.issue_desktop_code(self.credentials_path)
+        headers, first = self._http("POST", self.LOGIN, body={"code": code})
+        old = self._desktop_headers(headers)
+        code = web_auth.issue_desktop_code(self.credentials_path)
+        with patch.object(web_auth, "_write_private_json", side_effect=PermissionError(13, "denied")), \
+                patch("sys.stderr"):
+            failed, _ = self._http("POST", self.LOGIN, body={"code": code}, headers=old, status=500)
+        self.assertNotIn("Set-Cookie", failed)
+        _, config = self._http("GET", self.CONFIG, headers=old)
+        self.assertEqual([s["session_id"] for s in config["sessions"]], [first["session"]["session_id"]])
+        # The code was spent by the failed attempt; a fresh one from baton open replaces the session.
+        code = web_auth.issue_desktop_code(self.credentials_path)
+        headers, login = self._http("POST", self.LOGIN, body={"code": code}, headers=old)
+        _, config = self._http("GET", self.CONFIG, headers=self._desktop_headers(headers))
+        self.assertEqual([s["session_id"] for s in config["sessions"]], [login["session"]["session_id"]])
 
     def test_reenable_one_second_before_expiry_restores_full_desktop_lifetime(self) -> None:
         clock = self.enterContext(patch.object(self.server.remote_auth, "_clock", return_value=1_800_000_000.0))
