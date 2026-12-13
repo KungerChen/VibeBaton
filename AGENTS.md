@@ -24,5 +24,5 @@
   - 每次失败都显示原始输出。默认立即重跑整个模块。连续两次失败就暂停派发，等在跑的模块结束后逐个独跑确认。复核通过记 `FLAKY` 并继续，独跑仍失败则提前结束，列出 `NOT RUN`。启动异常直接判失败，零测试不能通过。
   - `--keep-going` 跑完全部模块，轻型模块仍立即复核，重型模块等并行阶段结束后再复核。每个模块最多跑 3 次，汇总只计最后一次。`--no-retry` 以首跑为准，可与 `--keep-going` 合用。
   - `--metrics-dir <目录>` 每轮写一个 JSONL 文件，记录排队、各次执行、失败用例 ID 和模块进程内 `subprocess.run` 直接调用 Git 的类别、次数与耗时分布。指标不含命令参数、环境或原始输出。分享终端或门禁日志前先检查并脱敏。
-- 串行全量可用 `python -m unittest discover -s tests`，需自行错开其他全量任务。
+- 串行全量可用 `python -m unittest discover -s tests`，需自行错开其他全量任务。串行跑（含单独跑某个模块）前先把 `$env:VIBEBATON_DSH_CREDENTIALS` 设成一个不存在的路径，避免本机的 `~/.dsh/.credentials.yaml` 影响结果；`run_tests_parallel.py` 会自动设置。
 - 前端构建：在 `web/` 运行 `npm run build`。若 `node_modules` 是只读共享链接，用 `npm run build -- --configLoader runner`，避免默认配置加载器向链接目标写临时文件。
