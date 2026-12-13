@@ -239,6 +239,49 @@ class T(unittest.TestCase):
         self.assertIn("Ran 2 tests", target.stdout)
         self.assertEqual(history.read_bytes(), before)
 
+    def test_cold_git_modules_follow_measured_long_runs_but_precede_unmeasured_light_modules(self) -> None:
+        modules = {
+            "test_failure_actions": PASS, "test_node_models_engine": PASS,
+            "test_commit_failure_patch": PASS + PADDING, "test_light": PASS + PADDING * 2,
+            "test_measured": PASS,
+        }
+        result, attempts, _ = self.measured(modules, "-j", "1")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual([a["module"] for a in attempts[:3]], [
+            "test_node_models_engine.py", "test_failure_actions.py", "test_commit_failure_patch.py",
+        ])
+        self.assertEqual([a["heavy"] for a in attempts], [True, True, True, False, False])
+        root = self.ran_marker(result).parents[1]
+        history, = regression_state_dir(root).glob("history-*.json")
+        history.write_text('[{"test_measured.py": 900}]', encoding="utf-8")
+        again = subprocess.run(result.args, capture_output=True, text=True, timeout=60)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertLess(again.stdout.index("test_measured.py"), again.stdout.index("test_node_models_engine.py"))
+
+    def test_git_history_uses_measured_first_runs_only_and_changes_heavy_recheck(self) -> None:
+        first = self.run_script({"test_hot": PASS, "test_cold": PASS}, "-j", "1")
+        root = self.ran_marker(first).parents[1]
+        state = regression_state_dir(root)
+        history, = state.glob("history-*.json")
+        git_file = history.with_name("git-counts-" + history.name)
+        self.assertFalse(git_file.exists())
+        counts = [{"test_hot.py": n, "test_cold.py": 999 - n} for n in (0, 499, 499, 500, 501, 999)]
+        git_file.write_text(json.dumps(counts), encoding="utf-8")
+        self.assertEqual(subprocess.run(first.args, capture_output=True, timeout=60).returncode, 0)
+        self.assertEqual(json.loads(git_file.read_bytes()), counts)
+        # One Git call on the first attempt and none on recheck.
+        hot = FLAKY.replace("MARK.touch()", "MARK.touch()\n            import subprocess\n"
+                            "            subprocess.run(['git', 'version'], check=True)")
+        (root / "tests" / "test_hot.py").write_text(hot, encoding="utf-8")
+        measured = subprocess.run([*first.args, "--metrics-dir", str(root), "--keep-going"],
+                                  capture_output=True, text=True, timeout=60)
+        self.assertEqual(measured.returncode, 0, measured.stdout)
+        attempts = [json.loads(line) for line in next(root.glob("*.jsonl")).read_text().splitlines()[1:-1]]
+        self.assertEqual({a["module"] for a in attempts if a["heavy"]}, {"test_hot.py"})
+        self.assertEqual((attempts[-1]["module"], attempts[-1]["attempt"], attempts[-1]["serial"]),
+                         ("test_hot.py", 2, True))
+        self.assertEqual(json.loads(git_file.read_bytes()), counts[-4:] + [{"test_hot.py": 1, "test_cold.py": 0}])
+
     def test_full_runner_reports_queue_then_starts_after_slot_release(self) -> None:
         self.check_queued_run(add_failure=False)
 

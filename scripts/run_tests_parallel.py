@@ -39,14 +39,28 @@ import regression_metrics as metrics
 from vibebaton.regression_lock import full_run_slot, regression_state_dir
 
 DEFAULT_JOBS = 8 if sys.platform == "win32" else 14
-# The Windows concurrency probe covers both Git-heavy and timing-sensitive modules.
+# Keep the 14 concurrency probes, plus modules with >=500 direct Git calls
+# in the first full Windows profile (baa482e, first attempts only).
+GIT_HEAVY_CALLS = 500
 HEAVY = frozenset("""
     test_assistant_cards_api test_wave1_engine_git_db test_engine_lineage
     test_wave1_cli_sandbox test_engine_notifications test_failure_diagnosis_web
     test_final_gate_background test_gates test_conflict_resolver_engine
     test_lineage_e2e test_handoff_and_retry_model_engine test_node_models_engine
     test_approval_policy_milestone test_engine_lean_flow
+
+    test_failure_actions test_handoff_and_retry_model_api test_limit_circuit_breaker
+    test_failure_diagnosis test_guided_api test_guided_lineage_api test_conflict_resolver
+    test_final_gate_background_busy test_approval_policy_web test_plan_signoff
+    test_approval_policy_deferral test_signoff_diff test_approval_policy_negative
+    test_plan_lint_engine test_gate_receipts test_approval_policy_signoff
+    test_commit_identity test_commit_failure_patch
 """.split())
+# File size alone starts some of the longest modules late on a cold checkout.
+COLD_PRIORITY = {
+    "test_handoff_and_retry_model_engine": 4, "test_node_models_engine": 3,
+    "test_final_gate_background": 2, "test_failure_actions": 1,
+}
 
 
 def history_path(root):
@@ -66,13 +80,27 @@ def read_history(path):
     return []
 
 
-def sort_modules(paths, history):
+def append_history(path, history, values):
+    try:
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(history[-4:] + [values]), encoding="utf-8")
+        temporary.replace(path)
+    except OSError as exc:
+        print(f"Could not save scheduling history ({type(exc).__name__})", file=sys.stderr)
+
+
+def medians(history):
+    names = {name for run in history for name in run}
+    return {name: statistics.median(run[name] for run in history if name in run) for name in names}
+
+
+def sort_modules(paths, history, heavy_modules):
+    times = medians(history)
+
     def priority(path):
-        times = [run[path.name] for run in history if path.name in run]
-        # A new, unmeasured heavy scenario should not wait behind all the short tests.
-        if times:
-            return 1, statistics.median(times)
-        return (2 if path.stem in HEAVY else 0), path.stat().st_size
+        if path.name in times:
+            return 2, times[path.name], 0
+        return int(path.stem in heavy_modules), COLD_PRIORITY.get(path.stem, 0), path.stat().st_size
 
     paths.sort(key=priority, reverse=True)
 
@@ -133,7 +161,11 @@ def show_output(name, output, label):
 def run_suite(args, root, paths, env, wait_sec):
     history_file = None if args.modules else history_path(root)
     history = read_history(history_file) if history_file else []
-    sort_modules(paths, history)
+    git_file = history_file.with_name("git-counts-" + history_file.name) if history_file else None
+    git_history = read_history(git_file) if git_file else []
+    heavy_modules = HEAVY | {Path(name).stem for name, calls in medians(git_history).items()
+                             if calls >= GIT_HEAVY_CALLS}
+    sort_modules(paths, history, heavy_modules)
     with ExitStack() as stack:
         scratch = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         stream = None
@@ -154,14 +186,20 @@ def run_suite(args, root, paths, env, wait_sec):
         started = time.monotonic()
         emit("start", started_at=metrics.local_now(), start_monotonic=started, modules=len(paths),
              keep_going=args.keep_going, no_retry=args.no_retry, full_run=not args.modules)
-        return dispatch(args, paths, run, emit, started, history_file, history)
+        status, first_times, first_counts = dispatch(args, paths, run, emit, started, heavy_modules)
+        if history_file and len(first_times) == len(paths):
+            append_history(history_file, history, first_times)
+            if len(first_counts) == len(paths):
+                append_history(git_file, git_history, first_counts)
+        return status
 
 
-def dispatch(args, paths, run, emit, started, history_file, history):
+def dispatch(args, paths, run, emit, started, heavy_modules):
     # Only the dispatcher mutates the queues, totals, or JSONL stream.
     queue = paths.copy()
     results = {}
     first_times = {}
+    first_counts = {}
     first_samples = []
     flaky = []
     deferred = []
@@ -178,6 +216,8 @@ def dispatch(args, paths, run, emit, started, history_file, history):
         results[name] = record
         if number == 1:
             first_times[name] = record["seconds"]
+            if record.get("git") is not None:
+                first_counts[name] = record["git"]["count"]
             first_samples.extend(timings)
         if serial:
             serial_seconds += record["seconds"]
@@ -192,7 +232,7 @@ def dispatch(args, paths, run, emit, started, history_file, history):
             if args.no_retry or number == 3 or "launch_error" in record:
                 if confirmed_failure is None or elapsed < confirmed_failure:
                     confirmed_failure = elapsed
-        emit("attempt", **record, attempt=number, serial=serial, heavy=Path(name).stem in HEAVY)
+        emit("attempt", **record, attempt=number, serial=serial, heavy=Path(name).stem in heavy_modules)
         print(f"{tag} {'ok  ' if ok else 'FAIL'} {name:<45} {record['tests']:>4} tests {record['seconds']:7.1f}s",
               flush=True)
         if not ok:
@@ -210,11 +250,11 @@ def dispatch(args, paths, run, emit, started, history_file, history):
                     if not args.keep_going and (failed_twice or confirmed_failure is not None):
                         break
                     index = next((i for i, p in enumerate(queue)
-                                  if heavy_count < args.heavy_jobs or p.stem not in HEAVY), None)
+                                  if heavy_count < args.heavy_jobs or p.stem not in heavy_modules), None)
                     if index is None:
                         break  # Only heavy modules remain; wait for a slot.
                     path = queue.pop(index)
-                    heavy_count += path.stem in HEAVY
+                    heavy_count += path.stem in heavy_modules
                     tag = f"[{len(paths) - len(queue):>3}/{len(paths)}]"
                     active[pool.submit(run, path)] = (path, 1, tag)
                 if not active:
@@ -222,7 +262,7 @@ def dispatch(args, paths, run, emit, started, history_file, history):
                 done, _ = wait(active, return_when=FIRST_COMPLETED)
                 for future in done:
                     path, number, tag = active.pop(future)
-                    heavy = path.stem in HEAVY
+                    heavy = path.stem in heavy_modules
                     heavy_count -= heavy
                     if finish(future.result(), number, tag):
                         continue
@@ -251,13 +291,6 @@ def dispatch(args, paths, run, emit, started, history_file, history):
     total_skipped = sum(result["skipped"] for result in results.values())
     ended = time.monotonic()
     wall = ended - started
-    if history_file and not not_run:
-        try:
-            temporary = history_file.with_suffix(".tmp")
-            temporary.write_text(json.dumps(history[-4:] + [first_times]), encoding="utf-8")
-            temporary.replace(history_file)
-        except OSError as exc:
-            print(f"Could not save scheduling history ({type(exc).__name__})", file=sys.stderr)
     emit("summary", ended_at=metrics.local_now(), end_monotonic=ended, seconds=wall, tests=total_tests,
          skipped=total_skipped, flaky=sorted(flaky), failed=failed, not_run=not_run, exit_code=int(bool(failed)),
          first_failure_seconds=first_failure, confirmed_failure_seconds=confirmed_failure,
@@ -279,7 +312,7 @@ def dispatch(args, paths, run, emit, started, history_file, history):
         print(f"FAILED (modules={len(failed)}{''.join(', ' + n for n in notes)})")
     else:
         print("OK" + (f" ({', '.join(notes)})" if notes else ""))
-    return int(bool(failed))
+    return int(bool(failed)), first_times, first_counts
 
 
 def main():
