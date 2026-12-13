@@ -4,6 +4,7 @@ import { searchGlossary, type GlossaryEntry } from '../../data/glossary';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
 import { Input } from '../ui/input';
+import { MarkdownInline } from '../ui/MarkdownView';
 import { ASSISTANT_STRINGS } from './strings';
 import type { AssistantProviderReadiness } from './types';
 
@@ -118,7 +119,11 @@ export function OfflineGuide({ locale, readiness = [] }: OfflineGuideProps) {
                 >
                   <span className="offline-guide__result-term">{entry.term}</span>
                   <span className="offline-guide__result-one-liner">
-                    {locale === 'zh' ? entry.oneLiner_zh : entry.oneLiner_en}
+                    <MarkdownInline
+                      text={locale === 'zh' ? entry.oneLiner_zh : entry.oneLiner_en}
+                      locale={locale}
+                      disableLinks
+                    />
                   </span>
                 </button>
               </li>
@@ -130,10 +135,16 @@ export function OfflineGuide({ locale, readiness = [] }: OfflineGuideProps) {
           <article className="offline-guide__definition" aria-live="polite">
             <h3 className="offline-guide__term">{active.term}</h3>
             <p className="offline-guide__one-liner">
-              {locale === 'zh' ? active.oneLiner_zh : active.oneLiner_en}
+              <MarkdownInline
+                text={locale === 'zh' ? active.oneLiner_zh : active.oneLiner_en}
+                locale={locale}
+              />
             </p>
             <p className="offline-guide__explain">
-              {locale === 'zh' ? active.plainExplain_zh : active.plainExplain_en}
+              <MarkdownInline
+                text={locale === 'zh' ? active.plainExplain_zh : active.plainExplain_en}
+                locale={locale}
+              />
             </p>
           </article>
         ) : null}

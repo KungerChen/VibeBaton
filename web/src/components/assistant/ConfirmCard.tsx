@@ -2,6 +2,7 @@ import './ConfirmCard.css';
 import type { Locale } from '../../i18n/messages';
 import { ScopeBadge } from '../settings/ScopeBadge';
 import { Button } from '../ui/button';
+import { MarkdownInline } from '../ui/MarkdownView';
 import { ASSISTANT_STRINGS } from './strings';
 import type { CardAction, CardReceipt, CardView, WorkspaceIdentity } from './types';
 
@@ -161,7 +162,9 @@ export function ConfirmCard({
 
       {card.notes.length ? (
         <ul className="assistant-confirm-card__notes">
-          {card.notes.map((note, index) => <li key={index}>{note}</li>)}
+          {card.notes.map((note, index) => (
+            <li key={index}><MarkdownInline text={note} locale={language} /></li>
+          ))}
         </ul>
       ) : null}
 

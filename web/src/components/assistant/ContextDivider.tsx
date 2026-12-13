@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { useI18n } from '../../i18n';
 import type { Locale } from '../../i18n/messages';
+import { MarkdownAuto } from '../ui/MarkdownAuto';
+import { MarkdownView } from '../ui/MarkdownView';
 import { ASSISTANT_STRINGS } from './strings';
 import type { ContextDivider as ContextDividerData } from './types';
 
@@ -15,7 +17,8 @@ export interface ContextDividerProps {
  */
 export function ContextDivider({ divider, locale: localeOverride }: ContextDividerProps) {
   const { locale } = useI18n();
-  const copy = ASSISTANT_STRINGS[localeOverride ?? locale];
+  const resolvedLocale = localeOverride ?? locale;
+  const copy = ASSISTANT_STRINGS[resolvedLocale];
   const [expanded, setExpanded] = useState(false);
 
   return (
@@ -37,11 +40,31 @@ export function ContextDivider({ divider, locale: localeOverride }: ContextDivid
         {copy.divider}
       </summary>
       <div className="context-divider__archive">
-        {divider.note ? <p className="context-divider__note">{divider.note}</p> : null}
+        {divider.note ? (
+          <MarkdownAuto
+            className="context-divider__note"
+            text={divider.note}
+            locale={resolvedLocale}
+            showCopyButton={false}
+          />
+        ) : null}
         <ol className="context-divider__messages">
           {divider.archived_messages.map((message, index) => (
             <li className="context-divider__message" key={index} data-role={message.role}>
-              {message.content ? <p className="context-divider__content">{message.content}</p> : null}
+              {message.content ? (
+                message.role === 'assistant' ? (
+                  <div className="context-divider__content" data-markdown="block">
+                    <MarkdownView
+                      markdown={message.content}
+                      locale={resolvedLocale}
+                      breaks
+                      showCopyButton={false}
+                    />
+                  </div>
+                ) : (
+                  <p className="context-divider__content">{message.content}</p>
+                )
+              ) : null}
               {message.tool_calls.map((call) => (
                 <p className="context-divider__content" key={call.id}>
                   {call.name}{call.arguments ? ` ${call.arguments}` : ''}

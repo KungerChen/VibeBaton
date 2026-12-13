@@ -15,6 +15,7 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import { limitPauseNotice } from '../../i18n/runLimits';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { MarkdownAuto } from '../ui/MarkdownAuto';
 import { MarkdownInline } from '../ui/MarkdownView';
 import { ShortRunId } from './ContextDrawer';
 import { decisionReasonNotice } from './GuidedDecisionModal';
@@ -177,7 +178,9 @@ export function ApprovalActivity({ runId, counts, revision, locale, receipts: su
                     {item.milestone_id && <span>{copy.milestone} <code>{item.milestone_id}</code></span>}
                   </p>
                   {item.criterion_refs.length > 0 && <p>{copy.criteria} {item.criterion_refs.join(', ')}</p>}
-                  {item.items.map(({ missing_behavior }, index) => missing_behavior && <p key={index}>{missing_behavior}</p>)}
+                  {item.items.map(({ missing_behavior }, index) => missing_behavior && (
+                    <MarkdownAuto key={index} text={missing_behavior} locale={locale} />
+                  ))}
                   {receipt ? (
                     <a className="approval-activity__receipt-link" href={`#${encodeURIComponent(receiptId(receipt.event_id))}`}
                       data-deferral-receipt={receipt.event_id} onClick={(event) => {
@@ -433,7 +436,7 @@ export function BriefingRunBlock({
                       {event.task_id && <code>{event.task_id}</code>}
                     </div>
                   )}
-                  {message && <p className="overnight-briefing__message">{message}</p>}
+                  {message && <MarkdownAuto className="overnight-briefing__message" text={message} locale={locale} />}
                 </li>
               );
             })}
@@ -477,10 +480,15 @@ export function BriefingRunBlock({
                   <span className="overnight-briefing__waiting-message"
                     data-auth-expired={reasonNotice?.reason === 'auth_expired' ? 'true' : undefined}
                     data-gate-environment-error={reasonNotice?.reason === 'gate_environment_error' ? 'true' : undefined}>
-                    {reasonNotice ? <MarkdownInline text={reasonNotice.text} />
-                      : item.limit
-                        ? limitPauseNotice(item.limit, locale) ?? item.message
-                        : localizeFinalGateSummary(item.message, locale)}
+                    <MarkdownInline
+                      text={reasonNotice
+                        ? reasonNotice.text
+                        : item.limit
+                          ? limitPauseNotice(item.limit, locale) ?? item.message
+                          : localizeFinalGateSummary(item.message, locale)}
+                      locale={locale}
+                      disableLinks
+                    />
                   </span>
                 </Button>
               );

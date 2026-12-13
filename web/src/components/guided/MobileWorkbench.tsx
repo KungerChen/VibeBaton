@@ -15,6 +15,8 @@ import type { LiveRunSnapshot, RunListItem } from '../../types/graph';
 import { formatReportedUsd } from '../inspector/billingFormat';
 import { BrandMark } from '../ui/BrandMark';
 import { Button } from '../ui/button';
+import { MarkdownAuto } from '../ui/MarkdownAuto';
+import { MarkdownInline } from '../ui/MarkdownView';
 import { QuotaStatusSection } from './QuotaStatus';
 
 export const MOBILE_VIEWPORT_MAX_PX = 639;
@@ -408,7 +410,10 @@ export function MobileWorkbench({
               : null;
             return (
               <div key={dec.decision_id} className="mobile-workbench__decision" data-decision-id={dec.decision_id}>
-                <div>{dec.reason || String(snapshot?.run?.human_prompt ?? dec.decision_kind)}</div>
+                <MarkdownAuto
+                  text={dec.reason || String(snapshot?.run?.human_prompt ?? dec.decision_kind)}
+                  locale={locale}
+                />
                 {scopeText ? (
                   <div className="mobile-workbench__blocked-scope" data-field="blocked-scope">{scopeText}</div>
                 ) : fallbackScope ? (
@@ -483,7 +488,7 @@ export function MobileWorkbench({
               {inboxItems.slice(0, 4).map((item) => (
                 <li key={item.id} className="mobile-workbench__list-item">
                   <Button size="sm" variant="ghost" onClick={() => onSelectRun(item.run_id)}>
-                    {`${item.run_id.slice(-8)} · ${item.message || item.title}`}
+                    <MarkdownInline text={`${item.run_id.slice(-8)} · ${item.message || item.title}`} locale={locale} disableLinks />
                   </Button>
                 </li>
               ))}
@@ -518,7 +523,7 @@ export function MobileWorkbench({
                 );
                 return (
                   <li key={String(ev.id ?? idx)} className="mobile-workbench__list-item">
-                    {formatted.summary}
+                    <MarkdownInline text={formatted.summary} locale={locale} />
                   </li>
                 );
               })}

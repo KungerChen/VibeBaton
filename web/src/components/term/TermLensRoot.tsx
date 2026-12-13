@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { createPortal } from 'react-dom';
 import { useI18n } from '../../i18n';
 import { useExclusiveOverlay } from '../../lib/overlay';
+import { MarkdownInline } from '../ui/MarkdownView';
 import { placePopover } from './placement';
 import { termCardContent } from './termContent';
 import { getKnownTermIds, isTermLensOn, markTermKnown, useTermLensStore } from './termStore';
@@ -167,10 +168,10 @@ export function TermLensRoot() {
     <div ref={popover} id={id} className="term-lens-popover" data-term-popover={open.level}
       role={card ? 'dialog' : 'tooltip'} aria-label={card ? content.term : undefined} tabIndex={card ? -1 : undefined}>
       {card && <strong>{content.term}</strong>}
-      <p>{content.oneLiner}</p>
+      <p><MarkdownInline text={content.oneLiner} locale={locale} disableLinks /></p>
       {card && <>
-        <dl><dt>{labels.plain}</dt><dd>{content.plain}</dd>
-          <dt>{labels.pro}</dt><dd>{content.pro}</dd></dl>
+        <dl><dt>{labels.plain}</dt><dd><MarkdownInline text={content.plain} locale={locale} disableLinks /></dd>
+          <dt>{labels.pro}</dt><dd><MarkdownInline text={content.pro} locale={locale} disableLinks /></dd></dl>
         <div className="term-lens-related" role="group" aria-label={labels.related}>
           <span>{labels.related}</span>
           {content.related.map((related) => <button type="button" key={related.id}

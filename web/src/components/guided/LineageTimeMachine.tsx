@@ -2,6 +2,7 @@ import { isCrossLanguage } from './engineeringText';
 import type { ReactNode } from 'react';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { Button } from '../ui/button';
+import { MarkdownDocument } from '../ui/MarkdownDocument';
 import { ShortRunId } from './ContextDrawer';
 import { LineageSummary, type LineageSummaryProps } from './LineageSummary';
 import type { RollbackPreview, TimeMachineTarget } from './lineageTargets';
@@ -42,10 +43,19 @@ function RfcColumn({ side, label, difference, differenceLabel, copy, locale }: {
   copy: TimeMachineCopy;
 }) {
   const original = (text: string, name: string) => {
-    const content = <pre tabIndex={0} aria-label={name}>{text}</pre>;
+    const content = (
+      <MarkdownDocument
+        text={text}
+        locale={locale}
+        ariaLabel={name}
+        tabIndex={0}
+        role="region"
+      />
+    );
     return isCrossLanguage(text, locale)
       ? <details><summary>{MESSAGES[locale].guided.m3.signOff.outcome.originals}</summary>{content}</details> : content;
   };
+  const changes = (text: string, name: string) => <pre tabIndex={0} aria-label={name}>{text}</pre>;
   return (
     <div className="lineage-time-machine__rfc-column">
       <strong>{label}</strong>
@@ -55,7 +65,7 @@ function RfcColumn({ side, label, difference, differenceLabel, copy, locale }: {
           {original(side.text, label)}
           {difference?.length ? <>
             <strong>{differenceLabel}</strong>
-            {original(difference.join('\n'), differenceLabel)}
+            {changes(difference.join('\n'), differenceLabel)}
           </> : null}
         </>
       ) : (

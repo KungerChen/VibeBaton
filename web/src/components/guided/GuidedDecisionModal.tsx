@@ -17,9 +17,9 @@ import { formatProviderDisplay } from '../../i18n/presets';
 import { isPolicyGateKind } from '../../policy/approvalPolicy';
 import { Button } from '../ui/button';
 import { Label, Textarea } from '../ui/input';
-import { MarkdownInline } from '../ui/MarkdownView';
+import { MarkdownAuto } from '../ui/MarkdownAuto';
+import { hasBlockMarkdown, MarkdownInline, MarkdownView } from '../ui/MarkdownView';
 import { Modal } from '../ui/Modal';
-import { TermScope } from '../term/TermScope';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 
 export interface GuidedDecisionOption {
@@ -550,7 +550,11 @@ export function useGuidedDecisionContent({
           <div className="guided-decision__context">
             {(context.taskTitle || context.milestoneLabel) ? (
               <div className="guided-decision__header">
-                {context.taskTitle ? <strong className="guided-decision__task-title">{context.taskTitle}</strong> : null}
+                {context.taskTitle ? (
+                  <strong className="guided-decision__task-title">
+                    <MarkdownInline text={context.taskTitle} locale={locale} />
+                  </strong>
+                ) : null}
                 {context.milestoneLabel ? <span className="guided-decision__milestone">{context.milestoneLabel}</span> : null}
               </div>
             ) : null}
@@ -562,14 +566,23 @@ export function useGuidedDecisionContent({
             ) : null}
             <div className="guided-decision__block">
               <span className="guided-decision__block-label">{copy.blockerLabel}</span>
-              <p className="guided-decision__question" id={questionId}>
-                <TermScope text={cleanedQuestion} locale={locale} />
-              </p>
+              <MarkdownAuto
+                className="guided-decision__question"
+                id={questionId}
+                text={cleanedQuestion}
+                locale={locale}
+                termLocale={locale}
+              />
             </div>
             {distinctSummary ? (
               <div className="guided-decision__block">
                 <span className="guided-decision__block-label">{copy.progressLabel}</span>
-                <p className="guided-decision__summary"><TermScope text={distinctSummary} locale={locale} /></p>
+                <MarkdownAuto
+                  className="guided-decision__summary"
+                  text={distinctSummary}
+                  locale={locale}
+                  termLocale={locale}
+                />
               </div>
             ) : null}
             {context.allowedPaths && context.allowedPaths.length > 0 ? (
@@ -587,11 +600,19 @@ export function useGuidedDecisionContent({
                   {context.issues.map((issue, idx) => (
                     <li key={idx} className="guided-decision__issue">
                       {issue.file ? <code data-term-skip="true">{issue.file}</code> : null}
-                      <p>{issue.message}</p>
+                      <MarkdownAuto text={issue.message} locale={locale} />
                       {issue.suggestedFix ? (
-                        <p className="guided-decision__suggestion">
-                          <strong>{copy.suggestedFixLabel}: </strong>{issue.suggestedFix}
-                        </p>
+                        hasBlockMarkdown(issue.suggestedFix) ? (
+                          <div className="guided-decision__suggestion" data-markdown="block">
+                            <strong>{copy.suggestedFixLabel}: </strong>
+                            <MarkdownView markdown={issue.suggestedFix} locale={locale} breaks compact />
+                          </div>
+                        ) : (
+                          <p className="guided-decision__suggestion">
+                            <strong>{copy.suggestedFixLabel}: </strong>
+                            <MarkdownInline text={issue.suggestedFix} locale={locale} />
+                          </p>
+                        )
                       ) : null}
                     </li>
                   ))}
@@ -602,9 +623,13 @@ export function useGuidedDecisionContent({
         ) : (
           <>
             {kindLabel ? <p className="guided-decision__block-label">{kindLabel}</p> : null}
-            <p className="guided-decision__question" id={questionId}>
-              <TermScope text={cleanedQuestion} locale={locale} />
-            </p>
+            <MarkdownAuto
+              className="guided-decision__question"
+              id={questionId}
+              text={cleanedQuestion}
+              locale={locale}
+              termLocale={locale}
+            />
           </>
         )}
 
@@ -656,8 +681,14 @@ export function useGuidedDecisionContent({
                     }}
                   />
                   <span className="guided-decision__option-body">
-                    <span className="guided-decision__option-label">{label}</span>
-                    {hint ? <span className="guided-decision__option-hint">{hint}</span> : null}
+                    <span className="guided-decision__option-label">
+                      <MarkdownInline text={label} locale={locale} disableLinks />
+                    </span>
+                    {hint ? (
+                      <span className="guided-decision__option-hint">
+                        <MarkdownInline text={hint} locale={locale} disableLinks />
+                      </span>
+                    ) : null}
                   </span>
                 </label>
               );

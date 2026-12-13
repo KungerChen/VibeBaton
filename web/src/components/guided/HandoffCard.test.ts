@@ -1,20 +1,11 @@
-import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, beforeEach, describe, expect, test, vi } from 'vitest';
 import { ApiError, type RunArtifactResponse, type RunHandoff } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
+import { collectElements, propsOf, TestDocument } from '../../testSupport/reactDom';
 import { HandoffCard, type HandoffCardProps } from './HandoffCard';
-
-function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<Record<string, unknown>>(child)
-    ? [child, ...elements(child.props.children as ReactNode)] : []);
-}
-
-function text(node: ReactNode): string {
-  return Children.toArray(node).map((child) => typeof child === 'string' || typeof child === 'number' ? String(child)
-    : isValidElement<Record<string, unknown>>(child) ? text(child.props.children as ReactNode) : '').join('');
-}
 
 const recorded: RunHandoff = {
   id: 'task:T1>milestone:M1',
@@ -140,70 +131,72 @@ describe('HandoffCard', () => {
 
   test('prompts and outputs load only when asked; 404 and empty parts read "Not recorded"', async () => {
     const copy = MESSAGES.en.guided.relay;
-    let view: ReactNode;
     let finish!: (value: RunArtifactResponse) => void;
     const loadArtifact = vi.fn((key: string) => key === 'T1_critical_executor_1'
       ? new Promise<RunArtifactResponse>((resolve) => { finish = resolve; })
       : Promise.reject(new ApiError(404, 'not found')));
     const handoff: RunHandoff = { ...recorded, invocations: [...recorded.invocations,
       { ...recorded.invocations[0], event_id: 14, artifact_key: 'T1_gone', side: 'to' }] };
+    const doc = new TestDocument();
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', { ...doc.defaultView, HTMLIFrameElement: class HTMLIFrameElement {}, localStorage: { getItem: () => null, setItem: () => {} } });
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
+    const container = doc.createElement('div');
     root = createRoot(container as unknown as HTMLElement);
-    function Probe() { view = HandoffCard(props({ handoff, loadArtifact })); return null; }
-    await act(async () => { root!.render(createElement(Probe)); });
+    await act(async () => { root!.render(createElement(HandoffCard, props({ handoff, loadArtifact }))); });
     expect(loadArtifact).not.toHaveBeenCalled();
 
-    const calls = () => elements(view).filter((node) => node.props['data-field'] === 'invocation');
+    const calls = () => collectElements(container, (node) => node.attributes['data-field'] === 'invocation');
     const button = (index: number, label: string) => {
-      const found = elements(calls()[index].props.children as ReactNode).find((node) => node.type === 'button' && text(node.props.children as ReactNode) === label);
+      const found = collectElements(calls()[index], (node) => node.tagName === 'BUTTON' && node.textContent === label)[0];
       assert(found, `Expected ${label} on invocation ${index}`);
       return found;
     };
     // The call without an artifact key has nothing to open.
-    expect(elements(calls()[1].props.children as ReactNode).some((node) => node.type === 'button')).toBe(false);
-    expect(text(calls()[1])).toContain(copy.notRecorded);
+    expect(collectElements(calls()[1], (node) => node.tagName === 'BUTTON').length).toBe(0);
+    expect(calls()[1].textContent).toContain(copy.notRecorded);
 
-    await act(async () => { (button(0, copy.handoff.viewPrompt).props.onClick as () => void)(); });
+    await act(async () => { (propsOf(button(0, copy.handoff.viewPrompt)).onClick as () => void)(); });
     expect(loadArtifact).toHaveBeenCalledWith('T1_critical_executor_1');
-    expect(text(calls()[0])).toContain(copy.handoff.loading);
+    expect(calls()[0].textContent).toContain(copy.handoff.loading);
     await act(async () => { finish({ run_id: 'r1', artifact_key: 'T1_critical_executor_1',
-      prompt: { text: 'Write the app', truncated: true, bytes: 900_000 }, output: null }); });
-    expect(text(calls()[0])).toContain('Write the app');
-    expect(text(calls()[0])).toContain(copy.handoff.truncated);
+      prompt: { text: 'Write **the app**', truncated: true, bytes: 900_000 }, output: null }); });
+    expect(calls()[0].textContent).toContain('Write the app');
+    expect(collectElements(calls()[0], (node) => node.tagName === 'STRONG' && node.textContent === 'the app').length).toBe(1);
+    expect(calls()[0].textContent).toContain(copy.handoff.truncated);
 
-    await act(async () => { (button(0, copy.handoff.viewOutput).props.onClick as () => void)(); });
+    await act(async () => { (propsOf(button(0, copy.handoff.viewOutput)).onClick as () => void)(); });
     expect(loadArtifact).toHaveBeenCalledOnce();
-    expect(text(calls()[0])).toContain(copy.notRecorded);
-    expect(text(calls()[0])).not.toContain('Write the app');
+    expect(calls()[0].textContent).toContain(copy.notRecorded);
+    expect(calls()[0].textContent).not.toContain('Write the app');
 
-    await act(async () => { (button(2, copy.handoff.viewPrompt).props.onClick as () => void)(); });
+    await act(async () => { (propsOf(button(2, copy.handoff.viewPrompt)).onClick as () => void)(); });
     expect(loadArtifact).toHaveBeenLastCalledWith('T1_gone');
-    expect(text(calls()[2])).toContain(copy.notRecorded);
+    expect(calls()[2].textContent).toContain(copy.notRecorded);
   });
 
   test.each(['toString', 'constructor', '__proto__'])('fetches and renders handoff artifacts with prototype-colliding key %s without crashing', async (protoKey) => {
     const copy = MESSAGES.en.guided.relay;
-    let view: ReactNode;
     let finish!: (value: RunArtifactResponse) => void;
     const loadArtifact = vi.fn(() => new Promise<RunArtifactResponse>((resolve) => { finish = resolve; }));
     const handoff: RunHandoff = {
       ...recorded,
       invocations: [{ ...recorded.invocations[0], event_id: 99, artifact_key: protoKey }],
     };
+    const doc = new TestDocument();
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', { ...doc.defaultView, HTMLIFrameElement: class HTMLIFrameElement {}, localStorage: { getItem: () => null, setItem: () => {} } });
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
+    const container = doc.createElement('div');
     root = createRoot(container as unknown as HTMLElement);
-    function Probe() { view = HandoffCard(props({ handoff, loadArtifact })); return null; }
-    await act(async () => { root!.render(createElement(Probe)); });
+    await act(async () => { root!.render(createElement(HandoffCard, props({ handoff, loadArtifact }))); });
 
-    const call = () => elements(view).find((node) => node.props['data-field'] === 'invocation')!;
-    const promptBtn = () => elements(call().props.children as ReactNode)
-      .find((node) => node.type === 'button' && text(node.props.children as ReactNode) === copy.handoff.viewPrompt)!;
+    const call = () => collectElements(container, (node) => node.attributes['data-field'] === 'invocation')[0];
+    const promptBtn = () => collectElements(call(), (node) => node.tagName === 'BUTTON' && node.textContent === copy.handoff.viewPrompt)[0];
 
-    await act(async () => { (promptBtn().props.onClick as () => void)(); });
+    await act(async () => { (propsOf(promptBtn()).onClick as () => void)(); });
     expect(loadArtifact).toHaveBeenCalledWith(protoKey);
-    expect(text(call())).toContain(copy.handoff.loading);
+    expect(call().textContent).toContain(copy.handoff.loading);
 
     await act(async () => {
       finish({
@@ -213,6 +206,6 @@ describe('HandoffCard', () => {
         output: null,
       });
     });
-    expect(text(call())).toContain(`Safe prompt ${protoKey}`);
+    expect(call().textContent).toContain(`Safe prompt ${protoKey}`);
   });
 });

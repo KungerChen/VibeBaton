@@ -5,6 +5,8 @@ import type { RunDiffFile, RunDiffHunk, RunDiffLine, RunDiffMilestone, RunDiffRe
 import { MESSAGES, type Locale, type Messages } from '../../i18n/messages';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/input';
+import { MarkdownAuto } from '../ui/MarkdownAuto';
+import { MarkdownInline } from '../ui/MarkdownView';
 import {
   MAX_ANNOTATION_CHARS,
   MAX_ANNOTATIONS,
@@ -332,7 +334,7 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
     return (
       <div className="signoff-diff__annotation" data-annotation={note.id}>
         <p className="signoff-diff__annotation-range">{rangeLabel(copy, note.side, note.start, note.end)}</p>
-        <p className="signoff-diff__annotation-text">{note.text}</p>
+        <MarkdownAuto className="signoff-diff__annotation-text" text={note.text} locale={locale} />
         <div className="signoff-diff__annotation-actions">
           <Button variant="ghost" size="xs" data-action="edit" onClick={() => editNote(note, instance)}>
             {copy.edit}
@@ -497,10 +499,14 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
       <>
         {milestones.map(({ milestoneId, title, tasks, fixes }) => (
           <section key={milestoneId} className="signoff-diff__group" data-group={`milestone:${milestoneId}`}>
-            <h4 className="signoff-diff__group-title">{copy.milestoneHeading(milestoneId, title)}</h4>
+            <h4 className="signoff-diff__group-title">
+              <MarkdownInline text={copy.milestoneHeading(milestoneId, title)} locale={locale} />
+            </h4>
             {tasks.map(({ taskId, title: taskTitle, files }) => (
               <section key={taskId} className="signoff-diff__subgroup" data-group={`task:${taskId}`}>
-                <h5 className="signoff-diff__subgroup-title">{copy.taskHeading(taskId, taskTitle)}</h5>
+                <h5 className="signoff-diff__subgroup-title">
+                  <MarkdownInline text={copy.taskHeading(taskId, taskTitle)} locale={locale} />
+                </h5>
                 {renderFiles(files, `task:${milestoneId}:${taskId}`)}
               </section>
             ))}
@@ -568,7 +574,7 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
                     <span>{rangeLabel(copy, note.side, note.start, note.end)}</span>
                   </button>
                   <Button variant="ghost" size="xs" data-action="remove" onClick={() => remove(note.id)}>{copy.remove}</Button>
-                  <p className="signoff-diff__note-text">{note.text}</p>
+                  <MarkdownAuto className="signoff-diff__note-text" text={note.text} locale={locale} />
                 </li>
               ))}
             </ol>

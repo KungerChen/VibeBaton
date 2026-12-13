@@ -12,6 +12,7 @@ import { MESSAGES, type Locale } from '../../../i18n/messages';
 import type { BudgetProfile, RfcReadinessResult } from '../../../types/graph';
 import { Badge } from '../../ui/badge';
 import { Label, Select, Textarea } from '../../ui/input';
+import { MarkdownView } from '../../ui/MarkdownView';
 import { Modal } from '../../ui/Modal';
 import {
   appendMissingSections,
@@ -139,6 +140,7 @@ export function RfcStep({
   const [selectedSpec, setSelectedSpec] = useState<string | null>(null);
   const [actionNote, setActionNote] = useState<string | null>(null);
   const [clipboardFallback, setClipboardFallback] = useState<ClipboardFallback | null>(null);
+  const [previewMode, setPreviewMode] = useState<'markdown' | 'raw'>('markdown');
   const copyRequest = useRef(0);
   const formatAbort = useRef<AbortController | null>(null);
   const formatWorkspaceId = workspaceId ?? '';
@@ -411,14 +413,50 @@ export function RfcStep({
       )}
       {previewText !== undefined && (
         <div className="rfc-step__preview">
-          <pre
-            className="rfc-step__preview-text"
-            tabIndex={0}
-            role="region"
-            aria-label={guided.pasteRfc.previewTitle}
-          >
-            {previewText}
-          </pre>
+          <div className="markdown-document__head">
+            <div
+              className="markdown-document__modes"
+              role="group"
+              aria-label={guided.dock.viewModeAria}
+            >
+              <button
+                type="button"
+                className="markdown-document__mode"
+                aria-pressed={previewMode === 'markdown'}
+                onClick={() => setPreviewMode('markdown')}
+              >
+                {guided.dock.viewMarkdown}
+              </button>
+              <button
+                type="button"
+                className="markdown-document__mode"
+                aria-pressed={previewMode === 'raw'}
+                onClick={() => setPreviewMode('raw')}
+              >
+                {guided.dock.viewRaw}
+              </button>
+            </div>
+          </div>
+          {previewMode === 'markdown' ? (
+            <div
+              className="rfc-step__preview-rendered"
+              data-markdown="block"
+              tabIndex={0}
+              role="region"
+              aria-label={guided.pasteRfc.previewTitle}
+            >
+              <MarkdownView markdown={previewText} locale={locale} />
+            </div>
+          ) : (
+            <pre
+              className="rfc-step__preview-text"
+              tabIndex={0}
+              role="region"
+              aria-label={guided.pasteRfc.previewTitle}
+            >
+              {previewText}
+            </pre>
+          )}
           <div className="rfc-step__actions">
             <button
               type="button"

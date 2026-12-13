@@ -162,6 +162,8 @@ test('formats with the ready catalog and project budget, then downloads and rest
   expect(workbench.find('rfc-step__preview-text')).toBeUndefined();
 
   await workbench.resolvePreview();
+  expect(workbench.container.textContent).not.toContain('## Verification & Acceptance Criteria');
+  await workbench.click(MESSAGES.zh.guided.dock.viewRaw);
   const preview = workbench.find('rfc-step__preview-text').textContent;
   expect(preview).toBe(formatted);
   expect(workbench.text()).toBe(original);

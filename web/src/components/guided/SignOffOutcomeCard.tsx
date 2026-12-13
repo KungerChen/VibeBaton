@@ -3,8 +3,8 @@ import { useId, useState } from 'react';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatRoute } from '../../lib/hashRoute';
 import type { ExpressionStyle } from '../../lib/expressionStyle';
-import { TermScope } from '../term/TermScope';
-import { hasBlockMarkdown, MarkdownInline, MarkdownView, tokenizeInlineMarkdown } from '../ui/MarkdownView';
+import { MarkdownAuto } from '../ui/MarkdownAuto';
+import { MarkdownInline, stripInlineMarkdown } from '../ui/MarkdownView';
 import type { OutcomeItem, SignOffOutcome } from './signOffOutcome';
 
 type OutcomeCopy = (typeof MESSAGES)[Locale]['guided']['m3']['signOff']['outcome'];
@@ -12,16 +12,20 @@ const previewSize = 4;
 
 /** Task summaries are written in Markdown; text without any keeps the glossary terms when given a locale. */
 export function OutcomeSummary({ text, className, termLocale }: { text: string; className: string; termLocale?: Locale }) {
-  if (hasBlockMarkdown(text)) {
-    return <div className={className} data-markdown="block"><MarkdownView markdown={text} /></div>;
-  }
-  const plain = termLocale && tokenizeInlineMarkdown(text).every(token => token.kind === 'text');
-  return <p className={className}>{plain ? <TermScope text={text} locale={termLocale} /> : <MarkdownInline text={text} />}</p>;
+  return (
+    <MarkdownAuto
+      text={text}
+      className={className}
+      termLocale={termLocale}
+      breaks={false}
+      compact={false}
+    />
+  );
 }
 
-function OutcomeGroup({ label, items, empty, expanded, structure, copy }: {
+function OutcomeGroup({ label, items, empty, expanded, structure, copy, locale }: {
   label: string; items: OutcomeItem[]; empty: string; expanded: boolean;
-  structure: ExpressionStyle['structure']; copy: OutcomeCopy;
+  structure: ExpressionStyle['structure']; copy: OutcomeCopy; locale: Locale;
 }) {
   const visible = expanded ? items : items.slice(0, previewSize);
   return <section className="guided-sign-off__outcome-group" data-empty={!items.length}>
@@ -33,10 +37,16 @@ function OutcomeGroup({ label, items, empty, expanded, structure, copy }: {
       <ul className="guided-sign-off__outcome-items" aria-label={label} tabIndex={expanded && items.length > previewSize ? 0 : undefined}>
         {visible.map(item => (
           <li key={item.key}>
-            <span className="guided-sign-off__item-title" title={item.title}>{item.title}</span>
-            {item.reason && <p className="guided-sign-off__item-reason">{item.reason}</p>}
+            <span className="guided-sign-off__item-title" title={stripInlineMarkdown(item.title).trim()}>
+              <MarkdownInline text={item.title} locale={locale} />
+            </span>
+            {item.reason && (
+              <p className="guided-sign-off__item-reason">
+                <MarkdownInline text={item.reason} locale={locale} />
+              </p>
+            )}
             {item.summary && item.summary !== item.title && structure !== 'compact' && (
-              <OutcomeSummary text={item.summary} className="guided-sign-off__outcome-note" />
+              <OutcomeSummary text={item.summary} className="guided-sign-off__outcome-note" termLocale={locale} />
             )}
             {item.files.length > 0 && <p className="guided-sign-off__outcome-note">
               {copy.files}{' '}{item.files.map(file => <code key={file}>{file}</code>)}
@@ -85,8 +95,8 @@ export function SignOffOutcomeCard({ outcome, evidenceStatus, translationNote, s
     <p className="guided-sign-off__outcome-note">{outcome.checks}{' · '}{copy.fileCount(outcome.changedCount)}</p>
     {translationNote ? <p className="guided-sign-off__outcome-note" role="status">{translationNote}</p> : null}
     <div className="guided-sign-off__outcome-groups" id={groupsId}>
-      <OutcomeGroup label={copy.completed} items={completed} empty={copy.noCompleted} {...{ expanded, structure, copy }} />
-      <OutcomeGroup label={copy.incomplete} items={incomplete} empty={copy.noIncomplete} {...{ expanded, structure, copy }} />
+      <OutcomeGroup label={copy.completed} items={completed} empty={copy.noCompleted} {...{ expanded, structure, copy, locale }} />
+      <OutcomeGroup label={copy.incomplete} items={incomplete} empty={copy.noIncomplete} {...{ expanded, structure, copy, locale }} />
     </div>
     {overflow && <button className="guided-sign-off__toggle" type="button" aria-expanded={expanded} aria-controls={groupsId}
       onClick={() => setExpanded(previous => !previous)}>{expanded ? copy.collapse : copy.expand(completed.length + incomplete.length)}</button>}

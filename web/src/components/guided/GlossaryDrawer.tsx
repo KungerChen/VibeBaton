@@ -18,6 +18,8 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import { MarkdownAuto } from '../ui/MarkdownAuto';
+import { MarkdownInline } from '../ui/MarkdownView';
 
 export type GlossaryCategoryFilter = GlossaryCategory | 'all';
 export type GlossaryDetailTab = 'plain' | 'pro';
@@ -208,7 +210,11 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
                     >
                       <span className="glossary-drawer__result-term">{entry.term}</span>
                       <span className="glossary-drawer__result-one-liner">
-                        {locale === 'zh' ? entry.oneLiner_zh : entry.oneLiner_en}
+                        <MarkdownInline
+                          text={locale === 'zh' ? entry.oneLiner_zh : entry.oneLiner_en}
+                          locale={locale}
+                          disableLinks
+                        />
                       </span>
                     </button>
                   </li>
@@ -224,7 +230,10 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
                 <Badge variant="outline">{CATEGORY_LABELS[active.category][locale]}</Badge>
               </div>
               <p className="glossary-drawer__one-liner">
-                {locale === 'zh' ? active.oneLiner_zh : active.oneLiner_en}
+                <MarkdownInline
+                  text={locale === 'zh' ? active.oneLiner_zh : active.oneLiner_en}
+                  locale={locale}
+                />
               </p>
 
               <div className="glossary-drawer__tabs" role="tablist" aria-label={labels.title}>
@@ -263,9 +272,12 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
                   aria-labelledby={`${detailId}-${key}-tab`}
                   hidden={tab !== key}
                 >
-                  {key === 'plain'
-                    ? (locale === 'zh' ? active.plainExplain_zh : active.plainExplain_en)
-                    : (locale === 'zh' ? active.proExplain_zh : active.proExplain_en)}
+                  <MarkdownAuto
+                    text={key === 'plain'
+                      ? (locale === 'zh' ? active.plainExplain_zh : active.plainExplain_en)
+                      : (locale === 'zh' ? active.proExplain_zh : active.proExplain_en)}
+                    locale={locale}
+                  />
                 </div>
               ))}
 

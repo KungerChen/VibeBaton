@@ -5,6 +5,9 @@ import { formatDurationSec } from '../../engine/liveClock';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { translateRole } from '../../i18n/presets';
 import { DrawerDetails } from './ContextDrawer';
+import { MarkdownAuto } from '../ui/MarkdownAuto';
+import { MarkdownDocument } from '../ui/MarkdownDocument';
+import { toArtifactMarkdown } from '../ui/markdown/artifact';
 import { localizeGuidedError } from './guidedErrors';
 
 export interface HandoffCardProps {
@@ -78,7 +81,11 @@ export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact,
     return (
       <>
         {part.truncated ? <p className="handoff-card__muted">{card.truncated}</p> : null}
-        <pre className="handoff-card__text">{part.text}</pre>
+        <MarkdownDocument
+          text={toArtifactMarkdown(part.text)}
+          locale={locale}
+          rawClassName="handoff-card__text"
+        />
       </>
     );
   }
@@ -168,7 +175,7 @@ export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact,
           {review ? (
             <div data-field="review">
               <p><strong>{copy.nodeDetail.verdicts[review.verdict] ?? review.verdict}</strong>{' · '}{card.reviewer} {review.reviewer || relay.unknown}</p>
-              {review.summary ? <p>{review.summary}</p> : null}
+              {review.summary ? <MarkdownAuto text={review.summary} locale={locale} /> : null}
             </div>
           ) : <p data-field="review">{relay.unknown}</p>}
         </section>
@@ -185,7 +192,11 @@ export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact,
 
         <section className="handoff-card__section">
           <h3>{card.blocked}</h3>
-          <p data-field="blocked">{handoff?.blocked_reason || card.noBlocked}</p>
+          {handoff?.blocked_reason ? (
+            <MarkdownAuto text={handoff.blocked_reason} locale={locale} />
+          ) : (
+            <p data-field="blocked">{card.noBlocked}</p>
+          )}
         </section>
       </DrawerDetails>
     </div>

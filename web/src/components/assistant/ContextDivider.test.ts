@@ -64,4 +64,18 @@ describe('ContextDivider', () => {
     expect(container.textContent).toContain('Old answer');
     expect(collectElements(container, (element) => element.tagName === 'BUTTON')).toEqual([]);
   });
+
+  test('renders assistant archived fenced code without copy buttons', () => {
+    const withCode: ContextDividerData = {
+      kind: 'compacted',
+      note: 'Kept **recent** context.',
+      archived_messages: [
+        { role: 'assistant', content: 'Run:\n```sh\npytest\n```', tool_calls: [], tool_call_id: null },
+      ],
+    };
+    const html = renderToStaticMarkup(createElement(ContextDivider, { divider: withCode, locale: 'en' }));
+    expect(html).toContain('<strong>recent</strong>');
+    expect(html).toContain('<pre data-command="true"><code>pytest</code></pre>');
+    expect(html).not.toContain('<button');
+  });
 });

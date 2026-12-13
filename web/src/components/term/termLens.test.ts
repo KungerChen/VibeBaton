@@ -5,6 +5,7 @@ import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { GLOSSARY, GLOSSARY_BY_ID, searchGlossary } from '../../data/glossary';
 import { I18nProvider } from '../../i18n';
 import { TestDocument, TestElement, TestNode, collectElements, propsOf } from '../../testSupport/reactDom';
+import { stripInlineMarkdown } from '../ui/MarkdownView';
 import { Term } from './Term';
 import { TermHost, TermHostProvider } from './TermHost';
 import { TermLensRoot } from './TermLensRoot';
@@ -1022,8 +1023,9 @@ describe('Term Lens contract (Phase 4 Milestone 3)', () => {
 
     const card = doc.querySelector('[role="dialog"]');
     assert(card, 'Enter should open the full card');
-    expect(card.textContent).toContain(rfcCard.plain);
-    expect(card.textContent).toContain(rfcCard.pro);
+    expect(card.textContent).toContain(stripInlineMarkdown(rfcCard.plain));
+    expect(card.textContent).toContain(stripInlineMarkdown(rfcCard.pro));
+    expect(collectElements(card, (el) => el.tagName === 'CODE').some((el) => el.textContent === '.baton/00_RFC.md')).toBe(true);
     const gotItBtn = collectElements(card, (el) => el.tagName === 'BUTTON' && /got it/i.test(el.textContent.trim()))[0] as
       | LensTestElement
       | undefined;
@@ -1039,8 +1041,8 @@ describe('Term Lens contract (Phase 4 Milestone 3)', () => {
     await clickInteractiveButton(relatedPlanDag);
     const updatedCard = doc.querySelector('[role="dialog"]');
     assert(updatedCard, 'card should stay open after clicking a related term');
-    expect(updatedCard.textContent).toContain(planDagCard.plain);
-    expect(updatedCard.textContent).toContain(planDagCard.pro);
+    expect(updatedCard.textContent).toContain(stripInlineMarkdown(planDagCard.plain));
+    expect(updatedCard.textContent).toContain(stripInlineMarkdown(planDagCard.pro));
 
     // Clicking "Got it" marks the active term known and closes the card
     const updatedGotIt = collectElements(
@@ -1088,8 +1090,9 @@ describe('Term Lens contract (Phase 4 Milestone 3)', () => {
 
     const card = dialog.querySelector('[role="dialog"]');
     assert(card, 'touch tap should open the full card directly inside the dialog host');
-    expect(card.textContent).toContain(rfcCard.plain);
-    expect(card.textContent).toContain(rfcCard.pro);
+    expect(card.textContent).toContain(stripInlineMarkdown(rfcCard.plain));
+    expect(card.textContent).toContain(stripInlineMarkdown(rfcCard.pro));
+    expect(collectElements(card, (el) => el.tagName === 'CODE').some((el) => el.textContent === '.baton/00_RFC.md')).toBe(true);
 
     // Move focus onto a control inside the card, then press Escape
     const gotItBtn = collectElements(card, (el) => el.tagName === 'BUTTON' && /got it/i.test(el.textContent.trim()))[0] as

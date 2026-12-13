@@ -499,6 +499,8 @@ describe('model formatting', () => {
 
     await act(async () => pending.resolve(FORMAT_RESULT));
     expect(elapsed()).toBeUndefined();
+    expect(collectElements(container, (node) => node.tagName === 'H2').length).toBeGreaterThan(0);
+    await click(findButton(container, MESSAGES.en.guided.dock.viewRaw));
     expect(findPreview(container)?.textContent).toBe(FORMATTED);
     expect(reactProps(editor(container)).value).toBe(manual);
   });
@@ -514,6 +516,8 @@ describe('model formatting', () => {
     });
 
     await startFormat(container);
+    expect(collectElements(container, (node) => node.tagName === 'H2').length).toBeGreaterThan(0);
+    await click(findButton(container, MESSAGES.en.guided.dock.viewRaw));
 
     const preview = findPreview(container)!;
     const [actionBar] = collectElements(container, (node) => node.className === 'rfc-step__draft-tools');
@@ -632,6 +636,7 @@ describe('model formatting', () => {
 
     const nextPreview = `${nextDraft}\nWorkspace B preview.\n`;
     await act(async () => second.resolve({ ...FORMAT_RESULT, rfc_markdown: nextPreview }));
+    await click(findButton(container, MESSAGES.en.guided.dock.viewRaw));
     expect(findPreview(container)?.textContent).toBe(nextPreview);
     expect(reactProps(editor(container)).value).toBe(nextDraft);
   });

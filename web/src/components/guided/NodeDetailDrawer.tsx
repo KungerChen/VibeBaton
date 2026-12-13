@@ -9,6 +9,8 @@ import { formatProviderModel } from '../../i18n/presets';
 import { containTabFocus } from '../../lib/focusTrap';
 import { DrawerDetails } from './ContextDrawer';
 import { TermScope } from '../term/TermScope';
+import { MarkdownAuto } from '../ui/MarkdownAuto';
+import { MarkdownInline } from '../ui/MarkdownView';
 import { localizeGuidedError } from './guidedErrors';
 
 export type NodeDetailFetcher = (runId: string, taskId: string) => Promise<RunTaskDetail>;
@@ -95,7 +97,7 @@ function TaskAudit({ audit, locale }: { audit: NonNullable<NodeDetailDrawerProps
             return (
               <li key={typeof event.id === 'number' ? event.id : `event-${index}`}>
                 <strong>{label}</strong>
-                {formatted.summary !== label && ` · ${formatted.summary}`}
+                {formatted.summary !== label && <> · <MarkdownInline text={formatted.summary} locale={locale} /></>}
                 {formatted.rawDetail && (
                   <details className="node-detail-drawer__raw">
                     <summary>{copy.originalNote}</summary>
@@ -320,7 +322,7 @@ export function NodeDetailDrawer({
           <div className="node-detail-drawer__heading">
             {!inline ? <p className="node-detail-drawer__eyebrow">{copy.title}</p> : null}
             <h2 id={headingId} className="node-detail-drawer__title">
-              {detail?.title ?? taskId}
+              <MarkdownInline text={detail?.title ?? taskId ?? ''} locale={locale} />
             </h2>
             <div className="node-detail-drawer__meta-row">
               {detail && summary && (
@@ -347,9 +349,12 @@ export function NodeDetailDrawer({
           <>
             <section className="node-detail-drawer__section">
               <h3>{copy.summary}</h3>
-              <p className="node-detail-drawer__summary">
-                <TermScope text={summary.summary} locale={locale} />
-              </p>
+              <MarkdownAuto
+                className="node-detail-drawer__summary"
+                text={summary.summary}
+                locale={locale}
+                termLocale={locale}
+              />
             </section>
 
             {inline ? (

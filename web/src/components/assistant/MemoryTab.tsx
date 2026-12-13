@@ -4,6 +4,7 @@ import type { Locale } from '../../i18n/messages';
 import { sameWorkspace, type WorkspaceIdentity } from '../../lib/workspaceEvents';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/input';
+import { MarkdownAuto } from '../ui/MarkdownAuto';
 import { assistantApi, type AssistantApiClient } from './api';
 import { ASSISTANT_STRINGS } from './strings';
 import type {
@@ -432,7 +433,11 @@ export function MemoryTab({ locale, client = assistantApi, workspace, onSelectio
                       disabled={busy}
                       onChange={(event) => toggleSelected(item.id, event.currentTarget.checked)}
                     />
-                    <p className="assistant-memory__content">{item.content}</p>
+                    <MarkdownAuto
+                      className="assistant-memory__content"
+                      text={item.content}
+                      locale={locale}
+                    />
                     <div className="assistant-memory__row-actions">
                       <Button variant="ghost" size="sm" disabled={busy} onClick={() => startEdit(item)}>
                         {copy.memory.edit}

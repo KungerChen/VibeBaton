@@ -23,6 +23,7 @@ import { formatProviderDisplay, formatProviderIdsInText, translateRole } from '.
 import { subscribeWorkspaceReadinessChanged } from '../../lib/workspaceEvents';
 import { BlueprintSetupLanding } from '../blueprint/BlueprintSetupLanding';
 import { ProviderTools } from '../settings/ProviderTools';
+import { MarkdownInline } from '../ui/MarkdownView';
 import { localizeGuidedError } from './guidedErrors';
 import { CliSummaryBar } from './CliSummaryBar';
 import { InstallConfirmPopover } from './InstallConfirmPopover';
@@ -1513,7 +1514,7 @@ function GuidedSetupBody({
                   {copy.savedTeamCorrected(describeCorrections(savedCorrections, locale))}
                 </p>
               ) : null}
-              <p className="guided-setup__lineup">{lineupNotes(effectiveLineup, locale)}</p>
+              <p className="guided-setup__lineup"><MarkdownInline text={lineupNotes(effectiveLineup, locale)} locale={locale} /></p>
               {continueLabel === undefined ? <p className="guided-setup__reason">{copy.nextStepNote}</p> : null}
               <div className="guided-setup__team-actions">
                 <button type="button" className="guided-setup__button guided-setup__button--primary"
@@ -1525,7 +1526,7 @@ function GuidedSetupBody({
                 {!historyAllowsBuild(workspace) ? <p className="guided-setup__git" data-git={false}>{copy.continueNeedsHistory}</p> : null}
               </div>
             </>
-          ) : <p className="guided-setup__next">{lineupNotes(effectiveLineup, locale)}</p>}
+          ) : <p className="guided-setup__next"><MarkdownInline text={lineupNotes(effectiveLineup, locale)} locale={locale} /></p>}
           {pendingApiDrivers.length > 0 ? (
             <div className="guided-setup__api-hint" role="note">
               <span>{copy.teamNeedsApiKeyNote(

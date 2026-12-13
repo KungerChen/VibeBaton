@@ -21,7 +21,8 @@ import { formatReportedUsd, formatTokenCount, usageCoverage } from '../inspector
 import { NODE_HANDLES } from '../nodes/BatonNode';
 import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
 import { useTermRegistry } from '../term/TermHost';
-import { TermScope } from '../term/TermScope';
+import { MarkdownAuto } from '../ui/MarkdownAuto';
+import { MarkdownInline } from '../ui/MarkdownView';
 import { FailureDiagnosisSummary, type FailureDiagnosisBinding } from './FailureDiagnosisSummary';
 import { FailureRecoverySection } from './FailureRecoverySection';
 import { cleanHumanPrompt } from './GuidedDecisionModal';
@@ -741,7 +742,8 @@ export function RunOverviewPanel({
           </p>
         ) : attention ? (
           <p data-field="attention" className="context-drawer__attention" title={attentionDetail}>
-            <strong>{messages.attention.badges[attention.category]}</strong>{` · ${attentionDetail}`}
+            <strong>{messages.attention.badges[attention.category]}</strong>{' · '}
+            <MarkdownInline text={attentionDetail} locale={locale} disableLinks />
           </p>
         ) : null}
         <p data-field="holder">{working.length
@@ -876,7 +878,7 @@ export function RunOverviewPanel({
                     <button type="button" className="context-drawer__task" data-task={taskId}
                       onClick={onSelectTask ? () => onSelectTask(taskId) : undefined}>
                       <span className="context-drawer__row-main">
-                        <strong>{taskId} {text(task.title)}</strong>
+                        <strong>{taskId} <MarkdownInline text={text(task.title)} locale={locale} disableLinks /></strong>
                         <span className="context-drawer__label">
                           {[inspector.runStatuses[taskStatus] ?? taskStatus, task.tier ? translateTier(text(task.tier), locale) : '',
                             role ? translateRole(role, locale) : '', domainLabel].filter(Boolean).join(' · ')}
@@ -1043,7 +1045,14 @@ export function RunDecisionPanel({
       </header>
       <div className="context-drawer__upper">
         {milestoneId ? <p>{copy.runDecisionMilestone(milestoneId)}</p> : null}
-        {question ? <p className="run-decision__question"><TermScope text={cleanHumanPrompt(question)} locale={locale} /></p> : null}
+        {question ? (
+          <MarkdownAuto
+            className="run-decision__question"
+            text={cleanHumanPrompt(question)}
+            locale={locale}
+            termLocale={locale}
+          />
+        ) : null}
         {holdsUp ? <p className="run-decision__blocked" data-field="blocked">{holdsUp}</p> : null}
         <p className="context-drawer__hint">{planSignoff ? planSignoff.hint : copy.runDecisionHint}</p>
         <label className="context-drawer__label" htmlFor={noteId}>{messages.inspector.decisionNote}</label>

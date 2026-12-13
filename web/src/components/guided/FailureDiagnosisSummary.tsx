@@ -4,6 +4,7 @@ import type { RunDiagnosisResponse } from '../../api/diagnosis';
 import { formatDurationSec } from '../../engine/liveClock';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { useExpressionStyle } from '../../lib/expressionStyle';
+import { renderMarkdownAuto } from '../ui/MarkdownAuto';
 import {
   currentDiagnosis, DEFAULT_GATE_TIMEOUT_SEC, failedTaskSummary, primaryFailureAction, retryRequestFor,
   type ConfirmedRetryAction, type FailureActionId,
@@ -257,7 +258,11 @@ export function FailureDiagnosisSummary({
       {usable?.category ? (
         <div className="failure-diagnosis__analysis" data-field="model-analysis">
           <span className="failure-diagnosis__tag" data-category={usable.category}>{copy.categories[usable.category]}</span>
-          {usable.root_cause ? <p className="failure-diagnosis__cause">{usable.root_cause}</p> : null}
+          {usable.root_cause ? renderMarkdownAuto({
+            className: 'failure-diagnosis__cause',
+            text: usable.root_cause,
+            locale,
+          }) : null}
           <p className="failure-diagnosis__caveat">
             {[copy.caveat, usable.target ? copy.analysisBy(usable.target) : ''].filter(Boolean).join(' · ')}
           </p>
@@ -298,7 +303,12 @@ export function FailureDiagnosisSummary({
               <>
                 <dt>{confirmCopy.note}</dt>
                 <dd>
-                  {forwardedNote ? <p className="failure-diagnosis__note" data-field="confirm-note">{forwardedNote}</p> : confirmCopy.noNote}
+                  {forwardedNote ? renderMarkdownAuto({
+                    className: 'failure-diagnosis__note',
+                    'data-field': 'confirm-note',
+                    text: forwardedNote,
+                    locale,
+                  }) : confirmCopy.noNote}
                 </dd>
               </>
             ) : null}

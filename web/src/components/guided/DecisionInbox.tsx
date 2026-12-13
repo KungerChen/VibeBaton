@@ -110,8 +110,8 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, briefi
                       <span className="decision-inbox__message"
                         data-auth-expired={notice?.reason === 'auth_expired' ? 'true' : undefined}
                         data-gate-environment-error={notice?.reason === 'gate_environment_error' ? 'true' : undefined}>
-                        {notice ? <MarkdownInline text={notice.text} />
-                          : item.limit ? limitPauseNotice(item.limit, locale) ?? item.message : item.message}
+                        {notice ? <MarkdownInline text={notice.text} locale={locale} disableLinks />
+                          : <MarkdownInline text={item.limit ? limitPauseNotice(item.limit, locale) ?? item.message : item.message} locale={locale} disableLinks />}
                       </span>
                       {holdsUp ? <span className="decision-inbox__blocked" data-field="blocked">{holdsUp}</span> : null}
                     </button>

@@ -1,6 +1,6 @@
 import { engineeringText, isCrossLanguage, type Translations } from './engineeringText';
 import { Term } from '../term/Term';
-import { hasBlockMarkdown, MarkdownInline, MarkdownView } from '../ui/MarkdownView';
+import { hasBlockMarkdown, MarkdownInline, MarkdownView, stripInlineMarkdown } from '../ui/MarkdownView';
 import './EvidenceMatrix.css';
 import { useEffect, useState } from 'react';
 import { ApiError, type CriterionBindingInput, type EvidenceCriterion, type GateReceipt, type RunEvidenceResponse } from '../../api/client';
@@ -37,13 +37,6 @@ const API_CALL_RE = /\b(?:GET|POST|PUT|PATCH|DELETE)\s+\/\S+/;
 const FILE_PATH_RE = /(?:[\w.-]+\/)+[\w.-]+\.[a-z0-9]+/i;
 const FILE_EXT_RE = /\.(?:py|tsx?|jsx?|css|json|md|sql|sh)$/i;
 const CLI_RUNNER_RE = /^(?:python|node|npm|npx|git|sh|bash)\s+/i;
-
-function stripInlineMarkdown(text: string): string {
-  return text
-    .replace(/\[([^\]]+)\]\(https?:\/\/[^\s)]+\)/g, '$1')
-    .replace(/\*\*([^*\n]+?)\*\*/g, '$1')
-    .replace(/\*([^*\n]+?)\*/g, '$1');
-}
 
 function fileBaseName(filePath: string): string {
   const parts = filePath.split(/[/\\]/);
@@ -297,7 +290,8 @@ export function EvidenceTable({ evidence, locale, translations, plainTexts, plai
                       )}
                       {plainDescription ? (
                         <p className="evidence-matrix__plain" data-field="plain-description">
-                          <span className="evidence-matrix__plain-label">{copy.plainLabel}</span> {plainDescription}
+                          <span className="evidence-matrix__plain-label">{copy.plainLabel}</span>{' '}
+                          <MarkdownInline text={plainDescription} locale={locale} />
                         </p>
                       ) : null}
                     </th>

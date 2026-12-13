@@ -42,7 +42,8 @@ import type { BillingTelemetry } from '../../types/graph';
 import { formatReportedUsd, usageCoverage } from '../inspector/billingFormat';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/input';
-import { MarkdownView } from '../ui/MarkdownView';
+import { MarkdownAuto } from '../ui/MarkdownAuto';
+import { MarkdownInline, MarkdownView } from '../ui/MarkdownView';
 import { ApprovalActivity, type ApprovalActivityCounts } from './BriefingRunBlock';
 import { criteriaChangeNote, EvidenceMatrix, type ConfirmBinding, type EvidenceLoader } from './EvidenceMatrix';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
@@ -1426,7 +1427,9 @@ export function useGuidedSignOffView({
                 return (
                   <li key={task.id} className="guided-sign-off__deliverable">
                     <div className="guided-sign-off__deliverable-head">
-                      <strong className="guided-sign-off__deliverable-title">{item.title}</strong>
+                      <strong className="guided-sign-off__deliverable-title">
+                        <MarkdownInline text={item.title} locale={locale} />
+                      </strong>
                       <span className="guided-sign-off__deliverable-status" data-status={task.status}>
                         {statuses[task.status] ?? statuses.UNKNOWN}
                       </span>
@@ -1443,7 +1446,13 @@ export function useGuidedSignOffView({
         {originals.length > 0 && <details key={runId + locale} className="guided-sign-off__originals"
           onToggle={event => setOriginalsOpen(event.currentTarget.open)}>
           <summary>{m3.signOff.outcome.originals}</summary>
-          {originalsOpen && <ol>{originals.map((record, index) => <li key={index}>{record}</li>)}</ol>}
+          {originalsOpen && (
+            <ol>
+              {originals.map((record, index) => (
+                <li key={index}><MarkdownAuto text={record} locale={locale} /></li>
+              ))}
+            </ol>
+          )}
         </details>}
 
         <div className="guided-sign-off__files" id="signoff-files">
@@ -1797,8 +1806,13 @@ export function useGuidedSignOffView({
       {currentGuidance || context?.guidance ? (
         <div className="guided-sign-off__confirm" role="alert">
           <strong>{m3.rollback.moved}</strong>
-          <p>{locale === 'zh' || /\p{Script=Han}/u.test(currentGuidance?.text ?? context?.guidance ?? '')
-            ? m3.signOff.revertGuidance : currentGuidance?.text ?? context?.guidance}</p>
+          <p>
+            <MarkdownInline
+              text={locale === 'zh' || /\p{Script=Han}/u.test(currentGuidance?.text ?? context?.guidance ?? '')
+                ? m3.signOff.revertGuidance : currentGuidance?.text ?? context?.guidance ?? ''}
+              locale={locale}
+            />
+          </p>
           {(currentGuidance?.command ?? context?.revertCommand) ? (
             <div className="guided-sign-off__command">
               <code>{currentGuidance?.command ?? context?.revertCommand}</code>

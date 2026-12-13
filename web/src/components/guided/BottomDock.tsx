@@ -10,7 +10,8 @@ import { formatProviderModel, translateRole } from '../../i18n/presets';
 import { highlightElement, notifyLandingData, registerLanding, type LandingResult } from '../../lib/locationLanding';
 import { LIVE_EVENT_LIMIT, type RunSyncStatus } from '../../state/runStore';
 import type { LiveRunSnapshot } from '../../types/graph';
-import { MarkdownView } from '../ui/MarkdownView';
+import { MarkdownInline, MarkdownView } from '../ui/MarkdownView';
+import { toArtifactMarkdown } from '../ui/markdown/artifact';
 import { browserStorage } from './ContextDrawer';
 import { LiveGate, runningGates, testSummary, type GateScope } from './GateActivity';
 import { localizeGuidedError } from './guidedErrors';
@@ -51,22 +52,6 @@ const tabButtons = new Map<DockTab, HTMLButtonElement>();
 type ArtifactViewMode = 'markdown' | 'raw';
 /** How close to the bottom of the timeline still counts as following the newest event. */
 const TIMELINE_FOLLOW_PX = 40;
-
-function toArtifactMarkdown(raw: string): string {
-  const text = raw.trim();
-  if (!text.startsWith('{') && !text.startsWith('[')) return raw;
-  try {
-    const value: unknown = JSON.parse(text);
-    if (!value || typeof value !== 'object') return raw;
-    const summary = Array.isArray(value) ? undefined : ['summary', 'result', 'message']
-      .map((key) => (value as Record<string, unknown>)[key])
-      .find((part): part is string => typeof part === 'string' && part.trim() !== '');
-    const jsonBlock = '```json\n' + JSON.stringify(value, null, 2) + '\n```';
-    return summary ? summary.trim() + '\n\n' + jsonBlock : jsonBlock;
-  } catch {
-    return raw;
-  }
-}
 
 // Each snapshot re-renders the dock; reformat a prompt or output (up to 200 KB) only when its text changes.
 const ArtifactMarkdown = memo(function ArtifactMarkdown({ text }: { text: string }) {
@@ -457,7 +442,7 @@ export function BottomDock({
                   {item.time ? <time className="bottom-dock__time">{item.time}</time> : null}
                   <strong className="bottom-dock__kind">{item.kind}</strong>
                   {item.taskId ? <code>{item.taskId}</code> : null}
-                  <span>{item.summary}</span>
+                  <span><MarkdownInline text={item.summary} locale={locale} disableLinks /></span>
                   {item.rawDetail ? (
                     <details className="bottom-dock__raw">
                       <summary>{messages.inspector.originalNote}</summary>
@@ -643,7 +628,13 @@ export function BottomDock({
               {latestItem.time ? <time className="bottom-dock__time">{latestItem.time}</time> : null}
               <strong className="bottom-dock__kind">{latestItem.kind}</strong>
               {latestItem.taskId ? <code>{latestItem.taskId}</code> : null}
-              {latestSummary !== latestItem.kind && <span className="bottom-dock__summary">{latestSummary}</span>}
+              {latestSummary !== latestItem.kind && (
+                <span className="bottom-dock__summary">
+                  {latestSummary === latestItem.summary
+                    ? <MarkdownInline text={latestSummary} locale={locale} disableLinks />
+                    : latestSummary}
+                </span>
+              )}
             </>
           ) : <span className="bottom-dock__muted">{copy.noEvents}</span>}
         </p>
