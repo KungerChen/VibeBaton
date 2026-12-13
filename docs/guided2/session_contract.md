@@ -1028,7 +1028,12 @@ probe it; `GET /api/assistant/config` stays readable. An assistant card is check
 action when it is confirmed: `POST /api/assistant/cards/{id}/confirm` answers
 `403 LOCAL_DESKTOP_ONLY` to a remote caller for `switch_workspace` and `init_git`, the
 two actions whose HTTP routes are desktop-only, before any replay and without changing
-the card, which the desktop can still confirm. Other cards run for a paired session.
+the card, which the desktop can still confirm. The `refresh` and `dismiss` routes refuse
+such a card the same way. Other cards run for a paired session. A request counts as
+remote when it carries `X-Forwarded-For`, `X-Forwarded-Host`, `Forwarded` or `X-Real-IP`,
+whatever its peer address. A proxy on the same machine that adds none of these and
+presents a loopback `Host` is indistinguishable from the desktop; do not put Studio
+behind such a proxy.
 While `allow_remote_finalize`
 remains `false` (the default), remote callers receive `403
 REMOTE_FINALIZE_DISABLED` for `POST /api/runs/{id}/finalize` (`action: "approve"`)

@@ -53,6 +53,24 @@ class RelayedAssistantRequestTests(unittest.TestCase):
         with patch.object(web_server.web_assistant, "put_config", return_value=(200, {"ok": True})) as put:
             self.assertEqual(self.request("PUT", "/api/assistant/config", CONFIG), (200, {"ok": True}))
         put.assert_called_once()
+        with patch.object(web_server.web_assistant, "post_probe", return_value=(200, {"ok": True})) as probe:
+            self.assertEqual(self.request("POST", "/api/assistant/probe", {}), (200, {"ok": True}))
+        probe.assert_called_once()
+
+    def test_every_relay_header_marks_the_request_as_remote(self) -> None:
+        for header, value in (
+            ("X-Forwarded-For", "203.0.113.9"), ("X-Forwarded-Host", "studio.example.com"),
+            ("Forwarded", "for=203.0.113.9"), ("X-Real-IP", "203.0.113.9"),
+        ):
+            with self.subTest(header=header):
+                self.assertEqual(
+                    self.request("PUT", "/api/assistant/config", CONFIG, headers={header: value}), DESKTOP_ONLY,
+                )
+
+    def test_a_refusal_always_arrives_as_a_response(self) -> None:
+        # Answering before the body is taken in used to reset some of these connections on Windows.
+        for _ in range(200):
+            self.assertEqual(self.request("PUT", "/api/assistant/config", CONFIG, headers=RELAYED), DESKTOP_ONLY)
 
     def test_switch_workspace_card_runs_only_from_the_local_desktop(self) -> None:
         card = self.propose("switch_workspace", {"path": str(self.repo_b)})
@@ -79,10 +97,25 @@ class RelayedAssistantRequestTests(unittest.TestCase):
         assert stored is not None
         self.assertEqual(stored.status, "pending")
 
+    def test_a_remote_session_cannot_cancel_or_replace_a_desktop_only_card(self) -> None:
+        card = self.propose("switch_workspace", {"path": str(self.repo_b)})
+        for operation in ("dismiss", "refresh"):
+            with self.subTest(operation=operation):
+                path = f"/api/assistant/cards/{card.card_id}/{operation}"
+                self.assertEqual(self.request("POST", path, headers=RELAYED), DESKTOP_ONLY)
+                stored = self.server.card_registry.get(card.card_id)
+                assert stored is not None
+                self.assertEqual(stored.status, "pending")
+        status, body = self.confirm(card.card_id)  # still the desktop's to decide
+        self.assertEqual((status, body["status"]), (200, "executed"))
+
     def test_other_cards_still_run_for_a_remote_session(self) -> None:
         card = self.propose("set_budget_profile", {"profile": "eco"})
         status, body = self.confirm(card.card_id, RELAYED)
         self.assertEqual((status, body["status"]), (200, "executed"))
+        other = self.propose("set_budget_profile", {"profile": "balanced"})
+        status, body = self.request("POST", f"/api/assistant/cards/{other.card_id}/dismiss", headers=RELAYED)
+        self.assertEqual((status, body["status"]), (200, "dismissed"))
 
 
 class DesktopOnlyActionParityTests(unittest.TestCase):
@@ -91,6 +124,20 @@ class DesktopOnlyActionParityTests(unittest.TestCase):
         routes = {"switch_workspace": "_post_workspace_select", "init_git": "_post_workspace_init_git"}
         self.assertLessEqual(set(routes.values()), web_server._LOCAL_DESKTOP_ONLY_HANDLERS)
         self.assertEqual({name for name, action in ACTIONS.items() if action.local_desktop_only}, set(routes))
+
+    def test_an_action_that_reaches_a_desktop_only_helper_must_be_marked(self) -> None:
+        # What the desktop-only routes call. A new action that names one of these needs the flag.
+        helpers = {
+            "_switch_workspace_locked", "_post_workspace_init_git_locked", "install_cli_driver", "launch_cli_login",
+            "save_credentials",
+        }
+        for name, action in ACTIONS.items():
+            execute = getattr(action.execute, "__wrapped__", action.execute)
+            reached = helpers & set(execute.__code__.co_names)
+            with self.subTest(action=name):
+                self.assertEqual(bool(reached), action.local_desktop_only, sorted(reached))
+        self.assertTrue(all(hasattr(web_server, helper) or helper in ("install_cli_driver", "launch_cli_login", "save_credentials")
+                            for helper in helpers))
 
     def test_assistant_writes_of_host_secrets_are_desktop_only_routes(self) -> None:
         self.assertLessEqual(

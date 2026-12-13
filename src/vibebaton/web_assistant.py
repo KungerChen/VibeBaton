@@ -471,9 +471,11 @@ def post_card_confirm(server: _CanvasHTTPServer, card_id: str, *, local_desktop:
     )
 
 
-def post_card_refresh(server: _CanvasHTTPServer, card_id: str) -> CardResponse:
-    return refresh_card(server, server.card_registry, server.assistant_sessions, card_id)
+def post_card_refresh(server: _CanvasHTTPServer, card_id: str, *, local_desktop: bool = True) -> CardResponse:
+    return refresh_card(
+        server, server.card_registry, server.assistant_sessions, card_id, local_desktop=local_desktop,
+    )
 
 
-def post_card_dismiss(server: _CanvasHTTPServer, card_id: str) -> CardResponse:
-    return dismiss_card(server.card_registry, server.assistant_sessions, card_id)
+def post_card_dismiss(server: _CanvasHTTPServer, card_id: str, *, local_desktop: bool = True) -> CardResponse:
+    return dismiss_card(server.card_registry, server.assistant_sessions, card_id, local_desktop=local_desktop)

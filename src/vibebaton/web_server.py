@@ -331,6 +331,9 @@ _MAX_BRIEFING_RUNS = 50
 _RUN_PLAN_MAX_BYTES = 2 * 1024 * 1024
 _MAX_JSON_BODY_BYTES = 8 * 1024 * 1024
 _BODY_READ_TIMEOUT_SEC = 30.0
+# A refused request is not worth more than this; a larger or slower body just loses the connection.
+_REFUSED_BODY_MAX_BYTES = 64 * 1024
+_REFUSED_BODY_TIMEOUT_SEC = 2.0
 
 
 def _dismissed_alerts_path(credentials_path: Path | None) -> Path:
@@ -870,6 +873,8 @@ _SELF_GUARDED_WORKSPACE_HANDLERS = frozenset({
     "_post_run_control", "_post_run_approval_policy", "_post_run_translations", "_post_run_start",
     "_post_run_diagnosis", "_post_run_diagnosis_chat", "_post_workspace_open", "_get_run_case_export",
 })
+# A request that carries any of these came through a proxy or tunnel, even one on this machine.
+_RELAY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "Forwarded", "X-Real-IP")
 _LOCAL_DESKTOP_ONLY_HANDLERS = frozenset({
     "_get_remote_auth_config",
     "_put_remote_auth_config",
@@ -3233,7 +3238,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _is_trusted_local_request(self) -> bool:
         if not web_auth.is_loopback_ip(self._client_ip()):
             return False
-        if self.headers.get("X-Forwarded-For") is not None or self.headers.get("X-Forwarded-Host") is not None:
+        if any(self.headers.get(name) is not None for name in _RELAY_HEADERS):
             return False
         host = self.headers.get("Host")
         if not host:
@@ -3288,6 +3293,32 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _current_remote_session(self) -> dict[str, Any] | None:
         return self.server.remote_auth.verify_session_token(self._cookie_token())
+
+    def _discard_request_body(self) -> None:
+        """Take in a small body of a request that is about to be refused, then close the connection.
+
+        Answering while the client is still sending can reset the connection on Windows; the client
+        then sees a network error instead of the refusal.
+        """
+        self.close_connection = True
+        try:
+            remaining = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return
+        if not 0 < remaining <= _REFUSED_BODY_MAX_BYTES:
+            return
+        previous_timeout = self.connection.gettimeout()
+        self.connection.settimeout(_REFUSED_BODY_TIMEOUT_SEC)
+        try:
+            while remaining > 0:
+                chunk = self.rfile.read1(remaining)
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass
+        finally:
+            self.connection.settimeout(previous_timeout)
 
     def _read_json_body(
         self,
@@ -3372,6 +3403,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 if match is None:
                     continue
                 if handler_name in _LOCAL_DESKTOP_ONLY_HANDLERS and not self._is_trusted_local_request():
+                    self._discard_request_body()
                     self._send_json(
                         403,
                         {
@@ -3816,11 +3848,15 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _post_assistant_card_refresh(self, card_id: str) -> None:
         self._read_json_body(optional=True)
-        self._send_json(*web_assistant.post_card_refresh(self.server, card_id))
+        self._send_json(*web_assistant.post_card_refresh(
+            self.server, card_id, local_desktop=self._is_trusted_local_request(),
+        ))
 
     def _post_assistant_card_dismiss(self, card_id: str) -> None:
         self._read_json_body(optional=True)
-        self._send_json(*web_assistant.post_card_dismiss(self.server, card_id))
+        self._send_json(*web_assistant.post_card_dismiss(
+            self.server, card_id, local_desktop=self._is_trusted_local_request(),
+        ))
 
     def _assistant_expected_workspace(self) -> tuple[str, int] | None:
         return _expected_workspace_query(urlsplit(self.path).query)
