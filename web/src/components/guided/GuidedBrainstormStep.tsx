@@ -41,7 +41,7 @@ import { RfcStep, useRfcDraft } from '../inspector/wizard/RfcStep';
 import { mergeDraftIntoComposer } from '../inspector/wizard/rfcDraftTools';
 import { localizeGuidedError } from './guidedErrors';
 import scenarioList from './brainstormScenarios.json';
-import { MarkdownView } from '../ui/MarkdownView';
+import { MarkdownView, MarkdownInline } from '../ui/MarkdownView';
 import { Button } from '../ui/button';
 import { Modal } from '../ui/Modal';
 import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, panelistsShareOneModel, requestFlow } from './GuidedLaunchBar';
@@ -95,14 +95,14 @@ export function appendTurn(
 }
 
 /** One chat turn in the brainstorm transcript; assistant replies render as Markdown. */
-export function BrainstormTurn({ message, respondingModel, modelLabel }: {
-  message: BrainstormMessage; respondingModel?: string | null; modelLabel?: string;
+export function BrainstormTurn({ message, respondingModel, modelLabel, streaming = false }: {
+  message: BrainstormMessage; respondingModel?: string | null; modelLabel?: string; streaming?: boolean;
 }) {
   return (
     <li className={`guided-brainstorm__turn guided-brainstorm__turn--${message.role}`}>
       {message.role === 'assistant' ? <>
         {modelLabel ? <small className="guided-brainstorm__model">{modelLabel}: {respondingModel || MESSAGES.en.guided.m3.brainstorm.modelUnknown}</small> : null}
-        <MarkdownView markdown={message.content} />
+        <MarkdownView markdown={message.content} breaks streaming={streaming} />
       </> : message.content}
     </li>
   );
@@ -1616,6 +1616,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
                     message={typing?.index === index ? { ...message, content: typing.frames[typing.step] } : message}
                     modelLabel={m3.brainstorm.respondingModel}
                     respondingModel={respondingModels[index] ?? m3.brainstorm.modelUnknown}
+                    streaming={typing?.index === index && typing.step < typing.frames.length - 1}
                   />
                 ))}
                 {pendingText !== null ? <BrainstormTurn message={{ role: 'user', content: pendingText }} /> : null}
@@ -1625,7 +1626,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
               <div className="guided-brainstorm__options" role="group" aria-label={question}>
                 {(turn?.guide.options ?? []).map((option) => (
                   <button key={option} type="button" className="guided-brainstorm__option" onClick={() => void sendText(option)}>
-                    {option}
+                    <MarkdownInline text={option} locale={locale} disableLinks />
                   </button>
                 ))}
                 <button
@@ -1817,7 +1818,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
           {shownTurn?.offline && !shownTurn.error ? (
             <p className="guided-brainstorm__offline" role="note">{labels.offlineNotice}</p>
           ) : null}
-          {card?.title ? <p className="guided-brainstorm__title">{card.title}</p> : null}
+          {card?.title ? <p className="guided-brainstorm__title"><MarkdownInline text={card.title} locale={locale} /></p> : null}
           {shownTurn ? (
             <p className="guided-brainstorm__progress-text">
               {labels.progress(progress.clear, progress.total)}
@@ -1833,7 +1834,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
                   <span className="guided-brainstorm__item-label">{labels.items[item.id]}</span>
                   <span className="guided-brainstorm__item-status">{labels.statuses[item.status]}</span>
                 </div>
-                {item.value ? <p className="guided-brainstorm__item-value">{item.value}</p> : null}
+                {item.value ? <p className="guided-brainstorm__item-value"><MarkdownInline text={item.value} locale={locale} /></p> : null}
                 {shownTurn ? (
                   <button
                     type="button"
@@ -1869,7 +1870,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             <div className="guided-brainstorm__assumptions" role="note">
               <p>{labels.assumptionsTitle}</p>
               <ul>
-                {assumptions.map((item) => <li key={item.id}>{labels.items[item.id]}: {item.value}</li>)}
+                {assumptions.map((item) => (
+                  <li key={item.id}>{labels.items[item.id]}: <MarkdownInline text={item.value} locale={locale} /></li>
+                ))}
               </ul>
             </div>
           ) : null}

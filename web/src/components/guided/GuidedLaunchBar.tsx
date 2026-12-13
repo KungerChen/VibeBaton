@@ -12,7 +12,7 @@ import { formatProviderDisplay, translateRole } from '../../i18n/presets';
 import { APPROVAL_GATES, APPROVAL_PRESETS, derivePreset, type ApprovalGate } from '../../policy/approvalPolicy';
 import { CrossReviewLaunchContext, needsCrossReviewConfirmation } from '../inspector/launchWizard';
 import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
-import { MarkdownInline } from '../ui/MarkdownView';
+import { hasBlockMarkdown, MarkdownInline, MarkdownView } from '../ui/MarkdownView';
 import { Switch } from '../ui/switch';
 import { buildSnapshot, eligibility, plannedCalls } from './crossReview';
 import { CrossReviewConfirmModal } from './CrossReviewConfirmModal';
@@ -905,7 +905,7 @@ export function GuidedLaunchBar({
           <span className="guided-launch-bar__eyebrow">{copy.launch.confirmTitle}</span>
           <dl className="guided-launch-bar__facts">
             <dt>{copy.launch.confirmDocument}</dt>
-            <dd>{confirmation.title}</dd>
+            <dd><MarkdownInline text={confirmation.title} locale={locale} /></dd>
             <dt>{copy.launch.confirmTeam}{thisRunOnly}</dt>
             <dd>
               <ul className="guided-launch-bar__confirm-team">
@@ -984,7 +984,18 @@ export function GuidedLaunchBar({
                   };
                   const readOnly = pending || !onBindingRowChange;
                   return <tr key={`${row.criterion_index}-${position}`}>
-                    <th scope="row">{row.criterion_index}. {row.criterion_text}</th>
+                    <th scope="row">
+                      {hasBlockMarkdown(row.criterion_text) ? (
+                        <>
+                          <span>{row.criterion_index}. </span>
+                          <MarkdownView markdown={row.criterion_text} locale={locale} compact />
+                        </>
+                      ) : (
+                        <>
+                          {row.criterion_index}. <MarkdownInline text={row.criterion_text} locale={locale} />
+                        </>
+                      )}
+                    </th>
                     <td>
                       {bindings.commands.map((command) => (
                         <label key={command}><input type="checkbox" checked={row.gate_commands.includes(command)}
