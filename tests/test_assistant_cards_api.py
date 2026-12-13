@@ -16,6 +16,7 @@ from urllib.parse import urlencode
 
 from tests.assistant_fixtures import WORKSPACE_FAST_MODEL, WORKSPACE_RUN_IDS, make_workspace_pair, snapshot_side_effects
 from tests.readiness_fixtures import all_ready_host
+from tests.timing_diagnostics import Timeline
 from vibebaton import credentials, diagnosis, guided_session, web_assistant, web_server
 from vibebaton.assistant_actions import ACTIONS, ActionContext, Card, propose
 from vibebaton.assistant_memory import LogRecord, MemoryStore
@@ -38,6 +39,7 @@ def _bound_route(path: str, workspace: dict[str, object]) -> str:
 class AssistantCardApiTests(unittest.TestCase):
     def setUp(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.timing = Timeline()
         self.repo_a, self.repo_b = make_workspace_pair(root)
         self.run_id = WORKSPACE_RUN_IDS[0]
         self.server = self.enterContext(web_server.create_server(
@@ -59,10 +61,15 @@ class AssistantCardApiTests(unittest.TestCase):
         if body is not None:
             request_headers["Content-Type"] = "application/json"
             data = json.dumps(body)
-        with closing(http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)) as client:
+        route = "switch" if path == "/api/workspace/select" else method
+        self.timing.mark(f"{route} request")
+        with (self.timing.diagnose(self.server.store),
+              closing(http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)) as client):
             client.request(method, path, data, request_headers)
             with client.getresponse() as response:
-                return response.status, json.load(response)
+                result = json.load(response)
+                self.timing.mark(f"{route} response {response.status}")
+                return response.status, result
 
     def card_request(self, card_id: str, operation: str) -> tuple[int, dict[str, object]]:
         return self.request("POST", f"/api/assistant/cards/{card_id}/{operation}")
@@ -333,7 +340,7 @@ class AssistantCardApiTests(unittest.TestCase):
             return "fixture", "The source project needs a new test."
 
         with (patch("vibebaton.rfc_format.dispatch_read_only", side_effect=answer) as dispatch,
-              ThreadPoolExecutor(max_workers=2) as pool):
+              ThreadPoolExecutor(max_workers=2) as pool, self.timing.diagnose(store_a, run_id)):
             pending = pool.submit(self.request, "POST", route, turn)
             try:
                 self.assertTrue(waiting_for_model.wait(5), "Diagnosis did not reach the model")
@@ -755,16 +762,27 @@ class AssistantCardApiTests(unittest.TestCase):
                 released = threading.Event()
                 deliver_response = threading.Event()
 
+                first_request = True
+
+                def acquire_config() -> bool:
+                    self.timing.mark("waiting for config lock")
+                    acquired = config_lock.acquire()
+                    self.timing.mark("config lock acquired")
+                    return acquired
+
                 def release_config(*exc: object) -> None:
-                    first = not released.is_set()
+                    nonlocal first_request
+                    first, first_request = first_request, False
+                    config_lock.release()
+                    self.timing.mark("config lock released")
                     if first:
                         released.set()
-                    config_lock.release()
-                    if first:
-                        self.assertTrue(deliver_response.wait(timeout=8))
+                        with self.timing.diagnose(self.server.store):
+                            self.assertTrue(deliver_response.wait(timeout=8), "Old response held over 8s")
 
-                with patch.object(self.server, "config_lock") as guard, ThreadPoolExecutor(max_workers=1) as pool:
-                    guard.__enter__.side_effect = config_lock.acquire
+                with (patch.object(self.server, "config_lock") as guard, ThreadPoolExecutor(max_workers=1) as pool,
+                      self.timing.diagnose(self.server.store)):
+                    guard.__enter__.side_effect = acquire_config
                     guard.__exit__.side_effect = release_config
                     old_request = pool.submit(self.request, method, route, old_body)
                     try:
@@ -780,6 +798,7 @@ class AssistantCardApiTests(unittest.TestCase):
                         })
                         self.assertEqual(status, 200, saved)
                     finally:
+                        self.timing.mark("release old response")
                         deliver_response.set()
                     self.assertEqual(old_request.result(timeout=5)[0], 200)
 

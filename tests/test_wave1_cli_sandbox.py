@@ -10,13 +10,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 from zipfile import ZipFile
 
 from tests.process_tree_probe import require_process_tree_kill
+from tests.test_assistant_cli import _watch_process
+from tests.timing_diagnostics import Timeline
 from vibebaton import cli_runner, desktop_app, gates, sandbox
 from vibebaton.config import ProviderConfig, parse_config_dict
 
@@ -384,15 +388,35 @@ class TestDefect3SubprocessLifecycleAndMemoryBounds(unittest.IsolatedAsyncioTest
                 encoding="utf-8",
             )
 
-            def _cleanup_grandchild() -> None:
-                if pid_file.exists():
-                    try:
-                        gpid = int(pid_file.read_text(encoding="utf-8").strip())
-                        cli_runner.kill_process_tree(gpid)
-                    except OSError:
-                        pass
+            timing = Timeline()
+            self.enterContext(timing.watch(asyncio, "create_subprocess_exec"))
+            self.enterContext(timing.watch(asyncio, "create_subprocess_shell"))
+            self.enterContext(timing.watch(cli_runner, "kill_process_tree"))
+            self.enterContext(timing.watch(cli_runner, "terminate_and_reap_process"))
+            self.enterContext(timing.watch(gates, "terminate_and_reap_process"))
 
-            try:
+            def _cleanup_grandchild() -> None:
+                if not pid_file.exists():
+                    return
+                gpid = int(pid_file.read_text(encoding="utf-8").strip())
+                timing.mark(f"grandchild pid={gpid}")
+                try:
+                    with _watch_process(gpid) as alive:
+                        if alive():
+                            cli_runner.kill_process_tree(gpid)
+                        # Exit notification can lag termination. This cleanup is outside both 4.5s checks.
+                        deadline = time.monotonic() + 0.5
+                        while alive():
+                            remaining = deadline - time.monotonic()
+                            self.assertGreater(remaining, 0, "Escaped grandchild survived cleanup")
+                            time.sleep(min(0.02, remaining))
+                except OSError as exc:
+                    # OpenProcess reports ERROR_INVALID_PARAMETER for an already exited PID.
+                    if not isinstance(exc, ProcessLookupError) and getattr(exc, "winerror", None) != 87:
+                        raise
+
+            with timing.diagnose(), ExitStack() as cleanup:
+                cleanup.callback(_cleanup_grandchild)
                 # 1) CLI runner must not hang past hard_timeout + bounded post-kill wait
                 provider = ProviderConfig(
                     name="leaky_cli",
@@ -412,6 +436,7 @@ class TestDefect3SubprocessLifecycleAndMemoryBounds(unittest.IsolatedAsyncioTest
                     timeout=4.5,
                 )
                 self.assertEqual(cli_res.status, "timeout")
+                self.assertTrue(pid_file.exists(), "CLI grandchild did not start")
                 _cleanup_grandchild()
                 pid_file.unlink(missing_ok=True)
 
@@ -422,8 +447,7 @@ class TestDefect3SubprocessLifecycleAndMemoryBounds(unittest.IsolatedAsyncioTest
                 )
                 self.assertFalse(gate_res.passed)
                 self.assertEqual(gate_res.exit_code, 124)
-            finally:
-                _cleanup_grandchild()
+                self.assertTrue(pid_file.exists(), "Gate grandchild did not start")
 
     async def test_3d_runaway_stdout_is_bounded_in_cli_and_gate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
