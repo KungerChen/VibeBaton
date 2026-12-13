@@ -205,6 +205,34 @@ describe('RemoteAccessSettings', () => {
     expect(container.textContent).toContain(copy.noDevices);
   });
 
+  test('names a desktop session by its tag alone unless it carries its own label', async () => {
+    const { container } = setupDom();
+    vi.stubGlobal('window', new EventTarget());
+    const client = new BatonApiClient();
+    client.mode = 'local';
+    const base = { created_at: 1000, last_seen_at: 1001, expires_at: 999999, kind: 'desktop' as const };
+    vi.spyOn(client, 'getRemoteAccessConfig').mockResolvedValue(baseConfig({
+      enabled: true,
+      sessions: [
+        { ...base, session_id: 'desk-default', label: 'This computer' },
+        { ...base, session_id: 'desk-named', label: 'Edge on the laptop' },
+      ],
+    }));
+    const copy = MESSAGES.zh.guided.remoteAccess;
+    root = createRoot(container as unknown as HTMLElement);
+    await act(async () => {
+      root!.render(createElement(I18nProvider, null, createElement(RemoteAccessSettings, { client, locale: 'zh' })));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    const item = (id: string) => collectElements(container, (el) => el.getAttribute('data-session-id') === id)[0];
+    // The backend's default label is English; the translated tag already says the same thing.
+    expect(item('desk-default')?.textContent).not.toContain('This computer');
+    expect(item('desk-default')?.textContent).toContain(copy.desktopSessionTag);
+    expect(item('desk-named')?.textContent).toContain('Edge on the laptop');
+    expect(item('desk-named')?.textContent).toContain(copy.desktopSessionTag);
+  });
+
   test('explains a refused revoke of the current session in the UI language and reloads the list', async () => {
     const { container } = setupDom();
     vi.stubGlobal('window', new EventTarget());

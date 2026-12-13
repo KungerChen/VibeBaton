@@ -303,7 +303,8 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
                     <li key={item.session_id} className="remote-access__device-item" data-session-id={item.session_id}>
                       <div>
                         <div className="remote-access__device-label">
-                          <span>{item.label}</span>
+                          {/* The backend's default label is English; the translated tag below already names it. */}
+                          {item.kind === 'desktop' && item.label === 'This computer' ? null : <span>{item.label}</span>}
                           {item.kind === 'desktop' ? (
                             <span className="remote-access__device-tag" data-field="desktop-session-tag">
                               {copy.desktopSessionTag}
