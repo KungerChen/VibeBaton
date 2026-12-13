@@ -5539,3 +5539,10 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 隔离浏览器走查（`127.0.0.1:7878`）：造 `claude_sub` 窗口重置（`13:51`）与 `openai_http` 额度耗尽状态并挂载 `COOLDOWN` 任务 `T1`，先查出两处实跑缺陷并当场修复（SQLite `updated_at` 读取及前端 `COOLDOWN` 节点可编辑放行），复查 EN/ZH 双语顶栏胶囊、Build 抽屉实时倒计时与 `T1` 模型选择器均正常、`0` 控制台与接口错误。
   - 前端门禁：`npm.cmd run typecheck` 零错误、`npm.cmd test` **180 个文件 2,785 项全通过**、`npm.cmd run build -- --configLoader runner` 构建成功（2.98s）。
   - Python 全量（`python scripts/run_tests_parallel.py --keep-going`）：**228 个模块 3,070 项，0 失败，13 跳过，5 项并行负载波动重跑独跑通过（`test_assistant_actions.py`、`test_conflict_resolver_engine.py`、`test_engine_notifications.py`、`test_final_gate_background.py`、`test_lineage_e2e.py`）**，耗时 1,368.0s；日志写入后再验证 `tests.test_release_collateral tests.test_stdlib_only`。
+
+<a id="20261212-p29-rfc-promoted"></a>
+### [20261212-p29-rfc-promoted] Phase 29 立项（外网访问认证与手机端最小闭环）
+
+- **基线标签与归档**：在 `0bc8fdf` 打标签 `pre-rfc-p29-20261212` 并推送至远端；将 Phase 28 `.baton/00_RFC.md` 归档为 [docs/RFC_STUDIO_WORKBENCH_P28.md](docs/RFC_STUDIO_WORKBENCH_P28.md) 并登记 [docs/RFC_HISTORY.md](docs/RFC_HISTORY.md)。
+- **立项 RFC**：依据 [docs/UPCOMING_PHASES_PLAN.md](docs/UPCOMING_PHASES_PLAN.md) 第 1.3 节第 4 条与第 7 节写出 Phase 29 规范 [.baton/00_RFC.md](.baton/00_RFC.md)（保留 `VIBEBATON_ALLOW_REMOTE=1` 作为未开认证时的显式逃生口、默认仅放行 HTTPS 隧道与 Tailscale 网段并需桌面显式勾选风险后方开放局域网明文 HTTP、`allow_remote_finalize` 默认关闭），`rfc_checker.check_rfc_readiness` 检查得 `100/100`。
+- **同步文档**：更新 [AGENTS.md](AGENTS.md) 与 [docs/UPCOMING_PHASES_PLAN.md](docs/UPCOMING_PHASES_PLAN.md)。

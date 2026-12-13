@@ -388,3 +388,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261212-p27-pilot-ai-bot | 2026-12-12 | Phase 27 外部真实项目试点（`AI_BOT-Pilot`）：发现并修复 Windows `cmd.exe` 前导正斜杠门禁路径缺陷，Run 2 零干预一次通过并合入 | [LOG.md:5503](LOG.md#20261212-p27-pilot-ai-bot) | 本条提交（含 `gates.py` 修复，已合并推送 `main`）
 20261212-p28-rfc-promoted | 2026-12-12 | Phase 28 立项（配额可见性与撞限额停到重置时间）：归档 P27、打 `pre-rfc-p28-20261212`、通过 100/100 RFC 自检并同步文档 | [LOG.md:5517](LOG.md#20261212-p28-rfc-promoted) | 本条提交（已快进合入 `main` 并推送）
 20261212-p28-quota-reset | 2026-12-12 | Phase 28（M1+M2）：多厂商配额解析、DSH 误判修复、`max_quota_sleep_sec` 精准休眠唤醒、`billing_exhausted` 快速升级与 Studio 配额展示 | [LOG.md:5525](LOG.md#20261212-p28-quota-reset) | 本条提交（已快进合入 `main` 并推送）
+20261212-p29-rfc-promoted | 2026-12-12 | Phase 29 立项（外网访问认证与手机端最小闭环）：归档 P28、打 `pre-rfc-p29-20261212`、通过 100/100 RFC 自检并同步文档 | [LOG.md:5543](LOG.md#20261212-p29-rfc-promoted) | 本条提交（已快进合入 `main` 并推送）

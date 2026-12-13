@@ -1,7 +1,7 @@
 # 项目协作入口
 
 - 现状、运行方式与结构：[README.md](README.md)。
-- 现行规范：[.baton/00_RFC.md](.baton/00_RFC.md)，Studio Workbench Phase 28「配额可见性与撞限额停到重置时间」：新增多厂商配额解析器 [quota_parser.py](src/vibebaton/quota_parser.py)（区分 `window_cooldown` 与 `billing_exhausted`、解析 Claude/Codex/Anthropic/OpenAI 确定性重置时刻、严禁猜测无时区墙钟）、修复 DSH 流式误判与 HTTP 限流头透传、增量扩展 `provider_quotas` 三列（`reset_at`/`quota_kind`/`rate_limit_summary`）、新增 `policies.max_quota_sleep_sec` 无备用精准休眠唤醒与单点改派唤醒，以及 Studio 顶栏与施工抽屉配额状态及倒计时展示。验收以 RFC 中「Verification & Acceptance Criteria」为准。
+- 现行规范：[.baton/00_RFC.md](.baton/00_RFC.md)，Studio Workbench Phase 29「外网访问认证与手机端最小闭环」：新增纯标准库 [qr_svg.py](src/vibebaton/qr_svg.py)（ISO QR 版本 1–10 SVG 输出）与 [web_auth.py](src/vibebaton/web_auth.py)（`remote_auth.json` SHA-256 会话哈希、12 位一次性配对码与指数防爆破限流、`HttpOnly; SameSite=Strict` Cookie 鉴权与设备吊销），扩展 [web_server.py](src/vibebaton/web_server.py) 回环免登录判定、传输加密校验（Tailscale/HTTPS 默认放行、局域网明文需显式勾选风险）与 `LOCAL_DESKTOP_ONLY`/`REMOTE_FINALIZE_DISABLED` 权限守卫，以及桌面扫码配对设置、手机登录页与 `< 640px` 单列四卡片 [MobileWorkbench.tsx](web/src/components/guided/MobileWorkbench.tsx)。验收以 RFC 中「Verification & Acceptance Criteria」为准。
 - 整体设计：[Studio 总体方案书](docs/STUDIO_MASTER_PLAN.md)（后续各期的蓝本）、[路线图](docs/ROADMAP.md)、[Guided Lineage 契约](docs/guided2/lineage_contract.md)。
 - 历史各期 RFC 与简介：[docs/RFC_HISTORY.md](docs/RFC_HISTORY.md)。
 - 施工记录：先查 [LOG-INDEX.md](LOG-INDEX.md)，再按 ID 查 [LOG.md](LOG.md)。

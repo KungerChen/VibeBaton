@@ -4,6 +4,7 @@
 
 | 期 | 文档 | 简介 | 浏览器走查 |
 |---|---|---|---|
+| P28 | [RFC_STUDIO_WORKBENCH_P28.md](RFC_STUDIO_WORKBENCH_P28.md) | 配额可见性与撞限额停到重置时间：新增纯标准库 [quota_parser.py](../src/vibebaton/quota_parser.py)（区分 `window_cooldown` 与 `billing_exhausted`、严禁猜测无时区墙钟）、修复 DSH 流式误判与 HTTP 限流头透传、扩展 `provider_quotas` 三列（`reset_at`/`quota_kind`/`rate_limit_summary`）、`policies.max_quota_sleep_sec` 无备用精准休眠唤醒与单点改派唤醒、以及 Studio 顶栏胶囊与施工抽屉配额倒计时；合入 `0bc8fdf` | ✓（本机 7878 走查） |
 | P27 | [RFC_STUDIO_WORKBENCH_P27.md](RFC_STUDIO_WORKBENCH_P27.md) | 任务工作树通用预置与外部真实项目试点：`[worktree]`（`shared_dirs` / `copy_files`）通用挂载解绑、Git 元数据追踪与未改动副本零污染、`PYTHONPATH` 源码优先级与可编辑 `.venv` 告警、`GET/PUT /api/workspace/worktree-presets`、Windows `cmd.exe` 前导正斜杠门禁路径修复；`AI_BOT-Pilot` 零人工介入一次通过验收，见 [PILOT_AI_BOT.md](PILOT_AI_BOT.md) | ✓（`AI_BOT-Pilot` 7877 走查） |
 | P26 | [RFC_STUDIO_WORKBENCH_P26.md](RFC_STUDIO_WORKBENCH_P26.md) | 运行中模型调用的实时输出与阻塞计数：`cli_runner.run_provider_cli` 旁路写 stdout 至 `<run_dir>/live/<artifact_key>.log`（限 16 MiB）、`live_output.py` 整理 Claude/Codex/AGY 输出并按偏移增量读取、`GET /api/runs/{id}/live-output`、`LiveCallOutput` 抽屉与底坞「终端」页签实时跟随、`blocking.py` 确定性计算收件箱与决策卡阻塞计数；本机补齐真实样例与 AGY/滚动修复后合入 `08ed7a3` | ✓（本机 7876 走查） |
 | P23 | [RFC_STUDIO_WORKBENCH_P23.md](RFC_STUDIO_WORKBENCH_P23.md) | 失败面板人工接手交还与换模型重试：运行在规划后失败时自动检出里程碑接手目录（`takeover-<里程碑>`），人工修改并提交后在失败面板点「交还并继续」，从剩余待办、机械门禁与里程碑评审恢复并跑完后续里程碑；接手目录有未提交改动时交还与重试都返回 `409 WORKTREE_DIRTY`；`POST /api/runs/{id}/retry` 新增单次生效的 `retry_model`。自举运行在 M1、M2 上各熔断后由人工接手完成 | — |
