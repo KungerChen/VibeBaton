@@ -80,6 +80,13 @@ def _string_list(data: dict[str, Any], key: str) -> list[str]:
 _TASK_DOMAINS = ("backend", "frontend", "copy")
 
 
+def _default_task_roles(tier: TaskTier) -> tuple[str, str | None]:
+    """Return the assignee and reviewer roles a task of ``tier`` gets when the plan names none."""
+    if tier == TaskTier.CRITICAL:
+        return "critical_executor", None
+    return "bulk_worker", "micro_orchestrator"
+
+
 @dataclass
 class TaskSpec:
     id: str
@@ -118,8 +125,7 @@ class TaskSpec:
         except ValueError as exc:
             raise SchemaValidationError(f"Task {task_id}: invalid tier '{raw_tier}'") from exc
 
-        default_assignee = "critical_executor" if tier == TaskTier.CRITICAL else "bulk_worker"
-        default_reviewer = None if tier == TaskTier.CRITICAL else "micro_orchestrator"
+        default_assignee, default_reviewer = _default_task_roles(tier)
 
         raw_domain = data.get("domain")
         domain = raw_domain.strip().lower() if isinstance(raw_domain, str) else None
@@ -306,6 +312,30 @@ class PlanDAG:
                 TopologicalSorter(deps).prepare()
             except CycleError as exc:
                 raise SchemaValidationError(f"Dependency cycle detected involving task '{exc.args[1][0]}'") from exc
+
+    def normalize_roles(self, known_roles: Any) -> list[tuple[str, str, str, str | None]]:
+        """Replace role names missing from ``known_roles`` with the parser defaults.
+
+        A replacement that is itself unknown is skipped, leaving the existing error path.
+        Returns ``(owner, field, old, new)`` for each change.
+        """
+        changes: list[tuple[str, str, str, str | None]] = []
+
+        def replace_unknown(owner: str, item: Any, name: str, default: str | None) -> None:
+            old = getattr(item, name)
+            if old is None or old in known_roles or (default is not None and default not in known_roles):
+                return
+            setattr(item, name, default)
+            changes.append((owner, name, old, default))
+
+        for milestone in self.milestones:
+            replace_unknown(f"Milestone {milestone.id}", milestone, "reviewer_role", "milestone_reviewer")
+            for task in milestone.tasks:
+                default_assignee, default_reviewer = _default_task_roles(task.tier)
+                replace_unknown(f"Task {task.id}", task, "assignee_role", default_assignee)
+                replace_unknown(f"Task {task.id}", task, "reviewer_role", default_reviewer)
+                replace_unknown(f"Task {task.id}", task, "escalate_role", "critical_executor")
+        return changes
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {

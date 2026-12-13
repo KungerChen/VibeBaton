@@ -2305,6 +2305,14 @@ class OrchestrationEngine:
             message=f"Task domains: {b} backend, {f} frontend, {c} copy", payload={"tasks": tasks},
         )
 
+    def _normalize_plan_roles(self, run_id: str, plan: PlanDAG) -> None:
+        """Map role names the configuration lacks to the defaults before the plan is used."""
+        for owner, name, old, new in plan.normalize_roles(self.cfg.roles):
+            self.store.log_event(
+                run_id, "plan_role_normalized", actor="engine",
+                message=f"{owner} {name}: unknown role '{old}' replaced with {new or 'null'}",
+            )
+
     def _lint_registered_plan(self, run_id: str, plan: PlanDAG) -> None:
         """Record advisory diagnostics when the registered plan hash changes."""
         try:
@@ -2348,6 +2356,7 @@ class OrchestrationEngine:
         if plan_path_str:
             raw = json.loads(Path(plan_path_str).read_text(encoding="utf-8"))
             plan = PlanDAG.from_dict(raw)
+            self._normalize_plan_roles(run_id, plan)
             registered = self.store.get_milestones(run_id)
             if not registered:
                 self.store.register_plan(run_id, plan)
@@ -2430,6 +2439,7 @@ class OrchestrationEngine:
                 try:
                     parsed = extract_json_object(res.text)
                     plan = PlanDAG.from_dict(parsed)
+                    self._normalize_plan_roles(run_id, plan)
                     if size == "small":
                         self._lean_small_plan(run_id, plan, actor)
                     if scene_table is not None:
