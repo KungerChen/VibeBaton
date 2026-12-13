@@ -5708,3 +5708,16 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 各角色的主模型在此之前已经是：规划 `claude_sub:fable@high`、里程碑评审 `codex_sub:gpt-6.3-astra@xhigh`、核心执行 `codex_sub:gpt-6.3-astra@high`、微审 `agy_sub:gemini-4-neon@medium`、头脑风暴与终审 `agy_sub:gemini-4-carbon@high`、批量 `dsh_opencode:deepseek-v4.1-flash@max`，没有动。
   - 没有改的：随产品发布的预设（`presets/*.baton.json`）、已提交的 `.baton/baton.toml` 与 `baton.example.toml` 里的默认值仍是 GPT-6.2；本机「上次使用的阵容」里还有 `gpt-6.2-sol@max`，这次发车不使用它。
 - **发车做法**：见本条之后的发车记录。发车后运行期间不往 `main` 提交。
+
+<a id="20261212-v130-github-release-and-pilot"></a>
+### [20261212-v130-github-release-and-pilot] 补建 GitHub Releases（v1.1.0–v1.3.0）与 AI_BOT-Pilot 双里程碑 / Tailscale 手机端实战
+
+- **分支与工作树**：在隔离工作树 `D:\Projects\VibeBaton-v130-pilot` 从 `origin/main` 开出 `docs/v130-release-and-pilot`，挂载 `web/node_modules` 联接并构建前端后开展外部实战；收尾时变基至 `9eb7d43` 并仅推送分支 `origin/docs/v130-release-and-pilot`，因主干正在进行 Phase 29.1 自举运行（`f8da77...`），暂不合入或推送 `main`，主工作区未受影响。
+- **GitHub Releases 发布**：
+  - 按 `CHANGELOG.md` 既有事实生成 UTF-8 发行说明，依次针对既有远端标签创建 `v1.1.0`、`v1.2.0` 与 `v1.3.0`（标为 `Latest`），未移动任何现有标签；`gh release list` 与 `gh release view v1.3.0` 确认中英文内容渲染无乱码。
+- **外部双里程碑与 Tailscale 手机端实战（`AI_BOT-Pilot` Run 3）**：
+  - 起 `0.0.0.0:7882`（`VIBEBATON_ALLOW_REMOTE=1`）对 `D:\Projects\AI_BOT-Pilot` 跑通 `M1`（`AiGet.py` + `tests/test_aiget.py`）与 `M2`（`WeChatServer.py` / `main.py` + `tests/test_wechat_and_main.py`），7/7 任务完成并合入 `503510c`，合入后试点库 `.venv` 单测 `50/50` 通过（`0.052s`），原目录 `D:\Projects\AI_BOT` 零改动。
+  - 实测配额回退（`claude_sub` 撞 `five_hour` 限额后自动切至 `codex_sub:gpt-6.2-astra@xhigh`）与 `dsh` ACL 失败升档；收集 Phase 30 人工介入基线（`count_human_interventions`: `total=1`, `failure_action=1`, `required_signoffs=1`）及分级评审收敛数据（记录入 [docs/PILOT_AI_BOT.md](docs/PILOT_AI_BOT.md)）。
+  - 完成桌面 `#/settings/data` 自动探测 `TAILSCALE: http://100.93.101.21:7882`、生成 QR SVG、手机 `390x844` 未登录 `401` 拦截、`?pair=` 扫码登录与 URL 剥离、4 卡片与禁手机终审门禁验证，以及完成后吊销设备并关闭远端认证；发现并记录 `MobileWorkbench` `live-output?offset=0` 返回 400 等 F05–F11 摩擦项（P27 F03 在新运行中已去重）。
+- **验证**：`python -m unittest tests.test_release_collateral tests.test_version_consistency tests.test_stdlib_only -v` **14/14 通过（1.528s）**。
+

@@ -400,3 +400,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261212-230123-assistant-desktop-only | 2026-12-12 | 修掉助手接口绕过桌面专属限制的缺口；记下审查发现的其他远端可达路径 | [LOG.md:5663](LOG.md#20261212-230123-assistant-desktop-only) | 765b6e7、8ad0bd1，全量通过
 20261212-studio-overview-reshoot | 2026-12-12 | 重拍施工页截图（替身 CLI 演示运行，放大到节点可读）；三个 Release 已由别处建好 | [LOG.md:5689](LOG.md#20261212-studio-overview-reshoot) | 本条提交
 20261212-233258-p29-1-desktop-session-launch | 2026-12-12 | Phase 29.1 立项：桌面会话；按用户要求改用 VibeBaton 自举运行施工 | [LOG.md:5699](LOG.md#20261212-233258-p29-1-desktop-session-launch) | 本条提交，待发车
+20261212-v130-github-release-and-pilot | 2026-12-12 | 补建 GitHub Releases（v1.1.0–v1.3.0）与 AI_BOT-Pilot 双里程碑 / Tailscale 手机端实战 | [LOG.md:5712](LOG.md#20261212-v130-github-release-and-pilot) | 分支 docs/v130-release-and-pilot 已推送（P29.1 自举在途暂不合入 main）
