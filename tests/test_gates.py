@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import chdir
 from pathlib import Path
 from unittest.mock import patch
 
@@ -130,13 +131,82 @@ class WindowsPythonGateTests(unittest.IsolatedAsyncioTestCase):
             script = workdir / ".venv_sim" / "Scripts" / "run.cmd"
             script.parent.mkdir(parents=True)
             script.write_text("@echo off\necho WIN_FORWARD_OK %1\n", encoding="utf-8")
-            command = ".venv_sim/Scripts/run.cmd tests/sub"
-            result = await run_gate_command(command, workdir, timeout_sec=30)
+            (workdir / "工具").mkdir()
+            (workdir / "工具/run.cmd").write_bytes(script.read_bytes())
+            bin_dir = workdir / "web/node_modules/.bin"
+            bin_dir.mkdir(parents=True)
+            (bin_dir / "check.cmd").write_bytes(script.read_bytes())
+            for command in (
+                ".venv_sim/Scripts/run.cmd tests/sub",
+                r".\.venv_sim/Scripts/run.cmd tests/sub",
+                "工具/run.cmd tests/sub",
+                r"if exist 工具\run.cmd 工具/run.cmd tests/sub",
+                'if not exist "missing file" .venv_sim/Scripts/run.cmd tests/sub',
+                "cd web && node_modules/.bin/check tests/sub",
+                r'echo "web\" >NUL && web/node_modules/.bin/check.cmd tests/sub',
+            ):
+                with self.subTest(command=command):
+                    result = await run_gate_command(command, workdir, timeout_sec=30)
+                    self.assertEqual(result.command, command)
+                    self.assertTrue(result.passed, result.stderr)
+                    self.assertEqual(result.exit_code, 0)
+                    self.assertEqual(result.stdout.strip(), "WIN_FORWARD_OK tests/sub")
 
-        self.assertEqual(result.command, command)
-        self.assertTrue(result.passed, result.stderr)
-        self.assertEqual(result.exit_code, 0)
-        self.assertIn("WIN_FORWARD_OK tests/sub", result.stdout)
+    async def test_cmd_switches_escaped_arguments_and_inline_literals(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp)
+            (workdir / "tools").mkdir()
+            (workdir / "tools/a.cmd").touch()
+            (workdir / "dir").mkdir()
+            (workdir / "dir/b.cmd").write_bytes(b"@echo off\r\necho explicit script\r\n")
+            for command, expected in (
+                ("dir/b tools | findstr /x /l a.cmd", "a.cmd"),
+                ("./dir/b.cmd", "explicit script"),
+                ('python -c "import sys; print(*sys.argv[1:])" ^& tests/sub', "& tests/sub"),
+                ('python -c "import sys; print(*sys.argv[1:])" ^| tools/a.cmd', "| tools/a.cmd"),
+                ("echo step ^| grep test", "step | grep test"),
+                ("echo hidden >/dev/null && python -c \"print('x>/dev/null')\"", "x>/dev/null"),
+                ('cmd /c echo "x>/dev/null"', '"x>/dev/null"'),
+                ("cmd /c echo hidden >/dev/null", ""),
+                ("python -c \"print('$(printf hit)')\"", "$(printf hit)"),
+            ):
+                with self.subTest(command=command):
+                    result = await run_gate_command(command, workdir, timeout_sec=30)
+                    self.assertEqual(result.command, command)
+                    self.assertTrue(result.passed, result.stderr)
+                    self.assertEqual(result.stdout.strip(), expected)
+
+    def test_utf8_mode_decodes_local_and_utf8_gate_errors_in_receipts_and_live_logs(self) -> None:
+        # Exercise the interpreter setting used by Studio, including on non-Chinese Windows hosts.
+        probe = """
+import asyncio, locale, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, 'src')
+from vibebaton.evidence import receipt_payload
+from vibebaton.gates import read_gate_live_log, run_gate_command
+
+sys.stdout.reconfigure(encoding='utf-8')
+workdir = Path(sys.argv[1])
+with patch.object(locale, 'getencoding', return_value='cp936'):
+    for codec in ('cp936', 'utf-8'):
+        log = workdir / (codec + '.log')
+        command = f'"{sys.executable}" emit.py {codec}'
+        result = asyncio.run(run_gate_command(command, workdir, timeout_sec=20, live_log=log))
+        receipt = receipt_payload('milestone', 'M1', result)
+        print(receipt['exit_code'], receipt['output_tail'], read_gate_live_log(log)['text'].strip())
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "emit.py").write_text(
+                "import sys\nsys.stderr.buffer.write('此时不应有 -f。'.encode(sys.argv[1]))\nsys.exit(1)\n",
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [sys.executable, "-X", "utf8", "-c", probe, tmp],
+                cwd=_REPO, capture_output=True, encoding="utf-8", timeout=60,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), ["1 此时不应有 -f。 此时不应有 -f。"] * 2)
 
 
 class PosixGateDetectionAndDecodingTests(unittest.TestCase):
@@ -146,6 +216,8 @@ class PosixGateDetectionAndDecodingTests(unittest.TestCase):
             'test -z "$(git status --porcelain --untracked-files=all | grep -v -E \'^(\\\\?\\\\?|A |M ) (ledger/|package\\\\.json$)\')"',
             "FOO=bar python -c \"import os; print(os.environ['FOO'])\"",
             "git status --short | grep -q main",
+            "echo $(printf hit)",
+            'git -c "gate.test=$(printf hit)" config --get gate.test',
         ]
         for cmd in posix_commands:
             with self.subTest(posix=cmd):
@@ -158,18 +230,34 @@ class PosixGateDetectionAndDecodingTests(unittest.TestCase):
             "git status --short",
             'cmd /c "set A=1&& python -c \\"print(1)\\""',
             'powershell -Command "Write-Output ok"',
+            "python -c \"print('$(printf hit)')\"",
+            'node -e "console.log(\'$(printf hit)\')"',
+            'echo step ^| grep test',
         ]
         for cmd in cross_platform_commands:
             with self.subTest(cross_platform=cmd):
                 self.assertFalse(_looks_like_posix_shell(cmd))
 
-    def test_decode_process_output_utf8_and_gbk_fallback(self) -> None:
-        self.assertEqual(_decode_process_output("此时不应有 -f。".encode("utf-8")), "此时不应有 -f。")
-        gbk_bytes = "此时不应有 -f。".encode("gbk")
-        with patch("vibebaton.gates.sys.platform", "win32"), patch(
-            "vibebaton.gates.locale.getpreferredencoding", return_value="cp936"
-        ):
-            self.assertEqual(_decode_process_output(gbk_bytes), "此时不应有 -f。")
+    def test_decode_process_output_utf8_and_windows_locale_fallback(self) -> None:
+        for codec, text in (("cp936", "此时不应有 -f。"), ("cp1252", "café")):
+            with (
+                self.subTest(codec=codec),
+                patch("vibebaton.gates.sys.platform", "win32"),
+                patch("vibebaton.gates.locale.getencoding", return_value=codec),
+            ):
+                self.assertEqual(_decode_process_output(text.encode("utf-8")), text)
+                self.assertEqual(_decode_process_output(text.encode(codec)), text)
+
+    def test_extensionless_executable_is_checked_in_the_gate_worktree_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            worktree = Path(tmp) / "worktree"
+            worktree.mkdir()
+            Path("tools").mkdir()
+            Path("tools/check.cmd").touch()
+            command = "tools/check tests/sub"
+            self.assertEqual(_normalize_windows_cmd_executables(command, worktree), command)
+            Path("tools").rename(worktree / "tools")
+            self.assertEqual(_normalize_windows_cmd_executables(command, worktree), r"tools\check tests/sub")
 
     def test_normalize_windows_cmd_executables(self) -> None:
         self.assertEqual(
@@ -192,3 +280,11 @@ class PosixGateDetectionAndDecodingTests(unittest.TestCase):
             _normalize_windows_cmd_executables("python -c \"print('https://a/b')\""),
             "python -c \"print('https://a/b')\"",
         )
+        for unchanged in (
+            "dir/b tools",
+            "echo value ^& tools/a.cmd",
+            'powershell -Command "Write-Output tools/a.cmd"',
+            'pwsh -Command "Write-Output x>/dev/null"',
+        ):
+            with self.subTest(unchanged=unchanged):
+                self.assertEqual(_normalize_windows_cmd_executables(unchanged), unchanged)

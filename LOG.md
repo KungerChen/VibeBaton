@@ -5557,3 +5557,26 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 已验证（真实 agy，参数直接取自本工作树的 `_READ_ONLY_CLI_ARGS`，在 scratchpad 测试目录）：并行读 5 个文件全部成功；诱导新建文件、改 README、运行 `whoami`、调用 `vibebaton/baton_status` MCP 工具，四项都被 deny 规则拦下，文件未变。
   - 单元测试：引用只读启动器的 11 个测试模块共 118 项通过。未跑全量回归（改动只有一行参数）。
 - **另记**：agy 提示 `--mode plan` 与 `--disable-slash-commands` 同用时 plan 不生效，只读实际只靠 deny 规则，参数暂保持不变。同日查明 Codex 命令行拿不到 GPT-6.3 Astra 的原因是 PATH 上的 `codex.exe` 为 0.150.1，服务端按客户端版本过滤模型；同一账号用 0.177.1 正常。这是本机安装问题，未改。
+
+<a id="20261212-195708-windows-gates"></a>
+### [20261212-195708-windows-gates] Windows 里程碑门禁兼容性与中文诊断
+
+- 2026-12-12 19:57 PST，用户授权修复报告 `20261212-win-gates-audit` 中的 P0、P1、P2 并执行全量回归。从 `main` 的 `0bc8fdf` 建立独立分支 `codex/windows-gates-1212`，工作树位于 `C:\Users\A\.codex\worktrees\wgate\VibeBaton`。不合入主分支，不推送，不重启服务。
+- 修复前用报告脚本复现 Python 3.11.9 在 [gates.py](src/vibebaton/gates.py) 第 131 行的语法错误。3.13.2 下 15 组中 7 组与对照不符，UTF-8 模式下 CP936 样本解码失败。新增 [门禁回归测试](tests/test_gates.py) 覆盖混合分隔符、中文工作树路径、条件执行、开关、转义、内联代码与实时日志。
+- 路径转换只作用于程序位置，保留原命令及回执。按 cmd 的引号和转义边界处理重定向，判定 Bash 时排除解释器的内联代码。路径改写不再使用 3.11 不支持的 f-string 表达式。严格 UTF-8 解码失败时，Windows 用 `locale.getencoding()` 获取系统编码。未改动超时、退出码、自动修复或人工决策规则。
+- 首轮复审发现切换目录后的无扩展名路径、Git 的 `-c` 参数、显式 cmd 的重定向、引号末尾反斜杠等回归。修正后复审通过，补测了内置开关与同名文件冲突及转义管道。
+- 20:04 PST 定向检查通过。原报告 15 组均符合预期，14 组退出 0，故意触发的断言仍退出 1，CP936 样本恢复可读。Python 3.11.9、3.12.14、3.13.2 分别编译 78 个源码文件、导入 gates、engine 和 web_server 并各通过 20 项测试。9 个相关模块共 73 项无重跑通过。证据位于 `C:\Users\A\.codex\visualizations\2026\12\12\01a26bb8-2425-7e22-aa64-53075e0a5f2c\windows-gate-fix` 的 `before*.json`、`after.json`、`compat-*.txt` 和 `targeted.txt`。
+- 21:18 PST，本地修复提交 `7d4a36c` 的干净工作树完成验证。以下日志在同一证据目录。
+  - `python scripts/run_tests_parallel.py --keep-going` 退出 0，耗时 4,365.234 秒。228 个模块全部执行，共 3,073 项，跳过 13 项。首跑 218 个模块通过，另 10 个模块并行重跑仍失败，随后逐个单跑全部通过，脚本标为 FLAKY，最终 0 失败。详见 `python-run.txt` 和 `python-full.txt`（SHA-256 前 12 位 `0c069aa70d59`）。
+  - FLAKY 模块为 `test_assistant_cards_api`、`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_final_gate_background`、`test_gates`、`test_lineage_e2e`、`test_wave1_cli_sandbox`、`test_wave1_engine_git_db`。并行时出现限时等待、文件占用及取消后仍写出完成标记。另有同机回归并行运行。单独对照取消用例，`0bc8fdf` 与 `7d4a36c` 在高负载下各失败 2 次，负载降低后各连续通过 2 次，见 `cancel-*.txt`。未延长时限或放宽断言。
+  - 前端类型检查退出 0。为控制并发内存，`npm.cmd --prefix web test -- --maxWorkers=4 --minWorkers=1` 执行完整 180 个文件，2,785 项通过。`npm.cmd --prefix web run build -- --configLoader runner` 成功，保留 Vite 大于 500 kB 的分块警告。见 `web-run.txt`、`web-tests.txt`、`web-typecheck.txt`、`web-build.txt`。
+  - 在临时 Git 仓库以真实工作树、SQLite、门禁子进程跑 15 组里程碑检查，14 组通过并进入评审，故意失败的断言阻止评审。终审集成检出复测同样正确拦截，全部回执保留原命令，联接与临时工作树已清理。评审与合并使用测试替身，见 `verify_milestones.py` 和 `milestone-results.json`。
+  - 日志更新后，`test_release_collateral` 与 `test_stdlib_only` 11 项通过（`closeout.txt`）。已解除临时 `web/node_modules` 联接并核对原 Vitest 文件哈希。将构建输出和回归生成的空数据库移至证据目录下的 `web-dist` 和 `empty-test-db`。自动审批策略阻止删除本次解压的 Python 3.11.9，保留于 `%TEMP%\vbgate-1212-0bc8fdf`，未安装到系统。
+- 已自测，待用户验收。可在本地新建的 Windows 测试项目用 `.venv/Scripts/python.exe -m unittest discover -s tests -v` 验证正常门禁通过，再用故意失败的断言确认 M1 仍拦截并显示可读的报错。未重启 Studio、重跑真实模型试点或操作既有任务。验证期间主分支更新至 `d67fa7b`，只做合并模拟，未将其他变更引入本次回归。需要撤回时可在独立分支反向应用 `7d4a36c` 的源码与测试差异。
+
+<a id="20261212-212839-windows-gates-main"></a>
+### [20261212-212839-windows-gates-main] Windows 门禁修复合入主线
+
+- 2026-12-12 21:28 PST，用户授权将 [Windows 门禁修复](#20261212-195708-windows-gates) 合入 `main` 并推送至 `origin/main`。在独立工作树以 `d67fa7b` 为第一父提交，合并 `a69a2e0`，保留修复提交 `7d4a36c` 和主线的 Phase 29 立项及 agy 修复。
+- 合并差异限于 `src/vibebaton/gates.py`、`tests/test_gates.py` 及两份日志。主工作区的 15 个已修改文件和 5 个未跟踪文件均未列入差异。采用快进更新和普通推送，不暂存其他会话的修改。
+- 合并结果的 8 个相关模块共 77 项无重跑通过，报告脚本 15 组对照及 CP936 样本全部通过。证据为上条记录目录内的 `merge-212839-tests.txt` 和 `merge-212839-probe.json`。全量回归见修复提交记录，本轮未重跑全量。已自测，待用户验收。需要回退时可按第一父提交反向应用本次合并。
