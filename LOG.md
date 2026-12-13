@@ -5659,3 +5659,30 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **表述**：引导模式三段原来各是一句近百词的长句并夹着接口路径，拆成短条目；涉及的 9 个 Studio 接口没有删，收进「配置与命令行参考」里新增的折叠表。远程配对改为三步加四条要点。三张动图录的是 `v1.0.4` 的旧界面，折叠标题原为「Stage 1–4.8 …」，改为注明是早期录屏。
 - **没有改的**：[studio-overview.png](docs/assets/studio-overview.png) 里 DAG 节点太小、画布大半是空的，需要重新搭演示运行截图，本轮未做。[docs/TUTORIAL.md](docs/TUTORIAL.md) 仍写「8 个驱动」（实际 9 个），不在主页范围内，未动。仓库没有 `v1.1.0`–`v1.3.0` 的 GitHub Release，是否补建待用户决定。
 - **验证**：`tests.test_release_collateral tests.test_desktop_app tests.test_version_consistency` 26 项通过；两份 README 的页内锚点和本地文件引用逐个核对无缺失；中英文流程图用 mermaid 11 在浏览器里实际渲染无语法错误，时间线明暗两版脚注未溢出。未验证：GitHub 页面上的最终渲染效果（未推送）。
+
+<a id="20261212-230123-assistant-desktop-only"></a>
+### [20261212-230123-assistant-desktop-only] 修掉助手接口绕过桌面专属限制的缺口；记下审查发现的其他远端可达路径
+
+- **目的**：Phase 29 把凭据、命令行工具安装与登录、工作区选择等接口限制为本机桌面专属，但助手是另一条路：远端会话可以改写助手的密钥和接口地址、让服务端去探测这个地址，还可以确认助手的卡片来切换工作区和初始化 Git。这条缺口是 2026-12-12 助手会审时发现的（见 `20261212-214420-assistant-council`），用户要求现在修。
+- **先复现**：先写测试，在改代码之前跑。已配对的远端会话调 `PUT /api/assistant/config` 返回 200 并写入配置；带转发头的请求确认 `switch_workspace` 卡片后工作区被切走。前端同样有问题：确认卡收到不认识的拒绝码时，处理函数读取未定义的对象直接出错。
+- **改了什么**：
+  - `src/vibebaton/web_server.py`：`_put_assistant_config`、`_post_assistant_probe` 加进 `_LOCAL_DESKTOP_ONLY_HANDLERS`；助手卡片的确认、刷新、取消三个处理函数把「是否本机直连」传下去；新增 `_discard_request_body`，拒绝桌面专属接口前先收下不超过 64 KiB 的请求体；`_is_trusted_local_request` 把 `Forwarded`、`X-Real-IP` 也算作转发标记。
+  - `src/vibebaton/assistant_actions.py`：`ActionDef` 新增 `local_desktop_only`；`confirm_card`、`refresh_card`、`dismiss_card` 新增 `local_desktop` 参数，远端处理带这个标记的卡片时返回 `403 LOCAL_DESKTOP_ONLY`，卡片保持原样。`assistant_actions_workspace.py` 给 `switch_workspace`、`init_git` 打上标记。`web_assistant.py` 透传参数。
+  - 前端 `web/src/components/assistant/`：`CardError` 新增 `LOCAL_DESKTOP_ONLY`；被拒绝的卡片显示为失败并说明「这个操作只能在运行 Studio 的那台电脑上进行」，不再停在「等待结果」。
+  - 文档：`docs/guided2/session_contract.md` 同步规则；`.baton/00_RFC.md` 的「合入后复核」第 3 条改为已修；`docs/UPCOMING_PHASES_PLAN.md` 1.1 第 9 条标为已完成，新增第 10 条。
+  - 测试：新增 `tests/test_assistant_remote_boundary.py`（12 项，含一条用真实配对流程拿到会话再调接口的用例）；前端在 `api.test.ts`、`assistantStore.test.ts`、`ConfirmCard.test.ts` 各加用例。既有用例没有改。
+- **决策原因**：
+  - 按动作判断，而不是把确认接口整个限制为桌面专属。远端会话本来就能通过网页接口改预算档位、暂停和恢复运行，助手里对应的卡片没有理由更严。只拦网页接口本来就是桌面专属的那两个动作。
+  - 拒绝放在卡片锁内、重放分支之前，卡片不改状态。这样远端拿不到重放里的工作区路径，桌面端也仍然可以处理这张卡片。
+  - 读取助手配置不限制：远端的助手面板要靠它显示当前档位，返回值里没有密钥明文。
+  - 没有收紧助手的人设、记忆、日志的写接口：不涉及密钥和本机进程。
+- **审查**（Fable 5.2 Medium，只读，带实测）：无阻断项。采纳四点并补了测试：拒绝前不收请求体会让 Windows 上部分连接被重置（实测 400 次里 10 次）；远端可以取消或刷新桌面专属的卡片；`Forwarded`、`X-Real-IP` 没算作转发标记；对照测试原先是写死的两项，改为检查每个动作的执行函数实际引用了哪些桌面专属的内部函数。审查用五种变异验证过测试守得住。没有采纳：把 `local_desktop` 改成必填参数（要改既有测试的调用）。
+- **审查另外发现、没有处理的路径**：记在 `docs/UPCOMING_PHASES_PLAN.md` 1.1 第 10 条，待用户决定。最要紧的一条是设计上的限制：同一台机器上不加转发头的反向代理（例如默认配置的 nginx）进来的请求会被当成桌面直连。
+- **验证**：
+  - 新测试模块连跑 8 遍全过；在第一版修复上跑补充的用例，6 处失败（含连接被重置），在最终代码上通过。
+  - Python 全量（`8ad0bd1`，干净工作树）：230 个模块 3,092 项，1,083 秒，0 失败；5 个模块在负载下首次超时、重跑或独跑通过（`test_assistant_chat_log`、`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_lineage_e2e`）。第一版（`765b6e7`）的全量是 230 个模块 3,088 项 0 失败。
+  - 前端：182 个文件 2,796 项通过，`tsc --noEmit` 无错误，构建成功。
+- **未验证**：
+  - 没有用真实的手机或隧道走一遍，「远端」是用回环请求加转发头和真实配对会话模拟的。
+  - `test_assistant_cards_api` 单独跑三遍时失败过一遍，没抓到报错，随后连跑 6 遍全过；判断是机器负载，没有证据。
+- **提交**：`765b6e7`、`8ad0bd1`，以及本条所在的文档提交。

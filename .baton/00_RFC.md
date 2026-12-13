@@ -104,4 +104,9 @@ npm --prefix web run build -- --configLoader runner
 
 1. **桌面专属清单的实际范围比上文第 2 节写的更宽，这部分没有问题**。实现里的 `_LOCAL_DESKTOP_ONLY_HANDLERS` 还包含工作区浏览、切换和初始化 Git（`_post_workspace_browse`、`_post_workspace_select`、`_post_workspace_init_git`）。上文把凭据接口写成 `PUT /api/credentials`，实际路由是 `POST /api/credentials`，实现拦的是 `_post_credentials`，是对的。
 2. **远端终审与回退的两个入口都已拦住**。`POST /api/runs/{id}/finalize` 的 `approve` 和 `rollback` 两种动作，以及 `POST /api/runs/{id}/rollback`，在 `allow_remote_finalize` 关闭时都返回 `403 REMOTE_FINALIZE_DISABLED`。
-3. **仍然存在的缺口：助手的接口没有纳入桌面专属**。清单里没有任何 `/api/assistant/*` 的处理函数，`tests/test_web_auth.py` 也没有涉及助手路由。已配对的远端会话可以经 `PUT /api/assistant/config` 改写本机保存的助手密钥和接口地址，可以经 `POST /api/assistant/probe` 让服务端访问该地址，还可以经助手的确认卡（`POST /api/assistant/cards/{id}/confirm`）执行 `switch_workspace`、`init_git` 等动作，绕过对同名网页接口的桌面专属限制。这是读代码确认的，没有用远端会话实际复现。改法和要补的测试见 `docs/UPCOMING_PHASES_PLAN.md` 1.1 第 9 条。
+3. **助手的接口原先没有纳入桌面专属，已修**（2026-12-12，提交 `765b6e7`、`8ad0bd1`）。修之前用测试实际复现：已配对的远端会话调 `PUT /api/assistant/config` 返回 200 并写入配置；转发来的请求确认 `switch_workspace` 的助手卡片后工作区被切走。现在的规则是对上文第 2 节桌面专属清单的补充：
+   - `PUT /api/assistant/config`、`POST /api/assistant/probe` 远端一律 `403 LOCAL_DESKTOP_ONLY`；读取配置不受限。
+   - 助手卡片的确认、刷新、取消三个接口按动作判断：`switch_workspace` 和 `init_git`（对应的网页接口是桌面专属）远端一律 `403 LOCAL_DESKTOP_ONLY`，卡片保持原样，桌面端仍可处理；其他卡片远端照常。
+   - 带 `Forwarded` 或 `X-Real-IP` 的请求也算经过转发，不再当作本机直连。
+   - 拒绝桌面专属接口之前先收下不超过 64 KiB 的请求体。原先边收边拒，在 Windows 上部分连接会被重置，客户端看到的是网络错误而不是 403。
+   - 测试在 `tests/test_assistant_remote_boundary.py`。审查时另外发现的几条远端可达路径没有在这次修改里处理，记在 `docs/UPCOMING_PHASES_PLAN.md` 1.1 第 10 条。
