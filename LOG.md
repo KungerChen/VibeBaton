@@ -5852,3 +5852,15 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 「只有接口密钥也报就绪」「单一提供方提示」「花费预估」「VibeBaton 自身的安装包」不在本期。Python 只给下载链接。
 - **验证情况**：规范检查器 100 分（只查结构）。上面列的实测是已验证的。未验证：第 6 版的修订没有再复核；强度表只测了 `high` 和 `max`；一键安装 Node.js 没法在缺它的机器上实测；全新电脑上 DSH 的首次运行。
 - **施工方式**：不自举。独立分支与工作树，Opus 5.5 Medium 施工，Fable 5.2 Medium 审查，宿主会话终审。
+
+<a id="20261213-092100-p30-final-review"></a>
+### [20261213-092100-p30-final-review] Phase 30「新手上路」终审与验证记录
+
+- **接管与合并基线**：接管 `D:\Projects\VibeBaton-wt-p30`（`feat/p30-onboarding`，含 `2ba3bbf`～`4f4226d` 与 `6531ad0` 计划未知角色名兜底修复），在工作树内无冲突合入最新 `main`（`579d0c6` → 合并提交 `d4ba438`）。
+- **已验证**：
+  - 合并前全量（`4f4226d`）：Python `python scripts/run_tests_parallel.py --keep-going` 237 个模块 3,285 项（跳过 13，0 未跑），零新增失败，仅 1 处 `main` 继承失败（`test_guided_api.py::BrainstormGuideTests::test_change_labels_match_the_studio_copy`）与 1 处复核通过的 `FLAKY`（`test_wave2_core_t1.py`，复核 26 项全过）；前端 `npm.cmd --prefix web test` 186 个文件 2,894 项通过、`typecheck` 仅余 `main` 继承的 9 处错误、`build -- --configLoader runner` 通过。
+  - 合并后复验（`d4ba438`，含 `6531ad0` 与 `main` `579d0c6`）：Python 定向 11 个模块 344 项全部通过（0 失败 0 不稳定：`test_plan_role_normalization.py` 6 项、`test_wave2_core_t1.py` 26 项、`test_dsh_deepseek.py` 53 项、`test_prereq_install.py` 17 项、`test_cli_registry.py` 45 项、`test_workflow_recommend.py` 21 项、`test_workflow_recommend_tiers.py` 13 项、`test_launch_readiness.py` 32 项、`test_web_server.py` 96 项、`test_core.py` 21 项、`test_desktop_app.py` 14 项）；前端 `npm.cmd --prefix web test` 187 个文件 2,901 项通过、构建通过。
+  - 干净环境实测（验收 #7）：将 `USERPROFILE`/`HOME` 指向空临时目录（无预存 `~/.dsh`），用 `presets/dsh-headless-deepseek.patch.yml` 与 `VIBEBATON_MODEL=deepseek-flash@max` 实测 `dsh.CMD` 退出码 0，写出测试文件并输出 13 行 JSONL 事件。
+  - 隔离端口浏览器走查（`127.0.0.1:17861`，临时空配置目录）：中英文引导第一步零控制台/页面错误；无密钥时 DSH 行显示「缺少密钥」/ `Key missing`（含 `OPENCODE_API_KEY` / `DEEPSEEK_API_KEY`，不计入就绪数）；`DEEPSEEK_API_KEY` 等 6 项密钥均支持行内「设置」编辑。未触碰 7860 端口。
+- **未验证**：合并 `d4ba438` 后的 237 模块全量 Python 扫跑（合并前已跑全量，合并后跑了 11 模块定向与前端全量）；浏览器内填完密钥后的端到端 `dsh_deepseek` 发车；缺 Node.js 环境下真实执行 `winget` 一键安装。
+- **合入说明**：主工作区 `D:\Projects\VibeBaton` 仍有其他会话的未提交改动（含 `web/src/components/guided/GuidedWorkbench.test.ts` 与 `web/src/i18n/messages.ts` 两个重叠文件），合入主线前需确保不覆盖他处改动。
