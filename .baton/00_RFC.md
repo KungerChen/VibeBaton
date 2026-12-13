@@ -1,218 +1,192 @@
-# VibeBaton Studio Workbench, Phase 30: 新手上路（DSH 与 DeepSeek 官方密钥，引导第一步通用改进）
+# VibeBaton Studio Workbench, Phase 31: 默认模型机制（推荐随目录走、首次确认、新型号提醒）
 
-- **状态**：已立项（2026-12-13，用户确认「立项并施工」）。草稿共 6 版，经 Fable 5.2 Medium 对照代码复核三轮，分别查出 5、3、2 项与现有代码不符或自相矛盾的地方，都已改掉；第 6 版的修订没有再复核。Phase 29.1 的规范归档为 `docs/RFC_STUDIO_WORKBENCH_P29_1.md`。回退标签 `pre-rfc-p30-20261213`。
-- **来源**：用户 2026-12-13 的场景与决定。场景是只有 DeepSeek 官方接口密钥的新人。决定是先以 DeepSeek Harness（DSH）为准，没有 DSH 就引导安装，WorkBuddy 留到后面，界面文案不能有 AI 味，不能为了新人牺牲其他用户的体验，引导界面要通用。
-- **代码事实**：按 `main`（`420cc43`）核对；立项时 `main` 是 `eecdf74`，多出的一个提交是别的会话的运行归档功能，不涉及本期要改的函数。实现与审查以符号名为准。
-- **施工方式**：由宿主会话定计划、派子代理施工并做终审（`docs/UPCOMING_PHASES_PLAN.md` 8.2），不自举。
-- **期次编号**：本期占用 Phase 30。「默认模型机制」草稿（`docs/RFC_STUDIO_WORKBENCH_P30_DRAFT.md`，文件名未改）顺延为 Phase 31 建议，助手第一批顺延为 Phase 32 建议。
+- **状态**：已立项（2026-12-13，按自动推进授权采用全部 10 条推荐取舍立项，待用户复核）。前两版草稿经 Fable 5.2 Medium 对照代码复核两轮，共修正 6 项。Phase 30 的规范归档为 `docs/RFC_STUDIO_WORKBENCH_P30.md`。回退标签 `pre-rfc-p31-20261213`。
+- **来源**：用户 2026-12-13 提出的方案（首次按推荐确认默认模型；已配置的模型有更新型号时在启用工作流前提醒；打开 Studio 或运行前扫描模型），以及宿主会话的评估与修正。用户已同意立项、先出规范。
+- **代码事实**：原草稿按 `main`（`ebff2d5`）核对，立项时 `main` 已推进至 `b52527d`（含 Phase 30「新手上路」与 `579d0c6`）。实现与审查以符号名为准，Phase 30 对 `model_catalog.py`、`scene_mode.py`、`GuidedSetupStep.tsx` 等处已有改动，需基于当前 `main` 实现。
+- **施工方式**：使用 VibeBaton 自举运行完成施工（按用户 2026-12-13 要求），由宿主会话负责立项、盯控、异常修复、终审与合入。
+- **期次编号**：本期占用 Phase 31；原预留给「Studio 助手第一批」的期次顺延为 Phase 32 建议。
 
 ## 动机
 
-只有 DeepSeek 官方密钥的人现在跑不起来一次工作流。逐项核对的结果：
+每出一个新型号（这次是 GPT-6.3 Astra），产品就要改一轮代码。原因是「推荐谁」这一层写死了具体型号：
 
-1. **没有对应的提供方**。随产品发布的 `baton.example.toml` 里与 DSH 有关的只有 `dsh_opencode`，它用补丁文件 `presets/dsh-headless-opencode-go.patch.yml` 把 DSH 指到 OpenCode Go，用的是 `OPENCODE_API_KEY`。`dsh_deepseek` 这个名字只出现在 `credentials.PROVIDER_KEY_MAP`、`model_catalog.py`、`report.py`、`case_export.py`、测试夹具和前端演示数据里，没有任何地方把它定义成提供方。
-2. **Studio 里保存的密钥到不了 DSH**。`cli_runner.invoke_provider` 给命令行提供方只注入 `PROVIDER_OPTIONAL_KEY_MAP` 里的密钥（只有 `claude_sub`）。`credentials.resolve_env_for_provider` 会读 `PROVIDER_KEY_MAP`，但除基准脚本外没有调用方。`dsh_opencode` 现在能用，靠的是补丁里打开的 DSH 本地凭据（`~/.dsh/.credentials.yaml`）或进程环境变量。
-3. **内置目录里 `dsh_deepseek` 的型号是旧的**。DeepSeek 官方接口现在只接受 `deepseek-flash` 和 `deepseek-v4-pro`。内置目录给 `dsh_deepseek` 列的是 `deepseek-v4-pro`、`deepseek-v4-flash`、`deepseek-reasoner`、`deepseek-chat`，`TIER_RECOMMENDATIONS` 的 L3 推荐的是 `deepseek-v4-flash@high`。
-4. **厂商探测读不到已保存的密钥**。`model_catalog._vendor_probe_env` 用 `creds.get("env", {})` 读 `_read_local_credentials` 的返回值，而后者返回的是平铺的键值表。只有密钥在进程环境变量里时才会探测 `https://api.deepseek.com/models`。
-5. **规范整理和助手的只读调用只认 `dsh_opencode`**。`rfc_format.py` 与 `assistant_cli.py` 里的判断是 `tool == "dsh" and provider.name != "dsh_opencode"` 就拒绝，只读参数里写死了 OpenCode Go 的补丁文件。
-6. **引导第一步里没有填密钥的地方**。填写密钥只能去「设置 → 提供方」（`CredentialSettings.tsx`）。没有任何就绪工具时，`_next_step_notes` 提示安装的是清单里排第一的未安装工具（Claude Code），不是 DSH。
-7. **缺 Node.js 时没有出路**。`prereq_missing` 的行只显示「需要先安装 node」，没有按钮，也没有下载地址。
-8. **安装成功后不重新检测**。DSH 装好后，前端把它在本地标成「需要登录」并高亮登录按钮，而 DSH 用密钥不需要登录。
-9. **DSH 装好就算就绪，不看密钥**。DSH 没有登录检查，`cli_registry._scan_entry` 在版本命令成功时就把它标为 `ready`。`build_recommended_lineup`、`workflow_recommend.build_readiness_snapshot` 和前端的 `availableLineupProviders` 都据此把 DSH 名下的提供方算作可用。只有 DeepSeek 密钥时，批量角色仍会被分给 `dsh_opencode`。
-10. **发车时按提供方找型号会报错**。`web_server._lineup_overrides` 对全部角色调用 `cli_registry.lineup_model_overrides`，后者要求配置里已有角色或备用引用过该提供方，否则抛 `ValueError`。示例配置里没有任何角色引用 `dsh_deepseek`，即使前端给每个角色都带了型号，发车仍返回 400。
+- `model_catalog.TIER_RECOMMENDATIONS`：各角色的推荐表。引导流程的推荐阵容（`recommend_role_assignment`、前端的 `recommendRoleSpec`）和头脑风暴模型的自动选择（`brainstorm.auto_select_l0_model`）都读它。
+- `scene_mode.SCENE_DEFAULTS`：场景模式默认表。
+- `presets/*.baton.json`（8 个预设，工作流实验室的画布模板）与前端演示模式用的 `web/src/data/presets/*.ts`。
+- `panel.SHIPPED_DEFAULT_MEMBERS`、`baton.example.toml`。
+- 前端离线兜底的 `BUILTIN_MODEL_CATALOG`（`GuidedSetupStep.tsx`）；`crossReview.ts` 的 `BUNDLED_MODEL_IDS` 与后端的 `panel_cross_review._BUNDLED_IDS`。
+- 几十处钉住这些型号的测试。
 
-已实测的事实（2026-12-13，本机 DSH 0.2.2-rc.5，临时仓库）：
+而「有什么模型、多少钱」已经是实时的：模型目录每天同步，并实时读 Codex 等工具自己的模型清单，`_rank_catalog` 已经把更高版本排在前面；「模型单价」每天同步，`gpt-6.3-astra` 的价格已在缓存里；Arena 榜单每天同步。
 
-- 不带任何补丁、只给 `DEEPSEEK_API_KEY` 环境变量，`dsh --profile headless --json --permission-mode workspace-write --approval-policy never -` 能在工作目录里写出文件，输出的事件格式与 `_parse_dsh_output` 现在解析的一致。
-- 只覆盖 `agent-default-model` 一项的补丁（`provider: deepseek-official`，型号和强度取自 `VIBEBATON_MODEL`）能选型号和强度。`deepseek-v4-pro@high`、`deepseek-flash@max` 通过；不支持的强度报 `UNSUPPORTED_REASONING_EFFORT`，不存在的型号报 `INVALID_REQUEST`，退出码都是 1。
-- npm 上有 `@deepseek-ai/dsh`，版本与本机相同。工具清单里 DSH 的安装命令 `npm install -g @deepseek-ai/dsh` 可用。
+另外两个缺口：
+
+- 第一次使用时，引导第一步在就绪后自动进入下一步（`autoContinue`），算出来的推荐阵容没有征得用户同意就被存成「上次使用的阵容」。
+- 用户已保存的配置里的型号过时了，产品不会告诉他。
 
 ## Goals
 
-1. 只有 DeepSeek 官方密钥和 DSH 的用户，能在 Studio 里从引导第一步走到发车，规划、执行、评审都由 `dsh_deepseek` 承担。
-2. 引导第一步对所有工具一视同仁地补齐三件事：缺前置条件时给下载入口，安装后以重新扫描的结果为准，密钥可以当场填写。不为任何厂商单开入口。
-3. 工具装好了但缺密钥时，界面如实显示，不报就绪。
-4. 现有用户的推荐阵容、就绪判断和调用方式不变。
+1. **版本升级零维护**：同一产品线出了更高版本、并且用户的提供方确实提供它时，推荐、场景默认表、预设自动解析到它，不需要改代码和测试。
+2. **首次使用要确认**：第一次用时展示推荐阵容，用户同意才生效；不同意就自己配好模型再运行。已有配置的用户不受打扰。
+3. **新型号提醒**：用户要启动工作流时，如果这次要用的模型在同一产品线、同一提供方有更高版本可用，提醒并让他选择是否更换。
+4. **用户已保存的型号只有在他同意后才会被本期的逻辑改动**。
+5. **扫描不拖慢界面和发车**。
 
 ## Constraints
 
-本期不改引擎调度，不改 SQLite 表结构，不新增接口路由。`src/vibebaton/` 只用 Python 标准库。不接入 WorkBuddy、火山方舟或其他厂商。
+本期不改引擎调度，不改 SQLite 表结构，不改 `baton.toml` 的写法。`src/vibebaton/` 只用 Python 标准库。
 
-### 1. 提供方 `dsh_deepseek`
+### 1. 产品线与后继型号（`src/vibebaton/model_catalog.py`，纯函数）
 
-1. `baton.example.toml` 在 `[providers.dsh_opencode]` 之后新增 `[providers.dsh_deepseek]`。除 `command` 外各字段与 `dsh_opencode` 相同。`command` 为 `["dsh", "--profile", "headless", "--patch", "{package_root}/presets/dsh-headless-deepseek.patch.yml", "--json", "--permission-mode", "workspace-write", "--approval-policy", "never", "-"]`。各角色的 `provider`、`model`、`fallback` 不改。
-2. 新增 `presets/dsh-headless-deepseek.patch.yml`，只覆盖 `agent-default-model`：
+1. **`model_line(model_id) -> tuple[str, str] | None`**：返回（家族，产品线）。
+   - 家族用现有的 `_FAMILY_ID_PATTERNS` 判定，判不出来返回 `None`。
+   - 先用现有的 `_SNAPSHOT_PATTERN` 去掉型号末尾的日期快照，再按 `-` 拆开。
+   - 去掉 `_model_version` 会当成版本号的那一段连续片段。形如 `o3` 的片段保留字母 `o`。版本号也在去掉快照之后的型号上取。
+   - 其余片段按原顺序用 `-` 连起来就是产品线。
+   - 例：`gpt-6.3-astra` 与 `gpt-6.2-astra` 是 `("openai", "gpt-astra")`；`gpt-6.2-sol` 是 `("openai", "gpt-sol")`；`gpt-6.2-astra-mini` 是 `("openai", "gpt-astra-mini")`；`claude-opus-5-5` 与它带日期的快照都是 `("claude", "claude-opus")`；`gemini-4-carbon` 是 `("gemini", "gemini-carbon")`；`deepseek-v4.1-flash` 是 `("deepseek", "deepseek-flash")`；`o3` 是 `("openai", "o")`，`o4-mini` 是 `("openai", "o-mini")`。
+2. **`successor_of(provider, model_id, models) -> ModelCatalogEntry | None`**：返回同时满足下列条件的目录条目里版本最高的一个，没有则 `None`。
+   - 与 `model_id` 同一产品线，且两者的版本（`_model_version`）都不为空。
+   - `provider` 在它的 `providers` 里。
+   - 可用：`status` 是 `latest`，或是 `synced` 且通过 `scene_mode._is_usable_entry` 现在的判定（把这个判定挪到 `model_catalog`，两边共用）。
+   - 版本严格高于 `model_id` 的版本。带日期快照的同版本不算后继。
+3. **不找后继的情况**：`claude_sub` 的别名（`opus`、`sonnet`、`haiku`、`fable`，它们由 Claude Code 自己解析到最新）；`model_line` 返回 `None`；版本为空的型号。用户配置里不在目录中的型号（自定义模型）也不找。随产品发布的默认值不受「必须在目录中」限制：代表型号被目录淘汰后，仍按它的产品线找后继。
+4. **目录条目增加 `provider_listed: list[str]`**：在 `_catalog_snapshot` 里填入，表示哪些提供方自己的清单里确认有这个型号。
+   - 命令行工具：`cli_models` 里有该提供方的键、且清单含这个型号（`codex_sub`、`agy_sub`、`gemini_sub`）。
+   - 厂商接口探测（`vendor_models`）：按家族映射到接口提供方，openai → `openai_http`，gemini → `gemini_http`，deepseek → `dsh_deepseek`；anthropic 不映射。
+   - 内置的 `latest` 条目：对它列出的每个提供方都算。
+   - `claude_sub` 与 `dsh_opencode` 没有可读的清单，同步来的新型号对它们永远不算。
+   后继的 `availability` 据此取值：提供方在 `provider_listed` 里为 `provider_list`，否则为 `feed`（只在公开行情里出现）。
+5. **`latest_in_line(provider, model_id, models) -> str`**：有 `availability` 为 `provider_list` 的后继就返回它的 ID，否则返回 `model_id`。只在公开行情里出现的后继不被默认值自动采用。
+6. **强度与速度**：换到后继时，规格串经 `normalize_spec` 处理：原强度合法就保留，否则取最接近的合法值；速度档按 `normalize_spec` 现有规则处理。
 
-   ```yaml
-   - id: agent-default-model
-     config:
-       provider: deepseek-official
-       model: !!js (process.env.VIBEBATON_MODEL || 'deepseek-flash').split('@')[0]
-       reasoningEffort: !!js (process.env.VIBEBATON_MODEL || '').split('@')[1] || 'high'
-   ```
+### 2. 随产品发布的默认值按产品线解析
 
-   不打开 DSH 的本地凭据。密钥只走环境变量。
-3. `presets/cli_registry.json` 的 `dsh` 条目：`provider_ids` 改为 `["dsh_opencode", "dsh_deepseek"]`，`env_keys` 改为 `["OPENCODE_API_KEY", "DEEPSEEK_API_KEY"]`。原有的排在前面。`command_template` 不改。`opencode` 条目不改。
+代码和预设文件里现有的具体型号保留不动，含义变为「这条产品线的代表」。在下面这些出口处，用 `latest_in_line` 对着调用方传入的目录解析：
 
-### 2. 密钥送达
+1. `recommend_role_assignment` 返回的 `model`。
+2. `aligned_tier_recommendations`：一条推荐列了多个提供方时，各提供方的解析结果可能不同。按原来的提供方顺序，相邻且结果相同的提供方合并成一条，其余拆成相邻的多条，提供方的先后顺序不变。`GET /api/models/catalog` 的 `tier_recommendations` 因此是解析后的结果，前端的 `recommendRoleSpec` 不用改。
+3. `brainstorm.auto_select_l0_model` 读 `TIER_RECOMMENDATIONS["L0"]` 的那一步。
+4. `scene_mode.recommend_scene_table` 取 `SCENE_DEFAULTS` 的那一步，对每个候选提供方分别解析；候选提供方是就绪的提供方里，提供代表型号或它的后继的那些。「评审与执行尽量不同型号」的比较用首选提供方的解析结果。
+5. 预设：`presets.load_preset` 增加可选参数 `models`，给了目录就解析节点里的型号（别名和目录里没有的写法原样保留）。只有 `GET /api/presets` 与 `GET /api/presets/{id}` 在加载画布内容时传入实时目录。发车不经过预设，`baton graph`、MCP 的 `baton_validate_graph`、`POST /api/graph/simulate` 不传，行为不变。
+6. `TIER_RECOMMENDATIONS` 的 `note_en`、`note_zh` 不再写版本号（例如「GPT Astra」）。
+7. `panel_cross_review._model_and_effort` 与前端 `crossReview.ts` 的 `modelAndEffort`：内置型号白名单只用于识别「型号后面跟着强度」的旧写法。两边都改为：传入的目录里有这个型号时按整体识别，不拆。两边的结果必须一致。后端有两处调用：发车时生成确认快照（`web_server.py` 里调 `build_confirmation_snapshot` 的那一处）和会审执行时配对（`panel.py` 里调 `canonical_model_key` 的那一处），两处都传 `get_model_catalog()["models"]`。
+8. `panel.SHIPPED_DEFAULT_MEMBERS` 不解析：它只用来和示例配置逐项比较，判断会审阵容是否被改过。
+9. 只用内置目录（`BUNDLED_MODELS`）时，以上所有出口的结果与现在逐字相同。
 
-1. `cli_runner.invoke_provider` 调用命令行提供方时，除现有的可选密钥外，再注入它在 `PROVIDER_KEY_MAP` 里的必需密钥。注入条件与现有的可选密钥相同（只给接受 `extra_env` 的执行器）。合并顺序是：必需密钥、可选密钥、调用方传入的 `extra_env`，后者覆盖前者。
-2. 只注入别处拿不到的密钥：环境变量里已有的不注入；提供方用 DSH 本地凭据（见第 5 节第 1 条的表）且密钥名已登记在 `~/.dsh/.credentials.yaml` 的 `refs` 里的不注入。靠 DSH 本地凭据的现有用户因此子进程环境变量不变。
-3. 读取本地凭据失败（`OSError`、`ValueError`）时按没有密钥继续，不让调用失败。容错写在 `invoke_provider` 里。
+### 3. 首次使用
 
-### 3. 只读调用
+1. **判定在前端做，不加后端字段**：`getLineupProfiles()` 返回的 `last_used` 为 `null`、并且本次会话里还没有接受过推荐，即为第一次用。读取失败按「不是第一次」处理。设置页「已保存的阵容」里的自动组队开关（`ProjectLineups.tsx` 的 `toggleAutoTeam`）现在会在 `last_used` 为空时顺手写入一份阵容；改为 `last_used` 为空时这个开关不可用，并提示先在引导里确认阵容。
+2. **引导第一步**（`GuidedSetupStep.tsx`）：第一次用、并且当前阵容没有被手工改过（`customized` 不为真）时：
+   - 不自动进入下一步（`autoContinue` 不生效）。
+   - 原来的阵容说明换成一张推荐卡，逐角色列出推荐的工具、型号、思考强度。
+   - 主按钮「使用推荐阵容」：先保存 `last_used` 并等它成功，再进入下一步，同时在会话里记下「已接受」。保存失败时留在原地并提示，可以重试。现有的 `handleConfirmLineup` 不等待保存结果，这条路径要改成等待。
+   - 次按钮「我自己配置」：进入下一步但不写 `last_used`，发车栏的阵容编辑区展开。
+3. **发车的门**：第一次用、并且阵容没有被手工改过时，开始按钮不可用，并说明原因和出路（回上一步接受推荐，或在这里改阵容）。用户在发车栏改过任何一个角色后（现有的 `changeLineup` 会把 `customized` 置真），门打开。门只加在 `GuidedBrainstormStep.tsx` 计算 `launchable` 的条件里；存在待重放的发车请求（`pendingLaunch`）时不拦。
+4. 不新增「设备默认阵容」这个存储：新会话本来就用 `last_used` 预填，接受推荐即写入它。
 
-`rfc_format.py` 与 `assistant_cli.py` 里对 DSH 的限制，从「只认 `dsh_opencode`」改为认 `dsh_opencode` 和 `dsh_deepseek`。只读参数里的补丁文件按提供方取：`dsh_opencode` 用现有文件，`dsh_deepseek` 用新文件。两处共用一份对照，不各写一遍。其他名字的 DSH 提供方仍然拒绝。会审、头脑风暴、诊断走的 `panel_isolation.read_only_cli_flags` 按可执行文件名匹配，已经支持 `dsh_deepseek`，不改。
+### 4. 新型号提醒
 
-### 4. 型号、强度与推荐
+1. **查询接口** `POST /api/models/upgrades`，请求体 `{"lineup": {"roles", "model_overrides"}, "panelists"?: [...], "scenes"?: {...}}`，三个字段就是发车请求里的同名字段。服务端检查：
+   - 阵容里每个角色的型号；会审专家的型号；提交的场景表里的每一项。
+   - 当前项目 `baton.toml` 里各角色的 `fallback`（项目用的不是 TOML 配置或仍是示例配置时跳过）。
+   返回 `{"upgrades": [...], "refreshing": bool}`。每项含：
+   - `fingerprint`：`model-upgrade:<provider>:<from_model>-><to_model>`。
+   - `provider`、`from_model`、`to_model`、两者的显示名、`availability`。
+   - `price_from`、`price_to`：经 `pricing.resolve_model_pricing`，取不到为 `null`。
+   - `slots`：用到它的每个位置，含类型（角色、会审专家、场景格、项目配置的备用）、标识、原规格串和换后的规格串（强度、速度在这里体现）。
+2. **不再提醒**：`studio_settings.json` 增加键 `dismissed_model_upgrades`（指纹列表，最多 200 条，超出时去掉最旧的）。接口 `POST /api/models/upgrades/dismiss`，请求体 `{"fingerprints": [...]}`。查询接口不返回已关掉的项。指纹含目标型号，所以再出更高版本时会重新提醒。不复用 `dismissed_alerts.json`：它上限 50 条、与运行提醒共用，会被挤掉。
+3. **换项目配置的接口** `POST /api/config/role-models`，请求体 `{"fingerprints": [...], "expected_workspace": {...}}`。在 `config_lock` 内一次读写 `baton.toml`：把各角色的主型号与 `fallback` 里，提供方和型号与所选指纹完全相同的项换成后继（规格串经 `normalize_spec`）。沿用现有按文本定点替换、保留注释的写法（`_set_toml_table_literals`）；`fallback` 写成行内数组的整体替换。写前写后各用 `tomllib` 解析一遍，结构除这些型号外必须相同，否则不写并返回错误；`fallback` 写成 `[[roles.x.fallback]]` 表数组的配置因此会返回错误、不写。项目不是 TOML 配置或仍是示例配置时返回 `{"changed": [], "skipped": "..."}`，不创建文件。
+4. **发车确认卡**（`GuidedLaunchBar.tsx` 的 `launchConfirmation`）：
+   - 打开确认卡时调查询接口。存在待重放的发车请求（`guided_pending_launch`）时不查询、不显示。
+   - 有结果就显示一块「有更新的型号」，每项一行：原型号 → 新型号；强度有变化时写出；价格写「价格不变」、前后价格或「暂无价格」；`availability` 为 `feed` 的标注「未经本机验证」。
+   - 四个动作，都不是主按钮：「全部更换」「逐个选择」「这次不换」「不再提醒」。
+   - 「这次不换」只在本次打开 Studio 期间有效（内存里记指纹）。
+5. **更换的执行顺序与失败处理**：
+   - 第一步：选中的项里有项目配置的备用时，调上面的接口。失败就停下并提示，其余都不动。
+   - 第二步：选中的项里有场景格、并且场景表是用户保存过的（自定义的）时，用现有的 `PUT /api/scene-mode` 保存换好的场景表，请求里带上当前的 `state`。失败就停下并提示。场景表不是自定义的时不调这个接口，只换会话里的状态，否则它会被存成自定义。
+   - 第三步：替换当前会话的阵容、会审专家和场景表状态。会审专家有变化时派发现有的 `lineupChanged`，让交叉评审的确认重新来过。`customized` 保持原值。确认卡按新的请求重算。
+   - 三处各自独立生效，不做跨文件回滚。停在某一步时，已成功的保留；再次打开确认卡时，查询结果只剩还没换的项。
+   - 阵容来自某份已命名的保存阵容时，更换后它与那份不再相同，按现有逻辑不再显示为那份阵容。已保存的那份不改。
+6. **「角色与模型」里的被动提示**（`ProjectDefaults.tsx`）：某个角色的主型号有后继时，在该行显示「有新型号：X」，点击只把下拉框选到它，仍由用户保存。
+7. **无人值守的发车不提醒也不改型号**：`baton run`、MCP 的 `baton_start`、直接调接口照常运行。每次创建运行时，只读目录缓存检查这次实际使用的型号和项目配置的备用，有没被关掉的后继就写一条 `model_upgrade_available` 事件（Studio 发车也写）。`baton doctor` 的输出增加一段，列出项目配置里各角色主型号与备用的后继。
 
-1. 内置目录里 `dsh_deepseek` 的型号改为官方接口现在接受的两个：`deepseek-v4-pro`（`latest`、`standard`，排序不变）和 `deepseek-flash`（`latest`、`eco`，排在 `deepseek-v4-pro` 之后，沿用被删的 `deepseek-v4-flash` 的排序位）。排序决定兜底时高档位选到 `deepseek-v4-pro`。`deepseek-v4-flash`、`deepseek-reasoner`、`deepseek-chat` 三行删除。`deepseek-v4.1-flash` 与 `dsh_opencode` 的两行不动。
-2. `dsh_deepseek` 的强度不再靠公开行情推断（从 `_FEED_EFFORT_PROVIDERS` 里去掉），改为内置的固定表，在 `model_catalog._provider_efforts` 里为它加一个分支，来源标成 `cli_models`。表的内容由施工第一步实测得出：对两个型号分别用 `low`、`medium`、`high`、`xhigh`、`max` 各调一次 DSH，退出码为 0 的进表。已知 `high` 与 `max` 两个型号都通过。实测结果写进 LOG。
-3. `TIER_RECOMMENDATIONS` 里 L3 现有的 `dsh_deepseek` 条目：型号改为 `deepseek-flash`，强度 `max`。L0、L1、L2 不加条目。这几档现在都没有 DSH 系的条目，加了会让两把密钥都有的 DSH 用户从 `dsh_opencode` 被换到 `dsh_deepseek`。只有 `dsh_deepseek` 可用时，这几档走现有的兜底（`_provider_tier_fallback`），选到 `deepseek-v4-pro`，强度是归一后的结果。前端离线兜底的内置目录（`GuidedSetupStep.tsx` 的 `BUILTIN_MODEL_CATALOG`）与 `crossReview.ts` 的型号镜像里若有被删的三个型号，同步改掉。前端内置目录里 `dsh_deepseek` 要同时有这两个型号，与后端一致。
-4. `model_catalog._vendor_probe_env` 改为正确读取本地保存的密钥。环境变量仍然优先。
-5. `report._infer_provider_from_model` 等按型号猜提供方的地方不改。
+### 5. 扫描
 
-### 5. 就绪判断与发车
+1. 目录缓存增加 `local_refreshed_at`：本机探测（`refresh_local_catalog`，以及完整同步里的探测）最近一次完成的时间。它不是缓存的必需键，旧缓存没有它时视为从未探测。
+2. `POST /api/models/catalog/sync` 增加 `background: true`：立即返回 `{"ok": true, "started": bool}`。
+   - 公开行情过期时做完整同步。
+   - 否则，`local_refreshed_at` 比 `cli_scan_cache_minutes`（默认 10 分钟，可以是 0）更旧时只做本机探测。
+   - 都不满足，或设置了 `VIBEBATON_DISABLE_MODEL_SYNC=1` 时，`started` 为假。
+   - 不带 `background` 时行为与现在相同。
+3. **同一时间只跑一个刷新**：每日同步线程、前台同步、强制扫描工具时附带的本机探测、新的后台刷新，四个入口共用一把新的锁。
+   - 这把锁只在四个入口的最外层拿，`sync_model_catalog` 内部调 `refresh_local_catalog` 时不再拿。它不能是读目录用的 `_CACHE_LOCK`：`get_model_catalog` 每次读目录都拿那把锁，探测期间占着会让发车等待。
+   - 已有刷新在跑时：后台请求返回 `started: false`；强制扫描工具附带的那次本机探测直接跳过；每日同步线程和前台同步等它结束。
+   - `refresh_local_catalog` 写回前在 `_CACHE_LOCK` 内重读缓存，不覆盖刚写入的行情数据。
+   - `GET /api/models/catalog` 的 `cache` 增加 `refreshing: bool`。
+4. Studio 页面加载时调一次后台刷新。打开发车确认卡时再调一次；查询接口在有刷新进行时返回 `refreshing: true`，确认卡随后轮询目录接口的 `refreshing`，变为假后重新查询一次，这次重新查询不再触发刷新。
+5. 发车流程不等待任何探测或网络请求。
 
-1. **一个共用的判断**。`credentials.py` 新增纯函数，输入是提供方名、已到位的密钥名集合、DSH 凭据文件 `refs` 里的键名集合，输出布尔值。规则对所有提供方相同：
-   - 不在 `PROVIDER_KEY_MAP` 里的提供方：真。
-   - 在表里的：必需密钥都在已到位集合里时为真。
-   - 用 DSH 本地凭据的提供方：必需密钥都在 `refs` 键名集合里时也为真。哪些提供方用 DSH 本地凭据，用 `PROVIDER_KEY_MAP` 旁的一张表列出，现在只有 `dsh_opencode`（它的补丁文件把 `credentials` 设为启用）。不解析补丁文件。
-   - 读 `refs` 键名是另一个函数，是全仓唯一读这份文件的地方。路径的取法：传入的参数优先，其次环境变量 `VIBEBATON_DSH_CREDENTIALS`，最后 `~/.dsh/.credentials.yaml`。只按行匹配 `refs` 一节下的键名，不读值，不引入 YAML 解析，读不到按空集合。
-   - 测试隔离：`scripts/run_tests_parallel.py` 给每个测试进程把 `VIBEBATON_DSH_CREDENTIALS` 设成一个不存在的路径。专门测 `refs` 的用例传入临时文件。串行跑（`python -m unittest discover`）时要自己设这个变量，写进 `AGENTS.md` 的验证一节。
-2. 下面三处都用它，口径一致。已到位的密钥名用扫描结果的 `http_api_keys_present`（`_scan_keys` 已包含全部 `SUPPORTED_KEYS`）。`refs` 键名由用到它的函数自己调用上面的读取函数，是可缺省的参数，现有的调用方（`build_readiness_snapshot` 有 6 处、`build_recommended_lineup` 有 2 处）不用改：
-   - `cli_registry._provider_runnable`：命令行提供方除现有条件外，还要求上述判断为真。
-   - `workflow_recommend.build_readiness_snapshot`：登记在工具清单里的命令行提供方，就绪除了看扫描状态，还要求上述判断为真。
-   - 扫描接口（`POST /api/cli-registry/scan`）的响应增加两个字段，都在读取扫描缓存之后现算，不写进缓存：
-     - `lineup.providers_ready`：通过 `_provider_runnable` 的提供方与有密钥的接口提供方。前端的 `availableLineupProviders` 有这个字段时用它过滤（现有按 `dsh_opencode` 名字写的那一处分支随之删除），没有时按现有逻辑。
-     - 每个工具条目的 `keys_needed`（字符串数组）：工具状态为 `ready`、配置里与它匹配（`_matches_driver`）的提供方至少有一个、且没有一个通过上述判断时，列出这些提供方的必需密钥名，按清单里 `provider_ids` 的顺序。其余情况为空数组。数组里的密钥是「任一即可」。
-3. `status` 的取值和判定不改。`rescan_drivers` 不带新字段。`keys_needed` 的计算放在 `cli_registry.py`，匹配工具与提供方的函数（现在是 `workflow_recommend._matches_driver`）挪到 `cli_registry.py`，`workflow_recommend.py` 改为引用它，避免反向导入。
-4. `web_server._lineup_overrides`：已经在 `model_overrides` 里的角色不再交给 `lineup_model_overrides`。
-5. `_next_step_notes` 增加两条，现有各条的顺序不变。函数增加可缺省的参数来接收 `keys_needed` 和已到位的密钥名：
-   - 排在「登录」之后、「安装」之前：有工具的 `keys_needed` 不为空时，提示填写其中的密钥，多个用「或」连接。
-   - 「安装」和「先装前置条件」两条选工具时，在未安装的工具（`missing` 与 `prereq_missing`）里，名下有提供方密钥已到位的优先，其次按现有顺序。选中的工具名下有密钥已到位时，「安装」一条不带「然后登录」（文案表第 9 条）。先填了密钥的用户因此被引到对应的工具。
-   - 现有「填写密钥」那一条的文字去掉「在凭据面板中」。
+### 6. 权限
 
-### 6. 前置条件的下载与一键安装
+查询、不再提醒、换项目配置三个新接口与现有的角色配置写入（`PUT /api/config/roles/{role}`）、目录同步接口同样对待：不列入 `_LOCAL_DESKTOP_ONLY_HANDLERS`。不再提醒的接口在 `config_lock` 内读写 `studio_settings.json`，与现有的场景模式保存一致。
 
-对清单里登记的每个前置条件做法相同，不为某个工具单写。
-
-1. **数据进清单**。`presets/cli_registry.json` 顶层新增 `prereqs` 数组，每项有 `id`（与 `PREREQ_BINARIES` 的键一致）、`name`、`url_en`、`url_zh`、`install`（按平台给安装命令，键为 `win32`、`darwin`，可缺）。本期登记两项，其中 Python 只给下载链接：
-   - `node`：名称 Node.js，地址 `https://nodejs.org/en/download` 与 `https://nodejs.org/zh-cn/download`。Windows 用 `["winget", "install", "--id", "OpenJS.NodeJS.LTS", "-e", "--source", "winget", "--accept-source-agreements", "--accept-package-agreements", "--disable-interactivity"]`，macOS 用 `["brew", "install", "node"]`。
-   - `python`：名称 Python，两个地址都是 `https://www.python.org/downloads/`，不给安装命令。Studio 自己靠 Python 运行，这一项不会缺；清单里唯一依赖它的工具还需要 pipx，装了 Python 也装不上。
-   - Linux 不给安装命令，只有下载链接。
-   - 加载清单时校验：`id` 必须在 `PREREQ_BINARIES` 里，安装命令必须通过 `validate_install_recipe`，地址必须以 `https://` 开头。工具条目用到、而 `prereqs` 里没有登记的前置条件（现在没有）只显示现有的说明文字。
-2. **扫描结果带上前置条件的状态**。扫描响应增加 `prereqs` 数组，每项有 `id`、`present`、`install_cmd`、`can_install`。`install_cmd` 是服务端所在平台的安装命令，没有时为 `null`。`can_install` 为真的条件是 `install_cmd` 不为空、并且它的第一个词（`winget`、`brew`）能在本机找到。名称和下载地址由清单接口（`GET /api/cli-registry`）返回。与 `providers_ready` 一样在读取扫描缓存之后现算。
-3. **安装**。沿用 `POST /api/cli-registry/install`，请求体可以给 `prereq`（前置条件的 `id`）代替工具的 `id`，两者只能给一个，仍要求 `confirmed: true`，仍只允许桌面身份。命令只取自清单，执行方式与 `run_cli_install` 相同（不经 shell、无窗口、15 分钟超时、返回输出末尾），两者共用同一段执行代码。响应的形状不变，`id` 填前置条件的 `id`。当前平台没有安装命令时返回 409，不执行任何命令。
-4. **装完后让本进程找得到**。Windows 上新增一个刷新函数：从注册表读取系统与用户的 `Path`，用 `winreg.ExpandEnvironmentStrings` 展开其中的变量，把 Studio 进程环境变量里没有的目录追加到 `PATH` 末尾。只追加，不删除、不调整顺序；比较时忽略大小写和末尾的斜杠。`winreg` 在函数内按平台导入。调用时机有两处：前置条件或工具安装成功之后；强制扫描之前。后一处让走下载链接手动安装的用户点「重新扫描」也能生效。之后清掉扫描缓存。其他平台不刷新。
-5. **界面**。工具行处于 `prereq_missing` 时，在现有的「需要先安装」说明旁，对每个缺少的前置条件显示：
-   - 下载链接（文案表第 1 条），地址按界面语言取。
-   - `can_install` 为真时再显示安装按钮（第 2 条）。点击后走现有的 `InstallConfirmPopover`。弹层改为由调用方传入标题、说明和命令：工具安装传现有的文字和 `driver.install_cmd`，前置条件传第 3、4 条和扫描结果里的 `install_cmd`。确认后才执行。
-   - 安装成功后重新扫描一次。扫描结果里该前置条件仍然不在时，显示第 5 条。
-   - 安装失败时沿用弹层现有的失败显示，下载链接保留。
-6. 同一个前置条件挡住多个工具时，每一行都显示同样的入口。
-
-### 7. 引导第一步的通用改进
-
-都改在现有的工具列表和密钥列表上，对每个工具、每把密钥行为相同。不新增卡片，不新增步骤。「设置 → 提供方」共用工具列表，第 1、3 条和第 6 节在那里同样生效。
-
-1. **安装后重新扫描**。任何工具安装成功后，对工具列表重新扫描一次（不同步型号目录）。扫描结果里该工具的 `keys_needed` 不为空时，按第 3 条显示。其余情况与现在相同：行状态显示为「需要登录」并高亮登录按钮，直到下一次扫描。
-2. **密钥当场填写**。引导第一步现有的密钥列表（`ProviderTools.tsx` 里 `!providersOnly` 的那一组）里，凭据接口返回的密钥改成可编辑的行，复用设置页 `CredentialSettings` 的行与行为（设置、替换、清除、校验）。列表里其余的密钥名（如 `DASHSCOPE_API_KEY`、项目自定义接口的密钥名）保持只读显示。保存或清除成功后重新扫描一次。锚点 `settings-credentials` 只在设置页保留。保存接口仍只允许桌面身份，被拒绝时沿用组件现有的错误提示。该组的说明文字（`settings.envHelp`）若与新行为不符，同步改。
-3. **缺密钥的状态**。工具条目的 `keys_needed` 不为空时，行内状态显示文案表第 6 条和密钥名（多个用「或」连接），不显示「已就绪」。「是否就绪」收成一个共用的判断（状态为 `ready` 且 `keys_needed` 为空），工具计数（含 `CliSummaryBar.tsx`）、筛选（`filterDrivers`）、「未核实登录」提示都用它。
-
-密钥的值不写入日志、事件，不出现在错误提示里。外部链接用现有的外链写法（新窗口、`rel="noreferrer"`）。
-
-### 8. 文案
-
-中文遵守用户给的 8 条规则：不用第二人称服务腔，不用「这个、这里」之类的指示词，不用问答式和口语，不用分号、冒号、破折号拼长句，不解释显而易见的操作，不安抚不拟人，用通用术语，标题和状态末尾不加句号。英文纯 ASCII。任何字符串里不出现「opencode」（现有 i18n 测试的要求）。
-
-| # | 位置 | 中文 | English |
-|---|---|---|---|
-| 1 | 前置条件的下载链接 | 下载 {名称} | Download {name} |
-| 2 | 前置条件的安装按钮 | 安装 {名称} | Install {name} |
-| 3 | 安装确认弹层标题（前置条件） | 安装 {名称} | Install {name} |
-| 4 | 安装确认弹层说明（前置条件） | 执行后将接受软件包的许可协议，系统可能要求确认权限 | Running it accepts the package license terms. The system may ask for permission |
-| 5 | 装完仍未检测到 | 已安装，重启 Studio 后生效 | Installed, restart Studio to use it |
-| 6 | 工具行状态 | 缺少密钥 | Key missing |
-| 7 | 密钥名之间的连接词 | 或 | or |
-| 8 | 下一步提示（后端，缺密钥） | 尚无可用的提供方，需填写 {密钥名} | Nothing is ready yet. Add {key} |
-| 9 | 下一步提示（后端，密钥已到位的工具） | 尚无可用的提供方。下一步：一键安装 {名称}。 | Nothing is ready yet. Next step: install {name} (one click). |
-
-`_next_step_notes` 现有各条用的是「下一步：……」的句式，带冒号和句号。第 9 条是现有「安装」一条去掉「然后登录」的变体，句式与它保持一致。第 8 条是新增的，不沿用冒号。现有各条本期只删「在凭据面板中」。安装工具的弹层标题和说明等现有文字不动。其余文字（状态词、密钥的设置与校验）都用现有的键。新增文案很少，不单独请顾问。
-
-### 9. 必须保证与只需接受
+### 7. 必须保证与只需接受
 
 **必须保证（违反任一条为阻断项）**：
 
-1. 只有 `DEEPSEEK_API_KEY`（保存在本地凭据里，不在环境变量里）和 DSH、没有 `~/.dsh/.credentials.yaml` 时，扫描返回 `ready=True`，全部角色是 `dsh_deepseek`，型号是 `deepseek-v4-pro` 或 `deepseek-flash`，发车前的就绪检查通过。
-2. 上一条的配置下，一次真实调用里 DSH 子进程的环境变量含 `DEEPSEEK_API_KEY`，`VIBEBATON_MODEL` 是所选的规格串。
-3. 密钥的值不出现在任何接口响应、事件、日志、报告和错误信息里。
-4. 有 DSH、没有任何密钥、没有 `~/.dsh/.credentials.yaml` 时，`dsh_deepseek` 与 `dsh_opencode` 都不被阵容选中，就绪快照里两者都不就绪，DSH 条目的 `keys_needed` 列出两把密钥名。
-5. 阵容里每个角色都带型号时，发车不因「提供方没有配置过型号」失败。
-6. **现有用户不变**。下列情形里各角色分到的提供方和型号与本期之前逐字相同：没装 DSH 的；装了 DSH 且 `OPENCODE_API_KEY` 在环境变量、本地凭据或 `~/.dsh/.credentials.yaml` 任一处的（不论是否另有 `DEEPSEEK_API_KEY`）。`dsh_opencode` 的命令、补丁文件、型号、强度不变。密钥在环境变量或 DSH 凭据文件里的，子进程环境变量也不变。
-7. `dsh_deepseek` 能用于规范整理和助手的只读调用，只读参数含 `--permission-mode read-only` 与新补丁文件。
-8. 内置目录、推荐表、强度表里 `dsh_deepseek` 的每个型号与强度组合，都在施工第一步的实测里通过。
-9. 前端不按工具名、提供方名、厂商名或前置条件名写分支，差异都来自扫描结果和清单数据。后端按提供方的差异只放在查表的数据里。
-10. `src/vibebaton/` 只用标准库。中英文键一一对应，英文纯 ASCII，中文含汉字，没有「opencode」字样，不用 emoji。样式不用原始颜色值。
-11. 不新增接口路由。扫描响应只增加 `lineup.providers_ready`、各工具条目的 `keys_needed`、`prereqs` 三处，都不进扫描缓存。安装接口只增加 `prereq` 一个请求字段。保存密钥和安装仍然只允许桌面身份。
-12. 已登录 OpenCode 的用户，OpenCode 行不因本期变成「缺少密钥」。
-13. 读 DSH 凭据文件的代码只有一处，路径可由参数或 `VIBEBATON_DSH_CREDENTIALS` 指定。
-14. 前置条件的安装命令只取自清单，请求里不能带命令或参数。没有 `confirmed: true` 不执行。未登记的 `prereq` 返回 404。清单里不合规的安装命令在加载时就报错。
-15. 刷新 `PATH` 只追加目录。已有的目录和顺序不变。测试不读写真实注册表，也不真的运行安装命令。
-16. 全量测试的结果不随本机有没有 `~/.dsh/.credentials.yaml` 而变。
+1. 本期的升级逻辑只通过三条路改用户保存的型号：换项目配置的接口、发车确认卡里保存场景表、用户自己在「角色与模型」里保存。并且只改用户选中的那些项。推荐解析（Constraints 第 2 节）从不改写任何已保存的内容。`last_used` 仍由现有的发车路径在发车成功后写入。
+2. 后继只在同一产品线、同一提供方、更高版本、可用的条目里找。不跨产品线，不为别名找后继，不为用户配置里的自定义模型找后继。
+3. 只用内置目录时，推荐、头脑风暴模型的自动选择、场景默认表、预设的结果与本期之前逐字相同；钉住这些结果的既有测试不改就通过。
+4. 目录里有同一产品线的更高版本、就绪的提供方自己的清单里有它时，上述出口解析到它。只在公开行情里出现的后继不被自动采用。
+5. 本期新增的任何逻辑都不让发车等待探测或网络请求；刷新同一时间只有一个。
+6. 无人值守的发车不弹提醒，不改变所用的型号。
+7. 第一次用且阵容没被手工改过时，Studio 界面不能发车，引导第一步不自动进入下一步；接受推荐并保存成功后一定能发车；`last_used` 不为空的用户看不到推荐卡；待重放的发车请求不被门拦住。
+8. 被「不再提醒」关掉的后继不再出现；之后出现的更高版本会重新提醒。
+9. 换型号后的规格串都是 `normalize_spec` 的输出，不产生该提供方不接受的强度。
+10. 换项目配置时，`baton.toml` 除被换的型号外，解析后的结构不变；任何一步失败都不留下写了一半的文件。
+11. `src/vibebaton/` 只用标准库。界面文案英文纯 ASCII、中文含汉字、不用 emoji；样式不用原始颜色值，不用 `--status-passed*` 与 `--status-waiting*`；发车确认卡仍然只有一个主按钮；不改 `guided.m3` 的顶层键。
 
 **只需接受（不算缺陷）**：
 
-1. 已有自己的 `.baton/baton.toml` 的项目不会自动得到 `dsh_deepseek`，需要手工加上提供方一节。新项目没有本地配置时用的是随产品发布的示例，自动具备。
-2. 装了 DSH 但哪里都没有 `OPENCODE_API_KEY` 的用户，`dsh_opencode` 不再算就绪，批量角色改分给别的就绪提供方。它原先被算作就绪，但调用一定失败，所以这是纠正，不是退化。
-3. 同时有两把密钥的 DSH 用户，可选提供方里多出 `dsh_deepseek` 一项，会审自动组队可能多选它一席。各角色的分配不变。
-4. 只在 Studio 里保存了 `OPENCODE_API_KEY`（环境变量和 DSH 凭据文件里都没有）的用户，调用时现在会带上它。原先这种情况调用会失败。
-5. Linux 上前置条件只有下载链接。Windows 上没有 winget、macOS 上没有 brew 时也只有下载链接。Python 只有下载链接。
-6. 全部角色用同一个提供方时，执行和评审是同一家模型。本期不提示也不拦。
-7. 不做花费预估。
-8. 只有接口密钥（没有能改文件的工具）时，`build_recommended_lineup` 仍然报就绪并把执行角色分给接口提供方。这是已有的缺口，另立一期修。
-9. 场景模式和会审在只有一个提供方时大概率凑不齐型号和家族（推断，未核实）。默认的引导流程不依赖它们，由验收第 6 条确认。
-10. 用命令行发车（`baton run`）的路径不在本期范围。
-11. 不改 VibeBaton 自身的安装方式（仍需 Python、Git，前端需自行构建）。安装包另立一期。
-12. DeepSeek 官方接口更换型号名后，内置目录要人工跟进。配了密钥且探测成功时，目录会从接口同步到新型号。
-13. `baton init` 复制的示例配置里，各角色的默认提供方不变。用命令行的新人需要自己把角色指到 `dsh_deepseek`。
-14. 没有 `~/.dsh` 目录的全新电脑上 DSH 首次运行的表现没有实测，由验收第 7 条覆盖。
-15. 界面不提供获取密钥的链接。密钥的名称在行内可见。
-16. 既没有工具也没有密钥时，下一步提示仍是清单里排第一的工具。填了密钥之后，提示变成对应的工具。
-17. 工具安装后显示为「需要登录」的现有做法保留。DSH 在密钥已到位时装好，也会先显示「需要登录」，重新扫描后变为已就绪。
-18. 一键安装前置条件没有在缺少它的机器上实测（本机已装 Node.js 和 Python）。winget 安装 Node.js 可能弹出系统的权限确认，由用户自己处理。安装失败或超时时界面显示输出末尾，下载链接仍可用。
-19. 一键安装的版本由 winget 或 brew 决定（Node.js 取长期支持版）。
-20. 安装前置条件之前已经在运行的守护进程和 MCP 进程看不到新的 `PATH`，要重启它们。
-21. 安装超时只结束 winget 进程，它拉起的安装程序可能还在运行。
+1. 厂商推出一条全新的产品线时，它的档位靠 `_classify_remote_model` 的关键词判断，判不准需要人工补。预览版（`-preview`）自成一条线，不会成为正式版的后继。本期解决的是同一产品线的版本升级。
+2. `claude_sub` 与 `dsh_opencode` 没有可读的模型清单：推荐里它们的型号不会自动跟上新版本，提醒里会给出并标注「未经本机验证」。接口类提供方只有配了密钥且探测成功时才有清单。
+3. `baton init` 仍然原样复制 `baton.example.toml`，里面的型号不随目录变。用命令行新建的项目从示例里的型号起步，`baton doctor` 会列出可升级的型号。
+4. 首次使用的门只在 Studio 界面上拦。直接调接口或用命令行发车不受它约束。
+5. 前端离线兜底用的内置目录不知道更新的型号。
+6. 榜单不改变各角色推荐的顺序：角色推荐仍是人工维护的产品线顺序，榜单照旧只用于会审专家和场景模式的补位。
+7. 命令行工具的探测仍是串行的，一次完整刷新最坏要一分多钟，但它在后台。
+8. 提醒只检查这次发车要用的型号和项目配置的备用。已保存但这次没用到的阵容不检查，也不会被更换改写。
+9. 更换涉及的三处存储各自独立生效，没有跨文件的事务。
+10. 换项目配置的接口只支持 `fallback` 写成行内数组的 `baton.toml`（示例配置就是这种写法）。写成表数组的返回错误，需要用户自己改。
+11. 远程会话（手机）也能调三个新接口，与现在它能改角色配置一致。
 
 ## Milestones
 
-### M1: 提供方、密钥、目录与就绪判断（后端）
+### M1: 产品线、后继与默认值解析（后端纯逻辑）
 
-- **范围**：修改 `baton.example.toml`、`presets/cli_registry.json`、`src/vibebaton/cli_runner.py`、`credentials.py`、`rfc_format.py`、`assistant_cli.py`、`model_catalog.py`、`cli_registry.py`、`workflow_recommend.py`、`web_server.py`（只改 `_lineup_overrides`、扫描响应、安装接口三处）、`scripts/run_tests_parallel.py`（只加一个环境变量）、`AGENTS.md`（验证一节加一句）、`docs/guided2/frontend_contract.md`（扫描响应的新字段与安装接口的新请求字段）；新增 `presets/dsh-headless-deepseek.patch.yml`、`tests/test_dsh_deepseek.py`、`tests/test_prereq_install.py`。既有用例只在它断言的行为被本期明确改变时才改：钉住 `deepseek-v4-flash` 的用例；在没有任何密钥时断言 DSH 提供方就绪的用例（`tests/test_workflow_recommend.py` 里至少 4 处，`tests/test_cli_registry.py` 里钉住清单内容和 DSH 阵容的用例），改法是给它们补上密钥或 `refs`，不是放宽断言。
-- **第一步**：按 Constraints 第 4 节第 2 条实测强度表，结果写进 LOG，再写代码。
-- **交付**：Constraints 第 1 到 5 节，第 6 节第 1 到 4 条。
-- **验证**：`python scripts/run_tests_parallel.py test_dsh_deepseek test_prereq_install test_cli_registry test_cli_scan_cache test_credentials test_credential_verify test_model_catalog test_effort_invariants test_workflow_recommend test_workflow_recommend_tiers test_launch_readiness test_guided_api test_web_server test_presets test_report_telemetry test_case_export test_desktop_session test_assistant_cli test_rfc_format_api test_panel_isolation test_workflow_recommend_matrix test_claude_long_lived_token test_stdlib_only test_no_console_window`
+- **范围**：修改 `src/vibebaton/model_catalog.py`、`scene_mode.py`、`presets.py`、`brainstorm.py`、`panel_cross_review.py`、`panel.py`、`web_server.py`（本里程碑只改生成确认快照的那一处调用）；新增 `tests/test_model_lines.py`；在 `tests/` 下新增一份固定的目录样本（内置目录加上若干更高版本的 `synced` 条目，部分带 `provider_listed`）供本期各测试共用。
+- **交付**：Constraints 第 1 节；第 2 节第 1 到 4、6、7（后端一侧）、8、9 条，以及第 5 条里 `presets.py` 的参数。
+- **验证**：`python scripts/run_tests_parallel.py test_model_lines test_model_catalog test_effort_invariants test_scene_mode test_presets test_workflow_recommend test_workflow_recommend_tiers test_panel_auto_team test_panel_cross_review test_brainstorm_hardening test_stdlib_only`
 
-### M2: 引导第一步的通用改进（前端）
+### M2: 接口、存储与无人值守（后端）
 
-- **范围**：修改 `web/src/components/guided/GuidedSetupStep.tsx`（含内置目录与 `availableLineupProviders`）、`GuidedWorkbench.tsx`（只把凭据接口方法和提示回调传给引导第一步）、`CliSummaryBar.tsx`、`crossReview.ts`（只在型号镜像含被删型号时）、`InstallConfirmPopover.tsx`（标题可传入）、`web/src/components/settings/ProviderTools.tsx`、`CredentialSettings.tsx`（拆出可复用的行，加保存后的回调与锚点开关）、`web/src/api/client.ts`（清单与扫描的新字段、安装调用可带 `prereq`；这些类型都在该文件里）、`web/src/i18n/messages.ts`、`web/src/data/demoConfig.ts`（只在演示数据与新目录不一致时），以及各自的测试文件。
-- **交付**：Constraints 第 6 节第 5、6 条，第 7、8 节，以及第 4 节第 3 条的前端一侧。
+- **范围**：修改 `src/vibebaton/web_server.py`（含一次改多个角色主型号与备用的写入函数，与现有的 TOML 编辑函数放在一起）、`model_catalog.py`、`studio_settings.py`、`cli.py`、`engine.py`（只加写事件的一处）、`docs/guided2/session_contract.md`；新增 `tests/test_model_upgrades_api.py`。
+- **交付**：第 2 节第 5 条里两个接口传入目录；第 4 节第 1 到 3、7 条；第 5 节第 1 到 3 条；第 6 节；契约文档。
+- **验证**：`python scripts/run_tests_parallel.py test_model_upgrades_api test_model_lines test_model_catalog test_presets test_guided_api test_web_server test_sandbox_cli test_stdlib_only test_no_console_window`
+
+### M3: 推荐卡、发车门与提醒（前端）
+
+- **范围**：修改 `web/src/api/client.ts`、`web/src/components/guided/GuidedSetupStep.tsx`、`GuidedWorkbench.tsx`、`GuidedBrainstormStep.tsx`、`GuidedLaunchBar.tsx`、`crossReview.ts`、`web/src/components/settings/ProjectDefaults.tsx`、`ProjectLineups.tsx`、`web/src/App.tsx`（只加页面加载时的后台刷新）、`web/src/i18n/messages.ts`，以及各自的测试文件。既有用例只在它断言的行为被本期明确改变时才改（`crossReview` 的识别规则、第一次用时不自动进入下一步、接受推荐时等待保存、`last_used` 为空时自动组队开关不可用）。
+- **交付**：第 3 节；第 4 节第 4 到 6 条；第 5 节第 4 条；第 2 节第 7 条的前端一侧。
 - **验证**：`npm --prefix web test`、`npm --prefix web run typecheck`、`npm --prefix web run build -- --configLoader runner`
 
 ## Verification & Acceptance Criteria
 
-1. `tests/test_dsh_deepseek.py` 覆盖：示例配置能解析出 `dsh_deepseek`，命令里的补丁文件存在；`invoke_provider` 给 `dsh_deepseek` 注入本地保存的 `DEEPSEEK_API_KEY`，环境变量里已有时不覆盖，读取失败时照常调用；`dsh_opencode` 在密钥位于环境变量或 `refs` 时子进程环境变量与本期之前相同，只在 Studio 里有时得到注入；只读参数按提供方取补丁文件，其他名字的 DSH 提供方被拒绝；`_vendor_probe_env` 读到本地保存的密钥；目录里 `dsh_deepseek` 只有两个型号，强度与固定表一致；推荐表里 `dsh_deepseek` 的规格串都是 `normalize_spec` 的输出。
-2. 就绪与发车的用例覆盖：必须保证第 1、4、5、12 条各一例；第 6 条按「没装 DSH」「密钥在环境变量」「在本地凭据」「只在 `refs`」「两把密钥都有」各一例，断言各角色的提供方和型号与改动前的固定结果相同；密钥判断函数的各条规则；读 `refs` 的函数对正常文件、没有 `refs` 一节、文件不存在各一例；`providers_ready` 与 `keys_needed` 的内容，两者不进缓存；就绪快照与 `_provider_runnable` 对同一组输入结论相同；`_next_step_notes` 新增两条的位置与文字，含「只填了密钥、DSH 因缺 Node.js 未安装」时提示先装 Node.js；读 `refs` 的路径按参数、环境变量、默认值的顺序取；扫描结果里没有密钥的值。
-3. `tests/test_prereq_install.py` 覆盖：清单里 `prereqs` 的校验（未知 `id`、不合规的命令、非 https 地址各一例）；`install_cmd` 与 `can_install` 在有无命令、有无安装器时的取值；安装接口对 `prereq` 的处理（缺 `confirmed`、未登记、与 `id` 同时给、当前平台没有命令、非桌面身份各一例，成功与失败的响应形状）；执行时不经 shell、参数与清单逐字相同（用假的执行器，不真的安装）；刷新 `PATH` 只追加、不重复、不改顺序、展开变量、忽略大小写和末尾斜杠（注册表读取打桩），非 Windows 不调用，强制扫描前会调用。
-4. 前端测试覆盖：`prereq_missing` 的行对每个缺少的前置条件显示名称和下载链接，地址随界面语言变；`can_install` 为真时有安装按钮，为假时没有；点击后弹层显示扫描结果里的命令和前置条件的标题、说明，工具安装的弹层文字不变，确认后带 `prereq` 调用安装接口，成功后重新扫描，仍缺时显示「已安装，重启 Studio 后生效」；清单没有登记的前置条件只显示现有说明；任一工具安装成功后触发重新扫描且不同步型号目录，`keys_needed` 为空时仍显示「需要登录」并高亮登录按钮；引导第一步的密钥列表里凭据接口返回的密钥可设置、替换、清除、校验，其余密钥名只读，保存或清除后触发扫描；设置页的密钥组件行为不变且保留锚点；`keys_needed` 不为空的行显示「缺少密钥」和用「或」连接的密钥名，不计入就绪数，筛选和「未核实登录」提示同口径；`providers_ready` 存在时按它过滤可选提供方，不存在时按现有逻辑。
-5. 文案自查：文案表逐条对照 8 条规则；i18n 测试通过。
-6. 浏览器走查（终审时由宿主做，临时端口、隔离的用户目录，不动 7860）：
-   - 新人路径：没有任何密钥时 DSH 行显示「缺少密钥」；在引导第一步填入 `DEEPSEEK_API_KEY` 后进入就绪状态；用一份很小的需求发车，各角色全部由 `dsh_deepseek` 完成并通过门禁；流程中不要求会审或场景模式。
-   - 现有用户路径：用本机现有的用户目录副本打开，推荐阵容与 `main` 上的结果一致，引导第一步除密钥列表可编辑外没有变化。
-   - 前置条件：本机已装 Node.js，用临时改写扫描结果的办法看一遍入口和确认弹层，不真的执行安装。
-   - 中英文界面各看一遍。
-7. 干净环境检查（终审时由宿主做）：把 `USERPROFILE` 指到空目录后运行一次 `dsh_deepseek` 的调用，确认没有 `~/.dsh` 时也能完成。做不到时在 LOG 里写明未验证。
+1. `tests/test_model_lines.py` 覆盖：Constraints 第 1 节列出的每个例子；跨产品线不算后继；别名、判不出家族、版本为空的型号没有后继；日期快照不算后继；提供方不提供时没有后继；`synced` 条目低于下限时不算；`provider_list` 与 `feed` 的区分；`latest_in_line` 不采用 `feed` 后继；代表型号被目录淘汰后默认值仍能解析；换后的规格串是 `normalize_spec` 的输出。
+2. 同一组断言分别对内置目录和固定样本跑：对内置目录，各出口与现在逐字相同；对固定样本，解析到更高版本，多提供方的推荐按结果拆开。`panel_cross_review` 与 `crossReview.ts` 对同一批输入给出相同结果。
+3. `tests/test_model_upgrades_api.py` 覆盖：查询结果的各字段与 `slots`；项目是示例配置或非 TOML 时跳过备用；不再提醒之后不返回、出现更高版本后重新返回、超过 200 条时去掉最旧的；换项目配置只改选中的项、主型号与备用都能换、注释保留、写入失败时文件不变、表数组写法返回错误且不写、非 TOML 与示例配置返回 `skipped` 且不建文件；刷新的四个入口不并发、探测期间读目录不被挡住、强制扫描在已有刷新时跳过附带探测、不带 `background` 时行为不变、关闭同步时 `started` 为假、目录接口的 `refreshing` 随刷新起止变化；各种发车方式都写事件但不改型号，被关掉的后继不写。
+4. 前端测试覆盖：`last_used` 为空且未手工改过时显示推荐卡、不自动进入下一步、开始按钮不可用；接受时等保存成功才进入下一步，保存失败留在原地，成功后门是开的；选「我自己配置」后改一个角色门就打开；有待重放请求时门不拦；阵容读取失败时不显示推荐卡；`last_used` 为空时自动组队开关不可用。确认卡里的提醒块、四个动作、`feed` 的标注、价格三种显示；有待重放请求时不查询；更换按三步顺序执行，某一步失败时停下且之后的不执行；场景表不是自定义的时不调保存接口；会审专家变化时派发 `lineupChanged`；「这次不换」在同一页面内不再出现；轮询到刷新结束后只重新查询一次；「角色与模型」里的提示只改下拉框不保存；确认卡仍只有一个主按钮。
+5. 浏览器走查（终审时由宿主做，临时端口、隔离的用户目录）：全新的用户目录下看到推荐卡并接受后能发车；选「我自己配置」后不改阵容不能发车，改一个角色后能发车；用固定样本目录让已保存的型号出现后继，走完四个动作，并核对 `baton.toml` 的备用确实被换掉；中英文界面各看一遍。
 
 全量门禁：
 
@@ -223,19 +197,19 @@ npm --prefix web run typecheck
 npm --prefix web run build -- --configLoader runner
 ```
 
-Python 全量在干净的工作树里跑。立项时 `main` 上已有两处不属于本期的失败（`npm run typecheck` 的错误，`test_guided_api.test_change_labels_match_the_studio_copy`），本期以「不新增失败」验收；它们若在施工前被修掉，则以全部通过验收。
+Python 全量在干净的工作树里跑。立项时 `main` 上已有两处不属于本期的失败（`npm run typecheck` 的 9 个错误，`test_guided_api.test_change_labels_match_the_studio_copy`），本期以「不新增失败」验收；它们若在施工前被修掉，则以全部通过验收。
 
-## 立项时确认的取舍
+## 立项时确认的取舍（按自动推进授权采用推荐值，待用户复核）
 
-用户 2026-12-13 确认。第 3 条是用户改定的，其余按起草时的推荐值。
+按自动推进授权采用以下 10 条推荐值立项，待用户复核；如有调整可随时改。
 
-1. **期次**：本期占 Phase 30，「默认模型机制」顺延为 Phase 31，助手第一批顺延为 Phase 32。
-2. **VibeBaton 自身的安装不在本期**。新人仍要先装 Python、Git 并构建前端才能打开 Studio。建议本期合入后紧接着单独做安装包。
-3. **前置条件既给下载链接，也给一键安装**（用户 2026-12-13 定）。Windows 用 winget，macOS 用 brew，Linux 只有链接。没有在缺 Node.js 的机器上实测过。Python 只给下载链接：Studio 自己靠 Python 运行，这一项不会缺。
-4. **不做单一提供方的提示，不做花费预估**。新人的阵容里执行和评审是同一家模型，评审独立性较弱。加提示会和「未配置独立阵容」的提示叠在一起，建议本期不做。
-5. **「只有接口密钥也报就绪」不在本期修**。核对后发现「哪些角色必须改文件」比预想的复杂，而它不在 DSH 这条路上。建议另立一期。
-6. **`dsh_opencode` 的两处变化都是纠正**：装了 DSH 但环境变量、Studio、DSH 凭据文件里都没有密钥时，不再算就绪（原先算就绪、运行时失败）；密钥只存在 Studio 里时，调用会带上它（原先不带、运行时失败）。靠环境变量或 DSH 凭据文件的用户完全不变。
-7. **各角色的型号**：批量执行用 `deepseek-flash@max`。其余角色走现有的兜底规则，选到 `deepseek-v4-pro`。按强度表为 `high`、`max` 推演，头脑风暴和规划、评审是 `@high`，关键执行是 `@max`。不为 DeepSeek 在高档位加推荐条目，那样会改掉两把密钥都有的现有用户的阵容。
-8. **示例配置里各角色的默认提供方不变**。只新增提供方一节。
-9. **引导第一步的密钥列表复用设置页的可编辑行**，不另做一套。
-10. **两把密钥都有的 DSH 用户会多出一个可选提供方**（`dsh_deepseek`），会审自动组队可能多选它一席。各角色的分配不变。
+1. **「第一次用」的判定**：这台电脑没有「上次使用的阵容」。只要发过一次车或接受过一次推荐，就不再出现推荐卡。连带的一处改动：设置页的自动组队开关在还没有「上次使用的阵容」时不可用，因为它现在会顺手写入一份阵容。
+2. **不新增「设备默认阵容」**：接受推荐就写入「上次使用的阵容」，新会话本来就用它预填。代价是它会随每次发车更新。另一种做法是单独存一份不随发车变化的默认阵容，多一处存储和一套优先级规则。
+3. **「我自己配置」的含义**：进入下一步，在发车栏里逐个角色改；至少改过一个角色才能发车。
+4. **推荐只自动跟上「提供方自己清单里有」的新型号**。Codex、Antigravity、Gemini 命令行有清单，会自动跟上；各家接口在配了密钥且探测成功时也有。Claude 订阅和经 dsh 调用的 DeepSeek 没有清单，推荐里它们的型号不会自动变，要等提醒或人工改。这样做是为了不向新用户推荐一个他的订阅还用不了的型号。
+5. **榜单不改变角色推荐的顺序**：现在的角色推荐来自人工维护的顺序表，不是实时榜单。本期只让这张表按产品线跟上最新版本。要让榜单参与角色推荐的排序，建议另立一期。
+6. **首次使用的门只在界面上拦**，命令行和接口不拦。
+7. **「这次不换」的有效期是本次打开 Studio**，下次打开会再提醒；想彻底不提醒就点「不再提醒」。
+8. **更换的范围**：这次发车要用的角色型号、会审专家、场景表，加上项目配置里的备用模型。其他已保存的阵容不动。三处存储各自生效，不做跨文件回滚。
+9. **`baton init` 和示例配置不动**。
+10. **换预设里的 GPT-6.2 不再单独做**。核对后发现预设只是工作流实验室的画布模板，发车并不经过它；本期合入后，画布上看到的预设型号会自动显示为同一产品线的最新型号，预设文件里的字面型号保持原样。另外，你之前说的「GPT-6.2 Sol Max 换成 GPT-6.3 Astra High」是跨产品线的调整，不会自动发生；如果要把随产品发布的推荐里 Sol 那一档改成 Astra，那是改推荐表本身，请单独告诉我。

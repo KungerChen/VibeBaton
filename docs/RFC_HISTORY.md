@@ -4,6 +4,7 @@
 
 | 期 | 文档 | 简介 | 浏览器走查 |
 |---|---|---|---|
+| P30 | [RFC_STUDIO_WORKBENCH_P30.md](RFC_STUDIO_WORKBENCH_P30.md) | 新手上路：新增提供方 `dsh_deepseek` 与补丁、命令行必需密钥按需注入、DSH 凭据 `refs` 读取与三处同口径就绪判断、前置条件（Node.js / Python）下载链接与一键安装、引导第一步行内编辑密钥与安装后重扫；`b52527d` 合入本地 `main` | ✓（隔离 17861 走查） |
 | P29.1 | [RFC_STUDIO_WORKBENCH_P29_1.md](RFC_STUDIO_WORKBENCH_P29_1.md) | 桌面会话：远程访问开启后，桌面身份只认桌面会话；打开开关的浏览器直接获得，`baton ui` 与新增的 `baton open` 用一次性口令打开窗口；远程访问关闭时一切不变。用 VibeBaton 自举运行施工，2026-12-13 合入本地 `main` | — |
 | P28 | [RFC_STUDIO_WORKBENCH_P28.md](RFC_STUDIO_WORKBENCH_P28.md) | 配额可见性与撞限额停到重置时间：新增纯标准库 [quota_parser.py](../src/vibebaton/quota_parser.py)（区分 `window_cooldown` 与 `billing_exhausted`、严禁猜测无时区墙钟）、修复 DSH 流式误判与 HTTP 限流头透传、扩展 `provider_quotas` 三列（`reset_at`/`quota_kind`/`rate_limit_summary`）、`policies.max_quota_sleep_sec` 无备用精准休眠唤醒与单点改派唤醒、以及 Studio 顶栏胶囊与施工抽屉配额倒计时；合入 `0bc8fdf` | ✓（本机 7878 走查） |
 | P27 | [RFC_STUDIO_WORKBENCH_P27.md](RFC_STUDIO_WORKBENCH_P27.md) | 任务工作树通用预置与外部真实项目试点：`[worktree]`（`shared_dirs` / `copy_files`）通用挂载解绑、Git 元数据追踪与未改动副本零污染、`PYTHONPATH` 源码优先级与可编辑 `.venv` 告警、`GET/PUT /api/workspace/worktree-presets`、Windows `cmd.exe` 前导正斜杠门禁路径修复；`AI_BOT-Pilot` 零人工介入一次通过验收，见 [PILOT_AI_BOT.md](PILOT_AI_BOT.md) | ✓（`AI_BOT-Pilot` 7877 走查） |

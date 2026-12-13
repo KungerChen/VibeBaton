@@ -5864,3 +5864,10 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 隔离端口浏览器走查（`127.0.0.1:17861`，临时空配置目录）：中英文引导第一步零控制台/页面错误；无密钥时 DSH 行显示「缺少密钥」/ `Key missing`（含 `OPENCODE_API_KEY` / `DEEPSEEK_API_KEY`，不计入就绪数）；`DEEPSEEK_API_KEY` 等 6 项密钥均支持行内「设置」编辑。未触碰 7860 端口。
 - **未验证**：合并 `d4ba438` 后的 237 模块全量 Python 扫跑（合并前已跑全量，合并后跑了 11 模块定向与前端全量）；浏览器内填完密钥后的端到端 `dsh_deepseek` 发车；缺 Node.js 环境下真实执行 `winget` 一键安装。
 - **合入说明**：主工作区 `D:\Projects\VibeBaton` 仍有其他会话的未提交改动（含 `web/src/components/guided/GuidedWorkbench.test.ts` 与 `web/src/i18n/messages.ts` 两个重叠文件），合入主线前需确保不覆盖他处改动。
+
+<a id="20261213-093000-p31-model-defaults-launch"></a>
+### [20261213-093000-p31-model-defaults-launch] Phase 31「默认模型机制」立项与合入 Phase 30
+
+- **Phase 30 合入与清理**：在 `D:\Projects\VibeBaton` 备份两处重叠脏文件并做 3 路合并后，将 `main` 快进至 `b52527d`，完整保留他处未提交改动；卸载联接并清理 `D:\Projects\VibeBaton-wt-p30` 与 `feat/p30-onboarding`。
+- **Phase 31 立项**：将 Phase 30 规范归档为 `docs/RFC_STUDIO_WORKBENCH_P30.md`，打回退标签 `pre-rfc-p31-20261213`（`b52527d`）；按用户自动推进授权采用草案末尾 10 条推荐取舍，将 `docs/RFC_STUDIO_WORKBENCH_P30_DRAFT.md` 升格为现行 `.baton/00_RFC.md`（Phase 31「默认模型机制」），并同步更新 `AGENTS.md`、`docs/RFC_HISTORY.md`、`docs/UPCOMING_PHASES_PLAN.md`。
+- **施工方式**：按用户 2026-12-13 最新决定，使用 VibeBaton 自举运行完成施工（`promote-seed` 从干净 `HEAD` 更新 `.bootstrap-runner` 后发车）。

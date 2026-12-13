@@ -1,7 +1,7 @@
 # 项目协作入口
 
 - 现状、运行方式与结构：[README.md](README.md)。
-- 现行规范：[.baton/00_RFC.md](.baton/00_RFC.md)，Studio Workbench Phase 30「新手上路」：只有 DeepSeek 官方密钥的人用 DSH 跑通工作流（新增提供方 `dsh_deepseek`，密钥送达，就绪判断看密钥是否到位）；引导第一步对所有工具通用的三项改进（前置条件的下载链接与一键安装、密钥当场填写、缺密钥如实显示）；现有用户各角色的分配不变。不自举。验收以 RFC 中「Verification & Acceptance Criteria」为准。
+- 现行规范：[.baton/00_RFC.md](.baton/00_RFC.md)，Studio Workbench Phase 31「默认模型机制」：产品线与后继型号纯函数（`model_line` / `successor_of` / `latest_in_line`）、随产品发布默认值按产品线解析、首次使用确认阵容、发车确认卡新型号提醒与后台刷新扫描。使用 VibeBaton 自举运行施工。验收以 RFC 中「Verification & Acceptance Criteria」为准。
 - 整体设计：[Studio 总体方案书](docs/STUDIO_MASTER_PLAN.md)（后续各期的蓝本）、[路线图](docs/ROADMAP.md)、[Guided Lineage 契约](docs/guided2/lineage_contract.md)。
 - 历史各期 RFC 与简介：[docs/RFC_HISTORY.md](docs/RFC_HISTORY.md)。
 - 施工记录：先查 [LOG-INDEX.md](LOG-INDEX.md)，再按 ID 查 [LOG.md](LOG.md)。
@@ -9,7 +9,7 @@
 
 ## 施工方式
 
-- 从 Phase 24 起，本项目自己的开发不再用 VibeBaton 自举（用户 2026-12-11 决定）。由宿主会话定计划、派子代理施工并做终审，流程与模型分工见 [docs/UPCOMING_PHASES_PLAN.md](docs/UPCOMING_PHASES_PLAN.md) 8.2。自举能力和 `promote-seed` 作为产品功能保留。
+- 从 2026-12-13 起，后续开发按用户要求重新使用 **VibeBaton 自举运行** 完成（自举失败由宿主排查修复后继续自举；`promote-seed` 在发车前从干净 `HEAD` 更新 `.bootstrap-runner`）。宿主会话负责立项、规范复核、盯控、异常修复、终审与合入，流程与模型分工参考 [docs/UPCOMING_PHASES_PLAN.md](docs/UPCOMING_PHASES_PLAN.md) 8.2。
 - 每期在独立分支和工作树里施工，不在主工作区直接改；主工作区里可能有别的会话未提交的文件，不替它提交，也不覆盖。
 
 ## 验证

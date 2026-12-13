@@ -412,3 +412,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261213-042112-p29-1-final-review | 2026-12-13 | Phase 29.1 桌面会话终审通过，合入本地 main（未推送） | [LOG.md](LOG.md#20261213-042112-p29-1-final-review) | 见条目
 20261213-072022-p30-onboarding-launch | 2026-12-13 | Phase 30「新手上路」立项（DSH 与 DeepSeek 官方密钥，引导第一步通用改进） | [LOG.md](LOG.md#20261213-072022-p30-onboarding-launch) | 见条目
 20261213-092100-p30-final-review | 2026-12-13 | Phase 30「新手上路」接管复验、干净环境 DSH 实测与隔离浏览器走查通过 | [LOG.md](LOG.md#20261213-092100-p30-final-review) | `d4ba438` 待快进合入 `main`
+20261213-093000-p31-model-defaults-launch | 2026-12-13 | 合入 Phase 30（`b52527d`）并立项 Phase 31「默认模型机制」（VibeBaton 自举施工） | [LOG.md](LOG.md#20261213-093000-p31-model-defaults-launch) | 见条目
