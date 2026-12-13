@@ -236,7 +236,8 @@
 
 .guided-setup__driver .guided-setup__pill[data-status='installed_unauthenticated'],
 .guided-setup__driver .guided-setup__pill[data-status='missing'],
-.guided-setup__driver .guided-setup__pill[data-status='prereq_missing'] {
+.guided-setup__driver .guided-setup__pill[data-status='prereq_missing'],
+.guided-setup__driver .guided-setup__pill[data-status='keys_missing'] {
   color: var(--status-waiting);
 }
 

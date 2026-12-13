@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useState } from 'react';
+import { Fragment, useEffect, useId, useState, type ReactNode } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { notifyLandingData } from '../../lib/locationLanding';
@@ -47,10 +47,13 @@ export interface CredentialRowsProps extends CredentialSettingsProps {
   onStatuses(statuses: CredentialStatus[]): void;
   /** Runs after a key was saved or cleared. */
   onSaved?(): void;
+  /** Lists these keys in this order instead of `statuses`; a key without a status renders through `renderOther`. */
+  keys?: readonly string[];
+  renderOther?(key: string): ReactNode;
 }
 
 /** One editable row per stored key: set, replace, clear and check. Shared by Settings and the blueprint setup. */
-export function CredentialRows({ client, onToast, statuses, onStatuses, onSaved }: CredentialRowsProps) {
+export function CredentialRows({ client, onToast, statuses, onStatuses, onSaved, keys, renderOther }: CredentialRowsProps) {
   const { messages } = useI18n();
   const copy = messages.credentials;
   const id = useId();
@@ -100,9 +103,13 @@ export function CredentialRows({ client, onToast, statuses, onStatuses, onSaved 
   }
 
   const labels = copy.keyLabels as Record<string, string>;
+  const rows = keys
+    ? keys.map((key) => statuses.find((status) => status.provider_key === key) ?? key)
+    : statuses;
   return (
     <>
-      {statuses.map((status) => {
+      {rows.map((status) => {
+        if (typeof status === 'string') return <Fragment key={status}>{renderOther?.(status)}</Fragment>;
         const key = status.provider_key;
         const fieldId = `${id}-${key}`;
         const state = status.source === 'env' ? copy.fromEnv

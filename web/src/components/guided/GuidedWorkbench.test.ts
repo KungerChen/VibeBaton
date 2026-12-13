@@ -342,6 +342,13 @@ describe('GuidedWorkbench', () => {
     expect(unverifiedProviderIds(readinessInput())).toEqual(['codex']);
     expect(unverifiedProviderIds(readinessInput({ ready: false }))).toEqual([]);
     expect(unverifiedProviderIds(null)).toEqual([]);
+    // A tool that still needs a key is not ready, so it is not an unverified sign-in; an empty list changes nothing.
+    const keysMissing = readinessInput();
+    keysMissing.scan!.drivers[0].keys_needed = ['DEEPSEEK_API_KEY'];
+    expect(unverifiedProviderIds(keysMissing)).toEqual([]);
+    const noKeysNeeded = readinessInput();
+    noKeysNeeded.scan!.drivers[0].keys_needed = [];
+    expect(unverifiedProviderIds(noKeysNeeded)).toEqual(['codex']);
   });
 
   test('shows fallback warnings as a non-blocking notice after a launch', () => {

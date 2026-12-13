@@ -1001,7 +1001,7 @@ function GuidedSetupBody({
   const [highlightSignIn, setHighlightSignIn] = useState<Record<string, boolean>>({});
   const [workspaceSaved, setWorkspaceSaved] = useState(true);
   const scanInFlight = useRef<{
-    path: string | undefined; generation: number; promise: Promise<CliRegistryScanResponse | undefined>;
+    path: string | undefined; generation: number; force: boolean; promise: Promise<CliRegistryScanResponse | undefined>;
   } | null>(null);
   const scanGeneration = useRef(0);
   const mounted = useRef(true);
@@ -1033,35 +1033,42 @@ function GuidedSetupBody({
     setModelCatalog(catalog);
   }, []);
 
+  /** Shows a scan's tools, prerequisites and lineup; `refreshCatalog` also re-reads the model catalog. */
+  const applyScan = useCallback((result: CliRegistryScanResponse, refreshCatalog: boolean) => {
+    if (signInRefresh.current && result.scan.drivers.some((entry) =>
+      entry.id === signInRefresh.current?.driverId && entry.status === 'ready')) signInRefresh.current = null;
+    setScanResult(result.scan);
+    setEntries(Object.fromEntries(result.scan.drivers.map((entry) => [entry.id, entry])));
+    setInstallOpen((current) => current && result.scan.drivers.some((entry) => entry.id === current && entry.status === 'missing') ? current : null);
+    setPrereqOpen((current) => current && result.scan.drivers.some((entry) =>
+      entry.id === current.driverId && entry.prereq_missing.includes(current.prereqId)) ? current : null);
+    setScanPrereqs(result.prereqs ?? []);
+    setHttpApiKeysPresent(result.scan.http_api_keys_present);
+    setLineup(result.lineup);
+    if (refreshCatalog) {
+      invalidateProjectModelCatalog(api);
+      const catalogPromise = api.getModelCatalog?.();
+      if (catalogPromise) {
+        void catalogPromise.then((catalog) => {
+          if (mounted.current && catalog) applyRemoteCatalog(catalog);
+        }).catch(() => {});
+      }
+    }
+  }, [api, applyRemoteCatalog]);
+
   /** Resolves with the scan it applied, or undefined when a newer scan or an unmount replaced it. */
   /** `force` asks the server for a fresh scan instead of a recent one (explicit rescans and sign-in refreshes). */
   /** A forced scan also re-reads the model catalog unless `refreshCatalog` is false (rescans after an install). */
+  /** A forced request never reuses an unforced scan in flight: that one may predate what the caller just changed. */
   const scanRegistry = useCallback((repoPath?: string, force = false, refreshCatalog = force): Promise<CliRegistryScanResponse | undefined> => {
     const inFlight = scanInFlight.current;
-    if (inFlight && inFlight.path === repoPath && inFlight.generation === scanGeneration.current) return inFlight.promise;
+    if (inFlight && inFlight.path === repoPath && inFlight.generation === scanGeneration.current
+      && (inFlight.force || !force)) return inFlight.promise;
     const generation = ++scanGeneration.current;
     setScanning(true);
     const promise = (force ? api.scanCliRegistry(repoPath, true) : api.scanCliRegistry(repoPath)).then((result) => {
       if (!mounted.current || generation !== scanGeneration.current) return undefined;
-      if (signInRefresh.current && result.scan.drivers.some((entry) =>
-        entry.id === signInRefresh.current?.driverId && entry.status === 'ready')) signInRefresh.current = null;
-      setScanResult(result.scan);
-      setEntries(Object.fromEntries(result.scan.drivers.map((entry) => [entry.id, entry])));
-      setInstallOpen((current) => current && result.scan.drivers.some((entry) => entry.id === current && entry.status === 'missing') ? current : null);
-      setPrereqOpen((current) => current && result.scan.drivers.some((entry) =>
-        entry.id === current.driverId && entry.prereq_missing.includes(current.prereqId)) ? current : null);
-      setScanPrereqs(result.prereqs ?? []);
-      setHttpApiKeysPresent(result.scan.http_api_keys_present);
-      setLineup(result.lineup);
-      if (refreshCatalog) {
-        invalidateProjectModelCatalog(api);
-        const catalogPromise = api.getModelCatalog?.();
-        if (catalogPromise) {
-          void catalogPromise.then((catalog) => {
-            if (mounted.current && catalog) applyRemoteCatalog(catalog);
-          }).catch(() => {});
-        }
-      }
+      applyScan(result, refreshCatalog);
       return result;
     }).finally(() => {
       if (scanInFlight.current?.promise === promise) {
@@ -1069,9 +1076,9 @@ function GuidedSetupBody({
         if (mounted.current) setScanning(false);
       }
     });
-    scanInFlight.current = { path: repoPath, generation, promise };
+    scanInFlight.current = { path: repoPath, generation, force, promise };
     return promise;
-  }, [api, applyRemoteCatalog]);
+  }, [api, applyScan]);
 
   useEffect(() => {
     mounted.current = true;
@@ -1288,11 +1295,17 @@ function GuidedSetupBody({
         await installWithConsent(api, currentEntry, true);
         if (!mounted.current) return;
         setInstallOpen(null);
-        const fresh = (await rescanAfterInstall())?.scan.drivers.find((item) => item.id === driver.id);
+        // Rescan once, without the model catalog. Only a tool that still needs a key takes that scan; otherwise
+        // nothing from it is used and the row waits for sign-in as before, until the next scan.
+        const generation = scanGeneration.current;
+        const fresh = await api.scanCliRegistry(workspacePath.current, true).catch(() => undefined);
         if (!mounted.current) return;
-        // A tool that still needs a key shows that state from the scan; otherwise it waits for sign-in as before.
-        if (fresh?.keys_needed?.length) return;
-        const installed = { ...(fresh ?? currentEntry!), status: 'installed_unauthenticated' as const, reason_en: '', reason_zh: '' };
+        if (fresh && generation === scanGeneration.current
+          && fresh.scan.drivers.find((item) => item.id === driver.id)?.keys_needed?.length) {
+          applyScan(fresh, false);
+          return;
+        }
+        const installed = { ...currentEntry!, status: 'installed_unauthenticated' as const, reason_en: '', reason_zh: '' };
         setEntries((current) => ({ ...current, [driver.id]: installed }));
         setScanResult((current) => current ? {
           ...current, drivers: current.drivers.map((item) => item.id === driver.id ? installed : item),
@@ -1324,8 +1337,12 @@ function GuidedSetupBody({
         await runInstall(api, { prereq: prereqId, confirmed: true });
         if (!mounted.current) return;
         setPrereqOpen(null);
-        setInstalledPrereqs((current) => current.includes(prereqId) ? current : [...current, prereqId]);
-        await rescanAfterInstall();
+        const result = await rescanAfterInstall();
+        if (!mounted.current) return;
+        // Only a rescan that still lacks it calls for a restart; a failed rescan shows its own error instead.
+        if (result?.scan.drivers.some((entry) => entry.prereq_missing.includes(prereqId))) {
+          setInstalledPrereqs((current) => current.includes(prereqId) ? current : [...current, prereqId]);
+        }
       } catch (failure) {
         if (mounted.current) setInstallError(errorText(failure, locale));
       } finally {

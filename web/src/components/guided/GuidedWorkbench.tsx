@@ -2,7 +2,7 @@ import './GuidedWorkbench.css';
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useNodesState } from '@xyflow/react';
 import {
-  ApiError, CrossReviewPlanChangedError, type ApiMode, type ApprovalPolicySummary, type BatonApiClient, type CrossReviewSnapshot,
+  ApiError, cliEntryReady, CrossReviewPlanChangedError, type ApiMode, type ApprovalPolicySummary, type BatonApiClient, type CrossReviewSnapshot,
   type FinalizeAction, type GateReceipt, type GuidedSession, type GuidedSessionPatch, type GuidedSessionSnapshot,
   type OpenDecision, type RecommendedLineup, type RoleFallbackWarning, type RunHandoff, type RunLineageFields,
   type RunPanelTraceResponse, type RunSnapshot, type SceneTable, type StopAndReplanResult, type UpdateRunApprovalPolicyResult,
@@ -603,7 +603,7 @@ export function unverifiedProviderIds(input: SetupReadinessInput | null | undefi
   const entries = new Map(input.scan.drivers.map((entry) => [entry.id, entry]));
   return [...new Set(input.drivers.flatMap((driver) => {
     const entry = entries.get(driver.id);
-    return entry?.status === 'ready' && !(entry.auth_verified ?? false) ? driver.provider_ids : [];
+    return cliEntryReady(entry) && !(entry?.auth_verified ?? false) ? driver.provider_ids : [];
   }))];
 }
 

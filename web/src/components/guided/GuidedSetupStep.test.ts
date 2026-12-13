@@ -1129,6 +1129,37 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.scanSummary(0, 2));
   });
 
+  test('a tool the rescan finds ready keeps the earlier lineup and waits for sign-in, without continuing', async () => {
+    const api = setupApi(['missing', 'missing']);
+    api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['missing', 'missing'])).mockResolvedValueOnce(scanResponse(['ready', 'ready']));
+    const onReady = vi.fn();
+    const screen = await mountSetup(api, onReady, { autoContinue: true });
+    const card = dshCard(screen);
+    await screen.click(screen.button('Install', card));
+    await screen.click(screen.button('Install', card.find((node) => node.getAttribute('role') === 'dialog')!));
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
+    expect(card.textContent).toContain(MESSAGES.en.guided.setup.needsLogin);
+    expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
+    // Nothing from that scan is used: Claude Code still reads as missing, no team is offered and nothing moves on.
+    expect(screen.container.find((node) => node.className === 'cli-summary-bar')).toBeUndefined();
+    expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.scanSummary(0, 2));
+    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.customizeRoles);
+    expect(onReady).not.toHaveBeenCalled();
+  });
+
+  test('a tool install whose rescan fails waits for sign-in as before, with no error', async () => {
+    const api = setupApi(['missing', 'missing']);
+    api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['missing', 'missing'])).mockRejectedValueOnce(new Error('Scan unavailable'));
+    const screen = await mountSetup(api);
+    const card = dshCard(screen);
+    await screen.click(screen.button('Install', card));
+    await screen.click(screen.button('Install', card.find((node) => node.getAttribute('role') === 'dialog')!));
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
+    expect(card.textContent).toContain(MESSAGES.en.guided.setup.needsLogin);
+    expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
+    expect(screen.container.textContent).not.toContain('Scan unavailable');
+  });
+
   test('a prerequisite installs only after confirmation, by its id, then rescans and notes a restart if still missing', async () => {
     const api = prereqApi();
     const screen = await mountSetup(api);
@@ -1165,6 +1196,44 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
     expect(card.textContent).toContain('Download Node.js');
     expect(card.textContent).not.toContain('Installed, restart Studio to use it');
+  });
+
+  test('a prerequisite install whose rescan fails shows the scan error, not the restart note', async () => {
+    const api = prereqApi();
+    const screen = await mountSetup(api);
+    api.scanCliRegistry.mockRejectedValueOnce(new Error('Scan unavailable'));
+    const card = dshCard(screen);
+    await screen.click(screen.button('Install Node.js', card));
+    await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, card.find((node) => node.getAttribute('role') === 'dialog')!));
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
+    expect(screen.container.textContent).toContain('Scan unavailable');
+    expect(card.textContent).not.toContain('Installed, restart Studio to use it');
+    expect(card.textContent).toContain('Download Node.js');
+  });
+
+  test('a row missing several prerequisites offers each its own download and install', async () => {
+    const api = prereqApi();
+    const response = await api.scanCliRegistry();
+    response.scan.drivers[0] = { ...response.scan.drivers[0], prereq_missing: ['node', 'git'] };
+    api.scanCliRegistry.mockResolvedValue({ ...response, prereqs: [
+      { id: 'node', present: false, install_cmd: NODE_INSTALL, can_install: true },
+      { id: 'git', present: false, install_cmd: ['winget', 'install', '--id', 'Git.Git'], can_install: true },
+    ] });
+    api.getCliRegistry.mockResolvedValue({ schema_version: 1, drivers: [dsh, claudeDriver], tags: [], prereqs: [
+      NODE_PREREQ, { id: 'git', name: 'Git', url_en: 'https://git-scm.com/downloads', url_zh: 'https://git-scm.com/downloads' },
+    ] });
+    const screen = await mountSetup(api);
+    const card = dshCard(screen);
+    const section = (id: string) => card.find((node) => node.getAttribute('data-prereq') === id)!;
+    expect(section('node').find((node) => node.tagName === 'a')!.getAttribute('href')).toBe('https://nodejs.org/en/download');
+    expect(section('git').find((node) => node.tagName === 'a')!.getAttribute('href')).toBe('https://git-scm.com/downloads');
+    screen.button('Install Node.js', section('node'));
+    await screen.click(screen.button('Install Git', section('git')));
+    const dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
+    expect(section('git').contains(dialog)).toBe(true);
+    expect(dialog.textContent).toContain('winget install --id Git.Git');
+    await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, dialog));
+    expect(api.installCli).toHaveBeenCalledExactlyOnceWith({ prereq: 'git', confirmed: true });
   });
 
   test('a prerequisite with no install command on this host offers only its download link', async () => {
@@ -1235,6 +1304,66 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     expect(listCredentials).not.toHaveBeenCalled();
     expect(screen.container.find((node) => node.getAttribute('data-credential-edit') !== null)).toBeUndefined();
     expect(screen.container.textContent).toContain('DEEPSEEK_API_KEY');
+  });
+
+  test('the editable key list keeps the read-only list rows and order, ignoring stored keys outside it', async () => {
+    const keyNames = (screen: Awaited<ReturnType<typeof mountSetup>>) => {
+      const names: string[] = [];
+      const walk = (node: SetupNode) => {
+        if (node.tagName === 'code' && /^[A-Z][A-Z0-9_]*_(KEY|TOKEN)$/.test(node.textContent)) names.push(node.textContent);
+        node.children.forEach(walk);
+      };
+      walk(screen.container);
+      return names;
+    };
+    const readOnly = await mountSetup(setupApi(['missing', 'missing']));
+    const expected = keyNames(readOnly);
+    await readOnly.unmount();
+    expect(expected.slice(0, 6)).toEqual([
+      'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'DEEPSEEK_API_KEY', 'OPENCODE_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN',
+    ]);
+
+    // The server lists its keys in its own order and one the list never had.
+    const stored: CredentialStatus[] = [
+      { provider_key: 'VIBEBATON_ASSISTANT_API_KEY', configured: false, source: 'none', masked: '' },
+      { provider_key: 'DEEPSEEK_API_KEY', configured: false, source: 'none', masked: '' },
+      { provider_key: 'OPENAI_API_KEY', configured: true, source: 'local_file', masked: 'sk-...abcd' },
+    ];
+    const api = { ...setupApi(['missing', 'missing']), listCredentials: vi.fn(async () => stored), saveCredentials: vi.fn() };
+    const screen = await mountSetup(api, vi.fn(), { onToast: vi.fn() });
+    expect(keyNames(screen)).toEqual(expected);
+    expect(screen.container.textContent).not.toContain('VIBEBATON_ASSISTANT_API_KEY');
+    const editable = (key: string) => screen.container.find((node) => node.getAttribute('data-credential-edit') === key);
+    expect(editable('OPENAI_API_KEY')).toBeDefined();
+    expect(editable('DEEPSEEK_API_KEY')).toBeDefined();
+    // A listed key the server did not report stays read-only.
+    expect(editable('GEMINI_API_KEY')).toBeUndefined();
+    expect(editable('ANTHROPIC_API_KEY')).toBeUndefined();
+  });
+
+  test('saving a key while an earlier scan is still out shows the scan started after the save', async () => {
+    const stored: CredentialStatus[] = [{ provider_key: 'DEEPSEEK_API_KEY', configured: false, source: 'none', masked: '' }];
+    const credentialApi = {
+      listCredentials: vi.fn(async () => stored),
+      saveCredentials: vi.fn(async () => [{ ...stored[0], configured: true, source: 'local_file' as const, masked: 'sk-...0000' }]),
+    };
+    const api = { ...setupApi(['missing', 'missing']), ...credentialApi };
+    const before = scanResponse(['ready', 'missing']);
+    before.scan.drivers[0] = { ...before.scan.drivers[0], keys_needed: ['DEEPSEEK_API_KEY'] };
+    const earlier = deferred<CliRegistryScanResponse>();
+    api.scanCliRegistry.mockReturnValueOnce(earlier.promise).mockResolvedValueOnce(scanResponse(['ready', 'missing']));
+    const screen = await mountSetup(api, vi.fn(), { onToast: vi.fn() });
+    const attr = (name: string, key: string) => screen.container.find((node) => node.getAttribute(name) === key);
+    await screen.click(attr('data-credential-edit', 'DEEPSEEK_API_KEY')!);
+    const input = attr('data-credential-input', 'DEEPSEEK_API_KEY')!;
+    await act(async () => { (input.reactProps().onChange as (event: object) => void)({ currentTarget: { value: 'sk-new' } }); });
+    const form = screen.container.find((node) => node.tagName === 'form')!;
+    await act(async () => { (form.reactProps().onSubmit as (event: object) => void)({ preventDefault() {} }); });
+    expect(api.scanCliRegistry.mock.calls).toEqual([['/repo'], ['/repo', true]]);
+    // The scan from before the save answers last and is dropped.
+    await act(async () => { earlier.resolve(before); });
+    expect(screen.container.find((node) => node.className === 'cli-summary-bar')).toBeDefined();
+    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.keysMissing);
   });
 });
 

@@ -44,7 +44,8 @@
 
 .cli-summary-bar__count[data-status='installed_unauthenticated']:not([data-count='0']),
 .cli-summary-bar__count[data-status='missing']:not([data-count='0']),
-.cli-summary-bar__count[data-status='prereq_missing']:not([data-count='0']) {
+.cli-summary-bar__count[data-status='prereq_missing']:not([data-count='0']),
+.cli-summary-bar__count[data-status='keys_missing']:not([data-count='0']) {
   border-color: var(--status-waiting-border);
   background: var(--status-waiting-soft);
   color: var(--status-waiting);

@@ -66,7 +66,14 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
   const settings = MESSAGES[locale].settings;
   const keys = new Set(['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'DEEPSEEK_API_KEY', 'OPENCODE_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', ...envKeys]);
   const [statuses, setStatuses] = useCredentialStatuses(credentials?.client);
-  const editable = new Set(credentials ? statuses?.map((status) => status.provider_key) : []);
+  const readOnlyRow = (key: string) => {
+    const configured = present?.includes(key);
+    return <SettingsRow key={key} label={<code>{key}</code>}>
+      <span className="settings-pill" data-state={configured === undefined ? 'unknown' : configured ? 'set' : 'unset'}>
+        {configured === undefined ? settings.unknown : configured ? settings.set : settings.unset}
+      </span>
+    </SettingsRow>;
+  };
   const unverifiedLogins = unverifiedLoginDrivers(children);
   return <>
       {showDrivers ? (
@@ -121,18 +128,11 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
           <ul className="guided-setup__drivers">{children}</ul>
         </section>
       ) : null}
-      {/* Settings has its own credentials editor; the blueprint setup edits the keys Studio keeps and lists the rest read-only. */}
+      {/* Settings has its own credentials editor; the blueprint setup keeps its key list and order, editing the keys Studio keeps. */}
       {!providersOnly && <SettingsGroup title={settings.env} note={settings.envHelp}>
         {credentials && statuses ? <CredentialRows client={credentials.client} onToast={credentials.onToast}
-          statuses={statuses} onStatuses={setStatuses} onSaved={credentials.onSaved} /> : null}
-        {[...keys].filter((key) => !editable.has(key)).map((key) => {
-          const configured = present?.includes(key);
-          return <SettingsRow key={key} label={<code>{key}</code>}>
-            <span className="settings-pill" data-state={configured === undefined ? 'unknown' : configured ? 'set' : 'unset'}>
-              {configured === undefined ? settings.unknown : configured ? settings.set : settings.unset}
-            </span>
-          </SettingsRow>;
-        })}
+          statuses={statuses} onStatuses={setStatuses} onSaved={credentials.onSaved}
+          keys={[...keys]} renderOther={readOnlyRow} /> : [...keys].map(readOnlyRow)}
       </SettingsGroup>}
       {doctorRole && !!doctorProviders?.length && <SettingsGroup title={settings.doctor} scope="project" note={settings.layout.doctorHelp}>
         {doctorProviders.map((provider) => <DoctorCheck key={provider} provider={provider} check={doctorRole} locale={locale} />)}
