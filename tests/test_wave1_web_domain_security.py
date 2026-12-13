@@ -500,7 +500,9 @@ class TestItem3WebServerCsrfLocksAndErrors(GuidedApiTestCase):
                 os.environ.pop("VIBEBATON_ALLOW_REMOTE", None)
                 with patch.object(web_server, "create_server") as create:
                     with self.assertRaisesRegex(ValueError, "VIBEBATON_ALLOW_REMOTE"):
-                        web_server.VibeBatonWebServer(self.repo, host=host, port=0)
+                        web_server.VibeBatonWebServer(
+                            self.repo, host=host, port=0, credentials_path=self.credentials_path
+                        )
                 create.assert_not_called()
         stderr = io.StringIO()
         with patch.dict(os.environ, {"VIBEBATON_ALLOW_REMOTE": "1"}), patch("sys.stderr", new=stderr):
@@ -511,7 +513,9 @@ class TestItem3WebServerCsrfLocksAndErrors(GuidedApiTestCase):
             with self.subTest(host=host), patch.dict(os.environ), patch.object(web_server, "create_server") as create:
                 os.environ.pop("VIBEBATON_ALLOW_REMOTE", None)
                 create.return_value.server_address = ("127.0.0.1", 1)
-                web_server.VibeBatonWebServer(self.repo, host=host, port=0)
+                web_server.VibeBatonWebServer(
+                    self.repo, host=host, port=0, credentials_path=self.credentials_path
+                )
                 create.assert_called_once()
 
     def test_every_response_forbids_framing(self) -> None:
