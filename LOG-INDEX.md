@@ -408,3 +408,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261213-033059-m3-settings-desktop-login | 2026-12-13 | M3 设置页在路由解析前提取桌面口令，保留分组，前端 2830 项通过 | [LOG.md](LOG.md#20261213-033059-m3-settings-desktop-login) | 已自测，待用户验收
 20261212-215557-windows-regression-perf | 2026-12-12 | Windows 全量回归并发实测、跨工作树排队、Git 查询减量和时序修复 | [LOG.md](LOG.md#20261212-215557-windows-regression-perf) | 8465939 连续 3 轮通过，中位 18 分 10 秒，已自测待用户验收
 20261213-032030-windows-regression-main | 2026-12-13 | Windows 全量回归优化合入主线，验证并发调度、工作树隔离与进程回收 | [LOG.md](LOG.md#20261213-032030-windows-regression-main) | 合并自测通过，待用户验收
+20261212-233546-p29-1-run-launch | 2026-12-12 | Phase 29.1 发车（overnight，种子引擎谱系路径）与两次人工接手 | [LOG.md](LOG.md#20261212-233546-p29-1-run-launch) | 见条目
+20261213-042112-p29-1-final-review | 2026-12-13 | Phase 29.1 桌面会话终审通过，合入本地 main（未推送） | [LOG.md](LOG.md#20261213-042112-p29-1-final-review) | 见条目
