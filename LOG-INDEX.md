@@ -400,3 +400,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261212-230123-assistant-desktop-only | 2026-12-12 | 修掉助手接口绕过桌面专属限制的缺口；记下审查发现的其他远端可达路径 | [LOG.md:5663](LOG.md#20261212-230123-assistant-desktop-only) | 765b6e7、8ad0bd1，全量通过
 20261212-studio-overview-reshoot | 2026-12-12 | 重拍施工页截图（替身 CLI 演示运行，放大到节点可读）；三个 Release 已由别处建好 | [LOG.md:5689](LOG.md#20261212-studio-overview-reshoot) | 本条提交
 20261212-233258-p29-1-desktop-session-launch | 2026-12-12 | Phase 29.1 立项：桌面会话；按用户要求改用 VibeBaton 自举运行施工 | [LOG.md:5699](LOG.md#20261212-233258-p29-1-desktop-session-launch) | 本条提交，待发车
+20261212-215557-windows-regression-perf | 2026-12-12 | Windows 全量回归并发实测、跨工作树排队、Git 查询减量和时序修复 | [LOG.md](LOG.md#20261212-215557-windows-regression-perf) | 8465939 连续 3 轮通过，中位 18 分 10 秒，已自测待用户验收
+20261213-032030-windows-regression-main | 2026-12-13 | Windows 全量回归优化合入主线，验证并发调度、工作树隔离与进程回收 | [LOG.md](LOG.md#20261213-032030-windows-regression-main) | 合并自测通过，待用户验收

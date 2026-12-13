@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from tests.timing_diagnostics import Timeline
 from vibebaton.approval_policy import APPROVAL_PRESETS
 from vibebaton.cli_runner import CLIResult
 from vibebaton.config import HotReloadConfig, ProviderConfig
@@ -33,6 +34,7 @@ class TestConflictResolverEngine(unittest.TestCase):
     merged = "features = search, export, alerts\n"
 
     def setUp(self) -> None:
+        self.timing = Timeline()
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.repo = self.root / "repo"
         self.repo.mkdir()
@@ -67,6 +69,7 @@ class TestConflictResolverEngine(unittest.TestCase):
         self.rfc.write_text("Add export and alerts in parallel.\n", encoding="utf-8")
         self.store = StateStore(self.repo / ".baton" / "state.sqlite")
         self.run_id = self.store.create_run(self.repo, self.rfc)
+        self.timing.mark("repository and run created")
         self.milestone_branch = f"milestone/{self.run_id[-6:]}-m1"
         self.worktrees = self.root / "worktrees"
         self.resolver_calls: list[tuple[Path, str]] = []
@@ -121,6 +124,7 @@ class TestConflictResolverEngine(unittest.TestCase):
             provider: ProviderConfig, *, cwd: Path, prompt: str, extra_env: dict[str, str], **kwargs: Any,
         ) -> CLIResult:
             role = extra_env["VIBEBATON_ROLE"]
+            self.timing.mark(f"entered {role} {extra_env.get('VIBEBATON_TASK_ID', '')}")
             output = ""
             if role == "tactical_planner":
                 output = json.dumps(plan)
@@ -129,6 +133,7 @@ class TestConflictResolverEngine(unittest.TestCase):
                 self.assertEqual(features.read_text(encoding="utf-8"), self.base)
                 features.write_text(self.task_edits[extra_env["VIBEBATON_TASK_ID"]], encoding="utf-8")
                 await workers_ready.wait()  # Both branches start from the same base.
+                self.timing.mark("worker barrier passed")
             elif role == "conflict_resolver":
                 self.resolver_calls.append((cwd, prompt))
                 if not leave_markers:
@@ -140,6 +145,7 @@ class TestConflictResolverEngine(unittest.TestCase):
             return CLIResult(status="ok", exit_code=0, stdout=output, stderr="", duration_sec=0, command=[])
 
         with (
+            self.timing.diagnose(self.store, self.run_id), self.timing.engine_steps(),
             patch("vibebaton.engine.invoke_provider", side_effect=invoke_provider),
             patch("vibebaton.engine.run_gate_suite", wraps=run_gate_suite) as gates,
         ):

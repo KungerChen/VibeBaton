@@ -24,6 +24,7 @@ from urllib.request import Request, urlopen
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tests.readiness_fixtures import all_ready_host
+from tests.timing_diagnostics import Timeline
 from tests.test_guided_api import GuidedApiTestCase, _git
 from vibebaton.config import HotReloadConfig
 from vibebaton.db import StateStore
@@ -81,9 +82,12 @@ class TestLineageEndToEnd(GuidedApiTestCase):
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "0",
             "VIBEBATON_DISABLE_PRICING_SYNC": "1", "PYTHONUTF8": "1",
         }))
+        self.timing = Timeline()
+        self.enterContext(self.timing.engine_steps())
         self.threads: dict[str, threading.Thread] = {}
         self.outcomes: dict[str, RunStatus | BaseException] = {}
         super().setUp()
+        self.timing.mark("repository created")
         self.enterContext(all_ready_host())
         script = self.repo / ".baton" / "model_stub.py"
         script.write_text(_MODEL_SCRIPT, encoding="utf-8")
@@ -120,25 +124,33 @@ class TestLineageEndToEnd(GuidedApiTestCase):
                 self.outcomes[run_id] = asyncio.run(engine.execute_run(run_id))
             except BaseException as exc:
                 self.outcomes[run_id] = exc
+            finally:
+                self.timing.mark("engine thread leaving")
 
         thread = threading.Thread(target=run, daemon=True, name=f"engine-{run_id[-6:]}")
         self.threads[run_id] = thread
         thread.start()
-        self.addCleanup(thread.join, timeout=30)
+        self.addCleanup(self._join_engine, run_id, 30)
         return 4242
 
+    def _join_engine(self, run_id: str, timeout: int) -> None:
+        thread = self.threads[run_id]
+        with self.timing.diagnose(self.store, run_id):
+            self.timing.mark(f"join engine t{thread.ident} timeout={timeout}")
+            thread.join(timeout=timeout)
+            self.assertFalse(thread.is_alive(), f"Engine did not settle: {run_id}")
+
     def _request(self, request: Request) -> tuple[int, HTTPMessage, Any]:
-        try:
-            response = urlopen(request, timeout=60)
-        except HTTPError as exc:
-            response = exc
-        with response:
-            return response.status, response.headers, json.loads(response.read())
+        with self.timing.diagnose(self.store):
+            try:
+                response = urlopen(request, timeout=60)
+            except HTTPError as exc:
+                response = exc
+            with response:
+                return response.status, response.headers, json.loads(response.read())
 
     def wait_for_run(self, run_id: str, status: RunStatus = RunStatus.READY_FOR_FINAL_GATE) -> dict[str, Any]:
-        thread = self.threads[run_id]
-        thread.join(timeout=60)
-        self.assertFalse(thread.is_alive(), f"Engine did not settle: {run_id}")
+        self._join_engine(run_id, 60)
         self.assertEqual(self.outcomes.get(run_id), status, self.store.get_run(run_id))
         row = self.store.get_run(run_id)
         self.assertEqual(row["status"], status.value)

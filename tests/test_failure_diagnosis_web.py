@@ -29,6 +29,7 @@ from urllib.request import Request, urlopen
 
 from tests.lineage_fixtures import LineageFixture
 from tests.readiness_fixtures import all_ready_host
+from tests.timing_diagnostics import Timeline
 from tests.test_failure_diagnosis import EngineCliFake, FailedRun, FakeDiagnostician, ready_probe
 from vibebaton import credentials, diagnosis, web_diagnosis
 from vibebaton.db import StateStore
@@ -153,16 +154,26 @@ class DiagnosisApiTests(_RunServerCase):
         query = urlencode({"expected_workspace": json.dumps(source)})
         worker_ready, worker_release, worker_done = threading.Event(), threading.Event(), threading.Event()
         finish = web_diagnosis._finish_in_background
+        timing = Timeline()
+        worker = None
+        released = False
 
         def delayed_finish(*args: Any) -> None:
+            nonlocal worker, released
+            worker = threading.current_thread()
+            timing.mark("diagnosis ready")
             worker_ready.set()
             try:
-                if worker_release.wait(10):
+                released = worker_release.wait(10)
+                if released:
+                    timing.mark("diagnosis writing source")
                     finish(*args)
             finally:
+                timing.mark("diagnosis leaving")
                 worker_done.set()
 
-        with patch.object(web_diagnosis, "_finish_in_background", side_effect=delayed_finish):
+        with (timing.diagnose(self.run.store, run_id),
+              patch.object(web_diagnosis, "_finish_in_background", side_effect=delayed_finish)):
             try:
                 status, started = self.request("POST", f"{self.path}?{query}", {"locale": "en"})
                 self.assertEqual(status, 202, started)
@@ -170,8 +181,13 @@ class DiagnosisApiTests(_RunServerCase):
                 status, switched = self.request("POST", "/api/workspace/select", {"path": str(target)})
                 self.assertEqual(status, 200, switched)
             finally:
+                timing.mark("release after workspace request")
                 worker_release.set()
-            self.assertTrue(worker_done.wait(5), "Diagnosis worker did not finish")
+                if worker is not None:
+                    worker.join(5)
+            self.assertTrue(worker_done.is_set(), "Diagnosis worker did not finish")
+            self.assertFalse(worker.is_alive(), "Diagnosis thread did not exit")
+            self.assertTrue(released, "Diagnosis release exceeded 10s")
 
         source_diagnoses = diagnosis.list_diagnoses(self.run.store, run_id)
         self.assertEqual([(item["diagnosis_id"], item["status"]) for item in source_diagnoses],
