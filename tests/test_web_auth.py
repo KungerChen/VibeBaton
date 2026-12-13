@@ -181,16 +181,19 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
     def test_tunnel_and_tailscale_auth_flow_revocation_and_finalize_boundary(self) -> None:
         run_id = self._seed_ready_lineage_run()
 
-        # Desktop loopback remains zero-auth even after enabling remote_auth.
-        status, _, cfg = self._raw_http(
+        # Enabling remote access issues a desktop session; desktop requests then carry its cookie.
+        status, headers, cfg = self._raw_http(
             "PUT",
             "/api/remote-auth/config",
             body={"enabled": True, "allow_plaintext_lan": False, "allow_remote_finalize": False},
         )
         self.assertEqual(status, 200, cfg)
         self.assertTrue(cfg["enabled"])
+        cookie = headers["set-cookie"]
+        self.assertIn(f"{web_auth.COOKIE_NAME}=", cookie)
+        desktop = {"Cookie": cookie.split(";", 1)[0]}
 
-        # DNS-rebinding Host: evil.example must not bypass loopback exemption.
+        # DNS-rebinding Host: evil.example is not a desktop session and must authenticate.
         st_reb, _, body_reb = self._raw_http("GET", "/api/health", headers={"Host": "evil.example"})
         self.assertEqual(st_reb, 401, body_reb)
         self.assertEqual(body_reb["status"], "auth_required")
@@ -218,7 +221,10 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
 
         # Pair on desktop, log in over HTTPS tunnel, receive HttpOnly SameSite=Strict Secure cookie.
         st_pair, _, pair = self._raw_http(
-            "POST", "/api/remote-auth/pair", body={"base_url": "https://studio.example.com"}
+            "POST",
+            "/api/remote-auth/pair",
+            body={"base_url": "https://studio.example.com"},
+            headers=desktop,
         )
         self.assertEqual(st_pair, 200, pair)
         st_login, hdrs_login, body_login = self._raw_http(
@@ -289,7 +295,7 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
 
         # Desktop enables allow_remote_finalize -> remote finalize call reaches handler (not 403 REMOTE_FINALIZE_DISABLED).
         st_upd, _, _ = self._raw_http(
-            "PUT", "/api/remote-auth/config", body={"allow_remote_finalize": True}
+            "PUT", "/api/remote-auth/config", body={"allow_remote_finalize": True}, headers=desktop
         )
         self.assertEqual(st_upd, 200)
         st_fin2, _, body_fin2 = self._raw_http(
@@ -302,7 +308,7 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
         self.assertIn(st_fin2, (200, 202), body_fin2)
 
         # Revoking all devices on desktop immediately invalidates existing mobile cookie.
-        st_rev, _, body_rev = self._raw_http("POST", "/api/remote-auth/revoke", body={})
+        st_rev, _, body_rev = self._raw_http("POST", "/api/remote-auth/revoke", body={}, headers=desktop)
         self.assertEqual(st_rev, 200, body_rev)
         self.assertGreaterEqual(body_rev["revoked"], 1)
         st_after, _, _ = self._raw_http("GET", "/api/runs", headers=authed_tunnel)

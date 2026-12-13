@@ -27,7 +27,6 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal, InvalidOperation
 from functools import partial
-from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import monotonic
@@ -175,12 +174,15 @@ def _export_sanitized_case_compat(
 
 case_export.export_sanitized_case = _export_sanitized_case_compat
 
+_DESKTOP_LOGIN_PATH = "/api/remote-auth/desktop-login"
+
 # Capture groups are passed to the handler as positional arguments. The full
 # request target, including the query string, remains available in self.path.
 ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/health"), "_get_health"),
     ("GET", re.compile(r"/api/remote-auth/session"), "_get_remote_auth_session"),
     ("POST", re.compile(r"/api/remote-auth/login"), "_post_remote_auth_login"),
+    ("POST", re.compile(_DESKTOP_LOGIN_PATH), "_post_remote_auth_desktop_login"),
     ("POST", re.compile(r"/api/remote-auth/logout"), "_post_remote_auth_logout"),
     ("GET", re.compile(r"/api/remote-auth/config"), "_get_remote_auth_config"),
     ("PUT", re.compile(r"/api/remote-auth/config"), "_put_remote_auth_config"),
@@ -907,9 +909,10 @@ def _expected_workspace_query(query: str) -> tuple[str, int] | None:
 
 
 class _BodyReadError(Exception):
-    def __init__(self, status: int, message: str) -> None:
+    def __init__(self, status: int, message: str, *, code: str | None = None) -> None:
         super().__init__(message)
         self.status = status
+        self.code = code
 
 
 class _SessionIOError(Exception):
@@ -993,6 +996,16 @@ _LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
 
 def _is_loopback_hostname(hostname: str | None) -> bool:
     return hostname is not None and hostname.lower().rstrip(".") in _LOOPBACK_HOSTNAMES
+
+
+def _redact_login_codes(text: str) -> str:
+    """Hide the values of the desktop and pair query parameters, however their names are spelled."""
+
+    def redact(match: re.Match[str]) -> str:
+        name = match.group(1)
+        return f"{name}=REDACTED" if unquote(name).strip().lower() in ("desktop", "pair") else match.group(0)
+
+    return re.sub(r"(?<=[?&;])([^=&;\s]*)=([^&;\s]*)", redact, text)
 
 
 def _allowed_origin(origin: str | None, request_host: str | None = None) -> bool:
@@ -3141,7 +3154,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
         # Polling and SSE would print an access line every few seconds; keep failures unless VIBEBATON_ACCESS_LOG=1.
         if os.environ.get("VIBEBATON_ACCESS_LOG") == "1" or (isinstance(code, int) and code >= 400):
-            super().log_request(code, size)
+            self.log_message('"%s" %s %s', self.requestline, code, size)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        # Access lines and error messages quoting a bad request line both pass through here.
+        super().log_message(format, *(_redact_login_codes(arg) if isinstance(arg, str) else arg for arg in args))
 
     def _send_cors_headers(self) -> None:
         # Never a wildcard: only this server's own origin (or a listed dev origin) may read responses or pass a preflight.
@@ -3235,7 +3252,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         raw_ip = self.client_address[0] if self.client_address else ""
         return web_auth.normalize_ip_address(str(raw_ip))
 
-    def _is_trusted_local_request(self) -> bool:
+    def _is_loopback_direct(self) -> bool:
         if not web_auth.is_loopback_ip(self._client_ip()):
             return False
         if any(self.headers.get(name) is not None for name in _RELAY_HEADERS):
@@ -3248,6 +3265,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except ValueError:
             return False
         return _is_loopback_hostname(hostname)
+
+    def _is_trusted_local_request(self) -> bool:
+        if not self._is_loopback_direct():
+            return False
+        if not self.server.remote_auth.is_enabled():
+            return True
+        session = self._current_remote_session()
+        return session is not None and session["kind"] == "desktop"
 
     def _effective_client_ip(self) -> str:
         client_ip = self._client_ip()
@@ -3265,7 +3290,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         return False
 
     def _transport_allowed(self) -> bool:
-        if self._is_trusted_local_request() or self._is_https_request():
+        if self._is_loopback_direct() or self._is_https_request():
             return True
         host = self.headers.get("Host") or ""
         try:
@@ -3280,16 +3305,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         return self.server.remote_auth.is_enabled() and not self._is_trusted_local_request()
 
     def _cookie_token(self) -> str | None:
-        raw_cookie = self.headers.get("Cookie")
-        if not raw_cookie:
-            return None
-        parsed: SimpleCookie[str] = SimpleCookie()
-        try:
-            parsed.load(raw_cookie)
-        except Exception:
-            return None
-        morsel = parsed.get(web_auth.COOKIE_NAME)
-        return morsel.value if morsel is not None else None
+        # Cookies are kept per host, not per port, so other local apps add theirs to this header.
+        # Read only our pair; browsers list our Path=/ cookie after same-named ones with longer paths.
+        # A client may also split cookies over several Cookie headers.
+        token = None
+        for raw_cookie in self.headers.get_all("Cookie") or []:
+            for pair in raw_cookie.split(";"):
+                name, sep, value = pair.partition("=")
+                if sep and name.strip() == web_auth.COOKIE_NAME:
+                    token = value.strip().strip('"')
+        return token
 
     def _current_remote_session(self) -> dict[str, Any] | None:
         return self.server.remote_auth.verify_session_token(self._cookie_token())
@@ -3326,6 +3351,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         optional: bool = False,
         parse_float: Callable[[str], float | Decimal] = _parse_finite_float,
     ) -> dict[str, Any]:
+        # http.server does not decode chunked bodies; reading one as empty could turn a targeted revoke into
+        # revoke-all, so refuse it before any handler acts on the request.
+        if "Transfer-Encoding" in self.headers and "Content-Length" not in self.headers:
+            raise _BodyReadError(411, "Send the JSON body with a Content-Length header", code="LENGTH_REQUIRED")
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError as exc:
@@ -3384,7 +3413,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         try:
             reason = self._forbidden_reason()
             if reason is not None:
-                self._send_json(403, {"error": reason})
+                # With remote access off, the Host guard can reject desktop login before routing.
+                refusal = {"error": reason}
+                if (
+                    self.command == "POST"
+                    and unquote(self.path.partition("?")[0]) == _DESKTOP_LOGIN_PATH
+                    and not self._is_loopback_direct()
+                ):
+                    self._discard_request_body()
+                    refusal["code"] = "LOCAL_DESKTOP_ONLY"
+                self._send_json(403, refusal)
                 return
             try:
                 target = urlsplit(self.path)
@@ -3412,15 +3450,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                         },
                     )
                     return
+                # Exempt routes are decided before any session lookup.
                 if (
-                    self._remote_auth_required()
-                    and handler_name
+                    handler_name
                     not in (
                         "_get_health",
                         "_get_remote_auth_session",
                         "_post_remote_auth_login",
+                        "_post_remote_auth_desktop_login",
                         "_post_remote_auth_logout",
                     )
+                    and self._remote_auth_required()
                 ):
                     if not self._transport_allowed():
                         self._send_json(
@@ -3463,7 +3503,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": "Route not found"})
         except _BodyReadError as exc:
             self.close_connection = True
-            self._send_json(exc.status, {"error": str(exc)})
+            self._send_json(exc.status, {"error": str(exc), **({"code": exc.code} if exc.code else {})})
         except _UnsupportedMediaType as exc:
             self._send_json(415, {"error": str(exc)})
         except (_BadRequest, diagnosis.DiagnosisError) as exc:
@@ -3551,6 +3591,27 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             },
         )
 
+    def _read_login_body(self) -> tuple[str, str]:
+        payload = self._read_json_body()
+        code = payload.get("code")
+        if not isinstance(code, str) or not code.strip():
+            raise _BadRequest("code must be a non-empty string")
+        label = payload.get("device_label", "")
+        if not isinstance(label, str):
+            raise _BadRequest("device_label must be a string")
+        return code, label
+
+    def _send_login_rate_limit(self, exc: web_auth.AuthRateLimitedError) -> None:
+        self._send_json(
+            429,
+            {"error": str(exc), "code": "AUTH_RATE_LIMITED", "retry_after_sec": exc.retry_after_sec},
+            extra_headers={"Retry-After": str(exc.retry_after_sec)},
+        )
+
+    def _send_login_success(self, raw_token: str, meta: dict[str, Any]) -> None:
+        cookie = self.server.remote_auth.format_session_cookie(raw_token, secure=self._is_https_request())
+        self._send_json(200, {"authenticated": True, "session": meta}, extra_headers={"Set-Cookie": cookie})
+
     def _post_remote_auth_login(self) -> None:
         if not self._transport_allowed():
             self._send_json(
@@ -3561,13 +3622,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 },
             )
             return
-        payload = self._read_json_body()
-        code = payload.get("code")
-        if not isinstance(code, str) or not code.strip():
-            raise _BadRequest("code must be a non-empty string")
-        label = payload.get("device_label", "")
-        if not isinstance(label, str):
-            raise _BadRequest("device_label must be a string")
+        code, label = self._read_login_body()
         try:
             raw_token, meta = self.server.remote_auth.exchange_pairing_code(
                 code,
@@ -3575,31 +3630,62 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 device_label=label,
             )
         except web_auth.AuthRateLimitedError as exc:
-            self._send_json(
-                429,
-                {
-                    "error": str(exc),
-                    "code": "AUTH_RATE_LIMITED",
-                    "retry_after_sec": exc.retry_after_sec,
-                },
-                extra_headers={"Retry-After": str(exc.retry_after_sec)},
-            )
+            self._send_login_rate_limit(exc)
             return
         except web_auth.InvalidPairingCodeError as exc:
             self._send_json(401, {"error": str(exc), "code": "INVALID_PAIRING_CODE"})
             return
-        cookie = self.server.remote_auth.format_session_cookie(raw_token, secure=self._is_https_request())
-        self._send_json(200, {"authenticated": True, "session": meta}, extra_headers={"Set-Cookie": cookie})
+        self._send_login_success(raw_token, meta)
+
+    def _post_remote_auth_desktop_login(self) -> None:
+        if not self._is_loopback_direct():
+            self._discard_request_body()
+            self._send_json(
+                403,
+                {"error": "Desktop login requires a direct loopback connection.", "code": "LOCAL_DESKTOP_ONLY"},
+            )
+            return
+        code, label = self._read_login_body()
+        try:
+            raw_token, meta = self.server.remote_auth.exchange_desktop_code(
+                code,
+                client_ip=self._client_ip(),
+                desktop_code_path=web_auth.resolve_desktop_code_path(self.server.credentials_path),
+                device_label=label,
+            )
+        except web_auth.AuthRateLimitedError as exc:
+            self._send_login_rate_limit(exc)
+            return
+        except web_auth.InvalidDesktopCodeError as exc:
+            self._send_json(401, {"error": str(exc), "code": "INVALID_DESKTOP_CODE"})
+            return
+        self._send_login_success(raw_token, meta)
 
     def _post_remote_auth_logout(self) -> None:
-        self.server.remote_auth.revoke_session_token(self._cookie_token())
+        try:
+            self.server.remote_auth.revoke_session_token(self._cookie_token())
+        except web_auth.CannotRevokeCurrentSessionError as exc:
+            self._send_json(409, {"error": str(exc), "code": "CANNOT_REVOKE_CURRENT_SESSION"})
+            return
         cookie = self.server.remote_auth.format_session_cookie("", secure=self._is_https_request(), clear=True)
         self._send_json(200, {"authenticated": False}, extra_headers={"Set-Cookie": cookie})
+
+    def _snapshot_with_current(
+        self, snapshot: dict[str, Any], *, issued_session_id: str | None = None
+    ) -> dict[str, Any]:
+        # The manager verifies the cookie digest and exposes only the corresponding public ID.
+        current_id = issued_session_id
+        if current_id is None:
+            current_id = self.server.remote_auth.session_id_for_snapshot(self._cookie_token())
+        for session in snapshot["sessions"]:
+            session["current"] = session["session_id"] == current_id
+        return snapshot
 
     def _get_remote_auth_config(self) -> None:
         port = int(self.server.server_address[1])
         bound_host = str(getattr(self.server, "bound_host", "127.0.0.1"))
-        self._send_json(200, self.server.remote_auth.get_config_snapshot(port=port, bound_host=bound_host))
+        snapshot = self.server.remote_auth.get_config_snapshot(port=port, bound_host=bound_host)
+        self._send_json(200, self._snapshot_with_current(snapshot))
 
     def _put_remote_auth_config(self) -> None:
         payload = self._read_json_body()
@@ -3615,14 +3701,25 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 raise _BadRequest(f"{name} must be a boolean")
         port = int(self.server.server_address[1])
         bound_host = str(getattr(self.server, "bound_host", "127.0.0.1"))
-        snapshot = self.server.remote_auth.update_config(
+        was_desktop = self._is_trusted_local_request()
+        snapshot, issued = self.server.remote_auth.update_config(
             enabled=enabled,
             allow_plaintext_lan=allow_plaintext_lan,
             allow_remote_finalize=allow_remote_finalize,
             port=port,
             bound_host=bound_host,
+            issue_desktop_on_enable=was_desktop,
         )
-        self._send_json(200, snapshot)
+        headers = {}
+        issued_session_id = None
+        if issued is not None:
+            raw_token, meta = issued
+            headers["Set-Cookie"] = self.server.remote_auth.format_session_cookie(
+                raw_token, secure=self._is_https_request()
+            )
+            issued_session_id = meta["session_id"]
+        snapshot = self._snapshot_with_current(snapshot, issued_session_id=issued_session_id)
+        self._send_json(200, snapshot, extra_headers=headers)
 
     def _post_remote_auth_pair(self) -> None:
         if not self.server.remote_auth.is_enabled():
@@ -3654,16 +3751,18 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         session_id = payload.get("session_id")
         if session_id is not None and not isinstance(session_id, str):
             raise _BadRequest("session_id must be a string")
-        removed = self.server.remote_auth.revoke_sessions(session_id or None)
+        token = self._cookie_token()
+        try:
+            removed = self.server.remote_auth.revoke_sessions(
+                session_id or None, keep_token_sha256=web_auth.hash_session_token(token) if token else None
+            )
+        except web_auth.CannotRevokeCurrentSessionError as exc:
+            self._send_json(409, {"error": str(exc), "code": "CANNOT_REVOKE_CURRENT_SESSION"})
+            return
         port = int(self.server.server_address[1])
         bound_host = str(getattr(self.server, "bound_host", "127.0.0.1"))
-        self._send_json(
-            200,
-            {
-                "revoked": removed,
-                **self.server.remote_auth.get_config_snapshot(port=port, bound_host=bound_host),
-            },
-        )
+        snapshot = self.server.remote_auth.get_config_snapshot(port=port, bound_host=bound_host)
+        self._send_json(200, {"revoked": removed, **self._snapshot_with_current(snapshot)})
 
     def _get_presets(self) -> None:
         summaries = presets.list_presets()
@@ -6941,6 +7040,8 @@ def create_server(
         Path(assistant_profile_path).expanduser().absolute()
         if assistant_profile_path is not None else default_profile_path(local_assistant_config_path)
     )
+    # Read remote access state before binding, so a refusal leaves no listening socket behind.
+    remote_auth = web_auth.RemoteAuthManager(web_auth.resolve_remote_auth_path(local_credentials_path))
 
     server = _CanvasHTTPServer((host, port))
     server.bound_host = host
@@ -6958,7 +7059,7 @@ def create_server(
     server.provider_probe_cache = _PROCESS_PROVIDER_PROBES if provider_probe is None else _ProviderProbeCache()
     server.pricing_fetcher = pricing_fetcher
     server.folder_picker = folder_picker
-    server.remote_auth = web_auth.RemoteAuthManager(web_auth.resolve_remote_auth_path(local_credentials_path))
+    server.remote_auth = remote_auth
     return server
 
 
@@ -6982,7 +7083,13 @@ class VibeBatonWebServer:
         bind_host = host.strip()
         bind_host = bind_host[1:-1] if bind_host.startswith("[") and bind_host.endswith("]") else bind_host
         resolved_cred_path = credentials.default_credentials_path(credentials_path).resolve()
-        remote_auth_enabled = web_auth.RemoteAuthManager(web_auth.resolve_remote_auth_path(resolved_cred_path)).is_enabled()
+        try:
+            remote_auth_enabled = web_auth.RemoteAuthManager(
+                web_auth.resolve_remote_auth_path(resolved_cred_path)
+            ).is_enabled()
+        except web_auth.UnreadableRemoteAuthError as exc:
+            # baton ui ends with the message instead of a traceback.
+            raise SystemExit(f"Error: {exc}") from exc
         if not _is_loopback_hostname(bind_host):
             if remote_auth_enabled:
                 print(

@@ -14,7 +14,7 @@ from unittest.mock import patch
 from tests import test_assistant_cards_api as cards_api
 from tests import test_web_auth as remote_auth_tests
 from tests.test_guided_api import GuidedApiTestCase
-from vibebaton import web_server
+from vibebaton import web_auth, web_server
 from vibebaton.assistant_actions import ACTIONS
 
 # A request relayed by a proxy on this machine is not the local desktop, whoever sent it.
@@ -156,14 +156,22 @@ class PairedRemoteAssistantTests(GuidedApiTestCase):
     _raw_http = remote_auth_tests.WebServerRemoteAuthTests._raw_http
 
     def test_a_paired_session_cannot_rewrite_the_assistant_key_or_probe(self) -> None:
-        status, _, body = self._raw_http(
+        status, headers, body = self._raw_http(
             "PUT", "/api/remote-auth/config",
             body={"enabled": True, "allow_plaintext_lan": False, "allow_remote_finalize": False},
         )
         self.assertEqual(status, 200, body)
+        cookie = headers["set-cookie"]
+        self.assertIn(f"{web_auth.COOKIE_NAME}=", cookie)
+        desktop = {"Cookie": cookie.split(";", 1)[0]}
         tunnel = {"X-Forwarded-For": "203.0.113.10", "X-Forwarded-Proto": "https", "Host": "studio.example.com",
                   "Origin": "https://studio.example.com"}
-        status, _, pair = self._raw_http("POST", "/api/remote-auth/pair", body={"base_url": "https://studio.example.com"})
+        status, _, pair = self._raw_http(
+            "POST",
+            "/api/remote-auth/pair",
+            body={"base_url": "https://studio.example.com"},
+            headers=desktop,
+        )
         self.assertEqual(status, 200, pair)
         status, headers, body = self._raw_http(
             "POST", "/api/remote-auth/login", body={"code": pair["pairing_code"], "device_label": "phone"},

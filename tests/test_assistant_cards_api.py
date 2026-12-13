@@ -50,6 +50,11 @@ class AssistantCardApiTests(unittest.TestCase):
         self.addCleanup(thread.join, 5)
         self.addCleanup(self.server.shutdown)
 
+    def _isolate_switch_timing(self) -> None:
+        # Exercise the real locks, config reload and store swap on the non-Git path.
+        # Starting Git processes inside the wait can consume the entire deadlock timeout.
+        self.enterContext(patch.object(web_server, "is_git_repository", return_value=False))
+
     def request(
         self, method: str, path: str, body: dict[str, object] | None = None,
         *, headers: dict[str, str] | None = None,
@@ -123,7 +128,19 @@ class AssistantCardApiTests(unittest.TestCase):
         self.assertEqual(status, 200, restored)
         self.assertEqual(restored["run"]["repo_path"], str(self.repo_a))
 
+    def test_switch_rebinds_store_and_reports_the_target_git_checkout(self) -> None:
+        generation = self.server.workspace_generation
+        status, selected = self.request("POST", "/api/workspace/select", {"path": str(self.repo_b)})
+        self.assertEqual(status, 200, selected)
+        self.assertEqual(selected["path"], str(self.repo_b))
+        self.assertEqual(selected["generation"], generation + 1)
+        self.assertTrue(selected["is_git_repo"])
+        self.assertTrue(selected["has_commits"])
+        self.assertEqual(selected["branch"], "main")
+        self.assertEqual(self.server.store.db_path, self.repo_b / ".baton" / "state.sqlite")
+
     def test_bound_run_report_allows_control_and_workspace_switch_during_response_write(self) -> None:
+        self._isolate_switch_timing()
         source = self.request("GET", "/api/guided/session")[1]["workspace"]
         route = _bound_route(f"/api/runs/{self.run_id}/report", source)
         control = _bound_route(f"/api/runs/{self.run_id}/control", source)
@@ -164,6 +181,7 @@ class AssistantCardApiTests(unittest.TestCase):
         self.assertEqual(store_b.get_run(self.run_id)["status"], RunStatus.RUNNING.value)
 
     def test_bound_case_export_keeps_its_store_and_configuration_during_workspace_switch(self) -> None:
+        self._isolate_switch_timing()
         source = self.request("GET", "/api/guided/session")[1]["workspace"]
         route = _bound_route(f"/api/runs/{self.run_id}/case-export", source)
         store_a, config_a = self.server.store, self.server.loader.current
@@ -302,6 +320,7 @@ class AssistantCardApiTests(unittest.TestCase):
             restore.assert_called_once_with(self.repo_b, stash_sha)
 
     def test_bound_diagnosis_followup_allows_control_and_workspace_switch_while_waiting_for_model(self) -> None:
+        self._isolate_switch_timing()
         # An unscoped store can return runs whose recorded checkout differs from the selected workspace.
         store_a = StateStore(self.server.store.db_path)
         self.server.store = store_a
@@ -367,6 +386,7 @@ class AssistantCardApiTests(unittest.TestCase):
         return store_a, store_b
 
     def test_bound_manual_diagnosis_rejects_a_switch_before_capturing_the_store(self) -> None:
+        self._isolate_switch_timing()
         store_a, store_b = self._same_id_failed_runs()
         before_a, before_b = (store.get_events(self.run_id, limit=-1) for store in (store_a, store_b))
         workspace = {"path": str(self.repo_a), "generation": self.server.workspace_generation}
@@ -398,6 +418,7 @@ class AssistantCardApiTests(unittest.TestCase):
         self.assertEqual(store_b.get_events(self.run_id, limit=-1), before_b)
 
     def test_bound_manual_diagnosis_keeps_its_store_during_a_provider_probe(self) -> None:
+        self._isolate_switch_timing()
         store_a, store_b = self._same_id_failed_runs()
         before_b = store_b.get_events(self.run_id, limit=-1)
         other_run_id = store_a.create_run(self.repo_a, self.repo_a / "README.md")
@@ -744,6 +765,7 @@ class AssistantCardApiTests(unittest.TestCase):
         self.assertEqual(guided_session.load_session(self.repo_a), drafts[self.repo_a])
 
     def test_guided_write_finishes_before_a_switch_can_reuse_the_same_path(self) -> None:
+        self._isolate_switch_timing()
         for method, route in (("PUT", "/api/guided/session"), ("POST", "/api/guided/session/reset")):
             with self.subTest(method=method):
                 source = self.request("GET", "/api/guided/session")[1]["workspace"]

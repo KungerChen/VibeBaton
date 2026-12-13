@@ -998,25 +998,200 @@ reassignment to a non-cooling, non-exhausted provider.
 ## Remote Access Authentication & Authorization Boundaries
 
 When `remote_auth.enabled` is true in per-device `remote_auth.json` (stored
-beside `credentials.json`), Studio continues serving trusted local loopback
-desktop requests (loopback TCP peer, loopback `Host`, and neither
-`X-Forwarded-For` nor `X-Forwarded-Host`) without login, while every non-loopback
-or forwarded request is subject to transport encryption rules and session
-authentication (`vb_remote_session` `HttpOnly; SameSite=Strict` cookie storing a
-SHA-256 hash on disk). Direct plaintext LAN HTTP returns `403
+beside `credentials.json`), only a direct loopback request that also carries a
+desktop session counts as the desktop. `_is_loopback_direct()` checks the
+transport: the TCP peer is loopback, `Host` is a loopback hostname, and none of
+`X-Forwarded-For`, `X-Forwarded-Host`, `Forwarded` or `X-Real-IP` is present.
+`_is_trusted_local_request()` is true when `_is_loopback_direct()` is true and
+either remote access is disabled or the request carries a valid session whose
+`kind` is `desktop`. With remote access enabled, a loopback request without a
+desktop session is not the desktop: protected routes return `401 AUTH_REQUIRED`
+and desktop-only routes return `403 LOCAL_DESKTOP_ONLY`. A desktop session
+presented on a forwarded or non-loopback request is only an authenticated
+remote session. Every non-loopback or forwarded request is subject to transport
+encryption rules and session authentication (`vb_remote_session` `HttpOnly;
+SameSite=Strict` cookie storing a SHA-256 hash on disk). The transport check
+passes every direct loopback request, so the login page and desktop login work
+before a session exists. Direct plaintext LAN HTTP returns `403
 PLAINTEXT_LAN_DISABLED` until explicitly enabled in Desktop Settings; HTTPS
 tunnels (`X-Forwarded-Proto: https` from a loopback peer) and Tailscale
-addresses (`100.64.0.0/10` / `.ts.net`) are allowed by default.
+addresses (`100.64.0.0/10` / `.ts.net`) are allowed by default. Browsers send
+every cookie of the host whatever its port, so the server reads only the
+`vb_remote_session` pair from the `Cookie` headers (every such header in
+order, the last pair winning; exact name, surrounding whitespace and double
+quotes ignored); the names and format of other cookies do not affect it.
+Endpoints that take a JSON body require `Content-Type: application/json`
+(`415`), at most 8 MiB (`413`) and a `Content-Length`: a body sent with
+`Transfer-Encoding` and no `Content-Length` is refused with
+`411 {"error": string, "code": "LENGTH_REQUIRED"}` before anything runs.
 
 | Method and route | Audience | Contract |
 | --- | --- | --- |
 | `GET /api/remote-auth/session` | Public | Returns `{auth_required, authenticated, transport_allowed, is_remote, allow_remote_finalize, session?}`. |
 | `POST /api/remote-auth/login` | Public (transport allowed) | Body `{code, device_label?}`. Exchanges a 12-character one-time pairing code for a `Set-Cookie` session; rate-limits after 3 bad attempts per IP with `429 AUTH_RATE_LIMITED` + `Retry-After`. |
-| `POST /api/remote-auth/logout` | Public | Clears `vb_remote_session` cookie and revokes that session hash. |
-| `GET /api/remote-auth/config` | Desktop loopback only | Returns flags, bound host/port, discovered Tailscale/LAN URLs, active device list (`session_id`, `label`, timestamps). Remote callers receive `403 LOCAL_DESKTOP_ONLY`. |
-| `PUT /api/remote-auth/config` | Desktop loopback only | Updates `{enabled?, allow_plaintext_lan?, allow_remote_finalize?}`. |
+| `POST /api/remote-auth/desktop-login` | Public (direct loopback only) | Body `{code, device_label?}`. Exchanges a one-time desktop code for a `Set-Cookie` desktop session; see [Desktop login](#desktop-login). |
+| `POST /api/remote-auth/logout` | Public | Revokes the caller's `remote` session and clears the `vb_remote_session` cookie. A desktop session cannot log itself out: `409 CANNOT_REVOKE_CURRENT_SESSION`, nothing changes and no cookie is set. |
+| `GET /api/remote-auth/config` | Desktop loopback only | Returns flags, bound host/port, discovered Tailscale/LAN URLs, and active devices (`session_id`, `kind`, `label`, timestamps, `current`). Remote callers receive `403 LOCAL_DESKTOP_ONLY`. |
+| `PUT /api/remote-auth/config` | Desktop loopback only | Updates `{enabled?, allow_plaintext_lan?, allow_remote_finalize?}`. Each transition from disabled to enabled issues a fresh desktop session and returns `Set-Cookie`. |
 | `POST /api/remote-auth/pair` | Desktop loopback only | Optional `{base_url}`. Generates a fresh 5-minute pairing code, URL (`?pair=...`), and pure-stdlib SVG QR string (`qr_svg`). Requires `enabled=true`. |
-| `POST /api/remote-auth/revoke` | Desktop loopback only | Optional `{session_id}`. Revokes one or all active remote device sessions. |
+| `POST /api/remote-auth/revoke` | Desktop loopback only | Optional `{session_id}`. Revokes the specified session or all `remote` sessions and discards any pending pairing code. Targeting the caller's desktop session returns `409 CANNOT_REVOKE_CURRENT_SESSION` without changes. |
+
+`PUT /api/remote-auth/config` returns the same snapshot as
+`GET /api/remote-auth/config`. When a trusted local request changes `enabled`
+from `false` to `true`, the response sets a new 30-day desktop cookie and marks
+only the new session `current: true`, even if the caller already has a desktop
+cookie. The previous session remains valid until expiry or revocation.
+Repeating `enabled: true` while already enabled keeps the current session and
+returns no `Set-Cookie`. The flag changes and the new desktop session are
+written to `remote_auth.json` in one atomic replacement. If that write fails,
+the response is `500` without `Set-Cookie` and neither the file nor the
+server's state changes, so the same request can be retried.
+
+### Read and write failures
+
+The server reads `remote_auth.json` before it opens its port. A missing file
+means remote access is off with no sessions. If the file exists but cannot be
+read (the server retries for well under a second, for example while a virus
+scanner holds it) or does not contain a JSON object, the server refuses to
+start with a message that names the file: starting with remote access off would
+treat every local request as this computer, and the next save would erase all
+paired devices. Waiting and starting again usually helps; deleting the file
+turns remote access off and unpairs all devices. Invalid entries inside a valid
+object are skipped, including an entry whose `token_sha256` is not 64 lowercase
+hex digits or whose `created_at`, `last_seen_at` or `expires_at` is not a finite
+number. A later re-read for an unknown token never fails a request
+and an unreadable or invalid file changes nothing; an unreadable one is tried
+again on the next unknown token.
+
+Requests whose purpose is a change (`PUT /api/remote-auth/config`,
+`POST /api/remote-auth/login`, `POST /api/remote-auth/desktop-login`,
+`POST /api/remote-auth/logout`, `POST /api/remote-auth/revoke`) write
+`remote_auth.json` in one atomic replacement and build their response without
+writing again. A replacement refused because another program holds the file
+open is retried for a fraction of a second; a temporary file is removed only
+if it never replaced the target. If that write fails they return `500` without `Set-Cookie` and
+change nothing, so the same request gives the intended answer once the disk is
+writable again; the one exception is a spent desktop code (see
+[Desktop login codes](#desktop-login-codes)). Pairing codes and failure
+counters live only in memory. Bookkeeping that rides on other requests,
+refreshing `last_seen_at` at most once a minute and dropping expired sessions,
+is best effort: when it cannot be written the server keeps its previous state
+and answers exactly as it would have after a successful write, and an expired
+session is rejected either way. Routes that need no session
+(`GET /api/health`, `GET /api/remote-auth/session`, `POST /api/remote-auth/login`,
+`POST /api/remote-auth/desktop-login`, `POST /api/remote-auth/logout`) are
+recognized before any session is looked up.
+
+### Desktop sessions
+
+A session has `session_id`, `kind`, `label`, `created_at`, `last_seen_at` and
+`expires_at`. `kind` is `"desktop"` or `"remote"`; a session stored before
+this field existed loads as `"remote"` and is written with its `kind` on the
+next save. Pairing login (`POST /api/remote-auth/login`) issues a `remote`
+session. Desktop sessions live in the same `remote_auth.json`, use the same
+`vb_remote_session` cookie, and expire after 30 days like remote sessions. A
+desktop `session_id` starts with `dsk-`; its default label is `This computer`,
+and a non-blank `device_label` replaces the default (trimmed, at most 120
+characters). Only the SHA-256 digest of the token is stored, never the token
+itself. A desktop session counts as the desktop only on a direct loopback
+request; the same cookie on any other request is a remote session. Disabling
+remote access keeps stored sessions, so an unexpired desktop session works
+again when remote access is re-enabled. When a request carries a token the
+server does not know and `remote_auth.json` has changed since the server last
+read or wrote it, the server re-reads the file and adds the sessions it does
+not know, without changing its own sessions, flags, failure counters or pending
+pairing code. Known limitation: several Studio instances sharing a credentials
+directory each write their whole state to `remote_auth.json`, so the last
+writer wins and a session issued or revoked in one instance can be lost or
+brought back by another instance's later save.
+
+### Desktop login
+
+`POST /api/remote-auth/desktop-login` exchanges a desktop code for a desktop
+session. It requires no existing session, but only a direct loopback request may
+call it. It also works while remote access is disabled: the session is stored
+and becomes usable when remote access is enabled.
+
+| Status | Body | Condition |
+| --- | --- | --- |
+| `200` | `{"authenticated": true, "session": {"session_id": "dsk-...", "kind": "desktop", "label": "This computer", "created_at", "expires_at"}}` and `Set-Cookie: vb_remote_session=...` | The code was valid and unused; the file is consumed. |
+| `400` | `{"error": string}` | The body is not an object, `code` is missing, not a string, or blank, or `device_label` is not a string. |
+| `401 INVALID_DESKTOP_CODE` | `{"error": string, "code": "INVALID_DESKTOP_CODE"}` | The code is wrong, expired, or already used, or the code file is absent or malformed. |
+| `403 LOCAL_DESKTOP_ONLY` | `{"error": string, "code": "LOCAL_DESKTOP_ONLY"}` | The request is not a direct loopback request. |
+| `411 LENGTH_REQUIRED` | `{"error": string, "code": "LENGTH_REQUIRED"}` | The body was sent with `Transfer-Encoding` and no `Content-Length`. |
+| `413` | `{"error": string}` | The body is larger than 8 MiB. |
+| `415` | `{"error": string}` | `Content-Type` is missing or not `application/json`. |
+| `429 AUTH_RATE_LIMITED` | `{"error": string, "code": "AUTH_RATE_LIMITED", "retry_after_sec": integer}` and `Retry-After` | The code is not accepted and too many failed codes came from this client IP. |
+| `500` | `{"error": "Internal server error"}` | The code file lock could not be taken (another process held `.desktop_login.json.lock` until the wait ran out) or the code file could not be read or deleted: nothing is issued or counted and the code stays valid for a retry. Or saving the session failed after the code was deleted: the code is spent; request a new code. No `Set-Cookie` either way. |
+
+Invalid desktop codes share the per-IP failure counter used by pairing login.
+Exponential backoff starts at the third failure. A valid desktop code bypasses
+backoff and resets the counter, so callers sharing the desktop's address cannot
+lock it out by sending wrong codes. A wrong, missing or expired code during
+backoff receives `429`. Pairing login checks the backoff first. The session
+cookie has `HttpOnly; SameSite=Strict` and adds `Secure` for HTTPS requests.
+
+### Desktop login codes
+
+`web_auth.issue_desktop_code(credentials_path)` creates a new one-time code and
+returns the secret once; it is not persisted in plaintext. `desktop_login.json`
+beside `credentials.json` contains only
+`{"code_sha256": <SHA-256 hex digest>, "expires_at": <Unix seconds>}` and is
+created with mode `0o600` on POSIX and inherits the credentials directory ACL
+on Windows, replacing any earlier code. The launcher and server use an empty
+`.desktop_login.json.lock` file in the same directory to serialize replacement
+and redemption across processes; while a redemption waits for that lock, other
+requests are not held up. A code expires 120 seconds after issue.
+The server deletes the matching code file before issuing the session, so a
+code can never be redeemed twice: if the file cannot be deleted, no session is
+issued and the code stays valid. If saving the session fails after the delete,
+the code is spent and the new session stays out of the active list and later
+saves. The server deletes expired or malformed files when it can (they are
+rejected either way) and leaves an unexpired file in place after a wrong code.
+
+### Revocation and configuration snapshot
+
+`GET /api/remote-auth/config` lists active sessions in `sessions`; each item has
+`session_id`, `kind`, `label`, `created_at`, `last_seen_at`, `expires_at` and
+`current`. `current` is `true` only for the session that made the request and
+`false` for every other item, including all items when no valid cookie is
+present. Building the snapshot and marking `current` are read-only operations.
+Configuration changes and revocations remove already expired entries in the
+same write as the change. If a session expires during that write, the response
+omits it and leaves cleanup to a later write.
+
+`POST /api/remote-auth/revoke` returns `200` with `revoked` (the number of
+active sessions revoked) followed by the same keys as `GET /api/remote-auth/config`.
+Cleanup of expired entries does not increase `revoked`.
+Every `200` response invalidates any unused pairing code, including when an
+unknown ID yields `revoked: 0`. An omitted or empty `session_id` removes all
+`remote` sessions and keeps desktop sessions. A specific ID targets one session
+of either kind. With remote access disabled, a direct loopback caller can
+revoke its own `remote` session. Targeting the caller's desktop session returns
+`409 {"error": string, "code": "CANNOT_REVOKE_CURRENT_SESSION"}` and changes
+nothing. A failed revocation write returns `500` and preserves the sessions
+and any pending pairing code. The caller can retry the same request.
+
+### Opening Studio on the desktop
+
+HTTP access logs (error responses, and every request with
+`VIBEBATON_ACCESS_LOG=1`) replace the values of the `desktop` and `pair` query
+parameters with `REDACTED`; the path, other parameters and the status code are
+kept. Parameter names are matched after percent-decoding and ignoring case,
+with `&` or `;` as separators, and the same applies to error messages that
+quote a malformed request line. This keeps desktop and pairing codes out of
+those logs.
+
+When remote access is enabled, `baton ui` creates a desktop code before opening
+the automatic window and opens `<url>/?desktop=<code>`; when remote access is
+disabled it opens the plain URL. With `--no-open` it creates no code and prints
+a hint to run `baton open` on this computer. `baton open` takes `--port`
+(default `7860`) and `--app`, creates a desktop code, and opens
+`http://127.0.0.1:<port>/?desktop=<code>` the same way `baton ui` opens its
+window. Studio removes `desktop` from the address bar, exchanges the code at
+`POST /api/remote-auth/desktop-login`, and continues; a code that cannot be
+exchanged leaves the login page to explain the next step. The code file is
+written beside the credentials, so only the same local user can create one.
 
 Host OS & admin mutations (`POST /api/credentials`, `POST /api/cli-registry/install`,
 `POST /api/cli-registry/login`, `/api/workspace/browse`, `/api/workspace/select`,
@@ -1031,9 +1206,16 @@ two actions whose HTTP routes are desktop-only, before any replay and without ch
 the card, which the desktop can still confirm. The `refresh` and `dismiss` routes refuse
 such a card the same way. Other cards run for a paired session. A request counts as
 remote when it carries `X-Forwarded-For`, `X-Forwarded-Host`, `Forwarded` or `X-Real-IP`,
-whatever its peer address. A proxy on the same machine that adds none of these and
-presents a loopback `Host` is indistinguishable from the desktop; do not put Studio
-behind such a proxy.
+whatever its peer address. While remote access is enabled, a proxy on the same
+machine that adds none of these and presents a loopback `Host` cannot obtain a
+desktop session on its own; it is treated as a remote request and needs a
+session like any other remote client.
+
+Remote access is the only session authentication layer. When it is disabled,
+exposing the port through a tunnel or proxy gives no protection: Studio does
+not authenticate clients, and its Host and origin checks are not access
+control.
+
 While `allow_remote_finalize`
 remains `false` (the default), remote callers receive `403
 REMOTE_FINALIZE_DISABLED` for `POST /api/runs/{id}/finalize` (`action: "approve"`)

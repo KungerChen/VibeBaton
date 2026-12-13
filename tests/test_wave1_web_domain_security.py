@@ -424,6 +424,11 @@ class TestItem2SymlinkAndPathTraversal(GuidedApiTestCase):
 class TestItem3WebServerCsrfLocksAndErrors(GuidedApiTestCase):
     """Defect 3: Empty-body CSRF, Sec-Fetch-Site, read-only GET /api/lineup-profiles, locks & error handling."""
 
+    def setUp(self) -> None:
+        super().setUp()
+        # Constructors without credentials_path must also start with remote access off.
+        self.enterContext(patch.object(Path, "home", return_value=self.credentials_path.parent))
+
     def test_empty_body_non_json_content_type_rejected_415_while_omitted_ct_succeeds(self) -> None:
         # Omitted Content-Type with empty body on optional-body POST still works
         req_ok = Request(

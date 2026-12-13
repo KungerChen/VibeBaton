@@ -5708,3 +5708,40 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 各角色的主模型在此之前已经是：规划 `claude_sub:fable@high`、里程碑评审 `codex_sub:gpt-6.3-astra@xhigh`、核心执行 `codex_sub:gpt-6.3-astra@high`、微审 `agy_sub:gemini-4-neon@medium`、头脑风暴与终审 `agy_sub:gemini-4-carbon@high`、批量 `dsh_opencode:deepseek-v4.1-flash@max`，没有动。
   - 没有改的：随产品发布的预设（`presets/*.baton.json`）、已提交的 `.baton/baton.toml` 与 `baton.example.toml` 里的默认值仍是 GPT-6.2；本机「上次使用的阵容」里还有 `gpt-6.2-sol@max`，这次发车不使用它。
 - **发车做法**：见本条之后的发车记录。发车后运行期间不往 `main` 提交。
+
+<a id="20261213-003547-m1-desktop-session-gate"></a>
+### [20261213-003547-m1-desktop-session-gate] Phase 29.1 M1 门禁复修
+
+- 2026-12-13 00:35 PST，分支 `baton/9e76e0/ms-m1-backend-desktop-session`，起点 `c9a0fa8`。按 M1 返修要求处理监听安全和助手并发测试，不改服务端、用户配置或门禁脚本。
+- `tests/test_wave1_web_domain_security.py` 的监听用例省略凭据路径时读到了已开启远程访问的用户配置，三个非回环地址均未抛出预期异常。给该测试类提供临时主目录，保留用例正文。新增 `tests/test_desktop_session.py` 回归，验证默认目录开启远程访问时，显式指定的空目录仍须单独授权监听。
+- `tests/test_assistant_cards_api.py` 的两个并发用例单跑通过，线程采样显示切换工作区时在等 Git 子进程。六个有并发等待的切换用例按非 Git 工作区运行，保留原超时、HTTP 请求、锁、配置重载、数据库切换及草稿断言。另用真实 Git 仓库检查切换后的分支、提交状态、工作区代次和数据库路径。
+- 对照实验给每次后台 Git 调用增加 0.8 秒延迟。基线两个用例共调用 35 次，诊断追问报错，草稿保存与重置均返回 500。相同条件下工作树版本的两个用例在 2.914 秒内通过，后台 Git 调用为零。
+- 按 `.baton/00_RFC.md` 的 M1 命令执行 `python scripts/run_tests_parallel.py test_desktop_session test_web_auth test_assistant_remote_boundary test_wave1_web_domain_security test_web_server test_stdlib_only test_no_console_window test_assistant_cards_api`，8 个模块、209 项测试首轮通过，耗时 93.073 秒。已自测，待用户验收。全量回归与浏览器走查留在本期终审。回退参考为上述三个测试文件相对 `c9a0fa8` 的差异。
+
+<a id="20261213-005031-m1-desktop-session-contract"></a>
+### [20261213-005031-m1-desktop-session-contract] Phase 29.1 M1 桌面会话签发、吊销和一次性口令
+
+- 2026-12-13 00:50 PST，分支 `baton/9e76e0/ms-m1-backend-desktop-session`，起点 `abf1440`。按 M1 评审和 RFC 第 1 节修正三处契约偏差，同步 `docs/guided2/session_contract.md`。
+- `tests/test_desktop_session.py` 在修复前复现已有桌面 Cookie 时缺少新 Cookie、单独吊销后旧配对码仍可用、关闭远程访问后手机自吊销返回 409。修复后 6 个定向用例通过。
+- `src/vibebaton/web_server.py` 在可信桌面每次从关闭切换为开启时签发完整 30 天会话，只标新会话为当前。模拟旧会话只剩 1 秒，过期后旧 Cookie 返回 403，新 Cookie 仍能读取配置。重复开启不再签发。
+- `src/vibebaton/web_auth.py` 按基线 `9eb7d43` 恢复单独吊销时作废待用配对码的行为，包括未知 ID。仅当前桌面自吊销返回 409，保留会话和待用配对码。关闭远程访问后，回环直连可吊销自身的手机会话。
+- 评审提及的覆盖竞态在 Windows 双进程实验中导致同一旧口令被接受两次，随后新口令无法兑换。签发与兑换现在共用凭据目录的空锁文件 `.desktop_login.json.lock`。复测旧口令仅第一次成功，新口令可用一次，锁文件为空。跨进程覆盖回归修复前失败、修复后通过。
+- 运行 `.baton/00_RFC.md` 的 M1 门禁（命令同上一条），8 个模块、214 项测试首轮通过，耗时 60.981 秒，失败、重试和未运行模块均为 0。`git diff --check` 通过。已自测，待用户验收。未实测 POSIX 文件锁，本期全量回归和浏览器走查留待终审。回退参考为上述四个文件相对 `abf1440` 的差异。
+
+<a id="20261213-013451-m1-session-write-failure"></a>
+### [20261213-013451-m1-session-write-failure] Phase 29.1 M1 会话写入失败与重试
+
+- 2026-12-13 01:34 PST，分支 `baton/9e76e0/ms-m1-backend-desktop-session`，起点 `d0261a0`。按 M1 评审修复桌面口令兑换和单独吊销的写入失败问题，同时处理批量吊销和退出登录的相同故障。
+- 在 `tests/test_desktop_session.py` 注入写盘异常。修复前四个新增用例均失败，分别复现兑换多出会话、单独吊销丢失目标、批量吊销清空待用配对码、退出登录重试找不到会话。已有的开启远程访问回滚用例通过。
+- `src/vibebaton/web_auth.py` 在锁内构造新的会话列表，写入成功后才替换内存列表。吊销成功后作废待用配对码。桌面口令匹配后立即消费，保存失败需要新口令。`docs/guided2/session_contract.md` 已同步失败和重试行为。
+- 隔离 HTTP 测试验证首次吊销写入失败返回 500，重试返回 `revoked=1`。新服务读取相同凭据后，原调用方仍可读取配置，被吊销的 Cookie 访问配置返回 403、访问运行列表返回 401。兑换写入失败时没有发出 Cookie，重用口令返回 401，后续保存设置没有写入额外会话。
+- `python -m unittest -v -k test_failed_ tests.test_desktop_session` 5 项通过。`.baton/00_RFC.md` 的 M1 门禁 8 个模块、226 项首轮通过，耗时 133.733 秒，失败、重试和未运行模块均为 0。`git diff --check` 通过。已自测，待用户验收。未跑全量回归或浏览器走查。多实例并发写入同一凭据文件仍可能互相覆盖。回退参考为上述三个文件相对 `d0261a0` 的差异。
+
+<a id="20261213-014839-m1-read-only-snapshot"></a>
+### [20261213-014839-m1-read-only-snapshot] Phase 29.1 M1 响应快照与访问日志
+
+- 2026-12-13 01:48 PST，分支 `baton/9e76e0/ms-m1-backend-desktop-session`，起点 `c169ae0`。按 M1 评审修复响应阶段二次写盘和访问日志泄露口令的问题。
+- `tests/test_desktop_session.py` 新增 5 项回归。修复前，模拟凭据文件只允许写入一次，开启时旧会话恰好过期、关闭状态下吊销时已有过期会话、吊销后标记当前会话触发访问时间更新，三种情况均返回 500。直接读取快照也会尝试写盘。成功与 404 请求的访问日志均含模拟口令。
+- `src/vibebaton/web_auth.py` 和 `src/vibebaton/web_server.py` 只读生成有效会话列表和 `current` 标记。配置变更与吊销在同一次写入中清理已过期会话，清理数量不计入 `revoked`。写入期间过期的会话立即从响应中排除，留待后续写入清理。访问日志统一省略查询串。同步 `docs/guided2/session_contract.md`。
+- `python -m unittest -v -k snapshot -k test_expired_sessions_are_hidden -k test_access_log_omits tests.test_desktop_session` 5 项通过。隔离 HTTP 验证开启返回可用的新 Cookie、吊销返回 `revoked=1`，三种故障场景各写盘一次。回退参考为上述四个文件相对 `c169ae0` 的差异。
+- `python scripts/run_tests_parallel.py test_desktop_session test_web_auth test_assistant_remote_boundary test_wave1_web_domain_security test_web_server test_stdlib_only test_no_console_window test_assistant_cards_api` 8 个模块、231 项首轮通过，耗时 174.712 秒，失败、重试和未运行模块均为 0。`git diff --check` 通过。已自测，待用户验收。全量回归与浏览器走查留待本期终审。

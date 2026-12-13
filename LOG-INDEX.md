@@ -400,3 +400,7 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261212-230123-assistant-desktop-only | 2026-12-12 | 修掉助手接口绕过桌面专属限制的缺口；记下审查发现的其他远端可达路径 | [LOG.md:5663](LOG.md#20261212-230123-assistant-desktop-only) | 765b6e7、8ad0bd1，全量通过
 20261212-studio-overview-reshoot | 2026-12-12 | 重拍施工页截图（替身 CLI 演示运行，放大到节点可读）；三个 Release 已由别处建好 | [LOG.md:5689](LOG.md#20261212-studio-overview-reshoot) | 本条提交
 20261212-233258-p29-1-desktop-session-launch | 2026-12-12 | Phase 29.1 立项：桌面会话；按用户要求改用 VibeBaton 自举运行施工 | [LOG.md:5699](LOG.md#20261212-233258-p29-1-desktop-session-launch) | 本条提交，待发车
+20261213-003547-m1-desktop-session-gate | 2026-12-13 | M1 监听配置隔离与助手并发测试复修，209 项通过 | [LOG.md](LOG.md#20261213-003547-m1-desktop-session-gate) | 已自测，待用户验收
+20261213-005031-m1-desktop-session-contract | 2026-12-13 | M1 修正重新开启时的会话签发、吊销和口令覆盖竞态，214 项通过 | [LOG.md](LOG.md#20261213-005031-m1-desktop-session-contract) | 已自测，待用户验收
+20261213-013451-m1-session-write-failure | 2026-12-13 | M1 会话写入失败后保留原状态，验证吊销重试与凭据重载，226 项通过 | [LOG.md](LOG.md#20261213-013451-m1-session-write-failure) | 已自测，待用户验收
+20261213-014839-m1-read-only-snapshot | 2026-12-13 | M1 响应快照只读，访问日志省略查询串，231 项通过 | [LOG.md](LOG.md#20261213-014839-m1-read-only-snapshot) | 已自测，待用户验收
