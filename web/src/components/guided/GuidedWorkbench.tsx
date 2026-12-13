@@ -2060,6 +2060,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
               activePrimary={primaryTarget === 'setup'}
               api={client}
               apiMode={apiMode}
+              onToast={onToast}
               guidedSession={session && !resetBusy ? guidedSession : undefined}
               onWorkspaceChanged={({ path, generation }, saveError) => {
                 if (saveError) onToast?.(saveError, 'err');

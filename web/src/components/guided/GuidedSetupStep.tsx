@@ -3,9 +3,13 @@ import './GuidedSetupStep.css';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import {
   BatonApiClient,
+  cliEntryReady,
   type ApiMode,
   type CliDriver,
+  type CliInstallRequest,
   type CliLoginResult,
+  type CliPrereq,
+  type CliPrereqStatus,
   type CliRegistryScanResponse,
   type CliScanEntry,
   type CliScanResult,
@@ -39,6 +43,7 @@ export type GuidedSetupApi = Pick<
   | 'getLineupProfiles' | 'saveLineupProfile' | 'deleteLineupProfile' | 'saveLastUsedLineup'
   | 'getGuidedSession' | 'saveGuidedSession' | 'resetGuidedSession'
   | 'getWorktreePresets' | 'updateWorktreePresets'
+  | 'listCredentials' | 'saveCredentials' | 'verifyCredential' | 'getAnthropicWorkspace' | 'updateAnthropicWorkspace'
 >>;
 
 let defaultApi: GuidedSetupApi | null = null;
@@ -69,8 +74,8 @@ export function filterDrivers(
   filter: DriverFilter,
 ): CliDriver[] {
   if (filter === 'all') return [...drivers];
-  if (filter === 'ready') return drivers.filter((driver) => entries[driver.id]?.status === 'ready');
-  return drivers.filter((driver) => entries[driver.id]?.status !== 'ready');
+  if (filter === 'ready') return drivers.filter((driver) => cliEntryReady(entries[driver.id]));
+  return drivers.filter((driver) => !cliEntryReady(entries[driver.id]));
 }
 
 /** Ready CLI drivers whose providers are all HTTP-backed and missing their required API key. */
@@ -102,6 +107,8 @@ export function availableLineupProviders(
   const result = new Set<string>(activeRoleProviders);
   const configured = configuredProviders ? new Set(configuredProviders) : null;
   const httpKeys = new Set(httpApiKeysPresent);
+  // The server lists the providers whose tool and keys are in place; older servers leave it out.
+  const providersReady = lineup?.providers_ready ? new Set(lineup.providers_ready) : null;
 
   for (const driver of drivers) {
     if (entries[driver.id]?.status !== 'ready') continue;
@@ -109,7 +116,7 @@ export function availableLineupProviders(
     for (const pid of driver.provider_ids) {
       if (configured && !configured.has(pid)) continue;
       if (pid.endsWith('_http') && !activeRoleProviders.has(pid) && !hasHttpKey) continue;
-      if (pid === 'dsh_opencode' && driver.id !== 'dsh') continue;
+      if (providersReady ? !providersReady.has(pid) : pid === 'dsh_opencode' && driver.id !== 'dsh') continue;
       result.add(pid);
     }
   }
@@ -188,7 +195,7 @@ export const BUILTIN_MODEL_CATALOG: Pick<ModelCatalogResponse, 'models' | 'tier_
     ],
     L3: [
       { providers: ['dsh_opencode'], model: 'deepseek-v4.1-flash', effort: 'max', note_en: '', note_zh: '' },
-      { providers: ['dsh_deepseek'], model: 'deepseek-v4-flash', effort: 'high', note_en: '', note_zh: '' },
+      { providers: ['dsh_deepseek'], model: 'deepseek-flash', effort: 'max', note_en: '', note_zh: '' },
       { providers: ['claude_sub'], model: 'claude-haiku-5-5', effort: 'max', note_en: '', note_zh: '' },
       { providers: ['codex_sub'], model: 'gpt-6.1-terra', effort: 'max', note_en: '', note_zh: '' },
       { providers: ['openai_http'], model: 'gpt-6.1-terra', effort: 'high', note_en: '', note_zh: '' },
@@ -207,7 +214,14 @@ export const BUILTIN_MODEL_CATALOG: Pick<ModelCatalogResponse, 'models' | 'tier_
     builtinEntry('gpt-6.2-sol', 'GPT-6.2 Sol', 'openai', ['codex_sub', 'openai_http'], 'latest', 'standard', 2, 'max'),
     builtinEntry('gpt-6.1-terra', 'GPT-6.1 Terra', 'openai', ['codex_sub', 'openai_http'], 'latest', 'eco', 3, 'max'),
     builtinEntry('gpt-6-luna', 'GPT-6 Luna', 'openai', ['codex_sub', 'openai_http'], 'latest', 'eco', 4, 'max'),
-    builtinEntry('deepseek-v4-flash', 'DeepSeek V4 Flash', 'deepseek', ['dsh_deepseek'], 'latest', 'eco', 3, 'high'),
+    builtinEntry(
+      'deepseek-v4-pro', 'DeepSeek V4 Pro', 'deepseek', ['dsh_deepseek'], 'latest', 'standard', 2, 'high',
+      ['low', 'high', 'max'], { dsh_deepseek: ['low', 'high', 'max'] },
+    ),
+    builtinEntry(
+      'deepseek-flash', 'DeepSeek Flash', 'deepseek', ['dsh_deepseek'], 'latest', 'eco', 3, 'max',
+      ['low', 'high', 'max'], { dsh_deepseek: ['low', 'high', 'max'] },
+    ),
     builtinEntry(
       'deepseek-v4.1-flash',
       'DeepSeek V4.1 Flash',
@@ -386,6 +400,16 @@ export function modelsForProvider(models: readonly ModelCatalogEntry[], provider
     .sort((left, right) => left.rank - right.rank || left.id.localeCompare(right.id));
 }
 
+/** Mirrors the server's fallback effort table: a provider's effort for a tier no recommendation lists it in. */
+const FALLBACK_TIER_EFFORTS: Record<string, Record<string, string>> = {
+  dsh_deepseek: { L0: 'high', L1: 'high' },
+};
+
+/** The table's effort, else medium for L0/L1 and max otherwise (normalized to a legal level afterwards). */
+function fallbackTierEffort(provider: string, tier: string): string {
+  return FALLBACK_TIER_EFFORTS[provider]?.[tier] ?? (tier === 'L0' || tier === 'L1' ? 'medium' : 'max');
+}
+
 /** Recommend `{provider, model, effort}` for `role` filtered to `selectableProviders`. */
 export function recommendRoleSpec(
   role: string,
@@ -420,10 +444,10 @@ function rawRoleSpec(
       return {
         provider: preferredProvider,
         model: chosen.id,
-        effort: tier === 'L0' || tier === 'L1' ? 'medium' : 'max',
+        effort: fallbackTierEffort(preferredProvider, tier),
       };
     }
-    return { provider: preferredProvider, model: '', effort: tier === 'L0' || tier === 'L1' ? 'medium' : 'max' };
+    return { provider: preferredProvider, model: '', effort: fallbackTierEffort(preferredProvider, tier) };
   }
 
   const readySet = new Set(selectableProviders);
@@ -606,11 +630,44 @@ export async function installWithConsent(
   consent: boolean,
 ): Promise<boolean> {
   if (!entry || !canInstall(entry, consent)) return false;
-  const result = await api.installCli({ cliId: entry.id, confirmed: true });
+  await runInstall(api, { cliId: entry.id, confirmed: true });
+  return true;
+}
+
+/** Runs one confirmed registry install and throws the output tail when it fails. */
+async function runInstall(api: Pick<GuidedSetupApi, 'installCli'>, request: CliInstallRequest): Promise<void> {
+  const result = await api.installCli(request);
   if (!result.ok) {
     throw new Error(result.output.trim() || `Install failed (exit ${result.returncode})`);
   }
-  return true;
+}
+
+/** What a prerequisite row offers: the registry entry plus this host's install command, if any. */
+export interface GuidedPrereqOffer {
+  prereq: CliPrereq;
+  installCmd: string[] | null;
+  canInstall: boolean;
+  /** Studio installed it, yet the latest scan still does not find it. */
+  installedNotFound: boolean;
+}
+
+/** One offer per missing prerequisite the registry lists; unlisted ones keep only the row's reason text. */
+export function prereqOffers(
+  entry: CliScanEntry | undefined,
+  registry: readonly CliPrereq[],
+  scanned: readonly CliPrereqStatus[],
+  installed: readonly string[],
+): GuidedPrereqOffer[] {
+  if (entry?.status !== 'prereq_missing') return [];
+  return entry.prereq_missing.flatMap((id) => {
+    const prereq = registry.find((item) => item.id === id);
+    if (!prereq) return [];
+    const state = scanned.find((item) => item.id === id);
+    return [{
+      prereq, installCmd: state?.install_cmd ?? null, canInstall: state?.can_install === true && !!state.install_cmd?.length,
+      installedNotFound: installed.includes(id),
+    }];
+  });
 }
 
 /** Turns on Git for the current workspace, then re-reads the workspace info. */
@@ -724,6 +781,12 @@ export interface GuidedDriverRowProps {
   onCancelInstall?(): void;
   onInstall(): void;
   onLogin(): void;
+  /** Download and install entries for the missing prerequisites the registry lists. */
+  prereqs?: GuidedPrereqOffer[];
+  /** The prerequisite whose install confirmation is open in this row. */
+  prereqInstallOpen?: string | null;
+  onOpenPrereqInstall?(id: string): void;
+  onInstallPrereq?(id: string): void;
 }
 
 function safeHttpUrl(raw: string): string | null {
@@ -742,14 +805,17 @@ export function GuidedDriverRow({
   locale, driver, entry, busy, activeAction = null, feedback = null, needsApiKey = null, login,
   installOpen = false, installError = null, highlightSignIn = false, primary = false,
   onOpenInstall, onCancelInstall, onInstall, onLogin,
+  prereqs = [], prereqInstallOpen = null, onOpenPrereqInstall, onInstallPrereq,
 }: GuidedDriverRowProps) {
   const copy = MESSAGES[locale].guided.setup;
+  const installCopy = MESSAGES[locale].guided.m3.installConfirm;
   // Until the first scan answers, a row is still being checked; showing it as missing would offer a needless install.
   const status = entry?.status ?? 'checking';
+  const keysNeeded = status === 'ready' ? entry?.keys_needed ?? [] : [];
   const reason = entry ? driverText(driver, locale === 'zh' ? entry.reason_zh : entry.reason_en) : '';
   const summary = driverText(driver, locale === 'zh' ? driver.summary_zh : driver.summary_en);
   const tierLabel = copy.tiers[driver.tier as keyof typeof copy.tiers] ?? driver.tier;
-  const pill = status === 'ready' ? copy.ready : status === 'installed_unauthenticated' ? copy.needsLogin
+  const pill = keysNeeded.length ? copy.keysMissing : status === 'ready' ? copy.ready : status === 'installed_unauthenticated' ? copy.needsLogin
     : status === 'checking' ? copy.checkingStatus : copy.missing;
   const loginNote = login ? driverText(driver, locale === 'zh' ? login.message_zh : login.message_en) : '';
   const officialHref = safeHttpUrl(driver.official_url);
@@ -761,28 +827,50 @@ export function GuidedDriverRow({
       <div className="guided-setup__driver-head">
         <span className="guided-setup__driver-name">{driverDisplayName(driver)}</span>
         <span className="guided-setup__tier" data-tier={driver.tier}>{tierLabel}</span>
-        <span className="guided-setup__pill" data-status={status}>{pill}</span>
+        <span className="guided-setup__pill" data-status={keysNeeded.length ? 'keys_missing' : status}>{pill}</span>
         {entry?.version ? <span className="guided-setup__version">{entry.version}</span> : null}
       </div>
+      {keysNeeded.length ? (
+        <p className="guided-setup__reason" data-keys-needed="true">{keysNeeded.join(` ${copy.keysJoiner} `)}</p>
+      ) : null}
       {status === 'ready' && (entry?.binary_path || summary) ? (
         <div className="guided-setup__meta">
           {summary ? <p className="guided-setup__reason">{summary}</p> : null}
           {entry?.binary_path ? <code data-term-skip="true" className="guided-setup__binary">{entry.binary_path}</code> : null}
         </div>
       ) : null}
-      {status === 'ready' && needsApiKey ? (
+      {status === 'ready' && !keysNeeded.length && needsApiKey ? (
         <div className="guided-setup__api-hint" role="note">
           <span>{copy.needsApiKeyForTeam(needsApiKey)}</span>
         </div>
       ) : null}
       {status !== 'ready' && reason ? <p className="guided-setup__reason">{reason}</p> : null}
+      {status === 'prereq_missing' ? prereqs.map(({ prereq, installCmd, canInstall: installable, installedNotFound }) => {
+        const href = safeHttpUrl(locale === 'zh' ? prereq.url_zh : prereq.url_en);
+        const open = prereqInstallOpen === prereq.id;
+        return (
+          <div key={prereq.id} className="guided-setup__actions" data-prereq={prereq.id}>
+            {href ? <a href={href} target="_blank" rel="noreferrer">{copy.downloadPrereq(prereq.name)}</a> : null}
+            {installable && installCmd ? <>
+              <button type="button" className="guided-setup__button" disabled={busy} onClick={() => onOpenPrereqInstall?.(prereq.id)}>
+                {activeAction === `prereq:${prereq.id}` ? copy.installing : copy.installPrereq(prereq.name)}
+              </button>
+              <InstallConfirmPopover title={copy.installPrereq(prereq.name)} description={copy.prereqInstallNote}
+                command={installCmd} open={open} primary={primary} busy={busy} error={open ? installError : null}
+                onConfirm={() => onInstallPrereq?.(prereq.id)} onCancel={() => onCancelInstall?.()} />
+            </> : null}
+            {installedNotFound ? <p className="guided-setup__done-note" role="status">{copy.prereqRestartNeeded}</p> : null}
+          </div>
+        );
+      }) : null}
       {status === 'missing' ? (
         <div className="guided-setup__actions">
           <button type="button" className="guided-setup__button" data-primary={primary && !installOpen ? 'true' : undefined}
             disabled={busy || !entry} onClick={onOpenInstall}>
             {isInstalling ? copy.installing : copy.install}
           </button>
-          <InstallConfirmPopover driver={driver} open={installOpen} primary={primary} busy={busy} error={installError}
+          <InstallConfirmPopover title={installCopy.title} description={installCopy.description} command={driver.install_cmd}
+            open={installOpen} primary={primary} busy={busy} error={installError}
             onConfirm={onInstall} onCancel={() => onCancelInstall?.()} />
         </div>
       ) : null}
@@ -841,6 +929,13 @@ export interface GuidedSetupStepProps {
   activePrimary?: boolean;
   providersOnly?: boolean;
   onCatalogSynced?: () => void;
+  /** Lets the key list edit the keys Studio keeps; without it the list stays read-only. */
+  onToast?: (message: string, kind?: 'ok' | 'err') => void;
+}
+
+type CredentialApi = GuidedSetupApi & Required<Pick<GuidedSetupApi, 'listCredentials' | 'saveCredentials'>>;
+function hasCredentialApi(api: GuidedSetupApi): api is CredentialApi {
+  return typeof api.listCredentials === 'function' && typeof api.saveCredentials === 'function';
 }
 
 function hasSessionApi(api: GuidedSetupApi): api is GuidedSetupApi & GuidedSessionApi {
@@ -867,7 +962,7 @@ function GuidedSetupWithSession(props: GuidedSetupStepProps & { api: GuidedSetup
 function GuidedSetupBody({
   locale, onReady, apiMode, deferInitialScan = false, initialRoles = null, initialModelOverrides = null,
   api, guidedSession, onWorkspaceChanged,
-  onReadiness, autoContinue = false, continueLabel, activePrimary = true, providersOnly = false, onCatalogSynced,
+  onReadiness, autoContinue = false, continueLabel, activePrimary = true, providersOnly = false, onCatalogSynced, onToast,
 }: Omit<GuidedSetupStepProps, 'api' | 'guidedSession'> & { api: GuidedSetupApi; guidedSession: GuidedSessionState | null }) {
   const copy = MESSAGES[locale].guided.setup;
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
@@ -898,6 +993,10 @@ function GuidedSetupBody({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [installOpen, setInstallOpen] = useState<string | null>(null);
+  const [prereqOpen, setPrereqOpen] = useState<{ driverId: string; prereqId: string } | null>(null);
+  const [registryPrereqs, setRegistryPrereqs] = useState<CliPrereq[]>([]);
+  const [scanPrereqs, setScanPrereqs] = useState<CliPrereqStatus[]>([]);
+  const [installedPrereqs, setInstalledPrereqs] = useState<string[]>([]);
   const [installError, setInstallError] = useState<string | null>(null);
   const [highlightSignIn, setHighlightSignIn] = useState<Record<string, boolean>>({});
   const [workspaceSaved, setWorkspaceSaved] = useState(true);
@@ -936,7 +1035,8 @@ function GuidedSetupBody({
 
   /** Resolves with the scan it applied, or undefined when a newer scan or an unmount replaced it. */
   /** `force` asks the server for a fresh scan instead of a recent one (explicit rescans and sign-in refreshes). */
-  const scanRegistry = useCallback((repoPath?: string, force = false): Promise<CliRegistryScanResponse | undefined> => {
+  /** A forced scan also re-reads the model catalog unless `refreshCatalog` is false (rescans after an install). */
+  const scanRegistry = useCallback((repoPath?: string, force = false, refreshCatalog = force): Promise<CliRegistryScanResponse | undefined> => {
     const inFlight = scanInFlight.current;
     if (inFlight && inFlight.path === repoPath && inFlight.generation === scanGeneration.current) return inFlight.promise;
     const generation = ++scanGeneration.current;
@@ -948,9 +1048,12 @@ function GuidedSetupBody({
       setScanResult(result.scan);
       setEntries(Object.fromEntries(result.scan.drivers.map((entry) => [entry.id, entry])));
       setInstallOpen((current) => current && result.scan.drivers.some((entry) => entry.id === current && entry.status === 'missing') ? current : null);
+      setPrereqOpen((current) => current && result.scan.drivers.some((entry) =>
+        entry.id === current.driverId && entry.prereq_missing.includes(current.prereqId)) ? current : null);
+      setScanPrereqs(result.prereqs ?? []);
       setHttpApiKeysPresent(result.scan.http_api_keys_present);
       setLineup(result.lineup);
-      if (force) {
+      if (refreshCatalog) {
         invalidateProjectModelCatalog(api);
         const catalogPromise = api.getModelCatalog?.();
         if (catalogPromise) {
@@ -1046,6 +1149,7 @@ function GuidedSetupBody({
       setWorkspace(info);
       setPathInput(info.path);
       setDrivers(registry.drivers);
+      setRegistryPrereqs(registry.prereqs ?? []);
       setConfiguredProviders(rolesCfg ? Object.keys(rolesCfg.providers) : undefined);
       setWorktreePresets(presetsInfo);
       if (lineupStore) {
@@ -1183,13 +1287,45 @@ function GuidedSetupBody({
       try {
         await installWithConsent(api, currentEntry, true);
         if (!mounted.current) return;
-        const installed = { ...currentEntry!, status: 'installed_unauthenticated' as const, reason_en: '', reason_zh: '' };
+        setInstallOpen(null);
+        const fresh = (await rescanAfterInstall())?.scan.drivers.find((item) => item.id === driver.id);
+        if (!mounted.current) return;
+        // A tool that still needs a key shows that state from the scan; otherwise it waits for sign-in as before.
+        if (fresh?.keys_needed?.length) return;
+        const installed = { ...(fresh ?? currentEntry!), status: 'installed_unauthenticated' as const, reason_en: '', reason_zh: '' };
         setEntries((current) => ({ ...current, [driver.id]: installed }));
         setScanResult((current) => current ? {
           ...current, drivers: current.drivers.map((item) => item.id === driver.id ? installed : item),
         } : current);
         setHighlightSignIn((current) => ({ ...current, [driver.id]: true }));
-        setInstallOpen(null);
+      } catch (failure) {
+        if (mounted.current) setInstallError(errorText(failure, locale));
+      } finally {
+        installInFlight.current = false;
+        if (mounted.current) setBusy(null);
+      }
+    })();
+  };
+
+  /** One fresh scan after an install, without re-reading the model catalog; a failure shows as the step's error. */
+  const rescanAfterInstall = () => scanRegistry(workspacePath.current, true, false).catch((failure: unknown) => {
+    if (mounted.current) setError(errorText(failure, locale));
+    return undefined;
+  });
+
+  const installPrereq = (driverId: string, prereqId: string) => {
+    if (prereqOpen?.driverId !== driverId || prereqOpen.prereqId !== prereqId) return;
+    if (installInFlight.current || busy !== null || scanning) return;
+    installInFlight.current = true;
+    setInstallError(null);
+    setBusy(`prereq:${prereqId}`);
+    void (async () => {
+      try {
+        await runInstall(api, { prereq: prereqId, confirmed: true });
+        if (!mounted.current) return;
+        setPrereqOpen(null);
+        setInstalledPrereqs((current) => current.includes(prereqId) ? current : [...current, prereqId]);
+        await rescanAfterInstall();
       } catch (failure) {
         if (mounted.current) setInstallError(errorText(failure, locale));
       } finally {
@@ -1311,7 +1447,7 @@ function GuidedSetupBody({
     });
   };
 
-  const readyCount = drivers.filter((driver) => entries[driver.id]?.status === 'ready').length;
+  const readyCount = drivers.filter((driver) => cliEntryReady(entries[driver.id])).length;
   const previousReadyCount = useRef(0);
   useEffect(() => {
     if (readyCount === 0 || previousReadyCount.current === 0) setDetailsOpen(false);
@@ -1481,15 +1617,17 @@ function GuidedSetupBody({
       {!providersOnly && readyCount > 0 ? (
         <CliSummaryBar scan={scanResult} scanning={isBusy} onScan={() => void scan(workspace?.path)}
           onOpenDetails={() => setDetailsOpen(true)} detailsOpen={showDrivers}
-          onCloseDetails={() => { setDetailsOpen(false); setInstallOpen(null); }} />
+          onCloseDetails={() => { setDetailsOpen(false); setInstallOpen(null); setPrereqOpen(null); }} />
       ) : null}
       <ProviderTools locale={locale} showDrivers={showDrivers} readyCount={readyCount} total={drivers.length}
         isBusy={isBusy} scanning={scanning || busy === 'load'} onScan={() => void scan(workspace?.path)}
         onSyncModels={typeof api.syncModelCatalog === 'function' ? () => void syncModels() : undefined}
         syncingModels={busy === 'syncModels'}
-        onCollapse={() => { setDetailsOpen(false); setInstallOpen(null); }} providersOnly={providersOnly}
+        onCollapse={() => { setDetailsOpen(false); setInstallOpen(null); setPrereqOpen(null); }} providersOnly={providersOnly}
         driverFilter={driverFilter} setDriverFilter={setDriverFilter}
         envKeys={drivers.flatMap((driver) => driver.env_keys)} present={scanResult ? httpApiKeysPresent : null}
+        credentials={!providersOnly && onToast && hasCredentialApi(api)
+          ? { client: api, onToast, onSaved: () => void scan(workspacePath.current) } : undefined}
         doctorProviders={providersOnly ? configuredProviders?.filter((provider) => !provider.endsWith('_http')) : undefined}
         doctorRole={api.doctorRole?.bind(api)}>
             {visibleDrivers.map((driver) => (
@@ -1497,11 +1635,18 @@ function GuidedSetupBody({
                 primary={primaryTarget === 'provider' && driver.id === primaryDriver?.id}
                 busy={isBusy} activeAction={busy}
                 needsApiKey={pendingApiKeyByDriver[driver.id] ?? null} login={logins[driver.id] ?? null}
-                installOpen={installOpen === driver.id} installError={installOpen === driver.id ? installError : null}
+                installOpen={installOpen === driver.id}
+                installError={installOpen === driver.id || prereqOpen?.driverId === driver.id ? installError : null}
                 highlightSignIn={highlightSignIn[driver.id] === true}
-                onOpenInstall={() => { setInstallError(null); setInstallOpen(driver.id); }}
-                onCancelInstall={() => { if (!installInFlight.current) setInstallOpen(null); }}
-                onInstall={() => install(driver)} onLogin={() => void login(driver)} />
+                onOpenInstall={() => { setInstallError(null); setPrereqOpen(null); setInstallOpen(driver.id); }}
+                onCancelInstall={() => { if (!installInFlight.current) { setInstallOpen(null); setPrereqOpen(null); } }}
+                onInstall={() => install(driver)} onLogin={() => void login(driver)}
+                prereqs={prereqOffers(entries[driver.id], registryPrereqs, scanPrereqs, installedPrereqs)}
+                prereqInstallOpen={prereqOpen?.driverId === driver.id ? prereqOpen.prereqId : null}
+                onOpenPrereqInstall={(prereqId) => {
+                  setInstallError(null); setInstallOpen(null); setPrereqOpen({ driverId: driver.id, prereqId });
+                }}
+                onInstallPrereq={(prereqId) => installPrereq(driver.id, prereqId)} />
             ))}
       </ProviderTools>
       {modelsFeedback ? <p className="guided-setup__done-note" role="status">{modelsFeedback}</p> : null}

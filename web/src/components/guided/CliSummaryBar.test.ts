@@ -72,6 +72,23 @@ describe('CliSummaryBar', () => {
     expect(text).toContain(copy.details);
   });
 
+  test.each(['en', 'zh'] as const)('counts a ready tool that needs a key as Key missing, not ready (%s)', (locale) => {
+    const scan = scanWith(['ready', 'ready', 'missing']);
+    scan.drivers[0] = { ...scan.drivers[0], keys_needed: ['DEEPSEEK_API_KEY'] };
+    scan.drivers[1] = { ...scan.drivers[1], keys_needed: [] };
+    const html = renderBar(locale, { scan });
+    const text = visibleText(html);
+    expect(html).toContain('data-status="ready" data-count="1"');
+    expect(html).toContain('data-status="keys_missing" data-count="1"');
+    expect(text).toContain(`${MESSAGES[locale].guided.setup.keysMissing} 1`);
+  });
+
+  test('shows no Key missing count when no tool needs a key', () => {
+    const html = renderBar('en', { scan: scanWith(['ready', 'missing']) });
+    expect(html).not.toContain('keys_missing');
+    expect(html).not.toContain(MESSAGES.en.guided.setup.keysMissing);
+  });
+
   test('renders zero ready CLIs alongside the other statuses', () => {
     const html = renderBar('en', { scan: scanWith(['missing', 'installed_unauthenticated']) });
     const copy = MESSAGES.en.guided.m3.cliSummary;

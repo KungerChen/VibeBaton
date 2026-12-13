@@ -1782,6 +1782,20 @@ test('installCli sends only the chosen cliId with confirmed: true, even if extra
   expect(body).toStrictEqual({ id: 'gemini', confirmed: true });
 });
 
+test('installCli sends only the prerequisite id with confirmed: true for a prerequisite install', async () => {
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(
+    Response.json({ id: 'node', ok: true, command: ['winget'], returncode: 0, output: '' }),
+  );
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  const extra = { prereq: 'node', confirmed: true, install_cmd: ['curl', 'https://example.test'] };
+  await client.installCli(extra as CliInstallRequest);
+  expect(fetchImpl.mock.calls[1][0]).toBe('/api/cli-registry/install');
+  const body: unknown = JSON.parse(String(fetchImpl.mock.calls[1][1]?.body));
+  expect(body).toStrictEqual({ prereq: 'node', confirmed: true });
+});
+
 test('Guided endpoints surface backend errors and stay unavailable in demo mode', async () => {
   const fetchImpl = healthyFetch()
     .mockResolvedValueOnce(Response.json({ error: 'Unknown CLI driver' }, { status: 404 }))

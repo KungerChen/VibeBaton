@@ -1,0 +1,120 @@
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, assert, describe, expect, test, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { MESSAGES } from '../../i18n/messages';
+import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import type { CredentialStatus } from '../../types/graph';
+import { CredentialRows, CredentialSettings } from './CredentialSettings';
+
+const copy = MESSAGES.en.credentials;
+let root: Root | undefined;
+
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  root = undefined;
+  vi.unstubAllGlobals();
+});
+
+function initialStatuses(): CredentialStatus[] {
+  return [
+    { provider_key: 'DEEPSEEK_API_KEY', configured: false, source: 'none', masked: '' },
+    { provider_key: 'OPENAI_API_KEY', configured: true, source: 'local_file', masked: 'sk-...abcd' },
+    { provider_key: 'GEMINI_API_KEY', configured: true, source: 'env', masked: 'AI...wxyz' },
+  ];
+}
+
+function fakeClient() {
+  let stored = initialStatuses();
+  return {
+    listCredentials: vi.fn(async () => stored),
+    saveCredentials: vi.fn(async (updates: Record<string, string>) => {
+      stored = stored.map((status) => status.provider_key in updates ? {
+        ...status, configured: !!updates[status.provider_key], source: updates[status.provider_key] ? 'local_file' as const : 'none' as const,
+        masked: updates[status.provider_key] ? 'sk-...0000' : '',
+      } : status);
+      return stored;
+    }),
+  };
+}
+
+async function mount(element: ReturnType<typeof createElement>) {
+  const doc = new TestDocument();
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { document: doc, HTMLIFrameElement: class {}, localStorage: { getItem: () => 'en' } }));
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+  const testRoot = createRoot(container as unknown as HTMLElement);
+  root = testRoot;
+  await act(async () => testRoot.render(createElement(I18nProvider, null, element)));
+  const byAttr = (name: string, key: string) => collectElements(container, (el) => el.getAttribute(name) === key)[0] as TestElement | undefined;
+  const click = async (el: TestElement | undefined) => {
+    assert(el, 'Missing control');
+    await act(async () => (propsOf(el).onClick as (event: object) => void)({}));
+  };
+  return { container, byAttr, click };
+}
+
+describe('CredentialSettings in Settings', () => {
+  test('keeps its anchor, one row per stored key, and the same set, replace and clear controls', async () => {
+    const client = fakeClient();
+    const onToast = vi.fn();
+    const { container, byAttr, click } = await mount(createElement(CredentialSettings, { client, onToast }));
+    const group = collectElements(container, (el) => el.getAttribute('id') === 'settings-credentials');
+    expect(group).toHaveLength(1);
+    expect(group[0].textContent).toContain(copy.title);
+    expect(byAttr('data-credential-edit', 'DEEPSEEK_API_KEY')?.textContent).toBe(copy.set);
+    expect(byAttr('data-credential-edit', 'OPENAI_API_KEY')?.textContent).toBe(copy.replace);
+    expect(byAttr('data-credential-clear', 'OPENAI_API_KEY')).toBeDefined();
+    // A key from the environment cannot be replaced or cleared here.
+    expect(byAttr('data-credential-edit', 'GEMINI_API_KEY')).toBeUndefined();
+    expect(container.textContent).toContain(copy.fromEnv);
+
+    await click(byAttr('data-credential-clear', 'OPENAI_API_KEY'));
+    expect(client.saveCredentials).toHaveBeenCalledExactlyOnceWith({ OPENAI_API_KEY: '' });
+    expect(onToast).toHaveBeenCalledExactlyOnceWith(copy.clearedToast, 'ok');
+    expect(byAttr('data-credential-edit', 'OPENAI_API_KEY')?.textContent).toBe(copy.set);
+  });
+});
+
+describe('CredentialRows', () => {
+  test('calls onSaved after a successful save, not after a failed one, and carries no anchor', async () => {
+    const client = fakeClient();
+    const onToast = vi.fn();
+    const onSaved = vi.fn();
+    let statuses = initialStatuses();
+    const { container, byAttr, click } = await mount(createElement(CredentialRows, {
+      client, onToast, onSaved, statuses, onStatuses: (next: CredentialStatus[]) => { statuses = next; },
+    }));
+    expect(collectElements(container, (el) => el.getAttribute('id') === 'settings-credentials')).toHaveLength(0);
+
+    await click(byAttr('data-credential-edit', 'DEEPSEEK_API_KEY'));
+    const input = byAttr('data-credential-input', 'DEEPSEEK_API_KEY');
+    assert(input, 'Missing key input');
+    expect(propsOf(input).type).toBe('password');
+    await act(async () => (propsOf(input).onChange as (event: object) => void)({ currentTarget: { value: 'sk-new' } }));
+    const [form] = collectElements(container, (el) => el.tagName === 'FORM');
+    await act(async () => (propsOf(form).onSubmit as (event: object) => void)({ preventDefault() {} }));
+    expect(client.saveCredentials).toHaveBeenCalledExactlyOnceWith({ DEEPSEEK_API_KEY: 'sk-new' });
+    expect(statuses.find((status) => status.provider_key === 'DEEPSEEK_API_KEY')?.configured).toBe(true);
+    expect(onSaved).toHaveBeenCalledOnce();
+
+    client.saveCredentials.mockRejectedValueOnce(new Error('LOCAL_DESKTOP_ONLY'));
+    await click(byAttr('data-credential-clear', 'OPENAI_API_KEY'));
+    expect(onToast).toHaveBeenLastCalledWith('LOCAL_DESKTOP_ONLY', 'err');
+    expect(onSaved).toHaveBeenCalledOnce();
+  });
+
+  test('renders the same rows as the Settings group, without its heading', () => {
+    vi.stubGlobal('window', { localStorage: { getItem: () => 'en' } });
+    const html = renderToStaticMarkup(createElement(I18nProvider, null, createElement(CredentialRows, {
+      client: fakeClient(), onToast: vi.fn(), statuses: initialStatuses(), onStatuses: vi.fn(),
+    })));
+    expect(html).toContain(`${copy.savedAs} sk-...abcd`);
+    expect(html).toContain(copy.notSet);
+    expect(html).not.toContain(copy.title);
+    expect(html).not.toContain('value="sk');
+  });
+});

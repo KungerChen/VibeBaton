@@ -13,24 +13,52 @@ export interface CredentialSettingsProps {
   onToast(message: string, kind?: 'ok' | 'err'): void;
 }
 
+/** The keys Studio keeps, as the server reports them; null until loaded or when there is no client. */
+export function useCredentialStatuses(client: CredentialSettingsProps['client'] | undefined) {
+  const [statuses, setStatuses] = useState<CredentialStatus[] | null>(null);
+  useEffect(() => {
+    let current = true;
+    if (typeof client?.listCredentials !== 'function') return () => { current = false; };
+    void client.listCredentials().then((rows) => { if (current) setStatuses(rows); }, () => {});
+    return () => { current = false; };
+  }, [client]);
+  return [statuses, setStatuses] as const;
+}
+
 /** Enter, replace or clear the keys Studio keeps in the local credentials file. Values are write-only here. */
 export function CredentialSettings({ client, onToast }: CredentialSettingsProps) {
   const { messages } = useI18n();
   const copy = messages.credentials;
+  const [statuses, setStatuses] = useCredentialStatuses(client);
+
+  // The settings-credentials anchor appears only after the list loads; let a pending landing retry.
+  useEffect(() => { if (statuses) notifyLandingData(); }, [statuses]);
+
+  if (!statuses) return null;
+  return (
+    <SettingsGroup id="settings-credentials" title={copy.title} scope="device" note={copy.help}>
+      <CredentialRows client={client} onToast={onToast} statuses={statuses} onStatuses={setStatuses} />
+    </SettingsGroup>
+  );
+}
+
+export interface CredentialRowsProps extends CredentialSettingsProps {
+  statuses: CredentialStatus[];
+  onStatuses(statuses: CredentialStatus[]): void;
+  /** Runs after a key was saved or cleared. */
+  onSaved?(): void;
+}
+
+/** One editable row per stored key: set, replace, clear and check. Shared by Settings and the blueprint setup. */
+export function CredentialRows({ client, onToast, statuses, onStatuses, onSaved }: CredentialRowsProps) {
+  const { messages } = useI18n();
+  const copy = messages.credentials;
   const id = useId();
-  const [statuses, setStatuses] = useState<CredentialStatus[] | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, CredentialVerifyResult>>({});
-
-  useEffect(() => {
-    let current = true;
-    if (typeof client.listCredentials !== 'function') return () => { current = false; };
-    void client.listCredentials().then((rows) => { if (current) setStatuses(rows); }, () => {});
-    return () => { current = false; };
-  }, [client]);
 
   async function check(key: string) {
     if (!client.verifyCredential) return;
@@ -59,9 +87,10 @@ export function CredentialSettings({ client, onToast }: CredentialSettingsProps)
     // A new or cleared key makes the last check stale.
     setResults(({ [key]: _stale, ...rest }) => rest);
     try {
-      setStatuses(await client.saveCredentials({ [key]: next }));
+      onStatuses(await client.saveCredentials({ [key]: next }));
       onToast(next ? copy.savedToast : copy.clearedToast, 'ok');
       setEditing(null);
+      onSaved?.();
     } catch (error) {
       onToast(error instanceof Error ? error.message : String(error), 'err');
     } finally {
@@ -70,13 +99,9 @@ export function CredentialSettings({ client, onToast }: CredentialSettingsProps)
     }
   }
 
-  // The settings-credentials anchor appears only after the list loads; let a pending landing retry.
-  useEffect(() => { if (statuses) notifyLandingData(); }, [statuses]);
-
-  if (!statuses) return null;
   const labels = copy.keyLabels as Record<string, string>;
   return (
-    <SettingsGroup id="settings-credentials" title={copy.title} scope="device" note={copy.help}>
+    <>
       {statuses.map((status) => {
         const key = status.provider_key;
         const fieldId = `${id}-${key}`;
@@ -116,7 +141,7 @@ export function CredentialSettings({ client, onToast }: CredentialSettingsProps)
         {key === 'ANTHROPIC_API_KEY' && status.configured && <AnthropicWorkspaceRow client={client} onToast={onToast} />}
         </Fragment>;
       })}
-    </SettingsGroup>
+    </>
   );
 }
 

@@ -7,7 +7,7 @@ const BUNDLED_MODEL_IDS = new Set([
   'claude-opus-4-6', 'claude-sonnet-4-6', 'claude-opus-4-5', 'claude-haiku-4-5',
   'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna',
   'gpt-5-codex', 'gpt-5', 'gpt-5-mini', 'gpt-4.1', 'gpt-4o', 'o3', 'o4-mini',
-  'deepseek-v4.1-flash', 'deepseek-v4-pro', 'deepseek-v4-flash', 'deepseek-reasoner', 'deepseek-chat',
+  'deepseek-v4.1-flash', 'deepseek-v4-pro', 'deepseek-flash',
 ]);
 const CLAUDE_ALIASES = new Map([
   ['opus', 'claude-opus-5-5'],

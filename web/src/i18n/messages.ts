@@ -1381,7 +1381,7 @@ const SETTINGS_EN = {
   failed: 'Failed',
   skipped: 'Skipped',
   env: 'API keys',
-  envHelp: 'Only tools that use an HTTP API need one; tools you sign in to on the command line do not. This shows whether each key is set, never its value. Keys come from environment variables on this machine or from credentials saved in Settings > Tools & services.',
+  envHelp: 'Only tools that call a model with an API key need one; tools you sign in to on the command line do not. Saved keys stay on this computer and their values are never shown.',
   set: 'Set',
   unset: 'Not set',
   doctor: 'Health check',
@@ -1528,7 +1528,7 @@ const SETTINGS_ZH: StringShape<typeof SETTINGS_EN> = {
   failed: '失败',
   skipped: '已跳过',
   env: 'API 密钥',
-  envHelp: '仅 HTTP API 工具需要，命令行登录工具无需填写。此处仅显示配置状态，密钥读取自本机环境变量或下方已保存凭据。',
+  envHelp: '仅使用 API 密钥的工具需要填写，命令行登录的工具无需填写。密钥只保存在本机，不显示明文。',
   set: '已设置',
   unset: '未设置',
   doctor: '连通性自检',
@@ -2284,6 +2284,12 @@ export interface Messages {
       loginUnverified: string;
       loginUnverifiedForTool: (tool: string) => string;
       missing: string;
+      keysMissing: string;
+      keysJoiner: string;
+      downloadPrereq: (name: string) => string;
+      installPrereq: (name: string) => string;
+      prereqInstallNote: string;
+      prereqRestartNeeded: string;
       tiers: { official: string; community: string };
       lineupReady: string;
       lineupMissing: string;
@@ -3945,6 +3951,12 @@ export const MESSAGES: Record<Locale, Messages> = {
         loginUnverified: 'Login unverified',
         loginUnverifiedForTool: (tool) => `${tool}: Login unverified`,
         missing: 'Not installed',
+        keysMissing: 'Key missing',
+        keysJoiner: 'or',
+        downloadPrereq: (name) => `Download ${name}`,
+        installPrereq: (name) => `Install ${name}`,
+        prereqInstallNote: 'Running it accepts the package license terms. The system may ask for permission',
+        prereqRestartNeeded: 'Installed, restart Studio to use it',
         tiers: { official: 'Official', community: 'Community' },
         lineupReady: 'Your lineup is ready.',
         lineupMissing: 'Install or sign in to at least one AI coding tool to build a lineup.',
@@ -5700,6 +5712,12 @@ export const MESSAGES: Record<Locale, Messages> = {
         loginUnverified: '未核实登录',
         loginUnverifiedForTool: (tool) => `${tool}：未核实登录`,
         missing: '未安装',
+        keysMissing: '缺少密钥',
+        keysJoiner: '或',
+        downloadPrereq: (name) => `下载 ${name}`,
+        installPrereq: (name) => `安装 ${name}`,
+        prereqInstallNote: '执行后将接受软件包的许可协议，系统可能要求确认权限',
+        prereqRestartNeeded: '已安装，重启 Studio 后生效',
         tiers: { official: '官方', community: '社区' },
         lineupReady: '阵容已就绪。',
         lineupMissing: '请至少安装并登录一个 AI 编程工具以组建阵容。',

@@ -35,7 +35,9 @@ const command = 'npm install -g @deepseek-ai/dsh';
 
 function baseProps(overrides: Partial<InstallConfirmPopoverProps> = {}): InstallConfirmPopoverProps {
   return {
-    driver,
+    title: MESSAGES.en.guided.m3.installConfirm.title,
+    description: MESSAGES.en.guided.m3.installConfirm.description,
+    command: driver.install_cmd,
     open: true,
     busy: false,
     onConfirm: vi.fn(),
@@ -213,7 +215,7 @@ afterEach(() => {
 describe('InstallConfirmPopover', () => {
   test.each(['en', 'zh'] as const)('renders the exact registry command and localized copy in %s', (locale) => {
     const copy = MESSAGES[locale].guided.m3.installConfirm;
-    const html = renderMarkup(locale);
+    const html = renderMarkup(locale, { title: copy.title, description: copy.description });
 
     expect(html).toContain('role="dialog"');
     expect(html).toMatch(/aria-labelledby="[^"]+"/);
@@ -224,6 +226,20 @@ describe('InstallConfirmPopover', () => {
     expect(html).toContain(copy.confirm);
     expect(html).toContain(copy.cancel);
     expect(html).toContain(`<code>${command}</code>`);
+  });
+
+  test('shows the title, description and command the caller supplies', () => {
+    const setup = MESSAGES.zh.guided.setup;
+    const html = renderMarkup('zh', {
+      title: setup.installPrereq('Node.js'), description: setup.prereqInstallNote,
+      command: ['winget', 'install', '--id', 'OpenJS.NodeJS.LTS'],
+    });
+    expect(html).toContain('<h2 class="guided-install-confirm__title"');
+    expect(html).toContain('安装 Node.js</h2>');
+    expect(html).toContain(setup.prereqInstallNote);
+    expect(html).toContain('<code>winget install --id OpenJS.NodeJS.LTS</code>');
+    expect(html).not.toContain(MESSAGES.zh.guided.m3.installConfirm.title);
+    expect(html).not.toContain(MESSAGES.zh.guided.m3.installConfirm.description);
   });
 
   test('renders nothing and exposes no action while closed', () => {

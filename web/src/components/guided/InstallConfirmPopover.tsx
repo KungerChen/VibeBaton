@@ -1,11 +1,13 @@
 import { useEffect, useId, useRef } from 'react';
-import type { CliDriver } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import './InstallConfirmPopover.css';
 
 export interface InstallConfirmPopoverProps {
-  driver: CliDriver;
+  title: string;
+  description: string;
+  /** The registry argv the server will run, shown verbatim. */
+  command: readonly string[];
   open: boolean;
   busy: boolean;
   primary?: boolean;
@@ -19,7 +21,9 @@ export interface InstallConfirmPopoverProps {
  * only an explicit Confirm can start it. Escape and outside clicks cancel.
  */
 export function InstallConfirmPopover({
-  driver,
+  title,
+  description,
+  command: argv,
   open,
   busy,
   primary = true,
@@ -32,7 +36,7 @@ export function InstallConfirmPopover({
   const rootRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const descriptionId = useId();
-  const command = driver.install_cmd.join(' ');
+  const command = argv.join(' ');
   const failure = error?.trim() || null;
 
   useEffect(() => {
@@ -68,8 +72,8 @@ export function InstallConfirmPopover({
         aria-describedby={descriptionId}
         aria-busy={busy || undefined}
       >
-        <h2 className="guided-install-confirm__title" id={titleId}>{copy.title}</h2>
-        <p className="guided-install-confirm__description" id={descriptionId}>{copy.description}</p>
+        <h2 className="guided-install-confirm__title" id={titleId}>{title}</h2>
+        <p className="guided-install-confirm__description" id={descriptionId}>{description}</p>
         <p className="guided-install-confirm__command-label">{copy.command}</p>
         <pre className="guided-install-confirm__command"><code>{command}</code></pre>
         {failure ? (

@@ -58,6 +58,17 @@ describe('ProviderTools login verification badge', () => {
     expect(html).not.toContain(MESSAGES.en.guided.setup.loginUnverified);
   });
 
+  test('a ready tool that still needs a key gets no unverified-login badge; an empty key list changes nothing', () => {
+    const html = render('en', [
+      { driver: driver('dsh', 'DSH'), entry: { ...entry('dsh', 'ready'), keys_needed: ['DEEPSEEK_API_KEY'] } },
+      { driver: driver('claude', 'Claude Code'), entry: { ...entry('claude', 'ready'), keys_needed: [] } },
+    ]);
+    const label = MESSAGES.en.guided.setup.loginUnverified;
+    expect(html).not.toContain(`DSH: ${label}`);
+    expect(html).toContain(`Claude Code: ${label}`);
+    expect(html).toContain(MESSAGES.en.guided.setup.keysMissing);
+  });
+
   test('shows no badge when every ready tool is verified', () => {
     const html = render('en', [
       { driver: driver('claude', 'Claude Code'), entry: entry('claude', 'ready', true) },

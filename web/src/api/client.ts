@@ -290,10 +290,21 @@ export interface CliTag {
   summary_zh: string;
 }
 
+/** A runtime the drivers name in `prereq`, with its download pages and per-platform install argv. */
+export interface CliPrereq {
+  id: string;
+  name: string;
+  url_en: string;
+  url_zh: string;
+  install?: Record<string, string[]>;
+}
+
 export interface CliRegistry {
   schema_version: number;
   drivers: CliDriver[];
   tags: CliTag[];
+  /** Absent on older servers. */
+  prereqs?: CliPrereq[];
 }
 
 export interface CliScanEntry {
@@ -306,6 +317,21 @@ export interface CliScanEntry {
   reason_zh: string;
   /** True only when the driver's auth check passed; absent on older scans. */
   auth_verified?: boolean;
+  /** Key names, any one of which would let the ready tool run; absent on older scans. */
+  keys_needed?: string[];
+}
+
+/** A tool counts as ready only when its scan says so and it needs no key. */
+export function cliEntryReady(entry: Pick<CliScanEntry, 'status' | 'keys_needed'> | undefined): boolean {
+  return entry?.status === 'ready' && !entry.keys_needed?.length;
+}
+
+/** A registered prerequisite on the server's host; `install_cmd` is null when the platform has none. */
+export interface CliPrereqStatus {
+  id: string;
+  present: boolean;
+  install_cmd: string[] | null;
+  can_install: boolean;
 }
 
 export interface CliScanResult {
@@ -327,6 +353,8 @@ export interface RecommendedLineup {
   source: 'cli' | 'http' | 'mixed';
   notes_en: string;
   notes_zh: string;
+  /** Scan responses only: the providers a lineup may use; absent on older servers. */
+  providers_ready?: string[];
 }
 
 export interface SavedLineupProfile {
@@ -426,13 +454,19 @@ export interface ModelCatalogSyncResponse {
 export interface CliRegistryScanResponse {
   scan: CliScanResult;
   lineup: RecommendedLineup;
+  /** Absent on older servers. */
+  prereqs?: CliPrereqStatus[];
 }
 
-export interface CliInstallRequest {
+/** A tool (`cliId`) or a registered prerequisite (`prereq`); the server picks the command from its registry. */
+export type CliInstallRequest = {
   cliId: string;
   /** Installing runs a registry recipe on the host, so callers must confirm explicitly. */
   confirmed: true;
-}
+} | {
+  prereq: string;
+  confirmed: true;
+};
 
 export interface CliInstallResult {
   id: string;
@@ -2304,9 +2338,10 @@ export class BatonApiClient {
     });
   }
 
-  installCli({ cliId }: CliInstallRequest): Promise<CliInstallResult> {
-    // Only the driver id travels; the server runs its own allowlisted registry recipe.
-    return this.requestJson('/api/cli-registry/install', { method: 'POST', body: { id: cliId, confirmed: true } });
+  installCli(request: CliInstallRequest): Promise<CliInstallResult> {
+    // Only the driver or prerequisite id travels; the server runs its own allowlisted registry recipe.
+    const body = 'prereq' in request ? { prereq: request.prereq, confirmed: true } : { id: request.cliId, confirmed: true };
+    return this.requestJson('/api/cli-registry/install', { method: 'POST', body });
   }
 
   loginCli(cliId: string): Promise<CliLoginResult> {
