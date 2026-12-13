@@ -5546,3 +5546,14 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **基线标签与归档**：在 `0bc8fdf` 打标签 `pre-rfc-p29-20261212` 并推送至远端；将 Phase 28 `.baton/00_RFC.md` 归档为 [docs/RFC_STUDIO_WORKBENCH_P28.md](docs/RFC_STUDIO_WORKBENCH_P28.md) 并登记 [docs/RFC_HISTORY.md](docs/RFC_HISTORY.md)。
 - **立项 RFC**：依据 [docs/UPCOMING_PHASES_PLAN.md](docs/UPCOMING_PHASES_PLAN.md) 第 1.3 节第 4 条与第 7 节写出 Phase 29 规范 [.baton/00_RFC.md](.baton/00_RFC.md)（保留 `VIBEBATON_ALLOW_REMOTE=1` 作为未开认证时的显式逃生口、默认仅放行 HTTPS 隧道与 Tailscale 网段并需桌面显式勾选风险后方开放局域网明文 HTTP、`allow_remote_finalize` 默认关闭），`rfc_checker.check_rfc_readiness` 检查得 `100/100`。
 - **同步文档**：更新 [AGENTS.md](AGENTS.md) 与 [docs/UPCOMING_PHASES_PLAN.md](docs/UPCOMING_PHASES_PLAN.md)。
+
+<a id="20261212-agy-readonly-no-strict"></a>
+### [20261212-agy-readonly-no-strict] agy 只读启动去掉 `toolPermission: strict`，修复无人值守读文件被拒
+
+- **问题**：用 agy 做只读评审或诊断时，读仓库文件的第一批并行读取里总有一次被判为 “user denied permission”，模型随即收手，回答为空（`denied_actions` 含 `read_file`）。
+- **根因**（agy 1.5.30 实测，逐项去参数对照）：只有 `--settings` 里的 `"toolPermission":"strict"` 会触发。strict 要求每次工具调用都由人确认，无人值守模式无法弹确认，于是自动拒绝；单留 strict 也复现，去掉 strict（保留 deny 规则与 `--sandbox`）即恢复。在 `permissions.allow` 里加 `read_file(*)` 无效，所以没走“加白名单”这条路。
+- **改动**：[src/vibebaton/rfc_format.py](src/vibebaton/rfc_format.py) 的 `_READ_ONLY_CLI_ARGS["agy"]` 删除 `toolPermission`，只读完全依靠 `permissions.deny`（`write_file(*)`、`command(*)`、`mcp(*)`）加 `--sandbox`；[tests/test_rfc_format_api.py](tests/test_rfc_format_api.py) 改为断言三条 deny 规则齐全且不含 `toolPermission`（改前先确认该断言失败）。
+- **验证**：
+  - 已验证（真实 agy，参数直接取自本工作树的 `_READ_ONLY_CLI_ARGS`，在 scratchpad 测试目录）：并行读 5 个文件全部成功；诱导新建文件、改 README、运行 `whoami`、调用 `vibebaton/baton_status` MCP 工具，四项都被 deny 规则拦下，文件未变。
+  - 单元测试：引用只读启动器的 11 个测试模块共 118 项通过。未跑全量回归（改动只有一行参数）。
+- **另记**：agy 提示 `--mode plan` 与 `--disable-slash-commands` 同用时 plan 不生效，只读实际只靠 deny 规则，参数暂保持不变。同日查明 Codex 命令行拿不到 GPT-6.3 Astra 的原因是 PATH 上的 `codex.exe` 为 0.150.1，服务端按客户端版本过滤模型；同一账号用 0.177.1 正常。这是本机安装问题，未改。
