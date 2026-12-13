@@ -1754,6 +1754,7 @@ export class BatonApiClient {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
   }
 
+  /** True only when the server rejected the launch code as wrong, expired or already used. */
   get desktopLoginFailed(): boolean {
     return this.desktopExchangeFailed;
   }
@@ -1784,11 +1785,24 @@ export class BatonApiClient {
     this.desktopExchangeFailed = false;
     this.transportAllowed = true;
     this.remoteAuthInfo = null;
+    let redeemTimeout: ReturnType<typeof setTimeout> | undefined;
     try {
       const code = takeDesktopCode(this.baseUrl);
-      if (code) await this.desktopLogin(code);
-    } catch {
-      this.desktopExchangeFailed = true;
+      if (code) {
+        const controller = new AbortController();
+        const deadline = new Promise<never>((_resolve, reject) => {
+          redeemTimeout = setTimeout(() => {
+            controller.abort();
+            reject(new Error('Desktop login timed out'));
+          }, 5000);
+        });
+        await Promise.race([this.desktopLogin(code, controller.signal), deadline]);
+      }
+    } catch (err) {
+      // Only a rejected code means it expired; back-off, timeouts and outages leave the plain login page.
+      if (err instanceof ApiError && err.status === 401) this.desktopExchangeFailed = true;
+    } finally {
+      clearTimeout(redeemTimeout);
     }
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -2711,11 +2725,11 @@ export class BatonApiClient {
     });
   }
 
-  async desktopLogin(code: string): Promise<RemoteAuthSessionInfo> {
+  async desktopLogin(code: string, signal?: AbortSignal): Promise<RemoteAuthSessionInfo> {
     const { session } = await this.requestJson<{ session: RemoteAuthSessionInfo }>(DESKTOP_LOGIN_PATH, {
       method: 'POST',
-      body: { code, device_label: globalThis.navigator?.userAgent?.slice(0, 80) },
-    });
+      body: { code },
+    }, signal);
     return session;
   }
 

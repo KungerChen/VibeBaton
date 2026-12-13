@@ -1,6 +1,6 @@
 import './RemoteAccessSettings.css';
 import { useCallback, useEffect, useId, useState } from 'react';
-import type { BatonApiClient, RemoteAccessConfigResponse, RemotePairingResult } from '../../api/client';
+import { ApiError, type BatonApiClient, type RemoteAccessConfigResponse, type RemotePairingResult } from '../../api/client';
 import { formatDurationSec, useLiveClock } from '../../engine/liveClock';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
@@ -128,7 +128,12 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
       setConfig(next);
       if (!sessionId) setPairing(null);
     } catch (err) {
-      onToast?.(err instanceof Error ? err.message : String(err), 'err');
+      if (err instanceof ApiError && err.code === 'CANNOT_REVOKE_CURRENT_SESSION') {
+        onToast?.(copy.cannotRevokeCurrent, 'err');
+        void loadConfig();
+      } else {
+        onToast?.(err instanceof Error ? err.message : String(err), 'err');
+      }
     } finally {
       setBusy(false);
     }
@@ -147,6 +152,8 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
   if (typeof client.getRemoteAccessConfig !== 'function') return null;
 
   const remainingPairingSec = pairing ? Math.max(0, Math.ceil(pairing.expires_at - nowSec)) : 0;
+  // Revoke-all only signs out phones, so desktop sessions are listed but not counted.
+  const phoneSessionCount = config ? config.sessions.filter((item) => item.kind !== 'desktop').length : 0;
 
   return (
     <SettingsGroup id="settings-remote-access" title={copy.groupTitle} scope="device" note={copy.groupNote}>
@@ -270,8 +277,8 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
 
             <div className="remote-access__devices">
               <div className="remote-access__devices-head">
-                <h4 className="remote-access__devices-title">{copy.devicesTitle(config.sessions.length)}</h4>
-                {config.sessions.length > 0 ? (
+                <h4 className="remote-access__devices-title">{copy.devicesTitle(phoneSessionCount)}</h4>
+                {phoneSessionCount > 0 ? (
                   <div className="remote-access__devices-actions">
                     <span className="remote-access__devices-hint" data-field="revoke-all-hint">
                       {copy.revokeAllHint}
