@@ -5546,3 +5546,20 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **基线标签与归档**：在 `0bc8fdf` 打标签 `pre-rfc-p29-20261212` 并推送至远端；将 Phase 28 `.baton/00_RFC.md` 归档为 [docs/RFC_STUDIO_WORKBENCH_P28.md](docs/RFC_STUDIO_WORKBENCH_P28.md) 并登记 [docs/RFC_HISTORY.md](docs/RFC_HISTORY.md)。
 - **立项 RFC**：依据 [docs/UPCOMING_PHASES_PLAN.md](docs/UPCOMING_PHASES_PLAN.md) 第 1.3 节第 4 条与第 7 节写出 Phase 29 规范 [.baton/00_RFC.md](.baton/00_RFC.md)（保留 `VIBEBATON_ALLOW_REMOTE=1` 作为未开认证时的显式逃生口、默认仅放行 HTTPS 隧道与 Tailscale 网段并需桌面显式勾选风险后方开放局域网明文 HTTP、`allow_remote_finalize` 默认关闭），`rfc_checker.check_rfc_readiness` 检查得 `100/100`。
 - **同步文档**：更新 [AGENTS.md](AGENTS.md) 与 [docs/UPCOMING_PHASES_PLAN.md](docs/UPCOMING_PHASES_PLAN.md)。
+
+<a id="20261212-p29-remote-mobile"></a>
+### [20261212-p29-remote-mobile] Phase 29 完成（外网访问认证与手机端最小闭环）
+
+- **M1 纯标准库安全认证底座**：
+  - 新增 [src/vibebaton/qr_svg.py](src/vibebaton/qr_svg.py)（零外部依赖 ISO/IEC 18004 Byte-mode V1–V10 ECC-L SVG 二维码编码，固定暗模块、定位符与时序条校验）。
+  - 新增 [src/vibebaton/web_auth.py](src/vibebaton/web_auth.py)（`RemoteAuthManager` 维护 `remote_auth.json`，仅落盘 SHA-256 会话摘要，12 位无歧义一次性配对码 300s 过期、按 IP 指数退避限流、`vb_remote_session` `HttpOnly; SameSite=Strict` Cookie 签发及单设备/全量吊销、Tailscale `100.64.0.0/10`/`.ts.net` 与加密隧道识别）。
+  - 扩展 [src/vibebaton/web_server.py](src/vibebaton/web_server.py) 与 [docs/guided2/session_contract.md](docs/guided2/session_contract.md)：回环直连继续保持 8 键 `/api/health` 与免登录，远程访问强制校验会话及传输安全（Tailscale/HTTPS 放行，局域网明文需显式开启）、`_LOCAL_DESKTOP_ONLY_HANDLERS` 返回 `403 LOCAL_DESKTOP_ONLY`、未启用远程终审时仅拦截 `/finalize`（`approve`/`rollback`）与 `/rollback` 返回 `403 REMOTE_FINALIZE_DISABLED`（并修正了其余读/修复路由误贴该守卫的问题），保留 `VIBEBATON_ALLOW_REMOTE=1` 兼容逃生口。
+- **M2/M3 桌面配对设置、扫码登录与移动端单列四卡片工作台**：
+  - 更新 [web/src/types/graph.ts](web/src/types/graph.ts)、[web/src/api/client.ts](web/src/api/client.ts) 与 [web/src/i18n/messages.ts](web/src/i18n/messages.ts)（新增 `guided.remoteAccess` 中英文全部文案，`401 auth_required` 不误降级为 `demo` 模式）。
+  - 新增 [web/src/components/settings/RemoteAccessSettings.tsx](web/src/components/settings/RemoteAccessSettings.tsx) / [.css](web/src/components/settings/RemoteAccessSettings.css) 接入 `DataSection`，新增 [web/src/components/guided/RemoteLoginView.tsx](web/src/components/guided/RemoteLoginView.tsx) / [.css](web/src/components/guided/RemoteLoginView.css) 自动识别并剥离 URL `?pair=` 配对码。
+  - 新增 `< 640px` 单列四卡片移动工作台 [web/src/components/guided/MobileWorkbench.tsx](web/src/components/guided/MobileWorkbench.tsx) / [.css](web/src/components/guided/MobileWorkbench.css)（运行状态+Phase 28 配额倒计时、置顶收件箱+Phase 26 阻塞计数+Phase 23 换模型重试、Phase 26 实时输出尾部+事件、终审签收矩阵+Phase 24 风险排序展开式 Diff 与远程合入守卫）并在 [web/src/App.tsx](web/src/App.tsx) 接线。
+- **验证**：
+  - 新增测试：[tests/test_web_auth.py](tests/test_web_auth.py)（6 项覆盖 QR 矩阵、一次性配对码、指数退避、HTTP/SSE/桌面边界与只读接口放行）、[web/src/components/settings/RemoteAccessSettings.test.ts](web/src/components/settings/RemoteAccessSettings.test.ts)（4 项）、[web/src/components/guided/MobileWorkbench.test.ts](web/src/components/guided/MobileWorkbench.test.ts)（3 项）。
+  - 前端门禁：`npm.cmd run typecheck` 零错误、`npm.cmd test` **182 个文件 2,792 项全通过**、`npm.cmd run build -- --configLoader runner` 构建成功（7.38s）。
+  - Python 回归：`python scripts/run_tests_parallel.py --keep-going` **229 个模块 3,076 项，0 失败，13 跳过，14 项并行负载波动重跑/独跑通过**（耗时 4,038.6s）；修正 `REMOTE_FINALIZE_DISABLED` 范围后复跑四件套 `tests.test_web_auth tests.test_wave1_web_domain_security tests.test_web_server tests.test_stdlib_only` **135 项全通过（36.3s）**。
+  - 隔离浏览器走查（`0.0.0.0:7879`）：手机端 `390x844` 访问 `http://100.93.101.21:7879/` 被 `RemoteLoginView` 拦截返回 `401`；带 `?pair=` 跳转后自动登录并剥离参数，在 EN/ZH 下四卡片、Phase 28 倒计时、Phase 26 实时输出、`app.py` 展开 Diff 与禁用终审按钮均正常且无横向溢出；桌面端 `1280x800` 访问 `http://127.0.0.1:7879/#/settings/data` 免登录展示已配对设备与 SVG 二维码，控制台与页面零报错；本条合入前验证 `tests.test_release_collateral tests.test_stdlib_only`。

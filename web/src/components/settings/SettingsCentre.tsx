@@ -128,7 +128,7 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
           <WorktreePresetsSettings client={client} onToast={onToast} />
         </>}
         {!local && (section === 'project' || section === 'providers' || section === 'assistant') && <p>{mode === null ? copy.working : copy.localOnly}</p>}
-        {section === 'data' && <DataSection client={client} mode={mode} resetSession={resetSession} lineup={lineup} onLineupSaved={onDefaultsSaved} pricingWrite={pricingWrite} />}
+        {section === 'data' && <DataSection client={client} mode={mode} resetSession={resetSession} lineup={lineup} onLineupSaved={onDefaultsSaved} pricingWrite={pricingWrite} onToast={onToast} />}
       </section>
     </div>
   </dialog></TermHostProvider>;

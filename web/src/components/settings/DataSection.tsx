@@ -10,14 +10,16 @@ import type { LineupDraft } from '../guided/GuidedBrainstormStep';
 import { Button } from '../ui/button';
 import { ProjectLineups } from './ProjectLineups';
 import { ProjectPricing } from './ProjectPricing';
+import { RemoteAccessSettings } from './RemoteAccessSettings';
 import { landingElementId, SettingsGroup, SettingsRow } from './SettingsLayout';
 
 const pricingLocation = 'settings.data.pricing';
 const pricingId = landingElementId(pricingLocation);
 
-export function DataSection({ client, mode, resetSession, lineup, onLineupSaved, pricingWrite }: {
+export function DataSection({ client, mode, resetSession, lineup, onLineupSaved, pricingWrite, onToast }: {
   client: BatonApiClient; mode: ApiMode | null; resetSession?: () => Promise<boolean>;
   lineup?: LineupDraft | null; onLineupSaved?(): void; pricingWrite?: RefObject<Promise<void> | null>;
+  onToast?: (message: string, kind?: 'ok' | 'err') => void;
 }) {
   const { messages } = useI18n();
   const copy = messages.settings;
@@ -73,6 +75,7 @@ export function DataSection({ client, mode, resetSession, lineup, onLineupSaved,
   }
   const layout = copy.layout;
   return <>
+    {local && <RemoteAccessSettings client={client} onToast={onToast} />}
     {local && <ProjectLineups client={client} draft={lineup ?? null} onSaved={onLineupSaved} />}
     {local && <SettingsGroup title={layout.costEstimates} scope="device">
       <SettingsRow label={layout.pricing} description={layout.pricingHelp}>

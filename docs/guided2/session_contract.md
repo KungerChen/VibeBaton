@@ -995,4 +995,37 @@ are in `window_cooldown` and a deterministic `reset_at` falls within
 ignores it) and wakes immediately on run pause, stop, or a manual `node_model_updated`
 reassignment to a non-cooling, non-exhausted provider.
 
+## Remote Access Authentication & Authorization Boundaries
+
+When `remote_auth.enabled` is true in per-device `remote_auth.json` (stored
+beside `credentials.json`), Studio continues serving trusted local loopback
+desktop requests (loopback TCP peer, loopback `Host`, and neither
+`X-Forwarded-For` nor `X-Forwarded-Host`) without login, while every non-loopback
+or forwarded request is subject to transport encryption rules and session
+authentication (`vb_remote_session` `HttpOnly; SameSite=Strict` cookie storing a
+SHA-256 hash on disk). Direct plaintext LAN HTTP returns `403
+PLAINTEXT_LAN_DISABLED` until explicitly enabled in Desktop Settings; HTTPS
+tunnels (`X-Forwarded-Proto: https` from a loopback peer) and Tailscale
+addresses (`100.64.0.0/10` / `.ts.net`) are allowed by default.
+
+| Method and route | Audience | Contract |
+| --- | --- | --- |
+| `GET /api/remote-auth/session` | Public | Returns `{auth_required, authenticated, transport_allowed, is_remote, allow_remote_finalize, session?}`. |
+| `POST /api/remote-auth/login` | Public (transport allowed) | Body `{code, device_label?}`. Exchanges a 12-character one-time pairing code for a `Set-Cookie` session; rate-limits after 3 bad attempts per IP with `429 AUTH_RATE_LIMITED` + `Retry-After`. |
+| `POST /api/remote-auth/logout` | Public | Clears `vb_remote_session` cookie and revokes that session hash. |
+| `GET /api/remote-auth/config` | Desktop loopback only | Returns flags, bound host/port, discovered Tailscale/LAN URLs, active device list (`session_id`, `label`, timestamps). Remote callers receive `403 LOCAL_DESKTOP_ONLY`. |
+| `PUT /api/remote-auth/config` | Desktop loopback only | Updates `{enabled?, allow_plaintext_lan?, allow_remote_finalize?}`. |
+| `POST /api/remote-auth/pair` | Desktop loopback only | Optional `{base_url}`. Generates a fresh 5-minute pairing code, URL (`?pair=...`), and pure-stdlib SVG QR string (`qr_svg`). Requires `enabled=true`. |
+| `POST /api/remote-auth/revoke` | Desktop loopback only | Optional `{session_id}`. Revokes one or all active remote device sessions. |
+
+Host OS & admin mutations (`POST /api/credentials`, `POST /api/cli-registry/install`,
+`POST /api/cli-registry/login`, `/api/workspace/browse`, `/api/workspace/select`,
+`/api/workspace/open`, `/api/workspace/init-git`, `/api/remote-auth/*`) always
+reject remote callers with `403 LOCAL_DESKTOP_ONLY`. While `allow_remote_finalize`
+remains `false` (the default), remote callers receive `403
+REMOTE_FINALIZE_DISABLED` for `POST /api/runs/{id}/finalize` (`action: "approve"`)
+and `POST /api/runs/{id}/rollback`, whereas read routes, `/api/runs/stream`,
+`control`, `resolve`, `retry`, and `revise` remain permitted once paired.
+
+
 

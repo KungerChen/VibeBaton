@@ -27,6 +27,7 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal, InvalidOperation
 from functools import partial
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import monotonic
@@ -38,7 +39,7 @@ from . import (
     __version__, assistant_config, brainstorm, case_export, cli_registry, credentials, diagnosis, evidence, guided_session,
     handoff, live_output, model_catalog, panel_ranking, presets, pricing, rfc_format, scene_mode, signoff_diff,
     studio_settings,
-    translation, web_assistant, web_assistant_memory, web_assistant_profile, web_diagnosis,
+    translation, web_assistant, web_assistant_memory, web_assistant_profile, web_auth, web_diagnosis,
 )
 from .approval_policy import (
     ApprovalPolicy, normalize_gates, resolve_launch_policy, resolve_preset_name, validate_idempotency_key,
@@ -178,6 +179,13 @@ case_export.export_sanitized_case = _export_sanitized_case_compat
 # request target, including the query string, remains available in self.path.
 ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/health"), "_get_health"),
+    ("GET", re.compile(r"/api/remote-auth/session"), "_get_remote_auth_session"),
+    ("POST", re.compile(r"/api/remote-auth/login"), "_post_remote_auth_login"),
+    ("POST", re.compile(r"/api/remote-auth/logout"), "_post_remote_auth_logout"),
+    ("GET", re.compile(r"/api/remote-auth/config"), "_get_remote_auth_config"),
+    ("PUT", re.compile(r"/api/remote-auth/config"), "_put_remote_auth_config"),
+    ("POST", re.compile(r"/api/remote-auth/pair"), "_post_remote_auth_pair"),
+    ("POST", re.compile(r"/api/remote-auth/revoke"), "_post_remote_auth_revoke"),
     ("GET", re.compile(r"/api/presets"), "_get_presets"),
     ("GET", re.compile(r"/api/presets/([^/]+)"), "_get_preset"),
     ("POST", re.compile(r"/api/graph/validate"), "_post_graph_validate"),
@@ -861,6 +869,19 @@ def _expected_workspace(payload: Mapping[str, Any]) -> tuple[str, int] | None:
 _SELF_GUARDED_WORKSPACE_HANDLERS = frozenset({
     "_post_run_control", "_post_run_approval_policy", "_post_run_translations", "_post_run_start",
     "_post_run_diagnosis", "_post_run_diagnosis_chat", "_post_workspace_open", "_get_run_case_export",
+})
+_LOCAL_DESKTOP_ONLY_HANDLERS = frozenset({
+    "_get_remote_auth_config",
+    "_put_remote_auth_config",
+    "_post_remote_auth_pair",
+    "_post_remote_auth_revoke",
+    "_post_credentials",
+    "_post_cli_registry_install",
+    "_post_cli_registry_login",
+    "_post_workspace_browse",
+    "_post_workspace_select",
+    "_post_workspace_open",
+    "_post_workspace_init_git",
 })
 
 
@@ -2997,6 +3018,7 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
     pricing_fetcher: pricing.PricingFetcher | None
     cli_model_probe: Callable[[], model_catalog.CliModels]
     folder_picker: Callable[[Path], str | None] | None
+    remote_auth: web_auth.RemoteAuthManager
 
     def server_bind(self) -> None:
         # On Windows SO_REUSEADDR lets a second server bind the same port while the old process keeps traffic;
@@ -3136,6 +3158,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return True
         if hostname is None:
             return False
+        if self.server.remote_auth.is_enabled():
+            return True
         normalized_host = hostname.lower().rstrip(".")
         allowed_bounds = {
             str(self.server.server_address[0]).strip().strip("[]").lower().rstrip("."),
@@ -3183,9 +3207,84 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_json(self, status: int, payload: Mapping[str, Any] | list[credentials.CredentialStatus]) -> None:
+    def _send_json(
+        self,
+        status: int,
+        payload: Mapping[str, Any] | list[credentials.CredentialStatus],
+        *,
+        extra_headers: Mapping[str, str] | None = None,
+    ) -> None:
         data = dict(payload) if isinstance(payload, Mapping) else payload
-        self._send_bytes(status, "application/json", json.dumps(data).encode("utf-8"), cors=True)
+        self._send_bytes(
+            status,
+            "application/json",
+            json.dumps(data).encode("utf-8"),
+            cors=True,
+            extra_headers=extra_headers,
+        )
+
+    def _client_ip(self) -> str:
+        raw_ip = self.client_address[0] if self.client_address else ""
+        return web_auth.normalize_ip_address(str(raw_ip))
+
+    def _is_trusted_local_request(self) -> bool:
+        if not web_auth.is_loopback_ip(self._client_ip()):
+            return False
+        if self.headers.get("X-Forwarded-For") is not None or self.headers.get("X-Forwarded-Host") is not None:
+            return False
+        host = self.headers.get("Host")
+        if not host:
+            return False
+        try:
+            hostname = urlsplit("//" + host).hostname
+        except ValueError:
+            return False
+        return _is_loopback_hostname(hostname)
+
+    def _effective_client_ip(self) -> str:
+        client_ip = self._client_ip()
+        if web_auth.is_loopback_ip(client_ip):
+            xff = self.headers.get("X-Forwarded-For")
+            if xff:
+                return web_auth.normalize_ip_address(xff.split(",", 1)[0])
+        return client_ip
+
+    def _is_https_request(self) -> bool:
+        if web_auth.is_loopback_ip(self._client_ip()):
+            xfp = (self.headers.get("X-Forwarded-Proto") or "").split(",", 1)[0].strip().lower()
+            if xfp == "https":
+                return True
+        return False
+
+    def _transport_allowed(self) -> bool:
+        if self._is_trusted_local_request() or self._is_https_request():
+            return True
+        host = self.headers.get("Host") or ""
+        try:
+            hostname = urlsplit("//" + host).hostname
+        except ValueError:
+            hostname = None
+        if web_auth.is_tailscale_host_or_ip(self._effective_client_ip()) or web_auth.is_tailscale_host_or_ip(hostname):
+            return True
+        return self.server.remote_auth.allow_plaintext_lan
+
+    def _remote_auth_required(self) -> bool:
+        return self.server.remote_auth.is_enabled() and not self._is_trusted_local_request()
+
+    def _cookie_token(self) -> str | None:
+        raw_cookie = self.headers.get("Cookie")
+        if not raw_cookie:
+            return None
+        parsed: SimpleCookie[str] = SimpleCookie()
+        try:
+            parsed.load(raw_cookie)
+        except Exception:
+            return None
+        morsel = parsed.get(web_auth.COOKIE_NAME)
+        return morsel.value if morsel is not None else None
+
+    def _current_remote_session(self) -> dict[str, Any] | None:
+        return self.server.remote_auth.verify_session_token(self._cookie_token())
 
     def _read_json_body(
         self,
@@ -3269,6 +3368,37 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 match = pattern.fullmatch(path)
                 if match is None:
                     continue
+                if handler_name in _LOCAL_DESKTOP_ONLY_HANDLERS and not self._is_trusted_local_request():
+                    self._send_json(
+                        403,
+                        {
+                            "error": "This action is restricted to the local desktop Studio.",
+                            "code": "LOCAL_DESKTOP_ONLY",
+                        },
+                    )
+                    return
+                if (
+                    self._remote_auth_required()
+                    and handler_name
+                    not in (
+                        "_get_health",
+                        "_get_remote_auth_session",
+                        "_post_remote_auth_login",
+                        "_post_remote_auth_logout",
+                    )
+                ):
+                    if not self._transport_allowed():
+                        self._send_json(
+                            403,
+                            {
+                                "error": "Plaintext LAN HTTP is disabled in Desktop Settings.",
+                                "code": "PLAINTEXT_LAN_DISABLED",
+                            },
+                        )
+                        return
+                    if self._current_remote_session() is None:
+                        self._send_json(401, {"error": "Authentication required", "code": "AUTH_REQUIRED"})
+                        return
                 handler = getattr(self, handler_name)
                 if handler_name == "_get_run_stream":
                     self._get_run_stream(expected)
@@ -3324,20 +3454,179 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     do_DELETE = _dispatch
 
     def _get_health(self) -> None:
+        if self._remote_auth_required():
+            transport_ok = self._transport_allowed()
+            session = self._current_remote_session() if transport_ok else None
+            if session is None:
+                self._send_json(
+                    401,
+                    {
+                        "status": "auth_required",
+                        "auth_required": True,
+                        "authenticated": False,
+                        "transport_allowed": transport_ok,
+                    },
+                )
+                return
         with self.server.config_lock:
             repo = self.server.repo_path
             store = self.server.store
             loader = self.server.loader
             config = _config_roles_payload(loader.current, loader.path, self.server.credentials_path)
+        payload: dict[str, Any] = {
+            "status": "ok",
+            "mode": "local",
+            "version": __version__,
+            "repo": str(repo),
+            **config,
+            "quotas": store.get_all_quotas(),
+        }
+        if self._remote_auth_required():
+            payload["remote_auth"] = {
+                "enabled": self.server.remote_auth.is_enabled(),
+                "is_remote": True,
+                "allow_remote_finalize": self.server.remote_auth.allow_remote_finalize,
+            }
+        self._send_json(200, payload)
+
+    def _get_remote_auth_session(self) -> None:
+        if not self._remote_auth_required():
+            self._send_json(
+                200,
+                {
+                    "auth_required": False,
+                    "authenticated": True,
+                    "transport_allowed": True,
+                    "is_remote": not self._is_trusted_local_request(),
+                    "allow_remote_finalize": True,
+                },
+            )
+            return
+        transport_ok = self._transport_allowed()
+        session = self._current_remote_session() if transport_ok else None
         self._send_json(
             200,
             {
-                "status": "ok",
-                "mode": "local",
-                "version": __version__,
-                "repo": str(repo),
-                **config,
-                "quotas": store.get_all_quotas(),
+                "auth_required": True,
+                "authenticated": session is not None,
+                "transport_allowed": transport_ok,
+                "is_remote": True,
+                "allow_remote_finalize": self.server.remote_auth.allow_remote_finalize if session is not None else False,
+                "session": session,
+            },
+        )
+
+    def _post_remote_auth_login(self) -> None:
+        if not self._transport_allowed():
+            self._send_json(
+                403,
+                {
+                    "error": "Plaintext LAN HTTP is disabled in Desktop Settings.",
+                    "code": "PLAINTEXT_LAN_DISABLED",
+                },
+            )
+            return
+        payload = self._read_json_body()
+        code = payload.get("code")
+        if not isinstance(code, str) or not code.strip():
+            raise _BadRequest("code must be a non-empty string")
+        label = payload.get("device_label", "")
+        if not isinstance(label, str):
+            raise _BadRequest("device_label must be a string")
+        try:
+            raw_token, meta = self.server.remote_auth.exchange_pairing_code(
+                code,
+                client_ip=self._effective_client_ip(),
+                device_label=label,
+            )
+        except web_auth.AuthRateLimitedError as exc:
+            self._send_json(
+                429,
+                {
+                    "error": str(exc),
+                    "code": "AUTH_RATE_LIMITED",
+                    "retry_after_sec": exc.retry_after_sec,
+                },
+                extra_headers={"Retry-After": str(exc.retry_after_sec)},
+            )
+            return
+        except web_auth.InvalidPairingCodeError as exc:
+            self._send_json(401, {"error": str(exc), "code": "INVALID_PAIRING_CODE"})
+            return
+        cookie = self.server.remote_auth.format_session_cookie(raw_token, secure=self._is_https_request())
+        self._send_json(200, {"authenticated": True, "session": meta}, extra_headers={"Set-Cookie": cookie})
+
+    def _post_remote_auth_logout(self) -> None:
+        self.server.remote_auth.revoke_session_token(self._cookie_token())
+        cookie = self.server.remote_auth.format_session_cookie("", secure=self._is_https_request(), clear=True)
+        self._send_json(200, {"authenticated": False}, extra_headers={"Set-Cookie": cookie})
+
+    def _get_remote_auth_config(self) -> None:
+        port = int(self.server.server_address[1])
+        bound_host = str(getattr(self.server, "bound_host", "127.0.0.1"))
+        self._send_json(200, self.server.remote_auth.get_config_snapshot(port=port, bound_host=bound_host))
+
+    def _put_remote_auth_config(self) -> None:
+        payload = self._read_json_body()
+        enabled = payload.get("enabled")
+        allow_plaintext_lan = payload.get("allow_plaintext_lan")
+        allow_remote_finalize = payload.get("allow_remote_finalize")
+        for name, val in (
+            ("enabled", enabled),
+            ("allow_plaintext_lan", allow_plaintext_lan),
+            ("allow_remote_finalize", allow_remote_finalize),
+        ):
+            if val is not None and not isinstance(val, bool):
+                raise _BadRequest(f"{name} must be a boolean")
+        port = int(self.server.server_address[1])
+        bound_host = str(getattr(self.server, "bound_host", "127.0.0.1"))
+        snapshot = self.server.remote_auth.update_config(
+            enabled=enabled,
+            allow_plaintext_lan=allow_plaintext_lan,
+            allow_remote_finalize=allow_remote_finalize,
+            port=port,
+            bound_host=bound_host,
+        )
+        self._send_json(200, snapshot)
+
+    def _post_remote_auth_pair(self) -> None:
+        if not self.server.remote_auth.is_enabled():
+            self._send_json(
+                409,
+                {
+                    "error": "Enable remote access authentication before generating a pairing code.",
+                    "code": "REMOTE_AUTH_DISABLED",
+                },
+            )
+            return
+        payload = self._read_json_body(optional=True)
+        base_url = payload.get("base_url")
+        if base_url is not None and not isinstance(base_url, str):
+            raise _BadRequest("base_url must be a string")
+        if not base_url or not base_url.strip():
+            port = int(self.server.server_address[1])
+            bound_host = str(getattr(self.server, "bound_host", "127.0.0.1"))
+            candidates = web_auth.detect_candidate_urls(port, bound_host)
+            base_url = candidates[0]["url"] if candidates else f"http://127.0.0.1:{port}"
+        try:
+            pairing = self.server.remote_auth.create_pairing_code(base_url)
+        except ValueError as exc:
+            raise _BadRequest(str(exc)) from exc
+        self._send_json(200, pairing)
+
+    def _post_remote_auth_revoke(self) -> None:
+        payload = self._read_json_body(optional=True)
+        session_id = payload.get("session_id")
+        if session_id is not None and not isinstance(session_id, str):
+            raise _BadRequest("session_id must be a string")
+        removed = self.server.remote_auth.revoke_sessions(session_id or None)
+        port = int(self.server.server_address[1])
+        bound_host = str(getattr(self.server, "bound_host", "127.0.0.1"))
+        self._send_json(
+            200,
+            {
+                "revoked": removed,
+                **self.server.remote_auth.get_config_snapshot(port=port, bound_host=bound_host),
             },
         )
 
@@ -6248,6 +6537,19 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _BadRequest("background must be a boolean")
         if action == "revise" and not note.strip():
             raise _BadRequest("revise requires a non-empty note")
+        if (
+            action in ("approve", "rollback")
+            and not self._is_trusted_local_request()
+            and not self.server.remote_auth.allow_remote_finalize
+        ):
+            self._send_json(
+                403,
+                {
+                    "error": "Remote final-gate approval is disabled in Desktop Settings.",
+                    "code": "REMOTE_FINALIZE_DISABLED",
+                },
+            )
+            return
         if run["status"] == RunStatus.SUPERSEDED.value:
             raise RunTerminalError(run_id, run["status"])
         if store.is_stop_requested(run_id):
@@ -6382,6 +6684,15 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         run = self.server.store.get_run(run_id)
         if run is None:
             self._send_run_not_found(run_id)
+            return
+        if not self._is_trusted_local_request() and not self.server.remote_auth.allow_remote_finalize:
+            self._send_json(
+                403,
+                {
+                    "error": "Remote rollback is disabled in Desktop Settings.",
+                    "code": "REMOTE_FINALIZE_DISABLED",
+                },
+            )
             return
         payload = self._read_json_body()
         mode = payload.get("mode")
@@ -6606,6 +6917,7 @@ def create_server(
     server.provider_probe_cache = _PROCESS_PROVIDER_PROBES if provider_probe is None else _ProviderProbeCache()
     server.pricing_fetcher = pricing_fetcher
     server.folder_picker = folder_picker
+    server.remote_auth = web_auth.RemoteAuthManager(web_auth.resolve_remote_auth_path(local_credentials_path))
     return server
 
 
@@ -6628,18 +6940,26 @@ class VibeBatonWebServer:
     ) -> None:
         bind_host = host.strip()
         bind_host = bind_host[1:-1] if bind_host.startswith("[") and bind_host.endswith("]") else bind_host
+        resolved_cred_path = credentials.default_credentials_path(credentials_path).resolve()
+        remote_auth_enabled = web_auth.RemoteAuthManager(web_auth.resolve_remote_auth_path(resolved_cred_path)).is_enabled()
         if not _is_loopback_hostname(bind_host):
-            # The API has no authentication and any peer can send a loopback Host header.
-            if os.environ.get("VIBEBATON_ALLOW_REMOTE") != "1":
+            if remote_auth_enabled:
+                print(
+                    f"Studio remote access authentication is active on {host!r}. "
+                    "Non-loopback clients must pair before accessing APIs.",
+                    file=sys.stderr, flush=True,
+                )
+            elif os.environ.get("VIBEBATON_ALLOW_REMOTE") != "1":
                 raise ValueError(
                     f"Refusing to listen on non-loopback host {host!r}: anyone who can reach it could use the "
                     "whole Studio API. Set VIBEBATON_ALLOW_REMOTE=1 to allow it anyway."
                 )
-            print(
-                f"WARNING: Studio is listening on {host!r} without authentication. Anyone who can reach this "
-                "address can read and change your projects, credentials and runs.",
-                file=sys.stderr, flush=True,
-            )
+            else:
+                print(
+                    f"WARNING: Studio is listening on {host!r} without authentication. Anyone who can reach this "
+                    "address can read and change your projects, credentials and runs.",
+                    file=sys.stderr, flush=True,
+                )
         self.server = create_server(
             repo_path, host, port, static_dir, config_path, daemon_spawner,
             credentials_path=credentials_path, assistant_config_path=assistant_config_path,

@@ -1,0 +1,328 @@
+"""Tests for pure-stdlib QR SVG generation, remote pairing auth, and HTTP security gates."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import socket
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from tests.test_guided_api import GuidedApiTestCase, _git
+from vibebaton import credentials, qr_svg, web_auth, web_server
+from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec
+
+
+class QrSvgTests(unittest.TestCase):
+    """Verify ISO/IEC 18004 Byte-mode QR SVG encoder invariants."""
+
+    def test_encodes_versions_1_to_10_with_finder_timing_and_dark_module(self) -> None:
+        samples = [
+            ("v1", "http://100.64.0.1:7860/?pair=ABCD-EFGH-JKLM", 21),
+            ("v4", "https://studio.example.ts.net/?pair=WXYZ-2345-6789&device=pixel-9-pro-max-remote", 29),
+            ("v7", "https://remote.example.com/" + ("a" * 115), 45),
+            ("v10", "https://remote.example.com/" + ("b" * 230), 57),
+        ]
+        for label, text, expected_min_size in samples:
+            with self.subTest(label=label):
+                grid = qr_svg.encode_qr_matrix(text)
+                size = len(grid)
+                self.assertGreaterEqual(size, expected_min_size)
+                self.assertEqual((size - 17) % 4, 0)
+                for row in grid:
+                    self.assertEqual(len(row), size)
+                # Top-left 7x7 finder outer ring
+                for i in range(7):
+                    self.assertTrue(grid[0][i])
+                    self.assertTrue(grid[6][i])
+                    self.assertTrue(grid[i][0])
+                    self.assertTrue(grid[i][6])
+                # Timing pattern alternating modules along row 6 / col 6 between finders
+                for i in range(8, size - 8):
+                    self.assertEqual(grid[6][i], i % 2 == 0)
+                    self.assertEqual(grid[i][6], i % 2 == 0)
+                # Dark module at (8, size - 8)
+                self.assertTrue(grid[size - 8][8])
+
+                svg = qr_svg.encode_qr_svg(text)
+                self.assertTrue(svg.startswith("<svg xmlns=\"http://www.w3.org/2000/svg\""))
+                self.assertIn(f'viewBox="0 0 {size + 8} {size + 8}"', svg)
+                self.assertTrue(svg.endswith("</svg>"))
+
+    def test_rejects_oversized_payload_or_negative_border(self) -> None:
+        with self.assertRaises(ValueError):
+            qr_svg.encode_qr_matrix("x" * 280)
+        with self.assertRaises(ValueError):
+            qr_svg.encode_qr_svg("hi", border=-1)
+
+
+class RemoteAuthManagerTests(unittest.TestCase):
+    """Verify one-time pairing, SHA-256 cookie hashing, backoff, and revocation."""
+
+    def test_pairing_exchange_stores_only_token_digest_and_enforces_backoff(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            now = [1_800_000_000.0]
+            auth_path = Path(tmp) / "remote_auth.json"
+            mgr = web_auth.RemoteAuthManager(auth_path, clock=lambda: now[0])
+            mgr.update_config(enabled=True)
+
+            pairing = mgr.create_pairing_code("https://baton.ts.net:7860/")
+            code = pairing["pairing_code"]
+            self.assertRegex(code, r"^[2-9A-Z]{4}-[2-9A-Z]{4}-[2-9A-Z]{4}$")
+            self.assertEqual(pairing["pair_url"], f"https://baton.ts.net:7860/?pair={code}")
+            self.assertIn("<svg", pairing["qr_svg"])
+
+            # Bad codes from an IP trigger exponential lockout after 3 failures.
+            for attempt in range(2):
+                with self.subTest(attempt=attempt), self.assertRaises(web_auth.InvalidPairingCodeError):
+                    mgr.exchange_pairing_code("WRONG-CODE-0000", client_ip="192.0.2.50")
+            with self.assertRaises(web_auth.AuthRateLimitedError) as rl:
+                mgr.exchange_pairing_code("WRONG-CODE-0000", client_ip="192.0.2.50")
+            self.assertEqual(rl.exception.retry_after_sec, 1)
+
+            # Different IP can pair cleanly; pairing code is single-use.
+            raw_token, meta = mgr.exchange_pairing_code(
+                code.lower().replace("-", " "),
+                client_ip="100.64.1.9",
+                device_label="Pixel Phone",
+            )
+            self.assertTrue(raw_token)
+            self.assertEqual(meta["label"], "Pixel Phone")
+            self.assertIsNotNone(mgr.verify_session_token(raw_token))
+
+            persisted = auth_path.read_text(encoding="utf-8")
+            self.assertNotIn(raw_token, persisted)
+            self.assertNotIn(code.replace("-", ""), persisted)
+
+            with self.assertRaises(web_auth.InvalidPairingCodeError):
+                mgr.exchange_pairing_code(code, client_ip="100.64.1.9")
+
+            # Revoking invalidates token immediately.
+            removed = mgr.revoke_sessions()
+            self.assertEqual(removed, 1)
+            self.assertIsNone(mgr.verify_session_token(raw_token))
+
+
+class WebServerRemoteAuthTests(GuidedApiTestCase):
+    """End-to-end HTTP and SSE enforcement for remote auth and desktop privilege boundaries."""
+
+    def _raw_http(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: dict | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], dict | str]:
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req_headers = dict(headers or {})
+        if body is not None:
+            req_headers.setdefault("Content-Type", "application/json")
+        req = Request(self.base + path, data=data, headers=req_headers, method=method)
+        try:
+            with urlopen(req, timeout=15) as resp:
+                raw = resp.read().decode("utf-8")
+                hdrs = {k.lower(): v for k, v in resp.headers.items()}
+                try:
+                    return resp.status, hdrs, json.loads(raw)
+                except ValueError:
+                    return resp.status, hdrs, raw
+        except HTTPError as exc:
+            raw = exc.read().decode("utf-8")
+            hdrs = {k.lower(): v for k, v in exc.headers.items()}
+            try:
+                return exc.code, hdrs, json.loads(raw)
+            except ValueError:
+                return exc.code, hdrs, raw
+
+    def _seed_ready_lineage_run(self) -> str:
+        run_id = "run-remote-gate-01"
+        head = _git(self.repo, "rev-parse", "HEAD")
+        base_ref = _git(self.repo, "rev-parse", "--abbrev-ref", "HEAD")
+        self.server.store.create_run(self.repo, self.repo / ".baton" / "00_RFC.md", run_id=run_id)
+        plan = PlanDAG(
+            rfc_version="v1",
+            complexity_tier="small",
+            summary="Remote mobile signoff",
+            milestones=[MilestoneSpec(id="M1", title="M1", tasks=[TaskSpec(id="T1", title="T1")])],
+        )
+        self.server.store.register_plan(run_id, plan)
+        self.server.store.update_run_status(run_id, RunStatus.READY_FOR_FINAL_GATE, summary="Ready")
+        run_row = self.server.store.get_run(run_id)
+        assert run_row is not None
+        dev_branch = str(run_row.get("dev_branch") or f"baton/runs/{run_id}")
+        _git(self.repo, "branch", "-f", dev_branch, head)
+        with self.server.store._connect() as conn:
+            conn.execute(
+                "UPDATE runs SET base_ref = ?, start_sha = ?, result_sha = ? WHERE id = ?",
+                (base_ref, head, head, run_id),
+            )
+        return run_id
+
+    def test_non_loopback_bind_allowed_when_remote_auth_enabled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cred_path = Path(tmp) / "credentials.json"
+            mgr = web_auth.RemoteAuthManager(web_auth.resolve_remote_auth_path(cred_path))
+            mgr.update_config(enabled=True)
+            with patch.dict(os.environ), patch("sys.stderr", new=io.StringIO()) as err:
+                os.environ.pop("VIBEBATON_ALLOW_REMOTE", None)
+                srv = web_server.VibeBatonWebServer(
+                    self.repo, host="0.0.0.0", port=0, credentials_path=cred_path
+                )
+            self.addCleanup(srv.server.server_close)
+            self.assertIn("authentication is active", err.getvalue())
+
+    def test_tunnel_and_tailscale_auth_flow_revocation_and_finalize_boundary(self) -> None:
+        run_id = self._seed_ready_lineage_run()
+
+        # Desktop loopback remains zero-auth even after enabling remote_auth.
+        status, _, cfg = self._raw_http(
+            "PUT",
+            "/api/remote-auth/config",
+            body={"enabled": True, "allow_plaintext_lan": False, "allow_remote_finalize": False},
+        )
+        self.assertEqual(status, 200, cfg)
+        self.assertTrue(cfg["enabled"])
+
+        # DNS-rebinding Host: evil.example must not bypass loopback exemption.
+        st_reb, _, body_reb = self._raw_http("GET", "/api/health", headers={"Host": "evil.example"})
+        self.assertEqual(st_reb, 401, body_reb)
+        self.assertEqual(body_reb["status"], "auth_required")
+
+        # Proxy headers from loopback simulate Cloudflare Tunnel HTTPS remote access.
+        tunnel_headers = {
+            "X-Forwarded-For": "203.0.113.10",
+            "X-Forwarded-Proto": "https",
+            "Host": "studio.example.com",
+        }
+        st_unauth, _, body_unauth = self._raw_http("GET", "/api/runs", headers=tunnel_headers)
+        self.assertEqual(st_unauth, 401, body_unauth)
+        self.assertEqual(body_unauth["code"], "AUTH_REQUIRED")
+
+        # Plaintext LAN IP via loopback XFF is blocked until allow_plaintext_lan=True.
+        lan_headers = {"X-Forwarded-For": "192.168.1.44", "Host": "192.168.1.10:7860"}
+        st_lan, _, body_lan = self._raw_http("GET", "/api/runs", headers=lan_headers)
+        self.assertEqual(st_lan, 403, body_lan)
+        self.assertEqual(body_lan["code"], "PLAINTEXT_LAN_DISABLED")
+
+        # Tailscale IP (100.64.x.x) is permitted without allow_plaintext_lan, still requires pairing auth.
+        ts_headers = {"X-Forwarded-For": "100.88.12.34", "Host": "100.88.12.2:7860"}
+        st_ts_noauth, _, _ = self._raw_http("GET", "/api/runs", headers=ts_headers)
+        self.assertEqual(st_ts_noauth, 401)
+
+        # Pair on desktop, log in over HTTPS tunnel, receive HttpOnly SameSite=Strict Secure cookie.
+        st_pair, _, pair = self._raw_http(
+            "POST", "/api/remote-auth/pair", body={"base_url": "https://studio.example.com"}
+        )
+        self.assertEqual(st_pair, 200, pair)
+        st_login, hdrs_login, body_login = self._raw_http(
+            "POST",
+            "/api/remote-auth/login",
+            body={"code": pair["pairing_code"], "device_label": "iPhone Safari"},
+            headers={**tunnel_headers, "Origin": "https://studio.example.com"},
+        )
+        self.assertEqual(st_login, 200, body_login)
+        cookie_hdr = hdrs_login.get("set-cookie", "")
+        self.assertIn("vb_remote_session=", cookie_hdr)
+        self.assertIn("HttpOnly", cookie_hdr)
+        self.assertIn("SameSite=Strict", cookie_hdr)
+        self.assertIn("Secure", cookie_hdr)
+        cookie_kv = cookie_hdr.split(";", 1)[0]
+        authed_tunnel = {**tunnel_headers, "Origin": "https://studio.example.com", "Cookie": cookie_kv}
+
+        # Authenticated remote health reports is_remote=True & allow_remote_finalize=False.
+        st_health, _, body_health = self._raw_http("GET", "/api/health", headers=authed_tunnel)
+        self.assertEqual(st_health, 200, body_health)
+        self.assertTrue(body_health["remote_auth"]["is_remote"])
+        self.assertFalse(body_health["remote_auth"]["allow_remote_finalize"])
+
+        # Remote can read runs & SSE stream.
+        st_runs, _, _ = self._raw_http("GET", "/api/runs", headers=authed_tunnel)
+        self.assertEqual(st_runs, 200)
+        st_sse, _, _ = self._raw_http("GET", "/api/runs/stream?once=1", headers=authed_tunnel)
+        self.assertEqual(st_sse, 200)
+
+        # Desktop-only settings & credentials endpoints remain blocked for remote session.
+        st_adm, _, body_adm = self._raw_http("GET", "/api/remote-auth/config", headers=authed_tunnel)
+        self.assertEqual(st_adm, 403)
+        self.assertEqual(body_adm["code"], "LOCAL_DESKTOP_ONLY")
+
+        # Remote can read live-output, diff, and evidence even when allow_remote_finalize=False.
+        st_live, _, _ = self._raw_http("GET", f"/api/runs/{run_id}/live-output?target=T1", headers=authed_tunnel)
+        self.assertEqual(st_live, 200)
+        st_diff, _, _ = self._raw_http("GET", f"/api/runs/{run_id}/diff", headers=authed_tunnel)
+        self.assertEqual(st_diff, 200)
+        st_evid, _, _ = self._raw_http("GET", f"/api/runs/{run_id}/evidence", headers=authed_tunnel)
+        self.assertEqual(st_evid, 200)
+
+        # Remote final approve & rollback are blocked while allow_remote_finalize=False.
+        st_fin, _, body_fin = self._raw_http(
+            "POST",
+            f"/api/runs/{run_id}/finalize",
+            body={"action": "approve", "note": "ship from phone"},
+            headers=authed_tunnel,
+        )
+        self.assertEqual(st_fin, 403, body_fin)
+        self.assertEqual(body_fin["code"], "REMOTE_FINALIZE_DISABLED")
+        st_fin_rb, _, body_fin_rb = self._raw_http(
+            "POST",
+            f"/api/runs/{run_id}/finalize",
+            body={"action": "rollback", "note": "rollback from phone"},
+            headers=authed_tunnel,
+        )
+        self.assertEqual(st_fin_rb, 403, body_fin_rb)
+        self.assertEqual(body_fin_rb["code"], "REMOTE_FINALIZE_DISABLED")
+        st_rb, _, body_rb = self._raw_http(
+            "POST",
+            f"/api/runs/{run_id}/rollback",
+            body={"mode": "undo"},
+            headers=authed_tunnel,
+        )
+        self.assertEqual(st_rb, 403, body_rb)
+        self.assertEqual(body_rb["code"], "REMOTE_FINALIZE_DISABLED")
+
+        # Desktop enables allow_remote_finalize -> remote finalize call reaches handler (not 403 REMOTE_FINALIZE_DISABLED).
+        st_upd, _, _ = self._raw_http(
+            "PUT", "/api/remote-auth/config", body={"allow_remote_finalize": True}
+        )
+        self.assertEqual(st_upd, 200)
+        st_fin2, _, body_fin2 = self._raw_http(
+            "POST",
+            f"/api/runs/{run_id}/finalize",
+            body={"action": "approve", "note": "approved", "background": True},
+            headers=authed_tunnel,
+        )
+        self.assertNotEqual(body_fin2.get("code") if isinstance(body_fin2, dict) else None, "REMOTE_FINALIZE_DISABLED")
+        self.assertIn(st_fin2, (200, 202), body_fin2)
+
+        # Revoking all devices on desktop immediately invalidates existing mobile cookie.
+        st_rev, _, body_rev = self._raw_http("POST", "/api/remote-auth/revoke", body={})
+        self.assertEqual(st_rev, 200, body_rev)
+        self.assertGreaterEqual(body_rev["revoked"], 1)
+        st_after, _, _ = self._raw_http("GET", "/api/runs", headers=authed_tunnel)
+        self.assertEqual(st_after, 401)
+        st_sse_after, _, _ = self._raw_http("GET", "/api/runs/stream?once=1", headers=authed_tunnel)
+        self.assertEqual(st_sse_after, 401)
+
+    def test_non_loopback_peer_cannot_spoof_https_header(self) -> None:
+        # Simulate direct non-loopback peer sending forged X-Forwarded-Proto: https without proxy trust.
+        handler_cls = web_server._CanvasRequestHandler
+        self.server.remote_auth.update_config(enabled=True, allow_plaintext_lan=False)
+        fake = handler_cls.__new__(handler_cls)
+        fake.server = self.server
+        fake.client_address = ("192.168.1.77", 54321)
+        fake.headers = {"Host": "192.168.1.10:7860", "X-Forwarded-Proto": "https"}
+        self.assertFalse(fake._is_https_request())
+        self.assertFalse(fake._transport_allowed())
+        self.server.remote_auth.update_config(allow_plaintext_lan=True)
+        self.assertTrue(fake._transport_allowed())
+
+
+if __name__ == "__main__":
+    unittest.main()

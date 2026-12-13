@@ -1,0 +1,305 @@
+import './RemoteAccessSettings.css';
+import { useCallback, useEffect, useId, useState } from 'react';
+import type { BatonApiClient, RemoteAccessConfigResponse, RemotePairingResult } from '../../api/client';
+import { formatDurationSec, useLiveClock } from '../../engine/liveClock';
+import { useI18n } from '../../i18n';
+import { MESSAGES, type Locale } from '../../i18n/messages';
+import { Button } from '../ui/button';
+import { SettingsGroup, SettingsRow } from './SettingsLayout';
+
+export interface RemoteAccessSettingsProps {
+  client: Pick<
+    BatonApiClient,
+    'getRemoteAccessConfig' | 'updateRemoteAccessConfig' | 'createRemotePairing' | 'revokeRemoteSessions'
+  >;
+  locale?: Locale;
+  onToast?: (message: string, kind?: 'ok' | 'err') => void;
+}
+
+function isLocalDesktopError(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && 'code' in err && err.code === 'LOCAL_DESKTOP_ONLY';
+}
+
+function SwitchControl({
+  id,
+  label,
+  checked,
+  disabled,
+  testAttr,
+  onToggle,
+}: {
+  id: string;
+  label: string;
+  checked: boolean;
+  disabled: boolean;
+  testAttr: string;
+  onToggle: () => void;
+}) {
+  return (
+    <Button
+      id={id}
+      size="sm"
+      variant={checked ? 'default' : 'outline'}
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      {...{ [testAttr]: checked ? 'true' : 'false' }}
+      onClick={onToggle}
+    >
+      {checked ? 'ON' : 'OFF'}
+    </Button>
+  );
+}
+
+/** Desktop-only controls for enabling authenticated remote access, QR phone pairing, and revocation. */
+export function RemoteAccessSettings({ client, locale: requestedLocale, onToast }: RemoteAccessSettingsProps) {
+  const i18n = useI18n();
+  const locale = requestedLocale ?? i18n.locale;
+  const copy = MESSAGES[locale].guided.remoteAccess;
+  const [config, setConfig] = useState<RemoteAccessConfigResponse | null>(null);
+  const [desktopOnly, setDesktopOnly] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [pairing, setPairing] = useState<RemotePairingResult | null>(null);
+  const [customUrl, setCustomUrl] = useState('');
+  const [copied, setCopied] = useState(false);
+  const enableId = useId();
+  const lanId = useId();
+  const finalizeId = useId();
+  const urlId = useId();
+
+  const hasLivePairing = Boolean(pairing);
+  const nowSec = useLiveClock(hasLivePairing);
+
+  const loadConfig = useCallback(async () => {
+    if (typeof client.getRemoteAccessConfig !== 'function') return;
+    try {
+      const next = await client.getRemoteAccessConfig();
+      setConfig(next);
+      setDesktopOnly(false);
+      setCustomUrl((prev) => prev || next.candidate_urls[0]?.url || `http://127.0.0.1:${next.port}`);
+    } catch (err) {
+      if (isLocalDesktopError(err)) setDesktopOnly(true);
+    }
+  }, [client]);
+
+  useEffect(() => {
+    void loadConfig();
+  }, [loadConfig]);
+
+  async function patchConfig(patch: {
+    enabled?: boolean;
+    allow_plaintext_lan?: boolean;
+    allow_remote_finalize?: boolean;
+  }) {
+    if (typeof client.updateRemoteAccessConfig !== 'function') return;
+    setBusy(true);
+    try {
+      const next = await client.updateRemoteAccessConfig(patch);
+      setConfig(next);
+      if (patch.enabled === false) setPairing(null);
+    } catch (err) {
+      if (isLocalDesktopError(err)) setDesktopOnly(true);
+      onToast?.(err instanceof Error ? err.message : String(err), 'err');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function generatePairing() {
+    if (typeof client.createRemotePairing !== 'function') return;
+    setBusy(true);
+    setCopied(false);
+    try {
+      const result = await client.createRemotePairing(customUrl.trim() || undefined);
+      setPairing(result);
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : String(err), 'err');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revoke(sessionId?: string) {
+    if (typeof client.revokeRemoteSessions !== 'function') return;
+    setBusy(true);
+    try {
+      const next = await client.revokeRemoteSessions(sessionId);
+      setConfig(next);
+      if (!sessionId) setPairing(null);
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : String(err), 'err');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyPairingLink() {
+    if (!pairing) return;
+    try {
+      await navigator.clipboard?.writeText(pairing.pair_url);
+      setCopied(true);
+    } catch {
+      // Clipboard may be unavailable in headless or test environments.
+    }
+  }
+
+  if (typeof client.getRemoteAccessConfig !== 'function') return null;
+
+  const remainingPairingSec = pairing ? Math.max(0, Math.ceil(pairing.expires_at - nowSec)) : 0;
+
+  return (
+    <SettingsGroup id="settings-remote-access" title={copy.groupTitle} scope="device" note={copy.groupNote}>
+      <div className="remote-access" data-remote-access-settings="true">
+        {desktopOnly ? (
+          <p className="remote-access__note" data-field="desktop-only">{copy.desktopOnlyNote}</p>
+        ) : config ? (
+          <>
+            <SettingsRow label={copy.enableLabel} description={copy.enableDesc} htmlFor={enableId}>
+              <SwitchControl
+                id={enableId}
+                label={copy.enableLabel}
+                checked={config.enabled}
+                disabled={busy}
+                testAttr="data-remote-enable"
+                onToggle={() => void patchConfig({ enabled: !config.enabled })}
+              />
+            </SettingsRow>
+
+            {config.enabled && config.is_loopback_bound ? (
+              <p className="remote-access__note" data-field="loopback-hint">
+                {copy.loopbackBindNote(config.port)}
+              </p>
+            ) : null}
+
+            <SettingsRow label={copy.plaintextLanLabel} description={copy.plaintextLanWarning} htmlFor={lanId}>
+              <SwitchControl
+                id={lanId}
+                label={copy.plaintextLanLabel}
+                checked={config.allow_plaintext_lan}
+                disabled={busy}
+                testAttr="data-remote-plaintext-lan"
+                onToggle={() => void patchConfig({ allow_plaintext_lan: !config.allow_plaintext_lan })}
+              />
+            </SettingsRow>
+
+            {config.allow_plaintext_lan ? (
+              <p className="remote-access__warning" data-field="plaintext-warning">
+                {copy.plaintextLanWarning}
+              </p>
+            ) : null}
+
+            <SettingsRow label={copy.remoteFinalizeLabel} description={copy.remoteFinalizeWarning} htmlFor={finalizeId}>
+              <SwitchControl
+                id={finalizeId}
+                label={copy.remoteFinalizeLabel}
+                checked={config.allow_remote_finalize}
+                disabled={busy}
+                testAttr="data-remote-finalize"
+                onToggle={() => void patchConfig({ allow_remote_finalize: !config.allow_remote_finalize })}
+              />
+            </SettingsRow>
+
+            {config.enabled ? (
+              <SettingsRow label={copy.urlLabel} htmlFor={urlId} stacked>
+                <div className="remote-access__pair-controls">
+                  {config.candidate_urls.length > 0 ? (
+                    <select
+                      className="remote-access__url-select"
+                      aria-label={copy.urlLabel}
+                      value={config.candidate_urls.some((c) => c.url === customUrl) ? customUrl : ''}
+                      onChange={(e) => { if (e.target.value) setCustomUrl(e.target.value); }}
+                    >
+                      {config.candidate_urls.map((cand) => (
+                        <option key={cand.url} value={cand.url}>
+                          {`${cand.kind.toUpperCase()}: ${cand.url}`}
+                        </option>
+                      ))}
+                      <option value="">Custom</option>
+                    </select>
+                  ) : null}
+                  <input
+                    id={urlId}
+                    type="text"
+                    className="remote-access__url-input"
+                    value={customUrl}
+                    placeholder={copy.urlPlaceholder}
+                    onChange={(e) => setCustomUrl(e.target.value)}
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-remote-generate-qr="true"
+                    disabled={busy}
+                    onClick={() => void generatePairing()}
+                  >
+                    {busy ? copy.generatingQr : copy.generateQr}
+                  </Button>
+                </div>
+              </SettingsRow>
+            ) : null}
+
+            {pairing ? (
+              <div className="remote-access__qr-card" data-remote-qr-card="true">
+                <h4 className="remote-access__qr-title">{copy.qrTitle}</h4>
+                <img
+                  className="remote-access__qr-img"
+                  src={`data:image/svg+xml;utf8,${encodeURIComponent(pairing.qr_svg)}`}
+                  alt={copy.qrTitle}
+                />
+                <div className="remote-access__code-row">
+                  <span>{copy.manualCodeLabel}:</span>
+                  <code className="remote-access__code" data-term-skip="true" data-field="pairing-code">
+                    {pairing.pairing_code}
+                  </code>
+                  <Button size="sm" variant="ghost" onClick={() => void copyPairingLink()}>
+                    {copied ? copy.copiedLink : copy.copyLink}
+                  </Button>
+                </div>
+                <span className="remote-access__expiry" data-field="pairing-expiry">
+                  {remainingPairingSec > 0
+                    ? copy.qrExpires(formatDurationSec(remainingPairingSec, locale, true))
+                    : copy.qrExpired}
+                </span>
+              </div>
+            ) : null}
+
+            <div className="remote-access__devices">
+              <div className="remote-access__devices-head">
+                <h4 className="remote-access__devices-title">{copy.devicesTitle(config.sessions.length)}</h4>
+                {config.sessions.length > 0 ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-remote-revoke-all="true"
+                    disabled={busy}
+                    onClick={() => void revoke()}
+                  >
+                    {copy.revokeAll}
+                  </Button>
+                ) : null}
+              </div>
+              {config.sessions.length === 0 ? (
+                <p className="remote-access__note">{copy.noDevices}</p>
+              ) : (
+                <ul className="remote-access__device-list">
+                  {config.sessions.map((item) => (
+                    <li key={item.session_id} className="remote-access__device-item" data-session-id={item.session_id}>
+                      <div>
+                        <div>{item.label}</div>
+                        <div className="remote-access__device-meta">{item.session_id}</div>
+                      </div>
+                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void revoke(item.session_id)}>
+                        {copy.revokeOne}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </>
+        ) : null}
+      </div>
+    </SettingsGroup>
+  );
+}

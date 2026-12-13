@@ -400,6 +400,56 @@ export interface ProviderQuotaEntry {
   rate_limit_summary: string;
 }
 
+export interface RemoteAuthHealthInfo {
+  enabled: boolean;
+  is_remote: boolean;
+  allow_remote_finalize: boolean;
+}
+
+export interface RemoteSessionEntry {
+  session_id: string;
+  label: string;
+  created_at: number;
+  last_seen_at: number;
+  expires_at: number;
+}
+
+export interface RemoteAuthSessionStatus {
+  auth_required: boolean;
+  authenticated: boolean;
+  transport_allowed: boolean;
+  is_remote: boolean;
+  allow_remote_finalize: boolean;
+  session?: RemoteSessionEntry | null;
+}
+
+export interface RemoteCandidateUrl {
+  url: string;
+  kind: 'tailscale' | 'lan';
+}
+
+export interface RemoteAccessConfigResponse {
+  enabled: boolean;
+  allow_plaintext_lan: boolean;
+  allow_remote_finalize: boolean;
+  bound_host: string;
+  port: number;
+  is_loopback_bound: boolean;
+  candidate_urls: RemoteCandidateUrl[];
+  sessions: RemoteSessionEntry[];
+  pairing_active: boolean;
+  pairing_expires_at: number | null;
+  revoked?: number;
+}
+
+export interface RemotePairingResult {
+  pairing_code: string;
+  pair_url: string;
+  qr_svg: string;
+  expires_at: number;
+  ttl_sec: number;
+}
+
 export interface LiveRunSnapshot {
   run: Record<string, unknown> | null;
   milestones: Record<string, unknown>[];

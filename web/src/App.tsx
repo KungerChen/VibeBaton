@@ -8,6 +8,8 @@ import { DecisionInbox, GlossaryDrawer, GuidedWorkbench } from './components/gui
 import { openDecisionInbox } from './components/guided/DecisionInbox';
 import { taskIdFromNodeId } from './components/guided/GuidedWorkbench';
 import { OvernightBriefingDialog } from './components/guided/OvernightBriefingDialog';
+import { MobileWorkbench, useMobileViewport } from './components/guided/MobileWorkbench';
+import { RemoteLoginView } from './components/guided/RemoteLoginView';
 import { SceneModeOffer } from './components/guided/SceneModeOffer';
 import { SettingsCentre } from './components/settings/SettingsCentre';
 import { clearProjectCache, invalidateProjectRoles } from './components/settings/projectCache';
@@ -85,6 +87,8 @@ function AppContent() {
   const [client] = useState(() => new BatonApiClient());
   const initialization = useRef<Promise<ApiMode> | null>(null);
   const [mode, setMode] = useState<ApiMode | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
+  const isMobileViewport = useMobileViewport();
   const { route, navigate } = useHashRoute();
   type BaseRoute = Exclude<Route, { view: 'settings' }>;
   const [baseRoute, setBaseRoute] = useState<BaseRoute>(() => {
@@ -384,11 +388,11 @@ function AppContent() {
   });
 
   useEffect(() => {
-    if (mode === 'local') {
+    if (mode === 'local' && !authRequired) {
       refreshInbox();
       void refreshBriefing();
     }
-  }, [mode, recentRuns, liveRunStatus, workspaceChangeCount]);
+  }, [mode, authRequired, recentRuns, liveRunStatus, workspaceChangeCount]);
 
   const maybeOpenSceneOffer = useEffectEvent((response: SceneModeResponse) => {
     if (
@@ -411,7 +415,7 @@ function AppContent() {
 
   const lastSceneRefresh = useRef(0);
   const refreshSceneMode = useEffectEvent(() => {
-    if (mode !== 'local' || typeof client.getSceneMode !== 'function') return;
+    if (mode !== 'local' || authRequired || typeof client.getSceneMode !== 'function') return;
     lastSceneRefresh.current = Date.now();
     const requests = sceneModeRequests.current;
     const requestId = ++requests.sent;
@@ -425,10 +429,10 @@ function AppContent() {
 
   useEffect(() => {
     refreshSceneMode();
-  }, [client, mode, defaultsVersion, providersVersion, workspaceChangeCount]);
+  }, [client, mode, authRequired, defaultsVersion, providersVersion, workspaceChangeCount]);
 
   useEffect(() => {
-    if (mode !== 'local') return;
+    if (mode !== 'local' || authRequired) return;
     const inboxSequence = inboxRequests.current;
     const briefingSequence = briefingRequests.current;
     // A hidden tab does not poll. When it shows again the inbox is read here and the briefing by the listener below.
@@ -459,7 +463,7 @@ function AppContent() {
   }, [mode]);
 
   useEffect(() => {
-    if (mode !== 'local') return;
+    if (mode !== 'local' || authRequired) return;
     let sent = false;
     const leave = () => {
       if (sent) return;
@@ -561,7 +565,7 @@ function AppContent() {
 
   useEffect(() => {
     if (mode === null || !hasOpenedGuided) return;
-    if (mode !== 'local') {
+    if (mode !== 'local' || authRequired) {
       setDismissedReady(true);
       return;
     }
@@ -588,11 +592,29 @@ function AppContent() {
   useEffect(() => {
     let active = true;
     void (initialization.current ??= client.init()).then(
-      (nextMode) => { if (active) setMode(nextMode); },
+      (nextMode) => {
+        if (!active) return;
+        setMode(nextMode);
+        setAuthRequired(client.authRequired === true);
+      },
       (error) => { if (active) push(errorMessage(error), 'err'); },
     );
     return () => { active = false; };
   }, [client, push]);
+
+  const reloadSession = useCallback(async () => {
+    const nextMode = await client.init();
+    setMode(nextMode);
+    setAuthRequired(client.authRequired === true);
+  }, [client]);
+
+  const signOutRemote = useCallback(async () => {
+    try {
+      await client.logoutRemote();
+    } finally {
+      await reloadSession();
+    }
+  }, [client, reloadSession]);
 
   const changeWorkspace = useEffectEvent(() => {
     // A run URL and the run stream belong to the workspace that was active before the switch.
@@ -628,7 +650,7 @@ function AppContent() {
   }
 
   useEffect(() => {
-    if (mode !== 'local') {
+    if (mode !== 'local' || authRequired) {
       runStore.reset();
       initialSnapshotHydratedRef.current = false;
       return;
@@ -639,7 +661,7 @@ function AppContent() {
     leftRunLinkRef.current = false;
     if (reload) void runStore.selectRun(reload);
     return () => runStore.disconnect();
-  }, [mode, runStore, hasOpenedGuided, workspaceChangeCount, openingRunLink]);
+  }, [mode, authRequired, runStore, hasOpenedGuided, workspaceChangeCount, openingRunLink]);
 
   async function onEnableNotifications() {
     if (typeof window.Notification === 'undefined') return;
@@ -680,6 +702,46 @@ function AppContent() {
     setMotion: setMotionPreference,
     setTypewriter: setTypewriterOn,
   }) : [];
+  if (mode === 'local' && authRequired) {
+    return (
+      <>
+        <RemoteLoginView
+          client={client}
+          locale={locale}
+          onChangeLocale={setLocale}
+          onAuthenticated={reloadSession}
+        />
+        <ToastHost toasts={toasts} />
+      </>
+    );
+  }
+  if (mode === 'local' && !authRequired && isMobileViewport && !inLab && route.view !== 'settings') {
+    const mobileSnapshot = openingRunLink ? null : liveSnapshot;
+    const isRemote = client.remoteAuthInfo?.is_remote === true;
+    const allowRemoteFinalize = client.remoteAuthInfo?.allow_remote_finalize === true;
+    return (
+      <>
+        <MobileWorkbench
+          client={activeRunLink?.client ?? client}
+          locale={locale}
+          snapshot={mobileSnapshot}
+          recentRuns={recentRuns}
+          inboxItems={inboxState.items}
+          liveNowSec={liveNowSec}
+          controlsBusy={controlsBusy}
+          isRemoteSession={isRemote}
+          allowRemoteFinalize={allowRemoteFinalize}
+          onChangeLocale={setLocale}
+          onSelectRun={(id) => { if (!openingRunLink) void runStore.selectRun(id); }}
+          onChangeRun={runStore.changeRun}
+          onOpenSettings={() => openSettings('preferences')}
+          onSignOut={signOutRemote}
+          onToast={push}
+        />
+        <ToastHost toasts={toasts} />
+      </>
+    );
+  }
   return (
     <>
       {hasOpenedGuided && (

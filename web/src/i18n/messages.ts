@@ -3009,6 +3009,63 @@ export interface Messages {
       drawerCooldown(provider: string, remaining: string): string;
       drawerBilling(provider: string): string;
     };
+    remoteAccess: {
+      groupTitle: string;
+      groupNote: string;
+      enableLabel: string;
+      enableDesc: string;
+      loopbackBindNote(port: number): string;
+      plaintextLanLabel: string;
+      plaintextLanWarning: string;
+      remoteFinalizeLabel: string;
+      remoteFinalizeWarning: string;
+      urlLabel: string;
+      urlPlaceholder: string;
+      generateQr: string;
+      generatingQr: string;
+      qrTitle: string;
+      qrExpires(remaining: string): string;
+      qrExpired: string;
+      manualCodeLabel: string;
+      copyLink: string;
+      copiedLink: string;
+      devicesTitle(count: number): string;
+      noDevices: string;
+      revokeAll: string;
+      revokeOne: string;
+      desktopOnlyNote: string;
+      loginTitle: string;
+      loginSubtitle: string;
+      plaintextBlocked: string;
+      codeLabel: string;
+      codePlaceholder: string;
+      loginButton: string;
+      pairingInProgress: string;
+      invalidCode: string;
+      rateLimited(seconds: number): string;
+      mobileStatusTitle: string;
+      mobileInboxTitle: string;
+      mobileProgressTitle: string;
+      mobileSignOffTitle: string;
+      mobileOutputHeading: string;
+      mobileEventsHeading: string;
+      mobileNoOutput: string;
+      mobileDiffHeading(count: number): string;
+      mobileShowDiff: string;
+      mobileHideDiff: string;
+      mobileDiffUnavailable: string;
+      mobileRemoteFinalizeDisabled: string;
+      mobileSignOut: string;
+      mobileDecisionNote: string;
+      mobileRetryNote: string;
+      mobileModelLabel: string;
+      mobileRetryButton: string;
+      mobileApproveMerge: string;
+      mobileReviseButton: string;
+      mobileRevisePlaceholder: string;
+      mobileNoActiveRun: string;
+      mobileDesktopSettings: string;
+    };
   };
   lab: {
     banner: string;
@@ -4697,6 +4754,64 @@ export const MESSAGES: Record<Locale, Messages> = {
         drawerCooldown: (provider, remaining) => `${provider} rate-limited; retrying in ${remaining}.`,
         drawerBilling: (provider) => `${provider} credit or monthly cap exhausted; top up or switch provider.`,
       },
+      remoteAccess: {
+        groupTitle: 'Remote & Mobile Access',
+        groupNote: 'Pair your phone over Tailscale, an HTTPS tunnel, or approved LAN access.',
+        enableLabel: 'Enable remote authentication',
+        enableDesc: 'Require one-time pairing and session cookies for non-loopback requests. Local 127.0.0.1 stays instant.',
+        loopbackBindNote: (port) =>
+          `Studio is currently bound to 127.0.0.1:${port}. Use a local tunnel (e.g. Cloudflare Tunnel) or restart with baton ui --host 0.0.0.0 --port ${port} for Tailscale/LAN.`,
+        plaintextLanLabel: 'Allow plaintext LAN HTTP',
+        plaintextLanWarning: 'Unencrypted HTTP on local Wi-Fi can expose pairing codes and cookies to sniffers. Tailscale or HTTPS tunnels are recommended.',
+        remoteFinalizeLabel: 'Allow approving final merge from mobile',
+        remoteFinalizeWarning: 'Disabled by default so mobile only approves run decisions, retries, or revision requests.',
+        urlLabel: 'Address encoded in QR link',
+        urlPlaceholder: 'https://studio.example.com',
+        generateQr: 'Generate Phone Pairing QR',
+        generatingQr: 'Generating QR...',
+        qrTitle: 'Scan with Phone Camera',
+        qrExpires: (remaining) => `One-time code expires in ${remaining}`,
+        qrExpired: 'Pairing code expired; generate a new QR code.',
+        manualCodeLabel: 'One-time code',
+        copyLink: 'Copy pairing link',
+        copiedLink: 'Copied',
+        devicesTitle: (count) => `Paired devices (${count})`,
+        noDevices: 'No paired mobile sessions.',
+        revokeAll: 'Revoke all devices',
+        revokeOne: 'Revoke',
+        desktopOnlyNote: 'Remote access settings can only be changed on desktop localhost.',
+        loginTitle: 'Pair This Device',
+        loginSubtitle: 'Enter the 12-character one-time code from VibeBaton Desktop Settings -> Data.',
+        plaintextBlocked: 'Plaintext LAN HTTP is disabled. Connect via Tailscale / HTTPS tunnel, or enable plaintext LAN in Desktop Settings.',
+        codeLabel: 'Pairing code',
+        codePlaceholder: 'XXXX-XXXX-XXXX',
+        loginButton: 'Unlock Studio',
+        pairingInProgress: 'Verifying pairing code...',
+        invalidCode: 'Pairing code is invalid or expired. Generate a fresh code on desktop.',
+        rateLimited: (seconds) => `Too many failed attempts. Wait ${seconds}s before trying again.`,
+        mobileStatusTitle: 'Run Status',
+        mobileInboxTitle: 'Action Required',
+        mobileProgressTitle: 'Live Progress',
+        mobileSignOffTitle: 'Final Sign-Off',
+        mobileOutputHeading: 'Latest Model Output',
+        mobileEventsHeading: 'Timeline Events',
+        mobileNoOutput: 'No active call output yet.',
+        mobileDiffHeading: (count) => `Changed files (${count}, sorted by risk)`,
+        mobileShowDiff: 'Show diff',
+        mobileHideDiff: 'Hide diff',
+        mobileDiffUnavailable: 'Code diff is unavailable for this run.',
+        mobileRemoteFinalizeDisabled: 'Final merge approval from mobile is disabled in Desktop Settings. Review here or switch to Desktop to merge.',
+        mobileSignOut: 'Lock',
+        mobileDecisionNote: 'Optional note for the team',
+        mobileRetryNote: 'Hint for retry',
+        mobileModelLabel: 'Retry model',
+        mobileRetryButton: 'Retry run',
+        mobileApproveMerge: 'Approve & merge in background',
+        mobileReviseButton: 'Request changes',
+        mobileRevisePlaceholder: 'Describe what needs to change before merging...',
+        mobileNoActiveRun: 'No run selected yet. Start one on desktop or pick a recent run above.',
+        mobileDesktopSettings: 'Settings',
+      },
     },
     lab: {
       banner: 'Lab: design and rehearse workflows here. Nothing actually runs or touches your project files.',
@@ -6372,6 +6487,64 @@ export const MESSAGES: Record<Locale, Messages> = {
           `${provider} 限额冷却中，剩余 ${remaining}（预计 ${clock} 重置并自动续跑；也可在上方改派模型立即唤醒）。`,
         drawerCooldown: (provider, remaining) => `${provider} 限流冷却中，剩余 ${remaining} 后自动重试。`,
         drawerBilling: (provider) => `${provider} 余额或月度硬上限已耗尽，请充值或改派其他供应方。`,
+      },
+      remoteAccess: {
+        groupTitle: '远程与手机访问',
+        groupNote: '通过 Tailscale、HTTPS 隧道或经确认的局域网在手机端配对使用 Studio。',
+        enableLabel: '开启远程访问认证',
+        enableDesc: '所有非本机回环请求都必须先扫码配对并持有效会话 Cookie，本机 127.0.0.1 继续免登录直连。',
+        loopbackBindNote: (port) =>
+          `当前服务仅监听本机回环 127.0.0.1:${port}。通过本机隧道访问无需重启；如需 Tailscale/局域网直连，请使用 baton ui --host 0.0.0.0 --port ${port} 启动。`,
+        plaintextLanLabel: '允许局域网明文 HTTP 访问',
+        plaintextLanWarning: '警告：局域网明文 HTTP 下配对码与 Cookie 可能被同网段嗅探，优先建议使用 Tailscale 或 HTTPS 隧道。',
+        remoteFinalizeLabel: '允许手机端批准终审合入 main',
+        remoteFinalizeWarning: '默认关闭，关闭时手机端仅可查看进度、放行阻塞决策、换模型重试或提交修改意见。',
+        urlLabel: '二维码访问地址',
+        urlPlaceholder: '示例：https://studio.example.com',
+        generateQr: '生成手机配对二维码',
+        generatingQr: '正在生成二维码…',
+        qrTitle: '使用手机扫码配对',
+        qrExpires: (remaining) => `一次性配对码将在 ${remaining} 后失效`,
+        qrExpired: '配对码已过期，请重新生成。',
+        manualCodeLabel: '一次性配对码',
+        copyLink: '复制配对链接',
+        copiedLink: '已复制',
+        devicesTitle: (count) => `已配对设备（${count} 台）`,
+        noDevices: '暂无已配对的远程设备。',
+        revokeAll: '全部吊销下线',
+        revokeOne: '移除',
+        desktopOnlyNote: '远程访问设置仅限在本机桌面端修改。',
+        loginTitle: '手机端扫码配对',
+        loginSubtitle: '请输入 VibeBaton 桌面端「设置 → 数据」里显示的一次性 12 位配对码。',
+        plaintextBlocked: '局域网明文 HTTP 访问已禁用。请改用 Tailscale / HTTPS 隧道，或在桌面端设置中勾选允许明文局域网。',
+        codeLabel: '一次性配对码',
+        codePlaceholder: '输入配对码，如 XXXX-XXXX-XXXX',
+        loginButton: '解锁 Studio',
+        pairingInProgress: '正在验证配对码…',
+        invalidCode: '配对码无效或已过期，请在桌面端重新生成。',
+        rateLimited: (seconds) => `尝试失败次数过多，请等待 ${seconds} 秒后再试。`,
+        mobileStatusTitle: '运行状态',
+        mobileInboxTitle: '待办决策与恢复',
+        mobileProgressTitle: '实时进展',
+        mobileSignOffTitle: '终审签收',
+        mobileOutputHeading: '最新模型实时输出',
+        mobileEventsHeading: '关键时间线事件',
+        mobileNoOutput: '当前暂无运行中输出。',
+        mobileDiffHeading: (count) => `改动文件（共 ${count} 个，按风险排序）`,
+        mobileShowDiff: '展开改动',
+        mobileHideDiff: '收起',
+        mobileDiffUnavailable: '当前运行暂不支持查看代码差异。',
+        mobileRemoteFinalizeDisabled: '桌面设置未开放手机端批准终审合入；你可在手机端要求修改，或回桌面端批准合并。',
+        mobileSignOut: '锁定退出',
+        mobileDecisionNote: '附言（可选）',
+        mobileRetryNote: '重试提示（可选）',
+        mobileModelLabel: '改用模型重跑',
+        mobileRetryButton: '重新运行',
+        mobileApproveMerge: '批准并在后台合入',
+        mobileReviseButton: '要求修改',
+        mobileRevisePlaceholder: '写清需要调整的问题…',
+        mobileNoActiveRun: '当前没有选中运行，请在顶部选择历史运行或在桌面端发车。',
+        mobileDesktopSettings: '设置',
       },
     },
     lab: {

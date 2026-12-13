@@ -29,6 +29,10 @@ import type {
   PricingStatusResponse,
   PricingSyncResponse,
   ProviderQuotaEntry,
+  RemoteAccessConfigResponse,
+  RemoteAuthHealthInfo,
+  RemoteAuthSessionStatus,
+  RemotePairingResult,
   RfcReadinessResult,
   RoleConfig,
   RolesConfigResponse as BaseRolesConfigResponse,
@@ -57,7 +61,13 @@ import type {
 import { checkRfcReadiness } from './offlineRfc';
 
 export type ApiMode = 'local' | 'demo';
-export type { ProviderQuotaEntry };
+export type {
+  ProviderQuotaEntry,
+  RemoteAccessConfigResponse,
+  RemoteAuthHealthInfo,
+  RemoteAuthSessionStatus,
+  RemotePairingResult,
+};
 
 /** Known error details are retained alongside any future server fields. */
 export interface ApiErrorDetails extends RunApprovalState {
@@ -1654,6 +1664,9 @@ export interface NotificationsTestResponse {
 export class BatonApiClient {
   mode: ApiMode = 'demo';
   health: Record<string, unknown> | null = null;
+  authRequired = false;
+  transportAllowed = true;
+  remoteAuthInfo: RemoteAuthHealthInfo | null = null;
   private readonly baseUrl: string;
   private demoBudgetProfile: BudgetProfile = 'balanced';
   private demoLimits: RunLimits = {
@@ -1679,10 +1692,25 @@ export class BatonApiClient {
     const client = new BatonApiClient(this.baseUrl, this.fetchImpl, workspace);
     client.mode = this.mode;
     client.health = this.health;
+    client.authRequired = this.authRequired;
+    client.transportAllowed = this.transportAllowed;
+    client.remoteAuthInfo = this.remoteAuthInfo;
     return client;
   }
 
+  private parseRemoteAuthInfo(raw: unknown): RemoteAuthHealthInfo | null {
+    if (!isRecord(raw) || typeof raw.enabled !== 'boolean') return null;
+    return {
+      enabled: raw.enabled,
+      is_remote: raw.is_remote === true,
+      allow_remote_finalize: raw.allow_remote_finalize === true,
+    };
+  }
+
   async init(): Promise<ApiMode> {
+    this.authRequired = false;
+    this.transportAllowed = true;
+    this.remoteAuthInfo = null;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       const controller = new AbortController();
@@ -1692,7 +1720,16 @@ export class BatonApiClient {
           resolve(null);
         }, 1500);
       });
-      this.health = await Promise.race([this.probeHealth(controller.signal), deadline]);
+      const probe = await Promise.race([this.probeHealthOutcome(controller.signal), deadline]);
+      if (probe && probe.kind === 'auth_required') {
+        this.authRequired = true;
+        this.transportAllowed = probe.transportAllowed;
+        this.health = null;
+        this.mode = 'local';
+        return this.mode;
+      }
+      this.health = probe && probe.kind === 'ok' ? probe.health : null;
+      this.remoteAuthInfo = this.health ? this.parseRemoteAuthInfo(this.health.remote_auth) : null;
     } catch {
       this.health = null;
     } finally {
@@ -2581,6 +2618,51 @@ export class BatonApiClient {
     }
   }
 
+  async getRemoteSession(): Promise<RemoteAuthSessionStatus> {
+    if (this.mode === 'demo') {
+      return { auth_required: false, authenticated: false, transport_allowed: true, is_remote: false, allow_remote_finalize: false };
+    }
+    return this.requestJson('/api/remote-auth/session');
+  }
+
+  async loginRemote(code: string, deviceLabel = ''): Promise<{ authenticated: boolean }> {
+    return this.requestJson('/api/remote-auth/login', {
+      method: 'POST',
+      body: { code, device_label: deviceLabel },
+    });
+  }
+
+  async logoutRemote(): Promise<void> {
+    if (this.mode === 'demo') return;
+    await this.requestJson('/api/remote-auth/logout', { method: 'POST', body: {} });
+  }
+
+  async getRemoteAccessConfig(): Promise<RemoteAccessConfigResponse> {
+    return this.requestJson('/api/remote-auth/config');
+  }
+
+  async updateRemoteAccessConfig(patch: {
+    enabled?: boolean;
+    allow_plaintext_lan?: boolean;
+    allow_remote_finalize?: boolean;
+  }): Promise<RemoteAccessConfigResponse> {
+    return this.requestJson('/api/remote-auth/config', { method: 'PUT', body: patch });
+  }
+
+  async createRemotePairing(baseUrl?: string): Promise<RemotePairingResult> {
+    return this.requestJson('/api/remote-auth/pair', {
+      method: 'POST',
+      body: baseUrl ? { base_url: baseUrl } : {},
+    });
+  }
+
+  async revokeRemoteSessions(sessionId?: string): Promise<RemoteAccessConfigResponse> {
+    return this.requestJson('/api/remote-auth/revoke', {
+      method: 'POST',
+      body: sessionId ? { session_id: sessionId } : {},
+    });
+  }
+
   private workspaceRequestPath(path: string): string {
     const scoped = path === '/api/runs' || path.startsWith('/api/runs/')
       || path === '/api/workspace/open' || path === '/api/workspace/stash/restore';
@@ -2589,11 +2671,27 @@ export class BatonApiClient {
     return `${path}${path.includes('?') ? '&' : '?'}${query}`;
   }
 
-  private async probeHealth(signal: AbortSignal): Promise<Record<string, unknown> | null> {
+  private async probeHealthOutcome(signal: AbortSignal): Promise<
+    | { kind: 'ok'; health: Record<string, unknown> }
+    | { kind: 'auth_required'; transportAllowed: boolean }
+    | null
+  > {
     const response = await this.fetchImpl(`${this.baseUrl}/api/health`, { method: 'GET', signal });
+    if (response.status === 401) {
+      const body: unknown = await response.json().catch(() => null);
+      if (isRecord(body) && (body.status === 'auth_required' || body.auth_required === true)) {
+        return { kind: 'auth_required', transportAllowed: body.transport_allowed !== false };
+      }
+      return null;
+    }
     if (response.status !== 200) return null;
     const health: unknown = await response.json();
-    return isRecord(health) && health.status === 'ok' ? health : null;
+    return isRecord(health) && health.status === 'ok' ? { kind: 'ok', health } : null;
+  }
+
+  private async probeHealth(signal: AbortSignal): Promise<Record<string, unknown> | null> {
+    const outcome = await this.probeHealthOutcome(signal);
+    return outcome?.kind === 'ok' ? outcome.health : null;
   }
 
   private async requestJson<T>(

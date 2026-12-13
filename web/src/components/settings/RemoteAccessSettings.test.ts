@@ -1,0 +1,171 @@
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { ApiError, BatonApiClient, type RemoteAccessConfigResponse } from '../../api/client';
+import { I18nProvider } from '../../i18n';
+import { MESSAGES } from '../../i18n/messages';
+import { collectElements, propsOf, TestDocument } from '../../testSupport/reactDom';
+import { RemoteLoginView, consumePairingCodeFromUrl } from '../guided/RemoteLoginView';
+import { RemoteAccessSettings } from './RemoteAccessSettings';
+
+let root: Root | undefined;
+
+afterEach(async () => {
+  if (root) await act(async () => root?.unmount());
+  root = undefined;
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+function setupDom() {
+  const document = new TestDocument();
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  vi.stubGlobal('document', document);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('localStorage', { getItem: () => 'en', setItem: () => {}, removeItem: () => {} });
+  return { document, container };
+}
+
+function baseConfig(overrides: Partial<RemoteAccessConfigResponse> = {}): RemoteAccessConfigResponse {
+  return {
+    enabled: false,
+    allow_plaintext_lan: false,
+    allow_remote_finalize: false,
+    bound_host: '127.0.0.1',
+    port: 7860,
+    is_loopback_bound: true,
+    candidate_urls: [{ url: 'http://100.64.0.2:7860', kind: 'tailscale' }],
+    sessions: [],
+    pairing_active: false,
+    pairing_expires_at: null,
+    ...overrides,
+  };
+}
+
+describe('RemoteAccessSettings', () => {
+  test('toggles remote auth, plaintext LAN warning, generates QR SVG, and revokes devices', async () => {
+    const { container } = setupDom();
+    vi.stubGlobal('window', new EventTarget());
+    const client = new BatonApiClient();
+    client.mode = 'local';
+    vi.spyOn(client, 'getRemoteAccessConfig').mockResolvedValue(baseConfig({
+      enabled: true,
+      allow_plaintext_lan: true,
+      sessions: [{ session_id: 'rem-abc123', label: 'Pixel 9', created_at: 1000, last_seen_at: 1001, expires_at: 999999 }],
+    }));
+    const updateSpy = vi.spyOn(client, 'updateRemoteAccessConfig').mockResolvedValue(baseConfig({ enabled: true, allow_remote_finalize: true }));
+    const pairSpy = vi.spyOn(client, 'createRemotePairing').mockResolvedValue({
+      pairing_code: 'ABCD-2345-EFGH',
+      pair_url: 'http://100.64.0.2:7860/?pair=ABCD-2345-EFGH',
+      qr_svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29"></svg>',
+      expires_at: Math.floor(Date.now() / 1000) + 300,
+      ttl_sec: 300,
+    });
+    const revokeSpy = vi.spyOn(client, 'revokeRemoteSessions').mockResolvedValue(baseConfig({ enabled: true, sessions: [] }));
+
+    root = createRoot(container as unknown as HTMLElement);
+    await act(async () => {
+      root!.render(createElement(I18nProvider, null, createElement(RemoteAccessSettings, { client, locale: 'en' })));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    expect(container.textContent).toContain(MESSAGES.en.guided.remoteAccess.plaintextLanWarning);
+    expect(container.textContent).toContain('Pixel 9');
+
+    const finalizeSwitch = collectElements(container, (el) => el.hasAttribute('data-remote-finalize'))[0];
+    await act(async () => { await (propsOf(finalizeSwitch).onClick as () => void)(); });
+    expect(updateSpy).toHaveBeenCalledWith({ allow_remote_finalize: true });
+
+    const qrBtn = collectElements(container, (el) => el.hasAttribute('data-remote-generate-qr'))[0];
+    await act(async () => { await (propsOf(qrBtn).onClick as () => void)(); });
+    expect(pairSpy).toHaveBeenCalledWith('http://100.64.0.2:7860');
+    expect(container.textContent).toContain('ABCD-2345-EFGH');
+    const imgs = collectElements(container, (el) => el.tagName === 'IMG');
+    expect(imgs).toHaveLength(1);
+    expect(propsOf(imgs[0]).src).toContain('data:image/svg+xml');
+
+    const revokeBtn = collectElements(container, (el) => el.hasAttribute('data-remote-revoke-all'))[0];
+    if (revokeBtn) {
+      await act(async () => { await (propsOf(revokeBtn).onClick as () => void)(); });
+      expect(revokeSpy).toHaveBeenCalled();
+    }
+  });
+
+  test('renders LOCAL_DESKTOP_ONLY message in ZH when accessed remotely', async () => {
+    const { container } = setupDom();
+    vi.stubGlobal('window', new EventTarget());
+    const client = new BatonApiClient();
+    vi.spyOn(client, 'getRemoteAccessConfig').mockRejectedValue(
+      new ApiError(403, 'Desktop only', { code: 'LOCAL_DESKTOP_ONLY' }),
+    );
+    root = createRoot(container as unknown as HTMLElement);
+    await act(async () => {
+      root!.render(createElement(I18nProvider, null, createElement(RemoteAccessSettings, { client, locale: 'zh' })));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(container.textContent).toContain(MESSAGES.zh.guided.remoteAccess.desktopOnlyNote);
+  });
+});
+
+describe('RemoteLoginView', () => {
+  test('strips ?pair= from URL, submits one-time pairing code, and handles rate limits', async () => {
+    const { container } = setupDom();
+    const loc = { pathname: '/', search: '?pair=WXYZ-6789-ABCD', hash: '#/blueprint' };
+    const replaceState = vi.fn((_state: unknown, _title: string, url: string) => {
+      const hashIdx = url.indexOf('#');
+      const pathAndQuery = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+      const qIdx = pathAndQuery.indexOf('?');
+      loc.pathname = qIdx >= 0 ? pathAndQuery.slice(0, qIdx) : pathAndQuery;
+      loc.search = qIdx >= 0 ? pathAndQuery.slice(qIdx) : '';
+      loc.hash = hashIdx >= 0 ? url.slice(hashIdx) : '';
+    });
+    vi.stubGlobal('window', Object.assign(new EventTarget(), {
+      location: loc,
+      history: { state: null, replaceState },
+    }));
+
+    const client = new BatonApiClient();
+    client.transportAllowed = true;
+    const loginSpy = vi.spyOn(client, 'loginRemote').mockResolvedValue({ authenticated: true });
+    const onAuthenticated = vi.fn();
+
+    root = createRoot(container as unknown as HTMLElement);
+    await act(async () => {
+      root!.render(createElement(RemoteLoginView, {
+        client,
+        locale: 'en',
+        onChangeLocale: vi.fn(),
+        onAuthenticated,
+      }));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    expect(replaceState).toHaveBeenCalledWith(null, '', '/#/blueprint');
+    expect(loginSpy).toHaveBeenCalledWith('WXYZ-6789-ABCD', expect.any(String));
+    expect(onAuthenticated).toHaveBeenCalledOnce();
+    expect(consumePairingCodeFromUrl()).toBeNull();
+  });
+
+  test('shows plaintext LAN blocked error in ZH when transport is denied', async () => {
+    const { container } = setupDom();
+    vi.stubGlobal('window', Object.assign(new EventTarget(), {
+      location: { pathname: '/', search: '', hash: '' },
+      history: { state: null, replaceState: vi.fn() },
+    }));
+    const client = new BatonApiClient();
+    client.transportAllowed = false;
+
+    root = createRoot(container as unknown as HTMLElement);
+    await act(async () => {
+      root!.render(createElement(RemoteLoginView, {
+        client,
+        locale: 'zh',
+        onChangeLocale: vi.fn(),
+        onAuthenticated: vi.fn(),
+      }));
+    });
+    expect(container.textContent).toContain(MESSAGES.zh.guided.remoteAccess.plaintextBlocked);
+  });
+});
